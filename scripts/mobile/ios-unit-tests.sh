@@ -82,6 +82,7 @@ run thread-groups ThreadGroupsTests.swift "" ThreadGroups.swift
 run badge-symbols BadgeSymbolsTests.swift "$ROOT/native/host/src/present/badge.rs" BadgeSymbols.swift
 run voice-edit VoiceEditTests.swift "$ROOT/test/fixtures/voice-edits.json" VoiceEdit.swift
 run voice-upload VoiceUploadTests.swift "" VoiceUpload.swift
+run picture-uploads PictureUploadsTests.swift "" PictureUploads.swift
 run plot-parts PlotPartsTests.swift "" Plot.swift PlotParts.swift
 run plan-floorplanner-paths PlanFloorplannerPathTests.swift "" PlanFloorplannerModel.swift
 run term-stream TermStreamTests.swift "" TermStream.swift

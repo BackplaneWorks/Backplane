@@ -1633,6 +1633,8 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
         }
         DataClient.trackUpload(id, job)
     }
+    val early = DataClient.has("attachPictures")
+    LaunchedEffect(id, early, pending.toList()) { DataClient.picturesOfDraft(id, pending.toList()) }
     LaunchedEffect(id, DataClient.incomingImages.size) {
         if (DataClient.incomingImages.isNotEmpty()) {
             val imgs = DataClient.incomingImages.toList()

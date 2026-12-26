@@ -534,7 +534,7 @@ object DataClient {
                 notice = HubRescue.notice(o.optJSONObject("notice"))
                 heardMigrating(o.optJSONObject("migrating"))
                 commands = o.optJSONArray("commands")?.let { a -> (0 until a.length()).map { val w = a.getJSONObject(it); Word(w.optString("word"), w.optString("label"), w.optString("desc")) } } ?: emptyList()
-                conn = Conn.ONLINE; olderFailed = emptySet(); failure = ""; backoff = 250; plots.reset(); DataVoice.connected()
+                conn = Conn.ONLINE; hubLine.back(); olderFailed = emptySet(); failure = ""; backoff = 250; plots.reset(); DataVoice.connected()
                 restarting = null; heardBack(o.optString("hubBack"))
                 if (!onHome) downSince = 0L
                 val wsMs = if (wakeStartMs > 0L) android.os.SystemClock.elapsedRealtime() - wakeStartMs else 0L
@@ -550,7 +550,7 @@ object DataClient {
             "reply" -> {
                 val d = calls.remove(o.optInt("id", -1)) ?: return
                 if (o.optBoolean("ok")) d.complete(o.optJSONObject("result") ?: JSONObject())
-                else { val e = o.opt("error"); d.completeExceptionally(Refused(if (e is JSONObject) e.optString("message", e.optString("code")) else e?.toString() ?: Msg.android_hub_refused)) }
+                else { val e = o.opt("error"); d.completeExceptionally(Refused(if (e is JSONObject) e.optString("message", e.optString("code")) else e?.toString() ?: Msg.android_hub_refused, o.optString("errorCode"))) }
             }
             "streamer" -> heardStreamer(o.opt("on") as? Boolean)
             "d" -> push(o)
@@ -669,7 +669,7 @@ object DataClient {
     }
 
     /** the hub answered ok:false: it said no (any other failure of a call is the socket's) */
-    class Refused(message: String) : Exception(message)
+    class Refused(message: String, val code: String = "") : Exception(message)
     suspend fun call(m: String, p: JSONObject = JSONObject()): JSONObject {
         val w = ws
         if (conn == Conn.OFFLINE || w == null) throw Exception(Msg.android_offline_cap)
@@ -1503,7 +1503,7 @@ object DataClient {
             refs = pillRefs(tid).let { known -> SkillPills.pillTokens(words).mapNotNull { known[it.word] }.distinct() })
         entries = entries + (tid to (entries[tid] ?: emptyList()) + local)
         setDraft(tid, ""); fields[tid] = TextFieldValue("")
-        scope.launch { deliver(tid, t, cid, images, voice, rp) }
+        inLane(tid, images.isNotEmpty()) { deliver(tid, t, cid, images, voice, rp, takeUploads(tid, images)) }
         return cid
     }
     /** Reply on a message (feature `reply`): per thread, the message the composer's strip answers, until the send or its ×; `replyFocus` moves when one is picked */
@@ -1523,35 +1523,80 @@ object DataClient {
     fun retry(tid: String, e: DEntry) {
         val cid = e.clientId ?: return
         entries = entries + (tid to (entries[tid] ?: emptyList()).map { if (it.id == e.id) it.copy(sending = true, failed = false) else it })
-        scope.launch { deliver(tid, e.text, cid, e.localImages, reply = e.replyParam) }
+        inLane(tid, e.localImages.isNotEmpty()) { deliver(tid, e.text, cid, e.localImages, reply = e.replyParam, up = takeUploads(tid, e.localImages)) }
     }
     /** Pictures as `message.send` and `thread.create` take them: name, mime and the bytes in base64. */
     private fun attachmentsJson(images: List<ByteArray>) = JSONArray(images.mapIndexed { i, b ->
-        val ext = when {
-            b.size >= 8 && b[0] == 0x89.toByte() && String(b, 1, 3, Charsets.US_ASCII) == "PNG" -> "png"
-            b.size >= 12 && String(b, 8, 4, Charsets.US_ASCII) == "WEBP" -> "webp"
-            else -> GifFormat.extOf(b)
+        val (ext, mime) = PictureUploads.kind(b)
+        JSONObject().put("name", PictureUploads.name(i, ext)).put("mime", mime).put("data", android.util.Base64.encodeToString(b, android.util.Base64.NO_WRAP)) })
+    // ---- pictures of a draft go up while it is written (feature `attachPictures`, PictureUploads.kt); an older hub gets them inside the message
+    private val hubLine = object : PictureUploads.Line {
+        private val client by lazy { http.newBuilder().callTimeout(60, TimeUnit.SECONDS).build() }
+        private var piece: okhttp3.Call? = null
+        /** a new socket: a piece still on the old line may hang there for long, it is asked for anew */
+        fun back() { piece?.cancel() }
+        override suspend fun post(u: PictureUpload, at: Int, piece: ByteArray, drop: Boolean): PictureUploads.Answer {
+            val l = link?.takeIf { hubKey() == u.hub } ?: throw java.io.IOException("another hub")
+            val e = { s: String -> android.net.Uri.encode(s) }
+            val q = "thread=${e(u.thread)}&key=${u.key}&name=${e(u.name)}&mime=${e(u.mime)}" + if (drop) "&drop=1" else "&of=${u.bytes.size}&at=$at"
+            val rb = Request.Builder().url(Pairing.http(l, "/attach", q, token = false) ?: throw java.io.IOException("no address"))
+                .post(okhttp3.RequestBody.run { piece.toRequestBody() })
+            Pairing.token(l)?.takeIf { it.isNotEmpty() }?.let { rb.header("Authorization", "Bearer $it") }
+            val c = client.newCall(rb.build()); if (!drop) this.piece = c
+            try {
+                return withContext(Dispatchers.IO) { runInterruptible { c.execute().use { r ->
+                    val j = runCatching { JSONObject(r.body?.string().orEmpty()) }.getOrNull()
+                    PictureUploads.Answer(r.code, if (j?.has("have") == true) j.optInt("have") else null)
+                } } }
+            } catch (x: CancellationException) { c.cancel(); throw x }
         }
-        val name = if (ext == "gif") "image-${i + 1}.gif" else "photo-${i + 1}.$ext"
-        val mime = if (ext == "jpg") "image/jpeg" else "image/$ext"
-        JSONObject().put("name", name).put("mime", mime).put("data", android.util.Base64.encodeToString(b, android.util.Base64.NO_WRAP)) })
-    private suspend fun deliver(tid: String, text: String, cid: String, images: List<ByteArray>, voice: JSONObject? = null, reply: Map<String, String>? = null) {
-        try {
+        override suspend fun pause(ms: Long) { val g = gen; val end = now() + ms; while (now() < end && !(gen != g && conn == Conn.ONLINE)) delay(250) }
+        override fun now() = android.os.SystemClock.elapsedRealtime()
+    }
+    private val uploads by lazy { PictureUploads(scope, hubLine, { hubKey().orEmpty() }) }
+    /** The composer's pictures changed: new ones start, those taken out end. */
+    fun picturesOfDraft(tid: String, images: List<ByteArray>) { if (has("attachPictures")) uploads.draft(tid, images) }
+    private fun takeUploads(tid: String, images: List<ByteArray>) = if (images.isNotEmpty() && has("attachPictures")) uploads.take(tid, images) else null
+    /** Messages of a thread behind one whose pictures still go up wait for it: they keep their order. */
+    private val lanes = HashMap<String, Job>()
+    private fun inLane(tid: String, pictures: Boolean, send: suspend () -> Unit) {
+        val before = lanes[tid]?.takeIf { it.isActive }
+        val job = scope.launch { before?.join(); send() }
+        if (pictures || before != null) { lanes[tid] = job; job.invokeOnCompletion { scope.launch { if (lanes[tid] === job) lanes.remove(tid) } } }
+    }
+    /** `up`: the pictures by their keys; null: inside the message. Only a message without picture bytes is sent again by itself. */
+    private suspend fun deliver(tid: String, text: String, cid: String, images: List<ByteArray>, voice: JSONObject? = null, reply: Map<String, String>? = null, up: List<PictureUpload>? = null) {
+        var keys = up; var gone = false
+        try { while (true) { try {
+            keys?.forEach { it.settled() }
+            if (keys?.any { it.state != PictureUpload.State.THERE } == true) keys = null
+            deliverOnce(tid, text, cid, images, voice, reply, keys); return
+        } catch (e: Refused) {
+            if (e.code == "attachment.gone" && !gone && keys != null) { gone = true; keys.forEach(uploads::again) } else throw e
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            val hub = keys?.firstOrNull()?.hub ?: throw e
+            delay(1_000); while (conn != Conn.ONLINE || hubKey() != hub) delay(250)
+        } } } catch (e: CancellationException) { throw e } catch (e: Exception) { notDelivered(tid, text, cid, images, reply, e) } finally { up?.let(uploads::release) }
+    }
+    private suspend fun deliverOnce(tid: String, text: String, cid: String, images: List<ByteArray>, voice: JSONObject?, reply: Map<String, String>?, keys: List<PictureUpload>?) {
             val p = JSONObject().put("thread", tid).put("text", text).put("clientId", cid)
             if (voice != null) p.put("voice", voice)
             if (reply != null) p.put("replyTo", JSONObject(reply))
-            if (images.isNotEmpty()) p.put("attachments", attachmentsJson(images))
+            if (keys != null) p.put("attachments", JSONArray(keys.map { JSONObject().put("key", it.key).put("name", it.name).put("mime", it.mime).put("bytes", it.bytes.size) }))
+            else if (images.isNotEmpty()) p.put("attachments", attachmentsJson(images))
             val r = call("message.send", p)
             val e = r.optJSONObject("entry")?.let(::parseEntry)
             // the pictures sent stay on this phone under the hub's ids: no fetch for what we just sent
             e?.attachments?.forEachIndexed { i, a -> if (i < images.size) pictures.put(a.id, images[i]) }
             e?.let { put(it, tid) }
             if (has("queue")) runCatching { loadQueue(tid) } // a far thread's message may be held (Sending/Unsent)
-        } catch (e: Refused) {
+    }
+    private fun notDelivered(tid: String, text: String, cid: String, images: List<ByteArray>, reply: Map<String, String>?, e: Exception) {
+        if (e is Refused) {
             // the hub said no: the words come back to the draft, with why
             entries = entries + (tid to (entries[tid] ?: emptyList()).filter { it.clientId != cid || !it.sending })
             refused(tid, text, e.message ?: Msg.android_hub_refused, reply)
-        } catch (e: Exception) {
+        } else {
             // the socket went: a text-only message waits in the outbox (sent again with the same clientId, so it posts once)
             val hub = hubKey()
             if (images.isEmpty() && hub != null) {
@@ -1596,6 +1641,7 @@ object DataClient {
             while (g == gen && conn == Conn.ONLINE) {
                 val hub = hubKey() ?: break
                 val it = outbox.next(hub) ?: break
+                lanes[it.thread]?.join()
                 try {
                     val p = JSONObject().put("thread", it.thread).put("text", it.text).put("clientId", it.clientId)
                     it.replyTo?.let { r -> p.put("replyTo", JSONObject(r)) }
