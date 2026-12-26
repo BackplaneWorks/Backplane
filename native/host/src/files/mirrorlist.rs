@@ -43,6 +43,8 @@ fn skipped(folder: &str) -> bool { matches!(folder, ".git" | "target" | "node_mo
 
 /// Whether an error leaves open what is there: anything but "it is not there".
 fn unread(e: &std::io::Error) -> bool { !matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) }
+/// What was read; else `whole` is no longer true, unless it is just not there.
+fn known<T>(r: std::io::Result<T>, whole: &mut bool) -> Option<T> { r.map_err(|e| *whole &= !unread(&e)).ok() }
 
 /// Every file of `root` the mirror keeps, by name, and whether every folder could be read. No file is opened, and the disk is asked about those files only, not about each file of the project.
 pub fn walk(root: &Path, kind: &Kind) -> (Vec<(String, PathBuf, Metadata)>, bool) {
@@ -50,18 +52,21 @@ pub fn walk(root: &Path, kind: &Kind) -> (Vec<(String, PathBuf, Metadata)>, bool
     let Ok(root) = crate::plat::fs::canonicalize(root) else { return (out, false) };
     let mut stack = vec![(root, String::new())];
     while let Some((dir, prefix)) = stack.pop() {
-        let rd = match std::fs::read_dir(&dir) { Ok(rd) => rd, Err(e) => { whole &= !unread(&e); continue } };
-        for ent in rd.flatten() {
+        let Some(rd) = known(std::fs::read_dir(&dir), &mut whole) else { continue };
+        #[cfg(test)] let rd = tests::breaks_off(&dir, rd);
+        for ent in rd {
+            // (a network drive that goes away in the middle of a folder says so here, not when the folder is opened)
+            let Some(ent) = known(ent, &mut whole) else { continue };
             let name = ent.file_name().to_string_lossy().into_owned();
             if skipped(&name) { continue }
             let rel = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
-            let Ok(what) = ent.file_type() else { continue };
+            let Some(what) = known(ent.file_type(), &mut whole) else { continue };
             if what.is_dir() {
                 let path = ent.path();
                 if !name.starts_with('.') && !crate::plat::tcc_protected_dir(&path) { stack.push((path, rel)) }
             } else if what.is_file() && (kind.takes)(&rel) {
                 let path = ent.path();
-                match std::fs::symlink_metadata(&path) { Ok(meta) => if meta.is_file() && meta.len() <= kind.max_file { out.push((rel, path, meta)) }, Err(e) => whole &= !unread(&e) }
+                if let Some(meta) = known(std::fs::symlink_metadata(&path), &mut whole) { if meta.is_file() && meta.len() <= kind.max_file { out.push((rel, path, meta)) } }
             }
         }
     }
@@ -232,6 +237,11 @@ pub(crate) mod tests {
         files.sort_by_cached_key(|f| key(&f.0)); files.truncate(kind.max); files.sort_by(|a, b| a.0.cmp(&b.0));
         Some(json!({"root": root.to_string_lossy(), "files": hashed(files, kind).0}))
     }
+    /// Folders whose listing ends with an error after one name.
+    static BREAKS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    pub fn breaks_off(dir: &Path, rd: std::fs::ReadDir) -> Box<dyn Iterator<Item = std::io::Result<std::fs::DirEntry>>> {
+        if BREAKS.lock().unwrap().iter().any(|b| b == dir) { Box::new(rd.take(1).chain([Err(std::io::Error::other("the drive went away"))])) } else { Box::new(rd) }
+    }
     fn put(root: &Path, rel: &str, text: &str) { let p = root.join(rel); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, text).unwrap() }
     fn tree(root: &Path, kind: &Kind) -> BTreeMap<String, String> { all(root, kind).into_iter().map(|e| (e.rel, e.sha256)).collect() }
     /// Exactly `n` files in `root`, by adding or removing `lib/f…`, and the owner's hash of the files.
@@ -313,6 +323,9 @@ pub(crate) mod tests {
                 mode(&what, m); let shut = std::fs::read(if what.is_dir() { own.join(&e) } else { what.clone() }).is_err(); let v = pull(false).await; mode(&what, back);
                 if shut { let v = v.unwrap(); assert_eq!((tree(here, kind) == before, v["cut"].is_null(), conflicts(&v)), (true, true, vec![e.as_str()]), "{} {m:o}: {v}", what.display()) }
             }
+            // the folder opens, and reading it breaks off after the first name
+            BREAKS.lock().unwrap().push(own.join("lib")); let v = pull(false).await; BREAKS.lock().unwrap().retain(|b| *b != own.join("lib")); let v = v.unwrap();
+            assert_eq!((tree(here, kind) == before, v["cut"].is_null(), conflicts(&v)), (true, true, vec![e.as_str()]), "{v}");
             pull(true).await.unwrap(); assert_eq!(read(here, &e).as_deref(), Some("theirs"));
         }
 
