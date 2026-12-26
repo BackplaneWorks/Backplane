@@ -56,32 +56,90 @@ export const BROWSER_KEY_BUTTONS: ReadonlyArray<readonly [label: string, key: st
   ["→", "ArrowRight"],
 ];
 
+function validPort(p: string): boolean {
+  if (!/^\d+$/.test(p)) return false;
+  const n = Number(p);
+  return n >= 1 && n <= 65535;
+}
+
+function parseIpv6Host(bracketed: string): { valid: boolean; local: boolean } {
+  try {
+    const u = new URL(`http://${bracketed}`);
+    if (
+      u.hostname.startsWith("[") &&
+      u.hostname.endsWith("]") &&
+      u.port === "" &&
+      u.pathname === "/" &&
+      u.search === "" &&
+      u.hash === ""
+    ) {
+      return { valid: true, local: u.hostname === "[::1]" || u.hostname === "[::]" };
+    }
+  } catch {
+    // invalid IPv6 literal
+  }
+  return { valid: false, local: false };
+}
+
+function parseHostPort(hp: string): { local: boolean; hasPort: boolean } | null {
+  if (!hp || hp.includes("\\") || hp.includes("@")) return null;
+  if (hp.startsWith("[")) {
+    const end = hp.indexOf("]");
+    if (end < 0) return null;
+    const ip = parseIpv6Host(hp.slice(0, end + 1));
+    if (!ip.valid) return null;
+    const rest = hp.slice(end + 1);
+    let hasPort = false;
+    if (rest) {
+      if (!rest.startsWith(":") || !validPort(rest.slice(1))) return null;
+      hasPort = true;
+    }
+    return { local: ip.local, hasPort };
+  }
+  if (hp.includes("[") || hp.includes("]")) return null;
+  const colon = hp.indexOf(":");
+  let host = hp;
+  let hasPort = false;
+  if (colon >= 0) {
+    host = hp.slice(0, colon);
+    const port = hp.slice(colon + 1);
+    if (!host || !validPort(port)) return null;
+    hasPort = true;
+  }
+  const lh = host.toLowerCase();
+  if (lh.startsWith(".")) return null;
+  const local =
+    lh === "localhost" ||
+    lh.endsWith(".localhost") ||
+    lh === "0.0.0.0" ||
+    /^127(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/.test(lh);
+  return { local, hasPort };
+}
+
 /**
  * Normalize a user-entered URL for `browser {op:"navigate", url}`.
- * Matches host `cef_url`: keeps http(s) and about:blank, prepends http:// for localhost/loopback/host:port,
- * prepends https:// for bare hosts, and rejects unsafe schemes (javascript:, file:, data:).
+ * Matches host `cef_url`: keeps http(s) and about:blank/credits, prepends http:// for localhost/loopback/host:port,
+ * prepends https:// for bare hosts, and rejects unsafe schemes (javascript:, file:, data:, mailto:).
+ * A colon after the host is part of the page (wiki/Special:Search).
  */
 export function normalizeBrowserUrl(raw: string): string {
   const s = raw.trim();
-  if (!s) return "";
+  if (!s || /[\s\x00-\x1f\x7f-\x9f]/.test(s)) return "";
   const lower = s.toLowerCase();
-  if (lower.startsWith("http://") || lower.startsWith("https://") || lower === "about:blank") {
+  if (lower === "about:blank" || lower === "about:credits") return lower;
+  if (lower.startsWith("http://") || lower.startsWith("https://")) {
+    const rest = s.slice(lower.startsWith("https://") ? 8 : 7);
+    const restAuth = rest.split(/[/?#]/)[0] ?? "";
+    if (restAuth.includes("\\")) return "";
+    const at = restAuth.indexOf("@");
+    const hostPort = at >= 0 ? restAuth.slice(at + 1) : restAuth;
+    if (!parseHostPort(hostPort)) return "";
     return s;
   }
-  const auth = s.split("/")[0] ?? "";
-  const host = auth.split(":")[0]?.toLowerCase() ?? "";
-  const isLocal =
-    host === "localhost" ||
-    host.endsWith(".localhost") ||
-    s.startsWith("127.") ||
-    s.startsWith("[::1]") ||
-    host === "0.0.0.0";
-  const portPart = auth.includes(":") ? auth.slice(auth.indexOf(":") + 1) : "";
-  const hasHostPort = portPart.length > 0 && /^\d+$/.test(portPart);
-  if (s.includes(" ") || (s.includes(":") && !isLocal && !hasHostPort)) {
-    return "";
-  }
-  return `${isLocal || hasHostPort ? "http://" : "https://"}${s}`;
+  const auth = s.split(/[/?#]/)[0] ?? "";
+  const parsed = parseHostPort(auth);
+  if (!parsed) return "";
+  return `${parsed.local || parsed.hasPort ? "http://" : "https://"}${s}`;
 }
 
 export interface BrowserTabItem {
