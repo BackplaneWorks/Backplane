@@ -90,7 +90,7 @@ impl BrowserPage {
         let remote = is_remote_browser(&base, &owner);
         let stop = Arc::new(AtomicBool::new(false)); let visible = Arc::new(AtomicBool::new(false)); let vis = visible.clone(); let asks: Arc<Asks> = Arc::default(); // fetches only after set_visible(true)
         let (wake, wake_rx) = std::sync::mpsc::sync_channel::<()>(1);
-        let (tx, rx) = async_channel::bounded::<Result<Option<Arc<RenderImage>>, String>>(2); // Ok(None): a good fetch of the frame already shown
+        let (tx, rx) = async_channel::bounded::<super::browser_shots::Msg>(2); // Ok(None): a good fetch of the frame already shown
         // with the `cef` feature and a usable runtime on a local hub, the page is embedded Chromium (cef_page.rs);
         // for a remote hub or far thread, drive the hub's own browser directly so agent and user share the same tabs and session
         #[cfg(feature = "cef")]
@@ -179,7 +179,7 @@ impl BrowserPage {
             while let Ok(msg) = rx.recv().await {
                 if weak.update(cx, |this, cx| {
                     match msg {
-                        Ok(Some(i)) => { if let Some(old) = this.image.replace(i) { this.retired.push(old); } this.status.clear(); this.open_error = None; this.bar.offline = false; }
+                        Ok(Some((i, ticket))) => { this.bar.ticket = ticket; if let Some(old) = this.image.replace(i) { this.retired.push(old); } this.status.clear(); this.open_error = None; this.bar.offline = false; }
                         Ok(None) => { this.status.clear(); this.open_error = None; this.bar.offline = false; }
                         Err(e) => { this.bar.offline = this.image.is_some(); this.status = e; }
                     }
@@ -406,12 +406,13 @@ pub fn page_shortcut(key: &str, shift: bool) -> Option<serde_json::Value> {
 /// The normal browser chrome over the hub's frames: back, forward, reload, an address field, tabs (select, close, new) and the person's mouse, wheel and keys on the page.
 /// Everything goes to the hub as `bots.browser` (the toolbar commands and the person's input; the first one takes the page over from the agent, and "Hand back"
 /// returns it), the tabs come back as the helper's `tabs` event (info `browser.tabs.<owner>`).
-pub struct Bar { pub(super) hub: tokio::sync::mpsc::Sender<crate::hub::Command>, pub(super) owner: String, wake: std::sync::mpsc::SyncSender<()>, asks: Arc<Asks>, tabs: Vec<(String, String, String, bool)>, pub(super) url: String, text: String, edit: bool, taken: bool, offline: bool, fresh: bool,
+pub struct Bar { pub(super) hub: tokio::sync::mpsc::Sender<crate::hub::Command>, pub(super) owner: String, wake: std::sync::mpsc::SyncSender<()>, asks: Arc<Asks>, /// of the picture that the next frame draws (browser_shots.rs)
+    ticket: u64, tabs: Vec<(String, String, String, bool)>, pub(super) url: String, text: String, edit: bool, taken: bool, offline: bool, fresh: bool,
     pub(super) context:super::frame_menu::ContextState, dragging: bool, last_drag: (u32, u32), last_drag_at: Option<Instant>,
     focus: FocusHandle, bar_focus: FocusHandle, bounds: Arc<std::sync::Mutex<Option<Bounds<Pixels>>>>, image: (f32, f32), sent_view: (u32, u32, u16), sent_at: Option<Instant> }
 impl Bar {
     fn new(cx: &mut Context<BrowserPage>, hub: tokio::sync::mpsc::Sender<crate::hub::Command>, owner: String, wake: std::sync::mpsc::SyncSender<()>, asks: Arc<Asks>) -> Self {
-        Bar { context:Default::default(), hub, owner, wake, asks, tabs: Vec::new(), url: String::new(), text: String::new(), edit: false, taken: false, offline: false, fresh: false, dragging: false, last_drag: (0, 0), last_drag_at: None, focus: cx.focus_handle(), bar_focus: cx.focus_handle(), bounds: Arc::default(), image: (1.0, 1.0), sent_view: (0, 0, 0), sent_at: None }
+        Bar { context:Default::default(), hub, owner, wake, asks, ticket: 0, tabs: Vec::new(), url: String::new(), text: String::new(), edit: false, taken: false, offline: false, fresh: false, dragging: false, last_drag: (0, 0), last_drag_at: None, focus: cx.focus_handle(), bar_focus: cx.focus_handle(), bounds: Arc::default(), image: (1.0, 1.0), sent_view: (0, 0, 0), sent_at: None }
     }
     fn rpc(&self, p: serde_json::Value) { self.rpc_tag(p, "browser"); }
     fn rpc_tag(&self, p: serde_json::Value, tag: &'static str) { let _ = self.hub.try_send(crate::hub::Command::Rpc("bots.browser".into(), crate::screens::settings::Secret(p), tag)); let _ = self.wake.try_send(()); }
@@ -511,7 +512,7 @@ impl Bar {
             }
         }
         let c = |n: &str| theme::color(light, n);
-        let focused = self.bar_focus.is_focused(window); let bounds = self.bounds.clone();
+        let focused = self.bar_focus.is_focused(window); let bounds = self.bounds.clone(); let (asks, ticket) = (self.asks.clone(), self.ticket);
         let tabs: Vec<chrome::TabView> = self.tabs.iter().map(|(id, title, url, on)| chrome::TabView { id: id.clone(), title: title.clone(), url: url.clone(), active: *on }).collect();
         let value = if focused && self.edit { self.text.clone() } else { self.url.clone() };
         let (header, strip) = chrome::render(tools, owner, &tabs, chrome::NavIn { light, value, focused, taken: self.taken && !self.offline, have: !self.tabs.is_empty() && !self.offline, loading: false, can_back: !self.offline, can_forward: !self.offline, bar_focus: &self.bar_focus }, window, cx,
@@ -522,7 +523,7 @@ impl Bar {
                     .child(crate::i18n::t("gpui.streamer.cover"))).into_any_element();
         }
         let view = div().id("browser-frame").flex_1().relative().overflow_hidden().track_focus(&self.focus)
-            .child(canvas(move |b, _, _| { *bounds.lock().unwrap() = Some(b); b }, |_, _, _, _| {}).absolute().size_full())
+            .child(canvas(move |b, _, _| { *bounds.lock().unwrap() = Some(b); b }, move |_, _, _, _| asks.drawn(ticket)).absolute().size_full())
             .child(content)
             .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, w, cx| {
                 w.focus(&this.bar.focus); this.bar.edit = false;
