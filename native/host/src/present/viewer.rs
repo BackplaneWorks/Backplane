@@ -3072,13 +3072,17 @@ fn memory_value(l: &super::layout::Layout, root: &str) -> Option<String> {
 /// tiles left applies nothing.
 fn memory_layout(st: &State, root: &str) -> Option<super::layout::Layout> {
     let raw = st.settings.get(&memory_key(root))?;
-    let mut l: super::layout::Layout = serde_json::from_str(raw).ok()?;
+    let l: super::layout::Layout = serde_json::from_str(raw).ok()?;
     // (the bound first: nothing is resolved, no git is started, for a layout that could not be applied anyway)
     if l.tiles().len() < 2 || l.tiles().len() > super::layout::MAX_TILES { return None }
     super::layout::check_invariants(&l).ok()?;
+    resolvable(l, root)
+}
+/// The layout without the tiles that cannot be drawn now: a live drawing's file exists (a Gerber set has members, a folder is there), a version's revision
+/// holds the file. None: fewer than two are left.
+fn resolvable(mut l: super::layout::Layout, root: &str) -> Option<super::layout::Layout> {
     let resolver = project_version_resolver(root);
     let budget = probe_budget(); // the operation's one budget: past it the rest count as unresolved
-    // every tile must resolve NOW: a live drawing's file exists (a Gerber set has members, a folder is there), a version's revision holds the file; the rest are left out
     for t in l.tiles().into_iter().cloned().collect::<Vec<_>>() {
         if t.unresolved_version || !tile_resolvable(root, &t, &resolver, &budget) {
             l = super::layout::close(&l, &t.id, None).ok()?;
@@ -3921,6 +3925,25 @@ fn apply_memory_inner(st: &State, hub: &str, session: &Value, client_id: Option<
         }
     }
     Some(commit_checked(st, hub, session, sel, &root, &mem, false, client_id.unwrap_or(0), locale))
+}
+
+/// The tiles a window brought back over a lost connection or a hub restart, looked at once before they are drawn: a tile whose file, folder or version is gone
+/// meanwhile is closed; with fewer than two left the one open page stays. None: nothing is gone (also a linked machine's thread, whose files are not here).
+pub fn reopened(st: &State, hub: &str, session: &Value, client_id: Option<u64>, locale: &str) -> Option<ViewOut> {
+    with_probe_budget(|| {
+        let sel = s(session, "sel");
+        if sel.is_empty() || sel.contains('~') || !st.threads.contains_key(sel) { return None }
+        let was = parse_stored_layout(&session["drafts"], sel).filter(|l| l.tiles().len() >= 2)?;
+        let root = root_of(st, sel);
+        if root.is_empty() { return None }
+        let left = resolvable(was.clone(), &root);
+        if left.as_ref() == Some(&was) { return None }
+        match left.map(|l| commit_checked(st, hub, session, sel, &root, &l, false, client_id.unwrap_or(0), locale)) {
+            // (what the project remembers is written when a person changes the tiles, not here)
+            Some(LayoutOut::Ok(mut o)) => { o.before.retain(|c| !c["text"].as_str().is_some_and(|x| x.contains("\"m\":\"setting.set\""))); Some(o) }
+            _ => Some(ViewOut { patch: json!({"drafts": {format!("@view.layout:{sel}"): ""}}), before: vec![], boards_look: false }),
+        }
+    })
 }
 
 /// `layout-forget`: the project's remembered layout is cleared.

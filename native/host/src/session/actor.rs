@@ -26,6 +26,9 @@ fn render_scratch(key: &str) -> bool { key.starts_with("@more.") || key == "@pil
 /// The info keys Actor.seed.view gives a thread the actor has shown no viewer for (Actor.seed.key).
 const VIEW_INFO: [&str; 5] = ["view.design:", "view.kind:", "view.path:", "view.sheet:", "view.tree:"];
 
+/// A layout a page may bring back: one the hub could have written itself (its invariants hold, no more tiles than it allows).
+fn whole_layout(t: &str) -> bool { use crate::present::layout::{Layout, MAX_TILES}; serde_json::from_str::<Layout>(t).is_ok_and(|l| (1..=MAX_TILES).contains(&l.tiles().len())) }
+
 #[derive(Default)]
 pub struct ViewActor { watch_order: u64, watched: Option<(String, Value, Value)>, view: String, target: Option<Value>, sel: Option<String>, away: BTreeMap<String, String>, page: Option<(String, Value, u64)>, local: Option<(String, Value, Value)>, held_drafts: Map<String, Value>, held_info: Map<String, Value>, rid: u64, panel: bool, hub_view: bool, reads: Vec<(Option<(String, Value)>, Value)>, bot: Option<(String, String)>,
     /// ids of the requests this view's commands told the client to send (`cmds` of type send), and of those the hub has since answered
@@ -122,9 +125,14 @@ impl ViewActor {
             for (k, v) in seed_info(ci) { i.insert(k, v); }
             // the viewer the person had open (#1225): a new connection (a reconnect to the same hub) is a fresh actor, and without the record
             // of what was on show its first picture says no viewer is open, which closes it. The page's own record is taken, bounded.
-            if thread_ok { for (k, n) in [(format!("@view:{th}"), 32), (format!("@view.file:{th}"), 4096), (format!("@files.dir:{th}"), 4096), (format!("@mech.part:{th}"), 4096), ("@view.at".to_string(), 4096)] {
+            if thread_ok { for (k, n) in [(format!("@view:{th}"), 32), (format!("@view.file:{th}"), 4096), (format!("@files.dir:{th}"), 4096), (format!("@mech.part:{th}"), 4096), ("@view.at".to_string(), 4096),
+                // the tiles, with what the focused one shows (its board, sheet or Gerber set), and that the project's remembered layout had its turn in this window
+                (format!("@view.board:{th}"), 4096), (format!("@view.sheet:{th}"), 4096), (format!("@view.gerbers:{th}"), 32), (format!("@view.mem:{th}"), 32)] {
                 if let Some(t) = cd.get(&k).and_then(|v| within(v, n)).filter(|t| !t.is_empty()) { d.insert(k, json!(t)); }
-            } }
+            }
+                let k = format!("@view.layout:{th}");
+                if let Some(t) = cd.get(&k).and_then(|v| within(v, 65536)).filter(|t| whole_layout(t)) { d.insert(k, json!(t)); }
+            }
             drafts = d; info = i;
         } else {
             let mut d = self.held_drafts.clone();
@@ -462,6 +470,21 @@ mod tests {
         assert_eq!((s["drafts"]["@view:t1"].as_str(), s["drafts"]["@view.at"].as_str(), s["drafts"]["@view.file:t1"].as_str()), (Some("board"), Some("0|/p|"), Some("a.kicad_pcb")));
         assert!(!has(&s, "@view:t2"), "another thread's record is not taken");
         let none = ViewActor::default().input("v1", &req("thread", "t1")); assert!(!has(&none, "@view:t1"));
+    }
+
+    /// A new connection keeps the window's own tiles, not only the page of the focused one; a layout the hub could not have written is not taken.
+    #[test] fn a_reconnect_keeps_the_tiles_in_its_first_session() {
+        let tile = |i: usize| json!({"type": "tile", "id": format!("t{i}"), "kind": "files", "source": ""});
+        let tiles = |n: usize| { let root = (2..=n).fold(tile(1), |a, i| json!({"type": "split", "id": format!("s{i}"), "axis": "row", "ratio": 0.5, "a": a, "b": tile(i)})); json!({"version": 1, "root": root, "focus": "t1"}).to_string() };
+        let taken = |l: &str| { let r = json!({"target": {"kind": "thread", "id": "t1"}, "session": {"drafts": {"@view:t1": "board", "@view.layout:t1": l, "@view.board:t1": "b.kicad_pcb", "@view.sheet:t1": "s.kicad_sch", "@view.gerbers:t1": "1", "@view.mem:t1": "1", "@view.layout:t2": l}}}); ViewActor::default().input("v1", &r)["drafts"].clone() };
+        let two = tiles(2); let d = taken(&two);
+        assert_eq!(d["@view.layout:t1"], json!(two));
+        assert_eq!((d["@view.board:t1"].as_str(), d["@view.sheet:t1"].as_str(), d["@view.gerbers:t1"].as_str(), d["@view.mem:t1"].as_str()), (Some("b.kicad_pcb"), Some("s.kicad_sch"), Some("1"), Some("1")));
+        assert!(d.get("@view.layout:t2").is_none(), "another thread's record is not taken");
+        assert!(taken(&tiles(crate::present::layout::MAX_TILES)).get("@view.layout:t1").is_some());
+        for bad in [tiles(crate::present::layout::MAX_TILES + 1), "{}".into(), "not json".into(), two.replace("\"focus\":\"t1\"", "\"focus\":\"t9\""), two.replacen("\"source\":\"\"", "\"source\":\"../x\"", 1), format!("{two}{}", " ".repeat(65536))] {
+            let d = taken(&bad); assert!(d.get("@view.layout:t1").is_none(), "{bad:.80}"); assert_eq!(d["@view:t1"], "board", "one page is left");
+        }
     }
 
     #[test] fn the_policys_local_memory_stays_with_the_view_and_never_reaches_the_client() {
