@@ -1947,6 +1947,7 @@ fn op_doc(v: &str) -> Option<&'static describe::OpDoc> { describe::all(EXTRA).fi
 fn unknown_op(op: &Value) -> String { let keys: Vec<&str> = op.as_object().into_iter().flat_map(|o| o.keys().map(String::as_str)).collect(); describe::unknown_op(&keys, &verbs().collect::<Vec<_>>()) }
 mod route;
 mod placement;
+mod power;
 fn verb(op: &Value) -> &'static str { op.as_object().and_then(|o| verbs().find(|v| o.contains_key(*v))).unwrap_or("") }
 /// A selector from an op's target: an object as it is; text or a list of texts are references of the document's parts.
 fn selector(target: &Value, board: bool) -> Value {
@@ -2273,7 +2274,7 @@ impl Run<'_> {
     /// and a symbol's `pins: {pin: net}` made into what joins each pin to its net: a short wire and the net's power symbol (`power:GND`),
     /// or a label where the power library has no such symbol.
     async fn expand(&mut self, op: &Value, list: Vec<Value>) -> Result<Vec<Value>, String> {
-        let mut out = vec![];
+        let mut out = vec![]; let mut power = power::Power::default();
         for mut it in list {
             let sheet = self.sheet(if it["sheet"].is_null() { &op["sheet"] } else { &it["sheet"] }).await?;
             // pins as points
@@ -2314,7 +2315,9 @@ impl Run<'_> {
                 if self.pwr.is_none() { self.pwr = Some(self.items("symbol").await?.iter().filter_map(|(s, _)| text2(&s["reference_field"]).strip_prefix("#PWR").and_then(|n| n.parse::<u64>().ok())).max().unwrap_or(0)) }
                 let n = self.pwr.unwrap() + 1;
                 let mut sym = json!({"symbol": {"lib": format!("power:{net}"), "at": [q.0, q.1], "ref": format!("#PWR{n:03}")}}); if !it["sheet"].is_null() { sym["sheet"] = it["sheet"].clone() }
-                match self.symbol_template(&sym, &sheet).await {
+                // (a net that is no power symbol is not asked for: KiCad loads every library before it says so)
+                let placed = if power.lacks(self.c, net).await { Err("not found".to_string()) } else { self.symbol_template(&sym, &sheet).await };
+                match placed {
                     Ok(pt) => { self.pwr = Some(n); self.templates.insert(sym.to_string(), pt); out.push(sym) }
                     Err(e) if e.contains("not found") => { let mut l = json!({"label": {"text": net, "at": [q.0, q.1]}}); if !it["sheet"].is_null() { l["sheet"] = it["sheet"].clone() } out.push(l) }
                     Err(e) => return Err(e) }
@@ -4223,6 +4226,32 @@ mod tests {
     fn sent(f: &Fake, ty: &str) -> Value { f.log.lock().unwrap().iter().find(|(t, _)| t == ty).map(|(_, m)| m.clone()).unwrap_or(Value::Null) }
     fn go(f: &Fake, a: Value) -> Result<Value, String> { go_on(f, "/p/b.kicad_pcb", a) }
     fn go_on(f: &Fake, path: &str, a: Value) -> Result<Value, String> { tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap().block_on(run(f, path, &a)) }
+
+    /// A KiCad that says where its `power` library is (its table's row), and counts what it is asked to place.
+    struct Tabled { kicad: Fake, rows: Value }
+    impl Call for Tabled {
+        fn call<'a>(&'a self, ty: &'a str, msg: Value) -> Fut<'a> { Box::pin(async move { if ty.ends_with(".GetLibraryTable") { return Ok(json!({"rows": self.rows})) } self.kicad.call(ty, msg).await }) }
+    }
+    /// A signal net on a pin gets its label without KiCad being asked for `power:<net>`: the first name it lacks makes it load every
+    /// library. A power symbol, a name written almost like one, and any name while the library cannot be read are asked for as before.
+    #[test] fn a_net_that_is_no_power_symbol_is_not_asked_for() {
+        let d = std::env::temp_dir().join(format!("bp-kedit-power-{}", std::process::id())); std::fs::create_dir_all(&d).unwrap(); let lib = d.join("mine.kicad_sym");
+        std::fs::write(&lib, "(kicad_symbol_lib (version 20241209)\n(symbol \"GND\" (power))\n)\n").unwrap();
+        let row = |uri: &std::path::Path, kind: &str| json!([{"nickname": "Device", "uri": "/x", "plugin_type": "KiCad"}, {"nickname": "power", "uri": uri.to_string_lossy(), "plugin_type": kind}]);
+        let tried = |rows: Value, a: &str, b: &str| { let k = Tabled { kicad: fake(None), rows };
+            let ops = json!({"ops": [{"add": [{"symbol": {"lib": "Device:D", "ref": "D7", "at": [10, 20], "pins": {"1": a, "2": b}}}]}]});
+            tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap().block_on(run(&k, "/p/b.kicad_sch", &ops)).unwrap();
+            let asked: Vec<String> = k.kicad.log.lock().unwrap().iter().filter(|(t, m)| t == "PlaceSymbolFromLibrary" && m["lib_id"]["library_nickname"] == "power").map(|(_, m)| m["lib_id"]["entry_name"].as_str().unwrap().to_string()).collect();
+            let loads = names(&k.kicad).iter().filter(|n| *n == "LoadAllLibraries").count(); (asked, loads, sent(&k.kicad, "CreateItems")["items"].clone()) };
+        let (asked, loads, items) = tried(row(&lib, "KiCad"), "SDA", "GND");
+        assert_eq!((asked, loads), (vec!["GND".to_string()], 0));
+        // what is drawn is the same as when KiCad is asked: no table, a table without the row, no file, another kind of library
+        for rows in [Value::Null, json!([]), row(&d.join("gone.kicad_sym"), "KiCad"), row(&lib, "Legacy")] {
+            let (asked, loads, same) = tried(rows, "SDA", "GND"); assert_eq!((asked, loads), (vec!["SDA".to_string(), "GND".to_string()], 1)); assert_eq!(same, items);
+        }
+        assert_eq!(tried(row(&lib, "KiCad"), "gnd", "~{GND}").0, ["gnd", "~{GND}"], "KiCad says whether that is its GND");
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     /// ch.kicad_sch is used by /A/ and /B/: its one symbol is U201 in A and U301 in B.
     struct Repeated { texts: Vec<String>, log: Mutex<Vec<(String, Value)>> }
