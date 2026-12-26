@@ -911,7 +911,104 @@ pub async fn report_of_cached(hub: &Arc<Hub>, path: &str) -> Option<Value> {
     report_of(hub, path).await
 }
 /// The root schematic of the project `path` belongs to (a sub-sheet is checked and netlisted through its root).
-fn root_sch(path: &str) -> String { let pro = ipc::pro_of(path); let root = format!("{}.kicad_sch", pro.trim_end_matches(".kicad_pro")); if !pro.is_empty() && Path::new(&root).exists() { root } else { path.to_string() } }
+pub(super) fn root_sch(path: &str) -> String { let pro = ipc::pro_of(path); let root = format!("{}.kicad_sch", pro.trim_end_matches(".kicad_pro")); if !pro.is_empty() && Path::new(&root).exists() { root } else { path.to_string() } }
+
+/// A path as kicad-cli is given it. Windows: forward slashes and no `\\?\` lead, because a netlist exported from a path with
+/// backslashes only can lose every child sheet and still exit 0. Elsewhere a backslash is part of a name, so the path stays as it is.
+fn cli_path(path: &str) -> String { cli_path_in(path, cfg!(windows)) }
+fn cli_path_in(path: &str, windows: bool) -> String { if windows { super::sch_tool::norm(path) } else { path.to_string() } }
+/// Whether a file's bytes are one whole schematic: `(kicad_sch ...)` with every bracket closed (brackets inside quotes do not count).
+fn whole_schematic(b: &[u8]) -> bool { b.trim_ascii_start().starts_with(b"(kicad_sch") && super::sexpr::forms(b).is_some() }
+/// What a schematic's netlist must hold: a row for each use of a sheet, and the references placed for the board.
+#[derive(Debug, Default, PartialEq)]
+struct Drawn { sheets: usize, refs: std::collections::BTreeSet<String> }
+/// One sheet file, as `drawn` needs it.
+#[derive(Default)]
+struct SheetFile { uuid: String, subs: Vec<(String, PathBuf, bool)>, parts: Vec<(bool, Vec<(String, String)>)> }
+/// The whole hierarchy under `root`, or which sheet file is missing or damaged. KiCad's netlist export leaves out a sheet it cannot
+/// load and exits 0 with no message, and an import of that netlist would take the sheet's parts for deleted ones. A child's name is
+/// read as KiCad reads it: from the folder of the sheet naming it, with either slash, and with no variables.
+fn drawn(root: &str) -> Result<Drawn, String> {
+    let key = |f: &Path| crate::plat::fs::canonicalize(f).unwrap_or_else(|_| f.to_path_buf());
+    let mut files = HashMap::<PathBuf, SheetFile>::new();
+    let mut todo = vec![(PathBuf::from(root), String::new())];
+    while let Some((file, from)) = todo.pop() {
+        // one file under two spellings (`a.kicad_sch`, `../sub/a.kicad_sch`) is read once
+        if files.contains_key(&key(&file)) { continue }
+        let bad = |why: String| {
+            let named = if from.is_empty() { String::new() } else { format!(" (named by {from})") };
+            Err(format!("the schematic is incomplete: sheet file {}{named} {why}. The netlist could lack that sheet's parts and nets, so it was not exported. Restore the file, or correct or delete the sheet that names it, then try again", file.display()))
+        };
+        let bytes = match std::fs::read(&file) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return bad("is missing".into()),
+            Err(e) => return bad(format!("cannot be read ({e})")),
+        };
+        if !whole_schematic(&bytes) { return bad("is damaged or is not a KiCad schematic".into()) }
+        let x = super::sexpr::parse(&bytes);
+        let dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
+        let mut f = SheetFile { uuid: x.attr("uuid").into(), ..Default::default() };
+        for s in x.all("sheet") {
+            let name = super::schematic::sheet_prop(s, "Sheetfile", "Sheet file");
+            if name.is_empty() { continue }
+            let child = dir.join(name.replace('\\', "/"));
+            f.subs.push((s.attr("uuid").into(), key(&child), s.attr("on_board") != "no"));
+            todo.push((child, file.display().to_string()));
+        }
+        // a rule area can keep the parts it touches off the board: which ones is KiCad's to say, so none of this sheet's are asked for
+        let area = x.all("rule_area").any(|a| a.attr("on_board") == "no");
+        for s in x.all("symbol") {
+            let uses = s.get("instances").all("project").flat_map(|p| p.all("path")).map(|p| (p.arg(0).to_string(), p.attr("reference").to_string())).collect();
+            f.parts.push((!area && s.attr("on_board") != "no", uses));
+        }
+        files.insert(key(&file), f);
+    }
+    // each use of each sheet; a sheet inside itself, or more uses than any design has, is left to KiCad
+    let (mut out, mut off) = (Drawn::default(), std::collections::BTreeSet::new());
+    let top = key(Path::new(root));
+    let mut uses = vec![(vec![top.clone()], format!("/{}", files[&top].uuid), true)];
+    while let Some((line, path, on)) = uses.pop() {
+        out.sheets += 1;
+        if out.sheets > 5000 { return Ok(Drawn::default()) }
+        let f = &files[&line[line.len() - 1]];
+        for (placed, refs) in &f.parts {
+            // `#PWR01`: a power symbol or flag, never in a netlist
+            let Some((_, r)) = refs.iter().find(|(p, r)| *p == path && !r.is_empty() && !r.starts_with('#')) else { continue };
+            if on && *placed { out.refs.insert(r.clone()); } else { off.insert(r.clone()); }
+        }
+        for (id, child, placed) in &f.subs {
+            if line.contains(child) { return Ok(Drawn::default()) }
+            let mut line = line.clone(); line.push(child.clone());
+            uses.push((line, format!("{path}/{id}"), on && *placed));
+        }
+    }
+    out.refs.retain(|r| !off.contains(r));
+    Ok(out)
+}
+/// Why an exported netlist is not its schematic's, None when it holds all of `want`.
+fn netlist_lacks(net: &[u8], want: &Drawn) -> Option<String> {
+    let x = super::sexpr::parse(net);
+    let sheets = x.get("design").all("sheet").count();
+    if sheets < want.sheets { return Some(format!("it has {sheets} of the schematic's {} sheets", want.sheets)) }
+    let has: std::collections::HashSet<&str> = x.get("components").all("comp").map(|c| c.attr("ref")).collect();
+    let lost: Vec<&str> = want.refs.iter().map(String::as_str).filter(|r| !has.contains(r)).collect();
+    if !lost.is_empty() {
+        let more = if lost.len() > 8 { format!(" and {} more", lost.len() - 8) } else { String::new() };
+        return Some(format!("it lacks parts the schematic has: {}{more}", lost[..lost.len().min(8)].join(", ")))
+    }
+    (!netlist_has_its_nets(&x)).then(|| "it has parts but no nets".into())
+}
+/// An exported netlist with parts that have pins has nets too: KiCad gives every unconnected pin one. Parts without pins (mounting
+/// holes, logos) may stand alone. A part whose library part is not listed counts as one with pins.
+fn netlist_has_its_nets(x: &super::sexpr::Sx) -> bool {
+    if x.all("nets").any(|n| n.all("net").next().is_some()) { return true }
+    let mut without_pins = std::collections::HashSet::new();
+    for p in x.all("libparts").flat_map(|l| l.all("libpart")) {
+        if p.all("pins").any(|p| p.all("pin").next().is_some()) { return false }
+        without_pins.insert((p.attr("lib"), p.attr("part")));
+    }
+    x.all("components").flat_map(|c| c.all("comp")).all(|c| { let l = c.get("libsource"); without_pins.contains(&(l.attr("lib"), l.attr("part"))) })
+}
 
 /// The background check's finished findings for this document, as kicad-cli's JSON would carry them (`"lib": false` when the run kept
 /// no library rules, as the background's do not), when the last run is of the exact files on disk right now: fresh (its revision
@@ -951,7 +1048,7 @@ pub async fn netlist_of(hub: &Arc<Hub>, path: &str) -> Option<Value> {
     let rt = ipc::runtime(hub).await; if rt.cli.is_empty() { return None }
     let dir = cache_dir(hub); let _ = std::fs::create_dir_all(&dir);
     let out = dir.join(format!("edit-{}-{}.xml", std::process::id(), ks::digest(&format!("{path}{:?}", std::time::Instant::now()))));
-    let argv: Vec<String> = [rt.cli.as_str(), "sch", "export", "netlist", "--format", "kicadxml", "-o", &out.to_string_lossy(), &root_sch(path)].iter().map(|s| s.to_string()).collect();
+    let argv: Vec<String> = [rt.cli.as_str(), "sch", "export", "netlist", "--format", "kicadxml", "-o", &cli_path(&out.to_string_lossy()), &cli_path(&root_sch(path))].iter().map(|s| s.to_string()).collect();
     let mut cmd = low_priority(&argv);
     cmd.kill_on_drop(true).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     let done = tokio::time::timeout(Duration::from_secs(90), async { cmd.spawn().ok()?.wait().await.ok() }).await;
@@ -963,12 +1060,14 @@ pub async fn netlist_of(hub: &Arc<Hub>, path: &str) -> Option<Value> {
 pub async fn export_netlist(hub: &Arc<Hub>, sch_path: &str) -> Result<String, String> {
     let rt = ipc::runtime(hub).await;
     if rt.cli.is_empty() { return Err("kicad-cli is not available to export a netlist from the schematic".into()) }
-    let src = root_sch(sch_path);
+    let src = cli_path(&root_sch(sch_path));
     if !Path::new(&src).is_file() { return Err(format!("schematic not found: {src}")) }
+    let root = src.clone();
+    let want = tokio::task::spawn_blocking(move || drawn(&root)).await.map_err(|e| e.to_string())??;
     let dir = cache_dir(hub);
     let _ = std::fs::create_dir_all(&dir);
     let out = dir.join(format!("import-{}-{}.net", std::process::id(), ks::digest(&format!("{src}{:?}", std::time::Instant::now()))));
-    let argv: Vec<String> = [rt.cli.as_str(), "sch", "export", "netlist", "--format", "kicadsexpr", "-o", &out.to_string_lossy(), &src].iter().map(|s| s.to_string()).collect();
+    let argv: Vec<String> = [rt.cli.as_str(), "sch", "export", "netlist", "--format", "kicadsexpr", "-o", &cli_path(&out.to_string_lossy()), &src].iter().map(|s| s.to_string()).collect();
     let mut cmd = low_priority(&argv);
     cmd.kill_on_drop(true).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     let output = tokio::time::timeout(Duration::from_secs(90), cmd.output()).await
@@ -978,6 +1077,12 @@ pub async fn export_netlist(hub: &Arc<Hub>, sch_path: &str) -> Result<String, St
         let _ = std::fs::remove_file(&out);
         let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(format!("kicad-cli sch export netlist failed: {}", if err.is_empty() { output.status.to_string() } else { err }));
+    }
+    let made = out.clone();
+    let lacks = tokio::task::spawn_blocking(move || std::fs::read(&made).map_or_else(|e| Some(format!("it cannot be read ({e})")), |b| netlist_lacks(&b, &want))).await.unwrap_or_else(|e| Some(e.to_string()));
+    if let Some(why) = lacks {
+        let _ = std::fs::remove_file(&out);
+        return Err(format!("the netlist kicad-cli exported from {src} is incomplete, so it was not used: {why}"));
     }
     Ok(out.to_string_lossy().into_owned())
 }
@@ -1371,6 +1476,55 @@ pub(crate) fn pretend_unsaved_drc(pro: &str, title: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn a_windows_path_reaches_kicad_cli_with_forward_slashes() {
+        for (p, want) in [(r"C:\p\main.kicad_sch", "C:/p/main.kicad_sch"), (r"C:\p/main.kicad_sch", "C:/p/main.kicad_sch"), (r"\\?\C:\p\main.kicad_sch", "C:/p/main.kicad_sch"), ("C:/p/main.kicad_sch", "C:/p/main.kicad_sch")] {
+            assert_eq!(cli_path_in(p, true), want);
+        }
+        assert_eq!(cli_path_in(r"/p/a\b.kicad_sch", false), r"/p/a\b.kicad_sch");
+    }
+    #[test] fn a_netlist_is_exported_only_from_a_whole_hierarchy() {
+        let d = crate::plat::tmp::dir("checkrun-sheets"); let at = |f: &str| d.join(f);
+        let sheet = |key: &str, f: &str| format!("(kicad_sch (title \"a ) b\") (sheet (property \"Sheetname\" \"S\") (property \"{key}\" \"{f}\")))");
+        std::fs::create_dir(at("sub")).unwrap();
+        // the root names sub/a (as Windows writes it), which names b beside itself with the old key; b names a again
+        std::fs::write(at("r.kicad_sch"), sheet("Sheetfile", r"sub\\a.kicad_sch")).unwrap();
+        std::fs::write(at("sub/a.kicad_sch"), sheet("Sheet file", "b.kicad_sch")).unwrap();
+        std::fs::write(at("sub/b.kicad_sch"), sheet("Sheetfile", "../sub/a.kicad_sch")).unwrap();
+        let root = at("r.kicad_sch").to_string_lossy().into_owned();
+        assert_eq!(drawn(&root), Ok(Drawn::default()), "a sheet inside itself is left to KiCad");
+        let says = |file: &str, by: &str, why: &str| { let e = drawn(&root).unwrap_err(); assert!(e.contains(file) && e.contains(by) && e.contains(why), "{e}") };
+        // two levels down: damaged in each way KiCad drops without a word, then missing
+        for text in ["", "hello", "(kicad_sch (sheet"] { std::fs::write(at("sub/b.kicad_sch"), text).unwrap(); says("b.kicad_sch", "a.kicad_sch", "damaged") }
+        std::fs::remove_file(at("sub/b.kicad_sch")).unwrap(); says("b.kicad_sch", "a.kicad_sch", "is missing");
+        std::fs::remove_file(at("sub/a.kicad_sch")).unwrap(); says("a.kicad_sch", "r.kicad_sch", "is missing");
+    }
+    #[test] fn a_netlist_without_its_schematics_sheets_or_parts_is_not_used() {
+        let d = crate::plat::tmp::dir("checkrun-drawn"); let at = |f: &str| d.join(f);
+        let part = |r: &str, more: &str, paths: &[&str]| format!("(symbol {more} (instances (project \"p\" {})))", paths.iter().enumerate().map(|(i, p)| format!("(path \"{p}\" (reference \"{r}{}\") (unit 1))", i + 1)).collect::<String>());
+        let sheet = |id: &str, more: &str| format!("(sheet {more} (uuid \"{id}\") (property \"Sheetfile\" \"c.kicad_sch\"))");
+        // the child is used three times, once kept off the board; the root has a fiducial, a power symbol, a part kept off the board
+        // and one of another project's
+        std::fs::write(at("r.kicad_sch"), format!("(kicad_sch (uuid \"r\") {} {} {} {} {} {} {})", part("FID", "", &["/r"]), part("#PWR", "", &["/r"]), part("X", "(on_board no)", &["/r"]), part("Z", "", &["/other"]), sheet("a", ""), sheet("b", ""), sheet("c", "(on_board no)"))).unwrap();
+        std::fs::write(at("c.kicad_sch"), format!("(kicad_sch (uuid \"q\") {})", part("R", "", &["/r/a", "/r/b", "/r/c"]))).unwrap();
+        let want = drawn(&at("r.kicad_sch").to_string_lossy()).unwrap();
+        assert_eq!(want, Drawn { sheets: 4, refs: ["FID1", "R1", "R2"].map(String::from).into() });
+        let net = |sheets: usize, refs: &[&str]| format!("(export (design {}) (components {}) (libparts) (nets (net (code \"1\"))))", "(sheet (name \"/\"))".repeat(sheets), refs.iter().map(|r| format!("(comp (ref \"{r}\"))")).collect::<String>());
+        assert_eq!(netlist_lacks(net(4, &["FID1", "R1", "R2"]).as_bytes(), &want), None);
+        // what a backslash path gave on Windows: the root's fiducials and holes, no pins, no nets, one sheet
+        assert_eq!(netlist_lacks(b"(export (design (sheet (name \"/\"))) (components (comp (ref \"FID1\") (libsource (lib \"M\") (part \"F\")))) (libparts (libpart (lib \"M\") (part \"F\") (pins))) (nets))", &want).unwrap(), "it has 1 of the schematic's 4 sheets");
+        assert_eq!(netlist_lacks(net(4, &["FID1", "R1"]).as_bytes(), &want).unwrap(), "it lacks parts the schematic has: R2");
+        // a rule area that keeps parts off the board: only the sheets are compared
+        std::fs::write(at("c.kicad_sch"), format!("(kicad_sch (uuid \"q\") (rule_area (on_board no)) {})", part("R", "", &["/r/a", "/r/b", "/r/c"]))).unwrap();
+        assert_eq!(drawn(&at("r.kicad_sch").to_string_lossy()).unwrap(), Drawn { sheets: 4, refs: ["FID1"].map(String::from).into() });
+    }
+    #[test] fn a_netlist_with_pins_but_no_nets_is_not_used() {
+        let net = |comps: &str, parts: &str, nets: &str| format!("(export (version \"E\") (components {comps}) (libparts {parts}) (nets {nets}))");
+        let comp = "(comp (ref \"R1\") (libsource (lib \"D\") (part \"R\")))";
+        let (pins, none) = ("(libpart (lib \"D\") (part \"R\") (pins (pin (num \"1\"))))", "(libpart (lib \"D\") (part \"R\"))");
+        for (c, p, n, ok) in [(comp, pins, "(net (code \"1\") (name \"A\"))", true), (comp, pins, "", false), (comp, "", "", false), (comp, none, "", true), ("", "", "", true)] {
+            assert_eq!(netlist_lacks(net(c, p, n).as_bytes(), &Drawn::default()).is_none(), ok, "{c} {p} {n}");
+        }
+    }
     #[test] fn human_edits_only_age_editor_results_until_run_is_requested() {
         let pro = "/checkrun-test/edits/a.kicad_pro";
         let mut p = Proj::default();

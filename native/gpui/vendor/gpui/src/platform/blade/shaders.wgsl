@@ -980,17 +980,18 @@ fn fs_shadow(input: ShadowVarying) -> @location(0) vec4<f32> {
 
 // --- path rasterization --- //
 
-// Backplane (PATCH.md): a vertex names its path; the path's colour and bounds are held once a path, not in every vertex.
+// Backplane (PATCH.md): the instance names the path. Its colour, bounds and place on the screen are held once a path,
+// so vertices that stay the same can stay on the GPU while the camera moves.
 struct PathRasterizationVertex {
     xy_position: vec2<f32>,
     st_position: vec2<f32>,
-    path_id: u32,
-    pad: u32,
 }
 
 struct PathRasterizationPath {
     color: Background,
     bounds: Bounds,
+    offset: vec2<f32>,
+    scale: vec2<f32>,
 }
 
 var<storage, read> b_path_vertices: array<PathRasterizationVertex>;
@@ -1005,15 +1006,16 @@ struct PathRasterizationVarying {
 }
 
 @vertex
-fn vs_path_rasterization(@builtin(vertex_index) vertex_id: u32) -> PathRasterizationVarying {
+fn vs_path_rasterization(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) path_id: u32) -> PathRasterizationVarying {
     let v = b_path_vertices[vertex_id];
-    let path = b_path_data[v.path_id];
+    let path = b_path_data[path_id];
+    let xy_position = (v.xy_position + path.offset) * path.scale;
 
     var out = PathRasterizationVarying();
-    out.position = to_device_position_impl(v.xy_position);
+    out.position = to_device_position_impl(xy_position);
     out.st_position = v.st_position;
-    out.path_id = v.path_id;
-    out.clip_distances = distance_from_clip_rect_impl(v.xy_position, path.bounds);
+    out.path_id = path_id;
+    out.clip_distances = distance_from_clip_rect_impl(xy_position, path.bounds);
     return out;
 }
 

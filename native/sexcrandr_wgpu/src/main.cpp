@@ -24,6 +24,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 #include <string>
 #include <vector>
 #ifdef _WIN32
@@ -31,10 +32,14 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <fcntl.h>
+#include <io.h>
 #else
 #include <poll.h>
 #include <unistd.h>
 #endif
+
+#include <stb_image_write.h>
 
 using namespace sexcrandr;
 using namespace sexcrandr::wgpu_app;
@@ -175,6 +180,167 @@ RenderSettings settingsFromJson(const Json& s, const Json& schema, const SceneMa
     return rs;
 }
 
+// Screen-space pan by fractions of the view height, so the board follows the pointer.
+void panCamera(CameraState& camera, float aspect, float dx, float dy) {
+    const float focalEff = camera.focalLengthMm * std::min(1.0f, aspect / 1.5f);
+    const float worldPerHeight = camera.distanceM * 24.0f / std::max(1.0f, focalEff);
+    const float yaw = camera.yawDeg * kDeg2Rad;
+    const float pitch = std::clamp(camera.pitchDeg, -89.5f, 89.5f) * kDeg2Rad;
+    const Vec3 baseEye = camera.targetOffset + Vec3{
+        camera.distanceM * std::cos(pitch) * std::sin(yaw),
+        camera.distanceM * std::sin(pitch),
+        camera.distanceM * std::cos(pitch) * std::cos(yaw),
+    };
+    const Vec3 baseUp{-std::sin(yaw) * std::sin(pitch), std::cos(pitch),
+                      -std::cos(yaw) * std::sin(pitch)};
+    const Vec3 camFwd = normalize(camera.targetOffset - baseEye);
+    const float roll = camera.rollDeg * kDeg2Rad;
+    const Vec3 camRight = normalize(cross(camFwd, baseUp)) * std::cos(roll) + baseUp * std::sin(roll);
+    const Vec3 camUp = cross(camRight, camFwd);
+    // Drag right (dx>0) -> board moves right -> target moves left (-camRight)
+    // Drag down  (dy>0) -> board moves down  -> target moves up   (+camUp)
+    camera.targetOffset += (camUp * dy - camRight * dx) * worldPerHeight;
+}
+
+// ---- Streamed session (--serve) ----
+// Text commands on stdin, one per line. On stdout a `frame` header line is
+// followed by that many bytes of JPEG. The hub relays both to a browser.
+void writeFrame(const std::vector<uint8_t>& rgba, uint32_t w, uint32_t h, uint32_t samples,
+                const CameraState& cam, const std::string& shot) {
+    std::vector<uint8_t> jpeg;
+    jpeg.reserve(w * h / 4);
+    stbi_write_jpg_to_func([](void* out, void* bytes, int len) {
+        auto* first = static_cast<uint8_t*>(bytes);
+        static_cast<std::vector<uint8_t>*>(out)->insert(
+            static_cast<std::vector<uint8_t>*>(out)->end(), first, first + len);
+    }, &jpeg, static_cast<int>(w), static_cast<int>(h), 4, rgba.data(), samples ? 92 : 78);
+    std::cout << "frame " << jpeg.size() << ' ' << w << ' ' << h << ' ' << samples << ' '
+              << (cam.ortho ? 1 : 0) << ' ' << shot << '\n';
+    std::cout.write(reinterpret_cast<const char*>(jpeg.data()), static_cast<std::streamsize>(jpeg.size()));
+    std::cout.flush();
+}
+
+int serve(WgpuContext& ctx, DeferredRenderer& renderer, SceneManifest manifest, const Json& schema, Json s,
+          const std::filesystem::path& assetsDir, const CliOptions& cli) {
+#ifdef _WIN32
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
+    using Clock = std::chrono::steady_clock;
+    constexpr uint32_t kSamples = 32;
+    uint32_t w = static_cast<uint32_t>(cli.width), h = static_cast<uint32_t>(cli.height);
+    auto aspect = [&] { return static_cast<float>(w) / static_cast<float>(std::max(1u, h)); };
+    CameraState cam;
+    applyShotPreset(cam, s, schema, cli.shot, manifest, aspect());
+    renderer.resize(ctx, w, h);
+
+    bool visible = true, moved = true, tracing = false, done = false;
+    auto lastInput = Clock::now();
+    auto act = [&](const std::string& line) {
+        std::istringstream in(line);
+        std::string op;
+        in >> op;
+        float x = 0, y = 0, z = 0;
+        if (op == "orbit" && in >> x >> y) {
+            cam.yawDeg = std::remainder(cam.yawDeg - x * 0.35f, 360.0f);
+            cam.pitchDeg = std::clamp(cam.pitchDeg + y * 0.30f, -89.5f, 89.5f);
+            s["shot"] = "custom";
+        } else if (op == "roll" && in >> x && std::isfinite(x)) {
+            cam.rollDeg = std::remainder(cam.rollDeg + x * 0.35f, 360.0f);
+            s["shot"] = "custom";
+        } else if (op == "exposure" && in >> x && std::isfinite(x)) {
+            s["exposure"] = std::clamp(x, -4.0f, 4.0f);
+        } else if (op == "aperture" && in >> x && std::isfinite(x)) {
+            s["aperture"] = std::clamp(x, 1.4f, 32.0f);
+        } else if (op == "background" && in >> x) {
+            s["bg"] = x == 1 ? 1 : 0;
+        } else if (op == "pan" && in >> x >> y) {
+            panCamera(cam, aspect(), x, y);
+            s["shot"] = "custom";
+        } else if (op == "zoom" && in >> z >> x >> y && z > 0.0f) {
+            // Zoom by z about (x, y), measured from the centre in view heights.
+            const float before = cam.distanceM;
+            cam.distanceM = std::clamp(before / z, 0.005f, 8.0f);
+            const float shift = 1.0f - before / cam.distanceM;
+            panCamera(cam, aspect(), x * shift, y * shift);
+        } else if (op == "shot") {
+            std::string name;
+            in >> name;
+            cam.rollDeg = 0;
+            applyShotPreset(cam, s, schema, name, manifest, aspect());
+        } else if (op == "fit") {
+            fitBoard(cam, manifest, aspect());
+        } else if (op == "set") {
+            std::string key;
+            int on = 0;
+            if (!(in >> key >> on) || !s.contains(key) || !s[key].is_boolean()) return;
+            s[key] = on != 0;
+        } else if (op == "size" && in >> x >> y) {
+            w = static_cast<uint32_t>(std::clamp(x, 128.0f, 2560.0f));
+            h = static_cast<uint32_t>(std::clamp(y, 128.0f, 1600.0f));
+            renderer.resize(ctx, w, h);
+        } else if (op == "load") {
+            auto next = loadManifest(line.substr(5));
+            if (!renderer.loadScene(ctx, next, assetsDir)) throw std::runtime_error("Invalid replacement scene");
+            manifest = std::move(next);
+            std::cout << "loaded" << std::endl;
+        } else if (op == "png") {
+            // Full quality still from the live camera.
+            RenderSettings rs = settingsFromJson(s, schema, manifest, assetsDir, ctx, renderer);
+            rs.pathtrace = rs.useOidn = true;
+            rs.realtime = false;
+            const float scale = std::max(1.0f, 2560.0f / static_cast<float>(std::max(w, h)));
+            const bool ok = renderer.renderStillToPng(ctx, cam, rs, static_cast<uint32_t>(w * scale),
+                                                      static_cast<uint32_t>(h * scale), 64, line.substr(4));
+            std::cout << "png " << (ok ? "ok" : "failed") << std::endl;
+            renderer.resize(ctx, w, h);
+        } else {
+            return;
+        }
+        moved = true;
+        lastInput = Clock::now();
+    };
+
+    std::string control;
+    while (readControls(visible, control, act)) {
+        cam.focalLengthMm = s.value("focal", 85.0f);
+        cam.fstop = s.value("aperture", 18.0f);
+        cam.ortho = s.value("ortho", false);
+        cam.dofEnabled = s.value("dof", true) && !cam.ortho;
+        const std::string shot = s.value("shot", std::string("custom"));
+        if (moved) {
+            moved = tracing = done = false;
+            RenderSettings rs = settingsFromJson(s, schema, manifest, assetsDir, ctx, renderer);
+            rs.realtime = true;
+            renderer.resetAccumulation();
+            renderer.renderSample(ctx, cam, rs, renderer.offscreenView(), true);
+            writeFrame(renderer.readOffscreen(ctx), w, h, 0, cam, shot);
+            done = s.value("realtime", false);
+            continue;
+        }
+        const bool still = Clock::now() - lastInput > std::chrono::milliseconds(180);
+        if (done || !still || !renderer.pollBvh(ctx, s.value("flip", false))) {
+            SDL_Delay(done ? 8 : 3);
+            continue;
+        }
+        RenderSettings rs = settingsFromJson(s, schema, manifest, assetsDir, ctx, renderer);
+        rs.pathtrace = rs.useOidn = true;
+        if (!tracing) {
+            renderer.resetAccumulation();
+            tracing = true;
+        }
+        renderer.renderSample(ctx, cam, rs, renderer.offscreenView(), true);
+        // Fence each sample so new input never waits behind a queue of them.
+        wgpuDevicePoll(ctx.device, true, nullptr);
+        const uint32_t n = renderer.sampleCount();
+        if (n >= kSamples) {
+            if (renderer.denoiseAccumulated(ctx)) renderer.presentAccumulated(ctx, renderer.offscreenView());
+            done = true;
+            writeFrame(renderer.readOffscreen(ctx), w, h, n, cam, shot);
+        }
+    }
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -183,6 +349,7 @@ int main(int argc, char** argv) {
         bool flagPathtrace = false;
         bool flagRtIndirect = false;
         bool flagOidn = false;
+        bool flagServe = false;
         std::string customAssetsDir;
         std::string customShadersDir;
         std::vector<char*> filteredArgv;
@@ -192,6 +359,7 @@ int main(int argc, char** argv) {
             if (a == "--pathtrace") { flagPathtrace = true; continue; }
             if (a == "--rt") { flagRtIndirect = true; continue; }
             if (a == "--oidn") { flagOidn = true; continue; }
+            if (a == "--serve") { flagServe = true; continue; }
             if (a == "--assets" && i + 1 < argc) { customAssetsDir = argv[++i]; continue; }
             if (a == "--shaders" && i + 1 < argc) { customShadersDir = argv[++i]; continue; }
             filteredArgv.push_back(argv[i]);
@@ -201,7 +369,7 @@ int main(int argc, char** argv) {
         if (cli.sceneJsonPath.empty()) {
             std::cerr << "Usage: sexcrandr_wgpu --scene <scene.json> [--headless --out out.png] "
                          "[--shot hero|closeup|macro|top|bottom|...] [--width W] [--height H] "
-                         "[--samples N] [--pathtrace] [--rt] [--oidn]\n";
+                         "[--samples N] [--pathtrace] [--rt] [--oidn] [--serve]\n";
             return 1;
         }
 
@@ -266,7 +434,7 @@ int main(int argc, char** argv) {
         s["realtime"] = cli.realtime;
 
         // =================== HEADLESS MODE ===================
-        if (cli.headless) {
+        if (cli.headless || flagServe) {
             auto t0 = std::chrono::steady_clock::now();
             WgpuContext ctx;
             if (!ctx.init(nullptr, cli.width, cli.height, true)) {
@@ -281,6 +449,8 @@ int main(int argc, char** argv) {
             if (!renderer.loadScene(ctx, manifest, assetsDir)) {
                 return 4;
             }
+
+            if (flagServe) return serve(ctx, renderer, std::move(manifest), schema, std::move(s), assetsDir, cli);
 
             std::vector<std::string> shots = cli.shots;
             if (shots.empty()) shots.push_back(cli.shot);
@@ -457,26 +627,7 @@ int main(int argc, char** argv) {
             SDL_GetWindowSize(window, &curW, &curH);
             const float aspect = static_cast<float>(std::max(1, curW)) /
                                  static_cast<float>(std::max(1, curH));
-            const float focalEff = camera.focalLengthMm * std::min(1.0f, aspect / 1.5f);
-            const float worldPerPx = (camera.distanceM * 24.0f / std::max(1.0f, focalEff)) /
-                                     static_cast<float>(std::max(1, curH));
-            const float yaw = camera.yawDeg * kDeg2Rad;
-            const float pitch = std::clamp(camera.pitchDeg, -89.5f, 89.5f) * kDeg2Rad;
-            const Vec3 baseEye = camera.targetOffset + Vec3{
-                camera.distanceM * std::cos(pitch) * std::sin(yaw),
-                camera.distanceM * std::sin(pitch),
-                camera.distanceM * std::cos(pitch) * std::cos(yaw),
-            };
-            const Vec3 baseUp{-std::sin(yaw) * std::sin(pitch), std::cos(pitch),
-                              -std::cos(yaw) * std::sin(pitch)};
-            const Vec3 camFwd = normalize(camera.targetOffset - baseEye);
-            const float roll = camera.rollDeg * kDeg2Rad;
-            const Vec3 camRight = normalize(cross(camFwd, baseUp)) * std::cos(roll) + baseUp * std::sin(roll);
-            const Vec3 camUp = cross(camRight, camFwd);
-            // Drag right (dx>0) -> board moves right -> target moves left (-camRight)
-            // Drag down  (dy>0) -> board moves down  -> target moves up   (+camUp)
-            camera.targetOffset += (camUp * static_cast<float>(dy) -
-                                 camRight * static_cast<float>(dx)) * worldPerPx;
+            panCamera(camera, aspect, dx / std::max(1, curH), dy / std::max(1, curH));
         };
         struct Viewport { float cx, cy, scale; };
         auto viewport = [&] {

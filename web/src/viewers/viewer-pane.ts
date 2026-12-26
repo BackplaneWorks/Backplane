@@ -6,13 +6,27 @@
 import { onLocaleChange, t, trs } from "../i18n";
 import type { ViewerHostApi } from "../app";
 import type { RailEntry } from "../rail";
-import { decodeCbor, decodePlot2DFrame, isPlotFrame, type CborValue, type PlotChunk } from "./cbor";
+import { decodeCbor, decodePlot2DFrame, isPlotFrame, type BloodFfiScenePayload, type CborValue, type Plot2DFrame, type PlotChunk } from "./cbor";
 import { mountBrowserPane } from "./browser";
 import { mountDiffPane, mountFilesPane, mountReviewPane, type PaneHandle } from "./panes";
 import { Plot2DViewer, type LayerMasks } from "./plot2d";
+import { kicadDocumentPath } from "./kicad-path";
+import { kicadLabel } from "./kicad-icons";
+import type { KicadWebEditor } from "./kicad-editor";
+
 import { aeLayerSwatchRgb } from "./ae-theme";
-import { studio, studioBoard, viewerBoard } from "./sexcrandr";
-import { Solid3DViewer } from "./solid3d";
+import type { studio as StudioFn } from "./sexcrandr";
+import type { Solid3DViewer } from "./solid3d";
+
+function viewerBoard(selected?: string, project?: string): string {
+  return [selected, project].find(path => path && /\.(kicad_pcb|pcbdoc)$/i.test(path)) ?? "";
+}
+
+function studioBoard(selected?: string, project?: string): string {
+  const board = viewerBoard(selected, project);
+  return /\.kicad_pcb$/i.test(board) ? board : "";
+}
+
 import { canPopOut } from "../viewer-popout-model";
 import { isSolidCraftCad, SolidCraftWebEmbed, type SolidCraftWebStatus } from "./solidcraft-web";
 import { newMechPickerState, renderMechPicker, renderMechStrip, type MechCatalog } from "./mech-picker";
@@ -22,6 +36,17 @@ import {
   SOLID_VIEW_PRESETS,
   type ViewerRef,
 } from "./viewer-tools";
+
+// Lazy chunks: a runtime path keeps them out of app.js. A failed load is forgotten, so the next try fetches again.
+const lazyMods: Record<string, Promise<unknown> | undefined> = {};
+function lazyMod<T>(name: string): Promise<T> {
+  return (lazyMods[name] ??= import(["", "assets", name].join("/")).catch(e => {
+    lazyMods[name] = undefined;
+    throw e;
+  })) as Promise<T>;
+}
+const loadKicadEditorMod = () => lazyMod<typeof import("./kicad-editor")>("kicad-editor.js");
+const loadSolid3dMod = () => lazyMod<typeof import("./solid3d")>("solid3d.js");
 
 interface LayerRow {
   layer: number;
@@ -361,8 +386,13 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
   let lastLayers: LayersReply | null = null;
 
   let plot2d: Plot2DViewer | null = null;
+  let kicadEditor: KicadWebEditor | null = null;
+  let kicadEditMode = true;
+  // The drawn frame is the editor's live scene, so a pick indexes its items (a hub plot indexes its own).
+  let liveFrame: Plot2DFrame | null = null;
+  let sceneReload = 0;
   let activePlotKey = "";
-  let capture: ReturnType<typeof studio> | null = null;
+  let capture: ReturnType<typeof StudioFn> | null = null;
   let solid3d: Solid3DViewer | null = null;
   let scWebEmbed: SolidCraftWebEmbed | null = null;
   let scWebStatus: SolidCraftWebStatus | null = null;
@@ -1041,7 +1071,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
       const layersBtn = document.createElement("button");
       layersBtn.type = "button";
       layersBtn.className = "bp-v-btn" + (layersOpen ? " is-on" : "");
-      layersBtn.textContent = lastLayers?.layerHead || "Layers";
+      kicadLabel(layersBtn, "layers", lastLayers?.layerHead || "Layers");
       layersBtn.setAttribute("data-testid", "viewer-layers-btn");
       layersBtn.addEventListener("click", () => {
         layersOpen = !layersOpen;
@@ -1050,6 +1080,31 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
         if (layersOpen) void syncLayers("", "");
       });
       controlsEl.append(layersBtn);
+    }
+
+    if (page === "board" || page === "schematic") {
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "bp-v-btn" + (kicadEditMode ? " is-on" : "");
+      kicadLabel(editBtn, "select", t("viewer.edit", "Edit"));
+      editBtn.title = "Toggle KiCad Blood interactive editor";
+      editBtn.setAttribute("aria-pressed", String(kicadEditMode));
+      editBtn.setAttribute("data-testid", "viewer-kicad-edit-btn");
+      editBtn.addEventListener("click", () => {
+        kicadEditMode = !kicadEditMode;
+        if (kicadEditMode) {
+          mountKicadEditorIfNeeded();
+        } else {
+          kicadEditor?.destroy();
+          kicadEditor = null;
+          liveFrame = null;
+          plot2d?.setToolMode("pan");
+          plot2d?.setGhost(null);
+          void startWatch(true);
+        }
+        renderHeader();
+      });
+      controlsEl.append(editBtn);
     }
 
     // a design that does not open has no editor and no view to fit: only the picker and the way on
@@ -1094,7 +1149,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
       const fitBtn = document.createElement("button");
       fitBtn.type = "button";
       fitBtn.className = "bp-v-btn";
-      fitBtn.textContent = "Fit";
+      kicadLabel(fitBtn, "fit", "Fit");
       fitBtn.setAttribute("data-testid", "viewer-fit-btn");
       fitBtn.addEventListener("click", () => {
         plot2d?.fit();
@@ -1109,11 +1164,12 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
       const followBtn = document.createElement("button");
       followBtn.type = "button";
       followBtn.className = "bp-v-btn" + (followOn && !followPaused ? " is-on" : "");
-      followBtn.textContent = followOn
+      const followText = followOn
         ? followPaused
           ? t("gpui.follow.paused", "Follow (paused)")
           : "Follow agent"
         : "Follow agent";
+      kicadLabel(followBtn, "cross-probe", followText);
       followBtn.setAttribute("data-testid", "viewer-follow-btn");
       followBtn.addEventListener("click", () => void toggleFollow());
       controlsEl.append(followBtn);
@@ -1161,10 +1217,10 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
       controlsEl.append(gBtn);
     }
 
-    if (["board", "split"].includes(page) && api.openStudio && filesInfo.sexcrandr && studioBoard(selectedPath, filesInfo.pcb)) {
+    if (["board", "split"].includes(page) && api.openStudio && studioBoard(selectedPath, filesInfo.pcb)) {
       const btn = document.createElement("button");
       btn.className = "bp-v-btn";
-      btn.textContent = "SexyRendr";
+      kicadLabel(btn, "3d", "SexyRendr");
       btn.onclick = () => api.openStudio?.(studioBoard(selectedPath, filesInfo.pcb));
       controlsEl.append(btn);
     }
@@ -1475,6 +1531,10 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     activePane = null;
     activeTerm?.destroy();
     activeTerm = null;
+    kicadEditor?.destroy();
+    kicadEditor = null;
+    liveFrame = null;
+    clearTimeout(sceneReload);
     plot2d?.destroy();
     plot2d = null;
     capture?.destroy();
@@ -1496,6 +1556,83 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     setOverlay("none");
   }
 
+  function activeKicadDocPath(): string {
+    const candidate = page === "schematic"
+      ? (/\.kicad_sch$/i.test(selectedPath) ? selectedPath : filesInfo.sch)
+      : (/\.kicad_pcb$/i.test(selectedPath) ? selectedPath : filesInfo.pcb);
+    return kicadDocumentPath(filesInfo.root, candidate || "");
+  }
+
+  function mountKicadEditorIfNeeded(): void {
+    if (!kicadEditMode || (page !== "board" && page !== "schematic") || !plot2d) return;
+    const root = filesInfo.root || "";
+    const docPath = activeKicadDocPath();
+    if (!root || !docPath) return;
+    const gen = watchGen;
+    const targetPlot = plot2d;
+    kicadEditor?.destroy();
+    kicadEditor = null;
+    void loadKicadEditorMod().then(({ KicadWebEditor: Ctor, resolveSheetPath, decodeBloodFfiSceneFrame }) => {
+      if (gen !== watchGen || !kicadEditMode || plot2d !== targetPlot) return;
+      const litOf = (ids?: Set<number>): Array<[number, number]> => {
+        const out: Array<[number, number]> = [];
+        if (ids?.size) liveFrame?.chunks.forEach((c, at) => {
+          for (const idx of new Set(c.pieces.map((p) => p.info))) if (ids.has(idx)) out.push([at, idx]);
+        });
+        return out;
+      };
+      kicadEditor?.destroy();
+      kicadEditor = new Ctor({
+        hub: api.hub,
+        getRoot: () => filesInfo.root || "",
+        getPath: () => activeKicadDocPath(),
+        getRootPath: () => kicadDocumentPath(filesInfo.root, filesInfo.sch || ""),
+        getDocKind: () => (page === "schematic" ? "schematic" : "pcb"),
+        onToolChange: (mode) => plot2d?.setToolMode(mode),
+        onGridChange: (opts) => plot2d?.setGrid(opts),
+        onLayerMasksChange: (masks) => plot2d?.setLayers(masks),
+        onRatsnestToggle: (visible) => plot2d?.setRatsnestVisible(visible),
+        onHighlightItems: (ids) => plot2d?.setHighlights(litOf(ids)),
+        onOverlayChange: (ov) => plot2d?.setOverlay(ov),
+        onFocusBoxMm: (b) => plot2d?.zoomToBoxMm(b),
+        onFocusWorldMm: (xMm, yMm) => plot2d?.zoomToBoxMm([xMm - 4, yMm - 4, xMm + 4, yMm + 4]),
+        onFitView: () => plot2d?.fit(),
+        onGhostChange: (ghost) => plot2d?.setGhost(ghost),
+        onViolationsChange: (pins) => plot2d?.setViolations(pins),
+        onLeasesChange: (leases) => plot2d?.setLeases(leases),
+        onOpenSheet: (sheetFile) => {
+          selectedPath = resolveSheetPath(activeKicadDocPath(), sheetFile);
+          void startWatch(false);
+        },
+        onOpen3D: () => {
+          const pcb = studioBoard(selectedPath, filesInfo.pcb);
+          if (api.openStudio && pcb) {
+            api.openStudio(pcb);
+          } else {
+            page = "3d";
+            void startWatch(false);
+          }
+        },
+        onSceneReloaded: (_scene, rawFfi) => {
+          if (!plot2d || !rawFfi || typeof rawFfi !== "object") return;
+          const payload = rawFfi as BloodFfiScenePayload;
+          if (Array.isArray(payload.primitives) && payload.primitives.length > 0) {
+            const frame = decodeBloodFfiSceneFrame(payload, `blood:${docPath}`);
+            liveFrame = frame;
+            plot2d.setFrame(frame);
+            if (kicadEditor) kicadEditor.root.dataset.live = "1";
+            setOverlay("none");
+          }
+        },
+      });
+      stage.appendChild(kicadEditor.root);
+      plot2d.setToolMode("select");
+      void kicadEditor.loadScene();
+    }).catch(e => {
+      if (gen === watchGen) setBanner(String(e), true);
+    });
+  }
+
   function clearPending(): void {
     pendingQueue = [];
     pendingBytes = 0;
@@ -1504,6 +1641,10 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
   async function startWatch(force: boolean, legacy = false): Promise<void> {
     if (!threadId || !page) return;
     const gen = ++watchGen;
+    const solidCtor = () => loadSolid3dMod().then(m => m.Solid3DViewer, e => {
+      if (gen === watchGen) setOverlay("error", String(e), true);
+      return null;
+    });
     activeKeys.clear();
     watchPending = false;
     clearPending();
@@ -1580,8 +1721,8 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     }
 
     const light = isLight();
-    function createSolidViewer(container: HTMLElement): Solid3DViewer {
-      const viewer = new Solid3DViewer(container, {
+    function createSolidViewer(Ctor: typeof Solid3DViewer, container: HTMLElement): Solid3DViewer {
+      const viewer = new Ctor(container, {
         onStatus: (msg, streaming) => {
           if (streaming) {
             setOverlay("none");
@@ -1720,7 +1861,9 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
           return;
         }
       }
-      solid3d = createSolidViewer(stage);
+      const SolidCtor = await solidCtor();
+      if (!SolidCtor || gen !== watchGen) return;
+      solid3d = createSolidViewer(SolidCtor, stage);
       renderHeader();
       renderSolidBar();
       renderScInstallBar();
@@ -1737,25 +1880,50 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
         plot2d.setTheme(light);
       }
       const pcb = studioBoard(selectedPath, filesInfo.pcb);
-      if (!legacy && filesInfo.sexcrandr && pcb) {
+      // KiCad PCBs always use SexyRendr for 3D (never the legacy solid3d box fallback).
+      if (pcb && (!legacy || filesInfo.sexcrandr !== false)) {
+        const mod = await loadKicadEditorMod().catch(e => {
+          if (gen === watchGen) setOverlay("error", String(e), true);
+          return null;
+        });
+        if (!mod || gen !== watchGen) return;
         setOverlay("none");
-        capture = studio(model, api.hub, threadId, pcb);
-        capture.start(() => { if (gen === watchGen) void startWatch(force, true); });
+        capture = mod.studio(model, api.hub, threadId, pcb);
+        capture.start(() => {
+          if (gen === watchGen && !pcb) void startWatch(force, true);
+        });
         if (page === "3d") {
           void api.hub.rpc("viewer.watch", {thread: threadId, kind: ""}).catch(() => {});
           return;
         }
       } else {
-        solid3d = createSolidViewer(model);
+        const SolidCtor = await solidCtor();
+        if (!SolidCtor || gen !== watchGen) return;
+        solid3d = createSolidViewer(SolidCtor, model);
         renderSolidBar();
       }
     } else if (page === "board" || page === "schematic" || page === "gerbers") {
       plot2d = new Plot2DViewer(stage, {
         onMarkup: page==="gerbers" ? undefined : payload=>api.hub.rpc("viewer.redline",{thread:threadId,...payload}),
-        onPick: (hit) => void onPick2D(hit),
+        onPick: (hit) => {
+          if (hit && liveFrame && kicadEditor?.hasScene()) {
+            kicadEditor.selectByIndex(hit.idx);
+            plot2d?.setHighlights([[hit.at, hit.idx]]);
+            return;
+          }
+          void onPick2D(hit);
+        },
         onUserMove: () => void pauseFollowOnUserMove(),
+        onToolPointer: (ev) => kicadEditor?.handleToolPointer(ev),
+        onHoverWorldMm: (xMm, yMm) => kicadEditor?.setCursorWorldMm(xMm, yMm),
+        onViolationClick: (pin) => {
+          plot2d?.zoomToBoxMm([pin.xMm - 4, pin.yMm - 4, pin.xMm + 4, pin.yMm + 4]);
+        },
       });
       plot2d.setTheme(light);
+      if (page === "board" || page === "schematic") {
+        mountKicadEditorIfNeeded();
+      }
     } else {
       setOverlay("empty", `${pageLabel(page)} is not available in this viewer`, false);
       return;
@@ -1896,6 +2064,14 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     setBanner(frame.note, frame.warn);
 
     if (plot2d) {
+      if (liveFrame && kicadEditor?.hasScene() && !key.includes("|diff\n")) {
+        // The design changed (an agent, another machine): show it through the live scene, whose items
+        // the editor acts on, instead of a plot that numbers them otherwise.
+        clearTimeout(sceneReload);
+        sceneReload = window.setTimeout(() => void kicadEditor?.loadScene(), 150);
+        return;
+      }
+      liveFrame = null;
       activePlotKey = frame.key;
       plot2d.setFrame(frame);
       const present = plot2d.presentMask();

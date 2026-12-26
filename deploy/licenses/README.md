@@ -9,6 +9,8 @@ notices for everything else in this archive, one folder per component.
 |---|---|---|---|
 | `rust/` | The Rust crates compiled into each program: `hub.txt` (backplane-hub, bp-sh), `client.txt` (backplane-gpui), `guard.txt` (backplane), `voice.txt` (backplane-voice). Made at release time by cargo-about for this platform | the programs | MIT, Apache-2.0, BSD and others, each text in full |
 | `altiumsharp/` | AltiumSharp's pad record template and footprint record layouts, ported into the hub's Altium writer (`NOTICE.md`) | backplane-hub | Apache-2.0 |
+| `kicad-blood/` | KiCad Blood, the KiCad editor, checks and exports (`LICENSE`, `LICENSE.README` for the work it builds on, `REVISION` for the commit of its source). Boards and schematics made with it are not covered by its licence | kicad-blood/, and its editor compiled into backplane-gpui | GPL-3.0-or-later |
+| in `kicad-blood/share/kicad/` | KiCad's stock symbols, footprints and templates, with their licences, KiCad's exception for designs made with them, and their source commits beside them | kicad-blood/share/kicad | CC-BY-SA-4.0 with KiCad's exception |
 | `gpui/` | gpui 0.2.2 by Zed Industries, vendored with the changes in `PATCH.md` | backplane-gpui | Apache-2.0 |
 | `bun/` | The Bun runtime, with JavaScriptCore/WebKit and tinycc, in the program built with `bun build --compile` | backplane-browser | MIT; LGPL-2 and LGPL-2.1 (see `NOTICE.md`) |
 | `playwright-core/` | Playwright's core library, bundled into the Browser tab's helper | backplane-browser | Apache-2.0 |

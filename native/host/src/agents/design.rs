@@ -93,18 +93,27 @@ impl Agents {
     pub(crate) async fn kicad_gate_take_within(self: &Arc<Self>, thread: &str, path: &str, ty: &str, limit: std::time::Duration) -> Result<String, String> {
         match self.kicad_gate(thread, path, ty).await {
             Err(why) if why.starts_with("writes to") => {
-                let doc = kc::doc_of(&kc::route(path));
-                let name = kc::doc_lock(&doc);
-                let (ok, r) = match tokio::time::timeout(limit, self.tool_lock_acquire(thread, &json!({"name": name, "note": "editing"}))).await {
-                    Ok(res) => res,
-                    Err(_) => {
-                        let secs = limit.as_secs_f64();
-                        let secs_str = if secs >= 1.0 && secs.fract() == 0.0 { format!("{} s", secs as u64) } else { format!("{secs:.2} s") };
-                        return Err(format!("document lock wait timed out after {secs_str} while acquiring lock `{name}` for {doc}"));
-                    }
-                };
-                if ok && r["held"] == true { self.kicad_gate(thread, path, ty).await } else { Err(why) }
+                if self.take_doc_lock(thread, &kc::doc_of(&kc::route(path)), limit).await? { self.kicad_gate(thread, path, ty).await } else { Err(why) }
             }
+            r => r,
+        }
+    }
+    /// The free lock of `doc`, taken for this thread as `lock_acquire` would: whether it is held now.
+    async fn take_doc_lock(self: &Arc<Self>, thread: &str, doc: &str, limit: std::time::Duration) -> Result<bool, String> {
+        let name = kc::doc_lock(doc);
+        match tokio::time::timeout(limit, self.tool_lock_acquire(thread, &json!({"name": name, "note": "editing"}))).await {
+            Ok((ok, r)) => Ok(ok && r["held"] == true),
+            Err(_) => {
+                let secs = limit.as_secs_f64();
+                let secs_str = if secs >= 1.0 && secs.fract() == 0.0 { format!("{} s", secs as u64) } else { format!("{secs:.2} s") };
+                Err(format!("document lock wait timed out after {secs_str} while acquiring lock `{name}` for {doc}"))
+            }
+        }
+    }
+    /// `doc_gate` for a file an agent's own tool call writes (a stackup): a lock nobody holds is taken on the spot, as `kicad_gate_take` does.
+    pub(crate) async fn doc_gate_take(self: &Arc<Self>, thread: &str, doc: &str) -> Result<(), String> {
+        match self.doc_gate(thread, doc).await {
+            Err(why) if why.starts_with("writes to") => if self.take_doc_lock(thread, doc, LOCK_WAIT_TIMEOUT).await? { self.doc_gate(thread, doc).await } else { Err(why) },
             r => r,
         }
     }
@@ -311,8 +320,8 @@ impl Agents {
                 let routed = kc::route(self.path);
                 self.ag.write_guard(self.thread, self.path).await?;
                 // the gate of the file as asked and of the file written (a worktree's alias is main's board: the same project, the same lock)
-                self.ag.doc_gate(self.thread, self.path).await?;
-                if routed != self.path { self.ag.doc_gate(self.thread, &routed).await? }
+                self.ag.doc_gate_take(self.thread, self.path).await?;
+                if routed != self.path { self.ag.doc_gate_take(self.thread, &routed).await? }
                 let (results, changed) = tokio::task::spawn_blocking(move || kedit::stackup::run_file(&routed, &args.iter().collect::<Vec<_>>())).await.map_err(|e| e.to_string())??;
                 Ok(json!({"results": results, "changed": changed}))
             }) }
@@ -351,7 +360,10 @@ impl Agents {
         let requested = kc::route(path);
         let (document, sheet) = if !creating && path.ends_with(".kicad_sch") && std::path::Path::new(&requested).is_file() {
             let target = requested.clone();
-            match tokio::task::spawn_blocking(move || sch_tool::schematic_target(&target, apply_plan)).await {
+            let Some(boundary) = crate::files::kicad::ipc::sheet_boundary(&self.hub, &target).await else {
+                return fail("Schematic is outside the projects this hub knows")
+            };
+            match tokio::task::spawn_blocking(move || sch_tool::schematic_target(&target, apply_plan, &boundary)).await {
                 Ok(Ok(t)) => t, Ok(Err(e)) => return fail(&e), Err(e) => return fail(&e.to_string()),
             }
         } else { (requested.clone(), "/".to_string()) };
@@ -367,6 +379,8 @@ impl Agents {
                 Ok(Err(e)) => return (false, e),
                 Err(e) => return fail(&e.to_string()),
             }
+        } else if document != requested && a["ops"].is_array() {
+            let mut v = a.clone(); sch_tool::drawn_on(&mut v["ops"], &sheet); expanded = v; &expanded
         } else { a };
         let path = if !creating && path.ends_with(".kicad_sch") { document.as_str() } else { path };
         let no_ops = a["ops"].as_array().map_or(a["ops"].is_null(), |o| o.is_empty());
@@ -677,7 +691,20 @@ impl Agents {
             Ok(v) => v,
             Err(error) => return fail(&error),
         };
-        crate::files::kicad::vrender::call(&self.hub, &target, &args).await
+        let sync = args.get("review_view").or_else(|| args.get("review"))
+            .and_then(|r| r.get("sync_editor")).or_else(|| args.get("sync_editor")) == Some(&Value::Bool(true));
+        if !sync { return crate::files::kicad::vrender::call(&self.hub, &target, &args).await }
+        let (mut meta, inline) = match crate::files::kicad::vrender::render_inner(&self.hub, &target, &args).await {
+            Ok(v) => v,
+            Err(e) => return fail(&e),
+        };
+        if meta["review_view"].is_object() {
+            let (shown, reply) = self.viewer_show(thread, &target, "", true, true).await;
+            if shown {
+                crate::files::kicad::review_focus::sync(&self.hub, thread, &target, &args, &mut meta).await;
+            } else { meta["editor_sync"] = reply; }
+        }
+        crate::files::kicad::vrender::build_mcp_content(meta, inline)
     }
     /// Combined `viewer_show` + `viewer_render` when `viewer_show {render: true}` is called.
     pub async fn viewer_show_and_render(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) {
@@ -687,7 +714,13 @@ impl Agents {
         if !ok { return (false, show_val) }
         let Some(resolved) = self.routed_path(thread, raw_path.trim()).await else { return fail("path must be absolute") };
         let render_res = match self.resolve_render_target(thread, &resolved, a).await {
-            Ok((target, ra)) => crate::files::kicad::vrender::render_inner(&self.hub, &target, &ra).await,
+            Ok((target, ra)) => {
+                let mut result = crate::files::kicad::vrender::render_inner(&self.hub, &target, &ra).await;
+                if let Ok((meta, _)) = &mut result {
+                    crate::files::kicad::review_focus::sync(&self.hub, thread, &target, &ra, meta).await;
+                }
+                result
+            }
             Err(e) => Err(e),
         };
         match render_res {

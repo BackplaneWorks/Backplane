@@ -15,10 +15,10 @@ actions!(keys, [NewProject, NewThread, NewChat, OpenDiff, OpenFiles, StopTurn, M
 
 // Shared exclusions keep the rail, timeline and viewer shortcuts in sync when a field is added.
 macro_rules! outside_fields {
-    /* i18n-ok: key contexts */ ($extra:literal) => { concat!("!TextInput && !PickInput && !FindInput && !AskInput && !ImpInput && !CodeInput && ", $extra) };
+    /* i18n-ok: key contexts */ ($extra:literal) => { concat!("!BloodEditor && !TextInput && !PickInput && !FindInput && !AskInput && !ImpInput && !CodeInput && ", $extra) };
 }
 macro_rules! file_shortcut_scope {
-    /* i18n-ok: key contexts */ () => { "!FilesDoc && !CodeInput && !(FilesPage > AskInput)" };
+    /* i18n-ok: key contexts */ () => { "!BloodEditor && !FilesDoc && !CodeInput && !(FilesPage > AskInput)" };
 }
 /// GPUI resolves actions before FilesDoc's key-down handler. Leave the focused
 /// editor and its Find/Replace fields their document commands, even after rebinding.
@@ -36,7 +36,7 @@ macro_rules! file_shortcut_scope {
 /// No text field has the keyboard (so a chord that edits text there is the field's: Option+digit types a character on a Mac, Ctrl+C copies).
 /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ const NOT_MAC_COMPOSER: &str = outside_fields!("!Composer");
 /// Where Esc is the field's or the page's own: the viewer does not shut under it.
-/* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ const ESC_OWNERS: [&str; 11] = ["CodeInput", "TextInput", "PickInput", "FindInput", "AskInput", "ImpInput", "Terminal", "BrowserBar", "BrowserView", "CefBar", "CefPage"];
+/* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ const ESC_OWNERS: [&str; 12] = ["BloodEditor", "CodeInput", "TextInput", "PickInput", "FindInput", "AskInput", "ImpInput", "Terminal", "BrowserBar", "BrowserView", "CefBar", "CefPage"];
 /// Where a bare backtick shows the terminal: nowhere that types. Every text field (the message box too, #1172: a backtick there is typed, for code),
 /// the shell and a viewer keep their backticks; Ctrl+J (Cmd+J on a Mac) remains available outside file editing.
 /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ const TERM_BARE: &str = outside_fields!("!Composer && !Viewer && !BrowserBar && !FilesPage && !Terminal");
@@ -181,7 +181,7 @@ pub fn bindings(l: &Local) -> Vec<KeyBinding> {
     ]);
     let k = |id: &str| {let key=l.key(id); if key.is_empty(){"unbound".into()}else{key}};
     v.extend([KeyBinding::new(&k("send"), crate::Send, Some("Composer")), KeyBinding::new("ctrl-enter", crate::Send, Some("Composer")),
-        KeyBinding::new(&k("close"), crate::ClosePopup, Some("(!FilesDoc && !CodeInput) || CtxMenu || Picker || AccountMenu")), KeyBinding::new("secondary-c", crate::CopySelection, Some(NOT_MAC_COMPOSER)),
+        KeyBinding::new(&k("close"), crate::ClosePopup, Some("(!BloodEditor && !FilesDoc && !CodeInput) || CtxMenu || Picker || AccountMenu")), KeyBinding::new("secondary-c", crate::CopySelection, Some(NOT_MAC_COMPOSER)),
         // outside a field, a terminal or a web page, Ctrl+A (Cmd+A) selects the thread (or the open document) as a browser selects its page
         /* i18n-ok: key contexts */ KeyBinding::new("secondary-a", crate::SelectAllKey, Some(&format!("{NOT_FIELD} && !Composer"))),
         KeyBinding::new(&k("sidebar"), crate::ToggleSidebarKey, APP_SHORTCUT), KeyBinding::new(&k("search"), crate::FocusSearchKey, APP_SHORTCUT),
@@ -811,6 +811,11 @@ mod tests {
         for (id, key) in [("close-window", "secondary-w"), ("hide", "secondary-h")] { assert_eq!(find(id).map(|x| (x.key, x.kind)), Some((key, Fixed))); }
         assert_eq!(hint(&Local::default(), "hide"), if mac() { "⌘H" } else { "Ctrl+H" });
         for k in ["gpui.hide.backplane =", "gpui.hide.others =", "gpui.show.all =", "gpui.close.window =", "gpui.window ="] { assert_eq!(crate::i18n::JA_MSG.lines().filter(|l| l.starts_with(k)).count(), 1, "{k} in the catalog"); }
+    }
+    #[test] fn focused_blood_canvas_owns_editor_shortcuts() {
+        for key in ["escape", "ctrl-k", "home", "pageup", "pagedown", "b", "g", "m", "ctrl-s", "ctrl-z", "ctrl-d", "f2", "f8"] {
+            assert_eq!(d(key, &["Viewer", "BloodEditor"]), "", "{key}");
+        }
     }
     #[test] fn viewer_scope_keeps_its_keys_but_the_chords_work() {
         assert_eq!(d("ctrl-d", &["Viewer"]), "keys::OpenDiff"); assert_eq!(d("ctrl-p", &["Viewer"]), "keys::OpenFiles"); assert_eq!(d("m", &["Viewer"]), "");

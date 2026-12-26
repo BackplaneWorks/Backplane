@@ -223,4 +223,13 @@ MainActor.assumeIsolated {
     check(store.frame == nil, "reset (a viewer switch) holds nothing")
 }
 
+// ---- PlotStore.keys preserves Unix and Windows absolute paths without prepending root ----
+MainActor.assumeIsolated {
+    let winRoot = "C:\\work\\proj"
+    check(PlotStore.keys(kind: "board", root: winRoot, path: "C:\\work\\proj\\a.kicad_pcb") == ["0|\(winRoot)|C:\\work\\proj\\a.kicad_pcb"], "keys keeps Windows backslash path")
+    check(PlotStore.keys(kind: "board", root: winRoot, path: "C:/work/proj/a.kicad_pcb") == ["0|\(winRoot)|C:/work/proj/a.kicad_pcb"], "keys keeps Windows forward-slash path")
+    check(PlotStore.keys(kind: "board", root: winRoot, path: "\\\\server\\share\\a.kicad_pcb") == ["0|\(winRoot)|\\\\server\\share\\a.kicad_pcb"], "keys keeps UNC path")
+    check(PlotStore.keys(kind: "schematic", root: winRoot, path: "sch/sub.kicad_sch") == ["1|\(winRoot)|\(winRoot)/sch/sub.kicad_sch"], "keys joins relative path onto root")
+}
+
 print("plot parts: \(passed) passed, \(failed) failed"); exit(failed == 0 ? 0 : 1)

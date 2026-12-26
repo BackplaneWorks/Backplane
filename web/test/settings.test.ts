@@ -1,7 +1,27 @@
 import { describe, expect, test } from "bun:test";
-import { BUDGET_PRESETS, QUOTA_PRESETS, SETTINGS_GROUPS, SETTINGS_PAGES, canonSettingsPage, formatRemoteHubStatus, isSafeAuthUrl, parseBudgetUsd, parseLocalePref, parseQuotaStopPct, parseThemePref, resolveTheme } from "../src/settings-model";
+import { bloodRefresh, bloodAction, BUDGET_PRESETS, QUOTA_PRESETS, SETTINGS_GROUPS, SETTINGS_PAGES, filterSettingsNav, canonSettingsPage, formatRemoteHubStatus, isSafeAuthUrl, parseBudgetUsd, parseLocalePref, parseQuotaStopPct, parseThemePref, resolveTheme } from "../src/settings-model";
 
 describe("Web Settings model", () => {
+  test("KiCad Blood resolves to Labs by name and experimental status", () => {
+    for (const term of ["Labs", "Experimental", "KiCad Blood", "Blood"]) {
+      expect(filterSettingsNav(SETTINGS_PAGES, [], term).map(m => m.page.id)).toContain("labs");
+    }
+  });
+
+  test("Blood install requires the hub confirmation and rollback never downloads", () => {
+    const offer = { label: "Experimental", note: "Details", buttons: [{ action: "kicad-blood-ask", value: "", label: "Install" }] };
+    const confirmation = { note: "Confirm", buttons: [{ action: "kicad-blood-install", value: "18" }] };
+    expect(bloodAction(offer)).toBeUndefined();
+    expect(bloodAction({ ...offer, confirmation })).toEqual({ label: "Install", version: "18", note: "Confirm" });
+    expect(bloodAction({ ...offer, confirmation: { ...confirmation, note: "" } })).toBeUndefined();
+    expect(bloodAction({ ...offer, buttons: [] })).toBeUndefined();
+    const change = (value: string) => bloodAction({ ...offer, confirmation, buttons: [{ action: "setting", label: "Switch", value }] });
+    for (const engine of ["legacy", "auto"]) {
+      expect(change("kicad.engine=" + engine)).toEqual({ label: "Switch", engine });
+    }
+    expect(change("kicad.path=test")).toBeUndefined();
+  });
+
   test("defines clean grouped pages with valid group references and canonical IA order", () => {
     const groupIds = new Set(SETTINGS_GROUPS.map((g) => g.id));
     expect(SETTINGS_GROUPS.map((g) => g.label)).toEqual(["App", "Workspace", "System"]);
@@ -96,4 +116,22 @@ describe("Web Settings model", () => {
     expect(isSafeAuthUrl("file:///etc/passwd")).toBe(false);
     expect(isSafeAuthUrl("https://enterprise.backplaneworks.com/a\nb")).toBe(false);
   });
+});
+
+test("Blood discovery keeps a disabled row through gaps and stops on success or timeout", () => {
+  const previous = { active: true, label: "Blood", note: "Active", buttons: [] };
+  const back = { previous, active: false, since: 0 };
+  expect(bloodRefresh(null, undefined, 0).delay).toBe(0);
+  expect(bloodRefresh(null, back, 400)).toEqual({ view: previous, pending: back, delay: 400 });
+  expect(bloodRefresh(previous, back, 9000).delay).toBe(1500);
+  const switching = { ...previous, active: false, note: "Switching to Backplane KiCad 10.99.0-bp.17.4…" };
+  expect(bloodRefresh(switching, back, 10000)).toEqual({ view: switching, pending: back, delay: 1500 });
+  const use = { ...switching, note: "Installed", buttons: [{ action: "setting", label: "Use KiCad Blood", value: "kicad.engine=auto" }] };
+  expect(bloodRefresh(use, back, 11000).pending).toBeUndefined();
+  expect(bloodRefresh(null, back, 60000)).toEqual({ view: null, delay: 0, pending: undefined });
+  const install = bloodRefresh({ ...previous, active: false, running: true }, undefined, 70000);
+  expect(bloodRefresh(null, install.pending, 80000).view).toBe(install.view);
+  expect(bloodRefresh(previous, install.pending, 81000).delay).toBe(0);
+  const failed = { ...previous, active: false, note: "Failed", buttons: [{ action: "kicad-blood-ask", label: "Retry", value: "" }] };
+  expect(bloodRefresh(failed, install.pending, 82000).pending).toBeUndefined();
 });

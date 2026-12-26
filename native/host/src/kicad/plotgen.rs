@@ -622,6 +622,148 @@ pub fn info_scan_any(t: &str, name: &str, values: &[String]) -> Vec<(u32, usize)
     info_all(t).into_iter().filter(|p| field(p.2, name).map_or(false, hit)).map(|p| (p.0, p.1)).collect()
 }
 
+/// One unrouted ratsnest airwire between two pad/track terminals on the same net, in millimetres.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct RatsnestWire {
+    #[serde(rename = "fromMm")]
+    pub from_mm: [f64; 2],
+    #[serde(rename = "toMm")]
+    pub to_mm: [f64; 2],
+    pub net: String,
+}
+
+/// Compute minimum-spanning-tree ratsnest airwires for every named net in a `.kicad_pcb`.
+/// Pads already joined by copper tracks/vias (within 0.08 mm of a segment endpoint) are merged
+/// first so only genuinely unrouted connections are emitted.
+pub fn ratsnest_from_pcb(b: &[u8]) -> Vec<RatsnestWire> {
+    let Some(fs) = sexpr::forms(b) else { return Vec::new() };
+    let items = board_items(&fs);
+
+    // Group pad centers and track/via segment endpoints by net name.
+    let mut pads_by_net: HashMap<String, Vec<(f64, f64)>> = HashMap::new();
+    let mut segs_by_net: HashMap<String, Vec<((f64, f64), (f64, f64))>> = HashMap::new();
+
+    for it in &items {
+        let Some(net) = field(&it.info, "net").filter(|n| !n.is_empty() && *n != "0") else {
+            continue;
+        };
+        let head = it.info.split(';').next().unwrap_or("");
+        if head.starts_with("pad ") {
+            let center = match &it.prim {
+                Prim::Circ { c, .. } => Some((c.x as f64, c.y as f64)),
+                Prim::Poly { ps, .. } | Prim::Line { ps, .. } | Prim::Tint { ps, .. } if !ps.is_empty() => {
+                    let (mut sx, mut sy) = (0.0, 0.0);
+                    for p in ps { sx += p.x as f64; sy += p.y as f64; }
+                    Some((sx / ps.len() as f64, sy / ps.len() as f64))
+                }
+                Prim::Seg { a, b, .. } => Some((((a.x + b.x) * 0.5) as f64, ((a.y + b.y) * 0.5) as f64)),
+                _ => None,
+            };
+            if let Some(pt) = center {
+                let list = pads_by_net.entry(net.to_string()).or_default();
+                if !list.iter().any(|&(x, y)| (x - pt.0).hypot(y - pt.1) < 0.05) {
+                    list.push(pt);
+                }
+            }
+        } else if head.starts_with("track") {
+            match &it.prim {
+                Prim::Seg { a, b, .. } => {
+                    segs_by_net.entry(net.to_string()).or_default().push(((a.x as f64, a.y as f64), (b.x as f64, b.y as f64)));
+                }
+                Prim::Line { ps, .. } if ps.len() >= 2 => {
+                    let entry = segs_by_net.entry(net.to_string()).or_default();
+                    for w in ps.windows(2) {
+                        entry.push(((w[0].x as f64, w[0].y as f64), (w[1].x as f64, w[1].y as f64)));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut nets: Vec<String> = pads_by_net.keys().cloned().collect();
+    nets.sort();
+
+    for net in nets {
+        let pads = &pads_by_net[&net];
+        if pads.len() < 2 { continue; }
+        let n_pads = pads.len();
+        let segs = segs_by_net.get(&net).map(Vec::as_slice).unwrap_or(&[]);
+
+        // Build nodes: 0..n_pads are pads, followed by unique track endpoints.
+        let mut nodes: Vec<(f64, f64)> = pads.clone();
+        let mut parent: Vec<usize> = (0..n_pads).collect();
+        let find = |parent: &mut Vec<usize>, mut x: usize| -> usize {
+            while parent[x] != x {
+                parent[x] = parent[parent[x]];
+                x = parent[x];
+            }
+            x
+        };
+        let mut add_node = |nodes: &mut Vec<(f64, f64)>, parent: &mut Vec<usize>, pt: (f64, f64)| -> usize {
+            for (i, &(x, y)) in nodes.iter().enumerate() {
+                if (x - pt.0).hypot(y - pt.1) <= 0.12 {
+                    return i;
+                }
+            }
+            let id = nodes.len();
+            nodes.push(pt);
+            parent.push(id);
+            id
+        };
+        for &(a, b) in segs {
+            let ia = add_node(&mut nodes, &mut parent, a);
+            let ib = add_node(&mut nodes, &mut parent, b);
+            let ra = find(&mut parent, ia);
+            let rb = find(&mut parent, ib);
+            if ra != rb { parent[ra] = rb; }
+        }
+
+        // Collect connected components among pads only.
+        let mut comps: HashMap<usize, Vec<usize>> = HashMap::new();
+        for p in 0..n_pads {
+            let r = find(&mut parent, p);
+            comps.entry(r).or_default().push(p);
+        }
+        if comps.len() <= 1 { continue; }
+
+        // Prim's MST between disconnected pad components.
+        let comp_list: Vec<Vec<usize>> = comps.into_values().collect();
+        let m = comp_list.len();
+        let mut in_tree = vec![false; m];
+        in_tree[0] = true;
+        for _ in 1..m {
+            let mut best_d = f64::INFINITY;
+            let mut best_pair = (0usize, (0.0, 0.0), (0.0, 0.0));
+            for i in 0..m {
+                if !in_tree[i] { continue; }
+                for j in 0..m {
+                    if in_tree[j] { continue; }
+                    for &pi in &comp_list[i] {
+                        for &pj in &comp_list[j] {
+                            let d = (pads[pi].0 - pads[pj].0).hypot(pads[pi].1 - pads[pj].1);
+                            if d < best_d {
+                                best_d = d;
+                                best_pair = (j, pads[pi], pads[pj]);
+                            }
+                        }
+                    }
+                }
+            }
+            if best_d.is_finite() {
+                in_tree[best_pair.0] = true;
+                out.push(RatsnestWire {
+                    from_mm: [(best_pair.1.0 * 1000.0).round() / 1000.0, (best_pair.1.1 * 1000.0).round() / 1000.0],
+                    to_mm: [(best_pair.2.0 * 1000.0).round() / 1000.0, (best_pair.2.1 * 1000.0).round() / 1000.0],
+                    net: net.clone(),
+                });
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -677,5 +819,28 @@ mod tests {
         let (mut out, mut acc, mut sh) = (vec![], 0u32, 0u32);
         for b in &e.d { acc |= ((*b & 127) as u32) << sh; if *b >= 128 { sh += 7 } else { out.push(acc); acc = 0; sh = 0 } }
         assert_eq!(out, ns);
+    }
+
+    #[test]
+    fn ratsnest_emits_only_unrouted_connections() {
+        let pcb = br#"(kicad_pcb (version 20240108)
+            (net 0 "")
+            (net 1 "SIG")
+            (net 2 "GND")
+            (footprint "R_0603" (layer "F.Cu") (at 10 10)
+                (property "Reference" "R1")
+                (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "SIG"))
+                (pad "2" smd rect (at 5 0) (size 1 1) (layers "F.Cu") (net 2 "GND"))
+            )
+            (footprint "R_0603" (layer "F.Cu") (at 20 10)
+                (property "Reference" "R2")
+                (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "SIG"))
+                (pad "2" smd rect (at 5 0) (size 1 1) (layers "F.Cu") (net 2 "GND"))
+            )
+            (segment (start 15 10) (end 25 10) (width 0.25) (layer "F.Cu") (net 2))
+        )"#;
+        let wires = ratsnest_from_pcb(pcb);
+        assert_eq!(wires.len(), 1, "GND is routed by segment, only SIG remains unrouted: {wires:?}");
+        assert_eq!(wires[0].net, "SIG");
     }
 }

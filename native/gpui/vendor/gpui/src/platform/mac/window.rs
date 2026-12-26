@@ -1438,6 +1438,32 @@ impl PlatformWindow for MacWindow {
 
     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {
         self.0.as_ref().lock().request_frame_callback = Some(callback);
+        // On a displayless Mac, CVDisplayLink can fail with kCVReturnInvalidArgument.
+        // Drive bounded UI scripts through the same dirty-frame callback while
+        // the display link is absent. Normal clients never schedule this timer.
+        if std::env::var_os("GPUI_TEST_OCCLUDED_FRAMES").as_deref() == Some(std::ffi::OsStr::new("1"))
+            && std::env::args_os().any(|arg| arg == "--script")
+            && std::env::args_os().any(|arg| arg == "--exit-after")
+        {
+            let state = Arc::downgrade(&self.0);
+            let executor = self.0.lock().executor.clone();
+            executor
+                .spawn(async move {
+                    loop {
+                        Timer::after(Duration::from_millis(33)).await;
+                        let Some(window) = state.upgrade() else { break };
+                        let mut lock = window.lock();
+                        if lock.display_link.is_none() {
+                            if let Some(mut callback) = lock.request_frame_callback.take() {
+                                drop(lock);
+                                callback(Default::default());
+                                window.lock().request_frame_callback = Some(callback);
+                            }
+                        }
+                    }
+                })
+                .detach();
+        }
     }
 
     fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> crate::DispatchEventResult>) {

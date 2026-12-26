@@ -145,8 +145,10 @@ impl Render for FallbackPromptRenderer {
                     }))
             }));
 
+        // A click on the prompt is not one on what it covers.
         div()
             .size_full()
+            .occlude()
             .child(
                 div()
                     .size_full()

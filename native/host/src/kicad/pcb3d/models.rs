@@ -36,6 +36,18 @@ fn is_model_var(n: &str) -> Option<u32> {
     let rest = n.strip_prefix("KICAD")?.strip_suffix("_3DMODEL_DIR")?;
     if rest.is_empty() { Some(0) } else { rest.parse().ok() }
 }
+/// Where a KiCad install (`cli`: its kicad-cli) keeps its 3D models: beside its bin/, or in a macOS app's SharedSupport.
+fn models_of(cli: &Path) -> Vec<PathBuf> {
+    let Some(root) = cli.parent().and_then(Path::parent) else { return vec![] };
+    [root.join("share").join("kicad").join("3dmodels"), root.join("SharedSupport").join("3dmodels")].into_iter().filter(|d| d.is_dir()).collect()
+}
+/// The KiCad installs the hub knows (ipc::candidates, in its order): a runtime without models of its own takes them from there.
+static INSTALLS: Mutex<Vec<PathBuf>> = Mutex::new(vec![]);
+pub fn remember_installs(clis: &[PathBuf]) {
+    let mut found: Vec<PathBuf> = vec![];
+    for d in clis.iter().filter(|c| c.is_file()).flat_map(|c| models_of(c)) { if !found.contains(&d) { found.push(d) } }
+    *INSTALLS.lock().unwrap_or_else(|e| e.into_inner()) = found;
+}
 fn version_key(v: &str) -> Vec<u64> { v.split('.').map(|p| p.parse().unwrap_or(0)).collect() }
 
 impl Env {
@@ -51,7 +63,8 @@ impl Env {
     }
     /// Process environment, then KiCad's `kicad_common.json` (the running KiCad's version first, then newest first), then the default 3D model dirs.
     /// KiCad's settings are where KiCad keeps them on this system (plat::dirs::kicad_config_roots: `%APPDATA%\kicad` on Windows, with no HOME).
-    /// `kicad_cli` adds `<its dir>/../share/kicad/3dmodels` to the places looked in, and its folder names the version (`.../10.99.0-bp.6/bin`).
+    /// `kicad_cli` adds `<its dir>/share/kicad/3dmodels` (Blood's bundle) and `<its dir>/../share/kicad/3dmodels` to the places looked in, and its
+    /// folder names the version (`.../10.99.0-bp.6/bin`). The installs the hub knows (`remember_installs`) come after those.
     pub fn system(kicad_cli: Option<&Path>) -> Env {
         let home = crate::plat::dirs::home_or_empty();
         let roots: Vec<PathBuf> = crate::plat::dirs::kicad_config_roots().into_iter().map(PathBuf::from).collect();
@@ -77,11 +90,13 @@ impl Env {
             win_dirs.sort_by(|a, b| b.0.cmp(&a.0));
             for (_, d) in win_dirs { dirs.push(d); }
         }
-        if let Some(c) = kicad_cli.and_then(|c| c.parent()) { dirs.insert(0, c.join("..").join("share").join("kicad").join("3dmodels")) }
+        dirs.splice(..0, INSTALLS.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned());
+        if let Some(c) = kicad_cli.and_then(|c| c.parent()) { dirs.splice(..0, [c.join("share").join("kicad").join("3dmodels"), c.join("..").join("share").join("kicad").join("3dmodels")]); }
         Env::build(std::env::vars().collect(), &roots, &dirs, prefer.as_deref())
     }
     /// `process` wins over every `kicad_common.json` under the `config_roots` (`<root>/<version>/kicad_common.json`: the `prefer` version's first,
-    /// then newest first), which win over `dirs`.
+    /// then newest first), which win over `dirs`. A version's folder that neither sets is the person's own for another version, when it is there,
+    /// then the first of `dirs`.
     pub fn build(process: Vec<(String, String)>, config_roots: &[PathBuf], dirs: &[PathBuf], prefer: Option<&str>) -> Env {
         let mut vars = BTreeMap::new();
         for (k, v) in process { vars.insert(k, v); }
@@ -104,12 +119,18 @@ impl Env {
         for d in dirs.iter().filter(|d| d.is_dir()) {
             if !extra_3d_dirs.contains(d) { extra_3d_dirs.push(d.clone()); }
         }
-        if let Some(d) = extra_3d_dirs.first() {
-            let d = d.to_string_lossy().into_owned();
+        let own = vars.iter().filter(|(k, v)| is_model_var(k).is_some() && Path::new(v).is_dir()).max_by_key(|(k, _)| is_model_var(k)).map(|(_, v)| v.clone());
+        if let Some(d) = own.or_else(|| extra_3d_dirs.first().map(|d| d.to_string_lossy().into_owned())) {
             for n in 6..=10 { vars.entry(format!("KICAD{n}_3DMODEL_DIR")).or_insert_with(|| d.clone()); }
             vars.entry("KISYS3DMOD".into()).or_insert(d);
         }
         Env { vars, extra_3d_dirs }
+    }
+    /// The model variables to start a KiCad program with that finds no models itself: those `process` does not set, each only when its folder is there.
+    pub fn missing_from(&self, process: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
+        bp_kicad_core::kipc::MODEL_VARS.into_iter().map(String::from)
+            .filter(|k| process(k).is_none_or(|v| v.is_empty()))
+            .filter_map(|k| { let v = self.get(&k).filter(|v| Path::new(v).is_dir())?.to_string(); Some((k, v)) }).collect()
     }
     /// All distinct existing 3D model root dirs (explicit `KICAD*_3DMODEL_DIR` vars + all discovered system dirs).
     fn all_3d_dirs(&self) -> Vec<PathBuf> {
@@ -788,6 +809,45 @@ mod tests {
         let env = Env::build(vec![], &[], &[lib10, lib9], None);
         assert_eq!(resolve("${KICAD10_3DMODEL_DIR}/Legacy.3dshapes/Part.step", &d, &env), Some(legacy));
         assert_eq!(resolve("${KICAD10_3DMODEL_DIR}/Connector_USB.3dshapes/USB_C_Receptacle_Missing.step", &d, &env), None);
+    }
+    #[test] fn the_persons_model_folder_comes_first_then_the_bundles_then_what_is_found() {
+        let d = dir("order"); let mk = |n: &str| { let p = d.join(n); std::fs::create_dir_all(&p).unwrap(); p };
+        // a folder with spaces, as Windows' Program Files has it
+        let (own, bundle, found) = (mk("my own models"), mk("Program Files/bundle/share/kicad/3dmodels"), mk("KiCad/10.0/share/kicad/3dmodels"));
+        let text = |p: &Path| p.to_string_lossy().into_owned();
+        let missing = |process: &[(&str, String)], dirs: &[PathBuf]| {
+            let p: Vec<(String, String)> = process.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+            Env::build(p.clone(), &[], dirs, None).missing_from(|k| p.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()))
+        };
+        let of = |v: &[(String, String)], k: &str| v.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        let both = [bundle.clone(), found.clone()];
+        let all = missing(&[], &both);
+        assert_eq!(all.len(), 6, "KICAD6 to KICAD10 and KISYS3DMOD: {all:?}");
+        assert!(all.iter().all(|(_, v)| *v == text(&bundle)), "{all:?}");
+        assert_eq!(of(&missing(&[], &[d.join("no bundle"), found.clone()]), "KICAD10_3DMODEL_DIR"), Some(text(&found)));
+        // the person's own is never given again, and stands in for the versions they did not set
+        let v = missing(&[("KICAD9_3DMODEL_DIR", text(&own))], &both);
+        assert_eq!((of(&v, "KICAD9_3DMODEL_DIR"), of(&v, "KICAD10_3DMODEL_DIR")), (None, Some(text(&own))));
+        // set to a folder that is not there: left as it is, and no other version gets it
+        let v = missing(&[("KICAD9_3DMODEL_DIR", text(&d.join("gone")))], &both);
+        assert_eq!((of(&v, "KICAD9_3DMODEL_DIR"), of(&v, "KICAD10_3DMODEL_DIR")), (None, Some(text(&bundle))));
+        assert_eq!(of(&missing(&[("KICAD10_3DMODEL_DIR", String::new())], &both), "KICAD10_3DMODEL_DIR"), Some(text(&bundle)), "an empty variable is not set");
+        assert_eq!(missing(&[], &[d.join("nothing")]), vec![], "no models anywhere: nothing is passed");
+    }
+    #[test] fn an_installs_models_are_beside_its_bin_or_in_the_mac_app() {
+        let d = dir("installs");
+        let (linux, mac) = (d.join("10.99.0-bp.17/bin/kicad-cli"), d.join("KiCad.app/Contents/MacOS/kicad-cli"));
+        touch(&linux); touch(&mac);
+        let (a, b) = (d.join("10.99.0-bp.17/share/kicad/3dmodels"), d.join("KiCad.app/Contents/SharedSupport/3dmodels"));
+        assert_eq!(models_of(&linux), Vec::<PathBuf>::new());
+        std::fs::create_dir_all(&a).unwrap(); std::fs::create_dir_all(&b).unwrap();
+        assert_eq!((models_of(&linux), models_of(&mac)), (vec![a], vec![b]));
+    }
+    /// Blood's bundle keeps share/ beside its programs, not above them. The long Windows form (`\\?\`) takes no `..`, so that one must be named without it.
+    #[test] fn the_bundles_own_models_are_found_beside_its_cli() {
+        let d = dir("bundle"); let root = crate::plat::fs::canonicalize(&*d).unwrap().join("kicad blood");
+        let models = root.join("share").join("kicad").join("3dmodels"); std::fs::create_dir_all(&models).unwrap();
+        assert!(Env::system(Some(&root.join("blood-kicad-cli"))).all_3d_dirs().contains(&models));
     }
     #[test] fn publish_is_a_rename_and_a_failure_is_remembered_for_a_day() {
         let d = dir("cache"); let c = Cache::new(d.join("parts")); std::fs::create_dir_all(&c.dir).unwrap();

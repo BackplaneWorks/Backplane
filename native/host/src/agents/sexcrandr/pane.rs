@@ -29,6 +29,6 @@ pub(crate) async fn request(hub: &Arc<Hub>, client: u64, p: &Value) -> Result<Va
 
     let (scene, meta) = ensure_scene(hub, &inst, &pcb, p["force"] == true, None).await?;
     Ok(
-        json!({"phase":"scene","scene":scene,"pcb":pcb,"revision":meta["revision"],"dependencies":meta["dependencies"]}),
+        json!({"phase":"scene","scene":scene,"pcb":pcb,"revision":meta["revision"],"dependencies":meta["dependencies"],"standins":standins(&meta)}),
     )
 }

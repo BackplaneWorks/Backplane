@@ -237,12 +237,22 @@ async fn board_of(hub: &Arc<Hub>, thread: &str, path: &str) -> Result<String, St
 fn spec(pcb: &str) -> Value { crate::fab::setup::spec(pcb) }
 /// Whether the KiCad this board goes to has the plan API.
 async fn capable(hub: &Arc<Hub>, thread: Option<&str>, pcb: &str) -> Result<(), String> {
+    // first, as asking for the status starts a KiCad for the board
+    if let Some(why) = lacking(hub).await { return Err(why) }
     let st = crate::files::kicad::ipc::kicad_ipc_status_in(hub, thread, pcb).await?;
     let caps = st["capabilities"]["capabilities"].as_array().or(st["capabilities"].as_array()).cloned().unwrap_or_default();
     let txt = st["capabilities"].to_string();
-    if caps.iter().any(|c| c == CAP) || txt.contains(CAP) { Ok(()) } else { Err(format!("this KiCad ({}) has no routing plan: it needs Backplane KiCad bp.11 or later", st["version"].as_str().unwrap_or("unknown version"))) }
+    if caps.iter().any(|c| c == CAP) || txt.contains(CAP) { return Ok(()) }
+    Err(format!("this KiCad ({}) has no routing plan: it needs Backplane KiCad bp.11 or later", st["version"].as_str().unwrap_or("unknown version")))
+}
+/// Why there are no routing plans at all, when the runtime is a KiCad without them (Blood's): opening the board does not help.
+pub async fn lacking(hub: &Arc<Hub>) -> Option<String> {
+    let rt = crate::files::kicad::ipc::runtime(hub).await;
+    if rt.caps.iter().any(|c| c == CAP) { return None }
+    crate::files::kicad::blood::lacks(&rt.cli, "routing plan")
 }
 async fn call(hub: &Arc<Hub>, thread: Option<&str>, pcb: &str, ty: &str, msg: Value) -> Result<Value, String> {
+    if let Some(why) = lacking(hub).await { return Err(why) }
     let o = crate::files::kicad::ipc::kicad_ipc_in(hub, thread, pcb, &format!("{NS}{ty}"), msg).await
         .map_err(|e| if e.contains("AS_UNHANDLED") { "the routing plan needs the board open in KiCad (Backplane KiCad's background server has no plan API yet): ask the person to open it (Open in KiCad), then try again".to_string() } else { e })?;
     Ok(o.get("message").cloned().unwrap_or(o))

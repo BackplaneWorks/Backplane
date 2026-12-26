@@ -7,6 +7,20 @@ enum RenderBoard {
     }
 }
 
+struct RenderStandins: Decodable, Equatable {
+    let count: Int
+    let refs: [String]
+
+    var partsText: String {
+        refs.joined(separator: ", ") + (count > refs.count ? "…" : "")
+    }
+
+    func note(_ format: (String, String) -> String) -> String? {
+        guard count > 0 else { return nil }
+        return format(String(count), partsText)
+    }
+}
+
 struct RenderState: Decodable {
     static func optionKey(_ value: String) -> String { "sexcrandr.phone." + value }
     let phase: String
@@ -18,6 +32,7 @@ struct RenderState: Decodable {
     var total: Int?
     var blob: String?
     var revision: String?
+    var standins: RenderStandins?
 
     var running: Bool {
         ["prepare", "geometry", "parts", "maps", "solder", "cached", "render", "samples", "denoise", "encode"].contains(phase)

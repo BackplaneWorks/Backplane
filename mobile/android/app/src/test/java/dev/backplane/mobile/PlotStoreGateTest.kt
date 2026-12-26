@@ -40,4 +40,19 @@ class PlotStoreGateTest {
         g.begin(); g.park("2|$a|", "parts")   // a `parts` alone (the kept model was the board)
         assertEquals(listOf("parts"), g.shown(PlotStore.keys("3d", a, "")))
     }
+
+    @Test fun keysAndInlineImagesAcceptWindowsDriveAndUncPaths() {
+        val winRoot = "C:\\work\\proj"
+        assertEquals(listOf("0|$winRoot|C:\\work\\proj\\a.kicad_pcb"), PlotStore.keys("board", winRoot, "C:\\work\\proj\\a.kicad_pcb"))
+        assertEquals(listOf("0|$winRoot|C:/work/proj/a.kicad_pcb"), PlotStore.keys("board", winRoot, "C:/work/proj/a.kicad_pcb"))
+        assertEquals(listOf("0|$winRoot|\\\\server\\share\\a.kicad_pcb"), PlotStore.keys("board", winRoot, "\\\\server\\share\\a.kicad_pcb"))
+        assertEquals(listOf("1|$winRoot|$winRoot/sch/sub.kicad_sch"), PlotStore.keys("schematic", winRoot, "sch/sub.kicad_sch"))
+
+        assertEquals(true, isHubFileImagePath("/tmp/render.png"))
+        assertEquals(true, isHubFileImagePath("C:\\work\\render.png"))
+        assertEquals(true, isHubFileImagePath("C:/work/render.png"))
+        assertEquals(true, isHubFileImagePath("\\\\server\\share\\render.png"))
+        assertEquals(false, isHubFileImagePath("relative/render.png"))
+        assertEquals(false, isHubFileImagePath("https://example.com/render.png"))
+    }
 }

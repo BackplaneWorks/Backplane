@@ -33,9 +33,11 @@ impl Deflater {
         loop {
             let done = (self.0.total_in() - start) as usize;
             if out.capacity() - out.len() < 64 { out.reserve(out.capacity().max(1024)) }
+            let had = out.len();
             let st = self.0.compress_vec(&input[done..], &mut out, FlushCompress::Sync).unwrap_or(Status::StreamEnd);
-            // done when every byte is in and the flush is out: the output was not filled up
-            if (self.0.total_in() - start) as usize == input.len() && out.len() < out.capacity() { break }
+            // Done when every byte is in and the flush is out. Room left in the output does not say so:
+            // miniz can take the last of the input and hold back the end of the frame until it is called again.
+            if (self.0.total_in() - start) as usize == input.len() && out.len() < out.capacity() && (out.ends_with(&[0, 0, 0xff, 0xff]) || out.len() == had) { break }
             if st == Status::StreamEnd { break }
         }
         out
@@ -86,6 +88,17 @@ mod tests {
                 if (self.0.total_in() - start) as usize == input.len() && out.len() < out.capacity() { break }
             }
             out
+        }
+    }
+    /// Large frames that barely compress (pictures in base64) once lost their last bytes, one in a hundred or so, and the browser hung up.
+    #[test] fn a_large_frame_is_never_cut_before_its_flush() {
+        const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let (mut z, mut u, mut s) = (Deflater::new(), Inflater::new(), 7u64);
+        for k in 0..60 {
+            let raw: Vec<u8> = (0..60_000 + k * 97).map(|_| { s ^= s << 13; s ^= s >> 7; s ^= s << 17; A[(s >> 40) as usize & 63] }).collect();
+            let c = z.frame(&raw);
+            assert!(c.ends_with(&[0, 0, 0xff, 0xff]), "frame {k} is cut short");
+            assert!(u.frame(&c) == raw, "frame {k} reads back");
         }
     }
     #[test] fn each_frame_decompresses_whole_on_one_stream_and_repeats_cost_little() {

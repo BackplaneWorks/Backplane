@@ -547,7 +547,7 @@ mod tests {
 
         let timeout_marker = dir.join("timeout-grace.done");
         let slow = format!("#!/bin/sh\ncat >/dev/null\nsleep 0.15\nprintf ok > '{}'\n", timeout_marker.display());
-        std::fs::write(&prog, slow).unwrap();
+        crate::plat::tmp::exe(&prog, slow);
         let out = ask(&prog, &[], &["{}"], |l| l.contains("\"control_response\""), None, Duration::from_millis(200), Duration::from_secs(5)).await;
         assert!(out.is_empty());
         assert!(timeout_marker.exists(), "read timeout still grants grace after stdin closes");

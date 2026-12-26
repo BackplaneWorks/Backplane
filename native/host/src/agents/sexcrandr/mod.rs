@@ -5,6 +5,7 @@
 pub(crate) mod pane;
 pub(crate) mod runtime;
 pub(crate) mod mobile;
+mod live;
 
 use crate::{
     files::kicad::{canonical, ipc, project},
@@ -311,6 +312,17 @@ fn spawn_detached(
     Ok(pid)
 }
 
+/// The parts a scene draws as simple shapes, having no 3D model of them: how many, and the first of them. Null when every part has its own.
+fn standins(meta: &Value) -> Value {
+    let refs: Vec<&str> = meta["standins"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    if refs.is_empty() { Value::Null } else { json!({"count": refs.len(), "refs": refs.iter().take(12).collect::<Vec<_>>()}) }
+}
+/// The same as one line, worded as an export's missing parts.
+fn standins_note(meta: &Value) -> Option<String> {
+    let refs: Vec<&str> = meta["standins"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    (!refs.is_empty()).then(|| format!("{}. Simple shapes are drawn in their place", bp_kicad_core::release::missing_parts(&refs)))
+}
+
 /// A hub-owned PNG destination and a listener for a headless capture. Agent
 /// calls keep their existing project-relative output and command arguments.
 struct Capture<'a> {
@@ -399,6 +411,7 @@ async fn run(
             "engine": if inst.is_wgpu { "wgpu" } else { "filament" },
             "backend": backend_label(inst.is_wgpu, "pathtrace"),
             "pid": pid,
+            "warning": standins_note(&prep_meta),
         }));
     }
 
@@ -545,6 +558,8 @@ async fn run(
             "renderer": renderer_label,
             "elapsed_ms": elapsed_ms,
             "revision": prep_meta["revision"],
+            "warning": standins_note(&prep_meta),
+            "standins": standins(&prep_meta),
             "board_size_mm": prep_meta["board_size_mm"],
             "layer_count": prep_meta["layer_count"],
         }));
@@ -627,7 +642,7 @@ pub async fn open_viewer(hub: &Arc<Hub>, thread: &str, key: &str) -> Result<Stri
     .await;
 
     let result = async {
-        let (scene_json, revision) = if let Some(prep_cli) = &inst.prep_cli {
+        let (scene_json, revision, note) = if let Some(prep_cli) = &inst.prep_cli {
             let rt = ipc::runtime(hub).await;
             let hub_for_cb = Arc::clone(hub);
             let board_for_cb = board_name.clone();
@@ -663,7 +678,7 @@ pub async fn open_viewer(hub: &Arc<Hub>, thread: &str, key: &str) -> Result<Stri
                 meta["scene_json"]
                     .as_str()
                     .ok_or_else(|| "Missing scene_json from preparation".to_string())?,
-            ), meta["revision"].as_str().unwrap_or_default().to_owned())
+            ), meta["revision"].as_str().unwrap_or_default().to_owned(), standins_note(&meta))
         } else {
             return Err("SexyRendr scene preparation helper (`sexcrandr-py/cli.py`) not found beside hub".into());
         };
@@ -682,9 +697,11 @@ pub async fn open_viewer(hub: &Arc<Hub>, thread: &str, key: &str) -> Result<Stri
 
         spawn_detached(hub, &root, &pcb, &revision, &inst, &scene_json, "hero", "dark", "", true, 1600, 1000)
             .map_err(|e| format!("{e:#}"))?;
-        Ok::<String, String>(pcb.display().to_string())
+        Ok::<_, String>((pcb.display().to_string(), note))
     }
     .await;
+    let note = result.as_ref().ok().and_then(|(_, n)| n.clone());
+    let result = result.map(|(p, _)| p);
 
     match &result {
         Ok(_) => {
@@ -721,7 +738,10 @@ pub async fn open_viewer(hub: &Arc<Hub>, thread: &str, key: &str) -> Result<Stri
 
     let now = crate::agents::now_ms();
     let (tone, summary) = match &result {
-        Ok(_) => ("info", format!("Opened {board_name} in SexyRendr")),
+        Ok(_) => match note {
+            Some(note) => ("warn", format!("Opened {board_name} in SexyRendr: {note}")),
+            None => ("info", format!("Opened {board_name} in SexyRendr")),
+        },
         Err(why) => ("warn", format!("SexyRendr: {why}")),
     };
     let _ = hub

@@ -261,7 +261,8 @@ pub async fn prepare_scene_with_progress<F>(
 where
     F: FnMut(u32, u32, String) + Send,
 {
-    let key = scene_cache::Key::new(home, prep_cli, pcb, kicad_cli);
+    let models = crate::files::kicad::blood::model_env(kicad_cli);
+    let key = scene_cache::Key::new(home, prep_cli, pcb, kicad_cli, &models);
     if let Some(summary) = key.lookup(force) {
         on_stage(4, 5, "Loaded cached PCB scene...".into());
         return Ok(summary);
@@ -270,7 +271,7 @@ where
     // Retry that race even on first open, before a client has a revision.
     for attempt in 0..3 {
         let before = scene_revision(home, pcb)?;
-        match prepare_once(home, prep_cli, pcb, kicad_cli, force, &mut on_stage).await {
+        match prepare_once(home, prep_cli, pcb, kicad_cli, &models, force, &mut on_stage).await {
             Ok(summary) => {
                 let mut meta = key.remember(summary);
                 // Older helpers lack a model list. Also retain the pre-export
@@ -294,6 +295,7 @@ async fn prepare_once(
     prep_cli: &Path,
     pcb: &Path,
     kicad_cli: &str,
+    models: &[(String, String)],
     force: bool,
     on_stage: &mut (impl FnMut(u32, u32, String) + Send),
 ) -> Result<Value> {
@@ -311,6 +313,7 @@ async fn prepare_once(
     if force {
         cmd.arg("--force");
     }
+    cmd.envs(models.iter().map(|(k, v)| (k, v)));
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

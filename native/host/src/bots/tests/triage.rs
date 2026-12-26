@@ -316,15 +316,21 @@ const QUIET: [&str; 10] = ["Nothing landed, and your build is unchanged. PR #136
     for i in 0..n { routine(&hub, &bub, &format!("r{i}")).await }
     settle(&bots).await;
     assert_eq!(runs(&hub).len(), cap, "{n} conversations' inputs in a minute: {cap} runs");
-    let w = (now_s() / 60).to_string(); let tripped = setting_of(&hub, &format!("mail.capped.{bub}"));
-    assert!(tripped == w || tripped == (now_s() / 60 - 1).to_string(), "the trip is recorded once, for its minute: {tripped}");
-    // one trip for each minute (two when the clock passed into the next one on the way)
-    let trips: Vec<String> = log(&hub).iter().filter(|e| e["$"] == "SettingSet" && e["key"] == format!("mail.capped.{bub}")).map(|e| e["value"].to_string()).collect();
-    assert_eq!(trips.iter().collect::<std::collections::HashSet<_>>().len(), trips.len(), "once a minute: {trips:?}");
+    // The cap covers a rolling 60 seconds, but its notices use clock minutes. A burst can straddle a minute boundary.
+    let w = now_s() / 60;
+    let key = format!("mail.capped.{bub}");
+    let mut seen = std::collections::HashSet::new();
+    for e in log(&hub).iter().filter(|e| e["$"] == "SettingSet" && e["key"] == key) {
+        let minute = e["at"].as_u64().unwrap() / 60;
+        assert_eq!(e["value"], minute.to_string());
+        assert!(seen.insert(minute), "duplicate cap notice for minute {minute}");
+    }
+    let tripped = setting_of(&hub, &key).parse::<u64>().unwrap();
+    assert!(seen.contains(&tripped) && (tripped == w || tripped == w - 1), "the trip is recorded for its minute: {tripped}");
     let queued: usize = bots.world().await.settings.entries_with_prefix("triage.queue.").into_iter().map(|(_, v)| serde_json::from_str::<Vec<String>>(&v).map_or(0, |q| q.len())).sum();
     assert_eq!(queued, n - cap, "the mail over the cap waits in the owner's queues, none lost");
     bots.queues_due().await; settle(&bots).await;
-    if now_s() / 60 == w.parse::<u64>().unwrap() { assert_eq!(runs(&hub).len(), cap, "within the same minute the tick starts nothing more") }
+    if now_s() / 60 == w { assert_eq!(runs(&hub).len(), cap, "within the same minute the tick starts nothing more") }
 }
 
 #[tokio::test] async fn completed_non_pr_deliverable_verifies_thread_state_and_delivers_once() {

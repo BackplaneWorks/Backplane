@@ -893,36 +893,45 @@ float4 shadow_fragment(ShadowFragmentInput input): SV_TARGET {
 **
 */
 
-struct PathRasterizationSprite {
-    float2 xy_position;
-    float2 st_position;
+// Backplane (PATCH.md): one per path, its vertices come from vertex buffers.
+struct PathRasterizationPath {
     Background color;
     Bounds bounds;
+    float2 offset;
+    float scale;
 };
 
-StructuredBuffer<PathRasterizationSprite> path_rasterization_sprites: register(t1);
+StructuredBuffer<PathRasterizationPath> path_rasterization_paths: register(t1);
+
+struct PathVertexInput {
+    float2 xy_position: POSITION;
+    float2 st_position: TEXCOORD0;
+    // Per instance: SV_InstanceID does not count the first instance of a draw.
+    uint path_id: PATH;
+};
 
 struct PathVertexOutput {
     float4 position: SV_Position;
     float2 st_position: TEXCOORD0;
-    nointerpolation uint vertex_id: TEXCOORD1;
+    nointerpolation uint path_id: TEXCOORD1;
     float4 clip_distance: SV_ClipDistance;
 };
 
 struct PathFragmentInput {
     float4 position: SV_Position;
     float2 st_position: TEXCOORD0;
-    nointerpolation uint vertex_id: TEXCOORD1;
+    nointerpolation uint path_id: TEXCOORD1;
 };
 
-PathVertexOutput path_rasterization_vertex(uint vertex_id: SV_VertexID) {
-    PathRasterizationSprite sprite = path_rasterization_sprites[vertex_id];
+PathVertexOutput path_rasterization_vertex(PathVertexInput input) {
+    PathRasterizationPath path = path_rasterization_paths[input.path_id];
+    float2 xy_position = (input.xy_position + path.offset) * path.scale;
 
     PathVertexOutput output;
-    output.position = to_device_position_impl(sprite.xy_position);
-    output.st_position = sprite.st_position;
-    output.vertex_id = vertex_id;
-    output.clip_distance = distance_from_clip_rect_impl(sprite.xy_position, sprite.bounds);
+    output.position = to_device_position_impl(xy_position);
+    output.st_position = input.st_position;
+    output.path_id = input.path_id;
+    output.clip_distance = distance_from_clip_rect_impl(xy_position, path.bounds);
 
     return output;
 }
@@ -930,13 +939,13 @@ PathVertexOutput path_rasterization_vertex(uint vertex_id: SV_VertexID) {
 float4 path_rasterization_fragment(PathFragmentInput input): SV_Target {
     float2 dx = ddx(input.st_position);
     float2 dy = ddy(input.st_position);
-    PathRasterizationSprite sprite = path_rasterization_sprites[input.vertex_id];
+    PathRasterizationPath path = path_rasterization_paths[input.path_id];
 
-    Background background = sprite.color;
-    Bounds bounds = sprite.bounds;
+    Background background = path.color;
+    Bounds bounds = path.bounds;
 
     float alpha;
-    if (length(float2(dx.x, dy.x))) {
+    if (length(float2(dx.x, dy.x)) < 0.001) {
         alpha = 1.0;
     } else {
         float2 gradient = 2.0 * input.st_position.xx * float2(dx.x, dy.x) - float2(dx.y, dy.y);

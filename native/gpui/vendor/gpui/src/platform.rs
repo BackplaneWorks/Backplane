@@ -47,7 +47,7 @@ mod blade;
 
 /// Linux Vulkan ICD auto-narrowing fallback hooks (Backplane patch, PATCH.md).
 #[cfg(all(target_os = "linux", any(feature = "x11", feature = "wayland")))]
-pub use blade::{init_gpu_with_vk_driver_fallback, set_vk_driver_files_auto_narrowed};
+pub use blade::{init_gpu_with_vk_driver_fallback, on_gpu_init_failure, set_vk_driver_files_auto_narrowed};
 
 #[cfg(any(test, feature = "test-support"))]
 mod test;

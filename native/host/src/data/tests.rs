@@ -1520,10 +1520,13 @@ async fn merged_row_matches_merged_rows_for_local_partnered_and_far() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn far_pushes_parity_and_unchanged_skip() {
-    // finish_boot publishes booted before the upgrade commits its SettingSet.
-    // Start upgraded so that write cannot change the sidebar revision mid-test.
-    let (h, _port) = up_with("far-pushes-parity", r#"{"$":"SettingSet","key":"autosettle.version","value":"1","at":1700000031}
-"#).await;
+    // Other hubs can advance the process-wide roots generation between fingerprints.
+    if crate::net::registry::run_cache_test_alone("data::tests::far_pushes_parity_and_unchanged_skip") { return; }
+    // Start with an upgraded log. Otherwise boot_task commits autosettle.version
+    // after booted() becomes true, changing sidebar_rev during the measurement.
+    let (h, _port) = up_with("far-pushes-parity", concat!(
+        r#"{"$":"SettingSet","key":"autosettle.version","value":"1","at":1700000032}"#, "\n"
+    )).await;
     let _pol = boot_unshared_policies(&h.hub).await;
     h.mirrors().set_names(Arc::new(|| vec![("peer".into(), "Lab".into())]));
     h.mirrors().fold("peer", &[
@@ -1597,6 +1600,7 @@ fn select_top_k_threads_matches_full_sort_with_ties_and_more_flag() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sidebar_sections_parity_and_shared_join_cache() {
+    if crate::net::registry::run_cache_test_alone("data::tests::sidebar_sections_parity_and_shared_join_cache") { return; }
     let _cache_guard = SIDEBAR_CACHE_TEST_LOCK.lock().await;
     let (h, _port) = up("sidebar-sections-parity").await;
     let _pol = boot_unshared_policies(&h.hub).await;

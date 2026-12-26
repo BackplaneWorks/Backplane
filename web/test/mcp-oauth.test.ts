@@ -2,6 +2,7 @@ import { describe, expect, mock, test } from "bun:test";
 import type { SkillPageReply } from "../src/settings";
 
 mock.module("virtual:i18n", () => ({ CATALOGS: {} }));
+mock.module("virtual:provider-marks", () => ({ PROVIDER_MARKS: {} }));
 const { SettingsModal } = await import("../src/settings");
 
 type Listener = (ev: Record<string, unknown>) => void;

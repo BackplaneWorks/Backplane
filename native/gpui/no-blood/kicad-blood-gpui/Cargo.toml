@@ -1,0 +1,50 @@
+[package]
+name = "kicad-blood-gpui"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "kicad_blood_gpui"
+path = "src/lib.rs"
+
+[features]
+studio-smoke = []
+
+[dependencies]
+kicad-blood-sys = { path = "kicad-blood-sys" }
+anyhow = "1"
+base64 = "0.22"
+tempfile = "3"
+async-channel = "2"
+log = "0.4"
+regex = "1"
+env_logger = { version = "0.11", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25.1", default-features = false, features = ["jpeg", "png"] }
+lyon = { version = "1", default-features = false }
+i_overlay = "9"
+usvg = { version = "0.45", features = ["text", "system-fonts", "memmap-fonts"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui = { version = "=0.2.2", default-features = false, features = ["x11"] }
+x11rb = "0.13"
+raw-window-handle = "0.6"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui = { version = "=0.2.2", default-features = false, features = ["font-kit", "runtime_shaders"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+gpui = { version = "=0.2.2", default-features = false, features = ["windows-manifest"] }
+raw-window-handle = "0.6"
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }

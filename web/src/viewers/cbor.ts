@@ -195,6 +195,21 @@ export interface PlotChunk {
   pieces: PlotPiece[];
 }
 
+export interface PlotTextLabel {
+  /** World coordinates in micrometres. */
+  x: number;
+  y: number;
+  /** Font height in micrometres. */
+  size: number;
+  /** Rotation in degrees (CCW). */
+  angleDeg: number;
+  layer: number;
+  color: number;
+  alpha: number;
+  text: string;
+  flags: number;
+}
+
 export interface Plot2DFrame {
   key: string;
   fam: string;
@@ -205,6 +220,7 @@ export interface Plot2DFrame {
   note: string;
   warn: boolean;
   chunks: PlotChunk[];
+  texts?: PlotTextLabel[];
 }
 
 export function decodePlotChunk(o: Record<string, CborValue>): PlotChunk {
@@ -337,4 +353,357 @@ export function decodePlot2DFrame(
     warn: typeof map.warn === "number" ? map.warn !== 0 : false,
     chunks,
   };
+}
+
+export interface BloodScenePrim {
+  kind: "line" | "polyline" | "poly" | "circle";
+  layer: number;
+  color: number;
+  alpha?: number;
+  widthMm?: number;
+  ptsMm: number[];
+  info?: number;
+  filled?: boolean;
+  own?: boolean;
+}
+
+export interface BloodSceneSnapshot {
+  key?: string;
+  fam?: string;
+  base?: string;
+  boxMm?: [number, number, number, number];
+  edgeMm?: [number, number, number, number];
+  thickMm?: number;
+  note?: string;
+  warn?: boolean;
+  prims?: BloodScenePrim[];
+}
+
+/**
+ * Convert a `kicad-blood` vector scene snapshot (in millimetres) into a `Plot2DFrame`
+ * (in micrometres) so `Plot2DViewer` renders Blood live scenes and CBOR plots identically.
+ */
+export function decodeBloodSceneFrame(scene: BloodSceneSnapshot): Plot2DFrame {
+  const toUm = (mm: number) => Math.round(mm * 1000);
+  const prims = Array.isArray(scene.prims) ? scene.prims : [];
+  const groups = new Map<string, {
+    layer: number;
+    color: number;
+    alpha: number;
+    mode: number;
+    r: number;
+    own: boolean;
+    pts: number[];
+    pieces: PlotPiece[];
+  }>();
+
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+
+  for (let i = 0; i < prims.length; i++) {
+    const p = prims[i];
+    if (!p || !Array.isArray(p.ptsMm) || p.ptsMm.length < 2) continue;
+    const mode = p.kind === "circle" && p.filled ? 2 : p.kind === "poly" && p.filled ? 0 : 1;
+    const r = Math.max(0, toUm((p.widthMm ?? 0.15) * 0.5));
+    const alpha = p.alpha !== undefined ? Math.max(0, Math.min(1, p.alpha)) : 1;
+    const own = Boolean(p.own);
+    const gKey = `${p.layer}|${p.color}|${Math.round(alpha * 255)}|${mode}|${r}|${own ? 1 : 0}`;
+    let g = groups.get(gKey);
+    if (!g) {
+      g = { layer: p.layer, color: p.color >>> 0, alpha, mode, r, own, pts: [], pieces: [] };
+      groups.set(gKey, g);
+    }
+
+    const startAt = g.pts.length;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    const pairCount = Math.floor(p.ptsMm.length / 2);
+    for (let k = 0; k < pairCount; k++) {
+      const x = toUm(p.ptsMm[k * 2]);
+      const y = toUm(p.ptsMm[k * 2 + 1]);
+      g.pts.push(x, y);
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+    const pad = mode === 0 ? 0 : r;
+    const kind: 0 | 1 | 2 = mode === 2 || pairCount === 1 ? 2 : mode === 0 ? 0 : 1;
+    g.pieces.push({
+      info: p.info ?? i,
+      x0: x0 - pad,
+      y0: y0 - pad,
+      x1: x1 + pad,
+      y1: y1 + pad,
+      at: startAt,
+      n: pairCount,
+      kind,
+    });
+  }
+
+  const chunks: PlotChunk[] = [];
+  for (const g of groups.values()) {
+    chunks.push({
+      layer: g.layer,
+      color: g.color,
+      alpha: g.alpha,
+      mode: g.mode,
+      r: g.r,
+      own: g.own,
+      pts: new Float32Array(g.pts),
+      pieces: g.pieces,
+    });
+  }
+
+  const box: [number, number, number, number] = scene.boxMm
+    ? [toUm(scene.boxMm[0]), toUm(scene.boxMm[1]), toUm(scene.boxMm[2]), toUm(scene.boxMm[3])]
+    : Number.isFinite(minX)
+      ? [minX, minY, maxX, maxY]
+      : [0, 0, 100_000, 100_000];
+  const edge: [number, number, number, number] = scene.edgeMm
+    ? [toUm(scene.edgeMm[0]), toUm(scene.edgeMm[1]), toUm(scene.edgeMm[2]), toUm(scene.edgeMm[3])]
+    : box;
+
+  return {
+    key: scene.key ?? "blood:live",
+    fam: scene.fam ?? "pcb",
+    base: scene.base ?? "",
+    box,
+    edge,
+    thick: toUm(scene.thickMm ?? 1.6),
+    note: scene.note ?? "",
+    warn: Boolean(scene.warn),
+    chunks,
+  };
+}
+
+export interface BloodFfiSceneInfo {
+  kind: number;
+  revision?: number;
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+export interface BloodFfiScenePrim {
+  kind: number;
+  layer: number;
+  item: number;
+  flags: number;
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  width: number;
+  first: number;
+  count: number;
+  text?: string;
+}
+
+export interface BloodFfiSceneLayer {
+  id: number;
+  kind?: number;
+  name?: string;
+}
+
+export interface BloodFfiScenePayload {
+  info?: BloodFfiSceneInfo;
+  points?: Array<{ x: number; y: number }>;
+  layers?: BloodFfiSceneLayer[];
+  primitives?: BloodFfiScenePrim[];
+}
+
+// Legacy ID, plot index, colour and canonical names. KiCad 10 reuses
+// earlier numeric IDs for unrelated layers, so names always take precedence.
+const boardLayers: [number, number, number, ...string[]][] = [
+  [48, 0, 0x585d84, "b.fab"],
+  [46, 1, 0x26e9ff, "b.crtyd", "b.courtyard"],
+  [34, 2, 0x00c2c2, "b.paste"],
+  [36, 3, 0xe8b2a7, "b.silks", "b.silkscreen"],
+  [38, 4, 0x02ffee, "b.mask"],
+  [31, 5, 0x4d7fc4, "b.cu"],
+  [6, 6, 0x7f9660, "in6.cu"],
+  [5, 7, 0xd864ff, "in5.cu"],
+  [4, 8, 0x59d459, "in4.cu"],
+  [3, 9, 0x00c2c2, "in3.cu"],
+  [2, 10, 0xc200c2, "in2.cu"],
+  [1, 11, 0xc2c200, "in1.cu"],
+  [0, 12, 0xc83434, "f.cu"],
+  [-1, 13, 0xd8a840, "*.cu"],
+  [39, 14, 0xd864ff, "f.mask"],
+  [35, 15, 0xb4a09a, "f.paste"],
+  [37, 16, 0xf2eda1, "f.silks", "f.silkscreen"],
+  [47, 17, 0xff26e2, "f.crtyd", "f.courtyard"],
+  [49, 18, 0xafafaf, "f.fab"],
+  [40, 19, 0xc2c2c2, "dwgs.user", "user.drawings"],
+  [41, 20, 0x4a7fc4, "cmts.user", "user.comments"],
+  [45, 21, 0xff26e2, "margin"],
+  [44, 22, 0xd0d2cd, "edge.cuts"],
+  [1001, 23, 0xe0e0e0, "via"],
+  [1000, 24, 0x111111, "hole"],
+  [42, 25, 0x4dc46a, "eco1.user", "user.eco1"],
+  [43, 26, 0xc4b04d, "eco2.user", "user.eco2"],
+  [32, 27, 0x585d84, "b.adhes", "b.adhesive"],
+  [33, 28, 0xafafaf, "f.adhes", "f.adhesive"],
+];
+const boardStyles = new Map<string | number, [number, number]>();
+for (const [id, index, color, ...names] of boardLayers) {
+  if (id >= 0) boardStyles.set(id, [index, color]);
+  for (const name of names) boardStyles.set(name, [index, color]);
+}
+
+export function bloodLayerIndexAndColor(layerId: number, layerName?: string): [number, number] {
+  const n = layerName?.trim().toLowerCase();
+  const style = boardStyles.get(n || layerId);
+  if (style) return style;
+  const inner = /^in(\d+)\.cu$/.exec(n || "");
+  if (inner) return [25 + Number(inner[1]), 0xc2c200];
+  const user = /^user\.(\d+)$/.exec(n || "");
+  if (user) return [64 + Number(user[1]), 0x94a3b8];
+  // Schematic layers (KB_LAYER_WIRE=2000 .. KB_LAYER_NOTES=2015)
+  if (layerId === 2000) return [14, 0x22c55e]; // KB_LAYER_WIRE
+  if (layerId === 2001) return [13, 0x3b82f6]; // KB_LAYER_BUS
+  if (layerId === 2002) return [15, 0x22c55e]; // KB_LAYER_JUNCTION
+  if (layerId === 2003) return [12, 0x64748b]; // KB_LAYER_NO_CONNECT
+  if (layerId >= 2004 && layerId <= 2006) return [11, 0xf59e0b]; // local/global/hier labels
+  if (layerId === 2007 || layerId === 2008) return [6, 0xd946ef]; // symbol / pin
+  if (layerId >= 2009 && layerId <= 2015) return [8, 0xe2e8f0]; // pin names/numbers/ref/val/sheet/notes
+  // Unknown board layers draw with Dwgs.User (19), never F.Cu (12)
+  return [19, 0x94a3b8];
+}
+
+/**
+ * Decode the host `kicad.blood.scene` FFI JSON response (nanometre integer coords)
+ * into a `Plot2DFrame` (micrometre coords) for `Plot2DViewer`.
+ */
+export function decodeBloodFfiSceneFrame(
+  raw: BloodFfiScenePayload,
+  key = "blood:ffi"
+): Plot2DFrame {
+  const nmToMm = (nm: number) => nm / 1_000_000;
+  const nmToUm = (nm: number) => Math.round(nm / 1_000);
+  const layerNames = new Map<number, string>();
+  for (const l of raw.layers ?? []) {
+    if (typeof l.id === "number" && typeof l.name === "string") {
+      layerNames.set(l.id, l.name);
+    }
+  }
+  const pts = raw.points ?? [];
+  const prims: BloodScenePrim[] = [];
+  const texts: PlotTextLabel[] = [];
+
+  for (const p of raw.primitives ?? []) {
+    const [layer, color] = bloodLayerIndexAndColor(p.layer, layerNames.get(p.layer));
+    const widthMm = Math.max(0.05, nmToMm(p.width || 150_000));
+    const filled = (p.flags & 1) !== 0;
+
+    if (p.kind === 5) {
+      // KB_PRIM_TEXT
+      const label = typeof p.text === "string" ? p.text.replace(/[\u0000-\u001f\u007f\uFFFD]/g, "").trim() : "";
+      if (label.length > 0) {
+        const sizeNm = p.x1 > 0 ? p.x1 : p.y1 > 0 ? p.y1 : p.width > 0 ? p.width : 1_270_000;
+        const angleDeg = typeof p.x2 === "number" ? p.x2 / 10 : 0;
+        texts.push({
+          x: nmToUm(p.x0),
+          y: nmToUm(p.y0),
+          size: Math.max(250, nmToUm(sizeNm)),
+          angleDeg,
+          layer,
+          color,
+          alpha: 1,
+          text: label,
+          flags: p.flags || 0,
+        });
+      }
+      continue;
+    }
+
+    if (p.kind === 1) {
+      // KB_PRIM_LINE
+      prims.push({
+        kind: "line",
+        layer,
+        color,
+        widthMm,
+        ptsMm: [nmToMm(p.x0), nmToMm(p.y0), nmToMm(p.x1), nmToMm(p.y1)],
+        info: p.item,
+      });
+    } else if (p.kind === 2) {
+      // KB_PRIM_ARC (start, mid, end -> 3-point polyline fallback)
+      prims.push({
+        kind: "polyline",
+        layer,
+        color,
+        widthMm,
+        ptsMm: [
+          nmToMm(p.x0), nmToMm(p.y0),
+          nmToMm(p.x1), nmToMm(p.y1),
+          nmToMm(p.x2), nmToMm(p.y2),
+        ],
+        info: p.item,
+      });
+    } else if (p.kind === 3) {
+      // KB_PRIM_CIRCLE (x0,y0 center; x1 radius in nm or x1,y1 point)
+      const cx = nmToMm(p.x0);
+      const cy = nmToMm(p.y0);
+      const rMm = Math.max(0.05, nmToMm(Math.abs(p.x1 || p.width || 250_000)));
+      if (filled) {
+        prims.push({
+          kind: "circle",
+          layer,
+          color,
+          widthMm: rMm * 2,
+          ptsMm: [cx, cy],
+          filled: true,
+          info: p.item,
+        });
+      } else {
+        const ring: number[] = [];
+        const segs = 24;
+        for (let s = 0; s <= segs; s++) {
+          const a = (s / segs) * Math.PI * 2;
+          ring.push(cx + Math.cos(a) * rMm, cy + Math.sin(a) * rMm);
+        }
+        prims.push({ kind: "polyline", layer, color, widthMm, ptsMm: ring, info: p.item });
+      }
+    } else if (p.kind === 4 || p.kind === 6 || p.kind === 7) {
+      // KB_PRIM_POLYGON (4), KB_PRIM_BEZIER (6), KB_PRIM_POLYLINE (7)
+      const poly: number[] = [];
+      const end = Math.min(pts.length, (p.first || 0) + (p.count || 0));
+      for (let i = p.first || 0; i < end; i++) {
+        poly.push(nmToMm(pts[i].x), nmToMm(pts[i].y));
+      }
+      if (poly.length >= 4) {
+        prims.push({
+          kind: p.kind === 4 ? "poly" : "polyline",
+          layer,
+          color,
+          widthMm,
+          ptsMm: poly,
+          filled: p.kind === 4 && filled,
+          info: p.item,
+        });
+      }
+    }
+  }
+
+  const info = raw.info;
+  const fam = info?.kind === 3 ? "sch" : "pcb";
+  const boxMm: [number, number, number, number] | undefined = info
+    ? [nmToMm(info.x0), nmToMm(info.y0), nmToMm(info.x1), nmToMm(info.y1)]
+    : undefined;
+
+  const frame = decodeBloodSceneFrame({
+    key,
+    fam,
+    boxMm,
+    prims,
+  });
+  if (texts.length > 0) frame.texts = texts;
+  return frame;
 }

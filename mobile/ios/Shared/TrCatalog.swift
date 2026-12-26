@@ -1188,6 +1188,13 @@ approval.deny	Deny	拒否	Denegar
 empty.add	Add a project with + to start.	＋でプロジェクトを追加してください。	Añade un proyecto con + para empezar.
 empty.thread	Pick a thread, or start one with + next to a project.	スレッドを選ぶか、プロジェクト横の＋で作成してください。	Elige un hilo o inicia uno con + junto a un proyecto.
 settings.kicad.install	Install Backplane KiCad	Backplane KiCadを導入	Instalar Backplane KiCad
+settings.kicad.blood.try	KiCad Blood (Experimental)	KiCad Blood（実験的）	KiCad Blood (Experimental)
+settings.kicad.blood.try.ask	Install KiCad Blood (Experimental)?	KiCad Blood（実験的）を導入しますか？	¿Instalar KiCad Blood (Experimental)?
+settings.kicad.blood.label	KiCad Blood (Experimental)	KiCad Blood（実験的）	KiCad Blood (Experimental)
+settings.kicad.blood.use	Use KiCad Blood	KiCad Blood を使う	Usar KiCad Blood
+settings.kicad.blood.losses	Not yet included: Simulator, GerbView, PCB Calculator, drawing sheet editor, separate KiCad windows, multi-board and assembly editing, KiCad 10 export, routing plan, and ODB++, VRML, GenCAD and PostScript export.	未対応: シミュレータ、GerbView、PCB 計算機、図面シートエディタ、独立した KiCad ウィンドウ、マルチボードおよびアセンブリ編集、KiCad 10 エクスポート、配線計画、ODB++・VRML・GenCAD・PostScript エクスポート。	Aún no incluido: Simulador, GerbView, Calculadora de PCB, editor de hoja de dibujo, ventanas independientes de KiCad, edición multiplaca y de ensamblaje, exportación a KiCad 10, plan de enrutado y exportación ODB++, VRML, GenCAD y PostScript.
+settings.kicad.blood.back	Go back to {version}	{version} に戻す	Volver a {version}
+settings.kicad.blood.hub.note	Downloads and installs on the computer running Backplane, not on this device.	この端末ではなく、Backplane を実行しているコンピュータにダウンロードしてインストールされます。	Se descarga e instala en el ordenador que ejecuta Backplane, no en este dispositivo.
 settings.voice	Voice	音声	Voz
 settings.voice.key	OpenAI API key	OpenAI APIキー	Clave API de OpenAI
 settings.voice.microphone	Microphone	マイク	Micrófono
@@ -3204,6 +3211,9 @@ gpui.kicad.update.install	Install KiCad	KiCad をインストール	Instalar KiC
 gpui.kicad.update.set.path	Set a path…	パスを設定…	Indicar una ruta…
 gpui.c.kicad.missing.row	Install KiCad above to edit here, or set the path of a KiCad you have.	ここで編集するには上で KiCad をインストールするか、お持ちの KiCad のパスを設定してください。	Instala KiCad arriba para editar aquí, o indica la ruta de un KiCad que tengas.
 gpui.c.kicad.missing.edit	KiCad isn't installed. Press Edit to install it here.	KiCad がインストールされていません。編集を押すとここにインストールできます。	KiCad no está instalado. Pulsa Editar para instalarlo aquí.
+gpui.c.kicad.nowindows	The installed KiCad package works inside Backplane and has no windows of its own. To edit here, press Use KiCad Blood in Settings > Labs.	インストール済みの KiCad パッケージは Backplane の中で動作し、独自のウィンドウはありません。ここで編集するには、設定 > Labs で「KiCad Blood を使う」を押してください。	El paquete de KiCad instalado funciona dentro de Backplane y no tiene ventanas propias. Para editar aquí, pulsa Usar KiCad Blood en Ajustes > Labs.
+gpui.c.kicad.package.other	The installed KiCad package ({version}) is not the one this Backplane needs. Update KiCad above. If no update is offered, update Backplane.	インストール済みの KiCad パッケージ（{version}）は、この Backplane に必要なものではありません。上で KiCad を更新してください。更新が表示されない場合は、Backplane を更新してください。	El paquete de KiCad instalado ({version}) no es el que necesita este Backplane. Actualiza KiCad arriba. Si no se ofrece ninguna actualización, actualiza Backplane.
+gpui.c.kicad.package.broken	The installed KiCad package could not be loaded: {why}	インストール済みの KiCad パッケージを読み込めませんでした: {why}	No se pudo cargar el paquete de KiCad instalado: {why}
 gpui.c.kicad.full.screen	Full screen	全画面	Pantalla completa
 gpui.c.kicad.exit.full.screen	Exit full screen	全画面を終了	Salir de pantalla completa
 gpui.c.kicad.the.editor.takes.the.whole	The editor takes the whole window; only this row stays	エディタがウィンドウ全体を使います。この行だけが残ります	El editor ocupa toda la ventana; solo queda esta fila
@@ -6887,6 +6897,8 @@ sexcrandr.exposure	Exposure	露出	Exposición
 sexcrandr.aperture	Aperture	絞り	Apertura
 sexcrandr.mat	Cutting mat	カッティングマット	Base de corte
 sexcrandr.dof	Depth of field	被写界深度	Profundidad de campo
+sexcrandr.components	Components	部品	Componentes
+sexcrandr.silk	Silkscreen	シルク印刷	Serigrafía
 sexcrandr.shot.closeup	Close-up	接写	Primer plano
 sexcrandr.shot.corner	Corner	コーナー	Esquina
 sexcrandr.shot.edge	Edge	端面	Borde
@@ -6904,6 +6916,7 @@ sexcrandr.geometry	Exporting PCB outline & 3D board geometry...	基板の外形�
 sexcrandr.parts	Exporting 3D components & procedural fallbacks...	3D 部品と代替モデルをエクスポートしています…	Exportando componentes 3D y modelos alternativos…
 sexcrandr.maps	Synthesizing PBR soldermask, copper & silkscreen maps...	ソルダーレジスト、銅箔、シルクの PBR マップを生成しています…	Generando mapas PBR de máscara de soldadura, cobre y serigrafía…
 sexcrandr.solder	Generating reflowed solder fillets...	リフローはんだのフィレットを生成しています…	Generando filetes de soldadura por refusión…
+sexcrandr.standins	No 3D model, drawn as simple shapes ({n}): {parts}	3Dモデルがないため簡易形状で表示（{n}）: {parts}	Sin modelo 3D, dibujados como formas simples ({n}): {parts}
 sexcrandr.launch	Launching SexyRendr studio window...	SexyRendr のスタジオウィンドウを開いています…	Abriendo la ventana del estudio de SexyRendr…
 sexcrandr.opened	Opened in SexyRendr	SexyRendr で開きました	Se abrió en SexyRendr
 sexcrandr.phone.title	SexyRendr	SexyRendr	SexyRendr
@@ -7349,6 +7362,9 @@ android.hub.guard.late	The agents are still starting.	エージェントはま�
 
     /// sidebar.wakes = wakes in {t}
     static func sidebar_wakes(t: String) -> String { f("sidebar.wakes", ["t": t]) }
+
+    /// settings.kicad.blood.back = Go back to {version}
+    static func settings_kicad_blood_back(version: String) -> String { f("settings.kicad.blood.back", ["version": version]) }
 
     /// settings.settle.note = Workers settle after {minutes} idle {plural, select, one {minute} other {minutes}} once completed, with no work or interaction pending and their report delivered. Unread personal replies stay visible. History is kept. 0 disables the timer.
     static func settings_settle_note(minutes: String, plural: String) -> String { f("settings.settle.note", ["minutes": minutes, "plural": plural]) }
@@ -8723,6 +8739,12 @@ android.hub.guard.late	The agents are still starting.	エージェントはま�
 
     /// gpui.kicad.update.missing.admin = KiCad isn't installed. Backplane KiCad {version} ({size}) goes into {folder}.
     static func gpui_kicad_update_missing_admin(version: String, size: String, folder: String) -> String { f("gpui.kicad.update.missing.admin", ["version": version, "size": size, "folder": folder]) }
+
+    /// gpui.c.kicad.package.other = The installed KiCad package ({version}) is not the one this Backplane needs. Update KiCad above. If no update is offered, update Backplane.
+    static func gpui_c_kicad_package_other(version: String) -> String { f("gpui.c.kicad.package.other", ["version": version]) }
+
+    /// gpui.c.kicad.package.broken = The installed KiCad package could not be loaded: {why}
+    static func gpui_c_kicad_package_broken(why: String) -> String { f("gpui.c.kicad.package.broken", ["why": why]) }
 
     /// gpui.c.kicad.closing.ask = KiCad is waiting for an answer before it closes: "{title}". Its window may be behind another one.
     static func gpui_c_kicad_closing_ask(title: String) -> String { f("gpui.c.kicad.closing.ask", ["title": title]) }
@@ -11108,6 +11130,9 @@ android.hub.guard.late	The agents are still starting.	エージェントはま�
 
     /// sexcrandr.step = Step {step} of {total} · {seconds}s
     static func sexcrandr_step(step: String, total: String, seconds: String) -> String { f("sexcrandr.step", ["step": step, "total": total, "seconds": seconds]) }
+
+    /// sexcrandr.standins = No 3D model, drawn as simple shapes ({n}): {parts}
+    static func sexcrandr_standins(n: String, parts: String) -> String { f("sexcrandr.standins", ["n": n, "parts": parts]) }
 
     /// settings.row.every.agent.gets.these.from.its2 = {what}. Every agent gets these from its next turn.
     static func settings_row_every_agent_gets_these_from_its2(what: String) -> String { f("settings.row.every.agent.gets.these.from.its2", ["what": what]) }

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -55,6 +55,10 @@ def model_paths(pcb_path: Path, data: bytes) -> set[Path]:
     # KiCad also reads the board's project settings during export.
     paths = {pcb_path.with_suffix(".kicad_pro")}
     for raw in re.findall(rb'\(model\s+"([^"]+)"', data):
+        # Embedded models are part of the PCB digest. Their URIs are not
+        # filesystem dependencies and Windows rejects the colon in stat().
+        if raw.startswith(b"kicad-embed://"):
+            continue
         name = raw.decode().replace("${KIPRJMOD}", str(pcb_path.parent))
         name = os.path.expandvars(name)
         if "$" in name:
@@ -89,7 +93,7 @@ def _compute_digest(
 ) -> str:
     h = hashlib.sha256()
     h.update(
-        f"schema:{SCHEMA_VERSION}|materials:5|dim:{max_dim_px}|dnp:{include_dnp}|fallback:{fallback_models}|assembly:{assembly_realism}".encode()
+        f"schema:{SCHEMA_VERSION}|materials:6|dim:{max_dim_px}|dnp:{include_dnp}|fallback:{fallback_models}|assembly:{assembly_realism}".encode()
     )
     h.update(json.dumps(style_override, sort_keys=True).encode())
     h.update(source_fingerprint(pcb_path)[0])
@@ -227,22 +231,9 @@ def prepare_scene(
 
     scene_dir.parent.mkdir(parents=True, exist_ok=True)
     kicad_cli = find_kicad_cli()
-    entry = cache.load(pcb_path)
-    ast = entry.ast
-    bbox_mm = pcb_mod.board_bbox(ast)
-    if not bbox_mm:
-        raise ValueError(f"Board {pcb_path} has no Edge.Cuts outline")
-
-    detected_style = tex_mod.detect_board_style(ast)
-    style = {
-        "soldermask": soldermask or detected_style["soldermask"],
-        "silkscreen": silkscreen or detected_style["silkscreen"],
-        "finish": finish or detected_style["finish"],
-    }
-
     with tempfile.TemporaryDirectory(
         prefix=f".tmp_{digest}_", dir=scene_dir.parent
-    ) as staging, ThreadPoolExecutor(max_workers=3) as workers:
+    ) as staging, ThreadPoolExecutor(max_workers=4) as workers:
         tmp_dir = Path(staging)
         # 1. Export board-only GLB and components-only GLB separately
         raw_board_glb = tmp_dir / "_board_raw.glb"
@@ -314,8 +305,11 @@ def prepare_scene(
                         stderr=getattr(proc, "stderr", None),
                     )
                 _write_empty_glb(raw_comp_glb)
+        board = Future()
+        names_wrl = b".wrl" in pcb_path.read_bytes().lower()
+
         def export_components() -> bool:
-            has_wrl = wrl_mod.has_unresolved_wrl_models(ast, pcb_path)
+            has_wrl = names_wrl and wrl_mod.has_unresolved_wrl_models(board.result(), pcb_path)
             if not (has_wrl and _kicad_cli_has_wrl_crash(kicad_cli)):
                 try:
                     _run_glb_export(_comp_cmd_for(pcb_path), raw_comp_glb)
@@ -327,9 +321,11 @@ def prepare_scene(
             return True
 
         # Separate output files. Join workers before staging can be removed.
-        raster = workers.submit(tex_mod.raster_layers, pcb_path, tmp_dir, bbox_mm, kicad_cli, max_dim_px)
+        # The exports read the board file themselves, so they run while it is parsed here.
+        plot = workers.submit(tex_mod.plot_layers, pcb_path, tmp_dir, kicad_cli)
         assembly = workers.submit(export_components)
-        _run_glb_export(
+        body = workers.submit(
+            _run_glb_export,
             [
                 kicad_cli,
                 "pcb",
@@ -343,6 +339,25 @@ def prepare_scene(
             ],
             raw_board_glb,
         )
+        try:
+            ast = cache.load(pcb_path).ast
+        except BaseException as exc:
+            board.set_exception(exc)
+            raise
+        board.set_result(ast)
+        bbox_mm = pcb_mod.board_bbox(ast)
+        if not bbox_mm:
+            raise ValueError(f"Board {pcb_path} has no Edge.Cuts outline")
+        detected_style = tex_mod.detect_board_style(ast)
+        style = {
+            "soldermask": soldermask or detected_style["soldermask"],
+            "silkscreen": silkscreen or detected_style["silkscreen"],
+            "finish": finish or detected_style["finish"],
+        }
+        raster = workers.submit(
+            tex_mod.raster_layers, pcb_path, tmp_dir, bbox_mm, kicad_cli, max_dim_px, plot
+        )
+        body.result()
 
         # 2. Split board first so exact board surface Y (y_bot_mm / y_top_mm) is known
         #    for both direct WRL loading and procedural fallbacks.

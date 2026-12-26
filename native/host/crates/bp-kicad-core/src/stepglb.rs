@@ -243,11 +243,11 @@ fn via_console(cmd: &str, input: &str, out: &str, d: Detail, nice: bool) -> u64 
 }
 /// a tool's stdout and stderr together (one pipe, in the order written), as Proc.run gives them; exit 127 when it cannot start. The tool is
 /// started itself, with `argv` as given: the paths it writes are the ones the hub then reads.
-pub fn run_merged(argv: &[&str], nice: bool) -> Ran {
+pub fn run_merged(argv: &[&str], nice: bool, env: &[(String, String)]) -> Ran {
     let Some((prog, args)) = argv.split_first() else { return Ran { code: 127, out: "no program".into() } };
     let started = (|| {
         let (mut r, w) = std::io::pipe()?;
-        let mut c = command(nice, prog); c.args(args).stdout(w.try_clone()?).stderr(w);
+        let mut c = command(nice, prog); c.args(args).envs(env.iter().map(|(k, v)| (k, v))).stdout(w.try_clone()?).stderr(w);
         let mut p = c.spawn()?; drop(c); // the pipe's writing ends are the child's alone: its exit ends the read
         let mut out = Vec::new(); let _ = std::io::Read::read_to_end(&mut r, &mut out);
         Ok::<_, std::io::Error>((p.wait()?, out))

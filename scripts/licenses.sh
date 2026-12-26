@@ -45,6 +45,8 @@ put fonts/noto-sans-cjk-jp "$root/assets/fonts/noto-sans-cjk-jp/OFL.txt" "$root/
 put fonts/strokefont-cjk "$root/native/host/src/kicad/strokefont_cjk.LICENSE"   # KiCad newstroke's CJK ideographs, compiled into the hub
 put icons "$src/icons/lucide-LICENSE"; cp "$root/assets/providers/NOTICE.md" "$L/icons/simple-icons.md"
 put gpui "$root/native/gpui/vendor/gpui/LICENSE-APACHE" "$root/native/gpui/vendor/gpui/PATCH.md"
+put kicad-blood "$src/kicad-blood/LICENSE" "$src/kicad-blood/LICENSE.README"   # the client's KiCad editor, GPL-3.0-or-later
+. "$root/scripts/lib-blood.sh"; rev=$(blood_rev) || die "no KiCad Blood commit"; printf '%s\n' "$rev" > "$L/kicad-blood/REVISION"; printf 'source=%s\ncommit=%s\n' "$BLOOD_URL" "$rev" > "$L/kicad-blood/SOURCE"
 put altiumsharp "$src/altiumsharp/LICENSE" "$src/altiumsharp/NOTICE.md"   # ported into the hub's Altium writer (altium/write/pcblib.rs)
 
 if [ "${LICENSES_NO_RUST:-}" = 1 ]; then echo "licenses: no Rust notices (LICENSES_NO_RUST=1)" >&2

@@ -852,8 +852,27 @@ impl crate::api::RpcHandler for RegistryRpc {
 pub fn install(hub: &Arc<Hub>) { hub.register_rpc(Arc::new(RegistryRpc)); }
 
 #[cfg(test)]
+pub(crate) use tests::run_cache_test_alone;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    /// These tests count exact projects or cache hits. Other hubs can populate
+    /// received() even before a serial test starts, or invalidate sidebar caches
+    /// during the test. Give each measurement a fresh process.
+    pub(crate) fn run_cache_test_alone(name: &str) -> bool {
+        const CHILD: &str = "BP_CACHE_TEST_ALONE";
+        if std::env::var(CHILD).as_deref() == Ok(name) { return false; }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--test-threads=1", "--nocapture"])
+            .env(CHILD, name).output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success() && stdout.contains("1 passed;"), "{name}:\n{stdout}\n{stderr}");
+        eprint!("{stderr}");
+        true
+    }
+
     fn st(evs: &[Value]) -> State { let mut s = State::new(); s.lean = true; for e in evs { s.apply(e); } s }
     #[test] fn registry_rows_and_merge_exclude_mailroom_runs() {
         let a = st(&[
@@ -878,6 +897,7 @@ mod tests {
 
     #[test]
     fn apply_home_get_is_memoized() {
+        if run_cache_test_alone("net::registry::tests::apply_home_get_is_memoized") { return; }
         *home_get_memo().lock().unwrap() = None;
         let machines: Vec<Value> = ["box-a", "box-b", "box-c"].iter().map(|m| {
             let projects: Vec<Value> = (0..100).map(|p| json!({

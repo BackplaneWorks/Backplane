@@ -1,0 +1,11 @@
+# Build the client without KiCad Blood and without access to its repository:
+#   cargo build --locked --no-default-features --config no-blood/config.toml        (in native/gpui)
+# Cargo reads an optional dependency's manifest even with its feature off, so these folders stand in for the repository: Blood's two manifests
+# and no code. scripts/pin-kicad-blood.sh writes them.
+[source.kicad-blood]
+git = "https://github.com/BackplaneWorks/kicad-blood"
+rev = "6aed66a998e2799a4c43045d0a3c258142d1bec5"
+replace-with = "no-blood"
+
+[source.no-blood]
+directory = "no-blood"

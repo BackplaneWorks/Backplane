@@ -70,6 +70,11 @@ pub fn listed<'a>(href: &str, files: &'a serde_json::Value) -> Option<&'a serde_
             || f["absPath"].as_str().map_or(false, |p| !p.is_empty() && bare(p) == want)
     })
 }
+/// Whether a path names a file whole, on any machine: from the root or the home folder, or by a Windows drive or share.
+pub fn whole_path(p: &str) -> bool {
+    let b = p.as_bytes();
+    p.starts_with('/') || p.starts_with("~/") || p.starts_with("\\\\") || (b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\'))
+}
 /// The hub address that downloads a file of the hub's machine (`/file`), and the name it is saved as. A thread of another machine
 /// (`<link>~<id>`) names itself, so its hub reads the file there. A path the hub cannot take whole (relative, outside a far thread) has none.
 pub fn file_download(path: &str, thread: &str) -> Option<(String, String)> {
@@ -155,6 +160,16 @@ mod tests {
         assert_eq!(route("~/Documents/a.rs", true), Route::File("~/Documents/a.rs".into()));
         assert_eq!(route("src/x.rs:12", true), Route::File("src/x.rs:12".into()));
         assert_eq!(route("kicad:U3", false), Route::Design("U3".into()));
+    }
+    #[test] fn a_whole_path_is_known_on_every_system() {
+        for p in ["/a/b.png", "~/b.png", r"C:\a\b.png", "c:/a/b.png", r"\\server\share\b.png"] {
+            assert!(whole_path(p), "{p}");
+            assert_eq!(super::super::ctxmenu::image_items(p).len(), 5, "{p} has Open, Show in folder and Copy path");
+        }
+        for p in ["", "b.png", "a/b.png", "./b.png", "C:b.png", "https://x.io/b.png", "data:image/png;base64,AA", "~b"] {
+            assert!(!whole_path(p), "{p}");
+            assert_eq!(super::super::ctxmenu::image_items(p).len(), 2, "{p}");
+        }
     }
     #[test] fn windows_paths_name_the_same_file() {
         // a link to a Windows absolute path, a UNC path, mixed separators, a file:// address and a project-relative link

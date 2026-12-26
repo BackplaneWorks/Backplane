@@ -1,6 +1,6 @@
 //! What reaches the screen after an input (vendor/gpui `src/window.rs`, `on_request_frame`): a real graphics card presents the same picture
-//! again for a second, so a variable-rate display does not slow down; a renderer on the processor, and a screen with a fixed rate, get only
-//! what changed. A picture that did not reach the screen is presented again.
+//! again for a second, so a variable-rate display does not slow down; a renderer on the processor, a screen with a fixed rate, and Linux (where
+//! a repeat can block the app) get only what changed. A picture that did not reach the screen is presented again.
 #[cfg(test)]
 mod tests {
     use core::prelude::v1::test;
@@ -29,7 +29,8 @@ mod tests {
                         let moved = MouseMoveEvent { position: point(px(500.), px(500.)), pressed_button: None, modifiers: Modifiers::default() };
                         window.update(cx, |_, w, cx| { w.dispatch_event(PlatformInput::MouseMove(moved), cx); }).unwrap();
                     };
-                    let repeated = |n: usize| if software || fixed { 0 } else { n };
+                    // on Linux a repeat can hold the event loop for a whole frame, so there it is left out for a graphics card too
+                    let repeated = |n: usize| if software || fixed || cfg!(target_os = "linux") { 0 } else { n };
                     screen.refresh(1, false);   // the window's first picture
                     input(cx);
                     is(&format!("{on}, an input that changed nothing"), screen.refresh(20, false), repeated(20));

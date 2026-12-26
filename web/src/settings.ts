@@ -10,6 +10,8 @@ import { renderCloudCostCard, type CloudVmCostCardView } from "./cloud-cost-card
 import type { NoProviderNotice } from "./provider-notice";
 import {
   BUDGET_PRESETS,
+  bloodAction, bloodRefresh, type BloodTransition,
+  type BloodOffer,
   QUOTA_PRESETS,
   SETTINGS_GROUPS,
   SETTINGS_PAGES,
@@ -162,6 +164,7 @@ export interface SkillPageReply {
 export type HubLimitKey =
   | "labs.kicad_code"
   | "eda.backend"
+  | "kicad.engine"
   | "person.tz"
   | "task.budget.default_usd"
   | "quota.stop.five_hour_pct"
@@ -174,6 +177,7 @@ export interface HubLimitsSnapshot {
   timeZone?: string;
   timeZoneAuto?: string;
   edaBackend?: string;
+  blood?: BloodOffer | null;
   kicadCodeSupported?: boolean;
   kicadCode?: boolean;
   tscircuitCli?: string;
@@ -219,7 +223,8 @@ export interface SettingsCallbacks {
   onGetLocalePref?: () => WebLocalePref;
   onSetLocalePref?: (pref: WebLocalePref) => void;
   /** Hub-synced limits & time zone (via `limits.get` / `limits.set` when supported by the hub). */
-  onLoadLimits?: (editors?: boolean) => Promise<HubLimitsSnapshot>;
+  onInstallBlood?: (version: string) => Promise<void>;
+  onLoadLimits?: (editors?: boolean, labs?: boolean) => Promise<HubLimitsSnapshot>;
   onSetLimit?: (key: HubLimitKey, value: string) => Promise<HubLimitsSnapshot | void>;
   /** Time zone (empty = Automatic / hub-detected time zone). Only interactive when hub-backed. */
   onGetTimezone?: () => string;
@@ -400,7 +405,7 @@ function pageTitle(id: SettingsPageId, fallback: string): string {
       return t("gpui.settings.group.agents", fallback);
     case "voice":
       return t("settings.voice", fallback);
-    case "labs":
+    case "labs": return t("settings.row.labs", fallback);
     case "keybinds": return fallback;
     case "editors":
       return t("eda.editors", fallback);
@@ -697,6 +702,7 @@ export class SettingsModal {
 
   public close(): void {
     this.openState = false;
+    this.stopBloodRefresh();
     this.resetMachineSetup();
     this.cb.onOpenChange?.(false);
     this.accountsPanel?.dispose();
@@ -898,6 +904,7 @@ export class SettingsModal {
     const si = (pageId: SettingsPageId, pageTitle: string, groupLabel: string, rowTitle: string, rowDetail: string, rowId: string, kw: string): SettingsSearchItem =>
       ({ pageId, pageTitle, groupLabel, rowTitle, rowDetail, rowId, keywords: kw.split(",") });
     const items: SettingsSearchItem[] = [
+      si("labs", pageTitle("labs", "Labs"), systemLbl, t("settings.kicad.blood.label", "KiCad Blood (Experimental)"), t("settings.kicad.blood.losses"), "kicad-blood", "kicad,blood,experimental,labs"),
       si("general", generalTitle, generalLbl, t("settings.theme", "Theme"), "Auto, Dark, or Light for this browser.", "general-theme", "theme,dark,light,dark mode,light mode,auto,appearance,colors,colours"),
       si("general", generalTitle, generalLbl, t("settings.lang", "Language"), "", "general-language", "locale,english,espanol,japanese,language,font size,scale"),
       si("general", generalTitle, generalLbl, t("settings.streamer", "Streamer mode"), "Hides accounts, projects, paths and keys. Drawings stay visible." + (/Mac/.test(navigator.platform) ? " · ⌘⌥⇧S" : " · Ctrl+Alt+Shift+S"), "general-streamer", "streamer,privacy,mask,hide,redact,screen share,recording,obs"),
@@ -1064,6 +1071,7 @@ export class SettingsModal {
   }
 
   private renderPane(): void {
+    if (this.activePage !== "labs" && this.activePage !== "editors") this.stopBloodRefresh();
     const frag = document.createDocumentFragment();
     const q = this.query.trim();
     const active = document.activeElement;
@@ -1120,6 +1128,7 @@ export class SettingsModal {
         break;
       case "keybinds": frag.append(keybindPage(trs)); break;
       case "labs": {
+        if (this.hubLimits.blood) frag.append(this.bloodRow());
         const available = this.hubLimits.kicadCodeSupported === true;
         const note = this.limitsError || (this.limitsLoading ? "Loading…" : available
           ? "Agents read and edit KiCad designs in sandboxed JavaScript. Start a new thread to use it."
@@ -1138,6 +1147,7 @@ export class SettingsModal {
         break;
       }
       case "editors": {
+        if (this.hubLimits.blood?.active) frag.append(this.bloodRow());
         frag.append(this.makeSegmentedRow(t("eda.backend", "EDA backend"),
           t("eda.backend.detail", "Use either automatically, or prefer one when a project has both."),
           [{value:"auto", label:t("eda.auto", "Either (auto)")}, {value:"kicad", label:"KiCad"}, {value:"tscircuit", label:"tscircuit"}],
@@ -1845,6 +1855,56 @@ export class SettingsModal {
     frag.append(tzRow);
   }
 
+  private bloodTimer?: ReturnType<typeof setTimeout>;
+  private bloodPending?: BloodTransition;
+  private stopBloodRefresh(): void {
+    clearTimeout(this.bloodTimer);
+    this.bloodPending = undefined;
+  }
+  private bloodBusy = false;
+  private bloodError = "";
+
+  private bloodRow(): HTMLElement {
+    const row = mkEl("div", "bp-settings-row");
+    this.applyRowHighlight(row, "kicad-blood");
+    const view = this.hubLimits.blood;
+    const title = t("settings.kicad.blood.label", "KiCad Blood (Experimental)");
+    const detail = (text: string) => text.replace(
+      /Not yet included: .+$/, trs,
+    );
+    if (!view) return row;
+    row.append(mkInfo(title, this.bloodError || this.limitsError || detail(view.note)));
+    const action = bloodAction(view);
+    if (!action) return row;
+    let label = trs(action.label);
+    if (action.engine === "auto") label = t("settings.kicad.blood.use");
+    if (action.engine === "legacy" && action.label.startsWith("Go back to ")) {
+      label = t("settings.kicad.blood.back", action.label, { version: action.label.slice("Go back to ".length) });
+    }
+    const btn = mkBtn("bp-settings-btn", label, "kicad-blood-action");
+    btn.disabled = this.bloodBusy || !!this.bloodPending || (action.engine ? !this.cb.onSetLimit : !this.cb.onInstallBlood);
+    btn.onclick = async () => {
+      if (this.bloodBusy || this.bloodPending) return;
+      if (action.version && !window.confirm(detail(action.note))) return;
+      this.bloodBusy = btn.disabled = true;
+      this.bloodError = "";
+      try {
+        if (action.engine) await this.cb.onSetLimit!("kicad.engine", action.engine);
+        else if (action.version) await this.cb.onInstallBlood!(action.version);
+        if (this.openState && (this.activePage === "labs" || this.activePage === "editors")) {
+          this.bloodPending = { previous: view, active: action.engine !== "legacy", since: Date.now() };
+        }
+      } catch (err) {
+        this.bloodError = err instanceof Error ? err.message : String(err);
+      } finally {
+        this.bloodBusy = false;
+        await this.loadLimits();
+      }
+    };
+    row.append(btn);
+    return row;
+  }
+
   private async loadLimits(): Promise<void> {
     if (!this.cb.onLoadLimits) return;
     const gen = ++this.limitsGen;
@@ -1853,13 +1913,21 @@ export class SettingsModal {
       this.renderPane();
     }
     try {
-      const snap = await this.cb.onLoadLimits(this.activePage === "editors");
+      const snap = await this.cb.onLoadLimits(this.activePage === "editors", this.activePage === "labs" || !!this.bloodPending);
       if (gen !== this.limitsGen) return;
       this.hubLimits = snap ?? {};
+      if (this.openState && (this.activePage === "labs" || this.activePage === "editors")) {
+        const state = bloodRefresh(snap?.blood, this.bloodPending, Date.now());
+        this.hubLimits = { ...this.hubLimits, blood: state.view };
+        this.bloodPending = state.pending;
+        clearTimeout(this.bloodTimer);
+        if (state.delay) this.bloodTimer = setTimeout(() => void this.loadLimits(), state.delay);
+      }
       this.limitsError = "";
       this.limitsLoaded = true;
     } catch (e) {
       if (gen !== this.limitsGen) return;
+      this.stopBloodRefresh();
       this.limitsError = e instanceof Error && e.message ? e.message : "Could not load hub limits.";
       this.limitsLoaded = true;
     } finally {

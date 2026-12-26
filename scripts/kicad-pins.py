@@ -30,11 +30,21 @@ def arg(args, name, default=None):
     return args[args.index(name) + 1] if name in args else default
 
 
+def is_blood_version(v):
+    """True for KiCad Blood runtimes (10.99.0-bp.18.0+ or +blood), which ship bin/blood-kicad-cli."""
+    if "+blood" in v:
+        return True
+    m = re.search(r"-bp\.(\d+)(?:\.|$)", v.split("+", 1)[0])
+    return bool(m and int(m.group(1)) >= 18)
+
+
 def check_pin(plat, p):
     """The hub's checks (pins.rs parse, install.rs check_fields), so nothing is signed that every hub would refuse."""
     if plat not in PLATFORMS: die(f"unknown platform {plat}")
     v = p.get("version", "")
     if not re.fullmatch(r"[0-9A-Za-z.-]{1,64}", v): die(f"{plat}: bad version {v!r}")
+    if is_blood_version(v):
+        die(f"{plat}: Blood runtime {v!r} is refused in the pin feed until the first Backplane release supporting bin/blood-kicad-cli is fixed and enforced as min_hub")
     if p.get("release") != f"backplane-kicad-v{v}": die(f"{plat}: release {p.get('release')!r}")
     if p.get("asset") != f"backplane-kicad-{plat}-{v}.{PLATFORMS[plat]}": die(f"{plat}: asset {p.get('asset')!r}")
     if not re.fullmatch(r"[0-9a-f]{64}", p.get("sha256", "")): die(f"{plat}: sha256 {p.get('sha256')!r}")

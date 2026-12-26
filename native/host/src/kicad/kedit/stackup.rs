@@ -639,10 +639,11 @@ pub(super) async fn run(c: &dyn Call, doc: &Value, arg: &Value, write_started: &
                 Err(e) if unhandled(&e) => { *write_started = false; return Err(NEEDS_FILE.into()) }
                 Err(e) => return Err(e),
             };
-            // Read the actual board after a layer change, even when the update echoed the requested build.
-            let after = match Stackup::from_ipc(&resp) {
-                Ok(s) if !resize => s,
-                _ => Stackup::from_ipc(&c.call(&format!("{B}GetBoardStackup"), json!({"board": doc})).await?)?,
+            // What the board has now, asked again: the update's own reply can echo the request. A reply is taken only where the board cannot be asked.
+            let after = match c.call(&format!("{B}GetBoardStackup"), json!({"board": doc})).await.and_then(|r| Stackup::from_ipc(&r)) {
+                Ok(s) => s,
+                Err(e) if resize => return Err(e),
+                Err(_) => Stackup::from_ipc(&resp)?,
             };
             if after.copper.len() != n { return Err(format!("requested {n} copper layers, but the open board's stackup has {}", after.copper.len())) }
             let mut out = changed(&before, &after, arg);
@@ -944,12 +945,12 @@ mod tests {
         let out = go(&f, json!({"preset": "JLC04161H-3313", "finish": "ENIG"})).unwrap();
         assert_eq!(out["stackup"]["layers"][3], json!({"name": "dielectric 1", "type": "prepreg", "thickness": 0.0994, "material": "3313", "epsilon_r": 4.1, "loss_tangent": 0.02}));
         assert!(out.get("differs").is_none(), "{out}");
-        assert_eq!(*f.sent.lock().unwrap(), ["GetBoardStackup", "GetBoardStackup", "GetBoardEnabledLayers", "UpdateBoardStackup"]);
+        assert_eq!(*f.sent.lock().unwrap(), ["GetBoardStackup", "GetBoardStackup", "GetBoardEnabledLayers", "UpdateBoardStackup", "GetBoardStackup"]);
         // nothing to change: nothing sent
         let out = go(&f, json!({"finish": "ENIG"})).unwrap();
-        assert_eq!(out["changed"], json!([])); assert_eq!(f.sent.lock().unwrap().len(), 5);
+        assert_eq!(out["changed"], json!([])); assert_eq!(f.sent.lock().unwrap().len(), 6);
         // presets need no KiCad at all
-        assert_eq!(go(&f, json!("presets")).unwrap()["presets"].as_array().unwrap().len(), PRESETS.len()); assert_eq!(f.sent.lock().unwrap().len(), 5);
+        assert_eq!(go(&f, json!("presets")).unwrap()["presets"].as_array().unwrap().len(), PRESETS.len()); assert_eq!(f.sent.lock().unwrap().len(), 6);
     }
     #[test] fn the_file_is_rewritten_whole_or_not_at_all() {
         let dir = crate::plat::tmp::dir("kedit-stackup");

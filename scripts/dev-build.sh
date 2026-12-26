@@ -304,6 +304,13 @@ mark "step mesher"
 # FreeCAD, seconds each. Built against the system's OpenCascade here (libocct-*-dev), kept between builds of the same sources.
 if sh "$ROOT/scripts/build-step2glb.sh" "$D/backplane-step2glb" > /dev/null 2> "$DEV/.step2glb-build.log"; then :
 else prev=$DEV/builds/$(head -1 "$DEV/CURRENT" 2>/dev/null)/backplane-step2glb; [ -x "$prev" ] && cp "$prev" "$D/" || echo "warning: no STEP mesher built (see $DEV/.step2glb-build.log) and none to reuse: STEP files go to FreeCAD" >&2; fi
+mark "kicad blood"
+# KiCad Blood's CLI, IPC server and library beside the hub and the client, from the commit the client's editor is pinned to. A build before is
+# reused only at that same commit: another one may speak a different ABI.
+if bash "$ROOT/scripts/build-kicad-blood.sh" "$D/kicad-blood" > "$DEV/.kicad-blood-build.log" 2>&1; then :
+else prev=$DEV/builds/$(head -1 "$DEV/CURRENT" 2>/dev/null)/kicad-blood; rm -rf "$D/kicad-blood"
+  if [ -s "$prev/REVISION" ] && [ "$(cat "$prev/REVISION")" = "$(. "$ROOT/scripts/lib-blood.sh"; blood_rev)" ]; then cp -r "$prev" "$D/kicad-blood"
+  else echo "warning: no KiCad Blood runtime built (see $DEV/.kicad-blood-build.log) and none of this commit to reuse: the native KiCad editor will not start" >&2; fi; fi
 mark "assets"
 A=${ASSETS:-$DEV/builds/$(head -1 "$DEV/CURRENT" 2>/dev/null)/assets}; [ -d "$A" ] && cp -r "$A" "$D/assets"
 # the generated assets the client draws come from this checkout (assets/GENERATED.md: kept in the repo), never only from the build before: a build that carried the

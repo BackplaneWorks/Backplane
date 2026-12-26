@@ -1,0 +1,336 @@
+// End-to-end check of the live SexyRendr camera in the web 3D tab: orbit, zoom, presets,
+// Save PNG and hot reload, on a disposable board copy. Needs a GPU and a renderer bundle.
+//
+// Usage:
+//   cd native/host && ../../scripts/cargo-q test --offline --bin backplane-hub --no-run
+//   [BOARD=<project dir>] [BP_E2E_KICAD=<KiCad runtime dir>] [BACKPLANE_KICAD_BLOOD=<Blood runtime dir>] BP_TMP=… SEXCRANDR=<bundle dir> bun web/test/studio-live-e2e.mjs <hub test binary> <screenshot dir>
+//
+// Never writes to live user data or source board repositories: copies boards into $BP_TMP.
+import assert from 'node:assert/strict';
+import { withBrowser, withTestTls } from '../../test/web/rig.mjs';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import fs from 'node:fs/promises';
+import { createServer } from 'node:net';
+import path from 'node:path';
+
+const [binary, output] = process.argv.slice(2);
+assert.ok(
+  binary && output && process.env.BP_TMP && process.env.SEXCRANDR,
+  'usage: SEXCRANDR=<bundle dir> bun web/test/studio-live-e2e.mjs <hub test binary> <shots dir> (BP_TMP set)'
+);
+
+const FIXTURES = new URL('../../test/files/fixtures/', import.meta.url);
+const temp = await fs.mkdtemp(path.join(process.env.BP_TMP, 'web-studio-live-'));
+const home = path.join(temp, 'hub');
+const agents = path.join(temp, 'agents');
+
+async function copyKicadFiles(srcDir, dstDir) {
+  await fs.mkdir(dstDir, { recursive: true });
+  const entries = await fs.readdir(srcDir, { withFileTypes: true }).catch(() => []);
+  let copied = 0;
+  for (const e of entries) {
+    if (!e.isFile()) continue;
+    if (e.name.startsWith('~') || e.name.endsWith('.lck')) continue;
+    if (/\.(kicad_pro|kicad_pcb|kicad_sch|kicad_prl|kicad_sym|fab\.json)$/i.test(e.name)) {
+      await fs.copyFile(path.join(srcDir, e.name), path.join(dstDir, e.name));
+      copied++;
+    }
+  }
+  return copied;
+}
+
+const boards = [];
+if (process.env.BOARD) {
+  const dir = path.join(temp, 'boards', 'own');
+  assert.ok(await copyKicadFiles(process.env.BOARD, dir), 'no KiCad files in BOARD');
+  boards.push({ id: 'own', name: path.basename(process.env.BOARD), dir });
+}
+if (boards.length === 0) {
+  const dst = path.join(temp, 'boards', 'ecc83');
+  await fs.mkdir(dst, { recursive: true });
+  for (const ext of ['kicad_pcb', 'kicad_sch', 'kicad_prl']) {
+    await fs.copyFile(new URL('plot/ecc83-pp.' + ext, FIXTURES), path.join(dst, 'ecc83-pp.' + ext));
+  }
+  await fs.writeFile(path.join(dst, 'ecc83-pp.kicad_pro'), '{}');
+  boards.push({ id: 'ecc83', name: 'ecc83-pp', dir: dst });
+}
+
+await fs.mkdir(agents, { recursive: true });
+const defaultProj = path.join(temp, 'project');
+await fs.mkdir(defaultProj, { recursive: true });
+await fs.writeFile(path.join(defaultProj, 'ecc83-pp.kicad_pro'), '{}');
+if (process.env.BP_E2E_KICAD) {
+  const installs = path.join(temp, '.local/share/backplane/kicad');
+  await fs.mkdir(installs, { recursive: true });
+  await fs.symlink(process.env.BP_E2E_KICAD, path.join(installs, path.basename(process.env.BP_E2E_KICAD)));
+}
+await fs.mkdir(path.join(temp, 'project'), { recursive: true });
+await fs.writeFile(path.join(temp, 'project', 'ecc83-pp.kicad_pro'), '{}');
+await fs.writeFile(path.join(temp, 'registry-clock'), String(Date.now()));
+await fs.mkdir(output, { recursive: true });
+await fs.writeFile(
+  path.join(agents, 'claude'),
+  '#!/bin/sh\nexec bun "$BP_WEB_STANDIN" "$@"\n',
+  { mode: 0o700 }
+);
+
+const seedEvents = [];
+let ts = Math.floor(Date.now() / 1000) - 600; // recent, or the sidebar folds it as quiet
+for (const b of boards) {
+  seedEvents.push({ $: 'ProjectCreated', id: `p-${b.id}`, title: b.name, root: b.dir, at: ts++ });
+  seedEvents.push({
+    $: 'ThreadCreated',
+    id: `t-${b.id}`,
+    project: `p-${b.id}`,
+    title: `${b.name} Live studio E2E`,
+    env: 'local',
+    branch: '',
+    worktree: '',
+    provider: 'claude',
+    model: '',
+    at: ts++,
+  });
+  // A thread nobody wrote in stays out of the sidebar.
+  seedEvents.push({ $: 'MessagePosted', thread: `t-${b.id}`, msg: 'm1', role: 'user', text: 'Show the board', at: ts++ });
+}
+const seed = path.join(temp, 'seed.jsonl');
+await fs.writeFile(seed, seedEvents.map((e) => JSON.stringify(e)).join('\n') + '\n');
+
+const probe = createServer();
+probe.listen(0, '127.0.0.1');
+await once(probe, 'listening');
+const nativePort = probe.address().port;
+await new Promise((r) => probe.close(r));
+
+const results = [];
+const step = (name, extra = {}) => {
+  results.push({ step: name, ok: true, ...extra });
+  console.log(JSON.stringify(results.at(-1)));
+};
+const shot = (page, name) => page.screenshot({ path: path.join(output, name + '.png') });
+
+try {
+  await withTestTls(path.join(home, 'browser.sock'), async (tls) => {
+    const env = {
+      PATH: process.env.PATH,
+      HOME: temp,
+      TMPDIR: temp,
+      BP_TMP: temp,
+      BACKPLANE_VAULT_KEYRING: 'file',
+      BP_WEB_MASK_FIXTURE: 'studio-live-e2e',
+      BP_WEB_STANDIN: new URL('../../test/tools/claude_standin.ts', import.meta.url).pathname,
+      BP_WEB_FIXTURE: temp,
+      BACKPLANE_AGENTS: agents,
+      BP_WEB_SEED_EVENTS: seed,
+      BP_WEB_NATIVE_PORT: String(nativePort),
+      BP_WEB_TLS_PORT: String(tls.port),
+      XDG_RUNTIME_DIR: temp,
+      ...(process.env.BACKPLANE_KICAD_BLOOD ? { BACKPLANE_KICAD_BLOOD: process.env.BACKPLANE_KICAD_BLOOD } : {}),
+      ...(process.env.VK_ICD_FILENAMES ? { VK_ICD_FILENAMES: process.env.VK_ICD_FILENAMES } : {}),
+      ...(process.env.VK_DRIVER_FILES ? { VK_DRIVER_FILES: process.env.VK_DRIVER_FILES } : {}),
+      ...(process.env.LP_NUM_THREADS ? { LP_NUM_THREADS: process.env.LP_NUM_THREADS } : {}),
+      ...(process.env.STUDIO_LIVE_SOFTWARE ? { SEXCRANDR_SOFTWARE: '1' } : {}),
+      BACKPLANE_NO_UPDATE: '1',
+      BACKPLANE_SEXCRANDR: path.join(process.env.SEXCRANDR, 'backplane-sexcrandr'),
+      BACKPLANE_SEXCRANDR_PREP: path.join(process.env.SEXCRANDR, 'sexcrandr-py/cli.py'),
+      BACKPLANE_SEXCRANDR_PYTHON: path.join(process.env.SEXCRANDR, 'sexcrandr-venv/bin/python'),
+      SEXCRANDR_ASSETS_DIR: path.join(process.env.SEXCRANDR, 'sexcrandr-assets'),
+      BACKPLANE_ORDER_SERVER: 'http://127.0.0.1:9',
+    };
+    const child = spawn(
+      binary,
+      ['--ignored', '--exact', 'net::listener::webingress::isolated_browser_hub'],
+      { env, stdio: ['ignore', 'pipe', 'pipe'], detached: true }
+    );
+    const logs = [];
+    child.stdout.on('data', (c) => logs.push(c));
+    child.stderr.on('data', (c) => logs.push(c));
+    const exited = once(child, 'exit');
+
+    try {
+      for (let i = 0; !(await fs.stat(path.join(home, 'browser.sock')).then((s) => s.isSocket(), () => false)); ++i) {
+        assert.ok(
+          child.exitCode === null && i < 400,
+          'fixture hub failed to start: ' + Buffer.concat(logs).toString().slice(-2000)
+        );
+        await Bun.sleep(50);
+      }
+
+      const credential = (await fs.readFile(path.join(home, 'token'), 'utf8')).trim();
+      const ws = new WebSocket(`ws://127.0.0.1:${nativePort}/ws?data=1&enc=json`, {
+        headers: { Authorization: 'Bearer ' + credential },
+      });
+      const replies = new Map();
+      let next = 0;
+      ws.onmessage = (e) => {
+        if (typeof e.data === 'string') {
+          const f = JSON.parse(e.data);
+          if (f.t === 'reply') replies.get(f.id)?.(f);
+        }
+      };
+      await new Promise((res, rej) => {
+        ws.onopen = res;
+        ws.onerror = () => rej(Error('native connection failed'));
+      });
+      await Bun.sleep(1000);
+
+      const rpc = async (m, p) => {
+        const id = ++next;
+        const f = await new Promise((res, rej) => {
+          const tm = setTimeout(() => rej(Error(m + ' timed out')), 15000);
+          replies.set(id, (resp) => {
+            clearTimeout(tm);
+            res(resp);
+          });
+          ws.send(JSON.stringify({ id, m, p }));
+        });
+        replies.delete(id);
+        return f;
+      };
+
+      try {
+        await withBrowser(tls, async (context, origin) => {
+          const webAccess = await rpc('devices.page.act', { action: 'device-web-access', value: '1' });
+          assert.equal(webAccess.ok, true, 'enable web access');
+
+          const page = await context.newPage();
+          const errors = [];
+          page.on('pageerror', (e) => errors.push(e.message));
+          page.on('console', (m) => {
+            if (m.type() === 'error' && /Content Security Policy|Refused/.test(m.text())) {
+              errors.push('csp: ' + m.text());
+            }
+          });
+          await page.setViewportSize({ width: 1500, height: 940 });
+          await page.goto(origin);
+          const tid = (id) => page.getByTestId(id);
+
+          await tid('pair-card').waitFor();
+          await tid('pair-name').fill('Live studio E2E');
+          await tid('pair-request-btn').click();
+          await tid('pair-code').waitFor();
+          const devPage = await rpc('devices.page', {});
+          const row = devPage.result.rows.find(
+            (r) => r.label === 'Live studio E2E' && r.buttons?.some((b) => b.action === 'device-web-approve')
+          );
+          await rpc('devices.page.act', row.buttons.find((b) => b.action === 'device-web-approve'));
+          await tid('sidebar-list').waitFor();
+          step('paired browser session', { boards: boards.map((b) => b.name) });
+
+          const b = boards[0];
+          await tid(`thread-row-t-${b.id}`).click();
+          await tid('timeline').waitFor();
+          await tid('rail-3d').click();
+          const pane = tid('viewer-pane');
+          await pane.waitFor();
+          const studio = pane.locator('.bp-studio-live');
+          const canvas = studio.locator('canvas');
+          const pixels = () => canvas.evaluate((c) => {
+            const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+            let h = 0;
+            for (let i = 0; i < d.length; i += 4 * 97) h = (h * 31 + d[i] + d[i + 1] * 3 + d[i + 2] * 7) | 0;
+            return h;
+          });
+          const software = Boolean(process.env.STUDIO_LIVE_SOFTWARE);
+          const targetSamples = software ? 4 : 32;
+          const settleTimeout = software ? 180000 : 90000;
+          const settled = () => page.waitForFunction(
+            (min) => Number(document.querySelector('.bp-studio-live canvas')?.dataset.samples) >= min, targetSamples, { timeout: settleTimeout });
+          // Forget the picture on show, act, and wait for the one that settles after it.
+          const after = async (act) => {
+            await canvas.evaluate((c) => { c.dataset.samples = ''; });
+            await act();
+            await settled();
+          };
+          const t0 = Date.now();
+          await settled();
+          step('first path-traced picture', { ms: Date.now() - t0 });
+          await shot(page, 'live-1-hero');
+          const hero = await pixels();
+
+          // Orbit: count the pictures that arrive while the pointer moves.
+          await page.evaluate(() => {
+            const c = document.querySelector('.bp-studio-live canvas');
+            const g = c.getContext('2d'), draw = g.drawImage.bind(g);
+            globalThis.__drawn = 0;
+            g.drawImage = (...a) => { globalThis.__drawn++; draw(...a); };
+          });
+          const box = await canvas.boundingBox();
+          const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
+          await page.mouse.move(cx, cy);
+          await page.mouse.down();
+          const t1 = Date.now();
+          for (let i = 1; i <= 90; i++) { await page.mouse.move(cx + i * 3, cy + i); await Bun.sleep(8); }
+          const secs = (Date.now() - t1) / 1000;
+          const drawn = await page.evaluate(() => globalThis.__drawn);
+          await after(() => page.mouse.up().then(() => page.mouse.move(cx, cy)));
+          const minOrbitFrames = software ? 1 : 10;
+          assert.notEqual(await pixels(), hero, 'orbit moved the camera');
+          assert.ok(drawn >= minOrbitFrames, `only ${drawn} pictures while dragging (need >= ${minOrbitFrames})`);
+          step('orbit', { fps: Math.round(drawn / secs) });
+          await shot(page, 'live-2-orbit');
+
+          const before = await pixels();
+          await page.mouse.move(cx + 100, cy + 40);
+          await after(async () => { for (let i = 0; i < 6; i++) await page.mouse.wheel(0, -120); });
+          assert.notEqual(await pixels(), before, 'wheel zoomed');
+          await shot(page, 'live-3-zoom');
+
+          await after(() => studio.getByRole('button', { name: 'Bottom', exact: true }).click());
+          await after(() => studio.getByRole('button', { name: 'Ortho', exact: true }).click());
+          assert.equal(await studio.getByRole('button', { name: 'Ortho', exact: true }).getAttribute('aria-pressed'), 'true');
+          await shot(page, 'live-4-bottom-ortho');
+          step('presets and projection');
+
+          const [saved] = await Promise.all([page.waitForEvent('download', { timeout: software ? 180000 : 60000 }), studio.getByRole('button', { name: 'Save PNG' }).click()]);
+          const png = await fs.readFile(await saved.path());
+          assert.equal(png.subarray(1, 4).toString(), 'PNG');
+          assert.ok(Math.max(png.readUInt32BE(16), png.readUInt32BE(20)) >= 2500, 'full size still');
+          await fs.writeFile(path.join(output, 'live-5-saved.png'), png);
+          step('save PNG', { name: saved.suggestedFilename(), width: png.readUInt32BE(16), height: png.readUInt32BE(20) });
+
+          // A save of the board repaints it and keeps the camera.
+          const pcb = path.join(b.dir, (await fs.readdir(b.dir)).find((f) => f.endsWith('.kicad_pcb')));
+          await Bun.sleep(1500); // the still left a fresh accumulation behind
+          await settled();
+          const same = await pixels();
+          await Bun.sleep(1500);
+          assert.equal(await pixels(), same, 'at rest nothing repaints');
+          const text = await fs.readFile(pcb, 'utf8');
+          // The footprint's own position; `at` in its properties is relative to it.
+          const [, x, y] = /\n\t\t\(at ([-\d.]+) ([-\d.]+)/.exec(text.slice(text.indexOf('(footprint')));
+          const ring = `(gr_circle (center ${x} ${y}) (end ${Number(x) + 9} ${y}) (stroke (width 1.5) (type solid)) (fill no) (layer "B.SilkS") (uuid "00000000-0000-4000-8000-00000000e2e1"))`;
+          const save = async (body, act = async () => {}) => {
+            const at = Date.now();
+            await after(async () => {
+              await fs.writeFile(pcb + '.new', body);
+              await fs.rename(pcb + '.new', pcb);
+              await act();
+            });
+            assert.equal(await studio.getByRole('button', { name: 'Ortho', exact: true }).getAttribute('aria-pressed'), 'true', 'the camera stays');
+            return Date.now() - at;
+          };
+          const ms = await save(text.slice(0, text.lastIndexOf(')')) + ring + '\n)\n',
+            () => studio.getByRole('status').filter({ hasText: 'Updating' }).waitFor({ timeout: 15000 }));
+          assert.notEqual(await pixels(), same, 'the new silkscreen shows');
+          await shot(page, 'live-6-reloaded');
+          await save(text); // its scene is still there, so this one can be too quick to say Updating
+          assert.equal(await pixels(), same, 'taking it out again gives the first picture back');
+          step('hot reload', { ms });
+
+          assert.deepEqual(errors, [], 'no browser page/CSP errors');
+          step('zero page/CSP errors');
+        });
+      } finally {
+        ws.close();
+      }
+    } finally {
+      try { process.kill(-child.pid, 'SIGTERM'); } catch {}
+      await Promise.race([exited, Bun.sleep(3000)]);
+      try { process.kill(-child.pid, 'SIGKILL'); } catch {}
+    }
+  });
+} finally {
+  await fs.rm(temp, { recursive: true, force: true });
+}

@@ -1712,7 +1712,15 @@ pub fn session_state(pro: &str) -> Value { session_notes().lock().unwrap().get(&
 
 /// Active `"ready"` GUI session route for `pro`, if any (`ipc::run` checks this before headless `kserve`).
 pub fn gui_route(pro: &str) -> Option<GuiRoute> {
-    routes().lock().unwrap().get(&norm_pro_key(pro)).cloned()
+    routes().lock().unwrap().get(&norm_pro_key(pro)).cloned().or_else(|| {
+        let sock = super::blood::desktop_socket(pro)?;
+        let tx = ACTOR_TX.get()?.lock().ok()?.clone()?;
+        Some(GuiRoute {
+            pro: pro.to_owned(), mode: "blood".into(), sock, tx,
+            desc: super::blood::schema(), cli: String::new(), argv: "Blood GPUI".into(),
+            version: super::blood::VERSION.into(), pid: 0, caps: vec!["coedit".into()],
+        })
+    })
 }
 
 /// If the project's GUI KiCad process has already exited before the actor recorded it, notify the embed actor at once.
@@ -2081,6 +2089,12 @@ pub async fn open_for_agent(gui: &GuiRoute, path: &str, wait: Duration) -> Resul
     let doc = super::canonical::route(path);
     let open_doc = || async { let r = gui_call(gui, "kiapi.common.commands.GetOpenDocuments", json!({"type": doc_kind})).await;
         if r["ok"] == true { r["message"]["documents"].get(0).cloned() } else { None } };
+    if gui.mode == "blood" {
+        if let Some(d) = open_doc().await { return Ok(d) }
+        let r = gui_call(gui, "kiapi.common.commands.OpenDocument", json!({"type":doc_kind,"path":doc})).await;
+        return r["message"]["document"].as_object().map(|_| r["message"]["document"].clone())
+            .ok_or_else(|| r["error"].as_str().unwrap_or("Blood did not open the document").to_owned())
+    }
     if let Some(d) = open_doc().await { return Ok(d) }
     let hidden = gui.mode == "fork" && !gui.desc.is_empty() && proto::load(&gui.desc).has_field("kiapi.backplane.embed.ShowFrame", "prewarm");
     if hidden { open_hidden(gui, kind, &doc).await? } else {
@@ -2451,6 +2465,8 @@ fn short_sock_dir(home: &Path, digest: &str, gen: u64) -> PathBuf {
 fn kicad_gui_bin(cli: &str) -> Result<PathBuf, String> {
     if cli.is_empty() { return Err("KiCad was not found: set its path in Settings > CAD".into()) }
     if let Some(b) = open::program(cli, "kicad") { return Ok(b) }
+    // the pane knows this one by its first words (kicad_pane.rs `no_windows`)
+    if super::blood::is_cli(cli) { return Err("KiCad has no windows of its own in the installed package".into()) }
     // macOS bundle layout: Contents/MacOS/kicad beside kicad-cli or one bundle up
     Err(format!("KiCad GUI binary (`kicad`) was not found beside {cli}"))
 }

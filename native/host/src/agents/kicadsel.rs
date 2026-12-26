@@ -136,6 +136,7 @@ pub fn select(env: &Env, shims: &Path, version_of: impl FnOnce(&str) -> Option<S
         return Selected { kicad, env: vec![] }
     }
     let mut e = vec![("BACKPLANE_KICAD_CLI".to_string(), env.cli.clone())];
+    e.extend(crate::files::kicad::blood::model_env(&env.cli));
     let stamp = crate::plat::fs::change_stamp(shims);
     let cache = SHIM_CACHE.get_or_init(Default::default);
     let hit = stamp != 0 && cache.lock().unwrap().get(shims).is_some_and(|(c, s)| *c == env.cli && *s == stamp);

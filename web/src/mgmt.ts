@@ -3,6 +3,7 @@
 // All tab order, badges, counts, and rows come from the hub's `mgmt.*` and `kicad.checks.*`
 // info frames; clicking a tab calls `mgmt.panel { project, toggle }` and opens the panel.
 import { t, trs } from "./i18n";
+import { kicadIcon, kicadLabel, type KicadIconName } from "./viewers/kicad-icons";
 import {
   abbrev,
   askAiBomContext,
@@ -386,6 +387,16 @@ export class MgmtStrip {
       btn.className = "bp-mgmt-tab" + (active ? " active" : "");
       btn.setAttribute("data-testid", `mgmt-tab-${tab.id}`);
       btn.setAttribute("aria-pressed", active ? "true" : "false");
+
+      const tabIcons: Record<string, KicadIconName> = {
+        bom: "bom",
+        checks: "drc",
+        life: "search",
+        plan: "layers",
+        fab: "footprint",
+      };
+      const iconName = tabIcons[tab.id];
+      if (iconName) btn.appendChild(kicadIcon(iconName, undefined, 13));
 
       const lbl = document.createElement("span");
       lbl.textContent = trs(tab.label);
@@ -1043,7 +1054,7 @@ export class MgmtStrip {
     const runBtn = document.createElement("button");
     runBtn.type = "button";
     runBtn.className = "bp-mgmt-btn";
-    runBtn.textContent = t("gpui.mgmt.checks.run", "Run");
+    kicadLabel(runBtn, "drc", t("gpui.mgmt.checks.run", "Run"));
     runBtn.addEventListener("click", () => {
       const gen = this.watchGen;
       const proj = this.project;
@@ -1111,7 +1122,7 @@ export class MgmtStrip {
               const fixBtn = document.createElement("button");
               fixBtn.type = "button";
               fixBtn.className = "bp-mgmt-btn accent";
-              fixBtn.textContent = t("gpui.mgmt.checks.fix", "Fix with agent");
+              kicadLabel(fixBtn, "agent", t("gpui.mgmt.checks.fix", "Fix with agent"));
               fixBtn.addEventListener("click", (e) => {
                 e.stopPropagation();
                 const start: ChecksFixSnapshot = {

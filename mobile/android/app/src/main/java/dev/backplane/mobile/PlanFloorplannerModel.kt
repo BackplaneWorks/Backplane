@@ -343,14 +343,19 @@ object PlanFloorplannerModel {
         return if (outerPro.isNotEmpty()) parsed.copy(pro = outerPro) else parsed
     }
 
+    internal fun isAbsPath(p: String): Boolean =
+        p.startsWith("/") || p.startsWith("\\\\") ||
+            (p.length >= 3 && ((p[0] in 'A'..'Z') || (p[0] in 'a'..'z')) && p[1] == ':' && (p[2] == '/' || p[2] == '\\'))
+
     private fun normPath(raw: String, root: String): String {
         var p = raw.trim().replace('\\', '/')
-        while (p.length > 1 && p.endsWith('/')) p = p.dropLast(1)
+        while (p.length > 1 && p.endsWith('/') && !(p.length == 3 && isAbsPath(p))) p = p.dropLast(1)
         if (p.isEmpty()) return ""
-        if (p.startsWith('/')) return p
+        if (isAbsPath(p)) return p
         var r = root.trim().replace('\\', '/')
-        while (r.length > 1 && r.endsWith('/')) r = r.dropLast(1)
-        return if (r.isEmpty()) p else "$r/$p"
+        while (r.length > 1 && r.endsWith('/') && !(r.length == 3 && isAbsPath(r))) r = r.dropLast(1)
+        if (r.isEmpty()) return p
+        return if (r.endsWith('/')) "$r$p" else "$r/$p"
     }
 
     private fun parentDir(path: String): String {

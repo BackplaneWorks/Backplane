@@ -758,6 +758,15 @@ mod tests {
         let b = crate::tmp::dir("cefrt"); let (rt, ex) = (b.join("rt"), b.join("exe")); std::fs::create_dir_all(rt.join("locales")).unwrap(); std::fs::create_dir_all(&ex).unwrap();
         assert!(ensure_beside(&rt, &ex).is_err()); // nothing anywhere: refused, not a crash
         for f in RUNTIME_FILES { if f != "locales" { std::fs::write(rt.join(f), b"x").unwrap(); } }
+        #[cfg(windows)]
+        {
+            // No Unix symlink fallback. The Windows package stages these files itself.
+            assert!(ensure_beside(&rt, &ex).is_err());
+            std::fs::create_dir(ex.join("locales")).unwrap();
+            for f in RUNTIME_FILES {
+                if f != "locales" { std::fs::copy(rt.join(f), ex.join(f)).unwrap(); }
+            }
+        }
         assert!(ensure_beside(&rt, &ex).is_ok()); for f in RUNTIME_FILES { assert!(ex.join(f).exists(), "{f}"); }
         assert!(ensure_beside(&rt, &rt).is_ok());
     }

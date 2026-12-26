@@ -11,6 +11,7 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.FloatBuffer
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.abs
@@ -888,6 +889,17 @@ class PlotRenderer : GLSurfaceView.Renderer {
     private var hiLayer = -1
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+        if (glAllocated) {
+            groups.clear()
+            layers = emptyList()
+            meshCount = 0
+            edgeCount = 0
+            meshBodies = emptyList()
+            slabCount = 0
+            hiCaps = 0
+            hiTris = 0
+            hiLayer = -1
+        }
         cap = Program(CAP_V, CAP_F)
         fill = Program(FILL_V, FILL_F)
         fillCover = Program(QUAD_V, FILL_F)
@@ -901,6 +913,7 @@ class PlotRenderer : GLSurfaceView.Renderer {
         glGenFramebuffers(4, fbo, 0)
         glGenTextures(2, tex, 0)
         glGenRenderbuffers(5, rb, 0)
+        glAllocated = true
         val n = IntArray(1)
         glGetIntegerv(GL_MAX_SAMPLES, n, 0)
         samples = if (n[0] >= 2) min(n[0], 4) else 0
@@ -962,16 +975,75 @@ class PlotRenderer : GLSurfaceView.Renderer {
         glBindFramebuffer(GL_FRAMEBUFFER, fbo[0])
     }
 
+    private var glAllocated = false
+    private var uploadBuf: FloatBuffer? = null
+    @Volatile var onError: ((String) -> Unit)? = null
+
+    @Volatile var loadedFam: String? = null
+    @Volatile var onFrameDrawn: ((String) -> Unit)? = null
+
+    /** Frees every GL object and the staging buffer on the GL thread before the surface detaches. */
+    fun release() {
+        uploadBuf = null
+        loadedFam = null
+        layers = emptyList()
+        meshCount = 0
+        edgeCount = 0
+        meshBodies = emptyList()
+        slabCount = 0
+        hiCaps = 0
+        hiTris = 0
+        hiLayer = -1
+        if (!glAllocated) return
+        glAllocated = false
+        partsReset()
+        glDeleteBuffers(bufs.size, bufs, 0)
+        glDeleteVertexArrays(vao.size, vao, 0)
+        glDeleteFramebuffers(fbo.size, fbo, 0)
+        glDeleteTextures(tex.size, tex, 0)
+        glDeleteRenderbuffers(rb.size, rb, 0)
+        bufs.fill(0); vao.fill(0); fbo.fill(0); tex.fill(0); rb.fill(0)
+        if (::cap.isInitialized) {
+            for (p in arrayOf(cap, fill, fillCover, quad, copy, meshP, gradP, edgeP)) glDeleteProgram(p.id)
+        }
+        w = 0; h = 0; msSize = 0L
+    }
+
+    private fun stagingBuffer(): FloatBuffer =
+        uploadBuf ?: ByteBuffer.allocateDirect(UPLOAD_CHUNK_FLOATS * 4)
+            .order(ByteOrder.nativeOrder()).asFloatBuffer().also { uploadBuf = it }
+
     private fun put(buf: Int, data: FloatArray) {
-        val b = ByteBuffer.allocateDirect(max(data.size, 1) * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
-        b.put(data).position(0)
         glBindBuffer(GL_ARRAY_BUFFER, buf)
-        glBufferData(GL_ARRAY_BUFFER, data.size * 4, b, GL_STATIC_DRAW)
+        if (data.isEmpty()) {
+            glBufferData(GL_ARRAY_BUFFER, 0, null, GL_STATIC_DRAW)
+            return
+        }
+        val sb = stagingBuffer()
+        if (data.size <= UPLOAD_CHUNK_FLOATS) {
+            sb.clear()
+            sb.put(data)
+            sb.position(0)
+            glBufferData(GL_ARRAY_BUFFER, data.size * 4, sb, GL_STATIC_DRAW)
+            return
+        }
+        uploadFloatChunks(
+            totalFloats = data.size,
+            chunkFloats = UPLOAD_CHUNK_FLOATS,
+            alloc = { bytes -> glBufferData(GL_ARRAY_BUFFER, bytes, null, GL_STATIC_DRAW) },
+            sub = { offsetBytes, start, count ->
+                sb.clear()
+                sb.put(data, start, count)
+                sb.position(0)
+                glBufferSubData(GL_ARRAY_BUFFER, offsetBytes, count * 4, sb)
+            },
+        )
     }
 
     // a plot's chunks into two buffers, layer by layer (the hub sends them
     // in paint order); runs on the GL thread
-    fun load(chunks: List<PlotChunk>, fresh: Set<Int>) {
+    fun load(chunks: List<PlotChunk>, fresh: Set<Int>, fam: String? = null) {
+        loadedFam = fam
         val caps = Floats()
         val tris = Floats()
         val out = ArrayList<Layer>()
@@ -1005,15 +1077,23 @@ class PlotRenderer : GLSurfaceView.Renderer {
             meshBodies = emptyList()
             return
         }
-        val data = if (m.packed.isNotEmpty()) m.packed else packSolid(m.verts, m.colors)
-        put(bufs[2], data)
-        meshCount = m.colors.size
-        meshBodies = m.bodies
-        if (m.edges.isNotEmpty()) {
-            put(bufs[6], m.edges)
-            edgeCount = m.edges.size / 3
-        } else {
+        try {
+            val data = if (m.packed.isNotEmpty()) m.packed else packSolid(m.verts, m.colors)
+            put(bufs[2], data)
+            meshCount = m.colors.size
+            meshBodies = m.bodies
+            if (m.edges.isNotEmpty()) {
+                put(bufs[6], m.edges)
+                edgeCount = m.edges.size / 3
+            } else {
+                edgeCount = 0
+            }
+            onError?.invoke("")
+        } catch (_: OutOfMemoryError) {
+            meshCount = 0
             edgeCount = 0
+            meshBodies = emptyList()
+            onError?.invoke(Msg.android_mesh_bad)
         }
     }
 
@@ -1033,8 +1113,13 @@ class PlotRenderer : GLSurfaceView.Renderer {
         if (g.count == 0) return
         val b = IntArray(1)
         glGenBuffers(1, b, 0)
-        put(b[0], g.packed)
-        groups.add(Group(b[0], g.count, android.os.SystemClock.uptimeMillis()))
+        try {
+            put(b[0], g.packed)
+            groups.add(Group(b[0], g.count, android.os.SystemClock.uptimeMillis()))
+        } catch (_: OutOfMemoryError) {
+            glDeleteBuffers(1, b, 0)
+            onError?.invoke(Msg.android_mesh_bad)
+        }
     }
 
     // the board as a plain slab (before its model arrives; GL thread)
@@ -1291,6 +1376,10 @@ class PlotRenderer : GLSurfaceView.Renderer {
         val t0 = System.nanoTime()
         draw()
         timed(t0)
+        val fam = loadedFam
+        if (fam != null) {
+            onFrameDrawn?.invoke(fam)
+        }
     }
     private fun draw() {
         frameMoving2D = moving2D
@@ -1425,6 +1514,23 @@ class PlotRenderer : GLSurfaceView.Renderer {
     }
 }
 
+internal const val UPLOAD_CHUNK_FLOATS = 1_048_576 // 4 MiB direct staging buffer (fits well inside ART non-moving space)
+
+internal fun uploadFloatChunks(
+    totalFloats: Int,
+    chunkFloats: Int = UPLOAD_CHUNK_FLOATS,
+    alloc: (Int) -> Unit,
+    sub: (offsetBytes: Int, startFloat: Int, countFloats: Int) -> Unit,
+) {
+    alloc(totalFloats * 4)
+    var off = 0
+    while (off < totalFloats) {
+        val count = min(chunkFloats, totalFloats - off)
+        sub(off * 4, off, count)
+        off += count
+    }
+}
+
 @SuppressLint("ViewConstructor")
 class PlotSurface(context: Context) : GLSurfaceView(context) {
     val renderer = PlotRenderer()
@@ -1442,6 +1548,13 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
     var onOrbitBasisChanged: (Orbit) -> Unit = {}
     /** Notified only when active preset changes (avoids per-frame Compose recomposition). */
     var onPresetChanged: (ViewPreset?) -> Unit = {}
+    var onError: ((String) -> Unit)? = null
+        set(value) {
+            field = value
+            renderer.onError = value?.let { cb -> { msg -> post { cb(msg) } } }
+        }
+    var onDrawn: ((String) -> Unit)? = null
+    private var lastDrawnFam: String? = null
     private var activePreset: ViewPreset? = ViewPreset.ISO
     private var lastNotifiedPreset: ViewPreset? = ViewPreset.ISO
     private var pendingPick: Runnable? = null
@@ -1481,14 +1594,20 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
         poses.remove(stateKey); poses[stateKey] = Pose(renderer.scale, renderer.offX, renderer.offY, renderer.orbit.copy(), width, height)
         while (poses.size > 64) poses.remove(poses.keys.first())
     }
+    private val restore = GlRestoreState()
+
     fun bindSource(key: String) {
         if (key == stateKey) return
         stopMoving2D()
         savePose(); stateKey = key; pendingPose = poses[key]
-        fitted = false; box = FloatArray(0); edge = FloatArray(0); chunks = emptyList(); shown = null; shownMesh = null; picked = ""; lit = emptyList(); shownGen = -1; shownParts = 0; focusBox = null
+        fitted = false; box = FloatArray(0); edge = FloatArray(0); chunks = emptyList(); shown = null; shownMesh = null; picked = ""; lit = emptyList(); shownGen = -1; shownParts = 0; focusBox = null; lastDrawnFam = null
         cancelPendingPick()
         flingX = 0f; flingY = 0f; orbitVelX = 0f; orbitVelY = 0f; orbitAnim = null; setActivePreset(ViewPreset.ISO); touch3d.reset()
-        queueEvent { renderer.load(emptyList(), emptySet()); renderer.mesh(null); renderer.partsReset(); renderer.highlight(null, null); renderer.slab(FloatArray(0), 0) }
+        restore.updateAndQueue(
+            mutate = { restore.clearUnsafe() },
+            upload = { renderer.load(emptyList(), emptySet(), null); renderer.mesh(null); renderer.partsReset(); renderer.highlight(null, null); renderer.slab(FloatArray(0), 0) },
+            enqueue = { super.queueEvent(it) },
+        )
     }
     private fun restorePose() {
         val pose = pendingPose ?: return
@@ -1496,27 +1615,94 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
         renderer.scale = pose.scale; renderer.offX = pose.x + (width - pose.width) / 2f; renderer.offY = pose.y + (height - pose.height) / 2f
         renderer.orbit = pose.orbit.copy(); fitted = true; pendingPose = null
     }
+    private var released = false
+    private var pausedForSurface = false
+
+    private fun releaseGlObjects() {
+        val ready = restore.onGlReleased()
+        if (ready) {
+            val latch = java.util.concurrent.CountDownLatch(1)
+            super.queueEvent {
+                try { renderer.release() } finally { latch.countDown() }
+            }
+            try { latch.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS) } catch (_: InterruptedException) {}
+        }
+    }
+
+    /** Final teardown called from Compose AndroidView.onRelease: frees GL objects and drops callbacks permanently. */
+    fun releaseGl() {
+        if (released) return
+        released = true
+        stopMoving2D()
+        cancelPendingPick()
+        savePose(); Choreographer.getInstance().removeFrameCallback(frame); ticking = false
+        shown = null; shownMesh = null; chunks = emptyList(); lit = emptyList(); picked = ""; lastDrawnFam = null
+        restore.clear()
+        onPick = {}
+        onOrbitBasisChanged = {}; onPresetChanged = {}; onError = null; onDrawn = null
+        renderer.onFade = null; renderer.onCreated = {}; renderer.onFrameDrawn = null
+        releaseGlObjects()
+        if (!pausedForSurface) {
+            pausedForSurface = true
+            onPause()
+        }
+    }
+
+    override fun surfaceCreated(holder: android.view.SurfaceHolder) {
+        super.surfaceCreated(holder)
+        if (pausedForSurface && !released) {
+            pausedForSurface = false
+            onResume()
+        }
+    }
+
+    override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {
+        releaseGlObjects()
+        super.surfaceDestroyed(holder)
+        if (!pausedForSurface) {
+            pausedForSurface = true
+            onPause()
+        }
+    }
+
     override fun onDetachedFromWindow() {
         stopMoving2D()
         cancelPendingPick()
         savePose(); Choreographer.getInstance().removeFrameCallback(frame); ticking = false
+        releaseGlObjects()
         super.onDetachedFromWindow()
     }
 
-    // Uploads asked before the GL thread made its buffers (a pane composed with its frames already here, as Split's Board/3D switch does) would go
-    // to buffer 0 and be lost (emugl: "vertex attribute index out of boundary ... buf=0x0"): they wait here and run once the surface is created.
-    private val early = ArrayList<Runnable>()
-    private var glReady = false
+    // Both `early` (non-upload queueEvent calls) and scene uploads share `restore`'s single lock, eliminating lock-order inversion.
     override fun queueEvent(r: Runnable) {
-        synchronized(early) { if (!glReady) { early.add(r); return } }
-        super.queueEvent(r)
+        if (restore.enqueueOrDefer(r)) super.queueEvent(r)
     }
 
     init {
-        renderer.onCreated = { val xs = synchronized(early) { glReady = true; early.toList().also { early.clear() } }; xs.forEach { it.run() } }
+        renderer.onCreated = {
+            val (withFresh, snap, xs) = restore.onGlCreated()
+            snap.replay(
+                load = { ch, fr, fam -> renderer.load(ch, fr, fam) },
+                slab = { e, col -> renderer.slab(e, col) },
+                mesh = { m -> renderer.mesh(m) },
+                partsReset = { renderer.partsReset() },
+                partAdd = { g -> renderer.partAdd(g) },
+                highlightAll = { ps -> renderer.highlightAll(ps) },
+                highlight = { c, p -> renderer.highlight(c, p) },
+                withFresh = withFresh,
+            )
+            xs.forEach { it.run() }
+            super.requestRender()
+        }
+        renderer.onFrameDrawn = { fam ->
+            if (fam != lastDrawnFam) {
+                lastDrawnFam = fam
+                post { onDrawn?.invoke(fam) }
+            }
+        }
         setEGLContextClientVersion(3)
         setEGLConfigChooser(8, 8, 8, 8, 0, 0)
-        preserveEGLContextOnPause = true
+        preserveEGLContextOnPause = false
         isFocusable = true; isFocusableInTouchMode = true
         contentDescription = Msg.android_viewer_a11y
         setRenderer(renderer)
@@ -1662,6 +1848,17 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
         return abs(renderer.scale - s) <= s * 1e-3f && abs(renderer.offX - (w / 2f - (box[0] + box[2]) / 2 * s)) < 1f && abs(renderer.offY - (h / 2f - (box[1] + box[3]) / 2 * s)) < 1f
     }
 
+    /** Sets the clear color before the first plot frame arrives so the surface matches the theme background instead of flashing black. */
+    fun defaultBg(bg: Int) {
+        if (shown != null) return
+        val r = ((bg shr 16) and 255) / 255f
+        val g = ((bg shr 8) and 255) / 255f
+        val b = (bg and 255) / 255f
+        if (renderer.bg[0] == r && renderer.bg[1] == g && renderer.bg[2] == b) return
+        renderer.bg = floatArrayOf(r, g, b)
+        requestRender()
+    }
+
     /** The 3D background (ViewerBg.resolve's top and bottom); a change redraws. */
     fun backdrop(g: Pair<Int, Int>) {
         val f = ViewerBg.floats(g)
@@ -1685,7 +1882,11 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
         renderer.look = look
         renderer.thick = if (f.thick > 0) f.thick else 1600f
         val e = if (f.edge.size == 4 && f.edge[0] <= f.edge[2]) f.edge else f.box
-        queueEvent { renderer.load(f.chunks, f.fresh); renderer.slab(e, slab) }
+        restore.updateAndQueue(
+            mutate = { restore.setFrameUnsafe(f, slab) },
+            upload = { renderer.load(f.chunks, f.fresh, f.fam); renderer.slab(e, slab) },
+            enqueue = { super.queueEvent(it) },
+        )
         // a new source (board to schematic, another sheet) fits anew; another
         // version of the same file keeps the view where the user left it
         val first = box.isEmpty() || !fitted || f.fam != shownFam
@@ -1707,24 +1908,44 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
     /** The parts held for the model on show: a new generation starts them again, within one the new groups are appended (never the board's buffer). */
     fun parts(p: PartsFrame?) {
         if (p == null) {
-            if (shownGen != -1) { shownGen = -1; shownParts = 0; queueEvent { renderer.partsReset() }; requestRender() }
+            if (shownGen != -1) {
+                shownGen = -1; shownParts = 0
+                restore.updateAndQueue(
+                    mutate = { restore.setPartsUnsafe(emptyList()) },
+                    upload = { renderer.partsReset() },
+                    enqueue = { super.queueEvent(it) },
+                )
+                requestRender()
+            }
             return
         }
-        if (p.gen != shownGen || p.key != shownPartsKey || p.groups.size < shownParts) {
+        val reset = p.gen != shownGen || p.key != shownPartsKey || p.groups.size < shownParts
+        if (reset) {
             shownGen = p.gen; shownPartsKey = p.key; shownParts = 0
-            queueEvent { renderer.partsReset() }
         }
-        if (p.groups.size == shownParts) return
+        if (p.groups.size == shownParts && !reset) return
         val add = p.groups.subList(shownParts, p.groups.size).toList()
+        val all = p.groups.toList()
         shownParts = p.groups.size
-        for (g in add) queueEvent { renderer.partAdd(g) }
+        restore.updateAndQueue(
+            mutate = { restore.setPartsUnsafe(all) },
+            upload = {
+                if (reset) renderer.partsReset()
+                for (g in add) renderer.partAdd(g)
+            },
+            enqueue = { super.queueEvent(it) },
+        )
         requestRender()
     }
 
     fun mesh(m: MeshFrame?) {
         if (m == null || m === shownMesh) return
         shownMesh = m
-        queueEvent { renderer.mesh(m.mesh) }
+        restore.updateAndQueue(
+            mutate = { restore.setMeshUnsafe(m.mesh) },
+            upload = { renderer.mesh(m.mesh) },
+            enqueue = { super.queueEvent(it) },
+        )
         // a part alone (no board plot under it) is fitted by its own box
         val b = m.mesh?.box
         if (!fitted && box.size < 4 && b != null && b.size == 6 && width > 0) fitSolid(b)
@@ -1751,10 +1972,14 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
     fun markAll(ps: List<String>) {
         if (ps == lit) return
         lit = ps
-        if (ps.isEmpty()) { val p = picked; picked = "\u0001"; mark(p); return }
+        if (ps.isEmpty()) { restore.setLit(emptyList()); val p = picked; picked = "\u0001"; mark(p); return }
         val found = ps.mapNotNull { k -> val x = k.split(",").mapNotNull { it.toIntOrNull() }; val c = if (x.size == 2) chunks.getOrNull(x[0]) else null; c?.pieces?.firstOrNull { it.info == x[1] }?.let { c to it } }
         picked = ""
-        queueEvent { renderer.highlightAll(found) }
+        restore.updateAndQueue(
+            mutate = { restore.setLitUnsafe(ps) },
+            upload = { renderer.highlightAll(found) },
+            enqueue = { super.queueEvent(it) },
+        )
         requestRender()
     }
     // a BOM row's parts ("chunk,info" each): the flat view centres on them at a zoom where they read; held through a resize (the keyboard
@@ -1792,7 +2017,11 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
         val ps = p.split(",").mapNotNull { it.toIntOrNull() }
         val c = if (ps.size == 2) chunks.getOrNull(ps[0]) else null
         val piece = c?.pieces?.firstOrNull { it.info == ps[1] }
-        queueEvent { renderer.highlight(c, piece) }
+        restore.updateAndQueue(
+            mutate = { restore.setPickedUnsafe(p) },
+            upload = { renderer.highlight(c, piece) },
+            enqueue = { super.queueEvent(it) },
+        )
         requestRender()
     }
 
@@ -2073,3 +2302,115 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
         Choreographer.getInstance().postFrameCallback(frame)
     }
 }
+
+/** Holds uploaded scene state, deferred non-upload runnables, and GL readiness under one lock. */
+internal class GlRestoreState {
+    private var glReady = false
+    private var createdOnce = false
+    private var needsRestore = false
+    private val early = ArrayList<Runnable>()
+    private var frame: PlotFrame? = null
+    private var slabColor: Int = 0
+    private var mesh: PlotMesh? = null
+    private var parts: List<PartGroup> = emptyList()
+    private var lit: List<String> = emptyList()
+    private var picked: String = ""
+
+    internal fun setFrameUnsafe(f: PlotFrame, slab: Int) { frame = f; slabColor = slab }
+    internal fun setMeshUnsafe(m: PlotMesh?) { mesh = m }
+    internal fun setPartsUnsafe(ps: List<PartGroup>) { parts = ps }
+    internal fun setLitUnsafe(ps: List<String>) { lit = ps; if (ps.isNotEmpty()) picked = "" }
+    internal fun setPickedUnsafe(p: String) { picked = p }
+    internal fun clearUnsafe() { frame = null; slabColor = 0; mesh = null; parts = emptyList(); lit = emptyList(); picked = "" }
+
+    @Synchronized fun setFrame(f: PlotFrame, slab: Int) = setFrameUnsafe(f, slab)
+    @Synchronized fun setMesh(m: PlotMesh?) = setMeshUnsafe(m)
+    @Synchronized fun setParts(ps: List<PartGroup>) = setPartsUnsafe(ps)
+    @Synchronized fun setLit(ps: List<String>) = setLitUnsafe(ps)
+    @Synchronized fun setPicked(p: String) = setPickedUnsafe(p)
+    @Synchronized fun clear() = clearUnsafe()
+
+    /** Returns true if GL is ready (caller runs `super.queueEvent(r)`), or defers `r` in `early` under the single lock. */
+    @Synchronized fun enqueueOrDefer(r: Runnable): Boolean {
+        if (glReady) return true
+        early.add(r)
+        return false
+    }
+
+    /** Mutates restore state and, iff GL is currently ready, enqueues the live upload atomically under the same lock as `onGlCreated`. */
+    @Synchronized fun updateAndQueue(mutate: () -> Unit, upload: () -> Unit, enqueue: (Runnable) -> Unit) {
+        mutate()
+        if (glReady) enqueue(Runnable { upload() })
+    }
+
+    /** Marks GL ready and returns `(withFresh, snapshot, deferred)` atomically under the single lock. */
+    @Synchronized fun onGlCreated(): Triple<Boolean, Snapshot, List<Runnable>> {
+        val first = !createdOnce && !needsRestore
+        createdOnce = true
+        needsRestore = false
+        glReady = true
+        val xs = early.toList().also { early.clear() }
+        return Triple(first, Snapshot(frame, slabColor, mesh, parts, lit, picked), xs)
+    }
+
+    /** Marks GL torn down and clears deferred runnables under the single lock; returns whether a live context existed. */
+    @Synchronized fun onGlReleased(): Boolean {
+        val was = glReady
+        if (was || early.isNotEmpty()) needsRestore = true
+        glReady = false
+        early.clear()
+        return was
+    }
+
+    class Snapshot(
+        val frame: PlotFrame?,
+        val slabColor: Int,
+        val mesh: PlotMesh?,
+        val parts: List<PartGroup>,
+        val lit: List<String>,
+        val picked: String,
+    ) {
+        fun replay(
+            load: (List<PlotChunk>, Set<Int>, String) -> Unit,
+            slab: (FloatArray, Int) -> Unit,
+            mesh: (PlotMesh) -> Unit,
+            partsReset: () -> Unit,
+            partAdd: (PartGroup) -> Unit,
+            highlightAll: (List<Pair<PlotChunk, PlotChunk.Piece>>) -> Unit,
+            highlight: (PlotChunk?, PlotChunk.Piece?) -> Unit,
+            withFresh: Boolean = false,
+        ) {
+            val f = frame
+            if (f != null) {
+                val e = if (f.edge.size == 4 && f.edge[0] <= f.edge[2]) f.edge else f.box
+                load(f.chunks, if (withFresh) f.fresh else emptySet(), f.fam)
+                slab(e, slabColor)
+            }
+            this.mesh?.let(mesh)
+            if (parts.isNotEmpty()) {
+                partsReset()
+                for (g in parts) partAdd(g)
+            }
+            val chs = f?.chunks.orEmpty()
+            if (lit.isNotEmpty()) {
+                val found = lit.mapNotNull { k ->
+                    val x = k.split(",").mapNotNull { it.toIntOrNull() }
+                    val c = if (x.size == 2) chs.getOrNull(x[0]) else null
+                    c?.pieces?.firstOrNull { it.info == x[1] }?.let { c to it }
+                }
+                highlightAll(found)
+            } else if (picked.isNotEmpty()) {
+                val ps = picked.split(",").mapNotNull { it.toIntOrNull() }
+                val c = if (ps.size == 2) chs.getOrNull(ps[0]) else null
+                val piece = c?.pieces?.firstOrNull { it.info == ps[1] }
+                highlight(c, piece)
+            }
+        }
+    }
+
+    @Synchronized fun snapshot(): Snapshot = Snapshot(frame, slabColor, mesh, parts, lit, picked)
+}
+
+/** True only while waiting for the first GL draw of a 2D file (`fam`); later edits to the same `fam` keep the previous drawing visible. */
+internal fun waitingForFirstDraw(three: Boolean, frame: PlotFrame?, drawnFam: String?): Boolean =
+    !three && frame != null && frame.none.isEmpty() && drawnFam != frame.fam

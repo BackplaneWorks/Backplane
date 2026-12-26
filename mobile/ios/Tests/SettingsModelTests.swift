@@ -1,0 +1,156 @@
+import Foundation
+
+private func check(_ cond: Bool, _ msg: String) {
+    if !cond {
+        fputs("FAIL: \(msg)\n", stderr)
+        exit(1)
+    }
+}
+
+// 1. Missing or running offer yields no action (older hubs & in-progress downloads).
+check(bloodAction(nil) == nil, "nil offer should yield nil")
+let running = BloodOffer(
+    label: "KiCad Blood (Experimental)",
+    note: "Downloading…",
+    active: false,
+    running: true,
+    buttons: [BloodButton(label: "Install", action: "kicad-blood-ask", value: "")],
+    confirmation: BloodConfirm(
+        note: "Downloads experimental KiCad Blood 10.99.0-bp.18.0…",
+        buttons: [BloodButton(label: "Install", action: "kicad-blood-install", value: "10.99.0-bp.18.0")]
+    )
+)
+check(bloodAction(running) == nil, "running offer should yield nil")
+
+// 2. Ask-install requires an explicit confirmation button with a non-empty version.
+let ask = BloodOffer(
+    label: "KiCad Blood (Experimental)",
+    note: "An experimental version…",
+    active: false,
+    running: false,
+    buttons: [BloodButton(label: "Install", action: "kicad-blood-ask", value: "")],
+    confirmation: BloodConfirm(
+        note: "Downloads experimental KiCad Blood 10.99.0-bp.18.0…",
+        buttons: [BloodButton(label: "Install", action: "kicad-blood-install", value: "10.99.0-bp.18.0")]
+    )
+)
+check(
+    bloodAction(ask) == .install(
+        label: "Install",
+        version: "10.99.0-bp.18.0",
+        confirmNote: "Downloads experimental KiCad Blood 10.99.0-bp.18.0…",
+        confirmLabel: "Install"
+    ),
+    "ask offer should resolve to .install"
+)
+
+let askNoVersion = BloodOffer(
+    label: ask.label, note: ask.note, active: false, running: false,
+    buttons: ask.buttons,
+    confirmation: BloodConfirm(note: "note", buttons: [BloodButton(label: "Install", action: "kicad-blood-install", value: "")])
+)
+check(bloodAction(askNoVersion) == nil, "empty confirm version should yield nil")
+
+// 3. Switch back and switch forward via setting action.
+let goBack = BloodOffer(
+    label: "KiCad Blood (Experimental)",
+    note: "Using experimental KiCad Blood 10.99.0-bp.18.0.",
+    active: true,
+    running: false,
+    buttons: [BloodButton(label: "Go back to 10.99.0-bp.17.3", action: "setting", value: "kicad.engine=legacy")],
+    confirmation: nil
+)
+check(
+    bloodAction(goBack) == .engine(label: "Go back to 10.99.0-bp.17.3", engine: "legacy"),
+    "goBack should resolve to .engine(legacy)"
+)
+
+let useBlood = BloodOffer(
+    label: goBack.label, note: goBack.note, active: false, running: false,
+    buttons: [BloodButton(label: "Use KiCad Blood", action: "setting", value: "kicad.engine=auto")],
+    confirmation: nil
+)
+check(
+    bloodAction(useBlood) == .engine(label: "Use KiCad Blood", engine: "auto"),
+    "useBlood should resolve to .engine(auto)"
+)
+
+// 4. Settings search finds KiCad Blood under Labs when editors capability is present.
+let entries = SettingsCatalog.searchEntries(for: SettingsCapabilities(editors: true))
+let hits = SettingsCatalog.search("KiCad Blood", in: entries)
+check(hits.first?.entry.rowId == "kicad-blood", "search should rank kicad-blood first")
+check(hits.first?.entry.section == .labs, "kicad-blood should live in .labs")
+
+// 5. Reconcile keep / wait / drop: older hub nil, switch nil gap, and install nil gap.
+check(
+    reconcileBloodOffer(previous: nil, incoming: nil, pending: .none, elapsedMs: 0)
+        == BloodRowState(shown: nil, keepPolling: false, settled: true, nextDelayMs: 0),
+    "older hub nil should drop and not poll"
+)
+check(
+    reconcileBloodOffer(previous: goBack, incoming: nil, pending: .switchToLegacy, elapsedMs: 1_000)
+        == BloodRowState(shown: goBack, keepPolling: true, settled: false, nextDelayMs: bloodPollFastMs),
+    "switch nil gap under 5s should keep previous and poll at 400ms"
+)
+check(
+    reconcileBloodOffer(previous: goBack, incoming: nil, pending: .switchToLegacy, elapsedMs: 6_000)
+        == BloodRowState(shown: goBack, keepPolling: true, settled: false, nextDelayMs: bloodPollSlowMs),
+    "switch nil gap over 5s should keep previous and poll at 1500ms"
+)
+check(
+    reconcileBloodOffer(previous: goBack, incoming: nil, pending: .switchToLegacy, elapsedMs: bloodWaitTimeoutMs)
+        == BloodRowState(shown: nil, keepPolling: false, settled: true, nextDelayMs: 0),
+    "switch nil gap at 60s should drop"
+)
+check(
+    reconcileBloodOffer(previous: goBack, incoming: useBlood, pending: .switchToLegacy, elapsedMs: 1_200)
+        == BloodRowState(shown: useBlood, keepPolling: false, settled: true, nextDelayMs: 0),
+    "switch settles on Use KiCad Blood"
+)
+check(
+    reconcileBloodOffer(previous: goBack, incoming: running, pending: .install, elapsedMs: 90_000)
+        == BloodRowState(shown: running, keepPolling: true, settled: false, nextDelayMs: bloodPollSlowMs),
+    "running install should keep polling at 1500ms"
+)
+check(
+    reconcileBloodOffer(previous: running, incoming: nil, pending: .install, elapsedMs: 800)
+        == BloodRowState(shown: running, keepPolling: true, settled: false, nextDelayMs: bloodPollFastMs),
+    "post-install nil gap should keep last row and poll at 400ms"
+)
+check(
+    reconcileBloodOffer(previous: running, incoming: nil, pending: .install, elapsedMs: bloodWaitTimeoutMs)
+        == BloodRowState(shown: nil, keepPolling: false, settled: true, nextDelayMs: 0),
+    "post-install nil gap at 60s should drop"
+)
+check(
+    reconcileBloodOffer(previous: running, incoming: goBack, pending: .install, elapsedMs: 1_600)
+        == BloodRowState(shown: goBack, keepPolling: false, settled: true, nextDelayMs: 0),
+    "install settles when active Blood row arrives"
+)
+
+// 6. Failed install settles immediately so "Try again" is enabled (after running or on fast failure with changed note).
+let failedInstall = BloodOffer(
+    label: ask.label,
+    note: "Download failed: connection reset",
+    active: false,
+    running: false,
+    buttons: [BloodButton(label: "Try again", action: "kicad-blood-ask", value: "")],
+    confirmation: ask.confirmation
+)
+check(
+    reconcileBloodOffer(previous: running, incoming: failedInstall, pending: .install, elapsedMs: 400)
+        == BloodRowState(shown: failedInstall, keepPolling: false, settled: true, nextDelayMs: 0),
+    "failed install after running should settle immediately"
+)
+check(
+    reconcileBloodOffer(previous: ask, incoming: failedInstall, pending: .install, elapsedMs: 400)
+        == BloodRowState(shown: failedInstall, keepPolling: false, settled: true, nextDelayMs: 0),
+    "fast failed install with changed note should settle immediately"
+)
+check(
+    reconcileBloodOffer(previous: ask, incoming: ask, pending: .install, elapsedMs: 400)
+        == BloodRowState(shown: ask, keepPolling: true, settled: false, nextDelayMs: bloodPollFastMs),
+    "unchanged pre-install row should keep polling"
+)
+
+print("SettingsModelTests: all passed")

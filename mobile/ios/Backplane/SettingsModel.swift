@@ -330,6 +330,7 @@ enum SettingsCatalog {
         }
         if cap.editors {
             list.append(SettingsSearchEntry(.labs, "kicad-code", "KiCad Code Mode", subtitle: "Sandboxed scripts for KiCad", keywords: ["labs", "beta", "experimental"]))
+            list.append(SettingsSearchEntry(.labs, "kicad-blood", "KiCad Blood (Experimental)", subtitle: "Experimental native KiCad runtime", keywords: ["labs", "experimental", "kicad blood", "blood", "kicad"]))
         }
         // About
         list += [
@@ -385,6 +386,116 @@ enum SettingsCatalog {
             return a.entry.title.localizedCaseInsensitiveCompare(b.entry.title) == .orderedAscending
         }
     }
+}
+
+struct BloodButton: Decodable, Equatable {
+    let label: String
+    let action: String
+    let value: String
+}
+
+struct BloodConfirm: Decodable, Equatable {
+    let note: String
+    let buttons: [BloodButton]
+}
+
+struct BloodOffer: Decodable, Equatable {
+    let label: String
+    let note: String
+    let active: Bool
+    let running: Bool
+    let buttons: [BloodButton]
+    let confirmation: BloodConfirm?
+}
+
+enum BloodAction: Equatable {
+    case install(label: String, version: String, confirmNote: String, confirmLabel: String)
+    case engine(label: String, engine: String)
+}
+
+/// Pure decision for the Settings -> Labs KiCad Blood button; never installs without explicit confirmation.
+func bloodAction(_ offer: BloodOffer?) -> BloodAction? {
+    guard let offer, !offer.running, let btn = offer.buttons.first else { return nil }
+    switch btn.action {
+    case "kicad-blood-ask":
+        guard let confirm = offer.confirmation,
+              let install = confirm.buttons.first(where: { $0.action == "kicad-blood-install" && !$0.value.isEmpty }) else {
+            return nil
+        }
+        let note = confirm.note.isEmpty ? offer.note : confirm.note
+        let confirmLabel = install.label.isEmpty ? btn.label : install.label
+        return .install(label: btn.label, version: install.value, confirmNote: note, confirmLabel: confirmLabel)
+    case "setting":
+        let prefix = "kicad.engine="
+        guard btn.value.hasPrefix(prefix) else { return nil }
+        let engine = String(btn.value.dropFirst(prefix.count))
+        return engine.isEmpty ? nil : .engine(label: btn.label, engine: engine)
+    default:
+        return nil
+    }
+}
+
+enum BloodPending: Equatable {
+    case none, install, switchToLegacy, switchToBlood
+}
+
+struct BloodRowState: Equatable {
+    let shown: BloodOffer?
+    let keepPolling: Bool
+    let settled: Bool
+    let nextDelayMs: Int
+}
+
+let bloodPollFastMs = 400
+let bloodPollSlowMs = 1_500
+let bloodPollFastWindowMs = 5_000
+let bloodWaitTimeoutMs = 60_000
+
+/// Pure keep / wait / drop decision for the Settings -> Labs KiCad Blood row.
+/// `elapsedMs` is time spent in a non-running gap while waiting for `pending` to settle.
+func reconcileBloodOffer(
+    previous: BloodOffer?,
+    incoming: BloodOffer?,
+    pending: BloodPending,
+    elapsedMs: Int
+) -> BloodRowState {
+    if pending == .none {
+        guard let incoming else {
+            return BloodRowState(shown: nil, keepPolling: false, settled: true, nextDelayMs: 0)
+        }
+        return incoming.running
+            ? BloodRowState(shown: incoming, keepPolling: true, settled: false, nextDelayMs: bloodPollSlowMs)
+            : BloodRowState(shown: incoming, keepPolling: false, settled: true, nextDelayMs: 0)
+    }
+    if let incoming, incoming.running {
+        return BloodRowState(shown: incoming, keepPolling: true, settled: false, nextDelayMs: bloodPollSlowMs)
+    }
+    let firstBtn = incoming?.buttons.first
+    let btnVal = firstBtn?.value
+    let isSettled: Bool = {
+        switch pending {
+        case .none: return true
+        case .install:
+            guard let incoming else { return false }
+            if incoming.active || btnVal == "kicad.engine=legacy" { return true }
+            if firstBtn?.action == "kicad-blood-ask" {
+                return previous?.running == true || (previous != nil && incoming.note != previous!.note)
+            }
+            return false
+        case .switchToBlood:
+            return incoming != nil && (incoming!.active || btnVal == "kicad.engine=legacy")
+        case .switchToLegacy:
+            return incoming != nil && btnVal == "kicad.engine=auto"
+        }
+    }()
+    if isSettled {
+        return BloodRowState(shown: incoming, keepPolling: false, settled: true, nextDelayMs: 0)
+    }
+    if elapsedMs >= bloodWaitTimeoutMs {
+        return BloodRowState(shown: incoming, keepPolling: false, settled: true, nextDelayMs: 0)
+    }
+    let delay = elapsedMs < bloodPollFastWindowMs ? bloodPollFastMs : bloodPollSlowMs
+    return BloodRowState(shown: incoming ?? previous, keepPolling: true, settled: false, nextDelayMs: delay)
 }
 
 /// Optimistic in-flight tracking for async Settings/Machines buttons (0 ms feedback on tap, double-submit guard).

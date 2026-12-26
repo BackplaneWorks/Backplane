@@ -873,6 +873,7 @@ pub struct Window {
     pub(crate) activation_observers: SubscriberSet<(), AnyObserver>,
     pub(crate) focus: Option<FocusId>,
     focus_enabled: bool,
+    passive_focus: Vec<WeakFocusHandle>,
     pending_input: Option<PendingInput>,
     pending_modifier: ModifierState,
     pub(crate) pending_input_observers: SubscriberSet<(), AnyObserver>,
@@ -1044,10 +1045,12 @@ impl Window {
 
                 // Keep presenting the current scene for 1 extra second since the
                 // last input to prevent the display from underclocking the refresh rate.
-                // Backplane: not where that is no use (`PlatformWindow::repeats_presents`).
+                // Backplane: not where that is no use (`PlatformWindow::repeats_presents`), and not on Linux,
+                // where each extra present can block the event loop for a full frame.
                 let must_present = request_frame_options.require_presentation
                     || (needs_present.get() && present_retry.borrow_mut().due());
-                let keep_refresh_rate = active.get()
+                let keep_refresh_rate = !cfg!(target_os = "linux")
+                    && active.get()
                     && last_input_timestamp.get().elapsed() < Duration::from_secs(1);
 
                 if invalidator.is_dirty() || request_frame_options.force_render {
@@ -1064,9 +1067,12 @@ impl Window {
                     })
                 } else if must_present || keep_refresh_rate {
                     handle
-                        .update(&mut cx, |_, window, _| {
+                        .update(&mut cx, |_, window, cx| {
                             if must_present || window.platform_window.repeats_presents() {
-                                window.present()
+                                // The initial draw during open_window may already be
+                                // current, with callbacks waiting for its first present.
+                                window.present();
+                                window.run_after_present(cx);
                             }
                         })
                         .log_err();
@@ -1272,6 +1278,7 @@ impl Window {
             activation_observers: SubscriberSet::new(),
             focus: None,
             focus_enabled: true,
+            passive_focus: Vec::new(),
             pending_input: None,
             pending_modifier: ModifierState::default(),
             pending_input_observers: SubscriberSet::new(),
@@ -1410,12 +1417,26 @@ impl Window {
             .and_then(|id| FocusHandle::for_id(id, &cx.focus_handles))
     }
 
+    /// An embedded editor may finish opening during layout. Ignore its
+    /// automatic focus requests during drawing, while keeping all input
+    /// handlers and deliberate host focus requests functional.
+    pub fn passive_during_draw(&mut self, handle: &FocusHandle, passive: bool) {
+        self.passive_focus.retain(|h| h.id != handle.id && h.upgrade().is_some());
+        if passive {
+            self.passive_focus.push(handle.downgrade());
+        }
+    }
+
     /// Move focus to the element associated with the given [`FocusHandle`].
     pub fn focus(&mut self, handle: &FocusHandle) {
         if !self.focus_enabled || self.focus == Some(handle.id) {
             return;
         }
 
+        if !self.passive_focus.is_empty() && !self.invalidator.not_drawing()
+            && self.passive_focus.iter().any(|h| h.id == handle.id) {
+            return;
+        }
         self.focus = Some(handle.id);
         self.clear_pending_keystrokes();
         self.refresh();
@@ -1697,6 +1718,18 @@ impl Window {
             .filter(|b| b.size.width > px(0.) && b.size.height > px(0.))
             .collect();
         Some((mine, over))
+    }
+
+    /// Bounds in logical window pixels of rendered hitboxes requesting this cursor.
+    /// Used by Backplane's script runner to locate a canvas without moving the mouse.
+    pub fn cursor_hitboxes(&self, style: CursorStyle) -> Vec<Bounds<Pixels>> {
+        let frame = &self.rendered_frame;
+        frame.cursor_styles.iter()
+            .filter(|request| request.style == style)
+            .filter_map(|request| request.hitbox_id)
+            .filter_map(|id| frame.hitboxes.iter().find(|hit| hit.id == id))
+            .map(|hit| hit.bounds)
+            .collect()
     }
 
     /// Schedule a frame to be drawn on the next animation frame.
@@ -2972,16 +3005,46 @@ impl Window {
         offset: Point<Pixels>,
         color: impl Into<Background>,
     ) {
+        self.paint_path_zoomed(path, offset, 1.0, color);
+    }
+
+    /// Paint cached logical coordinates as position * zoom + offset.
+    /// Window clipping stays in logical screen space regardless of zoom.
+    pub fn paint_path_zoomed(
+        &mut self,
+        path: &Path<Pixels>,
+        offset: Point<Pixels>,
+        zoom: f32,
+        color: impl Into<Background>,
+    ) {
+        if !zoom.is_finite() || zoom <= 0.0 {
+            return;
+        }
         self.invalidator.debug_assert_paint();
 
         let scale_factor = self.scale_factor();
         let content_mask = self.content_mask();
         let opacity = self.element_opacity();
         let color: Background = color.into();
-        let mut scaled = path.scale_moved(offset, scale_factor);
+        let mut scaled = path.scale_moved(offset.map(|v| v * zoom.recip()), scale_factor * zoom);
         scaled.content_mask = content_mask.scale(scale_factor);
         scaled.color = color.opacity(opacity);
         self.next_frame.scene.insert_path(scaled);
+    }
+
+    /// Backplane (PATCH.md): how many path vertices the renderer keeps between frames at most, 0 when it keeps none.
+    pub const KEPT_VERTICES: usize = if cfg!(any(target_os = "linux", target_os = "macos", target_os = "windows")) { 1 << 25 } else { 0 };
+
+    /// Backplane (PATCH.md): send the vertices of a path that a later frame paints, so that frame has nothing to send.
+    /// Paints nothing, and does nothing where no vertices are kept.
+    pub fn send_path_ahead(&mut self, path: &Path<Pixels>) {
+        self.invalidator.debug_assert_paint();
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        if path.vertex_count() > 0 {
+            self.next_frame.scene.ahead.push(path.vertices.clone());
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        let _ = path;
     }
 
     /// Paint an underline into the scene for the next frame at the current z-index.

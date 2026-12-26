@@ -65,7 +65,7 @@ fn setup_bin(home: &Path) -> PathBuf {
 static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 struct Rig { hub: Arc<Hub>, v: Arc<Voice>, out: crate::hub::Outbox, bin: PathBuf, home: crate::plat::tmp::TempDir }
 async fn rig(tag: &str) -> Rig {
-    let home = crate::plat::tmp::dir(&format!("voice-{tag}"));
+    let home = crate::plat::tmp::short_dir(&format!("v-{tag}"));
     let bin = setup_bin(&home);
     let hub = Hub::start(Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
     let out = hub.attach(1); let v = start(&hub);

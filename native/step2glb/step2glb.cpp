@@ -15,13 +15,16 @@
 // said on stdout as `PART <triangles> <leaves> <file>` (the file last: its path may hold spaces); OUT is written after them all. Before the first: `OF <solids> <faces>`.
 // Always on stdout: `TIME <stage> <ms>` per stage (read, transfer, mesh, write) and, last, `TRIS <triangles>`. Exit 0 only when OUT was
 // written with at least one triangle; else a line saying why and exit 1 (2: bad arguments, 3: unreadable STEP).
+#include <BRepAdaptor_Curve.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <Bnd_Box.hxx>
+#include <GCPnts_TangentialDeflection.hxx>
 #include <IMeshTools_Parameters.hxx>
 #include <Interface_Static.hxx>
 #include <Message.hxx>
 #include <Message_Messenger.hxx>
+#include <Poly_Polygon3D.hxx>
 #include <Poly_Triangle.hxx>
 #include <Quantity_Color.hxx>
 #include <BRep_Tool.hxx>
@@ -88,10 +91,14 @@ static bool is_default(const Quantity_Color& c) {
 // One colour's triangles: positions (mm, xyz) and indices, and the first vertex of each B-rep face in it (`extras.faces`: a face's
 // triangles use only its own vertices, so a reader knows each triangle's face, and smooths normals within a face, crisp across faces)
 struct Group { Rgb c; std::vector<float> p; std::vector<uint32_t> i; std::vector<uint32_t> faces; };
+struct LineGroup { Rgb c; std::vector<float> p; std::vector<uint32_t> i; };
 struct Model {
   std::vector<Group> groups; std::unordered_map<uint32_t, size_t> at;
-  Group& of(Rgb c) { uint32_t k = key_of(c); auto f = at.find(k); if (f != at.end()) return groups[f->second]; at[k] = groups.size(); groups.push_back(Group{c, {}, {}}); return groups.back(); }
+  std::vector<LineGroup> line_groups; std::unordered_map<uint32_t, size_t> line_at;
+  Group& of(Rgb c) { uint32_t k = key_of(c); auto f = at.find(k); if (f != at.end()) return groups[f->second]; at[k] = groups.size(); groups.push_back(Group{c, {}, {}, {}}); return groups.back(); }
+  LineGroup& lines_of(Rgb c) { uint32_t k = key_of(c); auto f = line_at.find(k); if (f != line_at.end()) return line_groups[f->second]; line_at[k] = line_groups.size(); line_groups.push_back(LineGroup{c, {}, {}}); return line_groups.back(); }
   size_t tris() const { size_t n = 0; for (auto& g : groups) n += g.i.size() / 3; return n; }
+  size_t lines() const { size_t n = 0; for (auto& g : line_groups) n += g.i.size() / 2; return n; }
 };
 
 // The GLB the hub reads (kicad/glb.rs): one buffer, POSITION (float) and indices (uint32) a primitive, one material a colour.
@@ -116,6 +123,23 @@ static bool write_glb(const Model& m, const std::string& path, const std::string
     std::string fs; for (size_t k = 0; k < g.faces.size(); k++) { if (k) fs += ","; fs += std::to_string(g.faces[k]); }
     if (!prims.empty()) { prims += ","; }
     prims += "{\"attributes\":{\"POSITION\":" + std::to_string(na - 2) + "},\"indices\":" + std::to_string(na - 1) + ",\"material\":" + std::to_string(nm - 1) + ",\"extras\":{\"faces\":[" + fs + "]}}";
+  }
+  for (auto& g : m.line_groups) {
+    if (g.i.empty()) continue;
+    float lo[3] = {INFINITY, INFINITY, INFINITY}, hi[3] = {-INFINITY, -INFINITY, -INFINITY};
+    for (size_t k = 0; k < g.p.size(); k++) { lo[k % 3] = std::min(lo[k % 3], g.p[k]); hi[k % 3] = std::max(hi[k % 3], g.p[k]); }
+    size_t off = bin.size(); bin.append((const char*)g.p.data(), g.p.size() * 4);
+    if (nv) { views += ","; }
+    views += "{\"buffer\":0,\"byteOffset\":" + std::to_string(off) + ",\"byteLength\":" + std::to_string(g.p.size() * 4) + ",\"target\":34962}"; nv++;
+    if (na) { accs += ","; }
+    accs += "{\"bufferView\":" + std::to_string(nv - 1) + ",\"componentType\":5126,\"count\":" + std::to_string(g.p.size() / 3) + ",\"type\":\"VEC3\",\"min\":[" + num(lo[0]) + "," + num(lo[1]) + "," + num(lo[2]) + "],\"max\":[" + num(hi[0]) + "," + num(hi[1]) + "," + num(hi[2]) + "]}"; na++;
+    off = bin.size(); bin.append((const char*)g.i.data(), g.i.size() * 4);
+    views += ",{\"buffer\":0,\"byteOffset\":" + std::to_string(off) + ",\"byteLength\":" + std::to_string(g.i.size() * 4) + ",\"target\":34963}"; nv++;
+    accs += ",{\"bufferView\":" + std::to_string(nv - 1) + ",\"componentType\":5125,\"count\":" + std::to_string(g.i.size()) + ",\"type\":\"SCALAR\"}"; na++;
+    if (nm) { mats += ","; }
+    mats += "{\"pbrMetallicRoughness\":{\"baseColorFactor\":[" + num(g.c.r) + "," + num(g.c.g) + "," + num(g.c.b) + ",1],\"metallicFactor\":0,\"roughnessFactor\":0.8}}"; nm++;
+    if (!prims.empty()) { prims += ","; }
+    prims += "{\"mode\":1,\"attributes\":{\"POSITION\":" + std::to_string(na - 2) + "},\"indices\":" + std::to_string(na - 1) + ",\"material\":" + std::to_string(nm - 1) + "}";
   }
   if (prims.empty()) return false;
   std::string nm_esc; for (char c : name) { if (c == '"' || c == '\\') nm_esc += '\\'; if ((unsigned char)c >= 0x20) nm_esc += c; }
@@ -171,8 +195,8 @@ static void heal(Solid& s, const XSAlgo_ShapeProcessor::ParameterMap& params, co
     for (TopExp_Explorer g(*now, TopAbs_FACE); g.More(); g.Next()) s.colour[g.Current().TShape().get()] = c->second;
   }
 }
-// A leaf's triangles into a model, at their place in the assembly, each face in its colour.
-static void add_leaf(Model& m, const Leaf& l, const Solid& s) {
+// A leaf's triangles (and optional loose free edges as LINES) into a model, at their place in the assembly, each face in its colour.
+static void add_leaf(Model& m, const Leaf& l, const Solid& s, bool free_edges, double linear, double angular) {
   TopoDS_Shape at = s.healed.Located(l.at);
   for (TopExp_Explorer e(at, TopAbs_FACE); e.More(); e.Next()) {
     const TopoDS_Face& f = TopoDS::Face(e.Current());
@@ -190,15 +214,48 @@ static void add_leaf(Model& m, const Leaf& l, const Solid& s) {
       g.i.push_back(base + a - 1); g.i.push_back(base + b - 1); g.i.push_back(base + c3 - 1);
     }
   }
+  if (!free_edges) return;
+  for (TopExp_Explorer e(at, TopAbs_EDGE, TopAbs_FACE); e.More(); e.Next()) {
+    const TopoDS_Edge& edge = TopoDS::Edge(e.Current());
+    if (BRep_Tool::Degenerated(edge)) continue;
+    TopLoc_Location el;
+    Handle(Poly_Polygon3D) poly = BRep_Tool::Polygon3D(edge, el);
+    LineGroup& lg = m.lines_of(l.tint);
+    const uint32_t base = (uint32_t)(lg.p.size() / 3);
+    int n = 0;
+    if (!poly.IsNull() && poly->NbNodes() >= 2) {
+      const gp_Trsf T = el.Transformation();
+      const TColgp_Array1OfPnt& nodes = poly->Nodes();
+      n = nodes.Length();
+      for (int i = nodes.Lower(); i <= nodes.Upper(); i++) {
+        gp_Pnt p = nodes.Value(i).Transformed(T);
+        lg.p.push_back((float)p.X()); lg.p.push_back((float)p.Y()); lg.p.push_back((float)p.Z());
+      }
+    } else {
+      BRepAdaptor_Curve curve(edge);
+      GCPnts_TangentialDeflection disc(curve, angular, linear);
+      n = disc.NbPoints();
+      if (n < 2) continue;
+      for (int i = 1; i <= n; i++) {
+        gp_Pnt p = disc.Value(i);
+        lg.p.push_back((float)p.X()); lg.p.push_back((float)p.Y()); lg.p.push_back((float)p.Z());
+      }
+    }
+    for (int i = 0; i + 1 < n; i++) {
+      lg.i.push_back(base + i);
+      lg.i.push_back(base + i + 1);
+    }
+  }
 }
 
 int main(int argc, char** argv) {
-  if (argc < 3) { say("usage: backplane-step2glb IN.step OUT.glb [--linear MM|SHARE] [--relative] [--angular RAD] [--parts DIR]"); return 2; }
-  std::string in = argv[1], out = argv[2], parts; double linear = 0.03, angular = 0.2; bool relative = false;
+  if (argc < 3) { say("usage: backplane-step2glb IN.step OUT.glb [--linear MM|SHARE] [--relative] [--angular RAD] [--parts DIR] [--free-edges]"); return 2; }
+  std::string in = argv[1], out = argv[2], parts; double linear = 0.03, angular = 0.2; bool relative = false, free_edges = false;
   double fine_box[6] = {0, 0, 0, 0, 0, 0}, fine_linear = 0.001, fine_angular = 0.05, fine_min = 0; bool fine = false;
   for (int i = 3; i < argc; i++) {
     std::string a = argv[i];
     if (a == "--relative") { relative = true; continue; }
+    if (a == "--free-edges") { free_edges = true; continue; }
     if (i + 1 >= argc) { say("%s needs a value", a.c_str()); return 2; }
     if (a == "--fine") { fine = sscanf(argv[++i], "%lf,%lf,%lf,%lf,%lf,%lf", &fine_box[0], &fine_box[1], &fine_box[2], &fine_box[3], &fine_box[4], &fine_box[5]) == 6; if (!fine) { say("--fine needs x0,y0,z0,x1,y1,z1"); return 2; } continue; }
     if (a == "--fine-linear") { fine_linear = atof(argv[++i]); continue; }
@@ -232,7 +289,12 @@ int main(int argc, char** argv) {
     const XCAFPrs_DocumentNode& n = ex.Current();
     TopoDS_Shape s = XCAFDoc_ShapeTool::GetShape(n.RefLabel);
     if (s.IsNull()) continue;
-    TopExp_Explorer has(s, TopAbs_FACE); if (!has.More()) continue;
+    TopExp_Explorer has(s, TopAbs_FACE);
+    if (!has.More()) {
+      if (!free_edges) continue;
+      TopExp_Explorer has_edge(s, TopAbs_EDGE, TopAbs_FACE);
+      if (!has_edge.More()) continue;
+    }
     auto k = solid_ix.find(s.TShape().get());
     size_t ix;
     if (k == solid_ix.end()) {
@@ -308,17 +370,19 @@ int main(int argc, char** argv) {
     { std::unique_lock<std::mutex> g(mu);
       cv.wait_for(g, std::chrono::milliseconds(40), [&] { for (size_t i = 0; i < leaves.size(); i++) if (!out_yet[i] && meshed[leaves[i].solid]) return true; return false; });
       for (size_t i = 0; i < leaves.size(); i++) if (!out_yet[i] && meshed[leaves[i].solid]) { out_yet[i] = true; ready.push_back(i); } }
-    for (size_t i : ready) { const Solid& so = solids[leaves[i].solid]; add_leaf(all, leaves[i], so); if (!parts.empty()) { add_leaf(batch, leaves[i], so); batch_leaves++; } sent++; }
+    for (size_t i : ready) { const Solid& so = solids[leaves[i].solid]; add_leaf(all, leaves[i], so, free_edges, linear, angular); if (!parts.empty()) { add_leaf(batch, leaves[i], so, free_edges, linear, angular); batch_leaves++; } sent++; }
     if (!parts.empty()) flush(sent == leaves.size());
   }
   for (auto& w : workers) w.join();
   say("TIME heal+mesh %.0f", since(t)); t = Clock::now();
   std::string base = in.substr(in.find_last_of("/\\") + 1);
   size_t tris = all.tris();
-  if (tris == 0) { say("could not mesh %s (no triangles)", in.c_str()); return 1; }
+  size_t lines = all.lines();
+  if (tris == 0 && (!free_edges || lines == 0)) { say("could not mesh %s (no triangles)", in.c_str()); return 1; }
   if (!write_glb(all, out, base)) { say("could not write %s", out.c_str()); return 1; }
   say("TIME write %.0f", since(t));
   say("TRIS %zu", tris);
+  if (free_edges) say("LINES %zu", lines);
   // done: the document's teardown takes a fifth of a second on a board and changes nothing on disk
   fflush(stdout); std::_Exit(0);
 }

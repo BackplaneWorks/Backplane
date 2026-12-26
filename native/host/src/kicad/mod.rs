@@ -17,6 +17,8 @@ pub mod embed;
 pub mod remote;
 pub mod remote_embed;
 pub mod ipc;
+pub(crate) mod blood;
+#[path = "review.rs"] pub(crate) mod review_focus;
 pub mod kedit;
 pub mod sch_sym;
 pub mod sch_audit;

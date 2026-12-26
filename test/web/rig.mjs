@@ -9,29 +9,82 @@ import { createRequire } from 'node:module';
 export async function withBrowser({ certificate, port }, run) {
   assert.ok(Number.isInteger(port) && port >= 3799 && port <= 65535);
   const require = createRequire(new URL('../../tools/browser/package.json', import.meta.url));
-  const { chromium } = require('playwright-core');
-  const publicKey = new X509Certificate(certificate).publicKey;
-  const pin = createHash('sha256').update(publicKey.export({ type: 'spki', format: 'der' })).digest('base64');
+  const pw = require('playwright-core');
+  const kind = (process.env.BP_E2E_BROWSER || 'chromium').toLowerCase();
+  assert.ok(['chromium', 'firefox', 'webkit'].includes(kind), 'unsupported BP_E2E_BROWSER: ' + kind);
   const hostname = 'backplane.example.test';
   const env = { ...process.env };
   delete env.DISPLAY;
   delete env.WAYLAND_DISPLAY;
-  const browser = await chromium.launch({
-    channel: 'chrome',
+  if (kind === 'chromium') {
+    const publicKey = new X509Certificate(certificate).publicKey;
+    const pin = createHash('sha256').update(publicKey.export({ type: 'spki', format: 'der' })).digest('base64');
+    const browser = await pw.chromium.launch({
+      channel: 'chrome',
+      headless: true,
+      env,
+      args: [
+        '--no-proxy-server',
+        '--disable-background-networking',
+        '--host-resolver-rules=MAP *.example.test 127.0.0.1, MAP * ~NOTFOUND',
+        '--ignore-certificate-errors-spki-list=' + pin,
+      ],
+    });
+    try {
+      const context = await browser.newContext({ serviceWorkers: 'block' });
+      return await run(context, 'https://' + hostname + ':' + port);
+    } finally {
+      await browser.close();
+    }
+  }
+  // Firefox and WebKit cannot use Chromium's --host-resolver-rules or SPKI pin flags.
+  // Tunnel only backplane.example.test:<port> to loopback via an in-process CONNECT proxy.
+  const http = await import('node:http');
+  const net = await import('node:net');
+  const { once } = await import('node:events');
+  const proxySockets = new Set();
+  const proxy = http.createServer((_req, res) => {
+    res.writeHead(403);
+    res.end();
+  });
+  proxy.on('connect', (req, clientSocket, head) => {
+    proxySockets.add(clientSocket);
+    clientSocket.once('close', () => proxySockets.delete(clientSocket));
+    const [reqHost, reqPortStr] = (req.url || '').split(':');
+    const reqPort = Number(reqPortStr);
+    if (reqHost !== hostname || reqPort !== port) {
+      clientSocket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+      return;
+    }
+    const upstream = net.connect(port, '127.0.0.1', () => {
+      clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      if (head && head.length) upstream.write(head);
+      upstream.pipe(clientSocket);
+      clientSocket.pipe(upstream);
+    });
+    proxySockets.add(upstream);
+    upstream.once('close', () => proxySockets.delete(upstream));
+    upstream.on('error', () => clientSocket.destroy());
+    clientSocket.on('error', () => upstream.destroy());
+  });
+  proxy.listen(0, '127.0.0.1');
+  await once(proxy, 'listening');
+  const proxyPort = proxy.address().port;
+  const browser = await pw[kind].launch({
     headless: true,
     env,
-    args: [
-      '--no-proxy-server',
-      '--disable-background-networking',
-      '--host-resolver-rules=MAP *.example.test 127.0.0.1, MAP * ~NOTFOUND',
-      '--ignore-certificate-errors-spki-list=' + pin,
-    ],
+    proxy: { server: 'http://127.0.0.1:' + proxyPort },
   });
   try {
-    const context = await browser.newContext({ serviceWorkers: 'block' });
+    const context = await browser.newContext({
+      serviceWorkers: 'block',
+      ignoreHTTPSErrors: true,
+    });
     return await run(context, 'https://' + hostname + ':' + port);
   } finally {
     await browser.close();
+    for (const s of proxySockets) s.destroy();
+    await new Promise(resolve => proxy.close(resolve));
   }
 }
 
@@ -67,8 +120,8 @@ export async function withTestTls(socketPath, run, canary) {
       upstream.on('error', () => socket.destroy());
       socket.once('close', () => upstream.destroy());
       upstream.once('connect', () => {
-        upstream.write(clean.join('\r\n'), 'latin1');
-        upstream.write(head.subarray(end + 4));
+        // A separate empty write can break a Windows named pipe on a bodyless GET.
+        upstream.write(Buffer.concat([Buffer.from(clean.join('\r\n'), 'latin1'), head.subarray(end + 4)]));
         let tail = Buffer.alloc(0);
         upstream.on('data', chunk => {
           if (!canary) return;

@@ -30,6 +30,9 @@ impl RpcHandler for SettingSet {
             if (key == "eda.backend" || key.starts_with(crate::files::kicad::project::PROJECT_SETTING_PREFIX)) && !matches!(value, "" | "auto" | "kicad" | "tscircuit") {
                 return vec![json!({"t":"reply","id":id,"ok":false,"error":"Choose auto, kicad or tscircuit"})]
             }
+            if key == "kicad.engine" && !matches!(value, "" | "auto" | "blood" | "legacy") {
+                return vec![json!({"t":"reply","id":id,"ok":false,"error":"Choose auto, blood or legacy"})]
+            }
             if key.starts_with("account.") || key.starts_with("accounts.") { return vec![json!({"t":"reply","id":id,"ok":false,"error":ACCOUNT_GATE})] }
             if crate::push::reserved(key) { return vec![json!({"t":"reply","id":id,"ok":false,"error":"that setting is the hub's own"})] }
             // quiet hours are a window the push gate can read, or off; urgent is on or off: a value it could not read would silently turn the respect off
@@ -79,6 +82,7 @@ impl RpcHandler for SettingSet {
             match hub.commit_many(&batch).await {
                 Ok(_) => {
                     if key == "eda.backend" { crate::files::kicad::project::set_backend(value); hub.bump_views(); }
+                    if key == "kicad.engine" { hub.bump_views(); }
                     if let Some(root) = key.strip_prefix(crate::files::kicad::project::PROJECT_SETTING_PREFIX) {
                         crate::files::kicad::project::set_project_backend(root, value);
                         hub.bump_views();

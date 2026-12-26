@@ -8,9 +8,193 @@ import { aeCanvasBgCss, aeChunkColor, aeProbeDimCss } from "./ae-theme";
 
 export interface LayerMasks {
   off: number;
+  /** Extra Blood layers outside the 32-bit plot mask. */
+  hidden?: ReadonlySet<number>;
   dim: number;
   /** Layer index to lift on top (255 = NO_LIFT), matching GPUI layers.rs `Masks::lift`. */
   lift: number;
+  /** Optional per-layer opacity multiplier (0..1) keyed by layer index. */
+  opacities?: Readonly<Record<number, number>>;
+}
+
+export function layerHidden(masks: LayerMasks, layer: number): boolean {
+  return layer < 32 ? !!((masks.off >>> layer) & 1) : !!masks.hidden?.has(layer);
+}
+
+export type LayerPresetId = "all" | "front" | "back" | "copper" | "silk";
+
+export interface LayerPreset {
+  id: LayerPresetId;
+  label: string;
+}
+
+export const LAYER_PRESETS: ReadonlyArray<LayerPreset> = [
+  { id: "all", label: "All" },
+  { id: "front", label: "Front" },
+  { id: "back", label: "Back" },
+  { id: "copper", label: "Copper" },
+  { id: "silk", label: "Silk" },
+];
+
+// Board layer bit positions matching native/host/src/kicad/board.rs
+const BOARD_FRONT_BITS = (1 << 28) | (1 << 12) | (1 << 14) | (1 << 15) | (1 << 16) | (1 << 17) | (1 << 18) | (1 << 22) | (1 << 23) | (1 << 24);
+const BOARD_BACK_BITS = (1 << 27) | (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 22) | (1 << 23) | (1 << 24);
+const BOARD_COPPER_BITS = (0x1ff << 5) | (1 << 22) | (1 << 23) | (1 << 24);
+const BOARD_SILK_BITS = (1 << 1) | (1 << 3) | (1 << 16) | (1 << 17) | (1 << 22);
+
+/** Compute LayerMasks for a named preset over the frame's `presentMask`. */
+export function applyLayerPreset(preset: LayerPresetId, presentMask: number): LayerMasks {
+  const present = presentMask >>> 0;
+  let keep = present;
+  let lift = NO_LIFT;
+  switch (preset) {
+    case "front":
+      keep = present & BOARD_FRONT_BITS;
+      lift = 12; // F.Cu
+      break;
+    case "back":
+      keep = present & BOARD_BACK_BITS;
+      lift = 5; // B.Cu
+      break;
+    case "copper":
+      keep = present & BOARD_COPPER_BITS;
+      break;
+    case "silk":
+      keep = present & BOARD_SILK_BITS;
+      break;
+    case "all":
+    default:
+      return { off: 0, dim: 0, lift: NO_LIFT };
+  }
+  const off = (present & ~keep) >>> 0;
+  return { off, dim: 0, lift };
+}
+
+/** Snap world coordinates in mm to the given grid step (in mm). */
+export function snapToGridMm(xMm: number, yMm: number, stepMm: number): [number, number] {
+  if (!Number.isFinite(stepMm) || stepMm <= 0) return [xMm, yMm];
+  return [
+    Math.round(xMm / stepMm) * stepMm,
+    Math.round(yMm / stepMm) * stepMm,
+  ];
+}
+
+/** Strip replacement/control characters so Canvas2D HUD labels never render `?` glyph boxes. */
+export function sanitizeGlyphText(s: string): string {
+  return s.replace(/[\u0000-\u001f\u007f\uFFFD]/g, "").trim();
+}
+
+export interface PlotGridOptions {
+  visible: boolean;
+  stepMm: number;
+  style?: "dots" | "lines";
+  snap?: boolean;
+}
+
+export interface RatsnestWire {
+  fromMm: [number, number];
+  toMm: [number, number];
+  net?: string;
+  highlighted?: boolean;
+}
+
+export interface ViolationPin {
+  id: string;
+  xMm: number;
+  yMm: number;
+  severity: "error" | "warning" | "info";
+  code?: string;
+  message: string;
+}
+
+export interface ReviewCalloutPin {
+  xMm: number;
+  yMm: number;
+  label: string;
+  color: string;
+}
+
+export type PlotOverlayFn = (
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  scale: number,
+  halfW: number,
+  halfH: number,
+  w: number,
+  light: boolean
+) => void;
+
+export interface CoeditLeaseOverlay {
+  id: string;
+  actor: string;
+  human?: boolean;
+  label?: string;
+  boxMm: [number, number, number, number];
+  color?: string;
+  conflict?: boolean;
+}
+
+export interface SelectionOverlay {
+  id: string;
+  boxMm: [number, number, number, number];
+  label?: string;
+  kind?: string;
+}
+
+export type ToolGhost =
+  | {
+      kind: "polyline";
+      pointsMm: [number, number][];
+      widthMm?: number;
+      color?: string;
+      label?: string;
+      dashed?: boolean;
+    }
+  | {
+      kind: "via";
+      xMm: number;
+      yMm: number;
+      odMm: number;
+      drillMm: number;
+      color?: string;
+    }
+  | {
+      kind: "box";
+      boxMm: [number, number, number, number];
+      color?: string;
+      label?: string;
+    }
+  | {
+      kind: "label";
+      xMm: number;
+      yMm: number;
+      text: string;
+      color?: string;
+    };
+
+export type PlotToolMode =
+  | "pan"
+  | "select"
+  | "move"
+  | "wire"
+  | "bus"
+  | "label"
+  | "track"
+  | "via"
+  | "zone"
+  | "measure";
+
+export interface ToolPointerEvent {
+  phase: "down" | "move" | "up";
+  mode: PlotToolMode;
+  xMm: number;
+  yMm: number;
+  snappedMm: [number, number];
+  button: number;
+  shiftKey: boolean;
+  ctrlKey: boolean;
+  altKey: boolean;
 }
 
 const NO_LIFT = 255;
@@ -141,6 +325,10 @@ export interface Plot2DCallbacks {
   onMarkup?: PostMarkup;
   onPick?: (hit: PickHit | null) => void;
   onUserMove?: () => void;
+  onToolPointer?: (ev: ToolPointerEvent) => void;
+  onHoverWorldMm?: (xMm: number, yMm: number, snappedMm: [number, number]) => void;
+  onViolationClick?: (pin: ViolationPin) => void;
+  onLeaseClick?: (lease: CoeditLeaseOverlay) => void;
 }
 
 function rgbCss(color: number, alpha: number): string {
@@ -160,6 +348,22 @@ export class Plot2DViewer {
   private masks: LayerMasks = { off: 0, dim: 0, lift: NO_LIFT };
   private highlights = new Set<string>();
   private lightTheme = false;
+
+  // Interactive EDA overlays & tool state (all pure data; redraws only on change, zero idle loops)
+  private toolMode: PlotToolMode = "pan";
+  private grid: PlotGridOptions = { visible: false, stepMm: 1.27, style: "dots", snap: true };
+  private ratsnest: RatsnestWire[] = [];
+  private ratsnestVisible = true;
+  private violations: ViolationPin[] = [];
+  private activeViolationId: string | null = null;
+  private hoveredViolationId: string | null = null;
+  private overlayFn: PlotOverlayFn | null = null;
+  private leases: CoeditLeaseOverlay[] = [];
+  private selections: SelectionOverlay[] = [];
+  private marqueeMm: [number, number, number, number] | null = null;
+  private ghost: ToolGhost | null = null;
+  private cursorWorldMm: [number, number] | null = null;
+  private toolDragging = false;
 
   // Camera: world (µm) -> screen CSS px: sx = (wx - cx) * scale + w/2
   private cx = 0;
@@ -242,6 +446,145 @@ export class Plot2DViewer {
     this.highlights.clear();
     for (const [at, idx] of matches) this.highlights.add(`${at}:${idx}`);
     this.scheduleDraw();
+  }
+
+  setToolMode(mode: PlotToolMode): void {
+    if (this.toolMode !== mode) {
+      this.toolMode = mode;
+      this.toolDragging = false;
+      this.canvas.style.cursor =
+        mode === "pan" ? "" :
+        mode === "select" ? "default" :
+        mode === "move" ? "move" :
+        "crosshair";
+      this.scheduleDraw();
+    }
+  }
+
+  getToolMode(): PlotToolMode {
+    return this.toolMode;
+  }
+
+  setGrid(opts: Partial<PlotGridOptions>): void {
+    this.grid = { ...this.grid, ...opts };
+    this.scheduleDraw();
+  }
+
+  setRatsnest(wires: RatsnestWire[], visible?: boolean): void {
+    this.ratsnest = wires;
+    if (visible !== undefined) this.ratsnestVisible = visible;
+    this.scheduleDraw();
+  }
+
+  setRatsnestVisible(visible: boolean): void {
+    if (this.ratsnestVisible !== visible) {
+      this.ratsnestVisible = visible;
+      this.scheduleDraw();
+    }
+  }
+
+  setViolations(pins: ViolationPin[], activeId?: string | null): void {
+    this.violations = pins;
+    if (activeId !== undefined) this.activeViolationId = activeId;
+    this.scheduleDraw();
+  }
+
+  setOverlay(fn: PlotOverlayFn | null): void {
+    this.overlayFn = fn;
+    this.scheduleDraw();
+  }
+
+  setLeases(leases: CoeditLeaseOverlay[]): void {
+    this.leases = leases;
+    this.scheduleDraw();
+  }
+
+  setSelection(items: SelectionOverlay[]): void {
+    this.selections = items;
+    this.scheduleDraw();
+  }
+
+  setMarquee(boxMm: [number, number, number, number] | null): void {
+    this.marqueeMm = boxMm;
+    this.scheduleDraw();
+  }
+
+  setGhost(ghost: ToolGhost | null): void {
+    this.ghost = ghost;
+    this.scheduleDraw();
+  }
+
+  /** Convert canvas CSS-pixel coordinates `(sx, sy)` to world millimetres `[xMm, yMm]`. */
+  screenToWorldMm(sx: number, sy: number): [number, number] {
+    const rect = this.canvas.getBoundingClientRect();
+    const wx = (sx - rect.width * 0.5) / this.scale + this.cx;
+    const wy = (sy - rect.height * 0.5) / this.scale + this.cy;
+    return [wx / 1000, wy / 1000];
+  }
+
+  /** Convert world millimetres `(xMm, yMm)` to canvas CSS-pixel coordinates `[sx, sy]`. */
+  worldMmToScreen(xMm: number, yMm: number): [number, number] {
+    const rect = this.canvas.getBoundingClientRect();
+    const sx = (xMm * 1000 - this.cx) * this.scale + rect.width * 0.5;
+    const sy = (yMm * 1000 - this.cy) * this.scale + rect.height * 0.5;
+    return [sx, sy];
+  }
+
+  getCamera(): { cxMm: number; cyMm: number; scalePxPerMm: number } {
+    return {
+      cxMm: this.cx / 1000,
+      cyMm: this.cy / 1000,
+      scalePxPerMm: this.scale * 1000,
+    };
+  }
+
+  setCamera(cxMm: number, cyMm: number, scalePxPerMm: number): void {
+    this.cx = cxMm * 1000;
+    this.cy = cyMm * 1000;
+    this.scale = Math.max(1e-7, scalePxPerMm / 1000);
+    this.userMoved = true;
+    this.scheduleDraw();
+  }
+
+  /** Center and zoom the viewport around a world point in millimetres (click-to-jump for DRC/ERC). */
+  zoomToPointMm(xMm: number, yMm: number, spanMm = 12): void {
+    const half = Math.max(spanMm * 0.5, 1.0);
+    this.zoomToBoxMm([xMm - half, yMm - half, xMm + half, yMm + half]);
+  }
+
+  /** Hit-test DRC/ERC violation pins at canvas-local CSS pixels `(sx, sy)`. */
+  hitTestViolation(sx: number, sy: number): ViolationPin | null {
+    if (this.violations.length === 0) return null;
+    const rect = this.canvas.getBoundingClientRect();
+    const halfW = rect.width * 0.5;
+    const halfH = rect.height * 0.5;
+    let best: ViolationPin | null = null;
+    let bestD = 14;
+    for (let i = 0; i < this.violations.length; i++) {
+      const v = this.violations[i];
+      const px = (v.xMm * 1000 - this.cx) * this.scale + halfW;
+      const py = (v.yMm * 1000 - this.cy) * this.scale + halfH;
+      const d = Math.hypot(sx - px, sy - py);
+      if (d <= bestD) {
+        bestD = d;
+        best = v;
+      }
+    }
+    return best;
+  }
+
+  /** Hit-test multi-agent co-edit lease overlays at canvas-local CSS pixels `(sx, sy)`. */
+  hitTestLease(sx: number, sy: number): CoeditLeaseOverlay | null {
+    if (this.leases.length === 0) return null;
+    const [xMm, yMm] = this.screenToWorldMm(sx, sy);
+    for (let i = this.leases.length - 1; i >= 0; i--) {
+      const l = this.leases[i];
+      const [x0, y0, x1, y1] = l.boxMm;
+      const minX = Math.min(x0, x1), maxX = Math.max(x0, x1);
+      const minY = Math.min(y0, y1), maxY = Math.max(y0, y1);
+      if (xMm >= minX && xMm <= maxX && yMm >= minY && yMm <= maxY) return l;
+    }
+    return null;
   }
 
   /** Present layer bitmask for `viewer.layers`. */
@@ -360,15 +703,20 @@ export class Plot2DViewer {
     const vy0 = cy - halfH / scale;
     const vy1 = cy + halfH / scale;
 
+    // Optional EDA grid behind geometry (auto-thins so zoomed-out views stay crisp)
+    if (this.grid.visible && this.grid.stepMm > 0) {
+      this.drawGrid(ctx, w, h, vx0, vy0, vx1, vy1, cx, cy, scale, halfW, halfH);
+    }
+
     // Order chunks exactly like GPUI `viewers::layers::plan`:
-    // hidden layers (`off` bitmask) omitted; layers outside 0..31 always shown;
+    // omit hidden layers, including extra Blood layers;
     // `lift` is a layer index (255 = NO_LIFT) painted after all other layers.
-    const { off, dim, lift } = this.masks;
+    const { dim, lift, opacities } = this.masks;
     const normalOrder: number[] = [];
     const liftedOrder: number[] = [];
     for (let i = 0; i < frame.chunks.length; i++) {
       const layer = frame.chunks[i].layer;
-      if (layer < 32 && ((off >>> layer) & 1) === 1) continue;
+      if (layerHidden(this.masks, layer)) continue;
       if (layer === lift) liftedOrder.push(i);
       else normalOrder.push(i);
     }
@@ -386,7 +734,8 @@ export class Plot2DViewer {
       const first = frame.chunks[drawOrder[oi]];
       const isDim = first.layer < 32 && ((dim >>> first.layer) & 1) === 1;
       const [, firstAlpha] = aeChunkColor(this.lightTheme, frame.key, first.layer, first.color, first.alpha, first.own);
-      const groupAlpha = firstAlpha * (isDim ? LAYER_DIM : 1);
+      const layerMul = opacities && first.layer in opacities ? Math.max(0, Math.min(1, opacities[first.layer])) : 1;
+      const groupAlpha = firstAlpha * layerMul * (isDim ? LAYER_DIM : 1);
       let oj = oi + 1;
       while (oj < drawOrder.length) {
         const next = frame.chunks[drawOrder[oj]];
@@ -450,6 +799,11 @@ export class Plot2DViewer {
       oi = oj;
     }
 
+    // Render Blood vector text labels (KB_PRIM_TEXT) with layer visibility/opacity & zero `?` glyphs
+    if (frame.texts && frame.texts.length > 0) {
+      this.drawTexts(ctx, frame, vx0, vy0, vx1, vy1, cx, cy, scale, halfW, halfH);
+    }
+
     // Cross-probe highlight pass (matches GPUI plotview.rs PROBE_DIM + lit_paths):
     // dim the rest of the plot towards the canvas ground, then redraw lit pieces at full strength + edge outline.
     if (this.highlights.size > 0) {
@@ -463,6 +817,490 @@ export class Plot2DViewer {
         this.drawLitPieces(ctx, ch, ci, edgeColor, vx0, vy0, vx1, vy1, cx, cy, scale, halfW, halfH);
       }
     }
+
+    // Live KiCad Blood EDA overlays (drawn in world mm -> screen px, zero idle loops)
+    if (this.ratsnestVisible && this.ratsnest.length > 0) {
+      this.drawRatsnest(ctx, cx, cy, scale, halfW, halfH, w, h);
+    }
+    if (this.leases.length > 0) {
+      this.drawLeases(ctx, cx, cy, scale, halfW, halfH);
+    }
+    if (this.selections.length > 0 || this.marqueeMm) {
+      this.drawSelections(ctx, cx, cy, scale, halfW, halfH);
+    }
+    if (this.ghost) {
+      this.drawGhost(ctx, cx, cy, scale, halfW, halfH);
+    }
+    if (this.violations.length > 0) {
+      this.drawViolations(ctx, cx, cy, scale, halfW, halfH, w);
+    }
+    this.overlayFn?.(ctx, cx, cy, scale, halfW, halfH, w, this.lightTheme);
+    if (this.toolMode !== "pan" && this.cursorWorldMm) {
+      this.drawCrosshair(ctx, w, h, cx, cy, scale, halfW, halfH);
+    }
+  }
+
+  private drawTexts(
+    ctx: CanvasRenderingContext2D,
+    frame: Plot2DFrame,
+    vx0: number,
+    vy0: number,
+    vx1: number,
+    vy1: number,
+    cx: number,
+    cy: number,
+    scale: number,
+    halfW: number,
+    halfH: number
+  ): void {
+    const texts = frame.texts;
+    if (!texts || texts.length === 0) return;
+    const { dim, opacities } = this.masks;
+    ctx.save();
+    for (let i = 0; i < texts.length; i++) {
+      const t = texts[i];
+      if (layerHidden(this.masks, t.layer)) continue;
+      const pxSize = t.size * scale;
+      if (pxSize < 2.5) continue;
+      const pad = t.size * Math.max(4, t.text.length);
+      if (t.x + pad < vx0 || t.x - pad > vx1 || t.y + pad < vy0 || t.y - pad > vy1) continue;
+
+      const isDim = t.layer < 32 && ((dim >>> t.layer) & 1) === 1;
+      const layerMul = opacities && t.layer in opacities ? Math.max(0, Math.min(1, opacities[t.layer])) : 1;
+      const alpha = t.alpha * layerMul * (isDim ? LAYER_DIM : 1);
+      if (alpha <= 0.02) continue;
+
+      const label = sanitizeGlyphText(t.text);
+      if (!label) continue;
+
+      const sx = (t.x - cx) * scale + halfW;
+      const sy = (t.y - cy) * scale + halfH;
+      const bold = (t.flags & 128) !== 0 ? "700 " : "500 ";
+      const italic = (t.flags & 256) !== 0 ? "italic " : "";
+      ctx.font = `${italic}${bold}${Math.min(72, pxSize).toFixed(1)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+      ctx.fillStyle = rgbCss(t.color, alpha);
+      ctx.textAlign = (t.flags & 8) !== 0 ? "left" : (t.flags & 16) !== 0 ? "right" : "center";
+      ctx.textBaseline = (t.flags & 32) !== 0 ? "top" : (t.flags & 64) !== 0 ? "bottom" : "middle";
+
+      if (Math.abs(t.angleDeg) > 0.01) {
+        ctx.save();
+        ctx.translate(sx, sy);
+        ctx.rotate((-t.angleDeg * Math.PI) / 180);
+        ctx.fillText(label, 0, 0);
+        ctx.restore();
+      } else {
+        ctx.fillText(label, sx, sy);
+      }
+    }
+    ctx.restore();
+  }
+
+  private drawGrid(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    vx0: number,
+    vy0: number,
+    vx1: number,
+    vy1: number,
+    cx: number,
+    cy: number,
+    scale: number,
+    halfW: number,
+    halfH: number
+  ): void {
+    let stepUm = this.grid.stepMm * 1000;
+    if (!Number.isFinite(stepUm) || stepUm <= 0) return;
+    while (stepUm * scale < 12) stepUm *= 2;
+    const gx0 = Math.floor(vx0 / stepUm) * stepUm;
+    const gy0 = Math.floor(vy0 / stepUm) * stepUm;
+    const nx = Math.ceil((vx1 - gx0) / stepUm);
+    const ny = Math.ceil((vy1 - gy0) / stepUm);
+    if (nx * ny > 12_000) return;
+
+    ctx.save();
+    if (this.grid.style === "lines") {
+      ctx.strokeStyle = this.lightTheme ? "rgba(24,32,48,0.08)" : "rgba(220,232,255,0.07)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let x = gx0; x <= vx1; x += stepUm) {
+        const sx = Math.round((x - cx) * scale + halfW) + 0.5;
+        ctx.moveTo(sx, 0);
+        ctx.lineTo(sx, h);
+      }
+      for (let y = gy0; y <= vy1; y += stepUm) {
+        const sy = Math.round((y - cy) * scale + halfH) + 0.5;
+        ctx.moveTo(0, sy);
+        ctx.lineTo(w, sy);
+      }
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = this.lightTheme ? "rgba(24,32,48,0.22)" : "rgba(210,224,248,0.20)";
+      for (let x = gx0; x <= vx1; x += stepUm) {
+        const sx = Math.round((x - cx) * scale + halfW);
+        for (let y = gy0; y <= vy1; y += stepUm) {
+          const sy = Math.round((y - cy) * scale + halfH);
+          ctx.fillRect(sx, sy, 1.5, 1.5);
+        }
+      }
+    }
+    ctx.restore();
+  }
+
+  private drawRatsnest(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    scale: number,
+    halfW: number,
+    halfH: number,
+    w: number,
+    h: number
+  ): void {
+    ctx.save();
+    const baseStroke = this.lightTheme ? "rgba(42,102,168,0.62)" : "rgba(176,214,255,0.52)";
+    const litStroke = this.lightTheme ? "rgba(18,128,232,0.95)" : "rgba(96,232,255,0.95)";
+    for (let pass = 0; pass < 2; pass++) {
+      const lit = pass === 1;
+      ctx.strokeStyle = lit ? litStroke : baseStroke;
+      ctx.lineWidth = lit ? 1.6 : 1.0;
+      ctx.setLineDash(lit ? [] : [4, 4]);
+      ctx.beginPath();
+      let count = 0;
+      for (let i = 0; i < this.ratsnest.length; i++) {
+        const r = this.ratsnest[i];
+        if (Boolean(r.highlighted) !== lit) continue;
+        const ax = (r.fromMm[0] * 1000 - cx) * scale + halfW;
+        const ay = (r.fromMm[1] * 1000 - cy) * scale + halfH;
+        const bx = (r.toMm[0] * 1000 - cx) * scale + halfW;
+        const by = (r.toMm[1] * 1000 - cy) * scale + halfH;
+        if (!clipSegmentInto(ax, ay, bx, by, -8, -8, w + 8, h + 8, _clipOut)) continue;
+        ctx.moveTo(_clipOut[0], _clipOut[1]);
+        ctx.lineTo(_clipOut[2], _clipOut[3]);
+        count++;
+      }
+      if (count > 0) ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  private drawLeases(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    scale: number,
+    halfW: number,
+    halfH: number
+  ): void {
+    ctx.save();
+    ctx.font = "600 10px ui-monospace, SFMono-Regular, Menlo, monospace";
+    for (let i = 0; i < this.leases.length; i++) {
+      const l = this.leases[i];
+      const [bx0, by0, bx1, by1] = l.boxMm;
+      const sx0 = (Math.min(bx0, bx1) * 1000 - cx) * scale + halfW;
+      const sy0 = (Math.min(by0, by1) * 1000 - cy) * scale + halfH;
+      const sx1 = (Math.max(bx0, bx1) * 1000 - cx) * scale + halfW;
+      const sy1 = (Math.max(by0, by1) * 1000 - cy) * scale + halfH;
+      const rw = Math.max(4, sx1 - sx0);
+      const rh = Math.max(4, sy1 - sy0);
+      const accent = l.conflict
+        ? "#ef4444"
+        : l.color || (l.human ? "#22c55e" : "#38bdf8");
+
+      ctx.fillStyle = l.conflict
+        ? "rgba(239,68,68,0.14)"
+        : l.human
+          ? "rgba(34,197,94,0.10)"
+          : "rgba(56,189,248,0.10)";
+      ctx.fillRect(sx0, sy0, rw, rh);
+
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = l.conflict ? 2 : 1.5;
+      ctx.setLineDash(l.conflict ? [6, 3] : [5, 4]);
+      ctx.strokeRect(sx0, sy0, rw, rh);
+      ctx.setLineDash([]);
+
+      const tagText = sanitizeGlyphText(
+        l.conflict
+          ? `${l.actor} · CONFLICT`
+          : l.label
+            ? `${l.actor} · ${l.label}`
+            : l.actor
+      );
+      if (tagText) {
+        const padX = 5;
+        const tw = ctx.measureText(tagText).width + padX * 2;
+        const th = 16;
+        const ty = Math.max(2, sy0 - th - 2);
+        ctx.fillStyle = accent;
+        ctx.fillRect(sx0, ty, tw, th);
+        ctx.fillStyle = "#0b0e14";
+        ctx.fillText(tagText, sx0 + padX, ty + 11.5);
+      }
+    }
+    ctx.restore();
+  }
+
+  private drawSelections(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    scale: number,
+    halfW: number,
+    halfH: number
+  ): void {
+    ctx.save();
+    for (let i = 0; i < this.selections.length; i++) {
+      const s = this.selections[i];
+      const [bx0, by0, bx1, by1] = s.boxMm;
+      const sx0 = (Math.min(bx0, bx1) * 1000 - cx) * scale + halfW;
+      const sy0 = (Math.min(by0, by1) * 1000 - cy) * scale + halfH;
+      const rw = Math.max(6, (Math.max(bx0, bx1) * 1000 - cx) * scale + halfW - sx0);
+      const rh = Math.max(6, (Math.max(by0, by1) * 1000 - cy) * scale + halfH - sy0);
+
+      ctx.fillStyle = "rgba(56,189,248,0.12)";
+      ctx.fillRect(sx0 - 2, sy0 - 2, rw + 4, rh + 4);
+      ctx.strokeStyle = "#38bdf8";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(sx0 - 2, sy0 - 2, rw + 4, rh + 4);
+
+      // Corner grips
+      ctx.fillStyle = "#38bdf8";
+      const g = 4;
+      ctx.fillRect(sx0 - 2 - g * 0.5, sy0 - 2 - g * 0.5, g, g);
+      ctx.fillRect(sx0 + rw + 2 - g * 0.5, sy0 - 2 - g * 0.5, g, g);
+      ctx.fillRect(sx0 - 2 - g * 0.5, sy0 + rh + 2 - g * 0.5, g, g);
+      ctx.fillRect(sx0 + rw + 2 - g * 0.5, sy0 + rh + 2 - g * 0.5, g, g);
+    }
+
+    if (this.marqueeMm) {
+      const [mx0, my0, mx1, my1] = this.marqueeMm;
+      const sx0 = (Math.min(mx0, mx1) * 1000 - cx) * scale + halfW;
+      const sy0 = (Math.min(my0, my1) * 1000 - cy) * scale + halfH;
+      const rw = (Math.max(mx0, mx1) * 1000 - cx) * scale + halfW - sx0;
+      const rh = (Math.max(my0, my1) * 1000 - cy) * scale + halfH - sy0;
+      ctx.fillStyle = "rgba(56,189,248,0.14)";
+      ctx.fillRect(sx0, sy0, rw, rh);
+      ctx.strokeStyle = "#38bdf8";
+      ctx.lineWidth = 1.25;
+      ctx.setLineDash([4, 3]);
+      ctx.strokeRect(sx0, sy0, rw, rh);
+    }
+    ctx.restore();
+  }
+
+  private drawGhost(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    scale: number,
+    halfW: number,
+    halfH: number
+  ): void {
+    const g = this.ghost;
+    if (!g) return;
+    ctx.save();
+    const color = g.color || "#38bdf8";
+    if (g.kind === "polyline" && g.pointsMm.length >= 2) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = Math.max(1.5, (g.widthMm ?? 0.2) * 1000 * scale);
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      if (g.dashed) ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      for (let i = 0; i < g.pointsMm.length; i++) {
+        const sx = (g.pointsMm[i][0] * 1000 - cx) * scale + halfW;
+        const sy = (g.pointsMm[i][1] * 1000 - cy) * scale + halfH;
+        if (i === 0) ctx.moveTo(sx, sy);
+        else ctx.lineTo(sx, sy);
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Live length/angle HUD at last vertex
+      const a = g.pointsMm[g.pointsMm.length - 2];
+      const b = g.pointsMm[g.pointsMm.length - 1];
+      const dist = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const deg = (Math.atan2(b[1] - a[1], b[0] - a[0]) * 180) / Math.PI;
+      const hud = sanitizeGlyphText(
+        g.label ? `${g.label} · ${dist.toFixed(2)} mm` : `${dist.toFixed(2)} mm (${deg.toFixed(0)} deg)`
+      );
+      const ex = (b[0] * 1000 - cx) * scale + halfW + 10;
+      const ey = (b[1] * 1000 - cy) * scale + halfH - 10;
+      ctx.font = "600 10px ui-monospace, SFMono-Regular, Menlo, monospace";
+      const tw = ctx.measureText(hud).width + 10;
+      ctx.fillStyle = "rgba(11,14,20,0.88)";
+      ctx.fillRect(ex, ey - 13, tw, 17);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(ex, ey - 13, tw, 17);
+      ctx.fillStyle = "#f1f5f9";
+      ctx.fillText(hud, ex + 5, ey - 1);
+    } else if (g.kind === "via") {
+      const sx = (g.xMm * 1000 - cx) * scale + halfW;
+      const sy = (g.yMm * 1000 - cy) * scale + halfH;
+      const ro = Math.max(4, g.odMm * 500 * scale);
+      const ri = Math.max(2, g.drillMm * 500 * scale);
+      ctx.fillStyle = color;
+      ctx.globalAlpha = 0.7;
+      ctx.beginPath();
+      ctx.arc(sx, sy, ro, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = "#0b0e14";
+      ctx.beginPath();
+      ctx.arc(sx, sy, ri, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(sx, sy, ro, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (g.kind === "box") {
+      const [bx0, by0, bx1, by1] = g.boxMm;
+      const sx0 = (Math.min(bx0, bx1) * 1000 - cx) * scale + halfW;
+      const sy0 = (Math.min(by0, by1) * 1000 - cy) * scale + halfH;
+      const rw = (Math.max(bx0, bx1) * 1000 - cx) * scale + halfW - sx0;
+      const rh = (Math.max(by0, by1) * 1000 - cy) * scale + halfH - sy0;
+      ctx.fillStyle = "rgba(56,189,248,0.12)";
+      ctx.fillRect(sx0, sy0, rw, rh);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([5, 3]);
+      ctx.strokeRect(sx0, sy0, rw, rh);
+    } else if (g.kind === "label") {
+      const sx = (g.xMm * 1000 - cx) * scale + halfW;
+      const sy = (g.yMm * 1000 - cy) * scale + halfH;
+      const text = sanitizeGlyphText(g.text) || "NET";
+      ctx.font = "600 11px ui-monospace, SFMono-Regular, Menlo, monospace";
+      const tw = ctx.measureText(text).width + 10;
+      ctx.fillStyle = "rgba(11,14,20,0.85)";
+      ctx.fillRect(sx + 4, sy - 16, tw, 16);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.25;
+      ctx.strokeRect(sx + 4, sy - 16, tw, 16);
+      ctx.fillStyle = color;
+      ctx.fillText(text, sx + 9, sy - 4);
+    }
+    ctx.restore();
+  }
+
+  private drawViolations(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    scale: number,
+    halfW: number,
+    halfH: number,
+    w: number
+  ): void {
+    ctx.save();
+    let tooltipPin: { pin: ViolationPin; sx: number; sy: number } | null = null;
+    for (let i = 0; i < this.violations.length; i++) {
+      const v = this.violations[i];
+      const sx = (v.xMm * 1000 - cx) * scale + halfW;
+      const sy = (v.yMm * 1000 - cy) * scale + halfH;
+      const active = v.id === this.activeViolationId || v.id === this.hoveredViolationId;
+      const fill =
+        v.severity === "error" ? "#ef4444" :
+        v.severity === "warning" ? "#f59e0b" :
+        "#38bdf8";
+      const r = active ? 9 : 7;
+
+      if (active) {
+        ctx.strokeStyle = fill;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(sx, sy, r + 5, 0, Math.PI * 2);
+        ctx.stroke();
+        tooltipPin = { pin: v, sx, sy };
+      }
+
+      // Crisp vector diamond/circle pin + vector icon mark (zero Unicode `?` glyphs)
+      ctx.fillStyle = fill;
+      ctx.beginPath();
+      if (v.severity === "error") {
+        ctx.moveTo(sx, sy - r);
+        ctx.lineTo(sx + r, sy);
+        ctx.lineTo(sx, sy + r);
+        ctx.lineTo(sx - r, sy);
+        ctx.closePath();
+      } else {
+        ctx.arc(sx, sy, r, 0, Math.PI * 2);
+      }
+      ctx.fill();
+      ctx.strokeStyle = "#0b0e14";
+      ctx.lineWidth = 1.25;
+      ctx.stroke();
+
+      // Inner vector mark ('x' for error, '!' for warning/info)
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 1.6;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      if (v.severity === "error") {
+        ctx.moveTo(sx - 2.6, sy - 2.6);
+        ctx.lineTo(sx + 2.6, sy + 2.6);
+        ctx.moveTo(sx + 2.6, sy - 2.6);
+        ctx.lineTo(sx - 2.6, sy + 2.6);
+      } else {
+        ctx.moveTo(sx, sy - 3.2);
+        ctx.lineTo(sx, sy + 0.6);
+        ctx.moveTo(sx, sy + 2.8);
+        ctx.lineTo(sx, sy + 3.0);
+      }
+      ctx.stroke();
+    }
+
+    if (tooltipPin) {
+      const { pin, sx, sy } = tooltipPin;
+      const label = sanitizeGlyphText(
+        pin.code ? `${pin.code}: ${pin.message}` : pin.message
+      );
+      if (label) {
+        ctx.font = "500 11px ui-monospace, SFMono-Regular, Menlo, monospace";
+        const tw = Math.min(340, ctx.measureText(label).width + 14);
+        const tx = Math.max(8, Math.min(w - tw - 8, sx + 14));
+        const ty = Math.max(8, sy - 14);
+        ctx.fillStyle = "rgba(11,14,20,0.94)";
+        ctx.fillRect(tx, ty, tw, 22);
+        ctx.strokeStyle = pin.severity === "error" ? "#ef4444" : "#f59e0b";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(tx, ty, tw, 22);
+        ctx.fillStyle = "#f8fafc";
+        ctx.fillText(label.slice(0, 56), tx + 7, ty + 14.5);
+      }
+    }
+    ctx.restore();
+  }
+
+  private drawCrosshair(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    cx: number,
+    cy: number,
+    scale: number,
+    halfW: number,
+    halfH: number
+  ): void {
+    const pt = this.cursorWorldMm;
+    if (!pt) return;
+    const snapped = this.grid.snap && this.grid.stepMm > 0
+      ? snapToGridMm(pt[0], pt[1], this.grid.stepMm)
+      : pt;
+    const sx = Math.round((snapped[0] * 1000 - cx) * scale + halfW) + 0.5;
+    const sy = Math.round((snapped[1] * 1000 - cy) * scale + halfH) + 0.5;
+    ctx.save();
+    ctx.strokeStyle = this.lightTheme ? "rgba(15,23,42,0.22)" : "rgba(226,232,240,0.22)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(sx, 0);
+    ctx.lineTo(sx, h);
+    ctx.moveTo(0, sy);
+    ctx.lineTo(w, sy);
+    ctx.stroke();
+    ctx.restore();
   }
 
   private drawChunk(
@@ -659,11 +1497,10 @@ export class Plot2DViewer {
     let bestOn = false;
     let bestArea = Infinity;
     let bestLayer = -1;
-    const { off } = this.masks;
 
     for (let ci = 0; ci < frame.chunks.length; ci++) {
       const ch = frame.chunks[ci];
-      if (ch.layer < 32 && ((off >>> ch.layer) & 1) === 1) continue;
+      if (layerHidden(this.masks, ch.layer)) continue;
       const cb = getChunkBbox(ch);
       if (wx < cb[0] - tol || wx > cb[2] + tol || wy < cb[1] - tol || wy > cb[3] + tol) continue;
       const pts = ch.pts;
@@ -712,10 +1549,38 @@ export class Plot2DViewer {
     return best;
   }
 
+  private emitToolPointer(phase: "down" | "move" | "up", ev: PointerEvent): void {
+    if (!this.cbs.onToolPointer) return;
+    const rect = this.canvas.getBoundingClientRect();
+    const [xMm, yMm] = this.screenToWorldMm(ev.clientX - rect.left, ev.clientY - rect.top);
+    const snappedMm = this.grid.snap && this.grid.stepMm > 0
+      ? snapToGridMm(xMm, yMm, this.grid.stepMm)
+      : ([xMm, yMm] as [number, number]);
+    this.cbs.onToolPointer({
+      phase,
+      mode: this.toolMode,
+      xMm,
+      yMm,
+      snappedMm,
+      button: ev.button,
+      shiftKey: ev.shiftKey,
+      ctrlKey: ev.ctrlKey,
+      altKey: ev.altKey,
+    });
+  }
+
   private onPointerDown = (ev: PointerEvent): void => {
     if(this.markup?.event(ev))return;
     this.canvas.setPointerCapture(ev.pointerId);
     this.pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+
+    // In interactive tool modes, left-button drives the active EDA tool; middle/right button pans.
+    if (this.toolMode !== "pan" && ev.button === 0 && this.pointers.size === 1) {
+      this.toolDragging = true;
+      this.dragStart = null;
+      this.emitToolPointer("down", ev);
+      return;
+    }
 
     if (this.pointers.size === 1) {
       this.dragStart = { x: ev.clientX, y: ev.clientY, cx: this.cx, cy: this.cy, moved: false };
@@ -736,6 +1601,36 @@ export class Plot2DViewer {
 
   private onPointerMove = (ev: PointerEvent): void => {
     if(this.markup?.event(ev))return;
+    const rect = this.canvas.getBoundingClientRect();
+    const sx = ev.clientX - rect.left;
+    const sy = ev.clientY - rect.top;
+
+    // Track hover world coordinates, crosshair, and violation tooltip even when not dragging
+    if (this.toolMode !== "pan" || this.cbs.onHoverWorldMm || this.violations.length > 0) {
+      const [xMm, yMm] = this.screenToWorldMm(sx, sy);
+      const snappedMm = this.grid.snap && this.grid.stepMm > 0
+        ? snapToGridMm(xMm, yMm, this.grid.stepMm)
+        : ([xMm, yMm] as [number, number]);
+      this.cbs.onHoverWorldMm?.(xMm, yMm, snappedMm);
+      if (this.toolMode !== "pan") {
+        this.cursorWorldMm = [xMm, yMm];
+        this.scheduleDraw();
+      }
+      if (this.violations.length > 0) {
+        const hitV = this.hitTestViolation(sx, sy);
+        const nextId = hitV?.id ?? null;
+        if (nextId !== this.hoveredViolationId) {
+          this.hoveredViolationId = nextId;
+          this.scheduleDraw();
+        }
+      }
+    }
+
+    if (this.toolDragging) {
+      this.emitToolPointer("move", ev);
+      return;
+    }
+
     if (!this.pointers.has(ev.pointerId)) return;
     this.pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
 
@@ -748,7 +1643,6 @@ export class Plot2DViewer {
       const minScale = Math.max(1e-7, this.fitScale / 60);
       const maxScale = Math.max(4, this.fitScale * 200);
       const nextScale = Math.max(minScale, Math.min(maxScale, this.pinchStart.scale * factor));
-      const rect = this.canvas.getBoundingClientRect();
       const ox = this.pinchStart.midX - rect.left - rect.width * 0.5;
       const oy = this.pinchStart.midY - rect.top - rect.height * 0.5;
       const nx = midX - rect.left - rect.width * 0.5;
@@ -778,15 +1672,42 @@ export class Plot2DViewer {
 
   private onPointerUp = (ev: PointerEvent): void => {
     if(this.markup?.event(ev))return;
+    if (this.toolDragging) {
+      this.toolDragging = false;
+      this.pointers.delete(ev.pointerId);
+      this.emitToolPointer("up", ev);
+      return;
+    }
+
     const wasClick = this.dragStart && !this.dragStart.moved && this.pointers.size === 1;
     this.pointers.delete(ev.pointerId);
     if (this.pointers.size < 2) this.pinchStart = null;
     if (this.pointers.size === 0) this.dragStart = null;
 
-    if (wasClick && this.cbs.onPick) {
+    if (wasClick) {
       const rect = this.canvas.getBoundingClientRect();
-      const hit = this.hitTest(ev.clientX - rect.left, ev.clientY - rect.top);
-      this.cbs.onPick(hit);
+      const sx = ev.clientX - rect.left;
+      const sy = ev.clientY - rect.top;
+      if (this.cbs.onViolationClick) {
+        const vHit = this.hitTestViolation(sx, sy);
+        if (vHit) {
+          this.activeViolationId = vHit.id;
+          this.scheduleDraw();
+          this.cbs.onViolationClick(vHit);
+          return;
+        }
+      }
+      if (this.cbs.onLeaseClick) {
+        const lHit = this.hitTestLease(sx, sy);
+        if (lHit) {
+          this.cbs.onLeaseClick(lHit);
+          return;
+        }
+      }
+      if (this.cbs.onPick) {
+        const hit = this.hitTest(sx, sy);
+        this.cbs.onPick(hit);
+      }
     }
   };
 

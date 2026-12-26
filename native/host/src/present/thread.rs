@@ -955,6 +955,13 @@ pub(crate) fn person_zone(st: &State) -> Option<Rule> {
 /// (`thread.review {on}`); null otherwise.
 /// Settings › CAD › Mech tab: "backplane" when set so, else "solidcraft".
 pub fn mech_view(st: &State) -> &'static str { if st.settings.get("viewer.mech").map(String::as_str) == Some("backplane") { "backplane" } else { "solidcraft" } }
+pub fn kicad_engine(st: &State) -> &'static str {
+    match st.settings.get("kicad.engine").map(String::as_str) {
+        Some("blood") => "blood",
+        Some("legacy") => "legacy",
+        _ => "auto",
+    }
+}
 pub fn review_json(st: &State, thread: &str) -> Value { crate::agents::review_mode::bar(st.settings.get(&crate::agents::review_mode::review_key(thread)).map_or("", String::as_str)) }
 
 /// Sbox.asks: the secrets the agents asked for and the person has not answered: `(name, purpose, thread)`, oldest key first.
@@ -2454,6 +2461,10 @@ pub(super) fn thread_with_projects(
         }
     }
     viewer["mode"] = super::viewer::surface_with_session(st, &viewer, params, session, thread);
+    viewer["kicadEngine"] = json!(kicad_engine(st));
+    // Local desktop compares this session's hub PID with credentials from
+    // the accepted Unix socket. The PID alone never grants a human claim.
+    viewer["kicadHubPid"] = json!(std::process::id());
     o.insert("viewer".into(), viewer);
     o.insert("diff".into(), crate::session::pages::diff_json(session, thread));
     o.insert("id".into(), json!(format!("{hub}|{thread}")));
@@ -2590,7 +2601,7 @@ mod tests {
     /// The recorded helper replies predate s04 (a reply inside a turn keeps its time for hover) and s03 (the running call marked): put those back as the helper drew them.
     fn as_helper(v: &Value) -> Value {
         let mut v = v.clone();
-        if let Some(viewer) = v.get_mut("viewer").and_then(Value::as_object_mut) { assert_eq!(viewer.remove("mode").unwrap()["want"], "viewer"); assert!(viewer.get("tiled").is_none()); viewer.remove("runtime"); viewer.remove("rail"); viewer.remove("has"); viewer.remove("layout"); viewer.remove("tiles"); viewer.remove("showToken"); }
+        if let Some(viewer) = v.get_mut("viewer").and_then(Value::as_object_mut) { assert_eq!(viewer.remove("mode").unwrap()["want"], "viewer"); assert!(viewer.get("tiled").is_none()); viewer.remove("runtime"); viewer.remove("rail"); viewer.remove("has"); viewer.remove("layout"); viewer.remove("tiles"); viewer.remove("showToken"); viewer.remove("kicadEngine"); assert_eq!(viewer.remove("kicadHubPid"), Some(json!(std::process::id()))); }
         let fix = |e: &mut Value| { if let Some(h) = e.as_object_mut().and_then(|o| o.remove("hover")) { e["stamp"] = h } if let Some(o) = e.as_object_mut() { o.remove("now"); o.remove("activity"); } };
         match &mut v { Value::Array(a) => a.iter_mut().for_each(fix), Value::Object(o) => {
             if let Some(Value::Array(a)) = o.get_mut("entries") { a.iter_mut().for_each(fix) }

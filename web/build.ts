@@ -502,8 +502,6 @@ async function buildInto(outDir: string): Promise<void> {
   if (existsSync(wasmEntry)) entrypoints.push(wasmEntry);
   const workerEntry = join(SRC_DIR, "viewers/mesh-worker.ts");
   if (existsSync(workerEntry)) entrypoints.push(workerEntry);
-  const termEntry = join(SRC_DIR, "viewers/terminal.ts");
-  if (existsSync(termEntry)) entrypoints.push(termEntry);
   // the side explorer's editor (CodeMirror 6, vendored): its own lazy chunk, loaded when a text file first opens
   const editorEntry = join(SRC_DIR, "viewers/editor.ts");
   if (existsSync(editorEntry)) entrypoints.push(editorEntry);
@@ -511,12 +509,30 @@ async function buildInto(outDir: string): Promise<void> {
   entrypoints.push(join(SRC_DIR, "usage-chart.ts"));
 
   // Pairing runs before the app loads and uses only literal t() calls in pair.ts.
-  // Build it separately so it doesn't ship a second copy of the app's catalogs.
+  // KiCad Web Editor, Solid3D, and Terminal load lazily; build them with only their own i18n subset.
   const pair = join(SRC_DIR, "pair.ts");
-  for (const [entries, catalog] of [
+  const termEntry = join(SRC_DIR, "viewers/terminal.ts");
+  const kicadEditorEntry = join(SRC_DIR, "viewers/kicad-editor.ts");
+  const solid3dEntry = join(SRC_DIR, "viewers/solid3d.ts");
+  const builds: Array<[readonly string[], string]> = [
     [entrypoints, i18nSource],
     [[pair], buildI18nBundle(literalI18nKeys([pair])).source],
-  ] as const) {
+  ];
+  if (existsSync(termEntry)) {
+    builds.push([[termEntry], buildI18nBundle(literalI18nKeys([termEntry])).source]);
+  }
+  if (existsSync(kicadEditorEntry)) {
+    const kicadEditorSources = [
+      kicadEditorEntry,
+      join(SRC_DIR, "viewers/sexcrandr.ts"),
+      join(SRC_DIR, "viewers/studio-live.ts"),
+    ].filter(existsSync);
+    builds.push([[kicadEditorEntry], buildI18nBundle(literalI18nKeys(kicadEditorSources)).source]);
+  }
+  if (existsSync(solid3dEntry)) {
+    builds.push([[solid3dEntry], buildI18nBundle(literalI18nKeys([solid3dEntry])).source]);
+  }
+  for (const [entries, catalog] of builds) {
     const res = await Bun.build({
       entrypoints: [...entries],
       outdir: assetsDir,

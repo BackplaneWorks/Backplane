@@ -82,6 +82,7 @@ run thread-groups ThreadGroupsTests.swift "" ThreadGroups.swift
 run badge-symbols BadgeSymbolsTests.swift "$ROOT/native/host/src/present/badge.rs" BadgeSymbols.swift
 run voice-edit VoiceEditTests.swift "$ROOT/test/fixtures/voice-edits.json" VoiceEdit.swift
 run plot-parts PlotPartsTests.swift "" Plot.swift PlotParts.swift
+run plan-floorplanner-paths PlanFloorplannerPathTests.swift "" PlanFloorplannerModel.swift
 run term-stream TermStreamTests.swift "" TermStream.swift
 run vt VtTests.swift "" Vt.swift
 run copyable CopyableTests.swift "" Copyable.swift TermPrefill.swift Vt.swift
@@ -102,6 +103,7 @@ run review-model ReviewModelTests.swift "" ReviewModel.swift
 run solidcraft-web-policy SolidCraftWebPolicyTests.swift "" SolidCraftWebPolicy.swift
 run thread-scroll-logic ThreadScrollLogicTests.swift "" ThreadScrollLogic.swift
 run connect-lifecycle ConnectLifecycleTests.swift "" ConnectLifecycle.swift
+run settings-model SettingsModelTests.swift "" SettingsModel.swift
 run snapshot-store SnapshotStoreTests.swift "" SnapshotStore.swift DataModels.swift HomeModel.swift WireJSON.swift FileFetch.swift ThreadGroups.swift TermModels.swift Outbox.swift Copyable.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift
 
 wait

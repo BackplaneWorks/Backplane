@@ -18,6 +18,10 @@ pub type Sink = Arc<dyn Fn(Value) + Send + Sync>;
 /// What a closed connection's requests hear (replies.ts): they may have reached KiCad, so an error is not a rollback.
 pub const CONN_CLOSED: &str = "KiCad IPC connection closed; request outcome unknown";
 const READY: &str = "KiCad API server listening at ";
+/// The 3D model folder variables a server may need, newest first. The hub sends these and no others (`pcb3d::models::Env::missing_from`).
+pub const MODEL_VARS: [&str; 6] = ["KICAD10_3DMODEL_DIR", "KICAD9_3DMODEL_DIR", "KICAD8_3DMODEL_DIR", "KICAD7_3DMODEL_DIR", "KICAD6_3DMODEL_DIR", "KISYS3DMOD"];
+/// What a server may be started with: its library, settings, schema and model folders.
+pub fn server_var(k: &str) -> bool { matches!(k, "BACKPLANE_KICAD_LIBRARY" | "KICAD_CONFIG_HOME" | "KICAD_API_DESCRIPTOR") || MODEL_VARS.contains(&k) }
 const TIMEOUT_MS: u64 = 30000;
 /// How long after child exit we keep draining stdout/stderr before emitting `exit` anyway (so a pipe-holding grandchild never stalls readiness invalidation).
 pub const PIPE_DRAIN_GRACE: Duration = Duration::from_millis(1500);
@@ -102,7 +106,7 @@ impl Native {
         match r.get("env") {
             None | Some(Value::Null) => {}
             Some(Value::Object(o)) => for (k, v) in o {
-                let Some(v) = v.as_str().filter(|v| (k == "BACKPLANE_KICAD_LIBRARY" || k == "KICAD_CONFIG_HOME") && !v.contains('\0')) else { return (self.sink)(fail(id, "invalid KiCad environment", None)) };
+                let Some(v) = v.as_str().filter(|v| server_var(k) && !v.contains('\0')) else { return (self.sink)(fail(id, "invalid KiCad environment", None)) };
                 if !v.is_empty() { env.push((k.clone(), v.to_string())) }
             },
             Some(_) => return (self.sink)(fail(id, "invalid KiCad environment", None)),
@@ -383,6 +387,13 @@ mod tests {
         n.handle(json!({"id":1,"sock":path,"type":"kiapi.common.commands.Ping","timeout":200})); assert_eq!(next(&mut r).await, json!({"id":1,"ok":false,"error":"KiCad did not answer in 0.2 s (kiapi.common.commands.Ping timed out during exchange, request outcome unknown, verify changes before retrying)"}));
         n.handle(json!({"id":2,"sock":path,"type":"kiapi.common.commands.GetVersion"})); assert_eq!(next(&mut r).await["ok"], json!(true));
         srv.await.unwrap();
+    }
+    /// A variable that is not on the list refuses the start, and the refusal is answered.
+    #[tokio::test] async fn a_start_with_an_unknown_variable_is_refused() {
+        for k in ["PATH", "LD_PRELOAD", "KICAD10_SYMBOL_DIR", "KICAD11_3DMODEL_DIR"] { assert!(!server_var(k), "{k}") }
+        let (mut n, mut r) = native("");
+        n.handle(json!({"id":1,"op":"spawn","key":"p","argv":["/nowhere"],"env":{"LD_PRELOAD":"/x"}}));
+        assert_eq!(next(&mut r).await, json!({"id":1,"ok":false,"error":"invalid KiCad environment"}));
     }
     #[tokio::test] async fn close_answers_what_it_holds() {
         let (path, l, _d) = stand_in::sock("close");

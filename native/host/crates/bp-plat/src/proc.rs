@@ -202,11 +202,16 @@ fn tokio_cmd_inner<S: AsRef<OsStr>>(kind: Kind, program: S, lower_qos: bool) -> 
     #[cfg(windows)] c.creation_flags(crate::plat::proc::NO_WINDOW | if background_qos(kind) { crate::plat::proc::BELOW_NORMAL_PRIORITY_CLASS } else { 0 });
     if scrubbed(kind) { for k in hub_only_present() { c.env_remove(k); } }
     if let Some(d) = documents_for(kind) { c.env("KICAD_DOCUMENTS_HOME", d); }
+    c.env_remove(KICAD_BRIDGE);
     if let Some(d) = pycache_for(kind) { c.env("PYTHONPYCACHEPREFIX", d); }
     if let Some(d) = userbase_for(kind) { c.env("PYTHONUSERBASE", d); }
     for (k, v) in build_parallelism_env(kind) { c.env(k, v); }
     c
 }
+
+/// Names a regular kicad-cli for KiCad Blood's CLI to hand work to. No child gets it, the hub's own included: what Blood
+/// cannot do is said, never done by another KiCad unnoticed.
+const KICAD_BRIDGE: &str = "BLOOD_KICAD_BRIDGE";
 
 /// `tokio::process::Command::new`, gated.
 pub fn tokio_cmd<S: AsRef<OsStr>>(kind: Kind, program: S) -> tokio::process::Command {
@@ -259,6 +264,7 @@ pub fn tokio_cmd_boxed<S: AsRef<OsStr>>(kind: Kind, program: S, wrap: Option<Vec
     #[cfg(windows)] c.creation_flags(crate::plat::proc::NO_WINDOW | if background_qos(kind) { crate::plat::proc::BELOW_NORMAL_PRIORITY_CLASS } else { 0 });
     if scrubbed(kind) { for k in hub_only_present() { c.env_remove(k); } }
     if let Some(d) = documents_for(kind) { c.env("KICAD_DOCUMENTS_HOME", d); }
+    c.env_remove(KICAD_BRIDGE);
     if let Some(d) = pycache_for(kind) { c.env("PYTHONPYCACHEPREFIX", d); }
     if let Some(d) = userbase_for(kind) { c.env("PYTHONUSERBASE", d); }
     for (k, v) in build_parallelism_env(kind) { c.env(k, v); }
@@ -704,6 +710,7 @@ pub fn std_cmd<S: AsRef<OsStr>>(kind: Kind, program: S) -> std::process::Command
     #[cfg(windows)] { use std::os::windows::process::CommandExt; c.creation_flags(crate::plat::proc::NO_WINDOW | if background_qos(kind) { crate::plat::proc::BELOW_NORMAL_PRIORITY_CLASS } else { 0 }); }
     if scrubbed(kind) { for k in hub_only_present() { c.env_remove(k); } }
     if let Some(d) = documents_for(kind) { c.env("KICAD_DOCUMENTS_HOME", d); }
+    c.env_remove(KICAD_BRIDGE);
     if let Some(d) = pycache_for(kind) { c.env("PYTHONPYCACHEPREFIX", d); }
     if let Some(d) = userbase_for(kind) { c.env("PYTHONUSERBASE", d); }
     for (k, v) in build_parallelism_env(kind) { c.env(k, v); }
@@ -714,6 +721,11 @@ pub fn std_cmd<S: AsRef<OsStr>>(kind: Kind, program: S) -> std::process::Command
 mod tests {
     use super::*;
 
+    #[test] fn no_child_is_given_another_kicad() {
+        let dropped = |c: &std::process::Command| c.get_envs().any(|(k, v)| k == KICAD_BRIDGE && v.is_none());
+        assert!(dropped(&std_cmd(Kind::Local, "true")));
+        assert!(dropped(tokio_cmd(Kind::Shell, "true").as_std()), "nor a script that starts the CLI");
+    }
     #[cfg(unix)] #[tokio::test] async fn a_childs_exit_is_taken_without_sigchld_and_a_killed_child_is_reaped() {
         let mut c = tokio::process::Command::new("sh"); c.args(["-c", "printf out; printf err >&2; exit 3"]);
         let o = output(&mut c).await.unwrap();
@@ -1074,7 +1086,7 @@ mod tests {
     /// A raw socket to another machine is not a child process, so the gate above does not see it: every non-test connect is on this list,
     /// and each entry says why it is fine on a copy. A new one must be added here by a reviewer, not by accident.
     #[test] fn every_outbound_socket_is_on_the_allowlist() {
-        // presenter.rs: loopback to our own policy child; kicad/nng.rs: the KiCad unix socket; net/tailnet.rs: `hello_with` returns at once on a copy;
+        // presenter.rs: loopback to our own policy child; kicad/nng.rs: the KiCad unix socket; kicad/xprobe.rs: the same socket of the Desktop's editor, for its selection and view only; net/tailnet.rs: `hello_with` returns at once on a copy;
         // agents/mcp_stdio.rs: the `--mcp-stdio` bridge an agent starts, loopback only (`endpoint` refuses any other host) to the hub's own MCP server;
         // net/alwayson/tunnel.rs: `run_local`, 127.0.0.1 only, to this hub's own untrusted door for calls that came over the reverse link (never started on a copy);
         // net/webprovision.rs: `system_proxy_identity` reads peer_cred() on /run/tailscale/tailscaled.sock (sends no bytes; returns PermissionDenied immediately on a copy);
@@ -1084,7 +1096,7 @@ mod tests {
         // agents/sandbox/bridge.rs: the sandboxed agent's way to this hub's own MCP server: 127.0.0.1 only on the hub's side, and a unix socket this hub
         // made (0700, under its own runtime folder) on the agent's side; started only for an agent this hub starts, never to another machine
         // mcpx/remote.rs: `dial`, the hub's calls of the built-in parts service (one fixed address): returns an error at once on a copy, never connecting
-        const ALLOWED: [&str; 12] = ["mcpx/remote.rs", "presenter.rs", "kicad/nng.rs", "bp-kicad-core/src/nng.rs", "net/tailnet.rs", "agents/mcp_stdio.rs", "net/alwayson/tunnel.rs", "net/webprovision.rs", "net/peerws.rs", "solidcraft/embed.rs", "tray/linux.rs", "agents/sandbox/bridge.rs"];
+        const ALLOWED: [&str; 13] = ["mcpx/remote.rs", "presenter.rs", "kicad/nng.rs", "kicad/xprobe.rs", "bp-kicad-core/src/nng.rs", "net/tailnet.rs", "agents/mcp_stdio.rs", "net/alwayson/tunnel.rs", "net/webprovision.rs", "net/peerws.rs", "solidcraft/embed.rs", "tray/linux.rs", "agents/sandbox/bridge.rs"];
         fn walk(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) { for e in std::fs::read_dir(d).unwrap().flatten() { let p = e.path(); if p.is_dir() { if p.file_name().map_or(false, |n| n == "bin") { continue } walk(&p, out) } else if p.extension().map_or(false, |x| x == "rs") { out.push(p) } } }
         let host = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut files = vec![]; walk(&host.join("src"), &mut files); walk(&host.join("crates"), &mut files);

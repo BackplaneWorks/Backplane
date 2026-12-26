@@ -510,6 +510,12 @@ struct DataSettingsPageView: View {
     @State private var codeSupported = false
     @State private var codeSaving = false
     @State private var codeNote = "Loading…"
+    @State private var bloodOffer: BloodOffer? = nil
+    @State private var bloodBusy = false
+    @State private var bloodError = ""
+    @State private var bloodConfirm: (version: String, note: String, label: String)? = nil
+    @State private var bloodPending: BloodPending = .none
+    @State private var bloodPollEpoch = 0
     @State private var edaBackend: String = "auto"
     @State private var tscircuitCli: String = ""
     @State private var edaSaving = false
@@ -1053,36 +1059,168 @@ struct DataSettingsPageView: View {
     private struct LabsReply: Decodable {
         var kicadCode: Bool?
         var kicadCodeSupported: Bool?
+        var blood: BloodOffer?
     }
 
-    private var labsPage: some View {
-        DSettingsCard {
-            DSettingsBlockRow(title: Tr.k("mobile.kicad.code.title"), subtitle: codeNote, highlighted: isLit("kicad-code")) {
-                HStack {
-                    Text(Tr.k("settings.channel.beta")).dui(12, weight: .medium).padding(.horizontal, 8).padding(.vertical, 3)
-                        .foregroundStyle(BackplaneDesign.accent).background(BackplaneDesign.raised, in: Capsule())
-                    Spacer()
-                    Toggle(Tr.k("mobile.kicad.code.title"), isOn: Binding(get: { codeMode }, set: { next in
-                        codeSaving = true
-                        Task {
-                            defer { codeSaving = false }
-                            do {
-                                let _: DEmpty = try await client.call("limits.set", ["key": "labs.kicad_code", "value": next ? "on" : "off"])
-                                codeMode = next
-                                codeNote = Self.codeDetail
-                            } catch { codeNote = error.localizedDescription }
+    @discardableResult
+    private func reloadLabs(pending: BloodPending? = nil, elapsedMs: Int = 0) async -> BloodRowState? {
+        let activePending = pending ?? bloodPending
+        do {
+            let reply: LabsReply = try await client.call("limits.get", ["labs": true])
+            codeSupported = reply.kicadCodeSupported == true
+            codeMode = reply.kicadCode == true
+            codeNote = codeSupported ? Self.codeDetail : Tr.k("mobile.kicad.code.linux")
+            let s = reconcileBloodOffer(previous: bloodOffer, incoming: reply.blood, pending: activePending, elapsedMs: elapsedMs)
+            bloodOffer = s.shown
+            if s.settled && activePending != .none {
+                bloodPending = .none
+                bloodBusy = false
+            }
+            return s
+        } catch {
+            codeNote = error.localizedDescription
+            return nil
+        }
+    }
+
+    private var bloodPollKey: String {
+        "\(bloodPending)-\(bloodPollEpoch)-\(bloodOffer?.running == true)"
+    }
+
+    @ViewBuilder private var labsPage: some View {
+        Group {
+            if let offer = bloodOffer {
+                let act = bloodAction(offer)
+                let title = offer.label.isEmpty ? Tr.k("settings.kicad.blood.label") : offer.label
+                let sub = bloodError.isEmpty ? offer.note : bloodError
+                let disabled = bloodBusy || bloodPending != .none
+                DSettingsCard {
+                    DSettingsBlockRow(title: title, subtitle: sub, highlighted: isLit("kicad-blood")) {
+                        if let act {
+                            let btnLabel: String = {
+                                switch act {
+                                case .engine(let l, let e):
+                                    if e == "auto" { return Tr.k("settings.kicad.blood.use") }
+                                    if e == "legacy", l.hasPrefix("Go back to ") {
+                                        return Tr.settings_kicad_blood_back(version: String(l.dropFirst("Go back to ".count)))
+                                    }
+                                    return l
+                                case .install(let l, _, _, _):
+                                    return l
+                                }
+                            }()
+                            Button {
+                                guard !disabled else { return }
+                                switch act {
+                                case .install(_, let ver, let cNote, let cLabel):
+                                    bloodConfirm = (ver, cNote, cLabel)
+                                case .engine(_, let eng):
+                                    bloodBusy = true; bloodError = ""
+                                    let nextPending: BloodPending = eng == "legacy" ? .switchToLegacy : .switchToBlood
+                                    Task {
+                                        do {
+                                            let _: DEmpty = try await client.call("limits.set", ["key": "kicad.engine", "value": eng])
+                                            bloodPending = nextPending
+                                            bloodPollEpoch &+= 1
+                                            let s = await reloadLabs(pending: nextPending, elapsedMs: 0)
+                                            if s?.settled == true { bloodBusy = false }
+                                        } catch {
+                                            bloodError = error.localizedDescription
+                                            await reloadLabs(pending: .none, elapsedMs: 0)
+                                            bloodBusy = false
+                                        }
+                                    }
+                                }
+                            } label: {
+                                Text(btnLabel)
+                                    .dmono(12)
+                                    .foregroundStyle(BackplaneDesign.onAccent)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(BackplaneDesign.accent, in: RoundedRectangle(cornerRadius: 6))
+                            }
+                            .disabled(disabled)
+                            .accessibilityIdentifier("kicad.blood.action")
                         }
-                    })).labelsHidden().disabled(!codeSupported || codeSaving)
+                    }.id("kicad-blood")
                 }
-            }.id("kicad-code")
-        }.task(id: client.conn) {
+            }
+            DSettingsCard {
+                DSettingsBlockRow(title: Tr.k("mobile.kicad.code.title"), subtitle: codeNote, highlighted: isLit("kicad-code")) {
+                    HStack {
+                        Text(Tr.k("settings.channel.beta")).dui(12, weight: .medium).padding(.horizontal, 8).padding(.vertical, 3)
+                            .foregroundStyle(BackplaneDesign.accent).background(BackplaneDesign.raised, in: Capsule())
+                        Spacer()
+                        Toggle(Tr.k("mobile.kicad.code.title"), isOn: Binding(get: { codeMode }, set: { next in
+                            codeSaving = true
+                            Task {
+                                defer { codeSaving = false }
+                                do {
+                                    let _: DEmpty = try await client.call("limits.set", ["key": "labs.kicad_code", "value": next ? "on" : "off"])
+                                    codeMode = next
+                                    codeNote = Self.codeDetail
+                                } catch { codeNote = error.localizedDescription }
+                            }
+                        })).labelsHidden().disabled(!codeSupported || codeSaving)
+                    }
+                }.id("kicad-code")
+            }
+        }
+        .task(id: client.conn) {
             codeSupported = false
-            do {
-                let reply: LabsReply = try await client.call("limits.get", [:])
-                codeSupported = reply.kicadCodeSupported == true
-                codeMode = reply.kicadCode == true
-                codeNote = codeSupported ? Self.codeDetail : Tr.k("mobile.kicad.code.linux")
-            } catch { codeNote = error.localizedDescription }
+            await reloadLabs(pending: bloodPending, elapsedMs: 0)
+        }
+        .alert(Tr.k("settings.kicad.blood.try.ask"), isPresented: Binding(get: { bloodConfirm != nil }, set: { if !$0 { bloodConfirm = nil } })) {
+            Button(Tr.k("common.cancel"), role: .cancel) { bloodConfirm = nil }
+            if let pending = bloodConfirm {
+                Button(pending.label) {
+                    bloodConfirm = nil
+                    guard !bloodBusy, bloodPending == .none else { return }
+                    bloodBusy = true; bloodError = ""
+                    Task {
+                        do {
+                            let _: DEmpty = try await client.call("kicad.blood.install", ["version": pending.version, "consent": true])
+                            bloodPending = .install
+                            bloodPollEpoch &+= 1
+                            let s = await reloadLabs(pending: .install, elapsedMs: 0)
+                            if s?.settled == true { bloodBusy = false }
+                        } catch {
+                            bloodError = error.localizedDescription
+                            await reloadLabs(pending: .none, elapsedMs: 0)
+                            bloodBusy = false
+                        }
+                    }
+                }
+            }
+        } message: {
+            if let pending = bloodConfirm {
+                Text("\(pending.note)\n\n\(Tr.k("settings.kicad.blood.hub.note"))")
+            }
+        }
+        .task(id: bloodPollKey) {
+            let activePending = bloodPending
+            guard activePending != .none || bloodOffer?.running == true else { return }
+            var gapStart = Date()
+            var nextDelayMs = bloodOffer?.running == true ? bloodPollSlowMs : bloodPollFastMs
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: UInt64(nextDelayMs) * 1_000_000)
+                if Task.isCancelled { break }
+                let elapsedMs = Int(Date().timeIntervalSince(gapStart) * 1000)
+                guard let s = await reloadLabs(pending: activePending, elapsedMs: elapsedMs) else {
+                    if elapsedMs >= bloodWaitTimeoutMs {
+                        bloodPending = .none
+                        bloodBusy = false
+                        break
+                    }
+                    nextDelayMs = bloodPollSlowMs
+                    continue
+                }
+                if s.shown?.running == true {
+                    gapStart = Date()
+                }
+                if !s.keepPolling { break }
+                nextDelayMs = s.nextDelayMs
+            }
         }
     }
     private static var codeDetail: String { Tr.k("mobile.kicad.code.detail") }

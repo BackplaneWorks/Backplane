@@ -52,3 +52,8 @@ declare module "*/vendor/codemirror/codemirror.js" {
   export const MergeView: Any, unifiedMergeView: Any, tags: Any;
   export const javascript: Any, python: Any, rust: Any, json: Any, markdown: Any, cpp: Any, yaml: Any, css: Any, shell: Any, toml: Any, commonLisp: Any;
 }
+
+declare module "*.css" {
+  const text: string;
+  export default text;
+}

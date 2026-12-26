@@ -28,6 +28,7 @@ fn theme(v: &str, _: &Ctx) -> bool { v == "dark" || v == "light" }
 fn quiet(v: &str, _: &Ctx) -> bool { v == "off" || crate::push::window(v).is_some() }
 fn mech(v: &str, _: &Ctx) -> bool { v == "solidcraft" || v == "backplane" }
 fn eda_backend(v: &str, _: &Ctx) -> bool { matches!(v, "auto" | "kicad" | "tscircuit") }
+fn kicad_engine(v: &str, _: &Ctx) -> bool { matches!(v, "auto" | "blood" | "legacy") }
 fn files_mb(v: &str, _: &Ctx) -> bool { v.len() <= 4 && v.parse::<u64>().is_ok_and(|n| (1..=4000).contains(&n)) && !v.starts_with('0') }
 fn channel(v: &str, _: &Ctx) -> bool { matches!(v, "stable" | "beta" | "nightly") }
 pub const PROVIDERS: [&str; 9] = ["claude", "codex", "antigravity", "grok", "muse", "opencode", "pi", "omp", "deepseek"];
@@ -52,6 +53,7 @@ pub const SPECS: &[Spec] = &[
     Spec { key: "agent.model", label: "Model", page: "Agents", default: "default", check: model },
     Spec { key: "agent.thinking", label: "Show thinking", page: "Agents", default: "off", check: on_off },
     Spec { key: "eda.backend", label: "EDA backend", page: "Editors", default: "auto", check: eda_backend },
+    Spec { key: "kicad.engine", label: "KiCad version", page: "Labs", default: "auto", check: kicad_engine },
     Spec { key: "viewer.mech", label: "Mech tab", page: "Editors", default: "solidcraft", check: mech },
     Spec { key: kicad_code::SETTING, label: "KiCad Code Mode", page: "Labs", default: "off", check: |v, _| kicad_code::SETTING_VALUES.contains(&v) },
     Spec { key: "files.max.mb", label: "Largest attachment (MB)", page: "General", default: "512", check: files_mb },
@@ -83,6 +85,7 @@ pub fn shown(key: &str, v: &str) -> String {
         ("agent.provider", p) => fallback::provider_name(p),
         ("agent.model", "default") => "Provider default".into(),
         ("eda.backend", "auto") => "Either (auto)".into(), ("eda.backend", "kicad") => "KiCad".into(), ("eda.backend", "tscircuit") => "tscircuit".into(),
+        ("kicad.engine", "auto") => "Automatic (KiCad Blood when installed)".into(), ("kicad.engine", "blood") => "KiCad Blood (Experimental)".into(), ("kicad.engine", "legacy") => "Regular KiCad".into(),
         ("viewer.mech", "solidcraft") => "SolidCraft".into(), ("viewer.mech", "backplane") => "Backplane's viewer".into(),
         ("files.max.mb", n) => format!("{n} MB"),
         ("update.channel", c) => { let mut s = c.to_string(); if let Some(f) = s.get_mut(0..1) { f.make_ascii_uppercase() } s }
@@ -181,7 +184,7 @@ pub async fn tool_inspect(hub: &Arc<Hub>, models: &Value) -> (bool, Value) {
     let now = now_values(hub).await; let get = lookup(&now);
     let allowed = |k: &str| -> Value { match k {
         kicad_code::SETTING => json!(kicad_code::SETTING_VALUES),
-        "ui.theme" => json!(["dark", "light"]), "eda.backend" => json!(["auto", "kicad", "tscircuit"]), "viewer.mech" => json!(["solidcraft", "backplane"]),
+        "ui.theme" => json!(["dark", "light"]), "eda.backend" => json!(["auto", "kicad", "tscircuit"]), "kicad.engine" => json!(["auto", "blood", "legacy"]), "viewer.mech" => json!(["solidcraft", "backplane"]),
         "update.channel" => json!(["stable", "beta", "nightly"]), "agent.provider" => json!(PROVIDERS),
         "notify.quiet" => json!("off, or HH:MM-HH:MM (24 hours)"), "files.max.mb" => json!("1..4000"),
         "agent.model" => json!("default, or a model of the default provider (see models)"), "fallback.chain" => json!("comma-separated installed provider/model, at most 16"),

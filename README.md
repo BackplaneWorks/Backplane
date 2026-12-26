@@ -181,11 +181,12 @@ The native desktop app (**GPUI**, `native/gpui`), browser UI (`web/`), and nativ
 Issues and pull requests are welcome.
 
 - **Prerequisites:** **Rust** (`native/host`, `native/gpui`, `native/guard`, `native/voice`), **Bun** (web client `web/` and `tools/browser`), and optionally **C++ / OpenCascade** (`native/step2glb`) or **Xcode / Android SDK** (`mobile/`).
+- **KiCad Blood**, the desktop client's KiCad editor, is a Cargo git dependency ([BackplaneWorks/kicad-blood](https://github.com/BackplaneWorks/kicad-blood)). Without access to it, build the client in `native/gpui` with `cargo build --locked --no-default-features --config no-blood/config.toml`.
 - **Where to start:** Read [`AGENTS.md`](AGENTS.md) for the repository layout, build/test commands, and conventions. See [side-by-side dev](docs/SIDE-BY-SIDE.md), [dev reload](docs/DEV-RELOAD.md), and the [mobile guide](mobile/README.md) for local workflows.
 
 ## License
 
-MIT. See [LICENSE](LICENSE). The [KiCad fork](https://github.com/BackplaneWorks/Backplane_KiCad) retains KiCad's licensing. The STEP converter (`native/step2glb`) links Open CASCADE Technology (LGPL-2.1 with Open CASCADE's exception); see [third-party licensing](deploy/licenses/step2glb/NOTICE.md).
+MIT. See [LICENSE](LICENSE). The [KiCad fork](https://github.com/BackplaneWorks/Backplane_KiCad) retains KiCad's licensing. KiCad Blood, the KiCad editor built into Backplane, is [GPL-3.0-or-later](deploy/licenses/kicad-blood/LICENSE). The STEP converter (`native/step2glb`) links Open CASCADE Technology (LGPL-2.1 with Open CASCADE's exception); see [third-party licensing](deploy/licenses/step2glb/NOTICE.md).
 
 <p align="center">
   <img src="docs/media/readme/cad/cats-footer-200.png" alt="Three Backplane cats" width="216" height="72">

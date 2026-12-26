@@ -1716,8 +1716,8 @@ fn doc_img(cx: &mut Context<Backplane>, light: bool, img: &Img, key: &str, doc: 
             let (shown, n, link) = (pic.clone(), name.clone(), img.link.clone());
             let src_img = doc.imgs.decoded(&url).map_or(ImageSource::Image(pic), ImageSource::Render);
             // the same menu as a message's pictures; Open, Show in folder and Copy path only for a file named by its full path
-            let file = if src.starts_with('/') || src.starts_with("~/") { src.clone() } else { String::new() };
-            let file_name = src.rsplit('/').next().unwrap_or("").split(['?', '#']).next().unwrap_or("").to_string();
+            let file = if super::linkroute::whole_path(&src) { src.clone() } else { String::new() };
+            let file_name = src.rsplit(if file.is_empty() || file.starts_with(['/', '~']) { &['/'][..] } else { &['/', '\\'][..] }).next().unwrap_or("").split(['?', '#']).next().unwrap_or("").to_string();
             let open = super::images::Shown { img: shown.clone(), name: if file_name.is_empty() { n.clone() } else { file_name }, file, src: doc.target.cloned().map(|t| (t, url.clone())), shrunk };
             let open2 = open.clone();
             frame.cursor_pointer()

@@ -45,7 +45,7 @@ vm_row() { case "$1" in
   *) echo "$1||";; esac; }
 # a host's own ssh options: the direct Azure address (bpadmin@<ip>) takes the VMs' key and checks the VM's known host key under its name
 key=${LAND_WIN_KEY:-$HOME/.ssh/bp-win}
-xo() { case "$1" in *@*) printf '%s' "-i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o HostKeyAlias=$vm";; esac; }
+xo() { case "$1" in *@*) printf '%s' "-i $key -o IdentitiesOnly=yes -o PubkeyAcceptedAlgorithms=+ssh-ed25519 -o StrictHostKeyChecking=accept-new -o HostKeyAlias=$vm";; esac; }
 rssh() { h=$1; shift; "$ssh_prog" -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30 -o ServerAliveCountMax=6 $(xo "$h") "$h" "$@"; }
 # a VM's expected gate time: its last measured one, else LAND_WIN_EST_MIN
 need_min() { n=$(cat "$state/$1.minutes" 2>/dev/null) && [ "$n" -ge 0 ] 2>/dev/null || n=$est_min; echo "$n"; }

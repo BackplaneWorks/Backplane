@@ -314,8 +314,14 @@ pub const MAX_MEMBERS: usize = 128;
 /// The lock a claim on `file` takes: a KiCad board or schematic's own design lock (agents/design.rs), else `file-<fnv64 of the path from the root>`.
 pub fn lock_for(root: &str, file: &str) -> String {
     use crate::files::kicad::canonical as kc;
-    let rel = file.trim().trim_start_matches("./");
-    let abs = if rel.starts_with('/') || root.is_empty() { rel.to_string() } else { format!("{}/{rel}", root.trim_end_matches('/')) };
+    let win = crate::plat::dirs::win_abs;
+    // A Windows project (this hub's, or another machine's) may have its files named by their full path or with either slash:
+    // each spelling is made the path from the root, so one file is one lock.
+    let given = if win(root) || win(file.trim()) { file.trim().replace('\\', "/") } else { file.trim().to_string() };
+    let base = root.trim_end_matches(['/', '\\']);
+    let inside = given.get(..base.len()).filter(|h| win(root) && h.eq_ignore_ascii_case(&base.replace('\\', "/")));
+    let rel = inside.and_then(|h| given[h.len()..].strip_prefix('/')).unwrap_or(&given).trim_start_matches("./");
+    let abs = if rel.starts_with('/') || win(rel) || root.is_empty() { rel.to_string() } else { format!("{}/{rel}", root.trim_end_matches('/')) };
     let doc = kc::doc_of(&kc::route(&abs));
     if !doc.is_empty() && kc::is_document(&doc) { return kc::doc_lock(&doc) }
     let key = abs.strip_prefix(root).unwrap_or(&abs).trim_start_matches('/').to_string();

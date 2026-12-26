@@ -777,6 +777,33 @@ pub mod ipc {
         }
         ClientOptions::new().open(pipe_name(path))
     }
+    /// Whether a pipe of this name is there and the process serving it runs as this user (a pipe has no owner to look at from outside).
+    pub fn served_by_me(path: &str) -> bool {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::{Foundation::CloseHandle, Security::EqualSid, System::{Pipes::{GetNamedPipeServerProcessId, WaitNamedPipeW}, Threading::{GetCurrentProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION}}};
+        let name = pipe_name(path); let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        // no such pipe: false at once; every instance taken: a moment for the next one
+        if unsafe { WaitNamedPipeW(wide.as_ptr(), 200) } == 0 { return false }
+        let Ok(pipe) = std::fs::OpenOptions::new().read(true).write(true).open(&name) else { return false };
+        let mut pid = 0u32;
+        if unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle().cast(), &mut pid) } == 0 { return false }
+        let server = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if server.is_null() { return false }
+        let theirs = token_user(server); unsafe { CloseHandle(server); }
+        let (Some(theirs), Some(mine)) = (theirs, token_user(unsafe { GetCurrentProcess() })) else { return false };
+        unsafe { EqualSid(sid(&theirs), sid(&mine)) != 0 }
+    }
+    /// A process's TOKEN_USER, with the SID it points to in the same (aligned) buffer.
+    fn token_user(process: windows_sys::Win32::Foundation::HANDLE) -> Option<Vec<u64>> {
+        use windows_sys::Win32::{Foundation::CloseHandle, Security::{GetTokenInformation, TokenUser, TOKEN_QUERY}, System::Threading::OpenProcessToken};
+        let mut token = std::ptr::null_mut();
+        if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 { return None }
+        let mut buf = vec![0u64; 32]; let mut len = 0u32; // a TOKEN_USER and the longest SID (68 bytes) fit in 256
+        let ok = unsafe { GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), 256, &mut len) } != 0;
+        unsafe { CloseHandle(token); }
+        ok.then_some(buf)
+    }
+    fn sid(user: &[u64]) -> windows_sys::Win32::Security::PSID { unsafe { (*user.as_ptr().cast::<windows_sys::Win32::Security::TOKEN_USER>()).User.Sid } }
     /// A test's stand-in server: one pipe instance waiting at a time.
     pub struct Listener { name: String, next: std::sync::Mutex<Option<NamedPipeServer>> }
     pub type Served = NamedPipeServer;
@@ -804,6 +831,16 @@ mod lock_tests {
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "123 3800 flock\n", "readable while held");
         drop(a); assert!(super::hub::lock(&b), "free once the holder closes it");
         drop(b);
+    }
+}
+
+#[cfg(test)]
+mod pipe_owner_tests {
+    #[tokio::test] async fn a_pipe_of_this_user_is_trusted_and_a_missing_one_is_not() {
+        let name = format!("backplane-test-owner-{}", std::process::id());
+        assert!(!super::ipc::served_by_me(&name));
+        let _l = super::ipc::bind(&name).unwrap();
+        assert!(super::ipc::served_by_me(&name));
     }
 }
 

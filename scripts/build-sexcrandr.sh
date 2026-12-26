@@ -170,9 +170,12 @@ fi
 # 4. Configure and build native/sexcrandr_wgpu
 BUILD=${SEXCRANDR_BUILD_DIR:-"$CACHE/sexcrandr-wgpu-build"}
 RPATH=OFF
-[ "$UNAME_S" != Linux ] || RPATH=ON
+case "$UNAME_S" in Linux|Darwin) RPATH=ON;; esac
+# Use the built-in stb PNG writer on packaged Macs to avoid a Homebrew dylib.
+PNG_FLAGS=
+[ "$UNAME_S" != Darwin ] || PNG_FLAGS=-DCMAKE_DISABLE_FIND_PACKAGE_PNG=ON
 # shellcheck disable=SC2086
-cmake -S native/sexcrandr_wgpu -B "$BUILD" $GEN -DCMAKE_BUILD_WITH_INSTALL_RPATH="$RPATH" -DCMAKE_BUILD_TYPE=Release \
+cmake -S native/sexcrandr_wgpu -B "$BUILD" $GEN $PNG_FLAGS -DCMAKE_BUILD_WITH_INSTALL_RPATH="$RPATH" -DCMAKE_BUILD_TYPE=Release \
   -DWGPU_ROOT="$WGPU" \
   ${OIDN:+-DOIDN_ROOT="$OIDN"} \
   -DHDRIS_SRC_DIR="$HDRIS" \
@@ -192,7 +195,6 @@ rm -rf "$LIB_OUT" && mkdir -p "$LIB_OUT"
 if [ "$UNAME_S" = "Darwin" ]; then
   cp -a "$WGPU/lib"/libwgpu_native*.dylib "$LIB_OUT/" 2>/dev/null || true
   [ -n "$OIDN" ] && [ -d "$OIDN/lib" ] && cp -a "$OIDN/lib"/libOpenImageDenoise*.dylib "$OIDN/lib"/libtbb*.dylib "$LIB_OUT/" 2>/dev/null || true
-  install_name_tool -add_rpath "@loader_path/sexcrandr-lib" "$OUT" 2>/dev/null || true
   for dylib in "$LIB_OUT"/libwgpu_native.dylib; do
     [ -f "$dylib" ] && install_name_tool -id "@rpath/$(basename "$dylib")" "$dylib" 2>/dev/null || true
   done

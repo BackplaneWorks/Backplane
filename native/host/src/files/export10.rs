@@ -68,6 +68,9 @@ async fn project_export(home: &str, pro: &str, cli: &str, anyway: bool, expected
 }
 /// KExport.export: `anyway` accepts the reported changes (a person's when `expected` is the report they saw, an agent's outright)
 pub async fn export(rt: &ipc::Env, home: &str, pro: &str, anyway: bool, expected: &str, agent: bool) -> J {
+    if let Some(why) = super::kicad::blood::lacks(&rt.cli, "KiCad 10 export").filter(|_| !rt.caps.iter().any(|c| c == "export-v10")) {
+        return J::obj(&[("kicad", J::str(&rt.status)), ("export10", J::str("unavailable")), ("text", J::str(&why))])
+    }
     if rt.status != "ok" || !rt.caps.iter().any(|c| c == "export-v10") {
         return J::obj(&[("kicad", J::str(&rt.status)), ("export10", J::str("unavailable")), ("text", J::str("KiCad 10 export needs a healthy Backplane KiCad runtime with export-v10 capability."))])
     }

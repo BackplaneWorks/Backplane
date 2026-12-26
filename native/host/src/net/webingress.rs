@@ -56,9 +56,20 @@ mod tests {
     }
     #[test]
     fn terminal_lazy_assets_require_paired_session() {
-        for path in ["/assets/terminal.js", "/assets/xterm.css", "/assets/editor.js", "/assets/usage-chart.js"] {
+        for path in ["/assets/terminal.js", "/assets/xterm.css", "/assets/editor.js", "/assets/kicad-editor.js", "/assets/solid3d.js", "/assets/usage-chart.js"] {
             assert!(static_asset(path, false).is_none(), "{path} must require pairing");
             assert!(static_asset(path, true).is_some(), "{path} must be served when paired");
+        }
+    }
+    /// A chunk split out of app.js that is not on the allowlist 404s on a real hub, and the page that wanted it stays empty.
+    #[test]
+    fn every_built_script_is_served_when_paired() {
+        for e in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/dist/assets")).unwrap() {
+            let name = e.unwrap().file_name().into_string().unwrap();
+            // wasm.js belongs to wasm.html, which the hub does not serve
+            if name.ends_with(".js") && name != "wasm.js" {
+                assert!(static_asset(&format!("/assets/{name}"), true).is_some(), "/assets/{name} is built but not served");
+            }
         }
     }
 
@@ -1448,6 +1459,9 @@ fn static_asset_built(path: &str, paired: bool) -> Option<Asset> {
         "/assets/terminal.js" if paired => asset!("application/javascript", "assets/terminal.js"),
         // the Files page's editor (CodeMirror 6, MIT), loaded when a text file first opens
         "/assets/editor.js" if paired => asset!("application/javascript", "assets/editor.js"),
+        // the KiCad editor and the mechanical 3D viewer, loaded when one first opens
+        "/assets/kicad-editor.js" if paired => asset!("application/javascript", "assets/kicad-editor.js"),
+        "/assets/solid3d.js" if paired => asset!("application/javascript", "assets/solid3d.js"),
         // the usage charts of Settings, Accounts, loaded when that page first opens
         "/assets/usage-chart.js" if paired => asset!("application/javascript", "assets/usage-chart.js"),
         "/assets/xterm.css" if paired => asset!("text/css", "assets/xterm.css"),

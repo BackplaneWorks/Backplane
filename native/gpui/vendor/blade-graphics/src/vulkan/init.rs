@@ -305,6 +305,15 @@ unsafe fn inspect_adapter(
 
 impl super::Context {
     pub unsafe fn init(desc: crate::ContextDesc) -> Result<Self, NotSupportedError> {
+        // Opt-in stage durations for the standalone startup benchmark.
+        let mut stamp = std::env::var_os("KB_PROFILE_GPU").map(|_| std::time::Instant::now());
+        let mut stage = |name: &str| {
+            if let Some(start) = stamp.as_mut() {
+                let ms = start.elapsed().as_secs_f64() * 1000.0;
+                eprintln!(r#"{{"timing":"{name}","ms":{ms:.3}}}"#);
+                *start = std::time::Instant::now();
+            }
+        };
         let entry = match ash::Entry::load() {
             Ok(entry) => entry,
             Err(err) => {
@@ -363,6 +372,7 @@ impl super::Context {
             .map(|ext_prop| ffi::CStr::from_ptr(ext_prop.extension_name.as_ptr()))
             .collect::<Vec<_>>();
 
+        stage("vk_discovery");
         let core_instance = {
             let mut create_flags = vk::InstanceCreateFlags::empty();
 
@@ -429,6 +439,7 @@ impl super::Context {
                 .map_err(super::PlatformError::Init)?
         };
 
+        stage("vk_instance");
         let instance =
             super::Instance {
                 _debug_utils: ext::debug_utils::Instance::new(&entry, &core_instance),
@@ -462,6 +473,7 @@ impl super::Context {
             .ok_or_else(|| NotSupportedError::NoSupportedDeviceFound)?;
 
         log::debug!("Adapter {:#?}", capabilities);
+        stage("vk_physical");
         let mut min_buffer_alignment = 1;
         if let Some(ref rt) = capabilities.ray_tracing {
             min_buffer_alignment = min_buffer_alignment.max(rt.min_scratch_buffer_alignment);
@@ -570,6 +582,7 @@ impl super::Context {
                 .map_err(super::PlatformError::Init)?
         };
 
+        stage("vk_device");
         let device = super::Device {
             swapchain: if desc.presentation {
                 Some(khr::swapchain::Device::new(&instance.core, &device_core))
