@@ -321,7 +321,9 @@ is heard twice (a hub from before `at` answers `ok`: there it is not sent again)
 A stop waits for the sound: the window ends its recorder at once and tells the
 hub as its last request starts. The hub closes the sound 3 s after the last of it
 came (a client that sends `at` may be silent longer), and 15 s after the stop
-whatever still comes: a client that goes on recording is not listened to. Sound
+whatever still comes: a client that goes on recording is not listened to. One
+without `at` that was stopped elsewhere may not know it: its sound closes 3 s
+after the stop, whatever still comes. Sound
 that comes later is answered 409, never `ok`. A stop that did not come from the
 client that records (another window, Settings) is told to it as `{"t":"voice",
 "ev":"stop","thread"}`: it ends its recorder. The window also ends it when the

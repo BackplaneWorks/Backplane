@@ -165,13 +165,14 @@ async fn upload(r: &Rig, target: &str, body: &[u8]) -> (String, String) {
 }
 /// Every way a session ends or is stopped. `sends`: a client records, and its sound goes on coming whatever happens, as from one that does not hear the stop; else the hub records.
 struct Way { name: &'static str, sends: Sends, always: bool, end: End, /** seconds after the stop when the sound is closed, and heard until then (0: at once, or as soon as the hub sees it) */ closes: u64 }
-#[derive(Clone, Copy, PartialEq)] enum Sends { At, Plain, /** without `at`, for 4 s after the stop */ Brief, /** one request without an end */ Endless, Hub }
+#[derive(Clone, Copy, PartialEq)] enum Sends { At, /** `at`, and the first request 2 s after the stop */ AtLate, Plain, /** without `at`, for 4 s after the stop */ Brief, /** one request without an end */ Endless, Hub }
 #[derive(Clone, Copy, PartialEq)] enum End { /** at the client that records */ Stop, /** at another client */ Other, /** always-on switched off there, in Settings */ Settings, /** its last request */ Last, Gone, HelperDies, /** always-on, Backplane in the background */ Paused }
 #[tokio::test(flavor = "multi_thread")] async fn every_way_a_session_ends_ends_it_while_sound_still_comes() {
     use {End::*, Sends::*};
     let ways = [("stop", At, false, Stop, 15), ("stop, without at", Plain, false, Stop, 15), ("stop, without at, and the sound ends", Brief, false, Stop, 7), ("stop in the middle of a request", Endless, false, Stop, 15),
-        ("stopped at another client", At, false, Other, 15), ("always-on muted", At, true, Stop, 15), ("always-on stopped at another client", At, true, Other, 15), ("always-on off in Settings", At, true, Settings, 15),
-        ("always-on off in Settings, without at", Plain, true, Settings, 15), ("the last request", At, false, Last, 0), ("the client is gone", At, false, Gone, 0), ("the client is gone in the middle of a request", Endless, false, Gone, 0),
+        ("stopped at another client", At, false, Other, 15), ("stopped at another client before its first request", AtLate, false, Other, 15),
+        ("stopped at another client, without at", Plain, false, Other, 3), ("stopped at another client in the middle of a request, without at", Endless, false, Other, 3), ("always-on muted", At, true, Stop, 15), ("always-on stopped at another client", At, true, Other, 15), ("always-on off in Settings", At, true, Settings, 15),
+        ("always-on off in Settings, without at", Plain, true, Settings, 3), ("the last request", At, false, Last, 0), ("the client is gone", At, false, Gone, 0), ("the client is gone in the middle of a request", Endless, false, Gone, 0),
         ("the helper dies", At, false, HelperDies, 0), ("the hub records: stop", Hub, false, Stop, 0), ("the hub records: stopped at another client", Hub, false, Other, 0), ("the hub records: off in Settings", Hub, true, Settings, 0),
         ("the hub records: the client is gone", Hub, false, Gone, 0), ("the hub records: the helper dies", Hub, false, HelperDies, 0), ("the hub records: paused", Hub, true, Paused, 0)].map(|(name, sends, always, end, closes)| Way { name, sends, always, end, closes });
     let _g = ONE.lock().await; let mut rigs = vec![];
@@ -196,9 +197,9 @@ async fn ends(w: &Way, mut r: Rig, p: &str, pid: &str) -> Option<String> {
     }); }
     let bytes = |r: &Rig| r.v.st.lock().unwrap().live.as_ref().map(|l| l.got.lock().unwrap().bytes);
     let mut at = 0; let mut send = async |r: &Rig, end: &str| {
-        if matches!(w.sends, Sends::At | Sends::Plain | Sends::Brief) { let t = if w.sends == Sends::At { format!("{p}&at={at}{end}") } else { p.to_string() }; upload(r, &t, &[0; 6400]).await; at += 6400; }
+        if matches!(w.sends, Sends::At | Sends::AtLate | Sends::Plain | Sends::Brief) { let t = if matches!(w.sends, Sends::At | Sends::AtLate) { format!("{p}&at={at}{end}") } else { p.to_string() }; upload(r, &t, &[0; 6400]).await; at += 6400; }
         if w.sends == Sends::Endless { let b = bytes(r); comes(|| bytes(r) != b || !r.hears()).await; } tokio::time::sleep(Duration::from_millis(20)).await };
-    for _ in 0..3 { send(&r, "").await } if !runs() { return Some(format!("it ended before it was stopped: {}", r.v.view("t1"))) }
+    if w.sends != Sends::AtLate { for _ in 0..3 { send(&r, "").await } } if !runs() { return Some(format!("it ended before it was stopped: {}", r.v.view("t1"))) }
     let h = r.hub.rpc_for("bots.voice").unwrap(); let call = async |r: &Rig, client: u64, p: Value| { let a = h.call(&r.hub, &Caller { gen: "2".into(), client }, &json!(8), "bots.voice", &p).await.remove(0); assert_eq!(a["ok"], true, "{a}") };
     match w.end {
         End::Stop => call(&r, 1, json!({"op":"stop"})).await, End::Other => call(&r, 2, json!({"op":"stop"})).await,
@@ -213,7 +214,7 @@ async fn ends(w: &Way, mut r: Rig, p: &str, pid: &str) -> Option<String> {
     // the sound that comes is heard until `closes`, and then no more
     for t in 1..=w.closes {
         r.pass(1).await; if r.hears() != (t < w.closes) { return Some(format!("{t} s after the stop it {}", if r.hears() { "still listens" } else { "listens no more" })) }
-        if w.sends != Sends::Brief || t <= 4 { send(&r, "").await }
+        if match w.sends { Sends::Brief => t <= 4, Sends::AtLate => t >= 2, _ => true } { send(&r, "").await }
     }
     let t0 = Instant::now();
     while !r.over() || runs() { if t0.elapsed() > STUCK { return Some(format!("the session is {}, its helper {}", if r.over() { "over" } else { "live" }, if runs() { "listens" } else { "is gone" })) } send(&r, "").await }
