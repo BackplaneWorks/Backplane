@@ -3248,6 +3248,13 @@ gpui.the.hub.could.not.save	The hub could not save this pairing. Try again.	ハ�
 gpui.the.hub.could.not.be	The hub could not be reached. Check the address and that this machine has a route to it.	ハブに接続できませんでした。アドレスと、このマシンからハブへの経路を確認してください。	No se pudo alcanzar el hub. Comprueba la dirección y que esta máquina tenga ruta hasta él.
 gpui.pair.pairing.with	Pairing with {origin}…	{origin} とペアリング中…	Vinculando con {origin}…
 gpui.this.pairing.could.not.be	This pairing could not be saved here.	このペアリングをここに保存できませんでした。	Esta vinculación no se pudo guardar aquí.
+gpui.close.ask	Save changes before closing?	閉じる前に変更を保存しますか？	¿Guardar los cambios antes de cerrar?
+gpui.close.unsaved	Not everything was saved	一部を保存できませんでした	No se pudo guardar todo
+gpui.close.saveall	Save all	すべて保存	Guardar todo
+gpui.close.discard	Discard	破棄	Descartar
+gpui.close.noanswer	The KiCad editor does not answer.	KiCad エディターが応答しません。	El editor de KiCad no responde.
+gpui.close.otherhub	Restart Backplane to use the other hub.	別のハブを使うには Backplane を再起動してください。	Reinicia Backplane para usar el otro hub.
+gpui.close.paired	Paired. Restart Backplane to use it.	ペアリングしました。使うには Backplane を再起動してください。	Vinculado. Reinicia Backplane para usarlo.
 gpui.could.not.restart	Could not restart: {why}	再起動できませんでした: {why}	No se pudo reiniciar: {why}
 gpui.pair.with.this.hub	Pair with this hub?	このハブとペアリングしますか？	¿Vincular con este hub?
 gpui.a.link.opened.this.pair	A link opened this. Pair only with a hub you know.	リンクから開かれました。知っているハブとだけペアリングしてください。	Un enlace abrió esto. Vincula solo con un hub que conozcas.
