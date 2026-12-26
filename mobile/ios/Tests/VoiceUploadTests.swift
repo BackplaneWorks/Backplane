@@ -62,14 +62,28 @@ for old in [false, true] {
         }
     }
     job { let h = Hub(old: old, trouble: .noAnswer), t = await dictate(6, h); check(t.got == sound(6) && (t.lost > 0) == old && h.tells == 1, "an answer that never came puts nothing in twice, old \(old)", (t.got.count, t.lost, h.tells)) }
-    job { let h = Hub(old: old), t = await dictate(6, h); check(t.got == sound(6) && h.requests <= 31 && t.late < 1.5, "a quick line: a request per 200 ms, and the end at once, old \(old)", (h.requests, t.late)) }
+    job { let h = Hub(old: old), t = await dictate(6, h); check(t.got == sound(6) && h.requests <= 31, "a quick line: a request per 200 ms, old \(old)", h.requests) }
+    job { // the end comes while the loop sleeps for want of sound. One that slept on would be late every time, a pause of the test only makes some late: the quickest of five
+        var quickest = 99.0
+        for _ in 0..<5 {
+            let h = Hub(old: old); var over = false; let u = VoiceUpload(post: h.answer, tell: { h.stopped = beat() }, off: {}, done: { _, _ in over = true })
+            u.add(sound(0.2)); u.address(); u.start(); await one(u) { h.got.count == 6400 }; await life(0.5); let t = beat(); u.end(); await one(u) { over }; quickest = min(quickest, beat() - t)
+        }
+        check(quickest < 1.5, "the end at once, old \(old)", quickest)
+    }
     job { // half of a sample at the end must not turn into empty requests without a pause (an older hub answers each "ok")
         let h = Hub(old: old), all = sound(1) + [7]; var lost: Int?
         let u = VoiceUpload(post: h.answer, tell: { h.stopped = beat() }, off: {}, done: { l, _ in lost = l }); u.add(all); u.end(); u.address(); u.start(); await one(u) { lost != nil }
         check(lost == 0 && h.got == all && h.requests == 1, "half a sample at the end is the end, old \(old)", (h.requests, lost ?? -1))
     }
 }
-job { let h = Hub(rtt: 0.12, trouble: .over), t = await dictate(6, h); check(t.lost == 0 && t.over, "what was on its way as the hub ended it is no loss", t.lost) }
+// the hub's answer ends the session while exactly `waits` bytes are unsent or in flight: by amount, not by the clock, so a pause of the test changes nothing
+for (waits, want) in [(6400, 0), (VoiceUpload.last - 2, 0), (VoiceUpload.last, VoiceUpload.last), (96_000, 96_000)] {
+    job { var n = 0, lost: Int?, over = false; weak var up: VoiceUpload?
+    let u = VoiceUpload(post: { _, b in n += 1; up?.add(Data(count: n == 1 ? 6400 : waits - b.count)); return n == 1 ? .got(status: 200, has: b.count) : .got(status: 404, has: nil) }, tell: nil, off: {}, done: { lost = $0; over = $1 })
+    up = u; u.add(Data(count: 6400)); u.address(); u.start(); await one(u) { lost != nil }
+    check(lost == want && over && n == 2, "what was on its way as the hub ended it is no loss, a second or more is: \(waits)", (lost ?? -1, over, n)) }
+}
 job { let h = Hub(rtt: 1, trouble: .over), t = await dictate(6, h); check(t.lost > 0 && t.over && h.tells == 1, "a session that ended under it is said", (t.lost, t.over, h.tells)) }
 job {
     let t0 = beat(); var off: Double?, lost: Int?
@@ -85,9 +99,9 @@ for (n, want) in [(6000, 0), (64_000, 64_000)] {
 }
 // the connection is gone: a request that a dead line swallowed comes back much later, and nobody hears of it
 for (ended, late) in [(true, VoiceUpload.Answer.broke(sent: true)), (false, .broke(sent: true)), (true, .got(status: 404, has: nil))] {
-    job { var said = 0, requests = 0, back = false
-    let u = VoiceUpload(patience: .init(deaf: 0, again: 0.02), post: { _, _ in requests += 1; await withCheckedContinuation { k in DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { k.resume() } }; back = true; return late }, tell: { said += 1 }, off: { said += 1 }, done: { _, _ in said += 1 })
-    u.add(sound(2)); u.address(); if ended { u.end() }; u.start(); while requests == 0 { await life(0.02) }; let before = said; u.drop(); await one(u) { back }; await life(1.5)
+    job { var said = 0, requests = 0, back = false, line: CheckedContinuation<Void, Never>?
+    let u = VoiceUpload(patience: .init(deaf: 0, again: 0.02), post: { _, _ in requests += 1; await withCheckedContinuation { line = $0 }; back = true; return late }, tell: { said += 1 }, off: { said += 1 }, done: { _, _ in said += 1 })
+    u.add(sound(2)); u.address(); if ended { u.end() }; u.start(); while line == nil { await life(0.02) }; let before = said; u.drop(); line?.resume(); await one(u) { back }; await life(1.5)
     check(back && requests == 1 && said == before, "an upload let go says nothing later, ended \(ended)", (requests, said, before)) }
 }
 do { // always-on starts again when the hub has no session for this phone and no last words are on their way
