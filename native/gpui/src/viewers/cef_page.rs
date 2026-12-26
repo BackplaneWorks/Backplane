@@ -466,7 +466,7 @@ impl Render for CefPage {
                     .on_click(cx.listener(|this, _, _, cx| { this.status.clear(); cx.notify(); }))))
         });
         div().id("cef-page").size_full().flex().flex_col().bg(c("bg")).child(header).child(strip).child(self.tools.clone()).children(notice)
-            .child(div().id("cef-view").flex_1().relative().overflow_hidden().cursor(cursor_of(cursor)).track_focus(&focus).key_context("CefPage")
+            .child(div().id("cef-view").flex_1().relative().overflow_hidden().cursor(cursor_of(cursor)).track_focus(&focus)
                 .child(canvas(move |b, window, _| {
                     *bounds.lock().unwrap() = Some(b);
                     // windowed: where the pane is in this frame (after_frame puts Chromium's window there); a hitbox, so a cached replay keeps it
@@ -493,7 +493,7 @@ impl Render for CefPage {
                     let (dx, dy) = match e.delta { ScrollDelta::Pixels(p) => (f32::from(p.x), f32::from(p.y)), ScrollDelta::Lines(l) => (l.x * 40.0, l.y * 40.0) };
                     if let Some(t) = this.tab() { t.wheel(x, y, Self::mods(&e.modifiers, 0), dx as i32, dy as i32); }
                 }))
-                .key_context("Viewer").on_key_down(cx.listener(|this, e, w, cx| this.key_down(e, w, cx)))
+                .key_context("CefPage Viewer").on_key_down(cx.listener(|this, e, w, cx| this.key_down(e, w, cx)))
                 .on_key_up(cx.listener(|this, e, w, _| this.key_up(e, w))))
             .children(self.popup.as_ref().map(|menu|{
                 let origin=self.bounds.lock().unwrap().map(|b|b.origin).unwrap_or_default();
