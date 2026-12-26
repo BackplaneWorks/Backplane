@@ -93,9 +93,25 @@ quiet). The one exception: a warning that repeats the last warning of its kind w
 once. A failing commit warns at the first turn, not at every turn.
 
 `snapshot::restore` first snapshots the current state (`<n>-before-restore`). It then writes every file of the snapshot, removes the
-files that were added since (ignored and huge files are in neither snapshot, so they are never touched), and snapshots the result
+files that were added since (ignored files are in neither snapshot, so they are never touched), and snapshots the result
 (`<n>-restored`). That last snapshot is a new commit on the branch in Backplane's own repository, and on the ref otherwise. Nothing is
 lost either way. A running turn is not restored under.
+
+A restore is done whole or not at all (`files/swap.rs`). The files it needs are first written to `<git dir>/backplane-undo`. Then the old
+ones are moved there and the new ones moved in, and at the first step that fails every step is taken back. If a file cannot be moved back,
+the message names it and the snapshot that has it.
+
+A file that goes through a filter in the repository's own git config is left alone while it is the same in both snapshots. The hub does not run
+such filters, so a snapshot has either the file as it was on disk (the hub stored it) or the text the filter made of it (the person's git stored
+it). Only the first can be put back, and the tree does not tell which it is. So in such a repository the last line of the message says it:
+`Backplane-Filtered-Files-Held-As-On-Disk: [["<path>","<blob id>"],...]`, with every filtered file whose bytes on disk were those of its blob when
+the snapshot was taken (or `"too many"`, over 300). When the snapshot is a commit of the branch, the ref names a commit of its own on top of
+it with this line and the same tree; the branch never gets the line. A changed file with a filter is restored when the snapshot lists it with that
+blob and the file as it is now is held the same way. Otherwise nothing is restored, and the message names the file and says why. A snapshot from
+before this line existed is refused in the same way when such a file changed.
+
+A file over 50 MB is in no snapshot as it is on disk, so a restore never replaces or removes one. It is named: `Left as they are, over 50 MB
+each: ...`. The rest is restored.
 
 ## Setup: Git
 
