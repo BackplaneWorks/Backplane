@@ -6,7 +6,7 @@
 FOOTPRINT is a part of the first project's board, which the person turns. SHEET is a sub-sheet of the second project that nobody opens: an
 agent writes a text on it and does not save. Then the window is closed (or the Desktop is sent SIGTERM), and the question is answered.
 With KiCad's demos: ecc83/ecc83-pp.kicad_pro R1 video/video.kicad_pro graphic.kicad_sch"""
-import ctypes, os, re, subprocess, sys, tempfile, threading, time
+import ctypes, os, re, signal, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
 from PIL import Image
@@ -16,6 +16,7 @@ from blood_edit_e2e import Hub, check, failed, remove_scratch
 from blood_refill_e2e import blocks
 
 # x: the window is closed; term: SIGTERM; away: another page is shown first; ro, rw: the folder takes no save, and takes it again
+# busy: quit, while the Desktop does nothing for 5 s
 # quit: Quit in the hub's tray menu; hub-runs: that quit was dropped; hub-ended: it was not; turn: an agent starts to work; worked: undisturbed
 CASES = {
     "save": ("person", "x asked kept cancel runs kept x asked save ended saved"),
@@ -28,6 +29,7 @@ CASES = {
     "agent-discard": ("agent", "away x asked discard ended kept"),
     "nothing": ("none", "x ended kept"),
     "tray": ("agent", "turn quit asked hub-runs quit asked cancel runs hub-runs worked kept quit asked save ended saved hub-ended"),
+    "tray-busy": ("agent", "busy asked kept cancel runs hub-runs busy asked save ended saved hub-ended"),
     "tray-discard": ("agent", "quit asked discard ended kept hub-ended"),
     "tray-nothing": ("none", "quit ended kept hub-ended"),
     # the person's edit in the first project, whose editor then leaves the screen for the second one's, where the agent edits
@@ -136,7 +138,7 @@ def run(name, project, thing, other=None):
         copy_project(other[0], out / other[0].stem)
         folders.append(out / other[0].stem)
     (out / ".fresh").touch()  # a home that keeps an intended quit in `.stopped`
-    tray = Tray(out) if "quit" in steps else None
+    tray = Tray(out) if {"quit", "busy"} & {*steps} else None
     hub, desk = Hub(out, folders, **(tray.env if tray else {})), None
     try:
         away = [*({"shot": f"here-{n}"} for n in range(12)), {"click": "rail:Files"}, {"wait": 1500}, {"shot": "away"}] if "away" in steps else []
@@ -185,6 +187,12 @@ def run(name, project, thing, other=None):
         for step in steps:
             if step == "quit":
                 tray.quit(hub)
+                began = time.monotonic()
+            elif step == "busy":
+                app.send_signal(signal.SIGSTOP)
+                tray.quit(hub)
+                time.sleep(5)
+                app.send_signal(signal.SIGCONT)
                 began = time.monotonic()
             elif step == "hub-runs":
                 time.sleep(2)
