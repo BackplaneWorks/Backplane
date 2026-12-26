@@ -204,7 +204,7 @@ mod tests {
     /// 18.0 did not save a sheet on Windows whose folder was named with `\`.
     #[test]
     fn a_save_writes_the_folder_as_the_engine_does() {
-        let at = std::env::temp_dir().join(format!("bp-unsaved-{}", std::process::id()));
+        let at = crate::tmp::dir("unsaved");
         let real = at.join("real");
         std::fs::create_dir_all(real.join("sub")).unwrap();
         let project = real.canonicalize().unwrap().join("video.kicad_pro");
@@ -224,14 +224,13 @@ mod tests {
         let mut want = [other, real];
         want.sort();
         assert_eq!(both, want, "two names of the folder are two requests");
-        std::fs::remove_dir_all(at).unwrap();
     }
     /// BACKPLANE_KICAD_BLOOD=<package> cargo test the_engine_saves -- --ignored
     #[test]
     #[ignore = "needs the KiCad editor's package"]
     fn the_engine_saves_a_sheet_that_nobody_opened() {
         unsafe { kicad_blood_sys::load() }.unwrap();
-        let at = std::env::temp_dir().join(format!("bp-engine-saves-{}", std::process::id()));
+        let at = crate::tmp::dir("engine-saves");
         let head = |id: u32| format!(r#"(kicad_sch (version 20250114) (generator "eeschema") (uuid "00000000-0000-4000-8000-00000000000{id}") (paper "A4") (lib_symbols)"#);
         let sheet = r#"(sheet (at 50 50) (size 20 20) (uuid "00000000-0000-4000-8000-000000000003") (property "Sheetname" "x" (at 50 50 0)) (property "Sheetfile" "sub/x.kicad_sch" (at 50 70 0)))"#;
         for (name, linked) in [("plain", false), ("linked", true)] {
@@ -286,6 +285,5 @@ mod tests {
             assert!(changed().is_empty(), "{name}");
             assert!(std::fs::read_to_string(&file).unwrap().contains("UNOPENED"), "{name}");
         }
-        std::fs::remove_dir_all(at).unwrap();
     }
 }
