@@ -844,6 +844,24 @@ fn flood(gr: &Grid, starts: impl Iterator<Item = usize>, tracks: impl Fn(usize) 
     Some(seen)
 }
 
+/// The items a point can be too near to, by where it is: each square of the box `bb` lists the items whose own box comes within their reach of
+/// it (how near a point may matter to them). An item not listed for a point is further from it than its reach, so it need not be measured.
+struct Near { x0: f64, y0: f64, side: f64, nx: usize, ny: usize, lists: Vec<Vec<u32>> }
+impl Near {
+    fn new(bb: (f64, f64, f64, f64), items: impl Iterator<Item = ((f64, f64, f64, f64), f64)>) -> Self {
+        let (w, h) = ((bb.2 - bb.0).max(0.0), (bb.3 - bb.1).max(0.0)); let side = (w * h / 40_000.0).sqrt().max(w.max(h) / 1_000.0).max(0.25);
+        let (nx, ny) = ((w / side) as usize + 1, (h / side) as usize + 1);
+        let mut near = Near { x0: bb.0, y0: bb.1, side, nx, ny, lists: vec![vec![]; nx * ny] };
+        for (i, (ib, reach)) in items.enumerate() { let m = reach + 0.001; // (over what rounding can do)
+            if ib.2 + m < bb.0 || ib.0 - m > bb.2 || ib.3 + m < bb.1 || ib.1 - m > bb.3 { continue }
+            let ((x0, y0), (x1, y1)) = (near.square(P(ib.0 - m, ib.1 - m)), near.square(P(ib.2 + m, ib.3 + m)));
+            for y in y0..=y1 { for x in x0..=x1 { near.lists[y * nx + x].push(i as u32) } } }
+        near
+    }
+    fn square(&self, p: P) -> (usize, usize) { ((((p.0 - self.x0) / self.side).max(0.0) as usize).min(self.nx - 1), (((p.1 - self.y0) / self.side).max(0.0) as usize).min(self.ny - 1)) }
+    fn at(&self, p: P) -> &[u32] { let (x, y) = self.square(p); &self.lists[y * self.nx + x] }
+}
+
 fn find(u: &mut Vec<usize>, mut i: usize) -> usize { while u[i] != i { u[i] = u[u[i]]; i = u[i] } i }
 
 /// Connect everything of `net` that is not connected yet, with tracks `o.width` wide that keep the clearance of the net's class (and
@@ -1106,9 +1124,13 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
         // and a little over it, and no corner is made sharper than a right angle
         let pb = pts.iter().fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |m, (p, _)| (m.0.min(p.0), m.1.min(p.1), m.2.max(p.0), m.3.max(p.1)));
         let by: Vec<&Item> = b.items.iter().filter(|it| it.net != net && it.kind != Kind::KeepVias && !matches!(it.shape, Shape::Zone(_)) && { let ib = it.shape.bbox(); ib.0 < pb.2 + cull && ib.2 > pb.0 - cull && ib.1 < pb.3 + cull && ib.3 > pb.1 - cull }).collect();
+        const ROOMS: [f64; 2] = [0.02, 0.003];
+        // each item's clearance (none to a keepout), and the few items near each point: a long way asks for millions of points
+        let gaps: Vec<Option<f64>> = by.iter().map(|it| (!matches!(it.kind, Kind::KeepTracks)).then(|| b.clr(clr, it))).collect();
+        let near = Near::new(pb, by.iter().zip(&gaps).map(|(it, c)| (it.shape.bbox(), o.width / 2.0 + c.map_or(0.0, |c| c + ROOMS[0]))));
         let free = |a: P, z: P, l: usize, extra: f64| { let k = (a.dist(z) / (g / 2.0)).ceil().max(1.0) as usize;
             (0..=k).all(|i| { let p = P(a.0 + (z.0 - a.0) * i as f64 / k as f64, a.1 + (z.1 - a.1) * i as f64 / k as f64);
-                gr.clear_of_zones(p, l) && by.iter().all(|it| it.layers & 1 << l == 0 || it.shape.dist_on(p, 1 << l) >= o.width / 2.0 + if matches!(it.kind, Kind::KeepTracks) { 0.0 } else { b.clr(clr, it) + extra } - 1e-6) }) };
+                gr.clear_of_zones(p, l) && near.at(p).iter().all(|i| { let it = by[*i as usize]; it.layers & 1 << l == 0 || it.shape.dist_on(p, 1 << l) >= o.width / 2.0 + gaps[*i as usize].map_or(0.0, |c| c + extra) - 1e-6 }) }) };
         let dirv = |p: P, q: P| { let d = q.sub(p); let n = d.len().max(1e-12); P(d.0 / n, d.1 / n) };
         let turn_ok = |u: Option<P>, v: P| u.map_or(true, |u| u.0 * v.0 + u.1 * v.1 >= -1e-6);
         let ways = |a: P, z: P| -> Vec<Vec<P>> { let (dx, dy) = (z.0 - a.0, z.1 - a.1);
@@ -1120,7 +1142,7 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
             while i + 1 < v.len() {
                 let prev = (out.len() >= 2).then(|| dirv(out[out.len() - 2], out[out.len() - 1])); let mut took = None;
                 // (first with a little room over the clearance; where the way itself has none, at the clearance)
-                'far: for extra in [0.02, 0.003] { let stride = ((v.len() - i) / 80).max(1); for j in (i + 2..v.len()).rev().step_by(stride) {
+                'far: for extra in ROOMS { let stride = ((v.len() - i) / 80).max(1); for j in (i + 2..v.len()).rev().step_by(stride) {
                     if out_of(o.deadline) { timed_out = true; break 'tight }
                     let after = (j + 1 < v.len()).then(|| dirv(v[j], v[j + 1]));
                     for w in ways(v[i], v[j]) { let mut a = v[i]; let mut u = prev; let mut ok = true;
@@ -2199,6 +2221,21 @@ mod tests {
         assert_eq!(windows(bb, Some((-100.0, -100.0, 100.0, 100.0)))[2], (-15.0, -15.0, 19.0, 15.0));
         assert_eq!(windows(bb, Some((-2.0, -2.0, 6.0, 2.0))).len(), 2, "an outline inside the 5 mm window: no wide try");
         assert_eq!(windows((0.0, 0.0, 60.0, 10.0), Some((-100.0, -100.0, 100.0, 100.0)))[2], (-30.0, -30.0, 90.0, 40.0));
+    }
+    /// Straightening measures only the items listed for a point: every item within its reach of the point is listed (so no answer changes),
+    /// for each kind of shape and at the box's own edges too, and most others are not.
+    #[test] fn the_items_near_a_point_miss_none_within_reach() {
+        let mut x = 0x9E37_79B9_7F4A_7C15u64; let mut r = move || { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x >> 11) as f64 / (1u64 << 53) as f64 };
+        for (w, h) in [(60.0, 40.0), (30.0, 0.0), (0.0, 0.0), (0.4, 90.0)] {
+            let bb = (-5.0, 3.0, -5.0 + w, 3.0 + h);
+            let items: Vec<(Shape, f64)> = (0..300).map(|k| { let c = P(bb.0 - 2.0 + (w + 4.0) * r(), bb.1 - 2.0 + (h + 4.0) * r()); let q = P(c.0 + 6.0 * r() - 3.0, c.1 + 6.0 * r() - 3.0);
+                (match k % 4 { 0 => Shape::Circle(c, 0.5 * r()), 1 => Shape::Capsule(c, q, 0.2 * r()), 2 => Shape::Rect(c, r(), 0.5 * r(), 360.0 * r(), 0.0), _ => Shape::Poly(vec![c, q, P(q.0, c.1)]) }, 0.1 + 0.5 * r()) }).collect();
+            let near = Near::new(bb, items.iter().map(|(s, m)| (s.bbox(), *m))); let (mut listed, mut within) = (0, 0);
+            for k in 0..2_000 { let (u, v) = match k % 10 { 0 => (0.0, r()), 1 => (1.0, r()), 2 => (r(), 0.0), 3 => (r(), 1.0), _ => (r(), r()) }; let p = P(bb.0 + w * u, bb.1 + h * v);
+                let list = near.at(p); listed += list.len();
+                for (i, (s, reach)) in items.iter().enumerate() { if s.dist(p) < *reach { within += 1; assert!(list.contains(&(i as u32)), "{p:?} is within {reach} of {s:?}") } } }
+            assert!(within > 200, "{within}"); if w * h > 1_000.0 { assert!(listed < 2_000 * 300 / 10, "{listed} listed") }
+        }
     }
     /// Route.budget: a deadline in the past stops the router at once with its word, one far off changes nothing, and a budget cut
     /// mid-net keeps the copper the earlier connections routed (Err's first field, which kicad_edit commits).
