@@ -128,6 +128,22 @@ async fn turn(hub: &Arc<Hub>, text: &str) -> Vec<Value> {
     ag.shutdown();
 }
 
+/// The last hub was killed in the middle of a restore: said once in its thread, nothing is done by itself, and `/restore` alone only puts the files back.
+#[tokio::test(flavor = "multi_thread")] async fn a_restore_cut_by_a_kill_is_said_in_its_thread_and_restore_puts_it_back() {
+    let bin = dir("sg-cut-bin"); script(&bin, "claude", DOER);
+    let (hub, ag, _home, work) = start("sg-cut", |w| {
+        std::fs::write(w.join("a.txt"), "one\n").unwrap(); git_out(w, &["init", "-q", "-b", "main"]); git_out(w, &["add", "."]); git_out(w, &["commit", "-qm", "mine"]);
+        let side = w.join(".git/backplane-undo"); std::fs::create_dir_all(side.join("o")).unwrap(); std::fs::rename(w.join("a.txt"), side.join("o/0")).unwrap(); // a.txt was moved aside, and then came the kill
+        std::fs::write(side.join("who"), T1).unwrap(); std::fs::write(side.join("o.steps"), "{\"what\":\"Aside\",\"at\":\"a.txt\",\"k\":0,\"is\":null}\n{\"what\":\"In\",\"at\":\"a.t").unwrap();
+        base_log(w, 1, "") }, |_| Cli::standin(&bin)).await;
+    let cut = |ev: &[Value]| ev.iter().filter(|e| is(e, "ActivityLogged") && e["thread"] == T1 && e["summary"].as_str().is_some_and(|s| s == "Backplane was stopped in the middle of a restore: 1 file is half way. /restore puts it back as before it.")).count();
+    let ev = until(&hub, 0, 20, |ev| cut(ev) > 0).await; assert_eq!(cut(&ev), 1, "{ev:?}"); assert!(!work.join("a.txt").exists(), "nothing is put back by itself");
+    ag.say_cut_restores().await; assert_eq!(cut(&log_from(&hub, 0).await), 1, "once, not at each start");
+    let from = len(&hub).await; assert_eq!(rpc(&hub, "turn.start", json!({"thread":T1,"text":"/restore"})).await["ok"], true);
+    let ev = log_from(&hub, from).await; assert!(ev.iter().any(|e| is(e, "ActivityLogged") && e["summary"].as_str().is_some_and(|s| s.starts_with("Put back 1 file of the restore"))), "{ev:?}");
+    assert_eq!(std::fs::read_to_string(work.join("a.txt")).unwrap(), "one\n"); assert!(!work.join(".git/backplane-undo").exists()); ag.shutdown();
+}
+
 /// Large deletions through KiCad's IPC succeed without refusal or approval asks (including on non-person / bot / restarted turns),
 /// while git snapshots capture the pre-edit and pre-delete states so rollback is always one commit away.
 #[tokio::test(flavor = "multi_thread")] async fn large_deletions_succeed_without_refusal_and_snapshot_before_delete() {

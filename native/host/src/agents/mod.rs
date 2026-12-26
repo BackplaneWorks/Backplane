@@ -244,6 +244,7 @@ impl Agents {
         let before_recover = now_s(); // the sidebar's look baseline: a turn this start's recovery cuts is after it, so it still shows (groupname.rs)
         ag.recover().await;
         crate::startup::mark("agents: recovered");
+        { let a = ag.clone(); tokio::spawn(async move { a.say_cut_restores().await }); }
         let _ = HANDLE.set(ag.clone()); hub.set_far_mcp(Arc::new(far::FarServe(Arc::downgrade(&ag)))); tasks::watch(&ag); if !crate::guard::safe() { let a = ag.clone(); tokio::spawn(async move { a.work_rearm().await; a.locks_start() }); } if !repair.is_empty() { let a = ag.clone(); tokio::spawn(async move { a.task_repair_run(repair).await }); }
         hub.register_rpc(Arc::new(Rpc(ag.clone())));
         if let Some(d) = crate::term::driver::get(&hub) {
