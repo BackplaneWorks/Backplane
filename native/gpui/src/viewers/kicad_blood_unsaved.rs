@@ -40,8 +40,8 @@ pub(super) fn save_all(open: &[Open], cx: &mut App) -> Result<(), String> {
     said.extend(unsaved_files().iter().filter_map(|f| Document::open_shared(f).and_then(|mut d| d.save()).err()));
     match modified() {
         Ok(left) => {
-            for (project, _) in open.iter().filter(|(p, _)| left.iter().any(|f| sheet_of(f, p))) {
-                said.extend(ask("kiapi.common.commands.SaveDocument", &field(1, &whole_schematic(project)), SAVE).err());
+            for schematic in open.iter().flat_map(|(p, _)| schematics(&left, p)) {
+                said.extend(ask("kiapi.common.commands.SaveDocument", &field(1, &schematic), SAVE).err());
             }
         }
         Err(e) => said.push(e),
@@ -55,8 +55,8 @@ pub(super) fn kept_by_engine(project: &Path) -> bool {
 }
 
 fn under(file: &Path, project: &Path) -> bool {
-    let Some(folder) = project.parent() else { return false };
-    file.starts_with(folder) || file.canonicalize().ok().zip(folder.canonicalize().ok()).is_some_and(|(f, d)| f.starts_with(d))
+    let real = || Some(file.canonicalize().ok()?.starts_with(project.parent()?.canonicalize().ok()?));
+    folder_in(file, project).is_some() || real() == Some(true)
 }
 fn sheet_of(file: &Path, project: &Path) -> bool {
     file.extension().is_some_and(|e| e == "kicad_sch") && under(file, project)
@@ -72,10 +72,23 @@ fn listed(body: &[u8]) -> Option<Vec<PathBuf>> {
     v["documents"].as_array()?.iter().filter(|d| d["modified"] != false).map(|d| d["doc_id"].as_str().map(PathBuf::from)).collect()
 }
 
-/// A `DocumentSpecifier`: the project's schematic with all its sheets.
-fn whole_schematic(project: &Path) -> Vec<u8> {
-    let of = |s: Option<&std::ffi::OsStr>| s.unwrap_or_default().to_string_lossy().into_owned();
-    let project = [field(1, of(project.file_stem()).as_bytes()), field(2, of(project.parent().map(Path::as_os_str)).as_bytes())].concat();
+/// A `DocumentSpecifier` of this project's schematic, all its sheets, when one of them is `left` unsaved. The engine compares the folder
+/// letter by letter, and on Windows it writes `/` where we have `\`. So the folder is taken from the name the engine gave the sheet. Were
+/// sheets open under two names of the folder, there would be a request for each.
+fn schematics(left: &[PathBuf], project: &Path) -> Vec<Vec<u8>> {
+    let mut folders: Vec<&Path> = left.iter().filter(|f| sheet_of(f, project)).filter_map(|f| folder_in(f, project).or(project.parent())).collect();
+    folders.sort_by(|a, b| a.as_os_str().cmp(b.as_os_str()));
+    folders.dedup_by(|a, b| a.as_os_str() == b.as_os_str()); // a `Path` takes `\` and `/` for the same
+    folders.into_iter().map(|folder| whole_schematic(project, folder)).collect()
+}
+/// The project's folder, as it is written in this file's name.
+fn folder_in<'a>(file: &'a Path, project: &Path) -> Option<&'a Path> {
+    let folder = project.parent()?;
+    let real = folder.canonicalize().ok();
+    file.ancestors().skip(1).find(|d| *d == folder || real.is_some() && d.canonicalize().ok() == real)
+}
+fn whole_schematic(project: &Path, folder: &Path) -> Vec<u8> {
+    let project = [field(1, project.file_stem().unwrap_or_default().to_string_lossy().as_bytes()), field(2, folder.to_string_lossy().as_bytes())].concat();
     [vec![1 << 3, 1], field(5, &project)].concat() // type = DOCTYPE_SCHEMATIC, project
 }
 
@@ -173,13 +186,106 @@ mod tests {
         assert_eq!(list("{}"), None);
         assert_eq!(listed(b""), None);
     }
+    fn folders(left: &[PathBuf], project: &Path) -> Vec<String> {
+        let of = |spec: Vec<u8>| {
+            assert_eq!(spec[..2], [8, 1]);
+            let named = part(&spec, 5).unwrap();
+            assert_eq!(part(named, 1), Some(&b"video"[..]));
+            String::from_utf8(part(named, 2).unwrap().to_vec()).unwrap()
+        };
+        schematics(left, project).into_iter().map(of).collect()
+    }
     #[test]
     fn a_save_names_the_project() {
-        let spec = whole_schematic(Path::new("/p/video/video.kicad_pro"));
-        assert_eq!(spec[..2], [8, 1]);
-        let project = part(&spec, 5).unwrap();
-        assert_eq!((part(project, 1), part(project, 2)), (Some(&b"video"[..]), Some(&b"/p/video"[..])));
-        assert!(sheet_of(Path::new("/p/video/sub/x.kicad_sch"), Path::new("/p/video/video.kicad_pro")));
-        assert!(!sheet_of(Path::new("/p/video2/x.kicad_sch"), Path::new("/p/video/video.kicad_pro")));
+        let project = Path::new("/p/video/video.kicad_pro");
+        assert_eq!(folders(&["/p/video/sub/x.kicad_sch".into(), "/p/video/y.kicad_sch".into()], project), ["/p/video"], "once");
+        assert!(folders(&["/p/video2/x.kicad_sch".into(), "/p/video/video.kicad_pcb".into()], project).is_empty());
+    }
+    /// 18.0 did not save a sheet on Windows whose folder was named with `\`.
+    #[test]
+    fn a_save_writes_the_folder_as_the_engine_does() {
+        let at = std::env::temp_dir().join(format!("bp-unsaved-{}", std::process::id()));
+        let real = at.join("real");
+        std::fs::create_dir_all(real.join("sub")).unwrap();
+        let project = real.canonicalize().unwrap().join("video.kicad_pro");
+        let slashes = |p: &Path| p.to_str().unwrap().replace('\\', "/");
+        #[cfg(unix)]
+        let other = {
+            std::os::unix::fs::symlink(&real, at.join("link")).unwrap();
+            at.join("link").to_str().unwrap().to_owned()
+        };
+        #[cfg(windows)]
+        let other = slashes(&real).to_lowercase();
+        let left = [format!("{other}/sub/x.kicad_sch").into(), format!("{other}/y.kicad_sch").into()];
+        assert_eq!(folders(&left, &project), [other.clone()]);
+        let real = if cfg!(windows) { slashes(&real) } else { real.to_str().unwrap().to_owned() };
+        let mut both = folders(&[left[0].clone(), format!("{real}/z.kicad_sch").into()], &project);
+        both.sort();
+        let mut want = [other, real];
+        want.sort();
+        assert_eq!(both, want, "two names of the folder are two requests");
+        std::fs::remove_dir_all(at).unwrap();
+    }
+    /// BACKPLANE_KICAD_BLOOD=<package> cargo test the_engine_saves -- --ignored
+    #[test]
+    #[ignore = "needs the KiCad editor's package"]
+    fn the_engine_saves_a_sheet_that_nobody_opened() {
+        unsafe { kicad_blood_sys::load() }.unwrap();
+        let at = std::env::temp_dir().join(format!("bp-engine-saves-{}", std::process::id()));
+        let head = |id: u32| format!(r#"(kicad_sch (version 20250114) (generator "eeschema") (uuid "00000000-0000-4000-8000-00000000000{id}") (paper "A4") (lib_symbols)"#);
+        let sheet = r#"(sheet (at 50 50) (size 20 20) (uuid "00000000-0000-4000-8000-000000000003") (property "Sheetname" "x" (at 50 50 0)) (property "Sheetfile" "sub/x.kicad_sch" (at 50 70 0)))"#;
+        for (name, linked) in [("plain", false), ("linked", true)] {
+            let mut folder = at.join(name);
+            std::fs::create_dir_all(folder.join("sub")).unwrap();
+            let project = folder.canonicalize().unwrap().join("video.kicad_pro");
+            std::fs::write(&project, "{}").unwrap();
+            std::fs::write(folder.join("video.kicad_sch"), format!("{}\n{sheet}\n)\n", head(1))).unwrap();
+            std::fs::write(folder.join("sub/x.kicad_sch"), format!("{}\n)\n", head(2))).unwrap();
+            if linked {
+                #[cfg(unix)]
+                {
+                    std::os::unix::fs::symlink(&folder, at.join(format!("{name}-link"))).unwrap();
+                    folder = at.join(format!("{name}-link"));
+                }
+                #[cfg(windows)]
+                {
+                    folder = folder.to_str().unwrap().to_lowercase().into();
+                }
+            }
+            let file = folder.join("sub").join("x.kicad_sch");
+            // the pane shows the schematic, and an agent reads the other sheet
+            let _root = Document::open_shared(&folder.join("video.kicad_sch")).unwrap();
+            // other tests have files in this engine too
+            let listed = |end: &str| {
+                let list = ask("kiapi.backplane.v2.ListDocuments", &field(1, b"{}"), LIST).unwrap();
+                let list: serde_json::Value = serde_json::from_slice(part(&list, 1).unwrap()).unwrap();
+                let ours = |d: &&serde_json::Value| d["doc_id"].as_str().is_some_and(|f| f.ends_with(end) && under(Path::new(f), &project));
+                list["documents"].as_array().unwrap().iter().find(ours).cloned().unwrap_or_else(|| panic!("{name}: no {end} in {list}"))
+            };
+            let root = PathBuf::from(listed("video.kicad_sch")["doc_id"].as_str().unwrap());
+            let sheet = [whole_schematic(&project, folder_in(&root, &project).unwrap()), field(3, &field(1, &field(1, b"00000000-0000-4000-8000-000000000003")))].concat();
+            ask("kiapi.common.commands.SaveDocumentToString", &field(1, &sheet), SAVE).unwrap();
+            let doc = listed("x.kicad_sch");
+            let text = r#"(text "UNOPENED" (exclude_from_sim no) (at 50.8 50.8 0) (effects (font (size 1.27 1.27))) (uuid "00000000-0000-4000-8000-000000000004"))"#;
+            let edit = serde_json::json!({"doc_id": doc["doc_id"], "base_seq": doc["seq"], "edits": [{"id": "00000000-0000-4000-8000-000000000004", "sexpr": text}]});
+            ask("kiapi.backplane.v2.AtomicCommit", &field(1, edit.to_string().as_bytes()), SAVE).unwrap();
+            let changed = || modified().unwrap().into_iter().filter(|f| under(f, &project)).collect::<Vec<_>>();
+            let left = changed();
+            assert_eq!(left.len(), 1, "{name}: {left:?}");
+            assert!(!std::fs::read_to_string(&file).unwrap().contains("UNOPENED"));
+            if cfg!(windows) {
+                let ours = project.parent().unwrap().to_str().unwrap().trim_start_matches(r"\\?\");
+                let said = ask("kiapi.common.commands.SaveDocument", &field(1, &whole_schematic(&project, Path::new(ours))), SAVE);
+                assert!(said.is_err_and(|e| e.contains("no handler")), "{name}: the folder as we write it is not known");
+            }
+            let asked = schematics(&left, &project);
+            assert_eq!(asked.len(), 1, "{name}");
+            for schematic in asked {
+                ask("kiapi.common.commands.SaveDocument", &field(1, &schematic), SAVE).unwrap_or_else(|e| panic!("{name}: {e}"));
+            }
+            assert!(changed().is_empty(), "{name}");
+            assert!(std::fs::read_to_string(&file).unwrap().contains("UNOPENED"), "{name}");
+        }
+        std::fs::remove_dir_all(at).unwrap();
     }
 }
