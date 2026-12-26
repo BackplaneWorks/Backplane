@@ -127,7 +127,7 @@ try {
       };
       try {
         await withBrowser(tls, async (context, origin) => {
-          for (const [route, file, type] of [['/assets/app.js', 'assets/app.js', 'application/javascript'], ['/assets/style.css', 'assets/style.css', 'text/css'], ['/assets/viewer-pane.js', 'assets/viewer-pane.js', 'application/javascript'], ['/assets/editor.js', 'assets/editor.js', 'application/javascript'], ['/assets/terminal.js', 'assets/terminal.js', 'application/javascript']]) {
+          for (const [route, file, type] of [['/assets/app.js', 'assets/app.js', 'application/javascript'], ['/assets/style.css', 'assets/style.css', 'text/css'], ['/assets/viewer-pane.js', 'assets/viewer-pane.js', 'application/javascript'], ['/assets/kicad-editor.js', 'assets/kicad-editor.js', 'application/javascript'], ['/assets/editor.js', 'assets/editor.js', 'application/javascript'], ['/assets/terminal.js', 'assets/terminal.js', 'application/javascript']]) {
             const body = await fs.readFile(new URL(file, DIST));
             await context.route(u => new URL(u).pathname === route, r => r.fulfill({ status: 200, contentType: type, body }));
           }
@@ -317,7 +317,19 @@ try {
             await canvas.waitFor({ timeout: 15000 });
             await page.waitForTimeout(1200);
             const click = (name) => tid('viewer-pane').getByRole('button', { name, exact: true }).click();
-            await click('✎ Mark up');
+            const toolbar = tid('kicad-editor-topbar');
+            const launch = toolbar.getByRole('button', { name: '✎ Mark up' });
+            await launch.waitFor();
+            const stage = pane.locator('.bp-v-stage');
+            await stage.evaluate(el => { el.style.maxWidth = '360px'; });
+            assert.ok((await toolbar.boundingBox()).width <= 360);
+            await tid('ke-fit').click();
+            await tid('ke-tab-layers').click();
+            await tid('ke-tab-layers').click();
+            await shot(page, kind + '-narrow-editor');
+            await launch.click();
+            await stage.evaluate(el => { el.style.maxWidth = ''; });
+            await toolbar.waitFor({ state: 'hidden' });
             const at = async (x, y) => {
               const b = await canvas.boundingBox();
               await page.mouse.move(b.x + x * b.width, b.y + y * b.height, { steps: 10 });
@@ -372,7 +384,8 @@ try {
             await page.waitForTimeout(250);
             await shot(page, 'app-' + kind + '-labels');
             await click('Send to thread');
-            await page.getByRole('button', { name: '✎ Mark up' }).waitFor({ timeout: 9000 });
+            await launch.waitFor({ timeout: 9000 });
+            await tid('ke-fit').click();
             await page.waitForTimeout(900);
             const messages = (await fs.readFile(path.join(home, 'events.jsonl'), 'utf8'))
               .split('\n')

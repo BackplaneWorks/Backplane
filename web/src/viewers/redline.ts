@@ -212,7 +212,14 @@ export class Redline {
       this.refresh();
     }
   }
+  private toolbar?: HTMLElement;
+  dock(toolbar?: HTMLElement) {
+    this.toolbar = toolbar;
+    if (!this.open && toolbar) toolbar.append(this.bar);
+    else if (this.bar.parentElement !== this.canvas.parentElement) this.canvas.before(this.bar);
+  }
   private refresh() {
+    this.dock(this.toolbar);
     const b = this.bar;
     b.replaceChildren();
     b.className = this.open ? "bp-mark" : "bp-mark bp-mark-launch";

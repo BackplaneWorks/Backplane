@@ -8,6 +8,8 @@
   grid-template-rows: auto auto 1fr auto;
   z-index: 6;
 }
+.bp-ke-topbar > .bp-mark-launch { position: static; max-height: none; }
+.bp-mark-active > .bp-ke-shell { display: none; }
 .bp-ke-topbar {
   grid-column: 1 / -1;
   grid-row: 1;
