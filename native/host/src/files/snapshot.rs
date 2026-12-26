@@ -451,7 +451,7 @@ async fn work_tree_with_status(
     non_big_bytes: u64,
 ) -> Result<(String, &'static str), String> {
     let keep = tag != "first";
-    let idx = format!("{gd}/backplane-snap-{}.index", if keep { "turn" } else { tag });
+    let own = git::free_index(format!("{gd}/backplane-snap-{}.index", if keep { "turn" } else { tag })).await; let idx = own.idx.clone(); // a killed hub's lock would fail every add
     let fail = |e: String| {
         if keep {
             let _ = std::fs::remove_file(&idx);
@@ -494,7 +494,7 @@ async fn work_tree_with_status(
         run_full_add(top, &idx, big).await.map_err(fail)?;
         mode = "full";
     }
-    if keep {
+    if keep && !own.beside {
         turn_stamps().lock().unwrap_or_else(|x| x.into_inner()).insert(idx.clone(), want_turn_stamp);
     }
     if !big.is_empty() {
@@ -526,7 +526,7 @@ async fn run_full_add(top: &str, idx: &str, big: &[String]) -> Result<(), String
 async fn work_tree(top: &str, tag: &str) -> Result<(String, Vec<String>), String> {
     let gd = git_dir_fast(top).await?;
     let keep = tag != "first";
-    let idx = format!("{gd}/backplane-snap-{}.index", if keep { "turn" } else { tag });
+    let own = git::free_index(format!("{gd}/backplane-snap-{}.index", if keep { "turn" } else { tag })).await; let idx = own.idx.clone(); // a killed hub's lock would fail every add
     let fail = |e: String| { if keep { let _ = std::fs::remove_file(&idx); } e };
     if !keep || !Path::new(&idx).exists() {
         let split = g_ro(top, &["config", "--bool", "core.splitIndex"]).await.out.trim() == "true";
@@ -982,6 +982,23 @@ mod tests {
         assert_eq!(g_ro(&top, &["show", &format!("{}:a.txt", snap_ref("t1", 2))]).await.out, "two\n");
         assert_eq!(g_ro(&top, &["show", &format!("{}:tracked.bin", snap_ref("t1", 2))]).await.out, "small\n", "tracked >BIG file keeps HEAD version");
         assert!(!files_of(&top, &snap_ref("t1", 2)).await.unwrap().contains("huge_untracked.bin"));
+    }
+    #[tokio::test] async fn a_lock_a_killed_hub_left_does_not_end_the_snapshots_before_a_turn() {
+        let d = crate::plat::tmp::dir("snap-left-lock"); let root = d.to_string_lossy().into_owned();
+        std::fs::write(d.join("a.txt"), "one").unwrap(); let top = ensure_repo(&root, None, false).await.unwrap().top;
+        let gd = git_dir_fast(&top).await.unwrap(); let lock = format!("{gd}/backplane-snap-turn.index.lock"); let mut turn = 0;
+        // a few files go one way, many the other
+        for files in [1, 60] { for old in [false, true] {
+            turn += 1; for i in 0..files { std::fs::write(d.join(format!("f{i}")), format!("{turn} {i}")).unwrap() }
+            std::fs::write(&lock, "half").unwrap();
+            if old { std::fs::OpenOptions::new().write(true).open(&lock).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(700)).unwrap() }
+            for off in [true, false] { let s = snapshot(&top, "th", &snap_ref("th", turn), "m", off).await.unwrap_or_else(|e| panic!("{files} files, old lock {old}: {e}"));
+                assert_eq!(g_ro(&top, &["show", &format!("{}:f{}", s.reference, files - 1)]).await.out, format!("{turn} {}", files - 1)); }
+            std::fs::write(d.join("f0"), format!("{turn} again")).unwrap(); let t = tree_now(&top, "review").await.unwrap();
+            assert_eq!(g_ro(&top, &["cat-file", "-p", &format!("{t}:f0")]).await.out, format!("{turn} again"));
+            assert_eq!(Path::new(&lock).exists(), !old, "a held one stays, an old one goes"); let _ = std::fs::remove_file(&lock);
+            let beside = std::fs::read_dir(&gd).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("backplane-snap-turn.index.")).count(); assert_eq!(beside, 0);
+        } }
     }
     #[tokio::test] async fn gitignore_update_drops_newly_ignored_untracked_file() {
         let d = crate::plat::tmp::dir("snap-gitignore");
