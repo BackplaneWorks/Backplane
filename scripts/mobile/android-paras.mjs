@@ -139,8 +139,9 @@ try {
 
   // streamer mode: as in a message
   await rpc("streamer.set", { on: true }); await Bun.sleep(1000);
-  await write("five", 900, 60); s = await until("the paragraph with a path", (s) => has(s, "The file is") && has(s, "Reply five.")); assert.ok(!(await isPosted("five")));
-  assert.ok(!has(s, "someone"), "the person's folder is hidden"); const masked = s.findLast((n) => n.text.includes("The file is")).text;
+  await write("five", 900, 60); const below = (s) => { const first = s.find((n) => n.text.includes("Reply five.")); return first && s.find((n) => n.text.includes("The file is") && n.t > first.t); }; // (an older reply names the file too)
+  s = await until("the paragraph with a path", (s) => Boolean(below(s))); assert.ok(!(await isPosted("five")));
+  assert.ok(!has(s, "someone"), "the person's folder is hidden"); const masked = below(s).text; assert.ok(masked.includes("~/board.txt"), masked);
   await posted("five"); await Bun.sleep(1000); s = screen(); assert.equal(s.findLast((n) => n.text.includes("The file is"))?.text, masked, "the message says the same"); assert.ok(!has(s, "someone"));
   await rpc("streamer.set", { on: false }); console.log(`ok   streamer mode: "${masked}"`);
 

@@ -2139,7 +2139,7 @@ struct DataThreadView: View {
         }
     }
 
-    private var messageList: some View {
+    private func messageList(follow: @escaping () -> Void) -> some View {
         ScrollView {
             // A VStack, not a LazyVStack: once a message with a picture and words was sent, the lazy stack's placement never settled
             // (the main thread at 100% in LazySubviewPlacements, no view of ours re-run, the screen frozen). A page is 40 entries with
@@ -2156,12 +2156,7 @@ struct DataThreadView: View {
                     case .fold(let f): DataFoldRow(client: client, thread: id, fold: f, openRuns: $openRuns).background { DRowMark(id: r.id, position: prependPosition) }.id(r.id)
                     }
                 }
-                if list.isEmpty && client.loadedThreads.contains(id) { Text(Tr.t("Start a conversation.")).dui(15).foregroundStyle(BackplaneDesign.dim).padding(.top, 40).frame(maxWidth: .infinity, alignment: .leading) }
-                else if list.isEmpty { DLoading(text: Tr.t(client.conn == .online ? "Loading…" : "Connecting to the hub…")).padding(.top, 40) }
-                if thread?.state == "working" { DWorkingRow() }
-                // Include the six-point inset in the scroll target so a later
-                // content-size clamp lands at the same offset as scrollTo.
-                Color.clear.frame(height: 7).id("end")
+                DThreadTail(client: client, thread: id, empty: list.isEmpty, working: thread?.state == "working", follow: follow)
             }
             .padding(.horizontal, 14).padding(.top, 10)
             .background(DPrependProbe(position: prependPosition))
@@ -2187,7 +2182,11 @@ struct DataThreadView: View {
 
     private var conversation: some View {
         ScrollViewReader { proxy in
-            messageList
+            messageList(follow: {
+                if ThreadScrollLogic.shouldAutoScrollToBottom(
+                    atEnd: atEnd, userScrolling: userScrolling, restoringAnchor: restoringAnchor, hasPendingAsk: asking
+                ) { toEnd(proxy) }
+            })
                 .environment(\.foldScroll, proxy)
                 .modifier(DStick(
                     position: prependPosition,
@@ -3392,6 +3391,40 @@ struct DataFoldRow: View {
                 }
             }
         }.accessibilityIdentifier("data.entry.tool")
+    }
+}
+
+/// What stands under a thread's messages: the reply still being written, or what an empty thread says; "Working…"; the end to scroll to.
+/// It alone reads `client.paras`, so a new paragraph does not run the thread's view, and every message in it, again.
+private struct DThreadTail: View {
+    let client: DataClient; let thread: String; let empty, working: Bool
+    let follow: () -> Void // more of the reply is here: a reader at the end stays there
+    var body: some View {
+        let paras = client.paras(thread)
+        VStack(alignment: .leading, spacing: 8) { // (as between the messages)
+            ForEach(paras) { DParaRow(client: client, thread: thread, para: $0) }
+            if !paras.isEmpty { EmptyView() }
+            else if empty && client.loadedThreads.contains(thread) { Text(Tr.t("Start a conversation.")).dui(15).foregroundStyle(BackplaneDesign.dim).padding(.top, 40).frame(maxWidth: .infinity, alignment: .leading) }
+            else if empty { DLoading(text: Tr.t(client.conn == .online ? "Loading…" : "Connecting to the hub…")).padding(.top, 40) }
+            if working { DWorkingRow() }
+            // Include the six-point inset in the scroll target so a later
+            // content-size clamp lands at the same offset as scrollTo.
+            Color.clear.frame(height: 7).id("end")
+        }
+        .onChange(of: paras) { _, _ in follow() }
+    }
+}
+
+/// A reply still being written: a message's Markdown (streamer mode included) in the message's place, with no footer and no menu.
+private struct DParaRow: View {
+    let client: DataClient; let thread: String; let para: LivePara
+    var body: some View {
+        let relative = dThreadAllowsRelativePaths(client, thread)
+        VStack(alignment: .leading, spacing: 6) { // (as between a message's blocks)
+            ForEach(Array(para.pieces.enumerated()), id: \.offset) { _, text in DataMarkdown(text: text, thread: thread, allowRelativePaths: relative) }
+        }
+        .padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain).accessibilityIdentifier("data.para")
     }
 }
 

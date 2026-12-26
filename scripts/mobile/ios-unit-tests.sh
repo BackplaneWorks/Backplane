@@ -105,6 +105,7 @@ run solidcraft-web-policy SolidCraftWebPolicyTests.swift "" SolidCraftWebPolicy.
 run thread-scroll-logic ThreadScrollLogicTests.swift "" ThreadScrollLogic.swift
 run connect-lifecycle ConnectLifecycleTests.swift "" ConnectLifecycle.swift
 run settings-model SettingsModelTests.swift "" SettingsModel.swift
+run live-paras LiveParasTests.swift "" LiveParas.swift
 run snapshot-store SnapshotStoreTests.swift "" SnapshotStore.swift DataModels.swift HomeModel.swift WireJSON.swift FileFetch.swift ThreadGroups.swift TermModels.swift Outbox.swift Copyable.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift
 
 wait
