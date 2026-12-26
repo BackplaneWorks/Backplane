@@ -292,15 +292,9 @@ command -v bun >/dev/null 2>&1 || { [ -x "${BUN_INSTALL:-$HOME/.bun}/bin/bun" ] 
 command -v bun >/dev/null 2>&1 && { . "$ROOT/scripts/bun-pin.sh"; bun_pin_check bun; }   # a release builds it with deploy/bun-version's Bun
 if command -v bun >/dev/null 2>&1 && ( cd "$ROOT/tools/browser" && bun install --frozen-lockfile >/dev/null 2>&1 && bun build.ts "$D/backplane-browser" >/dev/null 2>&1 ); then :
 else prev=$DEV/builds/$(head -1 "$DEV/CURRENT" 2>/dev/null)/backplane-browser; [ -x "$prev" ] && cp "$prev" "$D/" || echo "warning: no browser helper built (bun missing or the build failed) and none to reuse" >&2; fi
-# Keep the opt-in dev Python environment, but stage the matching native
-# renderer when available. An explicit release bundle still takes priority.
-if [ -z "${SEXCRANDR_BUNDLE:-}" ] && [ -x "$DEV/sexcrandr/backplane-sexcrandr" ]; then
-  studio=$(sh "$ROOT/scripts/build-sexcrandr.sh" --dev-path)
-  if [ -x "$studio/backplane-sexcrandr" ]; then
-    cp -a "$studio/." "$D/" || exit 1
-    if [ -d "$DEV/sexcrandr/sexcrandr-venv" ]; then cp -a "$DEV/sexcrandr/sexcrandr-venv" "$D/" || exit 1; fi
-  fi
-fi
+mark "photo renderer"
+# SexyRendr beside the hub, of this checkout; an old one is never kept without a word (said again in the last lines), and never fails a build
+OLD_RENDERER=$(JOBS=$J sh "$ROOT/scripts/stage-sexcrandr.sh" "$D" "$DEV"); old_renderer() { [ -z "$OLD_RENDERER" ] || echo "warning: $OLD_RENDERER" >&2; }; old_renderer
 mark "step mesher"
 # the STEP mesher (native/step2glb, OpenCascade natively): the hub looks for `backplane-step2glb` beside itself; without one every STEP goes to
 # FreeCAD, seconds each. Built against the system's OpenCascade here (libocct-*-dev), kept between builds of the same sources.
@@ -348,6 +342,6 @@ finish_time() {
   [ "$elapsed" -lt 1 ] || echo "$elapsed" > "$SECS"
 }
 kill "$TK" 2>/dev/null; wait "$TK" 2>/dev/null; TK=
-[ "$CUT" = 0 ] && { mark ""; finish_time; if [ -n "${KEEP_STAGE:-}" ]; then echo "built in $D"; D=; fi; exit 0; }
+[ "$CUT" = 0 ] && { mark ""; finish_time; if [ -n "${KEEP_STAGE:-}" ]; then echo "built in $D"; D=; fi; old_renderer; exit 0; }
 status ready "Build $(cat "$D/COMMIT") ready: publishing" "$est" "$est"; mark "publish"
-"$HERE/dev-cut.sh" "$D" 9>&-; rc=$?; mark ""; [ "$rc" != 0 ] || finish_time; exit $rc
+"$HERE/dev-cut.sh" "$D" 9>&-; rc=$?; mark ""; [ "$rc" != 0 ] || finish_time; old_renderer; exit $rc

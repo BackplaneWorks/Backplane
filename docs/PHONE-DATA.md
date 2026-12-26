@@ -200,9 +200,11 @@ Unclaimed results expire after three minutes. A failed job reports `failed`.
 The phone cannot set the output path or request an interactive desktop window.
 
 For a Linux dev cut, build with `scripts/build-sexcrandr.sh` and set
-`SEXCRANDR_BUNDLE` to its output directory when cutting. A local installation
-in `$GPUI_DEV_DIR/sexcrandr` also works across cuts. Include an optional
-`sexcrandr-venv` with NumPy, Pillow and PyMuPDF. Set `KICAD_CLI` and run
+`SEXCRANDR_BUNDLE` to its output directory when cutting. With a local
+installation in `$GPUI_DEV_DIR/sexcrandr`, `scripts/dev-build.sh` puts the
+renderer of its own checkout into every cut instead: it builds the program when
+its sources changed, and says so if it had to keep an old one. Include an
+optional `sexcrandr-venv` with NumPy, Pillow and PyMuPDF. Set `KICAD_CLI` and run
 `test/sexcrandr-linux.sh <bundle>` on a GPU machine to check both engines.
 
 ## Diff and Review (features `diff`, `review`; `native/host/src/data/ext.rs`)

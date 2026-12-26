@@ -14,27 +14,41 @@
 #   OIDN_ROOT         Local OIDN v2.5.1 SDK path (skips download)
 #   SEXCRANDR_NO_OIDN Set to 1 to build without OIDN denoising
 #   HDRIS_DIR         Local directory containing the 13 .hdr files (skips download)
-#   SDL2_ROOT         Optional SDL2 dev kit path
+#   SDL2_ROOT         Optional SDL2 dev kit path (Linux: the usr/ of libsdl2-dev, libsdl2-2.0-0 and libsdl2-classic, unpacked with dpkg -x, will do)
+#   JOBS              Compile jobs at once (default: the build tool's own)
+#   SEXCRANDR_OFFLINE Set to 1 to fail instead of downloading (a publish: scripts/stage-sexcrandr.sh)
 set -eu
 cd "$(dirname "$0")/.."
 ROOT=$PWD
 UNAME_S=$(uname -s)
 EXE=; case "$UNAME_S" in MINGW*|MSYS*|CYGWIN*) EXE=.exe;; esac
-# Linux dev cuts can reuse a source-matched bundle without requiring GPU SDKs
-# on the main builder. Build with --dev-cache once after changing the renderer.
+# --dev-cache: the bundle for dev builds (scripts/stage-sexcrandr.sh), built once for the same sources and kept in
+# ~/.cache/backplane/sexcrandr-<key>, the newest four; prints its folder. The folder also runs on another machine with the same system. --dev-path only prints it. The key leaves out
+# deploy/sexcrandr: a dev build takes the Python part from its checkout, so a change there needs no compiler.
 case "${1:-}" in
   --dev-cache|--dev-path)
-    key=$(git ls-files -z native/sexcrandr_wgpu deploy/sexcrandr native/sexcrandr scripts/build-sexcrandr.sh |
+    key=$(git ls-files -z native/sexcrandr_wgpu native/sexcrandr scripts/build-sexcrandr.sh ':!*.md' |
       xargs -0 sha256sum | sha256sum | cut -c1-20)
     bundle="${XDG_CACHE_HOME:-$HOME/.cache}/backplane/sexcrandr-$key"
     if [ "$1" = --dev-path ]; then echo "$bundle"; exit 0; fi
-    mkdir -p "$(dirname "$bundle")"
-    tmp=$(mktemp -d "$bundle.XXXXXX")
-    trap 'rm -rf "$tmp"' EXIT
-    # A CMake cache is bound to its source worktree.
-    SEXCRANDR_BUILD_DIR="$tmp/build" sh scripts/build-sexcrandr.sh "$tmp/backplane-sexcrandr"
-    rm -rf "$tmp/build"
-    if [ ! -d "$bundle" ]; then mv -T "$tmp" "$bundle"; fi
+    if [ ! -d "$bundle" ]; then
+      [ "$UNAME_S" != Linux ] || [ -n "${SDL2_ROOT:-}" ] || pkg-config --exists sdl2 ||
+        { echo "build-sexcrandr: no SDL2 to build with (sudo apt install libsdl2-dev, or set SDL2_ROOT)" >&2; exit 1; }
+      mkdir -p "$(dirname "$bundle")"
+      tmp=$(mktemp -d "$bundle.XXXXXX")
+      trap 'rm -rf "$tmp"' EXIT
+      trap 'exit 1' HUP INT TERM
+      # A CMake cache is bound to its source worktree.
+      SEXCRANDR_BUILD_DIR="$tmp/build" sh scripts/build-sexcrandr.sh "$tmp/backplane-sexcrandr" >&2
+      rm -rf "$tmp/build"
+      # it starts, with its libraries: without a scene it answers with its usage, before it looks for a screen or a GPU
+      usage=$("$tmp/backplane-sexcrandr" 2>&1) || true
+      case "$usage" in *Usage:*) ;; *) echo "build-sexcrandr: the program does not run: $usage" >&2; exit 1;; esac
+      if [ ! -d "$bundle" ]; then mv -T "$tmp" "$bundle"; fi
+    fi
+    touch "$bundle"
+    # shellcheck disable=SC2010
+    ls -t "$(dirname "$bundle")" | grep -xE 'sexcrandr-[0-9a-f]{20}' | tail -n +5 | while read -r old; do rm -rf "$(dirname "$bundle")/$old"; done
     echo "$bundle"
     exit 0;;
 esac
@@ -60,6 +74,9 @@ fetch_pinned() {
   mkdir -p "$(dirname "$dst")"
   if [ -f "$dst" ] && [ "$(sha256_file "$dst")" = "$want" ]; then
     return 0
+  fi
+  if [ "${SEXCRANDR_OFFLINE:-0}" = 1 ]; then
+    echo "build-sexcrandr: $(basename "$dst") not found, and nothing is downloaded here: run scripts/build-sexcrandr.sh --dev-cache once" >&2; exit 1
   fi
   echo "build-sexcrandr: fetching $(basename "$dst")..." >&2
   curl -fsSL --retry 3 -A "Backplane-SexyRendr/1.0" -o "$dst.part" "$url"
@@ -174,13 +191,18 @@ case "$UNAME_S" in Linux|Darwin) RPATH=ON;; esac
 # Use the built-in stb PNG writer on packaged Macs to avoid a Homebrew dylib.
 PNG_FLAGS=
 [ "$UNAME_S" != Darwin ] || PNG_FLAGS=-DCMAKE_DISABLE_FIND_PACKAGE_PNG=ON
+NET_FLAGS=
+[ "${SEXCRANDR_OFFLINE:-0}" != 1 ] || NET_FLAGS=-DFETCHCONTENT_FULLY_DISCONNECTED=ON
+# an unpacked libsdl2-dev: its SDL_config.h includes one from the folder of this architecture
+[ "$UNAME_S" != Linux ] || [ -z "${SDL2_ROOT:-}" ] || export CPATH="$SDL2_ROOT/include/$(uname -m)-linux-gnu${CPATH:+:$CPATH}"
 # shellcheck disable=SC2086
-cmake -S native/sexcrandr_wgpu -B "$BUILD" $GEN $PNG_FLAGS -DCMAKE_BUILD_WITH_INSTALL_RPATH="$RPATH" -DCMAKE_BUILD_TYPE=Release \
+cmake -S native/sexcrandr_wgpu -B "$BUILD" $GEN $PNG_FLAGS $NET_FLAGS -DCMAKE_BUILD_WITH_INSTALL_RPATH="$RPATH" -DCMAKE_BUILD_TYPE=Release \
   -DWGPU_ROOT="$WGPU" \
   ${OIDN:+-DOIDN_ROOT="$OIDN"} \
   -DHDRIS_SRC_DIR="$HDRIS" \
   ${SDL2_ROOT:+-DSDL2_ROOT="$SDL2_ROOT"}
-cmake --build "$BUILD" --config Release --parallel
+# shellcheck disable=SC2086
+cmake --build "$BUILD" --config Release --parallel ${JOBS:-}
 
 BIN="$BUILD/sexcrandr_wgpu$EXE"
 [ -f "$BIN" ] || BIN="$BUILD/Release/sexcrandr_wgpu$EXE"
