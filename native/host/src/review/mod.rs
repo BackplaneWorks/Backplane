@@ -6,6 +6,7 @@
 //! `order_review record` takes its verdict and must-changes from it, so the Buy flow rests on it. Published as info `review.<digest>`.
 //! Triggers: policy.rs. Tool: `design_review {scope}`.
 pub mod checks;
+pub mod fresh;
 pub mod judged;
 pub mod markers;
 pub mod stockdrc;
@@ -118,7 +119,7 @@ pub fn newest_outputs(root: &Path) -> (Option<checks::Outputs>, Option<(String, 
     // the placement file: beside the Gerbers or one folder up (a CPL or -pos/-top-pos csv)
     let pos = [d.clone(), d.parent().map(Path::to_path_buf).unwrap_or_default()].iter().find_map(|dd| std::fs::read_dir(dd).ok()?.flatten().map(|e| e.path()).find(|p| { let n = p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default(); n.ends_with(".csv") && (n.contains("cpl") || n.contains("pos")) }))
         .and_then(|p| Some((rel(&p), std::fs::read_to_string(&p).ok()?)));
-    (Some(checks::Outputs { dir: rel(&d), files: names, drills }), pos)
+    (Some(checks::Outputs { dir: rel(&d), files: names, layers: fresh::layers_in(&d), drills }), pos)
 }
 
 /// The deterministic checkers that read only files (no kicad-cli): fab, bom, outputs, assembly, mech. `bom_lines` is the published BOM.
@@ -171,38 +172,46 @@ fn run_files(home: &Path, root: &Path, bom_lines: &[Value], for_order: bool) -> 
     (out, skipped)
 }
 
-/// The newest outputs in mfg/ against a fresh export of the board (kicad-cli with the board's own plot settings, into the hub's cache):
-/// the layers whose drawing differs make the outputs stale. Outputs written with another coordinate format are not compared (said).
-pub async fn outputs_fresh(hub: &Arc<Hub>, root: &Path) -> (Vec<Finding>, Vec<String>) {
+/// The newest outputs in mfg/ against a fresh export of the board (kicad-cli, into the hub's cache; review/fresh.rs): what differs makes
+/// them out of date. What could not be compared is said; before an order (`order`) it is a finding, since nobody knows then how old the
+/// files are.
+pub async fn outputs_fresh(hub: &Arc<Hub>, root: &Path, order: bool) -> (Vec<Finding>, Vec<String>) {
     let (o, _) = { let r = root.to_path_buf(); tokio::task::spawn_blocking(move || newest_outputs(&r)).await.unwrap_or((None, None)) };
     let Some(o) = o else { return (vec![], vec![]) };
     let pcb = crate::files::kicad::project::read(&root.to_string_lossy()).pcb;
+    if pcb.is_empty() { return (vec![], vec!["Outputs against the board: no KiCad board to export from".into()]) }
     let cli = crate::files::kicad::ipc::runtime(hub).await.cli;
-    if cli.is_empty() || pcb.is_empty() { return (vec![], vec!["Outputs against the board: no kicad-cli to export with".into()]) }
-    let tmp = hub.cfg.home.join("cache").join("review").join(crate::files::kicad::kserve::digest(&pcb));
-    let (dir, odir) = (root.join(&o.dir), o.dir.clone());
-    let r = tokio::task::spawn_blocking(move || stale_vs_export(&cli, &pcb, &tmp, &dir)).await.unwrap_or(Err("failed".into()));
-    match r {
-        Ok((_, 0, _)) => (vec![], vec![format!("Outputs against the board: {odir} was written with other Gerber settings than the board's, so it was not compared")]),
-        Ok((stale, _, other)) => {
-            let skip = if other.is_empty() { vec![] } else { vec![format!("Outputs against the board: {odir} was made by KiCad {other}, whose apertures and fills differ from this KiCad's; only its outline was compared")] };
-            if stale.is_empty() { (vec![], skip) } else { (vec![checks::finding("outputs", "warning", "outputs_stale", format!("The outputs in {odir} are older than the board: {} differ", stale.join(", ")), "A fresh export of the saved board draws these layers differently.".into(), vec![checks::file_anchor(&odir)], "Export the Gerbers and drill files again from the saved board (a buy thread exports fresh ones when it orders)")], skip) }
-        }
-        Err(e) => (vec![], vec![format!("Outputs against the board: the export failed ({e})")]),
-    }
+    let r = if cli.is_empty() { Err("there is no kicad-cli to export with".into()) } else {
+        let tmp = hub.cfg.home.join("cache").join("review").join(crate::files::kicad::kserve::digest(&pcb)); let dir = root.join(&o.dir);
+        tokio::task::spawn_blocking(move || against_board(&cli, &pcb, &tmp, &dir)).await.unwrap_or(Err("the comparison failed".into()))
+    };
+    outputs_said(&o.dir, r, order)
 }
-/// Export the board's Gerbers into `tmp` and compare them with the set in `kept`: (the layers that differ, how many were compared).
-pub fn stale_vs_export(cli: &str, pcb: &str, tmp: &Path, kept: &Path) -> Result<(Vec<String>, usize, String), String> {
-    let _ = std::fs::remove_dir_all(tmp); std::fs::create_dir_all(tmp).map_err(|e| e.to_string())?;
-    let out = crate::proc::std_cmd(crate::proc::Kind::Local, cli).args(["pcb", "export", "gerbers", "--board-plot-params", "-o"]).arg(tmp).arg(pcb).output().map_err(|e| e.to_string())?;
-    if !out.status.success() { return Err(String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("kicad-cli failed").to_string()) }
-    let read = |d: &Path| -> Vec<(String, String)> { std::fs::read_dir(d).map(|r| r.flatten().filter_map(|e| { let n = e.file_name().to_string_lossy().into_owned(); (n.contains("_Cu") || n.contains("Edge_Cuts") || n.contains("_Mask")).then(|| Some((n, std::fs::read_to_string(e.path()).ok()?))).flatten() }).collect()).unwrap_or_default() };
-    let (a, b) = (read(tmp), read(kept));
-    let (stale, n) = checks::stale_layers(&a, &b);
-    let mine = a.first().map(|x| checks::writer(&x.1)).unwrap_or_default();
-    let other = b.iter().map(|x| checks::writer(&x.1)).find(|w| *w != mine).map(|w| w.rsplit(',').next().unwrap_or("").trim_end_matches("*%").to_string()).unwrap_or_default();
+/// The comparison in the review's words.
+fn outputs_said(dir: &str, r: Result<fresh::Found, String>, order: bool) -> (Vec<Finding>, Vec<String>) {
+    const FIX: &str = "Export the Gerbers and drill files again from the saved board (a buy thread exports fresh ones when it orders)";
+    let warn = |rule: &str, title: String, detail: &str| checks::finding("outputs", "warning", rule, title, detail.into(), vec![checks::file_anchor(dir)], FIX);
+    let (differ, unknown) = match r { Ok(f) => (f.differ, f.unknown.iter().map(|u| format!("they were {u}")).collect::<Vec<_>>().join("; ")), Err(e) => (vec![], format!("the export to compare them with failed: {e}")) };
+    let (mut fs, mut skipped) = (vec![], vec![]);
+    if !differ.is_empty() { fs.push(warn("outputs_stale", format!("The outputs in {dir} are not of the saved board: {} differ", differ.join(", ")), "A fresh export of the saved board draws these differently: the board was changed after the files were made, or they were made with other options.")) }
+    if !unknown.is_empty() {
+        if order { fs.push(warn("outputs_unknown", format!("The age of the outputs in {dir} is not known: {unknown}"), "They could not be compared whole with a fresh export, so they may be older than the board.")) }
+        else { skipped.push(format!("Outputs against the board: {dir} was not compared whole, so its age is not known: {unknown}")) }
+    }
+    (fs, skipped)
+}
+/// The set in `kept` against the board, each export made in `tmp`.
+fn against_board(cli: &str, pcb: &str, tmp: &Path, kept: &Path) -> Result<fresh::Found, String> {
+    let board = std::fs::read_to_string(pcb).map_err(|e| e.to_string())?;
+    let r = fresh::compare(&board, &fresh::read(kept), |args| {
+        let _ = std::fs::remove_dir_all(tmp); std::fs::create_dir_all(tmp).map_err(|e| e.to_string())?;
+        // (a folder for kicad-cli's drill export ends in a separator)
+        let out = crate::proc::std_cmd(crate::proc::Kind::Local, cli).args(args).arg("-o").arg(tmp.join("")).arg(pcb).output().map_err(|e| e.to_string())?;
+        if !out.status.success() { return Err(String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("kicad-cli failed").to_string()) }
+        Ok(fresh::read(tmp))
+    });
     let _ = std::fs::remove_dir_all(tmp);
-    Ok((stale, n, other))
+    r
 }
 
 /// The project's BOM lines as lane D's BOM publishes them (`mgmt.bom.<digest>`): asked for here whether or not a panel shows it (its
@@ -494,7 +503,7 @@ async fn gather(hub: &Arc<Hub>, root: &Path, pro: &str, scope: &str) -> Result<G
             let pcb = crate::files::kicad::project::read(&root.to_string_lossy()).pcb;
             let (g, gs) = stockdrc::check(hub, pro, &pcb, drc_fresh.then_some(&own[..]), true).await;
             let mut d = d; d.extend(g); d.extend(fs); fs = d; skipped.extend(s); skipped.extend(gs); rev = r;
-            let (o, s) = outputs_fresh(hub, root).await; fs.extend(o); skipped.extend(s);
+            let (o, s) = outputs_fresh(hub, root, for_order).await; fs.extend(o); skipped.extend(s);
             skipped.retain(|x| !x.starts_with("Outputs against the board: a fresh export"));
         }
     }
@@ -672,6 +681,23 @@ mod tests {
         for key in ["b.fab.json", "via_fill", "impedance", "impedance_tolerance_pct", "stackup"] {
             assert!(issues[0].contains(key), "{issues:?}");
         }
+    }
+    #[test] fn outputs_that_could_not_be_compared_are_a_finding_before_an_order_and_a_line_otherwise() {
+        let found = |differ: &[&str], unknown: &[&str]| Ok(fresh::Found { differ: differ.iter().map(|s| s.to_string()).collect(), unknown: unknown.iter().map(|s| s.to_string()).collect(), same: 1 });
+        let rules = |(f, s): (Vec<Finding>, Vec<String>)| (f.iter().map(|f| format!("{} {}", f.severity, f.rule)).collect::<Vec<_>>(), s.len());
+        assert_eq!(rules(outputs_said("mfg/a", found(&[], &[]), true)), (vec![], 0));
+        assert_eq!(rules(outputs_said("mfg/a", found(&["F.Cu"], &[]), false)), (vec!["warning outputs_stale".to_string()], 0));
+        for r in [found(&[], &["made by KiCad 9.0.2"]), Err("no kicad-cli".to_string())] {
+            assert_eq!(rules(outputs_said("mfg/a", r.clone(), true)), (vec!["warning outputs_unknown".to_string()], 0));
+            let (f, s) = outputs_said("mfg/a", r, false); assert!(f.is_empty() && s.len() == 1 && s[0].starts_with("Outputs against the board: ") && s[0].contains("age is not known"), "{s:?}");
+        }
+    }
+    #[test] fn a_renamed_layer_is_in_the_set_by_what_its_gerber_says() {
+        let t = crate::plat::tmp::dir("review-layers"); let g = |f: &str| format!("%TF.GenerationSoftware,KiCad,Pcbnew,10*%\n%TF.FileFunction,{f}*%\n");
+        for (n, f) in [("Top Layer", "Copper,L1,Top"), ("L2GND", "Copper,L2,Inr"), ("Bottom Layer", "Copper,L3,Bot"), ("Edge_Cuts", "Profile,NP"), ("Top Solder", "Soldermask,Top"), ("Bottom Solder", "Soldermask,Bot")] { put(t.join(format!("mfg/a/b-{n}.gbr")), &g(f)) }
+        let missing = |n| checks::outputs(newest_outputs(&t).0.as_ref(), n, &[]).into_iter().find(|f| f.rule == "outputs_layers").map(|f| f.title);
+        assert_eq!(missing(3), None);
+        std::fs::remove_file(t.join("mfg/a/b-L2GND.gbr")).unwrap(); assert!(missing(3).unwrap().contains("In1.Cu"));
     }
     #[test] fn review_run_the_files_of_a_project_give_findings_by_source_and_say_what_they_skipped() {
         let t = crate::plat::tmp::dir("review-run"); let r: &Path = &t; let h = crate::plat::tmp::dir("review-home");
