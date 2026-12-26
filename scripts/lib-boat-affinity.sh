@@ -16,7 +16,9 @@
 # Boxes a job is never sent to (the pool is not uniform: seven boxes of 16 GB and one of 32 GB, Dec 18; the hub's test harness was killed by the
 # kernel in 4 of the 6 compiles it began on a 16 GB box, about 300 s each, and each time the gate "failed" with no compiler error):
 #   a box marked unfit for this key (BUILD_LOCK_DIR/boat.N.unfit/KEY, bo_unfit): the compiler was killed there building it (cargo-q's exit 95
-#      on a box). The marker holds the box's memory then; a box that has since grown (boat.N.mem, written by bo_box) is tried again.
+#      on a box). The marker holds the box's memory then; a box that has since grown (boat.N.mem, written by bo_box) is tried again, and so is
+#      any box once the marker is BO_UNFIT_MIN old: a box of that memory passes the same build at other times, and markers that stayed for
+#      ever took five of the eleven boxes from the hub's build in one day (Dec 26).
 # So the order may be shorter than the pool (its boxes busy: bo_try says "all taken", 200, and the caller waits as before), or empty (every box
 # unfit): bo_try then answers 95 at once with the reason, a failure without a result, rather than a wait no box would end.
 # Otherwise only the order changes: the same leases (flock), the same pool, the same job on whichever box it gets; a busy box is passed over as before.
@@ -49,13 +51,20 @@ bo_need() { [ -z "${BP_BOAT_NEED_GB:-}" ] || { echo "$BP_BOAT_NEED_GB"; return 0
 bo_unfit() { [ -n "${3:-}" ] && [ -n "${2:-}" ] || return 0
   mkdir -p "$1/boat.$2.unfit" 2> /dev/null && { cat "$1/boat.$2.mem" 2> /dev/null || echo '?'; } > "$1/boat.$2.unfit/$3"; rm -f "$1/boat.$2.warm/$3"; return 0; }
 
+# bo_is_unfit DIR IDX KEY MEM: whether it still counts (the box has the memory it had, and the marker is not old). An old one is removed: a
+# worktree with an older copy of this file, which knows no age, shares the markers.
+BO_UNFIT_MIN=180
+bo_is_unfit() { local f=$1/boat.$2.unfit/$3
+  [ -e "$f" ] && [ "$(cat "$f" 2> /dev/null)" = "${4:-?}" ] || return 1
+  [ -n "$(find "$f" -mmin "-$BO_UNFIT_MIN" 2> /dev/null)" ] || { rm -f "$f"; return 1; }; }
+
 # bo_order DIR N KEY: the box numbers (below N) this job may use, each once, in the order to try them
 bo_order() { local d=$1 n=$2 key=$3 i home seen=" " f need m last= late=
   if [ "${BP_BOAT_AFFINITY:-1}" = 0 ] || [ -z "$key" ]; then for ((i = 0; i < n; i++)); do echo "$i"; done; return 0; fi
   # the boxes left out ($seen holds them from the start), and for a key with a need the ones to try late (memory not known) and last (too little)
   need=$(bo_need "$key"); case "$need" in ''|*[!0-9]*) need=0;; esac
   for ((i = 0; i < n; i++)); do m=$(cat "$d/boat.$i.mem" 2> /dev/null); case "$m" in ''|*[!0-9]*) m=;; esac
-    if [ -e "$d/boat.$i.unfit/$key" ] && [ "$(cat "$d/boat.$i.unfit/$key" 2> /dev/null)" = "${m:-?}" ]; then seen="$seen$i "; continue; fi
+    if bo_is_unfit "$d" "$i" "$key" "$m"; then seen="$seen$i "; continue; fi
     [ "$need" -gt 0 ] || continue
     if [ -z "$m" ]; then late="$late$i "; elif [ "$m" -lt "$need" ]; then last="$last$i "; fi
   done

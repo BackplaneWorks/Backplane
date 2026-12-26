@@ -312,7 +312,7 @@ bo_cargo() { local i=${BP_BOAT_IDX} id job root rel slug body rc lt tdir args=()
   bo_run "$id" "$job" "$rel" "$body"; rc=$?
   if [ "$rc" = 98 ]; then bo_fault "$i" "the run did not start, or was lost, on $id"; rc=$?; bo_finish "$i" "$id" "$job"; return "$rc"; fi
   # 95 (scripts/cargo-q on the box): the compiler was killed there, most likely for memory: no result for this change, and nothing wrong with Boat
-  # (no bo_down). This box is left out for this job from now on (bo_unfit), and the job goes to the next box that may hold it: 200 tells bo_try
+  # (no bo_down). This box is left out for this job for three hours (bo_unfit), and the job goes to the next box that may hold it: 200 tells bo_try
   # "not this box". When no other box of the pool may hold it, 95 is the result: a failure, said plainly, never a pass.
   if [ "$rc" = 95 ] && [ -n "${BP_BOAT_KEY:-}" ] && [ "${BP_BOAT_AFFINITY:-1}" != 0 ]; then
     bo_unfit "$(bo_dir)" "$i" "$BP_BOAT_KEY"; bo_finish "$i" "$id" "$job"
