@@ -252,6 +252,14 @@ pub struct State {
     /// state changes (so `sidebar::plan` skips rebuilding the 2,400+ entry display-parent tree on cold plan rebuilds).
     #[serde(skip)]
     pub tree_rev: u64,
+    /// Monotonic counter bumped on sidebar-affecting events EXCEPT live-swarm-only churn
+    /// (`RoomPosted`, live `RoomSet` metadata updates, and live-swarm-member turns/messages/asks/work).
+    #[serde(skip)]
+    pub non_swarm_sidebar_rev: u64,
+    /// Monotonic counter bumped on events that can affect non-swarm fields of `present.unified.projects`
+    /// (immune to live-swarm churn, assistant messages, and `sections`-only settings).
+    #[serde(skip)]
+    pub projects_non_swarm_rev: u64,
     /// Unique monotonic identity for this `State` instance (for process-global caches).
     #[serde(skip)]
     pub state_id: StateId,
@@ -913,6 +921,8 @@ impl State {
         self.jump_rev = self.jump_rev.wrapping_add(1);
         self.plan_rev = self.plan_rev.wrapping_add(1);
         self.tree_rev = self.tree_rev.wrapping_add(1);
+        self.non_swarm_sidebar_rev = self.non_swarm_sidebar_rev.wrapping_add(1);
+        self.projects_non_swarm_rev = self.projects_non_swarm_rev.wrapping_add(1);
         self.ref_rev = self.ref_rev.wrapping_add(1);
         self.usage_global_rev = self.usage_global_rev.wrapping_add(1);
         self.proj_usage_rev = self.proj_usage_rev.wrapping_add(1);
@@ -1386,6 +1396,39 @@ impl State {
         }
         if bump_sidebar {
             self.sidebar_rev = self.sidebar_rev.wrapping_add(1);
+            let swarm_only_setting = k.starts_with("room.")
+                || k.starts_with("sidebar.swarm.")
+                || (work_tid.is_some() && pre_work_swarm.is_some())
+                || summary_tid.is_some_and(|tid| self.swarm_of.contains_key(tid))
+                || liveness_tid.is_some_and(|tid| self.swarm_of.contains_key(tid))
+                || pb_bool_change.is_some_and(|(tid, _)| self.swarm_of.contains_key(tid));
+            if !swarm_only_setting {
+                self.non_swarm_sidebar_rev = self.non_swarm_sidebar_rev.wrapping_add(1);
+            }
+            let projects_ignored_setting = swarm_only_setting
+                || k.starts_with("sidebar.visit.")
+                || k.starts_with("sidebar.pin.")
+                || k.starts_with("sidebar.fold.")
+                || k.starts_with("sidebar.group.")
+                || k.starts_with("sidebar.folder.")
+                || k.starts_with("sidebar.wait.")
+                || k.starts_with("sidebar.archived.")
+                || k.starts_with("sidebar.hide.")
+                || k.starts_with("sidebar.pagehost.")
+                || k == "sidebar.swept"
+                || k == "sidebar.attention"
+                || k == "sidebar.view"
+                || k == "sidebar.tabs"
+                || k.starts_with("sidebar.pane.")
+                || k.starts_with("summary.")
+                || k.starts_with("todos.")
+                || k.starts_with("autosettle.")
+                || k.starts_with("home.")
+                || k.starts_with("bot.")
+                || k.starts_with("mail.");
+            if !projects_ignored_setting {
+                self.projects_non_swarm_rev = self.projects_non_swarm_rev.wrapping_add(1);
+            }
             let jump_tid = liveness_tid.or_else(|| pb_bool_change.map(|(tid, _)| tid));
             let hidden_for_jump = jump_tid.is_some_and(|tid| {
                 !self.swarm_of.contains_key(tid)
@@ -1623,6 +1666,11 @@ impl State {
         } else {
             None
         };
+        let pre_room_swarm_live = if kind == "RoomSet" {
+            s(e, "id").and_then(|rid| self.rooms_nav.get(rid).map(|r| (r.swarm(), r.swarm_live())))
+        } else {
+            None
+        };
         // Change.decode is lenient: a missing or mistyped field takes its default and the event still counts; only an unknown `$` is dropped
         match self.fold(kind, e) {
             Some(sidebar_skip) => {
@@ -1639,6 +1687,38 @@ impl State {
                 }
                 if !sidebar_skip && event_affects_sidebar(kind) {
                     self.sidebar_rev = self.sidebar_rev.wrapping_add(1);
+                    let swarm_only_event = match kind {
+                        "RoomPosted" => true,
+                        "RoomSet" => {
+                            let rid = e.get("id").and_then(Value::as_str).unwrap_or("");
+                            self.rooms_nav.get(rid).is_some_and(|r| {
+                                r.swarm()
+                                    && r.swarm_live()
+                                    && pre_room_swarm_live == Some((true, true))
+                                    && pre_room_swarm_threads.as_deref() == Some(r.threads.as_slice())
+                            })
+                        }
+                        "TurnChanged" | "MessagePosted" | "PendingChanged"
+                        | "AskOpened" | "AskClosed"
+                        | "TurnQueued" | "QueueTaken" | "QueueRemoved" | "QueueTakenOne" => {
+                            let tid = e.get("thread").and_then(Value::as_str)
+                                .filter(|t| !t.is_empty())
+                                .or_else(|| e.get("id").and_then(Value::as_str))
+                                .unwrap_or("");
+                            !tid.is_empty()
+                                && self.swarm_of.contains_key(tid)
+                                && self.threads.get(tid).is_some_and(|t| (t.pebble_bits & PB_LIVE_SWARM_MEMBER) != 0)
+                        }
+                        _ => false,
+                    };
+                    if !swarm_only_event {
+                        self.non_swarm_sidebar_rev = self.non_swarm_sidebar_rev.wrapping_add(1);
+                        let is_non_user_msg = kind == "MessagePosted"
+                            && e.get("role").and_then(Value::as_str) != Some("user");
+                        if !is_non_user_msg {
+                            self.projects_non_swarm_rev = self.projects_non_swarm_rev.wrapping_add(1);
+                        }
+                    }
                     let touches_plan = match kind {
                         "RoomPosted"
                         | "AskOpened" | "AskClosed" | "PendingChanged"

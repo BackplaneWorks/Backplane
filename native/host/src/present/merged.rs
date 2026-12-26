@@ -443,6 +443,8 @@ pub struct CachedMergedProject {
     pub settings_of: Option<(u16, String)>,
     /// True when every thread in `threads` is a local live thread (`state_idx == Some(0)`, `machine_idx == 0`, `status_idx == 0`).
     pub all_local: bool,
+    /// True when any thread in `threads` is a member of a swarm in `st.swarm_of`.
+    pub has_swarm_member: bool,
 }
 pub struct CachedMerged {
     pub id_arena: String,
@@ -453,6 +455,9 @@ pub struct CachedMerged {
     pub has_multi_far_only: bool,
     /// `sidebar_rev` of each `far` state when this cache entry was built (only checked when `has_multi_far_only` is true).
     pub far_revs: Vec<u64>,
+    /// Local `State` identity and `non_swarm_sidebar_rev` when built (enables zero-sort fast path on swarm-only churn).
+    pub state_id: u64,
+    pub non_swarm_sidebar_rev: u64,
 }
 impl CachedMerged {
     pub fn from_merged(list: &[MergedProject<'_>], st: &State, far: &[(String, &State)]) -> Self {
@@ -477,8 +482,12 @@ impl CachedMerged {
             let mut threads = Vec::with_capacity(p.threads.len());
             let mut max_th = 0u64;
             let mut all_local = true;
+            let mut has_swarm_member = false;
             for t in &p.threads {
                 let id_str = t.id.as_ref();
+                if !has_swarm_member && st.swarm_of.contains_key(id_str) {
+                    has_swarm_member = true;
+                }
                 let id_off = id_arena.len() as u32;
                 let id_len = id_str.len() as u32;
                 id_arena.push_str(id_str);
@@ -539,9 +548,19 @@ impl CachedMerged {
                 css: p.css,
                 settings_of,
                 all_local,
+                has_swarm_member,
             }
         }).collect();
-        Self { id_arena, machines_table, status_table, projects, has_multi_far_only, far_revs }
+        Self {
+            id_arena,
+            machines_table,
+            status_table,
+            projects,
+            has_multi_far_only,
+            far_revs,
+            state_id: st.state_id.0,
+            non_swarm_sidebar_rev: st.non_swarm_sidebar_rev,
+        }
     }
 
     pub fn hydrate<'a>(&'a self, st: &'a State, far: &[(String, &'a State)]) -> Vec<MergedProject<'a>> {
@@ -550,6 +569,9 @@ impl CachedMerged {
         };
         let arena = self.id_arena.as_str();
         let local_threads = &st.threads;
+        let non_swarm_unchanged = far.is_empty()
+            && st.state_id.0 == self.state_id
+            && st.non_swarm_sidebar_rev == self.non_swarm_sidebar_rev;
         let mut projects_sorted = true;
         let mut prev_proj_act = u64::MAX;
         let mut prev_proj_key: Option<&str> = None;
@@ -580,7 +602,31 @@ impl CachedMerged {
                     }
                 }
             }
-            if p.all_local {
+            if p.all_local && non_swarm_unchanged && !p.has_swarm_member {
+                // Fast path: no non-swarm thread in this project changed since `CachedMerged` was built,
+                // so order, activity, pinned, archived, and `last_activity` are guaranteed unchanged.
+                for t in &p.threads {
+                    let off = t.id_off as usize;
+                    let id = &arena[off..(off + t.id_len as usize)];
+                    let thread = local_threads.get(id);
+                    let title = match thread {
+                        Some(th) => Cow::Borrowed(th.title.as_str()),
+                        None => Cow::Borrowed(""),
+                    };
+                    threads.push(MergedThread {
+                        machine: Cow::Borrowed(""),
+                        id: Cow::Borrowed(id),
+                        title,
+                        activity: t.activity,
+                        pinned: t.pinned,
+                        archived: t.archived,
+                        src: Some(st),
+                        thread,
+                        status: Cow::Borrowed(""),
+                    });
+                }
+                max_th = p.last_activity;
+            } else if p.all_local {
                 let mut prev_act = u64::MAX;
                 let mut prev_id = "";
                 for t in &p.threads {

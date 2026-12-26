@@ -157,6 +157,10 @@ impl NativeSidebar {
         if extra { indices.push(ids.iter().position(|id|*id==selected).unwrap()); }
         (indices,pager)
     }
+    pub fn local_snapshot(&self) -> Value {
+        json!({"local.native.sidebar.pages":show(&Value::Object(self.next_pages.clone())),"local.native.sidebar.context":show(&self.ctx),
+            "local.native.sidebar.key":self.key,"local.native.sidebar.budget":if self.budget.is_null(){String::new()}else{show(&self.budget)}})
+    }
     pub fn local(self) -> Value {
         json!({"local.native.sidebar.pages":show(&Value::Object(self.next_pages)),"local.native.sidebar.context":show(&self.ctx),
             "local.native.sidebar.key":self.key,"local.native.sidebar.budget":if self.budget.is_null(){String::new()}else{show(&self.budget)}})
