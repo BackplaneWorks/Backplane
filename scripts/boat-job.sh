@@ -12,7 +12,7 @@
 # The job folder is $XDG_STATE_HOME/backplane/boat/jobs/<job> (~/.local/state/...); the first and last lines say it ("logs <folder>").
 # --size, --idle, --exclude and --no-reuse are accepted from the launcher this replaces (removed in 3a37a3e8c3) and ignored: the pool's boxes have one
 # size (BP_BOAT_TYPE), stop when idle, and keep their disk between jobs (apt installs, $HOME, ~/target), unlike that launcher's one-off sandboxes.
-# Exit: the command's own code (200 becomes 1: it means "every box busy" to the lease); 124 timed out; 75 no lease within --wait; 98 no box could be used.
+# Exit: the command's own code (200 becomes 1: it means "every box busy" to the lease); 124 timed out; 75 no lease within --wait; 99 the command passed but an artifact could not be copied back (the line was dead, twice); 98 no box could be used.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd); . "$HERE/lib-boat.sh"; BO_HERE=$HERE
 say() { echo "boat-job: $*" >&2; }
@@ -91,11 +91,17 @@ id=$(bo_box "$i") || { [ $? = 2 ] && { say "no box"; exit 98; }; bo_fault "$i" "
 say "running on Boat bp-build-$i ($id): $*"
 pid=; rc=; cancelled=
 finish() {   # however the run ended: artifacts back, the lease's box left to stop when idle
-  local a e
+  local a e n c dead= part=$OUT/artifacts/.part
   for a in "${ART[@]}"; do
-    e=$(rsync -rlp --no-times -e "$HERE/boat-ssh.sh" "$id:/home/user/ws/src/$(printf '%q' "$a")" "$OUT/artifacts/" 2>&1 >/dev/null) && say "artifact $a: copied" \
-      || say "artifact $a: not copied: $(printf '%s' "$e" | tail -1)"
-  done
+    [ -z "$dead" ] || { say "artifact $a: not copied: the line to the box is dead"; continue; }
+    # into .part first: an artifact has its name only when all of it is here
+    n=${a##*/}; rm -rf "$part"; mkdir -p "$part"
+    { e=$(BO_SAY_FD=3 bo_back -rlp --no-times "$id:/home/user/ws/src/$(printf '%q' "$a")" "$part/" 2>&1 >/dev/null); c=$?; } 3>&2
+    if [ "$c" = 0 ]; then { [ -e "$OUT/artifacts/$n" ] && cp -a "$part/." "$OUT/artifacts/" || mv "$part/$n" "$OUT/artifacts/"; } && say "artifact $a: copied" && continue; fi
+    say "artifact $a: not copied: $(printf '%s' "$e" | tail -1)"
+    [ ! -d "$part/$n" ] || { mv "$part/$n" "$OUT/artifacts/$n.incomplete"; say "artifact $a: the files that did arrive are in $n.incomplete"; }
+    [ "$c" != 30 ] || { dead=1; [ "$rc" != 0 ] || rc=99; }
+  done; rm -rf "$part"
   bo_finish "$i" "$id" "$job"; echo "exit $rc · logs $OUT"; exit "$rc"; }
 on_signal() { cancelled=1; rc=$1; [ -n "$pid" ] && { kill -TERM "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; }; say "cancelled"; finish; }
 trap 'on_signal 143' TERM HUP; trap 'on_signal 130' INT
