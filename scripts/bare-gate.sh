@@ -49,8 +49,9 @@ if [ $SRC = commit ]; then
   base=$(gh release view -R BackplaneWorks/Backplane --json tagName -q .tagName)
   B ssh "$BB" -- "cd ~ && gh release download $base -R BackplaneWorks/Backplane -p 'backplane-$base-linux-x64-native.tar.gz' -O base.tar.gz 2>/dev/null || curl -fsSL -o base.tar.gz https://github.com/BackplaneWorks/Backplane/releases/download/$base/backplane-$base-linux-x64-native.tar.gz" || exit 1
   tb=$(date +%s)
-  B ssh "$BB" -- 'cat > ~/build-archive.sh' <test/bare/build-archive.sh   # this gate's builder, not the commit's (it may predate it)
-  python3 scripts/boat-run.py "$BB" "bash ~/build-archive.sh ~/src ~/base.tar.gz ~/archive $TAGC" 2>&1 | tail -5 | tee "$OUT/build.log" || exit 1
+  # Send this gate's builder and staging helpers together. The commit under test may predate them.
+  push "$BB" test/bare/build-archive.sh scripts/cef-runtime-files.sh scripts/strip-cef-linux.sh scripts/stage-assets.sh || exit 1
+  python3 scripts/boat-run.py "$BB" "bash ~/gate/test/bare/build-archive.sh ~/src ~/base.tar.gz ~/archive $TAGC" 2>&1 | tail -5 | tee "$OUT/build.log" || exit 1
   BUILD_S=$(( $(date +%s) - tb ))
   mkdir -p "$OUT/archive"; B scp "$BB:archive/backplane-$TAGC-linux-x64-native.tar.gz" "$OUT/archive/" >/dev/null && B scp "$BB:archive/install.sh" "$OUT/archive/" >/dev/null || { echo "bare-gate: no archive came back" >&2; exit 1; }
   case $BB in bx_[a-z0-9]*) B delete "$BB" --yes >/dev/null 2>&1 && { echo "deleted build box $BB"; grep -vxF "$BB" "$OUT/boxes" >"$OUT/boxes.n"; mv "$OUT/boxes.n" "$OUT/boxes"; };; esac
