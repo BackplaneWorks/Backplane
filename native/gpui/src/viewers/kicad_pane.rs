@@ -4087,11 +4087,7 @@ pub fn strip<V: 'static>(cx: &mut Context<V>, light: bool, pane: &Entity<KicadPa
                 .child(format!("{} · {} {}", crate::i18n::trs("Read-only"), crate::i18n::trs("Locked by"), rs.lock_holder))
                 .child(div().id("kicad-remote-readonly-save-copy").px_2().border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().text_color(c("text")).child(crate::i18n::trs("Save as copy"))
                     .on_click(move |_, _, cx| ps.update(cx, |p, cx| p.remote_save_copy(cx)))));
-        } else if let Some(short) = rs.short {
-            mid = mid.child(div().id("kicad-remote-short").ml_2().px_1().text_size(crate::scale::tpx(11.)).text_color(c("warn"))
-                .tooltip(crate::keys::tip(&crate::i18n::t("mirror.short.tip"), "", light))
-                .child(format!("{short} · {}", rs.link)));
-        } else {
+        } else if rs.short.is_none() { // (not every file here: the bar below says so, it has room in the narrowest pane)
             mid = mid.child(div().id("kicad-remote-synced").ml_2().px_1().text_size(crate::scale::tpx(11.)).text_color(c("dim"))
                 .child(format!("{} · {}", crate::i18n::trs("Synced"), rs.link)));
         }
@@ -4243,11 +4239,13 @@ pub fn strip<V: 'static>(cx: &mut Context<V>, light: bool, pane: &Entity<KicadPa
                     .into_any_element()
             }
             None => {
+                let short = files_here(&pane.read(cx).remote_info);
                 crate::ui::with_rect(div().id("kicad-coedit-idle"), || "kicad:coedit-idle".to_string())
                     .w_full().h(crate::scale::tpx(26.)).px_2().flex().items_center().justify_between()
                     .bg(c("bg")).border_b_1().border_color(c("line"))
-                    .text_size(crate::scale::tpx(11.)).text_color(c("dim"))
-                    .child("Live co-edit ready")
+                    .text_size(crate::scale::tpx(11.)).text_color(c(if short.is_some() { "warn" } else { "dim" }))
+                    .when(short.is_some(), |d| d.tooltip(crate::keys::tip(&crate::i18n::t("mirror.short.tip"), "", light)))
+                    .child(short.unwrap_or_else(|| "Live co-edit ready".into()))
                     .into_any_element()
             }
         }
