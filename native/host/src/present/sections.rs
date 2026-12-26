@@ -1679,7 +1679,41 @@ fn project_row(st: &State, c: &Ctx, p: &MergedProject, ths: &[Th], sw: &[SwarmRe
                 ths.iter().any(|f| on_show(f) && !filed_ids.contains(f.t.id.as_ref()))
             };
         let folded = lookups.folded_at(&p.key) > 0 && !has_selected;
-        let (rows, done_rows, under_active, done_total) = if folded {
+        let sel_special = pflags.is_some_and(|pf| {
+            pf.selected_idx.is_some_and(|sidx| {
+                let sf = &ths[sidx as usize];
+                sf.kid || sf.t.archived || (!done_open_req && is_done_fold(sf))
+            })
+        });
+        let (rows, done_rows, under_active, done_total) = if let Some(pf) = pflags.filter(|_| proj_folders.is_empty() && !sel_special) {
+            if folded {
+                (Vec::new(), Vec::new(), pf.every_active_count.min(PAGE), pf.every_done_count)
+            } else {
+                let under_active = pf.every_active_count.min(PAGE);
+                let mut rows: Vec<Value> = Vec::with_capacity(under_active);
+                if pf.every_pinned_active.len() > 1 {
+                    let mut pinned_active: Vec<&Th> = pf.every_pinned_active.iter().map(|&idx| &ths[idx as usize]).collect();
+                    pinned_active.sort_by_key(|f| pin_rank(f));
+                    for f in pinned_active.iter().take(under_active) {
+                        rows.push(render_proj_row(f, ""));
+                    }
+                } else {
+                    for &idx in pf.every_pinned_active.iter().take(under_active) {
+                        rows.push(render_proj_row(&ths[idx as usize], ""));
+                    }
+                }
+                let unpinned_take = under_active.saturating_sub(pf.every_pinned_active.len());
+                for &idx in pf.every_unpinned_active.iter().take(unpinned_take) {
+                    rows.push(render_proj_row(&ths[idx as usize], ""));
+                }
+                let done_rows: Vec<Value> = if done_open_req && pf.every_done_count > 0 {
+                    pf.every_done_indices.iter().map(|&idx| render_proj_row(&ths[idx as usize], "")).collect()
+                } else {
+                    Vec::new()
+                };
+                (rows, done_rows, under_active, pf.every_done_count)
+            }
+        } else if folded {
             let mut active_count: usize = 0;
             let mut done_total: usize = 0;
             for f in ths.iter() {
@@ -2370,6 +2404,13 @@ struct ProjFlags {
     /// Whether `facts_build[pi]` is ordered by `t.activity` descending (always true from `merged_projects`).
     threads_desc: bool,
     unarchived_count: usize,
+    /// Precomputed `sidebar.attention = off` (`every == true`) counts & top-`PAGE` indices
+    /// accumulated during Loop 1 so `project_row` avoids a second full scan of `ths`.
+    every_active_count: usize,
+    every_done_count: usize,
+    every_pinned_active: Vec<u32>,
+    every_unpinned_active: Vec<u32>,
+    every_done_indices: Vec<u32>,
 }
 impl Default for ProjFlags {
     fn default() -> Self {
@@ -2385,8 +2426,166 @@ impl Default for ProjFlags {
             max_activity: 0,
             threads_desc: true,
             unarchived_count: 0,
+            every_active_count: 0,
+            every_done_count: 0,
+            every_pinned_active: Vec::new(),
+            every_unpinned_active: Vec::new(),
+            every_done_indices: Vec::new(),
         }
     }
+}
+
+#[inline]
+fn sec_ago_next_change(now: u64, at: u64) -> u64 {
+    let s = now.saturating_sub(at);
+    if s < 60 {
+        at.saturating_add(60)
+    } else if s < 3600 {
+        at.saturating_add((s / 60 + 1) * 60)
+    } else if s < 86400 {
+        at.saturating_add((s / 3600 + 1) * 3600)
+    } else {
+        at.saturating_add((s / 86400 + 1) * 86400)
+    }
+}
+
+#[inline]
+fn sec_day_next_change(now: u64, at: u64) -> u64 {
+    let s = now.saturating_sub(at);
+    at.saturating_add((s / 86400 + 1) * 86400)
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct ProjRowScopeKey {
+    st_ptr: usize,
+    state_id: u64,
+    non_swarm_sidebar_rev: u64,
+    far: Vec<(usize, u64, u64)>,
+    hub: String,
+    every: bool,
+    selected: String,
+    hw_gen: u64,
+    peering_live: Vec<(String, String)>,
+}
+
+struct CachedProjRow {
+    last_activity: u64,
+    done_open_req: bool,
+    is_held: bool,
+    sw_sig: (u64, u64),
+    valid_from: u64,
+    valid_until: u64,
+    value: Value,
+}
+
+struct ProjRowCacheScope {
+    key: ProjRowScopeKey,
+    rows: crate::state::FastMap<String, CachedProjRow>,
+}
+
+fn proj_row_cache() -> &'static std::sync::Mutex<Option<ProjRowCacheScope>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<ProjRowCacheScope>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+#[cfg(test)]
+pub(crate) fn clear_proj_row_cache() {
+    if let Ok(mut g) = proj_row_cache().lock() {
+        *g = None;
+    }
+}
+
+#[inline]
+fn hash_u64_pair(h1: &mut u64, h2: &mut u64, v: u64) {
+    *h1 ^= v;
+    *h1 = h1.wrapping_mul(0x1000_0000_01b3);
+    *h2 = (*h2 ^ v).rotate_left(13).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+}
+
+#[inline]
+fn hash_str_pair(h1: &mut u64, h2: &mut u64, s: &str) {
+    hash_u64_pair(h1, h2, s.len() as u64);
+    for chunk in s.as_bytes().chunks(8) {
+        let mut buf = [0u8; 8];
+        buf[..chunk.len()].copy_from_slice(chunk);
+        hash_u64_pair(h1, h2, u64::from_le_bytes(buf));
+    }
+}
+
+fn swarm_refs_sig(sw: &[SwarmRef<'_>], now: u64) -> Option<(u64, u64)> {
+    if sw.is_empty() {
+        return Some((0, 0));
+    }
+    let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut h2: u64 = 0x8422_2325_cbf2_9ce4;
+    hash_u64_pair(&mut h1, &mut h2, sw.len() as u64);
+    for x in sw {
+        if x.check_home {
+            return None;
+        }
+        hash_str_pair(&mut h1, &mut h2, x.room);
+        hash_str_pair(&mut h1, &mut h2, x.machine);
+        hash_str_pair(&mut h1, &mut h2, x.word());
+        hash_u64_pair(&mut h1, &mut h2, u64::from(x.settled()));
+        hash_u64_pair(&mut h1, &mut h2, x.activity());
+        hash_u64_pair(&mut h1, &mut h2, x.l.working as u64);
+        hash_u64_pair(&mut h1, &mut h2, u64::from(x.l.monitoring));
+        hash_u64_pair(&mut h1, &mut h2, u64::from(x.l.asking));
+        hash_str_pair(&mut h1, &mut h2, &x.l.title);
+        hash_str_pair(&mut h1, &mut h2, &x.nav.name);
+        hash_str_pair(&mut h1, &mut h2, &x.nav.state);
+        hash_u64_pair(&mut h1, &mut h2, x.nav.last);
+        hash_u64_pair(&mut h1, &mut h2, x.nav.threads.len() as u64);
+        if let Some(n) = &x.l.need {
+            hash_str_pair(&mut h1, &mut h2, n.why);
+            hash_str_pair(&mut h1, &mut h2, &n.line);
+        } else {
+            hash_u64_pair(&mut h1, &mut h2, 0xff);
+        }
+        let det = super::home::swarm_detail(x.s, &x.nav.threads);
+        hash_str_pair(&mut h1, &mut h2, &det);
+        let ag = crate::sidebar::ago(now, x.nav.last);
+        hash_str_pair(&mut h1, &mut h2, &ag);
+    }
+    Some((h1, h2))
+}
+
+fn proj_row_valid_until(row: &Value, p: &MergedProject, sw: &[SwarmRef<'_>], now: u64) -> u64 {
+    let mut until = u64::MAX;
+    let cap = |u: &mut u64, t: u64| {
+        if t > now && t < *u { *u = t; }
+    };
+    if p.last_activity > 0 {
+        cap(&mut until, sec_day_next_change(now, p.last_activity));
+        cap(&mut until, p.last_activity.saturating_add(QUIET));
+    }
+    for x in sw {
+        if x.nav.last > 0 {
+            cap(&mut until, sec_ago_next_change(now, x.nav.last));
+        }
+        cap(&mut until, x.activity().saturating_add(crate::sidebar::SWARM_STALE));
+    }
+    for k in ["threads", "done"] {
+        if let Some(arr) = row.get(k).and_then(Value::as_array) {
+            for r in arr {
+                if let Some(at) = r.get("activity").and_then(Value::as_u64) {
+                    if at > 0 { cap(&mut until, sec_ago_next_change(now, at)); }
+                }
+            }
+        }
+    }
+    if let Some(flds) = row.get("folders").and_then(Value::as_array) {
+        for fld in flds {
+            if let Some(arr) = fld.get("threads").and_then(Value::as_array) {
+                for r in arr {
+                    if let Some(at) = r.get("activity").and_then(Value::as_u64) {
+                        if at > 0 { cap(&mut until, sec_ago_next_change(now, at)); }
+                    }
+                }
+            }
+        }
+    }
+    until
 }
 
 /// Combined `build` + `jump` + `move_targets` sharing `facts_here`, `SwarmCache`, `swarms_by_proj`, and `Groups::of`.
@@ -2453,6 +2652,7 @@ pub fn build_and_jump_cached_with_page(
         let mut fflags: Vec<ProjFlags> = Vec::with_capacity(rows.len());
         let mut fj_overrides: HashMap<usize, Vec<Th>> = HashMap::new();
         let has_sel = !c.selected.is_empty();
+        let every_mode = !attention_only(st);
         let sel_proj_local = if has_sel { st.threads.get(c.selected).map(|t| t.project.as_str()) } else { None };
         for (pi, p) in rows.iter().enumerate() {
             let start_off = fb_flat.len();
@@ -2479,6 +2679,21 @@ pub fn build_and_jump_cached_with_page(
                             if unhid.needs || unhid.show {
                                 pf.special_count += 1;
                                 pf.special_indices.push(idx);
+                            }
+                        }
+                        if every_mode && !unhid.kid && !unhid.t.archived {
+                            if is_done_fold(&unhid) {
+                                pf.every_done_count += 1;
+                                if pf.every_done_indices.len() < PAGE {
+                                    pf.every_done_indices.push(idx);
+                                }
+                            } else {
+                                pf.every_active_count += 1;
+                                if unhid.t.pinned {
+                                    pf.every_pinned_active.push(idx);
+                                } else if pf.every_unpinned_active.len() < PAGE {
+                                    pf.every_unpinned_active.push(idx);
+                                }
                             }
                         }
                         if check_sel && pf.selected_idx.is_none() && unhid.t.id == c.selected {
@@ -2552,6 +2767,21 @@ pub fn build_and_jump_cached_with_page(
                             pf.special_count += 1;
                             pf.special_indices.push(idx);
                         }
+                        if every_mode && !b_th.kid && !b_th.t.archived {
+                            if is_done_fold(&b_th) {
+                                pf.every_done_count += 1;
+                                if pf.every_done_indices.len() < PAGE {
+                                    pf.every_done_indices.push(idx);
+                                }
+                            } else {
+                                pf.every_active_count += 1;
+                                if b_th.t.pinned {
+                                    pf.every_pinned_active.push(idx);
+                                } else if pf.every_unpinned_active.len() < PAGE {
+                                    pf.every_unpinned_active.push(idx);
+                                }
+                            }
+                        }
                         if has_sel && pf.selected_idx.is_none() && b_th.t.id == c.selected {
                             pf.selected_idx = Some(idx);
                         }
@@ -2582,6 +2812,21 @@ pub fn build_and_jump_cached_with_page(
                         if unhid.needs || unhid.show {
                             pf.special_count += 1;
                             pf.special_indices.push(idx);
+                        }
+                    }
+                    if every_mode && !unhid.kid && !unhid.t.archived {
+                        if is_done_fold(&unhid) {
+                            pf.every_done_count += 1;
+                            if pf.every_done_indices.len() < PAGE {
+                                pf.every_done_indices.push(idx);
+                            }
+                        } else {
+                            pf.every_active_count += 1;
+                            if unhid.t.pinned {
+                                pf.every_pinned_active.push(idx);
+                            } else if pf.every_unpinned_active.len() < PAGE {
+                                pf.every_unpinned_active.push(idx);
+                            }
                         }
                     }
                     if has_sel && pf.selected_idx.is_none() && unhid.t.id == c.selected {
@@ -3010,9 +3255,93 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
     } else {
         rows.iter().enumerate().find(|(pi, _)| facts_of.get(*pi).iter().any(|f| f.t.id == c.selected)).map(|(_, p)| p.key.to_string()).unwrap_or_default()
     };
+    let cache_eligible = c.query.is_empty()
+        && !any_active_snooze
+        && (c.selected.is_empty() || !st.swarm_of.contains_key(c.selected));
+    let proj_cache_scope = if cache_eligible {
+        let far_key: Vec<(usize, u64, u64)> = states.iter().skip(1)
+            .map(|(s, _)| (*s as *const State as usize, s.state_id.0, s.sidebar_rev))
+            .collect();
+        let skey = ProjRowScopeKey {
+            st_ptr: st as *const State as usize,
+            state_id: st.state_id.0,
+            non_swarm_sidebar_rev: st.non_swarm_sidebar_rev,
+            far: far_key,
+            hub: c.hub.to_string(),
+            every: !attention_only(st),
+            selected: c.selected.to_string(),
+            hw_gen: hw_cache_gen(),
+            peering_live: peering_live.clone(),
+        };
+        let mut g = proj_row_cache().lock().unwrap_or_else(|e| e.into_inner());
+        let matches = g.as_ref().is_some_and(|sc| sc.key == skey);
+        if !matches {
+            *g = Some(ProjRowCacheScope { key: skey, rows: crate::state::FastMap::default() });
+        }
+        Some(g)
+    } else {
+        None
+    };
+    let proj_cache_scope = std::cell::RefCell::new(proj_cache_scope);
     let materialize_proj = |it: &ProjItem<'_>| -> Value {
         let is_held = !held.is_empty() && it.p.key == held;
-        let mut row = project_row(st, c, it.p, it.ths, it.sw, it.wait, &it.gid, &groups_list, &folders, &folder_of_thread, Some(&peering_live), &lookups, any_active_snooze, it.pflags, is_held);
+        let local_cacheable = cache_eligible
+            && it.wait.is_none()
+            && it.p.here.is_some()
+            && it.p.ids.len() == 1
+            && it.p.machines.len() <= 1
+            && !it.p.key.is_empty();
+        let mut row = if local_cacheable {
+            let done_open_req = if !attention_only(st) {
+                let mut k = String::with_capacity(10 + it.p.key.len());
+                k.push_str("proj-done:");
+                k.push_str(it.p.key.as_ref());
+                c.open.contains(k.as_str())
+            } else {
+                false
+            };
+            if let Some(sw_sig) = swarm_refs_sig(it.sw, c.now) {
+                let hit = proj_cache_scope.borrow().as_ref().and_then(|g| {
+                    let sc = g.as_ref()?;
+                    let entry = sc.rows.get(it.p.key.as_ref())?;
+                    if entry.last_activity == it.p.last_activity
+                        && entry.done_open_req == done_open_req
+                        && entry.is_held == is_held
+                        && entry.sw_sig == sw_sig
+                        && c.now >= entry.valid_from
+                        && c.now < entry.valid_until
+                    {
+                        Some(entry.value.clone())
+                    } else {
+                        None
+                    }
+                });
+                if let Some(cached) = hit {
+                    cached
+                } else {
+                    let built = project_row(st, c, it.p, it.ths, it.sw, it.wait, &it.gid, &groups_list, &folders, &folder_of_thread, Some(&peering_live), &lookups, any_active_snooze, it.pflags, is_held);
+                    let vu = proj_row_valid_until(&built, it.p, it.sw, c.now);
+                    if let Some(ref mut g) = *proj_cache_scope.borrow_mut() {
+                        if let Some(sc) = g.as_mut() {
+                            sc.rows.insert(it.p.key.to_string(), CachedProjRow {
+                                last_activity: it.p.last_activity,
+                                done_open_req,
+                                is_held,
+                                sw_sig,
+                                valid_from: c.now,
+                                valid_until: vu,
+                                value: built.clone(),
+                            });
+                        }
+                    }
+                    built
+                }
+            } else {
+                project_row(st, c, it.p, it.ths, it.sw, it.wait, &it.gid, &groups_list, &folders, &folder_of_thread, Some(&peering_live), &lookups, any_active_snooze, it.pflags, is_held)
+            }
+        } else {
+            project_row(st, c, it.p, it.ths, it.sw, it.wait, &it.gid, &groups_list, &folders, &folder_of_thread, Some(&peering_live), &lookups, any_active_snooze, it.pflags, is_held)
+        };
         if it.settle_ready {
             row["settleReady"] = json!(true);
             row["settle"] = json!(it.p.key);
@@ -3718,6 +4047,17 @@ fn jump_with_inner<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pr
             m
         }).clone()
     };
+    let hub_prefix = if c.hub.is_empty() { String::new() } else { format!("{}|", c.hub) };
+    let qid_fast = |id: &str| -> String {
+        if hub_prefix.is_empty() {
+            id.to_string()
+        } else {
+            let mut s = String::with_capacity(hub_prefix.len() + id.len());
+            s.push_str(&hub_prefix);
+            s.push_str(id);
+            s
+        }
+    };
     let materialize_live_swarm = |p: &MergedProject, x: SwarmRef<'_>| -> Value {
         let mut m = swarm_tmpl();
         let mut it = m.values_mut();
@@ -3725,7 +4065,7 @@ fn jump_with_inner<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pr
         *it.next().unwrap() = Value::String(x.title().to_string());
         *it.next().unwrap() = Value::String(p.name.as_ref().into());
         let _ = it.next(); // action "room"
-        *it.next().unwrap() = Value::String(qid(c.hub, x.room));
+        *it.next().unwrap() = Value::String(qid_fast(x.room));
         *it.next().unwrap() = Value::String(x.word().into());
         *it.next().unwrap() = Value::String(dot_word(x.word()).into());
         *it.next().unwrap() = Value::String(x.want_str().into());
@@ -3772,17 +4112,6 @@ fn jump_with_inner<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pr
                 }
             }
             None => "question",
-        }
-    };
-    let hub_prefix = if c.hub.is_empty() { String::new() } else { format!("{}|", c.hub) };
-    let qid_fast = |id: &str| -> String {
-        if hub_prefix.is_empty() {
-            id.to_string()
-        } else {
-            let mut s = String::with_capacity(hub_prefix.len() + id.len());
-            s.push_str(&hub_prefix);
-            s.push_str(id);
-            s
         }
     };
     let out: Vec<Value> = cands.into_iter().map(|item| match item.kind {
@@ -4105,6 +4434,155 @@ pub fn opened(session: &Value) -> HashSet<String> {
 /// A count of each section's rows by id, for tests and the e2e (what the person would see at a glance).
 pub fn census(sections: &Value) -> HashMap<String, usize> {
     sections.as_array().into_iter().flatten().map(|s| (s["id"].as_str().unwrap_or("").to_string(), s["count"].as_u64().unwrap_or(s["rows"].as_array().map_or(0, |r| r.len() as u64)) as usize)).collect()
+}
+
+#[cfg(test)]
+pub(crate) fn profile_sections_phases(st: &State, rows: &[MergedProject], c: &Ctx, iters: usize) {
+    use std::time::Instant;
+    let mut t_facts = 0.0f64;
+    let mut t_swarm_cache_false = 0.0f64;
+    let mut t_swarm_cache_true = 0.0f64;
+    let mut t_sbp = 0.0f64;
+    let mut t_build_with = 0.0f64;
+    let mut t_build_with_cc = 0.0f64;
+    let mut t_build_with_all_open = 0.0f64;
+    let mut t_jump = 0.0f64;
+    let mut t_proj_row_unfolded_p0 = 0.0f64;
+    let mut t_proj_row_folded = 0.0f64;
+    let mut open_all = c.open.clone();
+    open_all.insert("sec:all".to_string());
+    let c_all = Ctx { open: &open_all, ..*c };
+
+    for _ in 0..iters {
+        let t0 = Instant::now();
+        let uber_local = st.bots_nav.get(get(st, "uber.bot")).map(|b| b.thread.as_str()).filter(|x| !x.is_empty());
+        let pre_local = StateFactsPre::of(st);
+        let mut kbuf = String::with_capacity(48);
+        let total_threads: usize = rows.iter().map(|p| p.threads.len()).sum();
+        let mut fb_flat: Vec<Th> = Vec::with_capacity(total_threads);
+        let mut fb_ranges: Vec<(usize, usize)> = Vec::with_capacity(rows.len());
+        let mut fflags: Vec<ProjFlags> = Vec::with_capacity(rows.len());
+        let has_sel = !c.selected.is_empty();
+        let every_mode = !attention_only(st);
+        let sel_proj_local = if has_sel { st.threads.get(c.selected).map(|t| t.project.as_str()) } else { None };
+        for p in rows {
+            let start_off = fb_flat.len();
+            let mut pf = ProjFlags::default();
+            let mut prev_act = u64::MAX;
+            let has_pagehost = pre_local.has_pagehost;
+            let check_sel = has_sel && sel_proj_local.is_some() && p.here.as_deref() == sel_proj_local;
+            for t in &p.threads {
+                if !t.archived { pf.unarchived_count += 1; }
+                let unhid = facts_here_fast_pre(t, uber_local, Some(&pre_local), &mut kbuf);
+                if listed_pre(&unhid, has_pagehost) {
+                    let idx = (fb_flat.len() - start_off) as u32;
+                    if unhid.needs || unhid.show || matches!(unhid.word, "running" | "monitoring" | "limit") {
+                        if unhid.needs { pf.has_needs = true; pf.needs_count_unsnoozed += 1; }
+                        if matches!(unhid.word, "running" | "monitoring" | "limit")
+                            || (unhid.word == "needs" && unhid.t.thread.or_else(|| unhid.t.src.and_then(|s| s.threads.get(unhid.t.id.as_ref()))).map_or(false, |x| x.turn == Turn::Running))
+                        {
+                            pf.running_count_unsnoozed += 1;
+                        }
+                        if !unhid.needs && unhid.show && !unhid.kid && live(unhid.word) { pf.has_running = true; }
+                        if (unhid.show && !unhid.kid) || unhid.needs || matches!(unhid.word, "running" | "monitoring" | "limit") { pf.has_shows_unsnoozed = true; }
+                        if unhid.needs || unhid.show {
+                            pf.special_count += 1;
+                            pf.special_indices.push(idx);
+                        }
+                    }
+                    if every_mode && !unhid.kid && !unhid.t.archived {
+                        if is_done_fold(&unhid) {
+                            pf.every_done_count += 1;
+                            if pf.every_done_indices.len() < PAGE {
+                                pf.every_done_indices.push(idx);
+                            }
+                        } else {
+                            pf.every_active_count += 1;
+                            if unhid.t.pinned {
+                                pf.every_pinned_active.push(idx);
+                            } else if pf.every_unpinned_active.len() < PAGE {
+                                pf.every_unpinned_active.push(idx);
+                            }
+                        }
+                    }
+                    if check_sel && pf.selected_idx.is_none() && unhid.t.id == c.selected {
+                        pf.selected_idx = Some(idx);
+                    }
+                    let act = unhid.t.activity;
+                    if act > pf.max_activity { pf.max_activity = act; }
+                    if act > prev_act { pf.threads_desc = false; }
+                    prev_act = act;
+                    fb_flat.push(unhid);
+                }
+            }
+            fb_ranges.push((start_off, fb_flat.len()));
+            fflags.push(pf);
+        }
+        let fb = FactsTable { flat: fb_flat, ranges: fb_ranges };
+        t_facts += t0.elapsed().as_secs_f64() * 1000.0;
+
+        let t1 = Instant::now();
+        let sc_false = SwarmCache::from_states_for(vec![st], false, c.now);
+        t_swarm_cache_false += t1.elapsed().as_secs_f64() * 1000.0;
+
+        let t2 = Instant::now();
+        let sc_true = SwarmCache::from_states_for(vec![st], true, c.now);
+        t_swarm_cache_true += t2.elapsed().as_secs_f64() * 1000.0;
+
+        let t3 = Instant::now();
+        let sbp: Vec<Vec<SwarmRef<'_>>> = rows.iter().map(|p| sc_false.swarm_refs_of(p)).collect();
+        t_sbp += t3.elapsed().as_secs_f64() * 1000.0;
+
+        let t4 = Instant::now();
+        let (sec_built, _, chats_built, _) = std::hint::black_box(build_with(st, rows, &Value::Null, c, &fb, Some(&fflags), &pre_local, &sc_false, &sbp, false, None, None));
+        t_build_with += t4.elapsed().as_secs_f64() * 1000.0;
+
+        let t4b = Instant::now();
+        let _ = std::hint::black_box(build_with(st, rows, &Value::Null, c, &fb, Some(&fflags), &pre_local, &sc_false, &sbp, false, chats_built.clone(), None));
+        t_build_with_cc += t4b.elapsed().as_secs_f64() * 1000.0;
+
+        let t4c = Instant::now();
+        let _ = std::hint::black_box(build_with(st, rows, &Value::Null, &c_all, &fb, Some(&fflags), &pre_local, &sc_false, &sbp, false, chats_built, None));
+        t_build_with_all_open += t4c.elapsed().as_secs_f64() * 1000.0;
+        let _ = sec_built;
+
+        let t5 = Instant::now();
+        let empty_ov = HashMap::new();
+        let _ = std::hint::black_box(jump_with_overrides(st, rows, c, &fb, &empty_ov, Some(&fflags), &sc_true));
+        t_jump += t5.elapsed().as_secs_f64() * 1000.0;
+
+        // Time single project_row on unfolded p000 (2383 threads) and a folded bench project
+        let lookups = SidebarLookups::of(st);
+        let folders = folders_by_project(st);
+        let fot = HashMap::new();
+        let peering = peering_live_targets();
+        let t6 = Instant::now();
+        let _ = std::hint::black_box(project_row(st, c, &rows[0], fb.get(0), &sbp[0], None, "", &[], &folders, &fot, Some(&peering), &lookups, false, Some(&fflags[0]), true));
+        t_proj_row_unfolded_p0 += t6.elapsed().as_secs_f64() * 1000.0;
+
+        if let Some(fi) = rows.iter().position(|p| lookups.folded_at(&p.key) > 0) {
+            let t7 = Instant::now();
+            let _ = std::hint::black_box(project_row(st, c, &rows[fi], fb.get(fi), &sbp[fi], None, "", &[], &folders, &fot, Some(&peering), &lookups, false, Some(&fflags[fi]), false));
+            t_proj_row_folded += t7.elapsed().as_secs_f64() * 1000.0;
+        }
+    }
+    let d = iters as f64;
+    eprintln!(
+        "  [sections sub-phases]\n    \
+         Loop 1 (facts_here_fast_pre)      = {:.3}ms\n    \
+         SwarmCache (need_all_ended=false) = {:.3}ms\n    \
+         SwarmCache (need_all_ended=true)  = {:.3}ms\n    \
+         swarms_by_proj                    = {:.3}ms\n    \
+         build_with (chats uncached)       = {:.3}ms\n    \
+         build_with (chats cached)         = {:.3}ms\n    \
+         build_with (sec:all open)         = {:.3}ms\n    \
+         jump_with_overrides               = {:.3}ms\n    \
+         project_row (p000 unfolded 2383t) = {:.3}ms\n    \
+         project_row (1 folded bench proj) = {:.3}ms",
+        t_facts / d, t_swarm_cache_false / d, t_swarm_cache_true / d,
+        t_sbp / d, t_build_with / d, t_build_with_cc / d, t_build_with_all_open / d, t_jump / d,
+        t_proj_row_unfolded_p0 / d, t_proj_row_folded / d,
+    );
 }
 
 #[cfg(test)]
