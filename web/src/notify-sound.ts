@@ -81,9 +81,15 @@ export class NeedsSoundTracker {
   }
 }
 
-/** Browser audio player. Once the person has clicked or typed, Chrome and Firefox play the plain audio element: opening an audio context
- * makes the page wait for the computer's audio system, on Linux measured up to 2.4 s with nothing answering. WebKit plays through a context,
- * which it wants opened in a gesture; so does any browser that refuses the element.
+/** Chrome and Firefox on a computer play the plain audio element. WebKit, which has no requestIdleCallback, wants a context; on Android the
+ * element would ask for the phone's sound and lower other music, which a context does not. */
+export function playsPlainly(): boolean {
+  return typeof window !== "undefined" && "requestIdleCallback" in window && !/Android/.test(navigator.userAgent);
+}
+
+/** Browser audio player. Once the person has clicked or typed, Chrome and Firefox on a computer play the plain audio element: opening an audio context
+ * makes the page wait for the computer's audio system, on Linux measured up to 2.4 s with nothing answering. WebKit and Android play through a context,
+ * which WebKit wants opened in a gesture; so does any browser that refuses the element.
  * An awake context renders silence some 290 times a second, in a hidden tab too, so it sleeps whenever nothing plays. */
 export class NotifySoundPlayer {
   private readonly tracker = new NeedsSoundTracker();
@@ -142,9 +148,9 @@ export class NotifySoundPlayer {
         if (ctx) ctx.resume().then(() => { this.asleep = false; this.restSoon(); }, () => {});
       };
       // WebKit, which wants it inside the gesture, has no requestIdleCallback; a browser that refused once gets it inside the gesture too.
-      // The others need none, unless a sound from before this gesture opened one and waits in it.
+      // Where the element plays none is needed, unless a sound from before this gesture opened one and waits in it.
       if (!window.requestIdleCallback || this.stayAwake) open();
-      else if (this.ctx) window.requestIdleCallback(open, { timeout: 900 });
+      else if (this.ctx || !playsPlainly()) window.requestIdleCallback(open, { timeout: 900 });
       window.removeEventListener("pointerdown", unlock, true);
       window.removeEventListener("keydown", unlock, true);
     };
@@ -241,7 +247,7 @@ export class NotifySoundPlayer {
   }
 
   private async playNow(): Promise<void> {
-    if (this.unlocked && !this.stayAwake && typeof window !== "undefined" && "requestIdleCallback" in window && await this.playPlain()) return;
+    if (this.unlocked && !this.stayAwake && playsPlainly() && await this.playPlain()) return;
     const ctx = this.ensureContext();
     if (ctx) {
       this.busy++;

@@ -142,6 +142,26 @@ describe("the notification sound's audio context", () => {
     expect([FakeContext.all.length, plain]).toEqual([0, 2]);
   });
 
+  test("Android keeps the context: opened when the page is idle, not inside the first gesture, and it plays the sounds", async () => {
+    const idle = idleBrowser();
+    const agent = Object.getOwnPropertyDescriptor(navigator, "userAgent");
+    Object.defineProperty(navigator, "userAgent", { value: "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36", configurable: true });
+    try {
+      const { p } = opened();
+      expect([idle.length, FakeContext.all.length]).toEqual([1, 0]);
+      FakeContext.gesture = true;
+      idle[0]();
+      await sleep(20);
+      p.playTest();
+      await sleep(40);
+      p.playTest();
+      await sleep(40);
+      expect([FakeContext.all.length, FakeContext.all[0].heard, plain]).toEqual([1, 2, 0]);
+    } finally {
+      if (agent) Object.defineProperty(navigator, "userAgent", agent); else delete (navigator as unknown as Record<string, unknown>).userAgent;
+    }
+  });
+
   test("a context that a sound from before the first gesture opened there is woken when the page is idle", async () => {
     const idle = idleBrowser();
     const p = new NotifySoundPlayer();
