@@ -13,7 +13,7 @@ import type { PaneHandle } from "./panes";
 import type { CodeEditorHandle, CodeEditorOptions } from "./editor";
 import {
   badgeOf, baseName, dragPayload, ext, formatSize, fuzzyFilter, handoffOf, iconOf, joinPath, languageOf, menuFor, nameProblem, parentOf,
-  isTextKind, parseCsv, scopeLabel, sepOf, sortedOrder, viewModes, viewerOf, withHits, type DiffMode, type MenuItem, type ViewerKind,
+  cellValue, isTextKind, parseCsv, scopeLabel, sepOf, sortedOrder, viewModes, viewerOf, withHits, type DiffMode, type MenuItem, type ViewerKind,
 } from "./files-model";
 import { mountMediaPlayer, type MediaPlayerHandle } from "./media-player";
 import { mountArchiveView, mountFontView, mountHexView, mountHtmlView, mountJsonView, rangeSource, type RichView } from "./rich-views";
@@ -935,7 +935,7 @@ export function mountFilesExplorer(
         const line = el("div", "bp-fx-grow" + (k % 2 ? " is-odd" : ""));
         line.style.gridTemplateColumns = tmpl;
         line.append(el("div", "bp-fx-gc bp-fx-gn", String(order[k] + 2)));
-        for (let c = 0; c < cols; c++) { const cell = el("div", "bp-fx-gc", r[c] ?? ""); if (/^\s*[-+]?\d/.test(r[c] ?? "")) cell.classList.add("is-num"); cell.title = r[c] ?? ""; line.append(cell); }
+        for (let c = 0; c < cols; c++) { const cell = el("div", "bp-fx-gc", r[c] ?? ""); if (cellValue(r[c] ?? "") !== null) cell.classList.add("is-num"); cell.title = r[c] ?? ""; line.append(cell); }
         rowsEl.append(line);
       }
     }
