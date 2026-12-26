@@ -61,6 +61,13 @@ fn repriced_mix_delta_multi(mixes: &[&str], price_fn: Option<&dyn Fn(&str, u64, 
     (added, est, any)
 }
 
+/// Thread cost in nano-dollars aligned with `usage()` and `chip_with_prices()`:
+/// adds historical `price_fn` re-pricing for unpriced turns in `mixes` on top of `totals(tv).1`.
+pub fn effective_cost_nano(tv: &str, mixes: &[&str], price_fn: Option<&dyn Fn(&str, u64, u64, u64, u64) -> Option<u64>>) -> u64 {
+    let (added, _, _) = repriced_mix_delta_multi(mixes, price_fn);
+    totals(tv).1.saturating_add(added)
+}
+
 /// The composer's token button (0.14's Ts.chip): the thread's tokens, its cost and the context held, each only once known ("18k tok · $0.0123 · ctx 9%"), "" for none.
 /// `tv` and `usage` as in `sections`; `live` the running turn's "in/cread/cwrite/out/cost" so far (agents/lines.rs, "" when none), counted in at once:
 /// its cost is an estimate ("~$0.0150"), or "+" after the counted cost while no result has priced the turn's model yet.
@@ -955,5 +962,13 @@ pub fn project(mixes: &[&str], price_fn: Option<&dyn Fn(&str, u64, u64, u64, u64
         // nothing run yet: nothing to show
         let v = project(&[], Some(&price)); assert_eq!((v["chip"].as_str(), v["complete"].as_bool()), (Some(""), Some(true)));
         let v = project(&["claude|opus\t1/10/0/0/5/0/1000/1/1/0/0"], None); assert_eq!(v["models"][0]["model"], "Opus (earlier)", "as the thread's panel names a bare alias");
+    }
+    #[test] fn effective_cost_nano_includes_repriced_unpriced_turns() {
+        let price = |m: &str, i: u64, r: u64, w: u64, o: u64| m.ends_with("gpt-6-test").then(|| i * 2_000 + r * 200 + w * 2_000 + o * 10_000);
+        // 1 priced Claude turn ($2.00) + 1 unpriced Codex turn (1000 in, 10000 cache read, 500 out -> $0.009)
+        let tv = "2/1100/11000/0/550/0/2000000000/1/2/0/11500";
+        let mix = "claude|claude-opus-5-5\t1/100/1000/0/50/0/2000000000/1/1/0/0\ncodex|gpt-6-test\t1/1000/10000/0/500/0/0/0/1/0/11500";
+        assert_eq!(effective_cost_nano(tv, &[mix], None), 2_000_000_000);
+        assert_eq!(effective_cost_nano(tv, &[mix], Some(&price)), 2_009_000_000);
     }
 }
