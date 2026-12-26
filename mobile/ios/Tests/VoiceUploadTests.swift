@@ -69,7 +69,8 @@ for old in [false, true] {
         check(lost == 0 && h.got == all && h.requests == 1, "half a sample at the end is the end, old \(old)", (h.requests, lost ?? -1))
     }
 }
-job { let h = Hub(rtt: 0.5, trouble: .over), t = await dictate(6, h); check(t.lost > 0 && t.over && h.tells == 1, "a session that ended under it is said", (t.lost, t.over, h.tells)) }
+job { let h = Hub(rtt: 0.12, trouble: .over), t = await dictate(6, h); check(t.lost == 0 && t.over, "what was on its way as the hub ended it is no loss", t.lost) }
+job { let h = Hub(rtt: 1, trouble: .over), t = await dictate(6, h); check(t.lost > 0 && t.over && h.tells == 1, "a session that ended under it is said", (t.lost, t.over, h.tells)) }
 job {
     let t0 = beat(); var off: Double?, lost: Int?
     let u = VoiceUpload(patience: .init(last: 1.5, deaf: 0.3, again: 0.025), post: { _, _ in .broke(sent: false) }, tell: nil, off: { off = off ?? beat() - t0 }, done: { l, _ in lost = l })

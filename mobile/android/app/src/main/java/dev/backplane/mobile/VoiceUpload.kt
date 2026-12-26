@@ -20,7 +20,7 @@ class VoiceUpload(
         /** The most in the last request, 1 s: the hub is told to stop as it starts, and gives what comes after that only a few seconds. */
         const val LAST = 32_000
         /** Unsent sound shorter than this, when the hub itself ended the session, is what was on its way at that moment. */
-        const val ON_ITS_WAY = 2 * PIECE
+        const val ON_ITS_WAY = LAST
         /** How long the end waits for the hub's address. */
         const val ADDRESS = 8_000L
     }

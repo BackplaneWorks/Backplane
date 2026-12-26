@@ -73,7 +73,9 @@ class VoiceUploadTest {
         val t = dictate(6.0, Hub(old = old)); assertArrayEquals(sound(6.0), t.got); assertTrue("${t.requests}", t.requests <= 31); assertTrue("${t.late}", t.late < 1.5)
     }
     @Test fun soundThatNeverArrivesIsSaidAndTheHubIsToldAllTheSame() {
-        val t = dictate(6.0, Hub(0.5, trouble = Trouble.OVER)); assertTrue(t.lost > 0); assertTrue(t.over); assertEquals(1, t.tells)
+        val t = dictate(6.0, Hub(1.0, trouble = Trouble.OVER)); assertTrue(t.lost > 0); assertTrue(t.over); assertEquals(1, t.tells)
+        // what was on its way as the hub ended it (dictation stopped elsewhere) is no loss to report
+        val u = dictate(6.0, Hub(0.12, trouble = Trouble.OVER)); assertEquals(0, u.lost); assertTrue(u.over)
     }
     @Test fun withNoWayThroughTheMicrophoneGoesOffBeforeTheLastTry() {
         val t0 = System.nanoTime(); var off = 0L; var lost = -1; val done = CountDownLatch(1)
