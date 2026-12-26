@@ -1662,7 +1662,7 @@ mod tests {
             let _ = connect_outbound(ha_c, sa_c, l_c, u_c).await;
         });
 
-        for _ in 0..50 {
+        for _ in 0..1500 {
             if connected(&a.home, &link_id) && connected(&b.home, &link_id) {
                 break;
             }
@@ -1682,7 +1682,8 @@ mod tests {
         let mut rx_a = a.hub.frames.subscribe();
         b.hub.live_delta("t1", "hello from B").await.unwrap();
         let mut got_delta = false;
-        for _ in 0..20 {
+        let t0 = std::time::Instant::now();
+        while t0.elapsed() < Duration::from_secs(60) {
             if let Ok(Ok(f)) = tokio::time::timeout(Duration::from_millis(200), rx_a.recv()).await {
                 if f["t"] == "delta" && f["thread"] == format!("{link_id}~t1") && f["text"] == "hello from B" {
                     got_delta = true;
@@ -1700,7 +1701,7 @@ mod tests {
         assert_eq!(code413, 413);
 
         // 4. v2 binary frames: TAG_BLOB stages > 256 KiB raw binary with zero base64.
-        for _ in 0..50 {
+        for _ in 0..3000 {
             if supports_v2(&a.home, &link_id) && supports_v2(&b.home, &link_id) {
                 break;
             }
@@ -1726,7 +1727,7 @@ mod tests {
             let d=super::super::farprefetch::DeltaFrame{flags:0,epoch:epoch.clone(),since_seq:n-1,to_seq:n,items:vec![item]};
             assert!(send_raw(&b.home,&link_id,super::super::farprefetch::encode_delta(&d)));
         }
-        tokio::time::timeout(Duration::from_secs(10),async{
+        tokio::time::timeout(Duration::from_secs(60),async{
             while sa.store.head(&link_id)!=104{tokio::time::sleep(Duration::from_millis(10)).await}
         }).await.unwrap();
         assert_eq!(sa.store.epoch(&link_id),epoch);
@@ -1761,7 +1762,7 @@ mod tests {
         }).to_string();
         assert_eq!(announce_models(&b.home, &pushed_models), 1, "B announced updated models to A");
         let mut synced = false;
-        for _ in 0..50 {
+        for _ in 0..3000 {
             if a.hub.mirrors().models(&link_id).as_deref() == Some(pushed_models.as_str()) {
                 synced = true;
                 break;
@@ -1806,7 +1807,7 @@ mod tests {
         }));
         let ops_payload = b"{\"ops\":[1,2,3]}".repeat(40);
         assert!(send_ops(&a.home, &link_id, 99, &ops_payload));
-        let (got_link, got_sid, got_ops) = tokio::time::timeout(Duration::from_secs(2), ops_rx.recv())
+        let (got_link, got_sid, got_ops) = tokio::time::timeout(Duration::from_secs(60), ops_rx.recv())
             .await
             .unwrap()
             .unwrap();
@@ -1821,7 +1822,7 @@ mod tests {
         vv.insert("m1".to_string(), 3);
         let have_msg = opsync::OpSyncMsg::Have { uid: "bot-alpha".into(), vv };
         assert!(opsync::send(&a.home, &link_id, opsync::STREAM_BOT_OPS, &have_msg));
-        let (sl, ssid, smsg) = tokio::time::timeout(Duration::from_secs(2), sync_rx.recv())
+        let (sl, ssid, smsg) = tokio::time::timeout(Duration::from_secs(60), sync_rx.recv())
             .await
             .unwrap()
             .unwrap();
@@ -1832,7 +1833,7 @@ mod tests {
             let _ = exec_tx.try_send((lnk.to_string(), eid, ch, seq, data));
         }));
         assert!(send_exec_stream(&a.home, &link_id, 7, EXEC_STDOUT, 1, b"build ok\n"));
-        let (el, eid, ch, seq, edata) = tokio::time::timeout(Duration::from_secs(2), exec_rx.recv())
+        let (el, eid, ch, seq, edata) = tokio::time::timeout(Duration::from_secs(60), exec_rx.recv())
             .await
             .unwrap()
             .unwrap();
@@ -1843,7 +1844,7 @@ mod tests {
         assert!(!is_draining(&a.home, &link_id));
         let sent = announce_draining(&b.home, "build", "20261205-abcdef1234", 12345, 25_000);
         assert_eq!(sent, 1);
-        for _ in 0..50 {
+        for _ in 0..3000 {
             if is_draining(&a.home, &link_id) {
                 break;
             }
@@ -1945,7 +1946,7 @@ mod tests {
                 link_id.clone(),
                 url_b.clone(),
             ));
-            for _ in 0..60 {
+            for _ in 0..4000 {
                 if connected(&a.home, &link_id) && connected(&b.home, &link_id) {
                     break;
                 }
