@@ -1,19 +1,25 @@
-//! What a new thread's worktree starts from: origin's default branch, fetched first, but never waited for longer than `WAIT` when an earlier
-//! fetch left a copy to start from.
+//! What a new thread's worktree starts from: origin's default branch, fetched first, but never waited for longer than `HOLD` when an earlier
+//! fetch left a copy to start from (the first message waits for the worktree, so nothing starts elsewhere meanwhile), and `WAIT` when the last fetch here took longer than `HOLD`.
 //!   * One fetch at a time per repository and branch: threads started together wait for the same one.
 //!   * A thread that stops waiting starts from the commit the branch was at BEFORE the fetch, named by its id, so the fetch, which goes on in
 //!     the background for the next thread, never moves it. The thread says so, with how old that copy is when git knows.
 //!   * The fetch holds no lock while it waits for the network; `END` ends it with everything it started.
-//!   * A fetch that fails within `WAIT` is what it always was: the last fetched copy, no line. One that fails later changes nothing for the
+//!   * A fetch that fails while it is waited for is what it always was: the last fetched copy, no line. One that fails later changes nothing for the
 //!     thread that already started (it said it did not wait); hub.log says so, and the next thread fetches again.
 use crate::{files::git::{self, SAFE}, plat::proc::ScopedGroup};
-use std::{collections::HashMap, sync::{LazyLock, Mutex}, time::{Duration, Instant, UNIX_EPOCH}};
+use std::{collections::HashMap, sync::{atomic::{AtomicBool, Ordering::Relaxed}, Arc, LazyLock, Mutex}, time::{Duration, Instant, UNIX_EPOCH}};
 use tokio::{sync::watch, time::timeout};
 
-/// How long a thread waits for the fetch when it has an earlier copy to start from (the words of `line` say it).
+/// How long a thread waits at least for a fetch that does not end, when it has an earlier copy to start from (the words of `line` say it).
 pub const WAIT: Duration = Duration::from_secs(2);
+/// How long after a fetch began its threads wait for it, on an origin whose last fetch was no slower than this: a slow link that works makes no thread older.
+pub const HOLD: Duration = Duration::from_secs(5);
 /// How long a fetch may take in all.
 pub const END: Duration = Duration::from_secs(30);
+/// The three of them (tests take shorter ones).
+#[derive(Clone, Copy)]
+pub struct Limits { pub wait: Duration, pub hold: Duration, pub end: Duration }
+pub const LIMITS: Limits = Limits { wait: WAIT, hold: HOLD, end: END };
 
 /// The branch and the commit it is at now, a line each; nothing when uncommitted work is carried or there is no origin.
 const BASE: &str = "bp_safe; [ \"$1\" = 1 ] && git ls-files -m -o -d --exclude-standard | grep -v -e '-backups/' -e '\\.lck$' -e 'fp-info-cache$' -e '_autosave-' | grep -q . && exit 0; git remote get-url origin >/dev/null 2>&1 || exit 0; b=$(git symbolic-ref -q --short refs/remotes/origin/HEAD); b=${b:-origin/main}; printf '%s\\n' \"$b\"; git rev-parse -q --verify \"refs/remotes/$b\"; exit 0";
@@ -26,16 +32,20 @@ const FETCH: &str = "bp_safe; bp_fetchable() { c=$(git config --show-scope --nam
 pub struct Base { pub name: String, pub at: String, pub late: Option<String> }
 
 /// A repository's newest fetch: running while its sender lives. `seen`: the commit the branch was at before it and when origin was last known to be there.
-struct Flight { done: watch::Receiver<()>, seen: Option<(String, u64)> }
+/// `hold`: until when its threads wait for it. `slow`: it took longer than `HOLD`, or was cut.
+struct Flight { done: watch::Receiver<()>, seen: Option<(String, u64)>, hold: Instant, slow: Arc<AtomicBool> }
 static FLIGHTS: LazyLock<Mutex<HashMap<String, Flight>>> = LazyLock::new(Default::default);
 
+/// Whether a fetch of this branch runs, so that a test can wait for its end.
+#[cfg(test)] pub fn running(common: &str, name: &str) -> bool { FLIGHTS.lock().unwrap().get(&format!("{common}\n{name}")).is_some_and(|f| f.done.has_changed().is_ok()) }
+
 /// `gitdir`, `common`: the repository's git folders (`rev-parse --git-dir --git-common-dir`).
-pub async fn base(top: &str, gitdir: &str, common: &str, carry: bool, wait: Duration, end: Duration) -> Base {
+pub async fn base(top: &str, gitdir: &str, common: &str, carry: bool, lim: Limits) -> Base {
     let script = format!("{SAFE}{BASE}");
     let r = git::proc("sh", &["-c", &script, "sh", if carry { "1" } else { "0" }], top, &[]).await;
     let mut l = r.out.lines().map(str::trim); let (name, commit) = (l.next().unwrap_or("").to_string(), l.next().unwrap_or("").to_string());
     if r.code != 0 || name.is_empty() { return Base::default() }
-    let (mut done, seen) = join(top, gitdir, common, &name, &commit, end);
+    let (mut done, seen, hold) = join(top, gitdir, common, &name, &commit, lim);
     if commit.is_empty() {
         // never fetched: there is nothing to start from but the fetch
         let _ = done.changed().await;
@@ -43,32 +53,35 @@ pub async fn base(top: &str, gitdir: &str, common: &str, carry: bool, wait: Dura
         return if there { Base { at: name.clone(), name, late: None } } else { Base::default() }
     }
     // the sender only ever goes away: `changed` answers when the fetch has ended, however it did
-    if timeout(wait, done.changed()).await.is_ok() { return Base { at: name.clone(), name, late: None } }
+    if timeout(hold.saturating_duration_since(Instant::now()).max(lim.wait), done.changed()).await.is_ok() { return Base { at: name.clone(), name, late: None } }
     let seen = seen.max(moved_at(top, &name, &commit).await);
     let now = UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs());
     Base { late: Some(line(&name, seen.map(|t| now.saturating_sub(t)))), at: commit, name }
 }
 
-/// The running fetch of this branch, or a new one; and when origin was last known to be at `commit`.
-fn join(top: &str, gitdir: &str, common: &str, name: &str, commit: &str, end: Duration) -> (watch::Receiver<()>, Option<u64>) {
+/// The running fetch of this branch, or a new one; when origin was last known to be at `commit`; and until when to wait for it.
+fn join(top: &str, gitdir: &str, common: &str, name: &str, commit: &str, lim: Limits) -> (watch::Receiver<()>, Option<u64>, Instant) {
     let fetched = fetched_at(gitdir, name, commit);
     let mut m = FLIGHTS.lock().unwrap_or_else(|e| e.into_inner());
     let key = format!("{common}\n{name}");
     let old = m.get(&key);
     let kept = old.and_then(|f| f.seen.as_ref()).filter(|(c, _)| c == commit).map(|(_, t)| *t);
-    if let Some(f) = old.filter(|f| f.done.has_changed().is_ok()) { return (f.done.clone(), kept) }
+    if let Some(f) = old.filter(|f| f.done.has_changed().is_ok()) { return (f.done.clone(), kept, f.hold) }
     // a fetch that hung left FETCH_HEAD empty: what was known before it still is
     let seen = fetched.max(kept);
     let (tx, done) = watch::channel(());
-    m.insert(key, Flight { done: done.clone(), seen: seen.map(|t| (commit.to_string(), t)) });
+    let hold = Instant::now() + if old.is_some_and(|f| f.slow.load(Relaxed)) { lim.wait } else { lim.hold };
+    let slow = Arc::<AtomicBool>::default(); let was = slow.clone();
+    m.insert(key, Flight { done: done.clone(), seen: seen.map(|t| (commit.to_string(), t)), hold, slow });
     let (top, name) = (top.to_string(), name.to_string());
     tokio::spawn(async move {
         let t0 = Instant::now();
-        let code = fetch(&top, &name, end).await;
+        let code = fetch(&top, &name, lim.end).await;
+        was.store(t0.elapsed() > lim.hold, Relaxed);
         if t0.elapsed() > WAIT { eprintln!("git fetch before a new thread: {} after {:.1} s", match code { Some(0) => "done".into(), Some(c) => format!("failed (exit {c})"), None => "ended".to_string() }, t0.elapsed().as_secs_f32()); }
         drop(tx);
     });
-    (done, seen)
+    (done, seen, hold)
 }
 
 /// `git fetch` for at most `end`: its exit code, None when it was cut or did not start. It runs in a group of its own (ssh, git's https helper), all of which is ended.
