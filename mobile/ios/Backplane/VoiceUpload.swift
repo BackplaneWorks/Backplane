@@ -28,7 +28,7 @@ final class VoiceUpload {
 
     private let post: @MainActor (_ query: String, _ body: Data) async -> Answer
     /// Runs once, after the recording's end: as the last request starts, or when it never comes to that. Nil: the hub knows.
-    var tell: (@MainActor () -> Void)?
+    var tell: (@MainActor () async -> Void)?
     private let off: @MainActor () -> Void
     private let done: @MainActor (_ lost: Int, _ over: Bool) -> Void
     private let patience: Patience
@@ -39,11 +39,11 @@ final class VoiceUpload {
 
     /// `off`: nothing got through for `deaf`. `done`: how much sound never arrived, as far as this side can know, and whether the hub said the session is
     /// over; `tell` comes after it.
-    init(patience: Patience = Patience(), post: @escaping @MainActor (String, Data) async -> Answer, tell: (@MainActor () -> Void)?,
+    init(patience: Patience = Patience(), post: @escaping @MainActor (String, Data) async -> Answer, tell: (@MainActor () async -> Void)?,
          off: @escaping @MainActor () -> Void, done: @escaping @MainActor (Int, Bool) -> Void) {
         self.patience = patience; self.post = post; self.tell = tell; self.off = off; self.done = done
     }
-    func start() { Task { let (lost, over) = await send(); done(lost, over); tellOnce() } }
+    func start() { task = Task { let (lost, over) = await send(); if !dropped { done(lost, over) }; await tellOnce() } }
     func add(_ d: Data) { guard !ended, !closed else { return }; held.append(d); wake() }
     /// The recorder ended: what waits still goes.
     func end() { ended = true; wake() }
@@ -51,8 +51,13 @@ final class VoiceUpload {
     func address() { addressed = true; wake() }
     /// The hub ended the session: nothing more goes.
     func close() { closed = true; wake() }
+    /// Nobody waits for it any more (its connection is gone, or another recording took its place after its session ended): nothing more goes, the request
+    /// in flight is broken off, and it says nothing.
+    func drop() { dropped = true; close(); task?.cancel() }
+    private(set) var dropped = false
+    private var task: Task<Void, Never>?
 
-    private func tellOnce() { if !told { told = true; tell?() } }
+    private func tellOnce() async { if !told, !dropped { told = true; await tell?() } }
     private func wake() { let w = waiter; waiter = nil; w?.resume() }
     /// Until something happened, at most `s` seconds.
     private func rest(_ s: Double) async {
@@ -82,7 +87,7 @@ final class VoiceUpload {
             let n = held.count, last = ended && n <= Self.last + 1
             let body = Data(held.prefix(last ? n : min(Self.batch, ended ? n - Self.last : n) & ~1))
             var failed = false
-            if last, unsure == nil { tellOnce() }
+            if last, unsure == nil { await tellOnce() }
             let asked = unsure != nil
             switch await post("&at=\(base)" + (last && !asked ? "&end=1" : ""), asked ? Data() : body) {
             case .got(200, let has?):
@@ -106,10 +111,29 @@ final class VoiceUpload {
             }
             if failed {
                 let t = broke ?? now(); broke = t
-                if now() - t > patience.deaf { off() }
+                if now() - t > patience.deaf, !dropped { off() }
                 if now() - t > patience.last { return (lost + left(over: false), false) }
                 if !closed { await rest(patience.again) }
             }
         }
     }
+}
+
+/// The voice session the hub has for this phone, as the views it pushes say. Always-on starts again only when there is none and no last words are on their
+/// way: the stop those bring with them would end the new session, and the hub refuses a second one beside the first. The end of a session whose connection
+/// is gone is pushed to nobody: after a reconnect the phone asks (`ask`) until that thread's view is off.
+struct HubSession {
+    private var thread: String?, lost = false
+    mutating func view(_ t: String, on: Bool) { if on { thread = t; lost = false } else if thread == t { thread = nil } }
+    /// The connection is gone; the hub ends the session a moment later.
+    mutating func gone() { lost = true }
+    /// The thread whose view to ask for: its session began on a connection that is gone.
+    var ask: String? { lost ? thread : nil }
+    /// The answer.
+    mutating func asked(_ t: String, on: Bool) { if !on, ask == t { thread = nil } }
+    func free(sending: Bool) -> Bool { !sending && thread == nil }
+    /// Back on a new connection: a hub that has not noticed the end of the old one keeps its session, which hears nobody and refuses every other.
+    /// `post`: an empty request to that session's own address, true when it is still there. So only the phone's own is ever stopped, and with the
+    /// end mark the hub does not wait for more sound. The position is past any recording: a session that is over answers a lower one "ok".
+    @MainActor static func endOld(post: (String) async -> Bool, stop: () async -> Void) async { if await post("&at=4000000000") { await stop(); _ = await post("&at=4000000000&end=1") } }
 }
