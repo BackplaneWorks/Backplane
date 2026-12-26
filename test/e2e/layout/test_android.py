@@ -761,4 +761,38 @@ class AndroidTest(unittest.TestCase):
         self.assertEqual(del_cmds[0].count('KEYCODE_DEL'), len(draft))
         self.assertEqual(del_cmds[0].count('KEYCODE_FORWARD_DEL'), len(draft))
 
+    def test_streaming_settle_rejects_torn_mid_scroll_dump_and_ignores_window_id_drift(self):
+        # A mid-scroll uiautomator dump during streaming can read item k before a LazyColumn append
+        # and item k+1 after the list shifts by one item height, reporting identical bounds twice.
+        # settle(True) must ignore status-bar/window-id drift and accept the next two agreeing
+        # app-window snapshots rather than failing on the transient torn dump.
+        draft = 'stream a long turn for the layout check'
+        idle = composer(1)
+        busy_a = composer(1, working=True)
+        busy_b = busy_a.replace('<window>', '<window id="99">')  # window id / status bar drift
+        self.assertNotEqual(busy_a, busy_b)
+        dup_item = node('1 tool call · Bash', 300) + node('Some words of an answer', 330)
+        torn = busy_a.replace('</hierarchy>', dup_item + dup_item + '</hierarchy>')
+        status, errors, _, _ = drive('streaming', idle, composer(1, draft), torn, busy_a, busy_b, busy_a, idle)
+        self.assertEqual((status, errors), (0, []))
+        # Even if all 8 settle tries differ (slow emulator racing 3 s appends) and the final dump
+        # is a transient torn dump, an overlap absent from the preceding dump is not reported.
+        changing = [busy_a.replace('</hierarchy>', node('msg %d' % i, 300 + i * 2) + '</hierarchy>') for i in range(7)]
+        status, errors, _, _ = drive('streaming', idle, composer(1, draft), *changing, torn, busy_a, idle)
+        self.assertEqual((status, errors), (0, []))
+        # A persistent real overlap (present in two agreeing dumps, or in both of the last two
+        # differing dumps when settle runs out of tries) still fails overlap.
+        status, errors, _, _ = drive('streaming', idle, composer(1, draft), torn, torn, busy_a, idle)
+        self.assertEqual(status, 1)
+        self.assertIn('1 tool call · Bash | 1 tool call · Bash', errors)
+        torn_prev = busy_a.replace('</hierarchy>', node('msg 6', 360) + dup_item + dup_item + '</hierarchy>')
+        status, errors, _, _ = drive('streaming', idle, composer(1, draft), *changing[:6], torn_prev, torn, busy_a, idle)
+        self.assertEqual(status, 1)
+        self.assertIn('1 tool call · Bash | 1 tool call · Bash', errors)
+        # Two app-less dumps (only system UI) do not falsely count as settled; settle keeps waiting
+        # until the app window returns and settles.
+        sys_only = '<displays><display id="0"><window bounds="[0,0][360,640]" layer="0"><hierarchy rotation="0"><node index="0" text="12:04" resource-id="" class="android.widget.TextView" package="com.android.systemui" content-desc="" clickable="false" scrollable="false" enabled="true" bounds="[0,0][80,20]"/></hierarchy></window></display></displays>'
+        status, errors, _, _ = drive('streaming', idle, composer(1, draft), sys_only, sys_only, busy_a, busy_b, busy_a, idle)
+        self.assertEqual((status, errors), (0, []))
+
 if __name__ == '__main__': unittest.main()
