@@ -65,9 +65,10 @@ compiler_killed() { local log=$1 was=($2) now why total
 # processes for main.rs at once can exhaust a 16 GiB worker or the shared
 # desktop slice. For a plain suite, build the harness first, as dev-build
 # does. Cargo reuses it in the full invocation, which runs every test once.
-# On a small Boat box every run that builds the harness does so, also one with a
-# filter or `--bin backplane-hub`: 22 of 113 such runs there were killed and
-# ended with 101 (Dec 24-26), 2 of 154 plain ones.
+# On a small Boat box a run with a filter or `--bin backplane-hub` builds it first
+# too, at the normal -j, and once more at -j 1 when the compiler was killed: 22 of
+# 113 such runs there were (Dec 24-26). Not at -j 1 from the start: with nothing to
+# reuse that takes 400-550 s instead of 230-270 s.
 rc=0
 if [ "$1" = test ] && [[ "$PWD" = */native/host ]] && [ "${#j[@]}" -gt 0 ]; then
   small=; [ -n "${BP_ON_BOAT:-}" ] && [ "$(bq_mem_gb)" -lt 20 ] && small=1
@@ -100,15 +101,21 @@ if [ "$1" = test ] && [[ "$PWD" = */native/host ]] && [ "${#j[@]}" -gt 0 ]; then
     # Rustc also uses the jobserver for parallel code generation. A single
     # hub harness at -j3 still exhausted a 16 GiB worker. Serialize its
     # codegen there. Keep the normal job budget for the rest of the suite.
-    harness_jobs=${j[1]}; [ -z "$small" ] || harness_jobs=1
+    harness_jobs=${j[1]}; again=
+    if [ -n "$small" ]; then if [ "$plain" = 1 ]; then harness_jobs=1; elif [ "$harness_jobs" -gt 1 ]; then again=1; fi; fi
     echo "cargo-q: compiling the hub harness before the integration executable (-j $harness_jobs)" >&2
-    oom0=$(oom_counts)
-    run_cargo test -j "$harness_jobs" "${flags[@]}" --no-run --bin backplane-hub > "$t/harness.log" 2>&1 || {
-      rc=$?; cat "$t/harness.log" >&2
+    while :; do
+      oom0=$(oom_counts); rc=0
+      run_cargo test -j "$harness_jobs" "${flags[@]}" --no-run --bin backplane-hub > "$t/harness.log" 2>&1 || rc=$?
+      [ "$rc" != 0 ] || break
+      killed=; [ "$rc" = 101 ] && killed=$(compiler_killed "$t/harness.log" "$oom0" 2>&1)
+      if [ -n "$killed" ] && [ -n "$again" ]; then again=; harness_jobs=1; echo "$killed; compiling it once more here at -j 1" >&2; continue; fi
+      cat "$t/harness.log" >&2
       # The compiler was killed, it did not reject the code: on a Boat box that is exit 95 (this box could not hold this job; scripts/lib-boat.sh
       # may run it on another), never a pass and never the change's own failure (101). Here on the desktop the line is said and the code kept.
-      if [ "$rc" = 101 ] && compiler_killed "$t/harness.log" "$oom0" && [ -n "${BP_ON_BOAT:-}" ]; then rc=95; fi
-    }
+      if [ -n "$killed" ]; then echo "$killed" >&2; [ -z "${BP_ON_BOAT:-}" ] || rc=95; fi
+      break
+    done
   fi
 fi
 [ "$rc" != 0 ] || run_cargo "${@:1:n}" "${j[@]}" "${@:n+1}" || rc=$?
