@@ -323,6 +323,12 @@ impl Agents {
                 let r = self.lock_http(&tool["lock_".len()..], &args).await;
                 (r.get("error").is_none(), r)
             }
+            // the document locks of a mirrored project, all in one: asked by this hub's own handler only (`MCP_REMOTE` does not name them)
+            "locks_acquire" | "locks_release" => {
+                let names: Vec<String> = a["names"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(String::from)).collect();
+                let r = if tool == "locks_acquire" { self.locks_take(sv(a, "holder"), &names, sv(a, "note")).await } else { self.locks_let_go(sv(a, "holder"), &names).await };
+                (r.get("error").is_none(), r)
+            }
             _ => fail("not something this machine shares"),
         }
     }

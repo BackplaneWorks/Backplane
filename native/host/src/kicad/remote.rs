@@ -149,14 +149,26 @@ fn sha256_file(path: &Path) -> Option<String> {
 /// The mirror's own files, all of them (stat-keyed SHA-256 memoization).
 pub fn build_manifest(root: &Path) -> Vec<ManifestEntry> { mirrorlist::all(root, &LIST) }
 
-/// The lock of every document a mirror's list holds, and of each in `written`, listed or not (no file is opened). A lock is a record on the disk, so
-/// a folder of ten thousand boards does not take ten thousand of them at every save.
-fn list_doc_lock_names(root: &Path, written: &[String]) -> Vec<String> {
-    let mut v: Vec<String> = mirrorlist::listed(root, &LIST).0.into_iter().map(|f| f.0).chain(written.iter().cloned())
-        .map(|rel| root.join(rel).to_string_lossy().into_owned()).filter(|f| canonical::is_document(f)).map(|f| canonical::doc_lock(&f)).collect();
+/// The lock (`canonical::doc_lock`, what agents' kicad_edit gates on) of every board and schematic a mirror's list holds (no file is opened).
+async fn doc_locks(root: &Path) -> Vec<String> {
+    let r = root.to_path_buf();
+    tokio::task::spawn_blocking(move || lock_names(&r, mirrorlist::listed(&r, &LIST).0.into_iter().map(|f| f.0))).await.unwrap_or_default()
+}
+
+fn lock_names(root: &Path, docs: impl Iterator<Item = String>) -> Vec<String> {
+    let mut v: Vec<String> = docs.map(|rel| root.join(rel).to_string_lossy().into_owned()).filter(|f| canonical::is_document(f)).map(|f| canonical::doc_lock(&f)).collect();
     v.sort();
     v.dedup();
     v
+}
+
+/// The locks a push of `written` needs: each document it writes, listed or not, and for a project or rules file the board and the schematic of that name,
+/// under whose lock an agent writes it. The editor that is open holds the others (`kicad.lock`).
+fn written_locks(root: &Path, written: &[String]) -> Vec<String> {
+    lock_names(root, written.iter().flat_map(|rel| match rel.strip_suffix(".kicad_pro").or(rel.strip_suffix(".kicad_dru")) {
+        Some(stem) => [".kicad_pcb", ".kicad_sch"].iter().map(|x| format!("{stem}{x}")).filter(|d| root.join(d).is_file()).collect(),
+        None => vec![rel.clone()],
+    }))
 }
 
 async fn resolve_project_root(hub: &Arc<Hub>, project_id: &str) -> Option<PathBuf> {
@@ -180,33 +192,17 @@ fn push_bytes(home: &Path, link: &str, item: &Value) -> Option<Vec<u8>> {
     }
 }
 
-/// The document-lock names (`canonical::doc_lock`, what agents' kicad_edit gates on) of every board and schematic in `root`.
-async fn doc_locks(root: &Path, written: Vec<String>) -> Vec<String> {
-    let r = root.to_path_buf();
-    tokio::task::spawn_blocking(move || list_doc_lock_names(&r, &written)).await.unwrap_or_default()
-}
-
-/// Take (or renew) every lock in `names` for `holder`: `{held: true}` only when all are held. When one is someone else's, the ones taken
-/// just now are let go again (a half-locked project would block agents for nothing) and `blockedBy` names who has it.
+/// Take (or renew) every lock in `names` for `holder`: `{held: true}` only when all are held. When one is someone else's none is taken (a half-locked
+/// project would block agents for nothing) and `blockedBy` names who has it.
 async fn lock_docs(hub: &Arc<Hub>, link: &str, holder: &str, names: &[String], note: &str) -> Value {
     let Some(srv) = hub.far_mcp() else { return json!({"held": true}) };
-    let mut taken = Vec::new();
-    for n in names {
-        let (ok, r) = srv.serve(link, holder, "lock_acquire", &json!({"name": n, "holder": holder, "note": note})).await;
-        if !ok || r["held"] != true {
-            for t in &taken { let _ = srv.serve(link, holder, "lock_release", &json!({"name": t, "holder": holder})).await; }
-            // queued behind the holder: let go of the place too (release of a waiter is a no-op; its lease runs out)
-            let _ = srv.serve(link, holder, "lock_release", &json!({"name": n, "holder": holder})).await;
-            return json!({"held": false, "blockedBy": r["holder"], "lock": n});
-        }
-        taken.push(n.clone());
-    }
-    json!({"held": true})
+    let (ok, r) = srv.serve(link, holder, "locks_acquire", &json!({"names": names, "holder": holder, "note": note})).await;
+    if ok && r["held"] == true { json!({"held": true}) } else { json!({"held": false, "blockedBy": r["holder"], "lock": r["lock"]}) }
 }
 
 async fn unlock_docs(hub: &Arc<Hub>, link: &str, holder: &str, names: &[String]) {
     let Some(srv) = hub.far_mcp() else { return };
-    for n in names { let _ = srv.serve(link, holder, "lock_release", &json!({"name": n, "holder": holder})).await; }
+    let _ = srv.serve(link, holder, "locks_release", &json!({"names": names, "holder": holder})).await;
 }
 
 // ---- Remote owning hub side (/far/rpc & /far/ws) ----
@@ -237,7 +233,7 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
         // the lock of every board and schematic in the project, by the names agents' kicad_edit gates on (`canonical::doc_lock`),
         // held in the asking machine's own name: no machine can take over or let go of a lock of this one's agents or helpers
         let holder = syncsafe::remote_holder(link, p["holder"].as_str().unwrap_or(project_id));
-        let names = doc_locks(&root, vec![]).await;
+        let names = doc_locks(&root).await;
         let r = if m == "kicad.lock" { lock_docs(hub, link, &holder, &names, p["note"].as_str().unwrap_or("Remote KiCad edit")).await } else { unlock_docs(hub, link, &holder, &names).await; json!({"held": false}) };
         let mut r = r; r["holder"] = json!(holder); r["names"] = json!(names);
         return json!({"t":"reply","ok":true,"result":r});
@@ -247,7 +243,7 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
             let r = root.clone();
             let p = p.clone();
             let list = tokio::task::spawn_blocking(move || mirrorlist::answer(&r, &LIST, &p)).await;
-            match list { Ok(v) => json!({"t":"reply","ok":true,"result":v}), Err(_) => json!({"t":"reply","ok":false,"error":"the files could not be listed"}) }
+            mirrorlist::reply(list)
         }
         "kicad.blob" => {
             let rel = p["rel"].as_str().unwrap_or("").to_string();
@@ -322,7 +318,7 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
             let _guard = syncsafe::folder_guard(&root).await;
             if copy_label.is_empty() {
                 let holder = syncsafe::remote_holder(link, p["holder"].as_str().unwrap_or(project_id));
-                let names = doc_locks(&root, decoded.iter().map(|d| d.0.clone()).collect()).await;
+                let names = written_locks(&root, &decoded.iter().map(|d| d.0.clone()).collect::<Vec<_>>());
                 let l = lock_docs(hub, link, &holder, &names, "Remote KiCad save").await;
                 if l["held"] != true {
                     return json!({"t":"reply","ok":false,"error":"locked","lockedBy":l["blockedBy"],"holder":holder});
@@ -736,7 +732,7 @@ pub fn start_watcher(hub: Arc<Hub>, link: String, project_id: String, pro_file: 
     tokio::spawn(async move {
         let dir = cache_dir(&hub.cfg.home, &link, &project_id);
         let mut idle_ticks = 0u32;
-        let mut renew_ticks = 0u32;
+        let mut renewed = std::time::Instant::now();
         let mut settle = syncsafe::Settle::default();
         let mut told_locked = false;
         loop {
@@ -745,9 +741,8 @@ pub fn start_watcher(hub: Arc<Hub>, link: String, project_id: String, pro_file: 
                 break;
             }
             let kicad_alive = !pro_file.is_empty() && open::detached_open(&pro_file).is_some();
-            renew_ticks += 1;
-            if renew_ticks >= 40 {
-                renew_ticks = 0;
+            if renewed.elapsed() >= Duration::from_secs(30) {
+                renewed = std::time::Instant::now();
                 let _ = hub.far_raw(&link, "kicad.lock", &json!({"project":project_id,"holder":holder,"note":"Remote KiCad edit"})).await;
                 // a save refused for a lock someone else held is tried again now (not at every look: each try is a lock request there)
                 if told_locked { settle.retry(); }
@@ -932,7 +927,7 @@ impl RpcHandler for RemoteKicadRpc {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::{hub::Cfg, presenter::Canned};
 
@@ -1092,17 +1087,19 @@ mod tests {
         assert_eq!(std::fs::read(proj.join("board.kicad_pcb")).unwrap(), b"(kicad_pcb (version 2024))", "the clean file was not written alone");
     }
 
+    /// `locks_acquire` and `locks_release` on a table of one holder per name.
+    pub fn all_or_none(g: &mut HashMap<String, String>, tool: &str, a: &Value) -> (bool, Value) {
+        let (names, h) = (a["names"].as_array().unwrap().iter().map(|n| n.as_str().unwrap().to_string()), a["holder"].as_str().unwrap().to_string());
+        if tool == "locks_release" { for n in names { if g.get(&n) == Some(&h) { g.remove(&n); } } return (true, json!({"released": true})) }
+        let names: Vec<String> = names.collect(); if let Some(n) = names.iter().find(|n| g.get(*n).is_some_and(|x| *x != h)) { return (true, json!({"held": false, "holder": g[n], "lock": n})) }
+        for n in names { g.insert(n, h.clone()); } (true, json!({"held": true, "holder": h}))
+    }
     /// A lock table with one holder per name, as agents' is: an agent holds the board's lock.
     struct Held(Mutex<std::collections::HashMap<String, String>>);
     impl crate::api::FarMcp for Held {
         fn serve<'a>(&'a self, _link: &'a str, _from: &'a str, tool: &'a str, a: &'a Value) -> Fut<'a, (bool, Value)> {
             Box::pin(async move {
-                let (n, h) = (a["name"].as_str().unwrap().to_string(), a["holder"].as_str().unwrap().to_string());
-                let mut g = self.0.lock().unwrap();
-                match tool {
-                    "lock_acquire" => { let cur = g.entry(n).or_insert(h.clone()).clone(); (true, json!({"held": cur == h, "holder": cur})) }
-                    _ => { if g.get(&n) == Some(&h) { g.remove(&n); } (true, json!({"released": true})) }
-                }
+                all_or_none(&mut self.0.lock().unwrap(), tool, a)
             })
         }
     }
@@ -1139,14 +1136,19 @@ mod tests {
         let held = Arc::new(Held(Default::default())); hub.set_far_mcp(held.clone());
         // and more boards than a list holds, all named before one more
         std::fs::create_dir_all(proj.join("a")).unwrap(); for i in 0..2100 { std::fs::write(proj.join(format!("a/{i}.kicad_sch")), "x").unwrap() }
-        assert_eq!(doc_locks(&proj, vec![]).await.len(), 2047, "with .backplane.json one list");
-        // the board, and a sheet that agent is about to make
-        for (rel, base) in [("boards/main.kicad_pcb", sha256_bytes(b"agent's")), ("boards/new.kicad_sch", String::new())] {
-            let doc = proj.join(rel); *held.0.lock().unwrap() = [(canonical::doc_lock(&doc.to_string_lossy()), "agent-t1".to_string())].into();
+        assert_eq!(doc_locks(&proj).await.len(), 2047, "with .backplane.json one list");
+        // a board the list holds and one it does not, a sheet that agent is about to make, and the project file of a board that agent has
+        std::fs::write(proj.join("boards/main.kicad_pro"), "agent's").unwrap(); let listed: Vec<String> = mirrorlist::listed(&proj, &LIST).0.into_iter().map(|f| f.0).collect();
+        assert!(listed.contains(&"a/0.kicad_sch".to_string()) && !listed.contains(&"boards/main.kicad_pcb".to_string()));
+        for (rel, base) in [("a/0.kicad_sch", sha256_bytes(b"x")), ("boards/main.kicad_pcb", sha256_bytes(b"agent's")), ("boards/new.kicad_sch", String::new()), ("boards/main.kicad_pro", sha256_bytes(b"agent's"))] {
+            let doc = proj.join(rel); *held.0.lock().unwrap() = [(canonical::doc_lock(&proj.join(rel.replace("_pro", "_pcb")).to_string_lossy()), "agent-t1".to_string())].into();
             let before = std::fs::read(&doc).ok();
             let r = serve(&hub, "link1", "kicad.push", &json!({"project":"p1","holder":"p1-7","files":[{"rel":rel,"baseSha256":base,"sha256":sha256_bytes(b"remote"),"data":base64::engine::general_purpose::STANDARD.encode("remote")}]})).await;
             assert_eq!((r["error"].as_str(), r["lockedBy"].as_str(), std::fs::read(&doc).ok()), (Some("locked"), Some("agent-t1"), before), "{rel}: {r}");
         }
+        // nobody has it: a push takes the lock of what it writes and no other
+        held.0.lock().unwrap().clear(); let r = serve(&hub, "link1", "kicad.push", &json!({"project":"p1","holder":"p1-7","files":[{"rel":"a/0.kicad_sch","baseSha256":sha256_bytes(b"x"),"sha256":sha256_bytes(b"remote"),"data":base64::engine::general_purpose::STANDARD.encode("remote")}]})).await;
+        assert_eq!((r["ok"].clone(), held.0.lock().unwrap().len()), (json!(true), 1), "{r}");
     }
 
     #[tokio::test(flavor = "multi_thread")]

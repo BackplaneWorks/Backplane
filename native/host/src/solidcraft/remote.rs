@@ -228,7 +228,7 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
             let r = root.clone();
             let p = p.clone();
             let list = tokio::task::spawn_blocking(move || mirrorlist::answer(&r, &LIST, &p)).await;
-            match list { Ok(v) => json!({"t":"reply","ok":true,"result":v}), Err(_) => json!({"t":"reply","ok":false,"error":"the files could not be listed"}) }
+            mirrorlist::reply(list)
         }
         "solidcraft.blob" => {
             let rel = p["rel"].as_str().unwrap_or("").to_string();

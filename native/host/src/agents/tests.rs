@@ -1376,6 +1376,28 @@ async fn locks_up(name: &str, extra: impl FnOnce(&Path) -> String) -> (Arc<Hub>,
     ag.locks_tick().await; assert_eq!(rx.recv().await, Some(("d", true)));
     ag.shutdown();
 }
+/// The locks of a mirrored project (kicad/remote.rs): all or none, a record for each at the first take and none at a renewal, which counts all the same.
+#[tokio::test(flavor = "multi_thread")] async fn many_locks_are_taken_together_and_a_renewal_writes_nothing() {
+    let (hub, ag, _h, _w) = locks_up("lkm", |_| String::new()).await; let names: Vec<String> = (0..60).map(|i| format!("doc-{i}")).collect(); let (a, b) = ("pid:remote-a", "pid:remote-b");
+    let held = |ag: Arc<Agents>| async move { ag.tool_lock_list(&json!({})).await.1["total"].as_u64().unwrap() };
+    // an agent has the last one: nothing is taken, no place in line is left behind, and the agent is named
+    assert!(ag.tool_lock_acquire(T1, &json!({"name":"doc-59"})).await.0); let n = len(&hub).await;
+    assert_eq!(ag.locks_take(a, &names, "").await, json!({"held":false,"holder":T1,"lock":"doc-59"}));
+    assert_eq!((len(&hub).await, ag.guards.lock().unwrap().len(), lock_now(&ag, "doc-59").await["waiters"].as_array().unwrap().len()), (n, 1, 0));
+    assert!(ag.tool_lock_release(T1, &json!({"name":"doc-59"})).await.0);
+    // free: taken with one record each; again and again: none
+    let n = len(&hub).await; assert_eq!(ag.locks_take(a, &names, "").await["held"], true); assert_eq!((len(&hub).await, held(ag.clone()).await), (n + 60, 60));
+    for _ in 0..3 { assert_eq!(ag.locks_take(a, &names, "").await["held"], true) } assert_eq!(len(&hub).await, n + 60);
+    assert_eq!(ag.locks_take(b, &names[5..6], "").await, json!({"held":false,"holder":a,"lock":"doc-5"}));
+    // every record's lease ran out; what was renewed since stays held, the others go
+    let out = |ag: Arc<Agents>| async move { let mut ev = vec![]; for i in 0..60 { let mut l = super::locks::Lock::read(&ag.world().await.setting(&format!("lock.doc-{i}"))); if let Some(h) = &mut l.holder { h.lease = 1; ev.push(json!({"$":"LockChanged","name":format!("doc-{i}"),"lock":l.json(),"at":now_s()})) } } ag.commit_events(ev).await };
+    out(ag.clone()).await; ag.locks_tick().await; assert_eq!(held(ag.clone()).await, 60);
+    ag.renewed.lock().unwrap().retain(|n, _| n == "doc-7"); ag.locks_tick().await; assert_eq!((held(ag.clone()).await, ag.guards.lock().unwrap().len()), (1, 1));
+    // let go: those it holds and no other's, and the next in line is granted
+    assert_eq!(ag.locks_take(b, &names[..7], "").await["held"], true); assert_eq!(ag.tool_lock_acquire(T1, &json!({"name":"doc-7"})).await.1["position"], 1);
+    assert_eq!(ag.locks_let_go(a, &names).await, json!({"released":1})); assert_eq!((held(ag.clone()).await, lock_now(&ag, "doc-7").await["holder"]["id"].as_str()), (8, Some(T1)));
+    ag.shutdown();
+}
 /// The hub's own message (role system), never the stand-in agent's echo of one.
 fn hub_says(e: &Value, what: &str) -> bool { is(e, "MessagePosted") && e["role"] == "system" && e["text"].as_str().map_or(false, |t| t.contains(what)) }
 fn said(ev: &[Value], th: &str, what: &str) -> bool { ev.iter().any(|e| e["thread"] == th && hub_says(e, what)) }
