@@ -706,6 +706,11 @@ impl PlatformWindow for WindowsWindow {
 
                     SetActiveWindow(hwnd).log_err();
                     SetFocus(Some(hwnd)).log_err();
+
+                    // In front already: the key press below would go to it, or to a dialog that comes up next, and open a menu there.
+                    if GetForegroundWindow() == hwnd {
+                        return;
+                    }
                 }
 
                 // premium ragebait by windows, this is needed because the window
