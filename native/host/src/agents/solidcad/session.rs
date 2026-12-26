@@ -8,15 +8,13 @@ use std::{collections::BTreeSet, path::{Path, PathBuf}, sync::{Arc, Mutex as Std
 
 const START: Duration = Duration::from_secs(30);
 const PROBE: Duration = Duration::from_secs(30);
-/// How long a headless program is kept without a call. Closing it loses the undo steps, and an agent thinks, builds or waits for a
-/// person in between: longer than the window's own ten minutes (solidcraft/embed.rs).
-const IDLE: Duration = Duration::from_secs(30 * 60);
 /// How soon an idle program that could not be closed yet is looked at again, and what one gets to end by itself.
 const IDLE_AGAIN: Duration = Duration::from_secs(5 * 60);
 pub(super) const CLOSE: Duration = Duration::from_secs(5);
-/// `BACKPLANE_SOLIDCAD_IDLE_S`: another time than [`IDLE`]; 0: never closed (None).
+/// How long a headless program is kept without a call: for good (None), since closing it loses the design's undo steps.
+/// `BACKPLANE_SOLIDCAD_IDLE_S` sets a time in seconds for whoever wants the memory back (0: for good).
 pub fn idle_limit() -> Option<Duration> { idle_from(std::env::var("BACKPLANE_SOLIDCAD_IDLE_S").ok().as_deref()) }
-pub(super) fn idle_from(set: Option<&str>) -> Option<Duration> { let d = set.and_then(|v| v.trim().parse().ok()).map_or(IDLE, Duration::from_secs); (!d.is_zero()).then_some(d) }
+pub(super) fn idle_from(set: Option<&str>) -> Option<Duration> { set.and_then(|v| v.trim().parse().ok()).filter(|s| *s > 0).map(Duration::from_secs) }
 fn minutes(d: Duration) -> String { let s = d.as_secs(); if s < 120 { format!("{s} seconds") } else { format!("{} minutes", s / 60) } }
 
 /// Who uses the program: what `close_idle` goes by.
