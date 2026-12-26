@@ -87,7 +87,7 @@ root=$(git rev-parse --show-toplevel) || exit 98
 i=$BP_BOAT_IDX; unset BP_BOAT_IDX; job="$(date +%s)-$$"
 OUT=${XDG_STATE_HOME:-$HOME/.local/state}/backplane/boat/jobs/$job; mkdir -p "$OUT/artifacts" || exit 98
 echo "job $job: logs and artifacts in $OUT"
-id=$(bo_box "$i") || { [ $? = 2 ] && { say "no box"; exit 98; }; bo_fault "$i" "bp-build-$i cannot be used"; exit 200; }
+id=$(bo_box "$i") || { [ $? = 2 ] && { say "no box${id:+: $id}"; exit 98; }; bo_fault "$i" "bp-build-$i cannot be used"; exit 200; }
 say "running on Boat bp-build-$i ($id): $*"
 pid=; rc=; cancelled=
 finish() {   # however the run ended: artifacts back, the lease's box left to stop when idle

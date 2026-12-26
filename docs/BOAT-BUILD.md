@@ -7,6 +7,8 @@ same command on a Boat sandbox and the caller cannot tell, except for a line on 
 
 1. `bq_run` finds every slot taken and `BQ_OFFLOAD=1` → `bo_try` runs the script again under a Boat lease (`BUILD_LOCK_DIR/boat.N`, N < `BP_BOAT_POOL`).
 2. `bo_box`: pool box `bp-build-N`, running (resumed if stopped, created from the snapshot `bp-build-base` if missing; `boat list --all`, stopped boxes are not in the plain list).
+   A list that fails, hangs (`BP_BOAT_LIST_SECS`, 15 s) or makes no sense is asked again after 2, 4 and 8 s (`BP_BOAT_LIST_WAITS`). Only four in a row, 14 to 82 s, are an outage: offloading pauses,
+   and `BUILD_LOCK_DIR/boat.down` holds the reason. `boat new` is never repeated: that could make a second paid box (`bash test/boat-list.sh`, a stand-in only).
    `bo_keep` then sets the box's switch-off time to `BP_BOAT_TTL` (3600 s) from now, before the copy, and a background process sets it again every sixth of that until the job is over, however long it takes.
    When the job goes without `bo_finish` (^C, killed), that process runs it.
 3. `bo_sync`: `git ls-files --cached --others --exclude-standard` → rsync over `boat ssh` (`scripts/boat-ssh.sh`) into `~/ws/src`, by checksum, mtimes not kept (cargo sees a changed file as new);
@@ -36,6 +38,6 @@ The job gets `RUST_*`, `CARGO_*` knobs, `PROFILE`, `BACKPLANE_COMMIT`, ...; a na
 
 Large box (8 vCPU, 16 GB) at the plan's rate; `scripts/boat-pool.sh status` shows seconds and dollars per box. Idle stop after 300 s, a pool of 11 (`bp-build-0`..`10`, their disks kept), boxes only when slots have been busy for 15 s (`BQ_OFFLOAD_AFTER`).
 Waiting builds take turns, oldest first: one line for the local slots, one for the boxes, and a job that can use either stands in both (`bq_run`; `BQ_FAIR=0` stands in none, for a build a person waits for). Test: `bash test/land/build_queue_test.sh`.
-Env: `BP_NO_BOAT`, `BP_BOAT_POOL`, `BP_BOAT_TYPE`, `BP_BOAT_IDLE`, `BP_BOAT_TTL`, `BP_BOAT_COOLDOWN`, `BP_BOAT_PASS`, `BP_BOAT_BASE`, `BP_BOAT_DISK_HIGH`, `BP_BOAT_DISK_LOW`.
+Env: `BP_NO_BOAT`, `BP_BOAT_POOL`, `BP_BOAT_TYPE`, `BP_BOAT_IDLE`, `BP_BOAT_TTL`, `BP_BOAT_COOLDOWN`, `BP_BOAT_PASS`, `BP_BOAT_BASE`, `BP_BOAT_DISK_HIGH`, `BP_BOAT_DISK_LOW`, `BP_BOAT_LIST_SECS`, `BP_BOAT_LIST_WAITS`.
 h@backplane (`scripts/bp-slot.sh`) runs the same guard before each job with `--lanes ~/bp-gpui-build`: lane trees unused for two days go whole after stale incremental state, never the job's own lane or one a running process is in (`BP_DISK_HIGH` / `BP_DISK_LOW`, log `~/bp-gpui-build/.disk.log`).
 Tests: `bash test/boat-disk.sh` (CI, the `author` job), `bash test/boat-stays-on.sh` (the switch-off time, a box that stops half way, the reaper; a stand-in `boat`, the real one out of its reach).

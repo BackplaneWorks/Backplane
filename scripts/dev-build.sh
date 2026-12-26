@@ -128,7 +128,7 @@ buildall() {
 # comes back into $LOG, and the programs are copied back to $HT/$GT/$VT/$UT/$PROFILE, hashed on the box and again here. The stage, the smoke start and the publish below stay local.
 boat_core() {
   BJOB="$(date +%s)-$$"; mark "boat"; local pullcef=0 ver RT body rc PULL f
-  BOXID=$(bo_box "$BX") || { [ $? = 2 ] && { bo_down "no box"; exit 98; }; bo_fault "$BX" "bp-build-$BX cannot be used"; exit 200; }
+  BOXID=$(bo_box "$BX") || { [ $? = 2 ] && { rc=$BOXID; BOXID=; bo_down "no box${rc:+: $rc}"; exit 98; }; BOXID=; bo_fault "$BX" "bp-build-$BX cannot be used"; exit 200; }
   bo_say "all build slots are busy: $([ "$GATE" = 1 ] && echo 'testing and ')building on Boat bp-build-$BX ($BOXID)"
   bo_keep "$BX" "$BOXID" "$BJOB"
   bo_sync "$BOXID" "$ROOT" "$BJOB" || { bo_fault "$BX" "could not copy the worktree to $BOXID"; exit 200; }
