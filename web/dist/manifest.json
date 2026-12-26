@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 904925,
+  "totalAssetGzipBytes": 905587,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1217,7 +1217,7 @@
     "web/src/shell.css": "1501f679633b15c1f7688ba8d86b1663ef6283ab77cf0ca98f55b3d23a4077a0",
     "web/src/sidebar-lifecycle.css": "cf97dc37e3c0bd3906fcc3c3dc346e2eac0ce69466cffe2820d86097bc8de067",
     "web/src/sidebar-save.ts": "4f0e628b1e60f5bb8f745537916c7a1e56e0d074f206dc6f8d3872bab8608ba9",
-    "web/src/sidebar.ts": "06ddd36298d34ed01c511edd22abfeb8110474d5d12c8b72d08b9981742dbc24",
+    "web/src/sidebar.ts": "d817254e480802772e5363e8a2137b98b805a5fedf3a9b275fea9fd67e9ef104",
     "web/src/skill-pill-view.ts": "a112d822c1f7df82b4e5d784c8aaf306ec38b66f01d1567275528c42a302f3e6",
     "web/src/skill-pills.ts": "b97b285ed1e41a2503bebc82990c8d89394f1332785675769bd5f20985aeaadb",
     "web/src/small-picture.ts": "b97f4645ef913c09f5b36099009365adcd208c8c9ab3db4894f2d80f361b66b5",
@@ -1305,9 +1305,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 1049114,
-      "gzipBytes": 307629,
-      "sha256": "5651e1c6c944340cc4e42cf9acd8ab9b9c5b65f85ae015294d3f83760a9b04fe"
+      "bytes": 1051086,
+      "gzipBytes": 308291,
+      "sha256": "ed9faf1206f4e5e6e72efb99bcae608e4bf7e32ec09dc6187b2f251556d3642c"
     },
     "assets/bp-wasm-core.wasm": {
       "bytes": 1389872,
