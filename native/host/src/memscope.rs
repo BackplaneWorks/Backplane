@@ -366,6 +366,27 @@ pub fn slice_load() -> Option<u64> {
     let v = load_of(&read("memory.stat"), &read("memory.max"));
     *g = Some((std::time::Instant::now(), v)); v
 }
+/// The slice now, not cached: (`full avg10` of its memory pressure, percent of its cap held). It holds nothing when its folder is not there (no agent
+/// or job since the machine's start, or all are gone). None without scopes, a cap, or a user systemd to look under.
+pub fn slice_now() -> Option<(f64, u64)> {
+    if !on() { return None }
+    let dir = SLICE_DIR.get().cloned().or_else(slice_path)?; if !dir.is_dir() { return Some((0.0, 0)) }
+    let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
+    Some((full_of(&read("memory.pressure"))?, load_of(&read("memory.stat"), &read("memory.max"))?))
+}
+/// `full avg10` of a pressure file (Linux PSI).
+pub fn full_of(p: &str) -> Option<f64> { p.lines().find_map(|l| l.strip_prefix("full avg10="))?.split(' ').next()?.parse().ok() }
+/// Where the slice's folder is or will be, for a hub that has started no scope yet: under this person's systemd, "a-b.slice" in "a.slice".
+fn slice_path() -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "linux")] {
+        use std::os::unix::fs::MetadataExt;
+        let uid = std::fs::metadata("/proc/self").ok()?.uid();
+        let base = std::path::PathBuf::from(format!("/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service")); if !base.is_dir() { return None }
+        let s = slice(); let stem = s.strip_suffix(".slice")?;
+        return Some(stem.match_indices('-').map(|(i, _)| &stem[..i]).chain([stem]).fold(base, |p, x| p.join(format!("{x}.slice"))))
+    }
+    #[cfg(not(target_os = "linux"))] None
+}
 /// `slice_load` from the cgroup's files. No cap ("max") or an unreadable file: None.
 pub fn load_of(stat: &str, max: &str) -> Option<u64> {
     let max: u64 = max.trim().parse().ok().filter(|m| *m > 0)?;
@@ -410,6 +431,11 @@ fn in_agent_slice(scope: &std::path::Path) -> bool { scope.parent().and_then(|p|
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn the_pressure_is_the_full_line_of_the_last_ten_seconds() {
+        assert_eq!(full_of("some avg10=71.20 avg60=40.00 avg300=9.00 total=12\nfull avg10=63.52 avg60=31.00 avg300=7.10 total=9\n"), Some(63.52));
+        assert_eq!(full_of("some avg10=71.20 avg60=40.00 avg300=9.00 total=12\n"), None);
+        assert_eq!(full_of(""), None);
+    }
     #[test] fn the_slice_load_counts_only_what_the_kernel_cannot_drop() {
         // bpagent.slice on Dec 24, both times at its cap by memory.current: once really filling up, once mostly page cache
         let stat = "anon 17154703360\nfile 10552868864\nshmem 5343543296\nactive_file 209715200\nslab_reclaimable 3784310784\nslab_unreclaimable 158334976\nslab 3942645760\n";

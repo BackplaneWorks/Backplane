@@ -4,7 +4,7 @@
 //! Hub.agent_gone, Hub.recover, Carry.*) and the Claude paths in src/server/server.
 mod availability;
 pub(crate) mod discovery;
-pub mod account_tools; pub mod budget; pub mod quota; pub mod halt; pub mod halt_view; pub mod review_mode; pub mod kicadsel; pub mod mcp_stdio; pub mod bundled; pub mod kistack; pub mod speed; pub mod mailroom; pub mod recall; pub mod devturns; pub mod bg; pub mod lockrec; pub mod locks; pub mod refs; pub mod person; pub mod work; pub mod textgen; pub mod iconpick; pub mod groupname; pub mod launch; pub mod far; pub mod review; pub mod tasks; pub mod codex; pub mod prices; pub mod providers; pub mod cmds; pub mod arrive; pub mod design; pub mod snapguard; pub mod hist; pub mod host; pub mod inputs; pub mod skills; pub mod lines; pub mod mcp; pub mod proc; pub mod sandbox; pub mod prompt; pub mod prompt_text; pub mod rules; pub mod settle; pub mod tools; pub mod unanswered; pub mod wake; pub mod world;
+pub mod account_tools; pub mod budget; pub mod quota; pub mod halt; pub mod halt_view; pub mod halt_wait; pub mod review_mode; pub mod kicadsel; pub mod mcp_stdio; pub mod bundled; pub mod kistack; pub mod speed; pub mod mailroom; pub mod recall; pub mod devturns; pub mod bg; pub mod lockrec; pub mod locks; pub mod refs; pub mod person; pub mod work; pub mod textgen; pub mod iconpick; pub mod groupname; pub mod launch; pub mod far; pub mod review; pub mod tasks; pub mod codex; pub mod prices; pub mod providers; pub mod cmds; pub mod arrive; pub mod design; pub mod snapguard; pub mod hist; pub mod host; pub mod inputs; pub mod skills; pub mod lines; pub mod mcp; pub mod proc; pub mod sandbox; pub mod prompt; pub mod prompt_text; pub mod rules; pub mod settle; pub mod tools; pub mod unanswered; pub mod wake; pub mod world;
 pub mod ask; pub mod context; pub mod harness_guide; pub mod solidcad; pub mod blender; pub mod sexcrandr; pub mod tier;
 #[cfg(test)] mod tests;
 #[cfg(test)] mod laws;
@@ -82,6 +82,8 @@ pub enum Cmd {
     /// A system message that starts a turn of its own only on an idle thread (`Agents::deliver_system_when_idle`): Ok(false), nothing posted, while a turn runs.
     SystemIdle { msg: String, text: String, reply: oneshot::Sender<Result<bool, String>> },
     Steer { text: String, reply: oneshot::Sender<Result<(), String>> },
+    /// A thread that waits for room after a memory stop (halt_wait.rs): `go` resumes it, either way a wait that no longer stands is dropped.
+    HaltWait { go: bool, reply: oneshot::Sender<()> },
     /// A Claude start that could not get an account goes again (`Actor::account_retry`): the message that started the turn (msg, text, what the agent gets).
     Retry { msg: String, text: String, agent_text: String },
     /// A Codex resume that hit a transient thread-store active-writer conflict retries after a short backoff (#2382).
@@ -111,7 +113,9 @@ pub struct Agents { pub hist_ends: StdMutex<HashMap<String, Arc<HistEnds>>>, pub
     /// the pause between reads of streamed text (lines::PACE_MS; tests make it long)
     pace_ms: AtomicU64,
     /// from which write time on finished rows wait out that pause (lines::SLOW_WRITE_US; tests set it)
-    slow_us: AtomicU64 }
+    slow_us: AtomicU64,
+    /// the threads that go on by themselves once the shared memory has room (halt_wait.rs)
+    pub(crate) halt_wait: Arc<halt_wait::Waits> }
 
 /// Default idle timeouts for persistent agent processes (`claude`, warm `agy`) between turns (#2258).
 pub const DEFAULT_IDLE_PROC_SECS: u64 = 900;
@@ -186,7 +190,7 @@ impl Agents {
             mailroom: Default::default(), recall: Default::default(), accounts: std::sync::OnceLock::new(), cut: StdMutex::new(vec![]), mail: Default::default(), driver_asks: StdMutex::new(HashMap::new()), order_asks: StdMutex::new(HashMap::new()), stopped_by: StdMutex::new(HashMap::new()), tool_sets: StdMutex::new(vec![]), works: StdMutex::new(HashMap::new()), copy_point: StdMutex::new((vec![], vec![])), work_lock: tokio::sync::Mutex::new(()), mcp: std::sync::OnceLock::new(), gens: StdMutex::new(HashMap::new()), parked: StdMutex::new(HashMap::new()), turn_guards: StdMutex::new(HashMap::new()),
             idle_normal_ms: AtomicU64::new(env_secs_ms("BACKPLANE_IDLE_PROC_SECS", DEFAULT_IDLE_PROC_SECS)),
             idle_ephemeral_ms: AtomicU64::new(env_secs_ms("BACKPLANE_EPHEMERAL_IDLE_SECS", DEFAULT_EPHEMERAL_IDLE_SECS)),
-            pace_ms: AtomicU64::new(lines::PACE_MS), slow_us: AtomicU64::new(lines::SLOW_WRITE_US) });
+            pace_ms: AtomicU64::new(lines::PACE_MS), slow_us: AtomicU64::new(lines::SLOW_WRITE_US), halt_wait: Default::default() });
         let _ = hub.agents.set(Arc::downgrade(&ag));
         crate::present::bot_tasks::install_rpcs(&hub);
         // reap BEFORE the owner mark is set: marked children of this process (another test's, in a shared test binary) must not be taken for a dead hub's
@@ -452,7 +456,7 @@ impl Agents {
     /// How many turns of the restart's line are being carried on right now (their message may not be in the log yet). After `carry_hold` it only falls: a carry that had not begun
     /// when the hold was set ends at once, so zero means every carry there will be is already in the log.
     pub fn carrying(&self) -> usize { self.carrying.load(std::sync::atomic::Ordering::SeqCst) }
-    pub fn shutdown(&self) { self.stopped.store(true, std::sync::atomic::Ordering::SeqCst); self.carry_gone.store(true, Relaxed);
+    pub fn shutdown(&self) { self.stopped.store(true, std::sync::atomic::Ordering::SeqCst); self.carry_gone.store(true, Relaxed); self.halt_wait.end();
         for end in self.hist_ends.lock().unwrap().values() { end.stop_waiting(); }
         self.parked.lock().unwrap().clear();
         self.driver_asks.lock().unwrap().clear();
@@ -746,6 +750,7 @@ impl Agents {
         for th in &cut_threads { if !carry.contains(th) { self.task_end(th, "interrupted").await; self.launch_tell(th, &[json!({"$":"TurnChanged","thread":th,"state":"interrupted","at":now_s()})], "").await } } // Rec.turn.k: a cut turn that will not carry on ends its task (a carried one is still its business)
         // the guard's last start of this hub failed: live a while before any agent starts again, so a build that dies at once does not start them every time
         let hold = crate::guard::carry_wait();
+        self.halt_start(hold).await;
         if hold > 0 && !carry.is_empty() {
             eprintln!("agents: {} cut turn(s) carry on in {hold} s, if this start holds", carry.len());
             let (me, carry) = (Arc::downgrade(self), carry.clone());
@@ -936,7 +941,7 @@ impl RpcHandler for Rpc {
                 let g = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("").to_string();
                 return vec![match self.0.quota_act(th, &g("action")).await { Ok(()) => ok(id), Err(e) => err(id, &e) }]
             }
-            if method == "thread.halt" { // a halt card's action (halt.rs): resume, raise, compact, fresh
+            if method == "thread.halt" { // a halt card's action (halt.rs): resume, raise, compact, fresh, stop
                 let g = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("").to_string();
                 return vec![match self.0.halt_act(th, &g("act"), &g("do")).await { Ok(()) => ok(id), Err(e) => err(id, &e) }]
             }
@@ -1648,6 +1653,7 @@ impl Actor {
         match c {
             Cmd::Way(..) => {} // taken apart in `run`
             Cmd::User { person, msg, text, role, origin, extra, targets, reply } => { self.early = Some(reply); let r = self.user(person, msg, text, role, origin, extra, targets).await; if let Some(re) = self.early.take() { let _ = re.send(r); } }
+            Cmd::HaltWait { go, reply } => { self.halt_go(go).await; let _ = reply.send(()); }
             Cmd::Interrupt { reply } => { self.interrupt().await; let _ = reply.send(()); }
             Cmd::StopTask { id, reply } => {
                 // only a task this thread lists as at work, and only through the process that runs it
@@ -2765,6 +2771,7 @@ impl Actor {
             )
         };
         if !running {
+            self.halt_drop().await; // it waited to go on by itself: it does not
             if self.next_ride {
                 if let Some(held) = codex::ride_stop_rooms(&ride) {
                     self.commit(vec![set(format!("ride.{}", self.th), held, now_s())]).await;
@@ -3086,15 +3093,23 @@ impl Actor {
             }
         }
         if self.cx.running && (e.signal == Some(9) || e.code == Some(137)) { // halt.rs: killed, most often for memory: what, how big, which limit, and a card to resume
+            let room = self.ag.room(); // before the wait below: the pressure falls once something is killed
             let pid = gone_pid;
             let mut kill = None; if crate::memscope::on() && pid > 0 { for _ in 0..20 { kill = crate::memscope::kill_of(pid); if kill.is_some() { break } tokio::time::sleep(Duration::from_millis(100)).await } }
             let prov = { let w = self.ag.world().await; w.threads.get(&self.th).map(|t| t.provider.clone()).unwrap_or_default() }; let prov = if prov.is_empty() { "claude".to_string() } else { prov };
             let raise = kill.as_ref().filter(|k| k.why == crate::memscope::Why::Cap).and_then(|_| { let t = crate::memscope::total_ram().unwrap_or(0); let to = crate::memscope::raised(&crate::memscope::scope_max(), &crate::memscope::slice_max(), t)?; let b = crate::memscope::cap_bytes(&to, t)?; Some((to, b)) });
             let tail = rules::err_scrub(e.stderr.trim()); let detail = format!("{} (signal 9){}", if kill.is_some() { "killed by the kernel's out-of-memory killer" } else { "killed" }, if tail.is_empty() { String::new() } else { format!("\n\n{}", tail.chars().rev().take(1500).collect::<Vec<_>>().into_iter().rev().collect::<String>()) });
             let now = now_s(); let act = hub_id("oom", now, self.ag.seq());
-            let card = halt::memory_card(&prov, kill.as_ref(), raise, &detail);
-            self.commit(vec![set(halt::key(&self.th, &act), card.to_string(), now)]).await;
-            self.fail_k(halt::memory_say(&prov, kill.as_ref()), "halt", &act, true, None).await;
+            let mut card = halt::memory_card(&prov, kill.as_ref(), raise, &detail); let mut say = halt::memory_say(&prov, kill.as_ref()); let mut wait = None;
+            if kill.is_none() && e.signal == Some(9) && room.is_some_and(|(full, _)| full >= halt_wait::PRESSED) { // systemd-oomd: the shared memory was full, and the kernel has no kill to tell of
+                card["why"] = json!("full");
+                if !bg::lost_new(&self.cx.bg) { wait = halt_wait::begin(&*self.ag.world().await, &self.th, &act, now) } // lost background work starts the thread again below, as ever
+                say = halt::full_say(&prov, wait.is_some());
+            }
+            let mut ev = vec![set(halt::key(&self.th, &act), card.to_string(), now)]; if let Some((v, _)) = &wait { ev.push(set(halt::wait_key(&self.th), v.clone(), now)) }
+            self.commit(ev).await;
+            self.fail_k(say, "halt", &act, true, None).await;
+            if let Some((_, until)) = wait { self.ag.halt_wait.add(&self.th, until) } // only now: the turn is failed
         }
         if self.cx.running {
             let code = e.code.or(e.signal.map(|s| 128 + s)).unwrap_or(1);

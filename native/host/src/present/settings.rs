@@ -185,6 +185,7 @@ fn threads_core(st: &State) -> Vec<Value> {
         row("Group projects", "", chips(&["on", "off"], onoff(crate::present::sections::groups_on(st)), crate::present::sections::GROUPS)),
         row("Show tray icon", "", chips(&["on", "off"], onoff(set(st, "tray.enabled", "on") != "off"), "tray.enabled")),
         row("Continue after a restart", "", chips(&["on", "off"], onoff(set(st, "restart.continue", "on") != "off"), "restart.continue")),
+        row("Resume after a memory stop", "When the memory all agents share was full, a stopped thread goes on by itself once there is room. This uses your agent allowance.", chips(&["on", "off"], onoff(set(st, crate::agents::halt_wait::KEY, "off") == "on"), crate::agents::halt_wait::KEY)),
     ]
 }
 

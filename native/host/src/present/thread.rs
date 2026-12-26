@@ -2244,7 +2244,8 @@ pub(super) fn thread_with_projects(
                     let id = e["id"].as_str().unwrap_or("").to_string();
                     let raw = record_setting(crate::agents::halt::key(thread, &id));
                     if let Some(c) = (!raw.is_empty()).then(|| serde_json::from_str::<Value>(&raw).ok()).flatten() {
-                        *e = crate::agents::halt::entry(&id, e["text"].as_str().unwrap_or(""), &c);
+                        let waits = c["why"] == "full" && crate::agents::halt::waits_for(&record_setting(crate::agents::halt::wait_key(thread))) == id;
+                        *e = crate::agents::halt::entry(&id, e["text"].as_str().unwrap_or(""), &c, waits);
                     }
                 }
             }
