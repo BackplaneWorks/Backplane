@@ -910,7 +910,14 @@ struct Known { dirs: Dirs, depth: usize, dot: DotGit, real: Option<std::path::Pa
 /// (GIT_DIR and the rest) keeps nothing.
 static DIRS: std::sync::Mutex<Option<std::collections::HashMap<String, Known>>> = std::sync::Mutex::new(None);
 const DIRS_KEPT: std::time::Duration = std::time::Duration::from_secs(300);
-const DIRS_MAX: usize = 256;
+/// The tests of one program share the map: hundreds of folders in seconds, and one that counts git's starts relies on its own staying kept.
+const DIRS_MAX: usize = if cfg!(test) { usize::MAX } else { 256 };
+/// Room for one more: what is past its time goes, then the folders read longest ago; never all, or a person with that many worktrees would lose every one at once.
+fn dirs_room(m: &mut std::collections::HashMap<String, Known>, max: usize) {
+    if m.len() < max { return }
+    m.retain(|_, k| k.at.elapsed() <= DIRS_KEPT);
+    while m.len() >= max { let Some(p) = m.iter().min_by_key(|(_, k)| k.at).map(|(p, _)| p.clone()) else { return }; m.remove(&p); }
+}
 pub(crate) fn git_env_set() -> bool { ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM"].iter().any(|k| std::env::var_os(k).is_some()) }
 /// `cwd`'s ancestor `depth` folders up, and whether each folder below it still has no `.git`.
 fn up(cwd: &str, depth: usize) -> Option<std::path::PathBuf> {
@@ -934,7 +941,7 @@ fn dirs_keep(cwd: &str, dirs: &Dirs, cdup: &str) {
     let Some(dot) = dot_git(&top) else { return };
     let mut g = DIRS.lock().unwrap_or_else(|e| e.into_inner());
     let m = g.get_or_insert_with(Default::default);
-    if m.len() >= DIRS_MAX { m.retain(|_, k| k.at.elapsed() <= DIRS_KEPT); if m.len() >= DIRS_MAX { m.clear() } }
+    dirs_room(m, DIRS_MAX);
     let real = std::fs::canonicalize(cwd).ok(); if real.is_none() { return }
     m.insert(cwd.to_string(), Known { dirs: dirs.clone(), depth, dot, real, at: std::time::Instant::now() });
 }
@@ -1468,6 +1475,12 @@ mod tests {
         assert!(started(d).iter().any(|a| a.iter().any(|x| x == "prune")));
         // a linked worktree is the same repository
         let w = format!("{d}/w"); assert_eq!(worktree_add(d, &["-q", "--detach", &w, "HEAD"]).await.code, 0); assert!(std::sync::Arc::ptr_eq(&l, &worktrees_of(&w).await));
+    }
+    #[test] fn a_full_map_of_kept_folders_loses_the_oldest_and_not_all() {
+        let now = std::time::Instant::now(); let mut m = std::collections::HashMap::new();
+        let known = |i: u64| Known { dirs: Dirs { common: String::new(), top: String::new(), real_top: String::new(), git_dir: String::new(), object_format: String::new() }, depth: 0, dot: DotGit::Dir(None), real: None, at: now + std::time::Duration::from_millis(i) };
+        for i in 0..20 { dirs_room(&mut m, 8); m.insert(format!("/{i}"), known(i)); assert_eq!(m.len(), 8.min(i as usize + 1)); assert!(m.contains_key(&format!("/{i}"))); }
+        let mut left: Vec<_> = m.into_keys().collect(); left.sort(); assert_eq!(left, ["/12", "/13", "/14", "/15", "/16", "/17", "/18", "/19"]);
     }
     #[tokio::test] async fn a_git_started_in_a_folder_is_counted_however_the_folder_is_named() {
         let d = tmp("counted"); let d: &str = &d; let (a, b) = (format!("{d}/a"), format!("{d}/b")); for x in [&a, &b] { std::fs::create_dir(x).unwrap(); }
