@@ -55,7 +55,12 @@ pub fn lost_why(why: &str) -> String { match why { "restart" => "A restart of Ba
 pub fn work_title(l: &str) -> String { let t = field(l, 3); if t.is_empty() { doing(l) } else { t } }
 pub fn lost_text(ls: &[String], why: &str) -> String {
     let rows: String = ls.iter().map(|l| format!("\n- {} {}: {}{}", { let k = field(l, 4); if k.is_empty() { "task".to_string() } else { k } }, field(l, 0), work_title(l), if ended(l) { format!(" (it had ended: {}, its outcome not yet handed to you)", doing(l).strip_prefix(ENDED).unwrap_or("")) } else { String::new() })).collect();
-    format!("[Backplane] {} ended your background work. Ownership was lost; the outcome is unknown.{rows}\nCheck what finished before rerunning.", lost_why(why))
+    format!("[Backplane] {} ended your background work. Ownership was lost; the outcome is unknown.{rows}{LOST_END}", lost_why(why))
+}
+const LOST_END: &str = "\nCheck what finished before rerunning.";
+/// `lost_text` of a restart as it stands in a longer text.
+pub fn lost_in(text: &str) -> Option<&str> {
+    let t = &text[text.find(&format!("[Backplane] {} ended your background work.", lost_why("restart")))?..]; t.find(LOST_END).map(|i| &t[..i + LOST_END.len()])
 }
 /// a row not already ended "unknown"
 pub fn lost_new(ls: &[String]) -> bool { ls.iter().any(|l| doing(l).strip_prefix(ENDED) != Some("unknown")) }

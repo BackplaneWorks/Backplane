@@ -792,7 +792,11 @@ mod private_owner_tests {
         let tail: Vec<String> = (0..5_100).map(|i| set(i % 100, "new").trim_end().to_string()).collect(); // enough for a round to be due
         store.append_many(&tail.iter().map(String::as_str).collect::<Vec<_>>()).unwrap();
         std::fs::remove_file(&bin).unwrap(); // (the live world keeps its open handle)
-        assert!(World::advance_checkpoint(&store, store.len()));
+        let ck = World::ckpt_path(&store); let before = std::fs::read(&ck).unwrap();
+        for _ in 0..100 { // when a round is due is counted for the whole process: another test's world, loaded or saved at this moment, puts it off
+            crate::ckpt::saved("bots", 0); assert!(World::advance_checkpoint(&store, store.len()));
+            if std::fs::read(&ck).unwrap() != before { break }
+        }
         assert!(!bin.exists(), "a round writes bots.json only, not the settings a second time");
         std::fs::write(&bin, made).unwrap();
         assert_eq!(live.setting("told.key-00007", ""), "old", "the live world still reads what it had");

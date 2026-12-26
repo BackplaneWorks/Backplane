@@ -75,3 +75,11 @@ async fn on(name: &str, standin: &str, log: &str) -> (Arc<Hub>, Arc<Agents>, cra
     for i in 0..3 { let at = len(&hub).await; rpc(&hub, "turn.start", json!({"thread":T1,"text":format!("a long message {}", "x".repeat(4000)),"clientId":format!("k{i}")})).await; until(&hub, at, 20, |ev| ev.iter().any(|e| turn_is(e, "completed"))).await; }
     let ls: Vec<Value> = log_from(&hub, from).await.into_iter().filter(|e| e["key"] == key()).collect(); assert_eq!(ls.len(), 6, "{ls:?}"); assert!(ls.iter().all(|e| e.to_string().len() < 200), "{ls:?}"); assert_eq!(ls[5]["value"], ""); ag.shutdown();
 }
+
+/// Which background work a restart stopped is said once, as its rows go with the message. A turn cut again before its agent did anything says it again, once in its input.
+#[tokio::test(flavor = "multi_thread")] async fn the_stopped_background_work_is_said_again_when_the_turn_is_cut_again() {
+    let (hub, ag, sd) = on("gv-bg1", NOTES, &(msg("m1", "measure the rails", None) + &turn("running") + BG_ROW + &list(&["m1"]))).await; let t = text(&lines_at_least(&sd, 1).await[0]);
+    assert_eq!((t.matches("Rail widths").count(), t.matches("measure the rails").count()), (1, 1), "{t}"); let log: String = log_from(&hub, 0).await.iter().skip_while(|e| !is(e, "MessagePosted")).map(|e| format!("{e}\n")).collect(); ag.shutdown();
+    let (hub, ag, sd) = on("gv-bg2", NOTES, &log).await; let t = text(&lines_at_least(&sd, 1).await[0]);
+    assert_eq!((t.matches("Rail widths").count(), t.matches("measure the rails").count(), t.matches(world::CARRY_TEXT).count()), (1, 1, 1), "{t}"); assert_eq!(bg_rows(&log_from(&hub, 0).await).as_deref(), Some("")); ag.shutdown();
+}

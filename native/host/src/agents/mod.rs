@@ -736,6 +736,7 @@ impl Agents {
                 if w.setting(&wait_key(&th)) == "1" { continue } // in line already: the loop below keeps it
                 ev.push(json!({"$":"ActivityLogged","thread":th,"act":hub_id("r", now, self.seq()),"tone":"error","kind":"restart","summary":rules::restart_bg(&zone, now, &world::bg_live(&w.setting(&format!("bg.{th}")))),"at":now}));
                 if !crate::copy::on() && !crate::guard::safe() && Agents::may_go_on(&w, &th, t) && !th.starts_with("run") && !th.starts_with("mailcoord-") { carry.push((t.running_at, th.clone())) }
+                else if !crate::copy::on() && !crate::guard::safe() { ev.push(json!({"$":"WorkSet","thread":th,"kind":"bg","rows":"","at":now})) } // said, and nobody goes on with it: else every restart from now on says it again
             }
             // those the last restart left waiting: stopped already, nothing to mark, still owed their turn
             for (th, t) in w.threads.iter().filter(|(th, t)| t.turn != "running" && w.setting(&wait_key(th)) == "1") {
@@ -845,10 +846,15 @@ impl Agents {
         let now = now_s(); let mut id = hub_id("c", now, self.seq());
         while self.hub.has_recent_message(th, &id).await { id = hub_id("c", now, self.seq()) } // a hub killed in this same second counted from 1 too: its id is not said again, and the turn would never go on
         let note = json!({"$":"ActivityLogged","thread":th,"act":hub_id("r", now, self.seq()),"tone":"info","kind":"restart","summary":"Continuing after the restart","at":now});
-        let (waited, lost) = { let w = self.world().await; (w.setting(&wait_key(th)) == "1", w.threads.get(th).filter(|t| t.turn != "running" && t.turn != "interrupted").map(|_| world::bg_live(&w.setting(&format!("bg.{th}")))).unwrap_or_default()) };
-        let extra = if waited { vec![note, set(wait_key(th), String::new(), now)] } else { vec![note] };
+        let (waited, rest, rows) = { let w = self.world().await; (w.setting(&wait_key(th)) == "1", w.threads.get(th).is_some_and(|t| t.turn != "running" && t.turn != "interrupted"), bg::lines(&w.setting(&format!("bg.{th}")))) };
+        let lost = if rest { world::bg_live(&bg::show(&rows)) } else { vec![] };
+        let mut extra = if waited { vec![note, set(wait_key(th), String::new(), now)] } else { vec![note] };
+        // the rows go with the message that names them: the process that would have ended them is gone, and nothing says it a second time
+        if !rows.is_empty() { extra.push(json!({"$":"WorkSet","thread":th,"kind":"bg","rows":"","at":now})) }
         // a turn the restart cut goes on where it was; a thread at rest is told which background work it was waiting for is gone
         let mut text = if lost.is_empty() { format!("{} {}", world::CARRY_TEXT, rules::CARRY_CUT) } else { world::bg_lost_text(&lost) };
+        let ended: Vec<String> = rows.iter().filter(|l| !rest || bg::ended(l)).cloned().collect(); // a cut turn's own background work, and what had ended and was not handed over yet
+        if bg::lost_new(&ended) { text += &format!("\n\n{}", bg::lost_text(&ended, "restart")) }
         { // what the cut may have kept from the agent: an answer it was being given, and that its open question needs no second one
             let w = self.world().await; let last = mcp::answer_unread(&w, th); let owed = given::read(&w.setting(&given::key(th)));
             if !last.is_empty() && !owed.iter().any(|o| o.text.contains(&last)) { text += &format!("\n\n{}, in case you had not read it yet:\n{last}", if last.starts_with("[Backplane]") { "What Backplane told you last" } else { "The person's last answer" }) }
@@ -1891,6 +1897,7 @@ impl Actor {
         self.codex = codex; self.prov = t.provider.clone(); self.model = crate::settings::models::sanitize_model_now(&t.provider, &t.model); self.writer_lock_tries = 0;
         let was_running = self.cx.running || t.turn == "running"; // Ride.post: a turn that starts on an idle thread takes the mail waiting for it
         self.cx = cx; self.last_user = msg.clone(); self.cwd = cwd.clone();
+        if extra.iter().any(|e| e["$"] == "WorkSet" && e["kind"] == "bg" && e["rows"] == "") { let _ = self.cx.bg_clear(now_s()); } // `carry_on` clears them with this message
         let (now, th) = (now_s(), self.th.clone());
         let mut ev: Vec<Value> = vec![]; let by = given::by(&role, origin.as_ref());
         let takes_ride = !ride.is_empty() && (codex || sbs || !was_running);
@@ -1921,6 +1928,8 @@ impl Actor {
         }
         ev.extend(self.new_request(now).await);
         self.give(&msg, &by, &text, true).await;
+        // said once, as the rows go with it: a turn cut again before its agent read it says it again (the words around it are said anew each time)
+        if text.starts_with(world::CARRY_TEXT) { if let Some(t) = bg::lost_in(&text) { self.give(&format!("{msg}:bg"), "Backplane", t, false).await } }
         let mut taken = vec![]; let handed = self.handed(&mut taken, now).await; // what a switch or a fork owes the agent goes with this message
         self.commit(ev).await;
         if let Some(ph) = first_title { let (ag, th2) = (self.ag.clone(), th.clone()); tokio::spawn(async move { if let Err(e) = ag.retitle(&th2, Some(&ph), false).await { eprintln!("titles: {th2}: kept the first line: {e}") } }); }

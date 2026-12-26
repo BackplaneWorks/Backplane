@@ -690,6 +690,26 @@ async fn recovered_when(extra: &str, state: &str, done: Option<fn(&[Value]) -> b
     assert!(!ev.iter().any(|e| turn_is(e, "interrupted")), "nothing was running: no turn is marked cut");
 }
 
+fn bg_rows(ev: &[Value]) -> Option<String> { ev.iter().rev().find(|e| is(e, "WorkSet") && e["kind"] == "bg" && e["thread"] == T1).map(|e| e["rows"].as_str().unwrap().to_string()) }
+const BG_ROW: &str = "{\"$\":\"WorkSet\",\"thread\":\"t1700000001-2\",\"kind\":\"bg\",\"rows\":\"b1\\tmeasuring\\tc1\\tRail widths\\tshell\",\"at\":1700000101}\n";
+/// The turn itself was cut with a background shell of its agent running: the message it goes on with names that shell, once, and no row of it is left to be told of again.
+#[tokio::test(flavor = "multi_thread")] async fn a_cut_turn_is_told_which_background_work_the_restart_stopped() {
+    let ev = recovered_when(BG_ROW, "running", Some(|ev| ev.iter().any(|e| turn_is(e, "completed")))).await;
+    let said: Vec<&str> = ev.iter().filter(|e| is(e, "MessagePosted")).filter_map(|e| e["text"].as_str()).filter(|t| t.contains("Rail widths")).collect();
+    assert_eq!(said.len(), 1, "{ev:?}"); assert!(said[0].starts_with(world::CARRY_TEXT) && said[0].contains("- shell b1: Rail widths"), "{}", said[0]);
+    assert_eq!(bg_rows(&ev).as_deref(), Some(""), "{ev:?}");
+}
+/// A thread that does not carry on says it on its timeline at the first restart, and not again at every one after it.
+#[tokio::test(flavor = "multi_thread")] async fn stopped_background_work_is_said_at_one_restart_only() {
+    let sd = dir("bg1-bin"); perf_standin(&sd, 1); let notes = |ev: &[Value]| ev.iter().filter(|e| is(e, "ActivityLogged") && e["kind"] == "restart" && e["summary"].as_str().unwrap_or("").contains("Rail widths")).count();
+    let off = json!({"$":"SettingSet","key":"restart.continue","value":"off","at":1700000101});
+    let (hub, ag, _h, _w) = start("bg1", |w| running_log(w, &format!("{BG_ROW}{off}\n")).replace("\"state\":\"running\"", "\"state\":\"completed\""), |_| Cli::standin(&sd)).await;
+    let ev = log_from(&hub, 0).await; ag.shutdown(); assert_eq!((notes(&ev), bg_rows(&ev).as_deref()), (1, Some("")), "{ev:?}");
+    let again: String = ev.iter().map(|e| format!("{e}\n")).collect();
+    let (hub, ag, _h, _w) = start("bg2", |_| again, |_| Cli::standin(&sd)).await; let ev = log_from(&hub, 0).await; ag.shutdown();
+    assert_eq!(notes(&ev), 1, "said again: {ev:?}"); assert_eq!(ag.stats.procs_spawned.load(Relaxed), 0);
+}
+
 // ---- Codex: one process per turn, Codex-shaped lines (codex.rs) ----
 /// A `codex` stand-in: reads the turn's text from its last argument; "slow" turns wait; every turn says thread.started, a delta, a command and a reply that echoes the text.
 const CODEX_STANDIN: &str = include_str!("../../../../test/agents/standin-codex.sh");
