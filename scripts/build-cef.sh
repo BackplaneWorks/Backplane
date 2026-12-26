@@ -32,7 +32,8 @@ cmake -S "$ROOT/tools/cef" -B "$OUT" -G Ninja -DCMAKE_BUILD_TYPE=Release -DPROJE
   -DCEF_ROOT="$CEF_ROOT" -DCMAKE_CXX_COMPILER="${CXX:-clang++}" -DCMAKE_C_COMPILER="${CC:-clang}" >/dev/null
 nice -n 19 ninja -C "$OUT" -j "${BACKPLANE_JOBS:-2}" backplane-cef
 # the distribution ships libcef.so with debug info (1.4 GB); stripped ~0.25 GB
-strip --strip-unneeded "$OUT/Release/libcef.so" "$OUT/Release/backplane-cef"
+"$ROOT/scripts/strip-cef-linux.sh" "$OUT/Release"
+strip --strip-unneeded "$OUT/Release/backplane-cef"
 # Binary redistribution must retain upstream terms as well as the notice page
 # inside resources.pak (about:credits). Keep these with every host output.
 cp -p "$CEF_ROOT/LICENSE.txt" "$OUT/Release/LICENSE.txt"
@@ -52,7 +53,6 @@ if [ -n "$PACKAGE" ]; then
   cp -p "$R"/*.pak "$STAGE/"
   # only en-US: the host shows no UI of its own
   mkdir -p "$STAGE/locales" && cp -p "$R/locales/en-US.pak" "$STAGE/locales/"
-  strip --strip-unneeded "$STAGE/libcef.so" "$STAGE/backplane-cef" 2>/dev/null || true
   mkdir -p "$(dirname "$PACKAGE")"
   (cd "$STAGE" && tar --sort=name --owner=0 --group=0 --numeric-owner -cf - .) | zstd -q -19 -T2 -f -o "$PACKAGE"
   (cd "$(dirname "$PACKAGE")" && sha256sum "$(basename "$PACKAGE")" > "$PACKAGE.sha256")
