@@ -27,7 +27,7 @@ impl<S> Requests<S> {
     /// The answer to a request that was too large to send, as the hub would have refused it: whoever asked hears of it the way of any refusal.
     pub fn refusal(&mut self) -> Option<Value> {
         let id = self.unsendable.pop_front()?;
-        Some(serde_json::json!({"t":"reply","id":id,"ok":false,"error":{"code":"TOO_LARGE","message":crate::i18n::t("gpui.hub.request.large")}}))
+        Some(serde_json::json!({"t":"reply","id":id,"ok":false,"error":{"code":"TOO_LARGE","message":crate::i18n::t("gpui.hub.request.large")}})) // i18n-ok: the hub's error code
     }
 
     /// Return true only once, even on a legacy socket. A duplicate greeting
