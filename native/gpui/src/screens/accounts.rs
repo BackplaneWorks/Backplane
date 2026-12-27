@@ -35,11 +35,13 @@ pub struct Accounts {
     pub usage: super::usage_chart::Usage,
     /// The Google accounts section under the profiles (screens/google.rs).
     pub google: super::google::Google,
-    /// Add Claude/Codex gateway: its form is open, which provider it adds (`"claude"` or `"codex"`), and its address and (masked) API key boxes. The key goes to the hub in the `accounts` request and is never kept here.
+    /// Add Claude/Codex gateway: its form is open, which provider it adds (`"claude"` or `"codex"`), and its address and (masked) API key boxes. The key goes to the hub in the `accounts` request and stays in its box until the hub has it; it is kept nowhere else here.
     pub gw_open: bool,
     pub gw_provider: String,
     pub gw_url: Option<Entity<Composer>>,
     pub gw_key: Option<Entity<Composer>>,
+    /// Add gateway was pressed and the hub has not answered: a mark of what was sent (`gateway_mark`), never the texts.
+    pub gw_wait: Option<u64>,
     /// Attempts whose code was sent and not yet answered (the hub checks the sign-in before it says).
     pub checking: std::collections::HashSet<String>,
     /// Which provider the add box makes an account for ("" is Claude).
@@ -241,10 +243,14 @@ pub fn quiet_note(note: &str) -> String {
 /// The hub knows a thread by its own id; the picture names it with the hub in front (`hub|id`).
 fn current_thread(this: &Backplane) -> String { super::attach::raw_id(&string(&this.data["thread"], "id")).to_string() }
 /// An `accounts` request; the snapshot comes back as `Event::Data("acct", ..)`.
-pub fn ask(this: &mut Backplane, mut params: Value) {
+pub fn ask(this: &mut Backplane, params: Value) { ask_as(this, params, "acct"); }
+/// `ask`, answered under `tag`. False: it did not go out, which is said.
+fn ask_as(this: &mut Backplane, mut params: Value, tag: &'static str) -> bool {
     let th = current_thread(this);
     if !th.is_empty() { params["thread"] = json!(th); }
-    /* i18n-ok: drawn through tr */ if this.tx.try_send(Command::Rpc("accounts".into(), Secret(params), "acct")).is_err() { this.screens.acct.notice = "The hub is not reachable. Try again.".into(); }
+    let went = this.tx.try_send(Command::Rpc("accounts".into(), Secret(params), tag)).is_ok();
+    if !went { this.screens.acct.notice = UNREACHABLE.into(); }
+    went
 }
 pub fn list(this: &mut Backplane) { ask(this, json!({"op": "list"})) }
 
@@ -298,6 +304,7 @@ pub fn got(this: &mut Backplane, v: Value, cx: &mut Context<Backplane>) {
 }
 /// An answer to one of the requests: a refusal is said; a success asks for the snapshot again where the request has none of its own.
 pub fn done(this: &mut Backplane, tag: &str, ok: bool, why: &str, _cx: &mut Context<Backplane>) {
+    if tag == GATEWAY_TAG { this.screens.acct.gw_wait = None; }
     if tag == super::usage_chart::TAG { if !ok { super::usage_chart::failed(this) } return }
     if !ok {
         // a refusal of an `accounts` request carries its reason in the snapshot's `error` (kept by `got`); only a request that has none is given a plain sentence
@@ -381,18 +388,49 @@ fn toggle_gateway(this: &mut Backplane, cx: &mut Context<Backplane>, provider: &
         url.update(cx, |i, _| i.set_placeholder(&ph));
     }
 }
-/// Add Claude or Codex gateway: the name in the add box, the address and key in the gateway form; the key box is emptied at once (it is never kept here).
-fn add_gateway(this: &mut Backplane, cx: &mut Context<Backplane>) {
-    let (Some(input), Some(url), Some(key)) = (this.screens.acct.label.clone(), this.screens.acct.gw_url.clone(), this.screens.acct.gw_key.clone()) else { return };
-    let k = key.read(cx).content.to_string();
-    /* i18n-ok: drawn through tr */ if k.trim().is_empty() { this.screens.acct.notice = "Paste the gateway's API key first.".into(); return }
-    let (label, u) = (input.read(cx).content.to_string(), url.read(cx).content.to_string());
+/// The tag of Add gateway's request. Its answer is the accounts snapshot too, and it says whether the form may be emptied.
+pub const GATEWAY_TAG: &str = "acct-gateway";
+/* i18n-ok: drawn through tr */ const UNREACHABLE: &str = "The hub is not reachable. Try again.";
+/// The gateway form as it stands: the name, the address and the key.
+fn gateway_texts(this: &Backplane, cx: &App) -> Option<[String; 3]> {
+    let st = &this.screens.acct;
+    let text = |e: &Option<Entity<Composer>>| e.as_ref().map(|e| e.read(cx).content.to_string());
+    Some([text(&st.label)?, text(&st.gw_url)?, text(&st.gw_key)?])
+}
+/// A number that stands for the form's texts, to see that they are still the ones that were sent.
+fn gateway_mark(provider: &str, texts: &[String; 3]) -> u64 {
+    use std::hash::{BuildHasher, RandomState};
+    static KEYS: std::sync::OnceLock<RandomState> = std::sync::OnceLock::new();
+    KEYS.get_or_init(RandomState::new).hash_one((provider, texts))
+}
+/// Add Claude or Codex gateway: the name in the add box, the address and key in the gateway form. The boxes keep their texts until the hub's yes
+/// (`gateway_got`), so a refusal or a lost line costs nobody a pasted key. A second press while the first one waits does nothing.
+pub(super) fn add_gateway(this: &mut Backplane, cx: &mut Context<Backplane>) {
+    if this.screens.acct.gw_wait.is_some() { return }
+    let Some(texts) = gateway_texts(this, cx) else { return };
+    let [label, url, key] = &texts;
+    /* i18n-ok: drawn through tr */ if key.trim().is_empty() { this.screens.acct.notice = "Paste the gateway's API key first.".into(); return }
+    // with no line to the hub it would wait there and go later, beside the person's second press: two accounts
+    if this.status != "Connected" { this.screens.acct.notice = UNREACHABLE.into(); return } // i18n-ok: protocol status
     let pv = if this.screens.acct.gw_provider == "codex" { "codex" } else { "claude" };
     this.screens.acct.notice.clear();
-    ask(this, gateway_add_for(pv, &label, &u, &k));
-    key.update(cx, |i, cx| i.set(String::new(), cx)); url.update(cx, |i, cx| i.set(String::new(), cx)); input.update(cx, |i, cx| i.set(String::new(), cx));
-    this.screens.acct.gw_open = false;
+    if ask_as(this, gateway_add_for(pv, label, url, key), GATEWAY_TAG) { this.screens.acct.gw_wait = Some(gateway_mark(pv, &texts)); }
 }
+/// The hub answered Add gateway with its snapshot. A yes (no `error` in it) empties the boxes and shuts the form, if they still hold what was sent.
+pub fn gateway_got(this: &mut Backplane, v: Value, cx: &mut Context<Backplane>) {
+    let sent = this.screens.acct.gw_wait.take();
+    if v.is_object() && v["error"].as_str().unwrap_or("").is_empty() && let Some(texts) = gateway_texts(this, cx) {
+        let pv = if this.screens.acct.gw_provider == "codex" { "codex" } else { "claude" };
+        if sent == Some(gateway_mark(pv, &texts)) {
+            let st = &this.screens.acct;
+            for e in [&st.label, &st.gw_url, &st.gw_key].into_iter().flatten().cloned().collect::<Vec<_>>() { e.update(cx, |i, cx| i.set(String::new(), cx)); }
+            this.screens.acct.gw_open = false;
+        }
+    }
+    got(this, v, cx);
+}
+/// The line to the hub went before its answer came: the form is as it was, and can be sent again.
+pub fn gateway_lost(this: &mut Backplane) { if this.screens.acct.gw_wait.take().is_some() { this.screens.acct.notice = UNREACHABLE.into(); } }
 fn respond(this: &mut Backplane, attempt: &str, cx: &mut Context<Backplane>) {
     let Some(input) = this.screens.acct.codes.get(attempt).cloned() else { return };
     let profile = this.screens.acct.snap["attempts"].as_array().into_iter().flatten().find(|a| a["id"] == attempt).map(|a| string(a, "profile")).unwrap_or_default();
@@ -638,7 +676,7 @@ pub fn page(cx: &mut Context<Backplane>, light: bool, st: &Accounts, avail: f32,
         out.push(div().flex().flex_col().gap_2().mb_3().p_3().border_1().border_color(c("line")).bg(c("view"))
             .child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c("dim")), about))
             .child(field(url)).child(field(key))
-            .child(div().flex().gap_2().child(button(cx, light, "acct-gw-add".into(), &trs("Add gateway"), true, false, |this, cx| add_gateway(this, cx)))
+            .child(div().flex().gap_2().child(button(cx, light, "acct-gw-add".into(), &if st.gw_wait.is_some() { t("phase.working") } else { trs("Add gateway") }, true, false, |this, cx| add_gateway(this, cx)))
                 .child(button(cx, light, "acct-gw-cancel".into(), &trs("Cancel"), false, false, |this, _| this.screens.acct.gw_open = false))).into_any_element());
     }
     }
