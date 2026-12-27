@@ -66,6 +66,12 @@ object BoxDraft {
     /** where the words go when their question is closed: with it when it was answered; else to the thread's empty message field, or they stay ("" is the hub's word for no answer: it restarted, or somebody dismissed it) */
     enum class Closed { GONE, FIELD, STAY }
     fun closed(answered: String?, field: String) = when { !answered.isNullOrEmpty() -> Closed.GONE; field.isBlank() -> Closed.FIELD; else -> Closed.STAY }
+    /** The answers kept for `thread` whose question its page does not show (`shown`, their ids): it was closed while this phone was away, and the hub sends only
+     *  open ones. A linked computer's thread (`~`) never lists its questions, so nothing is known there. */
+    fun closedAway(hub: String, thread: String, shown: Collection<String>, keys: Collection<String>): List<String> {
+        val own = key(hub, ask(thread, ""))
+        return if ('~' in thread) emptyList() else keys.filter { it.startsWith(own) && it.removePrefix(own) !in shown }.sorted()
+    }
     /** the ones of `hub` among all draft keys: they go when it is forgotten (a thread's draft has no space in its key) */
     fun of(hub: String, keys: Collection<String>) = keys.filter { it.startsWith("$hub ") }
     /** `thread.create`'s clientId: made at the first Start and kept beside the text until the thread is there, so a Start pressed again after a lost

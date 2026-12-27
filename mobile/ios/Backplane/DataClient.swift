@@ -1536,6 +1536,7 @@ final class DataClient {
                 scheduleSave()
             }
         }
+        asksClosedAway(id)
         #if DEBUG || BP_MEASURE
         let ms = Double(DispatchTime.now().uptimeNanoseconds - openStartNs) / 1e6
         NSLog("BPWake thread_open unchanged=%@ entries=%d ms=%.1f", String(r.unchanged), r.entries.count, ms)
@@ -1631,6 +1632,7 @@ final class DataClient {
         guard let r: DEntriesPage = try? await call("thread.entries", ["thread": id, "limit": 40]), g == gen, !deletedThreadsThisSync.contains(id) else { return }
         // keep what is still being sent
         entries[id] = r.entries + SnapshotReconcile.unsent(entries[id] ?? [], in: r.entries)
+        asksClosedAway(id)
         older[id] = r.next
         olderUnknown.remove(id)
         recordPageBoundary(id, firstEntryId: r.entries.first?.id, cursorBefore: r.next)
@@ -2129,7 +2131,15 @@ final class DataClient {
         guard let words = drafts[box] else { return }
         let to = BoxDraft.closed(answered, field: drafts[tid] ?? "")
         if to == .stay { return }
-        putDraft(box, ""); if to == .field { backToDraft(tid, words) }
+        // one write takes them from the question and puts them in the field: they never come twice, and are never in neither
+        if to == .field { voice.typed(tid, old: drafts[tid] ?? "", new: words) }
+        var next = drafts; next[box] = nil; if to == .field { next[tid] = words }
+        drafts = next; UserDefaults.standard.set(next, forKey: "data.drafts")
+        if to == .field { draftBack = DraftBack(thread: tid, rev: draftBack.rev + 1) }
+    }
+    /// A thread's newest page is fresh from the hub (never the phone's own copy, never an older part): words typed for a question it no longer has go to the message field, or stay for a later page when that has words of its own.
+    private func asksClosedAway(_ tid: String) {
+        for box in BoxDraft.closedAway(hubKey, tid, shown: (entries[tid] ?? []).compactMap { $0.ask?.id }, drafts.keys) { askClosed(tid, box, nil) }
     }
     private func backToDraft(_ tid: String, _ text: String) {
         setDraft(tid, Outbox.draft(drafts[tid] ?? "", adding: text))
