@@ -1258,7 +1258,8 @@ pub fn canvas_el(cx: &mut Context<Backplane>, slot: usize, focus: Option<FocusHa
     let chunks = frame.chunks.clone(); let fkey = frame.key.clone();
     let net_color = crate::viewers::layers::is_net_color(&fkey);
     // the hub's masks decide which chunks are drawn, dimmed, and which one is painted last
-    let order = crate::viewers::layers::plan(&chunks.iter().map(|c| c.layer).collect::<Vec<_>>(), &masks);
+    let dim_alpha = if net_color { crate::viewers::layers::DIM_NET } else { crate::viewers::layers::DIM };
+    let order = crate::viewers::layers::plan_with_dim(&chunks.iter().map(|c| c.layer).collect::<Vec<_>>(), &masks, dim_alpha);
     let this = cx.entity();
     let (key, off) = (frame.key.clone(), masks.off); let (key2, key3, key_kbd) = (key.clone(), key.clone(), key.clone());
     let bg = crate::viewers::ae_theme::canvas_bg(light, &fkey);

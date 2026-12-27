@@ -7,6 +7,8 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 pub const DIM: f32 = 0.25;
+/// Deeper dim alpha for Net-Color / Neon PDN mode so 4+ stacked inner pours do not wash out the focused layer.
+pub const DIM_NET: f32 = 0.08;
 pub const NO_LIFT: u32 = 255;
 
 /// Whether a plot frame is rendered in host Cadence Allegro Net-Color / PDN mode (`5|...`).
@@ -54,15 +56,31 @@ pub fn present_bits(layers: impl IntoIterator<Item = u32>) -> u32 { layers.into_
 fn bit(mask: u32, layer: u32) -> bool { layer < 32 && (mask >> layer) & 1 == 1 }
 
 /// What to draw and in which order, for chunks whose layers are `layers` (paint order): (index, opacity factor). Hidden layers are left out
-/// (a layer outside 0..31 is always shown), dimmed ones drawn at a quarter, the lifted layer after all the others.
+/// (a layer outside 0..31 is always shown), dimmed ones drawn at `DIM` (or `dim_alpha` via `plan_with_dim`), the lifted layer after all the others.
 pub fn plan(layers: &[u32], m: &Masks) -> Vec<(usize, f32)> {
+    plan_with_dim(layers, m, DIM)
+}
+/// Same as `plan` with an explicit dimmed-layer opacity factor (e.g. `DIM_NET` in Neon/Nets mode so inner copper pours stay quiet).
+pub fn plan_with_dim(layers: &[u32], m: &Masks, dim_alpha: f32) -> Vec<(usize, f32)> {
     let shown = |l: u32| !bit(m.off, l);
-    let f = |l: u32| if bit(m.dim, l) { DIM } else { 1.0 };
+    let f = |l: u32| if bit(m.dim, l) { dim_alpha } else { 1.0 };
     let mut out: Vec<(usize, f32)> = Vec::with_capacity(layers.len());
     for lifted in [false, true] {
         for (i, l) in layers.iter().enumerate() { let l = *l; if shown(l) && (l == m.lift) == lifted { out.push((i, f(l))); } }
     }
     out
+}
+/// Whether a layer row is an inner copper layer (`In1.Cu`, `In2.Cu`, ...).
+pub fn is_inner_copper(name: &str) -> bool {
+    name.starts_with("In") && name.ends_with(".Cu") && name.len() > 5 && name[2..name.len() - 3].chars().all(|c| c.is_ascii_digit())
+}
+/// Inner copper layers in `rows` that need toggling to hide all (if any is currently on) or show all (if all are currently hidden): `(any_on, layer_ids)`.
+pub fn inner_copper_toggle(rows: &[Row]) -> Option<(bool, Vec<u32>)> {
+    let inner: Vec<&Row> = rows.iter().filter(|r| is_inner_copper(&r.name)).collect();
+    if inner.is_empty() { return None }
+    let any_on = inner.iter().any(|r| r.on);
+    let targets: Vec<u32> = inner.into_iter().filter(|r| r.on == any_on).map(|r| r.layer).collect();
+    Some((any_on, targets))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -121,16 +139,44 @@ pub fn panel_el(cx: &mut Context<Backplane>, slot: usize, light: bool, s: &Strip
     }
     for r in &s.rows {
         let (l, on, active, name) = (r.layer, r.on, r.active, r.name.clone());
-        panel = panel.child(div().flex().items_center().gap_2().text_size(crate::scale::tpx(12.))
+        let tip_vis = if on { "Hide layer" } else { "Show layer" }; // i18n-ok: short layer visibility tooltip
+        let tip_focus = "Focus this layer (click again to clear)"; // i18n-ok: short layer focus tooltip
+        panel = panel.child(div().flex().items_center().justify_between().gap_2().px_1().rounded(px(2.)).text_size(crate::scale::tpx(12.))
             .when(active, |d| d.bg(c("raise")))
-            .child(div().id(SharedString::from(format!("layer-box-{l}"))).size(px(12.)).border_1().border_color(c("line")).cursor_pointer().bg(swatch(r.color, on))
-                .on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(Command::Action("view-layer".into(), l.to_string())); cx.notify(); })))
-            .child(div().id(SharedString::from(format!("layer-name-{l}"))).cursor_pointer().text_color(if active { c("accent") } else if on { c("text") } else { c("faint") }).child(name)
-                .on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(Command::Action("view-layer-pick".into(), l.to_string())); cx.notify(); }))));
+            .hover(|s| s.bg(c("raise")))
+            .child(div().flex().items_center().gap_2().flex_1().min_w_0()
+                .child(div().id(SharedString::from(format!("layer-box-{l}"))).size(px(12.)).border_1().border_color(c("line")).cursor_pointer().bg(swatch(r.color, on))
+                    .tooltip(crate::keys::tip(tip_vis, "", light))
+                    .on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(Command::Action("view-layer".into(), l.to_string())); cx.notify(); })))
+                .child(div().id(SharedString::from(format!("layer-name-{l}"))).flex_1().cursor_pointer().text_color(if active { c("accent") } else if on { c("text") } else { c("faint") }).child(name)
+                    .tooltip(crate::keys::tip(tip_focus, "", light))
+                    .on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(Command::Action("view-layer-pick".into(), l.to_string())); cx.notify(); }))))
+            .child(div().id(SharedString::from(format!("layer-eye-{l}"))).px_1().rounded(px(2.)).cursor_pointer()
+                .text_size(crate::scale::tpx(10.))
+                .text_color(if on { c("muted") } else { c("faint") })
+                .hover(|s| s.text_color(c("text")).bg(c("bg")))
+                .tooltip(crate::keys::tip(tip_vis, "", light))
+                .child(if on { "Hide" } else { "Show" }) // i18n-ok: compact per-layer visibility toggle
+                .on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(Command::Action("view-layer".into(), l.to_string())); cx.notify(); }))));
     }
-    if s.reset {
-        panel = panel.child(div().id("layers-reset").text_size(crate::scale::tpx(12.)).cursor_pointer().text_color(c("accent")).child(trs("Reset layers"))
-            .on_click(cx.listener(|this, _, _, cx| { let _ = this.tx.try_send(Command::Action("view-layers-reset".into(), String::new())); cx.notify(); })));
+    let inner_btn = inner_copper_toggle(&s.rows).map(|(any_on, targets)| {
+        let label = if any_on { "Hide inner" } else { "Show inner" }; // i18n-ok: compact inner-copper toggle
+        let tip_inner = "Toggle all inner copper layers (In*.Cu) at once"; // i18n-ok: short technical tooltip
+        div().id("layers-toggle-inner").px_1().border_1().border_color(c("line")).text_size(crate::scale::tpx(11.)).cursor_pointer()
+            .text_color(if any_on { c("text") } else { c("accent") })
+            .hover(|s| s.bg(c("raise")))
+            .tooltip(crate::keys::tip(tip_inner, "", light))
+            .child(label)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                for l in &targets { let _ = this.tx.try_send(Command::Action("view-layer".into(), l.to_string())); }
+                cx.notify();
+            }))
+    });
+    if s.reset || inner_btn.is_some() {
+        panel = panel.child(div().flex().items_center().justify_between().gap_2().pt_1()
+            .children(inner_btn)
+            .when(s.reset, |d| d.child(div().id("layers-reset").text_size(crate::scale::tpx(12.)).cursor_pointer().text_color(c("accent")).child(trs("Reset layers"))
+                .on_click(cx.listener(|this, _, _, cx| { let _ = this.tx.try_send(Command::Action("view-layers-reset".into(), String::new())); cx.notify(); })))));
     }
     Some(panel.into_any_element())
 }
@@ -145,5 +191,27 @@ mod tests {
     #[test] fn masks_default_to_everything_shown_nothing_lifted() {
         assert_eq!(masks(&json!({})), Masks::default());
         assert_eq!(masks(&json!({"off": 5, "dim": 2, "lift": 7})), Masks { off: 5, dim: 2, lift: 7 });
+    }
+    #[test] fn neon_dim_uses_deeper_alpha_and_inner_copper_toggle_targets_in_layers() {
+        use super::{inner_copper_toggle, is_inner_copper, plan_with_dim, Row, DIM, DIM_NET};
+        let m = Masks { off: 0, dim: 0b0110, lift: 0 };
+        assert_eq!(plan_with_dim(&[0, 1, 2], &m, DIM_NET), vec![(1, DIM_NET), (2, DIM_NET), (0, 1.0)]);
+        assert!(DIM_NET < DIM && DIM_NET > 0.0);
+        assert!(is_inner_copper("In1.Cu") && is_inner_copper("In4.Cu") && !is_inner_copper("F.Cu") && !is_inner_copper("In.Cu"));
+        let rows = vec![
+            Row { layer: 0, name: "F.Cu".into(), on: true, active: false, color: 1 },
+            Row { layer: 1, name: "In1.Cu".into(), on: true, active: false, color: 2 },
+            Row { layer: 2, name: "In2.Cu".into(), on: false, active: false, color: 3 },
+            Row { layer: 3, name: "In3.Cu".into(), on: true, active: false, color: 4 },
+            Row { layer: 4, name: "B.Cu".into(), on: true, active: false, color: 5 },
+        ];
+        // Any inner layer on -> hides only the ones currently on
+        assert_eq!(inner_copper_toggle(&rows), Some((true, vec![1, 3])));
+        // All inner layers off -> shows all inner layers back
+        let all_off: Vec<Row> = rows.into_iter().map(|mut r| { if is_inner_copper(&r.name) { r.on = false; } r }).collect();
+        assert_eq!(inner_copper_toggle(&all_off), Some((false, vec![1, 2, 3])));
+        // 2-layer board -> no inner toggle
+        let two_layer = vec![Row { layer: 0, name: "F.Cu".into(), on: true, active: false, color: 1 }];
+        assert_eq!(inner_copper_toggle(&two_layer), None);
     }
 }
