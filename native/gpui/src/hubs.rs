@@ -191,11 +191,12 @@ pub fn drop_hub(list: &[Hub], key: &str) -> Option<(Vec<Hub>, bool)> {
 /// A row of the Hubs page and of the picker's menu, decided here.
 #[derive(Debug, PartialEq, Clone)]
 pub struct Entry { pub key: String, pub label: String, pub in_use: bool, pub can_forget: bool, /** the home hub */ pub home: bool, /** connected to now: the one in use, or the home while that cannot be reached */ pub on: bool }
+/// Its host:port.
+pub fn address(h: &Hub) -> String { crate::pairing::host_port(if h.origin.is_empty() { "http://127.0.0.1:3799" } else { &h.origin }).0 }
 /// The addresses (host:port) of the hubs on the list that are not the one in use (`key`).
 pub fn others(list: &[Hub], key: &str) -> Vec<String> {
-    let at = |h: &Hub| crate::pairing::host_port(if h.origin.is_empty() { "http://127.0.0.1:3799" } else { &h.origin }).0;
-    let here = list.iter().find(|h| h.key == key).map(at);
-    list.iter().filter(|h| h.key != key).map(at).filter(|a| Some(a) != here.as_ref()).collect()
+    let here = list.iter().find(|h| h.key == key).map(address);
+    list.iter().filter(|h| h.key != key).map(address).filter(|a| Some(a) != here.as_ref()).collect()
 }
 /// The rows with the hub connected to now (`on_home`: the home's key while the client failed over to it).
 pub fn entries_on(list: &[Hub], on_home: Option<&str>) -> Vec<Entry> {
@@ -299,6 +300,8 @@ pub fn remember_saved(url: &str, token_file: &str) {
     let Some(d) = dir() else { return };
     if let Some(l) = remembered(&load_from(&d), url, token_file) { let _ = save_list(&d, &l); }
 }
+/// The folder of the paired hubs' files.
+pub fn folder() -> Option<PathBuf> { dir().map(|d| d.join("hubs")) }
 pub fn credential_saved(key: &str) -> Option<PathBuf> { dir().map(|d| credential_path(&d, key)) }
 
 #[cfg(test)]

@@ -235,6 +235,7 @@ The list does not change. While on the home, the client asks the chosen hub's `/
 Nothing meant for one hub goes to the other. A message not sent yet waits for the hub it was written for (phones: an outbox for each hub; GPUI: the
 files beside each hub's credential) and goes when that hub is in use again. In GPUI the failover opens the other hub's files and addresses with the same
 step as a choice in the picker (`hubpick::use_hub`), before anything is sent there; a press (a setting, Stop, a new thread) that waited is dropped.
+What waits for a hub the window is not on is listed under that hub in Settings, Enterprise (the hubs' list), with Copy, for a hub that never comes back.
 This holds at a start with the chosen hub asleep too. The hub lists show which hub is connected now, and mark the home.
 
 A push may carry `hub` (the sending hub's url) and `link`. A tap on one from another hub on the list connects to that hub first, then opens the

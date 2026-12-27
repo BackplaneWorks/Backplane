@@ -112,6 +112,39 @@ impl Item {
     }
 }
 
+/// A hub's two lists: messages, and posts to rooms.
+pub const FILES: [&str; 2] = ["gpui-unsent.json", "gpui-unsent-rooms.json"];
+/// The file `name` of the hub whose drafts are in `drafts` (`<hub>.gpui-drafts.json`, or `gpui-drafts.json` beside this computer's own hub).
+pub fn beside(drafts: &Path, name: &str) -> PathBuf {
+    let of = drafts.file_name().and_then(|f| f.to_str()).and_then(|f| f.strip_suffix("gpui-drafts.json")).unwrap_or("");
+    drafts.with_file_name(format!("{of}{name}"))
+}
+/// Windows before this one kept the lists of all paired hubs in one file of the folder `hubs`. Each item goes to the file of the hub it names (`hubs`:
+/// address and credential); one that names none of them to the hub in use (`here`), which is where it would have been sent. An old file is removed only
+/// when every item of it is in its new place. When a hub's own file is there and cannot be read, nothing is written and nothing removed.
+pub fn to_their_hubs(folder: &Path, hubs: &[(String, PathBuf)], here: &Path) {
+    let read = |p: &Path| std::fs::read(p).ok().and_then(|b| serde_json::from_slice::<Vec<Item>>(&b).ok());
+    for name in FILES {
+        let old = folder.join(name);
+        let Some(items) = read(&old) else { continue };
+        let mut to: std::collections::BTreeMap<PathBuf, Vec<Item>> = Default::default();
+        for i in items {
+            let credential = hubs.iter().find(|(a, _)| i.of_any(std::slice::from_ref(a))).map_or(here, |(_, c)| c.as_path());
+            to.entry(super::place::beside_credential(credential, name)).or_default().push(i);
+        }
+        if to.contains_key(&old) { continue }
+        // all are read before the first is written: a list divided by half would bring back what was sent since
+        let own = |f: &Path| match std::fs::read(f) { Ok(b) => serde_json::from_slice::<Vec<Item>>(&b).ok(), Err(e) => (e.kind() == std::io::ErrorKind::NotFound).then(Vec::new) };
+        let Some(lists) = to.into_iter().map(|(f, more)| own(&f).map(|list| (f, list, more))).collect::<Option<Vec<_>>>() else { continue };
+        let all = lists.into_iter().all(|(file, mut list, more)| {
+            let new: Vec<Item> = more.iter().filter(|m| !list.iter().any(|x| x.msg == m.msg)).cloned().collect();
+            list.splice(0..0, new); // they are the older ones
+            write_private(&file, &serde_json::to_vec(&list).unwrap_or_default());
+            read(&file).is_some_and(|l| more.iter().all(|m| l.iter().any(|x| x.msg == m.msg)))
+        });
+        if all { let _ = std::fs::remove_file(&old); }
+    }
+}
 /// Through a temp file only the person can read, so a crash never leaves half a list.
 fn write_private(path: &Path, bytes: &[u8]) {
     use std::io::Write;
@@ -446,6 +479,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test] fn the_list_all_paired_hubs_shared_goes_to_their_own() {
+        let d = crate::tmp::dir("unsent-split"); let hubs = d.join("hubs"); std::fs::create_dir_all(&hubs).unwrap(); let (a, b) = (hubs.join("a.token"), hubs.join("b.token"));
+        let mut old = Unsent::open(hubs.join(FILES[0]));
+        old.push("http://10.0.0.1:3799|ta", "for A", 1); old.push("http://10.0.0.2:3799|tb", "for B", 2); old.push("http://10.0.0.9:3799|tx", "nobody knows it", 3);
+        Unsent::open(hubs.join(FILES[1])).push_room("r1", "a post", vec![], 4);
+        let of = |c: &Path, n: usize| Unsent::open(super::super::place::beside_credential(c, FILES[n])).items.iter().map(|i| i.text.clone()).collect::<Vec<_>>();
+        Unsent::open(super::super::place::beside_credential(&b, FILES[0])).push("tb", "newer", 9);
+        let list = [("10.0.0.1:3799".to_string(), a.clone()), ("10.0.0.2:3799".to_string(), b.clone())];
+        for _ in 0..2 { to_their_hubs(&hubs, &list, &a); } // (the second time there is nothing to do)
+        assert_eq!((of(&a, 0), of(&b, 0)), (vec!["for A".to_string(), "nobody knows it".into()], vec!["for B".to_string(), "newer".into()])); // i18n-ok: test
+        assert_eq!((of(&a, 1), of(&b, 1).len()), (vec!["a post".to_string()], 0)); // i18n-ok: test
+        assert!(FILES.iter().all(|n| !hubs.join(n).exists()));
+        assert_eq!(beside(&hubs.join("a.gpui-drafts.json"), FILES[1]), super::super::place::beside_credential(&a, FILES[1]));
+        assert_eq!(beside(&d.join("gpui-drafts.json"), FILES[0]), d.join(FILES[0]));
+    }
+    #[test] fn a_damaged_list_of_a_hub_is_left_alone_and_so_is_the_shared_one() {
+        let d = crate::tmp::dir("unsent-split-bad"); let hubs = d.join("hubs"); std::fs::create_dir_all(&hubs).unwrap(); let (a, b) = (hubs.join("a.token"), hubs.join("b.token"));
+        let mut old = Unsent::open(hubs.join(FILES[0])); old.push("http://10.0.0.1:3799|ta", "for A", 1); old.push("http://10.0.0.2:3799|tb", "for B", 2);
+        let shared = std::fs::read(hubs.join(FILES[0])).unwrap();
+        let of = |c: &Path| super::super::place::beside_credential(c, FILES[0]); std::fs::write(of(&b), b"[{\"text\":\"cut o").unwrap();
+        let list = [("10.0.0.1:3799".to_string(), a.clone()), ("10.0.0.2:3799".to_string(), b.clone())];
+        to_their_hubs(&hubs, &list, &a);
+        assert_eq!(std::fs::read(of(&b)).unwrap(), b"[{\"text\":\"cut o"); assert_eq!(std::fs::read(hubs.join(FILES[0])).unwrap(), shared); assert!(!of(&a).exists());
+        std::fs::remove_file(of(&b)).unwrap(); to_their_hubs(&hubs, &list, &a);
+        assert!(of(&a).exists() && of(&b).exists() && !hubs.join(FILES[0]).exists());
+    }
     #[test] fn a_message_with_files_waits_with_them_and_comes_back_with_them() {
         let dir = crate::tmp::dir("unsent-files"); let f = dir.join("u.json"); let mut u = Unsent::open(f.clone());
         let item = |msg: &str, text: &str| Item { thread: "t1".into(), text: text.into(), msg: msg.into(), ..Item::default() };

@@ -3,13 +3,55 @@
 //! again on the chosen hub (the way a new pairing already does), so nothing shown from the old hub is left.
 use crate::{hubs::{self, Entry}, screens::settings::{Btn, Row}, Backplane};
 use gpui::*;
+use std::path::{Path, PathBuf};
 
-/// `hub:menu`, `hub:add`, `hub:use:<key>`, `hub:forget:<key>`: the actions the picker, the page and a script name.
+/// `hub:menu`, `hub:add`, `hub:use:<key>`, `hub:copy:<key>` (what waits for that hub), `hub:forget:<key>`: the actions the picker, the page and a script name.
 #[derive(Debug, PartialEq, Clone)]
-pub enum Act { Menu, Add, Use(String), Forget(String) }
+pub enum Act { Menu, Add, Use(String), Copy(String), Forget(String) }
 pub fn parse(action: &str) -> Option<Act> {
     let a = action.strip_prefix("hub:")?;
-    match a { "menu" => Some(Act::Menu), "add" => Some(Act::Add), _ => a.strip_prefix("use:").map(|k| Act::Use(k.into())).or_else(|| a.strip_prefix("forget:").map(|k| Act::Forget(k.into()))) }
+    match a { "menu" => Some(Act::Menu), "add" => Some(Act::Add), _ => a.strip_prefix("use:").map(|k| Act::Use(k.into())).or_else(|| a.strip_prefix("copy:").map(|k| Act::Copy(k.into()))).or_else(|| a.strip_prefix("forget:").map(|k| Act::Forget(k.into()))) }
+}
+
+/// What waits for the hubs the window is not on, by the hub's key: messages it has not taken, posts, and the words left in its boxes. A hub that never
+/// comes back would keep them out of sight: the Hubs page shows them under that hub, to be copied out. Read when the window comes to a hub.
+#[derive(Default)]
+struct Waits { credentials: std::collections::BTreeMap<String, PathBuf>, texts: Vec<(String, Vec<String>)> }
+thread_local! { static WAITS: std::cell::RefCell<Waits> = std::cell::RefCell::default(); } // (the window's own thread draws and changes it)
+/// The window is on `key` now, whose files are beside `credential`.
+pub fn on_hub(list: &[hubs::Hub], key: &str, credential: &Path) {
+    let known = WAITS.with(|w| { let mut w = w.borrow_mut(); w.credentials.insert(key.to_string(), credential.to_path_buf()); w.credentials.clone() });
+    let of = |h: &hubs::Hub| known.get(&h.key).cloned().or_else(|| if h.is_local() { Some(PathBuf::from(&h.token_file)).filter(|p| !p.as_os_str().is_empty()) } else { hubs::credential_saved(&h.key) });
+    let texts = list.iter().filter(|h| h.key != key).filter_map(|h| Some((h.key.clone(), waiting_in(&of(h)?)))).filter(|(_, texts)| !texts.is_empty()).collect();
+    WAITS.with(|w| w.borrow_mut().texts = texts);
+}
+/// The window starts on the hub at `url`. Only the first of the list is the person's choice: a window started on another address touches no list.
+pub fn at_start(url: &str, credential: &Path) {
+    let list = hubs::load(); let Some(first) = list.first().filter(|h| hubs::address(h) == crate::pairing::host_port(url).0 && !credential.as_os_str().is_empty()) else { return };
+    if let Some(folder) = hubs::folder() {
+        let theirs: Vec<_> = list.iter().skip(1).filter(|h| !h.is_local()).filter_map(|h| Some((hubs::address(h), hubs::credential_saved(&h.key)?))).collect();
+        super::unsent::to_their_hubs(&folder, &theirs, credential);
+    }
+    on_hub(&list, &first.key, credential);
+}
+fn waiting_in(credential: &Path) -> Vec<String> {
+    use super::{drafts, place::beside_credential, unsent::{shown, Unsent, FILES}};
+    let mut out: Vec<String> = FILES.iter().flat_map(|f| Unsent::open(beside_credential(credential, f)).items).map(|i| {
+        let (words, files) = shown(&i.text);
+        // (a picture alone: its name)
+        if words.trim().is_empty() { files.iter().map(|f| crate::string(f, "label")).chain(i.attachments).collect::<Vec<_>>().join(", ") } else { words.to_string() }
+    }).collect();
+    let mut boxes: Vec<(String, String)> = drafts::load(&beside_credential(credential, "gpui-drafts.json")).into_iter().collect(); boxes.sort();
+    out.extend(boxes.into_iter().map(|(_, text)| text));
+    out.retain(|t| !t.trim().is_empty()); out
+}
+fn waiting_for(key: &str) -> Vec<String> { WAITS.with(|w| w.borrow().texts.iter().find(|(k, _)| k == key).map(|(_, t)| t.clone()).unwrap_or_default()) }
+/// The first words of each, three at most.
+fn preview(texts: &[String]) -> String {
+    let short = |t: &String| { let line = t.split_whitespace().collect::<Vec<_>>().join(" "); if line.chars().count() > 60 { format!("{}…", line.chars().take(60).collect::<String>()) } else { line } };
+    let mut out = if crate::streamer::is_on() { vec![] } else { texts.iter().take(3).map(short).collect::<Vec<_>>() };
+    if texts.len() > out.len() { out.push(format!("+{}", texts.len() - out.len())); }
+    out.join(" · ")
 }
 fn note(what: &str, text: &str) { eprintln!("GPUI_LOG {}", serde_json::json!({"hub": what, "text": text})); }
 /// Resolve the active hub from `list` to `(ws_url, token_file, paired)` for in-process switching.
@@ -45,6 +87,9 @@ pub fn moved(this: &mut Backplane, home: Option<String>, ws: String, token_file:
     let new = home.clone().unwrap_or(chosen);
     this.screens.offers.on_home = home;
     use_hub(this, &prev, &new, &ws, &token_file, paired, cx);
+    // on the home hub: what was meant for the other one waits there, and is not gone
+    let left = if this.screens.offers.on_home.is_some() { waiting_for(&prev) } else { vec![] };
+    if !left.is_empty() { this.note = format!("{}: {}", crate::i18n::t("gpui.unsent"), preview(&left)); }
     // The worker empties the channel while it waits, so a full one has room in a moment.
     if let Err(e) = this.tx.try_send(crate::hub::Command::Moved) {
         let (tx, answer) = (this.tx.clone(), e.into_inner());
@@ -84,9 +129,10 @@ fn use_hub(this: &mut Backplane, prev: &str, new_key: &str, ws: &str, token_file
     this.screens.drafts.retarget(drafts_path.clone(), saved_drafts.clone());
     this.drafts = saved_drafts;
     this.screens.imp.retarget(&drafts_path, new_target.clone());
-    this.screens.unsent = crate::screens::unsent::Unsent::open(drafts_path.with_file_name("gpui-unsent.json"));
-    this.screens.unsent_rooms = crate::screens::unsent::Unsent::open_rooms(drafts_path.with_file_name("gpui-unsent-rooms.json"));
+    this.screens.unsent = crate::screens::unsent::Unsent::open(crate::screens::unsent::beside(&drafts_path, crate::screens::unsent::FILES[0]));
+    this.screens.unsent_rooms = crate::screens::unsent::Unsent::open_rooms(crate::screens::unsent::beside(&drafts_path, crate::screens::unsent::FILES[1]));
     crate::screens::hubbar::watch(cx, new_target, token_file);
+    on_hub(&this.hubs, new_key, token_file);
     this.paired = paired;
     this.screens.elsewhere = hubs::elsewhere(ws);
     this.hub_upd_ready = false;
@@ -156,6 +202,11 @@ pub fn act(this: &mut Backplane, a: Act, cx: &mut Context<Backplane>) {
                 Ok(None) => cx.notify(),
                 Err(_) => { this.status = crate::i18n::trs("The choice could not be saved here."); cx.notify() }
             }
+        }
+        Act::Copy(k) => {
+            let texts = waiting_for(&k);
+            if !texts.is_empty() { cx.write_to_clipboard(ClipboardItem::new_string(texts.join("\n\n"))); this.note = crate::i18n::trs("Copied"); note("copy", &texts.len().to_string()); }
+            cx.notify();
         }
         Act::Forget(k) => {
             this.screens.offers.hub_cache.take(&k);
@@ -278,7 +329,12 @@ pub fn rows(list: &[hubs::Hub]) -> Vec<Row> { rows_on(list, None) }
 /// The page with the hub connected to now (`on_home`: the home's key while the client failed over to it).
 pub fn rows_on(list: &[hubs::Hub], on_home: Option<&str>) -> Vec<Row> {
     let b = |label: &str, action: String, on: bool| Btn { label: label.into(), action, value: String::new(), on };
-    let mut out: Vec<Row> = entries_rows(&hubs::entries_on(list, on_home));
+    let mut out: Vec<Row> = vec![];
+    for e in hubs::entries_on(list, on_home) {
+        let texts = if e.on { vec![] } else { waiting_for(&e.key) };
+        out.extend(entries_rows(std::slice::from_ref(&e)));
+        if !texts.is_empty() { out.push(Row { label: crate::i18n::t("gpui.unsent"), note: preview(&texts), buttons: vec![Btn { label: crate::i18n::t("common.copy"), action: format!("hub:copy:{}", e.key), value: String::new(), on: false }], local: true, ..Default::default() }); }
+    }
     /* i18n-ok: settings rows, drawn through trs by row_el */ out.push(Row { label: "Add a hub".into(), note: "Pair this device with a hub on another machine.".into(), buttons: vec![b("Add a hub", "hub:add".into(), false)], fields: vec![], qr: vec![], qrnote: String::new(), local: true, tone: String::new(), ..Default::default() });
     out
 }
@@ -306,6 +362,26 @@ fn note_of(e: &Entry) -> &'static str {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+    /// A hub that never comes back: its messages, posts and the words in its boxes stand under it on the Hubs page, and nothing is sent or removed for it.
+    #[test] fn what_waits_for_a_hub_that_is_away_can_be_seen_and_copied() {
+        let d = crate::tmp::dir("hub-waits"); let gone = d.join("hubs").join("gone.token"); std::fs::create_dir_all(d.join("hubs")).unwrap();
+        let at = |f: &str| super::super::place::beside_credential(&gone, f);
+        let mut u = super::super::unsent::Unsent::open(at("gpui-unsent.json"));
+        u.push("http://gone:3799|t1", "look at this\n\n[attachment: /a/k1-red.png]", 1); u.push("http://gone:3799|t1", "[attachment: /a/k2-blue.png]", 2);
+        let mut rooms = super::super::unsent::Unsent::open(at("gpui-unsent-rooms.json")); rooms.push_room("r1", "to the room", vec![], 3);
+        super::super::drafts::save(&at("gpui-drafts.json"), &[("t2".to_string(), format!("half a thought {}", "x".repeat(80)))].into());
+        let before = std::fs::read(at("gpui-unsent.json")).unwrap();
+        let list = vec![hubs::Hub { key: "waits-gone:1".into(), ..hubs::Hub::remote("https://waits-gone:1") }, hubs::Hub { key: "waits-home:1".into(), home: true, ..hubs::Hub::remote("https://waits-home:1") }];
+        WAITS.with(|w| w.borrow_mut().credentials.insert("waits-gone:1".into(), gone.clone()));
+        on_hub(&list, "waits-home:1", &d.join("hubs").join("home.token"));
+        let texts = waiting_for("waits-gone:1");
+        assert_eq!(texts[..3], ["look at this", "blue.png", "to the room"]); assert!(texts[3].starts_with("half a thought") && texts[3].len() > 80, "whole, to copy"); // i18n-ok: test
+        let rows = rows_on(&list, Some("waits-home:1")); let i = rows.iter().position(|r| r.buttons.iter().any(|b| b.action == "hub:copy:waits-gone:1")).unwrap(); // i18n-ok: test
+        assert!(rows[i - 1].buttons.iter().any(|b| b.action == "hub:use:waits-gone:1"), "under its hub"); assert!(rows[i].note.starts_with("look at this · blue.png · to the room") && rows[i].note.ends_with("+1"), "{}", rows[i].note); // i18n-ok: test
+        assert_eq!(parse("hub:copy:waits-gone:1"), Some(Act::Copy("waits-gone:1".into())));
+        assert_eq!(std::fs::read(at("gpui-unsent.json")).unwrap(), before);
+        on_hub(&list, "waits-gone:1", &gone); assert!(waiting_for("waits-gone:1").is_empty(), "on that hub its own threads show them");
+    }
     #[test] fn resolve_target_picks_paired_remote_or_local_without_relaunch() {
         let remote = hubs::Hub::remote("https://box.ts.net:8451");
         let list = vec![remote.clone(), hubs::Hub::local()];

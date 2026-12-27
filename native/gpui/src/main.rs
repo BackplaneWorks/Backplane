@@ -110,7 +110,7 @@ impl Backplane {
         eprintln!("GPUI_LOG {}",serde_json::json!({"hub_in_use":pairing::host_port(&config.hub).0}));let open_link=config.pair_link.clone().filter(|l|pairing::is_open_link(l));let pair=screens::pair::start(config.unpaired,config.pair_link.as_deref().filter(|l|!pairing::is_open_link(l)),cx);let paired=config.paired;let has_hub=!config.unpaired;
         cx.spawn(async move |weak,cx|{while let Ok(link)=OPENED.1.recv().await {if weak.update(cx,|this,cx|screens::pair::incoming(this,&link,cx)).is_err(){break;}}}).detach();
         let(hub_at,token_file)=(screens::attach::Target::from(&config.hub,&config.token_file),config.token_file.clone());
-        let elsewhere=hubs::elsewhere(&config.hub);let(tx,events)=hub::connect(config);
+        let elsewhere=hubs::elsewhere(&config.hub);screens::hubpick::at_start(&config.hub,&config.token_file);let(tx,events)=hub::connect(config);
         // started with a thread's link (the system's handler for backplane://, notification toast click, or tray --open-thread / --open-settings): the hub opens it once the window is up
         if let Some(l)=open_link {
             eprintln!("GPUI_LOG {}",serde_json::json!({"cold_open_link":l}));
