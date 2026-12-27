@@ -1275,7 +1275,7 @@ fn a_facts_cache_changed_after_the_look_never_empties_a_project() {
     let _guard = proj_row_cache_test_lock();
     set_proj_row_cache_disabled(false);
     fn another_key() {
-        let key = ProjFactsScopeKey { st_ptr: 1, state_id: u64::MAX, proj_sidebar_global_rev: 0, far: Vec::new(), every: false };
+        let key = ProjFactsScopeKey { st_ptr: 1, state_id: u64::MAX, proj_sidebar_global_rev: 0, every: false };
         *proj_facts_cache().lock().unwrap() = Some(ProjFactsCacheScope { key, rows: Default::default() });
     }
     fn full_and_cleared() { if let Some(sc) = proj_facts_cache().lock().unwrap().as_mut() { sc.rows.clear() } }
@@ -1771,6 +1771,179 @@ fn paired_project_lazy_facts_and_row_cache_exact_parity_and_bench() {
         ref_ms / warm_ms.max(0.01),
         ref_ms / one_ms.max(0.01),
     );
+    set_proj_row_cache_disabled(false);
+    clear_proj_row_cache();
+}
+
+#[test]
+fn peer_update_preserves_local_and_other_paired_projects_cache() {
+    use std::time::Instant;
+    let _guard = proj_row_cache_test_lock();
+    clear_proj_row_cache();
+    let now = 1_780_000_000u64;
+    let mut st = State::new();
+    st.apply(&json!({"$":"SettingSet","key":"sidebar.attention","value":"off","at":1}));
+    // 111 local projects (15,000 threads): p000 (Backplane, paired with win01 + mac01), p001 (Partner, paired with win01), p002..p110 (109 local-only)
+    let mut tid = 0usize;
+    for pi in 0..111usize {
+        let pid = format!("p{pi:03}");
+        let title = match pi { 0 => "Backplane".into(), 1 => "Partner".into(), _ => format!("LocalProj{pi:03}") };
+        st.apply(&json!({"$":"ProjectCreated","id":pid,"title":title,"root":format!("/work/{pid}"),"at":now - 10_000_000 + pi as u64}));
+        let n_th = if pi == 0 { 2500 } else if pi == 1 { 250 } else { 112 };
+        for j in 0..n_th {
+            let id = format!("t{tid:05}");
+            let at = now - 3600 - (j as u64 * 10);
+            st.apply(&json!({"$":"ThreadCreated","id":id,"project":pid,"title":format!("Thread {tid}"),"at":at}));
+            if j == 0 && pi < 4 {
+                st.apply(&json!({"$":"TurnChanged","thread":id,"state":"running","at":now - 30}));
+            }
+            tid += 1;
+        }
+    }
+    let mut far1 = State::new();
+    far1.apply(&json!({"$":"ProjectCreated","id":"l1~p000","title":"Backplane","root":"/win/p000","at":now - 10_000_000}));
+    far1.apply(&json!({"$":"ProjectCreated","id":"l1~p001","title":"Partner","root":"/win/p001","at":now - 10_000_000}));
+    far1.apply(&json!({"$":"ProjectCreated","id":"l1~prem","title":"WinOnly","root":"/win/prem","at":now - 10_000_000}));
+    for j in 0..40usize {
+        far1.apply(&json!({"$":"ThreadCreated","id":format!("l1~rt0_{j}"),"project":"l1~p000","title":format!("Win BP {j}"),"at":now - 120 - j as u64 * 60}));
+        far1.apply(&json!({"$":"ThreadCreated","id":format!("l1~rt1_{j}"),"project":"l1~p001","title":format!("Win Partner {j}"),"at":now - 120 - j as u64 * 60}));
+    }
+    far1.apply(&json!({"$":"ThreadCreated","id":"l1~rem0","project":"l1~prem","title":"Win only task","at":now - 20}));
+    far1.apply(&json!({"$":"TurnChanged","thread":"l1~rem0","state":"running","at":now - 19}));
+
+    let mut far2 = State::new();
+    far2.apply(&json!({"$":"ProjectCreated","id":"l2~p000","title":"Backplane","root":"/mac/p000","at":now - 10_000_000}));
+    far2.apply(&json!({"$":"ThreadCreated","id":"l2~rt00","project":"l2~p000","title":"Mac build","at":now - 15}));
+    far2.apply(&json!({"$":"TurnChanged","thread":"l2~rt00","state":"running","at":now - 14}));
+
+    let origin_fn = |id: &str| -> String {
+        if id.ends_with("~p000") { "https://example.com/org/p000".into() }
+        else if id.ends_with("~p001") { "https://example.com/org/p001".into() }
+        else { String::new() }
+    };
+    let local_origin = |root: &str| -> String {
+        if root.ends_with("/p000") { "https://example.com/org/p000".into() }
+        else if root.ends_with("/p001") { "https://example.com/org/p001".into() }
+        else { String::new() }
+    };
+    let open: HashSet<String> = HashSet::new();
+    let c = Ctx { hub: "local", now, query: "", open: &open, selected: "t00000" };
+
+    // Build CachedMerged and warm both ProjFactsCache and ProjRowCache (2-hit admission).
+    let cm = {
+        let far: Vec<(String, &State)> = vec![("win01".into(), &far1), ("mac01".into(), &far2)];
+        let merged = crate::present::merged::merged_projects_in(
+            &st, &far, &|_| false, &origin_fn, &|_| String::new(), "desk", &[], &local_origin, &|_| String::new(),
+        );
+        crate::present::merged::CachedMerged::from_merged(&merged, &st, &far)
+    };
+    {
+        let far: Vec<(String, &State)> = vec![("win01".into(), &far1), ("mac01".into(), &far2)];
+        for _ in 0..2 {
+            let (mut rows, def) = cm.hydrate_lazy_all(&st, &far);
+            let _ = build_and_jump_cached_with_page_lazy_far(
+                &st, &far, &mut rows, LazySource { cm: &cm, deferred: &def }, &Value::Null, &c, None, None, None, None,
+            );
+        }
+    }
+
+    // 1. Peer win01 updates remote-only project `l1~prem` (bumps far1.sidebar_rev + far1.proj_sidebar_rev("l1~prem")).
+    far1.apply(&json!({"$":"TurnChanged","thread":"l1~rem0","state":"completed","at":now - 5}));
+    {
+        let far: Vec<(String, &State)> = vec![("win01".into(), &far1), ("mac01".into(), &far2)];
+        let t_peer_churn = Instant::now();
+        let (mut rows, def) = cm.hydrate_lazy_all(&st, &far);
+        let (sec, jump, groups, _, _) = build_and_jump_cached_with_page_lazy_far(
+            &st, &far, &mut rows, LazySource { cm: &cm, deferred: &def }, &Value::Null, &c, None, None, None, None,
+        );
+        let peer_churn_ms = t_peer_churn.elapsed().as_secs_f64() * 1000.0;
+
+        // ALL 109 local-only projects AND both unchanged paired projects (Backplane, Partner) MUST stay unhydrated!
+        for p in &rows {
+            if p.name != "WinOnly" {
+                assert!(p.threads.is_empty(), "project {} must stay unhydrated when win01 updates WinOnly", p.name);
+            } else {
+                assert!(!p.threads.is_empty(), "changed remote project WinOnly must hydrate and recompute");
+            }
+        }
+        set_proj_row_cache_disabled(true);
+        let t_ref = Instant::now();
+        let rows_ref = cm.hydrate(&st, &far);
+        let (sec_ref, jump_ref, groups_ref, _, _) = build_and_jump_cached_with_page(
+            &st, &rows_ref, &Value::Null, &c, None, None, None, None,
+        );
+        let ref_ms = t_ref.elapsed().as_secs_f64() * 1000.0;
+        set_proj_row_cache_disabled(false);
+        assert_eq!(sec, sec_ref, "peer remote-only update sections parity mismatch");
+        assert_eq!(jump, jump_ref, "peer remote-only update jump parity mismatch");
+        assert_eq!(groups, groups_ref, "peer remote-only update groups parity mismatch");
+        eprintln!(
+            "[bench peer far.sidebar_rev churn 15k threads / 111 projs / 2 peers] \
+             uncached={ref_ms:.2}ms | per_proj_far_cache={peer_churn_ms:.2}ms ({:.1}x)",
+            ref_ms / peer_churn_ms.max(0.01),
+        );
+    }
+
+    // 2. Peer win01 updates paired project `l1~p001` ("Partner"): Backplane + all 109 local-only stay cached, Partner recomputes!
+    far1.apply(&json!({"$":"TurnChanged","thread":"l1~rt1_0","state":"running","at":now - 3}));
+    {
+        let far: Vec<(String, &State)> = vec![("win01".into(), &far1), ("mac01".into(), &far2)];
+        let (mut rows, def) = cm.hydrate_lazy_all(&st, &far);
+        let (sec, jump, groups, _, _) = build_and_jump_cached_with_page_lazy_far(
+            &st, &far, &mut rows, LazySource { cm: &cm, deferred: &def }, &Value::Null, &c, None, None, None, None,
+        );
+        for p in &rows {
+            if p.name != "Partner" && p.name != "WinOnly" {
+                assert!(p.threads.is_empty(), "project {} must stay unhydrated when win01 updates Partner", p.name);
+            } else if p.name == "Partner" {
+                assert!(!p.threads.is_empty(), "changed paired project Partner must hydrate and recompute");
+            }
+        }
+        set_proj_row_cache_disabled(true);
+        let rows_ref = cm.hydrate(&st, &far);
+        let (sec_ref, jump_ref, groups_ref, _, _) = build_and_jump_cached_with_page(
+            &st, &rows_ref, &Value::Null, &c, None, None, None, None,
+        );
+        set_proj_row_cache_disabled(false);
+        assert_eq!(sec, sec_ref, "peer paired update sections parity mismatch");
+        assert_eq!(jump, jump_ref, "peer paired update jump parity mismatch");
+        assert_eq!(groups, groups_ref, "peer paired update groups parity mismatch");
+    }
+
+    // 3. Active snooze on mac01 (far2) only bypasses caching for projects referencing mac01 (Backplane);
+    //    all 109 local-only projects AND Partner (win01-only) stay cached!
+    let cm3 = {
+        let far: Vec<(String, &State)> = vec![("win01".into(), &far1), ("mac01".into(), &far2)];
+        let merged = crate::present::merged::merged_projects_in(
+            &st, &far, &|_| false, &origin_fn, &|_| String::new(), "desk", &[], &local_origin, &|_| String::new(),
+        );
+        crate::present::merged::CachedMerged::from_merged(&merged, &st, &far)
+    };
+    far2.apply(&json!({"$":"SettingSet","key":"snooze.l2~rt00","value":(now + 3600).to_string(),"at":now}));
+    {
+        let far: Vec<(String, &State)> = vec![("win01".into(), &far1), ("mac01".into(), &far2)];
+        let (mut rows, def) = cm3.hydrate_lazy_all(&st, &far);
+        let (sec, jump, groups, _, _) = build_and_jump_cached_with_page_lazy_far(
+            &st, &far, &mut rows, LazySource { cm: &cm3, deferred: &def }, &Value::Null, &c, None, None, None, None,
+        );
+        for p in &rows {
+            if p.name != "Backplane" {
+                assert!(p.threads.is_empty(), "project {} must stay cached when mac01 has an active snooze", p.name);
+            } else {
+                assert!(!p.threads.is_empty(), "Backplane (on mac01) must bypass cache when mac01 has an active snooze");
+            }
+        }
+        set_proj_row_cache_disabled(true);
+        let rows_ref = cm3.hydrate(&st, &far);
+        let (sec_ref, jump_ref, groups_ref, _, _) = build_and_jump_cached_with_page(
+            &st, &rows_ref, &Value::Null, &c, None, None, None, None,
+        );
+        set_proj_row_cache_disabled(false);
+        assert_eq!(sec, sec_ref, "peer snooze sections parity mismatch");
+        assert_eq!(jump, jump_ref, "peer snooze jump parity mismatch");
+        assert_eq!(groups, groups_ref, "peer snooze groups parity mismatch");
+    }
+
     set_proj_row_cache_disabled(false);
     clear_proj_row_cache();
 }

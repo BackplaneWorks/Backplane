@@ -2507,7 +2507,6 @@ struct ProjRowScopeKey {
     st_ptr: usize,
     state_id: u64,
     proj_sidebar_global_rev: u64,
-    far: Vec<(usize, u64, u64)>,
     hub: String,
     every: bool,
     hw_gen: u64,
@@ -2522,9 +2521,74 @@ struct CachedProjRow {
     selected: String,
     running_count: usize,
     machines_sig: u64,
+    far_rev_sig: u64,
     valid_from: u64,
     valid_until: u64,
     value: Value,
+}
+
+/// Per-project signature of only the remote peer(s) and remote project ID(s) referenced by `p.ids`.
+/// Returns `Some(0)` for local-only projects (zero invalidation on peer updates).
+/// Returns `None` if any peer referenced by `p.ids` has an active snooze (disabling caching for that project only).
+#[inline]
+fn project_far_rev_sig(p: &MergedProject, far: &[(String, &State)], far_snooze: &[bool]) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    if !p.ids.iter().any(|(m, _)| !m.is_empty()) {
+        return Some(0);
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for (machine, rpid) in p.ids.iter() {
+        if machine.is_empty() {
+            continue;
+        }
+        if let Some((far_idx, (_, fs))) = far.iter().enumerate().find(|(_, (m, _))| m == machine) {
+            if far_snooze.get(far_idx).copied().unwrap_or(false) {
+                return None;
+            }
+            1u8.hash(&mut h);
+            far_idx.hash(&mut h);
+            (*fs as *const State as usize).hash(&mut h);
+            fs.state_id.0.hash(&mut h);
+            fs.proj_sidebar_rev(rpid).hash(&mut h);
+            fs.proj_sidebar_global_rev.hash(&mut h);
+        } else {
+            0u8.hash(&mut h);
+            machine.hash(&mut h);
+            rpid.hash(&mut h);
+        }
+    }
+    Some(h.finish())
+}
+
+/// Like `project_far_rev_sig`, reading remote peers from `states.iter().skip(1)` (`(&State, &str)`).
+#[inline]
+fn project_far_rev_sig_states(p: &MergedProject, states: &[(&State, &str)], states_snooze: &[bool]) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    if !p.ids.iter().any(|(m, _)| !m.is_empty()) {
+        return Some(0);
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for (machine, rpid) in p.ids.iter() {
+        if machine.is_empty() {
+            continue;
+        }
+        if let Some((s_idx, (fs, _))) = states.iter().enumerate().skip(1).find(|(_, (_, m))| *m == machine.as_str()) {
+            if states_snooze.get(s_idx).copied().unwrap_or(false) {
+                return None;
+            }
+            1u8.hash(&mut h);
+            s_idx.hash(&mut h);
+            (*fs as *const State as usize).hash(&mut h);
+            fs.state_id.0.hash(&mut h);
+            fs.proj_sidebar_rev(rpid).hash(&mut h);
+            fs.proj_sidebar_global_rev.hash(&mut h);
+        } else {
+            0u8.hash(&mut h);
+            machine.hash(&mut h);
+            rpid.hash(&mut h);
+        }
+    }
+    Some(h.finish())
 }
 
 #[inline]
@@ -2574,7 +2638,6 @@ struct ProjFactsScopeKey {
     st_ptr: usize,
     state_id: u64,
     proj_sidebar_global_rev: u64,
-    far: Vec<(usize, u64, u64)>,
     every: bool,
 }
 
@@ -2610,6 +2673,7 @@ struct CachedProjFacts {
     last_activity: u64,
     thread_count: usize,
     machines_sig: u64,
+    far_rev_sig: u64,
     far_valid_until: u64,
     has_needs: bool,
     has_running: bool,
@@ -2992,6 +3056,8 @@ struct FactsLook {
     /// This build may use the cache and store into it.
     eligible: bool,
     key: ProjFactsScopeKey,
+    /// Per-peer active snooze flags (parallel to `far`).
+    far_snooze: Vec<bool>,
     /// Per project of `rows`.
     hits: Vec<Option<std::sync::Arc<CachedProjFacts>>>,
 }
@@ -3008,18 +3074,16 @@ fn any_remote_project(rows: &[MergedProject]) -> bool {
 
 fn look_up_facts(st: &State, far: &[(String, &State)], rows: &[MergedProject], lazy: Option<LazySource>, c: &Ctx, page_key: Option<&str>) -> FactsLook {
     let any_active_snooze_local = !st.snooze_until.is_empty() && st.snooze_until.values().any(|&u| u > c.now);
-    let any_active_snooze_far = !far.is_empty() && far.iter().any(|(_, s)| !s.snooze_until.is_empty() && s.snooze_until.values().any(|&u| u > c.now));
-    let eligible = c.query.is_empty() && !any_active_snooze_local && !any_active_snooze_far;
+    let far_snooze: Vec<bool> = far.iter()
+        .map(|(_, s)| !s.snooze_until.is_empty() && s.snooze_until.values().any(|&u| u > c.now))
+        .collect();
+    let eligible = c.query.is_empty() && !any_active_snooze_local;
     #[cfg(test)]
     let eligible = eligible && !PROJ_ROW_CACHE_DISABLED.load(std::sync::atomic::Ordering::Relaxed);
-    let far_key: Vec<(usize, u64, u64)> = far.iter()
-        .map(|(_, s)| (*s as *const State as usize, s.state_id.0, s.sidebar_rev))
-        .collect();
     let key = ProjFactsScopeKey {
         st_ptr: st as *const State as usize,
         state_id: st.state_id.0,
         proj_sidebar_global_rev: st.proj_sidebar_global_rev,
-        far: far_key,
         every: !attention_only(st),
     };
     let mut hits: Vec<Option<std::sync::Arc<CachedProjFacts>>> = vec![None; rows.len()];
@@ -3032,6 +3096,13 @@ fn look_up_facts(st: &State, far: &[(String, &State)], rows: &[MergedProject], l
                     let local_only = facts_local_only(p, has_remote_projects);
                     if !local_only && far.is_empty() { continue }
                     let Some(entry) = sc.rows.get(p.key.as_ref()) else { continue };
+                    let far_rev_sig = if local_only {
+                        0
+                    } else {
+                        let Some(sig) = project_far_rev_sig(p, far, &far_snooze) else { continue };
+                        sig
+                    };
+                    if entry.far_rev_sig != far_rev_sig { continue }
                     let proj_rev = p.here.as_deref().map_or(0, |pid| st.proj_sidebar_rev(pid));
                     let tcount = match lazy.and_then(|ls| ls.deferred[pi].map(|ci| ls.cm.projects[ci].threads.len())) {
                         Some(n) if p.threads.is_empty() => n,
@@ -3058,7 +3129,7 @@ fn look_up_facts(st: &State, far: &[(String, &State)], rows: &[MergedProject], l
             }
         }
     }
-    FactsLook { eligible, key, hits }
+    FactsLook { eligible, key, far_snooze, hits }
 }
 
 #[cfg(test)]
@@ -3139,7 +3210,7 @@ fn build_and_jump_cached_with_page_inner<'a>(
         let has_sel = !c.selected.is_empty();
         let every_mode = !attention_only(st);
         let sel_proj_local = if has_sel { st.threads.get(c.selected).map(|t| t.project.as_str()) } else { None };
-        let FactsLook { eligible: facts_cache_eligible, key: fscope_key, hits: mut cached_hits } = look;
+        let FactsLook { eligible: facts_cache_eligible, key: fscope_key, far_snooze, hits: mut cached_hits } = look;
         let total_threads: usize = rows.iter().enumerate().map(|(pi, p)| if cached_hits[pi].is_some() { 0 } else { p.threads.len() }).sum();
         let mut fb_flat: Vec<Th> = Vec::with_capacity(total_threads);
         let mut fb_ranges: Vec<(usize, usize)> = Vec::with_capacity(rows.len());
@@ -3442,6 +3513,7 @@ fn build_and_jump_cached_with_page_inner<'a>(
                             last_activity: cached_last_activity,
                             thread_count: p.threads.len(),
                             machines_sig: 0,
+                            far_rev_sig: 0,
                             far_valid_until: u64::MAX,
                             has_needs: pf.has_needs,
                             has_running: pf.has_running,
@@ -3484,7 +3556,12 @@ fn build_and_jump_cached_with_page_inner<'a>(
                     .filter_map(|(k, v)| k.strip_prefix("sidebar.hide.").and_then(|id| v.parse::<u64>().ok().filter(|&at| at > 0).map(|at| (id, at))))
                     .collect()
             });
-            let can_store_paired = facts_cache_eligible && !far.is_empty() && !p.key.is_empty();
+            let paired_far_rev_sig = if facts_cache_eligible && !far.is_empty() && !p.key.is_empty() {
+                project_far_rev_sig(p, far, &far_snooze)
+            } else {
+                None
+            };
+            let can_store_paired = paired_far_rev_sig.is_some();
             let mut far_vu: u64 = u64::MAX;
             let mut live_swarm_thread_ids: Vec<String> = Vec::new();
             let mut special_thread_ids: Vec<String> = Vec::new();
@@ -3780,6 +3857,7 @@ fn build_and_jump_cached_with_page_inner<'a>(
                     last_activity: cached_last_activity,
                     thread_count: p.threads.len(),
                     machines_sig: machines_and_ids_sig(p),
+                    far_rev_sig: paired_far_rev_sig.unwrap_or(0),
                     far_valid_until: far_vu,
                     has_needs: pf.has_needs,
                     has_running: pf.has_running,
@@ -3923,7 +4001,11 @@ fn build_with_deferred<'a>(st: &'a State, rows: &'a [MergedProject<'a>], bub: &V
             wait_for_with(&lookups, p, any_order_signal)
         }
     }).collect();
-    let any_active_snooze = states.iter().any(|(s, _)| !s.snooze_until.is_empty() && s.snooze_until.values().any(|&u| u > c.now));
+    let states_snooze: Vec<bool> = states.iter()
+        .map(|(s, _)| !s.snooze_until.is_empty() && s.snooze_until.values().any(|&u| u > c.now))
+        .collect();
+    let any_active_snooze_local = states_snooze[0];
+    let any_active_snooze = states_snooze.iter().any(|&b| b);
     // Needs you: every machine's, approvals first, then questions, then stops, newest first within each
     let mut needs: Vec<(u8, u64, Value)> = vec![];
     for (pi, p) in rows.iter().enumerate() {
@@ -4341,18 +4423,14 @@ fn build_with_deferred<'a>(st: &'a State, rows: &'a [MergedProject<'a>], bub: &V
     };
     let every_mode = !attention_only(st);
     #[cfg(test)]
-    let cache_eligible = c.query.is_empty() && !any_active_snooze && !PROJ_ROW_CACHE_DISABLED.load(std::sync::atomic::Ordering::Relaxed);
+    let cache_eligible = c.query.is_empty() && !any_active_snooze_local && !PROJ_ROW_CACHE_DISABLED.load(std::sync::atomic::Ordering::Relaxed);
     #[cfg(not(test))]
-    let cache_eligible = c.query.is_empty() && !any_active_snooze;
+    let cache_eligible = c.query.is_empty() && !any_active_snooze_local;
     let proj_scope_key = cache_eligible.then(|| {
-        let far_key: Vec<(usize, u64, u64)> = states.iter().skip(1)
-            .map(|(s, _)| (*s as *const State as usize, s.state_id.0, s.sidebar_rev))
-            .collect();
         ProjRowScopeKey {
             st_ptr: st as *const State as usize,
             state_id: st.state_id.0,
             proj_sidebar_global_rev: st.proj_sidebar_global_rev,
-            far: far_key,
             hub: c.hub.to_string(),
             every: every_mode,
             hw_gen: hw_cache_gen(),
@@ -4412,7 +4490,12 @@ fn build_with_deferred<'a>(st: &'a State, rows: &'a [MergedProject<'a>], bub: &V
                 let done_open_req = !c.open.is_empty() && c.open.contains(&format!("proj-done:{}", it.p.key));
                 sel.kid || sel.t.archived || (!done_open_req && is_done_fold(&sel.as_th()))
             });
-            if c.query.is_empty() && !any_active_snooze && no_folders && !every_sel_special {
+            let proj_snooze = if it.p.ids.len() == 1 && it.p.here.is_some() {
+                any_active_snooze_local
+            } else {
+                any_active_snooze
+            };
+            if c.query.is_empty() && !proj_snooze && no_folders && !every_sel_special {
                 if let Some(base_pf) = it.pflags {
                     let mut fkbuf = String::with_capacity(48);
                     let mut mini_owned: Vec<ThOwned<'_>> = Vec::with_capacity(df.special_ths[it.pi].len() + if every_mode { PAGE * 2 + 4 } else { 4 });
@@ -4599,6 +4682,7 @@ fn build_with_deferred<'a>(st: &'a State, rows: &'a [MergedProject<'a>], bub: &V
             selected: String,
             running_count: usize,
             machines_sig: u64,
+            far_rev_sig: u64,
         }
         let mut metas: Vec<Option<SlotMeta>> = Vec::with_capacity(items.len());
         let mut any_cacheable = false;
@@ -4641,7 +4725,13 @@ fn build_with_deferred<'a>(st: &'a State, rows: &'a [MergedProject<'a>], bub: &V
                 }
                 let sw_sig = swarm_refs_sig(it.sw)?;
                 let proj_rev = it.p.here.as_deref().map_or(0, |pid| st.proj_sidebar_rev(pid));
-                let machines_sig = if it.p.ids.len() == 1 && it.p.machines.len() <= 1 && it.p.here.is_some() {
+                let local_only_row = it.p.ids.len() == 1 && it.p.machines.len() <= 1 && it.p.here.is_some();
+                let far_rev_sig = if local_only_row {
+                    0
+                } else {
+                    project_far_rev_sig_states(it.p, &states, &states_snooze)?
+                };
+                let machines_sig = if local_only_row {
                     0
                 } else {
                     machines_and_ids_sig(it.p)
@@ -4653,6 +4743,7 @@ fn build_with_deferred<'a>(st: &'a State, rows: &'a [MergedProject<'a>], bub: &V
                     selected: if is_held { c.selected.to_string() } else { String::new() },
                     running_count: it.pflags.map_or(0, |pf| pf.running_count_unsnoozed),
                     machines_sig,
+                    far_rev_sig,
                 })
             }).flatten();
             if meta.is_some() { any_cacheable = true; }
@@ -4672,6 +4763,7 @@ fn build_with_deferred<'a>(st: &'a State, rows: &'a [MergedProject<'a>], bub: &V
                                 && entry.selected == meta.selected
                                 && entry.running_count == meta.running_count
                                 && entry.machines_sig == meta.machines_sig
+                                && entry.far_rev_sig == meta.far_rev_sig
                                 && c.now >= entry.valid_from
                                 && c.now < entry.valid_until
                             {
@@ -4699,6 +4791,7 @@ fn build_with_deferred<'a>(st: &'a State, rows: &'a [MergedProject<'a>], bub: &V
                     selected: meta.selected.clone(),
                     running_count: meta.running_count,
                     machines_sig: meta.machines_sig,
+                    far_rev_sig: meta.far_rev_sig,
                     valid_from: c.now,
                     valid_until: vu,
                     value: row.clone(),
