@@ -119,9 +119,39 @@ impl Backplane {
         self.input.update(cx, |i,cx| i.discard_images(paths.len(), &removed, cx));
         cx.notify();
     }
+    /// The message in the box goes: `text`, the files above it and the message it answers are on this window's own list on the disk (unsent.rs) before the
+    /// hub is asked for anything, and leave it with the hub's yes. False: it is more than one request can carry, and stays where it is.
+    pub(crate) fn post_message(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        let thread = &self.data["thread"]; let to = crate::string(thread, "id");
+        let files: Vec<String> = thread["attaching"].as_array().into_iter().flatten().map(|a| crate::string(a, "path")).filter(|p| !p.is_empty()).collect();
+        let replying = thread["replying"].clone(); let part = |k: &str| replying[k].as_str().filter(|s| !s.is_empty());
+        let answers = part("id").zip(part("full").or(part("text")));
+        let whole = if files.is_empty() && answers.is_none() { text.to_string() } else { super::unsent::compose(text, &files, answers) };
+        if whole.len() > crate::wire::TEXT_MAX { self.error = crate::i18n::t("gpui.hub.text.long"); cx.notify(); return false }
+        let bot = &self.data["bot"]; let bot = (bot["kind"] == "bot").then(|| crate::string(bot, "id"));
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        self.screens.unsent.push_bot(&to, bot.as_deref(), &whole, now);
+        if !files.is_empty() {
+            let _ = self.tx.try_send(Command::Went(files.clone()));
+            self.screens.attacher.removing.extend(files);
+            self.input.update(cx, |i, cx| i.set_images(0, cx));
+        }
+        if let Some(id) = part("id") {
+            if self.status == "Connected" { let _ = self.tx.try_send(Command::Action("reply-drop".into(), String::new())); }
+            self.screens.attacher.replied = id.to_string();
+        }
+        self.sync_removed();
+        self.drafts.remove(&self.selected); self.screens.drafts.set(&self.selected, "");
+        self.screens.pending_draft = None; self.screens.popup_fast = None; self.screens.last_caret = 0;
+        true
+    }
     // An older picture may arrive between the click and the hub's acknowledgement.
     pub(super) fn sync_removed(&mut self) {
-        let removing = &mut self.screens.attacher.removing;
+        let attacher = &mut self.screens.attacher;
+        if !attacher.replied.is_empty() {
+            if self.data["thread"]["replying"]["id"] == attacher.replied.as_str() { self.data["thread"]["replying"] = Value::Null; } else { attacher.replied.clear(); }
+        }
+        let removing = &mut attacher.removing;
         if removing.is_empty() { return }
         let mut listed = Vec::new();
         for at in ["/thread/attaching", "/bot/attaching"] {

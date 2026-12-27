@@ -853,21 +853,18 @@ impl Backplane {
         let replying=self.data["thread"]["replying"].is_object();
         let command=screens::sidebox::is_command(&self.data["thread"]["commands"],&text);
         let th=self.data["thread"]["id"].as_str().unwrap_or("").to_string();
-        let now_ms=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0,|d|d.as_millis() as u64);
         // a dictated draft (no picture, no command): it goes as a spoken message through the durable outbox, the agent told so
         if !has_att&&!replying&&!text.trim().is_empty()&&self.status=="Connected"&&!command&&self.voice_send_dictated(&text,cx) {
             self.drafts.remove(&self.selected);self.screens.drafts.set(&self.selected,"");self.screens.pending_draft=None;self.screens.popup_fast=None;self.screens.last_caret=0;
             self.input.update(cx,|i,cx|i.set(String::new(),cx));
             let _=self.tx.try_send(Command::Draft(String::new()));cx.notify();return;
         }
-        // Plain text message in an open thread (online, restarting, or offline): always goes through the durable outbox
-        // (`gpui-unsent.json`) with a client-generated `msg` idempotency key so a hub restart or transient disconnect
-        // never silently drops the message or leaves a fake-sent bubble.
-        if !text.trim().is_empty()&&!has_att&&!replying&&!command&&!th.is_empty() {
-            let bot=(self.data["bot"]["kind"]=="bot").then(||string(&self.data["bot"],"id")).filter(|s|!s.is_empty());
-            self.screens.unsent.push_bot(&th,bot.as_deref(),&text,now_ms);
+        // A message in an open thread (online, restarting, or offline), with the files above the box and the message it answers: always through the
+        // durable outbox (`gpui-unsent.json`) with a client-generated `msg` idempotency key, so a hub restart, a silent line or a closed window
+        // never drops it or leaves a fake-sent bubble. A command goes to the hub's composer (below).
+        if (!text.trim().is_empty()||has_att)&&!command&&!th.is_empty() {
+            if !self.post_message(&text,cx) {return;}
             self.voice_cut(self.status=="Connected");
-            self.drafts.remove(&self.selected);self.screens.drafts.set(&self.selected,"");self.screens.pending_draft=None;self.screens.popup_fast=None;self.screens.last_caret=0;
             self.input.update(cx,|i,cx|i.set(String::new(),cx));
             if self.status=="Connected" { let _=self.tx.try_send(Command::Draft(String::new())); }
             self.send_unsent();

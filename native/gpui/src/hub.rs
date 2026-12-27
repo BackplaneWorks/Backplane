@@ -9,7 +9,7 @@ use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
 #[derive(Debug)] pub enum Command {
     Fold { value: String, blocks: Vec<String>, pages: Vec<String> },
     PdfPage { id: u64, generation: u64, hub: String, params: crate::screens::settings::Secret },
-    DockProbe { method: &'static str, params: Value, target: Value }, Rpc(String,crate::screens::settings::Secret,&'static str), Sleep(f64), Select(String), Send(String), Draft(String), DraftAt(String,usize), Action(String,String), Page(String), Ask(String,Value,u64), /** read this history page of the thread, then stand on the newest again */ History(String), /** open this subagent's own view over the thread (its call's id; "" goes back to the thread) */ Sub(String), /** switch to another hub in-process without relaunching the app: (ws_url, token_file, paired) */ SwitchHub(String,PathBuf,bool), /** the window uses the files and addresses of the hub `Event::Moved` named: whatever it sent before this was meant for the other hub */ Moved }
+    DockProbe { method: &'static str, params: Value, target: Value }, Rpc(String,crate::screens::settings::Secret,&'static str), Sleep(f64), Select(String), Send(String), Draft(String), DraftAt(String,usize), Action(String,String), /** these files went with a message on the window's own list */ Went(Vec<String>), Page(String), Ask(String,Value,u64), /** read this history page of the thread, then stand on the newest again */ History(String), /** open this subagent's own view over the thread (its call's id; "" goes back to the thread) */ Sub(String), /** switch to another hub in-process without relaunching the app: (ws_url, token_file, paired) */ SwitchHub(String,PathBuf,bool), /** the window uses the files and addresses of the hub `Event::Moved` named: whatever it sent before this was meant for the other hub */ Moved }
 #[derive(Debug)] pub enum Event { /** the hub said it is restarting: its words (`hub.restarting`) */ Restarting(String), /** the hub's system tray asked this window to raise and optionally open a thread or Settings */ TrayAction(String,String), /** the hub's system tray is quitting Backplane cleanly */ TrayQuit, /** the hub put this text in a thread's composer */ Compose(String,String), /** a line that is no error (Intent saved) */ Note(String), /** the hub refused this device's credential: it was revoked */ Unpaired, /** a terminal's output: key, pid (None in a snapshot), bytes, and a snapshot's cols x rows */ Term(String,Option<i32>,Vec<u8>,Option<(usize,usize)>,Option<String>), /** a new connection's greeting: what a terminal printed meanwhile is lost */ Hello, /** the browser helper's tabs of an owner's page (info `browser.tabs.<owner>`, JSON text) */ BrowserTabs(String,String), /** the hub's `hub.offer` (info, a JSON string; "" for none) */ HubOffer(String), /** an embedded KiCad's state (info `editor.kicad.<digest>`, JSON text; "" when gone) */ KicadEditor(String,String), /** an embedded SolidCraft's state (info `editor.solidcraft.<digest>`, JSON text; "" when gone) */ SolidCraftEditor(String,String), /** files KiCad holds back over the person's unsaved edits (info `kicad.reload.<digest>`, JSON text) */ KicadReload(String), /** live KiCad co-editing state and notices (info `kicad.coedit.<digest>`, JSON text) */ KicadCoedit(String), /** a comment sent from KiCad to Backplane (info `kicad.comment.<digest>`, JSON text) */ KicadComment(String), /** KiCad's long jobs (info `kicad.progress.<digest>`, JSON text) */ KicadProgress(String), /** the Backplane KiCad update: info `kicad.update` or `kicad.install` (key, JSON text) */ KicadUpdate(String,String), /** a management panel's info (`mgmt.*`): key, JSON text ("" when gone) */ Mgmt(String,String), /** an `editor.kicad.*` RPC's answer: method and full reply */ KicadReply(String,Value), /** an `editor.solidcraft.*` RPC's answer: method and full reply */ SolidCraftReply(String,Value), /** the connection failed over to the home hub (its key), or came back (None) */ Using(Option<String>), /** the same, before anything goes to that hub: its key while it is the home hub, and its (ws_url, token_file, paired). The worker waits for `Command::Moved` */ Moved(Option<String>,String,PathBuf,bool), /** a person's download in the Browser tab: owner, id, name, error */ BrowserDownload(Value),BrowserTeach(String,bool,String), /** a new browser frame is ready for this owner (`{"t":"shot","bot":...,"n":N}`) */ BrowserShot(String,u64), /** who drives an owner's browser (`info` `drive.<owner>`: "" agent, "takeover", "teach") */ BrowserDrive(String,String), PlotTooBig(usize), /** a direct request's result (the accounts snapshot) */ Data(&'static str,Value), /** a `{"t":"voice"}` frame (screens/voice.rs) */ Voice(Value), /** history.steps' answer */ Steps(Value), /** history.refs' answer: git dir, top, refs lines, board, schematic */ Refs(Value), /** a cross-probe's pieces on canvas slot: (chunk, piece) */ Probe(usize,Vec<(usize,usize)>), /** a schematic's sheets: rows `depth<TAB>leaf<TAB>name<TAB>file` per line, and each sheet file's references (`file<TAB>ref<TAB>ref...` per line) */ Sheets(String,String), /** an agent's viewer_show: thread, kind, path, and the KiCad frame its embedded pane is to show ("" none) */ ViewShow(String,String,String,String,String), /** what a tapped piece is (kicad.info's answer) */ Pick(String), Rpc(&'static str,bool,String), Answer(u64,Value), Plot(Vec<u8>), NetWake, Picture(Value,Timing), /** a typed letter reached the hub and changed nothing that is drawn: the draft it holds now */ DraftSeen(crate::delta::DraftSeen,Timing), Status(String), Accepted, /** a history page read for this cursor (None: its answer went stale) */ Older(String,Option<Value>), /** the star suggestion the hub shows now (null: none) */ Star(Value), /** the one-time telemetry notice the hub offers now (null: none) */ TmNotice(Value), /** the one-time notice that the hub no longer pushes on its own (#1171; null: none) */ GpNotice(Value), Error(String), /** the hub answered, and said no: shown, but the connection is fine */ Refused(String) }
 impl Event {
     /// What the performance overlay calls it.
@@ -271,6 +271,13 @@ impl View {
         let thread=get("thread").or(sel.as_str().filter(|s|!s.is_empty())).map_or_else(||self.draft_key(),str::to_string);
         crate::screens::attach_ends::went(&mut self.session,text);
         Some(Event::Data("unsent",json!({"thread":thread,"text":text,"msg":msg,"bot":get("bot")})))
+    }
+    /// The whole of the message the box answers, for the window: the hub's picture has its first line only.
+    fn quote(&self,rv:&mut Value) {
+        let id=rv["shown"]["thread"]["replying"]["id"].as_str().unwrap_or("");let sel=self.session["sel"].as_str().unwrap_or("");
+        let d=&self.session["drafts"];
+        if id.is_empty()||d[format!("@reply:{sel}")]!=id {return;}
+        rv["shown"]["thread"]["replying"]["full"]=d[format!("@reply.full:{sel}")].clone();
     }
     /// The session as a request carries it: without the texts of other threads (every other key goes along). The hub reads the draft of the thread on show only
     /// (session/actor.rs `input`), and every thread opened on this connection left its own here, so a few long ones made every request too large.
@@ -1104,7 +1111,8 @@ impl View {
     }
     /// Where the line drops while a message with a picture is on its way.
     #[derive(Clone, Copy, PartialEq)]
-    enum Cut { /** before the hub's first answer, the finished request */ Before, /** after it, the request itself unanswered */ After, /** that answer's view could not be read, and the message is taken */ Unread }
+    enum Cut { /** before the hub's first answer, the finished request */ Before, /** after it, the request itself unanswered */ After, /** that answer's view could not be read, and the message is taken */ Unread,
+        /** the message is on the window's own list from the press on; the hub's answers go on listing the picture, and the message itself is not answered */ Listed }
     /// The window sends `text` with /a.png, the line drops at `cut`: the message as the first connection got it, and what the second one was asked.
     fn picture_sent_and_cut(text: &'static str, cut: Cut) -> (Value, Vec<Value>) {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -1116,7 +1124,7 @@ impl View {
             let mut server = tokio::spawn(async move {
                 let reply = |req: &Value, listed: &str| {
                     let Message::Text(t) = view_reply(req, &srv_hub, json!({"thread": {"id": "t1"}})) else { panic!() };
-                    let mut v: Value = serde_json::from_str(&t).unwrap(); v["result"]["session"]["drafts"] = json!({"@att:t1": listed}); v
+                    let mut v: Value = serde_json::from_str(&t).unwrap(); v["result"]["session"]["drafts"] = json!({"@att:t1": listed}); v["result"]["shown"]["thread"]["attaching"] = json!(listed); v
                 };
                 let frame = |v: Value| Message::Text(v.to_string().into());
                 let greet = || frame(json!({"t":"view","version":1,"renderer":"mobile","generation":"1","epoch":"e1"}));
@@ -1136,6 +1144,7 @@ impl View {
                         ws.send(frame(r)).await.unwrap(); (listed, answered) = ("", true);
                     } else if req["m"] == "turn.start" {
                         sent = req["p"].clone();
+                        if cut == Cut::Listed { while let Ok(Some(late)) = tokio::time::timeout(Duration::from_millis(300), next_req(&mut ws)).await { if late["m"] == "view.action" { assert_eq!(late["p"]["action"], "detach"); ws.send(frame(reply(&late, "/a.png"))).await.unwrap(); } } }
                         if cut == Cut::Unread { ws.send(frame(json!({"t":"reply","id":req["id"],"ok":true}))).await.unwrap(); }
                         break;
                     } else if req["m"].as_str().is_some_and(|m| m.starts_with("view.")) && !answered {
@@ -1169,8 +1178,13 @@ impl View {
                             if hellos == 1 {
                                 tx.try_send(Command::Select("t1".into())).unwrap();
                                 tx.try_send(Command::Action("attach-end".into(), json!({"attached":"/a.png","thread":"t1"}).to_string())).unwrap();
-                                tx.try_send(Command::Send(text.into())).unwrap();
+                                if cut != Cut::Listed { tx.try_send(Command::Send(text.into())).unwrap(); }
                             } else { tx.try_send(Command::Action("over".into(), String::new())).unwrap(); }
+                        }
+                        // the press, once the hub lists the picture
+                        Event::Picture(p, _) if cut == Cut::Listed && hellos == 1 && unsent.items.is_empty() && p["shown"]["thread"]["attaching"] == "/a.png" => {
+                            unsent.push("t1", &crate::screens::unsent::compose(text, &["/a.png".into()], None), 1);
+                            tx.try_send(Command::Went(vec!["/a.png".into()])).unwrap(); next(&mut unsent);
                         }
                         Event::Data("unsent", v) => { unsent.items.push(serde_json::from_value::<Item>(v).unwrap()); next(&mut unsent); }
                         Event::Answer(TAG, r) => { unsent.answered_out(r["ok"] == true, ""); next(&mut unsent); }
@@ -1194,6 +1208,12 @@ impl View {
     #[test] fn a_picture_that_went_is_not_above_the_box_again_after_an_answer_that_could_not_be_read() {
         let (sent, asked) = picture_sent_and_cut("look", Cut::Unread);
         assert_eq!(sent["msg"], "c1-5"); assert!(asked.iter().all(|a| a["told"].is_null() && *a == sent), "{asked:?}");
+    }
+    #[test] fn a_listed_message_goes_again_and_its_picture_is_not_above_the_box_as_well() {
+        for (text, whole) in [("look", "look\n\n[attachment: /a.png]"), ("", "[attachment: /a.png]")] { // i18n-ok: test
+            let (sent, asked) = picture_sent_and_cut(text, Cut::Listed);
+            assert_eq!((&sent["text"], &sent["msg"]), (&json!(whole), &json!("u1-1"))); assert_eq!(asked, [sent], "the same once more, and no picture told"); // i18n-ok: test
+        }
     }
     #[test] fn a_message_with_a_picture_cut_off_before_the_hubs_answer_is_back_with_it() {
         for text in ["look", ""] {
@@ -1578,6 +1598,7 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
         tokio::select! {
         command=async {
             if !v.view_id.is_empty() {
+                if let Some(path) = v.ends.stale(&v.session) { return Some(Command::Action("detach".into(), path)); }
                 if let Some(end) = v.ends.due() { return Some(Command::Action("attach-end".into(), end)); }
                 if !v.ends.telling() { if let Some(c) = wait_view.pop_front() { return Some(c); } }
             }
@@ -1605,6 +1626,7 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                 Command::Ask(m,p,tag)=>{static ASK:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(1<<31);let id=ASK.fetch_add(1,std::sync::atomic::Ordering::Relaxed);insert_bounded(&mut v.asks,64,id,tag);json!({"id":id,"m":m,"p":p})},
                 Command::Sub(key)=>{v.session["sub"]=json!(key);if v.view_id.is_empty(){continue;}v.request("view.update",json!({}))},
                 Command::Select(id)=>{let id=unqualify(&id);v.want_pages.clear();v.target=json!({"kind":"thread","id":id});v.session["sel"]=json!(id);v.session["sub"]=json!("");if let Some(m)=v.session["drafts"].as_object_mut(){m.remove(&format!("@caret:{id}"));}v.view_id.clear();v.request("view.open",json!({}))},
+                Command::Went(paths)=>{use crate::screens::attach_ends::named;v.ends.went(&paths);wait_view.retain(|c|!matches!(c,Command::Action(a,end) if a=="attach-end"&&named(end).is_some_and(|(_,p)|paths.contains(&p))));continue;},
                 Command::Send(text)=>{if v.view_id.is_empty()||v.ends.telling(){if wait_view.len()<64{wait_view.push_back(Command::Send(text));}continue;}if text.len()>wire::TEXT_MAX {let _=events.send(Event::Refused(crate::i18n::t("gpui.hub.text.long"))).await;continue;}let id=v.draft_key();v.session["drafts"][id]=json!(text);let req=v.request("view.action",json!({"action":"send","value":""}));if let Some(rid)=req["id"].as_u64(){insert_bounded_set(&mut v.send_reqs,64,rid);}req},
                 // typed while the view is not open (reconnecting): kept in the session the next view.open carries; a view.action now would name no view (STALE_VIEW)
                 Command::Draft(text)=>{let caret=text.len();let (text,caret)=View::told_draft(text,caret);let id=v.draft_key();if !id.is_empty(){v.session["drafts"][format!("@caret:{id}")]=json!(caret.to_string());}v.session["drafts"][id]=json!(text);if v.view_id.is_empty(){continue;}v.draft(text)},
@@ -1618,7 +1640,7 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                 },
                 Command::History(cursor)=>{if v.view_id.is_empty()||!v.pending.is_empty()||v.paging.is_some(){v.queue_page(cursor);continue;}v.page(&cursor)},
                 Command::Page(value)=>{if v.view_id.is_empty(){if wait_view.len()<64{wait_view.push_back(Command::Page(value));}continue;}v.request("view.action",json!({"action":"native-sidebar-page","value":value}))},
-                Command::Action(action,value)=>{let end=action=="attach-end";if v.view_id.is_empty(){let room=wait_view.len()<64;if end {v.ends.waits(&value,room);}if room{wait_view.push_back(Command::Action(action,value));}continue;}if end {v.ends.sent(&value,v.next+1);}if action.starts_with("row-")||action.starts_with("delete")||action.starts_with("rename")||action=="link-open"{eprintln!("GPUI_LOG {{\"action\":{},\"value\":{}}}",Value::String(action.clone()),Value::String(value.chars().take(80).collect()));}let detach=action=="detach";let req=v.request("view.action",json!({"action":action,"value":&value}));if detach {crate::screens::attach_ends::left_room(&mut v.session,&value);}req},
+                Command::Action(action,value)=>{let end=action=="attach-end";if v.view_id.is_empty(){let room=wait_view.len()<64;if end {v.ends.waits(&value,room);}if room{wait_view.push_back(Command::Action(action,value));}continue;}if end {v.ends.sent(&value,v.next+1);}if action.starts_with("row-")||action.starts_with("delete")||action.starts_with("rename")||action=="link-open"{eprintln!("GPUI_LOG {{\"action\":{},\"value\":{}}}",Value::String(action.clone()),Value::String(value.chars().take(80).collect()));}let detach=action=="detach";let req=v.request("view.action",json!({"action":action,"value":&value}));if detach {let was=crate::screens::attach_ends::taken_off(&mut v.session,&value);v.ends.detached(value,was);}req},
             };
             with_places(&mut request);
             sink.send(Message::Binary(wire::encode(&request).into())).await?;
@@ -1834,7 +1856,7 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                     else if let Some(seen)=seen {let _=events.send(Event::DraftSeen(seen,timing)).await;}
                     else if r["shown"].is_object(){
                         v.as_drawn.clear();v.as_drawn.extend(body_token);
-                        let (mut rv,open)=(rv,v.ends.open());if !open.is_empty() {rv["attachAgain"]=json!(open);}
+                        let (mut rv,open)=(rv,v.ends.open());if !open.is_empty() {rv["attachAgain"]=json!(open);}v.quote(&mut rv);
                         let _=events.send(Event::Picture(rv,timing)).await;
                     }
                 },

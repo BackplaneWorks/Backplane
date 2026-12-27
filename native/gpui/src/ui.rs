@@ -506,7 +506,7 @@ fn msg_tools(cx: &mut Context<Backplane>, light: bool, id: &str, text: &str, del
         /* i18n-ok: drawn through trs */ .child(trs(if done { "Copied" } else { "Copy" }))
         .relative().child(crate::art::probe_rect(format!("msgcopy:{rid}"))).on_click(move |_, window, cx| { cx.stop_propagation(); crate::screens::copyable::copy(&cid, &copy, window, cx) });
     /* i18n-ok: drawn through trs in btn */ message_actions().child(copy_btn)
-        /* i18n-ok: drawn through trs in btn */ .child(btn("reply", "Reply").on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(Command::Action("reply".into(), format!("{rid}\u{1f}{reply}"))); cx.notify(); })))
+        /* i18n-ok: drawn through trs in btn */ .child(btn("reply", "Reply").on_click(cx.listener(move |this, _, _, cx| { this.screens.attacher.replied.clear(); let _ = this.tx.try_send(Command::Action("reply".into(), format!("{rid}\u{1f}{reply}"))); cx.notify(); })))
         .children(del)
 }
 
