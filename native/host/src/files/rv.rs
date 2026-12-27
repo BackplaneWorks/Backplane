@@ -610,6 +610,19 @@ mod tests {
         std::fs::write(format!("{d}/.backplane/checks.json"), r#"{"checks":[{"run":"false"}]}"#).unwrap();
         assert!(!check_run("", &d, "", &home, "manual").await.get_str("pending", "").is_empty()); // a changed file asks again
     }
+    /// What a program that worked says on stderr is the answer in two places: a check of the project's own, and an export.
+    #[tokio::test] async fn a_check_that_passes_shows_what_it_says_on_stderr_too() {
+        let d = tmp("aside"); let home = tmp("aside-home"); std::fs::create_dir_all(format!("{d}/.backplane")).unwrap();
+        let cj = r#"{"checks":[{"name":"quiet","run":"echo careful >&2"},{"name":"both","run":"echo aside >&2; echo first"}]}"#; std::fs::write(format!("{d}/.backplane/checks.json"), cj).unwrap();
+        assert!(checks_answer(&home, &format!("checks:{}:1", hex::encode(Sha256::digest(cj.as_bytes()))), "Run them"));
+        let o = check_run("", &d, "", &home, "manual").await; let md = o.get_str("md", ""); assert!(md.contains("| quiet | pass | careful |") && md.contains("| both | pass | first"), "{md}");
+    }
+    #[tokio::test] async fn an_export_that_works_and_warns_on_stderr_is_told() {
+        let d = tmp("export-warns"); let cli = format!("{d}/cli"); let out = format!("{d}/out.step");
+        crate::plat::tmp::exe(&cli, "#!/bin/sh\necho made > \"$2\"\necho 'Could not add 3D model for C1.'\necho 'File not found: ${KICAD6_3DMODEL_DIR}/a.3dshapes/b.wrl' >&2\n");
+        let mut warned = vec![]; let e = export_step(&[cli, "-o".into(), out], "STEP", &mut warned).await; assert_eq!(e, "");
+        assert!(warned.len() == 1 && warned[0].contains("C1") && warned[0].contains("b.wrl"), "stdout, then stderr: {warned:?}");
+    }
     #[tokio::test] async fn a_snapshot_with_a_link_or_an_escaping_sheet_is_refused() {
         let env = [("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@t"), ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@t")];
         let d = tmp("snap"); let home = tmp("snap-home");
