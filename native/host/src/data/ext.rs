@@ -787,10 +787,15 @@ async fn thread_act(hub: &Arc<Hub>, c: &mut Conn, p: &Value) -> Result<Value, Va
     } else if act == "move_project" {
         if s(p, "project").is_empty() { return Err(err("project")) }
         rpc(hub, c, "thread.move_project", json!({"thread":th,"project":s(p, "project")})).await?;
+    } else if act == "file" || act == "unfile" {
+        // the thread menu's Move to folder… and Remove from folder (sections.rs `thread-file`); the menu's own row carries no folder, its choices do
+        let folder = if act == "file" { s(p, "folder") } else { "" };
+        if act == "file" && folder.is_empty() { return Err(err("Choose the folder in the desktop app: this app cannot do it yet.")) }
+        super::side_act(hub, c, "thread-file", &format!("{th}\u{1f}{folder}"), if act == "file" { "This thread cannot go in that folder. The folder must be in the thread's project, and the thread must not be pinned." } else { "This thread cannot be taken out of its folder here." }).await?;
     } else if THREAD_ACTS.contains(&act) {
         rpc(hub, c, &format!("thread.{act}"), json!({"thread":th})).await?;
         if act == "delete" { return Ok(json!({})) }
-    } else { return Err(err("action: pin, unpin, settle, unsettle, archive, unarchive, delete, detach, back, reparent, rename, fork or move_project")) }
+    } else { return Err(err("action: pin, unpin, settle, unsettle, archive, unarchive, delete, detach, back, reparent, rename, fork, file, unfile or move_project")) }
     thread_now(hub, th).await.map(|t| json!({"thread":t}))
 }
 

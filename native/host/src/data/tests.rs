@@ -2613,3 +2613,30 @@ async fn a_budget_or_quota_button_works_with_the_word_the_hub_put_on_it() {
         if m == "thread.budget" { assert_eq!(p["value"], "10"); }
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_goes_into_a_folder_and_out_again_by_its_menus_words() {
+    let (h, port) = up("thread-file").await;
+    let _pol = boot_unshared_policies(&h.hub).await;
+    h.hub.register_rpc(Arc::new(Keeps(Mutex::new(vec![]))));
+    let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    let r = ask(&mut ws, 10, "sidebar.sections", json!({"open":[]})).await;
+    let key = r["result"]["sections"].as_array().unwrap().iter().flat_map(|x| x["rows"].as_array().into_iter().flatten()).find(|x| x["title"] == "alpha").unwrap()["key"].as_str().unwrap().to_string();
+    let r = ask(&mut ws, 11, "sidebar.act", json!({"action":"folder-new","value":format!("{key}\u{1f}Power")})).await;
+    assert_eq!(r["ok"], true, "{r}");
+    let folder = crate::statehost::with_state_of(&h.hub, |st| crate::present::sections::folders_of(st, &key)[0].id.clone()).unwrap();
+    let kept = || crate::statehost::with_state_of(&h.hub, |st| st.settings.get(&format!("{}t1", crate::present::sections::FOLDER_OF)).cloned().unwrap_or_default()).unwrap();
+
+    let r = ask(&mut ws, 12, "thread.act", json!({"thread":"t1","action":"file","folder":folder})).await;
+    assert_eq!((r["ok"].as_bool(), r["result"]["thread"]["id"].as_str()), (Some(true), Some("t1")), "{r}");
+    assert_eq!(kept(), folder);
+    // an app from before `folder` sends the row's own word: refused in words, and the thread stays where it is
+    for (i, p) in [json!({"thread":"t1","action":"file"}), json!({"thread":"t1","action":"file","folder":"no-such"})].into_iter().enumerate() {
+        let r = ask(&mut ws, 13 + i as u64, "thread.act", p).await;
+        assert!(r["ok"] == false && !r.to_string().contains("action:"), "{r}");
+        assert_eq!(kept(), folder);
+    }
+    let r = ask(&mut ws, 15, "thread.act", json!({"thread":"t1","action":"unfile"})).await;
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(kept(), "");
+}
