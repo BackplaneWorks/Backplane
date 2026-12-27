@@ -31,7 +31,7 @@ const VERSIONS_KEPT: usize = 8; // saved versions no view watches: Src.versions.
 const WAIT_EVERY: Duration = Duration::from_secs(1);
 /// How long the poll waits for the folders it looks at; one that takes longer is left behind until it has answered.
 const LOOK: Duration = Duration::from_millis(200);
-/// How long a watch waits for its folder in the window's loop, before the page has the words (`away`).
+/// How long a watch waits for its folder in the window's loop, before that goes on without it (`away`).
 const HERE: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -1395,8 +1395,8 @@ pub fn viewer_snapshot(thread: &str) -> (u64, u64, Value) { vs().lock().unwrap()
 
 pub struct KicadRpc(pub Arc<Plots>);
 impl KicadRpc {
-    /// A watch in a folder that does not answer: the page has the words at once (this runs in the window's loop), and what was asked for as soon as the
-    /// folder is back, unless the client watches something else by then. None: the folder answers, or it is not the hub's to ask, or the watch is a stop.
+    /// A watch in a folder that does not answer in time (this runs in the window's loop): the page loads, has the words once a sleeping disk would have
+    /// started, and what was asked for as soon as the folder is back, unless the client watches something else by then. None: the folder answers, or it is not the hub's to ask, or the watch is a stop.
     async fn away(&self, hub: &Arc<Hub>, who: &Caller, id: &Value, method: &str, p: &Value) -> Option<Vec<Value>> {
         let (client, set) = (who.client, method == "kicad.watch.set");
         self.0.st.lock().unwrap().away.remove(&client);
@@ -1415,9 +1415,11 @@ impl KicadRpc {
         else { keys = of(p) }
         keys.sort(); keys.dedup();
         let n = self.0.gone_away(client, !set);
-        for k in &keys { hub.push(client, json!({"t":"plot","key":k,"none":words,"retryable":true})); }
+        let reply = json!({"t":"reply","id":id,"ok":true,"result": if set { json!({"tiles":tiles}) } else { json!({"keys":keys}) }});
         let (me, hub, who, method, again) = (KicadRpc(self.0.clone()), hub.clone(), Caller { gen: who.gen.clone(), client }, method.to_string(), p.clone());
         tokio::spawn(async move {
+            let left = crate::present::offdisk::SAY.saturating_sub(crate::files::reach::since(&dir).unwrap_or_default());
+            if crate::files::reach::ask_for(&dir, left).await.is_err() && me.0.still_away(client, n) { for k in &keys { hub.push(client, json!({"t":"plot","key":k,"none":words,"retryable":true})); } }
             while crate::files::reach::ask(&dir).await.is_err() {
                 tokio::time::sleep(WAIT_EVERY).await;
                 if !hub.is_attached(client) { me.0.st.lock().unwrap().away.remove(&client); }
@@ -1425,7 +1427,7 @@ impl KicadRpc {
             }
             if me.0.still_away(client, n) { me.call(&hub, &who, &Value::Null, &method, &again).await; }
         });
-        Some(vec![json!({"t":"reply","id":id,"ok":true,"result": if set { json!({"tiles":tiles}) } else { json!({"keys":keys}) }})])
+        Some(vec![reply])
     }
 }
 /// Whether `board` sits strictly inside `root` without `..` traversal or NUL bytes, accepting `/` and `\` separators on Windows.
@@ -2217,7 +2219,7 @@ mod tests {
         drop(quiet); assert!(comes(&mut a, |c| c.0 > 0).await, "its last save, now that it is back");
         plots.stop(1); plots.stop(2);
     }
-    /// A watch in a folder that does not answer: its page has the words in a moment and the board once the folder is back, one that shows something else by then has not.
+    /// A watch in a folder that does not answer: its page has the words after a while and the board once the folder is back, one that shows something else by then has not.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_watch_in_a_silent_folder_says_so_and_brings_the_board_when_it_is_back() {
         let (hub, plots, _home, x) = a_hub("watch-away").await; let root = x.to_string_lossy().into_owned(); let pcb = x.join("b.kicad_pcb"); std::fs::write(&pcb, BOARD).unwrap();
         let f = pcb.to_string_lossy().into_owned(); let ky = key(0, &root, &f); hub.commit(&json!({"$":"ProjectCreated","id":"p1","title":"x","root":root,"at":1})).await.unwrap();
@@ -2228,7 +2230,7 @@ mod tests {
         let (r1, r2, r3) = tokio::join!(ask(1, "kicad.watch", one.clone()), ask(2, "kicad.watch", one), ask(3, "kicad.watch.set", json!({"root":root,"sources":[{"tile":"t1","kind":"board","path":f}]})));
         assert!(t0.elapsed() < crate::files::reach::tests::WAIT, "{:?}", t0.elapsed());
         assert_eq!((&r1["result"]["keys"], &r2["result"]["keys"], &r3["result"]["tiles"]["t1"]), (&json!([ky]), &json!([ky]), &json!([ky])));
-        for o in [&mut a, &mut b, &mut c] { let mut said = vec![]; while let Ok(x) = o.try_recv() { if let crate::hub::Out::Value(v) = x { said.push(v) } }
+        for o in [&mut a, &mut b, &mut c] { let mut said = vec![]; for _ in 0..800 { while let Ok(x) = o.try_recv() { if let crate::hub::Out::Value(v) = x { said.push(v) } } if !said.is_empty() { break } tokio::time::sleep(Duration::from_millis(25)).await }
             assert!(said.len() == 1 && said[0]["key"] == ky && said[0]["retryable"] == true && said[0]["none"].as_str().unwrap().contains("does not answer"), "{said:?}"); }
         assert_eq!(ask(2, "kicad.watch", json!({"kind":""})).await["ok"], true); // the second page was left
         drop(quiet); assert!(comes(&mut a, |c| c.0 > 0).await && comes(&mut c, |c| c.0 > 0).await, "the board, unasked");

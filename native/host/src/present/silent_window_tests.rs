@@ -52,22 +52,22 @@ fn labels(v: &Value) -> Vec<&str> { v["files"]["rows"].as_array().into_iter().fl
         let (v, _) = far.ask("", "").await; assert_eq!(v["open"], open, "{page}: {v}");
         if page == "files" { assert!(labels(&v).contains(&"a.txt"), "{v}") }
         let quiet = reach::tests::silence(&root); let t0 = Instant::now();
-        // what is kept is old after LATE at most, and its look is late after LATE more
-        while t0.elapsed() < offdisk::LATE * 3 {
+        // what is kept is old after LATE at most, and its look is late SAY later: the pages that say it, until then
+        let worded = matches!(page, "files" | "text" | "mech"); while t0.elapsed() < if worded { offdisk::LATE * 2 + offdisk::SAY } else { offdisk::LATE * 2 } {
             let (_, took) = far.ask("", "").await; assert!(took < SOON, "{page}: a picture took {took:?}");
             n += 1; let v = format!("{n}"); let w = tokio::time::timeout(SOON, hub.commit(&json!({"$":"SettingSet","key":"win.n","value":v,"at":3}))).await; assert!(w.is_ok(), "{page}: a change of the state waits");
             let mut read = false; for _ in 0..250 { let (p, v) = (pol.clone(), v.clone()); if tokio::task::spawn_blocking(move || p.with_state(|st| st.settings.get("win.n") == Some(&v))).await.unwrap() == Some(true) { read = true; break } tokio::time::sleep(Duration::from_millis(10)).await }
             assert!(read, "{page}: the state has not taken the change");
             let (o, took) = near.ask("", "").await; assert!(took < SOON && labels(&o).contains(&"a.txt"), "{page}: the other project's window, {took:?}");
         }
-        let (v, _) = far.ask("", "").await; if page == "files" { assert_eq!((v["files"]["error"].as_str(), labels(&v).len()), (Some(words.as_str()), 0)) } if page == "text" { assert_eq!(v["file"]["error"], words.as_str(), "{v}") }
+        let (v, _) = far.ask("", "").await; if page == "files" { assert_eq!((v["files"]["error"].as_str(), labels(&v).len()), (Some(words.as_str()), 0)) } if page == "text" { assert_eq!(v["file"]["error"], words.as_str(), "{v}") } if page == "mech" { assert!(v.to_string().contains("does not answer"), "{v}") }
         if page == "files" {
             // the other project's new file, by its watcher
             std::fs::write(y.join("new.txt"), "n").unwrap(); let t = Instant::now(); loop { if labels(&near.ask("", "").await.0).contains(&"new.txt") { break } assert!(t.elapsed() < Duration::from_secs(15), "a change in the other folder is not seen"); tokio::time::sleep(Duration::from_millis(100)).await }
         }
         // a press in the silent folder: the first one waits for it, the next do not
         for (a, v) in presses.iter().chain(&[("view", "files"), ("view", "schematic")]) { let (_, took) = far.ask(a, v).await; assert!(took < SOON, "{page}: {a} {v} took {took:?}"); }
-        let t = Instant::now(); far.ask("view", "files").await; assert!(t.elapsed() < offdisk::LATE, "{page}: known to be silent: {:?}", t.elapsed());
+        let (_, took) = far.ask("view", "files").await; assert!(took < SOON, "{page}: {took:?}");
         // back: drawn without a press
         drop(quiet); let t = Instant::now();
         loop { let v = far.ask("", "").await.0; if v["open"] != "files" || (labels(&v).contains(&"a.txt") && v["files"]["error"] == "") { break } assert!(t.elapsed() < Duration::from_secs(15), "{page}: not back: {v}"); tokio::time::sleep(Duration::from_millis(50)).await }
@@ -82,7 +82,7 @@ fn labels(v: &Value) -> Vec<&str> { v["files"]["rows"].as_array().into_iter().fl
     for _ in 0..rounds { for (i, mode) in [(0, offdisk::Mode::Draw), (1, offdisk::Mode::Press)] {
         let t = Instant::now(); if i == 1 { reach::ask_here(&root, offdisk::LATE).unwrap(); }
         let drawing = offdisk::Drawing::start(mode, Arc::new(|| {})); let r = root.clone();
-        let _ = offdisk::kept("win-cost", &root, Duration::from_millis(250), move || crate::files::dir::list(std::path::Path::new(&r), "").unwrap_or_default()); let m = drawing.missed(); took[i].push(t.elapsed()); offdisk::read(m);
+        let _ = offdisk::kept("win-cost", &root, Duration::from_millis(250), move || crate::files::dir::list(std::path::Path::new(&r), "").unwrap_or_default()); let m = drawing.missed(); took[i].push(t.elapsed()); offdisk::read(m, Instant::now() + offdisk::LATE);
     } }
     for (v, what) in took.iter_mut().zip(["a drawing", "a press"]) { v.sort(); eprintln!("OFFDISK {what}: median {:?}, 95 % {:?}", v[v.len() / 2], v[(v.len() * 95 / 100).min(v.len() - 1)]); }
 }

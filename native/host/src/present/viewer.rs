@@ -188,7 +188,7 @@ impl PartialEq for CachedMech { fn eq(&self, o: &Self) -> bool { self.mech_id ==
 fn cached_mech_page(root: &str, sel: &str, chosen: &str, prev: &str) -> CachedMech {
     if sel.contains('~') || root.is_empty() { return mech_page_now(root, sel, chosen, prev) }
     let (key, (r, t, c, p)) = (format!("{root}\n{sel}\n{chosen}\n{prev}"), (root.to_string(), sel.to_string(), chosen.to_string(), prev.to_string()));
-    offdisk::kept("mech", &key, FILES_DIR_STAMP_MIN, move || mech_page_now(&r, &t, &c, &p)).unwrap_or_else(|| {
+    offdisk::kept("mech", &key, FILES_DIR_STAMP_MIN, move || mech_page_now(&r, &t, &c, &p)).filter(|_| !offdisk::waited("mech", &key)).unwrap_or_else(|| {
         let mut m = mech_json_with("", sel, &crate::solidcraft::catalog::Catalog::default(), &Value::Null, &[], "");
         if offdisk::waited("mech", &key) { m["say"] = json!(offdisk::words(root)); }
         CachedMech { key: MechCacheKey::Far { root: root.to_string(), sel: sel.to_string(), ps: vec![], chosen: chosen.to_string(), prev: prev.to_string() },
@@ -1551,7 +1551,8 @@ fn files_page(st: &State, root: &str, sel: &str, dir: &str) -> Value {
             cached_files_dir_local(&r, &th, &d).map_err(|e| (e, d != "mfg" && std::path::Path::new(&r).join("mfg").is_dir()))
         });
         match listed {
-            _ if offdisk::waited("files", &key) => (vec![], offdisk::words(root), false),
+            // (the folder's watcher may be the first to find that it does not answer)
+            _ if offdisk::waited("files", &key) || !offdisk::looks() && crate::files::watch_dir::away(root) => (vec![], offdisk::words(root), false),
             Some(Ok((r, m))) => (r, String::new(), m),
             Some(Err((e, m))) => (vec![], e, m),
             None => return json!({"trail": trail, "rows": [], "ready": false, "error": "", "zip": "", "zipName": ""}),
@@ -1936,12 +1937,16 @@ fn root_scan_due(entry: &mut CachedRootScan, stamp_min: std::time::Duration) -> 
 /// The stamp is compared at most once per `stamp_min`, and outside the cache's lock: the `stat` calls of one root (slow on a
 /// network folder) never hold up the pictures of the others.
 fn cached_root_scan_every(root: &str, stamp_min: std::time::Duration) -> RootScan {
+    // offdisk.rs: a picture that may not look has the scan as it is, and one that is not there is read behind it, also where nobody has said so (the guard)
+    if !offdisk::looks() && NONBLOCKING_ROOT_SCAN.with(|c| c.borrow().is_none()) {
+        let scan = root_scan_cache().lock().unwrap_or_else(|e| e.into_inner()).get(root).map(|e| e.scan.clone());
+        if scan.is_none() { if let Some(tell) = offdisk::teller() { warm_root_scan_async_then(root.to_string(), move || tell()) } }
+        return scan.unwrap_or_default()
+    }
     let bgen = crate::files::kicad::project::backend_gen();
     let hit = {
         let mut guard = root_scan_cache().lock().unwrap_or_else(|e| e.into_inner());
         match guard.get_mut(root) {
-            // (offdisk.rs: a picture that may not look has the scan as it is, unless it is one that has it refreshed behind it)
-            found if !offdisk::looks() && NONBLOCKING_ROOT_SCAN.with(|c| c.borrow().is_none()) => return found.map(|e| e.scan.clone()).unwrap_or_default(),
             Some(entry) if entry.backend_gen == bgen => match root_scan_due(entry, stamp_min) {
                 None => return entry.scan.clone(),
                 Some(check) => Some((entry.scan.clone(), entry.gen, check)),
@@ -4612,7 +4617,7 @@ fn viewer_page<'a>(st: &State, template: &Value, session: &Value, root: &str, so
                 match offdisk::kept("file-page", &format!("{kind}\n{f}"), offdisk::LATE, move || file_page(&k, &abs)) {
                     _ if offdisk::waited("file-page", &format!("{kind}\n{f}")) => json!({"name": crate::files::fm::last(f), "kind": kind, "url": "", "error": offdisk::words(root)}),
                     Some(p) => p,
-                    None => json!({"name": crate::files::fm::last(f), "kind": kind, "url": format!("/img?path={}", pct(f, true))}),
+                    None => json!({"name": crate::files::fm::last(f), "kind": kind, "url": "", "loading": true}),
                 }
             };
             let mut page = page;
