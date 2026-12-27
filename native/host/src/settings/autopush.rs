@@ -46,15 +46,24 @@ pub async fn offer_now(hub: &Hub) -> Value { offer(&get(hub, NOTICE).await, &get
 pub async fn changed(hub: &Arc<Hub>) { let o = offer_now(hub).await; hub.push_all(&json!({"t":"gitpush.notice","notice":o})); }
 
 /// `project.push {project}`: the project page's Push, the main checkout's branch to its upstream.
-async fn push_project(hub: &Arc<Hub>, project: &str) -> Result<Value, String> {
-    let root = { let m = hub.model().await; m.projects.get(project).filter(|p| !p.removed).map(|p| p.root.clone()) }.ok_or("unknown project")?;
-    let (top, branch) = crate::files::kicad::canonical::main_branch(&root).await.ok_or("the project's folder is not a git checkout on a branch")?;
+async fn push_project(hub: &Arc<Hub>, project: &str, id: &Value) -> Value {
+    let error = |why: &str| json!({"t":"reply","id":id,"ok":false,"error":why});
+    let root = { let m = hub.model().await; m.projects.get(project).filter(|p| !p.removed).map(|p| p.root.clone()) };
+    let Some(root) = root else { return error("unknown project") };
+    // Only the folder probe can outlive a refused press. Never queue Git behind it.
+    const NO_BRANCH: &str = "the project's folder is not a git checkout on a branch";
+    match crate::files::reach::ask(&root).await {
+        Err(silent) => return silent.reply(id, ""),
+        Ok(false) => return error(NO_BRANCH),
+        Ok(true) => {}
+    }
+    let Some((top, branch)) = crate::files::kicad::canonical::main_branch(&root).await else { return error(NO_BRANCH) };
     crate::wire::beside::network().await;
     let to = crate::files::kicad::canonical::push_upstream(&top, &branch).await;
-    if to.is_empty() { return Err(format!("{branch} has no upstream to push to")) }
-    if let Some(why) = to.strip_prefix("not pushed: ") { return Err(format!("not pushed: {why}")) }
+    if to.is_empty() { return error(&format!("{branch} has no upstream to push to")) }
+    if to.starts_with("not pushed: ") { return error(&to) }
     let left = crate::files::kicad::canonical::unpushed(&root).await.map_or(0, |(n, _)| n);
-    Ok(json!({"pushed": to, "unpushed": left}))
+    json!({"t":"reply","id":id,"ok":true,"result":{"pushed":to,"unpushed":left}})
 }
 
 pub struct AutoPushRpc;
@@ -72,10 +81,7 @@ impl RpcHandler for AutoPushRpc {
                     }
                     vec![json!({"t":"reply","id":id,"ok":true,"result":{}})]
                 }
-                _ => match push_project(hub, &g("project")).await {
-                    Ok(r) => vec![json!({"t":"reply","id":id,"ok":true,"result":r})],
-                    Err(e) => vec![json!({"t":"reply","id":id,"ok":false,"error":e})],
-                },
+                _ => vec![push_project(hub, &g("project"), id).await],
             }
         })
     }
@@ -100,5 +106,71 @@ mod tests {
         assert_eq!(act("due", TOKEN, "close"), Some("closed")); assert_eq!(act("due", TOKEN, "settings"), Some("closed"));
         assert_eq!(act("due", TOKEN, "shown"), None); assert_eq!(act("due", "other", "close"), None); assert_eq!(act("closed", TOKEN, "close"), None);
         assert!(offer("closed", "").is_null(), "never again");
+    }
+}
+
+#[cfg(test)]
+mod project_push_tests {
+    use super::*;
+    use crate::{files::{git, reach}, hub::Cfg, presenter::Canned};
+    use std::{path::Path, process::Command, time::Duration};
+
+    fn local(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git").current_dir(dir)
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false"])
+            .args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().into()
+    }
+
+    async fn press(hub: &Arc<Hub>, project: &str, id: u64) -> Value {
+        let who = Caller { gen: "1".into(), client: 1 };
+        AutoPushRpc.call(hub, &who, &json!(id), "project.push", &json!({"project":project})).await.remove(0)
+    }
+
+    #[tokio::test]
+    async fn project_push_refuses_before_git_and_recovery_needs_a_new_press() {
+        let home = crate::plat::tmp::dir("push-home");
+        let repo = crate::plat::tmp::dir("push-repo");
+        let bare = crate::plat::tmp::dir("push-bare");
+        let root = repo.to_string_lossy().into_owned();
+        local(&bare, &["init", "--bare", "-q", "-b", "main"]);
+        local(&repo, &["init", "-q", "-b", "main"]);
+        local(&repo, &["commit", "--allow-empty", "-qm", "base"]);
+        local(&repo, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        local(&repo, &["push", "-qu", "origin", "main"]);
+        let upstream = || local(&bare, &["rev-parse", "refs/heads/main"]);
+        let base = upstream();
+        local(&repo, &["commit", "--allow-empty", "-qm", "pending"]);
+        let pending = local(&repo, &["rev-parse", "HEAD"]);
+        assert_ne!(base, pending);
+
+        let hub = Hub::start(Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(),
+            listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+        // Register after startup so cache warmups cannot contribute Git calls to the measurement.
+        hub.commit_many(&[
+            json!({"$":"ProjectCreated","id":"p1","title":"local","root":root,"at":1}),
+            json!({"$":"ProjectCreated","id":"p2","title":"missing","root":home.join("missing"),"at":1}),
+        ]).await.unwrap();
+        assert_eq!(press(&hub, "p2", 1).await, json!({"t":"reply","id":1,"ok":false,
+            "error":"the project's folder is not a git checkout on a branch"}));
+
+        let quiet = reach::tests::silence(&root);
+        let before = git::started(&root);
+        let refused = press(&hub, "p1", 2).await;
+        assert_eq!(git::started(&root), before, "a silent project must refuse before Git");
+        assert_eq!(refused, reach::Silent(root.clone()).reply(&json!(2), ""));
+        assert_eq!(upstream(), base);
+
+        drop(quiet);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while reach::since(&root).is_some() { tokio::time::sleep(Duration::from_millis(5)).await }
+        }).await.expect("folder probe finished");
+        assert_eq!(git::started(&root), before, "recovery must not resume the old press");
+        assert_eq!(upstream(), base);
+
+        assert_eq!(press(&hub, "p1", 3).await, json!({"t":"reply","id":3,"ok":true,
+            "result":{"pushed":"origin/main","unpushed":0}}));
+        assert_eq!(upstream(), pending);
     }
 }
