@@ -933,7 +933,7 @@ impl View {
         });
     }
     /// What a window did with the refusals of a stand-in hub: what it asked for (method, target), the drafts of its last request, and what it told the person.
-    struct Refusals { asked: Vec<(String, String)>, drafts: Value, said: Vec<String> }
+    struct Refusals { asked: Vec<(String, String)>, /** action, value and thread named of each press */ pressed: Vec<Value>, drafts: Value, said: Vec<String> }
     /// The window shows t1, then come `presses`; `no(method, thread, how often that was asked)` is the hub's refusal from there on, given after 100 ms, so that
     /// every press is in before it. After each view it opens the hub says `view.changed` once, as when anything in the sidebar moves. Ends after `n` requests.
     fn refusals(presses: Vec<Command>, n: usize, no: fn(&str, &str, usize) -> Option<Value>) -> Refusals {
@@ -949,7 +949,7 @@ impl View {
                 let (tcp, _) = listener.accept().await.unwrap();
                 let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
                 ws.send(Message::Text(json!({"t":"view","version":1,"renderer":"mobile","generation":"1","epoch":"e1"}).to_string().into())).await.unwrap();
-                let (mut asked, mut drafts) = (Vec::<(String, String)>::new(), Value::Null);
+                let (mut asked, mut pressed, mut drafts) = (Vec::<(String, String)>::new(), vec![], Value::Null);
                 while asked.len() < n {
                     let Some(req) = next_req(&mut ws).await else { break };
                     let (m, id) = (req["m"].as_str().unwrap_or("").to_string(), req["p"]["target"]["id"].as_str().unwrap_or("").to_string());
@@ -959,6 +959,7 @@ impl View {
                         drafts = req["p"]["session"]["drafts"].clone();
                         let nth = asked.iter().filter(|a| a.0 == m && a.1 == id).count();
                         asked.push((m.clone(), id.clone()));
+                        if m == "view.action" { pressed.push(json!([req["p"]["action"], req["p"]["value"], req["p"]["of"]])); }
                         if let Some(error) = no(&m, &id, nth) {
                             tokio::time::sleep(Duration::from_millis(100)).await;
                             ws.send(Message::Text(json!({"t":"reply","id":req["id"],"ok":false,"error":error}).to_string().into())).await.unwrap();
@@ -968,7 +969,7 @@ impl View {
                     ws.send(view_reply(&req, &srv_hub, json!({"thread":{"id":id}}))).await.unwrap();
                     if on && m == "view.open" { ws.send(Message::Text(json!({"t":"view.changed","generation":"1","epoch":"e1","viewId":"v1","target":req["p"]["target"]}).to_string().into())).await.unwrap(); }
                 }
-                (asked, drafts)
+                (asked, pressed, drafts)
             });
             let mut cfg = test_config();
             cfg.hub = format!("ws://127.0.0.1:{port}");
@@ -983,11 +984,11 @@ impl View {
             assert_eq!(next_picture(&ev_rx).await["shown"]["thread"]["id"], "t1");
             watching.store(true, std::sync::atomic::Ordering::Relaxed);
             for c in presses { cmd_tx.send(c).await.unwrap(); }
-            let (asked, drafts) = tokio::time::timeout(Duration::from_secs(20), server).await.expect("the window asked for no more").unwrap();
+            let (asked, pressed, drafts) = tokio::time::timeout(Duration::from_secs(20), server).await.expect("the window asked for no more").unwrap();
             drop(cmd_tx); let _ = sess.await;
             let mut said = Vec::new();
-            while let Ok(e) = ev_rx.try_recv() { match e { Event::Refused(_) => said.push("refused".into()), Event::Compose(th, text) => said.push(format!("{th}: {text}")), Event::Data("to-list", left) => said.push(format!("list, not {left}")), _ => {} } } // i18n-ok: test
-            Refusals { asked, drafts, said }
+            while let Ok(e) = ev_rx.try_recv() { match e { Event::Refused(_) => said.push("refused".into()), Event::Note(n) => said.push(n), Event::Compose(th, text) => said.push(format!("{th}: {text}")), Event::Data("to-list", left) => said.push(format!("list, not {left}")), _ => {} } } // i18n-ok: test
+            Refusals { asked, pressed, drafts, said }
         })
     }
     fn ask(m: &str, id: &str) -> (String, String) { (m.into(), id.into()) }
@@ -1013,6 +1014,21 @@ impl View {
         let r = refusals(vec![Command::Select("gone".into()), Command::Action("answer".into(), "q1|yes".into())], 4, |_, id, _| is_gone(id, "gone"));
         assert_eq!(r.asked[..2], [ask("view.open", "gone"), ask("view.open", "t1")]);
         assert!(r.asked[2..].contains(&ask("view.action", "t1")), "{:?}", r.asked);
+    }
+    /// The command the window makes of a press on a button drawn for thread `of`: today it leaves the thread out.
+    fn press(of: &str, action: &str, value: &str) -> Command { let _ = of; Command::Action(action.into(), value.into()) }
+    /// Pressed on the thread that the hub then refuses to open: it goes to no other, and the person is told.
+    #[test] fn a_press_for_a_refused_thread_goes_to_no_other_and_is_said() {
+        let r = refusals(vec![Command::Select("gone".into()), press("gone", "revert", "confirm"), press("gone", "git", "commit_push")], 3, |_, id, _| is_gone(id, "gone"));
+        assert_eq!(r.asked, [ask("view.open", "gone"), ask("view.open", "t1"), ask("view.update", "t1")]);
+        assert_eq!(r.said, ["refused", "Nothing was changed: that button was for a thread that is no longer open here. Open it and press again."]); // i18n-ok: test
+    }
+    /// Pressed on t1, still drawn while the refused thread was asked for: the window goes back to t1, and the press goes through there, by its name.
+    #[test] fn a_press_for_the_thread_gone_back_to_goes_out_there() {
+        let r = refusals(vec![Command::Select("gone".into()), press("t1", "revert", "confirm"), Command::Action("answer".into(), "q1|yes".into())], 4, |_, id, _| is_gone(id, "gone"));
+        assert_eq!(r.asked[..2], [ask("view.open", "gone"), ask("view.open", "t1")]);
+        assert_eq!(r.pressed[0], json!(["revert", "confirm", "t1"]));
+        assert_eq!(r.said, ["refused"]);
     }
     /// The thread on show deleted elsewhere: the window asks for it once more and then goes to the list, and lives there.
     #[test] fn a_shown_thread_that_is_deleted_gives_way_to_the_list() {
@@ -1119,6 +1135,38 @@ impl View {
             drop(cmd_tx);
             assert!(matches!(sess.await.unwrap().unwrap(), SessionEnd::Quit));
             server.await.unwrap();
+        });
+    }
+    /// Revert pressed on A while its view is not open, then B opened: the press goes out in B's view and still says it was for A, which the hub
+    /// refuses (present/screen.rs `a_press_for_another_thread_changes_nothing_and_says_so`).
+    #[test] fn a_press_that_waited_still_names_its_thread() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let tok = TempToken::new("press-thread");
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let srv_hub = format!("http://127.0.0.1:{port}");
+            let server = tokio::spawn(async move {
+                let (tcp, _) = listener.accept().await.unwrap(); let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                ws.send(Message::Text(json!({"t":"view","version":1,"renderer":"mobile","generation":"1","epoch":"e1"}).to_string().into())).await.unwrap();
+                let mut pressed = vec![];
+                while pressed.len() < 2 {
+                    let Some(req) = next_req(&mut ws).await else { break };
+                    let p = &req["p"];
+                    // A's view never opens: only the one the person went to does
+                    if p["target"]["id"] != "b" { continue }
+                    if req["m"] == "view.action" { pressed.push(json!([p["action"], p["value"], p["of"]])); }
+                    if req["m"].as_str().is_some_and(|m| m.starts_with("view.")) { ws.send(view_reply(&req, &srv_hub, json!({"thread": {"id": "b"}}))).await.unwrap(); }
+                }
+                pressed
+            });
+            let mut cfg = test_config(); cfg.hub = format!("ws://127.0.0.1:{port}"); cfg.token_file = tok.0.clone();
+            let mut v = View::fresh(&cfg); v.target = json!({"kind":"thread","id":"a"}); let mut queued = VecDeque::new();
+            let (cmd_tx, mut cmd_rx) = mpsc::channel(8); let (ev_tx, _ev_rx) = async_channel::unbounded();
+            for c in [press("a", "revert", "confirm"), Command::Select("b".into()), Command::Action("view".into(), "diff".into())] { cmd_tx.send(c).await.unwrap(); }
+            let _ = session(&cfg, &mut cmd_rx, &mut queued, &ev_tx, &mut v, None).await;
+            assert_eq!(server.await.unwrap(), [json!(["revert", "confirm", "a"]), json!(["view", "diff", null])]); // i18n-ok: test
+            drop(cmd_tx);
         });
     }
     /// A picture above the box when the line drops: the next connection, which knows of none, is told of it before the message that waited goes out,

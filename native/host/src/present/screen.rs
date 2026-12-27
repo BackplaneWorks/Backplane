@@ -4958,6 +4958,56 @@ mod state_tests {
         assert!(matches!(link_file_of(&st,&q_rel,"boards/main/main.kicad_pcb"),LinkFile::Note("That link does not open here.")));
         let _=std::fs::remove_dir_all(&d);
     }
+    /// A press names the thread its button was drawn for (`of`). Pressed on A and read once the view is on B, it changes nothing in either and
+    /// says so; A's own is done, and a window that names none is served as before.
+    #[test] fn a_press_for_another_thread_changes_nothing_and_says_so() {
+        const SAID: &str="Nothing was changed: that button was for a thread that is no longer open here. Open it and press again."; // i18n-ok: test
+        let mut st=State::new(); st.lean=true;
+        for e in [json!({"$":"ProjectCreated","id":"p1","title":"Motor","root":"/m","at":1}),json!({"$":"ThreadCreated","id":"ta","project":"p1","title":"A","provider":"claude","at":2}),
+            json!({"$":"ThreadCreated","id":"tb","project":"p1","title":"B","provider":"claude","at":2}),json!({"$":"ThreadCreated","id":"tc","project":"p1","title":"Bub","provider":"claude","at":2}),
+            json!({"$":"BotSet","id":"b1","name":"Bub","thread":"tc","look":0,"persona":"","at":8})] { event(&mut st,e); }
+        let window=json!({"contextMessages":[],"messageIds":[],"historyUnits":[],"partial":[],"ids":[],"anchor":{"id":"","offset":0},"older":"","olderNext":"","newer":"","remaining":0});
+        // B stands on its Diff with its own Revert question open: "confirm" would put B's files back
+        let press=|on: &str,of: &str,action: &str,value: &str| {
+            let mut q=params(); q["target"]=json!({"kind":"thread","id":on}); q["window"]=window.clone(); q["page"]=json!({"thread":if on=="b1" {"tc"} else {on},"rows":[]}); q["action"]=json!(action); q["value"]=json!(value);
+            q["session"]=json!({"rid":7,"sel":on,"panel":true,"open":{},"drafts":{"@revert":on,"@hunk":json!({"thread":on,"action":"discard","file":"f","hunk":"h"}).to_string()},"info":{format!("view.kind:{on}"):"diff"}});
+            if on=="b1" { q["target"]=json!({"kind":"bot","id":"b1"}); q["botPage"]=json!({"kind":"bot","id":"b1","name":"Bub","tab":"chat","tabs":[],"subtabs":[],"chat":"tc"}); }
+            if !of.is_empty() { q["of"]=json!(of); }
+            recent(&st,&q).unwrap_or_else(||panic!("{action} on {on} for {of:?}: the view was refused"))
+        };
+        let changes=["git.act","git.revert","git.hunk","review.code","thread.budget","thread.quota","thread.modes","thread.effort"];
+        let asked=|v: &Value| v["cmds"].as_array().into_iter().flatten().filter_map(|c|serde_json::from_str::<Value>(c["text"].as_str()?).ok())
+            .filter(|r|r["m"].as_str().is_some_and(|m|changes.contains(&m))).map(|r|(text(&r,"m").to_string(),text(&r["p"],"thread").to_string())).collect::<Vec<_>>();
+        let said=|v: &Value| v["cmds"].as_array().into_iter().flatten().filter(|c|c["type"]=="say").map(|c|text(c,"text").to_string()).collect::<Vec<_>>();
+        let hunk=json!({"action":"stage","file":"f","hunk":"h"}).to_string(); let note=json!({"op":"send"}).to_string();
+        for (action,value,method) in [("revert","confirm","git.revert"),("git","commit_push","git.act"),("hunk",hunk.as_str(),"git.hunk"),("hunk-yes","","git.hunk"),("dc",note.as_str(),"review.code"),
+            ("budget-raise","5","thread.budget"),("quota-stop","","thread.quota"),("model","opus","thread.modes"),("effort","high","thread.effort")] {
+            let v=press("tb","ta",action,value);
+            assert_eq!(asked(&v),vec![],"{action} for A reached B"); assert_eq!(said(&v),[SAID],"{action}");
+            assert_eq!(v["session"]["drafts"]["@revert"],"tb","{action}: B's own question stays"); assert_eq!(v["shown"]["thread"]["id"],"h|tb","{action}: B stays on show");
+            for of in ["tb",""] { let v=press("tb",of,action,value); assert_eq!(asked(&v),[(method.to_string(),"tb".to_string())],"{action} for {of:?}"); assert!(said(&v).is_empty(),"{action}"); }
+        }
+        assert_eq!(said(&press("b1","tb","git","commit_push")),[SAID],"a bot's page is its chat thread");
+        assert_eq!(said(&press("tb","gone","git","commit_push")),[SAID],"a thread nobody knows");
+        // a press on what the person sees goes through: named by the id the picture itself gives its thread, as the window does (whose.rs)
+        let mut away=State::new(); away.lean=true;
+        for e in [json!({"$":"ProjectCreated","id":"lap~p","title":"Far","root":"/f","at":1}),json!({"$":"ThreadCreated","id":"lap~tf","project":"lap~p","title":"F","provider":"claude","at":2}),
+            json!({"$":"ThreadCreated","id":"lap~tm","project":"","title":"Moved","provider":"claude","at":2})] { event(&mut away,e); }
+        event(&mut st,json!({"$":"ThreadCreated","id":"tm","project":"","title":"Moved","provider":"claude","at":2}));
+        event(&mut st,json!({"$":"SettingSet","key":"home.at","value":json!({"link":"lap"}).to_string(),"at":3}));
+        let far=[("lap".to_string(),&away)];
+        for (what,target,sub,is) in [("a thread",json!({"kind":"thread","id":"ta"}),"","ta"),("a subagent's view over it",json!({"kind":"thread","id":"ta"}),"call1","ta"),
+            ("a bot's page",json!({"kind":"bot","id":"b1"}),"","tc"),("another machine's",json!({"kind":"thread","id":"lap~tf"}),"","lap~tf"),("one whose home moved",json!({"kind":"thread","id":"lap~tm"}),"","lap~tm")] {
+            let mut q=params(); q["target"]=target; q["window"]=window.clone(); q["page"]=json!({"thread":is,"rows":[]}); q["session"]["sub"]=json!(sub);
+            if is=="tc" { q["botPage"]=json!({"kind":"bot","id":"b1","name":"Bub","tab":"chat","tabs":[],"subtabs":[],"chat":"tc"}); }
+            let v=recent_far(&st,&far,&q).unwrap_or_else(||panic!("{what} is not drawn")); let seen=text(&v["shown"]["thread"],"id").rsplit('|').next().unwrap().to_string(); assert_eq!(seen,is,"{what}");
+            q["action"]=json!("git"); q["value"]=json!("commit_push");
+            q["of"]=json!(seen); let v=recent_far(&st,&far,&q).unwrap(); assert_eq!((asked(&v),said(&v).len()),(vec![("git.act".to_string(),is.to_string())],0),"{what}");
+            // the hub sends a window that still asks for "tm" to "lap~tm" before anything is drawn (session/mod.rs follow_home): a press made on the picture
+            // from before the move, read there, still names "tm"
+            if is=="lap~tm" { q["of"]=json!("tm"); let v=recent_far(&st,&far,&q).unwrap(); assert_eq!((asked(&v),said(&v)),(vec![],vec![SAID.to_string()]),"{what}, named by its id from before"); }
+        }
+    }
     /// A swarm (docs/SWARM.md): its project's row lists it and leaves its members out; New swarm opens from the project and starts `swarm.create`;
     /// on its page the controls, the add picker and a member's remove are `swarm.act`.
     #[test] fn a_swarm_is_a_project_row_a_form_and_a_page_whose_controls_are_swarm_act() {
