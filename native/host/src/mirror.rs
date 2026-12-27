@@ -106,6 +106,19 @@ impl Mirrors {
     pub fn with_link<R>(&self, link: &str, f: impl FnOnce(&State) -> R) -> Option<R> {
         self.read().get(link).map(f)
     }
+    /// Which copy lacks `<link>~<id>`, for the log when a view of it is refused: counts and the link's first letters, no name and no title. (A thread was
+    /// listed and yet refused as unknown, Dec 2026, and nothing said why.) `stored`: the files here have it. None: a thread of this machine. Takes the
+    /// mirrors' lock, so never from inside `shown`.
+    #[track_caller]
+    pub fn lacks(&self, thread: &str, stored: bool) -> Option<String> {
+        let (link, _) = thread.split_once('~')?;
+        let listed = self.names().iter().any(|(l, _)| l == link);
+        let mirror = self.with_link(link, |s| (s.threads.len(), s.threads.contains_key(thread), s.seq));
+        // (a row of a machine that is off carries its name, not a link)
+        let who = if listed || mirror.is_some() || stored { link.chars().take(6).collect::<String>() } else { "no link known here".into() };
+        let mirror = mirror.map_or("none".to_string(), |(n, has, seq)| format!("{n} threads, this one {}, at {seq}", if has { "among them" } else { "missing" }));
+        Some(format!("far: a thread was refused ({who}): link listed {listed}, mirror {mirror}, in the files {stored}, lists at {}, mirrors at {}", self.generation(), self.state_gen()))
+    }
     /// A link's history was replaced.
     #[track_caller]
     pub fn forget(&self, link: &str) {
@@ -870,6 +883,16 @@ mod origin_tests {
         m.set_names(Arc::new(|| vec![("L".to_string(), "framework-1".to_string())]));
         assert_eq!(m.mark("framework-1"), serde_json::json!({"name":"framework-1","short":"framework-1","away":false,"label":"on framework-1","runs":"runs on framework-1"}));
         m.set_away("L", true); assert_eq!(m.mark("framework-1")["away"], true); m.set_away("L", false); assert_eq!(m.mark("framework-1")["away"], false);
+    }
+    #[test] fn a_refused_far_thread_says_which_copy_lacks_it() {
+        let m = Mirrors::default();
+        m.set_names(Arc::new(|| vec![("p0123456789".into(), "desk".into())]));
+        assert_eq!(m.lacks("t1", false), None);
+        let said = |t: &str, stored| m.lacks(t, stored).unwrap();
+        assert!(said("p0123456789~t1", true).contains("(p01234): link listed true, mirror none, in the files true"));
+        m.fold("p0123456789", &[serde_json::json!({"$":"ThreadCreated","id":"p0123456789~t1","project":"p0123456789~p","title":"secret","provider":"claude","model":"","at":1})]);
+        assert!(said("p0123456789~t1", true).contains("mirror 1 threads, this one among them")); assert!(said("p0123456789~t2", false).contains("this one missing"));
+        let off = said("laptop~t1", false); assert!(off.contains("no link known here") && !off.contains("laptop"), "{off}");
     }
     #[test] fn every_machine_shown_has_its_own_label_wherever_it_is_marked() {
         let m = Mirrors::default(); m.set_here("desktop");
