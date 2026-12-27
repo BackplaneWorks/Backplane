@@ -66,9 +66,22 @@ compiler_killed() { local log=$1 was=($2) now why total
 # desktop slice. For a plain suite, build the harness first, as dev-build
 # does. Cargo reuses it in the full invocation, which runs every test once.
 # On a small Boat box a run with a filter or `--bin backplane-hub` builds it first
-# too, at the normal -j, and once more at -j 1 when the compiler was killed: 22 of
-# 113 such runs there were (Dec 24-26). Not at -j 1 from the start: with nothing to
-# reuse that takes 400-550 s instead of 230-270 s.
+# too, at the normal -j (a compile with nothing to reuse takes 230-270 s that way,
+# 400-550 s at -j 1). When the compiler was killed there, the harness is compiled
+# once more at -j 1 and without its old incremental state: on the state another tree
+# had left, the harness needed over 14.5 GB and was killed 2 times of 2, with none
+# 12.5 GB (Dec 26). The second try writes a new state for the next run on the box.
+# drop_state LOG SINCE: remove the incremental state the killed hub compile was using, and no other: the crate folder that holds a session
+# begun after the file SINCE and never finished (a killed rustc leaves its s-*-working). With cargo's locks on that target folder held. 1: nothing removed.
+drop_state() { local inc top f d=
+  inc=$(sed -n '/--crate-name backplane_hub .*(signal: 9, SIGKILL/s/.* -C incremental=\([^ ]*\).*/\1/p' "$1" | tail -n 1)
+  top=$(cd "${CARGO_TARGET_DIR:-target}" 2>/dev/null && pwd -P) || return 1
+  [ -n "$inc" ] && inc=$(cd "$inc" 2>/dev/null && pwd -P) || return 1
+  case "$inc" in "$top"/*/incremental) ;; *) return 1;; esac
+  for f in "$inc"/backplane_hub-*/s-*-working; do [ -d "$f" ] && [ "$f" -nt "$2" ] && d=${f%/*}; done
+  [ -n "$d" ] && [ ! -L "$d" ] || return 1
+  ( for f in "${inc%/*}"/.cargo*lock; do [ -e "$f" ] || continue; exec {l}<"$f" && flock -n "$l" || exit 1; done
+    rm -rf --one-file-system "$d" 2>/dev/null; [ ! -e "$d" ] ); }
 rc=0
 if [ "$1" = test ] && [[ "$PWD" = */native/host ]] && [ "${#j[@]}" -gt 0 ]; then
   small=; [ -n "${BP_ON_BOAT:-}" ] && [ "$(bq_mem_gb)" -lt 20 ] && small=1
@@ -102,14 +115,17 @@ if [ "$1" = test ] && [[ "$PWD" = */native/host ]] && [ "${#j[@]}" -gt 0 ]; then
     # hub harness at -j3 still exhausted a 16 GiB worker. Serialize its
     # codegen there. Keep the normal job budget for the rest of the suite.
     harness_jobs=${j[1]}; again=
-    if [ -n "$small" ]; then if [ "$plain" = 1 ]; then harness_jobs=1; elif [ "$harness_jobs" -gt 1 ]; then again=1; fi; fi
+    if [ -n "$small" ]; then again=1; [ "$plain" != 1 ] || harness_jobs=1; fi
     echo "cargo-q: compiling the hub harness before the integration executable (-j $harness_jobs)" >&2
     while :; do
-      oom0=$(oom_counts); rc=0
+      oom0=$(oom_counts); rc=0; : > "$t/harness.start"
       run_cargo test -j "$harness_jobs" "${flags[@]}" --no-run --bin backplane-hub > "$t/harness.log" 2>&1 || rc=$?
       [ "$rc" != 0 ] || break
       killed=; [ "$rc" = 101 ] && killed=$(compiler_killed "$t/harness.log" "$oom0" 2>&1)
-      if [ -n "$killed" ] && [ -n "$again" ]; then again=; harness_jobs=1; echo "$killed; compiling it once more here at -j 1" >&2; continue; fi
+      if [ -n "$killed" ] && [ -n "$again" ]; then again=; harness_jobs=1
+        if drop_state "$t/harness.log" "$t/harness.start"; then why="its old incremental state is removed"
+        else export CARGO_INCREMENTAL=0; why="no old incremental state could be removed, so none is used"; fi   # for the whole run: the suite must not build it again with one
+        echo "$killed; $why, compiling it once more here at -j 1" >&2; continue; fi
       cat "$t/harness.log" >&2
       # The compiler was killed, it did not reject the code: on a Boat box that is exit 95 (this box could not hold this job; scripts/lib-boat.sh
       # may run it on another), never a pass and never the change's own failure (101). Here on the desktop the line is said and the code kept.

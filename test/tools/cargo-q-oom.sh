@@ -2,7 +2,8 @@
 # scripts/cargo-q's killed-compiler result, against a stand-in cargo (no build, no Boat): a hub harness compile whose rustc ended by SIGKILL is
 # exit 95 on a Boat box (BP_ON_BOAT) with one line saying so, and stays 101 with the same line elsewhere; a compile error, a failing test and a
 # pass are what they were (101, 101, 0), and the full suite runs once after a harness that compiled. A run with a filter or --bin builds
-# the harness first on a small box, and only there, at the normal -j; when its compiler was killed, once more at -j 1, and only a second kill is 95.
+# the harness first on a small box, and only there, at the normal -j; when its compiler was killed (the
+# plain suite too), once more at -j 1 without the incremental state it was killed with, and only a second kill is 95.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd)
 . "$ROOT/scripts/lib-bptmp.sh"
@@ -12,9 +13,17 @@ cat > "$T/bin/cargo" <<'EOS'
 #!/bin/bash
 echo "$*" >> "$CALLS"
 case " $* " in *" --no-run "*) mode=$HARNESS; [ "$(grep -c -- --no-run "$CALLS")" = 1 ] || mode=${HARNESS2:-$HARNESS};; *) mode=$SUITE;; esac
+# "state": killed as long as the state OLD marks is there, else a new state is written; both as rustc does (a session folder that stays s-*-working when killed)
+inc=$CARGO_TARGET_DIR/debug/incremental; hub=$inc/backplane_hub-aaa
+if [ "$mode" = state ]; then
+  if [ "${CARGO_INCREMENTAL:-}" = 0 ]; then mode=ok
+  elif [ -e "$hub/OLD" ]; then mkdir -p "$hub/s-new-1-working"; mode=killed; [ -z "${BUSY:-}" ] || { exec 7<"$CARGO_TARGET_DIR/debug/.cargo-build-lock"; flock 7; sleep 20 & }
+  else mkdir -p "$hub/s-new-2-done"; mode=ok; fi
+fi
+echo "${CARGO_INCREMENTAL:-on}" >> "$CALLS.inc"
 case "$mode" in
   killed) echo "error: could not compile \`backplane-hub\` (bin \"backplane-hub\" test); 298 warnings emitted" >&2; echo >&2; echo "Caused by:" >&2
-          echo "  process didn't exit successfully: \`/home/user/ws/src/scripts/sccache-tmp /usr/local/rustup/toolchains/1.100.0/bin/rustc --crate-name backplane_hub --edition=2021 src/main.rs\` (signal: 9, SIGKILL: kill)" >&2; exit 101;;
+          echo "  process didn't exit successfully: \`/home/user/ws/src/scripts/sccache-tmp /usr/local/rustup/toolchains/1.100.0/bin/rustc --crate-name backplane_hub --edition=2021 src/main.rs -C incremental=$inc -L x\` (signal: 9, SIGKILL: kill)" >&2; exit 101;;
   error)  echo "error[E0425]: cannot find value \`x\` in this scope" >&2; echo "error: could not compile \`backplane-hub\` (bin \"backplane-hub\" test) due to 1 previous error" >&2; exit 101;;
   testfail) echo "test result: FAILED. 1 passed; 1 failed" ; echo "error: test failed, to rerun pass \`-p backplane-hub --bin backplane-hub\`" >&2; exit 101;;
   ok) exit 0;;
@@ -30,12 +39,12 @@ chmod +x "$T/bin/cargo" "$T/bin/awk"; REAL_AWK=$(command -v awk); export REAL_AW
 fails=0; ok() { if [ "$1" = 0 ]; then echo "ok   $2"; else echo "FAIL $2"; fails=$((fails + 1)); fi; }
 args=(--locked --offline)
 run() { # run HARNESS SUITE [ENV=VAL...]: cargo-q test "${args[@]}" in a stand-in native/host; its stderr in $T/err, its exit code returned
-  local h=$1 s=$2; shift 2; : > "$T/calls"
+  local h=$1 s=$2; shift 2; : > "$T/calls"; : > "$T/calls.inc"
   (cd "$T/w/native/host" && env -u BP_ON_BOAT -u BP_BOAT_IDX -u BP_TEST_REPORT_COMPILER PATH="$T/bin:$PATH" CALLS="$T/calls" HARNESS=$h SUITE=$s BQ_HELD=1 NO_SCCACHE=1 \
     CARGO_TARGET_DIR="$T/target" BPT_BASE="$T/bpt" BPT_KEEP=0 "$@" bash "$ROOT/scripts/cargo-q" test "${args[@]}" > "$T/out" 2> "$T/err"); }
 line='cargo-q: the compiler was killed (SIGKILL), .*out of memory.*: this is not a result for the change'
 run killed ok BP_ON_BOAT=1; rc=$?
-[ $rc = 95 ] && grep -q "$line" "$T/err" && grep -q 'on a Boat box with [0-9]* GiB' "$T/err" && [ "$(wc -l < "$T/calls")" = 1 ]; ok $? "on a Boat box, a killed harness compile is exit 95, said in one line, and the suite does not run (rc $rc)"
+[ $rc = 95 ] && grep -q "$line" "$T/err" && grep -q 'on a Boat box with [0-9]* GiB' "$T/err" && [ "$(grep -c -- '--no-run' "$T/calls")" = 2 ] && [ "$(wc -l < "$T/calls")" = 2 ]; ok $? "on a small Boat box, a twice killed harness compile is exit 95, and the suite does not run (rc $rc)"
 grep -q 'signal: 9, SIGKILL' "$T/err"; ok $? "cargo's own log is still shown"
 run killed ok; rc=$?
 [ $rc = 101 ] && grep -q "$line" "$T/err" && ! grep -q 'Boat box' "$T/err"; ok $? "off Boat the same line is said and the exit code stays 101 (rc $rc)"
@@ -67,13 +76,29 @@ lines() { grep -c 'the compiler was killed' "$T/err"; }
 run killed ok BP_ON_BOAT=1 HARNESS2=ok; rc=$?
 [ $rc = 0 ] && [ "$(grep -c -- --no-run "$T/calls")" = 2 ] && [ "$(wc -l < "$T/calls")" = 3 ] && [ "$(jobs)" = "$n 1 $n " ] && [ "$(sed -n 3p "$T/calls")" = "test -j $n --locked --bin backplane-hub x" ]
 ok $? "killed once: compiled again at -j 1, then the run as asked for, exit 0 (rc $rc, -j $(jobs))"
-[ "$(lines)" = 1 ] && grep -q "$line.*; compiling it once more here at -j 1" "$T/err"; ok $? "and said in one line"
+[ "$(lines)" = 1 ] && grep -q "$line.*; .*, compiling it once more here at -j 1" "$T/err"; ok $? "and said in one line"
 run killed ok BP_ON_BOAT=1; rc=$?
 [ $rc = 95 ] && [ "$(wc -l < "$T/calls")" = 2 ] && [ "$(jobs)" = "$n 1 " ] && [ "$(lines)" = 2 ]; ok $? "killed twice is exit 95, and no test runs (rc $rc)"
 run killed ok BP_ON_BOAT=1 HARNESS2=error; rc=$?
 [ $rc = 101 ] && [ "$(wc -l < "$T/calls")" = 2 ] && grep -q 'E0425' "$T/err"; ok $? "a compile error in the second try is 101, and shown (rc $rc)"
-run killed ok BP_ON_BOAT=1 MEM=2; rc=$?
-[ $rc = 95 ] && [ "$(wc -l < "$T/calls")" = 1 ]; ok $? "with a normal -j of 1 there is no second try (rc $rc)"
+run killed ok BP_ON_BOAT=1 MEM=28; rc=$?; [ "$(wc -l < "$T/calls")" = 1 ]; ok $? "a large box: no second try of a focused run"
+# the old state: killed only while it is there
+inc=$T/target/debug/incremental
+old() { rm -rf "$T/target/debug"; mkdir -p "$inc/backplane_hub-aaa/s-old-0-x" "$inc/backplane_hub-bbb/s-old-0-working" "$inc/bp_plat-ccc/s-old-0-x"; touch "$inc/backplane_hub-aaa/OLD" "$T/target/debug/.cargo-lock" "$T/target/debug/.cargo-build-lock"
+  touch -d '1 hour ago' "$inc/backplane_hub-bbb/s-old-0-working"; }
+others() { [ -d "$inc/backplane_hub-bbb/s-old-0-working" ] && [ -d "$inc/bp_plat-ccc/s-old-0-x" ]; }
+for a in '--locked' '--locked --bin backplane-hub x'; do args=($a); old; run state ok BP_ON_BOAT=1; rc=$?
+  [ $rc = 0 ] && [ "$(grep -c -- --no-run "$T/calls")" = 2 ] && [ "$(wc -l < "$T/calls")" = 3 ] && sed -n 2p "$T/calls" | grep -q '^test -j 1 '; ok $? "$a: killed on an old state, the second try passes (rc $rc)"
+  [ ! -e "$inc/backplane_hub-aaa/OLD" ] && [ ! -e "$inc/backplane_hub-aaa/s-old-0-x" ] && [ -d "$inc/backplane_hub-aaa/s-new-2-done" ]; ok $? "$a: the state is a new one"
+  others; ok $? "$a: the state of the other build of the hub and of another crate is untouched"
+  [ "$(lines)" = 1 ] && grep -q "$line.*; its old incremental state is removed, compiling it once more" "$T/err" && [ "$(sort -u "$T/calls.inc")" = on ]; ok $? "$a: said in one line, incremental stays on"
+done
+old; run state ok BP_ON_BOAT=1 BUSY=1; rc=$?
+[ $rc = 0 ] && [ -e "$inc/backplane_hub-aaa/OLD" ] && others && grep -q 'so none is used' "$T/err" && [ "$(tr '\n' ' ' < "$T/calls.inc")" = 'on 0 0 ' ]; ok $? "cargo's lock is taken: nothing is removed, the second try and the run go without a state (rc $rc)"
+old; run state ok; rc=$?; [ "$(wc -l < "$T/calls")" = 1 ] && [ -e "$inc/backplane_hub-aaa/OLD" ]; ok $? "off Boat nothing is removed"
+args=(--locked); old; run state ok; rc=$?; [ $rc = 101 ] && [ "$(wc -l < "$T/calls")" = 1 ] && [ -e "$inc/backplane_hub-aaa/OLD" ]; ok $? "nor by a plain suite there (rc $rc)"
+old; run error ok BP_ON_BOAT=1; [ -e "$inc/backplane_hub-aaa/OLD" ] && others; ok $? "a compile error removes nothing"
+rm -rf "$T/target/debug"; args=(--locked --bin backplane-hub x)
 run error ok BP_ON_BOAT=1; rc=$?
 [ $rc = 101 ] && ! grep -q 'compiler was killed' "$T/err"; ok $? "its compile error stays 101 (rc $rc)"
 run ok testfail BP_ON_BOAT=1; rc=$?
