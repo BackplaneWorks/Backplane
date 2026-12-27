@@ -53,6 +53,7 @@ fn switch_hub(this: &mut Backplane, prev_key: &str, cx: &mut Context<Backplane>)
             this.thread_cache = Default::default();
             crate::viewers::kicad_pane::release_all();
             this.screens.drafts.flush();
+            this.screens.unsent_rooms.flush();
             // Retarget every per-hub HTTP target, credential-beside file, and watcher so attachments,
             // images, improvements, drafts, place and hubbar all follow the new hub (no leak to the old hub).
             let new_target = crate::screens::attach::Target::from(&ws, &token_file);
@@ -73,6 +74,7 @@ fn switch_hub(this: &mut Backplane, prev_key: &str, cx: &mut Context<Backplane>)
             this.drafts = saved_drafts;
             this.screens.imp.retarget(&drafts_path, new_target.clone());
             this.screens.unsent = crate::screens::unsent::Unsent::open(drafts_path.with_file_name("gpui-unsent.json"));
+            this.screens.unsent_rooms = crate::screens::unsent::Unsent::open_rooms(drafts_path.with_file_name("gpui-unsent-rooms.json"));
             crate::screens::hubbar::watch(cx, new_target, &token_file);
             this.paired = paired;
             this.screens.elsewhere = hubs::elsewhere(&ws);
