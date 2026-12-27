@@ -1,11 +1,11 @@
 # KiCad Full IPC & LLM Ergonomics Audit (Wing 2)
 
 > **Baseline:** Backplane `origin/main` (`33608d029b`), KiCad runtime `10.99.0-bp.17.2`.
-> **Evidence sources:** Read-only forensic inspection of `t1797468445-40` (`USB-C_NVMe_Adapter`), `docs/kicad-zombie-interview-proposals.md` (2,159 transcripts / 2,280 KiCad tool calls), `native/host/src/kicad/` (`kedit`, `klib`, `libtables`, `bp-kicad-core`), and `/data/kicad-test/Backplane_KiCad/api/proto/`.
+> **Evidence sources:** Read-only forensic inspection of `demo-review` (`DemoAdapter`), `docs/kicad-zombie-interview-proposals.md` (2,159 transcripts / 2,280 KiCad tool calls), `native/host/src/kicad/` (`kedit`, `klib`, `libtables`, `bp-kicad-core`), and `/data/kicad-test/Backplane_KiCad/api/proto/`.
 
 ---
 
-## 1. Forensic Audit of `t1797468445-40` (`USB-C_NVMe_Adapter`)
+## 1. Forensic Audit of `demo-review` (`DemoAdapter`)
 
 Designing a 4-layer USB-C 10 Gb/s to M.2 PCIe Gen3 x2 NVMe adapter (`JMS583` bridge, `TPS563201DDCR` buck, USB-C receptacle, M.2 M-key socket) from scratch exposed three systemic LLM friction classes that force agents out of the IPC contract and into brittle shell/file hacks:
 

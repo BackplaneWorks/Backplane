@@ -443,7 +443,7 @@ plan, not the sheet, is the source: a redraw after a fix starts from an empty sh
 ## It describes itself
 
 An agent that could not find what `kicad_edit` takes read `strings _pcbnew.kiface` and protobuf descriptors for the
-names (thread t1797468445-40). Now the tool answers (`native/host/src/kicad/kedit/describe.rs`):
+names (thread demo-review). Now the tool answers (`native/host/src/kicad/kedit/describe.rs`):
 
 - `{ops: [{describe: true}]}`, with no `path`: every op by stage (discover, project, library, schematic, board_setup,
   layout, routing, document), each with where it runs, how it takes effect (`read`, `commit`, `immediate`, `offline`)
