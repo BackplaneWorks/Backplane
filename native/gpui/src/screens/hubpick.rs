@@ -187,6 +187,7 @@ fn restart(this: &mut Backplane, cx: &mut Context<Backplane>) {
     let me = cx.entity().downgrade();
     if !crate::closing::free(cx, move |cx| { let _ = me.update(cx, |this, cx| restart(this, cx)); }) { this.status = crate::i18n::trs("Restart Backplane to use the other hub."); cx.notify(); return }
     note("restart", this.hubs.first().map_or("", |h| h.key.as_str()));
+    this.screens.drafts.flush(); this.screens.unsent_rooms.flush(); // exec: no quit hook runs
     let e = crate::pairing::relaunch();
     this.status = crate::i18n::tf("gpui.could.not.restart", &[("why", e.to_string().into())]); cx.notify();
 }
