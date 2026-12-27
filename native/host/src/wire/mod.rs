@@ -329,19 +329,27 @@ pub fn pack(_c: &Conn, v: &Value) -> Message { Message::Binary(cbor::encode(v).i
 /// Coalescing window for `view.changed` notices after a log/view change: 50 ms when pictures are cheap,
 /// scaling up with the last picture's cost (capped at 500 ms) so heavy rooms/views do not starve clicks or GPU frames.
 pub fn change_gap(cost: Duration) -> Duration { cost.clamp(Duration::from_millis(50), Duration::from_millis(500)) }
-/// A request that takes longer than this no longer holds back what else is for its client.
+/// How often a window's connection is told that the hub is there.
+fn beat_of(_hub: &Hub) -> Duration {
+    #[cfg(test)] if let Some(d) = tests::BEATS.lock().unwrap().get(&_hub.cfg.home) { return *d }
+    Duration::from_secs(15)
+}
+/// A request the loop runs that takes longer than this no longer holds back the heartbeat, nor what else is for its client if it is on `TELLS`.
 const SLOW: Duration = Duration::from_secs(1);
-/// While a request of this connection runs past `SLOW` (an editor opening a project of another machine): what is queued for the client and the
-/// heartbeat go out all the same, until `done`; the requests of `beside::LIST` do not hold the loop in the first place.
-/// What a quick request brings about still comes after its answer. Some(end): the connection is over (the request itself still runs to its end, as before).
-async fn meanwhile<S>(done: &tokio::sync::Notify, tx: &mut S, outbox: &mut hub::Outbox, beat: &mut tokio::time::Interval, enc: impl Fn(&Value) -> Message) -> Option<Result<()>>
+/// The requests during which what is queued for the client goes out too: a pane opens a project of another machine, and is told how far the fetch is.
+/// Every other request's own frames (terminal output, voice, plots) come after its answer, as every client is used to. A request comes on the list
+/// when it can take long and what it sends was read: these two send nothing to who asked but the answer, and tell all windows the editor's state.
+const TELLS: &[&str] = &["editor.kicad.attach", "editor.solidcraft.attach"];
+/// While a request of this connection runs past `SLOW`: the heartbeat goes out, and with `tells` what is queued, until `done`.
+/// Some(end): the connection is over (the request itself still runs to its end, as before).
+async fn meanwhile<S>(tells: bool, done: &tokio::sync::Notify, tx: &mut S, outbox: &mut hub::Outbox, beat: &mut tokio::time::Interval, enc: impl Fn(&Value) -> Message) -> Option<Result<()>>
 where S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin {
     tokio::select! { biased; _ = done.notified() => return None, _ = tokio::time::sleep(SLOW) => {} }
     loop {
         let m = tokio::select! {
             biased;
             _ = done.notified() => return None,
-            f = outbox.recv() => match f { Some(hub::Out::Value(v)) => enc(&v), Some(hub::Out::Raw(b)) => Message::Binary(b.into()), Some(hub::Out::Close) | None => return Some(Ok(())) },
+            f = outbox.recv(), if tells => match f { Some(hub::Out::Value(v)) => enc(&v), Some(hub::Out::Raw(b)) => Message::Binary(b.into()), Some(hub::Out::Close) | None => return Some(Ok(())) },
             _ = beat.tick() => enc(&json!({"t":"hb"})),
         };
         if let Err(e) = tx.send(m).await { return Some(Err(e.into())) }
@@ -376,7 +384,7 @@ pub async fn socket_inner(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool, token:
     let mut paras = hub.paras.grew.subscribe();
     // a new paragraph in the thread this view shows moves no revision (nothing is logged): it is told once, until the view asks again
     let (mut grew, mut grew_told) = (false, false);
-    let mut beat = tokio::time::interval(Duration::from_millis(15000)); beat.tick().await;
+    let mut beat = tokio::time::interval(beat_of(&hub)); beat.tick().await;
     let mut due: Option<tokio::time::Instant> = None;
     let mut cost = Duration::ZERO;
     // the highest revision we already notified this connection about since its last `view.*` reply: avoids spamming duplicate `view.changed` frames while a client has not yet fetched `view.update`
@@ -400,8 +408,8 @@ pub async fn socket_inner(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool, token:
                 let asked = std::time::Instant::now();
                 let ask = async { match beside.as_mut() { Some(b) => b.request(&hub, &mut conn, &v).await, None => hub.request(&mut conn, &v).await } };
                 let out = if view_request { ask.await } else {
-                    let done = tokio::sync::Notify::new();
-                    let (out, end) = tokio::join!(async { let out = ask.await; done.notify_one(); out }, meanwhile(&done, &mut tx, &mut outbox, &mut beat, enc));
+                    let done = tokio::sync::Notify::new(); let tells = v["m"].as_str().is_some_and(|m| TELLS.contains(&m));
+                    let (out, end) = tokio::join!(async { let out = ask.await; done.notify_one(); out }, meanwhile(tells, &done, &mut tx, &mut outbox, &mut beat, enc));
                     if let Some(end) = end { return end }
                     out
                 };
