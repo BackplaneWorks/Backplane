@@ -2255,6 +2255,47 @@ mod tests {
         let rounds: usize = std::env::var("BP_REACH_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(100); let one = json!({"project":format!("{ry}/b.kicad_pro")});
         for m in ["mgmt.watch", "editor.kicad.touched", "kicad.info"] { let mut t = vec![]; for _ in 0..rounds { let t0 = std::time::Instant::now(); assert_eq!(super::super::silent(hub, m, &one).await, None); t.push(t0.elapsed()) } t.sort(); eprintln!("SILENT {m}: median {:?}, 95 % {:?}", t[t.len() / 2], t[t.len() * 95 / 100]) }
     }
+    /// Two projects' boards are open and the drive of one goes. The parts list looks who has a KiCad open every second, under a lock all projects share: it waited
+    /// there for the lost drive, and each look at the other board then took a worker of the hub for good, /hello's too.
+    #[test] fn an_open_board_whose_drive_went_leaves_the_other_board_and_the_hub() {
+        use super::super::{bompanel, checkrun, embed, mgmt};
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let (hub, _plots, _home, x) = rt.block_on(a_hub("open-away")); let y = crate::plat::tmp::dir("open-near");
+        let (rx, ry) = (x.to_string_lossy().into_owned(), y.to_string_lossy().into_owned());
+        for (id, d) in [("p1", &x), ("p2", &y)] {
+            std::fs::write(d.join("b.kicad_pcb"), BOARD).unwrap(); std::fs::write(d.join("b.kicad_pro"), "{}").unwrap();
+            rt.block_on(hub.commit(&json!({"$":"ProjectCreated","id":id,"title":id,"root":d.to_string_lossy(),"at":1}))).unwrap();
+        }
+        rt.block_on(async { bompanel::start(&hub); mgmt::register(Arc::new(checkrun::ChecksPanel)); mgmt::register(Arc::new(crate::plan::panel::PlanPanel)); });
+        // each asked on a worker, as a request is, and waited for here: a hub with no worker left cannot keep this test's time
+        let on_hub = |f: Fut<'static, bool>| { let (tx, done) = std::sync::mpsc::channel(); rt.spawn(async move { let _ = tx.send(f.await); }); done.recv_timeout(Duration::from_secs(1)) };
+        let look = |r: &str| { let (hub, p) = (hub.clone(), json!({"project": format!("{r}/b.kicad_pro")}));
+            on_hub(Box::pin(async move { mgmt::MgmtRpc.call(&hub, &Caller { gen: "g".into(), client: 1 }, &json!(5), "mgmt.watch", &p).await[0]["ok"] == true })) };
+        assert_eq!((look(&rx), look(&ry)), (Ok(true), Ok(true)));
+        std::thread::sleep(Duration::from_millis(300)); // both are open
+        let quiet = crate::files::reach::tests::silence(&rx); std::thread::sleep(Duration::from_millis(1500)); // the parts list has looked again by now
+        for i in 1..=20 {
+            assert_eq!(look(&ry), Ok(true), "look {i} at the other board");
+            assert_eq!(on_hub(Box::pin(async { true })), Ok(true), "the hub itself after look {i}");
+        }
+        let t0 = std::time::Instant::now(); assert!(embed::gui_route(&format!("{rx}/b.kicad_pro")).is_none()); assert!(t0.elapsed() < Duration::from_millis(500), "the lost one's name is what it was: {:?}", t0.elapsed());
+        drop(quiet); rt.block_on(async { while crate::files::reach::ask(&rx).await.is_err() { tokio::time::sleep(Duration::from_millis(5)).await } });
+        assert_eq!(look(&rx), Ok(true), "and the lost one once it is back");
+        rt.shutdown_timeout(Duration::from_secs(5));
+    }
+    /// A path's name: found through a link, kept while its drive is away, and the path itself where none was ever found.
+    #[cfg(unix)] #[test] fn a_files_name_is_kept_while_its_drive_is_away() {
+        use super::super::canonical::{folder_of, name_of, same_file};
+        let t = crate::plat::tmp::dir("name-away"); let (real, link) = (t.join("real"), t.join("link")); std::fs::create_dir(&real).unwrap(); std::os::unix::fs::symlink(&real, &link).unwrap();
+        let (dir, p) = (link.to_string_lossy().into_owned(), link.join("b.kicad_pro").to_string_lossy().into_owned()); std::fs::write(&p, "{}").unwrap();
+        assert_eq!(name_of(&p), same_file(&p)); assert_ne!(name_of(&p), p);
+        assert_eq!((folder_of(&p), folder_of(&dir)), (&*dir, &*dir));
+        let quiet = crate::files::reach::tests::silence(&dir); std::thread::sleep(Duration::from_millis(2100)); // old enough to be asked anew
+        let t0 = std::time::Instant::now(); for _ in 0..100 { assert_eq!(name_of(&p), same_file(&p)) } assert!(t0.elapsed() < Duration::from_millis(200), "{:?}", t0.elapsed());
+        let new = link.join("c.kicad_pro").to_string_lossy().into_owned(); let t0 = std::time::Instant::now(); assert_eq!(name_of(&new), new); assert_eq!(name_of(&new), new);
+        assert!(t0.elapsed() < Duration::from_millis(600), "waited for once: {:?}", t0.elapsed());
+        drop(quiet); for _ in 0..200 { if name_of(&new) == same_file(&new) { return } std::thread::sleep(Duration::from_millis(10)) } panic!("the name is found once the drive is back");
+    }
     /// A save that changes nothing in the board makes no plot, and says its new revision; anything that could change the picture still does.
     #[tokio::test] async fn a_board_saved_unchanged_is_not_plotted_again_and_a_changed_one_is() {
         let (hub, plots, home, proj) = a_hub("same-save").await;

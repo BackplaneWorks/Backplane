@@ -11,7 +11,10 @@ pub struct PlanPanel;
 impl mgmt::Panel for PlanPanel {
     fn id(&self) -> &'static str { "plan" }
     fn label(&self) -> &'static str { "Plan" }
-    fn watch(&self, hub: &Arc<Hub>, project: &str) { let (h, p) = (hub.clone(), project.to_string()); tokio::spawn(async move { publish(&h, &p).await; }); }
+    fn watch(&self, hub: &Arc<Hub>, project: &str) { let (h, p) = (hub.clone(), project.to_string()); tokio::spawn(async move {
+        let dir = crate::files::kicad::canonical::folder_of(&p).to_string();
+        let _ = crate::files::reach::apart(&dir, move || async move { publish(&h, &p).await }).await; // (it reads the board: not on a hub worker)
+    }); }
 }
 fn st<'a>(v: &'a Value, k: &str) -> &'a str { v[k].as_str().unwrap_or("") }
 

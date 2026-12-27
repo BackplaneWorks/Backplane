@@ -1296,10 +1296,15 @@ async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: b
                     )
                 } else {
                     let root = design_of(hub, th).await?;
-                    let src = crate::present::viewer::rail_sources(&root);
+                    // (dozens of looks: on a thread that may wait, so a slow drive holds only this request)
+                    let (src, findings) = crate::files::reach::blocking(move || {
+                        let src = crate::present::viewer::rail_sources(&root);
+                        let findings = if src.board || src.schematic { crate::files::kicad::checkrun::open_findings(&root) } else { (0, false) };
+                        (src, findings)
+                    }).await;
                     (
                         rail(RailInput { board: src.board, schematic: src.schematic, mech: src.mech, gerbers: src.gerbers, simulation: false, altium: src.altium, page, diff, no_project: false,
-                            findings: if src.board || src.schematic { crate::files::kicad::checkrun::open_findings(&root) } else { (0, false) }, ..Default::default() }),
+                            findings, ..Default::default() }),
                         json!({"board": src.board, "schematic": src.schematic, "mech": src.mech, "gerbers": src.gerbers}),
                     )
                 };

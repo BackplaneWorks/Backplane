@@ -268,11 +268,14 @@ impl mgmt::Panel for BomPanel {
     fn id(&self) -> &'static str { "bom" }
     fn label(&self) -> &'static str { "BOM" }
     fn watch(&self, hub: &Arc<Hub>, pro: &str) {
-        let sch = sch_of(pro);
-        let fresh = { let mut m = w().lock().unwrap(); let fresh = !m.contains_key(pro); let e = m.entry(pro.to_string()).or_insert(Watched { sch: sch.clone(), seen: Instant::now(), paths: vec![], stamps: vec![], last: Value::Null, ps: vec![], source: String::new() }); e.seen = Instant::now(); e.sch = sch; fresh };
-        let (hub, pro) = (hub.clone(), pro.to_string());
-        // a project shown again publishes again (a client that joined has it from the hub's info; this is for one the hub forgot)
-        tokio::spawn(async move { if fresh || !hub.info_now()[mgmt::data_key("bom", &pro)].is_string() { refresh(&hub, &pro).await } });
+        let (hub, dir, pro) = (hub.clone(), super::canonical::folder_of(pro).to_string(), pro.to_string());
+        // its files are looked at apart (files/reach.rs): a request calls this, on a hub worker
+        tokio::spawn(async move { let _ = crate::files::reach::apart(&dir, move || async move {
+            let (sch, pro) = (sch_of(&pro), pro.as_str());
+            let fresh = { let mut m = w().lock().unwrap(); let fresh = !m.contains_key(pro); let e = m.entry(pro.to_string()).or_insert(Watched { sch: sch.clone(), seen: Instant::now(), paths: vec![], stamps: vec![], last: Value::Null, ps: vec![], source: String::new() }); e.seen = Instant::now(); e.sch = sch; fresh };
+            // a project shown again publishes again (a client that joined has it from the hub's info; this is for one the hub forgot)
+            if fresh || !hub.info_now()[mgmt::data_key("bom", pro)].is_string() { refresh(&hub, pro).await }
+        }).await; });
     }
 }
 
@@ -292,17 +295,18 @@ pub fn start(hub: &Arc<Hub>) {
             }
             let Some(hub) = HUB.lock().unwrap().as_ref().and_then(Weak::upgrade) else { return };
             let live = tick % LIVE_EVERY == 0;
-            let snap: Vec<(String, Vec<String>, Vec<watch::Stamp>, bool)> = {
+            let snap: Vec<(String, Vec<String>, Vec<watch::Stamp>)> = {
                 let mut m = w().lock().unwrap();
                 m.retain(|_, x| x.seen.elapsed() < WATCH_FOR);
-                // snapshot under lock and stat sheets off the async runtime
-                m.iter().map(|(k, x)| (k.clone(), x.paths.clone(), x.stamps.clone(), live && super::embed::gui_route(k).is_some())).collect()
+                m.iter().map(|(k, x)| (k.clone(), x.paths.clone(), x.stamps.clone())).collect()
             };
-            if snap.is_empty() { continue }
-            let due: Vec<String> = tokio::task::spawn_blocking(move || {
-                snap.into_iter().filter(|(_, paths, old, live_due)| *live_due || paths.is_empty() || stamps(paths) != *old).map(|(k, _, _, _)| k).collect()
-            }).await.unwrap_or_default();
-            for pro in due { refresh(&hub, &pro).await }
+            for (pro, paths, old) in snap {
+                // each project's folder is asked first, and looked at on a thread that may wait: one that does not answer is passed over at once until it does
+                let (hub, dir) = (hub.clone(), super::canonical::folder_of(&pro).to_string());
+                let _ = crate::files::reach::apart(&dir, move || async move {
+                    if paths.is_empty() || live && super::embed::gui_route(&pro).is_some() || stamps(&paths) != old { refresh(&hub, &pro).await }
+                }).await;
+            }
         }
     });
 }
