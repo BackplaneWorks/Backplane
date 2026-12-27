@@ -705,7 +705,8 @@ async fn a_terminal_over_a_hole(tag: &str, fate: Fate) {
     let shows = async |t: &Arc<Mutex<Vec<u8>>>, what: &str| { for _ in 0..400 { if String::from_utf8_lossy(&t.lock().unwrap()).contains(what) { return true } tokio::time::sleep(std::time::Duration::from_millis(25)).await } false };
     let (one, two) = (b.hub.fresh_client(), b.hub.fresh_client()); let text = there(one);
     let r = ask(one, "machine.term.new", json!({"on": l, "cols": 80, "rows": 24})).await; let key = r["result"]["key"].as_str().unwrap_or_else(|| panic!("{r}")).to_string();
-    ask(one, "machine.term.write", json!({"thread": key, "text": "n=0; while read x; do n=$((n+1)); echo \"got $n $x\"; done\none\n"})).await; assert!(shows(&text, "got 1 one").await);
+    ask(one, "machine.term.write", json!({"thread": key, "text": format!("{COUNTS}\n")})).await; assert!(shows(&text, "ready").await);
+    ask(one, "machine.term.write", json!({"thread": key, "text": "one\n"})).await; assert!(shows(&text, "got 1 one").await);
     b.hub.detach(one); let text = there(two);
     let r = ask(two, "machine.term.read", json!({"thread": key})).await; assert_eq!((r["ok"].clone(), r["result"]["state"].as_str()), (json!(true), Some("running")), "{r}");
     ask(two, "machine.term.write", json!({"thread": key, "text": "two\n"})).await; assert!(shows(&text, "got 2 two").await, "the same program");
