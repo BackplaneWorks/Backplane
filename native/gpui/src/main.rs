@@ -786,6 +786,8 @@ impl Backplane {
         let text=screens::drafts::switch(&mut self.drafts,&self.selected,&raw,&current);
         self.thread_switch(&raw);
         let left=self.selected.clone();self.voice_leave(&left,&raw,cx);
+        // a room or a bot's page is drawn over the thread for as long as the data names it: the thread pressed is on the screen from the press on, as its box is
+        self.data["bot"]=Value::Null;
         self.selected=raw.clone();
         self.input.update(cx,|input,cx|input.set(text,cx));
         // Stale-while-revalidate: the thread on screen goes into a small cache; a thread seen before is drawn from it at once and the hub's picture
@@ -810,7 +812,7 @@ impl Backplane {
         String::new()
     }
     fn send(&mut self,_:&Send,_:&mut Window,cx:&mut Context<Self>) {self.do_send(cx);}
-    fn do_send(&mut self,cx:&mut Context<Self>) {if screens::proposal_modal::visible(self){return;}if self.popup_enter(cx){return;}self.ui_epoch+=1;
+    fn do_send(&mut self,cx:&mut Context<Self>) {if screens::proposal_modal::visible(self)||self.keys_go()!=screens::shown::Keys::Message{return;}if self.popup_enter(cx){return;}self.ui_epoch+=1;
         let text=self.input.read(cx).content.to_string();
         // more than one request can carry: said, and the text stays where it is
         if text.len()>wire::TEXT_MAX {self.error=crate::i18n::t("gpui.hub.text.long");cx.notify();return;}

@@ -754,6 +754,7 @@ impl Backplane {
             if hub_on == p || self.screens.rail_at.map_or(true, |t| t.elapsed() > super::viewer::PRESS_WAIT) { self.screens.rail_pending = None; self.screens.rail_at = None; }
         }
         super::settings::sync(self, cx);
+        self.post_box_follows(cx);
         super::onboard::sync(self, cx);
         super::projects::sync(self, cx);
         super::plotview::report_state(self);
@@ -763,7 +764,8 @@ impl Backplane {
         self.browser_page(cx);
         self.solidcraft_sync(cx);
         // a form or a room page opened: its first field takes the keys; closed: back to the composer
-        let open = super::bots::focus_target(&self.data);
+        let mut open = super::bots::focus_target(&self.data);
+        if matches!(open.as_str(), "rpost" | "rtext") && !matches!(self.keys_go(), super::shown::Keys::Field(_)) { open.clear(); } // (a project's page is over it)
         if open != self.screens.bots_open { self.screens.bots_open = open.clone(); if open.is_empty() { self.want_focus = true; } else { self.screens.focus_field = Some(open); } }
         // settings opened: the keys go into it; closed: back to the composer
         let open = super::settings::is_open(self);

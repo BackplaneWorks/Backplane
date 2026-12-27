@@ -812,6 +812,7 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
         if !f.vault {
             cx.observe(&input, move |this, input, cx| {
                 let text = input.read(cx).content.to_string();
+                this.post_typed(&field.name, &text);
                 let Some(slot) = this.screens.fields.get_mut(&field.name) else { return };
                 if slot.echo.sent() == text { return; }
                 if field.name == "local-editor" {
