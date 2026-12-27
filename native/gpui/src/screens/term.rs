@@ -91,6 +91,8 @@ struct SigninConn {
 
 pub struct Term {
     remote: Option<String>,
+    /// the hub that stood in for the chosen one when that terminal was opened (`Offers::on_home`): only through the same hub is it reached
+    remote_via: Option<String>,
     remote_status: String,
     remote_name: String,
     remote_ready: bool,
@@ -307,9 +309,11 @@ fn masked_runs(runs: &[vt::VRun], masked: &str) -> Vec<vt::VRun> {
 }
 
 impl Term {
+    /// `on_home`: the hub that stands in for the chosen one now.
+    fn reached(&self, on_home: Option<&str>) -> bool { self.remote.is_some() && self.remote_via.as_deref() == on_home }
     pub fn new(focus: FocusHandle) -> Term { Term { focus: Some(focus), ..Term::new_detached() } }
     pub fn new_detached() -> Term {
-        Term { remote: None, remote_name: String::new(), remote_ready: false, remote_status: String::new(), remote_tag: MACHINE_TAG, pending: HashMap::new(), signin_conns: HashMap::new(), signin_pending: HashMap::new(), open: false, key: String::new(), screens: HashMap::new(), focus: None, size: (100, 24), cell: (8., LINE_PX), grid: Rc::new(Cell::new(Bounds::default())), sel: None, dragging: false, unit: Unit::Cell, origin: None, wheel: Wheel::default(), tick: 0, script: None, focus_card: None, card_focused: None, focus_panel: false, prefill: None }
+        Term { remote: None, remote_via: None, remote_name: String::new(), remote_ready: false, remote_status: String::new(), remote_tag: MACHINE_TAG, pending: HashMap::new(), signin_conns: HashMap::new(), signin_pending: HashMap::new(), open: false, key: String::new(), screens: HashMap::new(), focus: None, size: (100, 24), cell: (8., LINE_PX), grid: Rc::new(Cell::new(Bounds::default())), sel: None, dragging: false, unit: Unit::Cell, origin: None, wheel: Wheel::default(), tick: 0, script: None, focus_card: None, card_focused: None, focus_panel: false, prefill: None }
     }
     pub fn focused(&self, window: &Window) -> bool { self.focus.as_ref().is_some_and(|f| f.is_focused(window)) }
     pub fn take_keys(&self, window: &mut Window) { if let Some(f) = &self.focus { f.focus(window) } }
@@ -443,11 +447,16 @@ impl Backplane {
             .and_then(|b| b["machineName"].as_str())
             .or_else(|| rows().find(|r| r["machine"] == link).and_then(|r| r["label"].as_str())).unwrap_or(link).to_owned();
         t.remote = Some(link.to_owned());
+        t.remote_via = self.screens.offers.on_home.clone();
         t.remote_ready = false;
         t.remote_status = trs("Connecting…");
         self.remote_request(cx);
     }
+    /// Whether the window's connection is to the hub its terminal on another machine was opened through. While the home hub stands in, nothing about that
+    /// terminal is said to it: it knows no such one. Back on its own hub the window asks for it again (`term_rejoin`).
+    fn remote_here(&self) -> bool { self.screens.term.reached(self.screens.offers.on_home.as_deref()) }
     fn remote_request(&mut self, cx: &mut Context<Self>) {
+        if !self.remote_here() { return }
         let t = &mut self.screens.term;
         let Some(link) = t.remote.clone() else { return };
         if t.pending.contains_key(&t.remote_tag) { return }
@@ -558,7 +567,7 @@ impl Backplane {
     pub(crate) fn remote_leave(&self) -> impl FnOnce() + use<> {
         const BYE: std::time::Duration = std::time::Duration::from_millis(50);
         let t = &self.screens.term; let mut told = None;
-        if t.remote.is_some() && !t.key.is_empty() {
+        if self.remote_here() && !t.key.is_empty() {
             let key = t.key.clone(); let (tx, rx) = std::sync::mpsc::channel();
             self.term_rpc("machine.term.stop", json!({"thread":key}));
             if self.tx.try_send(Command::Bye(tx)).is_ok() { told = Some(rx) }
@@ -570,10 +579,11 @@ impl Backplane {
     /// Put the terminal away; the shell runs on, and the message box has the keyboard.
     pub(crate) fn term_hide(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.screens.term.open { return false }
+        let here = self.remote_here();
         if self.screens.term.remote.take().is_some() {
             let key = std::mem::take(&mut self.screens.term.key);
             self.screens.term.screens.remove(&key);
-            if !key.is_empty() { self.term_rpc("machine.term.stop",json!({"thread":key})); }
+            if here && !key.is_empty() { self.term_rpc("machine.term.stop",json!({"thread":key})); }
         }
         let t = &mut self.screens.term; t.open = false; t.dragging = false;
         // a chat terminal popped out goes back to its card's size
@@ -1277,6 +1287,11 @@ mod tests {
         assert_eq!(rows[0].text, "x=••");
         assert_eq!(rows[1].text, "••!");
         assert_eq!(rows[1].fg, 2);
+    }
+    #[test] fn a_terminal_on_another_machine_is_spoken_of_only_to_the_hub_it_was_opened_through() {
+        let mut t = Term::new_detached(); assert!(!t.reached(None), "none is open");
+        t.remote = Some("p".into()); assert!(t.reached(None)); assert!(!t.reached(Some("home:1")), "the home hub stands in"); // i18n-ok: test
+        t.remote_via = Some("home:1".into()); assert!(t.reached(Some("home:1")) && !t.reached(None)); // i18n-ok: test
     }
     #[test] fn remote_identity_is_required() {
         for r in [json!({"ok":false}),json!({"ok":true,"key":"local"}),json!({"ok":true,"on":"desk","key":"other~rterm:12"}),json!({"ok":true,"on":"other","key":"desk~rterm:12"})] { assert_eq!(remote_key("desk",&r), None); }
