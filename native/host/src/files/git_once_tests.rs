@@ -11,7 +11,7 @@ fn asked(cwd: &str, from: usize) -> Vec<String> { git::started(cwd)[from..].iter
 
 #[tokio::test] async fn a_kept_top_folder_goes_when_the_folders_git_changes() {
     let d = tmp("top"); let d: &str = &d; let sub = format!("{d}/a/b"); std::fs::create_dir_all(&sub).unwrap(); repo(d).await;
-    let top = |p: String| async move { sn::top_of(&p).await.map(|t| real(&t)) };
+    let top = |p: String| async move { sn::top_of(&p).await.unwrap().map(|t| real(&t)) };
     assert_eq!(top(sub.clone()).await, Some(real(d)));
     let n = git::started(&sub).len();
     assert_eq!(top(sub.clone()).await, Some(real(d))); assert_eq!(git::started(&sub).len(), n, "asked once");
@@ -26,10 +26,10 @@ fn asked(cwd: &str, from: usize) -> Vec<String> { git::started(cwd)[from..].iter
     // a worktree: its .git is a file, here replaced by one of another repository, then by a folder
     std::fs::write(format!("{d}/f"), "f").unwrap(); g(d, &["add", "f"]).await; g(d, &["commit", "-qm", "1"]).await;
     let wt = format!("{}/wt", &*tmp("top-wt")); assert_eq!(g(d, &["worktree", "add", "-q", &wt]).await.code, 0);
-    assert_eq!(top(wt.clone()).await, Some(real(&wt))); let had = git::dirs_of(&wt).await.unwrap().git_dir;
+    assert_eq!(top(wt.clone()).await, Some(real(&wt))); let had = git::dirs_of(&wt).await.unwrap().unwrap().git_dir;
     let second = tmp("top-second"); repo(&second).await; std::fs::write(format!("{}/f", &*second), "f").unwrap(); g(&second, &["add", "f"]).await; g(&second, &["commit", "-qm", "1"]).await;
     let wt2 = format!("{}/longer-name", &*tmp("top-wt2")); assert_eq!(g(&second, &["worktree", "add", "-q", &wt2]).await.code, 0);
-    std::fs::copy(format!("{wt2}/.git"), format!("{wt}/.git")).unwrap(); assert_ne!(git::dirs_of(&wt).await.map(|d| d.git_dir), Some(had), "another repository's");
+    std::fs::copy(format!("{wt2}/.git"), format!("{wt}/.git")).unwrap(); assert_ne!(git::dirs_of(&wt).await.unwrap().map(|d| d.git_dir), Some(had), "another repository's");
     std::fs::remove_file(format!("{wt}/.git")).unwrap(); assert_eq!(top(wt.clone()).await, None, "none any more"); repo(&wt).await; assert_eq!(top(wt.clone()).await, Some(real(&wt)));
     // the project moved: nothing at the old place, and what comes there next is asked for afresh
     let from = format!("{}/p", &*tmp("top-move")); std::fs::create_dir_all(&from).unwrap(); repo(&from).await; assert!(top(from.clone()).await.is_some());
@@ -38,14 +38,14 @@ fn asked(cwd: &str, from: usize) -> Vec<String> { git::started(cwd)[from..].iter
 }
 
 #[tokio::test] async fn nothing_is_asked_twice_at_a_message_or_by_the_diff_page() {
-    let d = tmp("asked"); let d: &str = &d; repo(d).await; let top = sn::top_of(d).await.unwrap();
+    let d = tmp("asked"); let d: &str = &d; repo(d).await; let top = sn::top_of(d).await.unwrap().unwrap();
     std::fs::write(format!("{d}/f"), "1\n").unwrap(); g(d, &["add", "f"]).await; g(d, &["commit", "-qm", "1"]).await;
     git::checkpoint_capture(d, "th", 0).await.unwrap();
     let once = |l: &[String]| { let mut s = l.to_vec(); s.sort(); s.dedup(); assert_eq!(s.len(), l.len(), "{l:?}") };
     sn::snapshot_next(&top, "th", |n| format!("m{n}"), false).await.unwrap();
     for (what, gits) in [("a change", 9), ("none", 5)] {
         if gits == 9 { std::fs::write(format!("{d}/f"), "2\n").unwrap() } else { g(d, &["commit", "-qam", "2"]).await; }
-        let n = git::started(&top).len(); assert_eq!(sn::top_of(d).await.as_ref(), Some(&top));
+        let n = git::started(&top).len(); assert_eq!(sn::top_of(d).await.unwrap().as_ref(), Some(&top));
         sn::snapshot_next(&top, "th", |n| format!("m{n}"), false).await.unwrap(); let l = asked(&top, n); once(&l); assert_eq!(l.len(), gits, "{what}: {l:?}");
     }
     let n = git::started(d).len(); let (text, _, _) = hunks::page_text(d, "th", Scope::Thread, 3).await.unwrap(); assert!(text.contains("+2"), "{text}");
@@ -57,7 +57,7 @@ fn asked(cwd: &str, from: usize) -> Vec<String> { git::started(cwd)[from..].iter
     let steps: usize = std::env::var("BP_ONCE_STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(60); let first: u64 = std::env::var("BP_ONCE_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
     let (mut done, mut made, mut pages, mut refused, mut odd, mut seed) = (0, 0, 0, 0, 0, first);
     while done < steps {
-        let d = tmp("rand"); let d: &str = &d; repo(d).await; let top = sn::top_of(d).await.unwrap(); let gd = format!("{top}/.git");
+        let d = tmp("rand"); let d: &str = &d; repo(d).await; let top = sn::top_of(d).await.unwrap().unwrap(); let gd = format!("{top}/.git");
         let mut x = seed.wrapping_mul(0x9E3779B97F4A7C15) | 1; let mut r = move |n: usize| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x % n as u64) as usize }; seed += 1;
         for i in 0..40 { std::fs::create_dir_all(format!("{d}/k{}", i % 4)).unwrap(); std::fs::write(format!("{d}/k{}/{i}", i % 4), format!("{i}\nx\ny\nz\n")).unwrap() }
         g(d, &["add", "k0", "k1", "k2"]).await; g(d, &["commit", "-qm", "0"]).await; git::checkpoint_capture(d, "th", 0).await.unwrap();
@@ -80,7 +80,7 @@ fn asked(cwd: &str, from: usize) -> Vec<String> { git::started(cwd)[from..].iter
                     _ => { let n = format!("{d}/k3"); if Path::new(&format!("{n}/.git")).exists() { let _ = std::fs::remove_dir_all(format!("{n}/.git")); } else if Path::new(&n).is_dir() { repo(&n).await; if r(2) == 0 { g(&n, &["add", "-A"]).await; g(&n, &["commit", "-qm", "n"]).await; } } }
                 }
             }
-            done += 1; assert_eq!(sn::top_of(d).await.as_ref(), Some(&top));
+            done += 1; assert_eq!(sn::top_of(d).await.unwrap().as_ref(), Some(&top));
             // the snapshot: before, a number, then the tree; now both in one. Which goes first changes, as they share an index
             let index = std::fs::read(format!("{gd}/index")).ok();
             let before = || async { let n = sn::next_turn(&top, "old").await; sn::snapshot(&top, "old", &sn::snap_ref("old", n), &format!("m{n}"), false).await };

@@ -10,7 +10,7 @@
 //!   (`restore_turn`); the state before the restore is kept as a commit too.
 use super::{lines::hub_id, now_s, Agents};
 use crate::files::kicad::canonical as kc;
-use crate::files::snapshot as sn;
+use crate::files::{reach, snapshot as sn};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -165,8 +165,9 @@ impl Agents {
             .and_then(|s| s.parse::<u64>().ok())
             .filter(|&ms| ms > 0).map(std::time::Duration::from_millis)
             .unwrap_or(TURN_SNAP_TIMEOUT);
-        let root = kc::design_root(cwd);
-        let say = if std::path::Path::new(&root).is_dir() {
+        // a folder that does not answer: the turn could neither be snapshotted nor run there, and starting anything in it would hold the hub
+        let root = reach::design_root(cwd).await?;
+        let say = if reach::ask(&root).await? {
             let (me, th2) = (self.clone(), th.to_string());
             Some(tokio::spawn(async move {
                 tokio::time::sleep(SNAP_SAY).await;
@@ -212,8 +213,8 @@ impl Agents {
         if want != cur { let now = now_s(); self.commit_events(vec![json!({"$":"SettingSet","key":review_key(th),"value":want,"at":now})]).await }
         if review && !prev { self.guard_say(th, "info", format!("{REVIEW_WHY} Allow edits (over the message box) switches it off, or ask for a change in a message.")).await }
         if new_turn { self.close_asks(th, RESTORE_TOOL, RESTORE_NO).await }
-        let root = kc::design_root(cwd);
-        if !std::path::Path::new(&root).is_dir() { return TurnGuard { review, ..Default::default() } } // no folder: nothing to snapshot (the turn says why it cannot run there)
+        let root = match reach::design_root(cwd).await { Ok(r) => r, Err(s) => { self.guard_say(th, "warn", s.to_string()).await; return TurnGuard { review, ..Default::default() } } };
+        if !reach::ask(&root).await.unwrap_or(false) { return TurnGuard { review, ..Default::default() } } // no folder: nothing to snapshot (the turn says why it cannot run there)
         let mut g = TurnGuard { review, ..Default::default() };
         // The agent gets the turn only once the snapshot is taken: it must hold the state before the turn, whatever the agent's own tools write
         // (#1233, #1246). The snapshot is incremental (files/snapshot.rs keeps its index between turns), so it is quick after the first; a slow one
@@ -233,14 +234,16 @@ impl Agents {
     async fn take_snapshot(self: &Arc<Self>, th: &str, root: &str) -> Option<(String, u64, String)> {
         let uh = std::path::PathBuf::from(&self.host.user_home);
         let off = self.off_branch().await;
-        let made = sn::ensure_repo(root, Some(&uh), off).await;
+        let r = root.to_string();
+        let made = reach::apart(root, move || async move { sn::ensure_repo(&r, Some(&uh), off).await }).await.unwrap_or_else(|s| Err(s.into()));
         match &made { Ok(e) => { let l = e.line(); if !l.is_empty() { self.guard_say(th, if e.not_made.is_empty() { "info" } else { "warn" }, l).await } } Err(e) => self.guard_say(th, "warn", format!("Not made a git repository: {e}")).await }
         let top = match made {
             Ok(e) if !e.top.is_empty() => e.top,
-            _ => sn::top_of(root).await?,
+            _ => sn::top_of(root).await.ok()??,
         };
         let title = self.thread_title(th).await;
-        match sn::snapshot_next(&top, th, |turn| sn::snap_msg(th, turn, &title, ""), off).await {
+        let (t, h) = (top.clone(), th.to_string());
+        match reach::apart(&top, move || async move { sn::snapshot_next(&t, &h, |turn| sn::snap_msg(&h, turn, &title, ""), off).await }).await.unwrap_or_else(|s| Err(s.into())) {
             // every turn's snapshot is logged, a quiet line (present::thread::quiet_act): the person's message offers Restore to before this from it
             Ok(s) => { self.guard_say(th, "info", s.line()).await; Some((top, s.turn, s.reference)) }
             Err(e) => { self.guard_say(th, "warn", format!("No snapshot before this turn: {e}")).await; None }
@@ -435,9 +438,12 @@ impl Agents {
     /// `/restore [turn]`: the thread's project back to before that turn (0: its last), said in the thread.
     pub async fn restore_command(self: &Arc<Self>, th: &str, turn: u64) -> Result<(), String> {
         let cwd = self.world().await.cwd(th);
-        let Some(top) = sn::top_of(&kc::design_root(&cwd)).await else { self.guard_say(th, "warn", "Nothing to restore: this project is not a git repository yet (its next turn makes it one).".into()).await; return Ok(()) };
+        let top = match reach::design_root(&cwd).await { Ok(r) => sn::top_of(&r).await, Err(s) => Err(s) };
         // after a restore that was cut, `/restore` alone only repairs: the last turn's work is not taken away with it
-        if turn == 0 && sn::is_cut(&top) && !self.world().await.threads.get(th).is_some_and(|t| t.turn == "running") {
+        let top = match top { Ok(Some(t)) if turn == 0 => { let d = t.clone(); reach::apart(&t, move || async move { sn::is_cut(&d) }).await.map(|cut| Some((t, cut))) } o => o.map(|t| t.map(|t| (t, false))) };
+        let top = match top { Ok(t) => t, Err(s) => { self.guard_say(th, "warn", s.to_string()).await; return Ok(()) } };
+        let Some((top, cut)) = top else { self.guard_say(th, "warn", "Nothing to restore: this project is not a git repository yet (its next turn makes it one).".into()).await; return Ok(()) };
+        if cut && !self.world().await.threads.get(th).is_some_and(|t| t.turn == "running") {
             match sn::put_cut_back(&top).await {
                 Ok(n) => self.guard_say(th, "info", format!("Put back {n} file{} of the restore that was cut in the middle: the project is as it was before it.", if n == 1 { "" } else { "s" })).await,
                 Err(e) => self.guard_say(th, "error", format!("Not put back: {e}.")).await,
@@ -453,23 +459,32 @@ impl Agents {
     pub async fn restore_pressed(self: &Arc<Self>, th: &str, turn: u64, commit: &str) -> Result<(), String> {
         if turn > 0 { return self.restore_command(th, turn).await }
         let cwd = self.world().await.cwd(th);
-        let top = sn::top_of(&kc::design_root(&cwd)).await.ok_or("this project is not a git repository")?;
+        let top = sn::top_of(&reach::design_root(&cwd).await?).await?.ok_or("this project is not a git repository")?;
         let c = commit.trim();
         let n = if c.len() >= 4 && c.chars().all(|x| x.is_ascii_hexdigit()) { sn::snaps(&top, th).await.into_iter().filter(|(_, full)| full.starts_with(c)).map(|x| x.0).last() } else { None };
         match n { Some(n) => self.restore_command(th, n).await, None => Err(format!("no snapshot {c} of this thread")) }
     }
     /// At the hub's start: a restore or revert the last hub was killed in is said in its thread. The files are left to the person.
+    /// Each different folder is asked for itself, so one that does not answer keeps no other's from being said; a few are read at a time.
     pub async fn say_cut_restores(self: &Arc<Self>) {
         if crate::copy::on() { return }
-        let folders: std::collections::HashSet<String> = { let w = self.world().await; w.threads.iter().filter(|(_, t)| !t.archived && !t.deleted).map(|(id, _)| kc::design_root(&w.cwd(id))).collect() };
-        for (th, n) in tokio::task::spawn_blocking(move || sn::cut_restores(&folders)).await.unwrap_or_default() {
-            if !self.world().await.threads.contains_key(&th) { continue }
-            self.guard_say(&th, "warn", format!("Backplane was stopped in the middle of a restore: {n} file{} half way. /restore puts {} back as before it.", if n == 1 { " is" } else { "s are" }, if n == 1 { "it" } else { "them" })).await
-        }
+        let folders: std::collections::HashSet<String> = { let w = self.world().await; w.threads.iter().filter(|(_, t)| !t.archived && !t.deleted).map(|(id, _)| w.cwd(id)).collect() };
+        let (few, mut all) = (Arc::new(tokio::sync::Semaphore::new(8)), tokio::task::JoinSet::new());
+        for dir in folders { let (me, few) = (self.clone(), few.clone()); all.spawn(async move {
+            if reach::ask(&dir).await.is_err() { return }
+            let _one = few.acquire_owned().await;
+            let cut = reach::blocking(move || sn::cut_restores(&[kc::design_root(&dir)].into())).await;
+            for (th, n) in cut {
+                if !me.world().await.threads.contains_key(&th) { continue }
+                me.guard_say(&th, "warn", format!("Backplane was stopped in the middle of a restore: {n} file{} half way. /restore puts {} back as before it.", if n == 1 { " is" } else { "s are" }, if n == 1 { "it" } else { "them" })).await
+            }
+        }); }
+        while all.join_next().await.is_some() {}
     }
     async fn restore_turn(self: &Arc<Self>, th: &str, top: &str, turn: u64) -> Result<sn::Restored, String> {
         if self.world().await.threads.get(th).is_some_and(|t| t.turn == "running") { let m = "Not restored: the thread's turn is still running. Stop it first, then restore.".to_string(); self.guard_say(th, "warn", m.clone()).await; return Err(m) }
-        let r = sn::restore(top, th, &sn::snap_ref(th, turn), &format!("{th} to before turn {turn}"), self.off_branch().await).await;
+        let (t, h, off) = (top.to_string(), th.to_string(), self.off_branch().await);
+        let r = reach::apart(top, move || async move { sn::restore(&t, &h, &sn::snap_ref(&h, turn), &format!("{h} to before turn {turn}"), off).await }).await.unwrap_or_else(|s| Err(s.into()));
         match &r {
             Ok(x) => self.guard_say(th, "info", format!("Restored the project to before turn {turn} (snapshot {}){}. The state before the restore is kept as {}.{}", x.to, if x.unsaved.is_empty() { format!(" as {}", x.commit) } else { format!(", but the result could not be snapshotted ({})", x.unsaved) }, x.saved, if x.removed > 0 { format!(" Removed {} file{} added since.", x.removed, if x.removed == 1 { "" } else { "s" }) } else { String::new() } + &x.left_note())).await,
             Err(e) => self.guard_say(th, "error", format!("Not restored: {e}")).await,

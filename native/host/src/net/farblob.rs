@@ -163,12 +163,16 @@ async fn serve_blob_git_diff(hub: &Arc<Hub>, p: &Value) -> (Value, Vec<u8>) {
         return fail("This thread has no project folder.");
     };
     let cwd = cwd_p.to_string_lossy().into_owned();
-    if !crate::files::git::is_repo(&cwd).await {
-        return (json!({"ok": true, "thread": thread, "nogit": cwd}), Vec::new());
-    }
-    let from = raw("from", "0");
-    let to = raw("to", "-1");
-    let diff = crate::files::git::diff(&cwd, &thread, &from, &to).await;
+    let (from, to) = (raw("from", "0"), raw("to", "-1"));
+    let (c, t) = (cwd.clone(), thread.clone());
+    let read = crate::files::reach::apart(&cwd, move || async move {
+        Ok(if crate::files::git::is_repo(&c).await? { Some(crate::files::git::diff(&c, &t, &from, &to).await) } else { None })
+    });
+    let diff = match read.await.and_then(|r| r) {
+        Ok(Some(d)) => d,
+        Ok(None) => return (json!({"ok": true, "thread": thread, "nogit": cwd}), Vec::new()),
+        Err(s) => return (json!({"ok": false, "error": s.to_string(), "code": crate::files::reach::CODE, "thread": thread}), Vec::new()),
+    };
     if crate::files::git::failed(&diff) {
         return (json!({"ok": false, "error": diff, "thread": thread}), Vec::new());
     }

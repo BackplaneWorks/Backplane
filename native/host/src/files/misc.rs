@@ -356,7 +356,9 @@ impl RpcHandler for Misc {
                     let mut path = s("path"); if path.contains('\0') { return reply(false, json!({"text":"bad path"})) }
                     // a link in a message names a path from the thread's folder, maybe with a `:line` after it
                     let thread = s("thread");
-                    if !thread.is_empty() { if let Some(root) = super::root_of(hub, &thread).await { path = link_path(&path, &root.to_string_lossy()) } }
+                    if !thread.is_empty() { if let Some(root) = super::root_of(hub, &thread).await {
+                        if let Err(silent) = super::reach::ask(&root.to_string_lossy()).await { return vec![silent.reply(id, &thread)] }
+                        path = link_path(&path, &root.to_string_lossy()) } }
                     let reveal = s("how") == "reveal";
                     #[cfg(windows)]
                     {
@@ -406,6 +408,7 @@ impl RpcHandler for Misc {
                     let cwd = cwd_p.to_string_lossy().into_owned();
                     let err = |why: String| reply(false, json!({"error":why}));
                     if rf.is_empty() || rf.starts_with('-') || rf.contains('\0') { return err(format!("no commit, branch or tag named {rf}")) }
+                    if let Err(silent) = super::reach::ask(&cwd).await { let mut r = silent.reply(id, &thread); r["result"]["error"] = json!(silent.to_string()); return vec![r] }
                     let r = proc_ro("sh", &["-c", RESOLVE, "sh", &cwd, &rf], "/", &[]).await;
                     if r.code == 0 { let ls: Vec<&str> = r.out.split('\n').collect(); let at = |i: usize| ls.get(i).map(|x| x.trim()).unwrap_or("");
                         reply(true, json!({"resolved":{"thread":thread,"side":side,"ref":rf,"commit":at(0),"git":at(1),"top":at(2)}})) }
@@ -420,10 +423,11 @@ impl RpcHandler for Misc {
                     let Some(cwd_p) = root else { return vec![super::threadpath::refusal(id)] };
                     let cwd = cwd_p.to_string_lossy().into_owned();
                     let q = s("q");
+                    if let Err(silent) = super::reach::ask(&cwd).await { return vec![silent.reply(id, &thread)] }
                     if !q.trim().is_empty() {
-                        return match super::filelist::search(&cwd, &q).await { Ok(files) => reply(true, json!({"files":files,"thread":thread,"q":q})), Err(why) => reply(false, json!({"text":why})) }
+                        return match super::filelist::list(&cwd, &q).await { Ok((files, _)) => reply(true, json!({"files":files,"thread":thread,"q":q})), Err(why) => reply(false, json!({"text":why})) }
                     }
-                    match super::filelist::first(&cwd).await {
+                    match super::filelist::list(&cwd, "").await {
                         Ok((files, more)) => { let mut r = json!({"files":files,"thread":thread}); if more { r["more"] = json!(true); } reply(true, r) }
                         Err(why) => reply(false, json!({"text":why})),
                     }
@@ -439,11 +443,15 @@ impl RpcHandler for Misc {
                     let Some(cwd_p) = super::root_of(hub, &thread).await else { return vec![super::threadpath::refusal(id)] };
                     // a hardware project's boards are in its main checkout: the thread's code worktree holds none of them (design files stay
                     // on main, kicad/canonical.rs), so the list read there was empty and the picker showed only the default board
-                    let cwd = crate::files::kicad::canonical::design_root(&cwd_p.to_string_lossy());
-                    let found = crate::files::kicad::boards::find(std::path::Path::new(&cwd));
-                    let f = crate::files::kicad::project::read(&cwd); // Od.pcb: the folder's own board, from its root
-                    let bd = crate::files::kicad::boards::default_board(&cwd, &f.pcb);
-                    let list = crate::files::kicad::boards::pick(&found, &bd);
+                    let folder = cwd_p.to_string_lossy().into_owned();
+                    let read = super::reach::apart(&folder.clone(), move || async move {
+                        let cwd = crate::files::kicad::canonical::design_root(&folder);
+                        let found = crate::files::kicad::boards::find(std::path::Path::new(&cwd));
+                        let f = crate::files::kicad::project::read(&cwd); // Od.pcb: the folder's own board, from its root
+                        let bd = crate::files::kicad::boards::default_board(&cwd, &f.pcb);
+                        let list = crate::files::kicad::boards::pick(&found, &bd); (cwd, bd, list)
+                    }).await;
+                    let (cwd, bd, list) = match read { Ok(r) => r, Err(silent) => return vec![silent.reply(id, &thread)] };
                     let mut out = json!({"thread":thread,"board_list":list,"board_default":bd});
                     if p["activeBoard"] == true {
                         let active = crate::files::kicad::histsteps::active_board(hub, &thread, &cwd, &list).await;
@@ -454,7 +462,7 @@ impl RpcHandler for Misc {
                 _ => { // mech.list, mech.render
                     let thread = s("thread");
                     let Some(cwd_p) = super::root_of(hub, &thread).await else { return vec![super::threadpath::refusal(id)] };
-                    let cwd = crate::files::kicad::canonical::design_root(&cwd_p.to_string_lossy());
+                    let cwd = match super::reach::design_root(&cwd_p.to_string_lossy()).await { Ok(c) => c, Err(silent) => return vec![silent.reply(id, &thread)] };
                     let (mut rendered, mut err) = (String::new(), String::new());
                     if method == "mech.render" {
                         // mech.render writes renders/<part>.<view>.png into the project's folder: outside a copy's home, so a copy is told, not run

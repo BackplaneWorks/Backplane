@@ -144,6 +144,42 @@ async fn turn(hub: &Arc<Hub>, text: &str) -> Vec<Value> {
     assert_eq!(std::fs::read_to_string(work.join("a.txt")).unwrap(), "one\n"); assert!(!work.join(".git/backplane-undo").exists()); ag.shutdown();
 }
 
+/// Two projects, one on a drive that does not answer: the restore that was cut in the other is said while the first is still waited for, and the hub's log goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_silent_folder_keeps_no_cut_restore_from_being_said() {
+    use crate::files::reach::tests::{silence, silent};
+    let bin = dir("sg-cut2-bin"); script(&bin, "claude", DOER); let gone = dir("sg-cut2-gone"); let x = gone.to_string_lossy().into_owned();
+    let more = format!("{}\n{}\n", json!({"$":"ProjectCreated","id":"p2","title":"away","root":x,"at":1700000000}), json!({"$":"ThreadCreated","id":"t1700009999-9","project":"p2","title":"Away","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1700000009}));
+    let (hub, ag, _home, work) = start("sg-cut2", |w| {
+        std::fs::write(w.join("a.txt"), "one\n").unwrap(); git_out(w, &["init", "-q", "-b", "main"]); git_out(w, &["add", "."]); git_out(w, &["commit", "-qm", "mine"]);
+        let side = w.join(".git/backplane-undo"); std::fs::create_dir_all(side.join("o")).unwrap(); std::fs::rename(w.join("a.txt"), side.join("o/0")).unwrap();
+        std::fs::write(side.join("who"), T1).unwrap(); std::fs::write(side.join("o.steps"), "{\"what\":\"Aside\",\"at\":\"a.txt\",\"k\":0,\"is\":null}\n").unwrap();
+        base_log(w, 1, &more) }, |_| Cli::standin(&bin)).await;
+    let cut = |ev: &[Value]| ev.iter().filter(|e| is(e, "ActivityLogged") && e["thread"] == T1 && e["summary"].as_str().is_some_and(|s| s.starts_with("Backplane was stopped in the middle of a restore: 1 file"))).count();
+    assert_eq!(cut(&until(&hub, 0, 20, |ev| cut(ev) > 0).await), 1);
+    // the same start again, now with the other project's drive gone
+    std::fs::remove_file(work.join(".git/backplane-undo/told")).unwrap(); let quiet = silence(&x);
+    let me = ag.clone(); let say = tokio::spawn(async move { me.say_cut_restores().await });
+    let ev = until(&hub, 0, 20, |ev| cut(ev) > 1).await; let waited = !say.is_finished();
+    assert_eq!(cut(&ev), 2, "{ev:?}"); assert!(waited && silent(&x), "said only after the silent folder was given up");
+    drop(quiet); say.await.unwrap(); assert_eq!(cut(&log_from(&hub, 0).await), 2, "once"); ag.shutdown();
+}
+
+/// Eight worktrees of one hardware project are eight folders with one design folder, looked at at the same time: its cut restore is said once, each round.
+#[tokio::test(flavor = "multi_thread")] async fn a_cut_restore_is_said_once_for_all_worktrees_of_its_project() {
+    let bin = dir("sg-cut3-bin"); script(&bin, "claude", DOER);
+    let (hub, ag, _home, work) = start("sg-cut3", |w| {
+        for (f, t) in [("b.kicad_pro", "{}"), ("b.kicad_pcb", "(kicad_pcb)"), ("a.txt", "one\n"), (".gitignore", ".backplane/\n")] { std::fs::write(w.join(f), t).unwrap(); } git_out(w, &["init", "-q", "-b", "main"]); git_out(w, &["add", "."]); git_out(w, &["commit", "-qm", "mine"]);
+        let side = w.join(".git/backplane-undo"); std::fs::create_dir_all(side.join("o")).unwrap(); std::fs::rename(w.join("a.txt"), side.join("o/0")).unwrap();
+        std::fs::write(side.join("who"), T1).unwrap(); std::fs::write(side.join("o.steps"), "{\"what\":\"Aside\",\"at\":\"a.txt\",\"k\":0,\"is\":null}\n").unwrap();
+        let mut more = String::new(); for i in 0..8 { let wt = w.join(format!(".backplane/worktrees/w{i}")); git_out(w, &["worktree", "add", "-q", "-b", &format!("w{i}"), &wt.to_string_lossy()]);
+            more += &format!("{}\n", json!({"$":"ThreadCreated","id":format!("t170000500{i}-{i}"),"project":"p1","title":"W","env":"worktree","branch":format!("w{i}"),"worktree":wt.to_string_lossy(),"provider":"claude","model":"","at":1700005000 + i})); }
+        assert_eq!(crate::files::kicad::canonical::design_root(&w.join(".backplane/worktrees/w0").to_string_lossy()), w.to_string_lossy()); base_log(w, 1, &more) }, |_| Cli::standin(&bin)).await;
+    let cut = |ev: &[Value]| ev.iter().filter(|e| is(e, "ActivityLogged") && e["thread"] == T1 && e["summary"].as_str().is_some_and(|s| s.starts_with("Backplane was stopped in the middle of a restore: 1 file"))).count();
+    let told = work.join(".git/backplane-undo/told"); assert_eq!(cut(&until(&hub, 0, 20, |ev| cut(ev) > 0).await), 1);
+    for round in 2..=12 { std::fs::remove_file(&told).unwrap(); ag.say_cut_restores().await; assert_eq!(cut(&log_from(&hub, 0).await), round, "round {round}"); }
+    ag.shutdown();
+}
+
 /// Large deletions through KiCad's IPC succeed without refusal or approval asks (including on non-person / bot / restarted turns),
 /// while git snapshots capture the pre-edit and pre-delete states so rollback is always one commit away.
 #[tokio::test(flavor = "multi_thread")] async fn large_deletions_succeed_without_refusal_and_snapshot_before_delete() {
@@ -281,7 +317,7 @@ async fn turn(hub: &Arc<Hub>, text: &str) -> Vec<Value> {
         std::fs::write(w.join("a.txt"), "one\n").unwrap();
         git_out(w, &["init", "-q", "-b", "main"]); git_out(w, &["add", "."]); git_out(w, &["commit", "-qm", "mine"]);
         base_log(w, 1, "") }, |_| Cli::standin(&bin)).await;
-    let top = sn::top_of(&work.to_string_lossy()).await.unwrap();
+    let top = sn::top_of(&work.to_string_lossy()).await.unwrap().unwrap();
     let lock = sn::repo_lock(&top).await;
     let from = len(&hub).await;
     let h2 = hub.clone();
@@ -377,7 +413,7 @@ done
     let from = len(&hub).await;
     assert_eq!(rpc(&hub, "turn.start", json!({"thread":T1,"text":"edit the board, hold"})).await["ok"], true);
     wait_file(&work.join("seen.log")).await;
-    let top = sn::top_of(&work.to_string_lossy()).await.unwrap();
+    let top = sn::top_of(&work.to_string_lossy()).await.unwrap().unwrap();
     let b = work.join("board.kicad_pcb").to_string_lossy().into_owned();
     let lock = sn::repo_lock(&top).await;
     let t0 = Instant::now();
@@ -432,7 +468,7 @@ done
     assert!(ag.turn_guard(T1).is_none());
 
     // Hold repo_lock so the late-guard path (`None` turn_guard) times out while its detached task awaits the lock.
-    let top = sn::top_of(&work.to_string_lossy()).await.unwrap();
+    let top = sn::top_of(&work.to_string_lossy()).await.unwrap().unwrap();
     let lock = sn::repo_lock(&top).await;
     let b = work.join("board.kicad_pcb").to_string_lossy().into_owned();
     let (done, mut finished) = tokio::sync::mpsc::unbounded_channel();
@@ -479,7 +515,7 @@ done
     }, |_| Cli::standin(&bin)).await;
     hub.commit(&json!({"$":"SettingSet","key":"snap.timeout.ms","value":"250","at":1700000002})).await.unwrap();
 
-    let top = sn::top_of(&work.to_string_lossy()).await.unwrap();
+    let top = sn::top_of(&work.to_string_lossy()).await.unwrap().unwrap();
     let lock = sn::repo_lock(&top).await;
     let from = len(&hub).await;
 
@@ -517,7 +553,7 @@ done
         base_log(w, 1, "")
     }, |_| Cli::standin(&bin)).await;
 
-    let top = sn::top_of(&work.to_string_lossy()).await.unwrap();
+    let top = sn::top_of(&work.to_string_lossy()).await.unwrap().unwrap();
     let lock = sn::repo_lock(&top).await;
     let from = len(&hub).await;
 

@@ -29,7 +29,7 @@ async fn filtered(n: &str, required: bool) -> (crate::plat::tmp::TempDir, String
         put(&d, p, t); fs::OpenOptions::new().write(true).open(d.join(p)).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60)).unwrap(); // older than the index: git need not read it again
     }
     git(&d, &["add", "."]); git(&d, &["commit", "-qm", "i"]); assert_eq!(git(&d, &["show", "HEAD:a.enc"]), "ENC:secret");
-    let top = top_of(&d.to_string_lossy()).await.unwrap(); snapshot(&top, "t", &snap_ref("t", 1), "m", true).await.unwrap(); (d, top)
+    let top = top_of(&d.to_string_lossy()).await.unwrap().unwrap(); snapshot(&top, "t", &snap_ref("t", 1), "m", true).await.unwrap(); (d, top)
 }
 fn a_turn(d: &Path) { put(d, "a.txt", "two\n"); fs::remove_file(d.join("gone.txt")).unwrap(); put(d, "new/new.txt", "n\n"); }
 
@@ -108,7 +108,7 @@ fn listed(d: &Path, r: &str) -> Vec<(String, String)> { serde_json::from_str(mes
 #[tokio::test] async fn a_snapshot_without_such_a_file_is_as_it_was() {
     for (what, conf, attr) in [("no filter", false, true), ("no file of the filter's", true, false)] {
         let d = crate::plat::tmp::dir("snap-plain"); git(&d, &["init", "-q", "-b", "main"]); if conf { git(&d, &["config", "filter.enc.clean", "sed 's/^/ENC:/'"]); }
-        put(&d, ".gitattributes", if attr { "*.enc filter=enc\n" } else { "*.none filter=enc\n" }); put(&d, "a.enc", "a\n"); git(&d, &["add", "."]); git(&d, &["commit", "-qm", "i"]); let top = top_of(&d.to_string_lossy()).await.unwrap(); let head = git(&d, &["rev-parse", "HEAD"]);
+        put(&d, ".gitattributes", if attr { "*.enc filter=enc\n" } else { "*.none filter=enc\n" }); put(&d, "a.enc", "a\n"); git(&d, &["add", "."]); git(&d, &["commit", "-qm", "i"]); let top = top_of(&d.to_string_lossy()).await.unwrap().unwrap(); let head = git(&d, &["rev-parse", "HEAD"]);
         snapshot(&top, "t", &snap_ref("t", 1), "m\n\nThread: x", true).await.unwrap(); assert_eq!(git(&d, &["rev-parse", &snap_ref("t", 1)]), head, "{what}");
         put(&d, "a.enc", "b\n"); let s = snapshot(&top, "t", &snap_ref("t", 2), "m\n\nThread: x", true).await.unwrap(); assert_eq!(message(&d, &s.reference), "m\n\nThread: x", "{what}"); assert_eq!(git(&d, &["rev-parse", &format!("{}^", s.reference)]), head, "{what}");
     }
@@ -145,7 +145,7 @@ fn listed(d: &Path, r: &str) -> Vec<(String, String)> { serde_json::from_str(mes
         let d = d.join(n); fs::create_dir(&d).unwrap(); git(&d, &["init", "-q", "-b", "main"]);
         for (p, t) in [(".gitattributes", "*.crlf text eol=crlf\n"), (".gitignore", "*.log\n"), ("a.txt", "one\n"), ("same.txt", "s\n"), ("t.crlf", "a\nb\n"), ("dir/deep/x", "x\n"), ("empty", ""), ("ünï code/f g", "n\n"), ("to-dir", "file\n"), ("to-file/x", "x\n"), ("run.sh", "#!/bin/sh\n")] { put(&d, p, t) }
         #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; fs::set_permissions(d.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap(); std::os::unix::fs::symlink("a.txt", d.join("link")).unwrap(); std::os::unix::fs::symlink("dir", d.join("dirlink")).unwrap(); }
-        git(&d, &["add", "."]); git(&d, &["commit", "-qm", "i"]); let top = top_of(&d.to_string_lossy()).await.unwrap(); snapshot(&top, "t", &snap_ref("t", 1), "m", true).await.unwrap();
+        git(&d, &["add", "."]); git(&d, &["commit", "-qm", "i"]); let top = top_of(&d.to_string_lossy()).await.unwrap().unwrap(); snapshot(&top, "t", &snap_ref("t", 1), "m", true).await.unwrap();
         put(&d, "a.txt", "two\n"); fs::remove_dir_all(d.join("dir")).unwrap(); put(&d, "empty", "no more"); fs::remove_file(d.join("to-dir")).unwrap(); put(&d, "to-dir/y", "y\n"); fs::remove_dir_all(d.join("to-file")).unwrap(); put(&d, "to-file", "f\n");
         put(&d, "new/one/f", "1\n"); put(&d, "new/kept.log", "ignored\n"); put(&d, "t.crlf", "a\nb\nc\n"); fs::remove_file(d.join("ünï code/f g")).unwrap();
         #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; fs::set_permissions(d.join("run.sh"), fs::Permissions::from_mode(0o644)).unwrap(); fs::remove_file(d.join("link")).unwrap(); put(&d, "link", "a file now\n"); fs::remove_file(d.join("dirlink")).unwrap(); put(&d, "dirlink/in", "in\n"); }
@@ -180,7 +180,7 @@ fn listed(d: &Path, r: &str) -> Vec<(String, String)> { serde_json::from_str(mes
 #[tokio::test] async fn a_name_that_changed_only_in_case_is_restored_with_its_file() {
     for (then, now) in [("README.md", "readme.md"), ("Docs/a", "docs/a"), ("caf\u{e9}.txt", "cafe\u{301}.txt")] { for edited in [false, true] {
         let d = crate::plat::tmp::dir("undo-case"); git(&d, &["init", "-q", "-b", "main"]); put(&d, then, "text\n"); put(&d, "other", "o\n"); git(&d, &["add", "."]); git(&d, &["commit", "-qm", "i"]);
-        let top = top_of(&d.to_string_lossy()).await.unwrap(); snapshot(&top, "t", &snap_ref("t", 1), "m", true).await.unwrap();
+        let top = top_of(&d.to_string_lossy()).await.unwrap().unwrap(); snapshot(&top, "t", &snap_ref("t", 1), "m", true).await.unwrap();
         // two steps, as a person must on such a disk; the folder on the way too
         let (a, b) = (then.split('/').next().unwrap(), now.split('/').next().unwrap()); fs::rename(d.join(a), d.join("between")).unwrap(); fs::rename(d.join("between"), d.join(b)).unwrap();
         if edited { put(&d, now, "new text\n") } git(&d, &["-c", "core.ignorecase=false", "-c", "core.precomposeunicode=false", "rm", "-q", "--cached", then]); git(&d, &["-c", "core.ignorecase=false", "-c", "core.precomposeunicode=false", "add", "."]); git(&d, &["commit", "-qm", "renamed"]);
@@ -194,13 +194,13 @@ fn listed(d: &Path, r: &str) -> Vec<(String, String)> { serde_json::from_str(mes
 /// Both spellings committed (made where they are two files): on a disk where they are one, removing one of them must not take the other.
 #[tokio::test] async fn a_file_is_not_removed_by_another_spelling_of_its_name() {
     let d = crate::plat::tmp::dir("undo-twins"); git(&d, &["init", "-q", "-b", "main"]); put(&d, "A.txt", "text\n"); git(&d, &["add", "."]); git(&d, &["commit", "-qm", "i"]);
-    let top = top_of(&d.to_string_lossy()).await.unwrap(); snapshot(&top, "t", &snap_ref("t", 1), "m", true).await.unwrap();
+    let top = top_of(&d.to_string_lossy()).await.unwrap().unwrap(); snapshot(&top, "t", &snap_ref("t", 1), "m", true).await.unwrap();
     if !d.join("a.txt").exists() { put(&d, "a.txt", "text\n") } let id = git(&d, &["rev-parse", "HEAD:A.txt"]); git(&d, &["-c", "core.ignorecase=false", "update-index", "--add", "--cacheinfo", &format!("100644,{id},a.txt")]); git(&d, &["commit", "-qm", "both"]);
     restore(&top, "t", &snap_ref("t", 1), "t", true).await.unwrap(); assert_eq!(disk(&d).into_iter().map(|f| (f.0, f.2)).collect::<Vec<_>>(), [("A.txt".to_string(), b"text\n".to_vec())]);
 }
 /// A big file under another spelling of a small one's name stays, and is named once.
 #[tokio::test] async fn a_big_file_is_left_whatever_the_case_of_its_name() {
-    let d = crate::plat::tmp::dir("undo-case-big"); git(&d, &["init", "-q", "-b", "main"]); put(&d, "Readme.bin", "small\n"); put(&d, "a.txt", "one\n"); git(&d, &["add", "."]); git(&d, &["commit", "-qm", "i"]); let top = top_of(&d.to_string_lossy()).await.unwrap(); snapshot(&top, "t", &snap_ref("t", 1), "m", true).await.unwrap();
+    let d = crate::plat::tmp::dir("undo-case-big"); git(&d, &["init", "-q", "-b", "main"]); put(&d, "Readme.bin", "small\n"); put(&d, "a.txt", "one\n"); git(&d, &["add", "."]); git(&d, &["commit", "-qm", "i"]); let top = top_of(&d.to_string_lossy()).await.unwrap().unwrap(); snapshot(&top, "t", &snap_ref("t", 1), "m", true).await.unwrap();
     let one = d.join("readme.bin").exists(); fs::rename(d.join("Readme.bin"), d.join("between")).unwrap(); fs::rename(d.join("between"), d.join("readme.bin")).unwrap();
     git(&d, &["-c", "core.ignorecase=false", "rm", "-q", "--cached", "Readme.bin"]); git(&d, &["-c", "core.ignorecase=false", "add", "."]); git(&d, &["commit", "-qm", "renamed"]); fs::OpenOptions::new().write(true).open(d.join("readme.bin")).unwrap().set_len(BIG + 1).unwrap(); put(&d, "a.txt", "two\n");
     let r = restore(&top, "t", &snap_ref("t", 1), "t", true).await.unwrap(); assert_eq!(r.left, ["readme.bin"]); assert_eq!(fs::metadata(d.join("readme.bin")).unwrap().len(), BIG + 1); assert_eq!(fs::read_to_string(d.join("a.txt")).unwrap(), "one\n");
@@ -210,7 +210,7 @@ fn listed(d: &Path, r: &str) -> Vec<(String, String)> { serde_json::from_str(mes
 #[cfg(windows)] #[tokio::test] async fn a_file_another_program_holds_open_ends_a_restore_with_every_file_as_it_was() {
     use std::os::windows::fs::OpenOptionsExt;
     let d = crate::plat::tmp::dir("undo-held"); git(&d, &["init", "-q", "-b", "main"]); for p in ["a.txt", "m/held.txt", "z.txt"] { put(&d, p, "one\n") } git(&d, &["add", "."]); git(&d, &["commit", "-qm", "i"]);
-    let top = top_of(&d.to_string_lossy()).await.unwrap(); snapshot(&top, "t", &snap_ref("t", 1), "m", true).await.unwrap(); for p in ["a.txt", "m/held.txt", "z.txt", "new.txt"] { put(&d, p, "two, longer\n") } let was = disk(&d);
+    let top = top_of(&d.to_string_lossy()).await.unwrap().unwrap(); snapshot(&top, "t", &snap_ref("t", 1), "m", true).await.unwrap(); for p in ["a.txt", "m/held.txt", "z.txt", "new.txt"] { put(&d, p, "two, longer\n") } let was = disk(&d);
     for committed in [false, true] {
         if committed { std::thread::sleep(std::time::Duration::from_millis(1100)); git(&d, &["add", "."]); git(&d, &["commit", "-qm", "two"]); } // git need not read it for the snapshot: the swap meets it
         let held = fs::OpenOptions::new().read(true).share_mode(0).open(d.join("m/held.txt")).unwrap(); let e = restore(&top, "t", &snap_ref("t", 1), "t", true).await.unwrap_err(); drop(held);
@@ -222,7 +222,7 @@ fn listed(d: &Path, r: &str) -> Vec<(String, String)> { serde_json::from_str(mes
 /// A project where a restore of turn 1 has every kind of step: a changed file, a new, a removed one, a file for a folder and back, a link, one that can be run.
 async fn every_kind(d: &Path) -> String {
     git(d, &["init", "-q", "-b", "main"]); for (p, t) in [(".gitignore", "*.log\n"), ("a.txt", "one\n"), ("gone/deep/g", "g\n"), ("to-dir", "file\n"), ("to-file/x", "x\n"), ("README.md", "r\n"), ("same", "s\n")] { put(d, p, t) }
-    git(d, &["add", "."]); git(d, &["commit", "-qm", "i"]); let top = top_of(&d.to_string_lossy()).await.unwrap(); snapshot(&top, "t", &snap_ref("t", 1), "m", true).await.unwrap();
+    git(d, &["add", "."]); git(d, &["commit", "-qm", "i"]); let top = top_of(&d.to_string_lossy()).await.unwrap().unwrap(); snapshot(&top, "t", &snap_ref("t", 1), "m", true).await.unwrap();
     put(d, "a.txt", "two\n"); fs::remove_dir_all(d.join("gone")).unwrap(); fs::remove_file(d.join("to-dir")).unwrap(); put(d, "to-dir/y", "y\n"); fs::remove_dir_all(d.join("to-file")).unwrap(); put(d, "to-file", "f\n"); put(d, "new/n", "n\n"); put(d, "new/kept.log", "ignored\n");
     fs::rename(d.join("README.md"), d.join("between")).unwrap(); fs::rename(d.join("between"), d.join("readme.md")).unwrap(); #[cfg(unix)] std::os::unix::fs::symlink("a.txt", d.join("link")).unwrap();
     top
@@ -305,7 +305,7 @@ fn cut_here(top: &str) -> Option<(String, usize)> { super::super::swap::cut(Path
 #[cfg(target_os = "linux")] #[tokio::test] async fn a_restore_on_a_full_disk_is_whole_or_nothing() {
     if let Ok(d) = std::env::var("BP_FULL_DISK") {
         let d = Path::new(&d); let big = "a line that packs well\n".repeat(50_000); git(d, &["init", "-q", "-b", "main"]); put(d, "a.txt", "one\n"); put(d, "big", &big); put(d, "gone", "g\n"); git(d, &["add", "."]); git(d, &["commit", "-qm", "i"]);
-        let top = top_of(&d.to_string_lossy()).await.unwrap(); snapshot(&top, "t", &snap_ref("t", 1), "m", true).await.unwrap(); let (mut no, mut yes) = (0, 0);
+        let top = top_of(&d.to_string_lossy()).await.unwrap().unwrap(); snapshot(&top, "t", &snap_ref("t", 1), "m", true).await.unwrap(); let (mut no, mut yes) = (0, 0);
         for room in [0usize, 8, 40, 100, 300, 700, 1000, 1100, 1200, 1300, 1500, 2500] {
             put(d, "a.txt", "two\n"); put(d, "big", "small\n"); let _ = fs::remove_file(d.join("gone")); put(d, "new", "n\n"); let was = disk(d);
             // filled up to the last page, then `room` KB given back
@@ -369,7 +369,7 @@ fn said(e: String) -> Result<(), String> { if e.is_empty() { Ok(()) } else { Err
 async fn random_work(seed: u64, steps: usize, revert: bool) -> (usize, usize, usize, usize) {
     let t = crate::plat::tmp::dir("undo-random"); let (a, b) = (t.join("here"), t.join("before")); let mut r = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1); let (mut n, mut case, mut no, mut kept) = (0, 0, 0, 0); let mut log: Vec<String> = vec![];
     for d in [&a, &b] { fs::create_dir(d).unwrap(); git(d, &["init", "-q", "-b", "main"]); put(d, ".gitattributes", "*.crlf text eol=crlf\n"); put(d, "a.txt", "one\n"); try_git(d, &["add", "."]); try_git(d, &["commit", "-qm", "i"]); }
-    let (ta, tb) = (top_of(&a.to_string_lossy()).await.unwrap(), top_of(&b.to_string_lossy()).await.unwrap()); let ignores = a.join("A.TXT").exists(); let mut turns = 0;
+    let (ta, tb) = (top_of(&a.to_string_lossy()).await.unwrap().unwrap(), top_of(&b.to_string_lossy()).await.unwrap().unwrap()); let ignores = a.join("A.TXT").exists(); let mut turns = 0;
     for s in 0..steps {
         for _ in 0..1 + r.roll(4) { log.push(work(&mut r, [&a, &b]).into()) } assert_eq!(disk(&a), disk(&b), "seed {seed} step {s}: the work itself {log:?}");
         if turns == 0 || r.roll(3) == 0 { let (x, y) = (mark(&ta, turns + 1, revert).await, mark(&tb, turns + 1, revert).await); assert_eq!(x.is_ok(), y.is_ok(), "seed {seed} step {s}: {log:?}\nhere {x:?}\nbefore {y:?}"); if x.is_ok() { turns += 1; log.push(format!("SNAPSHOT {turns}")) } continue }
@@ -441,7 +441,7 @@ async fn random_part(seeds: std::ops::Range<u64>, steps: usize, revert: bool) {
     for n in ["now", "before"] {
         let d = d.join(n); fs::create_dir(&d).unwrap(); git(&d, &["init", "-q", "-b", "main"]);
         for (p, t) in [(".gitattributes", "*.crlf text eol=crlf\n"), (".gitignore", "*.log\n"), ("a.txt", "one\n"), ("same.txt", "s\n"), ("t.crlf", "a\r\nb\r\n"), ("dir/deep/x", "x\n"), ("to-dir", "file\n"), ("to-file/x", "x\n"), ("ünï/f g", "n\n")] { put(&d, p, t) }
-        git(&d, &["add", "."]); git(&d, &["commit", "-qm", "i"]); let top = top_of(&d.to_string_lossy()).await.unwrap(); git::checkpoint_capture(&top, "t", 0).await.unwrap();
+        git(&d, &["add", "."]); git(&d, &["commit", "-qm", "i"]); let top = top_of(&d.to_string_lossy()).await.unwrap().unwrap(); git::checkpoint_capture(&top, "t", 0).await.unwrap();
         put(&d, "a.txt", "two\n"); fs::remove_dir_all(d.join("dir")).unwrap(); fs::remove_file(d.join("to-dir")).unwrap(); put(&d, "to-dir/y", "y\n"); fs::remove_dir_all(d.join("to-file")).unwrap(); put(&d, "to-file", "f\n"); put(&d, "new/one", "1\n"); put(&d, "new/kept.log", "ignored\n"); put(&d, "t.crlf", "c\r\n"); fs::remove_file(d.join("ünï/f g")).unwrap();
         if n == "now" { assert_eq!(git::checkpoint_revert(&top, "t", 0).await, "") } else {
             let idx = d.join(".git/old").to_string_lossy().into_owned(); fs::copy(d.join(".git/index"), &idx).unwrap(); ok(g(&top, Some(&idx), &["add", "-A"]).await, "add").unwrap();
@@ -455,7 +455,7 @@ async fn random_part(seeds: std::ops::Range<u64>, steps: usize, revert: bool) {
 /// Only the case of a name differs: `/restore` has the cases, a revert goes the same way.
 #[tokio::test] async fn a_revert_keeps_a_file_whose_name_changed_only_in_case() {
     for (then, now) in [("README.md", "readme.md"), ("Docs/a", "docs/a"), ("caf\u{e9}.txt", "cafe\u{301}.txt")] { for edited in [false, true] {
-        let d = crate::plat::tmp::dir("revert-case"); git(&d, &["init", "-q", "-b", "main"]); put(&d, then, "text\n"); git(&d, &["add", "."]); git(&d, &["commit", "-qm", "i"]); let top = top_of(&d.to_string_lossy()).await.unwrap(); git::checkpoint_capture(&top, "t", 0).await.unwrap();
+        let d = crate::plat::tmp::dir("revert-case"); git(&d, &["init", "-q", "-b", "main"]); put(&d, then, "text\n"); git(&d, &["add", "."]); git(&d, &["commit", "-qm", "i"]); let top = top_of(&d.to_string_lossy()).await.unwrap().unwrap(); git::checkpoint_capture(&top, "t", 0).await.unwrap();
         let (a, b) = (then.split('/').next().unwrap(), now.split('/').next().unwrap()); fs::rename(d.join(a), d.join("between")).unwrap(); fs::rename(d.join("between"), d.join(b)).unwrap(); if edited { put(&d, now, "new text\n") }
         git(&d, &["-c", "core.ignorecase=false", "-c", "core.precomposeunicode=false", "rm", "-q", "--cached", then]); git(&d, &["-c", "core.ignorecase=false", "-c", "core.precomposeunicode=false", "add", "."]); git(&d, &["commit", "-qm", "renamed"]);
         assert_eq!(git::checkpoint_revert(&top, "t", 0).await, ""); assert_eq!(fs::read_to_string(d.join(then)).ok().as_deref(), Some("text\n"), "{then}, edited {edited}"); assert_eq!(disk(&d).iter().filter(|f| f.1 != "dir").count(), 1); assert!(!left(&d));
@@ -473,7 +473,7 @@ async fn random_part(seeds: std::ops::Range<u64>, steps: usize, revert: bool) {
 /// A file a sparse checkout leaves out: untouched while the turn has the same text, else written or removed, and nothing at all when the person changed it on disk.
 #[tokio::test] async fn a_revert_treats_a_file_the_checkout_leaves_out_as_git_does() {
     for (on_disk, now, then) in [(None, "new\n", "old\n"), (Some("new\n"), "new\n", "old\n"), (Some("mine, longer\n"), "new\n", "old\n"), (Some("mine, longer\n"), "same\n", "same\n"), (None, "new\n", ""), (Some("new\n"), "new\n", ""), (Some("mine, longer\n"), "new\n", "")] {
-        let d = crate::plat::tmp::dir("revert-sparse"); git(&d, &["init", "-q", "-b", "main"]); put(&d, "a.txt", "one\n"); if !then.is_empty() { put(&d, "sub/c", then) } git(&d, &["add", "."]); git(&d, &["commit", "-qm", "i"]); let top = top_of(&d.to_string_lossy()).await.unwrap(); git::checkpoint_capture(&top, "t", 0).await.unwrap();
+        let d = crate::plat::tmp::dir("revert-sparse"); git(&d, &["init", "-q", "-b", "main"]); put(&d, "a.txt", "one\n"); if !then.is_empty() { put(&d, "sub/c", then) } git(&d, &["add", "."]); git(&d, &["commit", "-qm", "i"]); let top = top_of(&d.to_string_lossy()).await.unwrap().unwrap(); git::checkpoint_capture(&top, "t", 0).await.unwrap();
         put(&d, "a.txt", "two\n"); if now != then { put(&d, "sub/c", now) } git(&d, &["add", "."]); git(&d, &["commit", "-qm", "j"]); git(&d, &["update-index", "--skip-worktree", "sub/c"]);
         match on_disk { None => fs::remove_file(d.join("sub/c")).unwrap(), Some(t) if t != now => put(&d, "sub/c", t), _ => {} }
         let was = disk(&d); let e = git::checkpoint_revert(&top, "t", 0).await; let has = fs::read_to_string(d.join("sub/c")).ok(); let at = format!("{on_disk:?} {now:?} {then:?}: {e}");
@@ -485,7 +485,7 @@ async fn random_part(seeds: std::ops::Range<u64>, steps: usize, revert: bool) {
 #[tokio::test] async fn a_revert_keeps_what_is_in_the_place_of_something_left_out() {
     // (left out, what is there now, the turn has it, the revert is done)
     for (left, there, had, done) in [("file", "folder", true, false), ("file", "folder", false, false), ("submodule", "file", false, true), ("submodule", "file", true, false), ("submodule", "folder", false, true)] {
-        let d = crate::plat::tmp::dir("revert-place"); git(&d, &["init", "-q", "-b", "main"]); put(&d, "a.txt", "one\n"); if had { put(&d, "p", "old\n") } git(&d, &["add", "."]); git(&d, &["commit", "-qm", "i"]); let top = top_of(&d.to_string_lossy()).await.unwrap(); git::checkpoint_capture(&top, "t", 0).await.unwrap();
+        let d = crate::plat::tmp::dir("revert-place"); git(&d, &["init", "-q", "-b", "main"]); put(&d, "a.txt", "one\n"); if had { put(&d, "p", "old\n") } git(&d, &["add", "."]); git(&d, &["commit", "-qm", "i"]); let top = top_of(&d.to_string_lossy()).await.unwrap().unwrap(); git::checkpoint_capture(&top, "t", 0).await.unwrap();
         put(&d, "a.txt", "two\n"); wipe(&d.join("p")); if left == "file" { put(&d, "p", "new\n") } else { put(&d, "p/m", "m\n"); let m = d.join("p"); git(&m, &["init", "-q", "-b", "main"]); git(&m, &["add", "."]); git(&m, &["commit", "-qm", "m"]); }
         try_git(&d, &["add", "."]); git(&d, &["commit", "-qm", "j"]); git(&d, &["update-index", "--skip-worktree", "p"]); wipe(&d.join("p")); if there == "file" { put(&d, "p", "mine\n") } else { fs::create_dir(d.join("p")).unwrap() }
         let was = disk(&d); let e = git::checkpoint_revert(&top, "t", 0).await; let at = format!("{left} {there} {had}: {e}");
@@ -497,7 +497,7 @@ async fn random_part(seeds: std::ops::Range<u64>, steps: usize, revert: bool) {
 #[tokio::test] async fn a_revert_leaves_the_folder_of_a_submodule() {
     for now in ["p/x", "P"] {
         let d = crate::plat::tmp::dir("revert-sub"); git(&d, &["init", "-q", "-b", "main"]); put(&d, "a.txt", "one\n"); put(&d, "p/m", "m\n"); let m = d.join("p"); git(&m, &["init", "-q", "-b", "main"]); git(&m, &["add", "."]); git(&m, &["commit", "-qm", "m"]);
-        try_git(&d, &["add", "."]); git(&d, &["commit", "-qm", "i"]); let top = top_of(&d.to_string_lossy()).await.unwrap(); git::checkpoint_capture(&top, "t", 0).await.unwrap(); let id = git(&d, &["rev-parse", "HEAD:p"]);
+        try_git(&d, &["add", "."]); git(&d, &["commit", "-qm", "i"]); let top = top_of(&d.to_string_lossy()).await.unwrap().unwrap(); git::checkpoint_capture(&top, "t", 0).await.unwrap(); let id = git(&d, &["rev-parse", "HEAD:p"]);
         wipe(&m); git(&d, &["rm", "-q", "--cached", "p"]); put(&d, "a.txt", "two\n"); if now == "P" { fs::create_dir(d.join("P")).unwrap(); git(&d, &["update-index", "--add", "--cacheinfo", &format!("160000,{id},P")]); } else { put(&d, now, "x\n"); }
         assert_eq!(git::checkpoint_revert(&top, "t", 0).await, "", "{now}"); assert_eq!(fs::read_to_string(d.join("a.txt")).unwrap(), "one\n", "{now}"); assert!(d.join("p").is_dir() && fs::read_dir(d.join("p")).unwrap().next().is_none(), "{now}: {:?}", disk(&d));
     }

@@ -1119,6 +1119,8 @@ impl Agents {
 async fn remake_folder(cwd: &str, root: &str) -> Result<(), String> {
     let p = std::path::Path::new(cwd);
     if cwd.is_empty() { return Err("the thread has no folder".into()) }
+    // asked first: starting an agent in a folder that does not answer would hold this thread, and with it every start and every read of the environment
+    for d in [root, cwd] { if std::path::Path::new(d).is_absolute() { crate::files::reach::ask(d).await?; } }
     if let Some(why) = folder_gone(cwd, root) { return Err(why) }
     if p.is_dir() { return Ok(()) }
     if !crate::copy::on() && !root.is_empty() && std::path::Path::new(root).join(".git").exists() {

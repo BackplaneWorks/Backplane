@@ -23,7 +23,7 @@ pub fn start(hub: &Arc<Hub>) {
             let roots: Vec<PathBuf> = { let Some(h) = hub.upgrade() else { return }; let m = h.model().await; super::share::projects_of(&m).into_iter().map(|p| p.1).collect() };
             let mut seen = std::collections::HashSet::new(); let mut gone = (0, 0);
             for root in roots {
-                let Some(d) = git::dirs_of(&root.to_string_lossy()).await else { continue };
+                let Ok(Some(d)) = git::dirs_of(&root.to_string_lossy()).await else { continue };
                 if !seen.insert(d.common.clone()) { continue }
                 for gd in git_dirs(Path::new(&d.common)) { loop {
                     // one checkout at a time, and only while no snapshot is being made

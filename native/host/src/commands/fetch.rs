@@ -88,6 +88,7 @@ fn join(top: &str, gitdir: &str, common: &str, name: &str, commit: &str, lim: Li
 async fn fetch(top: &str, name: &str, end: Duration) -> Option<i32> {
     if git::write_refused(crate::copy::on(), true, "git").is_some() { return None }
     let null = std::process::Stdio::null;
+    if !crate::files::reach::ask(top).await.unwrap_or(false) { return None } // (a start in a folder that does not answer holds the hub)
     let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, "sh");
     c.args(["-c", &format!("{SAFE}{FETCH}"), "sh", name]).current_dir(top).envs(git::GIT_ENV).stdin(null()).stdout(null()).stderr(null()).kill_on_drop(true);
     ScopedGroup::prepare(&mut c);

@@ -45,6 +45,8 @@ fn budget(n: usize) -> usize { n * 4 + 96 }
 pub const ALL: u64 = u64::MAX;
 
 struct Shell { pid: i32, pty: Arc<pty::Pty> }
+/// A shell's folder answers, or the words that it does not (files/reach.rs): a start in one that does not would hold a hub worker.
+async fn there(cwd: &str) -> Result<(), String> { if cwd.is_empty() { return Ok(()) } crate::files::reach::ask(cwd).await.map(|_| ()).map_err(|s| s.to_string()) }
 /// One terminal's screen and its stream: `gen` names this run of it (a new process or a screen read back from disk is a new one), `off` is how many
 /// bytes it printed in this run, `ring` the newest of them (at most RING), so a client that held up to an offset takes only what came after (stream.rs).
 struct Screen { title: String, vt: Vt, seen: bool, state: String, pid: i32, gen: u64, off: u64, ring: std::collections::VecDeque<u8>, dirty: bool, cwd: String, at: u64 }
@@ -368,6 +370,9 @@ impl Terms {
     // ---- the requests (TOpen, TIn, TSize) ----
     pub async fn open_shell(self: &Arc<Self>, thread: &str, cols: u16, rows: u16) {
         let (cols, rows) = (cols.clamp(1, vt::MAX_COLS as u16), rows.clamp(1, vt::MAX_ROWS as u16));
+        // asked before the look below, not after it: whoever waited for the folder then finds the shell another opened
+        if !self.inner.lock().await.shells.contains_key(thread) { if let Err(s) = there(&self.cwd(thread).await).await {
+            self.send_to(ALL, frame(thread, Some(0), format!("[could not start a shell: {s}]\r\n").as_bytes(), None)); return } }
         { let mut g = self.inner.lock().await;
           if let Some(sh) = g.shells.get(thread) { sh.pty.resize(cols, rows); if let Some(sc) = g.screens.get_mut(thread) { sc.vt.resize(cols as usize, rows as usize) } return }
           if g.shells.len() >= MAX_SHELLS { drop(g); self.send_to(ALL, frame(thread, Some(0), b"[too many terminals are open]\r\n", None)); return } }
@@ -397,7 +402,7 @@ impl Terms {
     /// The entry is still logged and the person's own panel shell (`open_shell`) still opens, as in .
     pub async fn run_with(self: &Arc<Self>, copy: bool, key: &str, title: &str, cwd: &str, cmd: &str, cols: u32, rows: u32, again: bool) {
         if copy { return }
-        let (c, r) = (emb::cols(cols), emb::rows(rows));
+        let (c, r) = (emb::cols(cols), emb::rows(rows)); let there = there(cwd).await;
         { let mut g = self.inner.lock().await; let running = g.shells.contains_key(key); let has = running || g.screens.contains_key(key);
             if has && !again { return }
             if let Some(sh) = g.shells.remove(key) { sh.pty.hangup(); rail_say(&self.hub, &g); }
@@ -407,7 +412,7 @@ impl Terms {
         }
         self.send_to(ALL, frame(key, None, &[], Some((c as usize, r as usize))));
         let args = vec!["-lc".to_string(), emb::script(cmd, &self.shell)];
-        match self.launch(key, &self.shell, &args, cwd, c as u16, r as u16, title, false).await {
+        match match there { Ok(()) => self.launch(key, &self.shell, &args, cwd, c as u16, r as u16, title, false).await, Err(e) => Err(e) } {
             Ok(_) => {}
             Err(e) => { self.inner.lock().await.screens.insert(key.into(), Screen::new(title, Vt::new(c as usize, r as usize), false, "failed to start", 0, cwd));
                 self.send_to(ALL, frame(key, Some(0), format!("[could not start a shell: {e}]\r\n").as_bytes(), None)); }
@@ -477,6 +482,7 @@ impl Terms {
     /// A new shell of its own for a client (a phone's Terminals list): key `s:<project>:<n>` (`s::<n>` for the hub's home folder), in `cwd`.
     pub async fn new_shell(self: &Arc<Self>, project: &str, cwd: &str, cols: u16, rows: u16) -> Result<String, String> {
         let (cols, rows) = (cols.clamp(1, vt::MAX_COLS as u16), rows.clamp(1, vt::MAX_ROWS as u16));
+        there(cwd).await?;
         if self.inner.lock().await.shells.len() >= MAX_SHELLS { return Err("too many terminals are open".into()) }
         let key = format!("s:{project}:{}", stream::gen());
         let title = std::path::Path::new(cwd).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "shell".into());
@@ -545,7 +551,9 @@ impl RpcHandler for TermRpc {
             // a quiet terminal is the hub's own (a sign-in driven from another machine): no client opens, types into or stops it
             if quiet(thread) || quiet(s(p, "key")) || machine_id(thread).is_some() || machine_id(s(p, "key")).is_some() { return vec![json!({"t":"reply","id":id,"ok":false,"error":"no such terminal"})] }
             match method {
-                "term.open" => { t.open_shell(thread, u(p, "cols", 80).min(1000) as u16, u(p, "rows", 24).min(1000) as u16).await; ok() }
+                "term.open" => { // the window's own loop runs this (wire/beside.rs): a folder that does not answer holds it a second, and the open ends by itself
+                    let (t, th, c, r) = (t.clone(), thread.to_string(), u(p, "cols", 80).min(1000) as u16, u(p, "rows", 24).min(1000) as u16);
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(1), tokio::spawn(async move { t.open_shell(&th, c, r).await })).await; ok() }
                 "term.input" => {
                     let bs: Vec<u8> = p.get("b").and_then(Value::as_array).map(|a| a.iter().take(MAX_INPUT).map(|x| x.as_u64().unwrap_or(0) as u8).collect()).unwrap_or_default();
                     if !bs.is_empty() { t.input(thread, bs).await; } ok()

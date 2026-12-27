@@ -100,7 +100,8 @@ fn ok(r: &Ran) -> Option<String> { (r.code == 0).then(|| r.out.trim().to_string(
 pub async fn capture(cwd: &str, name: &str) -> Option<String> {
     // a copy writes nothing in a real repository (step.sh through `sh` was refused there): no lock, no index, no ref
     if crate::copy::on() { return Some(String::new()) }
-    let d = git::dirs_of(cwd).await?;
+    // (a folder that does not answer has no step, and is not the script's to ask either)
+    let d = match git::dirs_of(cwd).await { Ok(d) => d?, Err(_) => return Some(String::new()) };
     // step.sh's top: as opened when that is the same folder (dirs_of), and its git dir spelled through that top too
     let gd = match d.common.strip_suffix("/.git") { Some(real) if d.common.starts_with(real) && !d.top.is_empty() && real != d.top && same_dir(real, &d.top) => format!("{}/.git", d.top), _ => d.common.clone() };
     let pd = d.git_dir.clone();

@@ -1124,6 +1124,10 @@ pub(super) async fn root_of(hub: &Arc<Hub>, thread: &str) -> Result<String, Valu
     if let Some((_, root)) = machines::far_root(hub, thread) { return Ok(root) }
     crate::files::root_of(hub, thread).await.map(|p| p.to_string_lossy().into_owned()).ok_or_else(|| err("that thread has no folder"))
 }
+/// The folder a thread's design is shown from, once it has answered (files/reach.rs): a silent one is an error in words, and no worker waits for it.
+pub(crate) async fn design_of(hub: &Arc<Hub>, thread: &str) -> Result<String, Value> {
+    crate::files::reach::design_root(&root_of(hub, thread).await?).await.map_err(|s| err(&s.to_string()))
+}
 /// A reply's `result`, or its error.
 // File contents and diffs can be large. Transfer the owned payload out of its envelope.
 fn result(mut r: Value) -> Value { r.get_mut("result").map(Value::take).unwrap_or_else(|| json!({})) }
@@ -1134,14 +1138,17 @@ fn entries_of(text: &str) -> Vec<Value> {
 }
 async fn viewer_files(hub: &Hub, thread: &str, root: &str) -> Value {
     use crate::files::kicad::{boards, gerber, histsteps, project};
-    let f = project::read(root);
-    let default = boards::default_board(root, &f.pcb);
+    let r = root.to_string();
+    let (f, default, list, eb, gerbers) = crate::files::reach::blocking(move || {
+        let f = project::read(&r);
+        let default = boards::default_board(&r, &f.pcb);
+        let list = boards::pick(&boards::find(std::path::Path::new(&r)), &default);
+        (f, default, list, project::backends(&r), gerber::has_gerbers(std::path::Path::new(&r)))
+    }).await;
     let default = default.as_str();
-    let list = boards::pick(&boards::find(std::path::Path::new(root)), default);
-    let eb = project::backends(root);
     let active = histsteps::active_board(hub, thread, root, &list).await;
     json!({"root":root,"pro":f.pro,"pcb":f.pcb,"sch":f.sch,"cad":eb.active,"edaBackends":eb.available,
-        "sexcrandr":true,"boards":machines::board_rows(root, &list, default),"activeBoard":active,"hasGerbers":gerber::has_gerbers(std::path::Path::new(root))})
+        "sexcrandr":true,"boards":machines::board_rows(root, &list, default),"activeBoard":active,"hasGerbers":gerbers})
 }
 
 async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: bool) -> Option<Result<Value, Value>> {
@@ -1178,14 +1185,14 @@ async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: b
             // `boards`: the project's boards for the viewer's picker (two or more; the desktop's Boards menu, `boards.list`), each with the files its pages watch
             // the design's folder: the main checkout for a hardware project's thread with a code worktree (which holds no board), as boards.list reads it
             "viewer.files" => {
-                let root = crate::files::kicad::canonical::design_root(&root_of(hub, th).await?);
+                let root = design_of(hub, th).await?;
                 Ok(viewer_files(hub, th, &root).await)
             }
             "viewer.eda" => {
                 if machines::is_far(th) { return Err(err("switching EDA backend on another machine is not supported yet")) }
                 let backend = s(p, "backend");
                 if !matches!(backend, "" | "auto" | "kicad" | "tscircuit") { return Err(err("Choose auto, kicad or tscircuit")) }
-                let root = crate::files::kicad::canonical::design_root(&root_of(hub, th).await?);
+                let root = design_of(hub, th).await?;
                 let key = format!("{}{root}", crate::files::kicad::project::PROJECT_SETTING_PREFIX);
                 rpc(hub, c, "setting.set", json!({"key": key, "value": backend})).await?;
                 Ok(viewer_files(hub, th, &root).await)
@@ -1198,7 +1205,7 @@ async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: b
                 // the design's folder, as viewer.files answers it: a hardware thread working in a code worktree has no board there
                 let raw_kind = s(p, "kind"); let raw_path = s(p, "path");
                 if raw_kind == "gerbers" && machines::is_far(th) { return Err(err("Gerbers of a project on another machine are not shown yet")) }
-                let root = crate::files::kicad::canonical::design_root(&root_of(hub, th).await?);
+                let root = design_of(hub, th).await?;
                 if raw_path.split('/').any(|x| x == "..") || raw_path.contains('\0') { return Err(err("that path is not in this project")) }
                 let (kind, path) = if raw_kind == "gerbers" {
                     if !raw_path.is_empty() { return Err(err("that path is not in this project")) }
@@ -1282,7 +1289,7 @@ async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: b
                         json!({"board": false, "schematic": false, "mech": false, "gerbers": false}),
                     )
                 } else {
-                    let root = crate::files::kicad::canonical::design_root(&root_of(hub, th).await?);
+                    let root = design_of(hub, th).await?;
                     let src = crate::present::viewer::rail_sources(&root);
                     (
                         rail(RailInput { board: src.board, schematic: src.schematic, mech: src.mech, gerbers: src.gerbers, simulation: false, altium: src.altium, page, diff, no_project: false,
@@ -1320,7 +1327,7 @@ async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: b
                 Ok(json!({"refs":crate::present::viewer::ref_rows(s(&r, "refs")).into_iter().map(|(kind, label, commit)| json!({"kind":kind,"label":label,"commit":commit})).collect::<Vec<_>>()}))
             }
             "viewer.compare" => {
-                let root = crate::files::kicad::canonical::design_root(&root_of(hub, th).await?); let (kind, commit, file) = (s(p, "kind"), s(p, "commit"), s(p, "path"));
+                let root = design_of(hub, th).await?; let (kind, commit, file) = (s(p, "kind"), s(p, "commit"), s(p, "path"));
                 if !matches!(kind, "board" | "schematic") { return Err(err("only a board or a schematic compares")) }
                 if file.split('/').any(|x| x == "..") || file.contains(['\0', '\n', '\t']) { return Err(err("that path is not in this project")) }
                 let r = result(rpc(hub, c, "history.refs", json!({"thread":th})).await?);

@@ -770,7 +770,7 @@ impl crate::agents::mcp::ToolSet for Tools {
     fn call<'a>(&'a self, thread: &'a str, name: &'a str, a: &'a Value) -> crate::api::Fut<'a, (bool, Value)> {
         Box::pin(async move {
             let Some(r) = crate::files::root_of(&self.0, thread).await else { return (false, json!({"error": "this thread has no project folder"})) };
-            let root = PathBuf::from(crate::files::kicad::canonical::design_root(&r.to_string_lossy()));
+            let root = match crate::files::reach::design_root(&r.to_string_lossy()).await { Ok(r) => PathBuf::from(r), Err(s) => return (false, json!({"error": s.to_string()})) };
             if name == GERBER_VERIFY {
                 let path = a.get("path").and_then(Value::as_str);
                 let netlist = a.get("netlist").and_then(Value::as_str);

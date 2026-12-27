@@ -143,6 +143,18 @@ async fn collect_pty(mut sp: pty::Spawned) -> (String, i32) {
     // the person's own panel shell still opens, as in (TermOp is allowed on a copy)
     t.open_shell("t1", 80, 24).await; assert_eq!(t.shell_count().await, 1); t.kill("t1").await;
 }
+/// A terminal in a folder that does not answer says so and starts nothing; once the folder is back it opens, and there is one shell however many asked.
+#[tokio::test] async fn a_terminal_in_a_silent_folder_says_so_and_holds_nobody() {
+    use crate::files::reach::{ask, tests::{silence, WAIT}, Silent};
+    let (hub, _home, work) = hub_in("silent").await; let t = get(&hub).unwrap(); let rx = Tap::new(&hub, 1); let dir = work.to_string_lossy().into_owned(); let words = Silent(dir.clone()).to_string();
+    let quiet = silence(&dir); let t0 = Instant::now(); assert_eq!(rpc(&hub, "term.open", json!({"thread":"t1"})).await["ok"], true); assert!(t0.elapsed() < WAIT / 2, "the window's loop goes on: {:?}", t0.elapsed());
+    let t0 = Instant::now(); let (a, b, c, _) = tokio::join!(t.open_shell("t1", 80, 24), t.new_shell("p1", &dir, 80, 24), t.run_with(false, "x:t1:s", "T", &dir, "true", 40, 5, false),
+        async { tokio::time::sleep(Duration::from_millis(50)).await; assert!(t0.elapsed() < WAIT / 2, "the one thread of this test went on: {:?}", t0.elapsed()) });
+    let _: ((), ()) = (a, c); assert_eq!(b.unwrap_err(), words); assert_eq!(t.shell_count().await, 0);
+    let (mut got, mut resets) = (vec![], vec![]); assert!(wait(5, || { drain(&rx, "t1", &mut got, &mut resets); String::from_utf8_lossy(&got).contains(&words) }).await, "{}", String::from_utf8_lossy(&got));
+    drop(quiet); while ask(&dir).await.is_err() { tokio::time::sleep(Duration::from_millis(5)).await }
+    tokio::join!(t.open_shell("t1", 80, 24), t.open_shell("t1", 80, 24), t.open_shell("t1", 80, 24)); assert_eq!(t.shell_count().await, 1); t.kill("t1").await;
+}
 #[tokio::test] async fn dropping_a_terminal_ends_its_reader_and_a_program_that_ignores_the_hangup_is_killed() {
     let (hub, _home, _work) = hub_in("force").await; let t = get(&hub).unwrap();
     let (_, o) = tools::call(&hub, "t1", "terminal_open", &json!({"command":"trap '' HUP; echo up; while true; do sleep 1; done"})).await.unwrap(); let key = emb::key("t1", o["id"].as_str().unwrap());

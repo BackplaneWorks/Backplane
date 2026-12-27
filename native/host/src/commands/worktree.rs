@@ -179,7 +179,7 @@ async fn job(copy: bool, hub: Arc<Hub>, fold: Option<Arc<tokio::sync::Mutex<supe
         let mut r = if copy { "skip: not a git repository".to_string() } else { thread_wt_say(&root, carry, &branch, &opts.base, &mut late, &|what| if let Some(m) = &making { m.copies(what) }).await };
         if mode == "fork" && !git::failed(&r) && !r.starts_with("skip: ") {
             let n = git::checkpoint_count(&r, &src).await;
-            if n > 0 { let _ = git::checkpoint_revert(&r, &src, n - 1).await; }
+            if n > 0 { let (c, t) = (r.clone(), src.clone()); let _ = crate::files::reach::apart(&r, move || async move { git::checkpoint_revert(&c, &t, n - 1).await }).await; }
         }
         if r.starts_with("skip: ") || git::failed(&r) {
             let (tone, why) = if r.starts_with("skip: ") { (if mode == "worktree" { "error" } else { "info" }, r[6..].to_string()) } else { r = r.trim().to_string(); ("error", r.clone()) };

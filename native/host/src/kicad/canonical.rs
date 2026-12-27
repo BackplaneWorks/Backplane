@@ -188,6 +188,7 @@ pub fn hardware_cached(root: &str) -> bool {
 /// Where a thread's design is shown and opened: the main checkout for a hardware project, even
 /// when `root` is the thread's code worktree; any other folder as it is.
 pub fn design_root(root: &str) -> String {
+    #[cfg(test)] crate::files::reach::tests::held(root);
     let m = main_of(root);
     if m != root && hardware_cached(&m) { m } else { root.to_string() }
 }
@@ -615,7 +616,7 @@ pub async fn push_upstream(top: &str, branch: &str) -> String {
     let up = upstream(top, branch).await;
     if up.is_empty() { return up }
     let (remote, rb) = up.split_once('/').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or_default();
-    let _one = crate::files::git::push_lock(top).await;
+    let _one = match crate::files::git::push_lock(top).await { Ok(l) => l, Err(s) => return format!("not pushed: {s}") };
     let p = crate::files::git::push(top, &["push", "-q", &remote, &format!("{branch}:{rb}")]).await;
     if p.code == 0 { up } else { format!("not pushed: {}", p.out.trim().lines().last().unwrap_or("")) }
 }

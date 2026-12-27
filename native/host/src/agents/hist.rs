@@ -2,7 +2,7 @@
 //! thread's KiCad files are snapshotted (files::git::step_capture, the files stream's port of Git.step.capture); a change is logged in the
 //! thread as an Act of tone "step" whose summary is the step's record. Turn checkpoints (Git checkpoint0 / checkpoint) go through
 //! files::git too. Everything here runs off the actor, in the background; nothing is waited for.
-use crate::files::git as fgit;
+use crate::files::{git as fgit, reach};
 use serde_json::{json, Value};
 
 /// SFile.pairs: git's -z output, status then path, a NUL after each.
@@ -27,10 +27,10 @@ pub fn design_dir(cwd: &str) -> String { crate::files::kicad::canonical::design_
 /// StepJob.run: one capture, logged as an Act when something changed.
 pub async fn step(hub: std::sync::Arc<crate::hub::Hub>, thread: String, cwd: String, entry: String, home: String, when: &str) {
     if cwd.is_empty() || crate::copy::on() { return } // a copy runs no git that writes (Copy.git.reads): no hidden refs, no .backplane/history.git in a real folder
-    let design_cwd = design_dir(&cwd);
     let reg = format!("{home}/history.trusted");
     if let Some(old) = crate::import014::source(std::path::Path::new(&home)) { adopt(&reg, &old.join("history.trusted")) }
-    let out = fgit::step_capture(&design_cwd, &thread, &reg).await;
+    let t = thread.clone();
+    let Ok(out) = reach::apart(&cwd.clone(), move || async move { fgit::step_capture(&design_dir(&cwd), &t, &reg).await }).await else { return };
     let rec = record(&out, &entry, when); if rec.is_empty() { return }
     let commit = out.split('\n').next().unwrap_or("").trim().to_string();
     let _ = hub.commit(&json!({"$":"ActivityLogged","thread":thread,"act":format!("step:{commit}"),"tone":"step","kind":"kicad","summary":rec,"at":super::now_s()})).await;
@@ -51,12 +51,19 @@ pub fn adopt(reg: &str, old: &std::path::Path) {
 /// design files (agents/design.rs: the worktree's main checkout is its folder), else its folder.
 pub async fn code_dir(hub: &crate::hub::Hub, th: &str, cwd: &str) -> String {
     let wt = { let m = hub.model().await; m.threads.get(th).map(|t| t.worktree.clone()).unwrap_or_default() };
-    if !wt.is_empty() && wt != cwd && crate::files::kicad::canonical::main_of(&wt) == cwd && std::path::Path::new(&wt).is_dir() { wt } else { cwd.to_string() }
+    if !wt.is_empty() && wt != cwd && crate::files::kicad::canonical::main_of(&wt) == cwd && crate::files::reach::ask(&wt).await.unwrap_or(true) { wt } else { cwd.to_string() }
 }
 /// GitJob checkpoint0: a new thread's first turn is checkpoint 0 (inside a git repository only).
-pub async fn checkpoint0(cwd: String, thread: String) { if cwd.is_empty() || crate::copy::on() || !fgit::is_repo(&cwd).await { return } if fgit::checkpoint_count(&cwd, &thread).await == 0 { let _ = fgit::checkpoint_capture(&cwd, &thread, 0).await; } }
+/// Off the hub's workers, as every capture here: a folder that does not answer has none (the turn before it said so).
+pub async fn checkpoint0(cwd: String, thread: String) {
+    if cwd.is_empty() || crate::copy::on() { return }
+    let _ = reach::apart(&cwd.clone(), move || async move { if fgit::is_repo(&cwd).await.unwrap_or(false) && fgit::checkpoint_count(&cwd, &thread).await == 0 { let _ = fgit::checkpoint_capture(&cwd, &thread, 0).await; } }).await;
+}
 /// GitJob checkpoint: the work tree at a turn's end, as the next turn number.
-pub async fn checkpoint(cwd: String, thread: String) { if cwd.is_empty() || crate::copy::on() || !fgit::is_repo(&cwd).await { return } let _ = fgit::checkpoint_next(&cwd, &thread).await; }
+pub async fn checkpoint(cwd: String, thread: String) {
+    if cwd.is_empty() || crate::copy::on() { return }
+    let _ = reach::apart(&cwd.clone(), move || async move { if fgit::is_repo(&cwd).await.unwrap_or(false) { let _ = fgit::checkpoint_next(&cwd, &thread).await; } }).await;
+}
 
 #[cfg(test)]
 mod tests {

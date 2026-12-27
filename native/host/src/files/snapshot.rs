@@ -18,7 +18,7 @@
 //!
 //! Git runs with the hub's safe environment (no hooks, no repository filters: files/git.rs `SAFE`), through a private index, as
 //! Backplane (`AUTHOR`), so a machine where git was never told a name still gets its snapshots.
-use super::git::{self, Ran};
+use super::{git::{self, Ran}, reach::{self, Silent}};
 use std::path::Path;
 
 /// A file larger than this is left out of a snapshot (and named in its note).
@@ -86,12 +86,12 @@ fn ok(r: Ran, what: &str) -> Result<String, String> { if r.code == 0 { Ok(r.out.
 fn tree_ok(r: Ran) -> Result<String, String> { ok(r, "write-tree").map(|s| git::id_line(&s)) }
 
 /// The top of the repository `dir` is in, None when it is in none. Kept from the last time while nothing about it changed (`git::dirs_of`).
-pub async fn top_of(dir: &str) -> Option<String> {
-    if dir.is_empty() || !Path::new(dir).is_dir() { return None }
-    if let Some(d) = git::dirs_of(dir).await { return Some(d.real_top) }
+pub async fn top_of(dir: &str) -> Result<Option<String>, Silent> {
+    if dir.is_empty() || !reach::ask(dir).await? { return Ok(None) }
+    if let Some(d) = git::dirs_of(dir).await? { return Ok(Some(d.real_top)) }
     // no repository, or a git too old for all `dirs_of` asks
     let r = g_ro(dir, &["rev-parse", "--show-toplevel"]).await;
-    (r.code == 0 && !r.out.trim().is_empty()).then(|| r.out.trim().to_string())
+    Ok((r.code == 0 && !r.out.trim().is_empty()).then(|| r.out.trim().to_string()))
 }
 /// Whether Backplane made this repository (`ensure_repo`): its snapshots are commits on its branch.
 pub async fn owned(top: &str) -> bool { g_ro(top, &["config", "--bool", OWNED_KEY]).await.out.trim() == "true" }
@@ -156,12 +156,12 @@ fn big_note(what: &str, files: &[String]) -> String { if files.is_empty() { Stri
 /// first commit of everything there (huge files left out, named): on the branch, or with `off_branch` on `FIRST_REF` (the branch unborn).
 pub async fn ensure_repo(root: &str, user_home: Option<&Path>, off_branch: bool) -> Result<Ensured, String> {
     if crate::copy::on() { return Err("a hub on a copy makes no repositories".into()) }
-    if root.is_empty() || !Path::new(root).is_dir() { return Err(format!("{root} is not a folder")) }
-    if let Some(top) = top_of(root).await { return Ok(Ensured { top, ..Default::default() }) }
+    if root.is_empty() || !reach::ask(root).await? { return Err(format!("{root} is not a folder")) }
+    if let Some(top) = top_of(root).await? { return Ok(Ensured { top, ..Default::default() }) }
     let (r2, h2) = (std::path::PathBuf::from(root), user_home.map(Path::to_path_buf));
     if let Some(why) = tokio::task::spawn_blocking(move || not_a_project(&r2, h2.as_deref())).await.unwrap_or(None) { return Ok(Ensured { not_made: why, ..Default::default() }) }
     let _l = repo_lock(root).await;
-    if let Some(top) = top_of(root).await { return Ok(Ensured { top, ..Default::default() }) } // made meanwhile
+    if let Some(top) = top_of(root).await? { return Ok(Ensured { top, ..Default::default() }) } // made meanwhile
     ok(g(root, None, &["init", "-q"]).await, "init")?;
     ok(g(root, None, &["config", OWNED_KEY, "true"]).await, "config")?;
     let excl = Path::new(root).join(".git/info/exclude");
@@ -174,7 +174,7 @@ pub async fn ensure_repo(root: &str, user_home: Option<&Path>, off_branch: bool)
         let text = if have.is_empty() { GITIGNORE.to_string() } else { format!("{have}{}\n{GITIGNORE}", if have.ends_with('\n') { "" } else { "\n" }) };
         std::fs::write(&gi, text).map_err(|e| format!("could not write .gitignore: {e}"))?;
     }
-    let top = top_of(root).await.ok_or("git init made no repository")?;
+    let top = top_of(root).await?.ok_or("git init made no repository")?;
     if off_branch {
         let (tree, big) = work_tree(&top, "first").await?;
         let c = ok(g(&top, None, &["commit-tree", "--no-gpg-sign", "-m", FIRST, tree.as_str()]).await, "commit-tree")?;
@@ -896,10 +896,11 @@ pub async fn put_cut_back(top: &str) -> Result<usize, String> {
     let _l = repo_lock(top).await; let t = std::path::PathBuf::from(top);
     tokio::task::spawn_blocking(move || super::swap::git_folder(&t).map_or(Ok(0), |(g, _)| super::swap::put_back(&t, &g.join("backplane-undo")))).await.map_err(|e| e.to_string())?
 }
-/// The restores cut in the middle in the projects of these folders: thread and number of files, each once however often the hub starts.
+/// The restores cut in the middle in the projects of these folders: thread and number of files, each once however often the hub starts
+/// and however many ask at once (two projects in one repository).
 pub fn cut_restores(folders: &std::collections::HashSet<String>) -> Vec<(String, usize)> {
     let at: std::collections::HashSet<_> = folders.iter().filter_map(|f| super::swap::git_folder(Path::new(f))).collect();
-    at.into_iter().filter_map(|(g, top)| { let side = g.join("backplane-undo"); if side.join("told").exists() { return None } let c = super::swap::cut(&top, &side)?; std::fs::write(side.join("told"), "").ok()?; Some(c) }).collect()
+    at.into_iter().filter_map(|(g, top)| { let side = g.join("backplane-undo"); if side.join("told").exists() { return None } let c = super::swap::cut(&top, &side)?; std::fs::File::create_new(side.join("told")).ok()?; Some(c) }).collect()
 }
 /// Whether `/restore` has such a one to put back.
 pub fn is_cut(top: &str) -> bool { super::swap::git_folder(Path::new(top)).is_some_and(|(g, _)| super::swap::cut(Path::new(top), &g.join("backplane-undo")).is_some()) }
