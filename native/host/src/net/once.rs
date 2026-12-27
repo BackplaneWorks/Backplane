@@ -1,5 +1,5 @@
 //! A request asked twice runs once. The asking hub sends a `/far/rpc` body over `/far/ws` and, when no answer comes within 20 s or the socket is
-//! found dead before that (net/life.rs), the same bytes again over plain HTTP: the first one may have been lost, or may only be slow. Every body
+//! in doubt before that (net/life.rs), the same bytes again over plain HTTP: the first one may have been lost, or may only be slow. Every body
 //! carries a number of its own (`n`, rpc.rs `nonced`), so the owner knows the second copy: it waits for the first one's answer and gets that. A
 //! request that failed for the person and is asked again by hand has a new number and runs.
 //!

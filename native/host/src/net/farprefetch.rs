@@ -277,7 +277,7 @@ pub async fn pull_delta(home: &Path, store: &FarStore, link: &str, timeout: Dura
     if !request_sync_now(home, store, link) {
         return false;
     }
-    tokio::select! { r = tokio::time::timeout(timeout, notified) => r.is_ok(), _ = waiting.ended() => false }
+    tokio::select! { r = tokio::time::timeout(timeout, notified) => r.is_ok(), _ = waiting.given_up() => false }
 }
 
 /// Push a live commit batch as a binary `TAG_FAR_DELTA` frame over `/far/ws` and await the peer's
@@ -332,7 +332,7 @@ pub async fn push_delta(
         if ack_ep2 == epoch && acked2 >= to {
             return Some(true);
         }
-        let late = tokio::select! { r = tokio::time::timeout_at(deadline, notified) => r.is_err(), _ = waiting.ended() => return None };
+        let late = tokio::select! { r = tokio::time::timeout_at(deadline, notified) => r.is_err(), _ = waiting.given_up() => return None };
         if late {
             return if super::peerws::connected(home, link) {
                 Some(false)

@@ -30,12 +30,14 @@ async fn post_numbered(sync: &FarSync, hub: &Arc<Hub>, link: &str, body: &str) -
     let r = super::botnet::to_peer(&hub.cfg.home, &url, link, now(), "/far/rpc", true, body).await;
     told(hub, link, r).await
 }
-/// `post` for what must not be done twice: one road is taken, once.
+/// `post` for what must not be done twice: one road is taken, once. Only an owner that runs it once (net/once.rs) is asked again over the other one.
 pub(super) async fn post_once(sync: &FarSync, hub: &Arc<Hub>, link: &str, body: &str) -> (u16, String) {
     let url = sync.peering.table.with(|p| p.url(link));
     if url.is_empty() { return (0, String::new()) }
     let body = nonced(body);
-    if let Some(r) = super::peerws::call_once(&hub.cfg.home, link, "/far/rpc", &body).await { return r.unwrap_or_default() }
+    if let Some(r) = super::peerws::call_once(&hub.cfg.home, link, "/far/rpc", &body).await {
+        if r.is_some() || !super::peerver::has_feature(&hub.cfg.home, link, super::peerver::ONCE) { return r.unwrap_or_default() }
+    }
     let r = super::botnet::web(&hub.cfg.home, &url, link, &super::botnet::peer_secret(&hub.cfg.home, link), now(), "/far/rpc", true, &body).await;
     told(hub, link, r).await
 }
@@ -95,7 +97,7 @@ fn pull_loop(sync: Arc<FarSync>, hub: Arc<Hub>, watching: Watching, pulling: Arc
         loop {
             let here = watching.lock().unwrap().get(&client).map_or(false, |(l, _)| *l == link);
             if !here || !hub.is_attached(client) { break }
-            if super::peerws::connected(&hub.cfg.home, &link) {
+            if super::peerws::open(&hub.cfg.home, &link) {
                 handed_to_ws = true;
                 break;
             }
@@ -236,7 +238,7 @@ impl Parts {
                 if m == "kicad.watch" || m == "kicad.watch.set" {
                     last_watch.lock().unwrap().insert(client, (l.to_string(), m.to_string(), local.clone()));
                 }
-                if !super::peerws::connected(&hub.cfg.home, l) && pulling.lock().unwrap().insert(client) { pull_loop(sync.clone(), hub.clone(), watching.clone(), pulling.clone(), client, l.to_string()); }
+                if !super::peerws::open(&hub.cfg.home, l) && pulling.lock().unwrap().insert(client) { pull_loop(sync.clone(), hub.clone(), watching.clone(), pulling.clone(), client, l.to_string()); }
             } else if ok {
                 watching.lock().unwrap().remove(&client);
                 last_watch.lock().unwrap().remove(&client);

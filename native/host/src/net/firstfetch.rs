@@ -71,7 +71,7 @@ pub fn start(hub: &Arc<Hub>, sync: Arc<FarSync>) {
 
 /// Said once when a link's threads came without `/far/ws`, and again only after the socket has been there in between. Whether it was said now.
 pub(super) fn road(sync: &FarSync, link: &str) -> bool {
-    let socket = peerws::connected(&sync.peering.home, link);
+    let socket = peerws::open(&sync.peering.home, link);
     let mut g = sync.plain.lock().unwrap();
     if socket { g.remove(link); return false }
     let new = g.insert(link.to_string());

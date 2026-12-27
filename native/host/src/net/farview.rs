@@ -60,7 +60,7 @@ fn ensure_push_task(
     seen_ms: Arc<AtomicU64>,
     pushing: Arc<AtomicBool>,
 ) {
-    if !super::peerws::connected(&home, &link) {
+    if !super::peerws::open(&home, &link) {
         return;
     }
     if pushing
@@ -130,7 +130,7 @@ fn sub_of(
         .filter(|(k, s)| {
             k.0 == home
                 && now.saturating_sub(s.seen_ms.load(Ordering::Relaxed)) > IDLE_MS
-                && (!s.pushing.load(Ordering::Acquire) || !super::peerws::connected(&home, &k.1))
+                && (!s.pushing.load(Ordering::Acquire) || !super::peerws::open(&home, &k.1))
         })
         .map(|(k, _)| k.clone())
         .collect();
@@ -220,6 +220,12 @@ pub async fn pull(hub: &Arc<Hub>, link: &str, p: &Value) -> Value {
     match tokio::time::timeout(PULL_WAIT, out.recv()).await { Ok(Some(o)) => take(o, &mut frames, &mut bytes), Ok(None) => return json!({"frames":[], "gone": true}), Err(_) => return json!({"frames":[], "gone": false}) }
     while bytes < PULL_BYTES { match out.try_recv() { Ok(o) => take(o, &mut frames, &mut bytes), Err(_) => break } }
     json!({"frames": frames, "gone": false})
+}
+/// A new socket from `link` took the place of one that was still open. The windows' watches and terminals here go on; what was written into the old
+/// one last may never have arrived, so each terminal that printed lately is shown again. (Boards are asked for anew by the other end.)
+pub async fn moved(hub: &Arc<Hub>, link: &str) {
+    let clients: Vec<u64> = subs().lock().unwrap().iter().filter(|(k, _)| k.0 == hub.cfg.home && k.1 == link).map(|(_, s)| s.client).collect();
+    if let Some(t) = crate::term::get(hub).filter(|_| !clients.is_empty()) { t.missed(&clients).await; }
 }
 /// Retire only viewer subscriptions owned by this signed link.
 pub async fn peer_lost(hub: &Arc<Hub>, link: &str) {
