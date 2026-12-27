@@ -2311,6 +2311,8 @@ async fn rpc_reply_matches_on_immediate_and_deferred_paths() {
 
 #[path = "live_tests.rs"]
 mod live_tests;
+#[path = "read_tests.rs"]
+mod read_tests;
 
 /// After a hub's start no linked machine has said its projects' origins yet: the list asks them all at once and waits 3 s for all of them
 /// together, not for each silent one in turn; the ones that answer are merged in this answer, whatever stands before them.
