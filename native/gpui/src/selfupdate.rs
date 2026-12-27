@@ -383,7 +383,8 @@ pub fn can_restart_now() -> bool {
 }
 /// Restart to update: requires no other open windows of this prefix (`WouldBlock` otherwise). On Unix, replaces this process via `exec` (preserving
 /// macOS `Backplane.app` bundle identity); on Windows, spawns CURRENT's app with `AFTER=<pid>` so the caller can exit immediately.
-pub fn restart() -> std::io::Result<()> {
+/// `leaving`: what is said only by a window that really goes; called with nothing left that is known to stand in the way (after `exec` nothing runs).
+pub fn restart(leaving: impl FnOnce()) -> std::io::Result<()> {
     let prefix = here()
         .map(|h| h.prefix)
         .or_else(|| std::env::current_exe().ok().and_then(|me| crate::launch::guarded_install(&me)).map(|(_, p)| p))
@@ -406,6 +407,7 @@ pub fn restart() -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
+        leaving();
         let e = c.exec();
         if let Some(f) = HELD.get() { let _ = f.lock_shared(); }
         Err(e)
@@ -415,7 +417,7 @@ pub fn restart() -> std::io::Result<()> {
         c.env(AFTER, std::process::id().to_string());
         crate::launch::detached(&mut c);
         match c.spawn() {
-            Ok(_) => Ok(()),
+            Ok(_) => { leaving(); Ok(()) }
             Err(e) => {
                 if let Some(f) = HELD.get() { let _ = f.lock_shared(); }
                 Err(e)

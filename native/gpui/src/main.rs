@@ -181,12 +181,14 @@ impl Backplane {
         let Some(app)=std::env::current_exe().ok().and_then(|me|launch::moved_build(&me)) else {return false};
         if closing::asking()||!closing::unsaved(cx).is_empty(){return false}
         /* i18n-ok: a log line */ eprintln!("GPUI_LOG {}",serde_json::json!({"moved_build":app.display().to_string()}));
-        self.before_exit();
+        self.put_away();
         let args:Vec<String>=std::env::args().skip(1).collect();
         /* i18n-ok: an env name */ let mut c=std::process::Command::new(&app);c.args(crate::hubs::relaunch_with(&args,&crate::hubs::load())).env_remove("BACKPLANE_GPUI_SCRIPT");
-        match c.spawn(){Ok(_)=>std::process::exit(0),Err(e)=>{screens::waiting_files::stay();self.status=crate::i18n::tf("gpui.could.not.restart",&[("why",e.to_string().into())]);false}}
+        match c.spawn(){Ok(_)=>{self.remote_leave()();std::process::exit(0)}Err(e)=>{screens::waiting_files::stay();self.status=crate::i18n::tf("gpui.could.not.restart",&[("why",e.to_string().into())]);false}}
     }
-    fn before_exit(&mut self) {let told=self.remote_leave();self.studio_close();prof_only!{let _=bp_prof::flush_now();}screens::desk::stop_instance_server();if self.screens.detach.window.is_some(){self.local.save();}crate::viewers::kicad_pane::release_all();crate::viewers::solidcraft_pane::release_all();self.screens.drafts.flush();self.screens.unsent_rooms.flush();crate::screens::waiting_files::close();/* after the drafts: it may wait for a slow desktop */#[cfg(target_os="linux")]screens::waiters::stop();drop(self.screens.imp.take_recording());told();}
+    fn before_exit(&mut self) {let told=self.remote_leave();self.put_away();told();}
+    /// `before_exit` without the word to another machine: for a restart, which may fail and leave this window as it is.
+    fn put_away(&mut self) {self.studio_close();prof_only!{let _=bp_prof::flush_now();}screens::desk::stop_instance_server();if self.screens.detach.window.is_some(){self.local.save();}crate::viewers::kicad_pane::release_all();crate::viewers::solidcraft_pane::release_all();self.screens.drafts.flush();self.screens.unsent_rooms.flush();crate::screens::waiting_files::close();/* after the drafts: it may wait for a slow desktop */#[cfg(target_os="linux")]screens::waiters::stop();drop(self.screens.imp.take_recording());}
     fn connection_status(&mut self, s: String) {
         if s!="Connected" {self.screens.projects.launching=None;}
         if s == "Hub is opening its log…" { self.screens.hubbar.snapshot = false; } // i18n-ok: protocol status
@@ -515,8 +517,8 @@ impl Backplane {
                 return;
             }
             let me=cx.entity().downgrade();if !closing::free(cx,move|cx|{let _=me.update(cx,|this,cx|this.local_press("app-restart","",cx));}){return}
-            self.before_exit();
-            let end=selfupdate::restart();if end.is_err(){screens::waiting_files::stay();}
+            self.put_away();
+            let end=selfupdate::restart(||self.remote_leave()());if end.is_err(){screens::waiting_files::stay();}
             match end{
                 Ok(())=>std::process::exit(0),
                 Err(e) if e.kind()==std::io::ErrorKind::WouldBlock=>{self.note=crate::i18n::trs("Close other Backplane windows first to update.");cx.notify();}

@@ -456,7 +456,11 @@ impl Backplane {
     /// terminal is said to it: it knows no such one. Back on its own hub the window asks for it again (`term_rejoin`).
     fn remote_here(&self) -> bool { self.screens.term.reached(self.screens.offers.on_home.as_deref()) }
     fn remote_request(&mut self, cx: &mut Context<Self>) {
-        if !self.remote_here() { return }
+        if !self.remote_here() {
+            let t = &mut self.screens.term;
+            if t.remote.is_some() { t.remote_status = tf("machines.setup.ui.disconnected", &[("reason", crate::i18n::t("remote.away").into())]); cx.notify(); }
+            return
+        }
         let t = &mut self.screens.term;
         let Some(link) = t.remote.clone() else { return };
         if t.pending.contains_key(&t.remote_tag) { return }
