@@ -1699,6 +1699,14 @@ pub fn approval_refused(type_: &str, msg: &Value) -> Option<String> {
     let action = msg["action"].as_str().unwrap_or("");
     (short == "ApprovePlan" || (short == "RunAction" && ACTIONS.contains(&action))).then(|| format!("Approval is the person's alone: an agent cannot {}. Ask them with plan_approve and end your turn; Backplane tells you what they decided.", if short == "ApprovePlan" { "send ApprovePlan".to_string() } else { format!("run {action}") }))
 }
+/// KiStack cannot glob a Windows named pipe. Give local checks the endpoint
+/// that actually replied, which can differ from --socket after a restart.
+fn status_socket(mut reply: Value, windows: bool, ok: bool, sock: &str) -> Value {
+    if windows && ok && !sock.is_empty() {
+        reply["api_socket"] = json!(format!("ipc://{sock}"));
+    }
+    reply
+}
 /// The MCP tool `kicad_ipc_status`: Ok({"server","servers","argv","version","capabilities","detail"}); starts the server if it is not running.
 pub async fn kicad_ipc_status_in(hub: &Arc<Hub>, thread: Option<&str>, path: &str) -> Result<Value, String> { run(hub, thread, path, "kiapi.backplane.GetCapabilities", json!({}), true).await }
 
@@ -1856,8 +1864,8 @@ async fn run_scoped(hub: &Arc<Hub>, thread: Option<&str>, path: &str, ty: &str, 
         if status {
             // KiCad's open dialogs and its notices (embed-notice: "Could not use OpenGL, falling back to software rendering"): the agent says them
             let st = super::embed::session_state(&pro);
-            return Ok(json!({"server":format!("gui ({})", gui.mode),"servers":servers,"argv":gui.argv,"version":gui.version,"capabilities":o["message"].clone(),"detail":if ok { String::new() } else { err_of(&o) },
-                "dialogs":st["dialogs"].clone(),"dialogs_reported":st["dialogs_reported"].clone(),"notices":st["notices"].clone()}))
+            return Ok(status_socket(json!({"server":format!("gui ({})", gui.mode),"servers":servers,"argv":gui.argv,"version":gui.version,"capabilities":o["message"].clone(),"detail":if ok { String::new() } else { err_of(&o) },
+                "dialogs":st["dialogs"].clone(),"dialogs_reported":st["dialogs_reported"].clone(),"notices":st["notices"].clone()}), cfg!(windows), ok && live, &gui.sock))
         }
         if !ok { return Err(if short == "SaveDocument" { super::savegate::explain_save_error(&err_of(&o), super::savegate::saves_design(&msg_doc, path)) } else { err_of(&o) }) }
         let wrote_nothing = short == "SaveDocument" && super::savegate::wrote_nothing(&o);
@@ -1921,7 +1929,7 @@ async fn run_scoped(hub: &Arc<Hub>, thread: Option<&str>, path: &str, ty: &str, 
     if status {
         let lines = info_on(i).await;
         let argv = argv_on(i, &pro, &env).await;
-        return Ok(json!({"server":ks::note(&lines),"servers":lines,"argv":argv,"version":env.version,"capabilities":o["message"].clone(),"detail":if ok { String::new() } else { err_of(&o) }}));
+        return Ok(status_socket(json!({"server":ks::note(&lines),"servers":lines,"argv":argv,"version":env.version,"capabilities":o["message"].clone(),"detail":if ok { String::new() } else { err_of(&o) }}), cfg!(windows), ok, &orig_sock));
     }
     if !ok { return Err(err_of(&o)) }
     let mut o = o; let mut out = json!({"type":o["type"].as_str().unwrap_or(""),"message":o["message"].take()}); // (taken, not copied: a simulation's vectors)
@@ -2031,6 +2039,16 @@ fn shown_version(manifest: &str, full: &str) -> String { if manifest.is_empty() 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn windows_placement_uses_the_answering_pipe_only() {
+        let name = r"C:\Project With Spaces\μ\api-317.sock";
+        let reply = |windows, ok, sock: &str| super::status_socket(serde_json::json!({}), windows, ok, sock);
+        assert_eq!(reply(true, true, name)["api_socket"], format!("ipc://{name}"));
+        for absent in [reply(true, false, name), reply(true, true, ""), reply(false, true, name)] {
+            assert!(absent.get("api_socket").is_none());
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn long_version_probe_keeps_the_executable_path_verbatim() {

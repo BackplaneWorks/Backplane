@@ -82,6 +82,7 @@ mod tests {
         assert!(std::fs::read_to_string(d.join(".claude-plugin/plugin.json")).unwrap().contains("\"backplane\""));
         let md = std::fs::read_to_string(d.join("skills/sendcutsend/SKILL.md")).unwrap();
         assert!(md.starts_with("---\nname: sendcutsend\n"));
+        assert!(d.join("skills/kicad-ipc/placement_windows.py").is_file());
         assert!(d.join("skills/sendcutsend/scripts/scs.py").is_file() && d.join("skills/sendcutsend/scripts/scs_step.py").is_file());
         assert!(std::fs::read_to_string(d.join("skills/altium/SKILL.md")).unwrap().starts_with("---\nname: altium\n") && d.join("skills/altium/recipes/pcb_drc.pas").is_file());
         assert!(!stale.exists() && !h.join("bundled/skills/gone").exists(), "a skill an older build shipped is removed");

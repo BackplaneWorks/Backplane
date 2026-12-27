@@ -133,6 +133,9 @@ pub async fn call(ag: &Arc<Agents>, thread: &str, args: &Value) -> (bool, Value)
                 ("broken", _) => format!("KiCad runtime: status=broken, cli=`{}` ({}). Repair in Settings.", kicad.cli, prompt::why(&kicad.why)),
                 _ => format!("KiCad runtime: status={}, version={}, cli=`{}`.", kicad.status, kicad.version, kicad.cli),
             };
+            let runtime_line = if cfg!(windows) && ipc_on && kicad.status == "ok" {
+                format!("{runtime_line} {}", prompt::placement(true))
+            } else { runtime_line };
             let ks_list = kistack
                 .as_ref()
                 .map(|c| c.skills.iter().map(|(n, d, p)| format!("- {n}: {d} (`{p}`)")).collect::<Vec<_>>().join("\n"))

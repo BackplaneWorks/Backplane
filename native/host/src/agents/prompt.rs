@@ -315,7 +315,16 @@ pub fn altium(windows: bool) -> String {
         else { format!("{write} Read the bundled `altium` skill's SKILL.md first. Altium Designer itself runs on Windows and this hub is not on Windows, so altium_script cannot reach it here: board edits, ERC and DRC need Altium on a Windows machine; say so when a change needs it.") };
     format!("<backplane_altium>Use Altium tools for .PrjPcb, .SchDoc and .PcbDoc files. The .PrjPcb lists the schematic sheets (.SchDoc) and the board (.PcbDoc); libraries are .SchLib/.PcbLib/.IntLib. These are binary files: never write them with scripts of your own or any other tool than altium_write, and never ask the person to close Altium. {reach} Address every document by its full path (never the focused document: the person may be working in another), wrap edits in PreProcess/PostProcess so the person can undo them in Altium, and save each document right after each change that matters (the ECO, placement, routing), before any other step: unsaved work is lost if a box or a closed document interrupts (Backplane's Board and Schematic viewers draw the saved files, and Backplane commits them to main at each turn's end); then show it with viewer_show. Update the board from the schematic yourself with the skill's pcb_update_from_sch.pas recipe: never ask the person to run Update PCB or redo any step a script can do; ask them only for what no script can reach, such as online part downloads. Keep each script small: inspect, change, verify by reading back. </backplane_altium>")
 }
-const PLACEMENT: &str = "For new, unrouted KiCad boards default to model-guided Rust bp-placement unless directed otherwise. Follow layout-placement to plan the floorplan. Move and save mechanical anchors and key ICs, then use `kicad_edit` (`{describe: \"place_board\"}`) with fixed refs, keepouts and critical pin links to place the rest. Check DRC, both faces and routing access. Use KiStack for unsupported cases and local edits.";
+const PLACEMENT: &str = "For new, unrouted KiCad boards default to model-guided Rust bp-placement unless directed otherwise. Follow layout-placement to plan the floorplan. Move and save mechanical anchors and key ICs, then use `kicad_edit` (`{describe: \"place_board\"}`) with fixed refs, keepouts and critical pin links to place the rest. Check DRC, both faces and routing access.";
+
+pub(super) fn placement(windows: bool) -> String {
+    let local = if windows {
+        "Windows: follow KiStack's placement rules, but replace its Unix run.sh and kiPy instructions. Use native kicad_edit (find, move, flip, route) or kicad_ipc for all edits. Never import kipy or pcbnew directly. For optional read-only checks see the bundled kicad-ipc skill's Windows runner."
+    } else {
+        "Use KiStack for unsupported cases and local edits."
+    };
+    format!("{PLACEMENT} {local}")
+}
 
 /// Hub.prompt.base then Prompt.lang.add
 pub fn build(e: &PromptEnv) -> String {
@@ -369,7 +378,7 @@ pub fn build(e: &PromptEnv) -> String {
     if !e.machines.is_empty() { s += "\n\n"; s += &e.machines }
     if has_kicad && e.kicad.status == "ok" && e.kicad_ipc {
         s += "\n\n";
-        s += PLACEMENT;
+        s += &placement(cfg!(windows));
         let runtime = crate::files::kicad::ipc::read_runtime(std::path::Path::new(&e.kicad.cli));
         if kicad_board && crate::plan::plans(&e.kicad.status, &e.kicad.version, &runtime.caps) {
             s += "\n\n";
@@ -465,7 +474,7 @@ Backplane opens unopened docs automatically (never ask the person to open an edi
 save milestones and inspect visually with `viewer_render`/`viewer_show`.".into(),
             );
         }
-        if include_kicad && e.kicad.status == "ok" && e.kicad_ipc { cad_lines.push(PLACEMENT.into()); }
+        if include_kicad && e.kicad.status == "ok" && e.kicad_ipc { cad_lines.push(placement(cfg!(windows))); }
         if has_altium_files {
             let mut line = format!("Altium projects: {}. Use `altium_write`", if e.altium_projects.is_empty() { e.pro.clone() } else { e.altium_projects.join(", ") });
             if cfg!(windows) {
@@ -661,6 +670,9 @@ pub(crate) mod tests {
             let mut e = PromptEnv { tier, pcb: "/p/b.kicad_pcb".into(), ..Default::default() };
             e.kicad.status = "ok".into();
             assert_eq!(build(&e).matches("place_board").count(), 1);
+            assert!(build(&e).contains(&placement(cfg!(windows))));
+            assert!(placement(true).contains("Never import kipy or pcbnew directly"));
+            assert!(!placement(false).contains("Windows runner"));
             e.kicad_ipc = false;
             assert!(!build(&e).contains("place_board"));
         }
