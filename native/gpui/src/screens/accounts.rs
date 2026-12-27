@@ -685,12 +685,13 @@ fn person(cx: &mut Context<Backplane>, light: bool, st: &Accounts, e: &Value, i:
         let label = string(l, "label"); if !label.is_empty() && !label.eq_ignore_ascii_case(&string(e, "title")) { what.push(label) }
         let out = l["out"] == true;
         let (word, tok) = if out { (trs(&string(l, "hold")), "warn") } else { (trs(&string(l, "line")), bar_color(l["tone"].as_str().unwrap_or(""))) };
+        let fit = |d: Div| if narrow { d.min_w_0().max_w_full() } else { d };
         let head = if narrow { div().flex().flex_col().items_start() } else { div().flex().flex_wrap().items_center() }.gap_x_3().gap_y_2()
-            // what it is grows over the line's rest; its state goes under it where both do not fit
+            // what it is grows over the line's rest; its state goes under it where both do not fit; on a narrow page a text wider than the card wraps in it
             .child(div().flex().flex_wrap().items_center().gap_x_2().gap_y_1().flex_grow().min_w_0().max_w_full().child(super::picker::logo(&pv))
-                .when(one, |d| d.child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(14.)).font_weight(FontWeight::BOLD), string(e, "title"))))
-                .child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c("dim")), what.join(" · ")))
-                .when(l["default"] == true, |d| d.child(div().px_2().py(px(1.)).bg(c("raise")).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs("Used for new threads")))))
+                .when(one, |d| d.child(super::settings::words(cx, light, fit(div()).text_size(crate::scale::tpx(14.)).font_weight(FontWeight::BOLD), string(e, "title"))))
+                .child(super::settings::words(cx, light, fit(div()).text_size(crate::scale::tpx(12.)).text_color(c("dim")), what.join(" · ")))
+                .when(l["default"] == true, |d| d.child(fit(div()).px_2().py(px(1.)).bg(c("raise")).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs("Used for new threads")))))
             .child(div().flex().items_center().gap_2().flex_shrink_0().when(tok != "faint", |d| d.child(div().size(px(8.)).bg(c(tok)))).child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c(tok)), word.clone())));
         let mut col = div().flex().flex_col().gap_2().when(j > 0, |d| d.pt_3().border_t_1().border_color(c("line"))).child(head);
         for b in l["bars"].as_array().into_iter().flatten() { col = col.child(usage_bar(cx, light, st, &string(l, "hist"), b, narrow)); }
