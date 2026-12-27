@@ -7302,3 +7302,5 @@ settings.memory.resume = Resume after a memory stop
 settings.memory.resume.note = When the memory all agents share was full, a stopped thread goes on by itself once there is room. This uses your agent allowance.
 gpui.c.solid.large.lettering = This board is very large: its lettering is left out in 3D
 gpui.c.solid.large.silkscreen = This board is very large: its silkscreen is left out in 3D
+# ---- sign-in check: what a sign-in says while its login is checked (GPUI, web, iOS, Android) ----
+signin.checking = The sign-in went through. The account is being checked now; on a slow computer this can take a minute.

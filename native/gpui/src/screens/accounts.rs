@@ -425,14 +425,25 @@ pub fn returns_here(url: &str) -> bool {
 /// The press that opens a sign-in's link: its label, and the device code it also copies (None when the sign-in shows no code).
 pub fn open_press(code: &str) -> (String, Option<String>) { if code.trim().is_empty() { (trs("Open"), None) } else { (trs("Open & copy code"), Some(code.trim().to_string())) } }
 
+/// What a sign-in's panel says. `checking`: the provider's part is done and the hub checks the login, so nothing is asked (the hub's accounts_phone.rs says the same).
+fn attempt_help(url: &str, code: &str, checking: bool) -> &'static str {
+    /* i18n-ok: drawn through trs */ if checking { "The sign-in went through. The account is being checked now; on a slow computer this can take a minute." }
+    /* i18n-ok: drawn through trs */ else if url.is_empty() { "Generating the sign-in link…" } else if !code.is_empty() { "Open the link and enter this code." }
+    // a link that comes back to this computer (Codex: redirect_uri on 127.0.0.1) finishes by itself: no code to paste
+    /* i18n-ok: drawn through trs */ else if returns_here(url) { "Open the link and sign in. Setup carries on by itself when you're done." } else { "Open the link, sign in to Claude, then paste the code it shows." }
+}
+/// A sign-in's link and code as its panel shows them: none while its login is checked.
+fn attempt_asks(a: &Value) -> (String, String, bool) {
+    if a["checking"] == true { (String::new(), String::new(), true) } else { (string(a, "url"), string(a, "userCode"), false) }
+}
 fn attempt_panel(cx: &mut Context<Backplane>, light: bool, st: &Accounts, a: &Value, pid: &str) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
-    let (aid, url, code, msg) = (string(a, "id"), string(a, "url"), string(a, "userCode"), string(a, "message"));
+    let (aid, msg) = (string(a, "id"), string(a, "message"));
+    let (url, code, checking) = attempt_asks(a);
     let mut col = div().flex().flex_col().gap_2().mt_3().p_3().bg(c("panel")).border_1().border_color(c("line"));
     let ready = !url.is_empty();
-    // a link that comes back to this computer (Codex: redirect_uri on 127.0.0.1) finishes by itself: no code to paste
     let back_here = returns_here(&url);
-    let help = if !ready { trs("Generating the sign-in link…") } else if !code.is_empty() { trs("Open the link and enter this code.") } else if back_here { trs("Open the link and sign in. Setup carries on by itself when you're done.") } else { trs("Open the link, sign in to Claude, then paste the code it shows.") };
+    let help = trs(attempt_help(&url, &code, checking));
     col = col.child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c(if ready { "dim" } else { "accent" })), help));
     if !code.is_empty() { col = col.child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(20.)).font_weight(FontWeight::BOLD), if crate::streamer::is_on() { crate::streamer::HIDDEN.to_owned() } else { code.clone() })); }
     if !url.is_empty() {
@@ -450,7 +461,7 @@ fn attempt_panel(cx: &mut Context<Backplane>, light: bool, st: &Accounts, a: &Va
             .child(div().flex_1().h(crate::scale::tpx(28.)).px_2().flex().items_center().bg(c("raise")).child(input.clone()))
             .child(button(cx, light, format!("acct-code-{aid}"), &trs("Submit code"), true, false, move |this, cx| respond(this, &a1, cx))));
     }
-    if st.checking.contains(&aid) { col = col.child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c("accent")), trs("Checking the code and your sign-in…"))); }
+    if st.checking.contains(&aid) && !checking { col = col.child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c("accent")), trs("Checking the code and your sign-in…"))); }
     if !msg.is_empty() { col = col.child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c("bad")), trs(&msg))); }
     let (aid2, pid2) = (aid.clone(), pid.to_string());
     col.child(div().flex().child(button(cx, light, format!("acct-cancel-{aid}"), &trs("Cancel sign-in"), false, false, move |this, _| ask(this, json!({"op": "cancel", "profile": pid2, "attempt": aid2}))))).into_any_element()
@@ -856,6 +867,14 @@ mod tests {
         let snap = json!({"attempts": [{"id": "a1", "profile": "d", "state": "waiting", "url": "https://claude.com/cai/oauth/authorize?x"}]});
         assert_eq!(link_to_open(&snap, "d", &opened), Some(("a1".into(), "https://claude.com/cai/oauth/authorize?x".into())));
         opened.insert("a1".to_string()); assert_eq!(link_to_open(&snap, "d", &opened), None, "once");
+    }
+    #[test] fn a_sign_in_whose_login_is_checked_asks_nothing_and_says_it_can_take_a_minute() {
+        let mut a = json!({"id": "a1", "profile": "d", "state": "waiting", "url": "https://claude.com/cai/oauth/authorize?x", "userCode": "ABCD"});
+        assert_eq!(attempt_asks(&a), ("https://claude.com/cai/oauth/authorize?x".to_string(), "ABCD".to_string(), false), "an older hub says nothing of a check");
+        a["checking"] = json!(true); let (url, code, checking) = attempt_asks(&a);
+        assert_eq!((url.as_str(), code.as_str(), checking, is_live(&a)), ("", "", true, true));
+        let said = attempt_help(&url, &code, checking); assert!(said.contains("being checked") && said.contains("a minute"), "{said}");
+        assert_eq!(attempt_help("", "", false), "Generating the sign-in link…"); assert_eq!(attempt_help("https://x", "ABCD", false), "Open the link and enter this code.");
     }
     #[test] fn reselect_after_sign_in_changed_with_signed_out_cli() {
         let mut s = snap();

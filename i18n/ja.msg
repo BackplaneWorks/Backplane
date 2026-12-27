@@ -7325,3 +7325,5 @@ settings.memory.resume = メモリ不足で停止したら再開
 settings.memory.resume.note = すべてのエージェントで共有するメモリがいっぱいで停止したスレッドは、空きができると自動で続行します。エージェントの利用枠を消費します。
 gpui.c.solid.large.lettering = この基板は非常に大きいため、3Dでは文字を省いています
 gpui.c.solid.large.silkscreen = この基板は非常に大きいため、3Dではシルクスクリーンを省いています
+# ---- sign-in check: what a sign-in says while its login is checked (GPUI, web, iOS, Android) ----
+signin.checking = サインインは完了しました。いまアカウントを確認しています。遅いコンピューターでは1分ほどかかることがあります。
