@@ -273,9 +273,10 @@ pub fn is_video_ext(ext: &str) -> bool { matches!(ext, "mp4" | "mov" | "m4v" | "
 pub struct Attacher {
     scroll: ScrollHandle,
     visible_count: std::cell::Cell<usize>,
-    pub target: Option<Target>, pub previews: Previews, pub current: Current, pub batches: Vec<Batch>, pub removing: Vec<String> }
+    pub target: Option<Target>, pub previews: Previews, pub current: Current, pub batches: Vec<Batch>, pub removing: Vec<String>,
+    /** the message the last one sent from here answers: the hub shows it over the box until it was told */ pub replied: String }
 impl Attacher {
-    pub fn new(target: Option<Target>) -> Self { Self { scroll: ScrollHandle::new(), visible_count: Default::default(), target, previews: Previews::default(), current: Arc::default(), batches: vec![], removing: vec![] } }
+    pub fn new(target: Option<Target>) -> Self { Self { scroll: ScrollHandle::new(), visible_count: Default::default(), target, previews: Previews::default(), current: Arc::default(), batches: vec![], removing: vec![], replied: String::new() } }
     pub fn show(&self, thread: &str) { if let Ok(mut c) = self.current.lock() { *c = raw_id(thread).to_string(); } }
     /// The hub will not list the uploaded file `path`: nothing waits for it any longer.
     pub fn give_up(&mut self, path: &str) {

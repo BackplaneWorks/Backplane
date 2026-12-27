@@ -4,7 +4,8 @@
 //! hub disconnects or restarts before acknowledging, they stay on disk as `"Queued — retrying"` and
 //! automatically resend once the hub reconnects (the hub deduplicates by `msg`, posting once). Permanent
 //! refusals stay visible with Retry, Edit, and Dismiss. Pure, apart from the file.
-//! A message with files, or one that answers another, is put together by the hub (`Command::Send`): the finished request joins the list (`adopt`).
+//! A message with files, or one that answers another, is put together here (`compose`), word for word as the hub does it, so it is on the list from the
+//! press on. What the hub still puts together (`Command::Send`: a new thread's first message) joins the list as a finished request (`adopt`).
 //!
 //! Posts to a room have a list of their own in a file of their own (`gpui-unsent-rooms.json`, `open_rooms`): neither list waits for the other, and a
 //! window from before it leaves the file alone. The hub answers a post only after it woke every member, which takes many seconds in a big room, so a
@@ -85,6 +86,15 @@ pub fn split(text: &str) -> (&str, Vec<&str>) {
         files.insert(0, path); body = rest.trim_end();
     }
     (body, files)
+}
+/// The message as the hub's composer puts it together (session/composer.rs there): the quote it answers (the message's id and its text), the words, a line a file.
+pub fn compose(words: &str, files: &[String], answers: Option<(&str, &str)>) -> String {
+    let quote = answers.filter(|(id, full)| !id.is_empty() && !full.is_empty()).map(|(id, full)| {
+        let q: String = full.chars().take(2000).collect();
+        format!("<in_reply_to msg={id} chars={}>\n{q}\n</in_reply_to>", q.chars().count()) // i18n-ok: the block the hub and the agents read
+    });
+    let lines = files.iter().map(|p| format!("[attachment: {p}]")).collect::<Vec<_>>().join("\n"); // i18n-ok: the line that names a file
+    quote.into_iter().chain([words.trim().to_string(), lines]).filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n")
 }
 /// What is drawn of it: also without the quote it answers; the files as the hub's chips.
 pub fn shown(text: &str) -> (&str, Vec<Value>) {
@@ -458,7 +468,7 @@ mod silent_tests {
     }
     /// The hub takes every request and answers none: what was sent is on the disk, in order, and goes once each when a hub answers again.
     #[test]
-    #[ignore = "opens a window: a_message_with_a_picture_is_kept_when_the_line_goes_silent runs it in a home of its own"]
+    #[ignore = "opens a window: a_message_with_a_picture_is_kept_when_the_line_goes_silent runs it in a home of its own"] // i18n-ok: test
     fn sent_on_a_silent_line() {
         gpui::enable_headless_windows();
         let dir = crate::tmp::dir("silent-line"); let (token, list) = (dir.join("unused"), dir.join("unsent.json"));
@@ -469,37 +479,37 @@ mod silent_tests {
             window.update(cx, |a, _, cx| {
                 let (tx, mut rx) = tokio::sync::mpsc::channel(256); a.tx = tx;
                 a.screens.unsent = Unsent::open(list.clone()); a.screens.unsent.live = true;
-                a.status = "Connected".into(); a.selected = "t1".into();
+                a.status = "Connected".into(); a.selected = "t1".into(); // i18n-ok: test
                 let press = |a: &mut Backplane, text: &str, cx: &mut Context<Backplane>| {
                     a.input.update(cx, |i, cx| i.set(text.into(), cx)); a.do_send(cx);
-                    assert_eq!(a.input.read(cx).content.as_str(), "", "it left the box");
+                    assert_eq!(a.input.read(cx).content.as_str(), "", "it left the box"); // i18n-ok: test
                 };
                 let kept = |list: &std::path::Path| Unsent::open(list.into()).items.into_iter().map(|i| i.text).collect::<Vec<_>>();
                 a.receive(picture(&["/a.png"], Value::Null), cx);
                 press(a, "look", cx);
-                assert_eq!(kept(&list), ["look\n\n[attachment: /a.png]"], "words and picture are on the disk at the press");
-                assert_eq!(a.data["thread"]["attaching"], json!([]), "the picture went with it");
+                assert_eq!(kept(&list), ["look\n\n[attachment: /a.png]"], "words and picture are on the disk at the press"); // i18n-ok: test
+                assert_eq!(a.data["thread"]["attaching"], json!([]), "the picture went with it"); // i18n-ok: test
                 a.receive(picture(&["/a.png"], Value::Null), cx); // an answer from before the press still lists it
-                press(a, "and this", cx);
+                press(a, "and this", cx); // i18n-ok: test
                 a.receive(picture(&["/b.png", "/c.png"], json!({"id": "m7", "text": "one", "full": "one\ntwo"})), cx);
                 press(a, "", cx);
                 a.receive(picture(&[], json!({"id": "m7", "text": "one", "full": "one\ntwo"})), cx);
                 press(a, "last", cx);
-                let all = ["look\n\n[attachment: /a.png]", "and this",
-                    "<in_reply_to msg=m7 chars=7>\none\ntwo\n</in_reply_to>\n\n[attachment: /b.png]\n[attachment: /c.png]", "last"];
+                let all = ["look\n\n[attachment: /a.png]", "and this", // i18n-ok: test
+                    "<in_reply_to msg=m7 chars=7>\none\ntwo\n</in_reply_to>\n\n[attachment: /b.png]\n[attachment: /c.png]", "last"]; // i18n-ok: test
                 assert_eq!(kept(&list), all);
                 let rows: Vec<String> = a.data["thread"]["entries"].as_array().unwrap().iter().filter(|e| e["kind"] == "user").map(|e| e["localState"].as_str().unwrap_or("").into()).collect();
-                assert_eq!(rows, ["sending", "queued", "queued", "queued"], "all four are shown as waiting");
+                assert_eq!(rows, ["sending", "queued", "queued", "queued"], "all four are shown as waiting"); // i18n-ok: test
                 // the window finds out: nothing is lost, nothing is back in the box
                 a.receive(Event::Error("gone".into()), cx);
                 assert_eq!(a.input.read(cx).content.as_str(), ""); assert_eq!(kept(&list), all);
                 // a restart, and a hub that answers: each once, in order
                 let (mut again, mut went) = (Unsent::open(list.clone()), vec![]);
                 while let Some(i) = again.next() { went.push(split(&i.text).0.to_string()); again.answered(&i.msg, true, ""); }
-                assert_eq!(went.len(), 4); assert_eq!((went[0].as_str(), went[1].as_str(), went[3].as_str()), ("look", "and this", "last"));
+                assert_eq!(went.len(), 4); assert_eq!((went[0].as_str(), went[1].as_str(), went[3].as_str()), ("look", "and this", "last")); // i18n-ok: test
                 let (mut asked, mut composed) = (0, 0);
                 while let Ok(c) = rx.try_recv() { match c { Command::Ask(m, ..) if m == "turn.start" => asked += 1, Command::Send(_) => composed += 1, _ => {} } }
-                assert_eq!((asked, composed), (1, 0), "one is on its way, and none waits for the hub to put it together");
+                assert_eq!((asked, composed), (1, 0), "one is on its way, and none waits for the hub to put it together"); // i18n-ok: test
             }).unwrap();
             println!("ALL SAID");
             cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
@@ -509,6 +519,14 @@ mod silent_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn a_message_is_put_together_as_the_hub_does_it() {
+        let f = |p: &[&str]| p.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+        assert_eq!(compose(" hi ", &f(&["/a b.png", "/c.pdf"]), None), "hi\n\n[attachment: /a b.png]\n[attachment: /c.pdf]"); // i18n-ok: test
+        assert_eq!(compose("", &f(&["/a.png"]), None), "[attachment: /a.png]"); // i18n-ok: test
+        assert_eq!(compose("ok", &[], Some(("m7", "hi there"))), "<in_reply_to msg=m7 chars=8>\nhi there\n</in_reply_to>\n\nok"); // i18n-ok: test
+        assert!(compose("ok", &[], Some(("m7", &"é".repeat(2100)))).starts_with("<in_reply_to msg=m7 chars=2000>\n")); // i18n-ok: test
+        let whole = compose("ok", &f(&["/a.png", "/b.png"]), Some(("m7", "q"))); let (words, files) = shown(&whole); assert_eq!((words, files.len()), ("ok", 2));
+    }
     use core::prelude::v1::test;
     #[test] fn unsent_messages_wait_show_and_go_one_at_a_time_in_order() {
         let dir = crate::tmp::dir("unsent"); let f = dir.join("u.json");
