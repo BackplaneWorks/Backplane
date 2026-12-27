@@ -63,7 +63,7 @@ as done (`run_action`: every RunAction of real_use, `actions_refused` in the res
 plan tool ignores a corridor click" was the harness's. Its toggle count (a pixel change taken as a flip) drifted by one over ~26 toggles,
 the togglePlanView it sent in plan view was answered AS_BUSY and never ran, and at the + presses and the click KiCad was in board view
 with the plan drawn as an overlay, so the click went to the selection tool; in a clean session batch 9 takes the click after +. What it
-found are two fork items (t1794827460-18): in plan view every gated API call is answered AS_BUSY, and board view's plan overlay looks
+found are two fork items (demo-review): in plan view every gated API call is answered AS_BUSY, and board view's plan overlay looks
 like plan view. `KEMBED_PLAN_NO_TOGGLE=1` leaves out the old off/on toggle before the click.
 Between Ctrl+Z and Ctrl+Y it idles `KEMBED_UNDO_IDLE_S` seconds (10 by default, 0 leaves it out) after an agent adds a track to the board
 and the test requests DRC through `kicad.checks.run` while the person is on the schematic. It must have run
