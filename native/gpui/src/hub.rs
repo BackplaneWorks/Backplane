@@ -282,9 +282,6 @@ impl View {
         self.pending.clear();self.outgoing.clear();self.rpc_names.clear();self.rpcs.clear();self.asks.clear();self.controls.clear();self.offered.clear();self.sent.clear();self.req_draft.clear();self.bases.clear();self.view_id.clear();self.left=None;self.again=None;self.asked_again=0;self.greeting=Value::Null;self.paging=None;self.want_pages.clear();self.older_on=false;self.older_reqs.clear();self.send_reqs.clear();self.draft_reqs.clear();self.as_drawn.clear();
         self.follow.lost(std::time::Instant::now());forget_watch(&mut self.session);self.ends.lost(&self.session);
     }
-    /// The hub refused to open `target`. Without a view it tells this window nothing and takes no press but another thread's: the sidebar stood still and
-    /// Settings stayed shut until then. So the next one is opened: the view before, or the list where that was the one refused. None: the person is
-    /// elsewhere already, or the list itself was refused. Each refusal uses up `at`, so this ends.
     /// The hub said "not now" (PRESENTER_UNAVAILABLE) for the view wanted: true when it will be asked for again (`again`), with nothing said to the person. The
     /// waits grow, and end; not for the view on show when the hub is one that says "gone" by another word (`kind`), and not for the list, the last thing left.
     fn later(&mut self,error:&Value)->bool {
@@ -295,6 +292,9 @@ impl View {
         let Some(wait)=WAITS.get(self.asked_again).or(WAITS.last().filter(|_|stays)) else {return false;};
         self.asked_again+=1;self.again=Some(tokio::time::Instant::now()+Duration::from_millis(*wait));true
     }
+    /// The hub refused to open `target`. Without a view it tells this window nothing and takes no press but another thread's: the sidebar stood still and
+    /// Settings stayed shut until then. So the next one is opened: the view before, or the list where that was the one refused. None: the person is
+    /// elsewhere already, or the list itself was refused. Each refusal uses up `at`, so this ends.
     fn refused_open(&mut self,target:&Value)->Option<Value> {
         if *target!=self.target||!self.view_id.is_empty() {return None;}
         let (to,sel)=match self.at.take() {
