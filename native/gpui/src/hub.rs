@@ -225,13 +225,16 @@ impl View {
     fn left(&self)->Value {
         let waits=|k:&str|k.starts_with("@att:")||k.starts_with("@reply");
         let files:serde_json::Map<String,Value>=self.session["drafts"].as_object().into_iter().flatten().filter(|(k,_)|waits(k)).map(|(k,v)|(k.clone(),v.clone())).collect();
-        json!({"target":self.target,"drafts":files})
+        json!({"target":self.target,"drafts":files,"ends":self.ends.told()})
     }
     /// Open where this hub was left in this window.
     fn stand_on(&mut self,left:Option<&Value>) {
         let Some(left)=left else {return}; let t=&left["target"];
         self.target=t.clone();
         for (k,v) in left["drafts"].as_object().into_iter().flatten() {self.session["drafts"][k]=v.clone();}
+        // the hub keeps the list of files per connection: this new one is told of them, as after a line that dropped
+        for end in left["ends"].as_array().into_iter().flatten().filter_map(Value::as_str) {self.ends.waits(end,false);}
+        self.ends.lost(&self.session);
         // (a bot's target names the bot; the saved session has the thread of its chat)
         if let Some(id)=t["id"].as_str().filter(|_|t["kind"]!="bot"||self.session["sel"]=="") {self.session["sel"]=json!(id);}
         self.restored=Restore::First;
@@ -376,6 +379,11 @@ impl View {
         let mut back = View::fresh(&cfg); back.stand_on(Some(&a.left()));
         assert_eq!((&back.target, &back.session["sel"]), (&a.target, &json!("ta")));
         /* i18n-ok: test */ assert_eq!(back.session["drafts"], json!({"@att:ta": "/a/k1-red.png", "@reply:ta": "m7"}), "its files wait above the box again; the words are the window's drafts");
+        /* i18n-ok: test */ assert_eq!(back.ends.open(), ["/a/k1-red.png"], "and its hub is told of them");
+        // an upload whose end the hub had not answered when the line went; left twice, it is told once
+        a.ends.sent(&json!({"attached": "/a/k2-late.png", "thread": "ta"}).to_string(), 7);
+        let mut back = View::fresh(&cfg); back.stand_on(Some(&a.left())); let mut again = View::fresh(&cfg); again.stand_on(Some(&back.left()));
+        let mut open = again.ends.open(); open.sort(); assert_eq!(open, ["/a/k1-red.png", "/a/k2-late.png"]);
         a.target = json!({"kind": "bot", "id": "b1"});
         let mut back = View::fresh(&cfg); back.session["sel"] = json!("tb"); back.stand_on(Some(&a.left()));
         /* i18n-ok: test */ assert_eq!(back.session["sel"], "tb", "a bot's chat keeps its thread");
@@ -931,8 +939,11 @@ impl View {
         });
     }
     /// A picture above the box when the line drops: the next connection, which knows of none, is told of it before the message that waited goes out,
-    /// again when it refuses the first time, and the window is told which one stays drawn meanwhile.
-    #[test] fn a_picture_above_the_box_outlives_the_connection() {
+    /// again when it refuses the first time, and the window is told which one stays drawn meanwhile. The same when the window was on another hub
+    /// in between (`moved`), and has a new view of this one.
+    #[test] fn a_picture_above_the_box_outlives_the_connection() { picture_outlives(false) }
+    #[test] fn a_picture_above_the_box_is_there_again_when_the_window_comes_back_to_its_hub() { picture_outlives(true) }
+    fn picture_outlives(moved: bool) {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async {
             let tok = TempToken::new("attach-again");
@@ -977,7 +988,7 @@ impl View {
             cmd_tx.send(Command::Action("attach-end".into(), json!({"attached":"/a.png","thread":"t1"}).to_string())).await.unwrap();
             assert!(session(&cfg, &mut cmd_rx, &mut queued, &ev_tx, &mut v, None).await.is_err(), "the hub hung up"); // i18n-ok: test
             while ev_rx.try_recv().is_ok() {}
-            v.reset_connection();
+            if moved { let left = v.left(); v = View::fresh(&cfg); v.stand_on(Some(&left)); } else { v.reset_connection(); }
             queued.push_back(Command::Send("look".into())); // i18n-ok: test
             let _ = session(&cfg, &mut cmd_rx, &mut queued, &ev_tx, &mut v, None).await;
             server.await.unwrap(); drop(cmd_tx);
