@@ -36,16 +36,18 @@ struct Screen { vt: Vt, pid: i32, used: u64, state: String, focus: Option<FocusH
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Wheel { pub scroll: usize, rest: f32 }
 impl Wheel {
-    /// The wheel turned by `lines` (up is positive; a touchpad sends parts of a line). A full-screen program that takes keys (`keys`: it runs,
+    /// The wheel turned by `lines` (up is positive; a touchpad sends parts of a line), which are `times` as many in the scrollback. A full-screen program that takes keys (`keys`: it runs,
     /// and its machine is there) gets a press of Up or Down for each line, a screenful at most, as other terminals do: the scrollback is the
     /// shell's, not the program's. Else the scrollback moves. Answers whether it moved, and the bytes for the program.
-    pub fn turn(&mut self, vt: &Vt, keys: bool, lines: f32) -> (bool, Vec<u8>) {
+    pub fn turn(&mut self, vt: &Vt, keys: bool, (lines, times): (f32, f32)) -> (bool, Vec<u8>) {
+        let program = vt.alt() && keys;
+        let lines = if program { lines } else { lines * times };
         if self.rest * lines < 0. { self.rest = 0. }
         self.rest += lines;
         // ten tenths are a line, though they add up to a little less
         let n = (self.rest + 0.001f32.copysign(self.rest)).trunc();
         self.rest -= n;
-        if vt.alt() && keys {
+        if program {
             let moved = self.scroll > 0; self.scroll = 0;
             let presses = (n.abs() as usize).min(vt.rows());
             return (moved, vt.key(keysym(if n > 0. { "up" } else { "down" }).unwrap_or(0), 0, 0).repeat(presses))
@@ -56,7 +58,9 @@ impl Wheel {
         (self.scroll != was, vec![])
     }
 }
-fn wheel_lines(e: &ScrollWheelEvent) -> f32 { match e.delta { ScrollDelta::Pixels(p) => f32::from(p.y) / LINE_PX, ScrollDelta::Lines(l) => l.y * 3. } }
+/// An event's lines, and how many times as far the scrollback goes: a wheel's lines are the system's already (3 a step on Linux), and three times
+/// that is what the scrollback has always moved.
+fn wheel_lines(e: &ScrollWheelEvent) -> (f32, f32) { match e.delta { ScrollDelta::Pixels(p) => (f32::from(p.y) / LINE_PX, 1.), ScrollDelta::Lines(l) => (l.y, 3.) } }
 /// A selection by the mouse: (absolute row, column) at each end; rows count from the top of the scrollback.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Sel { pub a: (usize, usize), pub b: (usize, usize) }
@@ -333,14 +337,22 @@ impl Term {
     pub fn card(&self, key: &str) -> Option<CardView<'_>> { self.screens.get(key).map(|s| CardView { vt: &s.vt, state: &s.state, focus: s.focus.as_ref(), open: s.open, home: s.home, scroll: s.wheel.scroll.min(s.vt.history()) }) }
     pub fn card_toggle(&mut self, key: &str) { if let Some(s) = self.screens.get_mut(key) { s.open = !s.open; if !s.open { s.wheel = Wheel::default(); } } }
     /// The wheel over the terminal on show: whether its history moved, and the keys for its program.
-    pub fn turn(&mut self, lines: f32) -> (bool, Vec<u8>) {
+    pub fn turn(&mut self, lines: (f32, f32)) -> (bool, Vec<u8>) {
         let Some(s) = self.screens.get(&self.key) else { return (false, vec![]) };
         self.wheel.turn(&s.vt, live(&s.state) && (self.remote.is_none() || self.remote_ready), lines)
     }
-    /// The wheel over an expanded card.
-    pub fn card_turn(&mut self, key: &str, lines: f32) -> (bool, Vec<u8>) {
+    /// The wheel over an expanded card. A full-screen program gets keys only when the card has the keyboard: a person scrolling the thread past
+    /// it means the thread, and its screen stays as it is.
+    pub fn card_turn(&mut self, key: &str, lines: (f32, f32)) -> (bool, Vec<u8>) {
+        let focused = self.card_focused.as_deref() == Some(key);
         let Some(s) = self.screens.get_mut(key) else { return (false, vec![]) };
-        s.wheel.turn(&s.vt, live(&s.state), lines)
+        let keys = live(&s.state);
+        if keys && s.vt.alt() && !focused { return (std::mem::take(&mut s.wheel).scroll > 0, vec![]) }
+        s.wheel.turn(&s.vt, keys, lines)
+    }
+    /// Whether the wheel over this card is its program's, and the thread's under it stays where it is.
+    pub fn card_holds_wheel(&self, key: &str) -> bool {
+        self.card_focused.as_deref() == Some(key) && self.screens.get(key).is_some_and(|s| s.open && s.vt.alt() && live(&s.state))
     }
     pub fn card_focus(&self, key: &str) -> Option<FocusHandle> { self.screens.get(key).and_then(|s| s.focus.clone()) }
     fn card_keys(&self) -> impl Iterator<Item = (&String, &FocusHandle)> { self.screens.iter().filter_map(|(k, s)| s.focus.as_ref().map(|f| (k, f))) }
@@ -805,6 +817,7 @@ impl Backplane {
         }
         let focused = self.screens.term.card_focused.as_deref() == Some(key.as_str());
         let popped = self.screens.term.open && self.screens.term.key == key;
+        let holds = self.screens.term.card_holds_wheel(&key);
         let cw = self.screens.term.cell.0;
         let Some(cv) = self.screens.term.card(&key) else { return div().into_any_element() };
         let (top, n) = card_window(cv.vt, cv.open);
@@ -843,6 +856,8 @@ impl Backplane {
         let mut card = div().id(SharedString::from(format!("term-card-{id}"))).flex().flex_col().max_w_full().bg(rgb(vt::DEFAULT_BG)).border_1()
             .border_color(if focused { c("accent") } else { c("line") }).child(head).child(div().p(px(6.)).child(body))
             .when(open, |d| d.on_scroll_wheel(cx.listener(move |this, ev: &ScrollWheelEvent, _, cx| { this.card_wheel(&kw, ev, cx); })))
+            // the thread's list has the wheel before its rows do
+            .when(holds, |d| d.occlude())
             .when(!running, |d| d.opacity(0.85));
         if let Some(f) = focus {
             card = card.track_focus(&f).key_context("Terminal")
@@ -1278,8 +1293,8 @@ mod tests {
     #[test] fn the_wheel_moves_the_history_by_whole_lines_and_keeps_the_rest() {
         let mut vt = Vt::new(80, 4); for i in 0..40 { vt.feed(format!("line {i}\r\n").as_bytes()); }
         let end = vt.history();
-        let turned = |vt: &Vt, turns: &[f32]| { let mut w = Wheel::default(); for t in turns { assert!(w.turn(vt, true, *t).1.is_empty(), "the shell gets no keys"); } w.scroll };
-        assert_eq!(turned(&vt, &[9.]), 9, "a mouse wheel's step on Linux: gpui's 3 lines, three times"); assert_eq!(turned(&vt, &[9., 9., -9.]), 9);
+        let turned = |vt: &Vt, turns: &[f32]| { let mut w = Wheel::default(); for t in turns { assert!(w.turn(vt, true, (*t, 1.)).1.is_empty(), "the shell gets no keys"); } w.scroll };
+        assert_eq!(Wheel::default().turn(&vt, true, (3., 3.)), (true, vec![])); let mut w = Wheel::default(); w.turn(&vt, true, (3., 3.)); assert_eq!(w.scroll, 9, "a mouse wheel's step on Linux: gpui's 3 lines, three times"); assert_eq!(turned(&vt, &[9., 9., -9.]), 9);
         assert_eq!(turned(&vt, &[0.2; 20]), 4, "a slow touchpad"); assert_eq!(turned(&vt, &[1.4; 20]), 28);
         assert_eq!(turned(&vt, &[3., 0.9, -0.2, -0.9]), 2, "another direction starts anew");
         assert_eq!(turned(&vt, &[-0.9, 0.2, 0.9]), 1, "nothing is owed at the live screen");
@@ -1287,23 +1302,35 @@ mod tests {
     }
     #[test] fn the_wheel_is_arrow_keys_in_a_full_screen_program() {
         let mut vt = Vt::new(80, 4); for i in 0..40 { vt.feed(format!("line {i}\r\n").as_bytes()); }
-        let mut w = Wheel::default(); w.turn(&vt, true, 3.);
+        let mut w = Wheel::default(); w.turn(&vt, true, (3., 3.));
         vt.feed(b"\x1b[?1049h");
-        assert_eq!(w.turn(&vt, true, 3.), (true, b"\x1b[A".repeat(3)), "back to the program's screen"); assert_eq!(w.scroll, 0);
-        vt.feed(b"\x1b[?1h"); assert_eq!(w.turn(&vt, true, -2.), (false, b"\x1bOB".repeat(2)), "application keys");
-        let keys: Vec<u8> = (0..20).flat_map(|_| w.turn(&vt, true, -0.2).1).collect(); assert_eq!(keys, b"\x1bOB".repeat(4));
-        assert_eq!(w.turn(&vt, true, 500.).1.len(), 4 * 3, "a screenful at most");
-        assert_eq!(w.turn(&vt, false, 3.), (true, vec![]), "a program that takes no keys gets none");
-        vt.feed(b"\x1b[?1049l"); assert_eq!(Wheel::default().turn(&vt, true, 3.), (true, vec![]), "the program ended: the history again");
+        assert_eq!(w.turn(&vt, true, (3., 3.)), (true, b"\x1b[A".repeat(3)), "back to the program's screen, and only the system's 3 lines"); assert_eq!(w.scroll, 0);
+        vt.feed(b"\x1b[?1h"); assert_eq!(w.turn(&vt, true, (-2., 3.)), (false, b"\x1bOB".repeat(2)), "application keys");
+        let keys: Vec<u8> = (0..20).flat_map(|_| w.turn(&vt, true, (-0.2, 3.)).1).collect(); assert_eq!(keys, b"\x1bOB".repeat(4));
+        assert_eq!(w.turn(&vt, true, (500., 3.)).1.len(), 4 * 3, "a screenful at most");
+        assert_eq!(w.turn(&vt, false, (3., 3.)), (true, vec![]), "a program that takes no keys gets none");
+        vt.feed(b"\x1b[?1049l"); assert_eq!(Wheel::default().turn(&vt, true, (3., 3.)), (true, vec![]), "the program ended: the history again");
     }
     #[test] fn the_wheel_sends_keys_only_to_a_program_that_runs_on_a_machine_that_is_there() {
         let mut t = Term { size: (20, 4), ..Term::new_detached() };
         t.ensure("t1"); t.key = "t1".into(); t.open = true;
         t.frame("t1", Some(9), b"\x1b[?1049h", None, None);
-        assert_eq!(t.turn(1.).1, b"\x1b[A"); assert_eq!(t.card_turn("t1", 1.).1, b"\x1b[A", "a card by the same rule");
-        (t.remote, t.remote_ready) = (Some("desk".into()), false); assert_eq!(t.turn(1.).1, b"", "the machine is away");
-        t.remote_ready = true; assert_eq!(t.turn(1.).1, b"\x1b[A");
-        t.frame("t1", None, b"", None, Some("exited 0")); assert_eq!((t.turn(1.).1, t.card_turn("t1", 1.).1), (vec![], vec![]), "it ended");
+        assert_eq!(t.turn((1., 3.)).1, b"\x1b[A"); t.card_focused = Some("t1".into()); assert_eq!(t.card_turn("t1", (1., 3.)).1, b"\x1b[A", "a card by the same rule");
+        (t.remote, t.remote_ready) = (Some("desk".into()), false); assert_eq!(t.turn((1., 3.)).1, b"", "the machine is away");
+        t.remote_ready = true; assert_eq!(t.turn((1., 3.)).1, b"\x1b[A");
+        t.frame("t1", None, b"", None, Some("exited 0")); assert_eq!((t.turn((1., 3.)).1, t.card_turn("t1", (1., 3.)).1), (vec![], vec![]), "it ended");
+    }
+    #[test] fn the_wheel_past_a_card_without_the_keyboard_is_the_threads() {
+        let mut t = Term { size: (20, 4), ..Term::new_detached() };
+        t.ensure("c"); t.card_toggle("c");
+        t.frame("c", Some(9), &b"line\r\n".repeat(20), None, None);
+        assert_eq!(t.card_turn("c", (1., 3.)), (true, vec![]), "a shell's history, as before"); assert_eq!(t.card("c").unwrap().scroll, 3); assert!(!t.card_holds_wheel("c"));
+        t.frame("c", Some(9), b"\x1b[?1049h", None, None);
+        assert_eq!(t.card_turn("c", (1., 3.)), (true, vec![]), "the program's screen again"); assert_eq!(t.card("c").unwrap().scroll, 0);
+        assert_eq!(t.card_turn("c", (5., 3.)), (false, vec![]), "no keys, no history over it"); assert!(!t.card_holds_wheel("c"), "the thread scrolls");
+        t.card_focused = Some("other".into()); assert_eq!(t.card_turn("c", (5., 3.)), (false, vec![]));
+        t.card_focused = Some("c".into()); assert_eq!(t.card_turn("c", (2., 3.)), (false, b"\x1b[A".repeat(2))); assert!(t.card_holds_wheel("c"));
+        t.frame("c", Some(9), b"\x1b[?1049l", None, None); assert!(!t.card_holds_wheel("c"), "it ended");
     }
     #[test] fn frames_draw_only_screens_it_holds_and_a_new_shell_starts_blank() {
         let mut t = Term { size: (20, 4), ..Term::new_detached() };
