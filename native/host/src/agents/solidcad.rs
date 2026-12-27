@@ -73,7 +73,7 @@ pub fn scan(root: &Path) -> (bool, bool, bool) {
             let name = e.file_name().to_string_lossy().to_lowercase();
             if name.starts_with('.') || matches!(name.as_str(), "node_modules" | "target" | "build" | "dist") { continue }
             let Ok(t) = e.file_type() else { continue };
-            if t.is_dir() { if name == "mech" { mech = true } if depth < 4 && !crate::plat::tcc_protected_dir(&e.path()) { stack.push((e.path(), depth + 1)) } }
+            if t.is_dir() { if matches!(name.as_str(), "mech" | "mechanical") { mech = true } if depth < 4 && !crate::plat::tcc_protected_dir(&e.path()) { stack.push((e.path(), depth + 1)) } }
             else if CAD_EXT.iter().any(|x| name.ends_with(x)) { cad = true }
             else if BOARD_EXT.iter().any(|x| name.ends_with(x)) { board = true }
         }
@@ -260,7 +260,7 @@ impl Cad {
                 let (r2, o2, p2) = (r.clone(), open.clone(), pane.clone());
                 let (file, window, project) = tokio::task::spawn_blocking(move || (crate::solidcraft::catalog::describe(&r2, &o2), crate::solidcraft::catalog::describe(&r2, &p2),
                     crate::solidcraft::catalog::brief(&r2, &crate::present::viewer::mech_primary(&r2)))).await.unwrap_or((None, None, Value::Null));
-                if !asked.is_empty() && file.is_none() { v["file_error"] = json!(format!("{asked} is not one of this project's CAD files (mech/, cad/, extra/, build/)")) }
+                if !asked.is_empty() && file.is_none() { v["file_error"] = json!(format!("{asked} is not one of this project's CAD files (mech/, mechanical/, cad/, extra/, build/)")) }
                 v["file"] = file.unwrap_or(Value::Null); v["window"] = json!({"file": pane, "about": window}); v["project"] = project;
                 return (true, v)
             }

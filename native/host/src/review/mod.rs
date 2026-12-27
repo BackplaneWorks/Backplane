@@ -6,6 +6,7 @@
 //! `order_review record` takes its verdict and must-changes from it, so the Buy flow rests on it. Published as info `review.<digest>`.
 //! Triggers: policy.rs. Tool: `design_review {scope}`.
 pub mod checks;
+pub mod contract;
 pub mod fresh;
 pub mod kept;
 pub mod judged;
@@ -739,6 +740,36 @@ pub struct Tools(pub Arc<Hub>);
 pub const TOOL: &str = "design_review";
 pub const JUDGED: &str = "design_review_judged";
 pub const GERBER_VERIFY: &str = "gerber_verify";
+
+/// Resolve an optional relative board/subproject folder inside `root` (for multi-board repos).
+/// Rejects absolute paths, parent traversal (`..`), and symlinks escaping `root`.
+pub fn resolve_subproject(root: &Path, project: Option<&str>) -> Result<PathBuf, String> {
+    let Some(raw) = project.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(root.to_path_buf());
+    };
+    let clean = raw.replace('\\', "/");
+    let clean = clean.trim_start_matches("./").trim_end_matches('/');
+    if clean.is_empty() {
+        return Ok(root.to_path_buf());
+    }
+    if clean.contains('\0') || clean.starts_with('/') || clean.contains(':') {
+        return Err(format!("project {raw:?} must be a relative folder inside the project root"));
+    }
+    for comp in Path::new(clean).components() {
+        match comp {
+            std::path::Component::Normal(_) | std::path::Component::CurDir => {}
+            _ => return Err(format!("project {raw:?} must stay inside the project root")),
+        }
+    }
+    let canon_root = crate::plat::fs::canonicalize(root).map_err(|e| format!("cannot resolve project root: {e}"))?;
+    let candidate = root.join(clean);
+    let canon = crate::plat::fs::canonicalize(&candidate)
+        .map_err(|_| format!("project folder {raw:?} does not exist inside this workspace"))?;
+    if !canon.starts_with(&canon_root) || !canon.is_dir() {
+        return Err(format!("project folder {raw:?} is not a directory inside this workspace"));
+    }
+    Ok(canon)
+}
 pub fn gerber_verify_def() -> Value {
     json!({
         "name": GERBER_VERIFY,
@@ -756,30 +787,65 @@ pub fn gerber_verify_def() -> Value {
 }
 pub fn judged_def() -> Value {
     json!({"name": JUDGED, "description": "Record the agent-judged part of the design review (after design_review with scope \"judged\" handed you the parts and their evidence): each mismatch between a part's symbol or footprint and its datasheet, with the datasheet page it rests on and your confidence. They are kept apart from Backplane's deterministic findings, marked agent-judged, in .backplane/review.md and the Checks list.",
-        "inputSchema": {"type": "object", "properties": {"findings": {"type": "array", "items": {"type": "object"}, "description": "[{reference, pin?, severity: must change|should|note, title, detail, page (datasheet page and table or figure), confidence (0-1), fix?}]; none when everything matched"},
+        "inputSchema": {"type": "object", "properties": {"project": {"type": "string", "description": "Optional board/subproject folder relative to the workspace root (e.g. hardware/wearable/native) for multi-board repositories."}, "findings": {"type": "array", "items": {"type": "object"}, "description": "[{reference, pin?, severity: must change|should|note, title, detail, page (datasheet page and table or figure), confidence (0-1), fix?}]; none when everything matched"},
             "checked": {"type": "array", "items": {"type": "string"}, "description": "the references you checked"}, "unchecked": {"type": "array", "items": {"type": "string"}, "description": "the references you could not check (no datasheet)"}}, "required": ["findings", "checked"]}})
 }
 pub fn tool_def() -> Value {
-    json!({"name": TOOL, "description": "Run Backplane's design review of this project: deterministic checks, each finding with its severity (must change, should, note), where it is (references, nets, files) and how to fix it. Sources: drc and erc (KiCad's, waited for fresh), fab (the project's fab limits DRC rules cannot say: options, board size, the narrowest track and smallest via against the free and costs-more limits, and whether the DRC rules hold the fab's section), bom (MPNs; stock and lifecycle where the BOM has them), outputs (Gerbers and drill files in mfg/: layers, outline, drill sizes, plus exact integer-nanometre Gerber-to-netlist short/open isomorphism verification), assembly (sides, fiducials, the placement file), mech (fab files' own DFM results). It writes .backplane/review.md and keeps the run; order_review record then takes its verdict and must-changes. scope: full (default) or order (also checks each ordered part’s options against the quote catalog), or save (file checks only, quick); judged hands you the parts to check against their datasheets (symbol pins, footprint pads and pitch) with how to answer (design_review_judged): run it on request and before an order.",
-        "inputSchema": {"type": "object", "properties": {"scope": {"type": "string", "description": "full (default), order, save or judged"}, "max": {"type": "number", "description": "findings in the answer (default 60); all are in .backplane/review.md"}}, "required": []}})
+    json!({"name": TOOL, "description": "Run Backplane's design review of this project: deterministic checks, each finding with its severity (must change, should, note), where it is (references, nets, files) and how to fix it. Sources: drc and erc (KiCad's, waited for fresh), fab (the project's fab limits DRC rules cannot say: options, board size, the narrowest track and smallest via against the free and costs-more limits, and whether the DRC rules hold the fab's section), bom (MPNs; stock and lifecycle where the BOM has them), outputs (Gerbers and drill files in mfg/: layers, outline, drill sizes, plus exact integer-nanometre Gerber-to-netlist short/open isomorphism verification), assembly (sides, fiducials, the placement file), mech (fab files' own DFM results). It writes .backplane/review.md and keeps the run; order_review record then takes its verdict and must-changes. scope: full (default) or order (also checks each ordered part’s options against the quote catalog), or save (file checks only, quick); judged hands you the parts to check against their datasheets (symbol pins, footprint pads and pitch) with how to answer (design_review_judged): run it on request and before an order. Pass `project` for multi-board repos.",
+        "inputSchema": {"type": "object", "properties": {"project": {"type": "string", "description": "Optional board/subproject folder relative to the workspace root (e.g. hardware/wearable/native) for multi-board repositories."}, "scope": {"type": "string", "description": "full (default), order, save or judged"}, "max": {"type": "number", "description": "findings in the answer (default 60); all are in .backplane/review.md"}}, "required": []}})
 }
 impl crate::agents::mcp::ToolSet for Tools {
-    fn list(&self, _thread: &str) -> Vec<Value> { vec![tool_def(), judged_def(), gerber_verify_def()] }
-    fn owns(&self, name: &str) -> bool { name == TOOL || name == JUDGED || name == GERBER_VERIFY }
+    fn list(&self, _thread: &str) -> Vec<Value> { vec![tool_def(), judged_def(), gerber_verify_def(), contract::amend_def(), contract::check_def()] }
+    fn owns(&self, name: &str) -> bool { matches!(name, TOOL | JUDGED | GERBER_VERIFY | contract::TOOL_AMEND | contract::TOOL_CHECK) }
     fn call<'a>(&'a self, thread: &'a str, name: &'a str, a: &'a Value) -> crate::api::Fut<'a, (bool, Value)> {
         Box::pin(async move {
             let Some(r) = crate::files::root_of(&self.0, thread).await else { return (false, json!({"error": "this thread has no project folder"})) };
             let root = match crate::files::reach::design_root(&r.to_string_lossy()).await { Ok(r) => PathBuf::from(r), Err(s) => return (false, json!({"error": s.to_string()})) };
+            if name == contract::TOOL_AMEND {
+                let r_owned = root.clone();
+                let a_owned = a.clone();
+                let now = crate::agents::now_s();
+                return match tokio::task::spawn_blocking(move || contract::amend(&r_owned, &a_owned, now)).await {
+                    Ok(Ok(v)) => (true, v),
+                    Ok(Err(e)) => (false, json!({"error": e})),
+                    Err(_) => (false, json!({"error": "contract amend failed"})),
+                };
+            }
+            if name == contract::TOOL_CHECK {
+                let milestone = a.get("milestone").and_then(Value::as_str);
+                let fresh = a.get("fresh").and_then(Value::as_bool).unwrap_or(false);
+                let scope = match a.get("scope").and_then(Value::as_str).unwrap_or("save") { "full" => "full", "order" => "order", _ => "save" };
+                return match contract::check(&self.0, &root, milestone, fresh, scope).await {
+                    Ok(v) => (true, v),
+                    Err(e) => (false, json!({"error": e})),
+                };
+            }
             if name == GERBER_VERIFY {
                 let path = a.get("path").and_then(Value::as_str);
                 let netlist = a.get("netlist").and_then(Value::as_str);
                 let audit = a.get("audit").and_then(Value::as_bool);
                 return match verify_gerbers(&self.0, &root, path, netlist, audit).await { Ok(v) => (true, v), Err(e) => (false, json!({"error": e})) };
             }
-            if name == JUDGED { return match judged_record(&self.0, &root, a).await { Ok(v) => (true, v), Err(e) => (false, json!({"error": e})) } }
-            if a["scope"] == "judged" { return match judged_evidence(&root).await { Ok(v) => (true, v), Err(e) => (false, json!({"error": e})) } }
+            let proj_arg = a.get("project").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+            let target = match resolve_subproject(&root, proj_arg) {
+                Ok(t) => t,
+                Err(e) => return (false, json!({"error": e})),
+            };
+            if name == JUDGED { return match judged_record(&self.0, &target, a).await { Ok(v) => (true, v), Err(e) => (false, json!({"error": e})) } }
+            if a["scope"] == "judged" { return match judged_evidence(&target).await { Ok(v) => (true, v), Err(e) => (false, json!({"error": e})) } }
             let scope = match a["scope"].as_str().unwrap_or("") { "save" => "save", "order" => "order", _ => "full" };
-            match run(&self.0, &root, scope).await { Ok(v) => (true, answer(&v, a["max"].as_u64().unwrap_or(60) as usize)), Err(e) => (false, json!({"error": e})) }
+            match run(&self.0, &target, scope).await {
+                Ok(v) => {
+                    let mut out = answer(&v, a["max"].as_u64().unwrap_or(60) as usize);
+                    if let Some(p) = proj_arg {
+                        if let Some(obj) = out.as_object_mut() {
+                            obj.insert("project".into(), json!(p.replace('\\', "/")));
+                        }
+                    }
+                    (true, out)
+                }
+                Err(e) => (false, json!({"error": e})),
+            }
         })
     }
 }
@@ -892,5 +958,18 @@ mod tests {
         let lines = must_lines(&v, 8); assert!(lines.iter().any(|l| l.starts_with("R1: no manufacturer part number") || l.contains("R1")), "{lines:?}");
         let m = md(&v, "Checked by hand: the antenna keepout."); assert!(m.contains("## Must change") && m.contains("## Not checked") && m.contains("antenna keepout"), "{m}");
         assert_eq!(answer(&v, 1)["findings"].as_array().unwrap().len(), 1); assert_eq!(answer(&v, 1)["findings"][0]["level"], "must change");
+    }
+    #[test] fn resolve_subproject_targets_multi_board_dirs_and_blocks_escape() {
+        let root = crate::plat::tmp::dir("review-subproject");
+        std::fs::create_dir_all(root.join("hardware/wearable/native")).unwrap();
+        std::fs::create_dir_all(root.join("hardware/dock/native")).unwrap();
+        assert_eq!(resolve_subproject(&root, None).unwrap(), root.to_path_buf());
+        assert_eq!(resolve_subproject(&root, Some("")).unwrap(), root.to_path_buf());
+        let w = resolve_subproject(&root, Some("hardware/wearable/native")).unwrap();
+        assert!(w.ends_with(Path::new("hardware").join("wearable").join("native")));
+        assert!(resolve_subproject(&root, Some("../outside")).is_err());
+        assert!(resolve_subproject(&root, Some("/abs/path")).is_err());
+        assert!(resolve_subproject(&root, Some("hardware/missing")).is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

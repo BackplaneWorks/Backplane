@@ -285,7 +285,7 @@ impl Folder {
 /// Whether the tool works in the project's folder. (SolidCraft's ask it themselves, solidcad.rs; a job's start and a terminal do too.)
 fn in_folder(name: &str) -> bool {
     !matches!(name, "blender_status" | "blender_runtime" | "blender_library" | "blender_swatches" | "sexcrandr_status")
-        && (["kicad_", "blender_", "sexcrandr_", "files_", "viewer_"].iter().any(|p| name.starts_with(p)) || matches!(name, "altium_write" | "tscircuit_export" | "design_review" | "design_review_judged" | "gerber_verify" | "order_review" | "secret_run"))
+        && (["kicad_", "blender_", "sexcrandr_", "files_", "viewer_"].iter().any(|p| name.starts_with(p)) || matches!(name, "altium_write" | "tscircuit_export" | "design_review" | "design_review_judged" | "gerber_verify" | "contract_amend" | "contract_check" | "order_review" | "secret_run"))
 }
 /// The folder a tool call has to ask first; None when it needs none, or names a file somewhere else.
 async fn folder_of(ag: &Arc<Agents>, thread: &str, name: &str, a: &Value) -> Option<String> {

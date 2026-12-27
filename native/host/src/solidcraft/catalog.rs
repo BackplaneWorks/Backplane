@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use std::{collections::{BTreeMap, HashMap, HashSet}, io::Read, path::{Path, PathBuf}, sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex, OnceLock}};
 
 /// Folders under the root Mech looks into: authored designs, then where builds and extras go.
-pub const SOURCE_DIRS: &[&str] = &["mech", "cad", "extra"];
+pub const SOURCE_DIRS: &[&str] = &["mech", "mechanical", "cad", "extra"];
 pub const BUILD_DIRS: &[&str] = &["build", "out", "dist"];
 const DEPTH: usize = 6;
 const CAP: usize = 6000;
@@ -497,5 +497,13 @@ pub(crate) mod tests {
         assert_eq!(c.below("mech/a.sc"), ["mech/b.sc"]);
         assert_eq!(c.trail("mech/a.sc"), ["mech/b.sc", "mech/a.sc"]);
         assert_eq!(c.default_rel("").as_deref(), Some("mech/a.sc"), "a loop has no top: the first design opens");
+    }
+    #[test] fn mechanical_dir_is_discovered_alongside_mech() {
+        let d = crate::plat::tmp::dir("sc-mechanical");
+        design(&d.join("mechanical/native/housing.sc"), &[], 1);
+        assert!(has_any_cad(&d.to_string_lossy()), "mechanical/ counts as a CAD source directory");
+        let c = scan_with(&d, true);
+        let e = c.get("mechanical/native/housing.sc").expect("housing.sc discovered under mechanical/");
+        assert_eq!(e.role, Role::Part);
     }
 }
