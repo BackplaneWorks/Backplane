@@ -330,12 +330,12 @@ pub(crate) fn take_long_holds() -> Vec<serde_json::Value> {
     let mut h = std::mem::take(&mut *long_holds().lock().unwrap()); h.sort_by(|a, b| b.ns.cmp(&a.ns));
     h.iter().map(|x| serde_json::json!({"name": x.name, "at_ms": x.at_ms, "dur_ns": x.ns, "moved": x.moved, "by": own_frames(&x.stack.to_string())})).collect()
 }
-/// The first functions of ours in a printed stack, innermost first.
+/// The first functions of ours in a printed stack, innermost first. (A build with line tables prints a plain function without its path: `long_hold`; on a Mac also the guard's own `drop`.)
 fn own_frames(stack: &str) -> Vec<String> {
-    const NOT_OURS: [&str; 6] = ["std::", "core::", "alloc::", "tokio::", "std[", "bp_prof::long_hold"];
+    const NOT_OURS: [&str; 7] = ["std::", "core::", "alloc::", "tokio::", "std[", "bp_prof::long_hold", "long_hold"];
     stack.lines().filter_map(|l| l.trim().split_once(": ").filter(|(n, _)| n.bytes().all(|b| b.is_ascii_digit())).map(|x| x.1))
-        .filter(|f| { let f = f.trim_start_matches('<'); f.contains("::") && !NOT_OURS.iter().any(|p| f.starts_with(p)) && !f.contains("bp_prof::HoldTimer") && !f.contains("bp_prof::Held<") })
-        .take(6).map(str::to_string).collect()
+        .filter(|f| { let f = f.trim_start_matches('<'); !f.starts_with("_") && !NOT_OURS.iter().any(|p| f.starts_with(p)) && !f.contains("bp_prof::HoldTimer") && !f.contains("bp_prof::Held<") })
+        .skip_while(|f| *f == "drop").take(6).map(str::to_string).collect()
 }
 /// A lock guard that records how long it was held when dropped. Derefs to the guard it wraps.
 pub struct Held<G> { timer: HoldTimer, g: G }

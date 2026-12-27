@@ -158,10 +158,15 @@ pub fn live_recent(secs: u64) -> (Vec<(&'static str, Hist)>, Vec<(&'static str, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn a_snapshot_is_tagged_and_carries_real_spans() {
-        let _s = crate::tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    /// Snapshots start once in a process, for whichever test comes first: one home and one config for all, the home empty.
+    fn started() -> PathBuf {
         let home = std::env::temp_dir().join(format!("bp-prof-snap-{}", std::process::id())); let _ = std::fs::remove_dir_all(&home);
         start(Config { app: "test", home: home.clone(), commit: "abc1234".into(), dirty: false, interval: Duration::from_secs(3600), scale: Some(Box::new(|| json!({"threads": 3}))) });
+        home
+    }
+    #[test] fn a_snapshot_is_tagged_and_carries_real_spans() {
+        let _s = crate::tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let home = started();
         { let _s = crate::Span::named("rpc.test.snap"); std::thread::sleep(Duration::from_millis(2)); }
         let s = flush_now().expect("a snapshot");
         assert_eq!(s["schema_version"], 1); assert_eq!(s["commit"], "abc1234"); assert_eq!(s["scale"]["threads"], 3); assert!(s["ts_ms"].as_u64().unwrap() > 0);
@@ -173,8 +178,7 @@ mod tests {
     /// A long hold says who let the lock go; a short one is only counted. Its window is kept where the ordinary ones do not push it out.
     #[test] fn a_long_hold_names_its_holder_and_its_window_is_kept() {
         let _s = crate::tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let home = std::env::temp_dir().join(format!("bp-prof-snap-{}", std::process::id()));
-        start(Config { app: "test", home: home.clone(), commit: "abc1234".into(), dirty: false, interval: Duration::from_secs(3600), scale: None });
+        let home = started();
         static M: Mutex<()> = Mutex::new(());
         #[inline(never)] fn holds_for(ms: u64) { let _g = crate::LockTimer::start("lock.wait.test.m", "lock.hold.test.m").acquired(M.lock().unwrap()); std::thread::sleep(Duration::from_millis(ms)); }
         let _ = flush_now(); let kept = home.join("dev-profile/slowest/test.jsonl"); let _ = std::fs::remove_file(&kept);
