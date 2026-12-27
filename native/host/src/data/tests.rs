@@ -1799,6 +1799,31 @@ async fn sidebar_sections_parity_and_shared_join_cache() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// A desktop's picture, a phone's sidebar, a commit and a linked machine's news at the same time. The picture took the mirrors and then the state, the sidebar the
+/// state and then the mirrors: with the two writers waiting, all four waited for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_picture_a_sidebar_a_commit_and_a_mirrors_news_never_wait_for_each_other() {
+    if crate::net::registry::run_cache_test_alone("data::tests::a_picture_a_sidebar_a_commit_and_a_mirrors_news_never_wait_for_each_other") { return; }
+    let _cache_guard = SIDEBAR_CACHE_TEST_LOCK.lock().await;
+    let (h, _port) = up("lock-order").await;
+    let _pol = boot_unshared_policies(&h.hub).await;
+    h.mirrors().set_here("desktop");
+    h.mirrors().set_names(Arc::new(|| vec![("peer".into(), "Lab".into())]));
+    h.mirrors().fold("peer", &[json!({"$":"ProjectCreated","id":"peer~p9","title":"RemoteLab","root":"/work/lab","at":1700000100})]);
+    const ROUNDS: u64 = 150;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let go = |name: &'static str, f: fn(&Arc<Hub>, u64)| { let (hub, tx) = (h.hub.clone(), tx.clone()); std::thread::spawn(move || { for i in 0..ROUNDS { f(&hub, i) } let _ = tx.send(name); }); };
+    go("picture", |hub, _| { with_far(hub, "", |_, _, _| ()); hub.mirrors().shown(|_| { std::thread::sleep(Duration::from_millis(1)); crate::statehost::with_state_of(hub, |st| st.projects.len()) }); });
+    go("sidebar", |hub, i| { sidebar_sections_at(hub, &json!({"jump":true}), 1_700_000_200 + i * 10_000_000).unwrap(); }); // (each past what the one before is good for)
+    go("commit", |hub, i| { crate::statehost::policy_for(hub).unwrap().before_commit(1_000_000 + i, vec![json!({"$":"SettingSet","key":"lock.order","value":i.to_string(),"at":1700000200})]); std::thread::sleep(Duration::from_micros(300)); });
+    go("news", |hub, i| { hub.mirrors().fold("peer", &[json!({"$":"ThreadCreated","id":format!("peer~t{i}"),"project":"peer~p9","title":"Far","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1700000101})]); std::thread::sleep(Duration::from_micros(300)); });
+    drop(tx);
+    let done = tokio::task::spawn_blocking(move || { let mut done = vec![]; while let Ok(n) = rx.recv_timeout(Duration::from_secs(60)) { done.push(n) } done.sort(); done }).await.unwrap();
+    // this test is alone in its process: end that here, or the runtime waits at its end for tasks that wait for the same locks, and nothing is ever said
+    if done.len() < 4 { eprintln!("HANG: only {done:?} came to an end; the others wait for each other, or panicked (see above)"); std::process::exit(101) }
+    assert_eq!(done, ["commit", "news", "picture", "sidebar"], "those missing wait for each other, or ended with a panic");
+}
+
 /// Realistic-scale microbenchmark (~108 projects, ~13,000 threads, 2 linked far machines) proving
 /// before/after speedups for `data.sidebar.sections`, `data.far_pushes`, `data.projects.list`, and `present.recent.join`.
 /// Run with: `scripts/cargo-q test --offline --profile fast data::tests::bench_perf_data_sidebar_far_registry -- --ignored --nocapture`
