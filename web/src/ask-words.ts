@@ -4,10 +4,12 @@ import type { DraftStore } from "./drafts";
 
 const key = (thread: string, ask: string): string => `@ask:${thread}:${ask}`;
 
+const deferred = (thread: string): string => `@closed-ask:${thread}:`;
+
 export class AskWords {
   /** Questions with an answer on its way: what becomes of their words is decided by the hub's reply. */
   private readonly going = new Set<string>();
-  constructor(private readonly store: Pick<DraftStore, "get" | "set" | "clear">) {}
+  constructor(private readonly store: Pick<DraftStore, "get" | "set" | "clear" | "keys" | "move">) {}
 
   get(thread: string, ask: string): string { return this.store.get(key(thread, ask)); }
   set(thread: string, ask: string, text: string): void { this.store.set(key(thread, ask), text); }
@@ -26,15 +28,28 @@ export class AskWords {
     }
   }
 
+  /** A fresh history page can omit answered questions. Only recover drafts we saw close. */
+  recover(thread: string): string {
+    const prefix = deferred(thread);
+    for (const k of this.store.keys()) {
+      if (k.startsWith(prefix) && this.store.move(k, thread)) return this.store.get(thread);
+    }
+    return "";
+  }
+
   /** The words of a question that was closed without them, for the message field when that is empty; else "" (they stay kept). */
   closed(thread: string, ask: { id: string; state: string; answered?: string }, field: string): string {
-    const k = key(thread, ask.id);
-    const words = ask.state === "open" || this.going.has(k) ? "" : this.store.get(k).trim();
+    const pending = deferred(thread) + ask.id;
+    const k = this.store.get(pending) ? pending : key(thread, ask.id);
+    const words = ask.state === "open" || this.going.has(key(thread, ask.id)) ? "" : this.store.get(k).trim();
     if (!words) return "";
     const answer = (ask.answered ?? "").trim();
     // the line went after the hub had them; with ticks they are the last of several
     if (answer === words || answer === `revise:${words}` || answer.endsWith(`, ${words}`)) { this.store.clear(k); return ""; }
-    if (field.trim()) return "";
+    if (field.trim()) {
+      if (k !== pending) this.store.move(k, pending);
+      return "";
+    }
     this.store.clear(k);
     return words;
   }

@@ -3059,7 +3059,7 @@ function mountApp(): void {
     if (otherThread) void sandboxBadge.refresh();
     if (otherThread) {
       const next = draftStore.switchThread(prevThreadId, threadId, composer.getDraft(), composer.getAttachments());
-      composer.setDraft(next.text, false, false);
+      composer.setDraft(next.text || askWords.recover(threadId), false, false);
       composer.setAttachments(next.attachments);
       composer.dismissPopup();
       composer.resetSkillPills();
@@ -3090,6 +3090,7 @@ function mountApp(): void {
       seenByHub(threadId, cached.entries);
       const merged = [...cached.entries, ...localBubbles(threadId, cached.entries)];
       chat.setThread(th, merged, Boolean(cached.olderCursor), cached.review, cached.unanswered);
+      wordsBack(cached.entries);
       railItems = cached.rail;
       rail.setItems(cached.rail);
     } else {

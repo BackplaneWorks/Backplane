@@ -64,6 +64,18 @@ export class DraftStore<A = unknown> {
     }
   }
 
+  keys(): IterableIterator<string> { return this.drafts.keys(); }
+
+  /** Change a draft's key in a single storage write, without replacing another draft. */
+  move(from: string, to: string): boolean {
+    const text = this.drafts.get(from);
+    if (!text || this.drafts.has(to)) return false;
+    this.drafts.delete(from);
+    this.drafts.set(to, text);
+    this.persist();
+    return true;
+  }
+
   get(threadId: string): string {
     return threadId ? (this.drafts.get(threadId) ?? "") : "";
   }
