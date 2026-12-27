@@ -10,6 +10,42 @@ use std::sync::Arc;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Chosen { pub provider: String, pub id: String, pub epoch: u64, pub label: String }
 
+/// Model ID to evaluate holds and model-scoped allowance windows for `row_provider`:
+/// uses explicit `asked_model` when given, else `thread_model` only when `row_provider == thread_provider`
+/// so a Claude orchestrator never evaluates Codex accounts against a Claude model ID (and vice versa).
+pub fn effective_model_for_provider<'a>(
+    asked_model: &'a str,
+    thread_provider: &str,
+    thread_model: &'a str,
+    row_provider: &str,
+) -> &'a str {
+    let asked = asked_model.trim();
+    if !asked.is_empty() {
+        asked
+    } else if row_provider == thread_provider {
+        thread_model
+    } else {
+        ""
+    }
+}
+
+/// True when `fallback_name` is a distinct non-empty same-provider candidate worth trying if `primary` is unavailable or held.
+pub fn fallback_candidate_ok(provider: &str, primary: Option<&Chosen>, fallback_name: &str) -> bool {
+    let fb = fallback_name.trim();
+    if fb.is_empty() || !ac::supported(provider) {
+        return false;
+    }
+    if let Some(p) = primary {
+        if fb.eq_ignore_ascii_case(&p.id)
+            || fb.eq_ignore_ascii_case(&p.label)
+            || (p.id.is_empty() && fb.eq_ignore_ascii_case("default"))
+        {
+            return false;
+        }
+    }
+    true
+}
+
 /// What `account_list` says of one login. `get` reads a setting. No credential or store path: label, email, plan, state and the provider's own windows.
 /// `all`: every profile (a login's holds count for the others of its identity, `fb::same_logins`).
 pub fn account_json(p: &Value, all: &[Value], get: &dyn Fn(&str) -> String, now: u64, model: &str, current: Option<(&str, u64)>, default: bool) -> Value {
@@ -44,9 +80,9 @@ impl Agents {
         if !bot.is_empty() { let name = w.bots.get(bot).map(|b| b.0.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| bot.to_string()); return ("bot".into(), name) }
         ("agent".into(), format!("The agent of \"{}\"", w.threads.get(thread).map(|t| t.title.clone()).unwrap_or_else(|| thread.to_string())))
     }
-    /// `account` of a tool call: None when it names none. A saved sign-in not checked since the hub started is checked now, no model turn.
-    pub(crate) async fn account_arg(&self, a: &Value, provider: &str) -> Result<Option<Chosen>, String> {
-        let name = s(a, "account"); if name.trim().is_empty() { return Ok(None) }
+    /// Resolve a single account argument (`account` or `fallback_account`) for `provider`.
+    pub(crate) async fn account_by_name(&self, name: &str, provider: &str) -> Result<Option<Chosen>, String> {
+        if name.trim().is_empty() { return Ok(None) }
         let profiles = self.accounts_now().await;
         let Some(p) = ac::find(&profiles, provider, name)? else {
             if !ac::supported(provider) { return Err("name the provider too: the default account is one per provider (claude, codex)".into()) }
@@ -58,6 +94,53 @@ impl Agents {
         let epoch = p["epoch"].as_u64().unwrap_or(0);
         if !ac::ready(&p, &prov, epoch) { return Err(ac::unavailable(&p, epoch).to_string()) }
         Ok(Some(Chosen { provider: prov, id, epoch, label: p["label"].as_str().unwrap_or("account").to_string() }))
+    }
+    /// `account` of a tool call: None when it names none. A saved sign-in not checked since the hub started is checked now, no model turn.
+    pub(crate) async fn account_arg(&self, a: &Value, provider: &str) -> Result<Option<Chosen>, String> {
+        self.account_by_name(s(a, "account"), provider).await
+    }
+    /// Resolve primary `account`, falling back to same-provider `fallback_account` if the primary profile is disconnected/unavailable.
+    pub(crate) async fn account_arg_or_fallback(&self, a: &Value, provider: &str) -> Result<(Option<Chosen>, bool), String> {
+        match self.account_arg(a, provider).await {
+            Ok(c) => Ok((c, false)),
+            Err(primary_err) => {
+                let fb_name = s(a, "fallback_account").trim();
+                if !fallback_candidate_ok(provider, None, fb_name) {
+                    return Err(primary_err);
+                }
+                match self.account_by_name(fb_name, provider).await {
+                    Ok(Some(fb)) if fb.provider == provider => Ok((Some(fb), true)),
+                    _ => Err(primary_err),
+                }
+            }
+        }
+    }
+    /// Check launch availability on `(provider, model, primary)`; if held/blocked and `fallback_account` is given for the same provider,
+    /// fail over strictly within `(provider, model)` (never crossing model families).
+    pub(crate) async fn resolve_launch_account(
+        &self,
+        a: &Value,
+        provider: &str,
+        model: &str,
+        primary: Option<Chosen>,
+        already_fallback: bool,
+    ) -> Result<(Option<Chosen>, bool), Value> {
+        let Some(primary_err) = self.launch_check(provider, model, primary.as_ref()).await else {
+            return Ok((primary, already_fallback));
+        };
+        if already_fallback {
+            return Err(primary_err);
+        }
+        let fb_name = s(a, "fallback_account").trim();
+        if !fallback_candidate_ok(provider, primary.as_ref(), fb_name) {
+            return Err(primary_err);
+        }
+        if let Ok(Some(fb)) = self.account_by_name(fb_name, provider).await {
+            if fb.provider == provider && self.launch_check(provider, model, Some(&fb)).await.is_none() {
+                return Ok((Some(fb), true));
+            }
+        }
+        Err(primary_err)
     }
     /// The events a new thread's account takes: the one named, recorded with who named it, else the provider's default frozen as for any new thread.
     pub(crate) async fn thread_account(&self, launcher: &str, th: &str, provider: &str, chosen: Option<&Chosen>, at: u64) -> Vec<Value> {
@@ -106,7 +189,7 @@ impl Agents {
         let settings = self.hub.settings_batch(&["account.limit."], &["account.default.claude", "account.default.codex"]).await;
         let get = |k: &str| settings.get(k).cloned().unwrap_or_default();
         let default_for = |p: &str| serde_json::from_str::<Value>(&get(&format!("account.default.{p}"))).unwrap_or_default();
-        let want = s(a, "provider"); let now = now_s();
+        let want = s(a, "provider"); let asked_model = s(a, "model"); let now = now_s();
         let mut out = vec![]; let (all, logins, live_claude, live_codex) = self.accounts_snapshot().await;
         for prov in ["claude", "codex"] { // the CLI's own login first, as the menus list it
             if !want.is_empty() && want != prov { continue }
@@ -119,7 +202,8 @@ impl Agents {
             let who = &logins[prov];
             let state = if who["state"] == "signed-out" { "disconnected" } else { "connected" };
             let own = json!({"id":"","epoch":0,"provider":prov,"label":"Default account","state":state,"allowance":al,"identity":{"email":who["email"],"plan":who["plan"]}});
-            let mut row = account_json(&own, &all, &get, now, &model, (prov == tprov).then_some(("", 0)).filter(|_| current.0.is_empty()), s(&default_for(prov), "id").is_empty());
+            let eff_model = effective_model_for_provider(asked_model, &tprov, &model, prov);
+            let mut row = account_json(&own, &all, &get, now, eff_model, (prov == tprov).then_some(("", 0)).filter(|_| current.0.is_empty()), s(&default_for(prov), "id").is_empty());
             if who["state"] != "known" { row["whoUnknown"] = json!(who["reason"].as_str().unwrap_or(if who["state"] == "signed-out" { "the CLI is signed out" } else { "not checked yet" })) }
             out.push(row);
         }
@@ -127,7 +211,8 @@ impl Agents {
         let others = crate::settings::provider_usage::others_of(&self.hub, now).await;
         for o in others.as_array().into_iter().flatten() {
             let prov = o["provider"].as_str().unwrap_or(""); if !want.is_empty() && want != prov { continue }
-            out.push(crate::settings::provider_usage::account_row(o, if prov == tprov { &model } else { "" }, prov == tprov, now));
+            let eff_model = effective_model_for_provider(asked_model, &tprov, &model, prov);
+            out.push(crate::settings::provider_usage::account_row(o, eff_model, prov == tprov, now));
         }
         for p in all.iter() {
             let prov = p["provider"].as_str().unwrap_or(""); if !want.is_empty() && want != prov { continue }
@@ -135,11 +220,41 @@ impl Agents {
             let d = default_for(prov);
             let named = d["id"] == p["id"];
             let default = named && d["epoch"] == p["epoch"];
-            let mut row = account_json(p, &all, &get, now, &model, on, default);
+            let eff_model = effective_model_for_provider(asked_model, &tprov, &model, prov);
+            let mut row = account_json(p, &all, &get, now, eff_model, on, default);
             if named && !default { row["defaultStale"] = json!(true) }
             out.push(row);
         }
         (true, json!({"accounts":out,"threadId":target,"pinnedByPerson":chosen["by"] == "person"}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn effective_model_for_provider_does_not_leak_caller_model_across_providers() {
+        // Claude orchestrator checking Claude vs Codex rows without explicit model
+        assert_eq!(effective_model_for_provider("", "claude", "claude-fable-5-2", "claude"), "claude-fable-5-2");
+        assert_eq!(effective_model_for_provider("", "claude", "claude-fable-5-2", "codex"), "");
+        // Explicit model parameter applies to the queried provider
+        assert_eq!(effective_model_for_provider("gpt-6.3-astra", "claude", "claude-fable-5-2", "codex"), "gpt-6.3-astra");
+        assert_eq!(effective_model_for_provider("  gpt-6.3-astra  ", "claude", "claude-fable-5-2", "codex"), "gpt-6.3-astra");
+    }
+
+    #[test]
+    fn fallback_candidate_checks_provider_and_distinct_account() {
+        let primary = Chosen { provider: "codex".into(), id: "p1".into(), epoch: 2, label: "work".into() };
+        assert!(fallback_candidate_ok("codex", Some(&primary), "personal"));
+        assert!(fallback_candidate_ok("codex", Some(&primary), "default"));
+        assert!(!fallback_candidate_ok("codex", Some(&primary), "work"));
+        assert!(!fallback_candidate_ok("codex", Some(&primary), "p1"));
+        assert!(!fallback_candidate_ok("codex", Some(&primary), ""));
+        assert!(!fallback_candidate_ok("grok", Some(&primary), "personal"));
+        let def = Chosen { provider: "claude".into(), id: String::new(), epoch: 0, label: "Default account".into() };
+        assert!(!fallback_candidate_ok("claude", Some(&def), "default"));
+        assert!(fallback_candidate_ok("claude", Some(&def), "backup"));
     }
 }
 
