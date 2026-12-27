@@ -57,21 +57,26 @@ fn send(m: Msg) -> bool {
     });
     tx.lock().is_ok_and(|tx| tx.send(m).is_ok())
 }
-/// The lists this window has, with their locks. The system gives a lock back when the process ends, however it does.
-static HELD: Mutex<Vec<(PathBuf, File)>> = Mutex::new(Vec::new());
-fn held() -> std::sync::MutexGuard<'static, Vec<(PathBuf, File)>> { HELD.lock().unwrap_or_else(|e| e.into_inner()) }
+/// The lists this window has, with their locks, and those it had when it was about to end. The system gives a lock back when the process ends, however it does.
+struct Lists { held: Vec<(PathBuf, File)>, closed: Vec<PathBuf> }
+static LISTS: Mutex<Lists> = Mutex::new(Lists { held: Vec::new(), closed: Vec::new() });
+fn lists() -> std::sync::MutexGuard<'static, Lists> { LISTS.lock().unwrap_or_else(|e| e.into_inner()) }
+/// Whether this window has the list now.
+pub fn ours(path: &Path) -> bool { lists().held.iter().any(|(p, _)| p == path) }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Whose { /** this window's already */ Ours, /** free until now, and this window's from here on */ Taken, /** another window's */ Theirs }
 pub fn take(path: &Path) -> Whose {
-    let mut all = held();
-    if all.iter().any(|(p, _)| p == path) { return Whose::Ours }
+    let mut all = lists();
+    if all.held.iter().any(|(p, _)| p == path) { return Whose::Ours }
+    if all.closed.iter().any(|p| p == path) { return Whose::Theirs } // this window is ending: the next one's
     let mut o = std::fs::OpenOptions::new(); o.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; o.mode(0o600); }
-    match o.open(path.with_extension("lock")) { Ok(f) if f.try_lock().is_ok() => { all.push((path.to_path_buf(), f)); Whose::Taken } _ => Whose::Theirs }
+    match o.open(path.with_extension("lock")) { Ok(f) if f.try_lock().is_ok() => { all.held.push((path.to_path_buf(), f)); Whose::Taken } _ => Whose::Theirs }
 }
 /// Kept from now on, in the order of the calls, by the window that has the list. `rest`: what another window left there, which stays in it.
 pub fn keep(path: &Path, files: &Value, rest: &[(String, Vec<String>)]) {
-    if !held().iter().any(|(p, _)| p == path) { return }
+    let has = lists(); // (until it is handed over: a close in between waits for it)
+    if !has.held.iter().any(|(p, _)| p == path) { return }
     let mut all = files.as_object().cloned().unwrap_or_default();
     for (thread, paths) in rest {
         let Some(have) = all.entry(thread.as_str()).or_insert_with(|| Value::Array(vec![])).as_array_mut() else { continue };
@@ -80,12 +85,26 @@ pub fn keep(path: &Path, files: &Value, rest: &[(String, Vec<String>)]) {
     send(Msg::Save(path.to_path_buf(), Value::Object(all)));
 }
 /// This window ends: the lists are on the disk, and the next one may have them.
-pub fn close() { flush(); held().clear(); }
+pub fn close() { close_those(|_| true) }
+fn close_those(which: impl Fn(&Path) -> bool) {
+    let mut all = lists(); flush();
+    let (gone, held) = std::mem::take(&mut all.held).into_iter().partition(|(p, _)| which(p)); all.held = held;
+    all.closed.extend(gone.into_iter().map(|(p, _): (PathBuf, File)| p));
+}
+/// It did not end after all (no restart: another window is open, the program could not be started). It has its lists again, but for one another window took.
+pub fn stay() { stay_those(|_| true) }
+fn stay_those(which: impl Fn(&Path) -> bool) {
+    let back: Vec<PathBuf>; { let mut all = lists(); let (b, closed) = std::mem::take(&mut all.closed).into_iter().partition(|p| which(p)); back = b; all.closed = closed; }
+    for p in back { take(&p); }
+}
 /// Waits (up to a second) until all of it is on the disk.
 fn flush() { let (ack, done) = mpsc::channel(); if WRITER.get().is_some() && send(Msg::Flush(ack)) { let _ = done.recv_timeout(Duration::from_secs(1)); } }
 
 /// What `close` does, for one list: the tests of a run share the process.
-#[cfg(test)] pub fn release(path: &Path) { flush(); held().retain(|(p, _)| p != path); }
+#[cfg(test)] pub fn release(path: &Path) { flush(); let mut all = lists(); all.held.retain(|(p, _)| p != path); all.closed.retain(|p| p != path); }
+/// `close` and `stay` for one list.
+#[cfg(test)] pub fn close_one(path: &Path) { close_those(|p| p == path) }
+#[cfg(test)] pub fn stay_one(path: &Path) { stay_those(|p| p == path) }
 
 #[cfg(test)]
 mod tests {

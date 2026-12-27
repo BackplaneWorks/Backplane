@@ -87,6 +87,7 @@ fn pair(this: &mut Backplane, i: Invitation, cx: &mut Context<Backplane>) {
 fn restart(this: &mut Backplane, cx: &mut Context<Backplane>) {
     let me = cx.entity().downgrade();
     let free = crate::closing::free(cx, move |cx| { let _ = me.update(cx, |this, cx| restart(this, cx)); });
+    if free { this.screens.drafts.flush(); this.screens.unsent_rooms.flush(); } // exec: no quit hook runs
     /* i18n-ok: status is English (the rig reads it), drawn through trs */ let why = if free { format!("Could not restart: {}", pairing::relaunch()) } else { "Paired. Restart Backplane to use it.".to_string() };
     note("refused", &why);
     if let Some(ui) = &mut this.pair { ui.busy = false; ui.status = why }

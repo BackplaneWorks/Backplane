@@ -256,17 +256,21 @@ impl View {
             for (thread,paths) in above(&files) {self.session["drafts"][format!("@att:{thread}")]=json!(paths.join("\n"));}
             self.ends.lost(&self.session);
         }
-        self.files=Some(Files{path:files,ours:whose!=Whose::Theirs,rest,kept:Value::Null});
+        self.files=Some(Files{path:files,rest,told:Value::Null,kept:Value::Null});
     }
     /// What waits above the boxes, when that changed: it is kept, and the window is told.
     fn files_changed(&mut self)->Option<Value> {
-        use crate::screens::waiting_files::{above,keep,take,Whose};
+        use crate::screens::waiting_files::{above,keep,ours,take,Whose};
         let files=self.files.as_mut()?;let now=self.ends.above(&self.session);
-        if files.kept==now {return None}
-        // the window that had the list may have closed since; what it left waits for the next start, with its words
-        if !files.ours&&take(&files.path)!=Whose::Theirs {files.ours=true;files.rest=above(&files.path);}
-        if files.ours {keep(&files.path,&now,&files.rest);}
-        files.kept=now.clone();Some(now)
+        if files.told==now&&files.kept==now {return None}
+        // the window that had the list may have closed since; what it left waits for the next start, with its words. What this one wrote itself is not that.
+        if files.told!=now&&!ours(&files.path)&&take(&files.path)==Whose::Taken {
+            let had=|t:&str,p:&str|files.kept[t].as_array().is_some_and(|l|l.iter().any(|x|x==p));
+            files.rest=above(&files.path).into_iter().map(|(t,mut l)|{l.retain(|p|!had(&t,p));(t,l)}).filter(|(_,l)|!l.is_empty()).collect();
+        }
+        if ours(&files.path) {keep(&files.path,&now,&files.rest);files.kept=now.clone();}
+        if files.told==now {return None}
+        files.told=now.clone();Some(now)
     }
     fn reset_connection(&mut self) {
         self.pending.clear();self.outgoing.clear();self.rpc_names.clear();self.rpcs.clear();self.asks.clear();self.controls.clear();self.offered.clear();self.sent.clear();self.req_draft.clear();self.bases.clear();self.view_id.clear();self.greeting=Value::Null;self.paging=None;self.want_pages.clear();self.older_on=false;self.older_reqs.clear();self.send_reqs.clear();self.draft_reqs.clear();self.as_drawn.clear();
@@ -1047,6 +1051,24 @@ impl View {
             assert_eq!(pictures[2], Value::Null, "listed: the hub's word counts again"); // i18n-ok: test
         });
     }
+    /// A restart that did not come about (another window is open, the program could not be started): the window lives on, and its list with it.
+    #[test] fn a_window_that_did_not_end_after_all_goes_on_keeping_its_list() {
+        use crate::screens::waiting_files as files;
+        let dir = crate::tmp::dir("files-stay"); let f = dir.join(files::NAME); let mut v = View::fresh(&test_config()); v.stand(f.clone(), None);
+        let put = |v: &mut View, l: &str| { v.session["drafts"]["@att:t1"] = json!(l); v.files_changed() };
+        let on_disk = || { let now = files::read(&f); json!(now) }; // (close has waited for the disk)
+        put(&mut v, "/sent.png"); files::close_one(&f); assert_eq!(on_disk(), json!([["t1", ["/sent.png"]]]));
+        // ending: the list is the next window's, and this one says what it draws but writes nothing
+        assert_eq!(put(&mut v, "/later.png"), Some(json!({"t1": ["/later.png"]}))); files::close_one(&f); assert_eq!(on_disk(), json!([["t1", ["/sent.png"]]]));
+        files::stay_one(&f); assert_eq!(v.files_changed(), None, "the window knows already"); files::close_one(&f); // i18n-ok: test
+        assert_eq!(on_disk(), json!([["t1", ["/later.png"]]]), "what stands now, without another change"); // i18n-ok: test
+        // another window took it in between: it stays that one's, until it closes; what this one wrote before is not left over from it
+        let other = std::fs::File::create(f.with_extension("lock")).unwrap(); other.try_lock().unwrap(); files::stay_one(&f); // the other process
+        put(&mut v, "/third.png"); files::close_one(&f); assert_eq!(on_disk(), json!([["t1", ["/later.png"]]]));
+        std::fs::write(&f, r#"{"t1":["/later.png"],"t2":["/theirs.png"]}"#).unwrap(); drop(other); // i18n-ok: test
+        put(&mut v, "/fourth.png"); files::release(&f);
+        let mut all = files::read(&f); all.sort(); assert_eq!(json!(all), json!([["t1", ["/fourth.png"]], ["t2", ["/theirs.png"]]])); // i18n-ok: test
+    }
     /// A move from A to B is on, and the person picks C: what waits on A is not kept as B's.
     #[test] fn a_hub_picked_during_a_move_leaves_nothing_of_the_first_with_the_second() {
         let mut cfg = test_config(); cfg.hub = "ws://10.0.0.1:3799".into(); let mut a = View::fresh(&cfg);
@@ -1644,8 +1666,9 @@ fn ws_request(hub:&str,token:&str,plain:bool)->Result<tokio_tungstenite::tungste
     /* i18n-ok: HTTP auth header */ req.headers_mut().insert(AUTHORIZATION,HeaderValue::from_str(&format!("Bearer {}",token.trim()))?);
     Ok(req)
 }
-/// Where what waits above the boxes is kept. `ours`: by this window; `rest`: left there by another one that closed; `kept`: as the window was last told.
-struct Files {path:PathBuf,ours:bool,rest:Vec<(String,Vec<String>)>,kept:Value}
+/// Where what waits above the boxes is kept. `rest`: left there by another window that closed; `told`: as this window was last told; `kept`: as it was last
+/// written by this one.
+struct Files {path:PathBuf,rest:Vec<(String,Vec<String>)>,told:Value,kept:Value}
 fn files_of(config:&Config)->PathBuf {crate::screens::place::beside_credential(&config.token_file,crate::screens::waiting_files::NAME)}
 async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mut VecDeque<Command>,events:&async_channel::Sender<Event>,v:&mut View,back:Option<String>)->Result<SessionEnd> {
     let token=std::fs::read_to_string(&config.token_file)?;
