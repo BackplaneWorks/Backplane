@@ -1261,5 +1261,7 @@ impl Worker {
         }
         (n, failed, miss)
     }
-    async fn save(&self) { if let Ok(v) = serde_json::to_string(&self.book) { let _ = self.hub.commit(&json!({"$":"SettingSet","key":BOOK,"value":v,"at":now_s()})).await; } }
+    /// The book as it is now, unless the log's last one says the same (a press on Notifications mostly changes nothing in it, and a write waits for the
+    /// disk). Compared with what is stored, not with what was last handed over: one that failed is written at the next call.
+    async fn save(&self) { if let Ok(v) = serde_json::to_string(&self.book) { if self.hub.setting(BOOK).await.as_ref() == Some(&v) { return } let _ = self.hub.commit(&json!({"$":"SettingSet","key":BOOK,"value":v,"at":now_s()})).await; } }
 }

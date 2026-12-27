@@ -349,6 +349,23 @@ async fn asked(s: &S, id: &str, tool: &str, detail: &str) {
     s.hub.commit(&json!({"$":"AskOpened","id":id,"thread":"tw","kind":"approval","tool":tool,"detail":detail,"options":"","at":now_s()})).await.unwrap();
     push::alert(&s.hub, "tw", "ask", id, &format!("Needs you: {detail}"), id, now_s()).await;
 }
+/// The push list is written when it differs from the stored one: not after a press that changes nothing in it, and again after a write that failed.
+#[tokio::test] async fn the_book_is_written_only_when_it_differs_from_the_stored_one() {
+    let s = setup("book-same").await;
+    let press = |value: &'static str| { let hub = s.hub.hub.clone(); async move { assert_eq!(call(&hub, "notify.page.act", json!({"action": "notify-quiet", "value": value, "fields": {}})).await["ok"], true, "{value}") } };
+    let books = || log(&s.hub).iter().filter(|e| e["key"] == push::BOOK).count();
+    press("on").await; settle(&s).await; let n = books();
+    for v in ["off", "on", "off", "on"] { press(v).await; settle(&s).await }
+    assert_eq!(books(), n, "nothing in it changed");
+    // a message held for the quiet hours goes out while the disk refuses every write: the stored list still has it, and the next press puts that right
+    let held = || async { s.hub.setting(push::BOOK).await.and_then(|v| serde_json::from_str::<Book>(&v).ok()).map_or(0, |b| b.held.len()) };
+    person(&s, 0).await; set(&s.hub, push::QUIET, &quiet_around_now(&s).await).await; settle(&s).await;
+    let r = notify(&s, "done", "Build finished", now_s()).await; assert!(r.0, "{r:?}"); settle(&s).await; assert_eq!(held().await, 1);
+    s.hub.fail_writes.store(true, std::sync::atomic::Ordering::Relaxed); s.push.flush_now(); s.push.drained().await;
+    assert_eq!((s.fake.alerts().len(), held().await), (1, 1), "sent, and the write failed");
+    s.hub.fail_writes.store(false, std::sync::atomic::Ordering::Relaxed); set(&s.hub, push::QUIET_URGENT, "on").await; settle(&s).await;
+    assert_eq!(held().await, 0, "written at the next press");
+}
 /// Settings, Notifications: "Phone delay while active", in the very words the window and the phone apps send (an installed app keeps sending them), and what stays refused.
 #[tokio::test] async fn the_phone_delay_is_kept_as_the_clients_send_it() {
     let s = setup("desk-delay").await;
