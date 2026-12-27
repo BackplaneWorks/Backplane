@@ -48,6 +48,151 @@ check(
     "20pt from bottom re-attaches"
 )
 
+// Latest during an upward fling. The final pre-tap sample and a later
+// momentum sample both say false, so a Boolean geometry observer won't fire.
+var latestY = 1400.0
+func latestGeometry() -> Bool {
+    ThreadScrollLogic.isAtEnd(contentHeight: 3000, visibleMaxY: latestY + 600, visibleHeight: 600,
+                              previouslyAtEnd: false, userScrolling: true)
+}
+check(!latestGeometry(), "Latest starts visible")
+let interrupted = ThreadScrollLogic.jumpToLatest(contentHeight: 3000, viewportHeight: 600, topInset: 0, bottomInset: 0) { target in
+    check(target == 2400, "tap targets the last row during a fling")
+    latestY -= 100
+    return latestY
+}
+check(interrupted == false && !latestGeometry(), "continued upward momentum must not hide Latest")
+let arrived = ThreadScrollLogic.jumpToLatest(contentHeight: 3200, viewportHeight: 600, topInset: 46, bottomInset: 34) { target in
+    latestY = target
+    return latestY
+}
+check(arrived == true && latestY == 2634, "retry follows new rows and the current bottom inset")
+check(ThreadScrollLogic.jumpToLatest(contentHeight: 3200, viewportHeight: 600, topInset: 46, bottomInset: 34) { target in
+    target - 0.5
+} == true, "subpixel rounding within 1pt confirms arrival")
+check(ThreadScrollLogic.jumpToLatest(contentHeight: 3200, viewportHeight: 600, topInset: 46, bottomInset: 34) { target in
+    target - 2
+} == false, "shortfall beyond 1pt keeps Latest available")
+check(ThreadScrollLogic.jumpToLatest(contentHeight: 100, viewportHeight: 600, topInset: 46, bottomInset: 34) {
+    check($0 == -46, "short list uses its top inset")
+    return $0
+} == true, "short list is already at Latest")
+check(ThreadScrollLogic.jumpToLatest(contentHeight: 3000, viewportHeight: 0, topInset: 0, bottomInset: 0) {
+    check(false, "no scroll during layout")
+    return $0
+} == nil, "wait for a measured viewport")
+check(ThreadScrollLogic.jumpToLatest(contentHeight: 0, viewportHeight: 600, topInset: 0, bottomInset: 0) {
+    check(false, "no scroll before content is measured")
+    return $0
+} == nil, "wait for measured content")
+
+// LatestJump state machine: scheduling, cancellation, streaming/prepend, passive-update suppression,
+// detached fallback abandonment, and fingerless scroll interruption (iOS 18 and iOS 17 paths).
+do {
+    var jump = ThreadScrollLogic.LatestJump()
+    var atEnd = false
+    var unread = 3
+    var savedAnchorAtEnd = false
+    var offsetY = 1400.0
+
+    // Tap during upward fling (finger lifted, decelerating): tries immediate move, blocks passive updates.
+    check(jump.begin(touching: false) == true, "fling tap may attempt immediate move")
+    check(jump.pending && jump.blocksPassiveUpdates, "pending jump blocks passive atEnd/anchor writes")
+    check(!jump.allowsWantReschedule, "streaming wantEnd does not postpone pending settle")
+    check(!jump.allowsPrependCapture, "in-flight prepend does not capture during pending jump")
+    check(!jump.allowsTakenCancel, "residual fling taken() does not cancel pending jump")
+
+    // Transient near-bottom sample during pending jump must not clear unread or persist atEnd.
+    if !jump.blocksPassiveUpdates {
+        atEnd = true; unread = 0; savedAnchorAtEnd = true
+    }
+    check(!atEnd && unread == 3 && !savedAnchorAtEnd, "transient near-bottom sample blocked while pending")
+
+    // While still decelerating, resolve waits without clearing pending.
+    let stillFlinging = jump.resolve(canSettle: false, contentHeight: 3000, viewportHeight: 600, topInset: 0, bottomInset: 0) { y in
+        check(false, "resolve must not move while still decelerating")
+        return y
+    }
+    check(stillFlinging == .waiting && jump.pending, "decelerating settle keeps Latest pending")
+
+    // At rest with unmeasured viewport, resolve keeps waiting.
+    let unmeasured = jump.resolve(canSettle: true, contentHeight: 3000, viewportHeight: 0, topInset: 0, bottomInset: 0) { $0 }
+    check(unmeasured == .waiting && jump.pending, "unmeasured viewport keeps Latest pending")
+
+    // Once at rest, resolve moves to latest (including new rows and bottom inset) and confirms arrival.
+    let settled = jump.resolve(canSettle: true, contentHeight: 3200, viewportHeight: 600, topInset: 46, bottomInset: 34) { target in
+        offsetY = target
+        return offsetY
+    }
+    check(settled == .arrived && !jump.pending && offsetY == 2634, "at-rest settle arrives and clears pending")
+    if settled == .arrived { atEnd = true; unread = 0; savedAnchorAtEnd = true }
+    check(atEnd && unread == 0 && savedAnchorAtEnd, "confirmed arrival updates atEnd, unread, and anchor")
+    check(jump.allowsWantReschedule && jump.allowsPrependCapture && jump.allowsTakenCancel && !jump.blocksPassiveUpdates,
+          "clearing pending restores normal streaming, prepend, and passive updates")
+}
+
+// Failed confirmation at rest preserves Latest button & unread and signals anchor refresh.
+do {
+    var jump = ThreadScrollLogic.LatestJump()
+    let atEnd = false
+    let unread = 2
+    var anchorRefreshed = false
+    _ = jump.begin(touching: false)
+    let failed = jump.resolve(canSettle: true, contentHeight: 3000, viewportHeight: 600, topInset: 0, bottomInset: 0) { _ in 1300 }
+    check(failed == .failed && !jump.pending, "shortfall at rest returns .failed and clears pending")
+    if failed == .failed { anchorRefreshed = true }
+    check(!atEnd && unread == 2 && anchorRefreshed, "failed Latest keeps button/unread and refreshes anchor")
+}
+
+// Detached fallback abandonment clears pending so Latest never gets stuck.
+do {
+    var jump = ThreadScrollLogic.LatestJump()
+    _ = jump.begin(touching: false)
+    check(jump.pending, "fallback tap starts pending")
+    jump.cancel()
+    check(!jump.pending && jump.allowsWantReschedule && !jump.blocksPassiveUpdates,
+          "abandoned detached settle clears pending and unblocks updates")
+    check(jump.resolve(canSettle: true, contentHeight: 3000, viewportHeight: 600, topInset: 0, bottomInset: 0) { $0 } == nil,
+          "cancelled jump does not resolve later")
+}
+
+// Multi-touch tap while finger is down defers immediate move; a new drag supersedes it.
+do {
+    var jump = ThreadScrollLogic.LatestJump()
+    check(jump.begin(touching: true) == false, "finger on scroll view defers immediate move")
+    check(jump.pending, "deferred tap stays pending until finger lifts or drags")
+    jump.cancel() // .tracking -> .interacting or iOS 17 motion(true)
+    check(!jump.pending, "new drag supersedes deferred tap")
+}
+
+// Newer fingerless/system upward scroll cancels pending jump; residual fling samples and keyboard settles do not.
+do {
+    var jump = ThreadScrollLogic.LatestJump()
+    _ = jump.begin(touching: false)
+    let p2400 = ThreadScrollLogic.Place(offset: 2400, height: 3000, viewport: 600, visible: 600)
+    let p2200 = ThreadScrollLogic.Place(offset: 2200, height: 3000, viewport: 600, visible: 600)
+    let p1300 = ThreadScrollLogic.Place(offset: 1300, height: 3000, viewport: 600, visible: 600)
+    check(!jump.shouldCancelOnRestMove(p1300, from: nil, decelerating: false, scrolledForThem: false, fingerless: true, roomFor: 2),
+          "first rest sample after tap establishes baseline without cancelling")
+    check(!jump.shouldCancelOnRestMove(p2200, from: p2400, decelerating: true, scrolledForThem: false, fingerless: true, roomFor: 2),
+          "residual decelerating sample does not cancel pending Latest")
+    check(!jump.shouldCancelOnRestMove(p2200, from: p2400, decelerating: false, scrolledForThem: false, fingerless: false, roomFor: 0.2),
+          "recent room change (keyboard/bars settling) does not cancel pending Latest")
+    check(jump.shouldCancelOnRestMove(p2200, from: p2400, decelerating: false, scrolledForThem: false, fingerless: true, roomFor: 0.2),
+          "new VoiceOver or keyboard upward scroll cancels pending Latest")
+    check(jump.shouldCancelOnRestMove(p1300, from: nil, decelerating: false, scrolledForThem: true, fingerless: false, roomFor: 0),
+          "new status-bar or system scroll animation cancels pending Latest")
+    // Legacy iOS 17.0-17.3 status-bar scroll: scrolledForThem is unavailable and fingerless is false,
+    // but an upward move in a steady room (2400 -> 1300) still cancels pending Latest.
+    check(jump.shouldCancelOnRestMove(p1300, from: p2400, decelerating: false, scrolledForThem: false, fingerless: false, roomFor: 2),
+          "legacy iOS 17.0-17.3 status-bar upward scroll cancels pending Latest")
+    jump.cancel()
+    check(jump.resolve(canSettle: true, contentHeight: 3000, viewportHeight: 600, topInset: 0, bottomInset: 0) { _ in
+        check(false, "cancelled Latest must not jump back down after legacy status-bar scroll")
+        return 2400
+    } == nil, "settled retry does not override cancelled legacy status-bar scroll")
+}
+
 // 5. Auto-scroll NEVER fires while user is touching/dragging/decelerating, even if still atEnd.
 check(
     ThreadScrollLogic.shouldAutoScrollToBottom(atEnd: true, userScrolling: true, restoringAnchor: false) == false,
