@@ -31,6 +31,7 @@ pub mod far;
 pub mod feed;
 pub mod farsend;
 pub mod farsync;
+pub mod firstfetch;
 pub mod farview;
 pub mod fartype;
 pub mod farstore;
@@ -79,7 +80,7 @@ pub fn bump_enrich_state() { ENRICH_STATE_GEN.fetch_add(1, std::sync::atomic::Or
 
 /// The mirrors: open them off the async workers, tell the hub (`FarView`), show them to the presenter (state and the last
 /// message of each thread, not their history), accept `/far/push`, and pull every five minutes from each of the owner's
-/// machines (anti-entropy; a gap or another epoch pulls at once).
+/// machines (anti-entropy; a gap or another epoch pulls at once, and a new link within seconds: `firstfetch`).
 pub fn farhttp_start(hub: std::sync::Arc<crate::hub::Hub>, peering: std::sync::Arc<peering::Peering>) {
     tokio::spawn(async move {
         let home = hub.cfg.home.clone();
@@ -109,6 +110,7 @@ pub fn farhttp_start(hub: std::sync::Arc<crate::hub::Hub>, peering: std::sync::A
         // /far/rpc: asking (a client's request about a thing elsewhere goes there) and answering; the bots lane's owner.mail transport
         hub.register_http(std::sync::Arc::new(rpc::RpcRoutes(sync.clone())));
         peerws::start(&hub, sync.clone());
+        firstfetch::start(&hub, sync.clone()); // (a new link's threads when no socket brings them)
         { // the person's messages to threads elsewhere wait in <home>/far-sends.json until their machine takes them (net/farsend.rs)
             let out = farsend::set_global(farsend::Outbox::open(Some(hub.cfg.home.join("far-sends.json"))));
             farsend::bind_hub(&hub);
