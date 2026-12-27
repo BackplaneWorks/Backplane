@@ -12,7 +12,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
-    sync::{atomic::{AtomicU64, Ordering}, Arc, LazyLock, Mutex},
+    sync::{atomic::{AtomicU64, AtomicUsize, Ordering}, Arc, LazyLock, Mutex},
 };
 
 /// What to do with one file, from its three hashes.
@@ -57,17 +57,25 @@ fn flush(f: &std::fs::File, _tmp: &Path) -> std::io::Result<()> {
 
 /// `write_atomic` without the flush of the folder: for a pull of many files, which flushes each folder once (`Folders`).
 pub fn write_unflushed(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
     #[cfg(test)] tests::before_write(path)?;
-    let dir = folder(path);
-    std::fs::create_dir_all(dir)?;
-    let name = path.file_name().map_or_else(|| "f".into(), |n| n.to_string_lossy().into_owned());
-    let tmp = dir.join(format!(".{name}.bp-tmp-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
-    let r = (|| { let mut f = std::fs::File::create(&tmp)?; f.write_all(bytes)?; flush(&f, &tmp)?; drop(f); #[cfg(test)] tests::landed(&tmp, path); crate::plat::fs::rename(&tmp, path) })();
+    let tmp = temp_beside(path);
+    let r = write_temp(path, &tmp, bytes).and_then(|()| name(&tmp, path));
     if r.is_err() { let _ = std::fs::remove_file(&tmp); }
     #[cfg(test)] tests::snap(path);
     r
 }
+
+fn temp_beside(path: &Path) -> PathBuf {
+    let name = path.file_name().map_or_else(|| "f".into(), |n| n.to_string_lossy().into_owned());
+    folder(path).join(format!(".{name}.bp-tmp-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)))
+}
+/// `bytes`, on their way to `path`, in `tmp` and on the disk.
+fn write_temp(path: &Path, tmp: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    std::fs::create_dir_all(folder(path))?;
+    let mut f = std::fs::File::create(tmp)?; f.write_all(bytes)?; flush(&f, tmp)
+}
+fn name(tmp: &Path, path: &Path) -> std::io::Result<()> { #[cfg(test)] tests::landed(tmp, path); crate::plat::fs::rename(tmp, path) }
 
 fn sync_dir(d: &Path) -> std::io::Result<()> {
     #[cfg(test)] { tests::did("folder", d); tests::saved_now(d); tests::FLUSHED.lock().unwrap().push(d.to_path_buf()); if tests::BAD.lock().unwrap().iter().any(|b| b == d) { return Err(std::io::Error::other("no")) } }
@@ -80,34 +88,39 @@ fn sync_dir(d: &Path) -> std::io::Result<()> {
 pub struct Folders(std::collections::BTreeSet<PathBuf>);
 impl Folders {
     /// `rel` of `root` is about to be written: its folder, and for each folder not made yet the one it will be in.
-    pub fn writes(&mut self, root: &Path, rel: &str) { self.add(root, rel, |d| !d.exists()) }
+    pub fn writes(&mut self, root: &Path, rel: &str) { self.add(root, &root.join(rel), |d| !d.exists()) }
     /// `rel` is there already and only the record moves to it. A pull that was killed may have left it, so nothing above it is known to be flushed.
-    pub fn found(&mut self, root: &Path, rel: &str) { self.add(root, rel, |_| true) }
-    fn add(&mut self, root: &Path, rel: &str, up: impl Fn(&Path) -> bool) {
-        let path = root.join(rel); let mut d = folder(&path);
+    pub fn found(&mut self, root: &Path, rel: &str) { self.add(root, &root.join(rel), |_| true) }
+    fn add(&mut self, root: &Path, path: &Path, up: impl Fn(&Path) -> bool) {
+        let mut d = folder(path);
         loop {
             self.0.insert(d.to_path_buf());
             match d.parent() { Some(p) if d != root && up(d) => d = p, _ => break }
         }
     }
-    /// Each folder once, off the async threads and many at a time, as the files are. One that is gone holds no file to keep, and a disk that cannot flush a folder is left at that, as `write_atomic` does.
-    pub async fn flush(self) -> Result<(), String> {
+    /// Each folder once, off the async threads and many at a time, as the files are.
+    pub async fn flush(self) -> Result<(), String> { tokio::task::spawn_blocking(move || self.flush_here()).await.map_err(|e| e.to_string())? }
+    /// The same, on this thread and some more. A folder that is gone holds no file to keep, and a disk that cannot flush a folder is left at that, as `write_atomic` does.
+    fn flush_here(&self) -> Result<(), String> {
         use std::io::ErrorKind::{InvalidInput, NotFound, Unsupported};
-        let (dirs, mut all) = (Arc::new(self.0.into_iter().collect::<Vec<_>>()), tokio::task::JoinSet::new());
-        let n = dirs.len().min(super::mirrorfetch::WRITES);
-        for i in 0..n {
-            let dirs = dirs.clone();
-            all.spawn_blocking(move || {
-                for d in dirs.iter().skip(i).step_by(n) {
-                    match sync_dir(d) { Err(e) if !matches!(e.kind(), NotFound | InvalidInput | Unsupported) => return Err(format!("could not flush {} to the disk: {e}", d.display())), _ => {} }
-                }
-                Ok(())
-            });
-        }
-        let mut done = Ok(());
-        while let Some(r) = all.join_next().await { done = done.and(r.map_err(|e| e.to_string()).and_then(|r| r)) }
-        done
+        let dirs: Vec<&PathBuf> = self.0.iter().collect();
+        at_once(dirs.len(), |i| match sync_dir(dirs[i]) {
+            Err(e) if !matches!(e.kind(), NotFound | InvalidInput | Unsupported) => Err(format!("could not flush {} to the disk: {e}", dirs[i].display())),
+            _ => Ok(()),
+        })
     }
+}
+
+/// `f` of 0 to `n`, as many at a time as a pull writes files. After an error no more are begun; the first is the answer.
+fn at_once(n: usize, f: impl Fn(usize) -> Result<(), String> + Sync) -> Result<(), String> {
+    let (next, bad) = (AtomicUsize::new(0), Mutex::new(None));
+    let work = || while bad.lock().unwrap().is_none() {
+        let i = next.fetch_add(1, Ordering::Relaxed); if i >= n { break }
+        if let Err(e) = f(i) { bad.lock().unwrap().get_or_insert(e); }
+    };
+    // (this thread works too, so a machine that gives no more threads still gets through)
+    std::thread::scope(|s| { for _ in 1..n.min(super::mirrorfetch::WRITES) { if std::thread::Builder::new().spawn_scoped(s, &work).is_err() { break } } work() });
+    bad.into_inner().unwrap().map_or(Ok(()), Err)
 }
 
 /// What a pull is bringing: a file and the owner's hash of it, None for one the owner removed. The record holds it from before the first file is touched
@@ -191,17 +204,69 @@ pub async fn folder_guard(root: &Path) -> tokio::sync::OwnedMutexGuard<()> {
     m.lock_owned().await
 }
 
-/// A set of writes that either all land or none do: each file's previous bytes are kept, and put back if a later write fails.
-pub fn write_all_or_none(files: &[(PathBuf, Vec<u8>)]) -> Result<(), String> {
-    let before: Vec<Option<Vec<u8>>> = files.iter().map(|(p, _)| std::fs::read(p).ok()).collect();
-    for (i, (p, b)) in files.iter().enumerate() {
-        if let Err(e) = write_atomic(p, b) {
-            for (j, (q, _)) in files.iter().enumerate().take(i) {
-                let _ = match &before[j] { Some(old) => write_atomic(q, old), None => std::fs::remove_file(q) };
-            }
-            return Err(format!("write {}: {e}", p.display()));
-        }
+/// Why a set of writes was not done. The files are as they were.
+#[derive(Debug)]
+pub enum NotWritten {
+    /// These (by their place in the set) were saved by somebody else in the meantime.
+    Changed(Vec<usize>),
+    Failed(String),
+}
+impl std::fmt::Display for NotWritten {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { match self { Self::Changed(_) => f.write_str("a file changed there while this was being saved"), Self::Failed(e) => f.write_str(e) } }
+}
+
+/// Temp files, each removed at the end unless it got its name (then its place is empty).
+struct Temps(Vec<PathBuf>);
+impl Drop for Temps { fn drop(&mut self) { for t in self.0.iter().filter(|t| !t.as_os_str().is_empty()) { let _ = std::fs::remove_file(t); } } }
+
+/// The temp files a hub that is gone left in `dir` (a power cut in the middle of a set of writes): a commit of the project would take them in. One of
+/// another process that is a minute old is no write under way; should it be one, that write fails and its files are put back.
+fn sweep(dir: &Path) {
+    let (me, old) = (std::process::id().to_string(), std::time::Duration::from_secs(60));
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name(); let name = name.to_string_lossy(); if !is_temp(&name) { continue }
+        let Some((pid, seq)) = name.rsplit_once(".bp-tmp-").and_then(|n| n.1.split_once('-')) else { continue };
+        if pid == me || [pid, seq].iter().any(|n| n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit())) { continue }
+        if e.metadata().is_ok_and(|m| m.is_file() && m.modified().is_ok_and(|t| t.elapsed().is_ok_and(|t| t > old))) { let _ = std::fs::remove_file(e.path()); }
     }
+}
+
+/// A set of writes that either all land or none do. Every file is flushed under a temporary name, many at once, before the first gets its own; they get
+/// their names in the order given; then each folder is flushed once. Only then is it done: whoever is told so counts on it after a power cut. (A cut before
+/// that leaves each file whole, the old one or the new one.) A file that is no longer what it was when this began is somebody's save: then nothing is
+/// written. If a name or a folder's flush fails, the previous bytes are put back, but for a file saved again since. The caller holds the folder's guard.
+pub fn write_all_or_none(files: &[(PathBuf, Vec<u8>)]) -> Result<(), NotWritten> {
+    let before: Vec<Option<Vec<u8>>> = files.iter().map(|(p, _)| std::fs::read(p).ok()).collect();
+    let (mut folders, mut made) = (Folders::default(), std::collections::BTreeSet::new());
+    for dir in files.iter().map(|(p, _)| folder(p)).collect::<std::collections::BTreeSet<_>>() {
+        sweep(dir);
+        made.extend(dir.ancestors().take_while(|d| !d.as_os_str().is_empty() && !d.exists()).map(Path::to_path_buf));
+    }
+    for (p, _) in files { folders.add(Path::new(""), p, |d| !d.exists()) }
+    let mut temps = Temps(files.iter().map(|(p, _)| temp_beside(p)).collect());
+    let failed = |i: usize, e: std::io::Error| format!("write {}: {e}", files[i].0.display());
+    // the files from 0 to `n` have their names already. One that no longer holds what this set wrote is somebody's save since, and stays
+    let undo = |n: usize, temps: Temps| {
+        for ((p, new), old) in files.iter().zip(&before).take(n) {
+            if !std::fs::read(p).is_ok_and(|is| is == *new) { continue }
+            let _ = match old { Some(old) => write_unflushed(p, old), None => std::fs::remove_file(p) };
+        }
+        drop(temps);
+        for d in made.iter().rev() { let _ = std::fs::remove_dir(d); } // (a folder somebody put a file in stays)
+        if n > 0 { let _ = folders.flush_here(); }
+    };
+    if let Err(e) = at_once(files.len(), |i| {
+        #[cfg(test)] tests::before_write(&files[i].0).map_err(|e| failed(i, e))?;
+        write_temp(&files[i].0, &temps.0[i], &files[i].1).map_err(|e| failed(i, e))
+    }) { undo(0, temps); return Err(NotWritten::Failed(e)) }
+    let changed: Vec<usize> = (0..files.len()).filter(|&i| std::fs::read(&files[i].0).ok() != before[i]).collect();
+    if !changed.is_empty() { undo(0, temps); return Err(NotWritten::Changed(changed)) }
+    for i in 0..files.len() {
+        if let Err(e) = name(&temps.0[i], &files[i].0) { undo(i, temps); return Err(NotWritten::Failed(failed(i, e))) }
+        temps.0[i] = PathBuf::new();
+        #[cfg(test)] tests::snap(&files[i].0);
+    }
+    if let Err(e) = folders.flush_here() { undo(files.len(), temps); return Err(NotWritten::Failed(e)) }
     Ok(())
 }
 

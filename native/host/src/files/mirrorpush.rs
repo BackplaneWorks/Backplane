@@ -14,7 +14,7 @@ use std::{collections::{HashMap, HashSet, VecDeque}, path::Path, sync::Arc};
 
 /// What one request may hold, well below the 256 KB it is refused at.
 const REQUEST: usize = 180 << 10;
-/// And how many files, but for the documents of a save. The owner writes and flushes them one by one, and a request without an answer for 20 s is sent again.
+/// And how many files, but for the documents of a save. The owner flushes them all before it answers, and a request without an answer for 20 s is sent again.
 const FILES: usize = 64;
 /// The largest file whose bytes go in the request. (Of a larger one that was sent before, `farblob::upload` sends only what changed.)
 const SMALL: u64 = 32 << 10;
