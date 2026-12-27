@@ -133,6 +133,8 @@ impl ViewActor {
                 let k = format!("@view.layout:{th}");
                 if let Some(t) = cd.get(&k).and_then(|v| within(v, 65536)).filter(|t| whole_layout(t)) { d.insert(k, json!(t)); }
             }
+            // the Settings page that is open, with what was typed in it: without them the window's page came back empty under its title
+            for (k, v) in crate::present::settings::kept_after_reconnect(&req["session"]) { d.insert(k, v); }
             drafts = d; info = i;
         } else {
             let mut d = self.held_drafts.clone();
@@ -463,6 +465,20 @@ mod tests {
     fn keys(v: &Value) -> Vec<String> { let mut k: Vec<String> = v["drafts"].as_object().unwrap().keys().cloned().collect(); k.sort(); k }
     fn has(v: &Value, k: &str) -> bool { keys(v).contains(&k.to_string()) }
 
+    /// A new connection takes the open Settings page and what was typed in it, never a box that can hold a secret (the hub that answers can be another one).
+    #[test] fn a_reconnect_keeps_the_open_settings_page_and_its_boxes() {
+        let taken = |open: bool, page: &str, more: Value| {
+            let mut d = more; d["@settings.page"] = json!(page);
+            ViewActor::default().input("v1", &json!({"target": {"kind": "recent", "id": ""}, "session": {"open": {"settings": open}, "drafts": d}}))["drafts"].clone()
+        };
+        let typed = json!({"@f.vphrase": "over now", "@f.qfrom": "", "@f.whurl": "https://x/hook", "@f.whsec": "s", "@f.mcode": "1", "@f.fcode": "1", "@f.aoncode": "1", "@f.mpaste": "{}", "@f.mcmd": "x --token s",
+            "@f.menv": "KEY=s", "@f.murl": "https://x?key=s", "@f.mhdr": "Authorization: s", "@f.mgarg": "s", "@f.mclientid": "s", "@f.skgit": "https://s@x/r", "@f.kval": "s", "@f.rtext": "a".repeat(4097), "@key.err": "no"});
+        let d = taken(true, "voice", typed.clone());
+        assert_eq!((d["@settings.page"].as_str(), d["@f.vphrase"].as_str(), d["@f.qfrom"].as_str()), (Some("voice"), Some("over now"), Some("")));
+        for k in typed.as_object().unwrap().keys().filter(|k| !["@f.vphrase", "@f.qfrom"].contains(&k.as_str())) { assert!(d.get(k).is_none(), "{k} is not taken"); }
+        assert_eq!(taken(true, "cad", json!({}))["@settings.page"], "editors", "a page's old name");
+        for d in [taken(true, "nosuch", typed.clone()), taken(true, "", typed.clone()), taken(false, "voice", typed)] { assert!(d.get("@settings.page").is_none() && d.get("@f.vphrase").is_none(), "{d}"); }
+    }
     /// #1225: a new connection to the same hub (a fresh actor) takes the viewer record the page sends, so its first picture keeps the viewer open.
     #[test] fn a_reconnect_keeps_the_open_viewer_in_its_first_session() {
         let r = json!({"target": {"kind": "thread", "id": "t1"}, "session": {"drafts": {"@view:t1": "board", "@view.at": "0|/p|", "@view.file:t1": "a.kicad_pcb", "@view:t2": "board"}}});
