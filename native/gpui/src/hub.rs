@@ -1003,7 +1003,9 @@ impl View {
         let r = refusals(vec![Command::Select("gone".into()), Command::Send("one".into()), Command::Send("two".into()), Command::Draft("three".into())], 3, |_, id, _| is_gone(id, "gone"));
         assert_eq!(r.asked, [ask("view.open", "gone"), ask("view.open", "t1"), ask("view.update", "t1")]);
         assert_eq!(r.said, ["refused", "gone: one\n\ntwo\n\nthree"]); // i18n-ok: test
-        assert_eq!((&r.drafts["gone"], &r.drafts["t1"]), (&json!("one\n\ntwo\n\nthree"), &Value::Null));
+        // not in what t1 is asked with: a request carries the text of its own thread only (`sent_session`), and the reply's session takes the place of the
+        // window's. The words are kept by the window's drafts, under "gone", where the line above (`Event::Compose`) puts them.
+        assert_eq!((&r.drafts["gone"], &r.drafts["t1"]), (&Value::Null, &Value::Null));
     }
     /// An answer to a question names the question, not the thread on show: it goes out over the next view, whatever that shows.
     #[test] fn an_answer_that_waited_for_a_refused_thread_goes_out() {
