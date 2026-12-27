@@ -39,6 +39,7 @@ pub mod tools;
 pub mod sched_text;
 pub mod uber;
 pub(crate) mod ubsync;
+mod waking;
 pub mod world;
 pub mod xswarm;
 pub use api::{bot_view_from, chat_thread, page as bot_page, page_from as bot_page_from, room_page, view_meta as view_bots_meta};

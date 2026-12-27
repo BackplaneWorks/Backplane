@@ -165,10 +165,11 @@ async fn bot(hub: &Arc<Hub>, name: &str) -> String {
     assert_eq!(rpc(&hub, "bots.room", json!({"room":"r1","name":"lab","members":format!("{a}\n{b}\n{c}\n{u}\nzed@far")})).await["ok"], true);
     let n = log(&hub).len();
     assert_eq!(rpc(&hub, "bots.post", json!({"room":"r1","text":"hello all","msg":"p1"})).await["ok"], true);
-    assert_eq!(kinds(&hub, n)[..3], ["RoomPosted", "BotWoke", "BotWoke"]); // the uberbot is not woken: the post is filed for it
+    assert_eq!(kinds(&hub, n)[..3], ["RoomPosted", "BotWoke", "BotWoke"]); // the post first; the uberbot is not woken: the post is filed for it
     assert!(kinds(&hub, n).iter().any(|k| k == "MailPosted"), "the uberbot in the room: filed as the room's mail, though the fold already holds the post's header");
     let e = &log(&hub)[n]; assert_eq!((e["id"].as_str().unwrap(), e["from"].as_str().unwrap(), e["hop"].as_u64().unwrap()), ("p1", "you", 0));
-    let got = rec.got.lock().unwrap().clone(); assert_eq!(got.len(), 2);
+    let mut got = rec.got.lock().unwrap().clone(); assert_eq!(got.len(), 2);
+    got.sort_by(|x, y| x.1.cmp(&y.1)); // the two are woken together: either may be first
     assert_eq!(got[0].2, "[message from you in #lab]\nhello all");
     assert_eq!(got[0].3, Some(("person".into(), "room".into(), "lab".into())));
     assert!(got[0].1.ends_with(".0") && got[1].1.ends_with(".1"));
@@ -212,9 +213,22 @@ fn filter(ev: &[Value]) -> Vec<Value> {
             for k in ["once", "slot"] { if m.get(k).and_then(Value::as_u64).map_or(false, |n| n > 0) { m.insert(k.into(), json!("<T>")); } } // instants are the run's own
             o }).collect()
 }
+/// The bots of a room are woken together, so whose records come first is chance: in each run of them they are put bot by bot (as the bots were
+/// made), each bot's own in the order they were logged
+fn by_bot(ev: &[Value]) -> Vec<Value> {
+    let bots: Vec<(&str, &str)> = ev.iter().filter(|e| e["$"] == "BotSet").map(|e| (e["id"].as_str().unwrap_or(""), e["thread"].as_str().unwrap_or(""))).collect();
+    let whose = |e: &Value| match e["$"].as_str() {
+        Some("BotWoke") => bots.iter().position(|b| e["bot"] == b.0),
+        Some("MessagePosted" | "MessageFrom") => bots.iter().position(|b| e["thread"] == b.1),
+        _ => None,
+    };
+    let mut out = ev.to_vec();
+    for run in out.chunk_by_mut(|a, b| whose(a).is_some() && whose(b).is_some()) { run.sort_by_key(|e| whose(e)) }
+    out
+}
 /// ids the hub made (b/t/m + 10-digit clock + "-" + counter) become ordinals by first appearance; a worktree path loses its home
 fn norm(ev: &[Value]) -> Vec<String> {
-    let mut seen: Vec<String> = vec![];
+    let ev = by_bot(ev); let mut seen: Vec<String> = vec![];
     ev.iter().map(|e| {
         // a BotSet's cat since setup's Your uberbot (bots/cat.rs): the recordings stored the name's raw seed as `look` and had no `auto` or
         // `color`; the look shown is that seed mod 72 either way, so the cat is compared as drawn
@@ -745,6 +759,7 @@ mod life;
 mod swarm;
 mod xswarm;
 mod projects;
+mod waking;
 
 async fn call_hook(hub: &Arc<Hub>, hid: &str, hs: Vec<(String, String)>, body: &str) -> (String, String) {
     let h = hub.http_for(&format!("/hook/{hid}")).expect("the /hook route is registered");
