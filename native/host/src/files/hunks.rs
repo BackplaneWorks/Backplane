@@ -634,4 +634,10 @@ mod tests {
         // and by id: the hunk as it was shown is no longer there
         assert!(act(&d, thread, Scope::Unstaged, "discard", 3, &t("f.txt", &ids[0], None)).await.is_err());
     }
+
+    #[tokio::test] async fn a_temp_file_of_a_write_under_way_is_no_change_to_look_at() {
+        let d = crate::files::syncsafe::tests::a_write_under_way("hunks-temps"); let at = d.to_string_lossy().into_owned();
+        let text = scope_text(&at, "t1", Scope::Unstaged, 3).await;
+        assert!(text.contains("+++ b/a.txt") && text.contains("+++ b/lib.pretty/notes.bp-tmp-x"), "{text}"); assert!(!text.contains("bp-tmp-12-3\n"), "{text}");
+    }
 }

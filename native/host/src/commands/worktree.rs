@@ -235,4 +235,21 @@ mod tests {
         assert!(!std::path::Path::new(&format!("{r}/new.kicad_sch")).exists(), "a KiCad document is never carried into a worktree");
         assert_eq!(std::fs::read_to_string(d.join("new.kicad_sch")).unwrap(), "uncommitted", "and stays in the main folder");
     }
+    /// `/.backplane/` was always put behind what `info/exclude` holds, and a thread got its worktree wherever that could be done.
+    #[cfg(unix)] #[tokio::test] async fn a_thread_gets_its_worktree_where_the_exclude_file_can_only_be_added_to() {
+        use std::os::unix::fs::PermissionsExt; use crate::files::syncsafe::tests::{a_write_under_way, git}; let ours = "\n# Backplane thread worktrees\n/.backplane/\n";
+        // its folder takes no new file
+        let d = a_write_under_way("wt-shut"); let p = d.to_string_lossy().into_owned(); let info = d.join(".git/info"); std::fs::create_dir_all(&info).unwrap(); std::fs::write(info.join("exclude"), "*.log").unwrap();
+        let mode = |m| std::fs::set_permissions(&info, std::fs::Permissions::from_mode(m)).unwrap(); mode(0o500);
+        let (a, b) = (thread_wt(&p, false, "one", "", &mut None).await, thread_wt(&p, false, "two", "", &mut None).await); mode(0o755);
+        assert!(a.ends_with("/.backplane/worktrees/one") && b.ends_with("/.backplane/worktrees/two"), "{a} {b}"); assert!(std::fs::read_to_string(info.join("exclude")).unwrap().ends_with(&format!("*.log{ours}")), "once");
+        // a link to a file that is not there yet
+        let d = a_write_under_way("wt-link"); let p = d.to_string_lossy().into_owned(); let ex = d.join(".git/info/exclude"); std::fs::create_dir_all(d.join(".git/info")).unwrap(); let _ = std::fs::remove_file(&ex);
+        let away = crate::plat::tmp::dir("wt-link-away"); std::os::unix::fs::symlink(away.join("rules"), &ex).unwrap();
+        let a = thread_wt(&p, false, "one", "", &mut None).await; assert!(a.ends_with("/.backplane/worktrees/one"), "{a}");
+        assert!(std::fs::read_to_string(away.join("rules")).unwrap().ends_with(ours)); assert!(ex.symlink_metadata().unwrap().is_symlink()); assert!(!git(&d, &["status", "--porcelain"]).contains(".backplane"));
+        // a link that leads nowhere at all: said, and no worktree
+        let d = a_write_under_way("wt-nowhere"); let p = d.to_string_lossy().into_owned(); let ex = d.join(".git/info/exclude"); std::fs::create_dir_all(d.join(".git/info")).unwrap(); let _ = std::fs::remove_file(&ex);
+        std::os::unix::fs::symlink(away.join("no/such/rules"), &ex).unwrap(); let a = thread_wt(&p, false, "one", "", &mut None).await; assert!(a.starts_with("error"), "{a}");
+    }
 }

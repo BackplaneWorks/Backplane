@@ -1497,4 +1497,21 @@ mod tests {
         assert!(!rec.files.contains(&vanished_untracked.to_string()), "{:?}", rec.files);
     }
 
+    #[tokio::test] async fn a_temp_file_of_a_write_under_way_is_in_no_design_commit() {
+        use crate::files::syncsafe::tests::{a_write_under_way, git as run_git, holds_no_temps};
+        // on the branch, and beside it
+        for off in [false, true] {
+            let d = a_write_under_way("canon-temps"); let main = d.to_string_lossy().into_owned(); let what = format!("off the branch {off}");
+            commit_design(&main, "t", &[], false, off).await.unwrap(); let at = if off { crate::files::snapshot::design_ref("main") } else { "HEAD".into() };
+            holds_no_temps(&run_git(&d, &["ls-tree", "-r", "--name-only", &at]), &["lib.pretty/"], &what);
+            // one an earlier design commit took in, and gone since
+            let f = d.join("lib.pretty/.later.kicad_mod.bp-tmp-5-5"); std::fs::write(&f, "half").unwrap();
+            if off {
+                let tree = { let i = d.join(".git/x.index"); let g = |a: &[&str]| { let o = std::process::Command::new("git").args(a).current_dir(&*d).env("GIT_INDEX_FILE", &i).output().unwrap(); assert!(o.status.success(), "{o:?}"); String::from_utf8_lossy(&o.stdout).trim().to_string() }; g(&["read-tree", &at]); g(&["add", "-f", "lib.pretty/.later.kicad_mod.bp-tmp-5-5"]); g(&["write-tree"]) };
+                let c = run_git(&d, &["commit-tree", "-m", "before", "-p", &at, &tree]); run_git(&d, &["update-ref", &at, c.trim()]);
+            } else { run_git(&d, &["add", "-f", "lib.pretty/.later.kicad_mod.bp-tmp-5-5"]); run_git(&d, &["commit", "-qm", "before"]); }
+            std::fs::remove_file(&f).unwrap(); std::fs::write(d.join("lib.pretty/a.kicad_mod"), "three").unwrap();
+            commit_design(&main, "t", &[], false, off).await.unwrap(); let has = run_git(&d, &["ls-tree", "-r", "--name-only", &at]); assert!(!has.contains(".later."), "{what}: {has}"); holds_no_temps(&has, &["lib.pretty/"], &what);
+        }
+    }
 }
