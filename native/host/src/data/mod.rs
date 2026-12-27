@@ -1757,7 +1757,8 @@ pub(super) fn sidebar_sections_cached_at(hub: &Arc<Hub>, p: &Value, now: u64) ->
             None
         }
     });
-    let (v, valid_until, actual_revs, warm_plan, keep_arcs, built_jump, built_groups_to, built_chats) = pol.with_state(|st| {
+    // the linked machines first, then the state (lockorder.rs), as the desktop's picture takes them (present/screen.rs)
+    let (v, valid_until, actual_revs, warm_plan, keep_arcs, built_jump, built_groups_to, built_chats) = mirrors.shown(|far| pol.with_state(|st| {
         let missing_roots = crate::mirror::missing_project_roots(
             st.projects.values().filter(|p| !p.removed && !p.root.is_empty()).map(|p| p.root.as_str()),
         );
@@ -1804,7 +1805,7 @@ pub(super) fn sidebar_sections_cached_at(hub: &Arc<Hub>, p: &Value, now: u64) ->
         } else {
             None
         };
-        let (v, valid_until, keep_arcs, built_jump, built_groups_to, built_chats) = mirrors.shown(|far| {
+        let (v, valid_until, keep_arcs, built_jump, built_groups_to, built_chats) = {
             let pick = machines::pick_of(&cache_key.machine, far);
             let cached_chats_hit: Option<Value> = if pick.is_empty() {
                 chats_key.as_ref().and_then(|ck| {
@@ -1923,9 +1924,9 @@ pub(super) fn sidebar_sections_cached_at(hub: &Arc<Hub>, p: &Value, now: u64) ->
                 valid_until = valid_until.min(jump_vu);
             }
             (v, valid_until, (j_arc, cm_arc, reg), built_jump, built_groups_to, built_chats)
-        });
+        };
         (v, valid_until, (st.sidebar_rev, st.jump_rev, st.proj_usage_rev), (missing_roots, missing_hw, all_roots), keep_arcs, built_jump, built_groups_to, built_chats)
-    }).ok_or_else(|| err("state is starting"))?;
+    })).ok_or_else(|| err("state is starting"))?;
     if let (Some(mut jk), Some((arc_j, j_vu))) = (jump_key, built_jump) {
         let here_after = mirrors.here();
         jk.jump_rev = actual_revs.1;
@@ -2059,7 +2060,8 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
             if !matches!(a, "project-pin" | "project-fold" | "thread-hide" | "swarm-settle" | "group-rename" | "group-move" | "project-archive" | "project-wait" | "projects-settle" | "projects-unsettle" | "project-page" | "recent-read-all" | "tabs-order" | "pane-fold" | "pane-size" | "folder-new" | "folder-rename" | "folder-delete" | "folder-fold" | "thread-file") { return Err(err("no such action")) }
             let Some(pol) = crate::statehost::policies() else { return Err(err("state is starting")) };
             let now = crate::hub::now_ms() / 1000;
-            let sets = pol.with_state(|st| crate::present::merged::merged_of(st, hub.mirrors(), |rows| crate::present::sections::act(st, &rows, a, v, &json!({}), now).map(|x| x.sets))).flatten().ok_or_else(|| err("unknown project or group"))?;
+            let m = hub.mirrors();
+            let sets = m.shown(|far| pol.with_state(|st| crate::present::merged::merged_of(st, far, m, |rows| crate::present::sections::act(st, &rows, a, v, &json!({}), now).map(|x| x.sets)))).flatten().ok_or_else(|| err("unknown project or group"))?;
             for (k, val) in sets { rpc(hub, c, "setting.set", json!({"key":k,"value":val})).await?; }
             Ok(json!({}))
         }

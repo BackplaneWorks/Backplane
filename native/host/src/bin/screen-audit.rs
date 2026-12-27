@@ -25,6 +25,7 @@ use bp_plat::plat;
 #[path="../startup.rs"] mod startup;
 #[path="../model.rs"] mod model;
 #[path="../stamp.rs"] mod stamp;
+#[path="../lockorder.rs"] #[allow(dead_code)] mod lockorder; // (no mirrors here)
 use bp_md as md;
 #[path="../shelf.rs"] mod shelf;
 #[path="../signal.rs"] mod signal;

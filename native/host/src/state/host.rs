@@ -178,6 +178,7 @@ impl Policies {
     /// The star offer every client shows while it is out and undecided (`star::offer`), null otherwise
     pub fn star_offer(&self) -> Value { self.policy.star_offer(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)) }
     /// Borrow the existing lean fold; no state clone or second log projection. None during boot/resync.
+    #[track_caller]
     pub fn with_state<R>(&self, f: impl FnOnce(&crate::state::State) -> R) -> Option<R> { self.policy.with_state(f) }
     /// Lock-free revision counter for `view.enrich` caching (0 while booting).
     pub fn enrich_rev(&self) -> u64 { self.policy.enrich_rev() }
@@ -269,6 +270,7 @@ pub(crate) fn policy_for(hub: &Hub) -> Option<Arc<Policy>> { policy_of(hub).or_e
 pub fn fold_quiet(hub: &Hub, first_seq: u64, events: Vec<serde_json::Value>) -> u64 { policy_of(hub).map_or(0, |p| p.fold_quiet(first_seq, events)) }
 /// Whether the policies' start fold is over (an import that begins by itself waits for it).
 /// Borrow this hub's lean fold (None before its policies started or during boot): what a hub-side reply reads of the state the views have, such as the day's token totals.
+#[track_caller]
 pub fn with_state_of<R>(hub: &Hub, f: impl FnOnce(&crate::state::State) -> R) -> Option<R> { policy_of(hub)?.with_state(f) }
 pub fn booted(hub: &Hub) -> bool { policy_of(hub).map_or(true, |p| p.with_state(|_| ()).is_some()) }
 /// The policies, once `start` has run: for actors that cannot be handed them (agents: `Policies::line` per provider line, `read` on a view open)

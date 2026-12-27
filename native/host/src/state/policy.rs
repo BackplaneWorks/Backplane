@@ -7,6 +7,7 @@ use super::json::gnat;
 use super::summary;
 use super::turnend;
 use super::watchdog;
+use crate::lockorder::{held, Lock};
 use crate::state::State;
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -361,13 +362,18 @@ impl Policy {
         Some((jr, ur))
     }
     /// Read-only presentation over the same committed state the policies use. The closure must do no IO.
+    /// The linked machines' states, when it needs them too, are taken before this one (lockorder.rs).
+    #[track_caller]
     pub fn with_state<R>(&self, f: impl FnOnce(&State) -> R) -> Option<R> {
         let g = self.shared();
         if g.booting.is_some() { None } else { Some(f(&g.core.st)) }
     }
     /// The lock, even after a panic inside it: the copy may be half-folded then, so it is flagged and the host folds the log again
     /// (`take_poisoned`); until that finishes the policies decide nothing, and a later batch never panics on the poisoned lock.
-    fn lock(&self) -> impl std::ops::DerefMut<Target = Inner> + '_ {
+    #[track_caller]
+    fn lock(&self) -> impl std::ops::DerefMut<Target = Inner> + '_ { held(Lock::State, self, || self.write()) }
+    /// `lock`, for one who has said that this thread holds it.
+    fn write(&self) -> impl std::ops::DerefMut<Target = Inner> + '_ {
         prof_lock!("state.write", self.inner.write().unwrap_or_else(|p| {
             self.poisoned.store(true, Ordering::SeqCst);
             self.booted.store(false, Ordering::Release);
@@ -378,8 +384,9 @@ impl Policy {
     }
     /// The lock for reading (views, the ticker, a provider line): readers hold it together. Poisoned (a writer panicked), the write side
     /// flags it and starts the refold first, as `lock` does.
+    #[track_caller]
     fn shared(&self) -> impl std::ops::Deref<Target = Inner> + '_ {
-        prof_lock!("state.read", match self.inner.read() { Ok(g) => g, Err(p) => { drop(p); drop(self.lock()); self.inner.read().unwrap_or_else(|p| p.into_inner()) } })
+        held(Lock::State, self, || prof_lock!("state.read", match self.inner.read() { Ok(g) => g, Err(p) => { drop(p); drop(self.write()); self.inner.read().unwrap_or_else(|p| p.into_inner()) } }))
     }
     /// true once after the lock was found poisoned: the caller starts the fold of the log again
     /// The star nudge's count (STARN Star.accept) for one accepted human prompt (the caller's accepted-input boundary: turn.start, bots.say/post/tell from a
