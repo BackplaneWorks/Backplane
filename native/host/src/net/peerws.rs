@@ -1194,6 +1194,7 @@ where
         }
         prev.is_some()
     };
+    super::farslow::of(&hub.cfg.home, &link).fresh();
     if replaced { super::farview::moved(&hub, &link).await; }
     hub.mirrors().set_away(&link, false);
     hub.mirrors().publish(&hub).await;
