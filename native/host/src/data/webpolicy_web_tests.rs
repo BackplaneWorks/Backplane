@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 /// Sent today and always refused: (the request as methods.ts writes it, why it stands here).
 const REFUSED: &[(&str, &str)] = &[
-    ("browser copy", "Browser pane, Ctrl+C: the refusal is shown, in English only"),
+    ("browser copy", "Browser pane, Ctrl+C: the key is pressed in the hub's browser instead, and nothing reaches the person's clipboard"),
     ("browser cut", "Browser pane, Ctrl+X: as copy"),
     ("browser open", "Browser pane, Retry with no page open: the pane then waits for ever"),
     ("browser viewport", "Browser pane: its size at every change, the refusal dropped"),
