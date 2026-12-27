@@ -191,13 +191,26 @@ mod tests {
             crate::art::load_fonts(cx);
             let window = cx.open_window(Default::default(), move |w, cx| cx.new(|cx| { let mut a = crate::screens::text_bounds::test_app(w, cx, token); (a.pair, a.usable) = (None, true); a })).unwrap();
             window.update(cx, |a, _, cx| {
+                a.input.update(cx, |i, cx| i.set("already typing".into(), cx)); // i18n-ok: test
                 let shown = serde_json::json!({"shown": {"thread": {"id": "t1", "entries": [], "attaching": [{"path": "/a.png", "image": true}]}}});
                 a.receive(crate::hub::Event::Picture(shown, Default::default()), cx);
+                assert_eq!(a.input.read(cx).content.to_string(), "already typing"); // i18n-ok: test
                 a.input.update(cx, |i, cx| i.set("see [Image 1] here".into(), cx)); // i18n-ok: test
                 a.to_list("t2", cx); assert_eq!(a.selected, "t1", "another thread was pressed meanwhile");
+                assert_eq!(a.input.read(cx).content.to_string(), "see [Image 1] here"); // i18n-ok: test
                 a.to_list("t1", cx); assert_eq!(a.selected, "");
                 assert_eq!(a.input.read(cx).content.to_string(), "see here", "the thread's picture is not the next chat's"); // i18n-ok: test
+                // A link opens by hub picture, without a sidebar selection.
+                a.drafts.insert("t2".into(), "other draft".into()); // i18n-ok: test
+                for (id, expected) in [("t2", "other draft"), ("t3", "")] { // i18n-ok: test
+                    let shown = serde_json::json!({"shown": {"thread": {"id": id, "entries": []}}});
+                    a.receive(crate::hub::Event::Picture(shown, Default::default()), cx);
+                    assert_eq!(a.selected, id);
+                    assert_eq!(a.input.read(cx).content.to_string(), expected);
+                    if id == "t2" { a.to_list("t2", cx); }
+                }
                 assert_eq!(a.drafts["t1"], "see [Image 1] here"); // i18n-ok: test
+                assert_eq!(a.drafts["t2"], "other draft"); // i18n-ok: test
             }).unwrap();
             std::process::exit(0);
         });

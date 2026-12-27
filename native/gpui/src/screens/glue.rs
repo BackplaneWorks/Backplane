@@ -347,7 +347,14 @@ impl Backplane {
         // every picture names the thread on screen, so an upload that ends later is reported only if it is still the one shown (a bot's chat is opened by its row, which never goes through thread_switch)
         if !self.room_pictures() && !selected.is_empty() { self.screens.attacher.show(selected); }
         let box_now = self.input.read(cx).content.to_string();
-        if let Some(next) = super::drafts::on_picture(&mut self.drafts, &self.selected, selected, &box_now, self.project_page.is_some()) {
+        // A link skips select_id. After a refusal the old draft was already saved, including
+        // its image marks. Restore only the destination's draft, even when it is blank.
+        let next = if std::mem::take(&mut self.on_refused_list) && self.project_page.is_none() {
+            Some(self.drafts.get(selected).cloned().unwrap_or_default())
+        } else {
+            super::drafts::on_picture(&mut self.drafts, &self.selected, selected, &box_now, self.project_page.is_some())
+        };
+        if let Some(next) = next {
             if !self.selected.is_empty() {
                 self.screens.drafts.set(&self.selected, if box_now.trim().is_empty() { "" } else { &box_now });
                 self.screens.drafts.kick();
