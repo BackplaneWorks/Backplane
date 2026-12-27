@@ -1074,6 +1074,30 @@ mod tests {
         assert!(git(&main, &["for-each-ref", "refs/backplane/design"]).is_empty(), "no ref of Backplane's own by default");
     }
 
+    /// The branch still has a deleted file, so every later `git status` names it; the reference has it no more.
+    #[tokio::test] async fn a_deleted_design_file_does_not_stop_the_records_after_it() {
+        let d = crate::plat::tmp::dir("canon-deleted"); let main = d.to_string_lossy().into_owned(); let at = "refs/backplane/design/main"; std::fs::create_dir(d.join("lib")).unwrap();
+        let put = |f: &str, t: &str| std::fs::write(d.join("lib").join(f), t).unwrap(); for f in ["a.kicad_mod", "b.kicad_mod"] { put(f, "one") }
+        for a in [&["init", "-q", "-b", "main"][..], &["config", "user.name", "t"], &["config", "user.email", "t@t"], &["config", "commit.gpgsign", "false"], &["add", "-A"], &["commit", "-qm", "before"]] { git(&main, a); }
+        let rec = || async { commit_design(&main, "t", &[], false, true).await.map(|r| r.files) }; let has = || git(&main, &["ls-tree", "-r", "--name-only", at]);
+        std::fs::remove_file(d.join("lib/a.kicad_mod")).unwrap(); assert_eq!(rec().await, Ok(vec!["lib/a.kicad_mod".to_string()])); assert_eq!(has(), "lib/b.kicad_mod");
+        assert_eq!(rec().await, Ok(vec![]), "nothing changed since");
+        put("c.kicad_mod", "new"); assert_eq!(rec().await, Ok(vec!["lib/c.kicad_mod".to_string()])); assert_eq!(has(), "lib/b.kicad_mod\nlib/c.kicad_mod");
+        // a second one deleted, then the first is back
+        std::fs::remove_file(d.join("lib/b.kicad_mod")).unwrap(); assert_eq!(rec().await, Ok(vec!["lib/b.kicad_mod".to_string()]));
+        put("a.kicad_mod", "back"); assert_eq!(rec().await, Ok(vec!["lib/a.kicad_mod".to_string()])); assert_eq!(has(), "lib/a.kicad_mod\nlib/c.kicad_mod");
+    }
+
+    /// Staged and then deleted, on a branch with no commit: `git status` names it, and there is neither a commit nor a record that has it.
+    #[tokio::test] async fn a_deleted_design_file_before_any_commit_is_no_record() {
+        let d = crate::plat::tmp::dir("canon-deleted-first"); let main = d.to_string_lossy().into_owned(); std::fs::write(d.join("a.kicad_mod"), "one").unwrap();
+        for a in [&["init", "-q", "-b", "main"][..], &["config", "user.name", "t"], &["config", "user.email", "t@t"], &["config", "commit.gpgsign", "false"], &["add", "-A"]] { git(&main, a); }
+        std::fs::remove_file(d.join("a.kicad_mod")).unwrap(); assert_eq!(git(&main, &["status", "--porcelain"]), "AD a.kicad_mod");
+        assert_eq!(commit_design(&main, "t", &[], false, true).await, Ok(Recorded::default())); assert_eq!(git(&main, &["for-each-ref", "refs/backplane"]), "", "no commit without a file");
+        assert!(!d.join(".git/backplane-design.index").exists(), "no index is left");
+        std::fs::write(d.join("b.kicad_mod"), "two").unwrap(); assert_eq!(commit_design(&main, "t", &[], false, true).await.map(|r| r.files), Ok(vec!["b.kicad_mod".to_string()]));
+    }
+
     #[tokio::test] async fn keep_off_my_branch_records_every_change_on_backplanes_ref_and_never_touches_the_branch() {
         let (_r, main) = mixed("offbranch");
         let bare = crate::plat::tmp::uncreated("offbranch-remote");
