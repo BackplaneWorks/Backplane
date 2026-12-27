@@ -1510,6 +1510,7 @@ struct DataNewThreadSheet: View {
             }
         }
         .task(id: choice) { if client.has("picker") { chip = (try? await client.picker(thread: nil, choice))?.chip ?? chip } }
+        .onChange(of: client.conn) { _, c in error = BoxDraft.still(error, online: c == .online) }
     }
     private func start() async {
         busy = true; defer { busy = false }

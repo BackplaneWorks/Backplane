@@ -74,4 +74,6 @@ object BoxDraft {
     fun emptied(old: String, new: String, starting: Boolean) = old.isNotEmpty() && new.isEmpty() && !starting
     /** the hub made this thread at an earlier Start, with `first` as its message (null: it was made now): the words it has not got, for its draft */
     fun left(text: String, first: String?): String? = text.trim().takeIf { first != null && it.isNotEmpty() && it != first.trim() }
+    /** what New thread still says of a failed Start: that there was no line (`offline`) goes once there is one again, any other reason stays */
+    fun still(err: String, offline: String, online: Boolean) = if (online && err == offline) "" else err
 }

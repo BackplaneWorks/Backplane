@@ -145,4 +145,6 @@ enum BoxDraft {
         guard let first, !t.isEmpty, t != first.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
         return t
     }
+    /// What New thread still says of a failed Start: that there was no line goes once there is one again, any other reason stays.
+    static func still(_ error: String, online: Bool) -> String { online && error == "Offline" ? "" : error }
 }
