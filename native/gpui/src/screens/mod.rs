@@ -596,6 +596,7 @@ pub(crate) mod text_bounds;
 pub(crate) mod size_matrix;
 #[cfg(all(test, target_os = "linux"))]
 mod key_box;
+pub mod shown;
 #[cfg(all(test, target_os = "linux"))]
 mod present_repeat;
 #[cfg(all(test, target_os = "linux"))]

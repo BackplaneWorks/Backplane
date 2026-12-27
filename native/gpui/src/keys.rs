@@ -557,7 +557,7 @@ impl Backplane {
             let _ = self.tx.try_send(crate::screens::viewer::close()); self.want_focus = true; return true
         }
         // (not a blur: with nothing focused the window hears no keys at all; the window's own handle has only its shortcuts)
-        if self.input.focus_handle(cx).is_focused(window) { window.focus(&self.screens.root_focus); return true }
+        if self.shown_box().is_some_and(|i| i.focus_handle(cx).is_focused(window)) { window.focus(&self.screens.root_focus); return true }
         self.want_focus = true; true
     }
     /// A modifier went down or up: draw again only when what the hints show changes.

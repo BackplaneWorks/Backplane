@@ -320,7 +320,7 @@ pub fn answered(this: &mut Backplane, id: u64, reply: Value, cx: &mut Context<Ba
         Next::ITurn => {
             let thread = this.screens.imp.draft.thread.clone();
             this.screens.imp.draft.accepted = true; let _ = save_now(this);
-            let _ = this.tx.try_send(Command::Select(thread));
+            this.select_id(thread, cx);
             /* i18n-ok: drawn through tr */ let imp = &mut this.screens.imp; imp.forget_files(); imp.draft = Draft::default(); imp.busy = false; imp.open = false; imp.note = "Request sent. Opening the new thread.".into();
             fill_boxes(this, cx);
         }
@@ -388,7 +388,7 @@ fn load_report(this: &mut Backplane, cx: &mut Context<Backplane>) {
 // ---- the internal request ---------------------------------------------------------------------------------------------------------------------
 
 fn send_internal(this: &mut Backplane, cx: &mut Context<Backplane>) {
-    if this.screens.imp.draft.accepted { let t = this.screens.imp.draft.thread.clone(); let _ = this.tx.try_send(Command::Select(t)); return close(this, cx) }
+    if this.screens.imp.draft.accepted { let t = this.screens.imp.draft.thread.clone(); this.select_id(t, cx); return close(this, cx) }
     if let Err(e) = this.screens.imp.draft.check_internal() { return fail(this, e.into(), cx) }
     if this.screens.imp.draft.key.is_empty() { this.screens.imp.draft.key = new_key(); }
     /* i18n-ok: drawn through tr */ this.screens.imp.busy = true; this.screens.imp.note = "Sending…".into();
@@ -630,7 +630,7 @@ pub fn act(this: &mut Backplane, id: &str, cx: &mut Context<Backplane>) {
         "primary" => { if this.screens.imp.busy { return } if this.screens.imp.draft.internal { send_internal(this, cx) } else { review(this, cx) } return }
         "write" if !locked => return write_report(this, cx),
         "load" if !locked => return load_report(this, cx),
-        "open-writer" => { if let Some(w) = this.screens.imp.draft.writer.as_ref() { let t = w.thread(); let _ = this.tx.try_send(Command::Select(t)); close(this, cx); } return }
+        "open-writer" => { if let Some(w) = this.screens.imp.draft.writer.as_ref() { let t = w.thread(); this.select_id(t, cx); close(this, cx); } return }
         "template" if !locked => { this.screens.imp.busy = true; ask(this, "improvements.template", json!({}), Next::Template, cx); return }
         /* i18n-ok: drawn through tr */ "copy" => { let body = this.screens.imp.draft.issue_body.clone(); if !body.is_empty() { cx.write_to_clipboard(ClipboardItem::new_string(body)); this.screens.imp.note = "Exact issue text copied.".into(); } }
         /* i18n-ok: drawn through tr */ "save" => { let imp = &mut this.screens.imp; if !imp.draft.issue_body.is_empty() { imp.note = match save_file("backplane-issue.txt", imp.draft.issue_body.as_bytes()) { Ok(p) => format!("Saved {}", p.display()), Err(e) => e }; } }

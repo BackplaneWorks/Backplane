@@ -124,7 +124,7 @@ fn write<'a>(path: &Path, drafts: impl IntoIterator<Item = (&'a String, &'a Stri
 enum Msg { Set(String, String), Flush(mpsc::Sender<()>), Retarget(PathBuf, HashMap<String, String>, mpsc::Sender<()>) }
 
 /// One background writer: `set` is cheap, the file is written after DEBOUNCE of quiet, `flush` writes now.
-pub struct Writer { tx: mpsc::Sender<Msg> }
+pub struct Writer { tx: mpsc::Sender<Msg>, /** the room whose words the post box holds now (shown.rs): what they are kept under */ pub post_of: String }
 impl Writer {
     pub fn start(mut path: PathBuf, initial: HashMap<String, String>) -> Self {
         let (tx, rx) = mpsc::channel::<Msg>();
@@ -144,7 +144,7 @@ impl Writer {
                 }
             }
         });
-        Self { tx }
+        Self { tx, post_of: String::new() }
     }
     pub fn set(&self, thread: &str, text: &str) { let _ = self.tx.send(Msg::Set(thread.to_string(), text.to_string())); }
     /// Write what is pending now, without waiting.

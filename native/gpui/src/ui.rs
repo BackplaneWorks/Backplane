@@ -1497,7 +1497,7 @@ impl Render for Backplane {
             self.screens.root_focus.focus(window);
         }
         let mut focused_backplane = false;
-        if self.want_focus && self.screens.pad.is_none() { self.want_focus = false; self.input.focus_handle(cx).focus(window); focused_backplane = true; }
+        if self.want_focus && self.screens.pad.is_none() { self.want_focus = false; self.shown_focus(cx).focus(window); focused_backplane = true; }
         if std::mem::take(&mut self.screens.acct.script_menu) { self.combo_account(window, cx); }
         if self.models_pending { self.models_pending = false; self.picker_toggle(window, cx); }
         // Self-heal stale picker/account menu state (thread closed, switched to a project page or loading thread, or switched to a provider
@@ -1571,6 +1571,8 @@ impl Render for Backplane {
             self.screens.proposal_was_open = proposal_open;
             if proposal_open { window.focus(&self.screens.proposal_focus); focused_backplane = true; } else { self.want_focus = true; }
         }
+        // whoever gave the message box the keys: not while something else is drawn over it (screens/shown.rs)
+        if self.screens.pad.is_none() && self.keys_go() != crate::screens::shown::Keys::Message && self.input.focus_handle(cx).is_focused(window) { self.shown_focus(cx).focus(window); focused_backplane = true; }
         if focused_backplane { self.solidcraft_reclaim_to(window, cx); }
         self.term_layout(window, cx);
         self.frame_marks(window, cx);
@@ -2824,9 +2826,11 @@ impl Backplane {
 /// Must match `render()`'s `has_home` check: `data["projectHome"]` is the project home screen, whereas `data["home"]` is
 /// the hub's home-machine status object (which is always present on a running hub).
 pub(crate) fn thread_chrome_active_for(data: &Value, project_page: Option<&str>) -> bool {
-    let has_home = data["projectHome"].is_object()
-        || project_page.is_some_and(|p| crate::screens::projects::find(data, p).is_some());
-    thread_chrome_on(has_home, !string(&data["thread"], "id").is_empty())
+    thread_chrome_on(has_home(data, project_page), !string(&data["thread"], "id").is_empty())
+}
+/// Whether a project's page is drawn, over a thread, a room or a bot.
+pub(crate) fn has_home(data: &Value, project_page: Option<&str>) -> bool {
+    data["projectHome"].is_object() || project_page.is_some_and(|p| crate::screens::projects::find(data, p).is_some())
 }
 
 /// Whether the bot/swarm page and bar may cover the main column (suppressed while a project page is open).
