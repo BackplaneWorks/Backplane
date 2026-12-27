@@ -111,7 +111,8 @@ bq_holder() {
 bq_fits() { [ "$bw_n" = 0 ] || [ $((bw_used + $1 + ${BQ_FILE_MB:-2048})) -le "$bw_fit" ]; }
 bq_short() { local REPLY a; bq_gb "$bw_mb"; a=$REPLY; bq_gb "$bw_fit"; echo "the memory is not free: $bw_name (up to $a) does not fit beside $bw_names under the builds' limit of $REPLY"; }
 # bq_may_pass DIR NS: a job that fits goes before older ones that do not, for BQ_PASS_SECS after the oldest came; then nobody passes, what runs ends, and
-# the oldest starts. A ticket that says no weight is an older worktree's: it takes any free slot at once, so nobody passes it.
+# the oldest starts. A ticket that says no weight is an older worktree's: it takes a free slot at once, whatever the memory, so nobody passes it. But while the main
+# builder's loop runs it knows only the slots below the last one: when those are taken it cannot start, and to go before it costs it nothing.
 bq_may_pass() {
   local f r t p st mb now REPLY; now=$(bq_now)
   bq_beside "$1"; bq_fits "$bw_mb" || return 1
@@ -119,11 +120,12 @@ bq_may_pass() {
     r=${f##*/line.}; t=${r%%.*}; r=${r#*.}; p=${r%%.*}; st=${r#*.}
     [[ "$t" =~ ^[0-9]+$ ]] && { [ -z "$2" ] || [ "$t" -lt "$2" ]; } || continue
     [[ "$p" =~ ^[1-9][0-9]*$ ]] && kill -0 "$p" 2> /dev/null && bq_read_start "$p" && [ "$REPLY" = "$st" ] || continue
-    mb=; read -r mb 2> /dev/null < "$f"; case "$mb" in ''|*[!0-9]*) return 1;; esac
+    mb=; read -r mb 2> /dev/null < "$f"; case "$mb" in ''|*[!0-9]*) bq_old_blind "$1" && continue; return 1;; esac
     bq_fits "$mb" && return 1
     [ $(((now - t) / 1000000000)) -lt "${BQ_PASS_SECS:-600}" ] || return 1
   done
 }
+bq_old_blind() { local i n; n=$(bq_slots); [ "$n" -gt 1 ] && bq_main_running || return 1; for ((i = 0; i < n - 1; i++)); do bq_slot_busy "$1/slot.$i" || return 1; done; }
 # bq_stuck DIR: asked by a waiting job every 10 s: the slice is full, holds almost no file pages, reads them again and again and does less than one core of work.
 # Said in one line with the names, at most every 5 minutes. Nothing is ended.
 bq_stuck() {
