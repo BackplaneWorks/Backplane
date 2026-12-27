@@ -82,7 +82,7 @@ pub fn people(snap: &Value, zone: &str, now: u64) -> Vec<Value> {
         let hold = keys.iter().filter(|k| !k.is_empty() || *pv == "claude").find_map(|k| holds[*k]["text"].as_str()).unwrap_or("").to_string();
         let (did, de) = default_of(snap, pv);
         let default = did.is_empty() || (!tid.is_empty() && did == tid && twin.map_or(false, |t| t["epoch"].as_u64().unwrap_or(0) == de));
-        let note = if windows(al) > 0 { String::new() } else { let l = limit_lines(&json!({"allowance":al,"state":state}), zone, now); l.first().cloned().unwrap_or_else(|| if state == "connected" { "Usage unavailable".into() } else { String::new() }) };
+        let note = if twin.is_some_and(|t| s(t, "message") == super::accounts_io::NO_ANSWER) { super::accounts_io::NO_ANSWER.into() } else if windows(al) > 0 { String::new() } else { let l = limit_lines(&json!({"allowance":al,"state":state}), zone, now); l.first().cloned().unwrap_or_else(|| if state == "connected" { "Usage unavailable".into() } else { String::new() }) };
         let also: Vec<Value> = twin.map(|t| s(t, "label")).filter(|l| !l.is_empty() && !l.eq_ignore_ascii_case(&email)).map(|l| vec![json!(l)]).unwrap_or_default();
         let org = { let o = s(d, "org"); if !o.is_empty() { o } else { twin.map(|t| s(&t["identity"], "org")).unwrap_or("") } };
         let acct = { let a = codex_account(pv, d); if !a.is_empty() { a } else { twin.map(|t| codex_account(pv, &t["identity"])).unwrap_or("") } };
@@ -99,7 +99,7 @@ pub fn people(snap: &Value, zone: &str, now: u64) -> Vec<Value> {
         let hold = s(&holds[id], "text").to_string();
         let (did, de) = default_of(snap, pv);
         let al = &p["allowance"];
-        let note = if gateway { gateway_note(p) } else if windows(al) > 0 { String::new() } else { limit_lines(p, zone, now).first().cloned().unwrap_or_else(|| if state == "connected" { "Usage unavailable".into() } else { String::new() }) };
+        let note = if gateway { gateway_note(p) } else if s(p, "message") == super::accounts_io::NO_ANSWER { super::accounts_io::NO_ANSWER.into() } else if windows(al) > 0 { String::new() } else { limit_lines(p, zone, now).first().cloned().unwrap_or_else(|| if state == "connected" { "Usage unavailable".into() } else { String::new() }) };
         let title = if gateway { if pv == "codex" { "Codex (gateway)" } else { "Claude (gateway)" } } else { provider_title(pv, sync) };
         let login = json!({"provider":pv,"acct":codex_account(pv, &p["identity"]),"title":title,"kind":if gateway { "gateway" } else if sync { "sync" } else { "account" },"profile":id,"epoch":p["epoch"].as_u64().unwrap_or(0),"plan":s(&p["identity"], "plan"),"org":s(&p["identity"], "org"),
             "state":state,"line":line,"tone":tone,"hold":hold,"out":!hold.is_empty(),"default":did == id && de == p["epoch"].as_u64().unwrap_or(0),"bars":bars(al, !hold.is_empty(), zone, now),"at":al["at"].as_u64().unwrap_or(0),"note":note,"also":[],"label":s(p, "label")});
@@ -126,6 +126,12 @@ mod tests {
         let p = people(&s, "", 0);
         assert_eq!(p.len(), 1, "a signed-out CLI login with nothing known is no entry");
         assert_eq!((p[0]["key"].as_str().unwrap(), p[0]["title"].as_str().unwrap(), p[0]["logins"][0]["line"].as_str().unwrap()), ("id:n", "Spare", "not signed in"));
+    }
+    #[test] fn a_check_without_an_answer_is_said_beside_the_accounts_bars() {
+        let mut p = json!({"id":"n","provider":"claude","label":"Work","state":"connected","epoch":2,"identity":{"email":"sam@example.com"},"message":"","allowance":{"state":"ok","at":100,"windows":[{"scope":"five_hour","used_percent":10.0}]}});
+        let of = |p: &Value| people(&json!({"profiles":[p]}), "", 200)[0]["logins"][0].clone();
+        assert_eq!(of(&p)["note"], ""); p["message"] = json!(super::super::accounts_io::NO_ANSWER); let l = of(&p);
+        assert_eq!((&l["note"], &l["line"], l["bars"].as_array().unwrap().len()), (&json!(super::super::accounts_io::NO_ANSWER), &json!("connected"), 1));
     }
     #[test] fn a_reading_is_of_the_account_it_was_read_of() {
         let al = |email: &str, used: u64| json!({"provider":"codex","state":"stale","at":100,"email":email,"windows":[{"scope":"codex","window_minutes":300,"used_percent":used}]});

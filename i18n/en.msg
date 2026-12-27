@@ -7304,3 +7304,4 @@ gpui.c.solid.large.lettering = This board is very large: its lettering is left o
 gpui.c.solid.large.silkscreen = This board is very large: its silkscreen is left out in 3D
 # ---- sign-in check: what a sign-in says while its login is checked (GPUI, web, iOS, Android) ----
 signin.checking = The sign-in went through. The account is being checked now; on a slow computer this can take a minute.
+signin.noanswer = The last check got no answer. The sign-in is kept as it was.
