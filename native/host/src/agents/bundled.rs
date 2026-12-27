@@ -74,6 +74,16 @@ mod tests {
     use super::*;
     fn tmp(n: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("bundled-{n}")) }
 
+    #[test]
+    fn windows_placement_runner_offline() {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/tools/placement_windows_test.py");
+        let (program, args): (_, &[&str]) = if cfg!(windows) { ("py", &["-3"]) } else { ("python3", &[]) };
+        let result = std::process::Command::new(program).args(args).arg("-IB").arg(script).output();
+        if matches!(&result, Err(e) if e.kind() == std::io::ErrorKind::NotFound) { return }
+        let out = result.unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+
     #[test] fn the_skills_are_written_into_the_home_as_a_plugin_and_old_files_go() {
         let h = tmp("install");
         let stale = h.join("bundled/skills/gone/SKILL.md"); std::fs::create_dir_all(stale.parent().unwrap()).unwrap(); std::fs::write(&stale, "old").unwrap();

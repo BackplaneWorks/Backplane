@@ -1,4 +1,5 @@
 """Offline regression checks for the optional Windows KiStack launcher."""
+import errno
 import importlib.util
 import os
 from pathlib import Path
@@ -6,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location(
@@ -44,6 +45,17 @@ class PlacementWindows(unittest.TestCase):
                                           env=env, cwd=cwd, encoding="utf-8")
             self.assertEqual(out.splitlines(), [socket, board])
 
+    def test_parallel_setup_waits_beyond_ten_seconds_but_is_bounded(self):
+        crt = Mock()
+        busy = PermissionError(errno.EACCES, "locked")
+        crt.locking.side_effect = [busy, None, busy]
+        with patch.dict(sys.modules, msvcrt=crt), patch.object(runner, "time") as clock:
+            clock.monotonic.side_effect = [0, 12, 0, 300]
+            runner.acquire(Mock())
+            clock.sleep.assert_called_once()
+            with self.assertRaises(PermissionError):
+                runner.acquire(Mock())
+
     def test_partial_cache_is_repaired_and_warm_cache_needs_no_pip(self):
         with tempfile.TemporaryDirectory() as temp:
             skill = Path(temp)
@@ -65,13 +77,16 @@ class PlacementWindows(unittest.TestCase):
 
             with patch.dict(sys.modules, {}), patch.object(subprocess, "run", run):
                 if sys.platform != "win32":
-                    from unittest.mock import Mock
                     sys.modules["msvcrt"] = Mock()
                 def load():
                     return runner.dependencies(skill, skill / "cache", runner.environment("ipc://test"))
                 installed = load()
                 self.assertEqual(load(), installed)
                 self.assertEqual(len(installs), 1)
+                # A slow first probe gets a second chance under the setup lock.
+                with patch.object(subprocess, "run", side_effect=[
+                        subprocess.TimeoutExpired("probe", 30), subprocess.CompletedProcess([], 0)]):
+                    self.assertEqual(load(), installed)
                 (installed / "ipc_board.py").write_text("raise ImportError('broken')")
                 self.assertEqual(load(), installed)
                 self.assertEqual(len(installs), 2)
