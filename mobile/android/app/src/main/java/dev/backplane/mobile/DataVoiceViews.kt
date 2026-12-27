@@ -138,10 +138,10 @@ internal fun VoiceSettings(highlightRow: String? = null) {
         DataVoice.pageError,
         autoOpenAdv = highlightRow == "voice-adv",
         highlighted = highlightRow == "dictation",
-    ) { action, value, sent ->
-        DataVoice.pageAct(action, value, sent)
-        // the key and the term are spent once the hub has them
-        setOf("secret-save" to "kval", "voice-term" to "vterm", "voice-phrases" to "vphrase").firstOrNull { it.first == action }?.second
+        onlyTyped = true,
+    ) { action, value, typed ->
+        // a box is spent once the hub has its text
+        if (DataVoice.pageAct(action, value, typed)) (if (action == "secret-save") "kval" else VoiceText.box(action)) else null
     }
 }
 
@@ -149,6 +149,7 @@ internal fun VoiceSettings(highlightRow: String? = null) {
  * The hub's rows {label, note, tone, buttons:[{label, action, value, on}], fields:[{name, hint, secret, value}]}, drawn the same for every page that has them (Voice, Machines).
  * A row may carry a code to scan: `qr` (one string of '0'/'1' per module row, '1' dark, no quiet zone) and `qrnote`, the line under it.
  * A press calls [act] with the button's action, value and the texts typed; it returns the name of a typed field to clear, if any.
+ * [onlyTyped]: [act] gets the boxes the person changed, not the hub's text of the others.
  * The phone's own actions never go to the hub (PageRow.local): `copy` (the value to the clipboard), `share-text` (the share sheet), `open-url` (the browser).
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -160,6 +161,7 @@ internal fun PageRows(
     error: String,
     autoOpenAdv: Boolean = false,
     highlighted: Boolean = false,
+    onlyTyped: Boolean = false,
     act: suspend (String, String, Map<String, String>) -> String?,
 ) {
     val scope = rememberCoroutineScope()
@@ -186,7 +188,7 @@ internal fun PageRows(
                 error = if (atRow && label == pressed) error else "",
                 pendingLabel = { a, v -> inFlight.labelFor(a, v) },
             ) { b ->
-                val action = b.optString("action"); val value = b.optString("value"); val sent = r.optJSONArray("fields").objs().associate { field ->
+                val action = b.optString("action"); val value = b.optString("value"); val sent = r.optJSONArray("fields").objs().filter { !onlyTyped || typed.containsKey(it.getString("name")) }.associate { field ->
                     val name = field.getString("name")
                     name to (typed[name] ?: field.optString("value"))
                 }

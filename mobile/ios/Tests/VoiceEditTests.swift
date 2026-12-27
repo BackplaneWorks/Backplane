@@ -9,6 +9,16 @@ func check(_ ok: Bool, _ name: Any?, _ got: Any) { if ok { passed += 1 } else { 
 func int(_ v: Any?) -> Int { (v as? NSNumber)?.intValue ?? 0 }
 func str(_ v: Any?) -> String { v as? String ?? "" }
 
+// Settings, Voice: a Save sends its own box, and never one nobody touched
+for (action, box) in [("voice-jev-model", "vjevmodel"), ("voice-always-ignore", "valwign"), ("voice-phrases", "vphrase"), ("voice-term", "vterm")] {
+    let full = VoiceEdit.sends(action, "", typed: [box: "typed", "tskey": "other"]), none = VoiceEdit.sends(action, "", typed: ["tskey": "other"])
+    check(full == "typed" && none == nil, action, (full as Any, none as Any))
+}
+check(VoiceEdit.sends("voice-jev-model", "", typed: ["vjevmodel": ""]) == "", "the model emptied by hand", "")
+check(VoiceEdit.sends("voice-always-ignore", "", typed: ["valwign": ""]) == "", "the apps emptied by hand", "")
+check(VoiceEdit.sends("voice-phrases", "", typed: ["vphrase": " "]) == nil, "empty phrases", "")
+check(VoiceEdit.sends("setting", "voice.x=on", typed: [:]) == "voice.x=on", "a button with its own value", "")
+
 for c in f["edits"] as! [[String: Any]] {
     let w = c["want"] as! [String: Any]
     var text = str(c["draft"]), mark = int(c["caret"]), caret = int(c["caret"])

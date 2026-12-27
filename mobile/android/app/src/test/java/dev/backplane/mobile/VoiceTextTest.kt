@@ -15,6 +15,19 @@ class VoiceTextTest {
         assertEquals(3, VoiceText.index(t, 2))
     }
 
+    @Test fun aSaveSendsItsOwnBoxAndNeverOneNobodyTouched() {
+        for ((action, box) in listOf("voice-jev-model" to "vjevmodel", "voice-always-ignore" to "valwign", "voice-phrases" to "vphrase", "voice-term" to "vterm")) {
+            assertEquals("typed", VoiceText.sends(action, "", mapOf(box to "typed", "tskey" to "other")))
+            assertEquals(null, VoiceText.sends(action, "", mapOf("tskey" to "other")))
+        }
+        // emptied by hand
+        assertEquals("", VoiceText.sends("voice-jev-model", "", mapOf("vjevmodel" to "")))
+        assertEquals("", VoiceText.sends("voice-always-ignore", "", mapOf("valwign" to "")))
+        assertEquals(null, VoiceText.sends("voice-phrases", "", mapOf("vphrase" to " ")))
+        // a button with a value of its own
+        assertEquals("voice.x=on", VoiceText.sends("setting", "voice.x=on", emptyMap()))
+    }
+
     // test/fixtures/voice-edits.json: the hub's own edits, applied the way the phone does, must reach its `want` (GPUI and iOS check the same file)
     private fun fixture(): JSONObject {
         var f = File("").absoluteFile
