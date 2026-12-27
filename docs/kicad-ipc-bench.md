@@ -1,5 +1,7 @@
 # The KiCad-IPC token benchmark
 
+Board A and Board B task labels are anonymized. Use the task IDs from the benchmark fixtures when running commands.
+
 What an agent spends to make a KiCad edit through Backplane, measured with real turns on a real headless KiCad
 (`test/kipc_bench`, whose README says how to run it). Eight edits a person could ask for (move and rotate parts, set
 schematic fields, a net class, place symbols, a track and a via, a zone, custom rules, fix a DRC finding), each on a
@@ -65,7 +67,7 @@ one reference: DRC and ERC with nothing new, the netlist, the spec's places and 
 from `mkfix2.py` (`tasks2.json`; `KIPC_BENCH_TASKS` picks the task file): `sch_ldo` (an AMS1117 with its caps and power
 symbols laid out in a free area of pic_programmer's root sheet), `route_leds` (StickHub's seven LED nets taken up: a net
 class, the routes, a refill), `place_decap` (eight decoupling caps parked off StickHub, placed again within 2 mm of their
-U1 pins), `swap_fp` (nine pic_programmer footprints to a shorter pitch, schematic and board, re-routed), `hubble_route`
+U1 pins), `swap_fp` (nine pic_programmer footprints to a shorter pitch, schematic and board, re-routed), `board_a_route`
 (four debugger nets on a copy of Board A, an 8-layer board part way routed). Opus 5.5, medium effort, 2026-11-15,
 one run a task each way, so read it as a first look, not a median.
 
@@ -75,7 +77,7 @@ one run a task each way, so read it as a first look, not a median.
 | route_leds | pass, 1,071,396, 20, 161 s, $0.96 | pass, 2,298,611, 27, 408 s, $1.58 |
 | place_decap | fail, 3,247,644, 42, 584 s, $2.04 | pass, 1,914,940, 25, 389 s, $1.52 |
 | swap_fp | pass, 1,553,667, 23, 247 s, $1.45 | pass, 8,019,421, 60, 640 s, $5.38 |
-| hubble_route | pass, 1,330,239, 20, 257 s, $1.47 | pass, 1,995,058, 19, 272 s, $2.04 |
+| board_a_route | pass, 1,330,239, 20, 257 s, $1.47 | pass, 1,995,058, 19, 272 s, $2.04 |
 | **all** | 4/5, 8,649,136, 131, $6.94 | 5/5, 16,467,027, 168, $11.79 |
 
 What the transcripts show:
@@ -100,7 +102,7 @@ nothing else moved): add a 3.3 V regulator with its two capacitors and power sym
 area (`sch_ldo`); add a net class and route seven nets at its width, pours refilled (`route_leds`); place eight
 decoupling capacitors each within 2 mm of its pin (`place_decap`); change nine footprints in schematic and board, pad 1
 kept, and re-route what the shorter parts leave (`swap_fp`); route four nets on a copy of Board A, a real 8-layer HDI
-board part way through routing (`hubble_route`). `claude-opus-5-5`, medium effort, medians per task (2026-11-15,
+board part way through routing (`board_a_route`). `claude-opus-5-5`, medium effort, medians per task (2026-11-15,
 Backplane KiCad 10.99.0-bp.12.1). Raw file: 3 runs a task, no MCP servers, the prompt's KiCad lines replaced as above.
 `kicad_edit` before: main at c6e665e62, 2 runs. `kicad_edit` now: what landed (variant v3 below), 2 runs.
 
@@ -110,7 +112,7 @@ Backplane KiCad 10.99.0-bp.12.1). Raw file: 3 runs a task, no MCP servers, the p
 | route_leds | 3/3 / 2/2 / 2/2 | 1,419,475 / 1,771,720 / 132,148 | 22 / 22 / 2 | 215 / 280 / 21 | 1.19 / 1.36 / 0.35 |
 | place_decap | 1/3 / 2/2 / 2/2 | 3,247,644 / 2,445,002 / 133,438 | 42 / 28 / 2 | 584 / 658 / 29 | 2.04 / 1.79 / 0.31 |
 | swap_fp | 3/3 / 2/2 / 2/2 | 1,700,905 / 9,261,947 / 205,586 | 26 / 70 / 4 | 247 / 803 / 39 | 1.45 / 5.96 / 0.36 |
-| hubble_route | 3/3 / 2/2 / 2/2 | 1,876,724 / 2,747,482 / 191,578 | 24 / 25 / 3 | 280 / 350 / 56 | 1.76 / 2.31 / 0.39 |
+| board_a_route | 3/3 / 2/2 / 2/2 | 1,876,724 / 2,747,482 / 191,578 | 24 / 25 / 3 | 280 / 350 / 56 | 1.76 / 2.31 / 0.39 |
 | **all (sum of medians)** | 13/15 / 10/10 / 10/10 | 9,690,938 / 18,160,692 / 819,162 | 140 / 178 / 14 | 1,501 / 2,242 / 176 | 7.46 / 12.59 / 1.79 |
 
 Against raw file editing that is 92% fewer context tokens, a tenth of the tool calls, an eighth of the time and a
@@ -133,7 +135,7 @@ touch that task (one request more or less). The total is not in doubt; the order
 | v1 | `route` (a grid router at the net class's width and clearance), `place` (next to a pin), footprint exchange, a new symbol's `pins` joined to nets, wires by pin, DRC/ERC before and after in the answer, the new parts' nets | 10/10 | 1,270,746 | 22 | 233 | 2.10 | yes |
 | v2 | v1 + `fit: [area]` moves a new schematic group to free room when asked; a part named in `route` has other nets' tracks taken off its pads and routed again | 10/10 | 1,684,902 | 29 | 296 | 2.32 | the reroute (swap_fp 370k to 328k); `fit` only on request, no: the agent did not ask, rendered the sheet to look for room and moved texts by hand (sch_ldo 435k to 866k) |
 | v3 | v2 + a new group moves to free room by itself and says so, a moved symbol takes its texts, the check runs with schematic parity and names itself | 10/10 | 819,162 | 14 | 176 | 1.79 | yes (landed) |
-| v4 | v3 + a prompt line: "this project folder has no AGENTS.md ... nothing to read or list before you start" (`prompts/noagents.json`, not built in) | 10/10 | 788,506 | 12 | 180 | 1.79 | no: 4% is inside the noise of two runs, hubble_route went up (192k to 314k), and the line would have to be true of every project |
+| v4 | v3 + a prompt line: "this project folder has no AGENTS.md ... nothing to read or list before you start" (`prompts/noagents.json`, not built in) | 10/10 | 788,506 | 12 | 180 | 1.79 | no: 4% is inside the noise of two runs, board_a_route went up (192k to 314k), and the line would have to be true of every project |
 
 Also tried and not used: the fork's own router over IPC (`kiapi.backplane.SketchRoute`, KiCad's PNS). It runs headless
 and is fast (seven nets in 0.07 s) but routed at the board's default width, not the net class's, left one of seven
@@ -146,7 +148,7 @@ two to four requests, so the floor is near 90 thousand tokens a task until the p
 ## Routing three ways: bare IPC, `kicad_edit` without its router, `kicad_edit` with it
 
 Is the hub's router worth having, or would the model do as well with the API alone? Three routing tasks (`tasks3.json`:
-`route_leds`, `hubble_route`, and `route_drv`: seven three-pad nets across StickHub, a bottom-side resistor to both pads
+`route_leds`, `board_a_route`, and `route_drv`: seven three-pad nets across StickHub, a bottom-side resistor to both pads
 of a top-side LED, one via each), `claude-fable-5-2`, medium effort, two runs a task and variant, three hubs side by side
 (2026-11-15). (a) only raw `kicad_ipc`, the prompt's KiCad lines as before `kicad_edit` (`prompts/bareipc.json`,
 `KIPC_BENCH_DISALLOW`); (b) a build of `kicad_edit` that refuses `route` and `place` and does not describe them, so the
@@ -165,7 +167,7 @@ clearance the new copper keeps over the rule (KiCad's own DRC asked again with a
 |---|---|---|---|---|---|---|---|---|---|---|
 | route_leds | a / b / c | 2,246,439 / 500,117 / 113,602 | 33 / 6 / 2 | 321 / 197 / 28 | 3.29 / 2.24 / 0.69 | 1.06-1.09 / 1.07 / 1.057 | 0 | B | 12-16 / 13 / 19 | 0.01 |
 | route_drv | a / b / c | 2,212,983 / 1,209,613 / 91,074 | 32 / 18 / 2 | 336 / 258 / 28 | 3.14 / 2.85 / 0.69 | 1.22-1.23 / 1.15-1.26 / 1.186 | 7 | B, F | 49-190 / 43-55 / 52 | 0 |
-| hubble_route | a / b / c | 3,253,234 / 1,419,146 / 333,460 | 40 / 16 / 7 | 461 / 297 / 93 | 4.65 / 3.09 / 0.97 | 1.38-1.44 / 1.15-1.17 / 1.254 | 12 / 8-12 / 6 | B, In5 / B, In5 (In6) / B, F, In5, In6 | 18-20 / 11-12 / 13 | 0.01 / 0-0.025 / 0 |
+| board_a_route | a / b / c | 3,253,234 / 1,419,146 / 333,460 | 40 / 16 / 7 | 461 / 297 / 93 | 4.65 / 3.09 / 0.97 | 1.38-1.44 / 1.15-1.17 / 1.254 | 12 / 8-12 / 6 | B, In5 / B, In5 (In6) / B, F, In5, In6 | 18-20 / 11-12 / 13 | 0.01 / 0-0.025 / 0 |
 
 Every run passed and no run left a DRC finding on its nets; nobody leaves clearance to spare. The routes are alike in
 length. What differs is the price: without a router the model builds one. What the traces show:
@@ -213,7 +215,7 @@ length. What differs is the price: without a router the model builds one. What t
 - KiStack (2c6b542): the layout skill said to route by hand and never to use a router; it now says to route with
   `kicad_edit`'s `route`, and layout-placement says its `grid_router.py` checks a placement and does not route a board.
 
-![Board A before and after](kicad-ipc-bench/hubble-route.png)
+![Board A before and after](kicad-ipc-bench/board-a-route.png)
 
 The fork's router again, with its fixes (`SketchRoute` on the staged runtime 10.99.0-bp.13-apifix-dd9396cfd1, by hand,
 2026-11-16, `route_leds` after the net class is set): it now routes at the class's 0.2 mm and names each failure
@@ -270,7 +272,7 @@ input, $0.50 cached input, $6.00 output per million; docs.x.ai/docs/models), whi
 | route_leds | pass, 0.95M, 28 calls, 168 s, $0.64 | pass, 8.45M, 117 calls, 1,199 s, $5.24 | pass, 0.09M, 2 calls, 26 s, $0.59 | pass, 0.75M, 14 calls, 207 s, $2.01 |
 | place_decap | pass, 2.65M, 53 calls, 465 s, $1.75 | FAIL, 6.49M, 96 calls, 1,358 s, $4.60 | pass, 0.09M, 2 calls, 36 s, $0.61 | pass, 0.65M, 11 calls, 116 s, $1.54 |
 | swap_fp | pass, 2.61M, 67 calls, 566 s, $1.86 | pass, 6.62M, 104 calls, 1,302 s, $4.29 | pass, 0.29M, 7 calls, 78 s, $0.81 | pass, 1.07M, 15 calls, 250 s, $2.44 |
-| hubble_route | pass, 0.27M, 10 calls, 109 s, $0.27 | not run: the plan's balance ran out 65 s in (HTTP 402) | pass, 0.14M, 2 calls, 46 s, $0.60 | pass, 1.46M, 21 calls, 356 s, $3.03 |
+| board_a_route | pass, 0.27M, 10 calls, 109 s, $0.27 | not run: the plan's balance ran out 65 s in (HTTP 402) | pass, 0.14M, 2 calls, 46 s, $0.60 | pass, 1.46M, 21 calls, 356 s, $3.03 |
 
 (On the four tasks every cell ran: Grok in Backplane 4/4 at $1.31 a pass, Grok raw 3/4 at $6.54, Fable in Backplane 4/4
 at $0.67, Fable raw 4/4 at $1.82.)
@@ -326,8 +328,8 @@ a Grok sign-in that has balance (the CLI answered HTTP 402 "Grok Build usage bal
    KIPC_BENCH_TASKS=test/kipc_bench/tasks2.json python3 test/kipc_bench/bench.py run WORK grok-bp2 --runs 1 --par 2`.
    What to look for in the trace: no `search_tool` before the first `use_tool`, no greps of the disk or the hub's
    binary, nothing after the last `kicad_edit` but the answer.
-3. The one cell of the table still empty: Grok on raw files, `hubble_route` (`KIPC_BENCH_NOMCP=1
-   KIPC_BENCH_PROMPT=test/kipc_bench/prompts/rawfile.json`, `--tasks hubble_route`; its four sister runs cost $4 to $6
+3. The one cell of the table still empty: Grok on raw files, `board_a_route` (`KIPC_BENCH_NOMCP=1
+   KIPC_BENCH_PROMPT=test/kipc_bench/prompts/rawfile.json`, `--tasks <task-id>`; its four sister runs cost $4 to $6
    each).
 4. If the hint pays: it belongs in the hub's prompt for Grok threads (the block of `prompts/grok.json` after
    Backplane's instructions, where `providers/acp.rs` `say` builds a new session's first prompt, and the softer

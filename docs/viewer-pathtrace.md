@@ -171,7 +171,7 @@ an estimated opaque dielectric surface, roughness .24, clearcoat 1, coat roughne
 .10 and IOR 1.5, retaining its exact source color. Pad/copper finish, diffuse silk
 and rough substrate are also presentation estimates. Source/cad policies restore
 original material objects and explicit values. Unclassified vendor materials
-retain explicit factors and only fill absent factors. The fresh SMU has 13
+retain explicit factors and only fill absent factors. The fresh MeterBoard has 13
 unclassified, one pad, two silk, two mask and one substrate material; both studio
 policies estimate 26 missing fields. Realistic additionally overrides ten
 authored properties. These numbers do not prove measured physical finishes.
@@ -288,7 +288,7 @@ The existing builder still enforces 12,000 candidate meshes, 300,000 triangles,
 exact source/revision, saved pad outlines and actual terminal boundary geometry.
 Selection additionally bounds header traversal and ancestry depth. Full outer
 copper and via-cut faces do not consume the pad/terminal scan budget. The actual
-SMU pads/full/cut sources share 4,027 candidate meshes and 43,500 triangles;
+MeterBoard pads/full/cut sources share 4,027 candidate meshes and 43,500 triangles;
 the unchanged builder produces the same 116 illustrative toes on 58 R/C parts,
 with identical anchors and R48 still skipped. These remain estimated shapes,
 not source CAD or measured solder joints, and default OFF on every load.
@@ -336,7 +336,7 @@ acceleration and denoise guides. The raster representation never enters that
 scene. Selection remains a separate overlay. Source-root visibility suppresses
 all derived source geometry, so the proof's background pass stays empty. The
 first-frame flag comes from the batched draw when one was built (exact copies of
-the source attributes and indices), else from the original meshes. On the SMU
+the source attributes and indices), else from the original meshes. On the MeterBoard
 card (22,357 meshes, RTX 5080) this took bytes-to-first-frame from 1.08-1.17 s
 to 0.55-0.68 s: one upload and draw per mesh was most of the first frame. A changed source/material/illustration/size epoch, hidden
 viewer, teardown or entry into path tracing cancels pending optimization.

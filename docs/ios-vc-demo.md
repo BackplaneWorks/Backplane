@@ -48,7 +48,7 @@ The final bridge fixes a confirmed protocol failure: the prior bridge rejected t
 
 ## Real hub and saved design
 
-Hub: `http://desktop.tail9e0cf2.ts.net:3787`. Independently measured running Linux service SHA is `ae735e6da2bb9faa75db0a34ec782b648ed8920ca5aaccdc169cec7c185aaa28`, PID 3859, at `2026-10-27T21:15:36.263376Z`. Final checks report HTTP 200, version `0.12.4-dev.viewer.v7.3fa0591ffd56`. `/hello` commit `c0844250d3c4f5c0289549a40af57b4651049a54` is a base stamp; accepted composed source snapshot is `6f32eac9b1fa341647d45738960eb8c5ec2bd2e7a752dcfb77e0a29f224ec77a`, receipt SHA `62ba49a0eca01a85cdd729bd20f7461375068a789af6bd47bd3877d102e49189`.
+Hub: `http://desktop.<tailnet>.ts.net:3787`. Independently measured running Linux service SHA is `ae735e6da2bb9faa75db0a34ec782b648ed8920ca5aaccdc169cec7c185aaa28`, PID 3859, at `2026-10-27T21:15:36.263376Z`. Final checks report HTTP 200, version `0.12.4-dev.viewer.v7.3fa0591ffd56`. `/hello` commit `c0844250d3c4f5c0289549a40af57b4651049a54` is a base stamp; accepted composed source snapshot is `6f32eac9b1fa341647d45738960eb8c5ec2bd2e7a752dcfb77e0a29f224ec77a`, receipt SHA `62ba49a0eca01a85cdd729bd20f7461375068a789af6bd47bd3877d102e49189`.
 
 The viewer owner performed the supported service/web update during an agreed iOS pause, verified at `2026-10-27T20:54:55.772Z`. Final 34de checks are after that boundary. No iOS/native source or pairing identity was changed by that deployment. Copied evidence: `hub-post-deploy-20261027.json` and `hub-running-executable-current.json`.
 

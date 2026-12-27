@@ -73,7 +73,7 @@ triangles and 3,124 wire bytes. GLB SHA-256:
 `702b15010a2622d580f5d6c139ceb74465a7a5d1b268f3fdacc2bec9e2c91d40`.
 Its originating saved board and exact source revision were not independently
 established for these fixture measurements. These captures do not prove that
-this cached asset represents the current canonical SMU board.
+this cached asset represents the current canonical MeterBoard board.
 The rendering child's test-only `solid_glb_fixture.mjs` adapter takes 105 ms for
 the full board and 5.3 ms for C5. Those times are fixture preparation, not a
 measurement of the hub's GLB parser or CAD export.
