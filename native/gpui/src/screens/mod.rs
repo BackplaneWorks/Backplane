@@ -598,6 +598,8 @@ pub(crate) mod size_matrix;
 mod key_box;
 pub mod shown;
 #[cfg(all(test, target_os = "linux"))]
+mod push_line;
+#[cfg(all(test, target_os = "linux"))]
 mod present_repeat;
 #[cfg(all(test, target_os = "linux"))]
 mod gif_frames;
