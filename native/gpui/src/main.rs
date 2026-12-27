@@ -821,6 +821,17 @@ impl Backplane {
         let pictures=screens::attach::pictures(&self.data["thread"]).len();
         if pictures>0&&self.project_page.is_none() {self.input.update(cx,|i,cx|i.discard_images(pictures,&(1..=pictures).collect::<Vec<_>>(),cx));}
     }
+    /// The picker changes hubs before Using arrives. Failover and return only send Using.
+    /// Consume the fallback once so a later notification leaves new typing alone.
+    fn leave_refused_list_on_hub_change(&mut self, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.on_refused_list) || self.project_page.is_some() { return; }
+        // to_list already saved the original, including its image marks, on the old hub.
+        self.screens.pending_draft = None;
+        self.screens.await_draft = None;
+        self.screens.popup_fast = None;
+        self.screens.last_caret = 0;
+        self.input.update(cx, |i, cx| i.set(String::new(), cx));
+    }
     fn thread_title(&self,raw:&str)->String {
         for project in self.data["projects"].as_array().into_iter().flatten() {
             for t in project["threads"].as_array().into_iter().flatten().chain(project["settled"].as_array().into_iter().flatten()) {

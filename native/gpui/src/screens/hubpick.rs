@@ -100,6 +100,8 @@ pub fn moved(this: &mut Backplane, home: Option<String>, ws: String, token_file:
 /// Everything the window keeps for one hub (`prev`) is written and left, and `new`'s is opened: messages not sent yet, drafts, the saved place, the
 /// addresses of uploads and pictures. One step for the person's own switch and for the failover, so neither can forget a part.
 fn use_hub(this: &mut Backplane, prev: &str, new_key: &str, ws: &str, token_file: &std::path::Path, paired: bool, cx: &mut Context<Backplane>) {
+    // before the drafts change files: the refused thread is this hub's, and so are the words left from it
+    this.leave_refused_list_on_hub_change(cx);
     if !prev.is_empty() && this.data.is_object() {
         let mut previous = this.data.take();
         if let Some(thread) = previous.get_mut("thread") {
