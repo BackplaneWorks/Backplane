@@ -12,7 +12,7 @@
 # The job folder is $XDG_STATE_HOME/backplane/boat/jobs/<job> (~/.local/state/...); the first and last lines say it ("logs <folder>").
 # --size, --idle, --exclude and --no-reuse are accepted from the launcher this replaces (removed in 3a37a3e8c3) and ignored: the pool's boxes have one
 # size (BP_BOAT_TYPE), stop when idle, and keep their disk between jobs (apt installs, $HOME, ~/target), unlike that launcher's one-off sandboxes.
-# Exit: the command's own code (200 and 201 become 1: to the lease they mean "every box busy" and "not this box"); 124 timed out; 75 no lease within --wait; 94 three boxes could not be had, probably a fault on this side; 99 the command passed but an artifact could not be copied back (the line was dead, twice); 98 no box could be used.
+# Exit: the command's own code (200 and 201 become 1: to the lease they mean "every box busy" and "not this box"); 124 timed out; 75 no lease within --wait; 94 three boxes could not be had, probably a fault on this side, or there is no money for a start; 99 the command passed but an artifact could not be copied back (the line was dead, twice); 98 no box could be used.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd); . "$HERE/lib-boat.sh"; BO_HERE=$HERE
 say() { echo "boat-job: $*" >&2; }
@@ -88,7 +88,7 @@ root=$(git rev-parse --show-toplevel) || exit 98
 i=$BP_BOAT_IDX; unset BP_BOAT_IDX; job="$(date +%s)-$$"
 OUT=${XDG_STATE_HOME:-$HOME/.local/state}/backplane/boat/jobs/$job; mkdir -p "$OUT/artifacts" || exit 98
 echo "job $job: logs and artifacts in $OUT"
-id=$(bo_box "$i") || { [ $? = 2 ] && { say "no box${id:+: $id}"; exit 98; }; bo_fault "$i" "bp-build-$i cannot be used"; exit; }
+id=$(bo_box "$i") || { rc=$?; [ "$rc" = 3 ] && exit 94; [ "$rc" = 2 ] && { say "no box${id:+: $id}"; exit 98; }; bo_fault "$i" "bp-build-$i cannot be used"; exit; }
 say "running on Boat bp-build-$i ($id): $*"
 pid=; rc=; cancelled=
 finish() {   # however the run ended: artifacts back, the lease's box left to stop when idle

@@ -58,7 +58,7 @@ bo_fault() { local b n=0; for b in ${BP_BOAT_BAD:-}; do [ "$b" = "$1" ] || n=$((
   mkdir -p "$(bo_dir)"; : > "$(bo_dir)/boat.$1.down"; bo_say "$2; bp-build-$1 is left out for ${BP_BOAT_COOLDOWN:-300}s, trying another box"; return 201; }
 bo_faulty() { local f; f=$(bo_dir)/boat.$1.down; [ -f "$f" ] && [ $(( $(date +%s) - $(stat -c %Y "$f" 2>/dev/null || echo 0) )) -lt "${BP_BOAT_COOLDOWN:-300}" ]; }
 
-# bo_try CMD...: run CMD under the first free boat lease (BP_BOAT_IDX=N in its environment). 200 = every lease is taken (or CMD said "not this box": 200 too, and the next one is tried); 98 = CMD said the box was unavailable; 95 = no box of the pool can hold this job; 94 = three boxes failed for it (bo_fault).
+# bo_try CMD...: run CMD under the first free boat lease (BP_BOAT_IDX=N in its environment). 200 = every lease is taken (or CMD said "not this box": 200 too, and the next one is tried); 98 = CMD said the box was unavailable; 95 = no box of the pool can hold this job; 94 = three boxes failed for it (bo_fault), or there is no money (bo_money).
 # BO_BAD: the boxes this job has marked, kept from call to call.
 bo_try() { local d n=${BP_BOAT_POOL:-2} i rc key well=; d=$(bo_dir); mkdir -p "$d"
   key=$(bo_key "${@:2}")   # the boxes in the order of lib-boat-affinity.sh: warm for this job first, then from its home box round
@@ -102,9 +102,12 @@ for k in m: print("mem", k, m[k])' "$1") && { [ "$ef" = /dev/null ] || rm -f "$e
   done; [ "$ef" = /dev/null ] || rm -f "$ef"
   echo "cannot list sandboxes ($why)"; return 1; }
 
+# bo_money TEXT: Boat's refusal TEXT says that the plan and the wallet are empty ("billing_required", status 402). Said in words, once: no box is at fault.
+bo_money() { grep -qiE 'billing_required|"status": *402|wallet is empty|dashboard\?tab=billing' <<< "$1" || return 1
+  bo_say "no money: Boat starts no box, because the plan's included time is used up and the wallet is empty (billing_required). The boxes are not at fault: none is left out and no other one is tried. Somebody has to add money, or the plan's next period has to begin: https://boat.dev/dashboard?tab=billing"; }
 # bo_box IDX: print the id of pool box bp-build-IDX, running (started, resumed or created from the snapshot). 1: this box cannot be had; 2: Boat itself
-# failed, and the reason is what is printed, for bo_down.
-bo_box() { local i=$1 name=bp-build-$1 rec id st n=0 j mem tried=
+# failed, and the reason is what is printed, for bo_down; 3: there is no money for a start (bo_money said so): the caller ends the offloading with 94, as bo_fault does.
+bo_box() { local i=$1 name=bp-build-$1 rec id st n=0 j mem out tried=
   while [ "$n" -lt 40 ]; do
     rec=$(bo_list "$name") || { echo "$rec"; return 2; }
     # the pool's memory, for the jobs that need a large box (lib-boat-affinity.sh bo_order): written when it is new or has changed
@@ -112,12 +115,12 @@ bo_box() { local i=$1 name=bp-build-$1 rec id st n=0 j mem tried=
     rec=${rec%%$'\n'*}; id=${rec% *}; st=${rec##* }
     case "$st" in
       ready|idle|running|provisioned) echo "$id"; return 0;;
-      stopped|archived) bo_say "resuming $name ($id)"; bo_b resume "$id" > /dev/null 2>&1 || { bo_say "resume of $id failed"; return 1; };;
+      stopped|archived) bo_say "resuming $name ($id)"; out=$(bo_b resume "$id" 2>&1) || { bo_money "$out" && return 3; bo_say "resume of $id failed"; return 1; };;
       error) [ -z "$tried" ] || { bo_say "$name ($id) is in error"; return 1; }   # its machine died: Boat's own advice is a resume, once
-             tried=1; bo_say "$name ($id) is in error: resuming it"; bo_b resume "$id" > /dev/null 2>&1 || { bo_say "resume of $id failed"; return 1; };;
+             tried=1; bo_say "$name ($id) is in error: resuming it"; out=$(bo_b resume "$id" 2>&1) || { bo_money "$out" && return 3; bo_say "resume of $id failed"; return 1; };;
       none) bo_say "creating $name from the snapshot ${BP_BOAT_BASE:-bp-build-base}"
             j=$(bo_b new --from "${BP_BOAT_BASE:-bp-build-base}" --name "$name" --environment bp-build --no-env --type "${BP_BOAT_TYPE:-large}" --ttl 1800 --json 2>&1 | tail -1)
-            case "$j" in *'"ready"'*) ;; *) j="cannot create $name: $(bo_why <<< "$j")"; bo_say "$j"; echo "$j"; return 2;; esac;;   # never asked again: that could be a second paid box
+            case "$j" in *'"ready"'*) ;; *) bo_money "$j" && return 3; j="cannot create $name: $(bo_why <<< "$j")"; bo_say "$j"; echo "$j"; return 2;; esac;;   # never asked again: that could be a second paid box
       *) sleep 3;;
     esac
     n=$((n + 1)); [ "$st" = stopped ] && [ "$n" -ge 2 ] && sleep 1
@@ -299,7 +302,7 @@ bo_cargo() { local i=${BP_BOAT_IDX} id job root rel slug body rc lt tdir args=()
   root=$(git rev-parse --show-toplevel) || return 98; rel=${PWD#"$root"}; rel=${rel#/}; slug=${rel//\//-}; slug=${slug:-root}
   job="$(date +%s)-$$"; unset BP_BOAT_IDX
   id=$(bo_box "$i"); rc=$?
-  case "$rc" in 0) ;; 2) bo_down "no box${id:+: $id}"; return 98;; *) bo_fault "$i" "bp-build-$i cannot be used"; return;; esac
+  case "$rc" in 0) ;; 2) bo_down "no box${id:+: $id}"; return 98;; 3) return 94;; *) bo_fault "$i" "bp-build-$i cannot be used"; return;; esac
   bo_say "all build slots are busy: cargo $1 runs on Boat bp-build-$i ($id) in $rel"
   bo_keep "$i" "$id" "$job"
   bo_sync "$id" "$root" "$job" || { bo_fault "$i" "could not copy the worktree to $id"; rc=$?; bo_finish "$i" "$id" "$job"; return "$rc"; }
