@@ -1013,15 +1013,15 @@ internal fun SettingsSubScreen(
                     var edaBackend by remember { mutableStateOf("auto") }
                     var tscircuitCli by remember { mutableStateOf("") }
                     var edaSaving by remember { mutableStateOf(false) }
+                    var edaError by remember { mutableStateOf("") }
                     val edaScope = rememberCoroutineScope()
-                    LaunchedEffect(DataClient.conn) {
-                        if (DataClient.conn == DataClient.Conn.ONLINE) {
-                            runCatching { DataClient.editorsConfig() }.onSuccess { cfg ->
-                                edaBackend = cfg.edaBackend
-                                tscircuitCli = cfg.tscircuitCli
-                            }
+                    suspend fun loadEditors() {
+                        runCatching { DataClient.editorsConfig() }.onSuccess { cfg ->
+                            edaBackend = cfg.edaBackend
+                            tscircuitCli = cfg.tscircuitCli
                         }
                     }
+                    LaunchedEffect(DataClient.conn) { if (DataClient.conn == DataClient.Conn.ONLINE) loadEditors() }
                     SettingsCard(Msg.eda_backend, modifier = anchorMod("eda-backend")) {
                         SettingsBlockRow(
                             title = Msg.eda_backend,
@@ -1041,16 +1041,17 @@ internal fun SettingsSubScreen(
                                         modifier = Modifier.testTag("settings.eda.$value"),
                                     ) {
                                         if (!on && !edaSaving) {
-                                            edaBackend = value
-                                            edaSaving = true
+                                            edaSaving = true; edaError = ""
                                             edaScope.launch {
-                                                runCatching { DataClient.setEdaBackend(value) }
+                                                // the choice is shown once the hub has it; a refusal is said, and what the hub holds is read again
+                                                runCatching { DataClient.setEdaBackend(value) }.onSuccess { edaBackend = value }.onFailure { edaError = it.message ?: ""; loadEditors() }
                                                 edaSaving = false
                                             }
                                         }
                                     }
                                 }
                             }
+                            if (edaError.isNotEmpty()) DMono(Tr.t(edaError), dcs.error, 12, lines = 3, modifier = Modifier.testTag("settings.eda.error"))
                         }
                         DLine()
                         SettingsRow("tscircuit CLI") {
