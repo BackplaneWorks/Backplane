@@ -32,6 +32,20 @@ describe("accounts page", () => {
     expect(p.own[0].open).toBe(false);
     expect(p.providers[0].accounts[0].open).toBe(true);
   });
+  test("preserves an own Codex CLI row with no email or usage bars alongside saved Codex accounts", () => {
+    const reason = "Codex uses a custom provider that does not require OpenAI sign-in";
+    const saved = { id: "c1", provider: "codex", label: "Work", email: "work@example.com", state: "connected", line: "connected", tone: "ok", limits: "", hold: "", open: true };
+    const p = parseAccountsPage({
+      ...PAGE,
+      providers: PAGE.providers.map((g) => (g.provider === "codex" ? { ...g, accounts: [saved] } : g)),
+      own: [{ id: "", provider: "codex", label: "This hub's Codex sign-in", email: "", state: "unchecked", line: reason, tone: "dim", limits: "", hold: "", bars: [], open: false }],
+    });
+    expect(p.own).toHaveLength(1);
+    expect(p.own[0]).toMatchObject({ provider: "codex", label: "This hub's Codex sign-in", email: "", state: "unchecked", line: reason, tone: "dim", bars: [], open: false });
+    const codex = p.providers.find((g) => g.provider === "codex");
+    expect(codex?.accounts).toHaveLength(1);
+    expect(codex?.accounts[0]).toMatchObject({ id: "c1", label: "Work", email: "work@example.com", state: "connected", open: true });
+  });
 });
 
 describe("a sign-in on a remote hub", () => {

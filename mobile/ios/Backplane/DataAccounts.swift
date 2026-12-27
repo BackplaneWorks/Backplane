@@ -183,14 +183,17 @@ struct DataAccountsView: View {
         let what = [Tr.t(l.title), l.plan, l.kind == "cli" ? Tr.t("CLI login") : "", l.label.caseInsensitiveCompare(e.title) == .orderedSame ? "" : l.label].filter { !$0.isEmpty }.joined(separator: " · ")
         let hasErr = !l.note.isEmpty && isUsageError(l.note)
         let errOpen = expandedErrors.contains(l.id)
+        let lineText = Tr.t(l.line)
+        let longLine = lineText.count > 24
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 if ProviderMarks.spec(l.provider) != nil { ProviderMark(provider: l.provider, size: 13) }
                 Text(what).dui(13).foregroundStyle(BackplaneDesign.dim).lineLimit(2)
                 Spacer(minLength: 4)
-                if !l.out && !hasErr { Text(Tr.t(l.line)).dui(12).foregroundStyle(dTone(l.tone)).lineLimit(1).fixedSize() }
+                if !l.out && !hasErr && !longLine && !lineText.isEmpty { Text(lineText).dui(12).foregroundStyle(dTone(l.tone)).lineLimit(1).fixedSize() }
                 if chevron { Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(BackplaneDesign.faint) }
             }
+            if !l.out && !hasErr && longLine { Text(lineText).dui(12).foregroundStyle(dTone(l.tone)).fixedSize(horizontal: false, vertical: true) }
             if l.default { Text(Tr.t("Used for new threads")).dui(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1).padding(.horizontal, 6).padding(.vertical, 2).background(BackplaneDesign.raised, in: Capsule()) }
             // out: the hold on a line of its own (its end time is the point), the state word beside it
             if l.out { Text("\(Tr.t(l.hold)) · \(Tr.t(l.line))").dui(12).foregroundStyle(BackplaneDesign.bad).fixedSize(horizontal: false, vertical: true) }
@@ -220,6 +223,8 @@ struct DataAccountsView: View {
     private func row(_ a: DAccRow, chevron: Bool = true) -> some View {
         let rawErr = isUsageError(a.limits) ? a.limits : (isUsageError(a.line) ? a.line : "")
         let errOpen = expandedErrors.contains(a.id)
+        let lineText = Tr.t(a.line)
+        let longLine = lineText.count > 24
         return VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .center, spacing: 10) {
                 DDot(color: dTone(a.tone), size: 8)
@@ -228,10 +233,13 @@ struct DataAccountsView: View {
                     if !a.email.isEmpty { Text(a.email).dui(13).foregroundStyle(BackplaneDesign.dim).lineLimit(1) }
                 }
                 Spacer(minLength: 6)
-                if rawErr.isEmpty && !a.line.isEmpty {
-                    Text(Tr.t(a.line)).dui(13).foregroundStyle(dTone(a.tone)).lineLimit(1)
+                if rawErr.isEmpty && !longLine && !lineText.isEmpty {
+                    Text(lineText).dui(13).foregroundStyle(dTone(a.tone)).lineLimit(1)
                 }
                 if chevron { Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(BackplaneDesign.faint) }
+            }
+            if rawErr.isEmpty && longLine {
+                Text(lineText).dui(13).foregroundStyle(dTone(a.tone)).fixedSize(horizontal: false, vertical: true)
             }
             if !rawErr.isEmpty {
                 Button {

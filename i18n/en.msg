@@ -2059,6 +2059,7 @@ gpui.acct.also.added.as = Also added as
 gpui.acct.the.same.account.counted.once = the same account, counted once
 gpui.acct.claude.code.is.signed.in = Claude Code is signed in without a subscription (a Console or API key): it does not say whose
 gpui.acct.codex.is.signed.in.with = Codex is signed in with an API key: it does not say whose
+gpui.acct.codex.custom.provider = Codex uses a custom provider that does not require OpenAI sign-in
 gpui.acct.codex.did.not.say.who = Codex did not say who is signed in
 gpui.acct.claude.code.did.not.say = Claude Code did not say who is signed in
 gpui.acct.anthropic.api.key.is.set = ANTHROPIC_API_KEY is set: Claude Code uses that key, not a sign-in

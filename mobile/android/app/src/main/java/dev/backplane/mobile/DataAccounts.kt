@@ -190,17 +190,20 @@ private fun PersonCard(e: JSONObject, usage: UsageState, open: (String) -> Unit)
             val what = listOf(Tr.t(l.optString("title")), l.optString("plan"), if (l.optString("kind") == "cli") Tr.t("CLI login") else "",
                 l.optString("label").takeUnless { it.equals(e.optString("title"), ignoreCase = true) } ?: "").filter { it.isNotEmpty() }.joinToString(" · ")
             val out = l.optBoolean("out")
+            val lineText = Tr.t(l.optString("line"))
+            val longLine = lineText.length > 24
             Column(Modifier.fillMaxWidth().then(if (profile.isNotEmpty()) Modifier.clickable { open(profile) }.testTag("accounts.login.$profile") else Modifier),
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     val pv = l.optString("provider")
                     if (ProviderMarks.spec(pv) != null) ProviderMark(pv, 13.dp)
                     DMono(what, dcs.onSurfaceVariant, 11, lines = 2, modifier = Modifier.weight(1f))
-                    if (!out) DMono(Tr.t(l.optString("line")), tone(l.optString("tone")), 11)
+                    if (!out && !longLine && lineText.isNotEmpty()) DMono(lineText, tone(l.optString("tone")), 11)
                 }
+                if (!out && longLine) DMono(lineText, tone(l.optString("tone")), 11, lines = Int.MAX_VALUE)
                 if (l.optBoolean("default")) DText(Tr.t("Used for new threads"), dcs.onSurfaceVariant, 11, modifier = Modifier.background(dcs.surface, androidx.compose.foundation.shape.CircleShape).padding(horizontal = 9.dp, vertical = 1.dp), bold = true, lines = 1)
                 // out: the hold on a line of its own (its end time is the point), the state word beside it
-                if (out) DMono(Tr.t(l.optString("hold")) + " · " + Tr.t(l.optString("line")), dcs.error, 11, lines = 2)
+                if (out) DMono(Tr.t(l.optString("hold")) + " · " + lineText, dcs.error, 11, lines = 2)
                 l.optJSONArray("bars").objects().forEach { UsageBar(it, usage.line("${l.optString("hist")}/${it.optString("window")}")) }
                 if (l.optString("note").isNotEmpty()) DMono(Tr.t(l.optString("note")), dfaint, 11)
                 val also = l.optJSONArray("also").strictStrings()
