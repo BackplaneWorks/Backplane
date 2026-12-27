@@ -2,14 +2,14 @@
 # mac-app.sh DIR VERSION: Backplane.app in DIR, the app deploy/install.sh.in puts in ~/Applications (docs/install.md). Its program is
 # deploy/mac/launcher.c, which execs the client of the build the guard runs (<prefix>/CURRENT), so the app outlives updates unchanged.
 # Info.plist: works.backplane.gpui (the helpers are works.backplane.gpui.helper*, scripts/cef-mac-helpers.sh), VERSION (the tag without its v),
-# macOS 13 or later, arm64, the usage descriptions macOS shows in its privacy prompts; the icon is assets/icon/backplane-desktop-512.png as an .icns.
+# macOS 13 or later, arm64, the usage descriptions macOS shows in its privacy prompts; the icon is assets/icon/backplane-macos-1024.png as an .icns.
 # Signs with Developer ID Application (--options runtime --timestamp --entitlements) when MACOS_SIGN_IDENTITY is set; otherwise ad-hoc (codesign -s -) for local dev. macOS only (clang, sips, iconutil, codesign).
 set -eu
 D=$1; V=${2#v}; R=$(cd "$(dirname "$0")/.." && pwd)
 A="$D/Backplane.app/Contents"; rm -rf "$D/Backplane.app"; mkdir -p "$A/MacOS" "$A/Resources"
 clang -O2 -arch arm64 -mmacosx-version-min=13.0 -framework CoreFoundation -o "$A/MacOS/Backplane" "$R/deploy/mac/launcher.c"
-# the icon: every size iconutil takes, from the 512 px desktop icon (1024 for 512@2x: upscaled, as the art has no larger raster)
-src="$R/assets/icon/backplane-desktop-512.png"; t=$(mktemp -d); s="$t/Backplane.iconset"; mkdir "$s"
+# the icon: every size iconutil takes, from the native 1024 px macOS squircle icon (assets/icon/backplane-macos.svg)
+src="$R/assets/icon/backplane-macos-1024.png"; t=$(mktemp -d); s="$t/Backplane.iconset"; mkdir "$s"
 for n in 16 32 128 256 512; do
   sips -z $n $n "$src" --out "$s/icon_${n}x${n}.png" >/dev/null
   sips -z $((n * 2)) $((n * 2)) "$src" --out "$s/icon_${n}x${n}@2x.png" >/dev/null
