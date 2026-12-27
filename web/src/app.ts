@@ -22,7 +22,7 @@ import { DESK_LOOK_BEAT_MS, DeskPresenceTracker } from "./desk-presence";
 import type { DeliveryView } from "./delivery-ladder";
 import { renderMemoryConflicts, type MemoryConflictCard } from "./memory-conflicts";
 import { renderSecondMachinePrompt, type SecondMachinePromptView } from "./second-machine";
-import { onLocaleChange, setLocale, t, trs } from "./i18n";
+import { folderSilent, onLocaleChange, setLocale, t, trs } from "./i18n";
 import { deleteError, deleteParams, postDeleteParams } from "./message-delete";
 import { isTransientSendError, WebOutbox } from "./outbox";
 import { claimLeft, newPage, SentOnce, withoutLeft } from "./sent-once";
@@ -98,7 +98,7 @@ import { parsePopoutHash, popoutTabs, type PopoutSpec } from "./viewer-popout-mo
 import { mountViewerPane } from "./viewers/viewer-lazy";
 
 // What the viewer pane's chunk takes from this one instead of a second copy (build.ts VIEWER_SHARED)
-export { onLocaleChange, t, trs } from "./i18n";
+export { folderSilent, onLocaleChange, t, trs } from "./i18n";
 export { renderMarkdown } from "./md";
 export { editorButton, openEditor } from "./editor";
 export { mediaCopyButton } from "./media-copy";
@@ -478,6 +478,7 @@ function mountApp(): void {
   root.append(topbar, body);
 
   const hub = new HubClient();
+  hub.words = (english) => folderSilent(english) ?? english;
   let sections: SidebarSection[] | null = null;
   const notifySound = new NotifySoundPlayer();
   notifySound.installUnlockListeners();
@@ -4171,6 +4172,7 @@ function mountPopoutApp(spec: PopoutSpec): void {
   overflowEdges(tabsEl, t("web.popout.tabs", "Viewer pages"), "popout-tabs");
 
   const hub = new HubClient();
+  hub.words = (english) => folderSilent(english) ?? english;
   // Popouts boot without mountApp and have their own DOM and hub connection.
   const privacy = new StreamerDom(document.body, () => setStreamer(!isStreamerOn()), crumb);
   let popoutIds = emptyIds();

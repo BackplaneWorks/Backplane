@@ -120,6 +120,8 @@ interface PendingCall {
 }
 
 export class HubClient {
+  /** A refusal's text as the person reads it. The app sets it (i18n.ts folderSilent): this file knows no catalog. */
+  words: (english: string) => string = (english) => english;
   private ws: WebSocket | null = null;
   private nextId = 1;
   private pending = new Map<number, PendingCall>();
@@ -291,7 +293,7 @@ export class HubClient {
             const code = typeof frame.errorCode === "string" ? frame.errorCode : undefined;
             const machine = typeof frame.machine === "string" ? frame.machine : undefined;
             const thread = typeof frame.thread === "string" ? frame.thread : undefined;
-            call.reject(new HubRpcError(msg, { code, machine, thread }));
+            call.reject(new HubRpcError(this.words(msg), { code, machine, thread }));
           }
         }
         return;

@@ -7342,3 +7342,5 @@ accounts.bar.last = {pct}%使用（前回の値）
 accounts.bar.resets.last = {pct}%使用 · {when}にリセット（前回の値）
 accounts.google.add = Googleアカウントを追加
 accounts.google.note = ボットが使うのは、ここで許可されたアカウントだけです。メールの送信とカレンダーの変更は、必ず先に確認を求めます。
+# ---- project folder: its drive is gone or asleep (GPUI, web, iOS, Android) ----
+project.folder.silent = このプロジェクトのフォルダーが応答しません: {folder}。ドライブは接続されていますか？

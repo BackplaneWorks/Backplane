@@ -3,7 +3,7 @@
 // Panel-C header: `page · file`, Layers, Fit, Follow agent, Close. No KiCad toggle, no Split pane, no compare kinds.
 // Shared empty/loading/error states honor the hub's `retryable` flag and send `force: true` on Retry.
 
-import { onLocaleChange, t, trs } from "../i18n";
+import { folderSilent, onLocaleChange, t, trs } from "../i18n";
 import type { ViewerHostApi } from "../app";
 import type { RailEntry } from "../rail";
 import { decodeCbor, decodePlot2DFrame, isPlotFrame, type BloodFfiScenePayload, type CborValue, type Plot2DFrame, type PlotChunk } from "./cbor";
@@ -896,7 +896,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     card.className = "bp-v-state-card";
     const msg = document.createElement("div");
     msg.className = "bp-v-state-msg";
-    msg.textContent = text;
+    msg.textContent = folderSilent(text) ?? text;
     card.append(msg);
     if (retryable) {
       const retryBtn = document.createElement("button");

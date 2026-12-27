@@ -119,6 +119,8 @@ pub const DIFF_ROWS: usize = 2500;
 /// Mob.diff.at: what the thread carries as `diff` (null while Diff is not on show)
 pub fn diff_object(text: &str, none: &str) -> Value {
     if !none.is_empty() { return json!({"summary": format!("{none} is not a git repository, so there is nothing to compare this thread's files with."), "files": []}) }
+    // the hub could not read it (files/mod.rs): why, and never "No changes"
+    if let Some(why) = text.strip_prefix("error: ") { return json!({"summary": why.trim_end(), "files": []}) }
     let files = parse(text);
     let no = |n: usize| if n == 0 { String::new() } else { n.to_string() };
     let mut left = DIFF_ROWS;
@@ -422,6 +424,8 @@ pub fn apply_reads(f: &dyn select::Facts, hub: &str, session: &mut Value, reads:
                 { let mut b = B::new(hub, session); ask_review(&mut b, session, &th); let bp = b.patch(session); patch::merge(session, &bp); cmds.extend(b.cmds); }
                 let mut i = Map::new(); let mut d = Map::new();
                 i.insert(format!("diff:{th}"), json!(s(res, "diff"))); i.insert(format!("diff.none:{th}"), json!(s(res, "nogit")));
+                // (the page read before is not what the files are now)
+                if s(res, "diff").starts_with("error: ") { i.insert(format!("review:{th}"), json!("")); }
                 if info(session, &format!("diff.auto:{th}")) == "1" { i.insert(format!("diff.auto:{th}"), json!("")); }
                 else {
                     // an answer to Diff asked for by hand opens its thread's viewer on it
@@ -616,6 +620,16 @@ mod tests {
         assert_eq!(cmds, vec![json!({"type": "say", "tone": "note", "text": "Discarded 1 change in a.rs"})]); assert_eq!(diff_json(&ses, T)["summary"], "No changes since this thread began.");
         let cmds = apply_reads(&M, "h", &mut ses, &[json!({"kind": "history.refs", "method": "git.hunk", "id": 8, "ok": false, "error": "That is staged already.", "result": {"thread": T}})]);
         assert_eq!(cmds[0]["tone"], "error"); assert_eq!(cmds[0]["text"], "That is staged already.");
+    }
+    /// A diff the hub could not read says why, also over a page read before; it is not "No changes".
+    #[test] fn a_diff_that_could_not_be_read_says_why() {
+        let why = "This project's folder does not answer: /mnt/usb/amp. Is its drive connected?";
+        let page = json!({"summary": "1 file, +1 −0", "files": [{"name": "a.rs", "lines": []}]});
+        let mut ses = json!({"sel": T, "rid": 1, "panel": true, "drafts": {}, "info": {format!("view.kind:{T}"): "diff", format!("panel:{T}"): "1", format!("review:{T}"): page.to_string(), format!("diff.auto:{T}"): "1"}});
+        assert_eq!(diff_json(&ses, T)["summary"], "1 file, +1 −0");
+        apply_reads(&M, "h", &mut ses, &[json!({"kind": "git.diff", "method": "git.diff", "id": 3, "ok": false, "error": why, "result": {"text": why, "thread": T, "diff": format!("error: {why}")}})]);
+        let d = diff_json(&ses, T); assert_eq!(d["summary"], why); assert_eq!(d["files"], json!([]));
+        assert_eq!(diff_object("", "")["summary"], "No changes since this thread began.");
     }
     #[test] fn revert_asks_first_then_sends_the_thread_back_to_its_start() {
         let mut s1 = sess(); apply_reads(&M, "h", &mut s1, &[json!({"method": "git.diff", "id": 5, "ok": true, "result": {"diff": DIFF, "thread": T}})]);

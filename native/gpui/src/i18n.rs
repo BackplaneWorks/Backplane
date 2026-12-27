@@ -393,6 +393,12 @@ mod tests {
                 "Los bots solo usan las cuentas que se les permiten aquí. Antes de enviar correo o cambiar el calendario, siempre te piden permiso."),
         ] { assert_eq!((c.translate_to(en, Lang::Ja).as_deref(), c.translate_to(en, Lang::Es).as_deref()), (Some(ja), Some(es)), "{en}"); }
     }
+    /// The hub's words for a project's folder that does not answer, as Diff, the history's bar and Files show them.
+    #[test] fn a_folder_that_does_not_answer_is_said_in_each_language() {
+        let c = cat(); let said = "This project's folder does not answer: /mnt/usb/a. b. Is its drive connected?";
+        assert_eq!(c.translate_to(said, Lang::Ja).as_deref(), Some("このプロジェクトのフォルダーが応答しません: /mnt/usb/a. b。ドライブは接続されていますか？"));
+        assert_eq!(c.translate_to(said, Lang::Es).as_deref(), Some("La carpeta de este proyecto no responde: /mnt/usb/a. b. ¿Está conectada su unidad?"));
+    }
     /// The release check: every English message has a Japanese and Spanish one with the same arguments, and no translation is left over.
     #[test] fn every_key_has_a_japanese_and_spanish_entry_and_the_same_arguments() {
         let en = entries(EN_MSG);
