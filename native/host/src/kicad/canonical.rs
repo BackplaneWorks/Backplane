@@ -667,7 +667,9 @@ fn capture_unpushed_watch(top: &str, branch: Option<&str>, up: Option<&str>) -> 
 
 /// The commits on the main checkout's branch that its upstream lacks, and that upstream: None when there is no upstream (nothing to push to).
 /// Cached briefly (5s TTL) with `.git` ref/metadata validation so `fab.look` avoids spawning 3 git subprocesses per call while staying fresh on commits/pushes.
-pub async fn unpushed(root: &str) -> Option<(u64, String)> {
+/// Its files are read on a thread that may wait; a folder that does not answer has no count.
+pub async fn unpushed(root: &str) -> Option<(u64, String)> { let r = root.to_string(); crate::files::reach::apart(root, move || async move { unpushed_of(&r).await }).await.ok().flatten() }
+async fn unpushed_of(root: &str) -> Option<(u64, String)> {
     let cached = {
         let cache = UNPUSHED_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         cache.get(root).filter(|e| e.at.elapsed() < UNPUSHED_TTL).map(|e| (e.value.clone(), e.ref_files.clone(), e.meta_files.clone()))

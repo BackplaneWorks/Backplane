@@ -181,6 +181,45 @@ fn is_any_abs(p: &str) -> bool {
     let b = p.as_bytes();
     p.starts_with(['/', '\\']) || (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && is_sep(b[2]))
 }
+/// How long a window's other requests may wait for the folder of one of `silent`: a sleeping disk is back within it.
+const PATIENT: std::time::Duration = std::time::Duration::from_secs(10);
+/// The project folder or worktree a request is about, as far as the hub knows it: by the path it names, else its thread's;
+/// none for another machine's. No disk is asked.
+pub(crate) async fn folder_of(hub: &Hub, p: &serde_json::Value) -> Option<String> {
+    let s = |k: &str| p[k].as_str().unwrap_or("");
+    // another machine's: its own hub asks
+    if !crate::net::far::params_link(p).is_empty() || remote_embed::parse_remote_target(s("project"), p).is_some() { return None }
+    let key = s("key").split('|').nth(1).unwrap_or(""); // watch.rs `key`: kind|root|path
+    let m = hub.model().await;
+    if let Some(f) = [s("project"), s("root"), key, s("path")].into_iter().find(|f| is_any_abs(f)) {
+        let projects = m.projects.values().filter(|x| !x.removed).map(|x| &x.root);
+        return projects.chain(m.threads.values().map(|t| &t.worktree)).filter(|r| !r.is_empty() && is_under(f, r)).max_by_key(|r| r.len()).cloned()
+    }
+    let t = m.threads.get(s("thread"))?;
+    if t.worktree.is_empty() { m.projects.get(&t.project).filter(|x| !x.removed).map(|x| x.root.clone()) } else { Some(t.worktree.clone()) }
+}
+/// The requests of the KiCad editor, its panels and checks that look for the project's files, nearly all of them first of all and on a hub worker. None of
+/// them comes with a pointer's or a key's movement: `kicad.blood.edit` is a finished edit.
+const ASKS: &[&str] = &[
+    "editor.kicad.attach", "editor.kicad.show", "editor.kicad.close", "editor.kicad.restart", "editor.kicad.prewarm", "editor.kicad.warm", "editor.kicad.lock",
+    "editor.kicad.save_continue", "editor.kicad.coedit_keep", "editor.kicad.capture", "editor.kicad.resolve", "editor.kicad.cancel", "editor.kicad.select",
+    "kicad.names", "kicad.open", "kicad.optimize", "kicad.redline", "kicad.blood.scene", "kicad.blood.edit", "kicad.blood.takeover", "kicad.blood.review_focus",
+    "kicad.checks.watch", "kicad.checks.run", "kicad.checks.list", "kicad.checks.focus", "kicad.checks.fix", "kicad.checks.set",
+    "mgmt.watch", "mgmt.panel", "mgmt.refresh", "mgmt.bom.edit", "mgmt.bom.alts", "mgmt.bom.search", "mgmt.bom.recheck",
+];
+/// Those that look for the files as well but come while a person works in the pane (its place on the screen, a button held down) or leaves it: no check is
+/// started for them, they only go no further while one is waited for.
+const HEEDS: &[&str] = &[
+    "editor.kicad.host", "editor.kicad.touched", "editor.kicad.frames", "editor.kicad.dialogs", "editor.kicad.theme", "editor.kicad.chose", "editor.kicad.leave",
+    "editor.kicad.detach", "editor.kicad.notice.dismiss",
+];
+/// Asked before a request's handler: that its folder does not answer (files/reach.rs). A watch says it on its page (watch.rs `away`).
+pub async fn silent(hub: &Hub, m: &str, p: &serde_json::Value) -> Option<crate::files::reach::Silent> {
+    let asks = ASKS.contains(&m);
+    if !asks && !HEEDS.contains(&m) { return None }
+    let dir = folder_of(hub, p).await?;
+    if asks { crate::files::reach::ask_for(&dir, PATIENT).await.err() } else { crate::files::reach::waited(&dir) }
+}
 pub async fn known_root(hub: &Arc<Hub>, root: &str, path: &str) -> bool {
     if root.is_empty() { return false }
     let mirror = far_kicad_mirror_root(&hub.cfg.home, root);

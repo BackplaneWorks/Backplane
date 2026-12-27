@@ -29,11 +29,16 @@ const VERSIONS_KEPT: usize = 8; // saved versions no view watches: Src.versions.
 /// How often a view waiting for its project's first board or schematic looks for it (watch.wait.adapt keeps this a second
 /// whatever the poll's own pace is).
 const WAIT_EVERY: Duration = Duration::from_secs(1);
+/// How long the poll waits for the folders it looks at; one that takes longer is left behind until it has answered.
+const LOOK: Duration = Duration::from_millis(200);
+/// How long a watch waits for its folder in the window's loop, before the page has the words (`away`).
+const HERE: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Stamp { pub(crate) rev: String, ok: bool }
 pub fn stamp(path: &str) -> Stamp { stamp_in(path, None) }
 pub fn stamp_in(path: &str, root: Option<&std::path::Path>) -> Stamp {
+    #[cfg(test)] if let Some(r) = root { crate::files::reach::tests::held(&r.to_string_lossy()) }
     // a Gerber set's folder: its files' stamps (an export rewrites them in place), bounded by project root when provided
     if std::path::Path::new(path).is_dir() { return Stamp { rev: super::gerber::set_stamp_in(std::path::Path::new(path), root), ok: true } }
     // a set compared with its board: both, bounded by project root when provided
@@ -54,6 +59,22 @@ pub fn stamp_in(path: &str, root: Option<&std::path::Path>) -> Stamp {
         }
     }
     file_stamp(path)
+}
+/// `stamp_in` on a thread that may wait ("": no root).
+async fn stamp_apart(path: &str, root: &str) -> Stamp {
+    let (f, r) = (path.to_string(), root.to_string());
+    crate::files::reach::blocking(move || stamp_in(&f, (!r.is_empty()).then(|| std::path::Path::new(&r)))).await
+}
+/// A source as the poll looks at it: its key, the read it was at and its file; and what was found there.
+type Look = (String, u64, String);
+type Found = Vec<(Look, Stamp)>;
+/// The stamps of one folder's sources.
+fn look_at(root: &str, files: Vec<Look>) -> Found {
+    let rt = (!root.is_empty()).then(|| std::path::Path::new(root)); let mut circuit: Option<Stamp> = None;
+    files.into_iter().map(|l| {
+        let now = if super::tscircuit::is_source(&l.2) { circuit.get_or_insert_with(|| Stamp { rev: super::tscircuit_inputs::revision(std::path::Path::new(root)), ok: true }).clone() } else { stamp_in(&l.2, rt) };
+        (l, now)
+    }).collect()
 }
 pub(crate) fn file_stamp(path: &str) -> Stamp {
     use crate::plat::fs::MetadataExt;
@@ -152,9 +173,10 @@ const STILL: Duration = Duration::from_secs(2 * 60);
 /// `took`: how long the last read of each 3D source's file took (ms), told as the estimate of the next one
 /// `mech_warming`: the projects whose Mech parts are being meshed ahead (warm_mech)
 /// `places`: the clients that put equal parts at their places themselves (`viewer.watch {places}`: plot::short_frame)
-/// `waiting`: the clients whose view shows "no board/schematic yet", `wait_busy` while their projects are being looked at
+/// `waiting`: the clients whose view shows "no board/schematic yet", `looking`: the projects being looked at for them
+/// `away`: the clients whose view waits for a folder that does not answer, each with the number of that watch
 /// `warming`: each board's prewarm converting now, by its file: its stop, set when the board's 3D view starts its own parts (start_parts)
-struct State { /** the clients a `catch_up` waits for, one each */ catching: std::collections::HashSet<u64>, writing: std::collections::HashSet<String>, warm_owed: HashMap<String, (std::time::Instant, bool)>, seen_3d: HashMap<String, Option<std::time::Instant>>, later: HashMap<String, tokio::task::AbortHandle>, still: Duration, warm_turns: HashMap<String, Arc<tokio::sync::Mutex<()>>>, srcs: HashMap<String, Src>, subs: HashMap<u64, Vec<Sub>>, /** per client, the 3D models it stopped watching (key, mesh sent, part frames sent), the newest last, at most LEFT_MODELS: taken up again only when the client says it still holds the model (`keptModels`) */ left: HashMap<u64, Vec<(String, Vec<u8>, usize)>>, sets: HashMap<u64, Option<String>>, places: std::collections::HashSet<u64>, sheet_sent: HashMap<(u64, String), (String, String, Stamp)>, waiting: HashMap<u64, Wait>, wait_busy: bool, polling: bool, idle: Vec<String>, prewarmed: HashMap<String, (String, bool)>, took: HashMap<String, u64>, mech_warming: std::collections::HashSet<String>, warming: HashMap<String, Arc<std::sync::atomic::AtomicBool>> }
+struct State { /** the clients a `catch_up` waits for, one each */ catching: std::collections::HashSet<u64>, writing: std::collections::HashSet<String>, warm_owed: HashMap<String, (std::time::Instant, bool)>, seen_3d: HashMap<String, Option<std::time::Instant>>, later: HashMap<String, tokio::task::AbortHandle>, still: Duration, warm_turns: HashMap<String, Arc<tokio::sync::Mutex<()>>>, srcs: HashMap<String, Src>, subs: HashMap<u64, Vec<Sub>>, /** per client, the 3D models it stopped watching (key, mesh sent, part frames sent), the newest last, at most LEFT_MODELS: taken up again only when the client says it still holds the model (`keptModels`) */ left: HashMap<u64, Vec<(String, Vec<u8>, usize)>>, sets: HashMap<u64, Option<String>>, places: std::collections::HashSet<u64>, sheet_sent: HashMap<(u64, String), (String, String, Stamp)>, waiting: HashMap<u64, Wait>, looking: std::collections::HashSet<String>, away: HashMap<u64, u64>, aways: u64, polling: bool, idle: Vec<String>, prewarmed: HashMap<String, (String, bool)>, took: HashMap<String, u64>, mech_warming: std::collections::HashSet<String>, warming: HashMap<String, Arc<std::sync::atomic::AtomicBool>> }
 
 /// How many 3D models one client stopped watching are remembered as sent (a thread switched away from and back to: the desktop keeps a few).
 pub const LEFT_MODELS: usize = 4;
@@ -519,21 +541,25 @@ impl Plots {
         let mut st = self.st.lock().unwrap(); st.subs.remove(&client); st.left.remove(&client); st.sets.remove(&client); st.places.remove(&client); st.sheet_sent.retain(|(c, _), _| *c != client); st.waiting.remove(&client); self.gc(&mut st);
     }
     /// The views waiting for a project's first board or schematic: each whose file is there now is watched as if it had just been opened
-    /// (same key, so the client's "none" gives way to the drawing). The folders are read on a blocking thread, one look at a time.
+    /// (same key, so the client's "none" gives way to the drawing). Each folder is looked at for itself, one look at a time.
     fn look_for_waited(self: &Arc<Self>, hub: &Arc<Hub>) {
-        let waits: Vec<(u64, Wait)> = { let mut st = self.st.lock().unwrap();
-            if st.wait_busy || st.waiting.is_empty() { return }
-            st.wait_busy = true; st.waiting.iter().map(|(c, w)| (*c, w.clone())).collect() };
-        let (me, hub) = (self.clone(), hub.clone());
-        tokio::spawn(async move {
-            let found: Vec<(u64, Wait)> = tokio::task::spawn_blocking(move || waits.into_iter().filter(|(_, w)| !own_file(w.kind, &w.root).is_empty()).collect()).await.unwrap_or_default();
-            me.st.lock().unwrap().wait_busy = false;
-            for (client, w) in found {
-                // still the view this client waits on (it may have opened another, or closed it, while the folders were read)
-                if me.st.lock().unwrap().waiting.get(&client) != Some(&w) { continue }
-                me.watch(&hub, client, Some(w.kind), &w.root, "", &w.tree, ("", 0), false);
-            }
-        });
+        let mut waits: HashMap<String, Vec<(u64, Wait)>> = HashMap::new();
+        { let mut st = self.st.lock().unwrap();
+          for (c, w) in st.waiting.iter().filter(|(_, w)| !st.looking.contains(&w.root)) { waits.entry(w.root.clone()).or_default().push((*c, w.clone())) }
+          st.looking.extend(waits.keys().cloned()); }
+        for (root, waits) in waits {
+            let (me, hub) = (self.clone(), hub.clone());
+            tokio::spawn(async move {
+                let look = move || async move { waits.into_iter().filter(|(_, w)| !own_file(w.kind, &w.root).is_empty()).collect::<Vec<_>>() };
+                let found = crate::files::reach::apart(&root, look).await.unwrap_or_default();
+                me.st.lock().unwrap().looking.remove(&root);
+                for (client, w) in found {
+                    // still the view this client waits on (it may have opened another, or closed it, while the folders were read)
+                    if me.st.lock().unwrap().waiting.get(&client) != Some(&w) { continue }
+                    me.watch(&hub, client, Some(w.kind), &w.root, "", &w.tree, ("", 0), false);
+                }
+            });
+        }
     }
     fn gc(&self, st: &mut State) {
         let watched: std::collections::HashSet<String> = st.subs.values().flatten().map(|s| s.key.clone()).collect();
@@ -910,6 +936,8 @@ impl Plots {
         let (kind, root, file, asked, my_gen) = { let mut st = self.st.lock().unwrap(); let Some(s) = st.srcs.get_mut(ky) else { return }; if s.busy { s.again = true; return } s.busy = true; s.read_gen = s.read_gen.wrapping_add(1); (s.kind, s.root.clone(), s.file.clone(), s.asked, s.read_gen) };
         let (me, hub, ky) = (self.clone(), hub.clone(), ky.to_string());
         tokio::spawn(async move {
+            // its folder first: a read in one that does not answer would keep one of the few readers' places. The next poll that finds it there reads it
+            if let (false, Err(s)) = (root.is_empty(), if root.is_empty() { Ok(true) } else { crate::files::reach::ask(&root).await }) { me.unanswered(&hub, &ky, my_gen, &s.to_string()); return }
             let t0 = std::time::Instant::now();
             let solid3 = solid_kind(kind);
             let about = if solid3 { me.st.lock().unwrap().took.get(&file).copied().unwrap_or_else(|| first_estimate(kind, &file, &stepglb::machine(&me.home))) } else { 0 };
@@ -927,17 +955,16 @@ impl Plots {
             if solid3 && pool.available_permits() == 0 { say("Waiting for another drawing to finish…") }
             let _slot = pool.acquire().await.ok();
             if solid3 { say(&stage_text(kind, &file, native3d, known > 0, &stepglb::machine(&me.home))) }
-            let rt = (!root.is_empty()).then(|| std::path::Path::new(&root));
             let circuit = super::tscircuit::is_source(&file);
             let circuit_stamp = || {
                 let r = PathBuf::from(&root);
                 async move { Stamp { rev: tokio::task::spawn_blocking(move || super::tscircuit_inputs::revision(&r)).await.unwrap_or_default(), ok: true } }
             };
             if circuit { tokio::time::sleep(Duration::from_millis(POLL_MS)).await; }
-            let before = if circuit { circuit_stamp().await } else if is_version(&file) { Stamp::default() } else { stamp_in(&file, rt) };
+            let before = if circuit { circuit_stamp().await } else if is_version(&file) { Stamp::default() } else { stamp_apart(&file, &root).await };
             // a newer save: the background 3D of the older one is of no use, and gives way to this picture
             if matches!(kind, 0 | plotgen::NETCOLOR) && !is_version(&file) {
-                let rev = stamp(&file).rev; let st = me.st.lock().unwrap();
+                let rev = stamp_apart(&file, "").await.rev; let st = me.st.lock().unwrap();
                 if st.prewarmed.get(&file).is_none_or(|p| p.0 != rev) { if let Some(w) = st.warming.get(&file) { w.store(true, std::sync::atomic::Ordering::Relaxed) } }
             }
             let mut parts = None;
@@ -967,7 +994,7 @@ impl Plots {
                 else if !fits { Some((3, solid::big_for(known, solidread::is_step(&file), asked), None)) }
                 else if board { me.run_board(&file, had.as_ref().map(|h| h.0)).await.map(|(s, same, r)| { sum = s; if same { kept = had.map(|h| h.1) } r }) }
                 else if native() { me.run_native(&hub, kind, &root, &file, &ky, asked).await } else { me.run_child(kind, &root, &file, &ky, asked).await.map(|(c, t)| (c, t, None)) };
-            let after = if circuit { circuit_stamp().await } else if is_version(&file) { Stamp::default() } else { stamp_in(&file, rt) };
+            let after = if circuit { circuit_stamp().await } else if is_version(&file) { Stamp::default() } else { stamp_apart(&file, &root).await };
             let (code, text, made) = match out { Some((c, t, m)) => if before != after { (2, String::new(), None) } else { (c, t, m) }, None => (1, "cannot run the plot reader".into(), None) };
             // a 2D reader in this process gives its info text with the plot: shown first, written after (write_index)
             let (index, text) = if code == 0 && made.is_some() && !solid3 { (Some(Arc::new(text)), String::new()) } else { (None, text) };
@@ -1044,6 +1071,21 @@ impl Plots {
             me.pay_warm(&hub, &file, code == 2);
         });
     }
+    /// A source whose folder did not answer: a page that shows nothing of it yet has the words, one that shows its picture keeps it.
+    fn unanswered(&self, hub: &Arc<Hub>, ky: &str, my_gen: u64, why: &str) {
+        let mut st = self.st.lock().unwrap();
+        let Some(s) = st.srcs.get_mut(ky).filter(|s| s.read_gen == my_gen) else { return };
+        s.busy = false; s.again = false; s.stamp = None;
+        if s.plot.is_some() { return }
+        for (c, subs) in st.subs.iter() { if subs.iter().any(|s| s.key == ky) { hub.push(*c, json!({"t":"plot","key":ky,"none":why,"retryable":true})); } }
+    }
+    /// A client's watch in a folder that does not answer: what it showed before is let go, unless `keep` (its layout), and its number, so a later one replaces it.
+    fn gone_away(&self, client: u64, keep: bool) -> u64 {
+        if !(keep && self.st.lock().unwrap().sets.contains_key(&client)) { self.stop(client) }
+        let mut st = self.st.lock().unwrap(); st.aways += 1; let n = st.aways; st.away.insert(client, n); n
+    }
+    /// Whether that watch is still the client's newest.
+    fn still_away(&self, client: u64, n: u64) -> bool { self.st.lock().unwrap().away.get(&client) == Some(&n) }
     /// `Pv.child` in this process (kicad/plotread.rs, kicad/solidread.rs): the plot, its info file written, and the child's exit code and
     /// message. A panic in a reader is an unread file, never the hub's end; a big file's memory goes back when it is done.
     async fn run_native(self: &Arc<Self>, hub: &Arc<Hub>, kind: u32, root: &str, file: &str, ky: &str, asked: bool) -> Option<(i32, String, Option<Plot>)> {
@@ -1146,6 +1188,8 @@ impl Plots {
         let mut backend_gen = project::backend_gen();
         let mut since_look = Duration::ZERO;
         let mut wait = POLL_MS;
+        // the folders being looked at, and whether one was left behind: no lock and no worker waits for a drive that is gone, nor another folder's board
+        let mut looks: HashMap<String, (tokio::task::JoinHandle<Found>, bool)> = HashMap::new();
         loop {
             let woken = tokio::select! {
                 _ = tokio::time::sleep(Duration::from_millis(wait)) => false,
@@ -1158,16 +1202,6 @@ impl Plots {
                 since_look += Duration::from_millis(wait);
             }
             if since_look >= WAIT_EVERY { self.look_for_waited(&hub); since_look = Duration::ZERO }
-            let roots: std::collections::BTreeSet<_> = {
-                let st = self.st.lock().unwrap();
-                st.srcs.values().filter(|s| super::tscircuit::is_source(&s.file)).map(|s| s.root.clone()).collect()
-            };
-            let revisions: HashMap<_, _> = if roots.is_empty() { HashMap::new() } else {
-                tokio::task::spawn_blocking(move || roots.into_iter().map(|r| {
-                    let rev = super::tscircuit_inputs::revision(std::path::Path::new(&r));
-                    (r, Stamp { rev, ok: true })
-                }).collect()).await.unwrap_or_default()
-            };
             let gen = project::backend_gen();
             if gen != backend_gen {
                 backend_gen = gen;
@@ -1179,7 +1213,7 @@ impl Plots {
                     if s.file != file { s.file = file; s.stamp = None; s.plot = None; s.again = s.busy; }
                 } }
             }
-            let mut changed = vec![];
+            let mut todo: HashMap<String, Vec<Look>> = HashMap::new();
             { let mut st = self.st.lock().unwrap();
               // clients that went away
               let gone: Vec<u64> = st.subs.keys().chain(st.waiting.keys()).copied().filter(|c| !hub.is_attached(*c)).collect();
@@ -1187,12 +1221,21 @@ impl Plots {
               self.gc(&mut st);
               if st.subs.is_empty() && st.waiting.is_empty() { st.polling = false; return }
               let watched: std::collections::HashSet<String> = st.subs.values().flatten().map(|s| s.key.clone()).collect();
-              for (k, s) in st.srcs.iter_mut() {
-                  if !watched.contains(k) || s.busy || is_version(&s.file) { continue }
-                  let rt = (!s.root.is_empty()).then(|| std::path::Path::new(&s.root));
-                  let now = if super::tscircuit::is_source(&s.file) { revisions.get(&s.root).cloned().unwrap_or_default() } else { stamp_in(&s.file, rt) };
-                  if s.stamp.as_ref() != Some(&now) { changed.push(k.clone()) }
+              for (k, s) in st.srcs.iter() {
+                  if !watched.contains(k) || s.busy || is_version(&s.file) || looks.contains_key(&s.root) { continue }
+                  todo.entry(s.root.clone()).or_default().push((k.clone(), s.read_gen, s.file.clone()))
               } }
+            for (root, files) in todo { let r = root.clone(); looks.insert(root, (tokio::task::spawn_blocking(move || look_at(&r, files)), false)); }
+            let until = tokio::time::Instant::now() + LOOK;
+            let (mut found, mut back): (Found, Vec<String>) = (vec![], vec![]);
+            for (root, (look, late)) in looks.iter_mut() {
+                if *late && !look.is_finished() { continue }
+                match tokio::time::timeout_at(until, look).await { Ok(f) => { found.extend(f.unwrap_or_default()); back.push(root.clone()) } Err(_) => *late = true }
+            }
+            for r in back { looks.remove(&r); }
+            let changed: Vec<String> = { let st = self.st.lock().unwrap();
+              // (a source read again meanwhile, or moved to another file, is looked at the next time)
+              found.into_iter().filter(|((k, gen, file), now)| st.srcs.get(k).is_some_and(|s| !s.busy && s.read_gen == *gen && s.file == *file && s.stamp.as_ref() != Some(now))).map(|((k, ..), _)| k).collect() };
             // watch.wait.adapt: a quiet tick waits longer, any change back to the fast pace (a source's first stamp is a change,
             // so a fresh watch starts fast and a save during the quiet resets it)
             wait = next_wait(wait, !changed.is_empty());
@@ -1351,6 +1394,40 @@ pub fn viewer_state(thread: &str) -> (u64, Value) { let (n, _, s) = viewer_snaps
 pub fn viewer_snapshot(thread: &str) -> (u64, u64, Value) { vs().lock().unwrap().get(thread).cloned().unwrap_or((0, 0, Value::Null)) }
 
 pub struct KicadRpc(pub Arc<Plots>);
+impl KicadRpc {
+    /// A watch in a folder that does not answer: the page has the words at once (this runs in the window's loop), and what was asked for as soon as the
+    /// folder is back, unless the client watches something else by then. None: the folder answers, or it is not the hub's to ask, or the watch is a stop.
+    async fn away(&self, hub: &Arc<Hub>, who: &Caller, id: &Value, method: &str, p: &Value) -> Option<Vec<Value>> {
+        let (client, set) = (who.client, method == "kicad.watch.set");
+        self.0.st.lock().unwrap().away.remove(&client);
+        if !set && p["kind"].as_str().unwrap_or("").is_empty() { return None }
+        let dir = super::folder_of(hub, p).await?;
+        let words = crate::files::reach::ask_for(&dir, HERE).await.err()?.to_string();
+        let root = p["root"].as_str().unwrap_or("");
+        let of = |src: &Value| -> Vec<String> {
+            let (kind, path) = (src["kind"].as_str().unwrap_or(""), src["path"].as_str().unwrap_or(""));
+            if kind == "split" { return [1, 0, 2].map(|k| key(k, root, if k == 1 { path } else { src["board"].as_str().unwrap_or("") })).to_vec() }
+            kind_of(kind).map_or(vec![], |k| if solid_kind(k) { vec![key(k, root, path), key(0, root, path)] } else { vec![key(k, root, path)] })
+        };
+        let mut tiles = serde_json::Map::new(); let mut keys: Vec<String> = vec![];
+        if set { for src in p["sources"].as_array().into_iter().flatten().take(crate::present::layout::MAX_TILES * 2) {
+            let ks = of(src); if let Some(t) = tiles.entry(src["tile"].as_str().unwrap_or("").to_string()).or_insert_with(|| json!([])).as_array_mut() { t.extend(ks.iter().map(|k| json!(k))) } keys.extend(ks) } }
+        else { keys = of(p) }
+        keys.sort(); keys.dedup();
+        let n = self.0.gone_away(client, !set);
+        for k in &keys { hub.push(client, json!({"t":"plot","key":k,"none":words,"retryable":true})); }
+        let (me, hub, who, method, again) = (KicadRpc(self.0.clone()), hub.clone(), Caller { gen: who.gen.clone(), client }, method.to_string(), p.clone());
+        tokio::spawn(async move {
+            while crate::files::reach::ask(&dir).await.is_err() {
+                tokio::time::sleep(WAIT_EVERY).await;
+                if !hub.is_attached(client) { me.0.st.lock().unwrap().away.remove(&client); }
+                if !me.0.still_away(client, n) { return }
+            }
+            if me.0.still_away(client, n) { me.call(&hub, &who, &Value::Null, &method, &again).await; }
+        });
+        Some(vec![json!({"t":"reply","id":id,"ok":true,"result": if set { json!({"tiles":tiles}) } else { json!({"keys":keys}) }})])
+    }
+}
 /// Whether `board` sits strictly inside `root` without `..` traversal or NUL bytes, accepting `/` and `\` separators on Windows.
 pub fn board_under_root(root: &str, board: &str) -> bool {
     let r = root.replace('\\', "/");
@@ -1366,6 +1443,7 @@ impl RpcHandler for KicadRpc {
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, who: &'a Caller, id: &'a Value, method: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
             let s = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+            if matches!(method, "kicad.watch" | "kicad.watch.set") { if let Some(r) = self.away(hub, who, id, method, p).await { return r } }
             match method {
                 "kicad.watch" => {
                     let (kind, root, path, tree) = (s("kind"), s("root"), s("path"), s("tree"));
@@ -2122,6 +2200,58 @@ mod tests {
             _ => {}
         } }
         (p, n, r)
+    }
+    async fn comes(out: &mut crate::hub::Outbox, what: impl Fn(&(usize, usize, Vec<String>)) -> bool) -> bool { for _ in 0..400 { if what(&came(out)) { return true } tokio::time::sleep(Duration::from_millis(25)).await; } false }
+    /// Two boards on show, then the drive of one goes: the other's saves are still drawn. The lost one keeps its picture, and its last save is drawn once it is back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_board_whose_drive_went_stops_no_other_board() {
+        let (hub, plots, _home, x) = a_hub("board-away").await; let y = crate::plat::tmp::dir("board-near");
+        let (rx, ry) = (x.to_string_lossy().into_owned(), y.to_string_lossy().into_owned()); let (fx, fy) = (x.join("b.kicad_pcb"), y.join("b.kicad_pcb"));
+        for f in [&fx, &fy] { std::fs::write(f, BOARD).unwrap() }
+        let (mut a, mut b) = (hub.attach(1), hub.attach(2));
+        plots.watch(&hub, 1, Some(0), &rx, &fx.to_string_lossy(), "", ("", 0), false); plots.watch(&hub, 2, Some(0), &ry, &fy.to_string_lossy(), "", ("", 0), false);
+        assert!(comes(&mut a, |c| c.0 > 0).await && comes(&mut b, |c| c.0 > 0).await);
+        let quiet = crate::files::reach::tests::silence(&rx); tokio::time::sleep(Duration::from_millis(POLL_MAX * 2)).await; // the poll is at it by now
+        std::fs::write(&fx, named("LOST")).unwrap(); came(&mut a);
+        for net in ["ONE", "TWO"] { std::fs::write(&fy, named(net)).unwrap(); assert!(comes(&mut b, |c| c.0 > 0).await, "{net}: the other board's save") }
+        assert_eq!(came(&mut a), (0, 0, vec![]), "it shows what it showed");
+        drop(quiet); assert!(comes(&mut a, |c| c.0 > 0).await, "its last save, now that it is back");
+        plots.stop(1); plots.stop(2);
+    }
+    /// A watch in a folder that does not answer: its page has the words in a moment and the board once the folder is back, one that shows something else by then has not.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_watch_in_a_silent_folder_says_so_and_brings_the_board_when_it_is_back() {
+        let (hub, plots, _home, x) = a_hub("watch-away").await; let root = x.to_string_lossy().into_owned(); let pcb = x.join("b.kicad_pcb"); std::fs::write(&pcb, BOARD).unwrap();
+        let f = pcb.to_string_lossy().into_owned(); let ky = key(0, &root, &f); hub.commit(&json!({"$":"ProjectCreated","id":"p1","title":"x","root":root,"at":1})).await.unwrap();
+        let (mut a, mut b, mut c) = (hub.attach(1), hub.attach(2), hub.attach(3)); let rpc = KicadRpc(plots.clone());
+        let ask = |client: u64, m: &'static str, p: Value| { let (hub, rpc) = (hub.clone(), KicadRpc(rpc.0.clone())); async move { rpc.call(&hub, &Caller { gen: "g".into(), client }, &json!(5), m, &p).await.remove(0) } };
+        let quiet = crate::files::reach::tests::silence(&root); let t0 = std::time::Instant::now();
+        let one = json!({"kind":"board","root":root,"path":f});
+        let (r1, r2, r3) = tokio::join!(ask(1, "kicad.watch", one.clone()), ask(2, "kicad.watch", one), ask(3, "kicad.watch.set", json!({"root":root,"sources":[{"tile":"t1","kind":"board","path":f}]})));
+        assert!(t0.elapsed() < crate::files::reach::tests::WAIT, "{:?}", t0.elapsed());
+        assert_eq!((&r1["result"]["keys"], &r2["result"]["keys"], &r3["result"]["tiles"]["t1"]), (&json!([ky]), &json!([ky]), &json!([ky])));
+        for o in [&mut a, &mut b, &mut c] { let mut said = vec![]; while let Ok(x) = o.try_recv() { if let crate::hub::Out::Value(v) = x { said.push(v) } }
+            assert!(said.len() == 1 && said[0]["key"] == ky && said[0]["retryable"] == true && said[0]["none"].as_str().unwrap().contains("does not answer"), "{said:?}"); }
+        assert_eq!(ask(2, "kicad.watch", json!({"kind":""})).await["ok"], true); // the second page was left
+        drop(quiet); assert!(comes(&mut a, |c| c.0 > 0).await && comes(&mut c, |c| c.0 > 0).await, "the board, unasked");
+        assert_eq!(came(&mut b).0, 0); plots.stop(1); plots.stop(3);
+    }
+    /// The editor's and the checks' requests have the words and do not run; those of another folder, and those that need none, go on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn the_editors_requests_ask_their_folder_first() {
+        let (hub, _plots, _home, x) = a_hub("editor-away").await; let y = crate::plat::tmp::dir("editor-near"); let (rx, ry) = (x.to_string_lossy().into_owned(), y.to_string_lossy().into_owned());
+        for (id, r) in [("p1", &rx), ("p2", &ry)] { hub.commit(&json!({"$":"ProjectCreated","id":id,"title":id,"root":r,"at":1})).await.unwrap(); }
+        hub.commit(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"t","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2})).await.unwrap();
+        let quiet = crate::files::reach::tests::silence(&rx); let hub = &hub;
+        let asks = |m: &'static str, p: Value| async move { super::super::silent(hub, m, &p).await };
+        for (m, p) in [("editor.kicad.attach", json!({"project":format!("{rx}/b.kicad_pro")})), ("mgmt.bom.edit", json!({"project":rx})), ("kicad.open", json!({"thread":"t1","key":""})), ("kicad.redline", json!({"thread":"","key":format!("0|{rx}|")}))] {
+            assert_eq!(asks(m, p).await, Some(crate::files::reach::Silent(rx.clone())), "{m}") }
+        let n = crate::files::reach::tests::asked(&rx); assert_eq!(asks("editor.kicad.touched", json!({"project":rx})).await, Some(crate::files::reach::Silent(rx.clone())), "a check is waited for");
+        assert_eq!(asks("editor.kicad.touched", json!({"project":ry})).await, None); assert_eq!((crate::files::reach::tests::asked(&rx), crate::files::reach::tests::asked(&ry)), (n, 0), "it started none");
+        for far in [json!({"project":"L1~p1"}), json!({"thread":"L1~t1","project":rx}), json!({"project":rx,"on":"L1"}), json!({"project":rx,"remote":{"link":"L1","project":"p1"}})] { assert_eq!(asks("editor.kicad.attach", far.clone()).await, None, "{far}") }
+        for (m, p) in [("editor.kicad.attach", json!({"project":format!("{ry}/b.kicad_pro")})), ("kicad.info", json!({"key":format!("0|{rx}|")})), ("files.list", json!({"thread":"t1"})), ("editor.kicad.attach", json!({"project":"/nobody/knows.kicad_pro"}))] {
+            assert_eq!(asks(m, p).await, None, "{m}") }
+        drop(quiet); while crate::files::reach::ask(&rx).await.is_err() { tokio::time::sleep(Duration::from_millis(5)).await } assert_eq!(asks("mgmt.watch", json!({"project":rx})).await, None);
+        // what it costs a request whose folder is there: BP_REACH_ROUNDS=2000 with --nocapture says it
+        let rounds: usize = std::env::var("BP_REACH_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(100); let one = json!({"project":format!("{ry}/b.kicad_pro")});
+        for m in ["mgmt.watch", "editor.kicad.touched", "kicad.info"] { let mut t = vec![]; for _ in 0..rounds { let t0 = std::time::Instant::now(); assert_eq!(super::super::silent(hub, m, &one).await, None); t.push(t0.elapsed()) } t.sort(); eprintln!("SILENT {m}: median {:?}, 95 % {:?}", t[t.len() / 2], t[t.len() * 95 / 100]) }
     }
     /// A save that changes nothing in the board makes no plot, and says its new revision; anything that could change the picture still does.
     #[tokio::test] async fn a_board_saved_unchanged_is_not_plotted_again_and_a_changed_one_is() {
