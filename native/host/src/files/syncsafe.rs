@@ -50,7 +50,7 @@ fn folder(path: &Path) -> &Path { path.parent().filter(|d| !d.as_os_str().is_emp
 
 /// The bytes of this one file to the disk, before it gets its name: a half-written file under its name would look like the person's own edit after a power cut.
 fn flush(f: &std::fs::File, _tmp: &Path) -> std::io::Result<()> {
-    f.sync_all()?;
+    if !cfg!(test) { f.sync_all()?; } // (tests go by `SAFE`: a real flush waits for whatever else the disk writes)
     #[cfg(test)] tests::SAFE.lock().unwrap().insert(_tmp.to_path_buf());
     Ok(())
 }
@@ -71,7 +71,7 @@ pub fn write_unflushed(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 fn sync_dir(d: &Path) -> std::io::Result<()> {
     #[cfg(test)] { tests::FLUSHED.lock().unwrap().push(d.to_path_buf()); if tests::BAD.lock().unwrap().iter().any(|b| b == d) { return Err(std::io::Error::other("no")) } }
-    crate::plat::fs::sync_dir(d)
+    if cfg!(test) { Ok(()) } else { crate::plat::fs::sync_dir(d) }
 }
 
 /// The folders one pull has to flush before it saves its record. The record must never name a version whose file name is not on the disk yet:

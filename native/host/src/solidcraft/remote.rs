@@ -1326,12 +1326,17 @@ mod tests {
         mirrorfetch::tests::small_files_come_together(&hub.cfg.home, own.parent().unwrap(), here.parent().unwrap(), &LIST, "step", || sync_pull(&hub, &link, "p1", PullMode::Merge)).await;
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_push_of_many_files_arrives_whole_and_says_what_did_not() {
-        let (_keep, hub, link, own, here) = pulled("sc-push", &["x.sc"]).await;
+    async fn pushes(case: crate::files::mirrorpush::tests::Case) {
+        let (_keep, hub, link, own, here) = pulled(&format!("sc-push-{}", case as u8), &["x.sc"]).await;
         let busy = json!({"ok": false, "error": "conflict", "reason": "agent session busy", "conflict": [{"rel": "x.sc", "baseSha256": "", "remoteSha256": ""}]});
-        mirrorpush::tests::many_files(own.parent().unwrap(), here.parent().unwrap(), &LIST, "sc", "step", busy, || sync_pull(&hub, &link, "p1", PullMode::Merge), || sync_push(&hub, &link, "p1", "")).await;
+        mirrorpush::tests::many_files(case, own.parent().unwrap(), here.parent().unwrap(), &LIST, "sc", "step", busy, || sync_pull(&hub, &link, "p1", PullMode::Merge), || sync_push(&hub, &link, "p1", "")).await;
     }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_of_many_files_arrives_whole_and_says_what_did_not() { pushes(crate::files::mirrorpush::tests::Case::Many).await }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_that_fails_on_the_way_keeps_what_went_and_sends_the_rest_next() { pushes(crate::files::mirrorpush::tests::Case::Fails).await }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_killed_at_any_step_makes_no_conflict() { pushes(crate::files::mirrorpush::tests::Case::Killed).await }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_pull_killed_at_any_step_makes_no_conflict_and_sends_nothing_back() {
