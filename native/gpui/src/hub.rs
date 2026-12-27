@@ -885,7 +885,7 @@ impl View {
                             let action = req["p"]["action"].as_str().unwrap().to_string();
                             if action == "attach-end" { assert_eq!(serde_json::from_str::<Value>(req["p"]["value"].as_str().unwrap()).unwrap(), json!({"attached":"/a.png","thread":"t1"})); }
                             let first = action == "attach-end" && !asked.contains(&action); asked.push(action);
-                            ws.send(if first { Message::Text(json!({"t":"reply","id":req["id"],"ok":false,"error":{"code":"STALE_VIEW"}}).to_string().into()) } else { reply(&req, "/a.png") }).await.unwrap();
+                            ws.send(if first { Message::Text(json!({"t":"reply","id":req["id"],"ok":false,"error":{"code":"STALE_VIEW"}}).to_string().into()) } else { reply(&req, "/a.png") }).await.unwrap(); // i18n-ok: test
                         }
                         "view.update" => ws.send(reply(&req, "/a.png")).await.unwrap(),
                         _ => {}
@@ -897,15 +897,15 @@ impl View {
             let mut v = View::fresh(&cfg); let mut queued = VecDeque::new();
             let (cmd_tx, mut cmd_rx) = mpsc::channel(32); let (ev_tx, ev_rx) = async_channel::unbounded();
             cmd_tx.send(Command::Action("attach-end".into(), json!({"attached":"/a.png","thread":"t1"}).to_string())).await.unwrap();
-            assert!(session(&cfg, &mut cmd_rx, &mut queued, &ev_tx, &mut v, None).await.is_err(), "the hub hung up");
+            assert!(session(&cfg, &mut cmd_rx, &mut queued, &ev_tx, &mut v, None).await.is_err(), "the hub hung up"); // i18n-ok: test
             while ev_rx.try_recv().is_ok() {}
             v.reset_connection();
             queued.push_back(Command::Send("look".into())); // i18n-ok: test
             let _ = session(&cfg, &mut cmd_rx, &mut queued, &ev_tx, &mut v, None).await;
             server.await.unwrap(); drop(cmd_tx);
             let pictures: Vec<Value> = std::iter::from_fn(|| ev_rx.try_recv().ok()).filter_map(|e| if let Event::Picture(p, _) = e { Some(p["attachAgain"].clone()) } else { None }).collect();
-            assert_eq!(pictures[0], json!(["/a.png"]), "stays drawn until it is listed");
-            assert_eq!(pictures[2], Value::Null, "listed: the hub's word counts again");
+            assert_eq!(pictures[0], json!(["/a.png"]), "stays drawn until it is listed"); // i18n-ok: test
+            assert_eq!(pictures[2], Value::Null, "listed: the hub's word counts again"); // i18n-ok: test
         });
     }
     /// The page's own watch (a Mech part's), one in a view's reply, and one in a reply whose picture cannot be read: all ask for places.
