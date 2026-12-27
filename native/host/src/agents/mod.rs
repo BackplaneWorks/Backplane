@@ -1154,7 +1154,11 @@ pub(crate) fn codex_error_session_gone(err: &str) -> bool {
     let l = err.to_ascii_lowercase();
     l.contains("no rollout found for thread")
         || l.contains("rollout not found")
-        || (l.contains("thread/resume") && (l.contains("thread not found") || l.contains("no rollout found")))
+        || (l.contains("thread/resume")
+            && (l.contains("thread not found")
+                || l.contains("no rollout found")
+                || l.contains("list_turns is not supported")
+                || (l.contains("code -32601") && l.contains("not supported"))))
 }
 /// Whether a provider's error says the session/conversation it was asked to resume no longer exists.
 pub(crate) fn session_gone(err: &str) -> bool {

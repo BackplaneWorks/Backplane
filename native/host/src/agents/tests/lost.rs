@@ -133,14 +133,19 @@ async fn expect_recovered(r: &Rig, from: usize, text: &str) {
         "Error: thread/resume: thread/resume failed: no rollout found for thread id 0194b72e-1111-7000-8000-000000000001 (code -32600)",
         "rollout not found",
         "thread/resume failed: thread not found",
+        "Error: thread/resume: thread/resume failed: list_turns is not supported yet (code -32601)",
+        "Error: thread/resume: method not supported (code -32601)",
     ] {
         assert!(codex_error_session_gone(yes), "expected codex_error_session_gone to match: {yes}");
+        assert!(session_gone(yes), "expected session_gone to match: {yes}");
     }
     for no in [
         "Session not found",
         "MCP server returned HTTP 404: session not found",
         "conversation not found",
         "Reconnecting... 1/5",
+        "thread/resume: permission denied",
+        "method not supported (code -32601)",
     ] {
         assert!(!codex_error_session_gone(no), "expected codex_error_session_gone NOT to match: {no}");
     }
