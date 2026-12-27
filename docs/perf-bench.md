@@ -1,5 +1,7 @@
 # Perf bench: the window and hub under load
 
+> This record describes the retired implementation. Its commands do not apply to the current tree.
+
 `test/tools/perf_load.ts` runs the native app (hub and window in one
 process) on a copy of a real event log, with stand-in agents streaming, and
 measures it phase by phase against the targets. Keep one immutable log

@@ -134,19 +134,7 @@ waits for its main window.
 
 ## Testing
 
-- `cargo test altium` runs the unit tests (synthetic records only: the repo carries no Altium design files).
-- `BP_ALTIUM_WRITE_OUT=<dir> cargo test altium::write::spec::tests::demo_project` writes a demo project (every package,
-  template and sheet feature, with SVGs drawn by the viewers' readers) to open in Altium; `BP_ALTIUM_SPEC=<spec.json>`
-  with `BP_ALTIUM_WRITE_OUT` runs any spec there (`spec_file`).
-- `BP_ALTIUM_CORPUS=<folder of real projects>` adds corpus tests (every sheet and board parses; BOM; 3D; with `BP_ALTIUM_OUT=<dir>`
-  they write debug SVGs). `BP_KICAD_CLI=<kicad-cli>` adds the 3D comparison with KiCad's importer (every embedded model the same
-  file in the same place); `BP_ALTIUM_3D_OUT=<dir>` draws both to PNGs (parts meshed with FreeCAD or `BACKPLANE_STEP2GLB`).
-- On Windows: `BP_ALTIUM_LIVE=1` runs `live_altium` against the running Altium (status, an error, a runaway loop, a
-  compile error, Altium still answering); `BP_ALTIUM_SCRIPT=<file>` runs one script through the bridge and prints the result.
-  The test binary must run in the desktop session (Altium's command forwarding does not cross into an ssh session).
-- `BP_ALTIUM_LIVE=2` runs `live_left_box` (a box no one expected: left for the person, the run pending, the next refused until
-  it is gone); `BP_ALTIUM_IL_PID=<pid>` runs `live_integrity` (integrity levels as the hub reads them, the Altium it picks, the
-  install it would start, the translations it reads).
+- From `native/host`, run `../../scripts/cargo-q test --offline altium::` for the Rust unit tests.
 - Cross-building for Windows from Linux: `docs/windows.md` (cargo-xwin).
 
 ## Where it works

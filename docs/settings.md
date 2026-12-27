@@ -74,12 +74,7 @@ those refreshes until the Settings action settles, then refreshes with the
 accepted session. Existing upload deferral is preserved. Transport identity,
 privacy filtering, selection changes and other action behavior are unchanged.
 
-Focused evidence: `desktop/test/thin-host.test.cjs` includes failing-before,
-passing-after cases for both Settings open and submenu navigation raced by a
-background refresh. `test/tools/settings_review.mjs` runs the emitted production
-`settings_fixture` in an isolated browser: thirteen categories, icons,
-search/Enter, Japanese labels and a 390 px layout. It does not write live
-settings or claim live hub/device validation.
+`test/e2e/settings-walk.mjs` checks the hub’s settings rows and persistence across a restart with stand-in agents.
 
 Antigravity installation and sign-in controls live in Settings → Agents on
 web, desktop and phones. There is no separate Antigravity category; searching
@@ -120,8 +115,3 @@ size is known), verification/unpacking, readiness, and errors with a retry.
 Unknown model metadata offers Check availability instead of a zero-size
 download. The same state and text drive the web, desktop and both phones.
 The web/desktop page also has an accessible progress bar and live status.
-
-Regression checks: `test/settings_status_test`, the Voice states in
-`test/tools/settings_review.mjs`, and `test/tools/voice_download_e2e.ts` (an
-isolated hub with a deterministic helper, including fragmented progress lines,
-status racing a download, errors followed by status, retries and helper exit).

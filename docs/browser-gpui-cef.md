@@ -19,7 +19,7 @@ The profile (cookies, storage) is `~/.cache/backplane/cef-gpui-profile` (Windows
 | CEF's thread | its own UI thread (multi-threaded message loop) | the same | gpui's main thread: an external message pump (`cef_page.rs` `drive_pump`), run when CEF asks and at least every 1/30 s |
 | helper processes | the client itself, run again with `--type=...` (`cef::subprocess()` first in `main`) | the same | `Backplane Helper.app` and its `(GPU)`, `(Renderer)`, `(Plugin)`, `(Alerts)` twins beside the client (`scripts/cef-mac-helpers.sh`) |
 
-On Windows a child window shows over gpui's drawing only with three changes in vendored gpui (`vendor/gpui/PATCH.md`): the client's manifest declares Windows 10
+On Windows a child window shows over gpui's drawing only with three changes in vendored gpui (`native/gpui/vendor/gpui/PATCH.md`): the client's manifest declares Windows 10
 compatibility (without it Windows runs the client as a Vista-era program and Chromium's window never reached the screen), gpui's DirectComposition target is not
 topmost (it is drawn under child windows), and the window keeps a redirection surface (`WS_EX_NOREDIRECTIONBITMAP` only on popups), for a Chromium that paints
 through GDI (no GPU compositing).

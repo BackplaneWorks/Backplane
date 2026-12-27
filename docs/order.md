@@ -75,7 +75,7 @@ The agents' instructions are built in `native/host/src/agents/prompt.rs` (`order
 ## The server
 
 `order/` (Python): see `order/README.md` for the API, pricing, security and deployment.
-- The app's default server is `Order.server()`; the `order.server` setting replaces it. `BACKPLANE_ORDER_SERVER` in the hub's environment replaces only the default: every test hub (skills/backplane-e2e/hub.sh, test/tools and desktop/test harnesses, scripts/test.sh, the smoke scripts) sets it to a dead local address, so with Ordering on by default no test reaches the real server; hub.sh also starts with Ordering off, and a story that orders sets `order.server` to its own stand-in.
+- For estimates, `order.server` selects the server. `BACKPLANE_ORDER_SERVER` overrides the default. With stand-in agents (`BACKPLANE_AGENTS`) and no override, the default points to `http://127.0.0.1:9` (`native/host/src/settings/fab.rs`).
 - The fab's price models are a private pack (`FAB_VENDOR`), not in this repository.
 
 ## Checking it end to end

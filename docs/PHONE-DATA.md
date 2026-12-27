@@ -507,8 +507,8 @@ The sidebar in one reply, in place of `projects.list` + `threads.list` + `sideba
 `head` is the view without its `entries` (when it changed), `ids` its entries' ids oldest → newest (when they changed), `entries` the entries new or changed since the last
 push on this subscription. The first push after subscribing carries everything. `thread.sub {thread, key, have?}` reads it the same way.
 
-### Byte budgets (native/host/src/data/budget_tests.rs)
-Held in the tests, over the wire, compressed: a cold sidebar (`shell.sync`, 8 projects / 64 threads) ≤ 6 KB; a cold `thread.open` of a 50-message thread ≤ 3 KB; a return to a
+### Byte budgets (historical)
+The former tests measured compressed wire sizes: a cold sidebar (`shell.sync`, 8 projects / 64 threads) ≤ 6 KB; a cold `thread.open` of a 50-message thread ≤ 3 KB; a return to a
 held thread (`thread.open` with `have`, or `?view=1` with a held base) ≤ 500 B.
 
 ## The home (feature `home`; docs/remote-architecture.md section 9)

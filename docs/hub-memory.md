@@ -1,5 +1,7 @@
 # Hub memory qualification
 
+> This record describes the retired implementation. Its commands do not apply to the current tree.
+
 The 2026-11-03 incident is still open. Focused replay, image-path and JS checks
 passed. Packaged acceptance of the final queue-boundary and image changes is
 pending; the installer owns the single combined build. Full root proof was canceled before execution

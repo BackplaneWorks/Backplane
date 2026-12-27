@@ -10,7 +10,7 @@ Use an isolated checkout and a new simulator for each run. This workflow builds 
 4. Record actual observations, timestamps and sanitized screenshots/video for first pairing, cold and warm launches, persistence after relaunch, repeated project/thread navigation and viewer entry/exit, background/foreground, an app-only connection interruption and recovery, invalid session and cancellation. Only exercise read-only interactions with real data. Record each result as pass, fail or not tested, including the action and observable outcome; do not infer success from a build or from a screenshot alone. An interruption must affect only the isolated client, never shared network or hub services.
 5. Repeat against the exact integrated source and bridge; record source and executable hashes and the simulator/runtime. Keep simulator artifacts private when they contain real data. Simulator results do not establish physical device performance, GPU/Metal behavior, thermal behavior, or production distribution readiness.
 
-The existing `scripts/build-ios.sh sim` selects a booted simulator and synchronizes a shared directory by default, so do not use it for this isolated run. The build script above is preparation, not UI automation or evidence of acceptance; use available XCTest or another installed UI driver for observed interactions and record any missing coverage explicitly.
+The build script above is preparation, not UI automation or evidence of acceptance; use available XCTest or another installed UI driver for observed interactions and record any missing coverage explicitly.
 
 ## Isolated XCTest preparation
 

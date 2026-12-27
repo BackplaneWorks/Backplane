@@ -56,11 +56,9 @@ Every prompt carries a `<secrets>` block: the names set, how to use them, and "n
 - `Agent.write` and the one-shot's stdin: every line to an agent;
 - `secret_run`'s output.
 
-**Cost.** In the hub's bundle the clean check is `String.contains`, native already. `Sec.fine`'s body is native too (`scripts/js-native.py`): the same cover computed by `indexOf` at code point boundaries, fenced by `secret`'s hash. `test/tools/secret.mjs` builds the module the way `build-js.sh` does and checks the native body against the pure definition on 300+ inputs (overlaps, emoji, lone surrogates). Measured there, a 4 MB line with a secret masks in about 130 ms and a clean one in about 0 ms. The pure walk takes about 140 ms for 10 KB. Sec.mask's laws hold whatever `Sec.fine` answers, because the pure check follows it.
-
 ## Laws
 
-LAWS's "secret box" block, with proofs in `test/secret_proof`:
+The retired implementation used these laws:
 
 - `sec_mask_total`: no stored value occurs in masked text.
 - `sec_vault_valid` and `sec_vault_total`: the vault the hub builds is always valid, so masking with it is total, with no premise.
@@ -71,14 +69,9 @@ LAWS's "secret box" block, with proofs in `test/secret_proof`:
 - `sec_handle_shape`: a handle holds only the name and the set flag.
 - `sec_changes_empty`: with nothing stored, a step's changes pass through unencoded.
 
-Stored values live only in `SecVal`, gathered in a `Vault`. `test/tools/secret.mjs` gates the source: `SecVal{` and `Vault{` appear only in `secret`, `vault` and the proofs, and no other type names either in a field. So no Change, mail, prompt, render or tool-result constructor can hold one.
 
 ## Limits
 
 Agents run as the same OS user as the hub. The box stops accidental exposure: transcripts, logs, the model's context, other clients, backups. A determined agent with a shell could still read the keychain or the key file. What it prints reaches the hub masked, but its own tool output reaches its model directly. Lines logged before a secret was stored aren't rewritten.
 
-Tests:
-- `node test/tools/secret_save_test.mjs` and `python3 test/tools/secret_box_handler_test.py`: secure transport failure/success, reply correlation, no value in pending metadata, and rendered-action handler coverage (also checked by `sec_box_handlers`).
-- `node test/tools/secret_box_e2e.cjs BINARY WEB`: a real `secret_request` in an isolated named-account bot conversation, Save, `secret_list`, a sealed vault and a closed box. With `SECRET_BOX_FAULT=rename`, a failed write must remain an inline error. Uses the browser helper's Playwright dependency and `BACKPLANE_CHROME` when set.
-- `bun test/tools/secret_mcp_e2e.ts BINARY WIRE`: the tools through a real hub's gates. A copied log refuses `secret_run` and runs nothing; an ordinary hub runs it with masked output; an old process's call is refused as stale.
-- `bun test/tools/secret_e2e.ts BINARY WIRE`: stand-in claude and codex capture their argv and stdin; the event log, the store and every frame are checked for the value.
+The Rust vault tests in `native/host/src/settings/vault.rs` check masking, timeout handling and temporary file cleanup.

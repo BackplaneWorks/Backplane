@@ -1,5 +1,7 @@
 # Private real-store startup and memory gate
 
+> This record describes the retired implementation. Its commands do not apply to the current tree.
+
 `test/tools/real_store_recovery.ts` starts its own disposable loopback hub from
 an owner-supplied SQLite backup and exact applied log prefix. It verifies the
 packaged binary SHA and fixture log SHA. The archive contains only
@@ -19,15 +21,6 @@ or heap snapshot is enabled. Reply bodies and private logs are deleted with
 the temporary child home; results contain only numeric measurements/counts
 and hashes. This isolates hub behavior, not real provider/network activity.
 
-Run `scripts/real-store-ci.sh` on a private normal SMALL VM (<4GiB), with
-`BACKPLANE_QUALIFIED_HUB` pointing to an immutable packaged service copy,
-`BACKPLANE_QUALIFIED_HUB_SHA256` naming its receipt hash, and
-`BACKPLANE_PRIVATE_REAL_STORE` pointing to the owner's private archive.
-The named private CI workflow uses the `backplane-private-small` self-hosted
-runner label; that runner and its staged inputs must be provisioned by the
-owner. It builds and installs nothing and publishes no fixture/artifact.
-The ordinary CI job tests the gate's early-exit, sample-loss, swap and growth
-negative controls without accessing private data.
 
 ## November3 RC3 investigation
 

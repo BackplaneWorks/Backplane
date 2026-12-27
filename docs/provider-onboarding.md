@@ -10,10 +10,4 @@ Antigravity opens its existing Settings page, with its existing methods and warn
 
 Desktop and responsive web use the same shared rows and the existing sealed forms. Native phone Settings and tour choices expose guidance and a direct browser link when the hub supplies its pairing address; subscription forms hand off to this hub in the browser because released native clients do not advertise account-profile support. No new native wire fields are required.
 
-Validation entry points:
-
-- `test/provider_setup_test`: real client actions and native phone projection, readiness, missing programs, return/skip, failed/expired retry, default selection, sealed routing, session/binding/draft preservation.
-- Existing `test/onboard_test`, `test/tour_preview_test`, `test/accounts_test`, `test/initial_provider_test` retain tour and session coverage.
-- `test/tools/provider_setup_e2e.ts BUILT_SERVICE WEB WIRE`: isolated built hub/web and fake provider-owned stores, desktop/390px browser flow, failure/retry/cancel/success, Codex device sign-in, Claude sealed response, returning users and no inference. Set `BACKPLANE_PLAYWRIGHT_MODULE` and `BACKPLANE_CHROMIUM` when dependencies live outside this checkout.
-
 Provider instructions follow the supported CLI behavior and the official [Codex installation guide](https://developers.openai.com/codex/cli), [Claude installation guide](https://code.claude.com/docs/en/setup), and [Muse authentication guide](https://dev.meta.ai/docs/muse-code/auth). Browser tests block non-loopback requests and never perform a real login. Build products and screenshots are review artifacts, not an installed or released app.

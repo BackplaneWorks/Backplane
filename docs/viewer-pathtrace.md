@@ -1,5 +1,7 @@
 # Original-model quality rendering
 
+> This record describes the retired implementation. Its commands do not apply to the current tree.
+
 The compact Solid preview appears progressively after geometry arrives. The optional quality renderer uses
 an authenticated, self-contained original GLB, preserving source geometry,
 vertex normals, embedded textures, colors and node hierarchy. The default `cad-studio` policy preserves explicit PBR and alpha and fills

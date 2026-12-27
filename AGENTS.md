@@ -3,7 +3,7 @@
 An agentic hardware development environment: an agent harness with deterministic
 viewers for KiCad boards, schematics and STEP models. The hub is Rust (`native/host`),
 the desktop client is GPUI (`native/gpui`), the phone apps are native (`mobile/`).
-There is no JavaScript hub and no web client in this tree.
+The web client is in `web/`. There is no JavaScript hub.
 
 ## Branches
 
@@ -21,7 +21,7 @@ There is no JavaScript hub and no web client in this tree.
 - `native/gpui/`: the GPUI desktop client (`backplane-gpui`); `vendor/` is vendored crates. Its colours come from `assets/web/style.css`, its logo from `assets/web/favicon*.svg`.
 - `mobile/ios`, `mobile/android`: the phone apps. They speak the hub's data/1 protocol (`docs/PHONE-DATA.md`).
 - `native/step2glb/`: the STEP mesher (`backplane-step2glb`), C++ on OpenCascade, a helper the hub runs from beside itself (`kicad/stepglb.rs`). `scripts/build-step2glb.sh` builds it (`STATIC=1`: the pinned OpenCascade from `scripts/build-occt.sh`, as a release does).
-- `tools/`: helper programs that are not Rust: `browser` (headless Chromium over NDJSON), `cef`, `voice`, `platform`. Built by `scripts/build-*.sh`.
+- `tools/`: helper programs that are not Rust: `browser` (headless Chromium over NDJSON), `cef`. Built by `scripts/build-*.sh`.
 - The order server (Buy it) lives in a private repo. `skills/`: agent skills. `deploy/kistack`: KiStack's skills, pinned by `deploy/kistack.lock` (`python3 scripts/kistack.py bump <commit>`). `i18n/`: message catalogs. `assets/`: fonts, icons, web colours.
 - `scripts/`: dev, build, fresh/watch, side-by-side, switch and device scripts; `migrate-from-bend.sh` copies an old `~/.backplane-bend` home into a Backplane home (the old one is only read). The hub's own import (`native/host/src/import014/`, `docs/IMPORT-0.14.md`) is what a person uses: setup and Settings offer it, and it copies into a home already in use. `test/`: fixtures, oracles and e2e drivers; `test/tools/claude_standin.ts` and `perf_standin.ts`: the stand-in agents.
 - `docs/`: how this tree works (`BUILD.md`, `DEV-RELOAD.md`, `MAIN-BUILD.md`, `SIDE-BY-SIDE.md`, `COPY-GUARD.md`, `HUB-API.md`, `PHONE-DATA.md`). Other `docs/*.md` describe features the hub keeps.
@@ -72,7 +72,7 @@ Every build, test and gate runs on our own machines. GitHub Actions is the fallb
 - Keep disk headroom (`df -h /` first; 20 GB free); delete your own build leftovers. Builds of `main` run in the builder's own checkout and target dirs, at low priority; a build from a worktree uses its own target dir, not another's.
 - Local automation uses `i2cjak <231940135+i2cjak@users.noreply.github.com>` for both author and committer. The shared checker also accepts separate contributor jlcjak's `206324213+jlcjak@users.noreply.github.com` and the additional address listed in `scripts/check-author.sh`. GitHub's `noreply@github.com` is accepted as committer only. Everything else is refused. Preserve accepted identities and existing history. `scripts/install-hooks.sh` sets the repo's own automation identity and installs the shared checker and pre-commit, pre-push and reference-transaction hooks for every worktree. CI uses the same checker. `scripts/land.sh` requires the automation identity in both roles for all commits in `origin/main..HEAD`. Never change the global `~/.gitconfig` or override automation's identity with `GIT_AUTHOR_*`/`GIT_COMMITTER_*` or `git -c user.email=`. A clone made elsewhere runs `scripts/install-hooks.sh` before its first commit.
 - Pushes go through `scripts/land.sh` (to `main`, fast-forward only). Any other push (a branch for a pull request) only when asked; before it, verify the GitHub account (`i2cjak`), the remote (`BackplaneWorks/Backplane`), and the branch.
-- Process spawning goes through `native/host/src/proc.rs` (its kinds decide what a copy run refuses); no other non-test `Command::new` under `src/`.
+- Process spawning goes through `native/host/crates/bp-plat/src/proc.rs` (its kinds decide what a copy run refuses). The guard checks non-test code under `native/host/src/` and `native/host/crates/` for other `Command::new` calls, excluding `bin/` helpers.
 - KiCad work commits straight to main; firmware and other software keep worktrees (docs/git.md, "Design files on main"). A hardware project's thread works in the main checkout for design files (KiCad, libraries, 3D models, mech/, mfg/, fab files: `native/host/src/kicad/canonical.rs` `is_design`), which the hub commits to main at each turn's end, and in its worktree for code. One writer per board or schematic holds its named lock (`agents/design.rs`). A board experiment is an explicit, labelled copy on main, never a silent switch of the canonical one.
 
 ## Links

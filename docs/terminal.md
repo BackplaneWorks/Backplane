@@ -209,9 +209,4 @@ feeds about 1 MB: native, ~0.32 s for colored test-runner output and
 
 ## Tests
 
-- `test/vt_test` (in `scripts/test.sh`): the emulator.
-- `test/native/pty_test`: real programs on a pty (printf with color,
-  `stty size`, `tput cols`, `cat` echo and ^D, resize, env and cwd, a
-  build/pty_test`.
-- `test/native/vt_dump`: run a program for 1.5 s and print its screen
-  (`build/vt_dump -- vi -u NONE file`).
+- The Rust emulator is in `native/host/src/term/vt.rs`. Run `../../scripts/cargo-q test --offline term::` from `native/host` for the terminal tests.

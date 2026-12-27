@@ -16,7 +16,7 @@ The hub (`native/host`, `backplane-hub.exe`) and the GPUI client (`native/gpui`,
 
 ## How the hub differs on Windows
 
-All of it is in `native/host/src/plat/` (`unix.rs` is the calls the hub always made; `windows.rs` the nearest Windows meaning):
+All of it is in `native/host/crates/bp-plat/src/plat/` (`unix.rs` is the calls the hub always made; `windows.rs` the nearest Windows meaning):
 
 - Process groups are Job Objects named per leader (`Local\backplane-group-<pid>`); an agent's and a terminal's die with the hub (kill on close). Every signal ends the group: Windows has no SIGTERM.
 - Terminals are ConPTY (`term/pty_windows.rs`); a terminal's key (`x:t1:...`) is saved as a file name with `%XX` for what Windows refuses.

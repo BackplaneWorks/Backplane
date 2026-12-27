@@ -53,7 +53,7 @@ flowchart LR
 | **Thread switching (`data/1`)** | Fires `unsubscribe` + `subscribe` + `thread.entries` + `thread.work` + `thread.queue` + `thread.picker` + `thread.buy` + `viewer.rail` (7–8 RPCs). No `sinceSeq` resume; returning to a thread reloads all 40 entries. | `mobile/ios/Backplane/DataClient.swift:675-690`, `web/src/app.ts:795-860` |
 | **Uncached `thread.buy`** | Calls `fab.look` on every thread open/switch, taking **~482 ms** on a KiCad project even when nothing changed. | `native/host/src/data/ext.rs:295-296` |
 | **Duplicate sidebar data (`data/1`)** | Cold connect fetches both `threads.list` (43 KB) and `sidebar.sections` (29 KB) uncompressed, plus `open_ask_counts()` scans 4,000 log lines and `thread_json()` pages `events.jsonl` per thread for previews. | `native/host/src/data/mod.rs:63-91` |
-| **Viewer / board payloads** | `viewer.watch` explicitly resets per-connection held chunks on every open ("Each watch starts afresh"). Leaving and re-opening an unchanged board resends 100% of plot chunks. | `docs/PHONE-DATA.md:98`, `native/host/src/kicad/plot.rs` |
+| **Viewer / board payloads** | `viewer.watch` explicitly resets per-connection held chunks on every open ("Each watch starts afresh"). Leaving and re-opening an unchanged board resends 100% of plot chunks. | `docs/PHONE-DATA.md:98`, `native/host/crates/bp-kicad-core/src/plot.rs` |
 | **Images & attachments** | `message.image` and `attachment.get` send up to 8 MiB as **base64 inside JSON** over the WebSocket (+33% bloat, no content-addressed cache). | `mobile/ios/Backplane/DataClient.swift:929-935` |
 | **Subagent drill-down** | `subscribe {topic: "sub"}` pushes the **entire `sub_view`** (up to 300 entries) on every step. | `docs/PHONE-DATA.md:149` |
 | **Hub-to-hub `/far/*`** | Every RPC writes a `0600` temp file with `fsync()`, spawns `curl` with `Connection: close`, sends uncompressed JSON. `viewer.pull` long-polls every 900 ms and base64-encodes binary CBOR plots inside JSON. Live streamed text is dropped (`farsync.rs:110`). | `native/host/src/net/botnet.rs:68-90`, `native/host/src/net/farview.rs:51-64`, `native/host/src/net/farsync.rs:110` |
@@ -199,7 +199,7 @@ flowchart TB
    - `thread.picker` fetched only when the picker menu opens, not on every thread switch.
 
 #### Pillar 5: Byte Budgets per Interaction (Enforced in CI)
-Add a Rust integration test (`native/host/src/data/budget_tests.rs`, modeled on T3 Code's `transferBudgetV2.integration.test.ts`) that fails CI if any interaction exceeds its wire byte ceiling:
+Add a Rust integration test (compressed byte budgets, modeled on T3 Code's `transferBudgetV2.integration.test.ts`) that fails CI if any interaction exceeds its wire byte ceiling:
 
 | Interaction | Before (Measured Raw) | After (Target Budget, Compressed Binary) | Reduction |
 |---|---:|---:|---:|
@@ -236,7 +236,7 @@ Every phase is independently shippable, gated by `hello.features` capability neg
 - **Phase 1 — Wire Compression, Bundled Reads, & Byte Budgets (3–4 days):**
   1. Add `permessage-deflate` (RFC 7692) and optional `zstd` binary framing on `/ws` (`data/1` and `view=1`).
   2. Add `shell.sync` and `thread.open` bundled RPCs with `afterSeq` resume cursors + lazy `thread.picker`.
-  3. Add CI byte-budget integration test (`native/host/src/data/budget_tests.rs`).
+  3. Add CI byte-budget integration test.
 - **Phase 2 — Client-Side Replica, LRU Cache, & Multi-Hub Without Relaunch (1 week):**
   1. Add multi-hub `ConnectionSupervisor` + per-hub disk/memory replica in `native/gpui`, `mobile/ios`, `mobile/android`, and `web/`.
   2. Remove process relaunch on hub switch in `native/gpui` and cache wipe on hub switch in `DataClient.swift`.
