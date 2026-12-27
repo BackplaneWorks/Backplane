@@ -283,10 +283,10 @@ impl Hub {
             crate::present::sections::warm_hardware_cache_async(warm_roots);
         }
         let hub = Arc::new(Hub { cfg, auth, epoch, presenter, ask_index: Default::default(), store: store.clone(), commits: ctx, model: RwLock::new(model), gen: AtomicU64::new(1), changed: tx, frames: ftx, native_key: { let mut b = [0u8; 16]; let _ = crate::plat::fs::random(&mut b); hex::encode(b) },
-            write_us: AtomicU64::new(0), posted: Default::default(), #[cfg(test)] fail_writes: Default::default(),
+            write_us: AtomicU64::new(0), posted: crate::data::posted::Posted::new(store.len()), #[cfg(test)] fail_writes: Default::default(),
             paras: Default::default(),
             quiet: Default::default(), agents: Default::default(), rpc: Default::default(), mirrors: Default::default(), http: Default::default(), observers: Default::default(), transforms: Default::default(), far: Default::default(), far_router: Default::default(), far_mcp: Default::default(), mirror_feed: Default::default(), mirror_gate: Default::default(), rebuild_run: Default::default(), rebuild_again: Default::default(), pairing: Default::default(), auth_route: Default::default(), outbox_max: std::sync::atomic::AtomicUsize::new(OUTBOX_MAX), signal_seq: AtomicU64::new(store.len() as u64), id_alloc: AtomicU64::new(0), view_bump: AtomicU64::new(0), need_resync: Default::default(), tailnet: Default::default(), extra_info: Default::default(), info_gen: AtomicU64::new(0), enrich_info_gen: AtomicU64::new(0), info_cache: Default::default(), enrich_info_cache: Default::default(), setting_cache: Default::default(), returns_memo: Default::default(), claude_stream_allowance: Default::default(), live: Default::default(), incoming: Default::default(), window_bin: Default::default(), accounts: Default::default(), usage_history: Default::default(), voice_service: Default::default(), desks: crate::settings::alerts::Desks::new(), home_move: Default::default(), me: Default::default(), outboxes: Default::default(), reviews: Default::default() });
-        let _ = hub.me.set(Arc::downgrade(&hub));
+        let _ = hub.me.set(Arc::downgrade(&hub)); crate::data::posted::Posted::open(&hub);
         // housekeeping that cannot be written (a full disk) must not stop a hub that can still serve what it has
         if let Err(e) = hub.bootstrap() { crate::guard::degraded("log writes", &format!("{e:#}")); }
         hub.signal_seq.store(hub.store.len() as u64, Relaxed); // start-up housekeeping counts: a restart is a new signal

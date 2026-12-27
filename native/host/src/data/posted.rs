@@ -3,8 +3,8 @@
 //!
 //! Before a message is posted its place is noted (`note`: the log's length then), after it the line it got (`done`). A second try finds:
 //! - the line itself: one read;
-//! - only the place (the hub was killed in between, or the post failed): the log from there on is read, up to where the hub that noted it had ended
-//!   (`Cut`) or, for this hub's own, up to now. The log has one order for all threads and nothing is ever put in before its end, so a message
+//! - only the place (the hub was killed in between, or the post failed): the log from there on is read, up to where the hub that noted it had ended,
+//!   the log's length at the next hub's start (`Cut`), or, for this hub's own, up to now. The log has one order for all threads and nothing is ever put in before its end, so a message
 //!   posted after its note is in that part however many threads write, and one that is not there was not posted. What was read once is not read again.
 //!
 //! What is found is only believed when the log's line is that message of that thread, so a hash that two share posts a message, never drops one.
@@ -15,7 +15,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{atomic::{AtomicU32, Ordering::Relaxed}, Arc, Mutex};
 use serde_json::Value;
 use crate::{hub::Hub, store::Store};
 
@@ -51,15 +51,15 @@ fn parse(l: &[u8]) -> Option<(u64, At)> {
 
 struct List { cap: usize, map: HashMap<u64, At>, order: VecDeque<u64>, path: Option<PathBuf>, file: Option<std::fs::File>, lines: usize }
 impl List {
-    /// `path` None: in memory only. `len`: the log's length now.
+    /// `path` None: in memory only. `len`: the log's length when this hub started.
     fn open(path: Option<PathBuf>, len: u32, cap: usize) -> List {
         let mut l = List { cap, map: HashMap::new(), order: VecDeque::new(), path: None, file: None, lines: 0 };
         let Some(path) = path else { return l };
         let old = std::fs::read(&path).unwrap_or_default();
         for x in old.split(|b| *b == b'\n') { if x.is_empty() { continue } l.lines += 1; if let Some((h, at)) = parse(x) { l.keep(h, at) } }
-        // what the hub before this one noted and did not finish is before the log's end now: nobody posts it any more
+        // what the hub before this one noted and did not finish is before this hub's start: nobody posts it any more
         let ended: Vec<(u64, At)> = l.map.iter().filter_map(|(h, at)| match at { At::Open(a) => Some((*h, At::Cut(*a, len))), _ => None }).collect();
-        l.file = append_to(&path); l.path = Some(path);
+        l.path = Some(path);
         if old.last().is_some_and(|b| *b != b'\n') { l.add("\n") }
         for (h, at) in ended { l.set(h, at) }
         l
@@ -73,7 +73,11 @@ impl List {
         self.keep(h, at); self.add(&line_of(h, at)); self.lines += 1;
         if self.lines > 4 * self.cap { self.write_new() }
     }
-    fn add(&mut self, s: &str) { if let Some(f) = &mut self.file { let _ = f.write_all(s.as_bytes()); } }
+    /// (the file is made with the first line, not by a hub that has nothing to note)
+    fn add(&mut self, s: &str) {
+        if self.file.is_none() { self.file = self.path.as_deref().and_then(append_to) }
+        if let Some(f) = &mut self.file { let _ = f.write_all(s.as_bytes()); }
+    }
     /// The file with one line for each id known, put in the old one's place.
     fn write_new(&mut self) {
         let Some(path) = self.path.clone() else { self.lines = 0; return };
@@ -106,14 +110,16 @@ fn look(store: &Store, a: usize, b: usize, thread: &str, id: &str) -> anyhow::Re
     Ok(None)
 }
 
-/// One hub's list (`Hub::posted`), read when it is first asked.
-#[derive(Default)]
-pub struct Posted(Mutex<Option<List>>);
+/// One hub's list (`Hub::posted`), and the log's length when that hub started.
+pub struct Posted { list: Mutex<Option<List>>, started: AtomicU32 }
 impl Posted {
+    pub fn new(started: usize) -> Posted { Posted { list: Mutex::new(None), started: AtomicU32::new(started as u32) } }
+    /// Read at the hub's start, off its workers: what the last hub left open is written down with its end now, not only when a phone next sends.
+    pub fn open(hub: &Arc<Hub>) { let hub = hub.clone(); tokio::task::spawn_blocking(move || hub.posted.with(&hub, |_| ())); }
     fn with<T>(&self, hub: &Hub, f: impl FnOnce(&mut List) -> T) -> T {
-        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self.list.lock().unwrap_or_else(|e| e.into_inner());
         // a hub on a copied log keeps it in memory: its home may be the real one's folder by another name
-        f(g.get_or_insert_with(|| List::open((!crate::copy::on()).then(|| hub.cfg.home.join(FILE)), hub.store.len() as u32, CAP)))
+        f(g.get_or_insert_with(|| List::open((!crate::copy::on()).then(|| hub.cfg.home.join(FILE)), self.started.load(Relaxed), CAP)))
     }
     fn find_now(&self, hub: &Hub, thread: &str, id: &str) -> Option<u32> {
         let h = hash(thread, id); let now = hub.store.len();
@@ -156,7 +162,7 @@ async fn off<T: Send + 'static>(hub: &Arc<Hub>, thread: &str, id: &str, f: impl 
 }
 
 /// What a restart does to the list: it is read from its file again.
-#[cfg(test)] pub(crate) fn forget(hub: &Hub) { *hub.posted.0.lock().unwrap() = None }
+#[cfg(test)] pub(crate) fn forget(hub: &Hub) { let mut g = hub.posted.list.lock().unwrap(); hub.posted.started.store(hub.store.len() as u32, Relaxed); *g = None }
 
 #[cfg(test)]
 mod tests {

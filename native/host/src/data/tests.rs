@@ -370,6 +370,8 @@ async fn newer(hub: &Arc<Hub>, n: usize) { for i in 0..200 { hub.commit(&json!({
     assert_eq!((posts(&hub, "t2", "far-1"), posts(&hub, "t2", "far-2")), (0, 1));
     for round in 0..2u64 {
         restarted(&hub); newer(&hub, round as usize).await;
+        let read = hub.store.range_lines(); let there = posted::find(&hub, "t2", "far-1").await.is_some();
+        assert!(there == (round > 0) && hub.store.range_lines() - read < 20, "read up to the restart, not the rows since");
         for (i, id) in ["far-1", "far-2"].into_iter().enumerate() {
             let z = ask(&mut a, 1 + round * 2 + i as u64, "message.send", json!({"thread":"t2","text":"words","clientId":id})).await;
             assert_eq!((z["result"]["entry"]["id"].as_str(), z["result"]["entry"]["text"].as_str()), (Some(id), Some("words")), "{z}");
