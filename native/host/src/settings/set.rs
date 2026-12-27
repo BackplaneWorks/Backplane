@@ -40,6 +40,7 @@ impl RpcHandler for SettingSet {
             if key == crate::push::QUIET_URGENT && !matches!(value, "" | "on" | "off") { return vec![json!({"t":"reply","id":id,"ok":false,"error":"urgent is on or off"})] }
             if key == "tray.enabled" && !matches!(value, "" | "on" | "off") { return vec![json!({"t":"reply","id":id,"ok":false,"error":"tray.enabled is on or off"})] }
             if key == crate::agents::budget::ENABLED_KEY && !matches!(value, "" | "on" | "off") { return vec![json!({"t":"reply","id":id,"ok":false,"error":"limits.budgets is on or off"})] }
+            if super::order::is_lock_key(key) && !matches!(value, "" | "on" | "off") { return vec![json!({"t":"reply","id":id,"ok":false,"error":format!("{key} is on or off")})] }
             if matches!(key, "update.silent.app" | "update.silent.providers" | "update.silent.peers") && !matches!(value, "" | "on" | "off") { return vec![json!({"t":"reply","id":id,"ok":false,"error":format!("{key} is on or off")})] }
             // the sandbox: a profile that is one, and no folder an agent must never be given (agents/sandbox/policy.rs), whichever client asks
             if key.starts_with("sandbox.") { let home = std::path::PathBuf::from(crate::plat::dirs::home().unwrap_or_default()); if let Err(e) = crate::agents::sandbox::policy::validate_setting(key, value, &home) { return vec![json!({"t":"reply","id":id,"ok":false,"error":e})] } }

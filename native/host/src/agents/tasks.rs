@@ -22,11 +22,13 @@ impl Agents {
     /// (Bots, which name a project of their own, are not in the Rust hub yet.)
     pub async fn tool_delegate(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) {
         let prompt = s(a, "prompt").to_string();
-        let (t, depth, default_task_effort) = {
+        let (t, depth, default_task_effort, parent_orders_locked) = {
             let w = self.world().await;
             let Some(t) = w.threads.get(thread).cloned() else { return fail("unknown thread") };
-            (t, w.depth(thread), w.setting(super::quota::TASK_EFFORT_KEY).to_string())
+            let locked = crate::settings::order::is_locked_with(|k| w.setting(k).to_string(), thread, &t.project, "");
+            (t, w.depth(thread), w.setting(super::quota::TASK_EFFORT_KEY).to_string(), locked)
         };
+        let forbid_orders = parent_orders_locked || a.get("forbid_orders").and_then(Value::as_bool) == Some(true);
         if depth >= MAX_DEPTH { return fail("delegation depth limit reached: finish this task yourself") }
         if prompt.trim().is_empty() { return fail("prompt is required") }
         let asked = if s(a, "provider").is_empty() { if a.get("account").is_some() && !s(a, "account").eq_ignore_ascii_case("default") { String::new() } else { t.provider.clone() } } else { s(a, "provider").to_string() };
@@ -63,14 +65,15 @@ impl Agents {
             json!({"$":"ThreadParentSet","id":child,"parent":thread,"at":now}),
             json!({"$":"SettingSet","key":format!("thread.tree.{thread}"),"value":"1","at":now}),
         ]).chain((!effort.is_empty()).then(|| json!({"$":"SettingSet","key":format!("effort.{child}"),"value":effort,"at":now})))
-            .chain((!speed.is_empty()).then(|| json!({"$":"SettingSet","key":format!("speed.{child}"),"value":speed,"at":now}))).collect::<Vec<Value>>();
+            .chain((!speed.is_empty()).then(|| json!({"$":"SettingSet","key":format!("speed.{child}"),"value":speed,"at":now})))
+            .chain(forbid_orders.then(|| json!({"$":"SettingSet","key":crate::settings::order::thread_lock_key(&child),"value":"on","at":now}))).collect::<Vec<Value>>();
         self.commit_events(ev).await;
         if let Err(e) = self.deliver_as("user", &child, &hub_id("m", now, seq + 2), &prompt, None, vec![]).await {
             self.commit_events(vec![json!({"$":"TaskStateSet","task":task,"state":"failed","summary":format!("could not start the child: {e}"),"at":now_s()})]).await; // never left running with no turn
             return fail(&format!("could not start the child: {e}"))
         }
         { let mut v = json!({"taskId":task,"childThreadId":child,"state":"running","provider":provider,"model":model,"account":chosen.map(|c| c.label),"depth":depth1,
-            "note":"The result will arrive in this thread as a message when the child finishes. End your turn instead of polling."}); if !effort.is_empty() { v["effort"] = json!(effort) } if !speed.is_empty() { v["speed"] = json!(speed) } (true, v) }
+            "note":"The result will arrive in this thread as a message when the child finishes. End your turn instead of polling."}); if !effort.is_empty() { v["effort"] = json!(effort) } if !speed.is_empty() { v["speed"] = json!(speed) } if forbid_orders { v["ordersLocked"] = json!(true) } (true, v) }
     }
     /// The tool task_status {taskId}: only a task this thread delegated.
     pub async fn tool_task_status(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) {
@@ -87,6 +90,58 @@ impl Agents {
         let _ = self.stop(&k.child).await;
         if !k.terminal() { k.state = "cancelled".into() }
         (true, task_json(&id, &k))
+    }
+    /// The tool task_retry {taskId, prompt?, provider?, model?, effort?, account?, title?}:
+    /// retries a failed or cancelled delegated task as a linked child thread, reusing its original prompt
+    /// when omitted and allowing mid-run provider/model/effort/account rebinding.
+    pub async fn tool_task_retry(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) {
+        let id = s(a, "taskId").to_string();
+        let (k, old_title, old_effort, old_locked, old_ro) = {
+            let w = self.world().await;
+            let Some(k) = w.tasks.get(&id).filter(|k| k.parent == thread).cloned() else {
+                return fail("no such task of this thread");
+            };
+            let title = w.threads.get(&k.child).map(|t| t.title.clone()).unwrap_or_default();
+            let effort = w.setting(&format!("effort.{}", k.child)).to_string();
+            let locked = w.setting(&crate::settings::order::thread_lock_key(&k.child)) == "on";
+            let ro = w.setting(&super::snapguard::review_key(&k.child)).to_string();
+            (k, title, effort, locked, ro)
+        };
+        if !retry_allowed(&k.state) {
+            return fail(&format!(
+                "task {id} is {} and cannot be retried (only failed or cancelled tasks can be retried)",
+                k.state
+            ));
+        }
+        let original_prompt = if !s(a, "prompt").trim().is_empty() {
+            s(a, "prompt").to_string()
+        } else {
+            let mut found = String::new();
+            if let Ok(page) = self.hub.page(&k.child, 0, 32).await {
+                let mut rows = page.rows;
+                rows.sort_by_key(|r| r.seq);
+                if let Some(first) = rows.into_iter().find(|r| r.kind == "msg" && r.role == "user" && !r.text.trim().is_empty()) {
+                    found = first.text;
+                }
+            }
+            if found.trim().is_empty() {
+                return fail("could not recover the original task prompt; pass `prompt` explicitly");
+            }
+            found
+        };
+        let retry_args = build_retry_args(a, &k, &original_prompt, &old_title, &old_effort, old_locked);
+        let (ok, mut reply) = self.tool_delegate(thread, &retry_args).await;
+        if ok {
+            if !old_ro.is_empty() {
+                if let Some(new_child) = reply.get("childThreadId").and_then(Value::as_str) {
+                    self.commit_events(vec![json!({"$":"SettingSet","key":super::snapguard::review_key(new_child),"value":old_ro,"at":now_s()})]).await;
+                }
+            }
+            if let Some(obj) = reply.as_object_mut() {
+                obj.insert("retriedFrom".into(), json!(id));
+            }
+        }
+        (ok, reply)
     }
 
     /// Task.finish.w: a child's turn ended (`ended`: completed | failed | interrupted). A completed turn that left work out keeps the task open; a failure or a stop ends it at once.
@@ -123,6 +178,57 @@ impl Agents {
             }
         }
     }
+}
+
+/// Only failed or cancelled delegated tasks can be retried via `task_retry`.
+pub fn retry_allowed(state: &str) -> bool {
+    matches!(state, "failed" | "cancelled")
+}
+
+/// Build the `delegate_task` argument object for `task_retry`, inheriting the prior task's
+/// provider/model/effort/order-lock unless explicitly overridden by the caller.
+pub fn build_retry_args(
+    a: &Value,
+    prev: &super::world::Tk,
+    prompt: &str,
+    old_title: &str,
+    old_effort: &str,
+    old_locked: bool,
+) -> Value {
+    let mut out = serde_json::Map::new();
+    out.insert("prompt".into(), json!(prompt));
+    let explicit_prov = s(a, "provider");
+    let explicit_model = s(a, "model");
+    let explicit_account = s(a, "account");
+    let explicit_effort = s(a, "effort");
+    let explicit_title = s(a, "title");
+    if !explicit_prov.is_empty() {
+        out.insert("provider".into(), json!(explicit_prov));
+    } else if explicit_account.is_empty() && !prev.provider.is_empty() {
+        out.insert("provider".into(), json!(prev.provider));
+    }
+    if !explicit_model.is_empty() {
+        out.insert("model".into(), json!(explicit_model));
+    } else if explicit_prov.is_empty() && explicit_account.is_empty() && !prev.model.is_empty() {
+        out.insert("model".into(), json!(prev.model));
+    }
+    if !explicit_effort.is_empty() {
+        out.insert("effort".into(), json!(explicit_effort));
+    } else if !old_effort.is_empty() && explicit_prov.is_empty() && explicit_model.is_empty() {
+        out.insert("effort".into(), json!(old_effort));
+    }
+    if !explicit_account.is_empty() {
+        out.insert("account".into(), json!(explicit_account));
+    }
+    if !explicit_title.is_empty() {
+        out.insert("title".into(), json!(explicit_title));
+    } else if !old_title.is_empty() {
+        out.insert("title".into(), json!(old_title));
+    }
+    if old_locked || a.get("forbid_orders").and_then(Value::as_bool) == Some(true) {
+        out.insert("forbid_orders".into(), json!(true));
+    }
+    Value::Object(out)
 }
 
 /// Startup backfill: a delegated child with no parent of its own (no ThreadParentSet, no thread.parent setting: an empty one is a detach the
@@ -274,4 +380,27 @@ mod laws {
         let mut w = world(&[]); for i in 0..70 { w.apply(&format!("{{\"$\":\"ThreadParentSet\",\"id\":\"c{i}\",\"parent\":\"c{}\",\"at\":1}}", i + 1)) }
         assert!(!w.tree_chain_ok("c0"), "a chain beyond 63 is refused"); assert!(w.tree_chain_ok("c10"), "a short one is fine"); assert!(w.tree_chain_ok("t1"));
         w.apply("{\"$\":\"ThreadParentSet\",\"id\":\"t0\",\"parent\":\"t1\",\"at\":1}"); w.apply("{\"$\":\"ThreadParentSet\",\"id\":\"t1\",\"parent\":\"t0\",\"at\":1}"); assert!(!w.tree_chain_ok("t0"), "a cycle is refused") }
+    #[test] fn retry_allowed_and_args_inherit_and_rebind() {
+        assert!(retry_allowed("failed"));
+        assert!(retry_allowed("cancelled"));
+        assert!(!retry_allowed("running"));
+        assert!(!retry_allowed("done"));
+        let prev = super::super::world::Tk {
+            parent: "t0".into(), child: "t1".into(), depth: 1, state: "failed".into(),
+            summary: "quota".into(), delivered: true, provider: "claude".into(), model: "claude-opus".into(),
+        };
+        // Default retry inherits provider, model, effort, title, and forbid_orders ratchet
+        let same = build_retry_args(&json!({"taskId": "k1"}), &prev, "route U1", "Route U1", "high", true);
+        assert_eq!(same["provider"], "claude");
+        assert_eq!(same["model"], "claude-opus");
+        assert_eq!(same["effort"], "high");
+        assert_eq!(same["title"], "Route U1");
+        assert_eq!(same["forbid_orders"], true);
+        // Switching provider mid-run drops stale model/effort from previous provider while keeping forbid_orders locked
+        let rebound = build_retry_args(&json!({"taskId": "k1", "provider": "codex", "forbid_orders": false}), &prev, "route U1", "Route U1", "high", true);
+        assert_eq!(rebound["provider"], "codex");
+        assert!(rebound.get("model").is_none(), "never mix previous provider's model onto a new provider");
+        assert!(rebound.get("effort").is_none());
+        assert_eq!(rebound["forbid_orders"], true, "forbid_orders is a one-way ratchet");
+    }
 }

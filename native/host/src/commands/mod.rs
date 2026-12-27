@@ -216,7 +216,11 @@ impl RpcHandler for Commands {
                 }
             }
                 else if method == "order.buy" { let th = p["thread"].as_str().unwrap_or(""); let get = |k: String| async move { hub.setting(&k).await.unwrap_or_default() };
-                    Ctx { buy: plan::Buy { on: get("order.enabled".into()).await != "off", buying: !get(format!("buy.{th}")).await.is_empty(), last: get(format!("buy.last.{th}")).await }, ..Default::default() } }
+                    let proj = { let mut f = self.fold.lock().await; let _ = f.sync(&hub.store); f.threads.get(th).map(|t| t.project.clone()).unwrap_or_default() };
+                    let locked = get(crate::settings::order::LOCK_KEY.into()).await == "on"
+                        || get(crate::settings::order::thread_lock_key(th)).await == "on"
+                        || (!proj.is_empty() && get(crate::settings::order::project_lock_key(&proj)).await == "on");
+                    Ctx { buy: plan::Buy { on: get("order.enabled".into()).await != "off", locked, buying: !get(format!("buy.{th}")).await.is_empty(), last: get(format!("buy.last.{th}")).await }, ..Default::default() } }
                 else if method == "order.cancel" { let th = p["thread"].as_str().unwrap_or(""); let get = |k: String| async move { hub.setting(&k).await.unwrap_or_default() };
                     let src = get(format!("buy.{th}")).await;
                     let last = if src.is_empty() { String::new() } else { get(format!("buy.last.{src}")).await };

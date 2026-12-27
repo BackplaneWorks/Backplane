@@ -18,6 +18,23 @@ fn fail(m: &str) -> (bool, Value) { (false, json!({"error":m})) }
 
 pub const OFF: &str = "Ordering is off; the person can turn it on in Settings";
 pub const NOT_BUY: &str = "only a buy thread has this tool";
+pub const LOCK_KEY: &str = "order.lock";
+pub const LOCK_PROJECT_PREFIX: &str = "order.lock.project.";
+pub const LOCK_THREAD_PREFIX: &str = "order.lock.thread.";
+pub const LOCKED: &str = "Orders and external uploads are locked (order.lock). Ask the user to unlock orders before quoting or purchasing.";
+
+pub fn project_lock_key(project: &str) -> String { format!("{LOCK_PROJECT_PREFIX}{project}") }
+pub fn thread_lock_key(thread: &str) -> String { format!("{LOCK_THREAD_PREFIX}{thread}") }
+pub fn is_lock_key(key: &str) -> bool {
+    key == LOCK_KEY || key.starts_with(LOCK_PROJECT_PREFIX) || key.starts_with(LOCK_THREAD_PREFIX)
+}
+/// True when orders and external quote uploads are locked globally, for this project, or for this thread (or its source thread).
+pub fn is_locked_with(get: impl Fn(&str) -> String, thread: &str, project: &str, source_thread: &str) -> bool {
+    get(LOCK_KEY) == "on"
+        || (!project.is_empty() && get(&project_lock_key(project)) == "on")
+        || (!thread.is_empty() && get(&thread_lock_key(thread)) == "on")
+        || (!source_thread.is_empty() && get(&thread_lock_key(source_thread)) == "on")
+}
 const QUOTE_ASKED: &str = "The person is asked on their screen whether to send these files (Send or Not now). End your turn now. Once they send, the files go to the order server and the quote is made (usually 1-2 minutes); the thread shows the person it is on its way, Backplane posts the quote here and you get a message with its total. There is nothing more for them to press: never ask them to send or approve again.";
 const STATUS_UNSENT: &str = "The files are not sent yet: Backplane's question whether to send them (Send or Not now) is open on the person's screen. Say so in a line and end your turn; you get a message once they answer.";
 const LOST: &str = "The person pressed Send, but Backplane restarted since it asked and no longer has that list of files, so nothing was sent. Call order_quote again with the same folder; they will be asked once more.";
@@ -54,16 +71,34 @@ fn ask_tool() -> Value {
             "pick":{"type":"boolean","description":"true for the list of what would be ordered: options are every board and part (as many as there are), all ticked; the person unticks what to leave out and may type more parts of the project. Their answer says what to order, what to leave out and what they added."}}), json!(["question"]))
 }
 /// Bots.order.tools: what a thread's agent is shown: none with Ordering off, a buy thread's own only in a buy thread.
-pub fn defs(on: bool, buy: bool) -> Vec<Value> {
+pub fn defs(on: bool, buy: bool) -> Vec<Value> { defs_for(on, buy, false) }
+/// Same as `defs`, omitting external quote/order upload tools (`order_quote`, `order_ask`) while `order.lock` is active.
+pub fn defs_for(on: bool, buy: bool, locked: bool) -> Vec<Value> {
     if !on { return vec![] }
-    let mut v = if buy { vec![quote_tool(), status_tool(), ask_tool(), cancel_tool()] } else { vec![] }; v.push(review_tool()); v
+    let mut v = if buy {
+        if locked { vec![status_tool(), cancel_tool()] } else { vec![quote_tool(), status_tool(), ask_tool(), cancel_tool()] }
+    } else { vec![] };
+    v.push(review_tool()); v
 }
-pub async fn listed(ag: &Arc<Agents>, thread: &str) -> Vec<Value> { let w = ag.world().await; defs(w.setting("order.enabled") != "off", !w.setting(&format!("buy.{thread}")).is_empty()) }
+pub async fn listed(ag: &Arc<Agents>, thread: &str) -> Vec<Value> {
+    let w = ag.world().await;
+    let src = w.setting(&format!("buy.{thread}")).to_string();
+    let project = w.threads.get(thread).map(|t| t.project.as_str()).unwrap_or("");
+    let locked = is_locked_with(|k| w.setting(k).to_string(), thread, project, &src);
+    defs_for(w.setting("order.enabled") != "off", !src.is_empty(), locked)
+}
 
 /// Hub.order.on / Hub.order.k: every order tool's call.
 pub async fn call(ag: &Arc<Agents>, thread: &str, name: &str, a: &Value) -> (bool, Value) {
-    let (on, buy, cwd) = { let w = ag.world().await; (w.setting("order.enabled") != "off", !w.setting(&format!("buy.{thread}")).is_empty(), w.cwd(thread)) };
+    let (on, buy, locked, cwd) = {
+        let w = ag.world().await;
+        let src = w.setting(&format!("buy.{thread}")).to_string();
+        let project = w.threads.get(thread).map(|t| t.project.as_str()).unwrap_or("");
+        let locked = is_locked_with(|k| w.setting(k).to_string(), thread, project, &src);
+        (w.setting("order.enabled") != "off", !src.is_empty(), locked, w.cwd(thread))
+    };
     if !on { return fail(OFF) }
+    if locked && matches!(name, "order_quote" | "order_ask") { return fail(LOCKED) }
     if !buy && name != "order_review" { return fail(NOT_BUY) }
     match name {
         "order_ask" => question(ag, thread, a).await,
@@ -902,5 +937,32 @@ mod tests {
         assert_eq!(probs.len(), 2, "{probs:?}");
         assert!(probs[0].contains("unknown option for pcb: stackup") && probs[0].contains("unknown option for pcb: via_fill"), "{}", probs[0]);
         assert!(probs[1].contains("file type not accepted") && probs[1].contains("Required_impedance_control.xlsx"), "{}", probs[1]);
+    }
+    #[test] fn order_lock_blocks_quote_and_ask_tools_and_never_auto_approves() {
+        assert!(is_lock_key(LOCK_KEY));
+        assert!(is_lock_key(&project_lock_key("p1")));
+        assert!(is_lock_key(&thread_lock_key("t1")));
+        assert!(!is_lock_key("order.enabled"));
+
+        let get = |active: &str| {
+            let active = active.to_string();
+            move |k: &str| if k == active { "on".to_string() } else { String::new() }
+        };
+        assert!(!is_locked_with(get(""), "t1", "p1", "src1"));
+        assert!(is_locked_with(get(LOCK_KEY), "t1", "p1", "src1"));
+        assert!(is_locked_with(get("order.lock.project.p1"), "t1", "p1", "src1"));
+        assert!(is_locked_with(get("order.lock.thread.t1"), "t1", "p1", "src1"));
+        assert!(is_locked_with(get("order.lock.thread.src1"), "t1", "p1", "src1"));
+
+        let unlocked_names: Vec<String> = defs_for(true, true, false).iter().filter_map(|t| t["name"].as_str().map(str::to_string)).collect();
+        assert!(unlocked_names.contains(&"order_quote".to_string()) && unlocked_names.contains(&"order_ask".to_string()));
+        let locked_names: Vec<String> = defs_for(true, true, true).iter().filter_map(|t| t["name"].as_str().map(str::to_string)).collect();
+        assert!(!locked_names.contains(&"order_quote".to_string()) && !locked_names.contains(&"order_ask".to_string()));
+        assert!(locked_names.contains(&"order_review".to_string()) && locked_names.contains(&"order_status".to_string()));
+
+        for t in ["order_quote", "order_ask", "order_ask.typed", "order_ask.pick", "mcp__backplane__order_quote", "mcp__backplane__order_ask"] {
+            assert!(crate::agents::world::never_auto_approve(t), "{t} must never auto-approve");
+        }
+        assert!(!crate::agents::world::never_auto_approve("order_review"));
     }
 }

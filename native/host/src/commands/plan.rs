@@ -32,7 +32,7 @@ impl Ctx {
 }
 /// What `order.buy` asks of the settings (read from the hub's model: the fold keeps only a few, and a saved fold would not know older ones).
 #[derive(Default)]
-pub struct Buy { pub on: bool, pub buying: bool, pub last: String }
+pub struct Buy { pub on: bool, pub locked: bool, pub buying: bool, pub last: String }
 /// What `order.cancel` reads from settings so it can validate quote state and clear `buy.<thread>` / `buy.last.<src>`.
 #[derive(Default)]
 pub struct CancelBuy { pub src: String, pub last: String, pub quote: String }
@@ -462,6 +462,7 @@ fn buy(f: &Fold, at: u64, id: &Value, src: &str, b: &Buy) -> Option<Plan> {
     let there = |th: &str| Some(Plan { events: vec![], reply: made(id, th), stop: None, wt: None, scratch: None, chat: None, act: None });
     let Some(t) = f.threads.get(src).filter(|t| !t.deleted) else { return no("no such thread") };
     if !b.on { return no("Ordering is off: turn it on in Settings to buy") }
+    if b.locked { return no(crate::settings::order::LOCKED) }
     if b.buying { return there(src) } // a queued click after the client went to its buy thread: it has no Buy of its own
     if buy_recent(&b.last, at) && f.threads.get(&b.last).map_or(false, |l| !l.deleted) { return there(&b.last) }
     let th = hub_id("t", at, f.n());
@@ -799,6 +800,14 @@ fn start(f: &Fold, at: u64, id: &Value, p: &Value) -> Option<Plan> {
         assert!(dismissed.events.iter().any(|e| e["$"] == "ActivityLogged" && e["summary"] == "Order dismissed"));
         let no_order = cancel_buy(&f, 200, &json!(1), "b1", &json!({}), &CancelBuy::default()).unwrap();
         assert_eq!(no_order.reply["error"], "no active order on this thread");
+    }
+    #[test] fn order_buy_is_refused_while_order_lock_is_active() {
+        let f = fold();
+        let locked = Buy { on: true, locked: true, ..Default::default() };
+        let res = go(&f, 300, &locked);
+        assert!(res.events.is_empty());
+        assert_eq!(res.reply["ok"], false);
+        assert_eq!(res.reply["error"], crate::settings::order::LOCKED);
     }
 }
 

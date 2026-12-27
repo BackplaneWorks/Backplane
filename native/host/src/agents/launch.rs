@@ -12,11 +12,14 @@ impl Agents {
         // `_launch`: the id a linked machine gave a launch it held while this one was away and may post again (its answer lost): started once
         let once = s(a, "_launch"); let once = (crate::net::far::is(thread) && !once.is_empty() && once.len() <= 64 && once.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))).then(|| format!("far.launched.{once}"));
         if let Some(k) = &once { let had = self.world().await.setting(k).to_string(); if !had.is_empty() { return (true, json!({"threadId":had,"state":"started","note":"started already"})) } }
-        let (caller, proj, default_prov, default_model, scratch_ok) = { let w = self.world().await;
+        let (caller, proj, default_prov, default_model, scratch_ok, parent_orders_locked) = { let w = self.world().await;
             let c = w.threads.get(thread).cloned();
             let asked = s(a, "project");
             let proj = if !asked.is_empty() { w.project_find(asked).or_else(|| crate::net::registry::local_id(asked)) } else { c.as_ref().map(|c| c.project.clone()) };
-            (c, proj, w.setting("agent.provider").to_string(), w.setting("agent.model").to_string(), asked.trim().eq_ignore_ascii_case("scratch")) };
+            let target_proj = proj.as_deref().unwrap_or("");
+            let locked = crate::settings::order::is_locked_with(|k| w.setting(k).to_string(), thread, target_proj, "");
+            (c, proj, w.setting("agent.provider").to_string(), w.setting("agent.model").to_string(), asked.trim().eq_ignore_ascii_case("scratch"), locked) };
+        let forbid_orders = parent_orders_locked || a.get("forbid_orders").and_then(Value::as_bool) == Some(true);
         if scratch_ok { return fail("Scratch is retired: name a project (machine_list), or ask the uberbot") }
         let Some(proj) = proj.filter(|p| !p.is_empty()) else { return fail("name an existing project (project_list shows them)") };
         // Mcp.launch.parent: a bot works across the person's projects and has no local parent; it hears from what it launched all the same
@@ -51,6 +54,7 @@ impl Agents {
         ev.extend(self.thread_account(thread, &th, &provider, chosen.as_ref(), now).await);
         if !effort.is_empty() { ev.push(json!({"$":"SettingSet","key":format!("effort.{th}"),"value":effort,"at":now})) }
         if !speed.is_empty() { ev.push(json!({"$":"SettingSet","key":format!("speed.{th}"),"value":speed,"at":now})) }
+        if forbid_orders { ev.push(json!({"$":"SettingSet","key":crate::settings::order::thread_lock_key(&th),"value":"on","at":now})) }
         if !by.is_empty() { ev.push(json!({"$":"ThreadLaunched","id":th,"by":by,"report":report,"at":now})) }
         if !parent.is_empty() { ev.push(json!({"$":"ThreadParentSet","id":th,"parent":parent,"at":now})); ev.push(json!({"$":"SettingSet","key":format!("thread.tree.{parent}"),"value":"1","at":now})) }
         let mid = hub_id("m", now, seq + 1);
@@ -62,6 +66,7 @@ impl Agents {
         let mut v = json!({"threadId":th,"parent":parent,"title":title,"provider":provider,"account":chosen.map(|c| c.label),"state":"started","note":note});
         if !effort.is_empty() || model != s(a, "model") && !s(a, "model").is_empty() { v["model"] = json!(model); v["effort"] = json!(effort) } // a loose name: what it was taken as
         if !speed.is_empty() { v["speed"] = json!(speed) }
+        if forbid_orders { v["ordersLocked"] = json!(true) }
         (true, v)
     }
 }
