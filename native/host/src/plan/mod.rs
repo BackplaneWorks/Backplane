@@ -228,11 +228,20 @@ pub fn defs() -> Vec<Value> {
 
 /// The board a call is about: `path` (a board or any file of a project), else the thread's project's board.
 async fn board_of(hub: &Arc<Hub>, thread: &str, path: &str) -> Result<String, String> {
-    let root = if !path.is_empty() { PathBuf::from(path) } else { let r = crate::files::root_of(hub, thread).await.ok_or("this thread has no project folder")?; PathBuf::from(crate::files::kicad::canonical::design_root(&r.to_string_lossy())) };
-    let base = if root.is_dir() { root.clone() } else { root.parent().map(Path::to_path_buf).unwrap_or_default() };
-    if root.extension().map_or(false, |x| x == "kicad_pcb") { return Ok(root.to_string_lossy().into_owned()) }
-    let f = crate::files::kicad::project::read(&base.to_string_lossy());
-    if f.pcb.is_empty() { Err("no KiCad board in this project".into()) } else { Ok(f.pcb) }
+    use crate::files::{kicad::{canonical, project}, reach};
+    // (looked for on a thread that may wait, once the folder has answered: files/reach.rs)
+    let root = if !path.is_empty() { path.to_string() } else {
+        let r = crate::files::root_of(hub, thread).await.ok_or("this thread has no project folder")?;
+        reach::design_root(&r.to_string_lossy()).await.map_err(|s| s.to_string())?
+    };
+    if root.ends_with(".kicad_pcb") { reach::ask(canonical::folder_of(&root)).await.map_err(|s| s.to_string())?; return Ok(root) }
+    let dir = canonical::folder_of(&root).to_string();
+    reach::apart(&dir, move || async move {
+        let root = PathBuf::from(root);
+        let base = if root.is_dir() { root } else { root.parent().map(Path::to_path_buf).unwrap_or_default() };
+        let f = project::read(&base.to_string_lossy());
+        if f.pcb.is_empty() { Err("no KiCad board in this project".into()) } else { Ok(f.pcb) }
+    }).await.map_err(|s| s.to_string())?
 }
 fn spec(pcb: &str) -> Value { crate::fab::setup::spec(pcb) }
 /// Whether the KiCad this board goes to has the plan API.
@@ -1025,7 +1034,10 @@ impl RpcHandler for Rpc {
                 // the person's switch: kept as a setting, the Plan panel of the project shown follows at once
                 let v = if p["on"] == true { "on" } else { "off" };
                 let r = hub.commit(&json!({"$": "SettingSet", "key": SETTING, "value": v, "at": crate::agents::now_s()})).await;
-                if !sv(p, "pro").is_empty() { panel::publish(hub, sv(p, "pro")).await }
+                if !sv(p, "pro").is_empty() {
+                    let (h, pro) = (hub.clone(), sv(p, "pro").to_string()); let dir = crate::files::kicad::canonical::folder_of(&pro).to_string();
+                    let _ = crate::files::reach::apart(&dir, move || async move { panel::publish(&h, &pro).await }).await; // (the setting is kept either way)
+                }
                 return vec![match r { Ok(_) => json!({"t": "reply", "id": id, "ok": true, "result": {"on": v == "on"}}), Err(e) => json!({"t": "reply", "id": id, "ok": false, "error": e.to_string()}) }]
             }
             let r = async {
