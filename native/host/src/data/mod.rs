@@ -1306,6 +1306,11 @@ async fn alone(key: SentKey) -> tokio::sync::OwnedMutexGuard<()> {
     };
     gate.lock_owned().await
 }
+/// What a `thread.create` with this clientId names its thread by, on the machine the project is on (commands/plan.rs `create`).
+fn client_key(id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(&Sha256::digest(format!("thread.create\0{id}"))[..16])
+}
 /// The entry of a message the thread's log already has (`recalled` forgets with the process): asked before anything of the send is stored, so a
 /// retry after a restart leaves no second copy of its pictures and wakes nobody it names again.
 async fn stored_entry(hub: &Arc<Hub>, thread: &str, id: &str) -> Option<Value> {
@@ -2219,19 +2224,39 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
             if !s(p, "env").is_empty() { if !matches!(s(p, "env"), "auto" | "worktree" | "local") { return Err(err("env: auto, worktree or local")) } q["env"] = p["env"].clone() }
             for k in ["title", "provider", "model"] { if !s(p, k).is_empty() { q[k] = p[k].clone() } }
             if project == crate::sidebar::CHATS && s(p, "title").is_empty() { q["title"] = json!("New chat"); }
+            // the same clientId again (the answer was lost and Start pressed once more) is the thread already made, whatever else changed; its first
+            // message has that id too. One at a time, as a message's is.
+            let client_id = Some(s(p, "clientId")).filter(|x| safe_id(x)).unwrap_or("");
+            let _alone = if client_id.is_empty() { None } else { Some(alone(sent_key(hub, "", client_id)).await) };
+            if !client_id.is_empty() {
+                let key = client_key(client_id);
+                // made here before, and now meant for a project of another machine: still that thread
+                if far_proj { if let Some(t) = hub.model().await.threads.get(&format!("tp-{key}")).filter(|t| !t.deleted) { q["project"] = json!(t.project) } }
+                q["clientKey"] = json!(key);
+            }
             let r = rpc(hub, c, "thread.create", q).await?;
             let id = r["thread"].as_str().unwrap_or("").to_string(); if id.is_empty() { return Err(err("no thread was made")) }
             let far = machines::is_far(&id);
             let runtime = if !s(p, "runtime").is_empty() { s(p, "runtime") } else if s(p, "permission") == "auto" { "full-access" } else { "approval-required" };
-            rpc(hub, c, "thread.modes", json!({"thread":id,"runtime":runtime})).await?;
-            if !s(p, "effort").is_empty() { rpc(hub, c, "thread.effort", json!({"thread":id,"effort":s(p, "effort")})).await?; }
-            if !s(p, "speed").is_empty() { rpc(hub, c, "thread.speed", json!({"thread":id,"speed":s(p, "speed")})).await?; }
+            // known: the answer says the text its first message has (`text`), so the phone can keep words changed since. Of a thread on another machine
+            // that is not known here: nothing is sent and `text` is empty, so the words stay with the person.
+            let again = r["again"] == true;
+            let first = if again && !far { stored_entry(hub, &id, client_id).await } else { None };
+            // it began already: what was chosen since stands
+            let began = first.is_some() || (again && far);
+            let mut stands = again.then(|| first.as_ref().map_or("", |e| s(e, "text")).to_string());
+            if !began {
+                rpc(hub, c, "thread.modes", json!({"thread":id,"runtime":runtime})).await?;
+                if !s(p, "effort").is_empty() { rpc(hub, c, "thread.effort", json!({"thread":id,"effort":s(p, "effort")})).await?; }
+                if !s(p, "speed").is_empty() { rpc(hub, c, "thread.speed", json!({"thread":id,"speed":s(p, "speed")})).await?; }
+            }
             // (a thread just made on a linked machine is not in the mirror yet: its first message goes straight there)
-            if has_text {
+            if has_text && !began {
                 let sent = if far {
-                    rpc(hub, c, "turn.start", json!({"thread":id,"text":s(p, "text"),"msg":format!("m{}-{}", now_ms(), hub.fresh_client())})).await.map(|_| ())
+                    let msg = if client_id.is_empty() { format!("m{}-{}", now_ms(), hub.fresh_client()) } else { client_id.to_string() };
+                    rpc(hub, c, "turn.start", json!({"thread":id,"text":s(p, "text"),"msg":msg})).await.map(|_| ())
                 } else {
-                    send_message(hub, c, &id, s(p, "text"), "", &atts, &Value::Null, &Value::Null).await.map(|_| ())
+                    send_message(hub, c, &id, s(p, "text"), client_id, &atts, &Value::Null, &Value::Null).await.map(|_| ())
                 };
                 if let Err(mut e) = sent {
                     if !e.is_object() {
@@ -2241,11 +2266,13 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
                     e["thread"] = json!(id);
                     return Err(e);
                 }
+                if again { stands = Some(s(p, "text").to_string()) } // (made by an earlier try that ended before its message: this one sent it)
             }
+            let answer = |thread: Value| { let mut a = json!({"thread":thread}); if let Some(t) = &stands { a["text"] = json!(t) } a };
             let snap = { let g = hub.model().await; ThreadSnap::capture(hub.store.path(), &g, &id) };
             let asks = open_ask_counts(hub);
-            if far { return Ok(json!({"thread":far_made_from_snap(hub, snap.as_ref(), &id, project, s(p, "title"))})) }
-            snap.map(|s| json!({"thread":thread_json_from_snap(hub, &id, &s, &asks)})).ok_or_else(|| err("no thread was made"))
+            if far { return Ok(answer(far_made_from_snap(hub, snap.as_ref(), &id, project, s(p, "title")))) }
+            snap.map(|s| answer(thread_json_from_snap(hub, &id, &s, &asks))).ok_or_else(|| err("no thread was made"))
         }
         "message.send" => Ok(json!({"entry":send_message(hub, c, s(p, "thread"), s(p, "text"), s(p, "clientId"), p.get("attachments").unwrap_or(&Value::Null), p.get("voice").unwrap_or(&Value::Null), p.get("replyTo").unwrap_or(&Value::Null)).await?})),
         "attachment.get" => attachment_get(hub, p),
