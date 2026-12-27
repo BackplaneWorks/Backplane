@@ -216,6 +216,13 @@ mod tests {
         fn order_enabled(&self) -> bool { true } fn estimates_on(&self) -> bool { true }
     }
     impl Facts for Acct { fn title_of(&self, _: &str) -> String { "T".into() } fn root_of(&self, _: &str) -> String { "/w/r".into() } }
+    #[test] fn stop_ends_the_turn_it_was_pressed_in_and_no_other() {
+        let f = Acct(M { exists: T, running: true });
+        let stops = |value: &str| dispatch(&f, &params("interrupt", value, session())).is_some_and(|d| d.cmds.iter().any(|c| c["text"].as_str().unwrap_or("").contains("turn.interrupt")));
+        assert!(stops(T), "the thread on show");
+        assert!(stops(""), "an older window does not name it");
+        assert!(!stops("t1700000009-9"), "pressed in another hub's thread, before the window moved to this hub");
+    }
     #[test] fn a_thread_bound_to_an_account_carries_the_binding_first() {
         let f = Acct(M { exists: T, running: false });
         let d = dispatch(&f, &params("interrupt", "", session())).unwrap();

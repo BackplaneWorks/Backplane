@@ -191,6 +191,12 @@ pub fn drop_hub(list: &[Hub], key: &str) -> Option<(Vec<Hub>, bool)> {
 /// A row of the Hubs page and of the picker's menu, decided here.
 #[derive(Debug, PartialEq, Clone)]
 pub struct Entry { pub key: String, pub label: String, pub in_use: bool, pub can_forget: bool, /** the home hub */ pub home: bool, /** connected to now: the one in use, or the home while that cannot be reached */ pub on: bool }
+/// The addresses (host:port) of the hubs on the list that are not the one in use (`key`).
+pub fn others(list: &[Hub], key: &str) -> Vec<String> {
+    let at = |h: &Hub| crate::pairing::host_port(if h.origin.is_empty() { "http://127.0.0.1:3799" } else { &h.origin }).0;
+    let here = list.iter().find(|h| h.key == key).map(at);
+    list.iter().filter(|h| h.key != key).map(at).filter(|a| Some(a) != here.as_ref()).collect()
+}
 /// The rows with the hub connected to now (`on_home`: the home's key while the client failed over to it).
 pub fn entries_on(list: &[Hub], on_home: Option<&str>) -> Vec<Entry> {
     list.iter().enumerate().map(|(i, h)| Entry { key: h.key.clone(), label: h.label(), in_use: i == 0, can_forget: !h.is_local(), home: h.home, on: on_home.map_or(i == 0, |k| k == h.key) }).collect()

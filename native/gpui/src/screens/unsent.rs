@@ -46,6 +46,8 @@ pub struct Unsent {
     pub items: Vec<Item>,
     path: Option<PathBuf>,
     seq: u64,
+    /** the addresses of the other hubs this window knows (`hubs::others`): a message written for one of them is not sent to this one */
+    pub others: Vec<String>,
     /** the connection has its hub's greeting (requests go out) */
     pub live: bool,
     /** rooms: the file is written by its own thread */
@@ -97,6 +99,11 @@ pub fn shown(text: &str) -> (&str, Vec<Value>) {
 }
 
 impl Item {
+    /// Whether its thread or room is one of these hubs' (the window's key names the hub: `http://<host:port>|<id>`). An address nobody knows any
+    /// more is not theirs: a hub that moved to another address still gets what was written for it.
+    fn of_any(&self, hubs: &[String]) -> bool {
+        self.room.as_deref().unwrap_or(&self.thread).rsplit_once('|').is_some_and(|(h, _)| hubs.contains(&crate::pairing::host_port(h).0))
+    }
     /// Its text; for a room post of pictures only, their numbers.
     fn words(&self) -> String {
         if !self.text.is_empty() || self.attachments.is_empty() { return self.text.clone(); }
@@ -206,7 +213,8 @@ impl Unsent {
     /// The next to send now (connected): the oldest not refused, when none is on its way. It is marked on its way.
     pub fn next(&mut self) -> Option<Item> {
         if self.items.iter().any(|x| x.out) { return None; }
-        let i = self.items.iter_mut().find(|x| x.why.is_empty())?;
+        let others = &self.others;
+        let i = self.items.iter_mut().find(|x| x.why.is_empty() && !x.of_any(others))?;
         i.out = true;
         let r = i.clone();
         self.save();
@@ -421,6 +429,20 @@ mod tests {
         u.answered(&c, false, "unknown thread"); assert_eq!(u.rows("t2")[0]["text"], "other (unknown thread)"); assert!(u.next().is_none(), "a refused one is not sent again");
         assert_eq!(u.rows("t2")[0]["buttons"][0]["action"], "u-retry", "refused row offers Retry");
         let again = Unsent::open(f); assert_eq!(again.items.len(), 1, "kept on disk"); assert_eq!(again.items[0].why, "unknown thread");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test] fn a_message_for_another_hub_stays_and_does_not_hold_up_this_hubs() {
+        let dir = crate::tmp::dir("unsent-other"); let mut u = Unsent::open(dir.join("u.json"));
+        let a = u.push("http://10.0.0.1:3799|ta", "for A", 5); let room = u.push_room("http://10.0.0.1:3799|ra", "post for A", vec![], 5);
+        let b = u.push("http://10.0.0.2:3799|tb", "for B", 5); let moved = u.push("http://10.0.0.9:3799|tb", "B under an address it had", 5); let bare = u.push("tb", "no hub named", 5);
+        u.others = vec!["10.0.0.1:3799".into()];
+        let sent: Vec<String> = std::iter::from_fn(|| { let i = u.next()?; u.answered(&i.msg, true, ""); Some(i.msg) }).collect();
+        assert_eq!(sent, [b, moved, bare]);
+        assert_eq!(u.items.iter().map(|i| (i.msg.as_str(), i.why.as_str())).collect::<Vec<_>>(), [(a.as_str(), ""), (room.as_str(), "")], "they wait, and nobody refused them");
+        assert_eq!(u.rows("http://10.0.0.1:3799|ta")[0]["tag"], "Unsent");
+        u.others = vec!["10.0.0.2:3799".into()];
+        assert_eq!(u.next().unwrap().msg, a, "back on A it goes by itself");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

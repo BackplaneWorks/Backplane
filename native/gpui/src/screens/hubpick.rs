@@ -37,64 +37,91 @@ fn resolve_target_with(
         }
     }
 }
+/// The client failed over to the home hub (`home`: its key), or came back to the chosen one: from here on the window uses that hub's files and
+/// addresses, as after a choice of the person. The worker sends nothing to the hub before it has the answer, `Command::Moved`.
+pub fn moved(this: &mut Backplane, home: Option<String>, ws: String, token_file: std::path::PathBuf, paired: bool, cx: &mut Context<Backplane>) {
+    let chosen = this.hubs.first().map(|h| h.key.clone()).unwrap_or_default();
+    let prev = this.screens.offers.on_home.take().unwrap_or_else(|| chosen.clone());
+    let new = home.clone().unwrap_or(chosen);
+    this.screens.offers.on_home = home;
+    use_hub(this, &prev, &new, &ws, &token_file, paired, cx);
+    // The worker empties the channel while it waits, so a full one has room in a moment.
+    if let Err(e) = this.tx.try_send(crate::hub::Command::Moved) {
+        let (tx, answer) = (this.tx.clone(), e.into_inner());
+        cx.background_executor().spawn(async move { let _ = tx.send(answer).await; }).detach();
+    }
+    cx.notify();
+}
+/// Everything the window keeps for one hub (`prev`) is written and left, and `new`'s is opened: messages not sent yet, drafts, the saved place, the
+/// addresses of uploads and pictures. One step for the person's own switch and for the failover, so neither can forget a part.
+fn use_hub(this: &mut Backplane, prev: &str, new_key: &str, ws: &str, token_file: &std::path::Path, paired: bool, cx: &mut Context<Backplane>) {
+    if !prev.is_empty() && this.data.is_object() {
+        let mut previous = this.data.take();
+        if let Some(thread) = previous.get_mut("thread") {
+            super::history::release_pages(thread);
+        }
+        this.screens.offers.hub_cache.keep_snapshot(prev.to_string(), previous, 2 << 20);
+    }
+    this.thread_cache = Default::default();
+    crate::viewers::kicad_pane::release_all();
+    this.screens.drafts.flush();
+    this.screens.unsent_rooms.flush();
+    // Retarget every per-hub HTTP target, credential-beside file, and watcher so attachments,
+    // images, improvements, drafts, place and hubbar all follow the new hub (no leak to the old hub).
+    let new_target = crate::screens::attach::Target::from(ws, token_file);
+    let drafts_path = crate::screens::place::beside_credential(token_file, "gpui-drafts.json");
+    let saved_drafts = crate::screens::drafts::load(&drafts_path);
+    // The previous socket can already have a page reply in the UI queue.
+    this.screens.files.pdf.disconnect();
+    this.screens.attacher.show("");
+    this.screens.attacher = super::attach::Attacher::new(new_target.clone());
+    this.screens.browser = None;
+    this.screens.browser_kept.clear();
+    this.screens.browser_tabs.clear();
+    this.screens.browser_drive.clear();
+    this.screens.browser_teach.clear();
+    this.screens.images = Default::default();
+    crate::screens::place::retarget(token_file);
+    this.screens.drafts.retarget(drafts_path.clone(), saved_drafts.clone());
+    this.drafts = saved_drafts;
+    this.screens.imp.retarget(&drafts_path, new_target.clone());
+    this.screens.unsent = crate::screens::unsent::Unsent::open(drafts_path.with_file_name("gpui-unsent.json"));
+    this.screens.unsent_rooms = crate::screens::unsent::Unsent::open_rooms(drafts_path.with_file_name("gpui-unsent-rooms.json"));
+    crate::screens::hubbar::watch(cx, new_target, token_file);
+    this.paired = paired;
+    this.screens.elsewhere = hubs::elsewhere(ws);
+    this.hub_upd_ready = false;
+    this.screens.hubbar.snapshot = false;
+    this.error.clear();
+    this.note.clear();
+    super::sound::reset();
+    if let Some(cached) = this.screens.offers.hub_cache.take(new_key) {
+        this.data = cached;
+        this.selected = super::attach::raw_id(this.data["thread"]["id"].as_str().unwrap_or("")).to_string();
+        this.ui_epoch += 1;
+    } else {
+        this.data = serde_json::Value::Null;
+        this.selected.clear();
+    }
+    // The box shows this hub's draft: the words in it were for the other hub's thread, whose file has them. (Over a project's page they are the page's.)
+    if this.project_page.is_none() {
+        let draft = this.drafts.get(&this.selected).cloned().unwrap_or_default();
+        this.screens.pending_draft = None;
+        this.input.update(cx, |i, cx| i.set(draft, cx));
+    }
+    /* i18n-ok: connection status, compared with Connected; drawn through trs */ this.status = "Connecting…".into();
+}
 /// Switch to the first hub in `this.hubs` in-process (zero OS relaunch) with 0 ms cached paint when
 /// returning to a previously visited hub; falls back to `restart` only when a local hub must be launched.
 fn switch_hub(this: &mut Backplane, prev_key: &str, cx: &mut Context<Backplane>) {
     if this.pair.is_none() {
         if let Some((ws, token_file, paired)) = resolve_target(&this.hubs) {
             let new_key = this.hubs.first().map(|h| h.key.clone()).unwrap_or_default();
-            if !prev_key.is_empty() && this.data.is_object() {
-                let mut previous = this.data.take();
-                if let Some(thread) = previous.get_mut("thread") {
-                    super::history::release_pages(thread);
-                }
-                this.screens.offers.hub_cache.keep_snapshot(prev_key.to_string(), previous, 2 << 20);
-            }
-            this.thread_cache = Default::default();
-            crate::viewers::kicad_pane::release_all();
-            this.screens.drafts.flush();
-            this.screens.unsent_rooms.flush();
-            // Retarget every per-hub HTTP target, credential-beside file, and watcher so attachments,
-            // images, improvements, drafts, place and hubbar all follow the new hub (no leak to the old hub).
-            let new_target = crate::screens::attach::Target::from(&ws, &token_file);
-            let drafts_path = crate::screens::place::beside_credential(&token_file, "gpui-drafts.json");
-            let saved_drafts = crate::screens::drafts::load(&drafts_path);
-            // The previous socket can already have a page reply in the UI queue.
-            this.screens.files.pdf.disconnect();
-            this.screens.attacher.show("");
-            this.screens.attacher = super::attach::Attacher::new(new_target.clone());
-            this.screens.browser = None;
-            this.screens.browser_kept.clear();
-            this.screens.browser_tabs.clear();
-            this.screens.browser_drive.clear();
-            this.screens.browser_teach.clear();
-            this.screens.images = Default::default();
-            crate::screens::place::retarget(&token_file);
-            this.screens.drafts.retarget(drafts_path.clone(), saved_drafts.clone());
-            this.drafts = saved_drafts;
-            this.screens.imp.retarget(&drafts_path, new_target.clone());
-            this.screens.unsent = crate::screens::unsent::Unsent::open(drafts_path.with_file_name("gpui-unsent.json"));
-            this.screens.unsent_rooms = crate::screens::unsent::Unsent::open_rooms(drafts_path.with_file_name("gpui-unsent-rooms.json"));
-            crate::screens::hubbar::watch(cx, new_target, &token_file);
-            this.paired = paired;
-            this.screens.elsewhere = hubs::elsewhere(&ws);
-            this.hub_upd_ready = false;
+            let prev = this.screens.offers.on_home.take().unwrap_or_else(|| prev_key.to_string()); // what is on show is the home hub's while it is in use
+            use_hub(this, &prev, &new_key, &ws, &token_file, paired, cx);
             if crate::selfupdate::switch_hub(paired && !hubs::is_loopback(&ws), &new_key) {
                 this.ensure_app_updates(cx);
             }
-            this.screens.offers.on_home = None;
-            this.screens.hubbar.snapshot = false;
-            this.error.clear();
-            this.note.clear();
-            super::sound::reset();
-            if let Some(cached) = this.screens.offers.hub_cache.take(&new_key) {
-                this.data = cached;
-                this.ui_epoch += 1;
-            } else {
-                this.data = serde_json::Value::Null;
-                this.selected.clear();
-            }
-            /* i18n-ok: connection status, compared with Connected; drawn through trs */ this.status = "Connecting…".into();
             note("switch", &new_key);
             let _ = this.tx.try_send(crate::hub::Command::SwitchHub(ws, token_file, paired));
             cx.notify();
