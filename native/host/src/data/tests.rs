@@ -2512,7 +2512,8 @@ async fn bench_sidebar_sections_subcaches_and_pack() {
 impl SlowDisk { fn hold(&self, on: bool) { *self.held.lock().unwrap() = on; self.go.notify_all(); } }
 struct Slowly(Arc<SlowDisk>);
 impl crate::api::Transform for Slowly {
-    fn before_commit(&self, _f: u64, e: Vec<Value>) -> Vec<Value> { let mut h = self.0.held.lock().unwrap(); while *h { h = self.0.go.wait(h).unwrap() } e }
+    // (`block_in_place`: the writer waits for a real disk off the runtime's threads. One that waits on such a thread can be the only one that listens to the sockets)
+    fn before_commit(&self, _f: u64, e: Vec<Value>) -> Vec<Value> { tokio::task::block_in_place(|| { let mut h = self.0.held.lock().unwrap(); while *h { h = self.0.go.wait(h).unwrap() } }); e }
     fn commit_failed(&self, _s: u64) {}
 }
 struct Page;
