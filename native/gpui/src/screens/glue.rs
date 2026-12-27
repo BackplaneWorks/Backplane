@@ -205,9 +205,25 @@ impl Backplane {
             if let Ok(Ok(Some(paths))) = rx.await { let _ = weak.update(cx, |this, cx| this.attach_event(&ComposerEvent::Files(paths), cx)); }
         }).detach();
     }
+    /// On the list after a refused thread: what the person edits there is kept as that thread's draft, as it was while the thread was open. True when
+    /// the box holds such an edit.
+    fn keep_list_edit(&mut self, text: &str) -> bool {
+        let Some(list) = self.refused_list.as_mut() else { return false };
+        if let Some(draft) = list.keep(&mut self.drafts, text) { self.screens.drafts.set(&list.thread, &draft); }
+        list.edited(text)
+    }
+    /// The list after a refused thread is left, or its hub is: None when the window was not on one, else whether the person had edited the words there.
+    pub(crate) fn leave_refused_list(&mut self, cx: &App) -> Option<bool> {
+        let text = self.input.read(cx).content.to_string();
+        let edited = self.keep_list_edit(&text);
+        self.refused_list.take()?;
+        self.screens.drafts.kick();
+        Some(edited)
+    }
     /// The composer's text changed: keep it as this thread's draft (written in the background) and tell the hub,
     /// which decides the popup rows (`thread.skills`) from it. True when the text really changed.
     pub(crate) fn draft_changed(&mut self, text: &str) -> bool {
+        self.keep_list_edit(text);
         if self.drafts.get(&self.selected).map_or(text.is_empty(), |d| d == text) { return false; }
         let old = self.drafts.get(&self.selected).cloned().unwrap_or_default(); self.voice_typed(&old, text);
         if box_thread(&self.selected, self.project_page.is_some()).is_empty() { return true; }
@@ -347,9 +363,9 @@ impl Backplane {
         // every picture names the thread on screen, so an upload that ends later is reported only if it is still the one shown (a bot's chat is opened by its row, which never goes through thread_switch)
         if !self.room_pictures() && !selected.is_empty() { self.screens.attacher.show(selected); }
         let box_now = self.input.read(cx).content.to_string();
-        // A link skips select_id. After a refusal the old draft was already saved, including
-        // its image marks. Restore only the destination's draft, even when it is blank.
-        let next = if std::mem::take(&mut self.on_refused_list) && self.project_page.is_none() {
+        // A link skips select_id. After a refusal the words are saved under the thread left: the original with
+        // its image marks, or what the person made of it. Restore only the destination's draft, even when it is blank.
+        let next = if self.leave_refused_list(cx).is_some() {
             Some(self.drafts.get(selected).cloned().unwrap_or_default())
         } else {
             super::drafts::on_picture(&mut self.drafts, &self.selected, selected, &box_now, self.project_page.is_some())

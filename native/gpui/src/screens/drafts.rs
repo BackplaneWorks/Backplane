@@ -70,6 +70,23 @@ pub fn list_words(map: &HashMap<String, String>, words: &str) -> Option<String> 
     Some(match map.get(LIST).filter(|had| !had.trim().is_empty()) { Some(had) => format!("{words}\n\n{had}"), None => words.to_string() })
 }
 
+/// The list after a refused thread: whose words the box still holds, and how they were left there (without the marks of the thread's pictures).
+pub struct RefusedList { pub thread: String, left: String, /** the thread's saved draft from before an edit on the list took its place */ original: Option<String> }
+impl RefusedList {
+    pub fn new(thread: &str, left: &str) -> Self { Self { thread: raw_id(thread).to_string(), left: left.to_string(), original: None } }
+    /// An emptied box is no edit: Send empties it too.
+    pub fn edited(&self, text: &str) -> bool { !text.trim().is_empty() && text != self.left }
+    /// Puts the edited text in `map` as the thread's draft, or its original back once the box holds no edit. The draft to write, None when nothing changed.
+    pub fn keep(&mut self, map: &mut HashMap<String, String>, text: &str) -> Option<String> {
+        let now = map.get(&self.thread).cloned().unwrap_or_default();
+        let next = if self.edited(text) { text.to_string() } else { self.original.take()? };
+        if self.edited(text) && self.original.is_none() { self.original = Some(now.clone()); }
+        if next == now { return None }
+        if next.is_empty() { map.remove(&self.thread); } else { map.insert(self.thread.clone(), next.clone()); }
+        Some(next)
+    }
+}
+
 /// A hub picture named `selected` as the active thread (startup, or a hub-driven switch such as opening a bot):
 /// returns `Some(next_box_text)` when the composer box must be updated, or `None` when it stays as is.
 pub fn on_picture(map: &mut HashMap<String, String>, prev: &str, selected: &str, box_now: &str, page_open: bool) -> Option<String> {
