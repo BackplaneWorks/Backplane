@@ -1465,7 +1465,7 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
     let effort_s = get_p(&mut kbuf, "effort.", id);
     let budget_on = crate::agents::budget::enabled(get_s(crate::agents::budget::ENABLED_KEY));
     let budget_thread_s = if budget_on {
-        get_p(&mut kbuf, "budget.thread.", id)
+        get_p(&mut kbuf, crate::agents::budget::THREAD_PRE, id)
     } else {
         ""
     };
@@ -2050,6 +2050,24 @@ mod tests {
         assert_eq!(anth_sonnet["windows"].as_array().unwrap().len(), 1);
     }
 
+    #[test]
+    fn the_usage_sheet_shows_the_limit_the_thread_was_given() {
+        use crate::agents::budget;
+        let mut st = State::new();
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/home/user/p1","at":1}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T","at":2}));
+        // set as `thread.budget` sets it, and read again each time: the sheet's cache has to follow
+        for (key, value, limit, default) in [
+            (budget::DEFAULT_KEY.to_string(), "5", "$5", true),
+            (budget::thread_key("t1"), "10", "$10", false),
+            (budget::thread_key("t1"), "off", "Unlimited", false),
+            (budget::thread_key("t1"), "", "$5", true),
+        ] {
+            st.apply(&json!({"$":"SettingSet","key":key,"value":value,"at":3}));
+            let b = usage(&st, "t1", 10)["budget"].clone();
+            assert_eq!((b["limit"].as_str(), b["isDefault"].as_bool()), (Some(limit), Some(default)), "{key}={value}: {b}");
+        }
+    }
     #[test]
     fn usage_and_chip_patches_match_a_full_build() {
         let now: u64 = 1_794_175_600;
