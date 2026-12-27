@@ -361,13 +361,13 @@ impl View {
 #[cfg(test)] mod older_tests { use super::*;
     #[test] fn a_hub_that_does_not_answer_is_away_since_it_went_and_not_since_the_last_try() {
         let t0 = tokio::time::Instant::now(); let at = |ms: u64| t0 + Duration::from_millis(ms);
-        let gone = down_since(None, Some(t0), at(60_000)); assert_eq!(gone, at(60_000), "it was up for a minute");
+        /* i18n-ok: test */ let gone = down_since(None, Some(t0), at(60_000)); assert_eq!(gone, at(60_000), "it was up for a minute");
         let (mut down, mut now) = (gone, 60_000);
         while now < 90_000 { now += 5_010; down = down_since(Some(down), None, at(now)); } // each try gives up after five seconds
-        assert_eq!(down, gone); assert!(at(now) - down >= crate::hubs::FAILOVER_AFTER, "so the home hub takes over");
-        assert_eq!(down_since(Some(down), Some(at(now)), at(now + 300)), gone, "greeted and gone at once: still away");
-        assert_eq!(down_since(Some(down), Some(at(now)), at(now + 9_000)), at(now + 9_000), "it was back for a while");
-        assert_eq!(down_since(None, None, at(7)), at(7), "asleep at the start");
+        /* i18n-ok: test */ assert_eq!(down, gone); assert!(at(now) - down >= crate::hubs::FAILOVER_AFTER, "so the home hub takes over");
+        /* i18n-ok: test */ assert_eq!(down_since(Some(down), Some(at(now)), at(now + 300)), gone, "greeted and gone at once: still away");
+        /* i18n-ok: test */ assert_eq!(down_since(Some(down), Some(at(now)), at(now + 9_000)), at(now + 9_000), "it was back for a while");
+        /* i18n-ok: test */ assert_eq!(down_since(None, None, at(7)), at(7), "asleep at the start");
     }
     #[test] fn a_hub_the_window_comes_back_to_opens_where_it_was_left() {
         let cfg = test_config(); let mut a = View::fresh(&cfg);
@@ -375,10 +375,10 @@ impl View {
         a.session["drafts"] = json!({"@att:ta": "/a/k1-red.png", "@reply:ta": "m7", "ta": "words", "@view.at": "x"});
         let mut back = View::fresh(&cfg); back.stand_on(Some(&a.left()));
         assert_eq!((&back.target, &back.session["sel"]), (&a.target, &json!("ta")));
-        assert_eq!(back.session["drafts"], json!({"@att:ta": "/a/k1-red.png", "@reply:ta": "m7"}), "its files wait above the box again; the words are the window's drafts");
+        /* i18n-ok: test */ assert_eq!(back.session["drafts"], json!({"@att:ta": "/a/k1-red.png", "@reply:ta": "m7"}), "its files wait above the box again; the words are the window's drafts");
         a.target = json!({"kind": "bot", "id": "b1"});
         let mut back = View::fresh(&cfg); back.session["sel"] = json!("tb"); back.stand_on(Some(&a.left()));
-        assert_eq!(back.session["sel"], "tb", "a bot's chat keeps its thread");
+        /* i18n-ok: test */ assert_eq!(back.session["sel"], "tb", "a bot's chat keeps its thread");
         let mut new = View::fresh(&cfg); new.stand_on(None); assert_eq!(new.target["kind"], "recent");
     }
     #[test] fn a_press_made_on_one_hub_never_goes_to_the_hub_the_connection_moves_to() {
@@ -388,18 +388,18 @@ impl View {
                 let (tx, mut rx) = mpsc::channel(16); let (ev_tx, ev_rx) = async_channel::unbounded();
                 let cfg = Config { hub: "ws://b:3799".into(), token_file: PathBuf::from("/x/b.token"), paired: true, ..test_config() };
                 let press = |v: &str| Command::Action("setting".into(), v.into());
-                let mut queued: VecDeque<Command> = [press("while it was away"), Command::Draft("words for A".into()), Command::Select("ta".into())].into();
-                tx.send(press("not taken out yet")).await.unwrap();
+                /* i18n-ok: test */ let mut queued: VecDeque<Command> = [press("while it was away"), Command::Draft("words for A".into()), Command::Select("ta".into())].into();
+                /* i18n-ok: test */ tx.send(press("not taken out yet")).await.unwrap();
                 let want = home.clone();
                 let window = async {
                     let Ok(Event::Moved(h, ws, token, paired)) = ev_rx.recv().await else { panic!("the window is told first") };
                     assert_eq!((h, ws.as_str(), token, paired), (want, "ws://b:3799", PathBuf::from("/x/b.token"), true));
-                    tx.send(press("before the window drew it")).await.unwrap();
-                    tx.send(Command::Moved).await.unwrap(); tx.send(press("on this hub")).await.unwrap();
+                    /* i18n-ok: test */ tx.send(press("before the window drew it")).await.unwrap();
+                    /* i18n-ok: test */ tx.send(Command::Moved).await.unwrap(); tx.send(press("on this hub")).await.unwrap();
                 };
                 let (end, ()) = tokio::join!(change_over(home, &cfg, &mut queued, &mut rx, &ev_tx), window);
                 assert!(end.is_none() && queued.is_empty());
-                assert!(matches!(rx.try_recv(), Ok(Command::Action(_, v)) if v == "on this hub"), "only what was pressed after the move is left");
+                /* i18n-ok: test */ assert!(matches!(rx.try_recv(), Ok(Command::Action(_, v)) if v == "on this hub"), "only what was pressed after the move is left");
                 assert!(rx.try_recv().is_err());
             }
             // the person chooses a hub while it moves: the choice counts
