@@ -277,6 +277,12 @@ pub struct Attacher {
 impl Attacher {
     pub fn new(target: Option<Target>) -> Self { Self { scroll: ScrollHandle::new(), visible_count: Default::default(), target, previews: Previews::default(), current: Arc::default(), batches: vec![], removing: vec![] } }
     pub fn show(&self, thread: &str) { if let Ok(mut c) = self.current.lock() { *c = raw_id(thread).to_string(); } }
+    /// The hub will not list the uploaded file `path`: nothing waits for it any longer.
+    pub fn give_up(&mut self, path: &str) {
+        for b in &self.batches { b.paths.lock().unwrap().retain(|p| p != path); }
+        self.batches.retain(Batch::active);
+        self.previews.detach(path);
+    }
     /// Whether something can be attached to `thread` now; Err is a sentence for the error line.
     pub fn ready(&self, thread: &str) -> Result<(), String> {
         if self.target.is_none() { return Err(crate::i18n::trs("Attachments need a hub on plain http://; this one is not.")); }
@@ -487,6 +493,12 @@ mod tests {
         let save = super::super::images::Save { img: previews.get(file).unwrap().thumb, name: "a".into(), src: Some((t.clone(), url.into())), shrunk: true, sent: true };
         assert!(images.original(&save).unwrap().bytes == sent, "saved and enlarged as it was pasted");
         assert_eq!(asked.load(Relaxed), 0, "requests after the upload");
+    }
+    #[test] fn a_file_the_hub_will_not_list_does_not_hold_up_the_box() {
+        let mut a = Attacher::new(None);
+        for p in ["/a.png", "/b.png"] { a.batches.push(Batch { thread: "t1".into(), at: 0, draft: String::new(), paths: Arc::new(Mutex::new(vec![p.into()])), going: Default::default() }); }
+        a.give_up("/a.png"); assert_eq!(a.batches.len(), 1); assert!(a.batches[0].active());
+        a.give_up("/b.png"); assert!(a.batches.is_empty());
     }
     #[test] fn a_failed_upload_leaves_no_picture_behind() {
         let (tx, _rx) = tokio::sync::mpsc::channel(8);

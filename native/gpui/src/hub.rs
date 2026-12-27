@@ -160,6 +160,8 @@ struct View {
     /// When the hub greeted this connection; the reconnect loop takes it at the connection's end (reconnect.rs).
     greeted:Option<std::time::Instant>,
     follow:Follow,
+    /// The files that wait above the box and the hub has not confirmed on this connection.
+    ends:crate::screens::attach_ends::Ends,
 }
 /// A connection's watch (the board, schematic or 3D page the hub draws for it) ends with it. The hub sends the order to watch again with a
 /// connection's first picture, unless the session's mark `@view.at` says that is done: kept over a reconnect it was, and no save showed until the
@@ -218,10 +220,10 @@ impl View {
     fn new(config:&Config)->Self {let mut v=Self::fresh(config);let reopen=crate::local::Local::load().default_view!="list"; let saved_view=crate::screens::place::take_view(); if let (true,Some((target,session)))=(reopen,saved_view){v.target=target;v.session=crate::screens::place::opened_session(&session,millis());v.restored=Restore::First;}v}
     fn fresh(config:&Config)->Self {Self {launcher:config.launched,restored:Restore::None,saved:None,drawn:false,rpcs:BTreeMap::new(),asks:BTreeMap::new(),hub:crate::pairing::http_of(&config.hub),cid:note_cid(format!("gpui-{}-{}",std::process::id(),millis())),
         greeting:Value::Null,target:json!({"kind":"recent","id":""}),session:json!({"sel":"","rid":millis(),"drafts":{},"open":{},"adding":false,"panel":false,"info":{}}),
-        view_id:String::new(),revision:0,next:(1_u64<<47)+millis(),pending:HashMap::new(),outgoing:HashMap::new(),rpc_names:BTreeMap::new(),dirty:false,controls:HashMap::new(),sent:BTreeMap::new(),paging:None,want_pages:VecDeque::new(),older_on:false,older_reqs:Default::default(),send_reqs:Default::default(),draft_reqs:Default::default(),as_drawn:Default::default(),greeted:None,follow:Follow::default(),req_draft:BTreeMap::new(),offered:BTreeMap::new(),bases:delta::Bases::default()}}
+        view_id:String::new(),revision:0,next:(1_u64<<47)+millis(),pending:HashMap::new(),outgoing:HashMap::new(),rpc_names:BTreeMap::new(),dirty:false,controls:HashMap::new(),sent:BTreeMap::new(),paging:None,want_pages:VecDeque::new(),older_on:false,older_reqs:Default::default(),send_reqs:Default::default(),draft_reqs:Default::default(),as_drawn:Default::default(),greeted:None,follow:Follow::default(),ends:Default::default(),req_draft:BTreeMap::new(),offered:BTreeMap::new(),bases:delta::Bases::default()}}
     fn reset_connection(&mut self) {
         self.pending.clear();self.outgoing.clear();self.rpc_names.clear();self.rpcs.clear();self.asks.clear();self.controls.clear();self.offered.clear();self.sent.clear();self.req_draft.clear();self.bases.clear();self.view_id.clear();self.greeting=Value::Null;self.paging=None;self.want_pages.clear();self.older_on=false;self.older_reqs.clear();self.send_reqs.clear();self.draft_reqs.clear();self.as_drawn.clear();
-        self.follow.lost(std::time::Instant::now());forget_watch(&mut self.session);
+        self.follow.lost(std::time::Instant::now());forget_watch(&mut self.session);self.ends.lost(&self.session);
     }
     /// A command of the hub's is about to go out: what it does to the watch. False: it waits (`hold`). `thread`: the picture the command came with (None: it
     /// was not drawn); a layout's tiles are bound to their sources from it, when the watch goes out.
@@ -850,6 +852,62 @@ impl View {
             server.await.unwrap();
         });
     }
+    /// A picture above the box when the line drops: the next connection, which knows of none, is told of it before the message that waited goes out,
+    /// again when it refuses the first time, and the window is told which one stays drawn meanwhile.
+    #[test] fn a_picture_above_the_box_outlives_the_connection() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let tok = TempToken::new("attach-again");
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let srv_hub = format!("http://127.0.0.1:{port}");
+            let server = tokio::spawn(async move {
+                let reply = |req: &Value, listed: &str| {
+                    let Message::Text(t) = view_reply(req, &srv_hub, json!({"thread": {"id": "t1"}})) else { panic!() };
+                    let mut v: Value = serde_json::from_str(&t).unwrap(); v["result"]["session"]["drafts"] = json!({"@att:t1": listed});
+                    Message::Text(v.to_string().into())
+                };
+                let greet = || Message::Text(json!({"t":"view","version":1,"renderer":"mobile","generation":"1","epoch":"e1"}).to_string().into());
+                let (tcp, _) = listener.accept().await.unwrap(); let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap(); ws.send(greet()).await.unwrap();
+                loop {
+                    let req = next_req(&mut ws).await.unwrap(); let end = req["p"]["action"] == "attach-end";
+                    if req["m"].as_str().is_some_and(|m| m.starts_with("view.")) { ws.send(reply(&req, if end { "/a.png" } else { "" })).await.unwrap(); }
+                    if end { break }
+                }
+                drop(ws);
+                let (tcp, _) = listener.accept().await.unwrap(); let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap(); ws.send(greet()).await.unwrap();
+                let mut asked = Vec::new();
+                while asked.last().is_none_or(|a| a != "send") {
+                    let req = next_req(&mut ws).await.unwrap();
+                    match req["m"].as_str().unwrap_or("") {
+                        "view.open" => { asked.push("open".to_string()); ws.send(reply(&req, "")).await.unwrap() }
+                        "view.action" => {
+                            let action = req["p"]["action"].as_str().unwrap().to_string();
+                            if action == "attach-end" { assert_eq!(serde_json::from_str::<Value>(req["p"]["value"].as_str().unwrap()).unwrap(), json!({"attached":"/a.png","thread":"t1"})); }
+                            let first = action == "attach-end" && !asked.contains(&action); asked.push(action);
+                            ws.send(if first { Message::Text(json!({"t":"reply","id":req["id"],"ok":false,"error":{"code":"STALE_VIEW"}}).to_string().into()) } else { reply(&req, "/a.png") }).await.unwrap();
+                        }
+                        "view.update" => ws.send(reply(&req, "/a.png")).await.unwrap(),
+                        _ => {}
+                    }
+                }
+                assert_eq!(asked, ["open", "attach-end", "open", "attach-end", "send"]);
+            });
+            let mut cfg = test_config(); cfg.hub = format!("ws://127.0.0.1:{port}"); cfg.token_file = tok.0.clone();
+            let mut v = View::fresh(&cfg); let mut queued = VecDeque::new();
+            let (cmd_tx, mut cmd_rx) = mpsc::channel(32); let (ev_tx, ev_rx) = async_channel::unbounded();
+            cmd_tx.send(Command::Action("attach-end".into(), json!({"attached":"/a.png","thread":"t1"}).to_string())).await.unwrap();
+            assert!(session(&cfg, &mut cmd_rx, &mut queued, &ev_tx, &mut v, None).await.is_err(), "the hub hung up");
+            while ev_rx.try_recv().is_ok() {}
+            v.reset_connection();
+            queued.push_back(Command::Send("look".into())); // i18n-ok: test
+            let _ = session(&cfg, &mut cmd_rx, &mut queued, &ev_tx, &mut v, None).await;
+            server.await.unwrap(); drop(cmd_tx);
+            let pictures: Vec<Value> = std::iter::from_fn(|| ev_rx.try_recv().ok()).filter_map(|e| if let Event::Picture(p, _) = e { Some(p["attachAgain"].clone()) } else { None }).collect();
+            assert_eq!(pictures[0], json!(["/a.png"]), "stays drawn until it is listed");
+            assert_eq!(pictures[2], Value::Null, "listed: the hub's word counts again");
+        });
+    }
     /// The page's own watch (a Mech part's), one in a view's reply, and one in a reply whose picture cannot be read: all ask for places.
     #[test] fn every_watch_asks_for_equal_parts_once() {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -1304,7 +1362,8 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
         tokio::select! {
         command=async {
             if !v.view_id.is_empty() {
-                if let Some(c) = wait_view.pop_front() { return Some(c); }
+                if let Some(end) = v.ends.due() { return Some(Command::Action("attach-end".into(), end)); }
+                if !v.ends.telling() { if let Some(c) = wait_view.pop_front() { return Some(c); } }
             }
             if let Some(c)=queued.pop_front() { Some(c) } else { commands.recv().await }
         }, if !v.greeting.is_null()=>{
@@ -1329,7 +1388,7 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                 Command::Ask(m,p,tag)=>{static ASK:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(1<<31);let id=ASK.fetch_add(1,std::sync::atomic::Ordering::Relaxed);insert_bounded(&mut v.asks,64,id,tag);json!({"id":id,"m":m,"p":p})},
                 Command::Sub(key)=>{v.session["sub"]=json!(key);if v.view_id.is_empty(){continue;}v.request("view.update",json!({}))},
                 Command::Select(id)=>{let id=unqualify(&id);v.want_pages.clear();v.target=json!({"kind":"thread","id":id});v.session["sel"]=json!(id);v.session["sub"]=json!("");if let Some(m)=v.session["drafts"].as_object_mut(){m.remove(&format!("@caret:{id}"));}v.view_id.clear();v.request("view.open",json!({}))},
-                Command::Send(text)=>{if v.view_id.is_empty(){if wait_view.len()<64{wait_view.push_back(Command::Send(text));}continue;}if text.len()>wire::TEXT_MAX {let _=events.send(Event::Refused(crate::i18n::t("gpui.hub.text.long"))).await;continue;}let id=v.draft_key();v.session["drafts"][id]=json!(text);let req=v.request("view.action",json!({"action":"send","value":""}));if let Some(rid)=req["id"].as_u64(){insert_bounded_set(&mut v.send_reqs,64,rid);}req},
+                Command::Send(text)=>{if v.view_id.is_empty()||v.ends.telling(){if wait_view.len()<64{wait_view.push_back(Command::Send(text));}continue;}if text.len()>wire::TEXT_MAX {let _=events.send(Event::Refused(crate::i18n::t("gpui.hub.text.long"))).await;continue;}let id=v.draft_key();v.session["drafts"][id]=json!(text);let req=v.request("view.action",json!({"action":"send","value":""}));if let Some(rid)=req["id"].as_u64(){insert_bounded_set(&mut v.send_reqs,64,rid);}req},
                 // typed while the view is not open (reconnecting): kept in the session the next view.open carries; a view.action now would name no view (STALE_VIEW)
                 Command::Draft(text)=>{let caret=text.len();let (text,caret)=View::told_draft(text,caret);let id=v.draft_key();if !id.is_empty(){v.session["drafts"][format!("@caret:{id}")]=json!(caret.to_string());}v.session["drafts"][id]=json!(text);if v.view_id.is_empty(){continue;}v.draft(text)},
                 Command::DraftAt(text,caret)=>{let (text,caret)=View::told_draft(text,caret);let id=v.draft_key();if !id.is_empty(){v.session["drafts"][format!("@caret:{id}")]=json!(caret.to_string());}v.session["drafts"][id]=json!(text);if v.view_id.is_empty(){continue;}v.draft(text)},
@@ -1342,7 +1401,7 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                 },
                 Command::History(cursor)=>{if v.view_id.is_empty()||!v.pending.is_empty()||v.paging.is_some(){v.queue_page(cursor);continue;}v.page(&cursor)},
                 Command::Page(value)=>{if v.view_id.is_empty(){if wait_view.len()<64{wait_view.push_back(Command::Page(value));}continue;}v.request("view.action",json!({"action":"native-sidebar-page","value":value}))},
-                Command::Action(action,value)=>{if v.view_id.is_empty(){if wait_view.len()<64{wait_view.push_back(Command::Action(action,value));}continue;}if action.starts_with("row-")||action.starts_with("delete")||action.starts_with("rename")||action=="link-open"{eprintln!("GPUI_LOG {{\"action\":{},\"value\":{}}}",Value::String(action.clone()),Value::String(value.chars().take(80).collect()));}v.request("view.action",json!({"action":action,"value":value}))},
+                Command::Action(action,value)=>{let end=action=="attach-end";if v.view_id.is_empty(){let room=wait_view.len()<64;if end {v.ends.waits(&value,room);}if room{wait_view.push_back(Command::Action(action,value));}continue;}if end {v.ends.sent(&value,v.next+1);}if action.starts_with("row-")||action.starts_with("delete")||action.starts_with("rename")||action=="link-open"{eprintln!("GPUI_LOG {{\"action\":{},\"value\":{}}}",Value::String(action.clone()),Value::String(value.chars().take(80).collect()));}v.request("view.action",json!({"action":action,"value":value}))},
             };
             with_places(&mut request);
             sink.send(Message::Binary(wire::encode(&request).into())).await?;
@@ -1414,6 +1473,12 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                     let was_send_action=v.send_reqs.remove(&id);let was_draft=v.draft_reqs.remove(&id);
                     let paged=v.paging.take_if(|(page,_)|*page==id).map(|(_,cursor)|cursor);
                     let on_older=v.older_reqs.remove(&id);
+                    // an upload's end the hub did not take is told once more: at once, or when the view that is no longer there is open again
+                    match v.ends.answered(id,x["ok"]==true) {
+                        Some(None) if x["error"]["code"]!="STALE_VIEW"=>{v.controls.remove(&id);continue;}
+                        Some(Some(path))=>{let _=events.send(Event::Data("attach-lost",json!(path))).await;}
+                        _=>{}
+                    }
                     // A hub still opening its log says "not yet", and says the same of a thread it cannot show, for as long as it likes. So: the list first, asked for
                     // until the first view of this connection, which proves the hub is up; then the saved place once. Refused then, it is gone.
                     match view_refusal(&x,&method,v.drawn,v.restored) {
@@ -1495,6 +1560,7 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                     if target!=v.target||revision!=v.revision {
                         // The reply is stale for drawing (the hub moved on while it was in flight) but its commands are what the person's press asked for: they still go out, once.
                         if method=="view.action" && r["version"]==1 && r["hub"]==v.hub && r["generation"]==v.greeting["generation"] && r["epoch"]==v.greeting["epoch"] {
+                            crate::screens::attach_ends::take_lists(&mut v.session,&r["session"]);
                             for command in r["cmds"].as_array().into_iter().flatten() {
                                 if let Some(e)=client_cmd(command) {let _=events.send(e).await;continue;}
                                 if command["type"]!="send" || !(command["hub"].is_null()||command["hub"]==v.hub) {continue;}
@@ -1549,6 +1615,7 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                     else if let Some(seen)=seen {let _=events.send(Event::DraftSeen(seen,timing)).await;}
                     else if r["shown"].is_object(){
                         v.as_drawn.clear();v.as_drawn.extend(body_token);
+                        let (mut rv,open)=(rv,v.ends.open());if !open.is_empty() {rv["attachAgain"]=json!(open);}
                         let _=events.send(Event::Picture(rv,timing)).await;
                     }
                 },
