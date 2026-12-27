@@ -643,10 +643,22 @@ mod tests {
         };
         wire.abort();
         let _ = wire.await;
+        for _ in 0..100 {
+            if !peerws::connected(&a.home, &link) { break }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        // The program outlives the line, and ends when nobody has come back for it in ten minutes.
+        #[cfg(unix)]
+        {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(crate::plat::proc::alive(shell_pid), "the program outlives the line");
+            let t = crate::term::get(&a.hub).unwrap();
+            for _ in 0..crate::term::KEPT { t.age().await }
+        }
         #[cfg(unix)]
         tokio::time::timeout(Duration::from_secs(5),async {
             while crate::plat::proc::alive(shell_pid) { tokio::time::sleep(Duration::from_millis(20)).await; }
-        }).await.expect("remote PTY child reaped after abrupt transport loss");
+        }).await.expect("remote PTY child reaped when nobody came back for it");
         for _ in 0..100 {
             if !peerws::connected(&a.home, &link) && !peerws::connected(&b.home, &link) { break }
             tokio::time::sleep(Duration::from_millis(30)).await;
