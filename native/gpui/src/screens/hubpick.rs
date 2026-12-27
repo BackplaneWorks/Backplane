@@ -63,7 +63,11 @@ fn use_hub(this: &mut Backplane, prev: &str, new_key: &str, ws: &str, token_file
         this.screens.offers.hub_cache.keep_snapshot(prev.to_string(), previous, 2 << 20);
     }
     this.thread_cache = Default::default();
-    crate::viewers::kicad_pane::release_all();
+    // what the box holds right now, also when its last letter is not in the drafts yet
+    if this.project_page.is_none() && !this.selected.is_empty() {
+        let text = this.input.read(cx).content.to_string();
+        this.screens.drafts.set(&this.selected, if text.trim().is_empty() { "" } else { &text });
+    }
     this.screens.drafts.flush();
     this.screens.unsent_rooms.flush();
     // Retarget every per-hub HTTP target, credential-beside file, and watcher so attachments,
@@ -75,11 +79,6 @@ fn use_hub(this: &mut Backplane, prev: &str, new_key: &str, ws: &str, token_file
     this.screens.files.pdf.disconnect();
     this.screens.attacher.show("");
     this.screens.attacher = super::attach::Attacher::new(new_target.clone());
-    this.screens.browser = None;
-    this.screens.browser_kept.clear();
-    this.screens.browser_tabs.clear();
-    this.screens.browser_drive.clear();
-    this.screens.browser_teach.clear();
     this.screens.images = Default::default();
     crate::screens::place::retarget(token_file);
     this.screens.drafts.retarget(drafts_path.clone(), saved_drafts.clone());
@@ -118,6 +117,13 @@ fn switch_hub(this: &mut Backplane, prev_key: &str, cx: &mut Context<Backplane>)
         if let Some((ws, token_file, paired)) = resolve_target(&this.hubs) {
             let new_key = this.hubs.first().map(|h| h.key.clone()).unwrap_or_default();
             let prev = this.screens.offers.on_home.take().unwrap_or_else(|| prev_key.to_string()); // what is on show is the home hub's while it is in use
+            // The panes are only for a choice of the person: on a failover the editors and web pages stay as they are.
+            crate::viewers::kicad_pane::release_all();
+            this.screens.browser = None;
+            this.screens.browser_kept.clear();
+            this.screens.browser_tabs.clear();
+            this.screens.browser_drive.clear();
+            this.screens.browser_teach.clear();
             use_hub(this, &prev, &new_key, &ws, &token_file, paired, cx);
             if crate::selfupdate::switch_hub(paired && !hubs::is_loopback(&ws), &new_key) {
                 this.ensure_app_updates(cx);

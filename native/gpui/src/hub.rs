@@ -221,10 +221,17 @@ impl View {
     fn fresh(config:&Config)->Self {Self {launcher:config.launched,restored:Restore::None,saved:None,drawn:false,rpcs:BTreeMap::new(),asks:BTreeMap::new(),hub:crate::pairing::http_of(&config.hub),cid:note_cid(format!("gpui-{}-{}",std::process::id(),millis())),
         greeting:Value::Null,target:json!({"kind":"recent","id":""}),session:json!({"sel":"","rid":millis(),"drafts":{},"open":{},"adding":false,"panel":false,"info":{}}),
         view_id:String::new(),revision:0,next:(1_u64<<47)+millis(),pending:HashMap::new(),outgoing:HashMap::new(),rpc_names:BTreeMap::new(),dirty:false,controls:HashMap::new(),sent:BTreeMap::new(),paging:None,want_pages:VecDeque::new(),older_on:false,older_reqs:Default::default(),send_reqs:Default::default(),draft_reqs:Default::default(),as_drawn:Default::default(),greeted:None,follow:Follow::default(),ends:Default::default(),req_draft:BTreeMap::new(),offered:BTreeMap::new(),bases:delta::Bases::default()}}
+    /// Where this hub is left: what the view shows, and the files that wait above a box (they are on that hub; its texts are in the window's drafts).
+    fn left(&self)->Value {
+        let waits=|k:&str|k.starts_with("@att:")||k.starts_with("@reply");
+        let files:serde_json::Map<String,Value>=self.session["drafts"].as_object().into_iter().flatten().filter(|(k,_)|waits(k)).map(|(k,v)|(k.clone(),v.clone())).collect();
+        json!({"target":self.target,"drafts":files})
+    }
     /// Open where this hub was left in this window.
     fn stand_on(&mut self,left:Option<&Value>) {
-        let Some(t)=left else {return};
+        let Some(left)=left else {return}; let t=&left["target"];
         self.target=t.clone();
+        for (k,v) in left["drafts"].as_object().into_iter().flatten() {self.session["drafts"][k]=v.clone();}
         // (a bot's target names the bot; the saved session has the thread of its chat)
         if let Some(id)=t["id"].as_str().filter(|_|t["kind"]!="bot"||self.session["sel"]=="") {self.session["sel"]=json!(id);}
         self.restored=Restore::First;
@@ -352,6 +359,18 @@ impl View {
     }
 }
 #[cfg(test)] mod older_tests { use super::*;
+    #[test] fn a_hub_the_window_comes_back_to_opens_where_it_was_left() {
+        let cfg = test_config(); let mut a = View::fresh(&cfg);
+        a.target = json!({"kind": "thread", "id": "ta"}); a.session["sel"] = json!("ta");
+        a.session["drafts"] = json!({"@att:ta": "/a/k1-red.png", "@reply:ta": "m7", "ta": "words", "@view.at": "x"});
+        let mut back = View::fresh(&cfg); back.stand_on(Some(&a.left()));
+        assert_eq!((&back.target, &back.session["sel"]), (&a.target, &json!("ta")));
+        assert_eq!(back.session["drafts"], json!({"@att:ta": "/a/k1-red.png", "@reply:ta": "m7"}), "its files wait above the box again; the words are the window's drafts");
+        a.target = json!({"kind": "bot", "id": "b1"});
+        let mut back = View::fresh(&cfg); back.session["sel"] = json!("tb"); back.stand_on(Some(&a.left()));
+        assert_eq!(back.session["sel"], "tb", "a bot's chat keeps its thread");
+        let mut new = View::fresh(&cfg); new.stand_on(None); assert_eq!(new.target["kind"], "recent");
+    }
     #[test] fn a_press_made_on_one_hub_never_goes_to_the_hub_the_connection_moves_to() {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async {
@@ -1375,7 +1394,7 @@ pub fn connect(mut config:Config)->(Sender<Command>,async_channel::Receiver<Even
             // the home failover (docs/pairing.md, Home hub): `cfg` is the hub connected to, `on_home` the home's key while it is not the one chosen
             let mut cfg=config.clone();let mut on_home:Option<String>=None;let mut down:Option<tokio::time::Instant>=None;
             let apply_switch=|config:&mut Config,cfg:&mut Config,view:&mut View,on_home:&mut Option<String>,down:&mut Option<tokio::time::Instant>,waits:&mut crate::reconnect::Waits,saved_targets:&mut HashMap<String,Value>,queued:&mut VecDeque<Command>,ws:String,token_file:PathBuf,paired:bool|{
-                if !cfg.hub.is_empty() { saved_targets.insert(cfg.hub.clone(), view.target.clone()); }
+                if !cfg.hub.is_empty() { saved_targets.insert(cfg.hub.clone(), view.left()); }
                 queued.clear();
                 config.hub=ws;config.token_file=token_file;config.paired=paired;config.unpaired=false;config.pending=false;
                 *cfg=config.clone();*on_home=None;*down=None;waits.reset();
@@ -1391,7 +1410,7 @@ pub fn connect(mut config:Config)->(Sender<Command>,async_channel::Receiver<Even
                 // a session that stood a while was up: the hub is down from now; quick failures keep the first time it went
                 if r.is_err() && (down.is_none()||began.elapsed()>Duration::from_secs(5)) {down=Some(tokio::time::Instant::now());}
                 if let Err(error)=&r { if let Some(next)=failover(&config,&cfg,on_home.as_deref(),down.map_or(Duration::ZERO,|d|d.elapsed()),format!("{error:#}")=="home:back"||(on_home.is_some()&&refused(true,error))).await {
-                    saved_targets.insert(cfg.hub.clone(),view.target.clone());
+                    saved_targets.insert(cfg.hub.clone(),view.left());
                     match next {Some((key,ws,cred))=>{cfg.hub=ws;cfg.token_file=cred;cfg.paired=true;on_home=Some(key);}None=>{cfg=config.clone();on_home=None;}}
                     waits.reset();down=None;
                     match change_over(on_home.clone(),&cfg,&mut queued,&mut commands,&events).await {

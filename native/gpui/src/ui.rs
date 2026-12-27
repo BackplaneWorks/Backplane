@@ -2328,7 +2328,7 @@ impl Render for Backplane {
                                     .tooltip(crate::keys::tip("Stop the running turn", &crate::keys::hint(&self.local, "stop"), light))
                                     .child(ic(light, "stop", 12., "bad"))
                                     .child(crate::i18n::trs("Stop"))
-                                    .on_click(cx.listener(|this, _, _, cx| { let _ = this.tx.try_send(Command::Action("interrupt".into(), crate::screens::attach::raw_id(&this.selected).to_string())); cx.notify(); }))
+                                    .on_click(cx.listener(|this, _, _, cx| { let _ = this.tx.try_send(Command::Action("interrupt".into(), crate::screens::sidebox::stop_thread(&this.data, &this.selected))); cx.notify(); }))
                             }))
                             .child({ let (lbl, bg) = crate::screens::planmode::send_button(box_thread, crate::screens::voice::flashing(&self.screens.voice));
                                 crate::screens::bar::fit(with_rect(div().id("send"), || "send".to_string())).flex_shrink_0().px_4().py_1().bg(c(bg)).text_color(c("on-accent")).cursor_pointer().child(crate::i18n::trs(&lbl)).on_click(cx.listener(|this, _, window, cx| this.send(&Send, window, cx))) }))))
