@@ -396,6 +396,28 @@ fn nul_paths(paths: &[String]) -> Vec<u8> {
     for p in paths { out.extend_from_slice(p.as_bytes()); out.push(0); }
     out
 }
+/// Drop untracked (`??`) design paths that no longer exist on disk (or were already filtered out of `files`)
+/// from both `untracked` and `files`. Tracked deletions are untouched because they are not in `untracked`.
+/// Returns the number of vanished untracked paths removed.
+fn filter_existing_untracked(top: &str, untracked: &mut Vec<String>, files: &mut Vec<String>) -> usize {
+    let root = std::path::Path::new(top);
+    let mut vanished = std::collections::HashSet::new();
+    untracked.retain(|p| {
+        if !files.contains(p) {
+            return false;
+        }
+        if std::fs::symlink_metadata(root.join(p)).is_ok() {
+            true
+        } else {
+            vanished.insert(p.clone());
+            false
+        }
+    });
+    if !vanished.is_empty() {
+        files.retain(|p| !vanished.contains(p));
+    }
+    vanished.len()
+}
 /// What a commit to main did: the commit (short) and its files, and whether it was pushed.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Recorded { pub commit: String, pub files: Vec<String>, pub pushed: String, pub new_boards: u64, /** the ref it went on, "" for the branch (`off_branch`) */ pub reference: String }
@@ -599,13 +621,13 @@ pub async fn commit_design(root: &str, body: &str, skip: &[String], push: bool, 
             keep.push(p);
         }
         files = keep;
+        let mut untracked = dirty.untracked;
+        filter_existing_untracked(&top, &mut untracked, &mut files);
         if files.is_empty() { return Ok(Recorded::default()) }
         let base = if had_head { "HEAD".to_string() } else { String::new() };
         let head_before = if had_head { git::run_ro(&top, &["rev-parse", "HEAD"]).await.out.trim().to_string() } else { String::new() };
-        let msg = full_message(&describe(&top, &base, &files).await, body);
-        let all_nul = nul_paths(&files);
-        let untracked = dirty.untracked;
-        let untracked_nul = nul_paths(&untracked);
+        let mut all_nul = nul_paths(&files);
+        let mut untracked_nul = nul_paths(&untracked);
         let rollback_untracked = |top: String, untracked_nul: Vec<u8>, head_before: String| async move {
             let head_after = git::run_ro(&top, &["rev-parse", "-q", "--verify", "HEAD"]).await;
             let head_now = if head_after.code == 0 { head_after.out.trim().to_string() } else { String::new() };
@@ -622,10 +644,25 @@ pub async fn commit_design(root: &str, body: &str, skip: &[String], push: bool, 
         // Never run `git add` on tracked or pre-staged paths: `git commit --only` reads their working-tree
         // state atomically under Git's own index.lock and leaves pre-staged index entries intact on any refusal.
         // Untracked (`??`) design files only need intent-to-add (`add -N`), rolled back on commit refusal.
+        // If a transient untracked file (e.g. a KiCad `.gbrjob` or temp output) vanishes between status and
+        // `add -N`, drop vanished untracked paths and retry once instead of aborting the whole design commit.
         if !untracked.is_empty() {
             let r = git::run_env_in(&top, &["--literal-pathspecs", "add", "-N", "--pathspec-from-file=-", "--pathspec-file-nul"], &[], &untracked_nul).await;
-            if r.code != 0 { return Err(format!("git add: {}", r.out.trim())) }
+            if r.code != 0 {
+                if filter_existing_untracked(&top, &mut untracked, &mut files) > 0 {
+                    if files.is_empty() { return Ok(Recorded::default()) }
+                    all_nul = nul_paths(&files);
+                    untracked_nul = nul_paths(&untracked);
+                    if !untracked.is_empty() {
+                        let r2 = git::run_env_in(&top, &["--literal-pathspecs", "add", "-N", "--pathspec-from-file=-", "--pathspec-file-nul"], &[], &untracked_nul).await;
+                        if r2.code != 0 { return Err(format!("git add: {}", r2.out.trim())) }
+                    }
+                } else {
+                    return Err(format!("git add: {}", r.out.trim()));
+                }
+            }
         }
+        let msg = full_message(&describe(&top, &base, &files).await, body);
         struct RemoveOnDrop(Option<std::path::PathBuf>);
         impl Drop for RemoveOnDrop { fn drop(&mut self) { if let Some(p) = &self.0 { let _ = std::fs::remove_file(p); } } }
         let mut msg_file_guard = RemoveOnDrop(None);
@@ -1400,6 +1437,36 @@ mod tests {
         assert_eq!(std::fs::read_to_string(format!("{main}/firmware/src/main.c")).unwrap(), "int main(){}", "code is not moved");
         assert!(worktree_changes(&main, &wt).is_empty());
         assert_eq!(git(&main, &["status", "--porcelain"]), "M boards/main/main.kicad_pcb", "the backup sits under .backplane, out of git's sight");
+    }
+
+    #[tokio::test] async fn vanished_untracked_design_file_does_not_abort_commit() {
+        let (repo, main) = mixed("vanished-untracked");
+        let kept_untracked = "boards/main/mfg/gerbers/keep.gbr";
+        let vanished_untracked = "boards/main/mfg/gerbers/board-job.gbrjob";
+        let tracked_deleted = "boards/main/old.kicad_sch";
+        touch(repo.join(kept_untracked), "G04 keep*");
+        // Verify filter_existing_untracked drops vanished untracked paths from both lists while preserving
+        // existing untracked files and tracked deletions (which are not in `untracked`).
+        let mut untracked = vec![kept_untracked.to_string(), vanished_untracked.to_string(), "boards/main/skipped.kicad_pcb".to_string()];
+        let mut files = vec![
+            "boards/main/main.kicad_pcb".to_string(),
+            tracked_deleted.to_string(),
+            kept_untracked.to_string(),
+            vanished_untracked.to_string(),
+        ];
+        let removed = filter_existing_untracked(&main, &mut untracked, &mut files);
+        assert_eq!(removed, 1);
+        assert_eq!(untracked, vec![kept_untracked]);
+        assert_eq!(files, vec!["boards/main/main.kicad_pcb", tracked_deleted, kept_untracked]);
+
+        // End-to-end: when a temp untracked file is removed before commit, the remaining design change still commits cleanly.
+        touch(repo.join("boards/main/main.kicad_pcb"), "(pcb updated)");
+        touch(repo.join(vanished_untracked), "{}");
+        std::fs::remove_file(repo.join(vanished_untracked)).unwrap();
+        let rec = commit_design(&main, "turn", &[], false, false).await.unwrap();
+        assert!(rec.files.contains(&"boards/main/main.kicad_pcb".to_string()), "{:?}", rec.files);
+        assert!(rec.files.contains(&kept_untracked.to_string()), "{:?}", rec.files);
+        assert!(!rec.files.contains(&vanished_untracked.to_string()), "{:?}", rec.files);
     }
 
 }
