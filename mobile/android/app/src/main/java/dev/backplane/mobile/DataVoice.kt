@@ -183,7 +183,7 @@ object DataVoice {
     fun dictated(tid: String): JSONObject? { val m = meta[tid] ?: return null; if (!m.has("conf") || m.isNull("conf")) return null; return voiceOf(tid, m).put("via", "button") }
     /** Undo on the bubble of a message just sent by voice: the hub takes it back (out of the queue, or its turn stopped) and its words return to the draft. */
     fun unsend() {
-        val r = recent ?: return; recent = null
+        val r = recent ?: return; recent = null; DataClient.takeBack(r.tid, r.cid)
         scope.launch { runCatching { DataClient.call("voice.act", JSONObject().put("thread", r.tid).put("action", "voice-undo").put("value", r.cid).put("draft", "")) } }
         scope.launch { runCatching { DataClient.call("voice.act", JSONObject().put("thread", r.tid).put("action", "voice-undid").put("value", "send").put("draft", "")) } }
         if (r.text.isNotEmpty()) {

@@ -16,6 +16,12 @@ do { let d = fresh(); check(SentPhotos(dir: d).keep(message("a")), "kept"); chec
 do { let d = fresh(), s = SentPhotos(dir: d); s.keep(message("z", 1)); s.keep(message("a", 3)); s.keep(message("m", 2)); s.keep(message("x", 0, hub: "other"))
     check(s.of("h").map(\.clientId) == ["z", "m", "a"], "in the order sent"); s.drop("m"); check(s.of("h").map(\.clientId) == ["z", "a"], "dropped")
     s.forget("h"); check(s.of("h").isEmpty && s.of("other").count == 1, "only the forgotten hub's go"); try? fm.removeItem(at: d) }
+// "Not sent" outlives the app and waits for the person; Retry takes the mark away; Remove leaves nothing
+do { let d = fresh(), s = SentPhotos(dir: d); s.keep(message("a")); s.keep(message("b", 2)); s.notSent("a", true); s.notSent("gone", true)
+    check(SentPhotos(dir: d).of("h").map(\.notSent) == [true, false] && s.one("a")?.notSent == true, "not sent outlives the app")
+    check(Set((try? fm.contentsOfDirectory(atPath: d.path)) ?? []) == ["a", "b"], "no mark without a message")
+    s.notSent("a", false); check(SentPhotos(dir: d).one("a")?.notSent == false, "Retry: it goes on"); s.notSent("a", true); s.drop("a"); s.drop("b")
+    check((try? fm.contentsOfDirectory(atPath: d.path)) == [], "Remove leaves nothing"); try? fm.removeItem(at: d) }
 do { let d = fresh(), s = SentPhotos(dir: d, cap: 4_000); check(s.keep(message("a", size: 2_000)) && !s.keep(message("b", size: 3_000)), "not over the cap")
     check(s.of("h").map(\.clientId) == ["a"], "the first stays"); s.drop("a"); check(s.keep(message("b", size: 3_000)), "room again"); try? fm.removeItem(at: d) }
 // a disk that takes nothing: it says so, and leaves nothing half

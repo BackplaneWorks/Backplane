@@ -1249,6 +1249,7 @@ object DataClient {
             // entries kept with no certain cursor go above the page: its own cursor is the one to go on from
             if (id in olderUnknown && r.has("next") && ids != null) { val held = ids.toHashSet(); reconciled = reconciled.filter { it.id in held || it.sending || it.failed } }
             if (reconciled !== existing || id !in entries) entries = entries + (id to reconciled)
+            dropPosted(id)
             if (r.has("next")) {
                 val next = if (same) older[id] else SnapshotCache.olderAfterOpen(reconciled, ids, older[id], page)
                 if (ids.isNullOrEmpty() && page != null) emptyPages[id] = page else emptyPages.remove(id)
@@ -1481,6 +1482,7 @@ object DataClient {
             entries = entries + (tid to updated)
             saveThread(tid)
         }
+        dropPosted(tid)
     }
 
     // ---- actions
@@ -1509,7 +1511,7 @@ object DataClient {
         entries = entries + (tid to (entries[tid] ?: emptyList()) + local)
         setDraft(tid, ""); fields[tid] = TextFieldValue("")
         if (images.isEmpty()) scope.launch { deliver(tid, t, cid, images, voice, rp) }
-        else photoLane(tid, cid) { if (hub != null) sendOlder(hub, older, up != null); deliver(tid, t, cid, images, voice, rp, up, hub) }
+        else photoLane(tid, cid, up) { if (hub != null) sendOlder(hub, older, up != null); deliver(tid, t, cid, images, voice, rp, up, hub) }
         return cid
     }
     /** Reply on a message (feature `reply`): per thread, the message the composer's strip answers, until the send or its ×; `replyFocus` moves when one is picked */
@@ -1531,10 +1533,10 @@ object DataClient {
         entries = entries + (tid to (entries[tid] ?: emptyList()).map { if (it.id == e.id) it.copy(sending = true, failed = false) else it })
         val hub = hubKey()
         if (e.localImages.isEmpty()) scope.launch { deliver(tid, e.text, cid, e.localImages, reply = e.replyParam) }
-        else sentPhotos.one(cid)?.let(::resume) ?: run {
+        else sentPhotos.one(cid)?.let { m -> notSent -= cid; sentPhotos.notSent(cid, false); resume(m) } ?: run {
             val t = DAttachedFile.join(e.text, e.attached); val up = takeUploads(tid, e.localImages)
             if (hub != null) keepSent(hub, tid, cid, e.text, t, e.localImages, up, e.replyParam, null, e.attached, emptyList())
-            photoLane(tid, cid) { deliver(tid, t, cid, e.localImages, reply = e.replyParam, up = up, hub = hub) }
+            photoLane(tid, cid, up) { deliver(tid, t, cid, e.localImages, reply = e.replyParam, up = up, hub = hub) }
         }
     }
     /** Pictures as `message.send` and `thread.create` take them: name, mime and the bytes in base64. */
@@ -1572,11 +1574,25 @@ object DataClient {
     private val lanes by lazy { SendLanes(scope) { if (conn == Conn.ONLINE) { val g = gen; scope.launch { flushOutbox(g) } } } }
     // ---- messages with pictures on disk until they are posted (SentPhotos.kt)
     private val sentPhotos by lazy { SentPhotos(java.io.File(app.noBackupFilesDir, "sent-photos")) }
-    /** the client ids whose lane is there in this run of the app */
-    private val inLane = HashSet<String>()
+    /** the client ids whose lane is there in this run of the app, with their uploads */
+    private val inLane = HashMap<String, List<PictureUpload>?>()
+    /** "Not sent" and on disk: client id to thread. The person sends or removes them; if the hub turns out to have one, its folder goes. */
+    private val notSent = HashMap<String, String>()
+    private fun dropPosted(tid: String) { if (notSent.isNotEmpty()) notSent.filter { (c, t) -> t == tid && entries[tid]?.any { it.id == c } == true }.keys.forEach { notSent -= it; sentPhotos.drop(it) } }
+    /** Remove on a "Not sent" row. */
+    fun removeNotSent(tid: String, e: DEntry) {
+        val cid = e.clientId ?: return
+        notSent -= cid; sentPhotos.drop(cid); entries = entries + (tid to (entries[tid] ?: emptyList()).filter { it.id != e.id })
+    }
+    /** Undo of a message this phone has not handed over yet: it does not go. (One the hub has is the hub's to take back.) */
+    fun takeBack(tid: String, cid: String) {
+        keepOutbox(outbox.remove(cid)); if (cid !in inLane) return
+        inLane.remove(cid)?.let(uploads::stop); sentPhotos.drop(cid)
+        entries = entries + (tid to (entries[tid] ?: emptyList()).filter { it.clientId != cid || !it.sending })
+    }
     /** the outbox file was read: until then the texts before a picture are not known */
     private val outboxRead = CompletableDeferred<Unit>()
-    private fun photoLane(tid: String, cid: String, send: suspend () -> Unit) { inLane += cid; lanes.add(tid, {}) { try { send() } finally { inLane -= cid } } }
+    private fun photoLane(tid: String, cid: String, up: List<PictureUpload>? = null, send: suspend () -> Unit) { inLane[cid] = up; lanes.add(tid, {}) { try { if (cid in inLane) send() } finally { inLane -= cid } } }
     private fun keepSent(hub: String, tid: String, cid: String, words: String, text: String, images: List<ByteArray>, up: List<PictureUpload>?, reply: Map<String, String>?, voice: String?, files: List<DAttachedFile>, older: List<String>) {
         val pics = images.mapIndexed { i, b -> val u = up?.get(i); val (ext, mime) = PictureUploads.kind(b); SentPhotos.Picture(u?.key, u?.name ?: PictureUploads.name(i, ext), u?.mime ?: mime, b) }
         sentPhotos.keep(SentPhotos.Message(hub, tid, cid, words, text, System.currentTimeMillis(), pics, reply, voice, files, older))
@@ -1588,16 +1604,20 @@ object DataClient {
             val images = m.pictures.map { it.bytes }; val voice = voiceJson(m.voice)
             ensureThreadLoaded(m.thread)
             val held = entries[m.thread] ?: emptyList()
-            if (held.none { it.id == m.clientId || it.clientId == m.clientId }) entries = entries + (m.thread to held + DEntry("local:${m.clientId}", "user", m.words, m.at, clientId = m.clientId,
-                sending = true, localImages = images, attached = m.files, voice = voice?.let(::parseVoiceMark), replyParam = m.replyTo,
+            if (held.any { it.id == m.clientId }) { sentPhotos.drop(m.clientId); continue } // the hub has it
+            if (held.none { it.clientId == m.clientId }) entries = entries + (m.thread to held + DEntry("local:${m.clientId}", "user", m.words, m.at, clientId = m.clientId,
+                sending = !m.notSent, failed = m.notSent, localImages = images, attached = m.files, voice = voice?.let(::parseVoiceMark), replyParam = m.replyTo,
                 replyTo = m.replyTo?.let { r -> ReplyDraft.chip(DReplyRef(r["id"].orEmpty(), r["text"].orEmpty(), "assistant")) }))
-            if (m.clientId !in inLane) resume(m)
+            if (m.notSent) notSent[m.clientId] = m.thread else if (m.clientId !in inLane) resume(m)
         }
     }
     private fun resume(m: SentPhotos.Message) = photoLane(m.thread, m.clientId) {
         outboxRead.await()
-        while (!at(m.hub)) { if (links.none { Pairing.key(it) == m.hub }) return@photoLane; delay(250) }
+        var waits = 0
+        while (!at(m.hub)) { if (links.none { Pairing.key(it) == m.hub }) return@photoLane; delay(if (waits++ < 40) 250 else 1_000) }
+        if (m.clientId !in inLane) return@photoLane // taken back meanwhile
         val up = if (has("attachPictures") && m.pictures.all { it.key != null }) uploads.restore(m) else null
+        inLane[m.clientId] = up
         sendOlder(m.hub, m.older, up != null)
         deliver(m.thread, m.text, m.clientId, m.pictures.map { it.bytes }, voiceJson(m.voice), m.replyTo, up, m.hub)
     }
@@ -1656,6 +1676,7 @@ object DataClient {
                 entries = entries + (tid to (entries[tid] ?: emptyList()).filter { it.clientId != cid || !it.sending })
                 keepOutbox(outbox.push(hub, tid, text, cid, reply, voice?.toString())); return
             }
+            notSent[cid] = tid; sentPhotos.notSent(cid, true)
             entries = entries + (tid to (entries[tid] ?: emptyList()).map { if (it.clientId == cid && it.sending) it.copy(sending = false, failed = true) else it })
         }
     }

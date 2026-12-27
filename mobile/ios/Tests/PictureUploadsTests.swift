@@ -75,6 +75,10 @@ Task { @MainActor in
         for u in us { await u.settled() }; for _ in 0..<20 { await Task.yield() }; check(h.posts == 0 && us.allSatisfy { $0.state == .there }, "kept: the hub is asked first", h.posts)
         us.forEach(ups.again); for u in us { await u.settled() }
         check(h.sent == 1_000_000 && h.held["x1"] == a && us.allSatisfy { $0.state == .there }, "kept: only what was missing", h.sent) }
+    // Undo while the picture goes up: the upload ends, the hub drops what it has, and the message that waits hears it
+    do { let h = Hub(), ups = h.uploads(), us = ups.take("t", [picture(3_000_000)]); while h.held["k0"]?.isEmpty != false { await Task.yield() }
+        ups.stop(us); await us[0].settled(); for _ in 0..<20 { await Task.yield() }; let posts = h.posts; for _ in 0..<20 { await Task.yield() }
+        check(us[0].state == .gone && h.drops == ["k0"] && h.posts == posts, "taken back", (h.drops, h.posts - posts)) }
     // two photo messages one behind the other: the second's upload, begun in the draft, goes on while the first is still being sent
     do { let h = Hub(), ups = h.uploads(), a = picture(2_000_000, 1), b = picture(2_000_000, 2); var go = false, out: [String] = [], ended = 0
         let lanes = SendLanes { ended += 1 }
