@@ -17,6 +17,10 @@ for (action, box) in [("voice-jev-model", "vjevmodel"), ("voice-always-ignore", 
 check(VoiceEdit.sends("voice-jev-model", "", typed: ["vjevmodel": ""]) == "", "the model emptied by hand", "")
 check(VoiceEdit.sends("voice-always-ignore", "", typed: ["valwign": ""]) == "", "the apps emptied by hand", "")
 check(VoiceEdit.sends("voice-phrases", "", typed: ["vphrase": " "]) == nil, "empty phrases", "")
+// the two keys: each Save its own box, an empty one nothing
+let openKey = "@apikey\u{1f}@voice", jevKey = "typesafe-api-key\u{1f}TypeSafe Jev API key", both = ["kval": "one", "tskey": "two"]
+check(VoiceEdit.sends("secret-save", openKey, typed: both) == "one" && VoiceEdit.sends("secret-save", jevKey, typed: both) == "two", "each key its own box", "")
+check(VoiceEdit.sends("secret-save", jevKey, typed: ["kval": "one", "tskey": " "]) == nil && VoiceEdit.sends("secret-save", openKey, typed: ["tskey": "two"]) == nil, "an empty key box", "")
 check(VoiceEdit.sends("setting", "voice.x=on", typed: [:]) == "voice.x=on", "a button with its own value", "")
 
 for c in f["edits"] as! [[String: Any]] {
