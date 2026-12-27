@@ -46,7 +46,8 @@ trap 'stop 130' INT; trap 'stop 143' TERM HUP; trap 'stop 1' EXIT
 run_cargo() {
   local status
   ( trap - INT; [ -z "$t" ] || export TMPDIR=$t; exec nice -n 10 cargo "$@" <&0 9>&- ) & pid=$!
-  wait "$pid"; status=$?; pid=; return "$status"
+  local w=; [ -z "$is_test" ] || [ -z "${BQ_JOB_FILE:-}" ] || { bq_tests_run "$pid" > /dev/null 2>&1 < /dev/null 9>&- & w=$!; }
+  wait "$pid"; status=$?; pid=; [ -z "$w" ] || { kill "$w" 2>/dev/null; wait "$w" 2>/dev/null; }; return "$status"
 }
 # oom_counts: the kernel's OOM kills so far, "CGROUP MACHINE" (this job's cgroup v2 memory.events, and /proc/vmstat: every job on the machine)
 oom_counts() { local g c m; g=$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null | head -1)
