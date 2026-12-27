@@ -208,7 +208,7 @@ pub const QUIET: Duration = Duration::from_secs(8);
 pub fn no_answer(asked: Instant) -> Option<&'static str> { silent(asked, Instant::now(), paused(), &crate::mcpx::health::reach(&url())) }
 fn silent(asked: Instant, now: Instant, paused: bool, r: &crate::mcpx::health::Reach) -> Option<&'static str> {
     if paused { Some("a rate limit") }
-    else if r.failed >= 2 && r.failed_at.is_some_and(|t| t >= asked) { Some("it failed the calls") }
+    else if r.failed >= 2 && r.failed_at.is_some_and(|t| t >= asked) { Some(if r.timed_out { "it did not answer" } else { "it failed the calls" }) }
     else if now.duration_since(asked) >= QUIET && r.heard.map_or(true, |t| t < asked) { Some("it did not answer") }
     else { None }
 }
@@ -505,12 +505,13 @@ mod tests {
 
     #[test] fn a_wait_ends_early_only_when_no_answer_is_to_be_expected() {
         use crate::mcpx::health::Reach;
-        let t = Instant::now(); let s = |n: u64| t + Duration::from_secs(n); let r = |heard, failed, failed_at| Reach { heard, failed, failed_at };
+        let t = Instant::now(); let s = |n: u64| t + Duration::from_secs(n); let r = |heard, failed, failed_at| Reach { heard, failed, failed_at, timed_out: false };
         assert_eq!(silent(s(100), s(107), false, &r(None, 0, None)), None, "it has 8 s for a first sign");
         assert_eq!(silent(s(100), s(108), false, &r(Some(s(99)), 0, None)), Some("it did not answer"), "an answer from before does not count");
         assert_eq!(silent(s(100), s(119), false, &r(Some(s(107)), 0, None)), None, "slow, but it answers");
         assert_eq!(silent(s(100), s(103), false, &r(None, 1, Some(s(101)))), None, "one failed call: the next may do");
         assert_eq!(silent(s(100), s(103), false, &r(None, 2, Some(s(103)))), Some("it failed the calls"));
+        assert_eq!(silent(s(100), s(103), false, &Reach { timed_out: true, ..r(None, 2, Some(s(103))) }), Some("it did not answer"), "calls that ran out of time are silence, not a refusal");
         assert_eq!(silent(s(100), s(103), false, &r(None, 9, Some(s(60)))), None, "it failed before this review: asked again");
         assert_eq!(silent(s(100), s(100), true, &r(Some(s(100)), 0, None)), Some("a rate limit"));
     }

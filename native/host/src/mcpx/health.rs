@@ -216,9 +216,11 @@ async fn open_session(s: &Resolved) -> Result<String, String> {
 }
 
 /// How a server took the calls of `call_tool` lately: when it last answered a request at all, how many calls in a row it failed (none of
-/// them a rate limit or a tool's own error: those are answers), and when the last of these was.
+/// them a rate limit or a tool's own error: those are answers), when the last of these was, and whether it ran out of time (silence, no refusal).
 #[derive(Clone, Copy, Default, Debug)]
-pub struct Reach { pub heard: Option<Instant>, pub failed: u32, pub failed_at: Option<Instant> }
+pub struct Reach { pub heard: Option<Instant>, pub failed: u32, pub failed_at: Option<Instant>, pub timed_out: bool }
+/// Whether a call's error is that it ran out of time: curl's own (28, or its words) or `call_tool`'s.
+pub fn timed_out(e: &str) -> bool { e.starts_with("(28)") || e.contains("timed out") || e.starts_with("no answer in") }
 static REACH: std::sync::Mutex<Vec<(String, Reach)>> = std::sync::Mutex::new(Vec::new());
 pub fn reach(url: &str) -> Reach { REACH.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|x| x.0 == url).map(|x| x.1).unwrap_or_default() }
 fn note(url: &str, f: impl FnOnce(&mut Reach)) {
@@ -265,7 +267,7 @@ pub async fn call_tool(url: &str, tool: &str, args: &Value) -> Result<Value, Str
     match &r {
         Ok(_) => note(url, |x| x.failed = 0),
         Err(e) if retry_after(e).is_some() => {}
-        Err(_) => note(url, |x| { x.failed += 1; x.failed_at = Some(Instant::now()) }),
+        Err(e) => note(url, |x| { x.failed += 1; x.failed_at = Some(Instant::now()); x.timed_out = timed_out(e) }),
     }
     r?
 }
@@ -446,7 +448,8 @@ mod tests {
         m.lock().unwrap().call = Some((200, json!({"error":{"message":"boom"}}))); assert_eq!(go().await.failed, 0);
         // nobody there at all
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let gone = format!("http://{}/mcp", l.local_addr().unwrap()); drop(l);
-        for _ in 0..2 { assert!(call_tool(&gone, "t", &json!({})).await.is_err()) } let r = reach(&gone); assert!(r.failed == 2 && r.heard.is_none(), "{r:?}");
+        for _ in 0..2 { assert!(call_tool(&gone, "t", &json!({})).await.is_err()) } let r = reach(&gone); assert!(r.failed == 2 && r.heard.is_none() && !r.timed_out, "{r:?}");
+        for (e, t) in [("(28) Operation timed out after 30001 milliseconds with 0 bytes received", true), ("no answer in 45 s", true), ("(7) Failed to connect", false), ("it answered HTTP 500", false), ("no answer to tools/call", false)] { assert_eq!(timed_out(e), t, "{e}") }
     }
     #[cfg(unix)] #[tokio::test] async fn a_server_without_session_ids_is_initialized_once() {
         let m = std::sync::Arc::new(std::sync::Mutex::new(Mock { no_ids: true, ..Default::default() })); let url = mock(m.clone()).await;

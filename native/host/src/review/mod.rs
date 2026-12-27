@@ -265,7 +265,7 @@ fn unanswered(bom: &Value) -> usize {
 fn open_why(why: &str, lines: &Value) -> &'static str {
     match why {
         "a rate limit" => "busy", "it failed the calls" => "refused", "the time was up" => "late", "it did not answer" => "silent",
-        _ if lines.as_array().into_iter().flatten().filter_map(|l| l["stock"]["why"].as_str()).any(|w| w.contains("timed out") || w.starts_with("no answer")) => "silent",
+        _ if lines.as_array().into_iter().flatten().filter_map(|l| l["stock"]["why"].as_str()).any(crate::mcpx::health::timed_out) => "silent",
         _ => "refused",
     }
 }
@@ -293,8 +293,7 @@ pub async fn bom_lines(hub: &Arc<Hub>, pro: &str, wait: Option<PartsWait>) -> (V
         loop {
             let bom = read(hub);
             let why = if bom.as_ref().is_some_and(|v| v["checking"].as_u64().unwrap_or(0) == 0) { Some("the calls failed") }
-                else if from.elapsed() >= limit { Some("the time was up") }
-                else { bom.as_ref().and_then(|_| parts::no_answer(asked)) };
+                else { bom.as_ref().and_then(|_| parts::no_answer(asked)).or((from.elapsed() >= limit).then_some("the time was up")) }; // the truer word first
             let ended = *done.borrow_and_update();
             let checking = bom.as_ref().map_or(true, |v| v["checking"].as_u64().unwrap_or(0) > 0);
             if let (Some(why), true) = (why, ended || !checking) {
