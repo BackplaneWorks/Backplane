@@ -18,9 +18,9 @@ pub fn keys(data: &Value, page: Option<&str>) -> Keys {
     }
 }
 /// The name a half-written post is kept under, beside the threads' drafts; "" with no such box. (A thread's id has no colon.)
-fn post_key(data: &Value) -> String {
-    let id = string(&data["bot"], "id");
-    match data["bot"]["kind"].as_str() { Some("room" | "remote") if !id.is_empty() => format!("room:{}", super::attach::raw_id(&id)), _ => String::new() }
+pub fn post_key(bot: &Value) -> String {
+    let id = string(bot, "id");
+    match bot["kind"].as_str() { Some("room" | "remote") if !id.is_empty() => format!("room:{}", super::attach::raw_id(&id)), _ => String::new() }
 }
 
 impl Backplane {
@@ -34,7 +34,7 @@ impl Backplane {
     }
     /// The post box is one box for every room: on another room it gets that room's own words.
     pub(crate) fn post_box_follows(&mut self, cx: &mut Context<Self>) {
-        let of = post_key(&self.data);
+        let of = post_key(&self.data["bot"]);
         if self.screens.drafts.post_of == of { return }
         self.screens.drafts.post_of = of.clone();
         let Some(input) = ["rpost", "rtext"].iter().find_map(|n| self.screens.fields.get(*n)).map(|s| s.input.clone()).filter(|_| !of.is_empty()) else { return };
@@ -83,7 +83,9 @@ mod window_tests {
     #[ignore = "run by what_is_typed_goes_to_the_place_on_the_screen, in a home of its own"]
     fn pressed_in_a_window() {
         gpui::enable_headless_windows(); gpui::audit::enable();
-        let token = crate::tmp::dir("shown").join("unused");
+        let home = crate::tmp::dir("shown"); let token = home.join("unused");
+        // what a window before this one kept
+        std::fs::write(crate::screens::place::beside_credential(&token, "gpui-drafts.json"), r#"{"room:ra":"from before","":"1"}"#).unwrap();
         Application::headless().with_assets(art::Assets).run(move |cx| {
             art::load_fonts(cx);
             let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1440.), px(1000.)));
@@ -106,8 +108,10 @@ mod window_tests {
             let post = |cx: &mut App| window.update(cx, |a: &mut Backplane, _, cx| a.screens.fields["rpost"].input.read(cx).content.to_string()).unwrap();
             let back = |cx: &mut App| window.update(cx, |a, _, cx| { a.want_focus = true; cx.notify(); }).unwrap();
 
+            // the window starts in the room: its box, made with the same picture, has the words from before; no list of the hub's names them, and none takes them away
+            show(cx, Value::Null, room("ra")); assert_eq!(look(cx).1, "rpost"); assert_eq!(post(cx), "from before");
             show(cx, thread("t1"), Value::Null); assert_eq!(look(cx).1, "message");
-            show(cx, Value::Null, room("ra")); let (words, has) = look(cx);
+            show(cx, Value::Null, room("ra")); assert_eq!(post(cx), "from before"); let (words, has) = look(cx);
             assert!(words.contains("hall ra"), "the room is drawn: {words}"); assert_eq!(has, "rpost");
             set(cx, "rpost", "half a post");
             // the palette or Settings shut: the keys go back to the room's box, not to the thread's under it
@@ -127,6 +131,9 @@ mod window_tests {
             set(cx, "rpost", "for b");
             show(cx, Value::Null, room("ra")); look(cx); assert_eq!(post(cx), "half a post");
             show(cx, Value::Null, room("rb")); look(cx); assert_eq!(post(cx), "for b");
+            // Edit on a refused post of a room that is no longer open: after that room's own words, not in this box
+            window.update(cx, |a, _, cx| { let msg = a.screens.unsent_rooms.push_room("ra", "refused", vec![], 1); a.edit_unsent(&msg, cx); }).unwrap(); look(cx); assert_eq!(post(cx), "for b");
+            show(cx, Value::Null, room("ra")); look(cx); assert_eq!(post(cx), "half a post\n\nrefused"); set(cx, "rpost", "half a post"); look(cx);
             window.update(cx, |a, _, cx| a.select_id("h|t2".into(), cx)).unwrap(); look(cx);
             window.update(cx, |a, _, cx| assert_eq!(a.input.read(cx).content.to_string(), "half a message")).unwrap();
 

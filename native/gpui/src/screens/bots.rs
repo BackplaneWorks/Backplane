@@ -218,12 +218,18 @@ pub fn send_post(this: &mut Backplane, field: &str, action: &str, cx: &mut Conte
 
 /// Edit on a post that was not taken: its text after what is in the box, its pictures above it.
 pub fn post_to_box(this: &mut Backplane, post: super::unsent::Item, cx: &mut Context<Backplane>) {
-    if let Some(input) = this.screens.fields.get("rpost").map(|s| s.input.clone()) {
+    let bot = serde_json::json!({"kind": "room", "id": post.room.clone().unwrap_or_else(|| string(&this.data["bot"], "id"))});
+    let of = super::shown::post_key(&bot);
+    // (another room is open by now: they wait in its own room's draft)
+    if of != this.screens.drafts.post_of {
+        let text = [this.drafts.get(&of).map_or("", |d| d.trim()), post.text.as_str()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
+        this.screens.drafts.set(&of, &text); this.drafts.insert(of, text);
+    } else if let Some(input) = this.screens.fields.get("rpost").map(|s| s.input.clone()) {
         let typed = input.read(cx).content.to_string();
         let text = [typed.trim(), post.text.as_str()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
         input.update(cx, |i, cx| i.set(text, cx));
     }
-    let room = super::attach::room_target(&this.data["bot"]).unwrap_or_default();
+    let room = super::attach::room_target(&bot).unwrap_or_default();
     for path in post.attachments {
         this.screens.attacher.removing.retain(|p| *p != path);
         let _ = this.tx.try_send(act("attach-end", &serde_json::json!({"attached": path, "thread": room}).to_string()));
