@@ -224,7 +224,7 @@ impl Caller<'_> {
         mut args: Value,
         budget: &mut Budget,
     ) -> Result<Value, &'static str> {
-        let (catalog, _, _) = self.server.catalog(self.ag, self.thread).await;
+        let (catalog, _, _) = self.server.catalog(self.ag, self.thread, crate::files::reach::SOON).await;
         if let Err(d) = self
             .authorize(name, &mut args, &catalog, Some(budget))
             .await

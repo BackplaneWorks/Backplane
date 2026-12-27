@@ -513,7 +513,7 @@ impl Agents {
         if crate::copy::on() { return fail("this hub runs on a copy of a real log and writes no design files: nothing was imported") }
         let routed = kc::route(path);
         let cwd = self.world().await.cwd(thread);
-        let root = if cwd.is_empty() { String::new() } else { kc::design_root(&cwd) };
+        let root = if cwd.is_empty() { String::new() } else { match crate::files::reach::design_root(&cwd).await { Ok(r) => r, Err(s) => return fail(&s.to_string()) } };
         let (r2, s2) = (routed.clone(), src.clone());
         let plan = match tokio::task::spawn_blocking(move || {
             let dir = std::path::Path::new(&r2).parent().and_then(kimport::dir_state);
@@ -548,7 +548,7 @@ impl Agents {
         use crate::files::kicad::knew;
         let (routed, opts) = (kc::route(path), opts.clone());
         let cwd = self.world().await.cwd(thread);
-        let root = if cwd.is_empty() { String::new() } else { kc::design_root(&cwd) };
+        let root = if cwd.is_empty() { String::new() } else { crate::files::reach::design_root(&cwd).await? };
         tokio::task::spawn_blocking(move || { let p = std::path::Path::new(&routed);
             let exists = p.symlink_metadata().is_ok_and(|m| m.is_file() || m.is_dir() || m.file_type().is_symlink());
             let planned = knew::plan(&routed, &opts, exists, &p.parent().map(knew::pros_in).unwrap_or_default())?;
@@ -579,7 +579,7 @@ impl Agents {
     /// (issue 1355); a tool's own show after a save (kicad_edit, kicad_sim) never does.
     pub async fn viewer_show(self: &Arc<Self>, thread: &str, path: &str, kind: &str, wait: bool, explicit: bool) -> (bool, Value) {
         let shown = kc::route(path);
-        let cwd = self.world().await.cwd(thread); let roots = [kc::design_root(&cwd), cwd];
+        let cwd = self.world().await.cwd(thread); let roots = match crate::files::reach::design_root(&cwd).await { Ok(r) => [r, cwd], Err(s) => return fail(&s.to_string()) };
         if let Some(why) = crate::present::viewer::show_refusal(kind, &shown, &roots) { return fail(&why) }
         // If SolidCraft is already showing this exact CAD file and the file changed on disk,
         // reload it before replying so `viewer_show` never leaves stale geometry in the live CAD pane.
@@ -856,7 +856,8 @@ impl Agents {
     pub async fn design_ensure(&self, th: &str) {
         if crate::copy::on() || !self.on_main(th).await { return }
         let (wt, branch) = { let w = self.world().await; w.threads.get(th).map(|t| (t.worktree.clone(), t.branch.clone())).unwrap_or_default() };
-        if wt.is_empty() || std::path::Path::new(&wt).is_dir() || kc::split_worktree(&wt).is_none() { return }
+        // (before every turn: a folder that does not answer is not made again, and the turn says so itself)
+        if wt.is_empty() || kc::split_worktree(&wt).is_none() || crate::files::reach::ask(&wt).await != Ok(false) { return }
         let main = kc::main_of(&wt);
         let top = crate::files::git::run_ro(&main, &["rev-parse", "--show-toplevel"]).await.out.trim().to_string();
         let wtop = kc::split_worktree(&wt).map(|(m, r)| { let first = r.split('/').next().unwrap_or(""); format!("{m}/.backplane/worktrees/{first}") }).unwrap_or_default();

@@ -2,7 +2,7 @@
 //! nothing can end that wait. So a folder is asked here first, by one thread of its own that nobody else needs, and one at a time for a folder: no hub
 //! worker and no lock waits with it. Past `WAIT` the answer is `Silent`; until the thread comes back everybody who asks gets that at once, and once it
 //! has come back the folder is asked again. `Silent` is never "not a repository", an empty list or a missing folder.
-use std::{collections::HashMap, future::Future, path::Path, sync::Mutex, time::{Duration, Instant}};
+use std::{any::Any, collections::HashMap, future::Future, path::Path, sync::{Arc, Mutex}, time::{Duration, Instant}};
 use tokio::sync::watch;
 
 /// How long a folder may take: a sleeping disk starts and a network drive connects again within it. And shorter than any client waits for a reply (the
@@ -83,6 +83,36 @@ pub async fn apart<T: Send + 'static, F: Future<Output = T>>(dir: &str, f: impl 
 }
 /// `canonical::design_root` of a folder that answers.
 pub async fn design_root(dir: &str) -> Result<String, Silent> { let d = dir.to_string(); apart(dir, move || async move { super::kicad::canonical::design_root(&d) }).await }
+
+/// How long somebody waits for a look at a folder who can go on with what was seen there last (`known`).
+pub const SOON: Duration = Duration::from_millis(250);
+type Of = (&'static str, String);
+/// What was seen in a folder last, and the look under way: whether it is over, and since when.
+struct Known { value: Option<Arc<dyn Any + Send + Sync>>, looking: Option<(watch::Receiver<bool>, Instant)>, used: Instant }
+static KNOWN: Mutex<Option<HashMap<Of, Known>>> = Mutex::new(None);
+fn all_known<R>(f: impl FnOnce(&mut HashMap<Of, Known>) -> R) -> R { f(KNOWN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default)) }
+/// The look's end, however it ends.
+struct Over(Of, watch::Sender<bool>);
+impl Drop for Over { fn drop(&mut self) { all_known(|m| if let Some(k) = m.get_mut(&self.0) { k.looking = None }); self.1.send_replace(true); } }
+
+/// `look`'s answer about `dir` for work that must go on without the folder (an agent's tool list, which is made before every tool): looked for anew on a
+/// thread of its own, one at a time for a folder and `what`, and waited for `most` from its beginning. Past that the answer is what was seen last, or None
+/// if nothing ever was; the look goes on behind it, and until it is over everybody has that answer at once.
+pub async fn known<T: Clone + Send + Sync + 'static>(what: &'static str, dir: &str, most: Duration, look: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let of: Of = (what, dir.to_string());
+    let (mut over, began, mine) = all_known(|m| {
+        if !m.contains_key(&of) && m.len() >= 256 { if let Some(old) = m.iter().filter(|(_, k)| k.looking.is_none()).min_by_key(|(_, k)| k.used).map(|(o, _)| o.clone()) { m.remove(&old); } }
+        let now = Instant::now(); let k = m.entry(of.clone()).or_insert_with(|| Known { value: None, looking: None, used: now }); k.used = now;
+        if let Some((over, began)) = &k.looking { return (over.clone(), *began, None) }
+        let (tx, over) = watch::channel(false); k.looking = Some((over.clone(), now)); (over, now, Some(Over(of.clone(), tx)))
+    });
+    if let Some(end) = mine { let _ = std::thread::Builder::new().name("folder-look".into()).spawn(move || {
+        #[cfg(test)] tests::held_in(&end.0.1);
+        let v: Arc<dyn Any + Send + Sync> = Arc::new(look()); all_known(|m| if let Some(k) = m.get_mut(&end.0) { k.value = Some(v) }); drop(end);
+    }); }
+    let _ = tokio::time::timeout(most.saturating_sub(began.elapsed()), over.wait_for(|o| *o)).await;
+    all_known(|m| m.get(&of).and_then(|k| k.value.clone())).and_then(|v| v.downcast_ref::<T>().cloned())
+}
 
 #[cfg(test)]
 pub mod tests;

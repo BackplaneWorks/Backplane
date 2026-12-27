@@ -1366,6 +1366,7 @@ fn copy_turns_child(copy: bool) -> String {
 
 mod first_worktree;
 mod lock_list;
+mod silent_tools;
 mod thread_list;
 // ---- named locks (docs/locks.md) ----
 const T2: &str = "t1700001001-1"; const T3: &str = "t1700001002-2";
