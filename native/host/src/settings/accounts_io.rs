@@ -218,7 +218,13 @@ pub struct Profile { pub id: String, pub provider: String, pub label: String, pu
     /// A sync token's issue and end (seconds; 0 unknown): its end raises the renewal alert a month ahead (accounts_hub.rs `renew_alert`).
     pub made_at: u64, pub expires_at: u64,
     /// A [`GATEWAY`] account's base URL (`ANTHROPIC_BASE_URL`); "" for every other kind.
-    pub base_url: String }
+    pub base_url: String,
+    /// Who the provider says this epoch's login is (`Accounts::who_of`): one hash of its account id and organisation, "" when it did not say both. Kept in the registry.
+    pub who: String,
+    /// The epochs before this one whose login was known, each with its `who`: what was bound to one of them may go on when this login is proven the same ([`same_epochs`](Profile::same_epochs)).
+    pub past: Vec<(u64, String)> }
+/// How many earlier epochs an account remembers.
+const PAST: usize = 16;
 /// The account kind of a Claude Code long-lived token.
 pub const SYNC: &str = "sync";
 /// The vault name of a sync account's token (`hub.`: the hub's own, never listed, run or set through the secret box).
@@ -319,13 +325,23 @@ impl Tokens for MemTokens {
 pub const ALLOWANCE_STALE_S: u64 = 360;
 
 impl Profile {
+    /// The account's next number: a new login, or none. The number it had stays known with who it was, if that was proven.
+    fn next_epoch(&mut self) {
+        let who = std::mem::take(&mut self.who);
+        if !who.is_empty() { self.past.push((self.epoch, who)); if self.past.len() > PAST { self.past.remove(0); } }
+        self.epoch += 1;
+    }
+    /// The earlier epochs whose login the provider named as the same one (account id and organisation). An unknown login, then or now, is never the same.
+    fn same_epochs(&self) -> Vec<u64> { if self.who.is_empty() { vec![] } else { self.past.iter().filter(|(_, w)| *w == self.who).map(|(e, _)| *e).collect() } }
     fn public(&self) -> Value {
         self.public_at(now_s())
     }
     fn public_at(&self, now: u64) -> Value {
         let allowance = self.allowance.as_ref().map(|a| { let mut a = a.clone(); if now.saturating_sub(a["at"].as_u64().unwrap_or(0)) > ALLOWANCE_STALE_S { a["state"] = json!("stale") } a });
-        json!({"id":self.id,"provider":self.provider,"label":self.label,"epoch":self.epoch,"state":self.state,"identity":self.identity,"checkedAt":self.checked_at,"catalog":self.catalog,"allowance":allowance,"message":self.message,"expiredAt":self.expired_at,
-            "kind":self.kind,"origin":self.origin,"madeAt":self.made_at,"tokenExpiresAt":self.expires_at,"baseUrl":self.base_url})
+        let mut o = json!({"id":self.id,"provider":self.provider,"label":self.label,"epoch":self.epoch,"state":self.state,"identity":self.identity,"checkedAt":self.checked_at,"catalog":self.catalog,"allowance":allowance,"message":self.message,"expiredAt":self.expired_at,
+            "kind":self.kind,"origin":self.origin,"madeAt":self.made_at,"tokenExpiresAt":self.expires_at,"baseUrl":self.base_url});
+        let same = self.same_epochs(); if !same.is_empty() { o["sameEpochs"] = json!(same) }
+        o
     }
 }
 // ---- the sign-in state: what a profile's state becomes on each fact ----
@@ -453,7 +469,11 @@ fn kind_ok(p: &Value) -> bool { match p["kind"].as_str().unwrap_or("") { "" => t
 /// What a registry entry keeps of its kind (the rest of a profile is the caller's).
 fn saved_kind(p: &Value) -> Profile {
     if p["kind"] == GATEWAY { let url = gateway_url(p["baseUrl"].as_str().unwrap_or("")); return Profile { kind: GATEWAY.into(), identity: gateway_identity(&url), base_url: url, ..Profile::default() } }
-    if p["kind"] != SYNC { return Profile { identity: json!({}), ..Profile::default() } }
+    if p["kind"] != SYNC {
+        let hash = |v: &Value| v.as_str().filter(|w| w.len() == 32 && w.bytes().all(|b| b.is_ascii_hexdigit())).unwrap_or("").to_string();
+        let past = p["past"].as_array().into_iter().flatten().filter_map(|x| Some((x[0].as_u64()?, hash(&x[1])))).filter(|(_, w)| !w.is_empty()).take(PAST).collect();
+        return Profile { identity: json!({}), who: hash(&p["who"]), past, ..Profile::default() }
+    }
     Profile { kind: SYNC.into(), origin: p["origin"].as_str().unwrap_or("").into(), made_at: p["madeAt"].as_u64().unwrap_or(0), expires_at: p["expiresAt"].as_u64().unwrap_or(0),
         identity: json!({"email":label(p["email"].as_str().unwrap_or("")),"plan":label(p["plan"].as_str().unwrap_or("")),"auth":"oauth_token"}), ..Profile::default() }
 }
@@ -706,6 +726,8 @@ impl Accounts {
     /// Serializes the persisted registry fields (`profiles.json`); volatile check fields (`checkedAt`, `catalog`, `allowance`) are excluded.
     fn registry_body(profiles: &[Profile]) -> String {
         json!({"version":1,"profiles":profiles.iter().map(|p| { let mut o = json!({"id":p.id,"provider":p.provider,"label":p.label,"epoch":p.epoch,"fingerprint":p.fingerprint,"store":p.store}); if p.expired_at > 0 && p.state == "expired" { o["expiredAt"] = json!(p.expired_at) }
+            if !p.who.is_empty() { o["who"] = json!(p.who) }
+            if !p.past.is_empty() { o["past"] = json!(p.past) }
             // a sync account's identity is what it was made with (its token cannot ask who it is): kept, as are where it came from and its token's dates. Never the token.
             if p.kind == SYNC { o["kind"] = json!(SYNC); o["origin"] = json!(p.origin); o["madeAt"] = json!(p.made_at); o["expiresAt"] = json!(p.expires_at); o["email"] = p.identity["email"].clone(); o["plan"] = p.identity["plan"].clone(); }
             // a gateway: its base URL (never its key)
@@ -775,6 +797,35 @@ impl Accounts {
         if !valid_id(&p.store) { return Err(std::io::Error::new(std::io::ErrorKind::Other, "Invalid account store")) }
         let d = base.join(&p.store); private_dir(&d)?; Ok(d)
     }
+    /// Who the provider says is signed in to `p`'s store: one hash of its account id and its organisation (Claude), or of its user id and its account (Codex, where an account
+    /// can be a team's). Both are what the provider gave the CLI at the sign-in, in the CLI's own files; they count only when those files name the login the last check
+    /// verified (`fingerprint`). "" when the provider did not say both: an email alone proves nobody. Nothing of it is kept or shown but the hash.
+    fn who_of(&self, p: &Profile) -> String {
+        if !p.kind.is_empty() || p.fingerprint.is_empty() || (!p.store.is_empty() && !valid_id(&p.store)) { return String::new() }
+        let mut dir = self.root.join(&p.id); if !p.store.is_empty() { dir.push(&p.store) }
+        let read = |name: &str| -> Value {
+            let f = dir.join(name);
+            if std::fs::symlink_metadata(&f).map_or(true, |m| !m.is_file() || m.len() > 16 << 20) { return Value::Null }
+            std::fs::read(&f).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null)
+        };
+        let s = |v: &Value| label(v.as_str().unwrap_or(""));
+        let (user, org) = if p.provider == "codex" {
+            let auth = read("auth.json"); let claims = jwt_claims(auth["tokens"]["id_token"].as_str().unwrap_or("")); let ids = &claims["https://api.openai.com/auth"];
+            let account = s(&ids["chatgpt_account_id"]);
+            if account != s(&auth["tokens"]["account_id"]) || fingerprint(&p.id, &json!([s(&claims["email"]), account])) != p.fingerprint { return String::new() }
+            (s(&ids["chatgpt_user_id"]), account)
+        } else {
+            let saved = read(".claude.json"); let a = &saved["oauthAccount"];
+            let (email, user, org) = (s(&a["emailAddress"]), s(&a["accountUuid"]), s(&a["organizationUuid"]));
+            // (`auth status` names the account's id in some versions of the CLI and not in others)
+            if ![user.as_str(), ""].iter().any(|u| fingerprint(&p.id, &json!([email, u, org])) == p.fingerprint) { return String::new() }
+            (user, org)
+        };
+        if user.is_empty() || org.is_empty() { return String::new() }
+        fingerprint(&p.id, &json!([p.provider, user, org]))[..32].to_string()
+    }
+    /// The account's number now, when `epoch` is an earlier one whose login the provider named as the same.
+    pub fn same_login_now(&self, id: &str, epoch: u64) -> Option<u64> { self.profile(id).ok().filter(|p| p.same_epochs().contains(&epoch)).map(|p| p.epoch) }
     fn remove_store(&self, id: &str, store: &str) {
         if !valid_id(store) { return }
         let d = self.root.join(id).join(store);
@@ -1132,8 +1183,9 @@ impl Accounts {
         // a Claude profile migrating from pre-#1657 (empty org) to its real orgId upgrades its fingerprint in place without retiring bindings
         let other = !p.fingerprint.is_empty() && p.fingerprint != digest && !legacy_orgless;
         // (signed in as somebody else, and their limits did not come: the last one's are not theirs)
-        if p.kind != SYNC && (new_login || other) { p.epoch += 1; if !new_login { catalog = vec![]; allowance = None; } else if other && !limits_read && allowance == p.allowance { allowance = None } }
+        if p.kind != SYNC && (new_login || other) { p.next_epoch(); if !new_login { catalog = vec![]; allowance = None; } else if other && !limits_read && allowance == p.allowance { allowance = None } }
         p.fingerprint = digest; p.identity = identity; p.catalog = catalog; p.allowance = allowance; p.checked_at = now_s();
+        if p.who.is_empty() { p.who = self.who_of(&p) }
         if fact == Fact::Proven { p.proven_at = now_s() }
         p.state = after(if new_login { "unchecked" } else { &p.state }, fact).into();
         if p.state == "expired" { if p.expired_at == 0 { p.expired_at = now_s() } p.message = EXPIRED_SHORT.into() } else { p.expired_at = 0; p.message.clear() }
@@ -1420,10 +1472,11 @@ impl Accounts {
                 }
                 "disconnect" => {
                     if self.busy(&pid) { return turn_runs() }
+                    let who = if p.who.is_empty() { self.who_of(&p) } else { p.who.clone() }; // read before the CLI forgets it: the same person may sign in again
                     if p.provider == "claude" { let (code, _) = self.cli(Some(&p), "claude", &["auth", "logout"]).await?; if code != 0 { return Err(()) } }
                     else { let prog = (self.resolve)("codex").map_err(|_| ())?; let mut rpc = Rpc::open(&prog, &self.environment(Some(&p))?, true).await.map_err(|_| ())?; let r = async { rpc.initialize().await?; rpc.request("account/logout", json!({}), 12).await.map(|_| ()) }.await; rpc.close().await; r?; }
                     // the registry is written first: a store is removed only once the file no longer names it
-                    self.update(&pid, |slot| { slot.epoch += 1; slot.state = "disconnected".into(); slot.fingerprint.clear(); slot.identity = json!({}); slot.catalog = vec![]; slot.allowance = None; })?;
+                    self.update(&pid, |slot| { slot.who = who; slot.next_epoch(); slot.state = "disconnected".into(); slot.fingerprint.clear(); slot.identity = json!({}); slot.catalog = vec![]; slot.allowance = None; })?;
                     self.remove_store(&pid, &p.store); Ok(())
                 }
                 "rename" => { let l = label(r["label"].as_str().unwrap_or("")); if l.is_empty() { return Err(()) } self.update(&pid, |slot| slot.label = l) }
@@ -1538,6 +1591,9 @@ impl Accounts {
         let Some(a) = self.current(aid) else { return };
         if now_ms() >= a.expires_at { return self.cancel(aid, "expired", "") }
         if !success { return self.cancel(aid, "failed", reason) }
+        // who the account was until now, if no check has read it yet: its store goes once this sign-in is kept
+        let mut cand = cand.clone(); if cand.who.is_empty() { if let Ok(old) = self.profile(&a.profile) { cand.who = self.who_of(&old) } }
+        let cand = &cand;
         self.set_checking(aid);
         let from = std::time::Instant::now();
         let Some(checked) = self.check_login(cand, cmds).await else { return }; // cancelled: the attempt has ended already
@@ -1993,6 +2049,12 @@ pub fn same_login(dflt: &Value, p: &Value) -> bool {
     !a.is_empty() && a == b && ["account", "org"].iter().all(|k| { let (x, y) = (e(&dflt[*k]), e(&p["identity"][*k])); x.is_empty() || y.is_empty() || x == y })
 }
 
+/// What a provider's ID token says (its middle part). Its signature is not checked: the CLI got it from the provider and it is read from the CLI's own private file.
+fn jwt_claims(token: &str) -> Value {
+    use base64::Engine;
+    token.split('.').nth(1).and_then(|m| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(m.trim_end_matches('=')).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null)
+}
+
 // ---- sync accounts between the owner's machines (accounts_sync.rs carries them) ----
 
 /// A token as one machine tells another: Claude Code's long-lived one, or "" (the account was signed out there).
@@ -2193,7 +2255,11 @@ elif a[:2] == ["auth", "login"]:
     if d: open(d.rstrip("/") + ".pid", "w").write(str(os.getpid()))
     print("Open https://claude.com/cai/oauth/authorize?code=true&client_id=x&state=STATE123 to sign in", flush=True)
     line = sys.stdin.readline().strip()
-    if line == "CODE#STATE123":
+    who = os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "who.json")  # as the real CLI: `auth status` names the email and the organisation, its own file the account
+    if line == "CODE#STATE123" and os.path.exists(who):
+        w = json.load(open(who)); json.dump({"email": w["email"], "subscriptionType": "max", "orgId": w["org"]}, open(login(), "w"))
+        if "user" in w: json.dump({"oauthAccount": {"accountUuid": w["user"], "emailAddress": w.get("file", w["email"]), "organizationUuid": w["org"]}}, open(os.path.join(d, ".claude.json"), "w"))
+    elif line == "CODE#STATE123":
         json.dump({"email": os.environ.get("STANDIN_EMAIL", "a@example.com"), "subscriptionType": "max", "accountUuid": "u1", "orgUuid": "o1"}, open(login(), "w"))
     else:
         print("That code wasn't accepted.", flush=True); sys.exit(1)
@@ -2242,7 +2308,12 @@ for l in sys.stdin:
     elif meth == "account/login/start":
         send({"id": i, "result": {"loginId": "L1", "verificationUrl": "https://auth.openai.com/codex/device", "userCode": "ABCD-1234"}})
         def done():
-            import time; time.sleep(0.4); json.dump({"email": os.environ.get("STANDIN_EMAIL", "c@example.com")}, open(auth, "w"))
+            import time, base64; time.sleep(0.4); o = {"email": os.environ.get("STANDIN_EMAIL", "c@example.com")}
+            who = os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "who.json")
+            if os.path.exists(who):
+                w = json.load(open(who)); c = {"email": w["email"], "https://api.openai.com/auth": {"chatgpt_user_id": w["user"], "chatgpt_account_id": "acc1"}}
+                o = {"email": w["email"], "tokens": {"account_id": "acc1", "id_token": "h." + base64.urlsafe_b64encode(json.dumps(c).encode()).decode().rstrip("=") + ".s"}}
+            json.dump(o, open(auth, "w"))
             send({"method": "account/login/completed", "params": {"loginId": "L1", "success": True}})
         threading.Thread(target=done, daemon=True).start()
     elif meth == "account/logout":
@@ -2372,6 +2443,76 @@ for l in sys.stdin:
         let s = a.request(&json!({"op":"disconnect","profile":id})).await; assert_eq!((prof(&s, &id)["state"].clone(), prof(&s, &id)["epoch"].clone()), (json!("disconnected"), json!(4)));
         assert!(std::fs::read_dir(&store).unwrap().flatten().all(|e| !e.path().is_dir()), "the store is forgotten");
         std::env::remove_var("ANTHROPIC_API_KEY"); let _ = std::fs::remove_dir_all(&h);
+    }
+    /// Signs `id` in as `who` (what the stand-in's provider says: `email`, `org`, and with `user` the account's id), and its profile after it.
+    async fn signed_in_as(a: &Arc<Accounts>, sd: &Path, id: &str, who: Value) -> Value {
+        std::fs::write(sd.join("who.json"), who.to_string()).unwrap();
+        assert_eq!(a.request(&json!({"op":"login","profile":id,"mode":"device"})).await["error"], "");
+        let mine = |s: &Value| s["attempts"].as_array().unwrap().iter().rev().find(|t| t["profile"] == id).cloned().unwrap_or(Value::Null);
+        let s = until(a, |s| matches!(mine(s)["state"].as_str(), Some("waiting" | "done"))).await;
+        if prof(&s, id)["provider"] == "claude" { assert_eq!(a.request(&json!({"op":"respond","profile":id,"attempt":mine(&s)["id"],"code":"CODE#STATE123"})).await["error"], ""); }
+        let s = until(a, |s| mine(s)["state"] == "done").await; prof(&s, id).clone()
+    }
+    /// What the hub writes for a snapshot when `d` is the saved default.
+    fn default_after(a: &Accounts, provider: &str, d: &str) -> Option<String> {
+        let key = format!("account.default.{provider}");
+        let evs = super::super::accounts_hub::changes(&|k: &str| if k == key { d.to_string() } else { String::new() }, &a.snapshot(), 9);
+        assert!(evs.iter().any(|e| e["key"] == "accounts.inventory"), "the new inventory is in the same write");
+        evs.iter().find(|e| e["key"] == key.as_str()).map(|e| e["value"].as_str().unwrap().to_string())
+    }
+    #[tokio::test(flavor = "multi_thread")] async fn a_default_follows_a_new_sign_in_only_when_the_provider_names_the_same_login() {
+        use super::super::accounts::binding_show;
+        let me = || json!({"email":"a@example.com","user":"u1","org":"o1"});
+        for (what, who, same) in [
+            ("the same login", me(), true),
+            ("another email of the same account and organisation", json!({"email":"new@example.com","user":"u1","org":"o1"}), true),
+            ("another account", json!({"email":"b@example.com","user":"u2","org":"o1"}), false),
+            ("the same email, another account", json!({"email":"a@example.com","user":"u2","org":"o1"}), false),
+            ("the same email, another organisation", json!({"email":"a@example.com","user":"u1","org":"o2"}), false),
+            ("the provider did not say whose account it is", json!({"email":"a@example.com","org":"o1"}), false),
+            ("the CLI's file names another login than its status", json!({"email":"a@example.com","file":"b@example.com","user":"u1","org":"o1"}), false),
+        ] {
+            let (h, sd) = dirs("same"); let a = mgr(&h, &sd); let id = add(&a, "claude", "Work").await;
+            let p = signed_in_as(&a, &sd, &id, me()).await; assert_eq!((p["epoch"].clone(), p["sameEpochs"].clone()), (json!(2), Value::Null), "{what}");
+            let d = binding_show(&id, 2); assert_eq!(default_after(&a, "claude", &d), None, "{what}: a default that is right is not written");
+            let p = signed_in_as(&a, &sd, &id, who).await; assert_eq!(p["epoch"], 3, "{what}");
+            let moved = same.then(|| binding_show(&id, 3));
+            assert_eq!(default_after(&a, "claude", &d), moved, "{what}"); assert_eq!(a.same_login_now(&id, 2), same.then_some(3), "{what}: a thread bound to it");
+            // the hub stopped between the registry and the log: the next start writes what was missed
+            let again = mgr(&h, &sd); assert_eq!(default_after(&again, "claude", &d), moved, "{what}, after a restart");
+            // a number from before the hub knew who it was, and another account's default
+            assert_eq!(default_after(&a, "claude", &binding_show(&id, 1)), None, "{what}"); assert_eq!(default_after(&a, "claude", &binding_show("", 0)), None, "{what}");
+            let raw = std::fs::read_to_string(h.join("providers/accounts-v1/profiles.json")).unwrap(); for x in ["u1", "u2", "o1", "o2", "example.com"] { assert!(!raw.contains(&format!("\"{x}")), "{what}: the registry names nobody: {raw}") }
+            let _ = std::fs::remove_dir_all(&h);
+        }
+    }
+    #[tokio::test(flavor = "multi_thread")] async fn a_sign_in_that_is_cancelled_moves_no_default_and_the_one_after_a_sign_out_does() {
+        use super::super::accounts::binding_show;
+        let me = || json!({"email":"a@example.com","user":"u1","org":"o1"});
+        let (h, sd) = dirs("samec"); let a = mgr(&h, &sd); let id = add(&a, "claude", "Work").await; signed_in_as(&a, &sd, &id, me()).await;
+        let d = binding_show(&id, 2);
+        a.request(&json!({"op":"login","profile":id})).await;
+        let s = until(&a, |s| s["attempts"].as_array().unwrap().iter().any(|t| t["state"] == "waiting")).await; let aid = s["attempts"].as_array().unwrap().iter().find(|t| t["state"] == "waiting").unwrap()["id"].clone();
+        assert_eq!(default_after(&a, "claude", &d), None, "under way");
+        a.request(&json!({"op":"cancel","profile":id,"attempt":aid})).await;
+        let s = a.snapshot(); assert_eq!((prof(&s, &id)["epoch"].clone(), prof(&s, &id)["state"].clone()), (json!(2), json!("connected"))); assert_eq!(default_after(&a, "claude", &d), None, "cancelled: nothing moved");
+        // signed out: the number moves with nobody behind it; the same login signed in after it is known again
+        a.request(&json!({"op":"disconnect","profile":id})).await; assert_eq!((prof(&a.snapshot(), &id)["epoch"].clone(), default_after(&a, "claude", &d)), (json!(3), None));
+        signed_in_as(&a, &sd, &id, me()).await; assert_eq!(default_after(&a, "claude", &d), Some(binding_show(&id, 4)));
+        // an account signed in before the hub kept who it was: read from its own files at the next sign-in
+        a.update(&id, |p| { p.who = String::new(); p.past.clear() }).unwrap();
+        signed_in_as(&a, &sd, &id, me()).await; assert_eq!((default_after(&a, "claude", &binding_show(&id, 4)), default_after(&a, "claude", &d)), (Some(binding_show(&id, 5)), None), "only the last number; the older ones stay unproven");
+        let _ = std::fs::remove_dir_all(&h);
+    }
+    #[tokio::test(flavor = "multi_thread")] async fn a_codex_login_is_the_same_only_for_the_same_user_of_the_same_account() {
+        use super::super::accounts::binding_show;
+        for (user, same) in [("m1", true), ("m2", false), ("", false)] {
+            let (h, sd) = dirs("samex"); let a = mgr(&h, &sd); let id = add(&a, "codex", "Team").await;
+            signed_in_as(&a, &sd, &id, json!({"email":"c@example.com","user":"m1"})).await;
+            signed_in_as(&a, &sd, &id, json!({"email":"c@example.com","user":user})).await;
+            assert_eq!(default_after(&a, "codex", &binding_show(&id, 2)), same.then(|| binding_show(&id, 3)), "a team's account, user {user:?}");
+            let _ = std::fs::remove_dir_all(&h);
+        }
     }
     #[test] fn claude_code_validation_checks_state_when_present_and_skips_when_absent() {
         let long_url = "https://claude.com/cai/oauth/authorize?code=true&client_id=x&state=STATE123";

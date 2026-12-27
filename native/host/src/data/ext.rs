@@ -255,13 +255,20 @@ async fn accounts(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value) -> Result<Va
                 }
                 "signin" => list(rpc(hub, c, "accounts", json!({"op":"login","profile":id,"mode":"device"})).await?),
                 "check" => list(rpc(hub, c, "accounts", json!({"op":"status","profile":id,"asked":true})).await?),
+                // the saved default names this account's number before its last sign-in: the person says it is still the one (`accounts.default`, as the desktop's button)
+                "default" => {
+                    let cur = list(rpc(hub, c, "accounts", json!({"op":"list"})).await?);
+                    let Some(a) = cur["profiles"].as_array().and_then(|a| a.iter().find(|x| x["id"] == id.as_str())) else { return Err(err("that account is gone")) };
+                    rpc(hub, c, "accounts.default", json!({"provider":a["provider"],"profile":id,"epoch":a["epoch"]})).await?;
+                    list(rpc(hub, c, "accounts", json!({"op":"list"})).await?)
+                }
                 "code" | "cancel" => {
                     let cur = list(rpc(hub, c, "accounts", json!({"op":"list"})).await?); let att = attempt(&cur);
                     let q = if action == "code" { json!({"op":"respond","profile":id,"attempt":att,"code":s(p, "code")}) } else { json!({"op":"cancel","profile":id,"attempt":att}) };
                     list(rpc(hub, c, "accounts", q).await?)
                 }
                 "remove" => { let r = list(rpc(hub, c, "accounts", json!({"op":"remove","profile":id})).await?); return Ok(ph::page(&r, &zone, now)) }
-                _ => return Err(err("action: signin, add, code, cancel, check or remove")),
+                _ => return Err(err("action: signin, add, code, cancel, check, default or remove")),
             };
             one(&snap, &id)
         }
@@ -275,6 +282,7 @@ pub fn for_browser(mut v: Value) -> Value {
     let may = |p: Value| policy("account.act", &p) != Policy::Denied;
     if let Some(a) = v.get_mut("account") {
         if let Some(acts) = a.get_mut("actions").and_then(Value::as_array_mut) { acts.retain(|x| may(json!({"action": s(x, "action")}))) }
+        if a["message"] == crate::settings::accounts_people::OUTDATED { a["message"] = json!("") } // the page shows no default, and has no button for it
         a["remove"] = json!(""); a["web"] = json!(true);
     }
     if let Some(ps) = v.get_mut("providers").and_then(Value::as_array_mut) {

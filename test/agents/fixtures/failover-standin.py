@@ -99,7 +99,8 @@ if me == "claude":
         if code != "CODE#STATE9": print("That code wasn't accepted.", flush=True); sys.exit(1)
         try: email = open(os.path.join(D, "login.email")).read().strip()
         except OSError: email = "w@x.com"
-        json.dump({"email": email, "subscriptionType": "max", "accountUuid": email, "orgUuid": "o1"}, open(login, "w")); print("Login successful.", flush=True); sys.exit(0)
+        json.dump({"email": email, "subscriptionType": "max", "accountUuid": email, "orgUuid": "o1"}, open(login, "w"))
+        json.dump({"oauthAccount": {"accountUuid": email, "emailAddress": email, "organizationUuid": "o1"}}, open(os.path.join(home, ".claude.json"), "w")); print("Login successful.", flush=True); sys.exit(0)
     resume = a[a.index("--resume") + 1] if "--resume" in a else ""
     sid = resume
     if resume and not os.path.exists(os.path.join(sessions(), resume)):

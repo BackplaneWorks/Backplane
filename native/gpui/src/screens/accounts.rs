@@ -524,7 +524,7 @@ fn controls(cx: &mut Context<Backplane>, light: bool, st: &Accounts, p: &Value, 
     }
     let mut out = vec![];
     if !default && stale_default(&st.snap, p) {
-        out.push(div().text_size(crate::scale::tpx(12.)).text_color(c("warn")).child(t("gpui.acct.changed")).into_any_element());
+        out.push(div().text_size(crate::scale::tpx(12.)).text_color(c("warn")).child(t("accounts.default.outdated")).into_any_element());
     }
     out.push(row.into_any_element());
     for a in attempts_of(&st.snap, &id) { out.push(attempt_panel(cx, light, st, &a, &id)); }
@@ -695,7 +695,8 @@ fn person(cx: &mut Context<Backplane>, light: bool, st: &Accounts, e: &Value, i:
         for b in l["bars"].as_array().into_iter().flatten() { col = col.child(usage_bar(cx, light, st, &string(l, "hist"), b, narrow)); }
         let note = if quiet { quiet_note(&string(l, "note")) } else { trs(&string(l, "note")) };
         let dup_unavail = note.to_ascii_lowercase().starts_with("usage not reported") && word.to_ascii_lowercase().contains("usage");
-        if !note.is_empty() && !dup_unavail { col = col.child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(11.)).text_color(c("faint")), note)); }
+        let dup_outdated = note == t("accounts.default.outdated"); // said with its button by the account's own controls below
+        if !note.is_empty() && !dup_unavail && !dup_outdated { col = col.child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(11.)).text_color(c("faint")), note)); }
         let also: Vec<String> = l["also"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_string)).collect();
         if !also.is_empty() { col = col.child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(11.)).text_color(c("faint")), format!("{} {}: {}", trs("Also added as"), also.join(", "), trs("the same account, counted once")))); }
         if let Some(p) = profiles(&st.snap).into_iter().find(|p| string(p, "id") == pid && !pid.is_empty()) {
