@@ -1006,7 +1006,7 @@ fn spawn_sync_loop(
                 let meta_conflicts = load_sync_conflicts_async(dir.clone()).await;
                 if meta_conflicts.is_empty() {
                     match remote::sync_push(&hub, &link, &project_id, "", &holder).await {
-                        Ok(v) if v["pushed"].as_u64().unwrap_or(0) > 0 => {
+                        Ok(v) if v["pushed"].as_u64().unwrap_or(0) > 0 && v["conflict"] != true && v["locked"] != true => {
                             exit_since = if !alive && seen_alive { Some(Instant::now()) } else { None };
                             told_locked = false;
                             push_backoff.reset();
@@ -1649,6 +1649,13 @@ mod tests {
     async fn small_files_come_together() {
         let rig = TwoHubRig::new("rembed-many", "p-many").await;
         mirrorfetch::tests::small_files_come_together(&rig.b_hub.cfg.home, &rig.proj, &rig.mirror_dir, &remote::LIST, "kicad_mod", || remote::sync_pull(&rig.b_hub, &rig.link, &rig.project_id, remote::Pull::Merge)).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_of_many_files_arrives_whole_and_says_what_did_not() {
+        let rig = TwoHubRig::new("rembed-push", "p-push").await;
+        crate::files::mirrorpush::tests::many_files(&rig.proj, &rig.mirror_dir, &remote::LIST, "kicad_sch", "kicad_mod", json!({"ok": false, "error": "locked", "lockedBy": "an agent"}),
+            || remote::sync_pull(&rig.b_hub, &rig.link, &rig.project_id, remote::Pull::Merge), || remote::sync_push(&rig.b_hub, &rig.link, &rig.project_id, "", "test")).await;
     }
 
     #[tokio::test(flavor = "multi_thread")]

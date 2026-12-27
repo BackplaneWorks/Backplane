@@ -8,7 +8,7 @@
 //! - Conflicts are never silently clobbered: the user chooses Reload remote copy (`kicad.remote.reload`) or
 //!   Save as labelled copy (`kicad.remote.push {copyLabel}`).
 use super::{canonical, open, project};
-use crate::files::{mirrorfetch, mirrorlist, syncsafe::{self, Decision}};
+use crate::files::{mirrorfetch, mirrorlist, mirrorpush::{self, Change}, syncsafe::{self, Decision}};
 use crate::{
     api::{Caller, Fut, RpcHandler},
     hub::Hub,
@@ -77,8 +77,6 @@ fn sha256_file_with_meta(path: &Path, meta: &std::fs::Metadata) -> Option<String
 }
 
 const MAX_DESIGN_FILE: u64 = 64 << 20; // 64 MiB per design file (moved in pieces: net/farblob.rs)
-/// The most a pushed file may carry inline (base64 under the 256 KB /far/rpc request cap, with room for the rest of the request).
-const INLINE_MAX: usize = 180 << 10;
 const META_FILE: &str = ".bp-sync.json";
 
 pub use crate::files::mirrorlist::Entry as ManifestEntry;
@@ -635,64 +633,34 @@ pub async fn sync_push(
     // what a killed pull brought is the owner's own, not an edit to send
     if !meta.incoming.is_empty() { syncsafe::take_arrived(&dir, &mut meta.bases, &mut meta.incoming, &current.iter().map(|e| (e.rel.clone(), e.sha256.clone())).collect()).await? }
     let held: HashSet<&str> = if copy_label.is_empty() { meta.conflicts.iter().map(|c| c.rel.as_str()).collect() } else { HashSet::new() };
-    let mut payload = Vec::new();
-    for entry in &current {
-        let base = meta.bases.get(&entry.rel).cloned().unwrap_or_default();
-        if base == entry.sha256 || held.contains(entry.rel.as_str()) {
-            continue;
-        }
-        let bytes = std::fs::read(dir.join(&entry.rel)).map_err(|e| e.to_string())?;
-        // what was read is what is sent: a file rewritten since the listing is left for the next look
-        if sha256_bytes(&bytes) != entry.sha256 { continue }
-        let mut item = json!({"rel": entry.rel, "baseSha256": base, "sha256": entry.sha256});
-        // staged on the owner in pieces (a request carries at most 256 KB); an owner without stagedBlobs takes it inline
-        // (only a file that fits in one request goes inline: a larger one could only be refused, so the upload's own error is the answer)
-        if let Err(e) = crate::net::farblob::upload(hub, link, &bytes).await {
-            if bytes.len() > INLINE_MAX { return Err(format!("send {}: {e}", entry.rel)) }
-            item["data"] = json!(base64::engine::general_purpose::STANDARD.encode(bytes));
-        }
-        payload.push(item);
-    }
-    if payload.is_empty() {
+    let files: Vec<Change> = current.iter().filter(|e| !held.contains(e.rel.as_str())).filter_map(|e| {
+        let base = meta.bases.get(&e.rel).cloned().unwrap_or_default();
+        (base != e.sha256).then(|| Change { rel: e.rel.clone(), base, sha256: e.sha256.clone(), bytes: e.bytes })
+    }).collect();
+    if files.is_empty() {
         return Ok(json!({"pushed": 0, "conflicts": meta.conflicts}));
     }
-    let (code, body) = hub
-        .far_raw(
-            link,
-            "kicad.push",
-            &json!({"project": project_id, "files": payload, "copyLabel": copy_label, "holder": holder}),
-        )
-        .await;
-    if code != 200 {
-        return Err(format!("remote push failed ({code})"));
-    }
-    let reply: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-    if reply["ok"] != true {
-        if reply["error"] == "locked" {
-            return Ok(json!({"pushed": 0, "locked": true, "lockedBy": reply["lockedBy"], "conflicts": meta.conflicts}));
-        }
-        if let Ok(conflicts) = serde_json::from_value::<Vec<ConflictEntry>>(reply["conflict"].clone()) {
-            if !conflicts.is_empty() {
-                for c in &conflicts { if !meta.conflicts.iter().any(|m| m.rel == c.rel) { meta.conflicts.push(c.clone()) } }
-                let _ = save_meta(&dir, &meta);
-                return Ok(json!({"pushed": 0, "conflict": true, "conflicts": meta.conflicts}));
-            }
-        }
-        return Err(reply["error"].as_str().unwrap_or("push refused").into());
-    }
-    if copy_label.is_empty() {
-        for w in reply["result"]["written"].as_array().into_iter().flatten() {
-            if let (Some(rel), Some(sha)) = (w["rel"].as_str(), w["sha256"].as_str()) {
-                meta.bases.insert(rel.to_string(), sha.to_string());
-            }
-        }
+    let of = files.len();
+    let sent = mirrorpush::send(hub, &LIST, link, &dir, &json!({"project": project_id, "copyLabel": copy_label, "holder": holder}), files, |went| {
+        if !copy_label.is_empty() { return }
+        meta.bases.extend(went.iter().cloned());
+        let _ = save_meta(&dir, &meta);
+    }).await;
+    let conflicts: Vec<ConflictEntry> = sent.refused.iter().filter_map(|c| serde_json::from_value(c.clone()).ok()).collect();
+    if !conflicts.is_empty() {
+        for c in &conflicts { if !meta.conflicts.iter().any(|m| m.rel == c.rel) { meta.conflicts.push(c.clone()) } }
         let _ = save_meta(&dir, &meta);
     }
-    Ok(json!({
-        "pushed": reply["result"]["written"].as_array().map_or(0, Vec::len),
+    if let Some(why) = sent.failed(of) { return Err(why) }
+    let mut done = json!({
+        "pushed": sent.went.len(),
         "copyLabel": copy_label,
         "conflicts": if copy_label.is_empty() { json!(meta.conflicts) } else { json!([]) },
-    }))
+    });
+    if !conflicts.is_empty() { done["conflict"] = json!(true); }
+    if let Some(busy) = &sent.busy { done["locked"] = json!(true); done["lockedBy"] = busy["lockedBy"].clone(); }
+    sent.tell(&mut done);
+    Ok(done)
 }
 
 fn active_watchers() -> &'static Mutex<HashSet<(PathBuf, String, String)>> {
@@ -738,7 +706,7 @@ pub fn start_watcher(hub: Arc<Hub>, link: String, project_id: String, pro_file: 
                 continue;
             }
             match sync_push(&hub, &link, &project_id, "", &holder).await {
-                Ok(v) if v["pushed"].as_u64().unwrap_or(0) > 0 => {
+                Ok(v) if v["pushed"].as_u64().unwrap_or(0) > 0 && v["conflict"] != true && v["locked"] != true => {
                     idle_ticks = 0;
                     told_locked = false;
                     hub.push_all(&json!({"t":"info","info":{"remoteKicad":v}}));
