@@ -85,7 +85,7 @@ Después, inicia Backplane:
 Los visores se actualizan en vivo a medida que tu agente edita el diseño.
 
 - **Board, Schematic y 3D.** Esquemáticos jerárquicos, orden y nombres de capas de KiCad, *cross-probing* en vista dividida y rastreo de redes por color a lo largo del historial.
-- **KiCad Blood.** Backplane KiCad es la opción predeterminada. Para probar el editor integrado experimental, elige **Settings → Labs → KiCad Blood → Install** y confirma. Se instala junto a la versión normal. Para volver a ella, elige **Go back to** en la misma sección.
+- **KiCad Blood.** Backplane KiCad es la opción predeterminada. Para probar el editor integrado experimental, elige **Ajustes → Laboratorio → KiCad Blood → Instalar** y confirma. Se instala junto a la versión normal. Para volver a ella, elige **Volver a** en la misma sección.
 - **Mech (SolidCraft y FreeCAD).** **SolidCraft** embebido en escritorio para CAD paramétrico (instalación en un clic de `v0.67.0` en el asistente o en **Ajustes → CAD**) y visualización STEP/GLB en escritorio, web y teléfonos con `backplane-step2glb`. Los agentes crean y editan piezas `.sc`/`.solidcraft` mediante herramientas MCP `solidcraft_*` (o scripts de FreeCAD para `.FCStd`). Las carpetas solo mecánicas no necesitan proyecto de KiCad — consulta la [guía rápida mecánica](docs/mechanical.es.md).
 - **Historial y revisión.** Compara revisiones por hoja y capa, fija comentarios en placa o esquemático, ejecuta comprobaciones de BOM/ERC/DRC y verifica Gerbers contra la netlist desde la pestaña **Review**.
 - **Skills.** Incluye las skills de KiCad de [KiStack](https://github.com/BackplaneWorks/kistack) para esquemáticos, layout, huellas (*footprints*), BOM y exportaciones de fabricación.
@@ -103,7 +103,7 @@ Los visores se actualizan en vivo a medida que tu agente edita el diseño.
 
 Los proyectos contienen hilos (*threads*). Los agentes pueden delegar en subagentes de otros proveedores, coordinarse en [enjambres](docs/SWARM.md) (*swarms*) entre pares sobre un tablero compartido y enviar mensajes a otros hilos. Un **uberbot** ofrece una interfaz principal sobre todos tus proyectos, hilos y bots persistentes.
 
-En el escritorio, elige **Rename** en el menú del hilo para editar su título en la propia fila, también en **Running** y **Waiting**.
+En el escritorio, elige **Renombrar** en el menú del hilo para editar su título en la propia fila, también en **En ejecución** y **En espera**.
 
 <table>
   <tr>
@@ -186,9 +186,11 @@ Se agradecen *issues* y *pull requests*.
 - **Requisitos:** **Rust** (`native/host`, `native/gpui`, `native/guard`, `native/voice`), **Bun** (cliente web `web/` y `tools/browser`), y opcionalmente **C++ / OpenCascade** (`native/step2glb`) o **Xcode / Android SDK** (`mobile/`).
 - **Por dónde empezar:** Consulta [`AGENTS.md`](AGENTS.md) para el mapa del repositorio, los comandos de compilación/pruebas y las convenciones. Mira [desarrollo en paralelo](docs/SIDE-BY-SIDE.md), [recarga de desarrollo](docs/DEV-RELOAD.md) y la [guía móvil](mobile/README.md) para los flujos locales.
 
+- **KiCad Blood**, el editor experimental de KiCad, es una dependencia de Cargo alojada en [Git](https://github.com/BackplaneWorks/kicad-blood). Sin acceso al repositorio, compila el cliente desde `native/gpui` con `../../scripts/cargo-q build --locked --no-default-features --config no-blood/config.toml`.
+
 ## Licencia
 
-MIT. Consulta [LICENSE](LICENSE). El [fork de KiCad](https://github.com/BackplaneWorks/Backplane_KiCad) conserva la licencia de KiCad. El conversor STEP (`native/step2glb`) enlaza Open CASCADE Technology (LGPL-2.1 con la excepción de Open CASCADE); consulta las [licencias de terceros](deploy/licenses/step2glb/NOTICE.md).
+MIT. Consulta [LICENSE](LICENSE). El [fork de KiCad](https://github.com/BackplaneWorks/Backplane_KiCad) conserva la licencia de KiCad. KiCad Blood se distribuye bajo [GPL-3.0-or-later](deploy/licenses/kicad-blood/LICENSE). El conversor STEP (`native/step2glb`) enlaza Open CASCADE Technology (LGPL-2.1 con la excepción de Open CASCADE); consulta las [licencias de terceros](deploy/licenses/step2glb/NOTICE.md).
 
 <p align="center">
   <img src="docs/media/readme/cad/cats-footer-200.png" alt="Tres gatos de Backplane" width="216" height="72">

@@ -117,8 +117,7 @@ old 6-hop cap. The person's next post starts the room again.
 In a shared room, a held post goes to the members' machines too, and they log it and wake no one
 there. The sending bot gets an answer saying so (`held: true`, and a note telling it not to send the
 message again or anywhere else), not an error. A post from a linked machine is held here when the
-room is paused or its hop is past the backstop. `test/depth_test` runs #staff: five bots here and one
-on a linked machine answering one post.
+room is paused or its hop is past the backstop.
 
 ## Cats
 
@@ -684,8 +683,7 @@ Settings shows "Time zone" on every client with a field, Set and Automatic.
 (Repeats, Once, Reminder with a bell), when, `Next ... · in 3h` in the
 person's zone, the zone when it is not theirs, and `Done · ...`; a bot's list
 is pending by next fire, then off, then done (`Sched.order`). The forms'
-live hint is `Sched.hint`. `test/sched_test`, `test/tz_test`,
-`test/when_test`.
+live hint is `Sched.hint`.
 
 ## Memory
 
@@ -826,8 +824,6 @@ text after a blank line, HTML escaped after two `<br>`); never to a draft
 being sent. Settings: each Google account has a Signature button
 (`google` action `sig-edit:<address>`, then `sig-save`, which writes the
 setting; an empty text removes it, `sig-cancel`).
-Laws `gmail_*`, `ask_head_*`; tests `test/google_test`,
-`bun test/tools/google_e2e.ts`.
 
 Google always sends the browser back to `127.0.0.1:<port>`, so a sign-in
 started on another machine's hub (a phone, or a window linked to that
@@ -853,36 +849,11 @@ catches Google's redirect, sends the browser back to the app
 with. It finishes on the hub in focus; the pasted address stays as the
 fallback.
 
-Several accounts: each sign-in adds one (Google shows its account
-chooser; signing in to an address already there replaces it). They live
-in `<home>/secrets/google.json` under `accounts`, the default first (a
-file from before keeps its one account at its top and is read as the
-first). Every tool takes an optional `account` address; without it, the
-first. Settings lists the accounts, each with its own Sign out (the
-`google` action `signout:<address>`; `disconnect` with no address signs
-out all). Pure half: `Acct`/`Accts.*` in `src/core/google`, laws
-`google_accts_*`.
+Each signed-in Google account has its own vault item (`hub.google.<id>`). See [Google sign-in](GOOGLE.md) for account access and setup.
 
-Connect Google in Settings signs in with Backplane's shared OAuth client,
-so nobody pastes anything. `native/host/src/google/store.rs` looks for the pair
+`native/host/src/google/store.rs` looks for the OAuth client pair
 `BACKPLANE_GOOGLE_CLIENT_ID` and `BACKPLANE_GOOGLE_CLIENT_SECRET` at run time,
 then at build time, then in the vault as `google-client-id` and `google-client-secret`.
-The shared client asks for Gmail and Calendar.
-Gmail's scopes are restricted: until Google verifies the client (a yearly
-security assessment), people click past an unverified-app warning and at
-most 100 accounts can sign in. Own client takes a Google Cloud OAuth client
-(Desktop app) of your own; it always wins over the shared one (law
-`google_own_client_wins`).
-
-Registering the shared client: a Google Cloud project with the Gmail and
-Calendar APIs on, an OAuth consent screen (External, In production, scopes
-`gmail.modify` and `calendar.events`), and an OAuth client of type Desktop
-app. Its id and secret go in `.env` and the repository's Actions secrets
-(`BACKPLANE_GOOGLE_CLIENT_ID`, `_SECRET`); an installed
-app's secret is not secret (RFC 8252 8.5), PKCE protects the code. Until
-Google verifies it, people see an unverified-app warning and at most 100
-can sign in; while the consent screen is in Testing, sign-ins expire
-after 7 days.
 
 ## Server
 
@@ -921,7 +892,6 @@ rule at once and all of them once a day (`tz.checked`); a name is checked
 first (letters, digits, `_+-` between slashes, at most 64 characters). It also
 asks each linked machine for its bots; the merged list is the info
 key `bots.remote` (a machine that does not answer keeps its bots, away).
-`test/tools/bots_e2e.ts` runs two hubs against each other; `test/tools/newproj_e2e.ts` runs project_create on one.
 
 Each bot is listed once (`src/core/once`; laws `bot_rows_once`,
 `bot_picks_once`, `hubs_bots_once`). A bot here is keyed by its id, a bot
@@ -1072,8 +1042,7 @@ in the setting `peer.own.<link>`, which only the hub writes (a client's
   projects (not a mirror, not one it lacks); pin, archive, fork a thread it
   shares; folders and adding need nothing but an owner's link. `thread.delete`
   is not one of them (law `far_no_delete`): a thread elsewhere is deleted on
-  its own machine. Laws `far_create_*`, `made_far_*`, `proj_machine_*`; tests
-  `test/far_test`, `bun test/tools/create_far_e2e.ts`.
+  its own machine. Laws `far_create_*`, `made_far_*`, `proj_machine_*`.
 - The same view. A mirrored bot is a bot in the read model, so the window,
   the web and the phones show it with the same header, tabs, space and
   chat, its thread with the same timeline and composer; only its name
@@ -1199,10 +1168,6 @@ in the setting `peer.own.<link>`, which only the hub writes (a client's
     only a thread that hub keeps in its own folder shows there, and the cache
     is never cleaned (`<home>/farfs`).
 
-`test/far_test` (the client's fold, routing, sharing) and
-`test/tools/far_e2e.ts` (two hubs: a bot made on one shows on the other,
-a message from the other reaches it and its answer comes back, away when
-it stops, from disk after a restart).
 - A window on another hub. The native window can switch to another machine's
   hub; its viewers read files from
   the window's own disk, so on another machine's hub they would show nothing.
@@ -1239,8 +1204,7 @@ it stops, from disk after a restart).
     when the viewer returns (`Shell.stale`). A history version or comparison
     asks the hub for each commit's bytes (`Watch.hist.r`). A remote source
     runs no 150 ms stat loop: the viewers read once after each round that
-    changed something. Tests `test/rview_test`, `bun test/tools/remote_view_e2e.ts`,
-    `test/native/rvw_sync`.
+    changed something.
 
 ### Agents across machines
 
@@ -1289,8 +1253,6 @@ the way it works with its own project. `src/core/fmcp` is the whole of it.
   right thread both ways.
 - Bots: `@name@machine` already reaches a bot on a linked machine (`Bots.mention.far`); rooms travel
   with the owner's machines (see "Shared rooms").
-
-Laws `fmc_*`; tests `test/fmcp_test`, `bun test/tools/agents_far_e2e.ts`.
 
 ### Bots across machines
 

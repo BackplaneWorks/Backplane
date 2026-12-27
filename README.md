@@ -184,7 +184,7 @@ The native desktop app (**GPUI**, `native/gpui`), browser UI (`web/`), and nativ
 Issues and pull requests are welcome.
 
 - **Prerequisites:** **Rust** (`native/host`, `native/gpui`, `native/guard`, `native/voice`), **Bun** (web client `web/` and `tools/browser`), and optionally **C++ / OpenCascade** (`native/step2glb`) or **Xcode / Android SDK** (`mobile/`).
-- **KiCad Blood**, the desktop client's experimental KiCad editor, is a Cargo git dependency ([BackplaneWorks/kicad-blood](https://github.com/BackplaneWorks/kicad-blood)). Without access to it, build the client in `native/gpui` with `cargo build --locked --no-default-features --config no-blood/config.toml`.
+- **KiCad Blood**, the desktop client's experimental KiCad editor, is a Cargo git dependency ([BackplaneWorks/kicad-blood](https://github.com/BackplaneWorks/kicad-blood)). Without access to it, build the client in `native/gpui` with `../../scripts/cargo-q build --locked --no-default-features --config no-blood/config.toml`.
 - **Where to start:** Read [`AGENTS.md`](AGENTS.md) for the repository layout, build/test commands, and conventions. See [side-by-side dev](docs/SIDE-BY-SIDE.md), [dev reload](docs/DEV-RELOAD.md), and the [mobile guide](mobile/README.md) for local workflows.
 
 ## License

@@ -5,11 +5,9 @@ desktop draws what the menu rows say and sorts nothing.
 
 | Group | Pages |
 | --- | --- |
-| General | Appearance, Notifications (with Time zone and the webhook), Threads and git (with Git), Mouse and trackpad |
-| Agents | Agents (with the failover order and Writing), API keys, MCP servers, Rules and task board, Voice (with Ring), Usage |
-| Workspace | CAD, Browser, Ordering |
-| Connect | Devices (with Web UI: browser access, forwarding setup, the web address), Machines |
-| System | Setup (with Import from 0.14 and Developer), Privacy, About and updates (with Network) |
+| App | General, Accounts, Enterprise, Notifications |
+| Workspace | Agents, Voice, Machines, Editors |
+| System | Labs, About |
 
 Pages are by topic. Each menu row carries `group`, `words` (its rows' labels, one a line, from the page as it stands: a row the page does
 not show now, such as Install FreeCAD once FreeCAD is found, is not there, nor is a heading, a label with nothing else such as Git or Web UI:
@@ -83,7 +81,9 @@ links also open Agents.
 
 Settings → General → Resume after a memory stop (`halt.resume`, off by default) lets a thread resume when shared agent memory has room again. This uses agent allowance and requires Continue after a restart.
 
-Settings → Labs offers **Install** for experimental KiCad Blood. Confirm to download it alongside regular Backplane KiCad, the default. When both are installed, **Go back to** the regular version and **Use KiCad Blood** switch between them without downloading again.
+Settings → Labs offers **Install** for experimental KiCad Blood. Confirm to download it alongside regular Backplane KiCad, the default. When both are installed, **Go back to** the regular version and **Use KiCad Blood** switch between them without downloading again. The `kicad.engine` options are `auto` (use Blood when installed), `blood` and `legacy` (regular KiCad).
+
+Blood 18.0 packages target Linux x86_64, Apple Silicon and Windows x86_64. The install prompt lists missing features, including Simulator, GerbView, routing plans and KiCad 10 export.
 
 ## Show thinking
 

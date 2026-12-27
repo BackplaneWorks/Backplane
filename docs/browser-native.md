@@ -78,4 +78,4 @@ this remains a release blocker, with no waiver or Chromium source build.
 This page describes the older X11 child-window host (`tools/cef`). The GPUI client embeds Chromium off-screen on Linux, macOS and Windows
 (docs/browser-gpui-cef.md).
 
-For the current desktop build, see [GPUI and CEF](browser-gpui-cef.md). `scripts/dev-build.sh` tries the `cef` feature by default and retries without it if the build fails.
+For the current desktop build, see [GPUI and CEF](browser-gpui-cef.md). `scripts/dev-build.sh` tries the `cef` feature by default and retries without it if the build fails. The fallback cannot be published unless you explicitly omit `cef` from `GPUI_FEATURES`.

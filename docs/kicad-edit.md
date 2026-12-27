@@ -289,7 +289,7 @@ created as its library id and its texts, Footprint among its fields by name, and
 or reference sends that one field's text. KiCad's own placement of a new symbol is still read once in a dropped
 commit: that is where the pins are, which `pins`, wires by pin and the move to free room need before anything is
 created. Without the capability, the way described above: the whole placed item, `footprint_field`, the whole
-footprint without its body. Both ways are tested (`a_runtime_with_the_fixed_item_api_gets_the_plain_requests`).
+footprint without its body.
 
 `sketch-route-width` (SketchRoute honours the net class or `track_width` and names each failure) is not used: see the
 benchmark's routing section for the measurement.

@@ -74,8 +74,8 @@ The agents' instructions are built in `native/host/src/agents/prompt.rs` (`order
 
 ## The server
 
-`order/` (Python): see `order/README.md` for the API, pricing, security and deployment.
-- For estimates, `order.server` selects the server. `BACKPLANE_ORDER_SERVER` overrides the default. With stand-in agents (`BACKPLANE_AGENTS`) and no override, the default points to `http://127.0.0.1:9` (`native/host/src/settings/fab.rs`).
+The order server lives in a private repository.
+- For estimates, quotes and uploads, `order.server` selects the server. `BACKPLANE_ORDER_SERVER` overrides the default. With stand-in agents (`BACKPLANE_AGENTS`) and no override, the default points to `http://127.0.0.1:9` (`native/host/src/settings/fab.rs`).
 - The fab's price models are a private pack (`FAB_VENDOR`), not in this repository.
 
 ## Checking it end to end

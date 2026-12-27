@@ -22,7 +22,7 @@ Every locale uses the same argument names. number/plural make an argument Nat;
 select makes it String; plain placeholders inherit the cross-locale kind.
 Combining Nat and select for one argument is an error.
 
-The iOS generator writes `mobile/ios/Shared/TrCatalog.swift`. The runtime is in `mobile/ios/Shared/Tr.swift`.
+The iOS generator writes `mobile/ios/Shared/TrCatalog.swift` and the English, Japanese and Spanish `InfoPlist.strings` files. The runtime is in `mobile/ios/Shared/Tr.swift`.
 
 ## Historical notes on the retired bridge
 
@@ -116,11 +116,11 @@ already sends the stable network ID; Android and the browser use the same ID.
 
 ## Android
 
-`python3 scripts/i18n-android.py` writes `mobile/android/.../Msg.kt` from en.msg and ja.msg (`--check` fails on stale
+`python3 scripts/i18n-android.py` writes `mobile/android/.../Msg.kt` from en.msg, ja.msg and es.msg (`--check` fails on stale
 output): every message as written, a typed accessor per key (`Msg.settings_lang`, `Msg.thread_count(n)`) and the reverse
-table. `Tr.kt` renders the ICU subset at run time and holds the language: Settings, Language (Automatic, English, 日本語,
-kept on the device; Automatic is Japanese when the system language is `ja`). Text the hub sends for display goes through
-`Tr.t(text)`: an exact English catalog message, or a templated one matched with its arguments, comes back in Japanese;
+table. `Tr.kt` renders the ICU subset at run time and holds the language: Settings, Language (Automatic, English, 日本語, Español,
+kept on the device; Automatic follows `ja` and `es`, otherwise English). Text the hub sends for display goes through
+`Tr.t(text)`: an exact English catalog message, or a templated one matched with its arguments, comes back in the selected language;
 anything else (names, paths, agent text) as it came. New Android keys go under `# ---- android: new entries go here ----`
 as `android.*` (the hub's own display strings as `android.hub.*`). `scripts/check-android-i18n.py` (run by every Gradle
 build and by CI) fails on a bare English literal handed to what draws text; technical literals sit in
