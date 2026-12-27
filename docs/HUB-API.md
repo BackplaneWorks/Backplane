@@ -60,7 +60,7 @@ Not wired yet. Planned call: one persistent native process, a JSON line in, one 
 
 ## Agent providers (agents lane, commit 51b4ac53d)
 
-The base idle timeout for agent processes is `BACKPLANE_IDLE_PROC_SECS` (900 seconds), or `BACKPLANE_EPHEMERAL_IDLE_SECS` (60 seconds) for mail runs. Zero disables that timeout.
+The base idle timeout for agent processes is `BACKPLANE_IDLE_PROC_SECS` (900 seconds), or `BACKPLANE_EPHEMERAL_IDLE_SECS` (60 seconds) for mail runs. Zero disables that timeout. At 50–64% shared agent memory usage the timeout is capped at 180 seconds, and at 65% or more it is capped at 60 seconds.
 
 Contract: `native/host/src/agents/providers/mod.rs` (read its docs); reference driver: `providers/codex.rs`.
 A provider is a `Driver` built fresh per turn by `providers::driver(provider_id)` (one chain; a lane edits only its own file, each exports `pub fn driver(provider:&str)->Option<Made>`).

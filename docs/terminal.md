@@ -197,9 +197,8 @@ picker, an interactive script, a monitor.
   puts a field's `data-for` first in what it sends), phones (screen's
   `embs`, entry rows of kind `emb`). Actions: `emb-key`, `emb-paste`,
   `emb-restart`, `emb-pin`.
-- Test: `test/emb_test`; end to end `bun test/tools/emb_e2e.ts`.
 
-## Cost
+## Cost in the retired implementation
 
 Printing a character rewrites one path in the row tree and one in the screen
 tree; a full-screen scroll replaces one row. `test/native/vt_bench`

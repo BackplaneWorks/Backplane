@@ -186,9 +186,11 @@ IssueとPull Requestを歓迎します。
 - **ビルド要件：** **Rust**（`native/host`、`native/gpui`、`native/guard`、`native/voice`）、**Bun**（Webクライアント `web/` と `tools/browser`）、必要に応じて **C++ / OpenCascade**（`native/step2glb`）および **Xcode / Android SDK**（`mobile/`）。
 - **はじめの一歩：** リポジトリ構成・ビルド/テスト手順・規約は [`AGENTS.md`](AGENTS.md) をご覧ください。ローカル開発ワークフローは [side-by-side開発](docs/SIDE-BY-SIDE.md)、[開発リロード](docs/DEV-RELOAD.md)、[モバイルガイド](mobile/README.md) にまとまっています。
 
+- 実験版の KiCad エディター **KiCad Blood** は Cargo の [Git 依存関係](https://github.com/BackplaneWorks/kicad-blood)です。リポジトリにアクセスできない場合は、`native/gpui` で `../../scripts/cargo-q build --locked --no-default-features --config no-blood/config.toml` を実行してクライアントをビルドします。
+
 ## ライセンス
 
-MIT。[LICENSE](LICENSE)をご覧ください。[KiCadフォーク](https://github.com/BackplaneWorks/Backplane_KiCad)にはKiCadのライセンスが引き続き適用されます。STEPコンバーター（`native/step2glb`）はOpen CASCADE Technology（LGPL-2.1、Open CASCADEの例外付き）をリンクしています。[サードパーティーのライセンス](deploy/licenses/step2glb/NOTICE.md)をご覧ください。
+MIT。[LICENSE](LICENSE)をご覧ください。[KiCadフォーク](https://github.com/BackplaneWorks/Backplane_KiCad)にはKiCadのライセンスが引き続き適用されます。KiCad Blood のライセンスは [GPL-3.0-or-later](deploy/licenses/kicad-blood/LICENSE) です。STEPコンバーター（`native/step2glb`）はOpen CASCADE Technology（LGPL-2.1、Open CASCADEの例外付き）をリンクしています。[サードパーティーのライセンス](deploy/licenses/step2glb/NOTICE.md)をご覧ください。
 
 <p align="center">
   <img src="docs/media/readme/cad/cats-footer-200.png" alt="Backplaneの猫たち" width="216" height="72">

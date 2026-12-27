@@ -91,5 +91,5 @@ A failure says what failed, that the 0.14 folder is untouched, and offers Retry,
   - the HTTP routes;
   - finding the home on each system's layout;
   - the old home is byte for byte unchanged;
-  - 0.14's telemetry choice: Off, On, unset, and a home with its own choice (`the_0_14_telemetry_choice_comes_across_off_on_or_unset`, `an_import_with_0_14_off_is_off_here`).
+  - 0.14's telemetry choice: Off, On, unset, and a home with its own choice (`an_import_with_0_14_off_is_off_here`).
 - `settings::vault::tests::another_homes_vault_is_read_with_its_own_key`, and `present::onboard` for the step and its words.
