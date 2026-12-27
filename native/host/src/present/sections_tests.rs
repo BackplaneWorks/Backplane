@@ -1948,5 +1948,85 @@ fn peer_update_preserves_local_and_other_paired_projects_cache() {
     clear_proj_row_cache();
 }
 
+#[test]
+fn proj_row_cache_swarm_patch_and_ended_index_jump_parity() {
+    let _guard = proj_row_cache_test_lock();
+    let now: u64 = 1_780_000_000;
+    let mut st = State::new();
+    st.apply(&json!({"$":"SettingSet","key":"sidebar.attention","value":"off","at":now - 5000}));
+    st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"Mega","root":"/home/user/mega","at":now - 10_000}));
+    st.apply(&json!({"$":"ProjectCreated","id":"p2","title":"Folded","root":"/home/user/folded","at":now - 9_000}));
+    st.apply(&json!({"$":"SettingSet","key":"sidebar.fold.desk/p2","value":(now - 500).to_string(),"at":now - 500}));
+    for ti in 0..24usize {
+        let tid = format!("t1_{ti:02}");
+        st.apply(&json!({"$":"ThreadCreated","id":tid,"project":"p1","title":format!("Work {ti}"),"at":now - 1000 - ti as u64 * 10}));
+        st.apply(&json!({"$":"TurnChanged","thread":tid,"state":if ti < 6 { "running" } else { "completed" },"at":now - 500 - ti as u64 * 10}));
+    }
+    for ti in 0..20usize {
+        let tid = format!("t2_{ti:02}");
+        st.apply(&json!({"$":"ThreadCreated","id":tid,"project":"p2","title":format!("Folded {ti}"),"at":now - 1000 - ti as u64 * 10}));
+        st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"completed","at":now - 500 - ti as u64 * 10}));
+    }
+    // Live swarms in both unfolded p1 and folded p2 + ended swarms + chats
+    st.apply(&json!({"$":"ThreadCreated","id":"swm1","project":"p1","title":"Swarm 1 worker","at":now - 200}));
+    st.apply(&json!({"$":"TurnChanged","thread":"swm1","state":"running","at":now - 30}));
+    st.apply(&json!({"$":"RoomSet","id":"sw_live_1","name":"Live 1","kind":"swarm","project":"p1","state":"active","members":"thread:swm1","at":now - 30}));
+
+    st.apply(&json!({"$":"ThreadCreated","id":"swm2","project":"p2","title":"Swarm 2 worker","at":now - 200}));
+    st.apply(&json!({"$":"TurnChanged","thread":"swm2","state":"running","at":now - 25}));
+    st.apply(&json!({"$":"RoomSet","id":"sw_live_2","name":"Live 2","kind":"swarm","project":"p2","state":"active","members":"thread:swm2","at":now - 25}));
+
+    for ei in 0..10usize {
+        let state = if ei % 2 == 0 { "done" } else { "stopped" };
+        let at = now - if ei < 3 { 600 * (ei as u64 + 1) } else { 86_400 * 5 + ei as u64 * 100 };
+        st.apply(&json!({"$":"RoomSet","id":format!("sw_end_{ei}"),"name":format!("Ended {ei}"),"kind":"swarm","project":"p1","state":state,"members":"thread:t1_00","at":at}));
+    }
+    for ci in 0..12usize {
+        let cid = format!("chat_{ci:02}");
+        st.apply(&json!({"$":"ThreadCreated","id":cid,"project":"chats","title":format!("Chat {ci}"),"at":now - 400 - ci as u64 * 100}));
+        if ci >= 2 {
+            st.apply(&json!({"$":"ThreadSettled","id":cid,"manual":true,"at":now - 400 - ci as u64 * 100}));
+        }
+    }
+    st.rebuild_pebble_index();
+
+    let far: Vec<(String, &State)> = vec![];
+    let merged0 = crate::present::merged::merged_projects_in(
+        &st, &far, &|_| false, &|_| String::new(), &|_| String::new(), "desk", &[], &|_| String::new(), &|_| String::new(),
+    );
+    let cm = crate::present::merged::CachedMerged::from_merged(&merged0, &st, &far);
+    let open = HashSet::new();
+
+    set_proj_row_cache_disabled(false);
+    clear_proj_row_cache();
+    // Warm ProjRowCache (2-hit admission)
+    for _ in 0..2 {
+        let c = Ctx { hub: "h1", now, query: "", open: &open, selected: "t1_00" };
+        let (mut rows, def) = cm.hydrate_lazy(&st, &far);
+        let _ = build_and_jump_cached_with_page_lazy_far(&st, &far, &mut rows, LazySource { cm: &cm, deferred: &def }, &Value::Null, &c, None, None, None, None);
+    }
+
+    // Mutate live swarms: swm1 fails (word -> failed, needsCount +1, running -1), swm2 completes (idle on folded p2)
+    st.apply(&json!({"$":"TurnChanged","thread":"swm1","state":"failed","at":now + 2}));
+    st.apply(&json!({"$":"TurnChanged","thread":"swm2","state":"completed","at":now + 3}));
+    let c2 = Ctx { hub: "h1", now: now + 5, query: "", open: &open, selected: "t1_00" };
+
+    let (mut rows_cached, def_cached) = cm.hydrate_lazy(&st, &far);
+    let (sec_patched, jump_patched, _, _, _) = build_and_jump_cached_with_page_lazy_far(
+        &st, &far, &mut rows_cached, LazySource { cm: &cm, deferred: &def_cached }, &Value::Null, &c2, None, None, None, None,
+    );
+
+    set_proj_row_cache_disabled(true);
+    let rows_ref = cm.hydrate(&st, &far);
+    let (sec_cold, jump_cold, _, _, _) = build_and_jump_cached_with_page(
+        &st, &rows_ref, &Value::Null, &c2, None, None, None, None,
+    );
+    set_proj_row_cache_disabled(false);
+    clear_proj_row_cache();
+
+    assert_eq!(sec_patched, sec_cold, "swarm-patched ProjRowCache sections must match cold rebuild byte-for-byte");
+    assert_eq!(jump_patched, jump_cold, "EndedSwarmIndex + deferred chats jump must match cold jump byte-for-byte");
+}
+
 
 
