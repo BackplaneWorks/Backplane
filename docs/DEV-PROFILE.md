@@ -54,13 +54,17 @@ is kept whole, with each node's total and self time; same-name siblings (a loop 
 ## Files (bounded)
 
 `<home>/dev-profile/{hub,gpui}.jsonl`: one snapshot per `BACKPLANE_DEV_PROFILE_INTERVAL` seconds (default 10) with anything in it, rotated at
-4 MB keeping 5 files per app (at most 40 MB). In memory: per-thread histograms of 498 buckets per span name, at most 2048 dynamic names,
+4 MB keeping 5 files per app (at most 40 MB). A window with a call of 250 ms or more, or with a long hold, is also written to
+`<home>/dev-profile/slowest/`, with the same rotation (at most 40 MB more): the ordinary windows do not push it out, and the reports do not
+read that folder. In memory: per-thread histograms of 498 buckets per span name, at most 2048 dynamic names,
 64 slow traces of at most 256 nodes, 10 s of recent windows.
 
 Snapshot (`schema_version` 1, `kind` `bp-prof.snapshot`): `app`, `commit`, `dirty`, `ts_ms`, `started_ms`, `window_ms`, `pid`, `platform`
 {os, arch, debug}, `rss_bytes`, `scale` (hub: threads, projects, settings, bots, rooms, log_lines, clients; window: projects, sidebar_threads,
 entries, bots), `spans` [{name, site "file:line", module, n, sum_ns, max_ns, b: sparse log-linear buckets}], `counters`, `gauges` {last, max},
-`slow` [{name, dur_ns, at_ms, note, nodes: [name, parent, start_ns, dur_ns, count], overflow}].
+`slow` [{name, dur_ns, at_ms, note, nodes: [name, parent, start_ns, dur_ns, count], overflow}],
+`long_holds` [{name, at_ms, dur_ns, moved, by}]: the up to 16 longest holds of a `prof_lock!` guard of 50 ms or more, longest first. `by` is our
+part of the stack where the guard was let go, the holder first; `moved` says it was let go on another thread, so the holder waited in between.
 
 ## For the optimizer bot
 

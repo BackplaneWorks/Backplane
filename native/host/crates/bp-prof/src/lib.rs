@@ -303,11 +303,40 @@ impl LockTimer {
         let now = Instant::now(); let ns = now.duration_since(self.t0).as_nanos() as u64; record(self.wait, ns);
         // a wait long enough to matter is part of the trace's story; an uncontended one would only flood it
         if ns >= 100_000 { if let Some(t) = current() { t.lock().unwrap().add_done(self.wait, self.t0, ns) } }
-        Held { timer: HoldTimer { hold: self.hold, t: now }, g }
+        Held { timer: HoldTimer { hold: self.hold, t: now, thread: std::thread::current().id() }, g }
     }
 }
-struct HoldTimer { hold: &'static str, t: Instant }
-impl Drop for HoldTimer { fn drop(&mut self) { record(self.hold, self.t.elapsed().as_nanos() as u64) } }
+struct HoldTimer { hold: &'static str, t: Instant, thread: std::thread::ThreadId }
+impl Drop for HoldTimer { fn drop(&mut self) { let ns = self.t.elapsed().as_nanos() as u64; record(self.hold, ns); if ns >= LONG_HOLD_NS { long_hold(self.hold, ns, self.thread) } } }
+
+/// A lock held at least this long is also kept with who let it go ([`LongHold`]).
+pub const LONG_HOLD_NS: u64 = 50_000_000;
+/// The longest holds kept between two snapshots.
+const HOLD_CAP: usize = 16;
+/// One long hold. The stack is that of the release: the holder's own function, for a guard that lives to the end of its scope.
+/// `moved`: let go on another thread than it was taken on, so its holder waited for something in between.
+struct LongHold { name: &'static str, at_ms: u64, ns: u64, moved: bool, stack: std::backtrace::Backtrace }
+fn long_holds() -> &'static Mutex<Vec<LongHold>> { static H: Mutex<Vec<LongHold>> = Mutex::new(Vec::new()); &H }
+/// (the lock is still held here: only the addresses are taken, `take_long_holds` finds their names)
+#[cold]
+fn long_hold(name: &'static str, ns: u64, thread: std::thread::ThreadId) {
+    let stack = std::backtrace::Backtrace::force_capture();
+    let x = LongHold { name, at_ms: now_ms(), ns, moved: std::thread::current().id() != thread, stack };
+    let mut h = long_holds().lock().unwrap();
+    if h.len() < HOLD_CAP { h.push(x) } else if let Some(least) = h.iter_mut().min_by_key(|l| l.ns).filter(|l| l.ns < ns) { *least = x }
+}
+/// The long holds since the last call, longest first. Looking the names up is slow: on the snapshot thread, with no lock held.
+pub(crate) fn take_long_holds() -> Vec<serde_json::Value> {
+    let mut h = std::mem::take(&mut *long_holds().lock().unwrap()); h.sort_by(|a, b| b.ns.cmp(&a.ns));
+    h.iter().map(|x| serde_json::json!({"name": x.name, "at_ms": x.at_ms, "dur_ns": x.ns, "moved": x.moved, "by": own_frames(&x.stack.to_string())})).collect()
+}
+/// The first functions of ours in a printed stack, innermost first.
+fn own_frames(stack: &str) -> Vec<String> {
+    const NOT_OURS: [&str; 6] = ["std::", "core::", "alloc::", "tokio::", "std[", "bp_prof::long_hold"];
+    stack.lines().filter_map(|l| l.trim().split_once(": ").filter(|(n, _)| n.bytes().all(|b| b.is_ascii_digit())).map(|x| x.1))
+        .filter(|f| { let f = f.trim_start_matches('<'); f.contains("::") && !NOT_OURS.iter().any(|p| f.starts_with(p)) && !f.contains("bp_prof::HoldTimer") && !f.contains("bp_prof::Held<") })
+        .take(6).map(str::to_string).collect()
+}
 /// A lock guard that records how long it was held when dropped. Derefs to the guard it wraps.
 pub struct Held<G> { timer: HoldTimer, g: G }
 impl<G> Held<G> {
