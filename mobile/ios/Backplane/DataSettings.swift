@@ -1085,7 +1085,7 @@ struct DataSettingsPageView: View {
     }
 
     private var bloodPollKey: String {
-        "\(bloodPending)-\(bloodPollEpoch)-\(bloodOffer?.running == true)"
+        "\(bloodPending)-\(bloodPollEpoch)-\(bloodNeedsPoll(bloodOffer))"
     }
 
     @ViewBuilder private var labsPage: some View {
@@ -1127,7 +1127,7 @@ struct DataSettingsPageView: View {
                                             if s?.settled == true { bloodBusy = false }
                                         } catch {
                                             bloodError = error.localizedDescription
-                                            await reloadLabs(pending: .none, elapsedMs: 0)
+                                            await reloadLabs(pending: BloodPending.none, elapsedMs: 0)
                                             bloodBusy = false
                                         }
                                     }
@@ -1187,7 +1187,7 @@ struct DataSettingsPageView: View {
                             if s?.settled == true { bloodBusy = false }
                         } catch {
                             bloodError = error.localizedDescription
-                            await reloadLabs(pending: .none, elapsedMs: 0)
+                            await reloadLabs(pending: BloodPending.none, elapsedMs: 0)
                             bloodBusy = false
                         }
                     }
@@ -1200,7 +1200,7 @@ struct DataSettingsPageView: View {
         }
         .task(id: bloodPollKey) {
             let activePending = bloodPending
-            guard activePending != .none || bloodOffer?.running == true else { return }
+            guard activePending != .none || bloodNeedsPoll(bloodOffer) else { return }
             var gapStart = Date()
             var nextDelayMs = bloodOffer?.running == true ? bloodPollSlowMs : bloodPollFastMs
             while !Task.isCancelled {

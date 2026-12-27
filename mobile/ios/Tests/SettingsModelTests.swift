@@ -157,4 +157,50 @@ check(
 for (action, value) in [("notify-quiet", "on"), ("notify-quiet", "save"), ("setting", "notify.sound=on"), ("setting", "notify.quiet.urgent=off")] { check(NotifyRows.other(action, value), "drawn: " + action + " " + value) }
 for (action, value) in [("setting", "notify.needs=on"), ("setting", "notify.reminders=off"), ("notify-mute", "ab=on"), ("notify-sound-test", ""), ("setting", "notify.desk.timeout.s=120")] { check(!NotifyRows.other(action, value), "not twice: " + action + " " + value) }
 
+// 7. Labs opened mid-switch (pending == .none): inactive buttonless "Switching to…" row keeps polling up to 60s.
+let switching = BloodOffer(
+    label: goBack.label,
+    note: "Switching to Backplane KiCad 10.99.0-bp.17.3…",
+    active: false,
+    running: false,
+    buttons: [],
+    confirmation: nil
+)
+let activeNoButtons = BloodOffer(
+    label: goBack.label,
+    note: goBack.note,
+    active: true,
+    running: false,
+    buttons: [],
+    confirmation: nil
+)
+check(bloodNeedsPoll(switching), "inactive buttonless switching row should need polling")
+check(!bloodNeedsPoll(activeNoButtons), "active buttonless row should not need polling")
+check(!bloodNeedsPoll(useBlood), "settled row with button should not need polling")
+check(
+    reconcileBloodOffer(previous: nil, incoming: switching, pending: .none, elapsedMs: 0)
+        == BloodRowState(shown: switching, keepPolling: true, settled: false, nextDelayMs: bloodPollFastMs),
+    "mid-switch row at 0ms should poll at 400ms"
+)
+check(
+    reconcileBloodOffer(previous: switching, incoming: switching, pending: .none, elapsedMs: 6_000)
+        == BloodRowState(shown: switching, keepPolling: true, settled: false, nextDelayMs: bloodPollSlowMs),
+    "mid-switch row at 6s should poll at 1500ms"
+)
+check(
+    reconcileBloodOffer(previous: switching, incoming: switching, pending: .none, elapsedMs: bloodWaitTimeoutMs)
+        == BloodRowState(shown: switching, keepPolling: false, settled: true, nextDelayMs: 0),
+    "mid-switch row at 60s should stop polling"
+)
+check(
+    reconcileBloodOffer(previous: switching, incoming: useBlood, pending: .none, elapsedMs: 800)
+        == BloodRowState(shown: useBlood, keepPolling: false, settled: true, nextDelayMs: 0),
+    "mid-switch settles when Use KiCad Blood arrives"
+)
+check(
+    reconcileBloodOffer(previous: nil, incoming: activeNoButtons, pending: .none, elapsedMs: 0)
+        == BloodRowState(shown: activeNoButtons, keepPolling: false, settled: true, nextDelayMs: 0),
+    "active buttonless row should not poll"
+)
+
 print("SettingsModelTests: all passed")

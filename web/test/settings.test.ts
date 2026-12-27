@@ -135,3 +135,16 @@ test("Blood discovery keeps a disabled row through gaps and stops on success or 
   const failed = { ...previous, active: false, note: "Failed", buttons: [{ action: "kicad-blood-ask", label: "Retry", value: "" }] };
   expect(bloodRefresh(failed, install.pending, 82000).pending).toBeUndefined();
 });
+
+test("opening Labs mid-switch starts one bounded wait for regular KiCad", () => {
+  const row = { active: false, label: "Blood", note: "Switching…", buttons: [] };
+  const first = bloodRefresh(row, undefined, 1000);
+  expect(first.delay).toBe(400);
+  const later = bloodRefresh(row, first.pending, 7000);
+  expect(later.delay).toBe(1500);
+  expect(bloodRefresh(null, later.pending, 8000).view).toBe(row);
+  const ready = { ...row, buttons: [{ action: "setting", label: "Use KiCad Blood", value: "kicad.engine=auto" }] };
+  expect(bloodRefresh(ready, later.pending, 9000)).toEqual({ view: ready, pending: undefined, delay: 0 });
+  expect(bloodRefresh(row, later.pending, 61000).delay).toBe(0);
+  expect(bloodRefresh({ ...row, active: true }, undefined, 1000).delay).toBe(0);
+});

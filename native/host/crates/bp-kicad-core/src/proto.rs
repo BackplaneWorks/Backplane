@@ -164,7 +164,13 @@ pub fn builtin() -> Arc<Schema> {
                         ("ET_UNKNOWN", 0), ("ET_FRAME_OPENED", 1), ("ET_FRAME_CLOSED", 2), ("ET_FRAME_SHOWN", 3), ("ET_FRAME_HIDDEN", 4),
                         ("ET_TITLE_CHANGED", 5), ("ET_MODIFIED_CHANGED", 6), ("ET_FOCUS_IN", 7), ("ET_FOCUS_OUT", 8), ("ET_SHOW_REQUESTED", 9),
                         ("ET_DIALOG_OPENED", 10), ("ET_DIALOG_CLOSED", 11), ("ET_DETACHED", 12), ("ET_DOCUMENT_CHANGED", 13),
+                        ("ET_SELECTION_CHANGED", 14), ("ET_DOCUMENT_RELOADED", 15), ("ET_RELOAD_CONFLICT", 16), ("ET_THEME_CHANGED", 17), ("ET_ATTACHED", 18),
+                        ("ET_COMMENT", 19), ("ET_DOCUMENT_EDITED", 20), ("ET_AGENT_NOTICE", 21), ("ET_PLAN_CHANGED", 22), ("ET_AGENT_CONTROL", 23), ("ET_PROGRESS", 24),
+                        ("ET_EDITOR_REQUESTED", 25), ("ET_MARKER_CLICKED", 26), ("ET_CHECKS_DONE", 27), ("ET_FRAME_DRAWN", 28), ("ET_NOTICE", 29), ("ET_RESERVED_KEY", 30),
+                        ("ET_QUIT_REQUESTED", 31),
                     ]),
+                    enum_of("ReloadResult", &[("RR_UNKNOWN", 0), ("RR_RELOADED", 1), ("RR_UNCHANGED", 2), ("RR_CONFLICT", 3)]),
+                    enum_of("ConflictChoice", &[("CC_UNKNOWN", 0), ("CC_KEEP", 1), ("CC_RELOAD", 2)]),
                     enum_of("CloseMode", &[("CM_FAIL_IF_MODIFIED", 0), ("CM_SAVE", 1), ("CM_DISCARD", 2)]),
                 ],
                 vec![
@@ -186,11 +192,51 @@ pub fn builtin() -> Arc<Schema> {
                     msg_of("GetFramesResponse", &[], &[
                         ("frames", 1, Rep(T::Message, ".kiapi.backplane.embed.FrameInfo")), ("parent", 2, Opt(T::Uint64, "")), ("toplevel", 3, Opt(T::Uint64, "")),
                         ("holder", 4, Opt(T::Uint64, "")), ("scale", 5, Opt(T::Double, "")), ("reserved_keys", 6, Rep(T::String, "")), ("events_socket", 7, Opt(T::String, "")),
+                        ("progress", 9, Rep(T::Message, ".kiapi.backplane.embed.Progress")),
                     ]),
                     msg_of("Event", &[], &[
                         ("seq", 1, Opt(T::Uint64, "")), ("type", 2, Opt(T::Enum, ".kiapi.backplane.embed.EventType")),
                         ("frame", 3, Opt(T::Message, ".kiapi.backplane.embed.FrameInfo")), ("detail", 4, Opt(T::String, "")),
+                        ("selection", 5, Opt(T::Message, ".kiapi.backplane.embed.ItemNames")), ("comment", 6, Opt(T::Message, ".kiapi.backplane.embed.Comment")),
+                        ("progress", 7, Opt(T::Message, ".kiapi.backplane.embed.Progress")), ("checks", 9, Opt(T::Message, ".kiapi.backplane.embed.Checks")),
+                        ("reserved_key", 11, Opt(T::Message, ".kiapi.backplane.embed.ReservedKey")),
                     ]),
+                    // KiCad Blood's api.desc has none of the embed messages: its editor's events and comments are read with these
+                    msg_of("ItemNames", &[], &[("references", 1, Rep(T::String, "")), ("nets", 2, Rep(T::String, "")), ("pins", 3, Rep(T::String, ""))]),
+                    msg_of("BoxMm", &[], &[("x_min", 1, Opt(T::Double, "")), ("y_min", 2, Opt(T::Double, "")), ("x_max", 3, Opt(T::Double, "")), ("y_max", 4, Opt(T::Double, ""))]),
+                    msg_of("CommentItem", &[], &[
+                        ("kind", 1, Opt(T::String, "")), ("id", 2, Opt(T::String, "")), ("reference", 3, Opt(T::String, "")), ("pin", 4, Opt(T::String, "")),
+                        ("net", 5, Opt(T::String, "")), ("layer", 6, Opt(T::String, "")), ("sheet_path", 7, Opt(T::String, "")), ("x_mm", 8, Opt(T::Double, "")),
+                        ("y_mm", 9, Opt(T::Double, "")), ("bbox", 10, Opt(T::Message, ".kiapi.backplane.embed.BoxMm")), ("value", 11, Opt(T::String, "")),
+                    ]),
+                    msg_of("Comment", &[], &[
+                        ("note", 1, Opt(T::String, "")), ("names", 2, Opt(T::Message, ".kiapi.backplane.embed.ItemNames")),
+                        ("items", 3, Rep(T::Message, ".kiapi.backplane.embed.CommentItem")), ("truncated", 4, Opt(T::Bool, "")),
+                        ("bbox", 5, Opt(T::Message, ".kiapi.backplane.embed.BoxMm")), ("empty_selection", 6, Opt(T::Bool, "")), ("sheet_path", 7, Opt(T::String, "")),
+                        ("screenshot", 8, Opt(T::String, "")), ("screenshot_region", 9, Opt(T::Message, ".kiapi.backplane.embed.BoxMm")),
+                        ("screenshot_width", 10, Opt(T::Int32, "")), ("screenshot_height", 11, Opt(T::Int32, "")), ("from_api", 12, Opt(T::Bool, "")),
+                    ]),
+                    msg_of("CommentSelection", &[], &[("kind", 1, Opt(T::Enum, ".kiapi.backplane.embed.FrameKind")), ("note", 2, Opt(T::String, "")), ("capture_only", 3, Opt(T::Bool, ""))]),
+                    msg_of("CommentSelectionResponse", &[], &[("seq", 1, Opt(T::Uint64, "")), ("comment", 2, Opt(T::Message, ".kiapi.backplane.embed.Comment"))]),
+                    msg_of("Progress", &[], &[
+                        ("id", 1, Opt(T::Uint64, "")), ("title", 2, Opt(T::String, "")), ("detail", 3, Opt(T::String, "")), ("fraction", 4, Opt(T::Double, "")),
+                        ("done", 5, Opt(T::Bool, "")), ("cancellable", 6, Opt(T::Bool, "")), ("cancelled", 7, Opt(T::Bool, "")),
+                    ]),
+                    msg_of("CancelProgress", &[], &[("id", 1, Opt(T::Uint64, ""))]),
+                    msg_of("CancelProgressResponse", &[], &[("cancelling", 1, Opt(T::Bool, ""))]),
+                    msg_of("Checks", &[], &[
+                        ("kind", 1, Opt(T::Enum, ".kiapi.backplane.embed.FrameKind")), ("errors", 2, Opt(T::Int32, "")), ("warnings", 3, Opt(T::Int32, "")),
+                        ("exclusions", 4, Opt(T::Int32, "")), ("unconnected", 5, Opt(T::Int32, "")), ("cancelled", 6, Opt(T::Bool, "")),
+                        ("progress_id", 7, Opt(T::Uint64, "")), ("document_modified", 8, Opt(T::Bool, "")), ("error", 9, Opt(T::String, "")),
+                    ]),
+                    msg_of("ReservedKey", &[], &[
+                        ("index", 1, Opt(T::Int32, "")), ("key_code", 2, Opt(T::Int32, "")), ("modifiers", 3, Opt(T::Int32, "")), ("window", 4, Opt(T::Uint64, "")),
+                        ("chord", 5, Opt(T::String, "")),
+                    ]),
+                    msg_of("ResolveConflict", &[], &[
+                        ("kind", 1, Opt(T::Enum, ".kiapi.backplane.embed.FrameKind")), ("path", 2, Opt(T::String, "")), ("choice", 3, Opt(T::Enum, ".kiapi.backplane.embed.ConflictChoice")),
+                    ]),
+                    msg_of("ResolveConflictResponse", &[], &[("result", 1, Opt(T::Enum, ".kiapi.backplane.embed.ReloadResult")), ("frame", 2, Opt(T::Message, ".kiapi.backplane.embed.FrameInfo"))]),
                     msg_of("NextEvents", &[], &[("since", 1, Opt(T::Uint64, "")), ("wait_ms", 2, Opt(T::Int32, "")), ("max", 3, Opt(T::Int32, ""))]),
                     msg_of("NextEventsResponse", &[], &[("events", 1, Rep(T::Message, ".kiapi.backplane.embed.Event")), ("next", 2, Opt(T::Uint64, "")), ("lost", 3, Opt(T::Bool, ""))]),
                     msg_of("SetChrome", &["_menubar", "_top_toolbar", "_side_toolbars", "_status_bar"], &[
@@ -605,6 +651,11 @@ mod tests {
             json!({"frames":[{"kind":"FK_PCB","document":"/p/a.kicad_pcb","title":"a","modified":true,"window":"42","min_width":320,"min_height":240,"shown":true}],"holder":"99","events_socket":"ipc:///t/api.sock.events"}));
         assert_eq!(rt("kiapi.backplane.embed.NextEventsResponse", json!({"events":[{"seq":3,"type":"ET_SHOW_REQUESTED","frame":{"kind":"FK_PCB_3D","window":77}}],"next":4,"lost":false})),
             json!({"events":[{"seq":"3","type":"ET_SHOW_REQUESTED","frame":{"kind":"FK_PCB_3D","window":"77"}}],"next":"4"}));
+        // what an event is about comes with it, not only its number
+        let events = json!({"events":[{"seq":"5","type":"ET_SELECTION_CHANGED","selection":{"references":["R1"],"pins":["R1.2"]}},
+            {"seq":"6","type":"ET_PROGRESS","progress":{"id":"2","title":"DRC","fraction":0.5,"cancellable":true}},
+            {"seq":"7","type":"ET_CHECKS_DONE","checks":{"kind":"FK_PCB","errors":3,"progress_id":"2"}}],"next":"7"});
+        assert_eq!(rt("kiapi.backplane.embed.NextEventsResponse", events.clone()), events);
         assert_eq!(rt("kiapi.backplane.embed.SetChrome", json!({"menubar":false})), json!({"menubar":false}));
         assert_eq!(rt("kiapi.backplane.embed.Close", json!({"mode":"CM_SAVE"})), json!({"mode":"CM_SAVE"}));
     }

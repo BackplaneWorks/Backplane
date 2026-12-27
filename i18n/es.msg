@@ -2577,6 +2577,7 @@ gpui.close.unsaved = No se pudo guardar todo
 gpui.close.saveall = Guardar todo
 gpui.close.discard = Descartar
 gpui.close.noanswer = El editor de KiCad no responde.
+gpui.close.ondisk = Cambió en el disco: {files}. Pulsa Cancelar y luego elige Conservar las tuyas o Recargar en el editor de KiCad.
 gpui.close.otherhub = Reinicia Backplane para usar el otro hub.
 gpui.close.paired = Vinculado. Reinicia Backplane para usarlo.
 gpui.could.not.restart = No se pudo reiniciar: {why}

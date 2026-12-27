@@ -90,7 +90,8 @@ async fn ask(mut files: Vec<PathBuf>, cx: &mut gpui::AsyncApp) -> Option<Vec<Pat
         match next(choice, &saved, &files, &now) {
             Next::Leave => return Some(now),
             Next::Stay => return None,
-            Next::Again => { why = saved.err().unwrap_or_default(); files = now; if files.is_empty() && why.is_empty() { return Some(files) } }
+            // a full path pushes the reason out of the question
+            Next::Again => { why = files.iter().fold(saved.err().unwrap_or_default(), |why, f| why.replace(&*f.to_string_lossy(), &name(f))); files = now; if files.is_empty() && why.is_empty() { return Some(files) } }
         }
     }
 }

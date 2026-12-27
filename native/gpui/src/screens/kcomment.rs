@@ -67,10 +67,13 @@ impl Win {
     }
     /// Opens the window (the capture fills it in when it comes): from the key in Backplane (`window`), or from the pane's event when KiCad handed
     /// the chord back (the keyboard goes to the field at the next frame). False when no editor is on show.
-    pub fn kcomment_open(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) -> bool {
+    pub fn kcomment_open(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) -> bool { self.kcomment_open_on(None, window, cx) }
+    /// `on`: the frame it is about, when that is known better than from the pane's tab.
+    pub fn kcomment_open_on(&mut self, on: Option<&'static str>, window: Option<&mut Window>, cx: &mut Context<Self>) -> bool {
         if self.screens.kcomment.is_some() { return true }
         let Some(p) = self.screens.kicad.clone() else { eprintln!("GPUI_LOG {}", json!({"kcomment": "no-pane"})); return false };
         let Some((project, frame)) = p.read(cx).comment_target() else { eprintln!("GPUI_LOG {}", json!({"kcomment": "no-editor"})); return false };
+        let frame = on.unwrap_or(frame);
         let thread = self.data["thread"]["id"].as_str().unwrap_or("").rsplit('|').next().unwrap_or("").to_string();
         let light = self.light();
         let input = cx.new(|cx| { let mut c = Composer::with_context(cx, "AskInput"); c.light = light; /* i18n-ok: drawn through trs by the composer */ c.set_placeholder("Comment"); c });

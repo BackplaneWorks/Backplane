@@ -105,6 +105,27 @@ pub(super) fn desktop_socket(project: &str) -> Option<String> {
     }
     Some(sock.to_str()?.into())
 }
+/// The editors here that tell events, by their request socket. Whose they are, and whether to trust them, `desktop_socket` says.
+#[cfg(unix)]
+pub(super) fn events_sockets() -> Vec<String> {
+    let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").map(|d| PathBuf::from(d).join("backplane-blood")).filter(|d| d.is_absolute()) else { return vec![] };
+    let Ok(all) = std::fs::read_dir(&dir) else { return vec![] };
+    all.flatten()
+        .filter_map(|e| Some(dir.join(e.file_name().to_str()?.strip_suffix(".events").filter(|n| n.ends_with(".sock"))?).to_str()?.to_owned()))
+        // a killed Desktop leaves both files
+        .filter(|sock| sock_answers(sock))
+        .collect()
+}
+#[cfg(unix)]
+fn sock_answers(sock: &str) -> bool {
+    let sock = Path::new(sock);
+    sock.symlink_metadata().is_ok_and(|m| !settled(&m) || !left_behind(sock))
+}
+#[cfg(windows)]
+pub(super) fn events_sockets() -> Vec<String> {
+    let Ok(all) = std::fs::read_dir(r"\\.\pipe\") else { return vec![] };
+    all.flatten().filter_map(|e| Some(e.file_name().to_str()?.strip_suffix(".events").filter(|n| n.starts_with("backplane-blood-"))?.to_owned())).collect()
+}
 /// Whether the socket file is old enough for a refusal to mean anything: one is bound a moment before its editor listens (up to 216 ms
 /// when memory is short), and an editor that is starting must not have its file edited behind it. A time ahead of the clock is no reason to wait.
 #[cfg(unix)]

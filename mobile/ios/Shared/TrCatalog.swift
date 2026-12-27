@@ -3254,6 +3254,7 @@ gpui.close.unsaved	Not everything was saved	一部を保存できませんでし
 gpui.close.saveall	Save all	すべて保存	Guardar todo
 gpui.close.discard	Discard	破棄	Descartar
 gpui.close.noanswer	The KiCad editor does not answer.	KiCad エディターが応答しません。	El editor de KiCad no responde.
+gpui.close.ondisk	Changed on disk: {files}. Press Cancel, then choose Keep yours or Reload in the KiCad editor.	ディスク上で変更されました：{files}。「キャンセル」を押してから、KiCad エディターで「自分の編集を残す」か「再読み込み」を選んでください。	Cambió en el disco: {files}. Pulsa Cancelar y luego elige Conservar las tuyas o Recargar en el editor de KiCad.
 gpui.close.otherhub	Restart Backplane to use the other hub.	別のハブを使うには Backplane を再起動してください。	Reinicia Backplane para usar el otro hub.
 gpui.close.paired	Paired. Restart Backplane to use it.	ペアリングしました。使うには Backplane を再起動してください。	Vinculado. Reinicia Backplane para usarlo.
 gpui.could.not.restart	Could not restart: {why}	再起動できませんでした: {why}	No se pudo reiniciar: {why}
@@ -8802,6 +8803,9 @@ project.folder.waiting	Waiting for the project's folder…	プロジェクトの
 
     /// gpui.pair.pairing.with = Pairing with {origin}…
     static func gpui_pair_pairing_with(origin: String) -> String { f("gpui.pair.pairing.with", ["origin": origin]) }
+
+    /// gpui.close.ondisk = Changed on disk: {files}. Press Cancel, then choose Keep yours or Reload in the KiCad editor.
+    static func gpui_close_ondisk(files: String) -> String { f("gpui.close.ondisk", ["files": files]) }
 
     /// gpui.could.not.restart = Could not restart: {why}
     static func gpui_could_not_restart(why: String) -> String { f("gpui.could.not.restart", ["why": why]) }

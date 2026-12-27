@@ -2680,9 +2680,9 @@ mod tests {
         let ask_blood = blood_try_row(&s0, &json!({"drafts": {"@kblood": "ask"}}), &info17, Some(&crate::files::kicad::install::LINUX_BLOOD), Some("10.99.0-bp.17.3"), None, true).unwrap();
         assert_eq!(ask_blood["label"], "Install KiCad Blood (Experimental)?");
         assert!(ask_blood["note"].as_str().unwrap().contains(crate::files::kicad::install::BLOOD_FROM));
-        assert_eq!(ask_blood["buttons"][0]["value"], "10.99.0-bp.18.0");
-        let o = act("h", &json!({"rid": 4, "drafts": {"@kblood": "ask"}}), "kicad-blood-install", "10.99.0-bp.18.0").unwrap();
-        assert_eq!(o.cmds[0]["text"].as_str().unwrap(), r#"{"id":4,"m":"kicad.install","p":{"consent":true,"version":"10.99.0-bp.18.0"}}"#);
+        assert_eq!(ask_blood["buttons"][0]["value"], "10.99.0-bp.18.1");
+        let o = act("h", &json!({"rid": 4, "drafts": {"@kblood": "ask"}}), "kicad-blood-install", "10.99.0-bp.18.1").unwrap();
+        assert_eq!(o.cmds[0]["text"].as_str().unwrap(), r#"{"id":4,"m":"kicad.install","p":{"consent":true,"version":"10.99.0-bp.18.1"}}"#);
         // On 17.3: Editors does NOT duplicate the Blood install row; Labs shows it when OFFER_BLOOD=true (or when 18.0 is on disk).
         let labs_rows = view(&s0, &json!({"drafts": {"@settings.page": "labs"}}), &info17)["rows"].as_array().unwrap().clone();
         assert_eq!(labs_rows.iter().any(|r| r["label"] == "KiCad Blood (Experimental)"), crate::files::kicad::install::OFFER_BLOOD);
@@ -2693,7 +2693,11 @@ mod tests {
         let info18 = json!({"kicad.status": "ok", "kicad.cli": "/h/kicad/10.99.0-bp.18.0/bin/blood-kicad-cli", "kicad.version": "10.99.0-bp.17.4", "kicad.package_version": "10.99.0-bp.18.0"});
         let upd18 = install_row(&json!({"drafts": {"@kinstall": "ask"}}), &info18, Some(&b18_1)).expect("18.0 -> 18.1 update");
         assert!(upd18["note"].as_str().unwrap().contains(crate::files::kicad::install::BLOOD_FROM));
-        assert!(install_row(&json!({}), &info18, Some(&crate::files::kicad::install::LINUX_BLOOD)).is_none(), "18.0 installed must not say 18.0 is out");
+        assert!(install_row(&json!({}), &info18, Some(&crate::files::kicad::install::LINUX_BLOOD)).is_some(), "18.0 installed is offered the pinned 18.1");
+        let mut info18_1 = info18.clone();
+        info18_1["kicad.cli"] = json!("/h/kicad/10.99.0-bp.18.1/bin/blood-kicad-cli");
+        info18_1["kicad.package_version"] = json!("10.99.0-bp.18.1");
+        assert!(install_row(&json!({}), &info18_1, Some(&crate::files::kicad::install::LINUX_BLOOD)).is_none(), "18.1 installed must not say 18.1 is out");
         // On 18.0: Editors cleanly reports active KiCad Blood version as Experimental.
         let editors18 = view(&s0, &json!({"drafts": {"@settings.page": "editors"}}), &info18)["rows"].as_array().unwrap().clone();
         assert!(editors18.iter().find(|r| r["label"] == "KiCad").unwrap()["note"].as_str().unwrap().contains("KiCad Blood 10.99.0-bp.18.0 (Experimental)"));

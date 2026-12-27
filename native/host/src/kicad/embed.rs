@@ -1818,6 +1818,7 @@ pub fn clear_unsaved(pro: &str) {
     super::coedit::clear_waiting(pro);
 }
 /// Update `Unsaved` from a `Session::frames` snapshot, preserving a very recent `note_person_edited` until `Msg::Sync` catches up.
+pub(super) fn saw_modified(pro: &str, any: bool) { unsaved_seen_frames(pro, any); }
 fn unsaved_seen_frames(pro: &str, any_modified: bool) -> Unsaved {
     if !any_modified {
         let k = norm_pro_key(pro);
@@ -4233,6 +4234,11 @@ impl Actor {
     }
 }
 
+/// One request to an editor's socket that has no session here: KiCad Blood's, in a Desktop (blood_events.rs).
+pub(super) async fn ask_socket(sock: &str, desc: &str, ty: &str, msg: Value, timeout: u64) -> Value {
+    let Some(me) = ACTOR_TX.get().and_then(|t| t.lock().ok()?.clone()) else { return json!({"ok": false, "error": "embed actor stopped"}) };
+    raw_on(&me, sock, desc, ty, msg, timeout).await
+}
 async fn raw_on(me: &mpsc::UnboundedSender<Msg>, sock: &str, desc: &str, ty: &str, msg: Value, timeout: u64) -> Value {
     raw_gated(me, sock, desc, ty, msg, timeout, "", None).await
 }
@@ -5050,7 +5056,7 @@ pub fn notice_of(ev: &Value) -> Option<Value> {
     Some(json!({"kind": txt("kind"), "title": title, "detail": detail, "error": d["error"].as_bool().unwrap_or(false), "frame": frame}))
 }
 
-fn notify_project_saved(pro: &str) {
+pub(super) fn notify_project_saved(pro: &str) {
     let Some(hub) = rt().lock().unwrap().hub.as_ref().and_then(|w| w.upgrade()) else { return };
     if let Some(dir) = Path::new(pro).parent() {
         super::watch::notify_dir(&hub, dir);

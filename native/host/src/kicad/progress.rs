@@ -34,11 +34,21 @@ pub fn start(hub: &Arc<Hub>) { *HUB.lock().unwrap() = Some(Arc::downgrade(hub));
 pub fn on_event(pro: &str, ev: &Value) -> bool {
     if !is_progress(ev) { return false }
     let v = { let mut m = state().lock().unwrap(); let n = apply(m.remove(pro).unwrap_or_default(), &ev["progress"]); let v = to_json(pro, &n); m.insert(pro.to_string(), n); v };
+    publish(pro, v);
+    true
+}
+/// The jobs that run now, as `GetFrames` lists them: for a listener that came after they began, or that missed events.
+pub fn running_now(pro: &str, jobs: &Value) {
+    let now = jobs.as_array().into_iter().flatten().fold(BTreeMap::new(), apply);
+    let v = to_json(pro, &now);
+    let was = state().lock().unwrap().insert(pro.to_string(), now.clone()).unwrap_or_default();
+    if was != now { publish(pro, v) }
+}
+fn publish(pro: &str, v: Value) {
     if let Some(hub) = HUB.lock().unwrap().as_ref().and_then(Weak::upgrade) {
         let pro = pro.to_string();
         tokio::spawn(async move { hub.set_info(&format!("kicad.progress.{}", ks::digest(&pro)), &v.to_string()).await; });
     }
-    true
 }
 /// The jobs running now in every open KiCad, by title (the checks wait for them: kicad/checkrun.rs).
 pub fn running() -> Vec<String> { state().lock().unwrap().values().flat_map(|j| j.values().map(|x| x.title.clone())).collect() }
@@ -46,6 +56,13 @@ pub fn running() -> Vec<String> { state().lock().unwrap().values().flat_map(|j| 
 pub fn has_jobs(pro: &str) -> bool { state().lock().unwrap().get(pro).is_some_and(|j| !j.is_empty()) }
 /// The first job running in `pro`'s KiCad (its title), if any (the exit bound waits for it: embed.rs `bound_check`).
 pub fn running_for(pro: &str) -> Option<String> { state().lock().unwrap().get(pro).and_then(|j| j.values().next().map(|x| if x.title.is_empty() { "a job".to_string() } else { x.title.clone() })) }
+/// The editor closed with its events: the windows that drew its jobs hear that they ended.
+pub fn gone(pro: &str) {
+    if state().lock().unwrap().remove(pro).is_none_or(|j| j.is_empty()) { return }
+    let Some(hub) = HUB.lock().unwrap().as_ref().and_then(Weak::upgrade) else { return };
+    let (key, v) = (format!("kicad.progress.{}", ks::digest(pro)), to_json(pro, &BTreeMap::new()).to_string());
+    tokio::spawn(async move { hub.set_info(&key, &v).await; });
+}
 /// KiCad went away or was restarted: nothing of its runs any more.
 pub fn clear(pro: &str) { state().lock().unwrap().remove(pro); }
 
