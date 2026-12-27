@@ -709,6 +709,12 @@ async fn a_terminal_over_a_hole(tag: &str, fate: Fate) {
     b.hub.detach(one); let text = there(two);
     let r = ask(two, "machine.term.read", json!({"thread": key})).await; assert_eq!((r["ok"].clone(), r["result"]["state"].as_str()), (json!(true), Some("running")), "{r}");
     ask(two, "machine.term.write", json!({"thread": key, "text": "two\n"})).await; assert!(shows(&text, "got 2 two").await, "the same program");
+    // a read that is refused enters nobody, and takes nothing from who is entered
+    let nobody = b.hub.fresh_client(); let _seen = there(nobody);
+    for (client, stays) in [(nobody, false), (two, true)] {
+        let r = ask(client, "machine.term.read", json!({"thread": format!("{l}~rterm:7")})).await; assert_eq!(r["ok"], false, "{r}");
+        assert_eq!(b.hub.far_watching(client, &l), stays);
+    }
     // closed and gone at once: it ends there, whichever of the two is heard first
     let local = key.split_once('~').unwrap().1.to_string(); let running = async || { let t = crate::term::get(&a.hub).unwrap(); for _ in 0..200 { if !t.runs(&local).await { return false } tokio::time::sleep(std::time::Duration::from_millis(25)).await } true };
     assert!(crate::term::get(&a.hub).unwrap().runs(&local).await);
