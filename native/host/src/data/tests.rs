@@ -1938,6 +1938,8 @@ async fn a_picture_a_sidebar_a_commit_and_a_mirrors_news_never_wait_for_each_oth
     go("news", |hub, i| { hub.mirrors().fold("peer", &[json!({"$":"ThreadCreated","id":format!("peer~t{i}"),"project":"peer~p9","title":"Far","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1700000101})]); std::thread::sleep(Duration::from_micros(300)); });
     drop(tx);
     let done = tokio::task::spawn_blocking(move || { let mut done = vec![]; while let Ok(n) = rx.recv_timeout(Duration::from_secs(60)) { done.push(n) } done.sort(); done }).await.unwrap();
+    // this test is alone in its process: end that here, or the runtime waits at its end for tasks that wait for the same locks, and nothing is ever said
+    if done.len() < 4 { eprintln!("HANG: only {done:?} came to an end; the others wait for each other, or panicked (see above)"); std::process::exit(101) }
     assert_eq!(done, ["commit", "news", "picture", "sidebar"], "those missing wait for each other, or ended with a panic");
 }
 
