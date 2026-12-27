@@ -89,6 +89,12 @@ fn field(name: &str, hint: &str, value: &str) -> Value { json!({"name": name, "h
 /// A field for a short value (a time, a code): `w` is about how many characters it holds. The desktop draws a row whose fields all say it on one
 /// line, each box that wide, its buttons after them (a row with one long box keeps that box above, the short one beside the buttons); the phones ignore it.
 pub fn field_w(name: &str, hint: &str, value: &str, chars: u32) -> Value { let mut f = field(name, hint, value); f["w"] = json!(chars); f }
+/// The boxes of the Settings pages whose text comes to the hub as it is typed (`bfield`), each under `@f.<name>`. A box that is not here is refused at every key, and its Save
+/// saves nothing: `every_box_settings_draws_is_taken` holds the pages against it. The masked boxes (`vault`) are never here: their text goes straight to the vault.
+pub const BOXES: &[&str] = &["whurl", "whsec", "tzname", "kpath", "fpath", "scpath", "tsci", "kname", "vterm", "vphrase", "vjevmodel", "valwign", "ringq", "rtext", "btitle",
+    "maddr", "mcode", "fcode", "rfrom", "rname", "qfrom", "qto", "sbxrw", "sbxro", "aonaddr", "aoncode", "bstart", "tbudget", "q5h", "qwk",
+    "mpaste", "mname", "mcmd", "menv", "mcwd", "murl", "mhdr", "mgarg", "mclientid", "mscopes", // the MCP forms (mcpx/page.rs `FIELDS`)
+    "skname", "skdesc", "skbody", "skpath", "skgit", "skref", "sksub"]; // the skill forms (skillx/page.rs `FIELDS`)
 /// A paragraph that opens a group of rows (what they are about), not a setting: the clients draw it as a heading with its words under it.
 fn intro(label: &str, note: &str) -> Value { let mut r = row(label, note, vec![]); r["intro"] = json!(true); r }
 /// Mob.set.chips: one button per value, `setting key=value`, lit when it is the current one; the label is the value as VLabel.choice says it ("" is "default",
@@ -1474,7 +1480,8 @@ fn voice(st: &State, session: &Value, info: &Value) -> Vec<Value> {
     let p: crate::voice::page::Prefs = st.settings_prefix("voice.").filter(|(_, v)| !v.is_empty()).map(|(k, v)| (k.clone(), v.clone())).collect();
     let mut rows = crate::voice::page::rows(&p, info, draft(session, "@f.vterm"), draft(session, "@key.err"));
     for r in rows.iter_mut().filter(|r| r["label"] == "Send by voice") { r["fields"][0]["value"] = json!(draft(session, "@f.vphrase")); }
-    for r in rows.iter_mut().filter(|r| r["label"] == "End of turn: Jev (TypeSafe)") { let d = draft(session, "@f.vjevmodel"); if !d.is_empty() { r["fields"][1]["value"] = json!(d); } }
+    for r in rows.iter_mut().filter(|r| r["label"] == "End of turn: Jev (TypeSafe)") { if session["drafts"]["@f.vjevmodel"].is_string() { r["fields"][1]["value"] = json!(draft(session, "@f.vjevmodel")); } }
+    for r in rows.iter_mut().filter(|r| r["label"] == "Pause while") { r["fields"][0]["value"] = json!(draft(session, "@f.valwign")); }
     rows
 }
 
@@ -2179,7 +2186,7 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
             if p == "voice" { send(hub, "bots.voice", json!({"op": "status"}), &mut cmds, &mut rid); } // what is downloaded, the key's mask and the microphones are read afresh
             if p == "voice" { send(hub, "ring.search", json!({}), &mut cmds, &mut rid); } // the list and the setup as they stand now, the search kept
             if p == "machines" { send(hub, "machines.page.act", json!({"action": "machine-steps-refresh", "value": "", "fields": {}}), &mut cmds, &mut rid); } // each linked machine is asked what agents it has
-            let mut patch = json!({"drafts": {"@settings.page": p, "@f.whurl": Value::Null, "@f.qfrom": Value::Null, "@f.qto": Value::Null, "@quiet.err": "", "@f.whsec": Value::Null, "@hook.err": "", "@f.tzname": "", "@tz.err": "", "@f.kpath": Value::Null, "@f.fpath": Value::Null, "@kinstall": "", "@f.kname": "", "@keys.rm": "", "@key.err": ""}});
+            let mut patch = json!({"drafts": {"@settings.page": p, "@f.whurl": Value::Null, "@f.qfrom": Value::Null, "@f.qto": Value::Null, "@quiet.err": "", "@f.whsec": Value::Null, "@hook.err": "", "@f.tzname": "", "@tz.err": "", "@f.kpath": Value::Null, "@f.fpath": Value::Null, "@f.scpath": Value::Null, "@f.tsci": Value::Null, "@f.vjevmodel": Value::Null, "@kinstall": "", "@f.kname": "", "@keys.rm": "", "@key.err": ""}});
             // a page asked for while Settings is shut (the KiCad pane's Install Backplane KiCad): Settings opens on it in this one action. A
             // flag sent just before it carries the same session, so this one's answer would overwrite its opening and leave Settings shut
             if !p.is_empty() && !is_open(session) {
@@ -2303,9 +2310,21 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
             send(hub, m, p, &mut cmds, &mut rid);
             if action == "ring-search" && value == "clear" { json!({"drafts": {"@f.ringq": ""}}) } else { json!({}) }
         }
-        "voice-always-ignore" => { send(hub, "bots.voice", json!({"op": "page-act", "action": "voice-always-ignore", "value": draft(session, "@f.valwign")}), &mut cmds, &mut rid); json!({"drafts": {"@f.valwign": ""}}) }
-        "voice-jev-model" => { send(hub, "setting.set", json!({"key": crate::voice::eot::MODEL, "value": draft(session, "@f.vjevmodel").trim()}), &mut cmds, &mut rid); json!({"drafts": {"@f.vjevmodel": ""}}) }
-        "voice-phrases" => { let (k, v) = crate::voice::page::phrases_setting(draft(session, "@f.vphrase")); send(hub, "setting.set", json!({"key": k, "value": v}), &mut cmds, &mut rid); json!({"drafts": {"@f.vphrase": ""}}) }
+        // Save with nothing typed in the box changes nothing: the box of the phrases and of the apps does not show what is set, so an empty one is not a wish to clear it
+        "voice-always-ignore" => {
+            if !session["drafts"]["@f.valwign"].is_string() { return Some(Out { patch: json!({}), cmds }) }
+            send(hub, "bots.voice", json!({"op": "page-act", "action": "voice-always-ignore", "value": draft(session, "@f.valwign")}), &mut cmds, &mut rid); json!({"drafts": {"@f.valwign": Value::Null}})
+        }
+        "voice-jev-model" => {
+            if !session["drafts"]["@f.vjevmodel"].is_string() { return Some(Out { patch: json!({}), cmds }) }
+            send(hub, "setting.set", json!({"key": crate::voice::eot::MODEL, "value": draft(session, "@f.vjevmodel").trim()}), &mut cmds, &mut rid); json!({"drafts": {"@f.vjevmodel": Value::Null}})
+        }
+        // (the phrases have a Default button beside them, so an emptied box asks for nothing either)
+        "voice-phrases" => {
+            let (k, v) = crate::voice::page::phrases_setting(draft(session, "@f.vphrase"));
+            if v.is_empty() { return Some(Out { patch: json!({}), cmds }) }
+            send(hub, "setting.set", json!({"key": k, "value": v}), &mut cmds, &mut rid); json!({"drafts": {"@f.vphrase": Value::Null}})
+        }
         "voice-term" => { for (k, v) in crate::voice::page::term_settings(draft(session, "@f.vterm")) { send(hub, "setting.set", json!({"key": k, "value": v}), &mut cmds, &mut rid); } json!({"drafts": {"@f.vterm": ""}}) }
         // Machines: every press goes to the hub as machines.page.act, with the fields as typed
         a if a.starts_with("machine-") => {
@@ -2389,7 +2408,7 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
         "key-err" => json!({"drafts": {"@key.err": value}}),
         "bfield" => {
             let (name, text) = value.split_once('\u{1f}')?;
-            if !matches!(name, "whurl" | "whsec" | "tzname" | "kpath" | "fpath" | "kname" | "vterm" | "rtext" | "btitle" | "maddr" | "mcode" | "fcode" | "rfrom" | "rname" | "qfrom" | "qto" | "sbxrw" | "sbxro" | "aonaddr" | "aoncode" | "mpaste" | "mname" | "mcmd" | "menv" | "mcwd" | "murl" | "mhdr" | "mgarg" | "skname" | "skdesc" | "skbody" | "skpath" | "skgit" | "skref" | "sksub" | "bstart" | "tbudget" | "q5h" | "qwk") { return None }
+            if !BOXES.contains(&name) { return None }
             json!({"drafts": {format!("@f.{name}"): text}})
         }
         // Sandbox: a folder added or removed, the machine checked again; the hub checks the folder and says why it refuses one (agents/sandbox/rpc.rs)
@@ -2803,6 +2822,38 @@ mod tests {
         for k in INVENTORY { assert!(keys.iter().any(|(x, _)| x == k), "{k}: {lost}"); }
         for f in FIELDS { assert!(keys.iter().any(|(x, _)| *x == format!("field:{f}")), "field {f}: {lost}"); }
         for old in OLD_PAGES { assert!(PAGES.iter().any(|(id, _)| *id == canon(old)), "the old page id {old} opens no page: {lost}"); }
+    }
+    /// Every box a Settings page draws takes what is typed in it; the masked ones go to the vault and never come this way.
+    #[test] fn every_box_settings_draws_is_taken() {
+        // always on, so its rows are there; the forms that open on a press are held by their own lists
+        let (st, none) = (st(&[(crate::voice::always::ON, "on")]), json!({}));
+        let mut seen = vec![];
+        for (id, _) in PAGES {
+            for r in rows_of(&st, &none, &none, id) {
+                for f in r["fields"].as_array().into_iter().flatten().filter(|f| f["vault"] != true) { seen.push((s(f, "name").to_string(), id.to_string())); }
+            }
+        }
+        for n in crate::mcpx::page::FIELDS.iter().chain(crate::skillx::page::FIELDS.iter()) { seen.push((n.to_string(), "agents".into())); }
+        for n in ["vphrase", "ringq", "valwign", "vjevmodel", "scpath", "tsci"] { assert!(seen.iter().any(|(x, _)| x == n), "{n} is drawn"); }
+        // setup's own boxes (its rows are under About) are taken by onboard.rs
+        for (n, page) in seen.iter().filter(|(n, _)| !n.starts_with("ob")) {
+            let out = act("h", &json!({"rid": 1, "drafts": {}}), "bfield", &format!("{n}\u{1f}typed")).unwrap_or_else(|| panic!("the box {n} on {page} refuses what is typed: add it to BOXES"));
+            assert_eq!(out.patch["drafts"][format!("@f.{n}")], "typed");
+        }
+        for n in ["kval", "sval", "tskey", "nosuch"] { assert!(act("h", &json!({"rid": 1, "drafts": {}}), "bfield", &format!("{n}\u{1f}x")).is_none(), "{n}") }
+    }
+    /// The boxes of the Voice page: what is typed is what is saved, and Save with nothing typed leaves the setting as it is.
+    #[test] fn a_save_with_nothing_typed_changes_no_voice_setting() {
+        for (action, field, typed, sent) in [("voice-phrases", "vphrase", "over now, done here", r#""value":"over now, done here""#), ("voice-jev-model", "vjevmodel", " jev-2 ", r#""value":"jev-2""#),
+            ("voice-always-ignore", "valwign", "Zoom, OBS", r#""value":"Zoom, OBS""#)] {
+            let none = act("h", &json!({"rid": 1, "drafts": {}}), action, "").unwrap(); assert!(none.cmds.is_empty(), "{action}: nothing typed");
+            let mut session = json!({"rid": 1, "drafts": {}});
+            let took = act("h", &session, "bfield", &format!("{field}\u{1f}{typed}")).unwrap(); crate::session::patch::merge(&mut session, &took.patch);
+            let out = act("h", &session, action, "").unwrap(); let text = out.cmds[0]["text"].as_str().unwrap(); assert!(text.contains(sent), "{action}: {text}");
+            crate::session::patch::merge(&mut session, &out.patch);
+            assert!(act("h", &session, action, "").unwrap().cmds.is_empty(), "{action}: Save again, nothing typed since");
+        }
+        let emptied = act("h", &json!({"rid": 1, "drafts": {"@f.vphrase": " , "}}), "voice-phrases", "").unwrap(); assert!(emptied.cmds.is_empty(), "no phrase in the box");
     }
     #[test] fn quiet_hours_save_with_one_box_edited() {
         // a box sent empty (the one the person did not touch) is the saved end, else the default's; both empty change nothing
