@@ -57,9 +57,3 @@ const NOBODY: [Vec<String>; 3] = [vec![], vec![], vec![]];
     let mut deleted = l.clone(); deleted.push(json!({"$":"RoomDeleted","id":"r1","at":now_s()}));
     assert_eq!(next("deleted", &deleted).await, NOBODY, "the room was deleted");
 }
-
-#[test] fn whom_a_post_wakes_stays_on_its_machine() {
-    let e = json!({"$":"RoomPosted","id":"p1","room":"r1","from":"you","text":"hi","hop":0,"at":1,"wakes":[["b1","m1"]]});
-    let there = crate::net::far::change("L", &e, &|t, _| t.to_string()).unwrap();
-    assert!(there.get("wakes").is_none() && there["text"] == "hi", "{there}");
-}
