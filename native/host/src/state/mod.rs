@@ -170,13 +170,36 @@ impl Thread {
     }
 }
 
+/// A state's settings by key.
+#[cfg(not(test))] pub type Settings = BTreeMap<String, String>;
+#[cfg(test)] pub use noted::Settings;
+/// The tests' settings: the same map, which can also note each key that is read. So the Settings pages are held against what the lean copy keeps
+/// (present/settings.rs `every_setting_a_page_reads_is_in_the_copy_it_is_drawn_from`).
+#[cfg(test)] pub mod noted {
+    use std::collections::{btree_map, BTreeMap, BTreeSet};
+    thread_local! { static READ: std::cell::RefCell<Option<BTreeSet<String>>> = const { std::cell::RefCell::new(None) } }
+    /// A key that is read (a prefix ends in `*`): noted while `during` runs on this thread.
+    pub fn note(k: &str) { READ.with(|r| if let Some(s) = r.borrow_mut().as_mut() { s.insert(k.to_string()); }) }
+    pub fn during<T>(f: impl FnOnce() -> T) -> (T, BTreeSet<String>) {
+        READ.with(|r| *r.borrow_mut() = Some(BTreeSet::new())); let v = f(); (v, READ.with(|r| r.borrow_mut().take()).unwrap_or_default())
+    }
+    #[derive(Clone, Default, Debug, PartialEq, serde::Serialize, serde::Deserialize)] #[serde(transparent)] pub struct Settings(BTreeMap<String, String>);
+    impl Settings {
+        pub fn get(&self, k: &str) -> Option<&String> { note(k); self.0.get(k) }
+        pub fn contains_key(&self, k: &str) -> bool { note(k); self.0.contains_key(k) }
+    }
+    impl std::ops::Deref for Settings { type Target = BTreeMap<String, String>; fn deref(&self) -> &Self::Target { &self.0 } }
+    impl std::ops::DerefMut for Settings { fn deref_mut(&mut self) -> &mut Self::Target { &mut self.0 } }
+    impl<'a> IntoIterator for &'a Settings { type Item = (&'a String, &'a String); type IntoIter = btree_map::Iter<'a, String, String>; fn into_iter(self) -> Self::IntoIter { self.0.iter() } }
+}
+
 #[derive(Clone, Default, Debug, serde::Serialize, serde::Deserialize)]
 pub struct State {
     pub projects: HashMap<String, Project>,
     pub threads: FastMap<String, Thread>,
     /// entry ids per thread, oldest first (State.mine is newest first)
     pub entries: HashMap<String, Vec<String>>,
-    pub settings: BTreeMap<String, String>,
+    pub settings: Settings,
     pub seq: u64,
     /// AskOpened/AskClosed: ask id -> (thread, open)
     pub asks: HashMap<String, (String, bool)>,
@@ -1662,6 +1685,7 @@ impl State {
     where
         'a: 'b,
     {
+        #[cfg(test)] noted::note(&format!("{prefix}*"));
         self.settings
             .range::<str, _>((std::ops::Bound::Included(prefix), std::ops::Bound::Unbounded))
             .take_while(move |(k, _)| k.starts_with(prefix))

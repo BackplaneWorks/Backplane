@@ -2800,6 +2800,64 @@ mod tests {
         assert!(opts.iter().any(|o| o["value"] == "America/New_York" && o["label"].as_str().unwrap().starts_with("America/New_York (UTC-")));
     }
 
+    /// The desktop draws Settings from the hub's small copy of the state, which keeps only the settings named in state/policy.rs. A page that reads one the copy does not have draws it as
+    /// unset, whatever is stored, and its switch can only be pressed one way. So every key the pages read, and every key their buttons set, is kept in full, also what shows only after
+    /// a press (the values of a fresh hub's buttons are set in turn), or stands here with why not.
+    #[test] fn every_setting_a_page_reads_is_in_the_copy_it_is_drawn_from() {
+        use crate::state::{fam::policy::lean_keeps_full, noted};
+        const NOT_KEPT: &[(&str, &str)] = &[("voice.*", "the Voice page looks its settings up by name, and each name is held here"),
+            ("telemetry.choice.receipts", "read with the rest of the telemetry state, shown on no page and not in its token: the last 16 decisions, by which the hub knows a repeat")];
+        let state = |k: &str, v: &str| {
+            let mut s = State::new();
+            s.apply(&json!({"$": "ProjectCreated", "id": "p1", "title": "P", "root": "/r", "at": 1}));
+            s.apply(&json!({"$": "ThreadCreated", "id": "t1", "project": "p1", "title": "T", "env": "local", "branch": "", "worktree": "", "provider": "claude", "model": "", "at": 1}));
+            if !k.is_empty() { s.apply(&json!({"$": "SettingSet", "key": k, "value": v, "at": 2})); } s
+        };
+        let (mut seen, mut presses): (std::collections::BTreeMap<String, String>, Vec<(&'static str, String, String)>) = Default::default();
+        let mut draw = |page: &'static str, k: &str, v: &str| -> Vec<(&'static str, String, String)> {
+            let s = state(k, v); let (view, read) = noted::during(|| view(&s, &json!({"sel": "t1", "drafts": {"@settings.page": page}}), &json!({})));
+            for r in read { seen.entry(r).or_insert_with(|| page.to_string()); }
+            let mut found = vec![];
+            for b in view["rows"].as_array().unwrap().iter().flat_map(|r| r["buttons"].as_array().into_iter().flatten()).filter(|b| b["action"] == "setting") {
+                let (k, v) = super::s(b, "value").split_once('=').unwrap_or((super::s(b, "value"), ""));
+                seen.entry(k.to_string()).or_insert_with(|| page.to_string()); if !v.is_empty() { found.push((page, k.to_string(), v.to_string())); }
+            }
+            found
+        };
+        draw("", "", ""); for (id, _) in PAGES { presses.extend(draw(id, "", "")); }
+        // Only the presses of a fresh hub's pages are followed, one step, and a few values of each key: a button's value can be made from what is set (a mouse input's holds the whole
+        // scheme), so following the presses of a changed page would never come to an end.
+        let mut tried: std::collections::BTreeMap<(&'static str, String), std::collections::BTreeSet<String>> = Default::default();
+        for (page, k, v) in presses { let t = tried.entry((page, k)).or_default(); if t.len() < 8 { t.insert(v); } }
+        let n: usize = tried.values().map(|v| v.len()).sum(); assert!(n < 1000, "{n} presses to follow: too many for this test, look for a key made anew on every page");
+        for ((page, k), values) in &tried { for v in values { draw(*page, k, v); } }
+        for k in ["voice.always.pause.lock", "voice.eot.learned", "voice.cmd.send", "solidcraft.path", "ui.theme"] { assert!(seen.contains_key(k), "{k}: a page reads or sets it"); }
+        let kept = |k: &str| lean_keeps_full(&k.replace('*', "x"));
+        let missing: Vec<String> = seen.iter().filter(|(k, _)| !kept(k) && !NOT_KEPT.iter().any(|(n, _)| n == k)).map(|(k, page)| format!("{k} ({})", if page.is_empty() { "the list of pages" } else { page })).collect();
+        assert!(missing.is_empty(), "Settings reads these, and the copy the desktop draws it from does not have them: each looks unset there whatever is stored. Name them in state/policy.rs `lean_keeps`:\n{}", missing.join("\n"));
+        for (n, _) in NOT_KEPT { assert!(seen.contains_key(*n) && !kept(n), "{n}: no longer read, or kept: take it off the list"); }
+    }
+    /// What is stored shows on the page: each setting alone, drawn from the lean copy, reads as it does from the whole state, and not as on a fresh hub.
+    #[test] fn the_voice_page_and_solidcrafts_folder_show_what_is_stored() {
+        let rows = |lean: bool, page: &str, kv: &[(&str, &str)]| { let mut s = State::new(); s.lean = lean; for (k, v) in kv { s.apply(&json!({"$": "SettingSet", "key": k, "value": v, "at": 1})); } page_rows(&s, page, json!({})) };
+        const ON: (&str, &str) = ("voice.always", "on"); // (what is under it shows only then)
+        for (page, k, v) in [("voice", "voice.always.words", "2"), ("voice", "voice.always.ms", "400"), ("voice", "voice.always.speaker", "on"), ("voice", "voice.always.pause.call", "off"),
+            ("voice", "voice.always.pause.lock", "off"), ("voice", "voice.always.pause.away", "on"), ("voice", "voice.always.target", "bub"), ("voice", "voice.always.ignore", "OBS, Zoom"),
+            ("voice", "voice.eot", "off"), ("voice", "voice.eot.jev", "on"), ("voice", "voice.eot.model", "jev-9"), ("voice", "voice.eot.threshold", "0.5"), ("voice", "voice.eot.learned", "0.05\t3\t1"),
+            ("voice", "voice.cmd.send", "over now"), ("voice", "voice.cmd.send", "-"), ("voice", "voice.cmd.scratch", "on"), ("voice", "voice.cmd.newline", "on"), ("voice", "voice.cmd.cancel", "on"),
+            ("voice", "voice.cmd.auto", "5"), ("editors", "solidcraft.path", "/opt/sc")] {
+            let (whole, lean) = (rows(false, page, &[ON, (k, v)]), rows(true, page, &[ON, (k, v)]));
+            assert_eq!(lean, whole, "{k}={v}"); assert_ne!(lean, rows(true, page, &[ON]), "{k}={v} shows");
+        }
+        for (k, v) in [("tray.enabled", "off"), ("task.effort.default", "high"), ("viewer.designMode", "kicad")] {
+            let mut shows = 0; for (page, _) in PAGES { let lean = rows(true, page, &[(k, v)]); assert_eq!(lean, rows(false, page, &[(k, v)]), "{k}={v} on {page}"); if lean != rows(true, page, &[]) { shows += 1; } }
+            assert!(shows > 0, "{k}={v} shows on a page");
+        }
+        let lit = |kv: &[(&str, &str)], label: &str| by(&rows(true, "voice", kv), label)["buttons"].as_array().unwrap().iter().filter(|b| b["on"] == true).map(|b| s(b, "label").to_string()).collect::<Vec<_>>();
+        assert_eq!((lit(&[], "Always on"), lit(&[ON], "Always on"), lit(&[ON, ("voice.always", "")], "Always on")), (vec!["Off".to_string()], vec!["On".to_string()], vec!["Off".to_string()]));
+        assert_eq!((lit(&[], "Send when I'm done"), lit(&[("voice.eot", "off")], "Send when I'm done"), lit(&[("voice.eot", "off"), ("voice.eot", "")], "Send when I'm done")), (vec!["On".to_string()], vec!["Off".to_string()], vec!["On".to_string()]));
+    }
+
     /// Every setting, action and field Settings had before its pages were regrouped (night n1128), frozen: a fresh hub's pages must still reach each one.
     const INVENTORY: &[&str] = &["board-add", "browser-start", "dev-star", "device-invite", "device-web-access", "freecad-install-ask", "freecad-path", "tscircuit-path", "hook-secret", "hook-url",
         "kicad-install-ask", "kicad-path", "machine-code", "machine-pair", "notify-quiet", "ob-replay", "open-url", "ring-op", "ring-search", "rule-add", "secret-save",
