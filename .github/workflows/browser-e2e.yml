@@ -29,9 +29,9 @@ on:
       - 'scripts/cef-runtime-files.sh'
       - 'scripts/cef-mac-helpers.sh'
       - '.github/workflows/browser-e2e.yml'
-# a new push to a pull request cancels its older run; a run for main is never cancelled (each main commit keeps its own result)
+# a new push to a pull request cancels its older run; for pushes to main one run is at work, never cancelled, and one waits, the newest (as in ci.yml)
 concurrency:
-  group: browser-e2e-${{ github.event.pull_request.number || github.sha }}
+  group: browser-e2e-${{ github.event.pull_request.number || (github.event_name == 'push' && 'main') || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   CARGO_INCREMENTAL: 0

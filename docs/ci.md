@@ -1,6 +1,6 @@
 # CI on our own machines
 
-`ci.yml` runs for every pull request and every push to main. Its heavy jobs run on our machines when they are up and the run is trusted, and on
+`ci.yml` runs for every pull request and for pushes to main (while one runs, only the newest waits). Its heavy jobs run on our machines when they are up and the run is trusted, and on
 GitHub's otherwise. TestFlight uploads run on the Mac by themselves. This page is how that is built, why it is safe on a public repository, and how
 to bring a machine online. Release and nightly runners are in [release-runners.md](release-runners.md).
 
@@ -119,7 +119,12 @@ What changed, and what it removes:
 - **One result.** `check` needs every job and is green only when each passed or was skipped because `plan` said so. A ruleset can require that one
   name, and jobs can be split or resharded without touching repository settings.
 - **A superseded run stops.** `cancel-in-progress` for pull requests only (a new push cancels the old run; closing a pull request cancels its run);
-  never on main, never for the nightly, a release or TestFlight.
+  a run at work is never cancelled on main, nor for the nightly, a release or TestFlight.
+- **Main: one run at work, one waiting.** Pushes to main share one concurrency group in `ci.yml` and one in `browser-e2e.yml`. While a run is at
+  work, only the newest push waits; GitHub drops the one that waited before it and marks it cancelled. So not every commit of main has a result
+  of its own: a red run may come from any commit since the last finished one, and a commit's own run is started by hand (`gh workflow run ci.yml`
+  on a branch or tag at that commit). Nothing may wait for "ci passed on this very commit" of main: `scripts/land.sh`, the nightly, a release and
+  TestFlight do not. A main run that never ends holds up the ones behind it: cancel it by hand.
 - **No work twice.** The three copies of the hub build-and-shard jobs are one reusable workflow (`ci-hub.yml`); the toolchain, cache, nextest and
   Windows-linker steps that were repeated in seven jobs are one composite action. `ci.yml` went from 547 lines to 366, and with both new files the
   three are about what the one was. Every job has a timeout.

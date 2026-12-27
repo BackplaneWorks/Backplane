@@ -1,5 +1,5 @@
 name: ci
-# What runs for a pull request and for every push to main (docs/ci.md). `plan` decides two things, and every other job reads them: which stacks the
+# What runs for a pull request and for pushes to main, the newest one waiting (docs/ci.md). `plan` decides two things, and every other job reads them: which stacks the
 # change touches (a pull request runs those; main runs everything), and whose machines the heavy jobs use (ours when the run is trusted and the
 # repo variable CI_RUNNERS names the system, GitHub's otherwise). `check` is the one result to wait for.
 on:
@@ -17,8 +17,10 @@ on:
           - auto
           - hosted
           - self-hosted
+# A new push to a pull request cancels its older run. Pushes to main share one group: one run at work, never cancelled, and one waiting, the newest
+# (GitHub drops the older waiting one). A run by hand has the commit's own group, so no push takes its place.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}
+  group: ci-${{ github.event.pull_request.number || (github.event_name == 'push' && 'main') || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   CARGO_INCREMENTAL: 0
