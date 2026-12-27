@@ -1406,8 +1406,9 @@ where
                                     hub.push_raw(sub, bytes);
                                 } else {
                                     let (h2, l2) = (hub.clone(), link.clone());
+                                    let keep = !hub.is_attached(sub);
                                     tokio::spawn(async move {
-                                        let _ = h2.far_raw(&l2, "viewer.drop", &json!({"sub": sub})).await;
+                                        let _ = h2.far_raw(&l2, "viewer.drop", &json!({"sub": sub, "keep": keep})).await;
                                     });
                                 }
                             }
@@ -1423,8 +1424,9 @@ where
                                     hub.push(sub, j);
                                 } else {
                                     let (h2, l2) = (hub.clone(), link.clone());
+                                    let keep = !hub.is_attached(sub);
                                     tokio::spawn(async move {
-                                        let _ = h2.far_raw(&l2, "viewer.drop", &json!({"sub": sub})).await;
+                                        let _ = h2.far_raw(&l2, "viewer.drop", &json!({"sub": sub, "keep": keep})).await;
                                     });
                                 }
                             }

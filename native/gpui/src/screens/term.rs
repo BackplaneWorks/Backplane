@@ -553,6 +553,18 @@ impl Backplane {
         if fresh { self.term_rpc("term.snap", json!({"key": key})); }
         self.screens.term.take_keys(window); self.ui_epoch += 1; cx.notify();
     }
+    /// The window closes: its terminal on another machine is stopped there, which would else keep it for minutes as if the window came back. What is
+    /// given back waits until the hub was told, `BYE` at most; with no such terminal open there is nothing to wait for.
+    pub(crate) fn remote_leave(&mut self) -> impl FnOnce() + use<> {
+        const BYE: std::time::Duration = std::time::Duration::from_millis(50);
+        let t = &mut self.screens.term; let mut told = None;
+        if t.remote.take().is_some() && !t.key.is_empty() {
+            let key = std::mem::take(&mut t.key); let (tx, rx) = std::sync::mpsc::channel();
+            self.term_rpc("machine.term.stop", json!({"thread":key}));
+            if self.tx.try_send(Command::Bye(tx)).is_ok() { told = Some(rx) }
+        }
+        move || if let Some(rx) = told { let _ = rx.recv_timeout(BYE); }
+    }
     /// Put the terminal away; the shell runs on, and the message box has the keyboard.
     pub(crate) fn term_hide(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.screens.term.open { return false }
