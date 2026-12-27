@@ -242,7 +242,7 @@
  },
  {
   "name": "thread_send",
-  "description": "Send a message to another thread in this project, or on another machine by its <link>~<id>. It is delivered at once: an idle thread starts a turn with it, a running turn takes it (Claude at once; Codex, Grok and Muse with their next Backplane tool result, or as a new turn if theirs ends first).",
+  "description": "Send a message to another thread in this project, or on another machine by its <link>~<id>. It is posted at once. An idle thread starts a turn with it. A running turn takes it: Claude after the running step; any other agent is stopped and started again with it, but Codex and Antigravity finish a running tool call first, 10 minutes at most (the answer's `note` says when yours waits; thread_interrupt stops the turn at once).",
   "inputSchema": {
    "type": "object",
    "properties": {

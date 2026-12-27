@@ -239,7 +239,8 @@ The phones draw a thread as the desktop does; the words are the hub's.
   message out of the queue and answers `{text}` for the draft. Ask again after a send and on the thread's pushes.
   No message ever waits behind a running turn: the person's, from any client, cuts into it at once; one nobody typed in the thread (a bot's, another thread's
   `thread_send`, a report) is read by Claude right after the running step's tool calls, in the same turn ("not read yet" under it until then), and by another
-  provider as the person's is: its turn stops, keeps what it had written, and starts again with it. On this machine or on the one a thread lives on. A message waits only while it physically cannot be delivered, and then cuts in the moment it can:
+  provider as the person's is: its turn stops, keeps what it had written, and starts again with it. With Codex and Antigravity it first waits for a running tool call to end ("not read yet" under
+  it; another thread's message 10 minutes at most, `agents/toolwait.rs`). On this machine or on the one a thread lives on. A message waits only while it physically cannot be delivered, and then cuts in the moment it can:
   - A thread on another machine (`<link>~<id>`) whose link is slow or down: the hub holds the message (`net/farsend.rs`; an agent's `thread_send` there and a launch
     report too), answers `message.send` at once, and tries the machine again every few seconds (5 s at most). Its rows
     come first, tagged `Sending` (on its way for over a second), `Unsent` (that machine is away; it goes, oldest first, when it is back) or `Refused` (that machine
