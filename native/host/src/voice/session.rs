@@ -505,7 +505,8 @@ impl Voice {
                 } }
             }
             "voice-term" => commit(hub, &page::term_settings(value)).await?,
-            "voice-phrases" => commit(hub, &[page::phrases_setting(value)]).await?,
+            // no phrase typed changes nothing (Default is a button of its own): an untouched box is empty whatever is set
+            "voice-phrases" => { let set = page::phrases_setting(value); if !set.1.is_empty() { commit(hub, &[set]).await? } }
             "voice-always-ignore" => { commit(hub, &[(super::always::IGNORE.to_string(), value.split(',').map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", "))]).await?; self.pauses(hub, client).await }
             "voice-jev-model" => commit(hub, &[(super::eot::MODEL.to_string(), value.trim().to_string())]).await?,
             "voice-op" => { self.op(hub, client, value).await?; }

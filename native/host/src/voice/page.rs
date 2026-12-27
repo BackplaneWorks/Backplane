@@ -188,7 +188,7 @@ fn command_rows(p: &Prefs) -> Vec<Value> {
         row("Send after silence", "", ab),
     ]
 }
-/// What Save on Send by voice does: the phrases typed, as the setting (blank: the defaults).
+/// What Save on Send by voice does: the phrases typed, as the setting (blank: none typed, and Save leaves the setting as it is).
 pub fn phrases_setting(text: &str) -> (String, String) { (super::cmds::SEND.to_string(), super::cmds::phrases(text).iter().map(|p| p.join(" ")).collect::<Vec<_>>().join(", ")) }
 /// What Add does: a setting for each line typed (blank lines and comments are nothing).
 pub fn term_settings(text: &str) -> Vec<(String, String)> { text.lines().filter(|l| vdict::line_ok(l)).map(super::dictation::entry_kv).collect() }
