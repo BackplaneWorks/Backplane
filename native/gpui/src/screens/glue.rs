@@ -306,7 +306,31 @@ impl Backplane {
         }).detach();
     }
     /// A picture without a thread arrived. A room's is one: `picture_arrived` is not called for it.
-    pub(crate) fn room_arrived(&mut self) { if self.room_pictures() { self.sync_removed(); } }
+    pub(crate) fn room_arrived(&mut self, cx: &mut Context<Self>) { if self.room_pictures() { self.sync_removed(); } else { self.list_arrived(cx); } }
+    /// The list is on show, no thread is selected and the box is empty: the words typed on it before the hub changed are back in the box, and saved no
+    /// more, so that they do not come again once they are sent.
+    fn list_arrived(&mut self, cx: &mut Context<Self>) {
+        if !self.data.is_object() || self.data["bot"].is_object() || self.project_page.is_some() || !self.selected.is_empty() { return }
+        if !self.input.read(cx).content.trim().is_empty() { return }
+        let Some(words) = self.drafts.remove(super::drafts::LIST) else { return };
+        self.screens.drafts.set(super::drafts::LIST, "");
+        self.screens.drafts.kick();
+        self.screens.last_caret = words.len();
+        self.input.update(cx, |i, cx| i.set(words, cx));
+    }
+    /// The hub is left with no thread selected: what the box holds is the list's, and waits under its own name in this hub's drafts. A Send whose chat
+    /// was not made yet has not gone either: its text is kept with it, and is not given back on the next hub.
+    pub(crate) fn keep_list_words(&mut self, cx: &App) {
+        if self.project_page.is_some() || !self.selected.is_empty() { return }
+        let text = self.input.read(cx).content.to_string();
+        let sent = super::projects::take_back(&mut self.screens.projects.first_send);
+        if sent.is_some() { self.arm_new = None; }
+        for words in [sent.filter(|t| *t != text), Some(text)].into_iter().flatten() {
+            let Some(all) = super::drafts::list_words(&self.drafts, &words) else { continue };
+            self.screens.drafts.set(super::drafts::LIST, &all);
+            self.drafts.insert(super::drafts::LIST.into(), all);
+        }
+    }
     /// The uploads the hub lists above the box of the room on screen are over, and its box can post again. False: no room is shown.
     fn room_pictures(&mut self) -> bool {
         let Some(room) = attach::room_target(&self.data["bot"]) else { return false };

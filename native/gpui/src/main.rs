@@ -251,7 +251,7 @@ impl Backplane {
                 }
                 self.timeline_picture(prev,&r["window"]);
                 if self.data["deleting"].is_object(){eprintln!("GPUI_LOG {{\"deleting\":{}}}",self.data["deleting"]["id"]);}let selected=string(&self.data["thread"],"id");
-                screens::accounts::thread_changed(self,&selected);if !selected.is_empty() {let selected=screens::attach::raw_id(&selected).to_string();self.picture_arrived(&selected,cx);self.selected=selected;let open:Vec<String>=r["attachAgain"].as_array().into_iter().flatten().filter_map(|p|p.as_str().map(str::to_string)).collect();self.look_for_files(&open,cx);} else {self.room_arrived();}
+                screens::accounts::thread_changed(self,&selected);if !selected.is_empty() {let selected=screens::attach::raw_id(&selected).to_string();self.picture_arrived(&selected,cx);self.selected=selected;let open:Vec<String>=r["attachAgain"].as_array().into_iter().flatten().filter_map(|p|p.as_str().map(str::to_string)).collect();self.look_for_files(&open,cx);} else {self.room_arrived(cx);}
                 self.thread_source="hub";
                 if let Some((label,t0))=self.confirm.take(){self.m("input",serde_json::json!({"step":label,"ok":true,"latency_ms":(t0.elapsed().as_secs_f64()*1e6).round()/1e3,"source":"hub"}));}
                 self.apply_ms=t_apply.elapsed().as_secs_f64()*1000.0;self.timing=Some(timing);self.applied_at=Some(Instant::now());self.adopt_new(cx);self.edit_due(cx);self.edit_pending_due(cx);crate::viewers::boards::edit_due(self,cx);

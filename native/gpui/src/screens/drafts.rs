@@ -61,6 +61,15 @@ pub fn switch(map: &mut HashMap<String, String>, old: &str, new: &str, current: 
     map.get(raw_id(new)).cloned().unwrap_or_default()
 }
 
+/// The list's own words, typed with no thread open: kept under this name over a change of hub. No thread's id has a colon (a room's words are under
+/// `room:<id>`), and a window that does not know it keeps the text as it keeps any thread's.
+pub const LIST: &str = "list:";
+/// More words for the list: before the ones it has already, an empty line between (as `files` joins two texts). What to write under `LIST`, None for blank ones.
+pub fn list_words(map: &HashMap<String, String>, words: &str) -> Option<String> {
+    if words.trim().is_empty() { return None }
+    Some(match map.get(LIST).filter(|had| !had.trim().is_empty()) { Some(had) => format!("{words}\n\n{had}"), None => words.to_string() })
+}
+
 /// A hub picture named `selected` as the active thread (startup, or a hub-driven switch such as opening a bot):
 /// returns `Some(next_box_text)` when the composer box must be updated, or `None` when it stays as is.
 pub fn on_picture(map: &mut HashMap<String, String>, prev: &str, selected: &str, box_now: &str, page_open: bool) -> Option<String> {
@@ -194,6 +203,19 @@ mod tests {
         let n = normalize(m);
         assert_eq!(n["t1"], "typed under the hub id"); assert_eq!(n["t2"], "plain"); assert_eq!(n["t3"], "the longer one is kept"); assert!(n.keys().all(|k| !k.contains('|')));
         let mut tie = HashMap::new(); tie.insert("h|x".to_string(), "aaaa".to_string()); tie.insert("x".to_string(), "bbbb".to_string()); assert_eq!(normalize(tie)["x"], "bbbb", "a tie goes to the plain key");
+    }
+    #[test] fn the_lists_words_are_kept_like_a_threads_and_never_dropped() {
+        assert_eq!(raw_id(LIST), LIST);
+        let d = dir("words"); let f = d.join("drafts.json"); let mut m = HashMap::from([("t1".to_string(), "a thread's".to_string())]);
+        assert_eq!(list_words(&m, " \n"), None);
+        for (words, all) in [("one", "one"), ("two", "two\n\none"), ("two", "two\n\ntwo\n\none")] { // i18n-ok: test
+            let kept = list_words(&m, words).unwrap(); assert_eq!(kept, all); m.insert(LIST.into(), kept);
+        }
+        save(&f, &m); assert_eq!(load(&f), m);
+        // a window that does not know the name loads it, types in a thread and writes both, without the mark
+        let mut old = load(&f); old.insert("t1".into(), "more".into()); write(&f, &old); assert_eq!(load(&f), old); // i18n-ok: test
+        // a text too long for the short file as well
+        m.insert(LIST.into(), "g".repeat(MAX_ONE + 1)); save(&f, &m); assert_eq!(load(&f), m);
     }
     #[test] fn one_huge_draft_does_not_drop_the_others() {
         let mut m = HashMap::new(); m.insert("a".to_string(), "x".repeat(MAX_ONE + 1)); m.insert("b".into(), "ok".into()); m.insert("c".into(), "y".repeat(MAX_ONE));
