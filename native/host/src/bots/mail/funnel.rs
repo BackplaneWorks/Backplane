@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use std::sync::{Arc, Weak};
 
 /// M.Link.from: the thread a linked message id names
-fn link_from(msg: &str) -> &str { msg.strip_prefix("t:").and_then(|r| r.split(':').next()).unwrap_or("") }
+pub(in crate::bots) fn link_from(msg: &str) -> &str { msg.strip_prefix("t:").and_then(|r| r.split(':').next()).unwrap_or("") }
 /// a sender as an address: "" and "backplane" stay what they are, an address is one already, anything else is a thread's
 fn sender(w: &World, from: &str) -> String {
     if from == "backplane" || from.is_empty() { return "backplane".into() }

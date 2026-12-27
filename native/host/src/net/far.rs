@@ -152,6 +152,7 @@ pub fn change(l: &str, c: &Value, origin: &dyn Fn(&str, &str) -> String) -> Opti
     }
     let t = table(c["$"].as_str()?)?;
     let mut o: Map<String, Value> = c.as_object()?.clone();
+    if c["$"] == "RoomPosted" { o.remove("wakes"); } // whom it woke at its owner is not for here
     for (f, k) in t {
         let Some(v) = o.get(*f).and_then(Value::as_str).map(str::to_string) else { continue };
         let r = match k { Id => id(l, &v), Opt => opt(l, &v), Sender => sender(l, &v), Sent => sent(l, &v), Addr => address(l, &v), Text => origin(&v, l), Members => members(l, &v) };

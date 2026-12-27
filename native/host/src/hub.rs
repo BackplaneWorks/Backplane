@@ -34,7 +34,20 @@ fn write_or_recover<T>(m: &std::sync::RwLock<T>) -> std::sync::RwLockWriteGuard<
 /// The mean of the log's write times (µs, 0: none yet) with one more: it joins by a quarter, and a long one counts as 100 ms at most, so the mean is itself again a few writes later.
 pub(crate) fn write_mean(mean: u64, took: u64) -> u64 { let t = took.clamp(1, 100_000); if mean == 0 { t } else { ((3 * mean + t) / 4).max(1) } }
 
+/// The log as a start found it: how many lines, and when the last of them was written (seconds; 0 when none says)
+#[derive(Clone, Copy, Debug, Default)] pub struct Found { pub lines: usize, pub at: u64 }
+impl Found {
+    fn of(store: &Store) -> Found {
+        let (lines, now) = (store.len(), now_ms() / 1000);
+        // the newest of the last lines: a record of another machine may carry an older time, or one ahead of this clock
+        let at = store.range(lines.saturating_sub(64), lines).unwrap_or_default().iter()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok()?["at"].as_u64()).filter(|at| *at <= now).max().unwrap_or(0);
+        Found { lines, at }
+    }
+}
 pub struct Hub {
+    /// the log as this start found it
+    pub found: Found,
     pub(crate) reviews: std::sync::Mutex<crate::files::kicad::review_focus::Reviews>,
     pub cfg: Cfg, pub auth: Auth, pub epoch: String, pub presenter: Arc<dyn Presenter>,
     pub(crate) ask_index: std::sync::Mutex<crate::data::AskIndex>,
@@ -261,6 +274,7 @@ pub fn error(id: &Value, code: &str) -> Value { json!({"t":"reply","id":id,"ok":
 impl Hub {
     pub async fn start(cfg: Cfg, presenter: Arc<dyn Presenter>) -> Result<Arc<Hub>> {
         let store = Store::open(&cfg.home.join("events.jsonl"))?;
+        let found = Found::of(&store); // before this start writes anything of its own
         crate::startup::mark("store indexed");
         crate::prefold::take(&store);
         { let s = store.clone(); crate::ckpt::preload("agents", &store, move || crate::agents::world::World::load(&s)); }
@@ -284,7 +298,7 @@ impl Hub {
             crate::mirror::warm_project_roots_async(warm_roots.clone());
             crate::present::sections::warm_hardware_cache_async(warm_roots);
         }
-        let hub = Arc::new(Hub { cfg, auth, epoch, presenter, ask_index: Default::default(), store: store.clone(), commits: ctx, model: RwLock::new(model), gen: AtomicU64::new(1), changed: tx, frames: ftx, native_key: { let mut b = [0u8; 16]; let _ = crate::plat::fs::random(&mut b); hex::encode(b) },
+        let hub = Arc::new(Hub { found, cfg, auth, epoch, presenter, ask_index: Default::default(), store: store.clone(), commits: ctx, model: RwLock::new(model), gen: AtomicU64::new(1), changed: tx, frames: ftx, native_key: { let mut b = [0u8; 16]; let _ = crate::plat::fs::random(&mut b); hex::encode(b) },
             write_us: AtomicU64::new(0), posted: crate::data::posted::Posted::new(store.len()), #[cfg(test)] fail_writes: Default::default(),
             paras: Default::default(),
             quiet: Default::default(), agents: Default::default(), rpc: Default::default(), mirrors: Default::default(), http: Default::default(), observers: Default::default(), transforms: Default::default(), far: Default::default(), far_router: Default::default(), far_mcp: Default::default(), mirror_feed: Default::default(), mirror_gate: Default::default(), rebuild_run: Default::default(), rebuild_again: Default::default(), pairing: Default::default(), auth_route: Default::default(), outbox_max: std::sync::atomic::AtomicUsize::new(OUTBOX_MAX), signal_seq: AtomicU64::new(store.len() as u64), id_alloc: AtomicU64::new(0), view_bump: AtomicU64::new(0), need_resync: Default::default(), tailnet: Default::default(), extra_info: Default::default(), info_gen: AtomicU64::new(0), enrich_info_gen: AtomicU64::new(0), info_cache: Default::default(), enrich_info_cache: Default::default(), setting_cache: Default::default(), returns_memo: Default::default(), claude_stream_allowance: Default::default(), live: Default::default(), incoming: Default::default(), window_bin: Default::default(), accounts: Default::default(), usage_history: Default::default(), voice_service: Default::default(), desks: crate::settings::alerts::Desks::new(), home_move: Default::default(), me: Default::default(), outboxes: Default::default(), reviews: Default::default() });

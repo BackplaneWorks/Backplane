@@ -456,7 +456,7 @@ impl Bots {
             let evs = self.read_room_events(&lines, lines.len(), &after);
             let mut size = 0usize;
             for (_, e) in evs {
-                let mut p = (*e).clone(); if let Some(o) = p.as_object_mut() { o.remove("$"); o.remove("room");
+                let mut p = (*e).clone(); if let Some(o) = p.as_object_mut() { o.remove("$"); o.remove("room"); o.remove("wakes"); // (whom it woke here is no other machine's)
                     if let Some(t) = o.get("thread").and_then(Value::as_str).map(str::to_string) { if !t.is_empty() { o.insert("thread".into(), json!(out(&t))); } }
                     if let Some(a) = o.get_mut("mentions").and_then(Value::as_array_mut) { for x in a { if let Some(t) = x.as_str().and_then(|s| s.strip_prefix(THREAD)) { *x = json!(format!("{THREAD}{}", out(t))) } } } }
                 size += p.to_string().len(); if !posts.is_empty() && size > CHUNK { more = true; break }
