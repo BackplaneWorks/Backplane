@@ -572,6 +572,7 @@ pub async fn commit_design(root: &str, body: &str, skip: &[String], push: bool, 
     // a detached HEAD: never committed onto (as before); kept off the branch, the change is recorded on refs/backplane/design/detached
     if (r.code != 0 || r.out.trim().is_empty()) && !off_branch { return Err("the main checkout is not on a branch".into()) }
     let branch = if r.code != 0 || r.out.trim().is_empty() { "detached".to_string() } else { r.out.trim().to_string() };
+    if let Ok(gd) = git::own_git_dir(&top).await { crate::files::syncsafe::keep_out_of_git(&gd); }
     // git names the checkout with its symlinks resolved (`--show-toplevel`): the held documents are compared as files, not spellings
     let skip: Vec<String> = skip.iter().map(|d| same_file(d)).collect();
     let skipped = |p: &str| { let abs = same_file(&format!("{top}/{p}")); skip.iter().any(|d| abs == *d || abs.starts_with(&format!("{d}.")) ) };

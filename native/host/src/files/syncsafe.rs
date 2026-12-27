@@ -130,6 +130,58 @@ pub async fn take_arrived(root: &Path, bases: &mut BTreeMap<String, String>, inc
 /// Whether `name` is one of `write_atomic`'s temporary files (a manifest never lists one, a watcher never sends one).
 pub fn is_temp(name: &str) -> bool { name.starts_with('.') && name.contains(".bp-tmp-") }
 
+/// Exactly the names `write_atomic` makes (a dot, the file's name, `.bp-tmp-`, digits, `-`, digits), as git's ignore rules can say it: what begins like one,
+/// but not with another character after `.bp-tmp-`, nor with a second dash. scripts/init.sh writes the same.
+pub const IGNORE: &str = ".*.bp-tmp-[0-9]*-[0-9]*\n!.*.bp-tmp-*[!0-9-]*\n!.*.bp-tmp-*-*-*\n";
+/// Before a snapshot or commit: `IGNORE` is at the top of the repository's own `info/exclude`, so git takes no temp file of a write under way for a file of the
+/// project (and does not fail on one that is gone before it is read). A rule, not a pathspec on each `add`: it is for files git does not track, so one that an
+/// earlier commit took in leaves with the next once it is gone, and the `add` itself stays as it is. At the top, as the last rule that fits a name decides:
+/// the person's own lines there and in a `.gitignore` count for more. Their global ignore file (core.excludesFile) does not, git ranks it below this one: a name it
+/// hides that starts with a dot, holds `.bp-tmp-` and is not one of ours (`.n.bp-tmp-1-2.bak` under a global `*.bak`) is shown again. A file that cannot be written leaves things as they were. `git_dir`: a checkout's own (a worktree's names the common one,
+/// whose rules count).
+pub fn keep_out_of_git(git_dir: &str) {
+    let own = Path::new(git_dir);
+    let common = std::fs::read_to_string(own.join("commondir")).map_or_else(|_| own.to_path_buf(), |c| own.join(c.trim()));
+    let _ = change_exclude(&common, |have| (!have.windows(IGNORE.len()).any(|w| w == IGNORE.as_bytes())).then(|| [b"# Backplane: its files that are being written\n", IGNORE.as_bytes(), have].concat()));
+}
+/// `/.backplane/`, where the threads' worktrees are, in the `info/exclude` of a repository (its common git folder), once. A thread's worktree waits for it, so
+/// where the file cannot be put in place whole (its folder takes no new file, a link to one that is not there yet) it is added to as it is.
+pub fn keep_worktrees_out_of_git(common: &Path) -> std::io::Result<()> {
+    const LINES: &[u8] = b"\n# Backplane thread worktrees\n/.backplane/\n";
+    let whole = change_exclude(common, |have| (!have.split(|b| *b == b'\n').any(|l| l.strip_suffix(b"\r").unwrap_or(l) == b"/.backplane/")).then(|| [have, LINES].concat()));
+    if whole.is_ok() || crate::copy::on() { return whole }
+    let _one = EXCLUDE.lock().unwrap_or_else(|e| e.into_inner());
+    std::fs::OpenOptions::new().append(true).create(true).open(common.join("info/exclude")).and_then(|mut f| std::io::Write::write_all(&mut f, LINES))
+}
+/// One writer of an `info/exclude` at a time.
+static EXCLUDE: Mutex<()> = Mutex::new(());
+/// `info/exclude` as `to` makes it from what it holds now (None: nothing to do, which costs one read). One writer at a time, and never half a file. It stays
+/// where a link leads, with its rights. Written meanwhile by another program, it is read again.
+fn change_exclude(common: &Path, to: impl Fn(&[u8]) -> Option<Vec<u8>>) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind::NotFound, Write};
+    let file = common.join("info/exclude");
+    let read = || match std::fs::read(&file) { Err(e) if e.kind() == NotFound => Ok(vec![]), r => r };
+    if to(&read()?).is_none() { return Ok(()) }
+    if crate::copy::on() { return Err(Error::other("a hub on a copy writes in no repository")) }
+    let _one = EXCLUDE.lock().unwrap_or_else(|e| e.into_inner());
+    for _ in 0..5 {
+        let have = read()?; let Some(new) = to(&have) else { return Ok(()) };
+        std::fs::create_dir_all(common.join("info"))?;
+        let real = if std::fs::symlink_metadata(&file).is_ok() { std::fs::canonicalize(&file)? } else { file.clone() };
+        let tmp = folder(&real).join(format!(".exclude.bp-tmp-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+        let done = (|| {
+            let mut f = std::fs::File::create(&tmp)?; f.write_all(&new)?;
+            if let Ok(m) = std::fs::metadata(&real) { f.set_permissions(m.permissions())?; }
+            f.sync_all()?; drop(f);
+            if read()? != have { return Ok(false) }
+            crate::plat::fs::rename(&tmp, &real).map(|()| true)
+        })();
+        if !matches!(done, Ok(true)) { let _ = std::fs::remove_file(&tmp); }
+        if done? { return Ok(()) }
+    }
+    Err(Error::other("info/exclude is being written by another program"))
+}
+
 /// The lock one folder's writers share: a push that checks the hashes and then writes holds it across both, so two pushes (two machines,
 /// or a push and this machine's own pull) never interleave between the check and the rename.
 pub async fn folder_guard(root: &Path) -> tokio::sync::OwnedMutexGuard<()> {

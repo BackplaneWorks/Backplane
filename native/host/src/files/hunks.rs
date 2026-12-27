@@ -275,6 +275,7 @@ fn seq(r: git::Ran) -> Result<String, String> { if r.code == 0 { Ok(r.out.trim()
 /// The private index a scope's diff is read through (never the thread's snapshot index: a snapshot may be running), held until the diff is read.
 async fn scope_index(cwd: &str, thread: &str) -> Result<git::OwnIndex, String> {
     let gd = seq(git::run(cwd, &["rev-parse", "--absolute-git-dir"]).await)?;
+    super::syncsafe::keep_out_of_git(&gd);
     let own = git::free_index(format!("{gd}/backplane-{}.rv.index", git::b64url(thread))).await; // a killed hub's lock would fail the add
     git::seed_in(cwd, &gd, &own.idx).await?;
     // files git does not know yet are shown as added: intent-to-add, in the private index only

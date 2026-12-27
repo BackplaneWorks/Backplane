@@ -536,6 +536,7 @@ pub async fn snapshot(cwd: &str, thread: &str) -> Result<String, String> {
     if let Some(why) = write_refused(crate::copy::on(), true, "git") { return Err(why) }
     with_safe_if_needed(cwd, async {
         let gd = own_git_dir(cwd).await?;
+        super::syncsafe::keep_out_of_git(&gd);
         let own = own_index(&gd, thread).await;
         if !idxmemo::on() || own.beside.is_some() { return plain_tree(cwd, &gd, &own.idx).await }
         let turn = idxmemo::began(&gd);
@@ -652,7 +653,7 @@ async fn seed_known(cwd: &str, gd: &str, idx: &str, clock: idxmemo::Clock) -> Op
     Some((place, seeded, taken))
 }
 /// This checkout's own git dir (`dirs_of`, no git once known), else `git rev-parse --absolute-git-dir`.
-async fn own_git_dir(cwd: &str) -> Result<String, String> {
+pub(crate) async fn own_git_dir(cwd: &str) -> Result<String, String> {
     if let Some(d) = dirs_of(cwd).await? { return Ok(d.git_dir) }
     seq(run(cwd, &["rev-parse", "--absolute-git-dir"]).await, false)
 }
@@ -877,6 +878,7 @@ pub async fn checkpoint_revert(cwd: &str, thread: &str, n: u64) -> String {
     let go: std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + '_>> = Box::pin(async {
         let (top, gd) = (dirs.top.as_str(), dirs.git_dir.as_str());
         let to = seq(run(top, &["rev-parse", "--verify", &format!("{}^{{commit}}", checkpoint_ref(thread, n))]).await, false)?;
+        super::syncsafe::keep_out_of_git(gd);
         let own = own_index(gd, thread).await; let idx = &own.idx;
         seed_in(top, gd, idx).await?;
         seq(run_idx(top, idx, &["add", "-A"]).await, false)?;
@@ -1253,6 +1255,7 @@ pub fn no_identity(out: &str) -> Option<&'static str> {
 async fn step_commit(cwd: &str, msg: &str) -> Result<String, String> {
     let msg = if msg.trim().is_empty() { "Update from Backplane" } else { msg };
     label("commit", with_safe_if_needed(cwd, async {
+        super::syncsafe::keep_out_of_git(&own_git_dir(cwd).await?);
         seq(run(cwd, &["add", "-A"]).await, false)?;
         let q = run(cwd, &["diff", "--no-ext-diff", "--no-textconv", "--cached", "--quiet"]).await;
         if q.code == 0 { return Ok("commit: nothing to commit".into()) }

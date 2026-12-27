@@ -48,8 +48,6 @@ pub fn sanitize(s: &str) -> String {
     t.trim_end_matches(|c| c == '.' || c == '/' || c == '-').to_string()
 }
 
-const EXCLUDE: &str = "f=\"$1/info/exclude\"; mkdir -p \"$1/info\" && { grep -qxF '/.backplane/' \"$f\" 2>/dev/null || printf '\\n# Backplane thread worktrees\\n/.backplane/\\n' >> \"$f\"; }";
-
 fn err(r: &Ran) -> String { format!("error: {}", r.out.trim()) }
 fn sub(prefix: &str) -> &str { prefix.strip_suffix('/').unwrap_or(prefix) }
 fn is_tree(r: &Ran) -> bool { r.code == 0 && r.out.trim() == "tree" }
@@ -71,7 +69,7 @@ pub async fn thread_wt_say(cwd: &str, carry: bool, branch: &str, onto: &str, lat
     // Git.exclude: /.backplane/ in the repository's info/exclude, once
     let r = git::run_ro(&top, &["rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir"]).await; if r.code != 0 { return err(&r) }
     let (common, gitdir) = r.out.trim().split_once('\n').map_or_else(|| (r.out.trim().to_string(), String::new()), |(c, g)| (c.trim().to_string(), g.trim().to_string()));
-    let r = git::proc("sh", &["-c", EXCLUDE, "sh", &common], &top, &[]).await; if r.code != 0 { return err(&r) }
+    if let Err(e) = crate::files::syncsafe::keep_worktrees_out_of_git(std::path::Path::new(&common)) { return format!("error: {common}/info/exclude: {e}") }
     // A named base (an Improvements send): that LOCAL branch and nothing else: no fetch, no origin default, no carried work; a base that is not there is an error, never main
     if !onto.is_empty() {
         let r = git::run_ro(&top, &["rev-parse", "--verify", "-q", &format!("refs/heads/{onto}^{{commit}}")]).await;
