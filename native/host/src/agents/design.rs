@@ -152,6 +152,7 @@ impl Agents {
         if query.is_none() && (!crate::plat::fs::is_abs(path) || requested.is_empty()) {
             return fail("Provide an absolute path and command type, or use {\"describe\":\"GetItems\"} to inspect the schema.");
         }
+        if let Err(e) = embed::known_name(&ipc::pro_of(path)).await { return fail(&e) }
         // Use the open editor's descriptor when present. Discovery never opens
         // a document, obtains a write lock, or starts a headless process.
         let gui = (!path.is_empty()).then(|| ipc::pro_of(&kc::route(path))).and_then(|p| embed::gui_route(&p));
@@ -356,6 +357,7 @@ impl Agents {
             }
             return sch_tool::offline(&self.hub, &routed, &all_ops).await
         }
+        if let Err(e) = crate::files::kicad::embed::known_name(&crate::files::kicad::ipc::pro_of(path)).await { return fail(&e) }
         let apply_plan = sch_tool::has_plan_apply(&a["ops"]);
         let requested = kc::route(path);
         let (document, sheet) = if !creating && path.ends_with(".kicad_sch") && std::path::Path::new(&requested).is_file() {
@@ -745,6 +747,7 @@ impl Agents {
     pub async fn doc_gate(&self, thread: &str, doc: &str) -> Result<(), String> {
         if crate::copy::on() || !kc::is_document(doc) { return Ok(()) }
         let pro = crate::files::kicad::ipc::pro_of(doc);
+        crate::files::kicad::embed::known_name(&pro).await?;
         if !pro.is_empty() && crate::files::kicad::embed::gui_route(&pro).is_some() {
             if let Some(why) = crate::files::kicad::embed::file_edit_refused(&pro, doc) {
                 return Err(why);

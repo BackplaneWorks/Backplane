@@ -217,6 +217,43 @@ async fn turn(hub: &Arc<Hub>, text: &str) -> Vec<Value> {
     ag.shutdown();
 }
 
+/// A project opened through a link, in a folder that needs a second for a look, and the person's KiCad has it open under its real name: an agent's very first write by
+/// the link's path goes into that KiCad, and a write of the file itself is refused for the person's unsaved work there. Neither goes around it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")] async fn the_first_write_through_a_slow_link_finds_the_persons_kicad() {
+    use crate::files::{kicad::embed, reach::tests::silence};
+    let bin = dir("sg-link-bin"); script(&bin, "claude", DOER); let links = dir("sg-link-links"); let (link, other) = (links.join("p"), links.join("q"));
+    let full = board(20); let (l1, l2) = (link.clone(), other.clone());
+    let (_hub, ag, _home, work) = start("sg-link", |w| {
+        std::fs::write(w.join("board.kicad_pcb"), &full).unwrap(); std::fs::write(w.join("board.kicad_pro"), "{}").unwrap();
+        for l in [&l1, &l2] { std::os::unix::fs::symlink(w, l).unwrap() }
+        base_log(&l1, 1, "")
+    }, |_| Cli::standin(&bin)).await;
+    let real = std::fs::canonicalize(&work).unwrap(); let pro = real.join("board.kicad_pro").to_string_lossy().into_owned();
+    let (_route, mut rx) = embed::register_stand_in_route(&pro); let dir_s = real.to_string_lossy().into_owned();
+    let asked = Arc::new(std::sync::Mutex::new(Vec::<String>::new())); let a2 = asked.clone();
+    tokio::spawn(async move { while let Some((ty, msg, reply)) = rx.recv().await {
+        let short = ty.rsplit('.').next().unwrap_or(&ty).to_string(); a2.lock().unwrap().push(short.clone());
+        let _ = reply.send(match short.as_str() {
+            "GetOpenDocuments" => json!({"ok": true, "message": {"documents": [{"type": "DOCTYPE_PCB", "board_filename": "board.kicad_pcb", "project": {"name": "board", "path": dir_s}}]}}),
+            "GetItems" => json!({"ok": true, "message": {"items": [{"id": {"value": "t0"}, "start": {"x_nm": "0", "y_nm": "0"}, "end": {"x_nm": "1000000", "y_nm": "0"}, "width": {"value_nm": "200000"}, "layer": "BL_F_Cu", "net": {"name": "GND"}}]}}),
+            "BeginCommit" => json!({"ok": true, "message": {"id": {"value": "c1"}}}),
+            "DeleteItems" => json!({"ok": true, "message": {"deleted_items": msg["item_ids"].as_array().cloned().unwrap_or_default().into_iter().map(|id| json!({"id": id, "status": "IDS_OK"})).collect::<Vec<_>>()}}),
+            "GetDocumentModifiedState" => json!({"ok": true, "message": {"state": "DMS_MODIFIED"}}),
+            _ => json!({"ok": true, "message": {}}) });
+    } });
+    // a second for a look, then the answer
+    let slow = |l: &std::path::Path| { let quiet = silence(&l.to_string_lossy()); std::thread::spawn(move || { std::thread::sleep(Duration::from_secs(1)); drop(quiet) }) };
+    let pcb = link.join("board.kicad_pcb").to_string_lossy().into_owned(); let one = slow(&link);
+    let (_, res) = ag.tool_kicad_edit(T1, &json!({"path": pcb, "ops": [{"delete": {"kind": "track", "net": "GND"}}], "check": false, "show": false})).await; one.join().unwrap();
+    let seen = asked.lock().unwrap().clone(); assert!(seen.iter().any(|s| s == "DeleteItems"), "the edit is made in the open KiCad: {seen:?} {res}");
+    assert_eq!(std::fs::read_to_string(work.join("board.kicad_pcb")).unwrap(), full, "the file is KiCad's to write");
+    // the file itself, by a second link never seen before
+    embed::set_unsaved_docs_for_test(&pro, vec!["board.kicad_pcb".into()]); let two = slow(&other);
+    let e = ag.doc_gate(T1, &other.join("board.kicad_pcb").to_string_lossy()).await; two.join().unwrap(); embed::set_unsaved_docs_for_test(&pro, vec![]);
+    assert!(e.as_ref().is_err_and(|e| e.contains("unsaved edits of board.kicad_pcb")), "{e:?}");
+    ag.shutdown();
+}
 /// End-to-end `kicad_edit` full rip-up / large deletion: succeeds without refusal, records a pre-edit git snapshot before deleting,
 /// commits the post-save board to main via `commit_design`, and leaves rollback one git commit away.
 #[tokio::test(flavor = "multi_thread")] async fn kicad_edit_large_deletion_succeeds_and_commits_pre_and_post_edit_snapshots() {

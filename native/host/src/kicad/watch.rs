@@ -2283,15 +2283,18 @@ mod tests {
         assert_eq!(look(&rx), Ok(true), "and the lost one once it is back");
         rt.shutdown_timeout(Duration::from_secs(5));
     }
-    /// A path's name: found through a link, kept while its drive is away, and the path itself where none was ever found.
+    /// A path's name: found through a link, today's wherever the disk answers, kept while its drive is away, and the path itself where none was ever found.
     #[cfg(unix)] #[test] fn a_files_name_is_kept_while_its_drive_is_away() {
         use super::super::canonical::{folder_of, name_of, same_file};
         let t = crate::plat::tmp::dir("name-away"); let (real, link) = (t.join("real"), t.join("link")); std::fs::create_dir(&real).unwrap(); std::os::unix::fs::symlink(&real, &link).unwrap();
         let (dir, p) = (link.to_string_lossy().into_owned(), link.join("b.kicad_pro").to_string_lossy().into_owned()); std::fs::write(&p, "{}").unwrap();
         assert_eq!(name_of(&p), same_file(&p)); assert_ne!(name_of(&p), p);
         assert_eq!((folder_of(&p), folder_of(&dir)), (&*dir, &*dir));
+        // the link is pointed elsewhere: the first look after a pause has the new name
+        let (was, moved) = (same_file(&p), t.join("moved")); std::fs::create_dir(&moved).unwrap(); std::fs::remove_file(&link).unwrap(); std::os::unix::fs::symlink(&moved, &link).unwrap(); std::fs::write(&p, "{}").unwrap();
+        std::thread::sleep(Duration::from_millis(2100)); assert_ne!(same_file(&p), was); assert_eq!(name_of(&p), same_file(&p), "not the name of before");
         let quiet = crate::files::reach::tests::silence(&dir); std::thread::sleep(Duration::from_millis(2100)); // old enough to be asked anew
-        let t0 = std::time::Instant::now(); for _ in 0..100 { assert_eq!(name_of(&p), same_file(&p)) } assert!(t0.elapsed() < Duration::from_millis(200), "{:?}", t0.elapsed());
+        let t0 = std::time::Instant::now(); for _ in 0..100 { assert_eq!(name_of(&p), same_file(&p)) } assert!(t0.elapsed() < Duration::from_millis(600), "waited for once: {:?}", t0.elapsed());
         let new = link.join("c.kicad_pro").to_string_lossy().into_owned(); let t0 = std::time::Instant::now(); assert_eq!(name_of(&new), new); assert_eq!(name_of(&new), new);
         assert!(t0.elapsed() < Duration::from_millis(600), "waited for once: {:?}", t0.elapsed());
         drop(quiet); for _ in 0..200 { if name_of(&new) == same_file(&new) { return } std::thread::sleep(Duration::from_millis(10)) } panic!("the name is found once the drive is back");

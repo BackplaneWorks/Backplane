@@ -97,6 +97,7 @@ pub fn agents() -> Option<Arc<crate::agents::Agents>> { AGENTS.get().and_then(We
 pub const BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 pub const BUSY_PREFIX: &str = "waiting: ";
 async fn gui_doc(pro: &str) -> Result<Option<(embed::GuiRoute, Value)>, String> {
+    embed::known_name(pro).await?;
     let Some(gui) = embed::gui_route(pro) else { return Ok(None) };
     let g = gui.clone();
     let doc = open_schematic(&move |ty, msg| { let g = g.clone(); async move { embed::gui_call(&g, ty, msg).await } }, BUSY_WAIT).await?;

@@ -832,6 +832,7 @@ pub(super) async fn rpc(hub: &Arc<Hub>, method: &str, p: &Value) -> Result<Value
         return Err("Native KiCad disabled".into());
     }
     let pro = ipc::pro_of(path);
+    super::embed::known_name(&pro).await?;
     let socket = if hub.setting("kicad.ipc").await.as_deref() == Some("off") {
         None
     } else if let Some(sock) = desktop_socket(&pro) {
