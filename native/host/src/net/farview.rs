@@ -193,7 +193,8 @@ async fn act(hub: &Arc<Hub>, link: &str, p: &Value) -> Value {
         if let Err(e) = crate::enterprise::policy::check_rpc(&hub.cfg.home, m, &p["p"]) {
             return json!({"t":"reply","ok":false,"error":e.message,"errorCode":e.code})
         }
-        if let (Some(t), "machine.term.read") = (crate::term::get(hub), m) { t.take_over(client, link, p["p"]["thread"].as_str().unwrap_or("")).await }
+        // (also to stop it: that a window is gone may be told before what it closed last)
+        if let (Some(t), "machine.term.read" | "machine.term.stop") = (crate::term::get(hub), m) { t.take_over(client, link, p["p"]["thread"].as_str().unwrap_or("")).await }
         let result = crate::data::term::machine_owner(hub, client, m, &p["p"]).await;
         return match result {
             Ok(result) => json!({"t":"reply","ok":true,"result":result}),
@@ -245,12 +246,13 @@ pub async fn peer_lost(hub: &Arc<Hub>, link: &str) {
         hub.detach(client);
     }
 }
-/// `viewer.drop {sub}`: the window left: its watches stop and its outbox goes.
+/// `viewer.drop {sub, keep?}`: the window left: its watches stop and its outbox goes. `keep`: it did not close its terminals, it is only gone; they are
+/// kept for a while, as when its line is lost.
 pub async fn drop_sub(hub: &Arc<Hub>, link: &str, p: &Value) -> Value {
     let sub = p["sub"].as_u64().unwrap_or(0);
     let gone = subs().lock().unwrap().remove(&(hub.cfg.home.clone(), link.to_string(), sub));
     if let Some(s) = gone {
-        if let Some(t) = crate::term::get(hub) { t.close_machine_shells(s.client).await; }
+        if let Some(t) = crate::term::get(hub) { if p["keep"] == true { t.lose_machine_shells(s.client, link).await } else { t.close_machine_shells(s.client).await } }
         let mut c = Conn { local_view_socket: false, sent: vec![], client: s.client, gen: "far".into(), view_id: String::new(), target: Value::Null, cbor: false, lastrev: 0 };
         let _ = hub.request_here(&mut c, &json!({"id": 0, "m": "kicad.watch", "p": {"kind": ""}})).await;
         hub.detach(s.client);

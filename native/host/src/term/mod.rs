@@ -232,6 +232,7 @@ impl Terms {
         let mut g = self.inner.lock().await;
         if g.lost.get(key).is_some_and(|(l, _)| l == link) { g.lost.remove(key); g.machine_owners.insert(key.to_string(), client); }
     }
+    #[cfg(test)] pub async fn runs(&self, key: &str) -> bool { self.inner.lock().await.shells.contains_key(key) }
     /// One turn of the loop: lost terminals whose time is over end.
     pub async fn age(&self) {
         let over: Vec<String> = { let mut g = self.inner.lock().await;

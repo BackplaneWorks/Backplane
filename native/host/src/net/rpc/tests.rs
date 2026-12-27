@@ -696,6 +696,27 @@ async fn a_terminal_over_a_hole(tag: &str, fate: Fate) {
 /// On main the program was ended with the socket, also when a new one stood half a second later.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn far_a_kept_terminal_lives_through_a_cut() { a_terminal_over_a_hole("dc", Fate::Cut).await }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn far_a_kept_terminal_that_is_over_is_said_to_be_closed() { a_terminal_over_a_hole("de", Fate::Over).await }
+/// A phone goes to the background and comes back at once on a new connection: on main its program on the other machine had ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn far_a_kept_terminal_waits_for_a_phone_that_was_in_the_background() {
+    let Line { a, b, l, .. } = through_a_line("dk", true).await; crate::term::start(a.hub.clone());
+    let ask = async |client: u64, m: &str, p: Value| b.hub.far_ask(client, m, &p).await.unwrap();
+    let there = |client: u64| { let mut ob = b.hub.attach(client); let text = Arc::new(Mutex::new(vec![])); let t = text.clone();
+        tokio::spawn(async move { while let Some(o) = ob.recv().await { if let crate::hub::Out::Value(v) = o { if v["t"] == "term" { t.lock().unwrap().extend(crate::term::frame::output(&v)) } } } }); text };
+    let shows = async |t: &Arc<Mutex<Vec<u8>>>, what: &str| { for _ in 0..400 { if String::from_utf8_lossy(&t.lock().unwrap()).contains(what) { return true } tokio::time::sleep(std::time::Duration::from_millis(25)).await } false };
+    let (one, two) = (b.hub.fresh_client(), b.hub.fresh_client()); let text = there(one);
+    let r = ask(one, "machine.term.new", json!({"on": l, "cols": 80, "rows": 24})).await; let key = r["result"]["key"].as_str().unwrap_or_else(|| panic!("{r}")).to_string();
+    ask(one, "machine.term.write", json!({"thread": key, "text": "n=0; while read x; do n=$((n+1)); echo \"got $n $x\"; done\none\n"})).await; assert!(shows(&text, "got 1 one").await);
+    b.hub.detach(one); let text = there(two);
+    let r = ask(two, "machine.term.read", json!({"thread": key})).await; assert_eq!((r["ok"].clone(), r["result"]["state"].as_str()), (json!(true), Some("running")), "{r}");
+    ask(two, "machine.term.write", json!({"thread": key, "text": "two\n"})).await; assert!(shows(&text, "got 2 two").await, "the same program");
+    // closed and gone at once: it ends there, whichever of the two is heard first
+    let local = key.split_once('~').unwrap().1.to_string(); let running = async || { let t = crate::term::get(&a.hub).unwrap(); for _ in 0..200 { if !t.runs(&local).await { return false } tokio::time::sleep(std::time::Duration::from_millis(25)).await } true };
+    assert!(crate::term::get(&a.hub).unwrap().runs(&local).await);
+    b.hub.detach(two); let last = b.hub.fresh_client();
+    b.hub.far_raw(&l, "viewer.drop", &json!({"sub": two, "keep": true})).await;
+    b.hub.far_raw(&l, "viewer.call", &json!({"sub": last, "m": "machine.term.stop", "p": {"thread": local}})).await;
+    assert!(!running().await);
+}
 /// An owner of an older build would run the change twice: it keeps its 20 s, and the socket is not doubted.
 #[tokio::test] async fn far_a_change_for_an_older_owner_waits_on_the_dead_line_and_a_read_does_not() {
     let Line { a: _a, b, fb, l, slow, dead, .. } = through_a_line("do", false).await;

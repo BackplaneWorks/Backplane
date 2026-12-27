@@ -83,9 +83,15 @@ impl Router {
         if on_root { link.clone() } else { String::new() }
     }
 }
-fn spawn_drop(sync: Arc<FarSync>, hub: Arc<Hub>, link: String, client: u64) {
+/// The window left what it had open on `link`. Whether it only went away (a phone in the background, a connection that dropped) is told too: then its
+/// terminals are kept there for a while. What the person closes is stopped by a request of its own.
+fn spawn_drop(sync: Arc<FarSync>, hub: Arc<Hub>, link: String, client: u64) { drop_then(sync, hub, link, client, ()) }
+/// `told` is let go when that machine has it.
+fn drop_then<T: Send + 'static>(sync: Arc<FarSync>, hub: Arc<Hub>, link: String, client: u64, told: T) {
+    let body = json!({"id": 0, "m": "viewer.drop", "p": {"sub": client, "keep": !hub.is_attached(client)}}).to_string();
     tokio::spawn(async move {
-        let _ = post(&sync, &hub, &link, &json!({"id": 0, "m": "viewer.drop", "p": {"sub": client}}).to_string()).await;
+        let _ = post(&sync, &hub, &link, &body).await;
+        drop(told);
     });
 }
 /// Forward what the owning machine pushed to this window (plot frames and the like) until the window leaves, looks elsewhere, or `/far/ws` takes over.
@@ -111,7 +117,7 @@ fn pull_loop(sync: Arc<FarSync>, hub: Arc<Hub>, watching: Watching, pulling: Arc
         pulling.lock().unwrap().remove(&client);
         let still_watching_link = watching.lock().unwrap().get(&client).is_some_and(|(l, _)| *l == link);
         if !handed_to_ws && (!hub.is_attached(client) || !still_watching_link) {
-            let _ = post(&sync, &hub, &link, &json!({"id": 0, "m": "viewer.drop", "p": {"sub": client}}).to_string()).await;
+            let _ = post(&sync, &hub, &link, &json!({"id": 0, "m": "viewer.drop", "p": {"sub": client, "keep": !hub.is_attached(client)}}).to_string()).await;
         }
     });
 }
@@ -221,6 +227,7 @@ impl Parts {
             }
         }
         let body = if viewer { json!({"id": 0, "m": "viewer.call", "p": {"sub": client, "m": m, "p": local}}).to_string() } else { json!({"id": 0, "m": m, "p": local}).to_string() };
+        if m == "machine.term.read" { self.kept.left(l, local["thread"].as_str().unwrap_or("")).await }
         let body = nonced(&body);
         let (mut code, mut text) = post_numbered(&sync, hub, l, &body).await;
         if code == 200 && (m == "git.act" || m == "git.revert") {
@@ -427,11 +434,11 @@ impl FarRouter for Router {
         self.watching.lock().unwrap().get(&client).is_some_and(|(l, _)| l == link)
     }
     fn client_gone(&self, hub: &Arc<Hub>, client: u64) {
-        self.kept.client_gone(client);
+        let told = self.kept.client_gone(client);
         let prev = self.watching.lock().unwrap().remove(&client);
         self.last_watch.lock().unwrap().remove(&client);
         if let Some((old_link, _)) = prev {
-            spawn_drop(self.sync.clone(), hub.clone(), old_link, client);
+            drop_then(self.sync.clone(), hub.clone(), old_link, client, told);
         }
     }
     fn on_peer_connected(&self, hub: &Arc<Hub>, link: &str) {

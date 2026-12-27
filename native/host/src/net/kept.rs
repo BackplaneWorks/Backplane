@@ -3,6 +3,7 @@
 //! While the line is gone keys are refused at once: nothing is held and typed later.
 use super::peerver;
 use serde_json::{json, Value};
+use tokio::sync::watch;
 use std::{collections::{HashMap, HashSet}, sync::Mutex, time::{Duration, Instant}};
 
 /// How long a lost terminal is asked for: what the owner keeps it, and a minute.
@@ -14,9 +15,9 @@ pub const GONE: &str = "The line to that machine is gone: this was not typed.";
 #[derive(Clone, Copy)]
 enum Line { Good, Gone(Instant), Stop(Instant) }
 impl Line { fn since(&self) -> Option<Instant> { match self { Line::Good => None, Line::Gone(t) | Line::Stop(t) => Some(*t) } } }
-/// By (window, link, terminal there); and the links whose lost terminals are being asked for (one asker each, however many there are).
+/// By (window, link, terminal there); the terminals (link, key) whose window has gone and whose machine is being told so; and the links whose lost terminals are being asked for (one asker each, however many there are).
 #[derive(Default)]
-struct Table { terms: HashMap<(u64, String, String), Line>, asking: HashSet<String> }
+struct Table { terms: HashMap<(u64, String, String), Line>, leaving: HashMap<(String, String), watch::Receiver<()>>, asking: HashSet<String> }
 #[derive(Default)]
 pub struct Kept(Mutex<Table>);
 impl Kept {
@@ -24,7 +25,19 @@ impl Kept {
     /// It answered: it is open, and its line is good.
     pub fn open(&self, client: u64, link: &str, key: &str) { self.0.lock().unwrap().terms.insert(Self::key(client, link, key), Line::Good); }
     pub fn closed(&self, client: u64, link: &str, key: &str) { self.0.lock().unwrap().terms.remove(&Self::key(client, link, key)); }
-    pub fn client_gone(&self, client: u64) { self.0.lock().unwrap().terms.retain(|(c, _, _), _| *c != client); }
+    /// The window is gone (closed, or a phone in the background). What is given back is held until its machine has been told.
+    pub fn client_gone(&self, client: u64) -> watch::Sender<()> {
+        let (tx, rx) = watch::channel(()); let mut t = self.0.lock().unwrap();
+        t.leaving.retain(|_, rx| rx.has_changed().is_ok());
+        let mine: Vec<_> = t.terms.keys().filter(|(c, _, _)| *c == client).cloned().collect();
+        for k in mine { t.terms.remove(&k); t.leaving.insert((k.1, k.2), rx.clone()); }
+        tx
+    }
+    /// The same terminal is asked for by a window that comes back: only once its machine knows that the old one is gone does it give it to another.
+    pub async fn left(&self, link: &str, key: &str) {
+        let rx = self.0.lock().unwrap().leaving.get(&(link.to_string(), key.to_string())).cloned();
+        if let Some(mut rx) = rx { let _ = tokio::time::timeout(Duration::from_secs(20), rx.changed()).await; }
+    }
     pub fn lost(&self, client: u64, link: &str, key: &str) -> bool { self.0.lock().unwrap().terms.get(&Self::key(client, link, key)).is_some_and(|l| l.since().is_some()) }
     pub fn stop(&self, client: u64, link: &str, key: &str) -> bool { matches!(self.0.lock().unwrap().terms.get(&Self::key(client, link, key)), Some(Line::Stop(_))) }
     /// The terminals open on `link`; `lose`: its line is gone.
@@ -68,6 +81,12 @@ pub fn screen_frame(link: &str, key: &str, r: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test(start_paused = true)] async fn kept_for_a_window_that_comes_back_once_its_going_was_told() {
+        let k = std::sync::Arc::new(Kept::default()); k.open(1, "p", "rterm:5"); k.left("p", "rterm:5").await;
+        let told = k.client_gone(1); let k2 = k.clone(); let back = tokio::spawn(async move { k2.left("p", "rterm:5").await });
+        tokio::time::sleep(Duration::from_secs(5)).await; assert!(!back.is_finished()); k.left("q", "rterm:5").await;
+        drop(told); tokio::time::timeout(Duration::from_secs(1), back).await.unwrap().unwrap(); k.left("p", "rterm:5").await;
+    }
     #[test] fn a_window_knows_its_terminals_and_which_line_is_gone() {
         let k = Kept::default(); let new = |key: &str| json!({"ok":true,"result":{"key":key}});
         k.answered(1, "p", "machine.term.new", &json!({}), &new("p~rterm:5")); k.answered(1, "q", "machine.term.new", &json!({}), &new("q~rterm:6"));
