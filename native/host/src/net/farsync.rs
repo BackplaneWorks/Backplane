@@ -8,7 +8,9 @@ use crate::{api::{Fut, HttpHandler, HttpReply}, hub::Hub};
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::{Arc, Mutex}};
 
-pub struct FarSync { pub store: Arc<FarStore>, pub peering: Arc<Peering>, pub feed: std::sync::OnceLock<Arc<super::feed::Feed>>, catalogs: Mutex<HashMap<String, Value>>, pulling: Mutex<std::collections::HashSet<String>> }
+pub struct FarSync { pub store: Arc<FarStore>, pub peering: Arc<Peering>, pub feed: std::sync::OnceLock<Arc<super::feed::Feed>>, catalogs: Mutex<HashMap<String, Value>>, pulling: Mutex<std::collections::HashSet<String>>,
+    /// links whose threads were fetched to the end in this run (`firstfetch`), and those said to go over plain HTTP
+    fetched: Mutex<std::collections::HashSet<String>>, pub(super) plain: Mutex<std::collections::HashSet<String>> }
 
 /// Far.own.id: a live link that is one of the owner's machines (verified, not off, found by this hub).
 pub fn own_link(p: &Peers, machines_json: &Value, link: &str) -> bool {
@@ -58,7 +60,7 @@ fn items_of(o: &Value) -> Vec<Item> { o["items"].as_array().into_iter().flatten(
 fn forbidden() -> HttpReply { HttpReply::text("403 Forbidden", "threads are shared with the owner's own machines") }
 
 impl FarSync {
-    pub fn new(store: Arc<FarStore>, peering: Arc<Peering>) -> Arc<FarSync> { Arc::new(FarSync { store, peering, feed: Default::default(), catalogs: Mutex::new(HashMap::new()), pulling: Default::default() }) }
+    pub fn new(store: Arc<FarStore>, peering: Arc<Peering>) -> Arc<FarSync> { Arc::new(FarSync { store, peering, feed: Default::default(), catalogs: Mutex::new(HashMap::new()), pulling: Default::default(), fetched: Default::default(), plain: Default::default() }) }
     /// One of the owner's machines whether or not it answers now (verified, not revoked, sync not off): a message to it may wait for it (net/farsend.rs).
     pub(super) fn mine(&self, link: &str) -> bool { self.peering.table.with(|p| p.peer(link).map_or(false, |r| !r.revoked && p.verified(link) && !p.sync_off(&r.name))) }
     pub(super) fn own(&self, link: &str) -> bool { let j = self.peering.routes.machines_value(); self.peering.table.with(|p| own_link(p, &j, link)) }
@@ -140,8 +142,12 @@ impl FarSync {
         if !self.pulling.lock().unwrap().insert(link.to_string()) { return false }
         let done = self.pull_pages(hub, link).await;
         self.pulling.lock().unwrap().remove(link);
+        if done { self.set_fetched(link); super::firstfetch::road(self, link); }
         done
     }
+    pub(super) fn fetching(&self, link: &str) -> bool { self.pulling.lock().unwrap().contains(link) }
+    pub(super) fn fetched(&self, link: &str) -> bool { self.fetched.lock().unwrap().contains(link) }
+    pub(super) fn set_fetched(&self, link: &str) { self.fetched.lock().unwrap().insert(link.to_string()); }
     async fn pull_pages(&self, hub: &Arc<Hub>, link: &str) -> bool {
         let url = self.peering.table.with(|p| p.url(link));
         if url.is_empty() || !self.own(link) { return false }

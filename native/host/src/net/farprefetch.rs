@@ -476,6 +476,7 @@ pub async fn handle_delta_frame(hub: &Arc<Hub>, sync: &Arc<FarSync>, link: &str,
             let head = sync.store.head(link);
             let _ = super::peerws::send_raw(&home, link, encode_delta_ack(head.max(to_seq), &ep));
             if !more {
+                sync.set_fetched(link);
                 done_notify(&home, link).notify_waiters();
                 warm_hot(&home, &sync.store, link);
             }
@@ -651,6 +652,10 @@ mod tests {
         assert!(peerws::connected(&a.home, &link) && peerws::connected(&b.home, &link));
         assert!(supports_delta(&b.home, &link), "peer advertised farDelta");
         assert!(sb.store.has(&format!("{link}~t0")) && sb.store.has(&format!("{link}~t7")));
+        // the socket brought them: the first fetch without it (net/firstfetch.rs) has nothing to do
+        assert!(sb.fetched(&link));
+        let (first, clock): (Arc<Mutex<crate::net::firstfetch::First>>, Arc<dyn Fn() -> u64 + Send + Sync>) = (Default::default(), Arc::new(|| u64::MAX / 2));
+        for _ in 0..3 { assert!(crate::net::firstfetch::look(&b.hub, &sb, &first, &clock).is_empty()); }
 
         // Remote thread switches hit pre-warmed RAM cache with 0 misses and < 1 ms latency.
         let before_stats = sb.store.cache_stats();
