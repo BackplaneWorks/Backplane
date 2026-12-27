@@ -4,6 +4,8 @@ The real KiCad editors (our fork, Backplane KiCad 10.99-bp) and FreeCAD run as t
 This is not frame copying. It follows the Browser's move to a native CEF child window.
 The GPUI viewers (Board, Schematic, 3D, Mech) stay for quick looks, for remote hubs and for phones. **Edit** switches a pane from a viewer to the editor.
 
+The experimental KiCad Blood editor runs inside the desktop process. Closing Backplane with unsaved KiCad edits lists the affected files and offers **Save all**, **Discard** or **Cancel**. Automatic restarts wait until the edits are saved or discarded.
+
 Status: built for Linux (X11 and XWayland), KiCad 10.0 and Backplane KiCad 10.99.0-bp.8; tested by test/kicad_embed (docs/kicad-embed-e2e.md). Windows and macOS are not yet built (see the platform table); FreeCAD is not yet built.
 
 ## What the person sees

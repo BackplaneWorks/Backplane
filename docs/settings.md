@@ -81,6 +81,10 @@ web, desktop and phones. There is no separate Antigravity category; searching
 for Antigravity, Google or Gemini opens Agents. Existing Antigravity settings
 links also open Agents.
 
+Settings → General → Resume after a memory stop (`halt.resume`, off by default) lets a thread resume when shared agent memory has room again. This uses agent allowance and requires Continue after a restart.
+
+Settings → Labs offers **Install** for experimental KiCad Blood. Confirm to download it alongside regular Backplane KiCad, the default. When both are installed, **Go back to** the regular version and **Use KiCad Blood** switch between them without downloading again.
+
 ## Show thinking
 
 Settings → Agents → Show thinking (`agent.thinking`, off until turned on)

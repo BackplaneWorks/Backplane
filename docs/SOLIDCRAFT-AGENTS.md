@@ -40,6 +40,8 @@ is checked before each call: when the pane opens or closes, the child is replace
 the design's file when it starts. Both get `--allow-path` for the project's design folder and the session's checkpoint folder, and
 `--compact`.
 
+Headless programs stay open by default to preserve undo history. Set `BACKPLANE_SOLIDCAD_IDLE_S` to a positive number of seconds to close unused programs (1800 for 30 minutes). Zero disables idle closure.
+
 ## Around a call (`session.rs`)
 
 | Step | What happens |

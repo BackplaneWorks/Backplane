@@ -85,6 +85,7 @@ Then launch Backplane:
 Viewers update live as your agent edits the design.
 
 - **Board, Schematic & 3D.** Hierarchical schematics, KiCad layer order and names, Split-view cross-probing, and net-color tracing across design history.
+- **KiCad Blood.** Regular Backplane KiCad is the default. To try the experimental built-in editor, choose **Settings → Labs → KiCad Blood → Install** and confirm. It installs alongside regular KiCad. Choose **Go back to** the regular version there to switch back.
 - **Mech (SolidCraft & FreeCAD).** Embedded **SolidCraft** parametric CAD on desktop (1-click install of pinned `v0.67.0` in onboarding or **Settings → CAD**) plus STEP/GLB viewing on desktop, web, and phones via `backplane-step2glb`. Agents create and edit `.sc`/`.solidcraft` parts via `solidcraft_*` MCP tools (or FreeCAD scripts for `.FCStd`). Mechanical-only folders need no KiCad project — see the [mechanical quickstart](docs/mechanical.md).
 - **History & review.** Compare revisions by sheet and layer, pin comments to a board or schematic, run BOM/ERC/DRC checks, and verify Gerbers against the netlist from the **Review** tab.
 - **Skills.** Ships with [KiStack](https://github.com/BackplaneWorks/kistack) KiCad skills for schematics, layout, footprints, BOMs, and fabrication exports.
@@ -101,6 +102,8 @@ Viewers update live as your agent edits the design.
 ## Orchestration
 
 Projects contain threads. Agents can delegate to subagents on other providers, coordinate in peer [swarms](docs/SWARM.md) on a shared board, and message other threads. An **uberbot** gives you one top-level interface across projects, threads, and persistent bots.
+
+On desktop, choose **Rename** from a thread’s menu to edit its title in the row, including under **Running** and **Waiting**.
 
 <table>
   <tr>
@@ -181,12 +184,12 @@ The native desktop app (**GPUI**, `native/gpui`), browser UI (`web/`), and nativ
 Issues and pull requests are welcome.
 
 - **Prerequisites:** **Rust** (`native/host`, `native/gpui`, `native/guard`, `native/voice`), **Bun** (web client `web/` and `tools/browser`), and optionally **C++ / OpenCascade** (`native/step2glb`) or **Xcode / Android SDK** (`mobile/`).
-- **KiCad Blood**, the desktop client's KiCad editor, is a Cargo git dependency ([BackplaneWorks/kicad-blood](https://github.com/BackplaneWorks/kicad-blood)). Without access to it, build the client in `native/gpui` with `cargo build --locked --no-default-features --config no-blood/config.toml`.
+- **KiCad Blood**, the desktop client's experimental KiCad editor, is a Cargo git dependency ([BackplaneWorks/kicad-blood](https://github.com/BackplaneWorks/kicad-blood)). Without access to it, build the client in `native/gpui` with `cargo build --locked --no-default-features --config no-blood/config.toml`.
 - **Where to start:** Read [`AGENTS.md`](AGENTS.md) for the repository layout, build/test commands, and conventions. See [side-by-side dev](docs/SIDE-BY-SIDE.md), [dev reload](docs/DEV-RELOAD.md), and the [mobile guide](mobile/README.md) for local workflows.
 
 ## License
 
-MIT. See [LICENSE](LICENSE). The [KiCad fork](https://github.com/BackplaneWorks/Backplane_KiCad) retains KiCad's licensing. KiCad Blood, the KiCad editor built into Backplane, is [GPL-3.0-or-later](deploy/licenses/kicad-blood/LICENSE). The STEP converter (`native/step2glb`) links Open CASCADE Technology (LGPL-2.1 with Open CASCADE's exception); see [third-party licensing](deploy/licenses/step2glb/NOTICE.md).
+MIT. See [LICENSE](LICENSE). The [KiCad fork](https://github.com/BackplaneWorks/Backplane_KiCad) retains KiCad's licensing. KiCad Blood, the experimental KiCad editor built into Backplane, is [GPL-3.0-or-later](deploy/licenses/kicad-blood/LICENSE). The STEP converter (`native/step2glb`) links Open CASCADE Technology (LGPL-2.1 with Open CASCADE's exception); see [third-party licensing](deploy/licenses/step2glb/NOTICE.md).
 
 <p align="center">
   <img src="docs/media/readme/cad/cats-footer-200.png" alt="Three Backplane cats" width="216" height="72">
