@@ -3,13 +3,14 @@
 use super::*;
 use crate::commands::worktree::{making, spawn_with, Making};
 
-/// Says where it runs and what it was sent.
+/// Says where it runs and what it was sent. While `$REC.hold` is there it answers nothing (`W::hold`).
 const CLAUDE: &str = r#"#!/bin/sh
 echo "START $(pwd -W 2>/dev/null || pwd -P)" >> "$REC"
 sid="s-$$"
 while IFS= read -r line; do
   case "$line" in *'"type":"user"'*)
     printf 'USER %s\n' "$line" >> "$REC"
+    [ ! -e "$REC.hold" ] || sleep 20
     printf '%s\n' '{"type":"system","subtype":"init","session_id":"'"$sid"'","cwd":"/tmp","tools":["Bash"],"model":"fake","permissionMode":"default"}'
     printf '%s\n' '{"type":"assistant","message":{"id":"m'"$$"'","role":"assistant","content":[{"type":"text","text":"ok"}]},"session_id":"'"$sid"'"}'
     printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok","session_id":"'"$sid"'","modelUsage":{"fake":{"contextWindow":200000}}}' ;;
@@ -22,7 +23,7 @@ fn git(d: &Path, a: &[&str]) { let o = std::process::Command::new("git").args(["
 async fn w(name: &str, provider: &str, repo: bool, extra: &str) -> W {
     let bin = dir(&format!("{name}-bin")); let rec = bin.join("rec"); let env = format!("\nexport REC={}\n", crate::plat::fs::script_path(&rec));
     script(&bin, "claude", &CLAUDE.replacen('\n', &env, 1));
-    script(&bin, "codex", &CODEX_STANDIN.replacen('\n', &format!("{env}case \" $* \" in *\" exec \"*) echo \"START $(pwd -P)\" >> \"$REC\" ;; esac\n"), 1));
+    script(&bin, "codex", &CODEX_STANDIN.replacen('\n', &format!("{env}case \" $* \" in *\" exec \"*) echo \"START $(pwd -P)\" >> \"$REC\"; [ ! -e \"$REC.hold\" ] || sleep 20 ;; esac\n"), 1));
     let (hub, ag, home, work) = start(name, |w| {
         std::fs::write(w.join("f"), "x").unwrap(); if repo { git(w, &["init", "-q"]); git(w, &["add", "."]); git(w, &["commit", "-qm", "x"]); if extra.contains("ThreadForked") { checkpoint(w) } }
         base_log(w, 1, extra).replace("\"env\":\"local\"", "\"env\":\"worktree\"").replace("\"provider\":\"claude\"", &format!("\"provider\":\"{provider}\""))
@@ -33,6 +34,8 @@ impl W {
     fn seen(&self, k: &str) -> Vec<String> { std::fs::read_to_string(&self.rec).unwrap_or_default().lines().filter_map(|l| l.strip_prefix(k)).map(str::to_string).collect() }
     /// The folders agents started in.
     fn ran(&self) -> Vec<PathBuf> { self.seen("START ").iter().map(|p| std::fs::canonicalize(p).unwrap()).collect() }
+    /// From now on an agent works until it is stopped.
+    fn hold(&self) { std::fs::write(self.rec.with_extension("hold"), "").unwrap() }
     fn root(&self) -> PathBuf { std::fs::canonicalize(&*self.work).unwrap() }
     async fn say(&self, text: &str) { assert_eq!(rpc(&self.hub, "turn.start", json!({"thread":T1,"text":text,"msg":format!("m-{text}")})).await["ok"], true, "{text}"); }
     async fn wait(&self, from: usize, state: &str) -> Vec<Value> { let ev = until(&self.hub, from, 90, |ev| ev.iter().any(|e| turn_is(e, state))).await; assert!(ev.iter().any(|e| turn_is(e, state)), "{state}: {ev:?}"); ev }
@@ -121,6 +124,7 @@ async fn behind(w: &W, msg: &str) {
 #[tokio::test(flavor = "multi_thread")] async fn a_stop_with_another_message_behind_starts_nothing_in_the_project_folder() {
     for provider in ["claude", "codex"] {
         let w = w(&format!("fwt-stop2-{provider}"), provider, false, "").await; let job = Making::new(&w.hub, T1); let from = len(&w.hub).await;
+        w.hold(); // the Stop comes after "two" in the thread's queue: an agent that answers in a millisecond could be through before it
         w.say("one").await; w.wait(from, "running").await;
         let stop = async { behind(&w, "m-two").await; let end = async { tokio::time::sleep(Duration::from_millis(500)).await; assert_eq!(w.ran().len(), 0, "{provider}"); w.set().await; drop(job); }; tokio::join!(rpc(&w.hub, "turn.interrupt", json!({"thread":T1})), end); };
         tokio::join!(w.say("two"), stop); w.wait(from, "interrupted").await;
