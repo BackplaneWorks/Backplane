@@ -7336,3 +7336,9 @@ signin.noanswer = 前回の確認では応答がありませんでした。サ�
 # ---- accounts: the saved default for new threads names a sign-in before the last one (GPUI, iOS, Android) ----
 accounts.default.outdated = このアカウントは後からサインインし直されたため、新しいスレッドはこのアカウントでは開始されません。
 gpui.attach.going = アップロード中…
+# ---- accounts: the words over a limit's bar, and the Google card (GPUI, iOS, Android) ----
+accounts.bar.resets = {pct}%使用 · {when}にリセット
+accounts.bar.last = {pct}%使用（前回の値）
+accounts.bar.resets.last = {pct}%使用 · {when}にリセット（前回の値）
+accounts.google.add = Googleアカウントを追加
+accounts.google.note = ボットが使うのは、ここで許可されたアカウントだけです。メールの送信とカレンダーの変更は、必ず先に確認を求めます。

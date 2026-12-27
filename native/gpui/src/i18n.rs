@@ -381,6 +381,18 @@ mod tests {
             assert_eq!(c.translate_to(&line, Lang::Es).as_deref(), Some(format!("Piezas sin comprobar: {es}, 11 de 12 líneas. Solo importa si el fabricante monta las piezas.").as_str()));
         }
     }
+    /// The Accounts page's words made by the hub: a limit's bar in its three forms with more than a share, and the Google card's paragraph and button.
+    #[test] fn the_accounts_page_words_from_the_hub_have_a_message_in_each_language() {
+        let c = cat();
+        for (en, ja, es) in [
+            ("34% used · resets Dec 30 06:07", "34%使用 · Dec 30 06:07にリセット", "34% usado · reinicio Dec 30 06:07"),
+            ("34% used (last reading)", "34%使用（前回の値）", "34% usado (última lectura)"),
+            ("34% used · resets 21:24 (last reading)", "34%使用 · 21:24にリセット（前回の値）", "34% usado · reinicio 21:24 (última lectura)"),
+            ("Add Google account", "Googleアカウントを追加", "Añadir cuenta de Google"),
+            ("Bots use only the accounts allowed them here. Sending mail and changing the calendar always ask you first.", "ボットが使うのは、ここで許可されたアカウントだけです。メールの送信とカレンダーの変更は、必ず先に確認を求めます。",
+                "Los bots solo usan las cuentas que se les permiten aquí. Antes de enviar correo o cambiar el calendario, siempre te piden permiso."),
+        ] { assert_eq!((c.translate_to(en, Lang::Ja).as_deref(), c.translate_to(en, Lang::Es).as_deref()), (Some(ja), Some(es)), "{en}"); }
+    }
     /// The release check: every English message has a Japanese and Spanish one with the same arguments, and no translation is left over.
     #[test] fn every_key_has_a_japanese_and_spanish_entry_and_the_same_arguments() {
         let en = entries(EN_MSG);
