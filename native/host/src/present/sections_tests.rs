@@ -1777,6 +1777,19 @@ fn paired_project_lazy_facts_and_row_cache_exact_parity_and_bench() {
     clear_proj_row_cache();
 }
 
+/// What tests running beside this one do in the same program: they draw sidebars of their own, more of them than the caches hold.
+fn other_tests_draw() {
+    std::thread::spawn(|| {
+        for n in 0..5 {
+            let mut st = State::new();
+            for e in [pc("p1", "Other", "/w/other", NOW - 50), tc("t1", "p1", NOW - 40)] { assert!(st.apply(&e), "{n}: {e}"); }
+            let (open, rows) = (HashSet::new(), merged_projects(&st, &[], &|_| false, &|_| String::new(), "desk", &[]));
+            let c = Ctx { hub: "other", now: NOW, query: "", open: &open, selected: "t1" };
+            for _ in 0..2 { let _ = build_and_jump_cached_with_page(&st, &rows, &Value::Null, &c, None, None, None, None); }
+        }
+    }).join().unwrap();
+}
+
 #[test]
 fn peer_update_preserves_local_and_other_paired_projects_cache() {
     use std::time::Instant;
@@ -1886,6 +1899,7 @@ fn peer_update_preserves_local_and_other_paired_projects_cache() {
         );
     }
 
+    other_tests_draw();
     // 2. Peer win01 updates paired project `l1~p001` ("Partner"): Backplane + all 109 local-only stay cached, Partner recomputes!
     far1.apply(&json!({"$":"TurnChanged","thread":"l1~rt1_0","state":"running","at":now - 3}));
     {
