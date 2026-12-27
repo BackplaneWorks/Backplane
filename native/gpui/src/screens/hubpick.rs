@@ -113,6 +113,7 @@ fn use_hub(this: &mut Backplane, prev: &str, new_key: &str, ws: &str, token_file
         let text = this.input.read(cx).content.to_string();
         this.screens.drafts.set(&this.selected, if text.trim().is_empty() { "" } else { &text });
     }
+    this.keep_list_words(cx);
     this.screens.drafts.flush();
     this.screens.unsent_rooms.flush();
     // Retarget every per-hub HTTP target, credential-beside file, and watcher so attachments,
@@ -148,7 +149,8 @@ fn use_hub(this: &mut Backplane, prev: &str, new_key: &str, ws: &str, token_file
         this.data = serde_json::Value::Null;
         this.selected.clear();
     }
-    // The box shows this hub's draft: the words in it were for the other hub's thread, whose file has them. (Over a project's page they are the page's.)
+    // The box shows this hub's draft: the words in it were for the other hub's thread or its list, and that hub's file has them. (Over a project's page
+    // they are the page's.) This hub's list gets its own back with the hub's picture (`list_arrived`): it may open a thread instead.
     if this.project_page.is_none() {
         let draft = this.drafts.get(&this.selected).cloned().unwrap_or_default();
         this.screens.pending_draft = None;
@@ -385,6 +387,8 @@ mod tests {
         let away = hubs::credential_saved(&key).unwrap();
         gpui::Application::headless().with_assets(crate::art::Assets).run(move |cx| {
             crate::art::load_fonts(cx);
+            // what a window before this one left on the list
+            drafts::save(&beside_credential(&token, "gpui-drafts.json"), &[(drafts::LIST.to_string(), "from before".to_string())].into()); // i18n-ok: test
             let t = token.clone();
             let window = cx.open_window(Default::default(), move |w, cx| cx.new(|cx| { let mut a = crate::screens::text_bounds::test_app(w, cx, t); (a.pair, a.usable) = (None, true); a })).unwrap();
             window.update(cx, |a, _, cx| {
@@ -410,6 +414,9 @@ mod tests {
                 // on the first hub's list again: in the box, and saved no more
                 let returned = |a: &mut Backplane, words: &str, own: &Path, cx: Win| { list(a, cx); field(a, cx) == words && !a.drafts.values().any(|d| d.contains(words)) && !holds(a, own, words) };
                 let mut wrong: Vec<&str> = vec![];
+
+                assert_eq!(field(a, cx), "");
+                if !returned(a, "from before", &here, cx) { wrong.push("start lost"); } // i18n-ok: test
 
                 let words = "typed before the picker"; // i18n-ok: test
                 typed(a, words, cx); pick(a, &key, cx);
@@ -464,15 +471,15 @@ mod tests {
         let mut u = super::super::unsent::Unsent::open(at("gpui-unsent.json"));
         u.push("http://gone:3799|t1", "look at this\n\n[attachment: /a/k1-red.png]", 1); u.push("http://gone:3799|t1", "[attachment: /a/k2-blue.png]", 2);
         let mut rooms = super::super::unsent::Unsent::open(at("gpui-unsent-rooms.json")); rooms.push_room("r1", "to the room", vec![], 3);
-        super::super::drafts::save(&at("gpui-drafts.json"), &[("t2".to_string(), format!("half a thought {}", "x".repeat(80)))].into());
+        super::super::drafts::save(&at("gpui-drafts.json"), &[("t2".to_string(), format!("half a thought {}", "x".repeat(80))), (super::super::drafts::LIST.to_string(), "on the list".to_string())].into()); // i18n-ok: test
         let before = std::fs::read(at("gpui-unsent.json")).unwrap();
         let list = vec![hubs::Hub { key: "waits-gone:1".into(), ..hubs::Hub::remote("https://waits-gone:1") }, hubs::Hub { key: "waits-home:1".into(), home: true, ..hubs::Hub::remote("https://waits-home:1") }];
         WAITS.with(|w| w.borrow_mut().credentials.insert("waits-gone:1".into(), gone.clone()));
         on_hub(&list, "waits-home:1", &d.join("hubs").join("home.token"));
         let texts = waiting_for("waits-gone:1");
-        assert_eq!(texts[..3], ["look at this", "blue.png", "to the room"]); assert!(texts[3].starts_with("half a thought") && texts[3].len() > 80, "whole, to copy"); // i18n-ok: test
+        assert_eq!(texts[..4], ["look at this", "blue.png", "to the room", "on the list"]); assert!(texts[4].starts_with("half a thought") && texts[4].len() > 80, "whole, to copy"); // i18n-ok: test
         let rows = rows_on(&list, Some("waits-home:1")); let i = rows.iter().position(|r| r.buttons.iter().any(|b| b.action == "hub:copy:waits-gone:1")).unwrap(); // i18n-ok: test
-        assert!(rows[i - 1].buttons.iter().any(|b| b.action == "hub:use:waits-gone:1"), "under its hub"); assert!(rows[i].note.starts_with("look at this · blue.png · to the room") && rows[i].note.ends_with("+1"), "{}", rows[i].note); // i18n-ok: test
+        assert!(rows[i - 1].buttons.iter().any(|b| b.action == "hub:use:waits-gone:1"), "under its hub"); assert!(rows[i].note.starts_with("look at this · blue.png · to the room") && rows[i].note.ends_with("+2"), "{}", rows[i].note); // i18n-ok: test
         assert_eq!(parse("hub:copy:waits-gone:1"), Some(Act::Copy("waits-gone:1".into())));
         assert_eq!(std::fs::read(at("gpui-unsent.json")).unwrap(), before);
         on_hub(&list, "waits-gone:1", &gone); assert!(waiting_for("waits-gone:1").is_empty(), "on that hub its own threads show them");
