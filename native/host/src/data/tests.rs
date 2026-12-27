@@ -1718,8 +1718,8 @@ async fn sidebar_sections_parity_and_shared_join_cache() {
             let chips = machines::chips(far, &crate::present::screen::Unified { far: &none, marks: &marks, here: &here, rows: &rows }, &pick);
             (pick, chips)
         });
-        pol.with_state(|st| {
-            crate::present::merged::merged_of_with_far(st, mirrors, |rows, _, _| {
+        mirrors.shown(|far| pol.with_state(|st| {
+            crate::present::merged::merged_of_with_far(st, far, mirrors, |rows, _, _| {
                 let c = crate::present::sections::Ctx { hub: "", now, query: q, open: &open, selected: "" };
                 let (sections, jump, groups_to) = crate::present::sections::build_and_jump_cached_with_groups(
                     st, &rows, &Value::Null, &c, if want_jump { None } else { Some(Value::Null) }, None,
@@ -1731,7 +1731,7 @@ async fn sidebar_sections_parity_and_shared_join_cache() {
                 if !key.is_empty() { v["page"] = crate::present::sections::page(st, &rows, key, &c, done); }
                 v
             })
-        }).unwrap()
+        })).unwrap()
     };
 
     let cases = vec![
@@ -1797,6 +1797,29 @@ async fn sidebar_sections_parity_and_shared_join_cache() {
     folder_gone_cache_clear();
     assert!(folder_gone(&sub_s));
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// A desktop's picture, a phone's sidebar, a commit and a linked machine's news at the same time. The picture took the mirrors and then the state, the sidebar the
+/// state and then the mirrors: with the two writers waiting, all four waited for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_picture_a_sidebar_a_commit_and_a_mirrors_news_never_wait_for_each_other() {
+    if crate::net::registry::run_cache_test_alone("data::tests::a_picture_a_sidebar_a_commit_and_a_mirrors_news_never_wait_for_each_other") { return; }
+    let _cache_guard = SIDEBAR_CACHE_TEST_LOCK.lock().await;
+    let (h, _port) = up("lock-order").await;
+    let _pol = boot_unshared_policies(&h.hub).await;
+    h.mirrors().set_here("desktop");
+    h.mirrors().set_names(Arc::new(|| vec![("peer".into(), "Lab".into())]));
+    h.mirrors().fold("peer", &[json!({"$":"ProjectCreated","id":"peer~p9","title":"RemoteLab","root":"/work/lab","at":1700000100})]);
+    const ROUNDS: u64 = 150;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let go = |name: &'static str, f: fn(&Arc<Hub>, u64)| { let (hub, tx) = (h.hub.clone(), tx.clone()); std::thread::spawn(move || { for i in 0..ROUNDS { f(&hub, i) } let _ = tx.send(name); }); };
+    go("picture", |hub, _| { with_far(hub, "", |_, _, _| ()); hub.mirrors().shown(|_| { std::thread::sleep(Duration::from_millis(1)); crate::statehost::with_state_of(hub, |st| st.projects.len()) }); });
+    go("sidebar", |hub, i| { sidebar_sections_at(hub, &json!({"jump":true}), 1_700_000_200 + i * 10_000_000).unwrap(); }); // (each past what the one before is good for)
+    go("commit", |hub, i| { crate::statehost::policy_for(hub).unwrap().before_commit(1_000_000 + i, vec![json!({"$":"SettingSet","key":"lock.order","value":i.to_string(),"at":1700000200})]); std::thread::sleep(Duration::from_micros(300)); });
+    go("news", |hub, i| { hub.mirrors().fold("peer", &[json!({"$":"ThreadCreated","id":format!("peer~t{i}"),"project":"peer~p9","title":"Far","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1700000101})]); std::thread::sleep(Duration::from_micros(300)); });
+    drop(tx);
+    let done = tokio::task::spawn_blocking(move || { let mut done = vec![]; while let Ok(n) = rx.recv_timeout(Duration::from_secs(60)) { done.push(n) } done.sort(); done }).await.unwrap();
+    assert_eq!(done, ["commit", "news", "picture", "sidebar"], "those missing wait for each other, or ended with a panic");
 }
 
 /// Realistic-scale microbenchmark (~108 projects, ~13,000 threads, 2 linked far machines) proving
@@ -1880,8 +1903,8 @@ async fn bench_perf_data_sidebar_far_registry() {
     let t0 = Instant::now();
     for _ in 0..iters {
         let open = std::collections::HashSet::new();
-        let _ = pol.with_state(|st| {
-            crate::present::merged::merged_of_with_far(st, mirrors, |rows, far, reg| {
+        let _ = mirrors.shown(|far| pol.with_state(|st| {
+            crate::present::merged::merged_of_with_far(st, far, mirrors, |rows, far, reg| {
                 let c = crate::present::sections::Ctx { hub: "", now, query: "", open: &open, selected: "" };
                 let (sections, _, groups_to) = crate::present::sections::build_and_jump_cached_with_groups(st, &rows, &Value::Null, &c, Some(Value::Null), None);
                 let tabs = crate::present::sections::tabs_for(st, &sections, 0);
@@ -1890,7 +1913,7 @@ async fn bench_perf_data_sidebar_far_registry() {
                 let _vu = crate::present::screen::sections_valid_until(st, far, reg, &cloned["sections"], None, now);
                 v
             })
-        }).unwrap();
+        })).unwrap();
     }
     let sec_old_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
 

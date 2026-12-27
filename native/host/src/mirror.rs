@@ -2,15 +2,16 @@
 //! renamed to `<link>~<id>`). It is NOT the policy state: autosettle, turn-end, star and the rest read only `statehost::policies()`, so
 //! they never act on another machine's threads, and nothing here reaches the log. Fed beside `Hub::fold_mirror` (start replay, pushes,
 //! pulls) and given again after a rebuild (`Hub::forget_mirror`), exactly as the mirrors are. Lean, so a mirror is folded, not kept.
+use crate::lockorder::{held, Held, Lock};
 use crate::state::State;
 use serde_json::Value;
-use std::{collections::HashMap, sync::{Arc, OnceLock, RwLock}};
+use std::{collections::HashMap, sync::{Arc, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard}};
 
 /// The links whose rows are shown: `(link id, machine name)` in display order. The net lane answers: verified, sync not off.
 pub type Names = Arc<dyn Fn() -> Vec<(String, String)> + Send + Sync>;
 
 #[derive(Default)]
-pub struct Mirrors { st: RwLock<HashMap<String, State>>, names: OnceLock<Names>, origins: RwLock<HashMap<String, String>>,
+pub struct Mirrors { st: RwLock<States>, names: OnceLock<Names>, origins: RwLock<HashMap<String, String>>,
     /// Serialize publication with machine_list replies that may still be in flight.
     registry_versions: std::sync::Mutex<HashMap<String, u64>>,
     /// a mirrored project's folder inside its repository (`repo_rel_of_root` on its machine, read from the key it sends), by `<link>~<id>`
@@ -33,7 +34,13 @@ pub struct Mirrors { st: RwLock<HashMap<String, State>>, names: OnceLock<Names>,
     /// the machines' labels as last made (`labels`)
     labels: RwLock<Option<Labels>> }
 
+type States = HashMap<String, State>;
 impl Mirrors {
+    /// `st`, only ever through these two: taken before this hub's own state, never inside it (lockorder.rs).
+    #[track_caller]
+    fn read(&self) -> Held<RwLockReadGuard<'_, States>> { held(Lock::Mirrors, self, || self.st.read().unwrap()) }
+    #[track_caller]
+    fn write(&self) -> Held<RwLockWriteGuard<'_, States>> { held(Lock::Mirrors, self, || self.st.write().unwrap()) }
     pub fn set_names(&self, n: Names) { let _ = self.names.set(n); }
     /// This machine's name as the linked machines know it (`botnet::name`), for the sidebar's machine switcher.
     pub fn set_here(&self, name: &str) {
@@ -52,11 +59,12 @@ impl Mirrors {
     /// Narrower generation bumped only when `here`, `away`, mirror link membership, or mirrored bots change (used by `ENRICH_CACHE` and `VIEW_BOTS_META_CACHE`).
     pub fn enrich_generation(&self) -> u64 { self.enrich_gen.load(std::sync::atomic::Ordering::Relaxed) }
     /// Fold renamed events of one link.
+    #[track_caller]
     pub fn fold(&self, link: &str, events: &[Value]) {
         if events.is_empty() { return }
         let mut bot_changed = false;
         {
-            let mut g = self.st.write().unwrap();
+            let mut g = self.write();
             let st = g.entry(link.to_string()).or_insert_with(|| { let mut s = State::new(); s.lean = true; s });
             for e in events {
                 if matches!(e["$"].as_str(), Some("BotSet" | "BotDeleted" | "UberSet")) {
@@ -71,21 +79,26 @@ impl Mirrors {
         }
     }
     /// Whether the mirror of `link` holds that machine's bot `bot` (its own id there), live.
-    pub fn has_bot(&self, link: &str, bot: &str) -> bool { self.st.read().unwrap().get(link).map_or(false, |s| s.bots_nav.contains_key(&format!("{link}~{bot}")) || s.bots_nav.contains_key(bot)) }
+    #[track_caller]
+    pub fn has_bot(&self, link: &str, bot: &str) -> bool { self.read().get(link).map_or(false, |s| s.bots_nav.contains_key(&format!("{link}~{bot}")) || s.bots_nav.contains_key(bot)) }
     /// Whether a mirror holds this thread (`<link>~<id>`), live.
-    pub fn has_thread(&self, id: &str) -> bool { self.st.read().unwrap().values().any(|s| s.threads.get(id).map_or(false, |t| !t.deleted)) }
+    #[track_caller]
+    pub fn has_thread(&self, id: &str) -> bool { self.read().values().any(|s| s.threads.get(id).map_or(false, |t| !t.deleted)) }
     /// Run `f` on the mirrored state holding live thread `id` (`<link>~<id>`), if any.
+    #[track_caller]
     pub fn with_thread<R>(&self, id: &str, f: impl FnOnce(&State) -> R) -> Option<R> {
-        let g = self.st.read().unwrap();
+        let g = self.read();
         g.values().find(|s| s.threads.get(id).map_or(false, |t| !t.deleted)).map(f)
     }
     /// Read one paired machine by link, independent of renames and duplicate display names.
+    #[track_caller]
     pub fn with_link<R>(&self, link: &str, f: impl FnOnce(&State) -> R) -> Option<R> {
-        self.st.read().unwrap().get(link).map(f)
+        self.read().get(link).map(f)
     }
     /// A link's history was replaced.
+    #[track_caller]
     pub fn forget(&self, link: &str) {
-        if self.st.write().unwrap().remove(link).is_some() {
+        if self.write().remove(link).is_some() {
             self.st_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             self.enrich_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
@@ -109,8 +122,9 @@ impl Mirrors {
         if self.models.write().unwrap().remove(link).is_some() { self.bump(); }
     }
     /// Every mirror is given again after a rebuild.
+    #[track_caller]
     pub fn clear(&self) {
-        let mut g = self.st.write().unwrap();
+        let mut g = self.write();
         if !g.is_empty() {
             g.clear();
             drop(g);
@@ -119,15 +133,17 @@ impl Mirrors {
         }
     }
     /// `(link, thread count, project count)` of what is folded, for tests and diagnostics.
+    #[track_caller]
     pub fn counts(&self) -> Vec<(String, usize, usize)> {
-        let mut v: Vec<_> = self.st.read().unwrap().iter().map(|(l, s)| (l.clone(), s.threads.len(), s.projects.len())).collect(); v.sort(); v
+        let mut v: Vec<_> = self.read().iter().map(|(l, s)| (l.clone(), s.threads.len(), s.projects.len())).collect(); v.sort(); v
     }
     /// The shown links with their machine's name, in display order (none before the net lane says).
     pub fn names(&self) -> Vec<(String, String)> { self.names.get().map(|n| n()).unwrap_or_default() }
-    /// The shown machines' states, in `names` order: `f(&[(machine, state)])`. A link with no name callback yet (or not in it) is not shown.
+    /// The shown machines' states, in `names` order: `f(&[(machine, state)])`. What needs this hub's state too reads it inside `f`, not around this. A link with no name callback yet (or not in it) is not shown.
+    #[track_caller]
     pub fn shown<R>(&self, f: impl FnOnce(&[(String, &State)]) -> R) -> R {
         let names = self.names.get().map(|n| n()).unwrap_or_default();
-        let g = self.st.read().unwrap();
+        let g = self.read();
         let v: Vec<(String, &State)> = names.iter().filter_map(|(l, n)| g.get(l).map(|s| (n.clone(), s))).collect();
         f(&v)
     }

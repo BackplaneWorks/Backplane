@@ -40,6 +40,7 @@ pub const NOT_INPUT: &[(&str, &str, &str)] = &[
     ("model.rs", "file::voice/mark.rs", "shows a spoken message's words when a row is read (parse_row); the fold keeps line numbers, never a row"),
     ("model.rs", "crate::plat::fs", "FileExt::read_exact_at for disk-backed model.bin reads; no fold logic"),
     ("commands/fold.rs", "crate::settings::fallback::hold_key", "the key prefix a query (holds_of) reads by, when asked; the fold stores each logged key as it came"),
+    ("state/policy.rs", "crate::lockorder", "which locks this thread holds, judged in debug and test builds; it hands the guard on as it is"),
     ("state/host.rs", "crate::guard", "guard::Folding marks a fold in progress for /healthz; it reads nothing and decides nothing"),
     ("agents/wake.rs", "crate::guard::safe", "safe mode holds a wake back as it fires (Book::fire); Book::apply reads only the log line"),
     ("agents/wake.rs", "crate::settings::models::sanitize_model_now", "the model a plan's one turn goes back to, as the turn ends (plan_once_end); Book::apply reads only the log line"),

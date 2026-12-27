@@ -825,11 +825,11 @@ pub fn names(p: &crate::present::merged::MergedProject, word: &str) -> bool {
 /// recently active live machine's (an away one too: the launch is held for it). `(link, id there)`; link "" is this machine. None: no such project.
 pub fn resolve(hub: &Hub, word: &str) -> Option<(String, String)> {
     let m = hub.mirrors();
-    crate::statehost::policies()?.with_state(|st| crate::present::merged::merged_of(st, m, |list| {
+    m.shown(|far| crate::statehost::policies()?.with_state(|st| crate::present::merged::merged_of(st, far, m, |list| {
         let p = list.iter().find(|p| p.key == word.trim()).or_else(|| list.iter().find(|p| names(p, word)))?;
         let (machine, id) = p.ids.iter().find(|(mach, _)| mach.is_empty()).or_else(|| p.ids.iter().find(|(_, id)| id.contains('~')))?;
         Some(if machine.is_empty() { (String::new(), id.clone()) } else { let (l, i) = id.split_once('~')?; (l.to_string(), i.to_string()) })
-    })).flatten()
+    })).flatten())
 }
 /// The key of one of this machine's projects (its normalized remote and folder): what the same project is called on every machine that has it.
 pub fn key_of_local(_hub: &Hub, id: &str) -> Option<String> {

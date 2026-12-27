@@ -356,54 +356,52 @@ fn merged_projects_core<'a>(st: &'a State, far: &[(String, &'a State)], away: &d
 
 /// `merged_projects` over this hub's mirrors and the registry the home sent last (`net::registry::cached`): `f` gets the list (it borrows the
 /// mirrors' lock, so it is handed in rather than returned).
-pub fn merged_of<R>(st: &State, m: &crate::mirror::Mirrors, f: impl FnOnce(Vec<MergedProject>) -> R) -> R {
-    merged_of_with_far(st, m, |list, _, _| f(list))
+/// `far`: `Mirrors::shown`'s, taken before `st` was read (lockorder.rs).
+pub fn merged_of<R>(st: &State, far: &[(String, &State)], m: &crate::mirror::Mirrors, f: impl FnOnce(Vec<MergedProject>) -> R) -> R {
+    merged_of_with_far(st, far, m, |list, _, _| f(list))
 }
 
 /// Like `merged_of`, also passing the borrowed `far` slice and cached registry slice without cloning the registry.
 pub fn merged_of_with_far<R>(
     st: &State,
+    far: &[(String, &State)],
     m: &crate::mirror::Mirrors,
     f: impl FnOnce(Vec<MergedProject>, &[(String, &State)], &[RegProject]) -> R,
 ) -> R {
     let reg = crate::net::registry::cached_arc();
     let here = m.here();
-    m.shown(|far| {
-        let mut list = merged_projects_in(
-            st,
-            far,
-            &|n| m.mark(n)["away"] == true,
-            &|id| m.origin(id),
-            &|id| m.rel(id),
-            &here,
-            &reg,
-            &|r| crate::mirror::origin_of_root(r),
-            &|r| crate::mirror::repo_rel_of_root(r),
-        );
-        crate::mirror::live_chips_all(m, &mut list);
-        m.label_chips(&mut list);
-        f(list, far, &reg)
-    })
+    let mut list = merged_projects_in(
+        st,
+        far,
+        &|n| m.mark(n)["away"] == true,
+        &|id| m.origin(id),
+        &|id| m.rel(id),
+        &here,
+        &reg,
+        &|r| crate::mirror::origin_of_root(r),
+        &|r| crate::mirror::repo_rel_of_root(r),
+    );
+    crate::mirror::live_chips_all(m, &mut list);
+    m.label_chips(&mut list);
+    f(list, far, &reg)
 }
 
 /// Project-metadata-only `merged_of`: skips building/sorting `Vec<MergedThread>`, machine chips, and badges,
 /// and takes a pre-fetched `&[RegProject]` slice so callers don't clone the cached registry.
-pub fn merged_meta_of<R>(st: &State, m: &crate::mirror::Mirrors, reg: &[RegProject], f: impl FnOnce(Vec<MergedProject>) -> R) -> R {
+pub fn merged_meta_of<R>(st: &State, far: &[(String, &State)], m: &crate::mirror::Mirrors, reg: &[RegProject], f: impl FnOnce(Vec<MergedProject>) -> R) -> R {
     let here = m.here();
-    m.shown(|far| {
-        let list = merged_projects_meta_in(
-            st,
-            far,
-            &|n| m.mark(n)["away"] == true,
-            &|id| m.origin(id),
-            &|id| m.rel(id),
-            &here,
-            reg,
-            &|r| crate::mirror::origin_of_root(r),
-            &|r| crate::mirror::repo_rel_of_root(r),
-        );
-        f(list)
-    })
+    let list = merged_projects_meta_in(
+        st,
+        far,
+        &|n| m.mark(n)["away"] == true,
+        &|id| m.origin(id),
+        &|id| m.rel(id),
+        &here,
+        reg,
+        &|r| crate::mirror::origin_of_root(r),
+        &|r| crate::mirror::repo_rel_of_root(r),
+    );
+    f(list)
 }
 
 /// Owned, compact cache of `Vec<MergedProject>` keyed by `JoinKey` so `JoinKey` hits can hydrate
