@@ -849,11 +849,14 @@ impl View {
 
             assert_eq!(next_picture(&ev_rx).await["shown"]["phase"], "open");
             cmd_tx.send(Command::Send("hello after delta err".into())).await.unwrap(); // i18n-ok: test
+            use crate::screens::unsent::{Item, Unsent, TAG};
             let mut saw_accepted = false;
             let mut saw_recovered = false;
             while !(saw_accepted && saw_recovered) {
                 match tokio::time::timeout(Duration::from_secs(5), ev_rx.recv()).await.unwrap().unwrap() {
-                    Event::Accepted => { saw_accepted = true; }
+                    // the window's part, as in main.rs: its list of unsent messages sends the finished request, under its id
+                    Event::Data("unsent", v) => { let i: Item = serde_json::from_value(v).unwrap(); cmd_tx.send(Command::Ask(Unsent::method(&i).into(), Unsent::request(&i), TAG)).await.unwrap(); }
+                    Event::Answer(TAG, r) => { assert_eq!(r["ok"], true); saw_accepted = true; }
                     Event::Picture(p, _) if p["shown"]["phase"] == "recovered" => { saw_recovered = true; }
                     _ => {}
                 }
