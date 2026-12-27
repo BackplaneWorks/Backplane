@@ -2754,6 +2754,8 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
     }
     Some(pr)
 }
+/// gpui.press.elsewhere (i18n/en.msg)
+const PRESS_ELSEWHERE: &str = "Nothing was changed: that button was for a thread that is no longer open here. Open it and press again.";
 fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(String,&'a State)],un: &Unified,pre_merged: Option<&[super::merged::MergedProject<'a>]>,p: &Value,env: ViewEnv<'_>) -> Option<(crate::presenter::Presented, Option<DeferredSidebarPack>)> {
     prof!("present.unified");
     let plain = |v: Value| (crate::presenter::Presented { value: v, snap: None, snap_bots_in_body: false, picker_agents: None, thread_entries: None, viewer_mech: None, project_page: None, usage: None }, None);
@@ -2811,6 +2813,13 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
     // the uberbot's (or a bot's) chat after its home moved: this hub keeps the old copy of the thread, the live one is the new home's, the same id there; it is drawn instead
     let moved=crate::net::homemove::moved_thread(setting(st,"home.at"),thread,st.threads.get(thread).map(|t|t.project.as_str()),&|id|far.iter().any(|(_,f)|f.threads.contains_key(id)));
     let thread=moved.as_deref().unwrap_or(thread);
+    // a press names the thread its button was drawn for (`of`, the window's whose.rs, from the id this picture gives its thread): one that waited
+    // while the view went to another thread, or whose thread is gone, does nothing and says so. A window that names none is served as before
+    let of=text(p,"of"); let known=|id: &str| st.threads.get(id).is_some_and(|t|!t.deleted) || far.iter().any(|(_,f)|f.threads.contains_key(id));
+    if !of.is_empty() && !text(p,"action").is_empty() && !(of==thread && known(thread)) {
+        let mut c=p.clone(); if let Some(o)=c.as_object_mut() { o.remove("of"); } c["action"]=json!("link-note"); c["value"]=json!(PRESS_ELSEWHERE);
+        return recent_unified_with_merged_env_presented_inner(st,far,un,pre_merged,&c,env);
+    }
     session["sel"]=json!(thread);
     if !session["drafts"].is_object() { session["drafts"] = Value::Object(serde_json::Map::new()); }
     {

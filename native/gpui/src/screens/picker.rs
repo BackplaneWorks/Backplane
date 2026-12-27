@@ -1094,7 +1094,7 @@ impl Backplane {
         if !model_ok { return }
         c.effort = effort_applied(&c, all);
         c.speed = speed_applied(&c, all);
-        for cmd in plan(&c, own) { let _ = self.tx.try_send(cmd); }
+        for cmd in plan(&c, own) { let _ = self.tx.try_send(match cmd { Command::Action(a, v) => crate::whose::now(&a, &v), c => c }); }
     }
 }
 

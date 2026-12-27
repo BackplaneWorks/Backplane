@@ -7482,3 +7482,5 @@ cat.lounge.likes = A {name} le gusta
 cat.lounge.purrs = {name} ronronea
 cat.lounge.pets = {n, plural, one {# caricia} other {# caricias}}
 cat.lounge.call = psps psps
+# ---- a button pressed in one thread, read after the view went to another ----
+gpui.press.elsewhere = No se cambió nada: ese botón era de un hilo que ya no está abierto aquí. Ábrelo y vuelve a pulsarlo.

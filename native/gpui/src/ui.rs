@@ -1504,6 +1504,7 @@ impl Backplane {
 impl Render for Backplane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::scale::set(self.local.text_pct); // every text size this frame draws at goes through it (scale.rs)
+        crate::whose::drawing(&self.data);
         self.nav_see(); // Back and Forward hear what is on show (screens/navhist.rs)
         // the title says where the window is once the hub has said (F4); before that it keeps the start's
         // (not on Linux yet: its e2e scripts and dev-reload.sh find this window by the start's title; they move to WM_CLASS first)

@@ -49,6 +49,7 @@ mod approval_cards_view;
 mod viewers;
 mod theme;
 mod wire;
+mod whose;
 /// The bots' cats (which look a name gives, Different cat, the fur's tint), shared by path with the hub, so a name gives one cat on both.
 #[allow(dead_code)]
 #[path = "../../host/src/bots/cat.rs"]
@@ -795,7 +796,7 @@ impl Backplane {
         }
         cx.notify();}
     /// An action for the hub from a click or key; one that goes somewhere (projects::leaves_page) closes the project's page first.
-    pub fn go(&mut self,action:&str,value:String,cx:&mut Context<Self>){if action=="open-thread" {if !value.is_empty() {self.select_id(value,cx);} return} if action=="room" {self.clear_transient_error();} if screens::projects::leaves_page(action)&&self.project_page.take().is_some(){self.ui_epoch+=1;let restored=self.drafts.get(&self.selected).cloned().unwrap_or_default();self.screens.last_caret=restored.len();self.input.update(cx,|i,cx|i.set(restored,cx));}let _=self.tx.try_send(Command::Action(action.into(),value));cx.notify();}
+    pub fn go(&mut self,action:&str,value:String,cx:&mut Context<Self>){if action=="open-thread" {if !value.is_empty() {self.select_id(value,cx);} return} if action=="room" {self.clear_transient_error();} if screens::projects::leaves_page(action)&&self.project_page.take().is_some(){self.ui_epoch+=1;let restored=self.drafts.get(&self.selected).cloned().unwrap_or_default();self.screens.last_caret=restored.len();self.input.update(cx,|i,cx|i.set(restored,cx));}let _=self.tx.try_send(whose::now(action,&value));cx.notify();}
     /// Clear a thread- or project-scoped refusal/error banner on navigation, keeping connection loss
     /// and tracked project-push refusal notices visible (the dismiss button can still clear them).
     fn clear_transient_error(&mut self) {
