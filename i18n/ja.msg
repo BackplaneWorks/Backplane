@@ -7327,3 +7327,4 @@ gpui.c.solid.large.lettering = この基板は非常に大きいため、3Dで�
 gpui.c.solid.large.silkscreen = この基板は非常に大きいため、3Dではシルクスクリーンを省いています
 # ---- sign-in check: what a sign-in says while its login is checked (GPUI, web, iOS, Android) ----
 signin.checking = サインインは完了しました。いまアカウントを確認しています。遅いコンピューターでは1分ほどかかることがあります。
+signin.noanswer = 前回の確認では応答がありませんでした。サインインはそのまま保持されています。

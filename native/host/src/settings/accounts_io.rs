@@ -150,6 +150,11 @@ fn exited(pid: u32) -> bool {
 #[derive(Clone, Debug, PartialEq)]
 enum How { NotFound, NoStore, NotStarted(String), Limit(Duration), Ended(String), Unreadable, Refused, Answer }
 impl How {
+    /// Nobody said anything about the login: the program did not answer. Such a check changes nothing of an account.
+    fn silent(&self) -> bool { matches!(self, How::NotFound | How::NoStore | How::NotStarted(_) | How::Limit(_) | How::Ended(_) | How::Unreadable) }
+    /// What an `auth status` answer that names no usable login is: one that does not say whether anybody is signed in is no answer. (Signed out, the CLI
+    /// answers `loggedIn: false` and exits with 1.)
+    fn status(data: &Value) -> How { if data["loggedIn"].is_boolean() { How::Answer } else { How::Unreadable } }
     /// The system's own words for the error, and only those: an error made elsewhere may name a path.
     fn not_started(e: &std::io::Error) -> How { How::NotStarted(e.raw_os_error().map_or_else(|| e.kind().to_string(), |n| std::io::Error::from_raw_os_error(n).to_string())) }
     fn ended(st: std::process::ExitStatus) -> How { How::Ended(st.code().map_or_else(|| st.to_string(), |c| format!("code {c}"))) }
@@ -354,6 +359,10 @@ pub fn after(state: &str, f: Fact) -> &'static str {
         (_, Fact::Proven) | (_, Fact::Unproven) => "connected",
     }
 }
+/// Said beside an account whose last check got no answer: its state, its identity, its models and its limits stay.
+pub const NO_ANSWER: &str = "The last check got no answer. The sign-in is kept as it was.";
+/// How long an account not checked yet waits after such a check before a page's reading asks again by itself.
+const ASK_AGAIN_S: u64 = 60;
 /// What the person is told of an expired login, and what a turn that cannot start on it fails with (the failover reads "failed to authenticate" as a dead login).
 pub const EXPIRED_SHORT: &str = "Sign-in expired. Sign in again.";
 pub const EXPIRED: &str = "Failed to authenticate: this account's sign-in expired. Sign in again in Settings, Accounts.";
@@ -1033,8 +1042,7 @@ impl Accounts {
             // the CLI says it runs on the token it was given (`authMethod: oauth_token`; it cannot say whose: the identity is the one the account was made with),
             // and the usage read with it is the provider's answer. No model prompt.
             let (code, data) = self.cli_how(limit, Some(&p), "claude", &["auth", "status"]).await.map_err(|how| Unverified::new("Claude sync token could not be checked", how))?;
-            if code != 0 { return Err(Unverified::new("Claude Code did not take this account's sync token.", How::Ended(format!("code {code}")))) }
-            if data["loggedIn"] != true || data["authMethod"] != "oauth_token" { return Err("Claude Code did not take this account's sync token.".into()) }
+            if code != 0 || data["loggedIn"] != true || data["authMethod"] != "oauth_token" { return Err(Unverified::new("Claude Code did not take this account's sync token.", How::status(&data))) }
             let dir = self.directory(&p).map_err(|e| e.to_string())?;
             if data["configDirectory"].as_str().map(|d| crate::plat::fs::canonicalize(d).unwrap_or_else(|_| PathBuf::from(d))) != Some(crate::plat::fs::canonicalize(&dir).unwrap_or(dir)) { return Err(DIRECTORY_ERR.into()) }
             identity = json!({"email":p.identity["email"].as_str().unwrap_or(""),"plan":p.identity["plan"].as_str().unwrap_or(""),"auth":"oauth_token"});
@@ -1060,7 +1068,7 @@ impl Accounts {
             if p.expires_at > 0 && now_s() >= p.expires_at { fact = Fact::Refused }
         } else if p.provider == "claude" {
             let (code, data) = self.cli_how(limit, Some(&p), "claude", &["auth", "status"]).await.map_err(|how| Unverified::new("Claude subscription sign-in could not be verified", how))?;
-            if code != 0 || data["loggedIn"] != true || data["authMethod"] != "claude.ai" { return Err(Unverified::new("Claude subscription sign-in could not be verified; Console profiles and API credentials use a different store.", if code != 0 { How::Ended(format!("code {code}")) } else { How::Answer })) }
+            if code != 0 || data["loggedIn"] != true || data["authMethod"] != "claude.ai" { return Err(Unverified::new("Claude subscription sign-in could not be verified; Console profiles and API credentials use a different store.", How::status(&data))) }
             let dir = self.directory(&p).map_err(|e| e.to_string())?;
             if data["configDirectory"].as_str().map(|d| crate::plat::fs::canonicalize(d).unwrap_or_else(|_| PathBuf::from(d))) != Some(crate::plat::fs::canonicalize(&dir).unwrap_or(dir)) { return Err(DIRECTORY_ERR.into()) }
             let org = label(claude_org(&data).unwrap_or(""));
@@ -1232,6 +1240,7 @@ impl Accounts {
     /// `unchecked` (or `expired` with `checked_at == 0`) without blocking the caller.
     /// Returns the number of profiles newly scheduled.
     pub fn spawn_reverify_unchecked(self: &Arc<Self>) -> usize {
+        let now = now_s();
         let todo: Vec<String> = {
             let mut g = self.inner.lock().unwrap();
             if !g.load_error.is_empty() { return 0; }
@@ -1240,6 +1249,7 @@ impl Accounts {
                     (p.state == "unchecked" || (p.state == "expired" && p.checked_at == 0))
                         && !g.jobs.contains_key(&p.id)
                         && !g.reverify.contains(&p.id)
+                        && g.refresh_at.get(&format!("noanswer:{}", p.id)).map_or(true, |at| now.saturating_sub(*at) >= ASK_AGAIN_S)
                 })
                 .map(|p| p.id.clone())
                 .collect();
@@ -1386,11 +1396,18 @@ impl Accounts {
         let res: Result<(), ()> = async {
             match op {
                 "status" => {
-                    match self.verify_k(&p, false, r["asked"] == true).await {
+                    let from = std::time::Instant::now();
+                    match self.verify_how(&p, false, r["asked"] == true).await {
                         Ok(np) => { self.update(&pid, |slot| *slot = merge_checked(slot, np))?; }
                         // a dead login stays one to sign in again: the CLI no longer naming anyone does not make it a disconnect
                         // a gateway keeps who it is (its host) and says why: the reason never holds its key
-                        Err(why) if p.kind == GATEWAY => { let _ = self.update(&pid, |slot| { slot.state = "disconnected".into(); slot.catalog = vec![]; slot.allowance = None; slot.message = label(&why); slot.expired_at = 0; }); }
+                        Err(why) if p.kind == GATEWAY => { let _ = self.update(&pid, |slot| { slot.state = "disconnected".into(); slot.catalog = vec![]; slot.allowance = None; slot.message = label(&why.said); slot.expired_at = 0; }); }
+                        // no answer is nothing said about the login: it stays as it was, and a later check asks again
+                        Err(why) if why.how.silent() => {
+                            eprintln!("accounts: a check of a {} account got no answer after {} ms: {}", p.provider, from.elapsed().as_millis(), why.how);
+                            self.inner.lock().unwrap().refresh_at.insert(format!("noanswer:{pid}"), now_s());
+                            let _ = self.update(&pid, |slot| if slot.state != "expired" { slot.message = NO_ANSWER.into() });
+                        }
                         Err(_) => { let _ = self.update(&pid, |slot| { if after(&slot.state, Fact::NoLogin) == "expired" { slot.checked_at = now_s(); return } slot.state = "disconnected".into(); slot.identity = json!({}); slot.catalog = vec![]; slot.allowance = None; slot.message = "Account status could not be verified.".into(); slot.expired_at = 0; slot.checked_at = now_s(); }); }
                     }
                     Ok(())
@@ -2132,7 +2149,7 @@ if a[:2] == ["auth", "status"]:
         print(json.dumps({"loggedIn": True, "authMethod": "oauth_token", "configDirectory": d, "loginExpiresAt": None}))
     elif d and os.path.exists(login()):
         j = json.load(open(login())); j.update({"loggedIn": True, "authMethod": "claude.ai", "configDirectory": d}); print(json.dumps(j))
-    else: print(json.dumps({"loggedIn": False}))
+    else: print(json.dumps({"loggedIn": False, "authMethod": "none", "configDirectory": d})); sys.exit(1) # as Claude Code 2.1.356 does
 elif a[:2] == ["auth", "logout"]:
     if os.path.exists(login()): os.remove(login())
 elif a[:1] == ["setup-token"]:
@@ -2708,6 +2725,58 @@ for l in sys.stdin:
             until(&a, |s| prof(s, &id)["state"] == "connected").await;
             let _ = std::fs::remove_dir_all(&h);
         }
+    }
+    /// Everything of an account a check may change, without when it was made and what is said beside it.
+    fn kept_of(a: &Arc<Accounts>, id: &str) -> Value { let mut p = prof(&a.snapshot(), id).clone(); for k in ["message", "checkedAt"] { p.as_object_mut().unwrap().remove(k); } p }
+    async fn connected(a: &Arc<Accounts>, id: &str, kind: &str) { signed(a, id, kind).await; until(a, |s| prof(s, id)["state"] == "connected").await; }
+    #[tokio::test(flavor = "multi_thread")] async fn a_check_without_an_answer_leaves_a_good_account_as_it_is() {
+        for kind in SIGNED_IN {
+            let (h, sd, a, _mem, id) = slow("mute", kind, PATIENCE, PATIENCE).await; connected(&a, &id, kind).await;
+            let before = kept_of(&a, &id); assert!(!before["identity"].as_object().unwrap().is_empty() && !before["catalog"].as_array().unwrap().is_empty() && before["allowance"].is_object(), "{kind}: {before}");
+            let status = || async { a.request(&json!({"op":"status","profile":id,"asked":true})).await };
+            // too late
+            a.check_limits.lock().unwrap().0 = Duration::from_millis(1000); std::fs::write(sd.join("hold"), "").unwrap(); let s = status().await; std::fs::remove_file(sd.join("hold")).unwrap(); a.check_limits.lock().unwrap().0 = PATIENCE;
+            assert_eq!((kept_of(&a, &id), prof(&s, &id)["message"].as_str().unwrap()), (before.clone(), NO_ANSWER), "{kind}: late");
+            // the next one that answers says nothing more
+            let s = status().await; assert_eq!((&prof(&s, &id)["state"], &prof(&s, &id)["epoch"], &prof(&s, &id)["message"]), (&json!("connected"), &before["epoch"], &json!("")), "{kind}");
+            // ended, or answered something that is no answer, or did not start at all
+            #[cfg(unix)] {
+                let before = kept_of(&a, &id); let cli = sd.join(if kind == "codex" { "codex" } else { "claude" }); let good = std::fs::read(&cli).unwrap();
+                for (what, body, mode) in [("ended", "exit 7", 0o755), ("not readable", "echo what; read x", 0o755), ("another shape", "echo '{}'; exit 1", 0o755), ("not started", "true", 0o600)] {
+                    let _ = std::fs::remove_file(&cli); crate::plat::tmp::exe(&cli, format!("#!/bin/sh\n{body}\n")); std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(mode)).unwrap();
+                    let s = status().await; assert_eq!((kept_of(&a, &id), prof(&s, &id)["message"].as_str().unwrap()), (before.clone(), NO_ANSWER), "{kind}: {what}");
+                }
+                let _ = std::fs::remove_file(&cli); crate::plat::tmp::exe(&cli, good);
+                let s = status().await; assert_eq!((&prof(&s, &id)["state"], &prof(&s, &id)["message"]), (&json!("connected"), &json!("")), "{kind}");
+            }
+            let _ = std::fs::remove_dir_all(&h);
+        }
+    }
+    #[tokio::test(flavor = "multi_thread")] async fn a_check_that_answers_still_changes_the_account() {
+        for kind in ["claude", "codex"] {
+            let (h, _sd, a, _mem, id) = slow("said", kind, PATIENCE, PATIENCE).await; connected(&a, &id, kind).await;
+            let p = a.profile(&id).unwrap(); let login = a.directory(&p).unwrap().join(if kind == "codex" { "auth.json" } else { "login.json" });
+            // somebody else is signed in there now
+            let mut j: Value = serde_json::from_slice(&std::fs::read(&login).unwrap()).unwrap(); j["email"] = json!("other@example.com"); std::fs::write(&login, j.to_string()).unwrap();
+            let s = a.request(&json!({"op":"status","profile":id,"asked":true})).await; let q = prof(&s, &id);
+            assert_eq!((&q["state"], &q["identity"]["email"], &q["epoch"]), (&json!("connected"), &json!("other@example.com"), &json!(p.epoch + 1)), "{kind}: another identity");
+            // and now nobody is
+            std::fs::remove_file(&login).unwrap();
+            let s = a.request(&json!({"op":"status","profile":id,"asked":true})).await; let q = prof(&s, &id);
+            assert_eq!((&q["state"], &q["identity"], &q["message"]), (&json!("disconnected"), &json!({}), &json!("Account status could not be verified.")), "{kind}: signed out");
+            let _ = std::fs::remove_dir_all(&h);
+        }
+    }
+    #[tokio::test(flavor = "multi_thread")] async fn an_account_whose_first_check_after_a_restart_gets_no_answer_is_asked_again_and_not_at_once() {
+        let (h, sd, a, _mem, id) = slow("first", "claude", PATIENCE, PATIENCE).await; connected(&a, &id, "claude").await; let epoch = a.profile(&id).unwrap().epoch; drop(a);
+        let b = mgr(&h, &sd); b.check_limits.lock().unwrap().0 = Duration::from_millis(1000); std::fs::write(sd.join("hold"), "").unwrap();
+        assert_eq!(b.spawn_reverify_unchecked(), 1); let s = until(&b, |s| prof(s, &id)["message"] == NO_ANSWER).await; assert_eq!(prof(&s, &id)["state"], "unchecked");
+        soon(|| b.inner.lock().unwrap().reverify.is_empty()).await;
+        assert_eq!(b.spawn_reverify_unchecked(), 0, "a page read every 2 s does not start one check after another");
+        std::fs::remove_file(sd.join("hold")).unwrap(); b.check_limits.lock().unwrap().0 = PATIENCE;
+        b.inner.lock().unwrap().refresh_at.insert(format!("noanswer:{id}"), now_s() - ASK_AGAIN_S); assert_eq!(b.spawn_reverify_unchecked(), 1);
+        let s = until(&b, |s| prof(s, &id)["state"] == "connected").await; assert_eq!((&prof(&s, &id)["epoch"], &prof(&s, &id)["message"]), (&json!(epoch), &json!("")), "the same login, no sign-in needed");
+        let _ = std::fs::remove_dir_all(&h);
     }
     #[cfg(unix)] #[tokio::test(flavor = "multi_thread")] async fn the_log_says_how_a_check_failed_and_nothing_of_the_login() {
         let h = crate::plat::tmp::dir("acc-how"); let at = h.join("cli-of-kim"); let to = at.clone();
