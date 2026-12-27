@@ -808,13 +808,16 @@ impl Backplane {
         let _=self.tx.try_send(Command::Select(id));self.want_focus=true;cx.notify();
     }
     /// The hub refused the thread `left` for good and the window goes to the list ("" : what was refused is no thread): nothing is selected there, so Send starts
-    /// a chat, as on the list always. The words stay in the box, and under the thread left. Another thread pressed meanwhile stays selected.
+    /// a chat, as on the list always. The words stay in the box, and under the thread left; its pictures are the thread's, so their marks leave the box.
+    /// Another thread pressed meanwhile stays selected.
     fn to_list(&mut self,left:&str,cx:&mut Context<Self>) {
         if self.selected.is_empty()||!left.is_empty()&&self.selected!=left {return;}
         let old=self.selected.clone();
         let words=screens::drafts::leaving(&self.drafts,&old,&self.input.read(cx).content,self.project_page.is_some());
         screens::drafts::switch(&mut self.drafts,&old,"",&words);self.screens.drafts.set(&old,&words);
         self.thread_switch("");self.voice_leave(&old,"",cx);self.selected.clear();
+        let pictures=screens::attach::pictures(&self.data["thread"]).len();
+        if pictures>0&&self.project_page.is_none() {self.input.update(cx,|i,cx|i.discard_images(pictures,&(1..=pictures).collect::<Vec<_>>(),cx));}
     }
     fn thread_title(&self,raw:&str)->String {
         for project in self.data["projects"].as_array().into_iter().flatten() {

@@ -179,6 +179,29 @@ mod tests {
     }
     use super::*;
     fn dir(n: &str) -> crate::tmp::TempDir { crate::tmp::dir(&format!("gpui-drafts-{n}")) }
+    #[test] fn on_the_list_after_a_refused_thread_nothing_is_selected_and_the_words_stay() {
+        let o = crate::screens::size_matrix::child("screens::drafts::tests::to_the_list_in_a_window", &dir("list-home")).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    #[test] #[ignore = "opens a window: on_the_list_after_a_refused_thread_nothing_is_selected_and_the_words_stay runs it in a home of its own"]
+    fn to_the_list_in_a_window() {
+        use gpui::AppContext as _;
+        gpui::enable_headless_windows(); let token = dir("list").join("unused");
+        gpui::Application::headless().with_assets(crate::art::Assets).run(move |cx| {
+            crate::art::load_fonts(cx);
+            let window = cx.open_window(Default::default(), move |w, cx| cx.new(|cx| { let mut a = crate::screens::text_bounds::test_app(w, cx, token); (a.pair, a.usable) = (None, true); a })).unwrap();
+            window.update(cx, |a, _, cx| {
+                let shown = serde_json::json!({"shown": {"thread": {"id": "t1", "entries": [], "attaching": [{"path": "/a.png", "image": true}]}}});
+                a.receive(crate::hub::Event::Picture(shown, Default::default()), cx);
+                a.input.update(cx, |i, cx| i.set("see [Image 1] here".into(), cx)); // i18n-ok: test
+                a.to_list("t2", cx); assert_eq!(a.selected, "t1", "another thread was pressed meanwhile");
+                a.to_list("t1", cx); assert_eq!(a.selected, "");
+                assert_eq!(a.input.read(cx).content.to_string(), "see here", "the thread's picture is not the next chat's"); // i18n-ok: test
+                assert_eq!(a.drafts["t1"], "see [Image 1] here"); // i18n-ok: test
+            }).unwrap();
+            std::process::exit(0);
+        });
+    }
     #[test] fn drafts_round_trip_and_blank_ones_are_dropped() {
         let d = dir("rt"); let f = d.join("drafts.json");
         let mut m = HashMap::new(); m.insert("t1".to_string(), "line one\nline two 😀".to_string()); m.insert("t2".into(), "  \n".into()); m.insert("".into(), "x".into());
