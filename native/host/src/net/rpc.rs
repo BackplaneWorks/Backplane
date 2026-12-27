@@ -22,10 +22,12 @@ pub(super) fn nonced(body: &str) -> String { format!("{{\"n\":{},{}", Value::Str
 pub(crate) fn unavailable(code: u16) -> bool { matches!(code, 0 | 502 | 503 | 504) }
 
 /// One signed POST to `link`'s /far/rpc: (status, body); status 0 when it could not be made (no address, away, a copy).
-pub(super) async fn post(sync: &FarSync, hub: &Arc<Hub>, link: &str, body: &str) -> (u16, String) {
+pub(super) async fn post(sync: &FarSync, hub: &Arc<Hub>, link: &str, body: &str) -> (u16, String) { post_numbered(sync, hub, link, &nonced(body)).await }
+/// `post` of a body that has its number (`nonced`): sent again with the same one, the owner runs it once (net/once.rs).
+async fn post_numbered(sync: &FarSync, hub: &Arc<Hub>, link: &str, body: &str) -> (u16, String) {
     let url = sync.peering.table.with(|p| p.url(link));
     if url.is_empty() { return (0, String::new()) }
-    let r = super::botnet::to_peer(&hub.cfg.home, &url, link, now(), "/far/rpc", true, &nonced(body)).await;
+    let r = super::botnet::to_peer(&hub.cfg.home, &url, link, now(), "/far/rpc", true, body).await;
     told(hub, link, r).await
 }
 /// `post` for what must not be done twice: one road is taken, once.
@@ -216,7 +218,8 @@ impl Parts {
             }
         }
         let body = if viewer { json!({"id": 0, "m": "viewer.call", "p": {"sub": client, "m": m, "p": local}}).to_string() } else { json!({"id": 0, "m": m, "p": local}).to_string() };
-        let (mut code, mut text) = post(&sync, hub, l, &body).await;
+        let body = nonced(&body);
+        let (mut code, mut text) = post_numbered(&sync, hub, l, &body).await;
         if code == 200 && (m == "git.act" || m == "git.revert") {
             let th = local["thread"].as_str().unwrap_or("");
             if !th.is_empty() {
@@ -224,8 +227,9 @@ impl Parts {
                 super::farfiles::invalidate_thread(l, th);
             }
         }
-        // a new thread there whose request got no answer is asked once more (a link that dropped a request is not a machine that is away)
-        if code == 0 && m == "thread.create" { tokio::time::sleep(std::time::Duration::from_millis(800)).await; (code, text) = post(&sync, hub, l, &body).await; }
+        // a new thread there whose request got no answer is asked once more, under the same number (a link that dropped a request is not a machine that
+        // is away); over a second later, or the same bytes signed in the same second would be refused as a replay
+        if code == 0 && m == "thread.create" { tokio::time::sleep(std::time::Duration::from_millis(1100)).await; (code, text) = post_numbered(&sync, hub, l, &body).await; }
         if viewer && (m == "kicad.watch" || m == "kicad.watch.set" || matches!(m, "term.open" | "machine.term.new" | "machine.term.signin")) {
             let ok = code == 200 && serde_json::from_str::<Value>(&text).map_or(false, |v| v["ok"] == true);
             if ok && starting_watch {
@@ -613,10 +617,14 @@ pub(crate) async fn serve_authenticated(copy: bool, sync: &Arc<FarSync>, hub: &A
     if let Ok(o) = serde_json::from_slice::<Value>(body) { if o["m"] == "peer.address" { return super::mesh::address_received(sync, hub, &link, &o["p"]).await } }
     if !sync.own(&link) { return refused_not_allowed("threads are shared with the owner's own machines") }
     let Ok(o) = serde_json::from_slice::<Value>(body) else { return HttpReply::text("400 Bad Request", "not JSON") };
+    sync.once.run(&link, &o, body, Box::pin(serve_own(sync, hub, link.clone(), &o))).await
+}
+/// The request `o` of the owner's own machine `link`, run here.
+async fn serve_own(sync: &Arc<FarSync>, hub: &Arc<Hub>, link: String, o: &Value) -> HttpReply {
     let m = o["m"].as_str().unwrap_or("");
     if m == "owner.mail" {
         let Some(bots) = crate::bots::api::of(hub) else { return HttpReply::text("503 Service Unavailable", "bots are not running") };
-        let (code, body) = bots.owner_received(&link, &o).await;
+        let (code, body) = bots.owner_received(&link, o).await;
         return HttpReply { status: status(code), ctype: "text/plain".into(), extra: String::new(), body: body.into_bytes() };
     }
     let p = o.get("p").cloned().unwrap_or(Value::Null);

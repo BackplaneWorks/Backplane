@@ -260,7 +260,10 @@ pub fn act(req: &Req) -> Option<ActOut> {
             let rid = a.rid.to_string();
             let at = format!("{}|{}", r.session["info"]["local.machine"].as_str().unwrap_or(""), r.session["info"]["local.generation"].as_str().unwrap_or(""));
             a.set("@del", ""); a.set("@menu", ""); a.set("@want.viewer", ""); a.set("@want.new", &rid); a.set("@want.new.at", &at);
-            a.rpc("thread.create", json!({"project": v, "title": "New thread"}));
+            let mut p = json!({"project": v, "title": "New thread"});
+            // on another machine: a name of its own (commands/plan.rs `create`), so asked twice on the way it is one thread, however old the hub there is
+            if crate::net::far::is(v) { p["clientKey"] = json!(hex::encode(crate::net::pairing::urandom(16))); }
+            a.rpc("thread.create", p);
         }
         // Add project: the folder picker (present/picker.rs draws it from `@proj.open`, `@proj.text`). Typing and going into a folder set the text;
         // Add and Create send the request that makes the project (and its first thread, which the reply selects: Made.want).
@@ -327,5 +330,13 @@ mod tests {
         let (_, none) = step(&s0, "", "delete", ""); assert!(none.cmds.is_empty());
         // a row's other buttons take a qualified id too
         let (_, p) = step(&s0, "", "row-pin", q); assert_eq!(p.cmds[0]["hub"], "http://127.0.0.1:3834"); assert!(p.cmds[0]["text"].as_str().unwrap().contains("\"thread\":\"t3\""));
+    }
+    #[test] fn a_new_thread_on_another_machine_is_named_by_the_press() {
+        let t = |_: &str| String::new(); let s0 = json!({"sel":"","rid":3,"drafts":{},"info":{}});
+        let press = |v: &str| -> Value { let o = act(&Req { hub: "h", session: &s0, sel: "", action: "new-thread", value: v, title_of: &t }).unwrap(); serde_json::from_str::<Value>(o.cmds[0]["text"].as_str().unwrap()).unwrap()["p"].clone() };
+        assert_eq!(press("p1"), json!({"project":"p1","title":"New thread"}), "here: as ever");
+        let (a, b) = (press("pl~p1"), press("pl~p1"));
+        for p in [&a, &b] { let k = p["clientKey"].as_str().unwrap(); assert!(k.len() == 32 && k.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)), "{k}"); }
+        assert_ne!(a["clientKey"], b["clientKey"], "two presses are two threads");
     }
 }
