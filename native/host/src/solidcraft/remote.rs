@@ -412,8 +412,14 @@ async fn serve_push_with_guard(
             .iter()
             .map(|(rel, _, _, bytes, _)| (dest_root.join(rel), bytes.clone()))
             .collect();
-        if let Err(e) = syncsafe::write_all_or_none(&pairs) {
-            return json!({"t":"reply","ok":false,"error":e});
+        match syncsafe::write_all_or_none(&pairs) {
+            Ok(()) => {}
+            // saved here since the check above: a conflict like any other
+            Err(syncsafe::NotWritten::Changed(at)) if copy_w.is_empty() => {
+                let conflicts: Vec<_> = at.into_iter().map(|i| ConflictEntry { rel: decoded[i].0.clone(), base_sha256: decoded[i].1.clone(), remote_sha256: sha256_file(&pairs[i].0).unwrap_or_default(), reason: String::new() }).collect();
+                return json!({"t":"reply","ok":false,"error":"conflict","conflict":conflicts});
+            }
+            Err(e) => return json!({"t":"reply","ok":false,"error":e.to_string()}),
         }
         let written: Vec<Value> = decoded
             .into_iter()

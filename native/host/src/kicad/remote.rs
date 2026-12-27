@@ -351,8 +351,14 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
                     root.join("copies").join(&copy_label)
                 };
                 let writes: Vec<(PathBuf, Vec<u8>)> = decoded.iter().map(|(rel, _, _, b)| (dest_root.join(rel), b.clone())).collect();
-                if let Err(e) = syncsafe::write_all_or_none(&writes) {
-                    return json!({"t":"reply","ok":false,"error":e});
+                match syncsafe::write_all_or_none(&writes) {
+                    Ok(()) => {}
+                    // saved here since the check above: a conflict like any other
+                    Err(syncsafe::NotWritten::Changed(at)) if copy_label.is_empty() => {
+                        let conflicts: Vec<_> = at.into_iter().map(|i| ConflictEntry { rel: decoded[i].0.clone(), base_sha256: decoded[i].1.clone(), remote_sha256: sha256_file(&writes[i].0).unwrap_or_default() }).collect();
+                        return json!({"t":"reply","ok":false,"error":"conflict","conflict":conflicts});
+                    }
+                    Err(e) => return json!({"t":"reply","ok":false,"error":e.to_string()}),
                 }
                 for (_, _, sha, _) in &decoded { crate::net::farblob::unstage(&home, &from, sha); }
                 let written: Vec<Value> = decoded.iter().map(|(rel, _, sha, _)| json!({"rel": rel, "sha256": sha})).collect();
