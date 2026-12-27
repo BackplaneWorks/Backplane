@@ -2082,6 +2082,7 @@ gpui.acct.also.added.as = 次の名前でも追加済み:
 gpui.acct.the.same.account.counted.once = 同じアカウントとして1つに数えます
 gpui.acct.claude.code.is.signed.in = Claude Codeはサブスクリプションなし(ConsoleまたはAPIキー)でサインインしています: 誰のものかは分かりません
 gpui.acct.codex.is.signed.in.with = CodexはAPIキーでサインインしています: 誰のものかは分かりません
+gpui.acct.codex.custom.provider = CodexはOpenAIのサインインを必要としないカスタムプロバイダーを使用しています
 gpui.acct.codex.did.not.say.who = Codexは誰がサインインしているか答えませんでした
 gpui.acct.claude.code.did.not.say = Claude Codeは誰がサインインしているか答えませんでした
 gpui.acct.anthropic.api.key.is.set = ANTHROPIC_API_KEYが設定されています: Claude Codeはサインインではなくそのキーを使います

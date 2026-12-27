@@ -59,23 +59,29 @@ pub fn bars(allowance: &Value, held: bool, zone: &str, now: u64) -> Vec<Value> {
         Some(json!({"name":window_name(w),"window":super::usage_history::window_key(w),"used":(used * 10.0).round() / 10.0,"resets_at":w["resets_at"].as_f64().map(|r| r as u64).filter(|r| *r > now),"text":format!("{}% used{reset}{}", used.round() as u64, if stale { " (last reading)" } else { "" }),"tone":tone}))
     }).collect()
 }
-/// The hub's own sign-ins (each provider's CLI login, holds key "" for Claude's), each when it is known and no added account is that same login: its usage as a
-/// row of its own, which opens nothing (it has no account page). Claude's reading is `default_allowance`, Codex's `default_allowance_codex`.
+/// The hub's own sign-ins (each provider's CLI login, holds key "" for Claude's), each when its CLI login was detected (or has a reading) and no added account is
+/// that same login: its status and usage as a row of its own, which opens nothing (it has no account page). Claude's reading is `default_allowance`, Codex's `default_allowance_codex`.
 pub fn own(snap: &Value, zone: &str, now: u64) -> Vec<Value> {
     PROVIDERS.iter().filter_map(|pv| {
         let d = &snap["default_login"][*pv];
         let al = if *pv == "claude" { &snap["default_allowance"] } else { &snap["default_allowance_codex"] };
         let twin = snap["profiles"].as_array().map_or(false, |a| a.iter().any(|p| s(p, "provider") == *pv && p["sameAsDefault"] == true));
-        if twin || (s(d, "state") != "known" && al["windows"].as_array().map_or(true, |w| w.is_empty())) { return None }
+        let has_windows = !al["windows"].as_array().map_or(true, |w| w.is_empty());
+        if twin || (s(d, "state").is_empty() && !has_windows) { return None }
         // the holds of the CLI's own login are Claude's (key ""); Codex's own login is not held by the hub
         let hold = if *pv == "claude" { s(&snap["holds"][""], "text") } else { "" };
         let held = !hold.is_empty();
-        let (line, tone) = if s(d, "state") == "signed-out" { ("signed out", "dim") } else { ("connected", "ok") };
-        let p = json!({"allowance":al,"state":"connected"});
+        let (state, line, tone) = match s(d, "state") {
+            "known" => ("connected", "connected", "ok"),
+            "" if has_windows => ("connected", "connected", "ok"),
+            "signed-out" => ("disconnected", "signed out", "dim"),
+            _ => { let r = s(d, "reason"); ("unchecked", if r.is_empty() { "not checked yet" } else { r }, "dim") }
+        };
+        let p = json!({"allowance":al,"state":state});
         let mut limits = limit_lines(&p, zone, now);
         if limits.is_empty() && tone == "ok" { limits.push("no usage reading yet".into()) }
         Some(json!({"id":"","provider":pv,"label":if *pv == "claude" { "This hub's Claude sign-in" } else { "This hub's Codex sign-in" },"email":s(d, "email"),
-            "state":if tone == "ok" { "connected" } else { "disconnected" },"line":line,"tone":tone,"limits":limits.join(" · "),"hold":hold,"bars":bars(al, held, zone, now),"hist":super::usage_history::hist_key(pv, &if s(d, "email").is_empty() { format!("cli:{pv}") } else { s(d, "email").to_lowercase() }, s(d, "org")),"out":held,"open":false}))
+            "state":state,"line":line,"tone":tone,"limits":limits.join(" · "),"hold":hold,"bars":bars(al, held, zone, now),"hist":super::usage_history::hist_key(pv, &if s(d, "email").is_empty() { format!("cli:{pv}") } else { s(d, "email").to_lowercase() }, s(d, "org")),"out":held,"open":false}))
     }).collect()
 }
 /// One account in the list.
@@ -165,5 +171,39 @@ pub fn new_label(snap: &Value, provider: &str, given: &str) -> String {
     let g = super::accounts_io::label(given); if !g.is_empty() { return g }
     let n = snap["profiles"].as_array().map_or(0, |a| a.iter().filter(|p| s(p, "provider") == provider).count());
     format!("{} {}", title(provider), n + 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn codex_cli_without_quota_keeps_its_own_status_on_remote_clients() {
+        let reason = "Codex uses a custom provider that does not require OpenAI sign-in";
+        let snap = json!({
+            "profiles":[{"id":"b","provider":"codex","label":"Work","state":"connected","epoch":1,"identity":{"email":"work@example.com"}}],
+            "default_login":{"codex":{"state":"unknown","reason":reason}},
+            "holds":{}, "error":""
+        });
+        let p = page(&snap, "", 0);
+        let row = &p["own"][0];
+        assert_eq!((row["provider"].as_str(), row["state"].as_str(), row["line"].as_str(), row["tone"].as_str()), (Some("codex"), Some("unchecked"), Some(reason), Some("dim")));
+        assert_eq!((row["email"].as_str(), row["limits"].as_str(), row["open"].as_bool()), (Some(""), Some(""), Some(false)));
+        assert_eq!(row["bars"], json!([]));
+        assert!(p["people"].as_array().unwrap().iter().any(|e| e["key"] == "cli:codex"));
+        // empty reason falls back cleanly; empty/null default_login without windows stays absent; unrecognized states stay unchecked
+        let empty = own(&json!({"profiles":[],"default_login":{"codex":{"state":"unknown"},"claude":{}}}), "", 0);
+        assert_eq!(empty.len(), 1);
+        assert_eq!(empty[0]["line"], "not checked yet");
+        let unexpected = own(&json!({"profiles":[],"default_login":{"codex":{"state":"unexpected","reason":"weird"}}}), "", 0);
+        assert_eq!((unexpected[0]["state"].as_str(), unexpected[0]["line"].as_str(), unexpected[0]["tone"].as_str()), (Some("unchecked"), Some("weird"), Some("dim")));
+        let windows_only = own(&json!({"profiles":[],"default_login":{},"default_allowance_codex":{"state":"ok","windows":[{"scope":"five_hour","used_percent":20.0}]}}), "", 0);
+        assert_eq!((windows_only.len(), windows_only[0]["state"].as_str(), windows_only[0]["tone"].as_str()), (1, Some("connected"), Some("ok")));
+        assert!(own(&json!({"profiles":[],"default_login":{}}), "", 0).is_empty());
+        // an added account matching the CLI login deduplicates own
+        let same = json!({
+            "profiles":[{"id":"b","provider":"codex","label":"Work","state":"connected","sameAsDefault":true,"identity":{"email":"work@example.com"}}],
+            "default_login":{"codex":{"state":"known","email":"work@example.com"}}
+        });
+        assert!(own(&same, "", 0).is_empty());
+    }
 }
 

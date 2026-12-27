@@ -74,15 +74,20 @@ pub fn people(snap: &Value, zone: &str, now: u64) -> Vec<Value> {
     // the CLI's own logins, with the added account of the same identity folded in (its id carries the buttons, its reading counts when the CLI's has none)
     for pv in PROVIDERS {
         let d = &snap["default_login"][*pv];
-        if d.is_null() { continue }
+        if d.is_null() || (s(d, "state").is_empty() && s(d, "email").is_empty()) { continue }
         let twin = profiles.iter().find(|p| s(p, "provider") == *pv && p["sameAsDefault"] == true);
         let own = if *pv == "claude" { &snap["default_allowance"] } else { &snap["default_allowance_codex"] };
         // a reading says whose it is: right after another person signed in, the last one's is still here, and is not theirs
         let whose = s(own, "email"); let own = if whose.is_empty() || s(d, "email").is_empty() || whose.eq_ignore_ascii_case(s(d, "email")) { own } else { &Value::Null };
         let al = match twin { Some(t) if windows(&t["allowance"]) > windows(own) => &t["allowance"], _ => own };
         let email = s(d, "email").to_string();
-        let (state, line, tone) = match s(d, "state") { "known" => ("connected", "connected", "ok"), "signed-out" => ("disconnected", "signed out", "dim"), _ => ("unchecked", s(d, "reason"), "dim") };
-        if email.is_empty() && twin.is_none() && windows(al) == 0 && s(d, "state") != "known" { continue }
+        let (state, line, tone) = match s(d, "state") {
+            "known" => ("connected", "connected", "ok"),
+            "signed-out" => ("disconnected", "signed out", "dim"),
+            _ => { let r = s(d, "reason"); ("unchecked", if r.is_empty() { "not checked yet" } else { r }, "dim") }
+        };
+        // A detected CLI can have no email or quota (custom provider, API key, signed out or unreadable).
+        // Keep its own row distinct from profiles added in Backplane.
         let tid = twin.map(|t| s(t, "id")).unwrap_or("");
         // a hold on the login (Claude's CLI login is "") or on the added account of it: one account, out once
         let keys: Vec<&str> = if *pv == "claude" { vec!["", tid] } else { vec![tid] };
@@ -131,8 +136,36 @@ mod tests {
         let s = json!({"profiles":[{"id":"n","provider":"claude","label":"Spare","state":"disconnected","epoch":1,"identity":{}}],
             "default_login":{"claude":{"state":"signed-out"}},"defaults":{},"holds":{}});
         let p = people(&s, "", 0);
-        assert_eq!(p.len(), 1, "a signed-out CLI login with nothing known is no entry");
-        assert_eq!((p[0]["key"].as_str().unwrap(), p[0]["title"].as_str().unwrap(), p[0]["logins"][0]["line"].as_str().unwrap()), ("id:n", "Spare", "not signed in"));
+        assert_eq!(p.len(), 2);
+        let cli = p.iter().find(|e| e["key"] == "cli:claude").unwrap();
+        assert_eq!((cli["title"].as_str().unwrap(), cli["logins"][0]["state"].as_str().unwrap(), cli["logins"][0]["line"].as_str().unwrap()), ("Claude CLI login", "disconnected", "signed out"));
+        let saved = p.iter().find(|e| e["key"] == "id:n").unwrap();
+        assert_eq!((saved["title"].as_str().unwrap(), saved["logins"][0]["line"].as_str().unwrap()), ("Spare", "not signed in"));
+    }
+    #[test] fn a_codex_cli_without_an_email_stays_visible_beside_saved_profiles() {
+        let reason = "Codex uses a custom provider that does not require OpenAI sign-in";
+        let snap = json!({"profiles":[{"id":"work","provider":"codex","label":"Work","state":"connected","epoch":1,"identity":{"email":"work@example.com"}}],
+            "default_login":{"codex":{"state":"unknown","reason":reason},"claude":{"state":"known","email":"a@example.com"}}});
+        let p = people(&snap, "", 0);
+        let cli = p.iter().find(|e| e["key"] == "cli:codex").expect("custom-provider Codex CLI stays visible");
+        assert_eq!(cli["title"], "Codex CLI login");
+        let login = &cli["logins"][0];
+        assert_eq!((login["kind"].as_str(), login["provider"].as_str(), login["profile"].as_str()), (Some("cli"), Some("codex"), Some("")));
+        assert_eq!((login["state"].as_str(), login["line"].as_str(), login["tone"].as_str()), (Some("unchecked"), Some(reason), Some("dim")));
+        assert_eq!(login["bars"], json!([]));
+        assert!(p.iter().any(|e| e["key"] == "work@example.com" && e["logins"][0]["profile"] == "work"));
+        // an unknown CLI login with an empty reason falls back to a non-empty status line, and an empty object is skipped
+        let empty_reason = people(&json!({"profiles":[],"default_login":{"codex":{"state":"unknown"},"claude":{}}}), "", 0);
+        assert_eq!(empty_reason.len(), 1);
+        assert_eq!(empty_reason[0]["logins"][0]["line"], "not checked yet");
+        // when the CLI login matches an added account's identity, it folds into one login without duplicating
+        let same = json!({"profiles":[{"id":"work","provider":"codex","label":"Work","state":"connected","epoch":1,"sameAsDefault":true,"identity":{"email":"work@example.com"}}],
+            "default_login":{"codex":{"state":"known","email":"work@example.com","plan":"plus"}}});
+        let p = people(&same, "", 0);
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0]["key"], "work@example.com");
+        assert_eq!(p[0]["logins"].as_array().unwrap().len(), 1);
+        assert_eq!((p[0]["logins"][0]["kind"].as_str(), p[0]["logins"][0]["profile"].as_str()), (Some("cli"), Some("work")));
     }
     #[test] fn a_check_without_an_answer_is_said_beside_the_accounts_bars() {
         let mut p = json!({"id":"n","provider":"claude","label":"Work","state":"connected","epoch":2,"identity":{"email":"sam@example.com"},"message":"","allowance":{"state":"ok","at":100,"windows":[{"scope":"five_hour","used_percent":10.0}]}});

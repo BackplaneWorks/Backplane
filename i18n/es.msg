@@ -2060,6 +2060,7 @@ gpui.acct.also.added.as = También añadido como
 gpui.acct.the.same.account.counted.once = la misma cuenta, contada una vez
 gpui.acct.claude.code.is.signed.in = Claude Code inició sesión sin suscripción (una clave de Console o API): no indica de quién es
 gpui.acct.codex.is.signed.in.with = Codex inició sesión con una clave API: no indica de quién es
+gpui.acct.codex.custom.provider = Codex usa un proveedor personalizado que no requiere inicio de sesión de OpenAI
 gpui.acct.codex.did.not.say.who = Codex no indicó quién inició sesión
 gpui.acct.claude.code.did.not.say = Claude Code no indicó quién inició sesión
 gpui.acct.anthropic.api.key.is.set = ANTHROPIC_API_KEY está configurada: Claude Code usa esa clave, no una sesión

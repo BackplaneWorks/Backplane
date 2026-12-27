@@ -706,6 +706,16 @@ fn usage_bar(cx: &mut Context<Backplane>, light: bool, st: &Accounts, hist: &str
         .child(div().w_full().h(px(6.)).bg(c("raise")).border_1().border_color(c("line")).child(div().h_full().w(relative(used)).bg(c(tone))))
         .into_any_element()
 }
+/// Whether a CLI login row with no folded profile can be made the default for new threads (usable: connected, or unchecked when the hub probed it as unknown rather than omitted/signed out).
+pub fn can_make_cli_default(snap: &Value, l: &Value) -> bool {
+    if l["kind"] != "cli" || l["default"] == true { return false }
+    let pv = l["provider"].as_str().unwrap_or("");
+    match l["state"].as_str() {
+        Some("connected") => true,
+        Some("unchecked") => snap["default_login"][pv]["state"] == "unknown",
+        _ => false,
+    }
+}
 /// One person's entry: their email, then each login of it (Claude, Codex, a sync token): what it is, whether it is used for new threads, its state or hold, a bar
 /// per limit window, and the buttons of the added account behind it. All of it as the hub's `people` says (host settings/accounts_people.rs).
 /// `quiet`: a card under the "Not set up" fold (its note says so instead of a raw failure).
@@ -723,14 +733,15 @@ fn person(cx: &mut Context<Backplane>, light: bool, st: &Accounts, e: &Value, i:
         let label = string(l, "label"); if !label.is_empty() && !label.eq_ignore_ascii_case(&string(e, "title")) { what.push(label) }
         let out = l["out"] == true;
         let (word, tok) = if out { (trs(&string(l, "hold")), "warn") } else { (trs(&string(l, "line")), bar_color(l["tone"].as_str().unwrap_or(""))) };
-        let fit = |d: Div| if narrow { d.min_w_0().max_w_full() } else { d };
-        let head = if narrow { div().flex().flex_col().items_start() } else { div().flex().flex_wrap().items_center() }.gap_x_3().gap_y_2()
+        let long_word = word.chars().count() > 24;
+        let fit = |d: Div| if narrow || long_word { d.min_w_0().max_w_full() } else { d };
+        let head = if narrow || long_word { div().flex().flex_col().items_start() } else { div().flex().flex_wrap().items_center() }.gap_x_3().gap_y_2()
             // what it is grows over the line's rest; its state goes under it where both do not fit; on a narrow page a text wider than the card wraps in it
             .child(div().flex().flex_wrap().items_center().gap_x_2().gap_y_1().flex_grow().min_w_0().max_w_full().child(super::picker::logo(&pv))
                 .when(one, |d| d.child(super::settings::words(cx, light, fit(div()).text_size(crate::scale::tpx(14.)).font_weight(FontWeight::BOLD), string(e, "title"))))
                 .child(super::settings::words(cx, light, fit(div()).text_size(crate::scale::tpx(12.)).text_color(c("dim")), what.join(" · ")))
                 .when(l["default"] == true, |d| d.child(fit(div()).px_2().py(px(1.)).bg(c("raise")).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs("Used for new threads")))))
-            .child(div().flex().items_center().gap_2().flex_shrink_0().when(tok != "faint", |d| d.child(div().size(px(8.)).bg(c(tok)))).child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c(tok)), word.clone())));
+            .child(div().flex().items_center().gap_2().min_w_0().max_w_full().when(!narrow && !long_word, |d| d.flex_shrink_0()).when(tok != "faint", |d| d.child(div().size(px(8.)).flex_shrink_0().bg(c(tok)))).child(super::settings::words(cx, light, fit(div()).text_size(crate::scale::tpx(12.)).text_color(c(tok)), word.clone())));
         let mut col = div().flex().flex_col().gap_2().when(j > 0, |d| d.pt_3().border_t_1().border_color(c("line"))).child(head);
         for b in l["bars"].as_array().into_iter().flatten() { col = col.child(usage_bar(cx, light, st, &string(l, "hist"), b, narrow)); }
         let note = if quiet { quiet_note(&string(l, "note")) } else { trs(&string(l, "note")) };
@@ -741,7 +752,7 @@ fn person(cx: &mut Context<Backplane>, light: bool, st: &Accounts, e: &Value, i:
         if !also.is_empty() { col = col.child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(11.)).text_color(c("faint")), format!("{} {}: {}", trs("Also added as"), also.join(", "), trs("the same account, counted once")))); }
         if let Some(p) = profiles(&st.snap).into_iter().find(|p| string(p, "id") == pid && !pid.is_empty()) {
             for el in controls(cx, light, st, &p, i * 10 + j, l["default"] == true) { col = col.child(el); }
-        } else if kind == "cli" && l["default"] != true && l["state"] == "connected" {
+        } else if can_make_cli_default(&st.snap, l) {
             // (a provider without accounts, `kind: provider`, has nothing to choose: its one login is what its threads run on)
             // the CLI's own login with no added account of it: only made the default here
             let prov = pv.clone();
@@ -765,9 +776,9 @@ pub fn usage_summary(cx: &mut Context<Backplane>, light: bool, st: &Accounts) ->
             let pv = string(l, "provider");
             let mut what = vec![trs(&string(l, "title"))]; if let Some(p) = l["plan"].as_str().filter(|p| !p.is_empty()) { what.push(p.to_string()) }
             let (word, tok) = if l["out"] == true { (trs(&string(l, "hold")), "warn") } else { (trs(&string(l, "line")), bar_color(l["tone"].as_str().unwrap_or(""))) };
-            card = card.child(div().flex().items_center().gap_2().child(super::picker::logo(&pv))
-                .child(super::settings::words(cx, light, div().flex_1().text_size(crate::scale::tpx(12.)).text_color(c("dim")), what.join(" · ")))
-                .child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c(tok)), word.clone())));
+            card = card.child(div().flex().flex_wrap().items_center().gap_2().child(super::picker::logo(&pv))
+                .child(super::settings::words(cx, light, div().flex_1().min_w(px(120.)).text_size(crate::scale::tpx(12.)).text_color(c("dim")), what.join(" · ")))
+                .child(super::settings::words(cx, light, div().min_w_0().max_w_full().text_size(crate::scale::tpx(12.)).text_color(c(tok)), word.clone())));
             for b in l["bars"].as_array().into_iter().flatten() { card = card.child(usage_bar(cx, light, st, &string(l, "hist"), b, true)); }
             let note = string(l, "note");
             let dup_unavail = note.to_ascii_lowercase().starts_with("usage not reported") && word.to_ascii_lowercase().contains("usage");
@@ -941,5 +952,30 @@ mod tests {
     #[test] fn a_pick_carries_the_binding_the_menu_was_drawn_from() {
         let p = select_params("t1", "w", 3, &snap()); assert_eq!((p["thread"].clone(), p["profile"].clone(), p["epoch"].clone()), (json!("t1"), json!("w"), json!(3))); assert_eq!(p["expected"], "{\"id\":\"w\",\"epoch\":3}");
         assert_eq!(binding(&snap()), ("w".to_string(), 3));
+    }
+    #[test] fn custom_provider_codex_cli_stays_visible_above_the_fold_and_can_become_default() {
+        let reason = "Codex uses a custom provider that does not require OpenAI sign-in";
+        let cli_entry = json!({"key":"cli:codex","title":"Codex CLI login","logins":[{"provider":"codex","title":"Codex","kind":"cli","profile":"","epoch":0,"plan":"","state":"unchecked","line":reason,"tone":"dim","hold":"","out":false,"default":false,"bars":[],"note":"","also":[],"label":""}]});
+        let saved_entry = json!({"key":"work@example.com","title":"work@example.com","logins":[{"provider":"codex","title":"Codex","kind":"account","profile":"work","epoch":1,"plan":"plus","state":"connected","line":"connected","tone":"ok","hold":"","out":false,"default":true,"bars":[],"note":"","also":[],"label":"Work"}]});
+        let s = json!({
+            "profiles":[{"id":"work","provider":"codex","label":"Work","epoch":1,"state":"connected","identity":{"email":"work@example.com"}}],
+            "default_login":{"codex":{"state":"unknown","reason":reason}},
+            "thread":{"id":"t1","provider":"codex","binding":""},
+            "defaults":{"codex":"{\"id\":\"work\",\"epoch\":1}"},
+            "holds":{}
+        });
+        let (up, quiet) = arrange(&s, &[cli_entry.clone(), saved_entry.clone()]);
+        assert!(quiet.is_empty());
+        assert_eq!(up.iter().map(|e| e["key"].as_str().unwrap()).collect::<Vec<_>>(), ["cli:codex", "work@example.com"]);
+        assert_eq!(up[0]["logins"][0]["line"], reason, "keeps the hub's status instead of synthesizing a placeholder");
+        assert!(can_make_cli_default(&s, &cli_entry["logins"][0]));
+        assert!(!can_make_cli_default(&s, &json!({"provider":"codex","kind":"cli","default":true,"state":"unchecked"})));
+        assert!(!can_make_cli_default(&s, &json!({"provider":"codex","kind":"cli","default":false,"state":"disconnected"})));
+        assert!(!can_make_cli_default(&s, &saved_entry["logins"][0]));
+        // a synthesized placeholder for an omitted signed-out or undetected CLI cannot replace a saved default
+        let signed_out_snap = json!({"default_login":{"codex":{"state":"signed-out"}}});
+        let undetected_snap = json!({"default_login":{}});
+        assert!(!can_make_cli_default(&signed_out_snap, &cli_entry["logins"][0]));
+        assert!(!can_make_cli_default(&undetected_snap, &cli_entry["logins"][0]));
     }
 }

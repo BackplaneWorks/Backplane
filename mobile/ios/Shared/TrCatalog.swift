@@ -2743,6 +2743,7 @@ gpui.acct.also.added.as	Also added as	次の名前でも追加済み:	También a
 gpui.acct.the.same.account.counted.once	the same account, counted once	同じアカウントとして1つに数えます	la misma cuenta, contada una vez
 gpui.acct.claude.code.is.signed.in	Claude Code is signed in without a subscription (a Console or API key): it does not say whose	Claude Codeはサブスクリプションなし(ConsoleまたはAPIキー)でサインインしています: 誰のものかは分かりません	Claude Code inició sesión sin suscripción (una clave de Console o API): no indica de quién es
 gpui.acct.codex.is.signed.in.with	Codex is signed in with an API key: it does not say whose	CodexはAPIキーでサインインしています: 誰のものかは分かりません	Codex inició sesión con una clave API: no indica de quién es
+gpui.acct.codex.custom.provider	Codex uses a custom provider that does not require OpenAI sign-in	CodexはOpenAIのサインインを必要としないカスタムプロバイダーを使用しています	Codex usa un proveedor personalizado que no requiere inicio de sesión de OpenAI
 gpui.acct.codex.did.not.say.who	Codex did not say who is signed in	Codexは誰がサインインしているか答えませんでした	Codex no indicó quién inició sesión
 gpui.acct.claude.code.did.not.say	Claude Code did not say who is signed in	Claude Codeは誰がサインインしているか答えませんでした	Claude Code no indicó quién inició sesión
 gpui.acct.anthropic.api.key.is.set	ANTHROPIC_API_KEY is set: Claude Code uses that key, not a sign-in	ANTHROPIC_API_KEYが設定されています: Claude Codeはサインインではなくそのキーを使います	ANTHROPIC_API_KEY está configurada: Claude Code usa esa clave, no una sesión
