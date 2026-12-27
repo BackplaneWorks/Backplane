@@ -1025,6 +1025,13 @@ impl Hub {
                 let err_action = p["action"].as_str().unwrap_or("");
                 let err_field = field_of(p);
                 eprintln!("view unavailable: target {err_kind} action {err_action:?}{err_field}: {e:#}");
+                // (a window asks again every few seconds: said once in 30 s)
+                static SAID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let (th, now) = (p["target"]["id"].as_str().unwrap_or(""), crate::hub::now_ms());
+                if err_kind == "thread" && th.contains('~') && now.saturating_sub(SAID.load(std::sync::atomic::Ordering::Relaxed)) >= 30_000 {
+                    SAID.store(now, std::sync::atomic::Ordering::Relaxed);
+                    if let Some(line) = self.mirrors().lacks(th, self.far().is_some_and(|f| f.has(th))) { eprintln!("{line}"); }
+                }
                 return vec![unavailable(&id)];
             }
         }; // (content-free: kind, action and the presenter's reason)
