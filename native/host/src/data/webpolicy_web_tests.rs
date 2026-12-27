@@ -215,3 +215,117 @@ fn a_shape_of_the_list_is_read_as_the_requests_it_stands_for() {
     assert_eq!(got.iter().map(|(n, ..)| n.as_str()).collect::<Vec<_>>(), ["thread.open", "browser toolbar back", "browser toolbar tabs"]);
     assert_eq!(got[2].2, json!({"op":"toolbar","command":"tabs","new":true}));
 }
+
+// ---- the phones ---------------------------------------------------------------------------------------------------------------
+// A paired phone is not judged by the browser's policy: what it sends either has an arm in data/*.rs or is refused as unknown. And a button whose word
+// the hub made up itself (a prompt's, a menu's) is sent back as that word, so the request it goes to has to take it.
+// Both lists hold what was refused when the test was written; an entry whose repair has landed may go.
+
+/// Sent by a phone app, and no request of the hub's.
+const PHONE_REFUSED: &[(&str, &str)] = &[("thread.restore", "Restore to before this, on the person's own message: the refusal as text, nothing restored")];
+
+/// Handed out by the hub and refused by the request it goes to: (request, word, what the person sees).
+const WORDS_REFUSED: &[(&str, &str, &str)] = &[
+    ("thread.budget", "budget-raise", "Usage sheet: nothing on a phone, the refusal in a browser"),
+    ("thread.budget", "budget-unlimited", "as budget-raise"),
+    ("thread.budget", "budget-default", "as budget-raise"),
+    ("thread.budget", "budget-stop", "the browser's pause card"),
+    ("thread.quota", "quota-continue", "the browser's pause card"),
+    ("thread.quota", "quota-stop", "as quota-continue"),
+    ("thread.act", "file", "thread menu, Move to folder…"),
+    ("thread.act", "unfile", "thread menu, Remove from folder"),
+];
+/// Of the thread menu's words, those the phones answer with a list of their own (SectionMenu.swift and DataSections.kt `isMove`).
+const PHONE_LISTS: &[&str] = &["move", "move_machine"];
+
+/// The files of `dir` that end in `end`, their comment lines left out, as one text.
+fn code_of(dir: &Path, end: &str, out: &mut String) {
+    let mut all: Vec<_> = std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())).map(|e| e.unwrap().path()).collect();
+    all.sort();
+    for p in all {
+        let name = p.file_name().unwrap().to_string_lossy().into_owned();
+        if p.is_dir() { if name != "Tests" { code_of(&p, end, out) } }
+        else if name.ends_with(end) { for line in std::fs::read_to_string(&p).unwrap().lines().filter(|l| !l.trim_start().starts_with(['*', '/'])) { out.push_str(line); out.push('\n') } }
+    }
+}
+
+/// The text between the quote that opens at the start of `s` and the next one, and what follows it.
+fn in_quotes(s: &str) -> Option<(&str, &str)> { s.strip_prefix('"')?.split_once('"') }
+fn is_name(s: &str) -> bool { s.starts_with(|c: char| c.is_ascii_lowercase()) && s.chars().all(|c| c.is_ascii_alphabetic() || c == '.' || c == '_') }
+
+#[test]
+fn the_hub_knows_every_request_the_phone_apps_send() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // the arms of the data API's matches: a name before `|`, `=>` or `if`, or after `|`; and the families (`m if m.starts_with("clone.")`)
+    let (mut hub, mut known, mut families) = (String::new(), BTreeSet::new(), vec![]);
+    let mut files: Vec<_> = std::fs::read_dir(root.join("native/host/src/data")).unwrap().map(|e| e.unwrap().path()).collect();
+    files.sort();
+    for f in files.iter().filter(|f| { let n = f.file_name().unwrap().to_string_lossy(); n.ends_with(".rs") && !n.contains("test") && !n.contains("webpolicy") }) {
+        for line in std::fs::read_to_string(f).unwrap().lines().filter(|l| !l.trim_start().starts_with("//")) { hub.push_str(line); hub.push('\n') }
+    }
+    for (i, _) in hub.match_indices('"') {
+        let Some((name, after)) = in_quotes(&hub[i..]) else { continue };
+        if !is_name(name) { continue }
+        let (before, after) = (hub[..i].trim_end(), after.trim_start());
+        if after.starts_with('|') || after.starts_with("=>") || after.starts_with("if ") || before.ends_with('|') { known.insert(name); }
+        if name.ends_with('.') && before.ends_with("starts_with(") { families.push(name); }
+    }
+    assert!(known.len() > 300 && families.contains(&"clone."), "the data API's arms were not read: {} names, {families:?}", known.len());
+
+    let mut new = vec![];
+    for (app, dir, end) in [("iPhone", "mobile/ios", ".swift"), ("Android", "mobile/android/app/src/main", ".kt")] {
+        let mut text = String::new();
+        code_of(&root.join(dir), end, &mut text);
+        let sent: BTreeSet<&str> = text.match_indices("call(").filter_map(|(i, m)| in_quotes(text[i + m.len()..].trim_start())).map(|(n, _)| n).filter(|n| n.contains('.') && is_name(n)).collect();
+        assert!(sent.len() > 150, "the {app} app's sources were not read: {} requests", sent.len());
+        new.extend(sent.into_iter().filter(|n| !known.contains(n) && !families.iter().any(|f| n.starts_with(f)) && !PHONE_REFUSED.iter().any(|(k, _)| k == n)).map(|n| format!("{app} {n}")));
+    }
+    assert!(new.is_empty(), "no request of the hub's: {new:?}. Give it an arm in data/, or say in PHONE_REFUSED what the person sees");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_takes_the_words_the_hub_puts_on_its_buttons() {
+    use crate::agents::{budget, quota, Agents};
+    use crate::hub::{Cfg, Conn, Hub};
+    use crate::present::sections::{FOLDER_DEF, FOLDER_NAME, FOLDER_OF};
+    let (home, bin) = (crate::plat::tmp::dir("phone-words"), crate::plat::tmp::dir("phone-words-bin"));
+    std::fs::write(home.join("token"), "tok").unwrap();
+    std::fs::write(home.join("events.jsonl"), concat!(
+        r#"{"$":"ProjectCreated","id":"p1","title":"alpha","root":"/tmp/alpha","at":1700000000}"#, "\n",
+        r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"First","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1700000010}"#, "\n")).unwrap();
+    let cfg = Cfg { home: home.to_path_buf(), version: "0".into(), commit: "test".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+    let hub = Hub::start(cfg, std::sync::Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+    let agents = Agents::start_with(hub.clone(), crate::agents::proc::Cli::standin(&bin)).await.unwrap();
+    let pol = crate::statehost::start_unshared(hub.clone());
+    for _ in 0..500 { if pol.booted() { break } tokio::time::sleep(std::time::Duration::from_millis(10)).await; }
+
+    let mut words: Vec<(&str, String, Value)> = vec![];
+    let mut take = |m: &'static str, v: Value| for b in v["buttons"].as_array().unwrap_or_else(|| panic!("{m} hands out no buttons: {v}")) { words.push((m, b["action"].as_str().unwrap().to_string(), b["value"].clone())) };
+    take("thread.budget", budget::picture(&budget::paused_value(6, 5, 1), "0.000000005", "", 6));
+    take("thread.budget", budget::usage_summary("5", "10", 0));
+    take("thread.quota", quota::picture(&json!({"window":"five_hour","used_pct":95,"resets_at":0,"at":1}).to_string(), "90", "", "", 1, &|_| String::new()));
+    // the thread menu, of a thread in a folder: a phone sends the row's own id
+    let rows = |v: &Value| v["sections"].as_array().unwrap().iter().flat_map(|x| x["rows"].as_array().cloned().unwrap_or_default()).collect::<Vec<_>>();
+    let key = rows(&crate::data::sidebar_sections_at(&hub, &json!({"open":[]}), 1_700_000_050).unwrap()).iter().find(|r| r["title"] == "alpha").unwrap()["key"].as_str().unwrap().to_string();
+    for (k, v) in [(format!("{FOLDER_DEF}f1"), json!({"p":key,"at":1}).to_string()), (format!("{FOLDER_NAME}f1"), "Power".into()), (format!("{FOLDER_OF}t1"), "f1".into())] {
+        hub.commit(&json!({"$":"SettingSet","key":k,"value":v,"at":1_700_000_040})).await.unwrap();
+    }
+    let all = rows(&crate::data::sidebar_sections_at(&hub, &json!({"open":[]}), 1_700_000_050).unwrap());
+    let filed = all.iter().flat_map(|r| r["folders"].as_array().cloned().unwrap_or_default()).flat_map(|f| f["threads"].as_array().cloned().unwrap_or_default()).next().expect("the thread is in its folder");
+    for item in filed["menu"].as_array().unwrap() {
+        let id = item["id"].as_str().unwrap();
+        if !PHONE_LISTS.contains(&id) { words.push(("thread.act", id.to_string(), Value::Null)) }
+    }
+    assert!(words.iter().any(|w| w.1 == "budget-default") && words.iter().any(|w| w.1 == "quota-stop") && words.iter().any(|w| w.1 == "unfile"), "{words:?}");
+
+    let mut c = Conn { local_view_socket: false, sent: vec![], client: 0, gen: String::new(), view_id: String::new(), target: Value::Null, cbor: false, lastrev: 0 };
+    let mut new = vec![];
+    for (m, word, value) in &words {
+        let r = crate::data::ext::call(&hub, &mut c, m, &json!({"thread":"t1","action":word,"value":value}), false).await.unwrap();
+        // the request does not know the word; any other answer (the thread's own commands are not started here) is about something else
+        let refused = r.as_ref().is_err_and(|e| e.to_string().contains("action:"));
+        if refused && !WORDS_REFUSED.iter().any(|(q, w, _)| q == m && w == word) { new.push(format!("{m} {word}: {r:?}")) }
+    }
+    agents.shutdown();
+    assert!(new.is_empty(), "the hub refuses its own buttons: {new:#?}");
+}
