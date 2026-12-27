@@ -893,6 +893,7 @@ struct FarPieceReply {
     not_modified: bool,
 }
 
+/// One piece of a file, at most `len` bytes: fewer over a line that is too slow for so many (net/farslow.rs).
 async fn far_piece_bin(
     hub: &Arc<Hub>,
     link: &str,
@@ -902,15 +903,19 @@ async fn far_piece_bin(
     len: u64,
     if_etag: Option<&str>,
 ) -> Result<FarPieceReply, String> {
-    if crate::net::peerws::supports_blob_rpc(&hub.cfg.home, link) {
-        let mut q = json!({"thread": thread, "path": path, "at": at, "len": len});
+    let (home, line, mut len) = (&hub.cfg.home, crate::net::farslow::of(&hub.cfg.home, link), len);
+    for _ in 0..2 {
+        if !crate::net::peerws::supports_blob_rpc(home, link) { break }
+        let asked = line.ask(len, crate::net::peerws::blob_wait(home)).await;
+        let mut q = json!({"thread": thread, "path": path, "at": at, "len": asked.len});
         if let Some(tag) = if_etag {
             if !tag.is_empty() {
                 q["if_etag"] = json!(tag);
             }
         }
-        if let Some(res) = crate::net::peerws::call_blob_rpc(&hub.cfg.home, link, "file.piece", &q, &[]).await {
+        if let Some(res) = crate::net::peerws::call_blob_rpc(home, link, "file.piece", &q, &[]).await {
             let (meta, bytes) = res?;
+            asked.came(bytes.len() as u64);
             return Ok(FarPieceReply {
                 bytes,
                 size: meta["size"].as_u64().unwrap_or(0),
@@ -918,6 +923,9 @@ async fn far_piece_bin(
                 not_modified: meta["not_modified"] == true,
             });
         }
+        len = asked.len;
+        if !asked.late() { break }
+        len = len.min(crate::net::farslow::SMALL);
     }
     let (bytes, size, etag) = far_piece(hub, link, thread, path, at, len).await?;
     Ok(FarPieceReply {
@@ -1073,7 +1081,7 @@ async fn far_file<W: AsyncWrite + Unpin>(hub: &Arc<Hub>, w: &mut W, who: Who, re
         return w.flush().await;
     }
 
-    // Multi-chunk transfer: write any matching prefix from `first`, then pipeline remaining chunks (4-way).
+    // Multi-chunk transfer: write any matching prefix from `first`, then the rest a batch at a time (four large pieces; small ones over a slow line).
     let cache_whole = a == 0 && len == size && size <= CACHE_MAX;
     let mut whole: Vec<u8> = if cache_whole { Vec::with_capacity(size as usize) } else { Vec::new() };
     let mut at = a;
@@ -1083,32 +1091,22 @@ async fn far_file<W: AsyncWrite + Unpin>(hub: &Arc<Hub>, w: &mut W, who: Who, re
         if cache_whole { whole.extend_from_slice(&first.bytes[..take]); }
         at += take as u64;
     }
-    let mut offsets: Vec<(u64, u64)> = Vec::new();
-    let mut cur = at;
-    while cur < a + len {
-        let n = FAR_PIECE.min(a + len - cur);
-        offsets.push((cur, n));
-        cur += n;
-    }
+    let line = crate::net::farslow::of(&hub.cfg.home, link);
     let mut intact = true;
-    for batch in offsets.chunks(4) {
+    'file: while at < a + len {
+        let batch = line.batch(at, a + len);
         let futs = batch.iter().map(|&(off, n)| far_piece_bin(hub, link, local, path, off, n, None));
-        match futures_util::future::try_join_all(futs).await {
-            Ok(replies) => {
-                for rep in replies {
-                    if rep.etag != tag || rep.bytes.is_empty() {
-                        intact = false;
-                        break;
-                    }
-                    w.write_all(&rep.bytes).await?;
-                    if cache_whole { whole.extend_from_slice(&rep.bytes); }
-                }
-                if !intact { break }
-            }
-            Err(_) => {
+        let Ok(replies) = futures_util::future::try_join_all(futs).await else { intact = false; break };
+        for (rep, &(_, asked)) in replies.into_iter().zip(&batch) {
+            if rep.etag != tag || rep.bytes.is_empty() {
                 intact = false;
-                break;
+                break 'file;
             }
+            w.write_all(&rep.bytes).await?;
+            if cache_whole { whole.extend_from_slice(&rep.bytes); }
+            at += rep.bytes.len() as u64;
+            // (the line turned out to be slow and a smaller piece came: on from there)
+            if (rep.bytes.len() as u64) < asked { break }
         }
     }
     if intact && cache_whole && whole.len() as u64 == size {

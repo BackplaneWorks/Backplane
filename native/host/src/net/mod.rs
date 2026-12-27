@@ -24,6 +24,7 @@ pub mod farblob;
 pub mod farblob_cache;
 pub mod farfiles;
 pub mod farprefetch;
+pub mod farslow;
 pub mod farwatch;
 pub mod devices;
 pub mod devicespage;
