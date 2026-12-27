@@ -2278,7 +2278,9 @@ mod tests {
             assert_eq!(look(&ry), Ok(true), "look {i} at the other board");
             assert_eq!(on_hub(Box::pin(async { true })), Ok(true), "the hub itself after look {i}");
         }
-        let t0 = std::time::Instant::now(); assert!(embed::gui_route(&format!("{rx}/b.kicad_pro")).is_none()); assert!(t0.elapsed() < Duration::from_millis(500), "the lost one's name is what it was: {:?}", t0.elapsed());
+        // asked on a thread of its own: this one lets the drive go, so it must not wait for it
+        let (tx, named) = std::sync::mpsc::channel(); let lost = format!("{rx}/b.kicad_pro"); std::thread::spawn(move || { let _ = tx.send(embed::gui_route(&lost).is_none()); });
+        assert_eq!(named.recv_timeout(Duration::from_millis(500)), Ok(true), "the lost one's name is what it was");
         drop(quiet); rt.block_on(async { while crate::files::reach::ask(&rx).await.is_err() { tokio::time::sleep(Duration::from_millis(5)).await } });
         assert_eq!(look(&rx), Ok(true), "and the lost one once it is back");
         rt.shutdown_timeout(Duration::from_secs(5));
