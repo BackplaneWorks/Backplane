@@ -565,6 +565,8 @@ impl Backplane {
         }
         move || if let Some(rx) = told { let _ = rx.recv_timeout(BYE); }
     }
+    /// The terminal on another machine is put away and its program stopped; a terminal of this hub stays as it is.
+    pub(crate) fn remote_hide(&mut self, cx: &mut Context<Self>) { if self.screens.term.remote.is_some() { self.term_hide(cx); } }
     /// Put the terminal away; the shell runs on, and the message box has the keyboard.
     pub(crate) fn term_hide(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.screens.term.open { return false }

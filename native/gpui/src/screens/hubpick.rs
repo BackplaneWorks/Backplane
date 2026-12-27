@@ -162,7 +162,7 @@ fn switch_hub(this: &mut Backplane, prev_key: &str, cx: &mut Context<Backplane>)
     if this.pair.is_none() {
         if let Some((ws, token_file, paired)) = resolve_target(&this.hubs) {
             // asked of the hub that is left, before the switch: a terminal on another machine is reached only through it
-            if this.screens.term.remote.is_some() { this.term_hide(cx); }
+            this.remote_hide(cx);
             let new_key = this.hubs.first().map(|h| h.key.clone()).unwrap_or_default();
             let prev = this.screens.offers.on_home.take().unwrap_or_else(|| prev_key.to_string()); // what is on show is the home hub's while it is in use
             // The panes are only for a choice of the person: on a failover the editors and web pages stay as they are.
