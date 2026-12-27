@@ -596,6 +596,7 @@ async fn run_full_add(top: &str, idx: &str, big: &[String]) -> Result<(), String
 /// ignored and the huge (a huge one HEAD has keeps HEAD's copy). Answers (tree, huge files left out).
 async fn work_tree(top: &str, tag: &str) -> Result<(String, Vec<String>), String> {
     let gd = git_dir_fast(top).await?;
+    super::syncsafe::keep_out_of_git(&gd);
     let keep = tag != "first";
     let own = git::free_index(format!("{gd}/backplane-snap-{}.index", if keep { "turn" } else { tag })).await; let idx = own.idx.clone(); // a killed hub's lock would fail every add
     let fail = |e: String| { if keep { let _ = std::fs::remove_file(&idx); } e };
@@ -692,6 +693,7 @@ async fn snapshot_held(
 ) -> Result<Snap, String> {
     let t_st0 = std::time::Instant::now();
     let gd = git_dir_fast(top).await?;
+    super::syncsafe::keep_out_of_git(&gd);
     drop(git::free_index(format!("{gd}/backplane-snap-status.index")).await); // an old lock goes: while one is there git answers, but keeps nothing it read
     let status_idx = prepare_status_index(&gd, split_index);
     let st_ran = if let Some(ref si) = status_idx {
@@ -1123,9 +1125,10 @@ where F: FnOnce(String, Vec<String>) -> Fut, Fut: std::future::Future<Output = S
     let _ = std::fs::remove_file(&idx);
     let seeded = if base.is_empty() { g(top, Some(&idx), &["read-tree", "--empty"]).await } else { g(top, Some(&idx), &["read-tree", &base]).await };
     // A file that is gone from disk is named only while this index has it: the branch keeps one that an earlier of these commits took out, so
-    // `git status` names it again, and git refuses the whole `add` for one name it finds nowhere.
+    // `git status` names it again, and git refuses the whole `add` for one name it finds nowhere. A temp file that one of them took in is in no status: asked for here.
     let (gone, here): (Vec<&str>, Vec<&str>) = files.iter().map(String::as_str).partition(|f| is_gone(top, f));
-    let has = if seeded.code == 0 && !gone.is_empty() { deleted_in(top, &idx, &gone.iter().map(|f| format!(":(top,literal){f}")).collect::<Vec<_>>()).await } else { Ok(vec![]) };
+    let ask: Vec<String> = gone.iter().map(|f| format!(":(top,literal){f}")).chain([":(top,glob)**/.*.bp-tmp-*".to_string()]).collect();
+    let has = if seeded.code == 0 { deleted_in(top, &idx, &ask).await } else { Ok(vec![]) };
     let added = match has {
         _ if seeded.code != 0 => seeded,
         Err(r) => r,
