@@ -11,7 +11,7 @@ pub type Prefs = BTreeMap<String, String>;
 
 fn btn(label: &str, action: &str, value: &str, on: bool) -> Value { json!({"label": label, "action": action, "value": value, "on": on}) }
 fn row(label: &str, note: &str, buttons: Vec<Value>) -> Value { json!({"label": label, "note": note, "buttons": buttons}) }
-fn set<'a>(p: &'a Prefs, k: &str, dflt: &'a str) -> &'a str { p.get(k).map_or(dflt, String::as_str) }
+fn set<'a>(p: &'a Prefs, k: &str, dflt: &'a str) -> &'a str { #[cfg(test)] crate::state::noted::note(k); p.get(k).map_or(dflt, String::as_str) }
 fn parsed(info: &Value, k: &str) -> Value { info[k].as_str().and_then(|t| serde_json::from_str(t).ok()).unwrap_or(Value::Null) }
 fn mb(b: u64) -> u64 { b / 1_000_000 }
 
