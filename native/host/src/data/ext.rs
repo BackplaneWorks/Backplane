@@ -472,6 +472,11 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
         "files.git" => rpc(hub, c, "files.git", json!({"thread":s(p, "thread"),"path":s(p, "path")})).await.map(result),
         "files.reveal" => rpc(hub, c, "files.reveal", json!({"thread":s(p, "thread"),"path":s(p, "path"),"how":s(p, "how"),"line":p["line"],"col":p["col"]})).await.map(result),
         "thread.context" | "thread.context.mcp" => rpc(hub, c, m, p.clone()).await.map(result),
+        // a user entry's `restore` (Restore to before this), pressed on a paired phone and confirmed there: the hub's own request, as the window sends it
+        // (agents/snapguard.rs `restore_pressed`). A browser never gets here (webpolicy.rs).
+        "thread.restore" => { let th = s(p, "thread");
+            if !known_any(hub, &*hub.model().await, th) { return Some(Err(err("unknown thread"))) }
+            rpc(hub, c, "thread.restore", json!({"thread":th,"turn":p["turn"],"commit":s(p, "commit")})).await.map(|_| json!({})) }
         "thread.budget" => { let th = s(p, "thread"); if th.is_empty() { return Some(Err(err("thread"))) } rpc(hub, c, "thread.budget", json!({"thread":th,"action":own_word(m, s(p, "action")),"value":s(p, "value")})).await.map(|_| json!({})) }
         "thread.quota" => { let th = s(p, "thread"); if th.is_empty() { return Some(Err(err("thread"))) } rpc(hub, c, "thread.quota", json!({"thread":th,"action":own_word(m, s(p, "action"))})).await.map(|_| json!({})) }
         "thread.usage" => {

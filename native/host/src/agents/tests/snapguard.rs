@@ -128,6 +128,41 @@ async fn turn(hub: &Arc<Hub>, text: &str) -> Vec<Value> {
     ag.shutdown();
 }
 
+/// Restore to before this (`thread.restore`, from the window or a phone) touches only its own thread's snapshots, and not while the turn runs.
+#[tokio::test(flavor = "multi_thread")] async fn restore_to_before_this_refuses_another_threads_snapshot_and_a_running_turn() {
+    // DOER, and on `hold` a half-written file and a wait for `go`
+    let holds = DOER.replacen("    case \"$line\" in *edit*)", "    case \"$line\" in *hold*) echo half > a.txt; touch held; i=0; while [ ! -e go ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done ;; esac\n    case \"$line\" in *edit*)", 1);
+    assert_ne!(holds, DOER);
+    let bin = dir("sg-press-bin"); script(&bin, "claude", &holds);
+    let (hub, ag, _home, work) = start("sg-press", |w| {
+        std::fs::write(w.join("a.txt"), "one\n").unwrap(); git_out(w, &["init", "-q", "-b", "main"]); git_out(w, &["add", "."]); git_out(w, &["commit", "-qm", "mine"]);
+        base_log(w, 2, "") }, |_| Cli::standin(&bin)).await;
+    let other = "t1700001001-1";
+    let text = || std::fs::read_to_string(work.join("a.txt")).unwrap();
+    turn(&hub, "please edit the notes").await;
+    assert_eq!(text(), "agent\n");
+    let commit = git_out(&work, &["rev-parse", "--short", &sn::snap_ref(T1, 1)]).trim().to_string();
+    // T1's snapshot, pressed in another thread of the project: by its commit alone, and with a turn of that thread that has none
+    for turn in [0, 1] {
+        let r = rpc(&hub, "thread.restore", json!({"thread":other,"turn":turn,"commit":commit})).await;
+        assert_eq!(r["ok"], false, "turn {turn}: {r}");
+        assert_eq!(text(), "agent\n", "turn {turn}: nothing was put back");
+    }
+    let from = len(&hub).await;
+    assert_eq!(rpc(&hub, "turn.start", json!({"thread":T1,"text":"hold on"})).await["ok"], true);
+    wait_file(&work.join("held")).await;
+    let r = rpc(&hub, "thread.restore", json!({"thread":T1,"turn":1,"commit":commit})).await;
+    assert!(r["ok"] == false && r["error"].as_str().is_some_and(|e| e.contains("still running")), "{r}");
+    assert_eq!(text(), "half\n", "the running turn's file is left alone");
+    std::fs::write(work.join("go"), "").unwrap();
+    until(&hub, from, 30, |ev| ev.iter().any(|e| turn_is(e, "completed") || turn_is(e, "failed"))).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let r = rpc(&hub, "thread.restore", json!({"thread":T1,"turn":1,"commit":commit})).await;
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(text(), "one\n");
+    ag.shutdown();
+}
+
 /// The last hub was killed in the middle of a restore: said once in its thread, nothing is done by itself, and `/restore` alone only puts the files back.
 #[tokio::test(flavor = "multi_thread")] async fn a_restore_cut_by_a_kill_is_said_in_its_thread_and_restore_puts_it_back() {
     let bin = dir("sg-cut-bin"); script(&bin, "claude", DOER);
