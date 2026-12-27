@@ -404,7 +404,7 @@ impl Backplane {
             Event::Rpc("models-fav-migrate",ok,why)=>self.picker_fav_migrate_replied(ok,&why,cx),
             Event::Rpc(tag,ok,why)=>if tag=="term"{if !ok{self.error=format!("Terminal: {why}");}}else if tag=="enterprise"{screens::enterprise::done(self,ok,&why)}else if tag=="google"{screens::google::done(self,ok,&why)}else if tag.starts_with("acct"){screens::accounts::done(self,tag,ok,&why,cx)}else if tag=="fileopen" {if !ok {self.error=why;}} else if tag=="plan" {screens::mgmt_plan::answered(self,ok,&why,cx)} else if tag.starts_with("files") {screens::filesui::rpc_done(self,tag,ok,&why,cx)} else {screens::settings::rpc_done(self,tag,ok,&why,cx)},
             Event::PlotTooBig(n)=>self.screens.plot.too_big(n),
-            Event::Refs(r)=>{ if r.get("resolved").is_some() { screens::histbar::resolved(self,&r,cx); } else { self.screens.plots[0].hist.refs=screens::plot::refs_of(&r); } cx.notify(); }
+            Event::Refs(r)=>{ if r.get("resolved").is_some() { screens::histbar::resolved(self,&r,cx); } else { let hist=&mut self.screens.plots[0].hist; hist.refs_why=screens::histbar::refs_why(&r); hist.refs=if hist.refs_why.is_empty() {screens::plot::refs_of(&r)} else {None}; } cx.notify(); }
             Event::Steps(r)=>{ self.screens.plots[0].hist.steps=screens::histbar::steps_of(&r); screens::histbar::arrived(self); cx.notify(); }
             Event::Sheets(rows,refs)=>{ self.screens.plot.sheets=screens::plot::sheet_rows(&rows); self.screens.plot.sheet_refs=screens::plot::sheet_refs(&refs); cx.notify(); }
             Event::BrowserDownload(event)=>{

@@ -378,10 +378,10 @@ mod boundary_tests {
         let quiet = reach::tests::silence(&root); let words = reach::Silent(root.clone()).to_string();
         for round in 0..2 { let t = std::time::Instant::now(); let all: Vec<_> = ALL.iter().map(|m| tokio::spawn(ask(m))).collect();
             for a in all { let (m, r) = a.await.unwrap(); let text = r.to_string();
-                assert!(r["ok"] == false && r["code"] == reach::CODE && r["error"] == words.as_str() && r["result"]["text"] == words.as_str() && r["result"]["thread"] == "ok", "{m}: {text}");
+                assert!(r["ok"] == false && r["code"] == reach::CODE && r["errorCode"] == reach::CODE && r["error"] == words.as_str() && r["result"]["text"] == words.as_str() && r["result"]["thread"] == "ok", "{m}: {text}");
                 assert!(!["not a git", "nogit", "\"files\"", "\"refs\"", "badges"].iter().any(|w| text.contains(w)), "{m}: {text}"); }
             if round == 1 { assert!(t.elapsed() < reach::tests::WAIT, "at once: {:?}", t.elapsed()) } }
-        let phone = crate::data::ext::design_of(&hub, "ok").await.unwrap_err(); assert!(phone.to_string().contains(&words), "the phone's and the web's line: {phone}");
+        let phone = crate::data::ext::design_of(&hub, "ok").await.unwrap_err(); assert_eq!((phone["message"].as_str(), phone["errorCode"].as_str()), (Some(words.as_str()), Some(reach::CODE)), "the phone's and the web's line");
         drop(quiet); while reach::ask(&root).await.is_err() { tokio::time::sleep(std::time::Duration::from_millis(5)).await }
         assert_eq!(ask("git.status").await.1["ok"], true, "and again once it is back");
     }

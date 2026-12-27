@@ -2,7 +2,7 @@
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore virtual module injected by web/build.ts
 import { CATALOGS } from "virtual:i18n";
-import { interpolate } from "./i18n-format";
+import { interpolate, silentFolder } from "./i18n-format";
 
 let currentLocale = detectLocale();
 const localeListeners = new Set<(locale: string) => void>();
@@ -72,5 +72,11 @@ export function trs(english: string): string {
   const parts = /^Parts not checked: (.+?), (\d+) of (\d+) lines\. This matters only if the fab places the parts\.$/.exec(english);
   const why = parts && ({ "the service did not answer": "silent", "the service is busy": "busy", "the service refused": "refused", "the service did not answer in time": "late" } as Record<string, string>)[parts[1]];
   if (parts && why) return t(`review.parts.${why}`, english, { n: parts[2], of: parts[3] });
-  return english;
+  return folderSilent(english) ?? english;
+}
+
+/** The hub's words for a project's folder that does not answer (its drive is gone), in the person's language; null for any other text. */
+export function folderSilent(english: string): string | null {
+  const folder = silentFolder(english);
+  return folder === null ? null : t("project.folder.silent", english, { folder });
 }

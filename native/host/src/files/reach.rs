@@ -8,7 +8,7 @@ use tokio::sync::watch;
 /// How long a folder may take: a sleeping disk starts and a network drive connects again within it. And shorter than any client waits for a reply (the
 /// web 20 s, Android 25 s): the first request would else end in "timed out" there and never have the words.
 const WAIT: Duration = Duration::from_secs(15);
-/// The reply's `code` for it.
+/// The reply's code for it: `code` for the desktop's line, `errorCode` for the phones' and the web's (data/mod.rs passes that one on).
 pub const CODE: &str = "folder-silent";
 
 /// The folder did not answer.
@@ -22,7 +22,7 @@ impl Silent {
     /// The refusal of a request about `thread`; `result.diff` for a client that shows a failed diff's text (session/pages.rs).
     pub fn reply(&self, id: &serde_json::Value, thread: &str) -> serde_json::Value {
         let t = self.to_string();
-        serde_json::json!({"t":"reply","id":id,"ok":false,"error":t,"code":CODE,"result":{"text":t,"thread":thread,"code":CODE,"folder":self.0}})
+        serde_json::json!({"t":"reply","id":id,"ok":false,"error":t,"code":CODE,"errorCode":CODE,"result":{"text":t,"thread":thread,"code":CODE,"folder":self.0}})
     }
 }
 

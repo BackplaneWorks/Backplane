@@ -1126,7 +1126,7 @@ pub(super) async fn root_of(hub: &Arc<Hub>, thread: &str) -> Result<String, Valu
 }
 /// The folder a thread's design is shown from, once it has answered (files/reach.rs): a silent one is an error in words, and no worker waits for it.
 pub(crate) async fn design_of(hub: &Arc<Hub>, thread: &str) -> Result<String, Value> {
-    crate::files::reach::design_root(&root_of(hub, thread).await?).await.map_err(|s| err(&s.to_string()))
+    crate::files::reach::design_root(&root_of(hub, thread).await?).await.map_err(|s| json!({"message": s.to_string(), "errorCode": crate::files::reach::CODE}))
 }
 /// A reply's `result`, or its error.
 // File contents and diffs can be large. Transfer the owned payload out of its envelope.

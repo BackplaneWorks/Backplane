@@ -21,6 +21,7 @@ pub struct Steps { pub git: String, pub top: String, pub pcb: String, pub sch: S
 pub fn steps_of(v: &Value) -> Option<Steps> {
     // the hub refused (a far machine's hub that has no history.steps, a thread gone): the bar says so instead of loading for ever
     /* i18n-ok: kept as the hub words it, drawn through trs */ if v.is_null() { return Some(Steps { live: "Live".into(), note: "The design history could not be read here.".into(), ..Steps::default() }) }
+    if let Some(why) = v["refused"].as_str() { /* i18n-ok: kept as the hub words it, drawn through trs */ return Some(Steps { live: "Live".into(), note: why.into(), ..Steps::default() }) }
     if !v.is_object() { return None }
     let g = |k: &str| v[k].as_str().unwrap_or("").to_string();
     let (git, top, file) = (g("git"), g("top"), g("file"));
@@ -55,7 +56,7 @@ pub fn shown(c: &Cmp) -> String {
 /// edits on the step before, not as the file it left); `asked`: the thread and viewer key the track was asked for; `sig`: the thread's step rows
 /// last seen in a picture (a new one asks again).
 #[derive(Default, Clone)]
-pub struct Hist { pub steps: Option<Steps>, pub refs: Option<super::plot::Refs>, pub at: Option<usize>, pub play: u64, pub playing: bool, pub speed: u8, pub diff: bool, pub asked: String, pub thread: String, pub sig: u64,
+pub struct Hist { pub steps: Option<Steps>, pub refs: Option<super::plot::Refs>, /** why the versions could not be read, as the hub words it */ pub refs_why: String, pub at: Option<usize>, pub play: u64, pub playing: bool, pub speed: u8, pub diff: bool, pub asked: String, pub thread: String, pub sig: u64,
     /** a step row pressed in the thread: its act id and the kinds still to look in, shown once its track comes */ pub pending: Option<(String, Vec<String>)>,
     /** the compare menu's field for a commit, branch or tag, and what the hub said of the last one typed */ pub ref_input: Option<Entity<super::composer::Composer>>, pub ref_err: String, /** the side the menu picks: 0 old, 1 new */ pub side: u8 }
 
@@ -76,6 +77,8 @@ fn open_file(app: &Backplane) -> Option<(String, String, String, String)> { // (
     Some((open, key, root, own))
 }
 fn file_of(kind: &str, own: &str, pcb: &str, sch: &str) -> String { if !own.is_empty() { own.to_string() } else if kind == "board" { pcb.to_string() } else { sch.to_string() } }
+/// Why the versions menu has none ("": the hub answered).
+pub fn refs_why(r: &Value) -> String { /* i18n-ok: drawn through trs */ if r.is_null() { "The design history could not be read here.".into() } else { r["refused"].as_str().unwrap_or("").into() } }
 pub fn ask_refs(app: &mut Backplane) { let t = app.selected.clone(); if t.is_empty() { return } let _ = app.tx.try_send(Command::Rpc("history.refs".into(), super::settings::Secret(json!({"thread": t})), "refs")); }
 /// Ask for the track of the file on show (the hub picks the project's board or schematic when the key names none).
 pub fn ask_steps(app: &mut Backplane) {
@@ -514,7 +517,7 @@ pub fn bar_el(cx: &mut Context<Backplane>, light: bool, pv: &PlotView, key: &str
             .child(div().px_3().py(px(6.)).text_color(c("faint")).child(if hist.side == 1 { trs("Compare with (new)") } else { trs("Compare from (old)") }))
             .children(hist.ref_input.clone().map(|i| div().mx_3().mb(px(6.)).px_2().py_1().border_1().border_color(c("line")).bg(c("bg")).child(i)))
             .children((!hist.ref_err.is_empty()).then(|| div().px_3().pb(px(6.)).text_color(c("bad")).child(hist.ref_err.clone())));
-        if rows.is_empty() { list = list.child(div().px_3().py(px(6.)).border_t_1().border_color(c("line")).text_color(c("dim")).child(if hist.refs.is_none() { trs("Loading versions…") } else { trs("No versions in this project's history yet") })); }
+        if rows.is_empty() { list = list.child(div().px_3().py(px(6.)).border_t_1().border_color(c("line")).text_color(c("dim")).child(if !hist.refs_why.is_empty() { trs(&hist.refs_why) } else if hist.refs.is_none() { trs("Loading versions…") } else { trs("No versions in this project's history yet") })); }
         for (i, (label, sub, pick)) in rows.into_iter().enumerate() {
             list = list.child(div().id(SharedString::from(format!("cmp-{i}"))).flex().items_baseline().gap(px(10.)).px_3().py(px(6.)).border_t_1().border_color(c("line")).cursor_pointer().hover(|s| s.bg(c("panel")))
                 .child(div().flex_none().max_w(px(220.)).overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(c("text")).child(label))
@@ -536,6 +539,15 @@ mod tests {
         let mut c = Cmp { base: "0|/p|".into(), label: "step 2".into(), old: "OLD".into(), new: "NEW".into(), mode: 1, bits: 0, to: String::new() };
         assert_eq!(shown(&c), "diff\nOLD\nNEW"); c.bits = 4096; assert_eq!(shown(&c), "diff\nOLD\nNEW\n4096", "marks keep to the focus"); c.mode = 0; assert_eq!(shown(&c), "OLD", "only a Diff has marks"); c.bits = 0; assert_eq!(shown(&c), "OLD"); c.mode = 2; assert_eq!(shown(&c), "NEW");
         c.old.clear(); c.mode = 0; assert_eq!(shown(&c), "NEW", "a first step has no old version: what there is shows");
+    }
+    /// A folder that does not answer is said in the bar and in the versions menu; any other refusal keeps the general sentence.
+    #[test] fn a_refused_history_says_why() {
+        let why = "This project's folder does not answer: /mnt/usb/amp. Is its drive connected?";
+        let r = crate::hub::history_refused(&json!({"ok": false, "error": why, "code": "folder-silent"}));
+        assert_eq!(steps_of(&r).unwrap().note, why); assert_eq!(refs_why(&r), why);
+        let r = crate::hub::history_refused(&json!({"ok": false, "error": "unknown method"})); assert!(r.is_null());
+        assert_eq!(steps_of(&r).unwrap().note, "The design history could not be read here."); assert_eq!(refs_why(&r), "The design history could not be read here.");
+        assert_eq!(refs_why(&json!({"refs": ""})), "");
     }
     #[test] fn retry_watch_payload_re_sends_revision_path_with_force() {
         let ver = Cmp { base: "0|/p|".into(), old: "git\t/p/.git\tabc\t2\t/p/b.kicad_pcb".into(), new: "/p/b.kicad_pcb".into(), label: "HEAD".into(), to: "Live".into(), mode: 0, bits: 0 };

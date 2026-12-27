@@ -50,3 +50,8 @@ export function interpolate(template: string, vars?: Record<string, string | num
     Object.prototype.hasOwnProperty.call(vars, key) ? String(vars[key]) : match,
   );
 }
+
+/** The folder named by the hub's words for a project's folder that does not answer (native/host/src/files/reach.rs), null for any other text. */
+export function silentFolder(english: string): string | null {
+  return /^This project's folder does not answer: (.+)\. Is its drive connected\?$/s.exec(english)?.[1] ?? null;
+}

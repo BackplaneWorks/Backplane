@@ -106,3 +106,14 @@ test("the quickest answer is kept for as long as the connection", async () => {
   hub.connect();
   expect(quickestAnswer).toBe(Infinity);
 });
+
+test("a refusal has the person's words and keeps its code", async () => {
+  hub.words = (english) => (english === "gone" ? "weg" : english);
+  const said: string[] = [];
+  for (const m of ["viewer.review", "files.list"]) hub.rpc(m, {}).catch((e) => { said.push(`${e.message}|${e.code}`); });
+  const ids = FakeSocket.all[0].sent.map((s) => JSON.parse(s).id as number);
+  FakeSocket.all[0].hear({ t: "reply", id: ids[0], ok: false, error: "gone", errorCode: "folder-silent" });
+  FakeSocket.all[0].hear({ t: "reply", id: ids[1], ok: false, error: "no such path" });
+  await Promise.resolve(); await Promise.resolve();
+  expect(said).toEqual(["weg|folder-silent", "no such path|undefined"]);
+});

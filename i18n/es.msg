@@ -7319,3 +7319,5 @@ accounts.bar.last = {pct}% usado (última lectura)
 accounts.bar.resets.last = {pct}% usado · reinicio {when} (última lectura)
 accounts.google.add = Añadir cuenta de Google
 accounts.google.note = Los bots solo usan las cuentas que se les permiten aquí. Antes de enviar correo o cambiar el calendario, siempre te piden permiso.
+# ---- project folder: its drive is gone or asleep (GPUI, web, iOS, Android) ----
+project.folder.silent = La carpeta de este proyecto no responde: {folder}. ¿Está conectada su unidad?
