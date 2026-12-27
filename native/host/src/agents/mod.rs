@@ -1139,6 +1139,7 @@ async fn remake_folder(cwd: &str, root: &str) -> Result<(), String> {
 pub(crate) const FOLDER_GONE: &str = "The project folder is gone: ";
 /// Why a turn in `cwd` cannot start: the project's folder `root` is not there and `cwd` is in it. None on a copy (root "/") or a folder elsewhere.
 pub(crate) fn folder_gone(cwd: &str, root: &str) -> Option<String> {
+    #[cfg(test)] crate::files::reach::tests::held_in(root);
     let r = std::path::Path::new(root);
     if crate::copy::on() || root.is_empty() || !r.is_absolute() || !std::path::Path::new(cwd).starts_with(r) || r.is_dir() { return None }
     Some(format!("{FOLDER_GONE}{root}. Put it back, or remove the project and add it where it is now."))
@@ -1854,8 +1855,17 @@ impl Actor {
             let has_resume = !w.setting(&format!("provider.resume.{}", self.th)).is_empty();
             (t, w.cwd(&self.th), w.cx(&self.th), w.setting(&format!("ride.{}", self.th)).to_string(), root, has_retry, has_resume)
         };
-        let gone = folder_gone(&cwd, &root).is_some(); // (the start below says so)
-        let (t, mut cwd, cx, ride) = if !gone && t.worktree.is_empty() && wants_worktree(&self.th, &t.branch, &t.env, t.wt_skipped) { // made with a branch (or an improvement thread): never the project folder, which may be a guarded checkout
+        // Only a thread that waits for its worktree needs to know of the folder here, and asks it first: looked at for every message on a hub worker, a drive that
+        // is gone kept the message out of the thread until it was back, and eight such threads stopped the hub. (The start below says what is wrong with the folder.)
+        // Such a thread is refused while the folder does not answer: were the drive back by the start below, it would run in the project folder.
+        let waits = t.worktree.is_empty() && wants_worktree(&self.th, &t.branch, &t.env, t.wt_skipped) && {
+            let (c, r) = (cwd.clone(), root.clone());
+            match crate::files::reach::apart(&root, move || async move { folder_gone(&c, &r).is_some() }).await {
+                Ok(gone) => !gone,
+                Err(silent) => { let why = silent.to_string(); let (now, th) = (now_s(), self.th.clone()); self.commit(vec![json!({"$":"ActivityLogged","thread":th,"act":hub_id("rf", now, self.ag.seq()),"tone":"error","kind":"refused","summary":format!("not started: {why}"),"at":now})]).await; return Err(why) }
+            }
+        };
+        let (t, mut cwd, cx, ride) = if waits { // made with a branch (or an improvement thread): never the project folder, which may be a guarded checkout
             let end = Instant::now() + Duration::from_secs(60); let mut got = None;
             loop { { let w = self.ag.world().await; if let Some(x) = w.threads.get(&self.th) { if !x.worktree.is_empty() || x.wt_skipped { got = Some((x.clone(), w.cwd(&self.th), w.cx(&self.th), w.setting(&format!("ride.{}", self.th)).to_string())); } } } if got.is_some() || Instant::now() > end { break } tokio::time::sleep(Duration::from_millis(200)).await }
             match got { Some(g) => g, None => { let why = "this thread's worktree is not ready (its creation made none): not started in the project folder".to_string(); let (now, th) = (now_s(), self.th.clone()); self.commit(vec![json!({"$":"ActivityLogged","thread":th,"act":hub_id("rf", now, self.ag.seq()),"tone":"error","kind":"refused","summary":format!("not started: {why}"),"at":now})]).await; return Err(why) } }

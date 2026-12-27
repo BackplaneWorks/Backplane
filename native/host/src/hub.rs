@@ -153,6 +153,8 @@ impl Drop for Slot { fn drop(&mut self) { self.read.room.notify_waiters() } }
 #[derive(Default)] struct Reading { big: std::sync::atomic::AtomicBool, behind: std::sync::atomic::AtomicBool, room: tokio::sync::Notify }
 /// The size a frame is queued with when it lies in the big one's place: none of the budget's bytes are its.
 const BIG: usize = usize::MAX;
+/// How long the hub's start waits for its projects' folders, all of them together.
+const FOLDERS_AT_START: std::time::Duration = std::time::Duration::from_secs(2);
 /// Where a frame of `n` bytes goes: Some(the size it is queued with), or None (no room). Called under the outboxes' lock: only the reader changes
 /// them meanwhile, and it only makes room.
 impl Slot {
@@ -346,11 +348,16 @@ impl Hub {
             };
             if !fresh.is_empty() && fresh != "UTC0" { set(&key, fresh); }
         }
-        // projects whose root folder is gone: " <id> <id> "
+        // projects whose root folder is gone: " <id> <id> ". All are asked at once and waited for together: the hub starts without a folder that does not answer
+        // (its drive is gone), and what was last known of it stays
+        let current = match self.model.try_read() { Ok(m) => Some(m.setting_seq("projects.missing").and_then(|s| s.checked_sub(1)).and_then(|i| self.store.get(i as usize).ok()).and_then(|l| serde_json::from_str::<Value>(&l).ok()).and_then(|v| v["value"].as_str().map(str::to_string)).unwrap_or_default()), Err(_) => None };
         let missing = { let m = self.model.try_read().map_err(|_| anyhow::anyhow!("model busy at start"))?;
-            let mut ids: Vec<&String> = m.projects.iter().filter(|(_, p)| !p.removed && !p.root.is_empty() && !std::path::Path::new(&p.root).exists()).map(|(i, _)| i).collect(); ids.sort();
+            let ask = |root: &str, most| crate::files::reach::ask_here(root, most); let was = current.as_deref().unwrap_or("");
+            let known: Vec<_> = m.projects.iter().filter(|(_, p)| !p.removed && !p.root.is_empty()).collect();
+            for (_, p) in &known { let _ = ask(&p.root, std::time::Duration::ZERO); }
+            let mut ids: Vec<&String> = known.into_iter().filter(|(i, p)| match ask(&p.root, FOLDERS_AT_START) { Ok(there) => !there, Err(_) => was.split(' ').any(|w| w == i.as_str()) }).map(|(i, _)| i).collect(); ids.sort();
             if ids.is_empty() { String::new() } else { format!(" {} ", ids.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" ")) } };
-        let current = match self.model.try_read() { Ok(m) => m.setting_seq("projects.missing").and_then(|s| s.checked_sub(1)).and_then(|i| self.store.get(i as usize).ok()).and_then(|l| serde_json::from_str::<Value>(&l).ok()).and_then(|v| v["value"].as_str().map(str::to_string)).unwrap_or_default(), Err(_) => missing.clone() };
+        let current = current.unwrap_or_else(|| missing.clone());
         if missing != current { evs.push(json!({"$":"SettingSet","key":"projects.missing","value":missing,"at":at})); }
         if evs.is_empty() { return Ok(()) }
         let lines: Vec<String> = evs.iter().map(|e| e.to_string()).collect();

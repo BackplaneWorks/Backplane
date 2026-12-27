@@ -150,3 +150,38 @@ fn turn_is_running(e: &Value) -> bool { is(e, "TurnChanged") && e["state"] == "r
     fake(&a, None); fake(&b, None); crate::plat::proc::kill_group(pid(&b), crate::plat::proc::KILL); assert!(ag.tool_work_cancel(T1, &json!({"id":"w-unread"})).await.0);
     until(&hub, 0, 30, |ev| said(ev, "job w-unread") == ["cancelled"]).await; quiet(&ag).await; assert_eq!(ag.lock_parties("x").await.0, ""); ag.shutdown(); sd.keep(home); sd.keep(wk);
 }
+
+/// A project whose drive went, on a hub of two workers. The hub starts without its folder. Messages into four of its threads: each stands in its thread at once,
+/// the other project's too, then the thread says that the folder does not answer, and the turns' ends hold nobody either. A new thread's worktree is made once
+/// the drive is back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_silent_project_keeps_no_message_and_no_start_waiting() {
+    use crate::files::reach::tests::{silence, silent, WAIT};
+    let bin = dir("sm-bin"); script(&bin, "claude", "#!/bin/sh\ncat > /dev/null\n"); let gone = dir("sm-gone"); let x = gone.to_string_lossy().into_owned();
+    std::fs::write(gone.join("b.kicad_pro"), "{}").unwrap(); std::fs::write(gone.join("b.kicad_pcb"), "(kicad_pcb)").unwrap();
+    for a in [&["init", "-q", "-b", "main"][..], &["add", "."], &["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "1"]] { assert!(std::process::Command::new("git").args(a).current_dir(&*gone).status().unwrap().success()) }
+    let away: Vec<String> = (0..4).map(|i| format!("t170000999{i}-9")).collect(); let fresh = "t1700009998-9"; let tree = "t1700009997-9"; let none = format!("{x}-none");
+    let mut more = format!("{}\n{}\n", json!({"$":"ProjectCreated","id":"p2","title":"away","root":x,"at":1700000000}), json!({"$":"ProjectCreated","id":"p3","title":"none","root":none,"at":1700000000}));
+    for th in away.iter().map(String::as_str).chain([fresh]) { more += &format!("{}\n{}\n", json!({"$":"ThreadCreated","id":th,"project":"p2","title":"Away","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1700000009}), json!({"$":"SettingSet","key":format!("kicad.main.{th}"),"value":"on","at":1700000009})) }
+    more += &format!("{}\n", json!({"$":"ThreadCreated","id":tree,"project":"p2","title":"Tree","env":"worktree","branch":"own","worktree":"","provider":"claude","model":"","at":1700000009}));
+    // (a hub whose workers are all held runs no timer either: the folder is let go from outside then, and the times say it)
+    let quiet = Arc::new(std::sync::Mutex::new(Some(silence(&x)))); let (over, late) = std::sync::mpsc::channel::<()>();
+    { let quiet = quiet.clone(); std::thread::spawn(move || if late.recv_timeout(Duration::from_secs(40)).is_err() { quiet.lock().unwrap().take(); }); }
+    let (hub, ag, _home, _work) = start("sm", |w| base_log(w, 1, &more), |_| Cli::standin(&bin)).await;
+    assert!(silent(&x), "the hub started only once the folder was back"); assert_eq!(hub.setting("projects.missing").await.unwrap_or_default(), " p3 ", "the folder that is not there, and not the silent one");
+    let send = |th: &str, n: usize| { let (ag, th) = (ag.clone(), th.to_string()); tokio::spawn(async move { let _ = ag.deliver_person(&th, &format!("m{n}-{th}"), "hello", vec![]).await; }); };
+    let posted = |ev: &[Value]| ev.iter().filter(|e| is(e, "MessagePosted") && e["text"] == "hello").count();
+    let from = len(&hub).await; let t = Instant::now(); for th in away.iter().map(String::as_str).chain([T1]) { send(th, 1) }
+    let ev = until(&hub, from, 10, |ev| posted(ev) == 5).await; let took = t.elapsed(); assert!(posted(&ev) == 5 && silent(&x) && took < WAIT, "{} of 5 after {took:?}", posted(&ev));
+    let t = Instant::now(); crate::commands::worktree::again(&hub, fresh, &x, "", ""); assert!(t.elapsed() < WAIT / 2, "{:?}", t.elapsed());
+    // a thread that has to have a worktree is refused with the reason: it must not start in the project's own folder should the drive be back a moment later
+    let e = ag.deliver_person(tree, "m-tree", "own tree", vec![]).await.unwrap_err(); assert!(e.contains("does not answer") && silent(&x), "{e}");
+    let told = |ev: &[Value]| away.iter().all(|th| ev.iter().any(|e| e["thread"] == th.as_str() && is(e, "ActivityLogged") && e["summary"].as_str().is_some_and(|s| s.contains("does not answer"))) && ev.iter().any(|e| e["thread"] == th.as_str() && is(e, "TurnChanged") && e["state"] != "running"));
+    let ev = until(&hub, from, 20, |ev| told(ev)).await; assert!(told(&ev) && silent(&x), "{ev:?}");
+    // their ends too: what a turn's end does with the design files of a hardware project asks first
+    for th in &away { let (ag, th) = (ag.clone(), th.clone()); tokio::spawn(async move { ag.design_turn_end(&th).await }); } tokio::time::sleep(Duration::from_millis(300)).await;
+    let from = len(&hub).await; let t = Instant::now(); send(T1, 2); let ev = until(&hub, from, 10, |ev| posted(ev) == 1).await; assert!(posted(&ev) == 1 && silent(&x) && t.elapsed() < WAIT, "{:?}", t.elapsed());
+    let made = |ev: &[Value]| ev.iter().any(|e| is(e, "WorktreeSet") && e["id"] == fresh); assert!(!made(&log_from(&hub, 0).await));
+    let _ = over.send(()); quiet.lock().unwrap().take();
+    let ev = until(&hub, 0, 20, |ev| made(ev)).await; assert!(made(&ev), "no worktree once the drive was back: {ev:?}");
+    assert!(!ev.iter().any(|e| e["thread"] == tree && is(e, "TurnChanged")), "started without its worktree"); ag.shutdown();
+}
