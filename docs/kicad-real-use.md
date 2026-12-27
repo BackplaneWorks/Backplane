@@ -10,7 +10,7 @@ sampled throughout.
 ```sh
 # one KiCad at a time on this desktop: run under the kicad-embed-e2e lock (work_run lock)
 REAL_HARDWARE=1 test/kicad_embed/real_use_all.sh [OUT]           # every board x runtime, then the table against real_use_budgets.json
-KEMBED_BOARDS="hubble" KEMBED_RUNTIMES="bp12" KEMBED_JOURNEYS="switch,edit"   # narrow (names in lib/real_use.sh; journeys below)
+KEMBED_BOARDS="<board-id>" KEMBED_RUNTIMES="bp12" KEMBED_JOURNEYS="switch,edit"   # narrow (names in lib/real_use.sh; journeys below)
 REAL_HARDWARE=1 EMBED_MODE=fork BACKPLANE_KICAD_BIN=.../bin/kicad KEMBED_PROJ_SRC=<staged copy> test/kicad_embed/real_use_journeys.sh  # one run
 python3 test/kicad_embed/lib/real_use_table.py OUT [--strict]   # the table again; --strict (or KEMBED_REAL_STRICT=1) exits 1 on a miss
 REAL_HARDWARE=1 test/kicad_embed/real_use_baseline.sh [OUT]      # embed_perf_e2e.sh on each board x runtime (the first baseline)
@@ -26,7 +26,7 @@ Each run prints `PERF <measure> <ms> key=value...` lines and a `JSON` line, and 
   reports `"software":false` (RTX 5080) and KiCad's GAL draws with the GPU (the hub gets no `LIBGL_ALWAYS_SOFTWARE` then). Xvfb has no GPU:
   its numbers are llvmpipe's. `KEMBED_XVFB=1` forces Xvfb.
 - **Boards.** `lib/real_use.sh` stages a slim copy (KiCad files, sheets, libraries, 3D models; no backups, build, mfg, git, locks) of
-  `~/Documents/projects/Board_A` (hubble) and `~/Documents/projects/Board_B/boards/main` (collar_main).
+  `~/Documents/projects/Board_A` and `~/Documents/projects/Board_B/boards/main`.
 - **Runtimes.** bp11: the released runtime the person runs (`~/.backplane-gpui-fresh/home/kicad/10.99.0-bp.11`, only read); bp12: the test build
   (`~/.cache/kicad-test/10.99.0-bp.12`, or `KEMBED_BP12=<dir>`). Add a runtime (bp.13 for the floorplanner) as one line in `REAL_RUNTIMES`.
   Each run passes `BACKPLANE_KICAD_BIN` and `BACKPLANE_KICAD_CLI` from the same runtime: the hub starts the KiCad beside the CLI, and agent shells
@@ -86,7 +86,7 @@ save written and clean <= 300 ms; comment posted <= 300 ms; no KiCad dialog duri
 
 Pixel-based, client built at 05d847f1e. Lane B's figures (their run of this harness on Board_A bp.12) beside mine.
 
-| measure | collar bp12 | hubble bp12 | lane B (hubble) | budget |
+| measure | Board_B bp12 | Board_A bp12 | lane B | budget |
 |---|---|---|---|---|
 | first Edit, settled (wait_painted) | 109, 1 blank (74) | cold: 4876 (see note) | 215, 1 blank | 300, 0 blank (non-strict) |
 | first Schematic | 93, 0 blank | 63, 0 blank | 443, 1 blank | 50 (non-strict) |
@@ -115,7 +115,7 @@ KiCad actually running, recorded in each `real_use.json`: bp11 = 882fdf4c (`10.9
 SOURCE_COMMIT e14e66be, at `~/.cache/kicad-test/10.99.0-bp.12`); both variables set. ms; "settled" is pixel-based (click to the last change
 before 400 ms of stillness). Earlier columns: the first matrix (5c6dd03c4; bp12 there = pre-release 441259d2).
 
-| measure | collar bp11 | collar bp12 | hubble bp11 | hubble bp12 | before (bp11 / pre-bp12) | budget |
+| measure | Board_B bp11 | Board_B bp12 | Board_A bp11 | Board_A bp12 | before (bp11 / pre-bp12) | budget |
 |---|---|---|---|---|---|---|
 | first Edit, wait_painted | 3215 (cold) | 129 (warm) | 3797 (cold) | 46 (warm) | 2855-3213 cold | 2500 cold |
 | first Edit, pixels settled | n/a (cold: placeholder) | 183, 1 blank | n/a | 91, 1 blank | - | 300, 0 blank |
@@ -153,7 +153,7 @@ ms. Matrix run `realuse-m1`: real_use_all.sh, both boards, both runtimes. Its bp
 they are not the final bp.12 (8e57d691) either; they are re-run when it is installed. The same holds for the baseline below. The screenshot run
 that found Board_A's "automatically fixed" modal (real_use_watch.sh) set only `BACKPLANE_KICAD_BIN`, so it ran bp.11.
 
-| measure | collar bp11 | collar bp12 | hubble bp11 | hubble bp12 | budget |
+| measure | Board_B bp11 | Board_B bp12 | Board_A bp11 | Board_A bp12 | budget |
 |---|---|---|---|---|---|
 | cold Edit to PCB painted | 2855 | 2820 | 3169 | 3213 | 2500 |
 | reopen (View, Edit; warm), settled | 104-114, 1 blank each | 106-121, 1 blank each | 101-123, 1 blank each | 120-121, 1 blank each | 300, 0 blank |
@@ -230,7 +230,7 @@ A / R on the selected corridor, and an agent's ProposePlan (merge) to the overla
 two-point calibration (two C/R parts selected over the API, found by the canvas pixels they change); every edit is checked by GetPlan
 before and after, so a drag that missed its handle is reported, not timed as one.
 
-| step | collar_main | hubble | budget |
+| step | Board_B | Board_A | budget |
 |---|---|---|---|
 | Alt+P | opens KiCad's Place menu (mnemonic) | same | plan view |
 | plan view toggle x10 | not measured: Alt+P is the menu, and RunAction(pcbnew.Plan.togglePlanView) answers nothing | same | 100 |
@@ -241,7 +241,7 @@ before and after, so a drag that missed its handle is reported, not timed as one
 | ProposePlan call / to overlay on screen | 16-56 ms / 14-43 ms (runs 4-6); refused after the person edited the corridor (run 7) | 28-90 / 19-75 ms | 100 |
 | KiCad RSS editors up / peak | 3.9 / 4.1 GB | 3.9 / 4.1 GB | (bp.13 lazy libraries: ~1.7 GB expected) |
 
-Also on bp.13: "File Open Warning" ("Project ... is already open by 'h' at 'desktop'") on Edit in 2 of 5 Board_A runs and 1 Board_B run (KiCad
+Also on bp.13: "File Open Warning" ("Project ... is already open by 'user' at 'machine'") on Edit in 2 of 5 Board_A runs and 1 Board_B run (KiCad
 waits on it; the hub reports "waiting on dialog: File Open Warning").
 
 ## bp.13 batch 3 (c53b5e0800, builds/10.99.0-bp.13-c53b5e0800), client/hub 1862e060d pinned, 2026-11-13

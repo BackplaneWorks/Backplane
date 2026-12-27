@@ -114,7 +114,7 @@ Setup's sub-step shows each row as Signed in / Sign in there / Not on that machi
 - **thread_update changes provider/model/account** in the Rust hub (today it renames only), locally and over the link, so failover and Bub
   can move a thread to another provider.
 - The person's move (D4): after the end-to-end test passes, the desktop's Claude sync token is made, Codex/agy/Grok are signed in on
-  boat-hub, Bub answers a test there, then `home.move` to boat-hub. The ring keeps `https://boat-hub.tail9e0cf2.ts.net/hook/h1794356011-590786`.
+  boat-hub, Bub answers a test there, then `home.move` to boat-hub. The ring keeps `https://boat-hub.<tailnet>.ts.net/hook/<id>`.
 
 ## 5. One project list
 

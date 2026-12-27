@@ -32,7 +32,7 @@ M1 rerun with the valid-streams fix, then rerun again with the event-driven clie
 
 ## M2 Network
 
-Loopback = desktop client to hub on 127.0.0.1. Tailnet = client on the Mac (hs-mac-mini) to the hub bound to 100.64.84.41 (the Mac is no longer used; its folder `~/bp-gpui-perf` was removed). Hub had 20 streaming stand-ins ("load20") or none ("idle"). The hub soak and M1 reruns shared the machine. One run per cell; 100 requests (60 for switch). Renderer `mobile` view protocol, with and without offering `viewDelta`.
+Loopback = desktop client to hub on 127.0.0.1. Tailnet = client on the Mac (hs-mac-mini) to the hub bound to <desktop-ip> (the Mac is no longer used; its folder `~/bp-gpui-perf` was removed). Hub had 20 streaming stand-ins ("load20") or none ("idle"). The hub soak and M1 reruns shared the machine. One run per cell; 100 requests (60 for switch). Renderer `mobile` view protocol, with and without offering `viewDelta`.
 
 | path | request | p50 ms | p95 ms | bytes p50 |
 |---|---|---|---|---|
@@ -157,7 +157,7 @@ Sampling: process-tree `/proc` (RSS, PSS from `smaps_rollup`, private = Private_
 
 ## M0 baselines: JS hub on the store copy (`~/.backplane-gpui-copy`, 1,691,619 events, 1.56 GB log)
 
-Hub `build/gpui/backplane-serve` 0.14.0 on Bun, `BACKPLANE_COPY=1`, fake HOME, stand-in agents only (`BACKPLANE_AGENTS` verified from the hub's own environ), `127.0.0.1`-independent: bound to 100.64.84.41:3830, `--no-tailscale`, in a `systemd-run --user --scope -p MemoryMax=3700M -p MemorySwapMax=0` scope (no raised cap). Machine: desktop, 32 cores. Harness `test/perf/m0_baseline.mjs`, `m0_watch.mjs`; raw `build/gpui/results/perf/m0/` (m0.json, import-samples.jsonl, hub logs). The store copy stays on this machine, out of git, and nothing here prints conversation content: only counts, sizes and times. **Note on method:** these M0 numbers were measured with the hub running directly on `~/.backplane-gpui-copy`, before the coordinator made that copy read-only; the runs appended 7,177 events (my stand-in project, threads and their turns), and the copy was then restored and verified by the coordinator. From now on `m0_baseline.mjs` and `m0_watch.mjs` copy first (`cp --reflink=auto` into `build/gpui/perf-run/m0/home`, `df` must show at least 40 GiB free, 3700M scope) and delete the throwaway copy afterwards; the baseline figures themselves stand.
+Hub `build/gpui/backplane-serve` 0.14.0 on Bun, `BACKPLANE_COPY=1`, fake HOME, stand-in agents only (`BACKPLANE_AGENTS` verified from the hub's own environ), `127.0.0.1`-independent: bound to <desktop-ip>:3830, `--no-tailscale`, in a `systemd-run --user --scope -p MemoryMax=3700M -p MemorySwapMax=0` scope (no raised cap). Machine: desktop, 32 cores. Harness `test/perf/m0_baseline.mjs`, `m0_watch.mjs`; raw `build/gpui/results/perf/m0/` (m0.json, import-samples.jsonl, hub logs). The store copy stays on this machine, out of git, and nothing here prints conversation content: only counts, sizes and times. **Note on method:** these M0 numbers were measured with the hub running directly on `~/.backplane-gpui-copy`, before the coordinator made that copy read-only; the runs appended 7,177 events (my stand-in project, threads and their turns), and the copy was then restored and verified by the coordinator. From now on `m0_baseline.mjs` and `m0_watch.mjs` copy first (`cp --reflink=auto` into `build/gpui/perf-run/m0/home`, `df` must show at least 40 GiB free, 3700M scope) and delete the throwaway copy afterwards; the baseline figures themselves stand.
 
 ### First start (no store.db): the import does NOT fit under 3.7 GiB
 | step | result |
@@ -174,7 +174,7 @@ So the first start of a 1.69M-event log needs more than 3.7 GiB with this JS hub
 - Sidebar holds 504 threads.
 - **20 simulated agents streaming (90 s): the hub does not keep up, so this run is INVALID by the plan's rule** (each stream >= 1 delta/s with longest gap <= 2 s): minimum rate 1.7 deltas/s but longest gap 6.2 s. Hub CPU **97 % of a core (saturated)**, RSS 1202-1526 MB (peak 1583), 40 child processes, delta lag p50 **21.5 s**, p95 38 s, max 40 s (3,637 deltas received, 35/s; on the 20-thread fixture hub the same agents give 165 ms lag at 20 % CPU), ping p50/p95/p99 488 / 772 / 2281 ms (event-driven client). Every Rust milestone is measured against this: the JS hub on a real-shaped 1.7M-event store cannot sustain the 20-agent load.
 
-### Click and popup latency (mobile-renderer view client over loopback to 100.64.84.41; 40 events each; event-driven)
+### Click and popup latency (mobile-renderer view client over loopback to <desktop-ip>; 40 events each; event-driven)
 | action | idle p50 / p95 ms | body p50 | 20 agents p50 / p95 ms | body p50 |
 |---|---|---|---|---|
 | thread switch (`view.open`, my own thread) | 461 / 632 | 329 KB | 560 / 701 | 347 KB |

@@ -112,13 +112,13 @@ On a copy no turn starts unless the person sends one (`COPY-GUARD.md` gate 5): i
 
 ## History: state (Nov 10, prep done)
 
-`bp-hub` is on the tailnet as `boat-hub` (100.103.2.108); `bp-hub.service` is enabled and runs an empty hub (no lease, no link, nothing of
-Bub's); `https://boat-hub.tail9e0cf2.ts.net/healthz` answers `ok` from the desktop over the tailnet (`tailscale serve` 443 -> 127.0.0.1:3797).
+`bp-hub` is on the tailnet as `boat-hub` (<hub-ip>); `bp-hub.service` is enabled and runs an empty hub (no lease, no link, nothing of
+Bub's); `https://boat-hub.<tailnet>.ts.net/healthz` answers `ok` from the desktop over the tailnet (`tailscale serve` 443 -> 127.0.0.1:3797).
 
 ## The ring's URL
 
 `bots/ring.rs` derives a hook's URL from the hub's own `tailscale serve` address, so each hub shows its own (the Boat's has no port:
-`https://boat-hub.tail9e0cf2.ts.net/hook/<id>`). The ring is owned by one hub. At the cutover the hook record and its token move to the Boat
+`https://boat-hub.<tailnet>.ts.net/hook/<id>`). The ring is owned by one hub. At the cutover the hook record and its token move to the Boat
 (the Authorization header is unchanged), the desktop revokes its hook and gets the setting `ring.home` (`{"url","machine"}`), and its Ring page
 (desktop and phones) then shows the owner's URL instead of Set up. The person edits the URL in the Pebble app once and sends the test event.
 Across a move to or from boat-hub the one address stays and lands where the ring is owned: the front door passes a delivery to the owner while the owner is another machine, and the owner takes it itself once the home is there (checked by test on temp hubs: everywhere.py and move.py, before, after, with the desktop stopped and after the move back).
@@ -141,7 +141,7 @@ Moved with one press (Settings, Machines: Move home to boat-hub; `home.move`, ne
 other bots, 13 rooms, memories, routines, mail, the vault, APNs and 91 push registrations, the paired devices (a phone's own token opens
 boat-hub). The desktop's projects stayed. The desktop hub and every client on it show Bub as the uberbot, marked boat-hub, with the bots and
 rooms (far bots, aae1beeca); clients add boat-hub to their hubs by themselves (`hub.offer`, e81cc3b79) and fail over to it. Pushes go from
-boat-hub (an APNs alert answered 200). The ring's one webhook address is `https://boat-hub.tail9e0cf2.ts.net/hook/h1794356011-590786`
+boat-hub (an APNs alert answered 200). The ring's one webhook address is `https://boat-hub.<tailnet>.ts.net/hook/<id>`
 (bots/front.rs: boat-hub is its front door and owns it now; the hook id and token are the ones the desktop made). Every Ring page shows it.
 Back: Machines, Move home back here (`home.move {to:"back"}`). It was rolled back again because boat-hub had no Claude sign-in (since then: sync accounts, Sign in there, and the readiness check that refuses such a move).
 
@@ -181,7 +181,7 @@ the Boat with the vault; the desktop's copy is left unused rather than signed ou
    one service).
 1. `boat-hub.sh tailnet`, then `boat-hub.sh start`: the box hub starts on its empty home as `boat-hub.<tailnet>.ts.net`.
 2. Link the machines: on the box `BACKPLANE_HOME=~/bp/home ~/bp/backplane pair --machine`, on the desktop
-   `backplane pair --join https://boat-hub.tail9e0cf2.ts.net CODE`, then `pair --requests` / `--approve ID` on the box after the check codes match. The desktop offers the uberbot; the box joins it
+   `backplane pair --join https://boat-hub.<tailnet>.ts.net CODE`, then `pair --requests` / `--approve ID` on the box after the check codes match. The desktop offers the uberbot; the box joins it
    (`bots.uber_join`): its replica gets Bub's memory, space, page, persona and routines by sync.
 3. On the box, "Make this the home" (`bots.uber_home`): the box takes the lease one term on; the desktop steps down at the next exchange and
    stops firing Bub's routines; Bub's last 20 entries go ahead of its next message there. Reminders follow (`Ub.fires`).

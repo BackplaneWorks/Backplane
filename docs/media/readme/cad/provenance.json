@@ -180,7 +180,7 @@
       },
       {
         "path": "source/capture-interaction.json",
-        "bytes": 1185,
+        "bytes": 1194,
         "sha256": "53fdda534dd6eee6b7641cf690acbedd6ee4c2e004c216655c92c0ec5f3ed6a0"
       },
       {
@@ -190,12 +190,12 @@
       },
       {
         "path": "source/capture-mech.json",
-        "bytes": 1344,
+        "bytes": 1356,
         "sha256": "c87b90afa863d483929a12955c5ec5ebab5401007515337251e797c312880d12"
       },
       {
         "path": "source/capture-phaser-mesh-limit.json",
-        "bytes": 1354,
+        "bytes": 1366,
         "sha256": "a8cd7ddbda3e1ec30dae9d6490dd008acdb8d05d1c3a4912f1126319225a009b"
       },
       {
@@ -240,12 +240,12 @@
       },
       {
         "path": "source/viewer-show-board.json",
-        "bytes": 206,
+        "bytes": 209,
         "sha256": "1c8735874f6e57720f301f263dc001e3c566ddea365da8f64b0937b3f71ff815"
       },
       {
         "path": "source/viewer-show-mech.json",
-        "bytes": 202,
+        "bytes": 205,
         "sha256": "495396b2d93f7017308bf659fc10a294f935ccc364b8b1d593adb05e6bc242db"
       },
       {
