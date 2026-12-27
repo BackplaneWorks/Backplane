@@ -7310,6 +7310,10 @@ web.media.copy.unsupported = このブラウザではこの種類のファイル
 # ---- thread start: the fetch before a new worktree (GPUI, web, iOS, Android) ----
 thread.fetch.late = {base} の取得に2秒以上かかったため、このスレッドは{age}前に取得した内容から始めます。
 thread.fetch.late.undated = {base} の取得に2秒以上かかったため、このスレッドは最後に取得した内容から始めます。
+review.parts.silent = 部品は未確認です：部品サービスが応答しませんでした（{of}行中{n}行）。製造元が部品を実装する場合にだけ関係します。
+review.parts.busy = 部品は未確認です：部品サービスが混み合っています（{of}行中{n}行）。製造元が部品を実装する場合にだけ関係します。
+review.parts.refused = 部品は未確認です：部品サービスに拒否されました（{of}行中{n}行）。製造元が部品を実装する場合にだけ関係します。
+review.parts.late = 部品は未確認です：部品サービスの応答が間に合いませんでした（{of}行中{n}行）。製造元が部品を実装する場合にだけ関係します。
 # ---- agents start: what the hub says while its agents are not there yet (GPUI, web, iOS, Android) ----
 android.hub.err.agents.late = エージェントはまだ起動中です。少し待ってからもう一度お試しください。
 android.hub.err.agents.down = エージェントが動作していません。ハブを再起動してください。

@@ -7112,6 +7112,10 @@ settings.row.fleet.scope	Backplane and agent CLIs, on this computer and paired m
 web.media.copy.unsupported	This browser cannot copy this file type.	このブラウザではこの種類のファイルをコピーできません。	Este navegador no puede copiar este tipo de archivo.
 thread.fetch.late	Fetching {base} took more than 2 s, so this thread starts from the copy fetched {age} ago.	{base} の取得に2秒以上かかったため、このスレッドは{age}前に取得した内容から始めます。	Obtener {base} tardó más de 2 s, así que este hilo empieza con la copia obtenida hace {age}.
 thread.fetch.late.undated	Fetching {base} took more than 2 s, so this thread starts from the last fetched copy.	{base} の取得に2秒以上かかったため、このスレッドは最後に取得した内容から始めます。	Obtener {base} tardó más de 2 s, así que este hilo empieza con la última copia obtenida.
+review.parts.silent	Parts not checked: the service did not answer, {n} of {of} lines. This matters only if the fab places the parts.	部品は未確認です：部品サービスが応答しませんでした（{of}行中{n}行）。製造元が部品を実装する場合にだけ関係します。	Piezas sin comprobar: el servicio no respondió, {n} de {of} líneas. Solo importa si el fabricante monta las piezas.
+review.parts.busy	Parts not checked: the service is busy, {n} of {of} lines. This matters only if the fab places the parts.	部品は未確認です：部品サービスが混み合っています（{of}行中{n}行）。製造元が部品を実装する場合にだけ関係します。	Piezas sin comprobar: el servicio está ocupado, {n} de {of} líneas. Solo importa si el fabricante monta las piezas.
+review.parts.refused	Parts not checked: the service refused, {n} of {of} lines. This matters only if the fab places the parts.	部品は未確認です：部品サービスに拒否されました（{of}行中{n}行）。製造元が部品を実装する場合にだけ関係します。	Piezas sin comprobar: el servicio rechazó la consulta, {n} de {of} líneas. Solo importa si el fabricante monta las piezas.
+review.parts.late	Parts not checked: the service did not answer in time, {n} of {of} lines. This matters only if the fab places the parts.	部品は未確認です：部品サービスの応答が間に合いませんでした（{of}行中{n}行）。製造元が部品を実装する場合にだけ関係します。	Piezas sin comprobar: el servicio no respondió a tiempo, {n} de {of} líneas. Solo importa si el fabricante monta las piezas.
 android.hub.err.agents.late	The agents are still starting: try again in a moment.	エージェントはまだ起動中です。少し待ってからもう一度お試しください。	Los agentes todavía se están iniciando: inténtalo de nuevo en un momento.
 android.hub.err.agents.down	The agents are not running: restart the hub.	エージェントが動作していません。ハブを再起動してください。	Los agentes no están en marcha: reinicia el hub.
 android.hub.guard.late	The agents are still starting.	エージェントはまだ起動中です。	Los agentes todavía se están iniciando.
@@ -11251,4 +11255,16 @@ gpui.attach.going	Uploading…	アップロード中…	Subiendo…
 
     /// thread.fetch.late.undated = Fetching {base} took more than 2 s, so this thread starts from the last fetched copy.
     static func thread_fetch_late_undated(base: String) -> String { f("thread.fetch.late.undated", ["base": base]) }
+
+    /// review.parts.silent = Parts not checked: the service did not answer, {n} of {of} lines. This matters only if the fab places the parts.
+    static func review_parts_silent(n: String, of: String) -> String { f("review.parts.silent", ["n": n, "of": of]) }
+
+    /// review.parts.busy = Parts not checked: the service is busy, {n} of {of} lines. This matters only if the fab places the parts.
+    static func review_parts_busy(n: String, of: String) -> String { f("review.parts.busy", ["n": n, "of": of]) }
+
+    /// review.parts.refused = Parts not checked: the service refused, {n} of {of} lines. This matters only if the fab places the parts.
+    static func review_parts_refused(n: String, of: String) -> String { f("review.parts.refused", ["n": n, "of": of]) }
+
+    /// review.parts.late = Parts not checked: the service did not answer in time, {n} of {of} lines. This matters only if the fab places the parts.
+    static func review_parts_late(n: String, of: String) -> String { f("review.parts.late", ["n": n, "of": of]) }
 }

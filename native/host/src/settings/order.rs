@@ -154,6 +154,8 @@ async fn review(cwd: &str, a: &Value) -> (bool, Value) {
         // under the fingerprint of what the run looked at: a save since then leaves the record stale
         let mut rec = review_rec(sv(&a, "fingerprint"), &a, now); let current = review_state(&fp, &rec) == "current";
         rec["rev"] = a["rev"].clone(); // the files its DRC and ERC were of
+        // the BOM lines the parts service left open (said when the gate passes; whom that was said to stays while the design is the same)
+        if a["parts"].is_object() { rec["parts"] = a["parts"].clone(); let old = review_read(&cwd); if old["fingerprint"] == rec["fingerprint"] && old["told"].is_array() { rec["told"] = old["told"].clone() } }
         match review_write(&cwd, &rec) { Ok(()) => { let mut out = json!({"recorded":true,"verdict":rec["verdict"]}); if !current { out["current"] = json!(false); out["note"] = json!(CHANGED_SINCE) } (true, out) }, Err(_) => fail("the review could not be written") }
     }).await;
     r.unwrap_or_else(|_| fail("the review could not be read"))
@@ -178,9 +180,11 @@ async fn record(ag: &Arc<Agents>, cwd: &str, a: &Value) -> (bool, Value) {
     if cwd.is_empty() { return fail("this thread has no folder") }
     let root = std::path::PathBuf::from(cwd);
     let r2 = root.clone();
-    let run = match tokio::task::spawn_blocking(move || crate::review::current(&r2)).await.ok().flatten() { Some(v) => v, None => match crate::review::run(&ag.hub, &root, "order").await { Ok(v) => v, Err(e) => return fail(&format!("the design review could not run: {e}")) } };
+    // one kept with parts unanswered asks for those again, and for nothing else
+    let kept = match tokio::task::spawn_blocking(move || crate::review::current(&r2)).await.ok().flatten() { Some(v) if v["parts"].is_object() => crate::review::parts_again(&ag.hub, &root, &v).await, v => v };
+    let run = match kept { Some(v) => v, None => match crate::review::run(&ag.hub, &root, "order").await { Ok(v) => v, Err(e) => return fail(&format!("the design review could not run: {e}")) } };
     let merged = merge_record(&run, a);
-    let (ok, mut out) = review(cwd, &json!({"action": "record", "fingerprint": run["fingerprint"], "rev": run["rev"], "verdict": merged["verdict"], "summary": merged["summary"], "issues": merged["issues"]})).await;
+    let (ok, mut out) = review(cwd, &json!({"action": "record", "fingerprint": run["fingerprint"], "rev": run["rev"], "parts": run["parts"], "verdict": merged["verdict"], "summary": merged["summary"], "issues": merged["issues"]})).await;
     if ok {
         let (r3, notes, run2) = (root.clone(), sv(a, "summary").to_string(), run.clone());
         let _ = tokio::task::spawn_blocking(move || std::fs::write(r3.join(".backplane/review.md"), crate::review::md(&run2, &notes))).await;
@@ -216,13 +220,26 @@ pub fn gate_said(kind: u8) -> &'static str {
         _ => "The current review found issues: Backplane posted them in this thread and asked the person \"Fix them first\" or \"Order anyway\". Don't repeat them. End your turn now; their answer comes as their next message.",
     }
 }
+/// The passed review's line about parts not checked, the first time this thread's gate passes on it: which threads were told is kept with the
+/// record, so a second look at the same design says nothing and a changed one is said anew.
+async fn parts_told(cwd: &str, thread: &str) -> Option<String> {
+    let (cwd, thread) = (std::path::PathBuf::from(cwd), thread.to_string());
+    tokio::task::spawn_blocking(move || {
+        let mut rec = review_read(&cwd); let line = crate::review::parts_line(&rec);
+        let mut told: Vec<Value> = rec["told"].as_array().cloned().unwrap_or_default();
+        if line.is_empty() || told.iter().any(|t| *t == json!(thread)) { return None }
+        told.push(json!(thread)); rec["told"] = json!(told); review_write(&cwd, &rec).ok()?; Some(line)
+    }).await.ok().flatten()
+}
 /// Od.gate.go then Hub.order.gate: the gate is the hub's: it tells the person where the review stands and asks, so an agent cannot skip it.
 async fn gate(ag: &Arc<Agents>, thread: &str, cwd: &str) -> (bool, Value) {
     let (ok, said) = review(cwd, &json!({"action":"check"})).await;
     if !ok { return (ok, said) }
     let kind = gate_kind(&said);
     match kind {
-        0 => {}
+        0 => if let Some(line) = parts_told(cwd, thread).await {
+            ag.commit_events(vec![json!({"$":"ActivityLogged","thread":thread,"act":hub_id("a", now_s(), ag.seq_n()),"tone":"warn","kind":"order","summary":line,"at":now_s()})]).await
+        },
         1 => open_ask(ag, thread, "order_ask", gate_ask(&said), "Review for manufacturing\nOrder without a review", vec![]).await,
         _ => { let now = now_s(); let post = json!({"$":"MessagePosted","thread":thread,"msg":format!("gate:{}", hub_id("q", now, ag.seq_n())),"role":"assistant","text":gate_md(&said),"at":now});
             open_ask(ag, thread, "order_ask", GATE_FIX_Q, "Fix them first\nOrder anyway", vec![post]).await }

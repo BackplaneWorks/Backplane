@@ -69,5 +69,8 @@ export function trs(english: string): string {
   }
   const late = /^Fetching (.+?) took more than 2 s, so this thread starts from the (?:copy fetched (.+?) ago|last fetched copy)\.$/.exec(english);
   if (late) return late[2] ? t("thread.fetch.late", english, { base: late[1], age: late[2] }) : t("thread.fetch.late.undated", english, { base: late[1] });
+  const parts = /^Parts not checked: (.+?), (\d+) of (\d+) lines\. This matters only if the fab places the parts\.$/.exec(english);
+  const why = parts && ({ "the service did not answer": "silent", "the service is busy": "busy", "the service refused": "refused", "the service did not answer in time": "late" } as Record<string, string>)[parts[1]];
+  if (parts && why) return t(`review.parts.${why}`, english, { n: parts[2], of: parts[3] });
   return english;
 }

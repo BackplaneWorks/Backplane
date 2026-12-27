@@ -27,6 +27,11 @@ the tool's answer: "must change", "should", "note".
   review and its other checks run meanwhile: it waits for them up to 20 s from its start (longer only while those checks still run), less
   when lookups are paused by a rate limit, two calls in a row failed, or nothing at all was heard for 8 s. They go on behind it, and what
   comes later is there for the next review; one within a minute also has the time the early stop left. The hub log says how many lines stayed without an answer.
+  So does the review, beside its verdict ("Parts not checked: the service did not answer, 11 of 11 lines. This matters only if the fab places
+  the parts."; also: is busy, refused, did not answer in time): in `parts` {open, of, why} of the run, in the Fab panel, over the Checks list, `review.md`, the
+  tool's answer (`parts_not_checked`), and once in a buy thread when its gate passes. Rigid boards only, not one whose fab file says it comes
+  bare, and nothing when the person turned the parts search off. It is no finding: verdict, counts, `not_run` and the order stay as they are.
+  A kept order review with such lines is recorded again by asking for the parts alone; DRC, ERC and the rest of it stand.
 - `outputs`: the newest Gerber set in `mfg/`: every copper layer of the board, the outline, both masks, the drill files, and their smallest
   tools against the fab's smallest hole (laser files against the microvia minimum). A full or order review also exports the saved board
   again and compares it with the set (review/fresh.rs): copper, masks and outline layer by layer (dates left out; a layer is known by its

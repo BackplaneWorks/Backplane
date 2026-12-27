@@ -372,6 +372,15 @@ mod tests {
             assert_eq!((c.translate_to(dated, l).as_deref(), c.translate_to(undated, l).as_deref()), (Some(a), Some(b)));
         }
     }
+    #[test] fn parts_a_review_could_not_check_are_said_in_each_language() {
+        let c = cat();
+        for (why, ja, es) in [("the service did not answer", "部品サービスが応答しませんでした", "el servicio no respondió"), ("the service is busy", "部品サービスが混み合っています", "el servicio está ocupado"),
+            ("the service refused", "部品サービスに拒否されました", "el servicio rechazó la consulta"), ("the service did not answer in time", "部品サービスの応答が間に合いませんでした", "el servicio no respondió a tiempo")] {
+            let line = format!("Parts not checked: {why}, 11 of 12 lines. This matters only if the fab places the parts.");
+            assert_eq!(c.translate_to(&line, Lang::Ja).as_deref(), Some(format!("部品は未確認です：{ja}（12行中11行）。製造元が部品を実装する場合にだけ関係します。").as_str()));
+            assert_eq!(c.translate_to(&line, Lang::Es).as_deref(), Some(format!("Piezas sin comprobar: {es}, 11 de 12 líneas. Solo importa si el fabricante monta las piezas.").as_str()));
+        }
+    }
     /// The release check: every English message has a Japanese and Spanish one with the same arguments, and no translation is left over.
     #[test] fn every_key_has_a_japanese_and_spanish_entry_and_the_same_arguments() {
         let en = entries(EN_MSG);

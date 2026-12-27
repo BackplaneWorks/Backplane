@@ -407,7 +407,19 @@ fn review_case(case: &str) {
             let v = read("design-review.json"); assert_eq!(drc(&v), ["VER_two"]);
             let pending = v["skipped"].as_array().unwrap().iter().any(|s| s == "BOM stock: lookup pending for U1");
             let asked = std::fs::read_to_string(tmp.join("parts")).unwrap(); let n = |k: &str| asked.lines().filter(|l| *l == k).count();
-            if case == "silent" { assert!(pending, "{}", v["skipped"]); assert!(took < Duration::from_secs(20), "{took:?}"); assert_eq!(n("jlc_get_part"), 0) }
+            if case == "silent" { assert!(pending, "{}", v["skipped"]); assert!(took < Duration::from_secs(20), "{took:?}"); assert_eq!(n("jlc_get_part"), 0);
+                // an order goes on as with any passed review, told once of the parts
+                const LINE: &str = "Parts not checked: the service did not answer, 1 of 1 lines. This matters only if the fab places the parts.";
+                let v = { review("order").await; read("design-review.json") }; assert_eq!((&v["verdict"], &v["not_run"], &v["parts"]), (&json!("ok"), &json!([]), &json!({"open": 1, "of": 1, "why": "silent"})), "{v}");
+                let (drcs, all) = (runs("pcb drc"), runs("")); let from = len(&r.hub).await;
+                let out = record().await; assert_eq!(out["verdict"], "ok", "{out}"); assert_eq!((runs("pcb drc"), runs("")), (drcs, all), "only the parts were asked for again"); assert_eq!(check().await["state"], "current");
+                assert!(std::fs::read_to_string(d.join(".backplane/review.md")).unwrap().contains(LINE));
+                let told = || async { log_from(&r.hub, from).await.iter().filter(|e| is(e, "ActivityLogged") && e["summary"] == LINE).count() };
+                assert_eq!(told().await, 0); for _ in 0..2 { assert!(gate().await.contains("current and passed")); assert_eq!(told().await, 1) }
+                assert!(!log_from(&r.hub, from).await.iter().any(|e| is(e, "AskOpened")), "nothing is asked");
+                // recorded again with nothing new: the thread was told
+                record().await; gate().await; assert_eq!(told().await, 1);
+            }
             // the service answered only once the DRC had begun: a review that waited for it first had none of its answer
             else { assert!(!pending, "{}", v["skipped"]); assert!(v["findings"].as_array().unwrap().iter().any(|f| f["rule"] == "bom_stock_low"), "3 in stock: {}", v["findings"]); assert_eq!(n("jlc_get_part"), 1, "{asked}") }
         }

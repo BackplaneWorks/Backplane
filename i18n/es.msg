@@ -7287,6 +7287,10 @@ web.media.copy.unsupported = Este navegador no puede copiar este tipo de archivo
 # ---- thread start: the fetch before a new worktree (GPUI, web, iOS, Android) ----
 thread.fetch.late = Obtener {base} tardó más de 2 s, así que este hilo empieza con la copia obtenida hace {age}.
 thread.fetch.late.undated = Obtener {base} tardó más de 2 s, así que este hilo empieza con la última copia obtenida.
+review.parts.silent = Piezas sin comprobar: el servicio no respondió, {n} de {of} líneas. Solo importa si el fabricante monta las piezas.
+review.parts.busy = Piezas sin comprobar: el servicio está ocupado, {n} de {of} líneas. Solo importa si el fabricante monta las piezas.
+review.parts.refused = Piezas sin comprobar: el servicio rechazó la consulta, {n} de {of} líneas. Solo importa si el fabricante monta las piezas.
+review.parts.late = Piezas sin comprobar: el servicio no respondió a tiempo, {n} de {of} líneas. Solo importa si el fabricante monta las piezas.
 # ---- agents start: what the hub says while its agents are not there yet (GPUI, web, iOS, Android) ----
 android.hub.err.agents.late = Los agentes todavía se están iniciando: inténtalo de nuevo en un momento.
 android.hub.err.agents.down = Los agentes no están en marcha: reinicia el hub.
