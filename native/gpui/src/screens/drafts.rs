@@ -239,7 +239,7 @@ mod tests {
                 hubpick::act(a, hubpick::Act::Use(key.clone()), cx);
                 assert_eq!(a.hubs[0].key, key);
                 assert!(a.input.read(cx).content.is_empty(), "carried text crossed hubs");
-                assert!(!a.on_refused_list && a.screens.pending_draft.is_none());
+                assert!(a.screens.pending_draft.is_none());
                 assert_eq!(load(&source.join("gpui-drafts.json"))["t1"], "see [Image 1] here"); // i18n-ok: test
                 assert!(!a.drafts.contains_key("t1"));
                 a.input.update(cx, |i, cx| i.set("fresh".into(), cx)); // i18n-ok: test
@@ -251,7 +251,7 @@ mod tests {
                 a.to_list("new", cx);
                 hubpick::act(a, hubpick::Act::Use(hubs::LOCAL.into()), cx);
                 assert_eq!(a.data["thread"]["id"], "t1");
-                assert!(a.input.read(cx).content.is_empty() && !a.on_refused_list);
+                assert!(a.input.read(cx).content.is_empty());
                 a.receive(Event::Using(None), cx);
                 a.receive(picture("t2"), cx);
                 assert_eq!(a.input.read(cx).content.to_string(), "other draft"); // i18n-ok: test
@@ -259,16 +259,93 @@ mod tests {
                 // Automatic failover and return have no preceding picker action.
                 a.to_list("t2", cx);
                 a.receive(Event::Using(Some(key)), cx);
-                assert!(a.input.read(cx).content.is_empty() && !a.on_refused_list);
+                assert!(a.input.read(cx).content.is_empty());
                 a.receive(picture("blank"), cx);
                 assert!(a.input.read(cx).content.is_empty());
                 a.input.update(cx, |i, cx| i.set("away".into(), cx)); // i18n-ok: test
                 a.to_list("blank", cx);
                 a.receive(Event::Using(None), cx);
-                assert!(a.input.read(cx).content.is_empty() && !a.on_refused_list);
+                assert!(a.input.read(cx).content.is_empty());
                 a.input.update(cx, |i, cx| i.set("back".into(), cx)); // i18n-ok: test
                 a.receive(picture("t2"), cx);
                 assert_eq!(a.input.read(cx).content.to_string(), "back"); // i18n-ok: test
+
+                // The person edits the words on the list, then leaves it each way there is. Every way is tried before the test fails.
+                let (marked, left, edited) = ("see [Image 1] here", "see here", "see here, and more"); // i18n-ok: test
+                let refuse = |a: &mut crate::Backplane, id: &str, text: &str, cx: &mut gpui::Context<crate::Backplane>| {
+                    let shown = serde_json::json!({"shown": {"thread": {"id": id, "entries": [], "attaching": [{"path": "/a.png", "image": true}]}}});
+                    a.receive(Event::Picture(shown, Default::default()), cx);
+                    a.input.update(cx, |i, cx| i.set(marked.into(), cx));
+                    a.to_list(id, cx);
+                    assert!(a.selected.is_empty());
+                    assert_eq!(a.input.read(cx).content.to_string(), left);
+                    a.input.update(cx, |i, cx| i.set(text.into(), cx));
+                };
+                let field = |a: &crate::Backplane, cx: &gpui::Context<crate::Backplane>| a.input.read(cx).content.to_string();
+                let file = source.join("gpui-drafts.json");
+                let kept = |a: &crate::Backplane, id: &str, text: &str| {
+                    a.screens.drafts.flush();
+                    a.drafts.get(id).is_some_and(|d| d == text) && load(&file).get(id).is_some_and(|d| d == text)
+                };
+                let key = hubs::Hub::remote(remote).key;
+                let mut lost = Vec::new();
+
+                refuse(a, "e-failover", edited, cx);
+                a.receive(Event::Using(Some(key.clone())), cx);
+                if field(a, cx) != edited { lost.push("failover"); } // i18n-ok: test
+                refuse(a, "e-return", edited, cx);
+                a.receive(Event::Using(None), cx);
+                if field(a, cx) != edited { lost.push("return"); } // i18n-ok: test
+
+                a.drafts.insert("own".into(), "own draft".into()); // i18n-ok: test
+                for (id, to, own, way) in [("e-link", "own", "own draft", "link"), ("e-link-blank", "none", "", "link to a blank thread")] { // i18n-ok: test
+                    refuse(a, id, edited, cx);
+                    a.receive(picture(to), cx);
+                    assert_eq!((a.selected.as_str(), field(a, cx).as_str()), (to, own));
+                    if !kept(a, id, edited) { lost.push(way); }
+                }
+                for (id, to, own, way) in [("e-row", "own", "own draft", "sidebar"), ("e-row-blank", "none", "", "sidebar to a blank thread")] { // i18n-ok: test
+                    refuse(a, id, edited, cx);
+                    a.select_id(to.into(), cx);
+                    assert_eq!((a.selected.as_str(), field(a, cx).as_str()), (to, own));
+                    if !kept(a, id, edited) { lost.push(way); }
+                }
+
+                refuse(a, "e-picker", edited, cx);
+                hubpick::act(a, hubpick::Act::Use(key), cx);
+                a.receive(Event::Using(None), cx);
+                a.receive(picture("new"), cx);
+                if field(a, cx) != edited { lost.push("picker"); } // i18n-ok: test
+                hubpick::act(a, hubpick::Act::Use(hubs::LOCAL.into()), cx);
+                a.receive(Event::Using(None), cx);
+
+                refuse(a, "e-page", edited, cx);
+                a.open_project("p1".into(), cx);
+                assert!(field(a, cx).is_empty(), "the page's box is its own");
+                if !kept(a, "e-page", edited) { lost.push("project page"); } // i18n-ok: test
+                a.project_page = None;
+
+                // Typed and still there: on disk, as in a thread, for a window that is closed now.
+                refuse(a, "e-quit", edited, cx);
+                a.draft_changed(edited);
+                if !kept(a, "e-quit", edited) { lost.push("closing the window"); } // i18n-ok: test
+                // Typed back to what was left, or emptied (as Send does): the saved original counts again, with its mark.
+                a.draft_changed(left);
+                assert!(kept(a, "e-quit", marked));
+                a.draft_changed(edited);
+                a.input.update(cx, |i, cx| i.set(String::new(), cx));
+                a.select_id("own".into(), cx);
+                assert!(kept(a, "e-quit", marked));
+                assert_eq!(field(a, cx), "own draft"); // i18n-ok: test
+
+                // Not touched: the original stays under its thread, by a link and by the sidebar.
+                refuse(a, "u-link", left, cx);
+                a.receive(picture("none"), cx);
+                assert!(field(a, cx).is_empty() && kept(a, "u-link", marked));
+                refuse(a, "u-row", left, cx);
+                a.select_id("own".into(), cx);
+                assert!(field(a, cx) == "own draft" && kept(a, "u-row", marked)); // i18n-ok: test
+                assert!(lost.is_empty(), "edited list text lost: {}", lost.join(", "));
             }).unwrap();
             std::process::exit(0);
         });
