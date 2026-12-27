@@ -194,6 +194,7 @@ impl Backplane {
         if s == "Hub is opening its log…" { self.screens.hubbar.snapshot = false; } // i18n-ok: protocol status
         if s != "Connected" {
             self.remote_disconnected();
+            screens::accounts::gateway_lost(self);
             // the uploads' ends are told to the next connection (attach_ends.rs), so their batches stay
             self.screens.attacher.removing.clear();
         }
@@ -401,7 +402,7 @@ impl Backplane {
             Event::Data("approval-cards", v) => { approval_cards_view::set_cards_data(&v); cx.notify(); }
             Event::Data("approval-decide", v) => { approval_cards_view::apply_decide_reply(&v); cx.notify(); }
             Event::Data("layout-refusal", v) => screens::tile_menu::refused(self, &v, cx),
-            Event::Data(tag,v)=>if tag=="enterprise-changed" {screens::enterprise::changed(self)} else if tag=="enterprise" {screens::enterprise::got(self,v,cx)} else if tag=="google-changed" {screens::google::changed(self)} else if tag=="google" {screens::google::got(self,v,cx)} else if tag=="acct-moveall" {screens::accounts::moved(self,&v)} else if tag==screens::usage_chart::TAG {screens::usage_chart::got(self,v,cx)} else {screens::accounts::got(self,v,cx)},
+            Event::Data(tag,v)=>if tag=="enterprise-changed" {screens::enterprise::changed(self)} else if tag=="enterprise" {screens::enterprise::got(self,v,cx)} else if tag=="google-changed" {screens::google::changed(self)} else if tag=="google" {screens::google::got(self,v,cx)} else if tag=="acct-moveall" {screens::accounts::moved(self,&v)} else if tag==screens::accounts::GATEWAY_TAG {screens::accounts::gateway_got(self,v,cx)} else if tag==screens::usage_chart::TAG {screens::usage_chart::got(self,v,cx)} else {screens::accounts::got(self,v,cx)},
             Event::Voice(f)=>self.voice_frame(f,cx),
             Event::Rpc("voice",ok,why)=>{if !ok{self.error=why;}},
             // the first message of a thread a page's Send made: refused, the text comes back (never merged) and the error shows; taken, it is done
@@ -485,7 +486,7 @@ impl Backplane {
             Event::Older(cursor,page)=>self.older_landed(cursor,page,cx),
             // a hub that said it is restarting: the strip says so, calmly, in place of the red disconnect line, and any in-flight send queues for reconnect
             Event::Restarting(t)=>{eprintln!("GPUI_LOG {}",serde_json::json!({"restarting":t}));screens::hubbar::restarting(&mut self.screens.hubbar,&t);self.screens.unsent.lost();self.screens.unsent_rooms.lost();self.room_posts_changed(cx);self.sync_unsent_bubbles();},
-            Event::Error(e)=>{if self.workspace() == screens::hubbar::Workspace::Loaded{self.error=e;}self.screens.unsent.lost();self.screens.settings_ui.in_flight.clear();self.sent_back(cx);self.screens.unsent_rooms.lost();self.room_posts_changed(cx);self.sync_unsent_bubbles();},
+            Event::Error(e)=>{if self.workspace() == screens::hubbar::Workspace::Loaded{self.error=e;}self.screens.unsent.lost();self.screens.settings_ui.in_flight.clear();screens::accounts::gateway_lost(self);self.sent_back(cx);self.screens.unsent_rooms.lost();self.room_posts_changed(cx);self.sync_unsent_bubbles();},
             Event::Unpaired=>screens::pair::revoked(self,cx),
             // a refused view leaves no page to wait for: the pressed tab gives way at once, and the window says why
             // while Settings is open the refusal is a press of its own (a Pair, a Save): said there, not left on the thread's line for after it shuts
