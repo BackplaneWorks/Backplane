@@ -373,12 +373,12 @@ export function mountBrowserPane(
     }
   }
 
-  function runOp(op: string, extra: Record<string, unknown> = {}, onOk?: () => void): void {
+  function runOp(op: import("../methods").Sent<"browser">["op"], extra: Record<string, unknown> = {}, onOk?: () => void): void {
     void queue.enqueue(async () => {
       if (!alive) return;
       setError("");
       try {
-        await api.hub.rpc("browser", { thread: threadId, op, ...extra });
+        await api.hub.rpc("browser", { thread: threadId, op, ...extra } as import("../methods").Sent<"browser"> & Record<string, unknown>);
         if (!alive) return;
         onOk?.();
         // Renew the hub's 2500 ms screencast lease on interaction (zero idle polling when stationary).

@@ -3,6 +3,7 @@
 import { JsonPatch } from "./jsonPatch";
 import { RawInflater } from "./inflate";
 import { DEV_PROFILE, devRecord } from "./dev-profile";
+import type { Call } from "./methods";
 import type { NoProviderNotice } from "./provider-notice";
 
 export interface HomeMoving {
@@ -200,6 +201,8 @@ export class HubClient {
     return () => { this.binaryListeners.delete(fn); };
   }
 
+  /** Only the requests of methods.ts, which the hub's tests hold against what a browser may send. */
+  public rpc<T = Record<string, unknown>>(...call: Call): Promise<T>;
   public rpc<T = Record<string, unknown>>(method: string, params: Record<string, unknown> = {}, timeoutMs = 20_000): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {

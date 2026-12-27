@@ -2,6 +2,7 @@
 // Matches docs/MANAGEMENT.md, DataMgmt.kt, and native/gpui/src/screens/mgmt*.rs.
 // All tab order, badges, counts, and rows come from the hub's `mgmt.*` and `kicad.checks.*`
 // info frames; clicking a tab calls `mgmt.panel { project, toggle }` and opens the panel.
+import type { Family } from "./methods";
 import { t, trs } from "./i18n";
 import { kicadIcon, kicadLabel, type KicadIconName } from "./viewers/kicad-icons";
 import {
@@ -1321,7 +1322,7 @@ export class MgmtStrip {
       return wrap;
     }
 
-    const sendPlan = (method: string, params: Record<string, unknown>): void => {
+    const sendPlan = (method: Family<"plan">, params: Record<string, unknown>): void => {
       const gen = this.watchGen;
       const proj = this.project;
       this.planStatus = "";

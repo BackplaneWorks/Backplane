@@ -352,6 +352,10 @@ pub fn authorize_with_enterprise(
 }
 
 #[cfg(test)]
+#[path = "webpolicy_web_tests.rs"]
+mod web_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     fn allowed(m: &str, p: &Value) -> bool { matches!(policy(m, p), Policy::Passive | Policy::Activity) }

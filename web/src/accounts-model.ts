@@ -2,6 +2,7 @@
 // The hub runs each sign-in itself and keeps the credential; this page is given a link, a device code, and a box for the code or address the
 // provider's page ends on (data/1 `accounts.page`, `account.view`, `account.act`; native/host/src/settings/accounts_phone.rs words every row).
 // Pure: what a hub answer means and what the page does next. accounts.ts draws it.
+import type { Sent } from "./methods";
 
 export type Tone = "ok" | "warn" | "bad" | "dim" | "";
 
@@ -202,7 +203,7 @@ export function ended(before: AccountView | null, after: AccountView | null): bo
   return before?.signin?.busy === true && after?.signin?.busy !== true;
 }
 
-export type ActParams = Record<string, string>;
+export type ActParams = Record<string, string> & Sent<"account.act">;
 
 /** Add an account of a provider group: the hub names it and starts its sign-in at once. */
 export function addRequest(provider: string): ActParams {
@@ -211,7 +212,8 @@ export function addRequest(provider: string): ActParams {
 
 /** A press of one of the hub's buttons for an account. */
 export function actRequest(a: Pick<AccountView, "id" | "provider">, action: string): ActParams {
-  return { profile: a.id, provider: a.provider, action };
+  // the hub sends a browser only the buttons it may press (data/ext.rs `for_browser`)
+  return { profile: a.id, provider: a.provider, action: action as ActParams["action"] };
 }
 
 /** The code or address typed in the box, sent once. null: nothing to send. */

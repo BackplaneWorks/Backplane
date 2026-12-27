@@ -93,7 +93,7 @@ export interface SendMessageContext {
   tryAgain(signal: AbortSignal): Promise<boolean>;
   /** The message is in the thread; `entry` when the hub answered with it. */
   delivered(m: OutgoingMessage, entry?: EntryItem): void;
-  rpc<T>(method: string, params: Record<string, unknown>): Promise<T>;
+  rpc<T>(method: "message.send", params: Record<string, unknown>): Promise<T>;
   refreshQueue(threadId: string): void;
   composer: SendMessageComposer;
   /** The draft of a thread that is not open, when it has none. */

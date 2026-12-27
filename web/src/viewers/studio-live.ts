@@ -89,7 +89,7 @@ export function liveStudio(parent: HTMLElement, hub: HubClient, thread: string, 
   let dead = false, session = "", seen = 0, sending = false, opened = false;
   let onUnavailable = () => {};
   const queue: Move[] = [];
-  const request = (action: string, extra: Record<string, unknown> = {}, wait?: number) =>
+  const request = (action: import("../methods").Sent<"sexcrandr.pane">["action"], extra: Record<string, unknown> = {}, wait?: number) =>
     hub.rpc<Reply>("sexcrandr.pane", { action, thread, pcb, ...extra }, wait);
 
   async function pump() {

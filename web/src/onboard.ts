@@ -1,6 +1,7 @@
 // Hub-driven Onboarding Overlay for Backplane Web UI.
 // 1:1 visual, copy, and state parity with native/gpui/src/screens/onboard.rs.
 // Driven exclusively by the hub presenter (`onboard.view` / `onboard.act` with `{ web: true }`).
+import type { Family } from "./methods";
 import { renderCloudCostCard, type CloudVmCostCardView } from "./cloud-cost-card";
 import { getLocale, t, trs } from "./i18n";
 import {
@@ -944,7 +945,7 @@ export class OnboardOverlay {
   private tour: OnboardTour | null = null;
   private resumeBanner: OnboardResumeBanner | null = null;
   private wantOpen = false;
-  private rpc: (method: string, params: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  private rpc: (method: Family<"onboard">, params: Record<string, unknown>) => Promise<Record<string, unknown>>;
   private onClose: (land: OnboardLandTarget | null) => void;
   private onOpenAccounts: () => void;
   private onResumeChange?: (resume: OnboardResumeBanner | null) => void;
@@ -952,7 +953,7 @@ export class OnboardOverlay {
   private keyHandler: (ev: KeyboardEvent) => void;
 
   constructor(opts: {
-    rpc: (method: string, params: Record<string, unknown>) => Promise<Record<string, unknown>>;
+    rpc: (method: Family<"onboard">, params: Record<string, unknown>) => Promise<Record<string, unknown>>;
     onClose: (land: OnboardLandTarget | null) => void;
     onOpenAccounts: () => void;
     onResumeChange?: (resume: OnboardResumeBanner | null) => void;
