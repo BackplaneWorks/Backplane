@@ -262,8 +262,8 @@ async fn turn(hub: &Arc<Hub>, text: &str) -> Vec<Value> {
             "GetDocumentModifiedState" => json!({"ok": true, "message": {"state": "DMS_MODIFIED"}}),
             _ => json!({"ok": true, "message": {}}) });
     } });
-    // a second for a look, then the answer
-    let slow = |l: &std::path::Path| { let quiet = silence(&l.to_string_lossy()); std::thread::spawn(move || { std::thread::sleep(Duration::from_secs(1)); drop(quiet) }) };
+    // a second for the look at the name, then the answer; the folder itself answers at once, or that wait alone would have the name ready in time
+    let slow = |l: &std::path::Path| { let quiet = silence(&l.join("board.kicad_pro").to_string_lossy()); std::thread::spawn(move || { std::thread::sleep(Duration::from_secs(1)); drop(quiet) }) };
     let pcb = link.join("board.kicad_pcb").to_string_lossy().into_owned(); let one = slow(&link);
     let (_, res) = ag.tool_kicad_edit(T1, &json!({"path": pcb, "ops": [{"delete": {"kind": "track", "net": "GND"}}], "check": false, "show": false})).await; one.join().unwrap();
     let seen = asked.lock().unwrap().clone(); assert!(seen.iter().any(|s| s == "DeleteItems"), "the edit is made in the open KiCad: {seen:?} {res}");
