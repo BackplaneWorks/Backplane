@@ -11,6 +11,7 @@ mod delta;
 mod json_budget;
 mod hub;
 mod reconnect;
+mod presses;
 mod i18n;
 #[cfg(test)]
 mod i18n_scan;

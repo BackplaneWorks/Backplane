@@ -1,4 +1,4 @@
-use crate::{delta,wire};
+use crate::{delta,presses,wire};
 use anyhow::{ensure, Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -239,7 +239,7 @@ impl View {
         self.target=t.clone();
         for (k,v) in left["drafts"].as_object().into_iter().flatten() {self.session["drafts"][k]=v.clone();}
         // the hub keeps the list of files per connection: this new one is told of them, as after a line that dropped
-        for end in left["ends"].as_array().into_iter().flatten().filter_map(Value::as_str) {self.ends.waits(end,false);}
+        for end in left["ends"].as_array().into_iter().flatten().filter_map(Value::as_str) {self.ends.waits(end);}
         self.ends.lost(&self.session);
         // (a bot's target names the bot; the saved session has the thread of its chat)
         if let Some(id)=t["id"].as_str().filter(|_|t["kind"]!="bot"||self.session["sel"]=="") {self.session["sel"]=json!(id);}
@@ -1051,6 +1051,43 @@ impl View {
             assert_eq!(pictures[2], Value::Null, "listed: the hub's word counts again"); // i18n-ok: test
         });
     }
+    /// Two lines break before the view is open, a third right after the presses were written to it: they go in the order they were pressed, once.
+    #[test] fn presses_wait_over_broken_lines_and_go_once() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let tok = TempToken::new("presses");
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port(); let srv_hub = format!("http://127.0.0.1:{port}");
+            let server = tokio::spawn(async move {
+                let mut all: Vec<Vec<String>> = vec![];
+                for (opens, last) in [(false, ""), (false, ""), (true, "three"), (true, "four")] {
+                    let (tcp, _) = listener.accept().await.unwrap(); let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap(); let mut got = vec![];
+                    ws.send(Message::Text(json!({"t":"view","version":1,"renderer":"mobile","generation":"1","epoch":"e1"}).to_string().into())).await.unwrap();
+                    loop {
+                        let req = next_req(&mut ws).await.unwrap();
+                        match req["m"].as_str().unwrap_or("") {
+                            "view.open" if opens => ws.send(view_reply(&req, &srv_hub, json!({"thread": {"id": "t1"}}))).await.unwrap(),
+                            "view.open" => break,
+                            "view.action" => { got.push(req["p"]["action"].as_str().unwrap().to_string()); if got.last().unwrap() == last { break } }
+                            _ => {}
+                        }
+                    }
+                    all.push(got); // (and the line breaks, with no answer to what was written)
+                }
+                all
+            });
+            let mut cfg = test_config(); cfg.hub = format!("ws://127.0.0.1:{port}"); cfg.token_file = tok.0.clone();
+            let mut v = View::fresh(&cfg); let mut queued = VecDeque::new();
+            let (cmd_tx, mut cmd_rx) = mpsc::channel(32); let (ev_tx, _ev_rx) = async_channel::unbounded();
+            for pressed in ["one", "two", "three", "four"] {
+                cmd_tx.send(Command::Action(pressed.into(), String::new())).await.unwrap();
+                let end = tokio::time::timeout(Duration::from_secs(10), session(&cfg, &mut cmd_rx, &mut queued, &ev_tx, &mut v, None)).await.unwrap();
+                assert!(end.is_err(), "the hub hung up"); // i18n-ok: test
+                v.reset_connection();
+            }
+            assert_eq!(server.await.unwrap(), [vec![], vec![], vec!["one", "two", "three"], vec!["four"]]); // i18n-ok: test
+        });
+    }
     /// A restart that did not come about (another window is open, the program could not be started): the window lives on, and its list with it.
     #[test] fn a_window_that_did_not_end_after_all_goes_on_keeping_its_list() {
         use crate::screens::waiting_files as files;
@@ -1466,22 +1503,7 @@ async fn backoff_wait(
                     queued.retain(|c| matches!(c, Command::Went(_))); // whose files they were is known until the switch
                     return Some(SessionEnd::Switch(ws, token_file, paired));
                 }
-                Some(c @ (Command::Draft(_) | Command::DraftAt(_, _))) => {
-                    if matches!(queued.back(), Some(Command::Draft(_) | Command::DraftAt(_, _))) {
-                        *queued.back_mut().unwrap() = c;
-                    } else {
-                        if queued.len() >= 256 {
-                            if let Some(i) = queued.iter().position(|c| matches!(c, Command::Draft(_) | Command::DraftAt(_, _))) { queued.remove(i); } else { queued.pop_front(); }
-                        }
-                        queued.push_back(c);
-                    }
-                }
-                Some(other) => {
-                    if queued.len() >= 256 {
-                        if let Some(i) = queued.iter().position(|c| matches!(c, Command::Draft(_) | Command::DraftAt(_, _))) { queued.remove(i); } else { queued.pop_front(); }
-                    }
-                    queued.push_back(other);
-                }
+                Some(c) => { let _ = presses::hold(queued, c); }
                 None => return Some(SessionEnd::Quit),
             }
         }
@@ -1685,8 +1707,6 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
     // must not take its document path along to a replacement connection.
     let pdf_generation = rpc_id();
     let mut pdf_page = None;
-    // Commands that require an open `view_id` (Send, Page) wait here while `view.open` is in flight instead of aborting the session.
-    let mut wait_view: VecDeque<Command> = VecDeque::new();
     loop {
         if let Some(files)=v.files_changed() {let _=events.send(Event::Data("files",files)).await;}
         if announce {
@@ -1700,13 +1720,17 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
             if !v.view_id.is_empty() {
                 if let Some(path) = v.ends.stale(&v.session) { return Some(Command::Action("detach".into(), path)); }
                 if let Some(end) = v.ends.due() { return Some(Command::Action("attach-end".into(), end)); }
-                if !v.ends.telling() { if let Some(c) = wait_view.pop_front() { return Some(c); } }
             }
-            if let Some(c)=queued.pop_front() { Some(c) } else { commands.recv().await }
+            let line=presses::Line {open:!v.view_id.is_empty(),opening:v.pending.values().any(|(_,_,m)|m=="view.open"),telling:v.ends.telling()};
+            loop {
+                if let Some(c)=presses::next(queued,line) {return Some(c);}
+                let c=commands.recv().await?;
+                let _=presses::hold(queued,c);
+            }
         }, if !v.greeting.is_null()=>{
             let Some(command)=command else{return Ok(SessionEnd::Quit)};
             if let Command::Sleep(s)=&command {anyhow::bail!("net_sleep:{s}");}
-            if let Command::SwitchHub(ws,token_file,paired)=command {wait_view.clear();return Ok(SessionEnd::Switch(ws,token_file,paired));}
+            if let Command::SwitchHub(ws,token_file,paired)=command {return Ok(SessionEnd::Switch(ws,token_file,paired));}
             prof_only!{if let Some((name,awaits))=crate::devprof::interaction_of(&command){crate::devprof::sent(name,awaits);}}
             if matches!(command,Command::Moved) {continue} // the answer to a move that a choice of the person overtook
             let mut request=match command {
@@ -1726,21 +1750,15 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                 Command::Ask(m,p,tag)=>{static ASK:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(1<<31);let id=ASK.fetch_add(1,std::sync::atomic::Ordering::Relaxed);insert_bounded(&mut v.asks,64,id,tag);json!({"id":id,"m":m,"p":p})},
                 Command::Sub(key)=>{v.session["sub"]=json!(key);if v.view_id.is_empty(){continue;}v.request("view.update",json!({}))},
                 Command::Select(id)=>{let id=unqualify(&id);v.want_pages.clear();v.target=json!({"kind":"thread","id":id});v.session["sel"]=json!(id);v.session["sub"]=json!("");if let Some(m)=v.session["drafts"].as_object_mut(){m.remove(&format!("@caret:{id}"));}v.view_id.clear();v.request("view.open",json!({}))},
-                Command::Went(paths)=>{use crate::screens::attach_ends::named;v.ends.went(&paths);wait_view.retain(|c|!matches!(c,Command::Action(a,end) if a=="attach-end"&&named(end).is_some_and(|(_,p)|paths.contains(&p))));continue;},
-                Command::Send(text)=>{if v.view_id.is_empty()||v.ends.telling(){if wait_view.len()<64{wait_view.push_back(Command::Send(text));}continue;}if text.len()>wire::TEXT_MAX {let _=events.send(Event::Refused(crate::i18n::t("gpui.hub.text.long"))).await;continue;}let id=v.draft_key();v.session["drafts"][id]=json!(text);let req=v.request("view.action",json!({"action":"send","value":""}));if let Some(rid)=req["id"].as_u64(){insert_bounded_set(&mut v.send_reqs,64,rid);}req},
+                Command::Went(paths)=>{use crate::screens::attach_ends::named;v.ends.went(&paths);queued.retain(|c|!matches!(c,Command::Action(a,end) if a=="attach-end"&&named(end).is_some_and(|(_,p)|paths.contains(&p))));continue;},
+                Command::Send(text)=>{if text.len()>wire::TEXT_MAX {let _=events.send(Event::Refused(crate::i18n::t("gpui.hub.text.long"))).await;continue;}let id=v.draft_key();v.session["drafts"][id]=json!(text);let req=v.request("view.action",json!({"action":"send","value":""}));if let Some(rid)=req["id"].as_u64(){insert_bounded_set(&mut v.send_reqs,64,rid);}req},
                 // typed while the view is not open (reconnecting): kept in the session the next view.open carries; a view.action now would name no view (STALE_VIEW)
                 Command::Draft(text)=>{let caret=text.len();let (text,caret)=View::told_draft(text,caret);let id=v.draft_key();if !id.is_empty(){v.session["drafts"][format!("@caret:{id}")]=json!(caret.to_string());}v.session["drafts"][id]=json!(text);if v.view_id.is_empty(){continue;}v.draft(text)},
                 Command::DraftAt(text,caret)=>{let (text,caret)=View::told_draft(text,caret);let id=v.draft_key();if !id.is_empty(){v.session["drafts"][format!("@caret:{id}")]=json!(caret.to_string());}v.session["drafts"][id]=json!(text);if v.view_id.is_empty(){continue;}v.draft(text)},
-                Command::Fold { value, blocks, pages } => {
-                    if v.view_id.is_empty() {
-                        if wait_view.len()<64 { wait_view.push_back(Command::Fold { value, blocks, pages }); }
-                        continue;
-                    }
-                    v.fold(value, blocks, pages)
-                },
+                Command::Fold { value, blocks, pages } => v.fold(value, blocks, pages),
                 Command::History(cursor)=>{if v.view_id.is_empty()||!v.pending.is_empty()||v.paging.is_some(){v.queue_page(cursor);continue;}v.page(&cursor)},
-                Command::Page(value)=>{if v.view_id.is_empty(){if wait_view.len()<64{wait_view.push_back(Command::Page(value));}continue;}v.request("view.action",json!({"action":"native-sidebar-page","value":value}))},
-                Command::Action(action,value)=>{let end=action=="attach-end";if v.view_id.is_empty(){let room=wait_view.len()<64;if end {v.ends.waits(&value,room);}if room{wait_view.push_back(Command::Action(action,value));}continue;}if end {v.ends.sent(&value,v.next+1);}if action.starts_with("row-")||action.starts_with("delete")||action.starts_with("rename")||action=="link-open"{eprintln!("GPUI_LOG {{\"action\":{},\"value\":{}}}",Value::String(action.clone()),Value::String(value.chars().take(80).collect()));}let detach=action=="detach";let req=v.request("view.action",json!({"action":action,"value":&value}));if detach {let was=crate::screens::attach_ends::taken_off(&mut v.session,&value);v.ends.detached(value,was);}req},
+                Command::Page(value)=>v.request("view.action",json!({"action":"native-sidebar-page","value":value})),
+                Command::Action(action,value)=>{let end=action=="attach-end";if end&&v.view_id.is_empty() {v.ends.waits(&value);continue;}if end {v.ends.sent(&value,v.next+1);}if action.starts_with("row-")||action.starts_with("delete")||action.starts_with("rename")||action=="link-open"{eprintln!("GPUI_LOG {{\"action\":{},\"value\":{}}}",Value::String(action.clone()),Value::String(value.chars().take(80).collect()));}let detach=action=="detach";let req=v.request("view.action",json!({"action":action,"value":&value}));if detach {let was=crate::screens::attach_ends::taken_off(&mut v.session,&value);v.ends.detached(value,was);}req},
             };
             with_places(&mut request);
             sink.send(Message::Binary(wire::encode(&request).into())).await?;

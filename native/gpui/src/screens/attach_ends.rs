@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 /// More than a person attaches; past it the oldest are given up.
 const MOST: usize = 256;
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum At { /** in the queue of commands */ Queued, /** as this request */ Sent(u64), /** goes as soon as a view is open */ Due }
+enum At { /** as this request */ Sent(u64), /** goes as soon as a view is open */ Due }
 struct End { thread: String, path: String, value: String, at: At, refused: bool }
 #[derive(Default)]
 pub struct Ends(Vec<End>, /** went with a message, or were taken off: a late answer can still list one, and it is not told again for that. With how often the hub was told to take it off */ Vec<(String, u8)>);
@@ -32,8 +32,8 @@ impl Ends {
         if self.0.len() >= MOST { self.0.remove(0); }
         self.0.push(End { thread, path, value: value.into(), at, refused: false });
     }
-    /// It waits for a view, in the queue when that had room.
-    pub fn waits(&mut self, value: &str, queued: bool) { self.put(value, if queued { At::Queued } else { At::Due }); }
+    /// It waits for a view.
+    pub fn waits(&mut self, value: &str) { self.put(value, At::Due); }
     pub fn sent(&mut self, value: &str, request: u64) { self.put(value, At::Sent(request)); }
     /// The files `paths` went with a message that is on the window's own list: from here on they wait nowhere.
     pub fn went(&mut self, paths: &[String]) {
@@ -54,7 +54,7 @@ impl Ends {
         if let Some((_, n)) = self.1.iter_mut().find(|(w, _)| *w == path) { *n = n.saturating_add(1); } else if was { self.went(&[path]); }
     }
     /// One is on its way or about to be: a message sent now could go without its file.
-    pub fn telling(&self) -> bool { self.0.iter().any(|e| e.at != At::Queued) }
+    pub fn telling(&self) -> bool { !self.0.is_empty() }
     /// The next one to tell.
     pub fn due(&self) -> Option<String> { self.0.iter().find(|e| e.at == At::Due).map(|e| e.value.clone()) }
     /// The hub answered `request`. Some(None): it did not take an end, which is told once more. Some(path): nor then, it is given up.
@@ -131,7 +131,7 @@ mod tests {
     #[test] fn a_lost_connection_tells_the_next_one_what_was_listed_and_what_was_not_answered() {
         let mut e = Ends::default();
         e.sent(&end("/answered"), 1); assert!(e.answered(1, true).is_none());
-        e.sent(&end("/unanswered"), 2); e.waits(&end("/queued"), true); assert!(e.due().is_none() && e.telling());
+        e.sent(&end("/unanswered"), 2); e.waits(&end("/queued")); assert!(e.telling());
         e.lost(&json!({"drafts": {"@att:t1": "/answered\n", "@att:t2": "", "t1": "/no"}}));
         assert_eq!(e.open(), ["/answered", "/unanswered", "/queued"], "in the order they were attached");
         for (n, p) in ["/answered", "/unanswered", "/queued"].iter().enumerate() {
@@ -139,11 +139,11 @@ mod tests {
             e.sent(&v, 10 + n as u64); assert!(e.answered(10 + n as u64, true).is_none());
         }
         assert!(e.due().is_none() && e.open().is_empty());
-        e.waits(&end("/queued"), true); assert!(!e.telling(), "its own turn in the queue is not held up");
+        e.waits(&end("/queued")); assert!(e.telling() && e.due().is_some(), "told as soon as there is a view, and a message waits for it");
     }
     #[test] fn what_waits_is_listed_once_by_thread() {
         let mut e = Ends::default(); assert_eq!(e.above(&json!({})), json!({}));
-        e.waits(&end("/a"), true); e.sent(&end("/new"), 1);
+        e.waits(&end("/a")); e.sent(&end("/new"), 1);
         let s = json!({"drafts": {"@att:t1": "/b\n/a", "@att:t2": "", "@att:room:r1": "x.png", "t1": "words"}});
         assert_eq!(e.above(&s), json!({"t1": ["/b", "/a", "/new"], "room:r1": ["x.png"]}));
         e.went(&["/a".into(), "/b".into()]); assert_eq!(e.above(&s), json!({"t1": ["/new"], "room:r1": ["x.png"]}), "with a message, whatever the hub still lists");
