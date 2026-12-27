@@ -64,6 +64,8 @@ pub async fn fill(hub: &crate::hub::Hub, th: &str, mut xs: Vec<One>, over: bool)
     }
     xs.retain(|o| !old.contains(&o.id) && !(over && !o.kept && left.contains(&o.id))); xs
 }
+/// The list with one more of Backplane's own words that stand in no thread: they go with whatever starts the next turn, and start none.
+pub fn plus(v: &str, id: String, text: String) -> String { let mut xs = read(v); xs.push(One { id, by: "Backplane".into(), text, ..Default::default() }); show(xs.iter()) }
 /// Whether a thread's agent is owed something a turn may still be started for.
 pub fn owed(v: &str) -> bool { let xs = read(v); !xs.is_empty() && xs.iter().any(|o| o.n < TRIES) }
 

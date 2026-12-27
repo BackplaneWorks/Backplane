@@ -83,3 +83,21 @@ async fn on(name: &str, standin: &str, log: &str) -> (Arc<Hub>, Arc<Agents>, cra
     let (hub, ag, sd) = on("gv-bg2", NOTES, &log).await; let t = text(&lines_at_least(&sd, 1).await[0]);
     assert_eq!((t.matches("Rail widths").count(), t.matches("measure the rails").count(), t.matches(world::CARRY_TEXT).count()), (1, 1, 1), "{t}"); assert_eq!(bg_rows(&log_from(&hub, 0).await).as_deref(), Some("")); ag.shutdown();
 }
+
+/// A thread that does not go on after the restart, at rest or cut: nothing starts, a second restart adds nothing, and the person's next message brings what was stopped, once.
+#[tokio::test(flavor = "multi_thread")] async fn stopped_background_work_waits_for_the_persons_next_message() {
+    let off = ev(json!({"$":"SettingSet","key":"restart.continue","value":"off","at":1700000099})); let all = |ev: Vec<Value>| -> String { ev.iter().map(|e| format!("{e}\n")).collect() };
+    for (i, st) in ["completed", "running"].into_iter().enumerate() {
+        let (hub, ag, sd) = on(&format!("gv-rest{i}a"), NOTES, &(off.clone() + &msg("m1", "measure the rails", None) + &turn("running") + BG_ROW + &if st == "running" { String::new() } else { turn(st) })).await;
+        let log = all(log_from(&hub, 0).await); assert!(user_lines(&sd).is_empty()); ag.shutdown(); let log: String = log.lines().skip_while(|l| !l.contains("\"restart.continue\"")).map(|l| format!("{l}\n")).collect();
+        let (hub, ag, sd) = on(&format!("gv-rest{i}b"), NOTES, &log).await; tokio::time::sleep(Duration::from_millis(400)).await; assert!(user_lines(&sd).is_empty(), "{st}: nothing starts by itself");
+        assert_eq!(bg_rows(&log_from(&hub, 0).await).as_deref(), Some(""), "{st}"); assert_eq!(given::read(&ag.world().await.setting(&key())).len(), 1, "{st}");
+        rpc(&hub, "turn.start", json!({"thread":T1,"text":"good morning"})).await; let t = text(&lines_at_least(&sd, 1).await[0]);
+        assert!(t.matches("- shell b1: Rail widths").count() == 1 && t.ends_with("good morning"), "{st}: {t}"); ag.shutdown();
+    }
+}
+/// An archived thread is owed nothing: its rows go, and no note waits.
+#[tokio::test(flavor = "multi_thread")] async fn an_archived_threads_background_work_leaves_no_note() {
+    let (hub, ag, _sd) = on("gv-arch", NOTES, &(turn("completed") + BG_ROW + &ev(json!({"$":"ThreadArchived","id":T1,"archived":true,"at":1700000101})))).await;
+    assert_eq!(bg_rows(&log_from(&hub, 0).await).as_deref(), Some("")); assert_eq!(ag.world().await.setting(&key()), ""); ag.shutdown();
+}
