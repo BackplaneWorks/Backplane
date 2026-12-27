@@ -107,7 +107,7 @@ pub fn body(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
     if !running { list = list.children(parts_row(s(rv, "parts_line"), light, "mgmt:fab:parts")) }
     // the DRC rules
     let (words, button) = drc_words(s(&d["drc"], "state"));
-    let mut drc = div().flex_shrink_0().flex().items_center().gap_2().px_2().h(crate::scale::tpx(28.)).border_b_1().border_color(c("line"))
+    let mut drc = div().flex_shrink_0().flex().items_center().gap_2().px_2().py_0p5().min_h(crate::scale::tpx(28.)).border_b_1().border_color(c("line"))
         .child(div().flex_1().min_w_0().text_color(c(if button.is_some() { "warn" } else { "dim" })).child(trs(words)));
     if let Some(b) = button { drc = drc.child(btn(cx, light, "mgmt:fab:drc".into(), b, |a, cx| press(a, "drc", "", cx))) }
     list = list.child(drc);
