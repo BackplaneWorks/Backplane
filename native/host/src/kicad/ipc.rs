@@ -1762,6 +1762,7 @@ async fn run_scoped(hub: &Arc<Hub>, thread: Option<&str>, path: &str, ty: &str, 
     let msg = if msg.is_object() { msg } else { json!({}) }; // KIpc.msg: a missing message is {}
     let routed = super::canonical::route(path); let path = &routed; // main's copy, whichever thread named it
     let pro = pro_of(path);
+    super::embed::known_name(&pro).await?;
     // the GUI KiCad is starting (or closing) for this project: no headless KiCad is started for it meanwhile, it would take the project's
     // lock first (KiCad's "File Open Warning" outside the pane, the release check's stall). One already running serves on until it is
     // retired (an agent's commit there finishes and is saved); else this waits for the editor and goes to it, or says to retry

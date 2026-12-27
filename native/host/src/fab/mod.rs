@@ -67,6 +67,7 @@ pub fn drc_plan(root: &Path, p: &Profile, c: &project::Choice) -> Option<(PathBu
     let text = std::fs::read_to_string(&dru).unwrap_or_default();
     let mut plan = drc::plan(p, c, &rules, &text);
     // an open KiCad that places new rules first takes the whole fab section ahead of the person's rules (drc::Plan.insert_first)
+    crate::files::kicad::canonical::exact_name(&pro); // (this reads the project's files anyway)
     plan.insert_first = crate::files::kicad::embed::gui_route(&pro).map_or(false, |r| r.caps.iter().any(|c| c == "rules-insert-position"));
     Some((dru, plan))
 }
@@ -87,6 +88,7 @@ pub async fn act(hub: &Arc<Hub>, thread: &str, project: &str, a: &Value) -> Resu
 /// Answers what was done ({"via": "kicad"|"file", "left_out": [...]}).
 pub async fn write_rules(dru: &Path, pro: &str, pcb: &str, plan: &drc::Plan) -> Result<Value, String> {
     if crate::copy::on() { return Err(crate::copy::HOME_ONLY.into()) }
+    crate::files::kicad::embed::known_name(pro).await?;
     if let Some(route) = crate::files::kicad::embed::gui_route(pro).filter(|r| r.caps.iter().any(|c| c == "rules-merge")) {
         let text = std::fs::read_to_string(dru).unwrap_or_default();
         let (mut msg, left) = drc::edit_message(&text, plan);

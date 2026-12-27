@@ -2375,6 +2375,13 @@ struct ResolvedProject {
 
 /// The canonical .kicad_pro for a project path (a .kicad_pro, .kicad_pcb, .kicad_sch or the project's folder).
 pub fn resolve_pro(raw_path: &str) -> Result<String, String> { resolve_project(raw_path, "").map(|r| r.pro) }
+/// Before a write, or anything that decides whether to write around an open KiCad: `pro`'s name as the disk has it now, so that `gui_route` and all that is kept
+/// under a project's name are exact after it. It waits for a slow folder; one that does not answer is refused in words, never written around.
+pub async fn known_name(pro: &str) -> Result<(), String> {
+    if pro.is_empty() { return Ok(()) }
+    let p = pro.to_string();
+    crate::files::reach::apart(super::canonical::folder_of(pro), move || async move { super::canonical::exact_name(&p); }).await.map_err(|s| s.to_string())
+}
 /// `resolve_pro` for a request: it looks at a dozen files, so the folder is asked first and the looks are made on a thread that may wait (files/reach.rs).
 pub async fn resolve_pro_apart(raw_path: &str) -> Result<String, String> {
     let raw = raw_path.to_string();
@@ -5314,6 +5321,7 @@ impl RpcHandler for EmbedRpc {
                 Ok(r) => r,
                 Err(why) => return err_reply(id, &why),
             };
+            if let Err(why) = known_name(&resolved.pro).await { return err_reply(id, &why) } // (what the session is kept under from here on)
             if !super::known_root(hub, &resolved.root, "").await {
                 return err_reply(id, &format!("{} is not in a project this hub knows", resolved.pro));
             }

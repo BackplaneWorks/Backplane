@@ -772,6 +772,7 @@ pub async fn update(hub: &Arc<Hub>, pcb: &str, base: Option<u64>, ops: &[Value])
     let ops = &rest[..];
     let norm_ops = normalize_person_ops_checked(ops)?;
     let pro = crate::files::kicad::project::read(&Path::new(pcb).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default()).pro;
+    crate::files::kicad::embed::known_name(&pro).await?;
     if let Some(r) = crate::files::kicad::embed::gui_route(&pro) {
         let needs_holes = norm_ops.iter().any(|n| n.preserve_holes);
         let live_plan = if needs_holes {
@@ -825,6 +826,7 @@ pub async fn approve(hub: &Arc<Hub>, pcb: &str, layer: &str, ids: &[String], yes
     }
     let msg = json!({"board": spec(pcb), "layer": layer, "ids": ids, "approve": yes});
     let pro = crate::files::kicad::project::read(&Path::new(pcb).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default()).pro;
+    crate::files::kicad::embed::known_name(&pro).await?;
     let o = match crate::files::kicad::embed::gui_route(&pro) {
         Some(r) => {
             // For bulk approval on a live KiCad board, pass explicit pending IDs so KiCad
@@ -982,6 +984,7 @@ pub async fn seed_save(hub: &Arc<Hub>, pcb: &str, redo: bool) -> Result<Value, S
     let mut body = seed.clone();
     if let Some(m) = body.as_object_mut() { m.remove("placements"); m.remove("seed"); m.remove("revision"); }
     let pro = crate::files::kicad::project::read(&Path::new(pcb).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default()).pro;
+    crate::files::kicad::embed::known_name(&pro).await?;
     let n = |k: &str| seed[k].as_array().map_or(0, Vec::len);
     let said = json!({"corridors": n("corridors"), "planes": n("planes"), "placements": n("placements")});
     if crate::files::kicad::embed::gui_route(&pro).is_some() {

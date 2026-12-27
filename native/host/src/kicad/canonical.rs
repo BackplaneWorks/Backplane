@@ -226,39 +226,54 @@ pub fn same_file(p: &str) -> String {
 pub fn folder_of(p: &str) -> &str {
     if [".kicad_pro", ".kicad_pcb", ".kicad_sch"].iter().any(|x| p.ends_with(x)) { std::path::Path::new(p).parent().and_then(|d| d.to_str()).unwrap_or(p) } else { p }
 }
+/// The names `name_of` and `exact_name` found, by the path asked.
+#[derive(Default)]
+struct Name { real: Option<String>, at: Option<std::time::Instant>, asking: Option<std::time::Instant> }
+type Names = std::collections::HashMap<String, Name>;
+static NAMES: std::sync::Mutex<Option<Names>> = std::sync::Mutex::new(None);
+static NAMED: std::sync::Condvar = std::sync::Condvar::new();
+fn names() -> std::sync::MutexGuard<'static, Option<Names>> { NAMES.lock().unwrap_or_else(|e| e.into_inner()) }
+/// How long a name counts as today's.
+const NAME_FRESH: std::time::Duration = std::time::Duration::from_secs(2);
 /// `same_file` for looking something up under a file's name (an open KiCad, its unsaved state): asked every second for each open board, often by a hub worker, so it
-/// does not wait for the disk. The last answer is the name while a new one is fetched on a thread of its own, one at a time for a path and every two seconds at
-/// most; a drive that is away or slow keeps the name it had. Only a path never seen is waited for, a quarter of a second, and then goes by the name it was given.
+/// waits a quarter of a second at most. A name older than two seconds is looked for anew on a thread of its own, one look at a time for a path, and waited for from
+/// that look's beginning: where the disk answers this is `same_file`, and while a drive is away it costs that wait once. Past it the last name found is the
+/// answer, or the path itself where none ever was: whoever goes on to write calls `exact_name` first (embed.rs `known_name`).
 /// A lock's name is `same_file` itself: two writers must never have two names.
 pub fn name_of(p: &str) -> String {
-    use std::{collections::HashMap, sync::{Condvar, Mutex}, time::{Duration, Instant}};
-    #[derive(Default)]
-    struct Name { real: Option<String>, at: Option<Instant>, asking: Option<Instant> }
-    static NAMES: Mutex<Option<HashMap<String, Name>>> = Mutex::new(None);
-    static TOLD: Condvar = Condvar::new();
-    struct End(String, Option<String>);
-    impl Drop for End { fn drop(&mut self) {
-        if let Some(n) = NAMES.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).get_mut(&self.0) { n.asking = None; n.at = Some(Instant::now()); if self.1.is_some() { n.real = self.1.take() } }
-        TOLD.notify_all();
-    } }
-    let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
-    let m = names.get_or_insert_with(Default::default);
-    if m.len() > 1024 && !m.contains_key(p) { m.retain(|_, n| n.asking.is_some()) }
+    let mut all = names();
+    let now = std::time::Instant::now();
+    let m = all.get_or_insert_with(Default::default);
+    if m.len() > 4096 && !m.contains_key(p) { m.retain(|_, n| n.asking.is_some() || n.at.is_some_and(|t| now.duration_since(t).as_secs() < 3600)) }
     let n = m.entry(p.to_string()).or_default();
-    let now = Instant::now();
-    if n.asking.is_none() && n.at.is_none_or(|t| now.duration_since(t) > Duration::from_secs(2)) {
+    if n.asking.is_none() && n.at.is_none_or(|t| now.duration_since(t) > NAME_FRESH) {
         n.asking = Some(now);
-        let mut end = End(p.to_string(), None);
-        // (a thread that cannot start drops `end`, which takes the lock: not under it)
-        drop(names);
-        let _ = std::thread::Builder::new().name("file-name".into()).stack_size(256 << 10).spawn(move || { #[cfg(test)] crate::files::reach::tests::held_in(&end.0); end.1 = Some(same_file(&end.0)); });
-        names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+        drop(all); // (a thread that cannot start drops `end`, which takes the lock)
+        let mut end = Asked(p.to_string(), None);
+        let _ = std::thread::Builder::new().name("file-name".into()).stack_size(256 << 10).spawn(move || end.1 = Some(looked(&end.0)));
+        all = names();
     }
     loop {
-        let Some(n) = names.as_ref().and_then(|m| m.get(p)) else { return p.to_string() };
-        if let Some(r) = &n.real { return r.clone() }
-        let Some(left) = n.asking.and_then(|t| crate::files::reach::GLANCE.checked_sub(t.elapsed())).filter(|d| !d.is_zero()) else { return p.to_string() };
-        names = TOLD.wait_timeout(names, left).unwrap_or_else(|e| e.into_inner()).0;
+        let Some(n) = all.as_ref().and_then(|m| m.get(p)) else { return p.to_string() };
+        let left = n.asking.and_then(|t| crate::files::reach::GLANCE.checked_sub(t.elapsed())).filter(|d| !d.is_zero());
+        let Some(left) = left else { return n.real.clone().unwrap_or_else(|| p.to_string()) };
+        all = NAMED.wait_timeout(all, left).unwrap_or_else(|e| e.into_inner()).0;
+    }
+}
+/// The name of `p` as the disk has it now, however long that takes, and from now on what `name_of` falls back on: on a thread that may wait.
+pub fn exact_name(p: &str) -> String {
+    let real = looked(p);
+    let mut all = names(); let n = all.get_or_insert_with(Default::default).entry(p.to_string()).or_default();
+    n.real = Some(real.clone()); n.at = Some(std::time::Instant::now());
+    real
+}
+fn looked(p: &str) -> String { #[cfg(test)] crate::files::reach::tests::held_in(p); same_file(p) }
+/// The end of `name_of`'s look, however it ends.
+struct Asked(String, Option<String>);
+impl Drop for Asked {
+    fn drop(&mut self) {
+        if let Some(n) = names().get_or_insert_with(Default::default).get_mut(&self.0) { n.asking = None; n.at = Some(std::time::Instant::now()); if self.1.is_some() { n.real = self.1.take() } }
+        NAMED.notify_all();
     }
 }
 /// Windows: the spelling every comparison of one document shares. canonicalize answers `\\?\C:\...` (and `\\?\UNC\srv\...`) with the folders' real names, while a
