@@ -484,7 +484,7 @@ impl View {
         v.session=json!({"sel":"t3","info":{"fold:1":"1"},"drafts":{"t1":long,"t2":long,"t3":"mine","@caret:t3":"4","@lang":"en","@view:t1":"board","@intent.draft:t1":long,"@intent.draft:t3":"goal"}});
         let r=v.request("view.update",json!({}));
         assert_eq!(r["p"]["session"],json!({"sel":"t3","info":{"fold:1":"1"},"drafts":{"t3":"mine","@caret:t3":"4","@lang":"en","@view:t1":"board","@intent.draft:t3":"goal"}}));
-        assert_eq!(v.session["drafts"]["t1"].as_str().unwrap().len(),250_000,"the window's own session is as it was");
+        assert_eq!(v.session["drafts"]["t1"].as_str().unwrap().len(),250_000,"the window's own session is as it was"); // i18n-ok: test
         // the list, with a thread on show
         v.target=json!({"kind":"recent","id":""});assert_eq!(v.request("view.update",json!({}))["p"]["session"]["drafts"]["t3"],"mine");
     }
@@ -497,8 +497,8 @@ impl View {
         for lit in read.split('"').skip(1).step_by(2).filter(|l|l.starts_with('@')) {
             match lit.split_once(":{") {Some((k,_))=>threads.push(format!("{k}:")),None if !lit.contains('{')=>fixed.push(lit.to_string()),None=>{}}
         }
-        for k in ["@lang","@desktop.browser","@draft.bound","@view.at"] {assert!(fixed.iter().any(|f|f==k),"{k}: {fixed:?}");}
-        for k in ["@caret:","@sch:","@split.sheet:","@intent.edit:","@intent.draft:","@view:","@view.layout:","@view.mem:","@mech.part:"] {assert!(threads.iter().any(|f|f==k),"{k}: {threads:?}");}
+        for k in ["@lang","@desktop.browser","@draft.bound","@view.at"] {assert!(fixed.iter().any(|f|f==k),"{k}: {fixed:?}");} // i18n-ok: test
+        for k in ["@caret:","@sch:","@split.sheet:","@intent.edit:","@intent.draft:","@view:","@view.layout:","@view.mem:","@mech.part:"] {assert!(threads.iter().any(|f|f==k),"{k}: {threads:?}");} // i18n-ok: test
         let mut v=View::fresh(&test_config());v.target=json!({"kind":"thread","id":"t3"});
         let mut d=serde_json::Map::new();
         for k in &fixed {d.insert(k.clone(),json!("v"));}
@@ -540,7 +540,7 @@ impl View {
             let (cmd_tx, mut cmd_rx) = mpsc::channel(32); let (ev_tx, ev_rx) = async_channel::unbounded(); let mut queued = VecDeque::new();
             let sess = tokio::spawn(async move { session(&cfg, &mut cmd_rx, &mut queued, &ev_tx, &mut v, None).await });
             next_picture(&ev_rx).await;
-            let mb = "a pasted log line\n".repeat(60_000);
+            let mb = "a pasted log line\n".repeat(60_000); // i18n-ok: test
             cmd_tx.send(Command::DraftAt(mb.clone(), 5)).await.unwrap();
             cmd_tx.send(Command::Ask("turn.start".into(), json!({"thread":"t1","text":mb}), 21)).await.unwrap();
             cmd_tx.send(Command::Send(mb.clone())).await.unwrap();
@@ -550,14 +550,14 @@ impl View {
             while !(large && refused && taken) {
                 match tokio::time::timeout(Duration::from_secs(20), ev_rx.recv()).await.unwrap().unwrap() {
                     Event::Answer(21, r) => { assert_eq!((r["ok"].as_bool(), r["error"]["code"].as_str()), (Some(false), Some("TOO_LARGE"))); large = true; }
-                    Event::Answer(22, r) => { assert_eq!(r["ok"], true, "a text within the limit arrives"); taken = true; }
+                    Event::Answer(22, r) => { assert_eq!(r["ok"], true, "a text within the limit arrives"); taken = true; } // i18n-ok: test
                     Event::Refused(_) => refused = true,
                     _ => {}
                 }
             }
             drop(cmd_tx);
-            assert!(matches!(sess.await.unwrap().unwrap(), SessionEnd::Quit), "still the first connection");
-            assert_eq!(server.await.unwrap(), [0, wire::DRAFT_MAX], "the hub hears of no text it could not take");
+            assert!(matches!(sess.await.unwrap().unwrap(), SessionEnd::Quit), "still the first connection"); // i18n-ok: test
+            assert_eq!(server.await.unwrap(), [0, wire::DRAFT_MAX], "the hub hears of no text it could not take"); // i18n-ok: test
         });
     }
     #[test] fn session_delta_error_on_view_page_recovers_older_on_and_draws_subsequent_updates() {
@@ -905,7 +905,7 @@ impl View {
     /// The page on show is followed again on every new connection: the session goes out without the marks of the one that ended (@view.at is what the hub goes by).
     #[test] fn a_new_connection_does_not_say_it_follows_what_the_last_one_did() {
         let mut v = View::fresh(&test_config());
-        v.session["drafts"] = json!({"@view:t1":"board","@view.on":"t1","@view.at":"0|/p|","t1":"typed"}); // i18n-ok: test
+        v.session["sel"] = json!("t1"); v.session["drafts"] = json!({"@view:t1":"board","@view.on":"t1","@view.at":"0|/p|","t1":"typed"}); // i18n-ok: test
         let sent = |v: &mut View| v.request("view.open", json!({}))["p"]["session"]["drafts"].clone(); // i18n-ok: test
         assert_eq!(sent(&mut v)["@view.on"], "t1"); // i18n-ok: test
         v.reset_connection();
