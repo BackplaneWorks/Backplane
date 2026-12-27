@@ -32,10 +32,11 @@ small_first() { q a 13000 4; await +a; q b 13000 0.1; sleep 1.5; q c 3000 0.1; a
 not_for_ever() { q a 13000 5; await +a; q b 13000 1 BQ_PASS_SECS=2; sleep 3; q c 3000 0.1 BQ_PASS_SECS=2; await -c; case "$(got)" in "+a -a +b "*) ;; *) fail "still passed: $(got)";; esac; }
 main_first() { q a 13000 3; await +a; q main 16000 0.5 BQ_MAIN=1; sleep 0.7; q c 13000 0.1; q e 3000 0.1; await -c; await -e
   case "$(got)" in "+a -a +main "*) ;; *) fail "not main after a: $(got)";; esac; case "$(got)" in *"+main -main"*|*"+main +e"*) ;; *) fail "beside main: $(got)";; esac; }
-# a job of an older worktree says no weight: its command line does
-older() { local w=$root/r/.backplane/worktrees/w/native/host; mkdir -p "$w"; printf '#!/bin/sh\nsleep 3\necho -old >> "$BUILD_LOCK_DIR/order"\n' > "$root/cargo-q"; chmod +x "$root/cargo-q"
+# a job of an older worktree says no weight: its command line does (where /proc/locks names no holders it counts as the heaviest: `unknown`)
+older() { ( exec 6> "$d/probe"; flock -n 6; grep -q "FLOCK.*:$(stat -c %i "$d/probe") " /proc/locks ) || { echo "build_memory: older: no lock is listed in /proc/locks here: left out"; return 0; }
+  local w=$root/r/.backplane/worktrees/w/native/host; mkdir -p "$w"; printf '#!/bin/sh\nsleep 3\necho -old >> "$BUILD_LOCK_DIR/order"\n' > "$root/cargo-q"; chmod +x "$root/cargo-q"
   ( cd "$w"; BUILD_LOCK_DIR=$d exec flock -n -E 200 -o "$d/slot.0" "$root/cargo-q" test --locked ) & pids+=($!); sleep 0.5
-  q b 13000 0.1; q c 4000 0.1; await -b; is "+c -c -old +b -b"; grep -q 'beside a hub test of w (17.6 GB)' "$d/b.log" || fail "what it is beside is not said"; }
+  q b 13000 0.1; q c 4000 0.1; await -b; is "+c -c -old +b -b"; grep -q 'beside a hub test of w (13.0 GB)' "$d/b.log" || fail "what it is beside is not said"; }
 # and one that cannot be read counts as the heaviest (the process that took the lock is gone); what a dead job left does not count
 unknown() { echo "100 1999999999.5 a dead job" > "$d/job.1"; ( exec 9> "$d/slot.1"; flock -n 9; sleep 3; echo -old >> "$d/order" ) & pids+=($!); sleep 0.5
   q b 9000 0.1; q c 4000 0.1; await -b; is "+c -c -old +b -b"; }
@@ -55,7 +56,11 @@ weights() { local w=/r/.backplane/worktrees/w
   is_ "$BQ_MB_HUB_TEST" $w/native/host /x/cargo-q test --locked; is_ "$BQ_MB_HUB" $w/native/host /x/cargo-q build --profile fast --bin backplane-hub; is_ "$BQ_MB_HUB_TEST" $w/native/host cargo-q test --bin backplane-hub -- check
   is_ "$BQ_MB_HUB_CHECK_ALL" $w/native/host /x/cargo-q check --all-targets; is_ "$BQ_MB_HUB_CHECK" $w/native/host /x/cargo-q check --locked; is_ "$BQ_MB_HUB_CHECK" $w/native/host /x/cargo-q clippy; is_ "$BQ_MB_WINDOW" $w/native/gpui flock -n -o s systemd-run -- sh -c 'exec "$@"' sh d /x/cargo-q test
   is_ "$BQ_MB_WINDOW_CHECK" $w/native/gpui /x/cargo-q check --target x86_64-pc-windows-gnu; is_ "$BQ_MB_OTHER" $w/native/host /x/cargo-q test -p bp-md; is_ "$BQ_MB_HUB_TEST" $w /x/cargo-q test --manifest-path native/host/Cargo.toml
-  is_ "$BQ_MB_OTHER" $w/native/guard /x/cargo-q test; is_ "$BQ_MB_VIEWER" /k/gpui-app /x/cargo-q test; is_ "$BQ_MB_VIEWER_CHECK" /k/gpui-app /x/cargo-q check; is_ "$BQ_MB_FULL" $w /x/dev-build.sh --gate; is_ "$BQ_MB_FULL" $w sleep 3; }
+  is_ "$BQ_MB_OTHER" $w/native/guard /x/cargo-q test; is_ "$BQ_MB_VIEWER" /k/gpui-app /x/cargo-q test; is_ "$BQ_MB_VIEWER_CHECK" /k/gpui-app /x/cargo-q check; is_ "$BQ_MB_FULL" $w /x/dev-build.sh --gate; is_ "$BQ_MB_FULL" $w sleep 3
+  # on the desktop this is for (MemoryHigh 24,342 MB): beside a hub test or a full build a check, a viewer test or a window build may run, never a second hub compile
+  local big small bw_fit=24342 bw_n=1 bw_used; for big in $BQ_MB_HUB_TEST $BQ_MB_HUB $BQ_MB_FULL; do bw_used=$big
+    for small in $BQ_MB_HUB_CHECK $BQ_MB_VIEWER $BQ_MB_WINDOW; do bq_fits "$small" || fail "$small does not fit beside $big"; done
+    for small in $BQ_MB_HUB_TEST $BQ_MB_HUB $BQ_MB_HUB_CHECK_ALL $BQ_MB_FULL; do ! bq_fits "$small" || fail "$small fits beside $big"; done; done; }
 all="heavy together at_once alone small_first not_for_ever main_first older unknown stuck tests_run weights"; run=(${*:-$all}); jobs=(); bad=0
 for c in "${run[@]}"; do ( trap 'for p in ${pids[@]+"${pids[@]}"}; do kill "$p" 2> /dev/null || :; done' EXIT; pids=(); new "$c"; "$c" ) & jobs+=($!); done
 for i in "${!run[@]}"; do if wait "${jobs[$i]}"; then echo "build_memory: ${run[$i]} ok"; else echo "build_memory: ${run[$i]} FAILED"; bad=1; fi; done

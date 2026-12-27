@@ -79,6 +79,17 @@ fn kills_by_name(line: &str) -> bool {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// The build slots (scripts/lib-buildslot.sh): who goes next, and that two compiles that do not fit in memory together do not run at once
+/// (scripts/lib-buildmem.sh). Stand-in jobs that only sleep, each script in a lock folder of its own; both at the same time, about 15 s.
+#[cfg(target_os = "linux")]
+#[test] fn build_slots_keep_their_order_and_their_memory() {
+    let run = ["build_queue_test.sh", "build_memory_test.sh"].map(|t| std::thread::spawn(move || (t, Command::new("bash").arg(root().join("test/land").join(t)).output().unwrap())));
+    for r in run {
+        let (t, o) = r.join().unwrap();
+        assert!(o.status.success(), "{t}: {}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    }
+}
+
 /// Links to build folders on the data drive: one whose folder was removed gets it again, and the janitor spares a worktree whose only link is target-wincheck.
 #[cfg(target_os = "linux")]
 #[test] fn a_target_link_leads_somewhere() {
