@@ -2581,3 +2581,35 @@ fn kept(hub: &Hub) -> Vec<String> { hub.store.all().iter().filter_map(|l| serde_
     assert_eq!(ask(&mut ws, 5, "notify.page.act", quiet("off")).await["ok"], true);
     assert_eq!(ask(&mut ws, 6, "notify.page", json!({})).await["result"]["rows"], json!(["off"]));
 }
+
+/// Keeps what is set, and answers `thread.budget` and `thread.quota` with ok, remembering what they were asked.
+struct Keeps(Mutex<Vec<(String, Value)>>);
+impl RpcHandler for Keeps {
+    fn methods(&self) -> &'static [&'static str] { &["setting.set", "thread.budget", "thread.quota"] }
+    fn call<'a>(&'a self, h: &'a Arc<Hub>, _w: &'a Caller, id: &'a Value, m: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
+        Box::pin(async move {
+            if m == "setting.set" { h.commit(&json!({"$":"SettingSet","key":s(p, "key"),"value":s(p, "value"),"at":1_700_000_040})).await.unwrap(); }
+            else { self.0.lock().unwrap().push((m.to_string(), p.clone())); }
+            vec![json!({"t":"reply","id":id,"ok":true})]
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_budget_or_quota_button_works_with_the_word_the_hub_put_on_it() {
+    let (h, port) = up("pause-words").await;
+    let keeps = Arc::new(Keeps(Mutex::new(vec![]))); h.hub.register_rpc(keeps.clone());
+    let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    for (i, (m, sent, own)) in [
+        ("thread.budget", "budget-raise", "raise"), ("thread.budget", "budget-unlimited", "unlimited"), ("thread.budget", "budget-default", "default"), ("thread.budget", "budget-stop", "stop"),
+        ("thread.quota", "quota-continue", "continue"), ("thread.quota", "quota-default", "default"), ("thread.quota", "quota-stop", "stop"),
+        // the request's own words go on working, and a word of the other request is not taken for one of its own
+        ("thread.budget", "raise", "raise"), ("thread.quota", "continue", "continue"), ("thread.quota", "budget-stop", "budget-stop"),
+    ].into_iter().enumerate() {
+        let r = ask(&mut ws, 10 + i as u64, m, json!({"thread":"t1","action":sent,"value":"10"})).await;
+        assert_eq!(r["ok"], true, "{sent}: {r}");
+        let (got, p) = keeps.0.lock().unwrap().pop().unwrap();
+        assert_eq!((got.as_str(), p["thread"].as_str(), p["action"].as_str()), (m, Some("t1"), Some(own)), "{sent}");
+        if m == "thread.budget" { assert_eq!(p["value"], "10"); }
+    }
+}

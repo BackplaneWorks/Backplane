@@ -2363,6 +2363,16 @@ static HOME_MOVE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     // 5. Stop action stops running turn and clears pause state.
     assert_eq!(rpc(&hub, "thread.budget", json!({"thread":T1,"action":"stop","value":""})).await["ok"], true);
     assert_eq!(ag.world().await.setting(&budget::paused_key(T1)), "");
+
+    // 6. Every button the prompt and the usage sheet hand out is a word the request takes.
+    let handed: Vec<Value> = [budget::picture(&budget::paused_value(6, 5, 1), "0.000000005", "", 6), budget::usage_summary("5", "10", 0), budget::usage_summary("5", "off", 0)]
+        .iter().flat_map(|v| v["buttons"].as_array().cloned().expect("buttons")).collect();
+    assert_eq!(handed.len(), 7);
+    for b in handed {
+        let (m, word) = crate::session::thread_actions::pause_word(b["action"].as_str().unwrap()).unwrap_or_else(|| panic!("no request for {b}"));
+        let r = rpc(&hub, m, json!({"thread":T1,"action":word,"value":b["value"]})).await;
+        assert_eq!(r["ok"], true, "{b}: {r}");
+    }
     ag.shutdown();
 }
 
