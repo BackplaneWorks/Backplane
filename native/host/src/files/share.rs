@@ -1334,3 +1334,6 @@ pub fn register(hub: &Arc<Hub>, ag: &Arc<crate::agents::Agents>) { ag.add_tools(
 #[cfg(test)]
 #[path = "share_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "share_far_tests.rs"]
+mod far_tests;

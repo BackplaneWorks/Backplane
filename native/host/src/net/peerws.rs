@@ -675,7 +675,7 @@ pub async fn call_once(home: &Path, link: &str, path: &str, body: &str) -> Optio
         handle.pending.lock().unwrap().remove(&id);
         return None;
     }
-    match answer(rx, &waiting).await {
+    match answer(rx, REQ_TIMEOUT, &waiting).await {
         Some(resp) => Some(Some(resp)),
         _ => {
             handle.pending.lock().unwrap().remove(&id);
@@ -684,9 +684,9 @@ pub async fn call_once(home: &Path, link: &str, path: &str, body: &str) -> Optio
     }
 }
 
-/// What came for a request; None: nothing in `REQ_TIMEOUT`, or the socket came in doubt or ended.
-async fn answer<T>(rx: oneshot::Receiver<T>, waiting: &Waiting) -> Option<T> {
-    tokio::select! { biased; r = tokio::time::timeout(REQ_TIMEOUT, rx) => r.ok()?.ok(), _ = waiting.given_up() => None }
+/// What came for a request; None: nothing within `wait`, or the socket came in doubt or ended.
+async fn answer<T>(rx: oneshot::Receiver<T>, wait: Duration, waiting: &Waiting) -> Option<T> {
+    tokio::select! { biased; r = tokio::time::timeout(wait, rx) => r.ok()?.ok(), _ = waiting.given_up() => None }
 }
 
 /// Whether a request may go over the other road although this one may have arrived: the owner runs it once (net/once.rs), or it is a read. A push and
@@ -765,6 +765,19 @@ pub fn supports_blob_rpc(home: &Path, link: &str) -> bool {
     connected(home, link) && super::peerver::has_feature(home, link, "binBlob")
 }
 
+/// How long a binary request waits for its answer.
+pub fn blob_wait(_home: &Path) -> Duration {
+    #[cfg(test)]
+    if let Some((_, w)) = BLOB_WAIT.lock().unwrap().iter().find(|(h, _)| h == _home) { return *w }
+    REQ_TIMEOUT
+}
+/// Test-only: a hub that waits less, so that a line too slow for `REQ_TIMEOUT` is met in seconds.
+#[cfg(test)]
+pub static BLOB_WAIT: Mutex<Vec<(std::path::PathBuf, Duration)>> = Mutex::new(Vec::new());
+/// Test-only: the `file.piece` requests of every hub as they went out (`Some`: from where, how many bytes) and as their wait ended (`None`).
+#[cfg(test)]
+pub static PIECES: Mutex<Vec<(std::path::PathBuf, tokio::time::Instant, Option<(u64, u64)>)>> = Mutex::new(Vec::new());
+
 /// Send a binary blob RPC over `/far/ws` (`TAG_BLOB_RPC = 0x08`, zero base64, adaptive raw-DEFLATE).
 /// Returns `None` when no socket is open or the peer does not advertise `"binBlob"` (transparent fallback).
 pub async fn call_blob_rpc(
@@ -792,11 +805,16 @@ pub async fn call_blob_rpc(
     let mut meta = json!({"m": method, "p": params});
     let held = handle.uploads.lock().unwrap().offer(&mut meta);
     let frame = encode_blob_rpc(BLOB_RPC_REQ, id, &meta, payload);
+    #[cfg(test)]
+    if method == "file.piece" { PIECES.lock().unwrap().push((home.to_path_buf(), tokio::time::Instant::now(), Some((params["at"].as_u64().unwrap(), params["len"].as_u64().unwrap())))) }
     if handle.tx.send(frame).await.is_err() {
         handle.pending_blob.lock().unwrap().remove(&id);
         return None;
     }
-    match answer(rx, &waiting).await {
+    let answer = answer(rx, blob_wait(home), &waiting).await;
+    #[cfg(test)]
+    if method == "file.piece" { PIECES.lock().unwrap().push((home.to_path_buf(), tokio::time::Instant::now(), None)) }
+    match answer {
         Some((mut rep_meta, rep_payload)) => {
             if rep_meta["ok"] == true {
                 #[cfg(test)]
@@ -846,7 +864,7 @@ pub async fn send_blob_chunk(
         handle.pending.lock().unwrap().remove(&id);
         return None;
     }
-    let (code, body) = match answer(rx, &waiting).await {
+    let (code, body) = match answer(rx, REQ_TIMEOUT, &waiting).await {
         Some(resp) => resp,
         _ => {
             handle.pending.lock().unwrap().remove(&id);
