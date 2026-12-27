@@ -250,12 +250,20 @@ pub fn stop_child(c: &mut Child, wait_ms: u64) -> Option<ExitStatus> {
 
 /// The person's desktop notification, where the machine has one. Never waited for: a stuck notifier must not stop the guard.
 pub fn notify(title: &str, body: &str) {
-    let mut c = if cfg!(target_os = "macos") { let mut c = Command::new("osascript"); c.args(["-e", &format!("display notification {:?} with title {:?}", body, title)]); c }
-        else if cfg!(windows) { let mut c = Command::new("msg"); c.args(["*", &format!("{title}: {body}")]); c }
-        else { let mut c = Command::new("notify-send"); c.args(["-a", "Backplane", title, body]); c };
-    no_window(&mut c);
-    c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    if let Ok(mut ch) = c.spawn() { std::thread::spawn(move || { let _ = ch.wait(); }); }
+    #[cfg(test)]
+    {
+        let _ = (title, body);
+        return;
+    }
+    #[cfg(not(test))]
+    {
+        let mut c = if cfg!(target_os = "macos") { let mut c = Command::new("osascript"); c.args(["-e", &format!("display notification {:?} with title {:?}", body, title)]); c }
+            else if cfg!(windows) { let mut c = Command::new("msg"); c.args(["*", &format!("{title}: {body}")]); c }
+            else { let mut c = Command::new("notify-send"); c.args(["-a", "Backplane", title, body]); c };
+        no_window(&mut c);
+        c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        if let Ok(mut ch) = c.spawn() { std::thread::spawn(move || { let _ = ch.wait(); }); }
+    }
 }
 
 #[cfg(test)]

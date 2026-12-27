@@ -262,21 +262,29 @@ pub fn host_name() -> Option<String> {
 }
 
 fn open_in_browser(link: &str) -> bool {
-    let (cmd, args): (&str, Vec<&str>) = if cfg!(target_os = "macos") {
-        ("open", vec![link])
-    } else if cfg!(windows) {
-        ("rundll32", vec!["url.dll,FileProtocolHandler", link])
-    } else {
-        ("xdg-open", vec![link])
-    };
-    let mut c = std::process::Command::new(cmd);
-    crate::sys::no_window(&mut c);
-    c.args(args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .is_ok()
+    #[cfg(test)]
+    {
+        let _ = link;
+        return true;
+    }
+    #[cfg(not(test))]
+    {
+        let (cmd, args): (&str, Vec<&str>) = if cfg!(target_os = "macos") {
+            ("open", vec![link])
+        } else if cfg!(windows) {
+            ("rundll32", vec!["url.dll,FileProtocolHandler", link])
+        } else {
+            ("xdg-open", vec![link])
+        };
+        let mut c = std::process::Command::new(cmd);
+        crate::sys::no_window(&mut c);
+        c.args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .is_ok()
+    }
 }
 
 const DONE_PAGE: &str = "<!doctype html><meta charset=utf-8><title>Backplane</title><body style=\"font:16px system-ui;margin:15vh auto;max-width:28rem;text-align:center\"><h2>You're signed in</h2><p>Go back to Backplane. You can close this tab.</p>";

@@ -581,6 +581,11 @@ fn record_cancel(this: &mut Backplane, cx: &mut Context<Backplane>) {
 /// The program that opens a link or a file: `BACKPLANE_GPUI_OPEN` (tests point it at a recorder), else xdg-open (open on a Mac).
 pub fn opener() -> String { std::env::var("BACKPLANE_GPUI_OPEN").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| if cfg!(target_os = "macos") { "open".into() } else { "xdg-open".into() }) }
 pub(crate) fn open_target(what: &str) -> Result<(), String> {
+    #[cfg(test)]
+    if std::env::var("BACKPLANE_GPUI_OPEN").ok().filter(|s| !s.is_empty()).is_none() {
+        let _ = what;
+        return Ok(());
+    }
     let mut cmd = std::process::Command::new(opener());
     crate::launch::no_window(&mut cmd);
     /* i18n-ok: drawn through tr */ cmd.arg(what).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map(|_| ()).map_err(|_| "Could not open it. Copy the text and paste it into GitHub.".to_string())

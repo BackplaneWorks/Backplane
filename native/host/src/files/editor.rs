@@ -3,7 +3,9 @@
 mod choices;
 use choices::{find, EDITORS};
 use serde_json::Value;
-use std::{path::PathBuf, process::Stdio};
+use std::path::PathBuf;
+#[cfg(not(test))]
+use std::process::Stdio;
 
 pub fn location(raw: &str) -> (String, u64, u64) {
     let decoded = raw
@@ -171,18 +173,26 @@ pub fn launch(path: PathBuf, line: u64, col: u64) -> Result<bool, String> {
         args = terminal_args(term.0, exe.to_str().ok_or("Invalid terminal path")?, args);
         exe = term.1;
     }
-    let mut cmd = crate::proc::std_cmd(crate::proc::Kind::Local, exe);
-    cmd.args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Could not launch editor: {e}"))?;
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    Ok(true)
+    #[cfg(test)]
+    {
+        let _ = (exe, args);
+        return Ok(true);
+    }
+    #[cfg(not(test))]
+    {
+        let mut cmd = crate::proc::std_cmd(crate::proc::Kind::Local, exe);
+        cmd.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Could not launch editor: {e}"))?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(true)
+    }
 }
 #[cfg(test)]
 mod tests {
