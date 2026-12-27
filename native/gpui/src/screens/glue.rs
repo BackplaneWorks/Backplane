@@ -238,17 +238,23 @@ impl Backplane {
             });
         }).detach();
     }
+    /// A picture without a thread arrived. A room's is one: `picture_arrived` is not called for it.
+    pub(crate) fn room_arrived(&mut self) { if self.room_pictures() { self.sync_removed(); } }
+    /// The uploads the hub lists above the box of the room on screen are over, and its box can post again. False: no room is shown.
+    fn room_pictures(&mut self) -> bool {
+        let Some(room) = attach::room_target(&self.data["bot"]) else { return false };
+        let paths = attach::pictures(&self.data["bot"]);
+        self.screens.attacher.show(&room);
+        self.screens.attacher.previews.reconcile(&room, &paths);
+        for b in self.screens.attacher.batches.iter().filter(|b| b.thread == room) {
+            b.paths.lock().unwrap().retain(|p| !paths.contains(p));
+        }
+        true
+    }
     /// A picture arrived: startup restores its saved draft, and a hub-driven thread/bot switch swaps the composer's draft; open asks get their boxes.
     pub(crate) fn picture_arrived(&mut self, selected: &str, cx: &mut Context<Self>) {
         // every picture names the thread on screen, so an upload that ends later is reported only if it is still the one shown (a bot's chat is opened by its row, which never goes through thread_switch)
-        if let Some(room) = attach::room_target(&self.data["bot"]) {
-            let paths = attach::pictures(&self.data["bot"]);
-            self.screens.attacher.show(&room);
-            self.screens.attacher.previews.reconcile(&room, &paths);
-            for b in self.screens.attacher.batches.iter().filter(|b| b.thread == room) {
-                b.paths.lock().unwrap().retain(|p| !paths.contains(p));
-            }
-        } else if !selected.is_empty() { self.screens.attacher.show(selected); }
+        if !self.room_pictures() && !selected.is_empty() { self.screens.attacher.show(selected); }
         let box_now = self.input.read(cx).content.to_string();
         if let Some(next) = super::drafts::on_picture(&mut self.drafts, &self.selected, selected, &box_now, self.project_page.is_some()) {
             if !self.selected.is_empty() {
