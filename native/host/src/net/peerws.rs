@@ -774,7 +774,7 @@ pub fn blob_wait(_home: &Path) -> Duration {
 /// Test-only: a hub that waits less, so that a line too slow for `REQ_TIMEOUT` is met in seconds.
 #[cfg(test)]
 pub static BLOB_WAIT: Mutex<Vec<(std::path::PathBuf, Duration)>> = Mutex::new(Vec::new());
-/// Test-only: the `file.piece` requests of every hub as they went out (`Some`: from where, how many bytes) and as their wait ended (`None`).
+/// Test-only: the `file.piece` and `files.get` requests of every hub as they went out (`Some`: from where, how many bytes) and as their wait ended (`None`).
 #[cfg(test)]
 pub static PIECES: Mutex<Vec<(std::path::PathBuf, tokio::time::Instant, Option<(u64, u64)>)>> = Mutex::new(Vec::new());
 
@@ -806,14 +806,14 @@ pub async fn call_blob_rpc(
     let held = handle.uploads.lock().unwrap().offer(&mut meta);
     let frame = encode_blob_rpc(BLOB_RPC_REQ, id, &meta, payload);
     #[cfg(test)]
-    if method == "file.piece" { PIECES.lock().unwrap().push((home.to_path_buf(), tokio::time::Instant::now(), Some((params["at"].as_u64().unwrap(), params["len"].as_u64().unwrap())))) }
+    if matches!(method, "file.piece" | "files.get") { PIECES.lock().unwrap().push((home.to_path_buf(), tokio::time::Instant::now(), Some((params["at"].as_u64().unwrap(), params["len"].as_u64().unwrap())))) }
     if handle.tx.send(frame).await.is_err() {
         handle.pending_blob.lock().unwrap().remove(&id);
         return None;
     }
     let answer = answer(rx, blob_wait(home), &waiting).await;
     #[cfg(test)]
-    if method == "file.piece" { PIECES.lock().unwrap().push((home.to_path_buf(), tokio::time::Instant::now(), None)) }
+    if matches!(method, "file.piece" | "files.get") { PIECES.lock().unwrap().push((home.to_path_buf(), tokio::time::Instant::now(), None)) }
     match answer {
         Some((mut rep_meta, rep_payload)) => {
             if rep_meta["ok"] == true {
