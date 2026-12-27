@@ -392,7 +392,7 @@ pub async fn socket_inner(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool, token:
     // the highest revision we already notified this connection about since its last `view.*` reply: avoids spamming duplicate `view.changed` frames while a client has not yet fetched `view.update`
     let mut notified_rev: u64 = 0;
     let mut beside = beside::Beside::of(late);
-    let mut rx = ahead::Ahead::of(rx);
+    let mut rx = ahead::Ahead::of(rx, gone);
     loop {
         tokio::select! {
             m = rx.next() => {
@@ -409,6 +409,8 @@ pub async fn socket_inner(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool, token:
                 let v = match decode(&m) { None => continue, Some(Err(reply)) => { tx.send(pack(&conn, &reply)).await?; continue } Some(Ok(v)) => v };
                 let view_request = v.get("m").and_then(Value::as_str).is_some_and(|m| m.starts_with("view."));
                 let asked = std::time::Instant::now();
+                // Revocation wins even if select picked a queued request ahead of Out::Close.
+                if outbox.closing() { return Ok(()) }
                 let ask = async { match beside.as_mut() { Some(b) => b.request(&hub, &mut conn, &v).await, None => hub.request(&mut conn, &v).await } };
                 let out = if view_request { ask.await } else {
                     let done = tokio::sync::Notify::new(); let tells = v["m"].as_str().is_some_and(|m| TELLS.contains(&m));
@@ -416,6 +418,7 @@ pub async fn socket_inner(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool, token:
                     if let Some(end) = end { return end }
                     out
                 };
+                if outbox.closing() { return Ok(()) }
                 for f in out { tx.send(pack(&conn, &f)).await?; }
                 if view_request { cost = asked.elapsed(); notified_rev = conn.lastrev; due = None; (grew, grew_told) = (false, false); }
                 else if !conn.view_id.is_empty() {
@@ -445,7 +448,6 @@ pub async fn socket_inner(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool, token:
             }
             late = beside::late(&mut beside) => { for f in late { tx.send(pack(&conn, &f)).await?; } }
             f = outbox.recv() => { let Some(f) = f else { return Ok(()) }; tx.send(match f { hub::Out::Value(v) => pack(&conn, &v), hub::Out::Raw(b) => Message::Binary(b.into()), hub::Out::Close => return Ok(()) }).await?; }
-            _ = gone.over(), if rx.is_empty() => return Ok(()),
             _ = beat.tick() => { tx.send(pack(&conn, &json!({"t":"hb"}))).await?; }
         }
     }

@@ -168,7 +168,7 @@ struct Slot { tx: tokio::sync::mpsc::UnboundedSender<(Out, usize)>, pending: Arc
 impl Drop for Slot { fn drop(&mut self) { self.read.room.notify_waiters() } }
 /// Whether an outbox's place for one big frame is taken, whether the client has been behind (a frame did not fit beside the others), and the word
 /// to who waits for room in it (`room_for_view`).
-#[derive(Default)] struct Reading { big: std::sync::atomic::AtomicBool, behind: std::sync::atomic::AtomicBool, room: tokio::sync::Notify }
+#[derive(Default)] struct Reading { closing: std::sync::atomic::AtomicBool, big: std::sync::atomic::AtomicBool, behind: std::sync::atomic::AtomicBool, room: tokio::sync::Notify }
 /// The size a frame is queued with when it lies in the big one's place: none of the budget's bytes are its.
 const BIG: usize = usize::MAX;
 /// How long the hub's start waits for its projects' folders, all of them together.
@@ -207,6 +207,8 @@ impl Slot {
 /// What a connection loop reads: the frames pushed to it. Reading one gives its bytes back to the budget.
 pub struct Outbox { rx: tokio::sync::mpsc::UnboundedReceiver<(Out, usize)>, pending: Arc<std::sync::atomic::AtomicUsize>, read: Arc<Reading> }
 impl Outbox {
+    /// Independent of the position of Out::Close behind ordinary notifications.
+    pub(crate) fn closing(&self) -> bool { self.read.closing.load(std::sync::atomic::Ordering::Acquire) }
     fn took(&self, n: usize) { if n == BIG { self.read.big.store(false, Relaxed) } else { self.pending.fetch_sub(n, Relaxed); } self.read.room.notify_waiters() }
     pub async fn recv(&mut self) -> Option<Out> { let (o, n) = self.rx.recv().await?; self.took(n); Some(o) }
     /// Without waiting (tests, drains): Err(Empty) when nothing is queued, Err(Disconnected) when the client was dropped and the queue is empty.
@@ -876,7 +878,7 @@ impl Hub {
             Some(p) => !token.is_empty() && p.resolve(token, client, "/ws") == token && p.active(client) }
     }
     /// Ends the connections a revoke named.
-    pub fn close_clients(&self, ids: &[u64]) { let o = lock_or_recover(&self.outboxes); for id in ids { if let Some(t) = o.get(id) { let _ = t.tx.send((Out::Close, 0)); } } }
+    pub fn close_clients(&self, ids: &[u64]) { let o = lock_or_recover(&self.outboxes); for id in ids { if let Some(t) = o.get(id) { t.read.closing.store(true, std::sync::atomic::Ordering::Release); let _ = t.tx.send((Out::Close, 0)); } } }
     /// Read access to the model: threads, projects, entry indexes, pages.
     pub async fn model(&self) -> impl std::ops::Deref<Target = Model> + Send + Sync + '_ { prof_lock!("model.read", self.model.read().await) }
     /// Lock-free hydrated page: snapshots disk handle + in-memory delta under a brief `model.read` guard,

@@ -497,13 +497,18 @@ async fn a_studio_scene_holds_up_nothing_else_on_its_connection() {
 pub(super) static BEATS: std::sync::Mutex<std::collections::BTreeMap<std::path::PathBuf, Duration>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
 /// Stands in for requests that wait for something, as the first fetch of a project of another machine does: each sends its asker a frame, then
 /// waits (not `test.quick`).
-struct Waits { go: tokio::sync::Notify, ended: std::sync::atomic::AtomicBool }
+#[derive(Default)]
+struct Waits { started: tokio::sync::Notify, client: std::sync::atomic::AtomicU64, go: tokio::sync::Notify, ended: std::sync::atomic::AtomicBool }
 impl crate::api::RpcHandler for Waits {
     fn methods(&self) -> &'static [&'static str] { &["editor.kicad.attach", "editor.solidcraft.attach", "test.waits", "test.quick", "test.last"] }
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, who: &'a crate::api::Caller, id: &'a Value, m: &'a str, _: &'a Value) -> crate::api::Fut<'a, Vec<Value>> {
         Box::pin(async move {
             hub.push(who.client, json!({"t":"said","m":m}));
             if m == "test.last" { hub.set_info("test.last", "ran").await; return vec![json!({"t":"reply","id":id,"ok":true})] }
+            if m == "test.waits" {
+                self.client.store(who.client, std::sync::atomic::Ordering::Release);
+                self.started.notify_one();
+            }
             if m != "test.quick" { self.go.notified().await; self.ended.store(true, std::sync::atomic::Ordering::SeqCst); }
             vec![json!({"t":"reply","id":id,"ok":true})]
         })
@@ -515,7 +520,7 @@ impl crate::api::RpcHandler for Waits {
 async fn a_long_request_does_not_silence_its_connection() {
     let (hub, port) = test_hub("long-request", FIXTURE).await;
     BEATS.lock().unwrap().insert(hub.cfg.home.clone(), Duration::from_millis(700));
-    let w = Arc::new(Waits { go: Default::default(), ended: Default::default() }); hub.register_rpc(w.clone());
+    let w = Arc::new(Waits::default()); hub.register_rpc(w.clone());
     let (mut ws, _) = connect_async(format!("ws://127.0.0.1:{port}/ws?view=1&mobile=1&enc=cbor&token=tok")).await.unwrap();
     // the next frame of these: an answer, what a request sent its asker, a heartbeat
     async fn any(ws: &mut (impl StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin)) -> String {
@@ -551,7 +556,7 @@ async fn a_long_request_does_not_silence_its_connection() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_ping_is_answered_while_a_request_stands_still_and_the_last_request_is_not_lost() {
     let (hub, port) = test_hub("ping-beside", FIXTURE).await;
-    let w = Arc::new(Waits { go: Default::default(), ended: Default::default() }); hub.register_rpc(w.clone());
+    let w = Arc::new(Waits::default()); hub.register_rpc(w.clone());
     let url = format!("ws://127.0.0.1:{port}/ws?view=1&mobile=1&enc=cbor&token=tok");
     let ask = |id: u64, m: &str| Message::Binary(cbor::encode(&json!({"id":id,"m":m,"p":{}})).into());
     let (mut ws, _) = connect_async(&url).await.unwrap();
@@ -577,5 +582,36 @@ async fn a_ping_is_answered_while_a_request_stands_still_and_the_last_request_is
         if closes { ws.close(None).await.unwrap() } drop(ws); tokio::time::sleep(Duration::from_millis(200)).await;
         w.go.notify_one();
         for i in 0.. { if hub.info_arc()["test.last"] == "ran" { break } assert!(i < 500, "the last request of a window that left was lost (it closed: {closes})"); tokio::time::sleep(Duration::from_millis(10)).await }
+    }
+}
+
+/// A peer may leave work behind. A hub revocation cuts off that same work even
+/// when the reader has already queued it and ordinary output precedes Close.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hub_close_preempts_a_queued_request_but_peer_disconnect_drains_it() {
+    let (hub, port) = test_hub("close-priority", FIXTURE).await;
+    let w = Arc::new(Waits::default());
+    hub.register_rpc(w.clone());
+    let url = format!("ws://127.0.0.1:{port}/ws?view=1&mobile=1&enc=cbor&token=tok");
+    for revoke in [true, false] {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let (mut ws, _) = connect_async(&url).await.unwrap();
+            for (id, m) in [(1, "test.waits"), (2, "test.last")] {
+                ws.send(Message::Binary(cbor::encode(&json!({"id":id,"m":m,"p":{}})).into())).await.unwrap();
+            }
+            w.started.notified().await;
+            let client = w.client.load(std::sync::atomic::Ordering::Acquire);
+            ws.send(Message::Ping(vec![7].into())).await.unwrap();
+            while !matches!(ws.next().await.unwrap().unwrap(), Message::Pong(_)) {}
+            // The marker is now queued behind the blocked request.
+            if revoke {
+                for i in 0..32 { hub.push(client, json!({"t":"said","i":i})); }
+                hub.close_clients(&[client]);
+            }
+            drop(ws);
+            w.go.notify_one();
+            while hub.is_attached(client) { tokio::task::yield_now().await; }
+            assert_eq!(hub.info_arc()["test.last"] == "ran", !revoke, "hub close={revoke}");
+        }).await.expect("connection did not finish");
     }
 }
