@@ -99,9 +99,13 @@ pub fn act<F: Facts>(f: &F, hub: &str, session: &Value, sel: &str, action: &str,
             if id.is_empty() || id.starts_with('@') || !matches!(open, "0" | "1") { return None }
             b.rpc("setting.set", json!({"key": format!("thread.tree.{id}"), "value": open}));
         }
-        // `value`: the thread Stop was pressed in. One that is not on show any more (another hub's: the window moved to this one meanwhile) stops nothing.
-        // Empty from an older window: the thread on show.
-        "interrupt" => { if sel.is_empty() || !(value.is_empty() || value == sel) { return None } b.rpc("turn.interrupt", json!({"thread": sel})) }
+        // `value`: the thread Stop was drawn for. That one stops, also when the view shows another by now; one this hub does not have (another hub's:
+        // the window moved here meanwhile) stops nothing. Empty from an older window: the thread on show.
+        "interrupt" => {
+            let id = if value.is_empty() { sel } else { value.rsplit('|').next().unwrap_or(value) };
+            if id.is_empty() || !(id == sel || f.thread_exists(id)) { return None }
+            b.rpc("turn.interrupt", json!({"thread": id}))
+        }
         // Optional per-task budget prompt / usage popover actions (agents `thread.budget`)
         "budget-raise" => { if sel.is_empty() { return None } b.rpc("thread.budget", json!({"thread": sel, "action": "raise", "value": value})) }
         "budget-unlimited" => { if sel.is_empty() { return None } b.rpc("thread.budget", json!({"thread": sel, "action": "unlimited", "value": ""})) }
@@ -279,6 +283,12 @@ mod tests {
             assert_eq!(crate::net::far::params_local(&req["p"], "lap")["thread"], json!("t1700000002-3"));
         }
         assert!(act(&Far, "h", &s, "other~t1", "model", "opus").is_none(), "a thread no mirror holds");
+        for (sel, value) in [(FAR, FAR), (FAR, ""), ("t9", FAR)] {
+            let o = act(&Far, "h", &s, sel, "interrupt", value).unwrap_or_else(|| panic!("Stop {sel} {value}: refused"));
+            let req: Value = serde_json::from_str(o.cmds[0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!((req["m"].as_str(), req["p"]["thread"].as_str()), (Some("turn.interrupt"), Some(FAR)));
+        }
+        assert!(act(&Far, "h", &s, FAR, "interrupt", "other~t1").is_none(), "Stop in a thread no mirror holds");
         assert!(act(&Far, "h", &s, "@lap~x", "model", "opus").is_none());
     }
 }
