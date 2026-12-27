@@ -605,7 +605,7 @@ extension View {
     /// Unsettle, Archive. `after` runs once the hub has answered (a project page reads its lists again).
     func farHide(_ r: DSecRow, _ client: DataClient, after: @escaping () async -> Void = {}) -> some View {
         contextMenu {
-            if !r.hide.isEmpty { Button(Tr.t("Hide"), systemImage: "eye.slash") { Task { await client.sidebarAct("thread-hide", r.hide) } } }
+            if !r.hide.isEmpty { Button(Tr.t("Hide"), systemImage: "eye.slash") { Task { await client.rowAct("thread-hide", r.hide) } } }
             if !r.isProject && r.swarmRoom == nil { ForEach(DMenuItem.thread(r.menu)) { m in
                 // a chat in no project: Move to project… lists the hub's projects (`sub`, each a `row-move-project`), Move to folder… the project's folders; Remove from folder is a
                 // `sidebar.act` too, every other item a thread.act

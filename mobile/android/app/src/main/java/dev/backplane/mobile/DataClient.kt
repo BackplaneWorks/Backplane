@@ -950,14 +950,14 @@ object DataClient {
     fun sidebarAct(action: String, value: String) { scope.launch { runCatching { call("sidebar.act", JSONObject().put("action", action).put("value", value)) }; loadSections() } }
     /** Why a press did nothing, as the note over the screen (`say`): `failure` is drawn only while offline, so a refusal put there was never seen. */
     private fun refused(e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; say(if (conn == Conn.ONLINE) e.message ?: "" else Msg.android_link_offline) }
-    /** A thread to a project, to a machine, into a folder, out of it, or into a new one; a folder open or shut. A refusal is shown. */
+    /** [sidebarAct] for a press in a row's menu, on its buttons or by a swipe: a refusal is shown. */
     fun rowAct(action: String, value: String) { scope.launch {
         try { call("sidebar.act", JSONObject().put("action", action).put("value", value)) }
         catch (e: Exception) { refused(e) }
         loadSections()
     } }
     /** Snooze or wake a thread row using the hub's own `snooze[].value` (`<id>|1h|tomorrow|1w`) or `wake` (`<id>|off`). */
-    fun snoozeRow(value: String) { if (value.isNotEmpty()) sidebarAct("row-snooze", value) }
+    fun snoozeRow(value: String) { if (value.isNotEmpty()) rowAct("row-snooze", value) }
     /** Record a project visit on the hub so the Recent bench order follows this phone too. */
     fun visitProject(key: String) { if (key.isNotEmpty()) sidebarAct("project-page", key) }
     /** A section row's menu item for a thread of this hub (the hub's `menu`: pin, unpin, settle, unsettle, archive): `thread.act`, then the sections as the hub has them now. */
@@ -2000,7 +2000,7 @@ object DataClient {
         try {
             call("project.act", JSONObject().put("project", id).put("action", action).apply { if (title.isNotEmpty()) put("title", title); if (value.isNotEmpty()) put("value", value) })
             if (action == "remove") { projects = projects.filter { it.id != id }; threads = threads.filter { it.project != id }; loadSections() } else refresh()
-        } catch (e: Exception) { failure = e.message ?: "" }
+        } catch (e: Exception) { refused(e) }
     }
     // `search`: threads and projects by title, and what was said (`messages`, newest first, at most 3 a thread; an older hub sends none)
     data class MsgHit(val thread: String, val title: String, val project: String, val msg: String, val role: String, val text: String, val at: Long)

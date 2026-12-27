@@ -552,7 +552,7 @@ struct DataThreadsView: View {
         }
         .alert(Tr.t("New group"), isPresented: Binding(get: { newGroupFor != nil }, set: { if !$0 { newGroupFor = nil } })) {
             TextField(Tr.t("Title"), text: $groupTitle)
-            Button(Tr.t("Create")) { if let k = newGroupFor, !groupTitle.trimmingCharacters(in: .whitespaces).isEmpty { Task { await client.sidebarAct("group-move", k + "\u{1f}+" + groupTitle) } } }
+            Button(Tr.t("Create")) { if let k = newGroupFor, !groupTitle.trimmingCharacters(in: .whitespaces).isEmpty { Task { await client.rowAct("group-move", k + "\u{1f}+" + groupTitle) } } }
             Button(Tr.t("Cancel"), role: .cancel) {}
         }
         .alert(Tr.t("Rename project"), isPresented: Binding(get: { renamingProject != nil }, set: { if !$0 { renamingProject = nil } })) {
@@ -847,7 +847,7 @@ struct DataThreadsView: View {
                             .buttonStyle(.plain).dataRow(BackplaneDesign.background).accessibilityIdentifier("data.section.waiting." + r.key)
                             .contextMenu { if !r.menu.isEmpty { sectionMenu(r) } }
                             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                if !r.wake.isEmpty { Button { Task { await client.sidebarAct("project-wait", r.wake) } } label: { Label(Tr.t("Resume"), systemImage: "play") }.tint(BackplaneDesign.accent) }
+                                if !r.wake.isEmpty { Button { Task { await client.rowAct("project-wait", r.wake) } } label: { Label(Tr.t("Resume"), systemImage: "play") }.tint(BackplaneDesign.accent) }
                             }
                     } else {
                         inboxRow(r, sectionId: s.id)
@@ -869,7 +869,7 @@ struct DataThreadsView: View {
         if let room = r.swarmRoom, let n = r.need { DataSwarmNeedRow(client: client, r: r, need: n, room: room, openRoom: { path.append(DSwarmRoute(id: room, name: r.title)) }, openThread: { path.append($0) }).dataRow(BackplaneDesign.background) }
         else if let room = r.swarmRoom { DataSectionThread(r: r, showProject: true, faded: faded, sectionId: sectionId, onOpenProject: openProj) { _ in path.append(DSwarmRoute(id: room, name: r.title)) }.dataRow(BackplaneDesign.background) }
         else if r.kind == "wait" {
-            DataSectionThread(r: r, showProject: true, sectionId: sectionId, onAct: { act, val in Task { await client.sidebarAct(act, val) } }) { _ in
+            DataSectionThread(r: r, showProject: true, sectionId: sectionId, onAct: { act, val in Task { await client.rowAct(act, val) } }) { _ in
                 if !r.projectKey.isEmpty { path.append(DProjectRoute(key: r.projectKey, title: r.title)) }
             }.dataRow(BackplaneDesign.background)
         }
@@ -957,14 +957,14 @@ struct DataThreadsView: View {
             .buttonStyle(.plain).dataRow(BackplaneDesign.background).accessibilityIdentifier("data.section.project." + r.key)
             .swipeActions(edge: .leading, allowsFullSwipe: true) {
                 if r.settleReady && !r.settle.isEmpty {
-                    Button { Task { await client.sidebarAct(r.settleAction.isEmpty ? "project-archive" : r.settleAction, r.settle) } } label: { Label(Tr.t("Make quiet"), systemImage: "checkmark") }.tint(BackplaneDesign.ok)
+                    Button { Task { await client.rowAct(r.settleAction.isEmpty ? "project-archive" : r.settleAction, r.settle) } } label: { Label(Tr.t("Make quiet"), systemImage: "checkmark") }.tint(BackplaneDesign.ok)
                 }
             }
             .contextMenu { if !r.menu.isEmpty { sectionMenu(r) } else {
-                Button(streamed(Tr.t(r.pinned ? "Unpin project" : "Pin project")), systemImage: "pin") { Task { await client.sidebarAct("project-pin", r.key) } }
+                Button(streamed(Tr.t(r.pinned ? "Unpin project" : "Pin project")), systemImage: "pin") { Task { await client.rowAct("project-pin", r.key) } }
                 if let p = client.projects.first(where: { $0.id == r.id }) { Button(Tr.t("Badge"), systemImage: "paintpalette") { badgeProject = p } }
                 if client.has("swarm") { Button(streamed(Tr.ios_swarm_new_in(project: r.title)), systemImage: "circle.hexagongrid") { newSwarm = r.id } }
-                ForEach(client.groupsTo, id: \.value) { g in Button(streamed(Tr.gpui_sections_move_to(group: g.label))) { Task { await client.sidebarAct("group-move", r.key + "\u{1f}" + g.value) } } }
+                ForEach(client.groupsTo, id: \.value) { g in Button(streamed(Tr.gpui_sections_move_to(group: g.label))) { Task { await client.rowAct("group-move", r.key + "\u{1f}" + g.value) } } }
             } }
     }
 
@@ -1047,7 +1047,7 @@ struct DataThreadsView: View {
         let proj = client.projects.first(where: { $0.id == r.id })
         ForEach(DMenuItem.phone(r.menu, swarms: client.has("swarm"))) { it in
             switch it.id {
-            case "pin": Button(streamed(Tr.t(it.label)), systemImage: "pin") { Task { await client.sidebarAct("project-pin", it.value) } }
+            case "pin": Button(streamed(Tr.t(it.label)), systemImage: "pin") { Task { await client.rowAct("project-pin", it.value) } }
             case "swarm": Button(streamed(Tr.t(it.label)), systemImage: "circle.hexagongrid") { newSwarm = r.id }
             case "rename": if let p = proj { Button(streamed(Tr.t(it.label)), systemImage: "pencil") { projectTitle = p.title; renamingProject = p } }
             case "badge": if let p = proj { Button(streamed(Tr.t(it.label)), systemImage: "paintpalette") { badgeProject = p } }
@@ -1055,18 +1055,18 @@ struct DataThreadsView: View {
                     ForEach(it.sub, id: \.value) { g in
                         let label = SidebarText.groupTarget(g.label, id: g.id, value: g.value)
                         if g.id == "new-group" { Button(streamed(label), systemImage: "plus") { groupTitle = ""; newGroupFor = r.key } }
-                        else { Button(streamed(label)) { Task { await client.sidebarAct("group-move", g.value) } } }
+                        else { Button(streamed(label)) { Task { await client.rowAct("group-move", g.value) } } }
                     }
                 } label: { Label(streamed(Tr.t(it.label)), systemImage: "folder") }
             case "new-folder": Button(streamed(Tr.t(it.label)), systemImage: "folder.badge.plus") { client.askFolder(it) }
             case "wait", "wait-more": Menu {
                     ForEach(it.sub) { sub in
-                        Button(streamed(Tr.t(sub.label))) { Task { await client.sidebarAct(sub.action.isEmpty ? "project-wait" : sub.action, sub.value) } }
+                        Button(streamed(Tr.t(sub.label))) { Task { await client.rowAct(sub.action.isEmpty ? "project-wait" : sub.action, sub.value) } }
                     }
                 } label: { Label(streamed(Tr.t(it.label)), systemImage: "clock") }
-            case "resume": Button(streamed(Tr.t(it.label)), systemImage: "play") { Task { await client.sidebarAct(it.action.isEmpty ? "project-wait" : it.action, it.value) } }
+            case "resume": Button(streamed(Tr.t(it.label)), systemImage: "play") { Task { await client.rowAct(it.action.isEmpty ? "project-wait" : it.action, it.value) } }
             // Make quiet / Back to Active (an older hub: Archive)
-            case "archive", "quiet": Button(streamed(Tr.t(it.label)), systemImage: "moon") { Task { await client.sidebarAct("project-archive", it.value) } }
+            case "archive", "quiet": Button(streamed(Tr.t(it.label)), systemImage: "moon") { Task { await client.rowAct("project-archive", it.value) } }
             case "remove": if let p = proj { Button(streamed(Tr.t(it.label)), systemImage: "trash", role: .destructive) { projectMenu = p } }
             default: EmptyView()
             }
