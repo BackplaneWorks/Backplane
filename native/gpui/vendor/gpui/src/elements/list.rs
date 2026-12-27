@@ -71,6 +71,7 @@ struct StateInner {
     scroll_handler: Option<Box<dyn FnMut(&ListScrollEvent, &mut Window, &mut App)>>,
     scrollbar_drag_start_height: Option<Pixels>,
     measuring_behavior: ListMeasuringBehavior,
+    short_at_top: bool,
 }
 
 /// Whether the list is scrolling from top to bottom or bottom to top.
@@ -236,6 +237,7 @@ impl ListState {
             reset: false,
             scrollbar_drag_start_height: None,
             measuring_behavior: ListMeasuringBehavior::default(),
+            short_at_top: false,
         })));
         this.splice(0..0, item_count);
         this
@@ -246,6 +248,13 @@ impl ListState {
     /// This is useful for ensuring that the scrollbar size is correct instead of based on only rendered elements.
     pub fn measure_all(self) -> Self {
         self.0.borrow_mut().measuring_behavior = ListMeasuringBehavior::Measure(false);
+        self
+    }
+
+    /// Backplane's, not upstream's: a bottom aligned list with fewer rows than fit starts at the top, as a plain room's posts do.
+    /// It still sticks to its end, so it scrolls by itself once it is full.
+    pub fn short_at_top(self) -> Self {
+        self.0.borrow_mut().short_at_top = true;
         self
     }
 
@@ -825,6 +834,9 @@ impl StateInner {
                         item_ix: cursor.start().0,
                         offset_in_item: rendered_height - available_height,
                     };
+                    if self.short_at_top {
+                        scroll_top.offset_in_item = scroll_top.offset_in_item.max(px(0.));
+                    }
                     self.logical_scroll_top = None;
                 }
             };
@@ -1485,5 +1497,83 @@ mod test {
         state.scroll_by(px(-120.));
         let top = state.logical_scroll_top();
         assert!(top.item_ix < 30, "expected PageUp/scroll_by(-120) to break bottom-follow, got {top:?}");
+    }
+
+    #[gpui::test]
+    fn test_short_at_top_starts_at_the_top_and_still_sticks_to_the_end(cx: &mut TestAppContext) {
+        use crate::{
+            AppContext, Bounds, Context, IntoElement, ListState, Pixels, Render, Styled, Window,
+            canvas, list, point, px, size,
+        };
+        use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+
+        type Seen = Rc<RefCell<BTreeMap<usize, Bounds<Pixels>>>>;
+        struct TestView(ListState, Rc<RefCell<Vec<f32>>>, Seen);
+        impl Render for TestView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let (heights, seen) = (self.1.clone(), self.2.clone());
+                list(self.0.clone(), move |ix, _, _| {
+                    let seen = seen.clone();
+                    canvas(
+                        move |bounds, _, _| {
+                            seen.borrow_mut().insert(ix, bounds);
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .w_full()
+                    .h(px(heights.borrow()[ix]))
+                    .into_any_element()
+                })
+                .w_full()
+                .h_full()
+                .py(px(4.))
+            }
+        }
+
+        let cx = cx.add_empty_window();
+        for flag in [true, false] {
+            let state = ListState::new(3, crate::ListAlignment::Bottom, px(100.));
+            let state = if flag { state.short_at_top() } else { state };
+            let heights = Rc::new(RefCell::new(vec![20.; 3]));
+            let seen = Seen::default();
+            let view = cx.new(|_| TestView(state.clone(), heights.clone(), seen.clone()));
+            let id = view.entity_id();
+            macro_rules! draw {
+                () => {{
+                    seen.borrow_mut().clear();
+                    let view = view.clone();
+                    cx.draw(point(px(0.), px(0.)), size(px(100.), px(100.)), move |_, _| view);
+                    let seen = seen.borrow();
+                    (seen[seen.keys().next().unwrap()].top(), seen[seen.keys().last().unwrap()].bottom())
+                }};
+            }
+
+            // Three rows of 20 in a view of 100 with 4 above and below
+            let short = if flag { (px(4.), px(64.)) } else { (px(36.), px(96.)) };
+            assert_eq!(draw!(), short, "flag {flag}");
+
+            // The wheel does not move them, up or down, and the end is still followed
+            for dy in [30., -30.] {
+                let top = state.logical_scroll_top();
+                cx.update(|window, cx| {
+                    state.0.borrow_mut().scroll(&top, px(100.), point(px(0.), px(dy)), id, window, cx)
+                });
+                assert_eq!(draw!(), short, "flag {flag}, wheel {dy}");
+                assert_eq!(state.logical_scroll_top().item_ix, 3);
+            }
+
+            // One more row than before, then more than fit: the last one stands at the bottom edge
+            heights.borrow_mut().push(20.);
+            state.splice(3..3, 1);
+            assert_eq!(draw!(), if flag { (px(4.), px(84.)) } else { (px(16.), px(96.)) }, "flag {flag}");
+            heights.borrow_mut().extend([20., 20.]);
+            state.splice(4..4, 2);
+            assert_eq!(draw!().1, px(96.), "flag {flag}, full");
+
+            // The last row grows: its end stays at the edge
+            heights.borrow_mut()[5] = 35.;
+            state.splice(5..6, 1);
+            assert_eq!(draw!().1, px(96.), "flag {flag}, grown");
+        }
     }
 }
