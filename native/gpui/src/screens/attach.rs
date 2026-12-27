@@ -500,6 +500,44 @@ mod tests {
         a.give_up("/a.png"); assert_eq!(a.batches.len(), 1); assert!(a.batches[0].active());
         a.give_up("/b.png"); assert!(a.batches.is_empty());
     }
+    #[cfg(target_os = "linux")]
+    #[test] fn a_room_posts_once_the_hub_lists_the_picture() {
+        let o = crate::screens::size_matrix::child("screens::attach::tests::a_rooms_picture_in_a_window", &crate::tmp::dir("room-picture-home")).output().unwrap();
+        assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("ALL SAID"), "{}\n{}", o.status, String::from_utf8_lossy(&o.stderr));
+    }
+    /// The picture of a room's page names no thread: its upload stayed on its way for ever, and Enter and Send did nothing.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "opens a window: a_room_posts_once_the_hub_lists_the_picture runs it in a home of its own"]
+    fn a_rooms_picture_in_a_window() {
+        gpui::enable_headless_windows();
+        let token_file = crate::tmp::dir("room-picture").join("unused");
+        Application::headless().run(move |cx| {
+            let window = cx.open_window(WindowOptions::default(), move |w, cx| cx.new(|cx| {
+                let mut a = crate::screens::text_bounds::test_app(w, cx, token_file); (a.pair, a.usable) = (None, true); a
+            })).unwrap();
+            window.update(cx, |a, _, cx| {
+                let (tx, _rx) = tokio::sync::mpsc::channel(256); a.tx = tx;
+                let page = |a: &mut crate::Backplane, listed: Value, cx: &mut Context<crate::Backplane>| {
+                    let shown = json!({"thread": {"id": ""}, "bot": {"kind": "room", "id": "r1", "name": "Lab", "posts": [], "attaching": listed, "uploading": ""}});
+                    a.receive(crate::hub::Event::Picture(json!({"shown": shown}), Default::default()), cx);
+                    crate::screens::settings::sync(a, cx);
+                };
+                let press = |a: &mut crate::Backplane, cx: &mut Context<crate::Backplane>| {
+                    crate::screens::bots::send_post(a, "rpost", "room-post", cx);
+                    a.screens.fields["rpost"].input.read(cx).content.to_string()
+                };
+                page(a, json!([]), cx);
+                a.screens.fields["rpost"].input.clone().update(cx, |i, cx| i.set("look".into(), cx));
+                a.screens.attacher.batches.push(Batch { thread: "room:r1".into(), at: 0, draft: String::new(), paths: Arc::new(Mutex::new(vec!["abc.png".into()])), going: Default::default() });
+                assert_eq!(press(a, cx), "look", "the hub does not list the picture yet: the post waits in the box");
+                page(a, json!([{"path": "abc.png", "name": "abc.png", "image": true}]), cx);
+                assert_eq!(press(a, cx), "", "it does: the post goes");
+            }).unwrap();
+            println!("ALL SAID");
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
     #[test] fn a_failed_upload_leaves_no_picture_behind() {
         let (tx, _rx) = tokio::sync::mpsc::channel(8);
         let up = uploads(tx, Target { addr: "127.0.0.1:1".into(), token: "t".into(), tls: false }, DEFAULT_CAP, Arc::new(Mutex::new("t1".into())));
