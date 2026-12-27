@@ -2450,8 +2450,8 @@ static HOME_MOVE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let explicit = crate::bots::reply::wrap("m1", quote, "share with @sol\nin #pack, #pack");
     assert_eq!(rpc(&hub, "turn.start", json!({"thread":T1,"msg":"share","text":explicit})).await["ok"], true);
 
-    // Fanout is asynchronous. Wait for the explicitly addressed room's member to receive this very reply.
-    let ev = until(&hub, from, 10, |es| es.iter().any(|e| is(e, "MessagePosted") && e["thread"] == "t-kai" && e["text"].as_str().is_some_and(|s| s.ends_with(&explicit)))).await;
+    // Fanout is asynchronous. Wait for the explicitly addressed room's members, woken together, to receive this very reply.
+    let ev = until(&hub, from, 10, |es| ["t-sol", "t-kai"].iter().all(|th| es.iter().any(|e| is(e, "MessagePosted") && e["thread"] == *th && e["text"].as_str().is_some_and(|s| s.ends_with(&explicit))))).await;
     assert!(ev.iter().any(|e| is(e, "MessagePosted") && e["thread"] == T1 && e["msg"] == "private" && e["text"] == full));
     assert!(ev.iter().any(|e| is(e, "MessageAttached") && e["msg"] == "private" && e["attachments"].as_array().unwrap().len() == 2));
     let posts: Vec<_> = ev.iter().filter(|e| is(e, "RoomPosted")).collect();
@@ -2459,10 +2459,11 @@ static HOME_MOVE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     assert_eq!(posts[0]["room"], "r2");
     assert!(posts[0]["text"].as_str().unwrap().ends_with(&explicit));
     assert!(posts[0].get("mentions").is_none(), "Kai was only quoted");
-    let wakes: Vec<_> = ev.iter().filter(|e| is(e, "BotWoke")).map(|e| e["bot"].as_str().unwrap()).collect();
-    assert_eq!(wakes, ["b3", "b2"]);
+    let mut wakes: Vec<_> = ev.iter().filter(|e| is(e, "BotWoke")).map(|e| e["bot"].as_str().unwrap()).collect(); wakes.sort();
+    assert_eq!(wakes, ["b2", "b3"]);
     let copies: Vec<_> = ev.iter().filter(|e| is(e, "MessagePosted") && e["thread"] != T1 && e["role"] == "user").collect();
-    assert_eq!(copies.iter().map(|e| e["thread"].as_str().unwrap()).collect::<Vec<_>>(), ["t-sol", "t-kai"], "{copies:?}");
+    let mut heard: Vec<_> = copies.iter().map(|e| e["thread"].as_str().unwrap()).collect(); heard.sort();
+    assert_eq!(heard, ["t-kai", "t-sol"], "{copies:?}");
     assert!(copies.iter().all(|e| e["text"].as_str().unwrap().ends_with(&explicit)), "{copies:?}");
 
     // An explicit post still goes to its chosen room. Only the new @name marks a member there.
