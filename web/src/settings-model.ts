@@ -343,8 +343,8 @@ export const SETTINGS_PAGES: readonly SettingsPageMeta[] = [
     title: "Notifications",
     icon: "bell",
     keywords: [
-      "notifications", "alerts", "sound", "chime", "test sound", "time zone", "timezone", "tz",
-      "clock", "utc", "dst", "gmt", "quiet hours", "dnd", "do not disturb", "mute", "alert", "sounds", "time", "zone", "quiet", "hours"
+      "notifications", "alerts", "time zone", "timezone", "tz",
+      "clock", "utc", "dst", "gmt", "quiet hours", "dnd", "do not disturb", "mute", "alert", "time", "zone", "quiet", "hours"
     ],
   },
   {

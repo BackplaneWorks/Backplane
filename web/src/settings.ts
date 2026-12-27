@@ -1650,9 +1650,10 @@ export class SettingsModal {
       frag.append(banner);
     }
 
+    frag.append(mkEl("div", "bp-notify-elsewhere", t("push.ui.web.elsewhere", "Change these in the desktop app or on your phone."), "notify-elsewhere"));
     // The hub takes no change of these from a browser (data/webpolicy.rs), so they are told, not offered. Nothing is told before the hub has answered.
     const told = (title: string, detail: string, value: string, testId: string, rowId: string): HTMLElement => {
-      const row = mkEl("div", "bp-settings-row");
+      const row = mkEl("div", "bp-settings-row bp-notify-told");
       this.applyRowHighlight(row, rowId);
       row.append(mkInfo(title, detail), mkEl("span", "bp-notify-state", snap ? value : "—", testId));
       return row;
@@ -1713,7 +1714,6 @@ export class SettingsModal {
         "notify-desk-timeout-state",
         "notifications-timeout",
       ),
-      mkEl("div", "bp-settings-row-detail", t("push.ui.web.elsewhere", "Change these in the desktop app or on your phone."), "notify-elsewhere"),
     );
 
     if (snap) {

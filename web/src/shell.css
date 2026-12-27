@@ -5459,6 +5459,9 @@ a.bp-push-pill, a.bp-push-textlink { text-decoration: none; }
   white-space: nowrap;
 }
 .bp-notify-badge.warn { border-color: var(--warn); color: var(--warn); }
+.bp-notify-elsewhere { margin: 0 0 8px; font-size: 12px; line-height: 1.45; color: var(--dim); }
+/* a state is a word: it stays beside its name on a phone too */
+.bp-settings-row.bp-notify-told { flex-direction: row; align-items: center; justify-content: space-between; }
 .bp-notify-state { flex-shrink: 0; font-size: 13px; color: var(--dim); }
 .bp-notify-device-meta {
   font-family: var(--mono);
