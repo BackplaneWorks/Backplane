@@ -166,8 +166,8 @@ Setup's sub-step shows each row as Signed in / Sign in there / Not on that machi
   3. **Pinned** projects (thread pins extended to projects).
   4. **Active:** projects with a visible thread or activity in the last few days, newest first; each row a running count and dots for the
      machines that have it.
-  5. **Groups** for the rest, auto-grouped by who the work is for (git owner, then folder: American Embedded / FazePro, Nordic, Backplane,
-     i2cjak personal), named by Haiku like the project icons; the person renames groups and moves projects; collapsed by default, with counts.
+  5. **Groups** for the rest, auto-grouped by who the work is for (git owner, then folder: Client A, Client B,
+     Personal), named by Haiku like the project icons; the person renames groups and moves projects; collapsed by default, with counts.
      A setting, off by default (Settings, Appearance, "Group projects", `sidebar.groups`): off, the rest stays in Active, newest first, and
      only a group the person made (Move to group, New group…) is a section.
   6. **Quiet:** nothing for 2 weeks; auto-collapsed, never deleted, searchable.
