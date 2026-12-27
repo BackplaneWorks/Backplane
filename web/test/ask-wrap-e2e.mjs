@@ -70,6 +70,17 @@ try {
     ], false, null, null);
     chat.setNoProvider({ head: "No provider", text: token, button: "Accounts" });
   });
+  // The chat draws the rows near the view, and again once their heights are known: what is measured is the end of that, not a step of it.
+  const settled = () => page.locator("#chat").evaluate(async (pane) => {
+    const scroll = pane.querySelector(".bp-timeline-scroll");
+    const now = () => [scroll.scrollTop, scroll.scrollHeight, scroll.clientHeight, scroll.clientWidth, scroll.querySelectorAll("*").length].join();
+    for (let same = 0, frames = 0, last = ""; same < 5; frames++) {
+      if (frames > 600) throw Error("the chat never came to rest: " + last);
+      await new Promise(requestAnimationFrame);
+      same = now() === last ? same + 1 : 0;
+      last = now();
+    }
+  });
   // A split chat stays narrow even when the window is wide.
   await page.setViewportSize({ width: 1320, height: 900 });
   for (const width of [240, 350, 930]) {
@@ -94,8 +105,10 @@ try {
     assert.deepEqual(report, { fits: true, leaks: 0, single: 3, wrapped: width < 560 ? "wrap" : "nowrap" }, `report at ${width}`);
   }
   for (const width of [930, 280, 420]) {
-    await page.setViewportSize({ width, height: 900 });
+    // high enough that every row is near the view, so every row is drawn and checked
+    await page.setViewportSize({ width, height: 6000 });
     await page.locator("#chat").evaluate((el, w) => { el.style.width = w + "px"; }, width);
+    await settled();
     // Check both edges of each painted text fragment. scrollWidth alone misses
     // overflow to the left of a right-aligned flex row.
     const bounds = await page.evaluate(() => {
@@ -124,9 +137,11 @@ try {
       return { cards: cards.length, wrapped: wrapped.length, actions: document.querySelectorAll(".bp-entry-user .bp-entry-act").length, leaks };
     });
     assert.deepEqual(bounds, { cards: 7, wrapped: 2, actions: 8, leaks: [] }, `text bounds at ${width}`);
+    await page.setViewportSize({ width, height: 900 });
+    await settled();
+    await page.locator("#chat .bp-timeline-scroll").evaluate((scroll) => { scroll.scrollTop = scroll.scrollHeight; });
+    await settled();
     const dock = await page.locator("#chat").evaluate((pane) => {
-      const scroll = pane.querySelector(".bp-timeline-scroll");
-      scroll.scrollTop = scroll.scrollHeight;
       const composer = pane.querySelector(".bp-composer").getBoundingClientRect();
       const card = pane.querySelector(".bp-ask-card").getBoundingClientRect();
       const send = pane.querySelector('[data-testid="composer-send"]').getBoundingClientRect();
