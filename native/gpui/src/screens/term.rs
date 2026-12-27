@@ -555,11 +555,11 @@ impl Backplane {
     }
     /// The window closes: its terminal on another machine is stopped there, which would else keep it for minutes as if the window came back. What is
     /// given back waits until the hub was told, `BYE` at most; with no such terminal open there is nothing to wait for.
-    pub(crate) fn remote_leave(&mut self) -> impl FnOnce() + use<> {
+    pub(crate) fn remote_leave(&self) -> impl FnOnce() + use<> {
         const BYE: std::time::Duration = std::time::Duration::from_millis(50);
-        let t = &mut self.screens.term; let mut told = None;
-        if t.remote.take().is_some() && !t.key.is_empty() {
-            let key = std::mem::take(&mut t.key); let (tx, rx) = std::sync::mpsc::channel();
+        let t = &self.screens.term; let mut told = None;
+        if t.remote.is_some() && !t.key.is_empty() {
+            let key = t.key.clone(); let (tx, rx) = std::sync::mpsc::channel();
             self.term_rpc("machine.term.stop", json!({"thread":key}));
             if self.tx.try_send(Command::Bye(tx)).is_ok() { told = Some(rx) }
         }

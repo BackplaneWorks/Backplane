@@ -1140,6 +1140,9 @@ impl View {
             let sess = tokio::spawn(async move { session(&cfg, &mut cmd_rx, &mut queued, &ev_tx, &mut v, None).await });
             assert_eq!(next_picture(&ev_rx).await["shown"]["phase"], "open");
             cmd_tx.send(Command::Rpc("kicad.watch".into(), crate::screens::settings::Secret(json!({"kind":"3d","path":"a.step"})), "watch")).await.unwrap();
+            // a window that closes waits for this: what it said before is written by then
+            let (done, written) = std::sync::mpsc::channel(); cmd_tx.send(Command::Bye(done)).await.unwrap();
+            tokio::task::spawn_blocking(move || written.recv_timeout(Duration::from_secs(5))).await.unwrap().unwrap();
             cmd_tx.send(Command::Send("go".into())).await.unwrap(); // i18n-ok: test
             let asked = tokio::time::timeout(Duration::from_secs(10), server).await.unwrap().unwrap();
             assert_eq!(asked, [("kicad.watch".to_string(), json!(true)), ("kicad.watch".to_string(), json!(true)), ("kicad.watch.set".to_string(), json!(true))]);
