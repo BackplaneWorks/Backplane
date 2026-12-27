@@ -29,6 +29,15 @@ struct DSecAction: Codable, Equatable, Identifiable {
     }
 }
 
+/// A folder of a project (the hub's `folders` of a project row): a thread filed in one is in the folder's `threads`, not in the project's.
+struct DSecFolder: Codable, Identifiable, Equatable {
+    var id: String; var title: String; var count: Int; var open: Bool; var threads: [DSecRow]
+    enum CodingKeys: String, CodingKey { case id, title, count, open, threads }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        id = c.str(.id); title = c.str(.title); count = c.int(.count); open = c.bool(.open); threads = (try? c.decode([DSecRow].self, forKey: .threads)) ?? []
+    }
+}
 /// One row of a section: a thread (kind "threads"), a project with its visible threads under it (kind "projects"), or an agenda item (kind "agenda").
 struct DSecRow: Codable, Identifiable, Equatable {
     var id: String; var title: String
@@ -55,6 +64,8 @@ struct DSecRow: Codable, Identifiable, Equatable {
     var provider: String
     /// collapsed-by-default Done (N) fold under a project
     var doneCount: Int; var doneOpen: Bool; var doneToggle: String; var done: [DSecRow]
+    /// the project's folders, between its threads and Done
+    var folders: [DSecFolder]
     /// high-signal Inbox fields: concrete detail line, PR/commit refs, check status, next decision, model, swarm counts, agenda schedule/status
     var detail: String; var refs: [DSecRef]; var checks: String; var next: String; var model: String
     var members: Int; var working: Int; var when: String; var status: String
@@ -63,7 +74,7 @@ struct DSecRow: Codable, Identifiable, Equatable {
     var age: String; var waitTag: String; var waitWhen: String; var waitOver: Bool; var settleReady: Bool; var settleAction: String
     /// the hub's status glyph (present/sections.rs `glyph`: asks, works, finished, failed, waits), what a finished row did (`tip`), and whether it is a project-free chat
     var glyph: String; var tip: String; var chat: Bool
-    enum CodingKeys: String, CodingKey { case glyph, tip, chat, id, title, word, say, want, ago, machine, mark, project, projectKey, off, nav, pinned, hide, kind, key, running, needsCount, threads, icon, css, dots, more, rest, menu, fold, folded, under, need, label, badgeTone = "tone", snooze, settle, wake, hasBoard, provider, doneCount, doneOpen, doneToggle, done, detail, refs, checks, next, model, members, working, when, status, unread, page, actions, age, waitTag, waitWhen, waitOver, settleReady, settleAction }
+    enum CodingKeys: String, CodingKey { case glyph, tip, chat, id, title, word, say, want, ago, machine, mark, project, projectKey, off, nav, pinned, hide, kind, key, running, needsCount, threads, icon, css, dots, more, rest, menu, fold, folded, under, need, label, badgeTone = "tone", snooze, settle, wake, hasBoard, provider, doneCount, doneOpen, doneToggle, done, folders, detail, refs, checks, next, model, members, working, when, status, unread, page, actions, age, waitTag, waitWhen, waitOver, settleReady, settleAction }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         id = c.str(.id); title = c.str(.title); word = c.str(.word); say = c.str(.say); want = c.str(.want); ago = c.str(.ago); machine = c.str(.machine)
@@ -76,6 +87,7 @@ struct DSecRow: Codable, Identifiable, Equatable {
         label = c.str(.label); badgeTone = c.str(.badgeTone); snooze = (try? c.decode([DSnoozeOpt].self, forKey: .snooze)) ?? []; settle = c.str(.settle); wake = c.str(.wake)
         hasBoard = c.bool(.hasBoard); provider = c.str(.provider)
         doneCount = c.int(.doneCount); doneOpen = c.bool(.doneOpen); doneToggle = c.str(.doneToggle); done = (try? c.decode([DSecRow].self, forKey: .done)) ?? []
+        folders = (try? c.decode([DSecFolder].self, forKey: .folders)) ?? []
         detail = c.str(.detail); refs = (try? c.decode([DSecRef].self, forKey: .refs)) ?? []; checks = c.str(.checks); next = c.str(.next); model = c.str(.model)
         members = c.int(.members); working = c.int(.working); when = c.str(.when); status = c.str(.status)
         unread = c.bool(.unread); page = c.str(.page); actions = (try? c.decode([DSecAction].self, forKey: .actions)) ?? []

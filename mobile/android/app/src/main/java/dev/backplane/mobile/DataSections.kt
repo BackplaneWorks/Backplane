@@ -116,6 +116,14 @@ data class DSecAction(val label: String, val action: String, val value: String, 
     }
 }
 
+/** A folder of a project (the hub's `folders` of a project row): a thread filed in one is in the folder's `threads`, not in the project's. */
+data class DSecFolder(val id: String, val title: String, val count: Int, val open: Boolean, val threads: List<DSecRow>) {
+    companion object {
+        fun list(a: JSONArray?): List<DSecFolder> = (0 until (a?.length() ?: 0)).mapNotNull { a!!.optJSONObject(it) }
+            .map { o -> DSecFolder(o.optString("id"), o.optString("title"), o.optInt("count"), o.optBoolean("open"), DSecRow.list(o.optJSONArray("threads"))) }
+    }
+}
+
 /** A row of a section: a thread, a project (its `key` set) with its visible threads under it, or an agenda item (reminder/task). */
 data class DSecRow(val id: String, val title: String, val word: String, val say: String, val want: String, val ago: String, val mark: DMark?, val project: String,
     val off: Boolean, val nav: String, val pinned: Boolean, val key: String, val running: Int, val threads: List<DSecRow>, val css: String, val dots: List<Pair<Boolean, Boolean>>, val kind: String = "", val hide: String = "", val icon: String = "", val menu: List<DMenuItem> = emptyList(),
@@ -143,7 +151,9 @@ data class DSecRow(val id: String, val title: String, val word: String, val say:
     val age: String = "", val waitTag: String = "", val waitWhen: String = "", val waitOver: Boolean = false,
     val settleReady: Boolean = false, val settleAction: String = "",
     /** the hub's status glyph (present/sections.rs `glyph`: asks, works, finished, failed, waits), what a finished row did (`tip`), Focus row `projectKey`, and whether it is a project-free chat */
-    val glyph: String = "", val tip: String = "", val projectKey: String = "", val chat: Boolean = false) {
+    val glyph: String = "", val tip: String = "", val projectKey: String = "", val chat: Boolean = false,
+    /** the project's folders, between its threads and Done */
+    val folders: List<DSecFolder> = emptyList()) {
     companion object {
         fun of(o: JSONObject): DSecRow = DSecRow(o.optString("id"), o.optString("title"), o.optString("word"), o.optString("say"), o.optString("want"), o.optString("ago"),
             parseMark(o.optJSONObject("mark")), o.optString("project"), o.optBoolean("off"), o.optString("nav"), o.optBoolean("pinned"), o.optString("key"), o.optInt("running"),
@@ -156,7 +166,8 @@ data class DSecRow(val id: String, val title: String, val word: String, val say:
             o.optInt("members"), o.optInt("working"), o.optString("when"), o.optString("status"),
             o.optBoolean("unread"), o.optString("page"), DSecAction.list(o.optJSONArray("actions")),
             o.optString("age"), o.optString("waitTag"), o.optString("waitWhen"), o.optBoolean("waitOver"),
-            o.optBoolean("settleReady"), o.optString("settleAction"), o.optString("glyph"), o.optString("tip"), o.optString("projectKey"), o.optBoolean("chat"))
+            o.optBoolean("settleReady"), o.optString("settleAction"), o.optString("glyph"), o.optString("tip"), o.optString("projectKey"), o.optBoolean("chat"),
+            DSecFolder.list(o.optJSONArray("folders")))
         fun list(a: JSONArray?): List<DSecRow> = (0 until (a?.length() ?: 0)).map { of(a!!.getJSONObject(it)) }
     }
     /** a chevron on the row: something is under it, or it is folded (an older hub sends no fold) */
@@ -1176,6 +1187,23 @@ fun LazyListScope.benchItems(bench: List<DSection>, open: (String) -> Unit, page
             item("sp:${s.id}:${p.key}") { SectionProject(p, s.id == "quiet" || s.id == "archived" || (p.off && p.key.isNotEmpty()), { page(p) }, { menu(p) }) }
             if (Swarms.on() && !p.folded) items(SwarmUi.live(Swarms.all, p.id).filter { it.id !in asking }, key = { "ss:${s.id}:${it.id}" }) { x -> SwarmRow(x) { openSwarm(x.id) } }
             items(p.threads, key = { "st:${s.id}:${it.id}" }) { t -> SectionThread(t, indent = 28, open = open) }
+            for (f in p.folders) {
+                // open or shut for every device, as a project's own fold
+                item("sf-tog:${s.id}:${f.id}") {
+                    Row(
+                        Modifier.fillMaxWidth().clickable { DataClient.folderAct("folder-fold", f.id) }.heightIn(min = 40.dp).padding(start = 28.dp, end = 12.dp).testTag("home.section.folder.${f.id}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(if (f.open) Icons.Default.ExpandMore else Icons.Default.ChevronRight, null, tint = dfaint, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Icon(Icons.Outlined.GlyphFolder, null, tint = dcs.onSurfaceVariant, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(6.dp))
+                        DText(f.title, dcs.onSurfaceVariant, 13, Modifier.weight(1f, fill = false), lines = 1)
+                        if (f.count > 0) { Spacer(Modifier.width(6.dp)); DMono("${f.count}", dfaint, 11) }
+                    }
+                }
+                items(f.threads, key = { "sf:${s.id}:${f.id}:${it.id}" }) { t -> SectionThread(t, indent = 40, open = open) }
+            }
             if (!p.folded && (p.doneCount > 0 || p.doneOpen) && p.doneToggle.isNotEmpty()) {
                 item("sd-tog:${s.id}:${p.key}") {
                     Row(

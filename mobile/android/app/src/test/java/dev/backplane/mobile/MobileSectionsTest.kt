@@ -135,4 +135,14 @@ class MobileSectionsTest {
         assertEquals(null, DMenuItem.folderNamed(new.value, "  "))
         assertTrue("no folder list: no item", DMenuItem.thread(DMenuItem.list(JSONArray("""[{"id":"file","label":"Move to folder…"}]"""))).isEmpty())
     }
+
+    @Test fun aFiledThreadIsUnderItsFolder() {
+        val p = DSecRow.of(JSONObject("""{"id":"p1","key":"k1","title":"amp","threads":[{"id":"t2","title":"Loose"}],
+            "folders":[{"id":"f1","title":"Bring-up","count":1,"open":true,"threads":[{"id":"t1","title":"Filed"}]},{"id":"f2","title":"Later","count":2,"open":false,"threads":[]}]}"""))
+        assertEquals(listOf("t2"), p.threads.map { it.id })
+        assertEquals(listOf("Bring-up", "Later"), p.folders.map { it.title })
+        assertEquals(listOf("t1"), p.folders[0].threads.map { it.id })
+        assertTrue(p.folders[0].open && !p.folders[1].open && p.folders[1].count == 2)
+        assertTrue("an older hub sends none", DSecRow.of(JSONObject("""{"id":"p1"}""")).folders.isEmpty())
+    }
 }

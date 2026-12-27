@@ -918,6 +918,7 @@ struct DataThreadsView: View {
                 // its live swarms (the client's own rows, feature swarm), above its threads; their members have no rows
                 if client.has("swarm") && !r.folded { ForEach(Swarm.listed(client.swarms, project: r.id).filter { x in !(client.sections.first { $0.id == "needs" }?.rows.contains { $0.swarmRoom == x.id } ?? false) }) { x in DataSwarmRow(row: x) { path.append(DSwarmRoute(id: x.id, name: x.name)) }.dataRow(BackplaneDesign.background) } }
                 ForEach(r.threads) { t in DataSectionThread(r: t, indent: 36) { path.append($0) }.farHide(t, client).rowSwipes(t, client).dataRow(BackplaneDesign.background) }
+                folderRows(r)
                 if !r.folded && (r.doneCount > 0 || r.doneOpen) && !r.doneToggle.isEmpty {
                     Button { client.toggleSection(r.doneToggle) } label: {
                         HStack(spacing: 6) {
@@ -931,6 +932,22 @@ struct DataThreadsView: View {
                     }
                 }
             }
+        }
+    }
+    /// A project's folders, each with its threads while it is open.
+    @ViewBuilder private func folderRows(_ r: DSecRow) -> some View {
+        ForEach(r.folders) { f in
+            // open or shut for every device, as a project's own fold
+            Button { Task { await client.folderAct("folder-fold", f.id) } } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: f.open ? "chevron.down" : "chevron.right").font(.system(size: 10)).foregroundStyle(BackplaneDesign.faint)
+                    Image(systemName: "folder").font(.system(size: 11)).foregroundStyle(BackplaneDesign.dim)
+                    Text(streamed(f.title)).dui(13).foregroundStyle(BackplaneDesign.dim).lineLimit(1)
+                    if f.count > 0 { Text(verbatim: "\(f.count)").dmono(11).foregroundStyle(BackplaneDesign.faint) }
+                    Spacer(minLength: 0)
+                }.padding(.leading, 36).padding(.trailing, 12).frame(minHeight: 36).contentShape(Rectangle())
+            }.buttonStyle(.plain).dataRow(BackplaneDesign.background).accessibilityIdentifier("data.section.folder." + f.id)
+            ForEach(f.threads) { t in DataSectionThread(r: t, indent: 48) { path.append($0) }.farHide(t, client).rowSwipes(t, client).dataRow(BackplaneDesign.background) }
         }
     }
     /// A project row of the Bench (and of the Inbox's Jump back in): a press opens its page, a long press its menu.
