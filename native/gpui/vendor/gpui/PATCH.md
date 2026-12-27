@@ -136,3 +136,5 @@ gpui 0.2.2 (Apache-2.0) vendored without `examples/` (and its `[[example]]` targ
   every screen frame (upstream: `request_animation_frame` for as long as it is laid out). The frames show when they did (the client's `screens/gif_frames.rs`), but one more
   than a second behind goes on from the frame it is at. Another image under the same id with fewer frames starts at its first (upstream: a panic).
 - `src/platform/windows/window.rs`: `activate` leaves out its simulated Alt press when the window is in front already (upstream: always).
+- `src/elements/list.rs`: `ListState::short_at_top`, off by default: a bottom aligned list with fewer rows than fit starts at the top instead of at the
+  bottom, and still follows its end. Only the client's plain room uses it.
