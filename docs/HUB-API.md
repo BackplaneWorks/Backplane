@@ -30,6 +30,8 @@ hub.register_http(Arc::new(Y))     // GET prefix match; the pairing token is che
 ```
 `call` returns the frames to send back (usually one `{"t":"reply","id":id,"ok":true,...}`); errors as `{"t":"reply","id":id,"ok":false,"error":"..."}`.
 
+The data API accepts `kicad.blood.install {version, consent:true}` for the offered version and returns `{started:true}` when installation starts. `kicad.blood.scene`, `kicad.blood.edit`, `kicad.blood.takeover` and `kicad.blood.review_focus` return the RPC result directly (`native/host/src/data/ext.rs`).
+
 ## Search (what was said)
 `session/index.rs` indexes every message (`MessagePosted`, role user or assistant) by its tokens (runs of letters and digits, lower case). It is built from the log once on a thread of its own as the hub starts (a 150 MB log of 465k lines and 20k messages: 0.47 s; a query 1-3 ms) and then reads only the lines appended since, before each query and each checkpoint round; nothing is saved, so no checkpoint can go stale. A query word is looked up in every token that contains its tokens, and the candidates are read back from the log and checked against the whole text: a message is found when its newest text has every word of the query, anywhere, any case (0.14's Find). Queries shorter than two characters find nothing.
 - `thread.search {q, thread?, limit?=40}` → `{hits: [{thread, title, project, msg, role, text, at}], more, titles: [{thread, title, project}]}`: newest first, at most 3 a thread across threads (none with `thread`); `text` is a line around the first word; `at` unix s. Deleted threads and ones the sidebar never lists are left out.
@@ -57,6 +59,8 @@ Not wired yet. Planned call: one persistent native process, a JSON line in, one 
 - `thread.move_project {thread, project}` emits append-only `ThreadProjectSet {id, project, at}` to move an idle quick chat (`thread.project == "chats"`) into a live local project, clearing `worktree`, `branch`, and `session`, keeping conversation history, and stopping any idle agent process.
 
 ## Agent providers (agents lane, commit 51b4ac53d)
+
+The base idle timeout for agent processes is `BACKPLANE_IDLE_PROC_SECS` (900 seconds), or `BACKPLANE_EPHEMERAL_IDLE_SECS` (60 seconds) for mail runs. Zero disables that timeout.
 
 Contract: `native/host/src/agents/providers/mod.rs` (read its docs); reference driver: `providers/codex.rs`.
 A provider is a `Driver` built fresh per turn by `providers::driver(provider_id)` (one chain; a lane edits only its own file, each exports `pub fn driver(provider:&str)->Option<Made>`).

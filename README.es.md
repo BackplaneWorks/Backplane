@@ -85,6 +85,7 @@ Después, inicia Backplane:
 Los visores se actualizan en vivo a medida que tu agente edita el diseño.
 
 - **Board, Schematic y 3D.** Esquemáticos jerárquicos, orden y nombres de capas de KiCad, *cross-probing* en vista dividida y rastreo de redes por color a lo largo del historial.
+- **KiCad Blood.** Backplane KiCad es la opción predeterminada. Para probar el editor integrado experimental, elige **Settings → Labs → KiCad Blood → Install** y confirma. Se instala junto a la versión normal. Para volver a ella, elige **Go back to** en la misma sección.
 - **Mech (SolidCraft y FreeCAD).** **SolidCraft** embebido en escritorio para CAD paramétrico (instalación en un clic de `v0.67.0` en el asistente o en **Ajustes → CAD**) y visualización STEP/GLB en escritorio, web y teléfonos con `backplane-step2glb`. Los agentes crean y editan piezas `.sc`/`.solidcraft` mediante herramientas MCP `solidcraft_*` (o scripts de FreeCAD para `.FCStd`). Las carpetas solo mecánicas no necesitan proyecto de KiCad — consulta la [guía rápida mecánica](docs/mechanical.es.md).
 - **Historial y revisión.** Compara revisiones por hoja y capa, fija comentarios en placa o esquemático, ejecuta comprobaciones de BOM/ERC/DRC y verifica Gerbers contra la netlist desde la pestaña **Review**.
 - **Skills.** Incluye las skills de KiCad de [KiStack](https://github.com/BackplaneWorks/kistack) para esquemáticos, layout, huellas (*footprints*), BOM y exportaciones de fabricación.
@@ -101,6 +102,8 @@ Los visores se actualizan en vivo a medida que tu agente edita el diseño.
 ## Orquestación
 
 Los proyectos contienen hilos (*threads*). Los agentes pueden delegar en subagentes de otros proveedores, coordinarse en [enjambres](docs/SWARM.md) (*swarms*) entre pares sobre un tablero compartido y enviar mensajes a otros hilos. Un **uberbot** ofrece una interfaz principal sobre todos tus proyectos, hilos y bots persistentes.
+
+En el escritorio, elige **Rename** en el menú del hilo para editar su título en la propia fila, también en **Running** y **Waiting**.
 
 <table>
   <tr>

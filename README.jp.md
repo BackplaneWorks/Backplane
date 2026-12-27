@@ -85,6 +85,7 @@
 エージェントの編集に合わせてビューアがリアルタイムに更新されます。
 
 - **Board・Schematic・3D。** 階層回路図、KiCadと同じ順序・名前のレイヤー操作、Splitビューでのクロスプロービング、設計履歴をまたいだネットカラー追跡。
+- **KiCad Blood.** 標準では通常版の Backplane KiCad を使います。実験版の内蔵エディターを試すには、**Settings → Labs → KiCad Blood → Install** を選んで確認します。通常版と並べてインストールされます。同じ画面で **Go back to** を選ぶと通常版に戻せます。
 - **Mech（SolidCraft・FreeCAD）。** デスクトップに埋め込まれた**SolidCraft**パラメトリックCAD（オンボーディングまたは **Settings → CAD** から固定版 `v0.67.0` をワンクリック導入）と、`backplane-step2glb` によるデスクトップ・Web・スマートフォンでのSTEP/GLB表示。エージェントは `solidcraft_*` MCPツールで `.sc`/`.solidcraft` 部品を編集します（`.FCStd` 向けにFreeCADも併用可能）。機械設計のみのフォルダではKiCadプロジェクト不要です（[機械設計クイックスタート](docs/mechanical.md)）。
 - **履歴とレビュー。** シート・レイヤーごとの版比較、基板や回路図上へのコメント固定、**Review**タブでのBOM・ERC・DRCチェックとガーバー対ネットリスト検証。
 - **スキル。** 回路図、レイアウト、フットプリント、BOM、製造出力向けの[KiStack](https://github.com/BackplaneWorks/kistack) KiCadスキルを同梱。
@@ -101,6 +102,8 @@
 ## オーケストレーション
 
 プロジェクトにはスレッドがあります。エージェントは別プロバイダーのサブエージェントに委譲したり、共有ボード上で対等な[スワーム](docs/SWARM.md)として協調したり、別スレッドにメッセージを送ったりできます。**uberbot**を使えば、すべてのプロジェクト・スレッド・常駐ボットを一画面から統括できます。
+
+デスクトップでは、スレッドのメニューで **Rename** を選ぶと、**Running** や **Waiting** でも行内でタイトルを編集できます。
 
 <table>
   <tr>
