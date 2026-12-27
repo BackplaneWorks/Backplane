@@ -314,9 +314,9 @@ fn pad_bindings(all: &[KeyBinding], close: &str) -> Vec<KeyBinding> {
 }
 pub fn bind_all(cx: &mut App, l: &Local) { cx.clear_key_bindings(); cx.bind_keys(bindings(l)); install_menus(cx); prof_only! { crate::devprof::bind(cx); } }
 
-/// The sidebar's threads, project by project: (project id, thread ids).
+/// The sidebar's threads a press opens, project by project: (project id, thread ids). Not those of a machine that is off (`off`): only their names are here.
 pub fn sidebar(data: &Value) -> Vec<(String, Vec<String>)> {
-    data["projects"].as_array().into_iter().flatten().map(|p| (crate::string(p, "id"), p["threads"].as_array().into_iter().flatten().map(|t| crate::string(t, "id")).collect())).collect()
+    data["projects"].as_array().into_iter().flatten().map(|p| (crate::string(p, "id"), p["threads"].as_array().into_iter().flatten().filter(|t| t["off"] != true).map(|t| crate::string(t, "id")).collect())).collect()
 }
 fn raw(id: &str) -> &str { id.rsplit_once('|').map_or(id, |(_, r)| r) }
 /// The raw id of the project holding thread `sel` (active or settled), "" for none.
@@ -697,6 +697,12 @@ mod tests {
         b.first().map(|b| b.action().name().to_string()).unwrap_or_default()
     }
     fn d(key: &str, ctx: &[&str]) -> String { does(&Local::default(), key, ctx) }
+    /// A thread of a machine that is off is only a name: no click opens it, and no key does either (its id is not even the one it has when the machine is back).
+    #[test] fn the_keys_pass_over_threads_of_a_machine_that_is_off() {
+        let data = serde_json::json!({"projects":[{"id":"h|p1","threads":[{"id":"h|t1"},{"id":"h|desk~t2","off":true},{"id":"h|t3","off":false}]}]});
+        assert_eq!(neighbour(&data, "t1", true), Some("h|t3".into())); assert_eq!(neighbour(&data, "t3", false), Some("h|t1".into()));
+        assert_eq!(nth_thread(&data, "t1", None, 2), Some("h|t3".into())); assert_eq!(nth_thread(&data, "t1", None, 3), None);
+    }
 
     #[test] fn a_browsers_own_chords_are_its_own_and_a_chord_chosen_for_them_stays_the_apps() {
         let web = [&["BrowserView Viewer"][..], &["BrowserBar Viewer"][..]];
