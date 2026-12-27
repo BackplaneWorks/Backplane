@@ -523,6 +523,16 @@ mod tests {
         std::fs::remove_file(of(&b)).unwrap(); to_their_hubs(&hubs, &list, &a);
         assert!(of(&a).exists() && of(&b).exists() && !hubs.join(FILES[0]).exists());
     }
+    #[test] fn pictures_go_with_their_message_to_its_hubs_own_list() {
+        let d = crate::tmp::dir("unsent-split-files"); let hubs = d.join("hubs"); std::fs::create_dir_all(&hubs).unwrap(); let (a, b) = (hubs.join("a.token"), hubs.join("b.token"));
+        let whole = compose("look", &["/a/k1-red.png".into(), "/a/k2-blue.png".into()], Some(("m7", "one\ntwo")));
+        Unsent::open(hubs.join(FILES[0])).push("http://10.0.0.2:3799|tb", &whole, 1);
+        Unsent::open(hubs.join(FILES[1])).push_room("http://10.0.0.2:3799|rb", "", vec!["k3.png".into()], 2);
+        to_their_hubs(&hubs, &[("10.0.0.2:3799".to_string(), b.clone())], &a);
+        let of = |n: usize| Unsent::open(super::super::place::beside_credential(&b, FILES[n])).items.remove(0);
+        assert_eq!((of(0).text, of(1).attachments), (whole, vec!["k3.png".to_string()]));
+        let _ = std::fs::remove_dir_all(&d);
+    }
     #[test] fn a_message_with_files_waits_with_them_and_comes_back_with_them() {
         let dir = crate::tmp::dir("unsent-files"); let f = dir.join("u.json"); let mut u = Unsent::open(f.clone());
         let item = |msg: &str, text: &str| Item { thread: "t1".into(), text: text.into(), msg: msg.into(), ..Item::default() };
