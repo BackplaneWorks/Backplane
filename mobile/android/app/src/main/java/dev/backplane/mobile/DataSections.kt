@@ -512,7 +512,7 @@ fun SectionHead(s: DSection, onLong: (() -> Unit)?) {
                 Box(
                     Modifier
                         .heightIn(min = 32.dp)
-                        .clickable { DataClient.sidebarAct(act.action, act.value) }
+                        .clickable { DataClient.rowAct(act.action, act.value) }
                         .padding(horizontal = 4.dp, vertical = 4.dp)
                         .testTag("home.section.headact.${s.id}"),
                     contentAlignment = Alignment.Center,
@@ -557,7 +557,7 @@ fun NoteSectionRow(s: DSection) {
                 Box(
                     Modifier
                         .heightIn(min = 36.dp)
-                        .clickable { DataClient.sidebarAct(act.action, act.value) }
+                        .clickable { DataClient.rowAct(act.action, act.value) }
                         .padding(horizontal = 4.dp, vertical = 4.dp)
                         .testTag("home.section.headact.${s.id}"),
                     contentAlignment = Alignment.Center,
@@ -898,7 +898,7 @@ fun SectionProject(r: DSecRow, faded: Boolean, onClick: () -> Unit, onLong: () -
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (r.canFold) {
-                Box(Modifier.size(width = 36.dp, height = 40.dp).clickable { DataClient.sidebarAct(r.fold, r.key) }.testTag("home.section.fold.${r.key}"), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(width = 36.dp, height = 40.dp).clickable { DataClient.rowAct(r.fold, r.key) }.testTag("home.section.fold.${r.key}"), contentAlignment = Alignment.Center) {
                     Icon(if (r.folded) Icons.Default.ChevronRight else Icons.Default.ExpandMore, if (r.folded) Msg.common_show else Msg.common_hide, tint = dfaint, modifier = Modifier.size(16.dp))
                 }
             }
@@ -1276,7 +1276,7 @@ private fun ProjectNote(title: String, tag: String, empty: String, project: Stri
     }
 }
 @Composable
-fun SectionRename(s: DSection, close: () -> Unit) { TextPrompt(Msg.sidebar_sections_rename, s.title, Msg.menu_rename, close) { DataClient.sidebarAct("group-rename", s.group + "\u001f" + it) } }
+fun SectionRename(s: DSection, close: () -> Unit) { TextPrompt(Msg.sidebar_sections_rename, s.title, Msg.menu_rename, close) { DataClient.rowAct("group-rename", s.group + "\u001f" + it) } }
 
 /** A project's spend, as the hub says it (host present/tokstats.rs `project`): tokens and estimated cost of every thread of the project, what the
  *  total leaves out (`notes`: models with no cost data, turns that ended without usage), and its biggest models. Null when nothing ran yet. */

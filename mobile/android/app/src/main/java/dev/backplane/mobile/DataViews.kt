@@ -892,7 +892,7 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                 fun isPaneOpen(id: String): Boolean = paneOpenLocal[id] ?: sideTabOf(id)?.open ?: true
                 fun togglePane(id: String) {
                     paneOpenLocal[id] = !isPaneOpen(id)
-                    DataClient.sidebarAct("pane-fold", id)
+                    DataClient.rowAct("pane-fold", id)
                 }
                 val bots = DataClient.bots.filter { !it.uber && it.thread.isNotEmpty() }
                 val rooms = DataClient.rooms

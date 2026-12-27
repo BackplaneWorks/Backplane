@@ -148,10 +148,13 @@ val BADGE_GLYPHS: Map<String, androidx.compose.ui.graphics.vector.ImageVector> =
 @Composable
 fun BadgeSheet(p: DProject, close: () -> Unit) {
     var list by remember { mutableStateOf<JSONObject?>(null) }
+    var refused by remember(p.id) { mutableStateOf("") } // why the hub did not take the last press
+    fun press(action: String, value: String = "") { refused = ""; DataClient.projectAct(p.id, action, value = value) { refused = it } }
     LaunchedEffect(p.id) { list = runCatching { DataClient.badgeList() }.getOrNull() }
     Dialog(onDismissRequest = close) {
         Column(Modifier.fillMaxWidth().clip(dShapeDialog).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeDialog).padding(12.dp).testTag("badge.sheet"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             DMono(p.title, dcs.onSurfaceVariant, 11)
+            if (refused.isNotEmpty()) DText(Tr.t(refused), dcs.error, 13, Modifier.testTag("badge.refused"))
             val l = list
             if (l == null) DMono(Msg.viewer_loading, dcs.onSurfaceVariant, 11)
             else {
@@ -159,20 +162,20 @@ fun BadgeSheet(p: DProject, close: () -> Unit) {
                     val cs = l.optJSONArray("colors"); (0 until (cs?.length() ?: 0)).map { cs!!.getJSONObject(it).let { c -> c.optString("name") to c.optString("css") } }.forEach { (name, css) ->
                         val on = css.equals(p.css, ignoreCase = true)
                         Box(Modifier.size(24.dp).background(runCatching { Color(android.graphics.Color.parseColor(css)) }.getOrDefault(dcs.onSurfaceVariant))
-                            .border(BorderStroke(if (on) 2.dp else 0.dp, dcs.onSurface)).clickable { DataClient.projectAct(p.id, "color", value = name) }.testTag("badge.color.$name"))
+                            .border(BorderStroke(if (on) 2.dp else 0.dp, dcs.onSurface)).clickable { press("color", name) }.testTag("badge.color.$name"))
                     }
                 }
                 val ia = l.optJSONArray("icons"); val icons = (0 until (ia?.length() ?: 0)).map { ia!!.optString(it) }
                 icons.chunked(3).forEach { row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        row.forEach { n -> Row(Modifier.weight(1f).clickable { DataClient.projectAct(p.id, "icon", value = n) }.padding(vertical = 4.dp).testTag("badge.icon.$n"), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        row.forEach { n -> Row(Modifier.weight(1f).clickable { press("icon", n) }.padding(vertical = 4.dp).testTag("badge.icon.$n"), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                             Icon(badgeGlyph(n), null, tint = if (n == p.icon) dcs.onSurface else dcs.onSurfaceVariant, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
                             DMono((if (n == p.icon) "● " else "") + n, dcs.onSurface, 12) } }
                     }
                 }
             }
             // Pick again: the hub's model chooses the icon anew (the person's choice is cleared)
-            if (l != null) DBtn(Tr.t("Pick again"), false, modifier = Modifier.testTag("badge.again")) { DataClient.projectAct(p.id, "pick") }
+            if (l != null) DBtn(Tr.t("Pick again"), false, modifier = Modifier.testTag("badge.again")) { press("pick") }
             DBtn(Msg.common_close, false, onClick = close)
         }
     }

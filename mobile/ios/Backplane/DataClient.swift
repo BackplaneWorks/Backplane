@@ -1234,7 +1234,8 @@ final class DataClient {
     }
     func sidebarAct(_ action: String, _ value: String) async { _ = try? await call("sidebar.act", ["action": action, "value": value]) as DEmpty; await loadSections() }
     /// Why a press did nothing, as the note over the screen (`say`): `failure` is drawn only while offline, so a refusal put there was never seen.
-    func refused(_ e: Error) { say(conn == .online ? e.localizedDescription : Tr.t("Not connected to the hub.")) }
+    func refused(_ e: Error) { say(why(e)) }
+    private func why(_ e: Error) -> String { conn == .online ? e.localizedDescription : Tr.t("Not connected to the hub.") }
     /// `sidebarAct` for a press in a row's menu, on its buttons or by a swipe: a refusal is shown.
     func rowAct(_ action: String, _ value: String) async {
         do { let _: DEmpty = try await call("sidebar.act", ["action": action, "value": value]) }
@@ -2504,13 +2505,14 @@ final class DataClient {
         catch { failure = error.localizedDescription; return false }
     }
     func badgeList() async -> DBadgeList? { try? await call("badge.list") }
-    func projectAct(_ id: String, _ action: String, title: String = "", value: String = "") async {
+    /// `refused`: where a refusal is shown instead of the note, for a sheet that would cover it.
+    func projectAct(_ id: String, _ action: String, title: String = "", value: String = "", refused shown: ((String) -> Void)? = nil) async {
         var p: [String: Any] = ["project": id, "action": action]; if !title.isEmpty { p["title"] = title }; if !value.isEmpty { p["value"] = value }
         do {
             _ = try await call("project.act", p, as: DEmpty.self)
             flushLists()
             if action == "remove" { projects.removeAll { $0.id == id }; threads.removeAll { $0.project == id }; scheduleSave(); await loadSections() } else { await refresh() }
-        } catch { refused(error) }
+        } catch { if let shown { shown(why(error)) } else { refused(error) } }
     }
     func search(_ q: String) async -> DSearch? { try? await call("search", ["q": q]) }
     func buyOf(_ thread: String) async -> DBuy? { guard has("buy") else { return nil }; return (try? await call("thread.buy", ["thread": thread], as: DBuyReply.self))?.buy }

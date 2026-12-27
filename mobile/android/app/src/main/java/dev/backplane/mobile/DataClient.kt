@@ -949,7 +949,8 @@ object DataClient {
     fun toggleSection(t: String) { sectionsOpen = if (t in sectionsOpen) sectionsOpen - t else sectionsOpen + t; prefs().edit().putStringSet("sections.open", sectionsOpen).apply(); scope.launch { loadSections() } }
     fun sidebarAct(action: String, value: String) { scope.launch { runCatching { call("sidebar.act", JSONObject().put("action", action).put("value", value)) }; loadSections() } }
     /** Why a press did nothing, as the note over the screen (`say`): `failure` is drawn only while offline, so a refusal put there was never seen. */
-    private fun refused(e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; say(if (conn == Conn.ONLINE) e.message ?: "" else Msg.android_link_offline) }
+    private fun refused(e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; say(why(e)) }
+    private fun why(e: Exception) = if (conn == Conn.ONLINE) e.message ?: "" else Msg.android_link_offline
     /** [sidebarAct] for a press in a row's menu, on its buttons or by a swipe: a refusal is shown. */
     fun rowAct(action: String, value: String) { scope.launch {
         try { call("sidebar.act", JSONObject().put("action", action).put("value", value)) }
@@ -1996,11 +1997,12 @@ object DataClient {
         try { call("thread.act", JSONObject().put("thread", tid).put("action", "back")); done() } catch (e: Exception) { failure = e.message ?: "" }
     }
     suspend fun badgeList(): JSONObject = call("badge.list", JSONObject())
-    fun projectAct(id: String, action: String, title: String = "", value: String = "") = scope.launch {
+    /** [shown]: where a refusal is shown instead of the note, for a sheet that would cover it. */
+    fun projectAct(id: String, action: String, title: String = "", value: String = "", shown: ((String) -> Unit)? = null) = scope.launch {
         try {
             call("project.act", JSONObject().put("project", id).put("action", action).apply { if (title.isNotEmpty()) put("title", title); if (value.isNotEmpty()) put("value", value) })
             if (action == "remove") { projects = projects.filter { it.id != id }; threads = threads.filter { it.project != id }; loadSections() } else refresh()
-        } catch (e: Exception) { refused(e) }
+        } catch (e: Exception) { if (shown != null && e !is kotlinx.coroutines.CancellationException) shown(why(e)) else refused(e) }
     }
     // `search`: threads and projects by title, and what was said (`messages`, newest first, at most 3 a thread; an older hub sends none)
     data class MsgHit(val thread: String, val title: String, val project: String, val msg: String, val role: String, val text: String, val at: Long)
