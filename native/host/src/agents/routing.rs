@@ -329,4 +329,15 @@ mod tests {
         assert!(block.contains("layout->pcb_builder"), "{block}");
         assert_eq!(RoutingPreset::default().prompt_block(), "");
     }
+
+    #[test]
+    fn world_tracks_mission_roles_default_setting() {
+        let mut w = super::super::world::World::default();
+        let raw = sample_json();
+        let ev = json!({"$": "SettingSet", "key": SETTING_KEY, "value": raw, "at": 1}).to_string();
+        w.apply(&ev);
+        assert_eq!(w.setting(SETTING_KEY), raw);
+        let parsed = parse_stored(&w.setting(SETTING_KEY)).expect("preset readable from World");
+        assert_eq!(parsed.resolve(None, Some("layout")).unwrap().unwrap().role, "pcb_builder");
+    }
 }
