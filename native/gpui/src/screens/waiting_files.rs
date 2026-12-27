@@ -1,0 +1,135 @@
+//! The files that wait above a box survive a restart: one small file (0600) beside the drafts, `{"<thread>": ["<path on the hub>", ...]}`, a room as
+//! `room:<id>`. The hub keeps this list per connection only, and the words with their "[Image 1]" are kept in the drafts, so a restart left the
+//! words without their picture. Written at each change (not at each key), on a thread of its own; no file while nothing waits.
+//!
+//! Two windows can be open on one home (a start by hand), so the list belongs to one of them: the one that holds `gpui-files.lock`, until it ends.
+//! Another neither draws what waits in the first nor writes over its list; what waits in that one is kept once the first has closed.
+use serde_json::{Map, Value};
+use std::{fs::File, path::{Path, PathBuf}, sync::{mpsc, Mutex, OnceLock}, time::Duration};
+
+pub const NAME: &str = "gpui-files.json";
+const MAX_FILE: u64 = 1 << 20;
+
+/// Anything unreadable is no list at all.
+pub fn read(path: &Path) -> Vec<(String, Vec<String>)> {
+    if std::fs::metadata(path).map_or(true, |m| m.len() > MAX_FILE) { return vec![] }
+    let all: Map<String, Value> = std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    all.into_iter().filter(|(thread, _)| !thread.is_empty()).map(|(thread, paths)| {
+        let paths = paths.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::trim).filter(|p| !p.is_empty() && !p.contains('\n')).map(str::to_string).collect();
+        (thread, paths)
+    }).filter(|(_, paths): &(String, Vec<String>)| !paths.is_empty()).collect()
+}
+
+/// `read`, without what is in a message on the window's own list (unsent.rs, beside it): the window can close between the press and the next list here.
+pub fn above(path: &Path) -> Vec<(String, Vec<String>)> {
+    use super::unsent::{split, Unsent, FILES};
+    let mut all = read(path);
+    if all.is_empty() { return all }
+    let of = path.file_name().and_then(|f| f.to_str()).and_then(|f| f.strip_suffix(NAME)).unwrap_or("");
+    let went: Vec<String> = FILES.iter().flat_map(|n| Unsent::open(path.with_file_name(format!("{of}{n}"))).items)
+        .flat_map(|i| split(&i.text).1.into_iter().map(str::to_string).chain(i.attachments.iter().cloned()).collect::<Vec<_>>()).collect();
+    for (_, paths) in &mut all { paths.retain(|p| !went.contains(p)); }
+    all.retain(|(_, paths)| !paths.is_empty()); all
+}
+
+/// Through a temp file, so a crash never leaves half a list.
+fn save(path: &Path, files: &Value) {
+    if files.as_object().is_none_or(Map::is_empty) { let _ = std::fs::remove_file(path); return }
+    let text = files.to_string();
+    if text.len() as u64 > MAX_FILE { return }
+    let tmp = path.with_extension("tmp");
+    let ok = {
+        use std::io::Write;
+        let mut o = std::fs::OpenOptions::new(); o.write(true).create(true).truncate(true);
+        #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; o.mode(0o600); }
+        o.open(&tmp).and_then(|mut f| { f.write_all(text.as_bytes())?; f.sync_all() }).is_ok() && crate::plat::make_private(&tmp).is_ok()
+    };
+    if ok { let _ = std::fs::rename(tmp, path); }
+}
+
+enum Msg { Save(PathBuf, Value), Flush(mpsc::Sender<()>) }
+static WRITER: OnceLock<Mutex<mpsc::Sender<Msg>>> = OnceLock::new();
+fn send(m: Msg) -> bool {
+    let tx = WRITER.get_or_init(|| {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || for m in rx { match m { Msg::Save(path, files) => save(&path, &files), Msg::Flush(ack) => { let _ = ack.send(()); } } });
+        Mutex::new(tx)
+    });
+    tx.lock().is_ok_and(|tx| tx.send(m).is_ok())
+}
+/// The lists this window has, with their locks. The system gives a lock back when the process ends, however it does.
+static HELD: Mutex<Vec<(PathBuf, File)>> = Mutex::new(Vec::new());
+fn held() -> std::sync::MutexGuard<'static, Vec<(PathBuf, File)>> { HELD.lock().unwrap_or_else(|e| e.into_inner()) }
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Whose { /** this window's already */ Ours, /** free until now, and this window's from here on */ Taken, /** another window's */ Theirs }
+pub fn take(path: &Path) -> Whose {
+    let mut all = held();
+    if all.iter().any(|(p, _)| p == path) { return Whose::Ours }
+    let mut o = std::fs::OpenOptions::new(); o.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; o.mode(0o600); }
+    match o.open(path.with_extension("lock")) { Ok(f) if f.try_lock().is_ok() => { all.push((path.to_path_buf(), f)); Whose::Taken } _ => Whose::Theirs }
+}
+/// Kept from now on, in the order of the calls, by the window that has the list. `rest`: what another window left there, which stays in it.
+pub fn keep(path: &Path, files: &Value, rest: &[(String, Vec<String>)]) {
+    if !held().iter().any(|(p, _)| p == path) { return }
+    let mut all = files.as_object().cloned().unwrap_or_default();
+    for (thread, paths) in rest {
+        let Some(have) = all.entry(thread.as_str()).or_insert_with(|| Value::Array(vec![])).as_array_mut() else { continue };
+        for p in paths { if !have.iter().any(|h| h == p) { have.push(p.as_str().into()); } }
+    }
+    send(Msg::Save(path.to_path_buf(), Value::Object(all)));
+}
+/// This window ends: the lists are on the disk, and the next one may have them.
+pub fn close() { flush(); held().clear(); }
+/// Waits (up to a second) until all of it is on the disk.
+fn flush() { let (ack, done) = mpsc::channel(); if WRITER.get().is_some() && send(Msg::Flush(ack)) { let _ = done.recv_timeout(Duration::from_secs(1)); } }
+
+/// What `close` does, for one list: the tests of a run share the process.
+#[cfg(test)] pub fn release(path: &Path) { flush(); held().retain(|(p, _)| p != path); }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test] fn the_list_is_there_again_and_no_file_is_left_when_nothing_waits() {
+        let d = crate::tmp::dir("waiting-files"); let f = d.join(NAME);
+        assert!(read(&f).is_empty()); assert_eq!((take(&f), take(&f)), (Whose::Taken, Whose::Ours));
+        keep(&f, &json!({"t1": ["/a/1-one two.png", "/a/2-b.pdf"], "room:r1": ["abc.png"]}), &[]); flush();
+        let mut all = read(&f); all.sort();
+        assert_eq!(all, [("room:r1".to_string(), vec!["abc.png".to_string()]), ("t1".to_string(), vec!["/a/1-one two.png".to_string(), "/a/2-b.pdf".to_string()])]);
+        #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600); }
+        keep(&f, &json!({}), &[]); flush(); assert!(!f.exists()); release(&f);
+    }
+    /// Another window is another process: here a lock of its own on the same file, which the system holds apart in the same way.
+    #[test] fn the_list_is_one_windows_only() {
+        let d = crate::tmp::dir("waiting-two"); let f = d.join(NAME);
+        let other = File::create(f.with_extension("lock")).unwrap(); other.try_lock().unwrap();
+        std::fs::write(&f, r#"{"t1": ["/theirs.png"]}"#).unwrap();
+        assert_eq!(take(&f), Whose::Theirs); keep(&f, &json!({}), &[]); flush();
+        assert_eq!(read(&f), [("t1".to_string(), vec!["/theirs.png".to_string()])], "not written over");
+        drop(other);
+        assert_eq!(take(&f), Whose::Taken, "it closed"); let rest = read(&f);
+        keep(&f, &json!({"t1": ["/ours.png"], "t2": ["/b.png"]}), &rest); flush();
+        let mut all = read(&f); all.sort();
+        assert_eq!(all, [("t1".to_string(), vec!["/ours.png".to_string(), "/theirs.png".to_string()]), ("t2".to_string(), vec!["/b.png".to_string()])]);
+        release(&f); keep(&f, &json!({}), &[]); flush(); assert!(f.exists(), "a window that closed writes no more");
+    }
+    /// Enter without a line, then the window closes: the picture is in the message that waits, and not above the box as well.
+    #[test] fn what_is_in_a_message_that_waits_is_not_above_the_box_too() {
+        use crate::screens::unsent::{Unsent, FILES};
+        let d = crate::tmp::dir("waiting-sent");
+        for of in ["", "a_1."] {
+            let f = d.join(format!("{of}{NAME}")); std::fs::write(&f, r#"{"room:r1":["abc.png"],"t1":["/a/1-red.png","/a/2-b.pdf"],"t2":["/a/3-c.png"]}"#).unwrap();
+            assert_eq!(above(&f).len(), 3);
+            Unsent::open(d.join(format!("{of}{}", FILES[0]))).push("t1", "look\n\n[attachment: /a/1-red.png]", 1);
+            Unsent::open(d.join(format!("{of}{}", FILES[1]))).push_room("r1", "", vec!["abc.png".into()], 2);
+            let mut all = above(&f); all.sort();
+            assert_eq!(all, [("t1".to_string(), vec!["/a/2-b.pdf".to_string()]), ("t2".to_string(), vec!["/a/3-c.png".to_string()])]);
+        }
+    }
+    #[test] fn a_broken_list_is_none() {
+        let d = crate::tmp::dir("waiting-broken"); let f = d.join(NAME);
+        for text in ["", "{\"t1\": [\"/a", "[1]", "{\"t1\": \"/a\", \"\": [\"/b\"], \"t2\": [1, \"\", \"x\\ny\"]}"] { std::fs::write(&f, text).unwrap(); assert!(read(&f).is_empty(), "{text}"); }
+        std::fs::write(&f, vec![b' '; MAX_FILE as usize + 1]).unwrap(); assert!(read(&f).is_empty());
+    }
+}

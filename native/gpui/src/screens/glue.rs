@@ -133,6 +133,7 @@ impl Backplane {
         self.screens.unsent.push_bot(&to, bot.as_deref(), &whole, now);
         if !files.is_empty() {
             let _ = self.tx.try_send(Command::Went(files.clone()));
+            self.screens.attacher.went(&files);
             self.screens.attacher.removing.extend(files);
             self.input.update(cx, |i, cx| i.set_images(0, cx));
         }
@@ -144,6 +145,42 @@ impl Backplane {
         self.drafts.remove(&self.selected); self.screens.drafts.set(&self.selected, "");
         self.screens.pending_draft = None; self.screens.popup_fast = None; self.screens.last_caret = 0;
         true
+    }
+    /// The thread on show is still "Loading…": the files above its box are drawn from the window's own list, and a message sent from there takes them.
+    pub(crate) fn files_while_loading(&mut self, cx: &mut Context<Self>) {
+        if self.data["thread"]["loading"] != true { return }
+        let id = crate::string(&self.data["thread"], "id");
+        self.data["thread"]["attaching"] = self.screens.attacher.listed(&id);
+        self.sync_removed();
+        let count = attach::pictures(&self.data["thread"]).len();
+        self.input.update(cx, |i, cx| i.set_images(count, cx));
+        cx.notify();
+    }
+    /// Files the window told a hub again (a restart, a line or a hub that came back) may be gone from its disk. The hub lists them all the same, and the
+    /// message would go without them: it is asked once for each, when its thread is on show and lists it. `open`: not yet taken by the hub.
+    pub(crate) fn look_for_files(&mut self, open: &[String], cx: &mut Context<Self>) {
+        let a = &mut self.screens.attacher;
+        for p in open { if !a.again.contains(p) { a.again.push(p.clone()); } }
+        if a.again.is_empty() || self.data["thread"]["loading"] == true { return }
+        let Some(target) = a.target.clone() else { return };
+        let here: Vec<String> = attach::pictures(&self.data["thread"]).into_iter().filter(|p| a.again.contains(p) && !open.contains(p)).collect();
+        if here.is_empty() { return }
+        a.again.retain(|p| !here.contains(p));
+        let thread = crate::string(&self.data["thread"], "id");
+        let ask = cx.background_executor().spawn(async move { here.into_iter().filter(|p| attach::gone(&target, p)).collect::<Vec<_>>() });
+        cx.spawn(async move |weak, cx| {
+            let gone = ask.await;
+            if !gone.is_empty() { let _ = weak.update(cx, |this, cx| this.files_gone(&thread, gone, cx)); }
+        }).detach();
+    }
+    /// They leave the box with their marks in the words, and one line says so. Another thread is on show by now: when this one is again.
+    fn files_gone(&mut self, thread: &str, gone: Vec<String>, cx: &mut Context<Self>) {
+        if crate::string(&self.data["thread"], "id") != thread || self.data["thread"]["loading"] == true { self.screens.attacher.again.extend(gone); return }
+        let numbers: Vec<usize> = attach::pictures(&self.data["thread"]).iter().enumerate().filter(|(_, p)| gone.contains(p)).map(|(i, _)| i + 1).collect();
+        if numbers.is_empty() { return }
+        self.remove_images(&numbers, cx);
+        self.error = crate::i18n::t("gpui.imp.the.file.is.gone.choose"); self.ui_epoch += 1;
+        cx.notify();
     }
     // An older picture may arrive between the click and the hub's acknowledgement.
     pub(super) fn sync_removed(&mut self) {
