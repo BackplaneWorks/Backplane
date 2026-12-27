@@ -2640,3 +2640,35 @@ async fn a_thread_goes_into_a_folder_and_out_again_by_its_menus_words() {
     assert_eq!(r["ok"], true, "{r}");
     assert_eq!(kept(), "");
 }
+
+/// Answers `thread.restore` as the agents' handler does, and remembers what it was asked.
+struct Restores(Mutex<Vec<Value>>);
+impl RpcHandler for Restores {
+    fn methods(&self) -> &'static [&'static str] { &["thread.restore"] }
+    fn call<'a>(&'a self, _h: &'a Arc<Hub>, _w: &'a Caller, id: &'a Value, _m: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
+        Box::pin(async move {
+            self.0.lock().unwrap().push(p.clone());
+            vec![if p["turn"] == 1 { json!({"t":"reply","id":id,"ok":true}) } else { json!({"t":"reply","id":id,"ok":false,"error":"no snapshot of this thread"}) }]
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_phone_presses_restore_to_before_this_and_a_browser_may_not() {
+    let (h, port) = up_with("thread-restore", "{\"$\":\"ActivityLogged\",\"thread\":\"t1\",\"act\":\"s1\",\"tone\":\"info\",\"kind\":\"git\",\"summary\":\"Snapshot before turn 1: abcdef1 (2 files)\",\"at\":1700000012}\n").await;
+    let restores = Arc::new(Restores(Mutex::new(vec![]))); h.hub.register_rpc(restores.clone());
+    let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    // (what the app sends: the entry's own `restore`, turn and commit)
+    let r = ask(&mut ws, 10, "thread.restore", json!({"thread":"t1","turn":1,"commit":"abcdef1"})).await;
+    assert_eq!((r["ok"].as_bool(), &r["result"]), (Some(true), &json!({})), "{r}");
+    assert_eq!(restores.0.lock().unwrap().pop(), Some(json!({"thread":"t1","turn":1,"commit":"abcdef1"})));
+    // the hub's refusal is the phone's answer
+    let r = ask(&mut ws, 11, "thread.restore", json!({"thread":"t1","turn":7,"commit":"abcdef1"})).await;
+    assert!(r["ok"] == false && r.to_string().contains("no snapshot"), "{r}");
+    restores.0.lock().unwrap().clear();
+    let r = ask(&mut ws, 12, "thread.restore", json!({"thread":"no-such","turn":1,"commit":"abcdef1"})).await;
+    assert!(r["ok"] == false && r.to_string().contains("unknown thread"), "{r}");
+    assert!(restores.0.lock().unwrap().is_empty(), "an unknown thread is refused before anything is asked");
+    // it changes files: a paired browser stays refused
+    assert_eq!(webpolicy::policy("thread.restore", &json!({"thread":"t1","turn":1,"commit":"abcdef1"})), webpolicy::Policy::Denied);
+}
