@@ -101,7 +101,14 @@ thread_local! {
 // Some clipboard items, like images, may take a very long time to produce a
 // `SelectionNotify`. Multiple seconds long.
 const LONG_TIMEOUT_DUR: Duration = Duration::from_millis(4000);
-const SHORT_TIMEOUT_DUR: Duration = Duration::from_millis(10);
+/// The longest wait for each next piece of a large item (Backplane patch: upstream gives up after 10 ms, and a pasted picture was lost on a busy machine).
+const PIECE_TIMEOUT_DUR: Duration = Duration::from_millis(1000);
+
+/// Until when the first piece is waited for, once the owner has said that the item comes in pieces: what is left of the wait for
+/// its answer (it may still be making them), and never less than for any other piece.
+fn first_piece_until(answer_until: Instant, now: Instant) -> Instant {
+    answer_until.max(now + PIECE_TIMEOUT_DUR)
+}
 
 #[derive(Debug, PartialEq, Eq)]
 enum ManagerHandoverState {
@@ -440,7 +447,7 @@ impl Inner {
                             // This means we received an indication that an the
                             // data is going to be sent INCRementally. Let's
                             // reset our timeout.
-                            timeout_end += SHORT_TIMEOUT_DUR;
+                            timeout_end = first_piece_until(timeout_end, Instant::now());
                         }
                         ReadSelNotifyResult::EventNotRecognized => (),
                     }
@@ -670,7 +677,7 @@ impl Inner {
         incr_data.extend(reply.value);
 
         // Let's reset our timeout, since we received a valid chunk.
-        *timeout_end = Instant::now() + SHORT_TIMEOUT_DUR;
+        *timeout_end = Instant::now() + PIECE_TIMEOUT_DUR;
 
         // Not yet complete
         Ok(false)

@@ -13,6 +13,9 @@ gpui 0.2.2 (Apache-2.0) vendored without `examples/` (and its `[[example]]` targ
   it), fixes `set_image`'s atom, and sends a reply too large for one request in INCR segments (ICCCM 2.7.2). Wayland names the newer of the last key press and the last
   click as the selection's serial (`SerialTracker::latest_input`): a copy from a menu click named an older key press, which mutter refuses when another app copied since.
   `linux_clipboard_offers` / `linux_clipboard_bytes_for` are public so the client tests them (this crate's own tests do not run).
+- `src/platform/linux/x11/clipboard.rs`: a large item comes in pieces, and each next piece is waited for up to 1 s, counted anew at every piece
+  (`PIECE_TIMEOUT_DUR`; upstream 10 ms, and a picture pasted on a busy machine was dropped without a word). The first piece has what is left of the
+  4 s for the answer, at least 1 s. The window stands still while it waits, so for up to 1 s when the program with the clipboard dies in the middle.
 - `src/platform/windows/clipboard.rs`: a clipboard holding only a bitmap (CF_DIB: PrintScreen, many programs' Copy) reads as a PNG (`read_bitmap_as_png`, tried only when no PNG, GIF, JPEG or SVG is there); upstream read nothing from it.
 
 - `src/window.rs`: `Window::on_frame_drawn` (a listener run after every frame the window draws, for as long as it answers true), `Window::hitbox_drawn_after` (in the
