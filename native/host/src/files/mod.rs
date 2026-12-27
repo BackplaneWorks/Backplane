@@ -655,7 +655,7 @@ async fn files_git_now(hub: &Arc<Hub>, id: &Value, p: &Value) -> Value {
         match git::run_stdout_bytes(&cwd, &["show", &format!("HEAD:./{rel}")]).await { Ok(b) if !explore::is_binary(&b) && b.len() <= explore::MAX_EDIT => json!(String::from_utf8_lossy(&b)), _ => Value::Null }
     } else { Value::Null };
     let b = git::run_ro(&cwd, &["rev-parse", "--abbrev-ref", "HEAD"]).await;
-    json!({"t":"reply","id":id,"ok":true,"result":{"badges":explore::badges(&r.out),"repo":true,"branch":b.out.trim(),"head":head,"path":rel,"root":cwd,"thread":thread,"scope":scope}})
+    json!({"t":"reply","id":id,"ok":true,"result":{"badges":explore::badges(&r.out),"repo":true,"branch":b.answer(),"head":head,"path":rel,"root":cwd,"thread":thread,"scope":scope}})
 }
 
 /// `files.tree {thread, path}` -> `{path, rows}`: a folder's rows exactly as the Files listing has them (present/viewer.rs `rows_of`: kind,

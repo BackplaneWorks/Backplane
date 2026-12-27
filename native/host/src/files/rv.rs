@@ -43,8 +43,8 @@ async fn sh_ro(script: &str, args: &[&str], cwd: &str) -> Ran { let mut a = vec!
 async fn kicad_check(argv: &[String]) -> Ran { kicad_with(argv, true).await }
 async fn kicad(argv: &[String]) -> Ran { kicad_with(argv, false).await }
 async fn kicad_with(argv: &[String], ro: bool) -> Ran {
-    let Some((c, rest)) = argv.split_first() else { return Ran { code: 127, out: MISSING.into() } };
-    if c.is_empty() { return Ran { code: 127, out: MISSING.into() } }
+    let Some((c, rest)) = argv.split_first() else { return Ran::of(127, MISSING) };
+    if c.is_empty() { return Ran::of(127, MISSING) }
     let a = rest.iter().map(String::as_str).collect::<Vec<_>>();
     let models = super::kicad::blood::model_env(c);
     let env = models.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect::<Vec<_>>();
@@ -187,7 +187,7 @@ async fn checks_inputs(cli: &str, out: &str, dir: &str, home: &str, trigger: &st
     let trusted = text_of(&format!("{home}/checks.trusted")).split('\n').any(|l| bj::trim(l) == hash);
     let ok = cs.is_empty() || (trusted && !crate::copy::on());
     let mut runs = vec![];
-    if ok { for c in &cs { let r = proc("sh", &["-c", &c.run], dir, &[]).await; runs.push(checks::Run { name: c.name.clone(), ok: r.code == 0, out: cut(&r.out, 4000) }) } }
+    if ok { for c in &cs { let r = proc("sh", &["-c", &c.run], dir, &[]).await; runs.push(checks::Run { name: c.name.clone(), ok: r.code == 0, out: cut(&r.all(), 4000) }) } }
     let tasks = checks::parse(or(&cl, checks::DEFAULT));
     let cmds: String = cfg.checks.iter().map(|c| format!("{}: {}\n", c.name, c.run)).collect();
     let pending_md = if ok { String::new() } else { format!("**This project's own checks wait for your OK.** `.backplane/checks.json` runs these commands; Backplane asks you in the thread before it runs them:\n\n```\n{cmds}```\n\n") };
@@ -291,7 +291,7 @@ async fn export_step(argv: &[String], label: &str, warned: &mut Vec<String>) -> 
     if before.code != 0 { return release::command_error(&format!("{label} output inspection"), before.code, &before.out) }
     let ran = kicad(argv).await;
     if ran.code != 0 { return release::command_error(label, ran.code, &ran.out) }
-    for w in release::export_warnings(&ran.out) { if !warned.contains(&w) { warned.push(w) } }
+    for w in release::export_warnings(&ran.all()) { if !warned.contains(&w) { warned.push(w) } }
     let after = sh(REL_OUTPUT, &[&path], "/").await;
     if after.code != 0 { return release::command_error(&format!("{label} output inspection"), after.code, &after.out) }
     if bj::trim(&after.out).is_empty() || before.out == after.out { format!("{label} produced no new nonempty output") } else { String::new() }

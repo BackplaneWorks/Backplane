@@ -86,7 +86,7 @@ fn written(out: &str, base: &str) -> Option<String> {
 }
 /// KExport.run
 async fn within(work: impl std::future::Future<Output = Ran>) -> Ran {
-    tokio::time::timeout(DEADLINE, work).await.unwrap_or(Ran { code: 124, out: "KiCad export timed out after ten minutes. Its export folder stays locked until the command exits.".into() })
+    tokio::time::timeout(DEADLINE, work).await.unwrap_or(Ran::of(124, "KiCad export timed out after ten minutes. Its export folder stays locked until the command exits."))
 }
 fn may_clear_base(home: &str, base: &str, marker: bool) -> bool { may_clear_base_on(cfg!(windows), home, base, marker) }
 fn may_clear_base_on(windows: bool, home: &str, base: &str, marker: bool) -> bool {

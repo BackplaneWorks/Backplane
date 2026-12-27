@@ -1135,7 +1135,7 @@ async fn remake_folder(cwd: &str, root: &str) -> Result<(), String> {
         let several: Vec<&str> = w.iter().flat_map(|w| ["-c", w.arg.as_str()]).collect(); let several = &several;
         let _ = crate::files::git::add_again(root, &["--detach", cwd, "HEAD"], |args| async move {
             let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, crate::settings::tools_install::git_program()); c.arg("-C").arg(root).args(several).args(["worktree", "add"]).args(args);
-            match crate::proc::output(&mut c).await { Ok(o) => crate::files::git::Ran { code: o.status.code().unwrap_or(1), out: String::from_utf8_lossy(&o.stderr).into_owned() }, Err(e) => crate::files::git::Ran { code: 127, out: e.to_string() } }
+            match crate::proc::output(&mut c).await { Ok(o) => crate::files::git::Ran::of(o.status.code().unwrap_or(1), String::from_utf8_lossy(&o.stderr)), Err(e) => crate::files::git::Ran::of(127, e.to_string()) }
         }).await;
     }
     if !p.is_dir() { std::fs::create_dir_all(p).map_err(|e| format!("its folder {cwd} is gone and could not be made again: {e}"))? }

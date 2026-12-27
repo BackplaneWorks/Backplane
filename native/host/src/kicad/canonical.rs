@@ -509,7 +509,7 @@ fn compose(mut parts: Vec<(u8, String, String)>) -> Described {
 pub async fn describe(top: &str, base: &str, files: &[String]) -> Described {
     use crate::files::git;
     let doc = |f: &str| f.ends_with(".kicad_pcb") || f.ends_with(".kicad_sch");
-    let gd = if base.is_empty() { String::new() } else { git::run_ro(top, &["rev-parse", "--absolute-git-dir"]).await.out.trim().to_string() };
+    let gd = if base.is_empty() { String::new() } else { git::run_ro(top, &["rev-parse", "--absolute-git-dir"]).await.answer().to_string() };
     let mut plain: Vec<(u8, String, String)> = vec![]; // (rank, name, line)
     let mut read: Vec<(String, bool, bool)> = vec![]; // documents to summarize: (path, schematic, in base)
     let mut bytes = 0u64;
@@ -520,7 +520,7 @@ pub async fn describe(top: &str, base: &str, files: &[String]) -> Described {
         let w = match (in_base, now_len) { (false, None) => continue, (false, Some(_)) => "added", (true, None) => "removed", (true, Some(_)) => "changed" };
         plain.push((if doc(f) { 1 } else { 2 }, f.clone(), format!("{name} {w}")));
         if let (true, Some(n)) = (doc(f), now_len) {
-            let old = if in_base { git::run_ro(top, &["cat-file", "-s", &format!("{base}:{f}")]).await.out.trim().parse::<u64>().unwrap_or(u64::MAX) } else { 0 };
+            let old = if in_base { git::run_ro(top, &["cat-file", "-s", &format!("{base}:{f}")]).await.answer().parse::<u64>().unwrap_or(u64::MAX) } else { 0 };
             bytes = bytes.saturating_add(old).saturating_add(n);
             read.push((f.clone(), f.ends_with(".kicad_sch"), in_base));
         }
@@ -630,7 +630,7 @@ pub async fn commit_design(root: &str, body: &str, skip: &[String], push: bool, 
         filter_existing_untracked(&top, &mut untracked, &mut files)?;
         if files.is_empty() { return Ok(Recorded::default()) }
         let base = if had_head { "HEAD".to_string() } else { String::new() };
-        let head_before = if had_head { git::run_ro(&top, &["rev-parse", "HEAD"]).await.out.trim().to_string() } else { String::new() };
+        let head_before = if had_head { git::run_ro(&top, &["rev-parse", "HEAD"]).await.answer().to_string() } else { String::new() };
         let mut all_nul = nul_paths(&files);
         let mut untracked_nul = nul_paths(&untracked);
         let rollback_untracked = |top: String, untracked_nul: Vec<u8>, head_before: String| async move {
@@ -697,7 +697,7 @@ pub async fn commit_design(root: &str, body: &str, skip: &[String], push: bool, 
             if !untracked.is_empty() { rollback_untracked(top.clone(), untracked_nul, head_before).await; }
             return Err(commit_refused(&r.out));
         }
-        let commit = git::run_ro(&top, &["rev-parse", "--short", "HEAD"]).await.out.trim().to_string();
+        let commit = git::run_ro(&top, &["rev-parse", "--short", "HEAD"]).await.answer().to_string();
         drop(one); // no commit or snapshot waits for the network
         let pushed = if push { push_upstream(&top, &branch).await } else { String::new() };
         Ok(Recorded { commit, files, pushed, new_boards, reference: String::new() })

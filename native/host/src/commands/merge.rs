@@ -162,7 +162,7 @@ async fn clean_up(root: &str, th: &str, branch: &str, wt: &str) -> bool {
     let _ = git::worktree_prune(root).await;
     // landed was checked against main just before: -D, since a branch main contains (by patch-id too) but HEAD does not trips -d; one
     // already deleted is as good; main itself and the branch the project folder is on stay
-    let here = git::run_ro(root, &["symbolic-ref", "--short", "-q", "HEAD"]).await.out.trim().to_string();
+    let here = git::run_ro(root, &["symbolic-ref", "--short", "-q", "HEAD"]).await.answer().to_string();
     let mut all = true;
     for b in branches.iter().filter(|b| !matches!(b.as_str(), "main" | "master") && **b != here) {
         if git::run_ro(root, &["rev-parse", "--verify", "-q", &format!("refs/heads/{b}")]).await.code == 0 && git::run(root, &["branch", "-D", b]).await.code != 0 { all = false }
