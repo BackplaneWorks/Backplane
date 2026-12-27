@@ -217,6 +217,8 @@ impl Backplane {
         }
     }
     fn receive(&mut self,event:Event,cx:&mut Context<Self>) {
+        // the same words from another press are that press's: the line is no longer the refused push's (screens::projects::pushed)
+        let same_words=self.screens.projects.push_refused.as_ref().is_some_and(|(_,why)|matches!(&event,Event::Refused(e)|Event::Error(e)|Event::Rpc(_,false,e) if e==why));
         // told to every window up to 30 times a second while any page moves: it only wakes the fetcher, and the picture that comes draws its own pane
         let quiet=matches!(event,Event::BrowserShot(..));
         let timed=perf::hooked().then(||(event.name(),Instant::now()));
@@ -412,7 +414,6 @@ impl Backplane {
             Event::Star(v)=>self.star_offer(&v,cx),
             Event::TmNotice(v)=>self.tm_notice(&v,cx),
             Event::GpNotice(v)=>self.gp_notice(&v,cx),
-            Event::Rpc("project-push",ok,why)=>{ if !ok { self.error=why; } let pid=self.screens.projects.home.pid.clone(); if !pid.is_empty() { screens::projects::ask_home(self,&pid); } cx.notify(); },
             Event::Rpc("hubchk",_,_)=>{cx.spawn(async move|this,cx|{for secs in [3,17] {cx.background_executor().timer(Duration::from_secs(secs)).await;if this.update(cx,|this,cx|this.ask_hub_update(cx)).is_err(){break}}}).detach();},
             // Delete message (screens/msgdel.rs): the hub's refusal is shown; what it deleted leaves with the view's next picture
             Event::Rpc("msg-delete",ok,why)=>{screens::msgdel::replied(&mut self.screens.delete_ask,&mut self.error,ok,&why);
@@ -500,6 +501,7 @@ impl Backplane {
             if *e!=self.error {self.screens.page_refused=None;}
             else if screens::viewer::page_says(&self.data["thread"],&self.screens.plot,e) {self.error.clear();self.screens.page_refused=None;cx.notify();}
         }
+        if same_words||self.screens.projects.push_refused.as_ref().is_some_and(|(_,why)|*why!=self.error) {self.screens.projects.push_refused=None;}
         if let Some((name,t0))=timed {if name=="picture" {if let Some(t)=&self.timing {perf::picture(t,self.apply_ms);}prof_only!{devprof::set_scale(&self.data);}}perf::event(name,t0);}
         if !quiet {cx.notify();}
     }
