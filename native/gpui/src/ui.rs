@@ -485,10 +485,31 @@ pub(crate) fn icon_label() -> Div { div().min_w_0().truncate() }
 
 fn error_banner() -> Div { action_row().w_full().max_w(px(930.)).px_4().py_2().gap_2() }
 
+/// Whether an error banner is a transient/scoped refusal that can be dismissed or cleared on navigation
+/// (as opposed to an empty error or an active hub connection-loss notice).
+pub(crate) fn is_dismissible_error(error: &str) -> bool {
+    !error.is_empty() && error != crate::hub::disconnected_text()
+}
+
 pub(crate) fn error_notice(cx: &mut Context<Backplane>, light: bool, error: &str) -> Div {
+    let dismissible = is_dismissible_error(error);
+    let c = |n: &str| theme::color(light, n);
     div().flex().justify_center().child(error_banner()
-        .child(flex_label().text_color(theme::color(light, "bad")).child(crate::i18n::trs(error)))
-        .children(crate::screens::provider_notice::error_action(cx, light, error)))
+        .child(flex_label().text_color(c("bad")).child(crate::i18n::trs(error)))
+        .children(crate::screens::provider_notice::error_action(cx, light, error))
+        .when(dismissible, |d| d.child(
+            /* i18n-ok: a ui: id the drivers press */ with_rect(div().id("error-dismiss"), || "ui:error-dismiss".to_string())
+                .flex_none().px_1().text_size(crate::scale::tpx(12.)).text_color(c("dim")).cursor_pointer()
+                .hover(move |s| s.text_color(c("text")))
+                .tooltip(crate::keys::tip(&crate::i18n::trs("Dismiss"), "", light))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.error.clear();
+                    this.screens.page_refused = None;
+                    this.ui_epoch += 1;
+                    cx.notify();
+                }))
+                .child("×"),
+        )))
 }
 
 /// Copy and Reply under a message (a reply puts its first line over the composer and the whole text ahead of what is sent, for the agent).
@@ -2842,6 +2863,13 @@ pub(crate) fn thread_chrome_on(on_page: bool, has_id: bool) -> bool { !on_page &
 #[cfg(test)]
 mod home_tests {
     use serde_json::{json, Value};
+
+    #[test]
+    fn dismissible_error_clears_scoped_refusals_but_keeps_disconnect_banner() {
+        assert!(!super::is_dismissible_error(""));
+        assert!(!super::is_dismissible_error(&crate::hub::disconnected_text()));
+        assert!(super::is_dismissible_error("The hub refused it: that folder is not in this project"));
+    }
 
     #[test]
     fn a_project_page_shows_none_of_the_previous_threads_chrome() {
