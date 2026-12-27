@@ -217,6 +217,25 @@ async fn turn(hub: &Arc<Hub>, text: &str) -> Vec<Value> {
     ag.shutdown();
 }
 
+/// An agent's tools on a board of another project whose drive is gone: nobody asked that folder for the thread, and each is refused in words. The hub's two workers stay
+/// free meanwhile, where the first look for the board's project file held one each.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn tools_on_another_projects_lost_board_are_refused_and_hold_no_worker() {
+    use crate::files::reach::tests::{silence, WAIT};
+    let bin = dir("sg-lost-bin"); script(&bin, "claude", DOER); let lost = dir("sg-lost-far"); std::fs::write(lost.join("b.kicad_pcb"), board(1)).unwrap(); std::fs::write(lost.join("b.kicad_pro"), "{}").unwrap();
+    let (_hub, ag, _home, _work) = start("sg-lost", |w| base_log(w, 1, ""), |_| Cli::standin(&bin)).await;
+    let quiet = silence(&lost.to_string_lossy()); let t0 = std::time::Instant::now();
+    // let go after a while whatever happens: with every worker held this would hang instead of fail
+    let (over, wait) = std::sync::mpsc::channel::<()>(); let guard = std::thread::spawn(move || { let _ = wait.recv_timeout(WAIT * 4); drop(quiet) });
+    let pcb = lost.join("b.kicad_pcb").to_string_lossy().into_owned();
+    let mut all = vec![]; for i in 0..6 { let (ag, pcb) = (ag.clone(), pcb.clone()); all.push(tokio::spawn(async move { match i % 3 {
+        0 => ag.tool_kicad_edit(T1, &json!({"path": pcb, "ops": [{"delete": {"kind": "track", "net": "GND"}}]})).await.1.to_string(),
+        1 => ag.tool_kicad_ipc(T1, &json!({"path": pcb, "type": "GetItems"})).await.1.to_string(),
+        _ => ag.doc_gate(T1, &pcb).await.unwrap_err() } })); }
+    tokio::time::sleep(Duration::from_millis(300)).await; let t1 = std::time::Instant::now();
+    tokio::spawn(async {}).await.unwrap(); assert!(t1.elapsed() < Duration::from_secs(1) && t0.elapsed() < WAIT, "the hub has a worker left: {:?}", t0.elapsed());
+    for a in all { let said = a.await.unwrap(); assert!(said.contains("does not answer"), "{said}") } assert!(t0.elapsed() < WAIT * 2, "{:?}", t0.elapsed());
+    drop(over); guard.join().unwrap(); ag.shutdown();
+}
 /// A project opened through a link, in a folder that needs a second for a look, and the person's KiCad has it open under its real name: an agent's very first write by
 /// the link's path goes into that KiCad, and a write of the file itself is refused for the person's unsaved work there. Neither goes around it.
 #[cfg(unix)]
@@ -230,7 +249,8 @@ async fn turn(hub: &Arc<Hub>, text: &str) -> Vec<Value> {
         base_log(&l1, 1, "")
     }, |_| Cli::standin(&bin)).await;
     let real = std::fs::canonicalize(&work).unwrap(); let pro = real.join("board.kicad_pro").to_string_lossy().into_owned();
-    let (_route, mut rx) = embed::register_stand_in_route(&pro); let dir_s = real.to_string_lossy().into_owned();
+    let (_route, mut rx) = embed::register_stand_in_route(&pro);
+    let dir_s = link.to_string_lossy().into_owned(); // (it names the document as it was opened, by the link; the hub keeps the route under the real name)
     let asked = Arc::new(std::sync::Mutex::new(Vec::<String>::new())); let a2 = asked.clone();
     tokio::spawn(async move { while let Some((ty, msg, reply)) = rx.recv().await {
         let short = ty.rsplit('.').next().unwrap_or(&ty).to_string(); a2.lock().unwrap().push(short.clone());
