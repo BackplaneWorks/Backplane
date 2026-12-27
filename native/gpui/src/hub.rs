@@ -221,10 +221,13 @@ impl View {
     fn fresh(config:&Config)->Self {Self {launcher:config.launched,restored:Restore::None,saved:None,drawn:false,rpcs:BTreeMap::new(),asks:BTreeMap::new(),hub:crate::pairing::http_of(&config.hub),cid:note_cid(format!("gpui-{}-{}",std::process::id(),millis())),
         greeting:Value::Null,target:json!({"kind":"recent","id":""}),session:json!({"sel":"","rid":millis(),"drafts":{},"open":{},"adding":false,"panel":false,"info":{}}),
         view_id:String::new(),revision:0,next:(1_u64<<47)+millis(),pending:HashMap::new(),outgoing:HashMap::new(),rpc_names:BTreeMap::new(),dirty:false,controls:HashMap::new(),sent:BTreeMap::new(),paging:None,want_pages:VecDeque::new(),older_on:false,older_reqs:Default::default(),send_reqs:Default::default(),draft_reqs:Default::default(),as_drawn:Default::default(),greeted:None,follow:Follow::default(),ends:Default::default(),req_draft:BTreeMap::new(),offered:BTreeMap::new(),bases:delta::Bases::default()}}
+    /// What the window sent and no hub gets any more, because the connection moves. Files that went with a message still did: they are not above that hub's boxes.
+    fn dropped(&mut self,queued:&mut VecDeque<Command>) {for c in queued.drain(..) {if let Command::Went(paths)=c {self.ends.went(&paths);}}}
     /// Where this hub is left: what the view shows, and the files that wait above a box (they are on that hub; its texts are in the window's drafts).
     fn left(&self)->Value {
         let waits=|k:&str|k.starts_with("@att:")||k.starts_with("@reply");
-        let files:serde_json::Map<String,Value>=self.session["drafts"].as_object().into_iter().flatten().filter(|(k,_)|waits(k)).map(|(k,v)|(k.clone(),v.clone())).collect();
+        let files:serde_json::Map<String,Value>=self.session["drafts"].as_object().into_iter().flatten().filter(|(k,_)|waits(k))
+            .map(|(k,v)|(k.clone(),if k.starts_with("@att:") {json!(self.ends.waiting(v.as_str().unwrap_or("")))} else {v.clone()})).collect();
         json!({"target":self.target,"drafts":files,"ends":self.ends.told()})
     }
     /// Open where this hub was left in this window.
@@ -391,6 +394,10 @@ impl View {
         a.ends.sent(&json!({"attached": "/a/k2-late.png", "thread": "ta"}).to_string(), 7);
         let mut back = View::fresh(&cfg); back.stand_on(Some(&a.left())); let mut again = View::fresh(&cfg); again.stand_on(Some(&back.left()));
         let mut open = again.ends.open(); open.sort(); assert_eq!(open, ["/a/k1-red.png", "/a/k2-late.png"]);
+        // one of them went with a message while the hub was away: nobody took that word out of the queue before the window moved
+        let mut queued: VecDeque<Command> = [Command::Went(vec!["/a/k1-red.png".into()]), Command::Select("tb".into())].into(); a.dropped(&mut queued);
+        let mut back = View::fresh(&cfg); back.stand_on(Some(&a.left()));
+        /* i18n-ok: test */ assert!(queued.is_empty()); assert_eq!((back.ends.open(), &back.session["drafts"]["@att:ta"]), (vec!["/a/k2-late.png"], &json!("")), "it is not above the box as well");
         a.target = json!({"kind": "bot", "id": "b1"});
         let mut back = View::fresh(&cfg); back.session["sel"] = json!("tb"); back.stand_on(Some(&a.left()));
         /* i18n-ok: test */ assert_eq!(back.session["sel"], "tb", "a bot's chat keeps its thread");
@@ -410,10 +417,11 @@ impl View {
                     let Ok(Event::Moved(h, ws, token, paired)) = ev_rx.recv().await else { panic!("the window is told first") };
                     assert_eq!((h, ws.as_str(), token, paired), (want, "ws://b:3799", PathBuf::from("/x/b.token"), true));
                     /* i18n-ok: test */ tx.send(press("before the window drew it")).await.unwrap();
+                    tx.send(Command::Went(vec!["/late.png".into()])).await.unwrap();
                     /* i18n-ok: test */ tx.send(Command::Moved).await.unwrap(); tx.send(press("on this hub")).await.unwrap();
                 };
                 let (end, ()) = tokio::join!(change_over(home, &cfg, &mut queued, &mut rx, &ev_tx), window);
-                assert!(end.is_none() && queued.is_empty());
+                /* i18n-ok: test */ assert!(end.is_none() && matches!(queued.make_contiguous(), [Command::Went(p)] if *p == ["/late.png"]), "only which files went is kept");
                 /* i18n-ok: test */ assert!(matches!(rx.try_recv(), Ok(Command::Action(_, v)) if v == "on this hub"), "only what was pressed after the move is left");
                 assert!(rx.try_recv().is_err());
             }
@@ -1373,7 +1381,7 @@ async fn backoff_wait(
             _ = &mut sleep => return None,
             cmd = commands.recv() => match cmd {
                 Some(Command::SwitchHub(ws, token_file, paired)) => {
-                    queued.clear();
+                    queued.retain(|c| matches!(c, Command::Went(_))); // whose files they were is known until the switch
                     return Some(SessionEnd::Switch(ws, token_file, paired));
                 }
                 Some(c @ (Command::Draft(_) | Command::DraftAt(_, _))) => {
@@ -1399,14 +1407,16 @@ async fn backoff_wait(
 }
 /// The connection goes to another hub by itself (`cfg`; `home`: its key while it is the home hub). Whatever waits was pressed on the other hub's
 /// things, so none of it goes to this one: neither what is queued, nor what the window still sends before it has changed over (`Command::Moved`).
+/// Which files went with a message is left in `queued`, for the hub they are on.
 /// None: it has changed over. Some: the person chose a hub meanwhile, or the window closed.
 async fn change_over(home:Option<String>,cfg:&Config,queued:&mut VecDeque<Command>,commands:&mut mpsc::Receiver<Command>,events:&async_channel::Sender<Event>)->Option<SessionEnd> {
-    queued.clear();
+    queued.retain(|c|matches!(c,Command::Went(_)));
     let _=events.send(Event::Moved(home,cfg.hub.clone(),cfg.token_file.clone(),cfg.paired)).await;
     loop {
         match commands.recv().await {
             Some(Command::Moved)=>return None,
             Some(Command::SwitchHub(ws,token_file,paired))=>return Some(SessionEnd::Switch(ws,token_file,paired)),
+            Some(c @ Command::Went(_))=>queued.push_back(c),
             Some(_)=>{}
             None=>return Some(SessionEnd::Quit),
         }
@@ -1435,8 +1445,8 @@ pub fn connect(mut config:Config)->(Sender<Command>,async_channel::Receiver<Even
             // the home failover (docs/pairing.md, Home hub): `cfg` is the hub connected to, `on_home` the home's key while it is not the one chosen
             let mut cfg=config.clone();let mut on_home:Option<String>=None;let mut down:Option<tokio::time::Instant>=None;
             let apply_switch=|config:&mut Config,cfg:&mut Config,view:&mut View,on_home:&mut Option<String>,down:&mut Option<tokio::time::Instant>,waits:&mut crate::reconnect::Waits,saved_targets:&mut HashMap<String,Value>,queued:&mut VecDeque<Command>,ws:String,token_file:PathBuf,paired:bool|{
+                view.dropped(queued);
                 if !cfg.hub.is_empty() { saved_targets.insert(cfg.hub.clone(), view.left()); }
-                queued.clear();
                 config.hub=ws;config.token_file=token_file;config.paired=paired;config.unpaired=false;config.pending=false;
                 *cfg=config.clone();*on_home=None;*down=None;waits.reset();
                 *view=View::fresh(cfg);
@@ -1450,10 +1460,12 @@ pub fn connect(mut config:Config)->(Sender<Command>,async_channel::Receiver<Even
                 let greeted=view.greeted.take();waits.ended(greeted,std::time::Instant::now());
                 if r.is_err() {down=Some(down_since(down,greeted.map(|_|began),tokio::time::Instant::now()));}
                 if let Err(error)=&r { if let Some(next)=failover(&config,&cfg,on_home.as_deref(),down.map_or(Duration::ZERO,|d|d.elapsed()),format!("{error:#}")=="home:back"||(on_home.is_some()&&refused(true,error))).await {
-                    saved_targets.insert(cfg.hub.clone(),view.left());
+                    let from=cfg.hub.clone();
                     match next {Some((key,ws,cred))=>{cfg.hub=ws;cfg.token_file=cred;cfg.paired=true;on_home=Some(key);}None=>{cfg=config.clone();on_home=None;}}
                     waits.reset();down=None;
-                    match change_over(on_home.clone(),&cfg,&mut queued,&mut commands,&events).await {
+                    let end=change_over(on_home.clone(),&cfg,&mut queued,&mut commands,&events).await;
+                    view.dropped(&mut queued);saved_targets.insert(from,view.left());
+                    match end {
                         None=>{}
                         Some(SessionEnd::Quit)=>break,
                         Some(SessionEnd::Switch(ws,token_file,paired))=>{
