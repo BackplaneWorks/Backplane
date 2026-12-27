@@ -155,7 +155,7 @@ fn read_log(hub: &Hub) -> (Core, u64) {
         }
         let run_cutoff = now_s - 86_400;
         let cold_runs: std::collections::HashSet<String> = core.st.threads.iter()
-            .filter(|(id, t)| (id.starts_with("run-") || id.starts_with("mailcoord-")) && t.turn != crate::state::Turn::Running && t.activity < run_cutoff)
+            .filter(|(id, t)| crate::state::is_mail_run_id(id) && t.turn != crate::state::Turn::Running && t.activity < run_cutoff)
             .map(|(id, _)| id.clone())
             .collect();
         core.st.trim_cold_run_settings(&cold_runs);

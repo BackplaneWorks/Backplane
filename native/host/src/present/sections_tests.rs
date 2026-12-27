@@ -1523,5 +1523,96 @@ fn deferred_facts_jump_and_recent_parity_unsorted_and_open_recent() {
     clear_proj_row_cache();
 }
 
+#[test]
+fn sections_15k_scale_proj_facts_cache_parity_and_bench() {
+    use std::time::Instant;
+    let _guard = proj_row_cache_test_lock();
+    let now = 2_000_000_000u64;
+    let mut st = State::new();
+    st.lean = true;
+    // 110 projects, 15,000 threads (p000 has 6,000 threads like Backplane; remaining 9,000 across p001..p109)
+    for pi in 0..110usize {
+        let pid = format!("p{pi:03}");
+        st.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("Project {pi}"),"root":format!("/home/user/proj-{pi}"),"at":now - 10_000_000}));
+    }
+    for ti in 0..15_000usize {
+        let pid = if ti < 6_000 { "p000".to_string() } else { format!("p{:03}", 1 + (ti % 109)) };
+        let tid = format!("t{ti:05}");
+        // Spread activity across 180 days so most threads are older than RECENT (2d), like live production.
+        let act = now - ((ti as u64) * 1000);
+        st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Thread title {ti}"),"at":act}));
+        if ti % 100 == 0 && ti < 500 {
+            st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"running","at":now - 30}));
+        } else {
+            st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"completed","at":act}));
+        }
+    }
+    // 200,000 settings in `st.settings` (realistic live scale)
+    for si in 0..200_000usize {
+        st.settings.insert(format!("told.k{}-{si}-0", now - (si as u64 % 86_400)), "1".to_string());
+    }
+    st.apply(&json!({"$":"RoomSet","id":"r_gen","name":"general","at":now - 100}));
+
+    let open: HashSet<String> = HashSet::new();
+    let c = Ctx { hub: "local", now, query: "", open: &open, selected: "t00000" };
+    let merged = merged_projects(&st, &[], &|_| false, &|_| String::new(), "desk", &[]);
+    let cm = crate::present::merged::CachedMerged::from_merged(&merged, &st, &[]);
+
+    // 1. Reference (caches disabled)
+    set_proj_row_cache_disabled(true);
+    let t_ref = Instant::now();
+    let rows_ref = cm.hydrate(&st, &[]);
+    let (sec_ref, jump_ref, groups_ref, _, _) =
+        build_and_jump_cached_with_page(&st, &rows_ref, &Value::Null, &c, None, None, None, None);
+    let ref_ms = t_ref.elapsed().as_secs_f64() * 1000.0;
+
+    // 2. Cold ProjFactsCache build (allocates borrowed r3_jump_raw + time-filtered recent cands)
+    set_proj_row_cache_disabled(false);
+    clear_proj_row_cache();
+    let t_cold = Instant::now();
+    let (mut rows_cold, def_cold) = cm.hydrate_lazy(&st, &[]);
+    let (sec_cold, jump_cold, groups_cold, _, _) = build_and_jump_cached_with_page_lazy(
+        &st, &mut rows_cold, LazySource { cm: &cm, deferred: &def_cold }, &Value::Null, &c, None, None, None, None,
+    );
+    let cold_ms = t_cold.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(sec_cold, sec_ref, "cold sections parity mismatch");
+    assert_eq!(jump_cold, jump_ref, "cold jump parity mismatch");
+    assert_eq!(groups_cold, groups_ref, "cold groups parity mismatch");
+
+    // 3. After `alert.*` and non-swarm `RoomPosted`: `proj_sidebar_global_rev` stays warm -> 100% ProjFactsCache hit!
+    let g_before = st.proj_sidebar_global_rev;
+    st.apply(&json!({"$":"SettingSet","key":"alert.t00000","value":"done\tturn-t00000\tm1\t10.1\t","at":now}));
+    st.apply(&json!({"$":"RoomPosted","room":"r_gen","msg":"rm1","from":"bot","text":"hi","at":now}));
+    assert_eq!(st.proj_sidebar_global_rev, g_before, "alert.* + non-swarm RoomPosted must not wipe ProjFactsCache");
+
+    let t_warm = Instant::now();
+    let (mut rows_warm, def_warm) = cm.hydrate_lazy(&st, &[]);
+    let (sec_warm, jump_warm, groups_warm, _, _) = build_and_jump_cached_with_page_lazy(
+        &st, &mut rows_warm, LazySource { cm: &cm, deferred: &def_warm }, &Value::Null, &c, None, None, None, None,
+    );
+    let warm_ms = t_warm.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(sec_warm, sec_ref, "warm sections parity mismatch");
+    assert_eq!(jump_warm, jump_ref, "warm jump parity mismatch");
+    assert_eq!(groups_warm, groups_ref, "warm groups parity mismatch");
+
+    // 4. Single-project miss (p001 touched via `launch.t06000`): p000 (6k threads) + 108 others stay cached!
+    st.apply(&json!({"$":"SettingSet","key":"launch.t06000","value":"1bot","at":now}));
+    assert_eq!(st.proj_sidebar_global_rev, g_before, "launch.<tid> must not wipe ProjFactsCache");
+    let t_one = Instant::now();
+    let (mut rows_one, def_one) = cm.hydrate_lazy(&st, &[]);
+    let _ = build_and_jump_cached_with_page_lazy(
+        &st, &mut rows_one, LazySource { cm: &cm, deferred: &def_one }, &Value::Null, &c, None, None, None, None,
+    );
+    let one_ms = t_one.elapsed().as_secs_f64() * 1000.0;
+
+    eprintln!(
+        "[bench present.sections 15k threads / 110 projects / 200k settings] \
+         uncached={ref_ms:.2}ms | cold_build={cold_ms:.2}ms | warm_after_alert_room={warm_ms:.2}ms ({:.1}x) | single_proj_miss={one_ms:.2}ms ({:.1}x)",
+        ref_ms / warm_ms.max(0.01),
+        ref_ms / one_ms.max(0.01),
+    );
+    clear_proj_row_cache();
+}
+
 
 

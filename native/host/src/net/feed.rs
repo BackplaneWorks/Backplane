@@ -11,7 +11,7 @@ use crate::{api::Observer, hub::Hub};
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::{Arc, Mutex}};
 
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Index {
     threads: HashMap<String, String>,   // thread -> its project
     asks: HashMap<String, String>,      // ask -> its thread (a closed ask stays: Fr.ask.shared reads it after the close)
@@ -70,6 +70,26 @@ impl Index {
     }
     pub fn shared_after(&self, since: u64) -> &[u32] { let i = self.shared.partition_point(|n| (*n as u64) <= since); &self.shared[i..] }
     pub fn last(&self, project: &str) -> u64 { self.lasts.get(project).copied().unwrap_or(0) }
+    /// Advance `ckpt/feed.json` from disk to `target` lines without holding `Feed::st`.
+    /// Returns `true` if an existing valid checkpoint on disk was loaded, folded to `target`, and saved.
+    pub fn advance_checkpoint(path: &std::path::Path, store: &crate::store::Store, target: usize) -> bool {
+        let Some(mut ix) = crate::ckpt::load_json(path, store, crate::ckpt::stamps::FEED, |i: &Index| i.applied as usize) else { return false };
+        let mut at = ix.applied as usize;
+        if at > target || target > store.len() { return false }
+        while at < target {
+            let to = (at + CHUNK).min(target);
+            let Ok(lines) = store.range(at, to) else { return false };
+            for (i, l) in lines.iter().enumerate() {
+                if let Ok(e) = serde_json::from_str::<Value>(l) { ix.fold((at + i + 1) as u32, &e) }
+            }
+            at = to;
+        }
+        ix.applied = target as u32;
+        ix.built = true;
+        crate::ckpt::save_json(path, store, target, crate::ckpt::stamps::FEED, &ix);
+        crate::ckpt::saved("feed", target);
+        true
+    }
 }
 
 pub struct Feed { st: Mutex<(Index, Vec<(u32, Vec<Value>)>)>, tx: Mutex<Option<tokio::sync::mpsc::UnboundedSender<super::outbox::Batch>>> }
@@ -137,7 +157,24 @@ impl Feed {
             let mut ix = crate::ckpt::load_json(&path, &h.store, crate::ckpt::stamps::FEED, |i: &Index| i.applied as usize).unwrap_or_default();
             crate::ckpt::saved("feed", ix.applied as usize);
             let mut at = ix.applied as usize;
-            crate::ckpt::register(move |store| { let g = me.st.lock().unwrap(); let n = g.0.applied as usize; if g.0.built && crate::ckpt::due("feed", n) { crate::ckpt::save_json(&path, store, n, crate::ckpt::stamps::FEED, &g.0); crate::ckpt::saved("feed", n) } });
+            crate::ckpt::register(move |store| {
+                let (built, target) = {
+                    let g = me.st.lock().unwrap();
+                    (g.0.built, g.0.applied as usize)
+                };
+                if !built || !crate::ckpt::due("feed", target) { return }
+                if Index::advance_checkpoint(&path, store, target) { return }
+                // Cold fallback: no valid `ckpt/feed.json` on disk yet; clone briefly and save off-lock.
+                let snap = {
+                    let g = me.st.lock().unwrap();
+                    let n = g.0.applied as usize;
+                    if g.0.built && crate::ckpt::due("feed", n) { Some((n, g.0.clone())) } else { None }
+                };
+                if let Some((n, ix)) = snap {
+                    crate::ckpt::save_json(&path, store, n, crate::ckpt::stamps::FEED, &ix);
+                    crate::ckpt::saved("feed", n);
+                }
+            });
             while at < len {
                 let to = (at + CHUNK).min(len);
                 for (i, l) in h.store.range(at, to).unwrap_or_default().iter().enumerate() {

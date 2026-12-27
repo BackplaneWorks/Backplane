@@ -30,7 +30,23 @@ pub use plan::{plan, Ctx, Line, Plan};
 pub fn start(hub: Arc<Hub>) { start_with(hub, None) }
 /// `seam`: the agents module to call instead of the process-wide one (tests that run a real one).
 pub fn start_with(hub: Arc<Hub>, seam: Option<Arc<dyn seam::Seam>>) {
-    let fold = { let f = Arc::new(tokio::sync::Mutex::new(fold::Fold::load(&hub.store))); let f2 = f.clone(); crate::ckpt::register(move |store| f2.blocking_lock().save(store)); f };
+    let fold = {
+        let f = Arc::new(tokio::sync::Mutex::new(fold::Fold::load(&hub.store)));
+        let f2 = f.clone();
+        crate::ckpt::register(move |store| {
+            let target = store.len();
+            if !crate::ckpt::due("commands", target) { return }
+            if fold::Fold::advance_checkpoint(store, target) { return }
+            // Cold fallback: no valid `ckpt/commands.json` on disk yet; sync, clone, and save off-lock.
+            let snap = {
+                let mut g = f2.blocking_lock();
+                let _ = g.sync_to(store, target);
+                if crate::ckpt::due("commands", g.seen_lines()) { Some(g.clone()) } else { None }
+            };
+            if let Some(s) = snap { s.save_snapshot(store); }
+        });
+        f
+    };
     hub.register_ticker(Arc::new(merge::MergeTicker { fold: fold.clone(), seen: Default::default(), not_in: Default::default(), quiet: Default::default() }));
     // catch the fold up now, off the request path: the first command (a new thread) must not fold the whole log while the person waits
     { let (fold, hub) = (fold.clone(), hub.clone()); tokio::task::spawn_blocking(move || { let _ = fold.blocking_lock().sync(&hub.store); }); }

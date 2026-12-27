@@ -62,7 +62,7 @@ pub fn signals(end: u8, at: u64, thread: &str, ask: Option<(&str, u64)>, idle: b
     v
 }
 
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Book { wakes: HashMap<String, Wake>, seen: HashMap<String, String>, at: usize }
 impl Book {
     fn path(store: &crate::store::Store) -> std::path::PathBuf { crate::ckpt::dir(store.path()).join("wakes.json") }
@@ -99,7 +99,16 @@ impl Wakes {
     pub async fn start(ag: Arc<Agents>) -> Arc<Wakes> {
         let w = Arc::new(Wakes { ag: ag.clone(), book: Mutex::new(Book::load(&ag.hub.store).unwrap_or_default()), tailing: tokio::sync::Mutex::new(()) });
         w.catch_up();
-        { let me = w.clone(); crate::ckpt::register(move |store| me.book.lock().unwrap_or_else(|e| e.into_inner()).save(store)); }
+        {
+            let me = w.clone();
+            crate::ckpt::register(move |store| {
+                let snap = {
+                    let b = me.book.lock().unwrap_or_else(|e| e.into_inner());
+                    if crate::ckpt::due("wakes", b.at) { Some(b.clone()) } else { None }
+                };
+                if let Some(b) = snap { b.save(store); }
+            });
+        }
         ag.add_tools(Arc::new(WakeTools(w.clone())));
         if crate::copy::on() { return w } // the book is read for wake_list; nothing follows the log, nothing fires
         let me = w.clone(); let mut rx = ag.hub.subscribe();
