@@ -776,7 +776,7 @@ pub fn adv_open(rows: &[Row], q: &str, opened: bool) -> bool {
     opened || !hits(&rows.iter().filter(|r| is_adv(r) && !r.label.is_empty()).map(|r| Find { label: r.label.clone(), note: r.note.clone(), also: String::new() }).collect::<Vec<_>>(), q).is_empty()
 }
 
-pub struct FieldSlot { pub input: Entity<Composer>, pub vault: bool, pub hub: String, echo: Echo, pending: Option<String>, timer: bool }
+pub struct FieldSlot { pub input: Entity<Composer>, pub vault: bool, pub hub: String, echo: Echo, pending: Option<String>, timer: bool, /** why this masked box's Save was not taken: said at its row until the next Save */ pub why: Option<String> }
 
 impl FieldSlot { fn remember(&mut self, t: &str) { self.echo.remember(t); } }
 
@@ -834,7 +834,7 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
             ComposerEvent::Image { .. } if sname == "rpost" => this.attach_event(ev, cx),
             _ => {}
         }).detach();
-        this.screens.fields.insert(f.name.clone(), FieldSlot { input, vault: f.vault, hub: f.value.clone(), echo: Echo::new(&f.value), pending: None, timer: false });
+        this.screens.fields.insert(f.name.clone(), FieldSlot { input, vault: f.vault, hub: f.value.clone(), echo: Echo::new(&f.value), pending: None, timer: false, why: None });
     }
 }
 
@@ -1097,7 +1097,7 @@ pub fn submit(this: &mut Backplane, name: &str, cx: &mut Context<Backplane>) {
         // Enter in a settings field is its row's Save
         "whurl" | "whsec" | "tzname" | "qfrom" | "qto" | "bstart" => { flush_fields(this); let (a, v) = match name { "whurl" => ("hook-url", ""), "whsec" => ("hook-secret", ""), "tzname" => ("tz-set", ""), "bstart" => ("browser-start", "save"), _ => ("notify-quiet", "save") }; let _ = this.tx.try_send(Command::Action(a.into(), v.into())); cx.notify(); }
         // Enter in the masked box (the name or the value) is its Save
-        /* i18n-ok: a button the row draws through trs */ "sname" | "sval" => if let Some(packed) = secret_enter(&this.data) { save_vault(this, &Btn { label: "Save".into(), action: "secret-save".into(), value: packed, on: true }, cx); },
+        /* i18n-ok: a button the row draws through trs */ "sname" | "sval" if secret_enter(&this.data).is_some() && enter_press(&masked_rows(&this.data), name).is_none() => if let Some(packed) = secret_enter(&this.data) { save_vault(this, &Btn { label: "Save".into(), action: "secret-save".into(), value: packed, on: true }, cx); },
         "todonew" => send_todo(this, cx),
         n if n.starts_with("todo.") => { flush_fields(this); let _ = this.tx.try_send(Command::Action("todo-text".into(), n[5..].to_string())); cx.notify(); }
         n => if let Some(a) = n.strip_prefix("sp.") { super::bots::send_space(this, a, cx) }
@@ -1106,15 +1106,42 @@ pub fn submit(this: &mut Backplane, name: &str, cx: &mut Context<Backplane>) {
             { on_press(this, &b, cx) } }
 }
 /// What Enter in a Settings box presses: its row's button when the row has just one (KiCad's path and Set, a machine's address and Connect),
-/// or the row's sign-in Send button for `sikeys` / `sicode`.
+/// or, in a row's masked box, the Save (or Send) beside it.
 pub fn enter_press(rows: &[Row], field: &str) -> Option<Btn> {
     let r = rows.iter().find(|r| r.fields.iter().any(|f| f.name == field))?;
     if r.buttons.len() == 1 { return r.buttons.first().cloned() }
-    r.buttons.iter().find(|b| is_vault_save(b) && signin_field(&b.value) == Some(field)).cloned()
+    let masked = r.fields.iter().any(|f| f.name == field && f.secret && f.vault);
+    r.buttons.iter().find(|b| masked && is_vault_save(b)).cloned()
 }
 
-/// A vault Save: the field is the button's (`@apikey` is `kval`, else `sval`); the typed value leaves in one request straight to the hub, and
-/// the field is emptied (history too) only when the hub accepted it. Nothing sent says why, as the phones do (`key-err`, `secret-err`).
+/// The rows that can have a masked box: Settings', then setup's.
+pub fn masked_rows(data: &Value) -> Vec<Row> {
+    let mut rows = parse(&data["settings"]);
+    rows.extend(parse(&serde_json::json!({"rows": data["tour"]["rows"]})));
+    rows
+}
+/// The masked box a vault Save stands beside: its own row's, whatever its name is. None: no row has this Save (the chat's own secret box).
+pub fn own_box<'a>(rows: &'a [Row], save: &Btn) -> Option<&'a Field> {
+    rows.iter().filter(|r| r.buttons.iter().any(|b| is_vault_save(b) && b.value == save.value)).find_map(|r| r.fields.iter().find(|f| f.secret && f.vault))
+}
+const BOX_TAG: &str = "vault:";
+/// The tag of a request that carries a row's masked box: it names the box, so the answer finds it whatever else was sent meanwhile. Tags are
+/// `'static`; one is kept for each box name (a handful in a window's life).
+pub fn box_tag(field: &str) -> &'static str {
+    static TAGS: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    let mut tags = TAGS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(t) = tags.iter().copied().find(|t| t.strip_prefix(BOX_TAG) == Some(field)) { return t }
+    let t: &'static str = Box::leak(format!("{BOX_TAG}{field}").into_boxed_str());
+    tags.push(t); t
+}
+/// Says at a masked box's row why its Save was not taken (beside the page's title when the row is gone by then).
+fn say_at(this: &mut Backplane, field: &str, why: &str) {
+    match this.screens.fields.get_mut(field) { Some(slot) => slot.why = Some(trs(why)), None => this.screens.settings_ui.refused = Some(trs(why)) }
+}
+
+/// A vault Save: the text is the masked box's of the button's own row (`own_box`), or the chat's secret box's (`sval`); it leaves in one request
+/// straight to the hub, and only that box is emptied (history too), only when the hub accepted it. Nothing sent says why: at the row, or for
+/// an API key and the chat's box through the hub, as the phones do (`key-err`, `secret-err`).
 pub fn save_vault(this: &mut Backplane, b: &Btn, cx: &mut Context<Backplane>) {
     let key = b.value.starts_with("@apikey\u{1f}");
     // a sign-in panel's box: trimmed and sent straight to machines.page.act, emptied once the hub took it; any refusal shows in the Settings header
@@ -1135,12 +1162,23 @@ pub fn save_vault(this: &mut Backplane, b: &Btn, cx: &mut Context<Backplane>) {
         }
         cx.notify(); return;
     }
-    // an MCP server's key has a box of its own (`msec.<vault name>`, mcpx/page.rs); every other secret is the masked box's `sval`
-    let mcp_box = b.value.split('\u{1f}').next().filter(|n| n.starts_with("mcp-")).map(|n| format!("msec.{n}"));
-    let (field, err) = if key { ("kval", "key-err") } else { (mcp_box.as_deref().unwrap_or("sval"), "secret-err") };
+    let rows = masked_rows(&this.data);
+    let row_box = own_box(&rows, b).map(|f| f.name.clone()).filter(|_| !key);
+    if let Some(field) = row_box {
+        let Some(slot) = this.screens.fields.get_mut(&field) else { return };
+        slot.why = None;
+        let value = slot.input.read(cx).content.to_string();
+        match save_request(&b.value, "", &value) {
+            Err(why) => say_at(this, &field, why),
+            // the box is kept until the hub's answer (rpc_done)
+            /* i18n-ok: drawn through trs by say_at */ Ok((m, p)) => if this.tx.try_send(Command::Rpc(m, Secret(p), box_tag(&field))).is_err() { say_at(this, &field, "The hub is not reachable. Try again."); }
+        }
+        cx.notify(); return;
+    }
+    let (field, name, err) = if key { ("kval", "kname", "key-err") } else { ("sval", "sname", "secret-err") };
     let say = |this: &mut Backplane, why: &str| { let _ = this.tx.try_send(Command::Action(err.into(), why.into())); };
     let Some(input) = this.screens.fields.get(field).map(|s| s.input.clone()) else { return };
-    let typed_name = this.screens.fields.get(if key { "kname" } else { "sname" }).map(|s| s.input.read(cx).content.to_string()).unwrap_or_default();
+    let typed_name = this.screens.fields.get(name).map(|s| s.input.read(cx).content.to_string()).unwrap_or_default();
     let value = input.read(cx).content.to_string();
     match save_request(&b.value, &typed_name, &value) {
         Err(why) => say(this, why),
@@ -1183,6 +1221,13 @@ pub fn rpc_done(this: &mut Backplane, tag: &str, ok: bool, why: &str, cx: &mut C
         if let Some(field) = signin_rpc_outcome(tag, ok, why, &mut this.screens.settings_ui.refused) {
             if let Some(input) = this.screens.fields.get(field).map(|s| s.input.clone()) { input.update(cx, |i, cx| i.set(String::new(), cx)); }
         }
+        cx.notify();
+        return;
+    }
+    if let Some(field) = tag.strip_prefix(BOX_TAG) {
+        // a row's own masked box: only it is emptied, and only now that the hub has the value; a refusal keeps it, to be corrected and sent again
+        /* i18n-ok: drawn through trs by say_at */ if !ok { say_at(this, field, if why.is_empty() { "The hub refused that." } else { why }); }
+        else if let Some(slot) = this.screens.fields.get_mut(field) { slot.why = None; slot.input.clone().update(cx, |i, cx| i.set(String::new(), cx)); }
         cx.notify();
         return;
     }
@@ -1390,6 +1435,10 @@ fn row_el_styled(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<Stri
         let note = words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c(match r.tone.as_str() { "warn" => "warn", "bad" => "bad", "ok" => "ok", _ => "dim" })).when(marked(&r.raw), |d| d.pl(crate::scale::tpx(22.))), tr_lines(&note_text));
         // a value to copy (the hub's `copy`: a path, an id, a link): its copy button shows while the pointer is on the row
         left = match r.raw["copy"].as_str().filter(|v| !v.is_empty()) { Some(v) => left.child(super::copyable::value(light, format!("set-note-{i}"), note, v.to_string(), false, cx)), None => left.child(note) };
+    }
+    // why the Save of this row's masked box was not taken
+    for why in r.fields.iter().filter_map(|f| fields.get(&f.name).and_then(|s| s.why.clone())) {
+        left = left.child(words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c("bad")), why));
     }
     // a download's share done (setup's and Settings' KiCad install): a thin bar under the words
     if let Some(p) = r.raw["progress"].as_f64() {
@@ -2198,6 +2247,25 @@ mod tests {    use super::*;
     #[test] fn enter_in_the_masked_box_is_its_save() {
         assert_eq!(secret_enter(&serde_json::json!({"thread":{"secretBox":{"save":"@secret\u{1f}gh"}}})).as_deref(), Some("@secret\u{1f}gh"));
         assert_eq!(secret_enter(&serde_json::json!({"thread":{}})), None, "no box, nothing to save");
+    }
+    #[test] fn a_save_finds_the_masked_box_of_its_own_row() {
+        let b = |action: &str, value: &str| serde_json::json!({"label": action, "action": action, "value": value, "on": false});
+        let masked = |n: &str| serde_json::json!({"name": n, "secret": true, "vault": true, "value": ""});
+        let data = serde_json::json!({"settings": {"rows": [
+            {"label": "Jev", "fields": [masked("tskey"), {"name": "vjevmodel", "value": ""}], "buttons": [b("secret-save", "typesafe-api-key\u{1f}p"), b("setting", "x=1"), b("voice-jev-model", "")]},
+            {"label": "OpenAI", "fields": [masked("kval")], "buttons": [b("secret-save", "@apikey\u{1f}@voice"), b("voice-op", "unkey")]},
+            {"label": "Sign in", "fields": [masked("sikeys")], "buttons": [b("open-url", "https://x"), b("secret-save", "@signin\u{1f}p1\u{1f}claude")]},
+        ]}, "tour": {"rows": [{"label": "Hosting", "fields": [masked("sval")], "buttons": [b("secret-save", "boat-key\u{1f}p\u{1f}"), b("copy", "c")]}]}});
+        let rows = masked_rows(&data);
+        for (field, value) in [("tskey", "typesafe-api-key\u{1f}p"), ("kval", "@apikey\u{1f}@voice"), ("sikeys", "@signin\u{1f}p1\u{1f}claude"), ("sval", "boat-key\u{1f}p\u{1f}")] {
+            let save = enter_press(&rows, field).unwrap_or_else(|| panic!("Enter in {field} does nothing"));
+            assert_eq!((save.action.as_str(), save.value.as_str()), ("secret-save", value));
+            assert_eq!(own_box(&rows, &save).map(|f| f.name.as_str()), Some(field));
+        }
+        assert!(enter_press(&rows, "vjevmodel").is_none(), "Enter in the model's box does not save the key");
+        let chat = Btn { label: "Save".into(), action: "secret-save".into(), value: "gh\u{1f}\u{1f}t1".into(), on: true };
+        assert!(own_box(&rows, &chat).is_none(), "the chat's secret box is no row's");
+        assert_eq!((box_tag("tskey"), box_tag("msec.a"), box_tag("tskey")), ("vault:tskey", "vault:msec.a", "vault:tskey"));
     }
     #[test] fn a_row_keeps_its_words_readable_and_its_chips_inside_the_room_they_have() {
         let fonts: Vec<f32> = ["Noto Sans Mono", "JetBrains Mono", "Fira Code", "IBM Plex Mono", "Source Code Pro"].iter().map(|l| chip_w(l)).collect();
