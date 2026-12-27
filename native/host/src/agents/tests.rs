@@ -2659,6 +2659,7 @@ mod human_waits;
 mod work_over;
 mod given_over;
 mod tool_wait;
+mod wake_gap;
 mod parts;
 mod retry;
 
