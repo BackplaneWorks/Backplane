@@ -4138,6 +4138,9 @@ struct DataAskCard: View {
 
     private var isPlan: Bool { entry.ask?.kind == "plan" }
     private var isInput: Bool { entry.ask?.kind == "input" }
+    /// The words typed here are on disk as they are typed, as a thread's draft: scrolling, Back and an app that ended keep them, until the question is answered.
+    private var box: String { client.box(BoxDraft.ask(thread, entry.ask?.id ?? "")) }
+    private func keep(_ words: String) { if entry.ask?.isOpen == true, words != client.drafts[box] ?? "" { client.putDraft(box, words) } }
 
     var body: some View {
         let ask = entry.ask
@@ -4159,6 +4162,13 @@ struct DataAskCard: View {
             }
         }
         .accessibilityIdentifier("data.entry.ask")
+        .onAppear {
+            guard entry.ask?.isOpen == true, let words = client.drafts[box] else { return }
+            if isPlan { revision = words; revising = true } else { answer = words }
+        }
+        .onChange(of: answer) { keep(answer) }
+        .onChange(of: revision) { keep(revision) }
+        .onChange(of: entry.ask?.isOpen, initial: true) { if entry.ask?.isOpen == false, client.drafts[box] != nil { client.putDraft(box, "") } } // answered, here or elsewhere
         .task(id: "\(client.usingKey):\(client.conn.rawValue):\(ask?.id ?? ""):\(ask?.state ?? "")") {
             guard let ask, ask.kind == "approval", ask.isOpen, client.has("approvalcards"), client.conn == .online else { return }
             projectedApproval = nil
@@ -4381,8 +4391,7 @@ struct DataAskCard: View {
                         Button(Tr.k("gpui.ask.plan.sendrev")) {
                             let fb = revision.trimmingCharacters(in: .whitespacesAndNewlines)
                             guard !fb.isEmpty else { return }
-                            revising = false; revision = ""
-                            Task { await client.answer(thread, ask: ask!.id, option: "revise:" + fb) }
+                            Task { await client.answer(thread, ask: ask!.id, option: "revise:" + fb) } // (the field and its words stay until the hub has them)
                         }
                         .buttonStyle(DButton(primary: true, compact: true))
                         .disabled(revision.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)

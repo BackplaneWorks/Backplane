@@ -3,6 +3,12 @@ import XCTest
 @testable import OutboxKit
 
 final class OutboxTests: XCTestCase {
+    func testATypedAnswerBelongsToOneQuestion() {
+        let all = [BoxDraft.key("desk:3797", BoxDraft.ask("t1", "q1")), BoxDraft.key("desk:3797", BoxDraft.ask("t1", "q2")), BoxDraft.key("desk:3797", BoxDraft.ask("t2", "q1")), BoxDraft.key("lap:3797", BoxDraft.ask("t1", "q1")), "t1"]
+        XCTAssertEqual(Set(all).count, 5) // never the thread's own draft, another question's or another computer's
+        XCTAssertEqual(BoxDraft.of("desk:3797", all), Array(all.prefix(3))) // forgotten with its computer
+    }
+
     func testPushKeepsOrderAndSkipsEmptyAndRepeats() {
         var o = Outbox()
         o.push(thread: "t1", text: "first", clientId: "c1")

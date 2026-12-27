@@ -126,6 +126,8 @@ struct Outbox: Codable, Equatable {
 /// Draft keys of the text fields that belong to no thread (a new thread's text, a room's post): the computer, a space, what is written. Pure (test: OutboxTests).
 enum BoxDraft {
     static func key(_ hub: String, _ what: String) -> String { hub + " " + what }
+    /// What is typed as the answer to an agent's question.
+    static func ask(_ thread: String, _ ask: String) -> String { "ask/" + thread + "/" + ask }
     /// The ones of `hub` among all draft keys: they go when it is forgotten (a thread's draft has no space in its key).
     static func of(_ hub: String, _ keys: some Sequence<String>) -> [String] { keys.filter { $0.hasPrefix(hub + " ") } }
     /// `thread.create`'s clientId: made at the first Start and kept beside the text until the thread is there, so a Start pressed again after a lost

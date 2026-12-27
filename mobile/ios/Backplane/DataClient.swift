@@ -2284,7 +2284,9 @@ final class DataClient {
                 }
                 return
             }
+            let box = box(BoxDraft.ask(tid, ask))
             _ = try await call("ask.answer", ["thread": tid, "ask": ask, "answer": option], as: DEmpty.self)
+            if drafts[box] != nil { putDraft(box, "") } // the words typed for it go with the hub's yes, not before
             // the card shows the answer at once; the hub's own push (same entry id, state answered) confirms it
             if var l = entries[tid], let i = l.firstIndex(where: { $0.ask?.id == ask }) {
                 l[i].ask?.state = "answered"; l[i].ask?.answered = option; entries[tid] = l

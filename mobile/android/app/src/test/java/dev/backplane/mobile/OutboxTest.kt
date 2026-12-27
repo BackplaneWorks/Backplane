@@ -62,6 +62,12 @@ class OutboxTest {
         assertEquals(listOf(a, room), BoxDraft.of("desk:3797", listOf(a, "t123", b, room)))
     }
 
+    @Test fun aTypedAnswerBelongsToOneQuestion() {
+        val a = BoxDraft.key("desk:3797", BoxDraft.ask("t1", "q1")); val all = listOf(a, BoxDraft.key("desk:3797", BoxDraft.ask("t1", "q2")), BoxDraft.key("desk:3797", BoxDraft.ask("t2", "q1")), BoxDraft.key("lap:3797", BoxDraft.ask("t1", "q1")), "t1")
+        assertEquals(5, all.toSet().size) // never the thread's own draft, another question's or another computer's
+        assertEquals(all.take(3), BoxDraft.of("desk:3797", all)) // forgotten with its computer
+    }
+
     /** Words changed: the same id. Words taken out and others typed: another thread. */
     @Test fun emptiedWordsAreAnotherThread() {
         var n = 0; val disk = HashMap<String, String>(); val box = BoxDraft.key("desk:3797", "new/p1"); var text = ""
