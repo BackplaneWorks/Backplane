@@ -208,15 +208,15 @@ pub(crate) mod tests {
     static HALF: Mutex<std::collections::BTreeSet<PathBuf>> = Mutex::new(std::collections::BTreeSet::new());
     pub fn landed(tmp: &Path, path: &Path) { let safe = SAFE.lock().unwrap().remove(tmp); let mut h = HALF.lock().unwrap(); if safe { h.remove(path); } else { h.insert(path.to_path_buf()); } }
     /// The folder as a power cut would leave it.
-    fn copy(from: &Path, to: &Path) {
+    pub fn copy(from: &Path, to: &Path) {
         let _ = std::fs::create_dir_all(to);
         for e in std::fs::read_dir(from).into_iter().flatten().flatten() {
             let (p, q) = (e.path(), to.join(e.file_name())); if p.is_dir() { copy(&p, &q); continue }
             if HALF.lock().unwrap().contains(&p) { let b = std::fs::read(&p).unwrap_or_default(); let _ = std::fs::write(q, &b[..b.len() / 2]); } else { let _ = std::fs::copy(p, q); }
         }
     }
-    fn put_back(from: &Path, to: &Path) { for e in std::fs::read_dir(to).unwrap().flatten() { let p = e.path(); if p.is_dir() { std::fs::remove_dir_all(p).unwrap() } else { std::fs::remove_file(p).unwrap() } } copy(from, to) }
-    async fn killed_at_each_step<F: std::future::Future<Output = Result<serde_json::Value, String>>>(here: &Path, to: &Path, pull: &impl Fn() -> F) -> Vec<PathBuf> {
+    pub fn put_back(from: &Path, to: &Path) { for e in std::fs::read_dir(to).unwrap().flatten() { let p = e.path(); if p.is_dir() { std::fs::remove_dir_all(p).unwrap() } else { std::fs::remove_file(p).unwrap() } } copy(from, to) }
+    pub async fn killed_at_each_step<F: std::future::Future<Output = Result<serde_json::Value, String>>>(here: &Path, to: &Path, pull: &impl Fn() -> F) -> Vec<PathBuf> {
         SNAPS.lock().unwrap().push((here.to_path_buf(), to.to_path_buf(), 0));
         let r = pull().await; let mut g = SNAPS.lock().unwrap(); let i = g.iter().position(|s| s.0 == here).unwrap(); let n = g.remove(i).2; r.unwrap();
         (0..n).map(|i| to.join(i.to_string())).collect()

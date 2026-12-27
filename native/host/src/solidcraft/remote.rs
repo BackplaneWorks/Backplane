@@ -16,7 +16,7 @@
 //!   `farblob::unstage` -> `ExternalGuard::reload_written`.
 use crate::{
     api::{Caller, Fut, RpcHandler},
-    files::{kicad::canonical, mirrorfetch, mirrorlist, syncsafe},
+    files::{kicad::canonical, mirrorfetch, mirrorlist, mirrorpush::{self, Change}, syncsafe},
     hub::Hub,
     net::{botnet, farblob, farwatch},
 };
@@ -31,10 +31,8 @@ use std::{
 };
 
 pub const MAX_CAD_FILE: u64 = 64 << 20;
-const MAX_CONCURRENT_BLOBS: usize = 6;
 const SHA_CACHE_CAP: usize = 32768;
 const META_FILE: &str = ".bp-sync.json";
-const INLINE_FALLBACK_MAX: usize = 180 << 10;
 
 /// Stat-keyed SHA-256 memo cache: avoids re-reading and re-hashing unchanged CAD files on every
 /// mirror tick and remote `solidcraft.manifest` RPC while invalidating immediately on any
@@ -176,13 +174,6 @@ fn push_bytes(home: &Path, link: &str, item: &Value) -> Option<Vec<u8>> {
 
 fn manifest_sig(files: &[ManifestEntry]) -> u64 {
     syncsafe::signature(files.iter().map(|e| (e.rel.as_str(), e.sha256.as_str())))
-}
-
-fn peer_supports_staged(home: &Path, link: &str) -> bool {
-    match crate::net::peerver::get(home, link) {
-        Some(info) if !info.features.is_empty() => info.features.iter().any(|f| f == "stagedBlobs"),
-        _ => true,
-    }
 }
 
 // ---- Remote owning hub side (/far/rpc & /far/ws) ----
@@ -736,125 +727,37 @@ pub async fn sync_push(
         .unwrap_or_default();
     // what a killed pull brought is the owner's own, not an edit to send
     if !meta.incoming.is_empty() { syncsafe::take_arrived(&dir, &mut meta.bases, &mut meta.incoming, &current.iter().map(|e| (e.rel.clone(), e.sha256.clone())).collect()).await? }
-    let mut changed = Vec::new();
-    for entry in current {
-        let base = meta.bases.get(&entry.rel).cloned().unwrap_or_default();
-        if base == entry.sha256 {
-            continue;
-        }
-        let bytes = std::fs::read(dir.join(&entry.rel)).map_err(|e| e.to_string())?;
-        changed.push((entry.rel, base, entry.sha256, bytes));
-    }
-    if changed.is_empty() {
+    let files: Vec<Change> = current.into_iter().filter_map(|e| {
+        let base = meta.bases.get(&e.rel).cloned().unwrap_or_default();
+        (base != e.sha256).then(|| Change { rel: e.rel, base, sha256: e.sha256, bytes: e.bytes })
+    }).collect();
+    if files.is_empty() {
         return Ok(json!({"pushed": 0, "conflicts": meta.conflicts}));
     }
-
-    let use_staged = peer_supports_staged(&hub.cfg.home, link);
-    let mut payload = Vec::with_capacity(changed.len());
-    if use_staged && changed.len() > 1 {
-        let sem = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_BLOBS));
-        let mut set = tokio::task::JoinSet::new();
-        for (idx, (rel, base, sha, bytes)) in changed.into_iter().enumerate() {
-            let permit = sem.clone();
-            let hub_c = hub.clone();
-            let link_c = link.to_string();
-            set.spawn(async move {
-                let _p = permit.acquire_owned().await.map_err(|_| "upload semaphore closed".to_string())?;
-                let uploaded = farblob::upload(&hub_c, &link_c, &bytes).await?;
-                if uploaded != sha {
-                    return Err(format!("checksum mismatch staging {rel}"));
-                }
-                Ok::<(usize, Value), String>((
-                    idx,
-                    json!({
-                        "rel": rel,
-                        "baseSha256": base,
-                        "sha256": sha,
-                    }),
-                ))
-            });
-        }
-        let mut ordered = vec![Value::Null; set.len()];
-        while let Some(res) = set.join_next().await {
-            match res {
-                Ok(Ok((idx, item))) => ordered[idx] = item,
-                Ok(Err(e)) => { set.abort_all(); return Err(e); }
-                Err(e) => { set.abort_all(); return Err(format!("upload task failed: {e}")); }
-            }
-        }
-        payload = ordered;
-    } else {
-        for (rel, base, sha, bytes) in changed {
-            if use_staged {
-                let uploaded = farblob::upload(hub, link, &bytes).await?;
-                if uploaded != sha {
-                    return Err(format!("checksum mismatch staging {rel}"));
-                }
-                payload.push(json!({
-                    "rel": rel,
-                    "baseSha256": base,
-                    "sha256": sha,
-                }));
-            } else if bytes.len() <= INLINE_FALLBACK_MAX {
-                payload.push(json!({
-                    "rel": rel,
-                    "baseSha256": base,
-                    "sha256": sha,
-                    "data": base64::engine::general_purpose::STANDARD.encode(bytes),
-                }));
-            } else {
-                return Err("remote Backplane peer does not support stagedBlobs for files >180 KiB".into());
-            }
-        }
+    let of = files.len();
+    let sent = mirrorpush::send(hub, &LIST, link, &dir, &json!({"project": project_id, "copyLabel": copy_label}), files, |went| {
+        if !copy_label.is_empty() { return }
+        meta.bases.extend(went.iter().cloned());
+        let _ = save_meta(&dir, &meta);
+    }).await;
+    // the owner is busy with one of the files: tried again soon, no conflict to resolve
+    let busy = sent.busy.as_ref();
+    let conflicts: Vec<ConflictEntry> = busy.map_or(&sent.refused[..], |b| b["conflict"].as_array().map_or(&[], Vec::as_slice)).iter().filter_map(|c| serde_json::from_value(c.clone()).ok()).collect();
+    if !conflicts.is_empty() && busy.is_none() {
+        meta.conflicts = conflicts.clone();
+        let _ = save_meta(&dir, &meta);
     }
-
-    let (code, body) = hub
-        .far_raw(
-            link,
-            "solidcraft.push",
-            &json!({"project": project_id, "files": payload, "copyLabel": copy_label}),
-        )
-        .await;
-    if code != 200 {
-        return Err(format!("remote push failed ({code})"));
-    }
-    let reply: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-    if reply["ok"] != true {
-        if let Ok(conflicts) = serde_json::from_value::<Vec<ConflictEntry>>(reply["conflict"].clone()) {
-            if !conflicts.is_empty() {
-                let transient = matches!(
-                    reply["reason"].as_str(),
-                    Some("unsaved agent edit" | "agent session busy" | "embedded editor busy")
-                );
-                if !transient {
-                    meta.conflicts = conflicts.clone();
-                    let _ = save_meta(&dir, &meta);
-                }
-                return Ok(json!({
-                    "pushed": 0,
-                    "retry": transient,
-                    "conflict": true,
-                    "reason": reply["reason"],
-                    "conflicts": conflicts,
-                }));
-            }
-        }
-        return Err(reply["error"].as_str().unwrap_or("push refused").into());
-    }
-    if copy_label.is_empty() {
-        for w in reply["result"]["written"].as_array().into_iter().flatten() {
-            if let (Some(rel), Some(sha)) = (w["rel"].as_str(), w["sha256"].as_str()) {
-                meta.bases.insert(rel.to_string(), sha.to_string());
-            }
-        }
+    if let Some(why) = sent.failed(of) { return Err(why) }
+    let mut done = json!({"pushed": sent.went.len(), "copyLabel": copy_label, "conflicts": conflicts});
+    if !conflicts.is_empty() {
+        done["retry"] = json!(busy.is_some()); done["conflict"] = json!(true);
+        done["reason"] = busy.map_or_else(|| sent.refused[0]["reason"].clone(), |b| b["reason"].clone());
+    } else if copy_label.is_empty() {
         meta.conflicts.clear();
         let _ = save_meta(&dir, &meta);
     }
-    Ok(json!({
-        "pushed": reply["result"]["written"].as_array().map_or(0, Vec::len),
-        "copyLabel": copy_label,
-        "conflicts": [],
-    }))
+    sent.tell(&mut done);
+    Ok(done)
 }
 
 fn active_mirrors() -> &'static Mutex<HashSet<(PathBuf, String, String)>> {
@@ -1421,6 +1324,13 @@ mod tests {
     async fn small_files_come_together() {
         let (_keep, hub, link, own, here) = pulled("sc-many", &["x.sc"]).await;
         mirrorfetch::tests::small_files_come_together(&hub.cfg.home, own.parent().unwrap(), here.parent().unwrap(), &LIST, "step", || sync_pull(&hub, &link, "p1", PullMode::Merge)).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_of_many_files_arrives_whole_and_says_what_did_not() {
+        let (_keep, hub, link, own, here) = pulled("sc-push", &["x.sc"]).await;
+        let busy = json!({"ok": false, "error": "conflict", "reason": "agent session busy", "conflict": [{"rel": "x.sc", "baseSha256": "", "remoteSha256": ""}]});
+        mirrorpush::tests::many_files(own.parent().unwrap(), here.parent().unwrap(), &LIST, "sc", "step", busy, || sync_pull(&hub, &link, "p1", PullMode::Merge), || sync_push(&hub, &link, "p1", "")).await;
     }
 
     #[tokio::test(flavor = "multi_thread")]

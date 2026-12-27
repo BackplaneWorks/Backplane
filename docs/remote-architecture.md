@@ -411,6 +411,7 @@ flowchart LR
 4. **Live save-back (`kicad.push`):**
    - The local hub watches the synced working copy for saves (skipping transient KiCad `.lck` / temp files, respecting `savegate.rs`).
    - On save, it pushes `{project, files: [{rel, baseSha256, sha256, bytes}]}` to the remote owning hub over `/far/ws`.
+   - Many changed files go in several requests (at most 64 files and 180 KB each): libraries and models first, the design documents of a save last and together. Files up to 32 KB are in the request, larger ones are staged first. What a request brought over is recorded at once; if a later one fails, the error names files that did not go, and the next save-back sends only those.
    - The owning hub verifies `baseSha256` against the current canonical file on disk, writes atomically under the design lock, updates `baseSha256`, and triggers its normal post-save hooks (viewers refresh, `main` commit).
 5. **Conflict handling (never silent clobber):**
    - If the remote canonical file's current hash differs from `baseSha256` (e.g., an agent or local user edited on the remote machine while offline), `kicad.push` returns `{ok: false, conflict: [{rel, remoteSha256, baseSha256}]}`.
