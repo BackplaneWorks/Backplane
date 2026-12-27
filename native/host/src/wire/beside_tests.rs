@@ -16,7 +16,8 @@ impl Fake {
 }
 struct Rpc(Arc<Fake>);
 impl crate::api::RpcHandler for Rpc {
-    fn methods(&self) -> &'static [&'static str] { &["git.act", "git.revert", "git.status", "git.diff", "review.checks", "pdf.page", "thread.new", "files.save", "turn.start", "bots.post", "bots.voice", "swarm.act"] }
+    fn hears<'a>(&'a self, room: &'a str, thread: &'a str) -> crate::api::Fut<'a, bool> { Box::pin(async move { (room, thread) == ("r1", "member") }) }
+    fn methods(&self) -> &'static [&'static str] { &["git.act", "git.revert", "git.status", "git.diff", "review.checks", "pdf.page", "thread.new", "files.save", "turn.start", "turn.interrupt", "queue.steer", "bots.post", "bots.voice", "swarm.act"] }
     fn call<'a>(&'a self, _: &'a Arc<Hub>, _: &'a crate::api::Caller, id: &'a Value, _: &'a str, p: &'a Value) -> crate::api::Fut<'a, Vec<Value>> {
         Box::pin(async move {
             let (f, n) = (&self.0, id.as_u64().unwrap()); f.note(format!("{n}+"));
@@ -133,6 +134,17 @@ impl T {
     let mut done = t.answers(4).await; done.sort(); assert_eq!(done, [3, 4, 5, 6]); assert!(!t.f.log().contains("2+"), "two posts at once: {}", t.f.log());
     t.f.open(1); t.held_by(2, 7, "swarm.act", json!({"room":"r1","action":"pause"})).await;
     let got = t.answers(7).await; assert_eq!(got[4..], [1, 2, 7]); assert!(t.f.at("1-") < t.f.at("2+"), "{}", t.f.log());
+}
+/// A member hears the post before what was sent to it after the post. Other threads do not wait for that, nor does a stop of the member.
+#[tokio::test] async fn words_to_a_member_come_after_the_post_and_a_stop_goes_at_once() {
+    let mut t = t("beside-post-words").await; let to = |th: &str| json!({"thread":th});
+    t.ask(1, "bots.post", json!({"room":"r1","gate":true})).await;
+    t.ask(2, "turn.start", to("other")).await; t.ask(3, "turn.interrupt", to("member")).await; assert_eq!(t.answers(2).await, [2, 3]);
+    t.held_by(1, 4, "turn.start", to("member")).await; t.answers(4).await;
+    t.ask(5, "bots.post", json!({"room":"r1","gate":true})).await; t.ask(7, "bots.post", json!({"room":"r2","gate":true})).await;
+    t.held_by(5, 6, "queue.steer", to("member")).await; t.answers(6).await; // not behind the post to the other room, which is held still
+    t.ask(8, "turn.start", to("member")).await; assert_eq!(*t.answers(7).await.last().unwrap(), 8);
+    t.f.open(7); t.answers(8).await;
 }
 /// As in the loop, which ran a request to its end whatever became of the window.
 #[tokio::test] async fn a_window_that_closes_does_not_end_the_waking() {
