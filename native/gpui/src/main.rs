@@ -17,6 +17,8 @@ mod i18n_scan;
 #[cfg(all(test, target_os = "linux"))]
 mod shape_plans;
 #[cfg(all(test, target_os = "linux"))]
+mod list_wheel;
+#[cfg(all(test, target_os = "linux"))]
 mod paragraphs;
 #[cfg(test)]
 mod tmp;
