@@ -362,12 +362,14 @@ where S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Err
 pub async fn socket_inner(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool, token: String, local_view_socket: bool, z: Option<&'static str>, up: bool, term_text: bool, late: bool) -> Result<()> {
     let _ = s.set_nodelay(true);
     let mut cfg = WebSocketConfig::default(); cfg.max_message_size = Some(524288); cfg.max_frame_size = Some(524288);
-    let (tx, mut rx) = tokio_tungstenite::accept_async_with_config(s, Some(cfg)).await?.split();
+    let (tx, rx) = tokio_tungstenite::accept_async_with_config(s, Some(cfg)).await?.split();
+    let (tx, gone) = ahead::Out::new(tx);
     let mut tx = z::ZSink::new(tx, z);
     let (mut conn, mut greeting) = hub.connect(cbor_wanted);
     if let (Some(c), Some(o)) = (z, greeting.as_object_mut()) { o.insert("z".into(), json!(c)); }
     let mut uplink = up.then(uplink::Decoder::default);
     if up { greeting["up"] = json!(1); greeting["upv"] = json!(2); greeting["dict"]=json!(cbor::view_keys::version()); }
+    greeting["pong"] = json!(1); // a ping is answered while a request runs too (wire/ahead.rs): unless the input queue is full
     conn.local_view_socket = local_view_socket;
     if local_view_socket { crate::settings::signin_remote::note_local(conn.client) }
     let mut outbox = hub.attach_as(conn.client, crate::term::frame::Form::Packed { view: up, text: term_text });
@@ -390,6 +392,7 @@ pub async fn socket_inner(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool, token:
     // the highest revision we already notified this connection about since its last `view.*` reply: avoids spamming duplicate `view.changed` frames while a client has not yet fetched `view.update`
     let mut notified_rev: u64 = 0;
     let mut beside = beside::Beside::of(late);
+    let mut rx = ahead::Ahead::of(rx);
     loop {
         tokio::select! {
             m = rx.next() => {
@@ -442,6 +445,7 @@ pub async fn socket_inner(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool, token:
             }
             late = beside::late(&mut beside) => { for f in late { tx.send(pack(&conn, &f)).await?; } }
             f = outbox.recv() => { let Some(f) = f else { return Ok(()) }; tx.send(match f { hub::Out::Value(v) => pack(&conn, &v), hub::Out::Raw(b) => Message::Binary(b.into()), hub::Out::Close => return Ok(()) }).await?; }
+            _ = gone.over(), if rx.is_empty() => return Ok(()),
             _ = beat.tick() => { tx.send(pack(&conn, &json!({"t":"hb"}))).await?; }
         }
     }
@@ -598,6 +602,7 @@ mod tests;
 pub(crate) mod json_patch;
 pub mod z;
 pub mod beside;
+mod ahead;
 #[path = "../../../view_uplink.rs"]
 mod uplink;
 fn uplink_value(b:&[u8])->Option<Value>{cbor::decode(b).ok()}

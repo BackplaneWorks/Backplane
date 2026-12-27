@@ -499,10 +499,11 @@ pub(super) static BEATS: std::sync::Mutex<std::collections::BTreeMap<std::path::
 /// waits (not `test.quick`).
 struct Waits { go: tokio::sync::Notify, ended: std::sync::atomic::AtomicBool }
 impl crate::api::RpcHandler for Waits {
-    fn methods(&self) -> &'static [&'static str] { &["editor.kicad.attach", "editor.solidcraft.attach", "test.waits", "test.quick"] }
+    fn methods(&self) -> &'static [&'static str] { &["editor.kicad.attach", "editor.solidcraft.attach", "test.waits", "test.quick", "test.last"] }
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, who: &'a crate::api::Caller, id: &'a Value, m: &'a str, _: &'a Value) -> crate::api::Fut<'a, Vec<Value>> {
         Box::pin(async move {
             hub.push(who.client, json!({"t":"said","m":m}));
+            if m == "test.last" { hub.set_info("test.last", "ran").await; return vec![json!({"t":"reply","id":id,"ok":true})] }
             if m != "test.quick" { self.go.notified().await; self.ended.store(true, std::sync::atomic::Ordering::SeqCst); }
             vec![json!({"t":"reply","id":id,"ok":true})]
         })
@@ -543,4 +544,38 @@ async fn a_long_request_does_not_silence_its_connection() {
     w.go.notify_one();
     for _ in 0..500 { if w.ended.load(std::sync::atomic::Ordering::SeqCst) { return } tokio::time::sleep(Duration::from_millis(20)).await }
     panic!("the request was dropped with its connection");
+}
+
+/// A window asks "are you there" while a request stands still: the answer comes at once, for a request of the loop and before and after others
+/// are queued; those keep their order. And a window that sends its last request and leaves meanwhile has it done.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ping_is_answered_while_a_request_stands_still_and_the_last_request_is_not_lost() {
+    let (hub, port) = test_hub("ping-beside", FIXTURE).await;
+    let w = Arc::new(Waits { go: Default::default(), ended: Default::default() }); hub.register_rpc(w.clone());
+    let url = format!("ws://127.0.0.1:{port}/ws?view=1&mobile=1&enc=cbor&token=tok");
+    let ask = |id: u64, m: &str| Message::Binary(cbor::encode(&json!({"id":id,"m":m,"p":{}})).into());
+    let (mut ws, _) = connect_async(&url).await.unwrap();
+    let next = |m: Option<Result<Message, tokio_tungstenite::tungstenite::Error>>| match m.unwrap().unwrap() { Message::Pong(b) => (json!("pong"), b.len()), Message::Binary(b) => (cbor::decode(&b).unwrap(), 0), m => panic!("{m:?}") };
+    let (hello, _) = next(ws.next().await); assert_eq!((hello["t"].as_str(), hello["pong"].as_u64()), (Some("view"), Some(1)), "said in the greeting");
+    ws.send(ask(1, "test.waits")).await.unwrap(); ws.send(ask(2, "test.quick")).await.unwrap();
+    let mut slowest = Duration::ZERO;
+    for n in 1..=20 {
+        let t = std::time::Instant::now(); ws.send(Message::Ping(vec![0; n].into())).await.unwrap();
+        loop { let (v, len) = next(tokio::time::timeout(Duration::from_secs(5), ws.next()).await.expect("no pong while the request stands still")); assert_ne!(v["t"], "reply", "nothing is answered yet"); if v == "pong" { assert_eq!(len, n); break } }
+        slowest = slowest.max(t.elapsed());
+    }
+    eprintln!("the slowest of 20 pongs beside a request that stands still: {slowest:?}"); assert!(slowest < Duration::from_secs(1), "{slowest:?}");
+    w.go.notify_one(); let mut ids = vec![]; while ids.len() < 2 { let (v, _) = next(tokio::time::timeout(Duration::from_secs(5), ws.next()).await.expect("missing reply")); if v["t"] == "reply" { ids.push(v["id"].as_u64().unwrap()) } } assert_eq!(ids, [1, 2]);
+    for closes in [true, false] {
+        hub.set_info("test.last", "").await; let (mut ws, _) = connect_async(&url).await.unwrap();
+        ws.send(ask(1, "test.waits")).await.unwrap(); for id in 2..40 { ws.send(ask(id, "test.quick")).await.unwrap() } ws.send(ask(40, "test.last")).await.unwrap();
+        // A pong proves the reader has taken the last request before we break the connection.
+        ws.send(Message::Ping(vec![42].into())).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while next(ws.next().await).0 != "pong" {}
+        }).await.expect("the reader never reached the last request");
+        if closes { ws.close(None).await.unwrap() } drop(ws); tokio::time::sleep(Duration::from_millis(200)).await;
+        w.go.notify_one();
+        for i in 0.. { if hub.info_arc()["test.last"] == "ran" { break } assert!(i < 500, "the last request of a window that left was lost (it closed: {closes})"); tokio::time::sleep(Duration::from_millis(10)).await }
+    }
 }
