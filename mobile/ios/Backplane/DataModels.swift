@@ -685,6 +685,8 @@ struct DReviewReply: Decodable { var review: DReviewBar? }
 struct DNewThreadChoice: Equatable {
     var provider: String?; var model: String?; var effort: String?; var runtime: String?; var speed: String?
     var params: [String: Any] { var p: [String: Any] = [:]; if let provider { p["provider"] = provider }; if let model { p["model"] = model }; if let effort { p["effort"] = effort }; if let runtime { p["runtime"] = runtime }; if let speed { p["speed"] = speed }; return p }
+    init() {}
+    init(kept p: [String: String]) { provider = p["provider"]; model = p["model"]; effort = p["effort"]; runtime = p["runtime"]; speed = p["speed"] }
     mutating func set(_ action: String, _ value: String) {
         switch action {
         case "provider": provider = value; model = ""; effort = ""; speed = ""

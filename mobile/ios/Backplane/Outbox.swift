@@ -147,4 +147,29 @@ enum BoxDraft {
     }
     /// What New thread still says of a failed Start: that there was no line goes once there is one again, any other reason stays.
     static func still(_ error: String, online: Bool) -> String { online && error == "Offline" ? "" : error }
+    /// Where a pressed Start waits (StartWait): among the drafts, beside its text, so it goes with them when the computer is forgotten.
+    static func waitKey(_ box: String) -> String { box + " wait" }
+    static func waiting(_ hub: String, _ keys: some Sequence<String>) -> [String] { of(hub, keys).filter { $0.hasSuffix(" wait") }.map { String($0.dropLast(5)) } }
+}
+
+/// A pressed Start the hub has not answered yet (New thread), kept beside its text and id (BoxDraft). It goes by itself when the phone is connected, until
+/// the person takes it back or changes anything, or it is too old: then the sheet asks. Pure (test: OutboxTests). Android: Outbox.kt.
+struct StartWait: Codable, Equatable {
+    /// When it was pressed, by this phone's clock, ms.
+    var at: Int
+    /// The pairing it was pressed for, as a hash: a computer paired anew at the same address is another one.
+    var mark: String
+    var project: String
+    /// What it runs with (DNewThreadChoice.params).
+    var choice: [String: String]
+    /// Its pictures' sizes: they are in memory only, so an app started anew has them no more.
+    var pics: [Int]
+    /// It was on its way once, so the thread may be there.
+    var left = false
+    /// How long it goes by itself, ms: half an hour.
+    static let lasts = 30 * 60_000
+    /// May it go without being asked? `once`: this hub answers a repeated Start with the thread already made (feature `startOnce`); an older one could make a second.
+    func goes(_ now: Int, mark: String, pics: [Int], once: Bool) -> Bool { now >= at && now <= at + Self.lasts && mark == self.mark && pics == self.pics && (once || !left) }
+    var encoded: String { (try? JSONEncoder().encode(self)).map { String(decoding: $0, as: UTF8.self) } ?? "" }
+    static func decoded(_ s: String?) -> StartWait? { s.flatMap { try? JSONDecoder().decode(StartWait.self, from: Data($0.utf8)) } }
 }

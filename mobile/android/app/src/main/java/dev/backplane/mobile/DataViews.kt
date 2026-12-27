@@ -64,6 +64,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectIndexed
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
 // Screens for the data/1 app, in the desktop client's language (native/gpui): flat panels on the same tokens, a state dot per thread; on a phone the controls are rounded (dShape, dShapeCard) and interface text is the system face (DText), mono stays for code, paths and small labels (DMono).
@@ -2923,16 +2925,25 @@ private fun NewThreadScreen(project: String, back: () -> Unit, created: (String)
     var text by remember { mutableStateOf(DataClient.draft(box)) }
     var err by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    var choice by remember { mutableStateOf(DNewThreadChoice()) }
+    // a Start pressed here that the hub has not answered: the page shows what it goes with, and every change takes it back
+    val wait = DataClient.waiting(box)
+    var choice by remember { mutableStateOf(wait?.choice ?: DNewThreadChoice()) }
     var chip by remember { mutableStateOf("") }
     var picking by remember { mutableStateOf(false) }
     // a thread can start with pictures, as a reply carries them: the same Attach and Draw as a thread's composer, sent with the first message
-    val pending = remember { mutableStateListOf<ByteArray>() }
+    val pending = remember { mutableStateListOf<ByteArray>().apply { addAll(DataClient.waitPictures(box)) } }
     LaunchedEffect(DataClient.conn) { err = BoxDraft.still(err, Msg.android_offline_cap, DataClient.conn == DataClient.Conn.ONLINE) }
     val owner = DataClient.projects.firstOrNull { it.id == project || it.newOn.any { n -> n.value == project } }
     val title = owner?.title ?: ""
     // where it runs (D6): the hub's choice first ("runs on desktop"); the line opens the machine picker when the project is on more than one
-    var target by remember { mutableStateOf(project) }
+    var target by remember { mutableStateOf(wait?.project ?: project) }
+    LaunchedEffect(Unit) { snapshotFlow { Triple(choice, target, pending.toList()) }.drop(1).collect { DataClient.takeBack(box) } }
+    val starting = busy || box in DataClient.starting
+    var minute by remember { mutableStateOf(0) } // it grows too old while the page is open
+    LaunchedEffect(wait) { while (wait != null) { kotlinx.coroutines.delay(60_000); minute++ } }
+    val goes = remember(wait, minute, DataClient.conn, DataClient.features) { DataClient.goesByItself(box) }
+    // the thread is there: it opens, unless it was made while this page was not open (it is in the list then); a refusal is said whenever the page is opened
+    LaunchedEffect(Unit) { snapshotFlow { DataClient.startEnd }.collectIndexed { i, _ -> DataClient.startSeen(box)?.let { if (it.thread.isEmpty()) err = it.refusal else if (i > 0) created(it.thread) } } }
     var pickRun by remember { mutableStateOf(false) }
     // the box is ready to type in as the screen opens (the keyboard comes up with it), as the desktop's composer is
     val focus = remember { androidx.compose.ui.focus.FocusRequester() }
@@ -2949,8 +2960,9 @@ private fun NewThreadScreen(project: String, back: () -> Unit, created: (String)
         DBar(if (project == DataClient.CHATS) Msg.chats_new else Msg.android_thread_new_title(title), back)
         Column(Modifier.weight(1f).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (where.isNotEmpty()) DMono(where + if ((owner?.newOn?.size ?: 0) > 1) " ▾" else "", dfaint, 11, Modifier.testTag("new.where").clickable(enabled = (owner?.newOn?.size ?: 0) > 1) { pickRun = true })
-            DField(text, { DataClient.typedNew(box, text, it, busy); text = it }, Msg.android_thread_new_hint, Modifier.weight(1f, fill = false).heightIn(min = if (compactHeight) 48.dp else 120.dp).focusRequester(focus).testTag("new.text"), 8, dcs.primary)
+            DField(text, { DataClient.typedNew(box, text, it, starting); text = it }, Msg.android_thread_new_hint, Modifier.weight(1f, fill = false).heightIn(min = if (compactHeight) 48.dp else 120.dp).focusRequester(focus).testTag("new.text"), 8, dcs.primary)
             if (err.isNotEmpty()) Text(streamed(Tr.t(err)), color = dcs.error, fontFamily = BpMono, fontSize = 12.sp)
+            else if (wait != null && !starting) DMono(if (goes) Msg.action_state_reserved else Msg.surface_not_sent, if (goes) dcs.onSurfaceVariant else dcs.error, 12, Modifier.testTag("new.wait"))
             val ctx = androidx.compose.ui.platform.LocalContext.current
             val pendingVideos = remember { mutableStateListOf<android.net.Uri>() }
             PendingPics(pending, "new")
@@ -2959,21 +2971,20 @@ private fun NewThreadScreen(project: String, back: () -> Unit, created: (String)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (DataClient.has("picker")) ModelChip(chip.ifEmpty { " " }, "new.model", Modifier.weight(1f), provider = choice.provider ?: "") { picking = true } else Spacer(Modifier.weight(1f))
-                PhotoTools(pending, { err = it }, "new", onVideos = { vids -> for (v in vids) if (pending.size + pendingVideos.size < 4) pendingVideos.add(v) })
-                DBtn(if (busy) Msg.state_starting else Msg.android_start, true, !busy, Modifier.testTag("new.start")) {
-                    busy = true; scope.launch {
+                PhotoTools(pending, { err = it }, "new", onVideos = { vids -> for (v in vids) if (pending.size + pendingVideos.size < 4) { DataClient.takeBack(box); pendingVideos.add(v) } })
+                if (goes && !starting) DBtn(Msg.queue_edit, false, modifier = Modifier.testTag("new.edit")) { DataClient.takeBack(box); runCatching { focus.requestFocus() } }
+                else DBtn(if (starting) Msg.state_starting else Msg.android_start, true, !starting, Modifier.testTag("new.start")) {
+                    err = ""
+                    if (pendingVideos.isEmpty()) DataClient.start(box, target, choice, pending.toList())
+                    else { DataClient.takeBack(box); busy = true; scope.launch { // videos go up from this page, so this one does not wait
                         try {
-                            if (pendingVideos.isEmpty()) {
-                                created(DataClient.startThread(box, target, text, choice, pending.toList()).id)
-                            } else {
-                                val t = DataClient.createThread(target, "", choice, emptyList(), box)
-                                val uploaded = mutableListOf<DAttachedFile>()
-                                for (u in pendingVideos.toList()) { uploaded.add(DataClient.attachFile(ctx, t.id, u)) }
-                                DataClient.send(t.id, text, pending.toList(), files = uploaded); DataClient.boxSent(box, text)
-                                created(t.id)
-                            }
+                            val t = DataClient.createThread(target, "", choice, emptyList(), box)
+                            val uploaded = mutableListOf<DAttachedFile>()
+                            for (u in pendingVideos.toList()) { uploaded.add(DataClient.attachFile(ctx, t.id, u)) }
+                            DataClient.send(t.id, text, pending.toList(), files = uploaded); DataClient.boxSent(box, text)
+                            created(t.id)
                         } catch (e: Exception) { err = e.message ?: ""; busy = false }
-                    }
+                    } }
                 }
             }
         }

@@ -1418,6 +1418,11 @@ struct DataNewThreadSheet: View {
     // the box is ready to type in as the sheet opens (the keyboard comes up with it), as the desktop's composer is
     @FocusState private var typing: Bool
     private var runTo: String { target.isEmpty ? project : target }
+    /// A Start pressed here that the hub has not answered: the sheet shows what it goes with, and every change takes it back.
+    private var wait: StartWait? { box.isEmpty ? nil : client.waiting(box) }
+    private var starting: Bool { busy || client.starting.contains(box) }
+    @State private var minute = 0 // it grows too old while the sheet is open
+    private var goes: Bool { _ = minute; return !box.isEmpty && client.goesByItself(box) }
     private var whereLine: String {
         guard let o = owner else { return "" }
         let chosen = o.newOn.first(where: { $0.value == runTo })
@@ -1429,6 +1434,16 @@ struct DataNewThreadSheet: View {
     }
 
     var body: some View {
+        sheet
+        // the opening of the sheet fills these from the waiting Start itself: only what differs from it takes it back
+        .onChange(of: choice) { if let w = wait, DNewThreadChoice(kept: w.choice) != choice { client.takeBack(box) } }
+        .onChange(of: runTo) { if let w = wait, w.project != runTo { client.takeBack(box) } }
+        .onChange(of: pending) { if wait != nil, pending != client.waitPictures(box) { client.takeBack(box) } }
+        .onChange(of: pendingVideos) { if !pendingVideos.isEmpty { client.takeBack(box) } }
+        .onChange(of: client.startEnd) { ended() }
+        .task(id: wait) { while wait != nil, !Task.isCancelled { try? await Task.sleep(for: .seconds(60)); minute += 1 } }
+    }
+    private var sheet: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text(project == Home.chats ? Tr.t("New chat") : owner?.title ?? Tr.t("New thread")).dmono(14, bold: true).lineLimit(1); Spacer()
@@ -1441,11 +1456,12 @@ struct DataNewThreadSheet: View {
             }
             ZStack(alignment: .topLeading) {
                 TextEditor(text: $text).dmono(13).scrollContentBackground(.hidden).padding(6).focused($typing)
-                    .onAppear { if box.isEmpty { box = client.box("new/" + project); text = client.drafts[box] ?? "" }; typing = true }
-                    .onChange(of: text) { old, t in client.typedNew(box, old, t, busy: busy) }.accessibilityIdentifier("data.thread.new.text")
+                    .onAppear { if box.isEmpty { open() }; typing = true }
+                    .onChange(of: text) { old, t in client.typedNew(box, old, t, busy: starting) }.accessibilityIdentifier("data.thread.new.text")
                 if text.isEmpty { Text(Tr.t("What should it do?")).dmono(13).foregroundStyle(BackplaneDesign.faint).padding(.horizontal, 11).padding(.vertical, 14).allowsHitTesting(false) }
             }.frame(minHeight: 120).dbox(BackplaneDesign.accent)
             if !error.isEmpty { Text(Tr.t(error)).dmono(12).foregroundStyle(BackplaneDesign.bad) }
+            else if wait != nil, !starting { waitLine }
             DataPendingPics(pending: $pending)
             if !pendingVideos.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -1482,7 +1498,7 @@ struct DataNewThreadSheet: View {
                     Image(systemName: "pencil.tip").font(.system(size: 15)).foregroundStyle(client.canSendImages ? BackplaneDesign.dim : BackplaneDesign.faint).frame(width: 40, height: 40).dbox(fill: BackplaneDesign.panel)
                 }
                 .disabled(!client.canSendImages || pending.count >= 4).accessibilityLabel(Tr.t("Draw")).accessibilityIdentifier("data.thread.new.draw")
-                Button(streamed(Tr.t(busy ? "Starting…" : "Start"))) { Task { await start() } }.buttonStyle(DButton(primary: true)).disabled(busy).accessibilityIdentifier("data.thread.new.start")
+                startButton
             }
             Spacer(minLength: 0)
         }
@@ -1512,26 +1528,44 @@ struct DataNewThreadSheet: View {
         .task(id: choice) { if client.has("picker") { chip = (try? await client.picker(thread: nil, choice))?.chip ?? chip } }
         .onChange(of: client.conn) { _, c in error = BoxDraft.still(error, online: c == .online) }
     }
+    private var waitLine: some View {
+        Text(Tr.k(goes ? "action.state.reserved" : "surface.not.sent")).dmono(12).foregroundStyle(goes ? BackplaneDesign.dim : BackplaneDesign.bad).accessibilityIdentifier("data.thread.new.wait")
+    }
+    @ViewBuilder private var startButton: some View {
+        if goes, !starting {
+            Button(Tr.k("queue.edit")) { client.takeBack(box); typing = true }.buttonStyle(DButton()).accessibilityIdentifier("data.thread.new.edit")
+        } else {
+            Button(streamed(Tr.t(starting ? "Starting…" : "Start"))) { Task { await start() } }.buttonStyle(DButton(primary: true)).disabled(starting).accessibilityIdentifier("data.thread.new.start")
+        }
+    }
+    private func open() {
+        box = client.box("new/" + project); text = client.drafts[box] ?? ""
+        if let w = wait { choice = DNewThreadChoice(kept: w.choice); target = w.project; pending = client.waitPictures(box) }
+        // a thread made while no sheet was open is in the list; a refusal is said whenever the sheet is opened
+        if let e = client.startSeen(box) { error = e.refusal }
+    }
+    /// The thread is there: it opens. Or the hub said no.
+    private func ended() {
+        guard let e = client.startSeen(box) else { return }
+        if e.thread.isEmpty { error = e.refusal } else { dismiss(); started(e.thread) }
+    }
     private func start() async {
-        busy = true; defer { busy = false }
+        error = ""
+        if pendingVideos.isEmpty { return client.start(box, project: runTo, choice: choice, images: pending) }
+        // videos go up from this sheet, so this one does not wait
+        client.takeBack(box); busy = true; defer { busy = false }
         let text = text
         do {
-            if pendingVideos.isEmpty {
-                let t = try await client.createThread(project: runTo, text: text, choice: choice, images: pending, box: box)
-                client.boxSent(box, text)
-                dismiss(); started(t.id)
-            } else {
-                let t = try await client.createThread(project: runTo, text: "", choice: choice, images: [], box: box)
-                var uploaded: [DAttachedFile] = []
-                for u in pendingVideos {
-                    defer { try? FileManager.default.removeItem(at: u) }
-                    uploaded.append(try await client.attachFile(t.id, url: u))
-                }
-                pendingVideos = []
-                client.send(t.id, text, images: pending, files: uploaded)
-                client.boxSent(box, text)
-                dismiss(); started(t.id)
+            let t = try await client.createThread(project: runTo, text: "", choice: choice, images: [], box: box)
+            var uploaded: [DAttachedFile] = []
+            for u in pendingVideos {
+                defer { try? FileManager.default.removeItem(at: u) }
+                uploaded.append(try await client.attachFile(t.id, url: u))
             }
+            pendingVideos = []
+            client.send(t.id, text, images: pending, files: uploaded)
+            client.boxSent(box, text)
+            dismiss(); started(t.id)
         } catch { self.error = error.localizedDescription }
     }
     // pictures chosen, taken or drawn: shrunk off the main thread, at most four to a message (as the thread's composer)

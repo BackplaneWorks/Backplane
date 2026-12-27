@@ -76,4 +76,27 @@ object BoxDraft {
     fun left(text: String, first: String?): String? = text.trim().takeIf { first != null && it.isNotEmpty() && it != first.trim() }
     /** what New thread still says of a failed Start: that there was no line (`offline`) goes once there is one again, any other reason stays */
     fun still(err: String, offline: String, online: Boolean) = if (online && err == offline) "" else err
+    /** where a pressed Start waits ([StartWait]): among the drafts, beside its text, so it goes with them when the computer is forgotten */
+    fun waitKey(box: String) = "$box wait"
+    fun waiting(hub: String, keys: Collection<String>) = of(hub, keys).filter { it.endsWith(" wait") }.map { it.removeSuffix(" wait") }
+}
+
+/**
+ * A pressed Start the hub has not answered yet (New thread), kept beside its text and id ([BoxDraft]). It goes by itself when the phone is connected, until the
+ * person takes it back or changes anything, or it is too old: then the page asks. `at`: when it was pressed, by this phone's clock. `mark`: the pairing it was
+ * pressed for, as a hash; a computer paired anew at the same address is another one. `pics`: its pictures' sizes; they are in memory only, so an app started
+ * anew has them no more. `left`: it was on its way once, so the thread may be there. Pure (test: OutboxTest; iOS: Outbox.swift).
+ */
+data class StartWait(val at: Long, val mark: String, val project: String, val choice: DNewThreadChoice, val pics: List<Int>, val left: Boolean) {
+    /** May it go without being asked? `once`: this hub answers a repeated Start with the thread already made (feature `startOnce`); an older one could make a second. */
+    fun goes(now: Long, mark: String, pics: List<Int>, once: Boolean) = now in at..at + FOR && mark == this.mark && pics == this.pics && (once || !left)
+    fun encode(): String = JSONObject().put("at", at).put("mark", mark).put("project", project).put("choice", choice.into(JSONObject())).put("pics", JSONArray(pics)).put("left", left).toString()
+    companion object {
+        /** how long it goes by itself, ms: half an hour */
+        const val FOR = 30 * 60_000L
+        fun decode(s: String): StartWait? = if (s.isEmpty()) null else runCatching {
+            val o = JSONObject(s); val c = o.getJSONObject("choice"); val p = o.getJSONArray("pics"); fun f(k: String) = if (c.has(k)) c.getString(k) else null
+            StartWait(o.getLong("at"), o.getString("mark"), o.getString("project"), DNewThreadChoice(f("provider"), f("model"), f("effort"), f("runtime"), f("speed")), (0 until p.length()).map { p.getInt(it) }, o.getBoolean("left"))
+        }.getOrNull()
+    }
 }
