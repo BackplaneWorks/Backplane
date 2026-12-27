@@ -161,9 +161,44 @@ pub fn file_ref(st: &State, rest: &[String]) -> Option<String> {
 
 // ---- the files a person opened by a link, outside every project: the watch takes these (kicad/mod.rs `known_root`) ----
 static OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Normalize a path for `allow`/`allowed` comparison: strip Windows `\\?\` / `\\?\UNC\` prefixes,
+/// normalize separators to `/`, drop trailing slashes (preserving `/` and `c:/`), and fold ASCII
+/// case on Windows drive/UNC paths while keeping POSIX paths case-sensitive.
+pub(crate) fn allowed_key(path: &str) -> String {
+    let trimmed = path.trim();
+    let stripped = if let Some(rest) = trimmed.strip_prefix(r"\\?\UNC\").or_else(|| trimmed.strip_prefix(r"\\?\unc\")) {
+        format!("//{rest}")
+    } else if let Some(rest) = trimmed.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        trimmed.to_string()
+    };
+    let mut norm = stripped.replace('\\', "/");
+    while norm.len() > 1 && norm.ends_with('/') && !(norm.len() == 3 && norm.as_bytes()[1] == b':') {
+        norm.pop();
+    }
+    let is_win = (norm.len() >= 2 && norm.as_bytes()[0].is_ascii_alphabetic() && norm.as_bytes()[1] == b':')
+        || norm.starts_with("//");
+    if is_win {
+        norm.make_ascii_lowercase();
+    }
+    norm
+}
 /// The watch may draw this file (the person clicked it); the newest 64 are kept.
-pub fn allow(path: &str) { if let Ok(mut v) = OPENED.lock() { v.retain(|p| p != path); v.push(path.to_string()); let n = v.len(); if n > 64 { v.drain(..n - 64); } } }
-pub fn allowed(path: &str) -> bool { OPENED.lock().map_or(false, |v| v.iter().any(|p| p == path)) }
+pub fn allow(path: &str) {
+    let key = allowed_key(path);
+    if key.is_empty() { return }
+    if let Ok(mut v) = OPENED.lock() {
+        v.retain(|p| p != &key);
+        v.push(key);
+        let n = v.len();
+        if n > 64 { v.drain(..n - 64); }
+    }
+}
+pub fn allowed(path: &str) -> bool {
+    let key = allowed_key(path);
+    !key.is_empty() && OPENED.lock().map_or(false, |v| v.iter().any(|p| p == &key))
+}
 
 /// The session after a scoped open: `thread`'s viewer on `kind` with `path` its source, and the watch for it (Mech: the part is the path).
 pub fn scoped_view(st: &State, hub: &str, session: &Value, kind: &str, path: &str) -> Option<super::viewer::ViewOut> {
