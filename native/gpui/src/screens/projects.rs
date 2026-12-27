@@ -47,6 +47,11 @@ pub struct Projects {
     /// What the hub said when it would not make a page's New thread (its machine away, not linked...): drawn by the box until the next Send
     /// (kept apart from the window's `error`, which a view that says Connected clears)
     pub refused: String,
+    /// Pushes on their way: (the request's tag, the project). Not among `Home`'s reads, whose oldest are let go: a push of a drive that does not
+    /// answer waits for 15 s while pages open
+    pushes: Vec<(u64, String)>,
+    /// The refused push the window's `error` tells of: (the project, the words). Gone as soon as the line says something else (`Backplane::receive`)
+    pub push_refused: Option<(String, String)>,
     /// What the person picked on each project's runs-on line here (`run-on`): project id -> the target project id (`<link>~<id>` for a linked
     /// machine's). A page's Send never goes to another machine than this (`page_send`)
     pub picked: std::collections::HashMap<String, String>,
@@ -75,10 +80,28 @@ pub fn ask_home(this: &mut Backplane, pid: &str) {
         let _ = this.tx.try_send(Command::Ask(m.to_string(), p, tag));
     }
 }
-/// An answer to one of the page's reads (false: not the page's).
+/// The page's Push: asked by a number of its own, as another project's push can be on its way too and answers come in any order.
+fn push(this: &mut Backplane, pid: &str) {
+    let p = &mut this.screens.projects; p.home.seq += 1; let tag = TAG + p.home.seq;
+    p.pushes.push((tag, pid.to_string())); if p.pushes.len() > 64 { p.pushes.remove(0); }
+    let _ = this.tx.try_send(Command::Ask("project.push".into(), serde_json::json!({"project": pid}), tag));
+}
+/// The hub's answer to a push of `pid`: refused, the window says why; through, that project's last refusal is over. Another project's stays, and so
+/// does any other error that came since.
+fn pushed(this: &mut Backplane, pid: String, reply: &Value) {
+    if reply["ok"] != true {
+        this.error = super::settings::reply_error(reply);
+        this.screens.projects.push_refused = Some((pid, this.error.clone()));
+    } else if this.screens.projects.push_refused.as_ref().is_some_and(|(p, why)| *p == pid && *why == this.error) {
+        this.error.clear(); this.screens.projects.push_refused = None;
+    }
+    let shown = this.screens.projects.home.pid.clone(); if !shown.is_empty() { ask_home(this, &shown); }
+}
+/// An answer to one of the page's reads, or to its Push (false: not the page's).
 pub fn answered(this: &mut Backplane, tag: u64, reply: &Value, cx: &mut Context<Backplane>) -> bool {
     if tag >= super::palette::TAG { return super::palette::answered(this, tag, reply, cx) } // the palette's searches
     if tag < TAG { return false }
+    if let Some(i) = this.screens.projects.pushes.iter().position(|p| p.0 == tag) { let (_, pid) = this.screens.projects.pushes.remove(i); pushed(this, pid, reply); cx.notify(); return true }
     let h = &mut this.screens.projects.home;
     let Some(i) = h.asks.iter().position(|a| a.0 == tag) else { return true };
     let (_, m, pid) = h.asks.remove(i);
@@ -1031,7 +1054,7 @@ pub fn page(cx: &mut Context<Backplane>, light: bool, data: &Value, home: &Home,
             bar = bar.child(div().w(px(1.)).h(px(18.)).mx_1().bg(c("line")))
                 .child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(crate::i18n::tf("gpui.projects.unpushed", &[("n", n.into()), ("upstream", up.into())])))
                 .child(crate::ui::with_rect(action_button(light, "page-push", "arrow-up", crate::i18n::trs("Push"), false), || "page-push".to_string())
-                    .on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(Command::Rpc("project.push".into(), super::settings::Secret(serde_json::json!({"project": pid2.clone()})), "project-push")); cx.notify(); })));
+                    .on_click(cx.listener(move |this, _, _, cx| { push(this, &pid2); cx.notify(); })));
         }
         out.push(bar.into_any_element());
         if has_buy {
