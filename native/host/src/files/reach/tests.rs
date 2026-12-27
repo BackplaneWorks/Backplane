@@ -106,3 +106,19 @@ fn repo(dir: &str) { std::fs::create_dir_all(dir).unwrap(); sh(dir, &["init", "-
     // a look that panics is over too
     let _ = known("t-known-bad", &d, long, || -> u32 { panic!("a test's") }).await; assert_eq!(known("t-known-bad", &d, long, || 7u32).await, Some(7));
 }
+
+/// A runtime that ends while work in a folder waits for something of that runtime ends all the same (it waited for tokio's own threads, for ever). And a panic
+/// in the work is the caller's, as it was.
+#[test] fn a_runtime_ends_while_work_in_a_folder_is_under_way() {
+    let t = crate::plat::tmp::dir("reach-ends"); let d = t.to_string_lossy().into_owned(); let (tx, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        rt.block_on(async {
+            let bad = d.clone(); let r = tokio::spawn(async move { apart(&bad, || async { panic!("a test's") }).await.map(|()| ()) }).await; assert!(r.unwrap_err().is_panic());
+            let (began, begun) = tokio::sync::oneshot::channel(); tokio::spawn(async move { apart(&d, move || async move { let _ = began.send(()); std::future::pending::<()>().await }).await });
+            begun.await.unwrap();
+        });
+        drop(rt); let _ = tx.send(());
+    });
+    assert!(ended.recv_timeout(Duration::from_secs(20)).is_ok(), "the runtime waits for the folder's work");
+}

@@ -78,8 +78,11 @@ pub async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static)
 /// a drive that goes in the middle then holds that thread and no hub worker.
 pub async fn apart<T: Send + 'static, F: Future<Output = T>>(dir: &str, f: impl FnOnce() -> F + Send + 'static) -> Result<T, Silent> {
     ask(dir).await?;
-    let h = tokio::runtime::Handle::current();
-    Ok(blocking(move || h.block_on(f())).await)
+    let h = tokio::runtime::Handle::current(); let (tx, done) = tokio::sync::oneshot::channel();
+    // a thread of its own here too (see `begin`): `f` waits for its gits with the runtime's own watch. A runtime that ends in the middle stops that watch first and
+    // then waits for tokio's threads: neither ever ended, and a test that was over held its whole suite.
+    std::thread::Builder::new().name("folder-work".into()).spawn(move || { let _ = tx.send(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| h.block_on(f())))); }).expect("a thread for a folder's work");
+    match done.await { Ok(Ok(t)) => Ok(t), Ok(Err(p)) => std::panic::resume_unwind(p), Err(_) => std::future::pending().await } // (the hub ends)
 }
 /// `canonical::design_root` of a folder that answers.
 pub async fn design_root(dir: &str) -> Result<String, Silent> { let d = dir.to_string(); apart(dir, move || async move { super::kicad::canonical::design_root(&d) }).await }
