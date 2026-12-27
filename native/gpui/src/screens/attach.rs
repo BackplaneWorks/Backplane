@@ -372,7 +372,7 @@ pub fn chips(cx: &mut Context<Backplane>, light: bool, attacher: &Attacher, imag
             Some(Preview {original:img,thumb}) => {
                 let shrunk = images.shrunk(&url);
                 let tip = shrunk.or_else(||super::images::dims(&img.bytes)).map(|(w,h)|format!("{w}×{h} · {} KB", img.bytes.len().div_ceil(1024))).unwrap_or_else(||label.clone()); // i18n-ok: pixel dimensions and KB units
-                let shown = super::images::Shown { img: img.clone(), name: label.clone(), file: path.clone(), src: attacher.target.clone().map(|t|(t,url)), shrunk };
+                let shown = super::images::Shown { img: img.clone(), name: label.clone(), file: path.clone(), src: attacher.target.clone().map(|t|(t,url)), shrunk, sent: true };
                 let width = shrunk.or_else(||super::images::dims(&img.bytes)).map_or(116., |(w,h)| chip_width(w,h));
                 let group = SharedString::from(format!("att-preview-{i}"));
                 let gallery = gallery.clone();
@@ -397,7 +397,7 @@ pub fn chips(cx: &mut Context<Backplane>, light: bool, attacher: &Attacher, imag
     let drawn = going.iter().any(|(name, _)| *name == uploading);
     for (i, (name, Preview {original, thumb})) in going.into_iter().enumerate() {
         let width = super::images::dims(&original.bytes).map_or(116., |(w,h)| chip_width(w,h));
-        let shown = super::images::Shown { img: original, name: name.clone(), file: name, src: None, shrunk: None };
+        let shown = super::images::Shown { img: original, name: name.clone(), file: name, src: None, shrunk: None, sent: true };
         row = row.child(div().id(("att-going", i)).relative().flex_none().w(px(width)).h(px(76.)).overflow_hidden().border_1().border_color(c("line")).bg(c("raise")).cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| this.lightbox_open(shown.clone(), window, cx)))
             .child(gpui::img(ImageSource::Image(thumb)).id(("att-going-img", i)).size_full().object_fit(ObjectFit::Cover).opacity(0.55))
@@ -484,7 +484,7 @@ mod tests {
         let key = super::super::images::shown_key(url);
         assert_eq!(images.shrunk(&key), Some((1200, 900)));
         assert_eq!(images.decoded(&key).unwrap().size(0).width.0, 480);
-        let save = super::super::images::Save { img: previews.get(file).unwrap().thumb, name: "a".into(), src: Some((t.clone(), url.into())), shrunk: true };
+        let save = super::super::images::Save { img: previews.get(file).unwrap().thumb, name: "a".into(), src: Some((t.clone(), url.into())), shrunk: true, sent: true };
         assert!(images.original(&save).unwrap().bytes == sent, "saved and enlarged as it was pasted");
         assert_eq!(asked.load(Relaxed), 0, "requests after the upload");
     }
@@ -493,6 +493,17 @@ mod tests {
         let up = uploads(tx, Target { addr: "127.0.0.1:1".into(), token: "t".into(), tls: false }, DEFAULT_CAP, Arc::new(Mutex::new("t1".into())));
         up.run(vec![("a.png".into(), Body::Bytes(Arc::new(Image::from_bytes(ImageFormat::Png, noise(400, 300)))))], up.images.making());
         assert!(up.going.lock().unwrap().is_empty() && up.previews.entries.lock().unwrap().is_empty() && up.paths.lock().unwrap().is_empty());
+    }
+    /// Its preview was asked for while it was there; it was empty when its turn to upload came.
+    #[test] fn a_file_gone_before_its_turn_is_not_on_its_way() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let up = uploads(tx, Target { addr: "127.0.0.1:1".into(), token: "t".into(), tls: false }, DEFAULT_CAP, Arc::new(Mutex::new("t1".into())));
+        let batch = Batch { thread: "t1".into(), at: 0, draft: String::new(), paths: up.paths.clone(), going: up.going.clone() };
+        up.going.lock().unwrap().push(Going { id: "up:x".into(), name: "a.png".into(), path: None });
+        assert_eq!(batch.going().len(), 1, "on its way while the uploads run");
+        up.upload(Up { id: "up:x".into(), name: "a.png".into(), body: bytes(b""), held: None });
+        drop(up); assert!(rx.try_recv().is_err(), "nothing was sent");
+        assert!(!batch.active() && batch.going().is_empty());
     }
     #[test] fn preview_fifo_expires_only_confirmed_drafts() {
         let mut out = std::io::Cursor::new(Vec::new());
