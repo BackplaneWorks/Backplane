@@ -17,3 +17,20 @@ description: "Read only when kicad_edit lacks a required operation and raw KiCad
 - If the runtime lacks `footprint-partial-update`, send the full FootprintInstance. If it lacks `symbol-from-libid`, use `LoadAllLibraries`, `GetLibraryStatuses`, then `PlaceSymbolFromLibrary`.
 - With `runaction-frame`, set `RunAction.frame` to `FT_SCHEMATIC_EDITOR` or `FT_PCB_EDITOR` for actions shared by both editors, including undo and redo. Older builds can send a shared action to the board editor while it is open.
 - Use the hub's IPC connection. If IPC is unavailable, report the tool's reason and follow its supported recovery. Direct file writes are forbidden while KiCad has the project open.
+
+## Windows placement checks
+
+Use native `kicad_edit` for placement, local moves, flips and routing. These operations need no Python.
+Skip KiStack's Unix `run.sh` and direct Python imports on Windows.
+
+For an optional read-only `pin_sides.py`, `placement_audit.py` or `route_check.py` analysis,
+first open the board with a `kicad_edit` find. Call `kicad_ipc_status {path}` for that board.
+Pass its current `api_socket` unchanged to the runner beside this skill, for example
+
+```powershell
+py -3.12 -I -B "<this skill directory>\placement_windows.py" "<api_socket>" pin_sides.py "<absolute board path>" U1
+```
+
+The runner caches hash-checked wheels in the hub home. Use an installed Python 3.12+ with pip.
+If the editor restarted, ask for status again. If the launcher, packages or socket are unavailable,
+continue with native tools. Never start another server or install packages into a global or KiCad Python.
