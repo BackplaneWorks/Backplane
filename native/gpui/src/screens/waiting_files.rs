@@ -86,10 +86,12 @@ pub fn keep(path: &Path, files: &Value, rest: &[(String, Vec<String>)]) {
 }
 /// This window ends: the lists are on the disk, and the next one may have them.
 pub fn close() { close_those(|_| true) }
+/// Said, not only dropped: a program that is being started has a copy of the open file until it runs, and the lock would stay as long as that.
+fn give_back(f: File) { let _ = f.unlock(); }
 fn close_those(which: impl Fn(&Path) -> bool) {
     let mut all = lists(); flush();
     let (gone, held) = std::mem::take(&mut all.held).into_iter().partition(|(p, _)| which(p)); all.held = held;
-    all.closed.extend(gone.into_iter().map(|(p, _): (PathBuf, File)| p));
+    all.closed.extend(gone.into_iter().map(|(p, f): (PathBuf, File)| { give_back(f); p }));
 }
 /// It did not end after all (no restart: another window is open, the program could not be started). It has its lists again, but for one another window took.
 pub fn stay() { stay_those(|_| true) }
@@ -97,11 +99,14 @@ fn stay_those(which: impl Fn(&Path) -> bool) {
     let back: Vec<PathBuf>; { let mut all = lists(); let (b, closed) = std::mem::take(&mut all.closed).into_iter().partition(|p| which(p)); back = b; all.closed = closed; }
     for p in back { take(&p); }
 }
-/// Waits (up to a second) until all of it is on the disk.
-fn flush() { let (ack, done) = mpsc::channel(); if WRITER.get().is_some() && send(Msg::Flush(ack)) { let _ = done.recv_timeout(Duration::from_secs(1)); } }
+/// Waits (up to a second) until all of it is on the disk. The tests of a run share one writer, on a busy disk.
+fn flush() {
+    let most = Duration::from_secs(if cfg!(test) { 30 } else { 1 });
+    let (ack, done) = mpsc::channel(); if WRITER.get().is_some() && send(Msg::Flush(ack)) { let _ = done.recv_timeout(most); }
+}
 
 /// What `close` does, for one list: the tests of a run share the process.
-#[cfg(test)] pub fn release(path: &Path) { flush(); let mut all = lists(); all.held.retain(|(p, _)| p != path); all.closed.retain(|p| p != path); }
+#[cfg(test)] pub fn release(path: &Path) { flush(); let mut all = lists(); if let Some(i) = all.held.iter().position(|(p, _)| p == path) { give_back(all.held.remove(i).1); } all.closed.retain(|p| p != path); }
 /// `close` and `stay` for one list.
 #[cfg(test)] pub fn close_one(path: &Path) { close_those(|p| p == path) }
 #[cfg(test)] pub fn stay_one(path: &Path) { stay_those(|p| p == path) }
@@ -126,7 +131,7 @@ mod tests {
         std::fs::write(&f, r#"{"t1": ["/theirs.png"]}"#).unwrap();
         assert_eq!(take(&f), Whose::Theirs); keep(&f, &json!({}), &[]); flush();
         assert_eq!(read(&f), [("t1".to_string(), vec!["/theirs.png".to_string()])], "not written over");
-        drop(other);
+        give_back(other);
         assert_eq!(take(&f), Whose::Taken, "it closed"); let rest = read(&f);
         keep(&f, &json!({"t1": ["/ours.png"], "t2": ["/b.png"]}), &rest); flush();
         let mut all = read(&f); all.sort();
@@ -145,6 +150,13 @@ mod tests {
             let mut all = above(&f); all.sort();
             assert_eq!(all, [("t1".to_string(), vec!["/a/2-b.pdf".to_string()]), ("t2".to_string(), vec!["/a/3-c.png".to_string()])]);
         }
+    }
+    /// A program started at the moment the window closes has a copy of the open file until it runs (`try_clone` is one): the next window gets the list all the same.
+    #[test] fn a_list_given_back_is_free_at_once() {
+        let d = crate::tmp::dir("waiting-copy"); let f = d.join(NAME); let next = || File::create(f.with_extension("lock")).unwrap().try_lock().is_ok();
+        assert_eq!(take(&f), Whose::Taken); assert!(!next());
+        let copy = lists().held.iter().find(|(p, _)| *p == f).unwrap().1.try_clone().unwrap();
+        close_one(&f); assert!(next()); drop(copy); release(&f);
     }
     #[test] fn a_broken_list_is_none() {
         let d = crate::tmp::dir("waiting-broken"); let f = d.join(NAME);
