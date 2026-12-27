@@ -199,6 +199,8 @@ export interface ChatCallbacks {
   onAnswerAsk: (askId: string, answer: string) => void;
   /** The page a waiting question is about: shown on its card while `setBrowserOffered` says so. */
   onOpenBrowser?: () => void;
+  /** The words typed at a question of the thread on show, kept until the hub has them (ask-words.ts). */
+  askWords?: { get(askId: string): string; set(askId: string, text: string): void };
   onToggleReview: (nextOn: boolean) => void;
   onUnansweredAction: (action: string, value: string) => void;
   onReplyEntry: (entry: EntryItem) => void;
@@ -658,7 +660,6 @@ export class ChatView {
   private browserOffered = false;
   private expandedPush = new Set<string>();
   private planRevisingId = "";
-  private planReviseDrafts = new Map<string, string>();
   private proposals: ProposalCards;
 
   constructor(container: HTMLElement, cb: ChatCallbacks) {
@@ -1082,7 +1083,6 @@ export class ChatView {
     this.openFolds.clear();
     this.planExpanded.clear();
     this.planRevisingId = "";
-    this.planReviseDrafts.clear();
     this.proposals.prune(new Set());
     this.renderBanners();
     this.renderOlderStatus();
@@ -1106,7 +1106,6 @@ export class ChatView {
     this.openFolds.clear();
     this.planExpanded.clear();
     this.planRevisingId = "";
-    this.planReviseDrafts.clear();
     this.proposals.prune(new Set());
     this.renderBanners();
     this.renderOlderStatus();
@@ -1165,10 +1164,14 @@ export class ChatView {
       this.openFolds.clear();
       this.planExpanded.clear();
       this.planRevisingId = "";
-      this.planReviseDrafts.clear();
     }
+    const opened = switching || this.entries.length === 0;
     this.thread = thread;
     this.entries = entries.filter((e) => !isHiddenEntry(e));
+    // a plan with words kept is shown with its drawer open
+    if (opened && !this.planRevisingId) {
+      this.planRevisingId = this.entries.find((e) => e.ask?.kind === "plan" && e.ask.state === "open" && this.cb.askWords?.get(e.ask.id))?.ask?.id ?? "";
+    }
     this.hasMore = hasMore;
     this.loadingOlder = false;
     this.review = review;
@@ -1995,7 +1998,7 @@ export class ChatView {
       this.listEl.contains(active) &&
       this.planRevisingId
     ) {
-      this.planReviseDrafts.set(this.planRevisingId, active.value);
+      this.cb.askWords?.set(this.planRevisingId, active.value);
       savedRevise = {
         askId: this.planRevisingId,
         start: active.selectionStart,
@@ -2513,6 +2516,8 @@ export class ChatView {
             inp.placeholder = hasOptions
               ? (isMulti ? trs("Or type another answer") : trs("Or type an answer"))
               : t("web.chat.answer.placeholder", "Type answer…");
+            inp.value = this.cb.askWords?.get(ask.id) ?? "";
+            inp.addEventListener("input", () => this.cb.askWords?.set(ask.id, inp.value));
             inp.addEventListener("keydown", (e) => {
               if (e.key === "Enter") {
                 e.preventDefault();
@@ -2924,7 +2929,6 @@ export class ChatView {
         : t("approval.implement", "Implement");
       implBtn.addEventListener("click", () => {
         this.planRevisingId = "";
-        this.planReviseDrafts.delete(ask.id);
         this.cb.onAnswerAsk(ask.id, implOpt?.id ?? "implement");
       });
       actions.appendChild(implBtn);
@@ -2967,7 +2971,6 @@ export class ChatView {
         : t("approval.dismiss", "Dismiss");
       disBtn.addEventListener("click", () => {
         this.planRevisingId = "";
-        this.planReviseDrafts.delete(ask.id);
         this.cb.onAnswerAsk(ask.id, dismissOpt?.id ?? "dismiss");
       });
       actions.appendChild(disBtn);
@@ -2982,7 +2985,7 @@ export class ChatView {
         inp.rows = 2;
         inp.className = "bp-input bp-plan-revise-input";
         inp.placeholder = t("gpui.ask.plan.reviseph", "What should change in the plan?");
-        inp.value = this.planReviseDrafts.get(ask.id) ?? "";
+        inp.value = this.cb.askWords?.get(ask.id) ?? "";
 
         const sendBtn = document.createElement("button");
         sendBtn.type = "button";
@@ -2994,8 +2997,7 @@ export class ChatView {
         const submitRevision = () => {
           const val = inp.value.trim();
           if (!val) return;
-          this.planRevisingId = "";
-          this.planReviseDrafts.delete(ask.id);
+          // the drawer stays, with the words, until the hub closes the question
           this.cb.onAnswerAsk(ask.id, `revise:${val}`);
         };
         const closeDrawer = () => {
@@ -3010,7 +3012,7 @@ export class ChatView {
           }
         });
         inp.addEventListener("input", () => {
-          this.planReviseDrafts.set(ask.id, inp.value);
+          this.cb.askWords?.set(ask.id, inp.value);
           sendBtn.disabled = inp.value.trim().length === 0;
         });
         inp.addEventListener("keydown", (e) => {
