@@ -5459,7 +5459,7 @@ a.bp-push-pill, a.bp-push-textlink { text-decoration: none; }
   white-space: nowrap;
 }
 .bp-notify-badge.warn { border-color: var(--warn); color: var(--warn); }
-.bp-notify-mute-btn { flex-shrink: 0; }
+.bp-notify-state { flex-shrink: 0; font-size: 13px; color: var(--dim); }
 .bp-notify-device-meta {
   font-family: var(--mono);
   font-size: 11px;
@@ -5516,7 +5516,6 @@ a.bp-push-pill, a.bp-push-textlink { text-decoration: none; }
 .bp-btn.bp-btn-primary:disabled { opacity: 0.45; cursor: not-allowed; }
 @media (max-width: 560px) {
   .bp-notify-device-top { flex-wrap: wrap; }
-  .bp-notify-mute-btn { align-self: flex-start; }
 }
 
 /* ---- Viewer pop-out (viewer-popout.ts) ---- */

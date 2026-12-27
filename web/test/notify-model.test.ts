@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { areAllCategoriesOff, errorKeyForRawCode, isCategoryOn, PUSH_CATEGORIES } from "../src/notify-model";
+import { areAllCategoriesOff, delayLabel, errorKeyForRawCode, isCategoryOn, PUSH_CATEGORIES } from "../src/notify-model";
 
 describe("notify-model", () => {
   test("category defaults match locked hub contract (notify.turns OFF, others ON)", () => {
@@ -50,5 +50,11 @@ describe("notify-model", () => {
       expect(fallback.length).toBeGreaterThan(10);
     }
     expect(errorKeyForRawCode("SomethingNew")[0]).toBe("push.ui.err.unknown");
+  });
+
+  test("the phone delay is told as the hub has it, not as the nearest preset", () => {
+    expect([0, 30, 60, 300].map((s) => delayLabel(s)[1])).toEqual(["Off", "30s", "1m", "5m"]);
+    expect(delayLabel(60)[0]).toBe("push.ui.timeout.s60");
+    expect(delayLabel(90)).toEqual(["", "90s"]);
   });
 });

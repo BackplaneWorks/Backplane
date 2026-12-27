@@ -149,13 +149,11 @@ export interface PushTestResponse {
   results: PushTestDeviceResult[];
 }
 
-export function normalizeTimeoutValue(raw: string | number | undefined): string {
-  const n = typeof raw === "number" ? raw : Number.parseInt(String(raw ?? "60"), 10);
-  if (!Number.isFinite(n) || n <= 0) return "0";
-  if (n <= 30) return "30";
-  if (n <= 60) return "60";
-  if (n <= 120) return "120";
-  return "300";
+/** The hub's delay as it is told: a preset's word (key and fallback), else its seconds with no key. */
+export function delayLabel(seconds: number): readonly [key: string, fallback: string] {
+  const s = Math.max(0, Math.round(seconds));
+  const p = TIMEOUT_PRESETS.find((x) => x.seconds === s);
+  return p ? [p.labelKey, p.labelFallback] : ["", `${s}s`];
 }
 
 export function isCategoryOn(settings: Record<string, string>, def: PushCategoryDef): boolean {
