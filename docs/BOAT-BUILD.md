@@ -28,7 +28,7 @@ same command on a Boat sandbox and the caller cannot tell, except for a line on 
 
 Anything wrong before the command starts is exit 98: the caller waits for a local slot as before, and offloading is off for `BP_BOAT_COOLDOWN` (300 s).
 A box that fails a job (it cannot be had, the copy fails, the run is lost) is left out for as long, and the job goes to the next. One job leaves out at most two: when a third fails for it, the fault is
-probably on this side (ssh, rsync, the network). It says so with the error, tries no more boxes, and builds here or, with no local slot, ends with 94. Test: `bash test/boat-fault.sh`.
+probably on this side (ssh, rsync, the network). It says so with the error, tries no more boxes, and builds here or, with no local slot, ends with 94. When Boat starts no box because the plan and the wallet are empty (`billing_required`), it says so in words, leaves no box out, tries no other one, and goes on in the same way. Test: `bash test/boat-fault.sh`.
 A job with no local slot (`BUILD_SLOTS=0`: the merge gate), also one that starts during such a pause, says so once, waits for the pause to end and asks again; it gives up (75) only at its own limit, `BQ_WAIT_MAX`. With `BP_NO_BOAT=1` it fails at once.
 Test: `bash test/boat-pause.sh`. A command that cannot give the same result on a box is never offloaded
 (`bo_cargo_ok`). Not offloaded: the main builder (`BQ_MAIN`), iOS/macOS (Mac mini, `mac-heavy`).
