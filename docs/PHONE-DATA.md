@@ -57,7 +57,7 @@ Entry   = {id, kind, text, at, clientId?, agentOnly?, tool?, ask?, replyTo?, ref
 `thread.entries {thread, limit?=40, before?}` → `{thread, entries (oldest→newest within the page; newest page first), next}`.
 `dirs.list {path?}` → `{path, parent, dirs:[name]}` (browse the hub's folders to choose a project; default = home) — for `project.add`.
 ## Writes
-`project.add {path, title?}` → `{project}` · `thread.create {project, title?, text?, provider?, model?, effort?, runtime?, permission?:"ask"|"auto"}` → `{thread}` (with `text` also sends it; default
+`project.add {path, title?}` → `{project}` · `thread.create {project, title?, text?, provider?, model?, effort?, runtime?, permission?:"ask"|"auto", clientId?}` → `{thread}` (with `text` also sends it; the same clientId again, whatever else differs, answers the thread already made with `text`: what its first message says, "" when it has none; nothing is posted twice, so a client keeps words that differ from `text`; default
 permission "ask" so approvals appear) · `message.send {thread, text, clientId?, replyTo?}` → `{entry}` (same clientId twice posts once, however long after and also after a restart of the hub: it knows the newest 20,000, `data/posted.rs`; `replyTo` with feature `reply`, below) · `ask.answer {ask, answer}` → `{}` (answer = an option id,
 or free text for a question) · `turn.interrupt {thread}` → `{}`.
 ## Subscriptions

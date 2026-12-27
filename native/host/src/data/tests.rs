@@ -397,6 +397,42 @@ async fn newer(hub: &Arc<Hub>, n: usize) { for i in 0..200 { hub.commit(&json!({
         assert_eq!((x["result"]["entry"]["id"].as_str(), y["result"]["entry"]["id"].as_str(), posts(&hub, "t2", id)), (Some(id), Some(id), 1), "{x} {y}");
     }
 }
+/// Start pressed again after a lost answer, with the same clientId: the thread already made, with its first message once, and `text`: what that message says
+/// (the hub's own `thread.create`, commands/plan.rs). One after the other, with other words, at the same moment, after a restart, after a try that failed, after
+/// one that ended before the message, and after the thread was deleted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_thread_started_twice_by_a_phone_is_one_thread() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let (hub, port) = up("start-twice").await; crate::commands::start(hub.clone());
+    let mut a = open(port, "&enc=json").await; next(&mut a).await; let mut b = open(port, "&enc=json").await; next(&mut b).await;
+    let made = || hub.store.all().iter().filter(|l| l.contains("\"ThreadCreated\"")).count(); let old = made();
+    let p = |id: &str, text: &str| json!({"project":"p1","env":"local","permission":"ask","text":text,"clientId":id});
+    let th = |r: &Value| { assert_eq!(r["ok"], true, "{r}"); r["result"]["thread"]["id"].as_str().unwrap().to_string() };
+    let r = ask(&mut a, 1, "thread.create", p("N-1", "first")).await; let x = th(&r); assert!(r["result"].get("text").is_none(), "made by this call: {r}");
+    let r = ask(&mut a, 2, "thread.create", p("N-1", "first")).await; assert_eq!((th(&r), &r["result"]["text"]), (x.clone(), &json!("first")));
+    let mut q = p("N-1", "other words"); q["project"] = json!("p2"); // the id alone decides
+    let r = ask(&mut a, 3, "thread.create", q).await; assert_eq!((th(&r), &r["result"]["text"]), (x.clone(), &json!("first")));
+    assert_eq!((made() - old, posts(&hub, &x, "N-1")), (1, 1));
+    // what the person chose since stands, also after a restart
+    hub.commit(&json!({"$":"ModesSet","id":x,"runtime":"full-access","interaction":"default","at":1700000300})).await.unwrap();
+    restarted(&hub); crate::commands::start(hub.clone());
+    let r = ask(&mut a, 4, "thread.create", p("N-1", "first")).await; assert_eq!((th(&r), &r["result"]["text"]), (x.clone(), &json!("first")));
+    assert_eq!((made() - old, posts(&hub, &x, "N-1")), (1, 1), "after a restart");
+    let modes = hub.store.all().iter().rev().find(|l| l.contains("\"ModesSet\"") && l.contains(&x)).cloned().unwrap(); assert!(modes.contains("full-access"), "{modes}");
+    let (r, s) = tokio::join!(ask(&mut a, 5, "thread.create", p("N-2", "both")), ask(&mut b, 5, "thread.create", p("N-2", "both")));
+    let y = th(&r); assert_eq!(th(&s), y); assert_ne!(x, y); assert_eq!((made() - old, posts(&hub, &y, "N-2")), (2, 1), "at the same moment");
+    // no thread was made: the next try makes it
+    hub.fail_writes.store(true, Relaxed); let r = ask(&mut a, 6, "thread.create", p("N-3", "full disk")).await; assert_eq!(r["ok"], false, "{r}");
+    hub.fail_writes.store(false, Relaxed); assert_eq!(made() - old, 2);
+    let r = ask(&mut a, 7, "thread.create", p("N-3", "full disk")).await; assert!(r["result"].get("text").is_none()); let z = th(&r); assert_eq!((made() - old, posts(&hub, &z, "N-3")), (3, 1), "after one that failed");
+    // made without words (or the hub ended before its message): a try with none says so, one with words sends them
+    let w = th(&ask(&mut a, 8, "thread.create", p("N-4", "")).await);
+    let r = ask(&mut a, 9, "thread.create", p("N-4", "")).await; assert_eq!((th(&r), &r["result"]["text"], posts(&hub, &w, "N-4")), (w.clone(), &json!(""), 0));
+    let r = ask(&mut a, 10, "thread.create", p("N-4", "late")).await; assert_eq!((th(&r), &r["result"]["text"]), (w.clone(), &json!("late"))); assert_eq!((made() - old, posts(&hub, &w, "N-4")), (4, 1));
+    // deleted meanwhile: that one stays deleted, Start makes a new one, once
+    hub.commit(&json!({"$":"ThreadDeleted","id":w,"at":1700000400})).await.unwrap();
+    let v = th(&ask(&mut a, 11, "thread.create", p("N-4", "new")).await); assert_ne!(v, w);
+    assert_eq!(th(&ask(&mut a, 12, "thread.create", p("N-4", "new")).await), v); assert_eq!((made() - old, posts(&hub, &v, "N-4"), posts(&hub, &w, "N-4")), (5, 1, 1));
+}
 /// Feature `attachPictures`: a picture that went up through /attach before its message is, to the agent and to every reader, the picture a message carries.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_picture_sent_up_before_its_message_is_the_same_to_the_agent() {
     use base64::Engine; use tokio::io::{AsyncReadExt, AsyncWriteExt}; use crate::agents::inputs;
