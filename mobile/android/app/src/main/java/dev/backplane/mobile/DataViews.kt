@@ -2698,10 +2698,14 @@ private fun AskCard(tid: String, e: DEntry) {
         key(hub, a?.id) { ProjectedApproval(projected, summary, a?.open == true) { approval = it } }
         return
     }
-    var answer by remember(e.id) { mutableStateOf("") }
+    // the words typed here are on disk as they are typed, as a thread's draft: scrolling, Back and an app that ended keep them, until the question is answered
+    val box = remember(hub, tid, a?.id) { DataClient.box(BoxDraft.ask(tid, a?.id ?: "")) }
+    val kept = remember(box) { if (a?.open == true) DataClient.draft(box) else "" }
+    LaunchedEffect(box, a?.open) { if (a?.open == false && DataClient.draft(box).isNotEmpty()) DataClient.setDraft(box, "") } // answered, here or elsewhere
+    var answer by remember(box) { mutableStateOf(kept) }
     var selected by remember(e.id) { mutableStateOf(setOf<String>()) }
-    var revising by remember(e.id) { mutableStateOf(false) }
-    var revision by remember(e.id) { mutableStateOf("") }
+    var revising by remember(box) { mutableStateOf(kept.isNotEmpty()) }
+    var revision by remember(box) { mutableStateOf(kept) }
     var expanded by remember(e.id) { mutableStateOf(false) }
     var copied by remember(e.id) { mutableStateOf(false) }
     val copyContext = androidx.compose.ui.platform.LocalContext.current
@@ -2766,19 +2770,15 @@ private fun AskCard(tid: String, e: DEntry) {
                     }
                     if (a.revise && revising) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            DField(revision, { revision = it }, Msg.gpui_ask_plan_reviseph, Modifier.testTag("ask.revise.input"), lines = 3)
+                            DField(revision, { revision = it; DataClient.setDraft(box, it) }, Msg.gpui_ask_plan_reviseph, Modifier.testTag("ask.revise.input"), lines = 3)
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 DBtn(Msg.gpui_ask_plan_sendrev, true, revision.isNotBlank(), Modifier.testTag("ask.revise.send"), small = true) {
                                     val fb = revision.trim()
-                                    if (fb.isNotEmpty()) {
-                                        revising = false
-                                        revision = ""
-                                        DataClient.answer(tid, a.id, "revise:$fb")
-                                    }
+                                    if (fb.isNotEmpty()) DataClient.answer(tid, a.id, "revise:$fb") // (the field and its words stay until the hub has them)
                                 }
                                 DBtn(Msg.common_cancel, false, true, small = true) {
                                     revising = false
-                                    revision = ""
+                                    revision = ""; DataClient.setDraft(box, "")
                                 }
                             }
                         }
@@ -2820,7 +2820,7 @@ private fun AskCard(tid: String, e: DEntry) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (showOther) {
                         val ph = if (hasOptions) Tr.t(if (isMulti) "Or type another answer" else "Or type an answer") else Msg.android_ask_answer
-                        Box(Modifier.weight(1f)) { DField(answer, { answer = it }, ph, Modifier.testTag("ask.answer")) }
+                        Box(Modifier.weight(1f)) { DField(answer, { answer = it; DataClient.setDraft(box, it) }, ph, Modifier.testTag("ask.answer")) }
                     }
                     val combined = if (isMulti) {
                         val parts = a.options.filter { selected.contains(it.id) }.map { it.id }.toMutableList()

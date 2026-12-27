@@ -61,6 +61,8 @@ class Outbox(val items: List<OItem> = emptyList()) {
 /** Draft keys of the text fields that belong to no thread (a new thread's text, a room's post): the computer, a space, what is written. Pure (test: OutboxTest). */
 object BoxDraft {
     fun key(hub: String, what: String) = "$hub $what"
+    /** what is typed as the answer to an agent's question */
+    fun ask(thread: String, ask: String) = "ask/$thread/$ask"
     /** the ones of `hub` among all draft keys: they go when it is forgotten (a thread's draft has no space in its key) */
     fun of(hub: String, keys: Collection<String>) = keys.filter { it.startsWith("$hub ") }
     /** `thread.create`'s clientId: made at the first Start and kept beside the text until the thread is there, so a Start pressed again after a lost

@@ -1761,7 +1761,9 @@ object DataClient {
                 }
                 return@launch
             }
+            val box = box(BoxDraft.ask(tid, ask))
             call("ask.answer", JSONObject().put("thread", tid).put("ask", ask).put("answer", option))
+            setDraft(box, "") // the words typed for it go with the hub's yes, not before
             entries = entries + (tid to (entries[tid] ?: emptyList()).map { if (it.ask?.id == ask) it.copy(ask = it.ask.copy(state = "answered", answered = option)) else it })
         } catch (e: Exception) { failure = e.message ?: "" }
     }
