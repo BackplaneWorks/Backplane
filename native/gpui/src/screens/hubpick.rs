@@ -366,6 +366,97 @@ fn note_of(e: &Entry) -> &'static str {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+    /// Words typed on the list, with no thread open, belong to the hub they were typed on: they are back in the box when its list is, and never in another's.
+    #[test] fn words_typed_on_the_list_stay_with_their_hub() {
+        let home = crate::tmp::dir("list-words-home");
+        let o = crate::screens::size_matrix::child("screens::hubpick::tests::list_words_in_a_window", &home)
+            .env("BACKPLANE_GPUI_LOCAL", home.join("picker/local.json")).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    #[test] #[ignore = "opens a window: words_typed_on_the_list_stay_with_their_hub runs it in a home of its own"]
+    fn list_words_in_a_window() {
+        use crate::{hub::Event, screens::{drafts, place::beside_credential}};
+        type Win<'a, 'b> = &'a mut Context<'b, Backplane>;
+        gpui::enable_headless_windows();
+        let source = crate::tmp::dir("list-words"); let token = source.join("token"); std::fs::write(&token, "standin").unwrap();
+        let mut local = hubs::Hub::local(); local.origin = "http://127.0.0.1:3891".into(); local.token_file = token.to_string_lossy().into_owned();
+        let picker = crate::pairing::dir().unwrap(); hubs::save_list(&picker, &[local]).unwrap();
+        let remote = "http://127.0.0.1:3892"; let key = hubs::Hub::remote(remote).key; hubs::add_in(&picker, remote, "standin", false).unwrap();
+        let away = hubs::credential_saved(&key).unwrap();
+        gpui::Application::headless().with_assets(crate::art::Assets).run(move |cx| {
+            crate::art::load_fonts(cx);
+            let t = token.clone();
+            let window = cx.open_window(Default::default(), move |w, cx| cx.new(|cx| { let mut a = crate::screens::text_bounds::test_app(w, cx, t); (a.pair, a.usable) = (None, true); a })).unwrap();
+            window.update(cx, |a, _, cx| {
+                let (tx, _commands) = tokio::sync::mpsc::channel(256); a.tx = tx;
+                let (here, there) = (beside_credential(&token, "gpui-drafts.json"), beside_credential(&away, "gpui-drafts.json"));
+                fn list(a: &mut Backplane, cx: Win) { a.receive(Event::Picture(serde_json::json!({"shown": {"projects": []}}), Default::default()), cx); }
+                fn thread(a: &mut Backplane, id: &str, cx: Win) { a.receive(Event::Picture(serde_json::json!({"shown": {"thread": {"id": id, "entries": []}}}), Default::default()), cx); }
+                fn field(a: &Backplane, cx: &App) -> String { a.input.read(cx).content.to_string() }
+                // typed with the list on show and no thread selected
+                fn typed(a: &mut Backplane, words: &str, cx: Win) {
+                    a.selected.clear();
+                    a.input.update(cx, |i, cx| i.set(words.into(), cx));
+                    if a.draft_changed(words) { a.send_draft_at(words.into(), words.len(), cx); }
+                    list(a, cx); assert_eq!(field(a, cx), words);
+                }
+                fn holds(a: &Backplane, file: &Path, words: &str) -> bool { a.screens.drafts.flush(); drafts::load(file).values().any(|d| d.contains(words)) }
+                // the picker, and what the worker says after it; the worker's own move to the home hub, and back
+                let pick = |a: &mut Backplane, to: &str, cx: Win| { act(a, Act::Use(to.into()), cx); a.receive(Event::Using(None), cx); };
+                let over = |a: &mut Backplane, cx: Win| a.receive(Event::Moved(Some(key.clone()), crate::pairing::ws_of(remote), away.clone(), true), cx);
+                let back = |a: &mut Backplane, cx: Win| a.receive(Event::Moved(None, crate::pairing::ws_of("http://127.0.0.1:3891"), token.clone(), false), cx);
+                // on the other hub's list: not in its box, map or file
+                let crossed = |a: &mut Backplane, words: &str, other: &Path, cx: Win| { list(a, cx); !field(a, cx).is_empty() || a.drafts.values().any(|d| d.contains(words)) || holds(a, other, words) };
+                // on the first hub's list again: in the box, and saved no more
+                let returned = |a: &mut Backplane, words: &str, own: &Path, cx: Win| { list(a, cx); field(a, cx) == words && !a.drafts.values().any(|d| d.contains(words)) && !holds(a, own, words) };
+                let mut wrong: Vec<&str> = vec![];
+
+                let words = "typed before the picker"; // i18n-ok: test
+                typed(a, words, cx); pick(a, &key, cx);
+                if crossed(a, words, &there, cx) { wrong.push("picker crossed"); } // i18n-ok: test
+                pick(a, hubs::LOCAL, cx);
+                if !returned(a, words, &here, cx) { wrong.push("picker lost"); } // i18n-ok: test
+
+                let words = "typed before the failover"; // i18n-ok: test
+                typed(a, words, cx); over(a, cx);
+                if crossed(a, words, &there, cx) { wrong.push("failover crossed"); } // i18n-ok: test
+                let on_home = "typed on the home hub"; // i18n-ok: test
+                typed(a, on_home, cx); back(a, cx);
+                if !returned(a, words, &here, cx) { wrong.push("failover lost"); } // i18n-ok: test
+                a.input.update(cx, |i, cx| i.set(String::new(), cx));
+                if crossed(a, on_home, &here, cx) { wrong.push("return crossed"); } // i18n-ok: test
+                over(a, cx);
+                if !returned(a, on_home, &there, cx) { wrong.push("return lost"); } // i18n-ok: test
+                a.input.update(cx, |i, cx| i.set(String::new(), cx));
+                back(a, cx);
+
+                // The hub opens a thread: its own draft, and the list's words wait for the list.
+                let words = "typed before a thread"; // i18n-ok: test
+                a.drafts.insert("t9".into(), "its own draft".into()); a.screens.drafts.set("t9", "its own draft"); // i18n-ok: test
+                typed(a, words, cx); pick(a, &key, cx); pick(a, hubs::LOCAL, cx);
+                thread(a, "t9", cx); assert_eq!(field(a, cx), "its own draft"); // i18n-ok: test
+                if !holds(a, &here, words) { wrong.push("behind a thread lost"); } // i18n-ok: test
+
+                // More is typed on the list before those are back in the box: both are kept, the later ones first.
+                let later = "typed after it"; // i18n-ok: test
+                typed(a, later, cx); pick(a, &key, cx);
+                if crossed(a, later, &there, cx) { wrong.push("both crossed"); } // i18n-ok: test
+                pick(a, hubs::LOCAL, cx); list(a, cx);
+                if field(a, cx) != format!("{later}\n\n{words}") || holds(a, &here, words) { wrong.push("both lost"); } // i18n-ok: test
+
+                // Send, and the hub goes before it made the chat: the words have not gone, and are given back on their own hub only.
+                let words = "sent into nothing"; // i18n-ok: test
+                typed(a, words, cx); a.do_send(cx);
+                a.screens.projects.first_send.as_mut().expect("asked for a chat").2 -= std::time::Duration::from_secs(11);
+                over(a, cx);
+                if crossed(a, words, &there, cx) { wrong.push("Send crossed"); } // i18n-ok: test
+                back(a, cx);
+                if !returned(a, words, &here, cx) { wrong.push("Send lost"); } // i18n-ok: test
+                assert!(wrong.is_empty(), "words typed on the list: {}", wrong.join(", "));
+            }).unwrap();
+            std::process::exit(0);
+        });
+    }
     /// A hub that never comes back: its messages, posts and the words in its boxes stand under it on the Hubs page, and nothing is sent or removed for it.
     #[test] fn what_waits_for_a_hub_that_is_away_can_be_seen_and_copied() {
         let d = crate::tmp::dir("hub-waits"); let gone = d.join("hubs").join("gone.token"); std::fs::create_dir_all(d.join("hubs")).unwrap();
