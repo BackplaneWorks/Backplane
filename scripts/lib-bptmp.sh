@@ -17,8 +17,10 @@ mkdir -p "$CLAUDE_CODE_TMPDIR" 2>/dev/null
 BP_TARGET=${BP_TARGET:-$BP_DATA/bp-target}; export BP_TARGET
 # bp_target_link CRATE_DIR [NAME]: a crate's target dir (NAME, default target) that does not exist yet is made a link to $BP_DATA/target/<checkout>-<hash>/<crate>[-NAME],
 # so a worktree's builds go to the data drive while every path (native/host/target/fast/backplane-hub) stays the same. Nothing is done without a data drive, or
-# when the dir exists (a real dir, or a link already). The janitor follows these links (idle, landed) and removes what a gone worktree left (scripts/worktree-gc.sh).
-bp_target_link() { local c=$1 n=${2:-target} top id; [ "$BP_DATA" != "$HOME/.cache" ] || return 0; [ -e "$c/$n" ] || [ -L "$c/$n" ] && return 0
+# when the dir exists (a real dir, or a link already), but a link of this kind whose folder is gone gets the folder again: cargo cannot build through a dangling link
+# ("Not a directory", and the merge gate called it a failed Windows check). Any other dangling link is somebody's own and stays. The janitor follows these links (idle, landed) and removes what a gone worktree left (scripts/worktree-gc.sh).
+bp_target_link() { local c=$1 n=${2:-target} top id; [ "$BP_DATA" != "$HOME/.cache" ] || return 0; [ -e "$c/$n" ] && return 0
+  if [ -L "$c/$n" ]; then top=$(readlink "$c/$n"); case "$top/" in */../*) ;; "$BP_DATA"/target/?*) mkdir -p "$top"; return;; esac; return 0; fi
   top=$(git -C "$c" rev-parse --show-toplevel 2>/dev/null) || return 0
   id=$(basename "$top")-$(printf '%s' "$top" | sha1sum | cut -c1-8)
   mkdir -p "$BP_DATA/target/$id/$(basename "$c")${2:+-$2}" && ln -sfn "$BP_DATA/target/$id/$(basename "$c")${2:+-$2}" "$c/$n"; }
