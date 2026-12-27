@@ -264,25 +264,30 @@ mod tests {
                 a.receive(picture("new"), cx);
                 assert_eq!(a.input.read(cx).content.to_string(), "fresh"); // i18n-ok: test
 
-                // Return through the cached screen. The untouched box restores this hub's draft.
+                // Return through the cached screen, taken on the list before its own picture came. The untouched box restores this hub's draft.
                 a.to_list("new", cx);
                 hubpick::act(a, hubpick::Act::Use(hubs::LOCAL.into()), cx);
-                assert_eq!(a.data["thread"]["id"], "t1");
+                assert!(a.data.is_object() && a.data["thread"]["id"].is_null() && a.selected.is_empty(), "the refused thread came back with the cached list");
                 assert!(a.input.read(cx).content.is_empty());
                 a.receive(Event::Using(None), cx);
                 a.receive(picture("t2"), cx);
                 assert_eq!(a.input.read(cx).content.to_string(), "other draft"); // i18n-ok: test
 
-                // Automatic failover and return have no preceding picker action.
+                // Failover and return as the worker tells them: the other hub's address and token file, no picker action before.
+                let (here, there) = (source.join("gpui-drafts.json"), crate::screens::place::beside_credential(&hubs::credential_saved(&key).unwrap(), "gpui-drafts.json"));
+                let failover = |a: &mut crate::Backplane, cx: &mut gpui::Context<crate::Backplane>| a.receive(Event::Moved(Some(key.clone()), crate::pairing::ws_of(remote), hubs::credential_saved(&key).unwrap(), true), cx);
+                let back = |a: &mut crate::Backplane, cx: &mut gpui::Context<crate::Backplane>| a.receive(Event::Moved(None, crate::pairing::ws_of("http://127.0.0.1:3891"), source.join("token"), false), cx);
                 a.to_list("t2", cx);
-                a.receive(Event::Using(Some(key)), cx);
+                failover(a, cx);
                 assert!(a.input.read(cx).content.is_empty());
                 a.receive(picture("blank"), cx);
                 assert!(a.input.read(cx).content.is_empty());
                 a.input.update(cx, |i, cx| i.set("away".into(), cx)); // i18n-ok: test
                 a.to_list("blank", cx);
-                a.receive(Event::Using(None), cx);
+                back(a, cx);
                 assert!(a.input.read(cx).content.is_empty());
+                assert_eq!((&load(&here)["t2"][..], &load(&there)["blank"][..]), ("other draft", "away")); // i18n-ok: test
+                assert!(!load(&here).contains_key("blank") && !load(&there).contains_key("t2"));
                 a.input.update(cx, |i, cx| i.set("back".into(), cx)); // i18n-ok: test
                 a.receive(picture("t2"), cx);
                 assert_eq!(a.input.read(cx).content.to_string(), "back"); // i18n-ok: test
@@ -304,15 +309,26 @@ mod tests {
                     a.screens.drafts.flush();
                     a.drafts.get(id).is_some_and(|d| d == text) && load(&file).get(id).is_some_and(|d| d == text)
                 };
-                let key = hubs::Hub::remote(remote).key;
+                // On a hub change the words stay with the hub they were typed on, also once a thread of the other one is on show.
+                // What the box shows on the list there is not looked at here.
+                let stayed = |a: &mut crate::Backplane, id: &str, on: &Path, other: &Path, cx: &mut gpui::Context<crate::Backplane>| {
+                    a.receive(picture("next"), cx);
+                    a.receive(picture("after"), cx);
+                    a.screens.drafts.flush();
+                    let (on, other) = (load(on), load(other));
+                    assert!(!other.contains_key(id) && !other.values().any(|t| t == edited), "edited list text in the other hub's file");
+                    on.get(id).is_some_and(|t| t == edited)
+                };
                 let mut lost = Vec::new();
 
                 refuse(a, "e-failover", edited, cx);
-                a.receive(Event::Using(Some(key.clone())), cx);
-                if field(a, cx) != edited { lost.push("failover"); } // i18n-ok: test
+                failover(a, cx);
+                if !stayed(a, "e-failover", &here, &there, cx) { lost.push("failover"); } // i18n-ok: test
                 refuse(a, "e-return", edited, cx);
-                a.receive(Event::Using(None), cx);
-                if field(a, cx) != edited { lost.push("return"); } // i18n-ok: test
+                back(a, cx);
+                let (on, other) = (load(&there), load(&here));
+                assert!(!other.contains_key("e-return"));
+                if on.get("e-return").is_none_or(|t| t != edited) { lost.push("return"); } // i18n-ok: test
 
                 a.drafts.insert("own".into(), "own draft".into()); // i18n-ok: test
                 for (id, to, own, way) in [("e-link", "own", "own draft", "link"), ("e-link-blank", "none", "", "link to a blank thread")] { // i18n-ok: test
@@ -329,10 +345,11 @@ mod tests {
                 }
 
                 refuse(a, "e-picker", edited, cx);
-                hubpick::act(a, hubpick::Act::Use(key), cx);
+                hubpick::act(a, hubpick::Act::Use(key.clone()), cx);
                 a.receive(Event::Using(None), cx);
-                a.receive(picture("new"), cx);
-                if field(a, cx) != edited { lost.push("picker"); } // i18n-ok: test
+                let (on, other) = (load(&here), load(&there));
+                assert!(!other.contains_key("e-picker"));
+                if on.get("e-picker").is_none_or(|t| t != edited) { lost.push("picker"); } // i18n-ok: test
                 hubpick::act(a, hubpick::Act::Use(hubs::LOCAL.into()), cx);
                 a.receive(Event::Using(None), cx);
 
