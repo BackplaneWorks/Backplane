@@ -590,6 +590,8 @@ pub(crate) mod text_bounds;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) mod size_matrix;
 #[cfg(all(test, target_os = "linux"))]
+mod key_box;
+#[cfg(all(test, target_os = "linux"))]
 mod present_repeat;
 #[cfg(all(test, target_os = "linux"))]
 mod gif_frames;

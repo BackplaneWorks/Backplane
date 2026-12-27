@@ -2915,6 +2915,32 @@ mod tests {
         }
         for n in ["kval", "sval", "tskey", "nosuch"] { assert!(act("h", &json!({"rid": 1, "drafts": {}}), "bfield", &format!("{n}\u{1f}x")).is_none(), "{n}") }
     }
+    /// The window finds a masked box by the Save in its row (gpui screens/settings.rs `own_box`): a row with such a box has one Save, a row with a
+    /// Save has one such box, and no two rows of a page share a box or a Save. A box that breaks this could store another box's text.
+    #[test] fn every_masked_box_stands_beside_one_save_of_its_own() {
+        let (st, none) = (State::default(), json!({}));
+        let mut pages: Vec<(String, Vec<Value>)> = PAGES.iter().map(|(id, _)| (id.to_string(), rows_of(&st, &none, &none, id))).collect();
+        use crate::net::alwayson::rows as aon;
+        pages.push(("hosting account".into(), aon::account_rows(&json!({}))));
+        pages.push(("Cloud VM".into(), aon::make_rows(&json!({"network": "tailnet"}))));
+        let srv = json!({"server": {"id": "a", "name": "a", "transport": "stdio", "command": "x", "enabled": true}, "secrets": [{"key": "ONE", "name": "mcp-a-one", "set": false}, {"key": "TWO", "name": "mcp-a-two", "set": false}]});
+        let open = |k: &str| (k == "view").then(|| "open:a".to_string());
+        pages.push(("MCP server".into(), crate::mcpx::page::rows(&json!({"servers": [srv]}), &crate::mcpx::page::Ui { get: &open }, 0)));
+        let mut seen = vec![];
+        for (page, rows) in &pages {
+            let (mut boxes, mut saves) = (vec![], vec![]);
+            for r in rows {
+                let b: Vec<&str> = r["fields"].as_array().into_iter().flatten().filter(|f| f["secret"] == true && f["vault"] == true).map(|f| s(f, "name")).collect();
+                let v: Vec<&str> = r["buttons"].as_array().into_iter().flatten().filter(|b| b["action"] == "secret-save").map(|b| s(b, "value")).collect();
+                assert_eq!(b.len(), v.len(), "{page}, {}: a masked box and its Save stand in one row", s(r, "label"));
+                assert!(b.len() < 2, "{page}, {}: one masked box in a row", s(r, "label"));
+                boxes.extend(b); saves.extend(v);
+            }
+            for l in [&boxes, &saves] { let mut u = l.clone(); u.sort(); u.dedup(); assert_eq!(u.len(), l.len(), "{page}: two rows share a box or a Save: {l:?}"); }
+            seen.extend(boxes.into_iter().map(str::to_string));
+        }
+        for n in ["kval", "tskey", "sval", "msec.mcp-a-one", "msec.mcp-a-two"] { assert!(seen.iter().any(|x| x == n), "{n} is drawn: {seen:?}"); }
+    }
     /// The boxes of the Voice page: what is typed is what is saved, and Save with nothing typed leaves the setting as it is.
     #[test] fn a_save_with_nothing_typed_changes_no_voice_setting() {
         for (action, field, typed, sent) in [("voice-phrases", "vphrase", "over now, done here", r#""value":"over now, done here""#), ("voice-jev-model", "vjevmodel", " jev-2 ", r#""value":"jev-2""#),
