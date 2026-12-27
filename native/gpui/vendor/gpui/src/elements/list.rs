@@ -10,7 +10,7 @@
 use crate::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, DispatchPhase, Edges, Element, EntityId,
     FocusHandle, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, IntoElement,
-    Overflow, Pixels, Point, ScrollDelta, ScrollWheelEvent, Size, Style, StyleRefinement, Styled,
+    Overflow, Pixels, Point, ScrollWheelEvent, Size, Style, StyleRefinement, Styled,
     Window, point, px, size,
 };
 use collections::VecDeque;
@@ -1217,11 +1217,10 @@ impl Element for List {
         let height = bounds.size.height;
         let scroll_top = prepaint.layout.scroll_top;
         let hitbox_id = prepaint.hitbox.id;
-        let mut accumulated_scroll_delta = ScrollDelta::default();
         window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && hitbox_id.should_handle_scroll(window) {
-                accumulated_scroll_delta = accumulated_scroll_delta.coalesce(event.delta);
-                let pixel_delta = accumulated_scroll_delta.pixel_delta(px(20.));
+                // Backplane: this event's own movement. `scroll` starts from the live place, which already has the frame's earlier events in it.
+                let pixel_delta = event.delta.pixel_delta(px(20.));
                 list_state.0.borrow_mut().scroll(
                     &scroll_top,
                     height,
@@ -1575,5 +1574,54 @@ mod test {
             state.splice(5..6, 1);
             assert_eq!(draw!().1, px(96.), "flag {flag}, grown");
         }
+    }
+
+    #[gpui::test]
+    fn test_the_wheel_moves_the_list_as_far_as_it_is_turned_however_many_events_a_frame_has(cx: &mut TestAppContext) {
+        use crate::{Context, IntoElement, ListState, PlatformInput, Render, Styled, VisualTestContext, Window, div, list, point, px};
+
+        // 30 rows of 40 px in a pane of 200 px: its end is at 1000
+        let state = ListState::new(30, crate::ListAlignment::Bottom, px(2000.));
+        struct TestView(ListState);
+        impl Render for TestView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                list(self.0.clone(), |_, _, _| div().h(px(40.)).w_full().into_any()).w(px(200.)).h(px(200.))
+            }
+        }
+        let (_, cx) = cx.add_window_view(|_, _| TestView(state.clone()));
+        let from = |cx: &mut VisualTestContext, y: f32| {
+            state.scroll_to(gpui::ListOffset { item_ix: (y / 40.) as usize, offset_in_item: px(y % 40.) });
+            cx.update(|window, _| window.refresh());
+        };
+        // the window draws once `update` is over: these events are one frame's
+        let turn = |cx: &mut VisualTestContext, events: &[ScrollDelta]| cx.update(|window, cx| for delta in events {
+            window.dispatch_event(PlatformInput::ScrollWheel(ScrollWheelEvent { position: point(px(50.), px(50.)), delta: *delta, ..Default::default() }), cx);
+        });
+        let at = || { let top = state.logical_scroll_top(); top.item_ix as f32 * 40. + f32::from(top.offset_in_item) };
+        let pixels = |y: f32| ScrollDelta::Pixels(point(px(0.), px(y)));
+        let lines = |y: f32| ScrollDelta::Lines(point(0., y));
+
+        // a touchpad's pixels and a wheel's lines (20 px each), up and down: three events in one frame, and one in each of three
+        for (event, moves) in [(pixels(-7.5), 7.5), (pixels(7.5), -7.5), (lines(-1.), 20.), (lines(3.), -60.)] {
+            from(cx, 500.); turn(cx, &[event]); assert_eq!(at(), 500. + moves, "one event of {event:?}");
+            from(cx, 500.); turn(cx, &[event; 3]); assert_eq!(at(), 500. + 3. * moves, "three of {event:?} in one frame");
+            from(cx, 500.); for _ in 0..3 { turn(cx, &[event]); } assert_eq!(at(), 500. + 3. * moves, "three of {event:?} in three frames");
+        }
+        // there and back within a frame
+        from(cx, 500.); turn(cx, &[pixels(-30.), pixels(-30.), pixels(60.)]); assert_eq!(at(), 500.);
+
+        // the end is followed again when the last event reaches it, and not before
+        from(cx, 960.); turn(cx, &[pixels(-15.); 2]); assert_eq!(at(), 990.);
+        from(cx, 960.); turn(cx, &[pixels(-15.); 3]); assert_eq!(state.logical_scroll_top().item_ix, 30);
+
+        // three rows come above the reader between two events of a frame: they stay on their row, moved by both
+        from(cx, 500.);
+        cx.update(|window, cx| {
+            let event = || PlatformInput::ScrollWheel(ScrollWheelEvent { position: point(px(50.), px(50.)), delta: pixels(-10.), ..Default::default() });
+            window.dispatch_event(event(), cx);
+            state.splice(0..0, 3);
+            window.dispatch_event(event(), cx);
+        });
+        assert_eq!(at(), 500. + 3. * 40. + 20.);
     }
 }
