@@ -73,6 +73,13 @@ pub fn shown_key(viewer: &Value) -> String {
     if !k.is_empty() && !k.starts_with("split|") { return k }
     arr(viewer, "panes").map(|p| string(p, "key")).find(|k| !k.is_empty()).unwrap_or(k)
 }
+/// Whether the board or schematic page on show says `refused` itself (the hub's words for its frame, drawn in the pane).
+pub fn page_says(thread: &Value, plot: &super::plot::Store, refused: &str) -> bool {
+    let v = &thread["viewer"]; let open = v["open"].as_str().unwrap_or("");
+    if thread["diff"].is_object() || !matches!(open, "board" | "schematic") { return false }
+    plot.frame_for(&shown_key(v)).is_some_and(|f| !f.none.is_empty() && refused == tf("gpui.hub.refused.it", &[("why", trs(&f.none).into())])
+        && super::panestate::classify_none(&f.none, f.retryable, open, v["gerbers"] == true).line == trs(&f.none))
+}
 /// The button's words. KiCad opens where the design is, on the hub's own machine: with a hub on another machine the button says whose screen.
 pub fn kicad_open_label(hub_addr: Option<&str>, thread_machine: Option<&str>) -> String {
     // a thread of another machine (its mark names it) opens there, whichever hub the window is on
@@ -2281,6 +2288,15 @@ mod tests {
         assert!(shut(rail_command(&j(r#"{"open":"browser"}"#), false, None, "browser")));
         assert!(shut(rail_command(&j(r#"{"open":"image","choices":[{"label":"Files","value":"files","on":true}]}"#), false, None, "files")));
         assert_eq!(active_kind(&j(r#"{"open":"pdf"}"#), None), "files");
+    }
+    #[test] fn a_board_page_that_gives_the_reason_itself_needs_no_second_one_in_the_thread() {
+        let why = "This project's folder does not answer: /mnt/usb/amp. Is its drive connected?"; let key = "0|/mnt/usb/amp|";
+        let red = |w: &str| tf("gpui.hub.refused.it", &[("why", trs(w).into())]);
+        let t = serde_json::json!({"viewer": {"open": "board", "key": key}}); let mut plot = super::super::plot::Store::default();
+        assert!(!page_says(&t, &plot, &red(why)), "still loading: the thread's line says it");
+        plot.fail(key.into(), String::new(), why, Some(true));
+        assert!(page_says(&t, &plot, &red(why))); assert!(!page_says(&t, &plot, &red("Another reason")));
+        for other in [serde_json::json!({"viewer": {"open": "files", "key": key}}), serde_json::json!({"viewer": {"open": "board", "key": "0|/other|"}}), serde_json::json!({"diff": {}, "viewer": {"open": "board", "key": key}}), serde_json::json!({"viewer": {"open": ""}})] { assert!(!page_says(&other, &plot, &red(why)), "{other}"); }
     }
     #[test] fn the_3d_page_waits_for_its_own_frame() {
         assert!(solid_ready("2|/a|", "2|/a|")); assert!(!solid_ready("2|/b|", "2|/a|"), "another project's model stays off the screen");
