@@ -10,7 +10,7 @@ bq_slots() { [ -n "${BUILD_SLOTS:-}" ] && { echo "$BUILD_SLOTS"; return; }
   local avail c n; avail=$(bq_mem_gb)
   if [ "$avail" -lt 20 ]; then echo 1; return; fi
   c=$(( $(nproc) / 10 )); n=$c; [ "$n" -lt 1 ] && n=1; [ "$n" -gt 2 ] && n=2; echo "$n"; }
-# When the main builder is running, keep the last auto-sized slot for it.
+# The main builder's loop is up (it runs for days, most of the time building nothing: bq_lanes_full).
 # Verify the pidfile like main-build.sh so a stale PID never costs a slot.
 bq_main_running() {
   local p f=${GPUI_DEV_DIR:-$HOME/.backplane-gpui-dev}/.main-build.pid
@@ -22,14 +22,16 @@ bq_main_in() {
   local i id REPLY; read -r i id 2> /dev/null < "$1/main.slot" && [ -n "$id" ] || return 1
   kill -0 "${id%%.*}" 2> /dev/null && bq_read_start "${id%%.*}" && [ "$REPLY" = "${id#*.}" ] && bq_slot_busy "$1/slot.$i"
 }
-# bq_lanes_full DIR N: no build of a lane may start now. One slot is kept for the main builder while it waits, or while its loop runs and it builds nothing: then
-# lanes hold N - 1 at most, whichever they are. Once it sits in one, the others are the lanes'. (Dec 27: lanes tried only the slots below N - 1, main had
+# bq_lanes_full DIR N: no build of a lane may start now. One slot is kept for the main builder while it waits (slot.main is held: it is next). While its loop runs
+# and it builds nothing, one is kept only from a job that a Boat box could take instead (BQ_OFFLOAD, bo_ready): with no box (BP_NO_BOAT, the boxes paused, no
+# money: 94 above) the lanes may have all N. (Dec 27: the loop runs for days; nine builds stood behind one slot while the kept one was empty most of the night.)
+# Kept means: lanes hold N - 1 at most, whichever they are. Once main sits in one, the others are the lanes'. (Dec 27: lanes tried only the slots below N - 1, main had
 # taken slot 0 because the last one was busy as it came, and for two of its builds slot 1 stood empty with nine builds waiting.) Asked with `fit` held.
 bq_lanes_full() {
   local i busy=0 most=$2
   if [ -z "${BQ_MAIN:-}" ]; then
     if bq_slot_busy "$1/slot.main"; then most=$(($2 - 1))
-    elif [ "$2" -gt 1 ] && [ -z "${BUILD_SLOTS:-}${BP_ON_BOAT:-}" ] && bq_main_running && ! bq_main_in "$1"; then most=$(($2 - 1)); fi
+    elif [ "$2" -gt 1 ] && [ -z "${BUILD_SLOTS:-}${BP_ON_BOAT:-}" ] && [ -n "${BQ_OFFLOAD:-}" ] && bo_ready && bq_main_running && ! bq_main_in "$1"; then most=$(($2 - 1)); fi
   fi
   for ((i = 0; i < $2; i++)); do ! bq_slot_busy "$1/slot.$i" || busy=$((busy + 1)); done
   [ "$busy" -ge "$most" ]
