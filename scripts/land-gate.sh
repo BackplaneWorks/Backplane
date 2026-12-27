@@ -69,16 +69,23 @@ if [ -z "${LAND_GATE_CARGO:-}${LAND_GATE_WINCHECK:-}" ] && [ -f "$ROOT/scripts/l
   . "$ROOT/scripts/lib-gate-cache.sh"
   if gate_keys; then cache=1; fi
 fi
+# The tests leave the source tree as it was. Only where they run here: from a Boat box nothing they write comes back (.github/workflows/ci-hub.yml looks too).
+here=${LAND_GATE_LOCAL:-}${BP_NO_BOAT:-}
+tree() { GIT_OPTIONAL_LOCKS=0 git -C "$ROOT" status --porcelain --untracked-files=all -- "$1"; }
 run_crate_test() {
   if [ "$cache" = 1 ]; then
     export BP_TEST_REPORT_COMPILER=1
     BP_TEST_RUST=$(rustc -V | awk '{print $2}'); export BP_TEST_RUST
   fi
-  local c=$1 d=$2
+  local c=$1 d=$2 was=; [ -z "$here" ] || was=$(tree "$d")
   # then the hub's own programs without cfg(test): its tests build none of them, so product code that names a test-only item would pass
   if [ "$c" = host ]; then (cd "$d" && "$cargo" test --locked --offline -- "${skips[@]}" && "$cargo" check --locked --offline --bins)
   elif [ "$c" = voice ]; then (cd "$d" && RUSTC_WRAPPER= "$cargo" test --all-targets --locked --offline)
-  else (cd "$d" && "$cargo" test --locked --offline); fi
+  else (cd "$d" && "$cargo" test --locked --offline); fi || return
+  if [ -n "$here" ] && [ "$(tree "$d")" != "$was" ]; then
+    echo "gate: $c: files changed in the source tree while its tests ran (a test that writes there, or an edit meanwhile):"
+    diff <(printf '%s\n' "$was") <(tree "$d") | grep '^[<>]'; return 1
+  fi
 }
 run_wincheck() {
   local c=$1
