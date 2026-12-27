@@ -137,7 +137,7 @@ fn sub_of(
     for k in old {
         if let Some(s) = m.remove(&k) {
             hub.detach(s.client);
-            if let Some(t) = crate::term::get(hub) { tokio::spawn(async move { t.close_machine_shells(s.client).await; }); }
+            if let Some(t) = crate::term::get(hub) { tokio::spawn(async move { t.lose_machine_shells(s.client, &k.1).await; }); }
         }
     }
     let key = (home.clone(), link.to_string(), sub);
@@ -193,6 +193,7 @@ async fn act(hub: &Arc<Hub>, link: &str, p: &Value) -> Value {
         if let Err(e) = crate::enterprise::policy::check_rpc(&hub.cfg.home, m, &p["p"]) {
             return json!({"t":"reply","ok":false,"error":e.message,"errorCode":e.code})
         }
+        if let (Some(t), "machine.term.read") = (crate::term::get(hub), m) { t.take_over(client, link, p["p"]["thread"].as_str().unwrap_or("")).await }
         let result = crate::data::term::machine_owner(hub, client, m, &p["p"]).await;
         return match result {
             Ok(result) => json!({"t":"reply","ok":true,"result":result}),
@@ -227,7 +228,7 @@ pub async fn moved(hub: &Arc<Hub>, link: &str) {
     let clients: Vec<u64> = subs().lock().unwrap().iter().filter(|(k, _)| k.0 == hub.cfg.home && k.1 == link).map(|(_, s)| s.client).collect();
     if let Some(t) = crate::term::get(hub).filter(|_| !clients.is_empty()) { t.missed(&clients).await; }
 }
-/// Retire only viewer subscriptions owned by this signed link.
+/// Retire only viewer subscriptions owned by this signed link. Their terminals are kept for a while: the window may come back (term/mod.rs `KEPT`).
 pub async fn peer_lost(hub: &Arc<Hub>, link: &str) {
     let clients = {
         let mut table = subs().lock().unwrap();
@@ -240,8 +241,8 @@ pub async fn peer_lost(hub: &Arc<Hub>, link: &str) {
         clients
     };
     for client in clients {
+        if let Some(t) = crate::term::get(hub) { t.lose_machine_shells(client, link).await; }
         hub.detach(client);
-        if let Some(t) = crate::term::get(hub) { t.close_machine_shells(client).await; }
     }
 }
 /// `viewer.drop {sub}`: the window left: its watches stop and its outbox goes.

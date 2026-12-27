@@ -28,6 +28,11 @@ use frame::Frame;
 use vt::Vt;
 
 pub const MAX_SHELLS: usize = 64;
+/// How long the terminal of a window on another machine is kept once the line to that machine is lost: 10 minutes, for a restart of the hub there,
+/// another Wi-Fi or a short way without one, and not so long that forgotten programs fill the places. Counted in turns of the loop of `start`
+/// (`TURN` each), so the time this computer sleeps does not count: after it, a terminal has what was left.
+pub const KEPT: u32 = 10 * 60 * 2;
+const TURN: std::time::Duration = std::time::Duration::from_millis(500);
 pub const MAX_PER_THREAD: usize = 16;
 pub const MAX_INPUT: usize = 262144;
 /// Finished chat terminals whose screens stay in memory (each up to 2048 rows of scrollback); older ones are on disk.
@@ -59,7 +64,10 @@ impl Screen {
     fn took(&mut self, bs: &[u8]) { self.said = now_s(); self.off += bs.len() as u64; stream::keep(&mut self.ring, bs); self.dirty = true; }
 }
 #[derive(Default)]
-struct Inner { machine_owners: HashMap<String, u64>, shells: HashMap<String, Shell>, screens: HashMap<String, Screen>, finished: std::collections::VecDeque<String>,
+struct Inner { machine_owners: HashMap<String, u64>,
+    /// machine terminals whose window went with its line: the link, and the turns since. They run on, and their output goes to nobody.
+    lost: HashMap<String, (String, u32)>,
+    shells: HashMap<String, Shell>, screens: HashMap<String, Screen>, finished: std::collections::VecDeque<String>,
     /// (client, key) whose output frames were skipped: the client's copy of that screen is stale until a snapshot goes out. Bounded by clients x terminals.
     skipped: std::collections::HashSet<(u64, String)> }
 
@@ -100,8 +108,8 @@ pub fn start(hub: Arc<Hub>) {
     let t = Arc::new(Terms { hub: hub.clone(), inner: Mutex::new(Inner::default()), home, shell, pacing: Mutex::new(()), paced: pacing_on(std::env::var("BACKPLANE_TERM_PACING").ok().as_deref()) });
     TERMS.get_or_init(Default::default).lock().unwrap().insert(hub.cfg.home.clone(), t.clone());
     // a skipped client gets its snapshot even when the terminal prints nothing more
-    { let t = t.clone(); tokio::spawn(async move { let mut iv = tokio::time::interval(std::time::Duration::from_millis(500)); let mut n = 0u64;
-    loop { iv.tick().await; t.catch_up().await; n += 1; if n % 4 == 0 { t.save_dirty().await } } }); }
+    { let t = t.clone(); tokio::spawn(async move { let mut iv = tokio::time::interval(TURN); iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay); let mut n = 0u64;
+    loop { iv.tick().await; t.catch_up().await; t.age().await; n += 1; if n % 4 == 0 { t.save_dirty().await } } }); }
     hub.register_rpc(Arc::new(TermRpc(t)));
     browser::start(&hub);
 }
@@ -143,9 +151,10 @@ pub(crate) fn machine_term_key(key: &str) -> bool { machine_id(key).is_some() ||
 
 impl Terms {
     pub async fn new_machine_shell(self: &Arc<Self>, client: u64, cols: u16, rows: u16) -> Result<String,String> {
-        let key = format!("rterm:{}", self.hub.fresh_client());
+        // (64 random bits: whoever has the key and the link may take a lost one over)
+        let key = format!("rterm:{}", u64::from_be_bytes(crate::net::pairing::urandom(8).try_into().unwrap()));
         let mut g = self.inner.lock().await;
-        if g.machine_owners.len() >= MAX_SHELLS + KEEP_FINISHED || g.shells.len() >= MAX_SHELLS { return Err("Too many terminals are open".into()) }
+        if g.machine_owners.len() >= MAX_SHELLS + KEEP_FINISHED || Self::full(&mut g) { return Err("Too many terminals are open".into()) }
         g.machine_owners.insert(key.clone(), client);
         drop(g);
         let result = self.launch(&key, &self.shell, &["-l".to_string()], &crate::plat::dirs::home_or_empty(),
@@ -208,6 +217,37 @@ impl Terms {
         }
     }
 
+    /// The line to the machine of this window is lost: its terminals are kept for `KEPT`.
+    pub async fn lose_machine_shells(&self, client: u64, link: &str) {
+        let mut g = self.inner.lock().await;
+        let keys: Vec<String> = g.machine_owners.iter().filter(|(_, owner)| **owner == client).map(|(key, _)| key.clone()).collect();
+        for key in keys {
+            g.machine_owners.remove(&key); g.skipped.remove(&(client, key.clone()));
+            // (a sign-in runs on by itself)
+            if !signin_key_ok(&key) { g.lost.insert(key, (link.to_string(), 0)); }
+        }
+    }
+    /// A window that names a lost terminal takes it over, over the link it was lost on.
+    pub async fn take_over(&self, client: u64, link: &str, key: &str) {
+        let mut g = self.inner.lock().await;
+        if g.lost.get(key).is_some_and(|(l, _)| l == link) { g.lost.remove(key); g.machine_owners.insert(key.to_string(), client); }
+    }
+    /// One turn of the loop: lost terminals whose time is over end.
+    pub async fn age(&self) {
+        let over: Vec<String> = { let mut g = self.inner.lock().await;
+            g.lost.iter_mut().for_each(|(_, (_, n))| *n += 1);
+            g.lost.iter().filter(|(_, (_, n))| *n >= KEPT).map(|(k, _)| k.clone()).collect() };
+        for key in over { self.kill(&key).await; self.inner.lock().await.lost.remove(&key); }
+    }
+    /// Whether there is no place for one more program. The longest lost one makes room.
+    fn full(g: &mut Inner) -> bool {
+        if g.shells.len() < MAX_SHELLS { return false }
+        let Some(key) = g.lost.iter().filter(|(k, _)| g.shells.contains_key(*k)).max_by_key(|(_, (_, n))| *n).map(|(k, _)| k.clone()) else { return true };
+        g.lost.remove(&key); g.screens.remove(&key);
+        if let Some(sh) = g.shells.remove(&key) { sh.pty.hangup(); tokio::spawn(async move { tokio::time::sleep(std::time::Duration::from_secs(3)).await; sh.pty.force() }); }
+        false
+    }
+
     fn send_to(&self, client: u64, mut f: Frame) { if client == ALL { self.hub.push_term_all(&mut f) } else { self.hub.push_term(client, &mut f, None); } }
 
     /// Where a thread's shell works: its worktree, else its project's folder (Hub.cwd). A chat with no folder (a bot's, the uberbot's, a room's)
@@ -258,13 +298,18 @@ impl Terms {
         }
     }
 
+    /// Who is told of a terminal's state: its owner, or every client; nobody of a quiet one or another machine's that has no owner now.
+    fn recipient(g: &Inner, key: &str) -> Option<u64> {
+        g.machine_owners.get(key).copied().or((!quiet(key) && machine_id(key).is_none()).then_some(ALL))
+    }
     /// Who gets a terminal's output: every client, or its one owner. A quiet terminal's bytes go only to its attached owner-only remote viewer.
     fn viewers(&self, g: &Inner, key: &str) -> Vec<u64> {
         match g.machine_owners.get(key) { Some(c) => vec![*c], None if quiet(key) || machine_id(key).is_some() => vec![], None => self.hub.clients() }
     }
     /// How fast a terminal may print now, in bytes a microsecond (None: nobody gets its output).
     async fn rate(&self, key: &str) -> Option<u64> {
-        let clients = { let g = self.inner.lock().await; self.viewers(&g, key) };
+        let (clients, lost) = { let g = self.inner.lock().await; (self.viewers(&g, key), g.lost.contains_key(key)) };
+        if lost { return Some(RATE) } // (nobody reads it: no faster than for a window)
         clients.iter().filter_map(|c| self.hub.term_numbers(*c)).map(|numbers| if numbers { RATE_NUMBERS } else { RATE }).min()
     }
     /// Before `n` bytes of output: wait, `most` at the longest, while a client that has missed nothing has no room for them. Skipped, it would get the screen
@@ -344,13 +389,13 @@ impl Terms {
             sf = Some(state_frame(key, sc));
         } }
         Self::finish(&mut g, key);
-        let recipient = if quiet(key) { g.machine_owners.get(key).copied() } else { Some(g.machine_owners.get(key).copied().unwrap_or(ALL)) };
+        let recipient = Self::recipient(&g, key);
         drop(g); if let (Some(recipient), Some(f)) = (recipient, sf) { self.send_to(recipient, f) }
     }
     /// A finished terminal's screen stays in memory only among the newest KEEP_FINISHED (chat terminals are on disk; a shell's is not kept).
     fn finish(g: &mut Inner, key: &str) {
         g.finished.retain(|k| k != key); g.finished.push_back(key.into());
-        while g.finished.len() > KEEP_FINISHED { if let Some(old) = g.finished.pop_front() { if !g.shells.contains_key(&old) { g.screens.remove(&old); g.machine_owners.remove(&old); } } }
+        while g.finished.len() > KEEP_FINISHED { if let Some(old) = g.finished.pop_front() { if !g.shells.contains_key(&old) { g.screens.remove(&old); g.machine_owners.remove(&old); g.lost.remove(&old); } } }
     }
 
     fn save(&self, key: &str, sc: &Screen) {
@@ -390,7 +435,7 @@ impl Terms {
             self.send_to(ALL, frame(thread, Some(0), format!("[could not start a shell: {s}]\r\n").as_bytes(), None)); return } }
         { let mut g = self.inner.lock().await;
           if let Some(sh) = g.shells.get(thread) { sh.pty.resize(cols, rows); if let Some(sc) = g.screens.get_mut(thread) { sc.vt.resize(cols as usize, rows as usize) } return }
-          if g.shells.len() >= MAX_SHELLS { drop(g); self.send_to(ALL, frame(thread, Some(0), b"[too many terminals are open]\r\n", None)); return } }
+          if Self::full(&mut g) { drop(g); self.send_to(ALL, frame(thread, Some(0), b"[too many terminals are open]\r\n", None)); return } }
         let cwd = self.cwd(thread).await;
         match self.launch(thread, &self.shell, &["-l".to_string()], &cwd, cols, rows, "", true).await {
             Ok(_) => {}
@@ -406,7 +451,7 @@ impl Terms {
         let mut f = None;
         if let Some(sc) = g.screens.get_mut(key) { if (sc.vt.cols(), sc.vt.rows()) != (cols as usize, rows as usize) {
             sc.vt.resize(cols as usize, rows as usize); f = Some(sframe(key, sc, None, &emb::live(&sc.vt), Some((sc.vt.cols(), sc.vt.rows())), sc.off)) } }
-        let recipient = if quiet(key) { g.machine_owners.get(key).copied() } else { Some(g.machine_owners.get(key).copied().unwrap_or(ALL)) };
+        let recipient = Self::recipient(&g, key);
         // sent before the table is let go, as output is (`fed`): output that came in between would be wiped by this older screen
         if let (Some(recipient), Some(f)) = (recipient, f) { self.send_to(recipient, f) }
         drop(g);
@@ -422,7 +467,7 @@ impl Terms {
             if has && !again { return }
             if let Some(sh) = g.shells.remove(key) { sh.pty.hangup(); rail_say(&self.hub, &g); }
             let mine = format!("{}:", key.rsplitn(2, ':').nth(1).unwrap_or(""));
-            if !running && g.shells.len() >= MAX_SHELLS { drop(g); self.send_to(ALL, frame(key, Some(0), b"[too many terminals are open]\r\n", None)); return }
+            if !running && Self::full(&mut g) { drop(g); self.send_to(ALL, frame(key, Some(0), b"[too many terminals are open]\r\n", None)); return }
             if !running && g.shells.keys().filter(|k| k.starts_with(&mine)).count() >= MAX_PER_THREAD { drop(g); self.send_to(ALL, frame(key, Some(0), b"[too many terminals are open in this chat]\r\n", None)); return }
         }
         self.send_to(ALL, frame(key, None, &[], Some((c as usize, r as usize))));
@@ -463,7 +508,7 @@ impl Terms {
         let mut sf = None;
         let live = g.shells.contains_key(key);
         if let Some(sc) = g.screens.get_mut(key) { if live || sc.state == "running" { if sc.state != "stopped" { sc.state = "stopped".into(); sf = Some(state_frame(key, sc)) } } }
-        let recipient = if quiet(key) { g.machine_owners.get(key).copied() } else { Some(g.machine_owners.get(key).copied().unwrap_or(ALL)) };
+        let recipient = Self::recipient(&g, key);
         drop(g); if let (Some(recipient), Some(f)) = (recipient, sf) { self.send_to(recipient, f) }
     }
     /// Stream.read: what a client that holds run `g` up to `from` needs to hold the screen as it is now: the bytes since, or a snapshot.
@@ -498,7 +543,7 @@ impl Terms {
     pub async fn new_shell(self: &Arc<Self>, project: &str, cwd: &str, cols: u16, rows: u16) -> Result<String, String> {
         let (cols, rows) = (cols.clamp(1, vt::MAX_COLS as u16), rows.clamp(1, vt::MAX_ROWS as u16));
         there(cwd).await?;
-        if self.inner.lock().await.shells.len() >= MAX_SHELLS { return Err("too many terminals are open".into()) }
+        if Self::full(&mut *self.inner.lock().await) { return Err("too many terminals are open".into()) }
         let key = format!("s:{project}:{}", stream::gen());
         let title = std::path::Path::new(cwd).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "shell".into());
         self.launch(&key, &self.shell, &["-l".to_string()], cwd, cols, rows, &title, true).await.map_err(|e| format!("could not start {} in {}: {}", self.shell, cwd, e))?;

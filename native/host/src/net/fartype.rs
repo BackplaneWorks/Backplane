@@ -68,6 +68,15 @@ impl Typing {
         let key = (client, link.to_string(), p["thread"].as_str().unwrap_or("").to_string(), m.to_string());
         self.0.lock().unwrap().get(&key).is_some_and(|t| !t.out.is_empty() && t.bad.is_none())
     }
+    /// The line is gone: what waits or is on the way for this terminal is refused with `why`, not sent again.
+    pub fn lose(&self, client: u64, link: &str, thread: &str, why: &str) {
+        for ((c, l, t, m), e) in self.0.lock().unwrap().iter_mut() {
+            if (*c, l.as_str(), t.as_str()) != (client, link, thread) { continue }
+            if !e.out.is_empty() { e.bad = Some(refused(why)) }
+            e.bytes = 0;
+            for w in e.wait.drain(..).filter_map(|w| w.who) { reply(m, &refused(why), w) }
+        }
+    }
     /// Type `bytes` after everything typed before. `p`: the parameters as the owner takes them. The reply comes on the receiver.
     pub fn add(self: &Arc<Self>, sync: &Arc<FarSync>, hub: &Arc<Hub>, client: u64, link: &str, id: Value, m: &str, mut p: Value, bytes: Vec<u8>) -> oneshot::Receiver<Value> {
         let (tx, rx) = oneshot::channel();

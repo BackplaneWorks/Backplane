@@ -16,6 +16,8 @@ pub const PARTS: &str = "wireParts";
 pub const TYPED: &str = "typedOnce";
 /// This hub runs a `/far/rpc` body that comes twice once (net/once.rs).
 pub const ONCE: &str = "once";
+/// This hub keeps the terminals of a lost link for a while (term/mod.rs `KEPT`).
+pub const KEPT: &str = "keptTerms";
 
 /// Peer-to-peer capabilities supported by this hub build.
 pub const PEER_FEATURES: &[&str] = &[
@@ -39,6 +41,7 @@ pub const PEER_FEATURES: &[&str] = &[
     PARTS,
     TYPED,
     ONCE,
+    KEPT,
 ];
 
 /// Capabilities a target hub MUST advertise before `home.move` commits any transfer,

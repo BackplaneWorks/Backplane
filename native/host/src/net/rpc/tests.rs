@@ -620,12 +620,15 @@ const FORK: &str = r#"{"id":0,"m":"thread.fork","p":{"thread":"t"}}"#;
     let push = crate::net::farprefetch::push_delta(&b.home, &l, "E", 0, 1, &[], std::time::Duration::from_secs(60));
     assert_eq!(tokio::time::timeout(std::time::Duration::from_secs(14), push).await.expect("the line is found dead"), None);
 }
+/// A program runs in a terminal on the owner while the line is silent for some seconds and a request waits: it goes on, takes keys and shows its text.
+/// `Anew`: the line stays dead and a new socket takes its place; what the program printed into the old one is shown again.
+/// `Cut`: the socket ends on both sides and the owner cannot be asked at all until a new one stands. `Over`: the same, and the owner has the terminal no more.
+#[derive(Clone, Copy, PartialEq)]
+enum Fate { Hole, Anew, Cut, Over }
 /// The program of these tests: it counts the lines it gets. Its first line is typed only when it says "ready": the end of a line that arrives while
 /// the shell is starting a program can be lost, in any terminal.
 const COUNTS: &str = r#"n=0; echo rea""dy; while read x; do n=$((n+1)); echo "got $n $x"; done"#;
-/// A program runs in a terminal on the owner while the line is silent for some seconds and a request waits: it goes on, takes keys and shows its text.
-/// `anew`: the line stays dead and a new socket takes its place; what the program printed into the old one is shown again.
-async fn a_terminal_over_a_hole(tag: &str, anew: bool) {
+async fn a_terminal_over_a_hole(tag: &str, fate: Fate) {
     use crate::{hub::Out, net::peerws}; let secs = std::time::Duration::from_secs;
     let Line { a, b, fb, l, dead, owner, .. } = through_a_line(tag, true).await;
     crate::term::start(a.hub.clone());
@@ -652,10 +655,33 @@ async fn a_terminal_over_a_hole(tag: &str, anew: bool) {
     assert!(shows("ready").await);
     ask("machine.term.write", json!({"thread": key, "text": "one\n"})).await; assert!(shows("got 1 one").await);
 
+    let said = async |state: &str| { for _ in 0..400 {
+        if seen.lock().unwrap().iter().rev().find(|v| v["t"] == "term" && v["state"].is_string()).is_some_and(|v| v["state"] == state) { return true }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await
+    } false };
+    if matches!(fate, Fate::Cut | Fate::Over) {
+        // plain HTTP goes nowhere either
+        let name = b.p.table.with(|p| p.peer(&l).unwrap().name.clone()); let nowhere = "http://127.0.0.1:9";
+        b.p.routes.machines(json!({"self":{"name":"b","url":url(&b),"domain":""},"peers":[{"name":name,"url":nowhere,"version":"1","named":true}]}), vec![]);
+        b.hub.commit(&json!({"$":"PeerSet","id":l,"name":name,"url":nowhere,"revoked":false,"at":9})).await.unwrap(); settle().await;
+        peerws::disconnect(&b.home, &l);
+        for _ in 0..400 { if !peerws::open(&a.home, &l) && !peerws::open(&b.home, &l) { break } tokio::time::sleep(std::time::Duration::from_millis(25)).await }
+        assert!(!peerws::open(&a.home, &l), "the owner has seen it end too");
+        assert!(said("lost").await, "the window is told");
+        let r = ask("machine.term.write", json!({"thread": key, "text": "gone\n"})).await; assert_eq!((r["ok"].clone(), r["error"].as_str()), (json!(false), Some(crate::net::kept::GONE)));
+        if fate == Fate::Over { let t = crate::term::get(&a.hub).unwrap(); for _ in 0..crate::term::KEPT { t.age().await } }
+        let (h, f, to) = (b.hub.clone(), fb.clone(), l.clone()); tokio::spawn(async move { let _ = peerws::connect_outbound(h, f, to, owner).await; });
+        if fate == Fate::Over { assert!(said("stopped").await, "closed, not kept"); return }
+        assert!(said("running").await, "it is there again");
+        let r = ask("machine.term.write", json!({"thread": key, "text": "two\n"})).await; assert_eq!(r["ok"], true, "{r}");
+        assert!(shows("got 2 two").await, "the same program goes on, and the key pressed meanwhile was not typed");
+        ask("machine.term.stop", json!({"thread": key})).await;
+        return
+    }
     dead.store(true, Relaxed); let began = std::time::Instant::now();
     tokio::time::timeout(secs(14), post(&fb, &b.hub, &l, r#"{"id":0,"m":"home.ping","p":{}}"#)).await.expect("the line is found dead");
     let r = ask("machine.term.write", json!({"thread": key, "text": "mid\n"})).await; assert_eq!(r["ok"], true, "a key in the hole: {r}");
-    if anew {
+    if fate == Fate::Anew {
         let (h, f, to) = (b.hub.clone(), fb.clone(), l.clone()); tokio::spawn(async move { let _ = peerws::connect_outbound(h, f, to, owner).await; });
         for _ in 0..400 { if peerws::connected(&b.home, &l) { break } tokio::time::sleep(std::time::Duration::from_millis(25)).await }
         assert!(peerws::connected(&b.home, &l), "a new socket is there");
@@ -665,8 +691,11 @@ async fn a_terminal_over_a_hole(tag: &str, anew: bool) {
     assert!(shows("got 3 two").await, "the same program goes on");
     ask("machine.term.stop", json!({"thread": key})).await;
 }
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn far_a_terminal_lives_through_a_hole_on_the_dead_line() { a_terminal_over_a_hole("dh", false).await }
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn far_a_terminal_moves_from_the_dead_line_to_a_new_socket() { a_terminal_over_a_hole("dm", true).await }
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn far_a_terminal_lives_through_a_hole_on_the_dead_line() { a_terminal_over_a_hole("dh", Fate::Hole).await }
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn far_a_terminal_moves_from_the_dead_line_to_a_new_socket() { a_terminal_over_a_hole("dm", Fate::Anew).await }
+/// On main the program was ended with the socket, also when a new one stood half a second later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn far_a_kept_terminal_lives_through_a_cut() { a_terminal_over_a_hole("dc", Fate::Cut).await }
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn far_a_kept_terminal_that_is_over_is_said_to_be_closed() { a_terminal_over_a_hole("de", Fate::Over).await }
 /// An owner of an older build would run the change twice: it keeps its 20 s, and the socket is not doubted.
 #[tokio::test] async fn far_a_change_for_an_older_owner_waits_on_the_dead_line_and_a_read_does_not() {
     let Line { a: _a, b, fb, l, slow, dead, .. } = through_a_line("do", false).await;
