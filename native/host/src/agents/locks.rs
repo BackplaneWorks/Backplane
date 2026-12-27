@@ -346,8 +346,9 @@ impl Agents {
                 return
             }
             l.ready = true; l.outside = None;
-            if p.kind == "far" { if let Some(h) = &mut l.holder { h.lease = now + FAR_LEASE } }
-            else if p.kind != "client" { let at = self.lease_at(now).await; if let Some(h) = &mut l.holder { h.lease = at } }
+            // a whole lease from the grant on, whoever it is: what is left of the one it waited with may end before a holder renews for the first time
+            let at = match p.kind.as_str() { "far" => now + FAR_LEASE, "client" => now + CLIENT_LEASE, _ => self.lease_at(now).await };
+            if let Some(h) = &mut l.holder { h.lease = at }
             match p.kind.as_str() {
                 "work" => self.work_granted(name, &p, &l, now).await,
                 "thread" => { self.commit_events(vec![change(name, &l, now)]).await; tells.push(LockTell { thread: p.thread.clone(), name: name.into(), say: format!("Lock {name} is yours (waited {}). Release it with lock_release when done.", age(now, p.since)) }); }

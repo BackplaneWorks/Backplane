@@ -56,10 +56,12 @@ needs on every lock request. `/lock/acquire`, `/lock/status`,
 `/lock/renew`, `/lock/release` and `/lock/cancel` accept `{name, holder, note}`.
 An external holder begins `pid:`; helpers add a per-invocation nonce to avoid
 PID reuse. Acquisition with `wait:true` long-polls for up to 25 seconds on
-the connection, without blocking the hub. A waiting helper then checks status
-and renews its lease. A running helper renews every 30 seconds; an unrenewed
-lease expires after 90 seconds, checked on the hub's 15-second heartbeat.
-No MCP tool long-polls.
+the connection, without blocking the hub. From then on a helper renews its lease
+every 30 seconds by the clock, while it waits for status and while its command
+runs; an unrenewed lease expires after 90 seconds, checked on the hub's 15-second
+heartbeat. The grant gives a whole lease. A helper that had to wait renews once more
+before it starts its command, and goes back to waiting if the hub says that the lock
+is not its own. No MCP tool long-polls.
 
 A mirror of a KiCad project on another machine holds the lock of every board and
 schematic its list names while the editor is open. These are taken together, all or
@@ -67,11 +69,19 @@ none, in one write. Its renewal every 30 seconds is kept in memory and writes no
 the 90-second lease is the same. A save takes only the locks of what it writes.
 
 Normal exits release/cancel the request. The renewer exits when its parent
-helper disappears. If renewal fails, it warns and keeps retrying while the
-captured command continues. The native guard keeps exclusion until that
-command's PID and start identity are gone, including after hub/helper death.
-External commands should keep their work in the foreground. Use `work_run`
-for hub-owned jobs.
+helper disappears. The hub knows a helper by its lease alone, not the command it runs:
+if the helper is killed, or cannot reach the hub for longer than its lease, the lock
+goes to the next in line while the command still runs. Nothing stops the command, and
+its exit code stays its own. The helper says on stderr what it knows:
+
+- "the hub did not answer": whether the lock is still held is not known. It keeps retrying.
+- "the lock NAME was given to somebody else while this ran", or "the hub had taken the
+  lock NAME back while this ran": the hub said so. Said at once, and again as the last
+  line. A measurement made under that lock may be mixed with somebody else's.
+
+Use `work_run` with `lock` for work that must keep its lock: the hub starts that job
+itself and holds the lock until it ends. External commands should keep their work in
+the foreground.
 
 If no hub answers the initial request, the helper uses `flock` on
 `/tmp/bp-NAME.lock`. On macOS without flock(1), Perl uses the same flock(2).
@@ -112,7 +122,7 @@ left: a working thread's lock record changes about every 10 minutes, not on
 every step, and a holder that shows progress at least that often never
 reaches its lease. A periodic hub tick or a watchdog message is not a
 heartbeat. Queued parties keep their FIFO place, and a new
-holder gets a fresh lease when promoted.
+holder gets a fresh lease when promoted (a shell helper too: its 90 seconds).
 
 After a holder's progress lease expires, the hub sends it one warning.
 A running turn or outstanding owned work keeps its lock, even after that
