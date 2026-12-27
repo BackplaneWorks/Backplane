@@ -1011,7 +1011,9 @@ in the setting `peer.own.<link>`, which only the hub writes (a client's
   owner is awake (`term/mod.rs` `KEPT`). `machine.term.read` with the key, over the same link,
   takes one over with a fresh screen; the asking hub does that by itself when the line is back
   (`net/kept.rs`) and refuses keys until then. The same holds for a window or a phone whose
-  connection to its own hub goes (`viewer.drop {keep: true}`): it asks with the key again. A terminal closed on purpose ends at once, and
+  connection to its own hub goes (`viewer.drop {keep: true}`): it asks with the key again. A window that fails over to its home hub keeps the key and
+  asks when it is back on its own hub. A terminal closed on purpose, by the window's end or by a switch to another hub
+  ends at once, and
   with all places taken the longest lost one makes room.
   A peer may request version 4, which wraps a sufficiently large response
   in a gzip/base64 JSON envelope when that is smaller. Older peers continue
