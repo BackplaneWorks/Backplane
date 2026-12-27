@@ -9,7 +9,8 @@
 // the machine's cores, each solid's faces in parallel when there are few), and writes OUT: millimetres, Z up, one mesh whose primitives
 // are one colour each (a STEP's colour is linear light already in OCCT; glTF's baseColorFactor is linear light), as the FreeCAD scripts
 // (native/host/src/files/scripts/freecad_gui.py) write it, so the hub reads both the same. Colours: a face's own, else its solid's, else a
-// tint a solid from the palette the FreeCAD script uses (FreeCAD's default grey-blue counts as no colour, as it does there).
+// palette tint (opaque FreeCAD default grey-blue counts as no colour). Material extras mark those tints for KiCad.
+// Surface opacity goes in baseColorFactor[3], with BLEND for translucent materials.
 //
 // --parts DIR: the model streams. Each batch of solids, the moment its meshes are done, is written as DIR/NNNN.glb (the same format) and
 // said on stdout as `PART <triangles> <leaves> <file>` (the file last: its path may hold spaces); OUT is written after them all. Before the first: `OF <solids> <faces>`.
@@ -78,10 +79,19 @@ static double srgb(double x) { return x <= 0.0031308 ? x * 12.92 : 1.055 * std::
 static const double PAL[6][3] = {{0.62, 0.66, 0.72}, {0.74, 0.68, 0.58}, {0.52, 0.62, 0.52}, {0.7, 0.58, 0.64}, {0.58, 0.7, 0.72}, {0.8, 0.8, 0.8}};
 static const double FC_DEFAULT[3] = {0.8, 0.8, 0.901961};
 
-// A colour as linear light, rounded to a key so equal colours share a primitive.
-struct Rgb { float r, g, b; };
-static uint32_t key_of(Rgb c) { auto q = [](float v) { return (uint32_t)std::lround(std::clamp(v, 0.f, 1.f) * 1023.f); }; return q(c.r) << 20 | q(c.g) << 10 | q(c.b); }
-static Rgb from_srgb(const double* s) { return Rgb{(float)lin(s[0]), (float)lin(s[1]), (float)lin(s[2])}; }
+// Keep the existing 10-bit RGB grouping. Opacity and the origin of the tint must
+// match exactly: a real STEP colour can coincide with one of the viewer tints.
+struct Colour { float r, g, b, alpha; bool uncolored; };
+static uint64_t key_of(Colour c) {
+  auto q = [](float v) { return (uint32_t)std::lround(std::clamp(v, 0.f, 1.f) * 1023.f); };
+  uint32_t alpha;
+  static_assert(sizeof alpha == sizeof c.alpha);
+  std::memcpy(&alpha, &c.alpha, sizeof alpha);
+  return uint64_t(alpha) << 32 | uint64_t(c.uncolored) << 30 | q(c.r) << 20 | q(c.g) << 10 | q(c.b);
+}
+static Colour palette(const double* s) {
+  return {(float)lin(s[0]), (float)lin(s[1]), (float)lin(s[2]), 1.f, true};
+}
 // Whether a linear-light colour shows as FreeCAD's default (it means: nobody chose a colour)
 static bool is_default(const Quantity_Color& c) {
   double v[3] = {c.Red(), c.Green(), c.Blue()};
@@ -91,13 +101,13 @@ static bool is_default(const Quantity_Color& c) {
 
 // One colour's triangles: positions (mm, xyz) and indices, and the first vertex of each B-rep face in it (`extras.faces`: a face's
 // triangles use only its own vertices, so a reader knows each triangle's face, and smooths normals within a face, crisp across faces)
-struct Group { Rgb c; std::vector<float> p; std::vector<uint32_t> i; std::vector<uint32_t> faces; };
-struct LineGroup { Rgb c; std::vector<float> p; std::vector<uint32_t> i; };
+struct Group { Colour c; std::vector<float> p; std::vector<uint32_t> i; std::vector<uint32_t> faces; };
+struct LineGroup { Colour c; std::vector<float> p; std::vector<uint32_t> i; };
 struct Model {
-  std::vector<Group> groups; std::unordered_map<uint32_t, size_t> at;
-  std::vector<LineGroup> line_groups; std::unordered_map<uint32_t, size_t> line_at;
-  Group& of(Rgb c) { uint32_t k = key_of(c); auto f = at.find(k); if (f != at.end()) return groups[f->second]; at[k] = groups.size(); groups.push_back(Group{c, {}, {}, {}}); return groups.back(); }
-  LineGroup& lines_of(Rgb c) { uint32_t k = key_of(c); auto f = line_at.find(k); if (f != line_at.end()) return line_groups[f->second]; line_at[k] = line_groups.size(); line_groups.push_back(LineGroup{c, {}, {}}); return line_groups.back(); }
+  std::vector<Group> groups; std::unordered_map<uint64_t, size_t> at;
+  std::vector<LineGroup> line_groups; std::unordered_map<uint64_t, size_t> line_at;
+  Group& of(Colour c) { auto k = key_of(c); auto f = at.find(k); if (f != at.end()) return groups[f->second]; at[k] = groups.size(); groups.push_back(Group{c, {}, {}, {}}); return groups.back(); }
+  LineGroup& lines_of(Colour c) { auto k = key_of(c); auto f = line_at.find(k); if (f != line_at.end()) return line_groups[f->second]; line_at[k] = line_groups.size(); line_groups.push_back(LineGroup{c, {}, {}}); return line_groups.back(); }
   size_t tris() const { size_t n = 0; for (auto& g : groups) n += g.i.size() / 3; return n; }
   size_t lines() const { size_t n = 0; for (auto& g : line_groups) n += g.i.size() / 2; return n; }
 };
@@ -112,6 +122,13 @@ static bool write_glb(const Model& all, const std::vector<Placed>& placed, const
   std::string bin, js; char tmp[512];
   std::string views, accs, mats, prims; int nv = 0, na = 0, nm = 0;
   auto num = [&](double v) { snprintf(tmp, sizeof tmp, "%.9g", std::isfinite(v) ? v : 0.0); return std::string(tmp); };
+  auto material = [&](Colour c) {
+    std::string json = "{\"pbrMetallicRoughness\":{\"baseColorFactor\":[" + num(c.r) + "," + num(c.g) + "," + num(c.b)
+                     + "," + num(c.alpha) + "],\"metallicFactor\":0,\"roughnessFactor\":0.8}";
+    if (c.alpha < 1.f) json += ",\"alphaMode\":\"BLEND\"";
+    if (c.uncolored) json += ",\"extras\":{\"backplaneUncolored\":true}";
+    return json + "}";
+  };
   auto mesh = [&](const Model& m) {
   prims.clear();
   for (auto& g : m.groups) {
@@ -127,7 +144,7 @@ static bool write_glb(const Model& all, const std::vector<Placed>& placed, const
     views += ",{\"buffer\":0,\"byteOffset\":" + std::to_string(off) + ",\"byteLength\":" + std::to_string(g.i.size() * 4) + ",\"target\":34963}"; nv++;
     accs += ",{\"bufferView\":" + std::to_string(nv - 1) + ",\"componentType\":5125,\"count\":" + std::to_string(g.i.size()) + ",\"type\":\"SCALAR\"}"; na++;
     if (nm) { mats += ","; }
-    mats += "{\"pbrMetallicRoughness\":{\"baseColorFactor\":[" + num(g.c.r) + "," + num(g.c.g) + "," + num(g.c.b) + ",1],\"metallicFactor\":0,\"roughnessFactor\":0.8}}"; nm++;
+    mats += material(g.c); nm++;
     std::string fs; for (size_t k = 0; k < g.faces.size(); k++) { if (k) fs += ","; fs += std::to_string(g.faces[k]); }
     if (!prims.empty()) { prims += ","; }
     prims += "{\"attributes\":{\"POSITION\":" + std::to_string(na - 2) + "},\"indices\":" + std::to_string(na - 1) + ",\"material\":" + std::to_string(nm - 1) + ",\"extras\":{\"faces\":[" + fs + "]}}";
@@ -145,7 +162,7 @@ static bool write_glb(const Model& all, const std::vector<Placed>& placed, const
     views += ",{\"buffer\":0,\"byteOffset\":" + std::to_string(off) + ",\"byteLength\":" + std::to_string(g.i.size() * 4) + ",\"target\":34963}"; nv++;
     accs += ",{\"bufferView\":" + std::to_string(nv - 1) + ",\"componentType\":5125,\"count\":" + std::to_string(g.i.size()) + ",\"type\":\"SCALAR\"}"; na++;
     if (nm) { mats += ","; }
-    mats += "{\"pbrMetallicRoughness\":{\"baseColorFactor\":[" + num(g.c.r) + "," + num(g.c.g) + "," + num(g.c.b) + ",1],\"metallicFactor\":0,\"roughnessFactor\":0.8}}"; nm++;
+    mats += material(g.c); nm++;
     if (!prims.empty()) { prims += ","; }
     prims += "{\"mode\":1,\"attributes\":{\"POSITION\":" + std::to_string(na - 2) + "},\"indices\":" + std::to_string(na - 1) + ",\"material\":" + std::to_string(nm - 1) + "}";
   }
@@ -186,12 +203,19 @@ static bool write_glb(const Model& all, const std::vector<Placed>& placed, const
 // onto the healed faces, then meshed.
 struct Solid {
   TopoDS_Shape raw, healed; TDF_Label label; size_t faces = 0; bool fine = false;
-  std::unordered_map<const void*, Rgb> raw_colour, colour;  // by face TShape
+  std::unordered_map<const void*, Colour> raw_colour, colour;  // by face TShape
 };
 // A leaf of the assembly: where it is, which solid it shows, and its colour where its faces have none (its own, else a tint).
-struct Leaf { TopLoc_Location at; size_t solid; Rgb tint; };
+struct Leaf { TopLoc_Location at; size_t solid; Colour tint; };
 
-static Rgb rgb(const Quantity_Color& q) { return Rgb{(float)q.Red(), (float)q.Green(), (float)q.Blue()}; }
+static bool has_colour(const XCAFPrs_Style& style) {
+  return style.IsSetColorSurf() && (style.GetColorSurfRGBA().Alpha() < 1.f || !is_default(style.GetColorSurf()));
+}
+static Colour surface(const XCAFPrs_Style& style) {
+  const auto& q = style.GetColorSurf();
+  // XCAF has already converted STEP transparency to opacity.
+  return {(float)q.Red(), (float)q.Green(), (float)q.Blue(), style.GetColorSurfRGBA().Alpha(), false};
+}
 // The colours a solid's faces carry (XCAF's sub-shape styles), by the face; a style on the whole solid is the leaf's, not a face's.
 static void face_colours(Solid& s) {
   XCAFPrs_IndexedDataMapOfShapeStyle st; XCAFPrs::CollectStyleSettings(s.label, TopLoc_Location(), st);
@@ -199,9 +223,9 @@ static void face_colours(Solid& s) {
   for (int pass = 0; pass < 2; pass++)
     for (XCAFPrs_IndexedDataMapOfShapeStyle::Iterator it(st); it.More(); it.Next()) {
       const TopoDS_Shape& k = it.Key(); const XCAFPrs_Style& y = it.Value();
-      if (k.TShape() == s.raw.TShape() || !y.IsSetColorSurf() || is_default(y.GetColorSurf())) continue;
+      if (k.TShape() == s.raw.TShape() || !has_colour(y)) continue;
       if ((k.ShapeType() == TopAbs_FACE) != (pass == 1)) continue;
-      for (TopExp_Explorer f(k, TopAbs_FACE); f.More(); f.Next()) s.raw_colour[f.Current().TShape().get()] = rgb(y.GetColorSurf());
+      for (TopExp_Explorer f(k, TopAbs_FACE); f.More(); f.Next()) s.raw_colour[f.Current().TShape().get()] = surface(y);
     }
 }
 // Healing a solid as the STEP reader does (its parameters, FixShape), on any thread; the faces' colours follow them to what they became.
@@ -327,8 +351,7 @@ int main(int argc, char** argv) {
       faces += so.faces; face_colours(so);
     } else ix = k->second;
     // the leaf's own colour, else a tint (as FreeCAD's script: one a solid without a colour, in turn)
-    Rgb tint = from_srgb(PAL[plain % 6]);
-    if (n.Style.IsSetColorSurf() && !is_default(n.Style.GetColorSurf())) tint = rgb(n.Style.GetColorSurf()); else plain++;
+    Colour tint = has_colour(n.Style) ? surface(n.Style) : palette(PAL[plain++ % 6]);
     leaves.push_back(Leaf{n.Location, ix, tint});
     // --fine: a solid with a leaf in the box is meshed finer (the part the person zoomed in on)
     if (fine && !solids[ix].fine) {
@@ -396,7 +419,7 @@ int main(int argc, char** argv) {
       for (size_t i = 0; i < leaves.size(); i++) if (!out_yet[i] && meshed[leaves[i].solid]) { out_yet[i] = true; ready.push_back(i); } }
     // a solid's leaves are ready together: the ones of one colour are its triangles once and their places (for the hub, which asks
     // for `--parts`; any other caller gets one flat mesh)
-    std::map<std::pair<size_t, uint32_t>, std::vector<size_t>> same;
+    std::map<std::pair<size_t, uint64_t>, std::vector<size_t>> same;
     for (size_t i : ready) same[{leaves[i].solid, key_of(leaves[i].tint)}].push_back(i);
     for (size_t i : ready) {
       const Solid& so = solids[leaves[i].solid]; const auto& of = same[{leaves[i].solid, key_of(leaves[i].tint)}];

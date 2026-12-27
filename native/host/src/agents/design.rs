@@ -9,6 +9,9 @@ use crate::files::kicad::canonical as kc;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
+/// In the answer to an agent whose explicit save took the person's edits along.
+const SAVED_PERSONS: &str = "The save also wrote the person's own unsaved edits in this document: tell them it is saved.";
+
 /// Bound on synchronous post-save / turn-end `commit_design` so a stalled `repo_lock` or git command never hangs `SaveDocument` / `kicad_edit` for 300 s or delays releasing document locks.
 pub const DESIGN_COMMIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 /// Bound on acquiring a free document lock in `kicad_gate_take` so a stalled `work_lock` never silently hangs `kicad_edit`.
@@ -207,7 +210,7 @@ impl Agents {
             match self.kicad_open(thread, path, kind).await {
                 Ok(doc) => match self.kicad_call(thread, path, "kiapi.common.commands.SaveDocument", json!({"document": doc})).await {
                     Ok(s) => { v["saved"] = json!(ipc::doc_file(path, &pro)); if s["not_saved"].is_string() { v["save_note"] = s["not_saved"].clone() }
-                        if persons { v["save_note"] = json!("The save also wrote the person's own unsaved edits in this document, as kicad_edit's does: tell them it is saved.") } }
+                        if persons { v["save_note"] = json!(SAVED_PERSONS) } }
                     Err(e) => { v["saved"] = json!(false); v["unsaved"] = json!(format!("The hub could not save it: {e}. It is in the person's KiCad but not on disk: say so.")) }
                 },
                 Err(e) => { v["saved"] = json!(false); v["unsaved"] = json!(format!("The hub could not save it: {e}")) }
@@ -466,6 +469,8 @@ impl Agents {
                     v["saved"] = json!(false);
                     v["unsaved"] = json!("Left unsaved because the person has unsaved edits in KiCad: your edit is live in the editor (in its own undo group), and the person's unsaved edits were not written to disk. Ask the person to save (or click Save & continue in the pane).");
                 }
+                // `save: true` over the person's unsaved edits writes them too, and the agent has to say so
+                if person_dirty && !filed && a["save"] == json!(true) && v["saved"].is_string() && v["save_note"].is_null() && crate::files::kicad::embed::gui_route(&pro_for_gate).is_some() { v["save_note"] = json!(SAVED_PERSONS) }
                 if filed { v["file_edit"] = json!("The KiCad that has this project could not open this document, so the edit was made in the file (and saved there); that KiCad shows it when it opens the document. Nobody needs to open anything."); }
                 if !created.is_empty() { v["created"] = json!(created) }
                 let p = via.person.lock().unwrap().clone(); if !p.is_null() { v["person"] = p }

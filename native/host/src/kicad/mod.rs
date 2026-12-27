@@ -18,6 +18,7 @@ pub mod remote;
 pub mod remote_embed;
 pub mod ipc;
 pub(crate) mod blood;
+mod blood_events;
 #[path = "review.rs"] pub(crate) mod review_focus;
 pub mod kedit;
 pub mod sch_sym;
@@ -97,6 +98,7 @@ pub fn start(hub: &Arc<Hub>) {
     pins::start(hub);
     ipc::start(hub);
     embed::start(hub);
+    blood_events::start(hub);
     hub.register_rpc(Arc::new(remote::RemoteKicadRpc));
     remote_embed::start(hub);
     xprobe::start(hub);

@@ -3207,12 +3207,13 @@ dependencies = [
 [[package]]
 name = "kicad-blood-gpui"
 version = "0.1.0"
-source = "git+https://github.com/BackplaneWorks/kicad-blood?rev=6aed66a998e2799a4c43045d0a3c258142d1bec5#6aed66a998e2799a4c43045d0a3c258142d1bec5"
+source = "git+https://github.com/BackplaneWorks/kicad-blood?rev=a12fecb71bf0404a6fb4df5086725e56eb098174#a12fecb71bf0404a6fb4df5086725e56eb098174"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",
  "base64 0.22.1",
  "env_logger",
+ "flate2",
  "gpui",
  "i_overlay",
  "image",
@@ -3233,7 +3234,7 @@ dependencies = [
 [[package]]
 name = "kicad-blood-sys"
 version = "0.1.0"
-source = "git+https://github.com/BackplaneWorks/kicad-blood?rev=6aed66a998e2799a4c43045d0a3c258142d1bec5#6aed66a998e2799a4c43045d0a3c258142d1bec5"
+source = "git+https://github.com/BackplaneWorks/kicad-blood?rev=a12fecb71bf0404a6fb4df5086725e56eb098174#a12fecb71bf0404a6fb4df5086725e56eb098174"
 dependencies = [
  "bindgen",
  "libloading 0.8.9",

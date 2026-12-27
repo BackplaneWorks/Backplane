@@ -83,7 +83,7 @@ Settings → General → Resume after a memory stop (`halt.resume`, off by defau
 
 Settings → Labs offers **Install** for experimental KiCad Blood. Confirm to download it alongside regular Backplane KiCad, the default. When both are installed, **Go back to** the regular version and **Use KiCad Blood** switch between them without downloading again. The `kicad.engine` options are `auto` (use Blood when installed), `blood` and `legacy` (regular KiCad).
 
-Blood 18.0 packages target Linux x86_64, Apple Silicon and Windows x86_64. The install prompt lists missing features, including Simulator, GerbView, routing plans and KiCad 10 export.
+Blood 18.1 packages target Linux x86_64, Apple Silicon and Windows x86_64. The install prompt lists missing features, including Simulator, GerbView, routing plans and KiCad 10 export.
 
 ## Show thinking
 

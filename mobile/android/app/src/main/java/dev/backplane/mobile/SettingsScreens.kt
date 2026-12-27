@@ -887,9 +887,9 @@ internal fun SettingsSubScreen(
                         supported = false
                         reloadLabs(bloodPending, 0L)
                     }
-                    LaunchedEffect(bloodPending, bloodPollEpoch, blood?.running) {
+                    LaunchedEffect(bloodPending, bloodPollEpoch, bloodNeedsPoll(blood)) {
                         val activePending = bloodPending
-                        if (activePending == BloodPending.NONE && blood?.running != true) return@LaunchedEffect
+                        if (activePending == BloodPending.NONE && !bloodNeedsPoll(blood)) return@LaunchedEffect
                         var gapStartMs = android.os.SystemClock.elapsedRealtime()
                         var nextDelay = if (blood?.running == true) BLOOD_POLL_SLOW_MS else BLOOD_POLL_FAST_MS
                         while (true) {

@@ -2576,6 +2576,7 @@ gpui.close.unsaved = Not everything was saved
 gpui.close.saveall = Save all
 gpui.close.discard = Discard
 gpui.close.noanswer = The KiCad editor does not answer.
+gpui.close.ondisk = Changed on disk: {files}. Press Cancel, then choose Keep yours or Reload in the KiCad editor.
 gpui.close.otherhub = Restart Backplane to use the other hub.
 gpui.close.paired = Paired. Restart Backplane to use it.
 gpui.could.not.restart = Could not restart: {why}

@@ -2599,6 +2599,7 @@ gpui.close.unsaved = 一部を保存できませんでした
 gpui.close.saveall = すべて保存
 gpui.close.discard = 破棄
 gpui.close.noanswer = KiCad エディターが応答しません。
+gpui.close.ondisk = ディスク上で変更されました：{files}。「キャンセル」を押してから、KiCad エディターで「自分の編集を残す」か「再読み込み」を選んでください。
 gpui.close.otherhub = 別のハブを使うには Backplane を再起動してください。
 gpui.close.paired = ペアリングしました。使うには Backplane を再起動してください。
 gpui.could.not.restart = 再起動できませんでした: {why}

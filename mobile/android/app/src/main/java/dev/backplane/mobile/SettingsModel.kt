@@ -334,6 +334,10 @@ const val BLOOD_POLL_SLOW_MS = 1_500L
 const val BLOOD_POLL_FAST_WINDOW_MS = 5_000L
 const val BLOOD_WAIT_TIMEOUT_MS = 60_000L
 
+/** True when a hub-supplied row is itself in progress (downloading/unpacking or switching without buttons). */
+fun bloodNeedsPoll(offer: BloodOffer?): Boolean =
+    offer != null && (offer.running || (!offer.active && offer.buttons.isEmpty()))
+
 /**
  * Pure keep / wait / drop decision for the Settings -> Labs KiCad Blood row.
  * `elapsedMs` is time spent in a non-running gap while waiting for `pending` to settle.
@@ -346,11 +350,17 @@ fun reconcileBloodOffer(
 ): BloodRowState {
     if (pending == BloodPending.NONE) {
         if (incoming == null) return BloodRowState(shown = null, keepPolling = false, settled = true, nextDelayMs = 0L)
-        return if (incoming.running) {
-            BloodRowState(shown = incoming, keepPolling = true, settled = false, nextDelayMs = BLOOD_POLL_SLOW_MS)
-        } else {
-            BloodRowState(shown = incoming, keepPolling = false, settled = true, nextDelayMs = 0L)
+        if (incoming.running) {
+            return BloodRowState(shown = incoming, keepPolling = true, settled = false, nextDelayMs = BLOOD_POLL_SLOW_MS)
         }
+        if (!incoming.active && incoming.buttons.isEmpty()) {
+            if (elapsedMs >= BLOOD_WAIT_TIMEOUT_MS) {
+                return BloodRowState(shown = incoming, keepPolling = false, settled = true, nextDelayMs = 0L)
+            }
+            val delay = if (elapsedMs < BLOOD_POLL_FAST_WINDOW_MS) BLOOD_POLL_FAST_MS else BLOOD_POLL_SLOW_MS
+            return BloodRowState(shown = incoming, keepPolling = true, settled = false, nextDelayMs = delay)
+        }
+        return BloodRowState(shown = incoming, keepPolling = false, settled = true, nextDelayMs = 0L)
     }
     if (incoming?.running == true) {
         return BloodRowState(shown = incoming, keepPolling = true, settled = false, nextDelayMs = BLOOD_POLL_SLOW_MS)

@@ -174,14 +174,17 @@ impl RpcHandler for CommentRpc {
             if !super::known_root(hub, std::path::Path::new(&pro).parent().and_then(|p| p.to_str()).unwrap_or(""), "").await { return err("not in a project this hub knows") }
             let Some(gui) = embed::gui_route(&pro) else { return err("KiCad is not running") };
             let schema = proto::load(&gui.desc);
-            if gui.mode != "fork" || !schema.has_own("kiapi.backplane.embed.CommentSelection") { return err("this KiCad cannot comment (needs Backplane KiCad bp.9)") }
-            let only = schema.has_field("kiapi.backplane.embed.CommentSelection", "capture_only");
+            let blood = gui.mode == "blood";
+            if !blood && (gui.mode != "fork" || !schema.has_own("kiapi.backplane.embed.CommentSelection")) { return err("this KiCad cannot comment (needs Backplane KiCad bp.9)") }
+            let only = blood || schema.has_field("kiapi.backplane.embed.CommentSelection", "capture_only");
             let kind = kind_of(p["frame"].as_str().unwrap_or(""));
             let t0 = std::time::Instant::now();
             if !only { pending(|q| q.begin(&pro)); }
             let o = embed::gui_call(&gui, "kiapi.backplane.embed.CommentSelection", request(kind, only)).await;
             let seq = seq_of(&o["message"]["seq"]);
             if !only { pending(|q| q.end(&pro, &seq)); }
+            // no schema of KiCad Blood's tells what its editor can do: a Desktop built from 18.0 does not know the request
+            if blood && matches!(o["status"].as_str(), Some("AS_UNHANDLED" | "AS_UNIMPLEMENTED")) { return err("KiCad Blood in this version of Backplane cannot comment yet") }
             if !o["ok"].as_bool().unwrap_or(false) { return err(&format!("CommentSelection: {}", o["error"].as_str().unwrap_or(""))) }
             let ms = t0.elapsed().as_millis() as u64;
             let ev = json!({"seq": seq, "frame": {"kind": kind}, "comment": o["message"]["comment"]});

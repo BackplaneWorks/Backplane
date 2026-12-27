@@ -718,9 +718,11 @@ pub fn open_notice(info: &Value) -> Option<(u64, String)> {
         let editor = TABS.iter().find(|(k, _)| *k == frame).map(|(_, l)| crate::i18n::trs(l)).unwrap_or_else(|| frame.to_string());
         return Some((n["id"].as_u64()?, crate::i18n::tf("gpui.c.kicad.firstshow", &[("editor", editor.into()), ("why", n["why"].as_str().unwrap_or("").to_string().into())])))
     }
-    let (title, detail) = (n["title"].as_str().unwrap_or(""), n["detail"].as_str().unwrap_or(""));
+    Some((n["id"].as_u64()?, notice_words(n["title"].as_str().unwrap_or(""), n["detail"].as_str().unwrap_or(""))))
+}
+pub(super) fn notice_words(title: &str, detail: &str) -> String {
     let text = if detail.is_empty() || title.is_empty() { format!("{title}{detail}") } else { format!("{title} ({detail})") }; // i18n-ok: KiCad's own (translated) title and detail joined; the line is the catalog's gpui.c.kicad.notice
-    Some((n["id"].as_u64()?, crate::i18n::tf("gpui.c.kicad.notice", &[("what", text.into())])))
+    crate::i18n::tf("gpui.c.kicad.notice", &[("what", text.into())])
 }
 
 /// Whether a warm first Edit's hold goes on once its frame is placed: until KiCad says the frame is drawn (`embed-frame-drawn`; the 3 s
@@ -1178,6 +1180,9 @@ pub fn attach_step(pane_is_this_design: bool, pane: ShowBy, why: ShowBy) -> Atta
 /// A chord KiCad handed back that the window acts on at once (the comment window: screens/kcomment.rs).
 pub struct PaneKey(pub String);
 impl EventEmitter<PaneKey> for KicadPane {}
+/// KiCad Blood's comment key was pressed in this frame ("SCH" or "PCB"): it may show another than the pane's tab.
+pub struct PaneComment(pub &'static str);
+impl EventEmitter<PaneComment> for KicadPane {}
 /// KiCad closed the editor frame the pane shows (Ctrl+W / Cmd+W, File > Close, its own quit of that frame; KiCad asked about unsaved
 /// changes itself): its kind. The page leaves Edit for View, or moves to the page's own editor when it was one of the extra tabs.
 pub struct PaneFrameClosed(pub String);
@@ -1695,9 +1700,29 @@ impl KicadPane {
         let j = v["jobs"].as_array().cloned().unwrap_or_default();
         if j != self.jobs { self.jobs = j; cx.notify(); }
     }
-    /// The × on a job's bar.
+    /// The jobs the strip draws: of an editor that is up. The hub has no state for KiCad Blood, which is up while the pane has it.
+    fn jobs_now(&self) -> Vec<Value> {
+        #[cfg(feature = "kicad-blood")]
+        let blood = self.blood.is_some();
+        #[cfg(not(feature = "kicad-blood"))]
+        let blood = false;
+        if blood || self.info["state"] == "ready" { self.jobs.clone() } else { Vec::new() }
+    }
     /// The person dismissed KiCad's notice in the pane: hidden here (the hub keeps it for an agent that asks).
-    pub fn dismiss_notice(&mut self, id: u64) { self.rpc("editor.kicad.notice.dismiss", json!({"project": self.project, "id": id})); }
+    pub fn dismiss_notice(&mut self, id: u64, cx: &mut Context<Self>) {
+        #[cfg(feature = "kicad-blood")]
+        if let Some(editor) = &self.blood { return editor.update(cx, |e, _| e.notice = None) }
+        let _ = cx;
+        self.rpc("editor.kicad.notice.dismiss", json!({"project": self.project, "id": id}));
+    }
+    /// The notice in the strip: KiCad's, from the hub, or KiCad Blood's own.
+    pub fn notice(&self, cx: &gpui::App) -> Option<(u64, String)> {
+        #[cfg(feature = "kicad-blood")]
+        if let Some(editor) = &self.blood { return editor.read(cx).notice.clone().map(|text| (0, text)) }
+        let _ = cx;
+        open_notice(&self.info)
+    }
+    /// The × on a job's bar.
     pub fn cancel_job(&mut self, id: u64) { self.rpc("editor.kicad.cancel", json!({"project": self.project, "id": id})); }
     /// The person's answer to a file changed on disk (Keep yours / Reload), for every waiting file.
     pub fn resolve(&mut self, choice: &str, cx: &mut Context<Self>) {
@@ -1828,7 +1853,13 @@ impl KicadPane {
     fn touched(&self) { self.rpc("editor.kicad.touched", json!({"project": self.project})); }
     /// What a comment is made on: the project and the editor on show (PCB or SCH; the 3D view comments on its board), when one is.
     pub fn comment_target(&self) -> Option<(String, &'static str)> {
-        self.want()?; let p = if self.bound.is_empty() { self.project.clone() } else { self.bound.clone() };
+        // KiCad Blood has no window of KiCad's to look for: it is here once it was drawn
+        #[cfg(feature = "kicad-blood")]
+        let here = self.blood.is_some();
+        #[cfg(not(feature = "kicad-blood"))]
+        let here = false;
+        if !here { self.want()?; }
+        let p = if self.bound.is_empty() { self.project.clone() } else { self.bound.clone() };
         Some((p, if self.wanted_kind() == "SCH" { "SCH" } else { "PCB" })) // i18n-ok: wire frame kinds
     }
     // The interactive markup plot owns the whole pane. A full-size overlay
@@ -1859,6 +1890,8 @@ impl KicadPane {
     pub fn release_hold(&mut self) { if let Some(c) = self.container { nc::input_off(c, false); } }
     /// The keyboard back to the editor on show (a comment posted or cancelled), as a click on it gives it.
     pub fn give_keys(&mut self, cx: &mut Context<Self>) {
+        // a view of this window: `render` focuses it
+        if self.native { self.want_keys = true; return cx.notify() }
         self.release_hold();
         let Some(c) = self.container else { return };
         let Some(w) = editor_focus_target(self.in_page, self.want()) else { return };
@@ -2781,12 +2814,22 @@ impl Render for KicadPane {
         if self.native {
             let kind = self.tab();
             let editor = self.blood.get_or_insert_with(|| {
-                super::kicad_blood_embed::acquire(&self.project, &kind, window, cx)
+                let editor = super::kicad_blood_embed::acquire(&self.project, &kind, window, cx);
+                cx.subscribe(&editor, |_, _, told: &super::kicad_blood_embed::Told, cx| match told {
+                    super::kicad_blood_embed::Told::Comment(frame) => cx.emit(PaneComment(frame)),
+                    super::kicad_blood_embed::Told::Notice => cx.notify(),
+                }).detach();
+                editor
             });
             let focus = std::mem::take(&mut self.want_keys);
             editor.update(cx, |view, cx| view.show(&kind, focus, window, cx));
+            let (editor, pane) = (editor.clone(), cx.entity().downgrade());
             return crate::ui::with_rect(div().id("kicad-pane"), || "kicad:pane".to_string())
-                .size_full().relative().overflow_hidden().child(editor.clone());
+                .size_full().relative().overflow_hidden().child(editor)
+                // here and not only in the main window: the editor may have a window of its own
+                .on_action(cx.listener(|_, _: &crate::keys::CommentKicad, _, cx| cx.emit(PaneKey("ctrl-;".into())))) // i18n-ok: gpui keystroke
+                // where the comment window goes
+                .child(canvas(move |b, _, cx| { let _ = pane.update(cx, |p, _| p.at_px = Some(b)); }, |_, _, _, _| ()).absolute().size_full());
         }
         if let Some(words) = self.trouble.clone() {
             let c = |n: &str| crate::theme::color(self.light, n);
@@ -3940,6 +3983,7 @@ impl crate::Backplane {
         { let k = closed_key; cx.subscribe(&page, move |this, _, _: &PaneKicadClosed, cx| { this.screens.kicad_closed.insert(k.clone()); this.kicad_view(cx) }).detach(); }
         // no KiCad of its project in the pane's container (an install after a refused Edit, a restart with no container): attached again
         cx.subscribe(&page, |this, p, e: &PaneAdrift, cx| { this.kicad_adrift(&p, e.0, true, cx); }).detach();
+        cx.subscribe(&page, |this, _, e: &PaneComment, cx| { this.kcomment_open_on(Some(e.0), None, cx); }).detach();
         cx.subscribe(&page, |this, _, e: &PaneKey, cx| {
             if e.0 == "ctrl-;" || e.0 == ";" { this.kcomment_open(None, cx); return }
             // the pane's "Open the KiCad app instead" (the editor could not be here): back to the viewer, and the hub starts KiCad on what it shows
@@ -4026,7 +4070,7 @@ pub fn strip<V: 'static>(cx: &mut Context<V>, light: bool, pane: &Entity<KicadPa
     // Pop out was cut at the pane's edge
     let narrow = pane.read(cx).at_px.is_some_and(|b| f32::from(b.size.width) < 520.);
     let mut row = div().id("kicad-strip").flex().items_center().gap_1().px_2().h(crate::scale::tpx(30.)).flex_shrink_0().bg(c("panel")).text_color(c("text")).border_b_1().border_color(c("rule"));
-    if screen && !popped && pane.read(cx).conflicts.is_empty() && open_notice(&pane.read(cx).info).is_none() {
+    if screen && !popped && pane.read(cx).conflicts.is_empty() && pane.read(cx).notice(cx).is_none() {
         return row.justify_end().child(crate::ui::with_rect(div().id("kicad-screen"), || "kicad:screen".into())
             .px_3().h_full().flex().items_center().cursor_pointer().hover(|s| s.bg(c("raise")))
             .child(crate::i18n::trs("Exit full screen"))
@@ -4101,7 +4145,7 @@ pub fn strip<V: 'static>(cx: &mut Context<V>, light: bool, pane: &Entity<KicadPa
         }
     }
     // KiCad's long job (loading, zone fill, DRC, plot): a slim bar here instead of KiCad's own progress window (bp.12)
-    let jobs = if pane.read(cx).info["state"] == "ready" { pane.read(cx).jobs.clone() } else { Vec::new() };
+    let jobs = pane.read(cx).jobs_now();
     // a library editor on its way says so in place of the bar (one line, cut short with an ellipsis: the strip keeps its height)
     let opening_text = opening.as_ref().filter(|(_, since, failed)| *failed || now_ms.saturating_sub(*since) >= OPENING_DWELL_MS).map(|(k, since, failed)| {
         let editor = crate::i18n::trs(if k == "SYMBOL_EDITOR" { "Symbol Editor" } else { "Footprint Editor" }); // i18n-ok: wire frame kind
@@ -4128,7 +4172,7 @@ pub fn strip<V: 'static>(cx: &mut Context<V>, light: bool, pane: &Entity<KicadPa
             .child(div().max_w(px(220.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(text))
             .child(div().w(px(w)).h(px(4.)).bg(c("line")).child(div().h_full().bg(c("accent")).w(px(if f >= 0.0 { w * f.min(1.0) as f32 } else { w * 0.3 }))))
             .when(jobs.len() > 1, |d| d.child(format!("+{}", jobs.len() - 1)))
-            .when(j["cancellable"] == true, |d| d.child(div().id("kicad-progress-cancel").px_1().cursor_pointer().child("×").tooltip(crate::keys::tip(&crate::i18n::trs("Cancel"), "", light))
+            .when(j["cancellable"] == true, |d| d.child(crate::ui::with_rect(div().id("kicad-progress-cancel"), || "kicad:progress-cancel".to_string()).px_1().cursor_pointer().child("×").tooltip(crate::keys::tip(&crate::i18n::trs("Cancel"), "", light))
                 .on_click(move |_, _, cx| p.update(cx, |p, _| p.cancel_job(id))))));
     }
     // the design's checks ("DRC 12 · ERC 3", coloured only when not clean): a press opens the Checks panel
@@ -4161,13 +4205,13 @@ pub fn strip<V: 'static>(cx: &mut Context<V>, light: bool, pane: &Entity<KicadPa
             .text_size(crate::scale::tpx(11.)).text_color(c("warn")).child(text.clone()).tooltip(crate::keys::tip(&text, "", light)));
     }
     // KiCad's notice (embed-notice): one line, readable after the editor is up, dismissed with its ×; never a modal
-    if let Some((id, text)) = open_notice(&pane.read(cx).info) {
+    if let Some((id, text)) = pane.read(cx).notice(cx) {
         let p = pane.clone();
         mid = mid.child(crate::ui::with_rect(div().id("kicad-notice"), || "kicad:notice".to_string()).ml_2().flex().items_center().gap_1().flex_grow().flex_basis(px(80.)).min_w(px(80.)).text_size(crate::scale::tpx(11.)).text_color(c("dim"))
             .child(div().flex_1().min_w_0().max_w(px(360.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(text.clone()))
             .tooltip(crate::keys::tip(&text, "", light))
             .child(crate::ui::with_rect(div().id("kicad-notice-x"), || "kicad:notice-dismiss".to_string()).px_1().cursor_pointer().child("×").tooltip(crate::keys::tip(&crate::i18n::trs("Dismiss"), "", light))
-                .on_click(move |_, _, cx| p.update(cx, |p, cx| { p.dismiss_notice(id); cx.notify(); }))));
+                .on_click(move |_, _, cx| p.update(cx, |p, cx| { p.dismiss_notice(id, cx); cx.notify(); }))));
     }
     row = row.child(mid);
     let mk = |id: &'static str, label: String, tip: String, a: &'static str, cx: &mut Context<V>| {

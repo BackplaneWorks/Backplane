@@ -2472,10 +2472,10 @@ impl Run<'_> {
         Ok((super::kroute::Board::from_raw(&enabled, fps, &raw[1], &raw[2], &raw[3], &raw[4], &raw[5], &rules["rules"]["constraints"], &classes), classes))
     }
     /// A document setting read again after it was set (`now`): the setting as KiCad has it, and a warning for what stayed as it was.
-    /// A KiCad that cannot be asked again is not doubted: the answer is what was sent.
+    /// When KiCad cannot be asked again the answer is what was sent, and the warning says that nobody has confirmed it.
     fn kept(&mut self, key: &str, label: &str, now: Result<Value, String>, was: &Value, want: Value) -> Value {
         let inner = |v: &Value| v.get(key).filter(|x| x.is_object()).unwrap_or(v).clone();
-        let Ok(now) = now else { return want };
+        let now = match now { Ok(n) => n, Err(e) => { self.unkept.push(attrs::unconfirmed(label, &e)); return want } };
         let now = inner(&now); let mut left = vec![];
         attrs::unkept(&inner(was), &want, &now, "", &mut left);
         if left.is_empty() { return want }
@@ -3295,7 +3295,9 @@ impl Run<'_> {
                 }
                 // answered with the class as the project now has it
                 let name = op["netclass"]["name"].clone(); let p = json!({"project": self.doc["project"]});
-                let (cs, asg) = (self.c.call(&format!("{C}GetNetClasses"), p.clone()).await.unwrap_or_default(), self.c.call(&format!("{C}GetNetClassAssignments"), p).await.unwrap_or_default());
+                let cs = self.c.call(&format!("{C}GetNetClasses"), p.clone()).await;
+                if let Err(e) = &cs { self.unkept.push(attrs::unconfirmed(&format!("net class {}", name.as_str().unwrap_or("")), e)) }
+                let (cs, asg) = (cs.unwrap_or_default(), self.c.call(&format!("{C}GetNetClassAssignments"), p).await.unwrap_or_default());
                 let row = netclass_row(&name, &cs, &asg);
                 let missing: Vec<String> = op["netclass"].as_object().into_iter().flatten()
                     .filter(|(k, want)| match k.as_str() {
@@ -4838,6 +4840,13 @@ mod tests {
                 _ => json!({}),
             })
         }) } }
+        // answers OK to every setter and cannot be asked afterwards: said, and never answered as confirmed
+        struct Deaf(Doc, std::sync::atomic::AtomicBool);
+        impl Call for Deaf { fn call<'a>(&'a self, ty: &'a str, msg: Value) -> Fut<'a> { Box::pin(async move {
+            let t = ty.rsplit('.').next().unwrap(); if t.starts_with("Set") { self.1.store(true, std::sync::atomic::Ordering::SeqCst) }
+            if self.1.load(std::sync::atomic::Ordering::SeqCst) && matches!(t, "GetTitleBlockInfo" | "GetPageSettings" | "GetNetClasses") { return Err("KiCad did not answer in 30 s".into()) }
+            self.0.call(ty, msg).await
+        }) } }
         let old = || std::sync::Mutex::new(json!({"tb": {"title": "Old"}, "ps": {"page_size": "PS_A4", "orientation": "PO_LANDSCAPE"}, "nc": []}));
         let ops = json!({"check": false, "ops": [{"title_block": {"title": "New"}}, {"page_settings": "A3"}, {"netclass": {"name": "HV", "clearance": 0.5}}]});
         let out = run(&Doc(old(), false), "/p/b.kicad_pcb", &ops).await.unwrap();
@@ -4846,6 +4855,10 @@ mod tests {
         let out = run(&Doc(old(), true), "/p/b.kicad_pcb", &ops).await.unwrap();
         assert!(out["results"].as_array().unwrap().iter().all(|r| r["warnings"].is_null()), "{out}");
         assert_eq!(out["results"][0]["title_block"]["title"], "New");
+        for op in [json!({"title_block": {"title": "New"}}), json!({"page_settings": "A3"}), json!({"netclass": {"name": "HV", "clearance": 0.5}})] {
+            let out = run(&Deaf(Doc(old(), true), false.into()), "/p/b.kicad_pcb", &json!({"check": false, "ops": [op]})).await.unwrap();
+            let w = out["results"][0]["warnings"].as_array().unwrap(); assert!(w.len() == 1 && w[0].as_str().unwrap().contains("not confirmed"), "{out}");
+        }
     }
     #[tokio::test] async fn split_recovery_waits_for_confirmed_rollback_before_refill() {
         struct RefuseDrop(Fake);

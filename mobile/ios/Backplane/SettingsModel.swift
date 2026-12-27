@@ -451,6 +451,12 @@ let bloodPollSlowMs = 1_500
 let bloodPollFastWindowMs = 5_000
 let bloodWaitTimeoutMs = 60_000
 
+/// True when a hub-supplied row is itself in progress (downloading/unpacking or switching without buttons).
+func bloodNeedsPoll(_ offer: BloodOffer?) -> Bool {
+    guard let offer else { return false }
+    return offer.running || (!offer.active && offer.buttons.isEmpty)
+}
+
 /// Pure keep / wait / drop decision for the Settings -> Labs KiCad Blood row.
 /// `elapsedMs` is time spent in a non-running gap while waiting for `pending` to settle.
 func reconcileBloodOffer(
@@ -463,9 +469,17 @@ func reconcileBloodOffer(
         guard let incoming else {
             return BloodRowState(shown: nil, keepPolling: false, settled: true, nextDelayMs: 0)
         }
-        return incoming.running
-            ? BloodRowState(shown: incoming, keepPolling: true, settled: false, nextDelayMs: bloodPollSlowMs)
-            : BloodRowState(shown: incoming, keepPolling: false, settled: true, nextDelayMs: 0)
+        if incoming.running {
+            return BloodRowState(shown: incoming, keepPolling: true, settled: false, nextDelayMs: bloodPollSlowMs)
+        }
+        if !incoming.active && incoming.buttons.isEmpty {
+            if elapsedMs >= bloodWaitTimeoutMs {
+                return BloodRowState(shown: incoming, keepPolling: false, settled: true, nextDelayMs: 0)
+            }
+            let delay = elapsedMs < bloodPollFastWindowMs ? bloodPollFastMs : bloodPollSlowMs
+            return BloodRowState(shown: incoming, keepPolling: true, settled: false, nextDelayMs: delay)
+        }
+        return BloodRowState(shown: incoming, keepPolling: false, settled: true, nextDelayMs: 0)
     }
     if let incoming, incoming.running {
         return BloodRowState(shown: incoming, keepPolling: true, settled: false, nextDelayMs: bloodPollSlowMs)

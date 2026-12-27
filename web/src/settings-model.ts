@@ -762,10 +762,11 @@ export function bloodRefresh(next: BloodOffer | null | undefined, pending: Blood
   if (next?.running) {
     return { view: next, pending: { previous: next, active: true, since: now }, delay: 1500 };
   }
+  // Labs may first open while the hub is switching back to regular KiCad.
+  const switching = !!next && !next.active && !next.buttons.length;
+  if (switching && !pending) pending = { previous: next, active: false, since: now };
   if (pending && now - pending.since < 60_000) {
     const retry = next?.buttons[0]?.action === "kicad-blood-ask" && next.note !== pending.previous.note;
-    // "Switching to ...": no button and not active, the regular KiCad is still being found.
-    const switching = !!next && !next.active && !next.buttons.length;
     if (!retry && (!next || switching || !!next.active !== pending.active)) {
       return { view: switching ? next : pending.previous, pending, delay: now - pending.since < 5000 ? 400 : 1500 };
     }

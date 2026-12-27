@@ -421,9 +421,10 @@ mod tests {
     }
 
     #[test] fn a_feed_pin_never_switches_between_regular_and_blood_and_picks_its_own_launcher() {
+        // 18.99: a Blood runtime newer than any compiled pin of this line
         let blood_doc = open(&seal(&body(5, 2_000_000_000, serde_json::json!({
-            "linux-x86_64": entry("linux-x86_64", "10.99.0-bp.18.1"),
-            "windows-x86_64": entry("windows-x86_64", "10.99.0-bp.18.1"),
+            "linux-x86_64": entry("linux-x86_64", "10.99.0-bp.18.99"),
+            "windows-x86_64": entry("windows-x86_64", "10.99.0-bp.18.99"),
         })), &pair(3), "k1"), &keys()).unwrap();
         // Regular compiled pin refuses a Blood feed pin
         assert_eq!(choose(&blood_doc, &install::LINUX, "0.18.0", NOW, ""), None);

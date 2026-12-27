@@ -144,6 +144,38 @@ class SettingsModelTest {
             BloodRowState(shown = preInstall, keepPolling = true, settled = false, nextDelayMs = BLOOD_POLL_FAST_MS),
             reconcileBloodOffer(preInstall, incoming = preInstall, pending = BloodPending.INSTALL, elapsedMs = 400L),
         )
+
+        // 5. Labs opened mid-switch (pending == NONE): inactive row without buttons ("Switching to...") keeps polling up to 60s.
+        val switching = prevBlood.copy(
+            active = false,
+            running = false,
+            note = "Switching to Backplane KiCad 10.99.0-bp.17.3…",
+            buttons = emptyList(),
+        )
+        assertEquals(true, bloodNeedsPoll(switching))
+        assertEquals(false, bloodNeedsPoll(prevBlood.copy(active = true, buttons = emptyList())))
+        assertEquals(false, bloodNeedsPoll(legacyReady))
+        assertEquals(
+            BloodRowState(shown = switching, keepPolling = true, settled = false, nextDelayMs = BLOOD_POLL_FAST_MS),
+            reconcileBloodOffer(previous = null, incoming = switching, pending = BloodPending.NONE, elapsedMs = 0L),
+        )
+        assertEquals(
+            BloodRowState(shown = switching, keepPolling = true, settled = false, nextDelayMs = BLOOD_POLL_SLOW_MS),
+            reconcileBloodOffer(previous = switching, incoming = switching, pending = BloodPending.NONE, elapsedMs = 6_000L),
+        )
+        assertEquals(
+            BloodRowState(shown = switching, keepPolling = false, settled = true, nextDelayMs = 0L),
+            reconcileBloodOffer(previous = switching, incoming = switching, pending = BloodPending.NONE, elapsedMs = BLOOD_WAIT_TIMEOUT_MS),
+        )
+        assertEquals(
+            BloodRowState(shown = legacyReady, keepPolling = false, settled = true, nextDelayMs = 0L),
+            reconcileBloodOffer(previous = switching, incoming = legacyReady, pending = BloodPending.NONE, elapsedMs = 800L),
+        )
+        val activeNoButtons = prevBlood.copy(active = true, buttons = emptyList())
+        assertEquals(
+            BloodRowState(shown = activeNoButtons, keepPolling = false, settled = true, nextDelayMs = 0L),
+            reconcileBloodOffer(previous = null, incoming = activeNoButtons, pending = BloodPending.NONE, elapsedMs = 0L),
+        )
     }
 
     /** Notifications: the hub's rows without a control of the phone's own, and none that has one (no doubles). */

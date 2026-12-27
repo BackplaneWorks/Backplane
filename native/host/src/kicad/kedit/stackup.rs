@@ -640,13 +640,15 @@ pub(super) async fn run(c: &dyn Call, doc: &Value, arg: &Value, write_started: &
                 Err(e) => return Err(e),
             };
             // What the board has now, asked again: the update's own reply can echo the request. A reply is taken only where the board cannot be asked.
+            let mut unasked = None;
             let after = match c.call(&format!("{B}GetBoardStackup"), json!({"board": doc})).await.and_then(|r| Stackup::from_ipc(&r)) {
                 Ok(s) => s,
                 Err(e) if resize => return Err(e),
-                Err(_) => Stackup::from_ipc(&resp)?,
+                Err(e) => { unasked = Some(e); Stackup::from_ipc(&resp)? }
             };
             if after.copper.len() != n { return Err(format!("requested {n} copper layers, but the open board's stackup has {}", after.copper.len())) }
             let mut out = changed(&before, &after, arg);
+            if let Some(e) = unasked { out["warnings"] = json!([super::attrs::unconfirmed("the stackup", &e)]) }
             if after.to_json() != want.to_json() { out["differs"] = json!("KiCad kept some values differently from what was asked: `stackup` is what the board has now") }
             Ok(out)
         }

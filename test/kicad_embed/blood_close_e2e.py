@@ -6,7 +6,7 @@
 FOOTPRINT is a part of the first project's board, which the person turns. SHEET is a sub-sheet of the second project that nobody opens: an
 agent writes a text on it and does not save. Then the window is closed (or the Desktop is sent SIGTERM), and the question is answered.
 With KiCad's demos: ecc83/ecc83-pp.kicad_pro R1 video/video.kicad_pro graphic.kicad_sch"""
-import ctypes, os, re, signal, subprocess, sys, tempfile, threading, time
+import ctypes, json, os, re, signal, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
 from PIL import Image
@@ -16,6 +16,7 @@ from blood_edit_e2e import Hub, check, failed, remove_scratch
 from blood_refill_e2e import blocks
 
 # x: the window is closed; term: SIGTERM; away: another page is shown first; ro, rw: the folder takes no save, and takes it again
+# theirs: another program writes the board; keep: the person presses Keep yours; undo: they undo their own edit
 # busy: quit, while the Desktop does nothing for 5 s
 # quit: Quit in the hub's tray menu; hub-runs: that quit was dropped; hub-ended: it was not; turn: an agent starts to work; worked: undisturbed
 CASES = {
@@ -23,6 +24,12 @@ CASES = {
     "discard": ("person", "x asked discard ended kept"),
     "read-only": ("person", "ro x asked save asked kept rw save ended saved"),
     "away": ("person", "away x asked save ended saved"),
+    # the engine's list calls the board unchanged, but the file is the other program's
+    "keep-yours": ("person", "theirs keep undo x asked kept save ended saved"),
+    "keep-yours-discard": ("person", "theirs keep undo x asked discard ended kept"),
+    # the person has not answered in the editor's bar: Save all says so, and writes nothing
+    "unanswered": ("person", "theirs x asked save waits asked kept cancel runs keep x asked save ended saved"),
+    "unanswered-undone": ("person", "theirs undo x asked save waits asked kept discard ended kept"),
     "term": ("person", "term asked cancel runs term asked term ended kept"),
     "agent": ("agent", "x asked kept save ended saved"),
     "agent-away": ("agent", "away x asked save ended saved"),
@@ -54,12 +61,13 @@ class Mouse:
             self.x.XFlush(self.d)
             time.sleep(0.05)
 
-    def key(self, name):
-        code = self.x.XKeysymToKeycode(self.d, ctypes.c_ulong(self.x.XStringToKeysym(name.encode())))
-        for down in (1, 0):
-            self.t.XTestFakeKeyEvent(self.d, code, down, 0)
-            self.x.XFlush(self.d)
-            time.sleep(0.05)
+    def key(self, *names):
+        codes = [self.x.XKeysymToKeycode(self.d, ctypes.c_ulong(self.x.XStringToKeysym(n.encode()))) for n in names]
+        for down, order in ((1, codes), (0, codes[::-1])):
+            for code in order:
+                self.t.XTestFakeKeyEvent(self.d, code, down, 0)
+                self.x.XFlush(self.d)
+                time.sleep(0.05)
 
 
 def until(what, wait):
@@ -126,10 +134,20 @@ def question(desk, wait=20):
         time.sleep(0.3)
 
 
+def keep_yours(desk):
+    """The button in the editor's bar "This file changed on disk", which has an amber edge. A strip above may move it down."""
+    def edge():
+        desk.picture("bar.png")
+        im = Image.open(desk.out / "bar.png").convert("RGB")
+        return next((y for y in range(150, 420) if (c := im.getpixel((1150, y)))[0] > 200 and c[1] > 150 and c[2] < 120), None)
+    top = until(edge, 10)
+    return top and (975, top + 52)
+
+
 def run(name, project, thing, other=None):
     who, steps = CASES[name][0], CASES[name][1].split()
     os.environ["BACKPLANE_GPUI_PLACE"] = "1"  # a scripted run does not watch for SIGTERM without it
-    out = Path(tempfile.mkdtemp(prefix=f"close-{name}-", dir=os.environ.get("BP_TMP")))
+    out = Path(tempfile.mkdtemp(prefix=f"close-{name[:12]}-", dir=os.environ.get("BP_TMP")))
     copy_project(project, out / project.stem)
     board = out / project.stem / f"{project.stem}.kicad_pcb"
     folder, sch = board.parent, who == "agent"
@@ -220,6 +238,25 @@ def run(name, project, thing, other=None):
                 desk.at("away")
                 desk.go("away")
                 time.sleep(1)
+            elif step == "theirs":
+                text, new = board.read_text(), board.with_suffix(".tmp")
+                note = '\t(gr_text "THEIRS" (at 130 95) (layer "Dwgs.User") (uuid "11111111-2222-4333-8444-555555555555") (effects (font (size 1 1))))\n)\n'
+                new.write_text(text.rstrip()[:-1] + note)
+                new.replace(board)
+                bar = keep_yours(desk)
+                check(f"{name}: the editor says that the file changed", bar)
+                if not bar:
+                    break
+                was = files()
+                check(f"{name}: the file is the other program's", b"THEIRS" in was[board.name])
+            elif step == "keep":
+                mouse.click(*bar)
+                time.sleep(1)
+            elif step == "undo":
+                mouse.click(1150, 660)
+                time.sleep(0.3)
+                mouse.key("Control_L", "z")
+                time.sleep(1.5)
             elif step in ("ro", "rw"):
                 folder.chmod(0o500 if step == "ro" else 0o700)
                 for f in folder.glob("*.kicad_*"):
@@ -236,6 +273,11 @@ def run(name, project, thing, other=None):
                 mouse.click(middle, bottom - 26 - 28 * BUTTONS.index(step))
                 until(lambda: answers() > n or app.poll() is not None, 10)
                 time.sleep(1)
+                named = [json.loads(l[9:])["named"] for l in (out / "client.log").read_text(errors="replace").split("\n") if l.startswith('GPUI_LOG {"close_asked"')]
+                check(f"{name}: the question named what is unsaved, and nothing else", named and sorted(Path(n).name for n in named[-1]) == mine, named[-1:])
+            elif step == "waits":
+                said = re.findall(r'^GPUI_LOG ({"close_asked".*)', (out / "client.log").read_text(errors="replace"), re.M)
+                check(f"{name}: it says that the file needs an answer first", f"Changed on disk: {board.name}." in (json.loads(said[-1])["error"] or ""), said[-1:])
             elif step == "ended":
                 until(lambda: app.poll() is not None, 8)
                 check(f"{name}: the Desktop has ended, {time.monotonic() - began:.1f} s", app.poll() is not None)
@@ -244,7 +286,7 @@ def run(name, project, thing, other=None):
             elif step == "kept":
                 check(f"{name}: nothing is written", not wrote(), wrote())
             elif step == "saved":
-                check(f"{name}: what was unsaved is on disk, and nothing else", wrote() == mine and (who == "person" or b"UNOPENED" in sheet.read_bytes()), wrote())
+                check(f"{name}: what was unsaved is on disk, and nothing else", wrote() == mine and (b"THEIRS" not in board.read_bytes() if who == "person" else b"UNOPENED" in sheet.read_bytes()), wrote())
     finally:
         folder.chmod(0o700)
         if desk:

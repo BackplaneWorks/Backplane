@@ -24,15 +24,15 @@ pub const LINUX: Package = Package { platform: "linux-x86_64", version: "10.99.0
 pub const LINUX_ARM: Package = Package { platform: "linux-aarch64", version: "", release: "", asset: "", sha256: "PIN-ME", format: "tar.gz", cli: "bin/kicad-cli", size: 0, caps: &[], min_os: &[] };
 pub const MAC: Package = Package { platform: "darwin-arm64", version: "10.99.0-bp.17.3", release: "backplane-kicad-v10.99.0-bp.17.3", asset: "backplane-kicad-darwin-arm64-10.99.0-bp.17.3.tar.gz", sha256: "2754b32f9f99739af60ed0e66f4a096ea7f379004aa5248059a7c6f8db84fa6d", format: "tar.gz", cli: "bin/kicad-cli", size: 1119681963, caps: &[], min_os: &[26, 0] };
 pub const WINDOWS: Package = Package { platform: "windows-x86_64", version: "10.99.0-bp.17.3", release: "backplane-kicad-v10.99.0-bp.17.3", asset: "backplane-kicad-windows-x86_64-10.99.0-bp.17.3.zip", sha256: "ea8d926579529898c7a55d49b5aae3c924566ecee56d8522448025013bc337f4", format: "zip", cli: "bin/kicad-cli.exe", size: 877410300, caps: &[], min_os: &[] };
-// KiCad Blood runtimes (10.99.0-bp.18.0+, source 6aed66a998). Kept beside the regular pins so new installs can choose either line via DEFAULT_BLOOD.
-pub const LINUX_BLOOD: Package = Package { platform: "linux-x86_64", version: "10.99.0-bp.18.0", release: "backplane-kicad-v10.99.0-bp.18.0", asset: "backplane-kicad-linux-x86_64-10.99.0-bp.18.0.tar.gz", sha256: "6c38bd33cf8823961334ca92735766b364b4a52ab9f71da02f65f9a0031441c2", format: "tar.gz", cli: "bin/blood-kicad-cli", size: 830154236, caps: &[], min_os: &[] };
-pub const MAC_BLOOD: Package = Package { platform: "darwin-arm64", version: "10.99.0-bp.18.0", release: "backplane-kicad-v10.99.0-bp.18.0", asset: "backplane-kicad-darwin-arm64-10.99.0-bp.18.0.tar.gz", sha256: "d63511d4641c10c1c32f16d0d5af588ce8aa44601cb0a5cbe709bf39b90c9562", format: "tar.gz", cli: "bin/blood-kicad-cli", size: 736708914, caps: &[], min_os: &[15, 0] };
-pub const WINDOWS_BLOOD: Package = Package { platform: "windows-x86_64", version: "10.99.0-bp.18.0", release: "backplane-kicad-v10.99.0-bp.18.0", asset: "backplane-kicad-windows-x86_64-10.99.0-bp.18.0.zip", sha256: "53fe16123530f57d93eec94ad72b40cfcf8d683f1f5382aa398cbf612132c0ba", format: "zip", cli: "bin/blood-kicad-cli.exe", size: 773526248, caps: &[], min_os: &[] };
+// KiCad Blood runtimes (10.99.0-bp.18.0+, now 18.1 from source a12fecb71b). Kept beside the regular pins so new installs can choose either line via DEFAULT_BLOOD.
+pub const LINUX_BLOOD: Package = Package { platform: "linux-x86_64", version: "10.99.0-bp.18.1", release: "backplane-kicad-v10.99.0-bp.18.1", asset: "backplane-kicad-linux-x86_64-10.99.0-bp.18.1.tar.gz", sha256: "f0351136a22f4f215962e87e5ee961274be4dd2aec1fe5b727194e06d212b604", format: "tar.gz", cli: "bin/blood-kicad-cli", size: 844495682, caps: &[], min_os: &[] };
+pub const MAC_BLOOD: Package = Package { platform: "darwin-arm64", version: "10.99.0-bp.18.1", release: "backplane-kicad-v10.99.0-bp.18.1", asset: "backplane-kicad-darwin-arm64-10.99.0-bp.18.1.tar.gz", sha256: "a8c8984aeb86b238e3270115c1d82b2edfbf699da6f223b50d3a001bc734b0eb", format: "tar.gz", cli: "bin/blood-kicad-cli", size: 756832518, caps: &[], min_os: &[15, 0] };
+pub const WINDOWS_BLOOD: Package = Package { platform: "windows-x86_64", version: "10.99.0-bp.18.1", release: "backplane-kicad-v10.99.0-bp.18.1", asset: "backplane-kicad-windows-x86_64-10.99.0-bp.18.1.zip", sha256: "5f2f5998bb145a477987b356258e9d6164b341b909e3d58b6b3766338a721530", format: "zip", cli: "bin/blood-kicad-cli.exe", size: 787636453, caps: &[], min_os: &[] };
 /// Whether Settings > Labs offers to download and install experimental KiCad Blood (18.0+) and `kicad.install` accepts it.
 /// False stops new downloads of it; whoever has it keeps it.
 /// "Use KiCad Blood" and "Go back" depend only on what is on disk.
 pub const OFFER_BLOOD: bool = true;
-/// Whether a new install gets KiCad Blood (18.0+) by default; false keeps regular KiCad (17.x) for new installs while 18.0 stays opt-in under Settings > Labs.
+/// Whether a new install gets KiCad Blood (18.0+) by default; false keeps regular KiCad (17.x) for new installs while Blood stays opt-in under Settings > Labs.
 pub const DEFAULT_BLOOD: bool = false;
 const _: () = assert!(!DEFAULT_BLOOD || OFFER_BLOOD, "DEFAULT_BLOOD requires OFFER_BLOOD");
 /// A package's download in words: "about 1.1 GB", "about 980 MB"; "about 1 GB" while its size is not known (a placeholder pin).
@@ -1159,9 +1159,9 @@ mod tests {
         assert!(refusal(&k17.cli, "ok", "10.99.0-bp.17.3", true, false, target_17).is_some());
         // Stale offered version -> rejected, never falls back to Blood
         assert!(resolve_install_target(false, false, Some("10.99.0-bp.13.6"), Some(&LINUX), Some(&LINUX_BLOOD), true).is_err());
-        // OFFER_BLOOD = false refuses an explicit 18.0 request; OFFER_BLOOD = true accepts it
-        assert!(resolve_install_target(false, false, Some("10.99.0-bp.18.0"), Some(&LINUX), Some(&LINUX_BLOOD), false).is_err());
-        assert_eq!(resolve_install_target(false, false, Some("10.99.0-bp.18.0"), Some(&LINUX), Some(&LINUX_BLOOD), true), Ok(Some(&LINUX_BLOOD)));
+        // OFFER_BLOOD = false refuses an explicit request for the pinned Blood; OFFER_BLOOD = true accepts it
+        assert!(resolve_install_target(false, false, Some(LINUX_BLOOD.version), Some(&LINUX), Some(&LINUX_BLOOD), false).is_err());
+        assert_eq!(resolve_install_target(false, false, Some(LINUX_BLOOD.version), Some(&LINUX), Some(&LINUX_BLOOD), true), Ok(Some(&LINUX_BLOOD)));
         // Blood 18.0 -> Blood 18.1 stays automatic even when regular is default and OFFER_BLOOD is false; Blood 18.0 -> regular 17.3 NEVER happens
         assert_eq!(resolve_install_target(true, true, None, Some(&LINUX), Some(&LINUX_BLOOD), false), Ok(Some(&LINUX_BLOOD)));
         let b18_dir = parent.join("10.99.0-bp.18.0");

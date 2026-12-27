@@ -15,6 +15,7 @@ studio-smoke = []
 kicad-blood-sys = { path = "kicad-blood-sys" }
 anyhow = "1"
 base64 = "0.22"
+flate2 = "1"
 tempfile = "3"
 async-channel = "2"
 log = "0.4"

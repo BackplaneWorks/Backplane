@@ -8,7 +8,7 @@ use gpui::{AppContext, Context, Entity, IntoElement, Render, Styled, Window, div
 use kicad_blood_gpui::{
     editors::{
         keymap::Command,
-        pane::{KicadBloodPane, Options},
+        pane::{KicadBloodPane, Options, comment::CommentKey, graphics::GraphicsNotice},
     },
     ui::EditorMode,
 };
@@ -375,11 +375,22 @@ pub(super) fn acquire(
     } else {
         window.blur();
     }
-    let view = cx.new(|_| KicadBloodEmbedView {
-        pane,
-        project: project.clone(),
-        current: kind.into(),
-        opened: vec![kind.into()],
+    let view = cx.new(|cx| {
+        cx.subscribe(&pane, |_, _, key: &CommentKey, cx| cx.emit(Told::Comment(frame_of(&key.document))))
+            .detach();
+        // Told once, with the first frame.
+        cx.subscribe(&pane, |view: &mut KicadBloodEmbedView, _, n: &GraphicsNotice, cx| {
+            view.notice = Some(super::kicad_pane::notice_words(&n.title, &n.detail));
+            cx.emit(Told::Notice);
+        })
+        .detach();
+        KicadBloodEmbedView {
+            pane,
+            project: project.clone(),
+            current: kind.into(),
+            opened: vec![kind.into()],
+            notice: None,
+        }
     });
     cx.default_global::<Editors>()
         .0
@@ -387,11 +398,31 @@ pub(super) fn acquire(
     view
 }
 
+/// What the editor tells the pane that shows it.
+pub(super) enum Told {
+    /// Its comment key was pressed, in this frame.
+    Comment(&'static str),
+    /// `notice` is new.
+    Notice,
+}
+impl gpui::EventEmitter<Told> for KicadBloodEmbedView {}
+
+/// The hub's name for the editor of a document.
+fn frame_of(document: &Path) -> &'static str {
+    if document.extension().is_some_and(|e| e == "kicad_sch") {
+        "SCH" // i18n-ok: the hub's name for an editor
+    } else {
+        "PCB" // i18n-ok: the hub's name for an editor
+    }
+}
+
 pub struct KicadBloodEmbedView {
     pane: Entity<KicadBloodPane>,
     project: PathBuf,
     current: String,
     opened: Vec<String>,
+    /// What draws it instead of a graphics card, until the person dismisses it.
+    pub(super) notice: Option<String>,
 }
 
 impl KicadBloodEmbedView {

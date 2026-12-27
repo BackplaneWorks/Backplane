@@ -1273,6 +1273,8 @@ fn apply_common_text_attrs(
     Ok(())
 }
 
+/// The warning for a setting KiCad accepted and could not be asked about afterwards.
+pub fn unconfirmed(label: &str, why: &str) -> String { format!("{label}: not confirmed. KiCad accepted the edit but could not be asked for it again ({why})") }
 /// The values an update was to change (`was` to `want`) that `got`, the item KiCad answered, still has as they were: "path (still old)".
 /// A value KiCad wrote its own way (rounded, snapped) differs from both and is not one of these.
 pub fn unkept(was: &Value, want: &Value, got: &Value, path: &str, out: &mut Vec<String>) {
