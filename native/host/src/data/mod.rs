@@ -1848,7 +1848,7 @@ pub(super) fn sidebar_sections_cached_at(hub: &Arc<Hub>, p: &Value, now: u64) ->
             let mut lazy_deferred: Option<Vec<Option<usize>>> = None;
             if pre_merged.is_none() {
                 if use_lazy {
-                    let (r, d) = cm_arc.hydrate_lazy(st, far);
+                    let (r, d) = cm_arc.hydrate_lazy_all(st, far);
                     owned_rows = r;
                     lazy_deferred = Some(d);
                 } else {
@@ -1861,8 +1861,9 @@ pub(super) fn sidebar_sections_cached_at(hub: &Arc<Hub>, p: &Value, now: u64) ->
             let groups_was_cached = cached_groups_hit.is_some();
             let (sections, jump, groups_to, built_chats_val, page_opt) = if pick.is_empty() {
                 if let Some(ref def) = lazy_deferred {
-                    crate::present::sections::build_and_jump_cached_with_page_lazy(
+                    crate::present::sections::build_and_jump_cached_with_page_lazy_far(
                         st,
+                        far,
                         &mut owned_rows,
                         crate::present::sections::LazySource { cm: &cm_arc, deferred: def },
                         &Value::Null,

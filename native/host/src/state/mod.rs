@@ -699,6 +699,14 @@ pub(crate) fn setting_affects_sidebar(k: &str) -> bool {
         "update.",
         "onboard.",
         "work.deadline.",
+        "launch.n.",
+        "autosettle.report.",
+        "autosettle.delivery.",
+        "work.last.",
+        "ask.last.",
+        "restore.ask.",
+        "wt.again.",
+        "far.launched.",
     ];
     !NON_SIDEBAR_PREFIXES.iter().any(|p| k.starts_with(p))
 }
@@ -1280,7 +1288,7 @@ impl State {
                         _ => {}
                     }
                     if let Some(tid) = k.strip_prefix("thread.parent.")
-                        .or_else(|| k.strip_prefix("launch.").filter(|r| !r.starts_with("input.")))
+                        .or_else(|| k.strip_prefix("launch.").filter(|r| !r.starts_with("input.") && !r.starts_with("n.")))
                     {
                         settle_sync.push(tid.to_string());
                     }
@@ -1445,7 +1453,7 @@ impl State {
         } else if let Some(tid) = k.strip_prefix("autosettle.seed.")
             .or_else(|| k.strip_prefix("autosettle.audience."))
             .or_else(|| thread_parent_tid)
-            .or_else(|| k.strip_prefix("launch.").filter(|r| !r.starts_with("input.")))
+            .or_else(|| k.strip_prefix("launch.").filter(|r| !r.starts_with("input.") && !r.starts_with("n.")))
         {
             self.sync_settle_cand(tid);
         }
@@ -1527,7 +1535,7 @@ impl State {
                     .or(summary_tid)
                     .or(autosettle_tid)
                     .or(mail_private_th)
-                    .or_else(|| k.strip_prefix("launch."))
+                    .or_else(|| k.strip_prefix("launch.").filter(|r| !r.starts_with("input.") && !r.starts_with("n.")))
                     .or_else(|| k.strip_prefix("todos."))
                     .or_else(|| k.strip_prefix("order.state."))
                 {
@@ -2823,8 +2831,30 @@ mod tests {
 
         // 1. work.deadline.* never affects sidebar, jump, or chats
         let (sr, jr, cr) = (s.sidebar_rev, s.jump_rev, s.chats_rev);
-        s.apply(&serde_json::json!({"$":"SettingSet","key":"work.deadline.t1.w1","value":"1700000000","at":20}));
-        assert_eq!((s.sidebar_rev, s.jump_rev, s.chats_rev), (sr, jr, cr), "work.deadline.* must not bump sidebar/jump/chats rev");
+        let gr = s.proj_sidebar_global_rev;
+        let pr = s.proj_sidebar_rev("p1");
+        for (k, v) in [
+            ("work.deadline.t1.w1", "1700000000"),
+            ("launch.n.t1", "3"),
+            ("autosettle.report.t1", "1700000001"),
+            ("autosettle.delivery.t1\tperson", "1700000002"),
+            ("work.last.t1", "w1"),
+            ("ask.last.t1", "a1"),
+            ("restore.ask.t1", "1"),
+            ("wt.again.t1", "1"),
+            ("far.launched.t1", "1"),
+        ] {
+            s.apply(&serde_json::json!({"$":"SettingSet","key":k,"value":v,"at":20}));
+            assert_eq!(
+                (s.sidebar_rev, s.jump_rev, s.chats_rev, s.proj_sidebar_global_rev, s.proj_sidebar_rev("p1")),
+                (sr, jr, cr, gr, pr),
+                "{k} must not bump sidebar/jump/chats/proj_sidebar revs"
+            );
+        }
+        // Real `launch.<tid>` bumps ONLY that thread's project rev, never `proj_sidebar_global_rev`.
+        s.apply(&serde_json::json!({"$":"SettingSet","key":"launch.t1","value":"1bot","at":20}));
+        assert_eq!(s.proj_sidebar_global_rev, gr, "launch.<tid> must not bump proj_sidebar_global_rev");
+        assert_ne!(s.proj_sidebar_rev("p1"), pr, "launch.<tid> must bump its project's proj_sidebar_rev");
 
         // 2. provider.resume.<tid>: clearing an absent key (TurnChanged running pattern) or refreshing non-empty -> non-empty
         //    must NOT bump sidebar_rev/jump_rev; real empty <-> non-empty transitions on visible threads MUST bump both.

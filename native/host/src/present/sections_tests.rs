@@ -1275,7 +1275,7 @@ fn a_facts_cache_changed_after_the_look_never_empties_a_project() {
     let _guard = proj_row_cache_test_lock();
     set_proj_row_cache_disabled(false);
     fn another_key() {
-        let key = ProjFactsScopeKey { st_ptr: 1, state_id: u64::MAX, proj_sidebar_global_rev: 0, every: false };
+        let key = ProjFactsScopeKey { st_ptr: 1, state_id: u64::MAX, proj_sidebar_global_rev: 0, far: Vec::new(), every: false };
         *proj_facts_cache().lock().unwrap() = Some(ProjFactsCacheScope { key, rows: Default::default() });
     }
     fn full_and_cleared() { if let Some(sc) = proj_facts_cache().lock().unwrap().as_mut() { sc.rows.clear() } }
@@ -1611,6 +1611,167 @@ fn sections_15k_scale_proj_facts_cache_parity_and_bench() {
         ref_ms / warm_ms.max(0.01),
         ref_ms / one_ms.max(0.01),
     );
+    clear_proj_row_cache();
+}
+
+#[test]
+fn paired_project_lazy_facts_and_row_cache_exact_parity_and_bench() {
+    use std::time::Instant;
+    let _guard = proj_row_cache_test_lock();
+    let now = 1_800_000_000u64;
+
+    // Local hub: 111 projects, 14,710 threads (Backplane = p000 has 2,500 local threads + paired on 2 peers).
+    let mut st = State::new();
+    for p in 0..111usize {
+        let pid = format!("p{p:03}");
+        let title = if p == 0 { "Backplane".to_string() } else { format!("Proj {p:03}") };
+        st.apply(&json!({"$":"ProjectCreated","id":pid,"title":title,"root":format!("/repo/{pid}"),"at":now - 10_000_000}));
+    }
+    let mut tid_n = 0usize;
+    for p in 0..111usize {
+        let pid = format!("p{p:03}");
+        let n_th = if p == 0 { 2_500 } else { 111 };
+        for j in 0..n_th {
+            let tid = format!("t{tid_n:05}");
+            tid_n += 1;
+            let at = now - 60 - (j as u64) * 300;
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Task {tid}"),"at":at}));
+            if j == 0 && p < 3 {
+                st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"running","at":at + 1}));
+            } else {
+                st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"completed","at":at + 1}));
+                if j >= 5 {
+                    st.apply(&json!({"$":"ThreadSettled","id":tid,"at":at + 2}));
+                }
+            }
+        }
+    }
+
+    // Two paired peers: peer1 shares p000 ("Backplane") + p001 + has remote-only p_rem.
+    // peer2 shares p000 ("Backplane") with a running remote thread.
+    let mut far1 = State::new();
+    far1.apply(&json!({"$":"ProjectCreated","id":"l1~p000","title":"Backplane","root":"/win/p000","at":now - 10_000_000}));
+    far1.apply(&json!({"$":"ProjectCreated","id":"l1~p001","title":"Proj 001","root":"/win/p001","at":now - 10_000_000}));
+    far1.apply(&json!({"$":"ProjectCreated","id":"l1~prem","title":"WinOnly","root":"/win/prem","at":now - 10_000_000}));
+    for j in 0..12usize {
+        let tid = format!("l1~rt{j:02}");
+        let at = now - 30 - (j as u64) * 120;
+        far1.apply(&json!({"$":"ThreadCreated","id":tid,"project":"l1~p000","title":format!("Win task {j}"),"at":at}));
+        if j == 0 {
+            far1.apply(&json!({"$":"TurnChanged","thread":tid,"state":"running","at":at + 1}));
+        } else {
+            far1.apply(&json!({"$":"TurnChanged","thread":tid,"state":"completed","at":at + 1}));
+        }
+    }
+    far1.apply(&json!({"$":"ThreadCreated","id":"l1~rem0","project":"l1~prem","title":"Win only work","at":now - 20}));
+    far1.apply(&json!({"$":"TurnChanged","thread":"l1~rem0","state":"running","at":now - 19}));
+
+    let mut far2 = State::new();
+    far2.apply(&json!({"$":"ProjectCreated","id":"l2~p000","title":"Backplane","root":"/mac/p000","at":now - 10_000_000}));
+    far2.apply(&json!({"$":"ThreadCreated","id":"l2~rt00","project":"l2~p000","title":"Mac build","at":now - 15}));
+    far2.apply(&json!({"$":"TurnChanged","thread":"l2~rt00","state":"running","at":now - 14}));
+
+    let far: Vec<(String, &State)> = vec![("win01".into(), &far1), ("mac01".into(), &far2)];
+    let origin_fn = |id: &str| -> String {
+        if id.ends_with("~p000") { "https://example.com/org/p000".into() }
+        else if id.ends_with("~p001") { "https://example.com/org/p001".into() }
+        else { String::new() }
+    };
+    let local_origin = |root: &str| -> String {
+        if root.ends_with("/p000") { "https://example.com/org/p000".into() }
+        else if root.ends_with("/p001") { "https://example.com/org/p001".into() }
+        else { String::new() }
+    };
+    let merged = crate::present::merged::merged_projects_in(
+        &st, &far, &|_| false, &origin_fn, &|_| String::new(), "desk", &[], &local_origin, &|_| String::new(),
+    );
+    let cm = crate::present::merged::CachedMerged::from_merged(&merged, &st, &far);
+    let open: HashSet<String> = HashSet::new();
+    let c = Ctx { hub: "local", now, query: "", open: &open, selected: "t00000" };
+
+    // 1. Uncached reference
+    set_proj_row_cache_disabled(true);
+    let t_ref = Instant::now();
+    let rows_ref = cm.hydrate(&st, &far);
+    let (sec_ref, jump_ref, groups_ref, _, _) =
+        build_and_jump_cached_with_page(&st, &rows_ref, &Value::Null, &c, None, None, None, None);
+    let ref_ms = t_ref.elapsed().as_secs_f64() * 1000.0;
+
+    // 2. Cold build with hydrate_lazy_all + build_and_jump_cached_with_page_lazy_far
+    set_proj_row_cache_disabled(false);
+    clear_proj_row_cache();
+    let (mut rows_c1, def_c1) = cm.hydrate_lazy_all(&st, &far);
+    assert!(def_c1.iter().all(|d| d.is_some()), "all unchanged local + paired projects should defer on hydrate_lazy_all");
+    let (sec_c1, jump_c1, groups_c1, _, _) = build_and_jump_cached_with_page_lazy_far(
+        &st, &far, &mut rows_c1, LazySource { cm: &cm, deferred: &def_c1 }, &Value::Null, &c, None, None, None, None,
+    );
+    assert_eq!(sec_c1, sec_ref, "paired cold sections parity mismatch");
+    assert_eq!(jump_c1, jump_ref, "paired cold jump parity mismatch");
+    assert_eq!(groups_c1, groups_ref, "paired cold groups parity mismatch");
+
+    // 3. Second call warms ProjRowCache (2-hit admission) and hits ProjFactsCache for paired projects!
+    let (mut rows_c2, def_c2) = cm.hydrate_lazy_all(&st, &far);
+    let (sec_c2, jump_c2, groups_c2, _, _) = build_and_jump_cached_with_page_lazy_far(
+        &st, &far, &mut rows_c2, LazySource { cm: &cm, deferred: &def_c2 }, &Value::Null, &c, None, None, None, None,
+    );
+    assert!(rows_c2.iter().all(|p| p.threads.is_empty()), "paired Backplane + all projects must stay unhydrated on ProjFactsCache hit");
+    assert_eq!(sec_c2, sec_ref, "paired warm-1 sections parity mismatch");
+    assert_eq!(jump_c2, jump_ref, "paired warm-1 jump parity mismatch");
+    assert_eq!(groups_c2, groups_ref, "paired warm-1 groups parity mismatch");
+
+    // 4. After launch.n.* + autosettle.report.*: proj_sidebar_global_rev stays unchanged -> 100% warm hit!
+    let g_before = st.proj_sidebar_global_rev;
+    st.apply(&json!({"$":"SettingSet","key":"launch.n.t00001","value":"2","at":now}));
+    st.apply(&json!({"$":"SettingSet","key":"autosettle.report.t00001","value":now.to_string(),"at":now}));
+    assert_eq!(st.proj_sidebar_global_rev, g_before, "launch.n.* and autosettle.report.* must not wipe proj_sidebar_global_rev");
+
+    let t_warm = Instant::now();
+    let (mut rows_w, def_w) = cm.hydrate_lazy_all(&st, &far);
+    let (sec_w, jump_w, groups_w, _, _) = build_and_jump_cached_with_page_lazy_far(
+        &st, &far, &mut rows_w, LazySource { cm: &cm, deferred: &def_w }, &Value::Null, &c, None, None, None, None,
+    );
+    let warm_ms = t_warm.elapsed().as_secs_f64() * 1000.0;
+    assert!(rows_w.iter().all(|p| p.threads.is_empty()), "paired projects must stay deferred after launch.n/autosettle.report");
+    assert_eq!(sec_w, sec_ref, "paired warm-2 sections parity mismatch");
+    assert_eq!(jump_w, jump_ref, "paired warm-2 jump parity mismatch");
+    assert_eq!(groups_w, groups_ref, "paired warm-2 groups parity mismatch");
+
+    // 5. Single-project miss on p002: paired Backplane (2,500 threads) stays deferred & cached!
+    st.apply(&json!({"$":"SettingSet","key":"summary.t02615","value":"updated","at":now}));
+    let t_one = Instant::now();
+    let (mut rows_one, def_one) = cm.hydrate_lazy_all(&st, &far);
+    let (sec_one, jump_one, _, _, _) = build_and_jump_cached_with_page_lazy_far(
+        &st, &far, &mut rows_one, LazySource { cm: &cm, deferred: &def_one }, &Value::Null, &c, None, None, None, None,
+    );
+    let one_ms = t_one.elapsed().as_secs_f64() * 1000.0;
+    let bp_row = rows_one.iter().find(|p| p.name == "Backplane").unwrap();
+    assert!(bp_row.threads.is_empty(), "paired Backplane must stay unhydrated when another project changes");
+    set_proj_row_cache_disabled(true);
+    let rows_ref2 = cm.hydrate(&st, &far);
+    let (sec_ref2, jump_ref2, _, _, _) = build_and_jump_cached_with_page(&st, &rows_ref2, &Value::Null, &c, None, None, None, None);
+    assert_eq!(sec_one, sec_ref2, "single-project miss sections parity mismatch");
+    assert_eq!(jump_one, jump_ref2, "single-project miss jump parity mismatch");
+
+    // 6. Time advances past ACTIVE: remote running threads expire via far_valid_until -> cache invalidates cleanly!
+    set_proj_row_cache_disabled(false);
+    let c_late = Ctx { hub: "local", now: now + ACTIVE + 100, query: "", open: &open, selected: "t00000" };
+    let (mut rows_late, def_late) = cm.hydrate_lazy_all(&st, &far);
+    let (sec_late, jump_late, _, _, _) = build_and_jump_cached_with_page_lazy_far(
+        &st, &far, &mut rows_late, LazySource { cm: &cm, deferred: &def_late }, &Value::Null, &c_late, None, None, None, None,
+    );
+    set_proj_row_cache_disabled(true);
+    let rows_late_ref = cm.hydrate(&st, &far);
+    let (sec_late_ref, jump_late_ref, _, _, _) = build_and_jump_cached_with_page(&st, &rows_late_ref, &Value::Null, &c_late, None, None, None, None);
+    assert_eq!(sec_late, sec_late_ref, "far_valid_until expiry sections parity mismatch");
+    assert_eq!(jump_late, jump_late_ref, "far_valid_until expiry jump parity mismatch");
+
+    eprintln!(
+        "[bench paired present.sections+jump 14.7k threads / 111 projs / 2 peers] \
+         uncached={ref_ms:.2}ms | warm_paired={warm_ms:.2}ms ({:.1}x) | other_proj_miss={one_ms:.2}ms ({:.1}x)",
+        ref_ms / warm_ms.max(0.01),
+        ref_ms / one_ms.max(0.01),
+    );
+    set_proj_row_cache_disabled(false);
     clear_proj_row_cache();
 }
 
