@@ -161,6 +161,8 @@ fn use_hub(this: &mut Backplane, prev: &str, new_key: &str, ws: &str, token_file
 fn switch_hub(this: &mut Backplane, prev_key: &str, cx: &mut Context<Backplane>) {
     if this.pair.is_none() {
         if let Some((ws, token_file, paired)) = resolve_target(&this.hubs) {
+            // asked of the hub that is left, before the switch: a terminal on another machine is reached only through it
+            if this.screens.term.remote.is_some() { this.term_hide(cx); }
             let new_key = this.hubs.first().map(|h| h.key.clone()).unwrap_or_default();
             let prev = this.screens.offers.on_home.take().unwrap_or_else(|| prev_key.to_string()); // what is on show is the home hub's while it is in use
             // The panes are only for a choice of the person: on a failover the editors and web pages stay as they are.
@@ -188,6 +190,7 @@ fn restart(this: &mut Backplane, cx: &mut Context<Backplane>) {
     if !crate::closing::free(cx, move |cx| { let _ = me.update(cx, |this, cx| restart(this, cx)); }) { this.status = crate::i18n::trs("Restart Backplane to use the other hub."); cx.notify(); return }
     note("restart", this.hubs.first().map_or("", |h| h.key.as_str()));
     this.screens.drafts.flush(); this.screens.unsent_rooms.flush(); // exec: no quit hook runs
+    this.remote_leave()();
     let e = crate::pairing::relaunch();
     this.status = crate::i18n::tf("gpui.could.not.restart", &[("why", e.to_string().into())]); cx.notify();
 }
