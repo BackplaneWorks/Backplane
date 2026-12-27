@@ -150,7 +150,7 @@ internal fun VoiceSettings(highlightRow: String? = null) {
 /**
  * The hub's rows {label, note, tone, buttons:[{label, action, value, on}], fields:[{name, hint, secret, value}]}, drawn the same for every page that has them (Voice, Machines).
  * A row may carry a code to scan: `qr` (one string of '0'/'1' per module row, '1' dark, no quiet zone) and `qrnote`, the line under it.
- * A press calls [act] with the button's action, value and the texts typed; it returns the name of a typed field to clear, if any.
+ * A press calls [act] with the button's action, value and the texts typed; it returns the names of the typed fields to clear (a space between), if any.
  * [onlyTyped]: [act] gets the boxes the person changed, not the hub's text of the others.
  * The phone's own actions never go to the hub (PageRow.local): `copy` (the value to the clipboard), `share-text` (the share sheet), `open-url` (the browser).
  */
@@ -197,7 +197,7 @@ internal fun PageRows(
                 pressed = label
                 if (!pageLocal(ctx, action, value) && inFlight.start(action, value)) {
                     scope.launch {
-                        try { act(action, value, sent)?.let { typed.remove(it) } }
+                        try { act(action, value, sent)?.split(' ')?.forEach { typed.remove(it) } }
                         finally { inFlight.finish(action, value) }
                     }
                 }

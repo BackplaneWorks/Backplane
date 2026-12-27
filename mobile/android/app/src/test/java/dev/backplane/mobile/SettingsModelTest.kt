@@ -145,4 +145,10 @@ class SettingsModelTest {
             reconcileBloodOffer(preInstall, incoming = preInstall, pending = BloodPending.INSTALL, elapsedMs = 400L),
         )
     }
+
+    /** Notifications: the hub's rows without a control of the phone's own, and none that has one (no doubles). */
+    @Test fun theHubsOtherNotificationRowsAreDrawn() {
+        for ((a, v) in listOf("notify-quiet" to "on", "notify-quiet" to "save", "setting" to "notify.sound=on", "setting" to "notify.quiet.urgent=off")) assertEquals("$a $v", true, PushNotifyLogic.other(a, v))
+        for ((a, v) in listOf("setting" to "notify.needs=on", "setting" to "notify.reminders=off", "notify-mute" to "ab=on", "notify-sound-test" to "", "setting" to "notify.desk.timeout.s=120")) assertEquals("$a $v", false, PushNotifyLogic.other(a, v))
+    }
 }
