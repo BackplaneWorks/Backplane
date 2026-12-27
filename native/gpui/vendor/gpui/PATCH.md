@@ -138,3 +138,5 @@ gpui 0.2.2 (Apache-2.0) vendored without `examples/` (and its `[[example]]` targ
 - `src/platform/windows/window.rs`: `activate` leaves out its simulated Alt press when the window is in front already (upstream: always).
 - `src/elements/list.rs`: `ListState::short_at_top`, off by default: a bottom aligned list with fewer rows than fit starts at the top instead of at the
   bottom, and still follows its end. Only the client's plain room uses it.
+- `src/elements/list.rs`: the wheel handler passes each event's own movement to `scroll` (upstream: the sum since the last paint). `scroll` starts from the live place here, not from the painted
+  one as upstream, so with the sum the second event of a frame counted twice and the third three times.
