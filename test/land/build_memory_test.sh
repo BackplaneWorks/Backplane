@@ -36,7 +36,7 @@ main_first() { q a 13000 3; await +a; q main 16000 0.5 BQ_MAIN=1; sleep 0.7; q c
 older() { ( exec 6> "$d/probe"; flock -n 6; grep -q "FLOCK.*:$(stat -c %i "$d/probe") " /proc/locks ) || { echo "build_memory: older: no lock is listed in /proc/locks here: left out"; return 0; }
   local w=$root/r/.backplane/worktrees/w/native/host; mkdir -p "$w"; printf '#!/bin/sh\nsleep 3\necho -old >> "$BUILD_LOCK_DIR/order"\n' > "$root/cargo-q"; chmod +x "$root/cargo-q"
   ( cd "$w"; BUILD_LOCK_DIR=$d exec flock -n -E 200 -o "$d/slot.0" "$root/cargo-q" test --locked ) & pids+=($!); sleep 0.5
-  q b 13000 0.1; q c 4000 0.1; await -b; is "+c -c -old +b -b"; grep -q 'beside a hub test of w (13.0 GB)' "$d/b.log" || fail "what it is beside is not said"; }
+  q b 13000 0.1; q c 4000 0.1; await -b; is "+c -c -old +b -b"; grep -q 'beside a hub test of w (13.7 GB)' "$d/b.log" || fail "what it is beside is not said"; }
 # and one that cannot be read counts as the heaviest (the process that took the lock is gone); what a dead job left does not count
 unknown() { echo "100 1999999999.5 a dead job" > "$d/job.1"; ( exec 9> "$d/slot.1"; flock -n 9; sleep 3; echo -old >> "$d/order" ) & pids+=($!); sleep 0.5
   q b 9000 0.1; q c 4000 0.1; await -b; is "+c -c -old +b -b"; }
