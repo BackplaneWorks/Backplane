@@ -371,6 +371,21 @@ pub fn diff_range(old: &[PostSig], new: &[PostSig]) -> Option<(std::ops::Range<u
     Some((p..old.len() - s, new.len() - p - s))
 }
 
+/// The board holds the newest posts only, so in a full room each new one drops the oldest. The rows above the reader go first, on their own (the list
+/// then keeps the heights of the others), and the reader stays on the post they read, by its id: as in a thread (`splice_anchored`).
+fn posts_changed(list: &gpui::ListState, old: &[PostSig], new: &[PostSig]) {
+    let gone = new.first().and_then(|n| old.iter().position(|o| o.id == n.id)).unwrap_or(0);
+    if gone > 0 { list.splice(0..gone, 0); }
+    let old = &old[gone..];
+    let Some((range, count)) = diff_range(old, new) else { return };
+    let rows = |sigs: &[PostSig]| sigs.iter().map(|s| serde_json::json!({"id": s.id})).collect::<Vec<Value>>();
+    let top = list.logical_scroll_top();
+    // the person's own post, drawn before the hub had it, and now the hub's row for it: the same post under another id
+    if count == range.len() && range.contains(&top.item_ix) && old[top.item_ix].id.starts_with("local-") { return super::glue::splice_keeping(list, range, count) }
+    let anchor = super::history::capture_anchor(&rows(old), top.item_ix, f32::from(top.offset_in_item));
+    super::glue::splice_anchored(list, range, count, &anchor, &rows(new));
+}
+
 fn highlight_spans(spans: &[Span], mentions: &[String], names: &HashMap<String, String>) -> Vec<Span> {
     let mut out = Vec::with_capacity(spans.len());
     for sp in spans {
@@ -480,8 +495,8 @@ impl Backplane {
         if self.screens.swarm_list_key != room_id {
             self.screens.swarm_list.reset(posts_slice.len());
             self.screens.swarm_list_key = room_id.clone();
-        } else if let Some((range, count)) = diff_range(&self.screens.swarm_post_sigs, &sigs) {
-            super::glue::splice_keeping(&self.screens.swarm_list, range, count);
+        } else {
+            posts_changed(&self.screens.swarm_list, &self.screens.swarm_post_sigs, &sigs);
         }
         self.screens.swarm_post_sigs = sigs;
 
@@ -836,6 +851,32 @@ mod tests {
         claims.insert("p1".into(), "waiting".into());
         let e = post_sigs(&[json!({"id":"p1","text":"hi"}), json!({"id":"p2","text":"there"})], &claims);
         assert_eq!(diff_range(&a, &e), Some((0..1, 1)), "claim change invalidates sig");
+    }
+    #[test] fn a_reader_scrolled_up_stays_on_their_post_when_a_full_room_drops_its_oldest() {
+        let sigs = |r: std::ops::Range<usize>| post_sigs(&r.map(|i| json!({"id": format!("p{i}"), "text": format!("post {i}")})).collect::<Vec<_>>(), &HashMap::new());
+        let at = |l: &gpui::ListState| { let t = l.logical_scroll_top(); (t.item_ix, f32::from(t.offset_in_item)) };
+        let list = |n: usize, top: Option<(usize, f32)>| { let l = gpui::ListState::new(n, gpui::ListAlignment::Bottom, px(100.));
+            if let Some((item_ix, off)) = top { l.scroll_to(gpui::ListOffset { item_ix, offset_in_item: px(off) }); } l };
+        // a full room: one in, one out; then five at once
+        let l = list(200, Some((50, 30.)));
+        posts_changed(&l, &sigs(0..200), &sigs(1..201)); assert_eq!((at(&l), l.item_count()), ((49, 30.), 200));
+        posts_changed(&l, &sigs(1..201), &sigs(6..206)); assert_eq!((at(&l), l.item_count()), ((44, 30.), 200));
+        // a room that is not full; one post in the middle deleted
+        let l = list(9, Some((3, 12.))); posts_changed(&l, &sigs(0..9), &sigs(0..10)); assert_eq!((at(&l), l.item_count()), ((3, 12.), 10));
+        let (old, mut new) = (sigs(0..10), sigs(0..10)); new.remove(1); posts_changed(&l, &old, &new); assert_eq!(at(&l), (2, 12.));
+        // the post being read changes: the place in it is kept
+        let (old, mut new) = (sigs(0..9), sigs(0..9)); new[2].hash ^= 1; let l = list(9, Some((2, 40.))); posts_changed(&l, &old, &new); assert_eq!(at(&l), (2, 40.));
+        // the post being read is the one that goes: the next one is at the top
+        let l = list(200, Some((0, 30.))); posts_changed(&l, &sigs(0..200), &sigs(1..201)); assert_eq!(at(&l), (0, 0.));
+        // at the bottom the list follows
+        let l = list(200, None); posts_changed(&l, &sigs(0..200), &sigs(1..201)); assert_eq!(at(&l).0, l.item_count());
+        let l = list(9, None); posts_changed(&l, &sigs(0..9), &sigs(0..10)); assert_eq!(at(&l).0, 10);
+        // the hub's row takes the place of the person's own post drawn before it: read above it, read inside it, and at the bottom
+        let own = |mut s: Vec<PostSig>| { s.last_mut().unwrap().id = "local-echo-1".into(); s };
+        for top in [Some((3, 12.)), Some((8, 40.)), None] {
+            let l = list(9, top); posts_changed(&l, &own(sigs(0..9)), &sigs(0..9)); assert_eq!((at(&l), l.item_count()), (top.unwrap_or((9, 0.)), 9));
+        }
+        let l = list(200, Some((199, 40.))); posts_changed(&l, &own(sigs(0..200)), &sigs(0..200)); posts_changed(&l, &sigs(0..200), &sigs(1..201)); assert_eq!(at(&l), (198, 40.));
     }
     #[test] fn highlight_mentions_bolds_names_inside_markdown_blocks_and_preserves_code_links() {
         let names: HashMap<String, String> = [("thread:1", "opus"), ("thread:2", "neon")].into_iter().map(|(a, b)| (a.into(), b.into())).collect();
