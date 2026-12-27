@@ -1,7 +1,9 @@
 //! kicad.export10 and the agents' kicad_export10: a project downgraded by kicad-cli into <home>/exports/..., through
 //! hub's guard script (scripts/kexport_guard.sh), with the report's words as consent. The rules are kicad/kexport.rs. A deadline
 //! returns to the caller without signalling the child: the command keeps its .busy folder until it exits.
-use super::git::{proc, Ran};
+#[cfg(not(test))]
+use super::git::proc;
+use super::git::Ran;
 use super::kicad::bj::{self, J};
 use super::kicad::{ipc, kexport as kx, project};
 use super::threadpath;
@@ -10,6 +12,7 @@ use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
 
 const GUARD: &str = include_str!("scripts/kexport_guard.sh");
+#[cfg(not(test))]
 const OPEN: &str = include_str!("scripts/kexport_open.sh");
 const DEADLINE: Duration = Duration::from_secs(600);
 
@@ -83,10 +86,18 @@ fn put(o: J, key: &str, v: J) -> J {
 /// KExport.open: the copy opened in stock KiCad 10 (or the file opener); a hub on a copied log opens nothing
 async fn open(o: J, pro: &str) -> J {
     if crate::copy::on() { return o }
-    let path = o.get_str("path", "").to_string();
-    let file = pro.rsplit(crate::plat::fs::SEPS).next().unwrap_or("project.kicad_pro");
-    let r = within(proc("sh", &["-c", OPEN, "sh", &path, &format!("{path}{file}")], "/", &[])).await;
-    put(o, "openError", J::Str(if r.code == 0 { String::new() } else { bj::trim(&r.out).to_string() }))
+    #[cfg(test)]
+    {
+        let _ = pro;
+        return put(o, "openError", J::Str(String::new()));
+    }
+    #[cfg(not(test))]
+    {
+        let path = o.get_str("path", "").to_string();
+        let file = pro.rsplit(crate::plat::fs::SEPS).next().unwrap_or("project.kicad_pro");
+        let r = within(proc("sh", &["-c", OPEN, "sh", &path, &format!("{path}{file}")], "/", &[])).await;
+        put(o, "openError", J::Str(if r.code == 0 { String::new() } else { bj::trim(&r.out).to_string() }))
+    }
 }
 /// The MCP tool kicad_export10 {path, force} (KExportMcp.run): the result, and whether it is a good answer (done or confirm). Never opens a GUI.
 pub async fn mcp(hub: &Arc<Hub>, path: &str, force: bool) -> (bool, Value) {

@@ -505,33 +505,41 @@ fn open_in_browser(url: &str) {
             return;
         }
     }
-    #[cfg(target_os = "macos")]
-    let mut cmd = {
-        let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, "open");
-        c.arg(url);
-        c
-    };
-    #[cfg(target_os = "linux")]
-    let mut cmd = {
-        let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, "xdg-open");
-        c.arg(url);
-        c
-    };
-    #[cfg(windows)]
-    let mut cmd = {
-        let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, "cmd");
-        c.args(["/C", "start", "", url]);
-        c
-    };
-    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    #[cfg(test)]
     {
         let _ = url;
         return;
     }
-    cmd.stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    let _ = cmd.spawn();
+    #[cfg(not(test))]
+    {
+        #[cfg(target_os = "macos")]
+        let mut cmd = {
+            let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, "open");
+            c.arg(url);
+            c
+        };
+        #[cfg(target_os = "linux")]
+        let mut cmd = {
+            let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, "xdg-open");
+            c.arg(url);
+            c
+        };
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, "cmd");
+            c.args(["/C", "start", "", url]);
+            c
+        };
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+        {
+            let _ = url;
+            return;
+        }
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let _ = cmd.spawn();
+    }
 }
 
 /// `backplane-hub --dump-tray-icons DIR`: writes the exact PNG bytes shipped by the tray backends.

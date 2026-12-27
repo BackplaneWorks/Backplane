@@ -9,9 +9,10 @@ mod presenter; use bp_plat::proc; mod restarting; mod push; mod session; mod set
 
 #[cfg(test)] #[path = "../../winres.rs"] mod winres; #[cfg(test)] mod winres_tests; #[cfg(test)] mod web_dist_tests;
 /// The test program never runs `main`: a shell's soft limit of 1,024 open files (256 on macOS) failed a dozen unrelated tests a run. Raised as the hub does it, before any test.
+/// Also enables `bp_plat::proc`'s test-only process refusals (whose own `cfg!(test)` is false when compiled as a dependency of `backplane-hub`).
 #[cfg(all(test, unix))] #[used]
 #[cfg_attr(target_os = "macos", link_section = "__DATA,__mod_init_func")] #[cfg_attr(not(target_os = "macos"), link_section = ".init_array")]
-static TESTS_RAISE_NOFILE: extern "C" fn() = { extern "C" fn raise() { plat::hub::raise_nofile() } raise };
+static TESTS_RAISE_NOFILE: extern "C" fn() = { extern "C" fn raise() { plat::hub::raise_nofile(); proc::enable_test_mode(); } raise };
 
 use anyhow::{Context, Result};
 use auth::Req;

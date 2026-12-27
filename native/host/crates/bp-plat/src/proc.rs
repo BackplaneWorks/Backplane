@@ -46,25 +46,37 @@ fn in_agents_dir(program: &str, dir: &str) -> bool {
     let real = |x: &str| crate::plat::fs::canonicalize(std::path::Path::new(x)).unwrap_or_else(|_| std::path::PathBuf::from(x));
     let (p, d) = (real(program), real(dir)); p != d && p.starts_with(&d)
 }
+/// Turn on test-only process refusals (`test_refusal`) from another crate's test harness (e.g. `backplane-hub`),
+/// where `cfg!(test)` inside `bp-plat` itself is false.
+static TEST_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn enable_test_mode() { TEST_MODE.store(true, std::sync::atomic::Ordering::Relaxed); }
+fn in_test() -> bool { cfg!(test) || TEST_MODE.load(std::sync::atomic::Ordering::Relaxed) }
+
 fn refusal(kind: Kind, program: &str) -> Option<String> {
     if let (Some(why), Kind::Agent | Kind::PersonTurn) = (PAUSED.get(), kind) { return Some(why.clone()) }
-    if cfg!(test) { if let Some(why) = test_refusal(program, &std::env::temp_dir()) { return Some(why) } }
+    if in_test() { if let Some(why) = test_refusal(program, &std::env::temp_dir()) { return Some(why) } }
     if !copy::on() { return None }
     if kind == Kind::PersonTurn && copy::person_turn_allowed() { return None }
     refusal_with(true, kind, program, std::env::var("BACKPLANE_AGENTS").ok().as_deref())
 }
-/// A test never runs the machine's own Tailscale CLI: its tailnet is the person's (the desktop's gate, a Boat) or a VM's (the Windows gate),
-/// and a real `tailscale` reached from a test acts on it. A program named tailscale (`tailscale`, `tailscale.exe`, any folder, any case) is
-/// refused under test unless it is a stand-in under the temporary folder `tmp`; code that asks Tailscale then sees it unavailable, as on a
-/// machine without it. (bp-winbuild's Tailscale was logged out in the middle of a Windows gate run on 2026-11-20; no hub path to a local
-/// logout was found, and this closes the door to all of them.)
+/// A test never runs the machine's own Tailscale CLI or desktop OS openers/file managers: Tailscale acts on the person's tailnet
+/// (bp-winbuild's Tailscale was logged out during a Windows gate run on 2026-11-20), and real openers (`xdg-open`, `dbus-send`, `open`,
+/// `explorer.exe`, etc.) pop desktop windows on every `cargo test` run. Any of these programs is refused under test unless it is a
+/// stand-in under the temporary folder `tmp`.
 fn test_refusal(program: &str, tmp: &std::path::Path) -> Option<String> {
+    const FORBIDDEN: &[&str] = &[
+        "tailscale", "tailscale.exe",
+        "xdg-open", "dbus-send", "open", "explorer", "explorer.exe",
+        "gio", "kde-open", "kde-open5", "kioclient", "kioclient5", "gnome-open",
+        "x-www-browser", "sensible-browser",
+        "rundll32", "rundll32.exe", "osascript",
+    ];
     let base = program.rsplit(['/', '\\']).next().unwrap_or(program).to_ascii_lowercase();
-    if base != "tailscale" && base != "tailscale.exe" { return None }
+    if !FORBIDDEN.contains(&base.as_str()) { return None }
     let norm = |x: &str| { let x = x.replace('\\', "/"); if cfg!(windows) { x.to_ascii_lowercase() } else { x } };
     let t = norm(&tmp.to_string_lossy()); let t = t.trim_end_matches('/');
     if !t.is_empty() && norm(program).starts_with(&format!("{t}/")) { return None }
-    Some(format!("{program}: a test never runs the machine's real tailscale (proc.rs test_refusal); give it a stand-in under {}", tmp.display()))
+    Some(format!("{program}: a test never runs the machine's real {base} (proc.rs test_refusal); give it a stand-in under {}", tmp.display()))
 }
 /// The hub's own variables from its guard and updater: which builds folder it was started from, its commit, its guard, safe mode, injected faults, the update feed.
 /// An agent, a shell an agent or the person runs, or a terminal never gets them: a test hub started from one would take the person's builds folder for its own,
@@ -786,16 +798,26 @@ mod tests {
 
     #[test] fn a_test_never_runs_the_real_tailscale() {
         let tmp = std::path::Path::new(if cfg!(windows) { "C:\\Users\\x\\AppData\\Local\\Temp" } else { "/tmp" });
-        for p in ["tailscale", "tailscale.exe", "TailScale.EXE", "/usr/bin/tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale", "C:\\Program Files\\Tailscale\\tailscale.exe", "C:/Program Files/Tailscale/tailscale.exe", "/tmp-evil/tailscale"] {
-            assert!(test_refusal(p, tmp).is_some(), "{p} would run the machine's tailscale");
+        for p in [
+            "tailscale", "tailscale.exe", "TailScale.EXE", "/usr/bin/tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+            "C:\\Program Files\\Tailscale\\tailscale.exe", "C:/Program Files/Tailscale/tailscale.exe", "/tmp-evil/tailscale",
+            "xdg-open", "/usr/bin/xdg-open", "dbus-send", "/usr/bin/dbus-send", "open", "/usr/bin/open",
+            "explorer", "explorer.exe", "C:\\Windows\\explorer.exe", "C:/Windows/Explorer.EXE",
+            "rundll32", "rundll32.exe", "osascript", "/usr/bin/osascript", "gio", "kde-open", "gnome-open",
+        ] {
+            assert!(test_refusal(p, tmp).is_some(), "{p} would run a real host/desktop program");
         }
-        let standin = tmp.join("bp-ts-standin").join("tailscale"); let standin = standin.to_str().unwrap();
-        assert!(test_refusal(standin, tmp).is_none(), "a stand-in under the temporary folder runs");
-        for p in ["curl", "tailscaled-helper", "git", "/usr/bin/tail"] { assert!(test_refusal(p, tmp).is_none(), "{p} is not tailscale") }
-        // through the gate the hub uses: the real one is never started, and a caller sees an error (Tailscale unavailable)
-        assert!(std_cmd(Kind::Net, "tailscale").args(["status", "--json"]).output().is_err(), "std_cmd ran the real tailscale");
+        for name in ["tailscale", "xdg-open", "dbus-send", "open", "explorer.exe"] {
+            let standin = tmp.join("bp-standin").join(name); let standin = standin.to_str().unwrap();
+            assert!(test_refusal(standin, tmp).is_none(), "a stand-in under the temporary folder runs: {name}");
+        }
+        for p in ["curl", "tailscaled-helper", "git", "/usr/bin/tail"] { assert!(test_refusal(p, tmp).is_none(), "{p} is allowed") }
+        // through the gate the hub uses: the real ones are never started, and a caller sees an error
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        assert!(rt.block_on(tokio_cmd(Kind::Net, "tailscale").args(["status", "--json"]).output()).is_err(), "tokio_cmd ran the real tailscale");
+        for p in ["tailscale", "xdg-open", "dbus-send", "open", "explorer.exe"] {
+            assert!(std_cmd(Kind::Local, p).arg("--version").output().is_err(), "std_cmd ran the real {p}");
+            assert!(rt.block_on(tokio_cmd(Kind::Local, p).arg("--version").output()).is_err(), "tokio_cmd ran the real {p}");
+        }
     }
 
     /// What prints the environment: /usr/bin/env, or on Windows Git's shell's `env`.

@@ -8,9 +8,9 @@ use crate::{api::{Caller, Fut, RpcHandler}, hub::Hub};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(test)))]
 const FILE_OPEN: &str = include_str!("scripts/file_open.sh");
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(test)))]
 const FILE_REVEAL: &str = include_str!("scripts/file_reveal.sh");
 const PDF: &str = include_str!("scripts/pdf.sh");
 const RESOLVE: &str = include_str!("scripts/resolve.sh");
@@ -192,6 +192,40 @@ pub fn win_explorer_open_arg(path: &str, home: Option<&str>, reveal: bool, is_di
     Ok(win_explorer_raw_arg(&norm, None, effective_reveal))
 }
 
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RecordedOpen {
+    pub resolved: String,
+    pub reveal: bool,
+    pub program: String,
+    pub args: Vec<String>,
+}
+
+#[cfg(test)]
+static RECORDED_OPENS: std::sync::Mutex<Vec<RecordedOpen>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn record_open(entry: RecordedOpen) {
+    RECORDED_OPENS.lock().unwrap().push(entry);
+}
+
+/// Drain recorded `file.open` / `files.reveal` dispatches whose resolved path contains `needle`
+/// (e.g. a test's unique temp folder), leaving parallel tests' records untouched.
+#[cfg(test)]
+pub(crate) fn take_recorded_opens_containing(needle: &str) -> Vec<RecordedOpen> {
+    let mut guard = RECORDED_OPENS.lock().unwrap();
+    let mut matched = Vec::new();
+    let mut i = 0;
+    while i < guard.len() {
+        if guard[i].resolved.contains(needle) {
+            matched.push(guard.remove(i));
+        } else {
+            i += 1;
+        }
+    }
+    matched
+}
+
 #[cfg(windows)]
 fn open_on_windows(path: &str, reveal: bool) -> Result<(), String> {
     let norm = normalize_win_path(path, crate::plat::dirs::home().as_deref());
@@ -217,35 +251,62 @@ fn open_on_windows(path: &str, reveal: bool) -> Result<(), String> {
             } else {
                 norm.clone()
             };
-            let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, &custom);
-            c.arg(&target)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null());
-            return c.spawn().map(|_| ()).map_err(|e| format!("could not open {norm}: {e}"));
+            #[cfg(test)]
+            {
+                record_open(RecordedOpen {
+                    resolved: norm,
+                    reveal,
+                    program: custom,
+                    args: vec![target],
+                });
+                return Ok(());
+            }
+            #[cfg(not(test))]
+            {
+                let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, &custom);
+                c.arg(&target)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                return c.spawn().map(|_| ()).map_err(|e| format!("could not open {norm}: {e}"));
+            }
         }
     }
     let sys_root = std::env::var("SystemRoot").ok().or_else(|| std::env::var("WINDIR").ok());
     let candidate = win_explorer_exe(sys_root.as_deref());
     let exe = if std::path::Path::new(&candidate).is_file() { candidate } else { "explorer.exe".to_string() };
     let raw = win_explorer_open_arg(&norm, None, reveal, is_dir)?;
-    let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, &exe);
-    use std::os::windows::process::CommandExt;
-    // explorer.exe is a GUI process; clear std_cmd's default CREATE_NO_WINDOW so its window opens normally.
-    c.creation_flags(0);
-    c.raw_arg(&raw);
-    c.stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    c.spawn().map(|_| ()).map_err(|e| format!("could not open {norm}: {e}"))
+    #[cfg(test)]
+    {
+        record_open(RecordedOpen {
+            resolved: norm,
+            reveal,
+            program: exe,
+            args: vec![raw],
+        });
+        return Ok(());
+    }
+    #[cfg(not(test))]
+    {
+        let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, &exe);
+        use std::os::windows::process::CommandExt;
+        // explorer.exe is a GUI process; clear std_cmd's default CREATE_NO_WINDOW so its window opens normally.
+        c.creation_flags(0);
+        c.raw_arg(&raw);
+        c.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        c.spawn().map(|_| ()).map_err(|e| format!("could not open {norm}: {e}"))
+    }
 }
 
-/// Pure core of `validate_linux_open`, parameterized on the existence probe so POSIX path
-/// semantics (`~/`, relative-to-`/`, error contracts) are tested identically on every OS.
-#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
-fn validate_linux_open_with(
+/// Pure core of POSIX `file.open` validation (Linux and macOS), parameterized on the existence probe
+/// so POSIX path semantics (`~/`, relative-to-`/`, error contracts) are tested identically on every OS.
+#[cfg_attr(windows, allow(dead_code))]
+fn validate_posix_open_with(
     path: &str,
     home: Option<&str>,
+    require_display: bool,
     has_display: bool,
     exists: impl FnOnce(&str) -> bool,
 ) -> Result<String, String> {
@@ -259,10 +320,22 @@ fn validate_linux_open_with(
     if !exists(&resolved) {
         return Err(format!("No such file: {resolved}"));
     }
-    if !has_display {
+    if require_display && !has_display {
         return Err("No desktop on this machine to open it on".into());
     }
     Ok(resolved)
+}
+
+/// Pure core of `validate_linux_open`, parameterized on the existence probe so POSIX path
+/// semantics (`~/`, relative-to-`/`, error contracts) are tested identically on every OS.
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+fn validate_linux_open_with(
+    path: &str,
+    home: Option<&str>,
+    has_display: bool,
+    exists: impl FnOnce(&str) -> bool,
+) -> Result<String, String> {
+    validate_posix_open_with(path, home, true, has_display, exists)
 }
 
 /// Validate and resolve a `file.open` path on Linux/Unix (matching `file_open.sh`/`file_reveal.sh`):
@@ -272,7 +345,23 @@ pub fn validate_linux_open(path: &str, home: Option<&str>, has_display: bool) ->
     validate_linux_open_with(path, home, has_display, |p| std::path::Path::new(p).exists())
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+/// Validate and resolve a `file.open` path on macOS (matching `file_open.sh`/`file_reveal.sh`):
+/// expands `~/`, resolves relative paths against `/`, and verifies existence (no X11/Wayland check).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn validate_macos_open(path: &str, home: Option<&str>) -> Result<String, String> {
+    validate_posix_open_with(path, home, false, true, |p| std::path::Path::new(p).exists())
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn macos_open_args(resolved: &str, reveal: bool) -> Vec<String> {
+    if reveal {
+        vec!["-R".into(), resolved.into()]
+    } else {
+        vec![resolved.into()]
+    }
+}
+
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
 fn encode_file_uri_path(path: &str) -> String {
     let mut out = String::with_capacity(path.len());
     for ch in path.chars() {
@@ -287,59 +376,97 @@ fn encode_file_uri_path(path: &str) -> String {
     out
 }
 
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+pub fn linux_reveal_dbus_args(resolved: &str) -> Vec<String> {
+    let uri = format!("file://{}", encode_file_uri_path(resolved));
+    vec![
+        "--session".into(),
+        "--print-reply".into(),
+        "--reply-timeout=3000".into(),
+        "--dest=org.freedesktop.FileManager1".into(),
+        "--type=method_call".into(),
+        "/org/freedesktop/FileManager1".into(),
+        "org.freedesktop.FileManager1.ShowItems".into(),
+        format!("array:string:{uri}"),
+        "string:".into(),
+    ]
+}
+
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+pub fn linux_open_target(resolved: &str, reveal: bool) -> String {
+    if reveal {
+        std::path::Path::new(resolved)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "/".to_string())
+    } else {
+        resolved.to_string()
+    }
+}
+
+/// Build the primary Linux command (`dbus-send` for reveal, else `BACKPLANE_OPEN` or `xdg-open`)
+/// and its argv for `resolved`.
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+pub fn linux_primary_open_cmd(resolved: &str, reveal: bool, custom_opener: Option<&str>) -> (String, Vec<String>) {
+    let opener = custom_opener.filter(|v| !v.is_empty()).unwrap_or("xdg-open").to_string();
+    if reveal {
+        ("dbus-send".into(), linux_reveal_dbus_args(resolved))
+    } else {
+        (opener, vec![linux_open_target(resolved, false)])
+    }
+}
+
 /// Spawn the desktop opener/revealer detached on Linux so `rpc.file.open` returns immediately
 /// after synchronous validation instead of blocking on D-Bus (`ShowItems`, up to 3 s) or pipe EOF.
+/// Under `#[cfg(test)]`, records the planned invocation instead of invoking `dbus-send` or `xdg-open`
+/// so tests never open real desktop file manager windows.
 #[cfg(all(unix, not(target_os = "macos")))]
 fn spawn_linux_open(resolved: String, reveal: bool) {
-    let opener = std::env::var("BACKPLANE_OPEN").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "xdg-open".into());
-    tokio::spawn(async move {
-        if reveal {
-            let uri = format!("file://{}", encode_file_uri_path(&resolved));
-            let mut dbus = crate::proc::tokio_cmd(crate::proc::Kind::Local, "dbus-send");
-            dbus.args([
-                "--session",
-                "--print-reply",
-                "--reply-timeout=3000",
-                "--dest=org.freedesktop.FileManager1",
-                "--type=method_call",
-                "/org/freedesktop/FileManager1",
-                "org.freedesktop.FileManager1.ShowItems",
-                &format!("array:string:{uri}"),
-                "string:",
-            ])
-            .current_dir("/")
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-            if dbus.status().await.is_ok_and(|s| s.success()) {
-                return;
+    let custom = std::env::var("BACKPLANE_OPEN").ok().filter(|v| !v.is_empty());
+    #[cfg(test)]
+    {
+        let (program, args) = linux_primary_open_cmd(&resolved, reveal, custom.as_deref());
+        record_open(RecordedOpen { resolved, reveal, program, args });
+        return;
+    }
+    #[cfg(not(test))]
+    {
+        let opener = custom.unwrap_or_else(|| "xdg-open".into());
+        tokio::spawn(async move {
+            if reveal {
+                let mut dbus = crate::proc::tokio_cmd(crate::proc::Kind::Local, "dbus-send");
+                dbus.args(linux_reveal_dbus_args(&resolved))
+                    .current_dir("/")
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                if dbus.status().await.is_ok_and(|s| s.success()) {
+                    return;
+                }
+                let parent = linux_open_target(&resolved, true);
+                let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, &opener);
+                c.arg(&parent)
+                    .current_dir("/")
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                if let Ok(mut child) = c.spawn() {
+                    let _ = child.wait().await;
+                }
+            } else {
+                let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, &opener);
+                c.arg(&resolved)
+                    .current_dir("/")
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                if let Ok(mut child) = c.spawn() {
+                    let _ = child.wait().await;
+                }
             }
-            let parent = std::path::Path::new(&resolved)
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "/".to_string());
-            let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, &opener);
-            c.arg(&parent)
-                .current_dir("/")
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null());
-            if let Ok(mut child) = c.spawn() {
-                let _ = child.wait().await;
-            }
-        } else {
-            let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, &opener);
-            c.arg(&resolved)
-                .current_dir("/")
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null());
-            if let Ok(mut child) = c.spawn() {
-                let _ = child.wait().await;
-            }
-        }
-    });
+        });
+    }
 }
 
 pub struct Misc;
@@ -384,9 +511,29 @@ impl RpcHandler for Misc {
                     }
                     #[cfg(target_os = "macos")]
                     {
-                        let script = if reveal { FILE_REVEAL } else { FILE_OPEN };
-                        let r = proc("sh", &["-c", script, "sh", &path], "/", &[]).await;
-                        if r.code == 0 { reply(true, json!({"text":""})) } else { reply(false, json!({"text":r.out.trim()})) }
+                        #[cfg(test)]
+                        {
+                            let home = std::env::var("HOME").ok();
+                            match validate_macos_open(&path, home.as_deref()) {
+                                Ok(resolved) => {
+                                    let args = macos_open_args(&resolved, reveal);
+                                    record_open(RecordedOpen {
+                                        resolved,
+                                        reveal,
+                                        program: "open".into(),
+                                        args,
+                                    });
+                                    reply(true, json!({"text":""}))
+                                }
+                                Err(e) => reply(false, json!({"text":e})),
+                            }
+                        }
+                        #[cfg(not(test))]
+                        {
+                            let script = if reveal { FILE_REVEAL } else { FILE_OPEN };
+                            let r = proc("sh", &["-c", script, "sh", &path], "/", &[]).await;
+                            if r.code == 0 { reply(true, json!({"text":""})) } else { reply(false, json!({"text":r.out.trim()})) }
+                        }
                     }
                 }
                 "pdf.page" => {
@@ -564,5 +711,29 @@ mod tests {
             format!("No such file: {missing_str}")
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test] fn linux_and_macos_open_argument_construction() {
+        let path = "/home/user/My Board #1?v=100%/a.kicad_pcb";
+        let (prog, args) = linux_primary_open_cmd(path, true, None);
+        assert_eq!(prog, "dbus-send");
+        assert!(args.iter().any(|a| a == "--dest=org.freedesktop.FileManager1"));
+        assert!(args.iter().any(|a| a == "org.freedesktop.FileManager1.ShowItems"));
+        assert!(args.iter().any(|a| a == "array:string:file:///home/user/My%20Board%20%231%3Fv=100%25/a.kicad_pcb"), "{args:?}");
+        assert_eq!(linux_open_target(path, true), "/home/user/My Board #1?v=100%");
+        assert_eq!(linux_open_target(path, false), path);
+        assert_eq!(linux_primary_open_cmd(path, false, None), ("xdg-open".into(), vec![path.into()]));
+        assert_eq!(linux_primary_open_cmd(path, false, Some("/tmp/my-open")), ("/tmp/my-open".into(), vec![path.into()]));
+
+        assert_eq!(macos_open_args(path, true), vec!["-R".to_string(), path.to_string()]);
+        assert_eq!(macos_open_args(path, false), vec![path.to_string()]);
+        assert_eq!(
+            validate_posix_open_with("~/doc.txt", Some("/Users/user"), false, false, |p| p == "/Users/user/doc.txt").unwrap(),
+            "/Users/user/doc.txt"
+        );
+        assert_eq!(
+            validate_posix_open_with("/Users/user/missing", None, false, false, |_| false).unwrap_err(),
+            "No such file: /Users/user/missing"
+        );
     }
 }
