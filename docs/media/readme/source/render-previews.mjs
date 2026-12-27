@@ -1,5 +1,5 @@
 // Render editable screenshot composition and review it at three presentation scales.
-import { chromium } from '/home/h/Documents/i2cjak/backplane-bend/tools/browser/node_modules/playwright-core/index.mjs';
+import { chromium } from '/home/user/Documents/projects/backplane-bend/tools/browser/node_modules/playwright-core/index.mjs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import { readFile, writeFile } from 'node:fs/promises';

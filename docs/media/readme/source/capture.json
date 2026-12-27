@@ -1,7 +1,7 @@
 {
-  "app": "/home/h/.local/share/backplane/backplane",
+  "app": "/home/user/.local/share/backplane/backplane",
   "app_sha256": "17e717c9104a77b185016196d1e367303690ea3bea1a68e50bd08254e1db8911",
-  "board": "/home/h/Documents/Backplane/Backplane_KiCad/demos/royalblue54L_feather/RoyalBlue54L-Feather.kicad_pcb",
+  "board": "/home/user/Documents/Backplane/Backplane_KiCad/demos/royalblue54L_feather/RoyalBlue54L-Feather.kicad_pcb",
   "board_sha256": "535dbe212f43a8bab12b23277e176a94ac9694177258af2981c0e7b08e4b7252",
   "viewport": [
     1600,
@@ -19,7 +19,7 @@
       "$": "ProjectCreated",
       "id": "royalblue",
       "title": "RoyalBlue54L",
-      "root": "/home/h/Documents/Backplane/Backplane_KiCad/demos/royalblue54L_feather",
+      "root": "/home/user/Documents/Backplane/Backplane_KiCad/demos/royalblue54L_feather",
       "at": 1792421625
     },
     {

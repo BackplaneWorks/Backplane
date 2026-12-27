@@ -1,5 +1,5 @@
 {
-  "app": "/home/h/.local/share/backplane/backplane",
+  "app": "/home/user/.local/share/backplane/backplane",
   "app_sha256": "17e717c9104a77b185016196d1e367303690ea3bea1a68e50bd08254e1db8911",
   "installed_commit_file": "e6f8c9a48194d79cf71a9304fb12c57b82bff58b",
   "viewport": [

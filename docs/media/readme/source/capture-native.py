@@ -16,10 +16,10 @@ import urllib.request
 from PIL import Image
 
 OUT = Path(__file__).resolve().parent.parent
-BOARD = Path('/home/h/Documents/Backplane/Backplane_KiCad/demos/royalblue54L_feather/RoyalBlue54L-Feather.kicad_pcb')
-APP = Path(os.environ.get('README_CAPTURE_APP', '/home/h/.local/share/backplane/backplane'))
-XVFB = Path('/home/h/.local/xvfb-root/usr/bin/Xvfb')
-XPOKE = Path('/home/h/Documents/i2cjak/bp-review/ship4/bin/xpoke')
+BOARD = Path('/home/user/Documents/Backplane/Backplane_KiCad/demos/royalblue54L_feather/RoyalBlue54L-Feather.kicad_pcb')
+APP = Path(os.environ.get('README_CAPTURE_APP', '/home/user/.local/share/backplane/backplane'))
+XVFB = Path('/home/user/.local/xvfb-root/usr/bin/Xvfb')
+XPOKE = Path('/home/user/Documents/projects/bp-review/ship4/bin/xpoke')
 W, H = (3200, 2000) if os.environ.get('README_CAPTURE_PHASE') == 'schematic' else (1600, 1000)
 
 

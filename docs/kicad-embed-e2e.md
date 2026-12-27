@@ -27,7 +27,7 @@ Every script under `test/kicad_embed/` obeys Backplane's test and safety rules:
 
 - **Temp & home isolation:** sources `scripts/lib-bptmp.sh` so scratch state lives under `$BP_TMP` (`mktemp -d "$BP_TMP/bp-kembed.XXXXXX"`), never `/tmp` and never `~/.backplane*`, `~/.local/share/backplane`, or `~/.config/kicad`. Sets isolated `HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, and `0700` `XDG_RUNTIME_DIR`.
 - **Process hygiene:** uses `test/e2e/lib/own-group.sh` and explicit captured PIDs (`PIDS`); never `pkill`, `killall`, or pattern kills. Asserts zero leftover `kicad`, `kicad-cli`, or `backplane-hub` processes after exit (`--parent-pid` verification).
-- **Private X11 display + WM:** launches `/home/h/.local/xvfb-root/usr/bin/Xvfb` (with `LD_LIBRARY_PATH=/home/h/.local/xvfb-root/usr/lib/x86_64-linux-gnu`, falling back to `$HOME/.cache/xvfb-root` or `command -v Xvfb`) on a free display `:500+` at `1600x1000x24 -nolisten tcp`, plus `i3` with a minimal borderless config (`ipc-socket $OUT/i3.sock`) so floating dialogs, `WM_TRANSIENT_FOR`, and WM-driven window moves/resizes behave like a real desktop.
+- **Private X11 display + WM:** launches `/home/user/.local/xvfb-root/usr/bin/Xvfb` (with `LD_LIBRARY_PATH=/home/user/.local/xvfb-root/usr/lib/x86_64-linux-gnu`, falling back to `$HOME/.cache/xvfb-root` or `command -v Xvfb`) on a free display `:500+` at `1600x1000x24 -nolisten tcp`, plus `i3` with a minimal borderless config (`ipc-socket $OUT/i3.sock`) so floating dialogs, `WM_TRANSIENT_FOR`, and WM-driven window moves/resizes behave like a real desktop.
 - **Software vs. hardware GPU:**
   - CI / Boat runs set `LIBGL_ALWAYS_SOFTWARE=1`, `GALLIUM_DRIVER=llvmpipe`, `LP_NUM_THREADS=2`, and `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd*.json`.
   - Gate-closing runs (`test/e2e/CONTRACT.md` real-hardware rule) run with `--real-hardware` against the machine's GPU (`software:false` in `GPUI_METRIC`).
@@ -53,7 +53,7 @@ No check passes on log lines alone. Each step cross-checks three sources of trut
 2. **Live GUI IPC oracle (`lib/gui_ipc_probe.py`):**
    - Connects directly (or via hub debug RPC) to `--api-socket` (`pynng.Req0`) to read `GetFrames`, `GetOpenDocuments`, `GetDocumentModifiedState`, `GetItems`, and `GetSelection` from the live GUI `KICAD_API_SERVER` in memory.
 3. **Filesystem & `kicad-cli` oracle:**
-   - After saves and exports, runs `/home/h/.local/bin/kicad-cli` (or the `bp.8` runtime's `kicad-cli`) `sch erc --format json`, `pcb drc --format json`, `sch export netlist`, and Gerber/Excellon header/aperture checks on the written files, plus `git status` and companion `.backplane.json` diff checks.
+   - After saves and exports, runs `/home/user/.local/bin/kicad-cli` (or the `bp.8` runtime's `kicad-cli`) `sch erc --format json`, `pcb drc --format json`, `sch export netlist`, and Gerber/Excellon header/aperture checks on the written files, plus `git status` and companion `.backplane.json` diff checks.
 
 ---
 

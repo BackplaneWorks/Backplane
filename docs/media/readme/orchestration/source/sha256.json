@@ -1,5 +1,5 @@
 {
-  "PROVENANCE.md": "7eae15950756692066ac77a60589083cee915ab846b60ae425cf9783efb9097f",
+  "PROVENANCE.md": "b2a3e05b2742673f9e30d49a6b2284255d3003ceed1b7c978c067c8a12b45ed1",
   "delegation-mobile.png": "8f898f29e8fb9a0c4f023366beb6a3410bc7bc58871418025e11c68ce5be4dc8",
   "delegation.png": "19502548a20e4b43b942f5be745f10b34eb07ea4bfdd148fa7ec9c35cd25f970",
   "mailroom.png": "881840bcacdd96e2281fcd4119766a3eb8185fd1c0d0177da96c1cedbbeff475",
@@ -24,7 +24,7 @@
   "source/app-log.txt": "e4e81fcd4a523658dc72029ddb42005f2af135ca7a84a14d19f0b86030f6f964",
   "source/browser-log.txt": "06fd0bf1178b07ee85985e94e4c6435557e607b1a5fcd030c1bb5e3186fdd2ce",
   "source/capture-web.mjs": "a7c450f41c49167b19c0cf5ff291e3724a14bd0895384d72a722c08b378a055c",
-  "source/capture.json": "20956323b5406bae8c09daad57446308af68f1f553267f96a49cd711ca4ab14e",
+  "source/capture.json": "a0fde2f194e2a15e38e8e1b1efd6e1e5cff15fcd4aee1504faec6c0651496a0b",
   "source/capture.py": "5fd9c3252af1dcb74b927916499449a0e1dfe1ac8c60e82f9eb24ea9351b4550",
   "source/demo-events.jsonl": "bb6377de55af6cb95e68c284f62be010aaf2f2242a60e735ab54862c9a71a6cb",
   "source/demo-mail.json": "b8a8500b17142a03e0c187d15b0ca3df7250d69cc6f2fa9645fd61a5d17c7bc6",

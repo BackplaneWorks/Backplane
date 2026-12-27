@@ -59,7 +59,7 @@
     "created": "2026-10-19",
     "scope": "Only docs/media/readme/cad/ written. README, shared render helpers, app code, source CAD and approved RoyalBlue montage untouched.",
     "capture": {
-      "application": "/home/h/.local/share/backplane/backplane",
+      "application": "/home/user/.local/share/backplane/backplane",
       "app_sha256": "17e717c9104a77b185016196d1e367303690ea3bea1a68e50bd08254e1db8911",
       "isolation": "Each run used a new /tmp/backplane-readme-* BACKPLANE_HOME, private Xvfb, random localhost port, --no-tailscale and BACKPLANE_NO_UPDATE=1. Only captured PIDs were terminated.",
       "native_viewport": [
@@ -78,11 +78,11 @@
       "no_agent_run": true,
       "no_source_cad_edits": true,
       "setup_capture": "source/kicad-freecad-settings-native.png is the actual Settings view from /tmp/backplane-readme-h9_t0d39, after 34 downward wheel notches. Shows Backplane KiCad 10.99.0-bp.4, API 2 from env; KiCad IPC On; configured FreeCAD path.",
-      "mech_source": "/home/h/Documents/Backplane/Backplane_Demos/phaser_1248/mechanical/sources/1590BB_STEP/1590BB.stp",
+      "mech_source": "/home/user/Documents/Backplane/Backplane_Demos/phaser_1248/mechanical/sources/1590BB_STEP/1590BB.stp",
       "mech_source_sha256": "81c092d862b550f61da4f679fae6d13706336464871895cc4b03258079952291"
     },
     "archival_mech": {
-      "original": "/home/h/Documents/i2cjak/bp-coord/boat/wt-a/docs/media/web-mech.png",
+      "original": "/home/user/Documents/projects/bp-coord/boat/wt-a/docs/media/web-mech.png",
       "original_sha256": "74dffa23d7dbc3b8453d4463cc097fe785f301a35bdd6e46ffeacb58a68cd8bb",
       "last_commit_touching_original": "a65d61a3fb639246fc026c8491b2da3eda012d9e",
       "source_copy": "source/web-mech-existing.png",
@@ -181,7 +181,7 @@
       {
         "path": "source/capture-interaction.json",
         "bytes": 1185,
-        "sha256": "21d89308f9ca6ba139b4cf31be5168ec93e534eb7fcc1c37143779fb8f65cdd1"
+        "sha256": "53fdda534dd6eee6b7641cf690acbedd6ee4c2e004c216655c92c0ec5f3ed6a0"
       },
       {
         "path": "source/capture-interactions.py",
@@ -191,12 +191,12 @@
       {
         "path": "source/capture-mech.json",
         "bytes": 1344,
-        "sha256": "833b4146689e78961342d0aa49a59fa043ff0e4a50825652388005d5509f4bae"
+        "sha256": "c87b90afa863d483929a12955c5ec5ebab5401007515337251e797c312880d12"
       },
       {
         "path": "source/capture-phaser-mesh-limit.json",
         "bytes": 1354,
-        "sha256": "d4c1bcd5bcb2ef35355e9a3aeced99669115d70974fcefdb96473e6719963789"
+        "sha256": "a8cd7ddbda3e1ec30dae9d6490dd008acdb8d05d1c3a4912f1126319225a009b"
       },
       {
         "path": "source/cats-original.png",
@@ -241,12 +241,12 @@
       {
         "path": "source/viewer-show-board.json",
         "bytes": 206,
-        "sha256": "dc2fa93d9c5057a78c400243bacb55878e1baa31a444efe727ca305169b41c07"
+        "sha256": "1c8735874f6e57720f301f263dc001e3c566ddea365da8f64b0937b3f71ff815"
       },
       {
         "path": "source/viewer-show-mech.json",
         "bytes": 202,
-        "sha256": "88186f7f2e70e0a8e7e84bd3e7f5dabce731bf4ca7cbb7c2a123143293af19ba"
+        "sha256": "495396b2d93f7017308bf659fc10a294f935ccc364b8b1d593adb05e6bc242db"
       },
       {
         "path": "source/web-mech-existing.png",
@@ -261,7 +261,7 @@
       "Existing exports, source captures, footer and approved RoyalBlue montage preserved.",
       "No new demo conversation was copied or generated. Fixtures remain the three initial settings/project/thread events. The archival CM5 image comes from an already committed documentation asset; the detail export excludes its conversation.",
       "Future capture runs select private Xvfb displays only in 110-119. No application restart or new capture was needed for this revision.",
-      "Latest source reference supplied by parent: /home/h/Documents/i2cjak/bp-coord/release-prep/worktree at ac2b41fd2. This crop-only revision does not depend on event schema changes."
+      "Latest source reference supplied by parent: /home/user/Documents/projects/bp-coord/release-prep/worktree at ac2b41fd2. This crop-only revision does not depend on event schema changes."
     ]
   }
 }

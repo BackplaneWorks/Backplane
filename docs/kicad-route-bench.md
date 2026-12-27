@@ -13,11 +13,11 @@ project.
 |---|---|---|---|
 | `route_leds` | StickHub (2 layers) | 7 | the token benchmark's LED task, its net class already set |
 | `route_drv` | StickHub | 7 | the LED driver nets: bottom to top, three pins each |
-| `hubble_route` | Hubble_DK (8 layers, laser micro vias) | 4 | the token benchmark's debugger nets |
+| `hubble_route` | Board A (8 layers, laser micro vias) | 4 | the token benchmark's debugger nets |
 | `stickhub_all` | StickHub | 42 | every net but the pours' own, 99 connections |
-| `collar_dense` | Collar main board (4 layers, 0.4 mm parts) | 23 | its signal nets, 27 connections |
-| `hubble_known` | Hubble_DK | 29 | the nets its designer finished, 47 connections |
-| `hubble_dense` | Hubble_DK | 49 | signal nets the designer has **not** finished (one of the 49 is complete on the board; the rest are escape stubs): no known answer |
+| `collar_dense` | Board B main board (4 layers, 0.4 mm parts) | 23 | its signal nets, 27 connections |
+| `hubble_known` | Board A | 29 | the nets its designer finished, 47 connections |
+| `hubble_dense` | Board A | 49 | signal nets the designer has **not** finished (one of the 49 is complete on the board; the rest are escape stubs): no known answer |
 
 `hubble_dense` is kept to see what a router adds to an unfinished board. It is not part of the completion target: nobody has
 routed those nets.
@@ -70,7 +70,7 @@ Read as:
 - **Completion.** All three benchmark tasks and `hubble_known` are complete. `collar_dense` is one net short (`/I2C_SCL`, which
   the designer brought out with a via in the pad); the hub's router is three short. `stickhub_all` is eight nets short for
   both routers. So 100 percent is met on four of six cases with a known answer.
-- **DRC.** Nothing added on the tasks and on Collar. `hubble_known`: one more island of a pour that is already in three
+- **DRC.** Nothing added on the tasks and on Board B. `hubble_known`: one more island of a pour that is already in three
   islands on that board. `stickhub_all`: 15 solder mask bridges (the hub's router: 16); the case has no via left to copy, so
   new vias are not tented as the board's were.
 - **Quality.** Equal on `route_leds`. Elsewhere the hub's routes are shorter (1.19 to 1.21 against 1.30) and on the two-layer
@@ -116,6 +116,6 @@ tag is a folder under the held turn's project (`hub/a`).
 ## Open
 
 - Route quality against the hub's router: length ratio and via count.
-- `stickhub_all` and the last Collar net.
+- `stickhub_all` and the last Board B net.
 - A new via on a board with none to copy takes KiCad's default tenting, not the board's.
-- The hub's router cannot finish the Hubble dense cases at all; `kicad_edit` should not be given that many nets today.
+- The hub's router cannot finish the Board A dense cases at all; `kicad_edit` should not be given that many nets today.

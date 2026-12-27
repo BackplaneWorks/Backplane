@@ -276,7 +276,7 @@ What this model does not know (a custom rule, a rule area's condition) KiCad's c
 Before the first change and after the save the hub runs `kicad-cli pcb drc --schematic-parity` (a board) or `sch erc` (the root schematic)
 and answers `check: {by, new: [the findings this edit added, 12 at most], more, elsewhere, left, gone}` (`kedit::check_delta`,
 `checkrun::report_of`): each finding is its kind, its items and its place. Two findings are the same one when only a track's length, the place or the items' order differs (a refill changes those); and on a board, a new finding that names none of the nets or parts the call worked on is set apart as `elsewhere` (its count and the first three), since a refill or a file's first save moves such findings about on a large board. About two seconds each on the boards tried
-(Hubble_DK, 8 layers: 2.0 s). `check: false` leaves it out; a call that changes nothing or does not save is not
+(Board A, 8 layers: 2.0 s). `check: false` leaves it out; a call that changes nothing or does not save is not
 checked. After a schematic edit, `nets` is the saved netlist's net of every pin of the parts the call added, moved or
 wired by pin (`checkrun::netlist_of`), so no netlist is exported to see that a pin landed on its net.
 

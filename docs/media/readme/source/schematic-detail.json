@@ -1,6 +1,6 @@
 {
-  "app": "/home/h/.local/share/backplane/backplane",
-  "schematic": "/home/h/Documents/Backplane/Backplane_KiCad/demos/royalblue54L_feather/sch/nRF54L15.kicad_sch",
+  "app": "/home/user/.local/share/backplane/backplane",
+  "schematic": "/home/user/Documents/Backplane/Backplane_KiCad/demos/royalblue54L_feather/sch/nRF54L15.kicad_sch",
   "zoom": "one wheel notch at U1, then pan to panel center",
   "viewport": [
     3200,

@@ -16,9 +16,9 @@ import urllib.request
 from PIL import Image
 
 OUT = Path(os.environ.get('README_CAPTURE_OUT', str(Path(__file__).resolve().parents[1])))
-APP = Path(os.environ.get('README_CAPTURE_APP', '/home/h/.local/share/backplane/backplane'))
-XVFB = '/home/h/.local/xvfb-root/usr/bin/Xvfb'
-XPOKE = '/home/h/Documents/i2cjak/bp-review/ship4/bin/xpoke'
+APP = Path(os.environ.get('README_CAPTURE_APP', '/home/user/.local/share/backplane/backplane'))
+XVFB = '/home/user/.local/xvfb-root/usr/bin/Xvfb'
+XPOKE = '/home/user/Documents/projects/bp-review/ship4/bin/xpoke'
 W, H = 1600, 1000
 
 
@@ -149,7 +149,7 @@ def main():
         mcp('terminal_read', {'id': term})
         poke('click', 700, H - 45)
         snap('model-picker')
-        (OUT / 'source/capture.json').write_text(json.dumps({'app': str(APP), 'app_sha256': hashlib.sha256(APP.read_bytes()).hexdigest(), 'installed_commit_file': Path('/home/h/.local/share/backplane/COMMIT').read_text().strip(), 'viewport': [W, H], 'temporary_home': str(home), 'display': env['DISPLAY'], 'captures': captures, 'capture': 'Actual native app pixels; seeded documented event fixture; no agent turns or sent chat messages; loopback terminal_open launches local vi only.'}, indent=2) + '\n')
+        (OUT / 'source/capture.json').write_text(json.dumps({'app': str(APP), 'app_sha256': hashlib.sha256(APP.read_bytes()).hexdigest(), 'installed_commit_file': Path('/home/user/.local/share/backplane/COMMIT').read_text().strip(), 'viewport': [W, H], 'temporary_home': str(home), 'display': env['DISPLAY'], 'captures': captures, 'capture': 'Actual native app pixels; seeded documented event fixture; no agent turns or sent chat messages; loopback terminal_open launches local vi only.'}, indent=2) + '\n')
         print('Home: ' + str(home), flush=True)
     finally:
         for p in reversed(processes):
