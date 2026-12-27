@@ -153,7 +153,7 @@ impl Backplane {
             if changed || (caret_moved && text.contains(['@', '>', '%', '#', '&', '~', '$', '/'])) { this.send_draft_at(text, caret, cx); }
         }).detach();
         cx.subscribe(&input,|this,_,event:&screens::composer::ComposerEvent,cx|this.attach_event(event,cx)).detach();
-        cx.on_app_quit(|this,_|{this.studio_close();crate::viewers::kicad_pane::release_all();crate::viewers::solidcraft_pane::release_all();this.screens.drafts.flush();this.screens.unsent_rooms.flush();crate::screens::waiting_files::close();async{}}).detach();
+        cx.on_app_quit(|this,_|{let told=this.remote_leave();this.studio_close();crate::viewers::kicad_pane::release_all();crate::viewers::solidcraft_pane::release_all();this.screens.drafts.flush();this.screens.unsent_rooms.flush();crate::screens::waiting_files::close();told();async{}}).detach();
         // Closing the window ends the program at once (the window manager's close, Alt+F4): what must not be lost is put away first (the drafts
         // on disk, a screen recording stopped), then the process exits without gpui's teardown, which drew nothing and took a second or two
         // (the renderer's destroy before the window went, every entity's drop). The hub runs on; it sees the socket close.
