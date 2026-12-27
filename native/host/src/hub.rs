@@ -577,6 +577,12 @@ impl Hub {
         self.commits.send(Commit { events, raw: vec![], done }).map_err(|_| anyhow::anyhow!("hub is stopping"))?;
         rx.await?
     }
+    /// `commit_many` for one who does not wait: the events have their place in the writer's queue when this returns (it has no bound, so this never waits
+    /// either). A write that fails is told to nobody but the transforms, and nothing is said when the hub is stopping.
+    pub fn commit_later(&self, mut events: Vec<Value>) {
+        crate::settings::mask::events(&mut events);
+        let _ = self.commits.send(Commit { events, raw: vec![], done: tokio::sync::oneshot::channel().0 });
+    }
     /// History brought in from another log (the 0.14 import): each line as it was, durable, then folded into the model and the presenter and
     /// announced to the log's followers, in the writer's order. No transform sees them and observers only as `Observer::imported`: they are past
     /// events, not news (no push, no alert, no policy reaction), but the feed indexes them, so the owner's other machines mirror them like any line. The caller refolds the policies around the import (`state::host::refold_*`).
