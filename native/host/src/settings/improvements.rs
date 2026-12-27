@@ -69,10 +69,12 @@ pub async fn all_projects(hub: &Arc<Hub>) -> Vec<Row> {
             .map(|(id, p)| Row { id: id.clone(), title: p.title.clone(), root: p.root.clone(), machine: String::new() })
             .collect()
     };
-    rows.retain(|r| std::path::Path::new(&r.root).is_dir());
+    rows.retain(|r| there(&r.root));
     hub.mirrors().shown(|far| for (name, st) in far { for (id, p) in &st.projects { if !p.removed && !p.root.is_empty() && crate::net::far::is(id) { rows.push(Row { id: id.clone(), title: p.title.clone(), root: p.root.clone(), machine: name.clone() }) } } });
     rows
 }
+/// Whether a project's folder is there. One that does not answer soon is not called gone: the picker does not wait for a lost drive.
+fn there(root: &str) -> bool { crate::files::reach::ask_here(root, crate::files::reach::GLANCE).unwrap_or(true) }
 /// `improvements.projects`: the picker's rows and the choice to start from.
 pub async fn projects(hub: &Arc<Hub>, q: &str) -> Value {
     let last = hub.setting(LAST_KEY).await.unwrap_or_default();
@@ -91,7 +93,7 @@ pub async fn context(hub: &Arc<Hub>, thread: &str) -> Value {
         (t.map(|t| t.project.clone()).unwrap_or_default(), t.map(|t| t.provider.clone()), ps)
     };
     let mut projects: Vec<Value> = raw_projects.into_iter()
-        .filter(|(_, _, root)| root.is_empty() || std::path::Path::new(root).is_dir())
+        .filter(|(_, _, root)| root.is_empty() || there(root))
         .map(|(id, title, root)| json!({"id":id,"title":title,"root":root}))
         .collect();
     projects.shrink_to_fit();
