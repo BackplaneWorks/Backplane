@@ -7505,3 +7505,5 @@ cat.lounge.likes = {name}がよろこんでいます
 cat.lounge.purrs = {name}がゴロゴロいっています
 cat.lounge.pets = {n, plural, other {#なで}}
 cat.lounge.call = にゃ？
+# ---- a button pressed in one thread, read after the view went to another ----
+gpui.press.elsewhere = 何も変更していません。そのボタンは、ここではもう開いていないスレッドのものでした。そのスレッドを開いて、もう一度押してください。

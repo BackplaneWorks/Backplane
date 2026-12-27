@@ -7482,3 +7482,5 @@ cat.lounge.likes = {name} likes that
 cat.lounge.purrs = {name} is purring
 cat.lounge.pets = {n, plural, one {# pet} other {# pets}}
 cat.lounge.call = pspsps
+# ---- a button pressed in one thread, read after the view went to another ----
+gpui.press.elsewhere = Nothing was changed: that button was for a thread that is no longer open here. Open it and press again.

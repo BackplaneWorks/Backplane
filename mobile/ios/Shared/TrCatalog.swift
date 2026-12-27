@@ -7294,6 +7294,7 @@ cat.lounge.likes	{name} likes that	{name}がよろこんでいます	A {name} le
 cat.lounge.purrs	{name} is purring	{name}がゴロゴロいっています	{name} ronronea
 cat.lounge.pets	{n, plural, one {# pet} other {# pets}}	{n, plural, other {#なで}}	{n, plural, one {# caricia} other {# caricias}}
 cat.lounge.call	pspsps	にゃ？	psps psps
+gpui.press.elsewhere	Nothing was changed: that button was for a thread that is no longer open here. Open it and press again.	何も変更していません。そのボタンは、ここではもう開いていないスレッドのものでした。そのスレッドを開いて、もう一度押してください。	No se cambió nada: ese botón era de un hilo que ya no está abierto aquí. Ábrelo y vuelve a pulsarlo.
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

@@ -175,7 +175,7 @@ pub fn interaction_of(c: &crate::hub::Command) -> Option<(&'static str, Await)> 
     Some(match c {
         C::Select(_) => ("interact.thread_switch", Await::Picture), C::Send(_) => ("interact.send", Await::Picture), C::Page(_) => ("interact.page", Await::Picture),
         C::History(_) => ("interact.history", Await::Picture), C::Sub(_) => ("interact.subagent", Await::Picture),
-        C::Action(a, _) => (bp_prof::intern("interact.action", a), Await::Picture),
+        C::Action(a, _) | C::For(_, a, _) => (bp_prof::intern("interact.action", a), Await::Picture),
         C::Rpc(m, _, tag) if *tag == "composer-popup" => { let _ = m; ("interact.sigil_popup", Await::Data("composer-popup")) }
         _ => return None,
     })

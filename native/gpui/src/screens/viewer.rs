@@ -292,13 +292,14 @@ pub(crate) fn seg_item(light: bool, active: bool, accent_active: bool, el: State
 
 fn btn(cx: &mut Context<Backplane>, light: bool, id: String, label: String, on: bool, cmd: Command) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
+    let of = crate::whose::drawn();
     let d = tall(div().id(SharedString::from(id)).px_2().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1());
     let d = if on {
         d.bg(active_tint_bg(light)).text_color(c("accent")).border_color(active_tint_border(light)).font_weight(FontWeight::MEDIUM)
     } else {
         d.border_color(gpui::transparent_black()).text_color(c("dim")).hover(|s| s.bg(c("raise")).text_color(c("text")))
     };
-    d.child(label).on_click(cx.listener(move |this, _, _, cx| { if let Command::Action(a, v) = &cmd { if a == "studio-png" { this.studio_action("png",cx); return; } let _ = this.tx.try_send(Command::Action(a.clone(), v.clone())); } cx.notify(); })).into_any_element()
+    d.child(label).on_click(cx.listener(move |this, _, _, cx| { if let Command::Action(a, v) = &cmd { if a == "studio-png" { this.studio_action("png",cx); return; } let _ = this.tx.try_send(crate::whose::press(&of, a, v)); } cx.notify(); })).into_any_element()
 }
 
 /// A download the hub offers (`down`, a hub address, and `downName`): the Mech part on show (`viewer.mech`) or a part of its list.

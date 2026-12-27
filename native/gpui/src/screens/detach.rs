@@ -291,6 +291,7 @@ impl Backplane {
     /// when it was opened here. Every key of the main window works here (keys::attach): the rail's letters, Ctrl+K, the panels'.
     pub(crate) fn detached_root(&mut self, window: &mut Window, focus: &FocusHandle, cx: &mut Context<Self>) -> AnyElement {
         crate::scale::set(self.local.text_pct);
+        crate::whose::drawing(&self.data);
         let light = self.light();
         let c = |n: &str| theme::color(light, n);
         let title = title_for(&self.data);

@@ -162,7 +162,7 @@ pub struct Sel { pub file: String, pub a: usize, pub b: usize }
 #[derive(Clone, Debug, PartialEq)]
 pub enum On { Lines { file: String, row: usize, side: String, l0: u64, l1: u64 }, Reply(String), Edit(String) }
 #[derive(Clone)]
-pub struct Write { pub on: On, pub input: Entity<Composer> }
+pub struct Write { pub on: On, pub input: Entity<Composer>, /** the thread it was opened in */ of: String }
 #[derive(Clone, Default)]
 pub struct Ui {
     pub sel: Option<Sel>, drag: bool, pub write: Option<Write>,
@@ -250,7 +250,7 @@ pub fn key(this: &mut Backplane, all: &[File], k: &str, shift: bool, window: Opt
                 line_target(&f.lines, s.a, s.b).and_then(|(h, acts, lines)| acts.iter().find(|a| *a != "discard").map(|a| hunk_value(a, &f.name, &h, &lines)))
             };
             let Some(value) = value else { return true };
-            let _ = this.tx.try_send(Command::Action("hunk".into(), value));
+            let _ = this.tx.try_send(crate::whose::now("hunk", &value));
             ui(|u| u.sel = None);
         }
         "u" => { let split = MODE.with(|m| m.borrow().0.as_deref() == Some("split")); set_mode(this, if split { "unified" } else { "split" }) }
@@ -281,13 +281,13 @@ fn open_write(this: &mut Backplane, on: On, text: String, window: &mut Window, c
     let input = cx.new(|cx| { let mut c = Composer::with_context(cx, "AskInput"); c.light = light; /* i18n-ok: drawn through trs by the composer */ c.set_placeholder("Comment for the agent (Markdown)"); if !text.is_empty() { c.set(text, cx) } c });
     cx.subscribe(&input, |this, _, e: &ComposerEvent, cx| if matches!(e, ComposerEvent::Submit) { submit(this, false, cx) }).detach();
     window.focus(&input.focus_handle(cx));
-    ui(|u| { u.write = Some(Write { on, input }); u.drag = false });
+    ui(|u| { u.write = Some(Write { on, input, of: crate::whose::drawn() }); u.drag = false });
     cx.notify();
 }
 fn submit(this: &mut Backplane, send: bool, cx: &mut Context<Backplane>) {
     let Some(w) = ui(|u| u.write.clone()) else { return };
     let Some(v) = write_op(&w.on, &w.input.read(cx).content, send) else { return };
-    let _ = this.tx.try_send(Command::Action("dc".into(), v.to_string()));
+    let _ = this.tx.try_send(crate::whose::press(&w.of, "dc", &v.to_string()));
     ui(|u| { u.write = None; u.sel = None });
     cx.notify();
 }
@@ -527,8 +527,9 @@ fn pill(light: bool, id: String, label: String, tone: Tone) -> Stateful<Div> {
 }
 /// A button that sends an action to the hub (and lets go of the picked lines: the page that comes back has other rows).
 fn hub(cx: &mut Context<Backplane>, light: bool, id: String, label: String, tone: Tone, action: &'static str, value: String) -> AnyElement {
+    let of = crate::whose::drawn();
     pill(light, id, label, tone).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-        let _ = this.tx.try_send(Command::Action(action.into(), value.clone()));
+        let _ = this.tx.try_send(crate::whose::press(&of, action, &value));
         if action == "hunk" || action == "hunk-yes" { ui(|u| u.sel = None) }
         cx.notify();
     })).into_any_element()

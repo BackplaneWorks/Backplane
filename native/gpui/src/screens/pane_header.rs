@@ -118,6 +118,8 @@ pub enum Press {
     More(Entity<MenuState>),
     MoreRow(Entity<MenuState>, Box<Press>),
     Hub(String, String),
+    /// the same, for the thread it was drawn for (whose.rs): thread, action, value
+    HubFor(String, String, String),
     StudioPng,
     File(super::filesui::Do),
     Boards { folder: String },
@@ -162,6 +164,10 @@ impl Press {
             Self::StudioPng => this.studio_action("png", cx),
             Self::Hub(action, value) => {
                 let _ = this.tx.try_send(crate::hub::Command::Action(action.clone(), value.clone()));
+                cx.notify();
+            }
+            Self::HubFor(of, action, value) => {
+                let _ = this.tx.try_send(crate::whose::press(of, action, value));
                 cx.notify();
             }
             Self::File(action) => super::filesui::act(this, action.clone(), Some(window), cx),
@@ -273,7 +279,8 @@ pub fn content(id: &str, label: String, element: impl IntoElement) -> Tool {
 
 pub fn command(cx: &Context<Backplane>, id: impl Into<String>, label: String, active: bool,
     action: &str, value: String) -> Tool {
-    let mut tool = button(cx, id, label, Press::Hub(action.to_owned(), value));
+    let press = if crate::whose::tied(action) { Press::HubFor(crate::whose::drawn(), action.to_owned(), value) } else { Press::Hub(action.to_owned(), value) };
+    let mut tool = button(cx, id, label, press);
     tool.active = active;
     tool
 }
