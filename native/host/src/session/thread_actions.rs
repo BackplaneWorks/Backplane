@@ -99,7 +99,9 @@ pub fn act<F: Facts>(f: &F, hub: &str, session: &Value, sel: &str, action: &str,
             if id.is_empty() || id.starts_with('@') || !matches!(open, "0" | "1") { return None }
             b.rpc("setting.set", json!({"key": format!("thread.tree.{id}"), "value": open}));
         }
-        "interrupt" => { if sel.is_empty() { return None } b.rpc("turn.interrupt", json!({"thread": sel})) }
+        // `value`: the thread Stop was pressed in. One that is not on show any more (another hub's: the window moved to this one meanwhile) stops nothing.
+        // Empty from an older window: the thread on show.
+        "interrupt" => { if sel.is_empty() || !(value.is_empty() || value == sel) { return None } b.rpc("turn.interrupt", json!({"thread": sel})) }
         // Optional per-task budget prompt / usage popover actions (agents `thread.budget`)
         "budget-raise" => { if sel.is_empty() { return None } b.rpc("thread.budget", json!({"thread": sel, "action": "raise", "value": value})) }
         "budget-unlimited" => { if sel.is_empty() { return None } b.rpc("thread.budget", json!({"thread": sel, "action": "unlimited", "value": ""})) }

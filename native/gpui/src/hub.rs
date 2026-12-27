@@ -9,11 +9,11 @@ use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
 #[derive(Debug)] pub enum Command {
     Fold { value: String, blocks: Vec<String>, pages: Vec<String> },
     PdfPage { id: u64, generation: u64, hub: String, params: crate::screens::settings::Secret },
-    DockProbe { method: &'static str, params: Value, target: Value }, Rpc(String,crate::screens::settings::Secret,&'static str), Sleep(f64), Select(String), Send(String), Draft(String), DraftAt(String,usize), Action(String,String), Page(String), Ask(String,Value,u64), /** read this history page of the thread, then stand on the newest again */ History(String), /** open this subagent's own view over the thread (its call's id; "" goes back to the thread) */ Sub(String), /** switch to another hub in-process without relaunching the app: (ws_url, token_file, paired) */ SwitchHub(String,PathBuf,bool) }
-#[derive(Debug)] pub enum Event { /** the hub said it is restarting: its words (`hub.restarting`) */ Restarting(String), /** the hub's system tray asked this window to raise and optionally open a thread or Settings */ TrayAction(String,String), /** the hub's system tray is quitting Backplane cleanly */ TrayQuit, /** the hub put this text in a thread's composer */ Compose(String,String), /** a line that is no error (Intent saved) */ Note(String), /** the hub refused this device's credential: it was revoked */ Unpaired, /** a terminal's output: key, pid (None in a snapshot), bytes, and a snapshot's cols x rows */ Term(String,Option<i32>,Vec<u8>,Option<(usize,usize)>,Option<String>), /** a new connection's greeting: what a terminal printed meanwhile is lost */ Hello, /** the browser helper's tabs of an owner's page (info `browser.tabs.<owner>`, JSON text) */ BrowserTabs(String,String), /** the hub's `hub.offer` (info, a JSON string; "" for none) */ HubOffer(String), /** an embedded KiCad's state (info `editor.kicad.<digest>`, JSON text; "" when gone) */ KicadEditor(String,String), /** an embedded SolidCraft's state (info `editor.solidcraft.<digest>`, JSON text; "" when gone) */ SolidCraftEditor(String,String), /** files KiCad holds back over the person's unsaved edits (info `kicad.reload.<digest>`, JSON text) */ KicadReload(String), /** live KiCad co-editing state and notices (info `kicad.coedit.<digest>`, JSON text) */ KicadCoedit(String), /** a comment sent from KiCad to Backplane (info `kicad.comment.<digest>`, JSON text) */ KicadComment(String), /** KiCad's long jobs (info `kicad.progress.<digest>`, JSON text) */ KicadProgress(String), /** the Backplane KiCad update: info `kicad.update` or `kicad.install` (key, JSON text) */ KicadUpdate(String,String), /** a management panel's info (`mgmt.*`): key, JSON text ("" when gone) */ Mgmt(String,String), /** an `editor.kicad.*` RPC's answer: method and full reply */ KicadReply(String,Value), /** an `editor.solidcraft.*` RPC's answer: method and full reply */ SolidCraftReply(String,Value), /** the connection failed over to the home hub (its key), or came back (None) */ Using(Option<String>), /** a person's download in the Browser tab: owner, id, name, error */ BrowserDownload(Value),BrowserTeach(String,bool,String), /** a new browser frame is ready for this owner (`{"t":"shot","bot":...,"n":N}`) */ BrowserShot(String,u64), /** who drives an owner's browser (`info` `drive.<owner>`: "" agent, "takeover", "teach") */ BrowserDrive(String,String), PlotTooBig(usize), /** a direct request's result (the accounts snapshot) */ Data(&'static str,Value), /** a `{"t":"voice"}` frame (screens/voice.rs) */ Voice(Value), /** history.steps' answer */ Steps(Value), /** history.refs' answer: git dir, top, refs lines, board, schematic */ Refs(Value), /** a cross-probe's pieces on canvas slot: (chunk, piece) */ Probe(usize,Vec<(usize,usize)>), /** a schematic's sheets: rows `depth<TAB>leaf<TAB>name<TAB>file` per line, and each sheet file's references (`file<TAB>ref<TAB>ref...` per line) */ Sheets(String,String), /** an agent's viewer_show: thread, kind, path, and the KiCad frame its embedded pane is to show ("" none) */ ViewShow(String,String,String,String,String), /** what a tapped piece is (kicad.info's answer) */ Pick(String), Rpc(&'static str,bool,String), Answer(u64,Value), Plot(Vec<u8>), NetWake, Picture(Value,Timing), /** a typed letter reached the hub and changed nothing that is drawn: the draft it holds now */ DraftSeen(crate::delta::DraftSeen,Timing), Status(String), Accepted, /** a history page read for this cursor (None: its answer went stale) */ Older(String,Option<Value>), /** the star suggestion the hub shows now (null: none) */ Star(Value), /** the one-time telemetry notice the hub offers now (null: none) */ TmNotice(Value), /** the one-time notice that the hub no longer pushes on its own (#1171; null: none) */ GpNotice(Value), Error(String), /** the hub answered, and said no: shown, but the connection is fine */ Refused(String) }
+    DockProbe { method: &'static str, params: Value, target: Value }, Rpc(String,crate::screens::settings::Secret,&'static str), Sleep(f64), Select(String), Send(String), Draft(String), DraftAt(String,usize), Action(String,String), Page(String), Ask(String,Value,u64), /** read this history page of the thread, then stand on the newest again */ History(String), /** open this subagent's own view over the thread (its call's id; "" goes back to the thread) */ Sub(String), /** switch to another hub in-process without relaunching the app: (ws_url, token_file, paired) */ SwitchHub(String,PathBuf,bool), /** the window uses the files and addresses of the hub `Event::Moved` named: whatever it sent before this was meant for the other hub */ Moved }
+#[derive(Debug)] pub enum Event { /** the hub said it is restarting: its words (`hub.restarting`) */ Restarting(String), /** the hub's system tray asked this window to raise and optionally open a thread or Settings */ TrayAction(String,String), /** the hub's system tray is quitting Backplane cleanly */ TrayQuit, /** the hub put this text in a thread's composer */ Compose(String,String), /** a line that is no error (Intent saved) */ Note(String), /** the hub refused this device's credential: it was revoked */ Unpaired, /** a terminal's output: key, pid (None in a snapshot), bytes, and a snapshot's cols x rows */ Term(String,Option<i32>,Vec<u8>,Option<(usize,usize)>,Option<String>), /** a new connection's greeting: what a terminal printed meanwhile is lost */ Hello, /** the browser helper's tabs of an owner's page (info `browser.tabs.<owner>`, JSON text) */ BrowserTabs(String,String), /** the hub's `hub.offer` (info, a JSON string; "" for none) */ HubOffer(String), /** an embedded KiCad's state (info `editor.kicad.<digest>`, JSON text; "" when gone) */ KicadEditor(String,String), /** an embedded SolidCraft's state (info `editor.solidcraft.<digest>`, JSON text; "" when gone) */ SolidCraftEditor(String,String), /** files KiCad holds back over the person's unsaved edits (info `kicad.reload.<digest>`, JSON text) */ KicadReload(String), /** live KiCad co-editing state and notices (info `kicad.coedit.<digest>`, JSON text) */ KicadCoedit(String), /** a comment sent from KiCad to Backplane (info `kicad.comment.<digest>`, JSON text) */ KicadComment(String), /** KiCad's long jobs (info `kicad.progress.<digest>`, JSON text) */ KicadProgress(String), /** the Backplane KiCad update: info `kicad.update` or `kicad.install` (key, JSON text) */ KicadUpdate(String,String), /** a management panel's info (`mgmt.*`): key, JSON text ("" when gone) */ Mgmt(String,String), /** an `editor.kicad.*` RPC's answer: method and full reply */ KicadReply(String,Value), /** an `editor.solidcraft.*` RPC's answer: method and full reply */ SolidCraftReply(String,Value), /** the connection failed over to the home hub (its key), or came back (None) */ Using(Option<String>), /** the same, before anything goes to that hub: its key while it is the home hub, and its (ws_url, token_file, paired). The worker waits for `Command::Moved` */ Moved(Option<String>,String,PathBuf,bool), /** a person's download in the Browser tab: owner, id, name, error */ BrowserDownload(Value),BrowserTeach(String,bool,String), /** a new browser frame is ready for this owner (`{"t":"shot","bot":...,"n":N}`) */ BrowserShot(String,u64), /** who drives an owner's browser (`info` `drive.<owner>`: "" agent, "takeover", "teach") */ BrowserDrive(String,String), PlotTooBig(usize), /** a direct request's result (the accounts snapshot) */ Data(&'static str,Value), /** a `{"t":"voice"}` frame (screens/voice.rs) */ Voice(Value), /** history.steps' answer */ Steps(Value), /** history.refs' answer: git dir, top, refs lines, board, schematic */ Refs(Value), /** a cross-probe's pieces on canvas slot: (chunk, piece) */ Probe(usize,Vec<(usize,usize)>), /** a schematic's sheets: rows `depth<TAB>leaf<TAB>name<TAB>file` per line, and each sheet file's references (`file<TAB>ref<TAB>ref...` per line) */ Sheets(String,String), /** an agent's viewer_show: thread, kind, path, and the KiCad frame its embedded pane is to show ("" none) */ ViewShow(String,String,String,String,String), /** what a tapped piece is (kicad.info's answer) */ Pick(String), Rpc(&'static str,bool,String), Answer(u64,Value), Plot(Vec<u8>), NetWake, Picture(Value,Timing), /** a typed letter reached the hub and changed nothing that is drawn: the draft it holds now */ DraftSeen(crate::delta::DraftSeen,Timing), Status(String), Accepted, /** a history page read for this cursor (None: its answer went stale) */ Older(String,Option<Value>), /** the star suggestion the hub shows now (null: none) */ Star(Value), /** the one-time telemetry notice the hub offers now (null: none) */ TmNotice(Value), /** the one-time notice that the hub no longer pushes on its own (#1171; null: none) */ GpNotice(Value), Error(String), /** the hub answered, and said no: shown, but the connection is fine */ Refused(String) }
 impl Event {
     /// What the performance overlay calls it.
-    /* i18n-ok: event names for the perf overlay */ pub fn name(&self)->&'static str {match self {Event::Restarting(_)=>"restarting",Event::TrayAction(..)=>"tray action",Event::TrayQuit=>"tray quit",Event::Term(..)=>"term",Event::Hello=>"hello",Event::Star(_)=>"star",Event::TmNotice(_)=>"telemetry notice",Event::GpNotice(_)=>"git push notice",Event::BrowserTabs(..)=>"browser tabs",Event::HubOffer(_)=>"hub offer",Event::KicadEditor(..)=>"kicad editor",Event::SolidCraftEditor(..)=>"solidcraft editor",Event::KicadReload(_)=>"kicad reload",Event::KicadCoedit(_)=>"kicad coedit",Event::KicadComment(_)=>"kicad comment",Event::KicadProgress(_)=>"kicad progress",Event::KicadUpdate(..)=>"kicad update",Event::Mgmt(..)=>"mgmt",Event::KicadReply(..)=>"kicad reply",Event::SolidCraftReply(..)=>"solidcraft reply",Event::Using(_)=>"using",Event::BrowserTeach(..)=>"browser teach",Event::BrowserDownload(..)=>"browser download",Event::BrowserShot(..)=>"browser shot",Event::BrowserDrive(..)=>"browser drive",Event::PlotTooBig(_)=>"plot too big",Event::Data(..)=>"data",Event::Voice(_)=>"voice",Event::Steps(_)=>"steps",Event::Refs(_)=>"refs",Event::Probe(..)=>"probe",Event::Sheets(..)=>"sheets",Event::ViewShow(..)=>"view show",Event::Pick(_)=>"pick",Event::Rpc(..)=>"rpc",Event::Answer(..)=>"answer",Event::Plot(_)=>"plot",Event::NetWake=>"net wake",Event::Picture(..)=>"picture",Event::DraftSeen(..)=>"draft seen",Event::Status(_)=>"status",Event::Accepted=>"accepted",Event::Older(..)=>"older",Event::Error(_)=>"error",Event::Refused(_)=>"refused",Event::Unpaired=>"unpaired",Event::Compose(..)=>"compose",Event::Note(_)=>"note"}}
+    /* i18n-ok: event names for the perf overlay */ pub fn name(&self)->&'static str {match self {Event::Restarting(_)=>"restarting",Event::TrayAction(..)=>"tray action",Event::TrayQuit=>"tray quit",Event::Term(..)=>"term",Event::Hello=>"hello",Event::Star(_)=>"star",Event::TmNotice(_)=>"telemetry notice",Event::GpNotice(_)=>"git push notice",Event::BrowserTabs(..)=>"browser tabs",Event::HubOffer(_)=>"hub offer",Event::KicadEditor(..)=>"kicad editor",Event::SolidCraftEditor(..)=>"solidcraft editor",Event::KicadReload(_)=>"kicad reload",Event::KicadCoedit(_)=>"kicad coedit",Event::KicadComment(_)=>"kicad comment",Event::KicadProgress(_)=>"kicad progress",Event::KicadUpdate(..)=>"kicad update",Event::Mgmt(..)=>"mgmt",Event::KicadReply(..)=>"kicad reply",Event::SolidCraftReply(..)=>"solidcraft reply",Event::Using(_)=>"using",Event::Moved(..)=>"moved",Event::BrowserTeach(..)=>"browser teach",Event::BrowserDownload(..)=>"browser download",Event::BrowserShot(..)=>"browser shot",Event::BrowserDrive(..)=>"browser drive",Event::PlotTooBig(_)=>"plot too big",Event::Data(..)=>"data",Event::Voice(_)=>"voice",Event::Steps(_)=>"steps",Event::Refs(_)=>"refs",Event::Probe(..)=>"probe",Event::Sheets(..)=>"sheets",Event::ViewShow(..)=>"view show",Event::Pick(_)=>"pick",Event::Rpc(..)=>"rpc",Event::Answer(..)=>"answer",Event::Plot(_)=>"plot",Event::NetWake=>"net wake",Event::Picture(..)=>"picture",Event::DraftSeen(..)=>"draft seen",Event::Status(_)=>"status",Event::Accepted=>"accepted",Event::Older(..)=>"older",Event::Error(_)=>"error",Event::Refused(_)=>"refused",Event::Unpaired=>"unpaired",Event::Compose(..)=>"compose",Event::Note(_)=>"note"}}
 }
 /// The connection label an event sets (None: it leaves the label alone). A refusal is a live connection, so it is not "Disconnected".
 /// The disconnect banner (the reconnect loop's Event::Error), as the person reads it.
@@ -221,6 +221,14 @@ impl View {
     fn fresh(config:&Config)->Self {Self {launcher:config.launched,restored:Restore::None,saved:None,drawn:false,rpcs:BTreeMap::new(),asks:BTreeMap::new(),hub:crate::pairing::http_of(&config.hub),cid:note_cid(format!("gpui-{}-{}",std::process::id(),millis())),
         greeting:Value::Null,target:json!({"kind":"recent","id":""}),session:json!({"sel":"","rid":millis(),"drafts":{},"open":{},"adding":false,"panel":false,"info":{}}),
         view_id:String::new(),revision:0,next:(1_u64<<47)+millis(),pending:HashMap::new(),outgoing:HashMap::new(),rpc_names:BTreeMap::new(),dirty:false,controls:HashMap::new(),sent:BTreeMap::new(),paging:None,want_pages:VecDeque::new(),older_on:false,older_reqs:Default::default(),send_reqs:Default::default(),draft_reqs:Default::default(),as_drawn:Default::default(),greeted:None,follow:Follow::default(),ends:Default::default(),req_draft:BTreeMap::new(),offered:BTreeMap::new(),bases:delta::Bases::default()}}
+    /// Open where this hub was left in this window.
+    fn stand_on(&mut self,left:Option<&Value>) {
+        let Some(t)=left else {return};
+        self.target=t.clone();
+        // (a bot's target names the bot; the saved session has the thread of its chat)
+        if let Some(id)=t["id"].as_str().filter(|_|t["kind"]!="bot"||self.session["sel"]=="") {self.session["sel"]=json!(id);}
+        self.restored=Restore::First;
+    }
     fn reset_connection(&mut self) {
         self.pending.clear();self.outgoing.clear();self.rpc_names.clear();self.rpcs.clear();self.asks.clear();self.controls.clear();self.offered.clear();self.sent.clear();self.req_draft.clear();self.bases.clear();self.view_id.clear();self.greeting=Value::Null;self.paging=None;self.want_pages.clear();self.older_on=false;self.older_reqs.clear();self.send_reqs.clear();self.draft_reqs.clear();self.as_drawn.clear();
         self.follow.lost(std::time::Instant::now());forget_watch(&mut self.session);self.ends.lost(&self.session);
@@ -344,6 +352,33 @@ impl View {
     }
 }
 #[cfg(test)] mod older_tests { use super::*;
+    #[test] fn a_press_made_on_one_hub_never_goes_to_the_hub_the_connection_moves_to() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            for home in [Some("b:3799".to_string()), None] { // to the home hub, and back
+                let (tx, mut rx) = mpsc::channel(16); let (ev_tx, ev_rx) = async_channel::unbounded();
+                let cfg = Config { hub: "ws://b:3799".into(), token_file: PathBuf::from("/x/b.token"), paired: true, ..test_config() };
+                let press = |v: &str| Command::Action("setting".into(), v.into());
+                let mut queued: VecDeque<Command> = [press("while it was away"), Command::Draft("words for A".into()), Command::Select("ta".into())].into();
+                tx.send(press("not taken out yet")).await.unwrap();
+                let want = home.clone();
+                let window = async {
+                    let Ok(Event::Moved(h, ws, token, paired)) = ev_rx.recv().await else { panic!("the window is told first") };
+                    assert_eq!((h, ws.as_str(), token, paired), (want, "ws://b:3799", PathBuf::from("/x/b.token"), true));
+                    tx.send(press("before the window drew it")).await.unwrap();
+                    tx.send(Command::Moved).await.unwrap(); tx.send(press("on this hub")).await.unwrap();
+                };
+                let (end, ()) = tokio::join!(change_over(home, &cfg, &mut queued, &mut rx, &ev_tx), window);
+                assert!(end.is_none() && queued.is_empty());
+                assert!(matches!(rx.try_recv(), Ok(Command::Action(_, v)) if v == "on this hub"), "only what was pressed after the move is left");
+                assert!(rx.try_recv().is_err());
+            }
+            // the person chooses a hub while it moves: the choice counts
+            let (tx, mut rx) = mpsc::channel(16); let (ev_tx, _ev_rx) = async_channel::unbounded(); let mut queued = VecDeque::new();
+            tx.send(Command::SwitchHub("ws://c:3799".into(), PathBuf::from("/x/c.token"), true)).await.unwrap();
+            assert!(matches!(change_over(None, &test_config(), &mut queued, &mut rx, &ev_tx).await, Some(SessionEnd::Switch(ws, _, true)) if ws == "ws://c:3799"));
+        });
+    }
     fn test_config() -> Config {
         Config { hub: "ws://127.0.0.1:0".into(), token_file: PathBuf::new(), exit_after: None, script: None, swatches: false, gallery: false, fonts: false, solid_demo: None, theme: None, paired: false, unpaired: false, pair_link: None, pending: false, launched: false }
     }
@@ -1302,6 +1337,21 @@ async fn backoff_wait(
         }
     }
 }
+/// The connection goes to another hub by itself (`cfg`; `home`: its key while it is the home hub). Whatever waits was pressed on the other hub's
+/// things, so none of it goes to this one: neither what is queued, nor what the window still sends before it has changed over (`Command::Moved`).
+/// None: it has changed over. Some: the person chose a hub meanwhile, or the window closed.
+async fn change_over(home:Option<String>,cfg:&Config,queued:&mut VecDeque<Command>,commands:&mut mpsc::Receiver<Command>,events:&async_channel::Sender<Event>)->Option<SessionEnd> {
+    queued.clear();
+    let _=events.send(Event::Moved(home,cfg.hub.clone(),cfg.token_file.clone(),cfg.paired)).await;
+    loop {
+        match commands.recv().await {
+            Some(Command::Moved)=>return None,
+            Some(Command::SwitchHub(ws,token_file,paired))=>return Some(SessionEnd::Switch(ws,token_file,paired)),
+            Some(_)=>{}
+            None=>return Some(SessionEnd::Quit),
+        }
+    }
+}
 pub fn connect(mut config:Config)->(Sender<Command>,async_channel::Receiver<Event>) {
     crate::screens::place::open(&config);
     let (tx,mut commands)=mpsc::channel(256);let (events,rx)=async_channel::bounded(64);
@@ -1325,16 +1375,12 @@ pub fn connect(mut config:Config)->(Sender<Command>,async_channel::Receiver<Even
             // the home failover (docs/pairing.md, Home hub): `cfg` is the hub connected to, `on_home` the home's key while it is not the one chosen
             let mut cfg=config.clone();let mut on_home:Option<String>=None;let mut down:Option<tokio::time::Instant>=None;
             let apply_switch=|config:&mut Config,cfg:&mut Config,view:&mut View,on_home:&mut Option<String>,down:&mut Option<tokio::time::Instant>,waits:&mut crate::reconnect::Waits,saved_targets:&mut HashMap<String,Value>,queued:&mut VecDeque<Command>,ws:String,token_file:PathBuf,paired:bool|{
-                if !config.hub.is_empty() { saved_targets.insert(config.hub.clone(), view.target.clone()); }
+                if !cfg.hub.is_empty() { saved_targets.insert(cfg.hub.clone(), view.target.clone()); }
                 queued.clear();
                 config.hub=ws;config.token_file=token_file;config.paired=paired;config.unpaired=false;config.pending=false;
                 *cfg=config.clone();*on_home=None;*down=None;waits.reset();
                 *view=View::fresh(cfg);
-                if let Some(t)=saved_targets.get(&config.hub) {
-                    view.target=t.clone();
-                    if let Some(id)=t["id"].as_str() { view.session["sel"]=json!(id); }
-                    view.restored=Restore::First;
-                }
+                view.stand_on(saved_targets.get(&config.hub));
             };
             loop {
                 /* i18n-ok: connection status, compared with Connected; drawn through trs */ let _=events.send(Event::Status("Connecting…".into())).await;
@@ -1345,8 +1391,21 @@ pub fn connect(mut config:Config)->(Sender<Command>,async_channel::Receiver<Even
                 // a session that stood a while was up: the hub is down from now; quick failures keep the first time it went
                 if r.is_err() && (down.is_none()||began.elapsed()>Duration::from_secs(5)) {down=Some(tokio::time::Instant::now());}
                 if let Err(error)=&r { if let Some(next)=failover(&config,&cfg,on_home.as_deref(),down.map_or(Duration::ZERO,|d|d.elapsed()),format!("{error:#}")=="home:back"||(on_home.is_some()&&refused(true,error))).await {
+                    saved_targets.insert(cfg.hub.clone(),view.target.clone());
                     match next {Some((key,ws,cred))=>{cfg.hub=ws;cfg.token_file=cred;cfg.paired=true;on_home=Some(key);}None=>{cfg=config.clone();on_home=None;}}
-                    view=View::new(&cfg);waits.reset();down=None;let _=events.send(Event::Using(on_home.clone())).await;continue;
+                    waits.reset();down=None;
+                    match change_over(on_home.clone(),&cfg,&mut queued,&mut commands,&events).await {
+                        None=>{}
+                        Some(SessionEnd::Quit)=>break,
+                        Some(SessionEnd::Switch(ws,token_file,paired))=>{
+                            apply_switch(&mut config,&mut cfg,&mut view,&mut on_home,&mut down,&mut waits,&mut saved_targets,&mut queued,ws,token_file,paired);
+                            // the window may have taken the home hub's files after the person chose this one: it is told again
+                            let _=events.send(Event::Moved(None,cfg.hub.clone(),cfg.token_file.clone(),cfg.paired)).await;continue;
+                        }
+                    }
+                    view=View::new(&cfg); // (after the window's answer: that hub's saved place is known now)
+                    view.stand_on(saved_targets.get(&cfg.hub));
+                    continue;
                 }}
                 match r {
                     Ok(SessionEnd::Quit)=>break,
@@ -1484,8 +1543,9 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
             if let Command::Sleep(s)=&command {anyhow::bail!("net_sleep:{s}");}
             if let Command::SwitchHub(ws,token_file,paired)=command {wait_view.clear();return Ok(SessionEnd::Switch(ws,token_file,paired));}
             prof_only!{if let Some((name,awaits))=crate::devprof::interaction_of(&command){crate::devprof::sent(name,awaits);}}
+            if matches!(command,Command::Moved) {continue} // the answer to a move that a choice of the person overtook
             let mut request=match command {
-                Command::Sleep(_)|Command::SwitchHub(..)=>unreachable!(),
+                Command::Sleep(_)|Command::SwitchHub(..)|Command::Moved=>unreachable!(),
                 Command::PdfPage { id, generation, hub, params } => {
                     if generation != pdf_generation || hub != v.hub { continue }
                     pdf_page = Some(id);
