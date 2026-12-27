@@ -349,6 +349,23 @@ async fn asked(s: &S, id: &str, tool: &str, detail: &str) {
     s.hub.commit(&json!({"$":"AskOpened","id":id,"thread":"tw","kind":"approval","tool":tool,"detail":detail,"options":"","at":now_s()})).await.unwrap();
     push::alert(&s.hub, "tw", "ask", id, &format!("Needs you: {detail}"), id, now_s()).await;
 }
+/// Settings, Notifications: "Phone delay while active", in the very words the window and the phone apps send (an installed app keeps sending them), and what stays refused.
+#[tokio::test] async fn the_phone_delay_is_kept_as_the_clients_send_it() {
+    let s = setup("desk-delay").await;
+    let press = |action: &'static str, value: &'static str| { let hub = s.hub.hub.clone(); async move { call(&hub, "notify.page.act", json!({"action": action, "value": value, "fields": {}})).await } };
+    // (the presets the clients offer, then "off", a hand-written one and the most there is)
+    for (sent, kept) in [("30", "30"), ("60", "60"), ("120", "120"), ("300", "300"), ("0", "0"), ("off", "0"), ("45", "45"), ("3600", "3600")] {
+        let value: &'static str = Box::leak(format!("notify.desk.timeout.s={sent}").into_boxed_str());
+        let r = press("setting", value).await; assert_eq!(r["ok"], true, "{value}: {r}");
+        assert_eq!(s.hub.setting(push::DESK_TIMEOUT).await.as_deref(), Some(kept), "{value}");
+        assert_eq!(call(&s.hub, "push.status", json!({})).await["result"]["timeout_s"], kept.parse::<u64>().unwrap(), "{value}: what the page then shows");
+    }
+    for value in ["notify.desk.timeout.s=3601", "notify.desk.timeout.s=-1", "notify.desk.timeout.s=on", "notify.quiet=on", "agent.provider=on", "notify.needs=60"] {
+        assert_eq!(press("setting", value).await["ok"], false, "{value}");
+    }
+    assert_eq!(s.hub.setting(push::DESK_TIMEOUT).await.as_deref(), Some("3600"), "a refused one changes nothing");
+    assert_eq!(press("notify-desk-timeout", "120").await["ok"], true); assert_eq!(s.hub.setting(push::DESK_TIMEOUT).await.as_deref(), Some("120"));
+}
 #[tokio::test] async fn a_glance_says_what_waits_and_streamer_mode_hides_it_before_it_leaves_the_hub() {
     let s = setup("glance").await; placed(&s).await;
     s.hub.commit(&json!({"$":"TurnChanged","thread":"tw","turn":"r1","state":"running","at":now_s()})).await.unwrap();

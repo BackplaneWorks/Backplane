@@ -49,11 +49,18 @@ pub async fn rows(hub: &Arc<Hub>, bots: &Bots) -> Vec<Value> {
 pub async fn act(hub: &Arc<Hub>, bots: &Bots, action: &str, value: &str, fields: &Value) -> Result<(), String> {
     let now = now_ms() / 1000;
     let set = |k: &str, v: &str| json!({"$": "SettingSet", "key": k, "value": v, "at": now});
+    let desk_timeout = |v: &str| {
+        if !super::desk_timeout_ok(v) { return Err("timeout must be off or 0..3600 seconds".to_string()) }
+        let norm = if v.trim() == "off" { "0".to_string() } else { super::desk_timeout_s(Some(v)).to_string() };
+        Ok(set(super::DESK_TIMEOUT, &norm))
+    };
     let ev = match action {
         "setting" => {
             let (k, v) = value.split_once('=').ok_or("setting: key=value")?;
-            if !TOGGLES.contains(&k) || !matches!(v, "on" | "off") { return Err("that setting is not one of Notifications".into()) }
-            set(k, v)
+            // the delay while the person is active: every client sends it as a `setting`, with its seconds
+            if k == super::DESK_TIMEOUT { desk_timeout(v)? }
+            else if !TOGGLES.contains(&k) || !matches!(v, "on" | "off") { return Err("that setting is not one of Notifications".into()) }
+            else { set(k, v) }
         }
         "notify-quiet" => match value {
             "off" => set(super::QUIET, "off"),
@@ -77,11 +84,7 @@ pub async fn act(hub: &Arc<Hub>, bots: &Bots, action: &str, value: &str, fields:
             let token = { let w = bots.world_read().await; w.devices.values().find(|d| handle(&d.token) == h).map(|d| d.token.clone()) }.ok_or("that phone is not registered any more")?;
             crate::net::devices::prefs(&json!({"token": token, "mute": v == "on"}), now).ok_or("bad device")?
         }
-        "notify-desk-timeout" => {
-            if !super::desk_timeout_ok(value) { return Err("timeout must be off or 0..3600 seconds".into()) }
-            let norm = if value.trim() == "off" { "0".to_string() } else { super::desk_timeout_s(Some(value)).to_string() };
-            set(super::DESK_TIMEOUT, &norm)
-        }
+        "notify-desk-timeout" => desk_timeout(value)?,
         "notify-sound-test" => return Ok(()),
         _ => return Err("unknown action".into()),
     };
