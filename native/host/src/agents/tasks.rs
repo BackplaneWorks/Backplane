@@ -50,6 +50,7 @@ impl Agents {
         let model = crate::settings::models::sanitize_model_now(&provider, &raw_model);
         if let Some(error) = self.launch_check(&provider, &model, chosen.as_ref()).await { return (false, error) }
         let speed = match super::speed::arg(&crate::settings::models::info_value(), &provider, &model, s(a, "speed")) { Ok(m) => m, Err(e) => return fail(&e) };
+        let read_only = a.get("read_only").and_then(Value::as_bool).unwrap_or(false);
         let (now, seq) = (now_s(), self.seq_n());
         let (task, child, depth1) = (hub_id("k", now, seq), hub_id("t", now, seq + 1), depth + 1);
         let title = if s(a, "title").is_empty() { rules::title_of(&prompt) } else { s(a, "title").to_string() };
@@ -63,14 +64,15 @@ impl Agents {
             json!({"$":"ThreadParentSet","id":child,"parent":thread,"at":now}),
             json!({"$":"SettingSet","key":format!("thread.tree.{thread}"),"value":"1","at":now}),
         ]).chain((!effort.is_empty()).then(|| json!({"$":"SettingSet","key":format!("effort.{child}"),"value":effort,"at":now})))
-            .chain((!speed.is_empty()).then(|| json!({"$":"SettingSet","key":format!("speed.{child}"),"value":speed,"at":now}))).collect::<Vec<Value>>();
+            .chain((!speed.is_empty()).then(|| json!({"$":"SettingSet","key":format!("speed.{child}"),"value":speed,"at":now})))
+            .chain(read_only.then(|| json!({"$":"SettingSet","key":super::review_mode::review_key(&child),"value":super::review_mode::PINNED,"at":now}))).collect::<Vec<Value>>();
         self.commit_events(ev).await;
         if let Err(e) = self.deliver_as("user", &child, &hub_id("m", now, seq + 2), &prompt, None, vec![]).await {
             self.commit_events(vec![json!({"$":"TaskStateSet","task":task,"state":"failed","summary":format!("could not start the child: {e}"),"at":now_s()})]).await; // never left running with no turn
             return fail(&format!("could not start the child: {e}"))
         }
         { let mut v = json!({"taskId":task,"childThreadId":child,"state":"running","provider":provider,"model":model,"account":chosen.map(|c| c.label),"depth":depth1,
-            "note":"The result will arrive in this thread as a message when the child finishes. End your turn instead of polling."}); if !effort.is_empty() { v["effort"] = json!(effort) } if !speed.is_empty() { v["speed"] = json!(speed) } (true, v) }
+            "note":"The result will arrive in this thread as a message when the child finishes. End your turn instead of polling."}); if !effort.is_empty() { v["effort"] = json!(effort) } if !speed.is_empty() { v["speed"] = json!(speed) } if read_only { v["readOnly"] = json!(true) } (true, v) }
     }
     /// The tool task_status {taskId}: only a task this thread delegated.
     pub async fn tool_task_status(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) {
