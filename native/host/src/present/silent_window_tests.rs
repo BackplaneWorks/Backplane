@@ -6,6 +6,8 @@ use std::{sync::{atomic::{AtomicU64, Ordering::SeqCst}, Arc}, time::{Duration, I
 
 /// Far under the time a silenced folder is given up after, and far over what a picture takes on a busy computer.
 const SOON: Duration = Duration::from_millis(2500);
+/// A setting of nobody's that the state the windows are drawn from keeps (state/policy.rs `lean_keeps`; any other is only in the log).
+const KEPT: &str = "mouse.test";
 
 struct Window { hub: Arc<Hub>, c: Conn, thread: String, view: String, rev: u64 }
 impl Window {
@@ -35,6 +37,7 @@ fn labels(v: &Value) -> Vec<&str> { v["files"]["rows"].as_array().into_iter().fl
     let hub = Hub::start(cfg, Arc::new(Routed::new(Arc::new(NotPorted), vec![Box::new(screen.clone())], &home, false))).await.unwrap(); screen.bind(&hub);
     crate::files::watch_dir::start(hub.clone());
     let pol = crate::statehost::start_unshared(hub.clone()); for _ in 0..2000 { if pol.booted() { break } tokio::time::sleep(Duration::from_millis(5)).await } assert!(pol.booted());
+    assert!(crate::state::fam::policy::lean_keeps(KEPT));
     let mut evs = vec![];
     for (p, d) in [("x", &x), ("y", &y)] {
         std::fs::create_dir_all(d.join("mech")).unwrap(); std::fs::create_dir_all(d.join("mfg")).unwrap();
@@ -55,8 +58,8 @@ fn labels(v: &Value) -> Vec<&str> { v["files"]["rows"].as_array().into_iter().fl
         // what is kept is old after LATE at most, and its look is late SAY later: the pages that say it, until then
         let worded = matches!(page, "files" | "text" | "mech"); while t0.elapsed() < if worded { offdisk::LATE * 2 + offdisk::SAY } else { offdisk::LATE * 2 } {
             let (_, took) = far.ask("", "").await; assert!(took < SOON, "{page}: a picture took {took:?}");
-            n += 1; let v = format!("{n}"); let w = tokio::time::timeout(SOON, hub.commit(&json!({"$":"SettingSet","key":"win.n","value":v,"at":3}))).await; assert!(w.is_ok(), "{page}: a change of the state waits");
-            let mut read = false; for _ in 0..250 { let (p, v) = (pol.clone(), v.clone()); if tokio::task::spawn_blocking(move || p.with_state(|st| st.settings.get("win.n") == Some(&v))).await.unwrap() == Some(true) { read = true; break } tokio::time::sleep(Duration::from_millis(10)).await }
+            n += 1; let v = format!("{n}"); let w = tokio::time::timeout(SOON, hub.commit(&json!({"$":"SettingSet","key":KEPT,"value":v,"at":3}))).await; assert!(matches!(w, Ok(Ok(_))), "{page}: a change of the state waits, or failed: {w:?}");
+            let mut read = false; for _ in 0..250 { let (p, v) = (pol.clone(), v.clone()); if tokio::task::spawn_blocking(move || p.with_state(|st| st.settings.get(KEPT) == Some(&v))).await.unwrap() == Some(true) { read = true; break } tokio::time::sleep(Duration::from_millis(10)).await }
             assert!(read, "{page}: the state has not taken the change");
             let (o, took) = near.ask("", "").await; assert!(took < SOON && labels(&o).contains(&"a.txt"), "{page}: the other project's window, {took:?}");
         }
