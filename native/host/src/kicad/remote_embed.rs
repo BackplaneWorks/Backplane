@@ -1651,12 +1651,17 @@ mod tests {
         mirrorfetch::tests::small_files_come_together(&rig.b_hub.cfg.home, &rig.proj, &rig.mirror_dir, &remote::LIST, "kicad_mod", || remote::sync_pull(&rig.b_hub, &rig.link, &rig.project_id, remote::Pull::Merge)).await;
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_push_of_many_files_arrives_whole_and_says_what_did_not() {
-        let rig = TwoHubRig::new("rembed-push", "p-push").await;
-        crate::files::mirrorpush::tests::many_files(&rig.proj, &rig.mirror_dir, &remote::LIST, "kicad_sch", "kicad_mod", json!({"ok": false, "error": "locked", "lockedBy": "an agent"}),
+    async fn pushes(case: crate::files::mirrorpush::tests::Case) {
+        let rig = TwoHubRig::new(&format!("rembed-push-{}", case as u8), "p-push").await;
+        crate::files::mirrorpush::tests::many_files(case, &rig.proj, &rig.mirror_dir, &remote::LIST, "kicad_sch", "kicad_mod", json!({"ok": false, "error": "locked", "lockedBy": "an agent"}),
             || remote::sync_pull(&rig.b_hub, &rig.link, &rig.project_id, remote::Pull::Merge), || remote::sync_push(&rig.b_hub, &rig.link, &rig.project_id, "", "test")).await;
     }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_of_many_files_arrives_whole_and_says_what_did_not() { pushes(crate::files::mirrorpush::tests::Case::Many).await }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_that_fails_on_the_way_keeps_what_went_and_sends_the_rest_next() { pushes(crate::files::mirrorpush::tests::Case::Fails).await }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_killed_at_any_step_makes_no_conflict() { pushes(crate::files::mirrorpush::tests::Case::Killed).await }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_pull_killed_at_any_step_makes_no_conflict_and_sends_nothing_back() {

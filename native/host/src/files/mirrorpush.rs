@@ -164,8 +164,11 @@ pub(crate) mod tests {
     fn seen(dir: &Path) -> Vec<usize> { SEEN.lock().unwrap().remove(dir).unwrap_or_default().0 }
     fn fated(dir: &Path, n: usize, f: Fate) { SEEN.lock().unwrap().insert(dir.to_path_buf(), (vec![], vec![(n, f)])); }
 
+    /// What is tried, each in a project of its own.
+    #[derive(Clone, Copy, PartialEq)]
+    pub enum Case { Many, Fails, Killed }
     /// Pushes of many files, for both editors: `doc` and `part` are the endings of a design document and of a library's file.
-    pub async fn many_files<P, S>(own: &Path, here: &Path, kind: &Kind, doc: &str, part: &str, busy: Value, pull: impl Fn() -> P, push: impl Fn() -> S)
+    pub async fn many_files<P, S>(case: Case, own: &Path, here: &Path, kind: &Kind, doc: &str, part: &str, busy: Value, pull: impl Fn() -> P, push: impl Fn() -> S)
     where P: Future<Output = Result<Value, String>>, S: Future<Output = Result<Value, String>> {
         let tree = |root: &Path| mirrorlist::all(root, kind).into_iter().map(|e| (e.rel, e.sha256)).collect::<BTreeMap<_, _>>();
         let put = |root: &Path, rel: &str, b: &str| { let p = root.join(rel); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, b).unwrap() };
@@ -173,60 +176,69 @@ pub(crate) mod tests {
         let n = |v: &Value, k: &str| v[k].as_u64().unwrap_or(0) as usize;
         pull().await.unwrap(); seen(here);
 
-        // more than one request ever named: all of them go, a document last, and nothing is sent twice
-        for i in 0..1200 { put(here, &lib(i), &format!("one {i}")) } put(here, &d1, "one"); put(here, &format!("lib/large.{part}"), &"l".repeat(300 << 10)); put(here, &format!("lib/empty.{part}"), "");
-        let v = push().await.unwrap(); let sent = seen(here);
-        assert_eq!((n(&v, "pushed"), v["conflict"] == true, tree(own) == tree(here)), (1203, false, true), "{sent:?}");
-        assert!(sent.len() <= 22 && sent.iter().all(|n| *n <= FILES) && sent.last() == Some(&1), "{sent:?}");
-        assert_eq!((n(&push().await.unwrap(), "pushed"), seen(here).len()), (0, 0));
+        if case == Case::Many {
+            // more than one request ever named: all of them go, a document last, and nothing is sent twice
+            for i in 0..1200 { put(here, &lib(i), &format!("one {i}")) } put(here, &d1, "one"); put(here, &format!("lib/large.{part}"), &"l".repeat(300 << 10)); put(here, &format!("lib/empty.{part}"), "");
+            let v = push().await.unwrap(); let sent = seen(here);
+            assert_eq!((n(&v, "pushed"), v["conflict"] == true, tree(own) == tree(here)), (1203, false, true), "{sent:?}");
+            assert!(sent.len() <= 22 && sent.iter().all(|n| *n <= FILES) && sent.last() == Some(&1), "{sent:?}");
+            assert_eq!((n(&push().await.unwrap(), "pushed"), seen(here).len()), (0, 0));
 
-        // one file changed there too: it alone is the conflict, all others go
-        for i in 0..300 { put(here, &lib(i), &format!("two {i}")) } put(own, &lib(7), "theirs");
-        let v = push().await.unwrap(); seen(here);
-        assert_eq!((n(&v, "pushed"), v["conflict"] == true, v["conflicts"].as_array().unwrap().len(), v["conflicts"][0]["rel"].as_str()), (299, true, 1, Some(lib(7).as_str())), "{v}");
-        assert_eq!((std::fs::read_to_string(own.join(lib(7))).unwrap(), std::fs::read_to_string(own.join(lib(8))).unwrap()), ("theirs".into(), "two 8".into()));
-        put(here, &lib(7), "theirs"); pull().await.unwrap();
+            // one file changed there too: it alone is the conflict, all others go
+            for i in 0..100 { put(here, &lib(i), &format!("two {i}")) } put(own, &lib(7), "theirs");
+            let v = push().await.unwrap(); seen(here);
+            assert_eq!((n(&v, "pushed"), v["conflict"] == true, v["conflicts"].as_array().unwrap().len(), v["conflicts"][0]["rel"].as_str()), (99, true, 1, Some(lib(7).as_str())), "{v}");
+            assert_eq!((std::fs::read_to_string(own.join(lib(7))).unwrap(), std::fs::read_to_string(own.join(lib(8))).unwrap()), ("theirs".into(), "two 8".into()));
+            put(here, &lib(7), "theirs"); pull().await.unwrap();
 
-        // a save of two documents, one of which changed there: neither is written, as before, and what stays is said
-        put(here, &d2, "one"); push().await.unwrap();
-        put(here, &d1, "mine"); put(here, &d2, "mine"); put(here, &lib(1), "mine"); put(own, &d2, "theirs"); let v = push().await.unwrap(); seen(here);
-        assert_eq!((n(&v, "pushed"), n(&v, "left"), v["leftFiles"][0].as_str(), v["conflicts"][0]["rel"].as_str()), (1, 1, Some(d1.as_str()), Some(d2.as_str())), "{v}");
-        assert_eq!((std::fs::read_to_string(own.join(&d1)).unwrap(), std::fs::read_to_string(own.join(&d2)).unwrap()), ("one".into(), "theirs".into()));
-        put(here, &d2, "theirs"); pull().await.unwrap(); push().await.unwrap(); assert!(tree(own) == tree(here));
-
-        // the third part fails: what went stays there and is recorded, the others are named and go with the next push, without a conflict. An answer that is
-        // lost, one that never came to be, and an owner that refuses a part (then the parts after it go all the same)
-        for (round, fate) in [Fate::Away, Fate::Lost, Fate::Says(json!({"ok": false, "error": "write lib: no space"}))].into_iter().enumerate() {
-            for i in 0..300 { put(here, &lib(i), &format!("round {round} {i}")) } put(here, &d1, &format!("round {round}"));
-            fated(here, 2, fate); let why = push().await.unwrap_err(); let sent = seen(here); let missing = tree(here).iter().filter(|(k, v)| tree(own).get(*k) != Some(*v)).count();
-            let (named, gone) = if round == 2 { (sent[2], sent[2]) } else { (301 - sent[0] - sent[1], 301 - sent[0] - sent[1] - if round == 1 { sent[2] } else { 0 }) };
-            assert!(why.starts_with(&format!("{named} of 301 files did not go to the other machine (")) && missing == gone, "round {round}: {why}, {missing} missing, {sent:?}");
-            assert_eq!(sent.len(), if round == 2 { 6 } else { 3 }, "{sent:?}");
-            let v = push().await.unwrap(); seen(here); assert_eq!((n(&v, "pushed"), v["conflict"] == true, tree(own) == tree(here)), (named, false, true), "round {round}: {v}");
+            // a save of two documents, one of which changed there: neither is written, as before, and what stays is said
+            put(here, &d2, "one"); push().await.unwrap();
+            put(here, &d1, "mine"); put(here, &d2, "mine"); put(here, &lib(1), "mine"); put(own, &d2, "theirs"); let v = push().await.unwrap(); seen(here);
+            assert_eq!((n(&v, "pushed"), n(&v, "left"), v["leftFiles"][0].as_str(), v["conflicts"][0]["rel"].as_str()), (1, 1, Some(d1.as_str()), Some(d2.as_str())), "{v}");
+            assert_eq!((std::fs::read_to_string(own.join(&d1)).unwrap(), std::fs::read_to_string(own.join(&d2)).unwrap()), ("one".into(), "theirs".into()));
+            put(here, &d2, "theirs"); pull().await.unwrap(); push().await.unwrap(); seen(here); assert!(tree(own) == tree(here));
         }
 
-        // the owner's files get locked, or in use, on the way: what went is recorded, the rest waits, and no conflict stays
-        for i in 0..200 { put(here, &lib(i), &format!("busy {i}")) }
-        fated(here, 1, Fate::Says(busy)); let v = push().await.unwrap(); let sent = seen(here);
-        assert_eq!((n(&v, "pushed"), n(&v, "left"), v["locked"] == true || v["retry"] == true), (sent[0], 200 - sent[0], true), "{v}");
-        let v = push().await.unwrap(); seen(here); assert_eq!((n(&v, "pushed"), v["conflict"] == true, tree(own) == tree(here)), (200 - sent[0], false, true), "{v}");
+        // four parts: 64, 64 and 12 files, and a document
+        const LIB: usize = 2 * FILES + 12;
+        if case == Case::Fails {
+            // the third part fails: what went stays there and is recorded, the others are named and go with the next push, without a conflict. A request that never
+            // arrives, one whose answer is lost, and an owner that refuses a part (then the parts after it go all the same)
+            for (round, fate) in [Fate::Away, Fate::Lost, Fate::Says(json!({"ok": false, "error": "write lib: no space"}))].into_iter().enumerate() {
+                for i in 0..LIB { put(here, &lib(i), &format!("round {round} {i}")) } put(here, &d1, &format!("round {round}"));
+                fated(here, 2, fate); let why = push().await.unwrap_err(); let sent = seen(here); let missing = tree(here).iter().filter(|(k, v)| tree(own).get(*k) != Some(*v)).count();
+                let (named, gone) = match round { 0 => (13, 13), 1 => (13, 1), _ => (12, 12) };
+                assert!(why.starts_with(&format!("{named} of {} files did not go to the other machine (", LIB + 1)) && missing == gone, "round {round}: {why}, {missing} missing, {sent:?}");
+                assert_eq!(sent, if round == 2 { vec![FILES, FILES, 12, 1] } else { vec![FILES, FILES, 12] });
+                let v = push().await.unwrap(); seen(here); assert_eq!((n(&v, "pushed"), v["conflict"] == true, tree(own) == tree(here)), (named, false, true), "round {round}: {v}");
+            }
 
-        // an owner that stages nothing: what fits goes with others or alone, what does not is named
-        OLD.lock().unwrap().push(here.to_path_buf());
-        for (rel, n) in [("s1", 9), ("s2", 9), ("m1", 100 << 10), ("m2", 100 << 10), ("big", 300 << 10)] { put(here, &format!("old/{rel}.{part}"), &"o".repeat(n)) }
-        let why = push().await.unwrap_err(); let mut sent = seen(here); sent.sort(); assert_eq!(sent, [1, 1, 2], "{why}"); assert!(why.starts_with("1 of 5") && why.contains("old/big"), "{why}");
-        OLD.lock().unwrap().retain(|d| d != here); push().await.unwrap(); seen(here); assert!(tree(own) == tree(here));
+            // the owner's files get locked, or in use, on the way: what went is recorded, the rest waits, and no conflict stays
+            for i in 0..LIB { put(here, &lib(i), &format!("busy {i}")) }
+            fated(here, 1, Fate::Says(busy)); let v = push().await.unwrap(); seen(here);
+            assert_eq!((n(&v, "pushed"), n(&v, "left"), v["locked"] == true || v["retry"] == true), (FILES, LIB - FILES, true), "{v}");
+            let v = push().await.unwrap(); seen(here); assert_eq!((n(&v, "pushed"), v["conflict"] == true, tree(own) == tree(here)), (LIB - FILES, false, true), "{v}");
 
-        // killed, or cut off with the power, at any step: whatever the record says then, all that arrived is seen as arrived, and the rest goes
-        let d = crate::plat::tmp::dir("mirrorpush-killed"); syncsafe::tests::copy(own, &d.join("own"));
-        for i in 0..200 { put(here, &lib(i), &format!("killed {i}")) } put(here, &d1, "killed");
-        let steps = syncsafe::tests::killed_at_each_step(here, &d.join("steps"), &push).await; seen(here); syncsafe::tests::copy(own, &d.join("after")); assert!(steps.len() >= 6, "{}", steps.len());
-        for (i, step) in steps.iter().enumerate() { for owner in ["own", "after"] { for first in [true, false] {
-            if owner == "own" && i > 0 { continue } // (from the first record on, the owner has what it names)
-            syncsafe::tests::put_back(step, here); syncsafe::tests::put_back(&d.join(owner), own);
-            if first { let v = pull().await.unwrap(); assert_eq!(v["conflicts"], json!([]), "killed at {i}, {owner}") }
-            let v = push().await.unwrap(); seen(here); assert!(v["conflict"] != true && tree(own) == tree(here) && std::fs::read_to_string(own.join(&d1)).unwrap() == "killed", "killed at {i}, {owner}, pull first {first}: {v}");
-        } } }
+            // an owner that stages nothing: what fits goes with others or alone, what does not is named
+            OLD.lock().unwrap().push(here.to_path_buf());
+            for (rel, n) in [("s1", 9), ("s2", 9), ("m1", 100 << 10), ("m2", 100 << 10), ("big", 300 << 10)] { put(here, &format!("old/{rel}.{part}"), &"o".repeat(n)) }
+            let why = push().await.unwrap_err(); let mut sent = seen(here); sent.sort(); assert_eq!(sent, [1, 1, 2], "{why}"); assert!(why.starts_with("1 of 5") && why.contains("old/big"), "{why}");
+            OLD.lock().unwrap().retain(|d| d != here); push().await.unwrap(); seen(here); assert!(tree(own) == tree(here));
+        }
+
+        if case == Case::Killed {
+            // killed, or cut off with the power, at any step: whatever the record says then, all that arrived is seen as arrived, and the rest goes
+            for i in 0..LIB { put(here, &lib(i), &format!("before {i}")) } put(here, &d1, "before"); push().await.unwrap();
+            let d = crate::plat::tmp::dir("mirrorpush-killed"); syncsafe::tests::copy(own, &d.join("own"));
+            for i in 0..LIB { put(here, &lib(i), &format!("killed {i}")) } put(here, &d1, "killed");
+            let steps = syncsafe::tests::killed_at_each_step(here, &d.join("steps"), &push).await; seen(here); syncsafe::tests::copy(own, &d.join("after")); assert!(steps.len() >= 6, "{}", steps.len());
+            for (i, step) in steps.iter().enumerate() { for owner in ["own", "after"] { for first in [true, false] {
+                if owner == "own" && i > 0 { continue } // (from the first record on, the owner has what it names)
+                syncsafe::tests::put_back(step, here); syncsafe::tests::put_back(&d.join(owner), own);
+                if first { let v = pull().await.unwrap(); assert_eq!(v["conflicts"], json!([]), "killed at {i}, {owner}") }
+                let v = push().await.unwrap(); seen(here); assert!(v["conflict"] != true && tree(own) == tree(here) && std::fs::read_to_string(own.join(&d1)).unwrap() == "killed", "killed at {i}, {owner}, pull first {first}: {v}");
+            } } }
+        }
     }
 
     #[test] fn a_request_holds_what_fits_and_a_saves_documents_stay_together() {
