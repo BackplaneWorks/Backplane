@@ -294,6 +294,63 @@ do {
     check(kept.names(page("board")) == small, "after a save the new picture counts")
 }
 
+// Real CBOR through the plot queue, including replies that beat the watch's keys.
+MainActor.assumeIsolated {
+    let store = PlotStore(), board = "0|/p|", sheet = "1|/p|power", other = "1|/p|io"
+    var requests: [String] = []
+    func wire(_ key: String, _ id: String, _ previous: String, _ refs: [Any]) -> Data {
+        var o: [UInt8] = []
+        head(&o, 5, previous.isEmpty ? 4 : 6)
+        head(&o, 0, 1); text(&o, "plot"); head(&o, 0, 31); text(&o, key)
+        text(&o, "plotId"); text(&o, id)
+        if !previous.isEmpty { text(&o, "base"); text(&o, key); text(&o, "baseId"); text(&o, previous) }
+        text(&o, "cs"); head(&o, 4, refs.count)
+        for ref in refs {
+            if let n = ref as? Int { head(&o, 0, n) }
+            else if let h = ref as? String { text(&o, h) }
+            else { head(&o, 5, 1); text(&o, "h"); text(&o, (ref as! [String])[0]) }
+        }
+        return Data(o)
+    }
+    @MainActor func waitFor(_ test: () -> Bool) {
+        let deadline = Date().addingTimeInterval(4)
+        while !test() && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        check(test(), "plot queue delivered the expected frame")
+    }
+    let serial = store.begin("").serial
+    store.watchWhole = { requests.append($0) }
+    store.shown([board, sheet], of: serial)
+    store.receive(wire(board, "b", "", [["trace"]]))
+    store.receive(wire(sheet, "a", "", [["wire"]]))
+    waitFor { store.frame?.key == sheet }
+    store.receive(wire(board, "c", "b", [0]))
+    waitFor { store.frame?.chunks.first?.name == "trace" }
+    // Skipped a revision: even an in-range index would silently paint the wrong piece.
+    store.receive(wire(sheet, "d", "dropped", [0]))
+    store.receive(wire(sheet, "e", "d", [0]))
+    store.receive(wire(board, "f", "c", [0,0]))
+    waitFor { store.frame?.chunks.count == 2 }
+    check(requests == [sheet] && store.cachedFrame(sheet)?.badReference == true, "one automatic retry per broken chain")
+    store.retry(sheet); check(requests == [sheet, sheet], "manual Retry still sends")
+    store.receive(wire(sheet, "full", "", [["pad"]]))
+    waitFor { store.frame?.chunks.first?.name == "pad" }
+    let pending = store.begin("").serial
+    store.watchWhole = { requests.append($0) }
+    store.receive(wire(sheet, "late", "", ["evicted"]))
+    store.receive(wire(other, "new", "", [["new"]]))
+    store.shown([other], of: pending)
+    waitFor { store.frame?.key == other }
+    check(requests.count == 2, "a stale sheet cannot spend the new watch's retry")
+    store.reset(); store.shown([sheet], of: pending)
+    check(!store.current(pending) && store.frame == nil, "reset invalidates outstanding watch replies")
+    var cache = KeptPieces<String>()
+    _ = cache.take([("pad", "old")], named: [])
+    cache.opened(["1|p|power"], [sheet]); cache.picture(sheet, ["pad"])
+    _ = cache.offer(["1|p|power"])
+    _ = cache.take((0...1024).map { (String($0), "new") }, named: [])
+    check(cache.take([], named: ["pad"])["pad"] == "old", "late large frame cannot evict an outstanding offer")
+}
+
 // ---- PlotStore.keys preserves Unix and Windows absolute paths without prepending root ----
 MainActor.assumeIsolated {
     let winRoot = "C:\\work\\proj"

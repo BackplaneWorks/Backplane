@@ -169,13 +169,21 @@ fn hex16(o: &mut Vec<u8>, h: u64) {
 pub fn frame(key: &str, fam: &str, base: &str, p: &Plot, rs: &[Ref]) -> Vec<u8> { frame_kept(key, fam, base, p, rs, false) }
 /// `frame` with optional content-addressed chunk hashes (`h` on fresh chunks, 16-hex string entries for `KeepHash`).
 pub fn frame_kept(key: &str, fam: &str, base: &str, p: &Plot, rs: &[Ref], with_hash: bool) -> Vec<u8> {
+    frame_versioned(key, fam, base, p, rs, with_hash, 0, 0)
+}
+/// An index refers to one specific picture of the named source. Optional text
+/// fields keep old decoders working and avoid integer precision loss on Web.
+pub fn frame_versioned(key: &str, fam: &str, base: &str, p: &Plot, rs: &[Ref], with_hash: bool, id: u64, previous: u64) -> Vec<u8> {
+    let indexed = previous != 0 && rs.iter().any(|r| matches!(r, Ref::Keep(_)));
     let payload: usize = rs.iter().map(|r| match r {
         Ref::Keep(_) => 5,
         Ref::KeepHash(_) => 18,
         Ref::Fresh(i) => p.cs[*i].d.len() + if with_hash { 80 } else { 60 },
     }).sum();
     let mut o = Vec::with_capacity(256 + key.len() + fam.len() + base.len() + p.note.len() + payload);
-    head(&mut o, 5, 8 + (!p.note.is_empty()) as u32 * 2); uint(&mut o, 1); text(&mut o, "plot"); uint(&mut o, 31); text(&mut o, key);
+    head(&mut o, 5, 8 + u32::from(id != 0) + u32::from(indexed) + (!p.note.is_empty()) as u32 * 2); uint(&mut o, 1); text(&mut o, "plot"); uint(&mut o, 31); text(&mut o, key);
+    if id != 0 { text(&mut o, "plotId"); hex16(&mut o, id); }
+    if indexed { text(&mut o, "baseId"); hex16(&mut o, previous); }
     if !p.note.is_empty() { text(&mut o, "note"); text(&mut o, &p.note); text(&mut o, "warn"); uint(&mut o, p.warn as u32); }
     text(&mut o, "fam"); text(&mut o, fam); text(&mut o, "base"); text(&mut o, base);
     text(&mut o, "box"); rect(&mut o, &p.b); text(&mut o, "thick"); uint(&mut o, p.thick); text(&mut o, "edge"); rect(&mut o, &p.edge);

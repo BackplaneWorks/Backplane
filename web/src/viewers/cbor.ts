@@ -302,8 +302,9 @@ export function decodePlotChunk(o: Record<string, CborValue>): PlotChunk {
 export function decodePlot2DFrame(
   map: Record<string, CborValue>,
   held: PlotChunk[],
-  chunkCache?: Map<string, PlotChunk>
-): Plot2DFrame {
+  chunkCache?: Map<string, PlotChunk>,
+  heldId?: string
+): Plot2DFrame | null {
   const rect = (v: CborValue | undefined): [number, number, number, number] =>
     Array.isArray(v) && v.length >= 4
       ? [
@@ -316,30 +317,30 @@ export function decodePlot2DFrame(
 
   const cs = Array.isArray(map.cs) ? map.cs : [];
   const chunks: PlotChunk[] = [];
-  for (let i = 0; i < cs.length; i++) {
-    const entry = cs[i];
+  const fresh = new Map<string, PlotChunk>();
+  for (const entry of cs) {
     if (typeof entry === "number") {
-      if (entry >= 0 && entry < held.length) chunks.push(held[entry]);
+      if (typeof map.baseId === "string" && map.baseId !== heldId) return null;
+      if (!Number.isSafeInteger(entry) || entry < 0 || entry >= held.length) return null;
+      chunks.push(held[entry]);
     } else if (typeof entry === "string") {
       const cached = chunkCache?.get(entry);
-      if (cached) {
-        chunkCache!.delete(entry);
-        chunkCache!.set(entry, cached);
-        chunks.push(cached);
-      }
+      if (!cached) return null;
+      chunks.push(cached);
     } else if (entry && typeof entry === "object" && !Array.isArray(entry) && !(entry instanceof Uint8Array)) {
       const ch = decodePlotChunk(entry);
       chunks.push(ch);
-      if (chunkCache && typeof entry.h === "string" && entry.h.length > 0) {
-        chunkCache.delete(entry.h);
-        chunkCache.set(entry.h, ch);
-        while (chunkCache.size > 1024) {
-          const oldest = chunkCache.keys().next().value;
-          if (oldest !== undefined) chunkCache.delete(oldest);
-          else break;
-        }
-      }
+      if (typeof entry.h === "string" && entry.h) fresh.set(entry.h, ch);
+    } else return null;
+  }
+  // Resolve the entire picture against the cache at entry. Never commit
+  // a partial result or evict a hash needed later in the same picture.
+  if (chunkCache) {
+    for (const [hash, chunk] of fresh) {
+      chunkCache.delete(hash);
+      chunkCache.set(hash, chunk);
     }
+    while (chunkCache.size > 1024) chunkCache.delete(chunkCache.keys().next().value!);
   }
 
   return {

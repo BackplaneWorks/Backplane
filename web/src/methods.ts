@@ -175,6 +175,7 @@ export type Plain =
   | "viewer.rail"
   | "viewer.redline"
   | "viewer.refs"
+  | "viewer.resync"
   | "viewer.review"
   | "viewer.watch"
   | "voice.start"

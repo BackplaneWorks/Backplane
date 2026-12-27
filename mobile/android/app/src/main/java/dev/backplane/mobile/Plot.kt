@@ -564,7 +564,7 @@ object MeshDisk {
 // (versions of one file share it; the key itself when the hub names none).
 class PlotFrame(
     val key: String, val box: FloatArray, val edge: FloatArray, val thick: Float, val chunks: List<PlotChunk>, val fresh: Set<Int>,
-    val none: String, val at: Long, val fam: String = key,
+    val none: String, val at: Long, val fam: String = key, val badReference: Boolean = false,
 )
 
 class MeshFrame(val key: String, val mesh: PlotMesh?, val none: String, val at: Long, val decoding: Boolean = false)
@@ -611,7 +611,7 @@ class ViewGate<T>(private val same: (T, T) -> Boolean = { _, _ -> true }) {
     /** The latest watch: only its answer (`shown` of this serial) opens the gate; an older one's, for a viewer that was left, is dropped */
     var serial = 0; private set
     fun begin(): Int { accept = null; parked.clear(); return ++serial }
-    fun stop() { accept = emptySet(); parked.clear() }
+    fun stop() { serial++; accept = emptySet(); parked.clear() }
     /** true: show it; false: drop it; null: park it (the view's keys are not known yet) */
     fun wanted(key: String): Boolean? = accept?.contains(key)
     fun park(key: String, item: T) { parked.removeAll { it.first == key && same(it.second, item) }; parked.add(key to item) }
@@ -621,11 +621,12 @@ class ViewGate<T>(private val same: (T, T) -> Boolean = { _, _ -> true }) {
 /** The pieces the hub counts on this connection holding, per picture: a change lists a piece by its place in the picture the frame names
  *  (`base`; none named is the last one applied). Split shows two pictures at once, so the last one received is not always that one. */
 internal class HeldPieces<T>(private val most: Int = 4) {
-    private val pictures = LinkedHashMap<String, List<T>>()
+    private val pictures = LinkedHashMap<String, Pair<String, List<T>>>()
     private var last = ""
-    fun of(base: String): List<T> = pictures[base.ifEmpty { last }].orEmpty()
-    fun keep(key: String, all: List<T>) {
-        pictures.remove(key); pictures[key] = all; last = key
+    fun of(base: String, id: String? = null): List<T> =
+        pictures[base.ifEmpty { last }]?.takeIf { id == null || it.first == id }?.second.orEmpty()
+    fun keep(key: String, all: List<T>, id: String = "") {
+        pictures.remove(key); pictures[key] = id to all; last = key
         while (pictures.size > most) pictures.remove(pictures.keys.first())
     }
     fun clear() { pictures.clear(); last = "" }
@@ -644,11 +645,16 @@ internal class KeptPieces<T : Any>(private val most: Int = 1024) {
         while (opened.size > 64) opened.remove(opened.keys.first())
     }
     fun names(pages: List<String>): List<String> = pages.flatMap { p -> opened[p]?.let { pictures[it] }.orEmpty() }.distinct().filter { all.containsKey(it) }
+    // Pin this watch's offer across late frames from another sheet or tab.
+    private var offered: Map<String, T> = emptyMap()
+    fun offer(pages: List<String>): List<String> = names(pages).also { hashes ->
+        offered = hashes.associateWith { all.getValue(it) }
+    }
     /** One picture: its new pieces are kept, and the ones it only names are answered. Those are looked up first: a big board's new pieces
      *  may push out the very ones it names. */
     fun take(fresh: List<Pair<String, T>>, named: List<String>): Map<String, T> {
         val found = HashMap<String, T>()
-        for (h in named) all[h]?.let { found[h] = it }
+        for (h in named) (all[h] ?: offered[h])?.let { found[h] = it }
         for ((h, piece) in fresh) { all[h] = piece; while (all.size > most) all.remove(all.keys.first()) }
         return found
     }
@@ -662,10 +668,22 @@ class PlotStore {
     private val held = HeldPieces<PlotChunk>()
     // Content-addressed 2D chunk cache (keptChunks) surviving board/tab switches.
     private val kept2D = KeptPieces<PlotChunk>()
-    fun keptChunkHashes(pages: List<String>): List<String> = kept2D.names(pages)
+    fun keptChunkHashes(pages: List<String>): List<String> = kept2D.offer(pages)
     fun opened(pages: List<String>, keys: List<String>) = kept2D.opened(pages, keys)
-    /** Watches the view on show again without naming pieces: set by a watch that named some, used once when one of them is not here after all. Main thread. */
-    var watchWhole: (() -> Unit)? = null
+    var watchWhole: ((String) -> Unit)? = null
+    private val recovering = mutableSetOf<String>()
+    fun current(serial: Int) = gate.serial == serial
+    fun needsRecovery(key: String, serial: Int) = current(serial) && key in recovering && wanted(key) == true
+    fun stop() { gate.stop(); disk = null; stopRecovery() }
+    fun retry(key: String) { if (wanted(key) == true) watchWhole?.invoke(key) }
+    private fun show(f: PlotFrame) {
+        frame = f; keepFrame()
+        if (!f.badReference) recovering.remove(f.key)
+        else if (recovering.add(f.key)) retry(f.key)
+    }
+    private fun stopRecovery() {
+        watchWhole = null; recovering.clear(); kept2D.offer(emptyList())
+    }
     val parts = PartsStore()
     /** A 3D model's frames other than the model (`parts`, `part`: kicad's native board mesher streams the parts after the board), already
      *  gated to the view on show (route), to the parts store. A `parts` frame may come alone when the phone's kept model was the board. */
@@ -692,7 +710,7 @@ class PlotStore {
      *  view's own cached model (`slot`: hub, thread, kind, path) waits to be named. Returns `viewer.watch {kept}` ("" for no cached model). */
     class Begun(val kept: String, val serial: Int)
     fun begin(slot: String): Begun {
-        this.slot = slot
+        stopRecovery(); this.slot = slot
         val serial = gate.begin(); frame = null; mesh = null; parts.reset() // the last view's parts go with its model
         assets.issue("", assets.epoch()) // a model still decoding for the last view is not shown
         disk = if (slot.isEmpty()) null else MeshDisk.load(slot)
@@ -702,7 +720,7 @@ class PlotStore {
     /** The hub named the view's plots: what waited for them is shown, the rest dropped; the cached model shows if it is of this view's file. */
     fun shown(keys: List<String>, serial: Int) {
         if (serial != gate.serial) return // the answer for a viewer that was left
-        for (p in gate.shown(keys, serial)) { if (p.f != null) { frame = p.f; keepFrame() } else if (p.o != null) route(p.o) }
+        for (p in gate.shown(keys, serial)) { if (p.f != null) show(p.f) else if (p.o != null) route(p.o) }
         disk?.let { o -> val key = o["key"] as String; if (gate.wanted(key) == true && mesh?.key != key) showDisk(o, key) }
         disk = null
     }
@@ -742,7 +760,7 @@ class PlotStore {
 
     // a new connection holds nothing
     fun reset() {
-        generation += 1
+        generation += 1; stopRecovery(); disk = null
         assets.reset()
         held.clear()
         parts.reset()
@@ -785,20 +803,24 @@ class PlotStore {
                 if (gen != generation) return@post
                 for ((i, h) in hashes) decoded[i]?.name = h
                 val named = kept2D.take(hashes.mapNotNull { (i, h) -> decoded[i]?.let { h to it } }, refs.filterIsInstance<String>())
-                val from = held.of(base)
+                val from = held.of(base, o["baseId"] as? String)
                 val all = ArrayList<PlotChunk>(refs.size)
                 for (i in refs.indices) {
                     val c = decoded[i]
-                        ?: (refs[i] as? Long)?.let { k -> from.getOrNull(k.toInt()) }
+                        ?: (refs[i] as? Long)?.let { k -> if (k in 0L until from.size.toLong()) from[k.toInt()] else null }
                         ?: (refs[i] as? String)?.let { h -> named[h] }
                     if (c != null) all.add(c)
                 }
-                val whole = watchWhole
-                if (all.size < refs.size && whole != null && wanted(key) != false) { watchWhole = null; held.keep(key, emptyList()); whole(); return@post } // never drawn with a piece left out
-                held.keep(key, all) // the hub's deltas count on what it sent, shown or not
-                kept2D.picture(key, all.mapNotNull { c -> c.name.ifEmpty { null } })
-                val f = PlotFrame(key, box, edge, thick, all, decoded.keys, "", System.currentTimeMillis(), fam)
-                when (wanted(key)) { true -> { frame = f; keepFrame() }; null -> park(key, null, f); false -> {} }
+                val f = if (all.size != refs.size) {
+                    // A shortened picture would shift every subsequent pick and delta index.
+                    held.keep(key, emptyList())
+                    PlotFrame(key, box, edge, thick, emptyList(), emptySet(), Msg.ios_plot_badref, System.currentTimeMillis(), fam, badReference = true)
+                } else {
+                    held.keep(key, all, o["plotId"] as? String ?: "")
+                    kept2D.picture(key, all.mapNotNull { c -> c.name.ifEmpty { null } })
+                    PlotFrame(key, box, edge, thick, all, decoded.keys, "", System.currentTimeMillis(), fam)
+                }
+                when (wanted(key)) { true -> show(f); null -> park(key, null, f); false -> {} }
             }
         }
     }

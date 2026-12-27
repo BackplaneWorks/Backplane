@@ -2541,6 +2541,37 @@ fn quiet(v: &str) -> Value { json!({"action":"notify-quiet","value":v,"fields":{
 async fn replies(ws: &mut Ws, n: usize) -> Vec<Value> { let mut all = vec![]; while all.len() < n { let v = next(ws).await; if v["t"] == "reply" { all.push(v) } } all }
 fn kept(hub: &Hub) -> Vec<String> { hub.store.all().iter().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|e| e["key"] == "notify.quiet").map(|e| s(&e, "value").to_string()).collect() }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_sheet_cannot_replace_a_later_board_watch_or_its_resync() {
+    struct Viewer;
+    impl RpcHandler for Viewer {
+        fn methods(&self) -> &'static [&'static str] { &["kicad.watch", "kicad.resync"] }
+        fn call<'a>(&'a self, _: &'a Arc<Hub>, _: &'a Caller, id: &'a Value, m: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
+            Box::pin(async move {
+                if s(p, "path").ends_with("slow.kicad_sch") { tokio::time::sleep(Duration::from_millis(150)).await; }
+                let result = if m == "kicad.resync" { json!({"subscribed":p["key"] == "board"}) }
+                    else { json!({"keys":[p["kind"]]}) };
+                vec![json!({"t":"reply","id":id,"ok":true,"result":result})]
+            })
+        }
+    }
+    let root = crate::plat::tmp::dir("plot-watch-order");
+    let project = json!({"$":"ProjectCreated","id":"plots","title":"plots","root":root.to_path_buf(),"at":1700000020});
+    let thread = json!({"$":"ThreadCreated","id":"view","project":"plots","title":"View","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1700000021});
+    let (hub, port) = up_with("plot-watch-order", &format!("{project}\n{thread}\n")).await;
+    hub.register_rpc(Arc::new(Viewer));
+    let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    for (i, kind, file) in [(1, "schematic", "slow.kicad_sch"), (2, "schematic", "io.kicad_sch"), (3, "", ""), (4, "board", "")] {
+        say(&mut ws, i, "viewer.watch", json!({"thread":"view","kind":kind,"path":file})).await;
+    }
+    say(&mut ws, 5, "viewer.resync", json!({"key":"board"})).await;
+    let got = replies(&mut ws, 5).await;
+    assert!(got.iter().all(|r| r["ok"] == true), "{got:?}");
+    assert_eq!(got.iter().map(|r| r["id"].as_u64().unwrap()).collect::<Vec<_>>(), [1,2,3,4,5]);
+    assert_eq!(got[3]["result"]["keys"], json!(["board"]));
+    assert_eq!(got[4]["result"]["subscribed"], true);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_thread_opens_while_a_press_waits_for_the_disk() {
     let (hub, port, disk) = slow_up("press-read").await; let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
     disk.hold(true);

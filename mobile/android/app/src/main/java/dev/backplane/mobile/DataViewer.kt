@@ -743,7 +743,8 @@ private fun PlotTab(thread: DThread, kind: String, path: String, has: Boolean, n
             three && mesh != null && !mesh.decoding && mesh.none.isNotEmpty() -> mesh.none
             else -> ""
         }
-        if (say.isNotEmpty() && three && mesh?.mesh != null) DMono(Tr.t(say), dcs.onSurfaceVariant, 11, Modifier.align(Alignment.TopStart).padding(8.dp).background(dcs.surfaceVariant.copy(alpha = 0.85f)).padding(8.dp).testTag("viewer.note"))
+        if (frame?.badReference == true) PlotRetry(frame, Modifier.align(Alignment.Center))
+        else if (say.isNotEmpty() && three && mesh?.mesh != null) DMono(Tr.t(say), dcs.onSurfaceVariant, 11, Modifier.align(Alignment.TopStart).padding(8.dp).background(dcs.surfaceVariant.copy(alpha = 0.85f)).padding(8.dp).testTag("viewer.note"))
         else if (say.isNotEmpty()) DMono(Tr.t(say), dcs.onSurfaceVariant, 12, Modifier.align(Alignment.Center).padding(24.dp))
         else if (three && (mesh?.mesh == null || mesh.decoding)) Loading(Msg.android_viewer_loading3d, Modifier.align(Alignment.Center))
         else if (!three && (frame == null || waitingDraw)) CircularProgressIndicator(Modifier.align(Alignment.Center))
@@ -1962,6 +1963,14 @@ private fun SplitTab(thread: DThread, files: DataClient.ProjectFiles?, board: Da
     }
 }
 @Composable
+private fun PlotRetry(frame: PlotFrame, modifier: Modifier) {
+    Column(modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        DMono(Msg.ios_plot_badref, dcs.onSurfaceVariant, 12, Modifier.padding(8.dp))
+        Button(onClick = { DataClient.plots.retry(frame.key) }, modifier = Modifier.testTag("viewer.retry")) { Text(Msg.tools_retry) }
+    }
+}
+
+@Composable
 private fun SplitPane(label: String, source: String, frame: PlotFrame?, mesh: MeshFrame?, three: Boolean, bg: Int, none: String, modifier: Modifier, pick: (@Composable (Modifier) -> Unit)? = null,
                       lit: List<String> = emptyList(), tap: (String, Int, Int) -> Unit = { _, _, _ -> }, untap: () -> Unit = {}, parts: PartsFrame? = null) {
     val tapNow by rememberUpdatedState(tap); val untapNow by rememberUpdatedState(untap); val frameNow by rememberUpdatedState(frame)
@@ -1982,7 +1991,8 @@ private fun SplitPane(label: String, source: String, frame: PlotFrame?, mesh: Me
         })
         DMono(tabLabel(label).uppercase(), dcs.onSurfaceVariant, 10, Modifier.align(Alignment.TopStart).padding(6.dp))
         val say = if (none.isNotEmpty()) none else frame?.none.orEmpty()
-        if (say.isNotEmpty()) DMono(Tr.t(say), dcs.onSurfaceVariant, 11, Modifier.align(Alignment.Center).padding(12.dp))
+        if (frame?.badReference == true) PlotRetry(frame, Modifier.align(Alignment.Center))
+        else if (say.isNotEmpty()) DMono(Tr.t(say), dcs.onSurfaceVariant, 11, Modifier.align(Alignment.Center).padding(12.dp))
         else if (frame == null && (!three || mesh == null)) CircularProgressIndicator(Modifier.align(Alignment.Center).size(24.dp))
         pick?.invoke(Modifier.align(Alignment.TopEnd))
     }

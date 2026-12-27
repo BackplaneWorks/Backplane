@@ -915,6 +915,10 @@ impl Backplane {
         self.screens.solid_slot = slot;
     }
 
+    pub(super) fn resync_plot(&mut self, key: &str) -> bool {
+        self.tx.try_send(Command::Rpc("kicad.resync".into(), super::settings::Secret(serde_json::json!({"key":key})), "plot-resync")).is_ok()
+    }
+
     /// A plot-lane frame arrived on the socket: a solid (3D) frame goes to the 3D page, anything else to the plot store.
     pub(crate) fn plot_received(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
         let key = crate::viewers::solid::peek_key(&bytes);
@@ -922,7 +926,14 @@ impl Backplane {
         if !self.screens.plots.tiles.is_empty()
             && !key.as_deref().is_some_and(|k| self.screens.plots.watches(k)) { return; }
         if !key.as_deref().is_some_and(crate::viewers::solid::is_solid_key) {
-            if let Err(e) = self.screens.plot.receive(&bytes) { eprintln!("GPUI_LOG {{\"plot\":\"{e}\"}}"); }
+            if let Err(e) = self.screens.plot.receive(&bytes) {
+                eprintln!("GPUI_LOG {{\"plot\":\"{e}\"}}");
+                if let Some(k) = self.screens.plot.take_recovery() {
+                    let sent = if self.screens.plot.can_resync(&k) { self.resync_plot(&k) }
+                        else { super::histbar::retry_watch(self).unwrap_or_else(|| self.tx.try_send(Command::Action("view".into(), "retry".into())).is_ok()) };
+                    if sent { self.screens.plot.retrying.insert(k, std::time::Instant::now()); }
+                }
+            }
             return;
         }
         // The socket watch is keyed by source. Split and the standalone 3D page

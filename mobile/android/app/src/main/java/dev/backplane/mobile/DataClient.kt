@@ -2438,9 +2438,9 @@ object DataClient {
         return ViewerRail.parseReply(call("viewer.rail", p))
     }
     fun stopWatch(tid: String) { scope.launch { stopWatchAwait(tid) } }
-    suspend fun stopWatchAwait(tid: String) { runCatching { call("viewer.watch", JSONObject().put("thread", tid).put("kind", "")) } }
+    suspend fun stopWatchAwait(tid: String) { withContext(Dispatchers.Main.immediate) { plots.stop() }; runCatching { call("viewer.watch", JSONObject().put("thread", tid).put("kind", "")) } }
     /** A viewer (tab, file, thread) opens: the last one's plots go at once and late ones for it are dropped (PlotStore.begin/shown);
-     *  a 3D view shows its own cached model once the hub names that model's file among the view's. A stop changes nothing here. */
+     *  a 3D view shows its own cached model once the hub names that model's file among the view's. */
     /** One sheet of the schematic on show: its depth in the hierarchy, whether it has no sheets of its own, its name, file, and pre-order ordinal for multi-instance sheets. */
     data class Sheet(val depth: Int, val leaf: Boolean, val name: String, val file: String, val ordinal: Int = 0) {
         val id: String get() = "$file|$ordinal"
@@ -2449,26 +2449,41 @@ object DataClient {
     fun parseSheets(rows: String): List<Sheet> = parseSheetRows(rows)
     var sheets by mutableStateOf<List<Sheet>>(emptyList())
     private var sheetsGen = 0L
-    /** `whole`: every piece of the 2D plots comes, none is named as held. */
-    suspend fun watch(tid: String, kind: String, path: String = "", board: String = "", tree: String = "", whole: Boolean = false) {
+    suspend fun watch(tid: String, kind: String, path: String = "", board: String = "", tree: String = "") {
         val slot = if (kind.startsWith("3d")) listOf(hubAddr, tid, kind, path).joinToString("|") else ""
-        val begun = if (kind.isNotEmpty()) withContext(Dispatchers.Main) { plots.begin(slot) } else null
-        val kept = begun?.kept.orEmpty(); val serial = begun?.serial ?: 0
+        val begun = withContext(Dispatchers.Main.immediate) { plots.begin(slot) }
+        val kept = begun.kept; val serial = begun.serial
         val pages = PlotStore.pages(kind, threads.firstOrNull { it.id == tid }?.project ?: tid, path, board)
-        val sendKeptChunks = has("keptChunks") && !whole && PlotStore.shows2D(kind, path)
-        val keptChunks = if (sendKeptChunks) {
-            withContext(Dispatchers.Main) { plots.keptChunkHashes(pages) }
-        } else emptyList()
-        if (kind.isNotEmpty()) withContext(Dispatchers.Main) {
-            plots.watchWhole = if (keptChunks.isEmpty()) null else ({ scope.launch { runCatching { watch(tid, kind, path, board, tree, whole = true) } } })
+        val params = JSONObject().put("thread", tid).put("kind", kind).apply {
+            if (kind == "schematic") put("sheets", true)
+            if (path.isNotEmpty()) put("path", path)
+            if (board.isNotEmpty()) put("board", board)
+            if (tree.isNotEmpty()) put("tree", tree)
         }
-        val r = try { call("viewer.watch", JSONObject().put("thread", tid).put("kind", kind).apply { if (kind == "schematic") put("sheets", true); if (path.isNotEmpty()) put("path", path); if (kept.isNotEmpty()) put("kept", kept); if (sendKeptChunks) put("keptChunks", JSONArray(keptChunks)); if (board.isNotEmpty()) put("board", board); if (tree.isNotEmpty()) put("tree", tree) }) }
+        withContext(Dispatchers.Main.immediate) {
+            if (plots.current(serial) && PlotStore.shows2D(kind, path)) {
+                val full = JSONObject(params.toString()).put("force", true)
+                plots.watchWhole = { key ->
+                    scope.launch {
+                        if (plots.needsRecovery(key, serial)) {
+                            val reply = runCatching { call("viewer.resync", JSONObject().put("key", key)) }.getOrNull()
+                            if (reply?.optBoolean("subscribed") != true && plots.needsRecovery(key, serial)) {
+                                runCatching { call("viewer.watch", full) }
+                            }
+                        }
+                    }
+                }
+                if (has("keptChunks")) params.put("keptChunks", JSONArray(plots.keptChunkHashes(pages)))
+            }
+        }
+        if (kept.isNotEmpty()) params.put("kept", kept)
+        val r = try { call("viewer.watch", params) }
             catch (e: Exception) { if (kind.isNotEmpty()) withContext(Dispatchers.Main) { plots.failed(serial) }; throw e }
         if (kind.isEmpty()) return
         val keys = r.optJSONArray("keys")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
         withContext(Dispatchers.Main) {
             val all = keys.ifEmpty { PlotStore.keys(kind, r.optString("root"), path) }
-            plots.opened(pages, all); plots.shown(all, serial)
+            if (plots.current(serial)) { plots.opened(pages, all); plots.shown(all, serial) }
         }
     }
     /** `viewer.layers`: what a press does, and what to draw; the rules are the hub's (present/viewer.rs `layer_reply`). `rows`: the layers, then a comparison's marks. */

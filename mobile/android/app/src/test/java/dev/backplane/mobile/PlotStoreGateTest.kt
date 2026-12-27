@@ -54,6 +54,27 @@ class PlotStoreGateTest {
         held.clear(); assertEquals(emptyList<String>(), held.of(""))
     }
 
+    @Test fun aDroppedSaveAndALateSheetCannotSupplyTheNextBase() {
+        val held = HeldPieces<String>()
+        held.keep("1|a", listOf("old"), "one")
+        held.keep("0|a", listOf("pad"), "board")
+        assertEquals(emptyList<String>(), held.of("1|a", "dropped"))
+        assertEquals(listOf("pad"), held.of("0|a", "board"))
+        val gate = ViewGate<String>()
+        val old = gate.begin()
+        gate.stop()
+        gate.shown(listOf("1|a"), old)
+        assertEquals(false, gate.wanted("1|a"))
+        val kept = KeptPieces<String>()
+        kept.take(listOf("pad" to "pad"), emptyList())
+        kept.picture("0|a", listOf("pad")); kept.opened(listOf("0|p"), listOf("0|a"))
+        kept.offer(listOf("0|p"))
+        kept.take((0..1024).map { it.toString() to "wire" }, emptyList())
+        assertEquals(mapOf("pad" to "pad"), kept.take(emptyList(), listOf("pad")))
+        kept.offer(emptyList())
+        assertEquals(emptyMap<String, String>(), kept.take(emptyList(), listOf("pad")))
+    }
+
     @Test fun aNamedPieceIsFoundThoughNewOnesPushItOut() {
         val kept = KeptPieces<String>(3)
         assertEquals(emptyMap<String, String>(), kept.take(listOf("a" to "A", "b" to "B", "c" to "C"), emptyList()))
