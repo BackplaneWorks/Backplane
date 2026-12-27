@@ -41,6 +41,8 @@ impl Ends {
         self.1.retain(|(p, _)| !paths.contains(p)); self.1.extend(paths.iter().map(|p| (p.clone(), 0)));
         let over = self.1.len().saturating_sub(MOST); self.1.drain(..over);
     }
+    /// A list of waiting files (a path a line) without those that went.
+    pub fn waiting(&self, list: &str) -> String { list.lines().filter(|p| !self.1.iter().any(|(w, _)| w == p.trim())).collect::<Vec<_>>().join("\n") }
     /// One that went and that the hub still lists for the open thread: it is to be told (`detach`, which takes it off the session's list too), three times at most.
     pub fn stale(&self, session: &Value) -> Option<String> {
         if self.1.is_empty() { return None }
