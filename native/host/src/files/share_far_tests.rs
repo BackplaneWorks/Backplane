@@ -1,4 +1,4 @@
-//! `/file` of a thread on another machine, over a real `/far/ws` between two hubs with a line of a chosen speed between them.
+//! `/file` and `files.get` of a thread on another machine, over a real `/far/ws` between two hubs with a line of a chosen speed between them.
 use super::*;
 use crate::net::{farstore::FarStore, farsync::FarSync, peering::tests::{know, link_by_code, node_extra, Node}, peerws};
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
@@ -98,6 +98,15 @@ impl Two {
         }
         all.retain(|p| p.0 != self.a.home);
         large
+    }
+    /// The file as the viewer of `a` gets it (`files.get`).
+    async fn copy(&self, name: &str) -> Result<Arc<Vec<u8>>, String> { crate::net::farfiles::fetch_file_bytes(&self.a.hub, &self.sa, &self.link, "t1", name).await.map(|r| r.0) }
+    /// Until six pieces `a` asked for are here (20 s at most).
+    async fn six_came(&self) {
+        for _ in 0..4000 {
+            if peerws::PIECES.lock().unwrap().iter().filter(|p| p.0 == self.a.home && p.2.is_none()).count() >= 6 { return }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
     }
     /// What `a` asked for since the last look, in order, and the most that was under way.
     fn asked(&self) -> (Vec<(u64, u64)>, usize, Vec<Instant>) {
@@ -216,4 +225,78 @@ async fn a_piece_that_did_not_come_in_time_is_asked_for_again_smaller() {
     let (asks, _, _) = t.asked();
     assert_eq!((asks[0], asks[1].0), ((0, 4 * MB), 0));
     assert!(asks[1..].iter().all(|a| a.1 <= 256 << 10), "{asks:?}");
+}
+
+/// `files.get` has always asked for its last piece uncut.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_viewers_copy_is_asked_for_as_ever_on_a_line_that_is_not_slow() {
+    let t = two("far-copy-fast", 0).await;
+    let want = t.file("a.pdf", 21 * MB + 5);
+    assert!(*t.copy("a.pdf").await.unwrap() == want, "the bytes of the file");
+    let (asks, most, _) = t.asked();
+    let as_ever: Vec<(u64, u64)> = (0..6).map(|i| (i * 4 * MB, 4 * MB)).collect();
+    assert_eq!((asks, most), (as_ever, 4));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_viewers_copy_comes_whole_over_a_slow_line() {
+    let t = two("far-copy-slow", 0).await;
+    peerws::BLOB_WAIT.lock().unwrap().push((t.a.home.clone(), Duration::from_secs(2)));
+    t.rate.store(5 * MB, SeqCst); // (a piece alone takes 0.8 s, four 3.2 s)
+    let want = t.file("a.pdf", 17 * MB + 5);
+    let got = t.copy("a.pdf").await.expect("it broke off");
+    assert!(*got == want, "the bytes of the file");
+    let (asks, most, _) = t.asked();
+    assert_eq!(asks[0], (0, 4 * MB), "the first piece is asked for as ever");
+    assert!(asks[1..].iter().all(|a| a.1 <= 256 << 10) && most <= 4, "{most} at once: {asks:?}");
+    // one mark for both: `/file` begins small too
+    let want = t.file("b.bin", MB); assert!(t.get("b.bin").await == want);
+    assert!(t.asked().0.iter().all(|a| a.1 <= 256 << 10), "the line is known to be slow");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_changes_while_its_copy_comes_is_an_error_and_never_a_mix() {
+    let t = two("far-copy-mix", 0).await;
+    peerws::BLOB_WAIT.lock().unwrap().push((t.a.home.clone(), Duration::from_secs(2)));
+    t.rate.store(5 * MB, SeqCst);
+    let new: Vec<u8> = t.file("a.pdf", 8 * MB).iter().map(|b| !b).collect();
+    let change = async {
+        // (in the middle of the small pieces: the first piece and some of the 32 behind it are here)
+        while peerws::PIECES.lock().unwrap().iter().filter(|p| p.0 == t.a.home && p.2.is_none()).count() < 6 { tokio::time::sleep(Duration::from_millis(5)).await }
+        std::fs::write(t.dir.join("next"), &new).unwrap(); std::fs::rename(t.dir.join("next"), t.dir.join("a.pdf")).unwrap();
+    };
+    let (got, _) = tokio::time::timeout(Duration::from_secs(20), async { tokio::join!(t.copy("a.pdf"), change) }).await.expect("the small pieces never came");
+    assert_eq!(got.map(|b| b.len()), Err("file changed during sync".to_string()));
+    assert!(*t.copy("a.pdf").await.unwrap() == new, "asked for again it is the new file, whole");
+}
+
+/// (`fresh` alone: what a new socket and the ten minutes of a mark both do. A socket that ends takes the copy under way with it, as ever.)
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mark_that_expires_under_a_copy_and_a_file_brings_one_large_piece_between_them() {
+    let t = two("far-copy-expired", 0).await;
+    peerws::BLOB_WAIT.lock().unwrap().push((t.a.home.clone(), Duration::from_secs(2)));
+    t.rate.store(5 * MB, SeqCst);
+    let first = t.file("first.bin", 5 * MB); assert!(t.get("first.bin").await == first);
+    t.large();
+    let want = t.file("a.pdf", 9 * MB); t.file("b.bin", 9 * MB);
+    let expire = async { t.six_came().await; crate::net::farslow::of(&t.a.home, &t.link).fresh() };
+    let (copy, file, _) = tokio::join!(t.copy("a.pdf"), t.get("b.bin"), expire);
+    assert_eq!(t.large().iter().sum::<usize>(), 1, "large pieces of both after the mark expired");
+    assert!(*copy.expect("it broke off") == want && file == want, "the bytes of the files");
+}
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_over_a_line_that_became_quick_is_asked_for_four_at_once_after_one_large_piece() {
+    let t = two("far-copy-better", 0).await;
+    peerws::BLOB_WAIT.lock().unwrap().push((t.a.home.clone(), Duration::from_secs(2)));
+    t.rate.store(5 * MB, SeqCst);
+    let want = t.file("a.pdf", 24 * MB);
+    let better = async {
+        t.six_came().await;
+        // (the wait of 20 s again: a busy computer does not make the large piece a slow one)
+        peerws::BLOB_WAIT.lock().unwrap().retain(|w| w.0 != t.a.home);
+        crate::net::farslow::of(&t.a.home, &t.link).fresh(); t.rate.store(0, SeqCst);
+    };
+    let (copy, _) = tokio::join!(t.copy("a.pdf"), better);
+    assert_eq!(t.large(), [1, 1, 4], "large pieces at once: the first, the one after the mark expired, the rest");
+    assert!(*copy.expect("it broke off") == want, "the bytes of the file");
 }
