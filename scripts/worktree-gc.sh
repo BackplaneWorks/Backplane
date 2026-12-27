@@ -114,10 +114,11 @@ done < "$HELD.wt"
 rm -f "$HELD.wt"
 
 # the data drive's worktree target dirs whose worktree is gone (removed with its link): idle --merged-minutes and held by nothing. Any target-NAME link of a
-# worktree counts (Dec 26: one with only target-wincheck looked gone, and its link led nowhere)
+# worktree counts (Dec 26: one with only target-wincheck looked gone, and its link led nowhere). readlink -m: a link whose folder and its parent are gone still has a name; an empty one would end
+# the whole run ("bad array subscript")
 if [ -d "$BP_DATA/target" ]; then
   declare -A linked=()
-  while IFS= read -r w; do for t in "$w"/target "$w"/native/*/target "$w"/native/*/target-*; do [ -L "$t" ] || continue; r=$(readlink -f "$t"); r=${r#"$BP_DATA"/target/}; linked[${r%%/*}]=1; done
+  while IFS= read -r w; do for t in "$w"/target "$w"/native/*/target "$w"/native/*/target-*; do [ -L "$t" ] || continue; r=$(readlink -m "$t"); case "$r" in "$BP_DATA"/target/?*) r=${r#"$BP_DATA"/target/}; linked[${r%%/*}]=1;; esac; done
   done < <(git -C "$REPO" worktree list --porcelain 2>/dev/null | awk '/^worktree /{print substr($0,10)}')
   for o in "$BP_DATA"/target/*; do [ -d "$o" ] && [ -O "$o" ] || continue; [ -n "${linked[${o##*/}]:-}" ] && continue
     live "$o" "$MMIN" || continue; note target "$o" "its worktree is gone"; N_TG=$((N_TG + 1)); wipe "$o"; done
