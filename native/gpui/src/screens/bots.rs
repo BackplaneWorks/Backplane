@@ -28,7 +28,7 @@ pub fn subtabs(bot: &Value) -> Vec<Tab> {
     let top = tabs(bot, "tabs");
     tabs(bot, "subtabs").into_iter().filter(|t| !top.iter().any(|p| p.id == t.id) && parent.map_or(true, |p| t.id != p)).collect()
 }
-pub fn posts(bot: &Value) -> Vec<Post> { arr(bot, "posts").map(|p| Post { from: string(p, "from"), text: string(p, "text"), ago: string(p, "ago"), mine: p["mine"].as_bool().unwrap_or(false) }).collect() }
+fn post(p: &Value) -> Post { Post { from: string(p, "from"), text: string(p, "text"), ago: string(p, "ago"), mine: p["mine"].as_bool().unwrap_or(false) } }
 pub fn picks(form: &Value) -> Vec<Pick> { arr(form, "picks").map(|p| Pick { id: string(p, "id"), name: string(p, "name"), on: p["on"].as_bool().unwrap_or(false) }).collect() }
 pub fn providers(form: &Value) -> Vec<Provider> { arr(form, "providers").map(|p| Provider { label: string(p, "label"), provider: string(p, "provider"), on: p["on"].as_bool().unwrap_or(false) }).collect() }
 
@@ -694,36 +694,45 @@ pub(super) fn room_composer(cx: &mut Context<Backplane>, light: bool, fields: &H
                 .child(input).child(send))).into_any_element()
 }
 
-fn talk_page(cx: &mut Context<Backplane>, chat: &mut super::chat::Feed, light: bool, fields: &HashMap<String, FieldSlot>, bot: &Value, field: &'static str, reg: &super::timeline::Reg, parsed: &mut super::timeline::ParseCache, imgs: &super::images::Images, attacher: &super::attach::Attacher, ask: &str) -> AnyElement {
-    let target = attacher.target.as_ref();
-    let c = |n: &str| theme::color(light, n);
-    let ps = posts(bot);
-    // Delete on a room's posts (msgdel.rs): the person's and the bots', in a room of this machine
-    let room = if bot["kind"] == "room" { string(bot, "id") } else { String::new() };
-    let footer = chat.footer(cx, light, "posts-latest", format!("{}:{}", field, string(bot,"id")),
-        bot["posts"].as_array().map(Vec::as_slice).unwrap_or_default(), None);
-    let scroll = div().id("posts").track_scroll(&chat.handle).flex_1().min_h_0().overflow_y_scroll().flex().items_start().justify_center()
-        .on_mouse_down(MouseButton::Left, cx.listener(|this, e, w, cx| this.timeline_down(e, w, cx)))
-        .on_mouse_down(MouseButton::Right, cx.listener(|this, e, w, cx| this.timeline_down(e, w, cx)))
-        .on_mouse_move(cx.listener(|this, e, _, cx| this.timeline_move(e, cx)))
-        .on_mouse_up(MouseButton::Left, cx.listener(|this, e, w, cx| this.timeline_up(e, w, cx)))
-        .on_mouse_up_out(MouseButton::Left, cx.listener(|this, e, w, cx| this.timeline_up(e, w, cx)));
-    let mut list = crate::ui::composer_column().flex_none().gap_4();
-    if ps.is_empty() { list = list.child(div().text_color(c("dim")).child(trs("No messages yet."))); }
-    let raw_posts: Vec<&Value> = arr(bot, "posts").collect();
-    for (i, p) in ps.iter().enumerate() {
+/// The name a post's row goes by: its id; one without goes by its place (timeline.rs `row_at` reads both).
+fn post_key(post: &Value, i: usize) -> String { post["id"].as_str().filter(|s| !s.is_empty()).map_or_else(|| format!("talk-{i}"), str::to_string) } // i18n-ok: a row's key
+
+/// A room's (or a linked machine's bot's) list follows its posts: another room starts at its end, new posts leave the reader where they read.
+/// What came while another page was open comes in the same way, so the reader is back where they were.
+pub fn sync_list(screens: &mut super::Screens, bot: &Value) {
+    let posts = bot["posts"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let mut sigs = super::swarm::post_sigs(posts, &HashMap::new());
+    for (i, s) in sigs.iter_mut().enumerate() { s.id = post_key(&posts[i], i); }
+    let key = format!("{}:{}", string(bot, "kind"), string(bot, "id")); // i18n-ok: a list's key
+    if screens.room_list_key != key { screens.room_list.reset(posts.len()); screens.room_list_key = key; }
+    else { super::swarm::posts_changed(&screens.room_list, &screens.room_post_sigs, &sigs); }
+    screens.room_post_sigs = sigs;
+}
+
+impl Backplane {
+    /// One post of a plain room or of a linked machine's bot. The list draws only those on screen.
+    pub(super) fn talk_row(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
+        let light = self.light();
+        let c = |n: &str| theme::color(light, n);
+        let bot = &self.data["bot"];
+        let Some(raw) = bot["posts"].as_array().and_then(|a| a.get(i)).cloned() else { return div().into_any_element() };
+        // Delete on a room's posts (msgdel.rs): the person's and the bots', in a room of this machine
+        let room = if bot["kind"] == "room" { string(bot, "id") } else { String::new() };
+        let reg = self.screens.reg.clone();
+        let p = post(&raw);
         let who = if p.mine { trs("You") } else { p.from.clone() };
-        let pid = format!("talk-{i}");
+        let pid = post_key(&raw, i);
         reg.borrow_mut().enter(i, &pid);
-        let blocks_rc = match raw_posts.get(i).and_then(|x| x["blocks"].as_array()) {
-            Some(b) if !b.is_empty() => parsed.get(&pid, &p.text, b),
+        let blocks_rc = match raw["blocks"].as_array() {
+            Some(b) if !b.is_empty() => self.screens.parsed.get(&pid, &p.text, b),
             _ => std::rc::Rc::new(super::md::plain_fallback_scoped(&p.text, false)),
         };
-        let mut body_els = super::timeline::chat_blocks(cx, reg, light, &blocks_rc, &pid, imgs, target);
-        let images = raw_posts.get(i).and_then(|row| super::timeline::images(cx, light, &row["images"], &pid, target, imgs));
+        let (imgs, target) = (&self.screens.images, self.screens.attacher.target.as_ref());
+        let mut body_els = super::timeline::chat_blocks(cx, &reg, light, &blocks_rc, &pid, imgs, target);
+        let images = super::timeline::images(cx, light, &raw["images"], &pid, target, imgs);
         let has_media = images.is_some();
         body_els.extend(images);
-        let post_id = raw_posts.get(i).map(|x| string(x, "id")).unwrap_or_default();
+        let post_id = string(&raw, "id");
         let group = SharedString::from(format!("post-{i}"));
         let cid = SharedString::from(format!("talk-msg-{i}-{post_id}"));
         let done = super::copyable::just_copied(&cid);
@@ -736,8 +745,8 @@ fn talk_page(cx: &mut Context<Backplane>, chat: &mut super::chat::Feed, light: b
             /* i18n-ok: drawn through trs */ .child(trs(if done { "Copied" } else { "Copy" }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, window, cx| { cx.stop_propagation(); super::copyable::copy(&cid, &copy_txt, window, cx); });
-        let del = super::msgdel::post_deletable(&room, &post_id, &p.from).then(|| crate::ui::delete_tool(cx, light, ask, super::msgdel::Target::Post { room: room.clone(), id: post_id.clone() }, group.clone()));
-        if p.mine {
+        let del = super::msgdel::post_deletable(&room, &post_id, &p.from).then(|| crate::ui::delete_tool(cx, light, &self.screens.delete_ask, super::msgdel::Target::Post { room: room.clone(), id: post_id.clone() }, group.clone()));
+        let row = if p.mine {
             let mut foot = crate::ui::bubble_footer().gap_2()
                 .text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(copy_btn).children(del);
             if !p.ago.is_empty() { foot = foot.child(crate::ui::flex_label().child(p.ago.clone())); }
@@ -753,27 +762,51 @@ fn talk_page(cx: &mut Context<Backplane>, chat: &mut super::chat::Feed, light: b
                 for el in body_els { bubble = bubble.child(el); }
                 div().w_full().group(group).child(crate::ui::snug_bubble_column().child(bubble.child(foot)))
             };
-            list = list.child(row.flex_none());
+            row
         } else {
-            list = list.child(div().flex_none().group(group).flex().flex_col().gap_2().border_l_2().border_color(c("rule")).pl_3()
+            div().group(group).flex().flex_col().gap_2().border_l_2().border_color(c("rule")).pl_3()
                 .child(div().flex().items_center().gap_2()
                     .child(crate::ui::flex_label().font_weight(FontWeight::BOLD).child(who))
                     .child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(p.ago.clone()))
                     .child(div().flex_1()).child(copy_btn).children(del))
-                .child(div().flex().flex_col().gap_1().children(body_els)));
-        }
+                .child(div().flex().flex_col().gap_1().children(body_els))
+        };
+        div().w_full().flex().justify_center().child(div().w(px(930.)).max_w_full().min_w_0().px_4().py_2().child(row)).into_any_element()
     }
+}
+
+fn talk_page(cx: &mut Context<Backplane>, chat: &mut super::chat::Feed, posts_list: &ListState, light: bool, fields: &HashMap<String, FieldSlot>, bot: &Value, field: &'static str, reg: &super::timeline::Reg, imgs: &super::images::Images, attacher: &super::attach::Attacher) -> AnyElement {
+    let c = |n: &str| theme::color(light, n);
+    let posts = bot["posts"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let footer = chat.footer(cx, light, "posts-latest", format!("{}:{}", field, string(bot,"id")), posts, Some(posts_list.clone())); // i18n-ok: a list's key
+    let rows = if posts.is_empty() {
+        crate::ui::composer_column().mx_auto().text_color(c("dim")).child(trs("No messages yet.")).into_any_element()
+    } else { list(posts_list.clone(), cx.processor(|this, i, _, cx| this.talk_row(i, cx))).flex_1().min_h_0().py_1().into_any_element() };
     let hover = reg.borrow().hover.clone();
-    let viewport = div().flex_1().min_h_0().relative().flex().flex_col()
-        .child(scroll.child(list))
-        .child(super::scrollbar::bar("posts", super::scrollbar::Src::Handle(chat.handle.clone()), light))
+    let viewport = div().id("posts").flex_1().min_h_0().relative().flex().flex_col()
+        .on_mouse_down(MouseButton::Left, cx.listener(|this, e, w, cx| this.timeline_down(e, w, cx)))
+        .on_mouse_down(MouseButton::Right, cx.listener(|this, e, w, cx| this.timeline_down(e, w, cx)))
+        .on_mouse_move(cx.listener(|this, e, _, cx| this.timeline_move(e, cx)))
+        .on_mouse_up(MouseButton::Left, cx.listener(|this, e, w, cx| this.timeline_up(e, w, cx)))
+        .on_mouse_up_out(MouseButton::Left, cx.listener(|this, e, w, cx| this.timeline_up(e, w, cx)))
+        .child(rows)
+        // after the list has drawn its rows: the selection's ends among them, and the pictures they ask for
+        .child(canvas({
+            let (me, reg) = (cx.entity().downgrade(), reg.clone());
+            move |_, window, cx| {
+                let Some(this) = me.upgrade() else { return };
+                { let rows = this.read(cx).active_rows(); reg.borrow_mut().resolve_by(|key| super::timeline::row_at(rows, key)); }
+                super::timeline::poll_after_frame(&this, window, cx);
+            }
+        }, |_, _, _, _| {}).absolute().size_0())
+        .child(super::scrollbar::bar("posts", super::scrollbar::Src::List(posts_list.clone()), light))
         .when(!hover.is_empty(), |d| d.child(crate::ui::link_address(light, &hover, px(0.))));
     div().w_full().flex_1().min_h_0().min_w_0().flex().flex_col().child(viewport).child(footer)
         .child(room_composer(cx, light, fields, bot, attacher, imgs)).into_any_element()
 }
 
 /// The page under a bot's tab strip, or a room's or remote bot's whole page; None for a bot's chat (the thread view) and for no bot.
-pub fn page(cx: &mut Context<Backplane>, chat: &mut super::chat::Feed, light: bool, fields: &HashMap<String, FieldSlot>, bot: &Value, browser: Option<&Entity<crate::viewers::browser::BrowserPage>>, reg: &super::timeline::Reg, parsed: &mut super::timeline::ParseCache, imgs: &super::images::Images, attacher: &super::attach::Attacher, ask: &str) -> Option<AnyElement> {
+pub fn page(cx: &mut Context<Backplane>, chat: &mut super::chat::Feed, posts_list: &ListState, light: bool, fields: &HashMap<String, FieldSlot>, bot: &Value, browser: Option<&Entity<crate::viewers::browser::BrowserPage>>, reg: &super::timeline::Reg, imgs: &super::images::Images, attacher: &super::attach::Attacher) -> Option<AnyElement> {
     let c = |n: &str| theme::color(light, n);
     let kind = bot["kind"].as_str().unwrap_or("");
     let header = |t: String| div().h(crate::scale::tpx(36.)).flex_shrink_0().px_3().flex().items_center().border_b_1().border_color(c("line")).font_weight(FontWeight::BOLD).child(t);
@@ -786,9 +819,9 @@ pub fn page(cx: &mut Context<Backplane>, chat: &mut super::chat::Feed, light: bo
             let keep = (bot["keep"] == true).then(|| div().ml_auto().font_weight(FontWeight::NORMAL).child(btn(cx, light, "room-keep".into(), trs("Keep this room"), false, keep_room, string(bot, "id"))));
             let closed = (bot["closed"] == true).then(|| div().px_3().py_1().text_size(crate::scale::tpx(12.)).text_color(c("dim")).border_b_1().border_color(c("line")).child(trs("This exchange between bots is over. It is kept for reference.")));
             // (the header's right end is the rail's Terminal button on this page, ui.rs `rail_tools_only`: the header's controls stop before it)
-            Some(div().id("room-page").absolute().inset_0().occlude().bg(c("bg")).flex().flex_col().child(header(bot["title"].as_str().map(str::to_string).unwrap_or_else(|| string(bot, "name"))).pr(crate::scale::tpx(crate::ui::RAIL_TOOL_ROOM)).gap_2().children(super::badge::place(light, &bot["mark"], "", "room-head")).children(keep)).children(closed).child(talk_page(cx, chat, light, fields, bot, "rpost", reg, parsed, imgs, attacher, ask)).into_any_element())
+            Some(div().id("room-page").absolute().inset_0().occlude().bg(c("bg")).flex().flex_col().child(header(bot["title"].as_str().map(str::to_string).unwrap_or_else(|| string(bot, "name"))).pr(crate::scale::tpx(crate::ui::RAIL_TOOL_ROOM)).gap_2().children(super::badge::place(light, &bot["mark"], "", "room-head")).children(keep)).children(closed).child(talk_page(cx, chat, posts_list, light, fields, bot, "rpost", reg, imgs, attacher)).into_any_element())
         }
-        "remote" => Some(div().id("remote-page").absolute().inset_0().occlude().bg(c("bg")).flex().flex_col().child(header(bot["title"].as_str().map(str::to_string).unwrap_or_else(|| string(bot, "name"))).pr(crate::scale::tpx(crate::ui::RAIL_TOOL_ROOM))).child(talk_page(cx, chat, light, fields, bot, "rtext", reg, parsed, imgs, attacher, ask)).into_any_element()),
+        "remote" => Some(div().id("remote-page").absolute().inset_0().occlude().bg(c("bg")).flex().flex_col().child(header(bot["title"].as_str().map(str::to_string).unwrap_or_else(|| string(bot, "name"))).pr(crate::scale::tpx(crate::ui::RAIL_TOOL_ROOM))).child(talk_page(cx, chat, posts_list, light, fields, bot, "rtext", reg, imgs, attacher)).into_any_element()),
         "bot" => {
             let tab = bot["tab"].as_str().unwrap_or("chat");
             let inner = match tab {
@@ -825,6 +858,14 @@ mod hook_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test] fn a_rooms_row_is_found_by_its_posts_id_and_one_without_by_its_place() {
+        let posts = [serde_json::json!({"id": "a"}), serde_json::json!({"text": "from an older machine"}), serde_json::json!({"id": "c"})];
+        for (i, p) in posts.iter().enumerate() { assert_eq!(super::super::timeline::row_at(&posts, &super::post_key(p, i)), Some(i)); }
+        // the oldest dropped out: the same post is a row higher, and the one that went is nowhere
+        assert_eq!(super::super::timeline::row_at(&posts[1..], "c"), Some(1));
+        assert_eq!(super::super::timeline::row_at(&posts[1..], "a"), None);
+        assert_eq!(super::super::timeline::row_at(&posts, "talk-9"), None);
+    }
     use super::*;
     use core::prelude::v1::test;
     fn j(s: &str) -> Value { serde_json::from_str(s).unwrap() }
