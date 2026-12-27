@@ -653,7 +653,8 @@ async fn a_terminal_over_a_hole(tag: &str, fate: Fate) {
     let key = r["result"]["key"].as_str().unwrap_or_else(|| panic!("{r}")).to_string();
     let r = ask("machine.term.write", json!({"thread": key, "text": format!("{COUNTS}\n")})).await; assert_eq!(r["ok"], true, "{r}");
     assert!(shows("ready").await);
-    ask("machine.term.write", json!({"thread": key, "text": "one\n"})).await; assert!(shows("got 1 one").await);
+    ask("machine.term.write", json!({"thread": key, "text": "one\n"})).await;
+    assert!(shows("got 1 one").await, "the terminal shows {:?}", String::from_utf8_lossy(&seen.lock().unwrap().iter().filter(|v| v["t"] == "term").flat_map(crate::term::frame::output).collect::<Vec<u8>>()));
 
     let said = async |state: &str| { for _ in 0..400 {
         if seen.lock().unwrap().iter().rev().find(|v| v["t"] == "term" && v["state"].is_string()).is_some_and(|v| v["state"] == state) { return true }
