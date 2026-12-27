@@ -9,6 +9,12 @@ final class OutboxTests: XCTestCase {
         XCTAssertEqual(BoxDraft.of("desk:3797", all), Array(all.prefix(3))) // forgotten with its computer
     }
 
+    func testWordsOfAClosedQuestionGoWhereTheyBelong() {
+        XCTAssertEqual(BoxDraft.closed("blue", field: ""), .gone); XCTAssertEqual(BoxDraft.closed("blue", field: "mine"), .gone) // answered, here or elsewhere
+        XCTAssertEqual(BoxDraft.closed("", field: " \n"), .field); XCTAssertEqual(BoxDraft.closed(nil, field: ""), .field) // the hub restarted
+        XCTAssertEqual(BoxDraft.closed("", field: "mine"), .stay) // never into words that are there
+    }
+
     func testPushKeepsOrderAndSkipsEmptyAndRepeats() {
         var o = Outbox()
         o.push(thread: "t1", text: "first", clientId: "c1")

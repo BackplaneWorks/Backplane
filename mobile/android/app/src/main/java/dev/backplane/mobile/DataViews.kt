@@ -2680,6 +2680,13 @@ private fun ProjectedApproval(card: org.json.JSONObject, summary: String, open: 
     }
 }
 
+/** What was typed for a question that was closed without an answer. */
+@Composable private fun Stayed(words: String) {
+    if (words.isEmpty()) return
+    DMono(Msg.surface_not_sent, dcs.error, 11)
+    androidx.compose.foundation.text.selection.SelectionContainer { Text(streamed(words), color = dcs.onSurface, fontFamily = BpMono, fontSize = 13.sp, modifier = Modifier.testTag("ask.stayed")) }
+}
+
 @Composable
 private fun AskCard(tid: String, e: DEntry) {
     val a = e.ask
@@ -2701,7 +2708,8 @@ private fun AskCard(tid: String, e: DEntry) {
     // the words typed here are on disk as they are typed, as a thread's draft: scrolling, Back and an app that ended keep them, until the question is answered
     val box = remember(hub, tid, a?.id) { DataClient.box(BoxDraft.ask(tid, a?.id ?: "")) }
     val kept = remember(box) { if (a?.open == true) DataClient.draft(box) else "" }
-    LaunchedEffect(box, a?.open) { if (a?.open == false && DataClient.draft(box).isNotEmpty()) DataClient.setDraft(box, "") } // answered, here or elsewhere
+    var stayed by remember(box) { mutableStateOf("") } // closed without an answer while the message field had words of its own
+    LaunchedEffect(box, a?.open) { stayed = if (a?.open == false) DataClient.askClosed(tid, box, a.answered) else "" }
     var answer by remember(box) { mutableStateOf(kept) }
     var selected by remember(e.id) { mutableStateOf(setOf<String>()) }
     var revising by remember(box) { mutableStateOf(kept.isNotEmpty()) }
@@ -2786,6 +2794,7 @@ private fun AskCard(tid: String, e: DEntry) {
                 } else if (a.answered != null) {
                     DMono(Msg.android_ask_answered(a.options.firstOrNull { it.id == a.answered }?.label?.let(Tr::t) ?: a.answered))
                 }
+                Stayed(stayed)
             }
         }
         return
@@ -2834,6 +2843,7 @@ private fun AskCard(tid: String, e: DEntry) {
                 }
             }
         } else if (a?.answered != null) DMono(Msg.android_ask_answered(a.options.firstOrNull { it.id == a.answered }?.label?.let(Tr::t) ?: a.answered))
+        Stayed(stayed)
     }
 }
 
