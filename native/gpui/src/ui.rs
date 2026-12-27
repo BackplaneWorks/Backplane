@@ -1681,7 +1681,7 @@ impl Render for Backplane {
         let bot_room = !has_swarm && matches!(self.data["bot"]["kind"].as_str(), Some("room" | "remote"));
         // the project home or a non-swarm room/remote page replaces the rows' part: what it drew last is not on screen (its controls, its text for selection)
         if has_home || bot_room { self.screens.parts.rows_ctl.clear(); self.screens.reg.borrow_mut().begin_rows(); }
-        if bot_room { self.screens.reg.borrow_mut().app = Some(cx.entity().downgrade()); }
+        if bot_room { self.screens.reg.borrow_mut().app = Some(cx.entity().downgrade()); crate::screens::bots::sync_list(&mut self.screens, &self.data["bot"]); }
         // a project's page: a list, so only what is on screen is laid out and painted (Hubble_DK's README drawn whole: 135 ms a frame,
         // every hover); its controls are all listed for the drivers, drawn or not
         let page_list = if let (false, Some(p)) = (home.is_object(), page.as_ref()) {
@@ -2333,7 +2333,7 @@ impl Render for Backplane {
                             .child({ let (lbl, bg) = crate::screens::planmode::send_button(box_thread, crate::screens::voice::flashing(&self.screens.voice));
                                 crate::screens::bar::fit(with_rect(div().id("send"), || "send".to_string())).flex_shrink_0().px_4().py_1().bg(c(bg)).text_color(c("on-accent")).cursor_pointer().child(crate::i18n::trs(&lbl)).on_click(cx.listener(|this, _, window, cx| this.send(&Send, window, cx))) }))))
                     .when(has_swarm && shows_bot_overlay(has_home), |d| d.child(self.screens.parts.el(Backplane::swarm_part, StyleRefinement::default().absolute().inset_0(), cx)))
-                    .children(shows_bot_overlay(has_home).then(|| { let reg = self.screens.reg.clone(); crate::screens::bots::page(cx, &mut self.screens.room_feed, light, &self.screens.fields, &self.data["bot"], self.screens.browser.as_ref().map(|(_, b)| b), &reg, &mut self.screens.parsed, &self.screens.images, &self.screens.attacher, &self.screens.delete_ask.clone()) }).flatten())
+                    .children(shows_bot_overlay(has_home).then(|| { let reg = self.screens.reg.clone(); crate::screens::bots::page(cx, &mut self.screens.room_feed, &self.screens.room_list, light, &self.screens.fields, &self.data["bot"], self.screens.browser.as_ref().map(|(_, b)| b), &reg, &self.screens.images, &self.screens.attacher) }).flatten())
                     .children(crate::screens::siderow::bar(cx, light, &self.screens.fields, &self.data, side_shown))
                     .children(crate::screens::projects::view(cx, light, &self.screens.projects, &self.data))
                     .children(crate::screens::bots::forms(cx, light, &self.screens.fields, &self.data))

@@ -373,7 +373,7 @@ pub fn diff_range(old: &[PostSig], new: &[PostSig]) -> Option<(std::ops::Range<u
 
 /// The board holds the newest posts only, so in a full room each new one drops the oldest. The rows above the reader go first, on their own (the list
 /// then keeps the heights of the others), and the reader stays on the post they read, by its id: as in a thread (`splice_anchored`).
-fn posts_changed(list: &gpui::ListState, old: &[PostSig], new: &[PostSig]) {
+pub(super) fn posts_changed(list: &gpui::ListState, old: &[PostSig], new: &[PostSig]) {
     let gone = new.first().and_then(|n| old.iter().position(|o| o.id == n.id)).unwrap_or(0);
     if gone > 0 { list.splice(0..gone, 0); }
     let old = &old[gone..];

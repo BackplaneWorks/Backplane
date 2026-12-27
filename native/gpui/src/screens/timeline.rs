@@ -2156,7 +2156,7 @@ impl Backplane {
         if bot_kind == "room" && self.data["bot"]["swarm"].is_object() {
             Some(&self.screens.swarm_list)
         } else if matches!(bot_kind, "room" | "remote") {
-            None
+            Some(&self.screens.room_list)
         } else {
             Some(&self.timeline)
         }
@@ -2880,9 +2880,9 @@ mod copy_tests {
     /// The rows `which` made as the window makes them; what each put in the registry is there after.
     fn make(a: &mut Backplane, which: std::ops::Range<usize>, cx: &mut Context<Backplane>) {
         a.screens.reg.borrow_mut().begin_rows();
-        let swarm = a.data["bot"]["swarm"].is_object();
+        let (swarm, room) = (a.data["bot"]["swarm"].is_object(), a.data["bot"].is_object());
         let meta = BoardMeta { who: Default::default(), names: [("thread:1".to_string(), "opus".to_string())].into(), claims: Default::default(), claim_lines: Default::default(), machines: Default::default() };
-        for i in which { let _ = if swarm { a.swarm_row(i, &meta, cx) } else { a.timeline_row(i, cx) }; }
+        for i in which { let _ = if swarm { a.swarm_row(i, &meta, cx) } else if room { a.talk_row(i, cx) } else { a.timeline_row(i, cx) }; }
         let rows = a.active_rows(); a.screens.reg.borrow_mut().resolve_by(|k| row_at(rows, k));
     }
     /// Texts to compare: a table row's number is only the same or another one.
@@ -2962,6 +2962,12 @@ mod copy_tests {
             every_row(a, cx, "a swarm");
             a.data["bot"]["swarm"]["posts"] = json!((0..12).map(|i| { let mut p = posts()[i % 4].clone(); p["id"] = json!(format!("p{i}")); p }).collect::<Vec<_>>());
             every_copy(a, cx, "a swarm");
+            // a plain room, and a linked machine's bot, whose posts may have no id
+            for kind in ["room", "remote"] {
+                let posts: Vec<Value> = (0..12).map(|i| { let mut p = posts()[i % 4].clone(); p["id"] = if i % 3 == 0 { Value::Null } else { json!(format!("p{i}")) }; p }).collect();
+                a.data["bot"] = json!({"kind": kind, "id": "r1", "posts": posts});
+                every_row(a, cx, kind); every_copy(a, cx, kind);
+            }
         });
     }
     #[test]
