@@ -51,6 +51,8 @@ impl Ends {
         for (thread, path) in listed(session) { self.put(&json!({"attached": path, "thread": thread}).to_string(), At::Due); }
         for e in old { self.put(&e.value, At::Due); }
     }
+    /// The ends themselves, for the view that comes back to this hub.
+    pub fn told(&self) -> Vec<&str> { self.0.iter().map(|e| e.value.as_str()).collect() }
     /// What the hub has not confirmed on this connection.
     pub fn open(&self) -> Vec<&str> { self.0.iter().map(|e| e.path.as_str()).collect() }
 }
