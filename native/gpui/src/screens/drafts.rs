@@ -309,26 +309,30 @@ mod tests {
                     a.screens.drafts.flush();
                     a.drafts.get(id).is_some_and(|d| d == text) && load(&file).get(id).is_some_and(|d| d == text)
                 };
-                // On a hub change the words stay with the hub they were typed on, also once a thread of the other one is on show.
-                // What the box shows on the list there is not looked at here.
-                let stayed = |a: &mut crate::Backplane, id: &str, on: &Path, other: &Path, cx: &mut gpui::Context<crate::Backplane>| {
-                    a.receive(picture("next"), cx);
-                    a.receive(picture("after"), cx);
+                // Over a hub change the edited words are the list's, on the hub they were typed on, and the refused thread has its original again.
+                let list = |a: &mut crate::Backplane, cx: &mut gpui::Context<crate::Backplane>| a.receive(Event::Picture(serde_json::json!({"shown": {"projects": []}}), Default::default()), cx);
+                let passed = |a: &crate::Backplane, id: &str, words: &str, on: &Path, other: &Path| {
                     a.screens.drafts.flush();
                     let (on, other) = (load(on), load(other));
-                    assert!(!other.contains_key(id) && !other.values().any(|t| t == edited), "edited list text in the other hub's file");
-                    on.get(id).is_some_and(|t| t == edited)
+                    assert!(!other.contains_key(id) && !other.values().any(|t| t.contains(words)), "edited list text in the other hub's file");
+                    on.get(LIST).is_some_and(|t| t == words) && on.get(id).is_some_and(|t| t == marked)
                 };
+                let returned = |a: &mut crate::Backplane, words: &str, on: &Path, cx: &mut gpui::Context<crate::Backplane>| {
+                    list(a, cx); a.screens.drafts.flush();
+                    field(a, cx) == words && !a.drafts.contains_key(LIST) && !load(on).contains_key(LIST)
+                };
+                let (before_over, before_back, before_pick) = ("see here, before the failover", "see here, before the return", "see here, before the picker"); // i18n-ok: test
                 let mut lost = Vec::new();
 
-                refuse(a, "e-failover", edited, cx);
+                refuse(a, "e-failover", before_over, cx);
                 failover(a, cx);
-                if !stayed(a, "e-failover", &here, &there, cx) { lost.push("failover"); } // i18n-ok: test
-                refuse(a, "e-return", edited, cx);
+                // also once threads of the other hub are on show
+                a.receive(picture("next"), cx); a.receive(picture("after"), cx);
+                if !passed(a, "e-failover", before_over, &here, &there) { lost.push("failover"); } // i18n-ok: test
+                refuse(a, "e-return", before_back, cx);
                 back(a, cx);
-                let (on, other) = (load(&there), load(&here));
-                assert!(!other.contains_key("e-return"));
-                if on.get("e-return").is_none_or(|t| t != edited) { lost.push("return"); } // i18n-ok: test
+                if !passed(a, "e-return", before_back, &there, &here) { lost.push("return"); } // i18n-ok: test
+                if !returned(a, before_over, &here, cx) { lost.push("failover, back in the box"); } // i18n-ok: test
 
                 a.drafts.insert("own".into(), "own draft".into()); // i18n-ok: test
                 for (id, to, own, way) in [("e-link", "own", "own draft", "link"), ("e-link-blank", "none", "", "link to a blank thread")] { // i18n-ok: test
@@ -344,14 +348,14 @@ mod tests {
                     if !kept(a, id, edited) { lost.push(way); }
                 }
 
-                refuse(a, "e-picker", edited, cx);
+                refuse(a, "e-picker", before_pick, cx);
                 hubpick::act(a, hubpick::Act::Use(key.clone()), cx);
                 a.receive(Event::Using(None), cx);
-                let (on, other) = (load(&here), load(&there));
-                assert!(!other.contains_key("e-picker"));
-                if on.get("e-picker").is_none_or(|t| t != edited) { lost.push("picker"); } // i18n-ok: test
+                if !passed(a, "e-picker", before_pick, &here, &there) { lost.push("picker"); } // i18n-ok: test
+                if !returned(a, before_back, &there, cx) { lost.push("return, back in the box"); } // i18n-ok: test
                 hubpick::act(a, hubpick::Act::Use(hubs::LOCAL.into()), cx);
                 a.receive(Event::Using(None), cx);
+                if !returned(a, before_pick, &here, cx) { lost.push("picker, back in the box"); } // i18n-ok: test
 
                 refuse(a, "e-page", edited, cx);
                 a.open_project("p1".into(), cx);
@@ -379,7 +383,17 @@ mod tests {
                 refuse(a, "u-row", left, cx);
                 a.select_id("own".into(), cx);
                 assert!(field(a, cx) == "own draft" && kept(a, "u-row", marked)); // i18n-ok: test
-                assert!(lost.is_empty(), "edited list text lost: {}", lost.join(", "));
+
+                // The refused thread left an empty box, and words of the list wait: they come into it, and are not the thread's.
+                a.receive(picture("u-blank"), cx);
+                a.input.update(cx, |i, cx| i.set(String::new(), cx));
+                a.to_list("u-blank", cx);
+                a.drafts.insert(LIST.into(), "of the list".into()); // i18n-ok: test
+                list(a, cx);
+                assert_eq!(field(a, cx), "of the list"); // i18n-ok: test
+                a.receive(picture("none"), cx);
+                if a.drafts.contains_key("u-blank") { lost.push("the list's words under the refused thread"); } // i18n-ok: test
+                assert!(lost.is_empty(), "edited list text, wrong: {}", lost.join(", "));
             }).unwrap();
             std::process::exit(0);
         });
