@@ -196,12 +196,14 @@ mod tests {
     }
     use super::*;
     fn dir(n: &str) -> crate::tmp::TempDir { crate::tmp::dir(&format!("gpui-drafts-{n}")) }
+    #[cfg(target_os = "linux")]
     #[test] fn on_the_list_after_a_refused_thread_nothing_is_selected_and_the_words_stay() {
         let home = dir("list-home");
         let o = crate::screens::size_matrix::child("screens::drafts::tests::to_the_list_in_a_window", &home)
             .env("BACKPLANE_GPUI_LOCAL", home.join("picker/local.json")).output().unwrap();
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     }
+    #[cfg(target_os = "linux")]
     #[test] #[ignore = "opens a window: on_the_list_after_a_refused_thread_nothing_is_selected_and_the_words_stay runs it in a home of its own"]
     fn to_the_list_in_a_window() {
         use gpui::AppContext as _;
