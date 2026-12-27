@@ -215,6 +215,22 @@ fn futures_now(f: impl std::future::Future<Output = Value>) -> Value { tokio::ta
     tokio::time::sleep(std::time::Duration::from_millis(100)).await; p.up(); p.a.swarm_tick(now_s()).await; level(&p, &room).await;
 }
 
+/// The person's window sends a post again, under the id it had, when the answer was lost: the home has it once, whether it was there or away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_post_of_the_persons_sent_again_from_the_copy_is_one_post() {
+    let p = pair("again").await; let (room, _, _) = swarm(&p).await;
+    let say = |msg: &'static str, text: &'static str| rpc(&p.hb, "bots.post", json!({"room":room,"text":text,"msg":msg}));
+    for _ in 0..2 { let r = say("r9-1", "Once, while it is there.").await; assert_eq!(r["ok"], true, "{r}") }
+    level(&p, &room).await; p.down();
+    for _ in 0..2 { let r = say("r9-2", "Once, while it is away.").await; assert_eq!(r["ok"], true, "{r}") }
+    assert_eq!(board(&p.hb, &room).await["room"]["sync"]["pending"], 1);
+    p.up(); p.a.swarm_tick(now_s()).await; p.b.swarm_tick(now_s()).await;
+    wait_for("the outbox to empty", || futures_now(board(&p.hb, &room))["room"]["sync"]["pending"] == 0).await; level(&p, &room).await;
+    for (msg, text) in [("r9-1", "Once, while it is there."), ("r9-2", "Once, while it is away.")] {
+        let l = log(&p.ha); let had: Vec<&Value> = l.iter().filter(|e| e["$"] == "RoomPosted" && e["text"] == text).collect();
+        assert_eq!(had.len(), 1, "{text}"); assert!(had[0]["id"].as_str().unwrap().ends_with(&format!(".{msg}")), "the id the window knows it by: {}", had[0]["id"]);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn the_guards_run_once_on_the_home_for_members_everywhere_and_the_person_steers_from_either_machine() {
     let p = pair("guard").await; let (room, des, crit) = swarm(&p).await;
     // the two machines repeat each other with no claim or done: the home's loop guard pauses the swarm, and the copy is paused with it

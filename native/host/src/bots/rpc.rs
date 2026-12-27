@@ -764,7 +764,7 @@ impl Bots {
         if text.trim().is_empty() && attachments.is_empty() { return Err("empty message".into()) }
         // a swarm whose home is another machine (bots/xswarm.rs): the person's post is asked of its home, and waits here while that machine is away
         let far_home = { let w = self.world_read().await; w.room(gs(p, "room")).filter(|r| r.swarm()).and_then(|r| super::xswarm::home_of(&w, &r.id).map(|l| (r.id.clone(), l))) };
-        if let Some((room, link)) = far_home { let Some(me) = self.swarm_arc() else { return Err("not ready".into()) }; let mut args = json!({"text":text,"tags":p["tags"],"machineTargets":p["machineTargets"]});
+        if let Some((room, link)) = far_home { let Some(me) = self.swarm_arc() else { return Err("not ready".into()) }; let mut args = json!({"text":text,"msg":msg,"tags":p["tags"],"machineTargets":p["machineTargets"]});
             if !attachments.is_empty() { args["attachments"] = Value::Array(attachments) }
             let (ok, r) = me.x_post_send("", &room, &link, &args).await; return if ok { Ok(()) } else { Err(gs(&r, "error").to_string()) } }
         let _tx = self.tx_lock().await;
