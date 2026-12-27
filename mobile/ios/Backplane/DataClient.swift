@@ -1017,6 +1017,7 @@ final class DataClient {
                 let r: DShellSyncReply = try await call("shell.sync", params)
                 guard g == gen else { return }
                 listSub = r.sub
+                flushStarts()
                 Task { await self.flushOutbox(g) }
                 flushLists()
                 let cur = SnapshotReconcile.advanceCursor(currentEpoch: hubEpoch, currentSeq: shellSeq, incomingEpoch: r.epoch, incomingSeq: r.seq)
@@ -1062,6 +1063,7 @@ final class DataClient {
                 #endif
             } else {
                 let s: DSubReply = try await call("subscribe", ["topic": "lists"]); guard g == gen else { return }; listSub = s.sub
+                flushStarts()
                 Task { await self.flushOutbox(g) }
                 async let p = loadProjects(g), t = loadThreads(g), sec: Void = loadSections()
                 _ = try await (p, t, sec)
@@ -2319,7 +2321,7 @@ final class DataClient {
         return r.project
     }
     /// Boxes whose Start is on its way, also when their sheet was closed.
-    @ObservationIgnored private var starting: Set<String> = []
+    private(set) var starting: Set<String> = []
     /// `images`: the pictures of the first message (New thread's Attach and Draw), sent with it as a reply's are (`attachments`).
     func createThread(project: String, text: String, choice: DNewThreadChoice = DNewThreadChoice(), images: [Data] = [], box: String = "") async throws -> DThread {
         let (id, samePics) = box.isEmpty ? (UUID().uuidString, true) : BoxDraft.start(box, pics: images.map(\.count), get: { drafts[$0] }, put: { putDraft($0, $1) }, fresh: { UUID().uuidString })
@@ -2337,6 +2339,50 @@ final class DataClient {
         }
         return r.thread
     }
+    // MARK: New thread's Start, kept until the hub has answered it (StartWait): it goes at once, or when the phone is connected again
+    @ObservationIgnored private var waitPics: [String: [Data]] = [:]
+    /// How a Start ended, for its sheet: the thread, or the hub's refusal.
+    struct StartEnd: Equatable { var box: String; var thread = ""; var refusal = "" }
+    private(set) var startEnd: StartEnd?
+    func waiting(_ box: String) -> StartWait? { StartWait.decoded(drafts[BoxDraft.waitKey(box)]) }
+    func waitPictures(_ box: String) -> [Data] { waitPics[box] ?? [] }
+    private func keepWait(_ box: String, _ w: StartWait?) { putDraft(BoxDraft.waitKey(box), w?.encoded ?? ""); if w == nil { waitPics[box] = nil } }
+    private var pairingMark: String { SHA256.hash(data: Data((link.flatMap { Pairing.token($0) } ?? "").utf8)).prefix(8).map { String(format: "%02x", $0) }.joined() }
+    private static func nowMs() -> Int { Int(Date().timeIntervalSince1970 * 1000) }
+    /// The Start kept for this box goes by itself; false: there is none, or its sheet asks.
+    func goesByItself(_ box: String) -> Bool {
+        guard let w = waiting(box) else { return false } // (~: made on another machine, whose version this hub does not say)
+        return w.goes(Self.nowMs(), mark: pairingMark, pics: waitPictures(box).map(\.count), once: conn != .online || (has("startOnce") && !w.project.contains("~")))
+    }
+    /// The person takes a waiting Start back (Edit, or any change). One on its way is answered; it does not go again.
+    func takeBack(_ box: String) { if drafts[BoxDraft.waitKey(box)] != nil { keepWait(box, nil) } }
+    func startSeen(_ box: String) -> StartEnd? { guard let e = startEnd, e.box == box else { return nil }; startEnd = nil; return e }
+    /// Start pressed: the box's text, with these.
+    func start(_ box: String, project: String, choice: DNewThreadChoice, images: [Data]) {
+        guard !starting.contains(box) else { return }
+        _ = startSeen(box); waitPics[box] = images
+        keepWait(box, StartWait(at: Self.nowMs(), mark: pairingMark, project: project, choice: choice.params.compactMapValues { $0 as? String }, pics: images.map(\.count)))
+        Task { await runStart(box) }
+    }
+    /// Under the one id of this box, so it is one thread however often it goes. The client's own task: the sheet may be closed before the answer.
+    private func runStart(_ box: String) async {
+        while conn == .online, !starting.contains(box), !BoxDraft.of(hubKey, [box]).isEmpty {
+            guard var w = waiting(box) else { return }
+            let text = drafts[box] ?? "", images = waitPictures(box)
+            w.left = true; keepWait(box, w)
+            do {
+                let t = try await createThread(project: w.project, text: text, choice: DNewThreadChoice(kept: w.choice), images: images, box: box)
+                keepWait(box, nil); boxSent(box, text); startEnd = StartEnd(box: box, thread: t.id); return
+            } catch {
+                if Self.socketGone(error) || restarting != nil { // no answer: the next connect goes on; a line that stands is asked again
+                    if (error as? DError)?.code == "TIMEOUT", goesByItself(box) { continue }
+                    return
+                }
+                keepWait(box, nil); startEnd = StartEnd(box: box, refusal: error.localizedDescription); return
+            }
+        }
+    }
+    private func flushStarts() { for box in BoxDraft.waiting(hubKey, drafts.keys) where goesByItself(box) { Task { await runStart(box) } } }
     /// A clone.* answer that is a job (start, status, cancel, retry): kept as the pushes are, so a push and an answer land in one place.
     func cloneJob(_ m: String, _ p: [String: Any]) async throws -> DCloneJob {
         let j: DCloneJob = try await call(m, p)
@@ -2353,6 +2399,7 @@ final class DataClient {
     func box(_ what: String) -> String { BoxDraft.key(hubKey, what) }
     /// Typed in New thread; `busy`: the sheet itself is starting one.
     func typedNew(_ box: String, _ old: String, _ new: String, busy: Bool) {
+        if new != drafts[box] ?? "" { takeBack(box) } // (the sheet's own filling of the field changes nothing)
         if BoxDraft.emptied(old, new, starting: busy || starting.contains(box)), drafts[BoxDraft.idKey(box)] != nil { putDraft(BoxDraft.idKey(box), "") }
         putDraft(box, new)
     }

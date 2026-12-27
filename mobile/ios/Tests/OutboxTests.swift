@@ -155,4 +155,24 @@ final class OutboxTests: XCTestCase {
         XCTAssertEqual(BoxDraft.still("Offline", online: false), "Offline"); XCTAssertEqual(BoxDraft.still("Offline", online: true), "")
         XCTAssertEqual(BoxDraft.still("The hub did not answer", online: true), "The hub did not answer") // still true with a line
     }
+
+    // a pressed Start that waits for the line
+    private let pressed = StartWait(at: 1_000_000, mark: "aa", project: "p1", choice: ["provider": "claude", "model": ""], pics: [10, 20])
+    private func goes(_ w: StartWait, _ now: Int = 1_000_000, mark: String = "aa", pics: [Int] = [10, 20], once: Bool = true) -> Bool { w.goes(now, mark: mark, pics: pics, once: once) }
+    func testAStartGoesByItselfForHalfAnHour() {
+        XCTAssertTrue(goes(pressed)); XCTAssertTrue(goes(pressed, 1_000_000 + 30 * 60_000)); XCTAssertFalse(goes(pressed, 1_000_001 + 30 * 60_000))
+        XCTAssertFalse(goes(pressed, 999_999)) // the phone's clock went back: too old, not young
+    }
+    func testAStartGoesOnlyAsItWasPressed() {
+        XCTAssertFalse(goes(pressed, mark: "bb")) // a computer paired anew at the same address
+        XCTAssertFalse(goes(pressed, pics: [])) // the app was started anew: its pictures are gone, and it never goes without them
+        var left = pressed; left.left = true
+        XCTAssertTrue(goes(left)); XCTAssertFalse(goes(left, once: false)); XCTAssertTrue(goes(pressed, once: false)) // an older hub could make a second thread
+    }
+    func testAWaitingStartIsKeptAmongTheDrafts() {
+        XCTAssertEqual(StartWait.decoded(pressed.encoded), pressed); XCTAssertNil(StartWait.decoded(nil)); XCTAssertNil(StartWait.decoded("{broken"))
+        let box = BoxDraft.key("desk:3797", "new/p1"), keys = [box, BoxDraft.idKey(box), BoxDraft.waitKey(box), "t1", BoxDraft.waitKey(BoxDraft.key("other:1", "new/p1"))]
+        XCTAssertEqual(BoxDraft.waiting("desk:3797", keys), [box])
+        XCTAssertEqual(BoxDraft.of("desk:3797", keys), Array(keys.prefix(3))) // forgotten with its computer
+    }
 }

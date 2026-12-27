@@ -753,6 +753,7 @@ object DataClient {
             sendDeskLook(force = true)
             if (foreground) startLookBeat()
             subOpen?.let { (t, k) -> subSub = 0; runCatching { readSub(t, k, g) } }
+            flushStarts()
             flushOutbox(g)
         } catch (e: Exception) { if (g == gen) failure = e.message ?: "" }
     }
@@ -1800,8 +1801,8 @@ object DataClient {
         val p = choice.into(JSONObject().put("project", project).put("clientId", id).put("permission", "ask"), skipEmpty = true)
         if (text.isNotBlank()) p.put("text", text.trim())
         if (images.isNotEmpty()) p.put("attachments", attachmentsJson(images))
-        if (box.isNotEmpty()) starting += box
-        val r = try { call("thread.create", p) } finally { starting -= box }
+        if (box.isNotEmpty()) starting = starting + box
+        val r = try { call("thread.create", p) } finally { starting = starting - box }
         val t = parseThread(r.getJSONObject("thread")); upsert(t)
         if (r.has("text")) { // made at an earlier Start whose answer was lost: what was changed since is not in it, so it waits in the thread's composer
             val mine = BoxDraft.left(text, r.optString("text")); val there = draft(t.id).trimEnd()
@@ -1810,9 +1811,45 @@ object DataClient {
         }
         return t
     }
-    /** New thread's Start: its kept text goes once the thread exists, also when the person left the page before the answer. */
-    suspend fun startThread(box: String, project: String, text: String, choice: DNewThreadChoice, images: List<ByteArray>): DThread =
-        scope.async { createThread(project, text, choice, images, box).also { boxSent(box, text) } }.await()
+    // ---- New thread's Start, kept until the hub has answered it (StartWait): it goes at once, or when the phone is connected again
+    private var waitMoved by mutableStateOf(0)
+    private val waitPics = HashMap<String, List<ByteArray>>()
+    /** how a Start ended, for its page: the thread, or the hub's refusal */
+    data class StartEnd(val box: String, val thread: String, val refusal: String)
+    var startEnd by mutableStateOf<StartEnd?>(null); private set
+    fun waiting(box: String): StartWait? { waitMoved; return StartWait.decode(draft(BoxDraft.waitKey(box))) }
+    fun waitPictures(box: String): List<ByteArray> = waitPics[box] ?: emptyList()
+    private fun keepWait(box: String, w: StartWait?) { setDraft(BoxDraft.waitKey(box), w?.encode() ?: ""); if (w == null) waitPics.remove(box); waitMoved++ }
+    private fun pairingMark(): String = java.security.MessageDigest.getInstance("SHA-256").digest((link?.let { Pairing.token(it) } ?: "").toByteArray()).take(8).joinToString("") { "%02x".format(it) }
+    /** the Start kept for this box goes by itself; false: there is none, or its page asks */
+    fun goesByItself(box: String): Boolean = waiting(box)?.let { it.goes(System.currentTimeMillis(), pairingMark(), waitPictures(box).map { p -> p.size }, once = conn != Conn.ONLINE || (has("startOnce") && '~' !in it.project)) } == true // (~: made on another machine, whose version this hub does not say)
+    /** The person takes a waiting Start back (Edit, or any change). One on its way is answered; it does not go again. */
+    fun takeBack(box: String) { if (waiting(box) != null) keepWait(box, null) }
+    fun startSeen(box: String): StartEnd? = startEnd?.takeIf { it.box == box }?.also { startEnd = null }
+    /** Start pressed: the box's text, with these. */
+    fun start(box: String, project: String, choice: DNewThreadChoice, images: List<ByteArray>) {
+        if (box in starting) return
+        startSeen(box); waitPics[box] = images
+        keepWait(box, StartWait(System.currentTimeMillis(), pairingMark(), project, choice, images.map { it.size }, left = false))
+        scope.launch { runStart(box) }
+    }
+    /** Under the one id of this box, so it is one thread however often it goes. In the client's scope: the page may be left before the answer. */
+    private suspend fun runStart(box: String) {
+        while (conn == Conn.ONLINE && box !in starting && BoxDraft.of(hubKey() ?: "", listOf(box)).isNotEmpty()) {
+            val w = waiting(box) ?: return; val text = draft(box); val images = waitPictures(box)
+            keepWait(box, w.copy(left = true))
+            try {
+                val t = createThread(w.project, text, w.choice, images, box)
+                keepWait(box, null); boxSent(box, text); startEnd = StartEnd(box, t.id, ""); return
+            } catch (e: Refused) {
+                if (restarting != null) return // a hub on its way out: the next connect goes on
+                keepWait(box, null); startEnd = StartEnd(box, "", e.message ?: Msg.android_hub_refused); return
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                if (e.message != Msg.android_hub_noanswer || !goesByItself(box)) return // no line: the next connect goes on
+            }
+        }
+    }
+    private fun flushStarts() { for (box in BoxDraft.waiting(hubKey() ?: return, prefs().all.keys.map { it.removePrefix("draft.") })) if (goesByItself(box)) scope.launch { runStart(box) } }
     suspend fun dirs(path: String?): Triple<String, String?, List<String>> {
         val r = call("dirs.list", JSONObject().apply { if (path != null) put("path", path) })
         return Triple(r.optString("path"), if (r.isNull("parent")) null else r.optString("parent"), r.optJSONArray("dirs")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList())
@@ -1830,9 +1867,10 @@ object DataClient {
     /** The draft key of a text field that belongs to no thread (a new thread's text): this computer's, so another one never shows it. */
     fun box(what: String) = BoxDraft.key(hubKey() ?: "", what)
     /** boxes whose Start is on its way, also when their page was left */
-    private val starting = HashSet<String>()
+    var starting by mutableStateOf(emptySet<String>()); private set
     /** Typed in New thread; `busy`: the page itself is starting one. */
     fun typedNew(box: String, old: String, new: String, busy: Boolean) {
+        if (new != old) takeBack(box)
         if (BoxDraft.emptied(old, new, busy || box in starting)) setDraft(BoxDraft.idKey(box), "")
         setDraft(box, new)
     }

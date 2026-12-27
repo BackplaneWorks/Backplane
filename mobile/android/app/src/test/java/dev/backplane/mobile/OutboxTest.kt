@@ -1,6 +1,7 @@
 package dev.backplane.mobile
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -86,5 +87,25 @@ class OutboxTest {
     @Test fun newThreadSaysOfflineOnlyWithoutALine() {
         assertEquals("Offline", BoxDraft.still("Offline", "Offline", false)); assertEquals("", BoxDraft.still("Offline", "Offline", true))
         assertEquals("The hub did not answer", BoxDraft.still("The hub did not answer", "Offline", true)) // still true with a line
+    }
+
+    // a pressed Start that waits for the line
+    private val pressed = StartWait(1_000_000, "aa", "p1", DNewThreadChoice(provider = "claude", model = ""), listOf(10, 20), left = false)
+    private fun StartWait.at(now: Long, mark: String = "aa", pics: List<Int> = listOf(10, 20), once: Boolean = true) = goes(now, mark, pics, once)
+    @Test fun aStartGoesByItselfForHalfAnHour() {
+        assertTrue(pressed.at(1_000_000)); assertTrue(pressed.at(1_000_000 + 30 * 60_000L)); assertFalse(pressed.at(1_000_001 + 30 * 60_000L))
+        assertFalse(pressed.at(999_999)) // the phone's clock went back: too old, not young
+    }
+    @Test fun aStartGoesOnlyAsItWasPressed() {
+        assertFalse(pressed.at(1_000_000, mark = "bb")) // a computer paired anew at the same address
+        assertFalse(pressed.at(1_000_000, pics = emptyList())) // the app was started anew: its pictures are gone, and it never goes without them
+        val left = pressed.copy(left = true)
+        assertTrue(left.at(1_000_000)); assertFalse(left.at(1_000_000, once = false)); assertTrue(pressed.at(1_000_000, once = false)) // an older hub could make a second thread
+    }
+    @Test fun aWaitingStartIsKeptAmongTheDrafts() {
+        assertEquals(pressed, StartWait.decode(pressed.encode())); assertEquals(null, StartWait.decode("")); assertEquals(null, StartWait.decode("{broken"))
+        val box = BoxDraft.key("desk:3797", "new/p1"); val keys = listOf(box, BoxDraft.idKey(box), BoxDraft.waitKey(box), "t1", BoxDraft.waitKey(BoxDraft.key("other:1", "new/p1")))
+        assertEquals(listOf(box), BoxDraft.waiting("desk:3797", keys))
+        assertEquals(keys.take(3), BoxDraft.of("desk:3797", keys)) // forgotten with its computer
     }
 }
