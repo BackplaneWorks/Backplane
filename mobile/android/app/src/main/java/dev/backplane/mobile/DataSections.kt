@@ -403,9 +403,22 @@ data class DMenuItem(val id: String, val label: String, val action: String, val 
         /** A chat's Move to project… (`id` "move") or thread's Move to machine… (`id` "move_machine"): its `sub` sends `sidebar.act`. */
         const val MOVE_PROJECT = "row-move-project"
         const val MOVE_MACHINE = "row-move-machine"
-        fun isMove(m: DMenuItem) = (m.id == "move" || m.id == "move_machine") && m.sub.isNotEmpty()
-        /** A thread row's menu: the hub's items that have words; Move to project… / Move to machine… only while there is a target. */
-        fun thread(menu: List<DMenuItem>): List<DMenuItem> = menu.filter { it.label.isNotEmpty() && ((it.id != "move" && it.id != "move_machine") || it.sub.isNotEmpty()) }
+        /** Move to folder… (`id` "file"): its `sub` is the project's folders (each a `thread-file`), then New folder… ([NEW_FOLDER]), which asks its name here. */
+        private val lists = setOf("move", "move_machine", "file")
+        fun isMove(m: DMenuItem) = m.id in lists && m.sub.isNotEmpty()
+        /** A thread row's menu: the hub's items that have words; Move to project… / machine… / folder… only while there is a target. */
+        fun thread(menu: List<DMenuItem>): List<DMenuItem> = menu.filter { it.label.isNotEmpty() && (it.id !in lists || it.sub.isNotEmpty()) }
+        const val THREAD_FILE = "thread-file"
+        const val FOLDER_NEW = "folder-new"
+        const val NEW_FOLDER = "new-folder"
+        /** Remove from folder: a `sidebar.act` like the folders of the list, not a `thread.act`. */
+        fun isUnfile(m: DMenuItem) = m.id == "unfile" && m.action == THREAD_FILE && m.value.isNotEmpty()
+        /** What `sidebar.act` `folder-new` takes: New folder…'s value is "<project>" or "<project>\u001f<thread>", and the name goes between. Null without a name. */
+        fun folderNamed(value: String, name: String): String? {
+            val n = name.replace("\u001f", "").trim(); val project = value.substringBefore('\u001f'); val thread = value.substringAfter('\u001f', "")
+            if (n.isEmpty() || project.isEmpty()) return null
+            return listOf(project, n, thread).filter { it.isNotEmpty() }.joinToString("\u001f")
+        }
         /** What a phone's long press lists: the hub's menu without Open folder (the folder is on the hub's machine) and New swarm when swarms are off. */
         fun phone(menu: List<DMenuItem>, swarms: Boolean): List<DMenuItem> = menu.filter { it.id != "open" && (swarms || it.id != "swarm") && it.label.isNotEmpty() }
     }
@@ -582,6 +595,7 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
     var menu by remember { mutableStateOf(false) }
     var snoozeSheet by remember { mutableStateOf(false) }
     var moveSheet by remember { mutableStateOf<DMenuItem?>(null) }
+    var newFolder by remember { mutableStateOf<DMenuItem?>(null) }
     val acts = if (r.key.isEmpty() && r.swarmRoom == null) DMenuItem.thread(r.menu) else emptyList()
     val need = r.need?.takeIf { r.kind == "swarm" }
     val pill = remember(r.label, r.tone, r.word, r.want, r.wake, sectionId) {
@@ -776,8 +790,8 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                         DropdownMenuItem(text = { Text(Msg.tools_snooze, fontFamily = BpUi) }, onClick = { menu = false; snoozeSheet = true }, modifier = Modifier.testTag("home.section.snooze.${r.id}"))
                     }
                     if (r.hide.isNotEmpty()) DropdownMenuItem(text = { Text(Msg.common_hide, fontFamily = BpUi) }, onClick = { menu = false; DataClient.sidebarAct("thread-hide", r.hide) }, modifier = Modifier.testTag("home.section.hide.${r.id}"))
-                    // a chat in no project: Move to project… opens the hub's list of projects (`sub`); every other item is a thread.act
-                    acts.forEach { m -> DropdownMenuItem(text = { Text(streamed(Tr.t(m.label)), fontFamily = BpUi) }, onClick = { menu = false; if (DMenuItem.isMove(m)) moveSheet = m else DataClient.sectionThreadAct(r.id, m.id) }, modifier = Modifier.testTag("home.section.${m.id}.${r.id}")) }
+                    // Move to project… / machine… / folder… opens the hub's list (`sub`); Remove from folder is a `sidebar.act`, every other item a thread.act
+                    acts.forEach { m -> DropdownMenuItem(text = { Text(streamed(Tr.t(m.label)), fontFamily = BpUi) }, onClick = { menu = false; if (DMenuItem.isMove(m)) moveSheet = m else if (DMenuItem.isUnfile(m)) DataClient.folderAct(m.action, m.value) else DataClient.sectionThreadAct(r.id, m.id) }, modifier = Modifier.testTag("home.section.${m.id}.${r.id}")) }
                 }
             }
             if (need != null) SwarmNeedLine(r, need, indent, { open(r.nav) }, openThread)
@@ -845,10 +859,15 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
     }
 
     moveSheet?.let { m ->
-        ActionSheet(Tr.t(m.label), m.sub, { it.label }, close = { moveSheet = null }) { g ->
-            DataClient.sidebarAct(g.action.ifEmpty { DMenuItem.MOVE_PROJECT }, g.value)
+        ActionSheet(Tr.t(m.label), m.sub, { it.label }, display = { if (it.id == DMenuItem.NEW_FOLDER) Tr.t(it.label) else it.label }, close = { moveSheet = null }) { g ->
+            when {
+                g.id == DMenuItem.NEW_FOLDER -> newFolder = g
+                g.action == DMenuItem.THREAD_FILE -> DataClient.folderAct(g.action, g.value)
+                else -> DataClient.sidebarAct(g.action.ifEmpty { DMenuItem.MOVE_PROJECT }, g.value)
+            }
         }
     }
+    newFolder?.let { m -> NewFolderPrompt(m.value) { newFolder = null } }
 
     if (snoozeSheet && r.snooze.isNotEmpty()) {
         ActionSheet(
@@ -1208,7 +1227,7 @@ fun SectionProjectMenu(p: DSecRow, newSwarm: (String) -> Unit = {}, close: () ->
             "swarm" -> newSwarm(p.id)
             "resume" -> DataClient.sidebarAct(it.action.ifEmpty { PROJECT_WAIT }, it.value)
             "archive", "quiet" -> DataClient.sidebarAct(ARCHIVE, it.value) // Make quiet / Back to Active (an older hub: Archive)
-            "rename", "badge", "move", "remove", "wait", WAIT_MORE -> step = it.id
+            "rename", "badge", "move", "remove", "wait", WAIT_MORE, DMenuItem.NEW_FOLDER -> step = it.id
             else -> {}
         }
     } }) { shown = false }
@@ -1216,6 +1235,7 @@ fun SectionProjectMenu(p: DSecRow, newSwarm: (String) -> Unit = {}, close: () ->
         "badge" -> if (proj != null) BadgeSheet(proj) { done() } else done()
         "rename" -> TextPrompt(Msg.android_project_rename, p.title, Msg.menu_rename, done) { DataClient.projectAct(value("rename"), "rename", it) }
         NEW_GROUP -> TextPrompt(Msg.sidebar_sections_new_group_title, "", Msg.common_create, done) { DataClient.sidebarAct(MOVE, p.key + "\u001f+" + it) }
+        DMenuItem.NEW_FOLDER -> NewFolderPrompt(value(DMenuItem.NEW_FOLDER), done)
         "remove" -> ActionSheet(Msg.sidebar_sections_remove_ask(p.title), listOf("Remove project" to { DataClient.projectAct(value("remove"), "remove") }, "Keep it" to {}), done)
         "wait", WAIT_MORE -> {
             val sub = items.firstOrNull { it.id == step }?.sub.orEmpty()
@@ -1232,6 +1252,10 @@ fun SectionProjectMenu(p: DSecRow, newSwarm: (String) -> Unit = {}, close: () ->
             else LaunchedEffect(Unit) { done() } }
     }
 }
+/** New folder…: its name, then the hub makes it, with the thread in it when the press was a thread's. */
+@Composable
+private fun NewFolderPrompt(value: String, close: () -> Unit) =
+    TextPrompt(Msg.gpui_sections_folder_new, "", Msg.common_create, close) { name -> DMenuItem.folderNamed(value, name)?.let { DataClient.folderAct(DMenuItem.FOLDER_NEW, it) } }
 /** A folded note of a project's page (README, Goal & notes): the head as a section's, the text in the app's Markdown when opened; `load` runs then. */
 @Composable
 private fun ProjectNote(title: String, tag: String, empty: String, project: String = "", load: suspend () -> String?) {

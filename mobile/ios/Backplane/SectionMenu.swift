@@ -19,9 +19,25 @@ struct DMenuItem: Codable, Equatable, Identifiable {
     /// A chat's Move to project… (`id` "move") or thread's Move to machine… (`id` "move_machine"): its `sub` sends `sidebar.act`.
     static let moveProject = "row-move-project"
     static let moveMachine = "row-move-machine"
-    var isMove: Bool { (id == "move" || id == "move_machine") && !sub.isEmpty }
-    /// A thread row's menu: the hub's items that have words; Move to project… / Move to machine… only while there is a target.
-    static func thread(_ menu: [DMenuItem]) -> [DMenuItem] { menu.filter { !$0.label.isEmpty && (($0.id != "move" && $0.id != "move_machine") || !$0.sub.isEmpty) } }
+    /// Move to folder… (`id` "file"): its `sub` is the project's folders (each a `thread-file`), then New folder… (`isNewFolder`), which asks its name here.
+    private static let lists: Set<String> = ["move", "move_machine", "file"]
+    var isMove: Bool { Self.lists.contains(id) && !sub.isEmpty }
+    /// A thread row's menu: the hub's items that have words; Move to project… / machine… / folder… only while there is a target.
+    static func thread(_ menu: [DMenuItem]) -> [DMenuItem] { menu.filter { !$0.label.isEmpty && (!lists.contains($0.id) || !$0.sub.isEmpty) } }
+    static let threadFile = "thread-file"
+    static let folderNew = "folder-new"
+    var isNewFolder: Bool { id == "new-folder" }
+    /// Remove from folder: a `sidebar.act` like the folders of the list, not a `thread.act`.
+    var isUnfile: Bool { id == "unfile" && action == Self.threadFile && !value.isEmpty }
+    /// What `sidebar.act` `folder-new` takes: New folder…'s value is "<project>" or "<project>\u{1f}<thread>", and the name goes between. nil without a name.
+    func folderNamed(_ name: String) -> String? {
+        let sep: Character = "\u{1f}"
+        let n = String(name.filter { $0 != sep }).trimmingCharacters(in: .whitespacesAndNewlines)
+        var at = value.split(separator: sep, maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        guard !n.isEmpty, let project = at.first, !project.isEmpty else { return nil }
+        at.insert(n, at: 1)
+        return at.filter { !$0.isEmpty }.joined(separator: String(sep))
+    }
     /// What a phone's long press lists: the hub's menu without Open folder (the folder is on the hub's machine) and New swarm when swarms are off.
     static func phone(_ menu: [DMenuItem], swarms: Bool) -> [DMenuItem] { menu.filter { $0.id != "open" && (swarms || $0.id != "swarm") && !$0.label.isEmpty } }
 }
