@@ -1,12 +1,14 @@
 """Optional read-only KiStack checks on Windows. Invoke with py -3.12 -I -B."""
 import argparse
+import errno
 import hashlib
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import sysconfig
 
 CHECKS = ("pin_sides.py", "placement_audit.py", "route_check.py")
 # Load only the pinned packages and the skill's own modules. Even global site
@@ -35,24 +37,46 @@ def command(packages, scripts, script="", *args):
             str(packages), str(scripts), str(scripts / script) if script else "", *args]
 
 
-def dependencies(skill, cache, env):
+def acquire(lock):
     import msvcrt
 
+    # LK_LOCK gives up after ten seconds. Wait through a cold install
+    # (180s) and both import checks (30s each) by another agent.
+    deadline = time.monotonic() + 270
+    while True:
+        try:
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            return
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK) or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.25)
+
+
+def dependencies(skill, cache, env):
     requirements = skill / "requirements.txt"
     key = hashlib.sha256(requirements.read_bytes()).hexdigest()[:16] + "-" + sys.implementation.cache_tag
+    key += "-" + sysconfig.get_platform()
     packages = cache / key
     cache.mkdir(parents=True, exist_ok=True)
 
     def healthy(folder):
         if not folder.is_dir():
             return False
-        return subprocess.run(command(folder, skill / "scripts"), env=env,
-                              stderr=subprocess.DEVNULL, timeout=30).returncode == 0
+        try:
+            result = subprocess.run(command(folder, skill / "scripts"), env=env,
+                                    stderr=subprocess.DEVNULL, timeout=30)
+            return result.returncode == 0
+        except subprocess.TimeoutExpired:
+            return False
+
+    if healthy(packages):
+        return packages
 
     # Serialize setup and repair. Windows releases the byte lock on close or
     # process exit, even if a previous install was interrupted.
     with (cache / (key + ".lock")).open("a+b") as lock:
-        msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        acquire(lock)
         if healthy(packages):
             return packages
         with tempfile.TemporaryDirectory(dir=cache) as work:

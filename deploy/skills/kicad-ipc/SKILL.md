@@ -24,7 +24,8 @@ Use native `kicad_edit` for placement, local moves, flips and routing. These ope
 Skip KiStack's Unix `run.sh` and direct Python imports on Windows.
 
 For an optional read-only `pin_sides.py`, `placement_audit.py` or `route_check.py` analysis,
-first open the board with a `kicad_edit` find. Call `kicad_ipc_status {path}` for that board.
+use the canonical board path in the main checkout throughout, even from a code worktree.
+First open the board with a `kicad_edit` find. Call `kicad_ipc_status {path}` for that board.
 Pass its current `api_socket` unchanged to the runner beside this skill, for example
 
 ```powershell
