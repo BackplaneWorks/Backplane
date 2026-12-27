@@ -42,3 +42,21 @@ test("the hub had them although its reply never came", () => {
     expect([words.closed("t", shut(answered), ""), words.get("t", "q")]).toEqual(["", ""]);
   }
 });
+
+test("a closed answer waits through reloads until its own thread opens with an empty field", () => {
+  const reload = rig();
+  const { store, words } = reload();
+  store.set("t", "my message");
+  words.set("t", "q", "words of full");
+  words.set("t", "open", "still typing");
+  expect(words.closed("t", shut(""), store.get("t"))).toBe("");
+  expect(reload().words.recover("t")).toBe("");
+  expect(reload().store.get("t")).toBe("my message");
+  reload().store.clear("t");
+  expect(reload().words.recover("other")).toBe("");
+  expect(reload().words.recover("t")).toBe("words of full");
+  expect(reload().store.get("t")).toBe("words of full");
+  reload().store.clear("t");
+  expect(reload().words.recover("t")).toBe("");
+  expect(reload().words.get("t", "open")).toBe("still typing");
+});
