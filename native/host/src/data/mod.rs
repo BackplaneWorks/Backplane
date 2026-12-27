@@ -2877,6 +2877,20 @@ fn waits_far(v: &Value) -> bool {
     if m == "clone.repos" || m == "clone.signin" { return true } // gh may take seconds: answered later, the socket keeps answering meanwhile
     machines::is_far(s(p, "thread")) || machines::is_far(s(p, "project")) || matches!(m, "viewer.info" | "viewer.probe" | "viewer.watch")
 }
+/// A press on Settings' Notifications or Voice page is answered when it is on the disk, and a busy disk takes seconds: it runs beside the socket's loop, so a thread
+/// opened meanwhile does not wait for it. The presses of one connection run one after the other in the order they came (two quick ones on a switch: the last one
+/// stands; the key's Save and its Remove too), and the queued ones run to their end when the phone leaves, as they did in the loop.
+fn is_press(m: &str) -> bool { matches!(m, "notify.page.act" | "voice.page.act" | "voice.key") }
+/// The most presses of a connection that wait; past it the loop waits for a place, as it waited for every press before. None is dropped.
+const PRESSES: usize = 32;
+/// (id, method, params)
+type Press = (Value, String, Value);
+async fn presses(hub: Arc<Hub>, mut c: Conn, is_browser: bool, mut rx: tokio::sync::mpsc::Receiver<Press>, late: tokio::sync::mpsc::UnboundedSender<Value>) {
+    while let Some((id, m, p)) = rx.recv().await {
+        // (`answered`: one that panics is answered too, and the next ones run)
+        for r in wire::beside::answered(id.clone(), async { vec![rpc_reply(id, call(&hub, &mut c, &m, &p, is_browser).await)] }).await { let _ = late.send(r); }
+    }
+}
 /// Who owns a `data/1` WebSocket connection.
 /// `Native`: hub token or paired phone/desktop token, verified via `hub.admit_blocking`.
 /// `Browser`: already-verified browser device session from the dedicated web ingress.
@@ -3028,6 +3042,7 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
         if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&json!({"t":"info","info":{crate::settings::provider_notice::INFO_KEY:val}}), json_mode)).await? { return Ok(()) }
     }
     let (late_tx, mut late_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    let mut press_tx: Option<tokio::sync::mpsc::Sender<Press>> = None;
     let mut subs = Subs::default(); subs.live.seen = seen;
     let mut grew = hub.paras.grew.subscribe();
     let mut beat = tokio::time::interval(Duration::from_millis(15000)); beat.tick().await;
@@ -3095,6 +3110,13 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                 }
                 // Opt in per watch. Clients predating this field keep their old frame set.
                 if method == "viewer.watch" { wants_sheets = params["sheets"] == true }
+                if is_press(method) {
+                    let q = press_tx.get_or_insert_with(|| {
+                        let (q, rx) = tokio::sync::mpsc::channel(PRESSES);
+                        tokio::spawn(presses(hub.clone(), conn.asker(), browser.is_some(), rx, late_tx.clone())); q
+                    });
+                    if q.send((v["id"].clone(), method.to_string(), params.clone())).await.is_ok() { continue }
+                }
                 if waits_far(&v) {
                     let is_browser = browser.is_some();
                     let (hub, late, id, m, p) = (hub.clone(), late_tx.clone(), v["id"].clone(), v["m"].as_str().unwrap_or("").to_string(), v.get("p").cloned().unwrap_or(Value::Null));
