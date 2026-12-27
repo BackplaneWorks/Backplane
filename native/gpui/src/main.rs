@@ -293,6 +293,11 @@ impl Backplane {
             // the hub twice did not take an upload's end: the box is free again, and the person is told
             Event::Data(tag,path) if tag=="attach-lost" => { self.screens.attacher.give_up(path.as_str().unwrap_or(""));self.error=crate::i18n::t("upload.failed");self.ui_epoch+=1;cx.notify(); }
             // a page's Send whose thread the hub would not make (its machine away...): the text goes back in the box, the error is shown (Refused, next)
+            // a message the hub has put together (with files, or an answer to another): from here on it goes like plain text, under its one id
+            Event::Data(tag,v) if tag=="unsent" => { if let Ok(item)=serde_json::from_value::<screens::unsent::Item>(v) {
+                if let Some((_,_,echo))=self.sent_wait.take() {if let Some(id)=echo {self.drop_row(&id,cx);}}
+                else if self.input.read(cx).content.trim()==item.text {self.empty_box(cx);} // a command kept its text in the box until now
+                self.screens.unsent.adopt(item);self.send_unsent();self.sync_unsent_bubbles();self.timeline_to_end();cx.notify(); } }
             Event::Data(tag,why) if tag=="create-refused" => { if let Some(text)=screens::projects::take_back(&mut self.screens.projects.first_send) { self.arm_new=None; self.screens.projects.refused=crate::i18n::tf("gpui.hub.refused.it", &[("why", crate::i18n::trs(why.as_str().unwrap_or("")).into())]);
                 let now=self.input.read(cx).content.to_string(); if let Some(t)=screens::projects::give_back(text,&now,&mut self.screens.projects.restore) { self.input.update(cx,|i,cx|i.set(t,cx)); } } cx.notify(); }
             // the hub made the thread a New thread asked for (here or on a linked machine): it is opened by the id the reply carries, not looked for in the lists
@@ -462,7 +467,7 @@ impl Backplane {
             Event::Probe(slot,m)=>{ eprintln!("GPUI_LOG {}",serde_json::json!({"event":"probe_lit","slot":slot,"n":m.len()})); let pv=self.screens.pv(slot); if (pv.picked.is_some() || !pv.probe_at.ends_with('\u{1}')) && pv.lit.len()<20000 { pv.lit.extend(m); } cx.notify(); }
             Event::Status(s)=>self.connection_status(s),
             Event::Accepted if self.sent_wait.take().is_some()=>{self.voice_sent(cx);self.timeline_to_end();},
-            Event::Accepted=>{self.input.update(cx,|input,cx|input.set(String::new(),cx));let _=self.tx.try_send(Command::Draft(String::new())); /* a /give keeps its text in the hub until it took it: the box is empty now, so is that copy */ self.drafts.remove(&self.selected);self.screens.drafts.set(&self.selected,"");self.voice_sent(cx);self.timeline_to_end();}, // (the file too: the box's own change comes after the map entry is gone, and would not clear it)
+            Event::Accepted=>{self.empty_box(cx);self.voice_sent(cx);self.timeline_to_end();}, // (the file too: the box's own change comes after the map entry is gone, and would not clear it)
             Event::Older(cursor,page)=>self.older_landed(cursor,page,cx),
             // a hub that said it is restarting: the strip says so, calmly, in place of the red disconnect line, and any in-flight send queues for reconnect
             Event::Restarting(t)=>{eprintln!("GPUI_LOG {}",serde_json::json!({"restarting":t}));screens::hubbar::restarting(&mut self.screens.hubbar,&t);self.screens.unsent.lost();self.sync_unsent_bubbles();cx.notify();},
@@ -863,6 +868,8 @@ impl Backplane {
             if !command&&!text.trim().is_empty() {self.sent_wait=Some((self.selected.clone(),text.clone(),echo_id));self.drafts.remove(&self.selected);self.screens.drafts.set(&self.selected,"");self.screens.pending_draft=None;self.screens.popup_fast=None;self.screens.last_caret=0;self.input.update(cx,|i,cx|i.set(String::new(),cx));}
             let _=self.tx.try_send(Command::Send(text));self.error.clear();self.note.clear();}cx.notify();
     }
+    /// The box's text has gone, and so do its copies. (A /give keeps its text in the hub until it took it.)
+    fn empty_box(&mut self,cx:&mut Context<Self>){self.input.update(cx,|input,cx|input.set(String::new(),cx));let _=self.tx.try_send(Command::Draft(String::new()));self.drafts.remove(&self.selected);self.screens.drafts.set(&self.selected,"");}
     /// The message is drawn at the end of the open thread the moment it is sent; the hub's picture, which has the real entry, replaces it (history::merge
     /// keeps the rows up to the first one the hub also has, so an echo past it is dropped, not doubled).
     /// Edit on an unsent message: its text after what is in the box, and the keyboard there.
@@ -870,7 +877,11 @@ impl Backplane {
     /// Retry a refused outbox message with its original idempotency key.
     pub fn retry_unsent(&mut self,msg:&str,cx:&mut Context<Self>){if self.screens.unsent.retry(msg){self.send_unsent();self.sync_unsent_bubbles();cx.notify();}}
     /// Move an unsent or refused outbox message back into the composer draft.
-    pub fn edit_unsent(&mut self,msg:&str,cx:&mut Context<Self>){if let Some(text)=self.screens.unsent.remove(msg){self.unsent_to_draft(&text,cx);self.sync_unsent_bubbles();cx.notify();}}
+    pub fn edit_unsent(&mut self,msg:&str,cx:&mut Context<Self>){if let Some(text)=self.screens.unsent.remove(msg){
+        let (text,files)=screens::unsent::split(&text);if !text.is_empty() {self.unsent_to_draft(text,cx);}
+        let thread=string(&self.data["thread"],"id"); // its files wait above the box again
+        for path in files {let _=self.tx.try_send(Command::Action("attach-end".into(),serde_json::json!({"attached":path,"thread":screens::attach::raw_id(&thread)}).to_string()));}
+        self.sync_unsent_bubbles();cx.notify();}}
     /// Dismiss an unsent or refused outbox message permanently.
     pub fn dismiss_unsent(&mut self,msg:&str,cx:&mut Context<Self>){if self.screens.unsent.remove(msg).is_some(){self.sync_unsent_bubbles();cx.notify();}}
     /// The window's unsent messages go, one at a time, while it is connected (each answer sends the next).
@@ -887,7 +898,8 @@ impl Backplane {
         let Some(rows)=self.data["thread"]["entries"].as_array_mut() else {return None};
         let n=rows.len();self.echo_seq+=1;
         let eid=format!("local-echo-{}",self.echo_seq);
-        let mut entry=serde_json::json!({"id":eid,"kind":"user","text":text,"stamp":"","blocks":[],"attachments":[],"localState":"sending"});
+        let (text,files)=screens::unsent::shown(text);
+        let mut entry=serde_json::json!({"id":eid,"kind":"user","text":text,"stamp":"","blocks":[],"attachments":files,"localState":"sending"});
         if let Some(m)=msg { entry["localMsg"]=serde_json::json!(m); }
         rows.push(entry);
         self.timeline.splice(n..n,1);self.screens.born.insert(eid.clone(),Instant::now());

@@ -243,6 +243,17 @@ impl View {
     }
     /// the session key the composer's text goes under: the thread on show (a bot's target shows its chat thread), else the target
     fn draft_key(&self)->String {self.session["sel"].as_str().filter(|s|!s.is_empty()).or(self.target["id"].as_str()).unwrap_or("").to_string()}
+    /// A Send's answer is the finished request: it goes by the window's list of unsent messages (screens/unsent.rs), which sends it under its one id until
+    /// the hub has it. `sel`: the thread, where the request names a bot. None: no message, or one the list would not repeat word for word.
+    fn listed(&mut self,request:&Value,sel:&Value)->Option<Event> {
+        let p=request["p"].as_object()?;let get=|k:&str|p.get(k).and_then(Value::as_str).filter(|s|!s.is_empty());
+        if !["turn.start","bots.say"].contains(&request["m"].as_str()?)||p.get("mode").is_some_and(|m|m!="steer")
+            ||!p.keys().all(|k|["thread","bot","text","msg","mode","accountBinding"].contains(&k.as_str())) {return None;}
+        let (text,msg)=(get("text")?,get("msg")?);
+        let thread=get("thread").or(sel.as_str().filter(|s|!s.is_empty())).map_or_else(||self.draft_key(),str::to_string);
+        crate::screens::attach_ends::went(&mut self.session,text);
+        Some(Event::Data("unsent",json!({"thread":thread,"text":text,"msg":msg,"bot":get("bot")})))
+    }
     /// The session as a request carries it: without the texts of other threads (every other key goes along). The hub reads the draft of the thread on show only
     /// (session/actor.rs `input`), and every thread opened on this connection left its own here, so a few long ones made every request too large.
     fn sent_session(&self)->Value {
@@ -1013,6 +1024,105 @@ impl View {
         assert!(v.follow(&mut json!({"id":9,"m":"kicad.watch","p":{"kind":""}}), true, None, &mut dock, &mut announce)); assert!(v.follow.held.is_none() && v.follow.asked.is_none(), "a stop is no watch and never waits"); // i18n-ok: test
         assert!(v.follow(&mut json!({"id":9,"m":"chat.send","p":{}}), true, None, &mut dock, &mut announce)); // i18n-ok: test
     }
+    /// Where the line drops while a message with a picture is on its way.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Cut { /** before the hub's first answer, the finished request */ Before, /** after it, the request itself unanswered */ After, /** that answer's view could not be read, and the message is taken */ Unread }
+    /// The window sends `text` with /a.png, the line drops at `cut`: the message as the first connection got it, and what the second one was asked.
+    fn picture_sent_and_cut(text: &'static str, cut: Cut) -> (Value, Vec<Value>) {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let tok = TempToken::new("picture-cut"); let dir = crate::tmp::dir("hub-picture-cut");
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let srv_hub = format!("http://127.0.0.1:{port}");
+            let mut server = tokio::spawn(async move {
+                let reply = |req: &Value, listed: &str| {
+                    let Message::Text(t) = view_reply(req, &srv_hub, json!({"thread": {"id": "t1"}})) else { panic!() };
+                    let mut v: Value = serde_json::from_str(&t).unwrap(); v["result"]["session"]["drafts"] = json!({"@att:t1": listed}); v
+                };
+                let frame = |v: Value| Message::Text(v.to_string().into());
+                let greet = || frame(json!({"t":"view","version":1,"renderer":"mobile","generation":"1","epoch":"e1"}));
+                let (tcp, _) = listener.accept().await.unwrap(); let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap(); ws.send(greet()).await.unwrap();
+                let (mut listed, mut sent, mut answered) = ("", Value::Null, false);
+                while let Some(req) = next_req(&mut ws).await {
+                    let action = req["p"]["action"].as_str().unwrap_or("");
+                    if action == "send" {
+                        if cut == Cut::Before { break }
+                        let full = format!("{text}\n\n[attachment: /a.png]"); let full = full.trim_start(); // i18n-ok: test
+                        let post = json!({"id": 5, "m": "turn.start", "p": {"thread": "t1", "text": full, "msg": "c1-5", "mode": "steer"}});
+                        let mut r = reply(&req, ""); r["result"]["cmds"] = json!([{"type": "send", "hub": srv_hub, "text": post.to_string()}]);
+                        if cut == Cut::Unread {
+                            let o = r["result"].as_object_mut().unwrap(); o.remove("shown"); o.remove("session");
+                            o.insert("viewDelta".into(), json!({"version": 1, "base": "999", "token": "1000", "ops": []}));
+                        }
+                        ws.send(frame(r)).await.unwrap(); (listed, answered) = ("", true);
+                    } else if req["m"] == "turn.start" {
+                        sent = req["p"].clone();
+                        if cut == Cut::Unread { ws.send(frame(json!({"t":"reply","id":req["id"],"ok":true}))).await.unwrap(); }
+                        break;
+                    } else if req["m"].as_str().is_some_and(|m| m.starts_with("view.")) && !answered {
+                        if action == "attach-end" { listed = "/a.png"; }
+                        ws.send(frame(reply(&req, listed))).await.unwrap();
+                    }
+                }
+                drop(ws);
+                let (tcp, _) = listener.accept().await.unwrap(); let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap(); ws.send(greet()).await.unwrap();
+                let (mut asked, mut listed) = (Vec::new(), "");
+                loop {
+                    let req = next_req(&mut ws).await.unwrap(); let action = req["p"]["action"].as_str().unwrap_or("");
+                    if action == "over" { return (sent, asked) }
+                    if req["m"] == "turn.start" { asked.push(req["p"].clone()); ws.send(frame(json!({"t":"reply","id":req["id"],"ok":true}))).await.unwrap(); continue }
+                    if action == "attach-end" { listed = "/a.png"; asked.push(json!({"told": req["p"]["value"]})); }
+                    if req["m"].as_str().is_some_and(|m| m.starts_with("view.")) { ws.send(frame(reply(&req, listed))).await.unwrap(); }
+                }
+            });
+            let mut cfg = test_config(); cfg.hub = format!("ws://127.0.0.1:{port}"); cfg.token_file = tok.0.clone();
+            let (tx, rx) = connect(cfg);
+            // the window's part, as in main.rs
+            use crate::screens::unsent::{Item, Unsent, TAG};
+            let mut unsent = Unsent::open(dir.join("gpui-unsent.json")); let mut hellos = 0;
+            let next = |u: &mut Unsent| if u.live && let Some(i) = u.next() { tx.try_send(Command::Ask(Unsent::method(&i).into(), Unsent::request(&i), TAG)).unwrap(); };
+            let out = loop {
+                tokio::select! {
+                    r = &mut server => break r.unwrap(),
+                    e = rx.recv() => match e.unwrap() {
+                        Event::Hello => {
+                            hellos += 1; unsent.live = true; next(&mut unsent);
+                            if hellos == 1 {
+                                tx.try_send(Command::Select("t1".into())).unwrap();
+                                tx.try_send(Command::Action("attach-end".into(), json!({"attached":"/a.png","thread":"t1"}).to_string())).unwrap();
+                                tx.try_send(Command::Send(text.into())).unwrap();
+                            } else { tx.try_send(Command::Action("over".into(), String::new())).unwrap(); }
+                        }
+                        Event::Data("unsent", v) => { unsent.items.push(serde_json::from_value::<Item>(v).unwrap()); next(&mut unsent); }
+                        Event::Answer(TAG, r) => { unsent.answered_out(r["ok"] == true, ""); next(&mut unsent); }
+                        Event::Error(_) => unsent.lost(),
+                        _ => {}
+                    }
+                }
+            };
+            let _ = std::fs::remove_dir_all(&dir); out
+        })
+    }
+    #[test] fn a_message_with_a_picture_cut_off_on_its_way_goes_again_under_its_id() {
+        let (sent, asked) = picture_sent_and_cut("look", Cut::After);
+        assert_eq!((&sent["text"], &sent["msg"]), (&json!("look\n\n[attachment: /a.png]"), &json!("c1-5"))); // i18n-ok: test
+        assert_eq!(asked, [sent], "once more, word for word, and its picture is not above the box as well"); // i18n-ok: test
+    }
+    #[test] fn a_message_of_a_picture_only_cut_off_on_its_way_goes_again() {
+        let (sent, asked) = picture_sent_and_cut("", Cut::After);
+        assert_eq!(sent["text"], "[attachment: /a.png]"); assert_eq!(asked, [sent]); // i18n-ok: test
+    }
+    #[test] fn a_picture_that_went_is_not_above_the_box_again_after_an_answer_that_could_not_be_read() {
+        let (sent, asked) = picture_sent_and_cut("look", Cut::Unread);
+        assert_eq!(sent["msg"], "c1-5"); assert!(asked.iter().all(|a| a["told"].is_null() && *a == sent), "{asked:?}");
+    }
+    #[test] fn a_message_with_a_picture_cut_off_before_the_hubs_answer_is_back_with_it() {
+        for text in ["look", ""] {
+            let (sent, asked) = picture_sent_and_cut(text, Cut::Before);
+            assert_eq!(sent, Value::Null); assert_eq!(asked.len(), 1, "nothing was sent, so nothing goes again: {asked:?}"); assert!(asked[0]["told"].as_str().unwrap().contains("/a.png")); // i18n-ok: test
+        }
+    }
     #[test] fn outbox_send_retries_with_same_msg_id_across_hub_restart() {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async {
@@ -1534,6 +1644,7 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                                         let Some(mut request)=command["text"].as_str().and_then(|t|serde_json::from_str::<Value>(t).ok()) else {continue};
                                         let (Some(rpc_id),m)=(request["id"].as_u64(),request["m"].as_str().unwrap_or("").to_string()) else {continue};
                                         if m.starts_with("view.")||rpc_id>=(1<<47) {continue;}
+                                        if let Some(e)=was_send_action.then(||v.listed(&request,&Value::Null)).flatten() {let _=events.send(e).await;continue;}
                                         eprintln!("GPUI_LOG {{\"rpc_sent\":\"{m}\",\"thread\":{},\"delta_fallback\":true}}",request["p"]["thread"]);
                                         v.follow(&mut request,false,None,&mut dock_watch,&mut announce);
                                         v.outgoing.insert(rpc_id,is_post(&m)||m=="chat.send");insert_bounded(&mut v.rpc_names,64,rpc_id,m);
@@ -1567,6 +1678,7 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                                 let Some(mut request)=command["text"].as_str().and_then(|t|serde_json::from_str::<Value>(t).ok()) else {continue};
                                 let (Some(rpc_id),m)=(request["id"].as_u64(),request["m"].as_str().unwrap_or("").to_string()) else {continue};
                                 if m.starts_with("view.")||rpc_id>=(1<<47) {continue;}
+                                if let Some(e)=was_send_action.then(||v.listed(&request,&r["session"]["sel"])).flatten() {let _=events.send(e).await;continue;}
                                 eprintln!("GPUI_LOG {{\"rpc_sent\":\"{m}\",\"thread\":{},\"stale\":true}}",request["p"]["thread"]);
                                 v.follow(&mut request,false,None,&mut dock_watch,&mut announce);
                                 v.outgoing.insert(rpc_id,is_post(&m)||m=="chat.send");insert_bounded(&mut v.rpc_names,64,rpc_id,m);
@@ -1596,7 +1708,7 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                             /* i18n-ok: connection errors, logged as GPUI_LOG disconnect */ ensure!(command["hub"].is_null()||command["hub"]==v.hub,"cross-hub command refused");
                             let mut request:Value=serde_json::from_str(command["text"].as_str().context("missing command text")?)?;
                             let rpc_id=request["id"].as_u64().context("missing RPC id")?;
-                            let m=request["m"].as_str().unwrap_or("").to_string();ensure!(!m.starts_with("view.")&&rpc_id<(1<<47),"invalid product RPC");let hold=wait&&follows(&m,&request["p"]);eprintln!("GPUI_LOG {{\"{}\":\"{m}\",\"thread\":{}}}",if hold {"rpc_held"} else {"rpc_sent"},request["p"]["thread"]);
+                            let m=request["m"].as_str().unwrap_or("").to_string();ensure!(!m.starts_with("view.")&&rpc_id<(1<<47),"invalid product RPC");if let Some(e)=was_send_action.then(||v.listed(&request,&r["session"]["sel"])).flatten() {let _=events.send(e).await;continue;}let hold=wait&&follows(&m,&request["p"]);eprintln!("GPUI_LOG {{\"{}\":\"{m}\",\"thread\":{}}}",if hold {"rpc_held"} else {"rpc_sent"},request["p"]["thread"]);
                             if !v.follow(&mut request,wait,Some(&r["shown"]["thread"]),&mut dock_watch,&mut announce) {continue;}
                             v.outgoing.insert(rpc_id,method=="view.action"&&is_post(&m));insert_bounded(&mut v.rpc_names,64,rpc_id,m.clone());
                             // The send action's canonical command is named by the hub; ACK all sends from this action.
