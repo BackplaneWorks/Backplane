@@ -161,3 +161,111 @@ async fn feed_advance_checkpoint_off_lock_parity_and_no_lock_hold() {
     assert_eq!(loaded.shared_after(0), expected.shared_after(0));
     let _ = std::fs::remove_dir_all(h);
 }
+
+#[tokio::test]
+async fn feed_batched_get_many_parity_and_error_fallback() {
+    let (hub, h) = hub("batch_get_many").await;
+    let mut evs = vec![
+        json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/p","at":1}),
+        created("t1", "p1", 2),
+    ];
+    for i in 0..400u64 {
+        // Include multi-byte UTF-8 to verify `count_chars` (answer_at) vs byte len (stream_page).
+        evs.push(json!({"$":"MessagePosted","thread":"t1","msg":format!("m{i}"),"role":"user","text":format!("msg-{i}-héllo-🚀"),"at":10 + i}));
+    }
+    hub.commit_many(&evs).await.unwrap();
+    let f = Feed::new();
+    f.start(&hub).await;
+
+    let top = hub.store.len() as u64;
+    let nums: Vec<u32> = f.with(|ix| ix.shared_after(0).to_vec());
+    assert!(nums.len() >= 400);
+
+    // Reference single-line `s.get` loop.
+    let single = |room: i64, page_empty: bool, count_chars: bool| {
+        let (mut out, mut r, mut stop) = (vec![], room, false);
+        for &n in &nums {
+            let Ok(line) = hub.store.get(n as usize - 1) else { continue };
+            let len = if count_chars { line.chars().count() } else { line.len() } as i64;
+            if !(page_empty && out.is_empty()) && len > r { stop = true; break }
+            r -= len;
+            out.push((n, line));
+        }
+        (out, r, stop)
+    };
+
+    for (room, count_chars) in [(5_000i64, true), (5_000i64, false), (50i64, true), (500_000i64, false)] {
+        hub.store.reset_get_many_calls();
+        let batched = read_feed_slice(&hub.store, &nums, room, true, count_chars);
+        let expected = single(room, true, count_chars);
+        assert_eq!(batched, expected, "parity mismatch for room={room} count_chars={count_chars}");
+        assert!(hub.store.get_many_calls() > 0, "must use Store::get_many");
+    }
+
+    // Error fallback: inject an out-of-bounds line number mid-chunk; `get_many` returns Err and
+    // per-line fallback must skip the invalid line while returning all valid lines.
+    let mut bad_nums = vec![nums[0], (top as u32) + 999, nums[1], nums[2]];
+    let (got, _, stop) = read_feed_slice(&hub.store, &bad_nums, 100_000, true, true);
+    assert!(!stop);
+    let got_ns: Vec<u32> = got.iter().map(|x| x.0).collect();
+    assert_eq!(got_ns, vec![nums[0], nums[1], nums[2]]);
+
+    // End-to-end `answer_at` and `stream_page` parity.
+    hub.store.reset_get_many_calls();
+    let ans = f.answer_at(&hub, top, 0, "", json!([])).await.unwrap();
+    assert!(hub.store.get_many_calls() > 0);
+    hub.store.reset_get_many_calls();
+    let (ep, from, head, items, more) = f.stream_page(&hub, top, 0, "", 16_000).await.unwrap();
+    assert!(hub.store.get_many_calls() > 0);
+    assert_eq!(ep, epoch(&hub));
+    assert_eq!(from, 0);
+    assert!(more);
+    assert!(head < top);
+    assert!(!items.is_empty());
+    assert_eq!(ans["epoch"], ep);
+    bad_nums.clear();
+    let _ = std::fs::remove_dir_all(h);
+}
+
+#[tokio::test]
+#[ignore]
+async fn bench_feed_get_many_vs_single_get() {
+    let (hub, h) = hub("bench_get_many").await;
+    hub.commit_many(&[
+        json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/p","at":1}),
+        created("t1", "p1", 2),
+    ]).await.unwrap();
+    let payload = "a".repeat(240);
+    for c in 0..40u64 {
+        let batch: Vec<Value> = (0..250u64).map(|i| {
+            let n = c * 250 + i;
+            json!({"$":"MessagePosted","thread":"t1","msg":format!("m{n}"),"role":"user","text":format!("{n}:{payload}"),"at":10 + n})
+        }).collect();
+        hub.commit_many(&batch).await.unwrap();
+    }
+    // Reopen store with tiny hot window so lines come from DiskIdx / archive rather than `recent`.
+    let log_path = hub.store.path().to_path_buf();
+    let store = crate::store::Store::open(&log_path).unwrap();
+    let total = store.len() as u32;
+    let nums: Vec<u32> = (1..=total.min(4096)).collect();
+
+    let t0 = std::time::Instant::now();
+    let mut single_cnt = 0usize;
+    for _ in 0..5 {
+        for &n in &nums {
+            if let Ok(line) = store.get(n as usize - 1) { single_cnt += line.len(); }
+        }
+    }
+    let single_ms = t0.elapsed().as_secs_f64() * 1000.0 / 5.0;
+
+    let t1 = std::time::Instant::now();
+    let mut batch_cnt = 0usize;
+    for _ in 0..5 {
+        let (got, _, _) = read_feed_slice(&store, &nums, i64::MAX / 2, true, false);
+        for (_, line) in got { batch_cnt += line.len(); }
+    }
+    let batch_ms = t1.elapsed().as_secs_f64() * 1000.0 / 5.0;
+    assert_eq!(single_cnt, batch_cnt);
+    println!("feed read_feed_slice (4096 DiskIdx lines): single s.get = {single_ms:.2} ms | batched get_many = {batch_ms:.2} ms ({:.1}x faster)", single_ms / batch_ms.max(0.001));
+    let _ = std::fs::remove_dir_all(h);
+}

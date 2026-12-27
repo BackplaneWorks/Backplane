@@ -91,13 +91,38 @@ impl Agents {
 
     /// Task.finish.w: a child's turn ended (`ended`: completed | failed | interrupted). A completed turn that left work out keeps the task open; a failure or a stop ends it at once.
     pub async fn task_end(self: &Arc<Self>, child: &str, ended: &str) {
-        let plan = {
-            let w = self.world().await;
-            // A receipt ends a provider turn. The task remains active through
-            // AskClosed, execution of the approved action and delivery of its result.
-            if ended == "completed" && self.pending_result(child) { return }
-            finish_plan(&w, child, ended)
-        };
+        let ride_key = format!("ride.{child}");
+        let mut plan = None;
+        for attempt in 0..2 {
+            // Brief lock #1: check preconditions and snapshot CoW `DiskMap` + `seen` without any `DiskMap` `pread` under `agents.world`.
+            let (st, seen_before) = {
+                let w = self.world().await;
+                // A receipt ends a provider turn. The task remains active through
+                // AskClosed, execution of the approved action and delivery of its result.
+                if ended == "completed" && self.pending_result(child) { return }
+                let Some((_, k)) = w.tasks.iter().find(|(_, k)| k.child == child) else { return };
+                if k.state == "cancelled" || w.threads.get(child).map_or(true, |c| c.turn != ended) { return }
+                if ended == "completed" && !w.ready(child) { return }
+                (w.st.clone(), w.seen())
+            };
+            let rk = ride_key.clone();
+            let ride_val = tokio::task::spawn_blocking(move || st.get(&rk).map(|v| v.into_owned()).unwrap_or_default())
+                .await
+                .unwrap_or_default();
+            // Brief lock #2: finalize strictly in-memory with `finish_plan_with_ride`; if `w.seen()`
+            // advanced while the lock was dropped, re-read `ride.<child>` off-lock once.
+            let retry = {
+                let w = self.world().await;
+                if ended == "completed" && self.pending_result(child) { return }
+                if w.seen() != seen_before && attempt == 0 {
+                    true
+                } else {
+                    plan = finish_plan_with_ride(&w, child, ended, &ride_val);
+                    false
+                }
+            };
+            if !retry { break }
+        }
         let Some(f) = plan else { return };
         self.commit_events(vec![json!({"$":"TaskStateSet","task":f.id,"state":f.want,"summary":f.summary,"at":now_s()})]).await;
         if let Some(text) = f.deliver { self.deliver_result(&f.id, &f.parent, &f.child, &text, "").await }
@@ -146,10 +171,16 @@ pub fn parent_backfill(w: &super::world::World, now: u64) -> Vec<Value> {
 /// Task.finish.w as a plan over the state: what to log for a child's turn that ended, or None.
 pub struct Finish { pub id: String, pub parent: String, pub child: String, pub want: &'static str, pub summary: String, pub deliver: Option<String> }
 pub fn finish_plan(w: &super::world::World, child: &str, ended: &str) -> Option<Finish> {
+    let (_, k) = w.tasks.iter().find(|(_, k)| k.child == child)?;
+    if k.state == "cancelled" || w.threads.get(child).map_or(true, |c| c.turn != ended) { return None }
+    let ride = w.setting(&format!("ride.{child}"));
+    finish_plan_with_ride(w, child, ended, &ride)
+}
+pub fn finish_plan_with_ride(w: &super::world::World, child: &str, ended: &str, ride: &str) -> Option<Finish> {
     let (id, k) = w.tasks.iter().find(|(_, k)| k.child == child)?;
     if k.state == "cancelled" { return None } // the parent's own cancel is not an end to report (Mcp.cancel runs no Task.finish)
     // decides inside the step; here the child must still be at the end it was read at, with no wake-worthy ride that starts its next turn
-    if w.threads.get(child).map_or(true, |c| c.turn != ended) || super::codex::ride_wakes(&w.setting(&format!("ride.{child}"))) { return None }
+    if w.threads.get(child).map_or(true, |c| c.turn != ended) || super::codex::ride_wakes(ride) { return None }
     if ended == "completed" && !w.ready(child) { return None } // task_waits_for_child_work
     let (want, word) = if ended == "completed" { ("done", "finished") } else { ("failed", "failed") }; // task_failed_ends_even_busy
     let last = w.threads.get(child).map(|t| t.last_assistant.as_str()).unwrap_or("");
@@ -274,4 +305,33 @@ mod laws {
         let mut w = world(&[]); for i in 0..70 { w.apply(&format!("{{\"$\":\"ThreadParentSet\",\"id\":\"c{i}\",\"parent\":\"c{}\",\"at\":1}}", i + 1)) }
         assert!(!w.tree_chain_ok("c0"), "a chain beyond 63 is refused"); assert!(w.tree_chain_ok("c10"), "a short one is fine"); assert!(w.tree_chain_ok("t1"));
         w.apply("{\"$\":\"ThreadParentSet\",\"id\":\"t0\",\"parent\":\"t1\",\"at\":1}"); w.apply("{\"$\":\"ThreadParentSet\",\"id\":\"t1\",\"parent\":\"t0\",\"at\":1}"); assert!(!w.tree_chain_ok("t0"), "a cycle is refused") }
+
+    #[test] fn finish_plan_with_ride_matches_finish_plan_across_states() {
+        let quiet_ride = super::super::codex::ride_add_k("", "told:tell:1", "[Backplane] told", true);
+        let quiet_ev = json!({"$":"SettingSet","key":"ride.t1","value":quiet_ride,"at":9}).to_string();
+        let cases: &[(&[&str], &str)] = &[
+            (&[&tc("t1", "completed")], "completed"),
+            (&[&tc("t1", "failed")], "failed"),
+            (&[&tc("t1", "interrupted")], "interrupted"),
+            (&[&tc("t1", "running")], "completed"),
+            (&[busy(), &tc("t1", "completed")], "completed"),
+            (&[busy(), &tc("t1", "failed")], "failed"),
+            (&[&tc("t1", "completed"), "{\"$\":\"SettingSet\",\"key\":\"ride.t1\",\"value\":\"[{}]\",\"at\":9}"], "completed"),
+            (&[&tc("t1", "completed"), &quiet_ev], "completed"),
+            (&[DONE, "{\"$\":\"TaskDelivered\",\"task\":\"k1\",\"at\":4}", &tc("t1", "completed")], "completed"),
+            (&["{\"$\":\"TaskStateSet\",\"task\":\"k1\",\"state\":\"cancelled\",\"summary\":\"x\",\"at\":3}", &tc("t1", "interrupted")], "interrupted"),
+        ];
+        for (extra, ended) in cases {
+            let w = world(extra);
+            let st_cow = w.st.clone();
+            let ride = st_cow.get("ride.t1").unwrap_or_default();
+            let a = finish_plan(&w, "t1", ended);
+            let b = finish_plan_with_ride(&w, "t1", ended, &ride);
+            assert_eq!(
+                a.as_ref().map(|f| (&f.id, &f.parent, &f.child, f.want, &f.summary, &f.deliver)),
+                b.as_ref().map(|f| (&f.id, &f.parent, &f.child, f.want, &f.summary, &f.deliver)),
+                "parity mismatch for ended={ended} extra={extra:?}"
+            );
+        }
+    }
 }

@@ -101,6 +101,56 @@ fn nums_last(v: &[(u32, String)]) -> Option<u32> { v.last().map(|x| x.0) }
 /// A page is cut at about this many characters (one bigger line goes alone).
 pub const PAGE_CHARS: usize = 400_000;
 
+/// Bounded batch size for `Store::get_many` in `answer_at` and `stream_page` so we coalesce
+/// `store.idx.read` / `DiskIdx` / archive-frame decodes without reading far past `room`.
+const READ_CHUNK: usize = 256;
+
+fn read_feed_slice(
+    s: &crate::store::Store,
+    nums: &[u32],
+    mut room: i64,
+    page_empty: bool,
+    count_chars: bool,
+) -> (Vec<(u32, String)>, i64, bool) {
+    let mut out = Vec::new();
+    let mut stop = false;
+    let mut idxs = Vec::with_capacity(READ_CHUNK);
+    for chunk in nums.chunks(READ_CHUNK) {
+        idxs.clear();
+        idxs.extend(chunk.iter().map(|&n| n as usize - 1));
+        match s.get_many(&idxs) {
+            Ok(lines) => {
+                for (&n, line) in chunk.iter().zip(lines) {
+                    let len = if count_chars { line.chars().count() } else { line.len() } as i64;
+                    // (a PAGE's first line goes alone however big; every later one only while it fits, across slices too)
+                    if !(page_empty && out.is_empty()) && len > room {
+                        stop = true;
+                        break;
+                    }
+                    room -= len;
+                    out.push((n, line));
+                }
+            }
+            Err(_) => {
+                for &n in chunk {
+                    let Ok(line) = s.get(n as usize - 1) else { continue };
+                    let len = if count_chars { line.chars().count() } else { line.len() } as i64;
+                    if !(page_empty && out.is_empty()) && len > room {
+                        stop = true;
+                        break;
+                    }
+                    room -= len;
+                    out.push((n, line));
+                }
+            }
+        }
+        if stop {
+            break;
+        }
+    }
+    (out, room, stop)
+}
+
 impl Feed {
     /// `Fr.allowed`: whether this hub takes the request `m` with params `p` from one of the owner's machines: only the methods of
     /// `Fr.methods`, and only about something this hub shares (a thread of its own, an ask in one, a project of its own, a bot); browsing and adding
@@ -213,15 +263,7 @@ impl Feed {
             if nums.is_empty() { break }
             let (s, r, page_empty) = (store.clone(), room, items.is_empty());
             let (got, left, stop) = tokio::task::spawn_blocking(move || {
-                let (mut out, mut room, mut stop) = (vec![], r, false);
-                for n in nums.iter().copied() {
-                    let Ok(line) = s.get(n as usize - 1) else { continue };
-                    let len = line.chars().count() as i64;
-                    // (a PAGE's first line goes alone however big; every later one only while it fits, across slices too)
-                    if !(page_empty && out.is_empty()) && len > room { stop = true; break }
-                    room -= len; out.push((n, line));
-                }
-                (out, room, stop)
+                read_feed_slice(&s, &nums, r, page_empty, true)
             }).await.ok()?;
             let full = nums_last(&got);
             room = left;
@@ -249,14 +291,7 @@ impl Feed {
             if nums.is_empty() { break }
             let (s, r, page_empty) = (store.clone(), room, items.is_empty());
             let (got, left, stop) = tokio::task::spawn_blocking(move || {
-                let (mut out, mut room, mut stop) = (vec![], r, false);
-                for n in nums.iter().copied() {
-                    let Ok(line) = s.get(n as usize - 1) else { continue };
-                    let len = line.len() as i64;
-                    if !(page_empty && out.is_empty()) && len > room { stop = true; break }
-                    room -= len; out.push((n, line));
-                }
-                (out, room, stop)
+                read_feed_slice(&s, &nums, r, page_empty, false)
             }).await.ok()?;
             let full = nums_last(&got);
             room = left;
