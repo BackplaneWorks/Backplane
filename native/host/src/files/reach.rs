@@ -62,12 +62,14 @@ fn begin(dir: &str) -> (watch::Receiver<Option<bool>>, Instant) {
         let ((tx, done), began) = (watch::channel(None), Instant::now());
         m.insert(dir.to_string(), Check { done: done.clone(), began }); (done, began, Some(End(dir.to_string(), tx, true)))
     });
-    // a thread of its own and not one of tokio's: the hub waits for those when it ends, and this one may never come back
+    // a thread of its own and not one of tokio's: whatever ends a runtime waits for those, and this one may never come back
     if let Some(mut end) = mine { let _ = std::thread::Builder::new().name("folder".into()).stack_size(128 << 10).spawn(move || { #[cfg(test)] tests::held(&end.0); end.2 = Path::new(&end.0).is_dir(); }); }
     (done, began)
 }
 /// That `dir` is being waited for, longer than a folder that is there takes. Starts no check and waits for none.
 pub fn waited(dir: &str) -> Option<Silent> { checks(|m| m.get(dir).is_some_and(|c| c.began.elapsed() > Duration::from_secs(1))).then(|| Silent(dir.to_string())) }
+/// How long the check of `dir` that is under way has been, if there is one.
+pub fn since(dir: &str) -> Option<Duration> { checks(|m| m.get(dir).map(|c| c.began.elapsed())) }
 /// `f` on a thread that may wait: for code that asks a folder directly. Only after `ask` said the folder answers.
 pub async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     match tokio::task::spawn_blocking(f).await { Ok(t) => t, Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()), Err(_) => std::future::pending().await } // (the hub ends)

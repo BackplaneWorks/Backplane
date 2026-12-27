@@ -154,31 +154,43 @@ fn settled(s: &Stamp, now: SystemTime, by: Duration) -> bool {
 }
 fn rest_after(took: Duration, slow: Duration) -> Option<Duration> { (took > slow).then(|| took.min(REST_MAX)) }
 
+/// The projects whose folder has not answered for longer than a sleeping disk takes.
+static AWAY: Mutex<std::collections::BTreeSet<String>> = Mutex::new(std::collections::BTreeSet::new());
+/// Whether the folder of the project at `root` does not answer the poll.
+pub fn away(root: &str) -> bool { AWAY.lock().unwrap_or_else(|e| e.into_inner()).contains(root) }
+
 pub fn start(hub: Arc<Hub>) {
     tokio::spawn(async move {
-        // the looks that take long, each with its beginning and whether the views were told: a project's folder that does not answer holds up no other's,
-        // and is not looked at a second time meanwhile
-        let mut late: HashMap<String, (tokio::task::JoinHandle<usize>, Instant, bool)> = HashMap::new();
+        // the looks that take long, each with its beginning: a project's folder that does not answer holds up no other's, and is not looked at a second
+        // time meanwhile
+        let mut late: HashMap<String, (tokio::sync::oneshot::Receiver<usize>, Instant)> = HashMap::new();
         loop {
             while let Some(wake) = WATCHED.idle() { wake.await; }
             let mut tick = tokio::time::interval(Duration::from_millis(400));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 tick.tick().await;
-                for r in WATCHED.roots() { late.entry(r.clone()).or_insert_with(|| (tokio::task::spawn_blocking(move || WATCHED.poll_root(&r)), Instant::now(), false)); }
+                for r in WATCHED.roots() { late.entry(r.clone()).or_insert_with(|| (poll_apart(r), Instant::now())); }
                 let until = tokio::time::Instant::now() + SLOW; let mut changed = 0;
-                for (r, (mut look, began, told)) in std::mem::take(&mut late) {
+                for (r, (mut look, began)) in std::mem::take(&mut late) {
                     match tokio::time::timeout_at(until, &mut look).await {
-                        Ok(n) => changed += n.unwrap_or(0),
-                        // (the page is drawn again, and says that its folder does not answer: present/offdisk.rs)
-                        Err(_) => { let say = !told && began.elapsed() > Duration::from_secs(1); if say { changed += 1; } late.insert(r, (look, began, told || say)); }
+                        // (its page has the words, and is drawn again)
+                        Ok(n) => changed += n.unwrap_or(0) + usize::from(AWAY.lock().unwrap_or_else(|e| e.into_inner()).remove(&r)),
+                        // the page is drawn again, and says that its folder does not answer
+                        Err(_) => { if began.elapsed() >= crate::present::offdisk::SAY && AWAY.lock().unwrap_or_else(|e| e.into_inner()).insert(r.clone()) { changed += 1; } late.insert(r, (look, began)); }
                     }
                 }
                 if changed > 0 { hub.bump_views(); }
-                if WATCHED.folders.lock().unwrap().is_empty() { break }
+                if late.is_empty() && WATCHED.folders.lock().unwrap().is_empty() { break }
             }
         }
     });
+}
+/// One poll of a project's folders on a thread of its own: not one of tokio's, for it may never come back.
+fn poll_apart(root: String) -> tokio::sync::oneshot::Receiver<usize> {
+    let (tx, done) = tokio::sync::oneshot::channel();
+    let _ = std::thread::Builder::new().name("folder-poll".into()).spawn(move || { #[cfg(test)] super::reach::tests::held(&root); let _ = tx.send(WATCHED.poll_root(&root)); });
+    done
 }
 
 #[cfg(test)]

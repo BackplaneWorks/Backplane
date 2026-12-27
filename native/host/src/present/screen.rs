@@ -1582,24 +1582,34 @@ fn settings_view_flags(params: &Value) -> (bool, bool) {
     (settings_open, machines_page)
 }
 
+/// `f`, which may wait: a picture is drawn on one of the hub's few workers, and the others' tasks go on elsewhere meanwhile.
+fn may_wait<T>(f: impl FnOnce() -> T) -> T {
+    match tokio::runtime::Handle::try_current() { Ok(h) if h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => tokio::task::block_in_place(f), _ => f() }
+}
 impl Recent {
     /// The picture, with every look at a project's folder outside the hub's state lock (offdisk.rs). A picture alone is drawn again once what it
-    /// lacked is read; an action is done once, and its folder is asked before.
+    /// lacked is read, all of it within `LATE`; an action is done once, and its folder is asked before.
     fn view_inner(&self, params: &Value, defer_snap: bool) -> Option<crate::presenter::Presented> {
         use super::offdisk::{self, Mode};
         let hub = self.hub.get().cloned().unwrap_or_default();
         let tell: Arc<dyn Fn() + Send + Sync> = Arc::new(move || { if let Some(h) = hub.upgrade() { h.bump_views(); } });
-        let pressed = !text(params, "action").is_empty();
-        let mode = if !pressed { Mode::Draw } else if self.pressed_folders(params).iter().all(|f| crate::files::reach::ask_here(f, offdisk::LATE).is_ok()) { Mode::Press } else { Mode::Silent };
+        let until = std::time::Instant::now() + offdisk::LATE;
+        let mode = if text(params, "action").is_empty() { Mode::Draw } else {
+            let folders = self.pressed_folders(params);
+            // how long the folder has been waited for, of those that do not answer
+            let ask = || folders.iter().filter(|f| crate::files::reach::ask_here(f, until.saturating_duration_since(std::time::Instant::now())).is_err()).map(|f| crate::files::reach::since(f).unwrap_or_default()).max();
+            match may_wait(ask) { None => Mode::Press, Some(so_long) => Mode::Silent(so_long) }
+        };
         let drawing = offdisk::Drawing::start(mode, tell);
         // (what was read may name another thing to read: a layout's tiles, a sheet's top)
-        for _ in 0..4 {
+        for round in 0.. {
             let picture = self.draw(params, defer_snap);
             let missed = drawing.missed();
             if missed.is_empty() { return picture }
-            offdisk::read(missed);
+            if round == 4 || std::time::Instant::now() >= until { offdisk::later(missed); return picture }
+            may_wait(|| offdisk::read(missed, until));
         }
-        self.draw(params, defer_snap)
+        None
     }
     /// The folders an action may look at: the project's of the thread on show, and that of a file it names by its whole path or its project.
     fn pressed_folders(&self, params: &Value) -> Vec<String> {
