@@ -544,3 +544,41 @@ async fn a_long_request_does_not_silence_its_connection() {
     for _ in 0..500 { if w.ended.load(std::sync::atomic::Ordering::SeqCst) { return } tokio::time::sleep(Duration::from_millis(20)).await }
     panic!("the request was dropped with its connection");
 }
+
+/// Asks its folder first, as every handler about a project does.
+struct Asks(String);
+impl crate::api::RpcHandler for Asks {
+    fn methods(&self) -> &'static [&'static str] { &["git.hunk", "thread.restore"] }
+    fn call<'a>(&'a self, _: &'a Arc<Hub>, _: &'a crate::api::Caller, id: &'a Value, _: &'a str, p: &'a Value) -> crate::api::Fut<'a, Vec<Value>> {
+        Box::pin(async move { vec![match crate::files::reach::ask(&self.0).await { Ok(_) => json!({"t":"reply","id":id,"ok":true}), Err(s) => s.reply(id, p["thread"].as_str().unwrap()) }] })
+    }
+}
+/// A press in a project whose drive is gone: the window that pressed hears of it while it waits, also when the request holds the connection's loop
+/// (a restore), and that it is over no later than the answer. One without a view hears only the answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_press_that_waits_for_a_silent_folder_is_told_so_before_its_answer() {
+    use crate::files::reach;
+    let (hub, port) = test_hub("folder-waits", FIXTURE).await; let t = crate::plat::tmp::dir("folder-waits-p"); let d = t.to_string_lossy().into_owned(); hub.register_rpc(Arc::new(Asks(d.clone())));
+    for (late, m) in [("&late=1", "git.hunk"), ("&late=1", "thread.restore"), ("", "git.hunk")] { for view in [true, false] {
+        let (mut ws, _) = connect_async(format!("ws://127.0.0.1:{port}/ws?view=1&mobile=1&enc=cbor{late}&token=tok")).await.unwrap();
+        let mut frames = Vec::<Value>::new(); let quiet;
+        macro_rules! until { ($f:expr) => { loop {
+            let f = tokio::time::timeout(Duration::from_secs(20), ws.next()).await.expect("silent").unwrap().unwrap(); let Message::Binary(b) = f else { continue };
+            let v = cbor::decode(&b).unwrap(); let done = $f(&v); frames.push(v); if done { break }
+        } } }
+        if view {
+            until!(|v: &Value| v["t"] == "view"); let g = frames.last().unwrap().clone(); let first = (1u64 << 47) + 1; // (a view's requests are numbered above the others')
+            let p = json!({"version":1,"hub":"http://x","generation":g["generation"],"epoch":g["epoch"],"requestRevision":1,"target":{"kind":"recent","id":""},"viewId":"v1","session":{}});
+            ws.send(Message::Binary(cbor::encode(&json!({"id":first,"m":"view.open","p":p})).into())).await.unwrap(); until!(|v: &Value| v["id"] == first); assert_eq!(frames.last().unwrap()["ok"], true, "{frames:?}");
+        }
+        quiet = reach::tests::silence(&d); frames.clear();
+        ws.send(Message::Binary(cbor::encode(&json!({"id":7,"m":m,"p":{"thread":"t1"}})).into())).await.unwrap(); until!(|v: &Value| v["t"] == "reply" && v["id"] == 7);
+        assert_eq!(frames.last().unwrap()["code"], reach::CODE); let waits: Vec<&Value> = frames.iter().filter(|v| v["t"] == "folder.waits").collect();
+        if view {
+            assert_eq!(waits.first().map(|v| (v["id"].clone(), v["m"].clone(), v["thread"].clone(), v["on"].clone())), Some((json!(7), json!(m), json!("t1"), json!(true))), "{m}{late}: {frames:?}");
+            if waits.len() < 2 { until!(|v: &Value| v["t"] == "folder.waits"); }
+            assert_eq!(frames.iter().filter(|v| v["t"] == "folder.waits").map(|v| v["on"] == true).collect::<Vec<_>>(), [true, false]);
+        } else { assert!(waits.is_empty(), "{frames:?}") }
+        drop(quiet); while reach::ask(&d).await.is_err() { tokio::time::sleep(Duration::from_millis(5)).await }
+    } }
+}

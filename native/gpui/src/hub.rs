@@ -2014,6 +2014,8 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                     }}},
                 "notify"=>{crate::screens::desk::show(&x);},"notify.clear"=>{crate::screens::desk::clear(&x);},
                 "sheets"=>{let _=events.send(Event::Sheets(x["rows"].as_str().unwrap_or("").to_string(),x["refs"].as_str().unwrap_or("").to_string())).await;},
+                // a press waits because the project's folder does not answer, or no longer does (screens/folder_waits.rs)
+                "folder.waits"=>{let _=events.send(Event::Data("folder-waits",x)).await;},
                 "hb"=>{sink.send(Message::Binary(wire::encode(&json!({"id":0,"m":"ping","p":{}})).into())).await?;},
                 _=>{}
             }
