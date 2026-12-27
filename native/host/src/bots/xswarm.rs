@@ -804,7 +804,9 @@ impl Bots {
     /// A member here posts in a replica (or the person does: `thread` ""): asked of the home, which logs it; while the home is away it waits in the
     /// outbox, in order, and the answer says so (a claim is not granted until the home says it is).
     pub(super) async fn x_post_send(self: &Arc<Self>, thread: &str, room: &str, link: &str, a: &Value) -> (bool, Value) {
-        let now = now_s(); let msg = self.id("x", now);
+        // the person's window names its post, so that one sent again after a lost answer is one post
+        let (now, named) = (now_s(), if thread.is_empty() { gs(a, "msg") } else { "" });
+        let msg = if named.is_empty() || named.len() > 64 { self.id("x", now) } else { named.to_string() };
         let mut args = json!({"text":gs(a, "text")}); for k in ["tags", "reply", "files"] { if let Some(v) = a.get(k) { args[k] = v.clone() } }
         if thread.is_empty() && a["attachments"].as_array().is_some_and(|a| !a.is_empty()) { args["attachments"] = a["attachments"].clone() }
         else if gs(a, "text").trim().is_empty() { return (false, json!({"error":"a post needs text"})) }
@@ -812,8 +814,9 @@ impl Bots {
             args["machineTargets"] = a["machineTargets"].clone();
             crate::session::composer::mention::bind_forward(&mut args, a["machineTargets"].is_object());
         }
-        let (empty, n, name, ended) = { let w = self.world_read().await; let o = outbox(&w, room); (o.is_empty(), o.len() as u64, w.room(room).map(|r| r.name.clone()).unwrap_or_default(), w.room(room).map_or(true, |r| r.ended())) };
+        let (again, empty, n, name, ended) = { let w = self.world_read().await; let o = outbox(&w, room); (o.iter().any(|(m, _)| *m == msg), o.is_empty(), o.len() as u64, w.room(room).map(|r| r.name.clone()).unwrap_or_default(), w.room(room).map_or(true, |r| r.ended())) };
         if ended { return (false, json!({"error":format!("the swarm #{name} is over: its members are not woken any more")})) }
+        if again { return (true, json!({"ok":true,"room":room,"queued":true,"post":msg})) }
         let p = json!({"room":room,"thread":thread,"person":thread.is_empty(),"msg":msg,"args":args});
         if empty { match self.x_send(link, POST, p.clone()).await {
             Ok(v) => { if v["gone"] == true { self.x_replica_drop(room, "its home no longer lists a member here").await } return if v["ok"] == true { (true, v["body"].clone()) } else { (false, json!({"error":gs(&v, "error")})) } }
