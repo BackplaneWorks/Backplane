@@ -183,16 +183,23 @@ pub fn inbox_facts(light: bool, t: &Value, id: &str) -> Vec<AnyElement> {
     }
     out
 }
-/// The lines of `inbox_extra`: the detail in the dim colour, then "Next: …" with its word in the accent colour. One line each, cut with an ellipsis.
+/// The lines of `inbox_extra`: the detail in the dim colour, then "Next: …" with its word in the accent colour. One line each, cut with an ellipsis, with hover tooltips for the full text.
 pub fn inbox_lines(light: bool, t: &Value) -> Vec<AnyElement> {
-    let line = || div().w_full().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(11.)).line_height(crate::scale::tpx(16.));
+    let id = t["id"].as_str().unwrap_or("");
     let detail = t["detail"].as_str().unwrap_or("");
     let next = t["next"].as_str().unwrap_or("");
     let mut out = Vec::with_capacity(2);
-    if !detail.trim().is_empty() { out.push(line().text_color(theme::color(light, "dim")).child(crate::streamer::shown(detail)).into_any_element()); }
-    if !next.trim().is_empty() { out.push(line().flex().gap(px(4.)).text_color(theme::color(light, "text"))
-        .child(div().flex_shrink_0().text_color(theme::color(light, "accent")).child(format!("{}:", crate::i18n::t("gpui.f.next"))))
-        .child(div().min_w_0().overflow_hidden().text_ellipsis().child(crate::streamer::shown(next))).into_any_element()); }
+    if !detail.trim().is_empty() {
+        let shown = crate::streamer::shown(detail);
+        out.push(div().id(SharedString::from(format!("inbox-detail-{id}"))).w_full().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(11.)).line_height(crate::scale::tpx(16.)).text_color(theme::color(light, "dim")).tooltip(crate::keys::tip_raw(&shown, "", light)).child(shown).into_any_element());
+    }
+    if !next.trim().is_empty() {
+        let shown = crate::streamer::shown(next);
+        out.push(div().id(SharedString::from(format!("inbox-next-{id}"))).w_full().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(11.)).line_height(crate::scale::tpx(16.)).flex().gap(px(4.)).text_color(theme::color(light, "text"))
+            .tooltip(crate::keys::tip_raw(&shown, "", light))
+            .child(div().flex_shrink_0().text_color(theme::color(light, "accent")).child(format!("{}:", crate::i18n::t("gpui.f.next"))))
+            .child(div().min_w_0().overflow_hidden().text_ellipsis().child(shown)).into_any_element());
+    }
     out
 }
 /// An agenda row's status as a label and its colour token: a task's doing, blocked or to do, a reminder that is due. None for a reminder still to come.
@@ -304,7 +311,12 @@ pub fn wait_due_row(cx: &mut Context<Backplane>, light: bool, t: &Value, ctl: &m
             .child(div().flex().items_center().gap(px(6.)).min_w_0().overflow_hidden().whitespace_nowrap().text_size(crate::scale::tpx(11.)).line_height(crate::scale::tpx(16.)).text_color(c("faint"))
                 .child(div().flex_shrink_0().text_color(c(WAIT)).child(crate::i18n::trs(t["label"].as_str().unwrap_or(""))))
                 .child(sep(light))
-                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_color(c("dim")).child(crate::i18n::trs(t["detail"].as_str().unwrap_or(""))))
+                .child({
+                    let detail = crate::i18n::trs(t["detail"].as_str().unwrap_or(""));
+                    div().id(SharedString::from(format!("wait-detail-{id}"))).flex_1().min_w_0().overflow_hidden().text_ellipsis().text_color(c("dim"))
+                        .when(!detail.is_empty(), |d| d.tooltip(crate::keys::tip_raw(&detail, "", light)))
+                        .child(detail)
+                })
                 .child(buttons)))
         .into_any_element()
 }

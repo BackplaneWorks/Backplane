@@ -154,7 +154,7 @@ fn render_side_rows<'a>(cx: &mut Context<Backplane>, light: bool, rows: impl Ite
             .child(dot(light, &string(r, "state")))
             .child(div().flex_1().min_w_0().flex().flex_col().line_height(crate::scale::tpx(16.))
                 .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(name))
-                .child(div().text_size(crate::scale::tpx(11.)).text_color(if has { c("warn") } else { c("faint") }).overflow_hidden().whitespace_nowrap().text_ellipsis().child(line))
+                .child(div().id(SharedString::from(format!("swarm-line-{rid}"))).text_size(crate::scale::tpx(11.)).text_color(if has { c("warn") } else { c("faint") }).overflow_hidden().whitespace_nowrap().text_ellipsis().when(!line.is_empty(), |d| d.tooltip(crate::keys::tip_raw(&line, "", light))).child(line))
                 .when(has, |d| d.child(div().pt_1().flex().gap_1().children(btns))))
             .children(settle_btn)
             .when(!has, |d| d.child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(string(r, "ago"))));
@@ -164,6 +164,28 @@ fn render_side_rows<'a>(cx: &mut Context<Backplane>, light: bool, rows: impl Ite
 /// A swarm row's buttons (its `need.actions`): each one's label and the `swarm-need` value the hub's presenter maps ("<room>\u{1f}<act>\u{1f}<thread>").
 pub fn need_buttons(r: &Value) -> Vec<(String, String)> {
     arr(&r["need"], "actions").filter(|a| !string(a, "act").is_empty()).map(|a| (string(a, "label"), format!("{}{SEP}{}{SEP}{}", string(a, "room"), string(a, "act"), string(a, "thread")))).collect()
+}
+/// Action buttons for the Swarm board's top attention banner (`room.need.actions`), omitting
+/// `"board"` ("Read board") since the board is already open, and preserving any `<hub>|` prefix
+/// carried on `room.id`.
+pub fn board_need_buttons(room: &Value) -> Vec<(String, String)> {
+    let hub_prefix = room["id"].as_str().and_then(|id| id.split_once('|').map(|(h, _)| h));
+    let qualify = |v: String| -> String {
+        if v.is_empty() || v.contains('|') {
+            v
+        } else if let Some(h) = hub_prefix {
+            format!("{h}|{v}")
+        } else {
+            v
+        }
+    };
+    arr(&room["need"], "actions")
+        .filter(|a| {
+            let act = string(a, "act");
+            !act.is_empty() && act != "board"
+        })
+        .map(|a| (string(a, "label"), format!("{}{SEP}{}{SEP}{}", qualify(string(a, "room")), string(a, "act"), qualify(string(a, "thread")))))
+        .collect()
 }
 
 // ---- typed fields ----
@@ -506,6 +528,23 @@ impl Backplane {
             .child(dot(light, &state)).child(div().flex_shrink_0().text_color(c("dim")).child(state_word))
             .children((!goal.is_empty()).then(|| div().flex_1().min_w_0().text_color(c("text")).child(goal)));
 
+        // active attention / failure banner from room.need (full wrapping text + actions, never truncated)
+        let need = &room["need"];
+        let need_line = if need.is_object() { string(need, "line") } else { String::new() };
+        let need_banner = (!need_line.is_empty()).then(|| {
+            let why = string(need, "why");
+            let severe = matches!(why.as_str(), "failed" | "sign-in");
+            let dot_state = if severe { "failed" } else { "paused" };
+            let text_col = if severe { c("bad") } else { c("warn") };
+            let btns: Vec<AnyElement> = board_need_buttons(room).into_iter().enumerate()
+                .map(|(i, (label, v))| need_button(cx, light, format!("swarm-board-need-{i}"), trs(&label), i == 0, v))
+                .collect();
+            div().id("swarm-need-banner").flex().flex_wrap().items_center().gap_2().px_3().py_2().text_size(crate::scale::tpx(12.)).border_b_1().border_color(c("line")).bg(c("raise"))
+                .child(dot(light, dot_state))
+                .child(div().flex_1().min_w(px(200.)).text_color(text_col).child(need_line))
+                .when(!btns.is_empty(), |d| d.child(div().flex().flex_shrink_0().items_center().gap_1().children(btns)))
+        });
+
         // a swarm across machines: where it runs and how each machine answers (`title`), then what is wrong or just put right (`say`, in `tone`)
         let sync = &room["sync"];
         let strip = sync.is_object().then(|| {
@@ -608,7 +647,7 @@ impl Backplane {
             super::bots::room_composer(cx, light, &self.screens.fields, bot, &self.screens.attacher, &self.screens.images)
         };
 
-        div().id("room-page").size_full().occlude().bg(c("bg")).flex().flex_col().child(head).child(line).children(strip).child(chips).children(picker).child(board).child(foot).into_any_element()
+        div().id("room-page").size_full().occlude().bg(c("bg")).flex().flex_col().child(head).child(line).children(need_banner).children(strip).child(chips).children(picker).child(board).child(foot).into_any_element()
     }
 
     pub(crate) fn swarm_row(&mut self, ix: usize, meta: &BoardMeta, cx: &mut Context<Self>) -> AnyElement {
@@ -876,5 +915,39 @@ mod tests {
         let got = |q: &str| filter_models(&rows, q).into_iter().map(|(_, m)| string(m, "value")).collect::<Vec<_>>();
         assert_eq!(got("opus 5.6"), vec!["", "opus"]);
         assert!(got("haiku 5.2").is_empty());
+    }
+    #[test] fn board_need_buttons_skips_board_and_qualifies_remote_hub() {
+        let local = json!({
+            "id": "r1",
+            "need": {
+                "line": "Member validator failed: Could not snapshot the project before starting",
+                "why": "failed",
+                "actions": [
+                    {"label": "Retry", "act": "retry", "room": "r1", "thread": "t2"},
+                    {"label": "Read board", "act": "board", "room": "r1", "thread": ""}
+                ]
+            }
+        });
+        assert_eq!(board_need_buttons(&local), vec![("Retry".into(), format!("r1{SEP}retry{SEP}t2"))]);
+
+        let remote = json!({
+            "id": "hub2|r9",
+            "need": {
+                "line": "Paused: budget used (turns)",
+                "why": "budget",
+                "actions": [
+                    {"label": "Raise budget", "act": "raise", "room": "r9", "thread": ""},
+                    {"label": "Read board", "act": "board", "room": "r9", "thread": ""},
+                    {"label": "Resume", "act": "resume", "room": "hub2|r9", "thread": ""}
+                ]
+            }
+        });
+        assert_eq!(
+            board_need_buttons(&remote),
+            vec![
+                ("Raise budget".into(), format!("hub2|r9{SEP}raise{SEP}")),
+                ("Resume".into(), format!("hub2|r9{SEP}resume{SEP}")),
+            ]
+        );
     }
 }
