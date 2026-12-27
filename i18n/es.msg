@@ -7323,3 +7323,7 @@ accounts.google.add = Añadir cuenta de Google
 accounts.google.note = Los bots solo usan las cuentas que se les permiten aquí. Antes de enviar correo o cambiar el calendario, siempre te piden permiso.
 # ---- project folder: its drive is gone or asleep (GPUI, web, iOS, Android) ----
 project.folder.silent = La carpeta de este proyecto no responde: {folder}. ¿Está conectada su unidad?
+# ---- the line to the hub is gone: what becomes of a change (GPUI) ----
+gpui.line.offline = Sin conexión. Los cambios se envían al reconectar.
+gpui.line.unanswered = Se perdió la conexión. Es posible que tu último cambio no se haya guardado.
+gpui.line.not.sent = Algunos cambios hechos sin conexión no se enviaron.

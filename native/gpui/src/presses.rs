@@ -30,7 +30,8 @@ fn only_shown(c: &Command) -> bool {
     match c {
         Command::Fold { .. } | Command::Page(_) | Command::History(_) | Command::Sub(_) | Command::PdfPage { .. } | Command::DockProbe { .. } => true,
         Command::Action(a, _) => matches!(a.as_str(), "view-show" | "view-sheet" | "view-probe" | "view-board" | "view-boards" | "view-layer" | "view-layer-pick" | "view-layer-mode" | "view-layer-cycle"
-            | "view-layers-reset" | "pane-fold" | "pane-size" | "layout-focus" | "layout-resize" | "diff-mode" | "folder-fold" | "side-section" | "side-older" | "picker-open" | "picker-type" | "settings-page"),
+            | "view-layers-reset" | "pane-fold" | "pane-size" | "layout-focus" | "layout-resize" | "diff-mode" | "folder-fold" | "side-section" | "side-older" | "picker-open" | "picker-type" | "settings-page"
+            | "flag" | "follow" | "thread-tree" | "look-again" | "ob-check" | "attach-up"),
         _ => draft(c),
     }
 }
@@ -44,6 +45,8 @@ fn replaces(b: &Command, a: &Command) -> bool {
         _ => false,
     }
 }
+/// The person did it to change something: they are told when it is lost.
+pub fn a_change(c: &Command) -> bool { matches!(c, Command::Send(_) | Command::Action(..)) && !only_shown(c) && !never_refused(c) && !matches!(c, Command::Action(a, _) if a == "detach") }
 fn same_request(a: &Command, b: &Command) -> bool { matches!((a, b), (Command::Rpc(m, p, t), Command::Rpc(n, q, u)) if (m, &p.0, t) == (n, &q.0, u)) }
 
 /// `c` waits behind what does already. False: `MOST` others wait, and it was not taken; what waits longer keeps its place.

@@ -2356,7 +2356,7 @@ impl Render for Backplane {
             .children(crate::perf::mark("over"))
             // Settings over the whole window: its dialog is sized from the window (settings::fit), so it must not sit in the thread column
             // (its words selectable: `with_sel`)
-            .children({ let reg = self.screens.reg.clone(); crate::screens::settings::with_sel(&reg, "settings", || crate::screens::settings::view(cx, light, &self.screens.fields, &self.data["settings"], &self.screens.settings_focus, &self.screens.settings_ui, &self.local, &self.screens.acct, &self.screens.term, crate::screens::settings::fit(f32::from(window.viewport_size().width), f32::from(window.viewport_size().height)),&self.hubs,self.screens.offers.on_home.as_deref(),&self.data["fleet"])) })
+            .children({ let reg = self.screens.reg.clone(); crate::screens::settings::with_sel(&reg, "settings", || crate::screens::settings::view(cx, light, &self.screens.fields, &self.data["settings"], &self.screens.settings_focus, &self.screens.settings_ui, &self.local, &self.screens.acct, &self.screens.term, crate::screens::settings::fit(f32::from(window.viewport_size().width), f32::from(window.viewport_size().height)),&self.hubs,self.screens.offers.on_home.as_deref(),&self.data["fleet"],self.screens.line_words.line(crate::screens::line_words::away(self)))) })
             .children(crate::screens::thread_context::view(&self.screens.thread_context, cx, light, window.viewport_size()))
             .children(crate::screens::improvements::view(cx, light, &self.screens.imp))
             .children(crate::screens::focus::view(cx, light, &self.screens.focus))

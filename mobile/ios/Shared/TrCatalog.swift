@@ -7140,6 +7140,9 @@ accounts.bar.resets.last	{pct}% used · resets {when} (last reading)	{pct}%使�
 accounts.google.add	Add Google account	Googleアカウントを追加	Añadir cuenta de Google
 accounts.google.note	Bots use only the accounts allowed them here. Sending mail and changing the calendar always ask you first.	ボットが使うのは、ここで許可されたアカウントだけです。メールの送信とカレンダーの変更は、必ず先に確認を求めます。	Los bots solo usan las cuentas que se les permiten aquí. Antes de enviar correo o cambiar el calendario, siempre te piden permiso.
 project.folder.silent	This project's folder does not answer: {folder}. Is its drive connected?	このプロジェクトのフォルダーが応答しません: {folder}。ドライブは接続されていますか？	La carpeta de este proyecto no responde: {folder}. ¿Está conectada su unidad?
+gpui.line.offline	Not connected. Changes are sent once it reconnects.	接続されていません。変更は再接続後に送信されます。	Sin conexión. Los cambios se envían al reconectar.
+gpui.line.unanswered	The connection dropped. Your last change may not have been saved.	接続が切れました。最後の変更は保存されていない可能性があります。	Se perdió la conexión. Es posible que tu último cambio no se haya guardado.
+gpui.line.not.sent	Some changes made without a connection were not sent.	接続がない間に行った変更の一部は送信されませんでした。	Algunos cambios hechos sin conexión no se enviaron.
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

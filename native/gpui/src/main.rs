@@ -209,6 +209,7 @@ impl Backplane {
         if self.status == "Connected" {
             if hub::clears_on_connect(&self.error,self.data["tour"].is_object(),back) { self.error.clear(); }
             screens::hubbar::connected(&mut self.screens.hubbar);
+            self.screens.line_words.back();
             self.send_unsent();
             self.sync_unsent_bubbles();
             self.send_room_posts();
@@ -482,6 +483,8 @@ impl Backplane {
             Event::Accepted=>{self.empty_box(cx);self.voice_sent(cx);self.timeline_to_end();}, // (the file too: the box's own change comes after the map entry is gone, and would not clear it)
             Event::Older(cursor,page)=>self.older_landed(cursor,page,cx),
             // a hub that said it is restarting: the strip says so, calmly, in place of the red disconnect line, and any in-flight send queues for reconnect
+            Event::NotSent=>screens::line_words::say(self,screens::line_words::Said::NotSent,cx),
+            Event::Unanswered=>screens::line_words::say(self,screens::line_words::Said::Unanswered,cx),
             Event::Restarting(t)=>{eprintln!("GPUI_LOG {}",serde_json::json!({"restarting":t}));screens::hubbar::restarting(&mut self.screens.hubbar,&t);self.screens.unsent.lost();self.screens.unsent_rooms.lost();self.room_posts_changed(cx);self.sync_unsent_bubbles();},
             Event::Error(e)=>{if self.workspace() == screens::hubbar::Workspace::Loaded{self.error=e;}self.screens.unsent.lost();self.screens.settings_ui.in_flight.clear();self.sent_back(cx);self.screens.unsent_rooms.lost();self.room_posts_changed(cx);self.sync_unsent_bubbles();},
             Event::Unpaired=>screens::pair::revoked(self,cx),

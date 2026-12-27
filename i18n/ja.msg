@@ -7346,3 +7346,7 @@ accounts.google.add = Googleアカウントを追加
 accounts.google.note = ボットが使うのは、ここで許可されたアカウントだけです。メールの送信とカレンダーの変更は、必ず先に確認を求めます。
 # ---- project folder: its drive is gone or asleep (GPUI, web, iOS, Android) ----
 project.folder.silent = このプロジェクトのフォルダーが応答しません: {folder}。ドライブは接続されていますか？
+# ---- the line to the hub is gone: what becomes of a change (GPUI) ----
+gpui.line.offline = 接続されていません。変更は再接続後に送信されます。
+gpui.line.unanswered = 接続が切れました。最後の変更は保存されていない可能性があります。
+gpui.line.not.sent = 接続がない間に行った変更の一部は送信されませんでした。

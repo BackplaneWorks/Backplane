@@ -1906,7 +1906,7 @@ fn render_sectioned(
     out
 }
 
-pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, FieldSlot>, settings: &Value, focus: &FocusHandle, ui: &SettingsUi, local: &crate::local::Local, acct: &super::accounts::Accounts, term: &super::term::Term, fit: Fit, hub_list: &[crate::hubs::Hub], on_home: Option<&str>, fleet: &Value) -> Option<AnyElement> {
+pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, FieldSlot>, settings: &Value, focus: &FocusHandle, ui: &SettingsUi, local: &crate::local::Local, acct: &super::accounts::Accounts, term: &super::term::Term, fit: Fit, hub_list: &[crate::hubs::Hub], on_home: Option<&str>, fleet: &Value, line: Option<String>) -> Option<AnyElement> {
     prof!("ui.settings");
     let hub_on = settings.is_object();
     if !hub_on && !ui.open_local { return None; }
@@ -2067,7 +2067,8 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
         .child(div().h(crate::scale::tpx(44.)).flex_shrink_0().px_4().flex().items_center().bg(c("panel")).border_b_1().border_color(c("line"))
             .child(div().flex_1().flex().items_center().gap_2()
                 .child(div().font_weight(FontWeight::BOLD).text_size(crate::scale::tpx(14.)).text_color(c("text")).child(trs("Settings")))
-                .child(div().px(px(6.)).py(px(1.)).bg(c("raise")).border_1().border_color(c("line")).text_size(crate::scale::tpx(10.)).text_color(c("dim")).child("DESKTOP"))) // i18n-ok: compact platform tag
+                .child(div().px(px(6.)).py(px(1.)).bg(c("raise")).border_1().border_color(c("line")).text_size(crate::scale::tpx(10.)).text_color(c("dim")).child("DESKTOP")) // i18n-ok: compact platform tag
+                .children(line.map(|l| div().flex_1().min_w_0().line_clamp(2).text_size(crate::scale::tpx(12.)).line_height(crate::scale::tpx(16.)).text_color(c("warn")).child(l))))
             .child(div().id("settings-close").p_1().cursor_pointer().text_color(c("dim")).hover(|s| s.text_color(c("text")).bg(c("raise"))).child(crate::art::icon("x", 16., c("dim")))
                 .on_click(cx.listener(|this, _, _, cx| close(this, cx)))))
         .child(div().flex().flex_1().min_h_0().child(nav)
