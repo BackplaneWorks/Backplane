@@ -27,6 +27,9 @@ dcap=60G; if [ "$BP_DATA" = "$HOME/.cache" ]; then tcap=40G; else tcap=300G; fi 
 APPLY=0; HOURS=24; TMPH=24; MMIN=60; TMIN=1440; QUIET=0; SCC_SIZE=; TMP_CAP=${GC_TMP_CAP:-$dcap}; TGT_CAP=${GC_TARGET_CAP:-$tcap}; LOW_GB=${GC_LOW_GB:-150}; EVMIN=120
 # the data drive's bp-tmp (Nov 17: the home bp-tmp's idle entries moved there, links left behind): its idle entries go by the same 24 h rule
 LEGACY_TMP=${GC_LEGACY_TMP-$BP_DATA/bp-tmp}; [ "$(readlink -f "$LEGACY_TMP" 2>/dev/null)" = "$(readlink -f "$BP_TMP")" ] && LEGACY_TMP=""
+# the worktrees' build folders by their real path: links are read to their end, so where /data (or its target) is itself a link, $BP_DATA/target would match none of
+# them and every living worktree's folder would count as nobody's
+DT=$(readlink -m "$BP_DATA/target")
 while [ $# -gt 0 ]; do case "$1" in
   --apply) APPLY=1;; --quiet) QUIET=1;; --hours) HOURS=$2; shift;; --days) HOURS=$(( $2 * 24 )); shift;; --tmp-hours) TMPH=$2; shift;;
   --merged-minutes) MMIN=$2; shift;; --tmp-minutes) TMIN=$2; shift;; --sccache-size) SCC_SIZE=$2; shift;;
@@ -87,7 +90,7 @@ recent() { local p=(); [ "${3:-}" = all ] || p=(-mindepth 1 -name target -prune 
 landed() { git -C "$REPO" merge-base --is-ancestor "refs/heads/$1" "$UP" 2>/dev/null && [ "$(git -C "$REPO" reflog show --format=%H "refs/heads/$1" -- 2>/dev/null | wc -l)" -gt 1 ]; }
 # a worktree's target dirs: real ones, and the data drive's dirs its links point at (lib-bptmp.sh bp_target_link)
 targets() { local t r; for t in "$1"/target "$1"/native/*/target "$1"/native/*/target-guard "$1"/native/*/target-wincheck; do
-  if [ -L "$t" ]; then r=$(readlink -f "$t"); case "$r" in "$BP_DATA"/target/*) [ -d "$r" ] && echo "$r";; esac; elif [ -d "$t" ]; then echo "$t"; fi; done; }
+  if [ -L "$t" ]; then r=$(readlink -f "$t"); case "$r" in "$DT"/*) [ -d "$r" ] && echo "$r";; esac; elif [ -d "$t" ]; then echo "$t"; fi; done; }
 
 # Worktrees: path, branch (empty when detached), locked
 git -C "$REPO" worktree list --porcelain | awk '/^worktree /{w=substr($0,10); b=""; l=0} /^branch /{b=substr($0,8)} /^locked/{l=1} /^$/{if (w!="") print w "\t" b "\t" l; w=""} END{if (w!="") print w "\t" b "\t" l}' \
@@ -108,7 +111,7 @@ while IFS=$'\t' read -r w ref locked; do
     if [ "$lnd" = 1 ]; then recent "$t" "$MMIN" all && continue; why="$b landed"; else recent "$t" $((HOURS * 60)) all && continue; why="idle ${HOURS} h"; fi
     live "$t" "$([ "$lnd" = 1 ] && echo "$MMIN" || echo $((HOURS * 60)))" || continue
     note target "$t" "$why"; N_TG=$((N_TG + 1)); wipe "$t"
-    case "$t" in "$BP_DATA"/target/*) [ "$APPLY" = 1 ] && mkdir -p "$t";; esac   # a link's dir comes back empty: cargo cannot build through a dangling link
+    case "$t" in "$DT"/*) [ "$APPLY" = 1 ] && mkdir -p "$t";; esac   # a link's dir comes back empty: cargo cannot build through a dangling link
   done
 done < "$HELD.wt"
 rm -f "$HELD.wt"
@@ -116,11 +119,11 @@ rm -f "$HELD.wt"
 # the data drive's worktree target dirs whose worktree is gone (removed with its link): idle --merged-minutes and held by nothing. Any target-NAME link of a
 # worktree counts (Dec 26: one with only target-wincheck looked gone, and its link led nowhere). readlink -m: a link whose folder and its parent are gone still has a name; an empty one would end
 # the whole run ("bad array subscript")
-if [ -d "$BP_DATA/target" ]; then
+if [ -d "$DT" ]; then
   declare -A linked=()
-  while IFS= read -r w; do for t in "$w"/target "$w"/native/*/target "$w"/native/*/target-*; do [ -L "$t" ] || continue; r=$(readlink -m "$t"); case "$r" in "$BP_DATA"/target/?*) r=${r#"$BP_DATA"/target/}; linked[${r%%/*}]=1;; esac; done
+  while IFS= read -r w; do for t in "$w"/target "$w"/native/*/target "$w"/native/*/target-*; do [ -L "$t" ] || continue; r=$(readlink -m "$t"); case "$r" in "$DT"/?*) r=${r#"$DT"/}; linked[${r%%/*}]=1;; esac; done
   done < <(git -C "$REPO" worktree list --porcelain 2>/dev/null | awk '/^worktree /{print substr($0,10)}')
-  for o in "$BP_DATA"/target/*; do [ -d "$o" ] && [ -O "$o" ] || continue; [ -n "${linked[${o##*/}]:-}" ] && continue
+  for o in "$DT"/*; do [ -d "$o" ] && [ -O "$o" ] || continue; [ -n "${linked[${o##*/}]:-}" ] && continue
     live "$o" "$MMIN" || continue; note target "$o" "its worktree is gone"; N_TG=$((N_TG + 1)); wipe "$o"; done
 fi
 
