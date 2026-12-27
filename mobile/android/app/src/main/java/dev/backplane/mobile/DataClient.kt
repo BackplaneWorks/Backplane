@@ -1878,6 +1878,14 @@ object DataClient {
     }
     /** A sent box is emptied, unless the person wrote on meanwhile; the next Start is a new one. */
     fun boxSent(box: String, text: String) { setDraft(BoxDraft.idKey(box), ""); if (draft(box) == text) setDraft(box, "") }
+    /** A question with words typed for it is closed; answers the words that stay with it (""), which its card shows. */
+    fun askClosed(tid: String, box: String, answered: String?): String {
+        val words = draft(box); if (words.isBlank()) return ""
+        val to = BoxDraft.closed(answered, field(tid).text)
+        if (to == BoxDraft.Closed.STAY) return words
+        if (to == BoxDraft.Closed.FIELD) setField(tid, TextFieldValue(words, androidx.compose.ui.text.TextRange(words.length)), typed = false)
+        setDraft(box, ""); return ""
+    }
     private fun forgetBoxes(hub: String) = prefs().edit().apply { BoxDraft.of(hub, prefs().all.keys.map { it.removePrefix("draft.") }).forEach { remove("draft.$it") } }.apply()
     fun setDraft(tid: String, t: String) { prefs().edit().apply { if (t.isEmpty()) remove("draft.$tid") else putString("draft.$tid", t) }.apply() }
 

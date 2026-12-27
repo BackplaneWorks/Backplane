@@ -68,6 +68,12 @@ class OutboxTest {
         assertEquals(all.take(3), BoxDraft.of("desk:3797", all)) // forgotten with its computer
     }
 
+    @Test fun wordsOfAClosedQuestionGoWhereTheyBelong() {
+        assertEquals(BoxDraft.Closed.GONE, BoxDraft.closed("blue", "")); assertEquals(BoxDraft.Closed.GONE, BoxDraft.closed("blue", "mine")) // answered, here or elsewhere
+        assertEquals(BoxDraft.Closed.FIELD, BoxDraft.closed("", " \n")); assertEquals(BoxDraft.Closed.FIELD, BoxDraft.closed(null, "")) // the hub restarted
+        assertEquals(BoxDraft.Closed.STAY, BoxDraft.closed("", "mine")) // never into words that are there
+    }
+
     /** Words changed: the same id. Words taken out and others typed: another thread. */
     @Test fun emptiedWordsAreAnotherThread() {
         var n = 0; val disk = HashMap<String, String>(); val box = BoxDraft.key("desk:3797", "new/p1"); var text = ""

@@ -4153,6 +4153,10 @@ struct DataAskCard: View {
             } else {
                 standardBody(ask: ask)
             }
+            if let ask, !ask.isOpen, let words = client.drafts[box] { // closed without an answer while the message field had words of its own
+                Text(Tr.k("surface.not.sent")).dmono(11).foregroundStyle(BackplaneDesign.bad)
+                Text(words).dui(15).foregroundStyle(BackplaneDesign.text).textSelection(.enabled).accessibilityIdentifier("data.ask.stayed")
+            }
         }
         .padding(14).frame(maxWidth: .infinity, alignment: .leading)
         .dbox(accent, fill: BackplaneDesign.panel, radius: DRadius.card)
@@ -4168,7 +4172,7 @@ struct DataAskCard: View {
         }
         .onChange(of: answer) { keep(answer) }
         .onChange(of: revision) { keep(revision) }
-        .onChange(of: entry.ask?.isOpen, initial: true) { if entry.ask?.isOpen == false, client.drafts[box] != nil { client.putDraft(box, "") } } // answered, here or elsewhere
+        .onChange(of: entry.ask?.isOpen, initial: true) { if let a = entry.ask, !a.isOpen { client.askClosed(thread, box, a.answered) } }
         .task(id: "\(client.usingKey):\(client.conn.rawValue):\(ask?.id ?? ""):\(ask?.state ?? "")") {
             guard let ask, ask.kind == "approval", ask.isOpen, client.has("approvalcards"), client.conn == .online else { return }
             projectedApproval = nil

@@ -63,6 +63,9 @@ object BoxDraft {
     fun key(hub: String, what: String) = "$hub $what"
     /** what is typed as the answer to an agent's question */
     fun ask(thread: String, ask: String) = "ask/$thread/$ask"
+    /** where the words go when their question is closed: with it when it was answered; else to the thread's empty message field, or they stay ("" is the hub's word for no answer: it restarted, or somebody dismissed it) */
+    enum class Closed { GONE, FIELD, STAY }
+    fun closed(answered: String?, field: String) = when { !answered.isNullOrEmpty() -> Closed.GONE; field.isBlank() -> Closed.FIELD; else -> Closed.STAY }
     /** the ones of `hub` among all draft keys: they go when it is forgotten (a thread's draft has no space in its key) */
     fun of(hub: String, keys: Collection<String>) = keys.filter { it.startsWith("$hub ") }
     /** `thread.create`'s clientId: made at the first Start and kept beside the text until the thread is there, so a Start pressed again after a lost

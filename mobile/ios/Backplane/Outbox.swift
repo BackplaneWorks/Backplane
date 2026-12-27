@@ -128,6 +128,13 @@ enum BoxDraft {
     static func key(_ hub: String, _ what: String) -> String { hub + " " + what }
     /// What is typed as the answer to an agent's question.
     static func ask(_ thread: String, _ ask: String) -> String { "ask/" + thread + "/" + ask }
+    /// Where the words go when their question is closed: with it when it was answered; else to the thread's empty message field, or they stay
+    /// ("" is the hub's word for no answer: it restarted, or somebody dismissed it).
+    enum Closed { case gone, field, stay }
+    static func closed(_ answered: String?, field: String) -> Closed {
+        if let answered, !answered.isEmpty { return .gone }
+        return field.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .field : .stay
+    }
     /// The ones of `hub` among all draft keys: they go when it is forgotten (a thread's draft has no space in its key).
     static func of(_ hub: String, _ keys: some Sequence<String>) -> [String] { keys.filter { $0.hasPrefix(hub + " ") } }
     /// `thread.create`'s clientId: made at the first Start and kept beside the text until the thread is there, so a Start pressed again after a lost

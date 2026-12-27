@@ -2124,6 +2124,13 @@ final class DataClient {
         backToDraft(tid, text)
         if let r = reply, let id = r["id"], let t = r["text"], replying[tid] == nil { replying[tid] = DReplyRef(id: id, text: t, role: (entries[tid] ?? []).first { $0.id == id }?.kind ?? "assistant") }
     }
+    /// A question with words typed for it is closed: they go, or to the message field, or stay with it (its card shows them).
+    func askClosed(_ tid: String, _ box: String, _ answered: String?) {
+        guard let words = drafts[box] else { return }
+        let to = BoxDraft.closed(answered, field: drafts[tid] ?? "")
+        if to == .stay { return }
+        putDraft(box, ""); if to == .field { backToDraft(tid, words) }
+    }
     private func backToDraft(_ tid: String, _ text: String) {
         setDraft(tid, Outbox.draft(drafts[tid] ?? "", adding: text))
         draftBack = DraftBack(thread: tid, rev: draftBack.rev + 1)
