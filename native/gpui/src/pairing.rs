@@ -217,8 +217,10 @@ pub fn relaunch() -> io::Error {
     let exe = match std::env::current_exe() { Ok(e) => e, Err(e) => return e };
     #[cfg(target_os = "linux")] crate::screens::waiters::stop();
     /* i18n-ok: an env name */ let mut c = std::process::Command::new(exe); c.args(crate::hubs::relaunch_with(&args, &crate::hubs::load())).env_remove("BACKPLANE_GPUI_SCRIPT");
-    #[cfg(unix)] { use std::os::unix::process::CommandExt; c.exec() }
-    #[cfg(not(unix))] { match c.spawn() { Ok(_) => std::process::exit(0), Err(e) => e } }
+    crate::screens::waiting_files::close();
+    #[cfg(unix)] let e = { use std::os::unix::process::CommandExt; c.exec() };
+    #[cfg(not(unix))] let e = match c.spawn() { Ok(_) => std::process::exit(0), Err(e) => e };
+    crate::screens::waiting_files::stay(); e
 }
 
 /// A direct request's connection to the hub.
