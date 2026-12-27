@@ -51,6 +51,21 @@ impl<'a> B<'a> {
 /// The picker's four (model, effort, speed, provider) act on a thread the facts know, this machine's or, over that machine's mirror, a linked machine's.
 fn picks<F: Facts>(f: &F, sel: &str) -> bool { !sel.is_empty() && !sel.starts_with('@') && crate::session::select::Facts::thread_exists(f, sel) }
 
+/// The word on a button of the budget and quota prompts and of the usage popover (agents/budget.rs, agents/quota.rs) -> the request it is and that
+/// request's own word. The window sends the request itself; the phones and the web client send the button's word as it is (data/ext.rs).
+pub fn pause_word(word: &str) -> Option<(&'static str, &'static str)> {
+    Some(match word {
+        "budget-raise" => ("thread.budget", "raise"),
+        "budget-unlimited" => ("thread.budget", "unlimited"),
+        "budget-default" => ("thread.budget", "default"),
+        "budget-stop" => ("thread.budget", "stop"),
+        "quota-continue" => ("thread.quota", "continue"),
+        "quota-default" => ("thread.quota", "default"),
+        "quota-stop" => ("thread.quota", "stop"),
+        _ => return None,
+    })
+}
+
 pub fn act<F: Facts>(f: &F, hub: &str, session: &Value, sel: &str, action: &str, value: &str) -> Option<Out> {
     let mut b = B::new(hub, session);
     match action {
@@ -106,15 +121,14 @@ pub fn act<F: Facts>(f: &F, hub: &str, session: &Value, sel: &str, action: &str,
             if id.is_empty() || !(id == sel || f.thread_exists(id)) { return None }
             b.rpc("turn.interrupt", json!({"thread": id}))
         }
-        // Optional per-task budget prompt / usage popover actions (agents `thread.budget`)
-        "budget-raise" => { if sel.is_empty() { return None } b.rpc("thread.budget", json!({"thread": sel, "action": "raise", "value": value})) }
-        "budget-unlimited" => { if sel.is_empty() { return None } b.rpc("thread.budget", json!({"thread": sel, "action": "unlimited", "value": ""})) }
-        "budget-default" => { if sel.is_empty() { return None } b.rpc("thread.budget", json!({"thread": sel, "action": "default", "value": ""})) }
-        "budget-stop" => { if sel.is_empty() { return None } b.rpc("thread.budget", json!({"thread": sel, "action": "stop", "value": ""})) }
-        // Optional unattended usage-window stop prompt actions (agents `thread.quota`)
-        "quota-continue" => { if sel.is_empty() { return None } b.rpc("thread.quota", json!({"thread": sel, "action": "continue"})) }
-        "quota-default" => { if sel.is_empty() { return None } b.rpc("thread.quota", json!({"thread": sel, "action": "default"})) }
-        "quota-stop" => { if sel.is_empty() { return None } b.rpc("thread.quota", json!({"thread": sel, "action": "stop"})) }
+        // the buttons of the budget and quota prompts and of the usage popover (`pause_word`)
+        a if pause_word(a).is_some() => {
+            if sel.is_empty() { return None }
+            let (m, word) = pause_word(a)?;
+            let mut p = json!({"thread": sel, "action": word});
+            if m == "thread.budget" { p["value"] = json!(if word == "raise" { value } else { "" }) }
+            b.rpc(m, p);
+        }
         "copy" => {}
         // Ui.toggle_panel: opened or shut by hand (the hub's own view leaves it alone now); shut forgets the Mech parts asked for
         "panel" => {

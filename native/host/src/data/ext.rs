@@ -472,8 +472,8 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
         "files.git" => rpc(hub, c, "files.git", json!({"thread":s(p, "thread"),"path":s(p, "path")})).await.map(result),
         "files.reveal" => rpc(hub, c, "files.reveal", json!({"thread":s(p, "thread"),"path":s(p, "path"),"how":s(p, "how"),"line":p["line"],"col":p["col"]})).await.map(result),
         "thread.context" | "thread.context.mcp" => rpc(hub, c, m, p.clone()).await.map(result),
-        "thread.budget" => { let th = s(p, "thread"); if th.is_empty() { return Some(Err(err("thread"))) } rpc(hub, c, "thread.budget", json!({"thread":th,"action":s(p, "action"),"value":s(p, "value")})).await.map(|_| json!({})) }
-        "thread.quota" => { let th = s(p, "thread"); if th.is_empty() { return Some(Err(err("thread"))) } rpc(hub, c, "thread.quota", json!({"thread":th,"action":s(p, "action")})).await.map(|_| json!({})) }
+        "thread.budget" => { let th = s(p, "thread"); if th.is_empty() { return Some(Err(err("thread"))) } rpc(hub, c, "thread.budget", json!({"thread":th,"action":own_word(m, s(p, "action")),"value":s(p, "value")})).await.map(|_| json!({})) }
+        "thread.quota" => { let th = s(p, "thread"); if th.is_empty() { return Some(Err(err("thread"))) } rpc(hub, c, "thread.quota", json!({"thread":th,"action":own_word(m, s(p, "action"))})).await.map(|_| json!({})) }
         "thread.usage" => {
             let th = s(p, "thread");
             if th.is_empty() { return Some(Err(err("thread"))) }
@@ -760,6 +760,9 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
         _ => return None,
     })
 }
+
+/// `thread.budget` and `thread.quota` take the word of the hub's own button (`budget-raise`) as well as their own (`raise`).
+fn own_word<'a>(m: &str, word: &'a str) -> &'a str { crate::session::thread_actions::pause_word(word).map_or(word, |(of, own)| if of == m { own } else { word }) }
 
 async fn thread_act(hub: &Arc<Hub>, c: &mut Conn, p: &Value) -> Result<Value, Value> {
     let (th, act) = (s(p, "thread"), s(p, "action"));
