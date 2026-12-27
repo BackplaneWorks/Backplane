@@ -7313,3 +7313,9 @@ signin.noanswer = The last check got no answer. The sign-in is kept as it was.
 # ---- accounts: the saved default for new threads names a sign-in before the last one (GPUI, iOS, Android) ----
 accounts.default.outdated = New threads do not start on this account: it was signed in again since.
 gpui.attach.going = Uploading…
+# ---- accounts: the words over a limit's bar, and the Google card (GPUI, iOS, Android) ----
+accounts.bar.resets = {pct}% used · resets {when}
+accounts.bar.last = {pct}% used (last reading)
+accounts.bar.resets.last = {pct}% used · resets {when} (last reading)
+accounts.google.add = Add Google account
+accounts.google.note = Bots use only the accounts allowed them here. Sending mail and changing the calendar always ask you first.

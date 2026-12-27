@@ -7132,6 +7132,11 @@ signin.checking	The sign-in went through. The account is being checked now; on a
 signin.noanswer	The last check got no answer. The sign-in is kept as it was.	前回の確認では応答がありませんでした。サインインはそのまま保持されています。	La última comprobación no obtuvo respuesta. El inicio de sesión se conserva como estaba.
 accounts.default.outdated	New threads do not start on this account: it was signed in again since.	このアカウントは後からサインインし直されたため、新しいスレッドはこのアカウントでは開始されません。	Los hilos nuevos no empiezan en esta cuenta: se ha vuelto a iniciar sesión en ella desde entonces.
 gpui.attach.going	Uploading…	アップロード中…	Subiendo…
+accounts.bar.resets	{pct}% used · resets {when}	{pct}%使用 · {when}にリセット	{pct}% usado · reinicio {when}
+accounts.bar.last	{pct}% used (last reading)	{pct}%使用（前回の値）	{pct}% usado (última lectura)
+accounts.bar.resets.last	{pct}% used · resets {when} (last reading)	{pct}%使用 · {when}にリセット（前回の値）	{pct}% usado · reinicio {when} (última lectura)
+accounts.google.add	Add Google account	Googleアカウントを追加	Añadir cuenta de Google
+accounts.google.note	Bots use only the accounts allowed them here. Sending mail and changing the calendar always ask you first.	ボットが使うのは、ここで許可されたアカウントだけです。メールの送信とカレンダーの変更は、必ず先に確認を求めます。	Los bots solo usan las cuentas que se les permiten aquí. Antes de enviar correo o cambiar el calendario, siempre te piden permiso.
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -11267,4 +11272,13 @@ gpui.attach.going	Uploading…	アップロード中…	Subiendo…
 
     /// review.parts.late = Parts not checked: the service did not answer in time, {n} of {of} lines. This matters only if the fab places the parts.
     static func review_parts_late(n: String, of: String) -> String { f("review.parts.late", ["n": n, "of": of]) }
+
+    /// accounts.bar.resets = {pct}% used · resets {when}
+    static func accounts_bar_resets(pct: String, when: String) -> String { f("accounts.bar.resets", ["pct": pct, "when": when]) }
+
+    /// accounts.bar.last = {pct}% used (last reading)
+    static func accounts_bar_last(pct: String) -> String { f("accounts.bar.last", ["pct": pct]) }
+
+    /// accounts.bar.resets.last = {pct}% used · resets {when} (last reading)
+    static func accounts_bar_resets_last(pct: String, when: String) -> String { f("accounts.bar.resets.last", ["pct": pct, "when": when]) }
 }

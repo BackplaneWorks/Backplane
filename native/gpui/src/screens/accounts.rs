@@ -404,9 +404,10 @@ fn respond(this: &mut Backplane, attempt: &str, cx: &mut Context<Backplane>) {
 
 // ---- the page --------------------------------------------------------------------------------------------------------------------------------------
 
+/// A button as wide as its label; a label wider than the row wraps and the button grows with it.
 pub(super) fn button(cx: &mut Context<Backplane>, light: bool, id: String, label: &str, primary: bool, danger: bool, on: impl Fn(&mut Backplane, &mut Context<Backplane>) + 'static) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
-    let d = div().id(SharedString::from(id)).h(crate::scale::tpx(28.)).px_3().flex().items_center().justify_center().text_size(crate::scale::tpx(12.)).border_1().cursor_pointer();
+    let d = div().id(SharedString::from(id)).min_h(crate::scale::tpx(28.)).max_w_full().px_3().py(crate::scale::tpx(2.)).flex().items_center().justify_center().text_size(crate::scale::tpx(12.)).border_1().cursor_pointer();
     let d = if primary {
         d.bg(c("accent")).border_color(c("accent")).text_color(c("on-accent")).font_weight(FontWeight::SEMIBOLD)
     } else if danger {
@@ -414,7 +415,7 @@ pub(super) fn button(cx: &mut Context<Backplane>, light: bool, id: String, label
     } else {
         d.bg(c("raise")).border_color(c("line")).text_color(c("text")).hover(|s| s.bg(c("line")).border_color(c("rule")))
     };
-    d.child(crate::i18n::trs(label)).on_click(cx.listener(move |this, _, _, cx| { on(this, cx); cx.notify(); })).into_any_element()
+    d.child(div().min_w_0().text_center().child(crate::i18n::trs(label))).on_click(cx.listener(move |this, _, _, cx| { on(this, cx); cx.notify(); })).into_any_element()
 }
 
 /// A sign-in link whose redirect comes back to this computer (a CLI's own loopback listener, as Codex's login): it completes without a pasted code.
@@ -656,14 +657,14 @@ fn usage_bar(cx: &mut Context<Backplane>, light: bool, st: &Accounts, hist: &str
         let name = super::settings::words(cx, light, div().text_color(c("dim")).whitespace_nowrap().truncate(), trs(&string(b, "name")));
         let said = super::settings::words(cx, light, div().text_color(c(if tone == "ok" { "dim" } else { tone })), trs(&string(b, "text")));
         let row = div().w_full().text_size(crate::scale::tpx(11.));
-        return if narrow { row.flex().flex_col().gap(px(2.)).child(div().flex().flex_wrap().gap_x_2().child(name.flex_1()).child(said)).child(line).into_any_element() }
-        else { row.flex().items_center().gap_3().child(name.w(crate::scale::tpx(150.)).flex_shrink_0()).child(div().flex_1().min_w_0().child(line)).child(said.w(crate::scale::tpx(236.)).flex_shrink_0().whitespace_nowrap().text_right()).into_any_element() }
+        return if narrow { row.flex().flex_col().gap(px(2.)).child(div().flex().flex_wrap().gap_x_2().child(name.flex_1()).child(said.min_w_0().max_w_full())).child(line).into_any_element() }
+        else { row.flex().items_center().gap_3().child(name.w(crate::scale::tpx(150.)).flex_shrink_0()).child(div().flex_1().min_w_0().child(line)).child(said.w(crate::scale::tpx(236.)).flex_shrink_0().text_right()).into_any_element() }
     }
     let used = (b["used"].as_f64().unwrap_or(0.0) / 100.0).clamp(0.0, 1.0) as f32;
     div().flex().flex_col().gap(px(3.)).w_full()
-        .child(div().flex().items_center().gap_2().text_size(crate::scale::tpx(11.))
-            .child(super::settings::words(cx, light, div().flex_1().text_color(c("dim")), trs(&string(b, "name"))))
-            .child(super::settings::words(cx, light, div().text_color(c(if tone == "ok" { "faint" } else { tone })), trs(&string(b, "text")))))
+        .child(div().flex().items_center().gap_x_2().text_size(crate::scale::tpx(11.)).when(narrow, |d| d.flex_wrap())
+            .child(super::settings::words(cx, light, div().flex_1().whitespace_nowrap().text_color(c("dim")), trs(&string(b, "name"))))
+            .child(super::settings::words(cx, light, div().min_w_0().max_w_full().text_color(c(if tone == "ok" { "faint" } else { tone })), trs(&string(b, "text")))))
         .child(div().w_full().h(px(6.)).bg(c("raise")).border_1().border_color(c("line")).child(div().h_full().w(relative(used)).bg(c(tone))))
         .into_any_element()
 }

@@ -7313,3 +7313,9 @@ signin.noanswer = La última comprobación no obtuvo respuesta. El inicio de ses
 # ---- accounts: the saved default for new threads names a sign-in before the last one (GPUI, iOS, Android) ----
 accounts.default.outdated = Los hilos nuevos no empiezan en esta cuenta: se ha vuelto a iniciar sesión en ella desde entonces.
 gpui.attach.going = Subiendo…
+# ---- accounts: the words over a limit's bar, and the Google card (GPUI, iOS, Android) ----
+accounts.bar.resets = {pct}% usado · reinicio {when}
+accounts.bar.last = {pct}% usado (última lectura)
+accounts.bar.resets.last = {pct}% usado · reinicio {when} (última lectura)
+accounts.google.add = Añadir cuenta de Google
+accounts.google.note = Los bots solo usan las cuentas que se les permiten aquí. Antes de enviar correo o cambiar el calendario, siempre te piden permiso.
