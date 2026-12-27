@@ -80,3 +80,10 @@ const S: Duration = Duration::from_secs(1);
     let v: Value = serde_json::from_str(&r.ask("L", &o, S, 0).await).unwrap();
     assert_eq!((&v["ok"], &v["code"], r.ran()), (&json!(false), &json!("already_done"), 1));
 }
+#[tokio::test(start_paused = true)] async fn typing_in_a_viewer_pushes_out_no_change() {
+    let r = rig(); let made = asked("1.0", "thread.create", json!({}));
+    r.ask("L", &made, S, 0).await;
+    for i in 0..2000 { r.ask("L", &asked(&format!("2.{i}"), "viewer.call", json!({"m": "term.input", "p": {"b": "eA=="}})), Duration::ZERO, 0).await; }
+    assert_eq!(r.once.0.lock().unwrap()["L"].len(), 512);
+    assert_eq!(r.ask("L", &made, S, 0).await, "run 1");
+}

@@ -22,7 +22,8 @@ const ANSWER: usize = 64 << 10;
 enum Again { Reply(&'static str, String, Vec<u8>), Long }
 /// Locked while the first copy runs; still None after that when it ended without an answer.
 type Cell = Arc<tokio::sync::Mutex<Option<Again>>>;
-struct Entry { key: String, at: Instant, cell: Cell }
+/// `small`: a window's viewer, whose keys, wheel and resizes come many times a second.
+struct Entry { key: String, small: bool, at: Instant, cell: Cell }
 #[derive(Default)]
 pub struct Once(Mutex<HashMap<String, VecDeque<Entry>>>);
 
@@ -31,7 +32,7 @@ impl Once {
     pub async fn run(&self, link: &str, o: &Value, body: &[u8], run: impl Future<Output = HttpReply>) -> HttpReply {
         let (n, m) = (o["n"].as_str().unwrap_or(""), o["m"].as_str().unwrap_or(""));
         if n.is_empty() || reads(m, &o["p"]) { return run.await }
-        let mut answer = match self.take(link, format!("{n} {}", super::farblob::sha256_hex(body))) { Ok(first) => first, Err(cell) => cell.lock_owned().await };
+        let mut answer = match self.take(link, m == "viewer.call", format!("{n} {}", super::farblob::sha256_hex(body))) { Ok(first) => first, Err(cell) => cell.lock_owned().await };
         if let Some(a) = &*answer {
             eprintln!("far: {m} from {link} came twice and ran once");
             return match a.clone() {
@@ -45,16 +46,16 @@ impl Once {
         r
     }
     /// The first copy gets the lock on its new entry, any other one the entry to wait for.
-    fn take(&self, link: &str, key: String) -> Result<OwnedMutexGuard<Option<Again>>, Cell> {
+    fn take(&self, link: &str, small: bool, key: String) -> Result<OwnedMutexGuard<Option<Again>>, Cell> {
         let now = Instant::now(); let over = |e: &Entry| e.cell.try_lock().is_ok();
         let mut g = self.0.lock().unwrap();
         let q = g.entry(link.to_string()).or_default();
         while q.front().is_some_and(|e| now.duration_since(e.at) >= AGE && over(e)) { q.pop_front(); }
         if let Some(e) = q.iter().rev().find(|e| e.key == key) { return Err(e.cell.clone()) }
-        // (one that still runs is kept as long as there is a finished one to forget)
-        if q.len() >= KEEP { let i = q.iter().position(over).unwrap_or(0); q.remove(i); }
+        // (a finished small one makes room first, so typing pushes out no new thread whose answer was lost; one that still runs goes last)
+        if q.len() >= KEEP { let i = q.iter().position(|e| e.small && over(e)).or_else(|| q.iter().position(over)).unwrap_or(0); q.remove(i); }
         let cell = Cell::default(); let first = cell.clone().try_lock_owned().expect("a new lock is free");
-        q.push_back(Entry { key, at: now, cell });
+        q.push_back(Entry { key, small, at: now, cell });
         Ok(first)
     }
 }
