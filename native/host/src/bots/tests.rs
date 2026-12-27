@@ -191,6 +191,9 @@ async fn bot(hub: &Arc<Hub>, name: &str) -> String {
     let count = |k: &str| kinds(&hub, n).iter().filter(|x| x.as_str() == k).count();
     assert_eq!((count("RoomPosted"), count("BotWoke")), (1, 2), "a repeat stores and wakes nothing");
     assert_eq!(rpc(&hub, "bots.post", json!({"room":"nope","text":"x"})).await["error"], "no such room");
+    let (th, h) = (|id: &str| log(&hub).iter().rev().find(|e| e["$"] == "BotSet" && e["id"] == id).unwrap()["thread"].as_str().unwrap().to_string(), hub.rpc_for("bots.post").unwrap());
+    let d = bot(&hub, "dd").await; let (ta, td) = (th(&a), th(&d)); assert!(!ta.is_empty() && !td.is_empty());
+    assert!(h.hears("r1", &ta).await && !h.hears("r1", &td).await && !h.hears("nope", &ta).await, "who hears a room's posts");
     // a rename (a room row's Rename: no `members`) keeps who is in it
     let before = { let b = crate::bots::api::of(&hub).unwrap(); let w = b.world().await; w.room("r1").unwrap().members.clone() };
     assert_eq!(rpc(&hub, "bots.room", json!({"room":"r1","name":"bench"})).await["ok"], true);

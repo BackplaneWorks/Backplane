@@ -872,6 +872,10 @@ fn human(who: &Caller, p: &Value) -> Option<u64> { if who.client > 0 && matches!
 
 struct Rpc(Arc<Bots>);
 impl RpcHandler for Rpc {
+    /// A member thread of the room, or the thread of a bot in it.
+    fn hears<'a>(&'a self, room: &'a str, thread: &'a str) -> Fut<'a, bool> {
+        Box::pin(async move { let w = self.0.world_read().await; w.room(room).is_some_and(|r| r.members.iter().any(|m| m.strip_prefix(super::world::THREAD) == Some(thread) || w.bot(m).is_some_and(|b| b.thread == thread))) })
+    }
     fn methods(&self) -> &'static [&'static str] { &["bots.create", "bots.edit", "bots.delete", "bots.say", "bots.room", "bots.room_keep", "bots.room_delete", "bots.post", "bots.remember", "bots.forget", "bots.space", "bots.uber", "bots.routine", "bots.routine_delete", "bots.routine_run", "bots.hook", "bots.hook_token", "bots.hook_revoke", "bots.pin", "bots.uber_home", "bots.uber_join", "bots.projects", "bots.project_state", "rules.set", "rules.drop", "board.set", "board.drop"] }
     fn call<'a>(&'a self, _hub: &'a Arc<Hub>, who: &'a Caller, id: &'a Value, method: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {

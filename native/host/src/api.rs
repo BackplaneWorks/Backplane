@@ -23,6 +23,8 @@ pub trait RpcHandler: Send + Sync {
     /// Every method name this handler answers, exact match (`"turn.start"`, `"files.dir"`).
     fn methods(&self) -> &'static [&'static str];
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, who: &'a Caller, id: &'a Value, method: &'a str, params: &'a Value) -> Fut<'a, Vec<Value>>;
+    /// Whether `thread` hears the posts to `room`. Only the handler of `bots.post` knows (asked by wire/beside.rs); nobody can ask it over the wire.
+    fn hears<'a>(&'a self, _room: &'a str, _thread: &'a str) -> Fut<'a, bool> { Box::pin(async { false }) }
 }
 
 pub struct HttpReply { pub status: &'static str, pub ctype: String, pub extra: String, pub body: Vec<u8> }

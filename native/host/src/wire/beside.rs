@@ -23,7 +23,8 @@ enum Kind {
     Side,
     /// Writes the project's files or its repository.
     Write,
-    /// A post to a room: answered when every member has been woken, several at a time. Only what is about rooms and bots waits for it (`of_rooms`).
+    /// A post to a room: answered when every member has been woken, several at a time. Only what is about rooms and bots waits for it (`of_rooms`),
+    /// and words to a thread that hears that post (`words`): a member reads them in the order they were sent.
     Post,
 }
 use Kind::*;
@@ -39,10 +40,12 @@ const LIST: &[(&str, Kind)] = &[
 ];
 /// What must not overtake the waking after a post: the next post, a pause, a stop, a member or a room that goes. Voice and a bot's browser have nothing to do with it.
 fn of_rooms(m: &str) -> bool { ["bots.", "swarm.", "room."].iter().any(|p| m.starts_with(p)) && !matches!(m, "bots.voice" | "bots.browser") }
+/// What sends words to the thread it names. A stop does not: it need not wait for a bot that hangs.
+fn words(m: &str) -> bool { matches!(m, "turn.start" | "queue.steer" | "queue.resume") }
 /// Keys and what the window shows wait for nothing.
 fn always(m: &str) -> bool { m.starts_with("view.") || m.starts_with("term.") || matches!(m, "" | "ping" | "load.ping" | "machine.term.write" | "machine.term.resize") }
 /// Whether a request (None: one the loop runs) waits for the end of an unfinished one asked before it. `same`: the same method (behind a post: one
-/// `of_rooms`); `apart`: they name two threads, or two projects.
+/// `of_rooms`; `request` adds the posts that `words` go behind); `apart`: they name two threads, or two projects.
 fn waits(new: Option<Kind>, old: Kind, same: bool, apart: bool) -> bool {
     if old == Post { return same }
     match new {
@@ -65,7 +68,7 @@ async fn read(m: &str, reads: Vec<(&'static str, End)>, most: Duration) {
     if !left.is_empty() { eprintln!("{m} waited {} s for {} and goes ahead", most.as_secs(), left.join(", ")) }
 }
 /// An unfinished request.
-struct Open { m: &'static str, kind: Kind, thread: String, project: String, push: bool, end: End, net: End }
+struct Open { m: &'static str, kind: Kind, room: String, thread: String, project: String, push: bool, end: End, net: End }
 impl Open {
     fn apart(&self, thread: &str, project: &str) -> bool {
         let two = |a: &str, b: &str| !a.is_empty() && !b.is_empty();
@@ -114,6 +117,9 @@ impl Beside {
         if listed.is_none() && always(m) { return hub.request(c, v).await }
         self.open.retain(|o| o.net.has_changed().is_ok());
         let (mut before, mut reads) = (vec![], vec![]); let kind = listed.map(|l| l.1);
+        if words(m) && !thread.is_empty() { if let Some(bots) = hub.rpc_for("bots.post") {
+            for o in self.open.iter().filter(|o| o.kind == Post) { if bots.hears(&o.room, thread).await { before.push(o.end.clone()) } }
+        } }
         for o in self.open.iter().filter(|o| waits(kind, o.kind, if o.kind == Post { of_rooms(m) } else { o.m == m }, o.apart(thread, project))) {
             if kind == Some(Write) && matches!(o.kind, Read | Repo) { reads.push((o.m, o.end.clone())) } else { before.push(o.end.clone()) }
         }
@@ -133,7 +139,7 @@ impl Beside {
         // of one thread: a pull request right behind a push finds the branch. All others go by `git::push_lock`, which a hanging push of another repository does not hold
         let pushes = self.open.iter().filter(|o| push && o.push && o.thread == thread && o.project == project).map(|o| o.net.clone()).collect();
         let ((end_tx, end), (net_tx, net)) = (watch::channel(()), watch::channel(()));
-        self.open.push(Open { m, kind, thread: thread.into(), project: project.into(), push, end, net });
+        self.open.push(Open { m, kind, room: p["room"].as_str().unwrap_or("").into(), thread: thread.into(), project: project.into(), push, end, net });
         let (answer, mut here) = oneshot::channel();
         tokio::spawn(run(hub.clone(), c.asker(), v.clone(), (before, reads, self.reads), Hold { end: Some(end_tx), pushes }, (net_tx, permit), (answer, self.tell.clone())));
         let t = tokio::time::Instant::now();
