@@ -1288,6 +1288,12 @@ async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: b
                         rail(RailInput { board: false, schematic: false, mech: false, gerbers: false, simulation: false, altium: false, page, diff: false, no_project: true, ..Default::default() }),
                         json!({"board": false, "schematic": false, "mech": false, "gerbers": false}),
                     )
+                } else if crate::files::reach::ask_for(&root_of(hub, th).await?, std::time::Duration::from_secs(1)).await.is_err() {
+                    // its folder does not answer: every page is offered, as for a far thread, and says so itself; the thread opens without waiting for it
+                    (
+                        rail(RailInput { board: true, schematic: true, mech: true, page, diff, ..Default::default() }),
+                        json!({"board": true, "schematic": true, "mech": true, "gerbers": false}),
+                    )
                 } else {
                     let root = design_of(hub, th).await?;
                     let src = crate::present::viewer::rail_sources(&root);

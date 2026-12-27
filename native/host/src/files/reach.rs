@@ -44,6 +44,8 @@ pub async fn ask_for(dir: &str, most: Duration) -> Result<bool, Silent> {
     if left.is_zero() { return Err(Silent(dir.to_string())) }
     let r = match tokio::time::timeout(left, done.wait_for(Option::is_some)).await { Ok(Ok(v)) => Ok(*v == Some(true)), _ => Err(Silent(dir.to_string())) }; r
 }
+/// How long `ask_here` waits for somebody who only wants to show what is known.
+pub const GLANCE: Duration = Duration::from_millis(250);
 /// `ask` on a thread that may wait and has no runtime to wait with (a window's press, present/offdisk.rs): `Silent` once the folder has been waited for
 /// for `most`, whoever began it.
 pub fn ask_here(dir: &str, most: Duration) -> Result<bool, Silent> {

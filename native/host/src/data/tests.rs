@@ -1918,6 +1918,32 @@ async fn sidebar_sections_parity_and_shared_join_cache() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// A project whose drive is gone: the list of projects comes with every project in it, and its thread opens with the viewer's pages offered. A line answers its
+/// requests one after another, so each of these held everything the page or the phone asked for next.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_project_keeps_neither_the_list_nor_its_thread_waiting() {
+    let t = crate::plat::tmp::dir("silent-list"); let root = t.join("gone").to_string_lossy().into_owned(); std::fs::create_dir(&root).unwrap();
+    let more = [json!({"$":"ProjectCreated","id":"p9","title":"away","root":root,"at":1700000040}), json!({"$":"ThreadCreated","id":"t9","project":"p9","title":"Away","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1700000041})].map(|l| format!("{l}\n")).concat();
+    let quiet = crate::files::reach::tests::silence(&root);
+    // let go from a thread of its own after ten seconds, whatever happens: with every worker held the runtime's clock stands still too, and this would hang instead of fail
+    let (back, wait) = std::sync::mpsc::channel::<()>(); let held = std::thread::spawn(move || { let _ = wait.recv_timeout(Duration::from_secs(10)); drop(quiet) });
+    let (_h, port) = up_with("silent-list", &more).await; let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    let within = crate::files::reach::tests::WAIT - Duration::from_millis(500); // (what a silenced folder is waited for at most, less a little)
+    let t0 = std::time::Instant::now(); let r = tokio::time::timeout(within, ask(&mut ws, 1, "projects.list", json!({}))).await.expect("the list waits for the silent folder");
+    let text = r["result"].to_string(); for id in ["\"p1\"", "\"p2\"", "\"p9\""] { assert!(text.contains(id), "{id}: {text}") }
+    // the folder itself, asked by name: not called gone, only not known
+    let at = root.clone(); assert!(!tokio::task::spawn_blocking(move || folder_gone(&at)).await.unwrap());
+    let at = root.clone(); let (o, rel) = tokio::time::timeout(within, tokio::task::spawn_blocking(move || (crate::mirror::origin_of_root(&at), crate::mirror::repo_rel_of_root(&at)))).await.expect("where it comes from waits for the silent folder").unwrap(); assert_eq!((o.as_str(), rel.as_str()), ("", ""));
+    let r = tokio::time::timeout(within, ask(&mut ws, 2, "viewer.rail", json!({"thread":"t9"}))).await.expect("the rail waits for the silent folder");
+    assert_eq!(r["ok"], true, "{r}"); for k in ["board", "schematic", "mech"] { assert_eq!(r["result"]["has"][k], true, "{k}: {r}") }
+    eprintln!("list, names and rail of a silent project: {:?}", t0.elapsed());
+    // the drive is back: what is really there (nothing), and nothing false was kept
+    assert!(t0.elapsed() < Duration::from_secs(10), "{:?}", t0.elapsed());
+    drop(back); held.join().unwrap(); while crate::files::reach::ask(&root).await.is_err() { tokio::time::sleep(Duration::from_millis(5)).await }
+    let r = ask(&mut ws, 3, "viewer.rail", json!({"thread":"t9"})).await; assert_eq!(r["result"]["has"]["board"], false, "{r}");
+    folder_gone_cache_clear(); std::fs::remove_dir_all(&root).unwrap(); assert!(folder_gone(&root), "a folder that answers and is not there is gone");
+}
+
 /// A desktop's picture, a phone's sidebar, a commit and a linked machine's news at the same time. The picture took the mirrors and then the state, the sidebar the
 /// state and then the mirrors: with the two writers waiting, all four waited for good.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

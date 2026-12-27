@@ -247,11 +247,13 @@ impl Drop for NonblockingRootsGuard {
 pub fn roots_cache_gen() -> u64 { ROOTS_CACHE_GEN.load(std::sync::atomic::Ordering::Relaxed) }
 
 fn compute_repo_rel(root: &str) -> String {
+    #[cfg(test)] crate::files::reach::tests::held_in(root);
     let p = std::path::Path::new(root);
     repo_of(p).and_then(|(top, _)| p.strip_prefix(&top).ok().map(|rel| rel.components().filter_map(|c| match c { std::path::Component::Normal(n) => Some(n.to_string_lossy().to_string()), _ => None }).collect::<Vec<_>>().join("/"))).unwrap_or_default()
 }
 
 fn compute_origin(root: &str) -> String {
+    #[cfg(test)] crate::files::reach::tests::held_in(root);
     config_of(std::path::Path::new(root)).and_then(|p| std::fs::read_to_string(p).ok()).map(|t| normalize_origin(&origin_in_config(&t))).unwrap_or_default()
 }
 
@@ -260,6 +262,7 @@ pub fn repo_rel_of_root(root: &str) -> String {
     let c = REPO_REL_CACHE.get_or_init(Default::default);
     if let Some((_, r)) = c.read().unwrap().get(root) { return r.clone() }
     if NONBLOCKING_ROOTS.with(|nb| nb.get()) { return String::new() }
+    if crate::files::reach::ask_here(root, crate::files::reach::GLANCE).is_err() { return String::new() } // (as in `origin_of_root`)
     let r = compute_repo_rel(root);
     let changed = {
         let mut w = c.write().unwrap();
@@ -553,6 +556,8 @@ pub fn origin_of_root(root: &str) -> String {
     let c = ORIGIN_CACHE.get_or_init(Default::default);
     if let Some((_, o)) = c.read().unwrap().get(root) { return o.clone() }
     if NONBLOCKING_ROOTS.with(|nb| nb.get()) { return String::new() }
+    // a folder that does not answer is not waited for and nothing is kept of it: asked again the next time
+    if crate::files::reach::ask_here(root, crate::files::reach::GLANCE).is_err() { return String::new() }
     let o = compute_origin(root);
     let changed = {
         let mut w = c.write().unwrap();
