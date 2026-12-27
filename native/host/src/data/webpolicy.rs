@@ -206,7 +206,7 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "viewer.diff"
         | "viewer.review"
         | "viewer.files"
-        | "viewer.info"
+        | "viewer.resync" | "viewer.info"
         | "viewer.layers"
         | "viewer.layout"
         | "viewer.probe"

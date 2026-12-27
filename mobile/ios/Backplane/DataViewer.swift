@@ -72,29 +72,49 @@ extension DataClient {
         if ensure { p["ensure"] = true }
         return try? await call("viewer.rail", p)
     }
+    // A queued stop must not cancel a newer viewer, even on the same thread.
+    func stopWatching(_ thread: String) {
+        let token = plots.stop()
+        Task { [weak self] in
+            guard let self, self.plots.current(token) else { return }
+            let _: DWatch? = try? await self.call("viewer.watch", ["thread": thread, "kind": ""])
+        }
+    }
     /// A viewer (tab, file, thread) opens: the last one's plots go at once and late ones for it are dropped (PlotStore.begin/shown);
     /// a 3D view shows its own cached model once the hub names that model's file among the view's.
-    /// `whole`: every piece of the 2D plots comes, none is named as held.
-    func watch(_ thread: String, kind: String, path: String = "", board: String = "", tree: String = "", whole: Bool = false) async throws {
+    func watch(_ thread: String, kind: String, path: String = "", board: String = "", tree: String = "") async throws {
         var p: [String: Any] = ["thread": thread, "kind": kind]; if !path.isEmpty { p["path"] = path }; if !board.isEmpty { p["board"] = board }; if !tree.isEmpty { p["tree"] = tree }
         if kind == "schematic" { p["sheets"] = true }
         let slot = kind.hasPrefix("3d") ? [hubName, thread, kind, path].joined(separator: "|") : ""
-        // (a stop changes nothing here: it may come after the next viewer has begun, and that one drops the last one's plots itself)
-        var serial = 0
-        if !kind.isEmpty { let b = plots.begin(slot); serial = b.serial; if !b.kept.isEmpty { p["kept"] = b.kept } }
-        if !kind.isEmpty { plots.watchWhole = nil }
+        let begun = plots.begin(slot), serial = begun.serial
+        if !begun.kept.isEmpty { p["kept"] = begun.kept }
         let pages = PlotStore.pages(kind: kind, project: threads.first { $0.id == thread }?.project ?? thread, path: path, board: board)
-        if has("keptChunks") && !whole && PlotStore.shows2D(kind: kind, path: path) {
-            let names = plots.keptChunkHashes(pages); p["keptChunks"] = names
-            if !names.isEmpty { plots.watchWhole = { [weak self] in Task { try? await self?.watch(thread, kind: kind, path: path, board: board, tree: tree, whole: true) } } }
+        if PlotStore.shows2D(kind: kind, path: path) {
+            let token = serial
+            var full = p
+            full["force"] = true
+            full.removeValue(forKey: "kept")
+            plots.watchWhole = { [weak self] key in
+                Task { @MainActor in
+                    guard let self, self.plots.needsRecovery(key, token) else { return }
+                    struct Reply: Decodable { var subscribed: Bool }
+                    let reply: Reply? = try? await self.call("viewer.resync", ["key": key])
+                    // Older hubs only support a forced watch. Keep the failed
+                    // frame and its Retry action until a replacement arrives.
+                    if reply?.subscribed != true && self.plots.needsRecovery(key, token) {
+                        let _: DWatch? = try? await self.call("viewer.watch", full)
+                    }
+                }
+            }
+            if has("keptChunks") { p["keptChunks"] = plots.keptChunkHashes(pages) }
         }
         do {
             let r: DWatch = try await call("viewer.watch", p)
-            if !kind.isEmpty {
+            if plots.current(serial) {
                 let keys = r.keys.isEmpty ? PlotStore.keys(kind: kind, root: r.root, path: path) : r.keys
                 plots.opened(pages, keys); plots.shown(keys, of: serial)
             }
-        } catch { if !kind.isEmpty { plots.failed(of: serial) }; throw error }
+        } catch { plots.failed(of: serial); throw error }
     }
     func layers(_ kind: String, present: UInt32, own: UInt32, focus: String, action: String = "", value: String = "") async -> DLayers? {
         try? await call("viewer.layers", ["kind": kind, "present": present, "off": own, "focus": focus, "action": action, "value": value])
@@ -327,7 +347,7 @@ struct DataViewerView: View {
                                     if ViewerRail.isSplitDesignTab(out.tab) { lastDesignTab = out.tab }
                                     target = nil
                                     tab = out.tab
-                                    if out.stopWatch { Task { try? await client.watch(thread.id, kind: "") } }
+                                    if out.stopWatch { client.stopWatching(thread.id) }
                                 }
                             } label: {
                                 VStack(spacing: 0) {
@@ -597,7 +617,7 @@ struct DataViewerView: View {
                 } else if out.accepted {
                     railState = out.state
                     if out.stopWatch {
-                        try? await client.watch(thread.id, kind: "")
+                        client.stopWatching(thread.id)
                     }
                     if out.tab != tab { target = nil }
                     tab = out.tab
@@ -613,7 +633,7 @@ struct DataViewerView: View {
             session?.sheet = sheetPick
             session?.instance = instance
             session?.drafts = drafts
-            Task { try? await client.watch(thread.id, kind: "") }
+            client.stopWatching(thread.id)
         }
         .onChange(of: target?.path) { _, path in
             // A file selected in Files must also drive the picker, 3D and BOM.
@@ -859,7 +879,8 @@ struct DataPlotTab: View {
                 Text(Tr.t(progress)).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary).padding(8).background(BackplaneDesign.panel.opacity(0.85)).padding(8)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading).allowsHitTesting(false).accessibilityIdentifier("data.viewer.parts")
             }
-            if !say.isEmpty && three && mesh?.mesh != nil {
+            if let frame, frame.badReference { PlotRetry(plots: client.plots, frame: frame) }
+            else if !say.isEmpty && three && mesh?.mesh != nil {
                 // a model on show stays; why it may be old is said above it
                 Text(Tr.t(say)).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary).padding(8).background(BackplaneDesign.panel.opacity(0.85)).padding(8).accessibilityIdentifier("data.viewer.note")
             }
@@ -2558,6 +2579,18 @@ struct DataHTMLReportView: UIViewRepresentable {
     }
 }
 
+private struct PlotRetry: View {
+    let plots: PlotStore
+    let frame: PlotFrame
+    var body: some View {
+        VStack(spacing: 12) {
+            Text(Tr.k("ios.plot.badref")).font(.footnote).foregroundStyle(.secondary)
+            Button(Tr.k("tools.retry")) { plots.retry(frame.key) }
+                .buttonStyle(.bordered).accessibilityIdentifier("data.viewer.retry")
+        }.padding().frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
 // MARK: Split: the schematic, the board and its 3D model at once (stacked in portrait, side by side in landscape)
 struct DataSplitTab: View {
     let client: DataClient
@@ -2591,7 +2624,8 @@ struct DataSplitTab: View {
             }
             Text(Tr.t(label).uppercased()).font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary).padding(6)
             let say = !none.isEmpty ? none : (frame?.none ?? "")
-            if !say.isEmpty { Text(Tr.t(say)).font(.system(.footnote, design: .monospaced)).foregroundStyle(.secondary).padding(12).frame(maxWidth: .infinity, maxHeight: .infinity) }
+            if let frame, frame.badReference { PlotRetry(plots: client.plots, frame: frame) }
+            else if !say.isEmpty { Text(Tr.t(say)).font(.system(.footnote, design: .monospaced)).foregroundStyle(.secondary).padding(12).frame(maxWidth: .infinity, maxHeight: .infinity) }
             else if frame == nil && (open != "3d" || mesh == nil) { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
         }
         .overlay(Rectangle().stroke(.secondary.opacity(0.3)))

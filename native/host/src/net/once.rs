@@ -71,7 +71,7 @@ pub(super) fn reads(m: &str, p: &Value) -> bool {
         // takes frames out of an outbox: a second one gets the next frames, as ever, and asks every 900 ms
         "viewer.pull" => true,
         // (`kicad.watch` says what a window looks at, the same however often)
-        "viewer.call" => matches!(p["m"].as_str().unwrap_or(""), "kicad.watch" | "kicad.watch.set" | "kicad.info" | "kicad.warm" | "kicad.probe" | "history.steps" | "machine.term.read"),
+        "viewer.call" => matches!(p["m"].as_str().unwrap_or(""), "kicad.watch" | "kicad.watch.set" | "kicad.resync" | "kicad.info" | "kicad.warm" | "kicad.probe" | "history.steps" | "machine.term.read"),
         "mcp.call" => matches!(p["tool"].as_str().unwrap_or(""), "machine_list" | "thread_list" | "thread_read" | "plane_read"),
         _ => false,
     }

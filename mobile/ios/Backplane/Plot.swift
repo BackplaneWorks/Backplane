@@ -539,6 +539,7 @@ enum MeshDisk {
 // there is nothing to draw. fam: the file the source is a version of
 // (versions of one file share it; the key itself when the hub names none).
 struct PlotFrame {
+    var badReference = false
     let key: String
     let fam: String
     let box: [Float]
@@ -590,12 +591,15 @@ private final class PlotMeshAssets: @unchecked Sendable {
 /// The pieces the hub counts on this connection holding, per picture: a change lists a piece by its place in the picture the frame names
 /// (`base`; none named is the last one applied). Split shows two pictures at once, so the last one received is not always that one.
 struct HeldPieces<T> {
-    private var pictures: [String: [T]] = [:], order: [String] = []
+    private var pictures: [String: (String, [T])] = [:], order: [String] = []
     private let most: Int
     init(most: Int = 4) { self.most = most }
-    func of(_ base: String) -> [T] { pictures[base.isEmpty ? order.last ?? "" : base] ?? [] }
-    mutating func keep(_ key: String, _ all: [T]) {
-        order.removeAll { $0 == key }; order.append(key); pictures[key] = all
+    func of(_ base: String, id: String? = nil) -> [T] {
+        guard let picture = pictures[base.isEmpty ? order.last ?? "" : base], id == nil || id == picture.0 else { return [] }
+        return picture.1
+    }
+    mutating func keep(_ key: String, _ all: [T], id: String = "") {
+        order.removeAll { $0 == key }; order.append(key); pictures[key] = (id, all)
         while order.count > most { pictures[order.removeFirst()] = nil }
     }
     mutating func clear() { pictures = [:]; order = [] }
@@ -625,11 +629,19 @@ struct KeptPieces<T> {
         var had = Set<String>()
         return pages.flatMap { plots[$0].flatMap { pictures[$0] } ?? [] }.filter { all[$0] != nil && had.insert($0).inserted }
     }
+    // A late picture from the previous tab can evict advertised hashes
+    // before the reply. Pin at most one watch's offer (including Split).
+    private var offered: [String: T] = [:]
+    mutating func offer(_ pages: [String]) -> [String] {
+        let hashes = names(pages)
+        offered = Dictionary(uniqueKeysWithValues: hashes.compactMap { h in all[h].map { (h, $0) } })
+        return hashes
+    }
     /// One picture: its new pieces are kept, and the ones it only names are answered. Those are looked up first: a big board's new pieces
     /// may push out the very ones it names.
     mutating func take(_ fresh: [(String, T)], named: [String]) -> [String: T] {
         var found: [String: T] = [:]
-        for h in named { found[h] = all[h] }
+        for h in named { found[h] = all[h] ?? offered[h] }
         for (h, piece) in fresh {
             if all[h] != nil { order.removeAll { $0 == h } }
             all[h] = piece; order.append(h)
@@ -668,10 +680,32 @@ final class PlotStore {
     @ObservationIgnored private var parked: [(key: String, o: [String: Any]?, f: PlotFrame?)] = []
     /// Content-addressed 2D chunk cache (`keptChunks`) surviving board/tab switches.
     @ObservationIgnored private var kept2D = KeptPieces<PlotChunk>()
-    func keptChunkHashes(_ pages: [String]) -> [String] { kept2D.names(pages) }
+    func keptChunkHashes(_ pages: [String]) -> [String] { kept2D.offer(pages) }
     func opened(_ pages: [String], _ keys: [String]) { kept2D.opened(pages, keys) }
-    /// Watches the view on show again without naming pieces: set by a watch that named some, used once when one of them is not here after all
-    @ObservationIgnored var watchWhole: (() -> Void)?
+    @ObservationIgnored var watchWhole: ((String) -> Void)?
+    @ObservationIgnored private var recovering = Set<String>()
+    func current(_ serial: Int) -> Bool { watching == serial }
+    func needsRecovery(_ key: String, _ serial: Int) -> Bool {
+        current(serial) && recovering.contains(key) && wanted(key) == true
+    }
+    func stop() -> Int {
+        watching += 1; accept = []; parked = []; disk = nil; stopRecovery()
+        return watching
+    }
+    func retry(_ key: String) {
+        guard wanted(key) == true else { return }
+        watchWhole?(key)
+    }
+    private func show(_ f: PlotFrame) {
+        frame = f; keepFrame()
+        if f.badReference {
+            if recovering.insert(f.key).inserted { retry(f.key) }
+        } else { recovering.remove(f.key) }
+    }
+    private func stopRecovery() {
+        watchWhole = nil; recovering.removeAll()
+        _ = kept2D.offer([])
+    }
     /// This view's cached model (MeshDisk), drawn once the hub names its key among the view's
     @ObservationIgnored private var disk: [String: Any]?
     /// The latest watch (`begin`): only its answer opens the gate
@@ -687,7 +721,7 @@ final class PlotStore {
     /// view's own cached model (`slot`: hub, thread, kind, path) waits to be named. Returns `viewer.watch {kept}` ("" for no cached model).
     /// `serial` names the watch: the answer of an older one (a viewer left before its watch was answered) is not this view's.
     func begin(_ slot: String) -> (kept: String, serial: Int) {
-        self.slot = slot; watching += 1
+        stopRecovery(); self.slot = slot; watching += 1
         accept = nil; parked = []; frame = nil; mesh = nil; parts.reset() // the last view's parts go with its model
         _ = assets.issue("", epoch: assets.epoch()) // a model still decoding for the last view is not shown
         disk = slot.isEmpty ? nil : MeshDisk.load(slot)
@@ -700,7 +734,7 @@ final class PlotStore {
         accept = Set(keys)
         let waiting = parked; parked = []
         for p in waiting where accept!.contains(p.key) {
-            if let f = p.f { frame = f; keepFrame() } else if let o = p.o { route(o) }
+            if let f = p.f { show(f) } else if let o = p.o { route(o) }
         }
         if let o = disk, let key = o["key"] as? String, accept!.contains(key), mesh?.key != key { showDisk(o, key) }
         disk = nil
@@ -788,7 +822,7 @@ final class PlotStore {
 
     // a new connection holds nothing
     func reset() {
-        generation += 1
+        generation += 1; watching += 1; stopRecovery(); disk = nil
         assets.reset()
         parts.reset()
         held.clear()
@@ -846,7 +880,7 @@ final class PlotStore {
             decoded.initialize(repeating: nil)
             DispatchQueue.concurrentPerform(iterations: objs.count) { k in decoded[k] = PlotChunk.decode(objs[k].1) }
             for (k, (i, _)) in objs.enumerated() { cs[i] = decoded[k]; fresh.insert(i) }
-            decoded.deallocate()
+            decoded.deinitialize(); decoded.deallocate()
             let box = (o["box"] as? [Int] ?? []).map { Float($0) }
             let edge = (o["edge"] as? [Int] ?? []).map { Float($0) }
             let thick = Float(o["thick"] as? Int ?? 1600)
@@ -855,7 +889,7 @@ final class PlotStore {
                     guard gen == self.generation else { return }
                     for (i, h) in hashes { cs[i]?.name = h }
                     let named = self.kept2D.take(hashes.compactMap { i, h in cs[i].map { (h, $0) } }, named: refs.compactMap { $0 as? String })
-                    let from = self.held.of(base)
+                    let from = self.held.of(base, id: o["baseId"] as? String)
                     for (i, r) in refs.enumerated() {
                         if let k = r as? Int, k >= 0, k < from.count {
                             cs[i] = from[k]
@@ -865,18 +899,20 @@ final class PlotStore {
                     }
                     guard cs.allSatisfy({ $0 != nil }) else {
                         self.held.keep(key, [])
-                        guard self.wanted(key) != false else { return }
-                        if let whole = self.watchWhole { self.watchWhole = nil; whole(); return }
-                        self.frame = PlotFrame(key: key, fam: fam, box: [], edge: [], thick: 0, chunks: [], fresh: [], none: "Invalid geometry reference. Retry to reload this view.", at: Date())
-                        self.keepFrame()
+                        let failure = PlotFrame(badReference: true, key: key, fam: fam, box: [], edge: [], thick: 0, chunks: [], fresh: [], none: "Invalid geometry reference. Retry to reload this view.", at: Date())
+                        switch self.wanted(key) {
+                        case .some(true): self.show(failure)
+                        case .none: self.park(key, nil, failure)
+                        case .some(false): break
+                        }
                         return
                     }
                     let all = cs.compactMap { $0 }
-                    self.held.keep(key, all) // the hub's deltas count on what it sent, shown or not
+                    self.held.keep(key, all, id: o["plotId"] as? String ?? "") // the hub's deltas count on what it sent, shown or not
                     self.kept2D.picture(key, all.compactMap { $0.name.isEmpty ? nil : $0.name })
                     let f = PlotFrame(key: key, fam: fam, box: box, edge: edge, thick: thick, chunks: all, fresh: fresh, none: "", at: Date())
                     switch self.wanted(key) {
-                    case .some(true): self.frame = f; self.keepFrame()
+                    case .some(true): self.show(f)
                     case .none: self.park(key, nil, f)
                     case .some(false): break
                     }

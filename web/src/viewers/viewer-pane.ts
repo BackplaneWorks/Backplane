@@ -319,11 +319,14 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
   let threadId = "";
   let page = "";
   let watchGen = 0;
+  let forcedWatch = false;
   let watchPending = false;
   let activeKeys = new Set<string>();
   let pendingQueue: PendingFrame[] = [];
   let pendingBytes = 0;
-  let heldChunks = new Map<string, PlotChunk[]>();
+  const heldChunks = new Map<string, { id?: string; chunks: PlotChunk[] }>();
+  const recovering = new Set<string>();
+  let overflow = false;
   const chunkCache = new Map<string, PlotChunk>();
   let filesInfo: ViewerFilesReply = {};
   let mechParts: string[] = [];
@@ -630,6 +633,8 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
       return;
     }
     const gen = ++watchGen;
+    recovering.clear();
+    forcedWatch = false;
     activeKeys.clear();
     heldChunks.clear();
     clearPending();
@@ -667,12 +672,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
           ? rawFile
           : `${root.replace(/\/+$/, "")}/${rawFile.replace(/^\/+/, "")}`;
       watchPending = false;
-      const queued = pendingQueue;
-      clearPending();
-      for (const item of queued) {
-        if (item.kind === "bin") handleBinary(item.buf);
-        else handlePlotNone(item.key, item.none, item.retryable, item.big);
-      }
+      drainPending();
       setBanner(
         history.highlightEdits
           ? `Comparing against ${history.activeRef()?.label || cmp.commit.slice(0, 7)} (edits highlighted)`
@@ -884,7 +884,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
   themeObs.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
 
   // bigKey: a 3D model the hub refused for its size; the card offers "Load it anyway" (kicad.big reads it past the limit)
-  function setOverlay(mode: "none" | "loading" | "empty" | "error", text = "", retryable = false, bigKey = ""): void {
+  function setOverlay(mode: "none" | "loading" | "empty" | "error", text = "", retryable = false, bigKey = "", retry?: () => void): void {
     if (mode === "none") {
       overlayEl.hidden = true;
       overlayEl.replaceChildren();
@@ -903,7 +903,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
       retryBtn.type = "button";
       retryBtn.className = "bp-v-btn is-primary";
       retryBtn.textContent = t("tools.retry", "Retry");
-      retryBtn.addEventListener("click", () => void startWatch(true));
+      retryBtn.addEventListener("click", retry ?? (() => void startWatch(true)));
       card.append(retryBtn);
     }
     if (bigKey) {
@@ -1635,19 +1635,35 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     });
   }
 
+  function drainPending(): void {
+    const queued = pendingQueue, dropped = overflow;
+    clearPending();
+    for (const item of queued) {
+      if (item.kind === "bin") handleBinary(item.buf);
+      else handlePlotNone(item.key, item.none, item.retryable, item.big);
+    }
+    if (dropped) for (const key of activeKeys) {
+      if (/^[015]\|/.test(key)) recoverPlot(key);
+    }
+  }
+
   function clearPending(): void {
     pendingQueue = [];
     pendingBytes = 0;
+    overflow = false;
   }
 
   async function startWatch(force: boolean, legacy = false): Promise<void> {
     if (!threadId || !page) return;
     const gen = ++watchGen;
+    recovering.clear();
+    forcedWatch = force;
     const solidCtor = () => loadSolid3dMod().then(m => m.Solid3DViewer, e => {
       if (gen === watchGen) setOverlay("error", String(e), true);
       return null;
     });
     activeKeys.clear();
+    heldChunks.clear();
     watchPending = false;
     clearPending();
     clearStage();
@@ -1965,12 +1981,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
       if (gen !== watchGen) return;
       activeKeys = new Set(Array.isArray(res.keys) ? res.keys : []);
       watchPending = false;
-      const queued = pendingQueue;
-      clearPending();
-      for (const item of queued) {
-        if (item.kind === "bin") handleBinary(item.buf);
-        else handlePlotNone(item.key, item.none, item.retryable, item.big);
-      }
+      drainPending();
     } catch (err) {
       if (gen !== watchGen) return;
       watchPending = false;
@@ -2003,13 +2014,29 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     setOverlay(retryable ? "error" : "empty", none || "Nothing to display", retryable);
   }
 
+  function recoverPlot(key: string, manual = false): void {
+    if (!activeKeys.has(key)) return;
+    heldChunks.delete(key);
+    setOverlay("error", t("gpui.c.plot.badref", "Invalid geometry reference. Retry to reload this view."),
+      true, "", () => recoverPlot(key, true));
+    if (!manual && recovering.has(key)) return;
+    recovering.add(key);
+    const gen = watchGen;
+    void api.hub.rpc<{ subscribed: boolean }>("viewer.resync", { key }).catch(() => null).then(reply => {
+      // An older hub understands only a forced watch.
+      if (!reply?.subscribed && gen === watchGen && recovering.has(key) && (manual || !forcedWatch)) {
+        void startWatch(true);
+      }
+    });
+  }
+
   function handleBinary(buf: ArrayBuffer): void {
     if (!page) return;
     if (watchPending) {
       if (pendingQueue.length < MAX_PENDING_FRAMES && pendingBytes + buf.byteLength <= MAX_PENDING_BYTES) {
         pendingQueue.push({ kind: "bin", buf });
         pendingBytes += buf.byteLength;
-      }
+      } else overflow = true;
       return;
     }
     const bytes = new Uint8Array(buf);
@@ -2061,9 +2088,12 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
       return;
     }
 
-    const prev = heldChunks.get(key) || [];
-    const frame = decodePlot2DFrame(map, prev, chunkCache);
-    heldChunks.set(key, frame.chunks);
+    if (!Array.isArray(map.cs)) return;
+    const prev = heldChunks.get(typeof map.base === "string" && map.base ? map.base : key);
+    const frame = decodePlot2DFrame(map, prev?.chunks ?? [], chunkCache, prev?.id);
+    if (!frame) { recoverPlot(key); return; }
+    recovering.delete(key);
+    heldChunks.set(key, { id: typeof map.plotId === "string" ? map.plotId : undefined, chunks: frame.chunks });
     setOverlay("none");
     setBanner(frame.note, frame.warn);
 

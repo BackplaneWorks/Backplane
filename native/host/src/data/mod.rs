@@ -2881,7 +2881,7 @@ fn waits_far(v: &Value) -> bool {
     // A command can name a remote project in the draft itself.
     if m == "composer.run" && matches!(crate::session::composer::word_of(s(p, "text")), Some(crate::session::composer::Word::Spawn)) { return true }
     if m == "clone.repos" || m == "clone.signin" { return true } // gh may take seconds: answered later, the socket keeps answering meanwhile
-    machines::is_far(s(p, "thread")) || machines::is_far(s(p, "project")) || matches!(m, "viewer.info" | "viewer.probe" | "viewer.watch")
+    machines::is_far(s(p, "thread")) || machines::is_far(s(p, "project")) || matches!(m, "viewer.info" | "viewer.probe")
 }
 /// A press on Settings' Notifications or Voice page is answered when it is on the disk, and a busy disk takes seconds: it runs beside the socket's loop, so a thread
 /// opened meanwhile does not wait for it. The presses of one connection run one after the other in the order they came (two quick ones on a switch: the last one
@@ -2891,8 +2891,9 @@ fn is_press(m: &str) -> bool { matches!(m, "notify.page.act" | "voice.page.act" 
 const PRESSES: usize = 32;
 /// (id, method, params)
 type Press = (Value, String, Value);
-async fn presses(hub: Arc<Hub>, mut c: Conn, is_browser: bool, mut rx: tokio::sync::mpsc::Receiver<Press>, late: tokio::sync::mpsc::UnboundedSender<Value>) {
+async fn ordered_calls(hub: Arc<Hub>, mut c: Conn, is_browser: bool, mut rx: tokio::sync::mpsc::Receiver<Press>, late: tokio::sync::mpsc::UnboundedSender<Value>) {
     while let Some((id, m, p)) = rx.recv().await {
+        if m.starts_with("viewer.") && late.is_closed() { break }
         // (`answered`: one that panics is answered too, and the next ones run)
         for r in wire::beside::answered(id.clone(), async { vec![rpc_reply(id, call(&hub, &mut c, &m, &p, is_browser).await)] }).await { let _ = late.send(r); }
     }
@@ -3048,6 +3049,9 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
         if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&json!({"t":"info","info":{crate::settings::provider_notice::INFO_KEY:val}}), json_mode)).await? { return Ok(()) }
     }
     let (late_tx, mut late_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    // A watch replaces this connection's subscriptions. Running two in
+    // parallel lets a slow earlier sheet (or stop) overwrite a later tab.
+    let mut watch_tx: Option<tokio::sync::mpsc::Sender<Press>> = None;
     let mut press_tx: Option<tokio::sync::mpsc::Sender<Press>> = None;
     let mut subs = Subs::default(); subs.live.seen = seen;
     let mut grew = hub.paras.grew.subscribe();
@@ -3116,10 +3120,12 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                 }
                 // Opt in per watch. Clients predating this field keep their old frame set.
                 if method == "viewer.watch" { wants_sheets = params["sheets"] == true }
-                if is_press(method) {
-                    let q = press_tx.get_or_insert_with(|| {
+                let watch = matches!(method, "viewer.watch" | "viewer.resync" | "viewer.compare");
+                if watch || is_press(method) {
+                    let lane = if watch { &mut watch_tx } else { &mut press_tx };
+                    let q = lane.get_or_insert_with(|| {
                         let (q, rx) = tokio::sync::mpsc::channel(PRESSES);
-                        tokio::spawn(presses(hub.clone(), conn.asker(), browser.is_some(), rx, late_tx.clone())); q
+                        tokio::spawn(ordered_calls(hub.clone(), conn.asker(), browser.is_some(), rx, late_tx.clone())); q
                     });
                     if q.send((v["id"].clone(), method.to_string(), params.clone())).await.is_ok() { continue }
                 }

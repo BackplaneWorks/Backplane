@@ -1106,7 +1106,7 @@ pub(super) fn plot_pane_inner(cx: &mut Context<Backplane>, light: bool, slot: us
     };
     if !want.is_empty() && !frame.key.is_empty() && frame.key != want && !same_board_mode && !super::histbar::same_file(&vkey, &frame.key, &want) { let el = plot_loading(cx, light, slot, viewer, pv, layers, actions, &say, &load_key, editing, clock); return super::histbar::under(cx, light, pv, &vkey, hb, el) }
     if !frame.none.is_empty() {
-        if editing {
+        if editing && frame.retryable != Some(true) {
             let row = if actions.is_some() { bar(light) } else { div().flex().items_center().gap_2().px_3().py_2() };
             let el = row.child(div().flex_1().min_w_0().text_color(theme::color(light, "dim")).child(trs(&super::histbar::none_words(&frame.none)))).children(actions.map(|a| div().flex().items_center().child(a.controls.close))).into_any_element();
             return super::histbar::under(cx, light, pv, &vkey, hb, el);
@@ -1130,7 +1130,7 @@ pub(super) fn plot_pane_inner(cx: &mut Context<Backplane>, light: bool, slot: us
             super::panestate::retry_btn(cx, light, format!("plot-retry-{slot}"), ready, move |this, cx| {
                 let now = std::time::Instant::now();
                 if !super::panestate::retry_ready(this.screens.plots[0].last_retry, now) { return }
-                let sent = if slot == 0 {
+                let sent = if this.screens.plot.can_resync(&rk) { this.resync_plot(&rk) } else if slot == 0 {
                     super::histbar::retry_watch(this).unwrap_or_else(|| this.tx.try_send(Command::Action("view".into(), "retry".into())).is_ok())
                 } else {
                     this.tx.try_send(Command::Action("view".into(), "retry".into())).is_ok()

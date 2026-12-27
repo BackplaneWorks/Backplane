@@ -345,7 +345,13 @@ pub struct Frame { pub key: String, pub fam: String, pub bbox: [f32; 4], pub edg
 /// The chunks this client holds per source (a delta names its `base` source; a Split watches a schematic and a board at once), the newest frame
 /// (`frame`, the one Board and Schematic draw) and each source's own (`frames`, what a Split's panes draw).
 #[derive(Default)]
-/* i18n-ok: kept in English in the frame; viewer.rs draws it through trs */ pub struct Store { pub sheets: Vec<Sheet>, /** each sheet file's references (Hier.refs), for "C39 is on the sheet ..." */ pub sheet_refs: Vec<(String, Vec<String>)>, held: std::collections::HashMap<String, Vec<Arc<SavedChunk>>>, held_key: String, held_order: VecDeque<String>, hot: VecDeque<(String, Vec<Arc<Chunk>>)>, pub frame: Option<Frame>, pub frames: std::collections::HashMap<String, Frame>, /** `frames`' keys, the newest last (bounded at MAX_FRAMES) */ order: VecDeque<String>, /** source keys currently waiting on a Retry with their start time (cleared only by a frame for that exact key, or after 15 s) */ pub retrying: std::collections::HashMap<String, std::time::Instant> }
+/* i18n-ok: kept in English in the frame; viewer.rs draws it through trs */ pub struct Store {
+    ids: std::collections::HashMap<String, String>,
+    // One automatic request per failed chain. Versioned hubs can resend
+    // an individual source without changing the focused pane or history.
+    recovering: std::collections::HashMap<String, bool>,
+    request_full: Option<String>,
+    pub sheets: Vec<Sheet>, /** each sheet file's references (Hier.refs), for "C39 is on the sheet ..." */ pub sheet_refs: Vec<(String, Vec<String>)>, held: std::collections::HashMap<String, Vec<Arc<SavedChunk>>>, held_key: String, held_order: VecDeque<String>, hot: VecDeque<(String, Vec<Arc<Chunk>>)>, pub frame: Option<Frame>, pub frames: std::collections::HashMap<String, Frame>, /** `frames`' keys, the newest last (bounded at MAX_FRAMES) */ order: VecDeque<String>, /** source keys currently waiting on a Retry with their start time (cleared only by a frame for that exact key, or after 15 s) */ pub retrying: std::collections::HashMap<String, std::time::Instant> }
 
 const MAX_SOURCES: usize = 64;
 const INACTIVE_FRAME_BYTES: usize = 8 << 20;
@@ -367,7 +373,7 @@ fn source_family(key: &str) -> (&str, &str) {
 }
 
 impl Store {
-    pub fn reset(&mut self) { self.held.clear(); self.held_order.clear(); self.hot.clear(); self.held_key.clear(); self.frame = None; self.frames.clear(); self.order.clear(); self.retrying.clear(); }
+    pub fn reset(&mut self) { self.request_full = None; self.ids.clear(); self.recovering.clear(); self.held.clear(); self.held_order.clear(); self.hot.clear(); self.held_key.clear(); self.frame = None; self.frames.clear(); self.order.clear(); self.retrying.clear(); }
     /// Keep `f` as its source's last frame, the oldest other source's let go past MAX_FRAMES (never the frame on show).
     fn keep(&mut self, key: String, f: Frame) {
         self.order.retain(|k| *k != key);
@@ -409,8 +415,8 @@ impl Store {
         true
     }
     /// Drop displayed frames the acknowledged watch set no longer streams.
-    /// Keeps `held` delta bases intact (bounded by `MAX_SOURCES`) because the hub's `watch.rs`
-    /// carries the previous source's chunks as `base` across step/Live switches, and keeps
+    /// Older hubs carry the previous source across step/Live switches. Keep
+    /// their bounded delta bases for compatibility, and keep
     /// `self.frame` when switching between versions of the same file family so stepping does not
     /// blink to "Loading…".
     pub fn retain_keys(&mut self, keys: &[String]) {
@@ -420,6 +426,7 @@ impl Store {
         self.frames.retain(|key, _| keys.contains(key));
         self.order.retain(|key| keys.contains(key));
         self.retrying.retain(|key, _| keys.contains(key));
+        self.recovering.retain(|key, _| keys.contains(key));
         if self.frame.as_ref().is_some_and(|frame| {
             !keys.contains(&frame.key) && {
                 let ff = source_family(&frame.key);
@@ -460,9 +467,11 @@ impl Store {
             false
         });
     }
+    pub(super) fn take_recovery(&mut self) -> Option<String> { self.request_full.take() }
+    pub(super) fn can_resync(&self, key: &str) -> bool { self.recovering.get(key) == Some(&true) }
     pub(super) fn fail(&mut self, key: String, fam: String, why: &str, retryable: Option<bool>) {
         self.retrying.remove(&key);
-        self.held.remove(&key); self.touch_held(&key); if self.held_key == key { self.held_key.clear(); }
+        self.ids.remove(&key); self.held.remove(&key); self.touch_held(&key); if self.held_key == key { self.held_key.clear(); }
         let f = Frame { key: key.clone(), fam, none: why.to_string(), retryable, ..Default::default() };
         if !key.is_empty() { self.keep(key, f.clone()); } else { self.held.clear(); self.held_order.clear(); self.hot.clear(); self.frames.clear(); self.order.clear(); }
         self.frame = Some(f);
@@ -473,6 +482,7 @@ impl Store {
     pub fn frame_for(&self, key: &str) -> Option<&Frame> { self.frames.get(key) }
     /// Apply one plot frame. Err names a frame that cannot be used; the store is then empty, as on the phones.
     pub fn receive(&mut self, bytes: &[u8]) -> Result<(), &'static str> {
+        self.request_full = None;
         /* i18n-ok: kept in English in the frame; viewer.rs draws it through trs */ let Some(mut o) = decode(bytes) else { self.fail(String::new(), String::new(), "The plot from the hub could not be read. Reopen the view to load it again.", Some(true)); return Err("undecodable plot frame") };
         let key = o.get("key").and_then(C::text).unwrap_or("").to_string();
         let fam = o.get("fam").and_then(C::text).filter(|s| !s.is_empty()).unwrap_or(&key).to_string();
@@ -488,7 +498,8 @@ impl Store {
         };
         // `base` names the source this delta is against: held chunks of another source are not what its indexes mean; none named is the last source applied
         let base = o.get("base").and_then(C::text).unwrap_or("");
-        let stale_base = !base.is_empty() && !self.held.contains_key(base);
+        let stale_base = (!base.is_empty() && !self.held.contains_key(base))
+            || o.get("baseId").and_then(C::text).is_some_and(|id| self.ids.get(base).map(String::as_str) != Some(id));
         let mut sources: Vec<Arc<SavedChunk>> = Vec::with_capacity(refs.len());
         let mut to_cache = Vec::new();
         let mut err: Option<(&'static str, &'static str)> = None;
@@ -512,7 +523,12 @@ impl Store {
             }
         }
         if let Some((why, code)) = err {
-            self.fail(key, fam, why, Some(true));
+            let versioned = o.get("plotId").and_then(C::text).is_some();
+            self.fail(key.clone(), fam, why, Some(true));
+            self.recovering.retain(|k, _| self.frames.contains_key(k));
+            if !key.is_empty() && self.recovering.insert(key.clone(), versioned).is_none() {
+                self.request_full = Some(key);
+            }
             return Err(code);
         }
         // Insert newly decoded chunks AFTER resolving all `C::Text(h)` references in this frame so FIFO eviction
@@ -525,6 +541,9 @@ impl Store {
         let four = |k: &str| -> [f32; 4] { match o.get(k) { Some(C::Arr(a)) if a.len() >= 4 => [0, 1, 2, 3].map(|i| a[i].int().unwrap_or(0) as f32), _ => [0.; 4] } };
         let carried = if base.is_empty() { self.held_key.clone() } else { base.to_owned() };
         self.touch_held(&carried);
+        self.recovering.remove(&key);
+        self.ids.retain(|k, _| self.held.contains_key(k));
+        self.ids.insert(key.clone(), o.get("plotId").and_then(C::text).unwrap_or("").to_string());
         self.held.insert(key.clone(), sources); self.held_key = key.clone();
         let f = Frame { key: key.clone(), fam, bbox: four("box"), edge: four("edge"), thick: o.get("thick").and_then(C::int).unwrap_or(1600) as f32, chunks: cs, none: String::new(), retryable: None,
             note: o.get("note").and_then(C::text).unwrap_or("").to_string(), warn: o.get("warn").and_then(C::int).unwrap_or(0) != 0 };
@@ -943,6 +962,30 @@ mod tests {
         }
         assert!(store.frame_for("a").is_none());
         assert_eq!(store.hot.len(), 2);
+    }
+
+    #[test]
+    fn dropped_sheet_update_rejects_an_in_range_index_and_recovers_once() {
+        let mut store = Store::default();
+        let sheet = "1|/p|sheet";
+        let mut full = frame(sheet, &[chunk(3, 0, 1, 20, &[(0,0), (1,1)])], &[None], [0;4]);
+        full[0] += 1; text(&mut full, "plotId"); text(&mut full, "first");
+        store.receive(&full).unwrap();
+        store.receive(&frame("0|/p|", &[], &[], [0;4])).unwrap();
+        let mut delta = frame(sheet, &[], &[Some(0)], [0;4]);
+        delta[0] += 3;
+        for (k, v) in [("base",sheet), ("baseId","dropped"), ("plotId","third")] {
+            text(&mut delta, k); text(&mut delta, v);
+        }
+        for first in [true, false] {
+            assert!(store.receive(&delta).is_err());
+            assert_eq!(store.take_recovery().as_deref(), first.then_some(sheet));
+            assert!(store.can_resync(sheet));
+            assert_eq!(store.frame_for(sheet).unwrap().retryable, Some(true));
+        }
+        store.receive(&full).unwrap();
+        assert!(!store.can_resync(sheet));
+        assert_eq!(store.frame_for(sheet).unwrap().chunks.len(), 1);
     }
 
     static HASH_TEST: Mutex<()> = Mutex::new(());
