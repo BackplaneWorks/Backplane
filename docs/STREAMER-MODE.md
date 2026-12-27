@@ -6,7 +6,7 @@ palette ("Streamer mode"), and the top bar's mark (a click turns it off) switch 
 ## What is hidden
 
 `native/gpui/src/streamer.rs` (`Masker`), a pure function with tests, applied to every string gpui lays out (the vendored gpui's text
-filter, `vendor/gpui/PATCH.md`), to editable fields and the terminal (same length, `*`), and to the KiCad pop-out's window title:
+filter, `native/gpui/vendor/gpui/PATCH.md`), to editable fields and the terminal (same length, `*`), and to the KiCad pop-out's window title:
 
 | What | Drawn |
 |---|---|

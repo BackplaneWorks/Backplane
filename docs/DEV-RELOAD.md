@@ -2,7 +2,7 @@
 
 Run this once, in a terminal, while the app is up:
 
-    scripts/side-by-side-dev.sh watch      # on the integration branch; plain side-by-side.sh watch elsewhere
+    scripts/side-by-side.sh watch
 
 It asks your yes, then stays open. Ctrl-C stops following and leaves the app running.
 

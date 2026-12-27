@@ -1,5 +1,7 @@
 # Embedded Chromium on Linux X11
 
+> This record describes the retired implementation. Its commands do not apply to the current tree.
+
 The native window can embed CEF Chromium in its Browser pane. Agents use
 CDP on the same page. CEF is the default on Linux X11; an explicit Chrome
 choice remains available. When no native window or usable runtime exists,
@@ -76,11 +78,4 @@ this remains a release blocker, with no waiver or Chromium source build.
 This page describes the older X11 child-window host (`tools/cef`). The GPUI client embeds Chromium off-screen on Linux, macOS and Windows
 (docs/browser-gpui-cef.md).
 
-Build a Linux x64 release with `BACKPLANE_CEF_RELEASE=1 scripts/build.sh`,
-then `scripts/package.sh VERSION linux-x64`. The package refuses missing or
-unmatched CEF payloads. AppImage/deb layouts also retain the adjacent runtime.
-`scripts/install-release.sh` serves the public installer and native updater;
-`scripts/cef-runtime.py` validates files before promotion and keeps the previous
-pair for rollback. Local dev deployments retain their optional-runtime policy.
-Bundles include pinned `LICENSE.txt`, the upstream CEF redistribution README,
-and `resources.pak` containing `about:credits`.
+For the current desktop build, see [GPUI and CEF](browser-gpui-cef.md). `scripts/dev-build.sh` tries the `cef` feature by default and retries without it if the build fails.

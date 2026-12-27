@@ -82,7 +82,7 @@ A failure says what failed, that the 0.14 folder is untouched, and offers Retry,
 
 ## Tests
 
-- `cargo test import014`: a long import, from a home written by the generator's large mode (`make-v014-home.py OUT --large P T L`) and slowed by `throttle_ms`, publishes progress at least every 2 s, answers a write and a read within 1 s meanwhile, holds a fold on `/healthz` and ends with the right summary; an import after an update runs by itself once. The fixture home `test/fixtures/v014-home` (written by `test/fixtures/make-v014-home.py`, made-up content in 0.14.1's shapes), copied to a temp folder. The tests cover:
+- `../../scripts/cargo-q test --offline import014` from `native/host`: a long import, from a home written by the generator's large mode (`make-v014-home.py OUT --large P T L`) and slowed by `throttle_ms`, publishes progress at least every 2 s, answers a write and a read within 1 s meanwhile, holds a fold on `/healthz` and ends with the right summary; an import after an update runs by itself once. The fixture home `test/fixtures/v014-home` (written by `test/fixtures/make-v014-home.py`, made-up content in 0.14.1's shapes), copied to a temp folder. The tests cover:
   - what comes across and what stays;
   - no observer sees an imported line;
   - files and profiles are copied, and logins only with keys;
@@ -93,4 +93,3 @@ A failure says what failed, that the 0.14 folder is untouched, and offers Retry,
   - the old home is byte for byte unchanged;
   - 0.14's telemetry choice: Off, On, unset, and a home with its own choice (`the_0_14_telemetry_choice_comes_across_off_on_or_unset`, `an_import_with_0_14_off_is_off_here`).
 - `settings::vault::tests::another_homes_vault_is_read_with_its_own_key`, and `present::onboard` for the step and its words.
-- On a copy of a real 0.14 home, never the home and never committed: `BP_IMPORT_REAL=<read-only copy> cargo test real_home -- --ignored --nocapture`.

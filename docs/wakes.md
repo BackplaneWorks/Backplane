@@ -42,8 +42,4 @@ All four clients use Subs.wakes rows in the Subagents panel. Each says
 “waiting on”, names its kind and target, shows its events and note, and has
 Cancel. The panel counts these as waiting separately from work in progress.
 
-For throwaway tests only, `BACKPLANE_WAKE_TICK_MS` changes the existing tick
-interval (default 60000 ms; zero or invalid values use that default); it affects
-the other minute-tick tasks too.
-`test/tools/wake_e2e.ts` retains the background-work wake checks and then runs
-`wake_subscription_e2e.ts` against a separate throwaway hub and stand-in Claude.
+`native/host/src/agents/tests/wake_gap.rs` checks delivery across a hub restart.

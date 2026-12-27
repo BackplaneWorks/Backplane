@@ -864,14 +864,10 @@ out all). Pure half: `Acct`/`Accts.*` in `src/core/google`, laws
 `google_accts_*`.
 
 Connect Google in Settings signs in with Backplane's shared OAuth client,
-so nobody pastes anything. The client is baked in at build time:
-`scripts/build-js.sh` reads `BACKPLANE_GOOGLE_CLIENT_ID` and
-`BACKPLANE_GOOGLE_CLIENT_SECRET` from its environment (release builds get
-them from the repository's Actions secrets) or from a git-ignored `.env` in
-the checkout or the main checkout into a private prelude of the binary, and
-`src/server/effects/google.js` hands them to `Gs.shared`. The same variables at run time win over the baked
-ones; with neither, `Google.shared` in `src/core/google` is used.
-The shared client asks for Gmail and Calendar (laws `google_shared_*`).
+so nobody pastes anything. `native/host/src/google/store.rs` looks for the pair
+`BACKPLANE_GOOGLE_CLIENT_ID` and `BACKPLANE_GOOGLE_CLIENT_SECRET` at run time,
+then at build time, then in the vault as `google-client-id` and `google-client-secret`.
+The shared client asks for Gmail and Calendar.
 Gmail's scopes are restricted: until Google verifies the client (a yearly
 security assessment), people click past an unverified-app warning and at
 most 100 accounts can sign in. Own client takes a Google Cloud OAuth client

@@ -2,7 +2,7 @@
 
 Backplane keeps named, machine-local subscription profiles, managed in the desktop client under Settings → Agents → Accounts. It does not import existing credentials or change existing default CLI homes. The phone apps have no account picker; the timeline lines below reach them from the hub.
 
-The [pinned upstream research](research/multiple-provider-accounts.md) compares T3 Code commit `9e09926d97824179d97311d1a810c6b5bb60d2d1`, official Codex source commit `78a3185ecba7ca3422f14589aeac97059649f60f`, and Backplane's existing allowance work. T3 has several account mechanisms; this implementation uses independent CLI profiles and Backplane's conversation handoff, rather than shared native-session overlays or managed subscription tokens.
+The upstream research compares T3 Code commit `9e09926d97824179d97311d1a810c6b5bb60d2d1`, official Codex source commit `78a3185ecba7ca3422f14589aeac97059649f60f`, and Backplane's existing allowance work. T3 has several account mechanisms; this implementation uses independent CLI profiles and Backplane's conversation handoff, rather than shared native-session overlays or managed subscription tokens.
 
 ## Login and selection
 
@@ -111,7 +111,6 @@ Primary contracts: [Codex app-server authentication](https://learn.chatgpt.com/d
 
 ## Qualification and integration
 
-Evidence is retained under `build/multi-account/`: guard source/output clearances, exact source maps, normal server/web build receipts, executed /IO/hub/browser logs and desktop/390px screenshots. The fake provider programs never contact a provider or run inference. Test entry points are `test/accounts*_test`, `test/tools/accounts_io_test.cjs`, `accounts_hub_e2e.ts`, `accounts_metadata_e2e.ts`, `accounts_ui_e2e.ts` and the explicit-input frozen-native replay `accounts_native_replay.mjs`. Browser qualification needs the repository browser helper's Playwright dependency (or `BACKPLANE_PLAYWRIGHT_MODULE`) and a local Chromium executable. Build/test work is serialized through Backplane's named locks.
 
 The shared server/client contract offers `accountProfiles: 1` only from updated web views. Existing `ios-v1`/`nativeSidebar: 1` markers do not grant account support. Unsupported named-thread reads retain bounded valid Screen/Out data with a visible error and no commands; provider mutations are refused before enqueue/spawn. The frozen released native bridge was replayed against an actual built-service refusal. Foundation-only actual Screen/Out decoding is qualified separately by the existing native owner, without a new app/archive/TestFlight distribution. The actual captured service draft is empty; a nonempty decoder sentinel is not a new service-level draft guarantee.
 
