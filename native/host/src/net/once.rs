@@ -1,7 +1,7 @@
-//! A request asked twice runs once. The asking hub sends a `/far/rpc` body over `/far/ws` and, when no answer comes within 20 s, the same bytes
-//! again over plain HTTP: the first one may have been lost, or may only be slow. Every body carries a number of its own (`n`, rpc.rs `nonced`),
-//! so the owner knows the second copy: it waits for the first one's answer and gets that. A request that failed for the person and is asked again
-//! by hand has a new number and runs.
+//! A request asked twice runs once. The asking hub sends a `/far/rpc` body over `/far/ws` and, when no answer comes within 20 s or the socket is
+//! found dead before that (net/life.rs), the same bytes again over plain HTTP: the first one may have been lost, or may only be slow. Every body
+//! carries a number of its own (`n`, rpc.rs `nonced`), so the owner knows the second copy: it waits for the first one's answer and gets that. A
+//! request that failed for the person and is asked again by hand has a new number and runs.
 //!
 //! The key is the link, the number and a hash of the body: a number that comes again after a restart or a clock set back never gets another
 //! request's answer. Reads run again and nothing of theirs is kept; what is not known to be a read counts as a change (`reads`). A first copy that
@@ -62,7 +62,7 @@ impl Once {
 
 /// The requests that change nothing here, so that running one again is only work. Each was read; a new one belongs here only when it is one too,
 /// and must when its answer can pass `ANSWER`.
-fn reads(m: &str, p: &Value) -> bool {
+pub(super) fn reads(m: &str, p: &Value) -> bool {
     match m {
         "fs.list" | "fs.find" | "boards.list" | "git.diff" | "git.review" | "files.dir" | "files.get" | "files.git" | "viewer.documents" | "file.piece"
         | "browser.screen" | "browser.download.get" | "stage.has" | "design.sig" | "registry.get" | "bots.list" | "bots.room_image_get"

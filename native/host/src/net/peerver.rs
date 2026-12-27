@@ -14,6 +14,8 @@ use std::{
 pub const PARTS: &str = "wireParts";
 /// This hub types each numbered request once and in order (net/fartype.rs).
 pub const TYPED: &str = "typedOnce";
+/// This hub runs a `/far/rpc` body that comes twice once (net/once.rs).
+pub const ONCE: &str = "once";
 
 /// Peer-to-peer capabilities supported by this hub build.
 pub const PEER_FEATURES: &[&str] = &[
@@ -36,6 +38,7 @@ pub const PEER_FEATURES: &[&str] = &[
     super::peerpack::FEATURE,
     PARTS,
     TYPED,
+    ONCE,
 ];
 
 /// Capabilities a target hub MUST advertise before `home.move` commits any transfer,
