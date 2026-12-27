@@ -104,6 +104,8 @@ fn use_hub(this: &mut Backplane, prev: &str, new_key: &str, ws: &str, token_file
     this.leave_refused_list_on_hub_change(cx);
     if !prev.is_empty() && this.data.is_object() {
         let mut previous = this.data.take();
+        // On the list, before its own picture came, the refused thread is still in the data: coming back would select it again, and Send went to it.
+        if this.selected.is_empty() { previous["thread"] = serde_json::Value::Null; }
         if let Some(thread) = previous.get_mut("thread") {
             super::history::release_pages(thread);
         }

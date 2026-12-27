@@ -824,8 +824,8 @@ impl Backplane {
         if pictures>0 {self.input.update(cx,|i,cx|i.discard_images(pictures,&(1..=pictures).collect::<Vec<_>>(),cx));}
         self.refused_list=Some(screens::drafts::RefusedList::new(&old,&self.input.read(cx).content));
     }
-    /// The picker changes hubs before Using arrives. Failover and return only send Using.
-    /// Consume the fallback once so a later notification leaves new typing alone. Words the person edited stay in the box, as fresh typing does.
+    /// Another hub comes into use (`hubpick::use_hub`: the picker, a failover, a return), before the drafts change files: edited words are saved under the
+    /// refused thread on the hub that is left. What the box shows then is `use_hub`'s.
     fn leave_refused_list_on_hub_change(&mut self, cx: &mut Context<Self>) {
         if self.leave_refused_list(cx) != Some(false) { return; }
         // to_list already saved the original, including its image marks, on the old hub.
