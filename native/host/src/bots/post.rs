@@ -37,9 +37,7 @@ impl Bots {
         let mail = w.setting("mail.on", "off") == "on";
         let mut posted = json!({"$":"RoomPosted","id":mid,"room":room.id,"from":fname,"text":text,"hop":hop,"at":now});
         for (k, v) in &heard.fields { posted[k.as_str()] = v.clone() }
-        let mut delivery = text.to_owned();
-        crate::files::room_images::append(&mut delivery, &self.hub.cfg.home, &room.id, &posted["attachments"]);
-        let mut ev = before; ev.push(posted);
+        let delivery = self.delivery(&room.id, text, &posted["attachments"]);
         let n = note(fname, &room.id, &room.name, &delivery);
         let mut wakes = vec![];
         // the member threads: every one but the sender, batched; the person's post and a mention are urgent
@@ -55,11 +53,18 @@ impl Bots {
                 wakes.push(Wake { bot: b.id.clone(), thread: b.thread.clone(), msg: link_id(from, &format!("m{now}-{seq}.{i}")), text: n.clone(), turn: self.waking.turn(&b.thread) });
             }
         }
+        // whom it wakes, with the id of each one's message: a hub that ends before all are woken finds the rest at its next start (`missed.rs`)
+        if !wakes.is_empty() { posted["wakes"] = wakes.iter().map(|w| json!([w.bot, w.msg])).collect() }
+        let mut ev = before; ev.push(posted);
         // B.Mail.room: with the mailroom on, or the uberbot in the room, the post is also filed once as the room's mail
         let sender = w.mail_sender(from); let ub = w.uber_bot();
         let mut parts = room_parts(&room.members); if !parts.contains(&sender) { parts.insert(0, sender.clone()) }
         let filing = if mail || (!ub.is_empty() && parts.contains(&format!("bot:{ub}"))) { Some((parts, room.name.clone())) } else { None };
         (ev, Pending { wakes, filing, now, sender, room: room.id.clone(), mid: mid.into(), text: delivery, from: from.into(), threads, urgent })
+    }
+    /// A post's text as its members hear it: with the pictures it carries
+    pub(super) fn delivery(&self, room: &str, text: &str, pictures: &Value) -> String {
+        let mut d = text.to_owned(); crate::files::room_images::append(&mut d, &self.hub.cfg.home, room, pictures); d
     }
     /// Log `before` (a new room), the post, and decide who hears it. The world lock stays held by the caller until this returns.
     /// `from` is the sender's thread ("" for the person), `fname` its name as the room shows it, `me` its bot id.

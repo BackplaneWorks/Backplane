@@ -3,14 +3,14 @@ use super::*;
 use std::{collections::HashSet, time::{Duration, Instant}};
 
 /// An inbox whose deliveries can be held, take a time that differs from one to the next, and may post into the room themselves
-#[derive(Default)] struct Door {
-    held: StdMutex<HashSet<String>>, begun: StdMutex<Vec<(String, String)>>, over: StdMutex<Vec<(String, String)>>, uneven: bool,
+#[derive(Default)] pub(super) struct Door {
+    pub(super) held: StdMutex<HashSet<String>>, begun: StdMutex<Vec<(String, String)>>, over: StdMutex<Vec<(String, String)>>, uneven: bool,
     /// the bots that answer the person's post into the room from inside their own waking, and how that went
     answers: StdMutex<HashSet<String>>, answered: StdMutex<Vec<(bool, Duration)>>, bots: std::sync::OnceLock<std::sync::Weak<Bots>>,
 }
 impl Door {
-    fn begun(&self) -> usize { self.begun.lock().unwrap().len() }
-    fn heard(&self, th: &str) -> Vec<String> { self.over.lock().unwrap().iter().filter(|g| g.0 == th).map(|g| g.1.clone()).collect() }
+    pub(super) fn begun(&self) -> usize { self.begun.lock().unwrap().len() }
+    pub(super) fn heard(&self, th: &str) -> Vec<String> { self.over.lock().unwrap().iter().filter(|g| g.0 == th).map(|g| g.1.clone()).collect() }
 }
 impl Inbox for Arc<Door> {
     fn deliver<'a>(&'a self, th: &'a str, _msg: &'a str, text: &'a str, _o: Option<(String, String, String)>) -> Fut<'a, Result<(), String>> {
@@ -33,8 +33,7 @@ impl Inbox for Arc<Door> {
 }
 
 /// A room `r1` of `n` bots; their threads
-async fn room(name: &str, n: usize, door: Door) -> (crate::hub::TestHub, Arc<Bots>, Arc<Door>, Vec<String>) {
-    let home = crate::plat::tmp::dir(&format!("waking-{name}"));
+pub(super) async fn room(name: &str, n: usize, door: Door) -> (crate::hub::TestHub, Arc<Bots>, Arc<Door>, Vec<String>) {
     let mut log = String::new(); let mut members = vec![];
     for i in 0..n {
         log += &format!("{}\n", json!({"$":"ThreadCreated","id":format!("t{i}"),"project":"","title":format!("bot{i}"),"provider":"claude","model":"m","runtime":"full","interaction":"default","branch":"","worktree":"/w","at":1}));
@@ -42,18 +41,24 @@ async fn room(name: &str, n: usize, door: Door) -> (crate::hub::TestHub, Arc<Bot
         members.push(format!("b{i}"));
     }
     log += &format!("{}\n", json!({"$":"RoomSet","id":"r1","name":"lab","members":members.join("\n"),"at":1}));
+    let (hub, bots, door) = open(name, &log, door).await;
+    (hub, bots, door, (0..n).map(|i| format!("t{i}")).collect())
+}
+/// A hub on this log
+pub(super) async fn open(name: &str, log: &str, door: Door) -> (crate::hub::TestHub, Arc<Bots>, Arc<Door>) {
+    let home = crate::plat::tmp::dir(&format!("waking-{name}"));
     std::fs::write(home.join("events.jsonl"), log).unwrap();
     let hub = Hub::start(Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
     let door = Arc::new(door);
     let bots = Bots::start_with(hub.clone(), Arc::new(door.clone())).await;
     let _ = door.bots.set(Arc::downgrade(&bots));
-    (crate::hub::TestHub { hub, _tmp: home }, bots, door, (0..n).map(|i| format!("t{i}")).collect())
+    (crate::hub::TestHub { hub, _tmp: home }, bots, door)
 }
-fn post(hub: &Arc<Hub>, id: &str) -> tokio::task::JoinHandle<Value> {
+pub(super) fn post(hub: &Arc<Hub>, id: &str) -> tokio::task::JoinHandle<Value> {
     let (hub, id) = (hub.clone(), id.to_string());
     tokio::spawn(async move { rpc(&hub, "bots.post", json!({"room":"r1","text":id,"msg":id})).await })
 }
-fn posted(l: &[Value]) -> Vec<String> { l.iter().filter(|e| e["$"] == "RoomPosted").map(|e| e["text"].as_str().unwrap().to_string()).collect() }
+pub(super) fn posted(l: &[Value]) -> Vec<String> { l.iter().filter(|e| e["$"] == "RoomPosted").map(|e| e["text"].as_str().unwrap().to_string()).collect() }
 
 #[tokio::test(flavor = "multi_thread")] async fn every_bot_hears_quick_posts_in_the_order_of_the_log() {
     // two clients post at once, and a later waking is often the shorter one

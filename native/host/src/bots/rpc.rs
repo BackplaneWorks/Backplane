@@ -169,6 +169,8 @@ pub struct Bots { pub hub: Arc<Hub>, tx: Mutex<()>, pub(super) xs: super::xswarm
     pub(super) room_news_cache: std::sync::Mutex<super::tools::NewsCache>,
     /// whose turn it is to wake a bot for a room post, and how many are being woken
     pub(super) waking: super::waking::Waking,
+    /// the posts the last run of the hub did not wake every bot for: their turns are taken, `wake_missed` starts them
+    pub(super) missed: std::sync::Mutex<Vec<super::missed::Missed>>,
     pub(super) context_cache: Arc<std::sync::Mutex<super::mail::tools::ContextCache>>,
     pub(super) told_cache: Arc<std::sync::Mutex<super::ledger::PrefixCache<super::ledger::Told>>>,
     pub(super) board_cache: Arc<std::sync::Mutex<super::ledger::PrefixCache<super::ledger::Item>>>,
@@ -280,6 +282,7 @@ impl Bots {
         let rc = super::recall::Recall::new(&b, Arc::new(super::recall::AgentsWriter(Arc::downgrade(&agents))));
         agents.set_recall(Arc::new(super::recall::Seam(rc.clone()))); agents.add_tools(Arc::new(super::recall::Tools(rc.clone()))); rc.start();
         let cut = agents.cut_at_start(); b.run_recover(&cut).await; b.owner_legacy().await;
+        b.wake_missed(); // now that the agents have their tools
         b
     }
     pub async fn start_with(hub: Arc<Hub>, inbox: Arc<dyn Inbox>) -> Arc<Bots> {
@@ -295,7 +298,7 @@ impl Bots {
         }).await.unwrap_or_default();
         let mut w = w; w.steps.clear(); w.clear_threads_dirty(); // what the start folded was answered when it happened
         let init_seen = w.lines_seen();
-        let b = Arc::new(Bots { hub: hub.clone(), tx: Mutex::new(()), xs: Default::default(), world: RwLock::new(w), world_seen: std::sync::atomic::AtomicUsize::new(init_seen), preloading: Default::default(), preload_done: tokio::sync::Notify::new(), ckpt_in_flight: Default::default(), inflight: Default::default(), #[cfg(test)] preload_calls: Default::default(), inbox, router: Default::default(), last_id: Default::default(), owner_link: Default::default(), owner_busy: Default::default(), done_timer_at: Default::default(), star: Default::default(), threads: Default::default(), mail_lists: Default::default(), far: Default::default(), swarm: Default::default(), recall_on: Default::default(), recall: Default::default(), view_meta_cache: Default::default(), room_news_cache: Default::default(), waking: Default::default(), context_cache: Default::default(), told_cache: Default::default(), board_cache: Default::default(), intents: Default::default(), #[cfg(test)] quiet: Default::default(), #[cfg(test)] world_acquires: Default::default() });
+        let b = Arc::new(Bots { hub: hub.clone(), tx: Mutex::new(()), xs: Default::default(), world: RwLock::new(w), world_seen: std::sync::atomic::AtomicUsize::new(init_seen), preloading: Default::default(), preload_done: tokio::sync::Notify::new(), ckpt_in_flight: Default::default(), inflight: Default::default(), #[cfg(test)] preload_calls: Default::default(), inbox, router: Default::default(), last_id: Default::default(), owner_link: Default::default(), owner_busy: Default::default(), done_timer_at: Default::default(), star: Default::default(), threads: Default::default(), mail_lists: Default::default(), far: Default::default(), swarm: Default::default(), recall_on: Default::default(), recall: Default::default(), view_meta_cache: Default::default(), room_news_cache: Default::default(), waking: Default::default(), missed: Default::default(), context_cache: Default::default(), told_cache: Default::default(), board_cache: Default::default(), intents: Default::default(), #[cfg(test)] quiet: Default::default(), #[cfg(test)] world_acquires: Default::default() });
         super::projindex::register_hub(&hub, &b);
         { let mut g = b.world.write().await; g.ensure_recall_threads_seeded(); g.ensure_private_owners_seeded(); b.refresh_threads(&g, super::world::DIRTY_ALL); }
         { let me = b.clone(); crate::ckpt::register(move |store| {
@@ -325,6 +328,7 @@ impl Bots {
         let _ = b.router.set(Arc::new(super::mail::run::MailRouter(Arc::downgrade(&b))));
         b.swarm_start();
         b.start_after();
+        b.find_missed().await; // before the first request: what was posted earlier is heard earlier
         hub.register_rpc(Arc::new(Rpc(b.clone())));
         hub.register_rpc(Arc::new(super::focus_tools::FocusRpc(b.clone())));
         // the browser driver's wake (a task run asked for, a teach recording finished, or browser hand-back):
