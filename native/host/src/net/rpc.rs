@@ -206,11 +206,14 @@ impl Parts {
                 return frame;
             }
         }
+        // a phone or window that is back takes its terminal over with a read: from here on what it prints is for this client
+        let taking = viewer && m == "machine.term.read";
         let starting_watch = viewer
-            && (matches!(m, "term.open" | "machine.term.new" | "machine.term.signin")
+            && (taking || matches!(m, "term.open" | "machine.term.new" | "machine.term.signin")
                 || ((m == "kicad.watch" || m == "kicad.watch.set")
                     && (p["sources"].as_array().map_or(false, |a| !a.is_empty())
                         || !p["kind"].as_str().unwrap_or("").is_empty())));
+        let mut before = None;
         if starting_watch {
             // Register `watching` BEFORE sending `viewer.call` so frames pushed immediately over `/far/ws`
             // during `kicad.watch` / `term.open` are never dropped as stale before the RPC reply returns.
@@ -219,11 +222,10 @@ impl Parts {
             } else {
                 watching.lock().unwrap().get(&client).filter(|(wl, _)| wl == l).map(|(_, r)| r.clone()).unwrap_or_default()
             };
-            let prev = watching.lock().unwrap().insert(client, (l.to_string(), root));
-            if let Some((old_link, _)) = prev {
-                if old_link != l {
-                    spawn_drop(sync.clone(), hub.clone(), old_link, client);
-                }
+            before = watching.lock().unwrap().insert(client, (l.to_string(), root));
+            // (a read that is refused leaves the client with the machine it looked at)
+            if let Some((old_link, _)) = before.as_ref().filter(|(old, _)| old != l && !taking) {
+                spawn_drop(sync.clone(), hub.clone(), old_link.clone(), client);
             }
         }
         let body = if viewer { json!({"id": 0, "m": "viewer.call", "p": {"sub": client, "m": m, "p": local}}).to_string() } else { json!({"id": 0, "m": m, "p": local}).to_string() };
@@ -240,22 +242,25 @@ impl Parts {
         // a new thread there whose request got no answer is asked once more, under the same number (a link that dropped a request is not a machine that
         // is away); over a second later, or the same bytes signed in the same second would be refused as a replay
         if code == 0 && m == "thread.create" { tokio::time::sleep(std::time::Duration::from_millis(1100)).await; (code, text) = post_numbered(&sync, hub, l, &body).await; }
-        if viewer && (m == "kicad.watch" || m == "kicad.watch.set" || matches!(m, "term.open" | "machine.term.new" | "machine.term.signin")) {
+        if viewer && (m == "kicad.watch" || m == "kicad.watch.set" || taking || matches!(m, "term.open" | "machine.term.new" | "machine.term.signin")) {
             let ok = code == 200 && serde_json::from_str::<Value>(&text).map_or(false, |v| v["ok"] == true);
             if ok && starting_watch {
                 if m == "kicad.watch" || m == "kicad.watch.set" {
                     last_watch.lock().unwrap().insert(client, (l.to_string(), m.to_string(), local.clone()));
                 }
+                if let Some((old, _)) = before.filter(|(old, _)| taking && old != l) { spawn_drop(sync.clone(), hub.clone(), old, client) }
                 if !super::peerws::open(&hub.cfg.home, l) && pulling.lock().unwrap().insert(client) { pull_loop(sync.clone(), hub.clone(), watching.clone(), pulling.clone(), client, l.to_string()); }
             } else if ok {
                 watching.lock().unwrap().remove(&client);
                 last_watch.lock().unwrap().remove(&client);
                 spawn_drop(sync.clone(), hub.clone(), l.to_string(), client);
             } else if starting_watch {
-                // Watch call failed: roll back pre-registered watch if still pointing at `l`.
+                // Watch call failed: roll back pre-registered watch if still pointing at `l` (a read: unless another terminal there is this client's).
+                let asked = local["thread"].as_str().unwrap_or("");
+                let others = taking && self.kept.on(l, false).iter().any(|(c, k)| *c == client && k != asked);
                 let mut w = watching.lock().unwrap();
-                if w.get(&client).is_some_and(|(wl, _)| wl == l) {
-                    w.remove(&client);
+                if !others && w.get(&client).is_some_and(|(wl, _)| wl == l) {
+                    match before.filter(|_| taking) { Some(b) => { w.insert(client, b); } None => { w.remove(&client); } }
                 }
             }
         }
