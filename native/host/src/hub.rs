@@ -1269,6 +1269,7 @@ impl Hub {
         // a person's own successful UI action on an authenticated connection: the day it happened may count as active (settings/telemetry_send.rs)
         let human = |out: &[Value]| if crate::settings::telemetry_send::human_method(m) && out.iter().any(|r| r["t"] == "reply" && r["ok"] == true) { crate::settings::telemetry_send::human() };
         if let Some(handler) = self.rpc_for(m) {
+            if let Some(s) = crate::files::kicad::silent(self, m, p).await { return vec![s.reply(&id, p["thread"].as_str().unwrap_or(""))] }
             let me = self.arc();
             let out = handler.call(&me, &Caller { gen: c.gen.clone(), client: c.client }, &id, m, msg.get("p").unwrap_or(&Value::Null)).await;
             human(&out); return out;

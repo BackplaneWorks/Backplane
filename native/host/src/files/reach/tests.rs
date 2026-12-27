@@ -15,7 +15,7 @@ pub fn held(dir: &str) { if silent(dir) { ASKED.lock().unwrap().push(dir.into())
 pub struct Silence(String);
 pub fn silence(dir: &str) -> Silence { set(|s| s.insert(dir.into())); Silence(dir.into()) }
 impl Drop for Silence { fn drop(&mut self) { set(|s| s.remove(&self.0)); } }
-fn asked(dir: &str) -> usize { ASKED.lock().unwrap().iter().filter(|d| *d == dir).count() }
+pub fn asked(dir: &str) -> usize { ASKED.lock().unwrap().iter().filter(|d| *d == dir).count() }
 
 fn sh(dir: &str, a: &[&str]) { let o = Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.autocrlf=false"]).args(a).current_dir(dir).output().unwrap(); assert!(o.status.success(), "{a:?} {}", String::from_utf8_lossy(&o.stderr)); }
 fn repo(dir: &str) { std::fs::create_dir_all(dir).unwrap(); sh(dir, &["init", "-q", "-b", "main"]); std::fs::write(format!("{dir}/a.txt"), "one\n").unwrap(); sh(dir, &["add", "."]); sh(dir, &["commit", "-qm", "1"]); std::fs::write(format!("{dir}/a.txt"), "two\n").unwrap(); }
