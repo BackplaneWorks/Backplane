@@ -295,6 +295,8 @@ struct DUsageSheet: View {
     @State private var combo: DUsageCombo?
     @State private var busy = false
     @State private var problem = ""
+    /// Why the hub did not take a budget button; stays until the next press (`load` clears only `problem`).
+    @State private var refused = ""
 
     var body: some View {
         NavigationStack {
@@ -310,7 +312,9 @@ struct DUsageSheet: View {
                         onBudgetAction: { action, value in
                             Task {
                                 struct Ok: Decodable {}
-                                let _: Ok? = try? await client.call("thread.budget", ["thread": thread, "action": action, "value": value])
+                                refused = ""
+                                do { let _: Ok = try await client.call("thread.budget", ["thread": thread, "action": action, "value": value]) }
+                                catch { refused = client.conn == .online ? Tr.t(error.localizedDescription) : Tr.t("Not connected to the hub.") }
                                 await load()
                             }
                         }
@@ -335,6 +339,12 @@ struct DUsageSheet: View {
                     Text(Tr.t("No usage data yet.")).dui(14).foregroundStyle(BackplaneDesign.dim)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(BackplaneDesign.background)
+                }
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if !refused.isEmpty {
+                    Text(streamed(refused)).dui(13).foregroundStyle(BackplaneDesign.bad).frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14).padding(.vertical, 8).background(BackplaneDesign.panel).accessibilityIdentifier("usage.refused")
                 }
             }
             .navigationTitle(Tr.t("Usage & Models"))
