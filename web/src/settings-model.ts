@@ -87,16 +87,6 @@ export interface SettingsSearchItem {
   keywords?: string[];
 }
 
-export interface EnterpriseAutolinkStatus {
-  enabled?: boolean;
-  state?: string;
-  machineId?: string;
-  machineName?: string;
-  certExpiresAt?: string;
-  reason?: string;
-  updatedAt?: number;
-}
-
 export interface CloudProgressInput {
   phase?: string;
   step?: number;
@@ -173,108 +163,6 @@ export function formatCloudProgress(cp: CloudProgressInput | null | undefined): 
     isReady,
     isFailed,
   };
-}
-
-export interface RemoteHubStatus {
-  configured?: boolean;
-  status?: string;
-  label?: string;
-  url?: string;
-}
-
-export interface RemoteHubView {
-  text: string;
-  canWake: boolean;
-  isSleeping: boolean;
-}
-
-export function formatRemoteHubStatus(
-  rh: RemoteHubStatus | null | undefined,
-  labels: { cloudVm?: string; online?: string; offline?: string; configured?: string } = {},
-): RemoteHubView | null {
-  if (!rh?.configured) return null;
-  const vm = labels.cloudVm ?? "Cloud VM";
-  const raw = (rh.label ?? "").trim();
-  const label = !raw || /boat/i.test(raw) ? vm : raw;
-  const st = (rh.status ?? "").trim();
-  const isSleeping = st === "sleeping" || st === "stopped";
-  const canWake = isSleeping || st === "down" || st === "offline" || st === "error";
-  const statusText = isSleeping
-    ? "Sleeping — wakes on open"
-    : st === "waking" || st === "starting" || st === "booting"
-      ? "Waking…"
-      : st === "creating"
-        ? "Creating Cloud Hub…"
-        : st === "pairing"
-          ? "Pairing this device…"
-          : st === "up" || st === "online" || st === "running"
-            ? (labels.online ?? "Online")
-            : st === "down" || st === "offline"
-              ? (labels.offline ?? "Offline")
-              : st === "error"
-                ? "Needs attention"
-                : (labels.configured ?? "Configured");
-  return { text: label === vm ? `${vm}: ${statusText}` : `${vm} ${label}: ${statusText}`, canWake, isSleeping };
-}
-
-export interface EnterpriseAutolinkView {
-  text: string;
-  tone: "ok" | "warn" | "bad" | "dim";
-  /** Link (after an unlink) or Reconnect is offered. */
-  canReconnect: boolean;
-  /** The person unlinked this desktop: the button says Link, not Reconnect. */
-  isUnlinked: boolean;
-  canUnlink: boolean;
-}
-
-export interface EnterpriseAutolinkLabels {
-  label?: string;
-  thisDesktop?: string;
-  connected?: string;
-  linking?: string;
-  reconnecting?: string;
-  starting?: string;
-  unlinked?: string;
-  authExpired?: string;
-  error?: string;
-}
-
-/**
- * The desktop hub's own link to the account: its status line and which of Unlink and Link / Reconnect to offer.
- * `null` when the hub does not link itself (`autolink` absent) and when the server does not offer it
- * (`disabled_on_server`): nothing to show, nothing for the person to do.
- */
-export function formatEnterpriseAutolink(
-  al: EnterpriseAutolinkStatus | null | undefined,
-  labels: EnterpriseAutolinkLabels = {},
-): EnterpriseAutolinkView | null {
-  if (!al || al.enabled !== true || al.state === "disabled_on_server") return null;
-  const prefix = labels.label ?? "Desktop hub";
-  const rawName = (al.machineName ?? "").trim();
-  const name = !rawName || rawName.toLowerCase().includes("boat")
-    ? (labels.thisDesktop ?? "This desktop")
-    : rawName;
-  const rawReason = (al.reason ?? "").trim();
-  const reason = rawReason.toLowerCase().includes("boat") ? "" : rawReason;
-  // one line: the prefix, the desktop's name (unless the state is the server's), the state, and the reason where it explains the state
-  // the last three say what can be pressed: Reconnect (or Link), whether that is Link, and Unlink (as the desktop app offers them)
-  const row = (label: string, tone: EnterpriseAutolinkView["tone"], named = true, why = false, canReconnect = false, isUnlinked = false, canUnlink = false): EnterpriseAutolinkView => ({
-    text: `${prefix}: ${named ? `${name} · ` : ""}${label}${why && reason ? ` — ${reason}` : ""}`,
-    tone,
-    canReconnect,
-    isUnlinked,
-    canUnlink,
-  });
-  switch (al.state || "idle") {
-    case "connected": return row(labels.connected ?? "Connected", "ok", true, false, false, false, true);
-    case "linking": return row(labels.linking ?? "Linking…", "dim");
-    case "reconnecting": return row(labels.reconnecting ?? "Reconnecting…", "warn", true, true, true, false, true);
-    case "idle": return row(labels.starting ?? "Starting…", "dim", true, false, true);
-    case "unlinked": return row(labels.unlinked ?? "Unlinked", "dim", true, false, true, true);
-    case "unlinked_by_admin": return row(labels.unlinked ?? "Unlinked", "bad", true, true, false, true);
-    case "auth_expired": return row(labels.authExpired ?? "Sign-in expired", "bad", false);
-    default: return row(labels.error ?? "Link error", "bad", false, true, true);
-  }
 }
 
 export interface SettingsSearchMatch {

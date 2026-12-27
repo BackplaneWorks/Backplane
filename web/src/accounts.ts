@@ -105,6 +105,12 @@ export class AccountsPanel {
     if (this.page && this.up) void this.charts();
   }
 
+  /** Open one account (a swarm member's sign-in leads here). The page may still be loading: that load then reads this account too. */
+  async show(id: string): Promise<void> {
+    if (this.openId !== id) await this.open(id);
+    this.root.querySelector(`[data-testid="account-open-${CSS.escape(id)}"]`)?.scrollIntoView({ block: "center" });
+  }
+
   /** Stop asking the hub (Settings closed). */
   dispose(): void {
     this.up = false;

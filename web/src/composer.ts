@@ -47,6 +47,8 @@ export interface SlashCommand {
   word: string;
   label: string;
   desc: string;
+  /** the hub refuses it to a browser: not offered, and typed by hand the refusal is shown */
+  refused?: boolean;
 }
 
 export interface Completion {

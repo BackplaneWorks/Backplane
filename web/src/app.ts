@@ -23,7 +23,7 @@ import { DESK_LOOK_BEAT_MS, DeskPresenceTracker } from "./desk-presence";
 import type { DeliveryView } from "./delivery-ladder";
 import { renderMemoryConflicts, type MemoryConflictCard } from "./memory-conflicts";
 import { renderSecondMachinePrompt, type SecondMachinePromptView } from "./second-machine";
-import { folderSilent, onLocaleChange, setLocale, t, trs } from "./i18n";
+import { folderSilent, NOT_FOR_BROWSER, onLocaleChange, refusedLine, setLocale, t, trs } from "./i18n";
 import { deleteError, deleteParams, postDeleteParams } from "./message-delete";
 import { isTransientSendError, WebOutbox } from "./outbox";
 import { claimLeft, newPage, SentOnce, withoutLeft } from "./sent-once";
@@ -102,7 +102,7 @@ import { isSolidCraftCad } from "./viewers/files-model";
 import { mountViewerPane } from "./viewers/viewer-lazy";
 
 // What the viewer pane's chunk takes from this one instead of a second copy (build.ts VIEWER_SHARED)
-export { folderSilent, onLocaleChange, t, trs } from "./i18n";
+export { folderSilent, onLocaleChange, refusedLine, t, trs } from "./i18n";
 export { renderMarkdown } from "./md";
 export { editorButton, openEditor } from "./editor";
 export { mediaCopyButton } from "./media-copy";
@@ -484,7 +484,7 @@ function mountApp(): void {
   root.append(topbar, body);
 
   const hub = new HubClient();
-  hub.words = (english) => folderSilent(english) ?? english;
+  hub.words = (english) => english === NOT_FOR_BROWSER ? refusedLine() : folderSilent(english) ?? english;
   let sections: SidebarSection[] | null = null;
   const notifySound = new NotifySoundPlayer();
   notifySound.installUnlockListeners();
@@ -992,6 +992,7 @@ function mountApp(): void {
       if (go.kind !== "call") return;
       const next = needAfter(await hub.rpc(go.method, go.params));
       if (next?.kind === "thread") void openThread(next.id);
+      if (next?.kind === "account") void settings.openAccount(next.id);
       void refreshSections();
       void focusView.refresh();
     },
@@ -1026,11 +1027,6 @@ function mountApp(): void {
         .catch(() => {});
     },
     onOpenSettings: () => settings.open("machines"),
-    onRetryHomeMove: (to: string) => {
-      void hub.rpc("home.move", { to }).catch(() => {
-        settings.open("machines");
-      });
-    },
   }, crewHost);
 
   const chat = new ChatView(centerEl, {
@@ -1137,11 +1133,7 @@ function mountApp(): void {
     },
     onUnansweredAction: (action, value) => {
       if (!selectedThreadId) return;
-      if (action === "again" || action === "thread-again") {
-        void hub.rpc("thread.again", { thread: selectedThreadId, value }).catch(() => {});
-      } else {
-        void hub.rpc("thread.act", { thread: selectedThreadId, action, value }).catch(() => {});
-      }
+      void hub.rpc("thread.act", { thread: selectedThreadId, action, value }).catch(() => {});
     },
     // feature `delete`: the hub deletes and pushes `entry.removed` (the row goes then); a refusal is its sentence
     canDeleteEntries: () => hub.hasFeature("delete"),
@@ -1814,9 +1806,6 @@ function mountApp(): void {
       const res = await hub.rpc<{ rows?: SettingsRow[] }>("devices.page", {});
       return res.rows ?? [];
     },
-    onDevicesAct: async (action, value) => {
-      await hub.rpc("devices.page.act", { action, value });
-    },
     machineSetup: {
       allowed: () => hub.getState() === "connected" && hub.hasFeature("machineSetupOwner"),
       page: () => hub.rpc("machines.setup.page", {}),
@@ -1864,21 +1853,16 @@ function mountApp(): void {
     onMcpPage: async (ui, fields) => hub.rpc("mcp.page", { ui, fields }),
     onMcpAct: async (action, value, ui, fields, extra) => hub.rpc("mcp.page.act", { action, value, ui, fields, ...(extra ?? {}) }),
     hasSkills: () => hub.hasFeature("skillsettings"),
-    onSkillsPage: async (ui, fields) => hub.rpc("skill.page", { ui, fields }),
     hasSandbox: () => hub.hasFeature("sandbox"),
     onSandboxPage: async () => hub.rpc<SandboxPage>("sandbox.page", {}),
     onSandboxAct: sandboxAct,
     onSandboxChanged: () => sandboxBadge.soon(0),
-    onSkillsAct: async (action, value, ui, fields) => hub.rpc("skill.page.act", { action, value, ui, fields }),
     onLoadLimits: async (editors, labs) => hub.rpc("limits.get", {editors, labs, thread:selectedThreadId}),
     onInstallBlood: async version => { await hub.rpc("kicad.blood.install", { version, consent: true }); },
-    onLoadEnterprise: async () => hub.rpc("enterprise", { op: "status" }),
     onAccountsPage: async () => hub.rpc("accounts.page", {}),
     onAccountsUsage: () => (hub.hasFeature("accounts.usage") ? (frame) => hub.rpc("accounts.usage", { frame }) : undefined),
     onAccountView: async (profile) => hub.rpc("account.view", { profile }),
     onAccountAct: async (params) => hub.rpc("account.act", params),
-    onSyncEnterprise: async () => hub.rpc("enterprise", { op: "sync_now" }),
-    onEnterpriseLink: async (link) => hub.rpc("enterprise", { op: link ? "autolink_reconnect" : "autolink_unlink" }),
     onSetLimit: async (key, value) => {
       await hub.rpc("limits.set", { key, value });
     },
@@ -4252,7 +4236,7 @@ function mountPopoutApp(spec: PopoutSpec): void {
   overflowEdges(tabsEl, t("web.popout.tabs", "Viewer pages"), "popout-tabs");
 
   const hub = new HubClient();
-  hub.words = (english) => folderSilent(english) ?? english;
+  hub.words = (english) => english === NOT_FOR_BROWSER ? refusedLine() : folderSilent(english) ?? english;
   // Popouts boot without mountApp and have their own DOM and hub connection.
   const privacy = new StreamerDom(document.body, () => setStreamer(!isStreamerOn()), crumb);
   let popoutIds = emptyIds();

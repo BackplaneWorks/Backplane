@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { bloodRefresh, bloodAction, BUDGET_PRESETS, QUOTA_PRESETS, SETTINGS_GROUPS, SETTINGS_PAGES, filterSettingsNav, canonSettingsPage, formatRemoteHubStatus, isSafeAuthUrl, parseBudgetUsd, parseLocalePref, parseQuotaStopPct, parseThemePref, resolveTheme } from "../src/settings-model";
+import { bloodRefresh, bloodAction, BUDGET_PRESETS, QUOTA_PRESETS, SETTINGS_GROUPS, SETTINGS_PAGES, filterSettingsNav, canonSettingsPage, isSafeAuthUrl, parseBudgetUsd, parseLocalePref, parseQuotaStopPct, parseThemePref, resolveTheme } from "../src/settings-model";
 
 describe("Web Settings model", () => {
   test("KiCad Blood resolves to Labs by name and experimental status", () => {
@@ -83,23 +83,6 @@ describe("Web Settings model", () => {
     expect(parseQuotaStopPct("100").ok).toBe(false);
     expect(parseQuotaStopPct("75.5").ok).toBe(false);
     expect(parseQuotaStopPct("-10").ok).toBe(false);
-  });
-
-  test("formatRemoteHubStatus surfaces sleeping wake-on-open, waking, and strips internal branding", () => {
-    expect(formatRemoteHubStatus(null)).toBeNull();
-    expect(formatRemoteHubStatus({ configured: false })).toBeNull();
-
-    const sleeping = formatRemoteHubStatus({ configured: true, label: "Cloud Hub", status: "sleeping" })!;
-    expect(sleeping.isSleeping).toBe(true);
-    expect(sleeping.canWake).toBe(true);
-    expect(sleeping.text).toContain("Sleeping");
-
-    const waking = formatRemoteHubStatus({ configured: true, label: "Cloud Hub", status: "waking" })!;
-    expect(waking.canWake).toBe(false);
-    expect(waking.text).toContain("Waking");
-
-    const boat = formatRemoteHubStatus({ configured: true, label: "boat-vm", status: "stopped" })!;
-    expect(/boat/i.test(boat.text)).toBe(false);
   });
 
   test("isSafeAuthUrl enforces HTTPS or loopback HTTP and blocks userinfo and control characters", () => {

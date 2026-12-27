@@ -626,7 +626,6 @@ export interface SidebarCallbacks {
   onMoveToMachine?: (threadId: string, targets: Array<{ label: string; value: string; note?: string }>) => void;
   /** Dismiss a failed home move banner (`home.move.dismiss`). */
   onDismissHomeMove?: () => void;
-  onRetryHomeMove?: (to: string) => void;
 }
 
 export interface HomeBannerState {
@@ -1328,17 +1327,14 @@ export class SidebarView {
     dismissBtn.setAttribute("aria-label", label);
     dismissBtn.addEventListener("click", () => this.cb.onDismissHomeMove?.());
     if (st.isError) {
-      const retryTo = home?.moving?.to?.trim() || "";
-      const retryBtn = document.createElement("button");
-      retryBtn.type = "button";
-      retryBtn.className = "bp-side-home-retry";
-      retryBtn.textContent = t("common.retry", "Retry");
-      retryBtn.style.cssText = "background:none;border:none;color:var(--accent,#58a6ff);cursor:pointer;font:inherit;padding:0 4px;flex-shrink:0;";
-      retryBtn.addEventListener("click", () => {
-        if (retryTo && this.cb.onRetryHomeMove) this.cb.onRetryHomeMove(retryTo);
-        else this.cb.onOpenSettings?.();
-      });
-      this.homeBanner.replaceChildren(textEl, retryBtn, dismissBtn);
+      // a browser may not move it (webpolicy.rs `home.move`): the Machines page says where that is done
+      const openBtn = document.createElement("button");
+      openBtn.type = "button";
+      openBtn.className = "bp-side-home-retry";
+      openBtn.textContent = t("web.open.machines", "Open Machines");
+      openBtn.style.cssText = "background:none;border:none;color:var(--accent,#58a6ff);cursor:pointer;font:inherit;padding:0 4px;flex-shrink:0;";
+      openBtn.addEventListener("click", () => this.cb.onOpenSettings?.());
+      this.homeBanner.replaceChildren(textEl, openBtn, dismissBtn);
       return;
     }
     this.homeBanner.replaceChildren(textEl, dismissBtn);

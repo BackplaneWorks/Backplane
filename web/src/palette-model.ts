@@ -205,7 +205,7 @@ export function buildPaletteItems(state: PaletteState, labels: PaletteLabels = D
   // 3. Hub composer commands (`hello.commands`)
   if (cur) {
     for (const cmd of state.commands) {
-      if (!cmd.word) continue;
+      if (!cmd.word || cmd.refused) continue;
       const runDirectly = DIRECT_COMMANDS.has(cmd.word.toLowerCase());
       out.push({
         label: cmd.label ? `${cmd.word} — ${cmd.label}` : cmd.word,

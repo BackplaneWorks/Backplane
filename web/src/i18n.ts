@@ -75,6 +75,13 @@ export function trs(english: string): string {
   return folderSilent(english) ?? english;
 }
 
+/** The hub's answer to a request its browser policy refuses (native/host/src/data/webpolicy.rs). */
+export const NOT_FOR_BROWSER = "not allowed for browser";
+/** What the person reads for it, and where a control would only be refused. */
+export function refusedLine(): string {
+  return t("web.refused", "Not available in a browser. Use the desktop app.");
+}
+
 /** The hub's words for a project's folder that does not answer (its drive is gone), in the person's language; null for any other text. */
 export function folderSilent(english: string): string | null {
   const folder = silentFolder(english);

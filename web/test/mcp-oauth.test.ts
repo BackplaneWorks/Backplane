@@ -115,7 +115,6 @@ describe("Web Settings MCP OAuth UI", () => {
     const actCalls: Array<{ action: string; value: string; extra?: Record<string, string> }> = [];
     const modal = new SettingsModal(root as any, {
       onLoadDevices: async () => [],
-      onDevicesAct: async () => {},
       onLogout: async () => {},
       hasMcp: () => true,
       onMcpPage: async () => currentReply,
