@@ -73,6 +73,15 @@ impl Ends {
     }
     /// The ends themselves, for the view that comes back to this hub.
     pub fn told(&self) -> Vec<&str> { self.0.iter().map(|e| e.value.as_str()).collect() }
+    /// All that waits above a box, by thread: what the session lists, then what the hub is still to be told; not what went.
+    pub fn above(&self, session: &Value) -> Value {
+        let mut all = serde_json::Map::new();
+        for (thread, path) in listed(session).filter(|(_, p)| !self.1.iter().any(|(w, _)| w == p)).chain(self.0.iter().map(|e| (e.thread.as_str(), e.path.as_str()))) {
+            let Some(paths) = all.entry(thread).or_insert_with(|| json!([])).as_array_mut() else { continue };
+            if !paths.iter().any(|p| p == path) { paths.push(json!(path)); }
+        }
+        Value::Object(all)
+    }
     /// What the hub has not confirmed on this connection.
     pub fn open(&self) -> Vec<&str> { self.0.iter().map(|e| e.path.as_str()).collect() }
 }
@@ -131,6 +140,13 @@ mod tests {
         }
         assert!(e.due().is_none() && e.open().is_empty());
         e.waits(&end("/queued"), true); assert!(!e.telling(), "its own turn in the queue is not held up");
+    }
+    #[test] fn what_waits_is_listed_once_by_thread() {
+        let mut e = Ends::default(); assert_eq!(e.above(&json!({})), json!({}));
+        e.waits(&end("/a"), true); e.sent(&end("/new"), 1);
+        let s = json!({"drafts": {"@att:t1": "/b\n/a", "@att:t2": "", "@att:room:r1": "x.png", "t1": "words"}});
+        assert_eq!(e.above(&s), json!({"t1": ["/b", "/a", "/new"], "room:r1": ["x.png"]}));
+        e.went(&["/a".into(), "/b".into()]); assert_eq!(e.above(&s), json!({"t1": ["/new"], "room:r1": ["x.png"]}), "with a message, whatever the hub still lists");
     }
     #[test] fn a_refused_end_is_told_once_more_and_then_given_up() {
         let mut e = Ends::default();

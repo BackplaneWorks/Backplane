@@ -274,15 +274,25 @@ pub struct Attacher {
     scroll: ScrollHandle,
     visible_count: std::cell::Cell<usize>,
     pub target: Option<Target>, pub previews: Previews, pub current: Current, pub batches: Vec<Batch>, pub removing: Vec<String>,
-    /** the message the last one sent from here answers: the hub shows it over the box until it was told */ pub replied: String }
+    /** the message the last one sent from here answers: the hub shows it over the box until it was told */ pub replied: String,
+    /// What waits above every box, by thread (attach_ends.rs `above`), and the files told to a hub again, which may be gone from it by now.
+    pub waiting: Value, pub again: Vec<String> }
 impl Attacher {
-    pub fn new(target: Option<Target>) -> Self { Self { scroll: ScrollHandle::new(), visible_count: Default::default(), target, previews: Previews::default(), current: Arc::default(), batches: vec![], removing: vec![], replied: String::new() } }
+    pub fn new(target: Option<Target>) -> Self { Self { scroll: ScrollHandle::new(), visible_count: Default::default(), target, previews: Previews::default(), current: Arc::default(), batches: vec![], removing: vec![], replied: String::new(), waiting: Value::Null, again: vec![] } }
     pub fn show(&self, thread: &str) { if let Ok(mut c) = self.current.lock() { *c = raw_id(thread).to_string(); } }
     /// The hub will not list the uploaded file `path`: nothing waits for it any longer.
     pub fn give_up(&mut self, path: &str) {
         for b in &self.batches { b.paths.lock().unwrap().retain(|p| p != path); }
         self.batches.retain(Batch::active);
         self.previews.detach(path);
+    }
+    /// The files of `thread` as the hub lists them, while it has not said so itself.
+    pub fn listed(&self, thread: &str) -> Value {
+        Value::Array(self.waiting[raw_id(thread)].as_array().into_iter().flatten().filter_map(Value::as_str).map(chip).collect())
+    }
+    /// These went with a message: they stand above no box, also before the connection's side has said so.
+    pub fn went(&mut self, files: &[String]) {
+        for paths in self.waiting.as_object_mut().into_iter().flat_map(|m| m.values_mut()).filter_map(Value::as_array_mut) { paths.retain(|p| !files.iter().any(|f| p == f.as_str())); }
     }
     /// Whether something can be attached to `thread` now; Err is a sentence for the error line.
     pub fn ready(&self, thread: &str) -> Result<(), String> {
@@ -339,6 +349,23 @@ impl Attacher {
             ComposerEvent::RemoveImages(_) | ComposerEvent::Submit | ComposerEvent::SubmitBack | ComposerEvent::CopyTimeline | ComposerEvent::PopupMove(_) | ComposerEvent::PopupPick | ComposerEvent::SelectAllTimeline | ComposerEvent::Recall(_) => Ok(()),
         }
     }
+}
+
+/// As the hub draws a file in a thread's list (host present/thread.rs `chip`).
+fn chip(path: &str) -> Value {
+    let base = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let label = base.split_once('-').map_or(base, |(_, name)| name);
+    json!({"label": label, "path": path, "image": matches!(ext_of_name(base).as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp"), "url": super::images::uploaded_url(path)})
+}
+/// Whether the hub says that the file is no longer there. One it does not serve (no picture or text) and a hub that does not answer say nothing.
+pub fn gone(t: &Target, path: &str) -> bool {
+    let ask = || -> std::io::Result<Vec<u8>> {
+        let mut s = t.stream()?; s.set_timeouts(Duration::from_secs(10))?;
+        // a byte is enough
+        /* i18n-ok: an HTTP header */ s.write_all(super::images::request(t, &super::images::uploaded_url(path)).replacen("Connection:", "Range: bytes=0-0\r\nConnection:", 1).as_bytes())?;
+        read_response(&mut s)
+    };
+    /* i18n-ok: the hub's answer */ ask().is_ok_and(|r| super::images::split(&r).is_some_and(|(status, body)| status == 404 && body == b"not found"))
 }
 
 /// Keep a full trace or portrait when possible. Crop only past the limits of the tray.
@@ -445,6 +472,27 @@ pub fn chips(cx: &mut Context<Backplane>, light: bool, attacher: &Attacher, imag
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn only_the_hubs_own_word_says_that_a_file_is_gone() {
+        for (status, body, is) in [("404 Not Found", "not found", true), ("404 Not Found", "not an image", false), ("206 Partial Content", "x", false), ("500 Internal Server Error", "not found", false)] { // i18n-ok: test
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let addr = l.local_addr().unwrap().to_string();
+            let srv = std::thread::spawn(move || {
+                let (mut s, _) = l.accept().unwrap(); let mut b = [0u8; 2048]; let n = s.read(&mut b).unwrap_or(0);
+                let _ = write!(s, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()); // i18n-ok: test
+                String::from_utf8_lossy(&b[..n]).into_owned()
+            });
+            assert_eq!(gone(&Target { addr, token: "t".into(), tls: false }, "/a/k1-one two.png"), is, "{status} {body}");
+            let asked = srv.join().unwrap();
+            assert!(asked.starts_with("GET /img?path=/a/k1-one%20two.png HTTP/1.1\r\n") && asked.contains("\r\nRange: bytes=0-0\r\nConnection: close\r\n\r\n"), "{asked}"); // i18n-ok: test
+        }
+        assert!(!gone(&Target { addr: "127.0.0.1:1".into(), token: "t".into(), tls: false }, "/a.png"), "a hub that does not answer says nothing"); // i18n-ok: test
+    }
+    #[test] fn a_loading_threads_files_are_drawn_as_the_hub_draws_them() {
+        let mut a = Attacher::new(None); assert_eq!(a.listed("t1"), json!([]));
+        a.waiting = json!({"t1": ["/a/k1-my-board.png", "/a/k2-notes.pdf"]});
+        assert_eq!(a.listed("h|t1"), json!([{"label": "my-board.png", "path": "/a/k1-my-board.png", "image": true, "url": "/img?path=/a/k1-my-board.png"},
+            {"label": "notes.pdf", "path": "/a/k2-notes.pdf", "image": false, "url": "/img?path=/a/k2-notes.pdf"}]));
+        assert_eq!(a.listed("t2"), json!([]));
+    }
     use core::prelude::v1::test; // gpui::* also exports a `test` macro
     fn uploads(tx: Sender<Command>, t: Target, cap: u64, current: Current) -> Uploads {
         Uploads { tx, t, thread: "t1".into(), cap, current, paths: Default::default(), going: Default::default(), previews: Default::default(), images: Default::default() }
