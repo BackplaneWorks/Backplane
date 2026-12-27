@@ -361,6 +361,7 @@ pub async fn note(hub: &Arc<Hub>, thread: &str, tone: &str, summary: &str) {
 }
 
 #[cfg(test)] mod git_once_tests;
+#[cfg(test)] mod git_warn_tests;
 /// PR #960 on the real handlers (8aa5a45900): every folder route, asked about a thread or project home that does not resolve, answers the one refusal and
 /// schedules nothing; the same routes still work for a thread that does. The handlers are the registered ones, the hub is a real `Hub` on a temp home.
 #[cfg(test)]
