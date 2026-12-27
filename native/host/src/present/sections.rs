@@ -2837,6 +2837,12 @@ struct ProjRowCacheScope {
     sections: crate::state::FastMap<String, CachedProjSection>,
 }
 
+#[cfg(test)]
+fn proj_row_cache() -> &'static std::sync::Mutex<Vec<ProjRowCacheScope>> {
+    thread_local!(static CACHE: &'static std::sync::Mutex<Vec<ProjRowCacheScope>> = Box::leak(Box::default())); // each test has its own: see `other_tests_draw`
+    CACHE.with(|c| *c)
+}
+#[cfg(not(test))]
 fn proj_row_cache() -> &'static std::sync::Mutex<Vec<ProjRowCacheScope>> {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<Vec<ProjRowCacheScope>>> = std::sync::OnceLock::new();
     CACHE.get_or_init(|| std::sync::Mutex::new(Vec::new()))
@@ -3154,6 +3160,12 @@ struct ProjFactsCacheScope {
     rows: crate::state::FastMap<String, std::sync::Arc<CachedProjFacts>>,
 }
 
+#[cfg(test)]
+fn proj_facts_cache() -> &'static std::sync::Mutex<Vec<ProjFactsCacheScope>> {
+    thread_local!(static CACHE: &'static std::sync::Mutex<Vec<ProjFactsCacheScope>> = Box::leak(Box::default())); // each test has its own
+    CACHE.with(|c| *c)
+}
+#[cfg(not(test))]
 fn proj_facts_cache() -> &'static std::sync::Mutex<Vec<ProjFactsCacheScope>> {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<Vec<ProjFactsCacheScope>>> = std::sync::OnceLock::new();
     CACHE.get_or_init(Default::default)
