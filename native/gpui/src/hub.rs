@@ -985,7 +985,7 @@ impl View {
             let (asked, drafts) = tokio::time::timeout(Duration::from_secs(20), server).await.expect("the window asked for no more").unwrap();
             drop(cmd_tx); let _ = sess.await;
             let mut said = Vec::new();
-            while let Ok(e) = ev_rx.try_recv() { match e { Event::Refused(_) => said.push("refused".into()), Event::Compose(th, text) => said.push(format!("{th}: {text}")), _ => {} } } // i18n-ok: test
+            while let Ok(e) = ev_rx.try_recv() { match e { Event::Refused(_) => said.push("refused".into()), Event::Compose(th, text) => said.push(format!("{th}: {text}")), Event::Data("to-list", left) => said.push(format!("list, not {left}")), _ => {} } } // i18n-ok: test
             Refusals { asked, drafts, said }
         })
     }
@@ -1017,6 +1017,7 @@ impl View {
     #[test] fn a_shown_thread_that_is_deleted_gives_way_to_the_list() {
         let r = refusals(vec![Command::Sub(String::new())], 4, |_, id, _| is_gone(id, "t1"));
         assert_eq!(r.asked, [ask("view.update", "t1"), ask("view.open", "t1"), ask("view.open", ""), ask("view.update", "")]);
+        assert_eq!(r.said, ["refused", "list, not \"t1\""]); // i18n-ok: test
     }
     /// A hub that says "not now" three times and then answers: the thread being read stays, what was typed is kept, and nothing is said.
     #[test] fn a_hub_that_cannot_just_now_moves_nobody() {
@@ -1985,6 +1986,8 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                             wait_view.retain(|c|match c {Command::Send(t)=>{texts.push(t.clone());false},Command::Page(_)=>true,Command::Action(a,_)=>["attach-end","answer","flag","link-open"].contains(&a.as_str()),_=>false});
                             if !texts.is_empty() {if !texts.contains(&typed) {texts.push(typed);}texts.retain(|t|!t.trim().is_empty());let text=texts.join("\n\n");
                                 if !text.is_empty() {v.session["drafts"][&id]=json!(text);let _=events.send(Event::Compose(id,text)).await;}}
+                            // the list: no thread is open there (a Send with the refused one still selected emptied the box and went nowhere)
+                            if v.target["kind"]=="recent" {let left=if target["kind"]=="thread" {target["id"].clone()} else {json!("")};let _=events.send(Event::Data("to-list",left)).await;}
                             sink.send(Message::Binary(wire::encode(&request).into())).await?;}}
                         continue;}
                     let mut r:Value=x["result"].take();

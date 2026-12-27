@@ -306,6 +306,7 @@ impl Backplane {
             // the refusal that comes next is the board page's own question, not a press: `page_says` below
             Event::Data(tag,_) if tag=="page-refused" => {self.screens.page_refused=Some(String::new());},
             Event::Data(tag,x) if tag=="folder-waits" => { if self.screens.folder_waits.told(&x) { self.ui_epoch+=1;cx.notify(); } }
+            Event::Data(tag,left) if tag=="to-list" => self.to_list(left.as_str().unwrap_or(""),cx),
             // the hub twice did not take an upload's end: the box is free again, and the person is told
             Event::Data(tag,files) if tag=="files" => { self.screens.attacher.waiting=files;self.files_while_loading(cx); }
             Event::Data(tag,path) if tag=="attach-lost" => { self.screens.attacher.give_up(path.as_str().unwrap_or(""));self.error=crate::i18n::t("upload.failed");self.ui_epoch+=1;cx.notify(); }
@@ -805,6 +806,15 @@ impl Backplane {
         self.screens.images.leave_thread();
         trim_allocator();
         let _=self.tx.try_send(Command::Select(id));self.want_focus=true;cx.notify();
+    }
+    /// The hub refused the thread `left` for good and the window goes to the list ("" : what was refused is no thread): nothing is selected there, so Send starts
+    /// a chat, as on the list always. The words stay in the box, and under the thread left. Another thread pressed meanwhile stays selected.
+    fn to_list(&mut self,left:&str,cx:&mut Context<Self>) {
+        if self.selected.is_empty()||!left.is_empty()&&self.selected!=left {return;}
+        let old=self.selected.clone();
+        let words=screens::drafts::leaving(&self.drafts,&old,&self.input.read(cx).content,self.project_page.is_some());
+        screens::drafts::switch(&mut self.drafts,&old,"",&words);self.screens.drafts.set(&old,&words);
+        self.thread_switch("");self.voice_leave(&old,"",cx);self.selected.clear();
     }
     fn thread_title(&self,raw:&str)->String {
         for project in self.data["projects"].as_array().into_iter().flatten() {
