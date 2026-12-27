@@ -1473,6 +1473,7 @@ impl Backplane {
                             name: format!("{}.png", SHOTS[st.shot]),
                             src: target.cloned().map(|t| (t, st.blob.clone())),
                             shrunk: self.screens.images.shrunk(&st.blob).is_some(),
+                            sent: false,
                         };
                         let copy = save.clone();
                         let key = format!("studio-{}", st.blob);

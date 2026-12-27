@@ -1718,11 +1718,11 @@ fn doc_img(cx: &mut Context<Backplane>, light: bool, img: &Img, key: &str, doc: 
             // the same menu as a message's pictures; Open, Show in folder and Copy path only for a file named by its full path
             let file = if super::linkroute::whole_path(&src) { src.clone() } else { String::new() };
             let file_name = src.rsplit(if file.is_empty() || file.starts_with(['/', '~']) { &['/'][..] } else { &['/', '\\'][..] }).next().unwrap_or("").split(['?', '#']).next().unwrap_or("").to_string();
-            let open = super::images::Shown { img: shown.clone(), name: if file_name.is_empty() { n.clone() } else { file_name }, file, src: doc.target.cloned().map(|t| (t, url.clone())), shrunk };
+            let open = super::images::Shown { img: shown.clone(), name: if file_name.is_empty() { n.clone() } else { file_name }, file, src: doc.target.cloned().map(|t| (t, url.clone())), shrunk, sent: false };
             let open2 = open.clone();
             frame.cursor_pointer()
                 .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| { cx.stop_propagation(); let s = &open2; this.screens.ctx_img = Some(s.img.clone());
-                    this.screens.ctx_save = Some(super::images::Save { img: s.img.clone(), name: s.name.clone(), src: s.src.clone(), shrunk: s.shrunk.is_some() }); this.ctx_open(e.position, super::ctxmenu::image_items(&s.file), cx); }))
+                    this.screens.ctx_save = Some(super::images::Save { img: s.img.clone(), name: s.name.clone(), src: s.src.clone(), shrunk: s.shrunk.is_some(), sent: s.sent }); this.ctx_open(e.position, super::ctxmenu::image_items(&s.file), cx); }))
                 .on_click(cx.listener(move |this, _, window, cx| { match &link { Some(l) => this.open_link(l, cx), None => this.lightbox_open(open.clone(), window, cx) } cx.notify(); }))
                 .child(gpui::img(src_img).id(SharedString::from(format!("dimg-pic-{key}"))).size_full().object_fit(ObjectFit::Contain)
                     .with_fallback(move || div().child(name.clone()).into_any_element())).into_any_element()
@@ -1779,14 +1779,14 @@ fn chat_img(cx: &mut Context<Backplane>, light: bool, img: &Img, key: &str, imgs
             let frame = size.frame().id(id).border_1().border_color(c("line")).cursor_pointer();
             let (shown, link) = (pic.clone(), img.link.clone());
             let src_img = imgs.decoded(&key_in).map_or(ImageSource::Image(pic), ImageSource::Render);
-            let open = super::images::Shown { img: shown, name: file_name, file: String::new(), src: target.cloned().map(|t| (t, url.clone())), shrunk };
+            let open = super::images::Shown { img: shown, name: file_name, file: String::new(), src: target.cloned().map(|t| (t, url.clone())), shrunk, sent: true };
             let open2 = open.clone();
             frame
                 .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
                     let s = &open2;
                     this.screens.ctx_img = Some(s.img.clone());
-                    this.screens.ctx_save = Some(super::images::Save { img: s.img.clone(), name: s.name.clone(), src: s.src.clone(), shrunk: s.shrunk.is_some() });
+                    this.screens.ctx_save = Some(super::images::Save { img: s.img.clone(), name: s.name.clone(), src: s.src.clone(), shrunk: s.shrunk.is_some(), sent: s.sent });
                     this.ctx_open(e.position, super::ctxmenu::image_items(""), cx);
                 }))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1893,8 +1893,8 @@ pub fn images_n(cx: &mut Context<Backplane>, light: bool, list: &Value, key: &st
                 // is drawn whole instead of being cut at the column's edge.
                 let (copy, ipath) = (img.clone(), it["path"].as_str().unwrap_or("").to_string());
                 let mut frame = div().w(px(bw)).max_w_full().flex_none(); frame.style().aspect_ratio = Some(bw / bh.max(1.0));
-                let open = super::images::Shown { img: shown, name: n, file: ipath.clone(), src: target.cloned().map(|t| (t, url.to_string())), shrunk };
-                let save = super::images::Save { img: copy.clone(), name: open.name.clone(), src: open.src.clone(), shrunk: open.shrunk.is_some() };
+                let open = super::images::Shown { img: shown, name: n, file: ipath.clone(), src: target.cloned().map(|t| (t, url.to_string())), shrunk, sent: true };
+                let save = super::images::Save { img: copy.clone(), name: open.name.clone(), src: open.src.clone(), shrunk: open.shrunk.is_some(), sent: open.sent };
                 frame.overflow_hidden().cursor_pointer().on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| { cx.stop_propagation(); this.screens.ctx_img = Some(copy.clone()); this.screens.ctx_save = Some(save.clone()); this.ctx_open(e.position, super::ctxmenu::image_items(&ipath), cx); }))
                     .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| { this.lightbox_open(open.clone(), window, cx); }))
                     .child(gpui::img(imgs.decoded(&key_in).map_or(ImageSource::Image(img), ImageSource::Render)).id(SharedString::from(format!("timg-{key}-{i}"))).size_full().object_fit(ObjectFit::Contain)).into_any_element() }

@@ -563,18 +563,18 @@ impl Images {
         Some(made)
     }
     /// The picture's file, whole: a thread's from the disk (asked about first when it may have changed; as it was when the hub does not
-    /// answer), any other from the hub.
-    fn whole(&self, t: &Target, url: &str) -> Option<Arc<Image>> {
+    /// answer), any other from the hub. `sent`: a thread's picture asks, which stays as this window sent it; a document's is the file of now.
+    fn whole(&self, t: &Target, url: &str, sent: bool) -> Option<Arc<Image>> {
         let key = format!("{}{url}", t.base());
         let Some(held) = self.on_disk(&key).and_then(|b| Some(Arc::new(Image::from_bytes(sniff(&b)?, b)))) else { return fetch(t, url) };
-        if self.settled(&key, url) { return Some(held) }
+        if fixed(url) || sent && self.settled(&key, url) { return Some(held) }
         Some(match ask(t, url, Some(&sha256(&held.bytes))) { Some(Answer::Came(img, true)) => img, _ => held })
     }
     /// The picture as its file is (bytes and format): the copy in hand, or the file again when that one was made smaller (Copy image, Save image as).
     pub fn original(&self, s: &Save) -> Result<Arc<Image>, String> {
         if !s.shrunk { return Ok(s.img.clone()) }
         let (t, url) = s.src.as_ref().ok_or_else(|| crate::i18n::t("gpui.c.image.err.nohub"))?;
-        self.whole(t, url).ok_or_else(|| crate::i18n::t("gpui.c.image.err.unsent"))
+        self.whole(t, url, s.sent).ok_or_else(|| crate::i18n::t("gpui.c.image.err.unsent"))
     }
     /// Write the original to `path`.
     pub fn save_to(&self, s: &Save, path: &std::path::Path) -> Result<(), String> { std::fs::write(path, &self.original(s)?.bytes).map_err(|e| e.to_string()) }
@@ -704,7 +704,7 @@ impl Zoom {
 /// The picture behind a menu's Save image as or the lightbox's: the copy in hand, its name, where the hub serves it, and whether the copy
 /// in hand was made smaller than the file (then the file is fetched again, whole).
 #[derive(Clone)]
-pub struct Save { pub img: Arc<Image>, pub name: String, pub src: Option<(Target, String)>, pub shrunk: bool }
+pub struct Save { pub img: Arc<Image>, pub name: String, pub src: Option<(Target, String)>, pub shrunk: bool, /** A thread's own picture, not a document's or a file's. */ pub sent: bool }
 /// The file name offered: the picture's own name (no folders, nothing a file system refuses), with the extension of its format when it has none.
 pub fn save_name(name: &str, format: ImageFormat) -> String {
     let base: String = name.rsplit(['/', '\\']).next().unwrap_or("").chars().map(|c| if c.is_control() || ":*?\"<>|".contains(c) { '_' } else { c }).collect();
@@ -717,7 +717,7 @@ pub fn save_name(name: &str, format: ImageFormat) -> String {
 /// A picture opened large: the copy in hand, its name, its file on the hub's machine ("" when it is none), where the hub serves it, and its
 /// own size when the copy in hand was made smaller.
 #[derive(Clone)]
-pub struct Shown { pub img: Arc<Image>, pub name: String, pub file: String, pub src: Option<(Target, String)>, pub shrunk: Option<(u32, u32)> }
+pub struct Shown { pub img: Arc<Image>, pub name: String, pub file: String, pub src: Option<(Target, String)>, pub shrunk: Option<(u32, u32)>, /** As `Save::sent`. */ pub sent: bool }
 /// The original, fetched again for a picture kept smaller: the file, and it decoded for painting.
 pub enum Full { None, Loading, Ready(Arc<Image>, Option<Arc<RenderImage>>), Failed }
 /// The lightbox: the picture, its zoom, the area it was last drawn in, a drag in progress, its keyboard focus (and the one to give back),
@@ -745,8 +745,8 @@ impl Lightbox {
     }
     /// What Save image as writes: the original when it is here, else the copy in hand (fetched again whole if that was made smaller).
     pub fn save(&self) -> Save {
-        match &self.full { Full::Ready(i, _) => Save { img: i.clone(), name: self.shown.name.clone(), src: self.shown.src.clone(), shrunk: false },
-            _ => Save { img: self.shown.img.clone(), name: self.shown.name.clone(), src: self.shown.src.clone(), shrunk: self.shown.shrunk.is_some() } }
+        match &self.full { Full::Ready(i, _) => Save { img: i.clone(), name: self.shown.name.clone(), src: self.shown.src.clone(), shrunk: false, sent: self.shown.sent },
+            _ => Save { img: self.shown.img.clone(), name: self.shown.name.clone(), src: self.shown.src.clone(), shrunk: self.shown.shrunk.is_some(), sent: self.shown.sent } }
     }
     /// The best copy to copy to the clipboard.
     pub fn best(&self) -> Arc<Image> { match &self.full { Full::Ready(i, _) => i.clone(), _ => self.shown.img.clone() } }
@@ -760,7 +760,7 @@ impl crate::Backplane {
         if self.screens.lightbox.is_some() { self.lightbox_close(window, cx); }
         let id = LIGHTBOX_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let paint = shown.src.as_ref().and_then(|(_, u)| self.screens.images.decoded(u).or_else(|| self.screens.images.decoded(&shown_key(u))));
-        let again = shown.shrunk.and(shown.src.clone());
+        let (again, sent) = (shown.shrunk.and(shown.src.clone()), shown.sent);
         let focus = cx.focus_handle(); let back = window.focused(cx);
         window.focus(&focus);
         self.screens.lightbox = Some(Lightbox { gallery: Vec::new(), id, shown, paint, full: if again.is_some() { Full::Loading } else { Full::None }, zoom: Zoom::default(),
@@ -771,7 +771,7 @@ impl crate::Backplane {
                 let _ = this.update(cx, |this, cx| if let Some(lb) = this.screens.lightbox.as_mut().filter(|lb| lb.id == id && matches!(lb.full, Full::Loading)) { lb.slow = true; cx.notify(); });
             }).detach();
             let images = self.screens.images.clone();
-            let task = cx.background_executor().spawn(async move { let orig = images.whole(&t, &url)?; let paint = decode_capped(&orig, PAINT_SIDE); Some((orig, paint)) });
+            let task = cx.background_executor().spawn(async move { let orig = images.whole(&t, &url, sent)?; let paint = decode_capped(&orig, PAINT_SIDE); Some((orig, paint)) });
             cx.spawn(async move |this, cx| {
                 let got = task.await;
                 let _ = this.update(cx, |this, cx| { if let Some(lb) = this.screens.lightbox.as_mut().filter(|lb| lb.id == id) { lb.full = got.map_or(Full::Failed, |(o, p)| Full::Ready(o, p)); cx.notify(); } });
@@ -1127,10 +1127,22 @@ mod tests {
         let (a, b, c) = (screenshot(1, 1920, 1200), screenshot(2, 1920, 1200), screenshot(3, 800, 800));
         served.lock().unwrap().files.extend([(mine.to_string(), a.clone()), (may_change.to_string(), b.clone())]);
         let im = Images::default(); for u in [mine, may_change] { arrived(&im, &t, u); }
-        assert_eq!(im.whole(&t, mine).unwrap().bytes, a); assert_eq!(im.whole(&t, may_change).unwrap().bytes, b);
+        assert_eq!(im.whole(&t, mine, true).unwrap().bytes, a); assert_eq!(im.whole(&t, may_change, true).unwrap().bytes, b);
         assert_eq!(served.lock().unwrap().log.iter().filter(|x| x.1 == 200).count(), 2, "sent once");
-        served.lock().unwrap().files.remove(may_change); assert_eq!(im.whole(&t, may_change).unwrap().bytes, b, "the hub has it no more");
-        served.lock().unwrap().files.insert(may_change.into(), c.clone()); assert_eq!(im.whole(&t, may_change).unwrap().bytes, c);
+        served.lock().unwrap().files.remove(may_change); assert_eq!(im.whole(&t, may_change, true).unwrap().bytes, b, "the hub has it no more");
+        served.lock().unwrap().files.insert(may_change.into(), c.clone()); assert_eq!(im.whole(&t, may_change, true).unwrap().bytes, c);
+    }
+    /// An agent changed a file this window had uploaded: the message shows it as it was sent, a document that shows the same address the file of now.
+    #[test] fn only_a_threads_picture_stays_as_it_was_sent() {
+        let served = Arc::new(Mutex::new(Served::default())); let t = small_hub(served.clone());
+        let path = "/a/k-a.png"; let url = uploaded_url(path); let (was, now) = (screenshot(1, 1920, 1200), screenshot(2, 1920, 1200));
+        served.lock().unwrap().files.insert(url.clone(), now.clone());
+        let im = Images::default(); let mut held = None;
+        im.hold("up:0", &Image::from_bytes(ImageFormat::Png, was.clone()), image::load_from_memory(&was).ok(), |h| held = Some(h));
+        im.uploaded(&t, held.unwrap(), path); arrived(&im, &t, &url);
+        assert!(im.whole(&t, &url, true).unwrap().bytes == was); assert!(served.lock().unwrap().log.is_empty(), "nothing asked for");
+        assert!(im.whole(&t, &url, false).unwrap().bytes == now);
+        assert!(im.whole(&t, &url, true).unwrap().bytes == was, "and the message still as it was");
     }
     /// `smaller` gives what the image crate's filter gives, for wide, tall, thin and see-through pictures.
     #[test] fn a_smaller_copy_is_the_image_crates() {
@@ -1180,13 +1192,13 @@ mod tests {
             Slot::Failed => panic!("not fetched: fetch failed"),
         };
         assert_eq!(dims(&kept.bytes), Some((MAX_SIDE, 32)), "kept smaller"); assert_eq!(im.shrunk(url), Some((4096, 64)));
-        let save = Save { img: kept.clone(), name: "big.png".into(), src: Some((t.clone(), url.into())), shrunk: im.shrunk(url).is_some() };
+        let save = Save { img: kept.clone(), name: "big.png".into(), src: Some((t.clone(), url.into())), shrunk: im.shrunk(url).is_some(), sent: true };
         let dir = crate::tmp::dir("img-save");
         let out = dir.join(save_name(&save.name, kept.format)); im.save_to(&save, &out).unwrap();
         assert_eq!(std::fs::read(&out).unwrap(), big, "the file as the hub has it, at 4096 x 64");
         // as it came: no fetch, the bytes in hand
         let before = hits.load(std::sync::atomic::Ordering::SeqCst);
-        let small = Save { img: Arc::new(Image::from_bytes(ImageFormat::Png, vec![1, 2, 3])), name: "s".into(), src: Some((t, url.into())), shrunk: false };
+        let small = Save { img: Arc::new(Image::from_bytes(ImageFormat::Png, vec![1, 2, 3])), name: "s".into(), src: Some((t, url.into())), shrunk: false, sent: true };
         assert_eq!(im.original(&small).unwrap().bytes, vec![1, 2, 3]); assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), before);
         // kept smaller with no hub to ask: refused, never the smaller copy
         assert!(im.original(&Save { src: None, shrunk: true, ..small }).is_err());

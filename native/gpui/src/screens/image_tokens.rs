@@ -24,7 +24,9 @@ impl Batch {
     }
 
     /// Its pictures the hub does not list yet: (the preview's name, the file's name). One removed again, once listed, does not come back.
+    /// None once its uploads are over: a file that was gone or empty when its turn came leaves nothing on its way.
     pub fn going(&self) -> Vec<(String, String)> {
+        if !self.active() { return vec![] }
         let paths = self.paths.lock().unwrap();
         self.going.lock().unwrap().iter().filter(|g| g.path.as_ref().is_none_or(|p| paths.contains(p)))
             .map(|g| (g.path.clone().unwrap_or_else(|| g.id.clone()), g.name.clone())).collect()
