@@ -122,3 +122,24 @@ fn repo(dir: &str) { std::fs::create_dir_all(dir).unwrap(); sh(dir, &["init", "-
     });
     assert!(ended.recv_timeout(Duration::from_secs(20)).is_ok(), "the runtime waits for the folder's work");
 }
+
+/// Whoever sees a request wait is told so when it is a folder that does not answer, once, and that it is over, also when it ends in a refusal. Not for
+/// what else a request waits for, nor in a folder that is known to be silent: that one is refused at once.
+#[tokio::test] async fn a_request_that_waits_for_a_silent_folder_says_so_until_it_is_over() {
+    let t = crate::plat::tmp::dir("silent-told"); let d = t.to_string_lossy().into_owned();
+    let said = Arc::new(Mutex::new(Vec::<bool>::new())); let tell = || { let s = said.clone(); move |on| s.lock().unwrap().push(on) }; let had = || std::mem::take(&mut *said.lock().unwrap());
+    assert_eq!(telling(tell(), async { let there = ask(&d).await; tokio::time::sleep(TOLD + Duration::from_millis(200)).await; there }).await, Ok(true)); assert!(had().is_empty(), "a slow push is no silent folder");
+    let quiet = silence(&d); let t0 = Instant::now();
+    // two looks of one request at once: one word
+    let (a, b) = telling(tell(), async { tokio::join!(ask(&d), async { let r = ask(&d).await; assert_eq!(*said.lock().unwrap().first().unwrap(), true); r }) }).await;
+    assert_eq!((a, b), (Err(Silent(d.clone())), Err(Silent(d.clone())))); assert!(t0.elapsed() >= WAIT); assert_eq!(had(), [true, false]);
+    assert!(telling(tell(), ask(&d)).await.is_err()); assert!(had().is_empty(), "refused at once: nobody waits");
+    // the drive comes back while one waits: the word ends there, and the work that follows is not blamed on the folder
+    drop(quiet); while ask(&d).await.is_err() { tokio::time::sleep(Duration::from_millis(5)).await }
+    let quiet = silence(&d); let after = Arc::new(Mutex::new(None)); let (s, a) = (said.clone(), after.clone());
+    let f = telling(tell(), async { let r = ask(&d).await; *a.lock().unwrap() = Some(s.lock().unwrap().clone()); r });
+    let (r, _) = tokio::join!(f, async { while said.lock().unwrap().is_empty() { tokio::time::sleep(Duration::from_millis(5)).await } drop(quiet); });
+    assert_eq!(r, Ok(true)); assert_eq!(after.lock().unwrap().take().unwrap(), [true, false]);
+    // one that nobody waits for any more takes its word back
+    let quiet = silence(&d); had(); assert!(tokio::time::timeout(Duration::from_millis(900), telling(tell(), ask(&d))).await.is_err()); assert_eq!(had(), [true, false]); drop(quiet);
+}

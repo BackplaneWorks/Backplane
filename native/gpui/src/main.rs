@@ -217,7 +217,7 @@ impl Backplane {
         // told to every window up to 30 times a second while any page moves: it only wakes the fetcher, and the picture that comes draws its own pane
         let quiet=matches!(event,Event::BrowserShot(..));
         let timed=perf::hooked().then(||(event.name(),Instant::now()));
-        if matches!(&event,Event::Error(_))||matches!(&event,Event::Status(s) if s!="Connected"){self.voice_mic_down(cx);} // i18n-ok: protocol status
+        if matches!(&event,Event::Error(_))||matches!(&event,Event::Status(s) if s!="Connected"){self.voice_mic_down(cx);self.screens.folder_waits.lost();} // i18n-ok: protocol status
         if let Some(s)=hub::status_for(&event){
             if self.status=="Connected" { // i18n-ok: protocol status
                 self.lost=Some(Instant::now());
@@ -300,6 +300,7 @@ impl Backplane {
             Event::Answer(id,reply)=>if !screens::projects::answered(self,id,&reply,cx) {screens::improvements::answered(self,id,reply,cx)},
             // the refusal that comes next is the board page's own question, not a press: `page_says` below
             Event::Data(tag,_) if tag=="page-refused" => {self.screens.page_refused=Some(String::new());},
+            Event::Data(tag,x) if tag=="folder-waits" => { if self.screens.folder_waits.told(&x) { self.ui_epoch+=1;cx.notify(); } }
             // the hub twice did not take an upload's end: the box is free again, and the person is told
             Event::Data(tag,files) if tag=="files" => { self.screens.attacher.waiting=files;self.files_while_loading(cx); }
             Event::Data(tag,path) if tag=="attach-lost" => { self.screens.attacher.give_up(path.as_str().unwrap_or(""));self.error=crate::i18n::t("upload.failed");self.ui_epoch+=1;cx.notify(); }

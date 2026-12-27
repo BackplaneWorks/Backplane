@@ -1297,10 +1297,16 @@ impl Hub {
         // a person's own successful UI action on an authenticated connection: the day it happened may count as active (settings/telemetry_send.rs)
         let human = |out: &[Value]| if crate::settings::telemetry_send::human_method(m) && out.iter().any(|r| r["t"] == "reply" && r["ok"] == true) { crate::settings::telemetry_send::human() };
         if let Some(handler) = self.rpc_for(m) {
-            if let Some(s) = crate::files::kicad::silent(self, m, p).await { return vec![s.reply(&id, p["thread"].as_str().unwrap_or(""))] }
-            let me = self.arc();
-            let out = handler.call(&me, &Caller { gen: c.gen.clone(), client: c.client }, &id, m, msg.get("p").unwrap_or(&Value::Null)).await;
-            human(&out); return out;
+            let me = self.arc(); let who = Caller { gen: c.gen.clone(), client: c.client };
+            let f = async {
+                if let Some(s) = crate::files::kicad::silent(self, m, p).await { return vec![s.reply(&id, p["thread"].as_str().unwrap_or(""))] }
+                let out = handler.call(&me, &who, &id, m, p).await;
+                human(&out); out
+            };
+            if c.view_id.is_empty() { return f.await }
+            // a window that waits is told when it is a project's folder that does not answer, and when that is over: it says so beside the press (`id`)
+            let (hub, client, of) = (me.clone(), c.client, json!({"t":"folder.waits","id":id,"m":m,"thread":p["thread"],"project":p["project"]}));
+            return crate::files::reach::telling(move |on| { let mut x = of.clone(); x["on"] = json!(on); if let Err(x) = crate::wire::word(x) { hub.push(client, x); } }, f).await;
         }
         prof_only! { if let Some(r) = crate::devprof::rpc(m, msg.get("p").unwrap_or(&Value::Null), &self.cfg.home) { return vec![json!({"t":"reply","id":id,"ok":true,"result":r})] } }
         // nothing here would ever run the message, nor answer the others: say so, and the person keeps what they typed

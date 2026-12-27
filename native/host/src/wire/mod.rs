@@ -340,9 +340,15 @@ const SLOW: Duration = Duration::from_secs(1);
 /// Every other request's own frames (terminal output, voice, plots) come after its answer, as every client is used to. A request comes on the list
 /// when it can take long and what it sends was read: these two send nothing to who asked but the answer, and tell all windows the editor's state.
 const TELLS: &[&str] = &["editor.kicad.attach", "editor.solidcraft.attach"];
+/// What a request that the loop runs says while it runs (hub.rs `folder.waits`): it goes out at once and not behind the answer, and past nothing but the
+/// frames of `TELLS`' rule, which it is none of.
+type Words = tokio::sync::mpsc::UnboundedSender<Value>;
+tokio::task_local! { static WORDS: Words; }
+/// Err: the request runs beside the connection, or not on one: what it says is queued like any other frame.
+pub fn word(x: Value) -> std::result::Result<(), Value> { match WORDS.try_with(Clone::clone) { Ok(w) => w.send(x).map_err(|e| e.0), Err(_) => Err(x) } }
 /// While a request of this connection runs past `SLOW`: the heartbeat goes out, and with `tells` what is queued, until `done`.
 /// Some(end): the connection is over (the request itself still runs to its end, as before).
-async fn meanwhile<S>(tells: bool, done: &tokio::sync::Notify, tx: &mut S, outbox: &mut hub::Outbox, beat: &mut tokio::time::Interval, enc: impl Fn(&Value) -> Message) -> Option<Result<()>>
+async fn meanwhile<S>(tells: bool, done: &tokio::sync::Notify, tx: &mut S, outbox: &mut hub::Outbox, words: &mut tokio::sync::mpsc::UnboundedReceiver<Value>, beat: &mut tokio::time::Interval, enc: impl Fn(&Value) -> Message) -> Option<Result<()>>
 where S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin {
     tokio::select! { biased; _ = done.notified() => return None, _ = tokio::time::sleep(SLOW) => {} }
     loop {
@@ -350,6 +356,7 @@ where S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Err
             biased;
             _ = done.notified() => return None,
             f = outbox.recv(), if tells => match f { Some(hub::Out::Value(v)) => enc(&v), Some(hub::Out::Raw(b)) => Message::Binary(b.into()), Some(hub::Out::Close) | None => return Some(Ok(())) },
+            Some(x) = words.recv() => enc(&x),
             _ = beat.tick() => enc(&json!({"t":"hb"})),
         };
         if let Err(e) = tx.send(m).await { return Some(Err(e.into())) }
@@ -409,8 +416,10 @@ pub async fn socket_inner(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool, token:
                 let ask = async { match beside.as_mut() { Some(b) => b.request(&hub, &mut conn, &v).await, None => hub.request(&mut conn, &v).await } };
                 let out = if view_request { ask.await } else {
                     let done = tokio::sync::Notify::new(); let tells = v["m"].as_str().is_some_and(|m| TELLS.contains(&m));
-                    let (out, end) = tokio::join!(async { let out = ask.await; done.notify_one(); out }, meanwhile(tells, &done, &mut tx, &mut outbox, &mut beat, enc));
+                    let (say, mut words) = tokio::sync::mpsc::unbounded_channel();
+                    let (out, end) = tokio::join!(async { let out = WORDS.scope(say, ask).await; done.notify_one(); out }, meanwhile(tells, &done, &mut tx, &mut outbox, &mut words, &mut beat, enc));
                     if let Some(end) = end { return end }
+                    while let Ok(x) = words.try_recv() { tx.send(pack(&conn, &x)).await?; }
                     out
                 };
                 for f in out { tx.send(pack(&conn, &f)).await?; }

@@ -35,6 +35,19 @@ fn checks<T>(f: impl FnOnce(&mut HashMap<String, Check>) -> T) -> T { f(CHECKS.l
 struct End(String, watch::Sender<Option<bool>>, bool);
 impl Drop for End { fn drop(&mut self) { checks(|m| m.remove(&self.0)); self.1.send_replace(Some(self.2)); } }
 
+/// How long a request waits for a folder before whoever asked is told: as in `waited`, longer than a folder that is there takes.
+const TOLD: Duration = Duration::from_secs(1);
+fn told_after(_dir: &str) -> Duration { #[cfg(test)] if tests::silent(_dir) { return Duration::from_millis(300) } TOLD }
+/// `waits`: the folders it waits for just now (a request may ask two at once); told with the first and the last.
+struct Tell { waits: std::sync::atomic::AtomicUsize, f: Box<dyn Fn(bool) + Send + Sync> }
+tokio::task_local! { static TELL: Arc<Tell>; }
+/// `f`, a request of somebody who sees it wait: `tell(true)` once it has waited for a folder for a while, and `tell(false)` as soon as it waits for that no
+/// more, however that ends. Nothing else it waits for (a push over a slow line) is ever told so.
+pub async fn telling<F: Future>(tell: impl Fn(bool) + Send + Sync + 'static, f: F) -> F::Output { TELL.scope(Arc::new(Tell { waits: 0.into(), f: Box::new(tell) }), f).await }
+struct Told(Arc<Tell>);
+impl Told { fn new(t: Arc<Tell>) -> Told { if t.waits.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 { (t.f)(true) } Told(t) } }
+impl Drop for Told { fn drop(&mut self) { if self.0.waits.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) == 1 { (self.0.f)(false) } } }
+
 /// Whether `dir` is a folder, or that it does not answer.
 pub async fn ask(dir: &str) -> Result<bool, Silent> { ask_for(dir, WAIT).await }
 /// `ask` for somebody who cannot wait that long (a window's own loop): `Silent` after `most`, while the check goes on.
@@ -42,7 +55,12 @@ pub async fn ask_for(dir: &str, most: Duration) -> Result<bool, Silent> {
     let (mut done, began) = begin(dir);
     let left = most_wait(dir).saturating_sub(began.elapsed()).min(most);
     if left.is_zero() { return Err(Silent(dir.to_string())) }
-    let r = match tokio::time::timeout(left, done.wait_for(Option::is_some)).await { Ok(Ok(v)) => Ok(*v == Some(true)), _ => Err(Silent(dir.to_string())) }; r
+    let until = tokio::time::Instant::now() + left;
+    let _told = match TELL.try_with(Clone::clone) { Err(_) => None, Ok(tell) => {
+        let soon = tokio::time::Instant::now() + told_after(dir).saturating_sub(began.elapsed());
+        if soon >= until || tokio::time::timeout_at(soon, done.wait_for(Option::is_some)).await.is_ok() { None } else { Some(Told::new(tell)) }
+    } };
+    let r = match tokio::time::timeout_at(until, done.wait_for(Option::is_some)).await { Ok(Ok(v)) => Ok(*v == Some(true)), _ => Err(Silent(dir.to_string())) }; r
 }
 /// How long `ask_here` waits for somebody who only wants to show what is known.
 pub const GLANCE: Duration = Duration::from_millis(250);
