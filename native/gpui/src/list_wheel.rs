@@ -1,9 +1,11 @@
-//! The list of the thread, the boards and the rooms (the vendored gpui's `list`) under the wheel: it moves as far as it is turned.
+//! The list of the thread, the boards and the rooms (the vendored gpui's `list`): under the wheel it moves as far as it is turned,
+//! and one that is not full starts at the top where it is asked to.
 //! Tests only: gpui's own tests are not part of the gate.
 #[cfg(test)]
 mod tests {
     use core::prelude::v1::test;
     use gpui::{*, prelude::*};
+    use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
     /// 30 rows of 40 px in a pane of 200 px: the end is at 1000.
     struct Rows(ListState);
@@ -61,6 +63,72 @@ mod tests {
                 window.dispatch_event(wheel(pixels(-10.)), cx); state.splice(0..0, 3); window.dispatch_event(wheel(pixels(-10.)), cx);
                 assert_eq!(at(), 500. + 3. * 40. + 20.);
             }).unwrap();
+            println!("ALL SAID");
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
+
+    /// Rows of these heights in a pane of 100 px with 4 above and below, and where each was drawn last
+    struct Few(ListState, Rc<RefCell<Vec<f32>>>, Rc<RefCell<BTreeMap<usize, Bounds<Pixels>>>>);
+    impl Render for Few {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let (heights, seen) = (self.1.clone(), self.2.clone());
+            list(self.0.clone(), move |ix, _, _| {
+                let seen = seen.clone();
+                canvas(move |bounds, _, _| { seen.borrow_mut().insert(ix, bounds); }, |_, _, _, _| {}).w_full().h(px(heights.borrow()[ix])).into_any_element()
+            }).w(px(100.)).h(px(100.)).py(px(4.))
+        }
+    }
+
+    #[test]
+    fn a_short_list_starts_at_the_top_where_asked_and_still_follows_its_end() {
+        let tmp = crate::tmp::dir("list-short");
+        let o = crate::screens::size_matrix::child("list_wheel::tests::short_in_a_window", &tmp).output().unwrap();
+        assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("ALL SAID"), "{}\n{}", o.status, String::from_utf8_lossy(&o.stderr));
+    }
+
+    #[test]
+    #[ignore = "run by a_short_list_starts_at_the_top_where_asked_and_still_follows_its_end in a home of its own"]
+    fn short_in_a_window() {
+        enable_headless_windows();
+        Application::headless().run(|cx| {
+            for flag in [true, false] {
+                let state = ListState::new(3, ListAlignment::Bottom, px(100.));
+                let state = if flag { state.short_at_top() } else { state };
+                let (heights, seen) = (Rc::new(RefCell::new(vec![20.; 3])), Rc::new(RefCell::new(BTreeMap::new())));
+                let view = Few(state.clone(), heights.clone(), seen.clone());
+                let window = cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| view)).unwrap();
+                cx.update_window(window.into(), |_, window, cx| {
+                    // the first row's top and the last one's end
+                    let draw = |window: &mut Window, cx: &mut App| {
+                        seen.borrow_mut().clear();
+                        window.refresh(); window.draw(cx).clear();
+                        let seen = seen.borrow();
+                        (f32::from(seen.values().next().unwrap().top()), f32::from(seen.values().last().unwrap().bottom()))
+                    };
+
+                    // three rows of 20
+                    let short = if flag { (4., 64.) } else { (36., 96.) };
+                    assert_eq!(draw(window, cx), short, "asked: {flag}");
+
+                    // the wheel does not move them, up or down, and the end is still followed
+                    for y in [30., -30.] {
+                        window.dispatch_event(wheel(pixels(y)), cx);
+                        assert_eq!(draw(window, cx), short, "asked: {flag}, wheel {y}");
+                        assert_eq!(state.logical_scroll_top().item_ix, 3, "asked: {flag}, wheel {y}");
+                    }
+
+                    // one more row, then more than fit: the last one stands at the bottom edge
+                    heights.borrow_mut().push(20.); state.splice(3..3, 1);
+                    assert_eq!(draw(window, cx), if flag { (4., 84.) } else { (16., 96.) }, "asked: {flag}");
+                    heights.borrow_mut().extend([20., 20.]); state.splice(4..4, 2);
+                    assert_eq!(draw(window, cx).1, 96., "asked: {flag}, full");
+
+                    // the last row grows: its end stays at the edge
+                    heights.borrow_mut()[5] = 35.; state.splice(5..6, 1);
+                    assert_eq!(draw(window, cx).1, 96., "asked: {flag}, grown");
+                }).unwrap();
+            }
             println!("ALL SAID");
             cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
         });
