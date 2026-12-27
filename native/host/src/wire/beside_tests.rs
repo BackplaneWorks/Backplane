@@ -16,7 +16,7 @@ impl Fake {
 }
 struct Rpc(Arc<Fake>);
 impl crate::api::RpcHandler for Rpc {
-    fn methods(&self) -> &'static [&'static str] { &["git.act", "git.revert", "git.status", "git.diff", "review.checks", "pdf.page", "thread.new", "files.save", "turn.start"] }
+    fn methods(&self) -> &'static [&'static str] { &["git.act", "git.revert", "git.status", "git.diff", "review.checks", "pdf.page", "thread.new", "files.save", "turn.start", "bots.post", "bots.voice", "swarm.act"] }
     fn call<'a>(&'a self, _: &'a Arc<Hub>, _: &'a crate::api::Caller, id: &'a Value, _: &'a str, p: &'a Value) -> crate::api::Fut<'a, Vec<Value>> {
         Box::pin(async move {
             let (f, n) = (&self.0, id.as_u64().unwrap()); f.note(format!("{n}+"));
@@ -61,6 +61,7 @@ impl T {
     assert_eq!(of(Side), "review.checks onboard.connect");
     assert_eq!(of(Repo), "git.status git.diff git.review history.refs history.resolve history.steps files.git files.list");
     assert_eq!(of(Read), "files.video pdf.page fab.look mgmt.bom.alts mgmt.bom.recheck project.home thread.btw");
+    assert_eq!(of(Post), "bots.post");
     assert!(!LIST.iter().any(|l| always(l.0)));
 }
 #[test] fn only_a_window_that_says_so_and_a_hub_that_may() {
@@ -123,6 +124,40 @@ impl T {
     for _ in 0..30 { if std::path::Path::new(&index).exists() { break } tokio::time::sleep(Duration::from_millis(10)).await }
     t.f.open(1); t.answers(1).await; t.f.open(2); assert_eq!(t.answers(2).await, [1, 2]);
     let log = t.f.log(); assert!(!log.contains("index.lock") && !log.contains("error"), "{log}"); assert!(t.f.at("1-") < t.f.at("2+"), "{log}");
+}
+/// Every member of a room is woken before its post is answered. Only what is about rooms and bots waits for that.
+#[tokio::test] async fn behind_a_post_the_window_goes_on_and_the_next_post_and_a_pause_wait() {
+    let mut t = t("beside-post").await;
+    t.ask(1, "bots.post", json!({"room":"r1","gate":true})).await; t.ask(2, "bots.post", json!({"room":"r2","gate":true})).await; assert!(t.got.is_empty());
+    t.ask(3, "turn.start", json!({"thread":"t1"})).await; t.ask(4, "files.save", json!({})).await; t.ask(5, "bots.voice", json!({})).await; t.ask(6, "git.act", json!({"thread":"t1"})).await;
+    let mut done = t.answers(4).await; done.sort(); assert_eq!(done, [3, 4, 5, 6]); assert!(!t.f.log().contains("2+"), "two posts at once: {}", t.f.log());
+    t.f.open(1); t.held_by(2, 7, "swarm.act", json!({"room":"r1","action":"pause"})).await;
+    let got = t.answers(7).await; assert_eq!(got[4..], [1, 2, 7]); assert!(t.f.at("1-") < t.f.at("2+"), "{}", t.f.log());
+}
+/// As in the loop, which ran a request to its end whatever became of the window.
+#[tokio::test] async fn a_window_that_closes_does_not_end_the_waking() {
+    let mut t = t("beside-post-closed").await;
+    t.ask(1, "bots.post", json!({"room":"r1","gate":true})).await; t.ask(2, "bots.post", json!({"room":"r1"})).await;
+    t.hub.detach(t.c.client); drop(t.b); t.f.open(1);
+    for _ in 0..3000 { if t.f.log().contains("2-") { break } tokio::time::sleep(Duration::from_millis(10)).await }
+    assert_eq!(t.f.log(), "1+ 1- 2+ 2-");
+}
+/// Over a real connection: what is there for the window comes while the members of the room it posted to are still being woken.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn news_comes_while_a_rooms_members_are_woken() {
+    let t = t("beside-post-news").await; let known = t.hub.clients();
+    let (ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{}/ws?view=1&mobile=1&enc=cbor&token=tok&late=1", t.port)).await.unwrap(); let (mut tx, mut rx) = ws.split();
+    let me = loop { if let Some(c) = t.hub.clients().into_iter().find(|c| !known.contains(c)) { break c } tokio::time::sleep(Duration::from_millis(5)).await };
+    tx.send(Message::Binary(cbor::encode(&json!({"id":1,"m":"bots.post","p":{"room":"r1","gate":true}})).into())).await.unwrap();
+    for _ in 0..3000 { if t.f.log().contains("1+") { break } tokio::time::sleep(Duration::from_millis(10)).await } t.f.at("1+");
+    assert!(t.hub.push(me, json!({"t":"chat","n":1})));
+    for want in ["chat", "reply"] {
+        loop {
+            let m = tokio::time::timeout(Duration::from_secs(30), rx.next()).await.unwrap_or_else(|_| panic!("no {want}")).expect("the hub ended the connection").unwrap();
+            let Message::Binary(b) = m else { continue }; let v = cbor::decode(&b).unwrap();
+            if v["t"] == want { break } assert!(v["t"] != "reply", "answered before every member was woken: {v}");
+        }
+        t.f.open(1);
+    }
 }
 /// A window on a slow line: 20 late answers of 1 MB and chat meanwhile. It is never dropped, and gets every answer once, in the order asked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_window_that_reads_slowly_keeps_its_connection_and_its_answers() {

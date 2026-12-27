@@ -23,6 +23,8 @@ enum Kind {
     Side,
     /// Writes the project's files or its repository.
     Write,
+    /// A post to a room: answered when every member has been woken, one after the other. Only what is about rooms and bots waits for it (`of_rooms`).
+    Post,
 }
 use Kind::*;
 const LIST: &[(&str, Kind)] = &[
@@ -33,16 +35,22 @@ const LIST: &[(&str, Kind)] = &[
     ("files.video", Read), ("pdf.page", Read), ("fab.look", Read), ("mgmt.bom.alts", Read), ("mgmt.bom.recheck", Read),
     ("project.home", Read), // the window only reads with it; its `op: "intent"` writes the goal and notes, and no window sends that
     ("thread.btw", Read), // a side question: no turn sees it and nothing is logged
+    ("bots.post", Post),
 ];
+/// What must not overtake the waking after a post: the next post, a pause, a stop, a member or a room that goes. Voice and a bot's browser have nothing to do with it.
+fn of_rooms(m: &str) -> bool { ["bots.", "swarm.", "room."].iter().any(|p| m.starts_with(p)) && !matches!(m, "bots.voice" | "bots.browser") }
 /// Keys and what the window shows wait for nothing.
 fn always(m: &str) -> bool { m.starts_with("view.") || m.starts_with("term.") || matches!(m, "" | "ping" | "load.ping" | "machine.term.write" | "machine.term.resize") }
-/// Whether a request (None: one the loop runs) waits for the end of an unfinished one asked before it. `apart`: they name two threads, or two projects.
+/// Whether a request (None: one the loop runs) waits for the end of an unfinished one asked before it. `same`: the same method (behind a post: one
+/// `of_rooms`); `apart`: they name two threads, or two projects.
 fn waits(new: Option<Kind>, old: Kind, same: bool, apart: bool) -> bool {
+    if old == Post { return same }
     match new {
         None => !apart && matches!(old, Side | Write),
         // git takes the index of a folder, and two threads or projects may share one
         Some(Write) => matches!(old, Write | Repo) || !apart,
         Some(Repo) => old == Write || !apart && same,
+        Some(Post) => !apart && matches!(old, Side | Write), // as in the loop
         Some(_) => !apart && (same || old == Write),
     }
 }
@@ -106,7 +114,7 @@ impl Beside {
         if listed.is_none() && always(m) { return hub.request(c, v).await }
         self.open.retain(|o| o.net.has_changed().is_ok());
         let (mut before, mut reads) = (vec![], vec![]); let kind = listed.map(|l| l.1);
-        for o in self.open.iter().filter(|o| waits(kind, o.kind, o.m == m, o.apart(thread, project))) {
+        for o in self.open.iter().filter(|o| waits(kind, o.kind, if o.kind == Post { of_rooms(m) } else { o.m == m }, o.apart(thread, project))) {
             if kind == Some(Write) && matches!(o.kind, Read | Repo) { reads.push((o.m, o.end.clone())) } else { before.push(o.end.clone()) }
         }
         let Some((m, kind)) = listed else {
