@@ -39,18 +39,32 @@ impl Drop for End { fn drop(&mut self) { checks(|m| m.remove(&self.0)); self.1.s
 pub async fn ask(dir: &str) -> Result<bool, Silent> { ask_for(dir, WAIT).await }
 /// `ask` for somebody who cannot wait that long (a window's own loop): `Silent` after `most`, while the check goes on.
 pub async fn ask_for(dir: &str, most: Duration) -> Result<bool, Silent> {
-    #[cfg(not(test))] let wait = WAIT;
-    #[cfg(test)] let wait = if tests::silent(dir) { tests::WAIT } else { WAIT };
-    let (mut done, began, mine) = checks(|m| {
+    let (mut done, began) = begin(dir);
+    let left = most_wait(dir).saturating_sub(began.elapsed()).min(most);
+    if left.is_zero() { return Err(Silent(dir.to_string())) }
+    let r = match tokio::time::timeout(left, done.wait_for(Option::is_some)).await { Ok(Ok(v)) => Ok(*v == Some(true)), _ => Err(Silent(dir.to_string())) }; r
+}
+/// `ask` on a thread that may wait and has no runtime to wait with (a window's press, present/offdisk.rs): `Silent` once the folder has been waited for
+/// for `most`, whoever began it.
+pub fn ask_here(dir: &str, most: Duration) -> Result<bool, Silent> {
+    let (done, began) = begin(dir); let most = most_wait(dir).min(most);
+    loop {
+        if let Some(there) = *done.borrow() { return Ok(there) }
+        let took = began.elapsed(); if took >= most { return Err(Silent(dir.to_string())) }
+        std::thread::sleep(if took < Duration::from_millis(2) { Duration::from_micros(50) } else { Duration::from_millis(2) });
+    }
+}
+fn most_wait(_dir: &str) -> Duration { #[cfg(test)] if tests::silent(_dir) { return tests::WAIT } WAIT }
+/// The check of `dir` that is under way, or a new one.
+fn begin(dir: &str) -> (watch::Receiver<Option<bool>>, Instant) {
+    let (done, began, mine) = checks(|m| {
         if let Some(c) = m.get(dir) { return (c.done.clone(), c.began, None) }
         let ((tx, done), began) = (watch::channel(None), Instant::now());
         m.insert(dir.to_string(), Check { done: done.clone(), began }); (done, began, Some(End(dir.to_string(), tx, true)))
     });
     // a thread of its own and not one of tokio's: the hub waits for those when it ends, and this one may never come back
     if let Some(mut end) = mine { let _ = std::thread::Builder::new().name("folder".into()).stack_size(128 << 10).spawn(move || { #[cfg(test)] tests::held(&end.0); end.2 = Path::new(&end.0).is_dir(); }); }
-    let left = wait.saturating_sub(began.elapsed()).min(most);
-    if left.is_zero() { return Err(Silent(dir.to_string())) }
-    let r = match tokio::time::timeout(left, done.wait_for(Option::is_some)).await { Ok(Ok(v)) => Ok(*v == Some(true)), _ => Err(Silent(dir.to_string())) }; r
+    (done, began)
 }
 /// That `dir` is being waited for, longer than a folder that is there takes. Starts no check and waits for none.
 pub fn waited(dir: &str) -> Option<Silent> { checks(|m| m.get(dir).is_some_and(|c| c.began.elapsed() > Duration::from_secs(1))).then(|| Silent(dir.to_string())) }

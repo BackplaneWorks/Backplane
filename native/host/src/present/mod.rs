@@ -16,6 +16,8 @@ pub mod layout_fit;
 pub mod rail;
 pub mod identity_context;
 pub mod viewer;
+pub mod offdisk;
+#[cfg(test)] mod silent_window_tests;
 pub mod settings;
 pub mod onboard;
 pub mod onboard_alwayson;

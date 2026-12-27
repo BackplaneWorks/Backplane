@@ -103,8 +103,11 @@ impl Watch {
     }
 
     /// One poll: the folders whose listing differs from what was last drawn or seen (their signature is replaced, so each change is reported once), expired ones dropped.
-    fn poll(&self) -> usize {
-        let due: Vec<(Key, u64, Option<Kept>)> = { let mut w = self.folders.lock().unwrap(); w.retain(|_, f| f.drawn.elapsed() < KEEP); let now = Instant::now(); w.iter_mut().filter(|(_, f)| f.rest_until.is_none_or(|t| t <= now)).map(|(k, f)| (k.clone(), f.sig, f.kept.take())).collect() };
+    #[cfg(test)] fn poll(&self) -> usize { self.roots().iter().map(|r| self.poll_root(r)).sum() }
+    /// The projects with a folder on show.
+    fn roots(&self) -> std::collections::BTreeSet<String> { let mut w = self.folders.lock().unwrap(); w.retain(|_, f| f.drawn.elapsed() < KEEP); w.keys().map(|(r, _)| r.clone()).collect() }
+    fn poll_root(&self, root: &str) -> usize {
+        let due: Vec<(Key, u64, Option<Kept>)> = { let mut w = self.folders.lock().unwrap(); let now = Instant::now(); w.iter_mut().filter(|((r, _), f)| r == root && f.rest_until.is_none_or(|t| t <= now)).map(|(k, f)| (k.clone(), f.sig, f.kept.take())).collect() };
         let mut changed = 0;
         for (key, sig, kept) in due {
             let began = Instant::now();
@@ -153,13 +156,25 @@ fn rest_after(took: Duration, slow: Duration) -> Option<Duration> { (took > slow
 
 pub fn start(hub: Arc<Hub>) {
     tokio::spawn(async move {
+        // the looks that take long, each with its beginning and whether the views were told: a project's folder that does not answer holds up no other's,
+        // and is not looked at a second time meanwhile
+        let mut late: HashMap<String, (tokio::task::JoinHandle<usize>, Instant, bool)> = HashMap::new();
         loop {
             while let Some(wake) = WATCHED.idle() { wake.await; }
             let mut tick = tokio::time::interval(Duration::from_millis(400));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 tick.tick().await;
-                if tokio::task::spawn_blocking(|| WATCHED.poll()).await.unwrap_or(0) > 0 { hub.bump_views(); }
+                for r in WATCHED.roots() { late.entry(r.clone()).or_insert_with(|| (tokio::task::spawn_blocking(move || WATCHED.poll_root(&r)), Instant::now(), false)); }
+                let until = tokio::time::Instant::now() + SLOW; let mut changed = 0;
+                for (r, (mut look, began, told)) in std::mem::take(&mut late) {
+                    match tokio::time::timeout_at(until, &mut look).await {
+                        Ok(n) => changed += n.unwrap_or(0),
+                        // (the page is drawn again, and says that its folder does not answer: present/offdisk.rs)
+                        Err(_) => { let say = !told && began.elapsed() > Duration::from_secs(1); if say { changed += 1; } late.insert(r, (look, began, told || say)); }
+                    }
+                }
+                if changed > 0 { hub.bump_views(); }
                 if WATCHED.folders.lock().unwrap().is_empty() { break }
             }
         }
