@@ -596,7 +596,8 @@ pub(crate) fn folder_gone_cached(root: &str, nonblocking: bool) -> bool {
         }
         return stale_val.unwrap_or(false);
     }
-    let gone = !std::path::Path::new(root).is_dir();
+    // a folder that does not answer (its drive is gone) keeps what was last known of it: the list of projects, and with it a phone's or the web page's whole line, does not wait for it
+    let gone = match crate::files::reach::ask_here(root, crate::files::reach::GLANCE) { Ok(there) => !there, Err(_) => return stale_val.unwrap_or(false) };
     let mut cache = FOLDER_GONE_CACHE.lock().unwrap();
     if cache.len() >= FOLDER_GONE_CACHE_CAP && !cache.contains_key(root) {
         cache.clear();
