@@ -79,6 +79,13 @@ fn kills_by_name(line: &str) -> bool {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// Links to build folders on the data drive: one whose folder was removed gets it again, and the janitor spares a worktree whose only link is target-wincheck.
+#[cfg(target_os = "linux")]
+#[test] fn a_target_link_leads_somewhere() {
+    let o = Command::new("bash").arg(root().join("test/target-link.sh")).output().unwrap();
+    assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+}
+
 /// The disk janitor (scripts/worktree-gc.sh; Nov 11: 157 GB of ~/.cache/bp-tmp and 137 GB of finished lanes' target/ dirs filled the disk): landed worktrees go, idle
 /// build dirs and temp entries go, sccache is trimmed to its cap, and nothing a process holds, nothing unlanded and nothing fresh is touched.
 /// Linux-only: scripts/worktree-gc.sh relies on /proc, flock, ionice, and GNU find/du/rm/touch.

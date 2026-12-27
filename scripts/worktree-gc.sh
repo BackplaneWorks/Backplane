@@ -86,7 +86,7 @@ since() { if [ "$CT" = 1 ]; then echo "( -mmin -$1 -o -cmin -$1 )"; else echo "-
 recent() { local p=(); [ "${3:-}" = all ] || p=(-mindepth 1 -name target -prune -o); [ -n "$(find "$1" -xdev "${p[@]}" $(since "$2") -print -quit 2>/dev/null)" ]; }
 landed() { git -C "$REPO" merge-base --is-ancestor "refs/heads/$1" "$UP" 2>/dev/null && [ "$(git -C "$REPO" reflog show --format=%H "refs/heads/$1" -- 2>/dev/null | wc -l)" -gt 1 ]; }
 # a worktree's target dirs: real ones, and the data drive's dirs its links point at (lib-bptmp.sh bp_target_link)
-targets() { local t r; for t in "$1"/target "$1"/native/*/target "$1"/native/*/target-guard; do
+targets() { local t r; for t in "$1"/target "$1"/native/*/target "$1"/native/*/target-guard "$1"/native/*/target-wincheck; do
   if [ -L "$t" ]; then r=$(readlink -f "$t"); case "$r" in "$BP_DATA"/target/*) [ -d "$r" ] && echo "$r";; esac; elif [ -d "$t" ]; then echo "$t"; fi; done; }
 
 # Worktrees: path, branch (empty when detached), locked
@@ -113,10 +113,11 @@ while IFS=$'\t' read -r w ref locked; do
 done < "$HELD.wt"
 rm -f "$HELD.wt"
 
-# the data drive's worktree target dirs whose worktree is gone (removed with its link): idle --merged-minutes and held by nothing
+# the data drive's worktree target dirs whose worktree is gone (removed with its link): idle --merged-minutes and held by nothing. Any target-NAME link of a
+# worktree counts (Dec 26: one with only target-wincheck looked gone, and its link led nowhere)
 if [ -d "$BP_DATA/target" ]; then
   declare -A linked=()
-  while IFS= read -r w; do for t in "$w"/target "$w"/native/*/target "$w"/native/*/target-guard; do [ -L "$t" ] || continue; r=$(readlink -f "$t"); r=${r#"$BP_DATA"/target/}; linked[${r%%/*}]=1; done
+  while IFS= read -r w; do for t in "$w"/target "$w"/native/*/target "$w"/native/*/target-*; do [ -L "$t" ] || continue; r=$(readlink -f "$t"); r=${r#"$BP_DATA"/target/}; linked[${r%%/*}]=1; done
   done < <(git -C "$REPO" worktree list --porcelain 2>/dev/null | awk '/^worktree /{print substr($0,10)}')
   for o in "$BP_DATA"/target/*; do [ -d "$o" ] && [ -O "$o" ] || continue; [ -n "${linked[${o##*/}]:-}" ] && continue
     live "$o" "$MMIN" || continue; note target "$o" "its worktree is gone"; N_TG=$((N_TG + 1)); wipe "$o"; done
