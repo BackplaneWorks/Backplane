@@ -222,6 +222,45 @@ pub fn same_file(p: &str) -> String {
     };
     if cfg!(windows) { windows_key(&real) } else { real }
 }
+/// The folder a design's file is in, as its name says it; anything else is taken for a folder itself. No look at the disk.
+pub fn folder_of(p: &str) -> &str {
+    if [".kicad_pro", ".kicad_pcb", ".kicad_sch"].iter().any(|x| p.ends_with(x)) { std::path::Path::new(p).parent().and_then(|d| d.to_str()).unwrap_or(p) } else { p }
+}
+/// `same_file` for looking something up under a file's name (an open KiCad, its unsaved state): asked every second for each open board, often by a hub worker, so it
+/// does not wait for the disk. The last answer is the name while a new one is fetched on a thread of its own, one at a time for a path and every two seconds at
+/// most; a drive that is away or slow keeps the name it had. Only a path never seen is waited for, a quarter of a second, and then goes by the name it was given.
+/// A lock's name is `same_file` itself: two writers must never have two names.
+pub fn name_of(p: &str) -> String {
+    use std::{collections::HashMap, sync::{Condvar, Mutex}, time::{Duration, Instant}};
+    #[derive(Default)]
+    struct Name { real: Option<String>, at: Option<Instant>, asking: Option<Instant> }
+    static NAMES: Mutex<Option<HashMap<String, Name>>> = Mutex::new(None);
+    static TOLD: Condvar = Condvar::new();
+    struct End(String, Option<String>);
+    impl Drop for End { fn drop(&mut self) {
+        if let Some(n) = NAMES.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).get_mut(&self.0) { n.asking = None; n.at = Some(Instant::now()); if self.1.is_some() { n.real = self.1.take() } }
+        TOLD.notify_all();
+    } }
+    let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    let m = names.get_or_insert_with(Default::default);
+    if m.len() > 1024 && !m.contains_key(p) { m.retain(|_, n| n.asking.is_some()) }
+    let n = m.entry(p.to_string()).or_default();
+    let now = Instant::now();
+    if n.asking.is_none() && n.at.is_none_or(|t| now.duration_since(t) > Duration::from_secs(2)) {
+        n.asking = Some(now);
+        let mut end = End(p.to_string(), None);
+        // (a thread that cannot start drops `end`, which takes the lock: not under it)
+        drop(names);
+        let _ = std::thread::Builder::new().name("file-name".into()).stack_size(256 << 10).spawn(move || { #[cfg(test)] crate::files::reach::tests::held_in(&end.0); end.1 = Some(same_file(&end.0)); });
+        names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    }
+    loop {
+        let Some(n) = names.as_ref().and_then(|m| m.get(p)) else { return p.to_string() };
+        if let Some(r) = &n.real { return r.clone() }
+        let Some(left) = n.asking.and_then(|t| crate::files::reach::GLANCE.checked_sub(t.elapsed())).filter(|d| !d.is_zero()) else { return p.to_string() };
+        names = TOLD.wait_timeout(names, left).unwrap_or_else(|e| e.into_inner()).0;
+    }
+}
 /// Windows: the spelling every comparison of one document shares. canonicalize answers `\\?\C:\...` (and `\\?\UNC\srv\...`) with the folders' real names, while a
 /// path as KiCad, a tool or the registry gave it has `\` or `/`, an 8.3 name, a drive letter in either case, and git's top-level has `/`: `C:/Users/me/p`.
 /// So the prefix goes, the separators are `/`, and the drive letter is upper case.

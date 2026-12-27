@@ -619,11 +619,11 @@ pub fn info_key(pro: &str) -> String { format!("kicad.checks.{}", ks::digest(pro
 // The loop -----------------------------------------------------------------------------------------------------------------------
 
 /// Whether an agent's turn holds the lock of one of the project's documents, since when (ms; 0 none).
-async fn agent_since(hub: &Arc<Hub>, f: &project::Files, held: &mut HashMap<String, u64>, pro: &str) -> u64 {
+/// `locks`: the names of the locks of the project's board and schematic.
+async fn agent_since(hub: &Arc<Hub>, locks: &[String], held: &mut HashMap<String, u64>, pro: &str) -> u64 {
     let mut any = false;
-    for d in [&f.pcb, &f.sch] {
-        if d.is_empty() { continue }
-        let l = crate::agents::lockrec::Lock::read(&hub.setting(&format!("lock.{}", super::canonical::doc_lock(d))).await.unwrap_or_default());
+    for d in locks {
+        let l = crate::agents::lockrec::Lock::read(&hub.setting(&format!("lock.{d}")).await.unwrap_or_default());
         if l.holder.is_some() { any = true }
     }
     if !any { held.remove(pro); return 0 }
@@ -635,9 +635,12 @@ static HELD: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
 async fn tick(hub: &Arc<Hub>) -> u64 {
     let now = now_ms();
     let pros: Vec<(String, project::Files)> = {
+        // (who has a KiCad open is asked before the lock every project's checks share)
+        let all: Vec<String> = state().lock().unwrap().keys().cloned().collect();
+        let open: std::collections::HashSet<String> = all.into_iter().filter(|k| embed::gui_route(k).is_some()).collect();
         let mut m = state().lock().unwrap();
         // live while a client asked lately, its panel is open, its KiCad is open, or a run goes
-        m.retain(|k, p| now.saturating_sub(p.asked) < WATCH_MS || super::mgmt::is_open(k, "checks") || embed::gui_route(k).is_some() || p.drc.sched.running_since > 0 || p.erc.sched.running_since > 0);
+        m.retain(|k, p| now.saturating_sub(p.asked) < WATCH_MS || super::mgmt::is_open(k, "checks") || open.contains(k) || p.drc.sched.running_since > 0 || p.erc.sched.running_since > 0);
         m.iter().map(|(k, p)| (k.clone(), p.files.clone())).collect()
     };
     if pros.is_empty() { return 60_000 }
@@ -657,9 +660,16 @@ async fn tick(hub: &Arc<Hub>) -> u64 {
     let (free, heavy, other_cli, busy) = tokio::task::spawn_blocking(|| (free_mb(), heavy_job(), other_cli(), busy_now())).await.unwrap_or_default();
     let remote = remote_ready(hub).await;
     for (pro, files) in pros {
+        // Its folder is asked first: while one does not answer, the other projects' checks go on. All that looks at its files is done here, on a thread that
+        // may wait, and before the lock every project's checks share.
         let f2 = files.clone();
-        let (erc_rev, drc_rev) = tokio::task::spawn_blocking(move || disk_revs(&f2)).await.unwrap_or_default();
-        let agent = { let mut held = HELD.get_or_init(Default::default).lock().unwrap().clone(); let a = agent_since(hub, &files, &mut held, &pro).await; *HELD.get().unwrap().lock().unwrap() = held; a };
+        let looked = crate::files::reach::apart(super::canonical::folder_of(&pro), move || async move {
+            let locks: Vec<String> = [&f2.pcb, &f2.sch].into_iter().filter(|d| !d.is_empty()).map(|d| super::canonical::doc_lock(d)).collect();
+            (locks, disk_revs(&f2), doc_bytes(&f2, "drc"), doc_bytes(&f2, "erc"))
+        }).await;
+        let Ok((locks, (erc_rev, drc_rev), drc_bytes, erc_bytes)) = looked else { continue };
+        let bytes = |s: &str| if s == "drc" { drc_bytes } else { erc_bytes };
+        let agent = { let mut held = HELD.get_or_init(Default::default).lock().unwrap().clone(); let a = agent_since(hub, &locks, &mut held, &pro).await; *HELD.get().unwrap().lock().unwrap() = held; a };
         let person = PERSON.get_or_init(Default::default).lock().unwrap().get(&pro).copied().unwrap_or(0);
         // Avoid even probing KiCad for background work. If a request arrives during
         // this tick its wake will let us probe on the next one.
@@ -680,7 +690,7 @@ async fn tick(hub: &Arc<Hub>) -> u64 {
                 if x.sched.demand && !requested { continue }
                 let next = fd::next_ignoring_machine(now, &x.sched, ready && !x.saved_next);
                 let in_editor = next == Do::RunEditor;
-                x.sched.need_mb = if in_editor { 0 } else if x.full_next { fd::need_full_mb(s, doc_bytes(&files, s), x.peak_full_mb) } else { fd::need_mb(s, doc_bytes(&files, s), x.peak_mb) };
+                x.sched.need_mb = if in_editor { 0 } else if x.full_next { fd::need_full_mb(s, bytes(s), x.peak_full_mb) } else { fd::need_mb(s, bytes(s), x.peak_mb) };
                 let was = std::mem::take(&mut x.deferred);
                 // where a run that may go runs: here, on the person's other machine set up for checks, or not yet
                 let start = |x: &mut Src, host: Option<Remote>, acts: &mut Vec<_>| {
@@ -1323,8 +1333,7 @@ async fn finish(hub: &Arc<Hub>, pro: &str, s: &str, rev: &str, o: Outcome, took:
 async fn formal_after_drc(hub: &Arc<Hub>, pro: &str) {
     let Some(pcb) = with(pro, |p| p.files.pcb.clone()).filter(|p| !p.is_empty()) else { return };
     let path = std::path::PathBuf::from(pcb);
-    if !super::formal::rules_path(&path).is_file() { return }
-    let fs = tokio::task::spawn_blocking(move || super::formal::check_file(&path)).await.unwrap_or_default();
+    let Some(fs) = tokio::task::spawn_blocking(move || super::formal::rules_path(&path).is_file().then(|| super::formal::check_file(&path))).await.unwrap_or_default() else { return };
     let _ = set_findings(hub, pro, super::formal::SOURCE, fs.iter().map(formal_finding).collect(), json!({"label": "Proved invariants"})).await;
 }
 /// A proved check's finding in the list's form: its invariant as the rule, its place as the anchor.
@@ -1341,7 +1350,10 @@ pub fn formal_finding(f: &super::checks::Finding) -> Finding {
 async fn named(hub: &Arc<Hub>, p: &Value) -> Result<String, String> {
     let raw = p["project"].as_str().or_else(|| p["path"].as_str()).unwrap_or("");
     if !crate::plat::fs::is_abs(raw) { return Err("project must be an absolute path (.kicad_pro, .kicad_pcb, .kicad_sch, or project folder)".into()) }
-    let files = super::xprobe::files_of(raw).ok_or_else(|| format!("no KiCad project (.kicad_pro) found for {raw}"))?;
+    // (looked for apart, files/reach.rs: a request asks this, on a hub worker)
+    let at = raw.to_string();
+    let files = crate::files::reach::apart(super::canonical::folder_of(raw), move || async move { super::xprobe::files_of(&at) }).await.map_err(|s| s.to_string())?
+        .ok_or_else(|| format!("no KiCad project (.kicad_pro) found for {raw}"))?;
     let root = Path::new(&files.pro).parent().map(|d| d.to_string_lossy().to_string()).unwrap_or_default();
     if !super::known_root(hub, &root, "").await { return Err(format!("{} is not in a project this hub knows", files.pro)) }
     let pro = files.pro.clone();

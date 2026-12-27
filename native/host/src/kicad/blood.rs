@@ -98,8 +98,7 @@ pub(super) fn desktop_socket(project: &str) -> Option<String> {
     if !stat.is_dir() || stat.mode() & 0o077 != 0 || stat.uid() != unsafe { libc::geteuid() } {
         return None;
     }
-    let path = std::fs::canonicalize(project).ok()?;
-    let sock = dir.join(format!("{:016x}.sock", project_hash(path.to_str()?)));
+    let sock = dir.join(format!("{:016x}.sock", project_hash(&super::canonical::name_of(project)))); // (its last known name: this never waits for the project's drive)
     let meta = sock.symlink_metadata().ok()?;
     if !meta.file_type().is_socket() || meta.uid() != stat.uid() || (settled(&meta) && left_behind(&sock)) {
         return None;
