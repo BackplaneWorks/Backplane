@@ -207,7 +207,7 @@ impl Backplane {
     }
     /// On the list after a refused thread: what the person edits there is kept as that thread's draft, as it was while the thread was open. True when
     /// the box holds such an edit.
-    fn keep_list_edit(&mut self, text: &str) -> bool {
+    pub(crate) fn keep_list_edit(&mut self, text: &str) -> bool {
         let Some(list) = self.refused_list.as_mut() else { return false };
         if let Some(draft) = list.keep(&mut self.drafts, text) { self.screens.drafts.set(&list.thread, &draft); }
         list.edited(text)
@@ -329,6 +329,7 @@ impl Backplane {
         if !self.data.is_object() || self.data["bot"].is_object() || self.project_page.is_some() || !self.selected.is_empty() { return }
         if !self.input.read(cx).content.trim().is_empty() { return }
         let Some(words) = self.drafts.remove(super::drafts::LIST) else { return };
+        self.leave_refused_list(cx); // the box is not the refused thread's any more
         self.screens.drafts.set(super::drafts::LIST, "");
         self.screens.drafts.kick();
         self.screens.last_caret = words.len();
