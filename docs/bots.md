@@ -999,6 +999,11 @@ in the setting `peer.own.<link>`, which only the hub writes (a client's
   A new link is asked once by itself (`net/firstfetch.rs`): 6 to 9 s after it is the owner's
   own, unless `/far/ws` has brought its threads by then; a fetch that fails is tried
   again after 2, 5, 15 and 60 s, then by the round every five minutes.
+- Dead socket. While an answer is waited for on a `/far/ws` that has been silent for 2 s, a
+  ping goes out; when not one byte comes within 3 s after it left (longer while an upload is
+  still on its way), the socket is dropped and dialled anew, and what waited goes over plain
+  HTTP (`net/life.rs`). An owner that does not say `once` would run a change twice: such a
+  change keeps its 20 s.
   A peer may request version 4, which wraps a sufficiently large response
   in a gzip/base64 JSON envelope when that is smaller. Older peers continue
   to exchange plain JSON; a version 4 requester also accepts a plain answer

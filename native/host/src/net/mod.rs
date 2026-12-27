@@ -40,6 +40,7 @@ pub mod machinespage;
 pub mod machinesetup;
 pub mod machines;
 pub mod lan;
+pub mod life;
 pub mod mesh;
 pub mod once;
 pub mod origin;

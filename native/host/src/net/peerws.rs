@@ -25,7 +25,7 @@
 //! - `{"k":"design","project":"<local_id>","kind":"kicad"|"solidcraft","sig":"..."}` (its design files changed: net/farwatch.rs)
 //! - `{"k":"models","models":"..."}` (peer's updated `models` capability JSON after CLI detection or gateway change)
 //! - `{"k":"peer_draining","reason":"build"|"restart"|"stop","build":"...","at":u64,"deadline_ms":u64}` (planned restart notice from restarting.rs)
-use super::{botnet, far, farsync::FarSync, peerpack, sign};
+use super::{botnet, far, farsync::FarSync, life::{Counted, Life, Waiting}, peerpack, sign};
 use crate::{auth::Req, hub::Hub};
 
 #[path = "opsync.rs"]
@@ -454,6 +454,7 @@ struct PeerHandle {
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<(u16, String)>>>>,
     pending_blob: Arc<Mutex<HashMap<u64, oneshot::Sender<(Value, Vec<u8>)>>>>,
     shutdown_tx: watch::Sender<bool>,
+    life: Arc<Life>,
 }
 
 #[derive(Default)]
@@ -660,6 +661,7 @@ pub async fn call_once(home: &Path, link: &str, path: &str, body: &str) -> Optio
     let id = NEXT_REQ_ID.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = oneshot::channel();
     handle.pending.lock().unwrap().insert(id, tx);
+    let _waiting = handle.life.wait(may_go_twice(home, link, path, body));
     let frame = encode_json(&json!({"k":"req","id":id,"path":path,"body":body}));
     if handle.tx.send(frame).await.is_err() {
         handle.pending.lock().unwrap().remove(&id);
@@ -672,6 +674,18 @@ pub async fn call_once(home: &Path, link: &str, path: &str, body: &str) -> Optio
             Some(None)
         }
     }
+}
+
+/// Whether a request may go over the other road although this one may have arrived: the owner runs it once (net/once.rs), or it is a read. A push and
+/// a page of the log may always. To an owner of an older build a change waits its `REQ_TIMEOUT`.
+fn may_go_twice(home: &Path, link: &str, path: &str, body: &str) -> bool {
+    path != "/far/rpc" || super::peerver::has_feature(home, link, super::peerver::ONCE)
+        || serde_json::from_str::<Value>(body).is_ok_and(|o| super::once::reads(o["m"].as_str().unwrap_or(""), &o["p"]))
+}
+
+/// For what goes over the socket and is answered outside `call` (net/farprefetch.rs): held while the answer is waited for.
+pub(super) fn waiting(home: &Path, link: &str) -> Option<Waiting> {
+    Some(reg().lock().unwrap().peers.get(&(home.to_path_buf(), link.to_string()))?.life.wait(true))
 }
 
 /// Push a viewer frame directly to a connected peer over `/far/ws` (zero base64, zero long-poll).
@@ -760,6 +774,8 @@ pub async fn call_blob_rpc(
     let (tx, rx) = oneshot::channel();
     if method=="stage.delta" && !handle.pack.load(Ordering::Acquire){return None}
     handle.pending_blob.lock().unwrap().insert(id, tx);
+    // (reads, and parts of a file that are put where they belong)
+    let _waiting = handle.life.wait(true);
     let mut meta = json!({"m": method, "p": params});
     let held = handle.uploads.lock().unwrap().offer(&mut meta);
     let frame = encode_blob_rpc(BLOB_RPC_REQ, id, &meta, payload);
@@ -811,6 +827,7 @@ pub async fn send_blob_chunk(
     let id = NEXT_REQ_ID.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = oneshot::channel();
     handle.pending.lock().unwrap().insert(id, tx);
+    let _waiting = handle.life.wait(true);
     let frame = encode_blob(id, sha256, offset, total, data);
     if handle.tx.send(frame).await.is_err() {
         handle.pending.lock().unwrap().remove(&id);
@@ -988,8 +1005,9 @@ pub async fn accept(hub: Arc<Hub>, mut s: TcpStream, req: Req, head_len: usize) 
         return Ok(());
     }
     let _ = s.set_nodelay(true);
-    let ws = tokio_tungstenite::accept_async_with_config(s, Some(ws_config())).await?;
-    run_session(hub, sync, link, ws).await;
+    let life = Life::new();
+    let ws = tokio_tungstenite::accept_async_with_config(Counted(s, life.clone()), Some(ws_config())).await?;
+    run_session(hub, sync, link, ws, life).await;
     Ok(())
 }
 
@@ -1066,6 +1084,7 @@ async fn connect_outbound_with(
     let port = req.uri().port_u16().unwrap_or(if is_tls { 443 } else { 80 });
     let tcp = tokio::time::timeout(Duration::from_secs(10), TcpStream::connect((host, port))).await??;
     let _ = tcp.set_nodelay(true);
+    let life = Life::new();
     let connector = if is_tls {
         Connector::Rustls(tls_override.unwrap_or_else(default_tls_config))
     } else {
@@ -1073,17 +1092,17 @@ async fn connect_outbound_with(
     };
     let (ws, _) = tokio::time::timeout(
         Duration::from_secs(10),
-        tokio_tungstenite::client_async_tls_with_config(req, tcp, Some(ws_config()), Some(connector)),
+        tokio_tungstenite::client_async_tls_with_config(req, Counted(tcp, life.clone()), Some(ws_config()), Some(connector)),
     )
     .await??;
     if connected(&hub.cfg.home, &link) {
         return Ok(());
     }
-    run_session(hub, sync, link, ws).await;
+    run_session(hub, sync, link, ws, life).await;
     Ok(())
 }
 
-async fn run_session<S>(hub: Arc<Hub>, sync: Arc<FarSync>, link: String, ws: WebSocketStream<S>)
+async fn run_session<S>(hub: Arc<Hub>, sync: Arc<FarSync>, link: String, ws: WebSocketStream<S>, life: Arc<Life>)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
@@ -1103,6 +1122,7 @@ where
         pending: pending.clone(),
         pending_blob: pending_blob.clone(),
         shutdown_tx,
+        life: life.clone(),
     });
     // Immediately announce our version, commit, wire protocol range, log.read/log.write levels,
     // supported peer features, and current Uberbot ownership generation on the handshake.
@@ -1143,6 +1163,7 @@ where
     let mut received_hello = false;
     let (joins_tx, mut joins) = watch::channel(None::<bool>);
     let mut held = Vec::new();
+    let alive = life.clone();
     let writer = tokio::spawn(async move {
         let mut encoder = peerpack::History::default();
         let mut ready = Vec::with_capacity(peerpack::BATCH);
@@ -1165,13 +1186,21 @@ where
                                 let _ = writer_shutdown.send(true);
                                 return
                             }
+                            if alive.wants_confirming() {
+                                if !matches!(tokio::time::timeout(WRITE_TIMEOUT, sink.send(Message::Ping(alive.ping()))).await, Ok(Ok(()))) {
+                                    let _ = writer_shutdown.send(true);
+                                    return
+                                }
+                                alive.pinged();
+                            }
                         }
                         sent += n;
                     }
                     ready.clear();
                 }
-                _ = ping.tick() => {
-                    if !matches!(tokio::time::timeout(WRITE_TIMEOUT, sink.send(Message::Ping(Vec::new()))).await, Ok(Ok(()))) { break }
+                _ = async { tokio::select! { _ = ping.tick() => {} _ = alive.ping_wanted() => {} } } => {
+                    if !matches!(tokio::time::timeout(WRITE_TIMEOUT, sink.send(Message::Ping(alive.ping()))).await, Ok(Ok(()))) { break }
+                    alive.pinged();
                 }
             }
         }
@@ -1198,6 +1227,10 @@ where
                 continue
             }
             _ = tokio::time::sleep_until(last_rx + IDLE_TIMEOUT) => {
+                break
+            }
+            _ = life.gone() => {
+                eprintln!("far: the socket to {link} brings nothing any more: it is dropped");
                 break
             }
             next = stream.next() => match next {
@@ -1485,6 +1518,7 @@ where
                 }
             }
             Message::Close(_) => break,
+            Message::Pong(b) => life.ponged(&b),
             _ => {}
         }
     }
@@ -1505,6 +1539,7 @@ where
     // Fail any in-flight callers immediately so they can retry/fallback cleanly.
     pending.lock().unwrap().clear();
     pending_blob.lock().unwrap().clear();
+    life.end();
     if removed_active {
         super::farview::peer_lost(&hub, &link).await;
         hub.far_peer_disconnected(&link);

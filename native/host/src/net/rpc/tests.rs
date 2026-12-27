@@ -557,3 +557,56 @@ impl RpcHandler for Slow {
     let g = bodies.lock().unwrap(); assert_eq!(g.len(), 2, "{g:?}");
     assert!(g[0]["n"].as_str().is_some_and(|n| !n.is_empty())); assert_eq!(g[0], g[1]);
 }
+/// The asker with a socket to the owner through a line that can go dead: what is written into it is taken and goes nowhere, and nobody hangs up. The
+/// owner's address for plain HTTP stays good. `once`: the owner says it runs a request that comes twice once.
+async fn through_a_line(tag: &str, once: bool) -> (Node, Node, Arc<FarSync>, String, Arc<Slow>, Arc<std::sync::atomic::AtomicBool>) {
+    use super::super::{peerver, peerws};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (a, fa) = side(&format!("{tag}a"), true, false).await; let (b, fb) = side(&format!("{tag}b"), false, false).await;
+    let slow = Arc::new(Slow(Default::default())); a.hub.register_rpc(slow.clone());
+    let l = link(&a, &b, true).await;
+    peerws::start(&a.hub, fa);
+    let owner = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let at = owner.local_addr().unwrap();
+    let h = a.hub.clone(); tokio::spawn(async move { while let Ok((s, _)) = owner.accept().await { let h = h.clone(); tokio::spawn(async move { let _ = crate::wire::serve(h, s).await; }); } });
+    let dead = Arc::new(std::sync::atomic::AtomicBool::new(false)); let d = dead.clone();
+    let line = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let u = format!("http://{}", line.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (near, _) = line.accept().await.unwrap(); let far = tokio::net::TcpStream::connect(at).await.unwrap();
+        let ((nr, nw), (fr, fw)) = (near.into_split(), far.into_split());
+        let carry = |mut r: tokio::net::tcp::OwnedReadHalf, mut w: tokio::net::tcp::OwnedWriteHalf| { let d = d.clone(); async move {
+            let mut buf = vec![0; 16 << 10];
+            loop { let n = r.read(&mut buf).await.unwrap_or(0); if n == 0 { break } if !d.load(Relaxed) && w.write_all(&buf[..n]).await.is_err() { break } }
+            if d.load(Relaxed) { std::future::pending::<()>().await }
+        } };
+        tokio::join!(carry(nr, fw), carry(fr, nw));
+    });
+    let (h, f, to) = (b.hub.clone(), fb.clone(), l.clone()); tokio::spawn(async move { let _ = peerws::connect_outbound(h, f, to, u).await; });
+    for _ in 0..400 { if peerver::has_feature(&b.home, &l, peerver::ONCE) { break } tokio::time::sleep(std::time::Duration::from_millis(25)).await }
+    assert!(peerws::connected(&b.home, &l) && peerver::has_feature(&b.home, &l, peerver::ONCE), "the owner says it on the socket");
+    peerver::record(&b.home, &l, "1.0.0", "x", peerver::PEER_FEATURES.iter().filter(|f| once || **f != peerver::ONCE).map(|f| f.to_string()).collect());
+    (a, b, fb, l, slow, dead)
+}
+const FORK: &str = r#"{"id":0,"m":"thread.fork","p":{"thread":"t"}}"#;
+/// On main it waited the 20 s of a request on that socket, and only then took the other road.
+#[tokio::test] async fn far_a_request_on_a_dead_line_goes_over_the_other_road_and_runs_once() {
+    let (_a, b, fb, l, slow, dead) = through_a_line("dl", true).await;
+    dead.store(true, Relaxed);
+    let r = tokio::time::timeout(std::time::Duration::from_secs(14), post(&fb, &b.hub, &l, FORK)).await.expect("the line is found dead");
+    assert!(r.0 == 200 && r.1.contains("t-new-1"), "{r:?}");
+    assert_eq!(slow.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+#[tokio::test] async fn far_a_push_on_a_dead_line_is_told_at_once() {
+    let (_a, b, _fb, l, _slow, dead) = through_a_line("dp", true).await;
+    dead.store(true, Relaxed);
+    let push = crate::net::farprefetch::push_delta(&b.home, &l, "E", 0, 1, &[], std::time::Duration::from_secs(60));
+    assert_eq!(tokio::time::timeout(std::time::Duration::from_secs(14), push).await.expect("the line is found dead"), None);
+}
+/// An owner of an older build would run the change twice: it keeps its 20 s, and the socket stays.
+#[tokio::test] async fn far_a_change_for_an_older_owner_waits_on_the_dead_line_and_a_read_does_not() {
+    let (_a, b, fb, l, slow, dead) = through_a_line("do", false).await;
+    dead.store(true, Relaxed);
+    assert!(tokio::time::timeout(std::time::Duration::from_secs(9), post(&fb, &b.hub, &l, FORK)).await.is_err(), "still waiting");
+    assert!(crate::net::peerws::connected(&b.home, &l)); assert_eq!(slow.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+    let r = tokio::time::timeout(std::time::Duration::from_secs(14), post(&fb, &b.hub, &l, r#"{"id":0,"m":"home.ping","p":{}}"#)).await.expect("the line is found dead");
+    assert!(r.0 != 0, "{r:?}");
+}
