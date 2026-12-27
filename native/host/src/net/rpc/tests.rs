@@ -445,7 +445,7 @@ async fn type_all(tag: &str, keys: &[Vec<u8>], how: How) -> (Vec<Vec<u8>>, Vec<V
         for _ in 0..400 { if peerver::has_feature(&b.home, &l, peerver::TYPED) { break } tokio::time::sleep(std::time::Duration::from_millis(25)).await }
         assert!(peerws::connected(&b.home, &l) && peerver::has_feature(&b.home, &l, peerver::TYPED), "the owner says it on the socket");
     }
-    peerver::record(&b.home, &l, "1.0.0", "x", peerver::PEER_FEATURES.iter().filter(|f| how.numbered || **f != peerver::TYPED).map(|f| f.to_string()).collect());
+    peerver::record(&b.home, &l, "1.0.0", "x", peerver::PEER_FEATURES.iter().filter(|f| how.numbered || !matches!(**f, peerver::TYPED | peerver::ONCE)).map(|f| f.to_string()).collect());
     let client = b.hub.fresh_client(); let mut ob = b.hub.attach(client);
     let mut c = Conn { local_view_socket: false, sent: vec![], client, gen: "t".into(), view_id: String::new(), target: Value::Null, cbor: false, lastrev: 0 };
     let mut got = vec![Value::Null; keys.len()]; let mut left = keys.len();
