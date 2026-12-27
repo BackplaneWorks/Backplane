@@ -18,7 +18,7 @@ Built with Xcode 26.6 (17F113), iOS Simulator 26.5, arm64. Parent independently 
 
 The dedicated iPhone 17 Pro simulator is `D73B6652-765E-4C7C-AB09-1F13522FCEAC`; iPhone 17e is `6AA4F268-08F6-4E9B-BBD2-C9FF58AB5DB1`. Preserve their pairing and app data. The Pro was handed back paired and unparked.
 
-1. Open Backplane normally. In Threads, find **PoE_LoRa_Tube**, expand its Settled shelf and open the board review thread. Loading or “Catching up” labels mean refresh is still in progress.
+1. Open Backplane normally. In Threads, find **DemoBoard**, expand its Settled shelf and open the board review thread. Loading or “Catching up” labels mean refresh is still in progress.
 2. Open Board, Close, then choose 3D. Wait for populated components, orbit and pinch, then Close and reopen. `viewer.ready` establishes base geometry; only `viewer.mesh.ready` plus the populated render establishes mesh delivery.
 3. Open Home → Bub → Chat. Open the keyboard, switch to Threads and back, then background/foreground. Preserve existing drafts; do not send demonstration messages into the shared hub.
 4. Use recorded client-only disconnect/reconnect evidence for recovery. No shared hub restart is needed. The qualification disconnect stays parked across relaunch until explicit reconnect.
@@ -52,7 +52,7 @@ Hub: `http://desktop.tail9e0cf2.ts.net:3787`. Independently measured running Lin
 
 The viewer owner performed the supported service/web update during an agreed iOS pause, verified at `2026-10-27T20:54:55.772Z`. Final 34de checks are after that boundary. No iOS/native source or pairing identity was changed by that deployment. Copied evidence: `hub-post-deploy-20261027.json` and `hub-running-executable-current.json`.
 
-Real design project `p1790229698-1087`, thread `t1790229700-1088`: `/home/h/Documents/i2cjak/PoE_LoRa_Tube/hardware/PoE_LoRa_Tube.kicad_pcb`, saved SHA `ce3ac2dd3e0e782d4f8f1266d29bb8c8ea843e588d0ae7d86be5b3d05aab5630`. This is a non-Git design; saved-file SHA supplies its revision provenance. Bub is bot `b1790292962-8017`, conversation `t1790292962-8017`.
+Real design project `demo-project`, thread `demo-review`: `/home/user/Documents/projects/DemoBoard/hardware/DemoBoard.kicad_pcb`, saved SHA `ce3ac2dd3e0e782d4f8f1266d29bb8c8ea843e588d0ae7d86be5b3d05aab5630`. This is a non-Git design; saved-file SHA supplies its revision provenance. Bub is bot `b1790292962-8017`, conversation `demo-thread`.
 
 ## Remaining qualification limits
 

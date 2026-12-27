@@ -26,7 +26,7 @@ Each run prints `PERF <measure> <ms> key=value...` lines and a `JSON` line, and 
   reports `"software":false` (RTX 5080) and KiCad's GAL draws with the GPU (the hub gets no `LIBGL_ALWAYS_SOFTWARE` then). Xvfb has no GPU:
   its numbers are llvmpipe's. `KEMBED_XVFB=1` forces Xvfb.
 - **Boards.** `lib/real_use.sh` stages a slim copy (KiCad files, sheets, libraries, 3D models; no backups, build, mfg, git, locks) of
-  `~/Documents/Nordic/Hubble_DK` (hubble) and `~/Documents/i2cjak/Collar_Wearable/boards/main` (collar_main).
+  `~/Documents/projects/Board_A` (hubble) and `~/Documents/projects/Board_B/boards/main` (collar_main).
 - **Runtimes.** bp11: the released runtime the person runs (`~/.backplane-gpui-fresh/home/kicad/10.99.0-bp.11`, only read); bp12: the test build
   (`~/.cache/kicad-test/10.99.0-bp.12`, or `KEMBED_BP12=<dir>`). Add a runtime (bp.13 for the floorplanner) as one line in `REAL_RUNTIMES`.
   Each run passes `BACKPLANE_KICAD_BIN` and `BACKPLANE_KICAD_CLI` from the same runtime: the hub starts the KiCad beside the CLI, and agent shells
@@ -54,7 +54,7 @@ with X), `coedit` (5 agent tracks while idle; 6 during an 8 s pan), `xprobe` (`e
 edit, then Ctrl+S: written and clean), `sch` (Schematic pan and zoom), `comment` (the fork's CommentSelection to the message in the thread).
 `undo` (Schematic: the BOM panel sets C1 to `BP-REDO`, a click on the canvas, Ctrl+Z must give the old value back, Ctrl+Y `BP-REDO`
 again, then the panel's `BP-AGAIN` must apply; any miss exits 1). It needs `KEMBED_UNDO_POINT=x,y`, an empty spot of the schematic canvas in
-root coordinates (Collar on the GPU display: `1126,700`): a screenshot taken just before the click must show canvas background there, on a
+root coordinates (Board_B on the GPU display: `1126,700`): a screenshot taken just before the click must show canvas background there, on a
 span of at least 300 px each way, else the journey fails without pressing a key (the pane's toolbars and the message panel are no canvas, and
 GTK3 gives the canvas no X window to measure). `KEMBED_UNDO_NO_CTRL_Y=1` leaves out the Ctrl+Y only (a diagnostic: what happens without it).
 The plan journey asks KiCad whether plan view is on (`in_plan_view`: until the fork's fix, a harmless RunAction is answered AS_BUSY only
@@ -84,7 +84,7 @@ save written and clean <= 300 ms; comment posted <= 300 ms; no KiCad dialog duri
 
 ## Numbers after lane B's 05d847f1e (2026-11-12, matrix `realuse-m4`, final bp.12 e14e66be, both boards)
 
-Pixel-based, client built at 05d847f1e. Lane B's figures (their run of this harness on Hubble_DK bp.12) beside mine.
+Pixel-based, client built at 05d847f1e. Lane B's figures (their run of this harness on Board_A bp.12) beside mine.
 
 | measure | collar bp12 | hubble bp12 | lane B (hubble) | budget |
 |---|---|---|---|---|
@@ -103,10 +103,10 @@ Pixel-based, client built at 05d847f1e. Lane B's figures (their run of this harn
 | BOM panel: tab / Alt+Shift+B | 110 / 106 | 188 / 76 | - | 100 |
 | KiCad RSS editors up / peak (MB) | 3872 / 4219 | 4431 / 4978 | - | - |
 
-Notes. Hubble's first Edit was cold: the harness opens Board and presses Edit 2.5 s later, and Hubble's warm start (it begins when the
-Board viewer opens) was not done by then; the hub log shows two "start ... spawned" lines for Hubble 100 ms apart. Hubble's first 3D read
+Notes. Board_A's first Edit was cold: the harness opens Board and presses Edit 2.5 s later, and Board_A's warm start (it begins when the
+Board viewer opens) was not done by then; the hub log shows two "start ... spawned" lines for Board_A 100 ms apart. Board_A's first 3D read
 11 ms with no change on screen, which looks like the 3D view not coming up, not a fast switch. Disagreements with lane B: the palette thread
-back (36-109 ms here against 6-28), one reopen of 137 ms and later switches up to 119 ms on Hubble; first Schematic is faster here (63-93
+back (36-109 ms here against 6-28), one reopen of 137 ms and later switches up to 119 ms on Board_A; first Schematic is faster here (63-93
 against 443).
 
 ## Numbers after lane B's fc6a5e500 + cd72ba7c4 (2026-11-12, origin/main 72c32ca3f, matrix `realuse-m3`)
@@ -121,7 +121,7 @@ before 400 ms of stillness). Earlier columns: the first matrix (5c6dd03c4; bp12 
 | first Edit, pixels settled | n/a (cold: placeholder) | 183, 1 blank | n/a | 91, 1 blank | - | 300, 0 blank |
 | a KiCad window visible before Edit | none | none | none | none | - | none |
 | board/schematic modified after pre-warm | pcb no, sch ? | pcb no, sch ? | pcb no, sch ? | pcb no, sch ? | - | no |
-| KiCad dialogs during the run | Load PCB, Load Schematic | none | Load PCB, Information, Load Schematic | none | Hubble bp12-pre: Information | none |
+| KiCad dialogs during the run | Load PCB, Load Schematic | none | Load PCB, Information, Load Schematic | none | Board_A bp12-pre: Information | none |
 | first Schematic, settled | 148, 1 blank | 148, 1 blank | 334 | 97, 1 blank | 230-940 | 50, 0 |
 | first 3D, settled | 1248, 1 blank | 1312, 1 blank | (70: 3D not shown) | 1396, 2 blank | 1288-1398 | 50, 0 |
 | later tab switches (13) | 66-85, 6 blank | 68-83, 6 blank | 66-470, 0 blank | 65-82, 5 blank | 65-87, 5-6 blank | 50, 0 |
@@ -144,14 +144,14 @@ before 400 ms of stillness). Earlier columns: the first matrix (5c6dd03c4; bp12 
 Notes. "sch ?": the API's modified call answers nothing for the schematic (it answers for the board), so the schematic's state after pre-warm
 is not verified. The pixel "first Edit" on bp11 settles on the "Starting KiCad..." placeholder (it is still for more than 400 ms), so for a
 cold start only wait_painted counts. ERC and annotate through the API's RunAction did nothing on either runtime (the names are right), so
-those dialogs are not measured. Hubble bp11's 3D tab read 70 ms because the 3D view did not come up in the pane.
+those dialogs are not measured. Board_A bp11's 3D tab read 70 ms because the 3D view did not come up in the pane.
 
 ## Numbers (2026-11-12, origin/main 5c6dd03c4, RTX 5080, 1800x1050 at 60 Hz, pane 804x920)
 
 ms. Matrix run `realuse-m1`: real_use_all.sh, both boards, both runtimes. Its bp12 columns are the bp.12 pre-release build 441259d2
 (`10.99.0-bp.12-851cbefda6`, the only bp.12 then): real_use_all.sh set both the GUI and CLI variables, so these are not bp.11 relabelled, but
 they are not the final bp.12 (8e57d691) either; they are re-run when it is installed. The same holds for the baseline below. The screenshot run
-that found Hubble's "automatically fixed" modal (real_use_watch.sh) set only `BACKPLANE_KICAD_BIN`, so it ran bp.11.
+that found Board_A's "automatically fixed" modal (real_use_watch.sh) set only `BACKPLANE_KICAD_BIN`, so it ran bp.11.
 
 | measure | collar bp11 | collar bp12 | hubble bp11 | hubble bp12 | budget |
 |---|---|---|---|---|---|
@@ -176,13 +176,13 @@ that found Hubble's "automatically fixed" modal (real_use_watch.sh) set only `BA
 | Comment to Backplane to the thread | 52 | 48 | 45 | 47 | 300 |
 | KiCad dialogs during the run | Load PCB | none | Load PCB, Information, Load Schematic | Information | none |
 
-Hubble's pan p50 of 7 to 8 ms: its board redraws faster than the compositor's 60 Hz, so Xwayland shows intermediate pictures.
+Board_A's pan p50 of 7 to 8 ms: its board redraws faster than the compositor's 60 Hz, so Xwayland shows intermediate pictures.
 The RPC times include starting `bun` for `hub_rpc.mjs` (about 50 ms).
 
 ### First baseline (embed_perf_e2e.sh, `wait_painted`)
 
 `wait_painted` counts a mapped frame with pixels as drawn, so a warm switch reads 2 to 9 ms whatever is on screen; the pixel sampler above
-supersedes it. Collar: cold 3175 (bp11) / 3315 (bp12), first Schematic 209 / 286, first 3D 223 / 282, save written 209, clean 690 / 231. Hubble:
+supersedes it. Board_B: cold 3175 (bp11) / 3315 (bp12), first Schematic 209 / 286, first 3D 223 / 282, save written 209, clean 690 / 231. Board_A:
 Schematic never showed (> 30 s, then KiCad unresponsive) because of the modal "An error was found when loading the schematic that has been
 automatically fixed. Please save the schematic..." (`Load Schematic`), centred on the screen outside the pane; while it is up KiCad answers no
 API ping, the hub reports `unresponsive` and the pane keeps saying "Starting KiCad...".
@@ -193,15 +193,15 @@ API ping, the hub reports `unresponsive` and the pane keeps saying "Starting KiC
    picked the newest thread ("Other thread 2"), so Board and Edit opened there; "away" went to that same thread and "back" to one that never
    had a viewer. The harness now selects threads by id (`project:p1`, `page-thread:t1`; selecting by index is banned) and asserts each step
    from the client's `shown` metric and the X tree; measured that way (05d847f1e, bp.12) the thread comes back with its editor every time.
-2. **KiCad's modal dialogs block it, outside the pane** (open, switch; 3 of 4 runs, and the person's Hubble). `Load PCB`, `Information`, `Load
+2. **KiCad's modal dialogs block it, outside the pane** (open, switch; 3 of 4 runs, and the person's Board_A). `Load PCB`, `Information`, `Load
    Schematic`: top-level windows centred on the screen, not over the pane; KiCad's loop is blocked (no API pings), the hub says `unresponsive`,
    the pane says "Starting KiCad...". Cause: the fork shows load-time message boxes as free top-level dialogs; the hub reports a modal as
    unresponsive instead of "KiCad is asking something" and the client does not bring the dialog to the pane.
 3. **First switch to 3D: 1.3 to 1.4 s with a blank frame** (switch; all 4; budget 50). The prewarm (`editor.kicad.prewarm` 2 s after the first
    editor) does not make 3D's first show cheap. Cause: the fork's 3D viewer (its first show builds the GL scene and loads models; prewarm creates
    the frame at size but does not render it).
-4. **First switch to Schematic: 230 to 360 ms on Collar, 840 to 940 ms with 2 blank frames on Hubble** (switch; budget 50). Same cause as 3 for
-   the schematic canvas: the first paint at the pane's size happens on show. Hubble's sheets make it 3 times longer.
+4. **First switch to Schematic: 230 to 360 ms on Board_B, 840 to 940 ms with 2 blank frames on Board_A** (switch; budget 50). Same cause as 3 for
+   the schematic canvas: the first paint at the pane's size happens on show. Board_A's sheets make it 3 times longer.
 5. **Every warm tab switch: 65 to 87 ms, and Schematic/3D targets flash one blank frame** (switch; 6 of 14 per run; budget 50 ms, 0 blank).
    Board never flashes. The pane shows one picture of plain background between the old editor and the new one: the new frame is mapped before
    its canvas has repainted. Cause: client/native_child placement (map the new frame and unmap the old in one step only after the new one has
@@ -211,10 +211,10 @@ API ping, the hub reports `unresponsive` and the pane keeps saying "Starting KiC
 7. **Cross-probe from Backplane: 280 to 405 ms to KiCad's selection on screen; the RPC answers after 545 to 627 ms** (xprobe; budget 100).
    The answer comes about 250 ms after the pixels changed, so the hub waits after KiCad has acted (a fixed delay or a poll before replying), and
    KiCad's select + zoom itself takes about 300 ms. Cause: hub (`editor.kicad.select`) and the fork's select/zoom.
-8. **Routing hitches: 5 to 9 frames over 50 ms in 1.5 s, p99 89 to 212 ms; dragging a footprint 2 frames over 50 ms on Collar** (edit; budget no
-   frame > 50). Cause: the fork (the interactive router and the move tool), worse on Hubble.
+8. **Routing hitches: 5 to 9 frames over 50 ms in 1.5 s, p99 89 to 212 ms; dragging a footprint 2 frames over 50 ms on Board_B** (edit; budget no
+   frame > 50). Cause: the fork (the interactive router and the move tool), worse on Board_A.
 9. **Cold Edit: 2.8 to 3.2 s** (open; budget 2.5 s). Cause: KiCad start and board load (fork) after the hub's spawn.
-10. **Pan during agent commits: one frame over 50 ms on Hubble** (coedit; budget 0). Pan alone and on Collar: none. Cause: the fork repainting
+10. **Pan during agent commits: one frame over 50 ms on Board_A** (coedit; budget 0). Pan alone and on Board_B: none. Cause: the fork repainting
     after an API commit on a large board.
 
 Within budget: pan and zoom (p50 16.7 ms, the display's rate; p99 17 to 22), agent commit to repaint (19 to 46 ms), Ctrl+S (36 to 57 ms written,
@@ -241,7 +241,7 @@ before and after, so a drag that missed its handle is reported, not timed as one
 | ProposePlan call / to overlay on screen | 16-56 ms / 14-43 ms (runs 4-6); refused after the person edited the corridor (run 7) | 28-90 / 19-75 ms | 100 |
 | KiCad RSS editors up / peak | 3.9 / 4.1 GB | 3.9 / 4.1 GB | (bp.13 lazy libraries: ~1.7 GB expected) |
 
-Also on bp.13: "File Open Warning" ("Project ... is already open by 'h' at 'desktop'") on Edit in 2 of 5 Hubble runs and 1 Collar run (KiCad
+Also on bp.13: "File Open Warning" ("Project ... is already open by 'h' at 'desktop'") on Edit in 2 of 5 Board_A runs and 1 Board_B run (KiCad
 waits on it; the hub reports "waiting on dialog: File Open Warning").
 
 ## bp.13 batch 3 (c53b5e0800, builds/10.99.0-bp.13-c53b5e0800), client/hub 1862e060d pinned, 2026-11-13
@@ -250,7 +250,7 @@ waits on it; the hub reports "waiting on dialog: File Open Warning").
 No strict miss. A run on the 03:3x client builds (f8f74b981, b64ecc48f) is void: their X-wake thread spun the client's main thread
 (fixed by 82c67d16a), so no tab, thread or reopen click took effect (bp.12 the same).
 
-| measure | Collar | Hubble_DK | budget |
+| measure | Board_B | Board_A | budget |
 |---|---|---|---|
 | reopen (warm) | 85 / 19 / 29 ms, 0 blank | 89 / 23 / 30 ms, 0 blank | 300 |
 | later tab switch | 12-57 ms, 0 blank | 15-54 ms, 0 blank | 50 |
@@ -271,10 +271,10 @@ No strict miss. A run on the 03:3x client builds (f8f74b981, b64ecc48f) is void:
 ### Rerun on main's client (bd6c80dfa: 82c67d16a, 406d6b594 in; e3883aadc and the focus fix not yet), 2026-11-13 07:2x
 
 Same runtime (c53b5e0800), both boards, every journey, 10 GB scope; xprobe timed from the request (lane D's sent_at), GerbView shown
-through the hub. Hubble's run overlapped about ten other lanes' builds: its pan (p99 1173 ms) and cross-probe (1.8 s) are that load,
-not a regression (Collar and the earlier Hubble run: 19 ms / 78 ms).
+through the hub. Board_A's run overlapped about ten other lanes' builds: its pan (p99 1173 ms) and cross-probe (1.8 s) are that load,
+not a regression (Board_B and the earlier Board_A run: 19 ms / 78 ms).
 
-| measure | Collar | Hubble_DK | budget |
+| measure | Board_B | Board_A | budget |
 |---|---|---|---|
 | first Edit cold (painted / pixels) | 141 ms / 142 ms, 1 blank | 64 ms / 126 ms, 1 blank | 2500 / 0 blank |
 | reopen (warm) | 95 / 21 / 18 ms, 0 blank | 144 / 21 / 33 ms, 0 blank | 300 |
@@ -312,9 +312,9 @@ not a regression (Collar and the earlier Hubble run: 19 ms / 78 ms).
 6. **The schematic editor answers no RunAction**: every eeschema.* action (Inspect > ERC included) does nothing over the API, from
    this drive or an agent's kicad_ipc; erc_gui_dialog_open -1 on every bp.13 run. Owner: fork (fix a376ea22f0, after batch 4).
    Parameterised actions over RunAction (showFootprintEditor, show3DViewer) raise the wrong editor until 4cae1323f9.
-7. **Plan vertex drags drop about one frame in twenty** (p99 35-37 ms, 1-2 > 50 ms in 5 s); on Hubble the layer panels leave B.Cu
+7. **Plan vertex drags drop about one frame in twenty** (p99 35-37 ms, 1-2 > 50 ms in 5 s); on Board_A the layer panels leave B.Cu
    active so the corridor is not editable there. Owner: fork. Repro: the plan journey on the plan copies.
-8. **First Schematic on Collar 1.05 s, first 3D 1.2 s (1 blank frame on Collar)**: the first open of an editor not prewarmed.
+8. **First Schematic on Board_B 1.05 s, first 3D 1.2 s (1 blank frame on Board_B)**: the first open of an editor not prewarmed.
    Owner: hub prewarm (lane B). It matters: it is the one blank frame and the one second-long wait a person still meets, once per
    session.
 9. **Ctrl+E shows the footprint editor in 0.9 s**; with lane B's frame plumbing (e3883aadc) it no longer floats first.
@@ -322,15 +322,15 @@ not a regression (Collar and the earlier Hubble run: 19 ms / 78 ms).
 10. **Thread back from the sidebar 69-90 ms** (budget 50; the palette's 30 ms): a step a person barely feels. Owner: client, lane B.
     Low.
 
-Harness, not KiCad: the review-marker click lands on KiCad's own DRC arrow beside the ring (Hubble: an event without the host
-marker; Collar: none); the side-panel journey did not reach Full size in this run (fixed after it).
+Harness, not KiCad: the review-marker click lands on KiCad's own DRC arrow beside the ring (Board_A: an event without the host
+marker; Board_B: none); the side-panel journey did not reach Full size in this run (fixed after it).
 
 ## bp.13 batch 4 (85dde9ab8d, builds/10.99.0-bp.13-85dde9ab8d), client a8bbdc74e (94b65170f, b8acf3295 in), 2026-11-13 08:0x
 
-Both boards, every journey, plan copies, 10 GB scope. One strict miss (Hubble `switch_shows_the_asked_frame`). Hubble's main run again
-overlapped other lanes' builds (pan p99 1269 ms, cross-probe 1.6 s: load; Collar 19 ms / 69 ms). Against batch 3 (realuse-b3m):
+Both boards, every journey, plan copies, 10 GB scope. One strict miss (Board_A `switch_shows_the_asked_frame`). Board_A's main run again
+overlapped other lanes' builds (pan p99 1269 ms, cross-probe 1.6 s: load; Board_B 19 ms / 69 ms). Against batch 3 (realuse-b3m):
 
-| measure | Collar b3 -> b4 | Hubble b3 -> b4 | budget |
+| measure | Board_B b3 -> b4 | Board_A b3 -> b4 | budget |
 |---|---|---|---|
 | KiCad keyboard after Edit / Full size (no canvas click) | no -> **yes** | no -> **yes** | yes |
 | Ctrl+Shift+R straight after Edit (plan copy) | nothing -> **toggles** | nothing -> nothing | toggles |
@@ -351,16 +351,16 @@ overlapped other lanes' builds (pan p99 1269 ms, cross-probe 1.6 s: load; Collar
 | client RSS peak (lane C's guard) | - | 732 MB | 2 GB |
 
 Misses, ranked:
-1. **Hubble: a tab switch back to the board can leave the pane with no KiCad frame** (strict `switch_shows_the_asked_frame`: after the
+1. **Board_A: a tab switch back to the board can leave the pane with no KiCad frame** (strict `switch_shows_the_asked_frame`: after the
    management panel, the schematic and the comment journeys, "asked for PCB, the pane shows no KiCad frame 4.2-4.5 s after the press").
-   Owner: client, lane B. Repro: Hubble_DK, Edit, Schematic tab, Board tab (or open and shut a management panel).
-2. **Hubble: KiCad holds 5.5 GB** (4.4 GB in batch 3). Owner: fork.
-3. **Plan: a click on a corridor of another layer does not select it on Hubble** (batch 4's other-layer hit test): the layer stays
-   B.Cu, the drag misses, W / Shift+W / A / R change nothing. Owner: fork. Repro: Hubble_DK plan copy, plan view, click c-1 (In1.Cu).
-   Collar: the harness's calibration failed this run, so not measured.
-4. **Hubble: Ctrl+E's footprint editor still floats 0.5 s outside the pane** (Collar: in the pane). Owner: lane B / fork.
-5. **Hubble: Ctrl+Shift+R straight after Edit still does nothing on the plan copy**, though KiCad's frame has the keyboard after Edit
-   in the main run (Collar: works). Owner: lane B to look (the plan copy's run also showed a KiCad window before Edit).
+   Owner: client, lane B. Repro: Board_A, Edit, Schematic tab, Board tab (or open and shut a management panel).
+2. **Board_A: KiCad holds 5.5 GB** (4.4 GB in batch 3). Owner: fork.
+3. **Plan: a click on a corridor of another layer does not select it on Board_A** (batch 4's other-layer hit test): the layer stays
+   B.Cu, the drag misses, W / Shift+W / A / R change nothing. Owner: fork. Repro: Board_A plan copy, plan view, click c-1 (In1.Cu).
+   Board_B: the harness's calibration failed this run, so not measured.
+4. **Board_A: Ctrl+E's footprint editor still floats 0.5 s outside the pane** (Board_B: in the pane). Owner: lane B / fork.
+5. **Board_A: Ctrl+Shift+R straight after Edit still does nothing on the plan copy**, though KiCad's frame has the keyboard after Edit
+   in the main run (Board_B: works). Owner: lane B to look (the plan copy's run also showed a KiCad window before Edit).
 6. **Panning during in-editor DRC still stutters** (38-57 frames > 50 ms); the DRC itself is 1.7-4x faster. Owner: fork.
 7. **Thread back from the sidebar 151-154 ms** (was 69-90). Owner: lane B. Low, but it doubled.
 8. **ERC from the API does nothing** (schematic editor has no RunAction): until a376ea22f0. Owner: fork.
@@ -391,7 +391,7 @@ bp.13.1 e7f1bdb7a3), select all and copy on a fresh editor with no click, and ty
 
 ## Undo/redo on bp.13 batch 5 (2026-11-13): what failed and why
 
-Collar, GPU display, batch 5 `332ac3bb99` (canvas-click focus). The undo journey first reported Ctrl+Y not redoing, then redoing one run
+Board_B, GPU display, batch 5 `332ac3bb99` (canvas-click focus). The undo journey first reported Ctrl+Y not redoing, then redoing one run
 in two. Two causes, neither in KiCad's undo:
 1. **The harness clicked outside the canvas.** The focus click was `PANE.y + PANE.h - 60` (y 932), on the message panel below the schematic
    canvas (which ends near y 785 when that panel shows), so 332ac3bb99's canvas branch never ran. Now an explicit point, checked on a
@@ -416,7 +416,7 @@ boards, every journey, then the plan copies (found through `SOURCE_COMMIT` since
 and the plan copies had been skipped without a word). One run per runtime and board: a difference under ~30 % is noise. Budget misses
 56 -> 54 (strict 2 -> 2, both `switch_shows_the_asked_frame`).
 
-| measure (Hubble / Collar) | batch 8 | batch 9 | budget |
+| measure (Board_A / Board_B) | batch 8 | batch 9 | budget |
 |---|---|---|---|
 | reopen, first | 13.7 / 26.1 ms | 8.2 / 18.7 ms | 300 |
 | pan 10 s p99 / zoom 10 s p99 | 19.7 / 19.6; 21.2 / 18.4 | 19.9 / 19.8; 18.8 / 18.7 | 25 |
@@ -424,23 +424,23 @@ and the plan copies had been skipped without a word). One run per runtime and bo
 | pan during in-editor DRC: max, frames > 50 ms | 108, 59 / 68, 42 | 108, 59 / 67, 36 | 50, 0 |
 | in-editor DRC / ERC tab | 14 / 71; - / 33 ms | 175 / 127; - / 127 ms | - |
 | kicad-cli DRC / ERC | 903 / 2303; 767 / 2180 ms | 891 / 2302; 537 / 1608 ms | - |
-| Ctrl+E footprint editor (Collar) | 1467 ms | 742 ms | 1000 |
+| Ctrl+E footprint editor (Board_B) | 1467 ms | 742 ms | 1000 |
 | Plot dialog open | 322 / 540 ms | 306 / 316 ms | 300 |
-| management panel open (Collar, 5 panels) | 106-207 ms | 101-114 ms | 100 |
+| management panel open (Board_B, 5 panels) | 106-207 ms | 101-114 ms | 100 |
 | thread back from the sidebar | 84-90 / 89-92 ms | 104-106 / 64-96 ms | 50 |
-| cross-probe C32 (Hubble) | 1385 ms | 1195 ms | 100 |
+| cross-probe C32 (Board_A) | 1385 ms | 1195 ms | 100 |
 | first 3D | 1096 / 1257 ms | 1157 / 1226 ms | first-time |
 | KiCad RSS peak | 5.15 / 4.45 GB | 5.33 / 4.56 GB | - |
-| plan: approve (Collar), layer to plane (Collar) | 937, 923 ms | 831, 1159 ms | 300 |
+| plan: approve (Board_B), layer to plane (Board_B) | 937, 923 ms | 831, 1159 ms | 300 |
 
-Undo/redo on batch 9 (undo journey alone, Collar, 5 runs, idle step): 5/5, a DRC ran in KiCad each time, 0 show requests to ignore,
+Undo/redo on batch 9 (undo journey alone, Board_B, 5 runs, idle step): 5/5, a DRC ran in KiCad each time, 0 show requests to ignore,
 0 unrequested tab changes. In the matrix the undo journey did not run (the ERC dialog below covered its click point).
 
 Misses, ranked:
 1. **KiCad's ERC dialog stays up** (one item, lane B on it): the tools journey closes it with Escape, the editors journey brings it back
    and Escape no longer closes it. Behind it: `switch_shows_the_asked_frame` (sch_back_board, comment_board), `dialogs`, the comment
    window not opening twice (comment_window1/2) and the matrix's undo journey. Both batches, both boards, main's client too.
-2. **Hubble: the editor is lost after the edit journey** (both batches; Collar not): the strip's tabs and Edit are no longer drawn, Delete
+2. **Board_A: the editor is lost after the edit journey** (both batches; Board_B not): the strip's tabs and Edit are no longer drawn, Delete
    and Ctrl+Z change nothing, the Board tab shows no KiCad frame (mgmt_board), and the editor is reopened after the panels
    (lost_after_mgmt). Owner: lane B (client).
 3. **The schematic pans at ~10 frames a second** (p50 67-99 ms, a 1.3-1.5 s stall), unchanged on both batches. Owner: fork.
@@ -450,10 +450,10 @@ Misses, ranked:
    from pixels: it was in board view with the plan overlay, where no mini panels are drawn; a calibration off the corridor); see above.
 6. **In-editor DRC/ERC tab 127-175 ms on batch 9** (14-71 on batch 8). One run: to confirm before it goes to the fork.
 7. **Management panels 100-145 ms and thread back from the sidebar ~100 ms** (budgets 100 and 50). Owner: lane B.
-8. **Hubble cross-probe of C32 1.2 s, Hubble drag 348 ms frame, KiCad RSS 5.3 GB.** Owner: fork.
-9. **Reserved keys after Escape** (ok 0, both) and **Hubble's marker click** (ok 0). Owner: lane B.
+8. **Board_A cross-probe of C32 1.2 s, Board_A drag 348 ms frame, KiCad RSS 5.3 GB.** Owner: fork.
+9. **Reserved keys after Escape** (ok 0, both) and **Board_A's marker click** (ok 0). Owner: lane B.
 
-Better on batch 9: Collar's kicad-cli DRC/ERC 30 % faster (parity loads like the editor), Ctrl+E's footprint editor 1467 -> 742 ms,
+Better on batch 9: Board_B's kicad-cli DRC/ERC 30 % faster (parity loads like the editor), Ctrl+E's footprint editor 1467 -> 742 ms,
 the Plot dialog 540 -> 316 ms, reopen 25-40 % faster.
 
 ## bp.13 batch 11 (59c2846b2b, the release candidate) against batch 10 (f1eb188413), 2026-11-16
@@ -465,9 +465,9 @@ Both runtimes by their builds/ path in one sitting, client and hub main 0d242bed
 boards, every journey and the plan copies; one run per runtime and board, so a difference under ~30 % is noise. Budget misses 54 -> 49
 (strict 6 -> 6, all six `reopen0-2`: the harness, below).
 
-| measure (Hubble / Collar) | batch 10 | batch 11 | budget |
+| measure (Board_A / Board_B) | batch 10 | batch 11 | budget |
 |---|---|---|---|
-| reopen View -> Edit (rerun from the press) | - | Collar 18-30 ms | 300 |
+| reopen View -> Edit (rerun from the press) | - | Board_B 18-30 ms | 300 |
 | cold Edit, first pixels | 210 / 117 ms | 209 / 126 ms | - |
 | tab switch Board <-> Schematic | 25-35 / 28-34 ms | 19-21 / 22-32 ms | 50 |
 | first 3D | 1165 / 1388 ms | 1315 / 1165 ms | first-time |
@@ -477,7 +477,7 @@ boards, every journey and the plan copies; one run per runtime and board, so a d
 | route a track, max frame | 232 / 92 ms | **338** / 93 ms | 50 |
 | schematic pan 6 s, max frame | 36 / 33 ms | 33 / 23 ms | 50 |
 | schematic move symbol / wire, max frame | 231, 317 / 40, 142 ms | 234, 300 / 45, 137 ms | 50 |
-| cross-probe C32 (Hubble) / C5 (Collar) | 1638 / 93 ms | 1816 / 53 ms | 100 |
+| cross-probe C32 (Board_A) / C5 (Board_B) | 1638 / 93 ms | 1816 / 53 ms | 100 |
 | in-editor DRC / ERC | 447, 187 / 192, 42 ms | 600, 162 / 178, 38 ms | - |
 | kicad-cli DRC / ERC | 904, 2516 / 572, 1927 ms | 945, 2840 / 573, 2024 ms | - |
 | Ctrl+E footprint editor | 773 / 708 ms | 796 / 767 ms | 1000 |
@@ -487,9 +487,9 @@ boards, every journey and the plan copies; one run per runtime and board, so a d
 | KiCad RSS peak | 5.14 / 4.48 GB | 5.57 / 4.60 GB | - |
 | tab switches show the asked frame | ok / ok | ok / ok | strict |
 | KiCad dialogs left up (the ERC dialog) | 1 / 1 | **0 / 0** | 0 |
-| plan journey (corridor click, W/A/R, drags) | partly | Collar all; Hubble click/W/A/R, drags missed (harness) | - |
+| plan journey (corridor click, W/A/R, drags) | partly | Board_B all; Board_A click/W/A/R, drags missed (harness) | - |
 
-Undo/redo on batch 11 in the matrix: Hubble 2.2uF -> BP-REDO -> Ctrl+Z 2.2uF -> Ctrl+Y BP-REDO -> BP-AGAIN. Collar's did not run: its
+Undo/redo on batch 11 in the matrix: Board_A 2.2uF -> BP-REDO -> Ctrl+Z 2.2uF -> Ctrl+Y BP-REDO -> BP-AGAIN. Board_B's did not run: its
 fixed click point (1126,700) was on a symbol in the view the earlier journeys left (the harness, below).
 
 Under mutter: no results. real_use's driver reads the root picture (XGetImage) for its frame times and pixel checks, which mutter's
@@ -499,16 +499,16 @@ sampler read windows instead of the root (lane B's wm_ctl.py screenshot does tha
 Misses, ranked:
 1. **Harness: reopen0-2 read no change** (the six strict misses, batches 10 and 11 alike). The viewer's Edit/View button acts on
    mouse-down (screens/viewer.rs), and since 55bdbb302 real_use measured it from the release, after the switch was drawn. Fixed: measured
-   from the press, reopen 18-30 ms on Collar batch 11.
+   from the press, reopen 18-30 ms on Board_B batch 11.
 2. **Harness: real_use does not run under mutter** (above). Owner: lane A.
-3. **Hubble: pan during an in-editor DRC 245 ms max frame (132 on batch 10), routing 338 ms (232), BOM panel close 711 ms (427).** One
+3. **Board_A: pan during an in-editor DRC 245 ms max frame (132 on batch 10), routing 338 ms (232), BOM panel close 711 ms (427).** One
    run each: to repeat before they go anywhere; none is a correctness miss. Owner: lane A to repeat, then fork / lane B.
-4. **Harness: the plan journey's board-to-screen calibration flips between two answers** (Hubble batch 11: 130 px off, so its vertex
+4. **Harness: the plan journey's board-to-screen calibration flips between two answers** (Board_A batch 11: 130 px off, so its vertex
    drags missed while the corridor click, W, Shift+W, A and R applied). Owner: lane A.
-5. **Harness: Collar's undo click point is fixed**; in the full list it lands on a symbol. Owner: lane A (find an empty canvas spot as the
+5. **Harness: Board_B's undo click point is fixed**; in the full list it lands on a symbol. Owner: lane A (find an empty canvas spot as the
    plan journey finds the band).
-6. Known, on the fork's after-release list: schematic wire drawing and symbol moves (Hubble 230-320 ms frames), Hubble cross-probe C32
-   1.6-1.8 s, Hubble KiCad RSS 5.1-5.6 GB.
+6. Known, on the fork's after-release list: schematic wire drawing and symbol moves (Board_A 230-320 ms frames), Board_A cross-probe C32
+   1.6-1.8 s, Board_A KiCad RSS 5.1-5.6 GB.
 
 Better on batch 11: the ERC dialog no longer comes back (0 dialogs on both boards), plan view answers the API (no AS_BUSY; GetPlan's
-in_plan_view), back to the board from the footprint editor 205 -> 23 ms, Collar's Plot dialog 320 -> 218 ms.
+in_plan_view), back to the board from the footprint editor 205 -> 23 ms, Board_B's Plot dialog 320 -> 218 ms.

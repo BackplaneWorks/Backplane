@@ -1,7 +1,7 @@
 {
-  "app": "/home/h/.local/share/backplane/backplane",
+  "app": "/home/user/.local/share/backplane/backplane",
   "app_sha256": "17e717c9104a77b185016196d1e367303690ea3bea1a68e50bd08254e1db8911",
-  "board": "/home/h/Documents/Backplane/Backplane_KiCad/demos/royalblue54L_feather/RoyalBlue54L-Feather.kicad_pcb",
+  "board": "/home/user/Documents/Backplane/Backplane_KiCad/demos/royalblue54L_feather/RoyalBlue54L-Feather.kicad_pcb",
   "board_sha256": "535dbe212f43a8bab12b23277e176a94ac9694177258af2981c0e7b08e4b7252",
   "viewport": [
     1600,
@@ -19,7 +19,7 @@
       "$": "ProjectCreated",
       "id": "royalblue",
       "title": "Phaser 1248 enclosure",
-      "root": "/home/h/Documents/Backplane/Backplane_Demos/phaser_1248",
+      "root": "/home/user/Documents/Backplane/Backplane_Demos/phaser_1248",
       "at": 1792427568
     },
     {
@@ -37,6 +37,6 @@
   ],
   "capture": "native Backplane on private Xvfb; no CAD edits or agent turns",
   "mode": "mech",
-  "step": "/home/h/Documents/Backplane/Backplane_Demos/phaser_1248/mechanical/render/enclosure/1590BB_proposed_assembly.step",
+  "step": "/home/user/Documents/Backplane/Backplane_Demos/phaser_1248/mechanical/render/enclosure/1590BB_proposed_assembly.step",
   "step_sha256": "a34710a87018faececa49a14cb220cedd4d9f9b89730e69bab1d80f048a0c363"
 }

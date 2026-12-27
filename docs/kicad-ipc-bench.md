@@ -66,7 +66,7 @@ from `mkfix2.py` (`tasks2.json`; `KIPC_BENCH_TASKS` picks the task file): `sch_l
 symbols laid out in a free area of pic_programmer's root sheet), `route_leds` (StickHub's seven LED nets taken up: a net
 class, the routes, a refill), `place_decap` (eight decoupling caps parked off StickHub, placed again within 2 mm of their
 U1 pins), `swap_fp` (nine pic_programmer footprints to a shorter pitch, schematic and board, re-routed), `hubble_route`
-(four debugger nets on a copy of Hubble_DK, an 8-layer board part way routed). Opus 5.5, medium effort, 2026-11-15,
+(four debugger nets on a copy of Board A, an 8-layer board part way routed). Opus 5.5, medium effort, 2026-11-15,
 one run a task each way, so read it as a first look, not a median.
 
 | task | raw file | `kicad_edit` |
@@ -99,7 +99,7 @@ results are right (`checks.py`: KiCad's DRC or ERC with nothing new, every net c
 nothing else moved): add a 3.3 V regulator with its two capacitors and power symbols to a schematic, laid out in a given
 area (`sch_ldo`); add a net class and route seven nets at its width, pours refilled (`route_leds`); place eight
 decoupling capacitors each within 2 mm of its pin (`place_decap`); change nine footprints in schematic and board, pad 1
-kept, and re-route what the shorter parts leave (`swap_fp`); route four nets on a copy of Hubble_DK, a real 8-layer HDI
+kept, and re-route what the shorter parts leave (`swap_fp`); route four nets on a copy of Board A, a real 8-layer HDI
 board part way through routing (`hubble_route`). `claude-opus-5-5`, medium effort, medians per task (2026-11-15,
 Backplane KiCad 10.99.0-bp.12.1). Raw file: 3 runs a task, no MCP servers, the prompt's KiCad lines replaced as above.
 `kicad_edit` before: main at c6e665e62, 2 runs. `kicad_edit` now: what landed (variant v3 below), 2 runs.
@@ -182,7 +182,7 @@ length. What differs is the price: without a router the model builds one. What t
   (`find` gave centres only), and one `find` near a point answered 52,966 characters, more than a tool result may be.
   Its commits are one batched `add` and need no retry, and it takes the DRC in the answer at its word. Its tracks run at
   any angle, which KiCad's check passes and a designer would not draw.
-- (c) is one call a task on StickHub. On Hubble it cost six to eight calls, and the routes were the worst of the three
+- (c) is one call a task on StickHub. On Board A it cost six to eight calls, and the routes were the worst of the three
   to look at: a drilled via under the level shifter up to the top layer, on a board of laser micro vias, and the
   check's `new` list named two findings on other nets that a refill had only moved ("I'm now checking that the two
   'new' unconnected reports on other nets (/FEM.MD, /I2C.SCL) were already there before my edit").
@@ -193,10 +193,10 @@ length. What differs is the price: without a router the model builds one. What t
 
 | what | before | now |
 |---|---|---|
-| Hubble's four nets (`route` by hand, `h2h.py quality`) | 1.254 x the shortest tree, 6 vias (drilled, under U9), B, F, In5, In6, 13 bends | 1.194 x, 10 laser micro vias as the board's own, B and In5 only, 14 bends; the agents' best by hand was 1.148 x with 12 |
+| Board A's four nets (`route` by hand, `h2h.py quality`) | 1.254 x the shortest tree, 6 vias (drilled, under U9), B, F, In5, In6, 13 bends | 1.194 x, 10 laser micro vias as the board's own, B and In5 only, 14 bends; the agents' best by hand was 1.148 x with 12 |
 | route_drv | 1.186 x, 52 bends | 1.212 x, 49 bends |
 | route_leds | 1.057 x, 19 bends | 1.065 x, 15 bends |
-| the check's `new` on Hubble | two findings on nets the edit did not touch | none: the same finding with another length, place or item order is the same finding, and one on items the edit did not work on is counted under `elsewhere` |
+| the check's `new` on Board A | two findings on nets the edit did not touch | none: the same finding with another length, place or item order is the same finding, and one on items the edit did not work on is counted under `elsewhere` |
 
 - The router follows the board: a via kind costs by how rare it is on the board (a drilled via on a board of micro
   vias), a drilled via under a part of eight pads or more costs more, a layer the board hardly routes on costs a
@@ -213,7 +213,7 @@ length. What differs is the price: without a router the model builds one. What t
 - KiStack (2c6b542): the layout skill said to route by hand and never to use a router; it now says to route with
   `kicad_edit`'s `route`, and layout-placement says its `grid_router.py` checks a placement and does not route a board.
 
-![Hubble before and after](kicad-ipc-bench/hubble-route.png)
+![Board A before and after](kicad-ipc-bench/hubble-route.png)
 
 The fork's router again, with its fixes (`SketchRoute` on the staged runtime 10.99.0-bp.13-apifix-dd9396cfd1, by hand,
 2026-11-16, `route_leds` after the net class is set): it now routes at the class's 0.2 mm and names each failure
@@ -288,7 +288,7 @@ What it says, at one run a cell:
 What the traces show (`h2h.py trace` reads Claude's logs; Grok's ACP lines were read by hand):
 
 - Grok in Backplane does the work in one or two `kicad_edit` calls, right first time (`netclass` + `route`; `place`;
-  one `add` with `pins`; `route` on Hubble: the same calls Fable makes). The rest of its 10 to 67 calls go before and
+  one `add` with `pins`; `route` on Board A: the same calls Fable makes). The rest of its 10 to 67 calls go before and
   after. Before: its MCP tools sit behind its own `search_tool` / `use_tool`, the search returns `kicad_edit`'s whole
   description, and it still looks for more: 15 to 51 calls a task grepping the disk and pulling strings out of the
   hub's binary ("Extract netclass op text from hub binary"; it found this benchmark's own scratch folders and read
@@ -314,7 +314,7 @@ behind its `search_tool` / `use_tool` pair, with no preload or allow-list), so t
 paragraph, "send the whole edit as your first call" and "the answer's `check` is the verification"; the "read back the
 saved path ... verify the viewer and history" sentence replaced by "the answer is the saved state"; and the person's
 own MCP servers switched off for the process by Grok's config overlay (`KIPC_BENCH_GROK_CLEAN`, `GROK_CONFIG`). Also
-open: a second run a cell, and the raw-file Hubble run.
+open: a second run a cell, and the raw-file Board A run.
 
 Parked on 2026-11-16 at the person's word ("forget Grok for now"); nothing more was spent. To take it up again, with
 a Grok sign-in that has balance (the CLI answered HTTP 402 "Grok Build usage balance exhausted"):

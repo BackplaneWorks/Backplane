@@ -50,12 +50,12 @@
   "current_running_hub_evidence": {
     "observed_at_utc": "2026-10-27T21:15:36.263376+00:00",
     "pid": 3859,
-    "running_executable": "/home/h/.local/share/backplane/backplane-serve",
+    "running_executable": "/home/user/.local/share/backplane/backplane-serve",
     "running_executable_sha256": "ae735e6da2bb9faa75db0a34ec782b648ed8920ca5aaccdc169cec7c185aaa28",
     "authority": "Direct read of running Linux /proc executable; separate from /hello base commit"
   },
   "hub_deployment_provenance": {
-    "receipt_path": "/home/h/Documents/i2cjak/backplane-bend/.backplane/worktrees/backplane-614db080/build/viewer/local-delivery-solder-fixed/post-forward-initial.json",
+    "receipt_path": "/home/user/Documents/projects/backplane-bend/.backplane/worktrees/backplane-614db080/build/viewer/local-delivery-solder-fixed/post-forward-initial.json",
     "receipt_sha256": "9098fb851b33cf6ebf13c6f13e83a8428fac2a61fe1a88e5c3935a0c62d9bee2",
     "verified_at": "2026-10-27T20:54:55.772Z",
     "service_sha256": "ae735e6da2bb9faa75db0a34ec782b648ed8920ca5aaccdc169cec7c185aaa28",
@@ -71,7 +71,7 @@
     "installed_runtime_boundary": "Supported viewer-owned Linux service/web update; no iOS/native source mutation",
     "native_shell_unchanged": {
       "pid": 2254420,
-      "exe": "/home/h/.local/share/backplane-local/20261026-203927/stage/desktop/runtime/backplane-desktop",
+      "exe": "/home/user/.local/share/backplane-local/20261026-203927/stage/desktop/runtime/backplane-desktop",
       "sha256": "84fa94067d7122fbc52adbbe9d0f89c2decb95da1e94cfac0ce79274b2d3aec5"
     },
     "frontend_adopted": true,
@@ -114,7 +114,7 @@
     {
       "path": "build/ios-qualification/protocol-evidence/live-d4d3-protocol.log",
       "sha256": "955d8683497dc8a24e55e5eee34b1595eef63cdcd41ab80f38cde9a7c1da6311",
-      "original_path": "/home/h/.backplane-bend/work/w-t1793120742-656154-697569/out"
+      "original_path": "/home/user/.backplane-bend/work/w-demo-run-697569/out"
     },
     {
       "path": "build/ios-qualification/protocol-evidence/live-d4d3-probe.mjs",

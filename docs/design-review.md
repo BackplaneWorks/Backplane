@@ -60,7 +60,7 @@ Kept apart from the deterministic ones, never mixed in silently: a part's symbol
   one judged) and in `review.md` ("Agent-judged (datasheets)"). Its must-changes join the order's issues.
 - When: on request (the Fab panel's Datasheets sends the hub's request as the person's message in the pane's thread), and before an order
   (the manufacturing review's instructions: `design_review` scope order, then judged). Never on save.
-- On copies: Hubble_DK hands 24 parts (3 more), from the nRF54LM20 (98 pins and pads) down; Collar main 5.
+- On copies: Board A hands 24 parts (3 more), from the nRF54LM20 (98 pins and pads) down; Board B main 5.
 
 ## A run (`review/mod.rs`)
 
@@ -127,5 +127,5 @@ and advertises the capability `drc-zone-guard`. Source `stockdrc` ("Stock DRC (s
   draws text with system fonts is checked anew each time.
 - With `drc-zone-guard` present the warning and the note go; the stock cross-check still runs when stock is installed.
 
-Measured: Hubble_DK copy, bp.13 test build against stock 10.0.7, 534 vs 564 violations, no extras (the export dropped the custom
+Measured: Board A copy, bp.13 test build against stock 10.0.7, 534 vs 564 violations, no extras (the export dropped the custom
 rule 'U1 fanout area', so a forced export). Linux-tested; the install paths for macOS and Windows are in, untested.

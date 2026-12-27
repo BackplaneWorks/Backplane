@@ -15,7 +15,7 @@ Raw evidence is in [raw/](raw/). The native high-resolution frame is [native-mai
 
 What was captured
 
-- Executed `/home/h/.local/share/backplane/backplane` with its installed web assets. No app implementation, build, install, deployment, commit or push.
+- Executed `/home/user/.local/share/backplane/backplane` with its installed web assets. No app implementation, build, install, deployment, commit or push.
 - Final capture: `2026-10-19T16:38:02Z`, Xvfb `:90`, isolated home `/tmp/backplane-orchestration-d6awvcc3`, localhost port `41029`. The capture app and its Xvfb were terminated by their captured PIDs afterward.
 - Actual binary SHA-256: `17e717c9104a77b185016196d1e367303690ea3bea1a68e50bd08254e1db8911`.
 - Installed COMMIT label: `e6f8c9a48194d79cf71a9304fb12c57b82bff58b`; installed VERSION label: `0.11.2-dev.20261013.1838`. Those labels are older than the UI's displayed version, `0.11.2-dev.20261018.2043`. They are recorded as labels, not asserted as exact build provenance. The binary and every installed web asset are hashed in [capture.json](source/capture.json).
