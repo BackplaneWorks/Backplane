@@ -620,6 +620,9 @@ const FORK: &str = r#"{"id":0,"m":"thread.fork","p":{"thread":"t"}}"#;
     let push = crate::net::farprefetch::push_delta(&b.home, &l, "E", 0, 1, &[], std::time::Duration::from_secs(60));
     assert_eq!(tokio::time::timeout(std::time::Duration::from_secs(14), push).await.expect("the line is found dead"), None);
 }
+/// The program of these tests: it counts the lines it gets. Its first line is typed only when it says "ready": the end of a line that arrives while
+/// the shell is starting a program can be lost, in any terminal.
+const COUNTS: &str = r#"n=0; echo rea""dy; while read x; do n=$((n+1)); echo "got $n $x"; done"#;
 /// A program runs in a terminal on the owner while the line is silent for some seconds and a request waits: it goes on, takes keys and shows its text.
 /// `anew`: the line stays dead and a new socket takes its place; what the program printed into the old one is shown again.
 async fn a_terminal_over_a_hole(tag: &str, anew: bool) {
@@ -645,7 +648,8 @@ async fn a_terminal_over_a_hole(tag: &str, anew: bool) {
     } false };
     let r = ask("machine.term.new", json!({"on": l, "cols": 80, "rows": 24})).await;
     let key = r["result"]["key"].as_str().unwrap_or_else(|| panic!("{r}")).to_string();
-    let r = ask("machine.term.write", json!({"thread": key, "text": "n=0; while read x; do n=$((n+1)); echo \"got $n $x\"; done\n"})).await; assert_eq!(r["ok"], true, "{r}");
+    let r = ask("machine.term.write", json!({"thread": key, "text": format!("{COUNTS}\n")})).await; assert_eq!(r["ok"], true, "{r}");
+    assert!(shows("ready").await);
     ask("machine.term.write", json!({"thread": key, "text": "one\n"})).await; assert!(shows("got 1 one").await);
 
     dead.store(true, Relaxed); let began = std::time::Instant::now();
