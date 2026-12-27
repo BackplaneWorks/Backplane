@@ -36,7 +36,7 @@ pub(crate) const WORK_EXIT_ENV: &str = "BACKPLANE_WORK_EXIT";
 pub(crate) const WORK_ID_ENV: &str = "BACKPLANE_WORK_ID";
 /// The same without a scope: only the exit code to keep. Not on Windows: there the job is started as it was, and one that outlives its hub ends unknown.
 pub(crate) const PLAIN_WORK_WRAPPER: &str = r#"set -- "$BACKPLANE_WORK_CMD" "$BACKPLANE_WORK_EXIT" "$BACKPLANE_WORK_ID"; unset BACKPLANE_WORK_CMD BACKPLANE_WORK_EXIT BACKPLANE_WORK_ID; sh -c -- "$1"; e=$?
-{ umask 077; echo "$3 $e" >"$2.new" && mv -f "$2.new" "$2"; } 2>/dev/null
+[ -z "$2" ] || { umask 077; echo "$3 $e" >"$2.new" && mv -f "$2.new" "$2"; } 2>/dev/null
 exit $e"#;
 /// Outer POSIX `sh` wrapper for scoped `work_run` jobs: reads the command from `WORK_CMD_ENV` into
 /// positional parameter `$1` (so no exported shell variable like `c` is clobbered), unsets
@@ -46,12 +46,12 @@ exit $e"#;
 /// - a process the command left running, whose output may still come: until it ends, about 0.6 s at most;
 /// - neither: it writes `WORK_CLEAN_ENV`'s file and ends at once. The processes are read before the count: none left
 ///   means the count is final. Builtins only from there: a helper would be one more process in the scope.
-/// Before that it writes the exit code (`EXIT`).
+/// Before that it writes the exit code (`EXIT`); with no file named for it, none (it would be `.new` in the current folder).
 ///
 /// Contains no `${...}`, `$$`, `%`, or leading `$` so
 /// `systemd-run` never rewrites it on any systemd version.
 pub(crate) const SCOPED_WORK_WRAPPER: &str = r#"set -- "$BACKPLANE_WORK_CMD" "$BACKPLANE_WORK_CLEAN" "$BACKPLANE_WORK_EXIT" "$BACKPLANE_WORK_ID"; unset BACKPLANE_WORK_CMD BACKPLANE_WORK_CLEAN BACKPLANE_WORK_EXIT BACKPLANE_WORK_ID; sh -c -- "$1"; e=$?
-{ umask 077; echo "$4 $e" >"$3.new" && mv -f "$3.new" "$3"; } 2>/dev/null
+[ -z "$3" ] || { umask 077; echo "$4 $e" >"$3.new" && mv -f "$3.new" "$3"; } 2>/dev/null
 g=; i=0; read -r me p </proc/self/stat
 while IFS=: read -r n p c; do [ "$n" = 0 ] && g=/sys/fs/cgroup$c; done </proc/self/cgroup
 while :; do
@@ -548,7 +548,7 @@ os.execvp(cmd[0], cmd)
         let wrap_no_flag = crate::memscope::args_with_opts("work", 1, 0, None, None, "bpagent.slice", &[], false);
         let mut c = tokio::process::Command::new(&fake);
         c.args(&wrap_no_flag).arg("sh").env("c", "mine");
-        apply_work_cmd(&mut c, TRICKY_CMD, true);
+        apply_work_cmd(&mut c, TRICKY_CMD, true); c.env(WORK_EXIT_ENV, d.join(EXIT)).env(WORK_ID_ENV, "w-1");
         let out = c.stdin(Stdio::null()).output().await.unwrap();
         assert_tricky_output(&out, "fake expanding systemd-run without --expand-environment=no");
 
@@ -570,7 +570,7 @@ os.execvp(cmd[0], cmd)
             for no_exp in if probe.no_expand { vec![false, true] } else { vec![false] } {
                 let mut real_c = tokio::process::Command::new(&prog);
                 real_c.args(crate::scopeprobe::scope_base_args(no_exp)).args(["--", "sh"]).env("c", "mine");
-                apply_work_cmd(&mut real_c, TRICKY_CMD, true);
+                apply_work_cmd(&mut real_c, TRICKY_CMD, true); real_c.env(WORK_EXIT_ENV, d.join(EXIT)).env(WORK_ID_ENV, "w-1");
                 let real_out = real_c.stdin(Stdio::null()).output().await.unwrap();
                 assert_tricky_output(&real_out, &format!("real systemd-run (no_expand={no_exp})"));
             }
@@ -672,7 +672,7 @@ mod hold_tests {
         let sh = SCOPED_WORK_WRAPPER.replace("/proc/self/cgroup", &f("own").to_string_lossy()).replace("/sys/fs/cgroup", &f("cg").to_string_lossy());
         // a path systemd-run would change if it saw it
         let clean = f("${HOME} $$ %h clean");
-        let st = std::process::Command::new("sh").args(["-c", &sh]).env(WORK_CMD_ENV, cmd).env(WORK_CLEAN_ENV, &clean)
+        let st = std::process::Command::new("sh").args(["-c", &sh]).env(WORK_CMD_ENV, cmd).env(WORK_CLEAN_ENV, &clean).env(WORK_EXIT_ENV, f(EXIT)).env(WORK_ID_ENV, "w-1")
             .env("PATH", format!("{}:/usr/bin:/bin", f("bin").display())).status().unwrap();
         (st.code().unwrap(), std::fs::read_to_string(f("slept")).unwrap_or_default().lines().map(String::from).collect(), clean.exists())
     }
@@ -690,6 +690,13 @@ mod hold_tests {
             assert_eq!(run("kill -9 $PPID; sleep 0.2").signal(), Some(9)); assert_eq!(exit_said(&home, "w-1"), None, "killed: no word");
             for other in ["w-2 0\n", "w-1 0", "w-1 \n", "", "w-1 x\n"] { std::fs::write(at.join(EXIT), other).unwrap(); assert_eq!(exit_said(&home, "w-1"), None, "{other:?}") }
             assert!(!wrap.contains("$$") && !wrap.contains("${") && !wrap.contains('%'));
+        }
+    }
+    #[test] fn a_job_with_no_file_for_its_exit_code_writes_none() {
+        for wrap in [SCOPED_WORK_WRAPPER, PLAIN_WORK_WRAPPER] {
+            let d = crate::plat::tmp::dir("workexit-none");
+            let st = std::process::Command::new("sh").args(["-c", wrap]).current_dir(&*d).env(WORK_CMD_ENV, "exit 7").env(WORK_CLEAN_ENV, d.join("clean")).env_remove(WORK_EXIT_ENV).env_remove(WORK_ID_ENV).status().unwrap();
+            assert_eq!(st.code(), Some(7)); assert!(!d.join(".new").exists());
         }
     }
     #[test] fn a_job_with_nothing_killed_ends_at_once_whatever_its_exit() {

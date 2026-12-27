@@ -53,7 +53,9 @@ pub const APPROVAL_TITLE: &str = "backplane:approval";
 pub const EXT: &str = include_str!("pi_ext.js");
 
 /// Written whole and moved into place (turns of several threads may start at once): PiRun.write.
+/// Refuses a folder of an empty home (`"".join("pi")`): that is the current folder, whichever it is.
 pub fn write_atomic(dir: &std::path::Path, name: &str, text: &str) -> std::io::Result<()> {
+    if dir.parent().is_none_or(|p| p.as_os_str().is_empty()) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "no home to write to")) }
     use std::sync::atomic::{AtomicU64, Ordering};
     static N: AtomicU64 = AtomicU64::new(0);
     std::fs::create_dir_all(dir)?;
@@ -321,6 +323,7 @@ mod tests {
         assert_eq!(d.env(&a), vec![("BACKPLANE_PI_MCP".to_string(), a.mcp_url.clone()), ("BACKPLANE_PI_PCBPARTS".into(), a.pcbparts_url.clone()), ("BACKPLANE_PI_MODE".into(), "ask".into())]);
         a.model = "default".into(); a.effort = "".into(); a.session = "sess-1".into();
         assert_eq!(d.argv(&a)[3], "sess-1"); assert_eq!(d.argv(&a).len(), 8);
+        a.home = String::new(); assert_eq!(d.argv(&a)[7], "P", "no home: the instructions themselves"); assert!(!std::path::Path::new("pi").exists(), "and nothing in the current folder");
     }
 
     #[test] fn a_turn_streams_a_reply_and_ends() {

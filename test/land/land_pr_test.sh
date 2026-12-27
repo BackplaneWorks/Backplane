@@ -135,6 +135,10 @@ printf 'error: failed to download `cef v1.0.0`\n\nCaused by:\n  attempting to ma
 printf 'error: the lock file Cargo.lock needs to be updated but --locked was passed to prevent this\n' > "$T/s-lock"
 for s in code lock; do eland "$T/s-$s" > "$T/o21-$s"; rc=$?; [ $rc = 1 ] && tail -n 1 "$T/o21-$s" | grep -q "gate: FAILED .*gpui: with the browser engine FAILED" && [ "$(grep -c cef "$T/cargolog")" = 1 ]; ok $? "the engine's build broken by the PR ($s): the gate fails (rc $rc)"; done
 for s in engine crate; do eland "$T/s-$s" > "$T/o21-$s"; rc=$?; [ $rc = 0 ] && tail -n 1 "$T/o21-$s" | grep -q "gate: passed .*gpui: with the browser engine NOT CHECKED" && [ "$(grep -c cef "$T/cargolog")" = 2 ] && [ "$(grep cef "$T/cargolog" | grep -vc offline)" = 1 ]; ok $? "nothing fetched ($s): asked twice, NOT CHECKED in the summary, no failure (rc $rc)"; done
+# 21c. a test that writes into the source tree fails a gate whose tests run here, and the file is named
+printf '#!/bin/sh\n: > .new\nexit 0\n' > "$T/leavecargo"; chmod +x "$T/leavecargo"
+(cd "$LANE" && LAND_GATE_BASE=origin/main LAND_GATE_LOCAL=1 LAND_GATE_CARGO=$T/leavecargo LAND_GATE_WINCHECK=$T/wincheck LAND_GATE_ENGINE=true bash scripts/land-gate.sh) > "$T/o21c" 2>&1; rc=$?; rm -f "$LANE/native/gpui/.new"
+[ $rc = 1 ] && grep -q "^> ?? native/gpui/.new" "$T/o21c" && tail -n 1 "$T/o21c" | grep -q "gate: FAILED .*gpui: unit tests FAILED"; ok $? "a file the tests leave in the source tree fails the gate, by name (rc $rc)"
 # 21b. a PR touching both host and gpui runs all 5 checks (host test and then its --bins check, host wincheck, gpui test, gpui wincheck, gpui with the engine) in parallel
 printf '#!/bin/sh\nsleep 1; echo "$(basename "$PWD") $*" >> %s\nexit 0\n' "$T/cargolog" > "$T/slowcargo"; chmod +x "$T/slowcargo"
 printf '#!/bin/sh\nsleep 1; echo "wincheck $1" >> %s\nexit 0\n' "$T/cargolog" > "$T/slowwin"; chmod +x "$T/slowwin"

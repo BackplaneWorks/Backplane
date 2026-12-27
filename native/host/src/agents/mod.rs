@@ -165,11 +165,12 @@ impl Agents {
         w.bots.get(bub.as_ref()).map_or(false, |b| !b.2 && b.1 == th) || th.starts_with(&format!("mailcoord-{bub}-")) || th.starts_with(&format!("run-{bub}-"))
     }
     /// #1287: the home whose `secrets/run` holds this hub's agents' run files (their `--mcp-config` and `--settings`), and which `clear_run_files` empties at
-    /// the start: the host's home, or the hub's own when the host has none (`start_with`). Never a folder another hub shares: with an empty home every hub of a
+    /// the start: the host's home, or the hub's own when the host has none. Never a folder another hub shares: with an empty home every hub of a
     /// process wrote into, and at its start emptied, `./secrets/run`, deleting a live agent's MCP config before it was read (its tool calls then reached nothing).
     pub fn run_home(&self) -> std::path::PathBuf { if self.host.home.as_os_str().is_empty() { self.hub.cfg.home.clone() } else { self.host.home.clone() } }
     pub async fn start(hub: Arc<Hub>) -> Result<Arc<Agents>> { let h = host::HostInfo::probe(&hub.cfg.home); Agents::start_host(hub, Cli::from_env(), h).await }
-    pub async fn start_with(hub: Arc<Hub>, cli: Cli) -> Result<Arc<Agents>> { Agents::start_host(hub, cli, host::HostInfo::default()).await }
+    /// With the hub's own home: an empty one would be the current folder, and a provider that writes files into its home left them in the source tree.
+    pub async fn start_with(hub: Arc<Hub>, cli: Cli) -> Result<Arc<Agents>> { let home = hub.cfg.home.clone(); Agents::start_host(hub, cli, host::HostInfo { home, ..Default::default() }).await }
     pub async fn start_host(hub: Arc<Hub>, cli: Cli, host: host::HostInfo) -> Result<Arc<Agents>> {
         let no_dir = cli.dir().is_none();
         let mut init_world = crate::ckpt::take("agents", &hub.store, || World::load(&hub.store)).unwrap_or_default();
