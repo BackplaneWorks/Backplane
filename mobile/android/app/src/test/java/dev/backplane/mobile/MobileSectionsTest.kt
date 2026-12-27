@@ -138,10 +138,12 @@ class MobileSectionsTest {
 
     @Test fun aFiledThreadIsUnderItsFolder() {
         val p = DSecRow.of(JSONObject("""{"id":"p1","key":"k1","title":"amp","threads":[{"id":"t2","title":"Loose"}],
-            "folders":[{"id":"f1","title":"Bring-up","count":1,"open":true,"threads":[{"id":"t1","title":"Filed"}]},{"id":"f2","title":"Later","count":2,"open":false,"threads":[]}]}"""))
+            "folders":[{"id":"f1","title":"Bring-up","count":1,"open":true,"threads":[{"id":"t1","title":"Filed"},{"id":"t3","title":"Settled","faded":true}]},{"id":"f2","title":"Later","count":2,"open":false,"threads":[]}]}"""))
         assertEquals(listOf("t2"), p.threads.map { it.id })
         assertEquals(listOf("Bring-up", "Later"), p.folders.map { it.title })
-        assertEquals(listOf("t1"), p.folders[0].threads.map { it.id })
+        assertEquals(listOf("t1" to false, "t3" to true), p.folders[0].threads.map { it.id to it.faded })
+        assertEquals(p.folders, p.shownFolders)
+        assertTrue("a folded project shows no folder", p.copy(folded = true).shownFolders.isEmpty())
         assertTrue(p.folders[0].open && !p.folders[1].open && p.folders[1].count == 2)
         assertTrue("an older hub sends none", DSecRow.of(JSONObject("""{"id":"p1"}""")).folders.isEmpty())
     }
