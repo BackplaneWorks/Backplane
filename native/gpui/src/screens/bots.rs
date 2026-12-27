@@ -194,25 +194,41 @@ pub fn send_post(this: &mut Backplane, field: &str, action: &str, cx: &mut Conte
         }
         if !string(bot,"uploading").is_empty() || this.screens.attacher.batches.iter().any(|b| b.thread==room && b.active()) { return }
     }
+    // A room's post is in this window's own list (unsent.rs) before it goes out: a cut line, a busy disk or a closed window does not lose it.
+    if action == "room-post" && this.data["bot"]["kind"] == "room" {
+        let (room, pictures) = (string(&this.data["bot"], "id"), super::attach::pictures(&this.data["bot"]));
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        // they go with the post: off the box here at once, and in the hub's list of what waits above it
+        for path in &pictures {
+            let _ = this.tx.try_send(act("detach", path));
+            this.screens.attacher.removing.push(path.clone());
+        }
+        this.screens.unsent_rooms.push_room(&room, &trimmed, pictures, now);
+        // (emptying the box sends the hub its empty draft)
+        input.update(cx, |i, cx| i.set(String::new(), cx));
+        this.sync_removed();
+        this.room_posts_changed(cx);
+        return
+    }
     super::settings::flush_fields(this);
     if this.tx.try_send(act(action, "")).is_err() { return }
-    // Show the person's room/swarm post immediately while the hub commits and broadcasts it.
-    if action == "room-post" && this.data["bot"]["kind"] == "room" && !trimmed.is_empty() {
-        this.echo_seq += 1;
-        let eid = format!("local-echo-{}", this.echo_seq);
-        echo_post(&mut this.data["bot"], &eid, &trimmed, &trs("Sending…"));
-        this.ui_epoch += 1;
-    }
     input.update(cx, |i, cx| i.set(String::new(), cx));
     cx.notify();
 }
 
-/// The person's post at the end of the room's list. Looked up, never indexed: `bot["swarm"]["posts"]` on a plain room makes a swarm of it, and
-/// the room then showed an empty swarm ("No posts yet") from the press until the hub's next picture.
-fn echo_post(bot: &mut Value, id: &str, text: &str, ago: &str) {
-    let mut post = serde_json::json!({"id": id, "from": "you", "text": text, "ago": ago, "mine": true, "blocks": []});
-    let at = if bot.pointer("/swarm/posts").is_some_and(Value::is_array) { post["guard"] = false.into(); "/swarm/posts" } else { "/posts" };
-    if let Some(posts) = bot.pointer_mut(at).and_then(Value::as_array_mut) { posts.push(post); }
+/// Edit on a post that was not taken: its text after what is in the box, its pictures above it.
+pub fn post_to_box(this: &mut Backplane, post: super::unsent::Item, cx: &mut Context<Backplane>) {
+    if let Some(input) = this.screens.fields.get("rpost").map(|s| s.input.clone()) {
+        let typed = input.read(cx).content.to_string();
+        let text = [typed.trim(), post.text.as_str()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
+        input.update(cx, |i, cx| i.set(text, cx));
+    }
+    let room = super::attach::room_target(&this.data["bot"]).unwrap_or_default();
+    for path in post.attachments {
+        this.screens.attacher.removing.retain(|p| *p != path);
+        let _ = this.tx.try_send(act("attach-end", &serde_json::json!({"attached": path, "thread": room}).to_string()));
+    }
+    this.room_posts_changed(cx);
 }
 
 fn field_box(light: bool, fields: &HashMap<String, FieldSlot>, name: &str) -> Option<AnyElement> { field_box_h(light, fields, name, 0.) }
@@ -669,6 +685,7 @@ pub(super) fn room_composer(cx: &mut Context<Backplane>, light: bool, fields: &H
         .on_click(cx.listener(move |this, _, _, cx| send_post(this, field, action, cx)));
     crate::ui::composer_dock(false).border_color(c("line"))
         .child(crate::ui::composer_column()
+            .when(room, |col| col.children(super::queue::strip(cx, light, &Value::Null, bot["unsentRows"].as_array().map_or(&[][..], Vec::as_slice))))
             .when(room, |col| col.children(super::attach::chips(cx,light,attacher,imgs,bot)))
             .child(div().w_full().flex().gap_2().items_end()
                 .when(room, |row| row.child(div().id("room-attach").flex_none().p_1().cursor_pointer()
@@ -811,16 +828,6 @@ mod tests {
     use super::*;
     use core::prelude::v1::test;
     fn j(s: &str) -> Value { serde_json::from_str(s).unwrap() }
-    #[test] fn a_post_shown_at_once_leaves_a_plain_room_a_plain_room() {
-        let mut room = j(r#"{"kind":"room","id":"r1","posts":[{"id":"p1"}]}"#);
-        echo_post(&mut room, "e1", "hello", "now");
-        assert!(room.get("swarm").is_none(), "{room}"); assert_eq!(room["posts"].as_array().unwrap().len(), 2); assert_eq!((room["posts"][1]["text"].as_str(), room["posts"][1]["mine"].as_bool()), (Some("hello"), Some(true)));
-        let mut swarm = j(r#"{"kind":"room","id":"s1","swarm":{"posts":[]}}"#);
-        echo_post(&mut swarm, "e2", "go on", "now");
-        assert_eq!(swarm["swarm"]["posts"][0]["id"], "e2"); assert!(swarm.get("posts").is_none());
-        // a room whose posts are not there yet: nothing is made up
-        let mut bare = j(r#"{"kind":"room","id":"r2"}"#); let was = bare.clone(); echo_post(&mut bare, "e3", "x", "now"); assert_eq!(bare, was);
-    }
     #[test] fn forms_and_boxes_ask_for_the_fields_they_show() {
         let d = j(r#"{"newBot":{"name":"","hint":"Name","persona":"","provider":"claude","providers":[{"label":"Claude","provider":"claude","on":true}]},"newRoom":null,"bot":{"kind":"room","id":"r1"}}"#);
         assert_eq!(form_fields(&d).iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["name", "persona", "rpost"]);

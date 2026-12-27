@@ -5,12 +5,19 @@
 //! automatically resend once the hub reconnects (the hub deduplicates by `msg`, posting once). Permanent
 //! refusals stay visible with Retry, Edit, and Dismiss. Pure, apart from the file.
 //! A message with files, or one that answers another, is put together by the hub (`Command::Send`): the finished request joins the list (`adopt`).
+//!
+//! Posts to a room have a list of their own in a file of their own (`gpui-unsent-rooms.json`, `open_rooms`): neither list waits for the other, and a
+//! window from before it leaves the file alone. The hub answers a post only after it woke every member, which takes many seconds in a big room, so a
+//! post is done as soon as the room shows its id (`seen_in_room`) or the hub answered, whichever is first. Each try has a tag of its own (`next_asked`):
+//! an answer that comes late is never taken for the next post's.
 use serde_json::{json, Value};
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::{sync::mpsc, time::{Duration, Instant}};
 
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Item {
+    #[serde(default)]
     pub thread: String,
     pub text: String,
     pub msg: String,
@@ -26,6 +33,12 @@ pub struct Item {
     /** bot id when sent inside a bot's chat (dispatched as `bots.say` unless voice metadata is present) */
     #[serde(default)]
     pub bot: Option<String>,
+    /** a post to this room (its id as the window has it), not a message to a thread */
+    #[serde(default, skip_serializing_if = "Option::is_none")] // i18n-ok: a function name for serde
+    pub room: Option<String>,
+    /** a room post's pictures, by the ids the hub gave them at the upload */
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] // i18n-ok: a function name for serde
+    pub attachments: Vec<String>,
 }
 
 #[derive(Default)]
@@ -35,7 +48,19 @@ pub struct Unsent {
     seq: u64,
     /** the connection has its hub's greeting (requests go out) */
     pub live: bool,
+    /** rooms: the file is written by its own thread */
+    writer: Option<mpsc::Sender<Write>>,
+    /** rooms: what was asked on this connection and is not answered yet: the tag and the post's id */
+    asked: Vec<(u64, String)>,
+    /** rooms: posts the hub took that no picture of the room has shown yet */
+    landed: Vec<(Item, Instant)>,
 }
+enum Write { File(Vec<u8>), Flush(mpsc::Sender<()>) }
+/// The tags of room posts: this and up, one for each try.
+pub const ROOM_TAG: u64 = 0xF2_0000_0000;
+pub fn is_room_tag(tag: u64) -> bool { (ROOM_TAG..ROOM_TAG + (1 << 32)).contains(&tag) }
+/// A post the hub took stays drawn this long at most when no picture shows it (a post deleted at once, a room that moved on).
+const LANDED_FOR: Duration = Duration::from_secs(20);
 /// The tag an Ask for an unsent message carries (above every other screen's).
 pub const TAG: u64 = 0xF0_0000_0000;
 /// Entry id prefix for optimistic bubbles backed by the durable outbox.
@@ -71,13 +96,52 @@ pub fn shown(text: &str) -> (&str, Vec<Value>) {
     (body, files.into_iter().map(chip).collect())
 }
 
+impl Item {
+    /// Its text; for a room post of pictures only, their numbers.
+    fn words(&self) -> String {
+        if !self.text.is_empty() || self.attachments.is_empty() { return self.text.clone(); }
+        let image = crate::i18n::trs("Image");
+        (1..=self.attachments.len()).map(|n| format!("{image} {n}")).collect::<Vec<_>>().join(", ") // i18n-ok: the translated word and a number
+    }
+}
+
+/// Through a temp file only the person can read, so a crash never leaves half a list.
+fn write_private(path: &Path, bytes: &[u8]) {
+    use std::io::Write;
+    let tmp = path.with_extension("json.tmp");
+    let mut o = std::fs::OpenOptions::new(); o.write(true).create(true).truncate(true);
+    #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; o.mode(0o600); }
+    if o.open(&tmp).and_then(|mut f| f.write_all(bytes)).is_ok() && crate::plat::make_private(&tmp).is_ok() { let _ = std::fs::rename(tmp, path); }
+}
+
 impl Unsent {
     pub fn open(path: PathBuf) -> Self {
         let mut items: Vec<Item> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         for i in &mut items { i.out = false } // what was on its way when the window closed goes again (the hub posts one id once)
-        Self { items, path: Some(path), seq: 0, live: false }
+        Self { items, path: Some(path), ..Self::default() }
+    }
+    /// The list of room posts. Its file is written off the calling thread: Send must not wait for the disk.
+    pub fn open_rooms(path: PathBuf) -> Self {
+        let mut u = Self::open(path.clone());
+        u.items.retain(|i| i.room.is_some());
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || while let Ok(first) = rx.recv() {
+            // only the newest list is written, and whoever flushes is answered after it
+            let (mut bytes, mut acks) = (None, Vec::new());
+            for w in std::iter::once(first).chain(rx.try_iter()) { match w { Write::File(b) => bytes = Some(b), Write::Flush(a) => acks.push(a) } }
+            if let Some(b) = bytes { write_private(&path, &b); }
+            for a in acks { let _ = a.send(()); }
+        });
+        u.writer = Some(tx);
+        u
+    }
+    /// Wait (up to a second) until the list is in its file: the window closes, or moves to another hub.
+    pub fn flush(&self) {
+        let (a, r) = mpsc::channel();
+        if self.writer.as_ref().is_some_and(|w| w.send(Write::Flush(a)).is_ok()) { let _ = r.recv_timeout(Duration::from_secs(1)); }
     }
     fn save(&self) {
+        if let Some(w) = &self.writer { let _ = w.send(Write::File(serde_json::to_vec(&self.items).unwrap_or_default())); return; }
         if let Some(p) = &self.path {
             let tmp = p.with_extension("json.tmp");
             let bytes = serde_json::to_vec(&self.items).unwrap_or_default();
@@ -97,7 +161,15 @@ impl Unsent {
         self.seq += 1;
         let msg = format!("u{now_ms}-{}", self.seq);
         let bot = bot.filter(|b| !b.is_empty()).map(str::to_string);
-        self.items.push(Item { thread: thread.into(), text: text.into(), msg: msg.clone(), out: false, why: String::new(), voice: None, bot });
+        self.items.push(Item { thread: thread.into(), text: text.into(), msg: msg.clone(), bot, ..Item::default() });
+        self.save();
+        msg
+    }
+    /// Keep a post for `room`, with the pictures above its box.
+    pub fn push_room(&mut self, room: &str, text: &str, attachments: Vec<String>, now_ms: u64) -> String {
+        self.seq += 1;
+        let msg = format!("r{now_ms}-{}", self.seq);
+        self.items.push(Item { room: Some(room.into()), text: text.into(), msg: msg.clone(), attachments, ..Item::default() });
         self.save();
         msg
     }
@@ -115,11 +187,13 @@ impl Unsent {
         self.save();
     }
     /// Edit or Remove: out of the outbox; its text.
-    pub fn remove(&mut self, msg: &str) -> Option<String> {
+    pub fn remove(&mut self, msg: &str) -> Option<String> { self.take(msg).map(|i| i.text) }
+    /// The same, the whole of it.
+    pub fn take(&mut self, msg: &str) -> Option<Item> {
         let i = self.items.iter().position(|x| x.msg == msg)?;
-        let t = self.items.remove(i).text;
+        let item = self.items.remove(i);
         self.save();
-        Some(t)
+        Some(item)
     }
     /// Retry a previously refused item: clears its refusal so `next()` sends it again with the same `msg` id.
     pub fn retry(&mut self, msg: &str) -> bool {
@@ -151,6 +225,60 @@ impl Unsent {
         self.save();
         out
     }
+    /// The next room post to send, with the tag its answer comes back under.
+    pub fn next_asked(&mut self) -> Option<(u64, Item)> {
+        let i = self.next()?;
+        self.seq += 1;
+        let tag = ROOM_TAG + (self.seq & 0xffff_ffff);
+        self.asked.push((tag, i.msg.clone()));
+        Some((tag, i))
+    }
+    /// It could not be handed over: it waits for the next occasion.
+    pub fn not_asked(&mut self, tag: u64) {
+        let Some(n) = self.asked.iter().position(|a| a.0 == tag) else { return };
+        let msg = self.asked.remove(n).1;
+        if let Some(i) = self.items.iter_mut().find(|x| x.msg == msg) { i.out = false; self.save(); }
+    }
+    /// The hub's answer to a room post. A post the room already shows is done, whatever is answered.
+    pub fn answered_asked(&mut self, tag: u64, ok: bool, why: &str) {
+        let Some(n) = self.asked.iter().position(|a| a.0 == tag) else { return };
+        let msg = self.asked.remove(n).1;
+        if let Some(done) = self.answered(&msg, ok, why) { self.landed.push((done, Instant::now())); }
+    }
+    /// The ids `room` shows now: posts of this list among them are done. True when one was still in the list, so the next can go. (A swarm that
+    /// lives on another machine puts the machine's name before the id.)
+    pub fn seen_in_room(&mut self, room: &str, ids: &HashSet<&str>) -> bool {
+        if self.items.is_empty() && self.landed.is_empty() { return false; }
+        let shown = |x: &Item| x.room.as_deref().is_some_and(|r| thread_matches(r, room)) && ids.iter().any(|id| id.strip_suffix(x.msg.as_str()).is_some_and(|p| p.is_empty() || p.ends_with('.')));
+        self.landed.retain(|(x, at)| at.elapsed() < LANDED_FOR && !shown(x));
+        let before = self.items.len();
+        self.items.retain(|x| !shown(x));
+        let done = self.items.len() != before;
+        if done { self.save(); }
+        done
+    }
+    /// The posts of this list for `room`, as rows of its page, after the hub's own.
+    pub fn room_posts(&self, room: &str) -> Vec<Value> {
+        let here = |x: &&Item| x.room.as_deref().is_some_and(|r| thread_matches(r, room));
+        self.landed.iter().map(|l| &l.0).filter(here).map(|x| (x, true)).chain(self.items.iter().filter(here).map(|x| (x, false))).map(|(x, landed)| {
+            let state = if !x.why.is_empty() { crate::i18n::tf("send.failed.why", &[("why", crate::i18n::trs(&x.why).into())]) }
+                else if landed || self.live { crate::i18n::trs("Sending…") } else { crate::i18n::t("send.queued.retrying") };
+            json!({"id": format!("{LOCAL_PREFIX}{}", x.msg), "from": "you", "text": x.words(), "ago": state, "mine": true, "guard": false, "blocks": []})
+        }).collect()
+    }
+    /// This list's posts at the end of an open room's page, and the ones that wait above its box. A post the hub's picture has is done: true when
+    /// the next can go. (Looked up, never indexed: `bot["swarm"]["posts"]` on a plain room would make a swarm of it.)
+    pub fn into_room(&mut self, bot: &mut Value) -> bool {
+        let room = crate::string(bot, "id");
+        let at = if bot.pointer("/swarm/posts").is_some_and(Value::is_array) { "/swarm/posts" } else { "/posts" };
+        let Some(posts) = bot.pointer_mut(at).and_then(Value::as_array_mut) else { return false };
+        posts.retain(|p| !p["id"].as_str().is_some_and(|id| id.starts_with(LOCAL_PREFIX)));
+        let ids = posts.iter().filter_map(|p| p["id"].as_str()).collect();
+        let done = self.seen_in_room(&room, &ids);
+        posts.extend(self.room_posts(&room));
+        bot["unsentRows"] = Value::Array(self.room_rows(&room));
+        done
+    }
     /// The answer to the one on its way.
     pub fn answered_out(&mut self, ok: bool, why: &str) {
         let _ = self.answered_out_item(ok, why);
@@ -175,6 +303,7 @@ impl Unsent {
     /// The connection went (or the hub announced a restart): what was on its way waits and goes again on reconnect.
     pub fn lost(&mut self) {
         self.live = false;
+        self.asked.clear();
         let mut changed = false;
         for i in &mut self.items {
             if i.out { i.out = false; changed = true; }
@@ -223,15 +352,19 @@ impl Unsent {
     /// Retry (on Refused), Edit and Remove of this window's own (`u-retry`, `u-edit`, `u-remove`).
     /// Items actively in flight while connected (`live && out && why.is_empty()`) are shown on their timeline
     /// bubble as `"Sending…"` rather than flashing the composer strip.
-    pub fn rows(&self, thread: &str) -> Vec<Value> {
+    pub fn rows(&self, thread: &str) -> Vec<Value> { self.rows_of(|x| thread_matches(&x.thread, thread) && !(self.live && x.out && x.why.is_empty())) }
+    /// The same for a room: what is refused, and all of them while there is no hub.
+    pub fn room_rows(&self, room: &str) -> Vec<Value> { self.rows_of(|x| x.room.as_deref().is_some_and(|r| thread_matches(r, room)) && !(self.live && x.why.is_empty())) }
+    fn rows_of(&self, wanted: impl Fn(&Item) -> bool) -> Vec<Value> {
         let first = |t: &str| {
             let (body, files) = shown(t);
             let names = || files.iter().filter_map(|f| f["label"].as_str()).collect::<Vec<_>>().join(", ");
             body.lines().map(str::trim).find(|l| !l.is_empty()).map_or_else(names, str::to_string).chars().take(200).collect::<String>()
         };
         self.items.iter()
-            .filter(|x| thread_matches(&x.thread, thread) && !(self.live && x.out && x.why.is_empty()))
+            .filter(|x| wanted(x))
             .map(|x| {
+                let words = first(&x.words());
                 let refused = !x.why.is_empty();
                 let mut buttons = Vec::new();
                 if refused {
@@ -242,7 +375,7 @@ impl Unsent {
                 json!({
                     "msg": x.msg,
                     "tag": if refused { "Refused" /* i18n-ok: a tag value the unsent card translates */ } else { "Unsent" },
-                    "text": if refused { format!("{} ({})", first(&x.text), x.why) } else { first(&x.text) },
+                    "text": if refused { format!("{words} ({})", x.why) } else { words }, // i18n-ok: the person's words and the reason, no words of ours
                     "buttons": buttons,
                 })
             })
@@ -250,11 +383,17 @@ impl Unsent {
     }
     /// The RPC method for sending `i`: `bots.say` in a local bot chat (when not carrying voice metadata), else `turn.start` (far bots `<link>~<id>` go via `turn.start` to their `<link>~<thread>`).
     pub fn method(i: &Item) -> &'static str {
+        if i.room.is_some() { return "bots.post"; }
         if i.bot.as_deref().is_some_and(|b| !b.is_empty() && !b.contains('~')) && i.voice.is_none() { "bots.say" } else { "turn.start" }
     }
     /// The request that sends one (as the composer's Send does: mode steer, into a running turn at once).
     /// (`thread` is the window's key, `<hub>|<id>`: the hub is asked about its own id.)
     pub fn request(i: &Item) -> Value {
+        if let Some(room) = &i.room {
+            let mut r = json!({"room": super::attach::raw_id(room), "text": i.text, "msg": i.msg});
+            if !i.attachments.is_empty() { r["attachments"] = i.attachments.iter().map(|id| json!({"id": id})).collect(); }
+            return r;
+        }
         if Self::method(i) == "bots.say" {
             return json!({"bot": i.bot.as_deref().unwrap_or(""), "text": i.text, "msg": i.msg});
         }
@@ -287,7 +426,7 @@ mod tests {
 
     #[test] fn a_message_with_files_waits_with_them_and_comes_back_with_them() {
         let dir = crate::tmp::dir("unsent-files"); let f = dir.join("u.json"); let mut u = Unsent::open(f.clone());
-        let item = |msg: &str, text: &str| Item { thread: "t1".into(), text: text.into(), msg: msg.into(), out: false, why: String::new(), voice: None, bot: None };
+        let item = |msg: &str, text: &str| Item { thread: "t1".into(), text: text.into(), msg: msg.into(), ..Item::default() };
         let only = "[attachment: /a/k1-one.png]\n[attachment: /a/k2-two b.pdf]";
         u.adopt(item("c1", &format!("look\n\n{only}"))); u.adopt(item("c1", "twice")); u.adopt(item("c2", only));
         let mut u = Unsent::open(f); assert_eq!(u.items.len(), 2, "kept on disk, an id once");
@@ -300,6 +439,56 @@ mod tests {
         let back = u.remove("c2").unwrap(); assert_eq!(split(&back), ("", vec!["/a/k1-one.png", "/a/k2-two b.pdf"]), "Edit: both go above the box again");
         assert_eq!(split("a [attachment: /x] b\n"), ("a [attachment: /x] b\n", vec![])); assert_eq!(split("a [attachment: /x]").1.len(), 0, "not a line of its own");
         assert_eq!(shown("<in_reply_to msg=m chars=3>\nold\n</in_reply_to>\n\nnew\n\n[attachment: /x.png]").0, "new");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test] fn room_posts_go_in_order_and_are_done_when_the_room_shows_them_or_the_hub_answers() {
+        let dir = crate::tmp::dir("unsent-rooms"); let f = dir.join("r.json");
+        let mut u = Unsent::open_rooms(f.clone());
+        let a = u.push_room("h|r1", "one", vec![], 5); let b = u.push_room("h|r1", "", vec!["x.png".into(), "y.png".into()], 5); let c = u.push_room("r2", "three", vec![], 5);
+        // without a hub all of them wait, in the room they are for; and they are in the file
+        assert_eq!(u.room_rows("r1").len(), 2); assert_eq!(u.room_posts("r1").len(), 2); assert_eq!(u.room_posts("r2").len(), 1); assert!(u.room_posts("r3").is_empty());
+        assert_eq!(u.room_rows("r1")[1]["text"], "Image 1, Image 2", "pictures only: a row that says something");
+        u.flush(); let mut u = Unsent::open_rooms(f.clone()); assert_eq!(u.items.len(), 3, "a new window has them");
+        u.live = true; assert!(u.room_rows("r1").is_empty(), "on their way: the room's own rows say so");
+        let (ta, i) = u.next_asked().unwrap(); assert_eq!((Unsent::method(&i), Unsent::request(&i)), ("bots.post", json!({"room": "r1", "text": "one", "msg": a})));
+        assert!(is_room_tag(ta) && !is_room_tag(TAG)); assert!(u.next_asked().is_none(), "one at a time");
+        // the room shows it before the hub answers: the next goes, and the late answer (a refusal even) is not the next one's
+        assert!(!u.seen_in_room("r2", &HashSet::from([a.as_str()])), "another room"); assert!(u.seen_in_room("h|r1", &HashSet::from(["p0", a.as_str()])));
+        let (tb, i) = u.next_asked().unwrap(); assert_eq!(Unsent::request(&i), json!({"room": "r1", "text": "", "msg": b, "attachments": [{"id": "x.png"}, {"id": "y.png"}]}));
+        u.answered_asked(ta, false, "late"); assert!(u.items.iter().all(|x| x.why.is_empty())); assert!(u.next_asked().is_none(), "b is still on its way");
+        // answered before the room shows it: it stays drawn until the room does, also under a linked machine's name
+        u.answered_asked(tb, true, ""); assert_eq!(u.items.len(), 1); assert_eq!(u.room_posts("r1").len(), 1);
+        let far = format!("pm1.{b}"); assert!(!u.seen_in_room("r1", &HashSet::from([far.as_str()])), "nothing more to send for it"); assert!(u.room_posts("r1").is_empty());
+        // refused: it stays with why, and waits for the person; the ones after it do not
+        let (tc, _) = u.next_asked().unwrap(); u.answered_asked(tc, false, "no such room"); assert!(u.next_asked().is_none());
+        assert_eq!(u.room_rows("r2")[0]["buttons"][0]["action"], "u-retry"); assert_eq!(u.room_rows("r2")[0]["text"], "three (no such room)");
+        assert!(u.retry(&c)); assert_eq!(u.next_asked().unwrap().1.msg, c, "under the id it had");
+        assert_eq!(u.take(&c).unwrap().text, "three"); u.flush(); assert!(Unsent::open_rooms(f).items.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test] fn a_post_shown_at_once_leaves_a_plain_room_a_plain_room() {
+        let dir = crate::tmp::dir("unsent-rooms-page"); let mut u = Unsent::open_rooms(dir.join("r.json")); u.live = true;
+        let a = u.push_room("r1", "hello", vec![], 5); u.push_room("s1", "go on", vec![], 5);
+        let mut room = json!({"kind": "room", "id": "r1", "posts": [{"id": "p1"}]});
+        assert!(!u.into_room(&mut room)); assert!(!u.into_room(&mut room), "twice: still there once");
+        assert!(room.get("swarm").is_none(), "{room}"); assert_eq!(room["posts"].as_array().unwrap().len(), 2); assert_eq!((&room["posts"][1]["text"], &room["posts"][1]["mine"]), (&json!("hello"), &json!(true)));
+        // the hub's own row for it came: it takes the place of this window's
+        let mut took = json!({"kind": "room", "id": "r1", "posts": [{"id": "p1"}, {"id": a}]});
+        assert!(u.into_room(&mut took)); assert_eq!(took["posts"], json!([{"id": "p1"}, {"id": a}]));
+        let mut swarm = json!({"kind": "room", "id": "s1", "swarm": {"posts": []}});
+        u.into_room(&mut swarm); assert_eq!(swarm["swarm"]["posts"][0]["text"], "go on"); assert!(swarm.get("posts").is_none());
+        // a room whose posts are not there yet: nothing is made up
+        let mut bare = json!({"kind": "room", "id": "s1"}); let was = bare.clone(); assert!(!u.into_room(&mut bare)); assert_eq!(bare, was);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test] fn a_room_post_cut_off_goes_again_and_an_id_that_only_ends_alike_is_not_it() {
+        let dir = crate::tmp::dir("unsent-rooms-cut"); let mut u = Unsent::open_rooms(dir.join("r.json")); u.live = true;
+        let a = u.push_room("r1", "one", vec![], 5); let (old, _) = u.next_asked().unwrap();
+        u.lost(); assert!(u.next_asked().is_some_and(|(t, i)| i.msg == a && t != old));
+        u.answered_asked(old, true, ""); assert_eq!(u.items.len(), 1, "the old connection's tag means nothing now");
+        let other = format!("9{a}"); assert!(!u.seen_in_room("r1", &HashSet::from([other.as_str()])));
+        let (t, _) = { u.lost(); u.next_asked().unwrap() }; u.not_asked(t); assert_eq!(u.next_asked().unwrap().1.msg, a, "not handed over: again");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

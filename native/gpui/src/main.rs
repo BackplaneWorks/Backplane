@@ -151,7 +151,7 @@ impl Backplane {
             if changed || (caret_moved && text.contains(['@', '>', '%', '#', '&', '~', '$', '/'])) { this.send_draft_at(text, caret, cx); }
         }).detach();
         cx.subscribe(&input,|this,_,event:&screens::composer::ComposerEvent,cx|this.attach_event(event,cx)).detach();
-        cx.on_app_quit(|this,_|{this.studio_close();crate::viewers::kicad_pane::release_all();crate::viewers::solidcraft_pane::release_all();this.screens.drafts.flush();async{}}).detach();
+        cx.on_app_quit(|this,_|{this.studio_close();crate::viewers::kicad_pane::release_all();crate::viewers::solidcraft_pane::release_all();this.screens.drafts.flush();this.screens.unsent_rooms.flush();async{}}).detach();
         // Closing the window ends the program at once (the window manager's close, Alt+F4): what must not be lost is put away first (the drafts
         // on disk, a screen recording stopped), then the process exits without gpui's teardown, which drew nothing and took a second or two
         // (the renderer's destroy before the window went, every entity's drop). The hub runs on; it sees the socket close.
@@ -184,7 +184,7 @@ impl Backplane {
         /* i18n-ok: an env name */ let mut c=std::process::Command::new(&app);c.args(crate::hubs::relaunch_with(&args,&crate::hubs::load())).env_remove("BACKPLANE_GPUI_SCRIPT");
         match c.spawn(){Ok(_)=>std::process::exit(0),Err(e)=>{self.status=crate::i18n::tf("gpui.could.not.restart",&[("why",e.to_string().into())]);false}}
     }
-    fn before_exit(&mut self) {self.studio_close();prof_only!{let _=bp_prof::flush_now();}screens::desk::stop_instance_server();if self.screens.detach.window.is_some(){self.local.save();}crate::viewers::kicad_pane::release_all();crate::viewers::solidcraft_pane::release_all();self.screens.drafts.flush();/* after the drafts: it may wait for a slow desktop */#[cfg(target_os="linux")]screens::waiters::stop();drop(self.screens.imp.take_recording());}
+    fn before_exit(&mut self) {self.studio_close();prof_only!{let _=bp_prof::flush_now();}screens::desk::stop_instance_server();if self.screens.detach.window.is_some(){self.local.save();}crate::viewers::kicad_pane::release_all();crate::viewers::solidcraft_pane::release_all();self.screens.drafts.flush();self.screens.unsent_rooms.flush();/* after the drafts: it may wait for a slow desktop */#[cfg(target_os="linux")]screens::waiters::stop();drop(self.screens.imp.take_recording());}
     fn connection_status(&mut self, s: String) {
         if s!="Connected" {self.screens.projects.launching=None;}
         if s == "Hub is opening its log…" { self.screens.hubbar.snapshot = false; } // i18n-ok: protocol status
@@ -208,6 +208,7 @@ impl Backplane {
             screens::hubbar::connected(&mut self.screens.hubbar);
             self.send_unsent();
             self.sync_unsent_bubbles();
+            self.send_room_posts();
         }
     }
     fn receive(&mut self,event:Event,cx:&mut Context<Self>) {
@@ -234,7 +235,7 @@ impl Backplane {
                 self.screens.hubbar.snapshot = r["shown"].is_object();
                 let t_apply=Instant::now();self.ui_epoch+=1;
                 if let Some(w)=self.wake_at.take(){self.reconnected=true;self.m("net",serde_json::json!({"event":"reconnected","ms":(w.elapsed().as_secs_f64()*1e6).round()/1e3}));}
-                let mut r=r;let prev=self.data["thread"].take();let prev_bot=self.data["bot"].take();self.data=r["shown"].take();self.room_picture(&prev_bot);{use screens::attach_ends::keep;let open:Vec<&str>=r["attachAgain"].as_array().into_iter().flatten().filter_map(|p|p.as_str()).collect();keep(&prev,&mut self.data["thread"],&open);keep(&prev_bot,&mut self.data["bot"],&open);}screens::sound::on_data(&self.data);if self.screens.streamer.why.is_some(){self.streamer_apply(cx);}mousecfg::apply(&self.data["mouse"]);crate::viewers::kicad_pane::test_hold_key(&mut self.data);screens::picker::reconcile_fav_pending(&self.data["thread"],&mut self.screens.pick.fav_pending);self.screens.settings_ui.in_flight.reconcile(&self.data["settings"]);self.picker_migrate_local_favs();self.picture_applied(cx);self.kicad_warm();screens::histbar::picture(self);
+                let mut r=r;let prev=self.data["thread"].take();let prev_bot=self.data["bot"].take();self.data=r["shown"].take();self.sync_room_posts();{use screens::attach_ends::keep;let open:Vec<&str>=r["attachAgain"].as_array().into_iter().flatten().filter_map(|p|p.as_str()).collect();keep(&prev,&mut self.data["thread"],&open);keep(&prev_bot,&mut self.data["bot"],&open);}screens::sound::on_data(&self.data);if self.screens.streamer.why.is_some(){self.streamer_apply(cx);}mousecfg::apply(&self.data["mouse"]);crate::viewers::kicad_pane::test_hold_key(&mut self.data);screens::picker::reconcile_fav_pending(&self.data["thread"],&mut self.screens.pick.fav_pending);self.screens.settings_ui.in_flight.reconcile(&self.data["settings"]);self.picker_migrate_local_favs();self.picture_applied(cx);self.kicad_warm();screens::histbar::picture(self);
                 #[cfg(all(any(unix, windows), feature = "kicad-blood"))]
                 {
                     let addr = self.screens.attacher.target.as_ref().map(|target| target.addr.as_str());
@@ -264,6 +265,7 @@ impl Backplane {
                 if let Some((_,page))=&self.screens.browser { page.update(cx,|p,cx|p.context_answer(id,&reply,cx)); }
             },
             Event::Answer(id,reply) if id==screens::unsent::TAG=>{let ok=reply["ok"]==true;let why=if ok {String::new()} else {hub::rpc_error(&reply)};if let Some(done)=self.screens.unsent.answered_out_item(ok,&why){if ok {let open=self.data["thread"]["id"].as_str().unwrap_or("");if screens::unsent::thread_matches(&done.thread,open)&&!self.data["thread"]["entries"].as_array().is_some_and(|rows|rows.iter().any(|r|r["id"].as_str()==Some(done.msg.as_str()))){self.echo_sent_msg(&done.text,Some(&done.msg));}self.voice_sent(cx);}}self.send_unsent();self.sync_unsent_bubbles();cx.notify();},
+            Event::Answer(tag,reply) if screens::unsent::is_room_tag(tag)=>{let ok=reply["ok"]==true;let why=if ok {String::new()} else {hub::rpc_error(&reply)};self.screens.unsent_rooms.answered_asked(tag,ok,&why);self.room_posts_changed(cx);},
             Event::HubOffer(text)=>screens::hubpick::offered(self,&text,cx),
             Event::KicadEditor(digest,text)=>self.kicad_info(digest,&text,cx),
             Event::SolidCraftEditor(digest,text)=>self.solidcraft_info(digest,&text,cx),
@@ -393,7 +395,7 @@ impl Backplane {
             // the first message of a thread a page's Send made: refused, the text comes back (never merged) and the error shows; taken, it is done
             Event::Rpc("first-message",ok,why)=>{ let text=self.screens.projects.sending.take(); if !ok { self.screens.projects.refused=why; if let Some(t)=text { let now=self.input.read(cx).content.to_string(); if let Some(t)=screens::projects::give_back(t,&now,&mut self.screens.projects.restore) { self.input.update(cx,|i,cx|i.set(t,cx)); } } } cx.notify(); },
             Event::Term(key,pid,b,reset,state)=>self.term_frame(&key,pid,&b,reset,state,cx),
-            Event::Hello=>{if self.to_moved_build(cx){return}screens::desk::reset();self.hub_upd_ready=true;self.ask_hub_update(cx);self.streamer_hello(cx);screens::enterprise::refresh_status(self);let was=std::mem::replace(&mut self.had_hello,true);self.term_rejoin(cx);if was{self.kicad_rejoin(cx);self.solidcraft_rejoin(cx);/* the viewer's state again on the new connection (whose page holds KiCad: Follow agent, kicad/follow.rs) */self.screens.last_state.clear();screens::plotview::report_state(self);}self.screens.unsent.live=true;self.send_unsent();self.sync_unsent_bubbles();},
+            Event::Hello=>{if self.to_moved_build(cx){return}screens::desk::reset();self.hub_upd_ready=true;self.ask_hub_update(cx);self.streamer_hello(cx);screens::enterprise::refresh_status(self);let was=std::mem::replace(&mut self.had_hello,true);self.term_rejoin(cx);if was{self.kicad_rejoin(cx);self.solidcraft_rejoin(cx);/* the viewer's state again on the new connection (whose page holds KiCad: Follow agent, kicad/follow.rs) */self.screens.last_state.clear();screens::plotview::report_state(self);}self.screens.unsent.live=true;self.send_unsent();self.sync_unsent_bubbles();self.screens.unsent_rooms.live=true;self.room_posts_changed(cx);},
             Event::Star(v)=>self.star_offer(&v,cx),
             Event::TmNotice(v)=>self.tm_notice(&v,cx),
             Event::GpNotice(v)=>self.gp_notice(&v,cx),
@@ -470,8 +472,8 @@ impl Backplane {
             Event::Accepted=>{self.empty_box(cx);self.voice_sent(cx);self.timeline_to_end();}, // (the file too: the box's own change comes after the map entry is gone, and would not clear it)
             Event::Older(cursor,page)=>self.older_landed(cursor,page,cx),
             // a hub that said it is restarting: the strip says so, calmly, in place of the red disconnect line, and any in-flight send queues for reconnect
-            Event::Restarting(t)=>{eprintln!("GPUI_LOG {}",serde_json::json!({"restarting":t}));screens::hubbar::restarting(&mut self.screens.hubbar,&t);self.screens.unsent.lost();self.sync_unsent_bubbles();cx.notify();},
-            Event::Error(e)=>{if self.workspace() == screens::hubbar::Workspace::Loaded{self.error=e;}self.screens.unsent.lost();self.screens.settings_ui.in_flight.clear();self.sent_back(cx);self.clear_room_echoes();self.sync_unsent_bubbles();},
+            Event::Restarting(t)=>{eprintln!("GPUI_LOG {}",serde_json::json!({"restarting":t}));screens::hubbar::restarting(&mut self.screens.hubbar,&t);self.screens.unsent.lost();self.screens.unsent_rooms.lost();self.room_posts_changed(cx);self.sync_unsent_bubbles();},
+            Event::Error(e)=>{if self.workspace() == screens::hubbar::Workspace::Loaded{self.error=e;}self.screens.unsent.lost();self.screens.settings_ui.in_flight.clear();self.sent_back(cx);self.screens.unsent_rooms.lost();self.room_posts_changed(cx);self.sync_unsent_bubbles();},
             Event::Unpaired=>screens::pair::revoked(self,cx),
             // a refused view leaves no page to wait for: the pressed tab gives way at once, and the window says why
             // while Settings is open the refusal is a press of its own (a Pair, a Save): said there, not left on the thread's line for after it shuts
@@ -875,15 +877,15 @@ impl Backplane {
     /// Edit on an unsent message: its text after what is in the box, and the keyboard there.
     pub fn unsent_to_draft(&mut self,text:&str,cx:&mut Context<Self>){let d=self.input.read(cx).content.to_string();let merged=if d.trim().is_empty(){text.to_string()}else{format!("{d}\n\n{text}")};self.input.update(cx,|i,cx|i.set(merged.clone(),cx));self.screens.drafts.set(&self.selected,&merged);self.drafts.insert(self.selected.clone(),merged);self.want_focus=true;}
     /// Retry a refused outbox message with its original idempotency key.
-    pub fn retry_unsent(&mut self,msg:&str,cx:&mut Context<Self>){if self.screens.unsent.retry(msg){self.send_unsent();self.sync_unsent_bubbles();cx.notify();}}
+    pub fn retry_unsent(&mut self,msg:&str,cx:&mut Context<Self>){if self.screens.unsent.retry(msg){self.send_unsent();self.sync_unsent_bubbles();cx.notify();}else if self.screens.unsent_rooms.retry(msg){self.room_posts_changed(cx);}}
     /// Move an unsent or refused outbox message back into the composer draft.
-    pub fn edit_unsent(&mut self,msg:&str,cx:&mut Context<Self>){if let Some(text)=self.screens.unsent.remove(msg){
+    pub fn edit_unsent(&mut self,msg:&str,cx:&mut Context<Self>){if let Some(post)=self.screens.unsent_rooms.take(msg){return screens::bots::post_to_box(self,post,cx);}if let Some(text)=self.screens.unsent.remove(msg){
         let (text,files)=screens::unsent::split(&text);if !text.is_empty() {self.unsent_to_draft(text,cx);}
         let thread=string(&self.data["thread"],"id"); // its files wait above the box again
         for path in files {let _=self.tx.try_send(Command::Action("attach-end".into(),serde_json::json!({"attached":path,"thread":screens::attach::raw_id(&thread)}).to_string()));}
         self.sync_unsent_bubbles();cx.notify();}}
     /// Dismiss an unsent or refused outbox message permanently.
-    pub fn dismiss_unsent(&mut self,msg:&str,cx:&mut Context<Self>){if self.screens.unsent.remove(msg).is_some(){self.sync_unsent_bubbles();cx.notify();}}
+    pub fn dismiss_unsent(&mut self,msg:&str,cx:&mut Context<Self>){if self.screens.unsent.remove(msg).is_some(){self.sync_unsent_bubbles();cx.notify();}else if self.screens.unsent_rooms.take(msg).is_some(){self.room_posts_changed(cx);}}
     /// The window's unsent messages go, one at a time, while it is connected (each answer sends the next).
     fn send_unsent(&mut self){if !self.screens.unsent.live{return;}if let Some(i)=self.screens.unsent.next(){let method=screens::unsent::Unsent::method(&i);if self.tx.try_send(hub::Command::Ask(method.into(),screens::unsent::Unsent::request(&i),screens::unsent::TAG)).is_err(){self.screens.unsent.lost();}}}
     /// A message sent via `Command::Send` that the hub did not take (refused, or the connection dropped before its answer): drop its optimistic echo

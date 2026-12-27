@@ -120,13 +120,15 @@ impl Backplane {
         cx.notify();
     }
     // An older picture may arrive between the click and the hub's acknowledgement.
-    fn sync_removed(&mut self) {
+    pub(super) fn sync_removed(&mut self) {
         let removing = &mut self.screens.attacher.removing;
         if removing.is_empty() { return }
-        if let Some(items) = self.data.pointer_mut("/thread/attaching").and_then(Value::as_array_mut) {
-            removing.retain(|p| items.iter().any(|a| a["path"] == *p));
-            items.retain(|a| !removing.iter().any(|p| a["path"] == *p));
+        let mut listed = Vec::new();
+        for at in ["/thread/attaching", "/bot/attaching"] {
+            let Some(items) = self.data.pointer_mut(at).and_then(Value::as_array_mut) else { continue };
+            items.retain(|a| match removing.iter().find(|p| a["path"] == **p) { Some(p) => { listed.push(p.clone()); false } None => true });
         }
+        removing.retain(|p| listed.contains(p));
     }
     pub(crate) fn pick_files(&mut self, cx: &mut Context<Self>) {
         // test hook: BACKPLANE_GPUI_PICK_FILES=<path>:<path> stands in for the system file dialog (a private display has no portal)
@@ -428,17 +430,20 @@ impl Backplane {
         self.history_want(cx);
         cx.notify();
     }
-    /// Keep optimistic room/swarm post echoes across intermediate pictures until the hub's real post arrives.
-    pub(crate) fn room_picture(&mut self, prev_bot: &Value) { keep_room_echoes(prev_bot, &mut self.data["bot"]); }
-    /// Drop any un-ACKed room/swarm optimistic echoes on disconnect so they never linger as delivered.
-    pub(crate) fn clear_room_echoes(&mut self) {
-        const ECHO: &str = "local-echo-";
-        // (looked up, never indexed: an index would make a swarm of a plain room, see bots::echo_post)
-        for at in ["/bot/posts", "/bot/swarm/posts"] {
-            if let Some(arr) = self.data.pointer_mut(at).and_then(Value::as_array_mut) {
-                arr.retain(|r| !r["id"].as_str().is_some_and(|id| id.starts_with(ECHO)));
-            }
-        }
+    /// The open room's page with this window's own posts that are on their way (unsent.rs), after the hub's.
+    pub(crate) fn sync_room_posts(&mut self) {
+        let Some(bot) = self.data.pointer_mut("/bot").filter(|b| b["kind"] == "room") else { return };
+        if self.screens.unsent_rooms.into_room(bot) { self.send_room_posts(); }
+    }
+    /// The next post to a room goes, when none is on its way.
+    pub(crate) fn send_room_posts(&mut self) {
+        if !self.screens.unsent_rooms.live { return }
+        let Some((tag, i)) = self.screens.unsent_rooms.next_asked() else { return };
+        if self.tx.try_send(Command::Ask(super::unsent::Unsent::method(&i).into(), super::unsent::Unsent::request(&i), tag)).is_err() { self.screens.unsent_rooms.not_asked(tag); }
+    }
+    /// The list of room posts changed: what can go goes, and the open room is drawn anew.
+    pub(crate) fn room_posts_changed(&mut self, cx: &mut Context<Self>) {
+        self.send_room_posts(); self.sync_room_posts(); self.ui_epoch += 1; cx.notify();
     }
     /// Reconcile the current thread's optimistic outbox bubbles (`local-unsent-*`) in-place at the tail of the timeline.
     pub(crate) fn sync_unsent_bubbles(&mut self) {
@@ -1045,26 +1050,6 @@ pub(crate) fn keep_echoes(mut fresh: Vec<Value>, echoes: &[Value], held_ids: &st
     let extra_new = new_users.saturating_sub(matched_by_id);
     fresh.extend(remaining.into_iter().skip(extra_new).cloned());
     fresh
-}
-
-/// Keep optimistic `local-echo-*` room/swarm posts across intermediate pictures until the hub's own `mine` post arrives.
-pub(crate) fn keep_room_echoes(prev_bot: &Value, next_bot: &mut Value) {
-    const ECHO: &str = "local-echo-";
-    if prev_bot["kind"] != "room" || next_bot["kind"] != "room" || prev_bot["id"] != next_bot["id"] { return }
-    let merge_arr = |prev: &Value, next: &mut Value| {
-        let Some(held) = prev.as_array() else { return };
-        let echoes: Vec<Value> = held.iter().filter(|r| r["id"].as_str().is_some_and(|id| id.starts_with(ECHO))).cloned().collect();
-        if echoes.is_empty() { return }
-        let Some(fresh) = next.as_array_mut() else { return };
-        let held_ids: std::collections::HashSet<&str> = held.iter().filter_map(|r| r["id"].as_str()).collect();
-        let new_mine = fresh.iter().filter(|r| r["mine"] == true && r["id"].as_str().is_some_and(|id| !held_ids.contains(id))).count();
-        fresh.extend(echoes.into_iter().skip(new_mine));
-    };
-    if prev_bot["swarm"]["posts"].is_array() && next_bot["swarm"]["posts"].is_array() {
-        merge_arr(&prev_bot["swarm"]["posts"], &mut next_bot["swarm"]["posts"]);
-    } else if prev_bot["posts"].is_array() && next_bot["posts"].is_array() {
-        merge_arr(&prev_bot["posts"], &mut next_bot["posts"]);
-    }
 }
 
 #[cfg(test)]

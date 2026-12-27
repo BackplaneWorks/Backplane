@@ -71,6 +71,14 @@ pub fn went(session: &mut Value, text: &str) {
     }
 }
 
+/// A room's picture went with its post, or was taken off (`detach`): a connection lost before the hub's answer does not put it above the box again.
+pub fn left_room(session: &mut Value, path: &str) {
+    for (_, v) in session.get_mut("drafts").and_then(Value::as_object_mut).into_iter().flatten().filter(|(k, _)| k.starts_with("@att:room:")) {
+        let left: Vec<&str> = v.as_str().unwrap_or("").lines().filter(|p| p.trim() != path).collect();
+        let left = left.join("\n"); *v = json!(left);
+    }
+}
+
 /// A new connection's first picture has no files above the box yet: those that are being told again (`open`) stay as they were drawn.
 pub fn keep(prev: &Value, now: &mut Value, open: &[&str]) {
     if open.is_empty() || !prev["id"].is_string() || prev["id"] != now["id"] { return }
@@ -104,6 +112,12 @@ mod tests {
         let v = e.due().unwrap(); e.sent(&v, 2); assert_eq!(e.answered(2, false), Some(Some("/a".into())));
         assert!(e.due().is_none() && e.open().is_empty()); assert_eq!(e.answered(3, false), None, "not an end's request");
         e.sent(r#"{"uiError":"upload.network","thread":"t1","upload":true}"#, 4); assert!(e.open().is_empty(), "a failed upload is not told again");
+    }
+    #[test] fn a_picture_that_left_a_rooms_box_is_not_told_again() {
+        let mut s = json!({"drafts": {"@att:room:r1": "a.png\nb.png", "@att:t1": "a.png"}});
+        left_room(&mut s, "a.png"); assert_eq!(s["drafts"], json!({"@att:room:r1": "b.png", "@att:t1": "a.png"}));
+        let mut e = Ends::default(); e.lost(&s); assert_eq!(e.open(), ["b.png", "a.png"]);
+        left_room(&mut json!({}), "a.png");
     }
     #[test] fn a_message_that_took_its_files_leaves_none_to_tell() {
         let mut s = json!({"drafts": {"@att:t1": "/a", "@att:t2": "/b", "t1": "typed"}});
