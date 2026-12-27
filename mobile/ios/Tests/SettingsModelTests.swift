@@ -153,4 +153,8 @@ check(
     "unchanged pre-install row should keep polling"
 )
 
+// Notifications: the hub's rows without a control of the phone's own, and none that has one (no doubles)
+for (action, value) in [("notify-quiet", "on"), ("notify-quiet", "save"), ("setting", "notify.sound=on"), ("setting", "notify.quiet.urgent=off")] { check(NotifyRows.other(action, value), "drawn: " + action + " " + value) }
+for (action, value) in [("setting", "notify.needs=on"), ("setting", "notify.reminders=off"), ("notify-mute", "ab=on"), ("notify-sound-test", ""), ("setting", "notify.desk.timeout.s=120")] { check(!NotifyRows.other(action, value), "not twice: " + action + " " + value) }
+
 print("SettingsModelTests: all passed")

@@ -173,6 +173,7 @@ struct PushTestReply: Decodable, Equatable {
 }
 
 enum PushNotifyHelpers {
+    static func others(_ rows: [DVoiceRow]) -> [DVoiceRow] { rows.filter { $0.buttons.contains { NotifyRows.other($0.action, $0.value) } } }
     static let categories: [PushCategoryDef] = [
         PushCategoryDef(key: "notify.needs", titleKey: "push.ui.cat.needs.title", defaultOn: true),
         PushCategoryDef(key: "notify.mailroom", titleKey: "push.ui.cat.mailroom.title", defaultOn: true),
@@ -408,6 +409,11 @@ struct DataNotifySection: View {
                 Text(curTimeout == "0" ? Tr.k("push.ui.timeout.off.note") : Tr.k("push.ui.timeout.note"))
                     .dui(12).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true)
                 if (st.any_active && curTimeout != "0") || st.deferred_count > 0 { activeSummary(st, curTimeout: curTimeout) }
+
+                // the hub's rows this page has no control of its own for: sounds, quiet hours and urgent asks
+                DPageRows(title: "", idPrefix: "notify", rows: PushNotifyHelpers.others(client.notify.rows), highlighted: highlighted) { _, b, fields in
+                    await client.notify.act(action: b.action, value: b.value, fields: fields)
+                }
 
                 DLine()
 
