@@ -31,6 +31,13 @@ pub fn show_stop(thread: &Value) -> bool {
     super::tools::tools(thread).iter().any(|t| t.action == "interrupt") || thread["state"] == "run" || thread["sendAct"] == "interrupt"
 }
 
+/// The thread a Stop (the button and its key) names: the one it is drawn for, as the hub knows it. A Stop that reaches the hub late, or another hub,
+/// never ends some other thread's turn.
+pub fn stop_thread(data: &Value, selected: &str) -> String {
+    let drawn = data["thread"]["id"].as_str().filter(|id| !id.is_empty()).unwrap_or(selected);
+    super::attach::raw_id(drawn).to_string()
+}
+
 pub fn form_fields(data: &Value) -> Vec<Field> {
     let b = &data["thread"]["secretBox"];
     if !b.is_object() { return vec![] }
@@ -89,6 +96,12 @@ mod tests {
     #[test] fn composer_stop_shows_only_while_a_turn_is_running() {
         assert!(show_stop(&json!({"state":"run"})));
         assert!(show_stop(&json!({"sendAct":"interrupt"})));
+        let at = |id: &str, selected: &str| stop_thread(&json!({"thread": {"id": id}}), selected);
+        assert_eq!(at("http://127.0.0.1:3799|t1", "t1"), "t1");
+        assert_eq!(at("http://127.0.0.1:3799|lap~t1", "lap~t1"), "lap~t1", "a linked machine's thread keeps its machine");
+        assert_eq!(at("t1", "t2"), "t1", "the one the button is drawn for");
+        assert_eq!(at("t1", ""), "t1", "a bot's chat, or the first picture before a selection");
+        assert_eq!(stop_thread(&Value::Null, "t2"), "t2"); assert_eq!(stop_thread(&Value::Null, ""), "");
         assert!(show_stop(&json!({"tools":[{"action":"interrupt","icon":"stop","label":"Stop"}]})));
         assert!(!show_stop(&json!({"state":"idle","sendAct":"send","tools":[{"action":"pin","icon":"pin","label":"Pin"}]})));
         assert!(!show_stop(&Value::Null));
