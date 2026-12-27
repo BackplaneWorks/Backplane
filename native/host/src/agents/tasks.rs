@@ -22,13 +22,15 @@ impl Agents {
     /// (Bots, which name a project of their own, are not in the Rust hub yet.)
     pub async fn tool_delegate(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) {
         let prompt = s(a, "prompt").to_string();
-        let (t, depth, default_task_effort) = {
+        let (t, depth, default_task_effort, routing_raw) = {
             let w = self.world().await;
             let Some(t) = w.threads.get(thread).cloned() else { return fail("unknown thread") };
-            (t, w.depth(thread), w.setting(super::quota::TASK_EFFORT_KEY).to_string())
+            (t, w.depth(thread), w.setting(super::quota::TASK_EFFORT_KEY).to_string(), w.setting(super::routing::SETTING_KEY).to_string())
         };
         if depth >= MAX_DEPTH { return fail("delegation depth limit reached: finish this task yourself") }
         if prompt.trim().is_empty() { return fail("prompt is required") }
+        let (resolved_args, routed) = match super::routing::apply_to_args(&routing_raw, a) { Ok(v) => v, Err(e) => return fail(&e) };
+        let a = &resolved_args;
         let asked = if s(a, "provider").is_empty() { if a.get("account").is_some() && !s(a, "account").eq_ignore_ascii_case("default") { String::new() } else { t.provider.clone() } } else { s(a, "provider").to_string() };
         let chosen = match self.account_arg(a, &asked).await { Ok(c) => c, Err(e) => return (false, self.launch_error(a, &asked, e).await) };
         let provider = chosen.as_ref().map(|c| c.provider.clone()).unwrap_or(if asked.is_empty() { t.provider.clone() } else { asked });
@@ -63,14 +65,15 @@ impl Agents {
             json!({"$":"ThreadParentSet","id":child,"parent":thread,"at":now}),
             json!({"$":"SettingSet","key":format!("thread.tree.{thread}"),"value":"1","at":now}),
         ]).chain((!effort.is_empty()).then(|| json!({"$":"SettingSet","key":format!("effort.{child}"),"value":effort,"at":now})))
-            .chain((!speed.is_empty()).then(|| json!({"$":"SettingSet","key":format!("speed.{child}"),"value":speed,"at":now}))).collect::<Vec<Value>>();
+            .chain((!speed.is_empty()).then(|| json!({"$":"SettingSet","key":format!("speed.{child}"),"value":speed,"at":now})))
+            .chain(routed.as_ref().is_some_and(|r| r.spec.read_only).then(|| json!({"$":"SettingSet","key":super::review_mode::review_key(&child),"value":"1","at":now}))).collect::<Vec<Value>>();
         self.commit_events(ev).await;
         if let Err(e) = self.deliver_as("user", &child, &hub_id("m", now, seq + 2), &prompt, None, vec![]).await {
             self.commit_events(vec![json!({"$":"TaskStateSet","task":task,"state":"failed","summary":format!("could not start the child: {e}"),"at":now_s()})]).await; // never left running with no turn
             return fail(&format!("could not start the child: {e}"))
         }
         { let mut v = json!({"taskId":task,"childThreadId":child,"state":"running","provider":provider,"model":model,"account":chosen.map(|c| c.label),"depth":depth1,
-            "note":"The result will arrive in this thread as a message when the child finishes. End your turn instead of polling."}); if !effort.is_empty() { v["effort"] = json!(effort) } if !speed.is_empty() { v["speed"] = json!(speed) } (true, v) }
+            "note":"The result will arrive in this thread as a message when the child finishes. End your turn instead of polling."}); if !effort.is_empty() { v["effort"] = json!(effort) } if !speed.is_empty() { v["speed"] = json!(speed) } if let Some(r) = &routed { v["role"] = json!(r.role); if let Some(st) = &r.stage { v["stage"] = json!(st) } if r.spec.read_only { v["readOnly"] = json!(true) } } (true, v) }
     }
     /// The tool task_status {taskId}: only a task this thread delegated.
     pub async fn tool_task_status(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) {

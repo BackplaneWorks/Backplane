@@ -44,6 +44,7 @@ impl RpcHandler for SettingSet {
             // the sandbox: a profile that is one, and no folder an agent must never be given (agents/sandbox/policy.rs), whichever client asks
             if key.starts_with("sandbox.") { let home = std::path::PathBuf::from(crate::plat::dirs::home().unwrap_or_default()); if let Err(e) = crate::agents::sandbox::policy::validate_setting(key, value, &home) { return vec![json!({"t":"reply","id":id,"ok":false,"error":e})] } }
             if let Err(e) = crate::bots::focus_tools::validate_setting(key, value) { return vec![json!({"t":"reply","id":id,"ok":false,"error":e})] }
+            if key == crate::agents::routing::SETTING_KEY { if let Err(e) = crate::agents::routing::validate_setting(value) { return vec![json!({"t":"reply","id":id,"ok":false,"error":e})] } }
             if key == super::browser_start::KEY && !super::browser_start::storable(value) { return vec![json!({"t":"reply","id":id,"ok":false,"error":super::browser_start::BAD})] }
             if key == super::models::FAVORITES_KEY && !super::models::favorites_value_ok(value) { return vec![json!({"t":"reply","id":id,"ok":false,"error":"invalid models.favorites"})] }
             if key.starts_with("peer.own.") { return vec![json!({"t":"reply","id":id,"ok":false,"error":"that setting is the hub's own"})] }

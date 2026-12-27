@@ -26,6 +26,9 @@ impl Agents {
         if !parent.is_empty() { let ok = caller.as_ref().map_or(false, |c| !c.archived && !c.deleted && c.project == proj); if !ok { return fail("A subthread needs its launcher in the same project (maximum depth 64). Use subthread false only for an explicitly requested top-level conversation.") } }
         if !parent.is_empty() && !self.world().await.tree_chain_ok(&parent) { return fail("A subthread needs its launcher in the same project (maximum depth 64). Use subthread false only for an explicitly requested top-level conversation.") } // ST.Tree.chain
         if prompt.trim().is_empty() { return fail("a prompt is needed") }
+        let routing_raw = self.world().await.setting(super::routing::SETTING_KEY).to_string();
+        let (resolved_args, routed) = match super::routing::apply_to_args(&routing_raw, a) { Ok(v) => v, Err(e) => return fail(&e) };
+        let a = &resolved_args;
         let default_prov = crate::settings::models::default_now(&default_prov, &self.world().await.setting("accounts.inventory").to_string());
         let default_prov = if default_prov.is_empty() { "claude".to_string() } else { default_prov };
         // an account names its provider: an account of another one than asked for is refused, and with none asked for it decides
@@ -51,6 +54,7 @@ impl Agents {
         ev.extend(self.thread_account(thread, &th, &provider, chosen.as_ref(), now).await);
         if !effort.is_empty() { ev.push(json!({"$":"SettingSet","key":format!("effort.{th}"),"value":effort,"at":now})) }
         if !speed.is_empty() { ev.push(json!({"$":"SettingSet","key":format!("speed.{th}"),"value":speed,"at":now})) }
+        if routed.as_ref().is_some_and(|r| r.spec.read_only) { ev.push(json!({"$":"SettingSet","key":super::review_mode::review_key(&th),"value":"1","at":now})) }
         if !by.is_empty() { ev.push(json!({"$":"ThreadLaunched","id":th,"by":by,"report":report,"at":now})) }
         if !parent.is_empty() { ev.push(json!({"$":"ThreadParentSet","id":th,"parent":parent,"at":now})); ev.push(json!({"$":"SettingSet","key":format!("thread.tree.{parent}"),"value":"1","at":now})) }
         let mid = hub_id("m", now, seq + 1);
@@ -62,6 +66,7 @@ impl Agents {
         let mut v = json!({"threadId":th,"parent":parent,"title":title,"provider":provider,"account":chosen.map(|c| c.label),"state":"started","note":note});
         if !effort.is_empty() || model != s(a, "model") && !s(a, "model").is_empty() { v["model"] = json!(model); v["effort"] = json!(effort) } // a loose name: what it was taken as
         if !speed.is_empty() { v["speed"] = json!(speed) }
+        if let Some(r) = &routed { v["role"] = json!(r.role); if let Some(st) = &r.stage { v["stage"] = json!(st) } if r.spec.read_only { v["readOnly"] = json!(true) } }
         (true, v)
     }
 }

@@ -229,7 +229,13 @@ impl Agents {
 
     pub async fn tool_caps(&self, thread: &str) -> (bool, Value) {
         let me = self.thread_json(thread).await.map(|mut v| { v.as_object_mut().map(|o| { o.remove("parent"); o.remove("phase"); o.remove("waiting"); o.remove("work"); }); v }).unwrap_or(Value::Null);
-        (true, json!({"providers":self.host.models,"maxDepth":3,"thread":me,"depth":0}))
+        let routing = {
+            let w = self.world().await;
+            super::routing::parse_stored(&w.setting(super::routing::SETTING_KEY)).map(|p| p.to_json())
+        };
+        let mut out = json!({"providers":self.host.models,"maxDepth":3,"thread":me,"depth":0});
+        if let Some(r) = routing { out["routing"] = r; }
+        (true, out)
     }
     pub async fn tool_list(&self, thread: &str, args: &Value) -> (bool, Value) {
         let project = { let w = self.world().await; match w.threads.get(thread) { Some(t) => t.project.clone(), None => return fail(NOT_HERE) } };

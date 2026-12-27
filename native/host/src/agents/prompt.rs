@@ -30,10 +30,12 @@ pub struct PromptEnv {
     pub greenfield: bool,
     /// Whether the user's prompt, thread title, or `.backplane/intent.md` indicates hardware/PCB/CAD work.
     pub hardware_intent: bool,
+    /// Optional compact `<role_routing>` prompt block when `mission.roles.default` is configured (empty when unset).
+    pub role_routing: String,
 }
 impl Default for PromptEnv {
     fn default() -> Self { PromptEnv { fc: String::new(), render: String::new(), kicad: Kicad { status: "missing".into(), ..Default::default() }, kicad_ipc: true, models: String::new(), may_delegate: true, orders_on: true, routing_plan: false,
-        root: String::new(), pro: String::new(), pcb: String::new(), sch: String::new(), all: String::new(), altium_projects: vec![], altium_installed: false, design: String::new(), keys: String::new(), machines: String::new(), buy: false, lang: String::new(), kistack: None, solidcraft: "", tier: super::tier::ModelTier::Standard, has_mech: false, is_bot: false, greenfield: false, hardware_intent: false } }
+        root: String::new(), pro: String::new(), pcb: String::new(), sch: String::new(), all: String::new(), altium_projects: vec![], altium_installed: false, design: String::new(), keys: String::new(), machines: String::new(), buy: false, lang: String::new(), kistack: None, solidcraft: "", tier: super::tier::ModelTier::Standard, has_mech: false, is_bot: false, greenfield: false, hardware_intent: false, role_routing: String::new() } }
 }
 
 /// Detect whether `root` contains mechanical CAD artifacts (`mech/` directory or `.sc`/`.FCStd`/`.step`/`.stp` files).
@@ -361,6 +363,7 @@ pub fn build(e: &PromptEnv) -> String {
     blocks.push(format!("<backplane_done>{DONE_CHECK}</backplane_done>"));
     blocks.push(ANSWERS.into());
     blocks.extend([orchestration(e.may_delegate, &e.models), background().into(), order_project(e.orders_on)]);
+    if e.may_delegate && !e.role_routing.is_empty() { blocks.push(e.role_routing.clone()); }
     let mac_note = macos_privacy(cfg!(target_os = "macos"));
     if !mac_note.is_empty() { blocks.push(mac_note.into()); }
     let mut s = blocks.join("\n\n");
@@ -531,6 +534,9 @@ Background jobs: `work_run`/`work_watch` with optional named locks (`lock_acquir
         "<orchestration>At delegation depth limit: complete the task yourself. Background jobs: `work_run`/`work_watch`.</orchestration>".into()
     };
     blocks.push(orch);
+    if e.may_delegate && !e.role_routing.is_empty() {
+        blocks.push(e.role_routing.clone());
+    }
 
     // 4. Secrets / API keys (preserve all hard security invariants, compact form)
     if !e.keys.is_empty() {
@@ -756,5 +762,17 @@ pub(crate) mod tests {
         let p = build(&fr_chat_bot); assert!(!p.contains("<cad>") && p.contains(BOT_WORKSPACE) && p.contains(DONE_CHECK), "{p}");
         let mut fr_chat = fr_hw.clone(); fr_chat.hardware_intent = false;
         let p = build(&fr_chat); assert!(!p.contains("<cad>") && !p.contains(BOT_WORKSPACE) && p.contains(DONE_CHECK), "{p}");
+    }
+
+    #[test] fn role_routing_block_injects_only_when_configured_and_delegation_allowed() {
+        for tier in [super::super::tier::ModelTier::Standard, super::super::tier::ModelTier::Frontier] {
+            let mut env = gold_env();
+            env.tier = tier;
+            assert!(!build(&env).contains("<role_routing>"), "empty when unset");
+            env.role_routing = "<role_routing>layout->pcb_builder</role_routing>".into();
+            assert!(build(&env).contains("<role_routing>layout->pcb_builder</role_routing>"), "included when set");
+            env.may_delegate = false;
+            assert!(!build(&env).contains("<role_routing>"), "omitted at delegation depth limit");
+        }
     }
 }
