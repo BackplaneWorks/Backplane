@@ -1,5 +1,5 @@
 //! Drafts per thread survive a restart: one small JSON file (0600; drafts can hold pasted secrets) beside the
-//! token. Pure load/save plus one background writer that debounces keystrokes and flushes on request.
+//! token, and a second one for the long texts that go over its limits. Pure load/save plus one background writer that debounces keystrokes and flushes on request.
 use super::attach::raw_id;
 use std::{collections::HashMap, path::{Path, PathBuf}, sync::mpsc, time::Duration};
 
@@ -7,13 +7,34 @@ pub const MAX_BYTES: usize = 256 * 1024;
 const MAX_ONE: usize = 64 * 1024;
 const MAX_FILE: u64 = 2 * MAX_BYTES as u64;
 const DEBOUNCE: Duration = Duration::from_millis(400);
-
-/// Bounded: a file over the limit, or a draft over one limit, is ignored rather than loaded.
-pub fn load(path: &Path) -> HashMap<String, String> {
-    if std::fs::metadata(path).map_or(true, |m| m.len() > MAX_FILE) { return HashMap::new(); }
-    let m: HashMap<String, String> = std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    normalize(m.into_iter().filter(|(k, v)| !k.is_empty() && v.len() <= MAX_ONE).collect())
+/// The long texts (over MAX_ONE, or past MAX_BYTES) have a file of their own: an older window throws a drafts file over MAX_FILE away whole, and
+/// it knows nothing of this one. They were kept nowhere, and a restart lost them.
+const MAX_LONG: usize = 16 << 20;
+fn long_path(path: &Path) -> PathBuf { path.with_extension("long.json") }
+type Drafts = HashMap<String, String>;
+fn read(path: &Path, max: usize) -> Drafts {
+    if std::fs::metadata(path).map_or(true, |m| m.len() > max as u64) { return HashMap::new(); }
+    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
+
+/// Written into the short file at each save under the empty name, which every older window drops: a short file without it was last written by one.
+const MARK: &str = "1";
+/// The short texts, the long ones, and whether the files need putting in order before a save. Bounded: a file over the limit, or a draft over one
+/// limit, is ignored rather than loaded. A thread in both: an older window, which cannot see the long text, had a new one typed there, and both
+/// are the person's: the short one, an empty line, the long one. With the mark a crash between our own writes left it, and the short one counts.
+fn files(path: &Path) -> (Drafts, Drafts, bool) {
+    let mut short = read(path, MAX_FILE as usize); let older = !short.is_empty() && short.remove("").is_none();
+    short.retain(|k, v| !k.is_empty() && v.len() <= MAX_ONE); let mut short = normalize(short);
+    let mut long = read(&long_path(path), 2 * MAX_LONG); long.retain(|k, _| !k.is_empty());
+    if older { for (k, t) in long.iter_mut() { if let Some(v) = short.remove(k) {
+        // (joined already, by a save that did not get to the short file)
+        if *t != v && !t.strip_prefix(v.as_str()).is_some_and(|r| r.starts_with("\n\n")) { *t = format!("{v}\n\n{t}"); }
+    } } }
+    let n = long.len(); long.retain(|k, _| !short.contains_key(k));
+    let untidy = older || long.len() != n;
+    (short, long, untidy)
+}
+pub fn load(path: &Path) -> HashMap<String, String> { let (short, mut m, _) = files(path); m.extend(short); normalize(m) }
 
 /// Drafts saved before the client always used the thread's own id carry `<hub>|<id>` keys as well: strip them. When both forms hold a draft the
 /// longer is kept (a draft being typed grows; the file has no times to say which was last), ties go to the plain key.
@@ -62,18 +83,42 @@ pub fn kept(drafts: &HashMap<String, String>) -> Vec<(&String, &String)> {
     all.into_iter().filter(|(_, v)| if total + v.len() <= MAX_BYTES { total += v.len(); true } else { false }).collect()
 }
 
-/// Write through a temp file (mode 0600) so a crash never leaves half a file.
+/// The texts `kept` leaves out, in key order while their total stays within MAX_LONG.
+fn long(drafts: &Drafts) -> Vec<(&String, &String)> {
+    let short: std::collections::HashSet<&String> = kept(drafts).into_iter().map(|(k, _)| k).collect();
+    let mut all: Vec<_> = drafts.iter().filter(|(k, v)| !k.is_empty() && !v.trim().is_empty() && !short.contains(k)).collect();
+    all.sort();
+    let mut total = 0usize;
+    all.into_iter().filter(|(_, v)| if total + v.len() <= MAX_LONG { total += v.len(); true } else { false }).collect()
+}
+
+/// Both files, so that a crash after any of the writes leaves every thread its text from before or the new one, whole: first the long file with
+/// its old texts still in it, then the short one, then the long one without what is no longer long. A write that fails ends it there.
 pub fn save(path: &Path, drafts: &HashMap<String, String>) {
-    let map: HashMap<_, _> = kept(drafts).into_iter().collect();
-    let Ok(text) = serde_json::to_string(&map) else { return };
+    let (kept, long, lp) = (kept(drafts), long(drafts), long_path(path));
+    let mark = (String::new(), MARK.to_string()); let marked = [(&mark.0, &mark.1)];
+    let (short, mut now, untidy) = files(path);
+    if untidy && !(write(&lp, &now) && write(path, short.iter().chain(marked))) { return; }
+    if long.iter().any(|(k, v)| now.get(*k) != Some(*v)) {
+        for (k, v) in &long { now.insert((*k).clone(), (*v).clone()); }
+        if !write(&lp, &now) { return; }
+    }
+    if !write(path, kept.into_iter().chain(marked)) { return; }
+    if long.is_empty() { let _ = std::fs::remove_file(&lp); } else if long.len() != now.len() { write(&lp, long); }
+}
+
+/// Write through a temp file (mode 0600) so a crash never leaves half a file.
+fn write<'a>(path: &Path, drafts: impl IntoIterator<Item = (&'a String, &'a String)>) -> bool {
+    let map: HashMap<_, _> = drafts.into_iter().collect();
+    let Ok(text) = serde_json::to_string(&map) else { return false };
     let tmp = path.with_extension("tmp");
     let ok = {
         use std::io::Write;
         let mut o = std::fs::OpenOptions::new(); o.write(true).create(true).truncate(true);
         #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; o.mode(0o600); }
-        o.open(&tmp).and_then(|mut f| f.write_all(text.as_bytes())).is_ok() && crate::plat::make_private(&tmp).is_ok()
+        o.open(&tmp).and_then(|mut f| { f.write_all(text.as_bytes())?; f.sync_all() }).is_ok() && crate::plat::make_private(&tmp).is_ok()
     };
-    if ok { let _ = std::fs::rename(tmp, path); }
+    ok && std::fs::rename(tmp, path).is_ok()
 }
 
 enum Msg { Set(String, String), Flush(mpsc::Sender<()>), Retarget(PathBuf, HashMap<String, String>, mpsc::Sender<()>) }
@@ -156,6 +201,44 @@ mod tests {
         let k = kept(&m);
         assert!(k.iter().all(|(_, v)| v.len() <= MAX_ONE)); assert!(k.iter().any(|(k, _)| *k == "b"));
         assert!(k.iter().map(|(_, v)| v.len()).sum::<usize>() <= MAX_BYTES);
+    }
+    #[test] fn a_long_text_comes_back_after_a_restart_and_an_older_windows_file_stays_small() {
+        let d = dir("long"); let f = d.join("k.gpui-drafts.json"); let text = "a pasted log\n".repeat(80_000);
+        let mut m = HashMap::new(); m.insert("t1".to_string(), text.clone()); m.insert("t2".into(), "short".into());
+        save(&f, &m); let back = load(&f);
+        assert!(back["t1"] == text && back["t2"] == "short");
+        assert!(std::fs::metadata(&f).unwrap().len() < 100, "what an older window reads");
+        #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; assert_eq!(std::fs::metadata(long_path(&f)).unwrap().permissions().mode() & 0o777, 0o600); }
+        // cut down to a line, then sent: nothing of the long text is left
+        m.insert("t1".into(), "a line".into()); save(&f, &m); assert_eq!(load(&f)["t1"], "a line"); assert!(!long_path(&f).exists());
+        m.remove("t1"); save(&f, &m); assert!(!load(&f).contains_key("t1"));
+    }
+    #[test] fn a_text_moving_between_the_files_is_never_in_none() {
+        let d = dir("move"); let f = d.join("drafts.json"); let t = |s: &str| HashMap::from([("t1".to_string(), s.to_string())]);
+        // a kill in the middle of a write leaves half a temp file beside the good ones
+        save(&f, &t(&"g".repeat(MAX_ONE + 1))); std::fs::write(long_path(&f).with_extension("tmp"), "{\"t1\":\"gg").unwrap(); std::fs::write(f.with_extension("tmp"), "{").unwrap();
+        assert_eq!(load(&f)["t1"], "g".repeat(MAX_ONE + 1));
+        // as a kill between our two writes leaves them (the short file has the mark): the text in both, the short one is taken, nothing is joined
+        save(&f, &t(&"x".repeat(MAX_ONE + 1))); assert_eq!(load(&f)["t1"].len(), MAX_ONE + 1);
+        write(&f, &HashMap::from([("t1".to_string(), "cut".to_string()), (String::new(), MARK.to_string())])); assert_eq!(load(&f)["t1"], "cut");
+        // the long text a kill left behind does not come back when the thread's text is sent
+        save(&f, &HashMap::new()); assert!(load(&f).is_empty() && !long_path(&f).exists());
+    }
+    #[test] fn a_short_text_an_older_window_wrote_is_put_before_the_long_one() {
+        let d = dir("older"); let f = d.join("drafts.json"); let long = "g".repeat(MAX_ONE + 1);
+        let pair = |a: &str, b: &str| HashMap::from([("t1".to_string(), a.to_string()), ("t2".to_string(), b.to_string())]);
+        save(&f, &pair(&long, "short")); assert_eq!(load(&f), pair(&long, "short"));
+        // what an older window leaves: its own texts and no mark
+        write(&f, &pair("typed later", "short 2")); let both = format!("typed later\n\n{long}");
+        assert_eq!(load(&f), pair(&both, "short 2")); assert_eq!(load(&f), pair(&both, "short 2"), "reading changes nothing");
+        // a kill after the long file was put in order and before the short one was: not joined twice
+        write(&long_path(&f), &HashMap::from([("t1".to_string(), both.clone())])); assert_eq!(load(&f), pair(&both, "short 2"));
+        save(&f, &pair(&both, "short 3")); assert_eq!(load(&f), pair(&both, "short 3"));
+        // the same once more, and the older window's text for a thread with no long one is just that thread's
+        write(&f, &pair("again", "short 4")); assert_eq!(load(&f), pair(&format!("again\n\n{both}"), "short 4"));
+        // drafts from before this version, and one of them grows: a kill after the long file leaves the text from before, not both
+        let g = d.join("old.json"); write(&g, &pair("before", "x")); save(&g, &pair("before", "y"));
+        write(&long_path(&g), &HashMap::from([("t1".to_string(), long.clone())])); assert_eq!(load(&g), pair("before", "y"));
     }
     #[test] fn the_file_is_private_and_load_is_bounded() {
         let d = dir("perm"); let f = d.join("drafts.json");

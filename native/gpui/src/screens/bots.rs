@@ -186,6 +186,7 @@ pub fn send_post(this: &mut Backplane, field: &str, action: &str, cx: &mut Conte
     let trimmed = text.trim().to_string();
     let bot = &this.data["bot"];
     if !can_post(bot, &trimmed) { return; }
+    if trimmed.len() > crate::wire::TEXT_MAX { this.error = crate::i18n::t("gpui.hub.text.long"); cx.notify(); return }
     if let Some(room) = super::attach::room_target(bot) {
         if super::attach::pictures(bot).len() > super::attach::MAX_FILES {
             this.error = crate::i18n::t("upload.failed");
