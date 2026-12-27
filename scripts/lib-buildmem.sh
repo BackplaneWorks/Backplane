@@ -76,11 +76,11 @@ bq_mem_init() {
   [ "$bw_fit" -gt 0 ] 2> /dev/null || { bw_fit=; return 0; }
   bw_id=$$.$(bq_start $$); bq_weight "$PWD" "$@"; bw_mb=${BQ_JOB_MB:-${REPLY%% *}}; bw_name=${BQ_JOB_NAME:-${REPLY#* }}
 }
-# bq_beside DIR: what runs in the slots: bw_n jobs, bw_used MB (at least what the slice holds now), bw_names, bw_ids (PID.START). First what each job wrote down; a slot without
+# bq_beside DIR: what runs in the slots: bw_n jobs, bw_used MB (at least what the slice holds now), bw_names, bw_ids (PID.START), bw_out (bq_outside). First what each job wrote down; a slot without
 # that is tried, and who holds it is looked up in /proc/locks (which is not read in one step: an entry can be missed while others come and go, so it only names).
 bq_beside() {
   local d=$1 f mb id rest k v REPLY
-  bw_n=0; bw_used=0; bw_names=; bw_ids=
+  bw_n=0; bw_used=0; bw_names=; bw_ids=; bw_out=
   for f in "$d"/slot.[0-9]*; do
     [ -e "$f" ] || continue
     mb=; if read -r mb id rest 2> /dev/null < "$d/job.${f##*/slot.}"; then
@@ -102,7 +102,7 @@ bq_holder() {
       args=(); { mapfile -d '' -t args < "/proc/${line[4]}/cmdline"; } 2> /dev/null
       [ "${#args[@]}" -gt 0 ] || continue   # (the main builder's lock names a process that is gone)
       [ "${args[${#args[@]} - 1]}" != true ] || return 1
-      bq_weight "$(readlink "/proc/${line[4]}/cwd" 2> /dev/null)" "${args[@]}"; return 0
+      bw_out="$bw_out ${line[4]}"; bq_weight "$(readlink "/proc/${line[4]}/cwd" 2> /dev/null)" "${args[@]}"; return 0
     done < /proc/locks
     bq_slot_busy "$1" || return 1
   done
@@ -137,6 +137,22 @@ bq_pair() { [ $(($1 + $2 + ${BQ_FILE_MB:-2048})) -le "$bw_fit" ]; }
 bq_pass() { bq_may_pass "$1" "$2" || return 1; [ -z "$bw_over" ] || echo "$bw_id" > "$1/passed"; }   # (with `fit` held, just before the slot is taken)
 bq_unpass() { local id; [ -n "$bw_over" ] || return 0; read -r id 2> /dev/null < "$1/passed" && [ "$id" = "$bw_id" ] && rm -f "$1/passed"; bw_over=; }
 bq_old_blind() { local i n; n=$(bq_slots); [ "$n" -gt 1 ] && bq_main_running || return 1; for ((i = 0; i < n - 1; i++)); do bq_slot_busy "$1/slot.$i" || return 1; done; }
+# bq_outside: said by a waiting job, once for each: a build in a slot whose scripts know no line at all (its lib-buildslot.sh has no bq_ahead). It takes a slot the
+# moment one is free, before everybody here; the folder as it is on disk says whose it is. Nothing is ended.
+bq_outside() {
+  local p a cwd dir gb REPLY; local -a args
+  for p in $bw_out; do
+    case " $bw_told " in *" $p "*) continue;; esac
+    args=(); { mapfile -d '' -t args < "/proc/$p/cmdline"; } 2> /dev/null; cwd=$(readlink "/proc/$p/cwd" 2> /dev/null) && [ "${#args[@]}" -gt 0 ] || continue
+    bw_told="$bw_told $p"
+    for a in "${args[@]}"; do
+      case "$a" in /*/cargo-q|/*/dev-build.sh) ;; */cargo-q|*/dev-build.sh) a=$cwd/$a;; *) continue;; esac
+      dir=$(cd "${a%/*}" 2> /dev/null && pwd -P) && [ -r "$dir/lib-buildslot.sh" ] && ! grep -q '^bq_ahead()' "$dir/lib-buildslot.sh" || break
+      bq_weight "$cwd" "${args[@]}"; a=${REPLY#* }; bq_gb "${REPLY%% *}"; gb=$REPLY
+      echo "cargo-q: $a ($gb) builds outside the line, with the old scripts in $dir: it waits for nobody. That worktree should use the scripts of today's main." >&2; break
+    done
+  done
+}
 # bq_stuck DIR: asked by a waiting job every 10 s: the slice is full, holds almost no file pages, reads them again and again and does less than one core of work.
 # Said in one line with the names, at most every 5 minutes. Nothing is ended.
 bq_stuck() {
