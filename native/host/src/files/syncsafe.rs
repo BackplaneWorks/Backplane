@@ -51,7 +51,7 @@ fn folder(path: &Path) -> &Path { path.parent().filter(|d| !d.as_os_str().is_emp
 /// The bytes of this one file to the disk, before it gets its name: a half-written file under its name would look like the person's own edit after a power cut.
 fn flush(f: &std::fs::File, _tmp: &Path) -> std::io::Result<()> {
     if !cfg!(test) { f.sync_all()?; } // (tests go by `SAFE`: a real flush waits for whatever else the disk writes)
-    #[cfg(test)] tests::SAFE.lock().unwrap().insert(_tmp.to_path_buf());
+    #[cfg(test)] tests::flushed_file(_tmp);
     Ok(())
 }
 
@@ -70,7 +70,7 @@ pub fn write_unflushed(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 fn sync_dir(d: &Path) -> std::io::Result<()> {
-    #[cfg(test)] { tests::FLUSHED.lock().unwrap().push(d.to_path_buf()); if tests::BAD.lock().unwrap().iter().any(|b| b == d) { return Err(std::io::Error::other("no")) } }
+    #[cfg(test)] { tests::did("folder", d); tests::saved_now(d); tests::FLUSHED.lock().unwrap().push(d.to_path_buf()); if tests::BAD.lock().unwrap().iter().any(|b| b == d) { return Err(std::io::Error::other("no")) } }
     if cfg!(test) { Ok(()) } else { crate::plat::fs::sync_dir(d) }
 }
 
@@ -258,7 +258,31 @@ pub(crate) mod tests {
     /// Temp files whose bytes are on the disk, and files that got their name without that: after a power cut only half of such a file is there.
     pub static SAFE: Mutex<std::collections::BTreeSet<PathBuf>> = Mutex::new(std::collections::BTreeSet::new());
     static HALF: Mutex<std::collections::BTreeSet<PathBuf>> = Mutex::new(std::collections::BTreeSet::new());
-    pub fn landed(tmp: &Path, path: &Path) { let safe = SAFE.lock().unwrap().remove(tmp); let mut h = HALF.lock().unwrap(); if safe { h.remove(path); } else { h.insert(path.to_path_buf()); } }
+    pub fn landed(tmp: &Path, path: &Path) { did("named", path); let safe = SAFE.lock().unwrap().remove(tmp); let mut h = HALF.lock().unwrap(); if safe { h.remove(path); } else { h.insert(path.to_path_buf()); } }
+    /// In a folder being watched: what was done, in order ("flushed" a temp file, "named" a file, flushed a "folder").
+    static DID: Mutex<Vec<(PathBuf, Vec<(&'static str, String)>)>> = Mutex::new(Vec::new());
+    pub fn did(what: &'static str, p: &Path) { for (root, all) in DID.lock().unwrap().iter_mut() { if let Ok(r) = p.strip_prefix(root) { all.push((what, r.to_string_lossy().replace('\\', "/"))) } } }
+    fn watched<T>(root: &Path, f: impl FnOnce() -> T) -> (T, Vec<(&'static str, String)>) {
+        DID.lock().unwrap().push((root.to_path_buf(), vec![])); let t = f();
+        let mut g = DID.lock().unwrap(); let i = g.iter().position(|d| d.0 == root).unwrap(); (t, g.remove(i).1)
+    }
+    /// Somebody else's save: when the first temp file under a folder is on the disk, this file gets these bytes.
+    pub static EDITS: Mutex<Vec<(PathBuf, PathBuf, &'static str)>> = Mutex::new(Vec::new());
+    /// Somebody else's save, when this folder is about to be flushed.
+    static SAVES: Mutex<Vec<(PathBuf, PathBuf, &'static str)>> = Mutex::new(Vec::new());
+    pub fn saved_now(dir: &Path) {
+        let now = { let mut g = SAVES.lock().unwrap(); let (now, later) = std::mem::take(&mut *g).into_iter().partition::<Vec<_>, _>(|s| s.0 == dir); *g = later; now };
+        for (_, path, text) in now { std::fs::create_dir_all(path.parent().unwrap()).unwrap(); std::fs::write(path, text).unwrap() }
+    }
+    /// Folders in which a flush takes a while: how many there are now, and the most there were.
+    static SLOW: Mutex<Vec<(PathBuf, usize, usize)>> = Mutex::new(Vec::new());
+    pub fn flushed_file(tmp: &Path) {
+        let slow = |by: isize| SLOW.lock().unwrap().iter_mut().find(|s| tmp.starts_with(&s.0)).map(|s| { s.1 = s.1.wrapping_add_signed(by); s.2 = s.2.max(s.1) }).is_some();
+        if slow(1) { std::thread::sleep(std::time::Duration::from_millis(20)); slow(-1); }
+        let edit = { let mut g = EDITS.lock().unwrap(); g.iter().position(|e| tmp.starts_with(&e.0)).map(|i| g.remove(i)) };
+        if let Some((_, path, text)) = edit { std::fs::create_dir_all(path.parent().unwrap()).unwrap(); std::fs::write(path, text).unwrap() }
+        did("flushed", tmp); SAFE.lock().unwrap().insert(tmp.to_path_buf());
+    }
     /// The folder as a power cut would leave it.
     pub fn copy(from: &Path, to: &Path) {
         let _ = std::fs::create_dir_all(to);
@@ -354,8 +378,9 @@ pub(crate) mod tests {
         BAD.lock().unwrap().push(d.join("old/x")); let mut f = Folders::default(); f.writes(&d, "old/x/1");
         assert!(f.flush().await.unwrap_err().contains("could not flush"));
         flushed(&d); for i in 0..3 { write_atomic(&d.join(format!("new/{i}")), b"x").unwrap() }
+        assert_eq!(flushed(&d), ["new"; 3], "a write outside a pull still flushes its folder at once");
         write_all_or_none(&[(d.join("new/3"), vec![]), (d.join("new/4"), vec![])]).unwrap();
-        assert_eq!(flushed(&d), ["new"; 5], "a write outside a pull still flushes its folder at once");
+        assert_eq!(flushed(&d), ["new"], "a set of writes once, after the last of them");
     }
 
     #[test] fn three_way_never_loses_a_side_that_changed() {
@@ -432,6 +457,86 @@ pub(crate) mod tests {
         assert!(has.contains("lib.pretty/a.kicad_mod"), "{what}: {names}");
     }
     pub const EVERYWHERE: &[&str] = &FOLDERS;
+
+    /// Files with old bytes, one of them in a folder below, and what is to be written: those, and two in folders that are not there yet.
+    fn a_set(tag: &str) -> (impl std::ops::Deref<Target = Path>, Vec<(PathBuf, Vec<u8>)>) {
+        let d = crate::plat::tmp::dir(tag); std::fs::create_dir_all(d.join("lib")).unwrap();
+        for f in ["a", "lib/b", "z"] { std::fs::write(d.join(f), format!("old {f}")).unwrap() }
+        let files = ["a", "lib/b", "new/deep/c", "new/deep/d", "z"].map(|f| (d.join(f), format!("new {f}").into_bytes())).to_vec();
+        (d, files)
+    }
+    /// Every file below `d`, with its text.
+    fn all(d: &Path) -> BTreeMap<String, String> {
+        let (mut out, mut todo) = (BTreeMap::new(), vec![d.to_path_buf()]);
+        while let Some(at) = todo.pop() { for e in std::fs::read_dir(at).unwrap().flatten() {
+            let p = e.path(); if p.is_dir() { todo.push(p) } else { out.insert(p.strip_prefix(d).unwrap().to_string_lossy().replace('\\', "/"), std::fs::read_to_string(p).unwrap()); }
+        } }
+        out
+    }
+
+    #[tokio::test] async fn a_set_of_writes_cut_off_at_any_step_leaves_each_file_whole() {
+        let (d, files) = a_set("syncsafe-set-cut"); let to = crate::plat::tmp::dir("syncsafe-set-cuts"); let files = &files;
+        let steps = killed_at_each_step(&d, &to, &|| async move { write_all_or_none(files).map(|_| serde_json::Value::Null).map_err(|_| "not written".to_string()) }).await;
+        assert!(steps.len() >= 10, "before and after each: {}", steps.len());
+        for (i, step) in steps.iter().enumerate() { for f in ["a", "lib/b", "new/deep/c", "new/deep/d", "z"] {
+            let is = std::fs::read_to_string(step.join(f)).ok(); let old = (!f.starts_with("new")).then(|| format!("old {f}"));
+            assert!(is == old || is == Some(format!("new {f}")), "cut at {i}: {f} is {is:?}");
+        } }
+    }
+
+    #[test] fn a_set_of_writes_flushes_all_files_then_names_them_in_order_then_flushes_each_folder_once() {
+        let (d, files) = a_set("syncsafe-set-order"); let (r, did) = watched(&d, || write_all_or_none(&files)); assert!(r.is_ok());
+        let of = |w: &str| did.iter().filter(|x| x.0 == w).map(|x| x.1.as_str()).collect::<Vec<_>>();
+        let kinds: Vec<_> = did.iter().map(|x| x.0).collect(); let mut runs = kinds.clone(); runs.dedup();
+        assert_eq!((runs, of("flushed").len()), (vec!["flushed", "named", "folder"], 5), "{did:?}");
+        assert_eq!(of("named"), ["a", "lib/b", "new/deep/c", "new/deep/d", "z"], "in the order given: a save's documents come last");
+        let mut folders = of("folder"); folders.sort(); assert_eq!(folders, ["", "lib", "new", "new/deep"], "each once, and the parent of each new one, before the answer");
+    }
+
+    #[test] fn a_set_of_writes_whose_folder_cannot_be_flushed_is_an_error_and_put_back() {
+        let (d, files) = a_set("syncsafe-set-bad"); let was = all(&d); BAD.lock().unwrap().push(d.join("lib"));
+        assert!(write_all_or_none(&files).is_err(), "nothing is said to be written that a power cut can take back"); assert_eq!(all(&d), was);
+        assert!(!d.join("new").exists(), "nor a folder left");
+    }
+
+    #[test] fn a_file_saved_by_somebody_else_after_it_got_its_name_stays_when_the_set_is_put_back() {
+        // one that was there, and one the set made
+        let (d, files) = a_set("syncsafe-set-late"); let mut was = all(&d); BAD.lock().unwrap().push(d.join("lib"));
+        for f in ["a", "new/deep/c"] { was.insert(f.into(), "theirs".into()); SAVES.lock().unwrap().push((d.join("lib"), d.join(f), "theirs")) }
+        assert!(write_all_or_none(&files).is_err()); assert_eq!(all(&d), was, "theirs stay, the others go back");
+    }
+
+    #[test] fn a_file_saved_by_somebody_else_during_a_set_of_writes_is_kept_and_nothing_is_written() {
+        // one that was there, and one that was not
+        for f in ["z", "new/deep/d"] {
+            let (d, files) = a_set("syncsafe-set-edit"); let mut was = all(&d); was.insert(f.into(), "theirs".into());
+            EDITS.lock().unwrap().push((d.to_path_buf(), d.join(f), "theirs"));
+            let (r, did) = watched(&d, || write_all_or_none(&files)); assert!(r.is_err(), "{f}"); assert_eq!(all(&d), was, "{f}");
+            assert!(did.iter().all(|x| x.0 != "named"), "{f}: {did:?}");
+        }
+    }
+
+    #[test] fn a_set_of_writes_with_a_file_that_cannot_be_written_names_none() {
+        let (d, files) = a_set("syncsafe-set-refused"); let was = all(&d); REFUSE.lock().unwrap().push((d.join("z"), 1));
+        let (r, did) = watched(&d, || write_all_or_none(&files)); assert!(r.is_err()); assert_eq!(all(&d), was, "no file changed and no temp file left");
+        assert!(did.iter().all(|x| x.0 != "named"), "{did:?}"); assert!(!d.join("new").exists(), "nor a folder left");
+    }
+
+    #[test] fn a_set_of_writes_flushes_many_files_at_once_but_not_all() {
+        let d = crate::plat::tmp::dir("syncsafe-set-many"); let files: Vec<_> = (0..200).map(|i| (d.join(i.to_string()), vec![b'x'])).collect();
+        SLOW.lock().unwrap().push((d.to_path_buf(), 0, 0)); assert!(write_all_or_none(&files).is_ok());
+        let most = SLOW.lock().unwrap().iter().find(|s| s.0 == *d).unwrap().2; assert!((8..=crate::files::mirrorfetch::WRITES).contains(&most), "{most} at once");
+    }
+
+    #[test] fn temp_files_a_power_cut_left_go_with_the_next_set_of_writes() {
+        let (d, files) = a_set("syncsafe-set-left"); let me = std::process::id();
+        let put = |f: String, min: u64| { std::fs::write(d.join(&f), "x").unwrap(); std::fs::File::options().write(true).open(d.join(&f)).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(min * 60)).unwrap(); f };
+        let gone = [put(format!(".z.bp-tmp-{}-0", me + 1), 60), put(format!("lib/.q.kicad_mod.bp-tmp-{}-7", me + 1), 60)];
+        let stay = [put(format!(".z.bp-tmp-{me}-0"), 60), put(format!(".z.bp-tmp-{}-1", me + 1), 0), put("old.bp-tmp-1-1".into(), 60), put(".z.bp-tmp-mine".into(), 60)];
+        assert!(write_all_or_none(&files).is_ok()); let now = all(&d);
+        for f in &gone { assert!(!now.contains_key(f), "{f} was left by a hub that is gone") }
+        for f in &stay { assert!(now.contains_key(f), "{f}: this hub's, one just written, or not such a file") }
+    }
 
     #[tokio::test] async fn one_writer_per_folder() {
         let d = crate::plat::tmp::dir("syncsafe-guard");

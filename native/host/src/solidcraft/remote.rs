@@ -1337,6 +1337,8 @@ mod tests {
     async fn a_push_that_fails_on_the_way_keeps_what_went_and_sends_the_rest_next() { pushes(crate::files::mirrorpush::tests::Case::Fails).await }
     #[tokio::test(flavor = "multi_thread")]
     async fn a_push_killed_at_any_step_makes_no_conflict() { pushes(crate::files::mirrorpush::tests::Case::Killed).await }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_file_saved_on_the_owner_during_a_push_is_kept() { pushes(crate::files::mirrorpush::tests::Case::Edited).await }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_pull_killed_at_any_step_makes_no_conflict_and_sends_nothing_back() {
