@@ -601,7 +601,7 @@ impl Backplane {
                 move |_, window, cx| {
                     let Some(this) = me.upgrade() else { return };
                     let rows = this.read(cx).active_rows();
-                    reg.borrow_mut().resolve_by(|id| rows.iter().position(|e| e["id"].as_str() == Some(id)));
+                    reg.borrow_mut().resolve_by(|id| super::timeline::row_at(rows, id));
                     super::timeline::poll_after_frame(&this, window, cx);
                 }
             }, |_, _, _, _| {}).absolute().size_0())

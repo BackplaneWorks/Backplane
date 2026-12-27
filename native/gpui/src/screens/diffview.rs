@@ -1090,7 +1090,7 @@ mod view_tests {
             let mut shown: Vec<String> = frame["recs"].as_array().unwrap().iter().filter(|r| { let (b, m) = (four(&r["b"]), four(&r["mask"])); b[0] < m[0] + m[2] && m[0] < b[0] + b[2] && b[1] < m[1] + m[3] && m[1] < b[1] + b[3] }).map(|r| r.to_string()).collect();
             shown.sort();
             let s = scroll_handle();
-            let held = self.app(cx, |a, _, _| { let r = a.screens.reg.borrow(); format!("{:?} | {} | {}", r.sel, r.selected(&[]), r.texts().iter().map(|t| format!("{}{:?}", t.text, t.more)).collect::<Vec<_>>().join("\n")) });
+            let held = self.app(cx, |a, _, _| { let r = a.screens.reg.borrow(); format!("{:?} | {} | {}", r.sel, r.selected(&[], |_| vec![]), r.texts().iter().map(|t| format!("{}{:?}", t.text, t.more)).collect::<Vec<_>>().join("\n")) });
             assert!(shown.len() > 20, "{name} drew nothing");
             assert!(!SEEN.with(|s| s.borrow().wrong), "{name}: a height was not what it was reckoned to be");
             assert!(SEEN.with(|s| s.borrow().again) == 0, "{name}: blank space in view");

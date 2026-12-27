@@ -351,7 +351,7 @@ fn body_el(cx: &mut Context<Backplane>, light: bool, r: &mut Rich, key: &str, it
     if body.is_empty() {
         return None;
     }
-    let folds = fold_key.is_some() && (item["previewBlocks"].is_array() || !string(item, "previewMd").is_empty());
+    let folds = fold_key.is_some() && body_folds(item);
     let open = !folds || fold_key.is_some_and(is_expanded);
     let mut col = div().w_full().min_w_0().flex().flex_col().gap(px(3.)).text_size(crate::scale::tpx(12.5));
     col = col.child(if open { rich(cx, light, r, &format!("{key}b"), item, "body", &body) } else { rich(cx, light, r, &format!("{key}p"), item, "preview", &body) });
@@ -504,6 +504,34 @@ pub fn card(cx: &mut Context<Backplane>, light: bool, r: &mut Rich, e: &Value, i
 
     div().id(SharedString::from(format!("e-{id}"))).w_full().py(px(6.)).child(shell(light, id, urgent, acked).child(hdr).child(rows)).into_any_element()
 }
+
+/// The texts `card` puts in the registry, in its order, without drawing it (ui.rs `row_shown`).
+pub fn shown(e: &Value, id: &str) -> Vec<crate::screens::select::Text> {
+    let push = &e["push"];
+    let items = push["items"].as_array().map(Vec::as_slice).unwrap_or_default();
+    if items.is_empty() || (push["acked"] == true && !is_expanded(&format!("push-acked:{id}"))) { return vec![] } // i18n-ok: a card's key
+    let mut out = Vec::new();
+    let mut field = |item: &Value, key: String, field: &str, plain: String| match item[format!("{field}Blocks")].as_array() { // i18n-ok: a field's name
+        Some(b) if !b.is_empty() => out.extend(timeline::shown_texts(&crate::screens::md::parse(b), &key)),
+        _ => out.push(timeline::shown_line(plain, "")),
+    };
+    let all_open = is_expanded(&format!("push-stack:{id}")); // i18n-ok: a card's key
+    for (idx, item) in items.iter().enumerate() {
+        let one = items.len() == 1;
+        if !one && !all_open && item["kind"] != "needs_you" && !is_expanded(&format!("push-item:{id}:{idx}")) { continue } // i18n-ok: a card's key
+        let key = format!("{id}\u{1}{idx}"); // i18n-ok: a card's key
+        field(item, format!("{key}t"), "title", string(item, "title")); // i18n-ok: a card's key
+        let (body, next) = (string(item, "body"), string(item, "next"));
+        if !body.is_empty() {
+            let folded = one && body_folds(item) && !is_expanded(&format!("push-body:{id}")); // i18n-ok: a card's key
+            if folded { field(item, format!("{key}p"), "preview", body) } else { field(item, format!("{key}b"), "body", body) } // i18n-ok: a card's key
+        }
+        if !next.is_empty() { field(item, format!("{key}n"), "next", next); } // i18n-ok: a card's key
+    }
+    out
+}
+/// Whether a card's body has a shorter form it shows first.
+fn body_folds(item: &Value) -> bool { item["previewBlocks"].is_array() || !string(item, "previewMd").is_empty() }
 
 fn card_inner() -> Div {
     div()
