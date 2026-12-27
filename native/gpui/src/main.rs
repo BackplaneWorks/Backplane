@@ -190,8 +190,7 @@ impl Backplane {
         if s == "Hub is opening its log…" { self.screens.hubbar.snapshot = false; } // i18n-ok: protocol status
         if s != "Connected" {
             self.remote_disconnected();
-            // The next hub session cannot acknowledge this session's uploads.
-            self.screens.attacher.batches.clear();
+            // the uploads' ends are told to the next connection (attach_ends.rs), so their batches stay
             self.screens.attacher.removing.clear();
         }
         // connected again, or a hub opening its log: said at once
@@ -235,7 +234,7 @@ impl Backplane {
                 self.screens.hubbar.snapshot = r["shown"].is_object();
                 let t_apply=Instant::now();self.ui_epoch+=1;
                 if let Some(w)=self.wake_at.take(){self.reconnected=true;self.m("net",serde_json::json!({"event":"reconnected","ms":(w.elapsed().as_secs_f64()*1e6).round()/1e3}));}
-                let mut r=r;let prev=self.data["thread"].take();let prev_bot=self.data["bot"].take();self.data=r["shown"].take();self.room_picture(&prev_bot);screens::sound::on_data(&self.data);if self.screens.streamer.why.is_some(){self.streamer_apply(cx);}mousecfg::apply(&self.data["mouse"]);crate::viewers::kicad_pane::test_hold_key(&mut self.data);screens::picker::reconcile_fav_pending(&self.data["thread"],&mut self.screens.pick.fav_pending);self.screens.settings_ui.in_flight.reconcile(&self.data["settings"]);self.picker_migrate_local_favs();self.picture_applied(cx);self.kicad_warm();screens::histbar::picture(self);
+                let mut r=r;let prev=self.data["thread"].take();let prev_bot=self.data["bot"].take();self.data=r["shown"].take();self.room_picture(&prev_bot);{use screens::attach_ends::keep;let open:Vec<&str>=r["attachAgain"].as_array().into_iter().flatten().filter_map(|p|p.as_str()).collect();keep(&prev,&mut self.data["thread"],&open);keep(&prev_bot,&mut self.data["bot"],&open);}screens::sound::on_data(&self.data);if self.screens.streamer.why.is_some(){self.streamer_apply(cx);}mousecfg::apply(&self.data["mouse"]);crate::viewers::kicad_pane::test_hold_key(&mut self.data);screens::picker::reconcile_fav_pending(&self.data["thread"],&mut self.screens.pick.fav_pending);self.screens.settings_ui.in_flight.reconcile(&self.data["settings"]);self.picker_migrate_local_favs();self.picture_applied(cx);self.kicad_warm();screens::histbar::picture(self);
                 #[cfg(all(any(unix, windows), feature = "kicad-blood"))]
                 {
                     let addr = self.screens.attacher.target.as_ref().map(|target| target.addr.as_str());
@@ -280,6 +279,8 @@ impl Backplane {
             Event::KicadReload(text)=>{if let Some(p)=self.screens.kicad.clone(){let v:serde_json::Value=serde_json::from_str(&text).unwrap_or_default();p.update(cx,|p,cx|p.set_reload(v,cx));}},
             Event::KicadCoedit(text)=>{if let Some(p)=self.screens.kicad.clone(){let v:serde_json::Value=serde_json::from_str(&text).unwrap_or_default();p.update(cx,|p,cx|p.set_coedit(v,cx));}},
             Event::Using(home)=>{self.studio_close();
+                // another hub: it has none of this one's files
+                self.screens.attacher.batches.clear();self.screens.attacher.removing.clear();
                 self.screens.files.pdf.disconnect();
                 eprintln!("GPUI_LOG {}",serde_json::json!({"hub":"using","text":home.clone().unwrap_or_default()}));self.hub_upd_ready=false;selfupdate::set_using(home.as_deref());self.screens.offers.on_home=home;cx.notify();},
             Event::Answer(id,reply) if self.studio_answer(id,&reply,cx)=>{},
@@ -289,6 +290,8 @@ impl Backplane {
             Event::Answer(id,reply) if screens::mgmt::answered(self,id,&reply,cx)=>{},
             Event::Answer(id,reply) if screens::mgmt_checks::answered(self,id,&reply,cx)=>{},
             Event::Answer(id,reply)=>if !screens::projects::answered(self,id,&reply,cx) {screens::improvements::answered(self,id,reply,cx)},
+            // the hub twice did not take an upload's end: the box is free again, and the person is told
+            Event::Data(tag,path) if tag=="attach-lost" => { self.screens.attacher.give_up(path.as_str().unwrap_or(""));self.error=crate::i18n::t("upload.failed");self.ui_epoch+=1;cx.notify(); }
             // a page's Send whose thread the hub would not make (its machine away...): the text goes back in the box, the error is shown (Refused, next)
             Event::Data(tag,why) if tag=="create-refused" => { if let Some(text)=screens::projects::take_back(&mut self.screens.projects.first_send) { self.arm_new=None; self.screens.projects.refused=crate::i18n::tf("gpui.hub.refused.it", &[("why", crate::i18n::trs(why.as_str().unwrap_or("")).into())]);
                 let now=self.input.read(cx).content.to_string(); if let Some(t)=screens::projects::give_back(text,&now,&mut self.screens.projects.restore) { self.input.update(cx,|i,cx|i.set(t,cx)); } } cx.notify(); }
