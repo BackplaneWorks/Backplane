@@ -319,6 +319,48 @@ pub fn contained(root: &Path, rel: &str) -> Option<PathBuf> {
     if target == rr || target.starts_with(&rr) { Some(target) } else { None }
 }
 
+/// Whether `a` and `b` match under Unicode case mapping (covers both lowercase and uppercase folds such as Greek `Σ`/`σ`/`ς`).
+pub fn same_case(a: &str, b: &str) -> bool { a.to_lowercase() == b.to_lowercase() || a.to_uppercase() == b.to_uppercase() }
+
+/// Whether `a` and `b` refer to the same on-disk filesystem entry (Unix device + inode; Windows volume serial + non-zero file index
+/// while both handles stay open), without following symlinks/reparse points.
+pub fn same_file_id(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use crate::plat::fs::MetadataExt;
+        match (std::fs::symlink_metadata(a), std::fs::symlink_metadata(b)) {
+            (Ok(ma), Ok(mb)) => ma.dev() == mb.dev() && ma.ino() == mb.ino(),
+            _ => false,
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        let open = |p: &Path| {
+            std::fs::OpenOptions::new()
+                .access_mode(0)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(p)
+        };
+        let (Ok(fa), Ok(fb)) = (open(a), open(b)) else { return false };
+        let mut ia: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        let mut ib: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        let ok = unsafe {
+            GetFileInformationByHandle(fa.as_raw_handle() as _, &mut ia) != 0
+                && GetFileInformationByHandle(fb.as_raw_handle() as _, &mut ib) != 0
+        };
+        ok && ia.dwVolumeSerialNumber == ib.dwVolumeSerialNumber
+            && ia.nFileIndexHigh == ib.nFileIndexHigh
+            && ia.nFileIndexLow == ib.nFileIndexLow
+            && (ia.nFileIndexHigh != 0 || ia.nFileIndexLow != 0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

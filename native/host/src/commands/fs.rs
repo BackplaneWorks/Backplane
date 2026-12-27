@@ -20,14 +20,39 @@ fn find_sh() -> String { format!("exec 2>/dev/null; {TMO}h=\"${{HOME%/}}\"; echo
 /// A Windows drive or UNC path with its backslashes as slashes (`C:\x\y` -> `C:/x/y`, `\\srv\s` -> `//srv/s`); any other path as it is.
 /// Git for Windows' sh reads a `-c` script from a command line that MSYS2 parses again, so the script's `[\\/]` reaches it as `[\/]` and a
 /// pasted `C:\...` was refused as "invalid drive path" (bp-win, 2026-11-15); the script's own forms `C:/...` and `//...` go through cygpath.
+/// Explorer's "Copy as path" puts such a path in quotes: they are not part of it.
 pub fn slashed(p: &str) -> String {
-    let b = p.as_bytes();
-    let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\';
-    if drive || p.starts_with("\\\\") { p.replace('\\', "/") } else { p.to_string() }
+    let windows = |p: &str| {
+        let b = p.as_bytes();
+        p.starts_with("\\\\") || (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\')
+    };
+    let p = p.trim().strip_prefix('"').and_then(|x| x.strip_suffix('"')).filter(|x| !x.contains('"') && windows(x)).unwrap_or(p);
+    if windows(p) { p.replace('\\', "/") } else { p.to_string() }
+}
+/// `slashed` on Windows; untouched on Unix (where quotes and backslashes are ordinary path characters).
+pub fn win_path(p: &str) -> String { if cfg!(windows) { slashed(p) } else { p.to_string() } }
+/// `d` with its own capitals (`C:/Plain` for a typed `c:/PLAIN`), as `real`, Windows' full path for it, has them: the script answers with those that were
+/// typed, and one folder became two projects. The drive stays (a mapped one keeps its letter), and `None` when `real` spells it another way (a link,
+/// a short name).
+fn own_case_opt(d: &str, real: &str) -> Option<String> {
+    let b = d.as_bytes();
+    let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'/';
+    let unc = d.starts_with("//") && d.len() > 2;
+    if !drive && !unc { return None }
+    let t = &d[2..];
+    let at = real.char_indices().rev().nth(t.chars().count() - 1).map(|(at, _)| at)
+        .filter(|&at| (!unc || (real.starts_with("//") && at == 2)) && crate::files::fm::same_case(&real[at..], t))?;
+    let prefix = if drive { format!("{}:", (b[0] as char).to_ascii_uppercase()) } else { "//".to_string() };
+    Some(format!("{prefix}{}", &real[at..]))
+}
+fn own_case(d: &str, real: &str) -> String { own_case_opt(d, real).unwrap_or_else(|| d.to_string()) }
+fn named(d: String) -> String {
+    if !cfg!(windows) { return d }
+    crate::plat::fs::canonicalize(&d).map_or_else(|_| d.clone(), |r| own_case(&d, &r.to_string_lossy().replace('\\', "/")))
 }
 /// A write (mkdir) is refused on a copy; `sh_ro` is the listed read.
-async fn sh(script: &str, path: &str) -> Ran { let p = slashed(path); proc("sh", &["-c", script, "sh", &p], "/", &[]).await }
-async fn sh_ro(script: &str, path: &str) -> Ran { let p = slashed(path); proc_ro("sh", &["-c", script, "sh", &p], "/", &[]).await }
+async fn sh(script: &str, path: &str) -> Ran { let p = win_path(path); proc("sh", &["-c", script, "sh", &p], "/", &[]).await }
+async fn sh_ro(script: &str, path: &str) -> Ran { let p = win_path(path); proc_ro("sh", &["-c", script, "sh", &p], "/", &[]).await }
 fn lines(out: &str) -> Vec<String> { out.trim().lines().map(str::to_string).collect() }
 fn error(out: &str) -> Value { json!({"error": out.trim()}) }
 
@@ -49,10 +74,10 @@ fn check_new_dir(path: &str) -> Result<(), Value> {
     let trimmed = path.trim();
     if trimmed.is_empty() || trimmed == "~" { return Ok(()) }
     let home = crate::plat::dirs::home_or_empty();
-    let d = native::path(&slashed(path), &home).map_err(|e| error(&e))?;
+    let d = native::path(&win_path(path), &home).map_err(|e| error(&e))?;
     crate::files::fm::check_win_new_path(&d.to_string_lossy()).map_err(|e| error(&e))
 }
-pub async fn list(path: &str) -> Value { if no_sh() { return native::list(path, &crate::plat::dirs::home_or_empty()) } if let Some((d, Some(e))) = quick(path, true).await { return json!({"dir": d, "entries": e}) } private(path, listed(&sh_ro(&list_sh(), path).await)) }
+pub async fn list(path: &str) -> Value { if no_sh() { return native::list(&win_path(path), &crate::plat::dirs::home_or_empty()) } if let Some((d, Some(e))) = quick(path, true).await { return json!({"dir": d, "entries": e}) } private(path, listed(&sh_ro(&list_sh(), path).await)) }
 /// FsJob.made: a new folder, then its listing.
 pub async fn mkdir(path: &str) -> Value { if let Err(e) = check_new_dir(path) { return e } if no_sh() { return match make(path).await { Ok(d) => list(&d).await, Err(e) => e } } let r = sh(&mkdir_sh(), path).await; if r.code == 0 { list(lines(&r.out).last().map(String::as_str).unwrap_or("")).await } else { error(&r.out) } }
 pub async fn find() -> Value {
@@ -60,12 +85,12 @@ pub async fn find() -> Value {
     if ls.is_empty() { json!({"found": []}) } else { let h = ls.remove(0); json!({"home": h, "found": ls}) }
 }
 /// The folder a project would have: the resolved path or `{error}`.
-pub async fn resolve(path: &str) -> Result<String, Value> { if no_sh() { return native::resolve(path, &crate::plat::dirs::home_or_empty()).map_err(|e| error(&e)) } if let Some((d, _)) = quick(path, false).await { return Ok(d) } let r = sh_ro(&resolve_sh(), path).await; if r.code == 0 { Ok(lines(&r.out).last().cloned().unwrap_or_default()) } else { Err(private(path, error(&r.out))) } }
+pub async fn resolve(path: &str) -> Result<String, Value> { if no_sh() { return native::resolve(&win_path(path), &crate::plat::dirs::home_or_empty()).map_err(|e| error(&e)) } if let Some((d, _)) = quick(path, false).await { return Ok(d) } let r = sh_ro(&resolve_sh(), path).await; if r.code == 0 { Ok(named(lines(&r.out).last().cloned().unwrap_or_default())) } else { Err(private(path, error(&r.out))) } }
 /// FsJob.create's folder half for project.new: make it, then answer its path.
 pub async fn make(path: &str) -> Result<String, Value> {
     check_new_dir(path)?;
-    if no_sh() { if crate::copy::on() { return Err(error("a hub on a copy makes no folders")) } return native::make(path, &crate::plat::dirs::home_or_empty()).map_err(|e| error(&e)) }
-    let r = sh(&mkdir_sh(), path).await; if r.code == 0 { Ok(lines(&r.out).last().cloned().unwrap_or_default()) } else { Err(private(path, error(&r.out))) } }
+    if no_sh() { if crate::copy::on() { return Err(error("a hub on a copy makes no folders")) } return native::make(&win_path(path), &crate::plat::dirs::home_or_empty()).map_err(|e| error(&e)) }
+    let r = sh(&mkdir_sh(), path).await; if r.code == 0 { Ok(named(lines(&r.out).last().cloned().unwrap_or_default())) } else { Err(private(path, error(&r.out))) } }
 /// FsJob.register: a resolved path must be a folder.
 pub fn is_dir(path: &str) -> bool { std::fs::metadata(path).map_or(false, |m| m.is_dir()) }
 /// A folder with nothing in it (hidden files count): /project makes its project in one, never in one that holds something.
@@ -134,7 +159,12 @@ mod native {
         if !d.exists() { return Err(format!("no such folder: {s}")) }
         if !d.is_dir() { return Err(format!("not a folder: {s}")) }
         std::fs::read_dir(&d).map_err(|_| format!("cannot open: {s}"))?;
-        crate::plat::fs::canonicalize(&d).map(|c| shown(&c)).map_err(|_| format!("cannot open: {s}"))
+        let real = crate::plat::fs::canonicalize(&d).map(|c| shown(&c)).map_err(|_| format!("cannot open: {s}"))?;
+        // Match the shell path: keep a mapped/subst drive's own letter with the folder's on-disk capitals when there are no `.`/`..` parts.
+        if cfg!(windows) && !d.components().any(|c| matches!(c, std::path::Component::CurDir | std::path::Component::ParentDir)) {
+            if let Some(cased) = super::own_case_opt(&crate::commands::plan::norm_root(&s), &real) { return Ok(cased) }
+        }
+        Ok(real)
     }
     /// `quick`: whether `d` is a folder that opens and whose full path is `d` itself, to the letter; with `list`, its sub-folders as the script lists
     /// them. None for a name the script would show otherwise (Git's sh maps U+F000..U+F0FF to the characters Windows forbids; its output is trimmed).
@@ -182,12 +212,43 @@ mod tests {
         assert_eq!(quick_path(&format!("D:/{}", "x".repeat(300)), h), None);
         assert_eq!(quick_path("~", None), None); assert_eq!(quick_path("D:/a", None).as_deref(), Some("D:/a"));
     }
+    #[test] fn a_path_copied_in_explorer_loses_its_quotes() {
+        for (p, want) in [(r#""C:\a b\c""#, "C:/a b/c"), (r#" "C:\a" "#, "C:/a"), (r#""C:\""#, "C:/"), (r#""\\srv\share""#, "//srv/share"), (r"C:\a", "C:/a")] { assert_eq!(slashed(p), want, "{p}"); }
+        for p in [r#""notes""#, r#""/home/user/x""#, r#""C:\a"#, r#""C:\a" "D:\b""#, r#"""#, "", "~", "a b"] { assert_eq!(slashed(p), p, "{p}"); }
+        #[cfg(not(windows))]
+        assert_eq!(win_path(r#""\\srv\share""#), r#""\\srv\share""#, "non-Windows leaves quoted paths untouched");
+    }
+    #[test] fn a_folder_has_its_own_capitals() {
+        for (d, real, want) in [
+            ("D:/PLAIN/sub", "D:/Plain/Sub", "D:/Plain/Sub"),
+            ("d:/plain", "D:/Plain", "D:/Plain"),
+            ("D:/", "D:/", "D:/"),
+            ("d:/", "D:/", "D:/"),
+            ("//SRV/share/x", "//srv/Share/X", "//srv/Share/X"),
+            ("D:/\u{fc}N", "D:/\u{dc}n", "D:/\u{dc}n"),
+            ("D:/\u{03c2}", "D:/\u{03a3}", "D:/\u{03a3}"),
+            ("Z:/PLAIN", "//srv/share/Plain", "Z:/Plain"),
+            ("z:/PLAIN", "D:/work/Plain", "Z:/Plain"),
+            ("D:/link/x", "D:/real/x", "D:/link/x"),
+            ("D:/PROGRA~1", "D:/Program Files", "D:/PROGRA~1"),
+            ("//a/share", "//ba/share", "//a/share"),
+            ("/foo/bar", "/foo/Bar", "/foo/bar"),
+            ("D:/a", "", "D:/a"),
+            ("", "D:/a", ""),
+        ] { assert_eq!(own_case(d, real), want, "{d} {real}"); }
+    }
     #[test] fn home_is_used_only_when_git_sh_has_the_same() {
         let of = |v: &[(&str, &str)]| { let v: Vec<(String, String)> = v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(); sh_home(&move |k| v.iter().find(|x| x.0 == k).map(|x| x.1.clone())) };
         let up = ("USERPROFILE", r"C:\Users\person");
         assert_eq!(of(&[up]).as_deref(), Some("C:/Users/person")); assert_eq!(of(&[up, ("HOMEDRIVE", "C:"), ("HOMEPATH", r"\Users\person")]).as_deref(), Some("C:/Users/person"));
         assert_eq!(of(&[up, ("HOME", up.1), ("HOMEDRIVE", "H:"), ("HOMEPATH", r"\")]).as_deref(), Some("C:/Users/person"));
         assert_eq!(of(&[up, ("HOME", r"C:\SPB_Data")]), None); assert_eq!(of(&[up, ("HOMEDRIVE", "H:"), ("HOMEPATH", r"\")]), None); assert_eq!(of(&[]), None);
+    }
+    #[cfg(windows)] #[tokio::test] async fn a_folder_has_one_path_however_it_is_typed() {
+        let t = crate::plat::tmp::dir("fs-case"); let root = native::resolve(&t.to_string_lossy(), "").unwrap(); let want = format!("{root}/Plain/S\u{fc}b"); std::fs::create_dir_all(&want).unwrap();
+        for p in [want.clone(), format!("{root}/PLAIN/s\u{fc}b"), format!("{root}/plain/S\u{dc}B/"), format!("\"{}\"", want.replace('/', "\\"))] { assert_eq!(resolve(&p).await.unwrap(), want, "{p}"); }
+        assert_eq!(make(&format!("{root}/PLAIN/new")).await.unwrap(), format!("{root}/Plain/new"));
+        let _ = std::fs::remove_dir_all(&t);
     }
     /// On Windows itself: what is answered without the script is the script's answer, and the plain cases are answered without it.
     #[cfg(windows)] #[tokio::test] async fn quick_answers_are_the_scripts() {

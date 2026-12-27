@@ -2196,13 +2196,15 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
         m if m.starts_with("clone.") => crate::commands::clone::call(hub, m, p).await.map_err(err),
         "project.add" => {
             let path = s(p, "path"); if path.is_empty() { return Err(err("path")) }
-            let want = crate::plat::fs::canonicalize(path).map(|x| x.to_string_lossy().into_owned()).unwrap_or_else(|_| path.to_string());
+            let clean = crate::commands::fs::win_path(path);
             // the phone opens its New thread screen next and makes the first thread from it: no empty starter thread (desktop's + keeps one)
             rpc(hub, c, "project.add", json!({"path":path, "starter": false})).await?;
+            let clean_bg = clean.clone();
+            let want = tokio::task::spawn_blocking(move || crate::plat::fs::canonicalize(&clean_bg).map(|x| x.to_string_lossy().into_owned()).unwrap_or(clean_bg)).await.unwrap_or_else(|_| clean.clone());
             for _ in 0..40 {
                 let found = {
                     let g = hub.model().await;
-                    crate::files::threadpath::root_at(g.projects.iter().filter(|(_, x)| !x.removed).map(|(id, x)| (id, x.root.as_str())), &[&want, path], cfg!(windows)).map(|id| (id.clone(), capture_projects(&g)))
+                    crate::files::threadpath::root_at(g.projects.iter().filter(|(_, x)| !x.removed).map(|(id, x)| (id, x.root.as_str())), &[&want, &clean, path], cfg!(windows)).map(|id| (id.clone(), capture_projects(&g)))
                 };
                 if let Some((id, projs)) = found {
                     if let Some(v) = project_json_from_snap(&projs, &id, &HashMap::new()) { return Ok(json!({"project":v})) }

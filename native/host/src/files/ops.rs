@@ -30,6 +30,16 @@ pub fn mkdir(root: &Path, rel: &str) -> Result<String, String> {
     std::fs::create_dir(d.join(&n)).map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { format!("\"{n}\" already exists") } else { e.to_string() })?;
     Ok(rel.to_string())
 }
+/// Whether `to` is `n` in other capitals and names the same on-disk entry (not another file): a folder that does not tell capitals apart
+/// (Windows, macOS) finds the file being renamed under its new name already; verifying true filesystem file identity ensures distinct files
+/// whose Unicode case mappings overlap (e.g. `ß.txt` vs `SS.txt`) can never be overwritten, and `read_dir` catches hard links on case-sensitive systems.
+fn only_case(d: &Path, from: &Path, dest: &Path, lm_dest: &std::fs::Metadata, n: &str, to: &str) -> bool {
+    if n == to || !fm::same_case(n, to) || lm_dest.file_type().is_symlink() { return false }
+    if !fm::same_file_id(from, dest) { return false }
+    #[cfg(windows)]
+    if !matches!((crate::plat::fs::canonicalize(from), crate::plat::fs::canonicalize(dest)), (Ok(a), Ok(b)) if a == b) { return false }
+    std::fs::read_dir(d).is_ok_and(|mut r| r.all(|e| e.is_ok_and(|e| e.file_name() != to)))
+}
 pub fn rename(root: &Path, rel: &str, to: &str) -> Result<String, String> {
     let (d, n) = split_in(root, rel, false)?;
     if !plain_name(to) { return Err(format!("\"{to}\" is not a name a file may have here")) }
@@ -38,7 +48,11 @@ pub fn rename(root: &Path, rel: &str, to: &str) -> Result<String, String> {
     let lm = std::fs::symlink_metadata(&from).map_err(|_| "no such file".to_string())?;
     if lm.file_type().is_symlink() { return Err("a link is not renamed here".into()) }
     let dest = d.join(to);
-    if std::fs::symlink_metadata(&dest).is_ok() { return Err(format!("\"{to}\" already exists")) }
+    match std::fs::symlink_metadata(&dest) {
+        Ok(dest_lm) => if !only_case(&d, &from, &dest, &dest_lm, &n, to) { return Err(format!("\"{to}\" already exists")) },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.to_string()),
+    }
     crate::plat::fs::rename(&from, &dest).map_err(|e| e.to_string())?;
     Ok(fm::join(&fm::parent(rel), to))
 }
@@ -216,6 +230,44 @@ mod tests {
             let mut f = z.by_name(&format!("{n}.bin")).unwrap(); let mut got = vec![]; std::io::Read::read_to_end(&mut f, &mut got).unwrap(); // (reading to the end checks the entry's checksum)
             assert_eq!((f.crc32(), got.as_slice()), (plain(&bytes[..n]), &bytes[..n]), "{n} bytes");
         }
+    }
+    /// Windows and macOS find `case.txt` in a folder that holds `Case.txt`: it is the file being renamed, not another one.
+    #[test] fn a_name_can_change_only_its_capitals() {
+        let b = tmp("capitals"); let r = b.join("r"); let d = r.join("Docs"); std::fs::create_dir_all(d.join("Old")).unwrap();
+        std::fs::write(d.join("Case.txt"), "x").unwrap(); std::fs::write(d.join("other.txt"), "y").unwrap();
+        assert_eq!(rename(&r, "Docs/Case.txt", "case.txt").unwrap(), "Docs/case.txt");
+        assert_eq!(rename(&r, "Docs/Old", "old").unwrap(), "Docs/old");
+        let mut v: Vec<String> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect(); v.sort();
+        assert_eq!(v, ["case.txt", "old", "other.txt"]);
+        // another file's name stays taken, in other capitals too: found where they are one name, a file of its own where they are not
+        assert!(rename(&r, "Docs/case.txt", "other.txt").unwrap_err().contains("already exists"));
+        if std::fs::symlink_metadata(d.join("OTHER.txt")).is_err() {
+            std::fs::write(d.join("OTHER.txt"), "z").unwrap();
+            assert!(rename(&r, "Docs/other.txt", "OTHER.txt").unwrap_err().contains("already exists"));
+            // even a hard link sharing the same inode must not be silently overwritten on a case-sensitive filesystem
+            std::fs::hard_link(d.join("case.txt"), d.join("CASE.txt")).unwrap();
+            assert!(rename(&r, "Docs/case.txt", "CASE.txt").unwrap_err().contains("already exists"));
+        }
+        assert!(rename(&r, "Docs/case.txt", "OTHER.txt").unwrap_err().contains("already exists"));
+        assert_eq!((std::fs::read(d.join("case.txt")).unwrap(), std::fs::read(d.join("other.txt")).unwrap()), (b"x".to_vec(), b"y".to_vec()));
+        // distinct files whose Unicode case mappings overlap (e.g. ß.txt vs SS.txt -> ss.txt) must never overwrite each other
+        std::fs::write(d.join("\u{00df}.txt"), "sharp").unwrap();
+        std::fs::write(d.join("SS.txt"), "upper").unwrap();
+        if std::fs::symlink_metadata(d.join("ss.txt")).is_ok() {
+            // case-insensitive FS: ss.txt resolves to SS.txt (distinct file id from ß.txt) -> must be refused
+            assert!(rename(&r, "Docs/\u{00df}.txt", "ss.txt").unwrap_err().contains("already exists"));
+            assert_eq!((std::fs::read(d.join("\u{00df}.txt")).unwrap(), std::fs::read(d.join("SS.txt")).unwrap()), (b"sharp".to_vec(), b"upper".to_vec()));
+        } else {
+            // case-sensitive FS: distinct ss.txt also refused when present
+            std::fs::write(d.join("ss.txt"), "lower").unwrap();
+            assert!(rename(&r, "Docs/\u{00df}.txt", "ss.txt").unwrap_err().contains("already exists"));
+            assert_eq!((std::fs::read(d.join("\u{00df}.txt")).unwrap(), std::fs::read(d.join("ss.txt")).unwrap()), (b"sharp".to_vec(), b"lower".to_vec()));
+        }
+        // Greek sigma case variants (Σ -> ς) work when renaming the single file
+        std::fs::write(d.join("\u{03a3}.txt"), "sigma").unwrap();
+        assert_eq!(rename(&r, "Docs/\u{03a3}.txt", "\u{03c2}.txt").unwrap(), "Docs/\u{03c2}.txt");
+        assert_eq!(std::fs::read(d.join("\u{03c2}.txt")).unwrap(), b"sigma");
+        let _ = std::fs::remove_dir_all(&b);
     }
     #[test] fn nothing_leaves_the_project_or_touches_hidden_names() {
         let b = tmp("esc"); let r = b.join("r"); std::fs::create_dir_all(&r).unwrap(); std::fs::create_dir_all(b.join("out")).unwrap(); symlink(b.join("out"), r.join("link")).unwrap();
