@@ -45,11 +45,20 @@ pub fn must_lines(run: &Value, n: usize) -> Vec<String> {
     run["findings"].as_array().into_iter().flatten().chain(run["judged"]["findings"].as_array().into_iter().flatten()).filter(|f| f["severity"] == "error").map(|f| { let refs: Vec<&str> = f["anchors"].as_array().into_iter().flatten().filter_map(|a| a["reference"].as_str()).take(3).collect();
         let t = f["title"].as_str().unwrap_or(""); if refs.is_empty() || refs.iter().any(|r| t.contains(r)) { t.to_string() } else { format!("{}: {t}", refs.join(", ")) } }).take(n).collect()
 }
+/// What the run says of BOM lines that had no answer of the parts service (`parts`), in the person's words: "" when there are none. The
+/// catalogs have each form (`i18n/*.msg`, `review.parts.*`), so every client says it in its language. It is no finding: nothing on the board is
+/// to be changed for it, and the verdict and an order do not turn on it.
+pub fn parts_line(run: &Value) -> String {
+    let p = &run["parts"]; let (Some(n), Some(of)) = (p["open"].as_u64().filter(|n| *n > 0), p["of"].as_u64()) else { return String::new() };
+    let why = match p["why"].as_str().unwrap_or("") { "busy" => "the service is busy", "refused" => "the service refused", "late" => "the service did not answer in time", _ => "the service did not answer" };
+    format!("Parts not checked: {why}, {n} of {of} lines. This matters only if the fab places the parts.")
+}
 /// `.backplane/review.md` from a run: per severity the findings with where and the fix; what was skipped; the agent's own notes after.
 pub fn md(run: &Value, notes: &str) -> String {
     let fs: Vec<&Value> = run["findings"].as_array().into_iter().flatten().collect();
     let mut s = format!("# Design review\n\n{} · scope {} · {} must change, {} should, {} notes\n", run["verdict"].as_str().unwrap_or(""), run["scope"].as_str().unwrap_or(""), run["counts"]["error"], run["counts"]["warning"], run["counts"]["info"]);
     { let n = drc_note(run); if !n.is_empty() { s.push_str(&format!("\nDRC: {n}.\n")) } }
+    { let n = parts_line(run); if !n.is_empty() { s.push_str(&format!("\n{n}\n")) } }
     if let Some(g) = run.get("gerber_iso").filter(|v| v.is_object()) {
         let verdict = g["verdict"].as_str().unwrap_or("");
         let set = g["set"].as_str().unwrap_or("");
@@ -146,7 +155,7 @@ fn run_files(home: &Path, root: &Path, bom_lines: &[Value], for_order: bool) -> 
             ));
         }
     }
-    let board_fab = parsed.iter().find(|(_, j)| fab::model::KINDS.contains(&j["kind"].as_str().unwrap_or("")) && j["order"] != false);
+    let board_fab = parsed.iter().find(|(_, j)| is_board(j));
     let u = if pcb.is_empty() { checks::Usage::default() } else { checks::usage(&pcb) };
     match fab::store::load(home, &c.fab) {
         Some(p) if !pcb_path.is_empty() => {
@@ -162,16 +171,27 @@ fn run_files(home: &Path, root: &Path, bom_lines: &[Value], for_order: bool) -> 
         Some(_) => skipped.push("Fab, outputs and assembly: no KiCad board in this project".into()),
         None => skipped.push(format!("Fab: no profile of the fab {:?}", c.fab)),
     }
-    let boards = board_fab.and_then(|(_, j)| j["qty"].as_u64()).unwrap_or(5);
     if !pcb_path.is_empty() || !bom_lines.is_empty() {
-        let (mut f, s) = checks::bom(bom_lines, boards);
-        place_symbols(&mut f, &root.to_string_lossy());
+        let (f, s) = bom_checked(root, bom_lines, boards_of(board_fab.map(|b| &b.1)));
         out.extend(f); skipped.extend(s)
     }
     let (f, s) = checks::mech(&parsed); out.extend(f); skipped.extend(s);
     fd::assign_ids(&mut out);
     (out, skipped)
 }
+
+/// How many boards the BOM is checked for: the board's fab file's quantity, else 5.
+fn boards_of(fab: Option<&Value>) -> u64 { fab.and_then(|j| j["qty"].as_u64()).unwrap_or(5) }
+fn bom_checked(root: &Path, lines: &[Value], boards: u64) -> (Vec<Finding>, Vec<String>) {
+    let (mut f, s) = checks::bom(lines, boards); place_symbols(&mut f, &root.to_string_lossy()); (f, s)
+}
+/// The BOM's part of `run_files` by itself.
+fn bom_part(root: &Path, lines: &[Value]) -> (Vec<Finding>, Vec<String>) {
+    let parsed: Vec<Value> = read_files(root).0.iter().filter_map(|(_, t)| serde_json::from_str(t).ok()).collect();
+    let (mut f, s) = bom_checked(root, lines, boards_of(parsed.iter().find(|j| is_board(j)))); fd::assign_ids(&mut f); (f, s)
+}
+/// A fab file of a board that is ordered.
+fn is_board(j: &Value) -> bool { fab::model::KINDS.contains(&j["kind"].as_str().unwrap_or("")) && j["order"] != false }
 
 /// The newest outputs in mfg/ against a fresh export of the board (kicad-cli, into the hub's cache; review/fresh.rs): what differs makes
 /// them out of date. What could not be compared is said; before an order (`order`) it is a finding, since nobody knows then how old the
@@ -240,16 +260,34 @@ fn unanswered(bom: &Value) -> usize {
         _ => false,
     }).count()
 }
+/// Why lines stayed without an answer, as the run keeps it (`parts_line`): silent, busy, refused or late. `why` is the wait's own word, `lines`
+/// the BOM's: once every lookup has ended, their errors say it.
+fn open_why(why: &str, lines: &Value) -> &'static str {
+    match why {
+        "a rate limit" => "busy", "it failed the calls" => "refused", "the time was up" => "late", "it did not answer" => "silent",
+        _ if lines.as_array().into_iter().flatten().filter_map(|l| l["stock"]["why"].as_str()).any(|w| w.contains("timed out") || w.starts_with("no answer")) => "silent",
+        _ => "refused",
+    }
+}
+/// Whether the parts matter to the board's order: a rigid board (other kinds come bare) whose fab file does not say it comes bare. Whether the
+/// fab places the parts of a rigid one is asked only after the review.
+fn may_be_assembled(root: &Path) -> bool {
+    let (fab_files, _, pcb) = read_files(root);
+    let bare = fab_files.iter().filter_map(|(_, t)| serde_json::from_str::<Value>(t).ok()).any(|j| j["kind"] == "pcb" && j["order"] != false && j["options"]["assemble"] == false);
+    !pcb.is_empty() && fab::choice(root).kind == "pcb" && !bare
+}
 /// The project's BOM lines as lane D's BOM publishes them (`mgmt.bom.<digest>`): asked for here whether or not a panel shows it (its
 /// watch), and with `wait` waited for while its stock lookups are still being checked, less long when the service gives no sign
 /// (`parts::no_answer`); without a published BOM, the lines read from the saved schematic (MPNs need no lookup). Never the parts service
-/// from here: its lookups go on by themselves, and what they bring later is kept for the next review.
-pub async fn bom_lines(hub: &Arc<Hub>, pro: &str, wait: Option<PartsWait>) -> Vec<Value> {
+/// from here: its lookups go on by themselves, and what they bring later is kept for the next review. With the lines, those without an answer
+/// after the wait: {open, of, why}.
+pub async fn bom_lines(hub: &Arc<Hub>, pro: &str, wait: Option<PartsWait>) -> (Vec<Value>, Option<Value>) {
     use crate::files::kicad::{bompanel, mgmt::{self, Panel}, parts};
     let key = mgmt::data_key("bom", pro);
     let read = |hub: &Arc<Hub>| hub.info_now()[key.as_str()].as_str().and_then(|t| serde_json::from_str::<Value>(t).ok());
     bompanel::BomPanel.watch(hub, pro);
     bompanel::refresh(hub, pro).await; // the lines of the files on disk now: its own look comes twice a second
+    let mut open = None;
     if let Some(PartsWait { from, mut done }) = wait {
         let asked = Instant::now(); let limit = PARTS_WAIT + take_left(pro, asked);
         loop {
@@ -262,15 +300,19 @@ pub async fn bom_lines(hub: &Arc<Hub>, pro: &str, wait: Option<PartsWait>) -> Ve
             if let (Some(why), true) = (why, ended || !checking) {
                 let n = bom.as_ref().map_or(0, unanswered);
                 if checking { leave(pro, Instant::now(), from.elapsed()) }
-                if n > 0 { eprintln!("review: the parts service left {n} of {} BOM lines without an answer after {:.1} s: {why}", bom.as_ref().map_or(0, |v| v["lookups"].as_u64().unwrap_or(0)), from.elapsed().as_secs_f32()) }
+                if n > 0 {
+                    let of = bom.as_ref().map_or(0, |v| v["lookups"].as_u64().unwrap_or(0));
+                    eprintln!("review: the parts service left {n} of {of} BOM lines without an answer after {:.1} s: {why}", from.elapsed().as_secs_f32());
+                    open = Some(json!({"open": n, "of": of, "why": open_why(why, bom.as_ref().map_or(&Value::Null, |v| &v["lines"]))}));
+                }
                 break
             }
             tokio::select! { _ = tokio::time::sleep(Duration::from_millis(500)) => {} _ = done.changed(), if !ended => {} }
         }
     }
-    if let Some(v) = read(hub) { if let Some(ls) = v["lines"].as_array() { return ls.clone() } }
+    if let Some(v) = read(hub) { if let Some(ls) = v["lines"].as_array() { return (ls.clone(), open) } }
     let (p, sch) = (pro.to_string(), bompanel::sch_of(pro));
-    tokio::task::spawn_blocking(move || bompanel::lines(&bompanel::parts_now(&p, &sch).0)).await.unwrap_or_default()
+    (tokio::task::spawn_blocking(move || bompanel::lines(&bompanel::parts_now(&p, &sch).0)).await.unwrap_or_default(), open)
 }
 
 /// The longest a review waits for DRC and ERC (seconds). A test says less.
@@ -486,7 +528,7 @@ fn rev_is(rev: &Value, (erc, drc): &(String, String)) -> bool {
 /// Said in a run whose design changed under it twice.
 const CHANGED: &str = "The design was saved while the review ran, twice: this result is of no one version of it. Run the review again once the files are saved";
 
-struct Gathered { findings: Vec<Finding>, skipped: Vec<String>, not_run: Option<Vec<String>>, rev: Value, iso: Option<Value> }
+struct Gathered { findings: Vec<Finding>, skipped: Vec<String>, not_run: Option<Vec<String>>, rev: Value, iso: Option<Value>, parts: Option<Value> }
 /// Fab.review.run: a run of the scope ("save": the file checks only; "full" and "order": DRC and ERC fresh too), kept, written and published.
 /// Its fingerprint, findings and DRC and ERC revisions are of the same files: when they changed meanwhile it runs once more, and when they
 /// changed again it is kept with no fingerprint, so nothing takes it for the design's review (`current`, order_review).
@@ -503,27 +545,60 @@ pub async fn run(hub: &Arc<Hub>, root: &Path, scope: &str) -> Result<Value, Stri
         if same || !std::mem::take(&mut again) { break (g, fp, same) }
         before = after;
     };
-    let Gathered { findings: fs, mut skipped, not_run, rev, iso: iso_json } = g;
+    let Gathered { findings: fs, mut skipped, not_run, rev, iso: iso_json, parts } = g;
     if !same { skipped.insert(0, CHANGED.into()) }
     let (r, scope2) = (root.to_path_buf(), scope.to_string());
     let v = tokio::task::spawn_blocking(move || -> Result<Value, String> {
         let mut v = run_json(crate::agents::now_s(), &scope2, if same { &fp } else { "" }, &rev, &fs, &skipped, crate::hub::now_ms() - t0);
         if let Some(iso) = iso_json { v["gerber_iso"] = iso; }
         if let Some(n) = not_run { v["not_run"] = json!(n) }
+        if let Some(p) = parts { v["parts"] = p }
         // the agent-judged section stays while the design is the one it judged
         if let Some(old) = std::fs::read_to_string(r.join(FILE)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) { if old["judged"]["fingerprint"] == json!(fp) { v["judged"] = old["judged"].clone() } }
-        if !crate::copy::on() {
-            let d = r.join(".backplane"); std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
-            std::fs::write(r.join(FILE), serde_json::to_string(&v).unwrap_or_default() + "\n").map_err(|e| e.to_string())?;
-            std::fs::write(d.join("review.md"), md(&v, "")).map_err(|e| e.to_string())?;
-        }
+        keep(&r, &v)?;
         Ok(v)
     }).await.map_err(|_| "the review failed".to_string())??;
-    if !pro.is_empty() {
-        let mut small = v.clone(); if let Some(a) = small["findings"].as_array_mut() { a.truncate(300) } let _ = hub.set_info(&info_key(&pro), &small.to_string()).await;
-        publish_checks(hub, &pro, &v).await;
-    }
+    if !pro.is_empty() { publish(hub, &pro, &v).await }
     Ok(v)
+}
+/// A run written into its project (not from a copy of the hub).
+fn keep(root: &Path, v: &Value) -> Result<(), String> {
+    if crate::copy::on() { return Ok(()) }
+    let d = root.join(".backplane"); std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+    std::fs::write(root.join(FILE), serde_json::to_string(v).unwrap_or_default() + "\n").map_err(|e| e.to_string())?;
+    std::fs::write(d.join("review.md"), md(v, "")).map_err(|e| e.to_string())
+}
+async fn publish(hub: &Arc<Hub>, pro: &str, v: &Value) {
+    let mut small = v.clone(); if let Some(a) = small["findings"].as_array_mut() { a.truncate(300) } let _ = hub.set_info(&info_key(pro), &small.to_string()).await;
+    publish_checks(hub, pro, v).await;
+}
+/// A kept order review (`current`) some of whose parts had no answer: only its parts are asked for again, and its BOM findings made anew;
+/// everything else stands, the design being the same. None when the design changed meanwhile: then it takes a whole run.
+pub async fn parts_again(hub: &Arc<Hub>, root: &Path, run: &Value) -> Option<Value> {
+    let from = Instant::now(); let pro = crate::files::kicad::project::read(&root.to_string_lossy()).pro; if pro.is_empty() { return None }
+    let (_ended, done) = tokio::sync::watch::channel(true); // no checks run beside it
+    let (lines, open) = bom_lines(hub, &pro, Some(PartsWait { from, done })).await;
+    let (r, old) = (root.to_path_buf(), run.clone());
+    let v = tokio::task::spawn_blocking(move || {
+        if old["fingerprint"].as_str() != Some(crate::settings::order::fingerprint(&r).as_str()) { return None }
+        let v = with_bom(&old, bom_part(&r, &lines), open, crate::agents::now_s()); keep(&r, &v).ok()?; Some(v)
+    }).await.ok()??;
+    publish(hub, &pro, &v).await;
+    Some(v)
+}
+/// `run` with its BOM findings, its lines about the BOM and its unanswered parts replaced; counts and verdict follow.
+fn with_bom(run: &Value, (bom, said): (Vec<Finding>, Vec<String>), open: Option<Value>, at: u64) -> Value {
+    let old: Vec<Finding> = run["findings"].as_array().into_iter().flatten().map(fd::from_json).filter(|f| f.source != "bom").collect();
+    // as a run lists them: DRC, ERC, the second DRC and the fab's rules, then the BOM (`run_json` puts the must-changes first)
+    let (mut fs, rest): (Vec<Finding>, Vec<Finding>) = old.into_iter().partition(|f| ["drc", "erc", stockdrc::SOURCE, "fab"].contains(&f.source.as_str()));
+    fs.extend(bom); fs.extend(rest);
+    let was: Vec<String> = run["skipped"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+    let i = was.iter().position(|s| s.starts_with("BOM")).unwrap_or(0);
+    let mut skipped: Vec<String> = was[..i].to_vec(); skipped.extend(said); skipped.extend(was[i..].iter().filter(|s| !s.starts_with("BOM")).cloned());
+    let new = run_json(at, "", "", &Value::Null, &fs, &skipped, 0);
+    let mut v = run.clone(); for k in ["at", "counts", "by_source", "verdict", "findings", "skipped"] { v[k] = new[k].clone() }
+    match open { Some(p) => v["parts"] = p, None => { if let Some(o) = v.as_object_mut() { o.remove("parts"); } } }
+    v
 }
 /// One pass over the design's sources, for `run`, which began at `from`. The parts are asked for at once and the checks run meanwhile, so a
 /// slow parts service costs only what is left after them; the checks that read files follow once the parts' lines are there.
@@ -531,12 +606,12 @@ async fn gather(hub: &Arc<Hub>, root: &Path, pro: &str, scope: &str, from: Insta
     let for_order = scope == "order"; let save = scope == "save";
     let (ended, done) = tokio::sync::watch::channel(false);
     let files = async {
-        let lines: Vec<Value> = if pro.is_empty() { vec![] } else { bom_lines(hub, pro, (!save).then_some(PartsWait { from, done })).await };
+        let (lines, open) = if pro.is_empty() { (vec![], None) } else { bom_lines(hub, pro, (!save).then_some(PartsWait { from, done })).await };
         let (home, r) = (hub.cfg.home.clone(), root.to_path_buf());
-        tokio::task::spawn_blocking(move || run_files(&home, &r, &lines, for_order)).await.map_err(|_| "the review failed".to_string())
+        tokio::task::spawn_blocking(move || (run_files(&home, &r, &lines, for_order), open.filter(|_| may_be_assembled(&r)))).await.map_err(|_| "the review failed".to_string())
     };
     if save {
-        let (mut fs, mut skipped) = files.await?;
+        let ((mut fs, mut skipped), _) = files.await?;
         if !pro.is_empty() {
             skipped.push("DRC and ERC: run beside the design (the Checks panel); a full review waits for them fresh".into());
             let pcb = crate::files::kicad::project::read(&root.to_string_lossy()).pcb;
@@ -545,7 +620,7 @@ async fn gather(hub: &Arc<Hub>, root: &Path, pro: &str, scope: &str, from: Insta
         let (iso_fs, iso_skip, iso) = outputs_iso(hub, root, false).await;
         fs.extend(iso_fs); skipped.extend(iso_skip);
         skipped.push("Agent-judged checks (datasheets against footprints): on demand and before an order".into());
-        return Ok(Gathered { findings: fs, skipped, not_run: None, rev: Value::Null, iso })
+        return Ok(Gathered { findings: fs, skipped, not_run: None, rev: Value::Null, iso, parts: None })
     }
     let checks = async {
         let run = if pro.is_empty() { None } else {
@@ -563,7 +638,7 @@ async fn gather(hub: &Arc<Hub>, root: &Path, pro: &str, scope: &str, from: Insta
     };
     // listed in one order whichever ended first: DRC and ERC, the second DRC, the files' checks, the outputs
     let (files, (run, (iso_fs, iso_skip, iso))) = tokio::join!(files, checks);
-    let (mut fs, mut skipped) = files?;
+    let ((mut fs, mut skipped), parts) = files?;
     let (mut rev, mut not_run) = (Value::Null, vec![]);
     if let Some((c, (g, gs), (o, os))) = run {
         let mut d = c.findings; d.extend(g); d.extend(fs); d.extend(o); fs = d;
@@ -572,7 +647,7 @@ async fn gather(hub: &Arc<Hub>, root: &Path, pro: &str, scope: &str, from: Insta
         rev = c.rev; not_run = c.not_run;
     }
     fs.extend(iso_fs); skipped.extend(iso_skip);
-    Ok(Gathered { findings: fs, skipped, not_run: Some(not_run), rev, iso })
+    Ok(Gathered { findings: fs, skipped, not_run: Some(not_run), rev, iso, parts })
 }
 /// The run's sources in the one Checks list (lane E's, kicad/checkrun.rs): each source's findings, labelled, with the run's when, scope
 /// and what that source could not check. DRC and ERC are E's own and are not set from here.
@@ -585,7 +660,7 @@ pub async fn publish_checks(hub: &Arc<Hub>, pro: &str, run: &Value) {
     for (id, label) in LABELS {
         let fs: Vec<Finding> = all.iter().filter(|f| f.source == *id).cloned().collect();
         let mine: Vec<&&str> = skipped.iter().filter(|s| { let l = s.to_ascii_lowercase(); match *id { "fab" => l.starts_with("fab"), "bom" => l.starts_with("bom"), "outputs" => l.starts_with("outputs"), "assembly" => l.starts_with("assembly"), _ => l.contains(".fab.json") } }).collect();
-        let meta = json!({"label": label, "review": {"at": run["at"], "scope": run["scope"], "verdict": run["verdict"], "skipped": mine}});
+        let meta = json!({"label": label, "review": {"at": run["at"], "scope": run["scope"], "verdict": run["verdict"], "skipped": mine, "parts_line": if *id == "bom" { parts_line(run) } else { String::new() }}});
         if let Err(e) = cr::set_findings(hub, pro, id, fs, meta).await { eprintln!("review: the Checks list did not take {id}: {e}") }
     }
     // the findings as markers in the open KiCad (bp.13), DRC and ERC left to KiCad's own
@@ -596,7 +671,7 @@ pub fn info_key(pro: &str) -> String { format!("review.{}", crate::files::kicad:
 /// The last run kept in the project, whatever design it was of: its summary (no findings).
 pub fn last(root: &Path) -> Value {
     let Some(v) = std::fs::read_to_string(root.join(FILE)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { return Value::Null };
-    json!({"at": v["at"], "scope": v["scope"], "verdict": v["verdict"], "counts": v["counts"], "by_source": v["by_source"], "skipped": v["skipped"], "took_ms": v["took_ms"]})
+    json!({"at": v["at"], "scope": v["scope"], "verdict": v["verdict"], "counts": v["counts"], "by_source": v["by_source"], "skipped": v["skipped"], "took_ms": v["took_ms"], "parts_line": parts_line(&v)})
 }
 /// Only an order review checks the quote options. A newer save or full run cannot stand in for it.
 fn kept_order(root: &Path, fingerprint: &str) -> Option<Value> {
@@ -616,6 +691,7 @@ pub fn answer(v: &Value, max: usize) -> Value {
     let mut out = json!({"verdict": v["verdict"], "scope": v["scope"], "counts": v["counts"], "by_source": v["by_source"], "skipped": v["skipped"], "took_ms": v["took_ms"], "findings": fs,
         "more": v["findings"].as_array().map_or(0, |a| a.len().saturating_sub(max)), "written": [".backplane/review.md", FILE]});
     if v["not_run"].as_array().is_some_and(|a| !a.is_empty()) { out["not_run"] = v["not_run"].clone(); }
+    { let p = parts_line(v); if !p.is_empty() { out["parts_not_checked"] = json!(p) } }
     if v["gerber_iso"].is_object() { out["gerber_iso"] = v["gerber_iso"].clone(); }
     out
 }
@@ -742,6 +818,38 @@ mod tests {
         for key in ["b.fab.json", "via_fill", "impedance", "impedance_tolerance_pct", "stackup"] {
             assert!(issues[0].contains(key), "{issues:?}");
         }
+    }
+    #[test] fn parts_without_an_answer_are_said_beside_the_verdict_and_change_nothing_else() {
+        let f = |src: &str, sev: &str, rule: &str| Finding { source: src.into(), severity: sev.into(), rule: rule.into(), id: format!("{src}:{rule}"), ..Default::default() };
+        let fs = [f("drc", "warning", "d"), f("bom", "info", "old"), f("mech", "warning", "m")]; let sk: Vec<String> = ["Fab: x", "BOM stock: lookup pending for U1", "ERC y"].map(String::from).to_vec();
+        let mut run = run_json(1, "order", "fp", &json!({"drc": "r"}), &fs, &sk, 3); run["not_run"] = json!([]); run["judged"] = json!({"kept": true}); assert_eq!(parts_line(&run), "");
+        // each form is the catalogs' own
+        let en = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../i18n/en.msg")).unwrap();
+        for why in ["silent", "busy", "refused", "late"] {
+            run["parts"] = json!({"open": 11, "of": 12, "why": why}); let msg = en.lines().find_map(|l| l.strip_prefix(&format!("review.parts.{why} = "))).unwrap();
+            assert_eq!(parts_line(&run), msg.replace("{n}", "11").replace("{of}", "12"));
+        }
+        assert!(md(&run, "").contains(&parts_line(&run))); assert_eq!(answer(&run, 9)["parts_not_checked"], parts_line(&run)); assert_eq!((&run["verdict"], &run["not_run"]), (&json!("ok"), &json!([])));
+        assert!(run["findings"].as_array().unwrap().iter().all(|f| !f["title"].as_str().unwrap().contains("Parts not")), "no finding");
+        // asked again and answered: the BOM's findings and lines are the new ones, the rest stands
+        let v = with_bom(&run, (vec![f("bom", "error", "out")], vec!["BOM stock: 1 lines not checked".into()]), None, 9);
+        assert_eq!(v["findings"].as_array().unwrap().iter().map(|f| f["rule"].as_str().unwrap()).collect::<Vec<_>>(), ["out", "d", "m"]); assert_eq!(v["skipped"], json!(["Fab: x", "BOM stock: 1 lines not checked", "ERC y"]));
+        assert_eq!((&v["verdict"], &v["counts"]["error"], &v["at"], &v["scope"], &v["fingerprint"], &v["rev"], &v["judged"]), (&json!("issues"), &json!(1), &json!(9), &json!("order"), &json!("fp"), &json!({"drc": "r"}), &json!({"kept": true}))); assert!(v["parts"].is_null() && parts_line(&v).is_empty());
+        let silent = with_bom(&run, (vec![], vec!["BOM stock: lookup pending for U1".into()]), Some(json!({"open": 1, "of": 1, "why": "silent"})), 9); assert_eq!(silent["verdict"], "ok"); assert_eq!(silent["parts"]["open"], 1);
+    }
+    #[test] fn why_the_parts_had_no_answer() {
+        let l = |w: &str| json!([{"stock": {"status": "unknown", "why": w}}]);
+        for (why, lines, k) in [("a rate limit", Value::Null, "busy"), ("it failed the calls", Value::Null, "refused"), ("it did not answer", Value::Null, "silent"), ("the time was up", Value::Null, "late"),
+            ("the calls failed", l("(28) Operation timed out after 30001 milliseconds"), "silent"), ("the calls failed", l("no answer in 45 s"), "silent"), ("the calls failed", l("it answered HTTP 500"), "refused")] { assert_eq!(open_why(why, &lines), k, "{why}") }
+        // a part the fab does not have is an answer, and a search the person turned off is no failure
+        let bom = |s: Value| json!({"lines": [{"stock": s}]});
+        for (s, n) in [(json!({"status": "checking"}), 1), (json!({"status": "unknown", "why": "it answered HTTP 500"}), 1), (json!({"status": "unknown", "why": "not in the fab's stock"}), 0), (json!({"status": "unknown", "why": "the parts search is turned off"}), 0), (json!({"status": "in"}), 0), (Value::Null, 0)] { assert_eq!(unanswered(&bom(s.clone())), n, "{s}") }
+    }
+    #[test] fn parts_matter_only_to_a_board_the_fab_may_assemble() {
+        let t = crate::plat::tmp::dir("review-assembled"); let r: &Path = &t; put(r.join("b/b.kicad_pro"), "{}"); put(r.join("b/b.kicad_pcb"), "(kicad_pcb)");
+        let fab = |k: &str, o: Value| { put(r.join("b/b.fab.json"), &json!({"kind": k, "name": "B", "options": o}).to_string()); may_be_assembled(r) };
+        assert!(may_be_assembled(r), "no fab file yet: a rigid board"); assert!(fab("pcb", json!({}))); assert!(!fab("pcb", json!({"assemble": false}))); assert!(!fab("aluminum", json!({}))); assert!(!fab("flex", json!({})));
+        let t = crate::plat::tmp::dir("review-nopcb"); assert!(!may_be_assembled(&t));
     }
     #[test] fn a_review_that_stopped_early_leaves_its_time_to_the_next() {
         let t = Instant::now(); let s = Duration::from_secs; let (a, b) = ("/left/a.kicad_pro", "/left/b.kicad_pro");

@@ -407,10 +407,14 @@ pub fn body(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
             if let Some(ix) = this.screens.mgmt.checks.with(|u| u.items.iter().position(|i| matches!(i, Item::Row(f) if s(f, "id") == id))) { scroll.scroll_to_item(ix, ScrollStrategy::Center) }
             select(this, &id, cx)
         }))
-        .child(top).children(srcs).child(list).children(foot).into_any_element()
+        .child(top).children(srcs).children(super::mgmt_fab::parts_row(parts_said(d), light, "mgmt:checks:parts")).child(list).children(foot).into_any_element()
 }
 
 // The chip in the editor's row ("DRC 12 · ERC 3", coloured only when not clean): every project's, from `mgmt.checks.<digest>` as it arrives.
+
+/// The design review's line about parts the service left unanswered, while its review is of this design ("" otherwise): over the list, since a
+/// list with no finding says nothing of it.
+pub fn parts_said(d: &Value) -> &str { let b = &d["sources"]["bom"]; if b["state"] == "stale" { "" } else { s(&b["meta"]["review"], "parts_line") } }
 
 /// The chip's colour: errors red, warnings amber, a failed check red, else quiet.
 pub fn chip_tone(d: &Value) -> &'static str {
@@ -486,6 +490,11 @@ mod tests {
     use core::prelude::v1::test;
     fn r(id: &str) -> Value { json!({"id": id, "severity": "error", "title": "t", "names": "U1"}) }
     fn data() -> Value { json!({"total": 5, "groups": [{"source": "drc", "rule": "clearance", "excluded": false, "n": 3, "rows": [r("a"), r("b")]}, {"source": "erc", "rule": "pin_not_driven", "excluded": false, "n": 2, "rows": [r("c"), r("d")]}]}) }
+    #[test] fn unanswered_parts_are_said_while_the_review_is_of_this_design() {
+        let d = |state: &str, line: &str| json!({"sources": {"bom": {"state": state, "meta": {"review": {"parts_line": line}}}}});
+        assert_eq!(parts_said(&d("fresh", "Parts not checked")), "Parts not checked"); assert_eq!(parts_said(&d("stale", "Parts not checked")), "");
+        for none in [d("fresh", ""), json!({"sources": {"bom": {"state": "fresh"}}}), json!({})] { assert_eq!(parts_said(&none), "") }
+    }
     #[test] fn rows_in_order_and_opened_groups() {
         let d = data();
         let ids = |v: Vec<Value>| v.iter().map(|x| x["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
