@@ -366,6 +366,12 @@ pub(crate) fn ic(light: bool, name: &'static str, size: f32, tok: &str) -> AnyEl
 /// An activity line that is said whole (wrapped) instead of cut at the pane's width: an error, a restart, and a warning, which
 /// is something the person has to read to the end to act on ("Design files not committed to main: …" was cut after "Author i").
 fn act_whole(tone: &str) -> bool { tone.contains("error") || tone.contains("restart") || tone.contains("warn") }
+/// An activity row's words as drawn: all of them in an opened run and for an error, a warning or a restart, else its first line.
+fn act_line(e: &Value, text: &str) -> String {
+    if run_row(e) { return text.to_owned() }
+    if act_whole(&string(e, "tone")) { return crate::i18n::trs(text) }
+    let mut l = text.lines().next().unwrap_or("").to_string(); if text.trim_end().contains('\n') { l.push_str(" …"); } l
+}
 /// An activity row that is likely drawn cut (more than one line, or long): its whole text is its tooltip.
 fn act_cut(text: &str) -> bool { text.chars().nth(80).is_some() || text.trim_end().contains('\n') }
 /// Single-line preview for a live (`now`) tool call row: first non-empty line, with `" …"` when additional lines follow.
@@ -691,6 +697,36 @@ impl Backplane {
         // the page's column: 930 at most, centred (`min_w_0` avoids a Taffy MinContent auto-min-width pass that can poison max_w card height caches)
         div().w_full().flex().justify_center().child(div().w_full().min_w_0().max_w(px(930.)).px_4().when(ix == 0, |d| d.pt_4()).when(matches!(pr::item(ix, n), Item::Tail), |d| d.pb_4()).child(el)).into_any_element()
     }
+    /// The texts row `i` of what is open (a thread, a swarm's board, a room) puts in the registry when it is drawn, in that order, without drawing it: a
+    /// copy says the same of a row wherever the list stands. The arms are `timeline_row`'s and `swarm_row`'s, in their order; a row that shows no
+    /// text of its own to select (a fold's head, a running call, a card with buttons) has none.
+    pub(crate) fn row_shown(&self, i: usize) -> Vec<crate::screens::select::Text> {
+        use crate::screens::{md, select::Text, timeline::{row_blocks, shown_line, shown_texts}};
+        let Some(e) = self.active_rows().get(i) else { return vec![] };
+        let (id, text) = (string(e, "id"), e["text"].as_str().unwrap_or_default());
+        let words = || vec![Text::new(text, 0)];
+        let of = |key: &str| row_blocks(e).map(|b| shown_texts(&b, key));
+        match self.data["bot"]["kind"].as_str() {
+            Some("room") if self.data["bot"]["swarm"].is_object() => return if e["guard"] == true { words() } else { of(&id).unwrap_or_else(|| shown_texts(&md::plain_fallback(text), &id)) },
+            Some("room" | "remote") => return of(&id).unwrap_or_else(|| shown_texts(&md::plain_fallback_scoped(text, false), &id)),
+            _ => {}
+        }
+        match e["kind"].as_str().unwrap_or("") {
+            "user" => words(),
+            "fold" | "term" | "handoff" | "halt" | "step" => vec![],
+            "assistant" if id.starts_with("@live:") || id.starts_with("@working:") => vec![],
+            "assistant" if e["push"].is_object() => crate::screens::mailpush::shown(e, &id),
+            "assistant" => {
+                let mut out = of(&id).unwrap_or_else(words);
+                let stamp = string(e, "stamp"); if !stamp.is_empty() { out.push(shown_line(crate::i18n::trs(&stamp), "")); }
+                out
+            }
+            "incoming" => of(&id).unwrap_or_else(words),
+            _ if !string(e, "sub").is_empty() || text.is_empty() || e["now"] == true => vec![],
+            _ if e["folds"] == true => if e["open"] == true { of(&id).unwrap_or_else(words) } else { vec![] },
+            _ => of(&format!("act-{id}")).unwrap_or_else(|| vec![shown_line(act_line(e, text), if act_whole(&string(e, "tone")) || run_row(e) { "" } else { text })]), // i18n-ok: a row's key
+        }
+    }
     pub(crate) fn timeline_row(&mut self, ei: usize, cx: &mut Context<Self>) -> AnyElement {
         prof!("ui.timeline.row");
         let light = self.light();
@@ -933,7 +969,7 @@ impl Backplane {
                         div().flex_1().min_w_0().flex().flex_col().gap_1().when(tone.contains("error") && !tone.contains("restart"), |d| d.text_color(c("bad"))).children(crate::screens::timeline::chat_blocks(cx, &reg, light, &parsed, &format!("act-{id}"), &self.screens.images, self.screens.attacher.target.as_ref()))
                     }
                     _ => {
-                        let line = if in_run { text.to_owned() } else if whole { crate::i18n::trs(text) } else { let mut l = text.lines().next().unwrap_or("").to_string(); if text.trim_end().contains('\n') { l.push_str(" …"); } l };
+                        let line = act_line(e, text);
                         // selectable as a message is; drawn cut to one line, a copy that runs to its end gives all of it (`line_text`)
                         let line = crate::screens::timeline::line_text(&reg, light, line, if whole { "" } else { text });
                         div().flex_1().min_w_0().when(!whole, |d| d.overflow_hidden().whitespace_nowrap().text_ellipsis()).when(tone.contains("error") && !tone.contains("restart"), |d| d.text_color(c("bad"))).child(line)
@@ -1371,7 +1407,7 @@ impl Backplane {
                 .on_click(cx.listener(|this, _, _, cx| { this.screens.streamer.revealed = None; cx.notify(); })))
                 .child(div().flex_1().min_h_0().child(el)).into_any_element()
         } else { el };
-        { let rows = self.active_rows(); reg.borrow_mut().resolve_by(|id| rows.iter().position(|e| e["id"].as_str() == Some(id))); }
+        { let rows = self.active_rows(); reg.borrow_mut().resolve_by(|id| crate::screens::timeline::row_at(rows, id)); }
         // full screen: the editor alone, without the management panels' strip under it
         let el = if crate::screens::viewer::KICAD_SCREEN.load(std::sync::atomic::Ordering::Relaxed) { el }
             else { crate::screens::mgmt::host(self, el, window, cx) };
@@ -1410,7 +1446,7 @@ impl Backplane {
             // after the list has drawn its rows: put them in reading order, and see whether history is wanted
             .child(canvas({ let (me, reg) = (cx.entity().downgrade(), self.screens.reg.clone()); move |_, window, cx| {
                 let Some(this) = me.upgrade() else { return };
-                { let rows = &this.read(cx).data["thread"]["entries"]; reg.borrow_mut().resolve_by(|id| rows.as_array().and_then(|r| r.iter().position(|e| e["id"].as_str() == Some(id)))); }
+                { let rows = &this.read(cx).data["thread"]["entries"]; reg.borrow_mut().resolve_by(|id| crate::screens::timeline::row_at(rows.as_array().map_or(&[], Vec::as_slice), id)); }
                 crate::screens::timeline::poll_after_frame(&this, window, cx);
                 cx.defer(move |cx| this.update(cx, |this, cx| this.history_want(cx)));
             } }, |_, _, _, _| {}).absolute().size_0())
@@ -2389,17 +2425,15 @@ impl Render for Backplane {
             let bot = &self.data["bot"];
             if has_swarm {
                 let rows = self.active_rows();
-                self.screens.reg.borrow_mut().resolve_by(|id| rows.iter().position(|e| e["id"].as_str() == Some(id)));
+                self.screens.reg.borrow_mut().resolve_by(|id| crate::screens::timeline::row_at(rows, id));
             } else if matches!(bot["kind"].as_str(), Some("room" | "remote")) {
-                let posts = bot["posts"].as_array();
-                self.screens.reg.borrow_mut().resolve_by(|id| {
-                    posts.and_then(|ps| ps.iter().enumerate().position(|(i, _)| id == format!("talk-{i}")))
-                });
+                let rows = self.active_rows();
+                self.screens.reg.borrow_mut().resolve_by(|id| crate::screens::timeline::row_at(rows, id));
             } else if page_list {
                 self.screens.reg.borrow_mut().resolve_by(|id| id.strip_prefix("home-readme-").and_then(|s| s.parse::<usize>().ok()).map(|i| i + 1));
             } else {
                 let rows = &self.data["thread"]["entries"];
-                self.screens.reg.borrow_mut().resolve_by(|id| rows.as_array().and_then(|r| r.iter().position(|e| e["id"].as_str() == Some(id))));
+                self.screens.reg.borrow_mut().resolve_by(|id| crate::screens::timeline::row_at(rows.as_array().map_or(&[], Vec::as_slice), id));
             }
         }
         if crate::perf::hooked() { crate::perf::built(); }

@@ -74,10 +74,18 @@ pub const ASK_ID: &str = "ask:";
 pub const ASK_ROW: usize = usize::MAX / 2;
 /// Settings' and setup's words (settings.rs `with_sel`): on the "outside" surface, drawn by the window's own frame, so the parts keep them.
 pub const SET_ID: &str = "@set:";
+/// A block of the viewer's page, a project's README or Settings, not of the rows.
+fn outside(id: &str) -> bool { id.is_empty() || id.starts_with("home-readme") || id.starts_with(SET_ID) }
+/// Which of `rows` goes by `key`: the row with this id, else the place the key names (a room's post, `talk-3`; an id two rows have, registry `enter`).
+pub(crate) fn row_at(rows: &[Value], key: &str) -> Option<usize> {
+    if key.is_empty() { return None }
+    rows.iter().position(|r| r["id"].as_str() == Some(key))
+        .or_else(|| key.strip_prefix("talk-").or_else(|| key.rsplit_once('\x1f').map(|k| k.1))?.parse().ok().filter(|i| *i < rows.len()))
+}
 /// Whether a block is on the surface asked for: the thread's rows and the asks' cards (`Some(true)`), the viewer's page, a project's README or
 /// Settings (`Some(false)`), any.
 fn in_scope(b: &Info, rows_only: Option<bool>) -> bool {
-    let outside = b.id.is_empty() || b.id.starts_with("home-readme") || b.id.starts_with(SET_ID);
+    let outside = outside(&b.id);
     match rows_only {
         Some(true) => !outside,
         Some(false) => outside,
@@ -233,38 +241,70 @@ impl Registry {
         self.rebuild_index();
         let Some((a, h)) = self.keyed.clone() else { self.sel = Selection::default(); return };
         if let Some((anchor, head)) = self.ord(&a).zip(self.ord(&h)) { self.sel = Selection { anchor, head }; return; }
-        let Some((ra, rh)) = row_of(&a.entry).zip(row_of(&h.entry)) else { self.keyed = None; self.sel = Selection::default(); return };
+        // (an ask's card is no row: it stands where it is drawn, under them all)
+        let at = |k: &KPos| if k.entry.starts_with(ASK_ID) { self.ord(k).map(|p| self.blocks[p.block].entry) } else { row_of(&k.entry) };
+        let Some((ra, rh)) = at(&a).zip(at(&h)) else { self.keyed = None; self.sel = Selection::default(); return };
         self.sel = self.end(&a, ra).zip(self.end(&h, rh)).map_or(Selection::default(), |(anchor, head)| Selection { anchor, head });
     }
     fn end(&self, k: &KPos, row: usize) -> Option<Pos> {
         if let Some(p) = self.ord(k) { return Some(p); }
-        let (first, last) = (self.blocks.first()?, self.blocks.last()?);
-        if row < first.entry { Some(Pos { block: 0, off: 0 }) } else if row > last.entry { Some(Pos { block: self.blocks.len() - 1, off: last.text.len() }) } else { None }
-    }
-    /// The selected text. With an end scrolled away the rows between are read from the thread, whole where they are not drawn.
-    pub fn selected(&self, rows: &[serde_json::Value]) -> String {
-        let row_of = |id: &str| rows.iter().position(|e| e["id"].as_str() == Some(id));
-        let Some((a, h)) = self.keyed.clone() else { return select::extract(&self.texts(), &self.sel) };
-        if self.ord(&a).is_some() && self.ord(&h).is_some() { return select::extract(&self.texts(), &self.sel); }
-        let Some((ra, rh)) = row_of(&a.entry).zip(row_of(&h.entry)) else { return String::new() };
-        let (mut texts, mut anchor, mut head) = (Vec::new(), None, None);
-        for row in ra.min(rh)..=ra.max(rh) {
-            let id = rows[row]["id"].as_str().unwrap_or("");
-            let drawn: Vec<&Info> = self.blocks.iter().filter(|b| b.id == id).collect();
-            if drawn.is_empty() {
-                let text = rows[row]["text"].as_str().unwrap_or("").to_string(); let len = text.len(); let block = texts.len();
-                if row == ra { anchor = Some(Pos { block, off: if ra <= rh { 0 } else { len } }); }
-                if row == rh { head = Some(Pos { block, off: if rh < ra { 0 } else { len } }); }
-                texts.push(Text::new(text, row));
-            } else {
-                for b in drawn {
-                    if b.id == a.entry && b.idx == a.idx { anchor = Some(Pos { block: texts.len(), off: a.off }); }
-                    if b.id == h.entry && b.idx == h.idx { head = Some(Pos { block: texts.len(), off: h.off }); }
-                    texts.push(Text { text: b.text.clone(), entry: row, more: b.more.clone() });
-                }
-            }
+        // the edge of what is drawn on its own surface: the page beside the rows is in the same list, and an ask's card is under rows that are not drawn
+        let same = |b: &Info| outside(&b.id) == outside(&k.entry);
+        if self.blocks.iter().any(|b| same(b) && b.entry == row) {
+            // the row is drawn, under another key (an id two rows have goes to the one drawn first)
+            return self.blocks.iter().position(|b| same(b) && b.entry == row && b.idx == k.idx).map(|block| Pos { block, off: k.off.min(self.blocks[block].text.len()) });
         }
-        anchor.zip(head).map_or(String::new(), |(anchor, head)| select::extract(&texts, &Selection { anchor, head }))
+        if let Some(i) = self.blocks.iter().rposition(|b| same(b) && b.entry < row) { return Some(Pos { block: i, off: self.blocks[i].text.len() }); }
+        self.blocks.iter().position(same).map(|block| Pos { block, off: 0 })
+    }
+    /// The selected text. Rows that are not drawn say what they would show (`shown`, ui.rs `row_shown`), so a copy is the same wherever the thread stands.
+    pub fn selected(&self, rows: &[Value], shown: impl Fn(usize) -> Vec<Text>) -> String {
+        let Some((a, h)) = self.keyed.clone() else { return select::extract(&self.texts(), &self.sel) };
+        let ask = |k: &KPos| k.entry.starts_with(ASK_ID);
+        let on_screen = self.ord(&a).is_some() && self.ord(&h).is_some();
+        // both on screen: all between is too (the asks' cards are drawn wherever the rows stand, so not with one end there)
+        if on_screen && ask(&a) == ask(&h) { return select::extract(&self.texts(), &self.sel); }
+        let at = |k: &KPos| if ask(k) { self.ord(k).map(|p| self.blocks[p.block].entry) } else { row_at(rows, &k.entry) };
+        let Some((ra, rh)) = at(&a).zip(at(&h)) else { return if on_screen { select::extract(&self.texts(), &self.sel) } else { String::new() } };
+        let ((lo, from), (hi, to)) = if (ra, a.idx, a.off) <= (rh, h.idx, h.off) { ((ra, a), (rh, h)) } else { ((rh, h), (ra, a)) };
+        let mut drawn: std::collections::HashMap<usize, Vec<(usize, Text)>> = Default::default();
+        for b in &self.blocks {
+            if outside(&b.id) { continue }
+            let row = if b.id.starts_with(ASK_ID) { Some(b.entry) } else if rows.get(b.entry).is_some_and(|r| r["id"].as_str() == Some(b.id.as_str())) { Some(b.entry) } else { row_at(rows, &b.id) };
+            if let Some(row) = row { drawn.entry(row).or_default().push((b.idx, Text { text: b.text.clone(), entry: row, more: b.more.clone() })); }
+        }
+        let mut asks: Vec<usize> = drawn.keys().copied().filter(|r| *r >= ASK_ROW && (lo..=hi).contains(r)).collect(); asks.sort_unstable();
+        let (mut texts, mut start, mut end) = (Vec::new(), None, None);
+        for row in (lo..rows.len().min(hi.saturating_add(1))).chain(asks) {
+            let base = texts.len();
+            let of_row = drawn.remove(&row).unwrap_or_else(|| shown(row).into_iter().map(|mut t| {
+                t.entry = row; t.more.cell = t.more.cell.map(|c| c - ((row as u64) << 32)); // (two rows' tables are never one)
+                t
+            }).enumerate().collect());
+            let find = |k: &KPos| of_row.iter().position(|(idx, _)| *idx == k.idx).map(|i| Pos { block: base + i, off: k.off.min(of_row[i].1.text.len()) });
+            // (an end whose text is gone, a row that changed or folded since: the row's own edge)
+            if row == lo { start = find(&from).or(Some(Pos { block: base, off: 0 })); }
+            let last = if row == hi { find(&to) } else { None };
+            texts.extend(of_row.into_iter().map(|(_, t)| t));
+            if row == hi { end = last.or_else(|| texts.last().map(|t| Pos { block: texts.len() - 1, off: t.text.len() })); }
+        }
+        start.zip(end).filter(|(s, e)| s <= e).map_or(String::new(), |(anchor, head)| select::extract(&texts, &Selection { anchor, head }))
+    }
+    /// Select from `a` to `h` by what they are, drawn or not.
+    fn select_keys(&mut self, a: KPos, h: KPos, row_of: impl Fn(&str) -> Option<usize>) { self.keyed = Some((a, h)); self.resolve_by(row_of); }
+    /// Everything the rows hold, from the first to the last and the asks' cards under them, whatever of it is drawn: Select all.
+    fn select_rows(&mut self, rows: &[Value], shown: impl Fn(usize) -> Vec<Text>) -> bool {
+        let Some(drawn) = self.span(true) else { return false };
+        // the key a row's blocks go by: the one it is drawn under, else its id (with its place where another row has the same)
+        let key = |r: &Self, row: usize| r.blocks.iter().find(|b| b.entry == row && in_scope(b, Some(true))).map_or_else(|| {
+            let id = rows[row]["id"].as_str().unwrap_or("");
+            if id.is_empty() { format!("talk-{row}") } else if row_at(rows, id) == Some(row) { id.to_string() } else { format!("{id}\x1f{row}") } // i18n-ok: a row's key
+        }, |b| b.id.clone());
+        let first = (0..rows.len()).find(|i| !shown(*i).is_empty()).map(|i| KPos { entry: key(self, i), idx: 0, off: 0 });
+        let last = (0..rows.len()).rev().find_map(|i| { let t = shown(i); t.last().map(|l| KPos { entry: key(self, i), idx: t.len() - 1, off: l.text.len() }) });
+        let card = self.key(drawn.head).filter(|k| k.entry.starts_with(ASK_ID));
+        let Some((a, h)) = first.or_else(|| self.key(drawn.anchor)).zip(card.or(last).or_else(|| self.key(drawn.head))) else { return false };
+        self.select_keys(a, h, |k| row_at(rows, k)); true
     }
     pub fn texts(&self) -> Vec<Text> { self.blocks.iter().map(|b| Text { text: b.text.clone(), entry: b.entry, more: b.more.clone() }).collect() }
     /// The position under a window point: inside a block its character; elsewhere the nearest block, above it its start, below its end.
@@ -1275,7 +1315,7 @@ fn plain_spans(s: &str) -> Vec<Span> { vec![Span { text: s.to_string(), style: D
 /// A line that was plain text (a tool or activity row, an ask's words, a reply's Finished stamp), now selectable with the font and colour around it:
 /// `shown` as drawn, `whole` what a copy that runs to its end gives (a heredoc's first line is drawn, all of it is copied).
 pub(crate) fn line_text(reg: &Reg, light: bool, shown: String, whole: &str) -> AnyElement {
-    let more = More { whole: (!whole.is_empty() && whole != shown).then(|| whole.to_string()), tight: true, cell: None };
+    let more = shown_line(shown.clone(), whole).more;
     let el = SelText::new(reg, plain_spans(&shown), Kind::Plain, light).into_any_element();
     reg.borrow_mut().mark_last(more); el
 }
@@ -1336,6 +1376,51 @@ fn copy_probe(reg: &Reg, ix: usize) -> impl IntoElement {
     canvas(|b, _, _| b, move |_, b, _, _| { reg.borrow_mut().copies.push((ix, b)); }).absolute().size_full()
 }
 
+/// The texts `block_el` puts in the registry for these blocks, in its order, without drawing them (`key`: as given to `chat_blocks`): what a copy of a
+/// message says when it is not on screen. The two go together: a_row_not_drawn_copies_what_it_shows (`copy_tests`) holds each to the other.
+pub(crate) fn shown_texts(blocks: &[Block], key: &str) -> Vec<Text> {
+    let mut out = Vec::new(); for (i, b) in blocks.iter().enumerate() { shown_block(b, &format!("{key}-{i}"), &mut out); } out // i18n-ok: a block's key
+}
+fn shown_block(b: &Block, key: &str, out: &mut Vec<Text>) {
+    let mut add = |s: &[Span]| out.push(Text::new(md::plain(s), 0));
+    match b {
+        Block::Para(s) | Block::Heading(_, s) | Block::Quote(s) => add(s),
+        Block::Code(t, _, _) => out.push(Text::new(t.clone(), 0)),
+        Block::Flow(parts, _) => for p in parts { if let Inline::Text(s) = p { add(s) } },
+        Block::List { items, .. } => for (i, it) in items.iter().enumerate() {
+            if !it.spans.is_empty() || it.sub.is_empty() { out.push(Text::new(md::plain(&it.spans), 0)); }
+            for (k, s) in it.sub.iter().enumerate() { shown_block(s, &format!("{key}-{i}-{k}"), out); } // i18n-ok: a block's key
+        },
+        Block::Table { head, rows } => {
+            let cols = head.len().max(rows.iter().map(Vec::len).max().unwrap_or(0)).max(1);
+            for r in (!head.is_empty()).then_some(head).into_iter().chain(rows.iter().take(TABLE_ROWS)) {
+                // a number no drawn row's cells have (`table_row` counts up from 0)
+                let row = Some(u64::MAX - out.len() as u64);
+                for i in 0..cols { out.push(Text { text: r.get(i).map_or(String::new(), |c| md::plain(c)), entry: 0, more: More { cell: row, ..More::default() } }); }
+            }
+        }
+        Block::Aligned(_, bs) | Block::Callout(_, bs) => for (i, b) in bs.iter().enumerate() { shown_block(b, &format!("{key}-{i}"), out); }, // i18n-ok: a block's key
+        Block::Details { summary, open, blocks } => {
+            add(summary);
+            if details_shown(key, *open) { for (i, b) in blocks.iter().enumerate() { shown_block(b, &format!("{key}-{i}"), out); } } // i18n-ok: a block's key
+        }
+        Block::Rule | Block::Anchor(_) => {}
+    }
+}
+/// A line of the kind `line_text` makes.
+pub(crate) fn shown_line(shown: String, whole: &str) -> Text {
+    let more = More { whole: (!whole.is_empty() && whole != shown).then(|| whole.to_string()), tight: true, cell: None };
+    Text { text: shown, entry: 0, more }
+}
+/// A row's blocks as the hub sent them, those of a page of older history unpacked; None when it has none.
+pub(crate) fn row_blocks(row: &Value) -> Option<Vec<Block>> {
+    if let Some(nodes) = row["blocks"].as_array() { return (!nodes.is_empty()).then(|| md::parse(nodes)); }
+    Some(md::parse(super::history::expanded_blocks(row)?.as_array()?))
+}
+/// The most rows of a table that are drawn.
+const TABLE_ROWS: usize = 500;
+fn details_shown(key: &str, open: bool) -> bool { open != DETAILS.with(|d| d.borrow().contains(key)) }
+
 /// A list: a marker column and the item, its nested lists below it one step in. Bullets change with the level (• ◦ ▪), numbers keep their own count.
 fn list_el(cx: &mut Context<Backplane>, reg: &Reg, light: bool, b: &Block, key: &str, level: usize, media: Option<Media<'_>>) -> AnyElement {
     let Block::List { ordered, start, items } = b else { return block_el(cx, reg, light, b, key, media) };
@@ -1394,7 +1479,7 @@ pub fn block_el(cx: &mut Context<Backplane>, reg: &Reg, light: bool, b: &Block, 
         }
         Block::Details { summary, open, blocks } => {
             let k = key.to_string();
-            let shown = *open != DETAILS.with(|d| d.borrow().contains(&k));
+            let shown = details_shown(&k, *open);
             let head = div().id(SharedString::from(format!("details-{key}"))).flex().gap_2().items_center().cursor_pointer()
                 .child(div().text_color(c("dim")).child(if shown { "▾" } else { "▸" })).child(div().flex_1().min_w_0().child(text(reg, light, summary.clone(), Kind::Body)))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1435,8 +1520,8 @@ pub fn block_el(cx: &mut Context<Backplane>, reg: &Reg, light: bool, b: &Block, 
             };
             let mut t = table_shell(light, key);
             if !head.is_empty() { t = t.child(row(head, true).bg(c("raise"))); }
-            for r in rows.iter().take(500) { t = t.child(row(r, false)); }
-            if rows.len() > 500 { t = t.child(div().px_2().py_1().text_color(c("dim")).child(crate::i18n::tf("gpui.timeline.more.rows", &[("n", (rows.len() - 500).into())]))); }
+            for r in rows.iter().take(TABLE_ROWS) { t = t.child(row(r, false)); }
+            if rows.len() > TABLE_ROWS { t = t.child(div().px_2().py_1().text_color(c("dim")).child(crate::i18n::tf("gpui.timeline.more.rows", &[("n", (rows.len() - TABLE_ROWS).into())]))); }
             t.into_any_element()
         }
     }
@@ -2191,10 +2276,10 @@ impl Backplane {
         self.timeline_selection_made(window, cx);
         self.notify_sel(rows_only, cx);
     }
-    /// Select all (the right-click menu): every block of the thread's rows on screen, and the asks' cards under them.
+    /// Select all (the right-click menu): the thread's rows, on screen or not, and the asks' cards under them.
+    fn select_all_rows(&mut self) -> bool { self.screens.reg.borrow_mut().select_rows(self.active_rows(), |i| self.row_shown(i)) }
     pub(crate) fn timeline_select_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let all = self.screens.reg.borrow().span(true);
-        if let Some(s) = all { self.screens.reg.borrow_mut().select(s); self.timeline_selection_made(window, cx); }
+        if self.select_all_rows() { self.timeline_selection_made(window, cx); }
         self.notify_sel(true, cx);
     }
     /// Ctrl+A (Cmd+A on a Mac) with the keyboard in no field, terminal or web page, as a browser selects its page: the surface of the last
@@ -2202,10 +2287,9 @@ impl Backplane {
     /// the keyboard (its Copy copies this, `ComposerEvent::CopyTimeline`).
     pub(crate) fn select_all_key(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         let surface = self.screens.reg.borrow().sel_surface().unwrap_or(true);
-        let all = { let r = self.screens.reg.borrow(); r.span(surface).or_else(|| if surface { None } else { r.span(true) }) };
-        let Some(s) = all else { return };
-        let rows_only = self.screens.reg.borrow().blocks.get(s.anchor.block).is_some_and(|b| in_scope(b, Some(true)));
-        self.screens.reg.borrow_mut().select(s);
+        let page = if surface { None } else { self.screens.reg.borrow().span(false) };
+        let rows_only = page.is_none();
+        match page { Some(s) => self.screens.reg.borrow_mut().select(s), None => if !self.select_all_rows() { return } }
         match window { Some(w) => self.timeline_selection_made(w, cx), None => {
             #[cfg(target_os = "linux")]
             { let t = self.timeline_selected(); if !t.is_empty() { cx.write_to_primary(ClipboardItem::new_string(t)); } }
@@ -2290,6 +2374,8 @@ impl Backplane {
     pub(crate) fn active_rows(&self) -> &[Value] {
         if self.data["bot"]["kind"] == "room" && self.data["bot"]["swarm"].is_object() {
             self.data["bot"]["swarm"]["posts"].as_array().map_or(&[], |r| r.as_slice())
+        } else if matches!(self.data["bot"]["kind"].as_str(), Some("room" | "remote")) {
+            self.data["bot"]["posts"].as_array().map_or(&[], |r| r.as_slice())
         } else {
             self.data["thread"]["entries"].as_array().map_or(&[], |r| r.as_slice())
         }
@@ -2329,7 +2415,7 @@ impl Backplane {
         let s = self.timeline_selected();
         if !s.is_empty() { cx.write_to_clipboard(ClipboardItem::new_string(s)); }
     }
-    fn timeline_selected(&self) -> String { self.screens.reg.borrow().selected(self.active_rows()) }
+    fn timeline_selected(&self) -> String { self.screens.reg.borrow().selected(self.active_rows(), |i| self.row_shown(i)) }
     fn active_composer(&mut self) -> Entity<super::composer::Composer> {
         let bot_kind = self.data["bot"]["kind"].as_str().unwrap_or("");
         let field_input = if self.project_page.is_none() {
@@ -2622,7 +2708,7 @@ mod tests {
         let mut r = Registry::default(); frame(&mut r, &[("e1", 0, "one"), ("e3", 0, "three")]);
         r.select(Selection { anchor: Pos { block: 0, off: 1 }, head: Pos { block: 1, off: 2 } });
         r.begin(); r.blocks.push(info("e3", 0, "three")); r.resolve_by(|id| ["e1", "e2", "e3"].iter().position(|x| *x == id));
-        let s = r.selected(&thread); assert!(s.starts_with("one") && s.contains("two") && s.ends_with("th"), "{s}");
+        assert_eq!(r.selected(&thread, |i| vec![Text::new(thread[i]["text"].as_str().unwrap(), 0)]), "ne\n\ntwo\n\nth", "from the letter pressed, though its row is not drawn");
     }
 
     fn json_hash(v: &Value) -> u64 { use std::hash::Hasher; let mut h = std::collections::hash_map::DefaultHasher::new(); hash_json_value(v, &mut h); h.finish() }
@@ -2711,5 +2797,174 @@ mod tests {
         assert_eq!(r.sel.within(o0, r.blocks[o0].text.len()), Some(0..10));
         assert_eq!(r.sel.within(o2, r.blocks[o2].text.len()), None, "row 2 must NOT be highlighted");
         assert_eq!(r.sel.within(o4, r.blocks[o4].text.len()), None, "row 4 must NOT be highlighted");
+    }
+}
+
+/// A copy says the same of a row whether it is on screen or not: every kind of row is made as the window makes it and held to what `row_shown` says of it.
+#[cfg(all(test, target_os = "linux"))]
+mod copy_tests {
+    use super::*;
+    use crate::{art, hub, screens::{size_matrix::child, swarm::BoardMeta}};
+    use core::prelude::v1::test;
+    use serde_json::json;
+    use std::{path::Path, time::Instant};
+
+    fn t(s: &str) -> Value { json!({"text": s}) }
+    fn n(tag: &str, kids: Vec<Value>) -> Value { json!({"tag": tag, "kids": kids}) }
+    fn p(s: &str) -> Value { n("p", vec![t(s)]) }
+    /// One of each block a message can hold, some within others.
+    fn every_block() -> Value {
+        let row = |cell: &str, c: &[&str]| n("tr", c.iter().map(|x| n(cell, if x.is_empty() { vec![] } else { vec![t(x)] })).collect());
+        json!([
+            n("p", vec![t("Some "), n("strong", vec![t("bold")]), t(", "), n("em", vec![t("slanted")]), t(", "), n("code", vec![t("a_name")]), t(" and "),
+                json!({"tag": "a", "href": "https://example.com/x", "kids": [t("a link")]}), json!({"tag": "br"}), t("on two lines, größe 日本語")]),
+            n("h2", vec![t("A heading")]),
+            n("ul", vec![n("li", vec![t("first")]), n("li", vec![t("second"), n("ul", vec![n("li", vec![t("within")]), n("li", vec![p("words"), json!({"tag": "pre", "kids": [t("let x = 1;\n")]})])])]), n("li", vec![])]),
+            n("ol", vec![json!({"tag": "li", "n": "3", "checked": "true", "kids": [t("done")]}), json!({"tag": "li", "checked": "false", "kids": [t("to do")]})]),
+            n("blockquote", vec![p("said once")]), json!({"tag": "blockquote", "alert": "warning", "kids": [p("mind this"), n("ul", vec![n("li", vec![t("and this")])])]}),
+            n("div", vec![n("button", vec![t("Copy")]), json!({"tag": "pre", "copy": "cmd", "kids": [n("code", vec![t("make all\nmake test\n")])]})]),
+            n("table", vec![row("th", &["Rail", "Part"]), row("td", &["5V", "X1"]), row("td", &["3V3"]), row("td", &["", "", "third"])]), n("table", vec![row("td", &["alone"])]),
+            json!({"tag": "hr"}), json!({"tag": "p", "align": "center", "kids": [t("in the middle")]}),
+            n("p", vec![t("before "), json!({"tag": "img", "src": "/s/abc/x.png", "alt": "a picture"}), t(" after")]),
+            n("details", vec![n("summary", vec![t("folded")]), p("hidden words")]), json!({"tag": "details", "open": "", "kids": [n("summary", vec![t("unfolded")]), p("words to see")]}),
+        ])
+    }
+    /// Every kind of row a thread holds, folded and open.
+    fn thread() -> Vec<Value> {
+        let item = |kind: &str, title: &str| json!({"kind": kind, "title": title, "titleBlocks": [n("p", vec![t("the "), n("strong", vec![t(title)])])], "body": "the **whole** body", "bodyBlocks": [p("the whole body"), p("of it")],
+            "previewMd": "the whole", "previewBlocks": [p("the whole")], "next": "do **this**", "nextBlocks": [n("p", vec![t("do "), n("strong", vec![t("this")])])], "badge": "Done"});
+        let bare = json!({"kind": "done", "title": "bare **title**", "body": "bare body"});
+        let mut rows = vec![
+            json!({"kind": "user", "text": "a question about main.rs and https://example.com, `code`\nand **stars**", "stamp": "10:01"}),
+            json!({"kind": "user", "text": "ask @helper about it", "refs": [{"word": "@helper", "kind": "bot", "label": "Helper", "id": "b1"}]}),
+            json!({"kind": "user", "text": "a reply", "replyTo": {"id": "r0", "quote": "a question"}, "attachments": []}),
+            json!({"kind": "assistant", "text": "**as written**", "blocks": every_block(), "stamp": "Finished 10:02"}),
+            json!({"kind": "assistant", "text": "no blocks, a **star**", "hover": "10:03"}), json!({"kind": "assistant", "text": "`x`", "blocks": [], "stamp": "10:04", "partial": true}),
+            json!({"kind": "assistant", "text": "from older **history**", "historyPage": 1, "blocks": format!("a{}", json!([p("from older history"), p("a second line")]))}),
+            json!({"kind": "assistant", "id": "@live:1", "text": "Working"}), json!({"kind": "assistant", "id": "@working:1", "text": "Working"}),
+            json!({"kind": "assistant", "text": "a card", "push": {"items": [item("done", "one")]}}), json!({"kind": "assistant", "text": "a card", "push": {"items": [bare.clone()], "acked": true}}),
+            json!({"kind": "assistant", "text": "cards", "push": {"items": [item("done", "two"), item("needs_you", "three"), bare]}}), json!({"kind": "assistant", "text": "no cards", "push": {"items": []}}),
+            json!({"kind": "incoming", "label": "Task", "from": "t2", "text": "**in**", "blocks": [p("in")]}), json!({"kind": "incoming", "label": "Task", "text": "in **plain**"}),
+            json!({"kind": "fold", "text": "3 steps", "value": "f1"}), json!({"kind": "fold", "text": "3 steps", "value": "f2", "open": true}),
+            json!({"kind": "term", "text": "a terminal"}), json!({"kind": "handoff", "text": "handed over"}), json!({"kind": "halt", "head": "Stopped", "text": "why"}), json!({"kind": "step", "text": "Changed a file"}),
+            json!({"kind": "tool", "label": "Agent", "text": "a subagent", "sub": "s1"}), json!({"kind": "tool", "label": "Bash", "text": "make\nall", "now": true}),
+            json!({"kind": "tool", "label": "Thought", "text": "a thought", "folds": true}), json!({"kind": "tool", "label": "Thought", "text": "a **thought**", "folds": true, "open": true, "blocks": [p("a thought")]}),
+            json!({"kind": "tool", "label": "Thought", "text": "a thought without blocks", "folds": true, "open": true}),
+            json!({"kind": "tool", "label": "Read", "text": "src/main.rs"}), json!({"kind": "tool", "label": "Bash", "text": "cat <<EOF\none\ntwo\nEOF"}), json!({"kind": "tool", "label": "Bash", "text": "cat <<EOF\none\nEOF", "run": "f2"}),
+            json!({"kind": "tool", "label": "Bash", "text": "it failed\non two lines", "tone": "error"}), json!({"kind": "tool", "label": "Note", "text": "**noted**", "blocks": [p("noted")]}), json!({"kind": "tool", "label": "WebSearch", "text": ""}),
+            json!({"kind": "assistant", "text": "a table to end with", "blocks": [n("table", vec![n("tr", vec![n("td", vec![t("x")]), n("td", vec![t("y")])])])]}), json!({"kind": "assistant", "text": "and one to begin with", "blocks": [n("table", vec![n("tr", vec![n("td", vec![t("z")])])])]}),
+            json!({"kind": "user", "text": "the last words"}),
+        ];
+        for (i, r) in rows.iter_mut().enumerate() { if r["id"].is_null() { r["id"] = json!(format!("r{i}")); } }
+        rows
+    }
+    fn posts() -> Vec<Value> {
+        vec![json!({"id": "p0", "from": "one", "text": "**as written**", "blocks": every_block(), "mentions": ["thread:1"]}), json!({"id": "p1", "from": "two", "text": "ask @opus: `code`\n\n```\nlet x = 1;\n```\nafter"}),
+            json!({"id": "p2", "text": "the swarm was held", "guard": true}), json!({"id": "p3", "text": "mine", "mine": true, "blocks": [p("mine")]})]
+    }
+
+    fn alone(f: impl FnOnce(&mut Backplane, &mut Window, &mut Context<Backplane>) + 'static) {
+        gpui::enable_headless_windows();
+        Application::headless().with_assets(art::Assets).run(move |cx| {
+            art::load_fonts(cx);
+            let window = cx.open_window(WindowOptions::default(), |window, cx| cx.new(|cx| {
+                let config = hub::Config { hub: String::new(), token_file: Path::new(&std::env::var("HOME").unwrap()).join("token"), unpaired: true, paired: false, pending: false,
+                    launched: false, swatches: false, gallery: false, fonts: false, pair_link: None, theme: None, exit_after: None, script: None, solid_demo: None };
+                let mut a = Backplane::new(window, cx, config, Instant::now()); (a.pair, a.usable) = (None, true); a
+            })).unwrap();
+            window.update(cx, f).unwrap();
+            println!("ALL SAID");
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
+    /// The rows `which` made as the window makes them; what each put in the registry is there after.
+    fn make(a: &mut Backplane, which: std::ops::Range<usize>, cx: &mut Context<Backplane>) {
+        a.screens.reg.borrow_mut().begin_rows();
+        let swarm = a.data["bot"]["swarm"].is_object();
+        let meta = BoardMeta { who: Default::default(), names: [("thread:1".to_string(), "opus".to_string())].into(), claims: Default::default(), claim_lines: Default::default(), machines: Default::default() };
+        for i in which { let _ = if swarm { a.swarm_row(i, &meta, cx) } else { a.timeline_row(i, cx) }; }
+        let rows = a.active_rows(); a.screens.reg.borrow_mut().resolve_by(|k| row_at(rows, k));
+    }
+    /// Texts to compare: a table row's number is only the same or another one.
+    fn plainly(v: Vec<Text>) -> Vec<(String, Option<String>, bool, Option<usize>)> {
+        let mut cells = Vec::new();
+        v.into_iter().map(|t| { let c = t.more.cell.map(|c| cells.iter().position(|x| *x == c).unwrap_or_else(|| { cells.push(c); cells.len() - 1 })); (t.text, t.more.whole, t.more.tight, c) }).collect()
+    }
+    fn every_row(a: &mut Backplane, cx: &mut Context<Backplane>, what: &str) {
+        for i in 0..a.active_rows().len() {
+            make(a, i..i + 1, cx);
+            let drawn = plainly(a.screens.reg.borrow().texts());
+            assert_eq!(plainly(a.row_shown(i)), drawn, "{what}, row {i}: {}", a.active_rows()[i]);
+        }
+    }
+    /// Any selection, and Select all, copies the same with every row drawn and with only some of them.
+    fn every_copy(a: &mut Backplane, cx: &mut Context<Backplane>, what: &str) {
+        let len = a.active_rows().len();
+        make(a, 0..len, cx);
+        let all = a.screens.reg.borrow().texts();
+        let ends: Vec<Pos> = all.iter().enumerate().filter(|(i, t)| t.text.len() > 1 && (i % 5 == 0 || *i + 1 == all.len())).map(|(block, t)| Pos { block, off: t.text.char_indices().nth(1).unwrap().0 }).collect();
+        let mut views: Vec<std::ops::Range<usize>> = (0..len).step_by(3).map(|i| i..(i + 4).min(len)).collect(); views.push(0..len);
+        let mut n = 0;
+        for (x, &anchor) in ends.iter().enumerate() {
+            for &head in ends.iter().skip(x) {
+                for (anchor, head) in [(anchor, head), (head, anchor)] {
+                    make(a, 0..len, cx);
+                    let sel = Selection { anchor, head }; a.screens.reg.borrow_mut().select(sel);
+                    let want = select::extract(&all, &sel);
+                    for v in &views { make(a, v.clone(), cx); assert_eq!(a.timeline_selected(), want, "{what}: {sel:?} with rows {v:?} on screen"); n += 1; }
+                }
+            }
+        }
+        let want = select::extract(&all, &Selection { anchor: Pos::default(), head: Pos { block: all.len() - 1, off: all.last().unwrap().text.len() } });
+        for v in &views {
+            make(a, v.clone(), cx); a.screens.reg.borrow_mut().deselect();
+            if a.screens.reg.borrow().span(true).is_none() { continue }
+            assert!(a.select_all_rows()); assert_eq!(a.timeline_selected(), want, "{what}: all, with rows {v:?} on screen");
+            // what is on screen of it shows as selected, from the first letter to the last
+            let r = a.screens.reg.borrow(); assert_eq!((r.sel.anchor, r.sel.head.block), (Pos::default(), r.blocks.len() - 1), "{what}: all, shown with rows {v:?}");
+        }
+        assert!(n > 100, "{what}: {n} copies compared");
+    }
+
+    #[test]
+    #[ignore = "run by a_row_not_drawn_copies_what_it_shows in a home of its own"]
+    fn one_window() {
+        alone(|a, _, cx| {
+            a.data["thread"]["entries"] = json!(thread()); a.data["bot"] = Value::Null;
+            every_row(a, cx, "a thread");
+            every_copy(a, cx, "a thread");
+            // a double click and a triple one, a press and a shift press in one screen: the word, the line, what is between
+            make(a, 0..4, cx);
+            let reg = a.screens.reg.clone(); let at = |off| Pos { block: 0, off };
+            { let mut r = reg.borrow_mut(); r.select(Selection { anchor: at(2), head: at(2) }); r.extend(at(10)); }
+            assert_eq!(a.timeline_selected(), "question");
+            // everything that folds the other way: a card's body, its rows, a receipt, a block's details
+            for r in thread() {
+                let id = crate::string(&r, "id");
+                for k in ["push-acked:", "push-stack:", "push-body:"] { crate::screens::mailpush::toggle_expanded(&format!("{k}{id}")); }
+                DETAILS.with(|d| for i in 0..20 { d.borrow_mut().insert(format!("{id}-{i}")); });
+            }
+            every_row(a, cx, "the other way round");
+            for r in thread() { let id = crate::string(&r, "id"); crate::screens::mailpush::toggle_expanded(&format!("push-stack:{id}")); crate::screens::mailpush::toggle_expanded(&format!("push-item:{id}:0")); }
+            every_row(a, cx, "one card of several open");
+            every_copy(a, cx, "one card of several open");
+            // a board, whose rows are other rows
+            a.data["bot"] = json!({"kind": "room", "id": "s1", "swarm": {"posts": posts()}});
+            every_row(a, cx, "a swarm");
+            a.data["bot"]["swarm"]["posts"] = json!((0..12).map(|i| { let mut p = posts()[i % 4].clone(); p["id"] = json!(format!("p{i}")); p }).collect::<Vec<_>>());
+            every_copy(a, cx, "a swarm");
+        });
+    }
+    #[test]
+    fn a_row_not_drawn_copies_what_it_shows() {
+        let tmp = crate::tmp::dir("copy-rows");
+        let o = child("screens::timeline::copy_tests::one_window", &tmp.join("home")).output().unwrap();
+        assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("ALL SAID"), "{}\n{}", o.status, String::from_utf8_lossy(&o.stderr));
+    }
+    #[test]
+    fn a_row_is_found_by_its_id_or_by_the_place_its_key_names() {
+        let rows = [json!({"id": "a"}), json!({"text": "from an older machine"}), json!({"id": "a"})];
+        assert_eq!((row_at(&rows, "a"), row_at(&rows, "talk-1"), row_at(&rows, "a\x1f2")), (Some(0), Some(1), Some(2)));
+        assert_eq!((row_at(&rows, ""), row_at(&rows, "talk-3"), row_at(&rows, "b")), (None, None, None));
     }
 }
