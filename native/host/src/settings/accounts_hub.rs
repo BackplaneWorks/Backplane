@@ -124,7 +124,9 @@ fn newest_at(v: &Value) -> u64 {
         _ => 0,
     }
 }
-/// Accounts.changes: the inventory when it moved, and a default whose profile is gone (only from a snapshot without an error).
+/// Accounts.changes: the inventory when it moved, and with it, in one write, each default that follows its profile: away when it is gone, and to the profile's new number
+/// when it was signed in again as the login the default was saved for (`sameEpochs`: the provider's own word). Any other new number leaves the default as it was, outdated,
+/// for the person to choose. (Only from a snapshot without an error.)
 pub fn changes(get: &dyn Fn(&str) -> String, snapshot: &Value, at: u64) -> Vec<Value> {
     let value = public(snapshot);
     let set = |k: &str, v: String| json!({"$":"SettingSet","key":k,"value":v,"at":at});
@@ -140,12 +142,17 @@ pub fn changes(get: &dyn Fn(&str) -> String, snapshot: &Value, at: u64) -> Vec<V
         out.push(set("accounts.inventory", value));
     }
     if snapshot["error"].as_str().unwrap_or("").is_empty() {
-        let ids: Vec<&str> = snapshot["profiles"].as_array().map(|a| a.iter().filter_map(|p| p["id"].as_str()).collect()).unwrap_or_default();
+        let profiles = snapshot["profiles"].as_array().map(Vec::as_slice).unwrap_or_default();
         for provider in ["claude", "codex"] {
             let key = format!("account.default.{provider}");
-            let id = serde_json::from_str::<Value>(&get(&key)).ok().and_then(|v| v["id"].as_str().map(str::to_string)).unwrap_or_default();
+            let saved: Value = serde_json::from_str(&get(&key)).unwrap_or(Value::Null);
+            let id = saved["id"].as_str().unwrap_or("").to_string();
+            if let Some(p) = profiles.iter().find(|p| !id.is_empty() && p["id"] == id.as_str()) {
+                if saved["epoch"].is_u64() && p["sameEpochs"].as_array().is_some_and(|a| a.contains(&saved["epoch"])) { out.push(set(&key, accounts::binding_show(&id, p["epoch"].as_u64().unwrap_or(0)))) }
+                continue
+            }
             let known = !id.is_empty() && accounts::profile(&get("accounts.inventory"), &id)["id"].as_str() == Some(id.as_str());
-            if known && !ids.contains(&id.as_str()) { out.push(set(&key, accounts::binding_show("", 0))) }
+            if known { out.push(set(&key, accounts::binding_show("", 0))) }
         }
     }
     out

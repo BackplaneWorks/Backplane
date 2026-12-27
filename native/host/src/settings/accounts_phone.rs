@@ -124,12 +124,14 @@ pub fn view(snap: &Value, id: &str, zone: &str, now: u64) -> Option<Value> {
     let (line, tone) = state_line(state);
     let sg = attempt(snap, id).map(|a| signin(a, provider));
     let busy = sg.as_ref().map_or(false, |x| x["busy"] == true);
+    let outdated = super::accounts_people::outdated(snap, p);
     let act = |label: &str, action: &str, danger: bool| json!({"label":label,"action":action,"danger":danger});
     let actions: Vec<Value> = if busy { vec![act("Cancel sign-in", "cancel", false)] } else {
         let sync = s(p, "kind") == super::accounts_io::SYNC;
         // a gateway has no sign-in on the phone (its key is given on the desktop): it is checked or removed
         if s(p, "kind") == super::accounts_io::GATEWAY { return Some(gateway_view(snap, p, id, zone, now)) }
         let mut v = vec![if sync { act(if state == "disconnected" { "Make the sync token" } else { "Renew the sync token" }, "signin", false) } else { match state { "connected" => act("Sign in again", "signin", false), "expired" => act("Sign in again", "signin", false), _ => act("Sign in", "signin", false) } }];
+        if outdated { v.insert(0, act("Use for new threads", "default", false)) }
         if matches!(state, "connected" | "expired" | "unchecked") { v.push(act("Check now", "check", false)) }
         v.push(act("Remove", "remove", true)); v
     };
@@ -138,7 +140,7 @@ pub fn view(snap: &Value, id: &str, zone: &str, now: u64) -> Option<Value> {
     let mut limits = limit_lines(p, zone, now);
     if s(p, "kind") == super::accounts_io::SYNC && ends > 0 { limits.insert(0, if ends > now { format!("Sync token ends {}", crate::agents::rules::when(zone, ends, now)) } else { "Sync token ended".to_string() }) }
     Some(json!({"id":id,"provider":provider,"title":if s(p, "kind") == super::accounts_io::SYNC { "Claude (sync)" } else { title(provider) },"label":s(p, "label"),"email":s(&p["identity"], "email"),"plan":s(&p["identity"], "plan"),"state":state,"line":line,"tone":tone,
-        "message":if msg == super::accounts_io::EXPIRED_SHORT { "" } else { msg },"limits":limits,"hold":s(&snap["holds"][id], "text"),"bars":bars(&p["allowance"], snap["holds"][id]["text"].is_string(), zone, now),"signin":sg,"actions":actions,
+        "message":if msg == super::accounts_io::EXPIRED_SHORT { "" } else if msg.is_empty() && outdated { super::accounts_people::OUTDATED } else { msg },"limits":limits,"hold":s(&snap["holds"][id], "text"),"bars":bars(&p["allowance"], snap["holds"][id]["text"].is_string(), zone, now),"signin":sg,"actions":actions,
         "remove":format!("Remove {}? Threads on it stop and must choose another account.", s(p, "label"))}))
 }
 /// View of a gateway account: what it is and where it sends requests, no usage bars (the gateway bills per request), and Check now and Remove.

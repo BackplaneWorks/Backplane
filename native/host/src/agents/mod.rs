@@ -2660,7 +2660,18 @@ impl Actor {
         use crate::settings::{accounts_hub as ah, accounts_io::EXPIRED};
         if account_failing(&self.ag.hub, &self.th) { return Err("Accounts are not available; select the default account".into()) }
         let (mgr, hub) = (self.ag.accounts_mgr(), self.ag.hub.clone());
-        let epoch = b["epoch"].as_u64().unwrap_or(0).to_string();
+        let bound = b["epoch"].as_u64().unwrap_or(0);
+        // signed in again since the thread was bound, as the same login by the provider's own word: the thread stays on its account, under its new number. The sessions went with
+        // the old login's store, so it goes on in a new one with the conversation handed over. Any other new login is refused below.
+        let again = mgr.same_login_now(id, bound);
+        if let Some(e) = again {
+            use crate::settings::accounts as ac;
+            let mut evs = vec![set(ac::binding_key(&self.th, provider), ac::binding_show(id, e), now_s())];
+            let ck = ac::chosen_key(&self.th, provider);
+            if let Ok(mut c) = serde_json::from_str::<Value>(&hub.setting(&ck).await.unwrap_or_default()) { if c["id"] == id && c["epoch"] == bound { c["epoch"] = json!(e); evs.push(set(ck, c.to_string(), now_s())) } }
+            hub.commit_many(&evs).await.map_err(|e| format!("{e:#}"))?;
+        }
+        let epoch = again.unwrap_or(bound).to_string();
         let name = |m: &crate::settings::accounts_io::Accounts, id: &str| m.snapshot()["profiles"].as_array().and_then(|a| a.iter().find(|p| p["id"] == id).and_then(|p| p["label"].as_str().map(str::to_string))).filter(|l| !l.is_empty()).unwrap_or_else(|| "This thread's account".into());
         let t0 = Instant::now(); let mut said = false;
         let own = loop {
@@ -2673,6 +2684,10 @@ impl Actor {
         let (on_fallback, current) = (rec.is_object(), rec["id"].as_str().unwrap_or("").to_string());
         let e = match own {
             Ok(plan) => {
+                if again.is_some() {
+                    if on_fallback { let _ = hub.commit_many(&[set(fb_key, String::new(), now_s())]).await; }
+                    return Ok((Some((plan, ah::Busy::for_thread(mgr, id, &self.th), id.to_string())), Some(String::new())))
+                }
                 if !on_fallback { return Ok((Some((plan, ah::Busy::for_thread(mgr, id, &self.th), id.to_string())), None)) }
                 let _ = hub.commit_many(&[set(fb_key, String::new(), now_s())]).await; // back on its own account, in its own session
                 return Ok((Some((plan, ah::Busy::for_thread(mgr, id, &self.th), id.to_string())), Some(rec["session"].as_str().unwrap_or("").to_string())))
@@ -2681,7 +2696,7 @@ impl Actor {
         };
         // a thread on a gateway account runs the gateway's models, which no other login has: it waits for its own account (the retry says why), never moves
         if mgr.kind_of(id).0 == crate::settings::accounts_io::GATEWAY { return Err(e) }
-        let own_session = if on_fallback { rec["session"].as_str().unwrap_or("").to_string() } else { self.ag.world().await.threads.get(&self.th).map(|t| t.session.clone()).unwrap_or_default() };
+        let own_session = if again.is_some() { String::new() } else if on_fallback { rec["session"].as_str().unwrap_or("").to_string() } else { self.ag.world().await.threads.get(&self.th).map(|t| t.session.clone()).unwrap_or_default() };
         // the session to go on in: the one it already runs on the same fallback, else a new one
         let session_for = |target: &str| if on_fallback && current == target { None } else { Some(String::new()) };
         let others = ah::others(&hub, &mgr, provider, id).await;

@@ -7305,3 +7305,5 @@ gpui.c.solid.large.silkscreen = Esta placa es muy grande: en 3D se omite su seri
 # ---- sign-in check: what a sign-in says while its login is checked (GPUI, web, iOS, Android) ----
 signin.checking = El inicio de sesión se completó. Ahora se está comprobando la cuenta; en un equipo lento puede tardar un minuto.
 signin.noanswer = La última comprobación no obtuvo respuesta. El inicio de sesión se conserva como estaba.
+# ---- accounts: the saved default for new threads names a sign-in before the last one (GPUI, iOS, Android) ----
+accounts.default.outdated = Los hilos nuevos no empiezan en esta cuenta: se ha vuelto a iniciar sesión en ella desde entonces.
