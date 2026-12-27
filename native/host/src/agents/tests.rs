@@ -1449,6 +1449,24 @@ async fn locks_up(name: &str, extra: impl FnOnce(&Path) -> String) -> (Arc<Hub>,
     ag.locks_tick().await; assert_eq!(rx.recv().await, Some(("d", true)));
     ag.shutdown();
 }
+/// A helper that waited has little of its lease left when its turn comes, and renews it only some time after: the grant itself gives it a whole one.
+#[tokio::test(flavor = "multi_thread")] async fn a_client_that_waited_long_keeps_the_lock_it_is_granted() {
+    let (_hub, ag, _h, _w) = locks_up("lkg", |_| String::new()).await;
+    for (name, dies) in [("freed", false), ("left", true)] { // the one before it lets go, or is gone and the tick finds out
+        for who in ["a", "b", "c"] { ag.lock_http("acquire", &json!({"name":name,"holder":format!("pid:{who}")})).await; }
+        let mut l = super::locks::Lock::read(&ag.world().await.setting(&format!("lock.{name}"))); let end = now_s() + 2; l.waiters[0].lease = end; if dies { l.holder.as_mut().unwrap().lease = 1 }
+        ag.commit_events(vec![json!({"$":"LockChanged","name":name,"lock":l.json(),"at":now_s()})]).await;
+        if dies { ag.locks_tick().await } else { assert_eq!(ag.lock_http("release", &json!({"name":name,"holder":"pid:a"})).await["released"], true) }
+        assert_eq!(lock_now(&ag, name).await["holder"]["id"], "pid:b", "{name}: its turn");
+        while now_s() <= end { tokio::time::sleep(Duration::from_millis(50)).await }
+        ag.locks_tick().await; let l = lock_now(&ag, name).await;
+        assert_eq!((l["holder"]["id"].as_str(), l["ready"].as_bool()), (Some("pid:b"), Some(true)), "{name}: the lease it waited with ran out, and it holds the lock");
+        // that lease is no longer than any other: a holder that never renews still goes
+        let mut l = super::locks::Lock::read(&ag.world().await.setting(&format!("lock.{name}"))); let h = l.holder.as_mut().unwrap(); assert!(h.lease <= now_s() + super::locks::CLIENT_LEASE); h.lease = 1;
+        ag.commit_events(vec![json!({"$":"LockChanged","name":name,"lock":l.json(),"at":now_s()})]).await; ag.locks_tick().await; assert_eq!(lock_now(&ag, name).await["holder"]["id"], "pid:c", "{name}");
+    }
+    ag.shutdown();
+}
 /// The locks of a mirrored project (kicad/remote.rs): all or none, a record for each at the first take and none at a renewal, which counts all the same.
 #[tokio::test(flavor = "multi_thread")] async fn many_locks_are_taken_together_and_a_renewal_writes_nothing() {
     let (hub, ag, _h, _w) = locks_up("lkm", |_| String::new()).await; let names: Vec<String> = (0..60).map(|i| format!("doc-{i}")).collect(); let (a, b) = ("pid:remote-a", "pid:remote-b");
