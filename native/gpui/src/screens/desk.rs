@@ -560,6 +560,7 @@ fn linux_notify_supports_actions() -> bool {
 
 /// Build the notification command specification for `os` (`"windows"`, `"macos"`, `"linux"`), honoring
 /// `override_cmd` (`BACKPLANE_GPUI_NOTIFY_CMD`) first on every platform.
+#[cfg(test)]
 pub fn spec_for_with(f: &Value, os: &str, override_cmd: Option<&str>) -> NotifySpec {
     spec_for_with_linux_actions(f, os, override_cmd, false)
 }
@@ -641,11 +642,6 @@ pub fn spec_for(f: &Value, os: &str) -> NotifySpec {
     let over = std::env::var("BACKPLANE_GPUI_NOTIFY_CMD").ok();
     spec_for_with_linux_actions(f, os, over.as_deref(), os == "linux" && over.as_deref().unwrap_or("").is_empty() && linux_notify_supports_actions())
 }
-/// The notify frame's command line: program and arguments for the current platform.
-pub fn command(f: &Value) -> (String, Vec<String>) {
-    let s = spec_for(f, current_os());
-    (s.prog, s.args)
-}
 /// How many shown notifications are remembered and, on Linux, may wait for a click; an older one stays, but opens nothing and is not closed for you.
 pub(super) const KEPT: usize = 100;
 /// The notifications shown, by the alert's key: the id `notify-send` printed on Linux or the deterministic toast tag on Windows,
@@ -670,6 +666,7 @@ pub fn show(f: &Value) {
     let os = current_os();
     let over = std::env::var("BACKPLANE_GPUI_NOTIFY_CMD").ok().filter(|p| !p.is_empty()).is_some();
     let key = f["key"].as_str().unwrap_or("").to_string();
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let url = deep_link_url(f);
     eprintln!("GPUI_LOG {}", json!({"notify": f["kind"], "thread": f["thread"]}));
     #[cfg(target_os = "macos")]
@@ -709,7 +706,7 @@ pub fn show(f: &Value) {
         });
         return;
     }
-    let _ = cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().map(|mut c| {
+    let _ = cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().map(|c| {
         std::thread::spawn(move || {
             let Ok(o) = c.wait_with_output() else { return };
             if os == "windows" && !over { return }
@@ -764,10 +761,6 @@ pub fn close_spec_for_with(key: &str, id: &str, os: &str, override_cmd: Option<&
 pub fn close_spec_for(key: &str, id: &str, os: &str) -> Option<NotifySpec> {
     let over = std::env::var("BACKPLANE_GPUI_NOTIFY_CMD").ok();
     close_spec_for_with(key, id, os, over.as_deref())
-}
-/// The command that closes a shown notification on the current platform, or with `BACKPLANE_GPUI_NOTIFY_CMD` (`--close <key>`).
-pub fn close_command(key: &str, id: &str) -> Option<(String, Vec<String>)> {
-    close_spec_for(key, id, current_os()).map(|s| (s.prog, s.args))
 }
 /// `{"t":"notify.clear","key"}`: the need it told about was answered, so its notification goes.
 pub fn clear(f: &Value) {

@@ -400,12 +400,6 @@ pub fn done_report_of(body: &Body) -> Option<(String, String)> {
     let from = body.mail.from.strip_prefix("thread:").filter(|f| crate::net::far::is(f) && crate::net::far::local(f) == th);
     Some((from.map_or(th, str::to_string), title))
 }
-/// Done.summary: the reply's first line of substance, one line, at most 200 characters
-fn summary(text: &str) -> String {
-    let line = text.lines().skip(1).map(|l| l.trim().trim_start_matches(['#', '*', '-', '>', ' '])).find(|l| !l.is_empty()).unwrap_or("");
-    let s: String = line.chars().map(|c| if c == '\t' { ' ' } else { c }).collect();
-    if s.chars().count() > 200 { format!("{}…", take_chars(&s, 199)) } else { s }
-}
 /// Done.items: the owner's open batch
 fn items(v: &str) -> Vec<Value> { serde_json::from_str::<Value>(v).ok().and_then(|v| v.as_array().cloned()).unwrap_or_default() }
 /// Done.line: one item as the plain digest has it

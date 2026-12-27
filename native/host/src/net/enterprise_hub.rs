@@ -7,16 +7,14 @@ use crate::api::{Caller, Fut, RpcHandler};
 use crate::copy;
 use crate::hub::{now_ms, Hub};
 use crate::net::{pairing::urandom, settings_backup};
-use crate::plat::fs::{rename, DirBuilderExt, OpenOptionsExt};
 use crate::plat::hub::hostname;
 use crate::proc::{tokio_cmd, Kind};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::io::Write;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -363,16 +361,7 @@ pub(crate) fn autolink_view_with(sh: &Arc<Shared>) -> Option<Value> {
     super::enterprise_autolink::view_value(&g.autolink)
 }
 
-/// The sanitized `autolink` status object; `None` where this hub does not link itself.
-pub fn autolink_view() -> Option<Value> {
-    autolink_view_with(&shared())
-}
 
-/// Called by `crate::enterprise::Enterprise` after PKCE or token sign-in so `enterprise_hub`
-/// stays in sync and this desktop links itself.
-pub async fn sync_after_signin(hub: &Arc<Hub>) {
-    sync_after_signin_with(hub, &shared()).await;
-}
 
 /// Stop all active Enterprise VM bridges immediately after token revocation or policy drop.
 pub(crate) async fn stop_bridges_on_policy_drop(hub: &Arc<Hub>, sh: &Arc<Shared>) {
@@ -416,10 +405,6 @@ pub(crate) async fn sync_after_signin_with(hub: &Arc<Hub>, sh: &Arc<Shared>) {
     }
 }
 
-/// Called by `crate::enterprise::Enterprise` before removing `secrets/enterprise.json` on sign-out.
-pub async fn sync_before_signout(hub: &Arc<Hub>) {
-    sync_before_signout_with(hub, &shared()).await;
-}
 
 pub(crate) async fn sync_before_signout_with(hub: &Arc<Hub>, sh: &Arc<Shared>) {
     stop_all_bridges(sh).await;

@@ -277,6 +277,7 @@ mod tests {
     }
 
     /// The listing as it was made before `Kept`: every entry looked at, every time.
+    #[cfg(unix)]
     fn list_before(root: &Path, rel: &str) -> String {
         let Some(dir) = crate::files::fm::contained(root, rel) else { return String::new() };
         let Ok(rd) = std::fs::read_dir(&dir) else { return String::new() };

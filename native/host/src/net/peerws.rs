@@ -28,6 +28,7 @@
 use super::{botnet, far, farsync::FarSync, life::{Counted, Life, Waiting}, peerpack, sign};
 use crate::{auth::Req, hub::Hub};
 
+#[cfg(test)]
 #[path = "opsync.rs"]
 pub mod opsync;
 use flate2::{read::DeflateDecoder, write::DeflateEncoder, Compression};
@@ -79,10 +80,8 @@ pub const BLOB_RPC_FLAG_DEFLATE: u8 = 0x01;
 pub const OPS_FLAG_RAW: u8 = 0x00;
 pub const OPS_FLAG_DEFLATE: u8 = 0x01;
 
+#[cfg(test)]
 pub const EXEC_STDOUT: u8 = 0;
-pub const EXEC_STDERR: u8 = 1;
-pub const EXEC_EXIT: u8 = 2;
-pub const EXEC_STDIN: u8 = 3;
 
 const BLOB_HEADER_LEN: usize = 8 + 32 + 8 + 8; // req_id + sha256 + offset + total
 const BLOB_RPC_HEADER_LEN: usize = 1 + 1 + 8 + 4; // kind + flags + req_id + meta_len
@@ -173,6 +172,7 @@ pub fn encode_blob(req_id: u64, sha256: [u8; 32], offset: u64, total: u64, data:
 }
 
 /// Encode an op-sync batch frame (`0x05` + stream_id BE + flags + raw/DEFLATE payload).
+#[cfg(test)]
 pub fn encode_ops(stream_id: u64, payload: &[u8]) -> Vec<u8> {
     if payload.len() > COMPRESS_MIN {
         let mut enc = DeflateEncoder::new(Vec::with_capacity(payload.len() / 2 + 16), Compression::fast());
@@ -198,6 +198,7 @@ pub fn encode_ops(stream_id: u64, payload: &[u8]) -> Vec<u8> {
 }
 
 /// Encode a raw binary exec stream frame (`0x06` + exec_id BE + channel + seq BE + payload).
+#[cfg(test)]
 pub fn encode_exec_stream(exec_id: u64, channel: u8, seq: u64, payload: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(1 + EXEC_HEADER_LEN + payload.len());
     out.push(TAG_EXEC_STREAM);
@@ -877,23 +878,27 @@ pub async fn send_blob_chunk(
 }
 
 /// Push a raw binary/compressed op-sync batch (`TAG_OPS`) to a connected peer.
+#[cfg(test)]
 pub fn send_ops(home: &Path, link: &str, stream_id: u64, payload: &[u8]) -> bool {
     let handle = reg().lock().unwrap().peers.get(&(home.to_path_buf(), link.to_string())).cloned();
     handle.is_some_and(|h| h.tx.try_send(encode_ops(stream_id, payload)).is_ok())
 }
 
 /// Register the hub's incoming `TAG_OPS` handler (called with `(link, stream_id, payload)`).
+#[cfg(test)]
 pub fn register_ops_handler(home: &Path, handler: OpsHandler) {
     reg().lock().unwrap().ops_handlers.insert(home.to_path_buf(), handler);
 }
 
 /// Push a raw binary exec stream frame (`TAG_EXEC_STREAM`) to a connected peer.
+#[cfg(test)]
 pub fn send_exec_stream(home: &Path, link: &str, exec_id: u64, channel: u8, seq: u64, payload: &[u8]) -> bool {
     let handle = reg().lock().unwrap().peers.get(&(home.to_path_buf(), link.to_string())).cloned();
     handle.is_some_and(|h| h.tx.try_send(encode_exec_stream(exec_id, channel, seq, payload)).is_ok())
 }
 
 /// Register the hub's incoming `TAG_EXEC_STREAM` handler (called with `(link, exec_id, channel, seq, payload)`).
+#[cfg(test)]
 pub fn register_exec_handler(home: &Path, handler: ExecHandler) {
     reg().lock().unwrap().exec_handlers.insert(home.to_path_buf(), handler);
 }

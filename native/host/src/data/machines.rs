@@ -21,8 +21,6 @@ pub fn here_on(pick: &str) -> bool { pick.is_empty() || pick == "@here" }
 /// The switcher chips (`{value,label,on,away,hint}`, the desktop's `machine_switch`): empty with no linked machine, so a phone draws none.
 pub fn chips(far: &Far, un: &Unified, pick: &str) -> Value { if far.is_empty() { json!([]) } else { machine_switch(far, un, pick) } }
 
-/// A linked project's id -> this hub's project of the same repository; none when a machine is picked (its projects keep their own rows then).
-pub fn join_map<'a>(joined: &'a HashMap<String, String>, pick: &str) -> Option<&'a HashMap<String, String>> { if pick.is_empty() { Some(joined) } else { None } }
 
 fn setting<'a>(st: &'a State, k: &str) -> &'a str { st.settings.get(k).map(String::as_str).unwrap_or("") }
 use super::ms;
@@ -34,11 +32,6 @@ pub fn thread_json(id: &str, st: &State, project: &str, mark: &Value, preview: &
     thread_json_with_signal(id, st, t, project, mark, preview, Some(sig))
 }
 
-/// Same as `thread_json`, reusing a precomputed `crate::signal::index(st)` across a batch of threads.
-pub fn thread_json_with_signals(id: &str, st: &State, project: &str, mark: &Value, preview: &str, signals: &HashMap<String, u8>) -> Option<Value> {
-    let t = st.threads.get(id).filter(|t| !t.deleted)?;
-    thread_json_with_signal(id, st, t, project, mark, preview, signals.get(id).copied())
-}
 
 fn thread_json_with_signal(id: &str, st: &State, t: &crate::state::Thread, project: &str, mark: &Value, preview: &str, sig: Option<u8>) -> Option<Value> {
     let waiting = st.asks.values().filter(|(th, open)| *open && th == id).count() as u64;

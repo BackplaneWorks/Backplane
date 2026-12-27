@@ -161,8 +161,10 @@ pub fn init() {
 }
 /// Whether a scope can be made here: the probe found it so (and no scoped launch has failed since), or the probe has not run (a command-line
 /// use of the hub's code: try it, a failure falls back).
+#[cfg(target_os = "linux")]
 pub fn usable() -> bool { ON.get().is_none() || on() }
 /// Whether this machine's systemd takes `prop` ("ManagedOOMPreference=none") in a scope; true before the probe ran.
+#[cfg(target_os = "linux")]
 pub fn takes(prop: &str) -> bool {
     let key = prop.split('=').next().unwrap_or(prop);
     if key == "MemoryMax" { return capped() }
@@ -267,6 +269,7 @@ pub fn cap_bytes(size: &str, total: u64) -> Option<u64> {
     Some(match unit { "%" => ((total as u128 * n.min(100) as u128) / 100) as u64, "K" => n << 10, "M" => n << 20, "G" => n << 30, "T" => n << 40, _ => n })
 }
 /// The cap for an agent or job ("agent", "work") or a helper ("kicad", "browser"), in bytes for a machine with `total` bytes of RAM.
+#[cfg(windows)]
 pub fn cap_for(what: &str, total: u64) -> Option<u64> {
     let size = match what { "kicad" | "browser" => helper_cap(what).1, _ => scope_max() };
     cap_bytes(&size, total)
@@ -284,15 +287,18 @@ pub fn cap_job(pid: u32, what: &str) {
 /// A helper's scope logged when the kernel kills a process in it for memory (the hub log; the KiCad pane's own "KiCad closed" handling follows).
 pub fn watch_helper(pid: u32, what: &'static str) { watch_as(pid, Some(what), move |w| eprintln!("memscope: {w}")) }
 /// systemd-run's arguments for a scope with every property (a current systemd).
+#[cfg(test)]
 pub fn args(what: &str, hub: u32, n: u64, max: &str, slice: &str) -> Vec<String> {
     let high = if throttle() { high_from_max(max) } else { None };
     args_with_high(what, hub, n, high.as_deref(), Some(max), slice, &WANTED.map(String::from))
 }
 /// ... with only `props` (those this systemd takes) and the cap `max` when it takes MemoryMax.
+#[cfg(all(test, unix))]
 pub fn args_with(what: &str, hub: u32, n: u64, max: Option<&str>, slice: &str, props: &[String]) -> Vec<String> {
     args_with_high(what, hub, n, None, max, slice, props)
 }
 /// ... with optional `MemoryHigh` (`high`), optional `MemoryMax` (`max`), and `props`.
+#[cfg(test)]
 pub fn args_with_high(what: &str, hub: u32, n: u64, high: Option<&str>, max: Option<&str>, slice: &str, props: &[String]) -> Vec<String> {
     args_with_opts(what, hub, n, high, max, slice, props, false)
 }
@@ -325,7 +331,7 @@ pub fn raise_oom(c: &mut tokio::process::Command) {
 pub struct Big { pub name: String, pub pid: u32, pub mb: u64 }
 /// Why the kernel killed it: the scope's own cap (`MemoryMax`), the cap every agent shares (the slice's), or the whole machine out of memory.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Why { Cap, Shared, Machine }
+pub enum Why { Cap, #[cfg_attr(not(target_os = "linux"), allow(dead_code))] Shared, #[cfg_attr(not(target_os = "linux"), allow(dead_code))] Machine }
 impl Why { pub fn key(self) -> &'static str { match self { Why::Cap => "cap", Why::Shared => "shared", Why::Machine => "machine" } } }
 /// A kill seen in a watched scope: the process (the largest at the last look), the scope's cap ("400 MB"; its bytes), why, and whether the
 /// watched process itself died (`whole`: the agent, not something it started).
@@ -338,8 +344,10 @@ pub fn note_kill(pid: u32, k: Kill) { if let Ok(mut v) = KILLS.lock() { v.retain
 /// The kill that ended `pid`, taken (once).
 pub fn kill_of(pid: u32) -> Option<Kill> { let mut v = KILLS.lock().ok()?; let i = v.iter().position(|(p, _)| *p == pid)?; Some(v.remove(i).1) }
 /// `oom N` from memory.events: how often the cgroup's own limit was hit (not `oom_kill`, which counts a kill of any OOM).
+#[cfg(target_os = "linux")]
 pub fn ooms(events: &str) -> Option<u64> { events.lines().find_map(|l| l.strip_prefix("oom ")).and_then(|n| n.trim().parse().ok()) }
 /// Why, from the scope's and the slice's `oom` counts before and after.
+#[cfg(target_os = "linux")]
 pub fn why(scope: (u64, u64), slice: (u64, u64)) -> Why { if scope.1 > scope.0 { Why::Cap } else if slice.1 > slice.0 { Why::Shared } else { Why::Machine } }
 /// The words for the thread: what was killed, the cap it hit, and that nothing else was.
 pub fn told(big: Option<&Big>, cap: &str) -> String { told_as(None, big, cap) }
@@ -351,6 +359,7 @@ pub fn told_as(helper: Option<&str>, big: Option<&Big>, cap: &str) -> String {
              Only that process was killed: this thread's agent, the hub and other threads go on. Look for a leak or an unbounded queue in it before running it again.")
 }
 /// `oom_kill N` from a cgroup's memory.events.
+#[cfg(target_os = "linux")]
 pub fn kills(events: &str) -> Option<u64> { events.lines().find_map(|l| l.strip_prefix("oom_kill ")).and_then(|n| n.trim().parse().ok()) }
 
 /// The slice's cgroup folder, known once the first scope in it was found (`watch_k`).

@@ -873,7 +873,7 @@ impl Backplane {
     fn subscribe_solid(&self, page: &Entity<crate::viewers::solid::SolidPage>, slot: usize, cx: &mut Context<Self>) {
         // the page's Retry: routed through the presenter's `"retry"` action (preserves Split, board/sheet and far `on`); throttled by 1 s client cooldown, error stays until next frame
         cx.subscribe(page, move |this, sender, ev: &crate::viewers::solid::SolidEvent, cx| match ev {
-            crate::viewers::solid::SolidEvent::Retry(_) => {
+            crate::viewers::solid::SolidEvent::Retry => {
                 let now = std::time::Instant::now();
                 if !super::panestate::retry_ready(this.screens.plots[slot].last_retry, now) { return }
                 if slot >= 3 {

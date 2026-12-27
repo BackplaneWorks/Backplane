@@ -9,7 +9,8 @@
 //! WorktreeSet/Skipped/Removed, ThreadMerged, SettingSet, ThreadParentSet, ThreadForked, ProviderSet, ModesSet, UsageSet (the usage.<thread> setting). Not folded here: bots,
 //! mail, tasks, asks, devices, nav, queues, TurnUsage's token totals (tok.*), deploy, routines, todos lists.
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, HashSet};
+#[cfg(not(test))] use std::collections::BTreeMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
 /// Fast non-cryptographic FNV-1a hasher for ephemeral per-frame maps/sets keyed by trusted local IDs
@@ -2747,6 +2748,7 @@ impl State {
     }
 
     /// The canonical state JSON (DIGEST.md): entries newest first, as State.mine lists them.
+    #[cfg(test)]
     pub fn digest_json(&self) -> Value {
         use serde_json::json;
         let mut projects: Vec<Value> = self.projects.iter().map(|(id, p)| json!({"id": id, "title": p.title, "root": p.root, "removed": p.removed})).collect();

@@ -66,14 +66,6 @@ impl Bots {
     pub(super) fn delivery(&self, room: &str, text: &str, pictures: &Value) -> String {
         let mut d = text.to_owned(); crate::files::room_images::append(&mut d, &self.hub.cfg.home, room, pictures); d
     }
-    /// Log `before` (a new room), the post, and decide who hears it. The world lock stays held by the caller until this returns.
-    /// `from` is the sender's thread ("" for the person), `fname` its name as the room shows it, `me` its bot id.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) async fn post_decide(&self, w: &World, now: u64, from: &str, fname: &str, me: &str, room: &RoomRef, text: &str, hop: u64, mid: &str, before: Vec<Value>, heard: Heard) -> Result<Pending, String> {
-        let (ev, pending) = self.post_plan(w, now, from, fname, me, room, text, hop, mid, before, heard);
-        self.hub.commit_many(&ev).await.map_err(|e| format!("{e:#}"))?;
-        Ok(pending)
-    }
     /// The rest of a post, with the lock let go: the members are woken (`Bots::wake`), then the room mail is filed.
     pub(super) async fn post_finish(&self, p: Pending, hop: u64) {
         if !p.threads.is_empty() { self.give_later(&p.room, &p.threads, &p.urgent, p.now).await }

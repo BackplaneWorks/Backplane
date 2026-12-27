@@ -18,16 +18,16 @@ impl Fake {
     fn clears(&self) -> Vec<Value> { self.sent.lock().unwrap().iter().filter(|x| x.1.push_type == "background").map(|x| x.1.payload.clone()).collect() }
     async fn wait(&self, n: usize) -> Vec<Value> { for _ in 0..2000 { if self.alerts().len() >= n { break } tokio::time::sleep(std::time::Duration::from_millis(30)).await } self.alerts() }
 }
-struct S { bots: Arc<Bots>, rec: Arc<Rec>, bub: String, chat: String, fake: Arc<Fake>, push: Arc<push::Push>, hub: crate::hub::TestHub, desks: std::sync::OnceLock<Arc<Desks>> }
+struct S { bots: Arc<Bots>, bub: String, chat: String, fake: Arc<Fake>, push: Arc<push::Push>, hub: crate::hub::TestHub, desks: std::sync::OnceLock<Arc<Desks>> }
 impl S { /// the desk alerts (settings/alerts.rs) on this hub, kept so `settle` waits for their tasks too
     fn desks(&self) -> Arc<Desks> { self.desks.get_or_init(|| crate::settings::alerts::start(&self.hub)).clone() } }
 async fn set(hub: &Arc<Hub>, k: &str, v: &str) { hub.commit(&json!({"$":"SettingSet","key":k,"value":v,"at":now_s()})).await.unwrap() ; }
 async fn device(hub: &Arc<Hub>, token: &str) { hub.commit(&json!({"$":"DeviceRegistered","token":token,"platform":"ios","kind":"alert","thread":"","env":"sandbox","bundle":"dev.backplane.mobile","at":now_s()})).await.unwrap(); }
 async fn setup_with(name: &str, fake: Fake) -> S {
-    let (hub, bots, rec, bub, chat) = uber(&format!("push-{name}")).await;
+    let (hub, bots, _rec, bub, chat) = uber(&format!("push-{name}")).await;
     set(&hub, push::QUIET, "off").await; set(&hub, push::BURST, "0").await; device(&hub, "tok1").await;
     let fake = Arc::new(fake); let p = push::start_with(&hub, bots.clone(), fake.clone());
-    S { hub, bots, rec, bub, chat, fake, push: p, desks: Default::default() }
+    S { hub, bots, bub, chat, fake, push: p, desks: Default::default() }
 }
 async fn setup(name: &str) -> S { setup_with(name, Fake::default()).await }
 /// Every reaction the log so far owes is done: the mailroom's (`Bots::idle`), the desk alerts' tasks (an alert record's order), and the push worker's queue (`Push::drained`),

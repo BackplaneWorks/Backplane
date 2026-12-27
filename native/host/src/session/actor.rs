@@ -242,6 +242,7 @@ impl ViewActor {
     }
 
     /// `view` is the view's id, `req` the view request (target, away, session.drafts), `pol` the policy's session.
+    #[cfg(test)]
     pub fn reply(&mut self, view: &str, req: &Value, pol: &Value) -> Value {
         self.reply_owned(view, req, pol.clone())
     }
@@ -331,6 +332,7 @@ pub fn apply_in_place(client: u64, view: &str, req: &Value, pol: &mut Value) {
     pol["session"] = s;
 }
 /// The policy's answer with its session made the connection's actor's.
+#[cfg(test)]
 pub fn apply(client: u64, view: &str, req: &Value, pol: &Value) -> Value {
     let mut out = pol.clone();
     apply_in_place(client, view, req, &mut out);

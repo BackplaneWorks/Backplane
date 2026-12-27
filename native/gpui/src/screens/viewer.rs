@@ -43,10 +43,10 @@ pub fn rail_command(viewer: &Value, diff_on: bool, pending: Option<&str>, kind: 
     if let Command::Action(_, k) = &cmd { PRESSED.with(|p| *p.borrow_mut() = Some((k.clone(), std::time::Instant::now()))); }
     cmd
 }
-/// The page a rail press just asked for ("" a close), until the hub's picture shows it (at most PRESS_WAIT): the pane opens (or shuts) at the press,
-/// laid out as that page will be, instead of after the hub's round trip (11-05: a viewer opens at the moment of the press); a press from one open page
-/// to another shows the new page loading at once, not the old page until the hub answers (a 0.16 report: the tab lit, its page came seconds later).
-/// (the window's own thread: presses and pictures are both handled there)
+// The page a rail press just asked for ("" a close), until the hub's picture shows it (at most PRESS_WAIT): the pane opens (or shuts) at the press,
+// laid out as that page will be, instead of after the hub's round trip (11-05: a viewer opens at the moment of the press); a press from one open page
+// to another shows the new page loading at once, not the old page until the hub answers (a 0.16 report: the tab lit, its page came seconds later).
+// (the window's own thread: presses and pictures are both handled there)
 thread_local! { static PRESSED: std::cell::RefCell<Option<(String, std::time::Instant)>> = const { std::cell::RefCell::new(None) }; }
 pub fn pressed(now_open: &str) -> Option<String> {
     PRESSED.with(|p| { let mut g = p.borrow_mut();
@@ -55,7 +55,7 @@ pub fn pressed(now_open: &str) -> Option<String> {
     if at.elapsed() > PRESS_WAIT || (!k.is_empty() && opened_as(now_open, &k)) || (k.is_empty() && now_open.is_empty()) { *g = None; return None }
     Some(k) })
 }
-/// What the pane drew last: its page (with " pressed" while a press waits for the hub) and the loading line it shows ("" none): the e2e's `{"read":"pane"}`.
+// What the pane drew last: its page (with " pressed" while a press waits for the hub) and the loading line it shows ("" none): the e2e's `{"read":"pane"}`.
 thread_local! { static DRAWN: std::cell::RefCell<(String, String)> = const { std::cell::RefCell::new((String::new(), String::new())) }; }
 /* i18n-ok: an e2e script's read, never drawn */ pub fn drawn() -> String { DRAWN.with(|d| { let d = d.borrow(); format!("{}|{}", d.0, d.1) }) }
 /// The hub said no: nothing is coming for the last press (its tab stops waiting).
@@ -164,11 +164,6 @@ fn part_of(p: &Value) -> Part {
 pub enum PickRow { Head { label: String, count: usize, shut: bool, foldable: bool }, Item(Part), More(usize) }
 /// The most files a group lists before "type to find the rest" (a build folder can hold hundreds).
 pub const PICK_GROUP_MAX: usize = 120;
-/// The picker's rows in the hub's order: each group under its heading; a folded group (exports, build outputs) shows its heading only
-/// until opened, except while a search is typed (every match shows). Groups with no match are left out.
-pub fn pick_rows(viewer: &Value, query: &str, opened: &std::collections::HashSet<String>) -> Vec<PickRow> {
-    group_parts(mech_parts(viewer),query,opened)
-}
 
 fn group_parts(source:Vec<Part>, query:&str, opened:&std::collections::HashSet<String>) -> Vec<PickRow> {
     let q = query.trim().to_lowercase();
@@ -310,11 +305,6 @@ fn btn(cx: &mut Context<Backplane>, light: bool, id: String, label: String, on: 
 pub fn down_of(v: &Value) -> Option<(String, String)> {
     let (u, n) = (string(v, "down"), string(v, "downName"));
     (!u.is_empty()).then(|| { let n = if n.is_empty() { u.rsplit(['/', '=']).next().unwrap_or("").to_string() } else { n }; (u, n) })
-}
-fn matching_parts(viewer: &Value, query: &str) -> Vec<Part> {
-    let query = query.trim().to_lowercase();
-    mech_parts(viewer).into_iter().filter(|part| part.value.to_lowercase().contains(&query)
-        || part.label.to_lowercase().contains(&query)).collect()
 }
 
 fn pick_part(app: &mut Backplane, value: String, cx: &mut Context<Backplane>) {
@@ -626,13 +616,6 @@ fn mech_refs_menu(cx: &mut Context<Backplane>, light: bool, links: &[Ref], used:
     }
     menu.into_any_element()
 }
-
-/// A row's icon by what it opens as.
-pub fn file_icon(kind: &str) -> &'static str {
-    match kind { "folder" => "folder", "board" => "circuit-board", "schematic" => "cpu", "3d" | "mech" | "cad" => "box", "image" => "image", "pdf" => "file-text", _ => "file" }
-}
-/// A file the viewer cannot open (listed only) is drawn dim, as the web does.
-pub fn file_listed_only(kind: &str) -> bool { !matches!(kind, "folder" | "board" | "schematic" | "3d" | "mech" | "cad" | "image" | "pdf" | "text") }
 
 /// diff.revert.confirm (i18n/en.msg)
 /* i18n-ok: drawn through trs */ const REVERT_ASK: &str = "Put the files back as they were when this thread began? Every change shown below is undone, committed ones and new files too. Commits stay in git.";

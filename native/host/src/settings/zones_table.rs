@@ -487,6 +487,7 @@ pub const ZONES: &[(&str, &str)] = &[
     ("UTC", "UTC0"),
 ];
 /// Windows time zone key name -> IANA zone, sorted by name.
+#[cfg(any(windows, test))]
 pub const WINDOWS: &[(&str, &str)] = &[
     ("AUS Central Standard Time", "Australia/Darwin"),
     ("AUS Eastern Standard Time", "Australia/Sydney"),

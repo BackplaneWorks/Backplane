@@ -98,13 +98,6 @@ pub fn reply_on(mut r: Value, id: &Value, l: &str) -> Value {
     }
     r
 }
-pub const VARIANTS: &[&str] = &["ProjectCreated", "ProjectRemoved", "ThreadRenamed", "ThreadProjectSet", "ThreadSettled", "ThreadUnsettled", "ThreadWoke", "ThreadArchived", "ThreadPinned",
-    "ThreadDeleted", "ModesSet", "ProviderSet", "AskClosed", "BotDeleted", "RoutineDeleted", "RoutineFired", "RoutinePlan", "RoutineSlot", "RoutineDone", "ThreadCreated",
-    "MessagePosted", "MessageFrom", "TurnChanged", "PendingChanged", "TurnQueued", "QueueTaken", "QueueEdited", "QueueRemoved", "QueueMoved", "QueueTakenOne", "TodosChanged",
-    "TodosSet", "WorkSet", "ActivityLogged", "ThreadForked", "TaskDelegated", "TaskStateSet", "TaskDelivered", "AskOpened", "BotSet", "RoutineSet", "Reminded", "MemorySaved",
-    "MemoryForgot", "TaskSet", "TaskDeleted", "SpaceSet", "SpacePageSet", "ThreadParentSet", "ThreadLaunched",
-    // which bot is the uberbot, and the rooms with their posts (a direct room `dm:` stays home): a client here shows them as the owner's
-    "UberSet", "RoomSet", "RoomDeleted", "RoomPosted"];
 fn table(variant: &str) -> Option<&'static [(&'static str, K)]> {
     Some(match variant {
         "ProjectCreated" | "ProjectRemoved" | "ThreadRenamed" | "ThreadSettled" | "ThreadUnsettled" | "ThreadWoke" | "ThreadArchived" | "ThreadPinned"

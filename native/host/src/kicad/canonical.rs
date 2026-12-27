@@ -250,7 +250,7 @@ pub fn name_of(p: &str) -> String {
         n.asking = Some(now);
         drop(all); // (a thread that cannot start drops `end`, which takes the lock)
         let mut end = Asked(p.to_string(), None);
-        let _ = std::thread::Builder::new().name("file-name".into()).stack_size(256 << 10).spawn(move || end.1 = Some(looked(&end.0)));
+        let _ = std::thread::Builder::new().name("file-name".into()).stack_size(256 << 10).spawn(move || { end.1 = Some(looked(&end.0)); drop(end); });
         all = names();
     }
     loop {

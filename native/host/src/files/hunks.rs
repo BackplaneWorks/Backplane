@@ -579,7 +579,6 @@ mod tests {
         assert!(act(&d, thread, Scope::Unstaged, "stage", 3, &t("../x", "", None)).await.is_err());
     }
     #[tokio::test] async fn new_deleted_crlf_and_oddly_named_files() {
-        const T: &str = "t-edge"; // its own: what Undo keeps is the process's, by thread, and the tests run side by side
         let d = repo("edge").await;
         let thread = test_thread(&d);
         put(&d, "win.txt", "a\r\nb\r\nc\r\n"); put(&d, "sp ace/é t.txt", "x\ny\n"); g(&d, &["add", "win.txt", "sp ace/é t.txt"]).await; g(&d, &["commit", "-q", "-m", "more"]).await;

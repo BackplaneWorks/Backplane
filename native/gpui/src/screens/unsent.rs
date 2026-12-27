@@ -331,6 +331,7 @@ impl Unsent {
         done
     }
     /// The answer to the one on its way.
+    #[cfg(test)]
     pub fn answered_out(&mut self, ok: bool, why: &str) {
         let _ = self.answered_out_item(ok, why);
     }

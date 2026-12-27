@@ -31,21 +31,6 @@ pub fn since(gen: u64, off: u64, ring: &VecDeque<u8>, g: u64, from: Option<u64>)
 /// A state read back from disk: a command that had ended keeps its code (its shell went with the hub); what was still going is stopped.
 pub fn read_back(state: &str) -> String { match state.strip_prefix("done ") { Some(c) => format!("exited {c}"), None if state == "running" || state.is_empty() => "stopped".into(), None => state.into() } }
 
-/// What a client does with a live frame of the run it holds, whose bytes start at `o` and are `len` long, while it holds up to `held`.
-#[derive(Debug, PartialEq, Clone, Copy)]
-pub enum Merge {
-    /// it holds all of it already
-    Skip,
-    /// feed the frame's bytes from this index on; it then holds up to `o + len`
-    Take(usize),
-    /// bytes between are missing: ask `term.read {from: held}` (or a snapshot)
-    Gap,
-}
-pub fn merge(held: u64, o: u64, len: usize) -> Merge {
-    let end = o + len as u64;
-    if o > held { Merge::Gap } else if end <= held { Merge::Skip } else { Merge::Take((held - o) as usize) }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

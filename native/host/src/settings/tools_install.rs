@@ -77,6 +77,7 @@ pub fn install_dir(local_app_data: &Path, p: &WinInstaller) -> PathBuf {
     local_app_data.join("Programs").join(format!("{} {}", p.name, mm.join(".")))
 }
 /// The installer's command line after the program: its switches, then NSIS's `/D=<folder>`, which must come last and unquoted (spaces and all).
+#[cfg(windows)]
 pub fn installer_line(p: &WinInstaller, dest: &Path) -> String { if inno(p) { format!("{} /DIR=\"{}\"", p.args.join(" "), dest.display()) } else { format!("{} /D={}", p.args.join(" "), dest.display()) } }
 /// The key FreeCAD's installer registers itself under (`Software\Microsoft\Windows\CurrentVersion\Uninstall\FreeCAD114` for 1.1.4).
 pub fn uninstall_key(p: &WinInstaller) -> String { if inno(p) { "Git_is1".into() } else { format!("{}{}", p.name, p.version.replace('.', "")) } }
@@ -121,6 +122,7 @@ async fn elevated() -> bool {
     matches!(tokio::time::timeout(std::time::Duration::from_secs(20), c.status()).await, Ok(Ok(s)) if s.success())
 }
 /// Git for Windows' command line from an elevated hub: its switches less `/CURRENTUSER` and no `/DIR`, so the all-users install it makes stays in Program Files.
+#[cfg(windows)]
 pub fn elevated_line(p: &WinInstaller) -> String { p.args.iter().filter(|a| **a != "/CURRENTUSER").copied().collect::<Vec<_>>().join(" ") }
 /// What the press says when Git is installed for all users already (too old, or not found on PATH).
 pub fn machine_git_note(dir: &Path) -> String { format!("Git for all users is installed in {}, and Backplane does not move it. Update it there (Git for Windows' installer from https://git-scm.com/download/win, as an administrator), then press Check again", dir.display()) }
@@ -331,6 +333,7 @@ pub const CODEX_PINS: &[(&str, &str, CodexBundle)] = &[
 /// Codex's pinned release bundle (`codex` + `codex-code-mode-host`) for a system. Hub `os` and `arch` words (linux, darwin, windows; x64, arm64).
 pub fn codex_bundle(os: &str, arch: &str) -> Option<CodexBundle> { CODEX_PINS.iter().find(|(o, a, _)| *o == os && *a == arch).map(|(_, _, b)| *b) }
 /// Codex's pinned `codex` CLI release asset for a system.
+#[cfg(test)]
 pub fn codex_asset(os: &str, arch: &str) -> Option<CodexPin> { codex_bundle(os, arch).map(|b| b.codex) }
 pub fn codex_binary_name(os: &str) -> &'static str { if os == "windows" { "codex.exe" } else { "codex" } }
 pub fn codex_code_mode_host_name(os: &str) -> &'static str { if os == "windows" { "codex-code-mode-host.exe" } else { "codex-code-mode-host" } }
@@ -345,6 +348,7 @@ pub fn codex_plan_for(tools: &Path, tag: &str, pins: &[CodexPin]) -> Plan {
 pub const DSH_SH: &str = "node -e 'const [a,b,c]=process.versions.node.split(\".\").map(Number);process.exit(a===24&&(b>22||b===22&&c>=3)||a===26&&(b>13||b===13&&c>=1)||a>26?0:1)' || { echo \"DeepSeek Harness needs Node 24.22.3 or 26.13.1 and newer, not $(node --version)\"; exit 1; }; exec npm install -g @deepseek-ai/dsh";
 pub const DSH_PAGE: &str = "https://www.npmjs.com/package/@deepseek-ai/dsh";
 /// What the Install button says before it runs: whether the install is checked against a pin, or runs the vendor's own script (named, with its address).
+#[cfg(test)]
 pub fn install_notice(tool: &str, os: &str) -> String {
     let script = match (tool, os) {
         ("claude", "windows") => Some("https://claude.ai/install.ps1"), ("claude", _) => Some(CLAUDE_SH),

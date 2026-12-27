@@ -434,13 +434,13 @@ pub fn refresh_soon(hub: &Arc<Hub>) {
     use std::sync::atomic::{AtomicU8, Ordering::SeqCst};
     static STATE: AtomicU8 = AtomicU8::new(0); // 0 idle, 1 running, 2 running and asked again
     if !super::models::live() { return }
-    if STATE.fetch_update(SeqCst, SeqCst, |s| Some(if s == 0 { 1 } else { 2 })).unwrap_or(0) != 0 { return }
+    if STATE.try_update(SeqCst, SeqCst, |s| Some(if s == 0 { 1 } else { 2 })).unwrap_or(0) != 0 { return }
     let hub = hub.clone();
     tokio::spawn(async move {
         loop {
             let changed = refresh(&hub).await;
             if changed { eprintln!("models: detected again (changed)"); }
-            if STATE.fetch_update(SeqCst, SeqCst, |s| Some(if s == 2 { 1 } else { 0 })).unwrap_or(0) != 2 { break }
+            if STATE.try_update(SeqCst, SeqCst, |s| Some(if s == 2 { 1 } else { 0 })).unwrap_or(0) != 2 { break }
         }
     });
 }

@@ -61,7 +61,7 @@ async fn room_post(ag: &Arc<Agents>, from: &str, id: &str, body: &str) {
 async fn has_spoken(hub: &Arc<Hub>) { until(hub, 0, 20, |ev| ev.iter().any(|e| is(e, "SessionSet"))).await; tokio::time::sleep(Duration::from_millis(300)).await }
 
 #[tokio::test(flavor = "multi_thread")] async fn room_person_can_still_redirect_a_busy_codex_turn() {
-    let (hub, ag, sd) = codex_start("room-person").await;
+    let (hub, ag, _sd) = codex_start("room-person").await;
     room_post(&ag, "bot:peer", "initial", "hang").await;
     has_spoken(&hub).await;
     let from = len(&hub).await;

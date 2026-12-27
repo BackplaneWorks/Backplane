@@ -1,5 +1,9 @@
 //! KiCad Code Mode. The worker sees a JSON snapshot, never a capability.
 //! Only the host builds IPC operations, after the worker has been reaped.
+#![cfg_attr(
+    not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))),
+    allow(dead_code, unused_imports)
+)]
 use super::{gate::Caller, pilot, sv, Agents};
 use crate::{
     files::kicad::{canonical, coedit, embed, ipc, schematic, sexpr},

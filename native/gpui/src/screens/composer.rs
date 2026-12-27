@@ -6,7 +6,7 @@
 use super::edit::Editor;
 use crate::theme;
 use gpui::{
-    actions, fill, point, prelude::*, px, relative, rgb, rgba, size, App, Bounds, ClipboardEntry, ClipboardItem, Context,
+    actions, fill, point, prelude::*, px, relative, size, App, Bounds, ClipboardEntry, ClipboardItem, Context,
     ContentMask, CursorStyle, ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
     Focusable, GlobalElementId, ImageFormat, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     Pixels, ScrollDelta, ScrollWheelEvent, Point, SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
@@ -747,6 +747,7 @@ impl Render for Composer {
 
 impl Focusable for Composer { fn focus_handle(&self, _: &App) -> FocusHandle { self.focus.clone() } }
 
+#[cfg(all(test, target_os = "linux"))]
 pub fn bind(cx: &mut App) { cx.bind_keys(bindings()); }
 pub fn bindings() -> Vec<KeyBinding> { bindings_for(crate::keys::mac()) }
 /// The text fields' editing keys. Off a Mac, Ctrl moves and deletes by word and Home/End go to the line's ends (Ctrl+Home/End the text's).

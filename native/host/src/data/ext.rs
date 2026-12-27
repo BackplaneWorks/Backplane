@@ -30,12 +30,6 @@ const THREAD_ACTS: &[&str] = &["pin", "unpin", "settle", "unsettle", "archive", 
 /// The composer's chip as the desktop draws it: "claude / opus / high".
 pub fn chip(provider: &str, model: &str, effort: &str) -> String { format!("{provider} / {} / {}", if model.is_empty() { "default" } else { model }, if effort.is_empty() { "auto" } else { effort }) }
 
-/// The picker the desktop opens from that chip (present/keys.rs), as sections a phone draws in order and answers with `thread.pick`. Models carry the hub's labels and
-/// say when one cannot be used; a provider with no list offers its default. Pure: `models` is `settings::models::all`.
-pub fn picker_sections(models: &Value, provider: &str, model: &str, effort: &str, runtime: &str) -> Value {
-    let info: Value = serde_json::from_str(&crate::settings::models::info()).unwrap_or(Value::Null);
-    picker_sections_of(&info, models, provider, model, effort, "", runtime)
-}
 /// `picker_sections` for the models info given (a thread's own account's catalog laid over the hub's, present/keys.rs `info_for_thread`).
 /// `speed` is the thread's `speed.<thread>`: a model with a speed past Normal gets a Speed section, the dial's detents (agents/speed.rs), after Effort.
 pub fn picker_sections_of(info: &Value, models: &Value, provider: &str, model: &str, effort: &str, speed: &str, runtime: &str) -> Value {
@@ -1010,7 +1004,7 @@ pub(super) async fn mentions(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> 
         if want(">") || want("%") {
             let g = hub.model().await;
             if want(">") {
-                let mut seen: HashMap<String, usize> = HashMap::new(); for (i, t) in g.threads.iter().filter(|(i, t)| !t.deleted && !run_hidden(i)) { *seen.entry(slug(&t.title)).or_default() += 1 }
+                let mut seen: HashMap<String, usize> = HashMap::new(); for (_i, t) in g.threads.iter().filter(|(i, t)| !t.deleted && !run_hidden(i)) { *seen.entry(slug(&t.title)).or_default() += 1 }
                 let mut ts: Vec<_> = g.threads.iter().filter(|(i, t)| !t.deleted && !run_hidden(i) && !t.archived && !slug(&t.title).is_empty()).collect(); ts.sort_by(|a, b| b.1.activity.cmp(&a.1.activity));
                 for (i, t) in ts.into_iter().take(200) { let w = slug(&t.title); let w = if seen.get(&w).copied().unwrap_or(0) > 1 { format!("{w}-{}", i.rsplit('-').next().unwrap_or("")) } else { w };
                     push(">", i, &t.title, if crate::sidebar::is_chats(&t.project) { crate::sidebar::CHATS_TITLE } else { g.projects.get(&t.project).map_or("", |x| x.title.as_str()) }, format!(">{w}")) }

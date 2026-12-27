@@ -130,7 +130,7 @@ pub mod planmode;
 pub mod proposal_modal;
 mod glue;
 pub(crate) use glue::kept_models;
-pub(crate) use glue::{box_thread, effective_popup_skills, popup_matches_editor};
+pub(crate) use glue::{box_thread, effective_popup_skills};
 
 /// Fast composer popup rows returned directly by `composer.popup` (bypasses full `view.action("draft")` round-trip).
 #[derive(Clone, Debug, Default)]

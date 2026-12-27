@@ -94,6 +94,7 @@ impl Fold {
     /// Queue.waiting: a message waits (handed-over context alone never starts a turn).
     /// The holds on one login, its model holds with them (settings/fallback.rs `hold_key`): what the person's own choice of it overrules.
     pub fn holds_of(&self, provider: &str, id: &str, epoch: u64) -> Vec<String> { let k = crate::settings::fallback::hold_key(provider, id, epoch); self.st.iter().filter(|(x, v)| x.starts_with(&k) && !v.is_empty()).map(|(x, _)| x.clone()).collect() }
+    #[cfg(test)]
     pub fn waiting(&self, th: &str) -> bool { self.queue(th).iter().any(|(m, _)| !m.starts_with("handoff:")) }
     pub fn queue(&self, th: &str) -> &[(String, String)] { self.queues.get(th).map(Vec::as_slice).unwrap_or(&[]) }
     pub fn nav(&self, id: &str) -> Nav { self.navs.get(id).cloned().unwrap_or_default() }

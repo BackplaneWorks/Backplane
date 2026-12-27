@@ -21,12 +21,6 @@ pub enum ModelTier {
 }
 
 impl ModelTier {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Standard => "standard",
-            Self::Frontier => "frontier",
-        }
-    }
 
     pub fn is_frontier(self) -> bool {
         self == Self::Frontier
@@ -66,10 +60,6 @@ impl ModelTier {
         }
     }
 
-    /// Convenience helper using default settings (no override, no custom allowlist).
-    pub fn of(provider: &str, model: &str) -> Self {
-        Self::classify(provider, model, "", "")
-    }
 }
 
 fn parse_override(s: &str) -> Option<ModelTier> {

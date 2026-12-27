@@ -24,7 +24,7 @@ fn step_i(id: &str) -> usize { STEPS.iter().position(|(s, _)| *s == id).unwrap_o
 /// The run from `from` (a step id, "" from the start), one step after another, each told on the row as it goes.
 pub async fn run(hub: Arc<Hub>, sh: Arc<Shared>, b: Boat, from: String) {
     let start = if from.is_empty() { 0 } else { step_i(&from) };
-    for (i, (id, _)) in STEPS.iter().enumerate().skip(start) {
+    for (_i, (id, _)) in STEPS.iter().enumerate().skip(start) {
         let o = sh.opts();
         if *id == "voice" && !o.dictation { sh.step(id, "skip", "Off: dictation stays on this computer."); continue }
         if *id == "voice" {
@@ -451,7 +451,7 @@ mod tests {
         let manifest = |tag: &str, ver: &str, ch: &str| json!({"schema": 1, "tag": tag, "version": ver, "channel": ch, "commit": "c0ffee",
             "assets": {"linux-x64": {"name": format!("backplane-{tag}-linux-x64-native.tar.gz"), "sha256": sha, "size": 1234}, "darwin-arm64": {"name": format!("backplane-{tag}-darwin-arm64-native.tar.gz"), "sha256": sha, "size": 99}}}).to_string().into_bytes();
         let files: std::cell::RefCell<std::collections::HashMap<String, Vec<u8>>> = Default::default();
-        let mut add = |tag: &str, m: Vec<u8>, sig: Vec<u8>| { for (n, b) in [("manifest.json", m), ("manifest.json.sig", sig), ("manifest.json.keyid", b"k\n".to_vec())] { files.borrow_mut().insert(format!("mem://{tag}/{n}"), b); } };
+        let add = |tag: &str, m: Vec<u8>, sig: Vec<u8>| { for (n, b) in [("manifest.json", m), ("manifest.json.sig", sig), ("manifest.json.keyid", b"k\n".to_vec())] { files.borrow_mut().insert(format!("mem://{tag}/{n}"), b); } };
         let m = manifest("v0.15.2", "0.15.2", "stable"); let s = kp.sk.sign(&m, None).as_ref().to_vec(); add("v0.15.2", m, s);
         let m = manifest("v0.16.0-beta.1", "0.16.0-beta.1", "beta"); let s = kp.sk.sign(&m, None).as_ref().to_vec(); add("v0.16.0-beta.1", m, s);
         let mut bad = manifest("v0.15.3", "0.15.3", "stable"); let s = kp.sk.sign(&bad, None).as_ref().to_vec(); let n = bad.len(); bad[n - 3] ^= 1; add("v0.15.3", bad, s);

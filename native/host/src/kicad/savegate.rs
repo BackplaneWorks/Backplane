@@ -72,10 +72,6 @@ pub async fn modified_result(route: &super::embed::GuiRoute, document: &Value) -
         other => Err(format!("unexpected modified state: {:?}", other)),
     }
 }
-/// Whether the open KiCad says `document` (a DocumentSpecifier) is modified; None when it cannot say (an older runtime: the save goes on).
-pub async fn modified(route: &super::embed::GuiRoute, document: &Value) -> Option<bool> {
-    modified_result(route, document).await.ok()
-}
 /// Whether KiCad says a save wrote nothing (bp.12.3 / batch 7: AS_OK, its status message "not modified: ..."); older runtimes always write.
 pub fn wrote_nothing(reply: &Value) -> bool { reply["message"]["_status"].as_str().is_some_and(|s| s.starts_with("not modified")) }
 /// A board's or schematic's save refused because KiCad's Symbol Editor is open (upstream KiCad keeps its API handlers in pointer order and

@@ -1593,6 +1593,7 @@ impl OAuthManager {
     }
 
     /// Wait until `server_id` becomes connected for `expected_url` (returns its fresh access token), or is cancelled or fails.
+    #[cfg(test)]
     pub async fn wait_for_auth(&self, server_id: &str, expected_url: &str) -> Result<String, String> {
         self.wait_since(server_id, expected_url, self.cancel_generation(server_id)).await
     }

@@ -90,7 +90,7 @@ fn project(this: &Backplane, cx: &mut Context<Backplane>, light: bool, p: &Value
     let key = string(p, "nav");
     let on_page = this.project_page.as_deref() == Some(pid.as_str());
     ctl.push(CtlEntry { id: format!("project:{pid}"), label: string(p, "title"), ctl: Ctl::Home(pid.clone()) });
-    let (running, rest) = (p["running"].as_u64().unwrap_or(0), p["rest"].as_u64().unwrap_or(0));
+    let (running, _rest) = (p["running"].as_u64().unwrap_or(0), p["rest"].as_u64().unwrap_or(0));
     let dots: Vec<AnyElement> = p["dots"].as_array().into_iter().flatten().filter(|_| p["dots"].as_array().map_or(0, |d| d.len()) > 1).map(|m| {
         div().size(px(6.)).rounded_full().bg(c(if m["dim"] == true { "faint" } else if m["here"] == true { "accent" } else { "dim" })).into_any_element()
     }).collect();

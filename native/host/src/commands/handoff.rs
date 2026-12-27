@@ -5,7 +5,8 @@ use super::plan::Line;
 use serde_json::{json, Value};
 
 /// The first words of the message a handoff is to the agent. The window and the phones leave that message out (`present::thread::agent_only`): they draw the card.
-pub use crate::present::thread::{HANDOFF_HEAD as HEAD, HANDOFF_TONE as TONE, handoff_card as card_of};
+pub use crate::present::thread::{HANDOFF_HEAD as HEAD, HANDOFF_TONE as TONE};
+#[cfg(test)] pub use crate::present::thread::handoff_card as card_of;
 /// The tone and kind of the activity that carries the card; its summary is the card's JSON (never cut to a row's length: model.rs).
 /// At most this many files and boards ride on a card.
 const FILES: usize = 8;

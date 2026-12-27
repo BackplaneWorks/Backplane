@@ -25,7 +25,7 @@ use crate::{api::{Caller, Fut, RpcHandler}, hub::Hub};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-pub use plan::{plan, Ctx, Line, Plan};
+pub use plan::{plan, Ctx, Line};
 
 pub fn start(hub: Arc<Hub>) { start_with(hub, None) }
 /// `seam`: the agents module to call instead of the process-wide one (tests that run a real one).

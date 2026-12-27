@@ -1,7 +1,6 @@
 //! Time for routines: src/core/cron (`Cron.*`), tz (`Tz.*`), when (`When.*`) and sched (`Sched.*`, `Zone.*`).
 //! Pure. Every number is a non-negative count of seconds and subtraction stops at 0, as `Nat.sub` does. test corpora
 //! are repeated as the Rust tests below.
-use std::collections::HashMap;
 
 // ---- calendar (Cron.days, Cron.civil) ----
 /// Cron.days: days since 1970-01-01 of a civil date
@@ -135,7 +134,7 @@ pub enum Day { M(u64, u64, u64), J(u64), N(u64) }
 /// Offsets are seconds east of UTC (negative: west)
 #[derive(Clone, Debug, PartialEq)]
 pub struct TzRule { pub sname: String, pub soff: i64, pub dst: bool, pub dname: String, pub doff: i64, pub start: Day, pub stime: i64, pub end: Day, pub etime: i64 }
-pub struct TzOff { pub off: i64, pub dst: bool, pub abbr: String }
+pub struct TzOff { pub off: i64, #[cfg_attr(not(test), allow(dead_code))] pub dst: bool, pub abbr: String }
 
 fn hms(t: &str) -> Option<u64> {
     let ps: Vec<&str> = t.split(':').collect();

@@ -23,6 +23,7 @@ pub struct Ent { pub seq: u32, pub ord: u32 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row { pub seq: u64, pub ord: u64, pub id: String, pub thread: String, pub src: String, pub kind: &'static str, pub role: String, pub akind: String, pub text: String, pub at: u64 }
 impl Row {
+    #[allow(dead_code)] // used by screen-audit
     pub fn json(&self) -> Value { json!([self.seq, self.ord, self.id, self.thread, self.src, self.kind, self.role, self.akind, self.text, self.at]) }
 }
 
@@ -127,7 +128,7 @@ struct Ev<'a> {
     #[serde(borrow)] title: Option<Cow<'a, str>>, #[serde(borrow)] project: Option<Cow<'a, str>>, #[serde(borrow)] root: Option<Cow<'a, str>>,
     #[serde(borrow)] env: Option<Cow<'a, str>>, #[serde(borrow)] branch: Option<Cow<'a, str>>, #[serde(borrow)] worktree: Option<Cow<'a, str>>,
     #[serde(borrow)] provider: Option<Cow<'a, str>>, #[serde(borrow)] model: Option<Cow<'a, str>>, #[serde(borrow)] session: Option<Cow<'a, str>>,
-    #[serde(borrow)] state: Option<Cow<'a, str>>, count: Option<u64>, archived: Option<bool>,
+    #[serde(borrow)] state: Option<Cow<'a, str>>, count: Option<u64>,
     #[serde(borrow)] tone: Option<Cow<'a, str>>,
     #[serde(borrow)] kind: Option<Cow<'a, str>>,
     #[serde(borrow)] key: Option<Cow<'a, str>>, #[serde(borrow)] value: Option<Cow<'a, str>>, #[serde(borrow)] role: Option<Cow<'a, str>>,
@@ -177,6 +178,7 @@ pub(crate) struct DiskModel {
     file: File,
     settings_off: u64,
     settings_end: u64,
+    #[cfg_attr(not(test), allow(dead_code))]
     settings_count: usize,
     /// Every 64th setting key -> byte offset in `file` (relative to `0`).
     settings_idx: Vec<(Box<str>, u64)>,
@@ -902,6 +904,7 @@ impl Model {
         if let Some(d) = &self.disk { for k in d.sent.keys() { ks.insert(k.to_string()); } }
         let mut v: Vec<String> = ks.into_iter().collect(); v.sort(); v
     }
+    #[allow(dead_code)] // used by screen-audit via page_picks
     fn all_at(&self, i: usize) -> Option<u32> {
         let dlen = self.disk.as_ref().map_or(0, |d| d.all_len);
         if i < dlen { self.disk.as_ref()?.all_at(i) } else { self.all.get(i - dlen).copied() }
@@ -1253,13 +1256,10 @@ impl Model {
             (&*v.t == "MessagePosted" && v.msg.as_deref() == Some(msg)).then(|| (e.seq, v.role.as_deref().unwrap_or("").to_string()))
         }).collect()
     }
-    /// The log lines (1-based, oldest first) and role of a thread's message by its id: what `message.delete` checks before it writes the delete.
-    pub fn message_lines(&self, store: &Store, thread: &str, msg: &str) -> Vec<(u32, String)> {
-        Self::hydrate_message_lines(store, &self.read_own(thread), msg)
-    }
     /// Pure in-memory pre-check for `has_recent_message`.
     /// Returns `None` when `msg` already matched `last_user_msg` in O(1), or `Some(ents)` (newest-first, up to 128)
     /// to pass to `Model::hydrate_has_recent_message(store, &ents, msg)` outside the `Model` lock.
+    #[cfg(test)]
     pub fn recent_message_ents(&self, thread: &str, msg: &str) -> Option<Vec<Ent>> {
         if msg.is_empty() { return Some(Vec::new()); }
         if self.threads.get(thread).is_some_and(|t| t.last_user_msg == msg) { return None; }
@@ -1277,6 +1277,7 @@ impl Model {
     }
     /// Whether `thread` already has a persisted `MessagePosted` with id `msg` among its recent entries.
     /// Guarantees idempotent client retries (`turn.start` / `message.send`) even across a hub restart.
+    #[cfg(test)]
     pub fn has_recent_message(&self, store: &Store, thread: &str, msg: &str) -> bool {
         if msg.is_empty() { return false; }
         match self.recent_message_ents(thread, msg) {
@@ -1298,10 +1299,6 @@ impl Model {
         Ok(row)
     }
 
-    /// The full row of an entry (text not cut).
-    pub fn row(&self, store: &Store, ent: Ent, _thread: &str, cut: bool) -> Result<Row> {
-        Self::hydrate_row(store, ent, cut)
-    }
 
     /// Pure O(1) in-memory stamp of a thread's `own` and `sent` entry slices + `DiskModel` generation.
     /// Changes on any append, truncation/restore (`own_mat`/`sent_mat`), or checkpoint reload (`disk_ptr`).
@@ -1446,6 +1443,7 @@ impl Model {
 
     /// Pure in-memory selection for `page`: O(log N) binary search.
     /// Pair with `Model::hydrate_page(store, picks)` outside the `Model` lock.
+    #[allow(dead_code)] // used by screen-audit via page
     pub fn page_picks(&self, thread: &str, before: u64, limit: usize) -> PagePicks {
         let bound = if before == 0 { TOP } else { before };
         let seq_at = if bound > self.next_ord as u64 { TOP } else { self.all_at(bound as usize - 1).map_or(TOP, |s| s as u64) }; // first entry with ord >= bound
@@ -1461,6 +1459,7 @@ impl Model {
 
     /// ts.page / Ts.page: the thread's rows older than ordinal `before` (0: newest), `limit` capped at 32
     /// plus the 17-row lookahead, with the counts below and above.
+    #[allow(dead_code)] // used by screen-audit
     pub fn page(&self, store: &Store, thread: &str, before: u64, limit: usize) -> Result<Page> {
         Self::hydrate_page(store, self.page_picks(thread, before, limit))
     }
@@ -1483,6 +1482,7 @@ impl Model {
     }
     /// Pure in-memory selection for `tail`: newest `n` entries, newest first.
     /// Pair with `Model::hydrate_tail(store, &ents)` outside the `Model` lock.
+    #[cfg(test)]
     pub fn tail_ents(&self, thread: &str, n: usize) -> Vec<Ent> {
         let own = self.read_own(thread);
         own.iter().rev().take(n).copied().collect()
@@ -1492,10 +1492,12 @@ impl Model {
         hydrate_rows(store, ents, false).unwrap_or_default()
     }
     /// A thread's (or a log's) newest `n` entries, newest first, their text whole.
+    #[cfg(test)]
     pub fn tail(&self, store: &Store, thread: &str, n: usize) -> Vec<Row> {
         Self::hydrate_tail(store, &self.tail_ents(thread, n))
     }
     /// Snapshot the thread's `own` and `sent` tails (newest-first merged up to `max_ents`) for lock-free context hydration.
+    #[cfg(test)]
     pub fn latest_context_ents(&self, thread: &str, max_ents: usize) -> Vec<Ent> {
         let (own, sent) = (self.read_own(thread), self.read_sent(thread));
         let (mut i, mut j) = (own.len(), sent.len());
@@ -1533,6 +1535,7 @@ impl Model {
     }
     /// The thread's newest entries, newest first, up to the latest human prompt and the latest assistant text.
     /// O(k) two-pointer reverse merge over `own` and `sent` instead of cloning and sorting all entries.
+    #[cfg(test)]
     pub fn latest_context(&self, store: &Store, thread: &str) -> Result<Vec<Row>> {
         let (own, sent) = (self.read_own(thread), self.read_sent(thread));
         let (mut i, mut j) = (own.len(), sent.len());
@@ -1560,9 +1563,8 @@ impl Model {
         }
         Ok(out)
     }
+    #[cfg(test)]
     pub fn entries(&self) -> u32 { self.next_ord }
-    /// A thread's own entries (log line and ordinal), oldest first: for a caller that reads them off the model's lock (kicad/histsteps.rs).
-    pub fn own_ents(&self, thread: &str) -> Vec<Ent> { self.read_own(thread) }
     /// The log line (1-based) of a setting's latest value, if it has one.
     pub fn setting_seq(&self, key: &str) -> Option<u32> {
         if let Some(v) = self.settings.get(key) { return *v }
@@ -1606,6 +1608,7 @@ impl Model {
         }
         out.into_iter()
     }
+    #[cfg(test)]
     pub fn settings_count(&self) -> usize {
         let Some(d) = &self.disk else { return self.settings.values().filter(|v| v.is_some()).count() };
         let mut n = d.settings_count as isize;
@@ -1618,9 +1621,6 @@ impl Model {
             }
         }
         n.max(0) as usize
-    }
-    pub fn all_ents(&self) -> impl Iterator<Item = Ent> {
-        self.merged_all().into_iter().enumerate().map(|(i, s)| Ent { seq: s, ord: i as u32 + 1 })
     }
 }
 
@@ -1820,7 +1820,7 @@ mod tests {
     fn advance_checkpoint_off_lock_parity_and_concurrent_appends() {
         let d = crate::plat::tmp::dir("model-advance-ckpt");
         let p = d.join("events.jsonl");
-        let mut init_lines = vec![
+        let init_lines = vec![
             json!({"$":"ProjectCreated","id":"p1","title":"P1","root":"/p1","at":1}).to_string(),
             json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T1","at":2}).to_string(),
             json!({"$":"SettingSet","key":"k.keep","value":"v1","at":3}).to_string(),

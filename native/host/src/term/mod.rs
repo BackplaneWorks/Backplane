@@ -18,6 +18,7 @@ pub mod tasks_fold;
 pub mod teach;
 pub mod stream;
 pub mod tools;
+#[allow(dead_code)] // shared with native/gpui via #[path]
 pub mod vt;
 
 use crate::{api::{Caller, Fut, RpcHandler}, hub::Hub};
@@ -573,6 +574,7 @@ impl Terms {
     }
     /// The chat terminals of a thread that are running now.
     pub async fn running_of(&self, thread: &str) -> Vec<String> { let pre = format!("x:{thread}:"); self.inner.lock().await.shells.keys().filter(|k| k.starts_with(&pre)).cloned().collect() }
+    #[cfg(test)]
     pub async fn shell_count(&self) -> usize { self.inner.lock().await.shells.len() }
 }
 

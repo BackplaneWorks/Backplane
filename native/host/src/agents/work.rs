@@ -134,7 +134,7 @@ pub fn ident_seen(ident: &str) -> Seen {
     let Some((p, st)) = ident.split_once(':') else { return Seen::Gone }; let (Ok(p), Ok(st)) = (p.parse::<u32>(), st.parse::<u64>()) else { return Seen::Gone };
     match start_read(p) { Ok(Some(x)) if x == st => Seen::Alive, Ok(Some(_)) => Seen::Other, Ok(None) => Seen::Gone, Err(()) => Seen::Unread }
 }
-#[cfg(test)] pub fn ident_alive(ident: &str) -> bool { ident_seen(ident) == Seen::Alive }
+#[cfg(all(test, unix))] pub fn ident_alive(ident: &str) -> bool { ident_seen(ident) == Seen::Alive }
 /// An old row: past its time limit for longer than this, with its thread told "timed out" then. Its end is news to nobody.
 const LATE_MAX: u64 = 86_400;
 /// A row past its time limit that nobody hears of any more: over a day late, and its job left no exit code. (The rows of a hub before this one stayed for good.)

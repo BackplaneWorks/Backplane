@@ -82,11 +82,6 @@ pub fn seed_first_run(config_root: &Path, version: &str) -> Option<PathBuf> {
     Some(dir)
 }
 
-/// The whole request on known paths: what was opened ("pcbnew /x/b.kicad_pcb"), or why not.
-pub fn open_in(cli: &str, root: &str) -> Result<String, String> {
-    let Some((tool, file)) = pick(&project::read(root)) else { return Err("no KiCad project here".into()) };
-    run(cli, tool, &file)
-}
 fn run(cli: &str, tool: &str, file: &str) -> Result<String, String> {
     if cli.is_empty() { return Err("KiCad was not found: set its path in Settings, CAD".into()) }
     if super::blood::is_cli(cli) { return Err("KiCad on this computer has no windows of its own: it runs inside Backplane. Open the design in Backplane there, or press Edit in Backplane's web app".into()) }

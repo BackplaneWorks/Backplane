@@ -88,6 +88,7 @@ impl PreflightReasonCode {
 }
 
 /// Complete list of preflight and move-failure reason codes for client en/es/ja catalog parity tests.
+#[cfg(test)]
 pub const ALL_PREFLIGHT_REASON_CODES: &[&str] = &[
     "presence.move.failed.target_away",
     "presence.move.failed.target_probation",
@@ -441,6 +442,7 @@ impl WarmStager {
         Ok(Self { root, head })
     }
 
+    #[cfg(test)]
     pub fn head(&self) -> &StagedHead {
         &self.head
     }
@@ -501,6 +503,7 @@ impl WarmStager {
         Ok(new_head)
     }
 
+    #[cfg(test)]
     pub fn staged_lines(&self) -> Result<Vec<String>, StageError> {
         let p = self.root.join("journal.jsonl");
         if !p.exists() {
@@ -512,23 +515,6 @@ impl WarmStager {
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| StageError::Io(e.to_string()))
     }
-}
-
-/// Warm move phases (steps 1–9 of the winning blueprint; manual cooperative handoff only,
-/// preserving §9.7's no-takeover safe default).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MovePhase {
-    Idle,
-    Preflight,
-    PreCopy,
-    Quiescing,
-    FinalDelta,
-    CustodyTransfer,
-    Offered,
-    Claimed,
-    Completed,
-    Cancelled,
 }
 
 #[cfg(test)]

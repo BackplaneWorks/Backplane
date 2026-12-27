@@ -67,11 +67,11 @@ pub fn live(dir: &Path) -> bool {
 }
 
 fn run(ib: &'static Inbox) {
-    let mut w = Watch::new(); w.hear(ib.wake, WAKE, libc::EPOLLIN);
+    let mut w = Watch::new(); let wake_ok = w.hear(ib.wake, WAKE, libc::EPOLLIN).is_ok();
     loop {
         let next = w.round(|w| { for n in std::mem::take(&mut *lock(&ib.new)) { w.add(n, Instant::now()); } });
         let mut ms = next.map_or(-1, |t| t.saturating_duration_since(Instant::now()).as_micros().div_ceil(1000) as i32);
-        if ib.wake < 0 || w.ep < 0 { ms = if ms < 0 { 100 } else { ms.min(100) } } // no way to be woken: new scopes are looked for
+        if !wake_ok || ib.wake < 0 || w.ep < 0 { ms = if ms < 0 { 100 } else { ms.min(100) } } // no way to be woken: new scopes are looked for
         w.wait(ms);
         let mut n = 0u64; unsafe { libc::read(ib.wake, &mut n as *mut u64 as *mut libc::c_void, 8); }
     }

@@ -72,6 +72,7 @@ pub fn mark(info: &mut Value) {
     }
 }
 /// Whether the models info says `id` needs an update, and the words for it.
+#[cfg(test)]
 pub fn update_note(models: &Value, id: &str) -> Option<String> {
     let s = &models["about"][id]["support"];
     (s["state"] == "old").then(|| s["note"].as_str().unwrap_or("").to_string())

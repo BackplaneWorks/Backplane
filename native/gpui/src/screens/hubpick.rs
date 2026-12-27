@@ -334,9 +334,7 @@ pub fn answered(this: &mut Backplane, tag: u64, reply: &serde_json::Value, cx: &
     }
 }
 
-/// The Hubs page of Settings.
-pub fn rows(list: &[hubs::Hub]) -> Vec<Row> { rows_on(list, None) }
-/// The page with the hub connected to now (`on_home`: the home's key while the client failed over to it).
+/// The Hubs page of Settings, with the hub connected to now (`on_home`: the home's key while the client failed over to it).
 pub fn rows_on(list: &[hubs::Hub], on_home: Option<&str>) -> Vec<Row> {
     let b = |label: &str, action: String, on: bool| Btn { label: label.into(), action, value: String::new(), on };
     let mut out: Vec<Row> = vec![];

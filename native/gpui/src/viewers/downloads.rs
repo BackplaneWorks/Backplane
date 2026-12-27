@@ -354,6 +354,7 @@ mod tests {
 /// Publish a completed Chromium file without replacing another transfer. CDP may
 /// have staged the bytes on a different volume from the chosen destination.
 #[cfg(any(feature="cef",test))]
+#[cfg(feature = "cef")]
 pub fn publish(file:&Path,dir:&Path,name:&str)->std::io::Result<PathBuf>{
     std::fs::create_dir_all(dir)?;
     if dir.join(name)==file { return Ok(file.to_owned()); }

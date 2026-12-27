@@ -311,8 +311,10 @@ impl Tokens for VaultTokens {
     fn del(&self, id: &str) { if super::vault::own_get(&token_name(id)).is_some() { let _ = super::vault::own_del(&token_name(id)); } }
     fn open(&self) -> bool { super::vault::status()["locked"] != true }
 }
+#[cfg(test)]
 #[derive(Default)]
 pub struct MemTokens(pub Mutex<HashMap<String, String>>);
+#[cfg(test)]
 impl Tokens for MemTokens {
     fn get(&self, id: &str) -> Option<String> { self.0.lock().unwrap().get(id).cloned() }
     fn put(&self, id: &str, _label: &str, token: &str) -> bool { self.0.lock().unwrap().insert(id.into(), token.into()); true }
@@ -360,6 +362,7 @@ pub enum Fact {
     /// The CLI says nobody is signed in, or could not say.
     NoLogin,
     /// A sign-in attempt finished and was verified.
+    #[cfg_attr(not(test), allow(dead_code))]
     SignedIn,
 }
 /// The sign-in state machine. A login found dead stays "expired" until a sign-in or a request the provider answered says otherwise: `claude auth status` only reads the
@@ -597,8 +600,6 @@ pub fn gateway_env_for(provider: &str, url: &str, key: &str) -> Vec<(String, Str
     }
     vec![("ANTHROPIC_BASE_URL".into(), url.into()), ("ANTHROPIC_AUTH_TOKEN".into(), key.into()), ("ANTHROPIC_API_KEY".into(), String::new()), ("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY".into(), "1".into())]
 }
-/// Claude gateway child variables (`gateway_env_for("claude", url, key)`).
-pub fn gateway_env(url: &str, key: &str) -> Vec<(String, String)> { gateway_env_for("claude", url, key) }
 /// The variables that point a CLI at one profile's store (`environment` sets them). The default login never inherits them: a hub started from a shell that
 /// ran under a profile (an agent's own Bash, after failover moved it) would otherwise run every default-login thread, and read its usage, under that profile.
 pub const STORE_ENV: &[&str] = &["CLAUDE_CONFIG_DIR", "CODEX_HOME"];
@@ -699,6 +700,7 @@ impl Accounts {
             gateway_get: Mutex::new(gateway.then(super::claude_usage::curl_gateway)), rev_notify: Arc::new(tokio::sync::Notify::new()), check_limits: Mutex::new((CLI_LIMIT, SIGNED_IN_LIMIT)) }
     }
     /// The registry's folder (`<home>/providers/accounts-v1`).
+    #[cfg(test)]
     pub fn root(&self) -> &Path { &self.root }
     /// Profile ids in the registry now.
     pub fn ids(&self) -> Vec<String> { self.inner.lock().unwrap().profiles.iter().map(|p| p.id.clone()).collect() }
@@ -832,6 +834,7 @@ impl Accounts {
         if let Ok(m) = std::fs::symlink_metadata(&d) { if m.is_dir() && !m.file_type().is_symlink() { let _ = std::fs::remove_dir_all(&d); } }
     }
     /// A test's token store (the hub's is the vault).
+    #[cfg(test)]
     pub fn set_tokens(&self, t: Arc<dyn Tokens>) { *self.tokens.lock().unwrap() = t }
     /// A test's gateway models request (the hub's is curl).
     #[cfg(test)] pub fn set_gateway_get(&self, g: super::claude_usage::GatewayGet) { *self.gateway_get.lock().unwrap() = Some(g) }
@@ -866,6 +869,7 @@ impl Accounts {
         Ok(env)
     }
 
+    #[cfg(test)]
     pub async fn plant(self: &Arc<Self>, provider: &str, label: &str, email: &str, allowance: Value) -> (String, u64) {
         let s = self.request(&json!({"op":"add","provider":provider,"label":label})).await;
         let id = s["profiles"].as_array().and_then(|a| a.last()).and_then(|p| p["id"].as_str()).expect("added").to_string();
@@ -1377,7 +1381,7 @@ impl Accounts {
 
     async fn request_inner(self: &Arc<Self>, r: &Value) -> Result<Value, Option<String>> {
         let op = r["op"].as_str().ok_or(None)?;
-        { if !self.inner.lock().unwrap().load_error.is_empty() { return Err(None) } }
+        if !self.inner.lock().unwrap().load_error.is_empty() { return Err(None) }
         if op == "list" {
             // Kick off concurrent single-flight background status checks for unchecked profiles
             // instead of stalling `rpc.accounts {op: "list"}` on synchronous CLI subprocesses.
@@ -1880,25 +1884,6 @@ impl Accounts {
     pub async fn default_login(self: &Arc<Self>, provider: &str) -> bool {
         if provider != "claude" || std::env::var_os("ANTHROPIC_API_KEY").is_some() { return true }
         matches!(self.cli(None, "claude", &["auth", "status"]).await, Ok((0, d)) if d["loggedIn"] == true)
-    }
-    /// A current Claude child may publish its passive usage windows (accounts.js `observe`); anything else changes nothing.
-    pub fn observe(&self, profile: &str, epoch: &str, raw: &str) -> Value {
-        let Ok(p) = self.profile(profile) else { return self.snapshot() };
-        if p.provider != "claude" || p.kind == GATEWAY || p.epoch.to_string() != epoch || p.state != "connected" { return self.snapshot() }
-        let Ok(data) = serde_json::from_str::<Value>(raw) else { return self.snapshot() };
-        let mut windows = vec![];
-        for key in ["five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet"] {
-            let w = &data[key]; if !w.is_object() { continue }
-            let mut o = json!({"name":format!("{key} (provider pool)"),"scope":key,"shared":true});
-            if let Some(u) = w["utilization"].as_f64().filter(|u| (0.0..=1.0).contains(u)) { o["used_percent"] = json!(u * 100.0) }
-            if let Some(r) = w["resetsAt"].as_f64() { o["resets_at"] = json!(r) }
-            windows.push(o);
-        }
-        if windows.is_empty() { return self.snapshot() }
-        let n = now_s();
-        if p.allowance.as_ref().map_or(false, |a| n.saturating_sub(a["at"].as_u64().unwrap_or(0)) < 60 && a["windows"] == json!(windows)) { return self.snapshot() }
-        self.with_profile(profile, |slot, g| { slot.allowance = Some(json!({"provider":"claude","state":"ok","at":n,"source":"claude-stream","auth":"claude.ai","windows":windows})); g.revision += 1; });
-        self.snapshot()
     }
     /// The 5-minute recheck of connected profiles (accounts.js `refresh`); a test hub and a copy never run it.
     pub async fn refresh(self: &Arc<Self>) { self.refresh_at_time(now_s()).await }

@@ -61,30 +61,7 @@ fn repriced_mix_delta_multi(mixes: &[&str], price_fn: Option<&dyn Fn(&str, u64, 
     (added, est, any)
 }
 
-/// The composer's token button (0.14's Ts.chip): the thread's tokens, its cost and the context held, each only once known ("18k tok · $0.0123 · ctx 9%"), "" for none.
-/// `tv` and `usage` as in `sections`; `live` the running turn's "in/cread/cwrite/out/cost" so far (agents/lines.rs, "" when none), counted in at once:
-/// its cost is an estimate ("~$0.0150"), or "+" after the counted cost while no result has priced the turn's model yet.
-/// `mix` the thread's turns by agent and model (`mix_lines`): a cost Backplane estimated is "~" too, and one that leaves out unpriced tokens "+".
-pub fn chip(usage: &str, tv: &str, live: &str, mix: &str) -> String {
-    let (used, window) = (part(usage, 0), part(usage, 1));
-    let lt = part(live, 0) + part(live, 1) + part(live, 2) + part(live, 3);
-    let lc = live.split('/').nth(4).filter(|c| !c.is_empty()).map(|_| part(live, 4));
-    let (est, unpriced) = mix_flags(mix);
-    let mut v = vec![];
-    if part(tv, 0) > 0 || lt > 0 { v.push(format!("{} tok", short(part(tv, 1) + part(tv, 2) + part(tv, 3) + part(tv, 4) + lt))) }
-    if part(tv, 7) > 0 || lc.is_some() {
-        let (live_est, live_open) = (lt > 0 && lc.is_some(), lt > 0 && lc.is_none());
-        v.push(format!("{}{}{}", if est || live_est { "~" } else { "" }, money(part(tv, 6) + if lt > 0 { lc.unwrap_or(0) } else { 0 }), if unpriced || live_open { "+" } else { "" }))
-    }
-    if used > 0 { v.push(if window == 0 { format!("{} ctx", short(used)) } else { format!("ctx {}", pct(used, window)) }) }
-    v.join(" · ")
-}
 
-/// Composer chip aligned with the Context popover (`usage()`): applies the same `price_fn` historical re-pricing and omits the noisy trailing `+`
-/// for historical unpriced tokens (keeping `+` only while an in-flight running turn has no rate yet).
-pub fn chip_with_prices(usage: &str, tv: &str, live: &str, mix: &str, price_fn: Option<&dyn Fn(&str, u64, u64, u64, u64) -> Option<u64>>) -> String {
-    chip_with_prices_mixes(usage, tv, live, &[mix], price_fn)
-}
 
 /// Like `chip_with_prices`, accepting multiple mix slices directly to avoid concatenating `self_mix` and `kid_mix`.
 pub(crate) fn chip_with_prices_mixes(usage: &str, tv: &str, live: &str, mixes: &[&str], price_fn: Option<&dyn Fn(&str, u64, u64, u64, u64) -> Option<u64>>) -> String {
@@ -252,11 +229,6 @@ pub(crate) fn mix_iter(mix: &str) -> impl Iterator<Item = MixLineRef<'_>> {
     })
 }
 
-/// Tok.mix (state/fam.rs `mix_add`): a thread's lines as (provider, model, its totals as `tv`, turns Backplane priced, tokens no one priced).
-pub fn mix_lines(mix: &str) -> Vec<(String, String, String, u64, u64)> {
-    mix.split('\n').filter_map(|l| { let (k, v) = l.split_once('\t')?; let (pv, mo) = k.split_once('|').unwrap_or((k, ""));
-        Some((pv.to_string(), mo.to_string(), v.split('/').take(9).collect::<Vec<_>>().join("/"), part(v, 9), part(v, 10))) }).collect()
-}
 
 fn mix_flags_multi(mixes: &[&str]) -> (bool, bool) {
     let (mut est, mut unp) = (false, false);

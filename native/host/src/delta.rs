@@ -41,7 +41,6 @@ pub(crate) fn row_keys(rows: &[Value]) -> Option<Vec<u64>> {
     keys.sort_unstable();
     (!keys.windows(2).any(|pair| pair[0] == pair[1])).then_some(keys)
 }
-fn same_keys(a: &serde_json::Map<String, Value>, b: &serde_json::Map<String, Value>) -> bool { a.len() == b.len() && a.keys().zip(b.keys()).all(|(x, y)| x == y) }
 
 /// Exact structural equality including object key order (required because `serde_json`
 /// uses `preserve_order` whose `PartialEq` ignores key order while `delta` requires it).
@@ -1052,12 +1051,14 @@ fn diff_node<'a>(
 }
 
 /// The ops from `old` to `new`. Some([]) exactly when they are equal; None: send `new` whole (out of fuel).
+#[cfg(test)]
 pub fn diff(old: &Value, new: &Value) -> Option<Vec<Op>> {
     diff_skip_shown(old, new, &[])
 }
 
 /// Like `diff`, but skips recursing into top-level `shown.<key>` subtrees listed in `skip_shown`
 /// when the caller has proven (via immutable cache generation IDs) that those subtrees are identical.
+#[cfg(test)]
 pub fn diff_skip_shown(old: &Value, new: &Value, skip_shown: &[&str]) -> Option<Vec<Op>> {
     let mut ops: Vec<Op> = Vec::new();
     let mut at: Vec<StepRef<'_>> = Vec::with_capacity(16);
@@ -1096,6 +1097,7 @@ fn path_into_json(p: Vec<Step>) -> Value {
 }
 
 /// The ops as the wire carries them. A set of the very draft the request carried goes as ["t", path].
+#[cfg(test)]
 pub fn ops_json(ops: &[Op], draft: &str) -> Value {
     Value::Array(ops.iter().map(|op| match op {
         Op::Set(p, v) => if !draft.is_empty() && v.as_str() == Some(draft) { json!(["t", path_json(p)]) } else { json!(["s", path_json(p), v]) },
@@ -1151,6 +1153,7 @@ pub fn whole_ops(body: &Value, draft: &str) -> Value {
 }
 
 /// The oracle: ops applied to a base (what src/web/view-delta.js and the native clients do).
+#[cfg(test)]
 pub fn apply(ops: &[Op], base: &Value) -> Value {
     fn at<'a>(v: &'a mut Value, p: &[Step]) -> &'a mut Value {
         match p.split_first() { None => v, Some((Step::Key(k), rest)) => at(v.as_object_mut().unwrap().get_mut(k).unwrap(), rest), Some((Step::At(i), rest)) => at(&mut v.as_array_mut().unwrap()[*i], rest) }

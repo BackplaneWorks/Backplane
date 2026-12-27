@@ -22,7 +22,6 @@ fn same(a: &Value, b: &Value) -> bool {
     ["hub", "generation", "epoch", "viewId"].iter().all(|k| text(a, k) == text(b, k))
         && a["target"]["kind"] == b["target"]["kind"] && a["target"]["id"] == b["target"]["id"]
 }
-fn key_valid(k: &str) -> bool { hex::decode(k).map_or(false, |b| b.len() == 16) }
 fn scope(kind: &str, owner: &str) -> String {
     #[derive(serde::Serialize)]
     struct Scope<'a> { kind: &'a str, owner: &'a str }
@@ -133,6 +132,7 @@ impl NativeSidebar {
         json!({"label":label,"action":"native-sidebar-page","value":format!("{}|{}",text(&self.ctx,"hub"),self.token(&self.payload(kind,owner,member,offset,limit)))})
     }
     /// Ns.slice/position + reconcile. Rows retain source order, and a selected exception costs no ordinary slot.
+    #[cfg(test)]
     pub fn slice(&mut self, rows: Vec<Value>, kind: &str, owner: &str, limit: usize, selected: &str) -> (Vec<Value>,Value) {
         let ids: Vec<&str> = rows.iter().map(|r|text(r,"id").split_once('|').map_or(text(r,"id"),|(_,i)|i)).collect();
         let (indices,pager)=self.slice_ids(&ids,kind,owner,limit,selected);

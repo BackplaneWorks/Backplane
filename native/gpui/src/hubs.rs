@@ -58,6 +58,7 @@ pub fn use_hub<T: Clone>(list: &[T], k: &str, key: impl Fn(&T) -> Option<String>
 pub fn forget<T: Clone>(list: &[T], k: &str, key: impl Fn(&T) -> Option<String>) -> Vec<T> { list.iter().filter(|x| key(x).as_deref() != Some(k)).cloned().collect() }
 
 /// host:port of a link, the key the phones use for a hub.
+#[cfg(test)]
 pub fn link_key(link: &str) -> Option<String> { crate::pairing::origin_of(link.trim()).map(|o| crate::pairing::host_port(&o).0) }
 
 // ---- the home hub (docs/pairing.md, Home hub): the phones' rules, held to test/mobile/hubs_cases.json ----

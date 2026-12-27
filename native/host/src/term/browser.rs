@@ -10,7 +10,7 @@
 use crate::hub::Hub;
 use serde_json::{json, Map, Value};
 use std::{collections::HashMap, path::PathBuf, process::Stdio, sync::{atomic::{AtomicBool, AtomicU64, Ordering::Relaxed}, Arc, OnceLock}, time::Duration};
-use tokio::{io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, process::Command, sync::{mpsc, oneshot, watch, Mutex}};
+use tokio::{io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, sync::{mpsc, oneshot, watch, Mutex}};
 
 pub const MAX_PENDING: usize = 64;
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(75);
@@ -216,11 +216,12 @@ impl Browser {
     }
 
     /// Gracefully stops the running helper (and its Chrome process group). If `expected_gen` is given, only stops that generation.
+    #[cfg(all(test, unix))]
     pub async fn stop_helper(&self, expected_gen: Option<u64>) -> bool {
         self.stop_helper_inner(expected_gen, None).await
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn set_idle_timeout_for_test(&self, d: Duration) { self.idle_ms.store(d.as_millis() as u64, Relaxed); }
 
     /// Start the helper and the tasks that read and write it.

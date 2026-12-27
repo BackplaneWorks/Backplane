@@ -574,11 +574,6 @@ impl Agents {
         self.kicad_gate_take(thread, path, "kiapi.common.commands.SaveDocument").await?;
         tokio::task::spawn_blocking(move || crate::files::kicad::knew::write_new(&files)).await.map_err(|e| e.to_string())?
     }
-    /// Whether the thread's project has a board or schematic (its canonical design files).
-    pub async fn has_design(&self, thread: &str) -> bool {
-        let cwd = self.world().await.cwd(thread); if cwd.is_empty() { return false }
-        tokio::task::spawn_blocking(move || { let f = crate::files::kicad::project::read(&kc::design_root(&cwd)); !f.pcb.is_empty() || !f.sch.is_empty() }).await.unwrap_or(false)
-    }
     /// The MCP tool `viewer_show`: the person's viewer shows `path` (a canonical board named by its worktree twin shows main's live copy).
     /// `wait`: the answer carries what the viewer then shows (kind, source, part, sheet, layer, selection) as the client reports it; a client
     /// that does not answer in 2 s leaves the last report, marked. Without it the viewer is told and nothing is waited for.

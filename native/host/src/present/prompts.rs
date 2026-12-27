@@ -20,17 +20,6 @@ pub const PRICE_CURRENCY: &str = "USD";
 /// Setting key recording that pre-existing paired machines were grandfathered to `allow` on upgrade.
 pub const BOT_TOOLS_GATE_KEY: &str = "bot.tools.gate.v1";
 
-/// Complete exported list of prompt/onboarding catalog keys (dot-spelled, zero underscores).
-pub const ALL_PROMPT_LABEL_KEYS: &[&str] = &[
-    "prompt.second.machine",
-    "prompt.second.machine.allow",
-    "prompt.second.machine.skip",
-    "prompt.second.machine.settings.hint",
-    "bot.tools.not.allowed.on.machine",
-    "onboard.cloud.cost.summary",
-    "onboard.cloud.cost.confirm",
-    "onboard.cloud.cost.cancel",
-];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PromptAction {

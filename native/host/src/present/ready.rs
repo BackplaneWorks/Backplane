@@ -1,5 +1,5 @@
 //! The project card: the hub's `fab.look` answer is kept in the session's `fab.*` info (`keep`), and `header` says what the thread's header offers from it.
-use crate::state::{State, Turn};
+use crate::state::State;
 use serde_json::{json, Value};
 
 fn s<'a>(v: &'a Value, k: &str) -> &'a str { v[k].as_str().unwrap_or("") }

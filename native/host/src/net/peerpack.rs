@@ -33,6 +33,7 @@ const SEEN: u8 = 0xb0;
 const PREDICT: u8 = 0xc0;
 const UUID_TEXT: u8 = 0x90;
 #[path = "../../../wire_stream.rs"]
+#[allow(dead_code)] // shared with native/gpui
 mod stream;
 const ZERO_RUNS: u8 = 0x70;
 const CAP: usize = 4 << 20;

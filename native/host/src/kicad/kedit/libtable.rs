@@ -160,41 +160,6 @@ pub fn validate(spec: &Value, board: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Structured self-documentation for `describe` / `harness_guide`.
-pub fn describe_spec() -> Value {
-    json!({
-        "verb": "lib_table",
-        "summary": "List, add, update, upsert, remove, or scaffold project/global sym-lib-table and fp-lib-table entries.",
-        "actions": VALID_ACTIONS,
-        "keys": {
-            "action": "list | add | update | upsert | remove | delete | create_lib (default: list)",
-            "kind": "symbol | footprint | both (list defaults to both; writes infer from uri or document type)",
-            "scope": "project | global | both (list defaults to both; writes default to project; both is invalid on writes)",
-            "name": "Library nickname (alias: nickname); required for add/update/upsert/remove/create_lib",
-            "uri": "Library path or ${VAR}/... URI (alias: path); relative paths auto-normalize to ${KIPRJMOD}/...",
-            "type": "Canonical KiCad plugin type (alias: plugin_type); auto-inferred from extension (.json -> EasyEDA / JLCEDA Std)",
-            "descr": "Description string (alias: description)",
-            "options": "Plugin options string",
-            "disabled": "bool (default false)",
-            "hidden": "bool (default false)",
-            "create": "bool (default false; true for create_lib) — scaffold empty .kicad_sym or .pretty if missing",
-            "reload": "bool (default true) — call ReloadLibrary with LTS_PROJECT/LTS_GLOBAL after disk write",
-            "optional": "bool (default false) — for remove/delete, succeed with removed:false if absent",
-            "substituted": "bool (default false) — for list, expand ${KIPRJMOD} in returned URIs"
-        },
-        "plugin_types": {
-            "symbol": SYM_PLUGIN_TYPES,
-            "footprint": FP_PLUGIN_TYPES
-        },
-        "examples": [
-            {"lib_table": "list"},
-            {"lib_table": {"action": "create_lib", "kind": "symbol", "name": "Drive", "descr": "Project symbols"}},
-            {"lib_table": {"action": "upsert", "kind": "footprint", "name": "JMicron", "uri": "vendor/bridge.json", "descr": "C9900110183"}},
-            {"lib_table": {"action": "update", "kind": "footprint", "name": "LOTES", "type": "EasyEDA / JLCEDA Std"}},
-            {"lib_table": {"action": "remove", "kind": "footprint", "name": "OldLib", "optional": true}}
-        ]
-    })
-}
 
 fn is_ipc_unsupported(err: &str) -> bool {
     err.contains("AS_UNHANDLED")

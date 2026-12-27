@@ -125,7 +125,6 @@ impl crate::presenter::Presenter for Spy {
     fn name(&self) -> &'static str { "spy" }
     fn fold<'a>(&'a self, f: &'a Value) -> crate::presenter::Fut<'a, ()> { let o = self.order.clone(); let t = f["t"].as_str().unwrap_or("?").to_string(); let n = f["items"].as_array().map_or(0, Vec::len); Box::pin(async move { o.lock().unwrap().push(format!("{t}:{n}")); Ok(()) }) }
     fn view<'a>(&'a self, _p: &'a Value) -> crate::presenter::Fut<'a, Value> { Box::pin(async { Ok(json!({})) }) }
-    fn ping(&self) -> crate::presenter::Fut<'_, ()> { Box::pin(async { Ok(()) }) }
     fn restart(&self) -> crate::presenter::Fut<'_, ()> {
         self.restarts.fetch_add(1, std::sync::atomic::Ordering::SeqCst); self.order.lock().unwrap().push("restart".into());
         let fail = self.fail_restart; Box::pin(async move { if fail { anyhow::bail!("would not restart") } Ok(()) })

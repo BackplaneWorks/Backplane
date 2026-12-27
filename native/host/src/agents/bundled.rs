@@ -57,6 +57,7 @@ pub fn install_with_disabled(home: &Path, disabled: &[String]) -> Option<PathBuf
 pub fn install(home: &Path) -> Option<PathBuf> { install_with_disabled(home, &[]) }
 
 /// Each bundled skill: (name, description, SKILL.md path), for the prompt.
+#[cfg(test)]
 pub fn list(d: &Path) -> Vec<(String, String, String)> {
     catalog(d).into_iter().map(|(n, desc, p, _)| (n, desc, p)).collect()
 }

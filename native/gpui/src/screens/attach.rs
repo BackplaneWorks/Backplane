@@ -6,7 +6,7 @@ use super::{composer::ComposerEvent, image_tokens::{Batch, Going, Receipts}, ima
 use crate::{hub::Command, string, theme, Backplane};
 use gpui::{prelude::*, *};
 use serde_json::{json, Value};
-use std::{collections::VecDeque, io::{Read, Write}, net::TcpStream, path::{Path, PathBuf}, sync::{atomic::{AtomicU64, Ordering::Relaxed}, mpsc, Arc, Mutex}, time::Duration};
+use std::{collections::VecDeque, io::{Read, Write}, path::{Path, PathBuf}, sync::{atomic::{AtomicU64, Ordering::Relaxed}, mpsc, Arc, Mutex}, time::Duration};
 use tokio::sync::mpsc::Sender;
 
 #[derive(Clone)]

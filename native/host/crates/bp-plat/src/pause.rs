@@ -1,6 +1,7 @@
 //! What always-on dictation pauses for, as a Linux machine shows it: who else uses the microphone, and whether the screen is locked. Looked at every 2 s for as long as always-on is
 //! on, by the hub for its own microphone and by a window for its own, so the cheap questions come first and the dear ones only when those cannot say. Nothing here waits for a time:
 //! the caller says what time it is and asks the programs (`Machine::look` does both).
+#![cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
 use crate::ask::{self, Ask};
 use std::{path::Path, time::{Duration, Instant}};
 

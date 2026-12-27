@@ -56,6 +56,7 @@ impl Out {
         }
     }
     pub fn release(&mut self) { self.hold = false }
+    #[cfg(test)]
     pub fn due(&self) -> bool { !self.busy && !self.hold && (!self.items.is_empty() || self.lost) }
 }
 /// Seconds to hold after `n` failures in a row: 2, 4, 8, 16, 32, 60.

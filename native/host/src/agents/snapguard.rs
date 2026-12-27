@@ -23,6 +23,7 @@ pub const GIT_TOOL: &str = "git_install";
 pub const GIT_YES: &str = "Install Git";
 pub const GIT_MISSING: &str = "Not started: git is not installed on this computer. Backplane snapshots the project with git before an agent may change it, so agents do not start without it. Press Install Git, then send your message again.";
 /// The hub's own lines and settings (snapshots, review mode, restore asks), which the JS hub never wrote: left out of its parity tests.
+#[cfg(test)]
 pub fn is_guard_event(e: &Value) -> bool {
     (e["$"] == "ActivityLogged" && e["kind"] == "git" && e["act"].as_str().is_some_and(|a| a.starts_with("sg")))
         || (e["$"] == "SettingSet" && e["key"].as_str().is_some_and(|k| k.starts_with("review.ro.") || k.starts_with("restore.ask.")))

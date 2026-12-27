@@ -26,11 +26,12 @@ impl Tap {
     pub(crate) fn take(&self) -> Vec<Value> { std::mem::take(&mut *self.0.lock().unwrap()) }
 }
 fn drain(rx: &Tap, key: &str, acc: &mut Vec<u8>, resets: &mut Vec<Value>) {
-    for v in rx.take() { { if v["t"] == "term" && v["thread"] == key { acc.extend(frame::output(&v)); if v.get("reset").is_some() { resets.push(v["reset"].clone()) } } } }
+    for v in rx.take() { if v["t"] == "term" && v["thread"] == key { acc.extend(frame::output(&v)); if v.get("reset").is_some() { resets.push(v["reset"].clone()) } } }
 }
 
 // One deadline for all output and the exit notification, even if bytes keep arriving.
 // A leaked slave can keep output open long after the reaper collected the child.
+#[cfg(unix)]
 async fn collect_pty(mut sp: pty::Spawned) -> (String, i32) {
     let mut all = vec![];
     let code = tokio::time::timeout(Duration::from_secs(20), async {

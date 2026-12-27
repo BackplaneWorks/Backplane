@@ -4,7 +4,7 @@
 #[path = "../../json_budget.rs"] mod json_budget;
 mod retained;
 #[macro_use] mod devprof_macros; #[cfg(feature = "dev-profile")] mod devprof; #[cfg(test)] mod devprof_gate_tests;
-mod agents; mod memscope; #[cfg(target_os = "linux")] mod memwatch; mod scopeprobe; mod api; mod enterprise; mod fab; mod plan; mod review; mod google; mod import014; mod auth; mod bots; mod cbor; mod commands; mod data; use bp_plat::copy; mod delta; mod files; mod guard; mod hub; use bp_md as md; mod mcpx; mod skillx; mod machine_label; mod lockorder; mod mirror; mod model; mod mouse; mod net; mod paras; use bp_plat::plat; mod present;
+mod agents; mod memscope; #[cfg(target_os = "linux")] mod memwatch; mod scopeprobe; mod api; mod enterprise; mod fab; mod plan; mod review; mod google; mod import014; mod auth; mod bots; mod cbor; mod commands; mod data; use bp_plat::copy; mod delta; mod files; mod guard; mod hub; use bp_md as md; mod mcpx; mod skillx; mod machine_label; mod lockorder; mod mirror; mod model; #[allow(dead_code)] mod mouse; mod net; mod paras; use bp_plat::plat; mod present;
 mod presenter; use bp_plat::proc; mod restarting; mod push; mod session; mod settings; mod shelf; mod sidebar; mod signal; mod solidcraft; mod stamp; mod state; #[path = "state/host.rs"] mod statehost; mod status_api; mod ckpt; mod ckptrun; mod prefold; #[cfg(test)] mod fold_inputs; #[cfg(test)] mod fold_golden; /* the build scripts it runs are the Linux and macOS build machines' (dev-build.sh), not the Windows hub's */ #[cfg(all(test, unix))] mod oneshot_script_tests; #[cfg(all(test, unix))] mod codex_apikey_tests; mod startup; mod store; mod stuck; mod term; mod tray; mod update; mod voice; mod wire; mod window;
 
 #[cfg(test)] #[path = "../../winres.rs"] mod winres; #[cfg(test)] mod winres_tests; #[cfg(test)] mod web_dist_tests;
@@ -15,15 +15,16 @@ mod presenter; use bp_plat::proc; mod restarting; mod push; mod session; mod set
 static TESTS_RAISE_NOFILE: extern "C" fn() = { extern "C" fn raise() { plat::hub::raise_nofile(); proc::enable_test_mode(); } raise };
 
 use anyhow::{Context, Result};
-use auth::Req;
-use futures_util::{SinkExt, StreamExt};
-use hub::{Conn, Hub};
+#[cfg(test)] use auth::Req;
+#[cfg(test)] use futures_util::StreamExt;
+use hub::Hub;
 use wire::*;
-use serde_json::{json, Value};
+#[cfg(test)] use serde_json::{json, Value};
 use std::{path::PathBuf, sync::Arc, time::Duration};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
-use tokio_tungstenite::tungstenite::{handshake::server::ErrorResponse, protocol::WebSocketConfig, Message};
+#[cfg(test)] use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+#[cfg(test)] use tokio::net::TcpStream;
+#[cfg(test)] use tokio_tungstenite::tungstenite::Message;
 
 const USAGE: &str = "usage: backplane-hub --home DIR --port N [--host ADDR] [--no-tailscale | --tailscale | --tailscale-https | --tailnet-only] [--foreground] [--headless] [--no-tray]\n       backplane-hub --render MODEL...\n       backplane-hub --harness-audit [--json] [--dump-dir DIR]\n       backplane-hub --dump-tray-icons DIR\n       backplane-hub --help | --version\n";
 

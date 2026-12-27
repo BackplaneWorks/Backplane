@@ -70,7 +70,6 @@ pub mod settings_sync;
 pub mod sign;
 pub mod start;
 pub mod tailnet;
-pub use start::routes;
 
 /// Monotonic generation bumped whenever net/peering/outbox/draining/home-move/log-level state
 /// read by `Hub::enrich_shown` changes, so `ENRICH_CACHE` invalidates immediately (0 ms staleness)

@@ -150,6 +150,7 @@ fn sub_info(st: &State, thread: &str, live: bool, line: &str, info: &Value, host
     o
 }
 /// `{busy: "2 at work" | "", word: "2 at work" | "3 done", rows: [{title, kind, state, doing, act?, value?, label?}]}`, or null with nothing to show. A row is a subagent, a background shell, a monitor or a workflow the agent left running, a thread's lock, or work Backplane watches for it.
+#[cfg(test)]
 pub fn subs(st: &State, thread: &str) -> Value { subs_at(st, thread, &Value::Null, 0) }
 /// `subs` with what the thread's subagent log says (`log`: `{host, calls: sub_log}`; null when it was not read): a subagent's row gets its `key` (the call
 /// that started it, for the client's open/shut choice), `meta`, `took`, `last` and its `detail` (the drill-down); `now` in seconds.

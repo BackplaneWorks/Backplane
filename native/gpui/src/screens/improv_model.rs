@@ -8,7 +8,6 @@ pub const MAX_BODY: usize = 120_000;
 
 /// A 32-character lowercase hex creation key (Improvements.key). `random` is 16 bytes from the OS.
 pub fn key_from(random: &[u8; 16]) -> String { random.iter().map(|b| format!("{b:02x}")).collect() }
-pub fn is_key(s: &str) -> bool { s.len() == 32 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) }
 pub fn new_key() -> String {
     let mut b = [0u8; 16];
     let ok = std::fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut b)).is_ok();
@@ -34,8 +33,6 @@ pub fn backplane_project(ps: &[Project]) -> Option<&Project> {
     None
 }
 
-/// The text of the request to the implementing agent: the person's words first and verbatim, then the context as data, then the attachments.
-pub fn improvement_message(text: &str, context: &Value, path: &str, video: &str) -> String { improvement_message_with(text, context, "", path, video) }
 /// The branch a GPUI request's thread works on: its own, named by the creation key, never `main` itself.
 pub fn work_branch(key: &str) -> String { format!("imp-{}", &key[..key.len().min(8)]) }
 /// What the thread is told about where and how it works. It works in its own worktree on its own branch and, once its change is done, lands it with

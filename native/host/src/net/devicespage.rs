@@ -40,7 +40,6 @@ pub fn page_with_info(session: &Value, extra_info: Option<&Value>) -> Value {
     let rows = crate::statehost::policies().and_then(|p| p.with_state(|st| crate::present::settings::devices(st, session, &info))).unwrap_or_default();
     json!({"rows": rows, "state": state_of(session)})
 }
-pub fn page(session: &Value) -> Value { page_with_info(session, None) }
 
 /// Browser-only projection. Build rows from the device list so native approval
 /// codes, invitations, action buttons and session drafts never enter the reply.

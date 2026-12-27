@@ -12,6 +12,7 @@ use std::collections::HashMap;
 pub struct Ent { pub id: String, pub msg: bool, pub role: String, pub akind: String, pub text: String, pub at: u64 }
 
 /// the rows the page holds (the helper draws the newest 32), oldest first; None for a row this port does not draw
+#[cfg(test)]
 pub fn ents(rows: &[Value], thread: &str) -> Option<Vec<Ent>> {
     page_ents(&rows[..rows.len().min(32)], thread)
 }
@@ -385,6 +386,7 @@ impl Blocks {
             self.0.put(key, bytes.into(), cost);
         }
     }
+    #[cfg(test)]
     pub fn len(&self) -> usize { self.0.len() }
 }
 
@@ -665,11 +667,14 @@ pub(crate) fn images(entry: &str, text: &str) -> Vec<Value> {
 /// `now_ms`: the request's clock.
 /// `waiting`: the turn has ended but the thread still waits on work it started (subagents, background shells, watched jobs): its last reply says
 /// "Waiting since", never "Finished" before it is.
+#[cfg(test)]
 pub fn entries(es: &[Ent], running: bool, open: &dyn Fn(&str) -> bool, now_ms: u64, zone: Option<&Rule>, marks: &dyn Fn(&str) -> u8, end: u8) -> Option<Vec<Value>> { entries_w(es, running, false, "", open, now_ms, zone, marks, end) }
 /// `unread`: the person's messages the agent has not read yet (the setting `wait.<thread>`, ids apart by spaces; agents/mod.rs Wait.line).
+#[cfg(test)]
 pub fn entries_w(es: &[Ent], running: bool, waiting: bool, unread: &str, open: &dyn Fn(&str) -> bool, now_ms: u64, zone: Option<&Rule>, marks: &dyn Fn(&str) -> u8, end: u8) -> Option<Vec<Value>> {
     entries_w_with_blocks(es, None, running, waiting, unread, open, now_ms, zone, marks, end, &|t, _| md_blocks(t))
 }
+#[cfg(test)]
 fn entries_w_with_blocks(es: &[Ent], boundary: Option<&str>, running: bool, waiting: bool, unread: &str, open: &dyn Fn(&str) -> bool, now_ms: u64, zone: Option<&Rule>, marks: &dyn Fn(&str) -> u8, end: u8, render_blocks: &dyn Fn(&str, bool) -> Vec<Value>) -> Option<Vec<Value>> {
     // Hist.seen: the design as it was before is no row
     let mut seen: Vec<Ent> = es.iter().filter(|e| !step_base(e)).cloned().collect();
@@ -987,6 +992,7 @@ fn with_incoming(mut es: Vec<Ent>, unread: &str, inc: &Value) -> (Vec<Ent>, Stri
 
 /// shown.thread for a plain idle thread, from the page rows. `hub` is the request's hub key (the id is `<hub>|<thread>`), `draft` the composer's text.
 /// None unless every key is derived.
+#[cfg(test)]
 pub fn thread_object(st: &State, hub: &str, thread: &str, params: &Value, draft: &str) -> Option<Value> {
     thread_object_checked(st,hub,thread,params,draft).ok()
 }
@@ -1114,12 +1120,15 @@ fn asks_json(st: &State, thread: &str, draft: &str) -> Result<Vec<Value>, &'stat
     Ok(out)
 }
 
+#[allow(dead_code)] // used by screen-audit
 pub fn thread_object_checked(st: &State, hub: &str, thread: &str, params: &Value, draft: &str) -> Result<Value,&'static str> {
     thread_object_checked_with_session(st, hub, thread, params, &params["session"], draft)
 }
+#[allow(dead_code)] // used by screen-audit
 pub fn thread_object_checked_with_session(st: &State, hub: &str, thread: &str, params: &Value, session: &Value, draft: &str) -> Result<Value,&'static str> {
     thread_object_checked_with_session_and_info(st, hub, thread, params, session, &params["hubInfo"], draft)
 }
+#[allow(dead_code)] // used by screen-audit
 pub fn thread_object_checked_with_session_and_info(st: &State, hub: &str, thread: &str, params: &Value, session: &Value, hub_info: &Value, draft: &str) -> Result<Value,&'static str> {
     thread_object_checked_with_session_and_info_defer(st, hub, thread, params, session, hub_info, draft, false, false).map(|(v, _, _, _)| v)
 }
@@ -1352,9 +1361,11 @@ pub struct DeferredEntries {
 }
 
 impl DeferredEntries {
+    #[cfg(test)]
     pub fn base_only(base_id: u64, base: std::sync::Arc<Value>) -> Self {
         Self::with_tail(base_id, base, Vec::new())
     }
+    #[cfg(test)]
     pub fn with_tail(base_id: u64, base: std::sync::Arc<Value>, tail: Vec<std::sync::Arc<Value>>) -> Self {
         Self { base_id, base: std::sync::Arc::new(std::sync::Arc::unwrap_or_clone(base).into()), tail }
     }
@@ -1704,6 +1715,7 @@ presenter_cache!(processed_blocks_cache: ProcessedBlocksCache = ProcessedBlocksC
 
 /// Release the hot-decoded `ProcessedBlocksCache` and `LiveParaCache` tiers (called by
 /// `crate::retained::release_buffers()` / `trim_when_idle()`), keeping the compact cold byte tier intact.
+#[cfg(any(all(target_os = "linux", target_env = "gnu"), test))]
 pub(crate) fn release_hot_processed_blocks() {
     let old = {
         let mut g = processed_blocks_cache().lock().unwrap_or_else(|e| e.into_inner());
@@ -1856,9 +1868,9 @@ std::thread_local! {
     static CACHED_PAGE_JSON: std::cell::RefCell<Option<CachedPageSource>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Non-blocking counterpart to `warm_cached_page_linkable_if_loaded`: schedules a single background
-/// task for any uncached message rows in the already-loaded `CACHED_PAGE_JSON` and calls `on_changed`
-/// when any newly resolved message contains linkable files.
+
+/// Schedules a single background task for any uncached message rows in the already-loaded
+/// `CACHED_PAGE_JSON` and calls `on_changed` when any newly resolved message contains linkable files.
 pub(crate) fn warm_cached_page_linkable_if_loaded_async(thread: &str, on_changed: impl FnOnce() + Send + 'static) {
     let loaded = CACHED_PAGE_JSON.with(|c| {
         c.borrow()
@@ -1869,22 +1881,6 @@ pub(crate) fn warm_cached_page_linkable_if_loaded_async(thread: &str, on_changed
     if let Some(pj) = loaded {
         if let Some(rows) = pj.get("rows").and_then(Value::as_array) {
             crate::files::share::warm_linkable_page_rows_async(rows, on_changed);
-        }
-    }
-}
-
-/// Pre-warm `files::share::linkable` for the currently bound `CACHED_PAGE_JSON` if it is already
-/// decoded in memory (never triggering lazy decompression on a `TimelineCache` hit).
-pub(crate) fn warm_cached_page_linkable_if_loaded(thread: &str) {
-    let loaded = CACHED_PAGE_JSON.with(|c| {
-        c.borrow()
-            .as_ref()
-            .filter(|s| s.thread_matches(thread))
-            .and_then(|s| s.try_loaded())
-    });
-    if let Some(pj) = loaded {
-        if let Some(rows) = pj.get("rows").and_then(Value::as_array) {
-            crate::files::share::warm_linkable_page_rows(rows);
         }
     }
 }
@@ -1961,6 +1957,7 @@ pub(crate) fn clear_timeline_cache_for_test() {
     }
 }
 
+#[allow(dead_code)] // used by screen-audit
 pub fn thread_object_checked_with_session_and_info_defer(
     st: &State,
     hub: &str,
@@ -1986,6 +1983,7 @@ pub fn thread_object_checked_with_session_and_info_defer(
     )
 }
 
+#[allow(dead_code)] // used by screen-audit
 pub fn thread_object_checked_with_models_defer(
     st: &State,
     hub: &str,

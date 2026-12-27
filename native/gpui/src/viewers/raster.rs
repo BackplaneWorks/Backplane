@@ -55,7 +55,6 @@ impl Hasher for Fx {
 
 /// A normal for each corner of each triangle. `keys` is the integer position of each corner (3 a triangle, in order): corners with the same
 /// key are one vertex. A corner's normal is the angle-weighted mean of the faces around its vertex that lie within the crease angle of its own face.
-pub fn smooth_normals(tris: &[[f32; 9]], keys: &[[i32; 3]]) -> Vec<[f32; 9]> { smooth_normals_in(tris, keys, None) }
 /// `smooth_normals` with each triangle's B-rep face (a STEP's, from the hub's `faces`): a corner then blends the triangles of its own face
 /// only, whatever their angle, so a curve is smooth and every real edge crisp, a shallow chamfer's too. None: the angle decides (CREASE_COS).
 pub fn smooth_normals_in(tris: &[[f32; 9]], keys: &[[i32; 3]], faces: Option<&[u32]>) -> Vec<[f32; 9]> {
@@ -444,6 +443,7 @@ fn draw_tile(tx: i32, ty: i32, ids: &[u32], set: &[Setup], g: &Geo, ss: i32, l: 
 
 /// Render into BGRA (w x h x 4) with `ss` x `ss` samples a pixel (1 for a draft while the model is moving). `alive` is polled between pieces of
 /// work: a superseded render stops and returns None.
+#[cfg(test)]
 pub fn render(mesh: &Mesh, cam: &Camera, w: usize, h: usize, ss: usize, alive: &(dyn Fn() -> bool + Sync)) -> Option<Vec<u8>> { render_faded(mesh, &[], cam, w, h, ss, &Backdrop::DARK, alive) }
 /// `render` with each group of triangles (`Mesh::groups`) at its fade in `fades` (0 not drawn, under 1 drawn see-through over the rest, 1 as the board).
 pub fn render_faded(mesh: &Mesh, fades: &[f32], cam: &Camera, w: usize, h: usize, ss: usize, back: &Backdrop, alive: &(dyn Fn() -> bool + Sync)) -> Option<Vec<u8>> {

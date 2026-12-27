@@ -259,14 +259,18 @@ pub fn named(tag: &str, leaf: &str) -> TempDir {
 
 /// Short existing folder for Unix domain sockets (`SUN_LEN` is 104 bytes on macOS, 108 on Linux), removed on drop.
 pub fn short_dir(tag: &str) -> TempDir {
-    let mut b = base();
+    let b = base();
     #[cfg(unix)]
-    if b.as_os_str().len() > 44 {
+    let b = if b.as_os_str().len() > 44 {
         if let Some(h) = std::env::var_os("HOME").filter(|v| !v.is_empty()).map(|h| PathBuf::from(h).join(".cache").join("bp-tmp")).filter(|p| p.as_os_str().len() <= 44) {
             let _ = fs::create_dir_all(&h);
-            b = h;
+            h
+        } else {
+            b
         }
-    }
+    } else {
+        b
+    };
     let p = b.join(format!("bp-{tag}-{}-{}", std::process::id(), SEQ.fetch_add(1, Relaxed)));
     rm_tree(&p);
     fs::create_dir_all(&p).unwrap();

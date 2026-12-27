@@ -6,11 +6,6 @@
 //! actions in ACTIONS. A value is `<link>\u{1f}<provider>[\u{1f}<key>]`.
 use serde_json::{json, Value};
 
-/// Every action this panel's buttons send (all through `machines.page.act`).
-/// `secret-save` is a masked box's Send: its value is packed (`@signin\u{1f}<link>\u{1f}<provider>`, `@signin-key\u{1f}...`, `@signin-sync`) and the
-/// typed text rides in `fields` of that one request (settings/accounts_there.rs `save`); a client never keeps it as a draft.
-pub const ACTIONS: &[&str] = &["machine-signin-open", "machine-signin-close", "machine-signin", "machine-signin-shell", "machine-signin-key", "machine-signin-keymode",
-    "machine-signin-stop", "machine-signin-install", "machine-signin-check", "machine-signin-sync", "machine-signin-sync-cancel", "secret-save"];
 /// The fields its rows carry: both masked boxes (`secret` and `vault`), typed text the client holds until its Send.
 pub const FIELDS: &[&str] = &["sikeys", "sicode"];
 

@@ -16,8 +16,6 @@ pub mod layout;
 pub mod machines;
 mod previews;
 pub(crate) use asks::AskIndex;
-/// What a phone hears of a push on its socket (ext.rs `notify_of`).
-pub fn ext_notify(e: &Value) -> Value { ext::notify_of(e) }
 use crate::hub::{Conn, Hub, Out};
 use crate::wire;
 use anyhow::Result;
@@ -449,9 +447,6 @@ pub(super) fn thread_json_from_snap(hub: &Hub, id: &str, snap: &ThreadSnap, asks
     if !s.suggest.is_empty() { row["suggest"] = json!(s.suggest) } // the empty box's ghost text (present/suggest.rs); left out without one
     row
 }
-/// A fork's row names the thread it forked from (`forkOf`, the hub's `fork.<id>` record, present/keys.rs `forked`): a phone offers
-/// "Back to the original" (`thread.act back`) on it, as the desktop's header does. Left out for any other thread.
-fn with_fork_of(row: &mut Value, id: &str) { let f = setting_of(&format!("fork.{id}")); if !f.is_empty() { row["forkOf"] = json!(f) } }
 /// How full the thread's context is, as the desktop composer's "ctx N%" (present/tokstats.rs `chip`, setting `usage.<id>` = "used/window"):
 /// `ctxPct` 0..=100, left out while the window is not known.
 fn with_ctx(row: &mut Value, usage: &str) {
@@ -1108,6 +1103,7 @@ fn backend_of(thread: &str, rows: &[crate::model::Row], older: Vec<crate::model:
     crate::present::thread::backend_replies(rs.into_iter().map(|r| (r.id.as_str(), r.kind == "msg", r.role.as_str(), r.text.as_str())), before)
 }
 /// The backend replies on the newest page of a local thread (what its chat leaves out: `present::thread::backend_replies`)
+#[cfg(test)]
 pub async fn backend_now(hub: &Hub, th: &str) -> HashSet<String> {
     let ents_snap = { let m = hub.model().await; m.data_snap(th, 0) };
     let resolved = ents_snap.resolve();
@@ -3123,9 +3119,6 @@ pub fn phone_info_frame(v: &Value) -> Option<Value> {
 }
 pub fn phone_info(key: &str) -> bool { key == "keybinds.changed" || key == "hub.offer" || key == "hub.back" || key == "hub.notice" || key == crate::settings::provider_notice::INFO_KEY || key == crate::enterprise::policy::INFO_KEY || key == "enterprise.status" || key.starts_with("mgmt.") || key.starts_with("kicad.checks.") || key.starts_with("review.") }
 
-async fn handle(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, v: &Value) -> Value {
-    handle_for(hub, c, subs, v, false).await
-}
 
 async fn handle_for(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, v: &Value, is_browser: bool) -> Value {
     let (id, m, p) = (v["id"].clone(), s(v, "m"), v.get("p").cloned().unwrap_or(Value::Null));
@@ -3247,6 +3240,7 @@ pub async fn socket(hub: Arc<Hub>, s: TcpStream, json_mode: bool, token: String,
     Box::pin(socket_with_reg(hub, s, json_mode, Principal::Native(token), host, None, z)).await
 }
 
+#[cfg(test)]
 pub async fn socket_with<S: AsyncRead + AsyncWrite + Unpin + Send>(hub: Arc<Hub>, stream: S, json_mode: bool, principal: Principal, host: String) -> Result<()> {
     Box::pin(socket_with_reg(hub, stream, json_mode, principal, host, None, None)).await
 }

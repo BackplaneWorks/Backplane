@@ -193,6 +193,7 @@ async fn a_main_repository_that_is_refused_fails_as_before() {
 }
 
 /// A clone of a repository with more than one address, as `owner/repo` has.
+#[cfg(unix)]
 fn clone_from(h: &Arc<Hub>, urls: [String; 2], dest: &Path) -> String {
     let id = new_id(); let r = Repo { urls: urls.to_vec(), origin: "127.0.0.1/o/main".into(), name: "main".into(), github: String::new() };
     push(&mut JOBS.lock().unwrap(), Job { id: id.clone(), repo: shown(&r), origin: r.origin.clone(), dest: dest.to_string_lossy().into_owned(), dest_key: String::new(), name: "main".into(), state: State::Running, phase: String::new(), pct: None,

@@ -190,7 +190,7 @@ pub async fn check(hub: &std::sync::Arc<crate::hub::Hub>, pro: &str, pcb: &str, 
     (f, s)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     pub(super) fn v(rule: &str, sev: &str, uuids: &[&str], at: Option<(f64, f64)>) -> Finding {

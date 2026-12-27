@@ -64,6 +64,7 @@ impl<K: Eq + Hash, V: Clone, const MAX: usize, const BYTES: usize> Cache<K, V, M
         }
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.new.len() + self.old.len()
     }
@@ -147,11 +148,13 @@ static POOL: Mutex<Vec<Buffers>> = Mutex::new(Vec::new());
 
 /// Drain only the transient deflate/parse scratch buffers (`POOL`), leaving the
 /// bounded hot-decoded tiers (`HOT_PACKED`, `HOT_PROCESSED_BLOCKS`) warm for active clients.
+#[cfg(any(all(target_os = "linux", target_env = "gnu"), test))]
 pub(crate) fn release_scratch_buffers() {
     let buffers = std::mem::take(&mut *POOL.lock().unwrap_or_else(|e| e.into_inner()));
     drop(buffers);
 }
 
+#[cfg(any(all(target_os = "linux", target_env = "gnu"), test))]
 pub(crate) fn release_buffers() {
     release_scratch_buffers();
     release_hot_packed();
@@ -171,6 +174,7 @@ const HOT_PACKED_BYTES: usize = 16 << 20;
 const HOT_PACKED_ITEM_MAX: usize = 8 << 20;
 const HOT_PACKED_CAP: usize = 96;
 
+#[cfg(any(all(target_os = "linux", target_env = "gnu"), test))]
 pub(crate) fn release_hot_packed() {
     let entries = std::mem::take(&mut *HOT_PACKED.lock().unwrap_or_else(|e| e.into_inner()));
     drop(entries);
@@ -741,6 +745,7 @@ impl Packed {
 
     /// True while this value is already materialized in memory (`Small`, live `Pending`, or `HOT_PACKED`).
     #[inline]
+    #[cfg(test)]
     pub fn is_hot(&self) -> bool {
         match self {
             Self::Small(_) => true,

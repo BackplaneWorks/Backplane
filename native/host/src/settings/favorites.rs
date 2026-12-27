@@ -23,9 +23,6 @@ pub fn norm_fav_pair(provider: &str, model: &str) -> Option<(String, String)> {
     Some((p, m.to_string()))
 }
 
-pub fn fav_key(provider: &str, model: &str) -> Option<String> {
-    norm_fav_pair(provider, model).map(|(p, m)| format!("{p}/{m}"))
-}
 
 /// Parse `models.favorites` JSON string into ordered, deduplicated `(provider, model)` pairs.
 pub fn parse_favorites(raw: &str) -> Vec<(String, String)> {

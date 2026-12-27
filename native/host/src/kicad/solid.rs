@@ -9,6 +9,7 @@ pub const MOST: u64 = 12582912;
 /// The biggest STEP mesh the hub reads (one it made: its triangles are then held to `STEP_TRIS` by `fit`, not by the file's size).
 pub const MOST_STEP: u64 = 64 << 20;
 /// Whether a model's GLB of `size` bytes is read: a STEP's mesh up to MOST_STEP, any other up to MOST.
+#[cfg(test)]
 pub fn fits_for(size: u64, step: bool) -> bool { size <= if step { MOST_STEP } else { MOST } }
 /// The most triangles a STEP's model goes out with: a phone takes (64 << 20) / 84 for a model, and a frame of about 10 bytes a triangle
 /// stays under the hub's 8 MB outbox. A model within it is sent exactly as meshed.

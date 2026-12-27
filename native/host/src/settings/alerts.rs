@@ -36,10 +36,6 @@ impl Look {
         let hb_window = WINDOW_S.max(timeout_s.saturating_add(BEAT_S));
         now < self.active_at.saturating_add(timeout_s) && now < self.at.saturating_add(hb_window)
     }
-    /// True when this desktop/web session is actively focused on `thread` within `timeout_s`.
-    pub fn sees_active(&self, thread: &str, now: u64, timeout_s: u64) -> bool {
-        !thread.is_empty() && self.thread == thread && self.active(now, timeout_s)
-    }
 }
 /// Presence classification of connected desktop/web sessions relative to a target thread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,8 +77,6 @@ pub fn phone_body(kind: &str, text: &str, last: &str) -> String {
 pub fn lead(desks: &[(u64, Look)]) -> Option<u64> { desks.iter().fold(None::<(u64, u64)>, |best, (c, l)| match best { Some((_, at)) if l.at <= at => best, _ => Some((*c, l.at)) }).map(|(c, _)| c) }
 /// Alert.holds: kinds a watching desk holds.
 pub fn holds(kind: &str) -> bool { matches!(kind, "ask" | "done" | "fail" | "merged") }
-/// The record `kind\tkey\tsettled\tstamp\ttext`.
-pub fn parse(v: &str) -> (String, String, String) { let mut f = v.splitn(5, '\t'); let kind = f.next().unwrap_or("").to_string(); let key = f.next().unwrap_or("").to_string(); let text = f.nth(2).unwrap_or("").to_string(); (kind, key, text) }
 /// Full parse of `kind\tkey\tsettled\tstamp\ttext`, preserving `stamp` so distinct turns on the same thread get distinct deterministic IDs while replays share the same ID.
 pub fn parse_stamped(v: &str) -> (String, String, String, String) {
     let mut f = v.splitn(5, '\t');
@@ -204,9 +198,6 @@ impl Desks {
     pub fn new() -> Arc<Desks> { Arc::new(Desks::default()) }
     /// The looks of desks still connected.
     pub fn live(&self, hub: &Hub) -> Vec<(u64, Look)> { let mut m = self.looks.lock().unwrap(); m.retain(|c, _| hub.is_attached(*c)); let mut v: Vec<_> = m.iter().map(|(c, l)| (*c, l.clone())).collect(); v.sort_by_key(|(c, _)| *c); v }
-    pub fn say(&self, client: u64, thread: &str, focused: bool, at: u64) {
-        self.say_full(client, thread, focused, at, if focused { at } else { 0 }, "desktop");
-    }
     pub fn say_full(&self, client: u64, thread: &str, focused: bool, at: u64, active_at: u64, kind: &str) {
         let k = match kind { "web" | "mobile" | "desktop" => kind, _ => "desktop" };
         self.looks.lock().unwrap().insert(client, Look { thread: thread.chars().take(200).collect(), focused, at, active_at, kind: k.into() });

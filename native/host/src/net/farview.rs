@@ -4,10 +4,12 @@
 //! stands for one window on the other machine (`sub`); what those methods push to a client (plot frames, notes, sheets) is held in that client's outbox
 //! until `viewer.pull` takes it. The pulling side forwards each frame to its real client as it came, so the picture is the owner's, not drawn here.
 use crate::hub::{Conn, Hub, Out, Outbox};
+#[cfg(test)]
+use std::path::Path;
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex, OnceLock,
@@ -106,6 +108,7 @@ pub fn on_peer_connected(hub: &Arc<Hub>, link: &str) {
 }
 
 /// Number of active remote viewer subscriptions currently held on `home` for `link`.
+#[cfg(test)]
 pub fn active_count(home: &Path, link: &str) -> usize {
     subs()
         .lock()
@@ -214,7 +217,7 @@ pub async fn pull(hub: &Arc<Hub>, link: &str, p: &Value) -> Value {
     }
     let mut out = out.lock().await;
     let (mut frames, mut bytes) = (vec![], 0usize);
-    let mut take = |o: Out, frames: &mut Vec<Value>, bytes: &mut usize| match o {
+    let take = |o: Out, frames: &mut Vec<Value>, bytes: &mut usize| match o {
         Out::Value(v) => { *bytes += v.to_string().len(); frames.push(json!({"j": v})) }
         Out::Raw(b) => { *bytes += b.len(); frames.push(json!({"r": base64::engine::general_purpose::STANDARD.encode(b)})) }
         Out::Close => {}

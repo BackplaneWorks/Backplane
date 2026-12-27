@@ -263,7 +263,7 @@ pub(super) enum Permission {
     Ask(Value),
 }
 
-pub struct Parked { pub thread: String, pub tool: String, pub input: Value, pub id: Value, pub tx: oneshot::Sender<String> }
+pub struct Parked { pub thread: String, pub tx: oneshot::Sender<String> }
 
 /// How long an agent's first tool list waits for the project's folder (it is asked for once a process, and a slow disk's tools should be on it).
 const LISTED: Duration = Duration::from_secs(5);
@@ -339,7 +339,9 @@ impl Mcp {
     }
     pub fn seg(thread: &str, gen: &str) -> String { if gen.is_empty() { thread.to_string() } else { format!("{thread}.{gen}") } }
     /// The thread's endpoint without its key, and the key (sent as `Authorization: Bearer`): what a command line may carry and what it may not (F-009).
+    #[cfg(test)]
     pub fn bare_url(&self, thread: &str, gen: &str) -> String { format!("http://127.0.0.1:{}/mcp/{}", self.port, Mcp::seg(thread, gen)) }
+    #[cfg(test)]
     pub fn key(&self, thread: &str, gen: &str) -> String { mcp_key(&self.secret, &Mcp::seg(thread, gen)) }
     /// Hub.mcp_url.g
     pub fn url(&self, thread: &str, gen: &str) -> String { let seg = Mcp::seg(thread, gen); format!("http://127.0.0.1:{}/mcp/{seg}?k={}", self.port, mcp_key(&self.secret, &seg)) }

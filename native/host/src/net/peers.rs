@@ -56,10 +56,6 @@ impl Peers {
     pub fn setting(&self, key: &str) -> &str { self.settings.get(key).map(String::as_str).unwrap_or("") }
     /// Mate.off
     pub fn sync_off(&self, name: &str) -> bool { self.setting(&super::machines::sync_key(name)) == "off" }
-    /// The names (lowercased) whose sync is off here.
-    pub fn sync_off_names(&self) -> std::collections::HashSet<String> {
-        self.settings.iter().filter(|(k, v)| k.starts_with("sync.") && v.as_str() == "off").map(|(k, _)| k[5..].to_string()).collect()
-    }
     /// Far.own.how: "approved" (made by a pairing the person approved on the machine that made the code), "owner" (the
     /// person marked an existing link Mine), "no" (the person said it is not theirs), "" (a pasted invite), or "pair" /
     /// "tailnet" (links made before pairing needed a code: they stay trusted, see `verified`).
@@ -68,8 +64,6 @@ impl Peers {
     /// needed a code ("pair", "tailnet": the person's decision, so nothing already linked breaks). Nothing writes those two any
     /// more: a new link is "approved" or, from a pasted invite, unvouched ("") until the person says Mine.
     pub fn verified(&self, link: &str) -> bool { matches!(self.own_how(link), "approved" | "owner" | "pair" | "tailnet") }
-    /// A link that works but nobody has vouched for: shown as Unpaired.
-    pub fn unpaired(&self, link: &str) -> bool { !self.verified(link) && self.own_how(link) != "no" }
 }
 
 /// The shared table: replayed at start, then kept by `Observer`. A commit that lands while the replay runs is
@@ -83,6 +77,7 @@ impl PeerTable {
     pub fn new() -> Arc<PeerTable> { Arc::new(PeerTable { st: Mutex::new(State::default()) }) }
     pub fn with<R>(&self, f: impl FnOnce(&Peers) -> R) -> R { f(&self.st.lock().unwrap().peers) }
     /// The whole table from `lines` (1-based `first_seq`), for tests and small logs.
+    #[cfg(test)]
     pub fn from_lines(&self, lines: &[String], first_seq: u32) {
         let mut local = Peers::default();
         for (i, l) in lines.iter().enumerate() { fold_line(&mut local, l); local.applied = first_seq + i as u32 }

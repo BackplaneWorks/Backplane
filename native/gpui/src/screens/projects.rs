@@ -190,7 +190,6 @@ fn hint_str(data: &Value) -> &str {
         Some(h) => h,
     }
 }
-pub fn hint(data: &Value) -> String { hint_str(data).to_string() }
 
 /// The rows the hub's (filtered) sidebar has to draw under the Search field: projects and threads, Bub's section aside.
 pub fn side_rows(data: &Value) -> usize {
@@ -390,8 +389,6 @@ fn auto_open_job(job: &Value, done: &mut String) -> Option<String> {
     *done = id.to_string();
     Some(format!("{}\u{1f}{}", o["thread"].as_str().unwrap_or(""), o["project"].as_str().unwrap_or("")))
 }
-/// The clone the window goes to by itself: done, with nothing to read first (the hub's `job.open`), once per job.
-pub fn auto_open(f: &Folders, done: &mut String) -> Option<String> { auto_open_job(&f.job, done) }
 pub fn close_cmd() -> Command { Command::Action("proj-close".into(), String::new()) }
 /// Esc leaves the folder picker while it is open.
 /// Esc with the keyboard in the sidebar's Search: that field's alone (its words go, then the keyboard goes back to the message box); a form

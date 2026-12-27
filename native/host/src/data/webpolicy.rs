@@ -436,7 +436,7 @@ mod tests {
     fn every_dispatched_method_has_a_browser_policy() {
         for (source, signature) in [
             (include_str!("mod.rs"), "async fn call("),
-            (include_str!("mod.rs"), "async fn handle("),
+            (include_str!("mod.rs"), "async fn handle_for("),
             (include_str!("ext.rs"), "pub async fn call("),
             (include_str!("term.rs"), "pub async fn call("),
         ] {

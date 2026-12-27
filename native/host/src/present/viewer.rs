@@ -64,18 +64,6 @@ fn mech_back_with(m: &mut Value, c: &crate::solidcraft::catalog::Catalog, ps: &[
     if c.get(prev).is_some_and(|e| e.role == crate::solidcraft::catalog::Role::Broken) { return }
     m["back"] = json!({"value": prev, "label": stem(prev)});
 }
-/// The part on show: the one chosen (`@mech.part:<thread>`) while the listing still has it, else the default.
-/// The Mech page's picture of the project's CAD files (`viewer.mech`, and `mech.catalog` for Web and the phones): every file as a
-/// row saying what it is in words and by icon (`role`, `kind`, `icon`, `group`, `note`), the groups in the picker's order (exports and
-/// build outputs folded), and for the file on show its kind, the way down to it from its top-level assembly (`trail`), the files it
-/// links (`links`, each `ok`, `stale` or `missing`) and the designs that use it (`usedBy`). A design that does not open says so in `err`
-/// with the file and the reason. `single`: one file, so the picker has nothing to offer.
-/// A design that does not open: the way back (`back`: the file shown before it, when that one is still listed and opens).
-pub fn mech_back(m: &mut Value, root: &str, ps: &[String], prev: &str) {
-    if m["role"] != "broken" || prev.is_empty() || m["rel"] == prev || !ps.iter().any(|p| p == prev) { return }
-    let c = crate::solidcraft::catalog::scan_arc(root);
-    mech_back_with(m, &c, ps, prev);
-}
 fn mech_json_with(root: &str, sel: &str, c: &crate::solidcraft::catalog::Catalog, config: &Value, ps: &[String], chosen: &str) -> Value {
     use crate::solidcraft::catalog::{self, Role};
     let primary_raw = config.get("mech").and_then(Value::as_str).unwrap_or("");
@@ -844,6 +832,7 @@ fn boards_menu(session: &Value, sel: &str, root: &str) -> Option<Value> {
 }
 /// `view-board <path from the root>`: another of the project's boards on the Board, Schematic, 3D or Split page (its schematic is the one beside it), kept as the
 /// thread's board (`@view.board`) for the other pages and the next opening; watched as the Files tab watches a file.
+#[cfg(test)]
 pub fn board_action(st: &State, hub: &str, session: &Value, rel: &str) -> Option<ViewOut> {
     match board_action_for(st, hub, session, None, "en", rel)? {
         LayoutOut::Ok(v) => Some(v),
@@ -1094,6 +1083,7 @@ pub fn net_color_action(st: &State, hub: &str, session: &Value) -> Option<ViewOu
 
 /// `view-sheet <file>`: the schematic page (or Split's schematic pane) shows another sheet of the design (its file, absolute; "" the root sheet), watched like
 /// the root (`View.ask` with the sheet as the path; Split watches its three sources again with that sheet).
+#[cfg(test)]
 pub fn sheet_action(st: &State, hub: &str, session: &Value, file: &str) -> Option<ViewOut> {
     match sheet_action_for(st, hub, session, None, "en", file)? {
         LayoutOut::Ok(v) => Some(v),
@@ -1350,12 +1340,6 @@ pub fn zip_name(title: &str, dir: &str) -> String {
 fn down_url(thread: &str, rel: &str, folder: bool) -> String {
     if thread.is_empty() || crate::files::ops::zip_within(rel) { return String::new() }
     format!("/files/{}?thread={}&path={}", if folder { "zip" } else { "get" }, pct(thread, false), pct(rel, true))
-}
-/// The listing of a folder as Files.rows: folders first, then files, each row the view action it takes. `Err` is the words the page shows instead.
-pub fn file_rows(root: &str, thread: &str, dir: &str) -> Result<Vec<Value>, String> {
-    if root.is_empty() { return Err("This thread has no project folder.".into()) }
-    let text = crate::files::dir::list(std::path::Path::new(root), dir).map_err(|e| e.to_string())?;
-    Ok(rows_of(&text, thread, dir))
 }
 /// A project file as a search result row: as the listing draws it, its folder in place of its size (files.tree `find`).
 pub(crate) fn found_row(thread: &str, rel: &str) -> Value {
@@ -2604,7 +2588,7 @@ pub enum LayoutOut {
 /// A token is applied at most once per session (a client), only while it is its thread's newest show (a newer show supersedes it) and for
 /// `TOKEN_LIFE` after it was issued; several sessions on a thread may each apply one broadcast once. The table is bounded.
 #[derive(Clone, Debug, PartialEq)]
-pub enum ShowOutcome { Pending, Applied, Refused(String) }
+pub enum ShowOutcome { Applied, Refused(String) }
 struct ShowRec { thread: String, kind: String, path: String, issued: std::time::Instant, applied_by: std::collections::HashSet<u64>, outcomes: std::collections::HashMap<u64, ShowOutcome>, resolved: std::collections::HashMap<u64, (String, String)> }
 struct Shows { next: u64, recs: std::collections::BTreeMap<u64, ShowRec>, newest: std::collections::HashMap<String, u64> }
 /// How long a pushed show can still be applied.
@@ -2763,6 +2747,7 @@ pub fn show_want(kind: &str, shown: &str, root: &str, d: &ShowDefaults) -> ShowW
 /// Two paths name the same file as the hub compares them: the same text in one separator shape, and on Windows without regard to case (the project's own file
 /// comes from the platform's `Path::join`, a path an agent names or the viewer draws may come with `/`). (From #1473, the agent-show lane's.)
 fn path_eq(a: &str, b: &str) -> bool { crate::files::threadpath::path_eq(&a.replace('\\', "/"), &b.replace('\\', "/")) }
+#[cfg(test)]
 pub fn show_settled(want: &ShowWant, report: &Value, d: &ShowDefaults) -> bool { show_settled_with(want, report, d, None) }
 /// `show_settled`, with the board and schematic the session resolved a Split show to (else the board asked and its sibling).
 pub fn show_settled_with(want: &ShowWant, report: &Value, d: &ShowDefaults, resolved: Option<&(String, String)>) -> bool {
@@ -4533,10 +4518,6 @@ pub fn viewer_show_action(
     Some(LayoutOut::Ok(commit_layout(st, hub, session, sel, &root, &single, false, client_id.unwrap_or(0))))
 }
 
-/// Choose the surface for this connection and the document the frame would open.
-pub fn surface(st: &State, viewer: &Value, params: &Value, thread: &str) -> Value {
-    surface_with_session(st, viewer, params, &params["session"], thread)
-}
 pub fn surface_with_session(st: &State, viewer: &Value, params: &Value, session: &Value, thread: &str) -> Value {
     use super::design_mode::*;
     let page = s(viewer, "open");

@@ -53,6 +53,7 @@ pub fn fallback<'a>(good: &'a [String], bad: &[String], not: &str, exists: &dyn 
 }
 
 /// `hist` already holds the failure that just happened.
+#[cfg(test)]
 pub fn next(t: &Tuning, hist: &[Fail], end: &End, build: &str, mode: Mode, good: &[String], bad: &[String], exists: &dyn Fn(&str) -> bool, now: u64) -> Next {
     next_on(t, hist, end, build, mode, good, bad, exists, now, None)
 }

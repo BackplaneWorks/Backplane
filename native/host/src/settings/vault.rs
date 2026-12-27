@@ -43,7 +43,7 @@ fn which(cmd: &str) -> bool {
 
 /// Runs a key-store command (5 s), the input on its stdin. (ok, stdout).
 fn sh(cmd: &str, args: &[&str], input: Option<&str>) -> (bool, String) {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     let Ok(mut c) = crate::proc::std_cmd(crate::proc::Kind::Local, cmd).args(args).stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return (false, String::new()) };
     if let (Some(i), Some(mut s)) = (input, c.stdin.take()) { let _ = s.write_all(i.as_bytes()); }
     let mut out = c.stdout.take();

@@ -66,6 +66,7 @@ pub fn live_conflict(f: &LiveFold, folder: &Path) -> Option<String> {
     None
 }
 /// Read the tail of the live log (at most `cap` bytes from the end, whole lines only). Err: missing, unreadable, or a tail with no whole line: the check then REFUSES.
+#[cfg(test)]
 pub fn read_tail(path: &Path, cap: u64) -> Result<Vec<String>, String> { read_tail_whole(path, cap).map(|(l, _)| l) }
 /// The tail and whether it is the whole file.
 pub fn read_tail_whole(path: &Path, cap: u64) -> Result<(Vec<String>, bool), String> {

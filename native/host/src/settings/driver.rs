@@ -241,7 +241,7 @@ fn wait_all(w: &World, profiles: &[Value], from: &str, cur_id: &str, cur_epoch: 
 }
 /// What a restart does first: where the request goes on. Never a login this request ran out on, never a target before this one in the chain.
 pub fn next(w: &World) -> Next {
-    let (th, at) = (w.thread.as_str(), w.now);
+    let (_th, at) = (w.thread.as_str(), w.now);
     let get = |k: &str| w.get(k);
     let from = fb::Target { provider: w.provider.clone(), model: w.model.clone() };
     let (profiles, tried) = (w.inventory(), w.tried());

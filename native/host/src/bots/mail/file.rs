@@ -32,6 +32,7 @@ impl Names {
 /// Mail.subject
 pub fn subject(launch: bool, n: &Names, o: &Origin, to: &str) -> String { if launch { format!("Launch: {}", n.of(&o.from)) } else { format!("{} ↔ {}", n.of(&o.from), n.of(to)) } }
 /// Mail.or
+#[cfg(test)]
 fn or(a: String, b: String) -> String { if a.is_empty() { b } else { a } }
 
 impl World {
@@ -42,10 +43,6 @@ impl World {
 }
 
 impl Bots {
-    pub(crate) async fn names_for(&self, w: &World) -> Names {
-        let m = self.hub.model().await;
-        Names { bots: w.bots.values().filter(|b| !b.deleted).map(|b| (b.id.clone(), b.name.clone())).collect(), threads: m.threads.iter().map(|(k, t)| (k.clone(), t.title.clone())).collect() }
-    }
     /// O(1) variant of `names_for`: looks up only the thread titles referenced by `addrs` instead of cloning every thread in the hub.
     async fn names_for_addrs(&self, bots: std::collections::HashMap<String, String>, addrs: &[&str]) -> Names {
         let tids: Vec<&str> = addrs.iter().filter_map(|a| a.strip_prefix("thread:")).collect();
@@ -59,6 +56,7 @@ impl Bots {
         };
         Names { bots, threads }
     }
+    #[cfg(test)]
     pub(crate) async fn project_of(&self, w: &World, addr: &str) -> String {
         let th = if let Some(id) = addr.strip_prefix("thread:") { id.to_string() } else if let Some(id) = addr.strip_prefix("bot:") { w.bot(id).map(|b| b.thread.clone()).unwrap_or_default() } else { return String::new() };
         self.hub.model().await.threads.get(&th).map(|t| t.project.clone()).unwrap_or_default()
@@ -191,12 +189,12 @@ impl Bots {
         vec![json!({"$":"SettingSet","key":format!("owner.mail.id.{}", m.id),"value":key,"at":m.at}), json!({"$":"SettingSet","key":format!("owner.mail.local.{key}"),"value":r,"at":m.at}),
             json!({"$":"SettingSet","key":format!("owner.mail.pending.{key}"),"value":r,"at":m.at})]
     }
-    /// Mail.file: file a mail from `o` to `to`. Ok(false) when the id was filed already.
-    pub async fn file_mail(&self, w: &World, now: u64, o: &Origin, to: &str, text: &str, msg: &str) -> Result<bool, String> { self.file_operational(w, now, o, to, text, msg, "", vec![]).await }
     /// Operational.mail: `want`: "fyi", "act", or "" for the kind's own; `after`: the producer's acknowledgements, committed with the header (alone when the header is there already)
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub async fn file_operational(&self, w: &World, now: u64, o: &Origin, to: &str, text: &str, msg: &str, want: &str, after: Vec<Value>) -> Result<bool, String> { self.file_in(w, now, o, to, text, msg, want, after, "").await }
     /// `conv`: the conversation it joins, "" for Mail.route's
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub async fn file_in(&self, w: &World, now: u64, o: &Origin, to: &str, text: &str, msg: &str, want: &str, after: Vec<Value>, conv: &str) -> Result<bool, String> {
         if w.mail.has(msg) { if !after.is_empty() { self.hub.commit_many(&after).await.map_err(|e| format!("{e:#}"))?; } return Ok(false) }
@@ -212,22 +210,13 @@ impl Bots {
         let mail = Hdr { id: msg.into(), conv: conv_id, from: o.from.clone(), to: to.into(), kind: o.kind.clone(), r#ref: o.r#ref.clone(), want: super::want(&o.kind, want, &super::flags(o, text)), head: super::head(text), size: super::bytes(text), at: now };
         self.file_body_with(w, Body { conv, mail, text: text.into() }, None, after).await
     }
-    /// Mail.room.file: the one mail a room post makes (the room's conversation is new in the body, whatever the box has)
-    pub async fn file_room_mail(&self, w: &World, now: u64, from: &str, room: &str, text: &str, msg: &str, parts: Vec<String>, subject: &str) -> Result<bool, String> {
-        let o = Origin::new(from, "room", room); let to = format!("room:{room}"); let conv = super::route(&o, &to);
-        let c = Conv { id: conv.clone(), subject: subject.into(), kind: super::conv_mail_kind(&conv, "room"), parts, project: String::new(), tags: vec![], made: now, last: now, n: 0 };
-        let mail = Hdr { id: msg.into(), conv, from: from.into(), to, kind: "room".into(), r#ref: room.into(), want: "fyi".into(), head: super::head(text), size: super::bytes(text), at: now };
-        let body = Body { conv: c, mail, text: text.into() };
-        // with the mailroom off the post's own RoomPosted already put its header in the box (MailRoom.post), so `has` is no sign it was filed: the uberbot in a room hears it only through this filing, and Box.mail ignores the repeat
-        if w.setting("mail.on", "off") == "on" { self.file_body(w, body).await } else { self.file_new(w, body, None, vec![]).await }
-    }
-    /// Mail.file.body + MailJob.append: the journal first, then ConvSet (a new conversation), MailPosted and the owner ticket, in one commit
-    pub async fn file_body(&self, w: &World, body: Body) -> Result<bool, String> { self.file_body_with(w, body, None, vec![]).await }
     /// `extra`: the changes that replace Owner.track's (an imported owner mail brings its own ticket and receipt); `after`: Operational.after's, last in the commit
+    #[cfg(test)]
     pub async fn file_body_with(&self, w: &World, body: Body, extra: Option<Vec<Value>>, after: Vec<Value>) -> Result<bool, String> {
         if w.mail.has(&body.mail.id) { return Ok(false) }
         self.file_new(w, body, extra, after).await
     }
+    #[cfg(test)]
     async fn file_new(&self, w: &World, body: Body, extra: Option<Vec<Value>>, after: Vec<Value>) -> Result<bool, String> {
         let home = self.hub.cfg.home.clone(); let b2 = body.clone();
         if let Err(e) = tokio::task::spawn_blocking(move || store::append(&home, &b2)).await.map_err(|e| e.to_string())? {
@@ -244,6 +233,7 @@ impl Bots {
         Ok(true)
     }
     /// Owner.track: mail addressed to the uberbot's triage is recorded as a ticket (journal coordinates and header only, never the text)
+    #[cfg(test)]
     async fn owner_track(&self, w: &World, b: &Body) -> Vec<Value> {
         let ub = w.uber_bot();
         if !w.triage_owner(&ub) { return vec![] }

@@ -153,7 +153,6 @@ impl Presenter for Echo {
     fn wants_log(&self) -> bool { false }
     fn fold<'a>(&'a self, _: &'a Value) -> Fut<'a, ()> { Box::pin(async { Ok(()) }) }
     fn view<'a>(&'a self, p: &'a Value) -> Fut<'a, Value> { let v = p["liveParas"].clone(); Box::pin(async move { Ok(json!({"remoteReady":true,"shown":{"paras":v},"session":{},"cmds":[]})) }) }
-    fn ping(&self) -> Fut<'_, ()> { Box::pin(async { Ok(()) }) }
 }
 type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 struct Desk { ws: Ws, greeting: Value, view: String, id: u64, asks: bool, shown: Value, notices: usize }

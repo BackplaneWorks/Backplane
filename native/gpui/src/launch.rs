@@ -57,7 +57,7 @@ pub fn has_data(home: &Path) -> bool { home.join("events.jsonl").is_file() }
 /// The home of the local hub used before, when `home` is empty and that one holds data: a new hub there would look like lost data.
 pub fn expected_elsewhere(home: &Path, list: &[crate::hubs::Hub]) -> Option<PathBuf> {
     let tf = list.iter().find(|h| h.is_local())?.token_file.as_str();
-    let prev = Path::new(tf).parent().filter(|p| !tf.is_empty())?;
+    let prev = Path::new(tf).parent().filter(|_p| !tf.is_empty())?;
     (prev != home && !has_data(home) && has_data(prev)).then(|| prev.to_path_buf())
 }
 

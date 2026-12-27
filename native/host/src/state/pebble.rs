@@ -1601,27 +1601,7 @@ impl PebbleIndex {
 
     // ---- O(1) secondary lookup queries ----
 
-    /// Non-deleted, non-run-hidden thread activities `>= min_activity`, stopping immediately once
-    /// `by_activity` falls below `min_activity` (O(recent) instead of O(all threads)).
-    pub fn recent_activity_since(&self, min_activity: u64) -> impl Iterator<Item = u64> + '_ {
-        self.by_activity
-            .iter()
-            .take_while(move |(Reverse(ord), _)| *ord >= min_activity)
-            .filter_map(move |&(_, slot_id)| {
-                self.slots[slot_id as usize]
-                    .as_ref()
-                    .map(|s| s.activity)
-                    .filter(|&a| a >= min_activity)
-            })
-    }
 
-    /// Non-deleted, non-run-hidden thread `settled_at` timestamps `>= min_settled` (O(recently settled)).
-    pub fn recent_settled_since(&self, min_settled: u64) -> impl Iterator<Item = u64> + '_ {
-        self.by_settled_at
-            .iter()
-            .take_while(move |(Reverse(sat), _)| *sat >= min_settled)
-            .map(|&(Reverse(sat), _)| sat)
-    }
 
     /// Smallest `settled_at` in `[lo_inclusive, hi_exclusive)` in O(log N) via `by_settled_at` range query.
     #[inline]
@@ -1669,10 +1649,6 @@ impl PebbleIndex {
         !self.open_asks_by_thread.is_empty() && self.open_asks_by_thread.contains_key(thread)
     }
 
-    #[inline]
-    pub fn open_ask_count(&self, thread: &str) -> usize {
-        self.open_asks_by_thread.get(thread).copied().unwrap_or(0)
-    }
 
     pub fn open_ask_threads(&self) -> impl Iterator<Item = &str> {
         self.open_asks_by_thread.keys().map(String::as_str)
@@ -1695,11 +1671,6 @@ impl PebbleIndex {
     #[inline]
     pub fn has_any_task(&self, parent: &str) -> bool {
         self.tasks_by_parent.get(parent).map_or(false, |(tot, _)| *tot > 0)
-    }
-
-    #[inline]
-    pub fn has_any_active_task(&self) -> bool {
-        !self.active_task_ids_by_parent.is_empty()
     }
 
     #[inline]
@@ -1920,7 +1891,6 @@ impl PebbleIndex {
     }
 
     #[inline] pub fn sidebar_wait(&self, key: &str) -> Option<&str> { self.sidebar_wait.get(key).map(String::as_str) }
-    #[inline] pub fn sidebar_wait_is_empty(&self) -> bool { self.sidebar_wait.is_empty() }
     #[inline] pub fn sidebar_pin(&self, key: &str) -> u64 { if self.sidebar_pin.is_empty() { 0 } else { self.sidebar_pin.get(key).copied().unwrap_or(0) } }
     #[inline] pub fn sidebar_archived(&self, key: &str) -> u64 { if self.sidebar_archived.is_empty() { 0 } else { self.sidebar_archived.get(key).copied().unwrap_or(0) } }
     #[inline] pub fn sidebar_visit(&self, key: &str) -> u64 { if self.sidebar_visit.is_empty() { 0 } else { self.sidebar_visit.get(key).copied().unwrap_or(0) } }
@@ -1940,23 +1910,13 @@ impl PebbleIndex {
     }
 
     #[inline]
-    pub fn has_any_task_parent(&self) -> bool { !self.task_parents_by_child.is_empty() }
-    #[inline]
-    pub fn has_any_auth_wait(&self) -> bool { !self.auth_wait.is_empty() }
-    #[inline]
     pub fn has_any_autosettle_unread(&self) -> bool { !self.autosettle_unread.is_empty() }
-    #[inline]
-    pub fn has_any_order_wait(&self) -> bool { !self.order_wait.is_empty() }
     #[inline]
     pub fn has_any_provider_resume(&self) -> bool { !self.provider_resume.is_empty() }
     #[inline]
     pub fn provider_resume_threads(&self) -> impl Iterator<Item = &String> { self.provider_resume.iter() }
     #[inline]
     pub fn has_any_pagehost(&self) -> bool { !self.pagehost.is_empty() }
-    #[inline]
-    pub fn has_any_active_bg(&self) -> bool { !self.active_bg.is_empty() }
-    #[inline]
-    pub fn has_any_active_watch(&self) -> bool { !self.active_watch.is_empty() }
     #[inline]
     pub fn has_auth_wait(&self, thread: &str) -> bool { !self.auth_wait.is_empty() && self.auth_wait.contains(thread) }
     #[inline]
@@ -2061,8 +2021,6 @@ impl PebbleIndex {
     #[inline]
     pub fn looked_at(&self, thread: &str) -> u64 { if self.looked_at.is_empty() { 0 } else { self.looked_at.get(thread).copied().unwrap_or(0) } }
     #[inline]
-    pub fn read_at(&self, thread: &str) -> u64 { if self.read_at.is_empty() { 0 } else { self.read_at.get(thread).copied().unwrap_or(0) } }
-    #[inline]
     pub fn looked_since(&self) -> u64 { self.looked_since }
     #[inline]
     pub fn summary(&self, id: &str) -> Option<&str> { self.summaries.get(id).map(String::as_str) }
@@ -2087,6 +2045,7 @@ impl PebbleIndex {
 
     // ---- O(1) reference resolution (refs_in / refs_plain / give_hits) ----
 
+    #[cfg(test)]
     #[inline]
     pub fn slug_count(&self, s: &str) -> usize {
         self.slug_to_slots.get(s).map_or(0, Vec::len)
@@ -2421,36 +2380,6 @@ impl PebbleIndex {
         self.id_to_slot.len()
     }
 
-    /// O(W) `/give` reference resolution backed by `PebbleIndex` (zero full-table scan).
-    pub fn give_hits(&self, text: &str) -> Vec<(char, String, String)> {
-        let mut out: Vec<(char, String, String)> = Vec::new();
-        for raw in text.split(|c: char| c.is_whitespace()) {
-            let mut w = raw.trim_start_matches(|c| matches!(c, '(' | '[' | '"' | '\'' | '`'));
-            loop {
-                let trimmed = w.trim_end_matches(|c| matches!(c, '.' | ',' | ':' | ';' | '!' | '?' | ')' | '"' | '\'' | '`'));
-                if trimmed.len() < w.len() { w = trimmed; continue }
-                if w.ends_with(']') && w.bytes().filter(|&b| b == b']').count() > w.bytes().filter(|&b| b == b'[').count() {
-                    w = &w[..w.len() - 1]; continue
-                }
-                break;
-            }
-            if w.len() <= 1 { continue }
-            let sig = w.chars().next().unwrap();
-            let rest = w[1..].to_ascii_lowercase();
-            let hit: Option<(&str, &str)> = match sig {
-                '>' => self.resolve_thread_ref(&rest).map(|t| (t.id.as_str(), t.title.as_str())),
-                '%' => self.resolve_project_ref(&rest).map(|p| (p.id.as_str(), p.title.as_str())),
-                '@' => self.resolve_bot_ref(&rest).map(|b| (b.id.as_str(), b.name.as_str())),
-                _ => None,
-            };
-            if let Some((id, name)) = hit {
-                if !out.iter().any(|h| h.0 == sig && h.1 == id) {
-                    out.push((sig, id.to_string(), name.to_string()));
-                }
-            }
-        }
-        out
-    }
 }
 
 #[cfg(test)]

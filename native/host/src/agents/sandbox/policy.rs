@@ -23,6 +23,7 @@ impl Profile {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Policy { pub profile: Profile, pub net: bool, pub rw: Vec<PathBuf>, pub ro: Vec<PathBuf>, pub profile_from_project: bool, pub net_from_project: bool }
 impl Policy {
+    #[cfg(test)]
     pub fn off() -> Policy { Policy { profile: Profile::Off, net: true, rw: vec![], ro: vec![], profile_from_project: false, net_from_project: false } }
 }
 

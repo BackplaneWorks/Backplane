@@ -7,9 +7,6 @@ use super::lines::{hub_id, n, s, Cx, Fx};
 const TOOL_TIMEOUT_SEC: u64 = 86_400;
 
 fn setting(k: String, v: String, at: u64) -> Value { json!({"$":"SettingSet","key":k,"value":v,"at":at}) }
-/// Codex.sandbox: flags for fresh `codex exec` (`-s <mode>`) or `codex exec resume` (`-c sandbox_mode=<mode>`).
-/// `codex exec resume` rejects `-s`/`--sandbox` (exit 2), while `--dangerously-bypass-approvals-and-sandbox` and `-c` work on both.
-pub fn sandbox(runtime: &str) -> Vec<String> { sandbox_for(runtime, false) }
 pub fn sandbox_for(runtime: &str, resume: bool) -> Vec<String> {
     match (runtime, resume) {
         ("full-access" | "", _) => vec!["--dangerously-bypass-approvals-and-sandbox".into()],
@@ -19,7 +16,7 @@ pub fn sandbox_for(runtime: &str, resume: bool) -> Vec<String> {
         (_, true) => vec!["-c".into(), "sandbox_mode=workspace-write".into()],
     }
 }
-pub struct ArgsIn<'a> { pub model: &'a str, pub session: &'a str, pub runtime: &'a str, pub effort: &'a str, pub think: bool, pub images: &'a [String], pub mcp_url: &'a str, pub pcbparts: &'a str, pub prompt: &'a str, pub text: &'a str, /** the list's servers (mcpx gen::codex) */ pub extra: &'a [String] }
+pub struct ArgsIn<'a> { pub model: &'a str, pub session: &'a str, pub runtime: &'a str, pub effort: &'a str, pub think: bool, pub images: &'a [String], pub mcp_url: &'a str, pub pcbparts: &'a str, pub prompt: &'a str, /** the list's servers (mcpx gen::codex) */ pub extra: &'a [String] }
 /// The env var the Codex process carries the thread's MCP key in.
 pub const BEARER_VAR: &str = "BACKPLANE_MCP_BEARER_TOKEN";
 /// `url?k=KEY` as (`url`, `KEY`); no key: (url, "").
@@ -272,9 +269,6 @@ fn ride_show_entries(xs: &[(String, String, Wake)]) -> String {
 pub fn ride_read(v: &str) -> Vec<(String, String)> {
     ride_entries(v).into_iter().map(|(i, t, _)| (i, t)).collect()
 }
-pub fn ride_show(xs: &[(String, String)]) -> String {
-    if xs.is_empty() { String::new() } else { Value::Array(xs.iter().map(|(i, t)| json!({"id":i,"text":t})).collect()).to_string() }
-}
 /// Whether the waiting ride carries at least one wake-worthy entry (not solely quiet context notes like `told:` or `ride_note`).
 pub fn ride_wakes(v: &str) -> bool { ride_entries(v).iter().any(|(_, _, wake)| *wake != Wake::Quiet) }
 /// A deliberate Stop leaves pending room posts for the next real turn. Other wakes keep their usual priority.
@@ -346,14 +340,14 @@ mod tests {
     fn ev(l: &str) -> Value { serde_json::from_str(l).unwrap() }
     #[test] fn codex_argv_has_no_mcp_key_but_its_env_does() {
         let canary = "CANARY0123456789abcdef"; let url = format!("http://127.0.0.1:9/mcp/t1.2?k={canary}");
-        let a = ArgsIn { model: "m", session: "", runtime: "auto", effort: "", think: false, images: &[], mcp_url: &url, pcbparts: "https://p", prompt: "P", text: "hi", extra: &[] };
+        let a = ArgsIn { model: "m", session: "", runtime: "auto", effort: "", think: false, images: &[], mcp_url: &url, pcbparts: "https://p", prompt: "P", extra: &[] };
         let v = args_with_profile(&a, "bp-1"); assert!(!v.iter().any(|x| x.contains(canary) || x.contains("?k=")), "{v:?}");
         let toml = profile_toml(&a); assert!(!toml.contains(canary) && !toml.contains("?k="), "{toml}");
         assert!(toml.contains("mcp_servers.backplane.url = \"http://127.0.0.1:9/mcp/t1.2\"") && toml.contains(&format!("mcp_servers.backplane.bearer_token_env_var = \"{BEARER_VAR}\"")), "{toml}");
         assert_eq!(bearer_env(&url), vec![(BEARER_VAR.to_string(), canary.to_string())]); assert!(bearer_env("http://u").is_empty());
     }
     #[test] fn resume_never_passes_short_sandbox_flag_and_preserves_sandbox_mode() {
-        let base = ArgsIn { model: "m", session: "S", runtime: "auto-accept-edits", effort: "high", think: false, images: &[], mcp_url: "http://u", pcbparts: "", prompt: "P", text: "follow up", extra: &[] };
+        let base = ArgsIn { model: "m", session: "S", runtime: "auto-accept-edits", effort: "high", think: false, images: &[], mcp_url: "http://u", pcbparts: "", prompt: "P", extra: &[] };
         let cases: &[(&str, &[&str], &[&str])] = &[
             ("auto-accept-edits", &["-s", "workspace-write"], &["-c", "sandbox_mode=workspace-write"]),
             ("auto", &["-s", "workspace-write"], &["-c", "sandbox_mode=workspace-write"]),

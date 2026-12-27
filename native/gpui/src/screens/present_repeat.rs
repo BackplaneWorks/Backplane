@@ -49,7 +49,7 @@ mod tests {
                     is(&format!("{on}, the refreshes after fast inputs"), screen.refresh(20, false), repeated(20));
                     cx.background_executor().timer(Duration::from_millis(1100)).await;
                     is(&format!("{on}, a second after fast inputs"), screen.refresh(20, false), 0);
-                    let mut change = |cx: &mut AsyncApp| window.update(cx, |_, _, cx| cx.notify()).unwrap();
+                    let change = |cx: &mut AsyncApp| window.update(cx, |_, _, cx| cx.notify()).unwrap();
                     // the last picture is lost, and nothing changes after it
                     screen.set_failing(true);
                     change(cx);

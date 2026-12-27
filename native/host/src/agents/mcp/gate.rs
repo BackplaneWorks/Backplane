@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 pub(super) struct Caller<'a> {
+    #[cfg_attr(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))), allow(dead_code))]
     pub server: &'a Mcp,
     pub ag: &'a Arc<Agents>,
     pub thread: &'a str,
@@ -16,6 +17,7 @@ pub(super) struct Caller<'a> {
 #[derive(Default)]
 pub(super) struct Budget {
     pub calls: usize,
+    #[cfg_attr(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))), allow(dead_code))]
     pub bytes: usize,
 }
 
@@ -218,6 +220,7 @@ impl Caller<'_> {
         }
     }
 
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
     pub async fn nested(
         &self,
         name: &str,

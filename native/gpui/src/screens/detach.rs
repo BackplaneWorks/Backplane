@@ -38,6 +38,7 @@ pub struct Detach {
     /// the window's title last set (set again only when the thread's changes)
     title: String,
     /// the main window's title last set (main_title), set again only when it changes
+    #[cfg_attr(target_os = "linux", allow(dead_code))] // drawn on macOS and Windows (ui.rs)
     pub main_title: String,
     /// the saved window put back once, at the first picture after start
     pub restored: bool,
@@ -85,7 +86,7 @@ pub fn note_main(window: &Window) { if let Some(t) = top_of(window) { MAIN_TOP.s
 /// What the e2e uses to close the viewer's window the way a person does (script.rs `{"viewer_window":"wm-close"}`).
 #[cfg(target_os = "linux")]
 pub fn wm_close(xid: u64) -> bool {
-    use x11rb::{connection::Connection, protocol::xproto::*, wrapper::ConnectionExt as _};
+    use x11rb::{protocol::xproto::*, wrapper::ConnectionExt as _};
     let Ok((c, _)) = x11rb::rust_connection::RustConnection::connect(None) else { return false };
     let atom = |n: &str| c.intern_atom(false, n.as_bytes()).ok().and_then(|r| r.reply().ok()).map(|r| r.atom);
     let (Some(proto), Some(del)) = (atom("WM_PROTOCOLS"), atom("WM_DELETE_WINDOW")) else { return false }; // i18n-ok: X11 atom names

@@ -2,7 +2,7 @@
 //! of the language, and the part of the line that changed against the line it replaced), whether it is staged, which hunk it is in and
 //! what may be done to that hunk, and which comments sit on it. A client lays the rows out (one column or two) and draws them; it does
 //! not read a diff, compare words or know a language. Pure: the git calls are in files/hunks.rs.
-use super::hunks::{self, FileDiff, Parsed, Scope};
+use super::hunks::{self, Parsed, Scope};
 use super::kicad::review as rv;
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};

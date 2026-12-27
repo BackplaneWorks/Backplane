@@ -7,6 +7,7 @@
 use std::path::PathBuf;
 
 /// One argument as CommandLineToArgvW reads it back: quoted when it holds a space, a tab or a quote or is empty; backslashes doubled only before a quote.
+#[cfg(any(windows, test))]
 pub fn quote_arg(a: &str) -> String {
     if !a.is_empty() && !a.chars().any(|c| matches!(c, ' ' | '\t' | '"')) { return a.to_string() }
     let mut out = String::from("\""); let mut slashes = 0usize;
@@ -15,8 +16,10 @@ pub fn quote_arg(a: &str) -> String {
     }
     out.extend(std::iter::repeat('\\').take(slashes * 2)); out.push('"'); out
 }
+#[cfg(any(windows, test))]
 pub fn command_line(cmd: &[String]) -> String { cmd.iter().map(|a| quote_arg(a)).collect::<Vec<_>>().join(" ") }
 /// The label a writable folder gets: Low integrity, no write up, inherited by the files and folders in it.
+#[cfg(any(windows, test))]
 pub const LOW_LABEL_SDDL: &str = "S:(ML;OICI;NW;;;LW)";
 
 #[cfg(not(windows))]

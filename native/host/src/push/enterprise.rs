@@ -62,11 +62,6 @@ pub fn detailed_outcome(code: u16, body: &str) -> (u64, u64, Option<String>, Vec
     }
 }
 
-/// What the gateway's answer means: how many phones it reached, and why none was (None when the person simply has no phone registered there or unmuted).
-pub fn outcome(code: u16, body: &str) -> (u64, Option<String>) {
-    let (sent, _failed, reason, _results) = detailed_outcome(code, body);
-    if sent > 0 { (sent, None) } else { (0, reason) }
-}
 
 fn post(home: &Path, url: &str, token: &str, body: &str) -> Result<(u16, String), String> {
     bearer_post(home, &format!("{url}/v1/push/send"), token, body)
@@ -113,7 +108,7 @@ pub async fn send(hub: &Arc<Hub>, url: &str, token: &str, f: &Frame, through: bo
 mod tests {
     use super::*;
     use crate::{hub::Cfg, presenter::Canned};
-    use std::io::{Read, Write as _};
+    use std::io::Read;
 
     async fn hub(tag: &str) -> crate::hub::TestHub {
         let dir = crate::plat::tmp::dir(&format!("ent-push-{tag}"));

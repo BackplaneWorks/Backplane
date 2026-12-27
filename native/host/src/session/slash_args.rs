@@ -10,6 +10,7 @@ pub enum Kind {
     Target,
     Word,
     GreedyText,
+    #[cfg_attr(not(test), allow(dead_code))]
     Choices(&'static [&'static str]),
 }
 use Kind::*;

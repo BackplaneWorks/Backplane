@@ -224,6 +224,7 @@ pub fn select(p: &Profile, kind: &str, o: &Opts) -> Vec<Sel> {
 }
 pub fn select_assembly(p: &Profile, service: &str, o: &Opts) -> Vec<Sel> { p.assembly.get(service).map(|s| select_in(s, o)).unwrap_or_default() }
 /// One selected value by key (the free one, else the extra one).
+#[cfg(test)]
 pub fn get<'a>(sel: &'a [Sel], key: &str) -> Option<&'a Limit> { sel.iter().find(|s| s.key == key).and_then(|s| s.free.as_ref().or(s.extra.as_ref())) }
 pub fn free_num(sel: &[Sel], key: &str) -> Option<f64> { sel.iter().find(|s| s.key == key).and_then(|s| s.free.as_ref()).and_then(Limit::num) }
 

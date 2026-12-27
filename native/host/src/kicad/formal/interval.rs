@@ -14,8 +14,6 @@ impl I {
     pub fn new(lo: Z, hi: Z) -> I { I { lo, hi } }
     /// Lean `I.point`.
     pub fn point(c: Z) -> I { I { lo: c, hi: c } }
-    /// Lean `I.Mem`.
-    pub fn has(&self, x: Z) -> bool { self.lo <= x && x <= self.hi }
     /// Lean `I.add`; sound by `I.mem_add`.
     pub fn add(self, b: I) -> I { I { lo: self.lo + b.lo, hi: self.hi + b.hi } }
     /// Lean `I.neg`; sound by `I.mem_neg`.
@@ -56,18 +54,6 @@ impl Expr {
             Expr::Mul(a, b) => a.ieval(env)?.mul(b.ieval(env)?),
             Expr::Div(a, b) => return a.ieval(env)?.div(b.ieval(env)?),
         })
-    }
-    /// Lean `Expr.eval` (exact; `Div` is floor division by a positive value, 0 for a zero divisor as in Lean).
-    pub fn eval(&self, env: &dyn Fn(usize) -> Z) -> Z {
-        match self {
-            Expr::Const(c) => *c,
-            Expr::Var(i) => env(*i),
-            Expr::Add(a, b) => a.eval(env) + b.eval(env),
-            Expr::Sub(a, b) => a.eval(env) - b.eval(env),
-            Expr::Neg(a) => -a.eval(env),
-            Expr::Mul(a, b) => a.eval(env) * b.eval(env),
-            Expr::Div(a, b) => { let d = b.eval(env); if d == 0 { 0 } else { a.eval(env).div_euclid(d) } }
-        }
     }
 }
 

@@ -7,7 +7,8 @@
 //! the panel in device pixels (a draft while it moves). Nothing repaints while idle.
 use gpui::{prelude::*, *};
 use crate::i18n::{t, tf, trs};
-use super::raster::{self, render};
+use super::raster;
+#[cfg(test)] use super::raster::render;
 #[path = "../../../host/crates/bp-kicad-core/src/unfold.rs"] #[allow(dead_code)] mod unfold;
 use std::sync::{atomic::{AtomicU64, Ordering}, Arc, Condvar, Mutex};
 
@@ -69,6 +70,7 @@ impl<'a> Varints<'a> {
 }
 
 /// Mesh from the frame's `n` and `mesh` bytes. Errors when the bytes are not exactly `n` triangles. Coordinates wrap like the encoder's U32 deltas.
+#[cfg(test)]
 pub fn decode_mesh(n: usize, bytes: &[u8]) -> Result<Mesh, String> { decode_mesh_faces(n, bytes, &[]) }
 /// A frame's `faces` (runs: how many triangles in a row are of one B-rep face, varints) as each triangle's face; None when they are not
 /// exactly `n` triangles (then normals are creased by angle).
@@ -104,10 +106,6 @@ pub fn decode_mesh_faces(n: usize, bytes: &[u8], runs: &[u8]) -> Result<Mesh, St
     Ok(Mesh { tris, normals, colors, center, radius: radius.max(1e-3), groups: Vec::new(), refs: Vec::new(), without: LeftOut::Nothing })
 }
 
-/// A part frame's model placed at each of its instances, in the page's axes (mm, the wire's y turned up, as `decode_mesh`). `at` is 12
-/// little-endian f32 an instance: the row-major 3 x 4 affine from the model's integer coordinates to the board model's. Errors when the
-/// bytes are not exactly `n` triangles or `at` is not whole instances.
-pub fn decode_part(n: usize, bytes: &[u8], at: &[u8]) -> Result<Mesh, String> { decode_part_faces(n, bytes, at, &[]) }
 /// Check whether the 3x3 linear part of an instance placement is a non-degenerate uniform-scale
 /// rotation/reflection (preserves triangle angles so local smooth normals transform exactly via the cofactor matrix).
 fn instance_normal_cofactor(a: &[f32; 12]) -> Option<[[f32; 3]; 3]> {
@@ -289,9 +287,11 @@ pub fn fade_at(ms: f32) -> f32 { if !ms.is_finite() { 1.0 } else { (ms / FADE_MS
 /* i18n-ok: drawn through trs */ pub fn progress(done: u32, of: u32) -> String { if of == 0 || done >= of { String::new() } else { format!("parts {done}/{of}") } }
 
 // ---- the frame: a minimal CBOR map reader (text keys, or the wire dictionary's integer keys; byte strings) ------
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item { Int(i64), Bool(bool), Text(String), Bytes(Vec<u8>), Array(Vec<Item>), Other }
 enum ItemRef<'a> { Int(i64), Bool(bool), Text(&'a str), Bytes(&'a [u8]), Array(Vec<ItemRef<'a>>), Parts(u32), Other }
+#[cfg(test)]
 impl<'a> ItemRef<'a> {
     fn into_owned(self) -> Item {
         match self {
@@ -390,6 +390,7 @@ fn read_frame_ref<'a>(b: &'a [u8]) -> Option<Vec<(&'a str, ItemRef<'a>)>> {
     Some(out)
 }
 /// The frame's map as (key, value) pairs; integer keys go through the wire dictionary.
+#[cfg(test)]
 pub fn read_frame(b: &[u8]) -> Option<Vec<(String, Item)>> {
     Some(read_frame_ref(b)?.into_iter().map(|(k, v)| (k.to_string(), v.into_owned())).collect())
 }
@@ -477,8 +478,10 @@ pub fn pinch_zoom(magnification: f32) -> f32 {
 }
 impl Camera {
     /// Looking at the model from the front-right and above, fitted to its bounding sphere.
+    #[cfg(test)]
     pub fn fitted(mesh: &Mesh) -> Camera { Camera::fitted_for(mesh, 1.0) }
     /// The same, for a panel `aspect` (width / height) wide: the field of view is the vertical one, so a panel narrower than it is tall needs the model further away to fit across.
+    #[cfg(test)]
     pub fn fitted_for(mesh: &Mesh, aspect: f32) -> Camera { Camera::fit_to(mesh.center, mesh.radius, aspect) }
     /// The fitted view of a model of this centre and bounding radius.
     pub fn fit_to(center: [f32; 3], radius: f32, aspect: f32) -> Camera {
@@ -528,6 +531,7 @@ impl Camera {
         self.shift[0] -= dx * s; self.shift[1] += dy * s; self.place();
     }
     /// Zoom by `steps` wheel notches of 1.1 at the pointer (nx, ny in -1..1, y up; aspect = width / height).
+    #[cfg(test)]
     pub fn zoom_at(&mut self, steps: f32, nx: f32, ny: f32, aspect: f32) { self.zoom_by(1.1f32.powf(steps), nx, ny, aspect) }
     /// `k` times closer (0.14's `Orbit.zoom`), between 1/60 and 20 times the fitted distance, at the pointer (nx, ny in -1..1, y up; aspect = width / height):
     /// the point under it, at the pivot's depth, stays under it.
@@ -631,7 +635,7 @@ pub fn to_image(bgra: Vec<u8>, w: usize, h: usize) -> Option<Arc<RenderImage>> {
 /// `Scene`: the model with the parts that have come (`mesh`), after one or more frames: `board` when the board itself is new (its
 /// pictures in flight are stale), `reset` when the parts started again, `groups` part frames held, `done` of `of` instances come.
 /// `Building`: a large model frame of this key is being decoded now.
-enum Msg { Mesh(SolidFrame), Building(String), Scene { key: String, mesh: Option<Arc<Layers>>, board: bool, reset: bool, groups: usize, done: u32, of: u32 }, Image { ticket: u64, key: String, view_rev: u64, image: Arc<RenderImage>, ms: f64, tris: usize, w: usize, h: usize, by: &'static str, draft: bool } }
+enum Msg { Mesh(SolidFrame), Building(String), Scene { key: String, mesh: Option<Arc<Layers>>, board: bool, reset: bool, groups: usize, done: u32, of: u32 }, Image { ticket: u64, key: String, view_rev: u64, image: Arc<RenderImage>, ms: f64, w: usize, h: usize, by: &'static str, draft: bool } }
 /// What to render: the source key, the model, the camera, the view revision, the size, the samples a pixel a side, the ticket, whether it is a draft (the model is moving).
 type Job = (String, Arc<Layers>, Arc<Vec<f32>>, Camera, u64, usize, usize, usize, u64, bool, raster::Backdrop);
 /// What the worker holds of the model on show: the board, the part frames come so far, the progress.
@@ -762,7 +766,7 @@ impl Worker {
                 let t0 = std::time::Instant::now();
                 let g = g2.clone();
                 if let Some((px, by)) = drawer.draw(&mesh, &fades, &cam, w, h, ss, &back, &move || wanted(draft, my, g.load(Ordering::Relaxed))) {
-                    if let Some(image) = to_image(px, w, h) { if tx.send_blocking(Msg::Image { ticket: my, key, view_rev, image, ms: t0.elapsed().as_secs_f64() * 1000.0, tris: mesh.tris(), w, h, by, draft }).is_err() { return } }
+                    if let Some(image) = to_image(px, w, h) { if tx.send_blocking(Msg::Image { ticket: my, key, view_rev, image, ms: t0.elapsed().as_secs_f64() * 1000.0, w, h, by, draft }).is_err() { return } }
                 }
             }
         } }).ok();
@@ -781,7 +785,7 @@ impl Drop for Worker { fn drop(&mut self) { let (m, cv) = &*self.slot; m.lock().
 // ---- the page ---------------------------------------------------------------------------------------------------------
 #[derive(Clone, Copy, PartialEq)] enum Drag { Orbit, Pan, Roll, Zoom }
 /// What the demo/metrics read: how many images arrived, the last render's time.
-#[derive(Clone, Debug, Default)] pub struct Stats { pub images: u64, pub painted: u64, pub last_ms: f64, pub last_tris: usize, pub last_size: (usize, usize), pub by: &'static str }
+#[derive(Clone, Debug, Default)] pub struct Stats { pub images: u64, pub painted: u64, pub last_ms: f64, pub last_size: (usize, usize), pub by: &'static str }
 
 /// A note (no model for this source) keeps the page's model only when it is the same source's: a different key drops it.
 /// Whether the panel's shape differs enough from the one the camera was fitted for to fit it again.
@@ -801,7 +805,7 @@ pub fn stage_line(text: &str, secs: u64, about_ms: u64) -> String {
 /// What the page asks of the window: the model of this source made again (its Retry, after the hub could not make it).
 /// `Refine`: the person zoomed in on a STEP: its solids near `at` (the model's millimetres) within `r`, meshed finer (kicad.refine).
 /// `LoadBig`: the person asked for a model the hub refused for its size, read past the limit (kicad.big).
-pub enum SolidEvent { Retry(String), Refine(String, [f32; 3], f32), LoadBig(String), /** a click on a board's model: the reference of the part under it, "" the board or nothing */ Pick(String) }
+pub enum SolidEvent { Retry, Refine(String, [f32; 3], f32), LoadBig(String), /** a click on a board's model: the reference of the part under it, "" the board or nothing */ Pick(String) }
 impl EventEmitter<SolidEvent> for SolidPage {}
 /// Whether a source's model can be refined: a STEP's (the Mech tab's parts; a board's model is made at its finest already).
 pub fn refinable(key: &str) -> bool {
@@ -1218,10 +1222,10 @@ impl SolidPage {
                 self.set_stage(st, cx);
             }
             Msg::Building(key) => self.set_stage(Some(Stage { key, text: BUILDING.into(), since: std::time::Instant::now(), about: 0, retrying: false }), cx),
-            Msg::Image { ticket, key, view_rev, image, ms, tris, w, h, by, draft } => {
+            Msg::Image { ticket, key, view_rev, image, ms, w, h, by, draft } => {
                 if draft { self.draft_scale = draft_scale(self.draft_scale, ms); }
                 if !self.core.apply_image(ticket, key, view_rev, image, w, h) { return }
-                self.stats = Stats { images: self.stats.images + 1, painted: self.painted_count(), last_ms: ms, last_tris: tris, last_size: (w, h), by }; cx.notify();
+                self.stats = Stats { images: self.stats.images + 1, painted: self.painted_count(), last_ms: ms, last_size: (w, h), by }; cx.notify();
                 // a fade is drawn picture after picture while it runs (no timer: the next is asked when this one is in), then once more at rest
                 if ticket == self.core.latest && self.drag.is_none() && self.fading { let still = self.fades().1; self.ask_render(still); }
             }
@@ -1314,7 +1318,7 @@ impl SolidPage {
         base.text_color(rgb(0xc8ced9)).bg(rgba(0x1d2430dd)).cursor_pointer().hover(|d| d.bg(rgba(0x2a3548ee)))
             .on_click(cx.listener(|this, _, _, cx| {
                 if !crate::screens::panestate::retry_ready(this.last_retry, std::time::Instant::now()) { return }
-                let k = this.core.key.clone(); cx.emit(SolidEvent::Retry(k));
+                cx.emit(SolidEvent::Retry);
             }))
     }
     /// "Load it anyway", for a model the hub refused for its size: it is read past the limit (kicad.big); the page says so until the hub's
@@ -1434,7 +1438,7 @@ pub fn solid_tools() -> Vec<crate::pane_tool::PaneTool<SolidTool>> {
 }
 
 impl Render for SolidPage {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // PCB meshes can arrive while Studio owns the pane. Warm the GPU only
         // when this page is displayed for mechanical CAD or as the fallback.
         #[cfg(any(target_os = "linux", target_os = "windows"))]

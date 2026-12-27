@@ -1061,6 +1061,7 @@ where S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProxyMode {
     Direct,
+    #[cfg_attr(not(unix), allow(dead_code))]
     Unix,
     Loopback(u16),
 }

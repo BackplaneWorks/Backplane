@@ -51,6 +51,7 @@ impl<S> ZSink<S> {
     pub fn new(inner: S, codec: Option<&str>) -> Self { Self { inner, z: codec.filter(|c| *c == "deflate").map(|_| Deflater::new()), armed: false, patch:None } }
     /// The first frame is out: compress from now on.
     pub fn arm(&mut self) { self.armed = true }
+    #[cfg(test)]
     pub fn compressing(&self) -> bool { self.z.is_some() }
     pub fn enable_patch(&mut self){self.patch.get_or_insert_with(Default::default);}
     fn pack(&mut self, m: Message) -> Message {
@@ -113,7 +114,7 @@ mod tests {
     }
     #[tokio::test] async fn the_first_frame_goes_as_it_is_and_control_frames_are_never_touched() {
         use futures_util::SinkExt;
-        let (tx, mut rx) = futures_channel_like();
+        let (tx, rx) = futures_channel_like();
         let mut s = ZSink::new(tx, choose("deflate"));
         s.send(Message::Text("{\"t\":\"hello\",\"z\":\"deflate\"}".into())).await.unwrap(); s.arm();
         s.send(Message::Text("{\"t\":\"reply\"}".into())).await.unwrap(); s.send(Message::Ping(vec![1].into())).await.unwrap();

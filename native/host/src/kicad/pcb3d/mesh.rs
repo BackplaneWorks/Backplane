@@ -104,7 +104,7 @@ impl M {
 /// The outline as shapes (outer loops and their cutouts nested even-odd) and where it came from.
 pub fn outline(b: &Board) -> (Shapes, OutlineFrom) {
     let (loops, open) = geom::join_outline(&b.outline);
-    let mut loops = loops;
+    let loops = loops;
     // strokes that never closed (a seam past the join's tolerance) are taken in only when closed loops exist too — a seam in an
     // otherwise complete outline: with them the board is bigger than without, and every drill and copper outside the bare loops
     // comes back. Chains with no loop at all are a genuinely partial edge: the box below says the board better than they would.
@@ -202,6 +202,7 @@ static DETAIL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Every layer of the board, as fine as fits `MOST_TRIS` (the coarser ones run only for a board that needs them). Meshing takes turns
 /// (a lock): the detail is the process's while one board is meshed.
+#[cfg(test)]
 pub fn layers(b: &Board) -> Vec<Layer> { layers_within(b, MOST_TRIS) }
 /// A board with many parts leaves them more room: its own model as fine as fits this many triangles (`stream::board_budget`).
 pub const MOST_TRIS_WITH_PARTS: usize = 380_000;

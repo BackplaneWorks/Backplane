@@ -32,6 +32,7 @@ impl TrayStatus {
     }
 
     /// Freedesktop SNI `Status` property value.
+    #[cfg(target_os = "linux")]
     pub fn sni_status(self) -> &'static str {
         match self {
             Self::NeedsYou | Self::Error => "NeedsAttention",
@@ -407,18 +408,6 @@ pub fn state_summary(st: &State) -> TrayStateSummary {
     }
 }
 
-/// Derive a complete `TraySnapshot` purely from hub `State` and runtime health flags.
-pub fn snapshot(
-    st: &State,
-    degraded: bool,
-    degraded_reason: String,
-    safe_mode: bool,
-    listen: &str,
-    tailnet_url: Option<&str>,
-    supervised: bool,
-) -> TraySnapshot {
-    state_summary(st).into_snapshot(degraded, degraded_reason, safe_mode, listen, tailnet_url, supervised)
-}
 
 /// Strip Markdown syntax, raw URLs, and control characters from a thread title and truncate cleanly with `…`.
 pub fn sanitize_title(raw: &str, max_chars: usize) -> String {

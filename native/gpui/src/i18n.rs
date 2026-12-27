@@ -180,7 +180,6 @@ fn fixed_len(nodes: &[Node]) -> usize { nodes.iter().map(|n| match n { Node::Tex
 fn plain(nodes: &[Node]) -> Option<String> { let mut s = String::new(); for n in nodes { match n { Node::Text(t) => s.push_str(t), _ => return None } } Some(s) }
 
 impl Catalog {
-    pub fn from(en: &str, ja: &str) -> Catalog { Self::from_all(en, ja, "") }
     pub fn from_all(en: &str, ja: &str, es: &str) -> Catalog {
         let en: HashMap<String, Vec<Node>> = entries(en).into_iter().map(|(k, v)| (k, parse(&v))).collect();
         let ja: HashMap<String, Vec<Node>> = entries(ja).into_iter().map(|(k, v)| (k, parse(&v))).collect();
@@ -199,11 +198,14 @@ impl Catalog {
         templates.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         Catalog { en, ja, es, exact, templates }
     }
+    #[cfg(test)]
     pub fn keys(&self) -> Vec<&String> { let mut k: Vec<&String> = self.en.keys().collect(); k.sort(); k }
+    #[cfg(test)]
     pub fn has(&self, key: &str, lang_ja: bool) -> bool { self.has_lang(key, if lang_ja { Lang::Ja } else { Lang::En }) }
     pub fn has_lang(&self, key: &str, lang: Lang) -> bool {
         match lang { Lang::Ja => self.ja.contains_key(key), Lang::Es => self.es.contains_key(key), Lang::En => self.en.contains_key(key) }
     }
+    #[cfg(test)]
     pub fn message(&self, key: &str, ja: bool, args: &[(&str, Arg)]) -> Option<String> {
         self.message_in(key, if ja { Lang::Ja } else { Lang::En }, args)
     }
@@ -242,6 +244,7 @@ impl Catalog {
         let c = catalog();
         match c.find_pref(text, prefix) { Some((k, caps)) => { let args: Vec<(&str, Arg)> = caps.iter().map(|(n, v)| (n.as_str(), v.clone())).collect(); c.message_in(&k, lang, &args).unwrap_or_else(|| text.to_string()) } None => trs(text) }
     }
+    #[cfg(test)]
     pub fn japanese(&self, text: &str) -> Option<String> { self.translate_to(text, Lang::Ja) }
     pub fn translate_to(&self, text: &str, lang: Lang) -> Option<String> {
         let (k, caps) = self.find(text)?;

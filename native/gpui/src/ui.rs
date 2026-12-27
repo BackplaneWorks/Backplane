@@ -3179,7 +3179,7 @@ mod home_tests {
             let avail = size(AvailableSpace::Definite(px(vw)), AvailableSpace::MinContent);
             let (r0, m0) = compute_test_layout(build_table_message_row(cols, 8, with_cap, false), avail, px(16.));
             let (r1, m1) = compute_test_layout(build_followup_row("msg1", 90), avail, px(16.));
-            let (r2, m2) = compute_test_layout(build_followup_row("msg2", 240), avail, px(16.));
+            let (_r2, m2) = compute_test_layout(build_followup_row("msg2", 240), avail, px(16.));
 
             let msg0_foot_bot = m0["msg0-foot"].bounds.bottom();
             assert!(
@@ -3357,7 +3357,6 @@ mod text_bounds {
     }
 
 
-    const FAILURE: &str = "Not sent: No AI provider connected yet. Open Settings → Accounts to connect Claude, Codex, Antigravity, or another provider.";
 
     /// A reply to a message ("In reply to: <first line>") with one short line: the bubble ends right under its footer, whatever the text size and the
     /// column's width. Its one-line quote is wider than the bubble's 640 px, so the bubble's min-content width and its final width are the same 640 px:

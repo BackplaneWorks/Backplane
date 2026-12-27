@@ -204,6 +204,7 @@ fn rm_pids(path: &Path) -> Vec<u32> {
     out
 }
 /// /proc/locks prints the device as hex major:minor with at least two digits each; compare numerically.
+#[cfg(target_os = "linux")]
 fn same_dev_ino(a: &str, b: &str) -> bool {
     let p = |s: &str| -> Option<(u64, u64, u64)> { let mut it = s.split(':'); Some((u64::from_str_radix(it.next()?, 16).ok()?, u64::from_str_radix(it.next()?, 16).ok()?, it.next()?.parse().ok()?)) };
     p(a).is_some() && p(a) == p(b)

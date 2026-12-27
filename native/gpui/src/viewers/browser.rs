@@ -268,6 +268,8 @@ impl BrowserPage {
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         #[cfg(feature = "cef")]
         if let Some(c) = &self.cef { let v = visible; c.update(cx, |p, _| p.set_visible(v)); }
+        #[cfg(not(feature = "cef"))]
+        let _ = cx;
         self.sight.tab(visible);
     }
     /// Listen to the window the page is drawn in (it may be popped out into another): whether it is hidden, and all that shows that it is seen or used.
@@ -307,6 +309,8 @@ impl BrowserPage {
         use serde_json::json;
         #[cfg(feature = "cef")]
         if let Some(c) = &self.cef { let mut r = c.update(cx, |p, cx| p.browser_op(v, cx)); r["mode"] = "cef".into(); return r }
+        #[cfg(not(feature = "cef"))]
+        let _ = cx;
         if self.cef_starting { return starting_script_reply(v["op"].as_str().unwrap_or("report"), &self.status, &self.banner); }
         let op = v["op"].as_str().unwrap_or("report");
         let b = &mut self.bar;
@@ -339,7 +343,6 @@ impl BrowserPage {
             if let Some(h) = HasWindowHandle::window_handle(_window).ok().map(|h| h.as_raw()).and_then(super::cef::native::Host::of) { page.update(_cx, |p, _| p.move_to(h)); }
         }
     }
-    pub fn release(&mut self, window: &mut Window) { for i in self.retired.drain(..).chain(self.image.take()) { let _ = window.drop_image(i); } }
 }
 impl Drop for BrowserPage { fn drop(&mut self) { self.stop.store(true, Ordering::SeqCst); self.asks.end(); let _ = self.wake.try_send(()); } }
 /// What the empty tab says: what is wrong and what to do about it, never an endless "Opening…".

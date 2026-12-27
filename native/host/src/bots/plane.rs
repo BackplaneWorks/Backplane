@@ -356,16 +356,12 @@ pub struct PlaneWorld {
 }
 
 impl PlaneWorld {
+    #[cfg(test)]
     pub fn from_world(w: &World, now: u64) -> Self {
         PlaneWorldRaw::from_world(w).resolve(now)
     }
 }
 
-/// Plane.read: the plane as an agent reads it. `idle` lists the day's idle threads, else their count.
-pub fn read(st: &State, w: &World, rooms: &[RoomNews], now: u64, idle: bool) -> String {
-    let pw = PlaneWorld::from_world(w, now);
-    read_snap(st, &pw, rooms, now, idle)
-}
 
 /// Plane.read from a pre-extracted `PlaneWorld` snapshot (no `bots.world` lock held).
 pub fn read_snap(st: &State, pw: &PlaneWorld, rooms: &[RoomNews], now: u64, idle: bool) -> String {

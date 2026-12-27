@@ -1,5 +1,4 @@
 //! Rich file inspectors for GPUI's right-side Files viewer:
-//! - CSV / TSV table grid (RFC 4180 quoted fields)
 //! - JSON collapsible tree inspector
 //! - Archive contents inspector (`.zip`, `.tar`, `.tar.gz`, `.tgz`) using pure parsers + `flate2`
 //! - Hex / ASCII binary inspector fallback for unknown binary files
@@ -14,18 +13,7 @@ use std::io::Read;
 pub const HEX_PREVIEW_LIMIT: usize = 16 << 10; // 16 KiB = 1,024 hex rows
 const ARCHIVE_FETCH_LIMIT: usize = 16 << 20; // 16 MiB download cap
 const TAR_GUNZIP_LIMIT: u64 = 32 << 20; // 32 MiB gunzip cap (zip-bomb guard)
-const MAX_TABLE_ROWS: usize = 400;
-const MAX_TABLE_COLS: usize = 32;
 const MAX_ARCHIVE_ENTRIES: usize = 1000;
-
-pub fn is_csv(name: &str) -> bool {
-    let l = name.to_ascii_lowercase();
-    l.ends_with(".csv") || l.ends_with(".tsv")
-}
-
-pub fn is_tsv(name: &str) -> bool {
-    name.to_ascii_lowercase().ends_with(".tsv")
-}
 
 pub fn is_json(name: &str) -> bool {
     let l = name.to_ascii_lowercase();
@@ -50,74 +38,7 @@ pub fn fmt_bytes(n: u64) -> String {
 }
 
 // ============================================================================
-// 1. CSV / TSV Table Parser
-// ============================================================================
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Table {
-    pub headers: Vec<String>,
-    pub rows: Vec<Vec<String>>,
-    pub total_rows: usize,
-    pub truncated: bool,
-}
-
-fn parse_delimited_row(line: &str, sep: char) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut chars = line.chars().peekable();
-    let mut in_quotes = false;
-    while let Some(ch) = chars.next() {
-        if in_quotes {
-            if ch == '"' {
-                if chars.peek() == Some(&'"') {
-                    chars.next();
-                    cur.push('"');
-                } else {
-                    in_quotes = false;
-                }
-            } else {
-                cur.push(ch);
-            }
-        } else if ch == '"' && cur.is_empty() {
-            in_quotes = true;
-        } else if ch == sep {
-            out.push(std::mem::take(&mut cur));
-            if out.len() >= MAX_TABLE_COLS {
-                break;
-            }
-        } else {
-            cur.push(ch);
-        }
-    }
-    if out.len() < MAX_TABLE_COLS {
-        out.push(cur);
-    }
-    out
-}
-
-pub fn parse_table(text: &str, tsv: bool) -> Table {
-    let sep = if tsv { '\t' } else { ',' };
-    let mut iter = text.lines().filter(|l| !l.trim().is_empty());
-    let headers = match iter.next() {
-        Some(h) => parse_delimited_row(h, sep),
-        None => Vec::new(),
-    };
-    let mut rows = Vec::new();
-    let mut total_rows = 0usize;
-    let mut truncated = false;
-    for line in iter {
-        total_rows += 1;
-        if rows.len() < MAX_TABLE_ROWS {
-            rows.push(parse_delimited_row(line, sep));
-        } else {
-            truncated = true;
-        }
-    }
-    Table { headers, rows, total_rows, truncated }
-}
-
-// ============================================================================
-// 2. JSON Collapsible Tree
+// 1. JSON Collapsible Tree
 // ============================================================================
 
 #[derive(Clone, Debug, PartialEq)]
@@ -620,31 +541,6 @@ pub fn binary_page(
     };
 
     div().size_full().flex().flex_col().child(bar).child(div().flex_1().min_h_0().child(body)).into_any_element()
-}
-
-/// Structured CSV/TSV table renderer for `preview_page`.
-pub fn csv_view(light: bool, text: &str, tsv: bool, scroll: &ScrollHandle) -> AnyElement {
-    let c = |n: &str| theme::color(light, n);
-    let tbl = parse_table(text, tsv);
-    let mut wrap = div().id("csv-table").size_full().overflow_y_scroll().track_scroll(scroll).p_3().flex().flex_col().gap(px(1.)).font(crate::art::mono_font()).text_size(crate::scale::tpx(11.));
-    if !tbl.headers.is_empty() {
-        let mut hrow = div().flex().border_b_1().border_color(c("line")).bg(c("raise")).py_1();
-        for h in &tbl.headers {
-            hrow = hrow.child(div().flex_1().min_w(px(90.)).px_2().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::BOLD).text_color(c("text")).child(h.clone()));
-        }
-        wrap = wrap.child(hrow);
-    }
-    for (r_idx, row) in tbl.rows.iter().enumerate() {
-        let mut el = div().id(("csv-r", r_idx)).flex().py(px(3.)).bg(if r_idx % 2 == 1 { c("raise") } else { c("panel") });
-        for cell in row {
-            el = el.child(div().flex_1().min_w(px(90.)).px_2().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("text")).child(cell.clone()));
-        }
-        wrap = wrap.child(el);
-    }
-    if tbl.truncated {
-        wrap = wrap.child(div().pt_2().text_color(c("dim")).child(format!("{} / {}", MAX_TABLE_ROWS, tbl.total_rows))); // i18n-ok: numeric count
-    }
-    wrap.into_any_element()
 }
 
 /// Interactive collapsible JSON tree renderer for `preview_page`.

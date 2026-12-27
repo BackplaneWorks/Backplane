@@ -80,6 +80,7 @@ pub fn step_of_record(r: &J, n: u64) -> Step {
     Step { n, act: if act == "submit" { "click".into() } else { act.clone() }, target: target_of(&tg, &gs(r, "frame")), value, wait_url: String::new(), wait_text: String::new(), url: gs(r, "url"), risk: if act == "submit" { "submit".into() } else { "none".into() }, note: if note { v } else { String::new() } }
 }
 /// task_secret_never_stored
+#[cfg(test)]
 pub fn value_secret(secret: bool, v: &str, label: &str) -> Value { if secret { Value::Secret(label.into()) } else if v.is_empty() { Value::None } else { Value::Lit(v.into()) } }
 
 // ---- parameters ----
@@ -134,13 +135,11 @@ fn scale1(v: u64, f: u64, w: u64) -> u64 { (if f == 0 { v } else { v * w / f }).
 pub fn scale(x: u64, y: u64, fw: u64, fh: u64, vw: u64, vh: u64) -> (u64, u64) { (scale1(x, fw, vw), scale1(y, fh, vh)) }
 
 // ---- who drives, and a run ----
-/// Drive.can_bot: the bot drives unless the person has the page ("teach" or "takeover").
-pub fn can_bot(drive: &str) -> bool { drive.is_empty() }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Run { Running(u64), Waiting { n: u64, kind: String, risky: bool }, Person(u64), Ended(String) }
 #[derive(Clone, Debug, PartialEq)]
-pub enum In { Pause { kind: String, risky: bool }, Answer(String), HandBack, Advance, Finish(String) }
+pub enum In { Pause { kind: String, risky: bool }, Answer(String), Advance, Finish(String) }
 fn choice(c: &str) -> u8 { match c { "confirm" => 1, "continue" => 2, "skip" => 3, "takeover" => 4, "stop" => 5, _ => 0 } }
 /// Run.step: the run after one input (docs/teach.md). Continue goes on only when the step is not risky.
 pub fn step(st: &Run, i: &In) -> Run {
@@ -155,12 +154,10 @@ pub fn step(st: &Run, i: &In) -> Run {
             },
             _ => st.clone(),
         },
-        Run::Person(n) => match i { In::HandBack => Run::Running(*n), In::Answer(c) if choice(c) == 5 => Run::Ended("stopped".into()), _ => st.clone() },
+        Run::Person(_) => match i { In::Answer(c) if choice(c) == 5 => Run::Ended("stopped".into()), _ => st.clone() },
         Run::Ended(s) => Run::Ended(s.clone()),
     }
 }
-/// Run.alerts: only on entering a pause, so a run that keeps waiting alerts once.
-pub fn alerts(before: &Run, after: &Run) -> bool { !matches!(before, Run::Waiting { .. }) && matches!(after, Run::Waiting { .. }) }
 
 #[cfg(test)]
 mod tests {

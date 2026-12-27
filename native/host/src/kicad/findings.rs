@@ -274,9 +274,6 @@ fn render_groups(buckets: &[Bucket<'_>], per: usize) -> Vec<Value> {
         json!({"source": src, "rule": rule, "severity": sev, "excluded": ex, "n": items.len(), "rows": items.iter().take(per).map(|f| row_json(f)).collect::<Vec<_>>()})
     }).collect()
 }
-/// The panel's groups: one per check and rule, the worst severity first, then the most findings; each with its count and its first
-/// `per` rows (errors first within it). Excluded findings are their own groups, last.
-pub fn groups(fs: &[Finding], per: usize) -> Vec<Value> { render_groups(&sorted_buckets(fs), per) }
 /// The panel's groups within `budget` bytes of JSON: as many rows per group as fit (at most 25, at least none).
 pub fn groups_within(fs: &[Finding], budget: usize) -> Vec<Value> {
     let buckets = sorted_buckets(fs);
@@ -366,7 +363,7 @@ pub struct Sched {
     pub other_cli: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
-pub enum Do { Nothing, Wait(u64), Run, RunEditor, Cancel, /** not now, for this reason; look again in ms */ Defer(String, u64) }
+pub enum Do { Nothing, Wait(u64), Run, RunEditor, Cancel, /** not now, for this reason; look again in ms */ #[cfg_attr(not(test), allow(dead_code))] Defer(String, u64) }
 
 /// Memory kept free for the person's desktop, the hub and KiCad itself beside a run (MB).
 pub const MEM_MARGIN_MB: u64 = 1536;
@@ -414,6 +411,7 @@ pub fn machine_guard(s: &Sched) -> String {
 /// AGENT_MAX_MS); Run at once on demand. A run of a revision that is no longer the one on disk is cancelled (a newer save arrived);
 /// never two runs of one check at once. Wait(ms) is when to look again. A run that may go is still Deferred while the machine cannot
 /// take it (machine_guard), on demand too (only another kicad-cli does not hold back a run asked for).
+#[cfg(test)]
 pub fn next(now: u64, s: &Sched) -> Do {
     match next_ignoring_machine(now, s, false) {
         Do::Run => { let why = machine_guard(s); if why.is_empty() { Do::Run } else { Do::Defer(why, DEFER_MS) } }

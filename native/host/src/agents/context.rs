@@ -221,10 +221,12 @@ pub struct Prompt {
 }
 
 impl Prompt {
+    #[cfg(test)]
     pub fn build(base: String, env: &super::skills::Env, cwd: &str, provider: &str, model: &str, isolated: bool, claude: ClaudeFiles) -> Self {
         Self::build_scoped(base, env, cwd, provider, model, "", "", isolated, claude)
     }
 
+    #[cfg(test)]
     pub fn build_scoped(base: String, env: &super::skills::Env, cwd: &str, provider: &str, model: &str, project: &str, bot: &str, isolated: bool, claude: ClaudeFiles) -> Self {
         Self::build_scoped_tiered(base, env, cwd, provider, model, project, bot, isolated, claude, super::tier::ModelTier::Standard, true)
     }

@@ -183,12 +183,12 @@ fn the_file_is_private_ordered_bounded_and_a_corrupt_one_is_kept() {
     assert_eq!(std::fs::read_to_string(f.dir.join("broken.json.bad")).unwrap(), "{\"devices\": ");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_saved_source_is_resolved_again_at_every_use_and_a_changed_link_is_not_followed() {
     let f = fx();
     let store = Store::new();
     // canonical: a link inside the project is stored as where it really is
-    #[cfg(unix)]
     {
         std::os::unix::fs::symlink(f.dir.join("mfg/rev1"), f.dir.join("lnk")).unwrap();
         assert_eq!(safe_source(&f.root, "lnk").unwrap(), "mfg/rev1");

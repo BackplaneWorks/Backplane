@@ -53,14 +53,6 @@ pub fn decode(p: &Value) -> Option<SecondMachineState> {
     })
 }
 
-/// Pure decoder for a remote-tool refusal (`bot.tools.not.allowed.on.machine`).
-pub fn decode_refusal(r: &Value) -> Option<String> {
-    if !r.is_object() {
-        return None;
-    }
-    keyed_line(r["label_key"].as_str()?, r.get("args"))
-}
-
 /// Render the second-machine consent prompt in GPUI's Needs-you section.
 pub fn prompt_el(cx: &mut Context<Backplane>, light: bool, prompt: &Value) -> Option<AnyElement> {
     let st = decode(prompt)?;
@@ -127,22 +119,4 @@ pub fn prompt_el(cx: &mut Context<Backplane>, light: bool, prompt: &Value) -> Op
     Some(el.into_any_element())
 }
 
-/// Render the remote-tool refusal banner when a bot tries to run a tool on an unallowed machine.
-pub fn refusal_el(light: bool, refusal: &Value) -> Option<AnyElement> {
-    let text = decode_refusal(refusal)?;
-    let c = |n: &str| theme::color(light, n);
-    Some(
-        div()
-            .id("bot-tools-refusal")
-            .px_3()
-            .py_2()
-            .border_1()
-            .border_color(c("bad"))
-            .bg(c("panel"))
-            .text_size(crate::scale::tpx(12.))
-            .text_color(c("bad"))
-            .child(text)
-            .into_any_element(),
-    )
-}
 

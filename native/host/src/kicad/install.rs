@@ -76,15 +76,6 @@ pub fn pick_on_for(os: &str, arch: &str, have: &str, blood: bool) -> Option<&'st
         _ => None,
     }
 }
-/// The Blood package for a platform name (`linux-x86_64`, `darwin-arm64`, `windows-x86_64`), if one is published.
-pub fn blood_for_platform(platform: &str) -> Option<&'static Package> {
-    match platform {
-        "linux-x86_64" => Some(&LINUX_BLOOD),
-        "darwin-arm64" => Some(&MAC_BLOOD),
-        "windows-x86_64" => Some(&WINDOWS_BLOOD),
-        _ => None,
-    }
-}
 /// This hub's regular KiCad package (with any regular feed pin applied), regardless of `DEFAULT_BLOOD`.
 pub fn regular_package() -> Option<&'static Package> {
     pick_on_for(std::env::consts::OS, std::env::consts::ARCH, &os_version(), false)
@@ -645,12 +636,6 @@ pub fn pane_can_show(os: &str, version: &str) -> bool {
     if os == "macos" { n >= 13 } else { n >= 8 }
 }
 pub fn pane_takes_stock(os: &str) -> bool { os == "linux" }
-/// `update_reason` for a hub on Linux or not: a Linux runtime has always carried KiCad's libraries and Backplane's (its launcher sets
-/// them up); a Windows or macOS one has them only with `global-tables-seeded` (bp.13), so an update to it brings them.
-/// `to13`: the update brings bp.13 or later (its libraries, the narrow-pane fit, the OpenGL fallback); before that pin they are not said.
-pub fn update_reason_on(have: &[&str], version: &str, linux: bool, to13: bool) -> Option<String> {
-    update_reason_os(have, version, if linux { "linux" } else { "windows" }, to13)
-}
 /// `update_reason_on` for `os` ("linux", "windows", "macos"): on macOS a runtime before bp.13 cannot be in the pane, and the update is what
 /// brings it there.
 pub fn update_reason_os(have: &[&str], version: &str, os: &str, to13: bool) -> Option<String> {
@@ -972,6 +957,7 @@ mod tests {
     use super::*;
     fn tmp(n: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("kinst-{n}")) }
     #[cfg(unix)] fn exe(p: &Path, body: &str) { crate::plat::tmp::exe(p, body) }
+    #[cfg(unix)]
     fn rt() -> tokio::runtime::Runtime { tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap() }
 
     #[test] fn blood_package_pin_and_version_comparison_work() {

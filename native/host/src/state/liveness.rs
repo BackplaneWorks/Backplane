@@ -6,11 +6,10 @@ use serde_json::json;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Live { pub last: u64, pub nudged: u64, pub stalled: bool, pub reported: bool, pub reason: String }
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Decision { pub live: Live, pub nudge: bool, pub notify: bool }
 
-pub const DEFAULT_GAP: u64 = 1200;
-pub const DEFAULT_GRACE: u64 = 60;
 pub fn key(thread: &str) -> String { format!("liveness.{thread}") }
 
 /// Liveness.number: leading decimal digits only; any other character gives the fallback, "" gives the fallback
@@ -33,22 +32,11 @@ pub fn write(l: &Live) -> String {
 }
 /// real progress: the clock never goes back, the episode ends
 pub fn progress(l: &Live, now: u64, reason: &str) -> Live { Live { last: now.max(l.last), nudged: 0, stalled: false, reported: false, reason: reason.into() } }
-pub fn due(active: bool, now: u64, gap: u64, last: u64) -> bool { active && gap > 0 && now >= last && now - last >= gap }
+#[cfg(test)]
 pub fn escalate(waited: bool, l: &Live) -> Decision {
     if !waited { return Decision { live: l.clone(), nudge: false, notify: false } }
     Decision { live: Live { stalled: true, reported: true, ..l.clone() }, nudge: false, notify: !l.reported }
 }
-fn gap_step(sent: bool, now: u64, grace: u64, l: &Live) -> Decision {
-    if sent { escalate(now >= l.nudged.saturating_add(grace), l) }
-    else { Decision { live: Live { nudged: now, stalled: false, reported: false, ..l.clone() }, nudge: true, notify: false } }
-}
-pub fn tick(active: bool, now: u64, gap: u64, grace: u64, l: &Live) -> Decision {
-    if due(active, now, gap, l.last) { gap_step(l.nudged > 0, now, grace, l) }
-    else { Decision { live: Live { stalled: false, ..l.clone() }, nudge: false, notify: false } }
-}
-/// a missing timeout takes the default; an explicit zero opts out
-pub fn timeout(present: bool, seconds: u64) -> u64 { if present { seconds } else { DEFAULT_GAP } }
-pub fn nudge_text(reason: &str) -> String { format!("You appear stalled at {reason}; report status or continue. Busy work must keep running.") }
 
 #[cfg(test)]
 mod tests {

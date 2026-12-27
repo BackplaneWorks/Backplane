@@ -64,7 +64,7 @@ const UNIT: Rect = Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 };
 pub fn stack_order(layout: &Layout, recent: &[TileId]) -> Vec<TileId> {
     let all: Vec<TileId> = layout.tiles().into_iter().map(|t| t.id.clone()).collect();
     let mut out: Vec<TileId> = Vec::with_capacity(all.len());
-    let mut push = |id: &TileId, out: &mut Vec<TileId>| if all.contains(id) && !out.contains(id) { out.push(id.clone()) };
+    let push = |id: &TileId, out: &mut Vec<TileId>| if all.contains(id) && !out.contains(id) { out.push(id.clone()) };
     if let Some(m) = &layout.maximized { push(m, &mut out) }
     if let Some(f) = &layout.focus { push(f, &mut out) }
     for id in recent { push(id, &mut out) }

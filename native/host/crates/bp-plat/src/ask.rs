@@ -40,6 +40,7 @@ pub fn run(mut c: Command, limit: Duration) -> Ask<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     const STUCK: Duration = Duration::from_secs(120);
     #[test] fn no_answer_leaves_what_was_known() {
         use Ask::*;

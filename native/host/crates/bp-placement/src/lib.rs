@@ -235,22 +235,6 @@ impl AllowedArea {
     pub(crate) fn nearest(&self, p: P) -> P {
         self.bounds().nearest(p)
     }
-
-    pub(crate) fn area(&self) -> f64 {
-        match self {
-            Self::Rect(r) => {
-                let s = r.size();
-                (s.0 * s.1).max(0.0)
-            }
-            Self::Polygon(o) => {
-                let mut twice = 0.0;
-                for &Line(a, b) in &o.edges {
-                    twice += a.0 * b.1 - b.0 * a.1;
-                }
-                (twice * 0.5).abs()
-            }
-        }
-    }
 }
 
 /// Compiled per-component lock and region constraints.
@@ -1207,6 +1191,7 @@ impl Board {
         self.allowed_q_mask_for_flip(i, false)
     }
     /// True if quarter turn `q` is permitted for part `i` (unflipped).
+    #[cfg(test)]
     pub(crate) fn q_allowed(&self, i: usize, q: u8) -> bool {
         self.q_allowed_for_flip(i, q, false)
     }

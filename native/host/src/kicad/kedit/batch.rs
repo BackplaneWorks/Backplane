@@ -1220,9 +1220,6 @@ pub struct RollbackReport {
 }
 
 impl RollbackReport {
-    pub fn is_clean(&self) -> bool {
-        self.retained_or_uncertain.is_empty() && self.errors.is_empty()
-    }
 }
 
 /// Verify a `DeleteItems` reply during rollback: only `IDS_OK` confirms an item was removed.

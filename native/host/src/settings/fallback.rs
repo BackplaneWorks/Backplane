@@ -41,8 +41,6 @@ pub fn valid(xs: &[Target], caps: &Value) -> bool { xs.iter().enumerate().all(|(
 /// Chain.remove / Chain.up (the Settings lists' edits).
 pub fn remove(xs: &[Target], key: &str) -> Vec<Target> { xs.iter().filter(|t| t.key() != key).cloned().collect() }
 pub fn up(xs: &[Target], key: &str) -> Vec<Target> { let mut v = xs.to_vec(); if let Some(i) = v.iter().position(|t| t.key() == key) { if i > 0 { v.swap(i, i - 1) } } v }
-/// Chain.suffix: what follows `key` when it is in the chain, else the whole chain.
-pub fn suffix(xs: &[Target], key: &str) -> Vec<Target> { match xs.iter().position(|t| t.key() == key) { Some(i) => xs[i + 1..].to_vec(), None => xs.to_vec() } }
 
 
 // ---- outages: what counts as a quota signal, and a held scope ----
@@ -59,15 +57,11 @@ impl Limit {
     pub fn json(&self, now: u64) -> String { let mut o = json!({"scope":self.scope,"reason":self.reason.chars().take(400).collect::<String>(),"reset":self.reset,"at":now}); if self.auth { o["auth"] = json!(true) } if self.start { o["start"] = json!(true) } o.to_string() }
     pub fn key(scope: &str) -> String { format!("fallback.outage.{scope}") }
 }
-/// Limit.active.o: a record holds from its start until its reset; an unknown reset (0) holds until cleared.
-pub fn limit_active(o: &Value, now: u64) -> bool { !o["scope"].as_str().unwrap_or("").is_empty() && (o["reset"].as_u64().unwrap_or(0) == 0 || now < o["reset"].as_u64().unwrap_or(0)) }
 /// Target.held: the provider or the `provider/model` is held (`get` reads a setting).
 pub fn target_held(get: &dyn Fn(&str) -> String, t: &Target, now: u64) -> bool {
     let rec = |scope: &str| serde_json::from_str::<Value>(&get(&Limit::key(scope))).unwrap_or(Value::Null);
     hold_active(&rec(&t.provider), now) || hold_active(&rec(&t.key()), now)
 }
-/// Chain.pick: the first target that is offered and not held, or None (an exhausted chain holds work; it never wraps).
-pub fn pick(xs: &[Target], get: &dyn Fn(&str) -> String, caps: &Value, now: u64) -> Option<Target> { xs.iter().find(|t| caps_valid(caps, t) && !target_held(get, t, now)).cloned() }
 
 /// Error.code
 fn quota_code(c: &str) -> bool { matches!(c, "rate_limit_error" | "rate_limit_exceeded" | "insufficient_quota" | "usage_limit_reached" | "budget_exceeded" | "quota_exceeded" | "billing_hard_limit_reached" | "insufficient_credits" | "resource_exhausted" | "429") }
@@ -419,6 +413,7 @@ pub fn proven(keys: &[String], get: &dyn Fn(&str) -> String, provider: &str, id:
     [hold_key(provider, id, epoch), hold_model_key(provider, id, epoch, model)].into_iter().filter(|k| keys.contains(k)).filter(|k| { let o = rec(get, k); !o["scope"].as_str().unwrap_or("").is_empty() && o["auth"] != true }).collect()
 }
 /// Pick.may_cross: a thread may leave its provider only when no account of it is eligible.
+#[cfg(test)]
 pub fn may_cross(profiles: &[Value], get: &dyn Fn(&str) -> String, now: u64, provider: &str, model: &str) -> bool { pick_account(profiles, get, now, provider, model).is_none() }
 /// Reset.next: the earliest time any connected profile of the provider (or the thread's own login) is free again (0: none known).
 pub fn next_reset(profiles: &[Value], get: &dyn Fn(&str) -> String, now: u64, provider: &str, model: &str, own_id: &str, own_epoch: u64) -> u64 {

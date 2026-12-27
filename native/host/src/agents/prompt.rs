@@ -3,7 +3,7 @@ use super::prompt_text as T;
 
 /// What the host learned of KiCad: status ok|stock|old|broken|checking|missing, the CLI path, version, commit, why it broke.
 #[derive(Clone, Debug, Default)]
-pub struct Kicad { pub status: String, pub cli: String, pub version: String, pub commit: String, pub why: String }
+pub struct Kicad { pub status: String, pub cli: String, pub version: String, #[cfg_attr(not(all(test, unix)), allow(dead_code))] pub commit: String, pub why: String }
 
 /// Everything Hub.prompt reads, given by the hub that discovered it (FreeCAD, the KiCad runtime, the models line, secrets, settings).
 #[derive(Clone, Debug)]
@@ -103,7 +103,7 @@ pub use super::world::has_hardware_intent;
 pub fn intent_md_has_hardware_intent(root: &str) -> bool {
     if root.is_empty() { return false }
     let path = std::path::Path::new(root).join(".backplane/intent.md");
-    let Ok(mut f) = std::fs::File::open(path) else { return false };
+    let Ok(f) = std::fs::File::open(path) else { return false };
     use std::io::Read;
     let mut buf = Vec::new();
     if f.take(8192).read_to_end(&mut buf).is_err() { return false }
@@ -170,7 +170,6 @@ pub fn kicad(k: &Kicad, ipc: bool) -> String {
 
 /// Prompt.path / project.k / projects / project
 fn path(label: &str, p: &str) -> String { if p.is_empty() { String::new() } else { let t = T::PROMPT_PATH; format!("{}{label}{}{p}{}", t[1], t[2], t[3]) } }
-pub fn project(root: &str, pro: &str, pcb: &str, sch: &str, all: &str) -> String { project_locked(root, pro, pcb, sch, all, "") }
 /// `design`: where design files and code go and the documents' locks (`design_words`), after the files.
 pub fn project_locked(root: &str, pro: &str, pcb: &str, sch: &str, all: &str, design: &str) -> String {
     if crate::files::kicad::tscircuit::is_source(pro) {

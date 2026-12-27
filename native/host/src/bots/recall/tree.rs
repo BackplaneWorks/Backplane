@@ -155,9 +155,6 @@ memory_zoom(id, n) opens line id+n into the two lines it was made from; memory_z
 Use memory_search(query, from_date, to_date, last_hours, role, limit) for exact ids across the entire conversation, even outside this view. Dates are UTC. Check the latest relevant message with memory_zoom(id, 1) before acting. \
 The tree omits tool calls, so say in your reply what you learned that will matter later. Your <memory> notes (memory_save) still hold what must always be at hand.\n";
 
-/// The block a fresh turn starts with: the doc, then the lines in <chat>. Over `high` (a backlog the compactor has not
-/// merged yet) the oldest lines are left out, said in one line that never changes.
-pub fn block(lines: &[String], high: usize) -> String { block_with_left(lines, high, false) }
 
 /// Like `block`, with `already_left` set when older lines were already dropped before materializing `lines`.
 pub fn block_with_left(lines: &[String], high: usize, already_left: bool) -> String {

@@ -3,7 +3,7 @@
 //! window repaints while any is loading (glue.rs). The credential travels in `Authorization: Bearer` and is never logged.
 use super::attach::Target;
 use gpui::{actions, prelude::*, *};
-use std::{collections::{HashMap, VecDeque}, io::{Read, Write}, net::TcpStream, sync::{mpsc, Arc, Condvar, Mutex}, time::Duration};
+use std::{collections::{HashMap, VecDeque}, io::{Read, Write}, sync::{mpsc, Arc, Condvar, Mutex}, time::Duration};
 
 pub const MAX_BYTES: usize = 24 << 20;
 /// What the cache may hold, counted as drawn (width x height x 4: GPUI keeps each image decoded, and again in its texture atlas), and how
@@ -136,9 +136,8 @@ pub fn split(resp: &[u8]) -> Option<(u16, &[u8])> {
 /// The longest side an image is kept at. Messages show pictures a few hundred pixels wide (the lightbox at most the window), and GPUI keeps
 /// each one decoded at full size and again in its texture atlas: the person's 3,800 x 2,500 screenshots cost 37 MB each, twice.
 pub const MAX_SIDE: u32 = 2048;
-/// A picture larger than MAX_SIDE is scaled down to it here, on the fetch thread (PNG out, quickly compressed); others are kept as they came.
-pub fn shrink(img: Arc<Image>) -> Arc<Image> { shrink_to(img, MAX_SIDE) }
 /// `shrink` to a longest side of `side`.
+#[cfg(test)]
 pub fn shrink_to(img: Arc<Image>, side: u32) -> Arc<Image> {
     shrink_and_decode(img, side).0
 }
@@ -404,9 +403,9 @@ pub fn safe_url(url: &str) -> bool { url.starts_with('/') && !url.starts_with("/
 
 impl Images {
     /// The cache lets go of a picture.
-    #[cfg(test)]
+    #[cfg(all(test, not(windows)))]
     pub(crate) fn retire(&self, r: Arc<RenderImage>) { self.s.0.lock().unwrap().retired_decoded.push(r); }
-    #[cfg(test)]
+    #[cfg(all(test, not(windows)))]
     pub(crate) fn retired(&self) -> usize { self.s.0.lock().unwrap().retired_decoded.len() }
 
     /// Record the real fetch queue without starting workers or opening sockets.
@@ -417,7 +416,7 @@ impl Images {
         images
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, not(windows)))]
     pub(crate) fn whole_frames(&self) -> u64 { self.s.0.lock().unwrap().tick }
     #[cfg(test)]
     pub(super) fn queued(&self) -> Vec<(String, String)> {
@@ -500,9 +499,11 @@ impl Images {
     pub fn loading(&self) -> bool { self.s.0.lock().map_or(false, |st| st.jobs > 0 || st.asked || !st.retired.is_empty() || !st.retired_decoded.is_empty() || st.items.values().any(|e| matches!(e.slot, Slot::Loading))) }
     /// The poll draws what came so far.
     pub fn looked(&self) { if let Ok(mut st) = self.s.0.lock() { st.asked = false; } }
+    #[cfg(test)]
     pub fn bytes(&self) -> usize { self.s.0.lock().map_or(0, |st| st.items.values().fold(0usize, |a, e| a.saturating_add(e.bytes))) }
     /// Retires least-recently-used images out of view down to `budget_bytes`
     /// (called on thread switches so off-screen decoded bitmaps and GPU atlas tiles are released promptly).
+    #[cfg(test)]
     pub fn evict_stale(&self, budget_bytes: usize) {
         if let Ok(mut st) = self.s.0.lock() { st.evict(budget_bytes); }
     }
@@ -710,7 +711,7 @@ pub fn save_name(name: &str, format: ImageFormat) -> String {
     let base: String = name.rsplit(['/', '\\']).next().unwrap_or("").chars().map(|c| if c.is_control() || ":*?\"<>|".contains(c) { '_' } else { c }).collect();
     let base = base.trim().trim_start_matches('.').to_string();
     let base = if base.is_empty() { "image".to_string() } else { base };
-    let ext = match format { ImageFormat::Png => "png", ImageFormat::Jpeg => "jpg", ImageFormat::Gif => "gif", ImageFormat::Webp => "webp", ImageFormat::Svg => "svg", ImageFormat::Bmp => "bmp", ImageFormat::Tiff => "tiff", _ => "img" };
+    let ext = match format { ImageFormat::Png => "png", ImageFormat::Jpeg => "jpg", ImageFormat::Gif => "gif", ImageFormat::Webp => "webp", ImageFormat::Svg => "svg", ImageFormat::Bmp => "bmp", ImageFormat::Tiff => "tiff" };
     if base.rsplit_once('.').map_or(false, |(stem, e)| !stem.is_empty() && !e.is_empty() && e.len() <= 5 && e.chars().all(|c| c.is_ascii_alphanumeric())) { base } else { format!("{base}.{ext}") }
 }
 

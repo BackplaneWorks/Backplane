@@ -543,6 +543,7 @@ fn only_a_direct_local_view_socket_can_host_a_desktop_frame() {
 }
 
 /// A connection from a listener that has no opinion on its peer: untrusted.
+#[cfg(test)]
 pub async fn serve(hub: Arc<Hub>, s: TcpStream) -> Result<()> { serve_with(hub, s, false).await }
 /// `trusted`: the listener decided this socket's peer is the owner's own device (the tailnet listener, after whois) or loopback
 /// (Accept.local). It reaches handlers as `Req.trusted`; it is never a credential.
@@ -608,5 +609,6 @@ pub(crate) mod json_patch;
 pub mod z;
 pub mod beside;
 #[path = "../../../view_uplink.rs"]
+#[allow(dead_code)] // shared with native/gpui: host uses the decoder side
 mod uplink;
 fn uplink_value(b:&[u8])->Option<Value>{cbor::decode(b).ok()}

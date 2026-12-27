@@ -338,7 +338,6 @@ fn allowance_of_with_inv(st: &State, id: &str, provider: &str, inv: Option<&Valu
     let p = inv_ref.and_then(|v| v["profiles"].as_array()).and_then(|arr| arr.iter().find(|p| p["id"].as_str() == Some(bound.as_ref()))).unwrap_or(&Value::Null);
     profile_allowance(p, provider)
 }
-fn allowance_of(st: &State, id: &str, provider: &str) -> Value { allowance_of_with_inv(st, id, provider, None) }
 /// A saved account's allowance as a thread reads it: tagged with its provider while keeping each window's scope (e.g. five_hour vs seven_day).
 fn profile_allowance(p: &Value, provider: &str) -> Value {
     let mut a = p["allowance"].clone();
@@ -887,7 +886,6 @@ pub fn picker_with(provider: &str, model: &str, effort: &str, reading: &str, mod
     let menu = match models { Some(ms) => model_choices(ms, provider, model), None => json!([{"label": "default", "value": "", "on": model.is_empty()}]) };
     json!({"label": label, "chip": chip(provider, model, effort, !es.is_empty()), "provider": provider, "models": menu, "efforts": efforts, "providers": providers})
 }
-pub fn picker(provider: &str, model: &str, effort: &str, reading: &str) -> Value { picker_with(provider, model, effort, reading, None) }
 /// The speed dial on a picker (agents/speed.rs): `speeds`, the thread's model's detents with the one in force marked (none: Normal only, no dial), and its chip
 /// and label saying a speed past Normal. `want` is the thread's `speed.<thread>`.
 pub fn with_speed(mut p: Value, models: Option<&Value>, provider: &str, model: &str, want: &str) -> Value {
@@ -965,11 +963,6 @@ pub fn picker_agents_of_arc(text: Option<&str>) -> (Option<Arc<Value>>, u64, Arc
     }
     g.push((t.to_string(), Arc::clone(&m), id, Arc::clone(&a)));
     (Some(m), id, a)
-}
-/// `picker_agents` for the models info text in force, made once per text: every thread's picture carries it, and the lists run to hundreds of models.
-pub fn picker_agents_of(text: Option<&str>) -> (Option<Arc<Value>>, Value) {
-    let (m, _, a) = picker_agents_of_arc(text);
-    (m, (*a).clone())
 }
 
 /// The Context panel for a thread (present/tokstats.rs `usage`), read from its settings; a bot's chat with what feeds its turns and its lanes.
@@ -1768,11 +1761,6 @@ pub(crate) fn task_tree_refs<'a>(st: &'a State, id: &'a str) -> Vec<&'a str> {
     }
     out
 }
-/// The threads a thread delegated tasks to or started as its subthreads (`thread.parent.<id>`), and theirs, every one once (at most 500).
-/// Dec 5: a lead that ran its work in subthreads (no task) showed $293 of a $2,113 job: subthreads count as tasks do.
-pub fn task_tree(st: &State, id: &str) -> Vec<String> {
-    task_tree_refs(st, id).into_iter().map(str::to_string).collect()
-}
 
 /// Live local projects a Quick Chat can be promoted into, sorted by title then id.
 pub fn move_project_targets(st: &State, qid: &str) -> Vec<Value> {
@@ -1783,10 +1771,6 @@ pub fn move_project_targets(st: &State, qid: &str) -> Vec<Value> {
     ps.into_iter().map(|(pid, title)| json!({"id":"project","label":title,"action":"row-move-project","value":format!("{qid}\u{1f}{pid}")})).collect()
 }
 
-/// `state`, `tools`, `menu`, `working`, `phase` for a thread at clock `now_s`, or None for a case not computed here.
-pub fn keys(st: &State, id: &str, now_s: u64, why: &str, models_text: Option<&str>) -> Option<Map<String, Value>> {
-    keys_with_defer(st, id, now_s, why, models_text, None, false).map(|(m, _)| m)
-}
 
 /// Like `keys`, reusing `zone` when already computed and optionally deferring `pickerAgents` into an `Arc<Value>` handle
 /// (inserting `Value::Null` at `"pickerAgents"` in exact key order for `delta::diff_with_snaps`).

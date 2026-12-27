@@ -127,12 +127,6 @@ fn panel_rows(id: &str, info: &Value) -> Vec<Value> {
     for x in &mut r { x["sub"] = json!(true) }
     r
 }
-/// The set-up list of one paired machine, shown until its agents are signed in and the uberbot lives there (or the person puts it away): what
-/// to do next after a pairing, in order, with the sign-in panel right under its step when it is open. None once there is nothing left to do.
-pub fn setup_rows(l: &Value, f: &Facts) -> Vec<Value> {
-    let pi = ParsedInfo::from(f.info, f.home_at);
-    setup_rows_parsed(l, f, &pi)
-}
 fn setup_rows_parsed(l: &Value, f: &Facts, pi: &ParsedInfo) -> Vec<Value> {
     let (id, name) = (s(l, "id"), s(l, "name"));
     let at = &pi.at;
@@ -218,11 +212,6 @@ fn setup_rows_parsed(l: &Value, f: &Facts, pi: &ParsedInfo) -> Vec<Value> {
     r
 }
 
-/// The linked machines, each in plain words: what it is, whether the uberbot runs there, its agents; then its version and address.
-pub fn linked_rows(f: &Facts) -> Vec<Value> {
-    let pi = ParsedInfo::from(f.info, f.home_at);
-    linked_rows_parsed(f, &pi, None)
-}
 fn linked_rows_parsed(f: &Facts, pi: &ParsedInfo, setup_flags: Option<&[bool]>) -> Vec<Value> {
     let mut r = vec![];
     let at = &pi.at;
@@ -500,11 +489,6 @@ pub(crate) async fn page_now_with_uber_and_data(hub: &Arc<Hub>, page_data: &Valu
     for l in d["linked"].as_array().into_iter().flatten() { if crate::present::fleet::prompts::bot_tools_allowed(hub, s(l, "id")).await { tools.push(s(l, "id").to_string()) } }
     page(&Facts { d: &d, info, uber, home_at: &at, stays_on, hidden, bot, tools }, &|_| String::new())
 }
-/// Synchronous `page_now_with_uber_and_data` using pre-fetched settings and an already presence-enriched `page_data` (zero clone).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn page_now_with_presence(page_data: &Value, info: &Value, uber: bool, bot: &str, home_at: &str, stays_on: bool, hidden: Vec<String>, tools: Vec<String>) -> Vec<Value> {
-    page(&Facts { d: page_data, info, uber, home_at, stays_on, hidden, bot, tools }, &|_| String::new())
-}
 /// Fast `mirror(&page_now_with_presence(...), page_data, info)` that parses `info` once and skips
 /// building page-only rows (`fleet_update_row`, `found`, forms, `remove_rows`, `stays_on_row`) that `mirror` discards.
 #[allow(clippy::too_many_arguments)]
@@ -564,6 +548,7 @@ fn mirror_parsed(rows: &[Value], d: &Value, pi: &ParsedInfo) -> (Value, Value) {
     (json!(steps), json!(machines))
 }
 /// The page from `Peering::page_data` alone (tests, and callers with nothing else to say): no uberbot, no Cloud VM, nothing put away.
+#[cfg(test)]
 pub fn rows(d: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
     page(&Facts { d, info: &Value::Null, uber: false, home_at: "", stays_on: false, hidden: vec![], bot: "", tools: vec![] }, draft)
 }

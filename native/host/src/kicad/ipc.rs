@@ -34,7 +34,7 @@ pub const REFUSED_WAIT: Duration = Duration::from_secs(10);
 pub fn nobody_listens(reply: &Value) -> bool { is_dial_refused(reply) && reply["error"].as_str().is_some_and(|e| e.ends_with(": Connection refused")) }
 /// What the runtime is: the kicad-cli, its root, the capabilities its manifest names, its version and API level (KEnv).
 #[derive(Clone, Debug, Default)]
-pub struct Env { pub cli: String, pub root: String, pub caps: Vec<String>, pub version: String, pub api: u64, pub status: String, pub why: String }
+pub struct Env { pub cli: String, pub root: String, pub caps: Vec<String>, pub version: String, pub status: String, pub why: String }
 
 fn failed(text: &str) -> Value { json!({"ok":false,"error":text,"why":text,"fallback":true}) } // KServe.failed
 
@@ -743,7 +743,7 @@ impl Actor {
     }
 }
 
-pub struct Ipc { tx: mpsc::UnboundedSender<Msg>, lines: Arc<std::sync::Mutex<String>> }
+pub struct Ipc { tx: mpsc::UnboundedSender<Msg> }
 static IPC: OnceLock<Ipc> = OnceLock::new();
 
 /// Start the actor (one line in kicad::start). The transport itself starts on the first request.
@@ -752,9 +752,9 @@ pub fn start(hub: &Arc<Hub>) {
     let lines = Arc::new(std::sync::Mutex::new(String::new()));
     let home = hub.cfg.home.to_string_lossy().to_string();
     let mut a = Actor { me: tx.clone(), home, rt: std::env::var("XDG_RUNTIME_DIR").unwrap_or_default(), hub_pid: std::process::id(), helper: None, gen: 0, pend: HashMap::new(), next: 0,
-        srvs: vec![], srv_gen: HashMap::new(), wait: vec![], shown: String::new(), env: Env::default(), lines: lines.clone(), timeout_override_ms: None };
+        srvs: vec![], srv_gen: HashMap::new(), wait: vec![], shown: String::new(), env: Env::default(), lines, timeout_override_ms: None };
     tokio::spawn(async move { while let Some(m) = rx.recv().await { a.handle(m) } });
-    if IPC.set(Ipc { tx, lines }).is_ok() { hub.register_rpc(Arc::new(IpcRpc)) }
+    if IPC.set(Ipc { tx }).is_ok() { hub.register_rpc(Arc::new(IpcRpc)) }
     // Settings > CAD reads kicad.* and freecad from the hub's info: say what is found now, and again whenever the path field changes
     let h = hub.clone();
     tokio::spawn(async move {
@@ -767,9 +767,6 @@ pub fn start(hub: &Arc<Hub>) {
         }
     });
 }
-/// The servers' lines now ("project|state|why", one per line): the info key `kicad.ipc.servers`.
-pub fn servers() -> String { IPC.get().map(|i| i.lines.lock().unwrap().clone()).unwrap_or_default() }
-
 // The runtime ---------------------------------------------------------------------------------------------------------------
 
 /// The installs under `dirs` (each a folder of `<version>/bin/kicad-cli`), newest first across all of them: a newer runtime in any of the hub's
@@ -1123,6 +1120,7 @@ pub fn cli_version_output(cli: &str) -> Option<std::process::Output> {
 }
 
 /// Uncached bounded `<cli> --version` probe (up to 2 attempts, killing and reaping the process group on timeout).
+#[cfg(all(test, unix))]
 pub fn cli_version_within(cli: &str, limit: Duration) -> Option<std::process::Output> {
     probe_cli_version_uncached_until(Path::new(cli), limit, 2, None).into_output()
 }
@@ -1353,7 +1351,7 @@ pub fn read_runtime(cli: &Path) -> Env {
     let fork = version.contains("-bp.");
     let caps: Vec<String> = m["capabilities"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
     let status = ks::status(true, true, fork, &version, api).to_string();
-    Env { cli: cli.to_string_lossy().into(), root, caps: ks::caps_safe(&caps, api), version, api, status, why: String::new() }
+    Env { cli: cli.to_string_lossy().into(), root, caps: ks::caps_safe(&caps, api), version, status, why: String::new() }
 }
 
 // What the hub asks ---------------------------------------------------------------------------------------------------------
@@ -1363,10 +1361,11 @@ fn ask_timeout(ty: &str) -> Duration {
     ASK_TIMEOUT + Duration::from_millis(timeout_ms_for(ty).saturating_sub(REQUEST_TIMEOUT_MS))
 }
 
+#[cfg(all(test, unix))]
 async fn ask_detailed(i: &Ipc, project: &str, env: &Env, ty: &str, msg: Value) -> AskOutcome {
     ask_as(i, project, env, ty, msg, "").await
 }
-#[cfg(test)]
+#[cfg(all(test, unix))]
 async fn ask_reply(i: &Ipc, project: &str, env: &Env, ty: &str, msg: Value) -> Value { ask_detailed(i, project, env, ty, msg).await.reply }
 async fn ask_as(i: &Ipc, project: &str, env: &Env, ty: &str, msg: Value, client: &str) -> AskOutcome {
     let limit = ask_timeout(ty);
@@ -2226,9 +2225,9 @@ mod tests {
         let env = super::super::blood::runtime().await.unwrap();
         let (tx, mut rx) = mpsc::unbounded_channel();
         let lines = Arc::new(std::sync::Mutex::new(String::new()));
-        let mut actor = Actor { me: tx.clone(), home: String::new(), rt: root.to_string_lossy().into_owned(), hub_pid: std::process::id(), helper: None, gen: 0, pend: HashMap::new(), next: 0, srvs: vec![], srv_gen: HashMap::new(), wait: vec![], shown: String::new(), env: Env::default(), lines: lines.clone(), timeout_override_ms: None };
+        let mut actor = Actor { me: tx.clone(), home: String::new(), rt: root.to_string_lossy().into_owned(), hub_pid: std::process::id(), helper: None, gen: 0, pend: HashMap::new(), next: 0, srvs: vec![], srv_gen: HashMap::new(), wait: vec![], shown: String::new(), env: Env::default(), lines, timeout_override_ms: None };
         tokio::spawn(async move { while let Some(m) = rx.recv().await { actor.handle(m) } });
-        let ipc = Ipc { tx, lines };
+        let ipc = Ipc { tx };
         let start = std::time::Instant::now();
         let r = ask_detailed(&ipc, &project, &env, "kiapi.common.commands.GetOpenDocuments", json!({"type":"DOCTYPE_PCB"})).await;
         assert_eq!(r.reply["ok"], true, "{}", r.reply);
@@ -2350,11 +2349,11 @@ mod tests {
             wait: vec![],
             shown: String::new(),
             env: Env::default(),
-            lines: lines.clone(),
+            lines,
             timeout_override_ms: None,
         };
         tokio::spawn(async move { while let Some(m) = rx.recv().await { a.handle(m) } });
-        (Ipc { tx: tx.clone(), lines }, frx, tx, alive, pids)
+        (Ipc { tx: tx.clone() }, frx, tx, alive, pids)
     }
 
     /// What the hub really starts a server with, on a machine where a model folder is found and no variable names it, is what the transport takes.
@@ -2601,10 +2600,10 @@ mod tests {
             me: tx.clone(), home: String::new(), rt, hub_pid: std::process::id(),
             helper: None, gen: 0, pend: HashMap::new(), next: 0,
             srvs: vec![], srv_gen: HashMap::new(), wait: vec![], shown: String::new(),
-            env: Env::default(), lines: lines.clone(), timeout_override_ms: Some(250),
+            env: Env::default(), lines, timeout_override_ms: Some(250),
         };
         tokio::spawn(async move { while let Some(m) = rx.recv().await { a.handle(m) } });
-        let ipc = Ipc { tx, lines };
+        let ipc = Ipc { tx };
         let env = Env {
             cli,
             root: env_root.to_string_lossy().into(),

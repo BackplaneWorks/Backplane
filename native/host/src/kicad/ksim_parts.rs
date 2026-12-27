@@ -99,6 +99,7 @@ impl Tuner {
     fn x(&self, u: f64) -> f64 { if self.log { u.exp() } else { u } }
     /// How far a result is from the target: along log y when that can be (see above).
     fn off(&self, y: f64) -> f64 { if self.log && self.target > 0.0 && self.seen.iter().all(|p| p.1 > 0.0) { (y / self.target).ln() } else { y - self.target } }
+    #[cfg(test)]
     pub fn runs(&self) -> usize { self.seen.len() }
     fn best(&self) -> (f64, f64) { self.seen.iter().copied().min_by(|p, q| (p.1 - self.target).abs().total_cmp(&(q.1 - self.target).abs())).unwrap_or((self.from, f64::NAN)) }
     /// The measure at `x` was `y`.

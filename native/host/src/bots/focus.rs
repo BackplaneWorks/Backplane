@@ -36,17 +36,6 @@ pub const EOD_FULL_DAY_SPAN_S: u64 = 7 * 3600;
 /// Earliest local minute-of-day (16:00) at which an adaptive End-of-Day Sweep may fire.
 pub const EOD_EARLIEST_LOCAL_MIN: u64 = 16 * 60;
 
-/// Event types owned by the Focus engine (all append-only).
-pub const FOCUS_EVENTS: [&str; 8] = [
-    "FocusPillarSet",
-    "FocusDecisionSet",
-    "FocusDecisionActed",
-    "FocusCommitmentSet",
-    "FocusCommitmentActed",
-    "FocusBriefLogged",
-    "FocusOvernightLaunched",
-    "FocusCalendarBlockLogged",
-];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FocusSettings {
@@ -79,11 +68,15 @@ impl FocusSettings {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ActionKind {
     EmailSend { to: Vec<String>, subject: String },
+    #[cfg_attr(not(test), allow(dead_code))]
     EmailDraft { to: Vec<String>, subject: String },
     CalendarCreate { summary: String, attendees: Vec<String>, owner_email: Option<String> },
     CalendarUpdate { id: String, attendees: Vec<String>, owner_email: Option<String> },
+    #[cfg_attr(not(test), allow(dead_code))]
     InternalResearch,
+    #[cfg_attr(not(test), allow(dead_code))]
     DraftSummary,
+    #[cfg_attr(not(test), allow(dead_code))]
     BackgroundThreadDelegate,
 }
 

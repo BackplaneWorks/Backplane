@@ -411,6 +411,7 @@ impl OnboardRpc {
     }
     /// Proactive startup check on a fresh home so agents, accounts, KiCad, SolidCraft, FreeCAD and Git
     /// are already detected before the user even reaches Step 2.
+    #[cfg(not(test))]
     pub fn check_soon(hub: &Arc<Hub>) {
         let h = hub.clone();
         tokio::spawn(async move {
@@ -695,6 +696,7 @@ echo 10.99.0
         (cli, log)
     }
     /// Every file under `d` with its bytes (the person's home as a probe found it).
+    #[cfg(unix)]
     fn tree(d: &Path) -> Vec<(PathBuf, Vec<u8>)> {
         let mut v = vec![];
         for e in std::fs::read_dir(d).into_iter().flatten().flatten() { let p = e.path(); if p.is_dir() { v.push((p.clone(), vec![])); v.extend(tree(&p)) } else { v.push((p.clone(), std::fs::read(&p).unwrap_or_default())) } }

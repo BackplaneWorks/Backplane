@@ -108,9 +108,6 @@ pub fn rows(f: &Facts, session: &Value, _c: &Client) -> Vec<Value> {
     v
 }
 
-/// Done once a choice is saved. Stay on this computer is preselected (D2) and Next saves it, so the step is one press; but a step the person
-/// has not reached is not marked done (a new install showed it ticked and counted in "1 of 5 done" before it was ever seen).
-pub fn done(f: &Facts) -> bool { !chosen(f).is_empty() }
 
 /// Next: Stay on this computer is recorded at once; a Boat once it is made (make.rs records `boat`), another machine once one is picked
 /// (other.rs records `machine`). Until then Next leaves the step not done, so setup comes back to it.

@@ -56,6 +56,7 @@ fn web_assets() {
 }
 
 fn main() {
+    println!("cargo::rustc-check-cfg=cfg(tokio_unstable)");
     build_worker();
     web_assets();
     println!("cargo:rerun-if-changed=build.rs");

@@ -3,12 +3,12 @@
 use std::ops::Range;
 
 use gpui::{
-    App, Application, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementId, ElementInputHandler,
-    Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId, KeyBinding, Keystroke,
+    App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementId, ElementInputHandler,
+    Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId, KeyBinding,
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
-    ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, WindowBounds,
-    WindowOptions, actions, black, div, fill, hsla, opaque_grey, point, prelude::*, px, relative,
-    rgb, rgba, size, white, yellow,
+    ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window,
+    actions, div, fill, point, prelude::*, px, relative,
+    rgb, rgba, size,
 };
 use unicode_segmentation::*;
 
@@ -681,7 +681,6 @@ impl TextInput {
         self.reset(); self.selected_range=text.len()..text.len();self.content=text.into();cx.notify();
     }
 }
-pub fn bind(cx: &mut App) { cx.bind_keys(bindings()); }
 pub fn bindings() -> Vec<KeyBinding> { bindings_for(crate::keys::mac()) }
 /// The pairing form's fields: off a Mac as before; on a Mac (#1172) Cmd+Left/Right go to the line's ends and Cmd+A/C/V/X edit, as its own fields.
 pub fn bindings_for(mac: bool) -> Vec<KeyBinding> {

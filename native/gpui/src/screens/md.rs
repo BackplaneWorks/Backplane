@@ -68,6 +68,7 @@ const MAX_DEPTH: usize = 16;
 
 /// A person's own text (their message) cut into spans with web addresses and absolute file paths as links, as the other clients do
 /// (`allow_relative` controls whether bare relative design filenames/paths like `mech/case_top.stl` or `main.kicad_sch` are linkified). Pure.
+#[cfg(test)]
 pub fn linkify(text: &str) -> Vec<Span> { linkify_scoped(text, true) }
 
 pub fn linkify_scoped(text: &str, allow_relative: bool) -> Vec<Span> {

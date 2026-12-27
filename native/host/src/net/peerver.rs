@@ -120,6 +120,7 @@ fn now_s() -> u64 {
 
 /// Record a peer's reported version, commit, and capability list.
 /// Returns `true` when the peer's version, commit, or feature set changed (or was newly recorded).
+#[cfg(test)]
 pub fn record(home: &Path, link: &str, version: &str, commit: &str, features: Vec<String>) -> bool {
     record_full(home, link, version, commit, features, 0, 0, 0, 0)
 }
@@ -199,16 +200,6 @@ pub fn get(home: &Path, link: &str) -> Option<PeerInfo> {
         .cloned()
 }
 
-pub fn forget(home: &Path, link: &str) {
-    if store()
-        .lock()
-        .unwrap()
-        .remove(&(home.to_path_buf(), link.to_string()))
-        .is_some()
-    {
-        super::bump_enrich_state();
-    }
-}
 
 /// Parse leading `major.minor.patch` numeric tuple from a version string like `0.16.0-dev`.
 pub fn semver_tuple(v: &str) -> Option<(u64, u64, u64)> {

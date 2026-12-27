@@ -192,7 +192,7 @@ fn git_repo(name: &str) -> crate::plat::tmp::TempDir {
     g(&["init", "-q"]); std::fs::write(d.join("f"), "x").unwrap(); g(&["add", "."]); g(&["commit", "-qm", "x"]); d
 }
 /// The agents module as a recorder: (call, thread, text). One for the process (the seam is global), so each test asks about its own threads.
-struct Rec(std::sync::Mutex<Vec<(&'static str, String, String)>>, std::sync::Mutex<Option<Arc<Hub>>>);
+struct Rec(std::sync::Mutex<Vec<(&'static str, String, String)>>);
 impl super::seam::Seam for Rec {
     fn stop<'a>(&'a self, th: &'a str) -> crate::api::Fut<'a, ()> { Box::pin(async move { self.0.lock().unwrap().push(("stop", th.into(), String::new())) }) }
     // agents' interrupt contract: a running turn ends as interrupted (TurnChanged), logged by the hub that holds the thread
@@ -204,7 +204,7 @@ impl super::seam::Seam for Rec {
     fn start_one<'a>(&'a self, th: &'a str, text: &'a str) -> crate::api::Fut<'a, ()> { Box::pin(async move { self.0.lock().unwrap().push(("start_one", th.into(), text.into())) }) }
 }
 fn interrupt_hubs() -> &'static std::sync::Mutex<std::collections::HashMap<String, Arc<Hub>>> { static M: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Arc<Hub>>>> = std::sync::OnceLock::new(); M.get_or_init(Default::default) }
-fn rec() -> &'static Arc<Rec> { static R: std::sync::OnceLock<Arc<Rec>> = std::sync::OnceLock::new(); R.get_or_init(|| { let r = Arc::new(Rec(Default::default(), Default::default())); super::seam::inject(Some(r.clone())); r }) }
+fn rec() -> &'static Arc<Rec> { static R: std::sync::OnceLock<Arc<Rec>> = std::sync::OnceLock::new(); R.get_or_init(|| { let r = Arc::new(Rec(Default::default())); super::seam::inject(Some(r.clone())); r }) }
 fn calls(th: &str) -> Vec<(&'static str, String)> { rec().0.lock().unwrap().iter().filter(|c| c.1 == th).map(|c| (c.0, c.2.clone())).collect() }
 async fn settled(h: &Arc<Hub>, n0: usize, want: usize) -> Vec<Value> {
     // waits for the events the job owes (every caller's are due), up to 180 s: 5 s ran out in a land gate whose hub took 31 s just to start

@@ -20,7 +20,7 @@ pub mod acp; pub mod agy; pub mod agy_cli; pub mod codex; pub mod deepseek; pub 
 #[derive(Clone, Debug, Default)]
 pub struct TurnIn {
     pub thread: String, pub cwd: String, pub home: String, pub model: String, pub session: String,
-    pub runtime: String, pub interaction: String, pub effort: String, pub think: bool,
+    pub runtime: String, pub effort: String, pub think: bool,
     pub text: String, pub images: Vec<String>, pub prompt: String, pub mcp_url: String, pub pcbparts_url: String,
     /// the turn's generation (Hub.gen, also in `mcp_url`): Muse's command ids are made from it
     pub gen: String,

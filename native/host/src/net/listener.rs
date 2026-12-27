@@ -11,7 +11,7 @@ pub(crate) mod webingress;
 use super::{peering::Peering, routes::AuthRoutes, tailnet};
 use crate::{hub::Hub, wire};
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
-use tokio::{net::{TcpListener, TcpStream}, process::Command};
+use tokio::net::{TcpListener, TcpStream};
 
 type Fut<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 /// Connections the tailnet listener has verified as the owner's own device, by the peer's socket address (unique while
@@ -92,12 +92,6 @@ pub fn remember_https_config(port: u16, https: bool) {
     *HTTPS_CFG.get_or_init(Default::default).lock().unwrap() = Some((port, https));
 }
 
-pub async fn https(ts: &dyn Tailscale, routes: &AuthRoutes, port: u16, token: &str) -> Option<String> {
-    match https_detailed(ts, routes, port, token).await {
-        HttpsOutcome::Ready(link) => Some(link),
-        _ => None,
-    }
-}
 
 pub async fn https_detailed(ts: &dyn Tailscale, routes: &AuthRoutes, port: u16, token: &str) -> HttpsOutcome {
     let v = std::env::var("BACKPLANE_HTTPS_PORT").ok();
@@ -120,6 +114,7 @@ pub fn serve_taken(status: &str, hp: u16, port: u16) -> Option<String> {
     if held.is_empty() && j["TCP"].get(hp.to_string()).is_some() && j["Web"].as_object().map_or(true, |w| !w.keys().any(|k| k.rsplit(':').next().and_then(|p| p.parse::<u16>().ok()) == Some(hp))) { held.push("a TCP forward".into()) }
     if held.is_empty() { None } else { Some(held.join(", ")) }
 }
+#[cfg(test)]
 async fn https_on(ts: &dyn Tailscale, routes: &AuthRoutes, port: u16, hp: u16, token: &str) -> Option<String> {
     match https_on_detailed(ts, routes, port, hp, token).await {
         HttpsOutcome::Ready(link) => Some(link),

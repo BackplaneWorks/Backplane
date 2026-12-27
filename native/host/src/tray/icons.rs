@@ -91,6 +91,7 @@ pub fn render_rgba(status: TrayStatus, size: u32, theme: BarTheme) -> Vec<u8> {
 }
 
 /// Convert embedded PNG to network-byte-order ARGB32 for Freedesktop SNI `IconPixmap`.
+#[cfg(target_os = "linux")]
 pub fn render_argb32_be(status: TrayStatus, size: u32, theme: BarTheme) -> Vec<u8> {
     let rgba = render_rgba(status, size, theme);
     let mut out = Vec::with_capacity(rgba.len());

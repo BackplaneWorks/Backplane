@@ -202,12 +202,13 @@ pub fn pin_of(r: &Rec) -> Pin {
 
 /// A symbol read from a library: its storage, its records (pins as text RECORD=2 records with their fractions applied).
 #[derive(Clone, Debug)]
-pub struct LibSym { pub name: String, pub description: String, pub key: String, pub recs: Vec<Rec> }
+pub struct LibSym { pub name: String, #[cfg_attr(not(test), allow(dead_code))] pub description: String, #[cfg_attr(not(test), allow(dead_code))] pub key: String, pub recs: Vec<Rec> }
 impl LibSym {
     pub fn pins(&self) -> Vec<Pin> { self.recs.iter().filter(|r| r.record() == 2).map(pin_of).collect() }
     /// The footprints it links to: (name, current).
     pub fn footprints(&self) -> Vec<(String, bool)> { self.recs.iter().filter(|r| r.record() == 45 && r.get("ModelType").map_or(false, |t| t.eq_ignore_ascii_case("PCBLIB"))).map(|r| (r.get("ModelName").unwrap_or("").to_string(), r.get("IsCurrent") == Some("T"))).collect() }
     pub fn designator(&self) -> String { self.recs.iter().find(|r| r.record() == 34).and_then(|r| r.get("Text")).unwrap_or("").to_string() }
+    #[cfg(test)]
     pub fn param(&self, n: &str) -> Option<&str> { self.recs.iter().find(|r| r.record() == 41 && r.get("Name").map_or(false, |x| x.eq_ignore_ascii_case(n))).and_then(|r| r.get("Text")) }
     pub fn parts(&self) -> i64 { (self.recs.first().map_or(2, |r| r.int("PartCount")) - 1).max(1) }
 }

@@ -132,9 +132,13 @@ impl ClipboardDir {
         let base = crate::plat::cache_base()?.join("backplane");
         std::fs::create_dir_all(&base).ok()?;
         let dir = base.join(format!("studio-{:032x}", u128::from_le_bytes(bytes)));
-        let mut builder = std::fs::DirBuilder::new();
+        let builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        let builder = {
+            let mut builder = builder;
+            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+            builder
+        };
         builder.create(&dir).ok()?;
         Some(Self(dir))
     }
@@ -1224,6 +1228,7 @@ impl Backplane {
                 p.tick();
             }
             if !st.missing && p.ready() && (p.generation != 0 || st.request == 0) {
+                #[cfg(not(any(windows, target_os = "macos")))]
                 let marker = p.marker.clone();
                 let scheme = crate::mousecfg::solid();
                 let config = json!({"drag":scheme.drags.map(|a| a.name()),"wheel":scheme.wheels.map(|a| a.name()),"invert":crate::mousecfg::invert(),"scale":crate::scale::s()}).to_string();

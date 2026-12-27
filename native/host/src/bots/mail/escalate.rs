@@ -339,15 +339,6 @@ impl<'a> Ctx<'a> {
         }
         st
     }
-    /// Private.tell: the one publication from the back office into the person's conversation, once per owner and key; the owner's own agent is told it was said
-    pub fn private_tell(&mut self, thread: &str, text: &str, key: &str) -> Step {
-        let bot = self.w.private_owner(thread);
-        self.private_tell_as(&bot, thread, text, key)
-    }
-    /// Publication into the uberbot's conversation on behalf of `bot` (with optional back-office `lane`).
-    pub(super) fn private_tell_as(&mut self, bot: &str, lane: &str, text: &str, key: &str) -> Step {
-        self.private_tell_as_with_push(bot, lane, text, key, None)
-    }
     /// Publication into the uberbot's conversation on behalf of `bot`, with optional structured push-notification metadata.
     pub(super) fn private_tell_as_with_push(&mut self, bot: &str, lane: &str, text: &str, key: &str, push: Option<Value>) -> Step {
         let target = self.w.triage_thread();

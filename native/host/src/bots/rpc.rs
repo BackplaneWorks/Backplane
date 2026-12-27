@@ -192,8 +192,6 @@ fn gnat(p: &Value, k: &str) -> Option<u64> { match p.get(k)? { Value::Number(n) 
 /// Bot.name.valid: 1 to 24 letters, digits, '-' or '_'
 pub fn name_ok(n: &str) -> bool { let l = n.chars().count(); (1..=24).contains(&l) && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') }
 /// Bots.seed: a stable look for a cat from its name
-/// The name's hash: bots/cat.rs `seed` (a cat's look is `cat::look_of`).
-pub use super::cat::seed;
 /// Mem.kind.norm
 pub fn mem_kind(k: &str) -> String { let l = k.to_lowercase(); if ["user", "pref", "fact", "howto", "note"].contains(&l.as_str()) { l } else { "fact".into() } }
 /// Mem.key.norm: trimmed, anything but a letter, digit, '.' or '_' becomes '-', lower case, at most 64
@@ -209,11 +207,6 @@ pub fn owned_threads(w: &World, bot: &str) -> Vec<String> {
 pub fn space_msg(action: &str, value: &str) -> String { format!("[space] {action}{}", if value.is_empty() { String::new() } else { format!(": {value}") }) }
 /// Bots.note: what a bot reads when another bot (or a person) speaks to it
 pub fn note(from: &str, room: &str, name: &str, text: &str) -> String { format!("[message from {from}{}]\n{text}", if room.starts_with("dm:") { String::new() } else { format!(" in #{name}") }) }
-/// Mail.classify for the notes a person's post makes (`from` is empty): the origin filed under the woken bot's message
-pub fn note_origin(text: &str) -> Option<(String, String, String)> {
-    if !text.starts_with("[message from ") { return None }
-    let o = super::mail::classify("", "m", false, text); Some((o.from, o.kind, o.r#ref))
-}
 /// Bn.safe: a bot id fit to be a folder name
 pub fn safe_id(id: &str) -> bool { !id.is_empty() && id.len() <= 80 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') }
 

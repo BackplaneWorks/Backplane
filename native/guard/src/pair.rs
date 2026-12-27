@@ -22,7 +22,7 @@ pub enum Mode { Device, Machine, Join(String, String), Requests, Approve(String)
 pub fn parse(a: &[String]) -> Result<Opts, String> {
     let (mut home, mut port, mut mode, mut over_link) = (None, None, Mode::Device, false);
     let mut i = 0;
-    let mut next = |i: &mut usize| -> Result<String, String> { *i += 1; a.get(*i).cloned().ok_or_else(|| USAGE.to_string()) };
+    let next = |i: &mut usize| -> Result<String, String> { *i += 1; a.get(*i).cloned().ok_or_else(|| USAGE.to_string()) };
     while i < a.len() {
         match a[i].as_str() {
             "--home" => home = Some(next(&mut i)?.into()),

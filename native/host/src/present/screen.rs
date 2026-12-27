@@ -206,6 +206,7 @@ pub struct InvValues {
 }
 
 impl InvValues {
+    #[cfg(test)]
     pub(crate) fn new(rooms: Arc<Value>, groups_to: Arc<Value>, jump: crate::retained::Packed) -> Self {
         let static_bytes = crate::json_budget::weight(&rooms) + crate::json_budget::weight(&groups_to);
         Self { rooms, groups_to, jump, static_bytes }
@@ -402,6 +403,7 @@ impl SidebarMap {
         }
         map
     }
+    #[cfg(test)]
     fn from_reusing(fields: serde_json::Map<String, Value>, prev: Option<&SidebarMap>) -> Self {
         let mut discarded = Vec::new();
         let out = Self::from_reusing_collecting(fields, prev, &mut discarded);
@@ -458,6 +460,7 @@ pub struct CoreFields {
 }
 
 impl CoreFields {
+    #[cfg(test)]
     fn from_map(fields: serde_json::Map<String, Value>, prev: Option<&SidebarMap>) -> Self {
         let mut discarded = Vec::new();
         let out = Self::from_map_collecting(fields, prev, &mut discarded);
@@ -490,6 +493,7 @@ pub struct SnapFields {
 }
 
 impl SnapFields {
+    #[cfg(test)]
     fn from_map(
         id: u64,
         inv_id: u64,
@@ -525,14 +529,6 @@ impl SnapFields {
         Self { id, inv_id, fields: SidebarMap::from_reusing_with_prepacked(fields, prev, prepacked, discarded), core, inv, first_bot_name, charge: Default::default() }
     }
 
-    pub(crate) fn same_stream(&self, key: &str, other: &Self) -> bool {
-        fn stream<'a>(s: &'a SnapFields, key: &str) -> Option<&'a crate::retained::Packed> {
-            s.fields.field(key)
-                .or_else(|| s.core.as_ref()?.fields.field(key))
-                .or_else(|| if key == "jump" { Some(&s.inv.as_ref()?.jump) } else { None })
-        }
-        matches!((stream(self, key), stream(other, key)), (Some(a), Some(b)) if a.same_stream(b))
-    }
 
     pub(crate) fn same_stream_fast(&self, key: &str, other: &Self) -> bool {
         fn stream<'a>(s: &'a SnapFields, key: &str) -> Option<&'a crate::retained::Packed> {
@@ -1942,7 +1938,6 @@ impl Recent {
 }
 
 impl super::Screen for Recent {
-    fn name(&self) -> &'static str { "recent/thread (native sidebar)" }
     fn view(&self, params: &Value) -> Option<Value> {
         self.view_inner(params, false).map(|p| p.value)
     }
@@ -2076,9 +2071,11 @@ fn find_go(st: &State,p: &Value) -> Option<Value> {
     c["session"]["drafts"]["@f.pq"]=json!("");
     Some(c)
 }
+#[cfg(test)]
 pub fn recent(st: &State,p: &Value) -> Option<Value> { recent_far(st,&[],p) }
 /// `recent` with the linked machines' display-only states (`crate::mirror`): `(machine, state)`, their projects after this hub's own, each labelled by machine.
 /// Nothing of theirs is read for a decision: every action and the open thread are this hub's (`st`).
+#[cfg(test)]
 pub fn recent_far(st: &State,far: &[(String,&State)],p: &Value) -> Option<Value> { let marks=far.iter().map(|(n,_)|(n.clone(),crate::mirror::mark_of(n,false))).collect(); recent_unified(st,far,&Unified{ far:&HashMap::new(), marks:&marks, here:"", rows:&HashMap::new() },p) }
 /// One repository on two machines is one project: `far` maps a linked machine's project (`<link>~<id>`) to this hub's project of the
 /// same origin (`crate::mirror::unify`); `marks` is each shown machine's marker by name (`crate::mirror::mark_of`), on every row of its threads.
@@ -2086,14 +2083,8 @@ pub fn recent_far(st: &State,far: &[(String,&State)],p: &Value) -> Option<Value>
 /// `rows` is per row owner (`crate::present::merged::Join::rows`): its key, name, machine chips and the copies only the registry knows.
 pub struct Unified<'a> { pub far: &'a HashMap<String,String>, pub marks: &'a HashMap<String,Value>, pub here: &'a str, pub rows: &'a HashMap<String,Value> }
 impl Unified<'_> { fn mark(&self,machine: &str) -> Value { self.marks.get(machine).cloned().unwrap_or_else(||crate::mirror::mark_of(machine,false)) } }
-/// The unified map for the sidebar: every live copy of a project (one key: its origin, a hand link, else machine/id; `present::merged`) that
-/// does not draw the row -> the copy that does (this hub's, else the first shown machine's). Two linked machines' copies join each other too,
-/// on a hub that has none (the home, boat-hub).
-pub fn unified_of(st: &State,far: &[(String,&State)],origin: &dyn Fn(&str)->String) -> HashMap<String,String> {
-    let list=super::merged::merged_projects(st,far,&|_|false,origin,"",&[]);
-    super::merged::join_of(&list,&far.iter().map(|(n,_)|n.clone()).collect::<Vec<_>>()).far
-}
 /// The join over this hub's mirrors and the registry: what the sidebar and data/1 draw from.
+#[cfg(test)]
 pub fn join_full(st: &State,far: &[(String,&State)],m: &crate::mirror::Mirrors) -> super::merged::Join {
     join_full_with_merged(st, far, m).0
 }
@@ -2103,6 +2094,7 @@ pub fn join_full_cached(st: &State, far: &[(String, &State)], m: &crate::mirror:
     shared_join_and_merged(st, far, m, &reg).0
 }
 /// `join_full` also returning the `MergedProject` list so `Recent::view` can pass it straight to `sections` without recomputing `merged_projects_in` a second time.
+#[cfg(test)]
 pub fn join_full_with_merged<'a>(st: &'a State,far: &[(String,&'a State)],m: &crate::mirror::Mirrors) -> (super::merged::Join, Vec<super::merged::MergedProject<'a>>) {
     let reg = crate::net::registry::cached_arc();
     join_full_with_merged_reg(st, far, m, &reg)
@@ -2204,12 +2196,6 @@ pub fn picker_on(project: &mut Value,row: &Value,here: &str,chosen: &str) {
     let away=first["away"]==true;
     project["runsOn"]=json!(if m.is_empty() { String::new() } else if away { format!("{m} is away") } else { format!("runs on {m}") });
     project["newOn"]=json!(on);
-}
-/// Link with… on the menu of this machine's project that has no remote (`key` is `<machine>/<id>`, or a hand link's): the other machines'
-/// projects with no remote, by name and machine (`proj-link` `<id>|<their key>`); a linked one offers Unlink (`<id>|`).
-pub fn link_with(owner: &str,rows: &HashMap<String,Value>) -> Value {
-    let cands = link_with_candidates(rows);
-    link_with_using(owner, rows, &cands)
 }
 fn link_with_candidates(rows: &HashMap<String, Value>) -> Vec<(&str, &str, String)> {
     let mut cands: Vec<(&str, &str, String)> = rows.iter()
@@ -3562,7 +3548,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
 
         // Tier 2 (InvariantCache): reuse `rooms`, `groupsTo`, and `jump` when WorldKey + hub match and `now_s < jump_valid_until`.
         // When `defer_snap && query.is_empty() && snap_eligible`, share `Arc<InvValues>` directly into `SnapFields` with zero JSON clones.
-        let (inv_key, zero_clone_inv, jump_cache_key, mut reused_jump_packed, rooms_shown, rooms_arc, cached_groups_to, mut cached_jump, mut inv_id, mut shared_inv): (
+        let (inv_key, zero_clone_inv, jump_cache_key, reused_jump_packed, rooms_shown, rooms_arc, cached_groups_to, cached_jump, mut inv_id, mut shared_inv): (
             Option<InvariantKey>, bool, Option<JumpCacheKey>, Option<(crate::retained::Packed, u64)>,
             Value, Option<Arc<Value>>, Option<Value>, Option<Value>, u64, Option<Arc<InvValues>>,
         ) = {
@@ -3579,7 +3565,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
             _ => None,
         };
         let mut reused_jump_packed: Option<(crate::retained::Packed, u64)> = None;
-        let (rooms_shown, rooms_arc, cached_groups_to, mut cached_jump, mut inv_id, mut shared_inv): (Value, Option<Arc<Value>>, Option<Value>, Option<Value>, u64, Option<Arc<InvValues>>) = match cached_inv_arc {
+        let (rooms_shown, rooms_arc, cached_groups_to, mut cached_jump, inv_id, shared_inv): (Value, Option<Arc<Value>>, Option<Value>, Option<Value>, u64, Option<Arc<InvValues>>) = match cached_inv_arc {
             Some(e) => {
                 let jump_ok = now_s < e.jump_valid_until;
                 if zero_clone_inv && jump_ok {
@@ -6875,6 +6861,7 @@ impl Recent {
 ///   (`session::release_hot_windows()` + `retained::release_buffers()`) + `malloc_trim(0)`.
 /// - Client detach with zero remaining clients (`detach_delay`, 2s in prod): wake any long
 ///   sleep and run Stage 2 promptly if no new activity arrives.
+#[cfg(any(all(target_os = "linux", target_env = "gnu"), test))]
 struct IdleState {
     gen: u64,
     last_at: Option<std::time::Instant>,
@@ -6882,11 +6869,13 @@ struct IdleState {
     fast_drain: bool,
 }
 
+#[cfg(any(all(target_os = "linux", target_env = "gnu"), test))]
 struct TwoStageIdle {
     state: std::sync::Mutex<IdleState>,
     wake: tokio::sync::Notify,
 }
 
+#[cfg(any(all(target_os = "linux", target_env = "gnu"), test))]
 impl TwoStageIdle {
     const fn new() -> Self {
         Self {

@@ -22,7 +22,7 @@ pub mod pages;
 pub mod event_type;
 pub use event_type::event_type;
 #[cfg(test)] pub use actor::ViewActor;
-pub use actor::{target_thread, begin_watch, finish_watch, forget, is_job, record_answer, record_read, record_read_bound, record_reply, record_reply_bound, record_reply_bound_m, replied, replied_late, take_reads};
+pub use actor::{target_thread, begin_watch, finish_watch, forget, is_job, record_answer, record_read, record_read_bound, record_reply, record_reply_bound, record_reply_bound_m, replied, replied_late};
 /// Registers this lane's handlers: `thread.search`, `thread.find`, `composer.popup` (sub-ms sigil/slash completion), and message delete, and starts their index (index.rs).
 pub fn start(hub: &Arc<Hub>) {
     index::start(&hub.store);
@@ -360,6 +360,7 @@ struct HotWindow {
 static HOT_WINDOWS: std::sync::Mutex<Vec<HotWindow>> = std::sync::Mutex::new(Vec::new());
 const HOT_WINDOW_BYTES: usize = 1280 << 10;
 
+#[cfg(any(all(target_os = "linux", target_env = "gnu", not(test)), all(test, feature = "memory-bench", target_os = "linux")))]
 pub(crate) fn release_hot_windows() {
     let entries = std::mem::take(&mut *HOT_WINDOWS.lock().unwrap_or_else(|e| e.into_inner()));
     drop(entries);
@@ -704,6 +705,7 @@ const HUB_OWNED_KEYS: &[&str] = &[
     "subLog", "subView", "liveText", "liveParas", "incoming", "memory", "noOverlay",
 ];
 
+#[cfg(test)]
 fn strip_hub_owned(params: &mut Value) {
     if let Some(o) = params.as_object_mut() {
         for &k in HUB_OWNED_KEYS { o.remove(k); }

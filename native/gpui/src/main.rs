@@ -1255,6 +1255,7 @@ pub(crate) fn select_hardware_vulkan_icd_candidates_for_arch(
 /// Filters out foreign-architecture manifests (e.g. `.i686.json` on 64-bit), prefers `<vendor>_icd.<arch>.json`,
 /// and falls back to plain `<vendor>_icd.json`.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn select_hardware_vulkan_icd_for_arch(
     vendors: &[&str],
     has_nvidia_dev: bool,
@@ -1268,6 +1269,7 @@ pub(crate) fn select_hardware_vulkan_icd_for_arch(
 
 /// Choose a hardware Vulkan ICD path on Linux for the current target architecture (`std::env::consts::ARCH`).
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn select_hardware_vulkan_icd(
     vendors: &[&str],
     has_nvidia_dev: bool,

@@ -12,6 +12,7 @@
 //!   4. Every warm standby peer advertises `peer.log_read >= target` (`update.raise.standbys_not_ready`)
 //! - Invariant I12 (`no_claim_on_probation`): a newly updated hub in its probation window must NEVER claim a bot lease.
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -47,6 +48,7 @@ impl UpdateReasonCode {
 }
 
 /// Complete exported list of update reason codes for i18n catalog parity checks.
+#[cfg(test)]
 pub const ALL_UPDATE_REASON_CODES: &[&str] = &[
     UpdateReasonCode::RefusedLogTooNew.as_str(),
     UpdateReasonCode::Probation.as_str(),
@@ -247,6 +249,7 @@ pub fn load_cached(home: &Path) -> Result<LogLevelFile, String> {
 }
 
 /// Atomically persist `<home>/log.level` with `sync_all()`.
+#[cfg(test)]
 pub fn save(home: &Path, state: &LogLevelFile) -> Result<(), String> {
     std::fs::create_dir_all(home).map_err(|e| format!("create home dir: {e}"))?;
     let body = serde_json::to_string_pretty(state).map_err(|e| e.to_string())?;
@@ -351,6 +354,7 @@ pub fn can_raise_write_level(
 }
 
 /// Attempt to raise `log.write` (and advance `floor_level`), persisting atomically if all gates pass.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn try_raise_write_level(
     home: &Path,

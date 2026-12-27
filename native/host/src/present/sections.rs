@@ -460,12 +460,6 @@ fn settle_of_q(q: &str, f: &Th) -> String {
     if !t.machine.is_empty() || t.src.is_none() || t.archived || f.settled || live(f.word) || f.word == "needs" { return String::new() }
     q.to_string()
 }
-/// A thread row's menu (right click on the desktop, long press on the phones), for a thread of this machine: Pin or Unpin (a pinned thread is a
-/// fixed row under its project, and the clock never settles it), Settle or Unsettle (Archive was folded into Settle). `id` is the `thread.act` action a phone sends;
-/// `action` and `value` are what GPUI sends. Another machine's thread has Hide (`hide`) instead; a row from the registry has nothing.
-pub fn thread_menu(hub: &str, f: &Th) -> Value {
-    thread_menu_with(hub, f, "", &[], "")
-}
 /// Machines a thread in `p` can move to (`row-move-machine` submenu items):
 /// - local thread -> every paired remote machine in `p` (with `<link>~<id>`), tagging offline ones with a note
 /// - remote thread -> this machine (`@here`) if `p.here.is_some()`, plus any other paired remote machine in `p`
@@ -481,10 +475,6 @@ fn peering_live_targets() -> Vec<(String, String)> {
     })
 }
 
-pub fn move_machine_targets(hub: &str, p: &MergedProject, t: &MergedThread) -> Vec<Value> {
-    let q = qid(hub, &t.id);
-    move_machine_targets_q(&q, p, t, None)
-}
 
 fn move_machine_targets_q(q: &str, p: &MergedProject, t: &MergedThread, peering_live: Option<&[(String, String)]>) -> Vec<Value> {
     if t.src.is_none() || t.archived { return vec![] }
@@ -621,10 +611,6 @@ impl<'a> ProjectMoveTargets<'a> {
     }
 }
 
-pub fn thread_menu_for(hub: &str, f: &Th, p: &MergedProject, folders: &[TaskFolder], folder_id: &str) -> Value {
-    let q = qid(hub, &f.t.id);
-    thread_menu_for_q(&q, f, p, folders, folder_id, None, None)
-}
 
 fn thread_menu_for_q(q: &str, f: &Th, p: &MergedProject, folders: &[TaskFolder], folder_id: &str, peering_live: Option<&[(String, String)]>, pre_move: Option<&ProjectMoveTargets<'_>>) -> Value {
     use std::sync::OnceLock;
@@ -655,10 +641,6 @@ fn thread_menu_for_q(q: &str, f: &Th, p: &MergedProject, folders: &[TaskFolder],
     Value::Array(v)
 }
 
-pub fn thread_menu_with(hub: &str, f: &Th, project_key: &str, folders: &[TaskFolder], folder_id: &str) -> Value {
-    let q = qid(hub, &f.t.id);
-    Value::Array(thread_menu_vec_q(&q, f, project_key, folders, folder_id))
-}
 
 fn thread_menu_vec_q(q: &str, f: &Th, project_key: &str, folders: &[TaskFolder], folder_id: &str) -> Vec<Value> {
     use std::sync::OnceLock;
@@ -739,6 +721,7 @@ pub fn folder_get(st: &State, fid: &str) -> Option<TaskFolder> {
 }
 
 /// All live task folders belonging to `project_key`, ordered by creation time then id.
+#[cfg(test)]
 pub fn folders_of(st: &State, project_key: &str) -> Vec<TaskFolder> {
     if project_key.is_empty() { return vec![] }
     folders_by_project(st).remove(project_key).unwrap_or_default()
@@ -757,6 +740,7 @@ pub fn folders_by_project(st: &State) -> HashMap<String, Vec<TaskFolder>> {
 pub fn folder_folded_at(st: &State, fid: &str) -> u64 { num(st, &format!("{FOLDER_FOLD}{fid}")) }
 
 /// The live folder id a thread is filed in for `project_key`, or `""` if unfiled, deleted, or belonging to a different project.
+#[cfg(test)]
 pub fn thread_folder(st: &State, tid: &str, project_key: &str) -> String {
     let fid = get(st, &format!("{FOLDER_OF}{tid}"));
     if fid.is_empty() { return String::new() }
@@ -831,7 +815,6 @@ fn pin_rank(f: &Th) -> (u8, u64) {
     if !f.t.pinned { return (1, 0) }
     (0, f.t.thread.or_else(|| f.t.src.and_then(|s| s.threads.get(f.t.id.as_ref()))).map_or(u64::MAX, |x| x.pinned_at))
 }
-fn hide_of(hub: &str, t: &MergedThread) -> String { if t.machine.is_empty() { String::new() } else { qid(hub, &t.id) } }
 
 // ---- groups -----------------------------------------------------------------------------------------------------------------
 /// A project's automatic group: its git owner (`owner:github.com/acme`), else its folder's parent (`folder:/home/h/Documents/Acme`), with the
@@ -1131,11 +1114,6 @@ pub fn wait_parse(v: &str) -> Option<Wait> {
     let since = it.next()?.parse().ok()?; let until = it.next()?.parse().ok()?;
     Some(Wait { on, since, until })
 }
-pub fn wait_of(st: &State, key: &str) -> Option<Wait> { wait_parse(get(st, &format!("{WAIT}{key}"))) }
-/// An order a thread of the project placed (Buy it: settings/order.rs writes `order.state.<thread>` = `<state>|<when>` at each step it
-/// takes) is a wait nobody has to set: paid or placed, the boards are being made (asks after ORDER_MADE); shipped, they are on their way
-/// (ORDER_SHIPPED); delivered, it asks at once. The newest order of the project counts.
-pub const ORDER_STATE: &str = "order.state.";
 pub const ORDER_MADE: u64 = 10 * 86400;
 pub const ORDER_SHIPPED: u64 = 5 * 86400;
 pub fn order_wait(state: &str, at: u64) -> Option<Wait> {
@@ -1218,11 +1196,6 @@ fn wait_due_row(c: &Ctx, p: &MergedProject, w: &Wait) -> Value {
         "label":w.tag(),"tone":"wait","glyph":"clock","word":"needs","want":"check","status":"waiting","state":"idle","detail":w.asks(),"ago":span(c.now.saturating_sub(w.since)),
         "actions":[act("Resume", ""), act("+3d", "+3d")]})
 }
-/// Whether a project is ready to settle: nothing of it shows (runs, asks, stopped unseen, a live swarm), it waits on nothing, it is not pinned
-/// or quiet already, nothing happened in it for SETTLE_AFTER and the person was not in it within ACTIVE.
-fn settle_ready_with_wait(st: &State, p: &MergedProject, shows: bool, wait: Option<&Wait>, now: u64) -> bool {
-    !shows && pinned_at(st, &p.key) == 0 && wait.is_none() && !is_quiet(st, p, now) && p.last_activity > 0 && p.last_activity.saturating_add(SETTLE_AFTER) <= now && visited_at(st, p).saturating_add(ACTIVE) <= now
-}
 /// The last sweep (`projects-settle`): `sidebar.swept` = `<when>\u{1f}<key>\u{1f}<key>…`, its keys while it can still be undone.
 pub const SWEPT: &str = "sidebar.swept";
 pub const SWEEP_UNDO: u64 = 600;
@@ -1262,7 +1235,6 @@ fn unread_fast(f: &Th, uber: Option<&str>, _kbuf: &mut String) -> bool {
 }
 /// How long an unread result stays in Recently finished (a read one leaves after home::RECENT), and how many rows the section lists.
 pub const UNREAD_KEEP: u64 = 14 * 86400;
-pub const RECENT_ROWS: usize = 8;
 /// The unread results a folded Recently finished still lists (its head says how many there are)
 pub const RECENT_FOLDED: usize = 3;
 /// The rows of Needs you, Running and Waiting under which a shut New results still lists its first results (`build`).
@@ -1285,7 +1257,7 @@ fn pinned_at(st: &State, key: &str) -> u64 { num(st, &format!("sidebar.pin.{key}
 /// When the person folded a project row (`sidebar.fold.<key>`), 0 for open.
 pub fn folded_at(st: &State, key: &str) -> u64 { num(st, &format!("sidebar.fold.{key}")) }
 
-struct SwarmEntry { row: Value, word: &'static str, settled: bool, activity: u64 }
+struct SwarmEntry { row: Value, word: &'static str, settled: bool }
 
 /// A swarm's members on other machines: how many, and the row's words for it: "2 on Desk", "1 on Desk, 1 on Attic", or for a copy of another
 /// machine's swarm "home: Bench". A machine is named as the project's copies name it (`MergedProject::ids`), else "another machine".
@@ -1584,10 +1556,6 @@ impl<'a> SwarmCache<'a> {
         out
     }
 
-    fn for_each_ended_swarm(&self, p: &'a MergedProject<'a>, f: impl FnMut(&'a State, &'a str, &'a String, &'a crate::state::RoomNav)) {
-        self.for_each_ended_swarm_since(p, 0, false, f);
-    }
-
     /// O(1) total count of ended swarms for `p` across all states in `self` (no `rooms_nav` lookups).
     fn ended_swarm_count(&self, p: &'a MergedProject<'a>) -> usize {
         if self.max_ended_last == 0 {
@@ -1741,7 +1709,7 @@ fn swarms_of(p: &MergedProject, c: &Ctx) -> Vec<SwarmEntry> {
                     "machine": machine, "mark": mark_of(p, machine),
                     "project": p.name, "projectKey": p.key, "off": false, "activity": l.activity
                 });
-                out.push(SwarmEntry { row: r, word, settled: l.settled, activity: l.activity });
+                out.push(SwarmEntry { row: r, word, settled: l.settled });
             }
         }
     }
@@ -1810,6 +1778,7 @@ struct ProjRowBaseMeta {
 }
 
 /// One project row: the merged row (`merged::row_json`) with its counts and its visible threads (Needs you's are not repeated under it).
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn project_row(st: &State, c: &Ctx, p: &MergedProject, ths: &[Th], sw: &[SwarmRef<'_>], wait: Option<&Wait>, gid: &str, groups_list: &[(String, String)], folders: &HashMap<String, Vec<TaskFolder>>, folder_of_thread: &HashMap<&str, &str>, peering_live: Option<&[(String, String)]>, lookups: &SidebarLookups<'_>, any_active_snooze: bool, pflags: Option<&ProjFlags>, is_held: bool) -> Value {
     project_row_with_vu(st, c, p, ths, sw, wait, gid, groups_list, folders, folder_of_thread, peering_live, lookups, any_active_snooze, pflags, is_held, None, None, None)
@@ -2246,10 +2215,6 @@ fn nest_on_show(c: &Ctx, p: &MergedProject, ths: &[Th], mut rows: Vec<Value>) ->
     rows.insert(at, child);
     rows
 }
-/// When the person was last in a project (opened its page or a thread of it: `sidebar.visit.<project id>`, state/visible.rs `visit`), s; 0 for never.
-fn visited_at(st: &State, p: &MergedProject) -> u64 { p.here.as_ref().map_or(0, |id| num(st, &format!("sidebar.visit.{id}"))) }
-/// The bench's order: by the person's last visit; a project never visited (every one, at the upgrade) by its last activity.
-fn bench_rank(st: &State, p: &MergedProject) -> u64 { match visited_at(st, p) { 0 => p.last_activity, v => v } }
 const HW_TTL: std::time::Duration = std::time::Duration::from_secs(300);
 fn hw_cache() -> &'static std::sync::RwLock<HashMap<String, (std::time::Instant, bool)>> {
     static HW: std::sync::OnceLock<std::sync::RwLock<HashMap<String, (std::time::Instant, bool)>>> = std::sync::OnceLock::new();
@@ -2309,16 +2274,6 @@ pub fn hardware_cache_due() -> bool {
     let m = hw_cache().read().unwrap_or_else(|e| e.into_inner());
     m.values().any(|(at, _)| at.elapsed() >= HW_TTL)
 }
-/// Like `hardware_cache_due`, also returns true if fewer than `min_entries` folders have been warmed yet.
-pub fn hardware_cache_due_for(min_entries: usize) -> bool {
-    if HW_WARM_ALL_INFLIGHT.load(std::sync::atomic::Ordering::Acquire)
-        || HW_WORKER_INFLIGHT.load(std::sync::atomic::Ordering::Acquire)
-    {
-        return false;
-    }
-    let m = hw_cache().read().unwrap_or_else(|e| e.into_inner());
-    m.len() < min_entries || m.values().any(|(at, _)| at.elapsed() >= HW_TTL)
-}
 /// Refresh expired (or missing) `hardware(folder)` entries outside `state.read` so `present.sections` never stalls on disk I/O.
 /// Returns `true` iff any entry changed from its cold-miss default (`false`) or previous cached value.
 fn warm_hardware_cache_inner(roots: &[String]) -> bool {
@@ -2346,9 +2301,6 @@ fn warm_hardware_cache_inner(roots: &[String]) -> bool {
         HW_CACHE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     changed
-}
-pub fn warm_hardware_cache(roots: &[String]) {
-    let _ = warm_hardware_cache_inner(roots);
 }
 /// Spawn at most one coalesced background worker to drain `hw_pending()` sequentially, preventing a
 /// thundering herd of N concurrent `spawn_blocking` OS threads when `HW_TTL` expires.
@@ -2493,10 +2445,6 @@ fn sorted_move_projects(st: &State) -> Vec<(&str, &str)> {
     ps.into_iter().map(|(id, title, _)| (id, title)).collect()
 }
 
-fn chat_row(st: &State, c: &Ctx, id: &str, t: &crate::state::Thread) -> Value {
-    let ps = sorted_move_projects(st);
-    chat_row_with_projects(st, c, id, t, &ps, None)
-}
 
 fn move_project_templates(move_projects: &[(&str, &str)]) -> Vec<serde_json::Map<String, Value>> {
     move_projects.iter().map(|(_, title)| {
@@ -2619,11 +2567,13 @@ pub fn jump_valid_until(rows: &[MergedProject], now: u64) -> u64 {
 }
 
 /// Combined `build` + `jump` sharing a single `SwarmCache`, `swarms_by_proj`, and a single pass of `facts_here` over all threads.
+#[cfg(test)]
 pub fn build_and_jump(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx) -> (Value, Value) {
     build_and_jump_cached(st, rows, bub, c, None)
 }
 
 /// Like `build_and_jump`, but skips recomputing `jump` when `cached_jump` is supplied (already verified valid for the same state/mirrors/hub/now).
+#[cfg(test)]
 pub fn build_and_jump_cached(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, cached_jump: Option<Value>) -> (Value, Value) {
     let (s, j, _) = build_and_jump_cached_with_groups(st, rows, bub, c, cached_jump, Some(Value::Null));
     (s, j)
@@ -2840,6 +2790,7 @@ fn proj_row_cache() -> &'static std::sync::Mutex<Vec<ProjRowCacheScope>> {
 }
 
 /// Release the hot `ProjRowCache` tier (called by `crate::retained::release_buffers()` / `trim_when_idle()`).
+#[cfg(any(all(target_os = "linux", target_env = "gnu"), test))]
 pub(crate) fn release_hot_proj_row_cache() {
     let old = {
         let mut g = proj_row_cache().lock().unwrap_or_else(|e| e.into_inner());
@@ -3633,6 +3584,7 @@ thread_local! {
 
 /// Like `build_and_jump_cached_with_page`, accepting lazily-hydrated `rows` from `CachedMerged::hydrate_lazy`
 /// so unchanged local-only projects hitting `ProjFactsCache` + `ProjRowCache` never hydrate their `Vec<MergedThread>`.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn build_and_jump_cached_with_page_lazy<'a>(
     st: &'a State,
@@ -4501,6 +4453,7 @@ fn build_and_jump_cached_with_page_inner<'a>(
     (sections, jump_val, groups_to_val, built_chats, built_page)
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of: &FactsTable<'_>, facts_flags: Option<&[ProjFlags]>, pre_local: &StateFactsPre, swarm_cache: &SwarmCache, swarms_by_proj: &[Vec<SwarmRef<'_>>], want_groups_to: bool, cached_chats: Option<Value>, page_req: Option<(&str, bool)>) -> (Value, Option<Value>, Option<Value>, Option<CachedPageOut>) {
     build_with_deferred(st, rows, bub, c, facts_of, facts_flags, None, pre_local, swarm_cache, swarms_by_proj, want_groups_to, cached_chats, page_req, false, None, None)
@@ -5809,8 +5762,6 @@ fn tabs_with_order(sections: &Value, crew_asks: u64, order: &[&str]) -> Value {
     };
     json!(order.iter().map(|id| tab(id)).collect::<Vec<_>>())
 }
-/// The sidebar's panes in the default order (`Crew`, `Focus`, `Projects`).
-pub fn tabs(sections: &Value, crew_asks: u64) -> Value { tabs_with_order(sections, crew_asks, &DEFAULT_TABS) }
 /// The sidebar's panes in the person's saved order (`sidebar.tabs`, default Crew, Focus, Projects), each saying whether it is open (`open`)
 /// and its share of the sidebar's height among the open ones (`size`, a weight).
 pub fn tabs_for(st: &State, sections: &Value, crew_asks: u64) -> Value {
@@ -6139,6 +6090,7 @@ pub fn jump(st: &State, rows: &[MergedProject], c: &Ctx) -> Value {
     jump_with(st, rows, c, None, &swarm_cache)
 }
 
+#[cfg(test)]
 fn jump_with_overrides<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, base_facts: &FactsTable<'a>, overrides: &HashMap<usize, Vec<Th<'a>>>, facts_flags: Option<&[ProjFlags]>, swarm_cache: &SwarmCache<'a>) -> Value {
     jump_with_inner(st, rows, c, Some((base_facts, overrides, facts_flags)), None, swarm_cache)
 }
@@ -6922,6 +6874,7 @@ pub fn opened(session: &Value) -> HashSet<String> {
     session["open"].as_object().into_iter().flatten().filter(|(k, v)| (k.starts_with("sec:") || k.starts_with("proj-done:") || *k == "page-done" || *k == "page-older") && v.as_bool() == Some(true)).map(|(k, _)| k.clone()).collect()
 }
 /// A count of each section's rows by id, for tests and the e2e (what the person would see at a glance).
+#[cfg(test)]
 pub fn census(sections: &Value) -> HashMap<String, usize> {
     sections.as_array().into_iter().flatten().map(|s| (s["id"].as_str().unwrap_or("").to_string(), s["count"].as_u64().unwrap_or(s["rows"].as_array().map_or(0, |r| r.len() as u64)) as usize)).collect()
 }

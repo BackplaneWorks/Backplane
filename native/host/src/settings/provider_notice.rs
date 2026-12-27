@@ -188,7 +188,10 @@ pub fn for_hub_with_inventory(hub: &Arc<Hub>, inventory: &str) -> Option<Notice>
         .get(&(Arc::as_ptr(hub) as usize))
         .map(|(_, probed, models)| (*probed, models.clone()));
     #[cfg(not(test))]
-    let test_override: Option<(bool, Value)> = None;
+    let test_override: Option<(bool, Value)> = {
+        let _ = hub;
+        None
+    };
 
     let (probed_here, models) = match test_override {
         Some(v) => v,

@@ -329,6 +329,7 @@ impl Session {
     /// KiCad's process ended: `how` its exit ("signal 9 (SIGKILL)", "code 1"; empty: code alone), `tail` its last output lines (kept in
     /// the hub's log only). After it was ready it closed unexpectedly (a crash, a kill): said as that, with how, never its output. Before
     /// it was ready its start failed: the reason is an error line of its output, never start-up noise (Fontconfig, GTK, GLib, Mesa).
+    #[cfg(test)]
     pub fn exited(self, code: i32, tail: &str) -> Self { self.exited_how(code, "", tail) }
     pub fn exited_how(self, code: i32, how: &str, tail: &str) -> Self {
         // closing: after our Close answered (or went unanswered), or KiCad's own Quit (its socket gone with no frame left: frames_left):
@@ -361,6 +362,7 @@ impl Session {
         let why = match start_error(tail) { Some(l) => format!("KiCad exited before it was ready ({how}): {l}"), None => format!("KiCad exited before it was ready ({how})") };
         let mut s = self.failed(&why); s.stop_reason = "startFailed".into(); s
     }
+    #[cfg(test)]
     pub fn closed_unexpectedly(&self) -> bool { self.state == CLOSED }
     /// After a death: KiCad's autosaves of this project's unsaved changes (`_autosave-*` beside its files, bp.13's local history in the
     /// project folder), which KiCad offers back when it opens the file again. The hub never removes them.
@@ -646,17 +648,6 @@ pub fn prewarm_kinds(active: &str, have: &[String]) -> Vec<&'static str> {
 /// The runtime capability of the embedded Simulator frame (bp.13.2), in the headless manifest and the editor's GetCapabilities alike.
 pub const SIM_FRAME: &str = "sim-frame";
 const EM_SIM_FRAME: &str = "em-sim-frame";
-/// The editor a rail item opens in the pane's KiCad, or None when this runtime (its capabilities) has none for it: Board, Schematic
-/// and 3D always; Simulation only where KiCad embeds its Simulator (`sim-frame`), so an older runtime has no entry and no error.
-pub fn rail_frame(item: &str, caps: &[String]) -> Option<&'static str> {
-    match item.trim().to_ascii_lowercase().as_str() {
-        "board" => Some("PCB"),
-        "schematic" => Some("SCH"),
-        "3d" => Some("PCB_3D"),
-        "simulation" => caps.iter().any(|c| c == SIM_FRAME).then_some("SIMULATOR"),
-        _ => None,
-    }
-}
 /// The solver APIs can be available even when their windows cannot be embedded.
 pub fn frame_refused(kind: &str, caps: &[String]) -> Option<&'static str> {
     match canon_frame(kind) {
@@ -690,21 +681,6 @@ fn runtime_caps_cell() -> &'static std::sync::Mutex<Vec<String>> { static C: std
 /// Zero-I/O, lock-free version of `rail_simulation` when the caller already knows whether the project has a schematic.
 pub fn rail_simulation_for(has_schematic: bool) -> Option<&'static str> {
     (has_schematic && SIM_FRAME_CAP.load(std::sync::atomic::Ordering::Relaxed)).then_some("SIMULATOR")
-}
-/// The rail's Simulation entry for a project folder: the frame it opens ("SIMULATOR"), when the runtime embeds the Simulator and the
-/// project has a schematic; None otherwise (no entry).
-pub fn rail_simulation(root: &str) -> Option<&'static str> { rail_simulation_in(runtime_caps_cell(), root) }
-/// `rail_simulation` with the runtime's capabilities in `cell` (see `note_runtime_in`).
-fn rail_simulation_in(cell: &std::sync::Mutex<Vec<String>>, root: &str) -> Option<&'static str> {
-    let frame = rail_frame("simulation", &cell.lock().unwrap().clone())?;
-    // (asked at every picture: the folder is read at most every 5 s)
-    static SEEN: std::sync::OnceLock<std::sync::Mutex<HashMap<String, (std::time::Instant, bool)>>> = std::sync::OnceLock::new();
-    let mut seen = SEEN.get_or_init(Default::default).lock().unwrap();
-    let has = match seen.get(root) {
-        Some((at, has)) if at.elapsed() < Duration::from_secs(5) => *has,
-        _ => { let has = resolve_project(root, "").is_ok_and(|r| !r.files.sch.is_empty() && Path::new(&r.files.sch).is_file()); seen.insert(root.to_string(), (std::time::Instant::now(), has)); has }
-    };
-    has.then_some(frame)
 }
 
 /// The embedded editor's capabilities from its GetCapabilities answer: the names it says, and for a build that says only its commands
@@ -4336,6 +4312,7 @@ async fn drain_lines<R: AsyncRead + Unpin>(r: R, mut each: impl FnMut(String)) {
     }
 }
 
+#[cfg(not(windows))]
 async fn show_fork_frame(me: &mpsc::UnboundedSender<Msg>, sock: &str, desc: &str, kind: &str, doc: &str, item: &str, focus: bool) -> Result<Value, String> {
     show_fork_frame_n(me, sock, desc, kind, doc, item, focus, None).await
 }

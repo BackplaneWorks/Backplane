@@ -101,8 +101,6 @@ pub fn gateway_add_for(provider: &str, label: &str, url: &str, key: &str) -> Val
     let pv = if provider == "codex" { "codex" } else { "claude" };
     json!({"op": "add", "provider": pv, "kind": "gateway", "label": label.trim(), "baseUrl": url.trim(), "key": key.trim()})
 }
-/// The `accounts` request that adds a Claude gateway account.
-pub fn gateway_add(label: &str, url: &str, key: &str) -> Value { gateway_add_for("claude", label, url, key) }
 /// A sync account: Claude Code's long-lived token, shared with the person's linked machines (the hub's accounts_sync.rs).
 pub fn is_sync(p: &Value) -> bool { p["kind"] == "sync" }
 /// What a sync account's card says of its token: where it came from and how long it has left.

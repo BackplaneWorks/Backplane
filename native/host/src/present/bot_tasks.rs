@@ -28,64 +28,7 @@ pub const MAX_GRANT_HOURS: u64 = 90 * 24;
 /// Default time-box presets offered on cross-machine approval cards (hours).
 pub const DEFAULT_UNTIL_PRESET_HOURS: &[u64] = &[24, 24 * 7, 24 * 30];
 
-/// Complete exported list of remote task row & pre-dispatch label keys for en/es/ja catalog parity.
-pub const ALL_BOT_TASK_LABEL_KEYS: &[&str] = &[
-    "task.state.reserved",
-    "task.state.running",
-    "task.state.succeeded",
-    "task.state.failed",
-    "task.state.cancelled",
-    "task.state.outcome.unknown",
-    "action.reason.timeout",
-    "action.reason.provider.restart",
-    "action.reason.lease.changed",
-    "action.reason.pre.execution.denied",
-    "action.reason.cancelled.by.user",
-    "action.reason.cancelled.by.system",
-    "action.reason.reconciled.succeeded",
-    "action.reason.reconciled.not.applied",
-    "task.action.cancel",
-    "task.action.request.stop",
-    "task.action.open.result",
-    "task.action.check.result",
-    "task.action.run.again",
-    "task.title.thread.launch",
-    "task.title.thread.launch.generic",
-    "task.title.thread.send",
-    "task.title.thread.interrupt",
-    "task.title.thread.update",
-    "task.title.thread.settle",
-    "task.title.other",
-    "task.predispatch",
-    "task.predispatch.no.revision",
-];
 
-/// Complete exported list of cross-machine approval card label keys for en/es/ja catalog parity.
-pub const ALL_APPROVAL_CARD_LABEL_KEYS: &[&str] = &[
-    "approval.bot.action",
-    "approval.bot.action.unattended",
-    "approval.thread.action",
-    "approval.bot.migrate",
-    "approval.bot.migrate.unattended",
-    "approval.bot.secret",
-    "approval.bot.secret.unattended",
-    "approval.scope.once",
-    "approval.scope.session",
-    "approval.scope.until",
-    "approval.scope.project",
-    "approval.action.allow.once",
-    "approval.action.allow.session",
-    "approval.action.allow.until",
-    "approval.action.allow.project",
-    "approval.action.deny",
-    "approval.request.expires",
-    "approval.status.approved.once",
-    "approval.status.approved.until",
-    "approval.status.approved.project",
-    "approval.status.denied",
-    "approval.status.expired",
-    "approval.stale",
-];
 
 fn arg_str(k: &str, v: impl Into<String>) -> FleetArg {
     FleetArg {
@@ -317,80 +260,6 @@ pub fn apply_task_action(
     Ok(task_row_of(&receipt))
 }
 
-/// Live hub gatherer for the pre-dispatch sentence: resolves `target_mid` to its paired peer name
-/// from `hub.mirrors()` (or local hostname when `target_mid == "local"`).
-pub fn pre_dispatch_now(
-    hub: &Arc<Hub>,
-    target_mid: &str,
-    project: &str,
-    git_revision: Option<&str>,
-) -> PreDispatchView {
-    let name = if target_mid == "local" {
-        crate::plat::hub::hostname()
-    } else {
-        hub.mirrors()
-            .names()
-            .into_iter()
-            .find(|(link, _)| link == target_mid)
-            .map(|(_, n)| n)
-            .filter(|n| !n.trim().is_empty())
-            .unwrap_or_else(|| target_mid.to_string())
-    };
-    pre_dispatch_of(
-        ActionMachineRef {
-            mid: target_mid.to_string(),
-            name,
-        },
-        project,
-        git_revision,
-    )
-}
-
-/// Pre-dispatch sentence projection shown before sending a remote job: names machine, project,
-/// and (when present) revision.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct PreDispatchView {
-    pub label_key: String,
-    pub args: Vec<FleetArg>,
-    pub machine: ActionMachineRef,
-    pub revision: String,
-}
-
-pub fn pre_dispatch_of(
-    machine: ActionMachineRef,
-    project: &str,
-    git_revision: Option<&str>,
-) -> PreDispatchView {
-    let rev = git_revision.map(str::trim).filter(|s| !s.is_empty());
-    let (label_key, args) = match rev {
-        Some(r) => (
-            "task.predispatch".to_string(),
-            vec![
-                arg_str("machine", &machine.name),
-                arg_str("project", project.trim()),
-                arg_str("revision", r),
-            ],
-        ),
-        None => (
-            "task.predispatch.no.revision".to_string(),
-            vec![
-                arg_str("machine", &machine.name),
-                arg_str("project", project.trim()),
-            ],
-        ),
-    };
-    let revision = content_revision(&json!({
-        "label_key": &label_key,
-        "args": &args,
-        "machine": &machine,
-    }));
-    PreDispatchView {
-        label_key,
-        args,
-        machine,
-        revision,
-    }
-}
 
 // ---------------------------------------------------------------------------
 // 2. Cross-Machine Approval Card (Allow / Allow for session / Time-box / Deny)

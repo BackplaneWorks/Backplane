@@ -144,21 +144,6 @@ pub fn problem(out: &str) -> String { if models(out).is_empty() { state(out) } e
 pub fn cli(version: &str, out: &str) -> String { if version.is_empty() { String::new() } else { format!("{version} · {}", state(out)) } }
 /// Ocm.about
 pub fn about(version: &str, out: &str) -> Value { json!({"cli":cli(version, out),"version":version,"labels":labels(out),"error": if version.is_empty() { String::new() } else { problem(out) }}) }
-/// Ocm.patch: the models info with opencode's part read again; every other key (and every other provider's about) kept.
-pub fn patch(j: &Value, out: &str) -> Value {
-    let mut m = Map::new(); if let Some(o) = j.as_object() { for (k, v) in o { if k != "opencode" && k != "about" { m.insert(k.clone(), v.clone()); } } }
-    m.insert("opencode".into(), json!(models(out)));
-    let mut ab = Map::new(); if let Some(o) = j.get("about").and_then(Value::as_object) { for (k, v) in o { if k != "opencode" { ab.insert(k.clone(), v.clone()); } } }
-    let old = j.get("about").and_then(|a| a.get("opencode")).unwrap_or(&Value::Null);
-    let ver = old.get("version").and_then(Value::as_str).or_else(|| old.get("cli").and_then(Value::as_str)).unwrap_or("");
-    ab.insert("opencode".into(), about(ver, out)); m.insert("about".into(), Value::Object(ab)); Value::Object(m)
-}
-/// Port.tmo: `tmo SECS CMD...` (timeout(1), gtimeout, or a perl supervisor).
-pub(super) const TMO: &str = r#"tmo() { t=$1; shift; if command -v timeout >/dev/null 2>&1; then timeout -k 1 "$t" "$@"; elif command -v gtimeout >/dev/null 2>&1; then gtimeout -k 1 "$t" "$@"; else perl -e 'use POSIX qw(setpgid); my $t=shift; my $p=fork; defined($p) or exit 125; if (!$p) { setpgid(0,0)==0 or exit 125; exec {$ARGV[0]} @ARGV; exit 127; } setpgid($p,$p); my $stop=sub { my ($sig,$code)=@_; kill $sig,-$p; sleep 1; kill "KILL",-$p; waitpid($p,0); exit $code; }; $SIG{ALRM}=sub { $stop->("TERM",124); }; $SIG{HUP}=sub { $stop->("HUP",129); }; $SIG{INT}=sub { $stop->("INT",130); }; $SIG{QUIT}=sub { $stop->("QUIT",131); }; $SIG{TERM}=sub { $stop->("TERM",143); }; alarm $t; my $r; do { $r=waitpid($p,0); } while ($r<0 && $!{EINTR}); my $s=$?; alarm 0; exit($r<0 ? 125 : ($s & 127) ? 128+($s & 127) : $s >> 8);' "$t" "$@"; fi; }; "#;
-/// Oc.models.sh: the listing script (run with `sh -c`): each model, "!exit <code>\t<last error>" on failure, "!auth\t<provider>\t<method>" per sign-in.
-pub fn models_sh() -> String {
-    format!("{TMO}{}", r#"command -v opencode >/dev/null || exit 0; f=$(mktemp); e=$(mktemp); tmo 30 opencode models > "$f" 2> "$e"; c=$?; grep -E '^[A-Za-z0-9][^ ]*/[^ ]*$' "$f"; [ "$c" -eq 0 ] || printf '!exit %s\t%s\n' "$c" "$(grep -v '^[[:space:]]*$' "$e" | tail -n 1 | sed 's/^[[:space:]]*//' | tr -d '\t' | cut -c1-200)"; tmo 15 opencode auth list 2>/dev/null | awk -F '  +' '{sub(/[[:space:]]+$/, "")} NF >= 3 && $NF == "stored" {printf "!auth\t%s\t%s\n", $1, $2}'; rm -f "$f" "$e"; exit 0"#)
-}
 
 #[cfg(test)]
 mod tests {

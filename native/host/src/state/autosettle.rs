@@ -229,6 +229,7 @@ pub fn index<'a>(st: &'a State) -> Index<'a> {
 }
 
 /// Auto.allow: a completed, idle, read, reported, quiet thread on the active shelf with no override settles
+#[cfg(test)]
 pub fn allow(turn: Turn, work: bool, ask: bool, unread: bool, delivered: bool, quiet: bool, shelf: Shelf, o: Override) -> bool {
     turn == Turn::Completed && !work && !ask && !unread && delivered && quiet && shelf == Shelf::Active && o == Override::None
 }
@@ -337,12 +338,6 @@ fn due_or_next_cfg(st: &State, th: &str, t: &Thread, now: u64, ix: &Index, cfg: 
     (now >= deadline, deadline)
 }
 
-/// Auto.due: the thread settles now
-pub fn due(st: &State, th: &str, t: &Thread, now: u64, ix: &Index) -> bool {
-    let cfg = SettleCfg::from_state(st);
-    let mut kbuf = String::with_capacity(64);
-    due_or_next_cfg(st, th, t, now, ix, &cfg, &mut kbuf).0
-}
 
 /// Auto.go: ThreadSettled for the threads that are due, plus earliest settle deadline across non-settled candidates.
 fn settles_with_due(st: &State, now: u64, ix: &Index) -> (Vec<Value>, u64) {
@@ -386,6 +381,7 @@ pub fn upgrade(st: &State, now: u64) -> Vec<Value> {
 
 /// Auto.changes: ThreadSettled for the threads that are due, WakeDropped for the subscriptions that ended,
 /// plus the earliest timestamp `next_due` at which any settle or wake expiry could fire if `st` does not change.
+#[cfg(test)]
 pub fn changes_with_due(st: &State, now: u64) -> (Vec<Value>, u64) {
     if !st.pebble.has_any_settle_cand() && !st.pebble.has_any_wakes_by() {
         return (Vec::new(), u64::MAX);
@@ -436,6 +432,7 @@ fn changes_with_due_indexed(st: &State, now: u64, ix: &Index<'_>) -> (Vec<Value>
 }
 
 /// Auto.changes: ThreadSettled for the threads that are due, WakeDropped for the subscriptions that ended
+#[cfg(test)]
 pub fn changes(st: &State, now: u64) -> Vec<Value> {
     changes_with_due(st, now).0
 }
@@ -444,12 +441,6 @@ fn put(m: &mut HashMap<String, u64>, th: &str, at: u64) { let e = m.entry(th.to_
 fn set_ev(key: String, value: String, at: u64) -> Value { json!({"$": "SettingSet", "key": key, "value": value, "at": at}) }
 fn improvement_seed(th: &str) -> String { if improvement(th) { format!("improvement-request-{}", &th[12..]) } else { String::new() } }
 
-/// Shelve.tick.post (as Shelve.auto.tick keeps it, only the wakes): a settled thread that works again wakes, unless its project is dormant. A manual
-/// settle holds until a message came after it; an automatic one never holds against work. `working` is Lifecycle.working: a turn, a pending ask
-/// count, a queued message, unfinished child tasks or rows.
-pub fn tick_post(st: &State, now: u64) -> Vec<Value> {
-    post_for(st, now, working_ids(st, |_| {}))
-}
 
 fn post_for<'a>(st: &'a State, now: u64, mut cands: FastSet<&'a str>) -> Vec<Value> {
     for (id, &n) in &st.ext.kids_open {

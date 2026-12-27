@@ -40,12 +40,6 @@ pub fn set_accepts_map(mut map: BTreeMap<String, Vec<String>>) -> bool {
     GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     true
 }
-/// The gateway accounts' models become the ones Claude threads may run beyond the detected list (`ACCEPTS`); answers whether that changed.
-pub fn set_accepts(ids: Vec<String>) -> bool {
-    let mut map = BTreeMap::new();
-    if !ids.is_empty() { map.insert("claude".to_string(), ids); }
-    set_accepts_map(map)
-}
 static BUILTIN_VAL: OnceLock<Arc<Value>> = OnceLock::new();
 static BUILTIN_ALL_VAL: OnceLock<Arc<Value>> = OnceLock::new();
 /// Whether the hub detects its agents' models (the binary's start, models_probe::start): a test hub keeps the built-in value and asks no CLI.
@@ -126,7 +120,6 @@ pub fn all_value_of(models: &Value) -> Value {
     }
     Value::Object(out)
 }
-pub fn all_of(models: &Value) -> String { all_value_of(models).to_string() }
 
 /// Whether `agent` can run here (present/keys.rs `is_installed`: the one answer the picker, `&` mentions, Settings and a new thread's agent all read).
 pub fn is_installed(models: &Value, agent: &str) -> bool { crate::present::keys::is_installed(models, agent) }

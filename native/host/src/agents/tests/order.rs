@@ -292,6 +292,7 @@ async fn quoted_rig(name: &str, pilot: bool) -> (super::lost::Rig, Shared) {
 /// read, an error when it says bad, so a result says which version of the design it is of. The n-th Gerber export (a step after the DRC)
 /// waits while `$BP_REVIEW_DIR/hold-n` is there; the DRC fails while `$BP_REVIEW_DIR/fail` is,
 /// and does not end while `$BP_REVIEW_DIR/long` is; the ERC fails while `$BP_REVIEW_DIR/fail-erc` is.
+#[cfg(unix)]
 const REVIEW_CLI: &str = r#"#!/bin/sh
 out=; prev=; last=; for a in "$@"; do [ "$prev" = -o ] && out=$a; prev=$a; last=$a; done
 for a in "$@"; do case "$a" in *.kicad_pcb|*.kicad_sch) last=$a;; esac; done
@@ -308,6 +309,7 @@ esac
 "#;
 /// A parts service of the tests' own: it takes one part (its price steps known), writes each tool call to `parts`, and "parts" answers no
 /// tool call before the DRC of the board as saved last has begun; "silent" takes every request and never answers.
+#[cfg(unix)]
 fn parts_service(case: &str, d: &std::path::Path) -> Option<String> {
     use std::io::{BufRead, Read, Write};
     let silent = match case { "parts" => false, "silent" => true, _ => return None };
@@ -329,6 +331,7 @@ fn parts_service(case: &str, d: &std::path::Path) -> Option<String> {
     Some(url)
 }
 /// One case in a process of its own: the check loop and what it knows are the process's, and so is the environment.
+#[cfg(unix)]
 fn review_case(case: &str) {
     let d = dir(&format!("or-files-{case}")); let cli = d.join("review-cli"); // not "kicad-cli": the check loop puts a check off while it sees one that is not its own, of the tests beside this too
     crate::plat::tmp::exe(&cli, REVIEW_CLI);

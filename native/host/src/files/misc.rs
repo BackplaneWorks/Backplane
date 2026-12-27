@@ -407,7 +407,7 @@ pub fn linux_open_target(resolved: &str, reveal: bool) -> String {
 
 /// Build the primary Linux command (`dbus-send` for reveal, else `BACKPLANE_OPEN` or `xdg-open`)
 /// and its argv for `resolved`.
-#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+#[cfg(test)]
 pub fn linux_primary_open_cmd(resolved: &str, reveal: bool, custom_opener: Option<&str>) -> (String, Vec<String>) {
     let opener = custom_opener.filter(|v| !v.is_empty()).unwrap_or("xdg-open").to_string();
     if reveal {

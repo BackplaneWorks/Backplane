@@ -339,7 +339,6 @@ mod tests {
             1_000,
         ));
         let policy = BotPolicySnapshot {
-            bid: bid.clone(),
             owner: Owner::Org {
                 tenant: TENANT_A.into(),
                 bot: "00000000-0000-0000-0000-000000000002".into(),

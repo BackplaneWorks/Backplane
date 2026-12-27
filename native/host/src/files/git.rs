@@ -13,8 +13,6 @@ const STEP: &str = include_str!("scripts/step.sh");
 // (scripts/refs.sh stays in the tree for test/files/extract_scripts.py's equality check;
 // `refs()` and `repo_dirs()` below run git directly in parallel without spawning sh/awk)
 const INIT: &str = include_str!("scripts/init.sh");
-const DIFF_CAP: &str = include_str!("scripts/diff_cap.sh");
-pub const STEP_MIGRATE: &str = include_str!("scripts/step_migrate.sh");
 
 pub const GIT_ENV: [(&str, &str); 12] = [("GIT_CONFIG_COUNT", "5"), ("GIT_CONFIG_KEY_0", "core.fsmonitor"), ("GIT_CONFIG_VALUE_0", "false"), ("GIT_CONFIG_KEY_1", "core.hooksPath"), ("GIT_CONFIG_VALUE_1", "/dev/null"),
     ("GIT_CONFIG_KEY_2", "core.pager"), ("GIT_CONFIG_VALUE_2", "cat"), ("GIT_CONFIG_KEY_3", "diff.ignoreSubmodules"), ("GIT_CONFIG_VALUE_3", "dirty"),
@@ -260,11 +258,6 @@ async fn sh(script: &str, args: &[&str], cwd: &str, env: &[(&str, &str)]) -> Ran
 pub async fn sh_ro(script: &str, args: &[&str], cwd: &str, env: &[(&str, &str)]) -> Ran {
     let (script, args) = carry_braces(script, args); let mut a = vec!["-c", script.as_str(), "sh"]; a.extend(args.iter().map(String::as_str));
     proc_ro("sh", &a, cwd, env).await
-}
-/// `sh_ro`, killed (the `sh`, which execs or waits on its git) when the future waiting for it is dropped.
-pub async fn sh_read(script: &str, args: &[&str], cwd: &str, env: &[(&str, &str)]) -> Ran {
-    let (script, args) = carry_braces(script, args); let mut a = vec!["-c", script.as_str(), "sh"]; a.extend(args.iter().map(String::as_str));
-    read("sh", &a, cwd, env).await
 }
 /// Windows: Git's sh (Cygwin's runtime) expands braces in the arguments a Windows program gives it, quoted or not, so `HEAD^{tree}` reached git as
 /// `HEAD^tree` (measured on windows-latest, Nov 19): restore, the snapshot's "nothing changed" test, `@{upstream}` and every `^{commit}` check failed.
@@ -788,14 +781,6 @@ async fn capped(cwd: &str, args: &[&str], env: &[(&str, &str)], safe: bool) -> R
     let code = crate::proc::wait(&mut child).await.ok().and_then(|s| s.code()).unwrap_or(1);
     let mut out = k.end(); out.push_str(&String::from_utf8_lossy(&err));
     Ran { code, out }
-}
-/// diff_cap.sh's awk, byte for byte: a file whose changes pass 64 KB, or that would take the whole past 128 KB, is its header and one
-/// "Too big to show here" line; past 150 files the rest are counted on one line.
-pub fn cap(diff: &[u8]) -> String {
-    let mut k = Cap::default();
-    let body = diff.strip_suffix(b"\n").unwrap_or(diff);
-    if !diff.is_empty() { for l in body.split(|b| *b == b'\n') { k.line(l) } }
-    k.end()
 }
 /// `cap`, a line (without its newline) at a time.
 #[derive(Default)]

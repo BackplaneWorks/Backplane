@@ -79,7 +79,7 @@ pub fn read(src: &Source, taken: &[String]) -> Scan {
 fn doc(v: &Value, taken: &[String]) -> Found {
     let mut all = Found { format: "", ..Default::default() };
     let mut ids = taken.to_vec();
-    let mut add = |f: Result<Found, String>, all: &mut Found, ids: &mut Vec<String>| if let Ok(f) = f { all.format = f.format; for s in f.servers { ids.push(s.id.clone()); all.servers.push(s) } all.plain.extend(f.plain); all.notes.extend(f.notes) };
+    let add = |f: Result<Found, String>, all: &mut Found, ids: &mut Vec<String>| if let Ok(f) = f { all.format = f.format; for s in f.servers { ids.push(s.id.clone()); all.servers.push(s) } all.plain.extend(f.plain); all.notes.extend(f.notes) };
     let top = v.get("mcpServers").is_some() || v.get("servers").is_some() || v.pointer("/mcp/servers").is_some() || v.get("mcp").is_some();
     if top { add(parse::json_doc(v, &ids), &mut all, &mut ids) }
     if let Some(ps) = v.get("projects").and_then(Value::as_object) { // ~/.claude.json: per project

@@ -11,15 +11,6 @@ static HIDE_DONE: AtomicBool = AtomicBool::new(false);
 fn s<'a>(v: &'a Value, k: &str) -> &'a str { v[k].as_str().unwrap_or("") }
 /// Whether an item counts as done (Hide done leaves it out).
 pub fn done(i: &Value) -> bool { matches!(s(i, "state"), "routed" | "verified") }
-/// The state's mark beside an item's name: ✓ approved, ✎ edited, n/m routing, ✓✓ verified, ⚠ n blocked.
-pub fn mark(i: &Value) -> String {
-    match s(i, "state") {
-        "approved" => "✓".into(), "edited" => "✎".into(), "verified" => "✓✓".into(), "routed" => "100%".into(), "rejected" => "✗".into(), "failed" => "✗".into(), // i18n-ok: marks
-        "routing" => match (i["routed"].as_u64(), i["total"].as_u64()) { (Some(r), Some(t)) if t > 0 => format!("{r}/{t}"), _ => "…".into() },
-        "blocked" => format!("⚠ {}", i["problems"].as_u64().unwrap_or(0).max(1)),
-        _ => String::new(),
-    }
-}
 /// Translated status label and semantic color token for an item's readable state pill.
 pub fn state_pill(i: &Value) -> (String, &'static str) {
     let st = s(i, "state");
@@ -176,29 +167,6 @@ pub fn status_badge(d: &Value) -> (String, &'static str) {
             else { (trs("Empty"), "dim") }
         }
     }
-}
-/// Ordered `(count, color_token)` segments for the Plan overview progress bar.
-pub fn progress_segments(d: &Value) -> [(u64, &'static str); 5] {
-    let mut done_n = d["done"].as_u64().unwrap_or(0);
-    let mut approved_n = d["approved"].as_u64().unwrap_or(0);
-    let awaiting_n = d["awaiting"].as_u64().unwrap_or(0);
-    let blocked_n = d["blocked"].as_u64().unwrap_or(0);
-    let mut routing_n = 0u64;
-    if d["total"].is_null() {
-        for l in d["layers"].as_array().into_iter().flatten() {
-            for i in l["items"].as_array().into_iter().flatten() {
-                match s(i, "state") {
-                    "routed" | "verified" => done_n += 1,
-                    "routing" => routing_n += 1,
-                    "approved" => approved_n += 1,
-                    _ => {}
-                }
-            }
-        }
-    } else if d["routing"] == true {
-        routing_n = d["total"].as_u64().unwrap_or(0).saturating_sub(done_n + approved_n + awaiting_n + blocked_n);
-    }
-    [(done_n, "ok"), (routing_n, "accent"), (approved_n, "input"), (awaiting_n, "warn"), (blocked_n, "bad")]
 }
 /// The rows a layer shows (Hide done leaves out routed and verified items).
 pub fn shown(l: &Value, hide_done: bool) -> Vec<Value> { l["items"].as_array().into_iter().flatten().filter(|i| !(hide_done && done(i))).cloned().collect() }

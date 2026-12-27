@@ -127,6 +127,7 @@ impl Registry {
         self.blocks.push(info);
     }
     /// A new frame: forget the blocks, keep the selection (by identity).
+    #[cfg(test)]
     pub fn begin(&mut self) {
         self.blocks.clear(); self.by_id.clear(); self.seen.clear(); self.copies.clear(); self.copy_seen = 0; self.idx = 0; self.entry = 0; self.entry_id.clear();
     }
@@ -2517,8 +2518,6 @@ pub const RUNWAY: f32 = 1600.;
 /// while still giving smooth wheel scrolling and matching the top-of-list history prefetch threshold.
 pub const LIST_OVERDRAW: f32 = 640.;
 /// `y`: how far the list is scrolled from the top of the rows measured (past `max` at its end, where it is `max`); `max` its range.
-pub fn near_top(y: f32, max: f32) -> bool { near_top_within(y, max, RUNWAY) }
-pub fn near_top_within(y: f32, max: f32, runway: f32) -> bool { y.min(max) < runway }
 
 #[cfg(test)]
 mod tests {

@@ -98,7 +98,7 @@ impl Cmd { fn on_way(self, job: Option<crate::commands::worktree::Job>) -> Cmd {
 
 /// The hub's one agent manager, for hub-side callers that were not handed it (commands, bots).
 static HANDLE: std::sync::OnceLock<Arc<Agents>> = std::sync::OnceLock::new();
-pub use textgen::{summarizer, Summarizer};
+pub use textgen::summarizer;
 /// A design-history job in flight (checkpoint, step): counted so a test, or a shutdown, can wait for what a turn's end left running.
 pub(crate) struct JobGuard(Arc<Agents>);
 impl JobGuard { fn new(a: &Arc<Agents>) -> JobGuard { a.stats.jobs.fetch_add(1, Relaxed); JobGuard(a.clone()) } }
@@ -458,9 +458,11 @@ impl Agents {
     /// Every actor ends and takes its process (and the process's group) with it.
     /// No further turn of the restart's line is carried on (the ones already started run on). The restart-storm test calls it before it restarts the hub, so no carry lands in the
     /// instant before the cut (one carried and cut before it did anything is left stopped by design, world.rs carry_twice_once).
+    #[cfg(test)]
     pub fn carry_hold(&self) { self.carry_gone.store(true, std::sync::atomic::Ordering::SeqCst) }
     /// How many turns of the restart's line are being carried on right now (their message may not be in the log yet). After `carry_hold` it only falls: a carry that had not begun
     /// when the hold was set ends at once, so zero means every carry there will be is already in the log.
+    #[cfg(test)]
     pub fn carrying(&self) -> usize { self.carrying.load(std::sync::atomic::Ordering::SeqCst) }
     pub fn shutdown(&self) { self.stopped.store(true, std::sync::atomic::Ordering::SeqCst); self.carry_gone.store(true, Relaxed); self.halt_wait.end();
         for end in self.hist_ends.lock().unwrap().values() { end.stop_waiting(); }
@@ -472,7 +474,6 @@ impl Agents {
         }
         self.actors.lock().unwrap().clear();
     }
-    pub fn actors(&self) -> usize { self.actors.lock().unwrap().len() }
     #[cfg(test)]
     pub(crate) fn set_idle_timeouts_for_test(&self, normal: Duration, ephemeral: Duration) {
         self.idle_normal_ms.store(normal.as_millis() as u64, Relaxed);
@@ -511,6 +512,7 @@ impl Agents {
     /// A message for `thread` waits until its running step's tool calls are over (agents/arrive.rs): a tool that only waits ends early for it.
     pub fn mail_waits(&self, thread: &str) -> bool { self.mail.lock().unwrap().contains(thread) }
     /// Ride.mcp: a running turn's Backplane tool result carries the waiting mail (once); the ride is emptied in the same commit.
+    #[cfg(test)]
     pub async fn ride_take(self: &Arc<Self>, thread: &str) -> Option<String> {
         self.ride_take_gen(thread, "").await
     }
@@ -2206,7 +2208,7 @@ impl Actor {
             } else {
                 inputs::driver_input(text.to_string())
             };
-            let a = providers::TurnIn { thread: th.clone(), cwd: cwd.into(), home: self.ag.host.home.to_string_lossy().into_owned(), model: model.clone(), session: session_w.clone(), runtime: t.runtime.clone(), interaction: t.interaction.clone(), effort: effort.clone(), think, text: body, images: imgs, ..Default::default() };
+            let a = providers::TurnIn { thread: th.clone(), cwd: cwd.into(), home: self.ag.host.home.to_string_lossy().into_owned(), model: model.clone(), session: session_w.clone(), runtime: t.runtime.clone(), effort: effort.clone(), think, text: body, images: imgs, ..Default::default() };
             let next_lines = self.driver.as_mut().map(|d| d.next_turn(&a)).unwrap_or_default();
             if !next_lines.is_empty() {
                 let mut sent_ok = true;
@@ -2229,7 +2231,7 @@ impl Actor {
         }
 
         let Some(made) = providers::driver(&t.provider) else { self.fail(format!("{} threads are not run by the Rust hub yet", t.provider), "spawn", &format!("spawn-{now}")).await; return };
-        let mut prog = match (if self.person { self.person_prog(made.cli) } else { self.ag.cli.resolve(made.cli) }) { Ok(p) => p, Err(e) => { let hint = made.driver.install_hint().map(|h| format!(". {h}")).unwrap_or_default(); self.ag.stats.spawn_failures.fetch_add(1, Relaxed); self.fail(format!("could not start {}: {e}{hint}", made.cli), "spawn", &format!("spawn-{now}")).await; return } };
+        let mut prog = match if self.person { self.person_prog(made.cli) } else { self.ag.cli.resolve(made.cli) } { Ok(p) => p, Err(e) => { let hint = made.driver.install_hint().map(|h| format!(". {h}")).unwrap_or_default(); self.ag.stats.spawn_failures.fetch_add(1, Relaxed); self.fail(format!("could not start {}: {e}{hint}", made.cli), "spawn", &format!("spawn-{now}")).await; return } };
         self.queue_stop(); self.wait_pending_stop().await;
         self.lines = None; self.exit = None; self.driver = None; self.resumed.clear(); self.spawn_in = None;
         // as for Claude (`spawn`): a thread bound to a named account runs under that profile's own home, after its identity is rechecked; one that cannot start goes on another login (`account_route`)
@@ -2277,7 +2279,7 @@ impl Actor {
         let acct_codex_home = acct_env.iter().find(|(k, _)| k == "CODEX_HOME").map(|(_, v)| v.as_str());
         let codex_home = codex::resolve_codex_home(acct_codex_home, self.ag.cli.test_mode(), self.person, person_home.as_deref(), &self.ag.host.user_home);
         let settings = { let w = self.ag.world().await; providers::SETTINGS.iter().map(|k| (k.to_string(), w.setting(k).to_string())).collect() };
-        let a = providers::TurnIn { thread: th.clone(), cwd: cwd.into(), home: self.ag.host.home.to_string_lossy().into_owned(), model: model.clone(), session, runtime: t.runtime.clone(), interaction: t.interaction.clone(), effort, think, text: body, images: imgs, prompt, mcp_url: url.clone(), pcbparts_url: String::new(), gen: gen.clone(), settings, mcp: mcp_launch, speed: String::new(), speed_args: vec![], codex_home };
+        let a = providers::TurnIn { thread: th.clone(), cwd: cwd.into(), home: self.ag.host.home.to_string_lossy().into_owned(), model: model.clone(), session, runtime: t.runtime.clone(), effort, think, text: body, images: imgs, prompt, mcp_url: url.clone(), pcbparts_url: String::new(), gen: gen.clone(), settings, mcp: mcp_launch, speed: String::new(), speed_args: vec![], codex_home };
         let a = providers::TurnIn { pcbparts_url: a.mcp.parts.clone(), ..a };
         // the speed dial (agents/speed.rs): the mode the thread's model takes, passed the provider's way; recorded for the thread's usage (`turn.tier.<thread>`)
         let a = { let info = speed::info_now();
@@ -3531,7 +3533,7 @@ mod remake_tests {
         a.cx.bg.clear();
         // Parked MCP ask blocks reap
         let (ptx, _prx) = tokio::sync::oneshot::channel();
-        ag.parked.lock().unwrap().insert("q1".into(), super::mcp::Parked { thread: "t1".into(), tool: "ask_user".into(), input: json!({}), id: json!(1), tx: ptx });
+        ag.parked.lock().unwrap().insert("q1".into(), super::mcp::Parked { thread: "t1".into(), tx: ptx });
         assert!(!a.can_reap_idle(), "parked MCP ask blocks reap");
         ag.parked.lock().unwrap().clear();
         // In-process Claude ScheduleWakeup / CronCreate blocks reap

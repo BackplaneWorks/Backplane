@@ -3,7 +3,6 @@
 use super::*;
 
 pub const SYMBOL_ATTR_KEYS: &[&str] = &["dnp", "in_bom", "on_board", "in_pos", "in_sim"];
-pub const FOOTPRINT_ATTR_KEYS: &[&str] = &["dnp", "in_bom", "in_pos", "in_sim"];
 
 pub const PAD_KEYS: &[&str] = &[
     "size",

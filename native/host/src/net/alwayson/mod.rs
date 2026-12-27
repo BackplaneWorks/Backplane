@@ -302,8 +302,6 @@ pub async fn act(hub: &Arc<Hub>, sh: &Arc<Shared>, action: &str, value: &str, fi
     }
 }
 
-/// Make the uberbot here when there is none (the `onboard.uber` request setup sends on the way to Done), wait for it, then start the home move to `link`.
-pub async fn move_there(hub: &Arc<Hub>, link: &str) -> Result<Value, String> { move_there_with(hub, link, false).await }
 /// Like `move_there`, with an explicit `replace` flag to replace an active Uberbot on `link`.
 pub async fn move_there_with(hub: &Arc<Hub>, link: &str, replace: bool) -> Result<Value, String> {
     if link.is_empty() { return Err("which machine?".into()) }
@@ -345,8 +343,6 @@ async fn login_wait(hub: Arc<Hub>, sh: Arc<Shared>) {
     sh.publish(&hub).await;
 }
 
-/// Called after the masked box saved `boat.api_key` (the client's `secret-sent`): the account is read at once.
-pub async fn key_saved(hub: &Arc<Hub>) { let sh = shared(); refresh_account(hub, &sh).await; sh.publish(hub).await; }
 
 #[cfg(test)]
 mod tests;

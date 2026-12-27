@@ -3,7 +3,7 @@
 //! its boxes until the hub's yes in the same way.
 #[cfg(test)]
 mod tests {
-    use crate::{Backplane, art, hub::{Command, Event}, screens::{accounts, settings::{self, Btn}, size_matrix::child, text_bounds::test_app}};
+    use crate::{art, hub::{Command, Event}, screens::{accounts, settings::{self, Btn}, size_matrix::child, text_bounds::test_app}};
     use core::prelude::v1::test;
     use gpui::*;
     use serde_json::{Value, json};

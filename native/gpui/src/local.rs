@@ -68,7 +68,6 @@ pub fn path() -> Option<PathBuf> {
 fn step(v: u32, dir: i32, (lo, hi, by): (u32, u32, u32)) -> u32 { (if dir < 0 { v.saturating_sub(by) } else { v + by }).clamp(lo, hi) }
 /// `v` at the nearest stop of a range (`lo` + a whole number of steps), within it.
 pub fn snap(v: u32, (lo, hi, by): (u32, u32, u32)) -> u32 { (lo + (v.clamp(lo, hi) - lo + by / 2) / by * by).min(hi) }
-fn cycle<'a>(list: &[(&'a str, &str)], now: &str) -> &'a str { let i = list.iter().position(|(k, _)| *k == now).map_or(0, |i| i + 1); list[i % list.len()].0 }
 
 impl Local {
     /// Read from `path`; a missing or damaged file is the defaults, and values out of range are brought into range.
@@ -150,8 +149,6 @@ impl Local {
     /// Whether the picture is light: this device's choice, else the hub's.
     pub fn light(&self, hub_light: bool) -> bool { match self.theme.as_str() { "light" | "daylight" => true, "dark" | "night" | "warm" => false, _ => hub_light } }
 }
-pub fn next_font(now: &str) -> &'static str { cycle(&FONTS, now) }
-pub fn next_theme(now: &str) -> &'static str { cycle(&THEMES, now) }
 
 /// Only for effects that need the file first and leave Local unchanged.
 /// Keep the old second attempt if the early write failed.

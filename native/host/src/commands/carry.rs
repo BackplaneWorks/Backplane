@@ -2,7 +2,8 @@
 //! live once in the main folder: kicad/canonical.rs) and KiCad's backups. File to file, nothing in between, so a disk that can share blocks does (`std::fs::copy`: copy_file_range on Linux,
 //! a clone on APFS). A file that is gone by its turn is left out, one that is written meanwhile is taken as it was read.
 use crate::{files::git, present::viewer::size_text};
-use std::{collections::HashMap, fs, io, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}, Mutex}};
+#[cfg(unix)] use std::collections::HashMap;
+use std::{fs, io, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}, Mutex}};
 
 fn design(low: &[u8]) -> bool {
     let has = |x: &[u8]| low.windows(x.len()).any(|w| w == x); let name = low.rsplit(|b| *b == b'/').next().unwrap_or(low);
@@ -22,7 +23,7 @@ fn path_of(b: &[u8]) -> PathBuf {
 fn names(raw: &[u8]) -> impl Iterator<Item = &[u8]> { raw.split(|b| *b == 0).filter(|p| !p.is_empty()) }
 
 #[derive(Default)]
-struct Plan { dirs: Vec<(PathBuf, fs::Metadata)>, files: Vec<(PathBuf, fs::Metadata)>, links: Vec<(PathBuf, PathBuf)>, room: u64, bytes: u64, seen: HashMap<(u64, u64), PathBuf> }
+struct Plan { dirs: Vec<(PathBuf, fs::Metadata)>, files: Vec<(PathBuf, fs::Metadata)>, links: Vec<(PathBuf, PathBuf)>, room: u64, bytes: u64, #[cfg(unix)] seen: HashMap<(u64, u64), PathBuf> }
 impl Plan {
     /// `rel` as it stands in `top`: a file, a link, or a folder with all that is in it (a repository inside this one, which git names as one entry).
     fn add(&mut self, top: &Path, rel: PathBuf) -> Result<(), String> {

@@ -54,7 +54,7 @@ pub fn larger_than(p: &Path, cap: u64) -> Option<u64> {
 /// The file copies, in a blocking thread. `have_profiles`: account ids the registry here has already.
 pub fn copy(old: &Path, home: &Path, bots: &[(String, String)], hooks: &[String], secrets: bool, have_profiles: &[String]) -> Copied {
     let mut r = Copied::default();
-    let mut cp = |s: PathBuf, d: PathBuf, skip: &[&str], r: &mut Copied| { if s.is_dir() { match copy_tree(&s, &d, skip) { Ok(n) => r.copied += n, Err(e) => r.notes.push(json!({"k":"copy-failed","path":s.to_string_lossy(),"why":e.to_string()})) } } };
+    let cp = |s: PathBuf, d: PathBuf, skip: &[&str], r: &mut Copied| { if s.is_dir() { match copy_tree(&s, &d, skip) { Ok(n) => r.copied += n, Err(e) => r.notes.push(json!({"k":"copy-failed","path":s.to_string_lossy(),"why":e.to_string()})) } } };
     for f in ["attachments", "message-images"] { cp(old.join(f), home.join(f), &[], &mut r) }
     let root = crate::bots::relocate::root(home);
     let mut moved: Vec<(String, String)> = vec![]; // (old folder, new folder) whose agent history comes along

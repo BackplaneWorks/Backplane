@@ -553,6 +553,7 @@ pub fn put_infos(path: &str, text: &str) -> bool {
     std::fs::write(&new, text).is_ok() && crate::plat::fs::rename(&new, path).is_ok()
 }
 /// Line.plot: the lines child prints (a byte goes as the char of that number), for comparing with it
+#[allow(dead_code)] // used by bp-plot
 pub fn lines(p: &Plot) -> Vec<u8> {
     let mut o = format!("b{} {} {} {} {} {} {} {} {}\n", p.b.x0, p.b.y0, p.b.x1, p.b.y1, p.thick, p.edge.x0, p.edge.y0, p.edge.x1, p.edge.y1).into_bytes();
     for c in &p.cs {
@@ -625,6 +626,7 @@ pub fn info_scan_any(t: &str, name: &str, values: &[String]) -> Vec<(u32, usize)
 }
 
 /// One unrouted ratsnest airwire between two pad/track terminals on the same net, in millimetres.
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct RatsnestWire {
     #[serde(rename = "fromMm")]
@@ -637,6 +639,7 @@ pub struct RatsnestWire {
 /// Compute minimum-spanning-tree ratsnest airwires for every named net in a `.kicad_pcb`.
 /// Pads already joined by copper tracks/vias (within 0.08 mm of a segment endpoint) are merged
 /// first so only genuinely unrouted connections are emitted.
+#[cfg(test)]
 pub fn ratsnest_from_pcb(b: &[u8]) -> Vec<RatsnestWire> {
     let Some(fs) = sexpr::forms(b) else { return Vec::new() };
     let items = board_items(&fs);
@@ -703,7 +706,7 @@ pub fn ratsnest_from_pcb(b: &[u8]) -> Vec<RatsnestWire> {
             }
             x
         };
-        let mut add_node = |nodes: &mut Vec<(f64, f64)>, parent: &mut Vec<usize>, pt: (f64, f64)| -> usize {
+        let add_node = |nodes: &mut Vec<(f64, f64)>, parent: &mut Vec<usize>, pt: (f64, f64)| -> usize {
             for (i, &(x, y)) in nodes.iter().enumerate() {
                 if (x - pt.0).hypot(y - pt.1) <= 0.12 {
                     return i;

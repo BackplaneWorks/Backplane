@@ -83,7 +83,7 @@ fn begin(dir: &str) -> (watch::Receiver<Option<bool>>, Instant) {
         m.insert(dir.to_string(), Check { done: done.clone(), began }); (done, began, Some(End(dir.to_string(), tx, true)))
     });
     // a thread of its own and not one of tokio's: whatever ends a runtime waits for those, and this one may never come back
-    if let Some(mut end) = mine { let _ = std::thread::Builder::new().name("folder".into()).stack_size(128 << 10).spawn(move || { #[cfg(test)] tests::held(&end.0); end.2 = Path::new(&end.0).is_dir(); }); }
+    if let Some(mut end) = mine { let _ = std::thread::Builder::new().name("folder".into()).stack_size(128 << 10).spawn(move || { #[cfg(test)] tests::held(&end.0); end.2 = Path::new(&end.0).is_dir(); drop(end); }); }
     (done, began)
 }
 /// That `dir` is being waited for, longer than a folder that is there takes. Starts no check and waits for none.

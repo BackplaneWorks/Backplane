@@ -4,7 +4,6 @@
 //! owned work or children's); 7 waiting (finished or idle with something still out).
 use crate::shelf::{shelf_of, Shelf};
 use crate::state::{State, Thread, Turn};
-use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 
 pub fn compose(blocked: bool, active: bool, settled: bool) -> u8 {
@@ -42,8 +41,6 @@ pub fn stalled(st: &State, id: &str) -> bool {
     st.threads.get(id).is_some_and(|t| !t.archived && !t.deleted)
 }
 
-/// The setting `<prefix><id>`, its key written into `key` (one buffer for a whole pass over the threads).
-fn setting_in<'a>(st: &'a State, key: &mut String, prefix: &str, id: &str) -> &'a str { key.clear(); key.push_str(prefix); key.push_str(id); st.settings.get(key.as_str()).map(|s| s.as_str()).unwrap_or("") }
 
 /// Signal.own via PebbleIndex: O(1), zero allocations, zero BTreeMap lookups.
 fn own_pebble(st: &State, id: &str, t: &Thread) -> u8 {

@@ -164,7 +164,7 @@ struct ToldMemo { state_id: u64, told_rev: u64, next_due_s: u64 }
 struct TickMemos { tick: Option<TickMemo>, told: Option<ToldMemo> }
 
 /// What `Core::derive` makes of a batch, in log order (see there)
-pub struct Derived { pub core: Vec<Value>, pub end: Vec<Value>, pub marks: Vec<Value>, pub after: Vec<Value>, pub asks: Vec<(String, String)> }
+pub struct Derived { pub end: Vec<Value>, pub after: Vec<Value> }
 pub struct Core { pub st: State, tick_memo: std::sync::Mutex<TickMemos> }
 impl Core {
     pub fn new() -> Core { let mut st = State::new(); st.lean = true; Core { st, tick_memo: std::sync::Mutex::new(TickMemos::default()) } }
@@ -207,8 +207,8 @@ impl Core {
     /// failed end's `failed.<msg>`, which writes after the alert), then `after`: liveness records, told marks, quiet marks, message metadata.
     pub fn derive(&mut self, events: &[Value]) -> Derived {
         let (core, marks) = turnend::split_fail_marks(events);
-        let (end, after, asks) = self.derive_parts(events, &core, &marks);
-        Derived { core, end, marks, after, asks }
+        let (end, after, _asks) = self.derive_parts(events, &core, &marks);
+        Derived { end, after }
     }
     /// In-place `derive` for owned commit batches: zero `Value` clones in the common (non-failed-end) path,
     /// and leaves `events` completely untouched until after all policy logic succeeds (panic-safe).
@@ -428,6 +428,7 @@ impl Policy {
     pub fn take_poisoned(&self) -> bool { self.poisoned.swap(false, Ordering::SeqCst) }
     /// The batch about to be written: the batch plus what the policies derive from it. While the log is being folded the batch is
     /// remembered (and returned as it came); `finish_boot` derives for it afterwards.
+    #[cfg(test)]
     pub fn before_commit(&self, first_seq: u64, events: Vec<Value>) -> Vec<Value> { self.before_commit_asks(first_seq, events).0 }
     /// `before_commit`, and the summaries to ask the text model for once the batch is written: (thread, the writer's input)
     pub fn before_commit_asks(&self, first_seq: u64, mut events: Vec<Value>) -> (Vec<Value>, Vec<(String, String)>) {
@@ -502,6 +503,7 @@ impl Policy {
     }
     /// The 0.14 import is about to write lines no transform sees: hold every batch from now on, as a start does, until `finish_boot` folds the
     /// log again. False when a fold is already pending (its own `finish_boot` covers the import too).
+    #[cfg(test)]
     pub fn begin_refold(&self) -> bool {
         let mut g = self.lock();
         if g.booting.is_some() { return false }

@@ -9,12 +9,8 @@ use crate::{api::{Caller, Fut, RpcHandler}, hub::{now_ms, Hub}};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-/// Choice.on
-pub fn on(share: &str, usage: &str) -> bool { (share.is_empty() || share == "on") && usage != "0" }
 /// Choice.answered
 pub fn answered(share: &str, asked: &str, usage: &str) -> bool { share == "off" || usage == "0" || (asked == "1" && usage == "1") }
-/// Choice.allowed: what a sender would need before it could send anything.
-pub fn allowed(share: &str, asked: &str, usage: &str) -> bool { on(share, usage) && asked == "1" && usage == "1" }
 /// The setting that records the disclosure was seen.
 pub const NOTICE: &str = "telemetry.notice";
 /// Off: an explicit Off (`telemetry.share` off, or the expanded answer 0) or an earlier decline in setup (`onboard.usage` off).
@@ -124,9 +120,6 @@ pub fn of(st: &crate::state::State) -> State {
     State { share: g("telemetry.share"), asked: g("telemetry.asked"), usage_asked: g("telemetry.usage.asked"), generation: g("telemetry.usage.generation"),
         revision: g("telemetry.choice.revision"), receipts: g("telemetry.choice.receipts"), notice: g(NOTICE), onboard_usage: g("onboard.usage") }
 }
-/// Whether the notice is this home's way to the disclosure: setup is not (present/onboard.rs `due` with no view open: it finished, or the
-/// home has projects from before setup and setup never began).
-pub fn existing(st: &crate::state::State) -> bool { !crate::present::onboard::due(st, &Value::Null) }
 /// The same, from the hub.
 pub async fn existing_hub(hub: &Arc<Hub>) -> bool {
     if hub.setting("onboard.done").await.unwrap_or_default() == "1" { return true }

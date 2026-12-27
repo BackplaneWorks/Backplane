@@ -140,7 +140,7 @@ fn windows_zone() -> Option<String> {
     from_windows(&String::from_utf16_lossy(&z.TimeZoneKeyName[..n])).map(str::to_string)
 }
 
-#[cfg(any(not(windows), test))]
+#[cfg(not(windows))]
 fn machine_zone_unix(tz_env: Option<&str>, etc_timezone: &Path, etc_localtime: &Path, dirs: &[PathBuf]) -> (String, String) {
     let or_utc0 = |r: String| if r.is_empty() { "UTC0".into() } else { r };
     if let Some(raw) = tz_env.map(str::trim).filter(|s| !s.is_empty()) {
@@ -188,11 +188,10 @@ fn machine_zone_unix(tz_env: Option<&str>, etc_timezone: &Path, etc_localtime: &
     (name.clone(), or_utc0(known(&name).unwrap_or_default().to_string()))
 }
 #[path = "zones_table.rs"] mod table;
-/// Every built-in IANA zone and its POSIX rule, sorted by name.
-pub fn all() -> &'static [(&'static str, &'static str)] { table::ZONES }
 /// The built-in rule of an IANA zone (scripts/gen-zones.py, from tzdata).
 pub fn known(name: &str) -> Option<&'static str> { table::ZONES.binary_search_by(|(k, _)| k.cmp(&name)).ok().map(|i| table::ZONES[i].1) }
 /// The IANA zone of a Windows time zone key name ("Pacific Standard Time"), from CLDR's windowsZones.
+#[cfg(any(windows, test))]
 pub fn from_windows(key: &str) -> Option<&'static str> { table::WINDOWS.binary_search_by(|(k, _)| k.cmp(&key)).ok().map(|i| table::WINDOWS[i].1) }
 
 /// One option for the Settings time-zone dropdown: IANA name, current UTC offset, display label and POSIX abbreviations.

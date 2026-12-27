@@ -128,6 +128,7 @@ pub fn actions(card: &Card) -> Vec<Action> {
     out
 }
 /// The request a Re-quote press sends (as the composer's Send does); `thread` is the window's key, `<hub>|<id>`.
+#[cfg(test)]
 pub fn requote_request(thread: &str) -> Value { serde_json::json!({"thread": thread.rsplit('|').next().unwrap_or(""), "text": REQUOTE_TEXT, "mode": "steer"}) }
 /// The request a Re-quote press sends for a specific card (uses the hub's `requote_text`, else stale vs unavailable text).
 pub fn requote_request_for(thread: &str, card: &Card) -> Value {

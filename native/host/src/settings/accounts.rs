@@ -58,11 +58,8 @@ pub fn profile(inventory: &str, id: &str) -> Value {
 }
 /// Accounts.ready: the profile is the provider's, connected, and still at the epoch the caller saw.
 pub fn ready(p: &Value, provider: &str, epoch: u64) -> bool { p["provider"] == provider && p["state"] == "connected" && p["epoch"].as_u64().unwrap_or(0) == epoch }
-/// Accounts.allowed: a legacy (empty) binding always; a named one only while its profile is ready at the bound epoch.
-pub fn allowed(id: &str, p: &Value, provider: &str, epoch: u64) -> bool { id.is_empty() || ready(p, provider, epoch) }
 /// Accounts.label / Accounts.short
 pub fn label(id: &str, p: &Value) -> String { if id.is_empty() { "Default account".into() } else { p["label"].as_str().unwrap_or("Unavailable account").to_string() } }
-pub fn short(label: &str) -> String { if label == "Default account" { "Default".into() } else { label.into() } }
 pub const SIGN_IN_CHANGED: &str = "This account's sign-in changed. Reopen the account menu and select it again.";
 /// Accounts.unavailable: why a profile cannot be chosen.
 pub fn unavailable(p: &Value, epoch: u64) -> &'static str {

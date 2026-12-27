@@ -258,7 +258,7 @@ fn norm(ev: &[Value]) -> Vec<String> {
     let (hub, _b, _r) = start("parity", "").await;
     let steps: Vec<Value> = serde_json::from_str(JS_STEPS).unwrap();
     let mut ids: std::collections::HashMap<&str, String> = Default::default();
-    let mut run = |i: usize, m: &'static str, p: Value| { let hub = hub.clone(); let want = steps[i].clone(); async move {
+    let run = |i: usize, m: &'static str, p: Value| { let hub = hub.clone(); let want = steps[i].clone(); async move {
         let r = rpc(&hub, m, p).await;
         assert_eq!((r["ok"].as_bool().unwrap(), r.get("error").and_then(Value::as_str).map(str::to_string)), (want["ok"].as_bool().unwrap(), want["error"].as_str().map(str::to_string)), "step {} ({})", i, want["name"]);
         if m == "bots.create" && r["ok"] == true { let b = r["bot"].as_str().unwrap().to_string(); let th = log(&hub).iter().find(|e| e["$"] == "BotSet" && e["id"] == b.as_str()).unwrap()["thread"].as_str().unwrap().to_string();
@@ -983,7 +983,7 @@ async fn machines_prompt_preserves_pins_and_allows_spreading_only_unpinned_work(
     }
 }
 
-struct Three { b: Vec<Arc<Bots>>, bots: Vec<String>, th: Vec<String>, down: Arc<StdMutex<Vec<(usize, usize)>>>, sent: Arc<StdMutex<Vec<(usize, usize, String)>>>, h: Vec<crate::hub::TestHub> }
+struct Three { b: Vec<Arc<Bots>>, bots: Vec<String>, th: Vec<String>, h: Vec<crate::hub::TestHub> }
 async fn three(tag: &str) -> Three {
     let (mut h, mut b) = (vec![], vec![]);
     for (i, n) in ["ada", "bob", "cy"].iter().enumerate() { let (hub, bots, _r) = start(&format!("mesh{tag}{i}"), "").await; let _ = n; h.push(hub); b.push(bots); }
@@ -992,7 +992,7 @@ async fn three(tag: &str) -> Three {
     for i in 0..3 { b[i].set_owner_link(Arc::new(Mesh3 { me: i, nodes: nodes.clone(), down: down.clone(), sent: sent.clone() })); b[i].far_start(); }
     let mut bots = vec![]; let mut th = vec![];
     for (i, n) in ["ada", "bob", "cy"].iter().enumerate() { let id = bot(&h[i], n).await; th.push(thread_of(&h[i], &id)); bots.push(id); }
-    Three { h, b, bots, th, down, sent }
+    Three { h, b, bots, th }
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_room_with_bots_on_three_machines_is_the_same_on_all_and_each_post_arrives_once() {
     let t = three("room").await;

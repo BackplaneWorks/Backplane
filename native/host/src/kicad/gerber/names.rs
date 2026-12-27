@@ -169,11 +169,10 @@ static COUNTS: std::sync::Mutex<Vec<(String, Vec<(String, usize, usize)>)>> = st
 pub fn set_counts(set: &str, v: Vec<(String, usize, usize)>) { let mut c = COUNTS.lock().unwrap(); c.retain(|x| x.0 != set); c.push((set.to_string(), v)); if c.len() > 16 { c.remove(0); } }
 pub fn counts_of(set: &str) -> Vec<(String, usize, usize)> { COUNTS.lock().unwrap().iter().find(|x| x.0 == set).map(|x| x.1.clone()).unwrap_or_default() }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test] fn gerber_discovery_members_and_companion_board_stay_inside_project_root() {
         use std::os::unix::fs::symlink;
         let base = crate::plat::tmp::dir("gerber-contain");

@@ -34,11 +34,6 @@ pub fn turned(p: &serde_json::Value, local_client: bool, headless: bool) -> Opti
     (mode != asked).then(|| { let mut q = p.clone(); q["mode"] = serde_json::json!(mode); q })
 }
 
-/// A provider's own login command for a sign-in shown on another machine, with no browser to open here: `env BROWSER=/bin/true <prog> <args>`
-/// on Unix (the terminal takes no environment of its own); as it is on Windows, where the hub's session is the person's.
-pub fn quiet_login(prog: &str, args: &[String], unix: bool) -> (String, Vec<String>) {
-    quiet_login_for("", prog, args, unix)
-}
 /// [`quiet_login`] with provider-specific headless flags on Unix: `agy` needs `SSH_CONNECTION` so it uses file-based token storage and prints its
 /// remote OAuth URL + code-paste prompt instead of attempting a local browser callback or OS keyring on a headless Cloud VM.
 pub fn quiet_login_for(provider: &str, prog: &str, args: &[String], unix: bool) -> (String, Vec<String>) {

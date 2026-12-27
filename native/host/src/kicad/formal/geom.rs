@@ -26,11 +26,13 @@ pub fn rects_disjoint(a: &Rect, b: &Rect) -> bool { a.x1 < b.x0 || b.x1 < a.x0 |
 /// Lean `cross`: twice the signed area of `a b p`.
 pub fn cross(a: Pt, b: Pt, p: Pt) -> Z { (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) }
 /// Lean `dot`.
+#[cfg(test)]
 pub fn dot(a: Pt, b: Pt, p: Pt) -> Z { (b.x - a.x) * (p.x - a.x) + (b.y - a.y) * (p.y - a.y) }
 /// Lean `dist2`.
 pub fn dist2(a: Pt, b: Pt) -> Z { (b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y) }
 
 /// Lean `InCapsule`: `p` is within Euclidean distance `r` of segment `a b` (exact, denominators cleared).
+#[cfg(test)]
 pub fn in_capsule(a: Pt, b: Pt, r: Z, p: Pt) -> bool {
     let t = dot(a, b, p);
     if t <= 0 { dist2(a, p) <= r * r }
