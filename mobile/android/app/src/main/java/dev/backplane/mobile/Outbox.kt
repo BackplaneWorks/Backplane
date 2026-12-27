@@ -57,3 +57,21 @@ class Outbox(val items: List<OItem> = emptyList()) {
         }
     }
 }
+
+/** Draft keys of the text fields that belong to no thread (a new thread's text, a room's post): the computer, a space, what is written. Pure (test: OutboxTest). */
+object BoxDraft {
+    fun key(hub: String, what: String) = "$hub $what"
+    /** the ones of `hub` among all draft keys: they go when it is forgotten (a thread's draft has no space in its key) */
+    fun of(hub: String, keys: Collection<String>) = keys.filter { it.startsWith("$hub ") }
+    /** `thread.create`'s clientId: made at the first Start and kept beside the text until the thread is there, so a Start pressed again after a lost
+     *  answer, also in an app started anew, names the thread already made. Also whether `pics` (the pictures' sizes) are the first Start's. */
+    fun start(box: String, pics: List<Int>, get: (String) -> String, put: (String, String) -> Unit, fresh: () -> String): Pair<String, Boolean> {
+        val kept = get(idKey(box)).ifEmpty { (fresh() + " " + pics.joinToString(",")).also { put(idKey(box), it) } }
+        return kept.substringBefore(' ') to (kept.substringAfter(' ') == pics.joinToString(","))
+    }
+    fun idKey(box: String) = "$box id"
+    /** the person took every word out: what is typed next is another thread, so the id goes; not while a Start is on its way (its answer decides) */
+    fun emptied(old: String, new: String, starting: Boolean) = old.isNotEmpty() && new.isEmpty() && !starting
+    /** the hub made this thread at an earlier Start, with `first` as its message (null: it was made now): the words it has not got, for its draft */
+    fun left(text: String, first: String?): String? = text.trim().takeIf { first != null && it.isNotEmpty() && it != first.trim() }
+}

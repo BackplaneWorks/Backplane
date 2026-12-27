@@ -173,7 +173,7 @@ struct DataSwarmView: View {
     }
 
     private var composer: some View {
-        RoomComposer(hint: Tr.k("ios.swarm.post"), tag: "swarm") { text, images in
+        RoomComposer(client: client, room: route.id, hint: Tr.k("ios.swarm.post"), tag: "swarm") { text, images in
             try await client.swarmPost(route.id, text, images: images)
             await read()
         }.id(route.id)
@@ -500,10 +500,13 @@ struct DataSwarmAddSheet: View {
 
 /// Both kinds of room use the thread photo preparation and preview controls.
 struct RoomComposer: View {
+    let client: DataClient
+    let room: String
     let hint: String
     let tag: String
     let send: (String, [Data]) async throws -> Void
     @State private var draft = ""
+    @State private var box = "" // the words are on disk as they are typed, as a thread's draft
     @State private var pending: [Data] = []
     @State private var picked: [PhotosPickerItem] = []
     @State private var library = false
@@ -535,6 +538,8 @@ struct RoomComposer: View {
                 .disabled(pending.count >= 4).accessibilityLabel(Tr.t("Attach pictures")).accessibilityIdentifier("data.\(tag).attach")
                 TextField(hint, text: $draft, axis: .vertical).dmono(13).lineLimit(1...6).padding(10).dbox(BackplaneDesign.accent)
                     .accessibilityIdentifier("data.\(tag).composer")
+                    .onAppear { if box.isEmpty { box = client.box("room/" + room); draft = client.drafts[box] ?? "" } }
+                    .onChange(of: draft) { _, t in client.putDraft(box, t) }
                 Button(Tr.t("Post")) { post() }.buttonStyle(DButton(primary: true))
                     .disabled(!Swarm.canPost(draft, images: pending.count))
                     .accessibilityIdentifier(tag == "room" ? "data.room.post" : "data.swarm.send")
@@ -586,6 +591,7 @@ struct RoomComposer: View {
         Task {
             do {
                 try await send(draft.trimmingCharacters(in: .whitespacesAndNewlines), pending)
+                client.boxSent(box, draft)
                 draft = ""
                 pending = []
             } catch { notice = error.localizedDescription }

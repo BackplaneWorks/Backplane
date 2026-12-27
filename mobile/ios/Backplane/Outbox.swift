@@ -122,3 +122,27 @@ struct Outbox: Codable, Equatable {
     /// What was saved; an unreadable file is an empty outbox.
     static func decoded(_ d: Data?) -> Outbox { d.flatMap { try? JSONDecoder().decode(Outbox.self, from: $0) } ?? Outbox() }
 }
+
+/// Draft keys of the text fields that belong to no thread (a new thread's text, a room's post): the computer, a space, what is written. Pure (test: OutboxTests).
+enum BoxDraft {
+    static func key(_ hub: String, _ what: String) -> String { hub + " " + what }
+    /// The ones of `hub` among all draft keys: they go when it is forgotten (a thread's draft has no space in its key).
+    static func of(_ hub: String, _ keys: some Sequence<String>) -> [String] { keys.filter { $0.hasPrefix(hub + " ") } }
+    /// `thread.create`'s clientId: made at the first Start and kept beside the text until the thread is there, so a Start pressed again after a lost
+    /// answer, also in an app started anew, names the thread already made. Also whether `pics` (the pictures' sizes) are the first Start's.
+    static func start(_ box: String, pics: [Int], get: (String) -> String?, put: (String, String) -> Void, fresh: () -> String) -> (id: String, samePics: Bool) {
+        let sizes = pics.map(String.init).joined(separator: ",")
+        guard let kept = get(idKey(box)), !kept.isEmpty else { let id = fresh(); put(idKey(box), id + " " + sizes); return (id, true) }
+        let p = kept.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        return (p[0], p.last == sizes)
+    }
+    static func idKey(_ box: String) -> String { box + " id" }
+    /// The person took every word out: what is typed next is another thread, so the id goes; not while a Start is on its way (its answer decides).
+    static func emptied(_ old: String, _ new: String, starting: Bool) -> Bool { !old.isEmpty && new.isEmpty && !starting }
+    /// The hub made this thread at an earlier Start, with `first` as its message (nil: it was made now): the words it has not got, for its draft.
+    static func left(_ text: String, first: String?) -> String? {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let first, !t.isEmpty, t != first.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        return t
+    }
+}

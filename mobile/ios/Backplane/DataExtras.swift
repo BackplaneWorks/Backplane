@@ -420,7 +420,7 @@ struct DataRoomView: View {
                 }.padding()
             }.id(room.id)
             DLine()
-            RoomComposer(hint: Tr.ios_room_post_to(room: room.name), tag: "room") { text, images in
+            RoomComposer(client: client, room: room.id, hint: Tr.ios_room_post_to(room: room.name), tag: "room") { text, images in
                 try await client.roomPost(room.id, text, images: images)
                 posts = await client.roomPosts(room.id)
             }.id(room.id)

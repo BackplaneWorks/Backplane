@@ -480,7 +480,7 @@ struct DEntriesPage: Decodable { var thread: DThread?; var entries: [DEntry]; va
     enum CodingKeys: String, CodingKey { case thread, entries, next }
     init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); thread = try? c.decode(DThread.self, forKey: .thread); entries = (try? c.decode([DEntry].self, forKey: .entries)) ?? []; next = try? c.decode(String.self, forKey: .next) } }
 struct DProjectReply: Decodable { var project: DProject }
-struct DThreadReply: Decodable { var thread: DThread }
+struct DThreadReply: Decodable { var thread: DThread; var text: String? }
 struct DEntryReply: Decodable { var entry: DEntry }
 struct DDirs: Decodable { var path: String; var parent: String; var dirs: [String]
     enum CodingKeys: String, CodingKey { case path, parent, dirs }

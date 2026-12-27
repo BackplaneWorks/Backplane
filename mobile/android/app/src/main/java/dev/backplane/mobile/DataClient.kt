@@ -308,7 +308,7 @@ object DataClient {
     /** Forget one hub; when it was the one in use, the next paired hub is used (none left: the pairing screen). */
     fun forgetHub(key: String) {
         val current = Pairing.key(link ?: "") == key
-        cacheFile(key).delete()
+        cacheFile(key).delete(); forgetBoxes(key)
         if (this::snapCache.isInitialized) snapCache.deleteHub(key)
         save(HubList.forget(links, key) { Pairing.key(it) })
         uploads.forget(key); sentPhotos.forget(key); keepOutbox(outbox.forget(key))
@@ -321,7 +321,7 @@ object DataClient {
     var pairEpoch by mutableStateOf(0); private set
     // forgets the hub and everything a pairing attempt left: a revoked mark, the last message, a pending question
     fun unpair() {
-        for (l in links) { Pairing.key(l)?.let { cacheFile(it).delete(); if (this::snapCache.isInitialized) snapCache.deleteHub(it) } }
+        for (l in links) { Pairing.key(l)?.let { cacheFile(it).delete(); forgetBoxes(it); if (this::snapCache.isInitialized) snapCache.deleteHub(it) } }
         legacyCacheFile().delete()
         if (this::snapCache.isInitialized) snapCache.clearAll()
         uploads.forget(null); sentPhotos.forget(null)
@@ -1795,12 +1795,24 @@ object DataClient {
     /** The place of the chats that belong to no project (the hub's `sidebar::CHATS`): `thread.create` with it starts one, in a folder of its own. */
     const val CHATS = "chats"
     /** `images`: the pictures of the first message (New thread's Attach and Draw), sent with it as a reply's are (`attachments`). */
-    suspend fun createThread(project: String, text: String, choice: DNewThreadChoice = DNewThreadChoice(), images: List<ByteArray> = emptyList()): DThread {
-        val p = choice.into(JSONObject().put("project", project).put("clientId", UUID.randomUUID().toString()).put("permission", "ask"), skipEmpty = true)
+    suspend fun createThread(project: String, text: String, choice: DNewThreadChoice = DNewThreadChoice(), images: List<ByteArray> = emptyList(), box: String = ""): DThread {
+        val (id, samePics) = if (box.isEmpty()) UUID.randomUUID().toString() to true else BoxDraft.start(box, images.map { it.size }, ::draft, ::setDraft) { UUID.randomUUID().toString() }
+        val p = choice.into(JSONObject().put("project", project).put("clientId", id).put("permission", "ask"), skipEmpty = true)
         if (text.isNotBlank()) p.put("text", text.trim())
         if (images.isNotEmpty()) p.put("attachments", attachmentsJson(images))
-        val t = parseThread(call("thread.create", p).getJSONObject("thread")); upsert(t); return t
+        if (box.isNotEmpty()) starting += box
+        val r = try { call("thread.create", p) } finally { starting -= box }
+        val t = parseThread(r.getJSONObject("thread")); upsert(t)
+        if (r.has("text")) { // made at an earlier Start whose answer was lost: what was changed since is not in it, so it waits in the thread's composer
+            val mine = BoxDraft.left(text, r.optString("text")); val there = draft(t.id).trimEnd()
+            if (mine != null) setField(t.id, TextFieldValue(if (there.isEmpty()) mine else there + "\n\n" + mine), typed = false)
+            if (mine != null || !samePics) pendingImages(t.id).addAll(images)
+        }
+        return t
     }
+    /** New thread's Start: its kept text goes once the thread exists, also when the person left the page before the answer. */
+    suspend fun startThread(box: String, project: String, text: String, choice: DNewThreadChoice, images: List<ByteArray>): DThread =
+        scope.async { createThread(project, text, choice, images, box).also { boxSent(box, text) } }.await()
     suspend fun dirs(path: String?): Triple<String, String?, List<String>> {
         val r = call("dirs.list", JSONObject().apply { if (path != null) put("path", path) })
         return Triple(r.optString("path"), if (r.isNull("parent")) null else r.optString("parent"), r.optJSONArray("dirs")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList())
@@ -1815,6 +1827,18 @@ object DataClient {
         val old = field(tid).text; fields[tid] = v; setDraft(tid, v.text)
         if (typed && old != v.text) DataVoice.typed(tid, old, v.text)
     }
+    /** The draft key of a text field that belongs to no thread (a new thread's text): this computer's, so another one never shows it. */
+    fun box(what: String) = BoxDraft.key(hubKey() ?: "", what)
+    /** boxes whose Start is on its way, also when their page was left */
+    private val starting = HashSet<String>()
+    /** Typed in New thread; `busy`: the page itself is starting one. */
+    fun typedNew(box: String, old: String, new: String, busy: Boolean) {
+        if (BoxDraft.emptied(old, new, busy || box in starting)) setDraft(BoxDraft.idKey(box), "")
+        setDraft(box, new)
+    }
+    /** A sent box is emptied, unless the person wrote on meanwhile; the next Start is a new one. */
+    fun boxSent(box: String, text: String) { setDraft(BoxDraft.idKey(box), ""); if (draft(box) == text) setDraft(box, "") }
+    private fun forgetBoxes(hub: String) = prefs().edit().apply { BoxDraft.of(hub, prefs().all.keys.map { it.removePrefix("draft.") }).forEach { remove("draft.$it") } }.apply()
     fun setDraft(tid: String, t: String) { prefs().edit().apply { if (t.isEmpty()) remove("draft.$tid") else putString("draft.$tid", t) }.apply() }
 
     // ---- the Hub screen: plain HTTP from the pairing alone, whatever the socket is doing

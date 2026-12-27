@@ -2918,7 +2918,9 @@ internal fun FolderBrowser(start: String?, label: String, tag: String, refusal: 
 @Composable
 private fun NewThreadScreen(project: String, back: () -> Unit, created: (String) -> Unit) {
     val scope = rememberCoroutineScope()
-    var text by remember { mutableStateOf("") }
+    // the words are on disk as they are typed, as a thread's draft: Back and an app the system ended keep them, until the thread exists
+    val box = remember { DataClient.box("new/$project") }
+    var text by remember { mutableStateOf(DataClient.draft(box)) }
     var err by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var choice by remember { mutableStateOf(DNewThreadChoice()) }
@@ -2946,7 +2948,7 @@ private fun NewThreadScreen(project: String, back: () -> Unit, created: (String)
         DBar(if (project == DataClient.CHATS) Msg.chats_new else Msg.android_thread_new_title(title), back)
         Column(Modifier.weight(1f).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (where.isNotEmpty()) DMono(where + if ((owner?.newOn?.size ?: 0) > 1) " ▾" else "", dfaint, 11, Modifier.testTag("new.where").clickable(enabled = (owner?.newOn?.size ?: 0) > 1) { pickRun = true })
-            DField(text, { text = it }, Msg.android_thread_new_hint, Modifier.weight(1f, fill = false).heightIn(min = if (compactHeight) 48.dp else 120.dp).focusRequester(focus).testTag("new.text"), 8, dcs.primary)
+            DField(text, { DataClient.typedNew(box, text, it, busy); text = it }, Msg.android_thread_new_hint, Modifier.weight(1f, fill = false).heightIn(min = if (compactHeight) 48.dp else 120.dp).focusRequester(focus).testTag("new.text"), 8, dcs.primary)
             if (err.isNotEmpty()) Text(streamed(Tr.t(err)), color = dcs.error, fontFamily = BpMono, fontSize = 12.sp)
             val ctx = androidx.compose.ui.platform.LocalContext.current
             val pendingVideos = remember { mutableStateListOf<android.net.Uri>() }
@@ -2961,12 +2963,12 @@ private fun NewThreadScreen(project: String, back: () -> Unit, created: (String)
                     busy = true; scope.launch {
                         try {
                             if (pendingVideos.isEmpty()) {
-                                created(DataClient.createThread(target, text, choice, pending.toList()).id)
+                                created(DataClient.startThread(box, target, text, choice, pending.toList()).id)
                             } else {
-                                val t = DataClient.createThread(target, "", choice, emptyList())
+                                val t = DataClient.createThread(target, "", choice, emptyList(), box)
                                 val uploaded = mutableListOf<DAttachedFile>()
                                 for (u in pendingVideos.toList()) { uploaded.add(DataClient.attachFile(ctx, t.id, u)) }
-                                DataClient.send(t.id, text, pending.toList(), files = uploaded)
+                                DataClient.send(t.id, text, pending.toList(), files = uploaded); DataClient.boxSent(box, text)
                                 created(t.id)
                             }
                         } catch (e: Exception) { err = e.message ?: ""; busy = false }
@@ -3024,7 +3026,8 @@ private fun NewThreadScreen(project: String, back: () -> Unit, created: (String)
 @Composable
 private fun ImproveScreen(back: () -> Unit) {
     val scope = rememberCoroutineScope(); val ctx = androidx.compose.ui.platform.LocalContext.current
-    var text by remember { mutableStateOf("") }; var sent by remember { mutableStateOf("") }
+    val box = remember { DataClient.box("improve") }
+    var text by remember { mutableStateOf(DataClient.draft(box)) }; var sent by remember { mutableStateOf("") }
     // where it goes: the hub searches every machine's projects and says the last one chosen (improvements.projects); a pick is remembered there
     var project by remember { mutableStateOf("") }; var q by remember { mutableStateOf("") }; var rows by remember { mutableStateOf(listOf<org.json.JSONObject>()) }
     LaunchedEffect(q, DataClient.conn) {
@@ -3040,7 +3043,7 @@ private fun ImproveScreen(back: () -> Unit) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (sent.isNotEmpty()) DMono(Tr.t(sent), dcs.primary, 12, Modifier.testTag("improve.sent"))
             DMono(Msg.android_improve_ask)
-            DField(text, { text = it }, "", Modifier.testTag("improve.text"), 8)
+            DField(text, { text = it; DataClient.setDraft(box, it) }, "", Modifier.testTag("improve.text"), 8)
             DText(Msg.android_improve_note, dcs.onSurfaceVariant, 12)
             DBtn(Msg.android_improve_github, false, text.isNotBlank(), Modifier.testTag("improve.github")) {
                 val title = text.lineSequence().firstOrNull().orEmpty().take(80)
@@ -3060,7 +3063,7 @@ private fun ImproveScreen(back: () -> Unit) {
                         }.heightIn(min = 48.dp).wrapContentHeight())
                 }
                 DBtn(Msg.android_improve_thread, true, text.isNotBlank() && DataClient.conn == DataClient.Conn.ONLINE && project.isNotEmpty(), Modifier.testTag("improve.thread")) {
-                    scope.launch { runCatching { DataClient.createThread(project, "Improvement idea for this app:\n\n$text") }.onSuccess { sent = Msg.android_improve_sent; text = "" }.onFailure { sent = it.message ?: "" } }
+                    scope.launch { runCatching { DataClient.createThread(project, "Improvement idea for this app:\n\n$text") }.onSuccess { sent = Msg.android_improve_sent; text = ""; DataClient.setDraft(box, "") }.onFailure { sent = it.message ?: "" } }
                 }
             }
         }

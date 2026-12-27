@@ -155,10 +155,11 @@ let pdf = ShareItem(id: "f1", kind: .file, name: "a.pdf", bytes: 3 << 20), link 
 check(ShareJob.tooBig([pdf], maxMb: 2)?.id == "f1" && ShareJob.tooBig([pdf], maxMb: 3) == nil && ShareJob.tooBig([pdf], maxMb: 0) == nil, "too large is known before sending")
 
 @MainActor final class FakeHub {
-    var calls: [(String, [String: Any])] = [], uploads = 0, failSends = 0, failUploads = 0
+    var calls: [(String, [String: Any])] = [], uploads = 0, failSends = 0, failUploads = 0, failStarts = 0
     lazy var wire = ShareJob.Wire(call: { _, m, p in
         self.calls.append((m, p))
         if m == "message.send", self.failSends > 0 { self.failSends -= 1; throw URLError(.timedOut) }
+        if m == "thread.create", self.failStarts > 0 { self.failStarts -= 1; throw URLError(.timedOut) }
         return Data(m == "thread.create" ? #"{"thread":{"id":"new1"}}"#.utf8 : "{}".utf8)
     }, upload: { _, thread, i, sent in
         self.uploads += 1
@@ -181,6 +182,10 @@ check(sends.count == 2 && Set(sends.map { $0["clientId"] as! String }).count == 
 check(sends[1]["text"] as? String == "Check this\n\nhttps://x.y\n\n[attachment: /att/new1/a.pdf]" && sends[1]["thread"] as? String == "new1", "the words, the link, then the file", sends[1])
 _ = try await job.send(to2, words: "Check this", items: [link])
 check(fake.sent("message.send").last!["clientId"] as! String != sends[0]["clientId"] as! String, "to another thread it is another message")
+let fake2 = FakeHub(), job2 = ShareJob(fake2.wire); fake2.failStarts = 1
+_ = try? await job2.send(into, words: "Check this", items: [link]); _ = try await job2.send(into, words: "Check that", items: [link])
+let starts = fake2.sent("thread.create").map { $0["clientId"] as? String ?? "" }
+check(starts.count == 2 && starts[0] == starts[1] && !starts[0].isEmpty, "a new thread whose answer was lost is asked for with the same id", starts)
 
 print("surface: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

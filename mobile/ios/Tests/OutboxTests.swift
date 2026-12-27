@@ -120,4 +120,34 @@ final class OutboxTests: XCTestCase {
         XCTAssertEqual(first["clientId"] as? String, "c1"); XCTAssertEqual((first["voice"] as? [String: String])?["stt"], "x")
         for _ in 0..<3 { o = Outbox.decoded(o.encoded()); o.push(thread: "t", text: "a", clientId: "c1"); XCTAssertEqual(o.items.count, 1); XCTAssertEqual(o.next(behind: [])!.request as NSDictionary, first) }
     }
+
+    func testANewThreadsTextBelongsToOneComputer() {
+        let a = BoxDraft.key("desk:3797", "new/p1"), b = BoxDraft.key("desk:37970", "new/p1"), room = BoxDraft.key("desk:3797", "room/r1")
+        XCTAssertEqual(Set([a, b, room]).count, 3)
+        // forgetting one computer takes its texts, never another's and never a thread's draft
+        XCTAssertEqual(BoxDraft.of("desk:3797", [a, "t123", b, room]), [a, room])
+    }
+
+    /// Words changed: the same id. Words taken out and others typed: another thread.
+    func testEmptiedWordsAreAnotherThread() {
+        var n = 0, disk: [String: String] = [:], text = ""; let box = BoxDraft.key("desk:3797", "new/p1")
+        func id() -> String { BoxDraft.start(box, pics: [], get: { disk[$0] }, put: { disk[$0] = $1 }, fresh: { n += 1; return "id\(n)" }).id }
+        func type(_ t: String, starting: Bool = false) { if BoxDraft.emptied(text, t, starting: starting) { disk[BoxDraft.idKey(box)] = nil }; text = t }
+        type("words"); XCTAssertEqual(id(), "id1"); type("other words"); XCTAssertEqual(id(), "id1")
+        type("", starting: true); type("new"); XCTAssertEqual(id(), "id1") // a Start on its way: its answer decides
+        type(""); type("new words"); XCTAssertEqual(id(), "id2")
+        text = ""; type(""); XCTAssertEqual(id(), "id2") // empty from the beginning: pictures or a video only
+    }
+
+    func testStartAgainNamesTheSameThread() {
+        var n = 0, disk: [String: String] = [:]; let box = BoxDraft.key("desk:3797", "new/p1")
+        func id() -> String { BoxDraft.start(box, pics: [10, 20], get: { disk[$0] }, put: { disk[$0] = $1 }, fresh: { n += 1; return "id\(n)" }).id }
+        XCTAssertEqual(id(), "id1"); disk[box] = "other words"; XCTAssertEqual(id(), "id1")
+        disk = try! JSONDecoder().decode([String: String].self, from: JSONEncoder().encode(disk)); XCTAssertEqual(id(), "id1") // an app started anew reads what is on disk
+        XCTAssertTrue(BoxDraft.start(box, pics: [10, 20], get: { disk[$0] }, put: { _, _ in }, fresh: { "" }).samePics); XCTAssertFalse(BoxDraft.start(box, pics: [], get: { disk[$0] }, put: { _, _ in }, fresh: { "" }).samePics)
+        XCTAssertEqual(BoxDraft.of("desk:3797", [BoxDraft.idKey(box), "t1"]), [BoxDraft.idKey(box)]) // it goes with its computer
+        disk[BoxDraft.idKey(box)] = nil; XCTAssertEqual(id(), "id2") // the thread was there: the next Start is another one
+        XCTAssertNil(BoxDraft.left("words", first: nil)); XCTAssertNil(BoxDraft.left(" words\n", first: "words")); XCTAssertNil(BoxDraft.left("", first: "words"))
+        XCTAssertEqual(BoxDraft.left("other words", first: "words"), "other words"); XCTAssertEqual(BoxDraft.left("words", first: ""), "words")
+    }
 }
