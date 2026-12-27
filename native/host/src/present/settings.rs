@@ -95,6 +95,21 @@ pub const BOXES: &[&str] = &["whurl", "whsec", "tzname", "kpath", "fpath", "scpa
     "maddr", "mcode", "fcode", "rfrom", "rname", "qfrom", "qto", "sbxrw", "sbxro", "aonaddr", "aoncode", "bstart", "tbudget", "q5h", "qwk",
     "mpaste", "mname", "mcmd", "menv", "mcwd", "murl", "mhdr", "mgarg", "mclientid", "mscopes", // the MCP forms (mcpx/page.rs `FIELDS`)
     "skname", "skdesc", "skbody", "skpath", "skgit", "skref", "sksub"]; // the skill forms (skillx/page.rs `FIELDS`)
+/// The boxes a new connection does not take back: each can hold a secret or an address with one in it (a webhook's or an MCP server's URL, a repository's), and the hub that
+/// answers after a lost connection can be another one (the home hub).
+const NOT_KEPT: &[&str] = &["whurl", "whsec", "mcode", "fcode", "aoncode", "mpaste", "mcmd", "menv", "murl", "mhdr", "mgarg", "mclientid", "skgit"];
+/// What a window tells a new connection of the Settings page it stands on, as far as the hub takes it: the page (one there is) and what was typed in its boxes.
+/// Nothing while Settings is shut. A text over its bound is left out whole.
+pub fn kept_after_reconnect(session: &Value) -> Vec<(String, Value)> {
+    let d = &session["drafts"];
+    if !is_open(session) || page(session).is_empty() { return vec![] }
+    let mut v = vec![("@settings.page".to_string(), json!(page(session)))];
+    for n in BOXES.iter().filter(|n| !NOT_KEPT.contains(n)) {
+        let k = format!("@f.{n}"); let most = if *n == "skbody" { 65536 } else { 4096 };
+        if let Some(t) = d[k.as_str()].as_str().filter(|t| t.len() <= most) { let t = json!(t); v.push((k, t)); }
+    }
+    v
+}
 /// A paragraph that opens a group of rows (what they are about), not a setting: the clients draw it as a heading with its words under it.
 fn intro(label: &str, note: &str) -> Value { let mut r = row(label, note, vec![]); r["intro"] = json!(true); r }
 /// Mob.set.chips: one button per value, `setting key=value`, lit when it is the current one; the label is the value as VLabel.choice says it ("" is "default",
