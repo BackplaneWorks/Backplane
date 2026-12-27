@@ -784,6 +784,8 @@ impl Backplane {
     fn send(&mut self,_:&Send,_:&mut Window,cx:&mut Context<Self>) {self.do_send(cx);}
     fn do_send(&mut self,cx:&mut Context<Self>) {if screens::proposal_modal::visible(self){return;}if self.popup_enter(cx){return;}self.ui_epoch+=1;
         let text=self.input.read(cx).content.to_string();
+        // more than one request can carry: said, and the text stays where it is
+        if text.len()>wire::TEXT_MAX {self.error=crate::i18n::t("gpui.hub.text.long");cx.notify();return;}
         if let Some(method) = screens::sidebox::registry::lookup(&text).and_then(|s|s.launch) {
             if self.status!="Connected" {
                 self.error=crate::i18n::trs("Not connected");

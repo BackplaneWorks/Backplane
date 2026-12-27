@@ -241,10 +241,27 @@ impl View {
     }
     /// the session key the composer's text goes under: the thread on show (a bot's target shows its chat thread), else the target
     fn draft_key(&self)->String {self.session["sel"].as_str().filter(|s|!s.is_empty()).or(self.target["id"].as_str()).unwrap_or("").to_string()}
+    /// The session as a request carries it: without the texts of other threads (every other key goes along). The hub reads the draft of the thread on show only
+    /// (session/actor.rs `input`), and every thread opened on this connection left its own here, so a few long ones made every request too large.
+    fn sent_session(&self)->Value {
+        let own=[self.session["sel"].as_str().unwrap_or(""),self.target["id"].as_str().unwrap_or("")];
+        let ours=|id:&str|!id.is_empty()&&own.contains(&id);
+        let carried=|k:&str,v:&Value|{
+            if let Some(id)=k.strip_prefix("@intent.draft:").or_else(||k.strip_prefix("@intent.edit:")) {return ours(id);}
+            k.starts_with('@')||ours(k)&&v.as_str().map_or(0,str::len)<=wire::TEXT_MAX
+        };
+        let Some(s)=self.session.as_object() else {return self.session.clone()};
+        Value::Object(s.iter().map(|(k,v)|(k.clone(),match v.as_object() {
+            Some(d) if k=="drafts"=>Value::Object(d.iter().filter(|(k,v)|carried(k,v)).map(|(k,v)|(k.clone(),v.clone())).collect()),
+            _=>v.clone(),
+        })).collect())
+    }
+    /// The box's text goes to the hub with every key; one too long for that stays in the window (and its drafts file), and the hub is told of none.
+    fn told_draft(text:String,caret:usize)->(String,usize) {if text.len()>wire::DRAFT_MAX {(String::new(),0)} else {(text,caret)}}
     fn request(&mut self, method:&str, extra:Value)->Value {
         self.next+=1;self.revision+=1;
         let mut p=json!({"version":1,"hub":self.hub,"generation":self.greeting["generation"],"epoch":self.greeting["epoch"],"requestRevision":self.revision,
-            "target":self.target,"viewId":self.view_id,"session":self.session,"cid":self.cid});
+            "target":self.target,"viewId":self.view_id,"session":self.sent_session(),"cid":self.cid});
         for(k,v)in extra.as_object().into_iter().flatten(){p[k]=v.clone();}
         // Opt in to the bounded native sidebar (at most 48 rows a page, paged by controls).
         if ["view.open","view.page","view.update","view.action"].contains(&method) {
@@ -461,6 +478,88 @@ impl View {
         });
     }
 
+    #[test] fn a_request_carries_the_draft_of_the_thread_on_show_and_no_other_threads() {
+        let mut v=View::fresh(&test_config());let long="x".repeat(250_000);
+        v.target=json!({"kind":"thread","id":"t3"});
+        v.session=json!({"sel":"t3","info":{"fold:1":"1"},"drafts":{"t1":long,"t2":long,"t3":"mine","@caret:t3":"4","@lang":"en","@view:t1":"board","@intent.draft:t1":long,"@intent.draft:t3":"goal"}});
+        let r=v.request("view.update",json!({}));
+        assert_eq!(r["p"]["session"],json!({"sel":"t3","info":{"fold:1":"1"},"drafts":{"t3":"mine","@caret:t3":"4","@lang":"en","@view:t1":"board","@intent.draft:t3":"goal"}}));
+        assert_eq!(v.session["drafts"]["t1"].as_str().unwrap().len(),250_000,"the window's own session is as it was");
+        // the list, with a thread on show
+        v.target=json!({"kind":"recent","id":""});assert_eq!(v.request("view.update",json!({}))["p"]["session"]["drafts"]["t3"],"mine");
+    }
+    #[test] fn every_key_the_hub_reads_from_a_request_is_in_it() {
+        // the hub's own source says which: every "@" key named in `input`, and the lists it goes through
+        let hub=include_str!("../../host/src/session/actor.rs");
+        let part=|from:&str,to:&str|{let s=&hub[hub.find(from).unwrap()..];&s[..s.find(to).unwrap()]};
+        let read=[part("const LOCAL_KEYS","];"),part("pub fn input(","\n    }\n")].concat();
+        let (mut fixed,mut threads)=(vec![],vec![]);
+        for lit in read.split('"').skip(1).step_by(2).filter(|l|l.starts_with('@')) {
+            match lit.split_once(":{") {Some((k,_))=>threads.push(format!("{k}:")),None if !lit.contains('{')=>fixed.push(lit.to_string()),None=>{}}
+        }
+        for k in ["@lang","@desktop.browser","@draft.bound","@view.at"] {assert!(fixed.iter().any(|f|f==k),"{k}: {fixed:?}");}
+        for k in ["@caret:","@sch:","@split.sheet:","@intent.edit:","@intent.draft:","@view:","@view.layout:","@view.mem:","@mech.part:"] {assert!(threads.iter().any(|f|f==k),"{k}: {threads:?}");}
+        let mut v=View::fresh(&test_config());v.target=json!({"kind":"thread","id":"t3"});
+        let mut d=serde_json::Map::new();
+        for k in &fixed {d.insert(k.clone(),json!("v"));}
+        for k in &threads {d.insert(format!("{k}t3"),json!("v".repeat(4096)));}
+        d.insert("t3".into(),json!("mine"));
+        let all=d.clone();
+        // another thread's: its texts stay behind, where it stands goes along
+        for k in &threads {d.insert(format!("{k}t1"),json!("w"));}
+        d.insert("t1".into(),json!("theirs"));
+        v.session["sel"]=json!("t3");v.session["drafts"]=Value::Object(d.clone());
+        let r=v.request("view.open",json!({}));let sent=r["p"]["session"]["drafts"].as_object().unwrap();
+        for (k,x) in &all {assert_eq!(sent.get(k),Some(x),"{k}");}
+        let mut left:Vec<_>=d.keys().filter(|k|!sent.contains_key(*k)).cloned().collect();left.sort();
+        assert_eq!(left,["@intent.draft:t1","@intent.edit:t1","t1"]);
+    }
+    #[test] fn a_text_too_large_for_one_request_never_ends_the_connection() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let port = listener.local_addr().unwrap().port();
+            let tok = TempToken::new("large");
+            let hub_url = format!("http://127.0.0.1:{port}"); let url = hub_url.clone();
+            let server = tokio::spawn(async move {
+                let (s, _) = listener.accept().await.unwrap();
+                // the hub's own limits (host wire/mod.rs)
+                let mut cfg = WebSocketConfig::default(); cfg.max_message_size = Some(524288); cfg.max_frame_size = Some(524288);
+                let mut ws = tokio_tungstenite::accept_async_with_config(s, Some(cfg)).await.unwrap();
+                ws.send(Message::Text(json!({"t":"view","version":1,"renderer":"mobile","generation":"1","epoch":"e1"}).to_string().into())).await.unwrap();
+                let mut drafts = vec![];
+                while let Some(req) = next_req(&mut ws).await {
+                    let m = req["m"].as_str().unwrap_or("");
+                    if req["p"]["action"] == "draft" { drafts.push(req["p"]["value"].as_str().unwrap().len()); }
+                    if m.starts_with("view.") { ws.send(view_reply(&req, &url, json!({"phase": req["p"]["value"].as_str().map_or(0, str::len)}))).await.unwrap(); }
+                    else if m == "turn.start" { ws.send(Message::Text(json!({"t":"reply","id":req["id"],"ok":true,"result":{}}).to_string().into())).await.unwrap(); }
+                }
+                drafts
+            });
+            let mut cfg = test_config(); cfg.hub = format!("ws://127.0.0.1:{port}"); cfg.token_file = tok.0.clone();
+            let mut v = View::fresh(&cfg); v.target = json!({"kind":"thread","id":"t1"}); v.session["sel"] = json!("t1");
+            let (cmd_tx, mut cmd_rx) = mpsc::channel(32); let (ev_tx, ev_rx) = async_channel::unbounded(); let mut queued = VecDeque::new();
+            let sess = tokio::spawn(async move { session(&cfg, &mut cmd_rx, &mut queued, &ev_tx, &mut v, None).await });
+            next_picture(&ev_rx).await;
+            let mb = "a pasted log line\n".repeat(60_000);
+            cmd_tx.send(Command::DraftAt(mb.clone(), 5)).await.unwrap();
+            cmd_tx.send(Command::Ask("turn.start".into(), json!({"thread":"t1","text":mb}), 21)).await.unwrap();
+            cmd_tx.send(Command::Send(mb.clone())).await.unwrap();
+            cmd_tx.send(Command::Ask("turn.start".into(), json!({"thread":"t1","text":"x".repeat(wire::TEXT_MAX)}), 22)).await.unwrap();
+            cmd_tx.send(Command::DraftAt("x".repeat(wire::DRAFT_MAX), 5)).await.unwrap();
+            let (mut large, mut refused, mut taken) = (false, false, false);
+            while !(large && refused && taken) {
+                match tokio::time::timeout(Duration::from_secs(20), ev_rx.recv()).await.unwrap().unwrap() {
+                    Event::Answer(21, r) => { assert_eq!((r["ok"].as_bool(), r["error"]["code"].as_str()), (Some(false), Some("TOO_LARGE"))); large = true; }
+                    Event::Answer(22, r) => { assert_eq!(r["ok"], true, "a text within the limit arrives"); taken = true; }
+                    Event::Refused(_) => refused = true,
+                    _ => {}
+                }
+            }
+            drop(cmd_tx);
+            assert!(matches!(sess.await.unwrap().unwrap(), SessionEnd::Quit), "still the first connection");
+            assert_eq!(server.await.unwrap(), [0, wire::DRAFT_MAX], "the hub hears of no text it could not take");
+        });
+    }
     #[test] fn session_delta_error_on_view_page_recovers_older_on_and_draws_subsequent_updates() {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async {
@@ -1230,10 +1329,10 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                 Command::Ask(m,p,tag)=>{static ASK:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(1<<31);let id=ASK.fetch_add(1,std::sync::atomic::Ordering::Relaxed);insert_bounded(&mut v.asks,64,id,tag);json!({"id":id,"m":m,"p":p})},
                 Command::Sub(key)=>{v.session["sub"]=json!(key);if v.view_id.is_empty(){continue;}v.request("view.update",json!({}))},
                 Command::Select(id)=>{let id=unqualify(&id);v.want_pages.clear();v.target=json!({"kind":"thread","id":id});v.session["sel"]=json!(id);v.session["sub"]=json!("");if let Some(m)=v.session["drafts"].as_object_mut(){m.remove(&format!("@caret:{id}"));}v.view_id.clear();v.request("view.open",json!({}))},
-                Command::Send(text)=>{if v.view_id.is_empty(){if wait_view.len()<64{wait_view.push_back(Command::Send(text));}continue;}let id=v.draft_key();v.session["drafts"][id]=json!(text);let req=v.request("view.action",json!({"action":"send","value":""}));if let Some(rid)=req["id"].as_u64(){insert_bounded_set(&mut v.send_reqs,64,rid);}req},
+                Command::Send(text)=>{if v.view_id.is_empty(){if wait_view.len()<64{wait_view.push_back(Command::Send(text));}continue;}if text.len()>wire::TEXT_MAX {let _=events.send(Event::Refused(crate::i18n::t("gpui.hub.text.long"))).await;continue;}let id=v.draft_key();v.session["drafts"][id]=json!(text);let req=v.request("view.action",json!({"action":"send","value":""}));if let Some(rid)=req["id"].as_u64(){insert_bounded_set(&mut v.send_reqs,64,rid);}req},
                 // typed while the view is not open (reconnecting): kept in the session the next view.open carries; a view.action now would name no view (STALE_VIEW)
-                Command::Draft(text)=>{let caret=text.len();let id=v.draft_key();if !id.is_empty(){v.session["drafts"][format!("@caret:{id}")]=json!(caret.to_string());}v.session["drafts"][id]=json!(text);if v.view_id.is_empty(){continue;}v.draft(text)},
-                Command::DraftAt(text,caret)=>{let id=v.draft_key();if !id.is_empty(){v.session["drafts"][format!("@caret:{id}")]=json!(caret.to_string());}v.session["drafts"][id]=json!(text);if v.view_id.is_empty(){continue;}v.draft(text)},
+                Command::Draft(text)=>{let caret=text.len();let (text,caret)=View::told_draft(text,caret);let id=v.draft_key();if !id.is_empty(){v.session["drafts"][format!("@caret:{id}")]=json!(caret.to_string());}v.session["drafts"][id]=json!(text);if v.view_id.is_empty(){continue;}v.draft(text)},
+                Command::DraftAt(text,caret)=>{let (text,caret)=View::told_draft(text,caret);let id=v.draft_key();if !id.is_empty(){v.session["drafts"][format!("@caret:{id}")]=json!(caret.to_string());}v.session["drafts"][id]=json!(text);if v.view_id.is_empty(){continue;}v.draft(text)},
                 Command::Fold { value, blocks, pages } => {
                     if v.view_id.is_empty() {
                         if wait_view.len()<64 { wait_view.push_back(Command::Fold { value, blocks, pages }); }
@@ -1248,7 +1347,10 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
             with_places(&mut request);
             sink.send(Message::Binary(wire::encode(&request).into())).await?;
         },
-        frame=source.next()=>{
+        frame=async {
+            // (a request that was not sent for its size is answered here, before what the hub says next)
+            match sink.refusal() {Some(r)=>Some(Ok(Message::Text(r.to_string().into()))),None=>source.next().await}
+        }=>{
             let frame=frame.context("hub closed")??;last=tokio::time::Instant::now();crate::perf::wire(frame.len());
             let recv=std::time::Instant::now();let mut size=0usize;
             let mut x=match frame {

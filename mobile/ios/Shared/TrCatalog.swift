@@ -5628,6 +5628,8 @@ gpui.panestate.empty.mech	No mechanical parts in this project yet	このプロ�
 gpui.panestate.next.mech	Ask an agent to model one, or add a STEP file to mech/.	エージェントにモデル作成を依頼するか、mech/ に STEP ファイルを追加してください。	Pide a un agente que modele una, o añade un archivo STEP en mech/.
 gpui.panestate.loading.split	Loading the views…	ビューを読み込み中…	Cargando las vistas…
 gpui.panestate.retrying	Trying again…	再試行中…	Reintentando…
+gpui.hub.text.long	This text is too long to send. Save it as a file and attach that instead.	このテキストは長すぎて送信できません。ファイルに保存して添付してください。	Este texto es demasiado largo para enviarlo. Guárdalo como archivo y adjúntalo.
+gpui.hub.request.large	This is too large to send to the hub.	大きすぎるため、ハブに送信できません。	Esto es demasiado grande para enviarlo al hub.
 gpui.hub.view.notready	Not ready yet. Try again.	まだ準備ができていません。もう一度お試しください。	Aún no está listo. Inténtalo de nuevo.
 gpui.hub.view.staleconn	The connection to the hub went stale.	ハブへの接続が古くなりました。	La conexión con el hub caducó.
 gpui.hub.view.unavailable	That view isn't available here.	そのビューはここでは利用できません。	Esa vista no está disponible aquí.
