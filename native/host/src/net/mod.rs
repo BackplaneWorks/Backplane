@@ -41,6 +41,7 @@ pub mod machinesetup;
 pub mod machines;
 pub mod lan;
 pub mod mesh;
+pub mod once;
 pub mod origin;
 pub mod outbox;
 pub mod owner;

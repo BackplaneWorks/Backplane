@@ -512,3 +512,48 @@ fn text(keys: &[&str]) -> Vec<Vec<u8>> { keys.iter().map(|s| s.as_bytes().to_vec
     use super::super::fartype::once;
     assert_eq!(once("l", "s", 1, async { panic!("not its turn") }).await["want"], 0);
 }
+
+/// Takes its time, and counts.
+struct Slow(std::sync::atomic::AtomicUsize);
+impl RpcHandler for Slow {
+    fn methods(&self) -> &'static [&'static str] { &["thread.fork"] }
+    fn call<'a>(&'a self, _h: &'a Arc<Hub>, _w: &'a Caller, id: &'a Value, _m: &'a str, _p: &'a Value) -> Fut<'a, Vec<Value>> {
+        Box::pin(async move { let n = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1; tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            vec![json!({"t":"reply","id":id,"ok":true,"thread":format!("t-new-{n}")})] })
+    }
+}
+/// The owner is slow, and the asking hub sends the same bytes again before the answer (over the other road): one thread, and both get its answer.
+#[tokio::test] async fn far_a_change_sent_twice_while_the_owner_is_slow_runs_once() {
+    let (a, _fa) = side("once-a", true, false).await; let (b, _fb) = side("once-b", false, false).await; let l = link(&a, &b, true).await;
+    let slow = Arc::new(Slow(Default::default())); a.hub.register_rpc(slow.clone());
+    let body: Value = serde_json::from_str(&nonced(r#"{"id":0,"m":"thread.fork","p":{"thread":"t"}}"#)).unwrap();
+    // (a second apart: the same bytes signed in the same second are a replay)
+    let again = async { tokio::time::sleep(std::time::Duration::from_millis(1100)).await; signed(&b, &a, &l, body.clone()).await };
+    let (x, y) = tokio::join!(signed(&b, &a, &l, body.clone()), again);
+    assert_eq!((x.code, y.code), (200, 200), "{} {}", x.body, y.body);
+    assert_eq!(slow.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(x.body.contains("t-new-1") && x.body == y.body, "{} {}", x.body, y.body);
+}
+/// The second try of a new thread there is the same request, by its number: the owner may have made it and only the answer was lost.
+#[tokio::test] async fn far_a_new_thread_asked_again_keeps_its_number() {
+    let (a, _fa) = side("num-a", true, false).await; let (b, _fb) = side("num-b", false, false).await; let l = link(&a, &b, true).await;
+    // the owner's address becomes one that takes a request and hangs up without an answer
+    let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let at = format!("http://127.0.0.1:{}", door.local_addr().unwrap().port());
+    let bodies: Arc<Mutex<Vec<Value>>> = Default::default(); let got = bodies.clone();
+    tokio::spawn(async move { loop {
+        use tokio::io::AsyncReadExt;
+        let Ok((mut s, _)) = door.accept().await else { return }; let mut buf = vec![]; let mut chunk = [0u8; 4096];
+        let v = loop {
+            if let Some(v) = buf.windows(4).position(|w| w == b"\r\n\r\n").and_then(|i| serde_json::from_slice::<Value>(&buf[i + 4..]).ok()) { break v }
+            match s.read(&mut chunk).await { Ok(n) if n > 0 => buf.extend_from_slice(&chunk[..n]), _ => break Value::Null }
+        };
+        if v["m"] == "thread.create" { got.lock().unwrap().push(v) }
+    } });
+    let name = b.p.table.with(|p| p.peer(&l).unwrap().name.clone());
+    b.p.routes.machines(json!({"self":{"name":"b","url":url(&b),"domain":""},"peers":[{"name":name,"url":at,"version":"1","named":true}]}), vec![]);
+    b.hub.commit(&json!({"$":"PeerSet","id":l,"name":name,"url":at,"revoked":false,"at":9})).await.unwrap(); settle().await;
+    let r = ask(&b, 7, "thread.create", json!({"project": format!("{l}~p"), "title": "New thread"})).await;
+    assert_eq!(r["error"], "that machine is away");
+    let g = bodies.lock().unwrap(); assert_eq!(g.len(), 2, "{g:?}");
+    assert!(g[0]["n"].as_str().is_some_and(|n| !n.is_empty())); assert_eq!(g[0], g[1]);
+}
