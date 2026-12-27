@@ -805,7 +805,7 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                     }
                     if (r.hide.isNotEmpty()) DropdownMenuItem(text = { Text(Msg.common_hide, fontFamily = BpUi) }, onClick = { menu = false; DataClient.sidebarAct("thread-hide", r.hide) }, modifier = Modifier.testTag("home.section.hide.${r.id}"))
                     // Move to project… / machine… / folder… opens the hub's list (`sub`); Remove from folder is a `sidebar.act`, every other item a thread.act
-                    acts.forEach { m -> DropdownMenuItem(text = { Text(streamed(Tr.t(m.label)), fontFamily = BpUi) }, onClick = { menu = false; if (DMenuItem.isMove(m)) moveSheet = m else if (DMenuItem.isUnfile(m)) DataClient.folderAct(m.action, m.value) else DataClient.sectionThreadAct(r.id, m.id) }, modifier = Modifier.testTag("home.section.${m.id}.${r.id}")) }
+                    acts.forEach { m -> DropdownMenuItem(text = { Text(streamed(Tr.t(m.label)), fontFamily = BpUi) }, onClick = { menu = false; if (DMenuItem.isMove(m)) moveSheet = m else if (DMenuItem.isUnfile(m)) DataClient.rowAct(m.action, m.value) else DataClient.sectionThreadAct(r.id, m.id) }, modifier = Modifier.testTag("home.section.${m.id}.${r.id}")) }
                 }
             }
             if (need != null) SwarmNeedLine(r, need, indent, { open(r.nav) }, openThread)
@@ -876,8 +876,7 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
         ActionSheet(Tr.t(m.label), m.sub, { it.label }, display = { if (it.id == DMenuItem.NEW_FOLDER) Tr.t(it.label) else it.label }, close = { moveSheet = null }) { g ->
             when {
                 g.id == DMenuItem.NEW_FOLDER -> DataClient.folderAsk = g.value
-                g.action == DMenuItem.THREAD_FILE -> DataClient.folderAct(g.action, g.value)
-                else -> DataClient.sidebarAct(g.action.ifEmpty { DMenuItem.MOVE_PROJECT }, g.value)
+                else -> DataClient.rowAct(g.action.ifEmpty { DMenuItem.MOVE_PROJECT }, g.value)
             }
         }
     }
@@ -1193,7 +1192,7 @@ fun LazyListScope.benchItems(bench: List<DSection>, open: (String) -> Unit, page
                 // open or shut for every device, as a project's own fold
                 item("sf-tog:${s.id}:${f.id}") {
                     Row(
-                        Modifier.fillMaxWidth().clickable { DataClient.folderAct("folder-fold", f.id) }.heightIn(min = 40.dp).padding(start = 28.dp, end = 12.dp).testTag("home.section.folder.${f.id}"),
+                        Modifier.fillMaxWidth().clickable { DataClient.rowAct("folder-fold", f.id) }.heightIn(min = 40.dp).padding(start = 28.dp, end = 12.dp).testTag("home.section.folder.${f.id}"),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(if (f.open) Icons.Default.ExpandMore else Icons.Default.ChevronRight, null, tint = dfaint, modifier = Modifier.size(14.dp))
@@ -1288,7 +1287,7 @@ fun SectionProjectMenu(p: DSecRow, newSwarm: (String) -> Unit = {}, close: () ->
 internal fun NewFolderAsk() {
     val value = DataClient.folderAsk
     if (value.isNotEmpty()) TextPrompt(Msg.gpui_sections_folder_new, "", Msg.common_create, { DataClient.folderAsk = "" }) { name ->
-        DMenuItem.folderNamed(value, name)?.let { DataClient.folderAct(DMenuItem.FOLDER_NEW, it) }
+        DMenuItem.folderNamed(value, name)?.let { DataClient.rowAct(DMenuItem.FOLDER_NEW, it) }
     }
 }
 /** A folded note of a project's page (README, Goal & notes): the head as a section's, the text in the app's Markdown when opened; `load` runs then. */

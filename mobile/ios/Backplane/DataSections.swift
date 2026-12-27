@@ -593,7 +593,7 @@ struct DFolderAskAlert: ViewModifier {
     func body(content: Content) -> some View {
         content.alert(Tr.t("New folder"), isPresented: Binding(get: { client.folderAsk != nil }, set: { if !$0 { client.folderAsk = nil } }), presenting: client.folderAsk) { ask in
             TextField(Tr.t("Title"), text: $client.folderName)
-            Button(Tr.t("Create")) { if let v = ask.item.folderNamed(client.folderName) { Task { await client.folderAct(DMenuItem.folderNew, v); await ask.after() } } }
+            Button(Tr.t("Create")) { if let v = ask.item.folderNamed(client.folderName) { Task { await client.rowAct(DMenuItem.folderNew, v); await ask.after() } } }
             Button(Tr.t("Cancel"), role: .cancel) {}
         }
     }
@@ -604,8 +604,7 @@ extension DataClient {
     func pick(_ m: DMenuItem, after: @escaping () async -> Void) {
         if m.isNewFolder { askFolder(m, after: after); return }
         Task {
-            if m.action == DMenuItem.threadFile { await folderAct(m.action, m.value) }
-            else { await sidebarAct(m.action.isEmpty ? DMenuItem.moveProject : m.action, m.value) }
+            await rowAct(m.action.isEmpty ? DMenuItem.moveProject : m.action, m.value)
             await after()
         }
     }
