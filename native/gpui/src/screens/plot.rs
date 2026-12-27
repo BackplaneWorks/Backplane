@@ -345,13 +345,26 @@ pub struct Frame { pub key: String, pub fam: String, pub bbox: [f32; 4], pub edg
 /// The chunks this client holds per source (a delta names its `base` source; a Split watches a schematic and a board at once), the newest frame
 /// (`frame`, the one Board and Schematic draw) and each source's own (`frames`, what a Split's panes draw).
 #[derive(Default)]
-/* i18n-ok: kept in English in the frame; viewer.rs draws it through trs */ pub struct Store {
+pub struct Store {
     ids: std::collections::HashMap<String, String>,
     // One automatic request per failed chain. Versioned hubs can resend
     // an individual source without changing the focused pane or history.
     recovering: std::collections::HashMap<String, bool>,
     request_full: Option<String>,
-    pub sheets: Vec<Sheet>, /** each sheet file's references (Hier.refs), for "C39 is on the sheet ..." */ pub sheet_refs: Vec<(String, Vec<String>)>, held: std::collections::HashMap<String, Vec<Arc<SavedChunk>>>, held_key: String, held_order: VecDeque<String>, hot: VecDeque<(String, Vec<Arc<Chunk>>)>, pub frame: Option<Frame>, pub frames: std::collections::HashMap<String, Frame>, /** `frames`' keys, the newest last (bounded at MAX_FRAMES) */ order: VecDeque<String>, /** source keys currently waiting on a Retry with their start time (cleared only by a frame for that exact key, or after 15 s) */ pub retrying: std::collections::HashMap<String, std::time::Instant> }
+    pub sheets: Vec<Sheet>,
+    /// Each sheet file's component references, for locating a component by name.
+    pub sheet_refs: Vec<(String, Vec<String>)>,
+    held: HashMap<String, Vec<Arc<SavedChunk>>>,
+    held_key: String,
+    held_order: VecDeque<String>,
+    hot: VecDeque<(String, Vec<Arc<Chunk>>)>,
+    pub frame: Option<Frame>,
+    pub frames: HashMap<String, Frame>,
+    /// Frame keys, newest last, bounded by MAX_FRAMES.
+    order: VecDeque<String>,
+    /// Retry start times, cleared on a reply for that key or after 15 seconds.
+    pub retrying: HashMap<String, std::time::Instant>,
+}
 
 const MAX_SOURCES: usize = 64;
 const INACTIVE_FRAME_BYTES: usize = 8 << 20;
