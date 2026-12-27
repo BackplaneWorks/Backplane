@@ -369,12 +369,14 @@ mod tests {
     use super::*;
     use core::prelude::v1::test;
     /// Words typed on the list, with no thread open, belong to the hub they were typed on: they are back in the box when its list is, and never in another's.
+    #[cfg(target_os = "linux")]
     #[test] fn words_typed_on_the_list_stay_with_their_hub() {
         let home = crate::tmp::dir("list-words-home");
         let o = crate::screens::size_matrix::child("screens::hubpick::tests::list_words_in_a_window", &home)
             .env("BACKPLANE_GPUI_LOCAL", home.join("picker/local.json")).output().unwrap();
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     }
+    #[cfg(target_os = "linux")]
     #[test] #[ignore = "opens a window: words_typed_on_the_list_stay_with_their_hub runs it in a home of its own"]
     fn list_words_in_a_window() {
         use crate::{hub::Event, screens::{drafts, place::beside_credential}};
