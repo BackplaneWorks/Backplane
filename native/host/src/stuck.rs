@@ -70,12 +70,20 @@ mod tests {
         let mut s = Still::new(0, at(&[(1, 0)], false)); // 5 % of a CPU a second
         let most = (1..=100).map(|n| s.look(0, at(&[(1, n * 50 * MS)], false))).max().unwrap(); assert!(most < 10, "{most}");
     }
+    /// ns this thread has run.
+    #[cfg(target_os = "linux")]
+    fn own_cpu() -> u64 {
+        let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: `t` is a timespec the call fills.
+        assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) }, 0); t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
+    }
     #[cfg(target_os = "linux")]
     #[test] fn the_kernel_shows_work_and_a_program_that_runs() {
         let d = crate::plat::tmp::dir("stuck"); let (say, said) = std::sync::mpsc::channel(); let (go, gone) = std::sync::mpsc::channel::<()>();
         // One thread, by its number, alive at both looks: the kernel gives the number of a thread that ended to another, and other tests' threads run too.
         let t = std::thread::spawn(move || { say.send(unsafe { libc::syscall(libc::SYS_gettid) } as u32).unwrap(); gone.recv().unwrap();
-            let t0 = std::time::Instant::now(); while t0.elapsed().as_millis() < 700 { std::hint::spin_loop() } say.send(0).unwrap(); let _ = gone.recv(); });
+            // until it has had that much of a CPU by its own clock: time in which the whole program is held (a page read back from swap) is not its work
+            let t0 = own_cpu(); while own_cpu() - t0 < WORK_NS + 100 * MS { std::hint::spin_loop() } say.send(0).unwrap(); let _ = gone.recv(); });
         let id = said.recv().unwrap(); let a = look(&d).expect("this machine tells"); go.send(()).unwrap(); said.recv().unwrap(); let b = look(&d).unwrap(); drop(go); t.join().unwrap();
         assert!(b.ran[&id] - a.ran[&id] >= WORK_NS, "{} ns", b.ran[&id] - a.ran[&id]);
         let mut c = std::process::Command::new("sleep").arg("30").spawn().unwrap(); assert!(look(&d).unwrap().waits); let _ = c.kill(); let _ = c.wait();
