@@ -460,7 +460,7 @@ impl Store {
             false
         });
     }
-    fn fail(&mut self, key: String, fam: String, why: &str, retryable: Option<bool>) {
+    pub(super) fn fail(&mut self, key: String, fam: String, why: &str, retryable: Option<bool>) {
         self.retrying.remove(&key);
         self.held.remove(&key); self.touch_held(&key); if self.held_key == key { self.held_key.clear(); }
         let f = Frame { key: key.clone(), fam, none: why.to_string(), retryable, ..Default::default() };

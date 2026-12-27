@@ -294,6 +294,8 @@ impl Backplane {
             Event::Answer(id,reply) if screens::mgmt::answered(self,id,&reply,cx)=>{},
             Event::Answer(id,reply) if screens::mgmt_checks::answered(self,id,&reply,cx)=>{},
             Event::Answer(id,reply)=>if !screens::projects::answered(self,id,&reply,cx) {screens::improvements::answered(self,id,reply,cx)},
+            // the refusal that comes next is the board page's own question, not a press: `page_says` below
+            Event::Data(tag,_) if tag=="page-refused" => {self.screens.page_refused=Some(String::new());},
             // the hub twice did not take an upload's end: the box is free again, and the person is told
             Event::Data(tag,path) if tag=="attach-lost" => { self.screens.attacher.give_up(path.as_str().unwrap_or(""));self.error=crate::i18n::t("upload.failed");self.ui_epoch+=1;cx.notify(); }
             // a page's Send whose thread the hub would not make (its machine away...): the text goes back in the box, the error is shown (Refused, next)
@@ -479,10 +481,15 @@ impl Backplane {
             Event::Unpaired=>screens::pair::revoked(self,cx),
             // a refused view leaves no page to wait for: the pressed tab gives way at once, and the window says why
             // while Settings is open the refusal is a press of its own (a Pair, a Save): said there, not left on the thread's line for after it shuts
-            Event::Refused(e)=>{eprintln!("GPUI_LOG {}",serde_json::json!({"refused":e.chars().take(160).collect::<String>()}));if let Some(p)=screens::proposal_modal::first(&self.data["thread"]["asks"]){self.screens.proposal_modal.set_refused(&p.ask,e);}else if screens::settings::is_open(self){self.screens.settings_ui.refused=Some(e);self.screens.settings_ui.in_flight.on_refused();}else{self.error=e;}self.sent_back(cx);screens::viewer::forget_press();self.screens.rail_pending=None;self.screens.rail_at=None;self.ui_epoch+=1;cx.notify();}, // drawn now: a composer command's refusal (/project, /btw) came with no picture to repaint it
+            Event::Refused(e)=>{let of_page=self.screens.page_refused.take().is_some_and(|p|p.is_empty());eprintln!("GPUI_LOG {}",serde_json::json!({"refused":e.chars().take(160).collect::<String>()}));if let Some(p)=screens::proposal_modal::first(&self.data["thread"]["asks"]){self.screens.proposal_modal.set_refused(&p.ask,e);}else if screens::settings::is_open(self){self.screens.settings_ui.refused=Some(e);self.screens.settings_ui.in_flight.on_refused();}else{self.screens.page_refused=of_page.then(||e.clone());self.error=e;}self.sent_back(cx);screens::viewer::forget_press();self.screens.rail_pending=None;self.screens.rail_at=None;self.ui_epoch+=1;cx.notify();}, // drawn now: a composer command's refusal (/project, /btw) came with no picture to repaint it
             Event::Note(n)=>{eprintln!("GPUI_LOG {}",serde_json::json!({"note":n}));self.note=n;self.ui_epoch+=1;cx.notify();},
             // the hub moved the composer on: a command left it, or the conversation's draft came back after an intent was saved. Another thread's is kept for when it opens
             Event::Compose(th,text)=>{if th==self.selected {self.input.update(cx,|input,cx|input.set(text.clone(),cx));}if text.is_empty(){self.drafts.remove(&th);}else{self.drafts.insert(th.clone(),text.clone());}self.screens.drafts.set(&th,&text);},
+        }
+        // the board page's refusal goes from the thread's line as soon as the page gives the same reason itself; a press's refusal never does
+        if let Some(e)=self.screens.page_refused.as_ref().filter(|e|!e.is_empty()) {
+            if *e!=self.error {self.screens.page_refused=None;}
+            else if screens::viewer::page_says(&self.data["thread"],&self.screens.plot,e) {self.error.clear();self.screens.page_refused=None;cx.notify();}
         }
         if let Some((name,t0))=timed {if name=="picture" {if let Some(t)=&self.timing {perf::picture(t,self.apply_ms);}prof_only!{devprof::set_scale(&self.data);}}perf::event(name,t0);}
         if !quiet {cx.notify();}
