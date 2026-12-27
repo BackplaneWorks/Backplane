@@ -720,6 +720,12 @@ impl Agents {
                     cut_threads.push(child.clone());
                 }
             }
+            // the background work of a thread that does not go on: its rows go (else every restart from now on says it again), and its agent hears it with the next turn, whoever starts that
+            let quiet = |th: &str, t: &world::T| -> Vec<Value> {
+                let rows = bg::lines(&w.setting(&format!("bg.{th}"))); if !bg::lost_new(&rows) || crate::copy::on() || crate::guard::safe() { return vec![] }
+                let mut out = vec![json!({"$":"WorkSet","thread":th,"kind":"bg","rows":"","at":now})]; let k = given::key(th);
+                if !t.archived && !t.deleted { let v = given::plus(&w.setting(&k), hub_id("l", now, self.seq()), bg::lost_text(&rows, "restart")); out.push(set(k, v, now)) } out
+            };
             let mut ths: Vec<(&String, &world::T)> = w.threads.iter().filter(|(_, t)| t.turn == "running").collect(); ths.sort_by(|a, b| a.0.cmp(b.0));
             for (th, t) in ths {
                 if !told.contains(th) { ev.push(json!({"$":"ActivityLogged","thread":th,"act":hub_id("r", now, self.seq()),"tone":"error","kind":"restart","summary":rules::restart_cut(&zone, now),"at":now})) }
@@ -728,6 +734,7 @@ impl Agents {
                 ev.push(set(format!("sidebar.cut.{th}"), now.to_string(), now)); // the sidebar says "Cut by a restart" until a turn starts (present/sections.rs)
                 let will = Agents::may_go_on(&w, th, t) && !th.starts_with("run") && !th.starts_with("mailcoord-"); // Ephemeral.is: nothing carries a mail run on
                 if will && !crate::copy::on() && !crate::guard::safe() { carry.push((t.running_at, th.clone())) } // a hub on a copy of a log resumes no turn, whatever restart.continue says
+                if !will { let (q, live) = (quiet(th, t), world::bg_live(&w.setting(&format!("bg.{th}")))); if !q.is_empty() && !live.is_empty() { ev.push(json!({"$":"ActivityLogged","thread":th,"act":hub_id("r", now, self.seq()),"tone":"error","kind":"restart","summary":rules::restart_bg(&zone, now, &live),"at":now})) } ev.extend(q) }
             }
             // a thread at rest that waited on background work of its agent (a shell, a subagent): the restart stopped it, and the agent, which ended its turn to
             // hear when it ends, would wait forever (Nov 16: an hour-long measurement lost to a deploy, found only when the person asked). It goes on, told what was lost
@@ -736,7 +743,7 @@ impl Agents {
                 if w.setting(&wait_key(&th)) == "1" { continue } // in line already: the loop below keeps it
                 ev.push(json!({"$":"ActivityLogged","thread":th,"act":hub_id("r", now, self.seq()),"tone":"error","kind":"restart","summary":rules::restart_bg(&zone, now, &world::bg_live(&w.setting(&format!("bg.{th}")))),"at":now}));
                 if !crate::copy::on() && !crate::guard::safe() && Agents::may_go_on(&w, &th, t) && !th.starts_with("run") && !th.starts_with("mailcoord-") { carry.push((t.running_at, th.clone())) }
-                else if !crate::copy::on() && !crate::guard::safe() { ev.push(json!({"$":"WorkSet","thread":th,"kind":"bg","rows":"","at":now})) } // said, and nobody goes on with it: else every restart from now on says it again
+                else { ev.extend(quiet(&th, t)) }
             }
             // those the last restart left waiting: stopped already, nothing to mark, still owed their turn
             for (th, t) in w.threads.iter().filter(|(th, t)| t.turn != "running" && w.setting(&wait_key(th)) == "1") {
