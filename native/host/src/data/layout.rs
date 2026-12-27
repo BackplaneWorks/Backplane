@@ -494,10 +494,10 @@ pub async fn call(hub: &Arc<Hub>, c: &mut crate::hub::Conn, m: &str, p: &Value) 
     // the project's design folder, as `viewer.files` answers it, for the sources a client names; none while it does not answer: it is read under
     // the state's lock below
     let root = if th.contains('~') { String::new() } else { super::ext::design_of(hub, &th).await.unwrap_or_default() };
-    let r = crate::statehost::with_state_of(hub, |st| match m {
+    let r = crate::statehost::with_state_of(hub, |st| { let _look = crate::present::offdisk::Drawing::alone(!root.is_empty()); match m {
         "viewer.layout" => read(st, store, &device, &th, bounds, s(p, "page"), p["diff"] == true, &root),
         _ => act(st, store, &device, &th, s(p, "op"), p, &root, &locale, bounds),
-    });
+    } });
     // whatever the state's lock saw changed is written now, off that lock
     store.persist_soon();
     let r = match r { Some(r) => r, None => return Err(localized(extra("starting", "viewer.layout.refusal.starting"), &locale)) };
@@ -546,7 +546,7 @@ async fn install(hub: &Arc<Hub>, c: &mut crate::hub::Conn, store: &Store, device
 async fn install_page(hub: &Arc<Hub>, c: &mut crate::hub::Conn, store: &Store, device: &str, th: &str, bounds: (f32, f32), force: bool, locale: &str, page: &str, diff: bool) -> Result<Value, Value> {
     if th.contains('~') { return Err(localized(extra("linked", "viewer.layout.refusal.linked"), locale)) }
     let root = super::ext::design_of(hub, th).await.unwrap_or_default();
-    let sources = match crate::statehost::with_state_of(hub, |st| watch_set_sources(st, store, device, th, bounds, &root, page, diff, force)) {
+    let sources = match crate::statehost::with_state_of(hub, |st| { let _look = crate::present::offdisk::Drawing::alone(!root.is_empty()); watch_set_sources(st, store, device, th, bounds, &root, page, diff, force) }) {
         Some(r) => r.map_err(|r| localized(r, locale))?,
         None => return Err(localized(extra("starting", "viewer.layout.refusal.starting"), locale)),
     };

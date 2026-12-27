@@ -12,6 +12,8 @@ fn set<T>(f: impl FnOnce(&mut HashSet<String>) -> T) -> T { f(SILENT.lock().unwr
 pub fn silent(dir: &str) -> bool { set(|s| s.contains(dir)) }
 /// Where a folder is asked: held while it is silenced.
 pub fn held(dir: &str) { if silent(dir) { ASKED.lock().unwrap().push(dir.into()); while silent(dir) { std::thread::sleep(Duration::from_millis(5)) } } }
+/// `held` for a look at a file or folder in one of the silenced ones: `key` names them, a line each (present/offdisk.rs).
+pub fn held_in(key: &str) { for l in key.lines() { let of = set(|s| s.iter().find(|d| l == d.as_str() || l.starts_with(&format!("{d}/"))).cloned()); if let Some(d) = of { held(&d) } } }
 pub struct Silence(String);
 pub fn silence(dir: &str) -> Silence { set(|s| s.insert(dir.into())); Silence(dir.into()) }
 impl Drop for Silence { fn drop(&mut self) { set(|s| s.remove(&self.0)); } }

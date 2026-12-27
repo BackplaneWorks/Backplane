@@ -1583,14 +1583,46 @@ fn settings_view_flags(params: &Value) -> (bool, bool) {
 }
 
 impl Recent {
+    /// The picture, with every look at a project's folder outside the hub's state lock (offdisk.rs). A picture alone is drawn again once what it
+    /// lacked is read; an action is done once, and its folder is asked before.
     fn view_inner(&self, params: &Value, defer_snap: bool) -> Option<crate::presenter::Presented> {
+        use super::offdisk::{self, Mode};
+        let hub = self.hub.get().cloned().unwrap_or_default();
+        let tell: Arc<dyn Fn() + Send + Sync> = Arc::new(move || { if let Some(h) = hub.upgrade() { h.bump_views(); } });
+        let pressed = !text(params, "action").is_empty();
+        let mode = if !pressed { Mode::Draw } else if self.pressed_folders(params).iter().all(|f| crate::files::reach::ask_here(f, offdisk::LATE).is_ok()) { Mode::Press } else { Mode::Silent };
+        let drawing = offdisk::Drawing::start(mode, tell);
+        // (what was read may name another thing to read: a layout's tiles, a sheet's top)
+        for _ in 0..4 {
+            let picture = self.draw(params, defer_snap);
+            let missed = drawing.missed();
+            if missed.is_empty() { return picture }
+            offdisk::read(missed);
+        }
+        self.draw(params, defer_snap)
+    }
+    /// The folders an action may look at: the project's of the thread on show, and that of a file it names by its whole path or its project.
+    fn pressed_folders(&self, params: &Value) -> Vec<String> {
+        let sel = match text(&params["session"], "sel") { "" => text(&params["target"], "id"), s => s };
+        let value = text(params, "value"); let value = value.strip_prefix("file://").unwrap_or(value);
+        let (theirs, file) = (value.strip_prefix("backplane://file/").and_then(|v| v.split('/').next()), std::path::Path::new(value));
+        let named = (file.is_absolute() && !value.contains(['\n', '\t'])).then(|| file.parent()).flatten().map(|d| d.to_string_lossy().into_owned());
+        let of_state = |st: &State| {
+            let own = if sel.is_empty() || sel.contains('~') { String::new() } else { super::viewer::root_of(st, sel) };
+            [own, theirs.and_then(|p| st.projects.get(p)).map(|p| p.root.clone()).unwrap_or_default()]
+        };
+        let known = self.hub.get().and_then(Weak::upgrade).and_then(|h| crate::statehost::policy_for(&h)).and_then(|p| p.with_state(of_state));
+        let mut all: Vec<String> = known.into_iter().flatten().chain(named).filter(|f| !f.is_empty()).collect();
+        all.sort(); all.dedup(); all
+    }
+    fn draw(&self, params: &Value, defer_snap: bool) -> Option<crate::presenter::Presented> {
         prof!("present.recent");
         let plain = |v: Value| crate::presenter::Presented { value: v, snap: None, snap_bots_in_body: false, picker_agents: None, thread_entries: None, viewer_mech: None, project_page: None };
         if params["target"]["kind"]=="bot" && params["nativeSidebar"]==json!(1) && !params["botPage"].is_object() && !text(&params["target"],"id").contains('~') { return Some(plain(json!({"stale":true}))) } // an unknown bot: STALE_VIEW
         if params["target"]["kind"]=="room" && params["nativeSidebar"]==json!(1) && !params["roomPage"].is_object() { return Some(plain(json!({"stale":true}))) } // an unknown room: STALE_VIEW
         if !mine(params) { return refused("target.or-native-sidebar") }
         let Some(_hub)=self.hub.get().and_then(Weak::upgrade) else { return refused("screen.hub-not-bound") };
-        let Some(policies)=crate::statehost::policies() else { return refused("state.not-started") };
+        let Some(policies)=crate::statehost::policy_for(&_hub) else { return refused("state.not-started") };
         let ob_closed = text(&params["session"]["drafts"], "@ob.closed") == "1";
         let ob_open = !ob_closed && text(&params["session"]["drafts"], "@ob.open") == "1";
         let setup = text(params,"action").starts_with("ob-") || ob_open || (!ob_closed && policies.with_state(|st|super::onboard::due(st,&params["session"])).unwrap_or(false));
@@ -2152,9 +2184,9 @@ fn link_file_of(st: &State,p: &Value,href: &str) -> LinkFile {
     // a design file named alone (`main.kicad_sch`) that is not at the thread's root: the one of that name below it
     let base=super::filelink::root_of(st,&shown);
     let bare=crate::data::link::split_line(href.trim()).0.to_string();
-    let found=if !base.is_empty() && !bare.contains('/') && !std::path::Path::new(&format!("{base}/{bare}")).is_file() { super::filelink::find_named(&base,&bare) } else { None };
+    let found=if !base.is_empty() && !bare.contains('/') && !super::offdisk::is_file(&format!("{base}/{bare}")) { let (b,n)=(base.clone(),bare.clone()); super::offdisk::kept("named",&format!("{base}\n{bare}"),super::offdisk::LATE,move||super::filelink::find_named(&b,&n)).flatten() } else { None };
     let href=found.as_deref().unwrap_or(href);
-    let (thread,out)=match plan(st,&shown,href,&home,&|x| std::path::Path::new(x).is_file()) {
+    let (thread,out)=match plan(st,&shown,href,&home,&|x| super::offdisk::is_file(x)) {
         Plan::Note(n) => return LinkFile::Note(n),
         Plan::Os(path) => return LinkFile::Os(path),
         Plan::Open { thread, open, action, value } => {

@@ -16,6 +16,8 @@ pub mod share {
     pub fn listed_now() -> Vec<serde_json::Value> { vec![] }
     pub fn revoke_now(_: &str) -> Result<(), String> { Ok(()) }
 }
+/// The audit draws outside a window, so it never says these words (present/offdisk.rs).
+pub mod reach { pub struct Silent(pub String); impl std::fmt::Display for Silent { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "{}", self.0) } } pub mod tests { pub fn held_in(_: &str) {} } }
 /// The folder watcher needs the hub; the audit has none, so its calls do nothing.
 pub mod watch_dir { pub fn touch(_root: &str, _dir: &str, _sig: u64) {} pub fn signature(_listing: &str) -> u64 { 0 } pub fn generation() -> u64 { 0 } }
 /// Pure version wire encoder matching `files/rv.rs` `hist_git`.

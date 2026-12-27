@@ -1331,18 +1331,24 @@ pub fn runtime_picture_of(pro: &str) -> Value { let r = rt().lock().unwrap(); le
 /// `viewer.runtime` for a thread's project folder and the board or schematic the viewer shows ("" for the folder's own): the KiCad Edit
 /// would open (a folder of several boards: the chosen one's). Sync and cheap: the folder is resolved at most every 5 s.
 pub fn runtime_picture(root: &str, board_file: &str) -> Value {
-    static SEEN: OnceLock<Mutex<HashMap<(String, String), (std::time::Instant, String)>>> = OnceLock::new();
-    let pro = {
-        let mut seen = SEEN.get_or_init(Default::default).lock().unwrap();
-        let k = (root.to_string(), board_file.to_string());
-        match seen.get(&k) {
-            Some((at, p)) if at.elapsed() < Duration::from_secs(5) => p.clone(),
-            _ => { let p = resolve_project(if board_file.is_empty() { root } else { board_file }, "").map(|r| r.pro).unwrap_or_default(); if seen.len() > 512 { seen.clear(); } seen.insert(k, (std::time::Instant::now(), p.clone())); p }
-        }
-    };
+    let (r, b) = (root.to_string(), board_file.to_string());
+    // (a window's picture never looks itself: present/offdisk.rs)
+    let pro = crate::present::offdisk::kept("kicad-of", &format!("{root}\n{board_file}"), Duration::from_secs(5), move || shown_pro(&r, &b)).unwrap_or_default();
     let r = rt().lock().unwrap();
     let a = hub_attached(&r);
-    rt_picture(&r, if pro.is_empty() { None } else { r.entries.get(&norm_pro_key(&pro)) }, &a)
+    rt_picture(&r, if pro.is_empty() { None } else { r.entries.get(&pro) }, &a)
+}
+/// The key of the project a folder or board belongs to ("" none), looked for at most every 5 s.
+fn shown_pro(root: &str, board_file: &str) -> String {
+    static SEEN: OnceLock<Mutex<HashMap<(String, String), (std::time::Instant, String)>>> = OnceLock::new();
+    let k = (root.to_string(), board_file.to_string());
+    let seen = || SEEN.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, p)) = seen().get(&k) { if at.elapsed() < Duration::from_secs(5) { return p.clone() } }
+    let pro = resolve_project(if board_file.is_empty() { root } else { board_file }, "").map(|r| norm_pro_key(&r.pro)).unwrap_or_default();
+    let mut seen = seen();
+    if seen.len() > 512 { seen.clear(); }
+    seen.insert(k, (std::time::Instant::now(), pro.clone()));
+    pro
 }
 
 /// How long after the last desktop client that used KiCad went before its KiCads are closed: a reconnect (a new connection id) is not a close.

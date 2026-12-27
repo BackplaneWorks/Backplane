@@ -1003,7 +1003,8 @@ pub(crate) fn order_json(st: &State, thread: &str, running: bool) -> Value {
         let root = super::viewer::root_of(st, thread);
         if root.is_empty() { String::new() } else {
             let droot = crate::files::kicad::canonical::design_root(&root);
-            crate::settings::order::cached_fingerprint(std::path::Path::new(&droot))
+            let key = droot.clone();
+            super::offdisk::kept("order", &key, super::offdisk::LATE, move || crate::settings::order::cached_fingerprint(std::path::Path::new(&droot))).unwrap_or_default()
         }
     } else { String::new() };
     let card = crate::settings::order::card(name, asked, files, waiting, running, quote, &design_fp);

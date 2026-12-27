@@ -69,6 +69,7 @@ mod settings { pub mod order { pub use crate::order_view::*; } pub mod models {
 #[path="../present/layout.rs"] mod layout;
 #[path="../present/rail.rs"] mod rail;
 #[path="../present/viewer.rs"] mod viewer;
+#[path="../present/offdisk.rs"] #[allow(dead_code)] mod offdisk;
 // Mech's catalog (viewer.rs mech_json), with the extension checks it asks of its parent
 #[path = "../solidcraft/catalog.rs"] #[allow(dead_code)] pub mod sc_catalog;
 mod solidcraft {
