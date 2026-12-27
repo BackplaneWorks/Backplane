@@ -311,7 +311,7 @@ object DataClient {
         cacheFile(key).delete()
         if (this::snapCache.isInitialized) snapCache.deleteHub(key)
         save(HubList.forget(links, key) { Pairing.key(it) })
-        uploads.forget(key); sentPhotos.forget(key)
+        uploads.forget(key); sentPhotos.forget(key); keepOutbox(outbox.forget(key))
         if (key == homeKey) { setHome(""); if (onHome) { leaveHome(); close(); reset(); loadCache(); connect() } }
         if (!current) return
         close(); reset(); loadCache(); needsRepair = false; pairingError = ""
@@ -1498,13 +1498,14 @@ object DataClient {
         // no socket (or older ones still waiting): into the outbox, in order behind them; a turn running is no reason to wait (the hub takes it at once)
         val hub = hubKey()
         // (behind a message whose pictures still go up too: that may take minutes, and on disk it outlives the app)
-        if (images.isEmpty() && hub != null && (conn != Conn.ONLINE || outbox.next(hub) != null || tid in lanes.busy)) {
+        if (images.isEmpty() && hub != null && (conn != Conn.ONLINE || outbox.next(hub, going = going) != null || tid in lanes.busy)) {
             keepOutbox(outbox.push(hub, tid, t, cid, rp, voice?.toString())); setDraft(tid, ""); fields[tid] = TextFieldValue("")
             if (conn == Conn.ONLINE) { val g = gen; scope.launch { flushOutbox(g) } }
             return cid
         }
         val up = takeUploads(tid, images); val older = outbox.items.filter { it.hub == hub && it.thread == tid }.map { it.clientId }
         if (images.isNotEmpty() && hub != null) keepSent(hub, tid, cid, words, t, images, up, rp, voice?.toString(), files, older)
+        else if (hub != null) { going = going + cid; keepOutbox(outbox.push(hub, tid, t, cid, rp, voice?.toString())) } // the app may end before the hub has answered
         val local = DEntry("local:$cid", "user", words, System.currentTimeMillis(), clientId = cid, sending = true, localImages = images, attached = files, voice = voice?.let(::parseVoiceMark),
             replyTo = if (rp != null) reply?.let(ReplyDraft::chip) else null, replyParam = rp,
             refs = pillRefs(tid).let { known -> SkillPills.pillTokens(words).mapNotNull { known[it.word] }.distinct() })
@@ -1586,7 +1587,7 @@ object DataClient {
     }
     /** Undo of a message this phone has not handed over yet: it does not go. (One the hub has is the hub's to take back.) */
     fun takeBack(tid: String, cid: String) {
-        keepOutbox(outbox.remove(cid)); if (cid !in inLane) return
+        keepOutbox(outbox.remove(cid)); if (cid !in inLane && cid !in going) return
         inLane.remove(cid)?.let(uploads::stop); sentPhotos.drop(cid)
         entries = entries + (tid to (entries[tid] ?: emptyList()).filter { it.clientId != cid || !it.sending })
     }
@@ -1628,6 +1629,7 @@ object DataClient {
         for (id in ids) { val again = SendAgain(); while (true) {
             if (!at(hub)) { if (!wait) return; delay(1_000); if (links.none { Pairing.key(it) == hub }) return; continue }
             val it = outbox.item(id) ?: break
+            if (id in going) { delay(50); continue } // on its way by itself
             if (sendKept(it)) break
             if (at(hub)) delay(again.next() ?: break)
         } }
@@ -1656,7 +1658,7 @@ object DataClient {
             if (keys != null) p.put("attachments", JSONArray(keys.map { JSONObject().put("key", it.key).put("name", it.name).put("mime", it.mime).put("bytes", it.bytes.size) }))
             else if (images.isNotEmpty()) p.put("attachments", attachmentsJson(images))
             val r = call("message.send", p)
-            if (images.isNotEmpty()) sentPhotos.drop(cid)
+            if (images.isNotEmpty()) sentPhotos.drop(cid) else { keepOutbox(outbox.sent(cid)); going = going - cid }
             val e = r.optJSONObject("entry")?.let(::parseEntry)
             // the pictures sent stay on this phone under the hub's ids: no fetch for what we just sent
             e?.attachments?.forEachIndexed { i, a -> if (i < images.size) pictures.put(a.id, images[i]) }
@@ -1664,18 +1666,17 @@ object DataClient {
             if (has("queue")) runCatching { loadQueue(tid) } // a far thread's message may be held (Sending/Unsent)
     }
     private fun notDelivered(tid: String, text: String, cid: String, images: List<ByteArray>, voice: JSONObject?, reply: Map<String, String>?, e: Exception) {
-        if (e is Refused) {
+        val ofText = cid in going; going = going - cid
+        if (ofText && (e !is Refused || restarting != null)) {
+            // no answer (a hub on its way out refuses too, with whatever reason): it stays in the outbox, now as a row, and is sent again with the same clientId, so it posts once
+            entries = entries + (tid to (entries[tid] ?: emptyList()).filter { it.clientId != cid || !it.sending })
+        } else if (e is Refused) {
             if (images.isNotEmpty()) sentPhotos.drop(cid)
+            val taken = ofText && outbox.item(cid) == null; keepOutbox(outbox.remove(cid))
             // the hub said no: the words come back to the draft, with why
             entries = entries + (tid to (entries[tid] ?: emptyList()).filter { it.clientId != cid || !it.sending })
-            refused(tid, text, e.message ?: Msg.android_hub_refused, reply)
+            if (!taken) refused(tid, text, e.message ?: Msg.android_hub_refused, reply) // (taken back meanwhile: its words are in the draft already)
         } else {
-            // the socket went: a text-only message waits in the outbox (sent again with the same clientId, so it posts once)
-            val hub = hubKey()
-            if (images.isEmpty() && hub != null) {
-                entries = entries + (tid to (entries[tid] ?: emptyList()).filter { it.clientId != cid || !it.sending })
-                keepOutbox(outbox.push(hub, tid, text, cid, reply, voice?.toString())); return
-            }
             notSent[cid] = tid; sentPhotos.notSent(cid, true)
             entries = entries + (tid to (entries[tid] ?: emptyList()).map { if (it.clientId == cid && it.sending) it.copy(sending = false, failed = true) else it })
         }
@@ -1684,6 +1685,8 @@ object DataClient {
     var outbox by mutableStateOf(Outbox()); private set
     /** the hub's refusal of a message, shown over the composer until the next send */
     var sendError by mutableStateOf<Map<String, String>>(emptyMap()); private set
+    /** texts of the outbox whose first send is on its way: client ids */
+    private var going by mutableStateOf<Set<String>>(emptySet())
     private var flushing = false
     private fun hubKey() = link?.let { Pairing.key(it) }
     private fun outboxFile() = java.io.File(app.filesDir, "outbox-v1.json")
@@ -1692,7 +1695,7 @@ object DataClient {
         outbox = o
         runCatching { val f = outboxFile(); val tmp = java.io.File(f.path + ".tmp"); tmp.writeText(o.encode()); tmp.renameTo(f) }
     }
-    fun outboxRows(tid: String): List<QRow> = hubKey()?.let { outbox.rows(it, tid) } ?: emptyList()
+    fun outboxRows(tid: String): List<QRow> = hubKey()?.let { outbox.rows(it, tid, going) } ?: emptyList()
     /** Edit or Remove on an Unsent row of this phone's: out of the outbox; Edit answers the text for the draft. */
     fun outboxAct(b: QButton): String {
         val it = outbox.item(b.value) ?: return ""
@@ -1710,15 +1713,14 @@ object DataClient {
     }
     /** One of the outbox to the hub. False: no answer, it stays. */
     private suspend fun sendKept(it: OItem): Boolean {
+        if (entries[it.thread]?.any { e -> e.id == it.clientId } == true) { keepOutbox(outbox.sent(it.clientId)); return true } // the hub has it
         try {
-            val p = JSONObject().put("thread", it.thread).put("text", it.text).put("clientId", it.clientId)
-            it.replyTo?.let { r -> p.put("replyTo", JSONObject(r)) }
-            voiceJson(it.voice)?.let { v -> p.put("voice", v) }
-            val r = call("message.send", p)
+            val r = call("message.send", it.request())
             keepOutbox(outbox.sent(it.clientId))
             r.optJSONObject("entry")?.let(::parseEntry)?.let { e -> put(e, it.thread) }
             if (has("queue")) runCatching { loadQueue(it.thread) }
         } catch (e: Refused) {
+            if (restarting != null) return false // a hub on its way out: the next connect goes on
             keepOutbox(outbox.remove(it.clientId)); refused(it.thread, it.text, e.message ?: Msg.android_hub_refused, it.replyTo)
         } catch (e: CancellationException) { throw e } catch (e: Exception) { return false }
         return true
@@ -1729,7 +1731,7 @@ object DataClient {
         try {
             while (g == gen && conn == Conn.ONLINE) {
                 val hub = hubKey() ?: break
-                if (!sendKept(outbox.next(hub, lanes.busy) ?: break)) break // the socket went again: the rest waits for the next connect
+                if (!sendKept(outbox.next(hub, lanes.busy, going) ?: break)) break // the socket went again: the rest waits for the next connect
             }
         } finally { flushing = false }
     }

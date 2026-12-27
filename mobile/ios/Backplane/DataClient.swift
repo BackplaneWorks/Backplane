@@ -203,6 +203,8 @@ final class DataClient {
     // what was written while the socket was down, kept on disk and sent in order with its clientId once connected
     private(set) var queues: [String: [DQueueRow]] = [:]
     private(set) var outbox = Outbox()
+    /// Texts of the outbox whose first send is on its way: client ids.
+    private var going: Set<String> = []
     /// a thread's last refusal or failed press in the strip, in the hub's words
     private(set) var queueError: [String: String] = [:]
     /// text put back into a thread's draft from outside the composer (Edit, a refusal): the open composer reads `drafts` again when `rev` moves
@@ -1876,7 +1878,7 @@ final class DataClient {
         let rp = reply.flatMap { has("reply") && !text.isEmpty ? ReplyDraft.param($0) : nil }
         queueError[tid] = nil; replying[tid] = nil
         // (behind a message whose pictures still go up too: that may take minutes, and on disk it outlives the app)
-        if images.isEmpty && (conn != .online || !outbox.isEmpty || lanes.busy.contains(tid)) {
+        if images.isEmpty && (conn != .online || outbox.next(behind: [], going: going) != nil || lanes.busy.contains(tid)) {
             outbox.push(thread: tid, text: text, clientId: cid, replyTo: rp, voice: Self.voiceText(voice)); saveOutbox()
             setDraft(tid, "")
             if conn == .online { let g = gen; Task { await flushOutbox(g) } }
@@ -1884,6 +1886,7 @@ final class DataClient {
         }
         let hub = hubKey, up = takeUploads(tid, images), older = outbox.items.filter { $0.thread == tid }.map(\.clientId)
         if !images.isEmpty { keepSent(hub, tid, cid, words, text, images, up, rp, Self.voiceText(voice), files, older) }
+        else { going.insert(cid); outbox.push(thread: tid, text: text, clientId: cid, replyTo: rp, voice: Self.voiceText(voice)); saveOutbox() } // the app may end before the hub has answered
         var local = DEntry(id: "local:" + cid, kind: "user", text: words, at: Int(Date().timeIntervalSince1970 * 1000), clientId: cid)
         local.sending = true; local.localImages = images; local.attached = files; local.voice = voice.map(DVoiceMark.init); local.replyParam = rp; local.refs = refs
         if let r = reply, rp != nil { let c = ReplyDraft.chip(r); local.replyTo = DReplyTo(id: c.id, quote: c.quote) }
@@ -2001,8 +2004,8 @@ final class DataClient {
     /// Undo of a message this phone has not handed over yet: it does not go. (One the hub has is the hub's to take back.)
     func takeBack(_ tid: String, _ cid: String) {
         if outbox.remove(cid) != nil { saveOutbox() }
-        guard let up = inLane.removeValue(forKey: cid) else { return }
-        uploads.stop(up); sentPhotos.drop(cid)
+        let up = inLane.removeValue(forKey: cid); guard up != nil || going.contains(cid) else { return }
+        if let up { uploads.stop(up); sentPhotos.drop(cid) }
         entries[tid]?.removeAll { $0.clientId == cid && $0.sending }
     }
     private func photoLane(_ tid: String, _ cid: String, _ up: [PictureUpload]? = nil, _ send: @escaping @MainActor () async -> Void) {
@@ -2057,6 +2060,7 @@ final class DataClient {
             while true {
                 guard at(hub) else { if !wait || !links.contains(where: { Pairing.key($0) == hub }) { return }; try? await Task.sleep(for: .seconds(1)); continue }
                 guard let it = outbox.items.first(where: { $0.clientId == id }) else { break }
+                if going.contains(id) { try? await Task.sleep(for: .milliseconds(50)); continue } // on its way by itself
                 if await sendKept(it, hub) { break }
                 if at(hub) { guard let s = again.next() else { break }; try? await Task.sleep(for: .seconds(s)) }
             }
@@ -2071,16 +2075,16 @@ final class DataClient {
             if keys?.contains(where: { $0.state == .gone }) == true { return } // its hub is forgotten
             if keys?.contains(where: { $0.state != .there }) == true { keys = nil }
             // never to another hub
-            if keys == nil, hubKey != hub { return notDelivered(tid, text, cid, images, voice, reply, DError(code: "OFFLINE", message: "Offline")) }
-            guard let error = await deliverOnce(tid, text, cid, images, voice: voice, reply: reply, keys: keys) else { return }
-            guard let ks = keys else { return notDelivered(tid, text, cid, images, voice, reply, error) }
+            if keys == nil, hubKey != hub { return notDelivered(tid, text, cid, images, reply, DError(code: "OFFLINE", message: "Offline"), hub) }
+            guard let error = await deliverOnce(tid, text, cid, images, voice: voice, reply: reply, keys: keys, hub: hub) else { return }
+            guard let ks = keys else { return notDelivered(tid, text, cid, images, reply, error, hub) }
             if Self.socketGone(error) {
-                if at(hub) { guard let s = again.next() else { return notDelivered(tid, text, cid, images, voice, reply, error) }; try? await Task.sleep(for: .seconds(s)) }
+                if at(hub) { guard let s = again.next() else { return notDelivered(tid, text, cid, images, reply, error, hub) }; try? await Task.sleep(for: .seconds(s)) }
                 while !at(hub), !ks.contains(where: { $0.state == .gone }) { try? await Task.sleep(for: .seconds(1)) }
-            } else if !gone, (error as? DError)?.code == "attachment.gone" { gone = true; ks.forEach(uploads.again) } else { return notDelivered(tid, text, cid, images, voice, reply, error) }
+            } else if !gone, (error as? DError)?.code == "attachment.gone" { gone = true; ks.forEach(uploads.again) } else { return notDelivered(tid, text, cid, images, reply, error, hub) }
         }
     }
-    private func deliverOnce(_ tid: String, _ text: String, _ cid: String, _ images: [Data], voice: [String: Any]?, reply: [String: String]?, keys: [PictureUpload]?) async -> Error? {
+    private func deliverOnce(_ tid: String, _ text: String, _ cid: String, _ images: [Data], voice: [String: Any]?, reply: [String: String]?, keys: [PictureUpload]?, hub: String) async -> Error? {
         do {
             var p: [String: Any] = ["thread": tid, "text": text, "clientId": cid]
             if let voice { p["voice"] = voice }
@@ -2088,7 +2092,7 @@ final class DataClient {
             if let keys { p["attachments"] = keys.map { ["key": $0.key, "name": $0.name, "mime": $0.mime, "bytes": $0.bytes.count] as [String: Any] } }
             else if !images.isEmpty { p["attachments"] = Self.attachmentsParam(images) }
             let r: DEntryReply = try await call("message.send", p)
-            if !images.isEmpty { sentPhotos.drop(cid) }
+            if !images.isEmpty { sentPhotos.drop(cid) } else { going.remove(cid); if hubKey == hub, outbox.remove(cid) != nil { saveOutbox() } }
             // the pictures sent stay on this phone under the hub's ids: no fetch for what we just sent
             for (i, a) in r.entry.attachments.enumerated() where i < images.count { Self.attachmentCache.setObject(images[i] as NSData, forKey: a.id as NSString) }
             put(r.entry, in: tid)
@@ -2096,17 +2100,19 @@ final class DataClient {
             return nil
         } catch { return error }
     }
-    private func notDelivered(_ tid: String, _ text: String, _ cid: String, _ images: [Data], _ voice: [String: Any]?, _ reply: [String: String]?, _ error: Error) {
-        if images.isEmpty, var l = entries[tid], let i = SnapshotReconcile.waiting(l, cid) {
-            l.remove(at: i); entries[tid] = l
-            // the socket went: into the outbox, sent again (same clientId, posted once) when connected
-            if Self.socketGone(error) { outbox.push(thread: tid, text: text, clientId: cid, replyTo: reply, voice: Self.voiceText(voice)); saveOutbox() }
-            // the hub said no: its words, and the text back into the draft (and what it answered back over it)
-            else { refused(tid, text, error, reply: reply) }
+    private func notDelivered(_ tid: String, _ text: String, _ cid: String, _ images: [Data], _ reply: [String: String]?, _ error: Error, _ hub: String) {
+        if images.isEmpty {
+            going.remove(cid)
+            if var l = entries[tid], let i = SnapshotReconcile.waiting(l, cid) { l.remove(at: i); entries[tid] = l }
+            // no answer (a hub on its way out refuses too, with whatever reason), or another hub is in use now: it stays in its own hub's outbox, here as a
+            // row, and is sent again with the same clientId, so it posts once
+            if Self.socketGone(error) || restarting != nil || hubKey != hub { return }
+            // the hub said no: its words, and the text back into the draft (and what it answered back over it); taken back meanwhile, it is there already
+            if outbox.remove(cid) != nil { saveOutbox(); refused(tid, text, error, reply: reply) }
             return
         }
         if var l = entries[tid], let i = SnapshotReconcile.waiting(l, cid) { l[i].sending = false; l[i].failed = true; entries[tid] = l }
-        if !images.isEmpty { notSent[cid] = tid; sentPhotos.notSent(cid, true) } // also when the hub said no: the row stands
+        notSent[cid] = tid; sentPhotos.notSent(cid, true) // also when the hub said no: the row stands
     }
     /// The call never got the hub's answer (no socket, cut, or no reply): not a refusal, so the message is kept and sent again.
     nonisolated static func socketGone(_ e: Error) -> Bool { guard let d = e as? DError else { return true }; return d.code == "OFFLINE" || d.code == "TIMEOUT" }
@@ -2122,7 +2128,7 @@ final class DataClient {
 
     // MARK: the strip over the composer (feature queue) and this phone's outbox
     /// What the strip shows: the hub's rows while connected (they are stale otherwise), then this phone's unsent ones.
-    func queueRows(_ tid: String) -> [DQueueRow] { (conn == .online ? queues[tid] ?? [] : []) + outbox.rows(tid) }
+    func queueRows(_ tid: String) -> [DQueueRow] { (conn == .online ? queues[tid] ?? [] : []) + outbox.rows(tid, going: going) }
     func loadQueue(_ tid: String) async {
         guard has("queue"), let r: DQueueReply = try? await call("thread.queue", ["thread": tid]) else { return }
         queues[tid] = r.rows.isEmpty ? nil : r.rows
@@ -2151,21 +2157,19 @@ final class DataClient {
     private func flushOutbox(_ g: Int) async {
         guard !flushing else { return }
         flushing = true; defer { flushing = false }
-        while g == gen, conn == .online, let it = outbox.next(behind: lanes.busy) { if await !sendKept(it, hubKey) { return } }
+        while g == gen, conn == .online, let it = outbox.next(behind: lanes.busy, going: going) { if await !sendKept(it, hubKey) { return } }
     }
     /// One of the outbox to the hub. False: no answer, it stays.
     private func sendKept(_ it: Outbox.Item, _ hub: String) async -> Bool {
+        if entries[it.thread]?.contains(where: { $0.id == it.clientId }) == true { outbox.sent(it.clientId); saveOutbox(); return true } // the hub has it
         do {
-            var p: [String: Any] = ["thread": it.thread, "text": it.text, "clientId": it.clientId]
-            if let r = it.replyTo { p["replyTo"] = r }
-            if let v = Self.voiceJson(it.voice) { p["voice"] = v }
-            let r: DEntryReply = try await call("message.send", p)
+            let r: DEntryReply = try await call("message.send", it.request)
             guard hubKey == hub else { return false } // another hub's outbox is open now: sent again there, it posts once
             outbox.sent(it.clientId); saveOutbox()
             put(r.entry, in: it.thread)
             await loadQueue(it.thread)
         } catch {
-            if Self.socketGone(error) || hubKey != hub { return false }
+            if Self.socketGone(error) || restarting != nil || hubKey != hub { return false } // (a hub on its way out: the next connect goes on)
             outbox.sent(it.clientId); saveOutbox()
             refused(it.thread, it.text, error, reply: it.replyTo)
         }
