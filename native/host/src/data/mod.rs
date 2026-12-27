@@ -1927,11 +1927,12 @@ pub(super) fn sidebar_sections_cached_at(hub: &Arc<Hub>, p: &Value, now: u64) ->
         };
         (v, valid_until, (st.sidebar_rev, st.jump_rev, st.proj_usage_rev), (missing_roots, missing_hw, all_roots), keep_arcs, built_jump, built_groups_to, built_chats)
     })).ok_or_else(|| err("state is starting"))?;
+    // (the keys keep the mirrors' `state_gen` from before the build: a mirror replaced since would else pass this old list for the new one)
+    #[cfg(test)] crate::mirror::at(&format!("sections {}", hub.cfg.home.display()));
     if let (Some(mut jk), Some((arc_j, j_vu))) = (jump_key, built_jump) {
         let here_after = mirrors.here();
         jk.jump_rev = actual_revs.1;
         jk.mirrors_gen = mirrors.generation();
-        jk.mirrors_state_gen = mirrors.state_gen();
         jk.registry_fp = crate::net::registry::remote_fingerprint(&here_after);
         jk.roots_gen = crate::mirror::roots_cache_gen();
         jk.hw_gen = crate::present::sections::hw_cache_gen();
@@ -1946,7 +1947,6 @@ pub(super) fn sidebar_sections_cached_at(hub: &Arc<Hub>, p: &Value, now: u64) ->
     if let Some((mut gk, arc_g)) = built_groups_to {
         let here_after = mirrors.here();
         gk.mirrors_gen = mirrors.generation();
-        gk.mirrors_state_gen = mirrors.state_gen();
         gk.registry_fp = crate::net::registry::remote_fingerprint(&here_after);
         gk.roots_gen = crate::mirror::roots_cache_gen();
         gk.hw_gen = crate::present::sections::hw_cache_gen();
@@ -1995,7 +1995,6 @@ pub(super) fn sidebar_sections_cached_at(hub: &Arc<Hub>, p: &Value, now: u64) ->
         cache_key.jump_rev = if want_jump { actual_revs.1 } else { 0 };
         cache_key.page_usage_rev = if !cache_key.page.is_empty() { actual_revs.2 } else { 0 };
         cache_key.mirrors_gen = mirrors.generation();
-        cache_key.mirrors_state_gen = mirrors.state_gen();
         cache_key.registry_fp = crate::net::registry::remote_fingerprint(&here_after);
         cache_key.roots_gen = crate::mirror::roots_cache_gen();
         cache_key.hw_gen = crate::present::sections::hw_cache_gen();

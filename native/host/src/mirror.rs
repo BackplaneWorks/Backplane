@@ -24,9 +24,9 @@ pub struct Mirrors { st: RwLock<States>, names: OnceLock<Names>, origins: RwLock
     models: RwLock<HashMap<String, String>>,
     /// moves when what the merged rows are made of moves (an origin learned, a machine away or back): `publish` redraws the clients then
     gen: std::sync::atomic::AtomicU64,
-    /// moves whenever any mirrored `State` is mutated (`fold`, `forget`, `clear`)
+    /// moves whenever any mirrored `State` is mutated (`fold`, `replace`, `forget`, `keep`)
     st_gen: std::sync::atomic::AtomicU64,
-    /// moves only when mirror state read by `view.enrich` / `view_bots_meta` changes (`here`, `away`, `forget`/`clear`, or mirrored `BotSet`/`BotDeleted`)
+    /// moves only when mirror state read by `view.enrich` / `view_bots_meta` changes (`here`, `away`, `replace`/`forget`/`keep`, or mirrored `BotSet`/`BotDeleted`)
     enrich_gen: std::sync::atomic::AtomicU64,
     published: std::sync::atomic::AtomicU64,
     /// the links being asked for their origins now (`ask`): since when, and what closes when that is over
@@ -54,7 +54,7 @@ impl Mirrors {
     pub fn here(&self) -> String { self.here.read().unwrap().clone() }
     /// Monotonic generation bumped when origins, rels, away status, or `here` changes.
     pub fn generation(&self) -> u64 { self.gen.load(std::sync::atomic::Ordering::Relaxed) }
-    /// Monotonic generation bumped whenever any mirrored `State` changes (`fold`, `forget`, `clear`).
+    /// Monotonic generation bumped whenever any mirrored `State` changes (`fold`, `replace`, `forget`, `keep`).
     pub fn state_gen(&self) -> u64 { self.st_gen.load(std::sync::atomic::Ordering::Relaxed) }
     /// Narrower generation bumped only when `here`, `away`, mirror link membership, or mirrored bots change (used by `ENRICH_CACHE` and `VIEW_BOTS_META_CACHE`).
     pub fn enrich_generation(&self) -> u64 { self.enrich_gen.load(std::sync::atomic::Ordering::Relaxed) }
@@ -77,6 +77,17 @@ impl Mirrors {
         if bot_changed {
             self.enrich_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
+    }
+    /// A link's whole mirror (a start, a replay): folded beside the shown one and put in its place at the end, so a view waits only for the
+    /// exchange. The caller holds the hub's mirror gate from before it read `events`: no other fold or forget of the link falls in between.
+    #[track_caller]
+    pub fn replace(&self, link: &str, events: &[Value]) {
+        let new = (!events.is_empty()).then(|| { let mut s = State::new(); s.lean = true; for e in events { s.apply(e); } s });
+        #[cfg(test)] at(&format!("replace {link}"));
+        let old = { let mut g = self.write(); match new { Some(s) => g.insert(link.to_string(), s), None => g.remove(link) } };
+        self.st_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.enrich_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        drop(old); // (a large one takes a while: not under the lock)
     }
     /// Whether the mirror of `link` holds that machine's bot `bot` (its own id there), live.
     #[track_caller]
@@ -121,16 +132,19 @@ impl Mirrors {
     pub fn forget_models(&self, link: &str) {
         if self.models.write().unwrap().remove(link).is_some() { self.bump(); }
     }
-    /// Every mirror is given again after a rebuild.
+    /// Only these links still have a mirror (a replay gives each of them again, and the shown ones stay until then).
     #[track_caller]
-    pub fn clear(&self) {
-        let mut g = self.write();
-        if !g.is_empty() {
-            g.clear();
-            drop(g);
-            self.st_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            self.enrich_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    pub fn keep(&self, links: &[String]) {
+        let mut gone = Vec::new();
+        {
+            let mut g = self.write();
+            let names: Vec<String> = g.keys().filter(|l| !links.contains(l)).cloned().collect();
+            for l in &names { gone.extend(g.remove(l)); }
         }
+        if gone.is_empty() { return }
+        self.st_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.enrich_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        drop(gone); // (not under the lock)
     }
     /// `(link, thread count, project count)` of what is folded, for tests and diagnostics.
     #[track_caller]
@@ -148,6 +162,10 @@ impl Mirrors {
         f(&v)
     }
 }
+
+/// Tests: what runs at a named point (`replace <link>`: folded, not yet shown; `sections <hub home>`: a list is built, not yet kept).
+#[cfg(test)] pub(crate) static AT: std::sync::Mutex<Vec<(String, Arc<dyn Fn() + Send + Sync>)>> = std::sync::Mutex::new(Vec::new());
+#[cfg(test)] pub(crate) fn at(point: &str) { let f = AT.lock().unwrap().iter().find(|(p, _)| p == point).map(|x| x.1.clone()); if let Some(f) = f { f() } }
 
 /// A far project's origin while its machine has not said it yet (`Mirrors::origin`).
 pub const UNKNOWN: &str = "?";

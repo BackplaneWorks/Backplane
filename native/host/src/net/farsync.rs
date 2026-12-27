@@ -168,19 +168,25 @@ impl FarSync {
 
 /// Events to the presenter a chunk at a time, so one frame is never a whole history.
 pub async fn fold_in_chunks(hub: &Arc<Hub>, link: &str, events: &[Value]) { for c in events.chunks(500) { hub.fold_mirror(link, c).await } }
-/// (the caller holds the mirror gate: the replay after a rebuild)
-pub async fn fold_held(hub: &Arc<Hub>, link: &str, events: &[Value]) { for c in events.chunks(500) { hub.fold_mirror_held(link, c).await } }
+/// One link's whole mirror, read and folded off the async workers, then shown at once (`Mirrors::replace`), and to the presenter's helper a
+/// chunk at a time. The caller holds the mirror gate (snapshot and fold together, against the pushes and a rebuild).
+pub async fn give_whole(hub: &Arc<Hub>, store: &Arc<FarStore>, link: &str) {
+    let (h, s, l) = (hub.clone(), store.clone(), link.to_string());
+    match tokio::task::spawn_blocking(move || { let ev = s.replay_events(&l); h.mirrors().replace(&l, &ev); ev }).await {
+        Ok(ev) => if !hub.presenter.absent() { for c in ev.chunks(500) { hub.present_mirror(c).await } },
+        Err(e) => eprintln!("far: could not give the mirror of {link} again: {e}"),
+    }
+}
 
 /// Re-feeds every mirror (state and the last message of each thread) to the presenter after it lost them.
 pub struct Refeed(pub Arc<FarStore>);
 impl crate::api::MirrorFeed for Refeed {
     fn replay<'a>(&'a self, hub: &'a Arc<Hub>) -> Fut<'a, ()> {
         Box::pin(async move {
-            for l in self.0.links() {
-                let (s, link) = (self.0.clone(), l.clone());
-                let ev = tokio::task::spawn_blocking(move || s.replay_events(&link)).await.unwrap_or_default();
-                fold_held(hub, &l, &ev).await; // (called by the hub with the gate held)
-            }
+            let links = self.0.links();
+            hub.mirrors().keep(&links);
+            for l in &links { give_whole(hub, &self.0, l).await } // (called by the hub with the gate held)
+            hub.bump_views(); // (a view drawn from what was shown before is drawn again)
         })
     }
 }

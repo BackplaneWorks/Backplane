@@ -498,11 +498,10 @@ impl Hub {
     pub async fn resync_presenter(&self) { let _g = self.mirror_gate.lock().await; self.resync_held().await }
     /// (the caller holds the mirror gate)
     async fn resync_held(&self) {
-        if self.mirror_feed.get().is_some() { self.mirrors.clear(); } // (given again by the feed below)
         self.need_resync.store(true, Relaxed);
         let (done, rx) = tokio::sync::oneshot::channel();
         if self.commits.send(Commit { events: vec![], raw: vec![], done }).is_ok() { let _ = rx.await; }
-        // the mirrors live only in the presenter (net lane): give them back
+        // the presenter lost the mirrors (net lane): give them back. The shown ones (`mirrors`) stay until each is replaced
         if let Some(f) = self.mirror_feed.get().cloned() { f.replay(&self.arc()).await }
     }
     /// Installs what re-feeds the mirrors after the presenter lost them (net lane).
@@ -732,6 +731,10 @@ impl Hub {
     /// (the caller holds `mirror_gate`)
     pub async fn fold_mirror_held(&self, link: &str, events: &[Value]) {
         self.mirrors.fold(link, events);
+        self.present_mirror(events).await
+    }
+    /// Mirrored events to the presenter's helper alone, when there is one.
+    pub async fn present_mirror(&self, events: &[Value]) {
         if !self.presenter.absent() {
             let _ = self.presenter.fold(&json!({"t":"changes","items":events,"now":now_ms()})).await;
         }

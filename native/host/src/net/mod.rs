@@ -90,13 +90,11 @@ pub fn farhttp_start(hub: std::sync::Arc<crate::hub::Hub>, peering: std::sync::A
         for _ in 0..600 { if peering.table.with(|p| p.replayed()) { break } tokio::time::sleep(std::time::Duration::from_millis(100)).await; }
         for l in farsync::gone_links(&store, &peering) { let s = store.clone(); let link = l.clone(); if tokio::task::spawn_blocking(move || crate::api::FarView::drop_link(s.as_ref(), &link)).await.unwrap_or(false) { eprintln!("far: the mirror of {l} was dropped (no longer linked)") } }
         for l in store.links() {
-            // (read off the async workers, and sent a chunk at a time)
-            let s = store.clone(); let link = l.clone();
-            let _g = hub.mirror_gate().await; // (snapshot and fold together, against the pushes and a rebuild)
-            let ev = tokio::task::spawn_blocking(move || s.replay_events(&link)).await.unwrap_or_default();
-            farsync::fold_held(&hub, &l, &ev).await;
+            let _g = hub.mirror_gate().await;
+            farsync::give_whole(&hub, &store, &l).await;
         }
         { let p = peering.clone(); hub.mirrors().set_names(std::sync::Arc::new(move || farsync::shown_names(&p))); } // (the machines the sidebar shows)
+        hub.bump_views(); // (a view drawn before this has none of their rows: drawn again)
         { let p = peering.clone(); crate::settings::privacy::set_machines(Box::new(move || { // (streamer mode hides them: settings/privacy.rs)
             let mut v = crate::settings::privacy::machine_names(&p.routes.machines_value());
             v.extend(p.table.with(|t| t.live().into_iter().flat_map(|r| [r.name, crate::settings::privacy::host_of(&r.url)]).collect::<Vec<_>>())); v })); }

@@ -1404,6 +1404,25 @@ async fn positional_remote_catalog_and_desktop_launch() {
     assert_eq!((calls[1].0.as_str(),s(&calls[1].1,"thread"),s(&calls[1].1,"text")),("turn.start","peer~made","check this"));
 }
 
+/// A mirror replaced after a list was built from the old one and before that list is kept: the next request does not get the old list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_list_built_before_a_mirror_was_replaced_is_not_kept_for_the_new_one() {
+    let _cache_guard = SIDEBAR_CACHE_TEST_LOCK.lock().await;
+    let (h, _port) = up("sections-replaced").await;
+    let _pol = boot_unshared_policies(&h.hub).await;
+    let made = |t: &str| vec![json!({"$":"ProjectCreated","id":"peer~p","title":t,"root":"/w/p","at":1}), json!({"$":"ThreadCreated","id":"peer~t","project":"peer~p","title":t,"env":"","branch":"","worktree":"","provider":"claude","model":"","at":2})];
+    h.mirrors().set_names(Arc::new(|| vec![("peer".into(), "Lab".into())]));
+    h.mirrors().set_origins("peer", &[("peer~p".to_string(), String::new())]);
+    h.mirrors().replace("peer", &made("Oldname"));
+    let (hub, new, once) = (h.hub.clone(), made("Newname"), std::sync::Once::new());
+    crate::mirror::AT.lock().unwrap().push((format!("sections {}", h.hub.cfg.home.display()), Arc::new(move || once.call_once(|| hub.mirrors().replace("peer", &new)))));
+    let (p, now) = (json!({"jump": true}), 1_000_000);
+    let first = sidebar_sections_at(&h.hub, &p, now).unwrap().to_string();
+    assert!(first.contains("Oldname") && !first.contains("Newname"), "{first}");
+    let second = sidebar_sections_at(&h.hub, &p, now).unwrap().to_string();
+    assert!(second.contains("Newname") && !second.contains("Oldname"), "{second}");
+}
+
 async fn boot_unshared_policies(hub: &Arc<Hub>) -> Arc<crate::statehost::Policies> {
     let pol = crate::statehost::start_unshared(hub.clone());
     // booted, and past the one write a start makes afterwards (the auto-settle version): it moved a revision a test had just read
