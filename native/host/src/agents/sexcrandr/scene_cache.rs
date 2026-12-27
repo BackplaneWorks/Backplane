@@ -37,7 +37,9 @@ pub(crate) fn current(home: &Path, pcb: &Path) -> std::io::Result<String> {
         .find(|e| e.key.0 == home && e.key.2 == pcb)
         .cloned();
     let Some(entry) = entry else {
-        return Ok(revision(&[(pcb.into(), file_stamp(pcb)?)]));
+        let fab = pcb.with_extension("fab.json");
+        let stamp = file_stamp(&fab)?;
+        return Ok(revision(&[(pcb.into(), file_stamp(pcb)?), (fab, stamp)]));
     };
     // The steady-state check only stats files. Avoid copying a board's
     // model list or hashing it again unless something actually changed.
@@ -65,7 +67,8 @@ impl Key {
         let digest = Sha256::digest(serde_json::to_vec(self).ok()?);
         Some(
             self.0
-                .join("cache/sexcrandr/v4")
+                // Older entries never watched the board's fabrication options.
+                .join("cache/sexcrandr/v5")
                 .join(format!("{digest:x}.json")),
         )
     }
@@ -148,9 +151,16 @@ impl Key {
         }
         let mut files = vec![];
         for (path, value) in inputs.as_object()? {
-            let expected: Option<(u64, u64)> = serde_json::from_value(value.clone()).ok()?;
             let actual = file_stamp(Path::new(path)).ok()?;
-            if actual.map(|t| (t.0, t.1)) != expected {
+            let matched = if value.is_null() {
+                actual.is_none()
+            } else if let Ok(full) = serde_json::from_value::<(u64, u64, u64, i64, i64)>(value.clone()) {
+                actual == Some(full)
+            } else {
+                let legacy: (u64, u64) = serde_json::from_value(value.clone()).ok()?;
+                actual.map(|t| (t.0, t.1)) == Some(legacy)
+            };
+            if !matched {
                 return None;
             }
             files.push((path.into(), actual));
@@ -180,6 +190,7 @@ fn index_rejects_changed_models_missing_assets_and_force() {
     let root = crate::plat::fs::canonicalize(&*root).unwrap();
     let dir = crate::plat::fs::canonicalize(&dir).unwrap();
     let board = root.join("test.kicad_pcb");
+    let fab = root.join("test.fab.json");
     let model = root.join("model.step");
     let scene = dir.join("scene.json");
     let glb = dir.join("board.glb");
@@ -188,9 +199,17 @@ fn index_rejects_changed_models_missing_assets_and_force() {
     }
     let key = || Key::new(&root, &board, &board, "", &[]);
     let summary = serde_json::json!({
-        "inputs": {(board.to_str().unwrap()):file_stamp(&board).unwrap().map(|t| (t.0,t.1)), (model.to_str().unwrap()):null},
+        "inputs": {
+            (board.to_str().unwrap()): file_stamp(&board).unwrap().map(|t| (t.0, t.1)),
+            (model.to_str().unwrap()): null,
+            (fab.to_str().unwrap()): null,
+        },
         "scene_json":scene, "assets":["board.glb"], "schema":4
     });
+    let cold = current(&root, &board).unwrap();
+    fs::write(&fab, b"{}").unwrap();
+    assert_ne!(current(&root, &board).unwrap(), cold);
+    fs::remove_file(&fab).unwrap();
     let prepared = key().remember(summary.clone());
     let initial = current(&root, &board).unwrap();
     assert_eq!(prepared["revision"], initial);
@@ -200,6 +219,45 @@ fn index_rejects_changed_models_missing_assets_and_force() {
     // Simulate a restarted hub, then invalidate both tiers.
     RECENT.lock().unwrap().retain(|e| e.key != key());
     assert!(key().lookup(false).is_some());
+    fs::write(&fab, b"{}").unwrap();
+    assert_ne!(current(&root, &board).unwrap(), initial);
+    assert!(key().lookup(false).is_none());
+    let mut with_fab = summary.clone();
+    with_fab["inputs"][fab.to_str().unwrap()] = serde_json::json!(file_stamp(&fab).unwrap());
+    key().remember(with_fab.clone());
+    assert!(key().lookup(false).is_some());
+    // Atomic replacement of .fab.json preserving size and mtime must invalidate
+    // both cached lookups and a racing remember() using the pre-replace stamp.
+    let fab_staged = root.join("fab.staged");
+    fs::write(&fab_staged, b"[]").unwrap();
+    let fab_when = fab.metadata().unwrap().modified().unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&fab_staged)
+        .unwrap()
+        .set_modified(fab_when)
+        .unwrap();
+    fs::rename(fab_staged, &fab).unwrap();
+    assert!(key().lookup(false).is_none());
+    let raced = key().remember(with_fab);
+    assert!(raced["revision"].is_null());
+    assert!(key().lookup(false).is_none());
+    fs::write(&fab, br#"{"kind":"pcb"}"#).unwrap();
+    assert!(key().lookup(false).is_none());
+    fs::remove_file(&fab).unwrap();
+    assert!(key().lookup(false).is_none());
+    key().remember(summary.clone());
+    #[cfg(unix)]
+    {
+        let other = root.join("other.fab.json");
+        fs::write(&other, br#"{"kind":"pcb"}"#).unwrap();
+        std::os::unix::fs::symlink(&other, &fab).unwrap();
+        assert!(key().lookup(false).is_some());
+        fs::remove_file(&fab).unwrap();
+        std::os::unix::fs::symlink(&fab, &fab).unwrap();
+        assert!(key().lookup(false).is_some());
+        fs::remove_file(&fab).unwrap();
+    }
     assert!(key().lookup(true).is_none());
     assert!(key().lookup(false).is_none());
     key().remember(summary);

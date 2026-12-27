@@ -155,8 +155,10 @@ def _gaussian_blur_2d(arr: np.ndarray, sigma_px: float) -> np.ndarray:
     return _gaussian_blur_1d(tmp, sigma_px, axis=1)
 
 
-def detect_board_style(pcb_ast: list[Any]) -> dict[str, str]:
-    """Read soldermask, silkscreen, and copper finish from the KiCad PCB stackup."""
+def detect_board_style(
+    pcb_ast: list[Any], *, fab: dict[str, str] | None = None, overrides: dict[str, Any] | None = None
+) -> dict[str, str]:
+    """Resolve each material independently, with explicit Studio choices first."""
     soldermask = "green"
     silkscreen: str | None = None
     finish = "enig"
@@ -207,6 +209,11 @@ def detect_board_style(pcb_ast: list[Any]) -> dict[str, str]:
                             silkscreen = "yellow"
                         else:
                             silkscreen = "white"
+    fab = fab or {}
+    overrides = overrides or {}
+    soldermask = overrides.get("soldermask") or fab.get("soldermask") or soldermask
+    finish = overrides.get("finish") or fab.get("finish") or finish
+    silkscreen = overrides.get("silkscreen") or silkscreen
     if silkscreen is None:
         silkscreen = "black" if soldermask in ("white", "yellow") else "white"
     return {"soldermask": soldermask, "silkscreen": silkscreen, "finish": finish}

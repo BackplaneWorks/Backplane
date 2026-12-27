@@ -33,7 +33,7 @@ def main() -> int:
         # ends. Collecting among them again and again only costs time.
         gc.disable()
         from kicad_mcp import safety
-        from kicad_mcp.sexcrandr.prepare import model_paths, prepare_scene
+        from kicad_mcp.sexcrandr.prepare import file_stamp, model_paths, prepare_scene
 
         pcb = Path(args.pcb).resolve()
         if args.kicad_cli:
@@ -41,15 +41,10 @@ def main() -> int:
         cache = safety.ProjectCache()
         # Record inputs before digest computation. The hub checks them again
         # after publication, including model candidates which do not exist yet.
-        def stamp(path):
-            try:
-                st = path.stat()
-            except FileNotFoundError:
-                return None
-            return [st.st_size, st.st_mtime_ns]
-
-        inputs = {str(pcb): stamp(pcb)}
-        inputs.update({str(p): stamp(p) for p in model_paths(pcb, pcb.read_bytes())})
+        inputs = {str(pcb): file_stamp(pcb)}
+        fab = pcb.with_suffix(".fab.json")
+        inputs[str(fab)] = file_stamp(fab, regular_only=True)
+        inputs.update({str(p): file_stamp(p) for p in model_paths(pcb, pcb.read_bytes())})
         res = prepare_scene(cache, pcb=str(pcb), force=args.force)
         scene_json = Path(res["scene_json"]).resolve()
         meta = res
