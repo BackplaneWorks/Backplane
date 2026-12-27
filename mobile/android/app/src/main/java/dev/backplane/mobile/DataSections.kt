@@ -606,7 +606,6 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
     var menu by remember { mutableStateOf(false) }
     var snoozeSheet by remember { mutableStateOf(false) }
     var moveSheet by remember { mutableStateOf<DMenuItem?>(null) }
-    var newFolder by remember { mutableStateOf<DMenuItem?>(null) }
     val acts = if (r.key.isEmpty() && r.swarmRoom == null) DMenuItem.thread(r.menu) else emptyList()
     val need = r.need?.takeIf { r.kind == "swarm" }
     val pill = remember(r.label, r.tone, r.word, r.want, r.wake, sectionId) {
@@ -872,13 +871,12 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
     moveSheet?.let { m ->
         ActionSheet(Tr.t(m.label), m.sub, { it.label }, display = { if (it.id == DMenuItem.NEW_FOLDER) Tr.t(it.label) else it.label }, close = { moveSheet = null }) { g ->
             when {
-                g.id == DMenuItem.NEW_FOLDER -> newFolder = g
+                g.id == DMenuItem.NEW_FOLDER -> DataClient.folderAsk = g.value
                 g.action == DMenuItem.THREAD_FILE -> DataClient.folderAct(g.action, g.value)
                 else -> DataClient.sidebarAct(g.action.ifEmpty { DMenuItem.MOVE_PROJECT }, g.value)
             }
         }
     }
-    newFolder?.let { m -> NewFolderPrompt(m.value) { newFolder = null } }
 
     if (snoozeSheet && r.snooze.isNotEmpty()) {
         ActionSheet(
@@ -1255,7 +1253,8 @@ fun SectionProjectMenu(p: DSecRow, newSwarm: (String) -> Unit = {}, close: () ->
             "swarm" -> newSwarm(p.id)
             "resume" -> DataClient.sidebarAct(it.action.ifEmpty { PROJECT_WAIT }, it.value)
             "archive", "quiet" -> DataClient.sidebarAct(ARCHIVE, it.value) // Make quiet / Back to Active (an older hub: Archive)
-            "rename", "badge", "move", "remove", "wait", WAIT_MORE, DMenuItem.NEW_FOLDER -> step = it.id
+            "rename", "badge", "move", "remove", "wait", WAIT_MORE -> step = it.id
+            DMenuItem.NEW_FOLDER -> DataClient.folderAsk = it.value
             else -> {}
         }
     } }) { shown = false }
@@ -1263,7 +1262,6 @@ fun SectionProjectMenu(p: DSecRow, newSwarm: (String) -> Unit = {}, close: () ->
         "badge" -> if (proj != null) BadgeSheet(proj) { done() } else done()
         "rename" -> TextPrompt(Msg.android_project_rename, p.title, Msg.menu_rename, done) { DataClient.projectAct(value("rename"), "rename", it) }
         NEW_GROUP -> TextPrompt(Msg.sidebar_sections_new_group_title, "", Msg.common_create, done) { DataClient.sidebarAct(MOVE, p.key + "\u001f+" + it) }
-        DMenuItem.NEW_FOLDER -> NewFolderPrompt(value(DMenuItem.NEW_FOLDER), done)
         "remove" -> ActionSheet(Msg.sidebar_sections_remove_ask(p.title), listOf("Remove project" to { DataClient.projectAct(value("remove"), "remove") }, "Keep it" to {}), done)
         "wait", WAIT_MORE -> {
             val sub = items.firstOrNull { it.id == step }?.sub.orEmpty()
@@ -1280,10 +1278,15 @@ fun SectionProjectMenu(p: DSecRow, newSwarm: (String) -> Unit = {}, close: () ->
             else LaunchedEffect(Unit) { done() } }
     }
 }
-/** New folder…: its name, then the hub makes it, with the thread in it when the press was a thread's. */
+/** New folder…: its name, then the hub makes it, with the thread in it when the press was a thread's. Asked once for the whole app: the row that
+ *  was pressed may move or leave the list meanwhile. */
 @Composable
-private fun NewFolderPrompt(value: String, close: () -> Unit) =
-    TextPrompt(Msg.gpui_sections_folder_new, "", Msg.common_create, close) { name -> DMenuItem.folderNamed(value, name)?.let { DataClient.folderAct(DMenuItem.FOLDER_NEW, it) } }
+internal fun NewFolderAsk() {
+    val value = DataClient.folderAsk
+    if (value.isNotEmpty()) TextPrompt(Msg.gpui_sections_folder_new, "", Msg.common_create, { DataClient.folderAsk = "" }) { name ->
+        DMenuItem.folderNamed(value, name)?.let { DataClient.folderAct(DMenuItem.FOLDER_NEW, it) }
+    }
+}
 /** A folded note of a project's page (README, Goal & notes): the head as a section's, the text in the app's Markdown when opened; `load` runs then. */
 @Composable
 private fun ProjectNote(title: String, tag: String, empty: String, project: String = "", load: suspend () -> String?) {

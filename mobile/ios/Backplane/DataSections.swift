@@ -581,39 +581,27 @@ struct DataSwarmNeedRow: View {
         }
     }
 }
-/// The long press of `farHide`, and the name New folder… asks for.
-private struct DRowMenu: ViewModifier {
-    let r: DSecRow
-    let client: DataClient
-    let after: () async -> Void
-    @State private var newFolder: DMenuItem?
-    @State private var folderName = ""
-
+/// New folder… pressed in a row's menu: the item, and what to read again once the hub made the folder.
+struct DFolderAsk { let item: DMenuItem; let after: () async -> Void }
+/// Asks its name, once for the whole app: the row that was pressed may move or leave the list meanwhile.
+struct DFolderAskAlert: ViewModifier {
+    @Bindable var client: DataClient
     func body(content: Content) -> some View {
-        content.contextMenu {
-            if !r.hide.isEmpty { Button(Tr.t("Hide"), systemImage: "eye.slash") { Task { await client.sidebarAct("thread-hide", r.hide) } } }
-            if !r.isProject && r.swarmRoom == nil { ForEach(DMenuItem.thread(r.menu)) { m in
-                // a chat in no project: Move to project… lists the hub's projects (`sub`, each a `row-move-project`), Move to folder… the project's folders; Remove from folder is a
-                // `sidebar.act` too, every other item a thread.act
-                if m.isMove { Menu { ForEach(m.sub.indices, id: \.self) { i in Button(streamed(m.sub[i].isNewFolder ? Tr.t(m.sub[i].label) : m.sub[i].label)) { pick(m.sub[i]) }.accessibilityIdentifier("data.section." + m.id + "." + r.id + ".\(i)") } } label: { Label(streamed(Tr.t(m.label)), systemImage: m.id == "move_machine" ? "desktopcomputer" : "folder") }.accessibilityIdentifier("data.section." + m.id + "." + r.id) }
-                else if m.isUnfile { Button(streamed(Tr.t(m.label))) { pick(m) }.accessibilityIdentifier("data.section." + m.id + "." + r.id) }
-                else { Button(streamed(Tr.t(m.label))) { Task { await client.sectionThreadAct(r.id, m.id); await after() } }.accessibilityIdentifier("data.section." + m.id + "." + r.id) }
-            } }
-            // what a swipe does, for a finger that would rather press: the spans it can be snoozed for, or Wake
-            if !r.snooze.isEmpty { Menu { ForEach(r.snooze) { o in Button(streamed(Tr.t(o.label))) { Task { await client.snoozeRow(o.value); await after() } } } } label: { Label(Tr.t("Snooze"), systemImage: "clock") } }
-            if !r.wake.isEmpty { Button(Tr.t("Wake"), systemImage: "bell") { Task { await client.snoozeRow(r.wake); await after() } } }
-        }
-        .alert(Tr.t("New folder"), isPresented: Binding(get: { newFolder != nil }, set: { if !$0 { newFolder = nil } })) {
-            TextField(Tr.t("Title"), text: $folderName)
-            Button(Tr.t("Create")) { if let v = newFolder?.folderNamed(folderName) { Task { await client.folderAct(DMenuItem.folderNew, v); await after() } } }
+        content.alert(Tr.t("New folder"), isPresented: Binding(get: { client.folderAsk != nil }, set: { if !$0 { client.folderAsk = nil } }), presenting: client.folderAsk) { ask in
+            TextField(Tr.t("Title"), text: $client.folderName)
+            Button(Tr.t("Create")) { if let v = ask.item.folderNamed(client.folderName) { Task { await client.folderAct(DMenuItem.folderNew, v); await ask.after() } } }
             Button(Tr.t("Cancel"), role: .cancel) {}
         }
     }
-    private func pick(_ m: DMenuItem) {
-        if m.isNewFolder { folderName = ""; newFolder = m; return }
+}
+extension DataClient {
+    func askFolder(_ m: DMenuItem, after: @escaping () async -> Void = {}) { folderName = ""; folderAsk = DFolderAsk(item: m, after: after) }
+    /// An item of a thread menu's list (a project, a machine, a folder, New folder…), or Remove from folder.
+    func pick(_ m: DMenuItem, after: @escaping () async -> Void) {
+        if m.isNewFolder { askFolder(m, after: after); return }
         Task {
-            if m.action == DMenuItem.threadFile { await client.folderAct(m.action, m.value) }
-            else { await client.sidebarAct(m.action.isEmpty ? DMenuItem.moveProject : m.action, m.value) }
+            if m.action == DMenuItem.threadFile { await folderAct(m.action, m.value) }
+            else { await sidebarAct(m.action.isEmpty ? DMenuItem.moveProject : m.action, m.value) }
             await after()
         }
     }
@@ -622,7 +610,21 @@ extension View {
     /// A long press on a thread row. Another machine's thread (the hub's `hide`): Hide, here only, until something new happens there (`thread-hide`).
     /// A thread of this hub (the hub's `menu`): Pin or Unpin (a pinned thread stays under its project and never settles by itself), Settle or
     /// Unsettle, Archive. `after` runs once the hub has answered (a project page reads its lists again).
-    func farHide(_ r: DSecRow, _ client: DataClient, after: @escaping () async -> Void = {}) -> some View { modifier(DRowMenu(r: r, client: client, after: after)) }
+    func farHide(_ r: DSecRow, _ client: DataClient, after: @escaping () async -> Void = {}) -> some View {
+        contextMenu {
+            if !r.hide.isEmpty { Button(Tr.t("Hide"), systemImage: "eye.slash") { Task { await client.sidebarAct("thread-hide", r.hide) } } }
+            if !r.isProject && r.swarmRoom == nil { ForEach(DMenuItem.thread(r.menu)) { m in
+                // a chat in no project: Move to project… lists the hub's projects (`sub`, each a `row-move-project`), Move to folder… the project's folders; Remove from folder is a
+                // `sidebar.act` too, every other item a thread.act
+                if m.isMove { Menu { ForEach(m.sub.indices, id: \.self) { i in Button(streamed(m.sub[i].isNewFolder ? Tr.t(m.sub[i].label) : m.sub[i].label)) { client.pick(m.sub[i], after: after) }.accessibilityIdentifier("data.section." + m.id + "." + r.id + ".\(i)") } } label: { Label(streamed(Tr.t(m.label)), systemImage: m.id == "move_machine" ? "desktopcomputer" : "folder") }.accessibilityIdentifier("data.section." + m.id + "." + r.id) }
+                else if m.isUnfile { Button(streamed(Tr.t(m.label))) { client.pick(m, after: after) }.accessibilityIdentifier("data.section." + m.id + "." + r.id) }
+                else { Button(streamed(Tr.t(m.label))) { Task { await client.sectionThreadAct(r.id, m.id); await after() } }.accessibilityIdentifier("data.section." + m.id + "." + r.id) }
+            } }
+            // what a swipe does, for a finger that would rather press: the spans it can be snoozed for, or Wake
+            if !r.snooze.isEmpty { Menu { ForEach(r.snooze) { o in Button(streamed(Tr.t(o.label))) { Task { await client.snoozeRow(o.value); await after() } } } } label: { Label(Tr.t("Snooze"), systemImage: "clock") } }
+            if !r.wake.isEmpty { Button(Tr.t("Wake"), systemImage: "bell") { Task { await client.snoozeRow(r.wake); await after() } } }
+        }
+    }
     /// A thread row's swipes (native, in a List): to the left Snooze, one button per span the hub offers (a full swipe takes the first, 1 hour), or
     /// Wake on a snoozed row; to the right Settle, on a row the hub lets one press settle. A row with neither has no swipe.
     func rowSwipes(_ r: DSecRow, _ client: DataClient, after: @escaping () async -> Void = {}) -> some View {
