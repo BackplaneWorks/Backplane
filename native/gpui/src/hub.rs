@@ -162,6 +162,7 @@ struct View {
     follow:Follow,
     /// The files that wait above the box and the hub has not confirmed on this connection.
     ends:crate::screens::attach_ends::Ends,
+    files:Option<Files>,
 }
 /// A connection's watch (the board, schematic or 3D page the hub draws for it) ends with it. The hub sends the order to watch again with a
 /// connection's first picture, unless the session's mark `@view.at` says that is done: kept over a reconnect it was, and no save showed until the
@@ -220,7 +221,7 @@ impl View {
     fn new(config:&Config)->Self {let mut v=Self::fresh(config);let reopen=crate::local::Local::load().default_view!="list"; let saved_view=crate::screens::place::take_view(); if let (true,Some((target,session)))=(reopen,saved_view){v.target=target;v.session=crate::screens::place::opened_session(&session,millis());v.restored=Restore::First;}v}
     fn fresh(config:&Config)->Self {Self {launcher:config.launched,restored:Restore::None,saved:None,drawn:false,rpcs:BTreeMap::new(),asks:BTreeMap::new(),hub:crate::pairing::http_of(&config.hub),cid:note_cid(format!("gpui-{}-{}",std::process::id(),millis())),
         greeting:Value::Null,target:json!({"kind":"recent","id":""}),session:json!({"sel":"","rid":millis(),"drafts":{},"open":{},"adding":false,"panel":false,"info":{}}),
-        view_id:String::new(),revision:0,next:(1_u64<<47)+millis(),pending:HashMap::new(),outgoing:HashMap::new(),rpc_names:BTreeMap::new(),dirty:false,controls:HashMap::new(),sent:BTreeMap::new(),paging:None,want_pages:VecDeque::new(),older_on:false,older_reqs:Default::default(),send_reqs:Default::default(),draft_reqs:Default::default(),as_drawn:Default::default(),greeted:None,follow:Follow::default(),ends:Default::default(),req_draft:BTreeMap::new(),offered:BTreeMap::new(),bases:delta::Bases::default()}}
+        view_id:String::new(),revision:0,next:(1_u64<<47)+millis(),pending:HashMap::new(),outgoing:HashMap::new(),rpc_names:BTreeMap::new(),dirty:false,controls:HashMap::new(),sent:BTreeMap::new(),paging:None,want_pages:VecDeque::new(),older_on:false,older_reqs:Default::default(),send_reqs:Default::default(),draft_reqs:Default::default(),as_drawn:Default::default(),greeted:None,follow:Follow::default(),ends:Default::default(),files:None,req_draft:BTreeMap::new(),offered:BTreeMap::new(),bases:delta::Bases::default()}}
     /// What the window sent and no hub gets any more, because the connection moves. Files that went with a message still did: they are not above that hub's boxes.
     fn dropped(&mut self,queued:&mut VecDeque<Command>) {for c in queued.drain(..) {if let Command::Went(paths)=c {self.ends.went(&paths);}}}
     /// Where this hub is left: what the view shows, and the files that wait above a box (they are on that hub; its texts are in the window's drafts).
@@ -241,6 +242,29 @@ impl View {
         // (a bot's target names the bot; the saved session has the thread of its chat)
         if let Some(id)=t["id"].as_str().filter(|_|t["kind"]!="bot"||self.session["sel"]=="") {self.session["sel"]=json!(id);}
         self.restored=Restore::First;
+    }
+    /// `stand_on`, for the window's own view: the files above the boxes are kept in `files` from here on. A hub this window was not on yet: as the last
+    /// window left them, and the hub, which knows nothing of them, is told.
+    fn stand(&mut self,files:PathBuf,left:Option<&Value>) {
+        use crate::screens::waiting_files::{above,take,Whose};
+        let whose=take(&files);let mut rest=vec![];
+        if left.is_some() {self.stand_on(left);if whose==Whose::Taken {rest=above(&files);}}
+        // (another window's are above its boxes, and one of them sends each)
+        else if whose!=Whose::Theirs {
+            for (thread,paths) in above(&files) {self.session["drafts"][format!("@att:{thread}")]=json!(paths.join("\n"));}
+            self.ends.lost(&self.session);
+        }
+        self.files=Some(Files{path:files,ours:whose!=Whose::Theirs,rest,kept:Value::Null});
+    }
+    /// What waits above the boxes, when that changed: it is kept, and the window is told.
+    fn files_changed(&mut self)->Option<Value> {
+        use crate::screens::waiting_files::{above,keep,take,Whose};
+        let files=self.files.as_mut()?;let now=self.ends.above(&self.session);
+        if files.kept==now {return None}
+        // the window that had the list may have closed since; what it left waits for the next start, with its words
+        if !files.ours&&take(&files.path)!=Whose::Theirs {files.ours=true;files.rest=above(&files.path);}
+        if files.ours {keep(&files.path,&now,&files.rest);}
+        files.kept=now.clone();Some(now)
     }
     fn reset_connection(&mut self) {
         self.pending.clear();self.outgoing.clear();self.rpc_names.clear();self.rpcs.clear();self.asks.clear();self.controls.clear();self.offered.clear();self.sent.clear();self.req_draft.clear();self.bases.clear();self.view_id.clear();self.greeting=Value::Null;self.paging=None;self.want_pages.clear();self.older_on=false;self.older_reqs.clear();self.send_reqs.clear();self.draft_reqs.clear();self.as_drawn.clear();
@@ -955,10 +979,12 @@ impl View {
     }
     /// A picture above the box when the line drops: the next connection, which knows of none, is told of it before the message that waited goes out,
     /// again when it refuses the first time, and the window is told which one stays drawn meanwhile. The same when the window was on another hub
-    /// in between (`moved`), and has a new view of this one.
-    #[test] fn a_picture_above_the_box_outlives_the_connection() { picture_outlives(false) }
-    #[test] fn a_picture_above_the_box_is_there_again_when_the_window_comes_back_to_its_hub() { picture_outlives(true) }
-    fn picture_outlives(moved: bool) {
+    /// in between (`Back::Moved`), and has a new view of this one, and when it was closed and started again (`Back::Started`).
+    #[test] fn a_picture_above_the_box_outlives_the_connection() { picture_outlives(Back::Line) }
+    #[test] fn a_picture_above_the_box_is_there_again_when_the_window_comes_back_to_its_hub() { picture_outlives(Back::Moved) }
+    #[test] fn a_picture_above_the_box_is_there_again_after_a_restart() { picture_outlives(Back::Started) }
+    #[derive(PartialEq)] enum Back { Line, Moved, Started }
+    fn picture_outlives(back: Back) {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async {
             let tok = TempToken::new("attach-again");
@@ -999,11 +1025,18 @@ impl View {
             });
             let mut cfg = test_config(); cfg.hub = format!("ws://127.0.0.1:{port}"); cfg.token_file = tok.0.clone();
             let mut v = View::fresh(&cfg); let mut queued = VecDeque::new();
+            let dir = crate::tmp::dir("files-again"); let kept = dir.join(crate::screens::waiting_files::NAME);
+            if back == Back::Started { v.stand(kept.clone(), None); }
             let (cmd_tx, mut cmd_rx) = mpsc::channel(32); let (ev_tx, ev_rx) = async_channel::unbounded();
             cmd_tx.send(Command::Action("attach-end".into(), json!({"attached":"/a.png","thread":"t1"}).to_string())).await.unwrap();
             assert!(session(&cfg, &mut cmd_rx, &mut queued, &ev_tx, &mut v, None).await.is_err(), "the hub hung up"); // i18n-ok: test
             while ev_rx.try_recv().is_ok() {}
-            if moved { let left = v.left(); v = View::fresh(&cfg); v.stand_on(Some(&left)); } else { v.reset_connection(); }
+            match back {
+                Back::Line => v.reset_connection(),
+                Back::Moved => { let left = v.left(); v = View::fresh(&cfg); v.stand_on(Some(&left)); }
+                // all the window knows is on the disk
+                Back::Started => { drop(v); crate::screens::waiting_files::release(&kept); v = View::fresh(&cfg); v.stand(kept.clone(), None); assert_eq!(v.files_changed(), Some(json!({"t1": ["/a.png"]})), "the window has it before the hub answers"); } // i18n-ok: test
+            }
             queued.push_back(Command::Send("look".into())); // i18n-ok: test
             let _ = session(&cfg, &mut cmd_rx, &mut queued, &ev_tx, &mut v, None).await;
             server.await.unwrap(); drop(cmd_tx);
@@ -1011,6 +1044,22 @@ impl View {
             assert_eq!(pictures[0], json!(["/a.png"]), "stays drawn until it is listed"); // i18n-ok: test
             assert_eq!(pictures[2], Value::Null, "listed: the hub's word counts again"); // i18n-ok: test
         });
+    }
+    /// Two windows on one home: a picture stands above the box of the one it was put in, and the other's list, empty or not, leaves it on the disk.
+    #[test] fn a_second_window_neither_draws_nor_drops_what_waits_in_the_first() {
+        use crate::screens::waiting_files as files;
+        let dir = crate::tmp::dir("files-two"); let f = dir.join(files::NAME); let cfg = test_config();
+        let first = std::fs::File::create(f.with_extension("lock")).unwrap(); first.try_lock().unwrap(); // the other process
+        std::fs::write(&f, r#"{"t1":["/a.png"]}"#).unwrap(); // i18n-ok: test
+        let on_disk = || { let mut all = files::read(&f); all.sort(); json!(all) };
+        let mut v = View::fresh(&cfg); v.stand(f.clone(), None);
+        assert_eq!(v.files_changed(), Some(json!({}))); assert!(v.ends.open().is_empty(), "no hub is told of it from here"); // i18n-ok: test
+        v.session["drafts"]["@att:t2"] = json!("/b.png"); assert_eq!(v.files_changed(), Some(json!({"t2": ["/b.png"]})));
+        assert_eq!(on_disk(), json!([["t1", ["/a.png"]]]));
+        drop(first); assert_eq!(v.files_changed(), None);
+        v.session["drafts"]["@att:t2"] = json!("/b.png\n/c.png"); assert_eq!(v.files_changed(), Some(json!({"t2": ["/b.png", "/c.png"]})), "the first one's is not drawn here"); // i18n-ok: test
+        files::release(&f); assert_eq!(on_disk(), json!([["t1", ["/a.png"]], ["t2", ["/b.png", "/c.png"]]])); // i18n-ok: test
+        let mut next = View::fresh(&cfg); next.stand(f.clone(), None); assert_eq!(next.ends.open().len(), 3); files::release(&f);
     }
     /// The page's own watch (a Mech part's), one in a view's reply, and one in a reply whose picture cannot be read: all ask for places.
     #[test] fn every_watch_asks_for_equal_parts_once() {
@@ -1441,7 +1490,7 @@ pub fn connect(mut config:Config)->(Sender<Command>,async_channel::Receiver<Even
                     }
                 }
             }
-            let mut view=View::new(&config);let mut waits=crate::reconnect::Waits::new();
+            let mut view=View::new(&config);view.stand(files_of(&config),None);let mut waits=crate::reconnect::Waits::new();
             // the home failover (docs/pairing.md, Home hub): `cfg` is the hub connected to, `on_home` the home's key while it is not the one chosen
             let mut cfg=config.clone();let mut on_home:Option<String>=None;let mut down:Option<tokio::time::Instant>=None;
             let apply_switch=|config:&mut Config,cfg:&mut Config,view:&mut View,on_home:&mut Option<String>,down:&mut Option<tokio::time::Instant>,waits:&mut crate::reconnect::Waits,saved_targets:&mut HashMap<String,Value>,queued:&mut VecDeque<Command>,ws:String,token_file:PathBuf,paired:bool|{
@@ -1450,9 +1499,10 @@ pub fn connect(mut config:Config)->(Sender<Command>,async_channel::Receiver<Even
                 config.hub=ws;config.token_file=token_file;config.paired=paired;config.unpaired=false;config.pending=false;
                 *cfg=config.clone();*on_home=None;*down=None;waits.reset();
                 *view=View::fresh(cfg);
-                view.stand_on(saved_targets.get(&config.hub));
+                view.stand(files_of(cfg),saved_targets.get(&config.hub));
             };
             loop {
+                if let Some(files)=view.files_changed() {let _=events.send(Event::Data("files",files)).await;}
                 /* i18n-ok: connection status, compared with Connected; drawn through trs */ let _=events.send(Event::Status("Connecting…".into())).await;
                 let began=tokio::time::Instant::now();
                 let back=on_home.as_ref().map(|_|crate::pairing::http_of(&config.hub));
@@ -1475,7 +1525,7 @@ pub fn connect(mut config:Config)->(Sender<Command>,async_channel::Receiver<Even
                         }
                     }
                     view=View::new(&cfg); // (after the window's answer: that hub's saved place is known now)
-                    view.stand_on(saved_targets.get(&cfg.hub));
+                    view.stand(files_of(&cfg),saved_targets.get(&cfg.hub));
                     continue;
                 }}
                 match r {
@@ -1583,6 +1633,9 @@ fn ws_request(hub:&str,token:&str,plain:bool)->Result<tokio_tungstenite::tungste
     /* i18n-ok: HTTP auth header */ req.headers_mut().insert(AUTHORIZATION,HeaderValue::from_str(&format!("Bearer {}",token.trim()))?);
     Ok(req)
 }
+/// Where what waits above the boxes is kept. `ours`: by this window; `rest`: left there by another one that closed; `kept`: as the window was last told.
+struct Files {path:PathBuf,ours:bool,rest:Vec<(String,Vec<String>)>,kept:Value}
+fn files_of(config:&Config)->PathBuf {crate::screens::place::beside_credential(&config.token_file,crate::screens::waiting_files::NAME)}
 async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mut VecDeque<Command>,events:&async_channel::Sender<Event>,v:&mut View,back:Option<String>)->Result<SessionEnd> {
     let token=std::fs::read_to_string(&config.token_file)?;
     /* i18n-ok: connection errors, logged as GPUI_LOG disconnect */ ensure!(token.trim().chars().all(|c|c.is_ascii_alphanumeric()||c=='-'||c=='_'),"invalid token file");
@@ -1601,6 +1654,7 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
     // Commands that require an open `view_id` (Send, Page) wait here while `view.open` is in flight instead of aborting the session.
     let mut wait_view: VecDeque<Command> = VecDeque::new();
     loop {
+        if let Some(files)=v.files_changed() {let _=events.send(Event::Data("files",files)).await;}
         if announce {
             if let Some((_, watch)) = &dock_watch {
                 let _ = events.send(Event::Data("dock-watch", watch.clone())).await;
