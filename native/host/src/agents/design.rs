@@ -866,7 +866,7 @@ impl Agents {
         // (before every turn: a folder that does not answer is not made again, and the turn says so itself)
         if wt.is_empty() || kc::split_worktree(&wt).is_none() || crate::files::reach::ask(&wt).await != Ok(false) { return }
         let main = kc::main_of(&wt);
-        let top = crate::files::git::run_ro(&main, &["rev-parse", "--show-toplevel"]).await.out.trim().to_string();
+        let top = crate::files::git::run_ro(&main, &["rev-parse", "--show-toplevel"]).await.answer().to_string();
         let wtop = kc::split_worktree(&wt).map(|(m, r)| { let first = r.split('/').next().unwrap_or(""); format!("{m}/.backplane/worktrees/{first}") }).unwrap_or_default();
         if top.is_empty() || wtop.is_empty() { return }
         let _ = crate::files::git::worktree_prune(&top).await;

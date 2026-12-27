@@ -504,13 +504,13 @@ fn restore_detail(lines: &[String], changed: &[String], snapshot: &str, turn: u6
     if !changed.is_empty() { why.push(format!("Design files changed during the review. {}.", changed.iter().take(6).cloned().collect::<Vec<_>>().join(", "))) }
     format!("{} The comparison cannot identify who made the changes. Check for a KiCad restore or other edits before restoring snapshot {snapshot} from before turn {turn}. Restoring makes a new commit and keeps the current state in another commit.", why.join(" "))
 }
-async fn short_of(top: &str, r: &str) -> String { crate::files::git::run_ro(top, &["rev-parse", "--short", r]).await.out.trim().to_string() }
+async fn short_of(top: &str, r: &str) -> String { crate::files::git::run_ro(top, &["rev-parse", "--short", r]).await.answer().to_string() }
 /// The boards and schematics a snapshot has that lost a mass of their items on disk since (or are gone).
 pub async fn design_losses(top: &str, reference: &str) -> Vec<String> {
     use crate::files::git;
     let r = git::run_ro(top, &["ls-tree", "-r", "-z", "--name-only", reference]).await;
-    let docs: Vec<String> = r.out.split('\0').filter(|p| kc::is_document(p) && kc::is_design(p)).map(str::to_string).collect();
-    let gd = git::run_ro(top, &["rev-parse", "--absolute-git-dir"]).await.out.trim().to_string();
+    let docs: Vec<String> = r.raw().split('\0').filter(|p| kc::is_document(p) && kc::is_design(p)).map(str::to_string).collect();
+    let gd = git::run_ro(top, &["rev-parse", "--absolute-git-dir"]).await.answer().to_string();
     let mut out = vec![];
     for d in docs {
         let Some(old) = git::show(&gd, &format!("{reference}:{d}")).await else { continue };
@@ -529,7 +529,7 @@ pub async fn design_losses(top: &str, reference: &str) -> Vec<String> {
 pub async fn review_changes(top: &str, reference: &str) -> Vec<String> {
     let Ok(now) = sn::tree_now(top, "review").await else { return vec![] };
     let r = crate::files::git::run_ro(top, &["diff", "--name-only", "-z", "--no-renames", reference, &now, "--"]).await;
-    r.out.split('\0').filter(|p| !p.is_empty() && kc::is_design(p)).map(str::to_string).collect()
+    r.raw().split('\0').filter(|p| !p.is_empty() && kc::is_design(p)).map(str::to_string).collect()
 }
 
 #[cfg(test)]

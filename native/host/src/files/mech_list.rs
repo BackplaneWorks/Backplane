@@ -10,7 +10,7 @@ static SUMS: LazyLock<Sums> = LazyLock::new(Sums::default);
 
 pub async fn run(cwd: &str) -> Ran {
     let root = PathBuf::from(cwd);
-    match tokio::task::spawn_blocking(move || SUMS.list(&root)).await { Ok(Some(out)) => Ran { code: 0, out }, _ => script(cwd).await }
+    match tokio::task::spawn_blocking(move || SUMS.list(&root)).await { Ok(Some(out)) => Ran::of(0, out), _ => script(cwd).await }
 }
 async fn script(cwd: &str) -> Ran { proc_ro("sh", &["-c", SCRIPT], cwd, &[]).await }
 

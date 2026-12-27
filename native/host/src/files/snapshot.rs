@@ -82,7 +82,7 @@ async fn g_ro(cwd: &str, args: &[&str]) -> Ran { git::proc_ro("git", args, cwd, 
 /// Write git plumbing (`commit-tree`, `update-ref`) that never invokes repository clean/smudge filters.
 async fn g_fast(cwd: &str, args: &[&str]) -> Ran { git::proc("git", args, cwd, &AUTHOR).await }
 fn ok(r: Ran, what: &str) -> Result<String, String> { if r.code == 0 { Ok(r.out.trim().to_string()) } else { Err(format!("git {what}: {}", r.out.trim())) } }
-/// `write-tree`'s id, without the warning git may print below it (git.rs `tree_id`).
+/// `write-tree`'s id (git.rs `tree_id`).
 fn tree_ok(r: Ran) -> Result<String, String> { ok(r, "write-tree").map(|s| git::id_line(&s)) }
 
 /// The top of the repository `dir` is in, None when it is in none. Kept from the last time while nothing about it changed (`git::dirs_of`).
@@ -95,7 +95,7 @@ pub async fn top_of(dir: &str) -> Result<Option<String>, Silent> {
 }
 /// Whether Backplane made this repository (`ensure_repo`): its snapshots are commits on its branch.
 #[cfg(test)]
-pub async fn owned(top: &str) -> bool { g_ro(top, &["config", "--bool", OWNED_KEY]).await.out.trim() == "true" }
+pub async fn owned(top: &str) -> bool { g_ro(top, &["config", "--bool", OWNED_KEY]).await.answer() == "true" }
 
 /// The ref of a thread's snapshot before its turn `n`.
 pub fn snap_ref(thread: &str, n: u64) -> String { format!("refs/backplane/snapshots/{}/{n}", git::b64url(thread)) }
@@ -601,7 +601,7 @@ async fn work_tree(top: &str, tag: &str) -> Result<(String, Vec<String>), String
     let own = git::free_index(format!("{gd}/backplane-snap-{}.index", if keep { "turn" } else { tag })).await; let idx = own.idx.clone(); // a killed hub's lock would fail every add
     let fail = |e: String| { if keep { let _ = std::fs::remove_file(&idx); } e };
     if !keep || !Path::new(&idx).exists() {
-        let split = g_ro(top, &["config", "--bool", "core.splitIndex"]).await.out.trim() == "true";
+        let split = g_ro(top, &["config", "--bool", "core.splitIndex"]).await.answer() == "true";
         let _ = seed_private_index(top, &gd, &idx, split, None).await?;
     }
     let big = big_files(top).await;
@@ -624,8 +624,8 @@ pub async fn tree_now(top: &str, tag: &str) -> Result<String, String> { work_tre
 /// no commit yet. Answers (short commit, huge files left out); the commit is HEAD's when nothing changed.
 async fn commit_all(top: &str, msg: &str, first: bool) -> Result<(String, Vec<String>), String> {
     let (tree, big) = work_tree(top, "branch").await?;
-    let head = if first { String::new() } else { g_ro(top, &["rev-parse", "-q", "--verify", "HEAD"]).await.out.trim().to_string() };
-    if !head.is_empty() && g_ro(top, &["rev-parse", &format!("{head}^{{tree}}")]).await.out.trim() == tree { return Ok((short(top, &head).await, big)) }
+    let head = if first { String::new() } else { g_ro(top, &["rev-parse", "-q", "--verify", "HEAD"]).await.answer().to_string() };
+    if !head.is_empty() && g_ro(top, &["rev-parse", &format!("{head}^{{tree}}")]).await.answer() == tree { return Ok((short(top, &head).await, big)) }
     let mut a = vec!["commit-tree", "--no-gpg-sign", "-m", msg, tree.as_str()];
     if !head.is_empty() { a.extend(["-p", head.as_str()]) }
     let c = ok(g_fast(top, &a).await, "commit-tree")?;
@@ -634,7 +634,7 @@ async fn commit_all(top: &str, msg: &str, first: bool) -> Result<(String, Vec<St
     let _ = g(top, None, &["reset", "-q"]).await; // the real index is the new HEAD (it is this repository's own: Backplane made it)
     Ok((short(top, &c).await, big))
 }
-async fn short(top: &str, c: &str) -> String { g_ro(top, &["rev-parse", "--short", c]).await.out.trim().to_string() }
+async fn short(top: &str, c: &str) -> String { g_ro(top, &["rev-parse", "--short", c]).await.answer().to_string() }
 
 /// A snapshot taken.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -737,7 +737,7 @@ async fn snapshot_held(
         let tag = if on_branch { "branch".to_string() } else { git::b64url(thread) };
         let head_tree_fut = async {
             if st.head.is_empty() { String::new() }
-            else { g_ro(top, &["rev-parse", &format!("{}^{{tree}}", st.head)]).await.out.trim().to_string() }
+            else { g_ro(top, &["rev-parse", &format!("{}^{{tree}}", st.head)]).await.answer().to_string() }
         };
         let (wt_res, head_tree) = tokio::join!(
             work_tree_with_status(top, &gd, &tag, split_index, status_idx.as_deref(), &st, &big, non_big_bytes),
@@ -794,15 +794,15 @@ async fn snapshot_held_fallback(top: &str, thread: &str, reference: &str, msg: &
     let mine = owned_repo && !off_branch;
     let on_branch = mine && g_ro(top, &["symbolic-ref", "-q", "HEAD"]).await.code == 0;
     let (commit, made, skipped) = if on_branch {
-        let before = g_ro(top, &["rev-parse", "-q", "--verify", "HEAD"]).await.out.trim().to_string();
+        let before = g_ro(top, &["rev-parse", "-q", "--verify", "HEAD"]).await.answer().to_string();
         let first = before.is_empty();
         let (c, big) = commit_all(top, msg, first).await?;
-        let after = g_ro(top, &["rev-parse", "HEAD"]).await.out.trim().to_string();
+        let after = g_ro(top, &["rev-parse", "HEAD"]).await.answer().to_string();
         (c, after != before, big)
     } else {
         let (tree, big) = work_tree(top, &git::b64url(thread)).await?;
-        let head = g_ro(top, &["rev-parse", "-q", "--verify", "HEAD"]).await.out.trim().to_string();
-        let same = !head.is_empty() && g_ro(top, &["rev-parse", &format!("{head}^{{tree}}")]).await.out.trim() == tree;
+        let head = g_ro(top, &["rev-parse", "-q", "--verify", "HEAD"]).await.answer().to_string();
+        let same = !head.is_empty() && g_ro(top, &["rev-parse", &format!("{head}^{{tree}}")]).await.answer() == tree;
         if same { (head.clone(), false, big) } else {
             let m2 = with_note(top, &tree, msg, safe).await;
             let mut a = vec!["commit-tree", "--no-gpg-sign", "-m", &m2, tree.as_str()];
@@ -810,7 +810,7 @@ async fn snapshot_held_fallback(top: &str, thread: &str, reference: &str, msg: &
             (ok(g_fast(top, &a).await, "commit-tree")?, true, big)
         }
     };
-    let full = g_ro(top, &["rev-parse", &commit]).await.out.trim().to_string();
+    let full = g_ro(top, &["rev-parse", &commit]).await.answer().to_string();
     let ref_msg = msg.lines().next().unwrap_or(msg);
     let point = if made && !on_branch { full.clone() } else { noted_point(top, &full, msg, safe).await };
     let ref_args = ["update-ref", "-m", ref_msg, reference, &point];
@@ -1116,8 +1116,8 @@ async fn deleted_in(top: &str, idx: &str, specs: &[String]) -> Result<Vec<String
 pub async fn record_on_ref<F, Fut>(top: &str, reference: &str, files: &[String], msg: F) -> Result<Option<(String, Vec<String>)>, String>
 where F: FnOnce(String, Vec<String>) -> Fut, Fut: std::future::Future<Output = String> {
     if crate::copy::on() { return Err("a hub on a copy records no commits".into()) }
-    let head = git::run_ro(top, &["rev-parse", "-q", "--verify", "HEAD^{commit}"]).await.out.trim().to_string();
-    let tip = git::run_ro(top, &["rev-parse", "-q", "--verify", &format!("{reference}^{{commit}}")]).await.out.trim().to_string();
+    let head = git::run_ro(top, &["rev-parse", "-q", "--verify", "HEAD^{commit}"]).await.answer().to_string();
+    let tip = git::run_ro(top, &["rev-parse", "-q", "--verify", &format!("{reference}^{{commit}}")]).await.answer().to_string();
     let on_tip = !tip.is_empty() && (head.is_empty() || git::run_ro(top, &["merge-base", "--is-ancestor", &head, &tip]).await.code == 0);
     let base = if on_tip { tip.clone() } else { head.clone() };
     let gd = ok(git::run_ro(top, &["rev-parse", "--absolute-git-dir"]).await, "rev-parse")?;
@@ -1138,9 +1138,9 @@ where F: FnOnce(String, Vec<String>) -> Fut, Fut: std::future::Future<Output = S
     let tree = if added.code == 0 { tree_ok(g(top, Some(&idx), &["write-tree"]).await) } else { ok(added, "add") };
     let _ = std::fs::remove_file(&idx); drop(own);
     let tree = tree?;
-    if !base.is_empty() && git::run_ro(top, &["rev-parse", &format!("{base}^{{tree}}")]).await.out.trim() == tree { return Ok(None) }
+    if !base.is_empty() && git::run_ro(top, &["rev-parse", &format!("{base}^{{tree}}")]).await.answer() == tree { return Ok(None) }
     let d = if base.is_empty() { git::run_ro(top, &["ls-tree", "-r", "-z", "--name-only", &tree]).await } else { git::run_ro(top, &["diff-tree", "-r", "-z", "--name-only", &base, &tree]).await };
-    let changed: Vec<String> = d.out.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect();
+    let changed: Vec<String> = d.raw().split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect();
     let msg = msg(base.clone(), changed.clone()).await; let msg = msg.as_str();
     let mut a = vec!["commit-tree", "--no-gpg-sign", "-m", msg, tree.as_str()];
     if !base.is_empty() { a.extend(["-p", base.as_str()]) }
@@ -1370,7 +1370,7 @@ pub(super) mod tests {
         let ahead = std::time::SystemTime::now() + std::time::Duration::from_secs(1_000_000);
         for f in files { std::fs::write(d.join(f), "two").unwrap(); std::fs::OpenOptions::new().write(true).open(d.join(f)).unwrap().set_modified(ahead).unwrap() }
         let i = format!("{}/warns.index", git_dir_fast(&top).await.unwrap()); let _ = g(&top, Some(&i), &["add", "-A"]).await;
-        let t = g(&top, Some(&i), &["write-tree"]).await; assert!(t.code == 0 && t.out.contains("\nwarning: "), "git warns below the id, or this test proves nothing: {}", t.out); let _ = std::fs::remove_file(&i);
+        let t = g(&top, Some(&i), &["write-tree"]).await; assert!(t.code == 0 && t.err.contains("warning: "), "git warns beside the id, or this test proves nothing: {}", t.err); let _ = std::fs::remove_file(&i);
         (d, top)
     }
     #[cfg(unix)] #[tokio::test] async fn a_warning_does_not_end_the_snapshot_before_a_turn() {
