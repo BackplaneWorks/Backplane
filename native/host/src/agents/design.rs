@@ -152,7 +152,7 @@ impl Agents {
         if query.is_none() && (!crate::plat::fs::is_abs(path) || requested.is_empty()) {
             return fail("Provide an absolute path and command type, or use {\"describe\":\"GetItems\"} to inspect the schema.");
         }
-        if let Err(e) = embed::known_name(&ipc::pro_of(path)).await { return fail(&e) }
+        if let Err(e) = ipc::known_pro(path).await { return fail(&e) }
         // Use the open editor's descriptor when present. Discovery never opens
         // a document, obtains a write lock, or starts a headless process.
         let gui = (!path.is_empty()).then(|| ipc::pro_of(&kc::route(path))).and_then(|p| embed::gui_route(&p));
@@ -337,6 +337,7 @@ impl Agents {
         // another tool's design (JLC EDA / EasyEDA, ...) brought into a new project by KiCad's own importers (kicad/kimport.rs)
         if !a["import"].is_null() { return self.kicad_import(thread, path, a).await }
         if !crate::plat::fs::is_abs(path) { return fail("path must be the absolute path of the board (.kicad_pcb) or schematic (.kicad_sch) to edit. What kicad_edit can do needs no path: {ops: [{describe: true}]}") }
+        if let Err(e) = crate::files::kicad::ipc::known_pro(path).await { return fail(&e) }
         let creating = !a["create"].is_null() && a["create"] != json!(false);
         // schematic capture (kicad/sch_tool.rs): pins, localsym, plan_check, audit, nets and render are answered without KiCad;
         // plan_apply becomes the ordinary ops that draw the plan, in this call's one commit
@@ -357,7 +358,6 @@ impl Agents {
             }
             return sch_tool::offline(&self.hub, &routed, &all_ops).await
         }
-        if let Err(e) = crate::files::kicad::embed::known_name(&crate::files::kicad::ipc::pro_of(path)).await { return fail(&e) }
         let apply_plan = sch_tool::has_plan_apply(&a["ops"]);
         let requested = kc::route(path);
         let (document, sheet) = if !creating && path.ends_with(".kicad_sch") && std::path::Path::new(&requested).is_file() {
@@ -746,8 +746,7 @@ impl Agents {
     /// The same gate for a direct write of a board or schematic (`files_write`, `files_rename`, `files_delete`): Err names the holder or active unsaved KiCad edits.
     pub async fn doc_gate(&self, thread: &str, doc: &str) -> Result<(), String> {
         if crate::copy::on() || !kc::is_document(doc) { return Ok(()) }
-        let pro = crate::files::kicad::ipc::pro_of(doc);
-        crate::files::kicad::embed::known_name(&pro).await?;
+        let pro = crate::files::kicad::ipc::known_pro(doc).await?;
         if !pro.is_empty() && crate::files::kicad::embed::gui_route(&pro).is_some() {
             if let Some(why) = crate::files::kicad::embed::file_edit_refused(&pro, doc) {
                 return Err(why);

@@ -1547,6 +1547,15 @@ pub(crate) async fn sheet_boundary(hub: &Arc<Hub>, path: &str) -> Option<PathBuf
     Some(PathBuf::from(root))
 }
 
+/// `pro_of` where a write may follow, and its exact name kept (embed.rs `known_name`): both are looks at the disk, so the folder is asked first and they are made
+/// on a thread that may wait. A tool's file may be outside its thread's project, where nobody has asked yet.
+pub async fn known_pro(path: &str) -> Result<String, String> {
+    let (p, owner) = (path.to_string(), SHEET_OWNER.try_with(Clone::clone).ok());
+    crate::files::reach::apart(super::canonical::folder_of(path), move || async move {
+        let look = || { let pro = pro_of(&p); if !pro.is_empty() { super::canonical::exact_name(&pro); } pro };
+        match owner { Some(o) => SHEET_OWNER.sync_scope(o, look), None => look() }
+    }).await.map_err(|s| s.to_string())
+}
 async fn with_sheet_owner<F: std::future::Future<Output = Result<Value, String>>>(
     hub: &Arc<Hub>, path: &str, request: F,
 ) -> Result<Value, String> {
@@ -1569,6 +1578,7 @@ async fn with_sheet_owner<F: std::future::Future<Output = Result<Value, String>>
 /// A canonical document named by its worktree twin resolves to main's copy first (canonical.rs).
 pub fn pro_of(path: &str) -> String {
     if !crate::plat::fs::is_abs(path) { return String::new() }
+    #[cfg(test)] crate::files::reach::tests::held_in(path);
     let path = super::canonical::route(path);
     if path.ends_with(".kicad_pro") { return path }
     // When a folder contains multiple projects, the exact root schematic wins.
@@ -1761,8 +1771,7 @@ async fn run_on(hub: &Arc<Hub>, thread: Option<&str>, path: &str, ty: &str, msg:
 async fn run_scoped(hub: &Arc<Hub>, thread: Option<&str>, path: &str, ty: &str, msg: Value, status: bool, gui_first: bool, beside: bool) -> Result<Value, String> {
     let msg = if msg.is_object() { msg } else { json!({}) }; // KIpc.msg: a missing message is {}
     let routed = super::canonical::route(path); let path = &routed; // main's copy, whichever thread named it
-    let pro = pro_of(path);
-    super::embed::known_name(&pro).await?;
+    let pro = known_pro(path).await?;
     // the GUI KiCad is starting (or closing) for this project: no headless KiCad is started for it meanwhile, it would take the project's
     // lock first (KiCad's "File Open Warning" outside the pane, the release check's stall). One already running serves on until it is
     // retired (an agent's commit there finishes and is saved); else this waits for the editor and goes to it, or says to retry
