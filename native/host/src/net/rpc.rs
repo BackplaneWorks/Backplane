@@ -447,7 +447,11 @@ impl FarRouter for Router {
             .map(|(c, (_, m, p))| (*c, m.clone(), p.clone()))
             .collect();
         // (also those whose line was not seen to go: the other end may have seen it)
-        for (client, key) in self.kept.on(link, false) { tokio::spawn(rejoin(self.parts(), hub.clone(), client, link.to_string(), key, true)); }
+        let mine = self.kept.on(link, false);
+        if !mine.is_empty() {
+            let (at, hub, link) = (self.parts(), hub.clone(), link.to_string());
+            tokio::spawn(async move { for (client, key) in mine { if !rejoin(&at, &hub, client, &link, &key).await { break } } });
+        }
         let machine = machine_name(&self.sync, link);
         for (client, m, mut local) in replay {
             // Ensure `watching` holds `(client, link)` before replaying `last_watch` so incoming
@@ -482,8 +486,8 @@ impl FarRouter for Router {
         for (client, key) in self.kept.on(link, true) {
             self.typing.lose(client, link, &key, kept::GONE);
             hub.push(client, kept::state_frame(link, &key, kept::gone_state(&hub.cfg.home, link)));
-            tokio::spawn(rejoin(self.parts(), hub.clone(), client, link.to_string(), key, false));
         }
+        tokio::spawn(ask_lost(self.parts(), hub.clone(), link.to_string()));
         let machine = machine_name(&self.sync, link);
         for client in clients {
             hub.push(client, json!({"t": "plot", "offline": true, "link": link, "machine": machine}));
@@ -500,35 +504,40 @@ impl FarRouter for Router {
         }
     }
 }
-/// Ask for a window's terminal on `link` again until that machine answers: then its screen is drawn anew and it goes on, or it is closed there.
-/// `now`: a new socket stands. Else its line has just gone; plain HTTP may still work, and is tried every 5 s until a socket stands.
-async fn rejoin(at: Parts, hub: Arc<Hub>, client: u64, link: String, key: String, now: bool) {
-    let sec = std::time::Duration::from_secs; let began = tokio::time::Instant::now();
-    let body = json!({"id": 0, "m": "viewer.call", "p": {"sub": client, "m": "machine.term.read", "p": {"thread": key}}}).to_string();
-    if !now { tokio::time::sleep(sec(1)).await }
-    loop {
-        // (it was asked for by the window itself, stopped, or the window is gone)
-        if !hub.is_attached(client) || !now && !at.kept.lost(client, &link, &key) { return }
-        let (code, text) = post(&at.sync, &hub, &link, &body).await;
-        let r = if code == 200 { serde_json::from_str::<Value>(&text).unwrap_or(Value::Null) } else { Value::Null };
-        if r["ok"] == true && r["result"]["key"] == json!(key) {
-            if !hub.is_attached(client) { return spawn_drop(at.sync, hub, link, client) }
-            if at.kept.stop(client, &link, &key) {
-                let body = json!({"id": 0, "m": "viewer.call", "p": {"sub": client, "m": "machine.term.stop", "p": {"thread": key}}}).to_string();
-                if post(&at.sync, &hub, &link, &body).await.0 == 200 { at.kept.closed(client, &link, &key) }
-                return
-            }
-            at.kept.open(client, &link, &key);
-            at.watching.lock().unwrap().entry(client).or_insert_with(|| (link.clone(), String::new()));
-            hub.push(client, kept::screen_frame(&link, &key, &r["result"]));
-            if !super::peerws::open(&hub.cfg.home, &link) && at.pulling.lock().unwrap().insert(client) { pull_loop(at.sync.clone(), hub, at.watching.clone(), at.pulling.clone(), client, link); }
-            return
+/// The line to `link` has just gone: its terminals are asked for until that machine answers, one after the other, by one asker for all of them. Plain
+/// HTTP may still work: it is tried every 5 s, and a machine that does not answer for one terminal is not asked for the others in that turn.
+async fn ask_lost(at: Parts, hub: Arc<Hub>, link: String) {
+    if !at.kept.ask(&link) { return }
+    let sec = std::time::Duration::from_secs; tokio::time::sleep(sec(1)).await;
+    while let Some(lost) = at.kept.next(&link) {
+        let mut answers = true;
+        for (client, key, over) in lost {
+            if !hub.is_attached(client) { at.kept.closed(client, &link, &key) }
+            else if over { at.kept.closed(client, &link, &key); hub.push(client, kept::state_frame(&link, &key, "stopped")); }
+            // (it may have been found meanwhile)
+            else if answers && at.kept.lost(client, &link, &key) { answers = rejoin(&at, &hub, client, &link, &key).await }
         }
-        if r["ok"] == false || began.elapsed() > kept::ASK { at.kept.closed(client, &link, &key); hub.push(client, kept::state_frame(&link, &key, "stopped")); return }
-        // (without an answer: a socket that stands now asks by itself)
-        if now { return }
         tokio::time::sleep(sec(5)).await;
     }
+}
+/// Ask for a window's terminal on `link` again: its screen is drawn anew and it goes on, or it is closed there. False: no answer.
+async fn rejoin(at: &Parts, hub: &Arc<Hub>, client: u64, link: &str, key: &str) -> bool {
+    let call = |m: &str| json!({"id": 0, "m": "viewer.call", "p": {"sub": client, "m": m, "p": {"thread": key}}}).to_string();
+    let (code, text) = post(&at.sync, hub, link, &call("machine.term.read")).await;
+    let r = if code == 200 { serde_json::from_str::<Value>(&text).unwrap_or(Value::Null) } else { Value::Null };
+    if r["ok"] == false { at.kept.closed(client, link, key); hub.push(client, kept::state_frame(link, key, "stopped")); return true }
+    if r["ok"] != true || r["result"]["key"] != json!(key) { return false }
+    if !hub.is_attached(client) { spawn_drop(at.sync.clone(), hub.clone(), link.to_string(), client); return true }
+    if at.kept.stop(client, link, key) {
+        let done = post(&at.sync, hub, link, &call("machine.term.stop")).await.0 == 200;
+        if done { at.kept.closed(client, link, key) }
+        return done
+    }
+    at.kept.open(client, link, key);
+    at.watching.lock().unwrap().entry(client).or_insert_with(|| (link.to_string(), String::new()));
+    hub.push(client, kept::screen_frame(link, key, &r["result"]));
+    if !super::peerws::open(&hub.cfg.home, link) && at.pulling.lock().unwrap().insert(client) { pull_loop(at.sync.clone(), hub.clone(), at.watching.clone(), at.pulling.clone(), client, link.to_string()); }
+    true
 }
 /// The worker of the held messages: each thread's oldest goes to its machine (several machines at once), the owner's answer decides (farsend::outcome), and when
 /// what the strip shows changes the views are told (the window asks again) and the phones get a `queue` push for the thread.
