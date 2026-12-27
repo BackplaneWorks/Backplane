@@ -41,6 +41,80 @@ enum ThreadScrollLogic {
         max(-topInset, contentHeight + bottomInset - viewportHeight)
     }
 
+    /// Latest is an explicit request. Only the measured position after the move
+    /// can confirm it. A list awaiting layout needs another chance at rest.
+    static func jumpToLatest(
+        contentHeight: Double, viewportHeight: Double, topInset: Double, bottomInset: Double,
+        move: (Double) -> Double
+    ) -> Bool? {
+        guard viewportHeight > 0, contentHeight > 0 else { return nil }
+        let end = maxOffset(contentHeight: contentHeight, viewportHeight: viewportHeight, topInset: topInset, bottomInset: bottomInset)
+        return abs(move(end) - end) <= 1
+    }
+
+    /// Tracks an explicit tap on Latest until the scroll view is at rest and its offset is confirmed.
+    struct LatestJump: Equatable {
+        private(set) var pending = false
+
+        /// Begin a Latest request. Returns whether the caller may try an immediate offset move right now
+        /// (false while a finger is on the scroll view).
+        mutating func begin(touching: Bool) -> Bool {
+            pending = true
+            return !touching
+        }
+
+        /// Cancel a pending Latest request (new drag, fingerless upward scroll, fold/find/ask navigation, disappear, or detached settle).
+        mutating func cancel() { pending = false }
+
+        /// While a Latest request is pending, suppress passive `atEnd`/anchor updates so only confirmed settlement publishes arrival.
+        var blocksPassiveUpdates: Bool { pending }
+        /// Streaming `wantEnd()` must not cancel and postpone the settle check scheduled by a Latest tap.
+        var allowsWantReschedule: Bool { !pending }
+        /// An in-flight older page landing while Latest is pending must not capture and restore the old mid-list offset.
+        var allowsPrependCapture: Bool { !pending }
+        /// Residual fling samples (`taken()`) must not cancel a pending Latest tap.
+        var allowsTakenCancel: Bool { !pending }
+
+        /// Whether an upward movement observed at rest should cancel a pending Latest request.
+        /// Residual fling samples (`decelerating` or first sample after tap with `from == nil`) and recent
+        /// layout/keyboard room changes (`roomFor <= 0.5`) do not cancel it; a new status-bar/VoiceOver/keyboard
+        /// scroll (`scrolledForThem`, `fingerless` upward move, or a legacy iOS 17.0–17.3 upward move in a steady room) does.
+        func shouldCancelOnRestMove(
+            _ now: Place, from: Place?, decelerating: Bool, scrolledForThem: Bool, fingerless: Bool, roomFor: Double
+        ) -> Bool {
+            guard pending else { return false }
+            if scrolledForThem { return true }
+            guard !decelerating, ThreadScrollLogic.movedUp(now, from: from) else { return false }
+            return fingerless || roomFor > 0.5
+        }
+
+        enum Outcome: Equatable {
+            /// Still waiting for layout or for the scroll view to come to rest.
+            case waiting
+            /// Confirmed at the bottom.
+            case arrived
+            /// At rest, but the scroll view did not reach the bottom; keep Latest visible and refresh the anchor.
+            case failed
+        }
+
+        /// Resolve a pending Latest request once the scroll view is at rest.
+        /// Returns `nil` when no Latest request is pending.
+        mutating func resolve(
+            canSettle: Bool,
+            contentHeight: Double, viewportHeight: Double, topInset: Double, bottomInset: Double,
+            move: (Double) -> Double
+        ) -> Outcome? {
+            guard pending else { return nil }
+            guard canSettle else { return .waiting }
+            guard let ok = ThreadScrollLogic.jumpToLatest(
+                contentHeight: contentHeight, viewportHeight: viewportHeight,
+                topInset: topInset, bottomInset: bottomInset, move: move
+            ) else { return .waiting }
+            pending = false
+            return ok ? .arrived : .failed
+        }
+    }
+
     /// A list that nothing has moved for a moment, with no finger on it: where it goes, if it has to, and whether its reader is at its end.
     ///
     /// Until then nothing is concluded. While bars, the composer, the keyboard and rows are laid out, the list is short of its end for a frame or more,
