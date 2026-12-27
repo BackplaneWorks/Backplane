@@ -903,19 +903,15 @@ async fn far_piece_bin(
     len: u64,
     if_etag: Option<&str>,
 ) -> Result<FarPieceReply, String> {
-    let (home, line, mut len) = (&hub.cfg.home, crate::net::farslow::of(&hub.cfg.home, link), len);
-    for _ in 0..2 {
-        if !crate::net::peerws::supports_blob_rpc(home, link) { break }
-        let asked = line.ask(len, crate::net::peerws::blob_wait(home)).await;
-        let mut q = json!({"thread": thread, "path": path, "at": at, "len": asked.len});
-        if let Some(tag) = if_etag {
-            if !tag.is_empty() {
-                q["if_etag"] = json!(tag);
-            }
+    let mut q = json!({"thread": thread, "path": path});
+    if let Some(tag) = if_etag {
+        if !tag.is_empty() {
+            q["if_etag"] = json!(tag);
         }
-        if let Some(res) = crate::net::peerws::call_blob_rpc(home, link, "file.piece", &q, &[]).await {
+    }
+    let len = match crate::net::farslow::piece(&hub.cfg.home, link, "file.piece", &q, at, len).await {
+        Ok(res) => {
             let (meta, bytes) = res?;
-            asked.came(bytes.len() as u64);
             return Ok(FarPieceReply {
                 bytes,
                 size: meta["size"].as_u64().unwrap_or(0),
@@ -923,10 +919,8 @@ async fn far_piece_bin(
                 not_modified: meta["not_modified"] == true,
             });
         }
-        len = asked.len;
-        if !asked.late() { break }
-        len = len.min(crate::net::farslow::SMALL);
-    }
+        Err(len) => len,
+    };
     let (bytes, size, etag) = far_piece(hub, link, thread, path, at, len).await?;
     Ok(FarPieceReply {
         bytes,
