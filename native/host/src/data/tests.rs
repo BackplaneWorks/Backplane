@@ -333,6 +333,68 @@ fn entries_response_preserves_wire_bytes_and_reuses_buffers() {
     let other = ask(&mut a, 4, "message.send", json!({"thread":"t1","text":"look","clientId":"once-1"})).await;
     assert_eq!(other["result"]["entry"]["text"], "look", "{other}");
 }
+/// How often the log has the message `id` of `thread`.
+fn posts(hub: &Hub, thread: &str, id: &str) -> usize { hub.store.all().iter().filter(|l| serde_json::from_str::<Value>(l).is_ok_and(|v| v["$"] == "MessagePosted" && v["thread"] == thread && v["msg"] == id)).count() }
+/// The hub was restarted: only what is on disk is known.
+fn restarted(hub: &Hub) { forget_sent(hub); posted::forget(hub) }
+/// 200 newer rows that name the ids too, in two threads.
+async fn newer(hub: &Arc<Hub>, n: usize) { for i in 0..200 { hub.commit(&json!({"$":"MessagePosted","thread":if i % 4 == 0 { "t1" } else { "t2" },"msg":format!("row{n}-{i}"),"role":"assistant","text":"far-1 far-2","at":1700000400 + i})).await.unwrap(); } }
+
+/// The answer was lost and the thread went on for long: a second try is the message the thread has (posted.rs), without reading the thread however far
+/// back it is, also after a restart, and with one copy of its picture. The id is another message in another thread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_second_try_after_many_rows_is_the_message_already_there() {
+    use base64::Engine;
+    let (hub, port) = up("sent-again").await; let mut a = open(port, "&enc=json").await; next(&mut a).await;
+    let data = base64::engine::general_purpose::STANDARD.encode([0x89u8, b'P', b'N', b'G', 13, 10, 26, 10, 1, 2]);
+    let photo = json!({"thread":"t2","text":"look","clientId":"far-1","attachments":[{"name":"p.png","mime":"image/png","data":data}]});
+    let text = json!({"thread":"t2","text":"words","clientId":"far-2"});
+    let first = [ask(&mut a, 1, "message.send", photo.clone()).await, ask(&mut a, 2, "message.send", text.clone()).await];
+    for round in 0..3u64 {
+        newer(&hub, round as usize).await; if round == 0 { forget_sent(&hub) } else { restarted(&hub) }
+        let read = hub.store.range_lines(); assert!(posted::find(&hub, "t2", "far-1").await.is_some()); assert!(hub.store.range_lines() - read < 20, "one line, not the thread (the hub's own work may read a few beside it)");
+        for (i, p) in [&photo, &text].into_iter().enumerate() {
+            let z = ask(&mut a, 10 + round * 2 + i as u64, "message.send", p.clone()).await;
+            for k in ["id", "clientId", "kind", "text", "attachments"] { assert_eq!(z["result"]["entry"][k], first[i]["result"]["entry"][k], "{k}: {z}") }
+        }
+    }
+    assert_eq!((posts(&hub, "t2", "far-1"), posts(&hub, "t2", "far-2")), (1, 1));
+    assert_eq!(std::fs::read_dir(hub.cfg.home.join("attachments/t2")).unwrap().count(), 1, "one copy of the picture");
+    let other = ask(&mut a, 30, "message.send", json!({"thread":"t1","text":"other","clientId":"far-1"})).await;
+    assert_eq!((other["result"]["entry"]["text"].as_str(), posts(&hub, "t1", "far-1")), (Some("other"), 1), "{other}");
+}
+/// Killed after the note: before the post the message is posted now, after it it is found; each stands once, also when asked a third time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_hub_killed_around_the_post_has_the_message_once() {
+    let (hub, port) = up("sent-killed").await; let mut a = open(port, "&enc=json").await; next(&mut a).await;
+    posted::note(&hub, "t2", "far-1").await; posted::note(&hub, "t2", "far-2").await;
+    hub.commit(&json!({"$":"MessagePosted","thread":"t2","msg":"far-2","role":"user","text":"words","at":1700000300})).await.unwrap();
+    assert_eq!((posts(&hub, "t2", "far-1"), posts(&hub, "t2", "far-2")), (0, 1));
+    for round in 0..2u64 {
+        restarted(&hub); newer(&hub, round as usize).await;
+        for (i, id) in ["far-1", "far-2"].into_iter().enumerate() {
+            let z = ask(&mut a, 1 + round * 2 + i as u64, "message.send", json!({"thread":"t2","text":"words","clientId":id})).await;
+            assert_eq!((z["result"]["entry"]["id"].as_str(), z["result"]["entry"]["text"].as_str()), (Some(id), Some("words")), "{z}");
+            assert_eq!(posts(&hub, "t2", id), 1, "{id}, round {round}");
+        }
+    }
+}
+/// A message the person removed is not posted again by a late second try.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_removed_message_does_not_come_back_by_a_second_try() {
+    let (hub, port) = up("sent-removed").await; let mut a = open(port, "&enc=json").await; next(&mut a).await;
+    let p = json!({"thread":"t2","text":"words","clientId":"far-1"}); ask(&mut a, 1, "message.send", p.clone()).await;
+    hub.commit(&json!({"$":"MessageDeleted","thread":"t2","msg":"far-1","role":"user","at":1700000300})).await.unwrap(); restarted(&hub);
+    let z = ask(&mut a, 2, "message.send", p).await; assert_eq!(z["ok"], true, "{z}");
+    assert_eq!(posts(&hub, "t2", "far-1"), 1); assert!(hub.tail("t2", 128).await.iter().all(|r| r.id != "far-1"));
+}
+/// Two second tries at the same moment, on two lines, for a message noted and never posted, and for one that is there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn two_second_tries_at_once_are_one_message() {
+    let (hub, port) = up("sent-both").await; let mut a = open(port, "&enc=json").await; next(&mut a).await; let mut b = open(port, "&enc=json").await; next(&mut b).await;
+    posted::note(&hub, "t2", "far-1").await; ask(&mut a, 1, "message.send", json!({"thread":"t2","text":"words","clientId":"far-2"})).await; newer(&hub, 0).await;
+    for (n, id) in [(2, "far-1"), (3, "far-2")] {
+        restarted(&hub); let p = json!({"thread":"t2","text":"words","clientId":id});
+        let (x, y) = tokio::join!(ask(&mut a, n, "message.send", p.clone()), ask(&mut b, n, "message.send", p));
+        assert_eq!((x["result"]["entry"]["id"].as_str(), y["result"]["entry"]["id"].as_str(), posts(&hub, "t2", id)), (Some(id), Some(id), 1), "{x} {y}");
+    }
+}
 /// Feature `attachPictures`: a picture that went up through /attach before its message is, to the agent and to every reader, the picture a message carries.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_picture_sent_up_before_its_message_is_the_same_to_the_agent() {
     use base64::Engine; use tokio::io::{AsyncReadExt, AsyncWriteExt}; use crate::agents::inputs;

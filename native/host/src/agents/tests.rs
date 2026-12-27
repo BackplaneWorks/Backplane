@@ -118,6 +118,23 @@ fn shape(ev: &[Value]) -> Vec<String> { ev.iter().map(norm).collect() }
     ag.shutdown();
 }
 
+/// A phone's message for a thread of this hub that another hub passes on, and passes on again long after (data/posted.rs): one message, one turn.
+#[tokio::test(flavor = "multi_thread")] async fn a_second_try_from_another_hub_starts_no_second_turn() {
+    let sd = dir("again-bin"); fast_standin(&sd, 2);
+    let (hub, ag, _h, _w) = start("again", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await;
+    let far = Caller { gen: "far".into(), client: 1 }; let p = json!({"thread":T1,"text":"zqshort once","msg":"far-1"});
+    let from = len(&hub).await; let h = hub.rpc_for("turn.start").unwrap();
+    let r = h.call(&hub, &far, &json!(7), "turn.start", &p).await.remove(0); assert_eq!(r["ok"], true, "{r}");
+    until(&hub, from, 30, |ev| ev.iter().any(|e| turn_is(e, "completed"))).await;
+    for i in 0..200 { hub.commit(&json!({"$":"MessagePosted","thread":T1,"msg":format!("row{i}"),"role":"assistant","text":"x","at":1700000401 + i})).await.unwrap(); }
+    ag.shutdown(); crate::data::posted::forget(&hub); // (the thread's agent has its own memory of the newest ids: a hub started again has not)
+    let ag = Agents::start_with(hub.clone(), Cli::standin(&sd)).await.unwrap();
+    ag.turn_start(&far, T1, &p).await.unwrap();
+    let ev = log_from(&hub, from).await; assert_eq!(ev.iter().filter(|e| is(e, "MessagePosted") && e["msg"] == "far-1").count(), 1);
+    assert_eq!(ag.stats.procs_spawned.load(Relaxed), 0);
+    ag.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")] async fn queued_messages_go_straight_to_the_process_and_each_marks_the_turn_running() {
     let sd = dir("q-bin"); perf_standin(&sd, 2);
     let (hub, ag, _h, _w) = start("q", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await;
