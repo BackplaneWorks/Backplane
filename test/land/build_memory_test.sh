@@ -7,7 +7,7 @@ set -eu
 S=$(cd "${BQ_SCRIPTS:-$(dirname "$0")/../../scripts}" && pwd); . "$S/lib-buildslot.sh"
 [ -r /proc/locks ] || { echo "build_memory_test: only on Linux"; exit 0; }
 root=$(mktemp -d "$BP_TMP/mem.XXXXXX"); pids=(); trap 'rm -rf "$root"' EXIT
-unset BQ_FAIR BQ_MAIN BQ_OFFLOAD BQ_OFFLOAD_AFTER BQ_WAIT_MAX BP_NO_BOAT BP_ON_BOAT BQ_JOB_MB BQ_JOB_NAME BQ_JOB_FILE BQ_JOB_ID BQ_FILE_MB BQ_PASS_SECS
+unset BQ_FAIR BQ_MAIN BQ_OFFLOAD BQ_OFFLOAD_AFTER BQ_WAIT_MAX BP_NO_BOAT BP_ON_BOAT BQ_JOB_MB BQ_JOB_NAME BQ_JOB_FILE BQ_JOB_ID BQ_FILE_MB
 export BQ_NO_SCOPE=1 GPUI_DEV_DIR=$root/dev BUILD_SLOTS=2 BQ_FIT_MB=24342 BQ_SLICE_DIR=$root/noslice
 cat > "$root/q" <<'Q'
 #!/bin/bash
@@ -29,7 +29,12 @@ at_once() { local i; for i in 1 2 3 4; do q "j$i" 13000 0.5; done; for i in 1 2 
   [ "$(sed 's/[0-9]//' "$d/order" | uniq -d)" = "" ] || fail "two at once: $(got)"; }
 alone() { q a 40000 0.1; await -a; is "+a -a"; }      # with nothing beside it, whatever it says
 small_first() { q a 13000 4; await +a; q b 13000 0.1; sleep 1.5; q c 3000 0.1; await -b; is "+a +c -c -a +b -b"; }
-not_for_ever() { q a 13000 5; await +a; q b 13000 1 BQ_PASS_SECS=2; sleep 3; q c 3000 0.1 BQ_PASS_SECS=2; await -c; case "$(got)" in "+a -a +b "*) ;; *) fail "still passed: $(got)";; esac; }
+# a later job goes only when it fits beside the first as well, so the first starts when `a` ends though the later one still runs
+first_on_time() { q a 13000 4; await +a; q b 13000 0.1; sleep 1.5; q c 3000 9; await -b; is "+a +c -a +b -b"; await -c; [ ! -e "$d/passed" ] || fail "passed is left behind"; }
+beside_first() { q a 6000 4; await +a; q b 19000 0.1; sleep 1; q c 4000 0.1; q e 1000 0.1; await -c; is "+a +e -e -a +b -b +c -c"; }   # c fits beside a, not beside b
+long_wait() { q a 13000 3; await +a; sleep 9 & pids+=($!); echo 13000 > "$d/line.$(($(bq_now) - 1200000000000)).$!.$(bq_start $!)"; q c 3000 0.1; await -c; is "+a +c -c"; }   # the first came 20 minutes ago
+one_passer() { q a 13000 9 BUILD_SLOTS=3; await +a; q b 13000 0.1 BUILD_SLOTS=3; sleep 1; q c 3000 1.5 BUILD_SLOTS=3; await +c; q e 3000 0.3 BUILD_SLOTS=3; sleep 0.3; q f 3000 0.3 BUILD_SLOTS=3
+  await -b; is "+a +c -c +e -e +f -f -a +b -b"; }     # the oldest of those that may, and never two at a time, though a third slot is free
 main_first() { q a 13000 3; await +a; q main 16000 0.5 BQ_MAIN=1; sleep 0.7; q c 13000 0.1; q e 3000 0.1; await -c; await -e
   case "$(got)" in "+a -a +main "*) ;; *) fail "not main after a: $(got)";; esac; case "$(got)" in *"+main -main"*|*"+main +e"*) ;; *) fail "beside main: $(got)";; esac; }
 # a job of an older worktree says no weight: its command line does (where /proc/locks names no holders it counts as the heaviest: `unknown`)
@@ -61,7 +66,7 @@ weights() { local w=/r/.backplane/worktrees/w
   local big small bw_fit=24342 bw_n=1 bw_used; for big in $BQ_MB_HUB_TEST $BQ_MB_HUB $BQ_MB_FULL; do bw_used=$big
     for small in $BQ_MB_HUB_CHECK $BQ_MB_VIEWER $BQ_MB_WINDOW; do bq_fits "$small" || fail "$small does not fit beside $big"; done
     for small in $BQ_MB_HUB_TEST $BQ_MB_HUB $BQ_MB_HUB_CHECK_ALL $BQ_MB_FULL; do ! bq_fits "$small" || fail "$small fits beside $big"; done; done; }
-all="heavy together at_once alone small_first not_for_ever main_first older unknown stuck tests_run weights"; run=(${*:-$all}); jobs=(); bad=0
+all="heavy together at_once alone small_first first_on_time beside_first long_wait one_passer main_first older unknown stuck tests_run weights"; run=(${*:-$all}); jobs=(); bad=0
 for c in "${run[@]}"; do ( trap 'for p in ${pids[@]+"${pids[@]}"}; do kill "$p" 2> /dev/null || :; done' EXIT; pids=(); new "$c"; "$c" ) & jobs+=($!); done
 for i in "${!run[@]}"; do if wait "${jobs[$i]}"; then echo "build_memory: ${run[$i]} ok"; else echo "build_memory: ${run[$i]} FAILED"; bad=1; fi; done
 [ "$bad" = 0 ] && echo "build_memory_test: all passed"; exit "$bad"
