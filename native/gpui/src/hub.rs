@@ -224,6 +224,8 @@ impl View {
         view_id:String::new(),revision:0,next:(1_u64<<47)+millis(),pending:HashMap::new(),outgoing:HashMap::new(),rpc_names:BTreeMap::new(),dirty:false,controls:HashMap::new(),sent:BTreeMap::new(),paging:None,want_pages:VecDeque::new(),older_on:false,older_reqs:Default::default(),send_reqs:Default::default(),draft_reqs:Default::default(),as_drawn:Default::default(),greeted:None,follow:Follow::default(),ends:Default::default(),files:None,req_draft:BTreeMap::new(),offered:BTreeMap::new(),bases:delta::Bases::default()}}
     /// What the window sent and no hub gets any more, because the connection moves. Files that went with a message still did: they are not above that hub's boxes.
     fn dropped(&mut self,queued:&mut VecDeque<Command>) {for c in queued.drain(..) {if let Command::Went(paths)=c {self.ends.went(&paths);}}}
+    /// `left`, kept for the hub at `hub` when this is its view: a third hub picked during a move finds the address of the second already, with the first one's view.
+    fn leave(&self,hub:&str,saved:&mut HashMap<String,Value>) {if !hub.is_empty()&&self.hub==crate::pairing::http_of(hub) {saved.insert(hub.into(),self.left());}}
     /// Where this hub is left: what the view shows, and the files that wait above a box (they are on that hub; its texts are in the window's drafts).
     fn left(&self)->Value {
         let waits=|k:&str|k.starts_with("@att:")||k.starts_with("@reply");
@@ -1045,6 +1047,15 @@ impl View {
             assert_eq!(pictures[2], Value::Null, "listed: the hub's word counts again"); // i18n-ok: test
         });
     }
+    /// A move from A to B is on, and the person picks C: what waits on A is not kept as B's.
+    #[test] fn a_hub_picked_during_a_move_leaves_nothing_of_the_first_with_the_second() {
+        let mut cfg = test_config(); cfg.hub = "ws://10.0.0.1:3799".into(); let mut a = View::fresh(&cfg);
+        a.session["drafts"]["@att:ta"] = json!("/a.png");
+        let b = json!({"target": {"kind": "thread", "id": "tb"}}); let mut saved: HashMap<String, Value> = [("ws://10.0.0.2:3799".to_string(), b.clone())].into();
+        a.leave("ws://10.0.0.2:3799", &mut saved); a.leave("", &mut saved);
+        assert_eq!((saved.len(), &saved["ws://10.0.0.2:3799"]), (1, &b));
+        a.leave("ws://10.0.0.1:3799", &mut saved); assert_eq!(saved["ws://10.0.0.1:3799"], a.left());
+    }
     /// Two windows on one home: a picture stands above the box of the one it was put in, and the other's list, empty or not, leaves it on the disk.
     #[test] fn a_second_window_neither_draws_nor_drops_what_waits_in_the_first() {
         use crate::screens::waiting_files as files;
@@ -1495,7 +1506,7 @@ pub fn connect(mut config:Config)->(Sender<Command>,async_channel::Receiver<Even
             let mut cfg=config.clone();let mut on_home:Option<String>=None;let mut down:Option<tokio::time::Instant>=None;
             let apply_switch=|config:&mut Config,cfg:&mut Config,view:&mut View,on_home:&mut Option<String>,down:&mut Option<tokio::time::Instant>,waits:&mut crate::reconnect::Waits,saved_targets:&mut HashMap<String,Value>,queued:&mut VecDeque<Command>,ws:String,token_file:PathBuf,paired:bool|{
                 view.dropped(queued);
-                if !cfg.hub.is_empty() { saved_targets.insert(cfg.hub.clone(), view.left()); }
+                view.leave(&cfg.hub,saved_targets);
                 config.hub=ws;config.token_file=token_file;config.paired=paired;config.unpaired=false;config.pending=false;
                 *cfg=config.clone();*on_home=None;*down=None;waits.reset();
                 *view=View::fresh(cfg);
