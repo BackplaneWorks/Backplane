@@ -1822,7 +1822,7 @@ object DataClient {
     private fun keepWait(box: String, w: StartWait?) { setDraft(BoxDraft.waitKey(box), w?.encode() ?: ""); if (w == null) waitPics.remove(box); waitMoved++ }
     private fun pairingMark(): String = java.security.MessageDigest.getInstance("SHA-256").digest((link?.let { Pairing.token(it) } ?: "").toByteArray()).take(8).joinToString("") { "%02x".format(it) }
     /** the Start kept for this box goes by itself; false: there is none, or its page asks */
-    fun goesByItself(box: String): Boolean = waiting(box)?.let { it.goes(System.currentTimeMillis(), pairingMark(), waitPictures(box).map { p -> p.size }, once = conn != Conn.ONLINE || (has("startOnce") && '~' !in it.project)) } == true // (~: made on another machine, whose version this hub does not say)
+    fun goesByItself(box: String): Boolean = waiting(box)?.goes(System.currentTimeMillis(), pairingMark(), waitPictures(box).map { it.size }, once = conn != Conn.ONLINE || has("startOnce")) == true
     /** The person takes a waiting Start back (Edit, or any change). One on its way is answered; it does not go again. */
     fun takeBack(box: String) { if (waiting(box) != null) keepWait(box, null) }
     fun startSeen(box: String): StartEnd? = startEnd?.takeIf { it.box == box }?.also { startEnd = null }

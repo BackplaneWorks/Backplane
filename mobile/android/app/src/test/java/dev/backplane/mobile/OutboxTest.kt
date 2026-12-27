@@ -101,6 +101,8 @@ class OutboxTest {
         assertFalse(pressed.at(1_000_000, pics = emptyList())) // the app was started anew: its pictures are gone, and it never goes without them
         val left = pressed.copy(left = true)
         assertTrue(left.at(1_000_000)); assertFalse(left.at(1_000_000, once = false)); assertTrue(pressed.at(1_000_000, once = false)) // an older hub could make a second thread
+        assertFalse(left.copy(project = "m1~p1").at(1_000_000)) // a linked machine could too: this hub's word is not its word
+        assertTrue(pressed.copy(project = "m1~p1").at(1_000_000)) // it never left the phone
     }
     @Test fun aWaitingStartIsKeptAmongTheDrafts() {
         assertEquals(pressed, StartWait.decode(pressed.encode())); assertEquals(null, StartWait.decode("")); assertEquals(null, StartWait.decode("{broken"))
