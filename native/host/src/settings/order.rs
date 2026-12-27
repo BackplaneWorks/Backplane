@@ -964,5 +964,13 @@ mod tests {
             assert!(crate::agents::world::never_auto_approve(t), "{t} must never auto-approve");
         }
         assert!(!crate::agents::world::never_auto_approve("order_review"));
+
+        // Verify World tracks all three order.lock key forms across SettingSet replay
+        let mut w = crate::agents::world::World::default();
+        for k in [LOCK_KEY.to_string(), project_lock_key("p1"), thread_lock_key("t1")] {
+            w.apply(&json!({"$": "SettingSet", "key": k, "value": "on", "at": 1}).to_string());
+            assert_eq!(w.setting(&k), "on", "World must retain {k}");
+        }
+        assert!(is_locked_with(|k| w.setting(k).to_string(), "t1", "p1", ""));
     }
 }
