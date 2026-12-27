@@ -149,7 +149,7 @@ bq_ahead() {
 bq_now() { local t; t=$(date +%s%N); case "$t" in *[!0-9]*) t=$(date +%s)000000000;; esac; echo "$t"; }   # (a date without %N)
 bq_slot_busy() { [ -e "$1" ] && ! flock -n "$1" true 2>/dev/null; }
 bq_run() { local cb=$1 d=${BUILD_LOCK_DIR:-$HOME/.cache/backplane-build.locks} i n mslot rc waited=0 tick=0 fair=${BQ_FAIR:-1} said=-60 me= t= bt= lt= local_ok=1 boat_ok= paused= mine offload_after REPLY
-  local bw_fit= bw_mb= bw_name= bw_id= bw_n=0 bw_used=0 bw_names= bw_ids= bw_over= bw_was= bw_said= short= pass=; shift; mkdir -p "$d"; bq_scope; bq_mem_init "$@"
+  local bw_fit= bw_mb= bw_name= bw_id= bw_n=0 bw_used=0 bw_names= bw_ids= bw_out= bw_told= bw_over= bw_was= bw_said= short= pass=; shift; mkdir -p "$d"; bq_scope; bq_mem_init "$@"
   [ "$fair" != 0 ] && [ -z "${BQ_MAIN:-}" ] || fair=
   [ "$(bq_slots)" != 0 ] || [ -n "${BQ_MAIN:-}" ] || local_ok=
   local run=("$@")
@@ -193,6 +193,7 @@ bq_run() { local cb=$1 d=${BUILD_LOCK_DIR:-$HOME/.cache/backplane-build.locks} i
           [ -n "$mslot" ] && break
           if [ "$waited" = 0 ]; then waited=1; [ -n "$cb" ] && "$cb" "$n"; [ -z "$short" ] || echo "cargo-q: $short: waiting (nothing else starts before main)" >&2; fi
           [ -z "$bw_fit" ] || [ $((tick % 10)) != 0 ] || bq_stuck "$d"
+          bq_outside
           if [ -n "${BQ_WAIT_MAX:-}" ] && [ "$tick" -ge "$BQ_WAIT_MAX" ]; then exec 8>&-; echo "cargo-q: no build slot for ${BQ_WAIT_MAX}s ($n shared builds running under main): giving up" >&2; return 75; fi
           tick=$((tick + 1)); sleep 1
         done
@@ -246,6 +247,7 @@ bq_run() { local cb=$1 d=${BUILD_LOCK_DIR:-$HOME/.cache/backplane-build.locks} i
       echo "cargo-q: no local build slot, and the build boxes are paused ($(bq_why)): waiting for the pause to end" >&2; fi
     if [ -n "$t" ] && [ -n "$local_ok$bt" ] && [ $((tick - said)) -ge 60 ]; then said=$tick; echo "cargo-q: waiting for $(bq_places) ($((tick / 60)) min so far)${short:+; $short}" >&2; fi
     [ -z "$bw_fit" ] || [ $((tick % 10)) != 0 ] || bq_stuck "$d"
+    bq_outside
     # BQ_WAIT_MAX (seconds; the merge gate sets it): a wait that long ends with a line instead of waiting for good
     if [ -n "${BQ_WAIT_MAX:-}" ] && [ "$tick" -ge "$BQ_WAIT_MAX" ]; then
       echo "cargo-q: no build slot for ${BQ_WAIT_MAX}s ($([ -z "$t" ] || [ -z "$local_ok$bt" ] || echo "waiting for $(bq_places); ")$(bq_slots) here$(if [ -z "${BQ_OFFLOAD:-}" ]; then echo ', Boat not usable for this command'; elif bo_paused; then echo ", and the build boxes are paused: $(bq_why)"; else echo ', and no Boat box free'; fi)${short:+; $short}): giving up" >&2; bq_untake; return 75; fi
