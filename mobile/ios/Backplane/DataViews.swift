@@ -1397,6 +1397,8 @@ struct DataNewThreadSheet: View {
     let started: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
+    // the words are on disk as they are typed, as a thread's draft: Cancel and an app the system ended keep them, until the thread exists
+    @State private var box = ""
     @State private var error = ""
     @State private var busy = false
     @State private var choice = DNewThreadChoice()
@@ -1438,7 +1440,9 @@ struct DataNewThreadSheet: View {
                     .confirmationDialog(owner?.title ?? "", isPresented: $pickRun) { ForEach(owner?.newOn ?? [], id: \.value) { n in Button(streamed(n.displayLabel)) { target = n.value } } }
             }
             ZStack(alignment: .topLeading) {
-                TextEditor(text: $text).dmono(13).scrollContentBackground(.hidden).padding(6).focused($typing).onAppear { typing = true }.accessibilityIdentifier("data.thread.new.text")
+                TextEditor(text: $text).dmono(13).scrollContentBackground(.hidden).padding(6).focused($typing)
+                    .onAppear { if box.isEmpty { box = client.box("new/" + project); text = client.drafts[box] ?? "" }; typing = true }
+                    .onChange(of: text) { old, t in client.typedNew(box, old, t, busy: busy) }.accessibilityIdentifier("data.thread.new.text")
                 if text.isEmpty { Text(Tr.t("What should it do?")).dmono(13).foregroundStyle(BackplaneDesign.faint).padding(.horizontal, 11).padding(.vertical, 14).allowsHitTesting(false) }
             }.frame(minHeight: 120).dbox(BackplaneDesign.accent)
             if !error.isEmpty { Text(Tr.t(error)).dmono(12).foregroundStyle(BackplaneDesign.bad) }
@@ -1509,12 +1513,14 @@ struct DataNewThreadSheet: View {
     }
     private func start() async {
         busy = true; defer { busy = false }
+        let text = text
         do {
             if pendingVideos.isEmpty {
-                let t = try await client.createThread(project: runTo, text: text, choice: choice, images: pending)
+                let t = try await client.createThread(project: runTo, text: text, choice: choice, images: pending, box: box)
+                client.boxSent(box, text)
                 dismiss(); started(t.id)
             } else {
-                let t = try await client.createThread(project: runTo, text: "", choice: choice, images: [])
+                let t = try await client.createThread(project: runTo, text: "", choice: choice, images: [], box: box)
                 var uploaded: [DAttachedFile] = []
                 for u in pendingVideos {
                     defer { try? FileManager.default.removeItem(at: u) }
@@ -1522,6 +1528,7 @@ struct DataNewThreadSheet: View {
                 }
                 pendingVideos = []
                 client.send(t.id, text, images: pending, files: uploaded)
+                client.boxSent(box, text)
                 dismiss(); started(t.id)
             }
         } catch { self.error = error.localizedDescription }
@@ -4364,6 +4371,7 @@ struct DataImprovementsView: View {
     let client: DataClient
     @Environment(\.openURL) private var openURL
     @State private var text = ""
+    @State private var box = "" // kept on disk as a new thread's text is
     @State private var project = ""
     @State private var sent = ""
     // where it goes: the hub searches every machine's projects and says the last one chosen (improvements.projects); a pick is remembered there
@@ -4375,6 +4383,8 @@ struct DataImprovementsView: View {
             VStack(alignment: .leading, spacing: 12) {
                 DHeading(text: Tr.t("What would you like to improve?"))
                 TextEditor(text: $text).dmono(13).scrollContentBackground(.hidden).padding(6).frame(minHeight: 140).dbox(BackplaneDesign.accent).accessibilityIdentifier("improvements.text")
+                    .onAppear { if box.isEmpty { box = client.box("improve"); text = client.drafts[box] ?? "" } }
+                    .onChange(of: text) { _, t in client.putDraft(box, t) }
                 Text(Tr.t("A public GitHub issue draft on BackplaneWorks/Backplane opens in your browser, filled with this text. You review it and press Submit there; nothing is sent from here. Do not include private information.")).dmono(11).foregroundStyle(BackplaneDesign.dim)
                 Button(Tr.t("Open a GitHub issue draft")) { openURL(issueURL) }.buttonStyle(DButton())
                     .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty).accessibilityIdentifier("improvements.github")
@@ -4391,7 +4401,7 @@ struct DataImprovementsView: View {
                     }
                     Button(Tr.t("Send to an agent thread")) {
                         let p = project
-                        Task { if (try? await client.createThread(project: p, text: "Improvement idea for this app:\n\n" + text)) != nil { sent = "Thread started in Threads."; text = "" } }
+                        Task { if (try? await client.createThread(project: p, text: "Improvement idea for this app:\n\n" + text)) != nil { sent = "Thread started in Threads."; text = ""; client.putDraft(box, "") } }
                     }
                     .buttonStyle(DButton(primary: true))
                     .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || client.conn != .online || project.isEmpty).accessibilityIdentifier("improvements.thread")

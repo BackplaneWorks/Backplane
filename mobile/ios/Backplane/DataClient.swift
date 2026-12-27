@@ -536,6 +536,7 @@ final class DataClient {
     func forgetHub(_ key: String) {
         let current = Pairing.key(link ?? "") == key
         uploads.forget(key); sentPhotos.forget(key)
+        for b in BoxDraft.of(key, drafts.keys) { putDraft(b, "") }
         try? FileManager.default.removeItem(at: Self.outboxURL(key))
         try? FileManager.default.removeItem(at: Self.cacheURL(for: key))
         if shellOwed == key { shellOwed = nil } // or leaving it, below, would write it back
@@ -2317,14 +2318,23 @@ final class DataClient {
         await loadSections()
         return r.project
     }
+    /// Boxes whose Start is on its way, also when their sheet was closed.
+    @ObservationIgnored private var starting: Set<String> = []
     /// `images`: the pictures of the first message (New thread's Attach and Draw), sent with it as a reply's are (`attachments`).
-    func createThread(project: String, text: String, choice: DNewThreadChoice = DNewThreadChoice(), images: [Data] = []) async throws -> DThread {
-        var p: [String: Any] = ["project": project, "clientId": UUID().uuidString, "permission": "ask"]
+    func createThread(project: String, text: String, choice: DNewThreadChoice = DNewThreadChoice(), images: [Data] = [], box: String = "") async throws -> DThread {
+        let (id, samePics) = box.isEmpty ? (UUID().uuidString, true) : BoxDraft.start(box, pics: images.map(\.count), get: { drafts[$0] }, put: { putDraft($0, $1) }, fresh: { UUID().uuidString })
+        var p: [String: Any] = ["project": project, "clientId": id, "permission": "ask"]
         for (k, v) in choice.params where (v as? String)?.isEmpty == false { p[k] = v }
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines); if !t.isEmpty { p["text"] = t }
         if !images.isEmpty { p["attachments"] = Self.attachmentsParam(images) }
+        if !box.isEmpty { starting.insert(box) }; defer { starting.remove(box) }
         let r: DThreadReply = try await call("thread.create", p)
         upsert(r.thread)
+        if let first = r.text { // made at an earlier Start whose answer was lost: what was changed since is not in it, so it waits in the thread's composer
+            let mine = BoxDraft.left(text, first: first)
+            if let mine { backToDraft(r.thread.id, mine) }
+            if mine != nil || !samePics, !images.isEmpty { pendingImages[r.thread.id, default: []] += images }
+        }
         return r.thread
     }
     /// A clone.* answer that is a job (start, status, cancel, retry): kept as the pushes are, so a push and an answer land in one place.
@@ -2339,6 +2349,15 @@ final class DataClient {
         voice.typed(tid, old: drafts[tid] ?? "", new: text)
         putDraft(tid, text)
     }
+    /// The draft key of a text field that belongs to no thread (a new thread's text): this computer's, so another one never shows it.
+    func box(_ what: String) -> String { BoxDraft.key(hubKey, what) }
+    /// Typed in New thread; `busy`: the sheet itself is starting one.
+    func typedNew(_ box: String, _ old: String, _ new: String, busy: Bool) {
+        if BoxDraft.emptied(old, new, starting: busy || starting.contains(box)), drafts[BoxDraft.idKey(box)] != nil { putDraft(BoxDraft.idKey(box), "") }
+        putDraft(box, new)
+    }
+    /// A sent box is emptied, unless the person wrote on meanwhile; the next Start is a new one.
+    func boxSent(_ box: String, _ text: String) { if drafts[BoxDraft.idKey(box)] != nil { putDraft(BoxDraft.idKey(box), "") }; if drafts[box] == text { putDraft(box, "") } }
     /// A draft the hub's dictation wrote (the mark was already placed by it).
     func putDraft(_ tid: String, _ text: String) {
         drafts[tid] = text.isEmpty ? nil : text

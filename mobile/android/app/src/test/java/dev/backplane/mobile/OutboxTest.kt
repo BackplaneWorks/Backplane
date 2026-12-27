@@ -53,4 +53,34 @@ class OutboxTest {
         assertTrue(first, first.contains("\"clientId\":\"c1\""))
         repeat(3) { o = Outbox.decode(o.encode()).push("h", "t", "a", "c1"); assertEquals(1, o.items.size); assertEquals(first, o.next("h")!!.request().toString()) }
     }
+
+    @Test fun aNewThreadsTextBelongsToOneComputer() {
+        val a = BoxDraft.key("desk:3797", "new/p1"); val b = BoxDraft.key("desk:37970", "new/p1"); val room = BoxDraft.key("desk:3797", "room/r1")
+        assertEquals(3, setOf(a, b, room).size)
+        // forgetting one computer takes its texts, never another's and never a thread's draft
+        assertEquals(listOf(a, room), BoxDraft.of("desk:3797", listOf(a, "t123", b, room)))
+    }
+
+    /** Words changed: the same id. Words taken out and others typed: another thread. */
+    @Test fun emptiedWordsAreAnotherThread() {
+        var n = 0; val disk = HashMap<String, String>(); val box = BoxDraft.key("desk:3797", "new/p1"); var text = ""
+        fun id() = BoxDraft.start(box, emptyList(), { disk[it] ?: "" }, { k, v -> disk[k] = v }) { "id${++n}" }.first
+        fun type(t: String, starting: Boolean = false) { if (BoxDraft.emptied(text, t, starting)) disk.remove(BoxDraft.idKey(box)); text = t }
+        type("words"); assertEquals("id1", id()); type("other words"); assertEquals("id1", id())
+        type("", starting = true); type("new"); assertEquals("id1", id()) // a Start on its way: its answer decides
+        type(""); type("new words"); assertEquals("id2", id())
+        text = ""; type(""); assertEquals("id2", id()) // empty from the beginning: pictures or a video only
+    }
+
+    @Test fun startAgainNamesTheSameThread() {
+        var n = 0; val disk = HashMap<String, String>(); val box = BoxDraft.key("desk:3797", "new/p1")
+        fun id(d: HashMap<String, String>) = BoxDraft.start(box, listOf(10, 20), { d[it] ?: "" }, { k, v -> d[k] = v }) { "id${++n}" }.first
+        assertEquals("id1", id(disk)); disk[box] = "other words"; assertEquals("id1", id(disk))
+        assertEquals("id1", id(HashMap(disk))) // an app started anew reads what is on disk
+        assertEquals("id1" to true, BoxDraft.start(box, listOf(10, 20), { disk[it] ?: "" }, { _, _ -> }) { "" }); assertEquals("id1" to false, BoxDraft.start(box, emptyList(), { disk[it] ?: "" }, { _, _ -> }) { "" })
+        assertEquals(listOf(BoxDraft.idKey(box)), BoxDraft.of("desk:3797", listOf(BoxDraft.idKey(box), "t1"))) // it goes with its computer
+        disk.remove(BoxDraft.idKey(box)); assertEquals("id2", id(disk)) // the thread was there: the next Start is another one
+        assertEquals(null, BoxDraft.left("words", null)); assertEquals(null, BoxDraft.left(" words\n", "words")); assertEquals(null, BoxDraft.left("", "words"))
+        assertEquals("other words", BoxDraft.left("other words", "words")); assertEquals("words", BoxDraft.left("words", ""))
+    }
 }

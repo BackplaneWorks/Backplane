@@ -341,7 +341,8 @@ private fun SwarmBody(room: String, back: () -> Unit, openProject: (DSecRow) -> 
 @Composable
 internal fun RoomComposer(room: String, tag: String, hint: String, send: suspend (String, List<ByteArray>) -> Unit, refresh: suspend () -> Unit) = key(room) {
     val scope = rememberCoroutineScope()
-    var draft by remember { mutableStateOf("") }
+    val box = remember { DataClient.box("room/$room") }
+    var draft by remember { mutableStateOf(DataClient.draft(box)) }
     var notice by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
     var preparing by remember { mutableIntStateOf(0) }
@@ -353,7 +354,7 @@ internal fun RoomComposer(room: String, tag: String, hint: String, send: suspend
             preparing++
             job.invokeOnCompletion { scope.launch { preparing-- } }
         })
-        Box(Modifier.weight(1f)) { DField(draft, { draft = it }, hint, Modifier.testTag("$tag.composer"), 4, dcs.primary) }
+        Box(Modifier.weight(1f)) { DField(draft, { draft = it; DataClient.setDraft(box, it) }, hint, Modifier.testTag("$tag.composer"), 4, dcs.primary) }
         Spacer(Modifier.width(8.dp))
         DBtn(Msg.android_post, true, !sending && preparing == 0 && SwarmUi.canPost(draft, pending.size), Modifier.testTag("$tag.post")) {
             val text = draft
@@ -364,6 +365,7 @@ internal fun RoomComposer(room: String, tag: String, hint: String, send: suspend
                 try {
                     send(text.trim(), images)
                     if (draft == text) draft = ""
+                    DataClient.boxSent(box, text)
                     pending.removeAll(images.toSet())
                     refresh()
                 } catch (e: Exception) { notice = e.message ?: Msg.android_picture_bad }
