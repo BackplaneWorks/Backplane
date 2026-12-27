@@ -150,4 +150,9 @@ final class OutboxTests: XCTestCase {
         XCTAssertNil(BoxDraft.left("words", first: nil)); XCTAssertNil(BoxDraft.left(" words\n", first: "words")); XCTAssertNil(BoxDraft.left("", first: "words"))
         XCTAssertEqual(BoxDraft.left("other words", first: "words"), "other words"); XCTAssertEqual(BoxDraft.left("words", first: ""), "words")
     }
+
+    func testNewThreadSaysOfflineOnlyWithoutALine() {
+        XCTAssertEqual(BoxDraft.still("Offline", online: false), "Offline"); XCTAssertEqual(BoxDraft.still("Offline", online: true), "")
+        XCTAssertEqual(BoxDraft.still("The hub did not answer", online: true), "The hub did not answer") // still true with a line
+    }
 }

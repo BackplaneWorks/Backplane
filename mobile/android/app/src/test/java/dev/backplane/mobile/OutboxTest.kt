@@ -83,4 +83,8 @@ class OutboxTest {
         assertEquals(null, BoxDraft.left("words", null)); assertEquals(null, BoxDraft.left(" words\n", "words")); assertEquals(null, BoxDraft.left("", "words"))
         assertEquals("other words", BoxDraft.left("other words", "words")); assertEquals("words", BoxDraft.left("words", ""))
     }
+    @Test fun newThreadSaysOfflineOnlyWithoutALine() {
+        assertEquals("Offline", BoxDraft.still("Offline", "Offline", false)); assertEquals("", BoxDraft.still("Offline", "Offline", true))
+        assertEquals("The hub did not answer", BoxDraft.still("The hub did not answer", "Offline", true)) // still true with a line
+    }
 }

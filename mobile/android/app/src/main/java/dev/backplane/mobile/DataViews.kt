@@ -2928,6 +2928,7 @@ private fun NewThreadScreen(project: String, back: () -> Unit, created: (String)
     var picking by remember { mutableStateOf(false) }
     // a thread can start with pictures, as a reply carries them: the same Attach and Draw as a thread's composer, sent with the first message
     val pending = remember { mutableStateListOf<ByteArray>() }
+    LaunchedEffect(DataClient.conn) { err = BoxDraft.still(err, Msg.android_offline_cap, DataClient.conn == DataClient.Conn.ONLINE) }
     val owner = DataClient.projects.firstOrNull { it.id == project || it.newOn.any { n -> n.value == project } }
     val title = owner?.title ?: ""
     // where it runs (D6): the hub's choice first ("runs on desktop"); the line opens the machine picker when the project is on more than one
