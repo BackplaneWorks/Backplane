@@ -110,6 +110,12 @@ impl History {
         }
         self.forward.clear();
     }
+    /// The hub refused the place a step went to, and the screen goes on showing the one it left: the refused one is dropped, so the next press goes past it.
+    pub fn refused(&mut self) {
+        let Some(from) = self.from.take() else { return };
+        for side in [&mut self.forward, &mut self.back] { if side.last() == Some(&from) { side.pop(); self.here = Some(from); return } }
+        self.from = Some(from); // two steps in one go: as before
+    }
     /// A press of Back (or Forward): the place to open, None at that end of the history. The place left goes on the other side.
     pub fn step(&mut self, forward: bool) -> Option<Place> {
         let was = self.here.clone()?;
@@ -232,6 +238,15 @@ mod tests {
         assert_eq!(h.step(true), Some(t("b"))); h.see(t("b"));
         assert_eq!(h.step(true), Some(t("c"))); h.see(t("c"));
         assert_eq!(h.step(true), None);
+    }
+    /// Back to a thread the hub refuses: the window stays where it was, and Back goes to the place before the dead one, Forward does not.
+    #[test] fn a_step_the_hub_refuses_drops_its_place() {
+        let mut h = seen(&[t("a"), t("gone"), t("b")]);
+        assert_eq!(h.step(false), Some(t("gone")));
+        h.see(t("b")); h.refused(); h.see(t("b"));
+        assert!(!h.can(true)); assert_eq!(h.step(false), Some(t("a")));
+        h.see(t("a")); h.refused(); // a refusal of something else: nothing was on its way
+        assert_eq!(h.step(true), Some(t("b")));
     }
     /// The thread Back names was deleted: the hub shows another instead, and the dead one is not kept. (The frames between, with the dead thread
     /// selected and "Loading…" drawn, are no place at all: `place` with `hub` false, so `see` never hears of it.)
