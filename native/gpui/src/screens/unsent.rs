@@ -444,6 +444,68 @@ impl Unsent {
     }
 }
 
+#[cfg(all(test, target_os = "linux"))]
+mod silent_tests {
+    use crate::{hub::{Command, Event}, screens::unsent::{split, Unsent}, Backplane};
+    use gpui::*; use serde_json::{json, Value}; use core::prelude::v1::test;
+    #[test] fn a_message_with_a_picture_is_kept_when_the_line_goes_silent() {
+        let o = crate::screens::size_matrix::child("screens::unsent::silent_tests::sent_on_a_silent_line", &crate::tmp::dir("silent-line-home")).output().unwrap();
+        assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("ALL SAID"), "{}\n{}", o.status, String::from_utf8_lossy(&o.stderr));
+    }
+    fn picture(files: &[&str], replying: Value) -> Event {
+        let listed: Vec<Value> = files.iter().map(|p| json!({"path": p, "name": "a.png", "image": true})).collect();
+        Event::Picture(json!({"shown": {"thread": {"id": "t1", "entries": [], "attaching": listed, "replying": replying}}}), Default::default())
+    }
+    /// The hub takes every request and answers none: what was sent is on the disk, in order, and goes once each when a hub answers again.
+    #[test]
+    #[ignore = "opens a window: a_message_with_a_picture_is_kept_when_the_line_goes_silent runs it in a home of its own"]
+    fn sent_on_a_silent_line() {
+        gpui::enable_headless_windows();
+        let dir = crate::tmp::dir("silent-line"); let (token, list) = (dir.join("unused"), dir.join("unsent.json"));
+        Application::headless().run(move |cx| {
+            let window = cx.open_window(WindowOptions::default(), move |w, cx| cx.new(|cx| {
+                let mut a = crate::screens::text_bounds::test_app(w, cx, token); (a.pair, a.usable) = (None, true); a
+            })).unwrap();
+            window.update(cx, |a, _, cx| {
+                let (tx, mut rx) = tokio::sync::mpsc::channel(256); a.tx = tx;
+                a.screens.unsent = Unsent::open(list.clone()); a.screens.unsent.live = true;
+                a.status = "Connected".into(); a.selected = "t1".into();
+                let press = |a: &mut Backplane, text: &str, cx: &mut Context<Backplane>| {
+                    a.input.update(cx, |i, cx| i.set(text.into(), cx)); a.do_send(cx);
+                    assert_eq!(a.input.read(cx).content.as_str(), "", "it left the box");
+                };
+                let kept = |list: &std::path::Path| Unsent::open(list.into()).items.into_iter().map(|i| i.text).collect::<Vec<_>>();
+                a.receive(picture(&["/a.png"], Value::Null), cx);
+                press(a, "look", cx);
+                assert_eq!(kept(&list), ["look\n\n[attachment: /a.png]"], "words and picture are on the disk at the press");
+                assert_eq!(a.data["thread"]["attaching"], json!([]), "the picture went with it");
+                a.receive(picture(&["/a.png"], Value::Null), cx); // an answer from before the press still lists it
+                press(a, "and this", cx);
+                a.receive(picture(&["/b.png", "/c.png"], json!({"id": "m7", "text": "one", "full": "one\ntwo"})), cx);
+                press(a, "", cx);
+                a.receive(picture(&[], json!({"id": "m7", "text": "one", "full": "one\ntwo"})), cx);
+                press(a, "last", cx);
+                let all = ["look\n\n[attachment: /a.png]", "and this",
+                    "<in_reply_to msg=m7 chars=7>\none\ntwo\n</in_reply_to>\n\n[attachment: /b.png]\n[attachment: /c.png]", "last"];
+                assert_eq!(kept(&list), all);
+                let rows: Vec<String> = a.data["thread"]["entries"].as_array().unwrap().iter().filter(|e| e["kind"] == "user").map(|e| e["localState"].as_str().unwrap_or("").into()).collect();
+                assert_eq!(rows, ["sending", "queued", "queued", "queued"], "all four are shown as waiting");
+                // the window finds out: nothing is lost, nothing is back in the box
+                a.receive(Event::Error("gone".into()), cx);
+                assert_eq!(a.input.read(cx).content.as_str(), ""); assert_eq!(kept(&list), all);
+                // a restart, and a hub that answers: each once, in order
+                let (mut again, mut went) = (Unsent::open(list.clone()), vec![]);
+                while let Some(i) = again.next() { went.push(split(&i.text).0.to_string()); again.answered(&i.msg, true, ""); }
+                assert_eq!(went.len(), 4); assert_eq!((went[0].as_str(), went[1].as_str(), went[3].as_str()), ("look", "and this", "last"));
+                let (mut asked, mut composed) = (0, 0);
+                while let Ok(c) = rx.try_recv() { match c { Command::Ask(m, ..) if m == "turn.start" => asked += 1, Command::Send(_) => composed += 1, _ => {} } }
+                assert_eq!((asked, composed), (1, 0), "one is on its way, and none waits for the hub to put it together");
+            }).unwrap();
+            println!("ALL SAID");
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
