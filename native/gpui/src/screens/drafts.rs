@@ -180,20 +180,35 @@ mod tests {
     use super::*;
     fn dir(n: &str) -> crate::tmp::TempDir { crate::tmp::dir(&format!("gpui-drafts-{n}")) }
     #[test] fn on_the_list_after_a_refused_thread_nothing_is_selected_and_the_words_stay() {
-        let o = crate::screens::size_matrix::child("screens::drafts::tests::to_the_list_in_a_window", &dir("list-home")).output().unwrap();
+        let home = dir("list-home");
+        let o = crate::screens::size_matrix::child("screens::drafts::tests::to_the_list_in_a_window", &home)
+            .env("BACKPLANE_GPUI_LOCAL", home.join("picker/local.json")).output().unwrap();
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     }
     #[test] #[ignore = "opens a window: on_the_list_after_a_refused_thread_nothing_is_selected_and_the_words_stay runs it in a home of its own"]
     fn to_the_list_in_a_window() {
         use gpui::AppContext as _;
-        gpui::enable_headless_windows(); let token = dir("list").join("unused");
+        use crate::{hub::Event, hubs, screens::hubpick};
+        gpui::enable_headless_windows();
+        let source = dir("list");
+        let token = source.join("token");
+        std::fs::write(&token, "standin").unwrap();
+        let mut local = hubs::Hub::local();
+        local.origin = "http://127.0.0.1:3891".into();
+        local.token_file = token.to_string_lossy().into_owned();
+        let picker = crate::pairing::dir().unwrap();
+        assert_eq!(picker, PathBuf::from(std::env::var_os("BACKPLANE_HOME").unwrap()).join("picker"));
+        hubs::save_list(&picker, &[local]).unwrap();
+        let remote = "http://127.0.0.1:3892";
+        let key = hubs::Hub::remote(remote).key;
+        hubs::add_in(&picker, remote, "standin", false).unwrap();
         gpui::Application::headless().with_assets(crate::art::Assets).run(move |cx| {
             crate::art::load_fonts(cx);
             let window = cx.open_window(Default::default(), move |w, cx| cx.new(|cx| { let mut a = crate::screens::text_bounds::test_app(w, cx, token); (a.pair, a.usable) = (None, true); a })).unwrap();
             window.update(cx, |a, _, cx| {
                 a.input.update(cx, |i, cx| i.set("already typing".into(), cx)); // i18n-ok: test
                 let shown = serde_json::json!({"shown": {"thread": {"id": "t1", "entries": [], "attaching": [{"path": "/a.png", "image": true}]}}});
-                a.receive(crate::hub::Event::Picture(shown, Default::default()), cx);
+                a.receive(Event::Picture(shown.clone(), Default::default()), cx);
                 assert_eq!(a.input.read(cx).content.to_string(), "already typing"); // i18n-ok: test
                 a.input.update(cx, |i, cx| i.set("see [Image 1] here".into(), cx)); // i18n-ok: test
                 a.to_list("t2", cx); assert_eq!(a.selected, "t1", "another thread was pressed meanwhile");
@@ -211,6 +226,49 @@ mod tests {
                 }
                 assert_eq!(a.drafts["t1"], "see [Image 1] here"); // i18n-ok: test
                 assert_eq!(a.drafts["t2"], "other draft"); // i18n-ok: test
+
+                // The picker switches before Using arrives. Leave a real marked draft on disk.
+                let picture = |id: &str| Event::Picture(serde_json::json!({"shown": {"thread": {"id": id, "entries": []}}}), Default::default());
+                // Exercise the picker and cache, with the socket worker replaced by a sink.
+                let (tx, _commands) = tokio::sync::mpsc::channel(64);
+                a.tx = tx;
+                a.receive(Event::Picture(shown, Default::default()), cx);
+                a.to_list("t1", cx);
+                assert_eq!(a.input.read(cx).content.to_string(), "see here"); // i18n-ok: test
+                a.screens.pending_draft = Some(("old".into(), 3)); // i18n-ok: test
+                hubpick::act(a, hubpick::Act::Use(key.clone()), cx);
+                assert_eq!(a.hubs[0].key, key);
+                assert!(a.input.read(cx).content.is_empty(), "carried text crossed hubs");
+                assert!(!a.on_refused_list && a.screens.pending_draft.is_none());
+                assert_eq!(load(&source.join("gpui-drafts.json"))["t1"], "see [Image 1] here"); // i18n-ok: test
+                assert!(!a.drafts.contains_key("t1"));
+                a.input.update(cx, |i, cx| i.set("fresh".into(), cx)); // i18n-ok: test
+                a.receive(Event::Using(None), cx);
+                a.receive(picture("new"), cx);
+                assert_eq!(a.input.read(cx).content.to_string(), "fresh"); // i18n-ok: test
+
+                // Return through the cached screen. The untouched box restores this hub's draft.
+                a.to_list("new", cx);
+                hubpick::act(a, hubpick::Act::Use(hubs::LOCAL.into()), cx);
+                assert_eq!(a.data["thread"]["id"], "t1");
+                assert!(a.input.read(cx).content.is_empty() && !a.on_refused_list);
+                a.receive(Event::Using(None), cx);
+                a.receive(picture("t2"), cx);
+                assert_eq!(a.input.read(cx).content.to_string(), "other draft"); // i18n-ok: test
+
+                // Automatic failover and return have no preceding picker action.
+                a.to_list("t2", cx);
+                a.receive(Event::Using(Some(key)), cx);
+                assert!(a.input.read(cx).content.is_empty() && !a.on_refused_list);
+                a.receive(picture("blank"), cx);
+                assert!(a.input.read(cx).content.is_empty());
+                a.input.update(cx, |i, cx| i.set("away".into(), cx)); // i18n-ok: test
+                a.to_list("blank", cx);
+                a.receive(Event::Using(None), cx);
+                assert!(a.input.read(cx).content.is_empty() && !a.on_refused_list);
+                a.input.update(cx, |i, cx| i.set("back".into(), cx)); // i18n-ok: test
+                a.receive(picture("t2"), cx);
+                assert_eq!(a.input.read(cx).content.to_string(), "back"); // i18n-ok: test
             }).unwrap();
             std::process::exit(0);
         });
