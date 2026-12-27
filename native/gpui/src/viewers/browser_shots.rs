@@ -414,18 +414,31 @@ mod tests {
             // it rests twice: both questions are open then, and are answered one right after the other when it moves again
             let page = std::thread::spawn(move || for i in 1.. { if !moves.load(SeqCst) { break } hub.n.fetch_add(1, SeqCst); std::thread::sleep(ms(if i == 40 || i == 150 { 250 } else { 10 })); });
             // it goes on until enough pictures were shown, some of them after the second rest: how long that takes is the computer's affair (one whose sleeps are long shows 3 in a second)
-            let (t, mut came, mut shown, mut after) = (Instant::now(), 0, 0, 0); let moved = |r: &Rig| r.hub.n.load(SeqCst) - start;
+            let (t, mut came, mut shown, mut after, mut drew) = (Instant::now(), 0, 0, 0, Duration::ZERO); let moved = |r: &Rig| r.hub.n.load(SeqCst) - start;
             while (shown < 15 || after < 8) && t.elapsed() < ms(20_000) {
                 r.asks.act(); let mut newest = None;
                 // a draw begins at the screen's next refresh: what comes until then is drawn with it
                 for wait in [0, 16] { if wait > 0 && newest.is_some() { std::thread::sleep(ms(wait)); } while let Ok(m) = r.rx.try_recv() { if let Some((_, t)) = m.unwrap() { came += 1; newest = Some(t); } } }
-                if let Some(d) = newest { std::thread::sleep(ms(60)); shown += 1; if moved(&r) > 150 { after += 1; } r.asks.drawn(d); } else { std::thread::sleep(ms(1)); }
+                if let Some(d) = newest { let at = Instant::now(); std::thread::sleep(ms(60)); drew += at.elapsed(); shown += 1; if moved(&r) > 150 { after += 1; } r.asks.drawn(d); } else { std::thread::sleep(ms(1)); }
             }
             let moves = moved(&r); on.store(false, SeqCst); page.join().unwrap(); let asked = lock(&r.hub.asked).len() - from;
             assert!(shown >= 15 && after >= 8, "{line}: given up after {:?}: {shown} pictures shown (15 wanted), {after} of them after the second rest (8 wanted), the page moved {moves} times (it rests at 40 and 150)", t.elapsed());
-            assert!((came - shown) * 20 <= came + 40, /* one lost to each rest is right */ "{line}: {came} came, {shown} shown"); assert!(asked <= came + 4 + came / 10, /* two are still open, and one of two that cross on the way is older than what is shown */ "{line}: {asked} asked, {came} came");
+            // one lost to each rest is right. Where sleeps are much longer than asked (one Mac: 60 ms took 180, 10 took 70) two pictures that were kept apart still meet in one draw, up to a
+            // quarter of them: there only a window that does not wait for its draws is told from a right one (it loses three of four), and the next test holds the pictures apart
+            let draw = drew / shown as u32; let most = if draw > ms(90) { came / 2 } else { came / 20 + 2 };
+            assert!(came - shown <= most, "{line}: {came} came, {shown} shown, {most} may be lost, a draw took {draw:?}"); assert!(asked <= came + 4 + came / 10, /* two are still open, and one of two that cross on the way is older than what is shown */ "{line}: {asked} asked, {came} came");
             assert_eq!(r.hub.most.load(SeqCst), if trip == 0 { 1 } else { 2 }, "{line}: questions at once");
         }
+    }
+    #[test] fn a_picture_replaced_before_it_was_drawn_keeps_its_question_back_for_as_long_again() {
+        // both questions' pictures wait for one draw: without the second wait both would ask again at once, and one of every two pictures would never be seen
+        let (tx, _rx) = async_channel::bounded(2); let asks = Arc::<Asks>::default(); lock(&asks.pace).0 = 2;
+        let a = super::Asker { base: String::new(), token: String::new(), owner: String::new(), name: String::new(), stop: Arc::default(), vis: Arc::new(AtomicBool::new(true)), asks: asks.clone(), tx };
+        let start = Instant::now(); let first = std::thread::spawn(move || { a.until_drawn(1, 0); Instant::now() });
+        std::thread::sleep(ms(100)); let (drawn, before) = (Instant::now(), start.elapsed()); asks.drawn(2);
+        // only a lower limit, so late sleeps and a busy computer do no harm: half, as the thread may start late, and never more than what is left of POLL_MS
+        let (again, least) = (first.join().unwrap().saturating_duration_since(drawn), (before / 2).min(ms(super::POLL_MS).saturating_sub(before) / 2));
+        assert!(again >= least, "drawn after {before:?}, asked again {again:?} later, not {least:?}");
     }
     #[test] fn a_window_that_draws_nothing_asks_at_most_twice_in_700_ms_and_ends_at_once() {
         let mut r = rig(true, 0, 0); r.shows(9); r.asks.act(); r.hidden = true; let (t, asked) = (Instant::now(), lock(&r.hub.asked).len());
