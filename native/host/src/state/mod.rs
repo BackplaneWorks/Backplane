@@ -1214,6 +1214,14 @@ impl State {
         };
         self.pebble.set_autosettle_unread(tid, unread)
     }
+    #[inline]
+    fn sync_settle_cand(&mut self, tid: &str) {
+        let cand = self
+            .threads
+            .get(tid)
+            .is_some_and(|t| fam::autosettle::is_settle_cand(self, tid, t));
+        self.pebble.set_settle_cand(tid, cand);
+    }
 
     fn thread_mut(&mut self, id: &str) -> &mut Thread {
         if !self.threads.contains_key(id) {
@@ -1228,13 +1236,16 @@ impl State {
     pub(crate) fn trim_cold_run_settings(&mut self, cold_runs: &HashSet<String>) {
         if cold_runs.is_empty() { return }
         let mut unread_sync: Vec<String> = Vec::new();
+        let mut settle_sync: Vec<String> = Vec::new();
         let mut secret_sync: Vec<String> = Vec::new();
         self.settings.retain(|k, _| {
             if k.starts_with("mail.private.owner.") { return true }
             let drop = k.split('.').any(|part| is_mail_run_id(part) && cold_runs.contains(part));
             if drop {
                 if k.starts_with("bg.") || k.starts_with("watch.") || k.starts_with("order.wait.")
-                    || k.starts_with("launch.") || k.starts_with("thread.parent.") || k.starts_with("secret.ask.")
+                    || k.starts_with("launch.") || k.starts_with("fallback.input.")
+                    || k.starts_with("wakes.by.") || k.starts_with("thread.parent.")
+                    || k.starts_with("secret.ask.")
                 {
                     match self.pebble.on_setting(k, "") {
                         pebble::BitSync::One(id, bit, false) => {
@@ -1245,8 +1256,16 @@ impl State {
                         }
                         _ => {}
                     }
+                    if let Some(tid) = k.strip_prefix("thread.parent.")
+                        .or_else(|| k.strip_prefix("launch.").filter(|r| !r.starts_with("input.")))
+                    {
+                        settle_sync.push(tid.to_string());
+                    }
                 } else if let Some(tid) = k.strip_prefix("autosettle.output.").or_else(|| k.strip_prefix("autosettle.read.")) {
                     unread_sync.push(tid.to_string());
+                    settle_sync.push(tid.to_string());
+                } else if let Some(tid) = k.strip_prefix("autosettle.seed.").or_else(|| k.strip_prefix("autosettle.audience.")) {
+                    settle_sync.push(tid.to_string());
                 }
             }
             !drop
@@ -1257,6 +1276,9 @@ impl State {
         }
         for tid in unread_sync {
             self.sync_autosettle_unread(&tid);
+        }
+        for tid in settle_sync {
+            self.sync_settle_cand(&tid);
         }
         self.tick_rev = self.tick_rev.wrapping_add(1);
         self.told_rev = self.told_rev.wrapping_add(1);
@@ -1317,7 +1339,12 @@ impl State {
             changed
         };
         if !changed { return }
-        if setting_affects_tick(k) {
+        let affects_tick = if let Some(tid) = k.strip_prefix("autosettle.quiet.") {
+            self.pebble.has_settle_cand(tid)
+        } else {
+            setting_affects_tick(k)
+        };
+        if affects_tick {
             self.tick_rev = self.tick_rev.wrapping_add(1);
             if k.starts_with("told.") {
                 self.told_rev = self.told_rev.wrapping_add(1);
@@ -1391,6 +1418,13 @@ impl State {
             }
         } else if let Some(tid) = autosettle_tid {
             autosettle_unread_changed = self.sync_autosettle_unread(tid);
+            self.sync_settle_cand(tid);
+        } else if let Some(tid) = k.strip_prefix("autosettle.seed.")
+            .or_else(|| k.strip_prefix("autosettle.audience."))
+            .or_else(|| thread_parent_tid)
+            .or_else(|| k.strip_prefix("launch.").filter(|r| !r.starts_with("input.")))
+        {
+            self.sync_settle_cand(tid);
         }
         if setting_affects_join(k) && !mail_private_already_hidden {
             self.join_rev = self.join_rev.wrapping_add(1);
@@ -2168,6 +2202,7 @@ impl State {
                 self.pebble.sync_busy_turn(id, false);
                 if self.pebble.task_all_children(id).is_some() { self.sync_non_bot_task_children(id); }
                 self.sync_pebble_thread(id);
+                self.sync_settle_cand(id);
             }
             "ThreadRenamed" => {
                 let id = s(e, "id")?; let t = s(e, "title")?.to_string();
@@ -2283,6 +2318,7 @@ impl State {
                         }
                     }
                 }
+                self.sync_settle_cand(th);
             }
             "TurnChanged" => {
                 let th = s(e, "thread")?; let st = Turn::parse(s(e, "state")?).unwrap_or(Turn::Idle); let at = n(e, "at")?;
@@ -2303,6 +2339,7 @@ impl State {
                 }
                 self.pebble.sync_busy_turn(th, busy);
                 self.sync_pebble_thread(th);
+                self.sync_settle_cand(th);
             }
             "PendingChanged" => {
                 let th = s(e, "thread")?; let c = n(e, "count")?;
@@ -2314,6 +2351,7 @@ impl State {
                 let busy = crate::shelf::busy(t.turn, t.pending);
                 self.pebble.on_pending(th, c);
                 self.pebble.sync_busy_turn(th, busy);
+                self.sync_settle_cand(th);
             }
             "ActivityLogged" => { let th = s(e, "thread")?; let id = s(e, "act")?; s(e, "tone")?; s(e, "kind")?; s(e, "summary")?; let at = n(e, "at")?; self.post(th, id); fam::on_post(self, th, id, at, None); }
             "ThreadSettled" => {
@@ -2322,18 +2360,21 @@ impl State {
                 let t = self.thread_mut(id); if manual { t.override_ = Override::ForcedSettled } t.settled_at = at; t.pinned = false;
                 if self.lean { if let Some(sum) = self.ext.sum.get_mut(id) { sum.last_user = Default::default(); sum.last_reply = Default::default(); sum.recent_msgs = Default::default(); } }
                 self.sync_pebble_thread(id);
+                self.sync_settle_cand(id);
             }
             "ThreadUnsettled" => {
                 let id = s(e, "id")?; let at = n(e, "at")?;
                 if self.run_hidden(id) && !self.pebble.is_bot_thread(id) && !self.swarm_of.contains_key(id) { sidebar_skip = true; }
                 let t = self.thread_mut(id); t.activity = t.activity.max(at); t.override_ = Override::ForcedActive; t.unsettled_at = t.settled_at.max(at);
                 self.sync_pebble_thread(id);
+                self.sync_settle_cand(id);
             }
             "ThreadWoke" => {
                 let id = s(e, "id")?; let at = n(e, "at")?;
                 if self.run_hidden(id) && !self.pebble.is_bot_thread(id) && !self.swarm_of.contains_key(id) { sidebar_skip = true; }
                 let t = self.thread_mut(id); t.override_ = Override::None;
                 if !(t.unsettled_at >= t.settled_at) { t.unsettled_at = t.settled_at.max(at); }
+                self.sync_settle_cand(id);
             }
             // Archive is Settle now (the person, 2026-11-15: "just have it settle, it's a thread"): an archive in the log, old or new, is read as a
             // manual settle, so an archived thread is in its project's Done list and no thread is out of sight; an unarchive changes nothing
@@ -2344,6 +2385,7 @@ impl State {
                     let at = fam::json::gnat(e, "at", 0); let t = self.thread_mut(id); t.override_ = Override::ForcedSettled; t.settled_at = t.settled_at.max(at); t.pinned = false;
                     if self.lean { if let Some(sum) = self.ext.sum.get_mut(id) { sum.last_user = Default::default(); sum.last_reply = Default::default(); sum.recent_msgs = Default::default(); } }
                     self.sync_pebble_thread(id);
+                    self.sync_settle_cand(id);
                 } else {
                     sidebar_skip = true;
                 }
@@ -2353,6 +2395,7 @@ impl State {
                 let noop = self.threads.get(id).is_some_and(|t| t.pinned == b);
                 if noop || (self.run_hidden(id) && !self.pebble.is_bot_thread(id) && !self.swarm_of.contains_key(id)) { sidebar_skip = true; }
                 let t = self.thread_mut(id); if b && !t.pinned { t.pinned_at = at; } t.pinned = b;
+                self.sync_settle_cand(id);
             }
             "ThreadDeleted" => {
                 let id = s(e, "id")?;
@@ -2364,6 +2407,7 @@ impl State {
                     t.project.clone()
                 };
                 self.pebble.on_thread_deleted(id, &proj, run_hidden);
+                self.sync_settle_cand(id);
                 if self.lean { if let Some(sum) = self.ext.sum.get_mut(id) { sum.last_user = Default::default(); sum.last_reply = Default::default(); sum.recent_msgs = Default::default(); sum.reply_line = String::new(); } }
             }
             "WorktreeSet" => { let id = s(e, "id")?; let (b, w) = (s(e, "branch")?.to_string(), s(e, "worktree")?.to_string()); let t = self.thread_mut(id); t.worktree_mode = true; t.branch = b; t.worktree = w; }
@@ -2380,6 +2424,7 @@ impl State {
                 let id = s(e, "id")?; let url = s(e, "url")?.to_string(); let at = n(e, "at")?;
                 let t = self.thread_mut(id); t.override_ = Override::ForcedSettled; t.settled_at = at; t.pinned = false;
                 self.sync_pebble_thread(id);
+                self.sync_settle_cand(id);
                 self.set(&format!("merged.{id}"), &url);
             }
             "SettingSet" => {
@@ -2491,14 +2536,14 @@ impl State {
                         self.set_thread_bit(&old_p, PB_ACTIVE_TASK, on);
                         self.bump_usage_ancestors(&old_p, true);
                     }
-                    if !old_c.is_empty() && old_c != child { let on = self.pebble.is_task_child(&old_c); self.set_thread_bit(&old_c, PB_TASK_CHILD, on); let nb = on && self.pebble.has_non_bot_task_parent(&old_c, self); self.set_thread_bit(&old_c, PB_NON_BOT_TASK_CHILD, nb); }
+                    if !old_c.is_empty() && old_c != child { let on = self.pebble.is_task_child(&old_c); self.set_thread_bit(&old_c, PB_TASK_CHILD, on); let nb = on && self.pebble.has_non_bot_task_parent(&old_c, self); self.set_thread_bit(&old_c, PB_NON_BOT_TASK_CHILD, nb); self.sync_settle_cand(&old_c); }
                 }
                 if !parent.is_empty() {
                     let on = self.pebble.has_active_task(parent);
                     self.set_thread_bit(parent, PB_ACTIVE_TASK, on);
                     self.bump_usage_ancestors(parent, true);
                 }
-                if !child.is_empty() { let on = self.pebble.is_task_child(child); self.set_thread_bit(child, PB_TASK_CHILD, on); let nb = on && self.pebble.has_non_bot_task_parent(child, self); self.set_thread_bit(child, PB_NON_BOT_TASK_CHILD, nb); }
+                if !child.is_empty() { let on = self.pebble.is_task_child(child); self.set_thread_bit(child, PB_TASK_CHILD, on); let nb = on && self.pebble.has_non_bot_task_parent(child, self); self.set_thread_bit(child, PB_NON_BOT_TASK_CHILD, nb); self.sync_settle_cand(child); }
                 fam::ext::task_index(self, task, before);
                 // State.delegated -> State.task_parent: seed thread.parent.<child> once, unless a bot's thread delegated
                 let (parent, child) = (s(e, "parent")?, s(e, "child")?);
@@ -2527,10 +2572,10 @@ impl State {
                 let old = self.pebble.on_task(task, &p, &c, term);
                 if let Some((old_p, old_c)) = old {
                     if !old_p.is_empty() && old_p != p { let on = self.pebble.has_active_task(&old_p); self.set_thread_bit(&old_p, PB_ACTIVE_TASK, on); }
-                    if !old_c.is_empty() && old_c != c { let on = self.pebble.is_task_child(&old_c); self.set_thread_bit(&old_c, PB_TASK_CHILD, on); let nb = on && self.pebble.has_non_bot_task_parent(&old_c, self); self.set_thread_bit(&old_c, PB_NON_BOT_TASK_CHILD, nb); }
+                    if !old_c.is_empty() && old_c != c { let on = self.pebble.is_task_child(&old_c); self.set_thread_bit(&old_c, PB_TASK_CHILD, on); let nb = on && self.pebble.has_non_bot_task_parent(&old_c, self); self.set_thread_bit(&old_c, PB_NON_BOT_TASK_CHILD, nb); self.sync_settle_cand(&old_c); }
                 }
                 if !p.is_empty() { let on = self.pebble.has_active_task(&p); self.set_thread_bit(&p, PB_ACTIVE_TASK, on); }
-                if !c.is_empty() { let on = self.pebble.is_task_child(&c); self.set_thread_bit(&c, PB_TASK_CHILD, on); let nb = on && self.pebble.has_non_bot_task_parent(&c, self); self.set_thread_bit(&c, PB_NON_BOT_TASK_CHILD, nb); }
+                if !c.is_empty() { let on = self.pebble.is_task_child(&c); self.set_thread_bit(&c, PB_TASK_CHILD, on); let nb = on && self.pebble.has_non_bot_task_parent(&c, self); self.set_thread_bit(&c, PB_NON_BOT_TASK_CHILD, nb); self.sync_settle_cand(&c); }
                 fam::ext::task_index(self, task, before); }
             "AskOpened" => { let (id, th) = (s(e, "id")?, s(e, "thread")?); self.asks.insert(id.into(), (th.into(), true));
                 if let Some(old_th) = self.pebble.on_ask_opened(id, th) {

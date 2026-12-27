@@ -16,6 +16,24 @@ fn sender(w: &World, from: &str) -> String {
     if from.contains(':') { addr_of(from) } else { w.mail_addr(from) }
 }
 
+/// Build the compact visibility rules for `caller` in O(live_runs) + O(1) Arc clone.
+pub(crate) fn build_visibility_filter(w: &World, caller: &str) -> crate::agents::mailroom::VisibilityFilter {
+    let caller_run = w.run_is(caller);
+    let caller_bot_id = if caller_run { w.run_bot(caller).map(|x| x.id.as_str()) } else { None };
+    let mut filter = crate::agents::mailroom::VisibilityFilter {
+        deny_shared: Some(w.mail.non_mail_id_runs()),
+        ..Default::default()
+    };
+    if let Some(bot_id) = caller_bot_id {
+        for r in w.mail.live_runs() {
+            if r.bot == bot_id {
+                filter.allow_runs.insert(r.thread.clone());
+            }
+        }
+    }
+    filter
+}
+
 pub struct Room(pub Weak<Bots>);
 impl Mailroom for Room {
     fn funnel<'a>(&'a self, role: &'a str, to: &'a str, msg: &'a str, text: &'a str, origin: &'a Triple, r: &'a str, extra: &'a [Value]) -> Fut<'a, Funnel> {
@@ -69,18 +87,7 @@ impl Mailroom for Room {
                 return Some(crate::agents::mailroom::VisibilityFilter::default());
             };
             let w = b.world_read().await;
-            let caller_run = w.run_is(caller);
-            let caller_bot_id = if caller_run { w.run_bot(caller).map(|x| x.id.as_str()) } else { None };
-            let mut filter = crate::agents::mailroom::VisibilityFilter::default();
-            for (tid, r) in &w.mail.runs {
-                let visible = caller_run && r.live && caller_bot_id == Some(r.bot.as_str());
-                if visible {
-                    filter.allow_runs.insert(tid.clone());
-                } else if !crate::state::is_mail_run_id(tid) {
-                    filter.deny_extra.insert(tid.clone());
-                }
-            }
-            Some(filter)
+            Some(build_visibility_filter(&w, caller))
         })
     }
     fn launcher<'a>(&'a self, thread: &'a str) -> Fut<'a, String> {
@@ -200,5 +207,189 @@ impl Bots {
             let st = c.run_escalate(&r.bot, &r.conv, "bot", &format!("Outside the charter: {tool}")); (Some((false, json!("Outside the charter; escalated"))), st)
         }).await;
         self.perform(outs).await; v
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agents::mailroom::VisibilityFilter;
+    use crate::bots::mail::done;
+    use crate::bots::mail::route::{Ctx, Facts, Th};
+
+    fn ref_visibility_filter(w: &World, caller: &str) -> VisibilityFilter {
+        let caller_run = w.run_is(caller);
+        let caller_bot_id = if caller_run { w.run_bot(caller).map(|x| x.id.as_str()) } else { None };
+        let mut filter = VisibilityFilter::default();
+        for (tid, r) in &w.mail.runs {
+            let visible = caller_run && r.live && caller_bot_id == Some(r.bot.as_str());
+            if visible {
+                filter.allow_runs.insert(tid.clone());
+            } else if !crate::state::is_mail_run_id(tid) {
+                filter.deny_extra.insert(tid.clone());
+            }
+        }
+        filter
+    }
+
+    #[test]
+    fn visibility_filter_and_done_scans_match_bruteforce_parity() {
+        let mut w = World::default();
+        w.apply("BotSet", &json!({"$":"BotSet","id":"botA","name":"BotA","thread":"t-botA","look":1,"persona":"","at":1}));
+        w.apply("BotSet", &json!({"$":"BotSet","id":"botB","name":"BotB","thread":"t-botB","look":2,"persona":"","at":1}));
+        w.apply("SettingSet", &json!({"$":"SettingSet","key":"mail.on","value":"on","at":1}));
+        w.apply("SettingSet", &json!({"$":"SettingSet","key":"uber.bot","value":"botA","at":1}));
+        // Live & dead mail-id runs, live & dead non-mail-id runs, private mailcoord runs
+        w.mail.run_set("run-1", "botA", "c1", "m1", 10);
+        w.mail.run_set("run2", "botA", "c2", "m2", 11);
+        w.mail.run_set("run-dead", "botA", "c3", "m3", 12);
+        w.mail.run_end("run-dead");
+        w.mail.run_set("custom-live-a", "botA", "c4", "m4", 13);
+        w.mail.run_set("custom-live-b", "botB", "c5", "m5", 14);
+        w.mail.run_set("custom-dead-a", "botA", "c6", "m6", 15);
+        w.mail.run_end("custom-dead-a");
+        w.mail.run_set("mailcoord-botA-live", "botA", "c7", "m7", 100);
+        w.mail.run_set("mailcoord-botA-dead", "botA", "c8", "m8", 90);
+        w.mail.run_end("mailcoord-botA-dead");
+        w.apply("SettingSet", &json!({"$":"SettingSet","key":"mail.private.owner.mailcoord-botA-live","value":"botA","at":100}));
+        w.apply("SettingSet", &json!({"$":"SettingSet","key":"mail.private.owner.mailcoord-botA-dead","value":"botA","at":90}));
+        w.apply("SettingSet", &json!({"$":"SettingSet","key":"mail.private.done.lane.mailcoord-botA-live","value":"batch1","at":100}));
+        w.apply("SettingSet", &json!({"$":"SettingSet","key":"mail.private.done.lane.mailcoord-botA-dead","value":"batch0","at":90}));
+        w.apply("SettingSet", &json!({"$":"SettingSet","key":"mail.private.done.due.botA","value":"500","at":100}));
+
+        let probes = [
+            "run-1", "run2", "run-dead", "custom-live-a", "custom-live-b", "custom-dead-a",
+            "mailcoord-botA-live", "mailcoord-botA-dead", "mailcoord-orphan", "t-normal", "t-botA",
+        ];
+        let callers = ["", "t-normal", "run-1", "custom-live-a", "custom-live-b", "run-dead"];
+
+        let check_world = |label: &str, world: &World| {
+            for caller in callers {
+                let got = build_visibility_filter(world, caller);
+                let exp = ref_visibility_filter(world, caller);
+                for id in probes {
+                    assert_eq!(got.is_visible(id), exp.is_visible(id), "{label}: is_visible mismatch caller={caller} id={id}");
+                    assert_eq!(got.needs_private_check(id), exp.needs_private_check(id), "{label}: needs_private_check mismatch caller={caller} id={id}");
+                }
+            }
+            // Check done::next_deadline parity
+            let ref_live_done = world.mail.runs.values().any(|r| {
+                r.live && r.bot == "botA" && world.private_is(&r.thread)
+                    && !world.setting(&format!("mail.private.done.lane.{}", r.thread), "").is_empty()
+            });
+            assert!(ref_live_done);
+            assert_eq!(done::next_deadline(world, "botA"), 0, "{label}: live done lane suppresses due_key");
+            assert_eq!(done::next_deadline(world, "botB"), 0, "{label}: botB has no deadlines");
+        };
+
+        check_world("incremental", &w);
+
+        // Serde round-trip without rebuild_indexes (fallback path)
+        let raw = serde_json::to_string(&w).unwrap();
+        let mut w_round: World = serde_json::from_str(&raw).unwrap();
+        w_round.seed_private_owners();
+        check_world("post-serde-no-rebuild", &w_round);
+
+        // Post-rebuild_indexes (normal checkpoint load path)
+        w_round.mail.rebuild_indexes();
+        check_world("post-serde-rebuilt", &w_round);
+
+        // Check live_done_lane_until with Ctx
+        let mut facts = Facts::default();
+        facts.threads.insert("mailcoord-botA-live".into(), Th { turn: "running".into(), ..Default::default() });
+        facts.threads.insert("mailcoord-botA-dead".into(), Th { turn: "running".into(), ..Default::default() });
+        let ctx = Ctx::new(&w_round, &facts, 120, 1);
+        assert_eq!(ctx.live_done_lane_until("botA"), 100 + 300);
+        assert_eq!(ctx.live_done_lane_until("botB"), 0);
+
+        // End the live done lane: now due_key (500) surfaces in next_deadline and live_done_lane_until is 0
+        w_round.mail.run_end("mailcoord-botA-live");
+        assert_eq!(done::next_deadline(&w_round, "botA"), 500);
+        let ctx2 = Ctx::new(&w_round, &facts, 120, 1);
+        assert_eq!(ctx2.live_done_lane_until("botA"), 0);
+        check_world("after-run-end-live-done", &{
+            let mut w2 = w_round.clone();
+            w2.mail.run_set("mailcoord-botA-live", "botA", "c7", "m7", 100);
+            w2
+        });
+    }
+
+    #[test]
+    #[ignore = "production-scale microbenchmark"]
+    fn bench_visibility_and_done_prod_scale() {
+        let mut w = World::default();
+        w.apply("BotSet", &json!({"$":"BotSet","id":"botA","name":"BotA","thread":"t-botA","look":1,"persona":"","at":1}));
+        w.apply("BotSet", &json!({"$":"BotSet","id":"botB","name":"BotB","thread":"t-botB","look":2,"persona":"","at":1}));
+        w.apply("SettingSet", &json!({"$":"SettingSet","key":"mail.on","value":"on","at":1}));
+        w.apply("SettingSet", &json!({"$":"SettingSet","key":"uber.bot","value":"botA","at":1}));
+        // 11,239 runs: 5,897 non-mail-id + 5,342 mail-id, 7 live
+        for i in 0..5897u64 {
+            let tid = format!("custom-run-{i}");
+            let bot = if i % 2 == 0 { "botA" } else { "botB" };
+            w.mail.run_set(&tid, bot, &format!("c-nm-{i}"), &format!("m-nm-{i}"), 1000 + i);
+            if i < 5894 { w.mail.run_end(&tid); }
+        }
+        for i in 0..5342u64 {
+            let tid = format!("run-{i}");
+            let bot = if i % 2 == 0 { "botA" } else { "botB" };
+            w.mail.run_set(&tid, bot, &format!("c-m-{i}"), &format!("m-m-{i}"), 10000 + i);
+            if i < 5338 { w.mail.run_end(&tid); }
+        }
+        w.mail.rebuild_indexes();
+        assert_eq!(w.mail.runs.len(), 11_239);
+        assert_eq!(w.mail.live_runs().count(), 7);
+        assert_eq!(w.mail.non_mail_id_runs().len(), 5_897);
+
+        let caller = "run-5340";
+        let iters = 200;
+        let t0 = std::time::Instant::now();
+        let mut ref_allow = 0usize;
+        for _ in 0..iters {
+            let f = ref_visibility_filter(&w, caller);
+            ref_allow += f.allow_runs.len();
+        }
+        let d_ref = t0.elapsed();
+
+        let t1 = std::time::Instant::now();
+        let mut opt_allow = 0usize;
+        for _ in 0..iters {
+            let f = build_visibility_filter(&w, caller);
+            opt_allow += f.allow_runs.len();
+        }
+        let d_opt = t1.elapsed();
+        assert_eq!(ref_allow, opt_allow);
+
+        let done_iters = 500;
+        let t2 = std::time::Instant::now();
+        let mut ref_dead = 0u64;
+        for _ in 0..done_iters {
+            let live_done = w.mail.runs.values().any(|r| {
+                r.live && r.bot == "botA" && w.private_is(&r.thread)
+                    && !w.setting(&format!("mail.private.done.lane.{}", r.thread), "").is_empty()
+            });
+            ref_dead += u64::from(live_done);
+        }
+        let d_done_ref = t2.elapsed();
+
+        let t3 = std::time::Instant::now();
+        let mut opt_dead = 0u64;
+        for _ in 0..done_iters {
+            opt_dead += done::next_deadline(&w, "botA");
+        }
+        let d_done_opt = t3.elapsed();
+        assert_eq!(ref_dead, opt_dead);
+
+        eprintln!(
+            "BENCH visibility_for (11239 runs, 5897 non-mail, 7 live): ref={:.2}us/op opt={:.2}us/op speedup={:.1}x",
+            d_ref.as_secs_f64() * 1e6 / iters as f64,
+            d_opt.as_secs_f64() * 1e6 / iters as f64,
+            d_ref.as_secs_f64() / d_opt.as_secs_f64().max(1e-9),
+        );
+        eprintln!(
+            "BENCH done::next_deadline (11239 runs, 7 live): ref={:.2}us/op opt={:.2}us/op speedup={:.1}x",
+            d_done_ref.as_secs_f64() * 1e6 / done_iters as f64,
+            d_done_opt.as_secs_f64() * 1e6 / done_iters as f64,
+            d_done_ref.as_secs_f64() / d_done_opt.as_secs_f64().max(1e-9),
+        );
     }
 }

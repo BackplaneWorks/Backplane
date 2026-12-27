@@ -669,8 +669,8 @@ impl<'a> Ctx<'a> {
     /// Latest stall deadline across live done lanes for `bot` (0 when none is running within grace).
     pub(super) fn live_done_lane_until(&self, bot: &str) -> u64 {
         if bot.is_empty() { return 0 }
-        self.w.mail.runs.values().filter(|r| {
-            r.live && r.bot == bot && self.w.private_is(&r.thread)
+        self.w.mail.live_runs().filter(|r| {
+            r.bot == bot && self.w.private_is(&r.thread)
                 && !self.setting(&lane_key(&r.thread), "").is_empty()
                 && self.th(&r.thread).turn == "running"
                 && self.now.saturating_sub(r.at) < LANE_STALL_AFTER
@@ -1002,8 +1002,8 @@ pub fn next_deadline(w: &crate::bots::world::World, bot: &str) -> u64 {
     if bot.is_empty() { return 0 }
     let mut best = 0u64;
     let mut consider = |v: u64| { if v > 0 && (best == 0 || v < best) { best = v; } };
-    let live_done = w.mail.runs.values().any(|r| {
-        r.live && r.bot == bot && w.private_is(&r.thread) && !w.setting(&lane_key(&r.thread), "").is_empty()
+    let live_done = w.mail.live_runs().any(|r| {
+        r.bot == bot && w.private_is(&r.thread) && !w.setting(&lane_key(&r.thread), "").is_empty()
     });
     if !live_done {
         consider(w.setting(&due_key(bot), "").parse().unwrap_or(0));

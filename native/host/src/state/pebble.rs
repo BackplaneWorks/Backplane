@@ -241,6 +241,14 @@ pub struct PebbleIndex {
     thread_parent: HashMap<String, String>,
     /// Thread IDs where effective `autosettle.output.<id>` (or `ext.sum.output`) is non-empty and differs from `autosettle.read.<id>`.
     autosettle_unread: HashSet<String>,
+    /// Thread IDs that are statically eligible settle candidates (Active shelf, Completed, Override::None,
+    /// pending == 0, and not statically unread-blocked), so `settles_with_due` skips scanning 14k+ threads.
+    settle_cands: HashSet<String>,
+    /// Thread IDs with non-empty `wakes.by.<th >` settings (BTreeSet preserves exact key order).
+    wakes_by_nonempty: BTreeSet<String>,
+    /// Thread IDs with non-empty `launch.input.<th >` / `fallback.input.<th >` settings (BTreeSet preserves exact key order).
+    launch_inputs: BTreeSet<String>,
+    fallback_inputs: BTreeSet<String>,
     /// Thread IDs whose `liveness.<id>` JSON has `"stalled": true`.
     stalled_threads: HashSet<String>,
     thread_children: HashMap<String, HashSet<String>>,
@@ -417,6 +425,8 @@ impl PebbleIndex {
             "order.state.",
             "thread.parent.",
             "launch.",
+            "fallback.input.",
+            "wakes.by.",
             "provider.resume.",
             "carry.wait.",
             "sidebar.cut.",
@@ -600,6 +610,9 @@ impl PebbleIndex {
         for (id, t) in &st.threads {
             if t.turn == super::Turn::Running || t.pending > 0 {
                 idx.busy_turn_threads.insert(id.clone());
+            }
+            if super::fam::autosettle::is_settle_cand_with(st, &idx, id, t) {
+                idx.settle_cands.insert(id.clone());
             }
             if t.deleted {
                 if !t.project.is_empty() && !st.run_hidden_fast(id, has_runs) {
@@ -1048,6 +1061,30 @@ impl PebbleIndex {
                 self.stalled_threads.insert(tid.to_string());
             } else {
                 self.stalled_threads.remove(tid);
+            }
+            return BitSync::None;
+        }
+        if let Some(tid) = k.strip_prefix("launch.input.") {
+            if v.is_empty() {
+                self.launch_inputs.remove(tid);
+            } else {
+                self.launch_inputs.insert(tid.to_string());
+            }
+            return BitSync::None;
+        }
+        if let Some(tid) = k.strip_prefix("fallback.input.") {
+            if v.is_empty() {
+                self.fallback_inputs.remove(tid);
+            } else {
+                self.fallback_inputs.insert(tid.to_string());
+            }
+            return BitSync::None;
+        }
+        if let Some(th) = k.strip_prefix("wakes.by.") {
+            if v.is_empty() {
+                self.wakes_by_nonempty.remove(th);
+            } else {
+                self.wakes_by_nonempty.insert(th.to_string());
             }
             return BitSync::None;
         }
@@ -1947,6 +1984,32 @@ impl PebbleIndex {
             self.autosettle_unread.remove(thread)
         }
     }
+    #[inline]
+    pub fn has_any_settle_cand(&self) -> bool { !self.settle_cands.is_empty() }
+    #[inline]
+    pub fn has_settle_cand(&self, thread: &str) -> bool { !self.settle_cands.is_empty() && self.settle_cands.contains(thread) }
+    #[inline]
+    pub fn settle_cands(&self) -> impl Iterator<Item = &str> { self.settle_cands.iter().map(String::as_str) }
+    #[inline]
+    pub fn set_settle_cand(&mut self, thread: &str, cand: bool) {
+        if cand {
+            if !self.settle_cands.contains(thread) {
+                self.settle_cands.insert(thread.to_string());
+            }
+        } else {
+            self.settle_cands.remove(thread);
+        }
+    }
+    #[inline]
+    pub fn has_any_wakes_by(&self) -> bool { !self.wakes_by_nonempty.is_empty() }
+    #[inline]
+    pub fn wakes_by_nonempty(&self) -> impl Iterator<Item = &str> { self.wakes_by_nonempty.iter().map(String::as_str) }
+    #[inline]
+    pub fn has_any_turn_inputs(&self) -> bool { !self.launch_inputs.is_empty() || !self.fallback_inputs.is_empty() }
+    #[inline]
+    pub fn launch_input_threads(&self) -> impl Iterator<Item = &str> { self.launch_inputs.iter().map(String::as_str) }
+    #[inline]
+    pub fn fallback_input_threads(&self) -> impl Iterator<Item = &str> { self.fallback_inputs.iter().map(String::as_str) }
     /// Populate the PebbleIndex-backed bits of `Thread::pebble_bits` across `threads` in O(sparse sets).
     pub fn apply_thread_bits(&self, threads: &mut super::FastMap<String, Thread>) {
         fn set_all(threads: &mut super::FastMap<String, Thread>, ids: &HashSet<String>, bit: u32) {
