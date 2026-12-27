@@ -824,11 +824,14 @@ impl Backplane {
         if pictures>0 {self.input.update(cx,|i,cx|i.discard_images(pictures,&(1..=pictures).collect::<Vec<_>>(),cx));}
         self.refused_list=Some(screens::drafts::RefusedList::new(&old,&self.input.read(cx).content));
     }
-    /// Another hub comes into use (`hubpick::use_hub`: the picker, a failover, a return), before the drafts change files: edited words are saved under the
-    /// refused thread on the hub that is left. What the box shows then is `use_hub`'s.
+    /// Another hub comes into use (`hubpick::use_hub`: the picker, a failover, a return), before the drafts change files. The refused thread has its
+    /// original draft again. Words the person edited are the list's now and stay in the box for `keep_list_words`; untouched ones leave it.
     fn leave_refused_list_on_hub_change(&mut self, cx: &mut Context<Self>) {
-        if self.leave_refused_list(cx) != Some(false) { return; }
-        // to_list already saved the original, including its image marks, on the old hub.
+        let text = self.input.read(cx).content.to_string();
+        let Some(edited) = self.refused_list.as_ref().map(|l| l.edited(&text)) else { return };
+        self.keep_list_edit(""); // (no edit: the original comes back, with its image marks)
+        self.refused_list = None;
+        if edited { return; }
         self.screens.pending_draft = None;
         self.screens.await_draft = None;
         self.screens.popup_fast = None;
