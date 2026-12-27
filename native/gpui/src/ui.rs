@@ -485,10 +485,25 @@ pub(crate) fn icon_label() -> Div { div().min_w_0().truncate() }
 
 fn error_banner() -> Div { action_row().w_full().max_w(px(930.)).px_4().py_2().gap_2() }
 
+/// Whether `error` is a transient/refusal notice that should clear when the user navigates
+/// to another thread, project, or room (and offer a dismiss button), unlike an active disconnect notice.
+pub(crate) fn clears_on_navigate(error: &str) -> bool {
+    !error.is_empty() && error != crate::hub::disconnected_text()
+}
+
 pub(crate) fn error_notice(cx: &mut Context<Backplane>, light: bool, error: &str) -> Div {
+    let dismiss = clears_on_navigate(error).then(|| {
+        div().id("error-notice-dismiss").flex_shrink_0().px_1().cursor_pointer()
+            .text_size(crate::scale::tpx(12.)).text_color(theme::color(light, "dim"))
+            .hover(move |s| s.text_color(theme::color(light, "text")))
+            .tooltip(crate::keys::tip("Dismiss", "", light))
+            .child("×")
+            .on_click(cx.listener(|this, _, _, cx| { this.error.clear(); this.ui_epoch += 1; cx.notify(); }))
+    });
     div().flex().justify_center().child(error_banner()
-        .child(flex_label().text_color(theme::color(light, "bad")).child(crate::i18n::trs(error)))
-        .children(crate::screens::provider_notice::error_action(cx, light, error)))
+        .child(flex_label().flex_1().text_color(theme::color(light, "bad")).child(crate::i18n::trs(error)))
+        .children(crate::screens::provider_notice::error_action(cx, light, error))
+        .children(dismiss))
 }
 
 /// Copy and Reply under a message (a reply puts its first line over the composer and the whole text ahead of what is sent, for the agent).
@@ -3414,5 +3429,13 @@ mod text_bounds {
         assert!(!super::act_cut("ls -la"));
         assert!(super::act_cut("line1\nline2"));
         assert!(super::act_cut(&"a".repeat(81)));
+    }
+
+    #[test]
+    fn clears_on_navigate_clears_refusals_but_keeps_disconnect() {
+        assert!(!super::clears_on_navigate(""));
+        assert!(!super::clears_on_navigate(&crate::hub::disconnected_text()));
+        assert!(super::clears_on_navigate("The hub refused it: that folder is not in this project"));
+        assert!(super::clears_on_navigate("Upload failed"));
     }
 }
