@@ -153,7 +153,11 @@ data class DSecRow(val id: String, val title: String, val word: String, val say:
     /** the hub's status glyph (present/sections.rs `glyph`: asks, works, finished, failed, waits), what a finished row did (`tip`), Focus row `projectKey`, and whether it is a project-free chat */
     val glyph: String = "", val tip: String = "", val projectKey: String = "", val chat: Boolean = false,
     /** the project's folders, between its threads and Done */
-    val folders: List<DSecFolder> = emptyList()) {
+    val folders: List<DSecFolder> = emptyList(),
+    /** a settled thread in a folder: it stays there, dimmed */
+    val faded: Boolean = false) {
+    /** none under a folded project (the hub sends none then) */
+    val shownFolders: List<DSecFolder> get() = if (folded) emptyList() else folders
     companion object {
         fun of(o: JSONObject): DSecRow = DSecRow(o.optString("id"), o.optString("title"), o.optString("word"), o.optString("say"), o.optString("want"), o.optString("ago"),
             parseMark(o.optJSONObject("mark")), o.optString("project"), o.optBoolean("off"), o.optString("nav"), o.optBoolean("pinned"), o.optString("key"), o.optInt("running"),
@@ -167,7 +171,7 @@ data class DSecRow(val id: String, val title: String, val word: String, val say:
             o.optBoolean("unread"), o.optString("page"), DSecAction.list(o.optJSONArray("actions")),
             o.optString("age"), o.optString("waitTag"), o.optString("waitWhen"), o.optBoolean("waitOver"),
             o.optBoolean("settleReady"), o.optString("settleAction"), o.optString("glyph"), o.optString("tip"), o.optString("projectKey"), o.optBoolean("chat"),
-            DSecFolder.list(o.optJSONArray("folders")))
+            DSecFolder.list(o.optJSONArray("folders")), o.optBoolean("faded"))
         fun list(a: JSONArray?): List<DSecRow> = (0 until (a?.length() ?: 0)).map { of(a!!.getJSONObject(it)) }
     }
     /** a chevron on the row: something is under it, or it is folded (an older hub sends no fold) */
@@ -1185,7 +1189,7 @@ fun LazyListScope.benchItems(bench: List<DSection>, open: (String) -> Unit, page
             item("sp:${s.id}:${p.key}") { SectionProject(p, s.id == "quiet" || s.id == "archived" || (p.off && p.key.isNotEmpty()), { page(p) }, { menu(p) }) }
             if (Swarms.on() && !p.folded) items(SwarmUi.live(Swarms.all, p.id).filter { it.id !in asking }, key = { "ss:${s.id}:${it.id}" }) { x -> SwarmRow(x) { openSwarm(x.id) } }
             items(p.threads, key = { "st:${s.id}:${it.id}" }) { t -> SectionThread(t, indent = 28, open = open) }
-            for (f in p.folders) {
+            for (f in p.shownFolders) {
                 // open or shut for every device, as a project's own fold
                 item("sf-tog:${s.id}:${f.id}") {
                     Row(
@@ -1200,7 +1204,7 @@ fun LazyListScope.benchItems(bench: List<DSection>, open: (String) -> Unit, page
                         if (f.count > 0) { Spacer(Modifier.width(6.dp)); DMono("${f.count}", dfaint, 11) }
                     }
                 }
-                items(f.threads, key = { "sf:${s.id}:${f.id}:${it.id}" }) { t -> SectionThread(t, indent = 40, open = open) }
+                items(f.threads, key = { "sf:${s.id}:${f.id}:${it.id}" }) { t -> SectionThread(t, indent = 40, faded = t.faded, open = open) }
             }
             if (!p.folded && (p.doneCount > 0 || p.doneOpen) && p.doneToggle.isNotEmpty()) {
                 item("sd-tog:${s.id}:${p.key}") {

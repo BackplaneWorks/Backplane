@@ -937,7 +937,7 @@ struct DataThreadsView: View {
     }
     /// A project's folders, each with its threads while it is open.
     @ViewBuilder private func folderRows(_ r: DSecRow) -> some View {
-        ForEach(r.folders) { f in
+        ForEach(r.shownFolders) { f in
             // open or shut for every device, as a project's own fold
             Button { Task { await client.folderAct("folder-fold", f.id) } } label: {
                 HStack(spacing: 6) {
@@ -948,7 +948,7 @@ struct DataThreadsView: View {
                     Spacer(minLength: 0)
                 }.padding(.leading, 36).padding(.trailing, 12).frame(minHeight: 36).contentShape(Rectangle())
             }.buttonStyle(.plain).dataRow(BackplaneDesign.background).accessibilityIdentifier("data.section.folder." + f.id)
-            ForEach(f.threads) { t in DataSectionThread(r: t, indent: 48) { path.append($0) }.farHide(t, client).rowSwipes(t, client).dataRow(BackplaneDesign.background) }
+            ForEach(f.threads) { t in DataSectionThread(r: t, indent: 48, faded: t.faded) { path.append($0) }.farHide(t, client).rowSwipes(t, client).dataRow(BackplaneDesign.background) }
         }
     }
     /// A project row of the Bench (and of the Inbox's Jump back in): a press opens its page, a long press its menu.
