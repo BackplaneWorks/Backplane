@@ -2,7 +2,7 @@
 // Displays GET /bots/<thread>/screen.jpg (same-origin cookie, cache: "no-store"), refetched on
 // `{"t":"shot","bot":<thread>,"n":N}` pushes, and drives the page via the hub's `browser` RPC.
 
-import { t } from "../i18n";
+import { refusedLine, t } from "../i18n";
 import type { ViewerHostApi } from "../app";
 import type { PaneHandle } from "./panes";
 import {
@@ -29,7 +29,6 @@ export function mountBrowserPane(
   let alive = true;
   let driving = false;
   let offline = false;
-  let lastHttpStatus = 0;
   let hasFrame = false;
   let objectUrl = "";
   let fetching = false;
@@ -37,8 +36,6 @@ export function mountBrowserPane(
   let lastShotN = -1;
   let abortCtrl: AbortController | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  let resizeTimer: ReturnType<typeof setTimeout> | null = null;
-  let lastViewport = { w: 0, h: 0, dpr: 0 };
   const queue = new SerialQueue();
 
   const root = document.createElement("div");
@@ -501,28 +498,8 @@ export function mountBrowserPane(
       }
       if (k === "c" || k === "x") {
         e.preventDefault();
-        const op = k === "c" ? "copy" : "cut";
-        claim();
-        void queue.enqueue(async () => {
-          if (!alive || offline) return;
-          try {
-            const res = (await api.hub.rpc("browser", { thread: threadId, op })) as
-              | { text?: string; result?: { text?: string } }
-              | undefined;
-            const copied =
-              typeof res?.text === "string"
-                ? res.text
-                : typeof res?.result?.text === "string"
-                  ? res.result.text
-                  : "";
-            if (copied && navigator.clipboard?.writeText) {
-              await navigator.clipboard.writeText(copied).catch(() => {});
-            }
-          } catch {
-            // Fallback to key press if hub policy does not expose copy/cut yet
-            runOp("press", { key: k === "c" ? "ControlOrMeta+c" : "ControlOrMeta+x" });
-          }
-        });
+        // the page's text cannot come here (webpolicy.rs `browser`): said, so nobody pastes an old clipboard for it
+        setError(refusedLine());
         return;
       }
     }
@@ -543,11 +520,7 @@ export function mountBrowserPane(
   retryBtn.addEventListener("click", () => {
     retryBtn.hidden = true;
     emptyText.textContent = t("web.browser.loading", "Loading browser screen…");
-    if (lastHttpStatus === 404) {
-      runOp("open");
-    } else {
-      void loadFrame();
-    }
+    void loadFrame();
   });
 
   function scheduleReconnectPoll(): void {
@@ -591,7 +564,6 @@ export function mountBrowserPane(
           signal: abortCtrl.signal,
         });
         if (!alive) return;
-        lastHttpStatus = res.status;
         if (res.ok) {
           const blob = await res.blob();
           if (!alive) return;
@@ -735,34 +707,6 @@ export function mountBrowserPane(
   };
   document.addEventListener("visibilitychange", onVisible);
 
-  let resizeObs: ResizeObserver | null = null;
-  if (typeof ResizeObserver !== "undefined") {
-    resizeObs = new ResizeObserver((entries) => {
-      if (!alive || offline) return;
-      const rect = entries[0]?.contentRect;
-      if (!rect) return;
-      const w = Math.round(rect.width);
-      const h = Math.round(rect.height);
-      const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
-      if (w < 64 || h < 64) return;
-      if (
-        Math.abs(w - lastViewport.w) <= 8 &&
-        Math.abs(h - lastViewport.h) <= 8 &&
-        dpr === lastViewport.dpr
-      ) {
-        return;
-      }
-      if (resizeTimer !== null) clearTimeout(resizeTimer);
-      resizeTimer = setTimeout(() => {
-        resizeTimer = null;
-        if (!alive || offline) return;
-        lastViewport = { w, h, dpr };
-        void api.hub.rpc("browser", { thread: threadId, op: "viewport", width: w, height: h, dpr }).catch(() => {});
-      }, 300);
-    });
-    resizeObs.observe(frameWrap);
-  }
-
   syncDrivingUi();
   watchBrowser();
   void loadFrame();
@@ -777,9 +721,7 @@ export function mountBrowserPane(
       unsub();
       if (watch?.sub && api.hub.hello === watch.hello) unwatch(watch.sub);
       document.removeEventListener("visibilitychange", onVisible);
-      resizeObs?.disconnect();
       if (reconnectTimer !== null) clearTimeout(reconnectTimer);
-      if (resizeTimer !== null) clearTimeout(resizeTimer);
       abortCtrl?.abort();
       if (objectUrl) {
         URL.revokeObjectURL(objectUrl);

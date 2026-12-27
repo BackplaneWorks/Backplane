@@ -8,25 +8,14 @@ use std::path::{Path, PathBuf};
 
 /// Sent today and always refused: (the request as methods.ts writes it, why it stands here).
 const REFUSED: &[(&str, &str)] = &[
-    ("browser copy", "Browser pane, Ctrl+C: the key is pressed in the hub's browser instead, and nothing reaches the person's clipboard"),
-    ("browser cut", "Browser pane, Ctrl+X: as copy"),
-    ("browser open", "Browser pane, Retry with no page open: the pane then waits for ever"),
-    ("browser viewport", "Browser pane: its size at every change, the refusal dropped"),
     ("dev.profile.web", "developer builds of the client only (docs/DEV-PROFILE.md)"),
-    ("devices.page.act", "no button: the hub sends a browser its device rows without any"),
-    ("enterprise", "Settings, Enterprise: not a data/1 method, so the card always says Not signed in"),
-    ("home.move", "sidebar, Retry of a move: refused without a word, then the Machines page opens"),
-    ("kicad.big", "3D viewer, Load it anyway: refused without a word"),
-    ("notify.page.act", "Settings, Notifications: its switches"),
-    ("onboard.act", "the first-run tour, which a browser never gets"),
+    ("notify.page.act", "Settings, Notifications: the sound and its volume; the page says why under the rows"),
+    ("onboard.act", "the first-run setup, which a browser never gets"),
     ("onboard.check", "as onboard.act"),
     ("onboard.view", "asked at every page open, the refusal dropped"),
-    ("skill.page", "Settings, Agents: the page says Managed in the desktop app"),
-    ("skill.page.act", "no button: skill.page is refused first"),
-    ("thread.again", "no such method, and nothing offers it"),
 ];
 
-/// Offered by the hub in `hello.commands` and `composer.complete`, refused by `composer.run`.
+/// The composer's words `composer.run` refuses a browser: it gets them marked in `hello.commands` and not at all from `composer.complete`.
 const REFUSED_WORDS: &[&str] = &["/secret"];
 
 /// Every path of this hub the client names: (as it stands in the source up to a parameter, method, a request for it).
@@ -169,8 +158,17 @@ fn the_web_clients_list_is_what_its_sources_send() {
 
 #[test]
 fn a_browser_may_run_the_composer_words_the_hub_offers_it() {
-    let refused: Vec<&str> = crate::session::slash_args::OWN.iter().map(|s| s.word).filter(|w| policy("composer.run", &json!({"text": w})) == Policy::Denied).collect();
-    assert_eq!(refused, REFUSED_WORDS, "a word in the list that does nothing in a browser");
+    let marked = |v: &Value| v.as_array().unwrap().iter().filter(|w| w["refused"] == true).map(|w| w["word"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let words = super::browser_words(crate::session::composer::words());
+    assert_eq!(marked(&words), REFUSED_WORDS);
+    assert!(marked(&crate::session::composer::words()).is_empty(), "the phones and the desktop get the words as they are");
+    let all = words.as_array().unwrap().iter().map(|w| json!({"word": w["word"]})).chain([json!({"word":"claude/opus"}), json!({"word":"/work/test"})]).collect::<Vec<_>>();
+    let offered = super::browser_complete(json!({"items": all, "hint": ""}));
+    let offered: Vec<&str> = offered["items"].as_array().unwrap().iter().map(|i| i["word"].as_str().unwrap()).collect();
+    assert_eq!(offered.len(), all.len() - REFUSED_WORDS.len(), "{offered:?}");
+    for w in offered.iter().filter(|w| crate::session::slash_args::lookup(w).is_some()) {
+        assert_ne!(policy("composer.run", &json!({"text": w})), Policy::Denied, "{w}: offered to a browser and refused");
+    }
 }
 
 #[tokio::test]

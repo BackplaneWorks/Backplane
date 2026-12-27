@@ -394,7 +394,7 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
             }
             rpc(hub, c, m, p.clone()).await.map(|r| r["result"].clone())
         }
-        "composer.complete" => Ok(super::positional::complete(hub, p).await),
+        "composer.complete" => Ok(super::positional::complete(hub, p).await).map(|v| if is_browser { super::webpolicy::browser_complete(v) } else { v }),
         "composer.run" => Box::pin(composer_run(hub, c, p)).await,
         // the value goes from this frame to the vault and nowhere else: no log, no message, no argv
         "secret.set" => rpc(hub, c, "secret.set", json!({"name":s(p, "name"),"value":s(p, "value"),"purpose":s(p, "purpose"),"thread":s(p, "thread")})).await.map(|_| json!({})),

@@ -17,17 +17,11 @@ import {
   SETTINGS_PAGES,
   canonSettingsPage,
   filterSettingsNav,
-  formatCloudProgress,
-  formatEnterpriseAutolink,
-  formatRemoteHubStatus,
   machinesView,
   parseBudgetUsd,
   parseQuotaStopPct,
   rankSearchItems,
   settingRowSlug,
-  type CloudProgressInput,
-  type EnterpriseAutolinkStatus,
-  type RemoteHubStatus,
   type SettingsGroupId,
   type SettingsPageId,
   type SettingsPageMeta,
@@ -182,23 +176,6 @@ export interface HubLimitsSnapshot {
   tscircuitCli?: string;
 }
 
-export interface EnterpriseStatus {
-  connected: boolean;
-  url?: string;
-  org_slug?: string;
-  email?: string;
-  org_name?: string;
-  display_name?: string;
-  connection_status?: string;
-  error?: string;
-  backup?: { at?: number; sent?: number; restored?: number; error?: string | null } | null;
-  remote_hub?: RemoteHubStatus | null;
-  cloudProgress?: CloudProgressInput | null;
-  cloud_progress?: CloudProgressInput | null;
-  autolink?: EnterpriseAutolinkStatus | null;
-  sync_result?: { sent?: number; restored?: number } | null;
-}
-
 /** The lounge's paw (cat-lounge.ts `paw`, the desktop's `paint_paw`). */
 const PAW = "M0-.5 2.6.3 5.2 3.4 6.4 6.6 5 9 2.4 9.2 0 8.4-2.4 9.2-5 9-6.4 6.6-5.2 3.4-2.6.3z" + [[-9.9, -1.2], [-5.1, -6.2], [0.9, -6.2], [5.7, -1.2]].map((p) => `M${p}a2.1 2.9 0 1 0 4.2 0a2.1 2.9 0 1 0-4.2 0z`).join("");
 
@@ -207,7 +184,6 @@ export interface SettingsCallbacks {
   onGetCats?: () => { bots: readonly { id: string; name: string; look?: number; color?: string }[]; first: string | null };
   onGetRig?: (look: number, color: string, mood: "idle" | "sleep") => Promise<import("./cat-lounge").RigPart[]>;
   onLoadDevices: () => Promise<SettingsRow[]>;
-  onDevicesAct: (action: string, value: string) => Promise<void>;
   onOpenChange?: (open: boolean) => void;
   onLogout: () => Promise<void>;
   onMachineTerminal?: (link: string, name: string) => void;
@@ -253,20 +229,16 @@ export interface SettingsCallbacks {
   onRingHear?: (note: string, engine: "local" | "openai") => Promise<void>;
   /** Settings › Skills: whether this hub exposes custom skills management (feature `skillsettings`). */
   hasSkills?: () => boolean;
-  onSkillsPage?: (ui: Record<string, string>, fields: Record<string, string>) => Promise<SkillPageReply>;
   /** The hub wraps agent CLIs in an OS sandbox (data/1 feature "sandbox"). */
   hasSandbox?: () => boolean;
   onSandboxPage?: () => Promise<SandboxPage>;
   onSandboxAct?: SandboxAct;
   /** A sandbox setting changed here: what else shows it (a thread's shield) asks again. */
   onSandboxChanged?: () => void;
-  onSkillsAct?: (action: string, value: string, ui: Record<string, string>, fields: Record<string, string>) => Promise<SkillPageReply>;
   /** Settings › MCP servers: hub-driven MCP server & OAuth 2.0 management (`mcp.page` / `mcp.page.act`). */
   hasMcp?: () => boolean;
   onMcpPage?: (ui: Record<string, string>, fields: Record<string, string>) => Promise<SkillPageReply>;
   onMcpAct?: (action: string, value: string, ui: Record<string, string>, fields: Record<string, string>, extra?: Record<string, string>) => Promise<SkillPageReply>;
-  /** Backplane Cloud / Enterprise connection status & settings sync (never returns raw tokens). */
-  onLoadEnterprise?: () => Promise<EnterpriseStatus>;
   /** Live approval grants list (`approval.grants.get` / `approval.grants.revoke`) shown under Settings › Permissions. */
   onGetApprovalGrants?: () => Promise<PersonalApprovalGrantView[]>;
   onRevokeApprovalGrant?: (id: string) => Promise<PersonalApprovalGrantView[]>;
@@ -279,14 +251,11 @@ export interface SettingsCallbacks {
   /** The usage charts (data/1 `accounts.usage`), when the hub has them. */
   onAccountsUsage?: () => ((frame: string) => Promise<unknown>) | undefined;
   onAccountAct?: (params: ActParams) => Promise<unknown>;
-  onSyncEnterprise?: () => Promise<EnterpriseStatus>;
   /** Fleet-wide update status, start, cancel, and silent background auto-update settings. */
   onFleetUpdateStatus?: () => Promise<FleetUpdateSnapshot>;
   onFleetUpdateStart?: (machines?: string[], providers?: string[], retryFailed?: boolean) => Promise<{ state?: FleetUpdateSnapshot; deduped?: boolean }>;
   onFleetUpdateCancel?: () => Promise<FleetUpdateSnapshot>;
   onFleetUpdateSettings?: (patch: { app?: boolean; providers?: boolean; peers?: boolean }) => Promise<FleetUpdateSnapshot>;
-  /** This desktop hub's own link to the account: true links it again (Link, Reconnect), false unlinks it. */
-  onEnterpriseLink?: (link: boolean) => Promise<EnterpriseStatus>;
   /** Where a note went: its thread. */
   onOpenThread?: (threadId: string) => void;
   /** Settings › Notifications: hub push status, actions, and test notification. */
@@ -423,7 +392,6 @@ function pageTitle(id: SettingsPageId, fallback: string): string {
 }
 
 export class SettingsModal {
-  private enterpriseStatus: EnterpriseStatus | null = null;
   private accountsPanel: AccountsPanel | null = null;
   private approvalGrants: PersonalApprovalGrantView[] = [];
   private focusSettings: { enabled: boolean; soloCalendar: boolean; rhythm: string } = {
@@ -433,8 +401,6 @@ export class SettingsModal {
   };
   private fleetUpdate: FleetUpdateSnapshot | null = null;
   private fleetOptimistic = false;
-  private enterpriseBusy = false;
-  private enterpriseMsg: { text: string; bad: boolean } | null = null;
   private backdrop: HTMLElement;
   private titleEl: HTMLElement;
   private badgeEl: HTMLElement;
@@ -501,16 +467,7 @@ export class SettingsModal {
   private ringPolls = 0;
   private ringTimers: number[] = [];
 
-  private skillsLoaded = false;
-  private skillsLoading = false;
   private sandbox: SandboxSettings | null = null;
-  private skillsRows: SkillPageRow[] = [];
-  private skillsUi: Record<string, string> = {};
-  private skillsFields: Record<string, string> = {};
-  private skillsError = "";
-  /** The hub refuses skill management to browsers (webpolicy: skill.page is Denied); said plainly instead of as an error. */
-  private skillsDenied = false;
-  private skillsGen = 0;
 
   private mcpLoaded = false;
   private mcpLoading = false;
@@ -686,10 +643,9 @@ export class SettingsModal {
     this.render();
     void this.loadDevices();
     if (this.activePage === "voice") void this.loadRing();
-    if (this.activePage === "agents") { void this.loadMcp(); void this.loadSkills(); void this.sandboxUi()?.refresh(); void this.loadApprovalGrants(); void this.loadFocusSettings(); }
+    if (this.activePage === "agents") { void this.loadMcp(); void this.sandboxUi()?.refresh(); void this.loadApprovalGrants(); void this.loadFocusSettings(); }
     if (this.activePage === "editors" || this.activePage === "labs") void this.loadLimits();
     if (this.activePage === "accounts") { void this.accountsPanel?.load(); void this.loadLimits(); }
-    if (this.activePage === "enterprise") { void this.loadEnterprise(); }
     if (this.activePage === "notifications") { void this.loadLimits(); void this.loadPushStatus(); }
     if (this.activePage === "machines" || this.activePage === "about") void this.loadFleetUpdate();
     window.setTimeout(() => {
@@ -711,6 +667,12 @@ export class SettingsModal {
     }
     this.syncSearchClear();
     await this.open("accounts");
+  }
+
+  /** The Accounts page with one account open: a swarm member that must sign in again. */
+  public async openAccount(id: string): Promise<void> {
+    await this.open("accounts");
+    await this.accountsPanelFor()?.show(id);
   }
 
   public close(): void {
@@ -1025,10 +987,9 @@ export class SettingsModal {
         this.litRowId = null;
         this.render();
         if (p.id === "voice") void this.loadRing();
-        if (p.id === "agents") { void this.loadMcp(); void this.loadSkills(); void this.sandboxUi()?.refresh(); void this.loadApprovalGrants(); void this.loadFocusSettings(); }
+        if (p.id === "agents") { void this.loadMcp(); void this.sandboxUi()?.refresh(); void this.loadApprovalGrants(); void this.loadFocusSettings(); }
         if (p.id === "editors" || p.id === "labs") void this.loadLimits();
     if (p.id === "accounts") { void this.accountsPanel?.load(); void this.loadLimits(); }
-        if (p.id === "enterprise") void this.loadEnterprise();
         if (p.id === "notifications") { void this.loadLimits(); void this.loadPushStatus(); }
         if (p.id === "machines" || p.id === "about") void this.loadFleetUpdate();
       });
@@ -1055,10 +1016,9 @@ export class SettingsModal {
     }
     this.render();
     if (item.pageId === "voice") void this.loadRing();
-    if (item.pageId === "agents") { void this.loadMcp(); void this.loadSkills(); void this.sandboxUi()?.refresh(); void this.loadApprovalGrants(); void this.loadFocusSettings(); }
+    if (item.pageId === "agents") { void this.loadMcp(); void this.sandboxUi()?.refresh(); void this.loadApprovalGrants(); void this.loadFocusSettings(); }
     if (item.pageId === "editors" || item.pageId === "labs") void this.loadLimits();
     if (item.pageId === "accounts") { void this.accountsPanel?.load(); void this.loadLimits(); }
-    if (item.pageId === "enterprise") void this.loadEnterprise();
     if (item.pageId === "notifications") { void this.loadLimits(); void this.loadPushStatus(); }
     if (item.pageId === "machines" || item.pageId === "about") void this.loadFleetUpdate();
     if (this.litRowId) {
@@ -2406,192 +2366,27 @@ export class SettingsModal {
     return this.accountsPanel;
   }
 
-  private async loadEnterprise(): Promise<void> {
-    if (!this.cb.onLoadEnterprise) return;
-    try {
-      this.enterpriseStatus = await this.cb.onLoadEnterprise();
-      if (this.openState && this.activePage === "enterprise") this.renderPane();
-    } catch {
-      // Older hubs may not implement the `enterprise` RPC; fail silently.
-    }
-  }
-
+  /** The hub tells a browser nothing of the account it is signed in to, so the card says where that is and claims nothing about it. */
   private renderEnterpriseCard(sec: HTMLElement): void {
-    if (!this.cb.onLoadEnterprise) return;
-    const st = this.enterpriseStatus;
     const row = mkEl("div", "bp-settings-row", undefined, "settings-enterprise-card");
-
     const info = mkEl("div", "bp-settings-row-info");
-
     const titleRow = mkEl("div", "bp-settings-row-title-wrap");
-    const title = mkEl("span", "bp-settings-row-title", t("enterprise.title", "Backplane Enterprise"));
-
-    const pill = mkEl("span");
-    if (st?.connected) {
-      const expired = st.connection_status === "expired";
-      pill.className = "bp-status-pill " + (expired ? "bad" : "ok");
-      pill.textContent = expired
-        ? t("enterprise.status.expired", "Sign-in expired")
-        : t("enterprise.status.connected", "Connected");
-    } else {
-      pill.className = "bp-status-pill";
-      pill.textContent = t("enterprise.status.disconnected", "Not signed in");
-    }
-    titleRow.append(title, pill);
-    info.append(titleRow);
-
-    const detail = mkEl("div", "bp-settings-row-detail");
-    const rhView = st?.connected
-      ? formatRemoteHubStatus(st.remote_hub, {
-          cloudVm: t("enterprise.remote.cloud.vm", "Cloud VM"),
-          online: t("enterprise.remote.online", "Online"),
-          configured: t("enterprise.remote.configured", "Configured"),
-        })
-      : null;
-    if (st?.connected) {
-      const parts: string[] = [];
-      if (st.email) parts.push(st.email);
-      if (st.org_name) parts.push(st.org_name);
-      if (st.url) parts.push(st.url);
-      if (rhView) parts.push(rhView.text);
-      detail.textContent = parts.join(" · ");
-    } else {
-      detail.textContent = t(
-        "enterprise.web.manage.desktop",
-        "Sign in and manage Backplane Cloud credentials in the Backplane desktop app under Settings → Enterprise.",
-      );
-    }
-    info.append(detail);
-
-    const cpView = st?.connected ? formatCloudProgress(st.cloudProgress ?? st.cloud_progress) : null;
-    if (cpView) {
-      const stepEl = mkEl("div", "bp-settings-row-detail" + (cpView.isFailed ? " bp-bad" : ""));
-      stepEl.setAttribute("data-testid", "enterprise-cloud-progress");
-      const marks = { done: "✓", active: "●", failed: "!", todo: "○" };
-      const sum = cpView.steps.map((s) => `${marks[s.state]} ${trs(s.label)}`).join(" → ");
-      stepEl.textContent = (cpView.elapsedLabel ? `${sum} (${cpView.elapsedLabel})` : sum) + (cpView.error ? ` — ${trs(cpView.error)}` : "");
-      info.append(stepEl);
-    }
-
-    let linkView: ReturnType<typeof formatEnterpriseAutolink> = null;
-    if (st?.connected && st.autolink?.enabled === true) {
-      const view = linkView = formatEnterpriseAutolink(st.autolink, {
-        label: t("enterprise.autolink.label"),
-        thisDesktop: t("enterprise.autolink.this.desktop"),
-        connected: t("enterprise.autolink.connected"),
-        linking: t("enterprise.autolink.linking"),
-        reconnecting: t("enterprise.autolink.reconnecting"),
-        starting: t("enterprise.autolink.starting"),
-        unlinked: t("enterprise.autolink.unlinked"),
-        authExpired: t("enterprise.autolink.auth.expired"),
-        error: t("enterprise.autolink.error"),
-      });
-      if (view) {
-        const alEl = mkEl("div", "bp-settings-row-detail" + (view.tone === "bad" ? " bp-bad" : ""));
-        alEl.setAttribute("data-testid", "enterprise-autolink-status");
-        alEl.textContent = view.text;
-        info.append(alEl);
-      }
-    }
-
-    if (this.enterpriseMsg) {
-      const msg = mkEl("div", "bp-settings-row-detail" + (this.enterpriseMsg.bad ? " bp-bad" : ""), this.enterpriseMsg.text);
-      info.append(msg);
-    }
+    titleRow.append(
+      mkEl("span", "bp-settings-row-title", t("enterprise.title", "Backplane Enterprise")),
+      mkEl("span", "bp-status-pill", t("settings.skills.managed.title", "Managed in the desktop app")),
+    );
+    const detail = mkEl("div", "bp-settings-row-detail", t(
+      "enterprise.web.manage.desktop",
+      "Sign in and manage Backplane Cloud credentials in the Backplane desktop app under Settings → Enterprise.",
+    ));
+    info.append(titleRow, detail);
 
     const btns = mkEl("div", "bp-set-btns");
-    if (st?.connected && this.cb.onSyncEnterprise) {
-      const syncBtn = mkBtn("bp-link-btn primary");
-      syncBtn.disabled = this.enterpriseBusy;
-      syncBtn.setAttribute("data-testid", "enterprise-sync-now");
-      syncBtn.textContent = t("enterprise.sync.now", "Sync settings now");
-      syncBtn.addEventListener("click", () => {
-        if (!this.cb.onSyncEnterprise || this.enterpriseBusy) return;
-        this.enterpriseBusy = true;
-        this.enterpriseMsg = null;
-        this.renderPane();
-        void this.cb.onSyncEnterprise()
-          .then((res) => {
-            this.enterpriseStatus = res;
-            const sent = res.sync_result?.sent ?? 0;
-            const restored = res.sync_result?.restored ?? 0;
-            this.enterpriseMsg = {
-              text: `${t("enterprise.sync.done", "Settings synced")} (${sent} / ${restored})`,
-              bad: false,
-            };
-          })
-          .catch((e: unknown) => {
-            this.enterpriseMsg = {
-              text: e instanceof Error ? e.message : String(e),
-              bad: true,
-            };
-          })
-          .finally(() => {
-            this.enterpriseBusy = false;
-            if (this.openState && this.activePage === "enterprise") this.renderPane();
-          });
-      });
-      btns.append(syncBtn);
-      // this desktop's link: Unlink, and Link (after an unlink) or Reconnect, as the desktop app offers them
-      const linkBtn = (testid: string, label: string, link: boolean): void => {
-        const b = mkBtn("bp-link-btn");
-        b.disabled = this.enterpriseBusy;
-        b.setAttribute("data-testid", testid);
-        if (this.enterpriseBusy && link) {
-          b.setAttribute("aria-busy", "true");
-          b.classList.add("bp-btn-busy");
-          b.textContent = t("machines.setup.ui.busy.connecting", "Connecting…");
-        } else {
-          b.textContent = label;
-        }
-        b.addEventListener("click", () => {
-          if (!this.cb.onEnterpriseLink || this.enterpriseBusy) return;
-          this.enterpriseBusy = true;
-          this.enterpriseMsg = null;
-          this.renderPane();
-          void this.cb.onEnterpriseLink(link)
-            .then((res) => { this.enterpriseStatus = res; })
-            .catch((e: unknown) => {
-              this.enterpriseMsg = { text: e instanceof Error ? e.message : String(e), bad: true };
-            })
-            .finally(() => {
-              this.enterpriseBusy = false;
-              if (this.openState && this.activePage === "enterprise") this.renderPane();
-            });
-        });
-        btns.append(b);
-      };
-      if (linkView && this.cb.onEnterpriseLink) {
-        if (linkView.canReconnect) {
-          linkBtn("enterprise-autolink-reconnect", t(linkView.isUnlinked ? "enterprise.autolink.link" : "enterprise.autolink.reconnect"), true);
-        }
-        if (linkView.canUnlink) linkBtn("enterprise-autolink-unlink", t("enterprise.autolink.unlink"), false);
-      }
-      if (rhView?.canWake) {
-        const wakeBtn = mkBtn("bp-link-btn");
-        wakeBtn.disabled = this.enterpriseBusy;
-        wakeBtn.setAttribute("data-testid", "enterprise-remote-wake");
-        wakeBtn.textContent = trs(rhView.isSleeping ? "Wake Cloud Hub" : "Reconnect Cloud Hub");
-        wakeBtn.addEventListener("click", () => {
-          if (this.enterpriseBusy) return;
-          this.enterpriseBusy = true;
-          this.enterpriseMsg = null;
-          this.renderPane();
-          void this.loadEnterprise().finally(() => {
-            this.enterpriseBusy = false;
-            if (this.openState && this.activePage === "enterprise") this.renderPane();
-          });
-        });
-        btns.append(wakeBtn);
-      }
-    } else {
-      const link = mkEl("a", "bp-link-btn");
-      link.href = "backplane://settings/enterprise";
-      link.setAttribute("data-testid", "enterprise-open-accounts");
-      link.textContent = "Open in desktop app";
-      btns.append(link);
-    }
-
+    const link = mkEl("a", "bp-link-btn");
+    link.href = "backplane://settings/enterprise";
+    link.setAttribute("data-testid", "enterprise-open-accounts");
+    link.textContent = "Open in desktop app";
+    btns.append(link);
     row.append(info, btns);
     sec.append(row);
   }
@@ -2743,21 +2538,6 @@ export class SettingsModal {
         }
         rowEl.append(info);
 
-        if (r.buttons?.length) {
-          const btns = mkEl("div", "bp-set-btns");
-          for (const b of r.buttons) {
-            const btn = mkBtn("");
-            if (b.primary) btn.className = "primary";
-            if (b.danger) btn.className = "primary stop";
-            btn.textContent = b.label || t("common.remove", "Remove");
-            btn.addEventListener("click", () => {
-              btn.disabled = true;
-              void this.cb.onDevicesAct(b.action, b.value).finally(() => { void this.refresh(); });
-            });
-            btns.append(btn);
-          }
-          rowEl.append(btns);
-        }
         frag.append(rowEl);
       }
     }
@@ -3241,252 +3021,19 @@ export class SettingsModal {
     frag.append(sec);
   }
 
-  private async loadSkills(): Promise<void> {
-    if (!this.cb.onSkillsPage || !(this.cb.hasSkills?.() ?? false)) return;
-    const gen = ++this.skillsGen;
-    this.skillsLoading = !this.skillsLoaded;
-    if (this.skillsLoading && this.openState && this.activePage === "agents") this.renderPane();
-    try {
-      const reply = await this.cb.onSkillsPage(this.skillsUi, this.skillsFields);
-      if (gen !== this.skillsGen) return;
-      this.skillsRows = Array.isArray(reply.rows) ? reply.rows : [];
-      this.skillsUi = reply.ui ?? {};
-      this.skillsError = "";
-      this.skillsLoaded = true;
-    } catch (e) {
-      if (gen !== this.skillsGen) return;
-      const why = e instanceof Error ? e.message : "";
-      this.skillsDenied = /not allowed for browser/i.test(why);
-      this.skillsError = this.skillsDenied ? "" : (why || "Could not load skills.");
-      this.skillsLoaded = true;
-    } finally {
-      if (gen === this.skillsGen) {
-        this.skillsLoading = false;
-        if (this.openState && this.activePage === "agents") this.renderPane();
-      }
-    }
-  }
-
-  private async actSkills(action: string, value: string): Promise<void> {
-    if (!this.cb.onSkillsAct) return;
-    const gen = ++this.skillsGen;
-    if (action === "skill-view" && (value === "" || value === "add" || value.startsWith("edit:"))) {
-      this.skillsFields = {};
-    }
-    try {
-      const reply = await this.cb.onSkillsAct(action, value, this.skillsUi, this.skillsFields);
-      if (gen !== this.skillsGen) return;
-      this.skillsRows = Array.isArray(reply.rows) ? reply.rows : [];
-      this.skillsUi = reply.ui ?? {};
-      this.skillsError = "";
-      if (action === "skill-add" || action === "skill-save" || action === "skill-remove") {
-        this.skillsFields = {};
-      }
-    } catch (e) {
-      if (gen !== this.skillsGen) return;
-      this.skillsError = e instanceof Error && e.message ? e.message : "Could not update skills.";
-    } finally {
-      if (gen === this.skillsGen && this.openState && this.activePage === "agents") {
-        this.renderPane();
-      }
-    }
-  }
-
+  /** Skills run with the agents, so a browser may not change them (webpolicy.rs `skill.page`): the page says where they are. */
   private renderSkillsPage(frag: DocumentFragment): void {
     const sec = mkEl("section", "bp-settings-section", undefined, "settings-skills");
     this.applyRowHighlight(sec, "agents-skills");
-
-    if (!this.cb.onSkillsPage || !(this.cb.hasSkills?.() ?? false)) {
-      const empty = mkEl("div", "bp-settings-empty", "This hub does not expose Skills management yet.");
-      sec.append(empty);
+    if (!(this.cb.hasSkills?.() ?? false)) {
+      sec.append(mkEl("div", "bp-settings-empty", "This hub does not expose Skills management yet."));
       frag.append(sec);
       return;
     }
-
-    if (this.skillsLoading) {
-      const loading = mkEl("div", "bp-settings-empty", t("settings.skills.loading", "Loading skills…"));
-      sec.append(loading);
-      frag.append(sec);
-      return;
-    }
-
-    if (this.skillsDenied) {
-      const row = mkEl("div", "bp-settings-row", undefined, "settings-skills-managed");
-      const info = mkInfo(t("settings.skills.managed.title", "Managed in the desktop app"), t("settings.skills.managed.detail", "Skills run with your agents, so adding, editing and removing them is done in the Backplane desktop app: Settings → Skills. Skills you add there work in threads you start from this browser."));
-      row.append(info);
-      sec.append(row);
-      frag.append(sec);
-      return;
-    }
-
-    if (this.skillsError) {
-      const err = mkEl("div", "bp-settings-notice bad");
-      const txt = mkEl("div", "bp-settings-row-detail", this.skillsError);
-      const dismiss = mkBtn("");
-      dismiss.textContent = t("common.dismiss", "Dismiss");
-      dismiss.addEventListener("click", () => {
-        this.skillsError = "";
-        this.renderPane();
-      });
-      err.append(txt, dismiss);
-      sec.append(err);
-    }
-
-    for (const r of this.skillsRows) {
-      const wrap = mkEl("div");
-      if (r.in) wrap.className = "bp-skill-in";
-
-      if (r.kind === "head") {
-        const bar = mkEl("div", "bp-settings-row");
-        const info = mkEl("div", "bp-settings-row-info");
-        const note = mkEl("div", "bp-settings-row-detail", r.note ? trs(r.note) : "");
-        info.append(note);
-        bar.append(info);
-        if (r.buttons?.length) bar.append(this.skillButtons(r.buttons));
-        wrap.append(bar);
-      } else if (r.kind === "group") {
-        const h = mkEl("div", "bp-settings-subhead", trs(r.label));
-        wrap.append(h);
-      } else if (r.kind === "notice") {
-        const n = mkEl("div", `bp-settings-notice ${r.tone || ""}`.trim());
-        const info = mkEl("div", "bp-settings-row-info");
-        const lbl = mkEl("div", "bp-settings-row-title", trs(r.label));
-        info.append(lbl);
-        if (r.note) {
-          const det = mkEl("div", "bp-settings-row-detail", trs(r.note));
-          info.append(det);
-        }
-        n.append(info);
-        if (r.buttons?.length) n.append(this.skillButtons(r.buttons));
-        wrap.append(n);
-      } else if (r.kind === "empty") {
-        const empty = mkEl("div", "bp-settings-empty");
-        const lbl = mkEl("div", "bp-settings-row-title", trs(r.label));
-        empty.append(lbl);
-        if (r.note) {
-          const det = mkEl("div", "bp-settings-row-detail", trs(r.note));
-          empty.append(det);
-        }
-        wrap.append(empty);
-      } else if (r.kind === "panel") {
-        const p = mkEl("div", "bp-settings-row bp-skill-panel");
-        const info = mkEl("div", "bp-settings-row-info");
-        const lbl = mkEl("div", "bp-settings-row-title", trs(r.label));
-        info.append(lbl);
-        if (r.note) {
-          const det = mkEl("div", "bp-settings-row-detail", r.note);
-          info.append(det);
-        }
-        p.append(info);
-        if (r.buttons?.length) p.append(this.skillButtons(r.buttons));
-        wrap.append(p);
-      } else if (r.kind === "code") {
-        const pre = mkEl("pre", "bp-skill-code", r.text || "");
-        wrap.append(pre);
-      } else if (r.kind === "card") {
-        const card = mkEl("div", "bp-settings-row bp-skill-card" + (r.open ? " open" : ""));
-        if (r.id) card.setAttribute("data-testid", `skill-card-${r.id}`);
-        const info = mkEl("div", "bp-settings-row-info");
-        const titleWrap = mkEl("div", "bp-settings-row-title-wrap");
-        const title = mkEl("span", "bp-settings-row-title", r.title || r.label);
-        titleWrap.append(title);
-        if (r.badge) {
-          const badge = mkEl("span", "bp-status-pill warn", trs(r.badge));
-          titleWrap.append(badge);
-        }
-        if (r.pill?.text) {
-          const pill = mkEl("span", `bp-status-pill ${r.pill.tone === "dim" ? "neutral" : r.pill.tone}`, trs(r.pill.text));
-          titleWrap.append(pill);
-        }
-        info.append(titleWrap);
-        if (r.sub) {
-          const sub = mkEl("div", "bp-settings-row-detail", r.sub);
-          info.append(sub);
-        }
-        if (r.meta) {
-          const meta = mkEl("div", "bp-settings-row-detail", r.meta);
-          info.append(meta);
-        }
-        card.append(info);
-        if (r.buttons?.length) card.append(this.skillButtons(r.buttons));
-        wrap.append(card);
-      } else {
-        const rowEl = mkEl("div", "bp-settings-row" + (r.fields?.length ? " bp-skill-form-row" : ""));
-        const info = mkEl("div", "bp-settings-row-info");
-        if (r.label) {
-          const lbl = mkEl("div", "bp-settings-row-title", trs(r.label));
-          info.append(lbl);
-        }
-        if (r.note) {
-          const det = mkEl("div", "bp-settings-row-detail", trs(r.note));
-          info.append(det);
-        }
-        rowEl.append(info);
-        if (r.fields?.length) {
-          for (const f of r.fields) {
-            if (!(f.name in this.skillsFields) && f.value) {
-              this.skillsFields[f.name] = f.value;
-            }
-            const cur = this.skillsFields[f.name] ?? f.value ?? "";
-            const input = (f.lines && f.lines > 1)
-              ? mkEl("textarea")
-              : mkEl("input");
-            if (input instanceof HTMLTextAreaElement) {
-              input.rows = f.lines ?? 6;
-              input.className = "bp-skill-textarea";
-            } else {
-              input.type = "text";
-              input.className = "bp-skill-input";
-            }
-            input.placeholder = f.hint || "";
-            input.value = cur;
-            input.setAttribute("data-testid", `skill-field-${f.name}`);
-            input.addEventListener("input", () => {
-              this.skillsFields[f.name] = input.value;
-            });
-            rowEl.append(input);
-          }
-        }
-        if (r.buttons?.length) rowEl.append(this.skillButtons(r.buttons));
-        wrap.append(rowEl);
-      }
-
-      sec.append(wrap);
-    }
-
+    const row = mkEl("div", "bp-settings-row", undefined, "settings-skills-managed");
+    row.append(mkInfo(t("settings.skills.managed.title", "Managed in the desktop app"), t("settings.skills.managed.detail", "Skills run with your agents, so adding, editing and removing them is done in the Backplane desktop app: Settings → Skills. Skills you add there work in threads you start from this browser.")));
+    sec.append(row);
     frag.append(sec);
   }
 
-  private skillButtons(buttons: SkillPageButton[]): HTMLElement {
-    const group = mkEl("div", "bp-settings-switch-wrap");
-    for (const b of buttons) {
-      const lbl = b.label.trim().toLowerCase();
-      if (lbl === "on" || lbl === "off") {
-        const sw = mkBtn("");
-        const checked = b.on;
-        sw.className = "bp-switch" + (checked ? " on" : "");
-        sw.setAttribute("role", "switch");
-        sw.setAttribute("aria-checked", checked ? "true" : "false");
-        sw.setAttribute("aria-label", checked ? "Enabled" : "Disabled");
-        sw.setAttribute("data-testid", `skill-btn-${b.action}`);
-        const thumb = mkEl("span", "bp-switch-thumb");
-        sw.append(thumb);
-        sw.addEventListener("click", () => {
-          sw.disabled = true;
-          void this.actSkills(b.action, b.value);
-        });
-        group.append(sw);
-      } else {
-        const btn = mkBtn("bp-chip" + (b.on ? " active" : ""));
-        btn.textContent = trs(b.label);
-        btn.setAttribute("data-testid", `skill-btn-${b.action}`);
-        btn.addEventListener("click", () => {
-          btn.disabled = true;
-          void this.actSkills(b.action, b.value);
-        });
-        group.append(btn);
-      }
-    }
-    return group;
-  }
 }
