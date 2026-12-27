@@ -149,7 +149,7 @@ bq_ahead() {
 bq_now() { local t; t=$(date +%s%N); case "$t" in *[!0-9]*) t=$(date +%s)000000000;; esac; echo "$t"; }   # (a date without %N)
 bq_slot_busy() { [ -e "$1" ] && ! flock -n "$1" true 2>/dev/null; }
 bq_run() { local cb=$1 d=${BUILD_LOCK_DIR:-$HOME/.cache/backplane-build.locks} i n mslot rc waited=0 tick=0 fair=${BQ_FAIR:-1} said=-60 me= t= bt= lt= local_ok=1 boat_ok= paused= mine offload_after REPLY
-  local bw_fit= bw_mb= bw_name= bw_id= bw_n=0 bw_used=0 bw_names= bw_was= bw_said= short=; shift; mkdir -p "$d"; bq_scope; bq_mem_init "$@"
+  local bw_fit= bw_mb= bw_name= bw_id= bw_n=0 bw_used=0 bw_names= bw_ids= bw_over= bw_was= bw_said= short= pass=; shift; mkdir -p "$d"; bq_scope; bq_mem_init "$@"
   [ "$fair" != 0 ] && [ -z "${BQ_MAIN:-}" ] || fair=
   [ "$(bq_slots)" != 0 ] || [ -n "${BQ_MAIN:-}" ] || local_ok=
   local run=("$@")
@@ -157,9 +157,9 @@ bq_run() { local cb=$1 d=${BUILD_LOCK_DIR:-$HOME/.cache/backplane-build.locks} i
     # whose turn: mine only when nobody older waits for the same thing (a newcomer is younger than every ticket). Anyone else only waits, cheaply.
     mine=1
     if [ -n "$fair" ]; then
-      mine=
+      mine=; pass=
       if [ -n "$local_ok" ]; then bq_ahead "$d" line "$t" first; [ "$REPLY" != 0 ] || mine=local
-        [ -n "$mine" ] || [ -z "$bw_fit" ] || ! bq_may_pass "$d" "$t" || mine=local; fi
+        [ -n "$mine" ] || [ -z "$bw_fit" ] || ! bq_may_pass "$d" "$t" || { mine=local; pass=1; }; fi
       if [ -n "${BQ_OFFLOAD:-}" ]; then
         if [ -z "$boat_ok" ] && [ $((tick % 5)) = 0 ]; then
           offload_after=15; [ -n "${BUILD_SLOTS:-}${BP_ON_BOAT:-}" ] || ! bq_main_running || offload_after=0
@@ -212,12 +212,12 @@ bq_run() { local cb=$1 d=${BUILD_LOCK_DIR:-$HOME/.cache/backplane-build.locks} i
     fi
     if [ -z "$fair" ] || [ "${mine#local}" != "$mine" ]; then
       # the look (memory, how many slots are lanes') and the slot are one step: `fit` is let go inside the slot, once the job's weight is written there
-      bq_room "$d" && ! bq_lanes_full "$d" "$n" && for ((i = 0; i < n; i++)); do
+      bq_room "$d" && ! bq_lanes_full "$d" "$n" && { [ -z "$pass" ] || bq_pass "$d" "$t"; } && for ((i = 0; i < n; i++)); do
         flock -n -E 200 -o "$d/slot.$i" sh -c '[ -z "$2" ] || { echo "$2" > "$1"; export BQ_JOB_FILE="$1" BQ_JOB_ID="$3"; }; flock -u 7 2> /dev/null; exec 7>&-; shift 3; exec "$@"' sh "$d/job.$i" "${bw_fit:+$bw_mb $bw_id $bw_name}" "$bw_id" \
           ${BQ_SCOPE[@]+"${BQ_SCOPE[@]}"} "${run[@]}"; rc=$?
-        [ "$rc" -ne 200 ] && { exec 7>&-; [ -z "$bw_fit" ] || bq_unjob "$d/job.$i"; bq_untake; return "$rc"; }
+        [ "$rc" -ne 200 ] && { exec 7>&-; [ -z "$bw_fit" ] || bq_unjob "$d/job.$i"; bq_unpass "$d"; bq_untake; return "$rc"; }
       done
-      exec 7>&-
+      [ -z "$pass" ] || bq_unpass "$d"; exec 7>&-
     fi
     # every lane slot is taken: with BQ_OFFLOAD=1 and bq_offload_now, the same command runs on a Boat box (scripts/lib-boat.sh;
     # the command sees BP_BOAT_IDX and does the run there). 98 = no box could be used (it said why): keep waiting locally, and at the back of the
