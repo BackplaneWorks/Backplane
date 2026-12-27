@@ -2,7 +2,7 @@
 //! The session holds only `@proj.open` and `@proj.text` (commands/actions.rs); the rows are made here from the folder on disk. Values are absolute paths
 //! (`~` written out), so the request that follows needs no guessing. Pure but for reading that folder, which is kept (`Cache`) so a presentation that changes nothing reads no directory.
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// The field opens holding "~/", so a whole path pasted or typed into it lands behind that: "~//home/me/board", "~/~/board". A path that
 /// starts again after the "~/" is the path meant (as a shell's file prompt reads "//"), not a folder under the home.

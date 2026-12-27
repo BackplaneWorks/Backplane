@@ -7,7 +7,9 @@
 //! + `holder`), never a property of `Tile`; [`kicad_tile`] picks the single eligible tile in a fixed,
 //! deterministic order.
 
-use crate::files::{kicad::{gerber, project}, rv};
+use crate::files::{kicad::gerber, rv};
+#[cfg(test)]
+use crate::files::kicad::project;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -115,19 +117,6 @@ impl PageKind {
         }
     }
 
-    /// Map a KiCad embedded pane frame name (matching `native/gpui/src/viewers/kicad_pane.rs` `TABS`:
-    /// `PCB`, `SCH`, `PCB_3D`, `SYMBOL_EDITOR`, `FOOTPRINT_EDITOR`, `GERBVIEW`, `SIMULATOR`, `EM_SIMULATOR`)
-    /// to its owning `PageKind`.
-    pub fn from_kicad_frame(frame: &str) -> Option<Self> {
-        match frame.to_ascii_uppercase().as_str() {
-            "PCB" | "BOARD" | "FOOTPRINT_EDITOR" | "FOOTPRINTS" | "FP" | "EM_SIMULATOR" => Some(PageKind::Board),
-            "SCH" | "SCHEMATIC" | "SYMBOL_EDITOR" | "SYMBOLS" | "SYM" => Some(PageKind::Schematic),
-            "PCB_3D" | "3D" | "3DVIEW" => Some(PageKind::Solid3d),
-            "SIMULATOR" | "SIMULATION" | "SIM" => Some(PageKind::Simulation),
-            "GERBVIEW" | "GERBERS" | "GERBER" => Some(PageKind::Gerbers),
-            _ => None,
-        }
-    }
 }
 
 /// Authorised object store and repository top directory for one hub-issued `source_id`.
@@ -442,10 +431,6 @@ impl Refusal {
         }
     }
 
-    /// English default copy from `i18n/en.msg`.
-    pub fn text(self) -> &'static str {
-        self.text_for("en")
-    }
 
     /// Catalog lookup from compile-time-embedded `i18n/{en,es,ja}.msg` for the session's locale (no runtime file reads, no duplicate table).
     pub fn text_for(self, locale: &str) -> &'static str {
@@ -768,15 +753,6 @@ pub fn can_add(_layout: &Layout, kind: PageKind, client_has_kicad_tile: bool) ->
     Ok(())
 }
 
-/// Whether a rail JSON array (from `present::rail::rail`) allows pressing `kind`
-/// (entry is present and not `"disabled"`).
-pub fn rail_allows(rail_json: &Value, kind: PageKind) -> bool {
-    let want = kind.as_str();
-    rail_json
-        .as_array()
-        .and_then(|rows| rows.iter().find(|r| r["id"].as_str() == Some(want)))
-        .is_some_and(|r| r["state"].as_str() != Some("disabled"))
-}
 
 /// Default per-tile minimum size callback: `380 × 300` for the KiCad tile, `180 × 180` for others.
 pub fn default_min_for(kicad_tile_id: Option<&str>) -> impl Fn(&Tile) -> (f32, f32) + '_ {
@@ -1358,19 +1334,6 @@ pub fn merge_overlay(
     Ok(merged)
 }
 
-/// Exact inverse of [`split_overlay`], restoring mode, layer bits, focus, and maximized state.
-pub fn unsplit_overlay(out: &SplitOverlayOut, base_id: &str, locked: Option<&str>) -> Result<Layout, Refusal> {
-    merge_overlay(
-        &out.layout,
-        base_id,
-        &out.overlay_tile_id,
-        out.mode,
-        out.layer_bits,
-        out.prev_focus.as_deref(),
-        out.prev_maximized.as_deref(),
-        locked,
-    )
-}
 
 /// Retarget an existing tile to a new `kind` and `source` (e.g. when the embedded KiCad tile
 /// switches frames on KiCad's strip).
@@ -1420,18 +1383,6 @@ pub fn set_version(layout: &Layout, target: &str, version: Option<TileVersion>, 
     Ok(next)
 }
 
-/// Retarget a tile from a KiCad pane frame name (`PCB`, `SCH`, `PCB_3D`, `SYMBOL_EDITOR`,
-/// `FOOTPRINT_EDITOR`, `GERBVIEW`, `SIMULATOR`, `EM_SIMULATOR`).
-pub fn retarget_kicad_frame(
-    layout: &Layout,
-    target: &str,
-    kicad_frame: &str,
-    source: String,
-    locked: Option<&str>,
-) -> Result<Layout, Refusal> {
-    let kind = PageKind::from_kicad_frame(kicad_frame).ok_or(Refusal::UnknownFrame)?;
-    retarget(layout, target, kind, source, locked)
-}
 
 /// Pure rail press rule:
 /// - If `available(kind)` is `false` (disabled or omitted in the rail): no-op, returns `layout` unchanged.
@@ -1986,6 +1937,7 @@ pub struct WatchContext {
 }
 
 impl WatchContext {
+    #[cfg(test)]
     pub fn from_root(root: &str) -> Self {
         if root.is_empty() {
             return Self::default();

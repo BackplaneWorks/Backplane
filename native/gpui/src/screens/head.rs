@@ -160,7 +160,6 @@ pub fn shown_room(shown: &str) -> String {
     let w = |s: &str| s.chars().map(|c| if (c as u32) >= 0x1100 { 2 } else { 1 }).sum::<usize>();
     PHASES.iter().map(|p| crate::i18n::trs(p)).chain(std::iter::once(shown.to_string())).max_by_key(|s| w(s)).unwrap_or_default()
 }
-pub fn widest_phase(now: &str) -> &str { PHASES.iter().copied().chain(std::iter::once(now)).max_by_key(|w| w.chars().count()).unwrap_or(now) }
 
 /// The top-bar STATE word for a thread: `active` is shown as `working` to match the sidebar badge and composer indicator.
 pub fn phase_word(thread: &Value) -> String {

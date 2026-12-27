@@ -92,9 +92,6 @@ impl Mirrors {
     /// Whether the mirror of `link` holds that machine's bot `bot` (its own id there), live.
     #[track_caller]
     pub fn has_bot(&self, link: &str, bot: &str) -> bool { self.read().get(link).map_or(false, |s| s.bots_nav.contains_key(&format!("{link}~{bot}")) || s.bots_nav.contains_key(bot)) }
-    /// Whether a mirror holds this thread (`<link>~<id>`), live.
-    #[track_caller]
-    pub fn has_thread(&self, id: &str) -> bool { self.read().values().any(|s| s.threads.get(id).map_or(false, |t| !t.deleted)) }
     /// Run `f` on the mirrored state holding live thread `id` (`<link>~<id>`), if any.
     #[track_caller]
     pub fn with_thread<R>(&self, id: &str, f: impl FnOnce(&State) -> R) -> Option<R> {
@@ -161,6 +158,7 @@ impl Mirrors {
     }
     /// `(link, thread count, project count)` of what is folded, for tests and diagnostics.
     #[track_caller]
+    #[cfg(test)]
     pub fn counts(&self) -> Vec<(String, usize, usize)> {
         let mut v: Vec<_> = self.read().iter().map(|(l, s)| (l.clone(), s.threads.len(), s.projects.len())).collect(); v.sort(); v
     }
@@ -332,9 +330,6 @@ fn warm_project_roots_inner(roots: &[String]) -> bool {
     }
     changed
 }
-pub fn warm_project_roots(roots: &[String]) {
-    let _ = warm_project_roots_inner(roots);
-}
 /// Return roots absent from `ORIGIN_CACHE` or `REPO_REL_CACHE` (zero disk I/O, zero allocations when all warm).
 pub fn missing_project_roots<'a>(roots: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     let oc = ORIGIN_CACHE.get_or_init(Default::default).read().unwrap();
@@ -385,9 +380,6 @@ fn warm_missing_roots_inner(roots: &[String]) -> bool {
         ROOTS_CACHE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     changed
-}
-pub fn warm_missing_roots(roots: &[String]) {
-    let _ = warm_missing_roots_inner(roots);
 }
 /// Non-blocking single-flight warmer for cold-miss project roots: coalesces pending roots onto one
 /// background worker and invokes `on_changed` when any newly discovered origin or repo_rel is non-empty.
@@ -583,6 +575,7 @@ pub fn origin_of_root(root: &str) -> String {
 /// Which linked machines' projects are shown as one with a project of this machine: `far` project id -> `local` project id, when
 /// their origins are the same (and not ""). `local` and `far` are `(id, normalized origin)`; of several local projects of one
 /// repository, the first in `local`'s order takes the linked ones.
+#[cfg(test)]
 pub fn unify(local: &[(String, String)], far: &[(String, String)]) -> HashMap<String, String> {
     let mut by: HashMap<&str, &str> = HashMap::new();
     for (id, o) in local { if !o.is_empty() { by.entry(o.as_str()).or_insert(id.as_str()); } }
@@ -591,6 +584,7 @@ pub fn unify(local: &[(String, String)], far: &[(String, String)]) -> HashMap<St
 
 impl Mirrors {
     /// The origins a linked machine says its projects have (machine_list's `origin`), by the mirror's id `<link>~<id>`; replaces that link's.
+    #[cfg(test)]
     pub fn set_origins(&self, link: &str, projects: &[(String, String)]) { let _ = self.set_origins_keyed(link, &projects.iter().map(|(i, o)| (i.clone(), o.clone(), String::new())).collect::<Vec<_>>()); }
     /// `set_origins` with the key each project has on its machine (`present::merged::key_of`): an origin key names the project's folder inside
     /// its repository after the origin (`github.com/o/r/boards/a`), which is kept as its `rel`. A machine of 0.16.0 or older sends the origin alone.
@@ -792,11 +786,6 @@ pub async fn ask_unknown(hub: &Arc<crate::hub::Hub>) {
 pub fn unknown_links(hub: &crate::hub::Hub) -> Vec<String> {
     let m = hub.mirrors(); let k = m.known.read().unwrap(); let a = m.away.read().unwrap();
     m.names().into_iter().map(|(l, _)| l).filter(|l| !k.contains(l) && !a.contains(l)).collect()
-}
-/// A machine known only from the registry (no mirror here yet) that is linked and answers is on, not off: its chips say so (`present::merged`).
-pub fn live_chips(m: &Mirrors, chips: &mut [Value]) {
-    let names = m.names(); let away = m.away.read().unwrap();
-    live_chips_with(&names, &away, chips);
 }
 /// Batch `live_chips` across all merged projects: acquires `m.names()` and `m.away` once instead of once per project.
 pub fn live_chips_all(m: &Mirrors, list: &mut [crate::present::merged::MergedProject]) {

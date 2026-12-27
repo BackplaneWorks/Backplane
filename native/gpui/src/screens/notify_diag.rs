@@ -42,9 +42,7 @@ pub const TIMEOUT_PRESETS: &[(&str, &str)] = &[
 #[derive(Clone, Debug, Default)]
 pub struct ActiveSession {
     pub kind: String,
-    pub focused: bool,
     pub active: bool,
-    pub idle_s: u64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -56,8 +54,6 @@ pub struct PushDevice {
     pub mute: bool,
     pub registered_at: u64,
     pub last_status: String,
-    pub last_error: String,
-    pub last_error_hint: String,
     pub last_raw_code: String,
     pub last_at: u64,
 }
@@ -77,18 +73,13 @@ pub struct PushStatus {
 
 #[derive(Clone, Debug, Default)]
 pub struct PushTestDevice {
-    pub handle: String,
     pub name: String,
     pub status: String,
     pub raw_code: String,
-    pub reason_code: String,
-    pub hint: String,
-    pub reason: String,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct PushTestResult {
-    pub status: String,
     pub suppressed: bool,
     pub reason_code: String,
     pub sent: u64,
@@ -250,9 +241,7 @@ pub fn parse_status(v: &Value) -> PushStatus {
             arr.iter()
                 .map(|s| ActiveSession {
                     kind: s["kind"].as_str().unwrap_or("desktop").to_string(),
-                    focused: s["focused"].as_bool().unwrap_or(false),
                     active: s["active"].as_bool().unwrap_or(false),
-                    idle_s: s["idle_s"].as_u64().unwrap_or(0),
                 })
                 .collect()
         })
@@ -269,8 +258,6 @@ pub fn parse_status(v: &Value) -> PushStatus {
                     mute: d["mute"].as_bool().unwrap_or(false),
                     registered_at: d["registered_at"].as_u64().unwrap_or(0),
                     last_status: d["last_status"].as_str().unwrap_or("none").to_string(),
-                    last_error: d["last_error"].as_str().unwrap_or("").to_string(),
-                    last_error_hint: d["last_error_hint"].as_str().unwrap_or("").to_string(),
                     last_raw_code: d["last_raw_code"].as_str().unwrap_or("").to_string(),
                     last_at: d["last_at"].as_u64().unwrap_or(0),
                 })
@@ -300,19 +287,14 @@ pub fn parse_test(v: &Value) -> PushTestResult {
         .map(|arr| {
             arr.iter()
                 .map(|r| PushTestDevice {
-                    handle: r["handle"].as_str().unwrap_or("").to_string(),
                     name: r["name"].as_str().unwrap_or("").to_string(),
                     status: r["status"].as_str().unwrap_or("error").to_string(),
                     raw_code: r["raw_code"].as_str().unwrap_or("").to_string(),
-                    reason_code: r["reason_code"].as_str().unwrap_or("").to_string(),
-                    hint: r["hint"].as_str().unwrap_or("").to_string(),
-                    reason: r["reason"].as_str().unwrap_or("").to_string(),
                 })
                 .collect()
         })
         .unwrap_or_default();
     PushTestResult {
-        status: v["status"].as_str().unwrap_or("error").to_string(),
         suppressed: v["suppressed"].as_bool().unwrap_or(false),
         reason_code: v["reason_code"].as_str().unwrap_or("").to_string(),
         sent: v["sent"].as_u64().unwrap_or(0),

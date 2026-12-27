@@ -64,6 +64,7 @@ pub struct Router { sync: Arc<FarSync>, copy: bool, waiting: Arc<std::sync::Mute
     pub out: Arc<Outbox>, working: std::sync::atomic::AtomicBool }
 impl Router {
     /// `copy`: a hub on a copy of a log reaches no other machine: a request about a thing elsewhere is answered with an error here and no connection is made
+    #[cfg(test)]
     pub fn with_copy(sync: Arc<FarSync>, copy: bool) -> Router { Router::with_outbox(sync, copy, Outbox::open(None)) }
     pub fn with_outbox(sync: Arc<FarSync>, copy: bool, out: Arc<Outbox>) -> Router { Router { sync, copy, waiting: Default::default(), typing: Default::default(), kept: Default::default(), watching: Default::default(), last_watch: Default::default(), pulling: Default::default(), hub: Default::default(), out, working: Default::default() } }
     fn remember_hub(&self, hub: &Arc<Hub>) { let _ = self.hub.set(Arc::downgrade(hub)); }

@@ -160,7 +160,7 @@ fn fixture() -> (crate::plat::tmp::TempDir, String, std::path::PathBuf, State) {
 pub(super) const AGENT_SHOWS: [&str; 9] = ["board", "schematic", "3d", "mech\tmech/case.step", "gerbers", "files", "review", "split", "browser"];
 
 fn record_all_flows() -> Value {
-    let (td, root, root_p, st) = fixture();
+    let (td, root, _root_p, st) = fixture();
     let _keep = &td;
     let mut st_far = State::new();
     st_far.apply_line(&json!({"$":"ProjectCreated","id":"peer~p","title":"Remote","root":"/remote/proj","at":1}).to_string());

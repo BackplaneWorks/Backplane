@@ -43,12 +43,6 @@ pub struct Cad {
 static CAD: OnceLock<Arc<Cad>> = OnceLock::new();
 pub fn get() -> Option<Arc<Cad>> { CAD.get().cloned() }
 
-/// The program on PATH, or the one `BACKPLANE_SOLIDCRAFT_CLI` names: what a hub without the managed runtime uses.
-pub fn cli_on_path() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("BACKPLANE_SOLIDCRAFT_CLI").map(PathBuf::from).filter(|p| p.is_file()) { return Some(p) }
-    let exe = if cfg!(windows) { "solidcraft-cli.exe" } else { "solidcraft-cli" };
-    std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(exe)).find(|p| p.is_file())
-}
 
 /// Registers the tools (main.rs, once the agents run). `seam`: where the program and the pane's control channel are found.
 pub fn register(hub: &Arc<Hub>, ag: &Arc<Agents>, seam: Seam) -> Arc<Cad> {
@@ -191,8 +185,6 @@ impl Cad {
         tools.retain(|t| { let n = t.get("name").and_then(Value::as_str).unwrap_or(""); !n.starts_with(h::PREFIX) || matches!(n, "solidcraft_call" | "solidcraft_status") });
     }
 
-    /// Ends every session's child (the hub stops).
-    pub async fn stop(&self) { let all: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().cloned().collect(); for s in all { s.stop().await } }
 
     /// Acquires `Session::inner` for `root` across an external write (e.g. remote push), if a session exists.
     pub async fn lock_external(&self, root: &Path) -> Option<session::ExternalGuard> {
@@ -205,12 +197,6 @@ impl Cad {
         Some(sess.lock_external().await)
     }
 
-    /// Notifies any active CAD session for `root` that external files changed on disk (e.g. from a remote push).
-    pub async fn notify_external_write(&self, root: &Path, written: &[PathBuf]) {
-        if let Some(guard) = self.lock_external(root).await {
-            guard.reload_written(written).await;
-        }
-    }
 
     async fn run(&self, thread: &str, name: &str, a: &Value) -> (bool, Value) {
         let Some(root) = crate::files::root_of(&self.hub, thread).await else { return (false, json!({"error":"this thread has no project folder: SolidCraft works on a project's files"})) };

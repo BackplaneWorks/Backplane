@@ -26,7 +26,7 @@ impl Preference {
 #[derive(Clone, Copy)]
 pub enum Document { Present, Missing, Unknown, OtherPage }
 #[derive(Clone, Copy)]
-pub enum Visit { Normal, OpenKicad, ShowViewer }
+pub enum Visit { Normal, #[cfg_attr(not(test), allow(dead_code))] OpenKicad, #[cfg_attr(not(test), allow(dead_code))] ShowViewer }
 #[derive(Clone, Copy)]
 pub enum Support { Unknown, Missing, Unsupported, Supported }
 #[derive(Clone, Copy)]
@@ -49,14 +49,14 @@ impl ClosedFrames {
 }
 
 #[derive(Clone, Copy)]
-pub struct Runtime<'a> {
+pub struct Runtime {
     pub support: Support, pub session: Session, pub warm_block: WarmBlock,
-    pub stop_reason: StopReason, pub stopped_at: Option<u64>, pub closed_frames: ClosedFrames,
-    pub warm_why: &'a str, pub warm_at: Option<u64>, pub generation: Option<u64>, pub holder: Option<u64>,
+    pub stop_reason: StopReason, pub closed_frames: ClosedFrames,
+    pub holder: Option<u64>,
 }
 
 /// Decode the owner’s runtime picture. Diagnostics are carried verbatim and never decide mode.
-pub fn runtime_from_picture(p: &Value) -> Runtime<'_> {
+pub fn runtime_from_picture(p: &Value) -> Runtime {
     let field = |name: &str| p[name].as_str().unwrap_or("");
     let number = |name: &str| p[name].as_u64().or_else(|| field(name).parse().ok());
     let mut closed_frames = ClosedFrames::default();
@@ -73,16 +73,15 @@ pub fn runtime_from_picture(p: &Value) -> Runtime<'_> {
             "kicadQuit" => StopReason::KicadQuit, "crashed" => StopReason::Crashed, "startFailed" => StopReason::StartFailed, _ => StopReason::Unknown },
         warm_block: match field("warmBlock") { "none" => WarmBlock::None, "memory" => WarmBlock::Memory,
             "capacity" => WarmBlock::Capacity, "externalLock" => WarmBlock::ExternalLock, _ => WarmBlock::Unknown },
-        closed_frames, stopped_at: number("stoppedAt"), generation: number("generation"), holder: number("holder"),
-        warm_why: field("warmWhy"), warm_at: number("warmAt"),
+        closed_frames, holder: number("holder"),
     }
 }
 
 #[derive(Clone, Copy)]
-pub struct Input<'a> {
+pub struct Input {
     /// A local native desktop connection's hub-assigned ID. Others cannot host native frames.
     pub desktop: Option<u64>, pub linked: bool, pub altium: bool, pub document: Document,
-    pub platform: Platform, pub preference: Preference, pub visit: Visit, pub runtime: Runtime<'a>,
+    pub platform: Platform, pub preference: Preference, pub visit: Visit, pub runtime: Runtime,
     pub frame: Option<Frame>, pub visit_started_after_stop: bool,
 }
 
@@ -139,7 +138,7 @@ mod tests {
         let runtime = Runtime { support: Support::Supported, session: Session::Cold, warm_block: WarmBlock::None, ..runtime_from_picture(&Value::Null) };
         let base = Input { desktop: Some(4), linked: false, altium: false, document: Document::Present,
             platform: Platform::Linux, preference: Preference::Auto, visit: Visit::Normal, runtime, frame: Some(Frame::Board), visit_started_after_stop: false };
-        fn mode(i: Input<'_>) -> Value { design_mode(i, &[Platform::Linux, Platform::Mac]) }
+        fn mode(i: Input) -> Value { design_mode(i, &[Platform::Linux, Platform::Mac]) }
         let v = |why| json!({"want":"viewer","why":why});
         let k = |why| json!({"want":"kicad","why":why});
         for (i, result) in [
@@ -167,7 +166,7 @@ mod tests {
             }
         }
         for session in [Session::Starting, Session::Live] {
-            let live = Runtime {session, generation:Some(1),warm_block:WarmBlock::Memory,..runtime};
+            let live = Runtime {session, warm_block:WarmBlock::Memory,..runtime};
             assert_eq!(mode(Input {runtime:live,..base}), k("auto"));
             assert_eq!(mode(Input {runtime:Runtime {holder:Some(8),..live},..base}), v("anotherWindow"));
             assert_eq!(mode(Input {runtime:Runtime {holder:Some(4),..live},..base}), k("auto"));
@@ -193,11 +192,9 @@ mod tests {
             (Session::IdleStopped,"idleStopped"), (Session::ClosedByPerson,"closedByPerson"), (Session::Cold,"capacity")] {
             assert_eq!(mode(Input { runtime: Runtime { session, ..blocked }, ..base }), v(why));
         }
-        for generation in [Some(1), Some(2)] {
-            let failed = Input { runtime: Runtime { session: Session::Failed, generation, ..runtime }, ..base };
-            assert_eq!(mode(failed), v("failed"));
-            assert_eq!(mode(Input { visit: Visit::OpenKicad, ..failed }), k("thisVisit"));
-        }
+        let failed = Input { runtime: Runtime { session: Session::Failed, ..runtime }, ..base };
+        assert_eq!(mode(failed), v("failed"));
+        assert_eq!(mode(Input { visit: Visit::OpenKicad, ..failed }), k("thisVisit"));
         for (closed, board_closed) in [("PCB",true), ("SCH",false)] {
             let picture = json!({"support":"supported","session":"live","closedFrames":[closed],"warmBlock":"none"});
             for (frame, is_closed) in [(Frame::Board,board_closed), (Frame::Schematic,!board_closed)] {

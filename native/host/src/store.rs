@@ -503,7 +503,6 @@ impl Store {
     }
     pub fn len(&self) -> usize { self.inner.len.load(std::sync::atomic::Ordering::Acquire) }
     pub fn archived_lines(&self) -> usize { prof_lock!("store.idx.read", self.inner.idx.read().unwrap()).archived_lines() }
-    pub fn hot_bytes(&self) -> u64 { self.inner.w.lock().unwrap().size }
     pub fn archive_stats(&self) -> ArchiveStats {
         let hot_bytes = self.inner.w.lock().unwrap().size;
         let idx = prof_lock!("store.idx.read", self.inner.idx.read().unwrap());
@@ -870,6 +869,7 @@ impl Store {
         }
         Ok(())
     }
+    #[cfg(test)]
     pub fn all(&self) -> Vec<String> { self.range(0, self.len()).unwrap_or_default() }
     /// Durable before it returns; blocking (an fsync): call it from a blocking thread. Returns the index of the
     /// first line appended. One writer at a time; readers are not held up.

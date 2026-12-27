@@ -23,13 +23,6 @@ pub const BASE_NAME: &str = "Cloud Hub";
 
 pub fn step_of(phase: &str) -> usize { PHASES.iter().position(|p| *p == phase).unwrap_or(0) }
 
-/// A name for a new Cloud Hub that none of the person's hubs (`taken`, case-insensitive, trimmed) has: the server refuses a second
-/// hub of one name per person with 409.
-pub fn fresh_name(taken: &[&str]) -> String {
-    let has = |n: &str| taken.iter().any(|t| t.trim().eq_ignore_ascii_case(n));
-    if !has(BASE_NAME) { return BASE_NAME.into() }
-    (2..1000).map(|i| format!("{BASE_NAME} {i}")).find(|n| !has(n)).unwrap_or_else(|| format!("{BASE_NAME} {}", crate::hub::now_ms() % 100_000))
-}
 
 /// The body of `POST /v1/vms`: the hub is the person's own (`assignedUserId`), so they alone may connect to it and the vault
 /// secrets it is sent are theirs. Region and KiCad come from the server's image; it is not always-on (a spending decision left to

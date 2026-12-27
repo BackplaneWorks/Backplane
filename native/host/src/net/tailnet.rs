@@ -382,6 +382,7 @@ pub async fn hello_with(copy: bool, url: &str) -> String {
     tokio::time::timeout(std::time::Duration::from_secs(3), go).await.ok().flatten().unwrap_or_default()
 }
 /// Every Machines.every(): the owner's online tailnet peers and BACKPLANE_PEERS, each asked GET /hello at once.
+#[cfg(test)]
 pub async fn find(status: &str, port: u16, extra: &str) -> Value {
     find_cached(status,port,extra,&Default::default()).await
 }

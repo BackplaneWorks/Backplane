@@ -63,7 +63,6 @@ pub struct Attempt {
 struct CachedHealth {
     status: String, // "connected" | "expired" | "error" | ""
     error: String,
-    checked_at: u64,
 }
 
 pub struct Enterprise {
@@ -470,7 +469,9 @@ impl Enterprise {
                 if read_secrets(&e2.home()).is_some() {
                     let _ = e2.refresh().await;
                 }
-                drop(sync_guard.0.take().map(|h| policy::finish_initial_sync(&h)));
+                if let Some(h) = sync_guard.0.take() {
+                    policy::finish_initial_sync(&h);
+                }
                 let mut iv = tokio::time::interval(std::time::Duration::from_secs(300));
                 iv.tick().await;
                 loop {
@@ -791,17 +792,14 @@ impl Enterprise {
             Ok(()) => CachedHealth {
                 status: "connected".into(),
                 error: String::new(),
-                checked_at: now_s(),
             },
             Err((401 | 403, msg)) => CachedHealth {
                 status: "expired".into(),
                 error: msg,
-                checked_at: now_s(),
             },
             Err((_, msg)) => CachedHealth {
                 status: "error".into(),
                 error: msg,
-                checked_at: now_s(),
             },
         };
         self.set_attempt(&a.id, |x| {
@@ -847,17 +845,14 @@ impl Enterprise {
             Ok(()) => CachedHealth {
                 status: "connected".into(),
                 error: String::new(),
-                checked_at: now_s(),
             },
             Err((401 | 403, msg)) => CachedHealth {
                 status: "expired".into(),
                 error: msg,
-                checked_at: now_s(),
             },
             Err((_, msg)) => CachedHealth {
                 status: "error".into(),
                 error: msg,
-                checked_at: now_s(),
             },
         };
         self.publish_info().await;
@@ -892,7 +887,6 @@ impl Enterprise {
                         *self.health.lock().unwrap() = CachedHealth {
                             status: "connected".into(),
                             error: String::new(),
-                            checked_at: now_s(),
                         };
                         self.publish_info().await;
                         self.hub.push_all(&json!({"t": "enterprise"}));
@@ -903,7 +897,6 @@ impl Enterprise {
                         *self.health.lock().unwrap() = CachedHealth {
                             status: st.into(),
                             error: msg.clone(),
-                            checked_at: now_s(),
                         };
                         self.publish_info().await;
                         self.hub.push_all(&json!({"t": "enterprise"}));
@@ -925,7 +918,6 @@ impl Enterprise {
                 *self.health.lock().unwrap() = CachedHealth {
                     status: st.into(),
                     error: msg.clone(),
-                    checked_at: now_s(),
                 };
                 self.publish_info().await;
                 self.hub.push_all(&json!({"t": "enterprise"}));
@@ -946,7 +938,6 @@ impl Enterprise {
             *self.health.lock().unwrap() = CachedHealth {
                 status: st.into(),
                 error: err,
-                checked_at: now_s(),
             };
         } else {
             policy::clear(&self.home());

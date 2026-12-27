@@ -30,7 +30,6 @@ pub const WINDOWS_X64: Pin = Pin { platform: "windows-x86_64", asset: "solidcraf
 pub const WINDOWS_ARM64: Pin = Pin { platform: "windows-arm64", asset: "solidcraft-0.67.0-windows-arm64-portable.zip", root: "solidcraft-0.67.0-windows-arm64-portable", sha256: "9092f09b04c11c629232c1c4d1eeb84e91865ad270f670a23d8fd9688d7537f0", format: "zip", gui: "solidcraft.exe", cli: "solidcraft-cli.exe", size: 194628318 };
 pub const MAC_ARM64: Pin = Pin { platform: "darwin-arm64", asset: "solidcraft-cli-0.67.0-macos-aarch64.zip", root: "solidcraft-cli-0.67.0-macos-aarch64", sha256: "ed6f73ca85a12d11bb292e0e7818a840c9d4fd800968be159c15f8ca4cdacdf7", format: "zip", gui: "", cli: "solidcraft-cli", size: 141597913 };
 pub const MAC_X64: Pin = Pin { platform: "darwin-x86_64", asset: "solidcraft-cli-0.67.0-macos-x86_64.zip", root: "solidcraft-cli-0.67.0-macos-x86_64", sha256: "257826281e86df2bd2afc86e3838e12de8bf7a39df1347b65509c6644cb393e4", format: "zip", gui: "", cli: "solidcraft-cli", size: 158352697 };
-pub const PINS: &[&Pin] = &[&LINUX_X64, &LINUX_ARM64, &WINDOWS_X64, &WINDOWS_ARM64, &MAC_ARM64, &MAC_X64];
 
 /// The asset for an OS and architecture (Rust's names or uname's); None where upstream publishes none the hub can unpack.
 pub fn pick(os: &str, arch: &str) -> Option<&'static Pin> {
@@ -157,9 +156,11 @@ pub fn find(home: &Path) -> Runtime {
     let env = std::env::var_os("BACKPLANE_SOLIDCRAFT").filter(|v| !v.is_empty()).map(PathBuf::from);
     let set = folder_of(&path_setting().lock().unwrap());
     let from_set = env.is_none() && set.is_some();
+    #[cfg(not(test))]
     let over = env.or(set);
     // a test names its stand-in programs for its own home (the environment is every test's at once)
-    #[cfg(test)] let over = test_over().lock().unwrap().get(home).cloned();
+    #[cfg(test)]
+    let over = test_over().lock().unwrap().get(home).cloned();
     let mut dirs: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).filter(|d| !d.as_os_str().is_empty()).collect();
     let user = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
     dirs.extend(system_dirs(cfg!(windows), cfg!(target_os = "macos"), user.as_deref(), std::env::var_os("ProgramFiles").map(PathBuf::from).as_deref()));

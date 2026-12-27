@@ -8,7 +8,6 @@ use crate::{api::{Fut, HttpHandler, HttpReply}, auth::Req, hub::Hub};
 use std::sync::Arc;
 
 pub struct DevTurns(pub Arc<Agents>);
-pub fn running<'a>(turns: impl Iterator<Item = &'a str>) -> usize { turns.filter(|t| *t == "running").count() }
 pub fn body(n: usize, bg: usize, waited: usize) -> Vec<u8> { format!("{{\"running\":{n},\"background\":{bg},\"waited\":{waited}}}").into_bytes() }
 
 /// `waited`: running turns the person is waiting on, those of threads they wrote to in the last `WAITED_S` (Bub answering them, a thread they started or

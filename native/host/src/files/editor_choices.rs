@@ -15,11 +15,12 @@ pub fn find(name: &str) -> Option<PathBuf> {
     } else {
         name.to_owned()
     };
-    let mut dirs: Vec<_> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+    let dirs: Vec<_> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
         .filter(|p| p.is_absolute())
         .collect();
     #[cfg(unix)]
-    {
+    let dirs = {
+        let mut dirs = dirs;
         dirs.extend(
             [
                 "/opt/homebrew/bin",
@@ -32,7 +33,8 @@ pub fn find(name: &str) -> Option<PathBuf> {
         if let Some(home) = std::env::var_os("HOME") {
             dirs.push(PathBuf::from(home).join(".local/bin"));
         }
-    }
+        dirs
+    };
     let mut paths: Vec<_> = dirs.iter().map(|d| d.join(&binary)).collect();
     #[cfg(target_os = "macos")]
     for (id, app, cli) in [

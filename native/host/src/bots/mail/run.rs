@@ -166,11 +166,7 @@ fn report_parents(st: &crate::state::State, id: &str) -> Vec<String> {
 }
 
 impl Bots {
-    /// The facts a step reads from the hub model: needed/active threads, project roots, the coordinator's recent messages, and of the threads in `report` their last reply and error.
-    /// Runs completely outside `bots.world` and materializes only bot, live-run, report, extra, and running/failed threads under `model.read()` (avoiding O(all_threads) String clones).
-    pub(crate) async fn facts_from(&self, input: FactsInput, report: &[String], now: u64) -> Facts {
-        self.facts_from_extra(input, report, &[], now).await
-    }
+    #[cfg(test)]
     pub(crate) async fn facts_from_extra(&self, input: FactsInput, report: &[String], extra: &[String], now: u64) -> Facts {
         self.facts_from_extra_preload(input, report, extra, &[], now).await
     }

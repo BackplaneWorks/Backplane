@@ -51,6 +51,7 @@ impl TeachBot {
     pub fn handback(mut self) -> TeachBot { if self.drive == "takeover" { self.drive.clear() } self }
     pub fn expired(&self, now: u64) -> bool { self.recording() && now.saturating_sub(self.start) >= LIMIT }
     pub fn mode_text(&self) -> String { if self.recording() { format!("rec {} {}", self.start, self.steps.len()) } else if self.mode == "review" { "review".into() } else { String::new() } }
+    #[cfg(test)]
     pub fn draft_text(&self) -> String { self.draft_text_max(usize::MAX) }
     /// The draft as the info text; when it would pass `max` bytes the oldest steps are left out until it fits (the info value is bounded).
     pub fn draft_text_max(&self, max: usize) -> String {
@@ -59,8 +60,6 @@ impl TeachBot {
     }
     /// The three info keys of a bot (empty values when idle: clients clear them).
     pub fn kvs(&self) -> Vec<(String, String)> { vec![(format!("drive.{}", self.bot), self.drive.clone()), (format!("teach.{}", self.bot), self.mode_text()), (format!("teach.draft.{}", self.bot), self.draft_text_max(INFO_MAX))] }
-    /// {"t":"info","info":{...}} for one bot, sent to every client when it changes.
-    pub fn msg(&self) -> J { json!({"t":"info","info": self.kvs().into_iter().map(|(k, v)| (k, J::String(v))).collect::<serde_json::Map<_, _>>()}) }
     /// The newest draft step as JSON text ("" when none): a line of the draft file.
     pub fn last(&self) -> String { self.steps.last().map(|s| task::step_json(s).to_string()).unwrap_or_default() }
 }
@@ -77,8 +76,6 @@ impl Teach {
         if !self.bots.contains_key(&b.bot) && self.bots.len() >= MAX_BOTS { return false }
         self.bots.insert(b.bot.clone(), b); true
     }
-    /// Every bot with something to say, for a joining client's info (sorted for a stable answer).
-    pub fn info(&self) -> Vec<(String, String)> { let mut ids: Vec<&String> = self.bots.keys().collect(); ids.sort(); ids.into_iter().flat_map(|i| self.bots[i].kvs()).collect() }
     /// Bots whose recording has run out (Hub.tch.tick).
     pub fn expired(&self, now: u64) -> Vec<String> { self.bots.values().filter(|b| b.expired(now)).map(|b| b.bot.clone()).collect() }
 }
@@ -192,6 +189,7 @@ pub fn pause_reply(answer: &str) -> String {
         o => format!("The person answered: {o}"),
     }
 }
+#[cfg(test)]
 pub const TOOLS: &[&str] = &["task_list", "task_get", "task_save", "task_delete", "task_run", "task_step", "task_pause", "task_end"];
 
 #[cfg(test)]

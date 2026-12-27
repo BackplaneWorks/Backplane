@@ -1,7 +1,7 @@
 //! Pairing this client with a hub: what a link or short code says, the exchange for a device credential, where the credential is kept,
 //! and the stream every direct hub request uses (plain, or TLS for a hub behind `tailscale serve`). The rules are the phones'
 //! (mobile/ios Hub.swift, mobile/android Hub.kt). A paired credential has its own file: `~/.backplane-gpui/token` is a hub's own token.
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::{io::{self, Read, Write}, net::TcpStream, path::PathBuf, sync::{Arc, OnceLock}, time::Duration};
 
 const SCHEMES: [&str; 3] = ["backplane://", "bpgpui://", "backplane-gpui://"];

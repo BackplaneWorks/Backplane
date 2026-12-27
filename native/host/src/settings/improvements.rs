@@ -9,8 +9,10 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 /// Improvements.key: a creation key is 32 lowercase hex characters.
+#[cfg(test)]
 pub fn key(s: &str) -> bool { s.len() == 32 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) }
 /// Improvements.thread
+#[cfg(test)]
 pub fn thread_for(key: &str) -> String { format!("improvement-{key}") }
 /// Improvements.report.limit: a body of more than 120000 bytes is dropped (""), never cut.
 pub fn limit(text: &str) -> String { if text.len() <= 120_000 { text.to_string() } else { String::new() } }

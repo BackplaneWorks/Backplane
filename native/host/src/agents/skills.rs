@@ -52,11 +52,6 @@ pub fn expand_claude(text: &str, ss: &[USkill]) -> String {
     text.split('\n').map(|l| l.split(' ').map(|w| { let n = mention_name(w); if !n.is_empty() && ss.iter().any(|s| s.user && s.name == n) { format!("/{}", &w[1..]) } else { w.to_string() } }).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join("\n")
 }
 
-/// Mention.note / Mention.others: for providers without skills of their own, the text as written after one instruction per named skill (once each) to read its SKILL.md.
-pub fn mention_others(text: &str, ss: &[USkill]) -> String {
-    let notes = invocations(text, ss);
-    if notes.is_empty() { text.to_string() } else { format!("{notes}\n\n{text}") }
-}
 /// The `<skill_invocations>` block for the skills `text` names (once each, in order), or "" for none.
 fn invocations(text: &str, ss: &[USkill]) -> String {
     if !text.contains('$') { return String::new() }
@@ -319,13 +314,7 @@ pub fn for_thread(ss: &[Found], provider: &str, model: &str, project: &str, bot:
     candidates.into_iter().filter(|f| seen.insert(&f.name)).cloned().collect()
 }
 
-pub fn for_model(ss: &[Found], provider: &str, model: &str) -> Vec<Found> {
-    for_thread(ss, provider, model, "", "")
-}
 
-pub fn prompt_index(ss: &[Found], provider: &str, isolated: bool) -> String {
-    prompt_index_for_tier(ss, provider, isolated, false, true)
-}
 
 /// CAD/hardware/ordering bundled skills omitted on pure software frontier threads (reachable via `harness_guide("skills")` or `$name`).
 fn is_cad_or_order_skill(name: &str) -> bool {

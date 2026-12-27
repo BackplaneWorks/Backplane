@@ -451,10 +451,6 @@ pub fn remote_hub_display(v: &Value) -> Option<RemoteHubDisplay> {
     Some(RemoteHubDisplay { label: name, status_text, line, tone, vm_id, can_wake, is_sleeping, is_busy })
 }
 
-pub fn remote_hub_line(v: &Value) -> Option<String> {
-    remote_hub_display(v).map(|d| d.line)
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AutolinkDisplay {
     pub line: String,

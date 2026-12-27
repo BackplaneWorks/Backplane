@@ -59,14 +59,12 @@ async fn stdio(s: &Resolved) -> Report {
         let mut lines = BufReader::new(cout).lines();
         let send = |v: Value| format!("{v}\n");
         cin.write_all(send(init()).as_bytes()).await.ok()?;
-        let mut sent_rest = false;
         while let Ok(Some(l)) = lines.next_line().await {
             let Ok(v) = serde_json::from_str::<Value>(&l) else { continue };
             if v.get("method").is_some() { // a request of its own (roots/list, sampling): answered "not supported"
                 if !v["id"].is_null() { let _ = cin.write_all(send(json!({"jsonrpc":"2.0","id":v["id"],"error":{"code":-32601,"message":"not supported"}})).as_bytes()).await; } continue }
             answers.push(v.clone());
-            if v["id"] == 1 && !sent_rest {
-                sent_rest = true;
+            if v["id"] == 1 {
                 if v.get("error").is_some() { break }
                 let mut b = send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
                 let caps = v.pointer("/result/capabilities").cloned().unwrap_or(json!({}));
@@ -312,9 +310,6 @@ async fn read_http_head<R: tokio::io::AsyncBufRead + Unpin>(lines: &mut tokio::i
         }
     }
     (code, www)
-}
-async fn read_http_status<R: tokio::io::AsyncBufRead + Unpin>(lines: &mut tokio::io::Lines<R>) -> Option<u16> {
-    read_http_head(lines).await.0
 }
 
 /// The older SSE transport: GET the stream, wait for its `endpoint` event, POST there; the answers come on the stream.

@@ -18,12 +18,15 @@
 use serde_json::{json, Value};
 
 /// A script split into the parts the template places.
+#[cfg(any(windows, test))]
 #[derive(Debug, Default, PartialEq)]
 pub struct Parts { pub decls: String, pub routines: String, pub body: String }
 
+#[cfg(any(windows, test))]
 #[derive(Clone, Debug, PartialEq)]
 enum Tok { Word(String), Sym(char), Other }
 /// Words (lowercased) and symbols with their byte span and line; strings and comments are skipped.
+#[cfg(any(windows, test))]
 fn lex(s: &str) -> Vec<(Tok, usize, usize, usize)> {
     let b = s.as_bytes();
     let (mut i, mut line, mut out) = (0usize, 1usize, Vec::new());
@@ -44,12 +47,15 @@ fn lex(s: &str) -> Vec<(Tok, usize, usize, usize)> {
     }
     out
 }
+#[cfg(any(windows, test))]
 fn is_w(t: &Tok, w: &str) -> bool { matches!(t, Tok::Word(x) if x == w) }
 /// Words that open a block closed by `end`.
+#[cfg(any(windows, test))]
 fn opens(t: &Tok) -> bool { matches!(t, Tok::Word(x) if matches!(x.as_str(), "begin" | "try" | "case" | "record" | "asm")) }
 
 /// Parts.of: split a script. Leading `var`/`const`/`type` sections are declarations; `procedure`/`function` definitions (to the `end;`
 /// closing their body) are routines; the rest is the body. A body wrapped whole in `begin ... end` (or `end.`) loses the wrapper.
+#[cfg(any(windows, test))]
 pub fn split(src: &str) -> Parts {
     let toks = lex(src);
     let (mut decls, mut routines, mut body) = (String::new(), String::new(), String::new());
@@ -118,6 +124,7 @@ pub fn split(src: &str) -> Parts {
 }
 
 /// Loops.guard: every `while C do` becomes `while (C) and BpTick(line) do`, every `until C;` `until (C) or not BpTick(line);`.
+#[cfg(any(windows, test))]
 pub fn guard_loops(src: &str) -> String {
     let toks = lex(src);
     let mut edits: Vec<(usize, usize, String)> = vec![]; // (at, len to replace, text)
@@ -150,6 +157,7 @@ pub fn guard_loops(src: &str) -> String {
 }
 
 /// Undo.track: the server calls that open and close undo groups, routed through the template's trackers (case as written does not matter).
+#[cfg(any(windows, test))]
 pub fn track_undo(src: &str) -> String {
     let pats = [("schserver.processcontrol.preprocess", "BpSchPre"), ("schserver.processcontrol.postprocess", "BpSchPost"),
         ("pcbserver.preprocess", "BpPcbPre"), ("pcbserver.postprocess", "BpPcbPost")];
@@ -167,12 +175,14 @@ pub fn track_undo(src: &str) -> String {
     out
 }
 
+#[cfg(any(windows, test))]
 fn pas_str(s: &str) -> String { format!("'{}'", s.replace('\'', "''")) }
 
 /// Source.ascii: the run file as Altium reads it. Altium reads a script in the Windows ANSI code page, a UTF-8 byte-order mark
 /// or not (tested on 26.11: `'Ü'` saved as UTF-8 came back as two characters), so a path or a name in another script than the
 /// code page's would arrive garbled. Every character past ASCII inside a string literal becomes a character code (`'a'#220'b'`,
 /// which DelphiScript joins, in a `const` too); one in a comment or anywhere else becomes `?`.
+#[cfg(any(windows, test))]
 pub fn ascii_pas(src: &str) -> String {
     let c: Vec<char> = src.chars().collect();
     let mut out = String::with_capacity(src.len());
@@ -212,11 +222,13 @@ pub fn ascii_pas(src: &str) -> String {
 /// Output.text: what the run's files hold, as text. The template writes ASCII only (`BpEsc`: `\\` for a backslash, `\uXXXX` for
 /// every character past ASCII), because Altium saves a TStringList in the ANSI code page and has no TEncoding; anything else is
 /// read as Windows-1252, never dropped.
+#[cfg(windows)]
 pub fn decode_out(b: &[u8]) -> String {
     let s = match std::str::from_utf8(b) { Ok(s) => s.to_string(), Err(_) => super::cp1252(b) };
     unescape(&s)
 }
 /// `\\` and `\uXXXX` (UTF-16 units, pairs joined) back to text; any other backslash stays as it is.
+#[cfg(windows)]
 pub fn unescape(s: &str) -> String {
     let c: Vec<char> = s.chars().collect();
     let mut units: Vec<u16> = Vec::with_capacity(c.len());
@@ -234,6 +246,7 @@ pub fn unescape(s: &str) -> String {
 
 /// Error.where: an error naming a line of the run file ("at Line:54, Char:19") gets that line quoted, so the agent sees which of its
 /// own statements it was (the run file wraps the script, so its line numbers are not the script's).
+#[cfg(windows)]
 pub fn locate(err: &str, run_file: &str) -> String {
     let Some(i) = err.find("Line:") else { return err.to_string() };
     let n: usize = err[i + 5..].chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap_or(0);
@@ -241,10 +254,13 @@ pub fn locate(err: &str, run_file: &str) -> String {
 }
 /// Run.files: a run's files beside its output `x.out`: `x.exp` (BpExpect), `x.run` (written when the script starts), `x.cancel`
 /// (written by the hub when it gave up before the script started: a run Altium starts late then does nothing)
+#[cfg(any(windows, test))]
 pub fn expect_path(out: &str) -> String { sibling(out, "exp") }
+#[cfg(any(windows, test))]
 pub fn sibling(out: &str, ext: &str) -> String { format!("{}.{ext}", out.strip_suffix(".out").unwrap_or(out)) }
 /// Template.of: the whole run file for `src`, writing its lines to `out` and, when it has ended, `done`; loops end after `guard_s` seconds.
 /// ASCII only (`ascii_pas`).
+#[cfg(any(windows, test))]
 pub fn build(src: &str, out: &str, done: &str, guard_s: u32) -> String {
     // guards first, on the whole script, so a guard names the script's own line
     let p = split(&track_undo(&guard_loops(src)));
@@ -414,9 +430,11 @@ end;
 "#, decls = indent(&p.decls), routines = p.routines, body = indent(&p.body), outp = pas_str(out), donep = pas_str(done), expp = pas_str(&expect_path(out)),
         runp = pas_str(&sibling(out, "run")), cancelp = pas_str(&sibling(out, "cancel"))))
 }
+#[cfg(any(windows, test))]
 fn indent(s: &str) -> String { s.lines().map(|l| format!("    {l}")).collect::<Vec<_>>().join("\n") }
 
 /// One thing to do in a window a script expects (`BpExpect`).
+#[cfg(windows)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Step {
     /// click the button with this caption (`&` and a trailing `...` ignored, any case; Altium's own translations of it count),
@@ -432,10 +450,12 @@ pub enum Step {
     Gone(f32),
 }
 /// A window the script said it will open and how to work it. `optional`: `BpMayExpect`, a window that comes only sometimes.
+#[cfg(windows)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Expect { pub title: String, pub steps: Vec<Step>, pub optional: bool }
 
 /// Expect.steps: `click Validate Changes; wait 2; text 1 = C:\x.csv; window Open; gone 60` (steps between `;`; a value cannot hold one).
+#[cfg(windows)]
 pub fn parse_steps(s: &str) -> Result<Vec<Step>, String> {
     let mut v = vec![];
     for part in s.split(';').map(str::trim).filter(|p| !p.is_empty()) {
@@ -458,6 +478,7 @@ pub fn parse_steps(s: &str) -> Result<Vec<Step>, String> {
 }
 /// The `BP-EXPECT <title> => <steps>` lines (`BP-EXPECT?` for BpMayExpect) a script wrote, in order; a line that does not parse
 /// is an Err naming it.
+#[cfg(windows)]
 pub fn expectations(out: &str) -> Vec<Result<Expect, String>> {
     out.lines().filter_map(|l| l.strip_prefix("BP-EXPECT? ").map(|r| (r, true)).or_else(|| l.strip_prefix("BP-EXPECT ").map(|r| (r, false)))).map(|(l, optional)| {
         let (t, s) = l.split_once("=>").ok_or_else(|| format!("BpExpect `{l}`: no steps"))?;
@@ -468,10 +489,12 @@ pub fn expectations(out: &str) -> Vec<Result<Expect, String>> {
 }
 /// Altium's main window, once it is up ("Home Page - Altium Designer (26.11.1)", "... - Altium Designer Develop (26.x)"): its
 /// main form's class, or a title naming Altium, never its splash or a dialog
+#[cfg(windows)]
 pub fn is_main_window(class: &str, title: &str) -> bool {
     class == "TDocumentForm" || title.contains("Altium") && !title.to_lowercase().contains("splash")
 }
 /// Words.same: a caption or title as compared: `&` accelerators and a translation's `(&X)`, a trailing `...`, case and spaces aside.
+#[cfg(windows)]
 pub fn norm(s: &str) -> String {
     let mut t = s.trim().to_string();
     if let Some(i) = t.rfind("(&") { if t[i..].len() <= 5 && t[i..].ends_with(')') { t.replace_range(i..i + t[i..].find(')').unwrap() + 1, "") } }
@@ -479,12 +502,14 @@ pub fn norm(s: &str) -> String {
 }
 /// A window title the script named: part of the window's title, any case, in English or in any of Altium's translations of it.
 /// A short word (Japanese Altium calls the ECO dialog just "ECO") must be the whole title, not part of one.
+#[cfg(windows)]
 pub fn title_matches(want: &str, title: &str, tr: &[String]) -> bool {
     let t = norm(title);
     std::iter::once(want).chain(tr.iter().map(String::as_str)).any(|w| { let w = norm(w); !w.is_empty() && if w.chars().count() <= 4 { t == w } else { t.contains(&w) } })
 }
 /// A button caption the script named: the same words (`norm`), or one of Altium's translations of them; a trailing `*` matches
 /// the caption's start (`Generate all footprints in*`, whose caption ends in a path).
+#[cfg(windows)]
 pub fn caption_matches(want: &str, caption: &str, tr: &[String]) -> bool {
     let one = |w: &str| match w.trim().strip_suffix('*') {
         Some(p) => !p.trim().is_empty() && norm(caption).starts_with(&norm(p)),
@@ -497,6 +522,7 @@ pub fn caption_matches(want: &str, caption: &str, tr: &[String]) -> bool {
 /// Japanese, Simplified and Traditional Chinese, Korean, Russian in 26.11): each control's `Caption.'<English>'` followed by the
 /// translated caption, as length-prefixed UTF-16 strings. English (`norm`) to every translation, so a script's `click Validate
 /// Changes` finds "Änderungen bestätigen (&V)" in a German Altium. Read from the installed Altium, never shipped with Backplane.
+#[cfg(windows)]
 pub fn fdb_captions(b: &[u8], into: &mut std::collections::HashMap<String, Vec<String>>) {
     let pat: Vec<u8> = "Caption.'".encode_utf16().flat_map(u16::to_le_bytes).collect();
     let str_at = |at: usize, n: usize| -> Option<String> {
@@ -526,13 +552,14 @@ pub fn fdb_captions(b: &[u8], into: &mut std::collections::HashMap<String, Vec<S
 /// execution?", with a Cancel button (IDCANCEL). Cancel stops the script. This is the only box the hub answers on its own:
 /// every other box or window is the person's to answer, whoever raised it (the hub cannot tell a script's box from theirs).
 /// In a localized Altium the words may differ ("Zeile"); the line and column numbers stay, so two numbers are enough.
-#[cfg(any(windows, test))] // the Windows box watcher (win, below) and the tests are its only callers
+#[cfg(windows)] // the Windows box watcher (win, below) is its only caller
 pub fn is_script_error(class: &str, title: &str, exe_stem: &str, text: &str, has_cancel: bool) -> bool {
     let numbers = text.split(|c: char| !c.is_ascii_digit()).filter(|p| !p.is_empty()).count();
     class == "#32770" && has_cancel && title.eq_ignore_ascii_case(exe_stem) && (text.contains("Line:") && text.contains("Char:") || numbers >= 2)
 }
 /// Box.is: a window that waits for an answer, worth naming in a run's result: Windows' message boxes and dialogs, Delphi's
 /// message forms, an owned WPF window (Altium's extensions' boxes: "Unsaved Changes", ActiveRoute's "Information").
+#[cfg(windows)]
 pub fn is_box(class: &str, owned: bool) -> bool { matches!(class, "#32770" | "TMessageForm") || owned && class.starts_with("HwndWrapper[") }
 
 /// What a run left on screen for the person: the hub answers none of these.
@@ -545,11 +572,13 @@ pub const STOPPED: &str = "The script did not finish: before anything else, chec
 /// Integrity.check: Altium more privileged than the hub (Altium "Run as administrator", the hub not) cannot be driven: Windows
 /// (UIPI) drops the hub's clicks and keys to it and may drop the command that hands it a script. `None` for Altium's level: its
 /// token could not be read, which for the same user means it is elevated. Levels: 0x2000 medium, 0x3000 high.
+#[cfg(any(windows, test))]
 pub fn privilege_problem(hub: u32, altium: Option<u32>) -> Option<String> {
     let alt = altium.unwrap_or(0x3000);
     (alt > hub).then(|| "Altium Designer is running as administrator and Backplane is not: Windows does not let a program without administrator rights drive one with them. Close Altium and start it normally (not \"Run as administrator\"); or run Backplane as administrator too (not recommended).".to_string())
 }
 /// Installs.newest: of the Altium installs found (version as Altium writes it, `26.11.1.5`; the X2.EXE), the newest version.
+#[cfg(windows)]
 pub fn newest(mut v: Vec<(String, std::path::PathBuf)>) -> Option<std::path::PathBuf> {
     let key = |s: &str| s.split(|c: char| !c.is_ascii_digit()).filter(|p| !p.is_empty()).map(|p| p.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
     v.sort_by(|a, b| key(&a.0).cmp(&key(&b.0)));
@@ -567,9 +596,11 @@ impl Ran {
     }
 }
 /// The output the agent sees: the BpExpect lines are the hub's, reported as `driven`.
+#[cfg(windows)]
 pub fn shown_output(out: &str) -> String { out.lines().filter(|l| !l.starts_with("BP-EXPECT")).collect::<Vec<_>>().join("\n").trim_end().to_string() }
 /// Run.verdict: a run whose script said it would open windows is ok only if each was worked as it said (a step it could not do,
 /// or a window that never came, unless BpMayExpect said it may not)
+#[cfg(windows)]
 pub fn expect_failures(driven: &[(bool, String)]) -> Vec<String> { driven.iter().filter(|(ok, _)| !ok).map(|x| x.1.clone()).collect() }
 
 /// One Altium at a time: every run (status, scripts, the write tool's close/write/reopen, Open in Altium) holds this, in this
@@ -638,6 +669,7 @@ pub async fn open_file(path: &str) -> Result<String, String> {
     #[cfg(not(windows))] { let _ = path; Err(NOT_HERE.into()) }
 }
 /// Opens a document (or a project) in Altium and shows it.
+#[cfg(windows)]
 pub fn open_script(file: &str) -> String {
     let p = pas_str(file);
     match doc_kind(std::path::Path::new(file)) {
@@ -665,6 +697,7 @@ pub async fn before_write(s: &Session, paths: &[std::path::PathBuf]) -> Result<O
 #[derive(Debug, Default, PartialEq)]
 pub struct Open { pub focused: String, pub closed: Vec<String>, pub modified: Vec<String> }
 impl Open {
+    #[cfg(windows)]
     pub fn of(out: &str) -> Open {
         let mut o = Open::default();
         for l in out.lines() {
@@ -699,22 +732,26 @@ pub async fn after_write(s: &Session, mut v: Value, open: &Open, added: &[(Strin
     #[cfg(not(windows))] { let _ = (s, open, added); }
     v
 }
+#[cfg(windows)]
 fn doc_kind(p: &std::path::Path) -> Option<&'static str> {
     use crate::files::altium::{kind, Kind};
     match kind(&p.to_string_lossy())? { Kind::Schematic => Some("SCH"), Kind::SchLib => Some("SCHLIB"), Kind::PcbLib => Some("PCBLIB"), Kind::Board => Some("PCB"), Kind::Project => None }
 }
 /// Reports the focused document and the given ones open with unsaved edits; when none has any, closes those open.
+#[cfg(windows)]
 pub fn close_script(docs: &[String]) -> String {
     let calls = |f: &str| docs.iter().map(|d| format!("    {f}({});\n", pas_str(d))).collect::<String>();
     format!("var\n    SD : IServerDocument;\n    Dirty : Boolean;\nprocedure BpCheck(P : String);\nbegin\n    SD := Client.GetDocumentByPath(P);\n    if SD = nil then Exit;\n    if SD.Modified <> False then begin Dirty := True; Emit('modified|' + P); end;\nend;\nprocedure BpClose(P : String);\nbegin\n    SD := Client.GetDocumentByPath(P);\n    if SD = nil then Exit;\n    Client.CloseDocument(SD);\n    Emit('closed|' + P);\nend;\nDirty := False;\nif GetWorkspace.DM_FocusedDocument <> nil then Emit('focused|' + GetWorkspace.DM_FocusedDocument.DM_FullPath);\n{}if not Dirty then\nbegin\n{}end;\n", calls("BpCheck"), calls("BpClose"))
 }
 /// Opens the closed documents again and shows them, then shows the document that was focused.
+#[cfg(windows)]
 pub fn reopen_script(docs: &[String], focused: &str) -> String {
     let mut calls = String::new();
     for d in docs { if let Some(k) = doc_kind(std::path::Path::new(d)) { calls.push_str(&format!("BpOpen({}, '{k}');\n", pas_str(d))) } }
     format!("var\n    SD : IServerDocument;\nprocedure BpOpen(P : String; K : String);\nbegin\n    SD := Client.OpenDocument(K, P);\n    if SD = nil then begin Emit('could not reopen in Altium|' + P); Exit; end;\n    Client.ShowDocument(SD);\n    Emit('reopened in Altium|' + P);\nend;\n{calls}if {f} <> '' then\nbegin\n    SD := Client.GetDocumentByPath({f});\n    if SD <> nil then Client.ShowDocument(SD);\nend;\n", f = pas_str(focused))
 }
 /// Adds documents to a project Altium has open (nothing when it is not open).
+#[cfg(windows)]
 pub fn add_docs_script(prj: &str, docs: &[String]) -> String {
     let calls: String = docs.iter().map(|d| format!("    BpAdd({});\n", pas_str(d))).collect();
     format!("var\n    WS : IWorkspace;\n    Prj : IProject;\n    I : Integer;\nprocedure BpAdd(D : String);\nvar\n    J : Integer;\nbegin\n    for J := 0 to Prj.DM_LogicalDocumentCount - 1 do\n        if SameText(Prj.DM_LogicalDocuments(J).DM_FullPath, D) then Exit;\n    Prj.DM_AddSourceDocument(D);\n    Emit('added to the project open in Altium (unsaved there)|' + D);\nend;\nWS := GetWorkspace;\nPrj := nil;\nfor I := 0 to WS.DM_ProjectCount - 1 do\n    if SameText(WS.DM_Projects(I).DM_ProjectFullPath, {p}) then Prj := WS.DM_Projects(I);\nif Prj <> nil then\nbegin\n{calls}end;\n", p = pas_str(prj))
@@ -1271,14 +1308,6 @@ mod win {
         if let Some(n) = note { pre.push(n) }
         if !pre.is_empty() { ran.output = format!("{}\n{}", pre.join("\n"), ran.output).trim_end().to_string() }
         Ok(ran)
-    }
-    /// Tests: close Altium's visible boxes titled `title` (a box a live test raised on purpose)
-    #[cfg(test)]
-    pub fn close_titled(title: &str) -> usize {
-        let Ok(Some(a)) = altium() else { return 0 };
-        let v: Vec<isize> = tops(&[a.pid]).into_iter().filter(|t| t.title == title && t.owner != 0).map(|t| t.h).collect();
-        for h in &v { unsafe { PostMessageW(*h as HWND, WM_CLOSE, 0, 0); } }
-        v.len()
     }
     fn rand_u16() -> u16 { (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0) >> 8) as u16 }
 }

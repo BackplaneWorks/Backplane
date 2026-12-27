@@ -1,7 +1,9 @@
 //! Private backend for a separately configured HTTPS Serve proxy.
 //! Provisioning supplies the authority and authenticated daemon identity.
 //! The release startup path does not construct this listener.
-use std::{io, net::{Ipv4Addr, SocketAddr}, sync::Arc, time::Duration};
+use std::{io, net::Ipv4Addr, sync::Arc, time::Duration};
+#[cfg(test)]
+use std::net::SocketAddr;
 #[cfg(unix)]
 use std::{os::unix::fs::MetadataExt, path::Path};
 #[cfg(unix)]
@@ -125,6 +127,7 @@ impl LoopbackBrowserListener {
         })
     }
 
+    #[cfg(test)]
     pub async fn bind(authority: String, port: u16) -> io::Result<Self> {
         validate_authority(&authority)?;
         let listener = Arc::new(
@@ -133,6 +136,7 @@ impl LoopbackBrowserListener {
         Self::from_listener(listener, authority)
     }
 
+    #[cfg(test)]
     pub fn port(&self) -> u16 {
         self.backend_port
     }

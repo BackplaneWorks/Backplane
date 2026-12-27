@@ -186,6 +186,7 @@ fn read_disk_verified(path: &Path, sha: &str, expected_size: Option<u64>) -> Opt
 }
 
 /// Store verified bytes under `sha` in the hot memory LRU and persist asynchronously to disk.
+#[cfg(test)]
 pub async fn put_sha(home: &Path, sha: &str, bytes: Arc<Vec<u8>>) {
     if !is_sha(sha) {
         return;
@@ -332,14 +333,6 @@ pub fn touch_path(home: &Path, link: &str, thread: &str, path: &str) {
     }
 }
 
-pub fn invalidate_path(home: &Path, link: &str, thread: &str, path: &str) {
-    PATHS.lock().unwrap().remove(&(
-        home.to_path_buf(),
-        link.to_string(),
-        thread.to_string(),
-        path.to_string(),
-    ));
-}
 
 /// Drop cached path freshness and git diffs for a remote thread (e.g. on peer mutation / push event).
 pub fn invalidate_thread(home: &Path, link: &str, thread: &str) {

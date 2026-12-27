@@ -256,7 +256,6 @@ pub async fn upload(hub: &Arc<Hub>, link: &str, bytes: &[u8]) -> Result<String, 
     let total = bytes.len() as u64;
     if v2 {
         let mut at = 0usize;
-        let mut fell_back = false;
         loop {
             let end = (at + RAW_PIECE).min(bytes.len());
             match super::peerws::send_blob_chunk(&hub.cfg.home, link, digest, at as u64, total, &bytes[at..end]).await {
@@ -268,12 +267,10 @@ pub async fn upload(hub: &Arc<Hub>, link: &str, bytes: &[u8]) -> Result<String, 
                 Some(Err(e)) => return Err(e),
                 None => {
                     // Socket dropped mid-upload: fall back cleanly to HTTP/JSON stage.put from offset 0.
-                    fell_back = true;
                     break;
                 }
             }
         }
-        if !fell_back { return Ok(sha) }
     }
     let mut at = 0usize;
     loop {

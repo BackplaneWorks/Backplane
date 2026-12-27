@@ -69,19 +69,6 @@ pub fn values(t: &str) -> Vec<String> {
     out
 }
 
-fn shq(p: &str) -> String { format!("'{}'", p.replace('\'', "'\\''")) }
-
-/// Keys.prompt: the `<api_keys>` block agents get (nothing when there are none). `names` is one name a line.
-pub fn prompt(path: &str, names_text: &str) -> String {
-    let ns = keep(lines(names_text));
-    if ns.is_empty() { return String::new() }
-    let list = ns.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ");
-    let first = ns.first().cloned().unwrap_or_else(|| "NAME".into());
-    format!("<api_keys>The user keeps API keys for you in `{path}` (`NAME='value'` lines): {list}. \
-Use a key without ever seeing it: load the file in the same shell command that needs it, e.g. `set -a; . {q}; set +a; curl -H \"Authorization: Bearer ${first}\" ...`, or in a script read it from the environment that command gives it (`os.environ[\"NAME\"]`). \
-Never print, echo, cat, grep or log the file or a key's value, never write a value into a file, a commit, a message or a tool's arguments, and never pass it on the command line where it would show. If a command's output could show a key, cut it off or redact it before it reaches you. \
-To see which names exist now (the user may add some while you work): `sed -n 's/=.*//p' {q}`. When a task needs a key that is not there, ask the user to add it in Backplane's Settings, API keys, and say which name to give it.</api_keys>", q = shq(path))
-}
 
 pub fn path(home: &Path) -> PathBuf { home.join("secrets").join("api.env") }
 

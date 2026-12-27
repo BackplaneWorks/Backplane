@@ -55,7 +55,6 @@ pub fn missing_words(offer: &Value) -> String {
 /// The row from the hub's two infos, whether "Not now" holds for its version now, and whether the pane's KiCad has unsaved edits.
 /// `edited`: the person pressed Edit (or Open in KiCad, Try again) on the pane's page: only then is a missing KiCad offered (never on
 /// open, an agent's show, an automatic attach or a tile layout restored).
-pub fn row(offer: &Value, install: &Value, refused: &str, later: bool, unsaved: bool) -> Row { row_for(offer, install, refused, later, unsaved, true) }
 pub fn row_for(offer: &Value, install: &Value, refused: &str, later: bool, unsaved: bool, edited: bool) -> Row {
     let to = string(offer, "to");
     match install["state"].as_str().unwrap_or("") {

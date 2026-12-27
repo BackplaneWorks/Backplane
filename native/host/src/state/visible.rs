@@ -3,7 +3,6 @@
 use crate::shelf::{shelf_of, Shelf};
 use crate::state::{State, Turn};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
 
 /// how long a stop from before the look marks still shows (`looked`), and how recent a project is Active (present/sections.rs)
 pub const ACTIVE: u64 = 3 * 86400;
@@ -11,9 +10,6 @@ fn get<'a>(st: &'a State, k: &str) -> &'a str { st.settings.get(k).map(String::a
 fn num(st: &State, k: &str) -> u64 { get(st, k).parse().unwrap_or(0) }
 
 // ---- one thread ------------------------------------------------------------------------------------------------------------
-const ENDED: &str = "\u{1}ended:";
-fn bg_lines(v: &str) -> impl Iterator<Item = &str> { v.split('\n').filter(|l| !l.is_empty()) }
-fn doing(l: &str) -> &str { l.split('\t').nth(1).unwrap_or("") }
 /// Work the thread owns runs after its turn: a background shell, monitor or subagent, a watch, a delegated task not finished, an order waited on.
 pub fn owns_work(st: &State, id: &str) -> bool {
     st.pebble.has_active_bg(id)
@@ -33,14 +29,6 @@ pub fn wants_person(st: &State, id: &str) -> bool {
 pub fn wants_person_of_thread(_st: &State, _id: &str, t: &crate::state::Thread) -> bool {
     t.pending > 0 || (t.pebble_bits & crate::state::PB_WANTS_PERSON) != 0
 }
-/// Whether a secret request (`secret.ask.<name>` = {thread,...}) waits on the person for this thread (O(1) via PebbleIndex).
-pub(crate) fn secret_asks(st: &State, id: &str) -> bool {
-    st.pebble.has_secret_ask(id)
-}
-#[inline]
-fn limit_held(st: &State, id: &str) -> bool {
-    (!st.queue.is_empty() && st.queue.get(id).map_or(false, |q| q.iter().any(|(m, _)| m.starts_with("fallback:held:")))) || st.pebble.has_provider_resume(id)
-}
 
 /// A thread's status word, the one vocabulary of the sidebar and the registry (net/registry.rs stores it for a machine that is off):
 /// `needs` (the person is asked), `running`, `limit` (held by a usage limit, it carries on at the reset), `failed`, `cut` (a restart cut its
@@ -53,36 +41,13 @@ pub fn status(st: &State, id: &str) -> &'static str {
 /// Precomputed empty-collection flags hoisted outside per-thread loops (`present/sections.rs::facts_here_fast_pre`).
 #[derive(Clone, Copy)]
 pub struct StateFactsPre {
-    pub any_wants_person: bool,
-    pub any_limit_held: bool,
-    pub has_fallback_held: bool,
-    pub has_provider_resume: bool,
-    pub any_owns_work: bool,
-    pub has_task_parents: bool,
-    pub has_live_swarm: bool,
     pub has_runs: bool,
     pub has_pagehost: bool,
 }
 
 impl StateFactsPre {
     pub fn of(st: &State) -> Self {
-        let has_fallback_held = !st.queue.is_empty()
-            && st.queue.values().any(|q| q.iter().any(|(m, _)| m.starts_with("fallback:held:")));
-        let has_provider_resume = st.pebble.has_any_provider_resume();
-        let has_live_swarm = !st.swarm_of.is_empty() && st.pebble.has_live_swarm();
         Self {
-            any_wants_person: st.pebble.has_any_open_ask()
-                || st.pebble.has_any_auth_wait()
-                || st.pebble.has_any_secret_ask(),
-            any_limit_held: has_fallback_held || has_provider_resume,
-            has_fallback_held,
-            has_provider_resume,
-            any_owns_work: st.pebble.has_any_active_bg()
-                || st.pebble.has_any_active_watch()
-                || st.pebble.has_any_active_task()
-                || st.pebble.has_any_order_wait(),
-            has_task_parents: st.pebble.has_any_task_parent(),
-            has_live_swarm,
             has_runs: !st.runs.is_empty(),
             has_pagehost: st.pebble.has_any_pagehost(),
         }
@@ -154,6 +119,7 @@ pub fn own_fast(st: &State, id: &str, uber: Option<&str>, _kbuf: &mut String) ->
 /// Every stop that exists when this build first runs (`sidebar.looked.since`, written once at that start, agents/groupname.rs) counts as seen: an
 /// upgrade starts with an empty Needs you, and the threads stay on their project pages. A message the person sends moves the thread on (it runs,
 /// then is done), so it leaves too.
+#[cfg(test)]
 pub fn looked(st: &State, id: &str) -> bool {
     st.threads.get(id).map_or(false, |t| looked_of_thread(st, id, t))
 }
@@ -162,6 +128,7 @@ pub fn looked_of_thread(st: &State, id: &str, t: &crate::state::Thread) -> bool 
     let l = st.pebble.looked_at(id); let since = st.pebble.looked_since();
     (l > 0 && l >= t.activity) || (since > 0 && t.activity < since)
 }
+#[cfg(test)]
 pub fn settled(st: &State, id: &str) -> bool { st.threads.get(id).map_or(false, settled_of_thread) }
 #[inline]
 pub fn settled_of_thread(t: &crate::state::Thread) -> bool { shelf_of(t) == Shelf::Settled || t.archived }
@@ -170,6 +137,7 @@ pub fn settled_of_thread(t: &crate::state::Thread) -> bool { shelf_of(t) == Shel
 /// still has open is never hidden.
 pub fn swarm_member(st: &State, id: &str) -> bool { st.swarm_of.get(id).and_then(|r| st.rooms_nav.get(r)).map_or(false, |r| r.swarm_live()) }
 /// D11 for a thread of a live state: whether the sidebar shows it.
+#[cfg(test)]
 pub fn visible(st: &State, id: &str) -> bool {
     let Some(t) = st.threads.get(id) else { return false };
     if t.deleted || st.run_hidden(id) { return false }

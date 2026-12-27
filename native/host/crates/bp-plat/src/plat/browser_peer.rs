@@ -561,7 +561,24 @@ mod tests {
                 loop {
                     let socket = TcpSocket::new_v4()?;
                     socket.set_reuseaddr(true)?;
-                    socket.set_linger(Some(std::time::Duration::ZERO))?;
+                    // SO_LINGER with zero timeout sends an immediate RST on drop so the
+                    // exact source port tuple can be rebound in this test without TIME_WAIT.
+                    {
+                        use std::os::fd::AsRawFd;
+                        let linger = libc::linger { l_onoff: 1, l_linger: 0 };
+                        let rc = unsafe {
+                            libc::setsockopt(
+                                socket.as_raw_fd(),
+                                libc::SOL_SOCKET,
+                                libc::SO_LINGER,
+                                &linger as *const libc::linger as *const libc::c_void,
+                                std::mem::size_of::<libc::linger>() as libc::socklen_t,
+                            )
+                        };
+                        if rc != 0 {
+                            return Err(io::Error::last_os_error());
+                        }
+                    }
                     socket.bind(source)?;
                     match socket.connect(target).await {
                         Err(e) if e.kind() == io::ErrorKind::AddrNotAvailable => {

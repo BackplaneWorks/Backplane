@@ -35,7 +35,6 @@ pub trait Presenter: Send + Sync {
             Ok(Presented { value, snap: None, snap_bots_in_body: false, picker_agents: None, thread_entries: None, viewer_mech: None, project_page: None })
         })
     }
-    fn ping(&self) -> Fut<'_, ()>;
     /// Whether the presenter wants the hub's log folded into it at start.
     fn wants_log(&self) -> bool { true }
     fn restart(&self) -> Fut<'_, ()> { Box::pin(async { Ok(()) }) }
@@ -44,11 +43,12 @@ pub trait Presenter: Send + Sync {
 }
 
 /// A presenter with canned answers, for tests and for running the hub without the policy binary.
+#[cfg(test)]
 pub struct Canned { pub reply: Value }
+#[cfg(test)]
 impl Presenter for Canned {
     fn name(&self) -> &'static str { "canned" }
     fn wants_log(&self) -> bool { false }
     fn fold<'a>(&'a self, _f: &'a Value) -> Fut<'a, ()> { Box::pin(async { Ok(()) }) }
     fn view<'a>(&'a self, _p: &'a Value) -> Fut<'a, Value> { let r = self.reply.clone(); Box::pin(async move { Ok(r) }) }
-    fn ping(&self) -> Fut<'_, ()> { Box::pin(async { Ok(()) }) }
 }

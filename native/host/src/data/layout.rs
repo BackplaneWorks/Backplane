@@ -17,7 +17,7 @@ use crate::present::layout_fit::{self, Fitted};
 use crate::present::viewer::{self, LayoutOut};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 /// Most tiles one layout holds: the hub's own limit.
 pub const MAX_TILES: usize = layout::MAX_TILES;
@@ -78,6 +78,7 @@ pub fn global(home: &Path) -> &'static Store {
 fn s<'a>(v: &'a Value, k: &str) -> &'a str { v.get(k).and_then(Value::as_str).unwrap_or("") }
 
 impl Store {
+    #[cfg(test)]
     pub fn new() -> Store { Store::open(None) }
     pub fn open(file: Option<PathBuf>) -> Store {
         let st = Store { entries: Mutex::new(HashMap::new()), clients: Mutex::new(HashMap::new()), watchers: Mutex::new(HashMap::new()), holding: Mutex::new(HashMap::new()), file, dirty: false.into(), io: Mutex::new(String::new()), scheduled: false.into(), tick: 0.into(), pruned: 0.into() };
@@ -171,6 +172,7 @@ impl Store {
     }
 
     pub fn entry(&self, device: &str, thread: &str) -> Option<Entry> { self.entries.lock().unwrap().get(&(device.to_string(), thread.to_string())).cloned() }
+    #[cfg(test)]
     pub fn len(&self) -> usize { self.entries.lock().unwrap().len() }
     /// Store `e` for (device, thread), keeping the store bounded. Memory only: the file follows (`persist_soon`).
     pub fn put(&self, device: &str, thread: &str, mut e: Entry) {

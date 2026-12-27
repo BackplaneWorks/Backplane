@@ -12,8 +12,6 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
-/// When the built-in rates were last checked against their sources.
-pub const CHECKED: &str = "2026-12-07";
 /// OpenRouter's API: its public models list is `<this>/v1/models`.
 pub const SOURCE: &str = "https://openrouter.ai/api";
 /// Where the last list read is kept, under the hub's home.
@@ -123,8 +121,6 @@ impl Prices {
             Some((k.clone(), Rate { input: f(0)?, cread: f(1)?, cwrite: f(2)?, output: f(3)? })) }).collect();
         Some(Prices { rates, fetched: v["fetched"].as_u64().unwrap_or(0), tried: v["tried"].as_u64().unwrap_or(0) })
     }
-    /// Whether the list is due another read: never read, or the last try is a day old.
-    pub fn due(&self, now: u64) -> bool { now >= self.fetched.max(self.tried).saturating_add(EVERY_S) }
 }
 
 /// OpenRouter's models list as rates by id: `pricing.prompt`, `.completion`, `.input_cache_read`, `.input_cache_write` are USD a token
@@ -153,10 +149,6 @@ pub fn cost(r: Rate, input: u64, cread: u64, cwrite: u64, output: u64) -> u64 {
 }
 /// A turn's cost in nano-dollars at the model's rate, None for a model no source in use lists.
 pub fn estimate(model: &str, input: u64, cread: u64, cwrite: u64, output: u64) -> Option<u64> { rate(model).map(|r| cost(r, input, cread, cwrite, output)) }
-/// Pure, deterministic cost estimate using only the built-in static `TABLE` (safe for deterministic event-log folds).
-pub fn table_estimate(model: &str, input: u64, cread: u64, cwrite: u64, output: u64) -> Option<u64> {
-    ids(model).iter().find_map(|id| TABLE.iter().find(|(k, _)| k == id).map(|(_, r)| cost(*r, input, cread, cwrite, output)))
-}
 
 /// The hub's reader: the copy under the home at once, then OpenRouter's list when it is a day old, and daily after. Never on a copy of a hub
 /// or a hub on stand-in agents (a test). Nothing waits for it: a turn prices with what is there.

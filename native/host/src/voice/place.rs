@@ -59,6 +59,7 @@ impl Place {
 }
 
 /// What a client does with an `Edit`: the new draft, mark and caret. A mark past the end is the end.
+#[cfg(test)]
 pub fn apply(draft: &str, mark: usize, e: &Edit) -> (String, usize, usize) {
     let cs = chars(draft); let m = mark.min(cs.len()); let end = (m + e.del).min(cs.len()); let s = m.saturating_sub(e.back);
     let text: String = cs[..s].iter().copied().chain(e.ins.chars()).chain(cs[end..].iter().copied()).collect();

@@ -50,6 +50,7 @@ impl Bases {
     pub fn target_key(target: &Value) -> String {
         format!("{}:{}", target["kind"].as_str().unwrap_or(""), target["id"].as_str().unwrap_or(""))
     }
+    #[cfg(test)]
     pub fn keep(&mut self, token: String, body: impl Into<Saved>) {
         self.keep_pinned(token, body, &HashSet::new());
     }
@@ -82,6 +83,7 @@ impl Bases {
             self.by_target.retain(|_, v| v != &old);
         }
     }
+    #[cfg(test)]
     pub fn keep_for(&mut self, target: &Value, token: String, body: impl Into<Saved>) {
         self.keep_for_pinned(target, token, body, &HashSet::new());
     }
@@ -196,6 +198,7 @@ fn valid_token(v: &Value) -> Option<&str> {
 }
 /// The full result from a delta reply `r`, its token and the body to keep. Errors when the reply is
 /// malformed or names a body this client does not hold; the caller then asks for the whole view.
+#[cfg(test)]
 pub fn picture(r: Value, offered: &str, request_revision: u64, lookup: impl FnOnce(&str) -> Option<Value>, draft: Option<&str>) -> Result<(Value, String, Saved)> {
     picture_for(false, r, offered, request_revision, lookup, draft)
 }

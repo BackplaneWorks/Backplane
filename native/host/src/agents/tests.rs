@@ -277,7 +277,7 @@ done
     let (hub, ag, _h, _w) = start("suggest", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await;
     let key = crate::present::suggest::key(T1);
     let kept = |ev: &[Value]| ev.iter().filter(|e| is(e, "SettingSet") && e["key"] == key.as_str()).map(|e| e["value"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-    let mut turn = async |text: &str, wants: usize| {
+    let turn = async |text: &str, wants: usize| {
         let from = len(&hub).await;
         assert_eq!(rpc(&hub, "turn.start", json!({"thread":T1,"text":text})).await["ok"], true);
         let ev = until(&hub, from, 20, |ev| ev.iter().any(|e| turn_is(e, "completed")) && kept(ev).len() >= wants).await;
@@ -625,6 +625,7 @@ fn tool_text(r: &Value) -> Value { serde_json::from_str(r["result"]["content"][0
     ag.shutdown();
 }
 #[tokio::test(flavor = "multi_thread")] async fn the_agent_is_started_with_the_golden_arguments_and_prompt() {
+    #[cfg(unix)]
     use crate::plat::fs::PermissionsExt;
     let sd = dir("a-bin"); let argfile = sd.join("argv.json");
     // a stand-in that writes its own argv as JSON, then behaves as a Claude that answers once
@@ -709,7 +710,7 @@ async fn replay(name: &str, messages: &[&str], gap_ms: u64) -> (Vec<String>, Vec
     // the next command goes in once the previous one's session is logged (the log's order, not a time: gap_ms only says the commands are sent one after the other)
     for (i, m) in messages.iter().enumerate() { assert_eq!(rpc(&hub, "turn.start", json!({"thread":T1,"text":m})).await["ok"], true);
         if gap_ms > 0 && i + 1 < messages.len() { until(&hub, from, 30, |ev| ev.iter().filter(|e| is(e, "SessionSet")).count() > i).await; } }
-    let ev = until(&hub, from, 30, |ev| ev.iter().any(|e| turn_is(e, "completed") || turn_is(e, "failed"))).await; tokio::time::sleep(Duration::from_millis(1500)).await;
+    let _ev = until(&hub, from, 30, |ev| ev.iter().any(|e| turn_is(e, "completed") || turn_is(e, "failed"))).await; tokio::time::sleep(Duration::from_millis(1500)).await;
     let mut ev = log_from(&hub, from).await; if ev.len() < 2 { ev = ev.clone() } ag.shutdown();
     let want_raw = match name { "lifecycle" => include_str!("../../../../test/agents/fixtures/js-lifecycle.jsonl"), "todos" => include_str!("../../../../test/agents/fixtures/js-todos.jsonl"), "agents" => include_str!("../../../../test/agents/fixtures/js-agents.jsonl"), _ => include_str!("../../../../test/agents/fixtures/js-pair.jsonl") };
     let f = |v: &[Value]| core(v, T1).iter().map(|e| norm_digits(&norm(e))).collect::<Vec<_>>();

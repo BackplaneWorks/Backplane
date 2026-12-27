@@ -51,12 +51,14 @@ unsafe impl GlobalAlloc for Meter {
     }
 }
 
+#[cfg(test)]
 pub struct Run {
     initial: usize,
     traffic: usize,
     start: std::time::Instant,
 }
 
+#[cfg(test)]
 impl Run {
     pub fn start() -> Self {
         let initial = LIVE.load(Relaxed);

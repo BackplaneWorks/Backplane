@@ -509,8 +509,10 @@ impl Gpu {
         self.ctx.destroy_buffer(t.read);
     }
     /// One picture as BGRA bytes, None when the GPU failed it.
+    #[cfg(test)]
     pub fn render(&mut self, mesh: &Arc<Mesh>, cam: &Camera, w: usize, h: usize) -> Option<Vec<u8>> { self.render_faded(mesh, &[], cam, w, h) }
     /// `render` with each group of triangles at its fade.
+    #[cfg(test)]
     pub fn render_faded(&mut self, mesh: &Arc<Mesh>, fades: &[f32], cam: &Camera, w: usize, h: usize) -> Option<Vec<u8>> { self.render_layers(&[(mesh, None)], fades, cam, w, h, &Backdrop::DARK) }
     /// The fades into their buffer (group 0, the board, is always 1); whether any group is between 0 and 1.
     /// Zero heap allocation: writes directly into the mapped upload buffer.

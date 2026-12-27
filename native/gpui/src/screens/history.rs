@@ -296,11 +296,13 @@ fn first_shared_tail(rows: &[Value], fresh: &[Value]) -> Option<(usize, usize)> 
     first_shared(&rows[from..], fresh).map(|(i, j)| (i + from, j)).filter(|(_, j)| *j <= CUT_HEAD)
 }
 /// Where a picture of the newest page starts in the rows held (None: it shares nothing with them).
+#[cfg(test)]
 pub fn merge_point(rows: &[Value], fresh: &[Value]) -> Option<usize> { first_shared_tail(rows, fresh).map(|(i, _)| i) }
 
 /// A new picture of the newest page over the rows held: the rows above it stay, and from the first row they share the picture is the truth, so a
 /// reply that ended, a run that shut or a row the hub took away goes with it. The page's rows before that first shared row are only the cut head of
 /// a run the rows held have whole. Shares nothing: the thread moved on by more than a page, and the picture stands alone.
+#[cfg(test)]
 pub fn merge(mut rows: Vec<Value>, fresh: Vec<Value>) -> Vec<Value> {
     match first_shared_tail(&rows, &fresh) {
         Some((i, j)) => { rows.truncate(i); rows.retain(anchor); rows.extend(fresh.into_iter().skip(j)); rows }

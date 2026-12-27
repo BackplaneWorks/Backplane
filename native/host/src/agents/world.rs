@@ -139,6 +139,7 @@ pub fn carry_may(t: &T, restart_continue: &str) -> bool {
     restart_continue != "off" && !t.archived && !t.deleted && !t.settled && !t.carry_text_last && CARRIES.contains(&t.provider.as_str()) && (t.provider == "claude" || !t.session.is_empty())
 }
 /// Carry.will: a turn the restart cut short carries on when it was running and may go on.
+#[cfg(test)]
 pub fn carry_will(t: &T, restart_continue: &str) -> bool { t.turn == "running" && carry_may(t, restart_continue) }
 /// The background work (a shell, a subagent) a thread's agent left running after its turn ended, by title: it lives in the agent's process, so a
 /// restart of the hub stops it, and the agent, told it would hear when it ends, waits forever unless it is told.

@@ -1,6 +1,5 @@
 //! Dictation's words (pure; 0.14's core/voice): the plain dictionary, which words of a transcript to ask about, whole-word replacement and how a
 //! finished segment reads on from the draft. Lengths and positions are in characters, as the clients count them.
-use serde_json::{json, Value};
 
 pub const MAX_KEYWORDS: usize = 100;
 pub const MAX_UNSURE: usize = 5;

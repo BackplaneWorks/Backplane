@@ -1,6 +1,6 @@
 //! Each control keeps a single line. At widths below the combined button
 //! minima the composer grows by whole rows, keeping Send and Stop usable.
-use gpui::{prelude::*, px, Styled};
+use gpui::{px, Styled};
 
 pub fn row() -> gpui::Div { crate::ui::action_row().w_full().relative().gap_2() }
 

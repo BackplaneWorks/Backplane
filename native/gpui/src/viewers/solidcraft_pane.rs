@@ -680,7 +680,6 @@ struct Kept {
     root: String,
     container: u64,
     frames: Vec<nc::Frame>,
-    rect: Option<nc::R>,
 }
 
 static KEPT: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
@@ -1280,7 +1279,6 @@ impl SolidCraftPane {
         nc::place(c, None, None, None, &mut self.last_root);
         nc::grab_escape(self.toplevel, false);
         nc::grab_click(c, true);
-        let rect = self.last_place.map(|(_, r, _)| r);
         self.placed = None;
         self.last_place = None;
         self.bg_applied = None;
@@ -1296,7 +1294,6 @@ impl SolidCraftPane {
                 root: self.pane_key().to_string(),
                 container: c,
                 frames: self.frames.clone(),
-                rect,
             }) {
                 self.rpc("editor.solidcraft.detach", json!({"project": old.root}));
                 nc::destroy(old.container);

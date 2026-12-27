@@ -13,7 +13,7 @@
 //! - Unattended routines require an active, unexpired, budget-bounded `ServiceGrant`.
 //! - Non-isolated enrolled desktops are strictly view-only (`ReadLocal` only).
 
-use super::ident::{ActionTier, BotId, MachineKind, Owner};
+use super::ident::{ActionTier, MachineKind, Owner};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -113,7 +113,6 @@ pub struct TargetContext {
 /// Synced policy snapshot held by the hub (home or target).
 #[derive(Debug, Clone)]
 pub struct BotPolicySnapshot {
-    pub bid: BotId,
     pub owner: Owner,
     pub active: bool,
     pub policy_blocked: bool,
@@ -335,7 +334,6 @@ mod tests {
 
     fn org_policy(fetched_at_ms: u64) -> BotPolicySnapshot {
         BotPolicySnapshot {
-            bid: BotId::new("B01ORG00000000000000000001"),
             owner: Owner::Org {
                 tenant: "00000000-0000-0000-0000-000000000001".into(),
                 bot: "00000000-0000-0000-0000-000000000002".into(),

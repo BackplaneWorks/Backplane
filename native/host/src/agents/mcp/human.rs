@@ -212,12 +212,11 @@ impl Agents {
     pub(crate) async fn wait_for_answer(
         &self,
         event: Value,
-        input: Value,
-        id: Value,
+        _input: Value,
+        _id: Value,
     ) -> Result<String, String> {
         let thread = super::sv(&event, "thread").to_owned();
         let ask = super::sv(&event, "id").to_owned();
-        let tool = super::sv(&event, "tool").to_owned();
         let approval = event["kind"] == "approval";
         let stop = self.ends_of(&thread);
         let epoch = OPENED
@@ -240,9 +239,6 @@ impl Agents {
                 ask.clone(),
                 Parked {
                     thread: thread.clone(),
-                    tool,
-                    input,
-                    id,
                     tx,
                 },
             );

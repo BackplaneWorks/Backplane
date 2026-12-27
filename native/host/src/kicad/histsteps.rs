@@ -10,6 +10,7 @@ use std::{borrow::Cow, collections::HashMap, sync::{atomic::{AtomicU64, Ordering
 use tokio::sync::watch;
 
 /// A thread entry as the history reads it: a message (role user/assistant) or an act (role = its tone, kind = the tool).
+#[cfg(test)]
 #[derive(Clone, Debug, Default)]
 pub struct Src { pub id: String, pub msg: bool, pub role: String, pub kind: String, pub text: String, pub at: u64 }
 
@@ -17,8 +18,6 @@ pub struct Src { pub id: String, pub msg: bool, pub role: String, pub kind: Stri
 #[derive(Clone, Debug, PartialEq)]
 pub struct Step { pub id: String, pub entry: String, pub c: String, pub p: String, pub g: String, pub top: String, pub files: Vec<(String, String)>, pub at: u64, pub base: bool, start: bool, /** the step before is in `g` */ pub po: bool }
 
-/// Normalize an MSYS/Git Bash drive path (`/c/foo` or `/c`) to Windows `C:/foo` when `windows` is true.
-pub fn msys_to_win(p: &str) -> String { msys_to_win_on(cfg!(windows), p) }
 pub fn msys_to_win_on(windows: bool, p: &str) -> String {
     if !windows { return p.to_string() }
     let b = p.as_bytes();
@@ -62,8 +61,6 @@ fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     Some(match si.next() { Some((idx, _)) => &s[idx..], None => "" })
 }
 
-/// Compare two file paths, normalizing separators and case on Windows.
-pub fn paths_match(a: &str, b: &str) -> bool { paths_match_on(cfg!(windows), a, b) }
 pub fn paths_match_on(windows: bool, a: &str, b: &str) -> bool {
     if !windows { return a == b }
     let (na, nb) = (norm_win_sep(true, a), norm_win_sep(true, b));
@@ -227,6 +224,7 @@ fn step_of_str(windows: bool, id: &str, at: u64, text: &str) -> Option<Step> {
     })
 }
 
+#[cfg(test)]
 fn step_of_on(windows: bool, e: &Src) -> Option<Step> {
     if e.msg || e.role != "step" { return None }
     step_of_str(windows, &e.id, e.at, &e.text)
@@ -241,15 +239,10 @@ fn ends_with_ascii_ci(s: &str, suffix: &[u8]) -> bool {
 fn ext(path: &str) -> u8 { if ends_with_ascii_ci(path, b".kicad_pcb") { 0 } else if ends_with_ascii_ci(path, b".kicad_sch") { 1 } else { 2 } }
 fn kind_no(kind: &str) -> u8 { if kind == "schematic" { 1 } else { 0 } }
 
-/// Hist.track.file: the steps that changed the file `want` (its live path), or with no file known every step that changed a file of the kind
-/// (a deletion shows nothing).
-pub fn track<'a>(steps: &'a [Step], kind: u8, want: &str) -> Vec<&'a Step> { track_on(cfg!(windows), steps, kind, want) }
 pub fn track_on<'a>(windows: bool, steps: &'a [Step], kind: u8, want: &str) -> Vec<&'a Step> {
     steps.iter().filter(|s| s.files.iter().any(|(st, rel)| st != "D" && ext(rel) == kind && (want.is_empty() || paths_match_on(windows, &join_top(&s.top, rel), want)))).collect()
 }
 
-/// core/hist's version path of `file` (a live path under `top`) in `commit`: "git\t<gitdir>\t<commit>\t<len top>\t<top>/<rel>" ("" when there is none).
-pub fn version(git: &str, top: &str, commit: &str, file: &str) -> String { version_on(cfg!(windows), git, top, commit, file) }
 pub fn version_on(windows: bool, git: &str, top: &str, commit: &str, file: &str) -> String {
     if commit.is_empty() || git.is_empty() { return String::new() }
     let (git, top_norm, file_norm) = (norm_win_sep(windows, git), norm_win_sep(windows, top), norm_win_sep(windows, file));
@@ -280,6 +273,7 @@ fn source_from_parts(msg: bool, role: &str, kind: &str, text: &str) -> String {
     else { let k = crate::present::thread::shown_name(kind); let t = if text == kind { String::new() } else { line(past_cd(text)) }; join(&format!("After {k}"), &t) }
 }
 /// Hs.source: what the step followed in the thread.
+#[cfg(test)]
 fn source(es: &HashMap<&str, &Src>, entry: &str) -> String {
     if entry.is_empty() { return "Turn ended".into() }
     match es.get(entry) {
@@ -306,11 +300,6 @@ pub fn live_tip(n: usize, c: usize, total: usize) -> String {
     let changes = if c < total { format!("{c} of the thread's {total} design changes") } else { format!("{c} design {}", if c == 1 { "change" } else { "changes" }) };
     let before = n - c;
     if before == 0 { format!("{snaps}: {changes}") } else { format!("{snaps}: {changes}, and the design as it was before {before} {}", if before == 1 { "turn" } else { "turns" }) }
-}
-/// The bar for `file` (kind 0 a board, 1 a schematic) from the thread's entries, oldest first. `when` names a time as the person reads it.
-pub fn bar(es: &[Src], kind: u8, file: &str, when: &dyn Fn(u64) -> String) -> Value { bar_on(cfg!(windows), es, kind, file, when) }
-pub fn bar_on(windows: bool, es: &[Src], kind: u8, file: &str, when: &dyn Fn(u64) -> String) -> Value {
-    bar_of_on(windows, es.iter().filter_map(|e| step_of_on(windows, e)).collect(), es, kind, file, when)
 }
 fn build_bar(
     windows: bool,
@@ -343,8 +332,7 @@ fn build_bar(
         "note": if n == 0 { "The live file. Compare it with any commit, branch or tag." } else { "The live file. Each tick is a saved snapshot; pick one or play the history." }})
 }
 
-/// The same from steps already read (and placed: `locate`).
-pub fn bar_of(all: Vec<Step>, es: &[Src], kind: u8, file: &str, when: &dyn Fn(u64) -> String) -> Value { bar_of_on(cfg!(windows), all, es, kind, file, when) }
+#[cfg(test)]
 pub fn bar_of_on(windows: bool, all: Vec<Step>, es: &[Src], kind: u8, file: &str, when: &dyn Fn(u64) -> String) -> Value {
     let by: HashMap<&str, &Src> = es.iter().map(|e| (e.id.as_str(), e)).collect();
     // the thread's row a step points at: a message is its own row; a tool call or a step sits in a run the thread folds, "fold:<its first>"

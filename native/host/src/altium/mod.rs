@@ -54,7 +54,6 @@ impl Doc {
         if !is_cfb(&bytes) { return None }
         cfb::CompoundFile::open(Cursor::new(bytes)).ok().map(|cf| Doc { cf })
     }
-    pub fn read(path: &str) -> Option<Doc> { std::fs::read(path).ok().and_then(Doc::open) }
     /// A stream's bytes; None when the file has no such stream.
     pub fn stream(&mut self, path: &str) -> Option<Vec<u8>> {
         let p = format!("/{path}");
@@ -119,6 +118,7 @@ pub fn recode(rs: &mut [Props], cp: Cp) {
     }
 }
 /// A document's records with their 8-bit values in its code page (`code_page`), and that code page
+#[cfg(test)]
 pub fn decode(rs: &mut [Props]) -> Cp { let cp = code_page(rs.iter()); recode(rs, cp); cp }
 
 /// Windows-1252 text as a String (Altium's 8-bit strings; a `%UTF8%KEY` property carries the UTF-8 form when it differs).
@@ -189,7 +189,7 @@ pub fn parse_num(s: &str) -> f64 {
 
 /// A schematic stream (`FileHeader`, `Additional`) as records: each is a little-endian u32 whose low 24 bits are the
 /// payload's length and whose high byte is its type (0 text properties, 1 binary).
-pub enum SchRec { Text(Props), Bin(Vec<u8>) }
+pub enum SchRec { Text(Props), Bin(#[cfg_attr(not(test), allow(dead_code))] Vec<u8>) }
 pub fn sch_records(b: &[u8]) -> Vec<SchRec> {
     let mut out = Vec::new();
     let mut i = 0;

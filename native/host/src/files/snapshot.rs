@@ -94,6 +94,7 @@ pub async fn top_of(dir: &str) -> Result<Option<String>, Silent> {
     Ok((r.code == 0 && !r.out.trim().is_empty()).then(|| r.out.trim().to_string()))
 }
 /// Whether Backplane made this repository (`ensure_repo`): its snapshots are commits on its branch.
+#[cfg(test)]
 pub async fn owned(top: &str) -> bool { g_ro(top, &["config", "--bool", OWNED_KEY]).await.out.trim() == "true" }
 
 /// The ref of a thread's snapshot before its turn `n`.

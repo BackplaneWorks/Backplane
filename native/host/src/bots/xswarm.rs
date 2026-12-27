@@ -28,7 +28,7 @@
 //! **Leases.** A remote member's lock on the home is a party of kind `far` with a lease (`agents/locks.rs`, 15 min) the home renews each time that
 //! machine reports. A replica that has not reached its home for 10 min tells its members their claims are suspended, five minutes before the home
 //! lets them go: the holder stops before the next one starts.
-use super::{far::gs, gate::{self, Budget}, post::RoomRef, rpc::{now_s, Bots}, swarm::{ThreadInfo, Who}, world::{Room, World, THREAD}};
+use super::{far::gs, gate::Budget, post::RoomRef, rpc::{now_s, Bots}, swarm::{ThreadInfo, Who}, world::{Room, World, THREAD}};
 use crate::net::far;
 use serde_json::{json, Value};
 use std::{collections::{HashMap, HashSet}, sync::{Arc, Mutex}};
@@ -372,8 +372,6 @@ impl Bots {
         }
         self.xs.wake.notify_waiters();
     }
-    /// The machines a swarm of ours is told about: those with a member now, and those told before that have none left (told once more: their copy goes).
-    fn x_targets(&self, w: &World, r: &Room) -> Vec<String> { Self::x_targets_from_settings(&w.settings, r) }
     fn x_targets_from_settings(settings: &crate::ckpt::DiskMap, r: &Room) -> Vec<String> {
         let mut v = if r.deleted { vec![] } else { links_of(r) };
         let xlinks = settings.get(&format!("room.xlinks.{}", r.id)).map(|s| s.into_owned()).unwrap_or_default();

@@ -143,13 +143,6 @@ pub fn roots_of(m: &crate::model::Model, home: &Path, extra: &str) -> Vec<PathBu
     let home_real = user_home_real();
     resolve_roots(v, home_real.as_deref())
 }
-/// A paired browser's roots: live projects, live worktrees and the hub's attachments; never the far copies or the setting's extra roots.
-pub fn browser_roots_of(m: &crate::model::Model, home: &Path) -> Vec<PathBuf> {
-    let mut v = roots_of(m, home, "");
-    let far = crate::plat::fs::canonicalize(home.join("far-files")).ok();
-    v.retain(|r| far.as_ref().map_or(true, |f| !r.starts_with(f)));
-    v
-}
 
 /// A name that is a secret wherever it is.
 pub fn secret_name(n: &str) -> bool {
@@ -279,10 +272,6 @@ pub struct NonblockingLinkableGuard {
     prev: Option<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 impl NonblockingLinkableGuard {
-    pub fn enter() -> Self {
-        let prev = NONBLOCKING_LINKABLE.with(|c| c.borrow_mut().replace(None));
-        Self { prev }
-    }
     pub fn enter_with(on_changed: Arc<dyn Fn() + Send + Sync>) -> Self {
         let prev = NONBLOCKING_LINKABLE.with(|c| c.borrow_mut().replace(Some(on_changed)));
         Self { prev }
@@ -469,9 +458,6 @@ pub fn linkable(text: &str) -> Vec<Value> {
     if g.len() > 2048 { g.retain(|_, (at, _)| at.elapsed() < LINKABLE_LOOK * 3) }
     g.insert(key, (Instant::now(), v.clone()));
     v
-}
-pub fn linkable_with(roots: &[PathBuf], home: &Path, text: &str) -> Vec<Value> {
-    linkable_with_projects(roots, &[], home, text)
 }
 pub fn linkable_with_projects(roots: &[PathBuf], projects: &[(String, PathBuf)], home: &Path, text: &str) -> Vec<Value> {
     if roots.is_empty() { return vec![] }

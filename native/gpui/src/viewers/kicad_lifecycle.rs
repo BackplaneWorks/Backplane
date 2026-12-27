@@ -4,14 +4,19 @@
 //! All decisions here are pure and unit-tested on every host OS so platform backends stay thin and
 //! consistent across `Embedded`, `Detached`, `Hidden`, and `Recovering`.
 
-use super::native_child::{pane_rect_from_f32, sane_rect, MAX_COORD, R};
+use super::native_child::{pane_rect_from_f32, R};
+#[cfg(any(target_os = "macos", test))]
+use super::native_child::{sane_rect, MAX_COORD};
 use serde_json::{json, Value};
 
 /// Target desktop platform for lifecycle and arbitration rules.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
+    #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
     Linux,
+    #[cfg_attr(not(any(windows, test)), allow(dead_code))]
     Windows,
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
     MacOs,
 }
 
@@ -65,14 +70,6 @@ impl PaneLifecycle {
 
     pub const fn is_embedded(self) -> bool {
         matches!(self, Self::Embedded)
-    }
-
-    pub const fn is_detached(self) -> bool {
-        matches!(self, Self::Detached(_))
-    }
-
-    pub const fn is_hidden(self) -> bool {
-        matches!(self, Self::Hidden(_))
     }
 
     pub const fn is_recovering(self) -> bool {
@@ -166,7 +163,6 @@ pub enum RecoveryAction {
     PopOut,
     ReDock,
     OpenApp,
-    ExitFullScreen,
 }
 
 impl RecoveryAction {
@@ -177,7 +173,6 @@ impl RecoveryAction {
             Self::PopOut => "pop_out",
             Self::ReDock => "re_dock",
             Self::OpenApp => "open_app",
-            Self::ExitFullScreen => "exit_full_screen",
         }
     }
 }
@@ -254,18 +249,6 @@ impl PaneLifecycleMachine {
 
     pub fn state(&self) -> PaneLifecycle {
         self.current
-    }
-
-    pub fn transitions(&self) -> u64 {
-        self.transitions
-    }
-
-    pub fn recover_entries(&self) -> u64 {
-        self.recover_entries
-    }
-
-    pub fn diagnostic(&self) -> Option<&Diagnostic> {
-        self.diagnostic.as_ref()
     }
 
     /// Reconcile the lifecycle state from the current pane snapshot.
@@ -518,6 +501,7 @@ pub fn should_accept_kicad_focus(
 /// Handles 1x, 2x Retina, fractional scales, and multi-monitor setups where secondary displays
 /// sit to the left (negative X) or above (negative top-left Y) the primary display.
 /// Returns `None` on non-finite inputs, invalid scale, or out-of-range coordinates.
+#[cfg(any(target_os = "macos", test))]
 pub fn mac_screen_rect_points(
     content_x: f64,
     content_y: f64,
@@ -557,6 +541,7 @@ pub fn mac_screen_rect_points(
 /// Unlike Linux (`XShapeCombineRectangles`) and Windows (`SetWindowRgn`), macOS cannot punch holes
 /// through another process's borderless window, so any Backplane popover/menu overlapping the pane
 /// must hide KiCad's frame while open so the popover renders cleanly OVER the KiCad rect.
+#[cfg(target_os = "macos")]
 pub fn mac_overlay_intersects(pane: (f32, f32), over: &[(f32, f32)]) -> bool {
     pane.0 > 0.0
         && pane.1 > 0.0
@@ -567,6 +552,7 @@ pub fn mac_overlay_intersects(pane: (f32, f32), over: &[(f32, f32)]) -> bool {
 
 /// macOS: live pane rect to use during `mac_watch` window-move tracking.
 /// Never returns a stale `last_pane_px` when the pane currently has no drawn hitbox (`!has_hitbox`).
+#[cfg(target_os = "macos")]
 pub fn mac_watch_live_rect(has_hitbox: bool, last_pane_px: Option<R>) -> Option<R> {
     if !has_hitbox {
         return None;

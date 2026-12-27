@@ -44,32 +44,6 @@ fn memory_pages(sizes: impl Iterator<Item = usize>) -> Vec<usize> {
     for (i, n) in sizes.enumerate() { if n > left && i > *starts.last().unwrap() { starts.push(i); left = MEMORY_BYTES } left = left.saturating_sub(n) }
     starts
 }
-/// A mailroom row's sender as the person knows it: a bot by its name, a thread by its title, or a clean label without internal prefixes.
-pub(crate) fn mail_who(w: &super::world::World, addr: &str, title: &dyn Fn(&str) -> Option<String>) -> String {
-    if let Some(id) = addr.strip_prefix("bot:") { if let Some(b) = w.bot(id) { return b.name.clone() } }
-    if let Some(th) = addr.strip_prefix("thread:") { if let Some(t) = thread_name(w, th, title) { return t } }
-    if let Some(r) = addr.strip_prefix("room:") { return format!("#{r}") }
-    if let Some(r) = addr.strip_prefix("routine:") { return r.to_string() }
-    if let Some(h) = addr.strip_prefix("hook:") { return h.to_string() }
-    addr.to_string()
-}
-/// A thread as the person knows it: the bot whose chat it is, else its title.
-fn thread_name(w: &super::world::World, th: &str, title: &dyn Fn(&str) -> Option<String>) -> Option<String> {
-    w.bots.values().find(|b| !b.deleted && b.thread == th).map(|b| b.name.clone()).or_else(|| title(th))
-}
-/// A mailroom row's first line with each `backplane://thread/<id>` the hub wrote into it (a bot's report) named as `thread_name` names it.
-/// What the bots were sent is not changed: only the row shows names.
-pub(crate) fn mail_head(w: &super::world::World, head: &str, title: &dyn Fn(&str) -> Option<String>) -> String {
-    const REF: &str = "backplane://thread/";
-    let mut out = String::new(); let mut rest = head;
-    while let Some(i) = rest.find(REF) {
-        out.push_str(&rest[..i]); let after = &rest[i + REF.len()..];
-        let n = after.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~'))).unwrap_or(after.len());
-        match thread_name(w, &after[..n], title) { Some(t) if n > 0 => out.push_str(&t), _ => { out.push_str(REF); out.push_str(&after[..n]); } }
-        rest = &after[n..];
-    }
-    out.push_str(rest); out
-}
 /// A routine row's last run, for the person who pressed Run or waits for the next: "ran just now", "ran 5m ago"; empty when it never ran.
 pub(crate) fn ran_text(now: u64, last: u64) -> String { if last == 0 { String::new() } else { format!("ran {}", ago(now, last)) } }
 /// How long after a routine fired a running turn of its bot is taken as that routine's run (the plane's rows too).
@@ -84,8 +58,10 @@ pub(super) fn ago(now: u64, at: u64) -> String { if at == 0 { return "never".int
 
 /// MBots.bot.m for a bot here, without what the presenter adds from its own state (mood, note): its header, tabs and the page of `tab` (BU.tab.of: the tab asked for when the bot has it, else Chat).
 /// `chat` is the thread its Chat shows. None for a bot that is not known; one of a linked machine is read from its mirror (`far_page`).
+#[cfg(test)]
 pub async fn page(hub: &Arc<Hub>, bot: &str, tab: &str, now: u64) -> Option<Value> { page_from(hub, bot, tab, now, 0).await }
 /// `from`: the first memory of the Memory tab's page (an index the page boundaries gave: `memoryNext` and `memoryPrev` of the reply; any other number is rounded down to a boundary).
+#[cfg(test)]
 pub async fn page_from(hub: &Arc<Hub>, bot: &str, tab: &str, now: u64, from: usize) -> Option<Value> {
     bot_view_from(hub, bot, tab, now, from).await.1
 }

@@ -6,7 +6,8 @@
 //! missing curl or a dead endpoint is logged and changes nothing else. A copy of a log (BACKPLANE_COPY=1) posts nothing.
 //! The entry point is `deliver`; the notification pipeline (net lane) calls it for every alert it raises: this lane does not decide *when*.
 use crate::hub::Hub;
-use serde_json::{json, Value};
+use serde_json::json;
+#[cfg(test)] use serde_json::Value;
 use std::{io::Write, path::{Path, PathBuf}, sync::Arc}; use crate::plat::fs::{DirBuilderExt, OpenOptionsExt};
 
 pub const URL_KEY: &str = "push.webhook.url";

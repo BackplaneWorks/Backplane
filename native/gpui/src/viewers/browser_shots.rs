@@ -282,7 +282,7 @@ mod tests {
             if h.knows.load(SeqCst) && n == has { write!(s, "HTTP/1.1 204 No Content\r\n{extra}Connection: {conn}\r\n\r\n")?; }
             else {
                 let body = jpeg(n); write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n{extra}Connection: {conn}\r\n\r\n", body.len())?;
-                if h.broken.fetch_update(SeqCst, SeqCst, |x| x.checked_sub(1)).is_ok() { s.write_all(&body[..body.len() / 2])?; return Ok(()) }
+                if h.broken.try_update(SeqCst, SeqCst, |x| x.checked_sub(1)).is_ok() { s.write_all(&body[..body.len() / 2])?; return Ok(()) }
                 s.write_all(&body[..20])?; std::thread::sleep(ms(h.slow.load(SeqCst))); s.write_all(&body[20..])?;
             }
             if conn == "close" { return Ok(()) }

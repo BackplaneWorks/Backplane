@@ -132,6 +132,7 @@ impl Registry {
         self.inner.lock().unwrap().devices.iter().filter(|d| if d["kind"] == "browser" { browser::current(d, at) } else { live(d) }).filter_map(|d| d["id"].as_str().map(str::to_string)).collect()
     }
     /// The ids and token hashes paired now.
+    #[cfg(test)]
     pub fn device_keys(&self) -> Vec<(String, String)> { self.inner.lock().unwrap().devices.iter().map(|d| (d["id"].as_str().unwrap_or("").to_string(), d["hash"].as_str().unwrap_or("").to_string())).collect() }
     fn rand_hex(&self, n: usize) -> String { hex::encode((self.random)(n)) }
     /// Eight characters of the code alphabet (no 0, 1, I, O): a device code and a machine code look alike.
@@ -182,6 +183,7 @@ impl Registry {
     pub fn holds(&self, token: &str) -> bool { !token.is_empty() && self.resolve(token, 0, "") == token }
 
     /// POST /auth/invitations: a private invitation, recorded before it is handed out, good ten minutes.
+    #[cfg(test)]
     pub fn create(&self, routes: &[String]) -> Value { self.create_with(routes, &[]) }
     /// `create`, and the same invitation shown at each address an invitation may point to (`plan::plan`): `addresses`, each
     /// `{kind, url, link, listening}`, its own link (that address first in its routes). One token and one code answer on all.

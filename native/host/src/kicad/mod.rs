@@ -3,7 +3,7 @@
 pub use bp_kicad_core::{
     bj, board, cad, checks, drawings, fl, glb, hostlibs, kexport, kipc, kserve,
     ksim_log, ksim_wave, locks, mem, mesh, nng, plot, png, proto, release,
-    review, schematic, schlint, sexpr, stepglb, strokefont, strokefont_data,
+    review, schematic, schlint, sexpr, stepglb, strokefont,
 };
 pub mod ae_theme;
 pub mod gerber;
@@ -250,6 +250,7 @@ pub async fn known_root(hub: &Arc<Hub>, root: &str, path: &str) -> bool {
     // (a design file in no project the person opened by a link is drawn from the thread on show: present/filelink.rs `allow`)
     path_ok || crate::present::filelink::allowed(path)
 }
+#[cfg(test)]
 pub fn allowed(roots: &[String], root: &str, path: &str) -> bool {
     let known = |p: &str| roots.iter().any(|r| is_under(p, r));
     if !known(root) || root.is_empty() { return false }

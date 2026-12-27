@@ -38,7 +38,7 @@ const TOGGLES: [&str; 10] = [
 ];
 
 /// The rows, for a client that asks, the rarely needed ones marked and last as on the desktop (`present::settings::mark_adv`).
-pub async fn rows(hub: &Arc<Hub>, bots: &Bots) -> Vec<Value> {
+pub async fn rows(_hub: &Arc<Hub>, bots: &Bots) -> Vec<Value> {
     let devices = { let w = bots.world_read().await; devices_info(w.devices.values()) };
     let info = json!({"push.devices": devices});
     let rows = crate::statehost::policies().and_then(|p| p.with_state(|st| crate::present::settings::notifications(st, &json!({}), &info))).unwrap_or_default();

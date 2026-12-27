@@ -187,6 +187,7 @@ impl Auth {
     pub fn credential(r: &Req) -> String {
         Self::credential_from_parts(&r.headers, &r.target)
     }
+    #[cfg(test)]
     pub fn with_root(root: &str) -> Auth { Auth { root: root.to_string(), devices: vec![], pairing: Default::default() } }
     /// Origin is absent (a native client) or the host's own (or a trusted loopback tailscale-serve HTTPS proxy's
     /// X-Forwarded-Host); a cross-site fetch is refused.
@@ -298,6 +299,7 @@ impl Auth {
         self.authenticate(r, HttpAuth::Standard).is_some()
     }
     /// Auth.cache_request: GET, browser rules, and a root or paired device credential via Bearer or `bp_token` cookie (never `?token=`).
+    #[cfg(test)]
     pub fn paired_request(&self, r: &Req) -> bool {
         r.method == "GET" && self.authenticate(r, HttpAuth::HeaderOrCookie).is_some()
     }

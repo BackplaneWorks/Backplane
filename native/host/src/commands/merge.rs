@@ -109,6 +109,7 @@ async fn states(quiet: &super::quiet::Quiet, not_in: &NotIn, root: &str, lanes: 
     }
     all.into_iter().map(|s| s.0).collect()
 }
+#[cfg(test)]
 pub async fn landed(root: &str, branch: &str, wt: &str) -> Option<&'static str> { match lane(&NotIn::default(), root, branch, wt).await { Lane::Landed(h) => Some(h), _ => None } }
 
 /// The branches and worktrees a thread made itself, read from its own tool calls: a path under `.backplane/worktrees/<name>`, and the name

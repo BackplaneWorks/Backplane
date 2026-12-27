@@ -4,7 +4,8 @@
 //! Laws `review_check_*`.
 use crate::fab::{drc, model::{self, Limit, Opts, Profile, Sel}, project::Choice};
 use crate::files::kicad::findings::{Anchor, Finding};
-use serde_json::{json, Value};
+#[cfg(test)] use serde_json::json;
+use serde_json::Value;
 
 pub fn finding(source: &str, severity: &str, rule: &str, title: String, detail: String, anchors: Vec<Anchor>, fix: &str) -> Finding {
     Finding { id: String::new(), source: source.into(), severity: severity.into(), rule: rule.into(), title, detail, anchors, fix: fix.into() }

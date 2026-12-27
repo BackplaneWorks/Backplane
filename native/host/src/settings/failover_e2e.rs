@@ -205,7 +205,7 @@ impl Rig {
     r.said(T, |l| l.starts_with("Switched to Personal: Work ran out (resets ")).await; assert!(!r.log().iter().any(|e| e["$"] == "TurnChanged" && e["state"] == "failed"));
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_delegated_child_that_fails_over_is_not_reported_as_ended() {
-    let r = rig("task", "claude").await; let (_, p) = r.two("claude").await; r.mode("p@x.com", "ok"); r.mode("w@x.com", &format!("limit:{}", now() + 900));
+    let r = rig("task", "claude").await; let (_, _p) = r.two("claude").await; r.mode("p@x.com", "ok"); r.mode("w@x.com", &format!("limit:{}", now() + 900));
     let (ok, v) = r.tool(T, "delegate_task", json!({"prompt":"CHILD-WORK","account":"w@x.com"})).await; assert!(ok, "{v}"); assert_eq!(v["account"], "Work");
     let child = v["childThreadId"].as_str().unwrap().to_string(); r.rest(&child, "completed", 2).await;
     // the task's own end is committed by another actor than the child's turn: wait for it

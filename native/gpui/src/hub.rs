@@ -1,6 +1,7 @@
 use crate::{delta,wire};
 use anyhow::{ensure, Context, Result};
-use futures_util::{SinkExt, StreamExt};
+#[cfg(test)] use futures_util::SinkExt;
+use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::{collections::{BTreeMap, BTreeSet, HashMap, VecDeque}, path::PathBuf, time::{Duration, SystemTime, UNIX_EPOCH}};
 use tokio::sync::mpsc::{self, Sender};
@@ -493,7 +494,7 @@ impl View {
     fn test_config() -> Config {
         Config { hub: "ws://127.0.0.1:0".into(), token_file: PathBuf::new(), exit_after: None, script: None, swatches: false, gallery: false, fonts: false, solid_demo: None, theme: None, paired: false, unpaired: false, pair_link: None, pending: false, launched: false }
     }
-    struct TempToken(PathBuf, crate::tmp::TempFile);
+    struct TempToken(PathBuf, #[allow(dead_code)] crate::tmp::TempFile);
     impl TempToken {
         fn new(name: &str) -> Self {
             let f = crate::tmp::file(&format!("gpui-{name}"), "token");

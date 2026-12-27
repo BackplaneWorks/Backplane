@@ -422,7 +422,7 @@ pub fn apply_reads(f: &dyn select::Facts, hub: &str, session: &mut Value, reads:
                 let th = match s(res, "thread") { "" => sel.as_str(), t => t }.to_string();
                 // the page's own reading follows every reading of the diff's text (the first, a turn's end, a commit, a revert)
                 { let mut b = B::new(hub, session); ask_review(&mut b, session, &th); let bp = b.patch(session); patch::merge(session, &bp); cmds.extend(b.cmds); }
-                let mut i = Map::new(); let mut d = Map::new();
+                let mut i = Map::new(); let d = Map::new();
                 i.insert(format!("diff:{th}"), json!(s(res, "diff"))); i.insert(format!("diff.none:{th}"), json!(s(res, "nogit")));
                 // (the page read before is not what the files are now)
                 if s(res, "diff").starts_with("error: ") { i.insert(format!("review:{th}"), json!("")); }

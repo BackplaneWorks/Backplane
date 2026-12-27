@@ -9,7 +9,7 @@
 //! for the coat's own, unset: as kept), `@ob.uber.look` (a number: picked; "auto": the name's; unset: as kept), `@ob.uber.err` (the last
 //! refusal), `@ob.uber.made` ("1": Say hello or Save was pressed in this view, so the cat's arrival plays each time the bot changes: `spawn` is
 //! the bot with its name, look and colour). A Save keeps what was typed and picked as drafts: the box never shows the old name back.
-use super::onboard::{draft, Ask, Facts, Step};
+use super::onboard::{draft, Ask, Facts};
 use crate::bots::cat;
 use serde_json::{json, Value};
 
@@ -116,15 +116,7 @@ pub fn ensure_on_finish(f: &Facts, session: &Value, ask: &mut Ask) -> Result<(),
     }
 }
 
-pub fn step(f: &Facts, session: &Value) -> Step {
-    let u = uber(f);
-    Step { id: "uber", rail_title: "Assistant", group: "", title: "Your assistant".into(),
-        body: "Name your main assistant and pick its cat.".into(),
-        rows: vec![row_of(f, session)], choice_cards: vec![], enterprise_form: Value::Null, choices: vec![], panel: String::new(), done: u.is_some(), task: true, accept: true }
-}
 
-/// The footer's Next on this step: Say hello until the uberbot is made.
-pub fn next_label(f: &Facts) -> Option<&'static str> { uber(f).is_none().then_some("Say hello") }
 
 /// Say hello / Save: the uberbot made, or the one there renamed and recoloured. Some(patch) when it went to the hub, Err(patch) refused.
 fn go(f: &Facts, session: &Value, ask: &mut Ask) -> Result<Value, Value> {
@@ -149,11 +141,6 @@ fn go(f: &Facts, session: &Value, ask: &mut Ask) -> Result<Value, Value> {
     }
 }
 
-/// Next on this step: with no uberbot yet it is Say hello (the step stays, so the cat's arrival is seen); None: Next goes on as usual.
-pub fn next(f: &Facts, session: &Value, ask: &mut Ask) -> Option<Value> {
-    if uber(f).is_some() { return None }
-    Some(match go(f, session, ask) { Ok(p) | Err(p) => p })
-}
 
 /// `ob-uber` presses. None for a value that is not this step's.
 pub fn act(f: &Facts, session: &Value, value: &str, ask: &mut Ask) -> Option<Value> {

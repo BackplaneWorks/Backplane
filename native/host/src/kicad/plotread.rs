@@ -288,6 +288,7 @@ pub fn tree(root: &str) -> Tree {
     let rows: Vec<String> = rows(&tab, root).iter().map(|r| format!("{}\t{}\t{}\t{}", r.depth, if r.lp { "1" } else { "0" }, r.name, family(&r.file))).collect();
     Tree { rows: rows.join("\n"), boxes: lines(&boxes_line), ids: lines(&uids_line), top: top(bytes.first().map(|b| &b[..]).unwrap_or(&[])), refs: lines(&refs_line) }
 }
+#[allow(dead_code)] // used by bp-plot via tree_json
 fn quote(s: &str, o: &mut String) {
     o.push('"');
     for c in s.chars() {
@@ -300,6 +301,7 @@ fn quote(s: &str, o: &mut String) {
     o.push('"');
 }
 /// what `--plot-tree` prints, for comparing with it
+#[allow(dead_code)] // used by bp-plot
 pub fn tree_json(t: &Tree) -> String {
     let mut o = String::from("{");
     for (i, (k, v)) in [("rows", &t.rows), ("boxes", &t.boxes), ("ids", &t.ids), ("top", &t.top), ("refs", &t.refs)].iter().enumerate() {

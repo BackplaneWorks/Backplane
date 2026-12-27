@@ -63,8 +63,6 @@ pub fn gone(pro: &str) {
     let (key, v) = (format!("kicad.progress.{}", ks::digest(pro)), to_json(pro, &BTreeMap::new()).to_string());
     tokio::spawn(async move { hub.set_info(&key, &v).await; });
 }
-/// KiCad went away or was restarted: nothing of its runs any more.
-pub fn clear(pro: &str) { state().lock().unwrap().remove(pro); }
 
 /// `editor.kicad.cancel {project, id}`: the × on the editor row's bar.
 pub struct ProgressRpc;

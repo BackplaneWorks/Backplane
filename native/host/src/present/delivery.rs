@@ -9,32 +9,11 @@
 //! - `FailedToSend { reason_code }`: rejected by the home (too large, not allowed) (`edit`, `remove`).
 //! - `ReceivedByBot { received_at_ms, seen_by_bot }`: stored (`delivery.received`) vs actively seen
 //!   by the bot (`delivery.seen`) (`[]`).
-use super::{arg_str, arg_time, catalog_key, FleetArg};
-use crate::hub::Hub;
+use super::{arg_str, catalog_key, FleetArg};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::sync::Arc;
 
-/// Complete exported list of delivery ladder catalog keys (dot-spelled, zero underscores).
-pub const ALL_DELIVERY_LABEL_KEYS: &[&str] = &[
-    "delivery.queued.phone",
-    "delivery.queued.computer",
-    "delivery.queued.browser",
-    "delivery.home.asleep",
-    "delivery.target.asleep",
-    "delivery.failed.send",
-    "delivery.failed.too.large",
-    "delivery.failed.not.allowed",
-    "delivery.failed.bot.removed",
-    "delivery.received",
-    "delivery.seen",
-    "delivery.action.edit",
-    "delivery.action.remove",
-    "delivery.action.wait",
-    "delivery.action.cancel",
-    "delivery.action.choose.machine",
-];
 
 /// Closed enum of message send failure reason codes (never open strings).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,22 +46,13 @@ impl DeliveryFailCode {
     }
 }
 
-/// Complete exported list of delivery failure reason codes for i18n catalog parity checks.
-pub const ALL_DELIVERY_FAIL_CODES: &[&str] = &[
-    DeliveryFailCode::TooLarge.as_str(),
-    DeliveryFailCode::NotAllowed.as_str(),
-    DeliveryFailCode::BotRemoved.as_str(),
-    DeliveryFailCode::Rejected.as_str(),
-];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeliveryStage {
     /// `device`: `"phone"` | `"computer"` | `"browser"`
     QueuedOnDevice { device: String },
     HomeAsleep { home_name: String },
-    TargetAsleep { target_name: String, has_alternates: bool },
     FailedToSend { reason: DeliveryFailCode },
-    ReceivedByBot { received_at_ms: u64, seen_by_bot: bool },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -148,23 +118,6 @@ pub fn delivery_of(facts: &DeliveryFacts) -> DeliveryView {
             "neutral",
             vec![act("cancel", "delivery.action.cancel")],
         ),
-        DeliveryStage::TargetAsleep {
-            target_name,
-            has_alternates,
-        } => {
-            let mut actions = vec![act("cancel", "delivery.action.cancel")];
-            if *has_alternates {
-                actions.push(act("choose_machine", "delivery.action.choose.machine"));
-            }
-            (
-                "target_asleep",
-                "delivery.target.asleep".to_string(),
-                None,
-                vec![arg_str("bot", &facts.bot_name), arg_str("machine", target_name)],
-                "neutral",
-                actions,
-            )
-        }
         DeliveryStage::FailedToSend { reason } => {
             let rc = reason.as_str();
             (
@@ -179,24 +132,6 @@ pub fn delivery_of(facts: &DeliveryFacts) -> DeliveryView {
                 ],
             )
         }
-        DeliveryStage::ReceivedByBot {
-            received_at_ms,
-            seen_by_bot,
-        } => (
-            if *seen_by_bot { "seen_by_bot" } else { "received_by_bot" },
-            if *seen_by_bot {
-                "delivery.seen".to_string()
-            } else {
-                "delivery.received".to_string()
-            },
-            None,
-            vec![
-                arg_str("bot", &facts.bot_name),
-                arg_time("at", *received_at_ms),
-            ],
-            "neutral",
-            Vec::new(),
-        ),
     };
 
     let rev_src = json!({
@@ -222,59 +157,4 @@ pub fn delivery_of(facts: &DeliveryFacts) -> DeliveryView {
     }
 }
 
-/// Gather live delivery state for a message from `hub.mirrors()` (away/connected machines) and
-/// queue/delivery metadata.
-#[allow(clippy::too_many_arguments)]
-pub async fn delivery_now(
-    hub: &Arc<Hub>,
-    message_id: &str,
-    bot_name: &str,
-    home_link: Option<&str>,
-    target_link: Option<&str>,
-    delivered_at_ms: Option<u64>,
-    seen_by_bot: bool,
-    failed_reason: Option<DeliveryFailCode>,
-    device: &str,
-) -> DeliveryView {
-    let m = hub.mirrors();
-    let names = m.names();
-    let name_for = |link: &str| {
-        names
-            .iter()
-            .find(|(l, _)| l == link)
-            .map(|(_, n)| n.clone())
-            .unwrap_or_else(|| link.to_string())
-    };
-
-    let stage = if let Some(reason) = failed_reason {
-        DeliveryStage::FailedToSend { reason }
-    } else if let Some(at) = delivered_at_ms {
-        DeliveryStage::ReceivedByBot {
-            received_at_ms: at,
-            seen_by_bot,
-        }
-    } else if let Some(hl) = home_link.filter(|l| m.away_since(l).is_some()) {
-        DeliveryStage::HomeAsleep {
-            home_name: name_for(hl),
-        }
-    } else if let Some(tl) = target_link.filter(|l| m.away_since(l).is_some()) {
-        let has_alternates = names
-            .iter()
-            .any(|(l, _)| l != tl && m.away_since(l).is_none());
-        DeliveryStage::TargetAsleep {
-            target_name: name_for(tl),
-            has_alternates,
-        }
-    } else {
-        DeliveryStage::QueuedOnDevice {
-            device: device.to_string(),
-        }
-    };
-
-    delivery_of(&DeliveryFacts {
-        message_id: message_id.to_string(),
-        bot_name: bot_name.to_string(),
-        stage,
-    })
-}
 

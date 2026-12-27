@@ -2,18 +2,22 @@
 //! The layout is install.sh's: `<prefix>/builds/<tag>/` (the whole release), `<prefix>/CURRENT` (the tag), `<prefix>/backplane.exe` (the guard,
 //! which with no arguments opens CURRENT's app: the Start-menu shortcut points at it, so it survives updates). `<prefix>` is
 //! `%LOCALAPPDATA%\Backplane`. Uninstalling is docs/install.md's.
+#[cfg(any(windows, test))]
 use std::path::{Path, PathBuf};
 
 /// What an unpacked release has beside its client: the guard, the hub and the commit it was built from.
+#[cfg(windows)]
 /* i18n-ok: file and env names */ pub const RELEASE_FILES: [&str; 3] = ["backplane.exe", "backplane-hub.exe", "COMMIT"];
 
 /// Whether to ask: a client started with no `--url` (`pending`), not already run by a guard, not pointed at a hub by `BACKPLANE_HUB_BIN`
 /// (a test or a dev run), from a folder that is an unpacked release (`has` says which files are beside it), and not already in `<prefix>/builds`.
+#[cfg(windows)]
 pub fn offer(pending: bool, guarded: bool, hub_bin_env: bool, under_prefix: bool, has: impl Fn(&str) -> bool) -> bool {
     pending && !guarded && !hub_bin_env && !under_prefix && RELEASE_FILES.iter().all(|f| has(f))
 }
 
 /// `--install [DIR]`, the headless install (CI, scripts): no question, DIR or the default prefix. None when the arguments ask for none.
+#[cfg(windows)]
 pub fn install_arg(args: &[String]) -> Option<Option<PathBuf>> {
     match args.get(1).map(String::as_str) { Some("--install") => Some(args.get(2).filter(|d| !d.starts_with("--")).map(PathBuf::from)), _ => None }
 }
@@ -25,6 +29,7 @@ pub fn install_arg(args: &[String]) -> Option<Option<PathBuf>> {
 /// place (whole or not at all); an existing `builds/<tag>` is kept. The guard is replaced by rename (Windows lets a running program be renamed,
 /// not overwritten). CURRENT is written only when there is none: a later version on an installed machine moves through the guard
 /// (`backplane hub update`), which checks it and can go back.
+#[cfg(any(windows, test))]
 pub fn install(src: &Path, prefix: &Path, tag: &str) -> std::io::Result<PathBuf> {
     let builds = prefix.join("builds"); std::fs::create_dir_all(&builds)?;
     let dest = builds.join(tag);
@@ -51,6 +56,7 @@ pub fn install(src: &Path, prefix: &Path, tag: &str) -> std::io::Result<PathBuf>
     Ok(dest.join("backplane-gpui.exe"))
 }
 
+#[cfg(any(windows, test))]
 fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     for e in std::fs::read_dir(from)? {
@@ -79,6 +85,7 @@ pub fn headless(dir: Option<PathBuf>) -> i32 {
 
 /// Prepare a tracked trial before spawning a manually installed newer build (`maybe_install`), acquiring an exclusive `clients.lock` and
 /// ensuring no live trial or guard owns the prefix. Keeps `clients.lock` held until the child's PID is recorded or cleaned up.
+#[cfg(any(windows, test))]
 pub(crate) fn prepare_upgrade_trial(prefix: &Path, tag: &str) -> Option<(String, std::fs::File)> {
     let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(prefix.join("clients.lock")).ok()?;
     lock.try_lock().ok()?;
@@ -167,10 +174,12 @@ fn shortcut(prefix: &Path) {
     let _ = std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &ps]).creation_flags(0x0800_0000).status();
 }
 
+#[cfg(windows)]
 fn contains_ci(haystack: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && haystack.windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle))
 }
 
+#[cfg(windows)]
 fn contains_utf16le_ci(haystack: &[u8], needle: &str) -> bool {
     let pat: Vec<u8> = needle.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
     if pat.is_empty() { return false }
@@ -185,6 +194,7 @@ fn contains_utf16le_ci(haystack: &[u8], needle: &str) -> bool {
 
 /// Fast pre-filter on raw `.lnk` bytes: true when the shortcut still references a versioned `builds\` path or `backplane-gpui`
 /// (from pre-#1228 installs) so already-migrated `<prefix>\backplane.exe,0` shortcuts never spawn PowerShell.
+#[cfg(windows)]
 pub fn shortcut_bytes_need_icon_repair(raw: &[u8]) -> bool {
     for pat in ["\\builds\\", "backplane-gpui"] { // i18n-ok: Windows shortcut byte signature
         if contains_ci(raw, pat.as_bytes()) || contains_utf16le_ci(raw, pat) { return true }
@@ -193,11 +203,13 @@ pub fn shortcut_bytes_need_icon_repair(raw: &[u8]) -> bool {
 }
 
 /// Chooses `<prefix>\backplane.exe` when it embeds an icon (survives future upgrades), else falls back to `current_exe` when it does.
+#[cfg(windows)]
 pub fn choose_icon_exe(guard: PathBuf, guard_has: bool, app: PathBuf, app_has: bool) -> Option<PathBuf> {
     if guard_has { Some(guard) } else if app_has { Some(app) } else { None }
 }
 
 /// PowerShell snippet that updates `Backplane.lnk` `IconLocation` only if `TargetPath` points to `<prefix>\backplane.exe`.
+#[cfg(windows)]
 pub fn shortcut_icon_repair_ps(lnk: &Path, prefix: &Path, icon_exe: &Path) -> String {
     let q = |p: &Path| p.display().to_string().replace('\'', "''");
     let guard = prefix.join("backplane.exe"); // i18n-ok: Windows binary name

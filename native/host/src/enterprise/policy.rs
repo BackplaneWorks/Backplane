@@ -22,7 +22,6 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 pub const SETTING_KEY: &str = "enterprise.policy";
-pub const SEAT_TIER_KEY: &str = "enterprise.seat_tier";
 pub const INFO_KEY: &str = "enterprise.policy";
 pub const INITIAL_SYNC_WAIT: Duration = Duration::from_secs(8);
 const CACHE_FILE: &str = "enterprise-policy.json";
@@ -41,8 +40,6 @@ pub enum SeatTier {
 }
 
 impl SeatTier {
-    pub const ALL: [SeatTier; 2] = [SeatTier::EnterpriseFull, SeatTier::BotOnly];
-
     pub fn as_str(self) -> &'static str {
         match self {
             SeatTier::EnterpriseFull => "enterprise_full",
@@ -68,13 +65,6 @@ impl SeatTier {
         }
     }
 
-    pub fn parse(s: &str) -> Result<Self, String> {
-        match s.trim() {
-            "enterprise_full" | "full" => Ok(SeatTier::EnterpriseFull),
-            "bot_only" => Ok(SeatTier::BotOnly),
-            other => Err(format!("invalid seatTier `{other}`")),
-        }
-    }
 }
 
 // =============================================================== Effort caps
@@ -478,12 +468,6 @@ impl Capability {
         }
     }
 
-    pub fn parse(s: &str) -> Result<Self, String> {
-        Self::ALL
-            .into_iter()
-            .find(|c| c.id() == s)
-            .ok_or_else(|| format!("unknown capability `{s}`"))
-    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -2743,13 +2727,6 @@ impl PolicyState {
     }
 }
 
-/// Read `PolicyState` directly from a folded lean `State` (no IO; used by `present/`).
-pub fn from_state(st: &crate::state::State) -> PolicyState {
-    match st.settings.get(SETTING_KEY) {
-        Some(raw) if !raw.is_empty() => PolicyState::from_setting(raw),
-        _ => PolicyState::Unenrolled,
-    }
-}
 
 /// Cached variant of `from_state`: avoids re-parsing `enterprise.policy` JSON on every `present.keys` call.
 pub fn from_state_cached(st: &crate::state::State) -> Arc<PolicyState> {
@@ -3011,10 +2988,8 @@ pub fn check_capability(home: &Path, cap: Capability) -> Result<(), PolicyDenial
     state_for(home).check_capability(cap)
 }
 
-pub fn check_effort(home: &Path, effort: &str) -> Result<(), PolicyDenial> {
-    state_for(home).check_effort(effort)
-}
 
+#[cfg(test)]
 pub fn check_llm(
     home: &Path,
     provider: &str,
@@ -3025,30 +3000,16 @@ pub fn check_llm(
     state_for(home).check_llm(provider, model, base_url, effort)
 }
 
-pub fn check_mcp_server(
-    home: &Path,
-    server_id: &str,
-    transport: &str,
-    url: &str,
-) -> Result<(), PolicyDenial> {
-    state_for(home).check_mcp_server(server_id, transport, url)
-}
 
 pub fn check_mcp_register(home: &Path, transport: &str, url: &str) -> Result<(), PolicyDenial> {
     state_for(home).check_mcp_register(transport, url)
 }
 
-pub fn check_skill_run(home: &Path, skill_id: &str, is_bundled: bool) -> Result<(), PolicyDenial> {
-    state_for(home).check_skill_run(skill_id, is_bundled)
-}
 
 pub fn check_skill_install(home: &Path, is_git: bool) -> Result<(), PolicyDenial> {
     state_for(home).check_skill_install(is_git)
 }
 
-pub fn check_web_url(home: &Path, url: &str) -> Result<(), PolicyDenial> {
-    state_for(home).check_web_url(url)
-}
 
 pub fn check_rpc(home: &Path, method: &str, params: &Value) -> Result<(), PolicyDenial> {
     state_for(home).check_rpc(method, params)

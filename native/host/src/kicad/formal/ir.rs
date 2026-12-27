@@ -1,14 +1,22 @@
 //! The serialized board IR and the report. Lean: `formal/lean-eda/Eda/IR.lean`.
 //! A line-oriented text of integers: a keyword, then integer fields (nanometres, layer indices, net ids). `parse` and `report_all`
 //! are the same functions as Lean's `parse` and `reportAll`; the differential tests compare the two reports byte for byte.
-use super::creepage::{check_creepage, check_creepage3, creep_bound, creep_bound3, Creep3Spec, CreepSpec};
-use super::engineering::{check_divider, check_stackup, check_thermal, stack_interval, tj_upper, DividerSpec, StackSpec, ThermalSpec};
-use super::geom::{pt, Pt, Rect};
-use super::interval::{isqrt, I};
-use super::pcb::{area2, collisions, loop_violations, moat_violations, return_violations, stitch_violations, Board, Box3, Fill, LoopSpec, Moat, Pad, ReturnSpec, StitchSpec, Track, Via};
-use super::power::{check_decap, decap_distances, pdn_analyse, trace_ampacity, DecapSpec, PdnSpec};
-use super::schematic::{check_refine, sch_violations, PowerSym, SLabel, SPin, Sheet, Wire};
-use super::signal::{check_skew, imp_violations, skew_interval, ImpSpec, SkewSpec};
+use super::creepage::{Creep3Spec, CreepSpec};
+#[cfg(test)] use super::creepage::{check_creepage, check_creepage3, creep_bound, creep_bound3};
+use super::engineering::{DividerSpec, StackSpec, ThermalSpec};
+#[cfg(test)] use super::engineering::{check_divider, check_stackup, check_thermal, stack_interval, tj_upper};
+use super::geom::Pt;
+#[cfg(test)] use super::geom::{pt, Rect};
+use super::interval::I;
+#[cfg(test)] use super::interval::isqrt;
+use super::pcb::{Board, Box3, LoopSpec, Moat, ReturnSpec, StitchSpec};
+#[cfg(test)] use super::pcb::{area2, collisions, loop_violations, moat_violations, return_violations, stitch_violations, Fill, Pad, Track, Via};
+use super::power::{DecapSpec, PdnSpec};
+#[cfg(test)] use super::power::{check_decap, decap_distances, pdn_analyse, trace_ampacity};
+use super::schematic::Sheet;
+#[cfg(test)] use super::schematic::{check_refine, sch_violations, PowerSym, SLabel, SPin, Wire};
+use super::signal::{ImpSpec, SkewSpec};
+#[cfg(test)] use super::signal::{check_skew, imp_violations, skew_interval};
 use super::Z;
 use std::fmt::Write;
 
@@ -16,27 +24,33 @@ use std::fmt::Write;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Spec {
     Moat(Moat), Ret(ReturnSpec), Stitch(StitchSpec), Loop(LoopSpec), Keepout3d(usize), Creep(CreepSpec), Creep3(Creep3Spec), Pdn(PdnSpec), Decap(DecapSpec),
-    Imp(ImpSpec), Skew(SkewSpec), Stack(StackSpec), Divider(DividerSpec), Thermal(ThermalSpec), Amp(usize, Z), Isqrt(usize, Z),
-    Ival(usize, Z, I, I), Refine(usize, usize, usize), SchGeom(usize, usize),
+    Imp(ImpSpec), Skew(SkewSpec), Stack(StackSpec), Divider(DividerSpec), Thermal(ThermalSpec),
+    #[cfg_attr(not(test), allow(dead_code))] Amp(usize, Z), #[cfg_attr(not(test), allow(dead_code))] Isqrt(usize, Z),
+    #[cfg_attr(not(test), allow(dead_code))] Ival(usize, Z, I, I), #[cfg_attr(not(test), allow(dead_code))] Refine(usize, usize, usize), SchGeom(usize, usize),
 }
 
 /// Lean `Model`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Model { pub board: Board, pub boxes: Vec<Box3>, pub sheets: Vec<(usize, Sheet)>, pub specs: Vec<Spec>, pub errors: Vec<String> }
 
+#[cfg(test)]
 fn n(x: Z) -> usize { x.max(0) as usize }
+#[cfg(test)]
 fn pts(a: &[Z]) -> Vec<Pt> { a.chunks_exact(2).map(|c| pt(c[0], c[1])).collect() }
+#[cfg(test)]
 fn triples(a: &[Z]) -> Vec<(usize, usize, Z)> { a.chunks_exact(3).map(|c| (n(c[0]), n(c[1]), c[2])).collect() }
 
 impl Model {
     /// Lean `Model.sheet`: an absent sheet is the empty sheet.
     pub fn sheet(&self, k: usize) -> Sheet { self.sheets.iter().find(|s| s.0 == k).map(|s| s.1.clone()).unwrap_or_default() }
+    #[cfg(test)]
     fn sheet_mut(&mut self, k: usize) -> &mut Sheet {
         if let Some(i) = self.sheets.iter().position(|s| s.0 == k) { return &mut self.sheets[i].1 }
         self.sheets.push((k, Sheet::default()));
         &mut self.sheets.last_mut().unwrap().1
     }
     /// Lean `addLine`.
+    #[cfg(test)]
     fn add(&mut self, kw: &str, a: &[Z]) {
         let b = &mut self.board;
         match (kw, a) {
@@ -77,6 +91,7 @@ impl Model {
 }
 
 /// An integer as Lean's `String.toInt?` reads it: an optional `-`, then decimal digits.
+#[cfg(test)]
 fn int(s: &str) -> Option<Z> {
     let d = s.strip_prefix('-').unwrap_or(s);
     if d.is_empty() || !d.bytes().all(|b| b.is_ascii_digit()) { return None }
@@ -84,6 +99,7 @@ fn int(s: &str) -> Option<Z> {
 }
 
 /// Lean `parse`.
+#[cfg(test)]
 pub fn parse(text: &str) -> Model {
     let mut m = Model::default();
     for line in text.split('\n') {
@@ -98,13 +114,18 @@ pub fn parse(text: &str) -> Model {
     m
 }
 
+#[cfg(test)]
 fn verdict(ok: bool) -> &'static str { if ok { "PASS" } else { "FAIL" } }
 /// Lean `List.eraseDups`: each item once, in the order of first appearance.
+#[cfg(test)]
 fn once<T: Copy + std::hash::Hash + Eq>(l: &[T]) -> Vec<T> { let mut seen = std::collections::HashSet::new(); l.iter().copied().filter(|x| seen.insert(*x)).collect() }
+#[cfg(test)]
 fn pairs2(l: &[(usize, usize)]) -> String { once(l).iter().map(|(a, b)| format!(" {a}:{b}")).collect() }
+#[cfg(test)]
 fn ids(l: &[usize]) -> String { once(l).iter().map(|a| format!(" {a}")).collect() }
 
 /// Lean `report`: one verdict line. Every `PASS` is the hypothesis of the spec's `*_sound` theorem.
+#[cfg(test)]
 pub fn report(m: &Model, s: &Spec) -> String {
     match s {
         Spec::Moat(x) => { let v = moat_violations(&m.board, x); format!("moat {} {}{}", x.id, verdict(v.is_empty()), pairs2(&v)) }
@@ -145,6 +166,7 @@ pub fn report(m: &Model, s: &Spec) -> String {
 }
 
 /// Lean `reportAll`.
+#[cfg(test)]
 pub fn report_all(m: &Model) -> String {
     let mut out = String::new();
     for e in &m.errors { let _ = writeln!(out, "error {e}"); }

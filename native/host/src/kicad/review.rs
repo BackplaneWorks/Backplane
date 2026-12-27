@@ -198,7 +198,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) async fn test_transport(socket: &str, path: &str, render: bool) {
     let send = |cmd, args| blood::v2::as_client(socket, path, cmd, args, "agent:fixture".into());
     let spec =

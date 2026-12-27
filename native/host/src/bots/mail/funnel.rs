@@ -172,6 +172,7 @@ impl Bots {
         for room in rooms { let _ = self.post_person(&json!({"room":room, "text":format!("[from the thread {place}]\n{text}"), "machineTargets":targets})).await; }
     }
     /// Bots.hooked: a signed webhook for a live bot's live hook (the /hook/<id> route calls this once it has checked the signature): filed for the uberbot and with the mailroom on, else delivered
+    #[cfg(test)]
     pub async fn hook_hit(self: &Arc<Self>, hook: &str, body: &str) -> bool {
         let (bot, name, th, seq_id, now) = { let w = self.world_read().await; let Some(h) = w.hooks.get(hook).filter(|h| !h.revoked && w.live(&h.bot)).cloned() else { return false };
             let now = now_s(); (h.bot.clone(), h.name.clone(), w.bot(&h.bot).map(|b| b.thread.clone()).unwrap_or_default(), self.hub_id("m", now), now) };

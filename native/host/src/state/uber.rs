@@ -75,6 +75,7 @@ fn origin_of_rn(rn: &str) -> &str {
 
 impl State {
     /// All bot `uid`s that have folded at least one `UberOp` in this state.
+    #[cfg(test)]
     pub fn bot_uids(&self) -> Vec<String> {
         self.get("uber.uids", "")
             .split(' ')
@@ -96,6 +97,7 @@ impl State {
     }
 
     /// Op log entries for `uid` newer than `peer_have` (`n > peer_have[origin]`), preserving unknown op kinds intact.
+    #[cfg(test)]
     pub fn bot_ops_since(&self, uid: &str, peer_have: &BTreeMap<String, u64>, limit: usize) -> Vec<Value> {
         let mut out = Vec::new();
         for (origin, max_n) in self.bot_vv(uid) {
@@ -179,6 +181,7 @@ impl State {
 
     /// Client-ready JSON projection of conflicted memory entries:
     /// `{key, conflict: true, versions: [{machine: {mid, name}, at, value, rn}]}` (never raw `~origin` keys).
+    #[cfg(test)]
     pub fn memory_conflicts_json(&self, uid: &str, name_of: impl Fn(&str) -> String) -> Vec<Value> {
         self.memory_conflicts(uid)
             .into_iter()

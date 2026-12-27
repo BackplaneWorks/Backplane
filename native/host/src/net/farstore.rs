@@ -142,6 +142,7 @@ struct LoadStats {
 const HOT_CACHE_CAP: usize = 256;
 type Tip = (usize, u32, usize, u32);
 
+#[cfg(test)]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CacheStats {
     pub hits: u64,
@@ -158,6 +159,7 @@ struct CacheCounters {
     prefetches: AtomicU64,
 }
 impl CacheCounters {
+    #[cfg(test)]
     fn snapshot(&self) -> CacheStats {
         CacheStats {
             hits: self.hits.load(Ordering::Relaxed),
@@ -627,19 +629,8 @@ impl FarStore {
         acc.into_events()
     }
     /// Read-through cache statistics across all mirrored links.
+    #[cfg(test)]
     pub fn cache_stats(&self) -> CacheStats { self.stats.snapshot() }
-    /// Instantly invalidate cached pages for one mirrored thread (`<link>~<id>`).
-    pub fn invalidate_thread(&self, thread: &str) {
-        let Some(m) = self.get(&far::link(thread)) else { return };
-        let n = m.pages.lock().unwrap().invalidate_thread(thread) as u64;
-        if n > 0 { self.stats.invalidations.fetch_add(n, Ordering::Relaxed); }
-    }
-    /// Instantly invalidate all cached pages for one linked machine.
-    pub fn invalidate_link(&self, link: &str) {
-        let Some(m) = self.get(link) else { return };
-        let n = m.pages.lock().unwrap().clear() as u64;
-        if n > 0 { self.stats.invalidations.fetch_add(n, Ordering::Relaxed); }
-    }
     /// Pre-warm a single mirrored thread's newest pages (`cap = 32` for open/switch and `cap = 8` for sidebar previews)
     /// into the in-memory read-through cache without holding the `Model` lock across disk I/O.
     pub fn prefetch_thread(&self, thread: &str) -> bool {
@@ -675,14 +666,6 @@ impl FarStore {
         rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
         rows.truncate(max_threads);
         rows.into_iter().map(|(_, id)| id).collect()
-    }
-    /// Pre-warm the hottest `max_threads` threads for `link` into the read-through page cache.
-    pub fn prefetch_hot(&self, link: &str, max_threads: usize) -> usize {
-        let mut n = 0;
-        for th in self.hot_threads(link, max_threads) {
-            if self.prefetch_thread(&th) { n += 1; }
-        }
-        n
     }
 }
 
@@ -745,7 +728,6 @@ impl FarView for FarStore {
         for e in LINK_EXTS { let _ = std::fs::remove_file(path(&self.dir, link, e)); }
         had.is_some()
     }
-    fn prefetch(&self, thread: &str) { let _ = self.prefetch_thread(thread); }
 }
 
 #[cfg(test)]

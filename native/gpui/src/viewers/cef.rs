@@ -26,7 +26,7 @@ pub enum Cur { Default, Hand, IBeam, Cross, Wait, Help, Move, ResizeH, ResizeV, 
 
 pub struct Frame { pub w: u32, pub h: u32, pub bgra: Vec<u8> }
 #[derive(Default)]
-pub struct State { pub frame: Option<Frame>, pub fresh: bool, pub got_focus_seq: u64, pub click_seq: u64, pub key_seq: u64, pub keys: Vec<(String, KeyEvent)>, pub took_focus_seq: u64, pub url: String, pub title: String, pub loading: bool, pub back: bool, pub forward: bool, pub popups: Vec<String>, pub popup_tabs: Vec<Arc<Tab>>, pub dialogs: Vec<Dialog>, pub requests: Vec<Request>, pub transfers: Vec<Update>,
+pub struct State { pub frame: Option<Frame>, pub fresh: bool, pub got_focus_seq: u64, pub click_seq: u64, pub key_seq: u64, pub keys: Vec<(String, KeyEvent)>, pub took_focus_seq: u64, pub url: String, pub title: String, pub loading: bool, pub back: bool, pub forward: bool, pub popup_tabs: Vec<Arc<Tab>>, pub dialogs: Vec<Dialog>, pub requests: Vec<Request>, pub transfers: Vec<Update>,
     destinations: Vec<(String, PathBuf, std::time::Instant)>,
     targets: std::collections::HashMap<u32, Option<PathBuf>>,
     staging: std::collections::HashMap<u32, (PathBuf,String)>, pub closed: bool, pub load_error: String }
@@ -42,7 +42,7 @@ impl State {
     }
 }
 /// A file dialog CEF asked for (OSR has none of its own): the page shows gpui's picker and answers through `cb`.
-pub struct Dialog { pub save: bool, pub multiple: bool, pub folder: bool, pub title: String, pub cb: FileDialogCallback }
+pub struct Dialog { pub save: bool, pub multiple: bool, pub folder: bool, pub cb: FileDialogCallback }
 unsafe impl Send for Dialog {}
 struct B(Browser);
 unsafe impl Send for B {}
@@ -164,7 +164,7 @@ wrap_dialog_handler! {
             let Some(cb) = cb else { return false as _ };
             // windowed on Windows and macOS: Chromium's own native dialog (Linux has none in this build: gpui's portal picker answers)
             if self.tab.host.is_some() && !cfg!(target_os = "linux") { return false as _ }
-            self.tab.st.lock().unwrap().dialogs.push(Dialog { save: mode == FileDialogMode::SAVE, multiple: mode == FileDialogMode::OPEN_MULTIPLE, folder: mode == FileDialogMode::OPEN_FOLDER, title: s(title), cb: cb.clone() });
+            self.tab.st.lock().unwrap().dialogs.push(Dialog { save: mode == FileDialogMode::SAVE, multiple: mode == FileDialogMode::OPEN_MULTIPLE, folder: mode == FileDialogMode::OPEN_FOLDER, cb: cb.clone() });
             let _ = self.tab.wake.try_send(()); true as _
         }
     }
@@ -469,7 +469,7 @@ mod win {
     }
 }
 
-pub struct Engine { pub cdp_port: u16, pub dir: PathBuf }
+pub struct Engine { pub cdp_port: u16 }
 static ENGINE: OnceLock<Result<Engine, String>> = OnceLock::new();
 
 fn free_port() -> u16 { std::net::TcpListener::bind("127.0.0.1:0").ok().and_then(|l| l.local_addr().ok()).map(|a| a.port()).unwrap_or(9333) }
@@ -522,9 +522,8 @@ impl Engine {
         let mut a = app();
         let ok = initialize(Some(args.as_main_args()), Some(&settings), Some(&mut a), std::ptr::null_mut());
         /* i18n-ok: a technical reason */ if ok != 1 { return Err(format!("CEF did not start (initialize answered {ok})")) }
-        Ok(Engine { cdp_port: port, dir })
+        Ok(Engine { cdp_port: port })
     }
-    pub fn shutdown() { if ENGINE.get().map_or(false, |e| e.is_ok()) { cef::shutdown(); } }
 }
 
 impl Tab {

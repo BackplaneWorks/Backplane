@@ -3,7 +3,7 @@
 //! Stand-in agents only: no model runs.
 use crate::{agents::{proc::Cli, Agents}, api::Caller, hub::{Cfg, Hub}, presenter::Canned, settings};
 use serde_json::{json, Value};
-use std::{path::{Path, PathBuf}, sync::{Arc, Mutex}, time::Duration};
+use std::{path::Path, sync::{Arc, Mutex}, time::Duration};
 
 const SECRET: &str = "PLANTED-s3cr3t-Zk9vQ27x";
 const API_SECRET: &str = "apikey-VALUE-Qw83Lm5t";
@@ -181,7 +181,7 @@ async fn a_thread_bound_to_a_named_account_runs_under_that_profiles_own_folder_a
     let hub = Hub::start(Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
     let ag = Agents::start_with(hub.clone(), Cli::standin(&sd)).await.unwrap();
     let mgr = settings::accounts_hub::start_cli(&hub, Some(ag.clone()), Cli::standin(&sd)); assert!(ag.accounts.get().is_some(), "the agents are given the account manager");
-    let c = Caller { gen: "1".into(), client: 1 };
+    let _c = Caller { gen: "1".into(), client: 1 };
     // sign in a profile the way the page does: add, login, the code Claude shows, done
     let s = mgr.request(&json!({"op":"add","provider":"claude","label":"Work"})).await; assert_eq!(s["error"], "", "{s}");
     let id = s["profiles"][0]["id"].as_str().unwrap().to_string();
@@ -216,7 +216,7 @@ async fn a_thread_bound_to_a_named_account_runs_under_that_profiles_own_folder_a
     // once the thread is stopped the sign-out is taken: waited for on that, never a wall time (a gate run under load, Nov 18, was refused with CHECKING 300 ms after the stop:
     // the account's own background check, which a sign-out never cuts short, was still running)
     ag.stop(T1).await.unwrap();
-    let s = async { for _ in 0..1200 { let s = mgr.request(&json!({"op":"disconnect","profile":id})).await; if s["error"] == "" { return s } tokio::time::sleep(Duration::from_millis(50)).await }
+    let _s = async { for _ in 0..1200 { let s = mgr.request(&json!({"op":"disconnect","profile":id})).await; if s["error"] == "" { return s } tokio::time::sleep(Duration::from_millis(50)).await }
         panic!("the sign-out of a stopped thread's account was refused for 60 s: {}", mgr.snapshot()) }.await;
     // with no other account and the CLI's own login not signed in there is no route: it waits and tries again by itself (agents `account_retry`) and ends with the reason,
     // or, as the account's change reaches the watch first, is stopped with what to do (accounts_hub `retired`)

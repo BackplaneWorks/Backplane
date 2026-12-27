@@ -31,6 +31,7 @@ fn nat(a: &str, b: &str) -> Ordering { a.len().cmp(&b.len()).then_with(|| a.cmp(
 /// Bom.cmp.ref
 pub fn cmp_ref(a: &str, b: &str) -> Ordering { let (x, y) = (rk(a), rk(b)); x.0.cmp(y.0).then_with(|| nat(x.1, y.1)).then_with(|| x.2.cmp(y.2)) }
 /// Bom.before
+#[cfg(test)]
 pub fn before(a: &str, b: &str) -> bool { cmp_ref(a, b) == Ordering::Less }
 fn cmp_part(a: &Part, b: &Part) -> Ordering { cmp_ref(&a.reference, &b.reference).then(a.unit.cmp(&b.unit)).then_with(|| a.sheet.cmp(&b.sheet)).then_with(|| a.lib.cmp(&b.lib)) }
 /// Bom.sort: stable, as List.sort is

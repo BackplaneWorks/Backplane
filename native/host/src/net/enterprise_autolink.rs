@@ -73,12 +73,16 @@ pub(crate) struct AutolinkState {
     pub test_enabled: Option<bool>,
 }
 
+
+
 /// On unless this is a copy hub or the environment switches it off (`BACKPLANE_ENTERPRISE_AUTOLINK` = `0`, `false`, `no`, `off`).
+#[cfg(not(test))]
 fn enabled_with(copy_on: bool, env_val: Option<&str>) -> bool {
     !copy_on && !env_val.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off"))
 }
 
 /// Whether this hub links itself when signed in.
+#[cfg(not(test))]
 pub fn enabled() -> bool {
     enabled_with(copy::on(), std::env::var("BACKPLANE_ENTERPRISE_AUTOLINK").ok().as_deref())
 }
@@ -343,6 +347,7 @@ fn backoff_durations() -> &'static [Duration] {
 }
 
 /// Stop any running desktop-link supervisor and increment generation so stale tasks cannot mutate state.
+#[cfg(test)]
 pub fn stop(sh: &Arc<Shared>) {
     {
         let stop_tx = sh.with_autolink(|al| {
@@ -865,7 +870,6 @@ mod tests {
 
     mod linking {
         use super::*;
-        use tokio::io::AsyncWriteExt;
 
         fn write_shim(dir: &Path, name: &str, script_body: &str) -> PathBuf {
             let p = dir.join(name);

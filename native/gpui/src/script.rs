@@ -12,7 +12,7 @@ pub fn metric(started: Instant, event: &str, mut fields: Value) {
     eprintln!("GPUI_METRIC {}", fields);
 }
 
-/// The tile renderer's last inventory (`tiles`, `splitters`), what `@tile[..]`/`@splitter` selectors resolve against.
+// The tile renderer's last inventory (`tiles`, `splitters`), what `@tile[..]`/`@splitter` selectors resolve against.
 thread_local! { static TILES: std::cell::RefCell<(Vec<Value>, Vec<Value>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) }; }
 /// A pointer drag on a splitter: (splitter id, from, to, moves) -> dispatched. The tile renderer registers it; none registered: the drag step reports `ok:false`.
 pub type SplitterDrag = Box<dyn Fn(&str, [f32; 2], [f32; 2], u32, &mut App) -> bool>;

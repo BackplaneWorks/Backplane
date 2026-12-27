@@ -274,7 +274,6 @@ impl CefPage {
     pub fn set_visible(&mut self, v: bool) {
         if self.visible != v { self.visible = v; if let Some(t) = self.tab() { t.hidden(!v); } }
     }
-    pub fn release(&mut self, window: &mut Window) { for i in self.retired.drain(..).chain(self.image.take()) { let _ = window.drop_image(i); } }
     fn local(&self, p: Point<Pixels>) -> (i32, i32) {
         let o = self.bounds.lock().unwrap().map(|b| b.origin).unwrap_or_default();
         (f32::from(p.x - o.x) as i32, f32::from(p.y - o.y) as i32)

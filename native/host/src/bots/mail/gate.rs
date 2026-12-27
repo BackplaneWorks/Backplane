@@ -60,6 +60,7 @@ fn has(t: &str, ws: &[&str]) -> Option<String> { ws.iter().find(|w| t.contains(*
 pub enum Kind { Landed, Release, Completed, NeedsYou }
 impl Kind {
     pub fn parse(s: &str) -> Option<Kind> { match s.trim() { "landed" => Some(Kind::Landed), "release" => Some(Kind::Release), "completed" => Some(Kind::Completed), "needs_you" => Some(Kind::NeedsYou), _ => None } }
+    #[cfg(test)]
     pub fn urgent(self) -> bool { self == Kind::NeedsYou }
 }
 

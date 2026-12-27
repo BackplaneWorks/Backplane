@@ -10,11 +10,10 @@ use std::{path::PathBuf, sync::{Arc, Mutex}};
 /// What a handler needs of a request. `trusted`: loopback or the owner's device (never a credential by itself).
 /// `own_device`: the connection came through the TAILNET listener and its peer passed the whois verdict: the only
 /// thing owner trust (`Auth.owner.pair`/`peer`) may rest on. A loopback socket is `trusted` and never `own_device`.
-pub struct PReq { pub method: String, pub target: String, pub headers: Vec<(String, String)>, pub body: Vec<u8>, pub trusted: bool, pub own_device: bool, pub peer: String }
+pub struct PReq { pub method: String, pub target: String, pub headers: Vec<(String, String)>, pub body: Vec<u8>, #[cfg_attr(not(test), allow(dead_code))] pub trusted: bool, #[cfg_attr(not(test), allow(dead_code))] pub own_device: bool, pub peer: String }
 impl PReq {
     pub fn route(&self) -> &str { self.target.split('?').next().unwrap_or("") }
     pub fn header(&self, n: &str) -> &str { owner::header(&self.headers, n) }
-    pub fn param(&self, n: &str) -> String { owner::param(&self.target, n) }
 }
 
 pub struct Peering {
@@ -32,6 +31,7 @@ impl Peering {
         Peering { home, reg, table, routes, tailnet, host: host.into(), port, via: Mutex::new(vec![]), own_hosts: Mutex::new(vec![]), seen: Mutex::new(sign::Seen::default()), flow: PairFlow::default(),
             now: Box::new(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())) }
     }
+    #[cfg(test)]
     pub fn with_clock(mut self, now: Box<dyn Fn() -> u64 + Send + Sync>) -> Peering { self.now = now; self }
     /// The listener's own authorities (Auth.owner.hosts): from its tailnet address and Self.DNSName only.
     pub fn set_own_hosts(&self, ip: &str, dns: &str) { *self.own_hosts.lock().unwrap() = owner::owner_hosts(ip, dns, &self.port.to_string()) }

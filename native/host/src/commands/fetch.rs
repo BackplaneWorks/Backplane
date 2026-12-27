@@ -37,7 +37,7 @@ struct Flight { done: watch::Receiver<()>, seen: Option<(String, u64)>, hold: In
 static FLIGHTS: LazyLock<Mutex<HashMap<String, Flight>>> = LazyLock::new(Default::default);
 
 /// Whether a fetch of this branch runs, so that a test can wait for its end.
-#[cfg(test)] pub fn running(common: &str, name: &str) -> bool { FLIGHTS.lock().unwrap().get(&format!("{common}\n{name}")).is_some_and(|f| f.done.has_changed().is_ok()) }
+#[cfg(all(test, unix))] pub fn running(common: &str, name: &str) -> bool { FLIGHTS.lock().unwrap().get(&format!("{common}\n{name}")).is_some_and(|f| f.done.has_changed().is_ok()) }
 
 /// `gitdir`, `common`: the repository's git folders (`rev-parse --git-dir --git-common-dir`).
 pub async fn base(top: &str, gitdir: &str, common: &str, carry: bool, lim: Limits) -> Base {

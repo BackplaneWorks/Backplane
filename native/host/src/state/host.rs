@@ -170,28 +170,19 @@ fn read_log(hub: &Hub) -> (Core, u64) {
 pub struct Policies { policy: Arc<Policy> }
 impl Policies {
     /// whether the policies have folded the log (diagnostics, tests)
+    #[cfg(test)]
     pub fn booted(&self) -> bool { self.policy.booted() }
     /// The star nudge's count for one accepted human prompt (see `Policy::star_prompt`): commit the events with the prompt, then `hub.push(client, frame)`
     /// the returned offer frame to that connection only. Call it at the accepted-input boundary of turn.start and bots.say / post / tell from a client
     /// (not for a retry, an agent's mail or a forwarded hub). Returns nothing until the policies have folded the log.
     pub fn star_prompt(&self, msg_id: &str, now_s: u64) -> (Vec<Value>, Option<Value>) { self.policy.star_prompt(msg_id, now_s) }
-    /// The star offer every client shows while it is out and undecided (`star::offer`), null otherwise
-    pub fn star_offer(&self) -> Value { self.policy.star_offer(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)) }
     /// Borrow the existing lean fold; no state clone or second log projection. None during boot/resync.
     #[track_caller]
     pub fn with_state<R>(&self, f: impl FnOnce(&crate::state::State) -> R) -> Option<R> { self.policy.with_state(f) }
-    /// Lock-free revision counter for `view.enrich` caching (0 while booting).
-    pub fn enrich_rev(&self) -> u64 { self.policy.enrich_rev() }
-    /// Lock-free `(sidebar_rev, jump_rev, state_rev)` snapshot (`None` while booting or resyncing).
-    pub fn state_revs(&self) -> Option<(u64, u64, u64)> { self.policy.state_revs() }
-    /// Lock-free `(join_rev, proj_usage_rev)` snapshot (`None` while booting or resyncing).
-    pub fn join_and_usage_revs(&self) -> Option<(u64, u64)> { self.policy.join_and_usage_revs() }
     /// Watchdog.line: call for every provider line of a thread's agent (the stream-json line as parsed), commit the events it returns
     pub fn line(&self, thread: &str, now_s: u64, line: &Value) -> Vec<Value> { self.policy.line(thread, now_s, line) }
     /// Watchdog.line for a batch-accumulated, pre-classified `why` string (called at most once per agent batch).
     pub fn line_why(&self, thread: &str, now_s: u64, why: &str) -> Vec<Value> { self.policy.line_why(thread, now_s, why) }
-    /// Side-by-side mode: no tick, boot or summary action on its own (see `Policy::passive`)
-    pub fn set_passive(&self, on: bool) { self.policy.set_passive(on) }
     pub async fn read(&self, thread: &str, now_s: u64) -> Vec<Value> { self.policy.read(thread, now_s) }
 }
 
@@ -276,6 +267,7 @@ pub fn booted(hub: &Hub) -> bool { policy_of(hub).map_or(true, |p| p.with_state(
 /// The policies, once `start` has run: for actors that cannot be handed them (agents: `Policies::line` per provider line, `read` on a view open)
 pub fn policies() -> Option<Arc<Policies>> { POLICIES.get().cloned() }
 
+#[cfg(test)]
 pub fn start(hub: Arc<Hub>) -> Arc<Policies> { start_with(hub, None) }
 /// `start`, with side-by-side mode decided by the caller (`Some(true)` passive, `Some(false)` active); `None` leaves the env (`BACKPLANE_PASSIVE`) to decide
 pub fn start_with(hub: Arc<Hub>, passive: Option<bool>) -> Arc<Policies> { start_in(hub, passive, true) }

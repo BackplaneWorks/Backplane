@@ -156,7 +156,7 @@ fn waiting(t: &str, until: u64) -> String {
 #[tokio::test(flavor = "multi_thread")] async fn halt_start_ignores_leftover_wait_for_unknown_thread() {
     let sd = dir("hu-bin"); script(&sd, "claude", MORTAL); let end = now_s() + HOLD_S;
     let orphan = json!({"$":"SettingSet","key":halt::wait_key("t-orphan-unknown"),"value":json!({"act":"oom1-1","until":end,"last":"m-x","provider":"claude"}).to_string(),"at":1700000101});
-    let (hub, ag, _h, _w) = start("hu", |w| base_log(w, 1, &(on() + &format!("{orphan}\n"))), |_| Cli::standin(&sd)).await;
+    let (_hub, ag, _h, _w) = start("hu", |w| base_log(w, 1, &(on() + &format!("{orphan}\n"))), |_| Cli::standin(&sd)).await;
     room(&ag, FREE);
     ag.halt_tick().await;
     assert_eq!(starts(&sd), 0, "unknown thread wait must not start an agent");

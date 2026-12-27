@@ -33,12 +33,6 @@ pub enum ActionState {
 }
 
 impl ActionState {
-    pub fn is_terminal(self) -> bool {
-        matches!(
-            self,
-            ActionState::Succeeded | ActionState::Failed | ActionState::Cancelled
-        )
-    }
 
     /// Structured client localization key (clients translate from en/es/ja catalogs).
     pub fn label_key(self) -> &'static str {
@@ -83,17 +77,6 @@ impl ActionReason {
     }
 }
 
-/// Complete list of action reason catalog keys so i18n tests can assert en/es/ja parity.
-pub const ALL_REASON_CODES: &[&str] = &[
-    "action.reason.timeout",
-    "action.reason.provider_restart",
-    "action.reason.lease_changed",
-    "action.reason.pre_execution_denied",
-    "action.reason.cancelled_by_user",
-    "action.reason.cancelled_by_system",
-    "action.reason.reconciled_succeeded",
-    "action.reason.reconciled_not_applied",
-];
 
 /// Machine identity carried on client-facing receipts so task rows can render machine chips.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -202,6 +185,7 @@ impl From<&ActionRecord> for Receipt {
 }
 
 /// Explicit operator reconciliation for an `OutcomeUnknown` action after checking the external service.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReconcileVerdict {
@@ -242,6 +226,7 @@ pub struct ActionStore {
 
 impl ActionStore {
     /// In-memory store for pure unit tests.
+    #[cfg(test)]
     pub fn in_memory() -> Self {
         Self {
             journal_path: None,
@@ -279,6 +264,7 @@ impl ActionStore {
         })
     }
 
+    #[cfg(test)]
     pub fn open(path: impl AsRef<Path>, now_ms: u64) -> Result<Self, ActionError> {
         let mut store = Self::load_snapshot(path)?;
         store.recover_running_on_startup(now_ms)?;
@@ -303,6 +289,7 @@ impl ActionStore {
         Ok(())
     }
 
+    #[cfg(test)]
     fn recover_running_on_startup(&mut self, now_ms: u64) -> Result<(), ActionError> {
         let keys: Vec<ActionKey> = self
             .records
@@ -342,6 +329,7 @@ impl ActionStore {
     /// - If it is in `OutcomeUnknown`, returns `Err(ActionError::OutcomeUnknownNoAutoRetry)` so
     ///   callers never blind-retry an uncertain external side effect.
     /// - If the same key is reused with a different `input_digest`, returns `Err(ActionError::DigestMismatch)`.
+    #[cfg(test)]
     pub fn reserve(
         &mut self,
         key: ActionKey,
@@ -575,6 +563,7 @@ impl ActionStore {
     }
 
     /// Explicit human/operator resolution of an `OutcomeUnknown` action.
+    #[cfg(test)]
     pub fn reconcile_outcome_unknown(
         &mut self,
         key: &ActionKey,

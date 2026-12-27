@@ -37,12 +37,6 @@ pub fn models_probe_needed(prev_inventory: &str, snapshot: &Value) -> bool {
     probe_fingerprint(&prev) != probe_fingerprint(snapshot)
 }
 
-/// The models of the gateway accounts in a snapshot (accounts_io.rs `GATEWAY`, their catalogs' ids), whatever their state: a thread on one keeps its model while
-/// its account is checked again.
-pub fn gateway_models(snapshot: &Value) -> Vec<String> {
-    snapshot["profiles"].as_array().into_iter().flatten().filter(|p| p["kind"] == super::accounts_io::GATEWAY)
-        .flat_map(|p| p["catalog"].as_array().cloned().unwrap_or_default()).filter_map(|c| c["id"].as_str().filter(|i| !i.is_empty()).map(str::to_string)).collect()
-}
 /// The models of the gateway accounts in a snapshot grouped by provider (`"claude"`, `"codex"`), for `models::set_accepts_map`.
 pub fn gateway_models_by_provider(snapshot: &Value) -> std::collections::BTreeMap<String, Vec<String>> {
     let mut by: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
@@ -372,6 +366,7 @@ pub fn live_info(snapshot: &Value) -> String {
     json!({"version":1,"revision":snapshot["revision"].as_u64().unwrap_or(0),"error":snapshot["error"].as_str().unwrap_or(""),"profiles":profiles,"attempts":[]}).to_string()
 }
 /// One snapshot that changed: the log, the clients, and the turns that lost their account.
+#[cfg(test)]
 pub async fn found(hub: &Arc<Hub>, agents: &Option<Arc<Agents>>, snapshot: &Value) { found_seen(hub, agents, snapshot, &mut Seen::new()).await }
 pub async fn found_seen(hub: &Arc<Hub>, agents: &Option<Arc<Agents>>, snapshot: &Value, seen: &mut Seen) {
     let at = now_ms() / 1000;
@@ -490,7 +485,6 @@ pub fn note_request(gen: &str, client: u64, in_view: bool, msg: &Value) { if in_
 /// Marks a profile as in use by a running child until dropped (login, disconnect and removal refuse while one is).
 pub struct Busy(Arc<Accounts>, String, Option<(String, u64)>);
 impl Busy {
-    pub fn new(m: Arc<Accounts>, id: &str) -> Busy { m.child_started(id); Busy(m, id.to_string(), None) }
     /// Also records that thread `th`'s process runs on it (`Accounts::runs_on`), which the retire watch below asks before it interrupts a turn.
     pub fn for_thread(m: Arc<Accounts>, id: &str, th: &str) -> Busy { m.child_started(id); let t = m.run_on(th, id); Busy(m, id.to_string(), Some((th.to_string(), t))) }
 }
@@ -499,7 +493,9 @@ impl Drop for Busy { fn drop(&mut self) { self.0.child_ended(&self.1); if let So
 pub struct AccountsRpc { pub mgr: Arc<Accounts> }
 impl AccountsRpc {
     pub fn new(mgr: Arc<Accounts>) -> Self { Self { mgr } }
+    #[cfg(test)]
     pub fn grant(&self, who: &Caller) { grant_client(&who.gen, who.client) }
+    #[cfg(test)]
     pub fn revoke(&self, who: &Caller) { revoke_client(who.client) }
     fn allowed(&self, who: &Caller) -> bool { is_granted(who) }
 }
@@ -584,12 +580,6 @@ impl RpcHandler for AccountsRpc {
     }
 }
 
-/// Which accounts are out now, for the menus and Settings: `{profile id: {"until": seconds, "text": "limited until 15:40"}}`. The client shows the words; the hub knows the zone and
-/// the holds. The CLI's own login is id "" (each provider's: a hold names its provider); it is out when its hold is, as a named account is.
-pub async fn holds(hub: &Arc<Hub>, profiles: &Value, model: &str) -> Value {
-    let settings = hub.settings_batch(&["account.limit."], &["tz.machine"]).await;
-    holds_from(&settings, profiles, model, now_ms() / 1000)
-}
 pub fn holds_from(settings: &std::collections::BTreeMap<String, String>, profiles: &Value, model: &str, now: u64) -> Value {
     let get = |k: &str| settings.get(k).cloned().unwrap_or_default();
     let zone = get("tz.machine");

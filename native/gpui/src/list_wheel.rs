@@ -4,7 +4,7 @@
 #[cfg(test)]
 mod tests {
     use core::prelude::v1::test;
-    use gpui::{*, prelude::*};
+    use gpui::*;
     use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
     /// 30 rows of 40 px in a pane of 200 px: the end is at 1000.

@@ -54,10 +54,36 @@ pub fn bwrap_args(sp: &Spec, net_ns: bool, helper: Option<&Path>) -> Vec<String>
 }
 
 // Landlock's ABI (include/uapi/linux/landlock.h): the numbers are the kernel's, the same on every architecture.
-pub const FS_EXECUTE: u64 = 1 << 0; pub const FS_WRITE_FILE: u64 = 1 << 1; pub const FS_READ_FILE: u64 = 1 << 2; pub const FS_READ_DIR: u64 = 1 << 3;
-pub const FS_REMOVE_DIR: u64 = 1 << 4; pub const FS_REMOVE_FILE: u64 = 1 << 5; pub const FS_MAKE_CHAR: u64 = 1 << 6; pub const FS_MAKE_DIR: u64 = 1 << 7;
-pub const FS_MAKE_REG: u64 = 1 << 8; pub const FS_MAKE_SOCK: u64 = 1 << 9; pub const FS_MAKE_FIFO: u64 = 1 << 10; pub const FS_MAKE_BLOCK: u64 = 1 << 11;
-pub const FS_MAKE_SYM: u64 = 1 << 12; pub const FS_REFER: u64 = 1 << 13; pub const FS_TRUNCATE: u64 = 1 << 14;
+#[cfg(any(target_os = "linux", test))]
+pub const FS_EXECUTE: u64 = 1 << 0;
+#[cfg(any(target_os = "linux", test))]
+pub const FS_WRITE_FILE: u64 = 1 << 1;
+#[cfg(any(target_os = "linux", test))]
+pub const FS_READ_FILE: u64 = 1 << 2;
+#[cfg(any(target_os = "linux", test))]
+pub const FS_READ_DIR: u64 = 1 << 3;
+#[cfg(any(target_os = "linux", test))]
+pub const FS_REMOVE_DIR: u64 = 1 << 4;
+#[cfg(any(target_os = "linux", test))]
+pub const FS_REMOVE_FILE: u64 = 1 << 5;
+#[cfg(any(target_os = "linux", test))]
+pub const FS_MAKE_CHAR: u64 = 1 << 6;
+#[cfg(any(target_os = "linux", test))]
+pub const FS_MAKE_DIR: u64 = 1 << 7;
+#[cfg(any(target_os = "linux", test))]
+pub const FS_MAKE_REG: u64 = 1 << 8;
+#[cfg(any(target_os = "linux", test))]
+pub const FS_MAKE_SOCK: u64 = 1 << 9;
+#[cfg(any(target_os = "linux", test))]
+pub const FS_MAKE_FIFO: u64 = 1 << 10;
+#[cfg(any(target_os = "linux", test))]
+pub const FS_MAKE_BLOCK: u64 = 1 << 11;
+#[cfg(any(target_os = "linux", test))]
+pub const FS_MAKE_SYM: u64 = 1 << 12;
+#[cfg(any(target_os = "linux", test))]
+pub const FS_REFER: u64 = 1 << 13;
+#[cfg(any(target_os = "linux", test))]
+pub const FS_TRUNCATE: u64 = 1 << 14;
 /// Network and scope bits, and the rights a rule on a file may carry: read only where the rules are applied (Linux).
 #[cfg(target_os = "linux")]
 mod more {
@@ -66,12 +92,14 @@ mod more {
 }
 #[cfg(target_os = "linux")]
 pub use more::*;
+#[cfg(any(target_os = "linux", test))]
 const FS_READ: u64 = FS_EXECUTE | FS_READ_FILE | FS_READ_DIR;
 /// The rights a rule on a file (not a folder) may carry: the kernel refuses any other with EINVAL.
 #[cfg(target_os = "linux")]
 const FS_FILE: u64 = FS_EXECUTE | FS_WRITE_FILE | FS_READ_FILE | FS_TRUNCATE;
 
 /// Every file right this kernel's Landlock knows (ABI 1: the first 13; 2 adds moving between folders; 3 truncating).
+#[cfg(any(target_os = "linux", test))]
 pub fn fs_all(abi: i32) -> u64 { let mut m = FS_READ | FS_WRITE_FILE | FS_REMOVE_DIR | FS_REMOVE_FILE | FS_MAKE_CHAR | FS_MAKE_DIR | FS_MAKE_REG | FS_MAKE_SOCK | FS_MAKE_FIFO | FS_MAKE_BLOCK | FS_MAKE_SYM; if abi >= 2 { m |= FS_REFER } if abi >= 3 { m |= FS_TRUNCATE } m }
 
 /// What to apply: built by the hub, carried to the child as JSON (exec.rs).
@@ -92,6 +120,7 @@ pub struct Rules {
 
 /// `root` as the folders and files to allow so that nothing under a `deny` path is covered: itself when none is inside it, else its
 /// children, opened the same way around the ones that hold one.
+#[cfg(any(target_os = "linux", test))]
 pub fn carve(root: &Path, deny: &[PathBuf]) -> Vec<PathBuf> {
     if deny.iter().any(|d| root == d || root.starts_with(d)) { return vec![] }
     if !deny.iter().any(|d| d.starts_with(root)) { return vec![root.to_path_buf()] }

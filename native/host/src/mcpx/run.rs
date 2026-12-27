@@ -97,10 +97,6 @@ fn split_header_block(s: &str) -> Option<(&str, &str)> {
     }
 }
 
-/// POST one JSON-RPC line to a remote MCP endpoint via `curl` with URL and headers in a private `-K` file.
-pub fn http_post(remote_url: &str, headers: &[(String, String)], sid: &str, proto: &str, body: &str) -> Result<(u16, String, Vec<Value>), String> {
-    http_post_with_www(remote_url, headers, sid, proto, body).map(|(c, s, _, m)| (c, s, m))
-}
 
 /// Same as `http_post`, also returning any `WWW-Authenticate` response header (for RFC 9728 OAuth 401 handling).
 pub fn http_post_with_www(remote_url: &str, headers: &[(String, String)], sid: &str, proto: &str, body: &str) -> Result<(u16, String, Option<String>, Vec<Value>), String> {
@@ -465,7 +461,7 @@ pub fn run_sse_io<R: BufRead, W: Write + Send + 'static>(
             let mut ev = String::new();
             let mut data = String::new();
             let mut lines = cout_reader.lines();
-            let mut handle_event = |e: &str, d: &str| {
+            let handle_event = |e: &str, d: &str| {
                 if e == "endpoint" {
                     let ep = resolve_sse_endpoint(&remote_url, d.trim());
                     let (lk, cv) = &*state;

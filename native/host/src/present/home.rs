@@ -80,7 +80,6 @@ fn enrich_key(word_is_done_idle: bool, origin: &str, summary: &str, reply_line: 
 pub const LINE: usize = 160;
 /// How long a finished thread stays in Recently finished, and how many it lists
 pub const RECENT: u64 = 48 * 3600;
-pub const RECENT_MAX: usize = 2;
 /// The most refs a row carries
 const REFS: usize = 3;
 
@@ -234,47 +233,9 @@ pub fn next(text: &str) -> String {
     String::new()
 }
 
-/// Put a thread's words on its row: `detail`, `refs`, `checks`, `next` and its `model`. A row from another machine's registry (no state) gets the
-/// empty ones, so every row has the same fields.
-pub fn enrich(row: &mut Value, st: Option<&State>, id: &str, word: &str, origin: &str) {
-    enrich_inner(row, st, id, word, origin, true);
-}
 /// Like `enrich`, but omits computing `checks(reply)` (writing `""` directly) for `present/sections.rs`, which always clears `checks`.
 pub fn enrich_sections(row: &mut Value, st: Option<&State>, id: &str, word: &str, origin: &str) {
     enrich_inner(row, st, id, word, origin, false);
-}
-/// Like `enrich_sections`, but omits `detail` and `next` for non-selected failed/stopped rows in `Needs you` (which strip those keys).
-pub fn enrich_sections_no_detail(row: &mut Value, st: Option<&State>, id: &str, word: &str, origin: &str) {
-    let model = st.and_then(|s| s.threads.get(id)).map_or("", |t| t.model.as_str());
-    enrich_sections_no_detail_with_model(row, st, id, word, origin, model);
-}
-pub fn enrich_sections_no_detail_with_model(row: &mut Value, st: Option<&State>, id: &str, word: &str, origin: &str, model: &str) {
-    let settled = !matches!(word, "running" | "monitoring");
-    let refs_val = if settled {
-        let reply = st.and_then(|s| s.ext.sum.get(id)).map_or("", |x| x.last_reply.as_ref());
-        if reply.is_empty() { Value::Array(Vec::new()) } else { json!(refs(reply, origin)) }
-    } else {
-        Value::Array(Vec::new())
-    };
-    if let Some(o) = row.as_object_mut() {
-        o.insert("refs".into(), refs_val);
-        o.insert("checks".into(), Value::String(String::new()));
-        o.insert("model".into(), Value::String(model.into()));
-    }
-}
-/// Fast enrichment for `Recently finished` (`concise`) rows: only computes `detail` and `model` (skipping `refs`, `checks`, and `next`, which `concise` discards).
-pub fn enrich_concise(row: &mut Value, st: Option<&State>, id: &str, word: &str) {
-    let model = st.and_then(|s| s.threads.get(id)).map_or("", |t| t.model.as_str());
-    enrich_concise_with_model(row, st, id, word, model);
-}
-pub fn enrich_concise_with_model(row: &mut Value, st: Option<&State>, id: &str, word: &str, model: &str) {
-    if let Some(o) = row.as_object_mut() {
-        o.insert("detail".into(), Value::String(st.map_or_else(String::new, |s| detail(s, id, word))));
-        o.insert("refs".into(), Value::Array(Vec::new()));
-        o.insert("checks".into(), Value::String(String::new()));
-        o.insert("next".into(), Value::String(String::new()));
-        o.insert("model".into(), Value::String(model.into()));
-    }
 }
 pub(crate) fn enrich_sections_parts(st: Option<&State>, id: &str, word: &str, origin: &str) -> (String, Vec<Value>, String) {
     let sum = st.and_then(|s| s.ext.sum.get(id));
@@ -327,9 +288,6 @@ pub(crate) fn enrich_sections_parts(st: Option<&State>, id: &str, word: &str, or
     (det, refs_vec, nx)
 }
 
-pub fn enrich_sections_with_model(row: &mut Value, st: Option<&State>, id: &str, word: &str, origin: &str, model: &str) {
-    enrich_inner_with_model(row, st, id, word, origin, false, Some(model));
-}
 fn enrich_inner(row: &mut Value, st: Option<&State>, id: &str, word: &str, origin: &str, with_checks: bool) {
     enrich_inner_with_model(row, st, id, word, origin, with_checks, None);
 }

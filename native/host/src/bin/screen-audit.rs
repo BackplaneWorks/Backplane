@@ -1,15 +1,15 @@
 //! Counts-only screen audit. No hub, helpers, agents or writes; bodies are read one indexed page at a time.
 //! Only synthetic logs are accepted; stdout contains counts and fixed refusal labels, never content or ids.
 #[macro_use] #[path = "../devprof_macros.rs"] mod devprof_macros;
-#[path="../state/mod.rs"] mod state;
-#[path="../store.rs"] mod store;
-#[path="../retained.rs"] mod retained;
+#[path="../state/mod.rs"] #[allow(dead_code)] mod state;
+#[path="../store.rs"] #[allow(dead_code)] mod store;
+#[path="../retained.rs"] #[allow(dead_code)] mod retained;
 // This program counts full screens and never serves keyed deltas.
 // Omit the optional row index while exercising the same packed values.
 mod delta {
     pub fn row_keys(_: &[serde_json::Value]) -> Option<Vec<u64>> { None }
 }
-#[path="../../../json_budget.rs"] mod json_budget;
+#[path="../../../json_budget.rs"] #[allow(dead_code)] mod json_budget;
 #[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
 #[path="../../../memory_meter.rs"] mod memory_meter;
 #[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
@@ -21,55 +21,53 @@ use bp_plat::plat;
 /// plat's macOS browser-peer check (plat/mod.rs `macos_browser_peer`) asks netstat through the hub's process gate, which this program
 /// does not have. It accepts no connection, so the plain command stands in; without it the macOS build of this program fails.
 #[cfg(target_os = "macos")] #[allow(dead_code)] mod proc { pub enum Kind { Local } pub fn std_cmd<S: AsRef<std::ffi::OsStr>>(_: Kind, program: S) -> std::process::Command { std::process::Command::new(program) } }
-#[path="../ckpt.rs"] mod ckpt;
-#[path="../startup.rs"] mod startup;
-#[path="../model.rs"] mod model;
-#[path="../stamp.rs"] mod stamp;
+#[path="../ckpt.rs"] #[allow(dead_code)] mod ckpt;
+#[path="../startup.rs"] #[allow(dead_code)] mod startup;
+#[path="../model.rs"] #[allow(dead_code)] mod model;
+#[path="../stamp.rs"] #[allow(dead_code)] mod stamp;
 #[path="../lockorder.rs"] #[allow(dead_code)] mod lockorder; // (no mirrors here)
 use bp_md as md;
-#[path="../shelf.rs"] mod shelf;
-#[path="../signal.rs"] mod signal;
-#[path="../sidebar.rs"] mod sidebar;
+#[path="../shelf.rs"] #[allow(dead_code)] mod shelf;
+#[path="../signal.rs"] #[allow(dead_code)] mod signal;
+#[path="../sidebar.rs"] #[allow(dead_code)] mod sidebar;
 #[path="../present/swarm_need.rs"] #[allow(dead_code)] pub mod swarm_need;
-#[path="../session/slash_args.rs"] mod slash_args;
-#[path="../session/slash.rs"] mod slash;
-#[path="../session/composer.rs"] pub mod composer;
+#[path="../session/slash_args.rs"] #[allow(dead_code)] mod slash_args;
+#[path="../session/slash.rs"] #[allow(dead_code)] mod slash;
+#[path="../session/composer.rs"] #[allow(dead_code)] pub mod composer;
 /// The composer's `/project <address>` asks the hub's clone module, which this program does not have: no address is one here.
 mod commands { pub mod clone { pub fn parse_address(_: &str) -> Option<()> { None } } }
-#[path="../session/patch.rs"] pub mod patch;
-#[path="../session/select.rs"] pub mod select;
-#[path="../session/pages.rs"] pub mod pages;
+#[path="../session/patch.rs"] #[allow(dead_code)] pub mod patch;
+#[path="../session/select.rs"] #[allow(dead_code)] pub mod select;
+#[path="../session/pages.rs"] #[allow(dead_code)] pub mod pages;
 mod session {
-    pub use crate::{composer, patch, select, pages};
-    pub fn release_hot_windows() {}
+    pub use crate::{composer, patch, pages};
 }
-#[path="../present/tokstats.rs"] pub mod tokstats;
-#[path="../present/tz.rs"] mod tz;
-#[path="../present/keys.rs"] pub mod keys;
+#[path="../present/tokstats.rs"] #[allow(dead_code)] pub mod tokstats;
+#[path="../present/tz.rs"] #[allow(dead_code)] mod tz;
+#[path="../present/keys.rs"] #[allow(dead_code)] pub mod keys;
 #[path="../settings/favorites.rs"] #[allow(dead_code)] mod favorites;
-#[path="../settings/order_view.rs"] mod order_view;
-#[path="../settings/model_compat.rs"] mod model_compat;
+#[path="../settings/order_view.rs"] #[allow(dead_code)] mod order_view;
+#[path="../settings/model_compat.rs"] #[allow(dead_code)] mod model_compat;
 // the speed dial's table (agents/speed.rs) asks for the detected models; the audit counts screens and detects none
 mod settings { pub mod order { pub use crate::order_view::*; } pub mod models {
     pub use crate::favorites::{FAVORITES_KEY, parse_favorite_keys};
-    pub fn info() -> String { String::new() }
     pub fn info_value() -> std::sync::Arc<serde_json::Value> { std::sync::Arc::new(serde_json::Value::Null) }
-    pub use crate::model_compat::{model_compatible, sanitize_model};
+    pub use crate::model_compat::sanitize_model;
 }
     // the dialog's picture of a settings proposal (settings/proposal.rs) needs the hub: the audit draws the plain card
     pub mod proposal { pub const TOOL: &str = "settings_proposal"; pub fn card_of(_: &str, _: &str, _: &dyn Fn(&str) -> Option<String>) -> Option<serde_json::Value> { None } }
 }
 #[path="../present/suggest.rs"] #[allow(dead_code)] mod suggest;
-#[path="../present/thread.rs"] pub mod thread;
+#[path="../present/thread.rs"] #[allow(dead_code)] pub mod thread;
 #[path="../present/badge.rs"] #[allow(dead_code)] mod badge;
 #[path="../present/mailpush.rs"] #[allow(dead_code)] mod mailpush;
 #[path="../present/pushtext.rs"] #[allow(dead_code)] mod pushtext;
-#[path="../present/window.rs"] mod window;
-#[path="../present/audit_files.rs"] mod files;
-#[path="../present/design_mode.rs"] mod design_mode;
-#[path="../present/layout.rs"] mod layout;
-#[path="../present/rail.rs"] mod rail;
-#[path="../present/viewer.rs"] mod viewer;
+#[path="../present/window.rs"] #[allow(dead_code)] mod window;
+#[path="../present/audit_files.rs"] #[allow(dead_code)] mod files;
+#[path="../present/design_mode.rs"] #[allow(dead_code)] mod design_mode;
+#[path="../present/layout.rs"] #[allow(dead_code)] mod layout;
+#[path="../present/rail.rs"] #[allow(dead_code)] mod rail;
+#[path="../present/viewer.rs"] #[allow(dead_code)] mod viewer;
 #[path="../present/offdisk.rs"] #[allow(dead_code)] mod offdisk;
 // Mech's catalog (viewer.rs mech_json), with the extension checks it asks of its parent
 #[path = "../solidcraft/catalog.rs"] #[allow(dead_code)] pub mod sc_catalog;
@@ -78,36 +76,35 @@ mod solidcraft {
     fn ends(p: &str, exts: &[&str]) -> bool { let l = p.to_ascii_lowercase(); exts.iter().any(|e| l.len() > e.len() && l.ends_with(e)) }
     pub fn is_cad(p: &str) -> bool { crate::files::fm::is_cad(p) }
     pub fn is_design(p: &str) -> bool { ends(p, &[".sc", ".solidcraft"]) }
-    pub fn is_mesh(p: &str) -> bool { ends(p, &[".stl", ".3mf", ".obj", ".glb"]) }
 }
-#[path="../present/panels.rs"] mod panels;
-#[path="../present/ready.rs"] pub mod ready;
+#[path="../present/panels.rs"] #[allow(dead_code)] mod panels;
+#[path="../present/ready.rs"] #[allow(dead_code)] pub mod ready;
 mod identity_context {
     use serde_json::Value;
     pub fn facts(_: &crate::state::State, _: &Value, _: &str, local_docs: &Value) -> Value { local_docs.clone() }
     pub fn browser(_: &Value, _: &str) -> (String, String) { Default::default() }
     pub fn far_exists(_: &str, _: &str) -> Option<bool> { None }
 }
-mod present { pub use crate::{keys, ready, swarm_need, thread, tokstats}; }
+mod present { pub use crate::{keys, ready, swarm_need, tokstats}; #[cfg(any(all(target_os = "linux", target_env = "gnu"), test))] pub use crate::thread; }
 // the issue links' repository (present/thread.rs): the audit reads no project's git config, so it links nothing
 mod mirror { pub fn origin_of_root(_: &str) -> String { String::new() } }
 /// kicad/follow.rs keeps the hub to redraw the views after a follow; the audit has none.
 #[allow(dead_code)] mod hub { pub struct Hub; impl Hub { pub fn bump_views(&self) {} } }
 #[path="../skillx/model.rs"] #[allow(dead_code)] pub mod skillx_model_;
 mod skillx { pub use crate::skillx_model_ as model; }
-#[path="../agents/bg.rs"] pub mod bg_;
-#[path="../agents/inputs.rs"] pub mod inputs_;
-#[path="../agents/skills.rs"] pub mod skills_;
-#[path="../agents/lockrec.rs"] pub mod lockrec_;
-#[path="../agents/halt_view.rs"] pub mod halt_;
-#[path="../agents/review_mode.rs"] pub mod review_mode_;
-#[path="../agents/unanswered.rs"] pub mod unanswered_;
-#[path="../agents/budget.rs"] pub mod budget_;
+#[path="../agents/bg.rs"] #[allow(dead_code)] pub mod bg_;
+#[path="../agents/inputs.rs"] #[allow(dead_code)] pub mod inputs_;
+#[path="../agents/skills.rs"] #[allow(dead_code)] pub mod skills_;
+#[path="../agents/lockrec.rs"] #[allow(dead_code)] pub mod lockrec_;
+#[path="../agents/halt_view.rs"] #[allow(dead_code)] pub mod halt_;
+#[path="../agents/review_mode.rs"] #[allow(dead_code)] pub mod review_mode_;
+#[path="../agents/unanswered.rs"] #[allow(dead_code)] pub mod unanswered_;
+#[path="../agents/budget.rs"] #[allow(dead_code)] pub mod budget_;
 // (agents/quota.rs names its sibling `super::budget`; its parent here is this file)
 pub use budget_ as budget;
-#[path="../agents/quota.rs"] pub mod quota_;
-#[path="../agents/speed.rs"] pub mod speed_;
-#[path="../agents/ask.rs"] pub mod ask_;
+#[path="../agents/quota.rs"] #[allow(dead_code)] pub mod quota_;
+#[path="../agents/speed.rs"] #[allow(dead_code)] pub mod speed_;
+#[path="../agents/ask.rs"] #[allow(dead_code)] pub mod ask_;
 // (the audit draws this machine's threads only: a project on another machine has no listing here)
 mod net { pub mod farfiles { pub fn listing(_: &str, _: &str) -> Option<Result<String, String>> { None } pub fn copy(_: &str, _: &str) -> Option<Result<String, String>> { None } } }
 /// Synthetic log audits have no live Enterprise account or policy store.
@@ -129,7 +126,7 @@ mod enterprise {
         pub fn apply_to_picker(p: Value, _: &PolicyState, _: &str) -> Value { p }
     }
 }
-mod agents { /* the thread's sandbox (present/thread.rs sandbox_of): the audit starts no agent and shows no shield */ pub mod sandbox { pub mod view { pub fn header(_: &dyn Fn(&str) -> String, _: (&str, &str), _: &str, _: &serde_json::Value) -> Option<serde_json::Value> { None } } } pub use crate::bg_ as bg; pub use crate::inputs_ as inputs; pub use crate::skills_ as skills; pub use crate::lockrec_ as lockrec; pub use crate::halt_ as halt; pub use crate::unanswered_ as unanswered; pub use crate::budget_ as budget; pub use crate::quota_ as quota; pub use crate::review_mode_ as review_mode; pub use crate::speed_ as speed; pub use crate::ask_ as ask; pub mod prices { pub fn estimate(_: &str, _: u64, _: u64, _: u64, _: u64) -> Option<u64> { None } pub fn table_estimate(_: &str, _: u64, _: u64, _: u64, _: u64) -> Option<u64> { None } } }
+mod agents { /* the thread's sandbox (present/thread.rs sandbox_of): the audit starts no agent and shows no shield */ pub mod sandbox { pub mod view { pub fn header(_: &dyn Fn(&str) -> String, _: (&str, &str), _: &str, _: &serde_json::Value) -> Option<serde_json::Value> { None } } } pub use crate::bg_ as bg; pub use crate::inputs_ as inputs; pub use crate::skills_ as skills; pub use crate::lockrec_ as lockrec; pub use crate::halt_ as halt; pub use crate::budget_ as budget; pub use crate::quota_ as quota; pub use crate::review_mode_ as review_mode; pub use crate::speed_ as speed; pub use crate::ask_ as ask; pub mod prices { pub fn estimate(_: &str, _: u64, _: u64, _: u64, _: u64) -> Option<u64> { None } } }
 use serde_json::json;
 use std::{collections::{BTreeMap,HashSet},path::Path};
 fn main() -> anyhow::Result<()> {

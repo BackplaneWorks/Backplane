@@ -1054,23 +1054,12 @@ impl Session {
             "folder": self.root.to_string_lossy(),
         })
     }
-    /// Ends the child (the hub is stopping, or the project went away).
-    pub async fn stop(&self) {
-        crate::solidcraft::embed::coedit_gate(&self.root.to_string_lossy())
-            .resolve(crate::solidcraft::embed::CoeditDecision::Keep);
-        if let Some(c) = self.inner.lock().await.client.take() { c.kill() }
-    }
 
     /// Acquires `Session::inner` across an external write so an agent edit/save cannot race with it.
     pub async fn lock_external(&self) -> ExternalGuard {
         ExternalGuard { inner: self.inner.clone().lock_owned().await }
     }
 
-    /// Reloads the open headless CAD document when an external writer (such as a linked machine's remote push)
-    /// updates a file on disk so agent `solidcraft_*` tools never read stale in-memory state.
-    pub async fn reload_external(&self, written: &[PathBuf]) {
-        self.lock_external().await.reload_written(written).await;
-    }
 }
 
 /// Exclusive lock over a project's `Session::inner` held by an external writer (remote push) across

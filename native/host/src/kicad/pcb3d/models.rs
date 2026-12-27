@@ -51,7 +51,9 @@ pub fn remember_installs(clis: &[PathBuf]) {
 fn version_key(v: &str) -> Vec<u64> { v.split('.').map(|p| p.parse().unwrap_or(0)).collect() }
 
 impl Env {
+    #[cfg(test)]
     pub fn empty() -> Env { Env::default() }
+    #[cfg(test)]
     pub fn with(mut self, k: &str, v: &str) -> Env { self.vars.insert(k.into(), v.into()); self }
     /// A variable; a `KICADn_3DMODEL_DIR` that is not set falls back to the highest-numbered other one that is (as KiCad's resolver does).
     pub fn get(&self, name: &str) -> Option<&str> {
@@ -262,8 +264,6 @@ fn is_wrl(p: &Path) -> bool { p.extension().map_or(false, |e| e.eq_ignore_ascii_
 type Stamp = (PathBuf, u64, u64, u64, i128);
 static KEYS: Mutex<Option<HashMap<Stamp, String>>> = Mutex::new(None);
 static HASHED: AtomicUsize = AtomicUsize::new(0);
-/// How many files `key` has read so far (a test's proof of memoization).
-pub fn hashed() -> usize { HASHED.load(Ordering::Relaxed) }
 
 fn stamp(p: &Path) -> std::io::Result<Stamp> {
     let m = std::fs::metadata(p)?;
@@ -611,7 +611,7 @@ fn stall_secs() -> u64 { std::env::var("BP_MODELS_STALL_SECS").ok().and_then(|s|
 // ---------- native VRML2 (.wrl) ----------
 
 #[derive(Debug, Clone)]
-enum V { Nums(Vec<f64>), Node(Box<N>), Nodes(Vec<N>), Word(String) }
+enum V { Nums(Vec<f64>), Node(Box<N>), Nodes(Vec<N>), Word }
 #[derive(Debug, Clone, Default)]
 struct N { ty: String, fields: Vec<(String, V)> }
 impl N { fn f(&self, n: &str) -> Option<&V> { self.fields.iter().find(|(k, _)| k == n).map(|(_, v)| v) }
@@ -668,8 +668,8 @@ impl<'a> Lex<'a> {
                 Some(if nodes.is_empty() { V::Nums(nums) } else { V::Nodes(nodes) })
             }
             t if t.parse::<f64>().is_ok() => { let mut v = vec![]; while let Some(x) = self.num() { v.push(x); self.at += 1 } Some(V::Nums(v)) }
-            "TRUE" | "FALSE" => { let w = self.peek()?.to_string(); self.at += 1; Some(V::Word(w)) }
-            t if t.starts_with('"') => { self.at += 1; Some(V::Word(t.trim_matches('"').into())) }
+            "TRUE" | "FALSE" => { self.at += 1; Some(V::Word) }
+            t if t.starts_with('"') => { self.at += 1; Some(V::Word) }
             _ => Some(V::Node(Box::new(self.node(depth)?))),
         }
     }

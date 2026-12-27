@@ -55,6 +55,7 @@ pub struct Step { pub id: &'static str, pub rail_title: &'static str, pub group:
 
 /// The steps' ids in order. Ids of earlier setups (welcome, cloud, agents, tools, uber, alwayson, project, done, etc.)
 /// map cleanly to the matching step via `map_step_id` so interrupted setups resume seamlessly.
+#[cfg(test)]
 pub const STEPS: &[&str] = &["welcome", "setup", "start"];
 
 /// Maps both current and legacy step ids to the active 3-step ids.
@@ -80,37 +81,22 @@ pub fn row(label: &str, note: &str, buttons: Vec<Value>) -> Value {
 }
 pub fn copy(cmd: &str) -> Value { btn("Copy", "copy", cmd, false) }
 pub fn link(label: &str, url: &str) -> Value { btn(label, "open-url", url, false) }
-pub fn choice(label: &str, action: &str, value: &str) -> Value { json!({"label": label, "action": action, "value": value}) }
 
 /// Everything setup says or looks for that differs by system. A new system is one more entry in `PLATFORMS`: the steps read only this, and the tests walk the list.
 pub struct Platform {
     /// The hub's `os`.
-    pub id: &'static str, pub name: &'static str,
-    /// The Installed step's words, and what to do when the terminal command is not on PATH.
-    pub installed: &'static str, pub path_fix: &'static str,
+    pub id: &'static str,
     /// The command that opens Backplane from a terminal.
     pub launcher: &'static str,
-    /// How to install each CAD tool: where it applies, the command.
-    pub kicad: &'static [(&'static str, &'static str)], pub freecad: &'static [(&'static str, &'static str)],
     /// Where the checks look, after PATH: kicad-cli's names and folders, FreeCAD's console names.
     pub kicad_names: &'static [&'static str], pub kicad_places: &'static [&'static str], pub freecad_names: &'static [&'static str],
 }
 pub const PLATFORMS: &[Platform] = &[
-    Platform { id: "linux", name: "Linux",
-        installed: "The installer puts Backplane in ~/.local/share/backplane, links the backplane command into ~/.local/bin and adds Backplane to your applications menu. Closing the window leaves the hub running, so agents finish their work.",
-        path_fix: "Add ~/.local/bin to your PATH to run backplane from a terminal.", launcher: "backplane",
-        kicad: &[("Debian and Ubuntu", "sudo apt install kicad"), ("Fedora", "sudo dnf install kicad"), ("Arch", "sudo pacman -S kicad")],
-        freecad: &[("Debian and Ubuntu", "sudo apt install freecad"), ("Fedora", "sudo dnf install freecad"), ("Arch", "sudo pacman -S freecad")],
+    Platform { id: "linux", launcher: "backplane",
         kicad_names: &["kicad-cli"], kicad_places: &["/usr/bin/kicad-cli", "/usr/local/bin/kicad-cli"], freecad_names: &["freecadcmd", "FreeCADCmd"] },
-    Platform { id: "darwin", name: "macOS",
-        installed: "The app is in Applications, or in the folder where you unpacked it. macOS builds are not notarized yet, so macOS asks you to approve the app once. If it refused to open, use Open Anyway in System Settings, Privacy and Security. Closing the window leaves the hub running, so agents finish their work.",
-        path_fix: "Add ~/.local/bin to your PATH to run backplane from a terminal.", launcher: "backplane",
-        kicad: &[("Homebrew", "brew install --cask kicad")], freecad: &[("Homebrew", "brew install --cask freecad")],
+    Platform { id: "darwin", launcher: "backplane",
         kicad_names: &["kicad-cli"], kicad_places: &["/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli"], freecad_names: &["freecadcmd", "FreeCADCmd"] },
-    Platform { id: "windows", name: "Windows",
-        installed: "Backplane is installed in your user folder, under AppData, Local, Backplane. Its guard keeps it updated and brings the hub back if it stops. The Start menu opens it. Closing the window leaves the hub running, so agents finish their work. Windows may ask for permission once when a tool's own installer starts.",
-        path_fix: "Backplane is not on your PATH. Open it from its folder or the Start menu.", launcher: "backplane.exe",
-        kicad: &[("winget", "winget install --id KiCad.KiCad -e")], freecad: &[("winget", "winget install --id FreeCAD.FreeCAD -e")],
+    Platform { id: "windows", launcher: "backplane.exe",
         kicad_names: &["kicad-cli.exe"], kicad_places: &["C:\\Program Files\\KiCad\\10.0\\bin\\kicad-cli.exe", "C:\\Program Files\\KiCad\\9.0\\bin\\kicad-cli.exe"], freecad_names: &["FreeCADCmd.exe", "freecadcmd.exe"] },
 ];
 /// The entry for this hub's system; one with no entry yet reads the first.
@@ -134,14 +120,12 @@ pub const AGENTS: &[Agent] = &[
 pub const MAIN_AGENTS: usize = 4;
 
 /// What the checks found, and the state's own answers (step 4's rows read it too: present/onboard_alwayson.rs).
-pub struct Facts<'a> { pub st: &'a State, pub info: &'a Value, pub os: String, pub home: String, pub listen: String, pub exe: String, pub on_path: String, pub checks: Value, pub checked: bool, pub tailscale: String, pub peers: usize, pub devices: usize, pub version: String, pub machines: Value, pub installs: Value, pub arch: String, pub update: String }
+pub struct Facts<'a> { pub st: &'a State, pub info: &'a Value, pub os: String, pub home: String, pub checks: Value, pub checked: bool, pub machines: Value, pub installs: Value, pub arch: String }
 impl<'a> Facts<'a> {
     pub fn of(st: &'a State, info: &'a Value) -> Facts<'a> {
         let checks: Value = st.settings.get("onboard.checks").and_then(|t| serde_json::from_str(t).ok()).unwrap_or(Value::Null);
-        let tailscale = { let t = s(&checks, "tailscale"); if t.is_empty() { s(info, "tailscale").to_string() } else { t.to_string() } };
-        let peers = st.settings_prefix("peer.own.").count();
-        Facts { st, info, os: { let o = s(info, "os"); if o.is_empty() { "linux".into() } else { o.to_string() } }, home: s(info, "home").into(), listen: s(info, "listen").into(), exe: s(&checks, "exe").into(), on_path: s(&checks, "onPath").into(),
-            checked: checks.is_object(), tailscale, peers, devices: checks["devices"].as_u64().unwrap_or(0) as usize, version: super::settings::version().to_string(), machines: info["machines"].clone(), installs: serde_json::from_str(s(info, "onboard.installs")).unwrap_or(Value::Null), arch: s(info, "arch").into(), update: s(info, "update").into(), checks }
+        Facts { st, info, os: { let o = s(info, "os"); if o.is_empty() { "linux".into() } else { o.to_string() } }, home: s(info, "home").into(),
+            checked: checks.is_object(), machines: info["machines"].clone(), installs: serde_json::from_str(s(info, "onboard.installs")).unwrap_or(Value::Null), arch: s(info, "arch").into(), checks }
     }
     pub fn agent(&self, id: &str) -> &Value { &self.checks["agents"][id] }
     pub fn found(&self, id: &str) -> bool { !s(self.agent(id), "path").is_empty() }
@@ -150,8 +134,6 @@ impl<'a> Facts<'a> {
     pub fn runs(&self, tool: &str) -> bool { self.checks[tool]["runs"].as_bool().unwrap_or(false) }
     pub fn projects(&self) -> Vec<&crate::state::Project> { self.st.projects.values().filter(|p| !p.removed).collect() }
     pub fn threads_in(&self, project: &str) -> usize { self.st.threads.values().filter(|t| !t.deleted && t.project == project).count() }
-    /// The threads a first message started (project.start names them `home-<msg>`): the project's own empty first thread is not one.
-    pub fn started(&self) -> usize { self.st.threads.iter().filter(|(id, t)| id.starts_with("home-") && !t.deleted && self.st.projects.get(&t.project).map_or(false, |p| !p.removed)).count() }
 }
 
 fn looking(f: &Facts) -> &'static str { if f.checked { "" } else { "Checking this machine." } }
@@ -399,8 +381,6 @@ pub fn found_agents(f: &Facts) -> Vec<&'static Agent> {
 pub const FOUND_READY: &str = "Found on this computer. A tick marks an agent that is ready for tasks.";
 pub const FOUND_TODO: &str = "Found on this computer. None is ready yet: finish one below.";
 
-/// The Agents step's word on spending: a per-task budget is optional and off (unlimited) until set in Settings.
-pub const SPEND_NOTE: &str = "Off by default. Set a per-task budget in Settings → Threads and git.";
 
 /// Where Backplane KiCad's releases are: the fallback when the install cannot run here.
 pub const KICAD_RELEASES: &str = "https://github.com/BackplaneWorks/Backplane_KiCad/releases";
@@ -614,11 +594,7 @@ fn setup_with(f: &Facts, st: &State, session: &Value, oc: &super::onboard_cloud:
     Step { id: "setup", rail_title: title, group: "", title: title.into(), body, rows, choice_cards: vec![], enterprise_form: Value::Null, choices: vec![], panel, done, task: true, accept: false }
 }
 
-/// What the uberbot is, in one line: said where it is first named (Settings › Machines).
-pub const UBERBOT: &str = "Your main assistant: it starts and coordinates threads across projects, and remembers your work.";
 
-/// The warning for a code that names only this computer (the Machines page's code row, `code.address`).
-pub const LOCAL_CODE: &str = "This code names only this computer (127.0.0.1): another computer cannot reach it. Start the hub with Tailscale on, or set BACKPLANE_URL to an address the other machine can reach, then make a new code.";
 
 /// Pair a phone: optional, one row (two once the code shows). The phone itself has no setup.
 fn phone_rows(session: &Value) -> Vec<Value> {

@@ -906,6 +906,7 @@ pub async fn providers_and_bytes_fast(hub: &Hub) -> (u64, Vec<String>) {
 }
 
 /// Streaming provider discovery + total logical byte size over `store`.
+#[cfg(test)]
 pub fn providers_and_bytes_from_store(store: &crate::store::Store) -> (u64, Vec<String>) {
     const STEP: usize = 4096;
     let total = store.len();
@@ -1581,6 +1582,7 @@ pub async fn ready_here(hub: &Arc<Hub>, providers: Vec<String>) -> Value {
     })
 }
 /// The providers the threads that move run on (the uberbot's, the bots', their routines'): the threads of no project.
+#[cfg(test)]
 pub fn providers_of(lines: &[String]) -> Vec<String> {
     let mut by: HashMap<String, String> = HashMap::new(); let mut gone: HashSet<String> = HashSet::new();
     for e in lines.iter().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
@@ -2266,12 +2268,6 @@ pub fn why_not(name: &str, what: &str, code: u16, body: &str) -> String {
         _ => format!("{name} did not answer {what}: {code} {}", body.chars().take(160).collect::<String>()),
     }
 }
-/// `far`, with a refusal said as `why_not` says it.
-async fn ask(hub: &Arc<Hub>, link: &str, name: &str, what: &str, m: &str, p: &Value) -> Result<Value, String> {
-    let (code, text) = hub.far_raw(link, m, p).await;
-    if code == 200 { if let Ok(v) = serde_json::from_str::<Value>(&text) { if v["ok"] == true { return Ok(v) } let e = gs(&v, "error").to_string(); return Err(if e.contains("not something this machine does") { why_not(name, what, 200, &e) } else { format!("{m}: {e}") }) } }
-    Err(why_not(name, what, code, &text))
-}
 /// The waits between the tries of one of the move's calls (code 0: no answer, or 5xx): five tries in all.
 pub const MOVE_BACKOFF_S: [u64; 4] = [1, 2, 4, 8];
 /// Tries `call` until it is answered (anything but code 0 or 5xx), waiting `waits` between tries; the last answer when none was.
@@ -2470,10 +2466,9 @@ async fn send_lines_progress(hub: &Arc<Hub>, link: &str, lines: &[String], progr
     Ok(took)
 }
 
-/// The whole move of the home from this hub to `link`. Err with what went wrong; a failure after the sender retired is undone.
-pub async fn move_to(hub: &Arc<Hub>, link: &str) -> Result<Value, String> { move_to_with(hub, link, false).await }
 /// Like `move_to`, with an explicit `replace` flag to replace even an active/used Uberbot on `link`.
 /// Enforces server-side `preflight` before any data moves.
+#[cfg(test)]
 pub async fn move_to_with(hub: &Arc<Hub>, link: &str, replace: bool) -> Result<Value, String> {
     move_to_inner(hub, link, replace, false).await
 }
@@ -2829,15 +2824,10 @@ fn step_label(step: &str) -> &'static str {
     }
 }
 
-/// Settings, Machines: where the uberbot runs and the one press that moves it (the phones' Machines page draws the same rows).
-/// `uber`: this hub has the uberbot; `at`: the setting `home.at`; `mv`: the info `home.move`; `offer`: the paired machines it can be moved to
-/// from this row (the ones with no set-up list up: a list has the move as its own step, and says how it goes).
-pub fn rows(uber: bool, at: &str, mv: &str, offer: &Value) -> Vec<Value> {
-    rows_with(uber, at, mv, offer, "", "", false, false)
-}
 
 /// Extended Settings → Machines Uberbot rows including preflight blocks, away-flap retry status,
 /// remote-holder age, inline Reclaim confirmation, and post-reconnect stale-copy demotion status.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn rows_with(
     uber: bool,

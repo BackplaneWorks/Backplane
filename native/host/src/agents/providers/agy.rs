@@ -23,6 +23,7 @@ pub fn root(home: &str) -> String { format!("{home}/antigravity") }
 pub fn dir(root: &str) -> String { format!("{root}/{VERSION}") }
 
 /// Agy.install.sh: `sh -c SCRIPT sh ROOT [URL SIZE SHA]`; prints "ok" last, or a line saying why not. Size and hash are checked before anything is unpacked.
+#[cfg(test)]
 pub fn install_sh() -> String {
     let arms: String = RELS.iter().map(|(n, u, s, h)| format!("  {n}) u='{u}' n={s} s={h};;\n")).collect();
     format!("d=$1; v={VERSION}\n\
@@ -43,11 +44,6 @@ rm -rf \"$d/$v\" && mv \"$d/$v.new\" \"$d/$v\" && touch \"$d/$v/.ok\" || fail \"
 rm -rf \"$d/dl\"\n\
 for o in \"$d\"/*/.ok; do o=${{o%/.ok}}; [ -f \"$o/.ok\" ] && [ \"$o\" != \"$d/$v\" ] && rm -rf \"$o\"; done\n\
 echo ok\n")
-}
-/// Agy.install.err: "" when done, else why not (its last line).
-pub fn install_err(out: &str) -> String {
-    let last = out.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
-    if last == "ok" { String::new() } else if last.is_empty() { "the install failed".into() } else { last.into() }
 }
 
 /// Agy.run.sh: `agy.sh DIR PROFILE METHOD KEYS SETTINGS` runs the agent with its profile as GEMINI_HOME, the method's settings.json, only the method's own
@@ -95,17 +91,7 @@ pub const METHODS: [&str; 4] = ["gemini-api-key", "agent-platform", "oauth-busin
 fn pos(m: &str) -> usize { METHODS.iter().position(|x| *x == m).unwrap_or(0) }
 /// Agy.method: a setting's method, the API key for anything not known (law agy_default_api_key).
 pub fn method(m: &str) -> &'static str { METHODS[pos(m)] }
-pub fn label(m: &str) -> &'static str { ["API key", "Vertex AI", "Gemini Enterprise", "Google account"][pos(m)] }
 pub fn browser(m: &str) -> bool { method(m).starts_with("oauth-") }
-pub fn key_name(m: &str) -> &'static str { ["GEMINI_API_KEY", "GOOGLE_API_KEY", "", ""][pos(m)] }
-pub fn gcp(m: &str) -> bool { matches!(method(m), "oauth-business" | "agent-platform") }
-pub fn warn() -> &'static str { "Google's Antigravity terms restrict third-party clients: signing in with your Google account here could get it suspended. An API key is safer." }
-/// Agy.note.k (law agy_google_warns: note.k(3) == warn)
-pub fn note_k(i: usize) -> &'static str {
-    match i { 0 => "Uses GEMINI_API_KEY from API keys. Google suggests a key for agents outside its own apps.", 1 => "Uses GOOGLE_API_KEY from API keys, or Application Default Credentials with a Google Cloud project and location.",
-        2 => "Signs in with Google for Gemini Enterprise; needs a Google Cloud project and location.", _ => warn() }
-}
-pub fn note(m: &str) -> &'static str { note_k(pos(m)) }
 /// Agy.acct: an account's name as a folder: lower case letters, digits, - and _, at most 32 ("" is "default").
 pub fn acct(raw: &str) -> String {
     let s: String = raw.trim().chars().filter_map(|c| if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_' { Some(c) } else if c.is_ascii_uppercase() { Some(c.to_ascii_lowercase()) } else { None }).take(32).collect();
@@ -303,86 +289,6 @@ pub fn line(a: &mut Acp, t: &AgyTurn, o: &Value) -> Out {
     }
 }
 
-// ---- Models ----
-// session/new answers the models this sign-in offers: configOptions' "model" select (its options, or groups of them), else models' availableModels.
-fn vals(xs: &[Value]) -> Vec<(String, String)> { xs.iter().filter(|o| !gs(o, "value").is_empty()).map(|o| (gs(o, "value").to_string(), { let n = gs(o, "name"); if n.is_empty() { gs(o, "value").into() } else { n.into() } })).collect() }
-pub fn models(r: &Value) -> Vec<(String, String)> {
-    let cfg = r.get("configOptions").and_then(Value::as_array).and_then(|a| a.iter().find(|o| gs(o, "id") == "model"));
-    match cfg {
-        Some(c) => c.get("options").and_then(Value::as_array).map(|os| os.iter().flat_map(|o| if gs(o, "value").is_empty() { vals(o.get("options").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[])) } else { vals(std::slice::from_ref(o)) }).collect()).unwrap_or_default(),
-        None => r.get("models").and_then(|m| m.get("availableModels")).and_then(Value::as_array).map(|a| a.iter().map(|o| (gs(o, "modelId").to_string(), { let n = gs(o, "name"); if n.is_empty() { gs(o, "modelId").into() } else { n.into() } })).collect()).unwrap_or_default(),
-    }
-}
-pub fn current(r: &Value) -> String {
-    match r.get("configOptions").and_then(Value::as_array).and_then(|a| a.iter().find(|o| gs(o, "id") == "model")) { Some(c) => gs(c, "currentValue").into(), None => r.get("models").map(|m| gs(m, "currentModelId")).unwrap_or("").into() }
-}
-/// Agy.cache: the cache's text for a session/new result.
-pub fn cache(r: &Value) -> String { json!({"models": models(r).into_iter().map(|(i, n)| json!({"id":i,"name":n})).collect::<Vec<_>>(), "default": current(r)}).to_string() }
-
-// ---- The sign-in ----
-// One process: initialize (1), authenticate (4), and once that answers, a session (2, in the hub's home, no MCP) whose answer lists the models.
-// What it says: "url\t<address>" (a Google sign-in to open), "ok\t<cache>" or "fail\t<why>"; done once ok or fail.
-#[derive(Clone, Debug, Default)]
-pub struct AgySign { pub url: String, pub done: bool }
-#[derive(Debug, Default)]
-pub struct SignOut { pub send: Vec<String>, pub say: Vec<String> }
-fn sign_why(msg: &str) -> String { if msg.contains("SUBSCRIPTION_REQUIRED") { "Google needs an eligible Antigravity plan for this account.".into() } else if msg.contains("access_denied") || msg.contains("cancelled") { "Google's sign-in was not approved.".into() } else { msg.into() } }
-impl AgySign {
-    fn fail(&mut self, why: &str) -> SignOut { self.done = true; SignOut { say: vec![format!("fail\t{why}")], ..Default::default() } }
-    /// AgySign.line: one line from the agent while signing in with method `m` (home: where its probe session opens).
-    pub fn line(&mut self, m: &str, home: &str, o: &Value) -> SignOut {
-        match o {
-            Value::Object(_) => {
-                if !gs(o, "method").is_empty() { return SignOut::default() }
-                let id = o.get("id").and_then(Value::as_u64).unwrap_or(0); let ok = o.get("error").map_or(true, Value::is_null);
-                match (id, ok) {
-                    (1, true) => SignOut { send: vec![auth(m)], ..Default::default() },
-                    (4, true) => SignOut { send: vec![new_rpc(2, home, json!([]))], ..Default::default() },
-                    (2, true) => { self.done = true; SignOut { say: vec![format!("ok\t{}", cache(o.get("result").unwrap_or(&Value::Null)))], ..Default::default() } }
-                    (_, false) => { let m = o.get("error").and_then(|e| e.get("message")).and_then(Value::as_str).unwrap_or("Antigravity could not sign in"); self.fail(&sign_why(m)) }
-                    _ => SignOut::default(),
-                } }
-            Value::String(s) => { let l = s.trim();
-                if let Some(u) = l.strip_prefix("BACKPLANE-SIGNIN ") { let u = u.trim(); if url_ok(u) { self.url = u.into(); SignOut { say: vec![format!("url\t{u}")], ..Default::default() } } else { self.fail("Antigravity gave a sign-in address that is not Google's") } }
-                else if l.starts_with("BACKPLANE-MISSING") { self.fail(MISSING_MSG) } else { SignOut::default() } }
-            _ => SignOut::default(),
-        }
-    }
-}
-
-// ---- The way back from Google ----
-// Google sends the browser to the agent's loopback address. From another device the page fails to load and the person pastes its address: it is taken
-// only if it is the redirect this sign-in asked for (same port and path), carries this sign-in's state once and one code or error.
-fn unpct(s: &str) -> String {
-    let hex = |c: char| c.to_digit(16).unwrap_or(0); let cs: Vec<char> = s.chars().collect(); let mut o = String::new(); let mut i = 0;
-    while i < cs.len() { match cs[i] { '%' => { let hi = cs.get(i + 1).map_or(0, |c| hex(*c)); let lo = cs.get(i + 2).map_or(0, |c| hex(*c)); o.push(char::from_u32(hi * 16 + lo).unwrap_or('\u{fffd}')); i += 3 } '+' => { o.push(' '); i += 1 } c => { o.push(c); i += 1 } } }
-    o
-}
-fn query(u: &str) -> Vec<&str> { match u.split_once('?') { Some((_, q)) => q.split('&').collect(), None => vec![""] } }
-fn params(u: &str, name: &str) -> Vec<String> { query(u).into_iter().filter_map(|p| p.strip_prefix(&format!("{name}=")).map(unpct)).collect() }
-fn param(u: &str, name: &str) -> String { let mut v = params(u, name); if v.len() == 1 { v.remove(0) } else { String::new() } }
-pub fn redirect(u: &str) -> String { param(u, "redirect_uri") }
-/// Agy.url.ok: a sign-in address the agent prints, checked: Google's OAuth page, one state, a loopback redirect on a port of its own.
-pub fn url_ok(u: &str) -> bool {
-    u.starts_with("https://accounts.google.com/o/oauth2/v2/auth?") && u.len() < 16384 && !u.contains(' ') && redirect(u).starts_with("http://127.0.0.1:") && !param(u, "state").is_empty()
-}
-fn trailing(r: &str) -> String { if r.ends_with('/') { r.into() } else { format!("{r}/") } }
-/// Agy.callback.ok: whether a pasted address answers the sign-in that asked at `url` (law agy_callback_needs_signin: no address is fetched for none).
-pub fn callback_ok(url: &str, back: &str) -> bool {
-    url_ok(url) && trailing(back.trim().split('?').next().unwrap_or("")) == trailing(&redirect(url))
-        && params(back, "state").len() == 1 && param(back, "state") == param(url, "state")
-        && params(back, "code").len() + params(back, "error").len() == 1 && !back.contains('#')
-}
-
-// ---- What the hub knows (Agy.probe.sh, Agy.info) ----
-pub fn probe_sh() -> String {
-    format!("d=$1; [ -f \"$d/{VERSION}/.ok\" ] && echo have {VERSION}\n\
-for o in \"$d\"/*/.ok; do [ -f \"$o\" ] && echo old \"$(basename \"$(dirname \"$o\")\")\"; done\n\
-echo plat \"$(uname -s)-$(uname -m)\"\n\
-for p in \"$d\"/profiles/*/; do [ -d \"$p\" ] || continue; s=0; [ -f \"$p/antigravity-acp/acp_token.json\" ] && s=1; echo acct $s \"$(basename \"$p\")\"; done\n\
-[ -f \"$d/models.json\" ] && printf 'models %s\\n' \"$(tr -d '\\n' < \"$d/models.json\")\"\n\
-exit 0\n")
-}
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Info { pub have: String, pub old: String, pub plat: String, pub accts: Vec<String>, pub signed: Vec<String>, pub cache: String,
     /// the person's agy CLI, when turns run on it (no pinned agent): its version and the models `agy models` lists (id, name)
@@ -433,20 +339,6 @@ pub fn bases_cached(path: &str) -> Vec<Base> {
 /// `agy models`: "id<TAB>name" lines (a "Fetching ..." line first).
 pub fn cli_models(out: &str) -> Vec<(String, String)> {
     out.lines().filter_map(|l| { let (i, n) = l.split_once('\t')?; let i = i.trim(); if i.is_empty() || i.contains(' ') { None } else { Some((i.to_string(), n.trim().to_string())) } }).collect()
-}
-pub fn info(out: &str) -> Info {
-    let mut a = Info::default();
-    for l in out.lines().map(str::trim) {
-        match l.split(' ').next().unwrap_or("") {
-            "have" => a.have = l[5.min(l.len())..].into(),
-            "old" => { let v = &l[4.min(l.len())..]; a.old = if v == VERSION { a.old.clone() } else { v.into() } }
-            "plat" => a.plat = l[5.min(l.len())..].into(),
-            "acct" => { let v = &l[7.min(l.len())..]; a.accts.push(v.into()); if l.starts_with("acct 1 ") { a.signed.push(v.into()) } }
-            "models" => a.cache = l[7.min(l.len())..].into(),
-            _ => {}
-        }
-    }
-    a
 }
 /// Platform tag in the `uname -s`-`uname -m` shape that [`RELS`] matches, without spawning a shell.
 pub fn platform_tag_for(os: &str, arch: &str) -> String {
@@ -517,10 +409,9 @@ pub fn info_about(a: &Info) -> Value {
 pub struct AgyDriver { turn: AgyTurn, st: Acp, cli: Option<std::path::PathBuf>, cs: super::agy_cli::St, bases: Vec<Base>, unset: Vec<&'static str>, need_ssh: bool }
 impl AgyDriver {
     pub fn new() -> AgyDriver { AgyDriver { turn: AgyTurn::default(), st: Acp::default(), cli: None, cs: Default::default(), bases: vec![], unset: vec![], need_ssh: false } }
-    pub fn done(&self) -> bool { if self.cli.is_some() { self.cs.done } else { self.st.done } }
     #[cfg(test)] pub fn with_cli(p: &str) -> AgyDriver { AgyDriver { cli: Some(p.into()), ..AgyDriver::new() } }
     /// Whether this turn runs the person's agy CLI.
-    pub fn on_cli(&self) -> bool { self.cli.is_some() }
+    #[cfg(test)] pub fn on_cli(&self) -> bool { self.cli.is_some() }
 }
 /// Whether Backplane's pinned agent is installed under `home`.
 pub fn pinned(home: &str) -> bool { std::path::Path::new(&format!("{}/.ok", dir(&root(home)))).is_file() }

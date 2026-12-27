@@ -4,7 +4,6 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 
 pub const LINE_CAP: usize = 32 << 20;   // one stream-json line, at most
@@ -227,11 +226,11 @@ fn run_cli_version(p: &Path, base: &[PathBuf], windows: bool) -> Option<Vec<u64>
     std::thread::spawn(move || {
         let se_handle = std::thread::spawn(move || {
             let mut s = String::new();
-            if let Some(mut r) = se { let _ = r.take(4096).read_to_string(&mut s); }
+            if let Some(r) = se { let _ = r.take(4096).read_to_string(&mut s); }
             s
         });
         let mut out = String::new();
-        if let Some(mut r) = so { let _ = r.take(4096).read_to_string(&mut out); }
+        if let Some(r) = so { let _ = r.take(4096).read_to_string(&mut out); }
         let err = se_handle.join().unwrap_or_default();
         let _ = tx.send((out, err));
     });
@@ -503,6 +502,7 @@ pub fn carries(l: Launcher, args: &[String]) -> Result<(), String> {
 /// What runs for `program` and the arguments before the caller's, on Windows rules (`windows`): an npm shim is resolved ([`unshim`]); anything else
 /// that still goes through cmd.exe or sh must carry `args` ([`carries`]), else the start is refused with why, rather than an agent started without
 /// what it was given (its MCP servers, its instructions).
+#[cfg(test)]
 pub fn plan(program: &Path, args: &[String], windows: bool, node: &dyn Fn() -> Option<PathBuf>) -> Result<(PathBuf, Vec<String>), String> { plan_for(program, args, windows, node, false) }
 /// `plan`, for a test's stand-in when `standin`: a `#!/bin/sh` stand-in IS the agent (it execs no Windows program after sh), and bp-sh hands sh
 /// every argument by Cygwin's rules, so what `carries` guards against (MSYS re-quoting on the way to a native program) cannot happen to it.
@@ -535,6 +535,7 @@ pub fn cmdline_len(program: &Path, pre: &[String], args: &[String]) -> usize {
 }
 /// Linux's MAX_ARG_STRLEN: the most bytes one argument or one environment string (`K=V`) may hold (32 pages); execve refuses a longer one
 /// with E2BIG ("Argument list too long", os error 7), whatever the stack limit.
+#[cfg(test)]
 pub const UNIX_ARG_LIMIT: usize = 128 * 1024;
 /// Our guard below it for one argument or environment string, and for all the arguments together: ARG_MAX, which the environment shares,
 /// is 1 MiB on macOS and a quarter of the stack limit (usually 2 MiB) on Linux.
@@ -833,6 +834,7 @@ pub fn reaper_main() -> i32 {
 
 /// What a person's real agent runs with (SIDE-BY-SIDE.md check 6): the real HOME and the PATH worked out from it; every `BACKPLANE_*` of this hub is removed from its environment.
 pub struct PersonChild { pub home: PathBuf, pub path: std::ffi::OsString }
+#[cfg(test)]
 pub fn spawn(program: &Path, args: &[String], cwd: &Path, extra_path: Option<&Path>, env: &[(String, String)]) -> std::io::Result<Proc> { spawn_with(crate::proc::Kind::Agent, None, program, args, cwd, extra_path, env, vec![], None) }
 /// `spawn`, holding `keep` (files the agent reads) until the process ends.
 pub fn spawn_holding(program: &Path, args: &[String], cwd: &Path, extra_path: Option<&Path>, env: &[(String, String)], keep: Vec<RunFile>) -> std::io::Result<Proc> { spawn_with(crate::proc::Kind::Agent, None, program, args, cwd, extra_path, env, keep, None) }
@@ -842,10 +844,6 @@ pub fn spawn_holding(program: &Path, args: &[String], cwd: &Path, extra_path: Op
 pub fn spawn_boxed(sandbox: Option<&super::sandbox::Launch>, person: Option<&PersonChild>, program: &Path, args: &[String], cwd: &Path, extra_path: Option<&Path>, env: &[(String, String)], keep: Vec<RunFile>) -> std::io::Result<Proc> {
     spawn_with(if person.is_some() { crate::proc::Kind::PersonTurn } else { crate::proc::Kind::Agent }, person, program, args, cwd, if person.is_some() { None } else { extra_path }, env, keep, sandbox)
 }
-/// The only place a REAL agent CLI is made on a copy (`Kind::PersonTurn`, refused unless `copy::person_turn_allowed()`); the actor calls it only for a turn the person started.
-pub fn spawn_person(person: &PersonChild, program: &Path, args: &[String], cwd: &Path, env: &[(String, String)]) -> std::io::Result<Proc> { spawn_with(crate::proc::Kind::PersonTurn, Some(person), program, args, cwd, None, env, vec![], None) }
-/// `spawn_person`, holding `keep` until the process ends.
-pub fn spawn_person_holding(person: &PersonChild, program: &Path, args: &[String], cwd: &Path, env: &[(String, String)], keep: Vec<RunFile>) -> std::io::Result<Proc> { spawn_with(crate::proc::Kind::PersonTurn, Some(person), program, args, cwd, None, env, keep, None) }
 #[allow(clippy::too_many_arguments)]
 /// TEST HUBS ONLY: the OpenAI key variables a Codex child of a hub running stand-in agents (`BACKPLANE_AGENTS`, the stand-in folder) must not
 /// inherit from the shell that started the hub, so a lane's paid test key (the vault's `openai-test-api-key`) never reaches a Codex the hub
@@ -973,7 +971,7 @@ impl Stopping {
         ok
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub async fn wait(mut self) -> bool {
         self.wait_mut().await
     }
@@ -1030,7 +1028,7 @@ pub fn begin_terminate(pid: u32, mut exit: Option<oneshot::Receiver<Exit>>, grac
 }
 
 /// Ask the process group to end (SIGTERM) and wait cleanly for it to exit (bounded by `grace` + SIGKILL).
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub async fn terminate_and_wait(pid: u32, exit: Option<oneshot::Receiver<Exit>>, grace: std::time::Duration) -> bool {
     begin_terminate(pid, exit, grace).wait().await
 }
@@ -1050,6 +1048,7 @@ pub fn terminate(pid: u32, grace: std::time::Duration) {
 }
 
 /// Whether a process is still there (kill 0): for tests that check nothing is left.
+#[cfg(test)]
 pub fn alive(pid: u32) -> bool { crate::plat::proc::alive(pid) }
 
 /// Whether a process has ended, for tests. One that nobody has waited for yet counts as ended (`Z`; a killed grandchild stays so in a container
@@ -1398,7 +1397,7 @@ pub(in crate::agents) mod tests {
         let text = "Route \"VBUS\"\nthen 50% & <check>";
         let url = "http://127.0.0.1:41231/mcp/t1-2?token=abc&gen=1";
         let mcp = crate::mcpx::svc::Launch { claude: rules::mcp_config(url), acp: serde_json::json!([{"name":"backplane","type":"http","url":url,"headers":[]}]), ..Default::default() };
-        let a = providers::TurnIn { thread: "t1-2".into(), cwd: d.to_string_lossy().into(), home: home.to_string_lossy().into(), model: "m".into(), session: "s-1".into(), runtime: "auto".into(), interaction: "default".into(), effort: "high".into(), think: true,
+        let a = providers::TurnIn { thread: "t1-2".into(), cwd: d.to_string_lossy().into(), home: home.to_string_lossy().into(), model: "m".into(), session: "s-1".into(), runtime: "auto".into(), effort: "high".into(), think: true,
             text: text.into(), images: vec![], prompt: prompt.clone(), mcp_url: url.into(), pcbparts_url: crate::mcpx::gen::PCBPARTS.into(), gen: "1".into(), settings: vec![], mcp, ..Default::default() };
         // Claude: inline instructions and MCP config go to files, as the actor does on Windows
         let dirs = vec!["C:\\Users\\x\\kistack".to_string()];
@@ -1445,7 +1444,7 @@ pub(in crate::agents) mod tests {
         assert!(prompt.len() > 40_000 && text.len() > 200_000, "prompt={} text={}", prompt.len(), text.len());
         let url = "http://127.0.0.1:41231/mcp/t1.1?k=SECRETTOKEN";
         let mcp = crate::mcpx::svc::Launch { claude: rules::mcp_config(url), acp: serde_json::json!([{"name":"backplane","type":"http","url":url,"headers":[]}]), ..Default::default() };
-        let a = providers::TurnIn { thread: "t1".into(), cwd: d.to_string_lossy().into(), home: home.to_string_lossy().into(), model: "m".into(), session: "s-1".into(), runtime: "auto".into(), interaction: "default".into(), effort: "high".into(), think: true,
+        let a = providers::TurnIn { thread: "t1".into(), cwd: d.to_string_lossy().into(), home: home.to_string_lossy().into(), model: "m".into(), session: "s-1".into(), runtime: "auto".into(), effort: "high".into(), think: true,
             text: text.clone(), images: vec![], prompt: prompt.clone(), mcp_url: url.into(), pcbparts_url: crate::mcpx::gen::PCBPARTS.into(), gen: "1".into(), settings: vec![], mcp, codex_home: d.join("codex-home").to_string_lossy().into(), ..Default::default() };
         let check = |name: &str, prog: &str, argv: &[String]| {
             let len = check_cmdline(Path::new(prog), &[], argv, true).unwrap_or_else(|e| panic!("{name}: {e}"));

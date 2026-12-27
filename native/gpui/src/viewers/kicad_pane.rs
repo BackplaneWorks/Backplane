@@ -498,7 +498,9 @@ pub fn waiting_on(info: &Value, have_frame: bool, windows: bool) -> Option<Strin
 
 /// macOS: how long KiCad's frame may stay behind our window, counted from the first check that found it there (through every re-order
 /// that did not hold), before the pane says so and offers Pop out; and how long it must then stay above to count as back.
+#[cfg(target_os = "macos")]
 pub const KICAD_RAISE_BOUND: std::time::Duration = std::time::Duration::from_secs(2);
+#[cfg(target_os = "macos")]
 pub const KICAD_RAISE_HELD: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// macOS: what the checks of the real window order have seen since the frame was last known above for good: how many found it behind
@@ -509,7 +511,9 @@ pub const KICAD_RAISE_HELD: std::time::Duration = std::time::Duration::from_secs
 /// first, `buried` (the pane says so, and the tries go on). `Holding`: above again after a retry, watched until it has stayed there for
 /// KICAD_RAISE_HELD: an order that is undone a moment later (by the other side's own ordering) is the same failure, under the same
 /// bound, not a new one each time. `Verified(n)`: it stayed, after n tries.
+#[cfg(target_os = "macos")]
 #[derive(Debug, PartialEq)] pub enum RaiseStep { Above, Idle, Retry(u32), Holding, Verified(u32) }
+#[cfg(target_os = "macos")]
 pub fn raise_step(above: bool, on_screen: bool, st: &mut RaiseState, buried: &mut bool, now: std::time::Instant) -> RaiseStep {
     if !above && !on_screen { *st = RaiseState::default(); *buried = false; return RaiseStep::Idle }
     if above {
@@ -526,6 +530,7 @@ pub fn raise_step(above: bool, on_screen: bool, st: &mut RaiseState, buried: &mu
 }
 /// macOS: whose a normal on-screen window is, for the order rule: this pane's own window is `Ours`, the frame on show `Frame`, KiCad's
 /// other windows (its dialogs) `Kicad`, our app's other windows `OurOther`, anyone else's `Other`.
+#[cfg(any(target_os = "macos", test))]
 #[derive(Debug, Clone, Copy, PartialEq)] pub enum Who { Ours, Frame, Kicad, OurOther, Other }
 /// macOS: what may be done about the order, from the window server's list front to back (pure, for the tests). THE RULE: the client
 /// orders one window only, its own, and only past its own and its KiCad's windows. It never orders, raises or lowers a window that is
@@ -533,6 +538,7 @@ pub fn raise_step(above: bool, on_screen: bool, st: &mut RaiseState, buried: &mu
 /// either direction) the only one who may act is KiCad, on its own frame (`AskKicad`: it puts the frame just above ours).
 /// `Above`: the frame is above ours with nothing but KiCad's own windows between. `Idle`: the frame or our window is not on screen.
 /// `OursBelow`: the frame is behind ours with only our own and KiCad's windows between: ours goes just below the frame.
+#[cfg(any(target_os = "macos", test))]
 #[derive(Debug, PartialEq)] pub enum OrderPlan { Above, Idle, OursBelow, AskKicad }
 /// Whether a pane's frame is on screen (the Linux focus proxy's condition): the pane in the page, placed somewhere, a frame on show
 pub fn pane_shows(in_page: bool, placed: Option<(nc::R, Option<u64>)>) -> bool { in_page && placed.is_some_and(|(_, show)| show.is_some()) }
@@ -547,6 +553,7 @@ pub fn screen_rekey(old: Option<(u64, u64)>, key: (u64, u64)) -> (Option<(u64, u
 /// or the hub; another thread; Files, Mech, Browser, Gerbers; a Diff over it) hides it (#1199). Shown again only once the hitbox is
 /// drawn: there is a rect to show it at. `covered`: a screen of Backplane's drawn over the whole pane (Settings, the palette, the
 /// lightbox, Improvements: `covers_pane`): macOS cannot cut holes in KiCad's frame, which would stay above it, so it is hidden too.
+#[cfg(target_os = "macos")]
 pub fn mac_shown(show: bool, host_visible: bool, hitbox: bool, in_page: bool, covered: bool, dialog: bool, was_visible: bool) -> bool {
     show && host_visible && (in_page || (dialog && was_visible)) && (!covered || (dialog && was_visible)) && (hitbox || (was_visible && (in_page || dialog)))
 }
@@ -559,6 +566,7 @@ pub fn mac_shown(show: bool, host_visible: bool, hitbox: bool, in_page: bool, co
 /// refused push again until taken, and the fork's next batch lets SetHostGeometry through the task gate; this send stays until a run of
 /// that fork and this client shows it is not needed (the KiCad lead). Repeating an applied state is harmless (fork embed: SetHostRect
 /// re-places the frames where they are). BACKPLANE_KICAD_MAC_SETTLE_MS: another wait, 0 none (mac_pane_e2e's swap check runs with it off).
+#[cfg(target_os = "macos")]
 pub const MAC_SETTLE_MS: u64 = 300;
 /// macOS: the host pushes (`editor.kicad.host`) in flight and the latest wanted, shared by the window's panes and the app (a pane
 /// dropped at View still has its hide's answer to come). The hub answers one connection's requests in order, so the answer that leaves
@@ -576,8 +584,10 @@ pub struct HostSends { inflight: u32, last: Option<Value>, retry_at: Option<std:
     wake: Option<async_channel::Sender<()>> }
 /// macOS: whether a host push is due: the pane's rect and visibility now differ from the last pushed, or what was pushed may not have
 /// reached KiCad (`unsent`: the hub's connection was made again, kicad_rejoin), so the same rect is pushed again.
+#[cfg(any(target_os = "macos", test))]
 pub fn host_push_due(now: Option<(i32, i32, i32, i32, bool)>, sent: Option<(i32, i32, i32, i32, bool)>, unsent: bool) -> bool { now.is_some() && (now != sent || unsent) }
 /// macOS: the longest a show is held for the pane's layout to settle (`show_settled`).
+#[cfg(any(target_os = "macos", test))]
 pub const MAC_SHOW_HOLD_MS: u64 = 100;
 /// macOS: whether a host push may go now. A show (the frame hidden or not yet sent, now visible) at a rect other than the last one sent
 /// waits until two frames in a row give the same rect, or MAC_SHOW_HOLD_MS: the page's first layout can be a transient one (e2e-macos
@@ -585,6 +595,7 @@ pub const MAC_SHOW_HOLD_MS: u64 = 100;
 /// KiCad showed the frame at the transient rect and corrected it a push later: back in 1358 ms against 300. A show at the rect last
 /// sent (back from a covering sheet) and every push while shown go at once. `held`: the rect waiting and since when.
 /// `fresh`: the rect is this frame's layout (false: the watch's look between frames, which only lets a held show go at its time).
+#[cfg(any(target_os = "macos", test))]
 pub fn show_settled(now: (i32, i32, i32, i32, bool), sent: Option<(i32, i32, i32, i32, bool)>, held: &mut Option<((i32, i32, i32, i32), std::time::Instant)>, fresh: bool, t: std::time::Instant) -> bool {
     let r = (now.0, now.1, now.2, now.3);
     let showing = now.4 && !sent.is_some_and(|s| s.4);
@@ -601,6 +612,7 @@ pub fn show_settled(now: (i32, i32, i32, i32, bool), sent: Option<(i32, i32, i32
 /// macOS: whether a yield_to's fallback (KiCad activated 400 ms after a hand-in that did not take) may still act: taken at generation
 /// `mine`, the generation now `now` (native_child_mac.rs YIELD_GEN: a newer hand-in, Backplane taking the keyboard back, or KiCad's
 /// frame leaving the screen each move it on, #1199).
+#[cfg(any(target_os = "macos", test))]
 pub fn yield_current(mine: u64, now: u64) -> bool { mine == now }
 /// What the watch does next (`watch_step`): send this push again now, look again in a while, or sleep until a push wakes it.
 #[derive(Debug, PartialEq)]
@@ -651,13 +663,16 @@ impl HostSends {
     pub fn rejoined(&mut self) -> Option<Value> { self.inflight = 0; self.retry_at = None; self.refused = 0; self.sent_at = None; self.last.take().map(|mut p| { p["raise"] = json!(false); p }) }
 }
 /// The settle wait in force (MAC_SETTLE_MS, or BACKPLANE_KICAD_MAC_SETTLE_MS; 0: never sent again).
+#[cfg(target_os = "macos")]
 pub fn mac_settle_ms(env: Option<&str>) -> u64 { env.and_then(|v| v.trim().parse().ok()).unwrap_or(MAC_SETTLE_MS) }
 /// Whether something drawn after the pane's own content covers all of the pane (`over`: what was drawn over it, each clipped to
 /// the pane, as Window::hitbox_drawn_after gives it): a full-window screen (its backdrop), not a menu, a tooltip or a card.
+#[cfg(target_os = "macos")]
 pub fn covers_pane(pane: (f32, f32), over: &[(f32, f32)]) -> bool {
     pane.0 > 0. && pane.1 > 0. && over.iter().any(|o| o.0 >= pane.0 - 1. && o.1 >= pane.1 - 1.)
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub fn order_plan(stack: &[Who]) -> OrderPlan {
     let (Some(u), Some(f)) = (stack.iter().position(|w| *w == Who::Ours), stack.iter().position(|w| *w == Who::Frame)) else { return OrderPlan::Idle };
     let between = &stack[u.min(f) + 1..u.max(f)];
@@ -669,11 +684,13 @@ pub fn order_plan(stack: &[Who]) -> OrderPlan {
 /// frame ordered "above" ours then lands behind it, after our own order had already put it right. So: while KiCad is active, both (as
 /// before); otherwise ours alone, and KiCad's too on every fourth try in case ours is the one that does not take.
 /// BACKPLANE_KICAD_MAC_RAISE=always|never fixes it either way (the gate's A/B).
+#[cfg(target_os = "macos")]
 pub fn raise_also_kicad(policy: &str, kicad_active: bool, tries: u32) -> bool {
     match policy { "always" => true, "never" => false, _ => kicad_active || (tries > 0 && tries % 4 == 0) }
 }
 /// macOS: the next check of the real order, in ms: quick while an order of ours is unproven or something just changed, once a second
 /// while the pane says the editor is behind, otherwise a steady look (another process orders its windows without telling us).
+#[cfg(target_os = "macos")]
 pub fn raise_watch_ms(tries: u32, buried: bool, hot: bool) -> u64 { if buried { 1000 } else if tries > 0 || hot { 33 } else { 250 } }
 
 /// From this many seconds a start the pane is waiting on says what KiCad is doing and for how long.
@@ -809,10 +826,24 @@ pub struct KicadPane {
     /// macOS: KiCad's frame is not above our window by the window server's own list though we ordered ours below it (the Mac mini gate,
     /// Nov 16: a 1900 pt window on a 1920 pt display, the pane blank with the frame behind ours): the tries, since when, and whether the
     /// bound passed, when the pane says so and offers Pop out rather than staying blank
-    mac_raise: RaiseState, mac_buried: bool, mac_watching: bool,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    mac_raise: RaiseState,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    mac_buried: bool,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    mac_watching: bool,
     /// macOS: until when the watch looks every frame's time (a push, a re-order, an activation or a press of ours just happened), and
     /// what was last seen, to tell a change (our window key, the frame on show)
-    mac_hot: Option<std::time::Instant>, mac_seen: (bool, Option<u64>), mac_pressed: bool, mac_press: Option<u64>, mac_looked: Option<std::time::Instant>,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    mac_hot: Option<std::time::Instant>,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    mac_seen: (bool, Option<u64>),
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    mac_pressed: bool,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    mac_press: Option<u64>,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    mac_looked: Option<std::time::Instant>,
     /// the .kicad_pro the hub resolved this pane's project to (its attach reply), "" until then
     pub bound: String,
     /// Relative board/project hint within a remote mirror (empty for local projects).
@@ -836,6 +867,7 @@ pub struct KicadPane {
     end_marker: Arc<Mutex<Option<HitboxId>>>, mac_covered: bool,
     /// macOS: when the last push of a burst is sent again (`mac_watch`): a show and the rect corrected a frame later reached KiCad as
     /// two pushes, and its frame kept the first one's rect (e2e-macos 44255662838: 24 pt too tall over the strip, 13.6 s and on)
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     mac_settle: Option<std::time::Instant>,
     /// the window's host pushes, shared with the app (HostSends; Backplane::screens.host_sends)
     pub host_sends: std::rc::Rc<std::cell::RefCell<HostSends>>,
@@ -910,6 +942,7 @@ pub struct KicadPane {
     /// answers a late one for a session gone `stale` and changes nothing
     pub generation: Option<u64>,
     /// macOS, debug: the order plan last logged (`kicad_mac_plan`)
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     mac_plan_said: String,
     /// Windows: the editor given the keyboard as its frame came on show, and when. The focus request posted then can reach KiCad
     /// before the client's ShowWindowAsync of the frame and container, and KiCad rejects a request for a frame not yet visible
@@ -1046,6 +1079,7 @@ pub fn hand_in_now(keys: bool, want_keys: bool, show: Option<u64>, prev_show: Op
 /// once more. Only the first check (one retry), only when it did not take, and only in the refused case itself: KiCad still the active
 /// app. Never when the person moved on since (Backplane hidden by Cmd+H, another app in front, a new press anywhere) or a hand-in or
 /// another focus of ours came since (`unchanged` false): the retry must never undo what the person just did.
+#[cfg(target_os = "macos")]
 pub fn hand_back_retry(attempt: u8, taken: bool, unchanged: bool, hidden: bool, kicad_active: bool, pressed_since: bool) -> bool {
     attempt == 0 && !taken && unchanged && !hidden && kicad_active && !pressed_since
 }
@@ -1054,6 +1088,7 @@ pub fn hand_back_retry(attempt: u8, taken: bool, unchanged: bool, hidden: bool, 
 /// (macOS 15, where the click alone does not activate KiCad; on 26.5 KiCad is already active by then), nothing of Backplane's is drawn
 /// over the pane, no dialog or lock question is up, and the pane is not leaving (View, another thread: its frame's last frames on screen).
 /// Read at the button's down edge (what was hit) and again at its up edge (the click over: a held right click keeps its menu open).
+#[cfg(any(target_os = "macos", test))]
 pub fn press_hands_in(hit_frame: bool, backplane_active: bool, kicad_active: bool, covered: bool, dialog: bool, leaving: bool) -> bool {
     hit_frame && backplane_active && !kicad_active && !covered && !dialog && !leaving
 }
@@ -1099,6 +1134,7 @@ pub fn key_turns_to_backplane(edit_key: Option<(&str, u128)>, key: &str) -> Opti
 }
 /// macOS: whether the pointer (global points from the top left, `nc::pointer_global`) is over the pane's rect as pushed to KiCad
 /// (`host_sent`, the same coordinates), edges included.
+#[cfg(any(target_os = "macos", test))]
 pub fn pointer_over(p: (f64, f64), r: (i32, i32, i32, i32)) -> bool {
     let (x, y, w, h) = (r.0 as f64, r.1 as f64, r.2 as f64, r.3 as f64);
     w > 0. && h > 0. && p.0 >= x && p.0 <= x + w && p.1 >= y && p.1 <= y + h
@@ -1185,7 +1221,7 @@ pub struct PaneComment(pub &'static str);
 impl EventEmitter<PaneComment> for KicadPane {}
 /// KiCad closed the editor frame the pane shows (Ctrl+W / Cmd+W, File > Close, its own quit of that frame; KiCad asked about unsaved
 /// changes itself): its kind. The page leaves Edit for View, or moves to the page's own editor when it was one of the extra tabs.
-pub struct PaneFrameClosed(pub String);
+pub struct PaneFrameClosed;
 impl EventEmitter<PaneFrameClosed> for KicadPane {}
 /// The person closed this project's KiCad (Close in Backplane, or KiCad's own quit: the runtime's `closedByPerson`), as opposed to a
 /// detach, an idle stop or a crash: its owner shows the viewer and attaches it again only on the person's own Edit.
@@ -1219,7 +1255,7 @@ impl EventEmitter<PaneShown> for KicadPane {}
 /// Published on change only from `note_tab` so the parent window repaints the right rail at once.
 /// Carries `wanted_kind()` (what the pane wants, which can be ahead of KiCad while `pending_show` is set);
 /// subscribers only repaint and must never call back into `show_kind`.
-pub struct PaneTab(pub String);
+pub struct PaneTab;
 impl EventEmitter<PaneTab> for KicadPane {}
 /// A runtime without `embed-frame-drawn` (bp.12.x): how long the viewer's picture stays under a warm KiCad's frame once it is mapped.
 /// Measured on the GPU display (RTX 5080, Collar main, bp.12.4, Nov 14): from the frame's first pixels to the pane settled took 52.6, 54.4
@@ -1521,7 +1557,7 @@ impl KicadPane {
             eprintln!("GPUI_LOG {}", json!({"kicad_frame_closed": k, "to": next}));
             match next {
                 Some(to) => { self.override_kind = None; self.show_kind_inner(&to, ShowBy::Deliberate, cx); self.edit_key = None; cause = "the frame shown closed in KiCad: the page's own editor".into(); } // i18n-ok: a debug log cause
-                None => cx.emit(PaneFrameClosed(k)),
+                None => cx.emit(PaneFrameClosed),
             }
         }
         if kicad_closed { eprintln!("GPUI_LOG {}", json!({"kicad_closed_by_person": self.project})); cx.emit(PaneKicadClosed); }
@@ -1572,7 +1608,6 @@ impl KicadPane {
         }
         cx.notify();
     }
-    pub fn has_override(&self) -> bool { self.override_kind.is_some() }
     /// The editor an attach asks KiCad for: the rail page's, or the Simulator when the pane was opened on it (the rail's Simulation):
     /// KiCad then opens only that (and the schematic it needs, hidden), not the page's board first.
     fn attach_kind(&self) -> &'static str { if self.override_kind.as_deref() == Some(SIM) { SIM } else { frame_for(&self.open) } }
@@ -1754,7 +1789,6 @@ impl KicadPane {
     pub fn open_gerbers_soon(&mut self, files: &[String], cx: &mut Context<Self>) {
         if !self.open_gerbers(files, cx) { self.want_gerbers = files.to_vec(); cx.notify(); }
     }
-    pub fn show_kind(&mut self, kind: &str, cx: &mut Context<Self>) { self.show_kind_by(kind, "show_kind", cx) }
     pub fn show_kind_by(&mut self, kind: &str, cause: &str, cx: &mut Context<Self>) { self.show_kind_as(kind, cause, ShowBy::Deliberate, cx) }
     /// The same show, saying who chose it: the person's (Deliberate: a tab, a key, the rail) hands KiCad the keyboard; the hub's or an
     /// agent's (Automatic: an agent's viewer_show, issue 1355) switches the frame and leaves the keyboard where it is (KiCad keeps it
@@ -1800,7 +1834,7 @@ impl KicadPane {
     /// logs one line with its cause (click, shortcut, hub's active frame, rail, script).
     fn note_tab(&self, was: &str, cause: &str, cx: &mut Context<Self>) {
         let Some(now) = tab_change(was, self.wanted_kind()) else { return };
-        cx.emit(PaneTab(now.to_string()));
+        cx.emit(PaneTab);
         if std::env::var_os("BACKPLANE_KICAD_DEBUG").is_none() { return }
         let epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64() * 1000.0).unwrap_or(0.0);
         eprintln!("GPUI_LOG {}", json!({"kicad_tab": {"epoch_ms": epoch, "from": was, "to": now, "cause": cause, "open": self.open, "override": self.override_kind, "hub_active": self.info["active"], "pending_show": self.pending_show}}));
@@ -2554,6 +2588,7 @@ impl KicadPane {
     /// A host push (`editor.kicad.host`): counted in flight and kept as the latest wanted (HostSends), then sent. A push the client's
     /// command queue refuses (try_send: full or closed) is still counted: it is never answered, and HOST_LOST_MS takes it as lost and
     /// sends the latest again.
+    #[cfg(target_os = "macos")]
     fn host_rpc(&self, params: Value) { self.host_sends.borrow_mut().sent(params.clone(), std::time::Instant::now()); self.rpc("editor.kicad.host", params); }
     /// macOS: the watch looks every frame's time for the next while (something that can change the order just happened).
     #[cfg(target_os = "macos")]

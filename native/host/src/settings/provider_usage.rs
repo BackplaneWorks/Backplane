@@ -241,8 +241,6 @@ pub fn agy_signed_in_in(standin: bool, os: crate::plat::dirs::Os, home: &Path, e
 pub fn agy_signed_in_or_models(standin: bool, has_models: bool, os: crate::plat::dirs::Os, home: &Path, env: crate::plat::dirs::Env) -> bool {
     has_models || agy_signed_in_in(standin, os, home, env)
 }
-/// [`agy_signed_in_in`] for this OS under `home` (no process env override, so temp-home tests stay isolated).
-pub fn agy_signed_in(standin: bool, home: &Path) -> bool { agy_signed_in_in(standin, crate::plat::dirs::OS, home, &|_| None) }
 /// Turn one `agy usage --json` process result into a reading, mapping both plain-text and JSON signed-out answers to `"Antigravity is not signed in"`.
 fn agy_usage_reading(provider: &str, out: Option<(i32, String, String)>, now: u64) -> Value {
     let signed_out = || json!({"provider":provider,"state":"unreported","at":0,"attempted_at":now,"source":"none","reason":"Antigravity is not signed in","windows":[]});

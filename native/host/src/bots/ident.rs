@@ -18,12 +18,9 @@ impl BotId {
         &self.0
     }
 
-    /// Canonical bot address used as thread launcher and intent destination (`bot:<bid>`).
-    pub fn addr(&self) -> String {
-        format!("bot:{}", self.0)
-    }
 
     /// Validate that a `BotId` is non-empty and safe for filenames, wire keys, and SQL.
+    #[cfg(test)]
     pub fn is_valid(&self) -> bool {
         !self.0.is_empty()
             && self.0.len() <= 64
@@ -41,6 +38,7 @@ impl std::fmt::Display for BotId {
 }
 
 /// Who owns a bot principal.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Owner {
@@ -48,18 +46,11 @@ pub enum Owner {
     Org { tenant: String, bot: String },
 }
 
+#[cfg(test)]
 impl Owner {
     pub fn is_org(&self) -> bool {
         matches!(self, Owner::Org { .. })
     }
-}
-
-/// Replication tier for a non-home machine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ReplicaLevel {
-    Cold,
-    Warm,
 }
 
 /// Lease lifecycle state. `Offered` never authorizes any machine to act (law I3).
@@ -71,6 +62,7 @@ pub enum LeaseState {
 }
 
 /// Machine enrollment kind for authorization and placement.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MachineKind {
@@ -84,6 +76,7 @@ pub enum MachineKind {
 /// `ReadLocal` may be evaluated against a fresh cached org policy (<= 15 min) so interactive
 /// UI projections never stall on WAN RTTs. `MutatingExternal` MUST require an online authority
 /// admission claim in the same serial transaction as `(holder, term, expiry)` for org bots.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionTier {
@@ -91,6 +84,7 @@ pub enum ActionTier {
     MutatingExternal,
 }
 
+#[cfg(test)]
 impl ActionTier {
     /// Classify a capability name into its enforcement tier. Unknown capabilities fail closed
     /// into `MutatingExternal`.

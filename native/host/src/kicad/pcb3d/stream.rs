@@ -76,8 +76,10 @@ pub fn companion_bytes(board_path: &Path) -> Option<Vec<u8>> {
 }
 
 /// The bare board straight from its file: parsed, every layer meshed, as the `solid` the clients draw.
+#[cfg(test)]
 pub fn board_model(bytes: &[u8]) -> Result<Made, String> { board_model_in(bytes, &models_dir()) }
 /// `board_model`, a board's own models written into `models`.
+#[cfg(test)]
 pub fn board_model_in(bytes: &[u8], models: &Path) -> Result<Made, String> {
     board_model_with_meta_in(bytes, None, models)
 }
@@ -473,7 +475,7 @@ pub fn parts(key: &str, rev: &str, plan: &Plan, board_tris: u64, cache: &super::
             for (lod, cells) in [(0u32, 0.0f32), (1, 120.0), (2, 40.0), (3, 15.0)] {
                 let (n, mesh) = if lod == 0 { (n, mesh.clone()) } else { encode_model(&solid::thin_by(ts.clone(), cells)) };
                 let cost = n as u64 * k;
-                let fits = budget.fetch_update(Relaxed, Relaxed, |b| (cost <= b && (lod == 3 || cost * 3 <= b)).then(|| b - cost)).is_ok();
+                let fits = budget.try_update(Relaxed, Relaxed, |b| (cost <= b && (lod == 3 || cost * 3 <= b)).then(|| b - cost)).is_ok();
                 if fits && n > 0 { pick = Some((lod, n, mesh)); break }
             }
             let Some((lod, n, mesh)) = pick else { fall_back(u); continue };

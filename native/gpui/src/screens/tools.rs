@@ -22,8 +22,6 @@ pub fn tools(thread: &Value) -> Vec<Item> { items(&thread["tools"]) }
 pub fn menu(thread: &Value) -> Vec<Item> { items(&thread["menu"]) }
 
 pub fn press(i: &Item) -> Command { Command::Action(i.action.clone(), i.value.clone()) }
-/// A choice of an item with options (a snooze): the item's action with the choice's value.
-pub fn choose(i: &Item, value: &str) -> Command { Command::Action(i.action.clone(), value.to_string()) }
 
 /// The rename box's field (`@f.title`, typed as `bfield title`), while the hub has a rename open.
 pub fn form_fields(data: &Value) -> Vec<Field> {

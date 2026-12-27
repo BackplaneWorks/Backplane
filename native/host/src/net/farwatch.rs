@@ -106,6 +106,7 @@ pub fn notify_changed(home: &Path) {
 }
 
 /// The links watching `project` here now (for a handler that wants to know whether anyone mirrors it).
+#[cfg(test)]
 pub fn watchers(home: &Path, project: &str) -> Vec<String> {
     let now = Instant::now();
     watches().lock().unwrap().iter().filter(|(k, w)| k.0 == home && k.2 == project && w.until > now).map(|(k, _)| k.1.clone()).collect()

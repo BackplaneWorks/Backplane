@@ -22,7 +22,6 @@ impl Grid {
     fn cx(&self, i: usize) -> f32 { self.x0 + (i as f32 + 0.5) * CELL }
     fn cy(&self, j: usize) -> f32 { self.y0 + (j as f32 + 0.5) * CELL }
     fn span(&self, lo: f32, hi: f32, n: usize, o: f32) -> (usize, usize) { (((lo - o) / CELL).floor().max(0.0) as usize, (((hi - o) / CELL).ceil().max(0.0) as usize).min(n)) }
-    pub fn get(&self, i: usize, j: usize) -> bool { self.bits[j * self.w + i] }
     fn set(&mut self, i: usize, j: usize, v: bool) { self.bits[j * self.w + i] = v }
     /// a round-ended stroke from a to b, r its half width (r of a disc when a == b)
     fn capsule(&mut self, a: Pt, b: Pt, r: f32, v: bool) {
@@ -207,7 +206,7 @@ pub fn at_text(b: [f32; 4]) -> String { format!("{:.2},{:.2}", (b[0] + b[2]) / 2
 fn shapes(g: &Grid, raw: &[bool], b: [f32; 4], layer: u32, color: u32, striped: bool, info: &board::Info, key: &str, out: &mut Vec<Item>) {
     let (i0, i1) = g.span(b[0], b[2], g.w, g.x0); let (j0, j1) = g.span(b[1], b[3], g.h, g.y0);
     let mut open: Vec<(usize, usize, usize)> = vec![]; // (from, to, first row) of runs still growing down
-    let mut emit = |a: usize, z: usize, r0: usize, r1: usize, out: &mut Vec<Item>| {
+    let emit = |a: usize, z: usize, r0: usize, r1: usize, out: &mut Vec<Item>| {
         let (x0, x1, y0, y1) = (g.x0 + a as f32 * CELL, g.x0 + z as f32 * CELL, g.y0 + r0 as f32 * CELL, g.y0 + r1 as f32 * CELL);
         let k = format!("{key}/{}", out.len());
         out.push(Item { ink: 0, sig: board::hash(k.as_bytes(), board::FNV), key: k, layer, prim: board::tint_of(vec![Pt { x: x0, y: y0 }, Pt { x: x1, y: y0 }, Pt { x: x1, y: y1 }, Pt { x: x0, y: y1 }], color, 235), info: info.clone() });

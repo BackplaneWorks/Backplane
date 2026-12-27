@@ -216,6 +216,7 @@ pub struct Chunk { pub authored: bool, pub layer: u32, pub color: u32, pub alpha
 pub struct Piece { pub info: u32, pub bbox: [f32; 4], pub at: u32, pub n: u32, pub kind: u8 }
 
 impl Chunk {
+    #[cfg(test)]
     pub fn decode(o: &C) -> Chunk {
         let data = match o.get("d") { Some(C::Bytes(b)) => b.as_slice(), _ => &[] };
         Self::expand(Header::read(o), data)
@@ -340,7 +341,7 @@ fn fan_normalized(p: &[f32], tris: &mut Vec<f32>) {
 /// What the viewer draws: chunks in paint order, the plot's box, or why there is nothing.
 #[derive(Clone, Debug, Default)]
 /// `note`: the line the hub sends with a plot (a Gerber set's: where it is, its age against the board, what did not read, how it compares), `warn` amber.
-pub struct Frame { pub key: String, pub fam: String, pub bbox: [f32; 4], pub edge: [f32; 4], pub thick: f32, pub chunks: Vec<Arc<Chunk>>, pub none: String, pub retryable: Option<bool>, pub note: String, pub warn: bool }
+pub struct Frame { pub key: String, pub fam: String, pub bbox: [f32; 4], pub chunks: Vec<Arc<Chunk>>, pub none: String, pub retryable: Option<bool>, pub note: String, pub warn: bool }
 
 /// The chunks this client holds per source (a delta names its `base` source; a Split watches a schematic and a board at once), the newest frame
 /// (`frame`, the one Board and Schematic draw) and each source's own (`frames`, what a Split's panes draw).
@@ -386,7 +387,6 @@ fn source_family(key: &str) -> (&str, &str) {
 }
 
 impl Store {
-    pub fn reset(&mut self) { self.request_full = None; self.ids.clear(); self.recovering.clear(); self.held.clear(); self.held_order.clear(); self.hot.clear(); self.held_key.clear(); self.frame = None; self.frames.clear(); self.order.clear(); self.retrying.clear(); }
     /// Keep `f` as its source's last frame, the oldest other source's let go past MAX_FRAMES (never the frame on show).
     fn keep(&mut self, key: String, f: Frame) {
         self.order.retain(|k| *k != key);
@@ -558,7 +558,7 @@ impl Store {
         self.ids.retain(|k, _| self.held.contains_key(k));
         self.ids.insert(key.clone(), o.get("plotId").and_then(C::text).unwrap_or("").to_string());
         self.held.insert(key.clone(), sources); self.held_key = key.clone();
-        let f = Frame { key: key.clone(), fam, bbox: four("box"), edge: four("edge"), thick: o.get("thick").and_then(C::int).unwrap_or(1600) as f32, chunks: cs, none: String::new(), retryable: None,
+        let f = Frame { key: key.clone(), fam, bbox: four("box"), chunks: cs, none: String::new(), retryable: None,
             note: o.get("note").and_then(C::text).unwrap_or("").to_string(), warn: o.get("warn").and_then(C::int).unwrap_or(0) != 0 };
         self.retrying.remove(&key);
         self.frame = Some(f.clone()); self.keep(key, f);
@@ -688,11 +688,6 @@ pub fn refs_of(r: &serde_json::Value) -> Option<Refs> {
     if !r.is_object() { return None }
     let rows = g("refs").lines().filter_map(|l| { let f: Vec<&str> = l.split('\t').collect(); if f.len() < 3 || f[2].is_empty() || !matches!(f[0], "head" | "base" | "branch" | "tag" | "commit" | "turn") { return None } Some((f[0].to_string(), f[1].to_string(), f[2].to_string())) }).take(60).collect();
     Some(Refs { git: g("git"), top: g("top"), pcb: g("pcb"), sch: g("sch"), rows })
-}
-/// core/hist's version path of `file` in `commit`: "git\t<gitdir>\t<commit>\t<len top>\t<top>/<rel>"; a comparison is "diff\n<old>\n<new live file>".
-pub fn compare_path(r: &Refs, commit: &str, file: &str) -> Option<String> {
-    let rel = file.strip_prefix(&format!("{}/", r.top))?;
-    Some(format!("diff\ngit\t{}\t{}\t{}\t{}/{}\n{}", r.git, commit, r.top.chars().count(), r.top, rel, file))
 }
 
 /// A sheet of the schematic's hierarchy (Hier.show's line: depth, leaf, name, file; the root is the first row).

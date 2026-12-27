@@ -16,8 +16,6 @@ pub const SOUND_FILE: &str = "backplane_notify.caf";
 #[derive(Clone, Debug, PartialEq)]
 pub struct Frame { pub push_type: &'static str, pub priority: u8, pub collapse: String, pub payload: Value }
 impl Frame {
-    /// An alert: `thread-id` groups by thread, the collapse id is the notification's identifier on the phone, and `key` is how a clear finds it.
-    pub fn alert(s: &Say, badge: u64) -> Frame { Self::alert_with_sound(s, badge, true) }
     /// An alert with optional custom notification sound (`backplane_notify.caf` when enabled; omitted when muted).
     pub fn alert_with_sound(s: &Say, badge: u64, sound: bool) -> Frame {
         let collapse = super::collapse_id(&s.key);

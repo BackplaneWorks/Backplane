@@ -4,6 +4,7 @@ use serde_json::{Map, Value, Number};
 include!("wire_dict.rs");
 #[path="../../view_keys.rs"] pub(crate) mod view_keys;
 #[path = "../../view_uplink.rs"]
+#[allow(dead_code)] // shared with native/host: gpui uses the encoder side
 mod uplink;
 
 /// The hub must explicitly select the uplink in the uncompressed greeting.

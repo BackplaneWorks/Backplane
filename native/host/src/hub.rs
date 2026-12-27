@@ -525,6 +525,7 @@ impl Hub {
     /// write and one fsync for the batch, the model and the presenter in log order, then every caller is told.
     /// Fold the whole log into the presenter again, in the writer task (so no commit interleaves with it): the next batch, even an empty one,
     /// is replaced by `fold_log`. Views answer PRESENTER_UNAVAILABLE meanwhile.
+    #[cfg(test)]
     pub async fn resync_presenter(&self) { let _g = self.mirror_gate.lock().await; self.resync_held().await }
     /// (the caller holds the mirror gate)
     async fn resync_held(&self) {
@@ -777,6 +778,7 @@ impl Hub {
     }
     pub fn register_http(&self, h: Arc<dyn HttpHandler>) { let mut v = write_or_recover(&self.http); for r in h.routes() { v.retain(|(n, _)| n != r); v.push((r, h.clone())) } }
     /// Every registered HTTP route prefix (the public door's test walks them all).
+    #[cfg(test)]
     pub fn http_routes(&self) -> Vec<&'static str> { read_or_recover(&self.http).iter().map(|(p, _)| *p).collect() }
     pub fn rpc_for(&self, method: &str) -> Option<Arc<dyn RpcHandler>> { read_or_recover(&self.rpc).get(method).cloned() }
     pub fn http_for(&self, route: &str) -> Option<Arc<dyn HttpHandler>> { read_or_recover(&self.http).iter().filter(|(p, _)| route == *p || route.strip_prefix(*p).is_some_and(|rest| rest.starts_with('/'))).max_by_key(|(p, _)| p.len()).map(|(_, h)| h.clone()) }
@@ -784,6 +786,7 @@ impl Hub {
     /// Send an unsolicited frame (a plot, a notice) to one connection; false when it has gone.
     pub fn push(&self, client: u64, frame: Value) -> bool { let n = frame_bytes(&frame); self.enqueue(client, Out::Value(frame), n, false) }
     /// A frame that may be skipped: false (and nothing queued) when the client's outbox is more than half full or it has gone. `bytes` is its size.
+    #[cfg(test)]
     pub fn push_budgeted(&self, client: u64, frame: Value, bytes: usize) -> bool { self.enqueue(client, Out::Value(frame), bytes, true) }
     /// Whether a droppable frame of `bytes` would be taken now (as `enqueue` decides it); None: the client has gone.
     pub fn has_room(&self, client: u64, bytes: usize) -> Option<bool> {
@@ -804,6 +807,7 @@ impl Hub {
     /// ... to every connection (one too slow to take it is dropped, as `push_all`).
     pub fn push_term_all(&self, f: &mut crate::term::frame::Frame) { for c in self.clients() { self.push_term(c, f, None); } }
     /// A droppable frame to every connection that has room (terminal output...): skipped, never dropping a client. Returns how many took it.
+    #[cfg(test)]
     pub fn push_all_budgeted(&self, frame: &Value, bytes: usize) -> usize {
         let max = self.outbox_max.load(Relaxed);
         let m = lock_or_recover(&self.outboxes);
@@ -817,8 +821,10 @@ impl Hub {
     /// The ids of the connections with an outbox now.
     pub fn clients(&self) -> Vec<u64> { lock_or_recover(&self.outboxes).keys().copied().collect() }
     /// Bytes queued for the client and not yet read by its connection (0 when it has gone).
+    #[cfg(any(test, feature = "dev-profile"))]
     pub fn outbox_pending(&self, client: u64) -> usize { lock_or_recover(&self.outboxes).get(&client).map_or(0, |s| s.pending.load(Relaxed)) }
     /// Tests: the byte bound.
+    #[cfg(test)]
     pub fn set_outbox_max(&self, n: usize) { self.outbox_max.store(n, Relaxed) }
     fn enqueue(&self, client: u64, out: Out, bytes: usize, droppable: bool) -> bool {
         let max = self.outbox_max.load(Relaxed);
@@ -878,6 +884,7 @@ impl Hub {
     pub async fn admit_blocking(&self, client: u64, token: String) -> bool {
         match self.pairing.get().cloned() { None => true, Some(p) => tokio::task::spawn_blocking(move || !token.is_empty() && p.resolve(&token, client, "/ws") == token && p.active(client)).await.unwrap_or(false) }
     }
+    #[cfg(test)]
     pub fn admit(&self, client: u64, token: &str) -> bool {
         match self.pairing.get() { None => true, // the snapshot path decided in `serve` (Auth::allowed)
             // pairing.js resolve answers the credential that holds for this connection (the hub token for an empty one): it holds only if it is the one presented

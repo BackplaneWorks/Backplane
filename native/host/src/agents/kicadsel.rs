@@ -177,10 +177,12 @@ pub fn job_env(env: &[(String, String)], path: Option<std::ffi::OsString>) -> Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::files::kicad::ipc::{candidates, pick, Places};
 
     fn tmp(n: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("kicadsel-{n}")) }
     /// A stand-in runtime `<parent>/<version>/`: a manifest naming its version and a `bin/kicad-cli` that prints which one it is.
+    #[cfg(unix)]
     fn runtime(parent: &Path, version: &str) -> PathBuf {
         let root = parent.join(version); std::fs::create_dir_all(root.join("bin")).unwrap();
         std::fs::write(root.join("manifest.json"), format!(r#"{{"version":"{version}","apiVersion":2,"sourceCommit":"c0ffee-{version}","capabilities":["api-server"]}}"#)).unwrap();

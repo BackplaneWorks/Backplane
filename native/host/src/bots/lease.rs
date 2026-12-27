@@ -22,23 +22,11 @@ use std::collections::HashMap;
 pub const DEFAULT_LEASE_TTL_MS: u64 = 120_000;
 /// Self-fencing safety margin (15 s -> holder stops at 105 s vs 130 s arbiter grace).
 pub const DEFAULT_FENCE_MARGIN_MS: u64 = 15_000;
-/// Arbiter grace period after TTL before granting a successor (10 s -> 130 s total).
-pub const ARBITER_GRACE_MS: u64 = 10_000;
 
 /// Suspend-aware monotonic clock source returning milliseconds since boot.
+#[cfg(test)]
 pub trait BootClock: Send + Sync {
     fn now_boot_ms(&self) -> u64;
-}
-
-/// Real OS boot clock: `CLOCK_BOOTTIME` on Linux (includes suspend), `CLOCK_MONOTONIC` on macOS
-/// (includes sleep on Darwin), and `GetTickCount64`-equivalent on Windows.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct SystemBootClock;
-
-impl BootClock for SystemBootClock {
-    fn now_boot_ms(&self) -> u64 {
-        boot_time_ms()
-    }
 }
 
 /// Read milliseconds since boot including system suspend/sleep time.
@@ -120,6 +108,7 @@ pub struct LeaseRecord {
 }
 
 impl LeaseRecord {
+    #[cfg(test)]
     pub fn new_held(bid: BotId, holder: impl Into<String>, term: u64, arbiter: Arbiter, now_boot_ms: u64) -> Self {
         Self {
             bid,
@@ -163,6 +152,7 @@ pub enum Fenced {
 }
 
 impl Fenced {
+    #[cfg(test)]
     pub fn reason_code(&self) -> &'static str {
         match self {
             Fenced::UnknownBot => "lease.unknown_bot",
@@ -175,6 +165,7 @@ impl Fenced {
     }
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LeaseError {
     NotHolder,
@@ -192,6 +183,7 @@ pub struct LeaseGuard {
     on_probation: bool,
     leases: HashMap<BotId, LeaseRecord>,
     /// Durable `bot.declined.<bid>` high-water term: this machine refuses any claim `<= declined`.
+    #[cfg_attr(not(test), allow(dead_code))]
     declined: HashMap<BotId, u64>,
 }
 
@@ -205,23 +197,15 @@ impl LeaseGuard {
         }
     }
 
-    pub fn my_mid(&self) -> &str {
-        &self.my_mid
-    }
 
     /// Set update probation state. While on probation, `may_act` and all `claim_*` fail (law I12).
     pub fn set_probation(&mut self, on_probation: bool) {
         self.on_probation = on_probation;
     }
 
-    pub fn is_on_probation(&self) -> bool {
-        self.on_probation
-    }
 
-    pub fn get(&self, bid: &BotId) -> Option<&LeaseRecord> {
-        self.leases.get(bid)
-    }
 
+    #[cfg(test)]
     pub fn declined_term(&self, bid: &BotId) -> u64 {
         self.declined.get(bid).copied().unwrap_or(0)
     }
@@ -271,6 +255,7 @@ impl LeaseGuard {
     }
 
     /// Verify an incoming cross-machine effect's `(home, term)` against this hub's own lease view (law I4).
+    #[cfg(test)]
     pub fn verify_effect_term(&self, bid: &BotId, sender_home: &str, effect_term: u64) -> Result<(), Fenced> {
         let rec = self.leases.get(bid).ok_or(Fenced::UnknownBot)?;
         if rec.revoked {
@@ -293,6 +278,7 @@ impl LeaseGuard {
 
     /// Step 6 of planned move (relinquish before acquire): `Held(S, t) -> Offered(T, t+1, from S)`.
     /// Immediately fences S (`may_act` returns `Err(Fenced::Offered)`).
+    #[cfg(test)]
     pub fn offer(
         &mut self,
         bid: &BotId,
@@ -324,6 +310,7 @@ impl LeaseGuard {
     }
 
     /// Durable decline (`bot.declined.<bid>`): refuse any future claim at `<= term`.
+    #[cfg(test)]
     pub fn decline(&mut self, bid: &BotId, term: u64) -> u64 {
         let entry = self.declined.entry(bid.clone()).or_insert(0);
         if term > *entry {
@@ -334,6 +321,7 @@ impl LeaseGuard {
 
     /// Step 7 of planned move (law I2 `lease_relinquish_first` + I12 `no_claim_on_probation`):
     /// `Offered(T, t+1) -> Held(T, t+2)`.
+    #[cfg(test)]
     pub fn claim_from_offer(&mut self, bid: &BotId, now_boot_ms: u64) -> Result<LeaseRecord, LeaseError> {
         if self.on_probation {
             return Err(LeaseError::OnProbation);
@@ -374,6 +362,7 @@ impl LeaseGuard {
 
     /// Cancel an unaccepted offer after observing the target's durable decline (law I10):
     /// `Offered(T, t+1, from S) -> Held(S, t+2)`.
+    #[cfg(test)]
     pub fn resume_after_decline(
         &mut self,
         bid: &BotId,
@@ -412,6 +401,7 @@ impl LeaseGuard {
 
     /// Apply a timed lease grant or renewal from an arbiter (`ControlPlane` / `Quorum`).
     /// `req_sent_boot_ms` MUST be captured on `CLOCK_BOOTTIME` when the request was sent.
+    #[cfg(test)]
     pub fn accept_arbiter_grant(
         &mut self,
         bid: &BotId,
@@ -458,12 +448,6 @@ impl LeaseGuard {
         Ok(rec)
     }
 
-    /// Immediately revoke a bot's lease on this machine (e.g. org bot disabled / cert revoked).
-    pub fn revoke(&mut self, bid: &BotId) {
-        if let Some(rec) = self.leases.get_mut(bid) {
-            rec.revoked = true;
-        }
-    }
 }
 
 #[cfg(test)]

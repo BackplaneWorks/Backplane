@@ -7,7 +7,7 @@
 //! personal one. `BACKPLANE_KISTACK` (a folder of the same shape) replaces it for a developer trying another KiStack.
 use std::path::{Path, PathBuf};
 
-pub use bp_bundled::kistack::{FILES, REV, TREE};
+pub use bp_bundled::kistack::{FILES, REV};
 
 /// Backplane's own manifest (scripts/kistack.py MANIFEST): never the repository's, whose hooks would run in every Claude.
 pub const MANIFEST: &str = "{\"name\":\"kistack\",\"description\":\"KiStack KiCad skills by American Embedded\"}\n";
@@ -63,13 +63,6 @@ pub fn describe(d: &Path) -> Copy {
     copy
 }
 
-/// The lock's tree hash (scripts/kistack.py `tree`) of the files compiled in.
-pub fn tree_of(files: &[(&str, &[u8], bool)]) -> String {
-    use sha2::{Digest, Sha256};
-    let mut fs: Vec<&(&str, &[u8], bool)> = files.iter().filter(|(r, _, _)| r.starts_with("skills/")).collect(); fs.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
-    let t: String = fs.iter().map(|(r, b, _)| format!("{:x}  {r}\n", Sha256::digest(b))).collect();
-    format!("{:x}", Sha256::digest(t.as_bytes()))
-}
 
 #[cfg(test)]
 mod tests {

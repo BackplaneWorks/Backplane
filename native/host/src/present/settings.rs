@@ -9,7 +9,6 @@ use std::sync::OnceLock;
 static VERSION: OnceLock<String> = OnceLock::new();
 /// The hub's version, said on the About page (set once when the presenter binds to the hub).
 pub fn set_version(v: &str) { let _ = VERSION.set(v.to_string()); }
-pub fn version() -> &'static str { VERSION.get().map(String::as_str).unwrap_or("") }
 
 /// The canonical Settings pages (1:1 across GPUI, Web, iOS, Android): single-noun nav labels, full headers on each page.
 pub const PAGES: &[(&str, &str)] = &[
@@ -420,7 +419,7 @@ fn about(info: &Value) -> Vec<Value> {
     // where the third-party notices are (licenses/ beside the programs, in every release archive): a desktop client names its own and opens it;
     // any other client is told the hub's
     match info["client"]["licenses"].as_str().filter(|p| !p.is_empty()) {
-        Some(p) => r.push(row("Open-source notices", "", vec![btn("Open folder", "open-licenses", "", false)])),
+        Some(_p) => r.push(row("Open-source notices", "", vec![btn("Open folder", "open-licenses", "", false)])),
         None => if let Some(p) = licenses_dir() { r.push(row("Open-source notices", &format!("In {} on the hub's machine.", p.display()), vec![])) },
     }
     r
@@ -698,17 +697,6 @@ pub fn boat_hub_rows(raw: &str, now_s: u64) -> Vec<Value> {
 pub const PAIR_ELSEWHERE: &str = "Create a pairing link for tailnet, local network, or this computer.";
 /// What a device invitation says when every address it names is this computer's own (`localOnly`): a phone that scans it opens 127.0.0.1 on itself.
 pub const LOCAL_DEVICE: &str = "This link names only this computer (127.0.0.1): a phone or another computer cannot reach it. Start the hub with Tailscale on, or on an address they can reach, then make a new link.";
-/// The same for a machine invite (`bp1:<url>:<peer>:<secret>`) whose address is this computer's own.
-pub const LOCAL_MACHINE: &str = "This invite names only this computer (127.0.0.1): another computer cannot reach it. Start the hub with Tailscale on, or set BACKPLANE_URL to an address the other machine can reach, then make a new invite.";
-/// An http(s) origin on this computer only: localhost, 127.x, [::1].
-pub fn loopback(url: &str) -> bool {
-    let r = url.trim().strip_prefix("http://").or_else(|| url.trim().strip_prefix("https://")).unwrap_or("");
-    r.starts_with("localhost") || r.starts_with("127.") || r.starts_with("[::1]")
-}
-/// A machine invite whose address is loopback: the url is what `bp1:` holds before its last two fields (peer, secret).
-pub fn loopback_invite(invite: &str) -> bool {
-    invite.strip_prefix("bp1:").and_then(|r| r.rsplitn(3, ':').nth(2)).map_or(false, loopback)
-}
 fn row_tone(label: &str, note: &str, tone: &str) -> Value { let mut r = row(label, note, vec![]); r["tone"] = json!(tone); r }
 
 fn tailscale_serve_401_rows(info: &Value) -> Vec<Value> {

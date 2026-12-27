@@ -27,6 +27,7 @@ impl Rule {
         Some(if at < half { half - at } else { self.period_ms - at })
     }
     /// GNOME's own, from `gsettings list-recursively org.gnome.desktop.interface`: `cursor-blink`, `cursor-blink-time` (ms), `cursor-blink-timeout` (s).
+    #[cfg(any(target_os = "linux", test))]
     fn gnome(listing: &str) -> Self {
         let get = |key: &str| listing.lines().find_map(|l| { let mut w = l.split_whitespace().skip(1); (w.next() == Some(key)).then(|| w.last().unwrap_or("")) });
         let num = |key: &str| get(key).and_then(|v| v.parse::<u64>().ok());
@@ -132,7 +133,7 @@ mod tests {
                 window.update(cx, |_, _, cx| cx.observe_self(move |_, _| c.set(c.get() + 1)).detach()).unwrap();
                 let any: AnyWindowHandle = window.into();
                 // draws for `ms`: (frames the box asked for, draws that showed no caret)
-                let mut watch = async |ms: u64, cx: &mut AsyncApp| {
+                let watch = async |ms: u64, cx: &mut AsyncApp| {
                     let (t, n0, mut hidden) = (Instant::now(), n.get(), 0);
                     while t.elapsed() < Duration::from_millis(ms) {
                         any.update(cx, |_, w, cx| w.draw(cx).clear()).unwrap();

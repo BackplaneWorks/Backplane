@@ -89,6 +89,7 @@ pub fn start(hub: &Arc<Hub>) -> Arc<Importer> {
     let from = if crate::copy::on() { None } else { source(&hub.cfg.home) };
     start_auto(hub, from, std::env::var("BACKPLANE_IMPORT_AUTO").as_deref() == Ok("1"))
 }
+#[cfg(test)]
 pub fn start_from(hub: &Arc<Hub>, from: Option<PathBuf>) -> Arc<Importer> { start_auto(hub, from, false) }
 pub fn start_auto(hub: &Arc<Hub>, from: Option<PathBuf>, auto: bool) -> Arc<Importer> {
     let me = Arc::new_cyclic(|w| Importer { from, busy: Default::default(), me: w.clone(), throttle_ms: std::sync::atomic::AtomicU64::new(std::env::var("BACKPLANE_IMPORT_THROTTLE_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(0)) });

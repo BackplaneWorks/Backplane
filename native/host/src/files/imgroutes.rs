@@ -149,9 +149,6 @@ static MISSES: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<(S
 const MISS_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 fn missed(entry: &str, path: &str) -> bool { MISSES.lock().unwrap().get(&(entry.to_string(), path.to_string())).map_or(false, |t| t.elapsed() < MISS_FOR) }
 fn remember_miss(entry: &str, path: &str) { let mut m = MISSES.lock().unwrap(); if m.len() >= 1024 { m.retain(|_, t| t.elapsed() < MISS_FOR); if m.len() >= 1024 { m.clear() } } m.insert((entry.to_string(), path.to_string()), std::time::Instant::now()); }
-pub fn retain_line(home: &std::path::Path, line: &str) {
-    retain_line_with_roots(home, &[], line);
-}
 pub fn retain_line_with_roots(home: &std::path::Path, roots: &[std::path::PathBuf], line: &str) {
     if line.contains("\"MessagePosted\"") && line.contains("assistant") {
         let Ok(v) = serde_json::from_str::<Value>(line) else { return };

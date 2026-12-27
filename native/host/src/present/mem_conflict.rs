@@ -12,12 +12,6 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
-/// Complete exported list of memory-conflict picker catalog keys (dot-spelled, zero underscores).
-pub const ALL_MEM_CONFLICT_LABEL_KEYS: &[&str] = &[
-    "memory.conflict.prompt",
-    "memory.conflict.prompt.many",
-    "memory.conflict.keep",
-];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ConflictMachineRef {

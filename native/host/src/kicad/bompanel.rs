@@ -24,8 +24,6 @@ const MAX_SHEETS: usize = 64;
 const MAX_LINES: usize = 400;
 
 fn fab_of_str(p: &bom::Part) -> &str { p.fields.iter().find(|f| f.k.eq_ignore_ascii_case("lcsc")).map(|f| f.v.as_str()).unwrap_or("") }
-/// The fab's part number of a part: its `LCSC` field.
-pub fn fab_of(p: &bom::Part) -> String { fab_of_str(p).to_string() }
 
 /// The published lines of a set of parts: bom::group's lines in its order, each with the fab number its parts share (the first part's).
 pub fn lines(ps: &[bom::Part]) -> Vec<Value> {
@@ -172,11 +170,6 @@ async fn live_read(pro: &str) -> LiveRead {
     let mut seen = HashSet::new();
     let ps: Vec<bom::Part> = items.iter().filter_map(part_of_item).filter(|p| p.inbom && seen.insert(p.reference.clone())).collect();
     if ps.is_empty() { LiveRead::None } else { LiveRead::Parts(ps) }
-}
-/// The parts the GUI KiCad holds for the project now (its open schematic, unsaved edits included); None when no GUI KiCad has the
-/// schematic open or it would not answer (busy: `refresh` keeps what it showed).
-pub async fn live_parts(pro: &str) -> Option<Vec<bom::Part>> {
-    match live_read(pro).await { LiveRead::Parts(ps) => Some(ps), _ => None }
 }
 
 /// A project's name for its symbols' instances: the `.kicad_pro`'s stem.

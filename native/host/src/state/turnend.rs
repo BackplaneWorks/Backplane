@@ -76,6 +76,7 @@ pub fn told_prune_with_due(st: &State, now: u64) -> (Vec<Value>, u64) {
     (ev, now)
 }
 
+#[cfg(test)]
 pub fn told_prune(st: &State, now: u64) -> Vec<Value> {
     told_prune_with_due(st, now).0
 }
@@ -148,11 +149,11 @@ fn notify_on(st: &State, name: &str) -> bool {
     match st.get(&format!("notify.{name}"), "").as_str() { "on" => true, "off" => false, _ => dflt }
 }
 /// Alert.get/parse: the record `kind \t key \t settled \t stamp \t text`
-struct Rec<'a> { kind: &'a str, key: &'a str, settled: &'a str, text: &'a str }
+struct Rec<'a> { key: &'a str, settled: &'a str, text: &'a str }
 fn parse(v: &str) -> Rec<'_> {
     let mut it = v.splitn(5, '\t');
-    let (kind, key, settled, _stamp) = (it.next().unwrap_or(""), it.next().unwrap_or(""), it.next().unwrap_or(""), it.next().unwrap_or(""));
-    Rec { kind, key, settled, text: it.next().unwrap_or("") }
+    let (_kind, key, settled, _stamp) = (it.next().unwrap_or(""), it.next().unwrap_or(""), it.next().unwrap_or(""), it.next().unwrap_or(""));
+    Rec { key, settled, text: it.next().unwrap_or("") }
 }
 fn lines(text: &str) -> Vec<&str> { text.split('\n').filter(|l| !l.is_empty()).collect() }
 fn rows(st: &State, th: &str) -> usize {
@@ -226,11 +227,6 @@ pub fn ask_say(tool: &str, detail: &str) -> String {
     let plain = tool.starts_with("order_ask") || tool == "order_quote" || tool == "checks_ok" || matches!(tool, "git_install" | "snapshot_restore" | "mass_delete");
     if plain || tool.is_empty() { detail.to_string() } else { format!("{tool} {detail}") }
 }
-/// Alerts.asks: the alert record of every ask the step opens (kind "ask", or the quiet record when the person turned the needs alerts off).
-/// `post` is the state after the step's changes so far, `seq` the changes applied after them (Alert.seq(post)). Triage.managed reads false until mail lands.
-pub fn alert_asks(post: &State, seq: u64, list: &[Value]) -> Vec<Value> {
-    alert_asks_iter(post, seq, list.iter())
-}
 pub fn alert_asks_iter<'a>(post: &State, seq: u64, list: impl IntoIterator<Item = &'a Value>) -> Vec<Value> {
     let mut out = vec![];
     for c in list {
@@ -262,10 +258,6 @@ pub fn told_ctx(pre: &State, batch: &[Value], extra_threads: &[String]) -> ToldC
         items.insert(th, (title, reply, bot));
     }
     ToldCtx { seq: pre.seq, items }
-}
-/// Told.alerts: a mark for every record in the list that alerts (a kind), numbered by its place in the list
-pub fn told_marks(ctx: &ToldCtx, list: &[Value]) -> Vec<Value> {
-    told_marks_iter(ctx, list.iter())
 }
 pub fn told_marks_iter<'a>(ctx: &ToldCtx, list: impl IntoIterator<Item = &'a Value>) -> Vec<Value> {
     let mut out = vec![];
@@ -300,13 +292,6 @@ pub fn ended_events_from(post: &State, pre_running: &[(String, bool)], pre_due: 
         out.extend(policy_end(post, seq, now, th, state));
     }
     out
-}
-/// the same from the state before the batch and after it (the probe's form)
-pub fn ended_events(pre: &State, post: &State, seq: u64, now: u64, batch: &[Value]) -> Vec<Value> {
-    let ths: Vec<String> = ended_threads(batch).into_iter().map(String::from).collect();
-    let run: Vec<(String, bool)> = ths.iter().map(|t| (t.clone(), was_running(pre, t))).collect();
-    let due: Vec<(String, bool)> = ths.iter().map(|t| (t.clone(), sum_due(pre, t, now))).collect();
-    ended_events_from(post, &run, &due, seq, now, batch)
 }
 /// the threads with a marked end in the batch, in order
 pub fn ended_threads(batch: &[Value]) -> Vec<&str> { batch.iter().filter(|c| is_end(c)).map(|c| gstr(c, "thread", "")).filter(|t| !t.is_empty()).collect() }

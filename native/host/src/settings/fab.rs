@@ -71,6 +71,7 @@ fn scs_validation(path: &str, o: &Value, root: Option<&Path>) -> String {
 }
 fn bad_part(path: &str, why: &str) -> Value { json!({"name":path,"kind":"","path":path,"validation":format!("{path}: {why}")}) }
 /// Order.parts: a fab file's part, none for one marked "order": false; a file that is not an object is a part with its problem.
+#[cfg(test)]
 pub fn parts(files: &[(String, String)]) -> Vec<Value> { parts_in(files, None) }
 /// The same, with the project folder to check a SendCutSend part's files against its fab file.
 pub fn parts_in(files: &[(String, String)], root: Option<&Path>) -> Vec<Value> {

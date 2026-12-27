@@ -269,7 +269,6 @@ fn described(cli: &Path, manifest: Value) -> Option<ipc::Env> {
         cli: cli.to_string_lossy().into_owned(),
         root,
         version: version.into(),
-        api,
         caps: kserve::caps_safe(&caps, api),
         status: status.into(),
         why: String::new(),

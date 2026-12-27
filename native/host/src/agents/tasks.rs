@@ -3,7 +3,7 @@
 //! The end is noticed by a once-a-second look at the log (`watch`), which is also Task.repair after a restart: a finished task not yet delivered is delivered then.
 use super::{hub_id, lines::s, mcp::fail, now_s, rules, Agents};
 use serde_json::{json, Value};
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 /// Task.max_depth
 pub const MAX_DEPTH: u64 = 3;

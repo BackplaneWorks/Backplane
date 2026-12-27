@@ -36,6 +36,7 @@ pub fn resolve<'a>(id: &str, thread: impl Fn(&str) -> Option<T<'a>>, project: im
 pub fn refusal(id: &Value) -> Value { json!({"t":"reply","id":id,"ok":false,"error":NO_FOLDER}) }
 
 /// Hub.folder.job: the job runs only with a resolved folder; with None it is not scheduled and the reply is the refusal.
+#[cfg(test)]
 pub fn job<R>(at: Option<String>, id: &Value, run: impl FnOnce(String) -> R) -> Result<R, Value> { match at { Some(root) => Ok(run(root)), None => Err(refusal(id)) } }
 
 /// Hub.folder.path: a path given to a folder job stays beneath the resolved root: relative and safe, or absolute under the root.

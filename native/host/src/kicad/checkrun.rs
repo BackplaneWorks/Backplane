@@ -762,7 +762,7 @@ async fn run(hub: &Arc<Hub>, pro: &str, f: &project::Files, s: &'static str, rev
 
 /// One run in the open editor (kicad/edchecks.rs): its outcome and whether it is of unsaved edits; None to run kicad-cli instead
 /// (no editor that checks itself, or it could not take the run now).
-async fn run_editor(hub: &Arc<Hub>, pro: &str, f: &project::Files, s: &str, cancel: &tokio::sync::Notify, full: bool) -> Option<(Outcome, bool)> {
+async fn run_editor(_hub: &Arc<Hub>, pro: &str, f: &project::Files, s: &str, cancel: &tokio::sync::Notify, full: bool) -> Option<(Outcome, bool)> {
     let route = super::edchecks::ready(pro).await?;
     // ERC in KiCad only where its schematic editor is open: without one, RunChecks{FK_SCH} answers AS_UNHANDLED (lane B, bp.13 batch 4),
     // so kicad-cli runs it on the saved files; asked here, with no round trip.
@@ -1125,10 +1125,10 @@ fn lib_free_config(hub: &Hub, version: &str) -> PathBuf {
 /// in bpkicad.slice, MemoryMax 50%, so a runaway run is stopped alone and the hub's scope is never the one picked), then `nice -n 15`;
 /// below-normal priority on Windows. Its folder is the root: every path is absolute.
 pub(crate) fn low_priority(argv: &[String]) -> tokio::process::Command {
-    #[cfg(unix)] let mut c = {
+    #[cfg(target_os = "linux")] let mut c = {
         // only where the hub's probe found scopes usable (memscope.rs), with only the properties this systemd takes
         let sr = crate::scopeprobe::program();
-        let scope = cfg!(target_os = "linux") && std::env::var_os("BACKPLANE_CHECKS_NO_SCOPE").is_none() && !NO_SCOPE.load(std::sync::atomic::Ordering::Relaxed) && crate::memscope::usable() && (Path::new(&sr).is_file() || on_path(&sr))
+        let scope = std::env::var_os("BACKPLANE_CHECKS_NO_SCOPE").is_none() && !NO_SCOPE.load(std::sync::atomic::Ordering::Relaxed) && crate::memscope::usable() && (Path::new(&sr).is_file() || on_path(&sr))
             && std::env::var_os("XDG_RUNTIME_DIR").map_or(false, |d| Path::new(&d).join("bus").exists());
         let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, if scope { sr.as_str() } else { "nice" });
         if scope {
@@ -1137,6 +1137,10 @@ pub(crate) fn low_priority(argv: &[String]) -> tokio::process::Command {
             for p in ["MemoryMax=50%", "ManagedOOMPreference=none"] { if crate::memscope::takes(p) { c.args(["-p", p]); } }
             c.args(["--", "nice"]);
         }
+        c.arg("-n").arg("15").args(argv); c
+    };
+    #[cfg(all(unix, not(target_os = "linux")))] let mut c = {
+        let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, "nice");
         c.arg("-n").arg("15").args(argv); c
     };
     #[cfg(windows)] let mut c = { const BELOW_NORMAL: u32 = 0x0000_4000; let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, &argv[0]); c.args(&argv[1..]); c.creation_flags(crate::plat::proc::NO_WINDOW | BELOW_NORMAL); c };
@@ -1304,6 +1308,7 @@ fn other_cli() -> bool {
 }
 /// systemd would not make a scope here once: every run after goes without one.
 static NO_SCOPE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(target_os = "linux")]
 fn on_path(c: &str) -> bool { std::env::var_os("PATH").map_or(false, |p| std::env::split_paths(&p).any(|d| d.join(c).is_file())) }
 /// The kicad-cli runs this hub has going (their PIDs).
 static OURS: OnceLock<Mutex<Vec<u32>>> = OnceLock::new();

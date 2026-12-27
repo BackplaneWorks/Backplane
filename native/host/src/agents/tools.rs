@@ -33,7 +33,7 @@ impl ListRow {
     }
 }
 
-pub(crate) struct ThreadsJsonSnap {
+pub(super) struct ThreadsJsonSnap {
     parent_hits: Vec<(usize, String)>,
     asks_flags: crate::state::FastMap<String, u8>,
     bg_map: crate::state::FastMap<String, String>,
@@ -45,7 +45,7 @@ const ASK_FLAG_INPUT: u8 = 2;
 
 /// Lock-hold phase of `threads_json`: extracts sparse parent overrides and tiny `asks`/`bg`/`watch`
 /// maps in a single pass over `rows`, avoiding per-row snapshot Vec allocations and 14k sparse map probes under `agents.world`.
-pub(crate) fn threads_json_lock_snap(w: &super::world::World, rows: &mut [ListRow]) -> ThreadsJsonSnap {
+pub(super) fn threads_json_lock_snap(w: &super::world::World, rows: &mut [ListRow]) -> ThreadsJsonSnap {
     let mut asks_flags: crate::state::FastMap<String, u8> = Default::default();
     for a in w.asks.values() {
         let bit = if a.kind == "approval" {
@@ -113,7 +113,7 @@ pub(crate) fn threads_json_lock_snap(w: &super::world::World, rows: &mut [ListRo
     ThreadsJsonSnap { parent_hits, asks_flags, bg_map, watch_map }
 }
 
-pub(crate) fn finalize_threads_json(rows: Vec<ListRow>, mut snap: ThreadsJsonSnap) -> Vec<Value> {
+pub(super) fn finalize_threads_json(rows: Vec<ListRow>, mut snap: ThreadsJsonSnap) -> Vec<Value> {
     let mut out = Vec::with_capacity(rows.len());
     let mut pi = 0usize;
     let has_asks = !snap.asks_flags.is_empty();
@@ -198,27 +198,6 @@ impl Agents {
 
     async fn same_project(&self, a: &str, b: &str) -> bool { if crate::net::far::is(a) { return true } /* a thread of another of the owner's machines (net/rpc.rs vouched for the link) */ if let Some(m) = self.mailroom() { if let Some(v) = m.reach(a, b).await { return v } } let w = self.world().await; match (w.threads.get(a), w.threads.get(b)) { (Some(x), Some(y)) => !y.deleted && x.project == y.project, _ => false } }
 
-    /// Mcp.phase: approval > input > by the turn (tasks and owned work are not ported).
-    /// Uses in-memory `bg_nonempty`/`watch_nonempty` secondary indexes — zero DiskMap I/O under `agents.world`.
-    async fn phase(&self, th: &str, turn: &str, pending: u64) -> &'static str {
-        let (has_approval, has_input, bg_raw, watch_raw) = {
-            let w = self.world().await;
-            let mut app = false;
-            let mut inp = false;
-            for a in w.asks.values() {
-                if a.thread == th {
-                    if a.kind == "approval" { app = true; }
-                    else if matches!(a.kind.as_str(), "input" | "plan" | "browser") { inp = true; }
-                }
-            }
-            (app, inp, w.bg_nonempty.get(th).cloned(), w.watch_nonempty.get(th).cloned())
-        };
-        if pending > 0 || has_approval { return "approval" }
-        if has_input { return "input" }
-        let busy = bg_raw.as_deref().map_or(0, |s| super::bg::lines(s).len())
-            + watch_raw.as_deref().map_or(0, |s| super::bg::lines(s).into_iter().filter(|l| super::bg::doing(l).strip_prefix(super::bg::ENDED).map_or(true, |x| x == "unknown")).count());
-        match turn { "running" => "working", "failed" => "failed", _ if busy > 0 => "monitoring", "completed" => "complete", "interrupted" => "stopped", _ => "idle" }
-    }
     /// Mcp.thread_json.w (without `parent`: the JS binary the fixtures come from does not write it).
     /// Snapshots all in-memory fields in ONE `agents.world` lock acquisition (zero DiskMap I/O under lock).
     pub(super) async fn thread_json(&self, id: &str) -> Option<Value> {
@@ -461,7 +440,6 @@ impl Agents {
                     entry[field] = json!(best);
                 }
                 truncated = true;
-                used = entry.to_string().len() + 1;
                 kept.push(entry);
                 break;
             }

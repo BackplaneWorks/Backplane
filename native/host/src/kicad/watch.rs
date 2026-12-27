@@ -519,6 +519,7 @@ impl Plots {
         self.st.lock().unwrap().sheet_sent.retain(|(c, tile), _| *c != client || present.contains(tile));
     }
     /// The keys of the sources this client's watch set holds now (tests, and the hub's accounting).
+    #[cfg(test)]
     pub fn watched_keys(&self, client: u64) -> Vec<String> { self.st.lock().unwrap().subs.get(&client).map(|v| v.iter().map(|s| s.key.clone()).collect()).unwrap_or_default() }
     pub fn stop(&self, client: u64) { self.drop_subs(client) }
     /// Whether this client's request says it puts equal parts at their places (`places: true`); each watch says it anew.

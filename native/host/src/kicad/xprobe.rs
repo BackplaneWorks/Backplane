@@ -630,21 +630,6 @@ pub fn sheet_names(b: &[u8], refs: &mut BTreeSet<String>, nets: &mut BTreeSet<St
         Vec::new()
     }
 }
-/// The project's names: its board's and every sheet's (at most 64 sheets).
-pub fn project_names(pcb: &str, sch: &str) -> (Vec<String>, Vec<String>) {
-    let (mut refs, mut nets) = (BTreeSet::new(), BTreeSet::new());
-    if !pcb.is_empty() { if let Ok(b) = std::fs::read(pcb) { board_names(&b, &mut refs, &mut nets); } }
-    let mut todo = if sch.is_empty() { vec![] } else { vec![std::path::PathBuf::from(sch)] };
-    let mut seen = BTreeSet::new();
-    while let Some(p) = todo.pop() {
-        if seen.len() >= 64 || !seen.insert(p.clone()) { continue }
-        let Ok(b) = std::fs::read(&p) else { continue };
-        let dir = p.parent().map(Path::to_path_buf).unwrap_or_default();
-        for s in sheet_names(&b, &mut refs, &mut nets) { if !s.contains("..") && !s.starts_with(['/', '\\']) && !crate::plat::fs::is_abs(&s) { todo.push(dir.join(s)); } }
-    }
-    let mut refs: Vec<String> = refs.into_iter().collect(); refs.sort_by(|a, b| super::bom::cmp_ref(a, b));
-    (refs, nets.into_iter().collect())
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct FileCacheKey {
@@ -1454,6 +1439,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn doc(kind: &'static str, scene: Value) -> BloodDoc { BloodDoc { kind, path: String::new(), sheet: "/".into(), scene } }
 
     /// main -> A and B, both ch.kicad_sch, whose U1 is U201 in A and U301 in B, and Power -> Filter.

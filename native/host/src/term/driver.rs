@@ -133,10 +133,6 @@ pub fn cef_url(s: &str) -> String {
     let Some((local, hostport)) = parse_host_port(auth) else { return String::new() };
     format!("{}{t}", if local || hostport { "http://" } else { "https://" })
 }
-/// Cef.toolbar.args: what the helper is asked for a toolbar command.
-pub fn toolbar_args(cmd: &str, o: &Value) -> Value {
-    toolbar_args_with_home(cmd, o, Some("https://www.google.com/"))
-}
 /// Toolbar arguments with the hub's configured start page (`Settings › Browser › Start page`, None for blank).
 pub fn toolbar_args_with_home(cmd: &str, o: &Value, home: Option<&str>) -> Value {
     match cmd {
@@ -171,8 +167,6 @@ impl Driver {
     fn wake(&self, bot: &str, text: String) { if let Some(w) = self.wake.lock().unwrap().clone() { w(bot, text) } }
     pub(crate) fn dir(&self, bot: &str) -> PathBuf { crate::bots::relocate::root(&self.hub.cfg.home).join(bot).join("tasks") }
     fn safe(bot: &str) -> bool { teach::part_ok(bot, false) }
-    /// A joining client's info: every bot with something to say.
-    pub async fn info(&self) -> Vec<(String, String)> { self.st.lock().await.teach.info() }
 
     /// Fold the log's new TaskSet/TaskDeleted lines (resuming from the `<home>/ckpt/term_tasks.json` checkpoint).
     /// Serialized by `sync_lock` so concurrent callers never launch duplicate full-log scans; reading is on a blocking
@@ -486,7 +480,7 @@ impl Driver {
     async fn task_rpc(&self, p: &Value) -> Result<Value, String> {
         let bot = s(p, "bot"); let slug = task::slug(s(p, "slug")); let now = now_s();
         match s(p, "op") {
-            "delete" => { let _ = self.hub.commit(&json!({"$":"TaskDeleted","bot":bot,"slug":slug,"at":now})).await; self.sync().await; let mut g = self.st.lock().await; if Self::safe(bot) && teach::part_ok(&slug, false) { let _ = std::fs::remove_file(self.dir(bot).join(format!("{slug}.json"))); } Ok(json!({})) }
+            "delete" => { let _ = self.hub.commit(&json!({"$":"TaskDeleted","bot":bot,"slug":slug,"at":now})).await; self.sync().await; let _g = self.st.lock().await; if Self::safe(bot) && teach::part_ok(&slug, false) { let _ = std::fs::remove_file(self.dir(bot).join(format!("{slug}.json"))); } Ok(json!({})) }
             "run" => {
                 let t = { self.sync().await; self.fold.lock().unwrap_or_else(|e| e.into_inner()).tasks.get(&(bot.to_string(), slug.clone())).cloned() };
                 if t.is_none() { return Err("no such task".into()) }

@@ -641,10 +641,12 @@ pub mod detect {
     /// The indicator's name for a process name, if it is a known capture app.
     pub fn app_of(name: &str) -> Option<&'static str> { APPS.iter().find(|(p, _)| *p == name).map(|(_, n)| *n) }
     /// `ffmpeg -f x11grab …` / `-f gdigrab` / avfoundation screen input is a recording too.
+    #[cfg(target_os = "linux")]
     pub fn grabbing(cmdline: &str) -> bool { cmdline.contains("x11grab") || cmdline.contains("gdigrab") || cmdline.contains("kmsgrab") }
 
     /// From `pw-dump`'s JSON: a PipeWire video source that is no camera (no device behind it) and is being read now. That is what a
     /// portal screen cast (GNOME, KDE, wlroots, Hyprland) makes while OBS, a browser or a meeting app takes the screen.
+    #[cfg(target_os = "linux")]
     pub fn screencast_in(pw_dump: &str) -> bool {
         let Ok(serde_json::Value::Array(objs)) = serde_json::from_str::<serde_json::Value>(pw_dump) else { return false };
         objs.iter().any(|o| {
@@ -673,7 +675,7 @@ pub mod detect {
             std::thread::Builder::new().name("pw-monitor".into()).spawn(read).ok()?;
             Some(Monitor { child: got.recv().ok()?, woke })
         }
-        #[cfg(test)] pub fn of_test(program: &str) -> Option<Monitor> { Self::of(program) }
+        #[cfg(all(test, unix))] pub fn of_test(program: &str) -> Option<Monitor> { Self::of(program) }
         pub fn woke(&self) -> async_channel::Receiver<()> { self.woke.clone() }
         pub fn live(&self) -> bool { !self.woke.is_closed() }
     }
@@ -805,7 +807,7 @@ impl crate::Backplane {
             if !share && !apps { let _ = weak.update(cx, |this, cx| { this.screens.streamer.watching = false; this.screens.streamer.seen = Seen::default(); this.streamer_apply(cx) }); return }
             if !share { monitor = None; looked = None; tried = None; }
             else if !monitor.as_ref().is_some_and(detect::Monitor::live) && tried.is_none_or(|t| t.elapsed() >= detect::AT_LEAST) { // before the look: what changes after it is said
-                tried = Some(std::time::Instant::now()); monitor = None; monitor = cx.background_executor().spawn(async { detect::Monitor::start() }).await;
+                tried = Some(std::time::Instant::now()); drop(monitor.take()); monitor = cx.background_executor().spawn(async { detect::Monitor::start() }).await;
             }
             let Ok(was) = weak.update(cx, |this, _| this.screens.streamer.seen.share) else { return };
             let casts = share && detect::due(woke, monitor.as_ref().is_some_and(detect::Monitor::live), was, looked.map(|t| t.elapsed()));

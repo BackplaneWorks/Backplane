@@ -756,9 +756,9 @@ impl Grid {
         self.block[(layer * self.ny + y) * self.nx + x] & ZONE_TRACK == 0
     }
 }
-/// Tests: how many cells were measured against a shape
+// Tests: how many cells were measured against a shape
 #[cfg(test)] thread_local! { static MEASURED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) } }
-/// Tests: (search with no estimate at all, then every search's steps and the cost of the way it found)
+// Tests: (search with no estimate at all, then every search's steps and the cost of the way it found)
 #[cfg(test)] thread_local! { static SEARCHED: std::cell::RefCell<(bool, Vec<(usize, Option<f32>)>)> = const { std::cell::RefCell::new((false, vec![])) } }
 /// The cheapest way found to each state so far, f32::MAX for none. Kept with the bits of f32::MAX turned round, so that "none" is all
 /// zeros: the memory comes zeroed, and the part of a window the search never reaches is never written, nor even mapped.

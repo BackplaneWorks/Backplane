@@ -405,7 +405,9 @@ mod tests {
         let mut got: Vec<Value> = vec![next(&mut r).await, next(&mut r).await, next(&mut r).await]; got.sort_by_key(|o| o["id"].as_i64());
         assert_eq!(got, vec![json!({"id":1,"ok":false,"error":CONN_CLOSED}), json!({"id":2,"ok":false,"error":CONN_CLOSED}), json!({"id":3,"ok":true})]);
     }
+    #[cfg(unix)]
     fn script(d: &str, body: &str) -> String { let p = format!("{d}/fake"); crate::plat::tmp::exe(&p, format!("#!/bin/sh\n{body}\n")); p }
+    #[cfg(unix)]
     fn tmp(name: &str) -> crate::plat::tmp::TempStr { crate::plat::tmp::short_dir_str(&format!("kipc-{name}")) }
 
     #[cfg(unix)]

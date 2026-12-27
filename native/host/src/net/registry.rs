@@ -88,6 +88,7 @@ pub fn remote_fingerprint(here: &str) -> u64 {
 }
 
 /// Monotonic generation bumped whenever the cached registry changes.
+#[cfg(test)]
 pub fn generation() -> u64 { GEN.load(std::sync::atomic::Ordering::Acquire) }
 /// The merged registry as the home last sent it (empty before the first sync).
 pub fn cached() -> Vec<RegProject> { (*slot().read().unwrap().0).clone() }
@@ -130,18 +131,7 @@ fn status_word(t: &crate::state::Thread, needs: bool) -> &'static str {
     }
 }
 
-/// A thread's status word, taking `&Thread` directly (no `st.threads.get` lookup).
-#[inline]
-pub fn status_of(st: &State, id: &str, t: &crate::state::Thread) -> &'static str {
-    status_word(t, t.pending > 0 || st.pebble.has_open_ask(id))
-}
 
-/// A thread's status word, as the sidebar sections classify it (lane J's `present::sections::status`; this is its stand-in until that lands:
-/// the same words). An open ask or a waiting permission is "needs".
-pub fn status(st: &State, id: &str) -> &'static str {
-    let Some(t) = st.threads.get(id) else { return "idle" };
-    status_of(st, id, t)
-}
 
 /// This machine's rows: `{machine, seen, projects:[{key,name,origin,id,folder}], threads:[{key,id,title,status,activity,pinned}]}`. Pure.
 /// `origin` and `rel` read a project's root: its origin, its folder in the repository (the key is `present::merged::local_keys`').

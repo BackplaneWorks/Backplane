@@ -127,6 +127,7 @@ impl History {
         if self.from.is_none() { self.from = Some(was); }
         Some(to)
     }
+    #[cfg(test)]
     pub fn can(&self, forward: bool) -> bool { self.here.is_some() && !(if forward { &self.forward } else { &self.back }).is_empty() }
 }
 

@@ -365,13 +365,6 @@ pub fn control(root: &str) -> Option<Control> {
     let m = sessions().lock().unwrap();
     m.get(&path_key(root)).filter(|s| s.pid != 0 && matches!(s.state.as_str(), "ready" | "unresponsive")).map(|s| Control { port: s.port, token: s.token.clone(), file: s.file.clone() })
 }
-/// The control channel of the window that has `path` open or whose root holds it (an MCP tool given only a file).
-pub fn control_for_path(path: &str) -> Option<Control> {
-    let m = sessions().lock().unwrap();
-    m.values().filter(|s| s.pid != 0 && matches!(s.state.as_str(), "ready" | "unresponsive"))
-        .filter(|s| same_path(&s.file, path) || path_under(path, &s.root)).max_by_key(|s| (same_path(&s.file, path), s.root.len()))
-        .map(|s| Control { port: s.port, token: s.token.clone(), file: s.file.clone() })
-}
 /// The folders the program keeps its control files and settings in, under the hub's home.
 pub fn control_dir(home: &Path) -> PathBuf { home.join("solidcraft").join("control") }
 pub fn settings_dir(home: &Path) -> PathBuf { home.join("solidcraft").join("settings") }
@@ -1737,10 +1730,6 @@ pub async fn unsaved_docs_checked(root: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-/// Convenience wrapper for callers that only need a list (prefer `unsaved_docs_checked` for write guards).
-pub async fn unsaved_docs(root: &str) -> Vec<String> {
-    unsaved_docs_checked(root).await.unwrap_or_default()
-}
 /// Update the sync status on a remote session and publish it to clients.
 pub async fn set_sync_state(hub: &Arc<Hub>, root: &str, mut sync: Value) {
     if sync["state"] == "synced" { crate::files::mirrorlist::Short::tell(super::remote::short(root), &mut sync) }

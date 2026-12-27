@@ -339,9 +339,6 @@ pub fn lock_for(root: &str, file: &str) -> String {
 /// A member's thread title: its name (its role) first, then the swarm's topic. In the sidebar's narrow row the topic, the same for every
 /// member, came first and the part that tells them apart was cut ("Review the amp · l…"). Older members keep the title they were made with.
 pub fn member_title(name: &str, topic: &str) -> String { format!("{name} · {topic}") }
-pub fn brief(topic: &str, room: &str, goal: &str, me: &str, role: &str, peers: &[String], joining: bool) -> String {
-    brief_for_tier(topic, room, goal, me, role, peers, joining, crate::agents::tier::ModelTier::Standard)
-}
 pub fn brief_for_tier(topic: &str, room: &str, goal: &str, me: &str, role: &str, peers: &[String], joining: bool, tier: crate::agents::tier::ModelTier) -> String {
     let n = peers.len() + 1;
     let peer_list = if peers.is_empty() { String::new() } else { format!(", with {}", peers.join(", ")) };

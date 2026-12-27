@@ -39,24 +39,6 @@ pub fn catalog_key(code: &str) -> String {
     code.replace('_', ".")
 }
 
-/// Complete exported list of fleet bar label keys for `en`/`es`/`ja` catalog parity tests.
-pub const ALL_FLEET_LABEL_KEYS: &[&str] = &[
-    "fleet.current",
-    "fleet.rolling",
-    "fleet.local.behind",
-    "fleet.draining",
-    "fleet.away.behind",
-    "fleet.probation",
-    "fleet.soak",
-    "fleet.standby.lagging",
-    "fleet.refused.log.too.new",
-    "fleet.refused.log.too.new.generic",
-    "fleet.machine.current",
-    "fleet.machine.older",
-    "fleet.machine.draining",
-    "fleet.machine.away",
-    "fleet.machine.unknown",
-];
 
 /// Typed placeholder arg matching `net::presence`'s `[{k, v, as?, currency?}]` wire shape.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -96,10 +78,6 @@ pub(crate) fn arg_time(k: &str, ms: u64) -> FleetArg {
     }
 }
 
-/// A moment that may be days away (a grant's end): `as: "datetime"`, unix ms. A client writes the day too (`as: "time"` is a clock time alone).
-pub(crate) fn arg_datetime(k: &str, ms: u64) -> FleetArg {
-    FleetArg { k: k.to_string(), v: json!(ms), as_kind: Some("datetime".to_string()), currency: None }
-}
 
 pub(crate) fn arg_money(k: &str, cents: Value, currency: impl Into<String>) -> FleetArg {
     FleetArg {

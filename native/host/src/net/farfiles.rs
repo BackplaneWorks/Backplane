@@ -418,6 +418,7 @@ pub async fn serve_blob_get(hub: &Arc<Hub>, p: &Value) -> (Value, Vec<u8>) {
 }
 
 /// The bytes another machine gave, written under `<home>/far-files/<link>/<thread>/<path>` (its folders made safe), returned as that path.
+#[cfg(test)]
 fn keep_copy(home: &std::path::Path, thread: &str, rel: &str, r: &Value) -> Result<String, String> {
     use base64::Engine;
     if !crate::files::fm::files_safe(rel) || rel.is_empty() { return Err("not a file of the project".into()) }

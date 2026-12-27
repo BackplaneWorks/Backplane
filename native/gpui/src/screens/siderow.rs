@@ -128,9 +128,6 @@ pub fn bar(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, Fi
         }))).into_any_element())
 }
 
-/// The height of the sidebar's fold row (the fold chevron, the search box, Add project), and of the folded strip's unfold row, so the chevron
-/// sits on the same spot folded and unfolded (0.14 style.css .side-fold / .side-strip).
-pub const FOLD_ROW: f32 = 34.;
 /// The sidebar's first row: the fold chevron, the machine switcher (machines.rs) and New; the folded strip's unfold row is as tall.
 pub const HOST_ROW: f32 = 36.;
 /// The project badges the folded strip shows: (raw project id, title, the project) in the sidebar's order.
@@ -154,11 +151,11 @@ pub fn pin_button_as(cx: &mut Context<Backplane>, light: bool, t: &Value, group:
 
 /// A row's status label (the hub's `label` and `tone`): a short word in its tone's colour, filled when it asks the person (Approve, Input,
 /// Sign in), outlined otherwise. Read at a glance where a 6 px dot was not. `None` for a row with nothing to say.
-pub struct Pill { text: String, token: &'static str, filled: bool, light: bool }
+pub struct Pill { text: String, token: &'static str, light: bool }
 pub fn pill(light: bool, t: &Value) -> Option<Pill> {
     let text = string(t, "label"); if text.is_empty() { return None }
     let token = pill_token(t["tone"].as_str().unwrap_or(""));
-    Some(Pill { filled: t["word"] == "needs", text, token, light })
+    Some(Pill { text, token, light })
 }
 /// The lines an Inbox row has under its title and its label line: the hub's `detail` (what it asks, the step it is on, what it did) and `next`
 /// (the decision it leaves the person). Present/home.rs writes them; a row with neither is the two lines it was.
@@ -167,8 +164,6 @@ pub fn inbox_extra(t: &Value) -> usize {
 }
 /// An Inbox row's height at scale 1: title and label line with room above and below (42), and 16 for each line of `inbox_extra`.
 pub fn inbox_height(t: &Value) -> f32 { 42. + 16. * inbox_extra(t) as f32 }
-/// How the hub's `checks` word reads on a row: its mark and colour token ("passed": a tick in the ok colour, "failed": a cross in the bad one).
-pub fn checks_mark(word: &str) -> Option<(&'static str, &'static str)> { match word { "passed" => Some(("\u{2713}", "ok")), "failed" => Some(("\u{d7}", "bad")), _ => None } }
 /// What a row's label line says after its project: the pull requests and commits it names (`refs`), each opening its link
 /// in the browser when it has one (a press on one does not select the row).
 pub fn inbox_facts(light: bool, t: &Value, id: &str) -> Vec<AnyElement> {
@@ -355,6 +350,7 @@ pub fn settle_value(t: &Value) -> String { settle_value_str(t).to_string() }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowAction { Wake, Snooze, Settle, Pin, Unpin }
 
+#[cfg(test)]
 impl RowAction {
     /// Icon name in `art::icon` for this action.
     pub fn icon(self) -> &'static str {

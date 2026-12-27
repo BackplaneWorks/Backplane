@@ -583,7 +583,7 @@ pub fn bar(cx: &mut Context<Backplane>, light: bool, diff: &Value) -> AnyElement
 }
 
 /// What the rows are drawn with: the frame's copy of what the person points at, and the page's comments by id.
-struct Draw<'a> { light: bool, split: bool, scope: String, u: Ui, comments: &'a [Value], confirm: &'a Value }
+struct Draw<'a> { light: bool, split: bool, u: Ui, comments: &'a [Value], confirm: &'a Value }
 impl<'a> Draw<'a> {
     fn c(&self, n: &str) -> Rgba { theme::color(self.light, n) }
     fn comment(&self, id: &str) -> Option<&'a Value> { self.comments.iter().find(|c| c["id"] == id) }
@@ -838,7 +838,7 @@ fn file_head(cx: &mut Context<Backplane>, reg: &Reg, d: &Draw, f: &File) -> AnyE
 /// The page's files and lines. `budget`: the rows this frame may still draw (viewer.rs MAX_ROWS); false when it ran out.
 pub fn lines(cx: &mut Context<Backplane>, reg: &Reg, light: bool, diff: &Value, budget: &mut usize) -> AnyElement {
     let none = vec![];
-    let d = Draw { light, split: wraps(diff), scope: st(diff, "scope"), u: UI.with(|u| u.borrow().clone()), comments: diff["comments"].as_array().unwrap_or(&none), confirm: &diff["confirm"] };
+    let d = Draw { light, split: wraps(diff), u: UI.with(|u| u.borrow().clone()), comments: diff["comments"].as_array().unwrap_or(&none), confirm: &diff["confirm"] };
     let all = std::rc::Rc::new(files(diff));
     let (parts, view, z) = SEEN.with(|s| {
         let mut s = s.borrow_mut();

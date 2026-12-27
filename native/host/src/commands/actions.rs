@@ -297,6 +297,7 @@ pub fn act(req: &Req) -> Option<ActOut> {
 }
 
 /// Merge a patch into a session (the presenter's job; here for the tests).
+#[cfg(test)]
 pub fn merge(session: &Value, patch: &Value) -> Value {
     let mut s = session.clone();
     if let Some(r) = patch.get("rid") { s["rid"] = r.clone() }

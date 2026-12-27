@@ -18,7 +18,6 @@ use super::super::sexpr::{self, Sx};
 use super::{json, Call, Value, B};
 use serde_json::Map;
 
-pub const VERB: &str = "stackup";
 /// KiCad's own finish names (the ones a .gbrjob carries); anything else is stored as written but no fab reads it.
 pub const FINISHES: &[&str] = &["None", "ENIG", "ENEPIG", "HAL SnPb", "HAL lead-free", "Hard gold", "Immersion tin", "Immersion nickel", "Immersion silver", "Immersion gold", "HT_OSP", "OSP", "User defined"];
 pub const EDGE_CONNECTORS: &[&str] = &["none", "yes", "bevelled"];
@@ -685,35 +684,6 @@ pub fn run_file(path: &str, args: &[&Value]) -> Result<(Vec<Value>, bool), Strin
     Ok((out, true))
 }
 
-/// The op's own documentation, for `describe` and for errors: every key, its values and an example of each form.
-pub fn doc() -> Value {
-    json!({
-        "op": VERB, "on": "board", "summary": "Read or set the board's physical stackup (Board Setup > Physical Stackup): copper count and thicknesses, dielectric type/thickness/material/epsilon_r/loss_tangent, solder mask, finish, impedance control. Lengths in mm.",
-        "forms": {
-            "\"get\"": "the stackup as rows, top to bottom (read only)",
-            "\"presets\"": "the fab builds known here (read only, no board needed)",
-            "{...}": "a change: any of the keys below, applied in this order: preset, copper_layers, dielectrics, copper, layers, finish and flags, thickness",
-        },
-        "keys": {
-            "preset": {"type": "string", "values": PRESETS.iter().map(|p| p.name).collect::<Vec<_>>(), "does": "a fab's whole build (sets the copper count too); the board's colours, finish and edge settings stay"},
-            "copper_layers": {"type": "integer", "values": "2, 4, 6 ... 32", "does": "changes the number of copper layers; refused while a layer that would go still has items"},
-            "thickness": {"type": "mm", "does": "the finished board thickness: reached by resizing the cores (ignored as a target when the dielectrics are given, where it must match their sum)"},
-            "outer_copper": {"type": "mm | \"1oz\"", "does": "F.Cu and B.Cu"}, "inner_copper": {"type": "mm | \"0.5oz\"", "does": "every inner copper layer"},
-            "copper": {"type": "[mm | oz, ...]", "does": "every copper layer, top to bottom"},
-            "dielectrics": {"type": "[{type, thickness, material, epsilon_r, loss_tangent, locked?, color?, sublayers?}, ...]", "does": "every dielectric between copper, top to bottom (one fewer than copper layers)", "type_values": DIELECTRIC_TYPES},
-            "layers": {"type": "{name: {...}}", "does": "single layers by name (\"dielectric 1\", \"F.Cu\", \"In1.Cu\", \"F.Mask\", \"F.SilkS\" ...) with the keys of their kind"},
-            "mask": {"type": "{thickness, material, epsilon_r, loss_tangent, color}", "does": "both solder masks"}, "silk": {"type": "{material, color}", "does": "both silkscreens"},
-            "finish": {"type": "string", "values": FINISHES}, "impedance_controlled": {"type": "boolean"}, "edge_connector": {"type": "string", "values": EDGE_CONNECTORS}, "edge_plating": {"type": "boolean"},
-        },
-        "examples": [
-            {"stackup": "get"},
-            {"stackup": {"preset": "JLC04161H-7628", "finish": "ENIG", "impedance_controlled": true}},
-            {"stackup": {"copper_layers": 4, "thickness": 1.6, "outer_copper": "1oz", "inner_copper": "0.5oz"}},
-            {"stackup": {"layers": {"dielectric 1": {"type": "prepreg", "thickness": 0.0994, "material": "3313", "epsilon_r": 4.1}}}},
-        ],
-        "notes": ["Sent with other ops it is written through KiCad (UpdateBoardStackup) where the runtime has that; sent alone it also works on a KiCad without it, by the saved board file.", PRESET_NOTE],
-    })
-}
 
 #[cfg(test)]
 mod tests {

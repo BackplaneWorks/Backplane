@@ -405,7 +405,7 @@ pub(crate) async fn resolve(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
             }
             let mut direct_rels: Vec<String> = Vec::new();
             let mut bfs_rels: Vec<String> = Vec::new();
-            let mut push_unique = |list: &mut Vec<String>, val: String| {
+            let push_unique = |list: &mut Vec<String>, val: String| {
                 if !val.is_empty() && !list.iter().any(|x| x == &val) { list.push(val); }
             };
             let decoded_opt = if abs_input.contains('%') {

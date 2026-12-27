@@ -25,7 +25,7 @@ fn nonce(gen: &str) -> String { if gen.is_empty() { std::time::SystemTime::now()
 pub fn ask_shape(request_line: &str) -> Value { json!({"type":"bp.ask","request":request_line}) }
 
 pub struct MuseDriver { turn: msp::MspTurn, st: msp::Msp, runtime: String }
-impl MuseDriver { pub fn new() -> MuseDriver { MuseDriver { turn: msp::MspTurn::default(), st: msp::Msp::new(), runtime: String::new() } } pub fn done(&self) -> bool { self.st.done } }
+impl MuseDriver { pub fn new() -> MuseDriver { MuseDriver { turn: msp::MspTurn::default(), st: msp::Msp::new(), runtime: String::new() } } }
 impl Driver for MuseDriver {
     fn prepare(&mut self, a: &TurnIn) -> Result<(), String> {
         if let Some(path) = crate::mcpx::project::ambient_conflict(&a.cwd, "muse", false) {
@@ -63,14 +63,7 @@ impl Driver for MuseDriver {
 }
 pub fn driver(provider: &str) -> Option<Made> { if provider == "muse" { Some(Made { cli: "muse", driver: Box::new(MuseDriver::new()) }) } else { None } }
 
-// ---- model/list (Muse.probe.sh, Muse.catalog, Models.muse, About.muse): what the Settings job reads ----
-pub fn probe_sh() -> String {
-    use super::opencode::TMO;
-    format!("{TMO}command -v muse >/dev/null && printf '%s\\n' \
-'{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{\"clientInfo\":{{\"name\":\"backplane\",\"version\":\"1\"}}}}}}' \
-'{{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{{}}}}' \
-'{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"model/list\",\"params\":{{}}}}' | tmo 15 muse serve --no-session-log 2>/dev/null")
-}
+// ---- model/list (Muse.catalog, Models.muse, About.muse): what the Settings job reads ----
 /// The models in the answer to request 2 among the lines Muse wrote.
 pub fn catalog(out: &str) -> Vec<Value> {
     for l in out.lines() { if let Ok(o) = serde_json::from_str::<Value>(l.trim()) { if o.get("id").map(|i| i.to_string()) == Some("2".into()) { return o["result"]["models"].as_array().cloned().unwrap_or_default() } } }

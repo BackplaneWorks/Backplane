@@ -6,7 +6,7 @@
 //! A failed commit after an append leaves a body whose retry appends it again; recovery and the box (by id) make that harmless.
 //! Errors say what kind of failure it was, never which conversation: a conversation id is an address.
 use super::{body_line, body_parse, pct, Body, Conv, Hdr};
-use std::{fs::OpenOptions, io::{BufRead, Read, Seek, SeekFrom, Write}, path::{Path, PathBuf}}; use crate::plat::fs::{MetadataExt, OpenOptionsExt};
+use std::{fs::OpenOptions, io::{Read, Seek, SeekFrom, Write}, path::{Path, PathBuf}}; use crate::plat::fs::{MetadataExt, OpenOptionsExt};
 
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum StoreError { Io, Link, NotRegular, Hardlink, Malformed }

@@ -14,7 +14,6 @@ use std::{collections::HashMap, path::{Path, PathBuf}, sync::Arc, time::Duration
 
 actions!(improvements, [Toggle]);
 
-pub fn bind(cx: &mut App) { cx.bind_keys(bindings()); }
 pub fn bindings() -> Vec<KeyBinding> {
     vec![KeyBinding::new("ctrl-alt-i", Toggle, crate::keys::APP_SHORTCUT), KeyBinding::new("enter", super::composer::Newline, Some("ImpInput")), KeyBinding::new("ctrl-enter", super::composer::Go, Some("ImpInput"))]
 }
@@ -182,7 +181,6 @@ fn close(this: &mut Backplane, cx: &mut Context<Backplane>) {
     if this.screens.imp.rec.is_some() { return }   // a recording ends with its own Stop or Cancel
     let _ = save_now(this); this.screens.imp.open = false; this.screens.imp.hidden = false; cx.notify();
 }
-pub fn is_open(this: &Backplane) -> bool { this.screens.imp.open }
 /// Esc: close the panel if it is the thing on top.
 pub fn escape(this: &mut Backplane, cx: &mut Context<Backplane>) -> bool { if this.screens.imp.open && this.screens.imp.rec.is_none() { close(this, cx); true } else { false } }
 

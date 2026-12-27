@@ -7,8 +7,6 @@ use serde_json::{json, Map, Value};
 pub const EVENT: &str = "ProjectStateSet";
 /// In the order the index lists them. A project nobody set is `active`.
 pub const DISPOSITIONS: [&str; 5] = ["priority", "active", "snoozed", "settled", "archived"];
-/// The fields a person or a bot sets (`project_state_set`), and the one the hub also writes itself.
-pub const MANUAL: [&str; 3] = ["disposition", "next_action", "goal"];
 pub const LAST_STATE: &str = "last_state";
 /// The most characters a field keeps.
 pub const TEXT_MAX: usize = 240;

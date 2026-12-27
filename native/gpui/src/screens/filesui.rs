@@ -191,11 +191,6 @@ pub fn listing(base: Vec<FileRow>, kids: &HashMap<String, Vec<FileRow>>, open: &
     let mut out = (vec![], vec![]); add(&mut out, &base, 0, kids, open); out
 }
 
-/// The rows a filter keeps, as indexes into `rows`: a case-insensitive substring of the name; an empty filter keeps all.
-pub fn visible(rows: &[FileRow], q: &str) -> Vec<usize> {
-    let q = q.trim().to_lowercase();
-    rows.iter().enumerate().filter(|(_, r)| q.is_empty() || r.label.to_lowercase().contains(&q)).map(|(i, _)| i).collect()
-}
 /// The selection after a navigation key over `len` rows: up/down move by one (down from nothing takes the first), home/end the ends,
 /// pageup/pagedown ten. Always inside the list; None for an empty one.
 pub fn step(sel: Option<usize>, len: usize, key: &str) -> Option<usize> {
@@ -253,6 +248,7 @@ pub fn win_name_error(n: &str) -> Option<String> {
 fn plain_part(n: &str) -> bool { !n.is_empty() && n != "." && n != ".." && !n.starts_with('.') && !n.contains(['/', '\\', '\0', '\n', '\t', '\r']) && n.len() <= 255 }
 /// A name a new file or folder may have here: the hub's `plain_name` rule (one visible component)
 /// plus Windows / Git for Windows filename compatibility.
+#[cfg(test)]
 pub fn valid_name(n: &str) -> bool {
     plain_part(n) && win_name_error(n).is_none()
 }
@@ -266,8 +262,6 @@ pub fn glyph(kind: &str) -> (&'static str, &'static str) {
     match kind { "folder" => ("folder", "ok"), "board" => ("circuit-board", "accent"), "schematic" => ("cpu", "accent"), "3d" | "mech" | "cad" => ("box", "accent"),
         "image" => ("image", "text"), "pdf" | "text" => ("file-text", "text"), _ => ("file", "dim") }
 }
-/// The context menu of a row: (id, label).
-pub fn menu_items(r: &FileRow) -> Vec<(&'static str, &'static str)> { menu_items_on(r, false).into_iter().filter(|x| x.0 != "sep").map(|x| (x.0, x.1)).collect() }
 /// The context menu on a linked machine's project (`far`): Reveal and Open with the default app act on this computer's files only, so they are left out.
 /// The row menu, grouped as the Web's (web/src/viewers/files-model.ts `menuFor`): open; this machine's file manager, default app and
 /// download; the two paths; new, rename, duplicate; the Trash. `sep` separates groups; the third field is the key that does the same,

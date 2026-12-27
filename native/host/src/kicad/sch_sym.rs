@@ -135,6 +135,7 @@ impl Libs {
         Libs { project: project.map(Path::to_path_buf), tables, dirs, cache: RefCell::new(HashMap::new()) }
     }
     /// The installed folders only (for tests and `localsym`'s source).
+    #[cfg(test)]
     pub fn installed_only(dirs: &[PathBuf]) -> Libs { Libs { project: None, tables: vec![], dirs: dirs.to_vec(), cache: RefCell::new(HashMap::new()) } }
     fn installed_has(&self, lib: &str) -> bool { self.dirs.iter().any(|d| d.join(format!("{lib}.kicad_sym")).is_file() || d.join(format!("{lib}.kicad_symdir")).is_dir()) }
     /// The files that may hold lib:name, in KiCad's order: the project's table, the project folder, the installed folders.

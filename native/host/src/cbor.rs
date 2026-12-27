@@ -8,6 +8,7 @@ use std::sync::OnceLock;
 
 include!("wire_dict.rs");
 #[path = "../../view_keys.rs"]
+#[allow(dead_code)] // shared with native/gpui
 pub(crate) mod view_keys;
 pub(crate) fn encode_view(value: &Value) -> Vec<u8> {
     static EXT: OnceLock<HashMap<&'static str, u32>> = OnceLock::new();
@@ -97,6 +98,7 @@ pub fn decode(bytes: &[u8]) -> Result<Value> {
 }
 
 /// Use only for responses after the socket accepts the v2 view dictionary.
+#[cfg(test)]
 pub fn decode_view(bytes: &[u8]) -> Result<Value> {
     decode_with(bytes, view_keys::Dictionary::View)
 }

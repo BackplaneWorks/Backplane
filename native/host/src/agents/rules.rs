@@ -75,7 +75,7 @@ pub fn claude_env(
 }
 
 /// Claude.args then Hub.agent_args: effort, thinking, plugins and the MCP config follow.
-pub struct ArgsIn<'a> { pub model: &'a str, pub session: &'a str, pub runtime: &'a str, pub interaction: &'a str, pub prompt: &'a str, pub dirs: &'a [String], pub effort: &'a str, pub think: bool, pub plugins: &'a [String], pub mcp_url: &'a str, /** the --mcp-config JSON (mcpx gen::claude); empty: Backplane's own and pcbparts */ pub mcp_json: &'a str, /** tools Claude is told not to use */ pub disallowed: &'a [String], /** the speed dial's mode (agents/speed.rs): "fast" turns Claude Code's fast mode on */ pub speed: &'a str, /** ask Claude Code for the prompt_suggestion line after each turn (present/suggest.rs) */ pub suggest: bool }
+pub struct ArgsIn<'a> { pub model: &'a str, pub session: &'a str, pub runtime: &'a str, pub interaction: &'a str, pub prompt: &'a str, pub dirs: &'a [String], pub effort: &'a str, #[cfg_attr(not(test), allow(dead_code))] pub think: bool, pub plugins: &'a [String], pub mcp_url: &'a str, /** the --mcp-config JSON (mcpx gen::claude); empty: Backplane's own and pcbparts */ pub mcp_json: &'a str, /** tools Claude is told not to use */ pub disallowed: &'a [String], /** the speed dial's mode (agents/speed.rs): "fast" turns Claude Code's fast mode on */ pub speed: &'a str, /** ask Claude Code for the prompt_suggestion line after each turn (present/suggest.rs) */ pub suggest: bool }
 pub fn claude_args(a: &ArgsIn) -> Vec<String> {
     let s = |x: &str| x.to_string();
     let mut v: Vec<String> = ["-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--permission-mode"].iter().map(|x| s(x)).collect();
@@ -119,6 +119,7 @@ fn flag_to_run_file(args: &mut [String], flag: &str, file_flag: &str, dir: &std:
 /// Windows: the system prompt goes to Claude in a file (`--append-system-prompt-file`). A command line there holds 32767 characters,
 /// npm's `claude.cmd` (cmd.exe) 8191 and Git's sh keeps 8186 of a quoted argument, while the prompt is 13 to 20 thousand; and a batch
 /// file's arguments may not hold the prompt's newlines at all.
+#[cfg(test)]
 pub fn prompt_to_file(args: &mut [String], file: &std::path::Path) -> std::io::Result<()> {
     let Some(i) = args.iter().position(|a| a == "--append-system-prompt") else { return Ok(()) };
     if i + 1 >= args.len() { return Ok(()) }

@@ -17,7 +17,7 @@ use tokio_tungstenite::connect_async;
 
 // ---- over a socket -----------------------------------------------------------------------------------------------
 type Items = Arc<std::sync::Mutex<Vec<Value>>>;
-struct Probe { items: Items, frames: Arc<std::sync::Mutex<Vec<Value>>>, log_since: Arc<std::sync::Mutex<Option<u64>>>, origin: Arc<std::sync::Mutex<String>>, lives: Arc<std::sync::Mutex<usize>>, task: tokio::task::JoinHandle<()>,
+struct Probe { items: Items, frames: Arc<std::sync::Mutex<Vec<Value>>>, log_since: Arc<std::sync::Mutex<Option<u64>>>, origin: Arc<std::sync::Mutex<String>>, task: tokio::task::JoinHandle<()>,
     tx: futures_util::stream::SplitSink<tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>, Message> }
 impl Probe {
     async fn send(&mut self, v: Value) { self.tx.send(Message::Binary(cbor::encode(&v).into())).await.unwrap() }
@@ -26,8 +26,8 @@ impl Probe {
 async fn join(port: u16, since: Option<(usize, String)>) -> Probe {
     let q = since.map(|(s, o)| format!("&since={s}&origin={o}")).unwrap_or_default();
     let (ws, _) = connect_async(format!("ws://127.0.0.1:{port}/ws?token=tok{q}")).await.unwrap();
-    let items: Items = Default::default(); let frames: Items = Default::default(); let log_since: Arc<std::sync::Mutex<Option<u64>>> = Default::default(); let origin: Arc<std::sync::Mutex<String>> = Default::default(); let lives: Arc<std::sync::Mutex<usize>> = Default::default();
-    let (i2, f2, l2, o2, v2) = (items.clone(), frames.clone(), Arc::clone(&log_since), origin.clone(), lives.clone());
+    let items: Items = Default::default(); let frames: Items = Default::default(); let log_since: Arc<std::sync::Mutex<Option<u64>>> = Default::default(); let origin: Arc<std::sync::Mutex<String>> = Default::default();
+    let (i2, f2, l2, o2) = (items.clone(), frames.clone(), Arc::clone(&log_since), origin.clone());
     let (tx, mut rx) = ws.split();
     let task = tokio::spawn(async move {
         while let Some(Ok(m)) = rx.next().await {
@@ -37,13 +37,12 @@ async fn join(port: u16, since: Option<(usize, String)>) -> Probe {
                 // only log lines count towards `since`; a `live` frame is a snapshot of streaming text, one item per running thread
                 "log" => { *l2.lock().unwrap() = v["since"].as_u64(); *o2.lock().unwrap() = v["origin"].as_str().unwrap_or("").into(); i2.lock().unwrap().extend(v["items"].as_array().unwrap().iter().cloned()) }
                 "changes" => i2.lock().unwrap().extend(v["items"].as_array().unwrap().iter().cloned()),
-                "live" => *v2.lock().unwrap() += v["items"].as_array().map_or(0, Vec::len),
                 _ => {}
             }
             f2.lock().unwrap().push(v);
         }
     });
-    Probe { items, frames, log_since, origin, lives, task, tx }
+    Probe { items, frames, log_since, origin, task, tx }
 }
 
 pub(super) async fn test_hub(name: &str, log: &str) -> (hub::TestHub, u16) {

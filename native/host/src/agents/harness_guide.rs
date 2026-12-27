@@ -53,6 +53,7 @@ pub fn kicad_edit_reference() -> String {
 /// reference has 15,000: everything after `route` was never seen (evals/agent, kicad-*). The rest is `{describe: ...}` and `harness_guide(kicad)`.
 pub const KICAD_EDIT_BRIEF: &str = include_str!("kicad_edit_brief.md");
 /// Claude Code's limit on a tool description, less its own `… [truncated]`.
+#[cfg(test)]
 pub const CLAUDE_DESCRIPTION_MAX: usize = 4096;
 pub fn brief_for_claude(tools: &mut [Value]) {
     if let Some(t) = tools.iter_mut().find(|t| t["name"] == "kicad_edit") { t["description"] = json!(KICAD_EDIT_BRIEF.trim_end()); }
@@ -666,7 +667,6 @@ async fn capture_live_turn() -> Result<LiveCapture, String> {
         fn name(&self) -> &'static str { "audit" }
         fn fold<'a>(&'a self, _frame: &'a Value) -> crate::presenter::Fut<'a, ()> { Box::pin(async { Ok(()) }) }
         fn view<'a>(&'a self, _params: &'a Value) -> crate::presenter::Fut<'a, Value> { Box::pin(async { Ok(json!({})) }) }
-        fn ping(&self) -> crate::presenter::Fut<'_, ()> { Box::pin(async { Ok(()) }) }
     }
     let hub = Hub::start(
         Cfg { home: home.clone(), version: "0.1.0-audit".into(), commit: "audit".into(), listen: "127.0.0.1:0".into(), os: std::env::consts::OS.into(), arch: std::env::consts::ARCH.into() },
@@ -986,8 +986,7 @@ mod tests {
             fn name(&self) -> &'static str { "test" }
             fn fold<'a>(&'a self, _frame: &'a Value) -> crate::presenter::Fut<'a, ()> { Box::pin(async { Ok(()) }) }
             fn view<'a>(&'a self, _params: &'a Value) -> crate::presenter::Fut<'a, Value> { Box::pin(async { Ok(json!({})) }) }
-            fn ping(&self) -> crate::presenter::Fut<'_, ()> { Box::pin(async { Ok(()) }) }
-        }
+            }
         let hub = Hub::start(
             Cfg { home: home.clone(), version: "0.1.0-test".into(), commit: "test".into(), listen: "127.0.0.1:0".into(), os: std::env::consts::OS.into(), arch: std::env::consts::ARCH.into() },
             Arc::new(NoopPresenter),

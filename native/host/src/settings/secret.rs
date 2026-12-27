@@ -29,6 +29,7 @@ pub fn ask_key(name: &str) -> String { format!("secret.ask.{name}") }
 pub fn ask_body(purpose: &str, thread: &str, by: &str, at: u64) -> String { json!({"purpose": purpose.chars().take(400).collect::<String>(), "thread": thread, "by": by, "at": at}).to_string() }
 
 /// Sec.prompt: the `<secrets>` block every agent gets: the names set, how to use one, and to ask with secret_request instead of in chat.
+#[cfg(test)]
 pub fn prompt() -> String {
     let ns = vault::names();
     let set = if ns.is_empty() { "None is set yet. ".to_string() } else { format!("Set now: {}. ", ns.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")) };

@@ -28,14 +28,6 @@ fn now_s() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_
 /// Ids the clients draw that are no logged message: the reply being streamed (`live:…` on data/1, `@live:`/`@working:` on the desktop) and other synthetic rows (`@…`).
 fn streaming_id(msg: &str) -> bool { msg.starts_with("live:") && !msg.ends_with(":stopped") || msg.starts_with("@live:") || msg.starts_with("@stream:") || msg.starts_with("@paras:") || msg.starts_with("@working:") }
 
-/// What a delete of `msg` in `thread` would be refused for, or the role of the message it may delete. Pure over the model and the log.
-pub fn check(m: &crate::model::Model, store: &crate::store::Store, thread: &str, msg: &str) -> Result<String, &'static str> {
-    if thread.contains('~') { return Err(ELSEWHERE) }
-    let Some(th) = m.threads.get(thread).filter(|t| !t.deleted) else { return Err("unknown thread") };
-    if msg.is_empty() { return Err(NO_MESSAGE) }
-    let ents = m.own_ents_snap(thread).read();
-    check_ents(th, &ents, store, msg)
-}
 
 fn check_ents(th: &crate::model::ThreadMeta, ents: &[crate::model::Ent], store: &crate::store::Store, msg: &str) -> Result<String, &'static str> {
     let lines = crate::model::Model::hydrate_message_lines(store, ents, msg);

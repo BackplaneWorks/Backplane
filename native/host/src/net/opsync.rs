@@ -10,8 +10,6 @@ use std::collections::BTreeMap;
 
 /// Stream IDs carried in `/far/ws` v2 `TAG_OPS` frames.
 pub const STREAM_BOT_OPS: u64 = 1;
-pub const STREAM_SETTINGS_OPS: u64 = 2;
-pub const STREAM_INTENT_OPS: u64 = 3;
 
 /// Maximum ops per `Ops` batch frame (keeps frames compact and bounded under `MAX_DECODED`).
 pub const MAX_OPS_BATCH: usize = 256;
@@ -50,16 +48,19 @@ pub enum OpSyncMsg {
 }
 
 /// Encode an `OpSyncMsg` to compact JSON bytes for `peerws::send_ops(home, link, stream_id, &bytes)`.
+#[cfg(test)]
 pub fn encode_msg(msg: &OpSyncMsg) -> Result<Vec<u8>, String> {
     serde_json::to_vec(msg).map_err(|e| format!("encode opsync: {e}"))
 }
 
 /// Decode an `OpSyncMsg` from a `TAG_OPS` payload.
+#[cfg(test)]
 pub fn decode_msg(bytes: &[u8]) -> Result<OpSyncMsg, String> {
     serde_json::from_slice(bytes).map_err(|e| format!("decode opsync: {e}"))
 }
 
 /// Compute the bounded delta `OpSyncMsg::Ops` for `uid` given a peer's `Have` version vector.
+#[cfg(test)]
 pub fn build_delta(st: &State, uid: &str, peer_have: &BTreeMap<String, u64>, limit: usize) -> OpSyncMsg {
     let cap = limit.clamp(1, MAX_OPS_BATCH);
     let mut ops = st.bot_ops_since(uid, peer_have, cap + 1);
@@ -75,6 +76,7 @@ pub fn build_delta(st: &State, uid: &str, peer_have: &BTreeMap<String, u64>, lim
 }
 
 /// Build a `Have` message for every bot `uid` present in `st`.
+#[cfg(test)]
 pub fn build_all_haves(st: &State) -> Vec<OpSyncMsg> {
     st.bot_uids()
         .into_iter()
@@ -86,6 +88,7 @@ pub fn build_all_haves(st: &State) -> Vec<OpSyncMsg> {
 }
 
 /// Send an `OpSyncMsg` over `/far/ws` `TAG_OPS` if the peer supports v2 binary frames.
+#[cfg(test)]
 pub fn send(home: &std::path::Path, link: &str, stream_id: u64, msg: &OpSyncMsg) -> bool {
     if !super::supports_v2(home, link) {
         return false;
@@ -97,6 +100,7 @@ pub fn send(home: &std::path::Path, link: &str, stream_id: u64, msg: &OpSyncMsg)
 }
 
 /// Register a typed `OpSyncMsg` handler on `/far/ws` `TAG_OPS` for `home`.
+#[cfg(test)]
 pub fn register_handler(
     home: &std::path::Path,
     handler: std::sync::Arc<dyn Fn(&str, u64, OpSyncMsg) + Send + Sync>,

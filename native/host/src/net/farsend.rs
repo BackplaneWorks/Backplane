@@ -155,6 +155,7 @@ pub fn delivery_for_held(h: &Held, home_name: &str) -> crate::present::fleet::de
 /// only once it has waited `SHOW_AFTER_MS`. Tags: Sending (on its way), Unsent (its machine is away; it goes when it is back), Refused (with why).
 /// Buttons: Edit (`o-edit`, `<msg>\u{1f}<text>`: out of here and back into the draft) and Remove (`o-remove`, `<msg>`).
 /// Each row also carries a keyed `delivery` (`DeliveryView`) for localized client rendering.
+#[cfg(test)]
 pub fn rows(items: &[Held], thread: &str, now: u64) -> Vec<Value> {
     rows_with_names(items, thread, now, &|link| link.to_string())
 }
@@ -257,6 +258,7 @@ impl Outbox {
         }
     }
     pub fn items(&self) -> Vec<Held> { self.items.lock().unwrap().clone() }
+    #[cfg(test)]
     pub fn rows(&self, thread: &str, now: u64) -> Vec<Value> { rows(&self.items.lock().unwrap(), thread, now) }
     /// The threads that have a row now (what the strip shows changes when this does).
     pub fn shown(&self, now: u64) -> Vec<(String, String, String)> {

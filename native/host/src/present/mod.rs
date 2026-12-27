@@ -49,7 +49,6 @@ mod native_sidebar;
 
 /// One ported part of the presentation. `None`: not mine, ask the next one (finally the helper).
 pub trait Screen: Send + Sync {
-    fn name(&self) -> &'static str;
     fn view(&self, params: &Value) -> Option<Value>;
     fn view_presented(&self, params: &Value) -> Option<crate::presenter::Presented> {
         self.view(params).map(|value| crate::presenter::Presented { value, snap: None, snap_bots_in_body: false, picker_agents: None, thread_entries: None, viewer_mech: None, project_page: None })
@@ -107,7 +106,6 @@ impl Presenter for Routed {
             Ok(crate::presenter::Presented { value: out, snap: None, snap_bots_in_body: false, picker_agents: None, thread_entries: None, viewer_mech: None, project_page: None })
         })
     }
-    fn ping(&self) -> Fut<'_, ()> { self.helper.ping() }
     fn wants_log(&self) -> bool { self.helper.wants_log() }
     fn restart(&self) -> Fut<'_, ()> { self.helper.restart() }
     fn absent(&self) -> bool { self.helper.absent() }
@@ -122,7 +120,6 @@ impl Presenter for NotPorted {
     fn view<'a>(&'a self, params: &'a Value) -> Fut<'a, Value> {
         Box::pin(async move { anyhow::bail!("not ported: {} {}", params["target"]["kind"].as_str().unwrap_or("?"), params["action"].as_str().unwrap_or("")) })
     }
-    fn ping(&self) -> Fut<'_, ()> { Box::pin(async { Ok(()) }) }
     fn wants_log(&self) -> bool { false }
     fn absent(&self) -> bool { true }
 }

@@ -34,7 +34,6 @@ pub fn plans(status: &str, version: &str, caps: &[String]) -> bool {
 /// person approved (`guidance`).
 pub const SETTING: &str = "plan.routing";
 pub fn is_on(v: &str) -> bool { v == "on" }
-pub fn needs_plan(copper_layers: usize, nets: usize) -> bool { copper_layers >= LAYERS || nets > NETS }
 /// In plan view the plan tool's keys (A, R, W, Shift+W, [, ], N, L) are its own, never KiCad's defaults: the fork's `plan-keys` (bp.12.2,
 /// bp.13 batch 6). Without it (bp.12.1: the tool registered as pcbnew.PlanTool, its actions pcbnew.Plan.*) A opens Add Footprint and R
 /// rotates; the Plan panel's Approve and Reject work (KiCad's ApprovePlan), so they stay, and the panel says where to approve.
@@ -770,9 +769,8 @@ pub async fn update(hub: &Arc<Hub>, pcb: &str, base: Option<u64>, ops: &[Value])
     // component groups first (the hub's own file); what is left is the plan's
     let list = placements_now(pcb).await;
     let (mine, rest): (Vec<Value>, Vec<Value>) = ops.iter().cloned().partition(|o| place::is_op(o, &list));
-    let mut groups = Value::Null;
     if !mine.is_empty() {
-        groups = place_ops(pcb, mine, true).await?;
+        let groups = place_ops(pcb, mine, true).await?;
         if rest.is_empty() { events::settle(hub, pcb).await; return Ok(groups) }
     }
     // the first edit of a starting floorplan saves it: the items the person sees then exist

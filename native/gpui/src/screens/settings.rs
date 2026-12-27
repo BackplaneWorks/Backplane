@@ -1862,7 +1862,7 @@ fn render_sectioned(
         if buf.is_empty() { return }
         let len = buf.len();
         let rows: Vec<(usize, usize)> = buf.drain(..).collect();
-        let mut draw = |cx: &mut Context<Backplane>, (k, idx): (usize, usize), w: f32, last: bool| {
+        let draw = |cx: &mut Context<Backplane>, (k, idx): (usize, usize), w: f32, last: bool| {
             let e = row_el_styled(cx, light, fields, select_ui, in_flight, term, &list[idx], id_base + k, w, true, last);
             let d = row_element(idx);
             if lit == Some(idx) { d.border_l_2().border_color(c("accent")).bg(c("raise")).child(e) } else { d.child(e) }
@@ -2336,8 +2336,6 @@ mod tests {    use super::*;
         let mut f = Echo::new(""); f.remember("x");
         assert!(f.on_hub("changed on another device", "x"), "a real change from elsewhere");
     }
-    fn row(label: &str, page: &str) -> Row { Row { label: label.into(), note: String::new(), buttons: if page.is_empty() { vec![] } else { vec![Btn { label: format!("{label} ›"), action: "settings-page".into(), value: page.into(), on: false }] }, fields: vec![], qr: vec![], qrnote: String::new(), local: false, tone: String::new(), ..Default::default() } }
-    fn f(label: &str, note: &str) -> Find { Find { label: label.into(), note: note.into(), also: String::new() } }
     #[test] fn device_inventory_is_all_still_reachable() {
         let rows = device_rows(&crate::local::Local::default());
         let pages = ["appearance", "notifications", "privacy", "@keys"];

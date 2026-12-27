@@ -4,8 +4,6 @@ use super::vt::{Vt, DEFAULT_BG, DEFAULT_FG};
 
 pub const TONE: &str = "term";
 pub const KIND: &str = "terminal";
-/// 30 minutes.
-pub const IDLE: u64 = 1800;
 
 /// Emb.key: the name a chat terminal's bytes travel under.
 pub fn key(thread: &str, id: &str) -> String { format!("x:{thread}:{id}") }

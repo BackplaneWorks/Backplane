@@ -74,6 +74,7 @@ pub fn next_live(prev: Option<usize>, old: &str, new: &str, caret: usize) -> Opt
 }
 
 /// The words drawn as pills: those the hub has a word about (`known`), but for the one being typed.
+#[cfg(test)]
 pub fn pill_ranges(text: &str, known: impl Fn(&str) -> bool, live: Option<usize>) -> Vec<Range<usize>> {
     all_tokens(text).into_iter().filter(|t| Some(t.start) != live && known(&text[t.clone()])).collect()
 }
@@ -84,11 +85,13 @@ pub fn snap_nearest(pills: &[Range<usize>], at: usize) -> usize {
     match inside(pills, at) { Some(p) => if at - p.start < p.end - at { p.start } else { p.end }, None => at }
 }
 /// The caret moved from `prev` to `next`: one step into a pill from an edge crosses it, any other place inside goes to the nearer edge.
+#[cfg(test)]
 pub fn snap_caret(pills: &[Range<usize>], prev: usize, next: usize) -> usize {
     let Some(p) = inside(pills, next) else { return next };
     if prev == p.end && next + 1 == p.end { p.start } else if prev == p.start && next == p.start + 1 { p.end } else { snap_nearest(pills, next) }
 }
 /// A selection never ends inside a pill: each end goes outward to take the whole pill.
+#[cfg(test)]
 pub fn snap_selection(pills: &[Range<usize>], start: usize, end: usize) -> Range<usize> {
     if start == end { let at = snap_nearest(pills, start); return at..at }
     inside(pills, start).map_or(start, |p| p.start)..inside(pills, end).map_or(end, |p| p.end)

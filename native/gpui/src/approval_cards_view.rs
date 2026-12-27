@@ -181,14 +181,6 @@ pub fn approval_decide_cmd(id: &str, scope: &str, until_ms: Option<i64>, deny: b
     Command::Rpc("approval.cards.act".into(), Secret(body), "approval-decide")
 }
 
-pub fn grant_revoke_cmd(grant_id: &str) -> Command {
-    Command::Rpc(
-        "approval.grants.revoke".into(),
-        Secret(json!({ "id": grant_id })),
-        "grant-revoke",
-    )
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GrantRowModel {
     pub id: String,

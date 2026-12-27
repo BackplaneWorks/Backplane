@@ -1,6 +1,6 @@
 //! What a bot's agent is told: who it is, how it works, the uberbot's part, a triage run's and a back office's role, and the memory a turn starts
 //! with. The words are generated from source (prompt_text.rs).
-use super::{escalate::PRIVATE_BRIEF, prompt_text as T, route::{mem_block, pref_block, ref_uri, triage_audit_from_settings, triage_context_from, Ctx}};
+use super::{escalate::PRIVATE_BRIEF, prompt_text as T, route::{pref_block, ref_uri, triage_audit_from_settings, triage_context_from, Ctx}};
 use crate::bots::{clock::Zones, rpc::Bots, sched_text::zone_source, world::{Bot, Mem, World}};
 use std::sync::Arc;
 
@@ -33,10 +33,6 @@ fn identity(w: &World, b: &Bot, home: &str, tier: crate::agents::tier::ModelTier
     identity_from(&w.settings, w.uber_is(&b.id), b, home, tier)
 }
 impl<'a> Ctx<'a> {
-    /// Bots.prompt.for (standard tier)
-    pub fn bot_prompt(&self, thread: &str, home: &str) -> String {
-        self.bot_prompt_for_tier(thread, home, crate::agents::tier::ModelTier::Standard)
-    }
     /// Bots.prompt.for with model-tier awareness
     pub fn bot_prompt_for_tier(&self, thread: &str, home: &str, tier: crate::agents::tier::ModelTier) -> String {
         let bot = self.w.run_bot(thread).cloned();
@@ -51,11 +47,6 @@ impl<'a> Ctx<'a> {
         }
         who(&bot)
     }
-}
-/// Bots.turn.k: the memory a turn of a bot's thread starts with (the words of the message pick the memories)
-pub fn memory(w: &World, thread: &str, text: &str, now: u64) -> String {
-    let Some(b) = w.run_bot(thread) else { return String::new() };
-    let ms: Vec<_> = w.mems.values().filter(|m| m.bot == b.id).collect(); mem_block(&ms, text, now)
 }
 impl Bots {
     /// Bots.prompt (the language line is the base prompt's, once)

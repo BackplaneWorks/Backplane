@@ -431,10 +431,6 @@ fn problem_text(d: &Value) -> String {
     }).unwrap_or("").to_string()
 }
 
-/// The panel's data from a plan (with its `derived` when KiCad gave it), optionally enriched with `.kicad_pcb` geometry.
-pub fn data(plan: &Value, asks: &[Value], live: bool) -> Value {
-    data_with_board(plan, asks, live, None)
-}
 
 pub fn data_with_board(plan: &Value, asks: &[Value], live: bool, pcb: Option<&str>) -> Value {
     let cached = pcb.and_then(super::geom::load);
@@ -865,7 +861,8 @@ pub fn elsewhere(asking: &[String], pcb: &str, top: &str) -> Vec<Value> {
 pub async fn focus(hub: &Arc<Hub>, pro: &str, id: &str) -> Result<Value, String> {
     let pcb = pcb_of(pro);
     let plan = super::read_plan(hub, None, &pcb, false).await?;
-    let (mut nets, mut refs, mut layer): (Vec<Value>, Vec<Value>, String) = (vec![], vec![], String::new());
+    let (mut nets, mut refs): (Vec<Value>, Vec<Value>) = (vec![], vec![]);
+    let layer: String;
     if let Some(c) = plan["corridors"].as_array().into_iter().flatten().find(|c| st(c, "id") == id) {
         if let Some(g) = plan["groups"].as_array().into_iter().flatten().find(|g| st(g, "id") == st(c, "group")) { nets = g["nets"].as_array().cloned().unwrap_or_default() }
         for k in ["from", "to"] { refs.extend(c[k].as_array().cloned().unwrap_or_default()) }

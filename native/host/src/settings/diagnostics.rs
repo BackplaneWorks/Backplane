@@ -8,7 +8,7 @@ use serde_json::{json, Map, Value};
 use std::{collections::BTreeMap, io::{Read, Write}, path::{Path, PathBuf}, sync::{Arc, Mutex}, time::{Duration, Instant}}; use crate::plat::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 
 const DISK: u64 = 1_048_576; const SEG: u64 = 65_536; const SEGMENTS: usize = 8; const RETAIN: u64 = 7 * 86400; const RECORD: usize = 512; const EXPORT: usize = 1_048_576;
-const FLUSH: Duration = Duration::from_secs(30); const RETRY: Duration = Duration::from_secs(60);
+const RETRY: Duration = Duration::from_secs(60);
 const OPS: &[&str] = &["hub.rpc", "hub.mcp", "hub.join", "hub.mobile_join", "hub.join_here", "hub.leave", "hub.thin-read", "hub.agent_line", "hub.agent_gone", "hub.tick", "hub.heart", "hub.commit", "hub.push", "hub.push_bin",
     "hub.step.busy", "hub.step.far", "hub.step.outs", "hub.step.pend", "hub.step.commit", "boot.store", "boot.replay", "boot.files", "boot.kicad", "boot.cfg", "boot.thin", "boot.mail", "boot.origin", "boot.helpers", "boot.adopt", "boot.listen", "thin.warm", "mail.warm"];
 const ERRORS: &[&str] = &["heap_growth", "store_write", "mail_append", "disk_full", "io", "timeout", "protocol", "agent_exit", "log_error", "log_warn"];
@@ -143,11 +143,11 @@ fn start_in(g: &mut Option<S>, home: &Path) -> Value {
 }
 
 pub fn status() -> Value { let g = ST.lock().unwrap_or_else(|e| e.into_inner()); status_value(g.as_ref(), None) }
+#[cfg(test)]
 pub fn flush() -> Value { let mut g = ST.lock().unwrap_or_else(|e| e.into_inner()); let ok = g.as_mut().map(flush_inner); status_value(g.as_ref(), Some(ok.unwrap_or(false))) }
-/// Once a second from the hub's tick: flush every 30 s.
-pub fn tick() { let mut g = ST.lock().unwrap_or_else(|e| e.into_inner()); if let Some(s) = g.as_mut() { if s.ready && s.flushed.elapsed() >= FLUSH { flush_inner(s); s.flushed = Instant::now(); } } }
 
 /// Diagnostics.event: only closed event/detail pairs; never pass error messages, RPC parameters or a user's text.
+#[cfg(test)]
 pub fn note(event: &str, detail: &str, value: u64) {
     let mut g = ST.lock().unwrap_or_else(|e| e.into_inner()); let Some(s) = g.as_mut() else { return };
     if !s.ready || !s.enabled || !s.error.is_empty() || value > u32::MAX as u64 { return }

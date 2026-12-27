@@ -85,10 +85,6 @@ pub fn ask_note(id: &str, title: &str, ask: &str) -> String { format!("{} needs 
 /// Lr.loop.note
 pub fn loop_note(id: &str) -> String { format!("\n\nReports from this thread stop here: it went back and forth with you {LOOPS} times with no word from the person. thread_update {{threadId: {id}, report: true}} starts them again.") }
 
-/// Launch.tell over a step's events about `thread` (`from`: the thread whose call made the step, "" for the agent's own line or the person's Stop): None when nothing is owed.
-/// An ask opened is told at once; otherwise the last turn change of the thread (completed 1, failed 2, interrupted 3; running or none: nothing). Exceptions: reports off, a launcher that
-/// stopped the thread itself, a completed turn that left work out of hand, a thread that already wrote to its launcher this turn. The launcher-started turn counter moves; at Lr.loops() the reports stop.
-pub fn report_plan(w: &super::world::World, thread: &str, events: &[Value], from: &str, now: u64) -> Option<Report> { let by = w.launched.get(thread)?.0.clone(); report_plan_to(w, thread, events, from, now, &by, false) }
 /// `to`: Lr.dest of the launcher (a launcher elsewhere is not reached: Lr.far); `coordinated`: `to` is one of the uberbot's threads, and an ask reaches it through triage instead (Lr.ask.send)
 pub fn report_plan_to(w: &super::world::World, thread: &str, events: &[Value], from: &str, now: u64, to: &str, coordinated: bool) -> Option<Report> {
     let (by, on) = w.launched.get(thread).cloned()?; if !on || by.is_empty() { return None }

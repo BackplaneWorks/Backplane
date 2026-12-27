@@ -147,8 +147,9 @@ pub(super) fn fold_choice_with_session(p: &Value, session: &Value, id: &str) -> 
 
 /// The window of the page `before` (0: the newest) of `thread`. `ctx` is the thread's newest entries, newest first, for a page that is not the newest.
 /// `bot`: the thread is a bot's conversation (the uberbot's chat): what the hub hands the bot is left out (`thread::bot_private`).
+#[allow(dead_code)] // used by screen-audit
 pub fn window(page: &Page, ctx: &[Row], epoch: &str, before: u64, p: &Value) -> Option<Value> { window_in(page, ctx, epoch, before, p, false) }
-pub fn window_in(page: &Page, ctx: &[Row], epoch: &str, before: u64, p: &Value, bot: bool) -> Option<Value> {
+pub fn window_in(page: &Page, ctx: &[Row], epoch: &str, _before: u64, p: &Value, bot: bool) -> Option<Value> {
     if p["bodyPages"].as_u64() == Some(1) { return None }
     let by: HashMap<u64, &Row> = page.rows.iter().map(|r| (r.ord, r)).collect();
     let ids = &page.ids;

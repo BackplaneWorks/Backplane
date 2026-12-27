@@ -395,9 +395,6 @@ pub fn scan_arc(root: &str) -> Arc<Catalog> {
     let c = Arc::new(scan_with(&key, false));
     insert_cached(key, wall, c).1
 }
-/// The root's catalog. The last listing is kept while none of its folders changed (a file added, removed or renamed shows at once) and
-/// for at most two seconds (a design saved in place is read again after that; each design itself only when its size or time changed).
-pub fn scan(root: &str) -> Catalog { (*scan_arc(root)).clone() }
 /// Fast existence check for whether `root` contains any CAD file under `SOURCE_DIRS`/`BUILD_DIRS`.
 /// Uses the cached catalog when fresh, otherwise short-circuits on the first matching CAD file
 /// without parsing `.sc` archives or walking the rest of the tree.

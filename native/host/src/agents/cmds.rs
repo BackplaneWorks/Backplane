@@ -109,12 +109,6 @@ impl Cmds {
     /// Stuck.code.w: 0 nothing to do; else the verdict that ends a running turn whose ledger shows nothing at work after `wait` seconds of silence with no work out
     pub fn stuck(&self, run: bool, heard: u64, now: u64, busy: usize, wait: u64) -> u8 { if run && self.idle() && busy == 0 && now >= heard + wait { self.idle_end() } else { 0 } }
     pub fn cleared(&self) -> Cmds { Cmds { cs: vec![], mode: self.mode, wake: false } }
-    /// Kept across a restart in place (cmds_json_round)
-    pub fn json(&self) -> Value { serde_json::json!({"cs":self.cs.iter().map(|c| serde_json::json!({"u":c.uuid,"s":c.st,"e":c.err,"t":c.text})).collect::<Vec<_>>(),"m":self.mode,"w":self.wake}) }
-    pub fn read(o: &Value) -> Cmds {
-        Cmds { cs: o.get("cs").and_then(Value::as_array).map(|a| a.iter().map(|x| Cmd { uuid: s(x, "u").into(), st: x.get("s").and_then(Value::as_u64).unwrap_or(0) as u8, err: x.get("e").and_then(Value::as_bool).unwrap_or(false), text: s(x, "t").into() }).collect()).unwrap_or_default(),
-            mode: o.get("m").and_then(Value::as_u64).unwrap_or(0) as u8, wake: o.get("w").and_then(Value::as_bool).unwrap_or(false) }
-    }
 }
 
 #[cfg(test)]

@@ -173,7 +173,7 @@ mod tests {
         // no two words the same, as in a pasted netlist
         let line = |n: usize| (0..n).map(|i| format!("net_{i:05} ")).collect::<String>();
         let mut fs = words(2 << 20); let mut text = line(4000);
-        let mut drawn = |fs: &mut FontSystem, t: &str| { let was = fs.words_shaped(); all_of(fs, t, 0, None); fs.words_shaped() - was };
+        let drawn = |fs: &mut FontSystem, t: &str| { let was = fs.words_shaped(); all_of(fs, t, 0, None); fs.words_shaped() - was };
         assert!(drawn(&mut fs, &text) > 4000);
         for _ in 0..3 { text.push('x'); assert_eq!(drawn(&mut fs, &text), 1); }
         text.insert_str(20_004, "y"); assert_eq!(drawn(&mut fs, &text), 1);

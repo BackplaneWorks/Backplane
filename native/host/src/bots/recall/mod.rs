@@ -373,11 +373,9 @@ struct Reader<'a> {
     lens: RefCell<HashMap<usize, Vec<Option<u16>>>>,
 }
 impl<'a> Reader<'a> {
+    #[cfg(test)]
     fn new(store: &'a Store, kept: &'a Kept, leaves: &'a [Leaf]) -> Self {
         Reader { draft: HashMap::new(), store, kept, leaves, noted_lens: None, noted_texts: None, leaf_texts: None, events: Default::default(), parsed_msgs: Default::default(), shown: Default::default(), lens: Default::default() }
-    }
-    fn with_lens(store: &'a Store, kept: &'a Kept, leaves: &'a [Leaf], noted_lens: &'a NotedLens) -> Self {
-        Self::with_caches(store, kept, leaves, noted_lens, None, None)
     }
     fn with_caches(store: &'a Store, kept: &'a Kept, leaves: &'a [Leaf], noted_lens: &'a NotedLens, noted_texts: Option<&'a NotedTexts>, leaf_texts: Option<&'a LeafTexts>) -> Self {
         Reader { draft: HashMap::new(), store, kept, leaves, noted_lens: Some(noted_lens), noted_texts, leaf_texts, events: Default::default(), parsed_msgs: Default::default(), shown: Default::default(), lens: Default::default() }

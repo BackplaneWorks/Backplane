@@ -4,17 +4,17 @@
 //! A message into a bot's thread goes through `Inbox` (the agents module's `deliver`).
 pub mod action;
 pub mod api;
-pub mod authz;
+#[cfg(test)] pub mod authz;
 pub mod cat;
 pub mod catrig;
-pub mod ent_dispatch;
+#[cfg(test)] pub mod ent_dispatch;
 pub mod ident;
 pub mod lease;
 pub mod mail;
-pub mod projection;
+#[cfg(test)] pub mod projection;
 pub mod projindex;
 pub mod projstate;
-pub mod standby;
+#[cfg(test)] pub mod standby;
 pub mod clock;
 pub mod hooks;
 pub mod life;
@@ -43,8 +43,11 @@ pub(crate) mod ubsync;
 mod waking;
 pub mod world;
 pub mod xswarm;
-pub use api::{bot_view_from, chat_thread, page as bot_page, page_from as bot_page_from, room_page, view_meta as view_bots_meta};
-pub use rpc::{Bots, Inbox};
+pub use api::{bot_view_from, room_page, view_meta as view_bots_meta};
+#[cfg(test)]
+pub use api::{page as bot_page, page_from as bot_page_from};
+pub use rpc::Bots;
+#[cfg(test)] pub use rpc::Inbox;
 #[cfg(test)]
 mod tests;
 

@@ -73,7 +73,6 @@ pub fn has_rendered(rel: &str) -> bool { let l = rel.to_ascii_lowercase(); l.end
 pub fn is_table(rel: &str) -> bool { let l = rel.to_ascii_lowercase(); l.ends_with(".csv") || l.ends_with(".tsv") }
 
 fn thread_id(this: &Backplane) -> String { let t = this.data["thread"]["id"].as_str().unwrap_or(""); t.rsplit_once('|').map_or(t, |(_, i)| i).to_string() }
-pub fn far(this: &Backplane) -> bool { thread_id(this).contains('~') }
 fn rpc(this: &Backplane, m: &str, mut p: Value, tag: &'static str) { p["thread"] = json!(thread_id(this)); let _ = this.tx.try_send(Command::Rpc(m.into(), super::settings::Secret(p), tag)); }
 fn last(rel: &str) -> String { rel.rsplit('/').next().unwrap_or(rel).to_string() }
 fn sig(s: &str) -> u64 { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); s.hash(&mut h); h.finish() }
@@ -95,7 +94,6 @@ pub fn open(this: &mut Backplane, rel: &str, cx: &mut Context<Backplane>) {
         lang: syntax::lang_of(rel), painted: None, find_sig: None, matches: vec![], csv_sort: None, csv: UniformListScrollHandle::new(), csv_cache: RefCell::new(None), diff_cache: RefCell::new(None), said: String::new() });
     rpc(this, "files.op", json!({"op": "load", "path": rel}), "files-load");
 }
-pub fn close(this: &mut Backplane) { this.screens.files.doc = None; }
 
 pub fn dirty(d: &Doc, cx: &App) -> bool { d.load == Load::Ready && d.ed.read(cx).content.as_ref() != d.saved }
 

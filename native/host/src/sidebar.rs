@@ -10,7 +10,9 @@ use crate::shelf::{shelf_at, Shelf};
 use crate::signal;
 use crate::state::{Override, State, Thread, Turn};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+#[cfg(test)]
+use std::collections::HashMap;
 
 /// Fuzzy.score > 0: every character of the query is in the title, in order, whatever the case (an empty query matches all). For project names: there are few and they are short.
 pub fn fuzzy_hit(title: &str, q: &str) -> bool {
@@ -163,50 +165,9 @@ fn root<'a>(st: &'a State, id: &'a str) -> &'a str {
     for _ in 0..64 { if p.is_empty() { return cur } cur = p; p = display_raw(st, cur); }
     cur
 }
-fn ancestor(st: &State, from: &str, id: &str) -> bool {
-    let mut cur = from;
-    for _ in 0..64 { if cur.is_empty() { return false } let p = display_parent(st, cur); if p == id { return true } cur = p; }
-    false
-}
-fn tree_open(st: &State, id: &str, selected: &str) -> bool {
-    match st.settings.get(&format!("thread.tree.{id}")).map(|s| s.as_str()).unwrap_or("") { "" => ancestor(st, selected, id), v => v == "1" }
-}
-/// Tree.before: created, then id
-fn tree_before(a: (&str, &Thread), b: (&str, &Thread)) -> std::cmp::Ordering { (a.1.created, a.0).cmp(&(b.1.created, b.0)) }
 
 struct Row<'a> { id: &'a str, t: &'a Thread, depth: usize, expanded: bool, children: usize }
 
-/// Tree.rows: the roots in the order given, each followed (when open) by its children, depth first.
-/// Pre-collects `selected`'s ancestors and the sparse `thread.tree.*` overrides once instead of doing
-/// per-row `format!` + 150k-entry `BTreeMap` lookups and repeated ancestor walks.
-fn tree_rows<'a, S: std::hash::BuildHasher>(st: &'a State, roots: &[&'a str], selected: &str, kids_by: &HashMap<&'a str, Vec<&'a str>, S>) -> Vec<Row<'a>> {
-    let mut selected_ancestors: Vec<&str> = Vec::new();
-    if !selected.is_empty() {
-        let mut cur = selected;
-        for _ in 0..64 {
-            if cur.is_empty() { break }
-            let p = display_parent(st, cur);
-            if p.is_empty() { break }
-            selected_ancestors.push(p);
-            cur = p;
-        }
-    }
-    let has_anc = !selected_ancestors.is_empty();
-    let mut out = Vec::with_capacity(roots.len());
-    let mut stack: Vec<(&str, usize)> = roots.iter().rev().map(|r| (*r, 0)).collect();
-    let mut fuel = 1 + st.threads.len();
-    while let Some((id, depth)) = stack.pop() {
-        if fuel == 0 { break } fuel -= 1;
-        let kids: &[&str] = kids_by.get(id).map(|v| v.as_slice()).unwrap_or(&[]);
-        let open = match st.pebble.thread_tree_override(id) {
-            Some(v) => v,
-            None => has_anc && selected_ancestors.contains(&id),
-        };
-        out.push(Row { id, t: &st.threads[id], depth, expanded: open, children: kids.len() });
-        if open { for &k in kids.iter().rev() { stack.push((k, depth + 1)); } }
-    }
-    out
-}
 
 fn tree_rows_pre_owned<'a>(
     st: &'a State,
@@ -239,6 +200,7 @@ fn tree_rows_pre_owned<'a>(
     out
 }
 
+#[cfg(test)]
 fn tree_rows_pre<'a, S: std::hash::BuildHasher>(
     st: &'a State,
     roots: &[&'a str],
@@ -271,15 +233,6 @@ fn tree_rows_pre<'a, S: std::hash::BuildHasher>(
 }
 
 // ---- one project ---------------------------------------------------------------------------------------------------------
-fn swipe(label: &str, action: &str, value: String, tone: &str, options: Vec<Value>) -> Value {
-    let mut m = serde_json::Map::with_capacity(5);
-    m.insert("label".into(), Value::String(label.into()));
-    m.insert("action".into(), Value::String(action.into()));
-    m.insert("value".into(), Value::String(value));
-    m.insert("tone".into(), Value::String(tone.into()));
-    m.insert("options".into(), Value::Array(options));
-    Value::Object(m)
-}
 
 fn swipe_from_tmpl(tmpl: &std::sync::OnceLock<serde_json::Map<String, Value>>, label: &str, action: &str, tone: &str, value: String, options: Vec<Value>) -> Value {
     let mut m = tmpl.get_or_init(|| {
@@ -417,19 +370,6 @@ fn thread_json_pre(st: &State, o: &Opts, r: &Row, shelf: u8, until: u64, approva
     Value::Object(m)
 }
 
-/// Side.want (0.14): what a red row wants, said where its age goes: "approval" (a permission waits), "question" (an ask is open), "failed"
-/// (its turn failed and nothing waits); "" for any other row. The same word ranks the palette's threads that wait on the person (Urg.rank).
-pub fn want(st: &State, id: &str, status: &str) -> &'static str {
-    match status {
-        "failed" => "failed",
-        "blocked" => {
-            if st.ask_data.iter().any(|a| a.1 == id && a.2 == "approval") { "approval" }
-            else if st.pebble.has_open_ask(id) { "question" }
-            else if st.threads.get(id).map_or(false, |t| t.pending > 0) { "approval" } else { "" }
-        }
-        _ => "",
-    }
-}
 
 /// Signal.display.note: a stall says why; else the subagent badge (Subs.count.ix: unfinished child tasks + subagent rows at work)
 #[inline]
@@ -723,6 +663,7 @@ fn tree_shelves_owned<'a>(
     Shelves { pinned, active, settled, hidden, snoozed }
 }
 
+#[cfg(test)]
 fn project_json<S: std::hash::BuildHasher>(st: &State, o: &Opts, pid: &str, sh: &Shelves, kids_by: &HashMap<&str, Vec<(&str, u64)>, S>, quiet: bool) -> Value {
     let p = &st.projects[pid];
     let mut selected_ancestors: Vec<&str> = Vec::new();
@@ -1538,6 +1479,7 @@ impl Plan<'_> {
     }
     /// Build only the rows selected by `choose` (indices into each list of visible tree identities).
     /// The chooser owns paging, not order/group/tree semantics. A hidden shelf offers an empty list.
+    #[cfg(test)]
     pub fn project(&self,id: &str,choose: &mut dyn FnMut(&str,&[&str])->(Vec<usize>,Value)) -> Option<Value> {
         self.project_with_vu(id, choose, None)
     }
@@ -1736,13 +1678,8 @@ impl Plan<'_> {
         };
         rank * 2 + pin
     }
-    /// The Active view: every thread on a live shelf of any project, what needs the person first, newest first within each;
-    /// then the threads settled within QUIET_DAYS, newest settled first (faded, for bringing back). `keep(title, project)` is the search.
-    /// Rows are the roots of the thread trees, as in the project list; each names its project.
-    pub fn active(&self, keep: &dyn Fn(&str, &str) -> bool) -> (Vec<Value>, Vec<Value>) {
-        let (l, f) = self.active_keyed(keep); (l.into_iter().map(|x| x.1).collect(), f.into_iter().map(|x| x.1).collect())
-    }
     /// `active` with each row's sort key, so the rows of several machines go in one order (`ActiveKey`, smaller first).
+    #[cfg(test)]
     pub fn active_keyed(&self, keep: &dyn Fn(&str, &str) -> bool) -> (Vec<(ActiveKey, Value)>, Vec<(ActiveKey, Value)>) {
         let (l, f, _) = self.active_keyed_opt(keep, true);
         (l, f)
@@ -1816,6 +1753,7 @@ pub fn order_of(st: &State, now: u64, kind: &str, id: &str) -> Option<(String, V
 
 /// The projects as the sidebar groups them: live, then quiet, then (when its shelf is open) the older ones.
 /// The full projection remains the parity oracle for the bounded API.
+#[cfg(test)]
 pub fn projects(st: &State, o: &Opts) -> Vec<Value> {
     let plan=plan(st,o);
     let kids_ref: crate::state::FastMap<&str, Vec<(&str, u64)>> = plan.data.tree.kids_by.iter()

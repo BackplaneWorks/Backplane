@@ -68,7 +68,6 @@ pub fn mark_info(provider: &str) -> Option<&'static Mark> {
 }
 
 /// A provider's mark as path segments (`mark_info`), None for a provider without one.
-pub fn mark_path(provider: &str) -> Option<&'static [Seg]> { mark_info(provider).map(|m| m.segs.as_slice()) }
 
 /// The mark drawn plain in `color` in a `size` px box (one paint, no repaint loop).
 pub fn mark(m: &'static Mark, size: f32, color: u32) -> impl IntoElement {
@@ -212,7 +211,6 @@ fn pose(anims: &[Anim], ms: f32, mut x: f32, mut y: f32) -> (f32, f32) {
 }
 fn opacity(anims: &[Anim], ms: f32) -> f32 { anims.iter().filter(|a| a.kind == 6).map(|a| ease(a, ms)).product() }
 
-pub fn paint_cat(window: &mut Window, b: Bounds<Pixels>, rig: &Rig, ms: f32, size: f32, gain: f32) { paint_cat_fx(window, b, rig, ms, size, gain, Fx::NONE) }
 /// A cat with an animation's `fx` on top (Fx).
 pub fn paint_cat_fx(window: &mut Window, b: Bounds<Pixels>, rig: &Rig, ms: f32, size: f32, gain: f32, fx: Fx) {
     let s = size / 64.0; let o = b.origin;

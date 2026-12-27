@@ -49,13 +49,5 @@ pub fn resolve_value(text: &str, all: &Value) -> Vec<ModelRef> {
     }).collect()
 }
 
-/// Resolve each `&word` against the `models.all` JSON (`{provider: [{value, ok, ..}]}`).
-pub fn resolve(text: &str, all: &str) -> Vec<ModelRef> {
-    if !text.contains('&') { return vec![] }
-    let all: Value = serde_json::from_str(all).unwrap_or(Value::Null);
-    resolve_value(text, &all)
-}
 
-/// The text's `<references>` block for its model mentions ("" when it has none); agents appends it with the other references.
-pub fn block(refs: &[ModelRef]) -> String { if refs.is_empty() { String::new() } else { format!("\n\n<references>\n{}\n</references>", refs.iter().map(ModelRef::line).collect::<Vec<_>>().join("\n")) } }
 

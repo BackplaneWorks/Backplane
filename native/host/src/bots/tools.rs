@@ -207,7 +207,7 @@ impl Bots {
     }
 
     /// Synchronous read-only bot tools: never `.await` under `bots.world`.
-    fn tool_read(&self, w: &World, thread: &str, name: &str, a: &Value, now: u64) -> Res {
+    fn tool_read(&self, w: &World, thread: &str, name: &str, _a: &Value, now: u64) -> Res {
         let Some(b) = w.run_bot(thread).cloned() else { return fail("unknown tool") };
         match name {
             "bot_whoami" => {

@@ -749,6 +749,7 @@ impl CachedMerged {
     /// Like `hydrate`, but skips hydrating `threads` for unchanged local-only projects,
     /// returning a parallel `Vec<Option<usize>>` mapping each output project index to its
     /// `CachedMerged::projects` index when its `threads` were deferred (`None` when already hydrated).
+    #[cfg(test)]
     pub fn hydrate_lazy<'a>(&'a self, st: &'a State, far: &[(String, &'a State)]) -> (Vec<MergedProject<'a>>, Vec<Option<usize>>) {
         self.hydrate_inner(st, far, true, false)
     }

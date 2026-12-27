@@ -105,6 +105,7 @@ pub fn cli_reads(path: &str) -> bool { ends(path, &[".sc", ".solidcraft", ".step
 
 /// A SolidCraft command-line child (a render, a mesh for the viewer) dies with the hub that started it (Linux: SIGKILL when the starting
 /// thread ends, PR_SET_PDEATHSIG): a big assembly's render (gigabytes, minutes) never runs on, orphaned, after the hub stops.
+#[cfg(all(test, target_os = "linux"))]
 pub fn die_with_hub(c: &mut std::process::Command) {
     #[cfg(target_os = "linux")]
     unsafe { use std::os::unix::process::CommandExt; c.pre_exec(|| { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL); Ok(()) }); }
@@ -132,10 +133,9 @@ pub fn start(hub: &Arc<Hub>) {
     web::start(hub);
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_cli_child_dies_with_the_thread_that_started_it() {
         let pid = std::thread::spawn(|| {

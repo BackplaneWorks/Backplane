@@ -543,7 +543,7 @@ fn merged_stroke_paths(cs: &[&Chunk], v: &View, o: Point<Pixels>, w: f32, h: f32
     let mut any_dot = false;
     let mut loose_polys: Vec<Vec<(f32, f32)>> = Vec::new();
     let mut tmp_px: Vec<(f32, f32)> = Vec::new();
-    let mut emit_poly = |pb: &mut PathBuilder, pts_px: &[(f32, f32)], culled: &mut bool, any: &mut bool| {
+    let emit_poly = |pb: &mut PathBuilder, pts_px: &[(f32, f32)], culled: &mut bool, any: &mut bool| {
         if pts_px.len() < 2 { return; }
         let mut prev_drawn = pts_px[0];
         let mut pen: Option<(f32, f32)> = None;
@@ -696,7 +696,7 @@ fn chunk_paths(c: &Chunk, v: &View, o: Point<Pixels>, w: f32, h: f32, pad: f32, 
         if !c.pieces.is_empty() {
             // Fast path for decoded chunks: O(1) piece-bbox culling + endpoint-chaining of segments & arcs
             let mut loose_polys: Vec<Vec<(f32, f32)>> = Vec::new();
-            let mut emit_poly = |pb: &mut PathBuilder, pts_px: &[(f32, f32)], culled: &mut bool, any: &mut bool| {
+            let emit_poly = |pb: &mut PathBuilder, pts_px: &[(f32, f32)], culled: &mut bool, any: &mut bool| {
                 if pts_px.len() < 2 { return; }
                 let mut prev_drawn = pts_px[0];
                 let mut pen: Option<(f32, f32)> = None;
@@ -812,6 +812,7 @@ fn chunk_paths(c: &Chunk, v: &View, o: Point<Pixels>, w: f32, h: f32, pad: f32, 
 }
 /// Whether the segment a-b may show on a canvas of w x h with `margin` px around it: not when both ends lie beyond the same side. (Each end
 /// alone was tested before: a long track across the canvas with both ends outside it was not drawn.)
+#[cfg(test)]
 pub fn crosses(a: (f32, f32), b: (f32, f32), w: f32, h: f32, margin: f32) -> bool {
     !(a.0.max(b.0) < -margin || a.0.min(b.0) > w + margin || a.1.max(b.1) < -margin || a.1.min(b.1) > h + margin)
 }

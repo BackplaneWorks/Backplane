@@ -6,7 +6,7 @@
 //! misses that sound alike ("Kai CAD"), applied by themselves only where the engine was unsure, else offered as a guess. Live words settle in `Settle`: words
 //! two hypotheses in a row agree on, far enough from the end, are committed and never change; the rest is the tail, which alone may be revised.
 use super::words::{self as v, chars, len, lower, Unsure};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::HashMap;
 
 pub const E_PRE: &str = "voice.e.";

@@ -592,6 +592,7 @@ fn band_stroke_px(width_mm: f64, scale: f32) -> f32 {
 }
 
 /// Priority hit-test on a layer canvas: Vertex/Midpoint/PlacementHandle > Band > Region > Placement.
+#[cfg(test)]
 pub fn hit_test(
     bands: &[Value],
     regions: &[Value],
@@ -820,7 +821,6 @@ pub fn place_corridor_pills(
         nets: u64,
         sel: bool,
         hov: bool,
-        px_len: f32,
         col: u32,
     }
     let mut cands = Vec::new();
@@ -836,14 +836,8 @@ pub fn place_corridor_pills(
         let id = b["id"].as_str().unwrap_or("");
         let sel = selected_id == Some(id);
         let hov = hover_id == Some(id);
-        let mut px_len = 0.0f32;
-        for pair in pts.windows(2) {
-            let (ax, ay) = cam.to_px(pair[0][0] as f32, pair[0][1] as f32, w, h);
-            let (bx, by) = cam.to_px(pair[1][0] as f32, pair[1][1] as f32, w, h);
-            px_len += (bx - ax).hypot(by - ay);
-        }
         let col = bus_color(b["name"].as_str().unwrap_or(id), b["color"].as_str().unwrap_or(""));
-        cands.push(BandCand { b, id, pts, nets, sel, hov, px_len, col });
+        cands.push(BandCand { b, id, pts, nets, sel, hov, col });
     }
     cands.sort_by(|a, b| {
         let pa = u8::from(a.sel || a.hov);
