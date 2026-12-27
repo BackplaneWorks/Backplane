@@ -446,7 +446,11 @@ pub(super) fn claims_from_settings(settings: &crate::ckpt::DiskMap, room: &str) 
 }
 pub(super) fn need_key(room: &str) -> String { need::key(room) }
 /// a member's name on the board
-pub(super) fn member_name(w: &World, room: &str, member: &str) -> String { member_meta(w, room, member)["name"].as_str().unwrap_or("peer").to_string() }
+pub(super) fn member_name(w: &World, room: &str, member: &str) -> String { member_name_from_settings(&w.settings, room, member) }
+pub(super) fn member_name_from_settings(settings: &crate::ckpt::DiskMap, room: &str, member: &str) -> String {
+    let raw = settings.get(&format!("room.member.{room}.{member}")).map(|s| s.into_owned()).unwrap_or_default();
+    serde_json::from_str::<Value>(&raw).ok().and_then(|v| v["name"].as_str().map(str::to_string)).unwrap_or_else(|| "peer".to_string())
+}
 fn claims(w: &World, room: &str) -> Vec<(String, Value)> { claims_from_settings(&w.settings, room) }
 
 /// The hub's need facts of a swarm (present/swarm_need.rs `key`): who a pause is for, the budget part that ran out, the members that failed and why.

@@ -445,6 +445,37 @@ pub struct CachedMergedProject {
     pub live_swarm_indices: Vec<u32>,
     /// Per-project sidebar revision (`st.proj_sidebar_rev(here)`) when built.
     pub proj_sidebar_rev: u64,
+    /// Per-project signature of only the peer(s) and remote project ID(s) referenced in `ids` (`0` for local-only).
+    pub far_rev_sig: u64,
+}
+
+/// Deterministic signature of only the peer state(s) and remote project ID(s) referenced by `ids`.
+/// Returns `0` when no remote machine is present in `ids`.
+#[inline]
+pub(crate) fn merged_far_rev_sig(ids: &[(String, String)], far: &[(String, &State)]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    if !ids.iter().any(|(m, _)| !m.is_empty()) {
+        return 0;
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for (machine, rpid) in ids {
+        if machine.is_empty() {
+            continue;
+        }
+        if let Some((far_idx, (_, fs))) = far.iter().enumerate().find(|(_, (m, _))| m == machine) {
+            1u8.hash(&mut h);
+            far_idx.hash(&mut h);
+            (*fs as *const State as usize).hash(&mut h);
+            fs.state_id.0.hash(&mut h);
+            fs.proj_sidebar_rev(rpid).hash(&mut h);
+            fs.proj_sidebar_global_rev.hash(&mut h);
+        } else {
+            0u8.hash(&mut h);
+            machine.hash(&mut h);
+            rpid.hash(&mut h);
+        }
+    }
+    h.finish()
 }
 pub struct CachedMerged {
     pub id_arena: String,
@@ -537,6 +568,7 @@ impl CachedMerged {
             let base_activity = if p.last_activity > max_th { p.last_activity } else { 0 };
             let settings_of = p.settings_of.as_ref().and_then(|(s, id)| state_idx_of(s).map(|idx| (idx, id.to_string())));
             let proj_sidebar_rev = p.here.as_deref().map_or(0, |h| st.proj_sidebar_rev(h));
+            let far_rev_sig = if all_local { 0 } else { merged_far_rev_sig(&p.ids, far) };
             CachedMergedProject {
                 key: p.key.to_string(),
                 was: p.was.to_string(),
@@ -556,6 +588,7 @@ impl CachedMerged {
                 all_local,
                 live_swarm_indices,
                 proj_sidebar_rev,
+                far_rev_sig,
             }
         }).collect();
         Self {
@@ -751,7 +784,7 @@ impl CachedMerged {
             let rev_unchanged = if p.all_local {
                 local_rev_unchanged
             } else {
-                far_unchanged && local_rev_unchanged
+                local_rev_unchanged && (far_unchanged || merged_far_rev_sig(&p.ids, far) == p.far_rev_sig)
             };
             let proj_unchanged = rev_unchanged && p.live_swarm_indices.is_empty();
             let can_defer = lazy && rev_unchanged && (p.all_local || allow_paired_lazy);

@@ -571,7 +571,14 @@ impl Bots {
     /// (its lease ran out: a holder idle past it, a machine out of reach) is let go, and the board says so.
     pub(super) async fn x_claims_fix(&self, room: &str) {
         let _one = self.xs.fixing.lock().await;
-        let (cl, r) = { let w = self.world_read().await; let Some(r) = w.room(room).filter(|r| r.swarm() && !r.ended() && home_of(&w, room).is_none()).cloned() else { return }; (super::swarm::claims_of(&w, room), r) };
+        // Snapshot the room + CoW DiskMap under `bots.world` and run all DiskMap scans off-lock.
+        let (r, settings) = {
+            let w = self.world_read().await;
+            let Some(r) = w.room(room).filter(|r| r.swarm() && !r.ended()).cloned() else { return };
+            (r, w.settings.clone())
+        };
+        if home_of_settings(&settings, room).is_some() { return }
+        let cl = super::swarm::claims_from_settings(&settings, room);
         let now = now_s(); let mut evs = vec![]; let mut lapsed: Vec<(String, Value)> = vec![];
         for (post, c) in cl {
             let th = gs(&c, "thread"); let locks: Vec<&str> = c["locks"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
@@ -586,17 +593,20 @@ impl Bots {
         }
         if evs.is_empty() { return }
         let _tx = self.tx_lock().await;
-        let (evs, tells) = { let w = self.world_read().await; let mut evs = evs; let mut tells = vec![];
+        let mut tells = vec![];
+        if !lapsed.is_empty() {
+            let fresh_settings = { self.world_read().await.settings.clone() };
             for (post, c) in &lapsed {
                 // let go meanwhile (a done frees the locks and clears the record: between the two it is not a lapse)
-                if c.get("_key").and_then(Value::as_str).map_or(true, |k| w.setting(k, "").is_empty()) { continue }
-                let th = gs(c, "thread"); let nm = super::swarm::member_name(&w, room, &format!("{THREAD}{th}")); let mach = if far::is(th) { self.x_machine(&far::link(th)) } else { String::new() };
+                if c.get("_key").and_then(Value::as_str).map_or(true, |k| fresh_settings.get(k).map_or(true, |v| v.is_empty())) { continue }
+                let th = gs(c, "thread"); let nm = super::swarm::member_name_from_settings(&fresh_settings, room, &format!("{THREAD}{th}")); let mach = if far::is(th) { self.x_machine(&far::link(th)) } else { String::new() };
                 let files: Vec<&str> = c["files"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
                 let why = if far::is(th) { format!("{mach} was out of reach for {} minutes", crate::agents::locks::FAR_LEASE / 60) } else { "its lock's lease ran out while it was idle".to_string() };
                 evs.push(self.guard_post_ev(room, &format!("{}'s claim on {} lapsed: {why}. The files are free to claim.", label(&nm, &mach), files.join(", ")), now));
                 tells.push((th.to_string(), post.clone(), files.join(", ")));
             }
-            (w.also(now, evs), tells) };
+        }
+        let evs = { let w = self.world_read().await; w.also(now, evs) };
         if self.hub.commit_many(&evs).await.is_err() { return }
         drop(_tx);
         for (th, post, files) in tells { let text = format!("[#{}] Your claim {post} on {files} lapsed: stop editing those files, and claim them again if you still need them.", r.name);
@@ -1029,11 +1039,38 @@ impl crate::api::Observer for XOut {
         let Some(b) = self.0.upgrade() else { return };
         if rooms.is_empty() && !locks && !turns.iter().any(|t| b.member_of(t)) { return }
         tokio::spawn(async move {
-            let (kick, fix, push) = { let w = b.world_read().await;
-                let kick: Vec<(String, Vec<String>)> = rooms.iter().filter_map(|id| { let r = w.rooms.get(id)?; if !r.swarm() || home_of(&w, id).is_some() { return None } let t = b.x_targets(&w, r); (!t.is_empty()).then(|| (id.clone(), t)) }).collect();
-                let fix: Vec<String> = if locks { w.rooms.values().filter(|r| r.swarm() && !r.deleted && !r.ended() && home_of(&w, &r.id).is_none() && !super::swarm::claims_of(&w, &r.id).is_empty()).map(|r| r.id.clone()).collect() } else { vec![] };
-                let mut push: Vec<String> = vec![]; for t in &turns { for r in w.member_rooms.get(t).into_iter().flatten() { if home_of(&w, r).is_some() && !push.contains(r) { push.push(r.clone()) } } }
-                (kick, fix, push) };
+            // Snapshot in-memory room metadata + CoW DiskMap under `bots.world`, then perform all
+            // DiskMap lookups/prefix scans (`home_of_settings`, `x_targets_from_settings`, `claims_from_settings`) off-lock.
+            let (settings, kick_cands, fix_cands, push_cands) = {
+                let w = b.world_read().await;
+                let kick_cands: Vec<Room> = rooms.iter()
+                    .filter_map(|id| w.rooms.get(id).filter(|r| r.swarm()).cloned())
+                    .collect();
+                let fix_cands: Vec<String> = if locks {
+                    w.rooms.values()
+                        .filter(|r| r.swarm() && !r.deleted && !r.ended())
+                        .map(|r| r.id.clone())
+                        .collect()
+                } else {
+                    vec![]
+                };
+                let mut push_cands: Vec<String> = vec![];
+                for t in &turns {
+                    for r in w.member_rooms.get(t).into_iter().flatten() {
+                        if !push_cands.contains(r) { push_cands.push(r.clone()) }
+                    }
+                }
+                (w.settings.clone(), kick_cands, fix_cands, push_cands)
+            };
+            let kick: Vec<(String, Vec<String>)> = kick_cands.iter().filter_map(|r| {
+                if home_of_settings(&settings, &r.id).is_some() { return None }
+                let t = Bots::x_targets_from_settings(&settings, r);
+                (!t.is_empty()).then(|| (r.id.clone(), t))
+            }).collect();
+            let fix: Vec<String> = fix_cands.into_iter().filter(|id| {
+                home_of_settings(&settings, id).is_none() && !super::swarm::claims_from_settings(&settings, id).is_empty()
+            }).collect();
+            let push: Vec<String> = push_cands.into_iter().filter(|r| home_of_settings(&settings, r).is_some()).collect();
             for (room, links) in kick { b.x_kick(&room, &links) }
             for room in fix { b.x_claims_fix(&room).await }
             for room in push { b.x_state_push(&room).await }
@@ -1050,5 +1087,34 @@ mod tests {
         assert_eq!(end_synthesis(&probe, &[]), Some(("critic", "final result")));
         assert_eq!(end_synthesis(&json!({}), &[post]), Some(("critic", "final result")));
         assert_eq!(end_synthesis(&json!({}), &[]), None);
+    }
+
+    #[test] fn x_claims_fix_settings_helpers_match_world_methods_off_lock() {
+        let mut w = super::super::world::World::default();
+        w.settings.insert(home_key("r_rep"), "link1".into());
+        w.settings.insert(
+            "room.member.r_home.thread:t1".into(),
+            json!({"name":"alex"}).to_string(),
+        );
+        w.settings.insert(
+            "room.claim.r_home.p1".into(),
+            json!({"thread":"t1","locks":["lk1"],"files":["src/a.rs"],"state":"waiting"}).to_string(),
+        );
+        // CoW clone off-lock must produce identical results to in-lock World helpers
+        let snap = w.settings.clone();
+        assert_eq!(home_of_settings(&snap, "r_rep"), home_of(&w, "r_rep"));
+        assert_eq!(home_of_settings(&snap, "r_home"), home_of(&w, "r_home"));
+        assert_eq!(
+            super::super::swarm::claims_from_settings(&snap, "r_home"),
+            super::super::swarm::claims_of(&w, "r_home"),
+        );
+        assert_eq!(
+            super::super::swarm::member_name_from_settings(&snap, "r_home", "thread:t1"),
+            super::super::swarm::member_name(&w, "r_home", "thread:t1"),
+        );
+        assert_eq!(
+            super::super::swarm::member_name_from_settings(&snap, "r_home", "thread:missing"),
+            "peer",
+        );
     }
 }
