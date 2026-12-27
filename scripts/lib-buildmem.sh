@@ -9,9 +9,11 @@
 # Env: BQ_JOB_MB, BQ_JOB_NAME (what a job says of itself), BQ_FIT_MB (the limit; default the slice's MemoryHigh; 0: do not look), BQ_FILE_MB, BQ_PASS_SECS, BQ_SLICE_DIR.
 # Linux with the slice only: elsewhere (the Mac, a Boat box, BQ_NO_SCOPE=1) nothing is weighed.
 #
-# The weights: the most the compilers of one job held (VmHWM), MB, Dec 26, rustc 1.97.1 and 1.100.0, on a desktop with -j 6 to 12. The ordinary case, not the
-# worst one: the hub's tests held 17,902 once, on old incremental state from another tree. Two hub compiles never fit, a check or a window beside one does.
-BQ_MB_HUB_TEST=13300    # native/host, its tests: 12,776 to 13,287 (17,902 once: above)
+# The weights: the most the compilers of one job held (VmHWM), MB, Dec 26, rustc 1.97.1 and 1.100.0, on a desktop with -j 6 to 12.
+# The hub's tests, by the incremental state they start from: 12,776 and 13,287 (a near one), 14,666 to 15,031 (empty), 17,647 (main's own build), 17,902 (an older
+# one). VmHWM counts mapped files too, which the kernel can drop; what it cannot drop (the slice's anon) was 13,542 (empty), 15,182 (main's), 17,010 (older).
+# So 14,000 is the ordinary case, not the worst: two hub compiles never fit, a check, a viewer test or a window build beside one does.
+BQ_MB_HUB_TEST=14000    # native/host, its tests
 BQ_MB_HUB=13300         # the hub itself: 12,152 and 13,076 (the fast build)
 BQ_MB_HUB_CHECK=6600    # 5,786 to 6,503
 BQ_MB_HUB_CHECK_ALL=16300   # with --all-targets or --tests cargo checks the hub and its tests at once: 6,503 and 9,757
