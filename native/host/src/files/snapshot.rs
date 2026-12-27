@@ -1378,6 +1378,13 @@ pub(super) mod tests {
         let (_d, top) = a_repo_git_warns_in("warn-now", &["a.txt"]).await;
         let t = tree_now(&top, "review").await.unwrap(); assert_eq!(t.len(), 40, "{t}"); assert_eq!(g_ro(&top, &["cat-file", "-p", &format!("{t}:a.txt")]).await.out, "two");
     }
+    /// `ls-files --deleted` says of a file in such a folder both that it cannot look and that it is deleted.
+    #[cfg(unix)] #[tokio::test] async fn a_folder_that_cannot_be_looked_into_does_not_end_the_design_records() {
+        use std::os::unix::fs::PermissionsExt; let d = crate::files::syncsafe::tests::a_write_under_way("shut-design"); let top = d.to_string_lossy().into_owned(); let r = design_ref("main");
+        let shut = |m| std::fs::set_permissions(d.join("lib.pretty"), std::fs::Permissions::from_mode(m)).unwrap(); std::fs::write(d.join("b.kicad_pcb"), "one").unwrap(); let files = ["b.kicad_pcb".to_string()];
+        shut(0); let as_root = std::fs::read_dir(d.join("lib.pretty")).is_ok(); let made = record_on_ref(&top, &r, &files, |_, _| async { "design: test".to_string() }).await; shut(0o755);
+        if as_root { return } assert_eq!(made.unwrap().expect("a commit").1, files, "the board alone: nothing is known of the folder's files");
+    }
     #[cfg(unix)] #[tokio::test] async fn a_warning_does_not_end_the_design_records() {
         let (_d, top) = a_repo_git_warns_in("warn-design", &["b.kicad_pcb"]).await; let r = design_ref("main"); let files = ["b.kicad_pcb".to_string()];
         let made = record_on_ref(&top, &r, &files, |_, _| async { "design: test".to_string() }).await.unwrap(); assert_eq!(made.expect("a commit").1, files);
@@ -1539,5 +1546,20 @@ pub(super) mod tests {
         let f3 = files_of(&top, &snap_ref("t1", 3)).await.unwrap();
         assert!(!f3.contains("exports/part_00.stl"), "committed .gitignore must drop newly ignored files from turn index: {f3:?}");
         assert!(f3.contains("note.txt") && f3.contains(".gitignore"));
+    }
+
+    #[tokio::test] async fn a_temp_file_of_a_write_under_way_is_in_no_snapshot() {
+        use super::super::syncsafe::tests::{a_write_under_way, git as run_git, holds_no_temps, EVERYWHERE};
+        // few changed files (each one named to git) and many (git looks for itself); beside the branch, and on it (a repository the hub made)
+        for many in [false, true] { for owned in [false, true] {
+            let what = format!("many {many}, owned {owned}"); let d = a_write_under_way("snap-temps"); let top = d.to_string_lossy().into_owned();
+            if owned { run_git(&d, &["config", OWNED_KEY, "true"]); }
+            if many { for i in 0..60 { std::fs::write(d.join(format!("sub/f{i}")), "x").unwrap() } }
+            for turn in 1..3 {
+                std::fs::write(d.join("a.txt"), format!("turn {turn}")).unwrap(); let r = snap_ref("t1", turn);
+                snapshot(&top, "t1", &r, "turn", false).await.unwrap(); holds_no_temps(&run_git(&d, &["ls-tree", "-r", "--name-only", &r]), EVERYWHERE, &format!("{what}, turn {turn}"));
+            }
+            let t = tree_now(&top, "review").await.unwrap(); holds_no_temps(&run_git(&d, &["ls-tree", "-r", "--name-only", &t]), EVERYWHERE, &format!("{what}, the tree now"));
+        } }
     }
 }

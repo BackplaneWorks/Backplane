@@ -353,6 +353,34 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read(d.join("b")).unwrap(), b"new-b");
     }
 
+    /// Names of our temp files, and a person's own that look like them.
+    const MADE: [&str; 3] = [".x.kicad_mod.bp-tmp-12-3", ".größe 1.step.bp-tmp-4194304-77", "..hid.bp-tmp-1-0"];
+    const THEIRS: [&str; 8] = ["notes.bp-tmp-x", "notes.bp-tmp-1-2", ".n.bp-tmp-x", ".n.bp-tmp-1", ".n.bp-tmp-12-3.bak", ".n.bp-tmp-12a-3", ".n.bp-tmp-1-x", ".n.bp-tmp-1-2-3"];
+    const FOLDERS: [&str; 3] = ["", "lib.pretty/", "sub/deep/"];
+    pub fn git(d: &Path, a: &[&str]) -> String {
+        let o = std::process::Command::new("git").args(["-c", "core.quotepath=false", "-c", "core.excludesFile="]).args(a).current_dir(d).output().unwrap();
+        assert!(o.status.success(), "{a:?}: {}", String::from_utf8_lossy(&o.stderr)); String::from_utf8_lossy(&o.stdout).into_owned()
+    }
+    /// A repository a hub of before committed two temp files into; one of them is gone now. A write is under way in three folders, and the person has files with names like it.
+    pub fn a_write_under_way(tag: &str) -> crate::plat::tmp::TempDir {
+        let d = crate::plat::tmp::dir(tag); let put = |f: &str, t: &str| { let p = d.join(f); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, t).unwrap() };
+        for a in [&["init", "-q", "-b", "main"][..], &["config", "user.name", "t"], &["config", "user.email", "t@t"], &["config", "commit.gpgsign", "false"], &["config", "core.autocrlf", "false"]] { git(&d, a); }
+        for f in ["a.txt", "lib.pretty/a.kicad_mod", "lib.pretty/.gone.kicad_mod.bp-tmp-1-1", "lib.pretty/.still.kicad_mod.bp-tmp-1-2"] { put(f, "one") }
+        git(&d, &["add", "-A"]); git(&d, &["commit", "-qm", "before"]);
+        std::fs::remove_file(d.join("lib.pretty/.gone.kicad_mod.bp-tmp-1-1")).unwrap(); put("a.txt", "two two"); put("lib.pretty/a.kicad_mod", "two two");
+        for at in FOLDERS { for n in MADE { put(&format!("{at}{n}"), "half") } for n in THEIRS { put(&format!("{at}{n}"), "theirs") } }
+        d
+    }
+    /// Of the files a snapshot or commit of that holds (`names`, one a line): none under way, not the one that is gone, and all of the person's in `folders`.
+    pub fn holds_no_temps(names: &str, folders: &[&str], what: &str) {
+        let has: std::collections::BTreeSet<&str> = names.split(['\n', '\0']).collect();
+        for at in FOLDERS { for n in MADE { assert!(!has.contains(format!("{at}{n}").as_str()), "{what}: {at}{n} was taken in") } }
+        assert!(!has.contains("lib.pretty/.gone.kicad_mod.bp-tmp-1-1"), "{what}: one from history stays for good");
+        for at in folders { for n in THEIRS { assert!(has.contains(format!("{at}{n}").as_str()), "{what}: the person's {at}{n} is left out") } }
+        assert!(has.contains("lib.pretty/a.kicad_mod"), "{what}: {names}");
+    }
+    pub const EVERYWHERE: &[&str] = &FOLDERS;
+
     #[tokio::test] async fn one_writer_per_folder() {
         let d = crate::plat::tmp::dir("syncsafe-guard");
         let g = folder_guard(&d).await;

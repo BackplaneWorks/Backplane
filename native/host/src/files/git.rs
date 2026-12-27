@@ -2067,4 +2067,65 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&count_file).unwrap().lines().count(), 2, "attempted twice");
     }
 
+    #[tokio::test] async fn a_temp_file_of_a_write_under_way_is_in_no_checkpoint() {
+        use super::super::syncsafe::tests::{a_write_under_way, git as run_git, holds_no_temps, EVERYWHERE};
+        let r = a_write_under_way("git-temps"); let d = r.to_string_lossy().into_owned();
+        // (three times: with nothing remembered, and with what the last one hashed)
+        for i in 0..3 { let t = snapshot(&d, "t1").await.unwrap(); holds_no_temps(&run_git(&r, &["ls-tree", "-r", "--name-only", &t]), EVERYWHERE, &format!("snapshot {i}")); }
+        // in a worktree, whose git folder is another
+        let beside = crate::plat::tmp::dir("git-temps-wt"); let wt = format!("{}/w", beside.to_string_lossy()); run_git(&r, &["worktree", "add", "-q", "-b", "w", &wt]); std::fs::write(format!("{wt}/lib.pretty/.x.kicad_mod.bp-tmp-12-3"), "half").unwrap();
+        let t = snapshot(&wt, "t2").await.unwrap(); assert!(!run_git(&r, &["ls-tree", "-r", "--name-only", &t]).contains(".x.kicad_mod"), "in a worktree");
+        // going back to a checkpoint leaves the files of the write alone
+        checkpoint_capture(&d, "t1", 0).await.unwrap(); std::fs::write(format!("{d}/a.txt"), "three").unwrap();
+        assert_eq!(checkpoint_revert(&d, "t1", 0).await, ""); assert_eq!(std::fs::read_to_string(format!("{d}/a.txt")).unwrap(), "two two"); assert_eq!(std::fs::read_to_string(format!("{d}/lib.pretty/.x.kicad_mod.bp-tmp-12-3")).unwrap(), "half");
+    }
+    #[tokio::test] async fn a_temp_file_of_a_write_under_way_is_in_no_commit_of_the_person() {
+        use super::super::syncsafe::tests::{a_write_under_way, git as run_git, holds_no_temps, EVERYWHERE};
+        let r = a_write_under_way("git-temps-commit"); let d = r.to_string_lossy().into_owned();
+        // the person's own lines stay as they are, and ours are written once
+        let mine = "# mine\r\n*.log"; std::fs::write(r.join(".git/info/exclude"), mine).unwrap(); std::fs::write(r.join("x.log"), "x").unwrap();
+        let said = step_commit(&d, "mine").await.unwrap(); assert!(said.starts_with("commit: "), "{said}");
+        let has = run_git(&r, &["ls-tree", "-r", "--name-only", "HEAD"]); holds_no_temps(&has, EVERYWHERE, "Commit"); assert!(!has.contains("x.log"));
+        let ex = std::fs::read_to_string(r.join(".git/info/exclude")).unwrap(); assert!(ex.ends_with(&format!("\n{mine}")) && ex.matches(".bp-tmp-[0-9]").count() == 1, "{ex}");
+        std::fs::write(format!("{d}/a.txt"), "three").unwrap(); step_commit(&format!("{d}/sub"), "again").await.unwrap(); snapshot(&d, "t1").await.unwrap();
+        assert_eq!(std::fs::read_to_string(r.join(".git/info/exclude")).unwrap(), ex);
+        assert_eq!(run_git(&r, &["status", "--porcelain"]), "", "nothing left to commit");
+    }
+    #[cfg(unix)] #[tokio::test(flavor = "multi_thread")] async fn the_persons_exclude_file_is_kept_whoever_writes_it_and_however_it_is() {
+        use super::super::syncsafe::tests::{a_write_under_way, git as run_git}; use std::os::unix::fs::PermissionsExt;
+        let ours = |ex: &str| ex.matches(".bp-tmp-[0-9]").count();
+        // a rule of the person that hides files with such names goes on hiding them: ours come first
+        let r = a_write_under_way("git-temps-rule"); let d = r.to_string_lossy().into_owned(); let ex = r.join(".git/info/exclude"); std::fs::write(&ex, ".*\n").unwrap();
+        let t = snapshot(&d, "t1").await.unwrap(); let has = run_git(&r, &["ls-tree", "-r", "--name-only", &t]);
+        assert!(has.contains("notes.bp-tmp-x") && !has.contains(".n.bp-tmp-"), "{has}"); assert_eq!(ours(&std::fs::read_to_string(&ex).unwrap()), 1);
+        // its rights, and a link to a file kept elsewhere
+        let r = a_write_under_way("git-temps-link"); let d = r.to_string_lossy().into_owned(); let ex = r.join(".git/info/exclude"); let away = crate::plat::tmp::dir("git-temps-away"); let real = away.join("my rules");
+        std::fs::write(&real, "*.log").unwrap(); std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o640)).unwrap(); let _ = std::fs::remove_file(&ex); std::os::unix::fs::symlink(&real, &ex).unwrap();
+        snapshot(&d, "t1").await.unwrap(); let now = std::fs::read_to_string(&real).unwrap(); assert!(ours(&now) == 1 && now.ends_with("\n*.log"), "{now}");
+        assert!(std::fs::symlink_metadata(&ex).unwrap().is_symlink()); assert_eq!(std::fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o640);
+        assert_eq!(std::fs::read_dir(&*away).unwrap().count(), 1, "nothing left beside it");
+        // no `info` folder, as some tools make a repository
+        let r = a_write_under_way("git-temps-none"); let d = r.to_string_lossy().into_owned(); std::fs::remove_dir_all(r.join(".git/info")).unwrap();
+        snapshot(&d, "t1").await.unwrap(); assert_eq!(ours(&std::fs::read_to_string(r.join(".git/info/exclude")).unwrap()), 1);
+        // snapshots of several threads and a new worktree at once: every line is there, each once
+        for i in 0..8 {
+            let r = a_write_under_way("git-temps-race"); let d = r.to_string_lossy().into_owned(); let ex = r.join(".git/info/exclude"); std::fs::write(&ex, "# mine\n*.log\n").unwrap();
+            let snaps = (0..4).map(|n| { let d = d.clone(); tokio::spawn(async move { snapshot(&d, &format!("t{n}")).await.unwrap() }) }).collect::<Vec<_>>();
+            let mut late = None; let wt = crate::commands::worktree::thread_wt(&d, false, "lane", "", &mut late).await; assert!(!wt.starts_with("error"), "{wt}"); for s in snaps { s.await.unwrap(); }
+            let now = std::fs::read_to_string(&ex).unwrap(); assert!(now.contains("# mine\n*.log\n") && ours(&now) == 1 && now.lines().filter(|l| *l == "/.backplane/").count() == 1, "round {i}: {now}");
+        }
+    }
+    /// (passes without the rule as well: a snapshot is worth more than what it is kept free of)
+    #[cfg(unix)] #[tokio::test] async fn an_exclude_file_that_cannot_be_written_costs_no_snapshot() {
+        use super::super::syncsafe::tests::{a_write_under_way, git as run_git}; use std::os::unix::fs::PermissionsExt;
+        let r = a_write_under_way("git-temps-shut"); let d = r.to_string_lossy().into_owned(); let (info, ex) = (r.join(".git/info"), r.join(".git/info/exclude")); std::fs::create_dir_all(&info).unwrap(); std::fs::write(&ex, "*.log\n").unwrap();
+        let mode = |m| std::fs::set_permissions(&info, std::fs::Permissions::from_mode(m)).unwrap(); mode(0o500);
+        let t = snapshot(&d, "t1").await; let same = std::fs::read_to_string(&ex).unwrap(); mode(0o700);
+        assert!(run_git(&r, &["ls-tree", "-r", "--name-only", &t.unwrap()]).contains("a.txt")); assert_eq!(same, "*.log\n");
+    }
+    #[test] fn the_first_commit_of_a_new_repository_leaves_temp_files_out() {
+        let d = crate::plat::tmp::dir("git-temps-init"); for f in ["a.txt", ".a.txt.bp-tmp-12-3", "notes.bp-tmp-x"] { std::fs::write(d.join(f), "x").unwrap() }
+        let o = std::process::Command::new("sh").args(["-c", INIT]).current_dir(&*d).envs([("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@t"), ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@t")]).output().unwrap(); assert!(o.status.success(), "{o:?}");
+        assert_eq!(super::super::syncsafe::tests::git(&d, &["ls-tree", "--name-only", "HEAD"]), "a.txt\nnotes.bp-tmp-x\n");
+    }
 }
