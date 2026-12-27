@@ -209,7 +209,10 @@ impl Agents {
         if !local_thing(name) { return None }
         let path = sv(a, "path").trim(); if path.is_empty() { return None }
         let no_project = self.world().await.threads.get(thread).map_or(false, |t| t.project.is_empty());
-        if !no_project || std::path::Path::new(path).exists() { return None }
+        if !no_project { return None }
+        // (a path on a drive that does not answer: the tool itself says so)
+        let p = path.to_string(); let up = std::path::Path::new(path).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+        if crate::files::reach::apart(&up, move || async move { std::path::Path::new(&p).exists() }).await.unwrap_or(true) { return None }
         let here = crate::net::botnet::name().await;
         let elsewhere: Vec<String> = self.hub.far_machines().into_iter().map(|(_, n, _)| n).collect();
         Some(format!("{path} is not on this machine ({here}): {name} runs where the file is. Start a thread there with thread_launch {{machine, project}} (machine_list shows {}) and ask it to do this.",

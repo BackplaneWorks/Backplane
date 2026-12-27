@@ -186,7 +186,8 @@ Tools: `fab_profile`, `plan_get`, `plan_propose`, `plan_update`, `plan_approve`,
         "skills" => {
             let env = super::skills::env_from(&ag.host.user_home, &ag.host.home, ag.host.kistack.as_deref());
             let dir = if main.is_empty() { cwd.clone() } else { main.clone() };
-            let discovered = super::skills::index(&env, &dir);
+            let d = dir.clone();
+            let discovered = match crate::files::reach::apart(&dir, move || async move { super::skills::index(&env, &d) }).await { Ok(v) => v, Err(s) => return (false, json!({"error": s.to_string()})) };
             let lines: Vec<String> = discovered
                 .iter()
                 .filter(|s| s.enabled && s.model)

@@ -321,7 +321,7 @@ fn confirmed(ops: &[Value], rows: &Value) -> bool {
 
 async fn call(c: &Caller<'_>, root: &Path, path: &str, name: &str, mut a: Value) -> Result<Value> {
     checked_path(root, path)?;
-    let (catalog, _, _) = c.server.catalog(c.ag, c.thread).await;
+    let (catalog, _, _) = c.server.catalog(c.ag, c.thread, crate::files::reach::SOON).await;
     c.authorize(NAME, &mut json!({}), &catalog, None)
         .await
         .map_err(|d| d.body)?;

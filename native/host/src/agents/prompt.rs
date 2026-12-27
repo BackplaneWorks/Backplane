@@ -279,21 +279,9 @@ fn dir_entries_hash(p: &std::path::Path) -> u64 {
 }
 
 fn cad_stamp(root: &str) -> (u128, u128, u64) {
+    #[cfg(test)] crate::files::reach::tests::held_in(root);
     let p = std::path::Path::new(root);
     (crate::plat::fs::change_stamp(p), crate::plat::fs::change_stamp(&p.join(".backplane.json")), dir_entries_hash(p) ^ crate::files::kicad::project::backend_gen().rotate_left(17))
-}
-
-/// Fast-path lookup for cached CAD project discovery without spawning a blocking task.
-pub fn read_cad_cached(root: &str) -> Option<CadProjects> {
-    let stamp = cad_stamp(root);
-    let now = std::time::Instant::now();
-    let cache = CAD_CACHE.get()?.lock().unwrap();
-    let (at, prev, cad) = cache.get(root)?;
-    if now.saturating_duration_since(*at) < CAD_CACHE_TTL && *prev == stamp {
-        Some(cad.clone())
-    } else {
-        None
-    }
 }
 
 pub fn read_cad(root: &str) -> CadProjects {

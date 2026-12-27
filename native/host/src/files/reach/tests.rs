@@ -92,3 +92,17 @@ fn repo(dir: &str) { std::fs::create_dir_all(dir).unwrap(); sh(dir, &["init", "-
     for v in [&mut a, &mut b, &mut c] { v.sort(); } let m = |v: &Vec<Duration>| (v[v.len() / 2], v[v.len() * 95 / 100]);
     eprintln!("REACH a known folder, median and 95 %: asked in place {:?}, is_repo {:?}, a request's work set apart {:?}", m(&a), m(&b), m(&c));
 }
+
+/// Who can go on without the folder never waits for it: what was seen last at once, one look however many ask, and what it brings once it is back.
+#[tokio::test] async fn what_is_known_of_a_folder_is_there_while_it_is_silent() {
+    use std::sync::{atomic::AtomicUsize, Arc}; let t = crate::plat::tmp::dir("silent-known"); let d = t.join("p").to_string_lossy().into_owned(); let looks = Arc::new(AtomicUsize::new(0));
+    let look = |v: u32| { let l = looks.clone(); move || { l.fetch_add(1, SeqCst); v } };
+    let quiet = silence(&d); let t0 = Instant::now(); assert_eq!(known("t-known", &d, SOON, look(1)).await, None, "never seen"); assert!(t0.elapsed() >= SOON && t0.elapsed() < WAIT, "{:?}", t0.elapsed());
+    let t0 = Instant::now(); for _ in 0..200 { assert_eq!(known("t-known", &d, SOON, look(9)).await, None) } assert!(t0.elapsed() < WAIT / 2, "{:?}", t0.elapsed()); assert_eq!(looks.load(SeqCst), 0);
+    drop(quiet); let t0 = Instant::now(); while looks.load(SeqCst) == 0 { assert!(t0.elapsed() < Duration::from_secs(20)); tokio::time::sleep(Duration::from_millis(5)).await }
+    // there: looked at anew each time
+    let long = Duration::from_secs(20); assert_eq!(known("t-known", &d, long, look(2)).await, Some(2)); assert_eq!(known("t-known", &d, long, look(3)).await, Some(3));
+    let quiet = silence(&d); assert_eq!(known("t-known", &d, SOON, look(4)).await, Some(3)); assert_eq!(known("t-known", &d, SOON, look(5)).await, Some(3)); drop(quiet);
+    // a look that panics is over too
+    let _ = known("t-known-bad", &d, long, || -> u32 { panic!("a test's") }).await; assert_eq!(known("t-known-bad", &d, long, || 7u32).await, Some(7));
+}

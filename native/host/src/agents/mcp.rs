@@ -265,6 +265,37 @@ pub(super) enum Permission {
 
 pub struct Parked { pub thread: String, pub tool: String, pub input: Value, pub id: Value, pub tx: oneshot::Sender<String> }
 
+/// How long an agent's first tool list waits for the project's folder (it is asked for once a process, and a slow disk's tools should be on it).
+const LISTED: Duration = Duration::from_secs(5);
+/// What a thread's tool list needs to know of the project's folder.
+#[derive(Clone, Default)]
+struct Folder { kicad: bool, altium: bool, /** a board or a schematic */ design: bool, mech: bool, greenfield: bool, intent: bool, circuit: bool }
+impl Folder {
+    /// A folder that never answered: every tool a project may have is on the list, and says itself that the folder does not answer.
+    const UNSEEN: Folder = Folder { kicad: false, altium: false, design: false, mech: false, greenfield: true, intent: false, circuit: true };
+    /// Reads the folder: on a thread that may wait.
+    fn look(cwd: &str) -> Folder {
+        use super::prompt as p;
+        let main = crate::files::kicad::canonical::main_of(cwd); let cad = p::read_cad(&main);
+        let drawn = |c: &p::CadProjects| !c.canonical.pcb.is_empty() || !c.canonical.sch.is_empty();
+        Folder { kicad: cad.has_kicad(), altium: cad.has_altium(), design: drawn(&cad) || main != cwd && drawn(&p::read_cad(cwd)), mech: p::has_mech_files(&main), greenfield: p::is_greenfield_project(&main),
+            intent: p::intent_md_has_hardware_intent(&main), circuit: crate::files::kicad::project::circuit_entry(std::path::Path::new(cwd)).is_some() }
+    }
+}
+/// Whether the tool works in the project's folder. (SolidCraft's ask it themselves, solidcad.rs; a job's start and a terminal do too.)
+fn in_folder(name: &str) -> bool {
+    !matches!(name, "blender_status" | "blender_runtime" | "blender_library" | "blender_swatches" | "sexcrandr_status")
+        && (["kicad_", "blender_", "sexcrandr_", "files_", "viewer_"].iter().any(|p| name.starts_with(p)) || matches!(name, "altium_write" | "tscircuit_export" | "design_review" | "design_review_judged" | "gerber_verify" | "order_review" | "secret_run"))
+}
+/// The folder a tool call has to ask first; None when it needs none, or names a file somewhere else.
+async fn folder_of(ag: &Arc<Agents>, thread: &str, name: &str, a: &Value) -> Option<String> {
+    if !in_folder(name) { return None }
+    let cwd = ag.world().await.cwd(thread); if cwd.is_empty() { return None }
+    let path = sv(a, "path").trim(); if name == "kicad_edit" && path.is_empty() { return None } // (only describes itself)
+    if crate::plat::fs::is_abs(path) && !std::path::Path::new(path).starts_with(crate::files::kicad::canonical::main_of(&cwd)) { return None }
+    Some(cwd)
+}
+
 pub struct Mcp { pub port: u16, pub(crate) secret: String, ag: Weak<Agents>, tools: Vec<Value>, sem: Arc<Semaphore>, /** the parts server at our own address (mcpx/parts.rs) */ pub parts: Arc<crate::mcpx::parts::Parts> }
 
 impl Mcp {
@@ -489,13 +520,14 @@ impl Mcp {
     /// The initial provider payload. Discovery and authorization use the complete
     /// thread-specific catalog, including tools omitted from this projection.
     pub async fn list_tools(&self, ag: &Arc<Agents>, thread: &str) -> Vec<Value> {
-        let (tools, compact, kicad) = self.catalog(ag, thread).await;
+        let (tools, compact, kicad) = self.catalog(ag, thread, LISTED).await;
         if !compact { return tools }
         let parts = match crate::mcpx::svc::get() { Some(m) => m.pcbparts().await, None => true };
         super::discovery::initial(tools, kicad, parts)
     }
 
-    async fn catalog(&self, ag: &Arc<Agents>, thread: &str) -> (Vec<Value>, bool, bool) {
+    /// `most`: how long to wait for what the project's folder says; past that it is what it said last (files/reach.rs `known`).
+    async fn catalog(&self, ag: &Arc<Agents>, thread: &str, most: Duration) -> (Vec<Value>, bool, bool) {
         let mut tools = self.tools.clone();
         if let Some(driver) = crate::term::driver::get(&ag.hub) {
             let owner = crate::term::driver::browser_owner(&ag.hub, thread);
@@ -515,49 +547,23 @@ impl Mcp {
             let is_bot = !w.bot(thread).is_empty();
             (cwd, tier, is_bot, th_hw, th_title, super::discovery::compact(&prov), prov == "claude")
         };
+        // the folder is never looked at here: this runs before every tool, and most of them need nothing of it
+        let folder = if cwd.is_empty() { Folder::default() } else { let d = cwd.clone(); crate::files::reach::known("tools", &cwd, most, move || Folder::look(&d)).await.unwrap_or(Folder::UNSEEN) };
         let (alt_tools, has_design, has_ki, has_alt, has_mech, alt_inst, greenfield, hw_intent) = if cwd.is_empty() {
             (AltiumTools::None, false, false, false, false, false, false, th_hw || super::prompt::has_hardware_intent(&th_title))
         } else {
-            let main = crate::files::kicad::canonical::main_of(&cwd);
-            let altium_override = ag.host.altium_installed;
-            let cad = if let Some(c) = super::prompt::read_cad_cached(&main) {
-                c
-            } else {
-                let m = main.clone();
-                tokio::task::spawn_blocking(move || super::prompt::read_cad(&m)).await.unwrap_or_else(|_| super::prompt::CadProjects { canonical: Default::default(), kicad: vec![], altium: vec![] })
-            };
-            let has_alt = cad.has_altium();
-            let has_ki = cad.has_kicad();
-            let (has_mech, greenfield, intent_hw) = {
-                let m = main.clone();
-                tokio::task::spawn_blocking(move || {
-                    (
-                        super::prompt::has_mech_files(&m),
-                        !is_bot && super::prompt::is_greenfield_project(&m),
-                        super::prompt::intent_md_has_hardware_intent(&m),
-                    )
-                }).await.unwrap_or((false, false, false))
-            };
-            let hw_intent = th_hw || intent_hw || super::prompt::has_hardware_intent(&th_title);
+            let (has_alt, has_ki, has_mech, hd) = (folder.altium, folder.kicad, folder.mech, folder.design);
+            let greenfield = !is_bot && folder.greenfield;
+            let hw_intent = th_hw || folder.intent || super::prompt::has_hardware_intent(&th_title);
             let installed = if has_alt || has_ki { false } else {
-                altium_override.unwrap_or_else(crate::files::altium::live::installed)
+                ag.host.altium_installed.unwrap_or_else(crate::files::altium::live::installed)
             };
             let at = altium_tools_for(has_alt, has_ki, installed);
-            let hd = if !cad.canonical.pcb.is_empty() || !cad.canonical.sch.is_empty() {
-                true
-            } else if main != cwd {
-                let c2 = if let Some(c) = super::prompt::read_cad_cached(&cwd) { c } else {
-                    let cw = cwd.clone();
-                    tokio::task::spawn_blocking(move || super::prompt::read_cad(&cw)).await.unwrap_or_else(|_| super::prompt::CadProjects { canonical: Default::default(), kicad: vec![], altium: vec![] })
-                };
-                !c2.canonical.pcb.is_empty() || !c2.canonical.sch.is_empty()
-            } else { false };
             (at, hd, has_ki, has_alt, has_mech, installed, greenfield, hw_intent)
         };
         let hardware_active = has_ki || has_alt || has_mech || greenfield || hw_intent;
         let kicad_active = has_ki || (!has_alt && hardware_active);
-        let project = cwd.clone();
-        if !project.is_empty() && tokio::task::spawn_blocking(move || crate::files::kicad::project::circuit_entry(std::path::Path::new(&project)).is_some()).await.unwrap_or(false) {
+        if folder.circuit {
             tools.push(tscircuit_def());
         }
         match alt_tools {
@@ -571,7 +577,7 @@ impl Mcp {
             // and `kicad_sim` (kicad/ksim.rs) where the KiCad runtime simulates
             if crate::files::kicad::ksim_tool::available(ag).await { tools.push(crate::files::kicad::ksim_tool::def()) } }
         // SolidCraft's tools (agents/solidcad.rs): all of them where the project has something mechanical (or nothing yet), else the two entry tools
-        if let Some(cad) = super::solidcad::get() { cad.filter(thread, &mut tools).await }
+        if let Some(cad) = super::solidcad::get() { cad.filter(thread, &mut tools, most).await }
         tools.extend(super::blender::tools());
         tools.extend(super::sexcrandr::tools());
         // Frontier tier: progressive disclosure (`harness_guide`), omit dead CAD tools on pure software projects, keep full hardware tools on CAD/greenfield/hardware-intent threads
@@ -618,7 +624,7 @@ impl Mcp {
     async fn call(&self, ag: &Arc<Agents>, thread: &str, gen: &str, id: &Value, p: &Value, sock: &mut TcpStream) -> Option<Value> {
         // Resolve once before every rule, permission, mailroom, remote and write
         // check. No recursive dispatch and no separate execution path.
-        let (discovery, compact, _) = self.catalog(ag, thread).await;
+        let (discovery, compact, _) = self.catalog(ag, thread, crate::files::reach::SOON).await;
         let p = if sv(p, "name") == "tool_call" && compact {
             let Some(target) = super::discovery::target(&discovery, &p["arguments"]) else {
                 return Some(result(id, shaped(false, &json!({"error":"unknown tool"}))))
@@ -684,6 +690,8 @@ impl Mcp {
         if let Some((ok, body)) = ag.far_route(thread, name, &a).await { return Some(result(id, shaped(ok, &body))) }
         // a tool that needs a local thing (a board, a file of a project) asked by a thread of no project here: what it names is on another machine (agents/far.rs)
         if let Some(why) = ag.not_here(thread, name, &a).await { return Some(result(id, shaped(false, &json!({"error": why})))) }
+        // a tool that works in the project's folder asks it first: a folder that does not answer is said, and nothing starts late
+        if let Some(dir) = folder_of(ag, thread, name, &a).await { if let Err(s) = crate::files::reach::ask(&dir).await { return Some(result(id, shaped(false, &json!({"error": s.to_string(), "errorCode": crate::files::reach::CODE})))) } }
         let (ok, body) = match name {
             "kicad_code" => kicad_code::run(&caller, &a, sock).await,
             "code_run" => pilot::run(&caller, &a, sock).await,
@@ -851,7 +859,7 @@ impl Mcp {
     pub(super) async fn claude_permission(&self, ag: &Arc<Agents>, thread: &str, mut a: Value) -> Permission {
         let gen = ag.gen_of(thread).unwrap_or_default();
         let caller = gate::Caller { server: self, ag, thread, gen: &gen };
-        let (catalog, _, _) = self.catalog(ag, thread).await;
+        let (catalog, _, _) = self.catalog(ag, thread, crate::files::reach::SOON).await;
         if let Err(d) = caller.authorize("permission_prompt", &mut a, &catalog, None).await {
             return Permission::Reply(perm_deny(d.body.as_str().unwrap_or_else(|| sv(&d.body, "error"))));
         }
