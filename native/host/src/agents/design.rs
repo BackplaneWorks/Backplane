@@ -790,24 +790,29 @@ impl Agents {
     }
     pub(crate) async fn design_record_note_within(self: &Arc<Self>, th: &str, why: &str, note: &str, limit: std::time::Duration) {
         if crate::copy::on() { return }
-        let root = self.main_root(th).await; if root.is_empty() || !kc::hardware(&root) { return }
+        let root = self.main_root(th).await; if root.is_empty() { return }
         let (title, mine, push, off) = { let w = self.world().await; (w.threads.get(th).map(|t| t.title.clone()).unwrap_or_default(), w.setting(&main_key(th)) == "on", crate::settings::autopush::on(&w.setting(crate::settings::autopush::KEY)), crate::settings::offbranch::on(&w.setting(crate::settings::offbranch::KEY))) };
         if !mine && why == "turn" { return } // a thread still in an older worktree edits its own copies (bring_back moves them)
+        // the project's documents, each with its lock's name; asked first and apart: every turn ends here, also one that could not start because the folder's drive is gone
+        let r = root.clone();
+        let docs: Vec<(String, String)> = match crate::files::reach::apart(&root, move || async move {
+            kc::hardware(&r).then(|| { let f = kc::for_cwd(&r); [f.pcb, f.sch].into_iter().filter(|d| !d.is_empty()).map(|d| { let l = kc::doc_lock(&d); (d, l) }).collect() })
+        }).await { Ok(Some(d)) => d, _ => return };
         let mut held: Vec<String> = vec![];
         for n in self.lock_names().await.into_iter().filter(|n| kc::is_doc_lock(n)) {
             let l = self.lock_get(&n).await;
             if let Some(h) = &l.holder { if h.thread != th { held.push(n) } }
         }
         // the documents of the project whose lock another thread holds
-        let f = kc::for_cwd(&root);
-        let skip: Vec<String> = [f.pcb, f.sch].into_iter().filter(|d| !d.is_empty() && held.contains(&kc::doc_lock(d))).collect();
+        let skip: Vec<String> = docs.into_iter().filter(|(_, l)| held.contains(l)).map(|(d, _)| d).collect();
         // #1188: the subject says what changed (kc::describe); the thread it came from is the body, never the subject
         let body = design_body(th, &title, why, note);
         let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
         let me = self.clone();
         let th_s = th.to_string();
         tokio::spawn(async move {
-            let rec = kc::commit_design(&root, &body, &skip, push, off).await;
+            let (r, k) = (root.clone(), skip.clone());
+            let rec = crate::files::reach::apart(&root, move || async move { kc::commit_design(&r, &body, &k, push, off).await }).await.unwrap_or_else(|s| Err(s.to_string()));
             me.finish_design_record(&th_s, &root, &skip, rec).await;
             let _ = done_tx.send(());
         });

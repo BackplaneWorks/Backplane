@@ -147,18 +147,25 @@ pub fn spawn_with(copy: bool, hub: Arc<Hub>, fold: Arc<tokio::sync::Mutex<super:
     if root.is_empty() { return }
     // A copied log skips the worktree unconditionally. Never probe its paths or
     // substitute "/" as a project, which starts a hardware scan of the filesystem.
-    // a project folder that is gone gets no worktree and no "not a git repository" note: the turn's start says it is gone (agents::folder_gone)
-    if !copy && crate::agents::folder_gone(&root, &root).is_some() { return }
     // an Improvements thread has its own wait; a copy makes no worktree. A fork's job ends when its source's files are in it
     let making = (!copy && !th.starts_with("improvement-")).then(|| Making::new(&hub, &th));
-    tokio::spawn(job(copy, hub, Some(fold), th, root, mode, src, provider, binding, opts, making));
+    tokio::spawn(async move { if copy || there(&root).await { job(copy, hub, Some(fold), th, root, mode, src, provider, binding, opts, making).await } });
+}
+/// Whether the project's folder is there: one that is gone gets no worktree and no "not a git repository" note, for the turn's start says it is gone
+/// (agents::folder_gone). One that does not answer (its drive is gone) is waited for: the worktree is made once it is back.
+async fn there(root: &str) -> bool {
+    loop {
+        let r = root.to_string();
+        match crate::files::reach::apart(root, move || async move { crate::agents::folder_gone(&r, &r).is_none() }).await { Ok(there) => return there, Err(_) => tokio::time::sleep(std::time::Duration::from_secs(2)).await }
+    }
 }
 /// A thread whose hub ended before its first worktree was reported gets one now, on a branch of its own: what the ended job left behind is not touched. `src`: the thread it is a fork of, "" for none.
 pub fn again(hub: &Arc<Hub>, th: &str, root: &str, prefer: &str, src: &str) {
-    if root.is_empty() || crate::agents::folder_gone(root, root).is_some() { return }
+    if root.is_empty() { return }
     let making = Making::new(hub, th); let (hub, th, root, src) = (hub.clone(), th.to_string(), root.to_string(), src.to_string());
     let (mode, prefer) = if src.is_empty() { ("auto", prefer.to_string()) } else { ("fork", String::new()) }; // as each was first asked for
     tokio::spawn(async move {
+        if !there(&root).await { return }
         let mut branch = String::new();
         for n in 0..100 {
             branch = temp_branch(seed(&th).wrapping_add(n));

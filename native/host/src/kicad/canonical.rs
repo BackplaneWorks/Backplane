@@ -137,6 +137,7 @@ pub fn is_document(p: &str) -> bool { p.ends_with(".kicad_pcb") || p.ends_with("
 /// Hardware: a project with KiCad files (a `.kicad_pro` up to four folders down, or a board or
 /// schematic in its root). Such a project's threads work in the main checkout.
 pub fn hardware(root: &str) -> bool {
+    #[cfg(test)] crate::files::reach::tests::held_in(root);
     !project::found(std::path::Path::new(root)).is_empty() || !project::altium_found(std::path::Path::new(root)).is_empty()
         || std::fs::read_dir(root).map(|d| d.flatten().any(|e| { let n = e.file_name().to_string_lossy().into_owned(); n.ends_with(".kicad_pcb") || n.ends_with(".kicad_sch") || is_document(&n) })).unwrap_or(false)
 }
