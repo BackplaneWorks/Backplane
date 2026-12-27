@@ -73,6 +73,9 @@ final class DataClient {
     /// a tapped link the hub resolved (DataLinks.swift): the root screen opens it; a link that opens nothing leaves a short note
     var linkTarget: DLinkTarget?
     var linkNote = ""
+    /// New folder… waits for its name (DataSections.swift `DFolderAskAlert`), and what is typed of it
+    var folderAsk: DFolderAsk?
+    var folderName = ""
     /// pictures another app handed over (Open in / Share, an image file): the open thread's composer takes them, else the next thread opened
     var incomingImages: [Data] = []
     var incomingFiles: [URL] = []

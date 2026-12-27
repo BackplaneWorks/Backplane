@@ -155,6 +155,7 @@ struct DataRoot: View {
         .onChange(of: client.linkTarget) { _, t in if let t { follow(t); client.linkTarget = nil } }
         .overlay(alignment: .bottom) { if !client.streamer { DDownloadStrip() } }
         .safeAreaInset(edge: .top, spacing: 0) { if !client.streamer { DLinkNote(client: client) } }
+        .modifier(DFolderAskAlert(client: client))
         .onOpenURL { route($0) }
         .modifier(SurfaceRoot(client: client, path: $path, route: route))
         // the telemetry notice's Settings link: Settings over what is open
@@ -1057,6 +1058,7 @@ struct DataThreadsView: View {
                         else { Button(streamed(label)) { Task { await client.sidebarAct("group-move", g.value) } } }
                     }
                 } label: { Label(streamed(Tr.t(it.label)), systemImage: "folder") }
+            case "new-folder": Button(streamed(Tr.t(it.label)), systemImage: "folder.badge.plus") { client.askFolder(it) }
             case "wait", "wait-more": Menu {
                     ForEach(it.sub) { sub in
                         Button(streamed(Tr.t(sub.label))) { Task { await client.sidebarAct(sub.action.isEmpty ? "project-wait" : sub.action, sub.value) } }

@@ -54,6 +54,7 @@ check(folderMenu[2].isUnfile && folderMenu[2].value == "h|t1\u{1f}" && !folderMe
 let newFolder = folderMenu[1].sub[1]
 check(newFolder.isNewFolder && newFolder.folderNamed("  Rev B ") == "k1\u{1f}Rev B\u{1f}t1", "New folder…: project, name, thread", newFolder.folderNamed("  Rev B ") ?? "nil")
 check(DMenuItem(id: "new-folder", label: "New folder…", value: "k1").folderNamed("Rev\u{1f}B") == "k1\u{1f}RevB", "a project's New folder… has no thread, and a name cannot add one")
+check(DMenuItem.phone([DMenuItem(id: "new-folder", label: "New folder…", value: "k1")], swarms: false).first?.folderNamed("Rev B") == "k1\u{1f}Rev B", "a project's long press has New folder…")
 check(newFolder.folderNamed("  ") == nil, "no name, no folder")
 check(DMenuItem.thread([DMenuItem(id: "file", label: "Move to folder…")]).isEmpty, "no folder list: no item")
 

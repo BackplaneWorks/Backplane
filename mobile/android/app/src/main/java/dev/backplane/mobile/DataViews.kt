@@ -267,6 +267,7 @@ fun DataRoot() {
         DataClient.askLink?.let { AskPair(it) }
         DownloadStrip()
         LinkNote()
+        NewFolderAsk()
         if (!DataClient.streamer && page !is Page.Thread) SnackbarHost(editorNotices, Modifier.align(Alignment.BottomCenter).padding(12.dp))
     }
     }

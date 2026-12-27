@@ -1942,6 +1942,8 @@ object DataClient {
     /** `/project` alone in a composer: DataRoot opens the Add project screen. */
     var openAddProject by mutableStateOf(false)
     var linkNote by mutableStateOf("")
+    /** New folder… waits for its name (DataSections.kt `NewFolderAsk`): the menu item's value, "" when nothing is asked */
+    var folderAsk by mutableStateOf("")
     var focusProject by mutableStateOf("")
     /** An account whose sign-in an alert's tap (or backplane://account/<id>) opens. */
     var openAccount by mutableStateOf<String?>(null)
