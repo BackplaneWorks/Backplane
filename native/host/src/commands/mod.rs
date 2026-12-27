@@ -156,6 +156,10 @@ impl RpcHandler for Commands {
                     return vec![crate::settings::provider_notice::rpc_error_reply(id, why)];
                 }
             }
+            // a folder on a drive that does not answer is said so, before the looks below, which are made on a hub worker
+            if matches!(method, "fs.list" | "fs.mkdir" | "project.add" | "project.new" | "project.create") && crate::plat::fs::is_abs(&path) {
+                if let Err(s) = crate::files::reach::ask(&path).await { return answer(json!({"error": s.to_string()})) }
+            }
             let create_in: Option<String> = match method {
                 "fs.list" => return answer(fs::list(&path).await),
                 "fs.mkdir" => return answer(fs::mkdir(&path).await),
