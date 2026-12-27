@@ -985,7 +985,7 @@ impl Hub {
         if let (Some(o), true) = (params.as_object_mut(), p.get("session").map_or(false, Value::is_object)) { o.insert("session".into(), actor::input(c.client, &view_id, p)); }
         { let reads = actor::take_reads(c.client, &view_id, &p["target"]); if let Some(o) = params.as_object_mut() { o.remove("reads"); if !reads.is_empty() { o.insert("reads".into(), Value::Array(reads)); } } }   // only the hub says what it read
         // Hub.autosettle.read_view: mark the opened thread read before building the view so the reply itself reflects the read state immediately.
-        let mut rev = rev;
+        // Its write follows and nobody waits for it (`Policy::read_now`): `rev` is the log's without it, and the window hears of it as of any other line.
         if m == "view.open" {
             let th = match p["target"]["kind"].as_str() { Some("thread") => p["target"]["id"].as_str().map(str::to_string), Some("bot") => bot.as_ref().map(|(_, t)| t.clone()), _ => None };
             if let (Some(th_id), Some(pol)) = (th.as_deref().filter(|t| !t.is_empty()), crate::statehost::policies()) {
@@ -993,11 +993,8 @@ impl Hub {
                     crate::agents::skills::warm_popup_index(cwd);
                 }
             }
-            if let (Some(th), Some(pol)) = (th.filter(|t| !t.is_empty() && acknowledges(m, self.far().map_or(false, |f| f.has(t)))), crate::statehost::policies()) {
-                let evs = pol.read(&th, now_ms() / 1000).await;
-                if !evs.is_empty() && self.commit_many(&evs).await.is_ok() {
-                    rev = self.revision().await;
-                }
+            if let (Some(th), Some(pol)) = (th.filter(|t| !t.is_empty() && acknowledges(m, self.far().map_or(false, |f| f.has(t)))), crate::statehost::policy_for(self)) {
+                pol.read_now(&th, now_ms() / 1000, |evs| self.commit_later(evs));
             }
         }
         actor::set_local(&mut params, actor::local_in(c.client, &view_id, m, &p["target"]));

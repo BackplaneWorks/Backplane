@@ -53,14 +53,9 @@ pub(super) async fn thread_open(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p
     if !known { return Err(err("unknown thread")) }
     if live::asked(p) { live::caught_up(hub, subs.live.seen).await }
     let before_seq = hub.store.len() as u64;
-    // Opening a local thread marks its newest reply read (same as view.open), so Recently finished clears Unread across Web/iOS/Android.
-    let mut read_marked = false;
-    if !is_far {
-        if let Some(pol) = crate::statehost::policies() {
-            let evs = pol.read(&th, crate::hub::now_ms() / 1000).await;
-            if !evs.is_empty() { let _ = hub.commit_many(&evs).await; read_marked = true; }
-        }
-    }
+    // Opening a local thread marks its newest reply read (same as view.open), so Recently finished clears Unread across Web/iOS/Android. This reply shows it, and
+    // the write follows: the person does not wait for the disk (`Policy::read_now`).
+    let read_marked = !is_far && crate::statehost::policy_for(hub).is_some_and(|pol| pol.read_now(&th, crate::hub::now_ms() / 1000, |evs| hub.commit_later(evs)));
     let after_seq = hub.store.len() as u64;
     let have = p.get("have").filter(|h| h.is_object()).cloned().unwrap_or(json!({}));
     if !is_far && !is_running && !read_marked
