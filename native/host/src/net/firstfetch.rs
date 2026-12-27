@@ -11,7 +11,6 @@ use std::{collections::HashMap, sync::{Arc, Mutex}, time::Duration};
 pub const GRACE: u64 = 6_000;
 /// The waits after the first, second ... failed fetch, in ms; after the last one no more is tried here.
 pub const AGAIN: [u64; 4] = [2_000, 5_000, 15_000, 60_000];
-const LOOK: Duration = Duration::from_secs(1);
 
 #[derive(Debug, PartialEq)]
 struct One { due: Option<u64>, fails: usize, head: Option<u64> }
@@ -32,6 +31,8 @@ impl First {
     pub fn failed(&mut self, now: u64, link: &str) {
         if let Some(o) = self.links.get_mut(link) { o.due = AGAIN.get(o.fails).map(|w| now + w); o.fails += 1 }
     }
+    /// How long until the next look: a second while a link has a time to be asked at, else the socket's own dial pace.
+    pub fn pause(&self) -> Duration { Duration::from_secs(if self.links.values().any(|o| o.due.is_some()) { 1 } else { 3 }) }
 }
 
 /// One look at the links: starts the fetches that are due, each on a task of its own (a machine that does not answer holds up no other).
@@ -62,7 +63,8 @@ pub fn start(hub: &Arc<Hub>, sync: Arc<FarSync>) {
         let first = Arc::new(Mutex::new(First::default()));
         loop {
             { let Some(hub) = hub.upgrade() else { return }; look(&hub, &sync, &first, &clock); }
-            tokio::time::sleep(LOOK).await;
+            let pause = first.lock().unwrap().pause();
+            tokio::time::sleep(pause).await;
         }
     });
 }

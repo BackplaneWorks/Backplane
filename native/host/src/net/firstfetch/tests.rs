@@ -83,3 +83,19 @@ impl Rig {
     assert!(r.sync.plain.lock().unwrap().contains(&r.link), "said by the fetch that came without a socket");
     assert!(!road(&r.sync, &r.link), "and not again");
 }
+#[tokio::test] async fn it_looks_every_second_only_while_a_link_waits() {
+    let (one, three) = (Duration::from_secs(1), Duration::from_secs(3));
+    let mut f = First::default(); assert_eq!(f.pause(), three, "no link");
+    let mut now = 0;
+    for n in 1..=5 {
+        assert!(!f.due(now, "L", None)); assert_eq!(f.pause(), one, "waits for fetch {n}");
+        now += 100_000; assert!(f.due(now, "L", None)); f.failed(now, "L");
+    }
+    assert_eq!(f.pause(), three, "after the fifth failure");
+    let _ = f.due(now, "M", None); assert_eq!(f.pause(), one, "another link waits");
+    f.keep(&[]); assert_eq!(f.pause(), three, "none is the owner's own now");
+    // and once the threads are there
+    let (a, _) = owner("ff-a6", 0).await; let r = Rig::new("ff-b6", &a).await;
+    r.at(0).await; assert_eq!(r.first.lock().unwrap().pause(), one);
+    r.at(GRACE).await; r.at(GRACE + 1000).await; assert_eq!((r.there(), r.first.lock().unwrap().pause()), (true, three));
+}

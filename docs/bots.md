@@ -996,7 +996,7 @@ in the setting `peer.own.<link>`, which only the hub writes (a client's
   start, then grown by each commit). A batch that comes twice, late or out
   of order changes nothing (laws `far_gap_takes_nothing`,
   `far_old_takes_nothing`, `far_overlap_takes_new`, `far_batch_again`).
-  A new link is asked once by itself (`net/firstfetch.rs`): 6 s after it is the owner's
+  A new link is asked once by itself (`net/firstfetch.rs`): 6 to 9 s after it is the owner's
   own, unless `/far/ws` has brought its threads by then; a fetch that fails is tried
   again after 2, 5, 15 and 60 s, then by the round every five minutes.
   A peer may request version 4, which wraps a sufficiently large response
