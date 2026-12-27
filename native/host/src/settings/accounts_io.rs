@@ -18,6 +18,11 @@ pub const STARTING: &str = "A turn is starting on this account. Try again in a m
 pub const TURN_RUNNING: &str = "A turn is running on this account. Try again when it ends.";
 /// The whole of a one-shot CLI call (`Accounts::cli`): its output and its exit.
 const CLI_LIMIT: Duration = Duration::from_secs(12);
+/// The same for the one check right after a sign-in (`finish`). A routine check that is late is only made again; a late one here threw the login the person had
+/// just made away: a CLI that answered after 13 s ended a good sign-in as "could not be verified".
+const SIGNED_IN_LIMIT: Duration = Duration::from_secs(60);
+/// How long an ended sign-in waits for the exit of the programs its check had started, before its store is removed.
+const CHECK_GONE: Duration = Duration::from_secs(5);
 /// How long `claude_read` waits after closing stdin for Claude CLI to flush/exit cleanly before killing it.
 const CLAUDE_EXIT_GRACE: Duration = Duration::from_secs(15);
 /// How long `oauth_read` waits after `initialize` for Claude CLI to finish an in-flight OAuth refresh and exit cleanly.
@@ -112,12 +117,15 @@ fn claude_code_error(url: &str, code: &str) -> &'static str {
 /// failed with "could not start" (accounts_io tests in parallel: 3 of 24 runs before, 0 of 88 after, one ETXTBSY retry seen).
 async fn spawn(mut c: tokio::process::Command) -> std::io::Result<Child> {
     let mut n = 0;
+    let started = STARTED.try_with(Clone::clone).ok();
     let handle = tokio::runtime::Handle::current();
     loop {
         let h = handle.clone();
+        let note = started.clone();
         let (cmd, res) = tokio::task::spawn_blocking(move || {
             let _g = h.enter();
             let r = c.spawn();
+            if let (Some(l), Some(pid)) = (&note, r.as_ref().ok().and_then(Child::id)) { l.lock().unwrap().push(pid) }
             (c, r)
         })
         .await
@@ -129,6 +137,43 @@ async fn spawn(mut c: tokio::process::Command) -> std::io::Result<Child> {
         }
     }
 }
+tokio::task_local! {
+    /// The programs [`spawn`] started for a sign-in's check, so a cancel can wait for their exit. A start still under way holds a clone of it.
+    static STARTED: Arc<Mutex<Vec<u32>>>;
+}
+/// `pid`, a child of this hub, has exited (reaped or not).
+fn exited(pid: u32) -> bool {
+    #[cfg(unix)] { crate::plat::proc::poll_child_nowait(pid) != crate::plat::proc::ChildWait::Running }
+    #[cfg(not(unix))] { !crate::plat::proc::alive(pid) }
+}
+/// Why a provider CLI gave no usable answer, for the hub's log: never the answer, an email, a token or a path.
+#[derive(Clone, Debug, PartialEq)]
+enum How { NotFound, NoStore, NotStarted(String), Limit(Duration), Ended(String), Unreadable, Refused, Answer }
+impl How {
+    /// The system's own words for the error, and only those: an error made elsewhere may name a path.
+    fn not_started(e: &std::io::Error) -> How { How::NotStarted(e.raw_os_error().map_or_else(|| e.kind().to_string(), |n| std::io::Error::from_raw_os_error(n).to_string())) }
+    fn ended(st: std::process::ExitStatus) -> How { How::Ended(st.code().map_or_else(|| st.to_string(), |c| format!("code {c}"))) }
+}
+impl std::fmt::Display for How {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            How::NotFound => f.write_str("the CLI was not found"),
+            How::NoStore => f.write_str("the account's folder could not be prepared"),
+            How::NotStarted(e) => write!(f, "the CLI did not start: {e}"),
+            How::Limit(d) => write!(f, "no answer within the limit of {} s", d.as_secs_f64()),
+            How::Ended(w) => write!(f, "the CLI ended with {w}"),
+            How::Unreadable => f.write_str("its answer was not readable"),
+            How::Refused => f.write_str("it answered with an error"),
+            How::Answer => f.write_str("it answered, but not with this sign-in"),
+        }
+    }
+}
+/// Why `verify` did not take a login: `said` for the person, `how` for the log.
+#[derive(Debug)]
+struct Unverified { said: String, how: How }
+impl Unverified { fn new(said: &str, how: How) -> Unverified { Unverified { said: said.into(), how } } }
+impl From<String> for Unverified { fn from(said: String) -> Self { Unverified { said, how: How::Answer } } }
+impl From<&str> for Unverified { fn from(said: &str) -> Self { said.to_string().into() } }
 fn unset_env(k: &str) -> bool {
     const EXACT: &[&str] = &["CODEX_HOME", "CODEX_SQLITE_HOME", "CODEX_ACCESS_TOKEN", "CODEX_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL", "ACCESS_TOKEN", "OPENAI_IDENTITY_TOKEN_FILE", "OPENAI_FEDERATION_RULE_ID", "OPENAI_ORGANIZATION_ID", "CODEX_AUTH_TOKEN",
         "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_REFRESH_TOKEN", "CLAUDE_CODE_OAUTH_SCOPES", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS",
@@ -319,7 +364,9 @@ fn merge_checked(slot: &Profile, mut np: Profile) -> Profile {
 }
 
 #[derive(Clone)]
-struct Attempt { id: String, profile: String, state: String, url: String, user_code: String, expires_at: u64, message: String, previous_state: String, store: String }
+struct Attempt { id: String, profile: String, state: String, url: String, user_code: String, expires_at: u64, message: String, previous_state: String, store: String,
+    /// the provider's part is done and the login is being checked (`finish`): nothing is asked of the person now
+    checking: bool }
 
 enum Cmd { Respond(String), Cancel }
 #[derive(Default)]
@@ -355,7 +402,9 @@ pub struct Accounts { root: PathBuf, inner: Mutex<Inner>, resolve: Arc<dyn Fn(&s
     /// A gateway account's models list request (claude_usage.rs `curl_gateway`); None in a unit test and a copy (the CLI's own list is all a test reads).
     gateway_get: Mutex<Option<super::claude_usage::GatewayGet>>,
     /// Wakes `accounts_hub`'s watch loop immediately whenever `revision` advances (e.g. background reverification completes).
-    rev_notify: Arc<tokio::sync::Notify> }
+    rev_notify: Arc<tokio::sync::Notify>,
+    /// How long a check waits for the CLI's answer: a routine one, and the one right after a sign-in. Shorter in a test.
+    check_limits: Mutex<(Duration, Duration)> }
 
 fn private_dir(dir: &Path) -> std::io::Result<()> {
     if let Some(parent) = dir.parent() { if !parent.exists() { std::fs::DirBuilder::new().recursive(true).mode(0o700).create(parent)?; } }
@@ -442,9 +491,9 @@ fn unshim_cmd(cmd: &Path) -> (PathBuf, Vec<String>) {
 }
 
 /// Codex's app-server over JSON lines on stdio: requests with ids, notifications to a channel. Closed after its timeout.
-struct Rpc { stdin: ChildStdin, next: u64, pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, ()>>>>>, notes: mpsc::UnboundedReceiver<Value>, child: Child }
+struct Rpc { stdin: ChildStdin, next: u64, pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, How>>>>>, notes: mpsc::UnboundedReceiver<Value>, child: Child }
 impl Rpc {
-    async fn open(prog: &Path, env: &[(String, String)], named: bool) -> Result<Rpc, ()> {
+    async fn open(prog: &Path, env: &[(String, String)], named: bool) -> Result<Rpc, How> {
         let (prog, pre) = unshim_cmd(prog);
         let mut c = crate::proc::tokio_cmd_probe(crate::proc::Kind::Agent, &prog);
         c.args(&pre);
@@ -453,12 +502,12 @@ impl Rpc {
         Self::start(c).await
     }
     /// The app-server of the Codex command `c`, which has its environment and any settings of its own.
-    async fn start(mut c: tokio::process::Command) -> Result<Rpc, ()> {
+    async fn start(mut c: tokio::process::Command) -> Result<Rpc, How> {
         c.args(["-c", "features.daemon_auto_start=false", "-c", "analytics.enabled=false", "app-server", "--listen", "stdio://"]);
         c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
-        let mut child = spawn(c).await.map_err(|_| ())?;
-        let (stdin, stdout) = (child.stdin.take().ok_or(())?, child.stdout.take().ok_or(())?);
-        let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, ()>>>>> = Default::default();
+        let mut child = spawn(c).await.map_err(|e| How::not_started(&e))?;
+        let (stdin, stdout) = (child.stdin.take().ok_or(How::Unreadable)?, child.stdout.take().ok_or(How::Unreadable)?);
+        let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, How>>>>> = Default::default();
         let (tx, notes) = mpsc::unbounded_channel();
         let p2 = pending.clone();
         tokio::spawn(async move {
@@ -468,21 +517,26 @@ impl Rpc {
                 match r.read_line(&mut line).await { Ok(0) | Err(_) => break, Ok(n) => { total += n; if total > 4_000_000 { break } } }
                 let Ok(m) = serde_json::from_str::<Value>(line.trim()) else { continue }; // non-protocol output carries no authority
                 if let Some(id) = m.get("id").and_then(Value::as_u64) {
-                    if let Some(s) = p2.lock().unwrap().remove(&id) { let _ = s.send(if m.get("error").is_some() { Err(()) } else { Ok(m.get("result").cloned().unwrap_or(Value::Null)) }); }
+                    if let Some(s) = p2.lock().unwrap().remove(&id) { let _ = s.send(if m.get("error").is_some() { Err(How::Refused) } else { Ok(m.get("result").cloned().unwrap_or(Value::Null)) }); }
                 } else if m.get("method").and_then(Value::as_str).is_some() { let _ = tx.send(m); }
             }
-            for (_, s) in p2.lock().unwrap().drain() { let _ = s.send(Err(())); }
+            p2.lock().unwrap().clear(); // each asker sees its channel close: the app-server ended
         });
         Ok(Rpc { stdin, next: 0, pending, notes, child })
     }
-    async fn request(&mut self, method: &str, params: Value, secs: u64) -> Result<Value, ()> {
+    async fn request(&mut self, method: &str, params: Value, secs: u64) -> Result<Value, ()> { self.request_in(method, params, Duration::from_secs(secs)).await.map_err(|_| ()) }
+    async fn request_in(&mut self, method: &str, params: Value, limit: Duration) -> Result<Value, How> {
         self.next += 1; let id = self.next; let (tx, rx) = oneshot::channel(); self.pending.lock().unwrap().insert(id, tx);
-        self.stdin.write_all(format!("{}\n", json!({"id":id,"method":method,"params":params})).as_bytes()).await.map_err(|_| ())?;
-        tokio::time::timeout(Duration::from_secs(secs), rx).await.map_err(|_| ())?.map_err(|_| ())?
+        if self.stdin.write_all(format!("{}\n", json!({"id":id,"method":method,"params":params})).as_bytes()).await.is_err() { return Err(self.ended().await) }
+        match tokio::time::timeout(limit, rx).await { Err(_) => Err(How::Limit(limit)), Ok(Err(_)) => Err(self.ended().await), Ok(Ok(r)) => r }
     }
-    async fn initialize(&mut self) -> Result<(), ()> {
-        self.request("initialize", json!({"clientInfo":{"name":"backplane_accounts","version":"1"},"capabilities":{"experimentalApi":true}}), 12).await?;
-        self.stdin.write_all(b"{\"method\":\"initialized\",\"params\":{}}\n").await.map_err(|_| ())
+    /// It answers no more: how it ended, when that is known in a moment.
+    async fn ended(&mut self) -> How { match tokio::time::timeout(Duration::from_secs(1), crate::proc::wait(&mut self.child)).await { Ok(Ok(st)) => How::ended(st), _ => How::Ended("its output closed".into()) } }
+    async fn initialize(&mut self) -> Result<(), ()> { self.initialize_in(CLI_LIMIT).await.map_err(|_| ()) }
+    async fn initialize_in(&mut self, limit: Duration) -> Result<(), How> {
+        self.request_in("initialize", json!({"clientInfo":{"name":"backplane_accounts","version":"1"},"capabilities":{"experimentalApi":true}}), limit).await?;
+        if self.stdin.write_all(b"{\"method\":\"initialized\",\"params\":{}}\n").await.is_err() { return Err(self.ended().await) }
+        Ok(())
     }
     /// Killed, and its exit waited for a moment only: a missed exit (#1108) must not hold the op that closes it.
     async fn close(self) { crate::proc::kill_wait(self.child, Duration::from_secs(3)).await }
@@ -613,7 +667,7 @@ impl Accounts {
         // a gateway is the person's own endpoint: its list is read on a test hub too (a stand-in rig's fake gateway), never in a unit test or on a copy
         let gateway = !cfg!(test) && std::env::var("BACKPLANE_COPY").map_or(true, |v| v != "1");
         Accounts { root, inner: Mutex::new(inner), resolve, models_get: Mutex::new(real.then(super::claude_usage::curl_models)), usage: Mutex::new(usage), usage_locks: Mutex::new(HashMap::new()), refresh_lock: tokio::sync::Mutex::new(()), tokens: Mutex::new(Arc::new(VaultTokens)),
-            gateway_get: Mutex::new(gateway.then(super::claude_usage::curl_gateway)), rev_notify: Arc::new(tokio::sync::Notify::new()) }
+            gateway_get: Mutex::new(gateway.then(super::claude_usage::curl_gateway)), rev_notify: Arc::new(tokio::sync::Notify::new()), check_limits: Mutex::new((CLI_LIMIT, SIGNED_IN_LIMIT)) }
     }
     /// The registry's folder (`<home>/providers/accounts-v1`).
     pub fn root(&self) -> &Path { &self.root }
@@ -766,22 +820,24 @@ impl Accounts {
     async fn cli(&self, p: Option<&Profile>, program: &str, args: &[&str]) -> Result<(i32, Value), ()> { self.cli_within(CLI_LIMIT, p, program, args).await }
     /// `cli` with its own time limit: the read AND the wait for the exit are under it (#1108: the wait had none, and a child exit the hub missed held the
     /// account's job for ever). On expiry the child is killed and this is an error; the child is killed on drop too, so a cancelled caller leaves none.
-    async fn cli_within(&self, limit: Duration, p: Option<&Profile>, program: &str, args: &[&str]) -> Result<(i32, Value), ()> {
-        let prog = (self.resolve)(program).map_err(|_| ())?;
+    async fn cli_within(&self, limit: Duration, p: Option<&Profile>, program: &str, args: &[&str]) -> Result<(i32, Value), ()> { self.cli_how(limit, p, program, args).await.map_err(|_| ()) }
+    /// `cli_within`, with how it failed.
+    async fn cli_how(&self, limit: Duration, p: Option<&Profile>, program: &str, args: &[&str]) -> Result<(i32, Value), How> {
+        let prog = (self.resolve)(program).map_err(|_| How::NotFound)?;
         let mut c = crate::proc::tokio_cmd_probe(crate::proc::Kind::Agent, &prog);
-        c.args(args); c.current_dir(&self.root); apply_env(&mut c, &self.environment(p)?, p.is_some());
+        c.args(args); c.current_dir(&self.root); apply_env(&mut c, &self.environment(p).map_err(|_| How::NoStore)?, p.is_some());
         c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
-        let mut child = spawn(c).await.map_err(|_| ())?;
-        let mut out = child.stdout.take().ok_or(())?;
+        let mut child = spawn(c).await.map_err(|e| How::not_started(&e))?;
+        let mut out = child.stdout.take().ok_or(How::Unreadable)?;
         let mut buf = Vec::new();
         let ran = tokio::time::timeout(limit, async {
             let mut chunk = [0u8; 8192];
-            loop { let n = out.read(&mut chunk).await.map_err(|_| ())?; if n == 0 { break } buf.extend_from_slice(&chunk[..n]); if buf.len() > 131072 { return Err(()) } }
-            Ok::<i32, ()>(crate::proc::wait(&mut child).await.map_err(|_| ())?.code().unwrap_or(-1))
-        }).await;
-        let code = match ran { Ok(Ok(code)) => code, _ => { crate::proc::kill_wait(child, Duration::from_secs(2)).await; return Err(()) } };
-        let data = if args.get(1) == Some(&"logout") { json!({}) } else { serde_json::from_slice(&buf).map_err(|_| ())? };
-        Ok((code, data))
+            loop { let n = out.read(&mut chunk).await.map_err(|_| How::Unreadable)?; if n == 0 { break } buf.extend_from_slice(&chunk[..n]); if buf.len() > 131072 { return Err(How::Unreadable) } }
+            crate::proc::wait(&mut child).await.map_err(|_| How::Ended("no exit known".into()))
+        }).await.unwrap_or(Err(How::Limit(limit)));
+        let st = match ran { Ok(st) => st, Err(how) => { crate::proc::kill_wait(child, Duration::from_secs(2)).await; return Err(how) } };
+        let data = if args.get(1) == Some(&"logout") { json!({}) } else { serde_json::from_slice(&buf).map_err(|_| if st.success() { How::Unreadable } else { How::ended(st) })? };
+        Ok((st.code().unwrap_or(-1), data))
     }
 
     /// Claude's stream-json control requests (`initialize` -> models; `get_usage`): one child, the answers it gives, 12 s, nothing else read.
@@ -951,7 +1007,9 @@ impl Accounts {
     /// Who is signed in to this profile, from the provider CLI: the profile updated (epoch moves when the identity does), or why not.
     /// `asked`: the person asked for this check (status): the provider is asked too, however fresh the last reading.
     async fn verify(&self, p: &Profile, new_login: bool) -> Result<Profile, String> { self.verify_k(p, new_login, false).await }
-    async fn verify_k(&self, p: &Profile, new_login: bool, asked: bool) -> Result<Profile, String> {
+    async fn verify_k(&self, p: &Profile, new_login: bool, asked: bool) -> Result<Profile, String> { self.verify_how(p, new_login, asked).await.map_err(|e| e.said) }
+    async fn verify_how(&self, p: &Profile, new_login: bool, asked: bool) -> Result<Profile, Unverified> {
+        let limit = { let l = self.check_limits.lock().unwrap(); if new_login { l.1 } else { l.0 } };
         let mut p = p.clone();
         let (identity, fp_identity, mut catalog, mut allowance); let mut limits_read = false; // the allowance is this check's own, not the one from before
         let mut fact = Fact::Unproven;
@@ -974,8 +1032,9 @@ impl Accounts {
         } else if p.kind == SYNC {
             // the CLI says it runs on the token it was given (`authMethod: oauth_token`; it cannot say whose: the identity is the one the account was made with),
             // and the usage read with it is the provider's answer. No model prompt.
-            let (code, data) = self.cli(Some(&p), "claude", &["auth", "status"]).await.map_err(|_| "Claude sync token could not be checked".to_string())?;
-            if code != 0 || data["loggedIn"] != true || data["authMethod"] != "oauth_token" { return Err("Claude Code did not take this account's sync token.".into()) }
+            let (code, data) = self.cli_how(limit, Some(&p), "claude", &["auth", "status"]).await.map_err(|how| Unverified::new("Claude sync token could not be checked", how))?;
+            if code != 0 { return Err(Unverified::new("Claude Code did not take this account's sync token.", How::Ended(format!("code {code}")))) }
+            if data["loggedIn"] != true || data["authMethod"] != "oauth_token" { return Err("Claude Code did not take this account's sync token.".into()) }
             let dir = self.directory(&p).map_err(|e| e.to_string())?;
             if data["configDirectory"].as_str().map(|d| crate::plat::fs::canonicalize(d).unwrap_or_else(|_| PathBuf::from(d))) != Some(crate::plat::fs::canonicalize(&dir).unwrap_or(dir)) { return Err(DIRECTORY_ERR.into()) }
             identity = json!({"email":p.identity["email"].as_str().unwrap_or(""),"plan":p.identity["plan"].as_str().unwrap_or(""),"auth":"oauth_token"});
@@ -1000,8 +1059,8 @@ impl Accounts {
             // past its end the token is dead whatever the CLI says
             if p.expires_at > 0 && now_s() >= p.expires_at { fact = Fact::Refused }
         } else if p.provider == "claude" {
-            let (code, data) = self.cli(Some(&p), "claude", &["auth", "status"]).await.map_err(|_| "Claude subscription sign-in could not be verified".to_string())?;
-            if code != 0 || data["loggedIn"] != true || data["authMethod"] != "claude.ai" { return Err("Claude subscription sign-in could not be verified; Console profiles and API credentials use a different store.".into()) }
+            let (code, data) = self.cli_how(limit, Some(&p), "claude", &["auth", "status"]).await.map_err(|how| Unverified::new("Claude subscription sign-in could not be verified", how))?;
+            if code != 0 || data["loggedIn"] != true || data["authMethod"] != "claude.ai" { return Err(Unverified::new("Claude subscription sign-in could not be verified; Console profiles and API credentials use a different store.", if code != 0 { How::Ended(format!("code {code}")) } else { How::Answer })) }
             let dir = self.directory(&p).map_err(|e| e.to_string())?;
             if data["configDirectory"].as_str().map(|d| crate::plat::fs::canonicalize(d).unwrap_or_else(|_| PathBuf::from(d))) != Some(crate::plat::fs::canonicalize(&dir).unwrap_or(dir)) { return Err(DIRECTORY_ERR.into()) }
             let org = label(claude_org(&data).unwrap_or(""));
@@ -1030,12 +1089,15 @@ impl Accounts {
                 }
             }
         } else {
-            let prog = (self.resolve)("codex")?;
-            let mut rpc = Rpc::open(&prog, &self.environment(Some(&p)).map_err(|_| "Codex could not start".to_string())?, true).await.map_err(|_| "Codex could not start".to_string())?;
+            let prog = (self.resolve)("codex").map_err(|said| Unverified { said, how: How::NotFound })?;
+            let mut rpc = Rpc::open(&prog, &self.environment(Some(&p)).map_err(|_| Unverified::new("Codex could not start", How::NoStore))?, true).await.map_err(|how| Unverified::new("Codex could not start", how))?;
+            // after a sign-in the limit is over both answers; a routine check has it for each
+            let by = tokio::time::Instant::now() + limit;
+            let left = || if new_login { by.saturating_duration_since(tokio::time::Instant::now()) } else { limit };
             let r = async {
-                rpc.initialize().await?;
-                let a = rpc.request("account/read", json!({"refreshToken":false}), 12).await?;
-                if a["account"]["type"] != "chatgpt" { return Err(()) }
+                rpc.initialize_in(left()).await?;
+                let a = rpc.request_in("account/read", json!({"refreshToken":false}), left()).await?;
+                if a["account"]["type"] != "chatgpt" { return Err(How::Answer) }
                 let ident = json!({"email":label(a["account"]["email"].as_str().unwrap_or("")),"plan":label(a["account"]["planType"].as_str().unwrap_or("")),"auth":"chatgpt","account":label(a["workspaceRouting"]["chatgptAccountId"].as_str().unwrap_or(""))});
                 let at = last(&format!("usage:{}", p.id));
                 let fresh = !new_login && !asked && p.state != "expired" && at != 0 && now_s().saturating_sub(at) < 300;
@@ -1047,10 +1109,10 @@ impl Accounts {
                         "efforts":x["supportedReasoningEfforts"].as_array().map(|a| a.iter().take(12).map(|y| json!(label(y["reasoningEffort"].as_str().or(y.as_str()).unwrap_or("")))).collect::<Vec<_>>()).unwrap_or_default()})).collect()).unwrap_or_default() };
                 let windows = limits.as_ref().map(Self::codex_windows).unwrap_or_default(); let n = now_s();
                 let read = !fresh && !windows.is_empty(); let al = if !read { p.allowance.clone() } else { Some(json!({"provider":"codex","state":"ok","at":n,"attempted_at":n,"auth":"chatgpt","source":"codex-app-server","windows":windows})) };
-                Ok::<_, ()>((ident, fp, cat, al, limits.is_some(), read))
+                Ok::<_, How>((ident, fp, cat, al, limits.is_some(), read))
             }.await;
             rpc.close().await;
-            let (i, f, c, a, answered, read) = r.map_err(|_| "Codex ChatGPT sign-in could not be verified".to_string())?;
+            let (i, f, c, a, answered, read) = r.map_err(|how| Unverified::new("Codex ChatGPT sign-in could not be verified", if let How::Limit(_) = how { How::Limit(limit) } else { how }))?;
             identity = i; fp_identity = f; catalog = c; allowance = a; limits_read = read; if answered { fact = Fact::Proven }
         }
         if !fp_identity.as_array().map_or(false, |a| a.iter().any(|x| x.as_str().map_or(false, |s| !s.is_empty()))) { return Err("Provider did not report a verifiable account identity".into()) }
@@ -1103,7 +1165,9 @@ impl Accounts {
         let g = self.inner.lock().unwrap();
         let profiles: Vec<Value> = g.profiles.iter().map(|p| { let mut o = p.public(); if g.default_login.get(&p.provider).map_or(false, |d| same_login(d, &o)) { o["sameAsDefault"] = json!(true) } o }).collect();
         json!({"version":1,"revision":g.revision,"default_allowance":g.default_allowance,"default_allowance_codex":g.default_codex_allowance,"default_login":g.default_login,"error":g.load_error,"profiles":profiles,
-            "attempts":g.attempts.iter().map(|a| json!({"id":a.id,"profile":a.profile,"state":a.state,"url":a.url,"userCode":a.user_code,"expiresAt":a.expires_at,"message":a.message})).collect::<Vec<_>>()})
+            "attempts":g.attempts.iter().map(|a| json!({"id":a.id,"profile":a.profile,"state":a.state,"url":a.url,"userCode":a.user_code,"expiresAt":a.expires_at,"message":a.message,
+                // the link and the code stay as they are beside it: a window from before this shows what it always did
+                "checking":a.checking && matches!(a.state.as_str(), "starting" | "waiting")})).collect::<Vec<_>>()})
     }
     fn profile(&self, id: &str) -> Result<Profile, ()> { let g = self.inner.lock().unwrap(); if !g.load_error.is_empty() { return Err(()) } g.profiles.iter().find(|p| p.id == id).cloned().ok_or(()) }
     fn with_profile<T>(&self, id: &str, f: impl FnOnce(&mut Profile, &mut Inner) -> T) -> Option<T> {
@@ -1340,7 +1404,7 @@ impl Accounts {
                 "disconnect" => {
                     if self.busy(&pid) { return turn_runs() }
                     if p.provider == "claude" { let (code, _) = self.cli(Some(&p), "claude", &["auth", "logout"]).await?; if code != 0 { return Err(()) } }
-                    else { let prog = (self.resolve)("codex").map_err(|_| ())?; let mut rpc = Rpc::open(&prog, &self.environment(Some(&p))?, true).await?; let r = async { rpc.initialize().await?; rpc.request("account/logout", json!({}), 12).await.map(|_| ()) }.await; rpc.close().await; r?; }
+                    else { let prog = (self.resolve)("codex").map_err(|_| ())?; let mut rpc = Rpc::open(&prog, &self.environment(Some(&p))?, true).await.map_err(|_| ())?; let r = async { rpc.initialize().await?; rpc.request("account/logout", json!({}), 12).await.map(|_| ()) }.await; rpc.close().await; r?; }
                     // the registry is written first: a store is removed only once the file no longer names it
                     self.update(&pid, |slot| { slot.epoch += 1; slot.state = "disconnected".into(); slot.fingerprint.clear(); slot.identity = json!({}); slot.catalog = vec![]; slot.allowance = None; })?;
                     self.remove_store(&pid, &p.store); Ok(())
@@ -1411,7 +1475,7 @@ impl Accounts {
             // a sync account's store holds no credentials (its sessions only): a new token keeps it
             let store = if p.kind == SYNC { p.store.clone() } else { aid.clone() };
             let cand = Profile { store: store.clone(), ..p.clone() };
-            g.attempts.push(Attempt { id: aid.clone(), profile: p.id.clone(), state: "starting".into(), url: String::new(), user_code: String::new(), expires_at: now_ms() + 600_000, message: String::new(), previous_state: p.state.clone(), store });
+            g.attempts.push(Attempt { id: aid.clone(), profile: p.id.clone(), state: "starting".into(), url: String::new(), user_code: String::new(), expires_at: now_ms() + 600_000, message: String::new(), previous_state: p.state.clone(), store, checking: false });
             g.jobs.insert(p.id.clone(), format!("attempt:{aid}"));
             if let Some(slot) = g.profiles.iter_mut().find(|x| x.id == p.id) { slot.state = "connecting".into() }
             g.revision += 1;
@@ -1423,6 +1487,7 @@ impl Accounts {
     }
     fn current(&self, aid: &str) -> Option<Attempt> { let g = self.inner.lock().unwrap(); let a = g.attempts.iter().find(|a| a.id == aid)?.clone(); if g.jobs.get(&a.profile).map(String::as_str) == Some(format!("attempt:{aid}").as_str()) { Some(a) } else { None } }
     fn set_waiting(&self, aid: &str, url: String, code: String) { let mut g = self.inner.lock().unwrap(); if let Some(a) = g.attempts.iter_mut().find(|a| a.id == aid) { a.url = url; a.user_code = code; a.state = "waiting".into(); } g.revision += 1; }
+    fn set_checking(&self, aid: &str) { let mut g = self.inner.lock().unwrap(); if let Some(a) = g.attempts.iter_mut().find(|a| a.id == aid) { a.checking = true; a.message.clear(); } g.revision += 1; }
     fn cancel(&self, aid: &str, state: &str, reason: &str) { self.end_as(aid, state, if state == "failed" { failure_text(reason) } else { String::new() }) }
     /// A sync sign-in that failed: why, in this page's words, then the line the CLI itself showed (no token is ever in it: [`said_line`]).
     fn cancel_said(&self, aid: &str, reason: &str, said: &str) {
@@ -1452,11 +1517,14 @@ impl Accounts {
             (a.profile.clone(), a.store.clone(), g.profiles.iter().find(|p| p.id == a.profile).map(|p| p.store.clone()).unwrap_or_default(), a.state == "done") };
         if !done && store != active { self.remove_store(&prof, &store); }
     }
-    async fn finish(self: &Arc<Self>, aid: &str, cand: &Profile, success: bool, reason: &str) {
+    async fn finish(self: &Arc<Self>, aid: &str, cand: &Profile, success: bool, reason: &str, cmds: &mut mpsc::UnboundedReceiver<Cmd>) {
         let Some(a) = self.current(aid) else { return };
         if now_ms() >= a.expires_at { return self.cancel(aid, "expired", "") }
         if !success { return self.cancel(aid, "failed", reason) }
-        match self.verify(cand, true).await {
+        self.set_checking(aid);
+        let from = std::time::Instant::now();
+        let Some(checked) = self.check_login(cand, cmds).await else { return }; // cancelled: the attempt has ended already
+        match checked {
             Ok(np) => {
                 if self.current(aid).is_none() { return }
                 // a sync token is kept once it is checked: in the vault, under the account's id (a renewal replaces the old one)
@@ -1479,8 +1547,27 @@ impl Accounts {
                 if saved.is_err() { return self.cancel(aid, "failed", "storage") }
                 if !old_store.is_empty() && old_store != a.store { self.remove_store(&a.profile, &old_store); }
             }
-            Err(e) => self.cancel(aid, "failed", if e == DIRECTORY_ERR { "directory" } else { "verification" }),
+            Err(e) => {
+                eprintln!("{}", check_line(&cand.provider, from.elapsed(), &e.how));
+                self.cancel(aid, "failed", if e.said == DIRECTORY_ERR { "directory" } else { "verification" })
+            }
         }
+    }
+    /// The check of a login just made, ended by the attempt's Cancel: None then, once the programs it had started are gone, so the store the caller removes next
+    /// is not written again.
+    async fn check_login(&self, cand: &Profile, cmds: &mut mpsc::UnboundedReceiver<Cmd>) -> Option<Result<Profile, Unverified>> {
+        let started = Arc::new(Mutex::new(Vec::new()));
+        {
+            let check = STARTED.scope(started.clone(), self.verify_how(cand, true, false)); tokio::pin!(check);
+            loop { tokio::select! {
+                r = &mut check => return Some(r),
+                // a code sent again is nothing to the check
+                c = cmds.recv() => if !matches!(c, Some(Cmd::Respond(_))) { break },
+            } }
+        } // the check is dropped here, and its programs are killed with it (`kill_on_drop`)
+        let end = tokio::time::Instant::now() + CHECK_GONE;
+        while (Arc::strong_count(&started) > 1 || !started.lock().unwrap().iter().all(|p| exited(*p))) && tokio::time::Instant::now() < end { tokio::time::sleep(Duration::from_millis(10)).await }
+        None
     }
     async fn run_attempt(self: Arc<Self>, aid: String, cand: Profile, mode: String, cmds: mpsc::UnboundedReceiver<Cmd>) {
         self.run_attempt_inner(aid.clone(), cand, mode, cmds).await;
@@ -1516,7 +1603,7 @@ impl Accounts {
                 }
             };
             rpc.close().await;
-            match outcome { Some(ok) => self.finish(&aid, &cand, ok, "").await, None => self.cancel(&aid, "expired", "") }
+            match outcome { Some(ok) => self.finish(&aid, &cand, ok, "", &mut cmds).await, None => self.cancel(&aid, "expired", "") }
         } else if mode == "sync" {
             self.run_setup_token(&aid, cand, cmds, deadline).await
         } else {
@@ -1551,10 +1638,12 @@ impl Accounts {
                 }
             };
             let _ = child.start_kill(); let _ = crate::proc::wait(&mut child).await;
-            match outcome { Ok(ok) => self.finish(&aid, &cand, ok, &reason).await, Err("expired") => self.cancel(&aid, "expired", ""), Err(_) => self.cancel(&aid, "failed", "") }
+            match outcome { Ok(ok) => self.finish(&aid, &cand, ok, &reason, &mut cmds).await, Err("expired") => self.cancel(&aid, "expired", ""), Err(_) => self.cancel(&aid, "failed", "") }
         }
     }
 }
+/// The hub's log line for a login that failed its check right after the sign-in.
+fn check_line(provider: &str, took: Duration, how: &How) -> String { format!("accounts: the check right after a {provider} sign-in failed after {} ms: {how}", took.as_millis()) }
 /// What a Claude sign-in printed so far: why it failed if it said (into `reason`), and its authorization link once it shows one.
 fn scan_claude(output: &str, reason: &mut String) -> Option<String> {
     let low = output.to_lowercase();
@@ -1654,7 +1743,7 @@ impl Accounts {
         let (token, life) = match caught { Ok(t) => t, Err(said) => return self.cancel_said(aid, &reason, &said) };
         let now = now_s(); cand.made_at = now; cand.expires_at = now + life;
         self.inner.lock().unwrap().caught.insert(cand.id.clone(), token);
-        self.finish(aid, &cand, true, "").await;
+        self.finish(aid, &cand, true, "", &mut cmds).await;
         self.inner.lock().unwrap().caught.remove(&cand.id);
     }
 }
@@ -2030,7 +2119,14 @@ import sys, os, json, time
 d = os.environ.get("CLAUDE_CONFIG_DIR", "")
 a = sys.argv[1:]
 def login(): return os.path.join(d, "login.json")
+def held():
+    # a check that does not answer while the file `hold` stands beside this stand-in (`hold`): its pid is told first
+    b = os.path.dirname(os.path.abspath(sys.argv[0])); h = os.path.join(b, "hold")
+    if os.path.exists(h):
+        t = os.path.join(b, "held.tmp"); open(t, "w").write(str(os.getpid())); os.replace(t, os.path.join(b, "held.pid"))
+        while os.path.exists(h): time.sleep(0.02)
 if a[:2] == ["auth", "status"]:
+    if d: held()
     json.dump({"leak": bool(os.environ.get("ANTHROPIC_API_KEY")), "dir": d, "token": os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "")}, open(os.path.join(d, "env.json"), "w")) if d else None
     if os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
         print(json.dumps({"loggedIn": True, "authMethod": "oauth_token", "configDirectory": d, "loginExpiresAt": None}))
@@ -2103,7 +2199,13 @@ elif "-p" in a:
         print(json.dumps({"type": "control_response", "response": {"request_id": rid, "subtype": "success", "response": resp}}), flush=True)
 "#;
     const CODEX: &str = r#"#!/usr/bin/env python3
-import sys, os, json, threading
+import sys, os, json, threading, time
+def held():
+    # a check that does not answer while the file `hold` stands beside this stand-in (`hold`): its pid is told first
+    b = os.path.dirname(os.path.abspath(sys.argv[0])); h = os.path.join(b, "hold")
+    if os.path.exists(h):
+        t = os.path.join(b, "held.tmp"); open(t, "w").write(str(os.getpid())); os.replace(t, os.path.join(b, "held.pid"))
+        while os.path.exists(h): time.sleep(0.02)
 d = os.environ.get("CODEX_HOME", "")
 auth = os.path.join(d, "auth.json")
 lock = threading.Lock()
@@ -2115,6 +2217,7 @@ for l in sys.stdin:
     if "id" not in m: continue
     i, meth = m["id"], m.get("method")
     if meth == "account/read":
+        held()
         if os.path.exists(auth): send({"id": i, "result": {"account": {"type": "chatgpt", "email": json.load(open(auth))["email"], "planType": "plus"}, "workspaceRouting": {"chatgptAccountId": "acc1"}}})
         else: send({"id": i, "result": {"account": None}})
     elif meth == "account/rateLimits/read": send({"id": i, "result": {"rateLimits": {"limitId": "codex", "primary": {"usedPercent": 10, "resetsAt": 1800000000, "windowDurationMins": 300}}}})
@@ -2529,6 +2632,99 @@ for l in sys.stdin:
         a.request(&json!({"op":"login","profile":id})).await; let s = until(a, |s| s["attempts"][0]["state"] == "waiting").await; let aid = s["attempts"][0]["id"].as_str().unwrap().to_string();
         assert_eq!(a.request(&json!({"op":"respond","profile":id,"attempt":aid,"code":"CODE#STATE123"})).await["error"], "");
         until(a, |s| s["attempts"][0]["state"] == "done").await;
+    }
+    /// The kinds of account that are signed in to, each with a check of its own right after.
+    const SIGNED_IN: [&str; 3] = ["claude", "codex", "sync"];
+    fn attempt_of(s: &Value, id: &str) -> Value { s["attempts"].as_array().unwrap().iter().filter(|t| t["profile"] == id).last().cloned().unwrap_or(Value::Null) }
+    /// A manager whose checks wait `routine`, and `after` right after a sign-in, and an account of `kind`.
+    async fn slow(tag: &str, kind: &str, routine: Duration, after: Duration) -> (crate::plat::tmp::TempDir, PathBuf, Arc<Accounts>, Arc<MemTokens>, String) {
+        let (h, sd) = dirs(&format!("{tag}-{kind}")); let a = mgr(&h, &sd); let mem = Arc::new(MemTokens::default()); a.set_tokens(mem.clone());
+        *a.check_limits.lock().unwrap() = (routine, after);
+        let id = if kind != "sync" { add(&a, kind, "Work").await } else { a.request(&json!({"op":"add","provider":"claude","kind":"sync","label":"Work"})).await["made"].as_str().unwrap().to_string() };
+        (h, sd, a, mem, id)
+    }
+    /// The person's part of a sign-in, done: the attempt.
+    async fn signed(a: &Arc<Accounts>, id: &str, kind: &str) -> String {
+        assert_eq!(a.request(&json!({"op":"login","profile":id})).await["error"], "", "{kind}");
+        let at = attempt_of(&until(a, |s| attempt_of(s, id)["state"] == "waiting").await, id); let aid = at["id"].as_str().unwrap().to_string();
+        assert_eq!(at["checking"], false, "{kind}: the person is asked for something now");
+        if kind != "codex" { assert_eq!(a.request(&json!({"op":"respond","profile":id,"attempt":aid,"code":"CODE#STATE123"})).await["error"], "", "{kind}"); }
+        aid
+    }
+    /// The pid of the check that `hold` holds now.
+    async fn held(sd: &Path) -> u32 { let f = sd.join("held.pid"); soon(|| f.exists()).await; let pid = std::fs::read_to_string(&f).expect("a check was started").trim().parse().unwrap(); let _ = std::fs::remove_file(&f); pid }
+    #[tokio::test(flavor = "multi_thread")] async fn a_check_later_than_a_routine_one_may_be_still_connects_a_sign_in() {
+        for kind in SIGNED_IN {
+            let routine = Duration::from_millis(1000); let (h, sd, a, mem, id) = slow("late", kind, routine, PATIENCE).await;
+            std::fs::write(sd.join("hold"), "").unwrap();
+            let aid = signed(&a, &id, kind).await; held(&sd).await;
+            // what each page shows meanwhile: nothing to do, and it goes on; a window from before this keeps its link
+            let s = a.snapshot(); let at = attempt_of(&s, &id); assert_eq!((&at["state"], &at["checking"]), (&json!("waiting"), &json!(true)), "{kind}: {at}"); assert_ne!(at["url"], "", "{kind}");
+            let v = super::super::accounts_phone::signin(&at, if kind == "codex" { "codex" } else { "claude" });
+            assert_eq!((&v["url"], &v["code"], &v["paste"], &v["busy"], &v["done"]), (&json!(""), &json!(""), &json!(false), &json!(true), &json!(false)), "{kind}: {v}");
+            assert!(v["text"].as_str().unwrap().starts_with("The sign-in went through."), "{kind}: {v}");
+            tokio::time::sleep(routine * 2).await; assert_eq!(attempt_of(&a.snapshot(), &id)["checking"], true, "{kind}: longer than a routine check, and still waited for");
+            std::fs::remove_file(sd.join("hold")).unwrap();
+            let s = until(&a, |s| !matches!(attempt_of(s, &id)["state"].as_str(), Some("starting" | "waiting"))).await; let at = attempt_of(&s, &id);
+            assert_eq!((&at["state"], &at["checking"], &prof(&s, &id)["state"]), (&json!("done"), &json!(false), &json!("connected")), "{kind}: {s}");
+            match kind { "sync" => assert!(mem.get(&id).is_some(), "the token is kept"), k => assert!(h.join("providers/accounts-v1").join(&id).join(&aid).join(if k == "codex" { "auth.json" } else { "login.json" }).exists(), "{kind}: the login is kept") }
+            // a routine check of the same account keeps its own limit
+            std::fs::write(sd.join("hold"), "").unwrap();
+            let p = a.profile(&id).unwrap(); assert_eq!(a.verify_how(&p, false, true).await.unwrap_err().how, How::Limit(routine), "{kind}");
+            let _ = std::fs::remove_dir_all(&h);
+        }
+    }
+    #[tokio::test(flavor = "multi_thread")] async fn a_check_that_never_answers_ends_the_sign_in_at_its_limit() {
+        for kind in SIGNED_IN {
+            let (h, sd, a, mem, id) = slow("never", kind, PATIENCE, Duration::from_millis(1500)).await;
+            std::fs::write(sd.join("hold"), "").unwrap();
+            let aid = signed(&a, &id, kind).await; let pid = held(&sd).await;
+            let s = until(&a, |s| attempt_of(s, &id)["state"] == "failed").await;
+            assert_eq!(attempt_of(&s, &id)["message"], failure_text("verification"), "{kind}"); assert_ne!(prof(&s, &id)["state"], "connected", "{kind}");
+            let store = h.join("providers/accounts-v1").join(&id).join(&aid);
+            soon(|| !store.exists() && exited(pid) && a.inner.lock().unwrap().caught.is_empty()).await;
+            assert!(!store.exists() && exited(pid) && a.inner.lock().unwrap().caught.is_empty() && mem.get(&id).is_none(), "{kind}: nothing is left behind");
+            let _ = std::fs::remove_dir_all(&h);
+        }
+    }
+    #[tokio::test(flavor = "multi_thread")] async fn a_cancel_while_the_login_is_checked_ends_the_check_and_leaves_nothing_behind() {
+        for kind in SIGNED_IN {
+            // the limit is far past what this test waits: only the cancel can end the check
+            let (h, sd, a, mem, id) = slow("stop", kind, PATIENCE, PATIENCE * 10).await;
+            std::fs::write(sd.join("hold"), "").unwrap();
+            let aid = signed(&a, &id, kind).await; let pid = held(&sd).await; let store = h.join("providers/accounts-v1").join(&id).join(&aid);
+            assert!(!exited(pid) && (kind == "sync" || store.exists()), "{kind}");
+            let s = a.request(&json!({"op":"cancel","profile":id,"attempt":aid})).await; assert_eq!((&s["error"], &attempt_of(&s, &id)["state"]), (&json!(""), &json!("cancelled")), "{kind}: at once for the person");
+            let end = std::time::Instant::now() + PATIENCE;
+            loop {
+                // read the store first: it goes only after the check's exit
+                let gone = if kind == "sync" { a.inner.lock().unwrap().caught.is_empty() } else { !store.exists() };
+                if gone { assert!(exited(pid), "{kind}: the login went while its check ran"); break }
+                assert!(std::time::Instant::now() < end, "{kind}: the check goes on after the cancel"); tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(mem.get(&id).is_none(), "{kind}: no token is kept"); assert_ne!(prof(&a.snapshot(), &id)["state"], "connected", "{kind}");
+            // and the next sign-in is a new one
+            std::fs::remove_file(sd.join("hold")).unwrap(); signed(&a, &id, kind).await;
+            until(&a, |s| prof(s, &id)["state"] == "connected").await;
+            let _ = std::fs::remove_dir_all(&h);
+        }
+    }
+    #[cfg(unix)] #[tokio::test(flavor = "multi_thread")] async fn the_log_says_how_a_check_failed_and_nothing_of_the_login() {
+        let h = crate::plat::tmp::dir("acc-how"); let at = h.join("cli-of-kim"); let to = at.clone();
+        let a = Accounts::open(&h, Arc::new(move |_: &str| if to.exists() { Ok(to.clone()) } else { Err(format!("{} is not installed", to.display())) }));
+        let says = |body: &str| { let _ = std::fs::remove_file(&at); crate::plat::tmp::exe(&at, format!("#!/bin/sh\n{body}\n")) };
+        let ask = || async { a.cli_how(Duration::from_secs(60), None, "claude", &["auth", "status"]).await };
+        let mut lines = vec![]; let mut want = |how: How, words: &str| { let l = check_line("claude", Duration::from_millis(1234), &how); assert_eq!(l, format!("accounts: the check right after a claude sign-in failed after 1234 ms: {words}")); lines.push(l) };
+        want(ask().await.unwrap_err(), "the CLI was not found");
+        says("echo kim@example.com sk-ant-oat01-x"); want(ask().await.unwrap_err(), "its answer was not readable");
+        says("echo kim@example.com; exit 7"); want(ask().await.unwrap_err(), "the CLI ended with code 7");
+        says("true"); std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let how = ask().await.unwrap_err(); assert!(matches!(how, How::NotStarted(_)), "{how}"); want(how, "the CLI did not start: Permission denied (os error 13)");
+        want(How::not_started(&std::io::Error::new(std::io::ErrorKind::Other, "cli-of-kim is refused")), "the CLI did not start: other error");
+        says("exec sleep 600"); want(a.cli_how(Duration::from_millis(500), None, "claude", &["auth", "status"]).await.unwrap_err(), "no answer within the limit of 0.5 s");
+        want(How::Limit(SIGNED_IN_LIMIT), "no answer within the limit of 60 s");
+        for l in &lines { assert!(!["kim", "sk-ant", "/"].iter().any(|w| l.contains(w)), "{l}") }
+        let _ = std::fs::remove_dir_all(&h);
     }
     fn launch_gate(a: &Arc<Accounts>, id: &str) -> Arc<tokio::sync::Mutex<()>> { a.inner.lock().unwrap().launch_locks.entry(id.to_string()).or_default().clone() }
     fn queued(a: &Arc<Accounts>, id: &str) -> usize { a.inner.lock().unwrap().launching.get(id).copied().unwrap_or(0) }

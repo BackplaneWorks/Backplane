@@ -97,11 +97,14 @@ pub fn page(snap: &Value, zone: &str, now: u64) -> Value {
 }
 /// The newest sign-in attempt of a profile.
 fn attempt<'a>(snap: &'a Value, id: &str) -> Option<&'a Value> { snap["attempts"].as_array()?.iter().filter(|a| s(a, "profile") == id).last() }
+/// While the login is checked (the attempt's `checking`): nothing is asked of the person. The desktop's page says the same (gpui screens/accounts.rs).
+const CHECKING: &str = "The sign-in went through. The account is being checked now; on a slow computer this can take a minute.";
 /// Attempt.step: what a sign-in in progress (or just over) shows and asks. `paste`: Claude's sign-in page shows a code the person pastes back here; Codex's device sign-in
 /// takes the code shown here on its own page and the hub hears when it is done. `busy`: the phone asks again until it is not.
 pub fn signin(a: &Value, provider: &str) -> Value {
-    let st = s(a, "state"); let claude = provider != "codex";
+    let st = s(a, "state"); let claude = provider != "codex"; let checking = a["checking"] == true;
     let text = match st {
+        "starting" | "waiting" if checking => CHECKING.to_string(),
         "starting" => "Starting the sign-in on the hub.".to_string(),
         "waiting" if claude => "Open the link and sign in. The page then shows a code: copy it and paste it here.".to_string(),
         "waiting" => "Open the link, sign in, and enter this code there.".to_string(),
@@ -110,7 +113,7 @@ pub fn signin(a: &Value, provider: &str) -> Value {
         "cancelled" => "Sign-in cancelled.".to_string(),
         _ => { let m = s(a, "message"); if m.is_empty() { "The sign-in did not finish. Start it again.".to_string() } else { m.to_string() } }
     };
-    let waiting = st == "waiting";
+    let waiting = st == "waiting" && !checking;
     json!({"attempt":s(a, "id"),"state":st,"url":if waiting { s(a, "url") } else { "" },"code":if waiting && !claude { s(a, "userCode") } else { "" },"paste":waiting && claude,
         "text":text,"error":if waiting { s(a, "message") } else { "" },"busy":matches!(st, "starting" | "waiting"),"done":st == "done"})
 }
