@@ -376,36 +376,6 @@ impl Bots {
     /// Serializes mutating bot transactions from decision through `commit_many` without blocking `world_read()` during IO/commits.
     /// Lock ordering invariant: always acquire `tx_lock()` before `world` (never the reverse).
     pub(crate) async fn tx_lock(&self) -> MutexGuard<'_, ()> { self.tx.lock().await }
-    async fn sync_world_locked(&self, g: &mut World, preloaded: Option<(usize, Vec<String>)>) {
-        if let Some((from, lines)) = preloaded {
-            if g.lines_seen() >= from && g.lines_seen() < from + lines.len() {
-                prof!("bots.world.sync");
-                g.apply_preloaded(&self.hub.store, from, &lines);
-                let mask = g.take_dirty_mask();
-                if mask != 0 {
-                    if mask & super::world::DIRTY_RECALL != 0 { g.ensure_recall_threads_seeded(); }
-                    self.refresh_threads(g, mask);
-                }
-                self.world_seen.store(g.lines_seen(), std::sync::atomic::Ordering::Release);
-            }
-        }
-        let behind = self.hub.store.len().saturating_sub(g.lines_seen());
-        if behind > 4096 { // a long catch-up runs off the workers
-            let store = self.hub.store.clone(); let mut w = std::mem::take(&mut *g);
-            *g = tokio::task::spawn_blocking(move || { if let Err(e) = w.sync(&store) { eprintln!("bots: reading the log: {e:#}") } w }).await.unwrap_or_default();
-        } else if behind > 0 {
-            prof!("bots.world.sync");
-            if let Err(e) = g.sync(&self.hub.store) { eprintln!("bots: reading the log: {e:#}") }
-        }
-        if behind > 0 {
-            let mask = g.take_dirty_mask();
-            if mask != 0 {
-                if mask & super::world::DIRTY_RECALL != 0 { g.ensure_recall_threads_seeded(); }
-                self.refresh_threads(g, mask);
-            }
-            self.world_seen.store(g.lines_seen(), std::sync::atomic::Ordering::Release);
-        }
-    }
     async fn preload_range(&self, cur: usize, end: usize) -> Option<Vec<String>> {
         if end <= cur {
             return None;
@@ -521,14 +491,21 @@ impl Bots {
         (steps, on)
     }
     /// The world caught up with the log; the guard holds both the writer transaction lock (`tx`) and exclusive access to `World`.
+    /// Reads every new log chunk strictly OFF-LOCK via `catch_up_off_lock()` so `bots.world.write()` never performs disk I/O
+    /// or blocks concurrent `world_read()` callers (e.g. `view.bot_page`).
     pub async fn world(&self) -> impl std::ops::DerefMut<Target = World> + Send + '_ {
         #[cfg(test)]
         self.world_acquires.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let _tx = self.tx.lock().await;
-        self.catch_up_off_lock().await;
-        let mut g = prof_lock!("bots.world", self.world.write().await);
-        self.sync_world_locked(&mut g, None).await;
-        WorldGuard { guard: g, _tx }
+        loop {
+            if self.hub.store.len() <= self.world_seen.load(std::sync::atomic::Ordering::Acquire) {
+                let g = prof_lock!("bots.world", self.world.write().await);
+                if self.hub.store.len() <= g.lines_seen() {
+                    return WorldGuard { guard: g, _tx };
+                }
+            }
+            self.catch_up_off_lock().await;
+        }
     }
     /// B.Hub.id(prefix, now, seq): seq is the log's length; one request at a time makes it unique within a prefix
     pub(super) fn hub_id(&self, prefix: &str, now: u64) -> String { self.id(prefix, now) }

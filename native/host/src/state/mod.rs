@@ -577,6 +577,7 @@ pub(crate) fn setting_affects_sidebar(k: &str) -> bool {
         "browser.",
         "accounts.",
         "account.",
+        "alert.",
         "allowance.",
         "owner.",
         "triage.",
@@ -1230,7 +1231,7 @@ impl State {
         let mut secret_sync: Vec<String> = Vec::new();
         self.settings.retain(|k, _| {
             if k.starts_with("mail.private.owner.") { return true }
-            let drop = k.split('.').any(|part| (part.starts_with("run-") || part.starts_with("mailcoord-")) && cold_runs.contains(part));
+            let drop = k.split('.').any(|part| is_mail_run_id(part) && cold_runs.contains(part));
             if drop {
                 if k.starts_with("bg.") || k.starts_with("watch.") || k.starts_with("order.wait.")
                     || k.starts_with("launch.") || k.starts_with("thread.parent.") || k.starts_with("secret.ask.")
@@ -1468,6 +1469,8 @@ impl State {
                     .or(work_tid)
                     .or(summary_tid)
                     .or(autosettle_tid)
+                    .or(mail_private_th)
+                    .or_else(|| k.strip_prefix("launch."))
                     .or_else(|| k.strip_prefix("todos."))
                     .or_else(|| k.strip_prefix("order.state."))
                 {
@@ -1836,6 +1839,7 @@ impl State {
                             "ThreadCreated" | "ThreadRenamed" | "ThreadArchived" | "ThreadDeleted"
                             | "ThreadSettled" | "ThreadUnsettled" | "ThreadPinned"
                             | "ThreadSnoozed" | "ThreadUnsnoozed" | "ThreadOrdered" | "ThreadParentSet"
+                            | "ThreadWoke" | "ThreadLaunched" | "WorkSet"
                             | "TurnChanged" | "MessagePosted" | "PendingChanged" | "AskOpened"
                             | "TurnQueued" | "QueueTaken" | "QueueRemoved" | "QueueTakenOne"
                             | "ProviderSet" | "ModesSet" => {
@@ -1844,6 +1848,9 @@ impl State {
                                     .or_else(|| e.get("id").and_then(Value::as_str))
                                     .unwrap_or("");
                                 self.bump_proj_sidebar_for_thread(tid);
+                            }
+                            "RoomPosted" => {
+                                // Non-swarm room posts only affect `rooms_nav` (never project thread facts/rows).
                             }
                             "AskClosed" => {
                                 if let Some(ref tid) = pre_ask_thread {
@@ -3027,5 +3034,69 @@ mod tests {
         let g1 = s.proj_sidebar_global_rev;
         s.apply(&json!({"$":"SettingSet","key":"sidebar.fold.p1","value":"1","at":41}));
         assert!(s.proj_sidebar_global_rev > g1, "sidebar.fold.* must bump proj_sidebar_global_rev");
+    }
+
+    #[test]
+    fn alert_launch_room_posted_and_workset_preserve_proj_sidebar_global_rev() {
+        use serde_json::json;
+        let mut s = State::new();
+        s.lean = true;
+        s.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P1","root":"/p1","at":1}));
+        s.apply(&json!({"$":"ProjectCreated","id":"p2","title":"P2","root":"/p2","at":1}));
+        s.apply(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T1","at":2}));
+        s.apply(&json!({"$":"RoomSet","id":"r1","name":"general","at":2}));
+
+        let sr0 = s.sidebar_rev;
+        let g0 = s.proj_sidebar_global_rev;
+        let p1_0 = s.proj_sidebar_rev("p1");
+        let p2_0 = s.proj_sidebar_rev("p2");
+
+        // 1. `alert.*` is push-notification state only: must NOT bump sidebar_rev or proj_sidebar_global_rev.
+        s.apply(&json!({"$":"SettingSet","key":"alert.t1","value":"done\tturn-t1\tm1\t10.1\t","at":10}));
+        assert_eq!(s.sidebar_rev, sr0, "alert.* must not bump sidebar_rev");
+        assert_eq!(s.proj_sidebar_global_rev, g0, "alert.* must not bump proj_sidebar_global_rev");
+        assert_eq!(s.proj_sidebar_rev("p1"), p1_0);
+        assert_eq!(s.proj_sidebar_rev("p2"), p2_0);
+
+        // 2. `launch.<tid>`, `WorkSet`, `ThreadWoke`, `ThreadLaunched` only bump that thread's project.
+        s.apply(&json!({"$":"SettingSet","key":"launch.t1","value":"1bot","at":11}));
+        assert_eq!(s.proj_sidebar_global_rev, g0, "launch.<tid> must not bump proj_sidebar_global_rev");
+        assert!(s.proj_sidebar_rev("p1") > p1_0);
+        assert_eq!(s.proj_sidebar_rev("p2"), p2_0);
+        let p1_1 = s.proj_sidebar_rev("p1");
+
+        s.apply(&json!({"$":"WorkSet","thread":"t1","kind":"bg","rows":"j1\trunning","at":12}));
+        assert_eq!(s.proj_sidebar_global_rev, g0, "WorkSet must not bump proj_sidebar_global_rev");
+        assert!(s.proj_sidebar_rev("p1") > p1_1);
+        assert_eq!(s.proj_sidebar_rev("p2"), p2_0);
+        let p1_2 = s.proj_sidebar_rev("p1");
+
+        s.apply(&json!({"$":"ThreadWoke","id":"t1","at":13}));
+        assert_eq!(s.proj_sidebar_global_rev, g0, "ThreadWoke must not bump proj_sidebar_global_rev");
+        assert!(s.proj_sidebar_rev("p1") > p1_2);
+        assert_eq!(s.proj_sidebar_rev("p2"), p2_0);
+
+        // 3. Non-swarm `RoomPosted` must NOT bump `proj_sidebar_global_rev`.
+        s.apply(&json!({"$":"RoomPosted","room":"r1","msg":"rm1","from":"bot","text":"hello","at":14}));
+        assert_eq!(s.proj_sidebar_global_rev, g0, "non-swarm RoomPosted must not bump proj_sidebar_global_rev");
+        assert_eq!(s.proj_sidebar_rev("p2"), p2_0);
+    }
+
+    #[test]
+    fn trim_cold_run_settings_handles_timestamp_mail_run_ids() {
+        use serde_json::json;
+        let mut s = State::new();
+        s.lean = true;
+        let run_id = "run1766700000-42";
+        s.apply(&json!({"$":"ThreadCreated","id":run_id,"project":"","title":"Mail run","at":100}));
+        s.apply(&json!({"$":"SettingSet","key":format!("mail.private.owner.{run_id}"),"value":"b1","at":101}));
+        s.apply(&json!({"$":"SettingSet","key":format!("liveness.{run_id}"),"value":"100\t0\t0\tok","at":102}));
+        s.apply(&json!({"$":"SettingSet","key":format!("autosettle.output.{run_id}"),"value":"m1","at":103}));
+
+        let cold_runs: HashSet<String> = [run_id.to_string()].into_iter().collect();
+        s.trim_cold_run_settings(&cold_runs);
+        assert!(s.settings.contains_key(&format!("mail.private.owner.{run_id}")), "mail.private.owner.* must be kept");
+        assert!(!s.settings.contains_key(&format!("liveness.{run_id}")), "liveness for run<ts>-<seq> must be trimmed");
+        assert!(!s.settings.contains_key(&format!("autosettle.output.{run_id}")), "autosettle.output for run<ts>-<seq> must be trimmed");
     }
 }

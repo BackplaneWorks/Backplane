@@ -2600,6 +2600,8 @@ struct CachedProjFacts {
     unread_recent_cands: Vec<(u64, String)>,
     /// Pre-filtered, descending-sorted read `done` `Recently finished` candidates `(activity, thread_id)`.
     done_recent_cands: Vec<(u64, String)>,
+    /// Timestamp `c.now` when `unread_recent_cands` / `done_recent_cands` were filtered so hits stay exact if time moves backwards.
+    recent_built_at: u64,
     /// Cached `order_of(p)` result for this local-only project (pure, time-independent).
     order_wait: Option<Wait>,
 }
@@ -2949,7 +2951,11 @@ fn look_up_facts(st: &State, rows: &[MergedProject], lazy: Option<LazySource>, c
                     } else {
                         p.last_activity >= entry.last_activity
                     };
-                    if entry.proj_rev == st.proj_sidebar_rev(pid) && act_ok && entry.thread_count == tcount {
+                    if entry.proj_rev == st.proj_sidebar_rev(pid)
+                        && act_ok
+                        && entry.thread_count == tcount
+                        && c.now >= entry.recent_built_at
+                    {
                         hits[pi] = Some(std::sync::Arc::clone(entry));
                     }
                 }
@@ -3136,9 +3142,9 @@ fn build_and_jump_cached_with_page_inner<'a>(
                 let mut every_pinned_thread_ids: Vec<String> = Vec::new();
                 let mut every_unpinned_thread_ids: Vec<String> = Vec::new();
                 let mut every_done_thread_ids: Vec<String> = Vec::new();
-                let mut r3_jump_cands: Vec<CachedJumpCand> = Vec::new();
-                let mut unread_recent_cands: Vec<(u64, String)> = Vec::new();
-                let mut done_recent_cands: Vec<(u64, String)> = Vec::new();
+                let mut r3_jump_raw: Vec<(u64, &str, &str, &'static str)> = Vec::new();
+                let mut unread_recent_raw: Vec<(u64, &str)> = Vec::new();
+                let mut done_recent_raw: Vec<(u64, &str)> = Vec::new();
                 let mut base_running_count_unsnoozed = 0usize;
                 let mut base_has_shows_unsnoozed = false;
                 let mut base_max_activity = 0u64;
@@ -3160,24 +3166,23 @@ fn build_and_jump_cached_with_page_inner<'a>(
                                 base_max_activity = unhid.t.activity;
                             }
                             if !unhid.needs && !unhid.show {
-                                r3_jump_cands.push(CachedJumpCand {
-                                    activity: unhid.t.activity,
-                                    id: t.id.as_ref().to_string(),
-                                    label: if unhid.t.title.is_empty() { "New thread".to_string() } else { unhid.t.title.as_ref().to_string() },
-                                    word: unhid.word,
-                                });
+                                let label = if unhid.t.title.is_empty() { "New thread" } else { unhid.t.title.as_ref() };
+                                r3_jump_raw.push((unhid.t.activity, t.id.as_ref(), label, unhid.word));
                             }
                         }
                         if can_store && !unhid.t.archived {
-                            let is_sw_member = t.thread.map_or_else(
-                                || has_swarms_local && st.swarm_of.contains_key(t.id.as_ref()),
-                                |th| (th.pebble_bits & crate::state::PB_SWARM_MEMBER) != 0,
-                            );
-                            if !is_sw_member {
-                                if has_unread_local && unread_fast(&unhid, uber_local, &mut rkbuf) {
-                                    unread_recent_cands.push((unhid.t.activity, t.id.as_ref().to_string()));
-                                } else if !unhid.kid && unhid.word == "done" {
-                                    done_recent_cands.push((unhid.t.activity, t.id.as_ref().to_string()));
+                            let age = c.now.saturating_sub(unhid.t.activity);
+                            if age <= UNREAD_KEEP || age <= super::home::RECENT {
+                                let is_sw_member = t.thread.map_or_else(
+                                    || has_swarms_local && st.swarm_of.contains_key(t.id.as_ref()),
+                                    |th| (th.pebble_bits & crate::state::PB_SWARM_MEMBER) != 0,
+                                );
+                                if !is_sw_member {
+                                    if has_unread_local && age <= UNREAD_KEEP && unread_fast(&unhid, uber_local, &mut rkbuf) {
+                                        unread_recent_raw.push((unhid.t.activity, t.id.as_ref()));
+                                    } else if !unhid.kid && unhid.word == "done" && age <= super::home::RECENT {
+                                        done_recent_raw.push((unhid.t.activity, t.id.as_ref()));
+                                    }
                                 }
                             }
                         }
@@ -3239,18 +3244,26 @@ fn build_and_jump_cached_with_page_inner<'a>(
                         } else {
                             base_max_activity
                         };
-                        let cmp_jc = |a: &CachedJumpCand, b: &CachedJumpCand| {
-                            b.activity.cmp(&a.activity).then_with(|| b.label.cmp(&a.label))
+                        let cmp_jc = |a: &(u64, &str, &str, &'static str), b: &(u64, &str, &str, &'static str)| {
+                            b.0.cmp(&a.0).then_with(|| b.2.cmp(a.2))
                         };
-                        if r3_jump_cands.len() > JUMP {
-                            r3_jump_cands.select_nth_unstable_by(JUMP, cmp_jc);
-                            r3_jump_cands.truncate(JUMP);
+                        if r3_jump_raw.len() > JUMP {
+                            r3_jump_raw.select_nth_unstable_by(JUMP, cmp_jc);
+                            r3_jump_raw.truncate(JUMP);
                         }
-                        r3_jump_cands.sort_unstable_by(cmp_jc);
+                        r3_jump_raw.sort_unstable_by(cmp_jc);
+                        let r3_jump_cands: Vec<CachedJumpCand> = r3_jump_raw.into_iter().map(|(activity, id, label, word)| CachedJumpCand {
+                            activity,
+                            id: id.to_string(),
+                            label: label.to_string(),
+                            word,
+                        }).collect();
                         if !pf.threads_desc {
-                            unread_recent_cands.sort_unstable_by(|a, b| b.0.cmp(&a.0));
-                            done_recent_cands.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+                            unread_recent_raw.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+                            done_recent_raw.sort_unstable_by(|a, b| b.0.cmp(&a.0));
                         }
+                        let unread_recent_cands: Vec<(u64, String)> = unread_recent_raw.into_iter().map(|(a, id)| (a, id.to_string())).collect();
+                        let done_recent_cands: Vec<(u64, String)> = done_recent_raw.into_iter().map(|(a, id)| (a, id.to_string())).collect();
                         facts_to_store.push((pid.to_string(), std::sync::Arc::new(CachedProjFacts {
                             proj_rev: st.proj_sidebar_rev(pid),
                             last_activity: cached_last_activity,
@@ -3275,6 +3288,7 @@ fn build_and_jump_cached_with_page_inner<'a>(
                             r3_jump_cands,
                             unread_recent_cands,
                             done_recent_cands,
+                            recent_built_at: c.now,
                             order_wait: ow,
                         })));
                     }

@@ -18,7 +18,7 @@ pub struct Nav { pub until: u64, pub pinned: String, pub active: String }
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Ask { pub thread: String, pub kind: String, pub tool: String }
 
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Fold {
     seen: usize,
     pub threads: BTreeMap<String, T>, pub projects: BTreeMap<String, P>, pub navs: HashMap<String, Nav>,
@@ -54,7 +54,27 @@ impl Fold {
         f
     }
     /// Bring it up to the log and save it (the first round of a fold nobody has asked for yet reads the whole log once, here, off the request path).
-    pub fn save(&mut self, store: &Store) { let _ = self.sync(store); if crate::ckpt::due("commands", self.seen) { crate::ckpt::save_json(&Self::path(store), store, self.seen, crate::ckpt::stamps::COMMANDS, self); crate::ckpt::saved("commands", self.seen) } }
+    pub fn save(&mut self, store: &Store) { let _ = self.sync(store); self.save_snapshot(store); }
+    /// Number of log lines folded so far.
+    pub fn seen_lines(&self) -> usize { self.seen }
+    /// Save an already-synced snapshot without holding the live fold mutex.
+    pub fn save_snapshot(&self, store: &Store) {
+        if crate::ckpt::due("commands", self.seen) {
+            crate::ckpt::save_json(&Self::path(store), store, self.seen, crate::ckpt::stamps::COMMANDS, self);
+            crate::ckpt::saved("commands", self.seen);
+        }
+    }
+    /// Advance `ckpt/commands.json` from disk to `target` lines without holding the live `Commands::fold` mutex.
+    /// Returns `true` if an existing valid checkpoint on disk was loaded, synced to `target`, and saved.
+    pub fn advance_checkpoint(store: &Store, target: usize) -> bool {
+        let path = Self::path(store);
+        let Some(mut f) = crate::ckpt::load_json(&path, store, crate::ckpt::stamps::COMMANDS, |f: &Fold| f.seen) else { return false };
+        if f.seen > target || target > store.len() { return false }
+        if f.sync_to(store, target).is_err() { return false }
+        crate::ckpt::save_json(&path, store, f.seen, crate::ckpt::stamps::COMMANDS, &f);
+        crate::ckpt::saved("commands", f.seen);
+        true
+    }
     /// Events seen: hub's `Hub.seq` (the id source for generated ids).
     pub fn n(&self) -> usize { self.alloc.unwrap_or(self.seen) }
     pub fn setting(&self, k: &str) -> &str { self.st.get(k).map(String::as_str).unwrap_or("") }
@@ -135,5 +155,41 @@ impl Fold {
             "ModesSet" => if let Some(x) = self.threads.get_mut(&g("id")) { x.runtime = g("runtime"); x.interaction = g("interaction"); x.model = g("model") },
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn commands_advance_checkpoint_off_lock_parity() {
+        let dir = crate::plat::tmp::dir("cmd-ckpt-offlock");
+        let store = Store::open(&dir.join("events.jsonl")).unwrap();
+        let evs1 = vec![
+            json!({"$":"ProjectCreated","id":"p1","title":"P1","root":"/p1","at":1}),
+            json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T1","env":"local","branch":"","worktree":"","provider":"claude","model":"opus","at":2}),
+            json!({"$":"SettingSet","key":"agent.provider","value":"claude","at":3}),
+        ];
+        for e in &evs1 { store.append(&e.to_string()).unwrap(); }
+        let mut init = Fold::default();
+        init.sync(&store).unwrap();
+        crate::ckpt::save_json(&Fold::path(&store), &store, init.seen, crate::ckpt::stamps::COMMANDS, &init);
+
+        let evs2 = vec![
+            json!({"$":"ThreadRenamed","id":"t1","title":"Renamed","at":4}),
+            json!({"$":"TurnQueued","thread":"t1","msg":"m1","text":"hi","at":5}),
+            json!({"$":"ThreadPinned","id":"t1","pinned":true,"at":6}),
+        ];
+        for e in &evs2 { store.append(&e.to_string()).unwrap(); }
+        let target = store.len();
+        assert!(Fold::advance_checkpoint(&store, target), "off-lock advance_checkpoint must succeed");
+
+        let loaded = Fold::load(&store);
+        let mut expected = Fold::default();
+        expected.sync(&store).unwrap();
+        assert_eq!(loaded.seen, expected.seen);
+        assert_eq!(serde_json::to_value(&loaded).unwrap(), serde_json::to_value(&expected).unwrap());
     }
 }

@@ -1664,58 +1664,58 @@ impl Recent {
         let _nb_rel = crate::md::links::NonblockingRelGuard::enter_with(Arc::clone(&bump_arc));
         let _nb_mimg = crate::files::mimg::NonblockingMimgGuard::enter_with(Arc::clone(&bump_arc));
         let _nb_link = crate::files::share::NonblockingLinkableGuard::enter_with(bump_arc);
-        // Single `policies.with_state` acquisition: collect any cold-miss warmer inputs (skipping
-        // the 200+ project root lookups when projects haven't changed and no TTL refresh is due),
-        // present the view, and return `DeferredSidebarPack` + large `Arc`s so packing and drops
-        // execute AFTER `state.read` and `mirrors.shown` are released.
-        let lock_res = policies.with_state(|st| {
-            let roots_key = (st.state_id.0, st.join_rev, st.projects.len());
-            let need_missing_scan = roots_due || hw_due
-                || self.cache.lock().ok().map_or(true, |c| c.warmed_roots_key != Some(roots_key));
-            let (missing_roots, missing_hw, all_roots) = if need_missing_scan {
-                let missing = crate::mirror::missing_project_roots(
-                    st.projects.values().filter(|p| !p.removed && !p.root.is_empty()).map(|p| p.root.as_str()),
-                );
-                let missing_hw = super::sections::missing_hardware_roots(
-                    st.projects.values().filter(|p| !p.removed && !p.root.is_empty()).map(|p| p.root.as_str()),
-                );
-                let all = if roots_due || hw_due {
-                    st.projects.values().filter(|p| !p.removed && !p.root.is_empty()).map(|p| p.root.clone()).collect::<Vec<_>>()
-                } else {
-                    Vec::new()
-                };
-                if missing.is_empty() && missing_hw.is_empty() {
-                    if let Ok(mut c) = self.cache.lock() {
-                        c.warmed_roots_key = Some(roots_key);
+        // Acquire `mirrors.shown` (`m.st.read()`) BEFORE `policies.with_state` (`state.read()`) so waiting
+        // on a concurrent `Mirrors::fold` write lock never extends `lock.hold.state.read` (and never stalls
+        // `commit.transforms` on `state.write`). Also prepare `reg`, `here`, `reg_fp`, `marks`, and
+        // `FAR_ORIGINS` outside `state.read`.
+        let lock_res = m.shown(|far| {
+            let reg = crate::net::registry::cached_arc();
+            let here = m.here();
+            let reg_fp = crate::net::registry::remote_fingerprint(&here);
+            if need_far_origins && !far.is_empty() {
+                FAR_ORIGINS.with(|o| *o.borrow_mut() = far.iter().flat_map(|(_, f)| f.projects.keys()).map(|id| (id.clone(), m.origin(id))).collect());
+            }
+            SECTION_HUB.with(|h| *h.borrow_mut() = Arc::downgrade(&_hub));
+            let marks: HashMap<String, Value> = far.iter().map(|(n, _)| n).chain([&here]).map(|n| (n.clone(), m.mark(n))).collect();
+            policies.with_state(|st| {
+                let roots_key = (st.state_id.0, st.join_rev, st.projects.len());
+                let need_missing_scan = roots_due || hw_due
+                    || self.cache.lock().ok().map_or(true, |c| c.warmed_roots_key != Some(roots_key));
+                let (missing_roots, missing_hw, all_roots) = if need_missing_scan {
+                    let missing = crate::mirror::missing_project_roots(
+                        st.projects.values().filter(|p| !p.removed && !p.root.is_empty()).map(|p| p.root.as_str()),
+                    );
+                    let missing_hw = super::sections::missing_hardware_roots(
+                        st.projects.values().filter(|p| !p.removed && !p.root.is_empty()).map(|p| p.root.as_str()),
+                    );
+                    let all = if roots_due || hw_due {
+                        st.projects.values().filter(|p| !p.removed && !p.root.is_empty()).map(|p| p.root.clone()).collect::<Vec<_>>()
+                    } else {
+                        Vec::new()
+                    };
+                    if missing.is_empty() && missing_hw.is_empty() {
+                        if let Ok(mut c) = self.cache.lock() {
+                            c.warmed_roots_key = Some(roots_key);
+                        }
                     }
-                }
-                (missing, missing_hw, all)
-            } else {
-                (Vec::new(), Vec::new(), Vec::new())
-            };
-            let missing_skill_cwd = viewed_thread.and_then(|th| {
-                let cwd = crate::session::composer::mention::thread_skill_facts(st, th).0;
-                (!cwd.is_empty() && !crate::agents::skills::popup_index_cached(&cwd)).then_some(cwd)
-            });
-            let missing_viewer_root = viewed_thread
-                .filter(|th| !th.contains('~'))
-                .and_then(|th| {
-                    let root = super::viewer::root_of(st, th);
-                    (!root.is_empty() && !super::viewer::root_scan_cached(&root)).then_some(root)
+                    (missing, missing_hw, all)
+                } else {
+                    (Vec::new(), Vec::new(), Vec::new())
+                };
+                let missing_skill_cwd = viewed_thread.and_then(|th| {
+                    let cwd = crate::session::composer::mention::thread_skill_facts(st, th).0;
+                    (!cwd.is_empty() && !crate::agents::skills::popup_index_cached(&cwd)).then_some(cwd)
                 });
-            let warm_plan = (missing_roots, missing_hw, all_roots, missing_skill_cwd, missing_viewer_root);
-            let (presented_opt, keep_arcs) = m.shown(|far| {
-                let reg = crate::net::registry::cached_arc();
-                let here = m.here();
-                let reg_fp = crate::net::registry::remote_fingerprint(&here);
+                let missing_viewer_root = viewed_thread
+                    .filter(|th| !th.contains('~'))
+                    .and_then(|th| {
+                        let root = super::viewer::root_of(st, th);
+                        (!root.is_empty() && !super::viewer::root_scan_cached(&root)).then_some(root)
+                    });
+                let warm_plan = (missing_roots, missing_hw, all_roots, missing_skill_cwd, missing_viewer_root);
                 let world_key = WorldKey::of(st, far, m, reg_fp);
                 let (j_arc, cached_merged_arc, pre_merged_opt) = shared_join_and_merged(st, far, m, &reg);
                 let cached_merged_arc = Some(cached_merged_arc);
-                if need_far_origins && !far.is_empty() {
-                    FAR_ORIGINS.with(|o|*o.borrow_mut()=far.iter().flat_map(|(_,f)|f.projects.keys()).map(|id|(id.clone(),m.origin(id))).collect());
-                }
-                SECTION_HUB.with(|h|*h.borrow_mut()=Arc::downgrade(&_hub));
-                let marks: HashMap<String,Value>=far.iter().map(|(n,_)|n).chain([&here]).map(|n|(n.clone(),m.mark(n))).collect();
                 let env = ViewEnv {
                     cache: Some(&self.cache),
                     world_key: Some(&world_key),
@@ -1727,11 +1727,10 @@ impl Recent {
                     defer_post_state: true,
                     ..env
                 };
-                let res = recent_unified_with_merged_env_presented_inner(st,far,&Unified{ far:&j_arc.far, marks:&marks, here:&here, rows:&j_arc.rows },pre_merged_opt.as_deref(),params,env);
+                let res = recent_unified_with_merged_env_presented_inner(st, far, &Unified { far: &j_arc.far, marks: &marks, here: &here, rows: &j_arc.rows }, pre_merged_opt.as_deref(), params, env);
                 drop(pre_merged_opt);
-                (res, (j_arc, cached_merged_arc, reg))
-            });
-            (presented_opt, warm_plan, keep_arcs)
+                (res, warm_plan, (j_arc, cached_merged_arc, reg))
+            })
         });
         match lock_res {
             Some((presented_opt, (missing_roots, missing_hw, all_roots, missing_skill_cwd, missing_viewer_root), (j_arc, cached_merged_arc, reg))) => {

@@ -22,9 +22,17 @@ pub fn thread_input_of(st: &State, id: &str) -> String {
 }
 /// Sum.lines + Sum.threads: the newest threads of a project, a line each ("- title" and ": summary" when it has one); archived and deleted ones left out
 pub fn project_lines(st: &State, pid: &str) -> Vec<String> {
-    let mut ts: Vec<(&String, &crate::state::Thread)> = st.threads.iter().filter(|(_, t)| t.project == pid && !t.archived && !t.deleted).collect();
-    ts.sort_by(|a, b| b.1.activity.cmp(&a.1.activity).then_with(|| a.0.cmp(b.0)));
-    ts.into_iter().map(|(id, t)| { let s = st.get(&format!("summary.{id}"), ""); format!("- {}{}", t.title, if s.is_empty() { String::new() } else { format!(": {s}") }) }).take(12).collect()
+    let mut ts: Vec<(&str, &crate::state::Thread)> = match st.pebble.project_threads(pid) {
+        Some(ids) => ids.iter().filter_map(|id| st.threads.get(id.as_str()).filter(|t| t.project == pid && !t.archived && !t.deleted).map(|t| (id.as_str(), t))).collect(),
+        None => Vec::new(),
+    };
+    let cmp = |a: &(&str, &crate::state::Thread), b: &(&str, &crate::state::Thread)| b.1.activity.cmp(&a.1.activity).then_with(|| a.0.cmp(b.0));
+    if ts.len() > 12 {
+        ts.select_nth_unstable_by(12, cmp);
+        ts.truncate(12);
+    }
+    ts.sort_unstable_by(cmp);
+    ts.into_iter().map(|(id, t)| { let s = st.get(&format!("summary.{id}"), ""); format!("- {}{}", t.title, if s.is_empty() { String::new() } else { format!(": {s}") }) }).collect()
 }
 /// Sum.project.input: what the writer reads about a project: its folder and newest threads
 pub fn project_input(st: &State, pid: &str) -> String {
@@ -60,5 +68,53 @@ fn keep(id: &str, text: &str, now: u64) -> Vec<Value> {
 /// whether a summary must be asked for after this batch: the `summary.at.<id>` clocks the end wrote (ids of threads)
 pub fn asked(events: &[Value]) -> Vec<String> {
     events.iter().filter(|e| gstr(e, "$", "") == "SettingSet").filter_map(|e| gstr(e, "key", "").strip_prefix("summary.at.").map(String::from)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn project_lines_15k_scale_parity_and_bench() {
+        let mut st = State::new();
+        st.lean = true;
+        for pi in 0..110usize {
+            st.apply(&json!({"$":"ProjectCreated","id":format!("p{pi:03}"),"title":format!("Proj {pi}"),"root":format!("/p{pi}"),"at":1}));
+        }
+        // 15,000 threads across 110 projects (p000 gets 5,000, p001 gets 25, rest spread out)
+        for ti in 0..15_000usize {
+            let pid = if ti < 5_000 { "p000".to_string() } else if ti < 5_025 { "p001".to_string() } else { format!("p{:03}", 2 + (ti % 108)) };
+            let tid = format!("t{ti:05}");
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Thread {ti}"),"at":1000 + ti as u64}));
+            if ti % 500 == 0 {
+                st.apply(&json!({"$":"SettingSet","key":format!("summary.{tid}"),"value":format!("sum {ti}"),"at":1000 + ti as u64}));
+            }
+        }
+        // Parity against full-map scan on both giant p000 (5k threads) and typical p001 (25 threads)
+        for pid in ["p000", "p001"] {
+            let mut brute: Vec<(&String, &crate::state::Thread)> = st.threads.iter().filter(|(_, t)| t.project == pid && !t.archived && !t.deleted).collect();
+            brute.sort_by(|a, b| b.1.activity.cmp(&a.1.activity).then_with(|| a.0.cmp(b.0)));
+            let expected: Vec<String> = brute.into_iter().take(12).map(|(id, t)| {
+                let s = st.get(&format!("summary.{id}"), "");
+                format!("- {}{}", t.title, if s.is_empty() { String::new() } else { format!(": {s}") })
+            }).collect();
+            assert_eq!(project_lines(&st, pid), expected, "parity mismatch on {pid}");
+        }
+        let iters = 50;
+        let t0 = Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(project_lines(&st, "p001"));
+        }
+        let fast_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        let t1 = Instant::now();
+        for _ in 0..iters {
+            let mut brute: Vec<(&String, &crate::state::Thread)> = st.threads.iter().filter(|(_, t)| t.project == "p001" && !t.archived && !t.deleted).collect();
+            brute.sort_by(|a, b| b.1.activity.cmp(&a.1.activity).then_with(|| a.0.cmp(b.0)));
+            let _ = std::hint::black_box(brute.into_iter().take(12).map(|(id, _t)| st.get(&format!("summary.{id}"), "")).collect::<Vec<_>>());
+        }
+        let brute_us = t1.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        eprintln!("[bench summary::project_lines 15k threads / 110 projects] indexed={fast_us:.1}us vs full_scan={brute_us:.1}us ({:.1}x)", brute_us / fast_us.max(0.1));
+    }
 }
 

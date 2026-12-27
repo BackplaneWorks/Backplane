@@ -120,3 +120,44 @@ async fn hub(tag: &str) -> (Arc<Hub>, crate::plat::tmp::TempDir) {
     assert_eq!(next["items"].as_array().unwrap().iter().map(|i| i["n"].as_u64().unwrap()).collect::<Vec<_>>(), vec![top + 1]);
     let _ = std::fs::remove_dir_all(h);
 }
+
+#[tokio::test]
+async fn feed_advance_checkpoint_off_lock_parity_and_no_lock_hold() {
+    let (hub, h) = hub("ckpt_offlock").await;
+    hub.commit_many(&[
+        json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/p","at":1}),
+        created("t1", "p1", 2),
+        msg("t1", 3),
+    ]).await.unwrap();
+    let f = Feed::new();
+    f.start(&hub).await;
+    let path = crate::ckpt::dir(hub.store.path()).join("feed.json");
+    // Seed initial checkpoint on disk.
+    let init_snap = {
+        let g = f.st.lock().unwrap();
+        (g.0.applied as usize, g.0.clone())
+    };
+    crate::ckpt::save_json(&path, &hub.store, init_snap.0, crate::ckpt::stamps::FEED, &init_snap.1);
+    // Append additional events past the initial checkpoint.
+    for i in 0..10u64 {
+        hub.commit(&msg("t1", 10 + i)).await.unwrap();
+    }
+    let target = hub.store.len();
+    // Hold `f.st.lock()` across `Index::advance_checkpoint` to prove it never touches the live mutex.
+    let _held = f.st.lock().unwrap();
+    assert!(Index::advance_checkpoint(&path, &hub.store, target), "off-lock advance_checkpoint must succeed");
+    drop(_held);
+    let loaded: Index = crate::ckpt::load_json(&path, &hub.store, crate::ckpt::stamps::FEED, |i: &Index| i.applied as usize)
+        .expect("advanced feed.json must load cleanly");
+    let mut expected = Index::default();
+    for (i, l) in hub.store.range(0, target).unwrap().iter().enumerate() {
+        if let Ok(e) = serde_json::from_str::<Value>(l) { expected.fold((i + 1) as u32, &e); }
+    }
+    expected.applied = target as u32;
+    expected.built = true;
+    assert_eq!(loaded.applied as usize, target);
+    assert!(loaded.built);
+    assert_eq!(loaded.last("p1"), expected.last("p1"));
+    assert_eq!(loaded.shared_after(0), expected.shared_after(0));
+    let _ = std::fs::remove_dir_all(h);
+}
