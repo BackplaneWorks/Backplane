@@ -447,15 +447,22 @@ struct DataBadgeSheet: View {
     let client: DataClient
     let project: DProject
     @State private var list: DBadgeList?
+    /// why the hub did not take the last press
+    @State private var refused = ""
     @Environment(\.dismiss) private var dismiss
+    private func press(_ action: String, value: String = "") {
+        refused = ""
+        Task { await client.projectAct(project.id, action, value: value) { refused = $0 } }
+    }
     var body: some View {
         NavigationStack {
             Form {
+                if !refused.isEmpty { Section { Text(streamed(Tr.t(refused))).dui(13).foregroundStyle(BackplaneDesign.bad).accessibilityIdentifier("badge.refused") } }
                 if let l = list {
                     Section(Tr.t("Colour")) {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 40))], spacing: 12) {
                             ForEach(l.colors, id: \.name) { t in
-                                Button { Task { await client.projectAct(project.id, "color", value: t.name) } } label: {
+                                Button { press("color", value: t.name) } label: {
                                     Rectangle().fill(Color(css: t.css) ?? .gray).frame(width: 32, height: 32)
                                         .overlay(Rectangle().stroke(t.css.caseInsensitiveCompare(project.css) == .orderedSame ? Color.primary : .clear, lineWidth: 2))
                                 }.buttonStyle(.plain).accessibilityIdentifier("badge.color." + t.name)
@@ -465,7 +472,7 @@ struct DataBadgeSheet: View {
                     Section(Tr.t("Icon")) {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 40))], spacing: 12) {
                             ForEach(l.icons, id: \.self) { n in
-                                Button { Task { await client.projectAct(project.id, "icon", value: n) } } label: {
+                                Button { press("icon", value: n) } label: {
                                     Image(systemName: dataBadgeSymbol(n)).frame(width: 32, height: 32)
                                         .overlay(Rectangle().stroke(n == project.icon ? Color.primary : .clear, lineWidth: 2))
                                 }.buttonStyle(.plain).accessibilityIdentifier("badge.icon." + n)
@@ -473,7 +480,7 @@ struct DataBadgeSheet: View {
                         }
                     }
                     // Pick again: the hub's model chooses the icon anew (the person's choice is cleared)
-                    Section { Button(Tr.t("Pick again")) { Task { await client.projectAct(project.id, "pick") } }.accessibilityIdentifier("badge.again") }
+                    Section { Button(Tr.t("Pick again")) { press("pick") }.accessibilityIdentifier("badge.again") }
                 } else { ProgressView() }
             }
             .navigationTitle(streamed(project.title)).navigationBarTitleDisplayMode(.inline)
