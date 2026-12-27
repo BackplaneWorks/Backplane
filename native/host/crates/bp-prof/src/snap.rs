@@ -72,14 +72,23 @@ pub fn flush_now() -> Option<Value> {
     let window_ms = l.last.elapsed().as_millis() as u64; l.last = Instant::now();
     let cfg = l.cfg.as_ref()?;
     if win.hists.is_empty() && win.counters.is_empty() && slow.is_empty() { return None }
-    let snap = snapshot(cfg, l.started_ms, window_ms, &win.hists, &win.counters, &slow);
-    let dir = dir_of(&cfg.home); let path = dir.join(format!("{}.jsonl", cfg.app));
+    let mut snap = snapshot(cfg, l.started_ms, window_ms, &win.hists, &win.counters, &slow);
+    let dir = dir_of(&cfg.home); let name = format!("{}.jsonl", cfg.app);
     drop(l);
+    let held = crate::take_long_holds();
+    let keep = !held.is_empty() || slow.iter().any(|s| s.dur_ns >= KEEP_NS);
+    snap["long_holds"] = json!(held);
     let line = snap.to_string();
-    let _ = std::fs::create_dir_all(&dir);
+    append(&dir, &name, &line);
+    if keep { append(&dir.join("slowest"), &name, &line) } // (a folder of its own: the reports read the first one, and count a window once)
+    Some(snap)
+}
+/// A window with a call at least this slow, or with a long hold, is also written under `slowest/`, which only such windows push out.
+const KEEP_NS: u64 = 250_000_000;
+fn append(dir: &Path, name: &str, line: &str) {
+    let _ = std::fs::create_dir_all(dir); let path = dir.join(name);
     rotate(&path, line.len() as u64);
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) { let _ = writeln!(f, "{line}"); }
-    Some(snap)
 }
 /// A snapshot measured elsewhere (the web client's, posted to the hub: `dev.profile.web`), written as `<home>/dev-profile/<app>.jsonl` with the
 /// same schema and rotation. Names are bounded by the caller.
@@ -159,6 +168,22 @@ mod tests {
         let sp = s["spans"].as_array().unwrap().iter().find(|x| x["name"] == "rpc.test.snap").unwrap(); assert!(sp["sum_ns"].as_u64().unwrap() >= 2_000_000);
         let file = std::fs::read_to_string(home.join("dev-profile/test.jsonl")).unwrap(); assert_eq!(file.lines().count(), 1);
         assert!(live()["spans"].as_array().unwrap().iter().any(|x| x["name"] == "rpc.test.snap"), "the live view keeps the run's totals");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+    /// A long hold says who let the lock go; a short one is only counted. Its window is kept where the ordinary ones do not push it out.
+    #[test] fn a_long_hold_names_its_holder_and_its_window_is_kept() {
+        let _s = crate::tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let home = std::env::temp_dir().join(format!("bp-prof-snap-{}", std::process::id()));
+        start(Config { app: "test", home: home.clone(), commit: "abc1234".into(), dirty: false, interval: Duration::from_secs(3600), scale: None });
+        static M: Mutex<()> = Mutex::new(());
+        #[inline(never)] fn holds_for(ms: u64) { let _g = crate::LockTimer::start("lock.wait.test.m", "lock.hold.test.m").acquired(M.lock().unwrap()); std::thread::sleep(Duration::from_millis(ms)); }
+        let _ = flush_now(); let kept = home.join("dev-profile/slowest/test.jsonl"); let _ = std::fs::remove_file(&kept);
+        holds_for(1); let s = flush_now().unwrap(); assert_eq!(s["long_holds"], json!([])); assert!(!kept.exists());
+        holds_for(60); let s = flush_now().unwrap(); let h = &s["long_holds"][0];
+        assert_eq!((&h["name"], &h["moved"]), (&json!("lock.hold.test.m"), &json!(false))); assert!(h["dur_ns"].as_u64().unwrap() >= 60_000_000);
+        assert!(h["by"][0].as_str().unwrap().contains("holds_for"), "{h}");
+        assert_eq!(std::fs::read_to_string(&kept).unwrap().lines().count(), 1);
+        assert_eq!(crate::report::load_dir(&home.join("dev-profile")).iter().filter(|x| x["long_holds"][0].is_object()).count(), 1, "a report counts the window once");
         let _ = std::fs::remove_dir_all(&home);
     }
 }
