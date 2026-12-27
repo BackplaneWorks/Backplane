@@ -106,4 +106,18 @@ final class OutboxTests: XCTestCase {
         XCTAssertNil(try JSONDecoder().decode(Outbox.self, from: old).items.first?.replyTo)
         let back = try! JSONDecoder().decode(Outbox.self, from: JSONEncoder().encode(o)); XCTAssertEqual(back, o)
     }
+
+    /// A text on its way is kept, but it has a bubble: no row, and it is not sent a second time beside that. After a start nothing is on its way.
+    func testATextOnItsWayIsKeptAndShownOnce() {
+        var o = Outbox(); o.push(thread: "t", text: "a", clientId: "c1"); o.push(thread: "t", text: "b", clientId: "c2")
+        XCTAssertEqual(o.next(behind: [], going: ["c1"])?.clientId, "c2"); XCTAssertNil(o.next(behind: [], going: ["c1", "c2"]))
+        XCTAssertEqual(o.rows("t", going: ["c1"]).map(\.msg), ["c2"])
+        let back = Outbox.decoded(o.encoded()); XCTAssertEqual(back.next(behind: [])?.clientId, "c1"); XCTAssertEqual(back.rows("t").map(\.msg), ["c1", "c2"])
+    }
+    /// The hub posts a clientId once: every further try must carry the first one's, also when the app was started again in between.
+    func testEveryTryIsTheSameMessage() {
+        var o = Outbox(); o.push(thread: "t", text: "a", clientId: "c1", replyTo: ["id": "m", "text": "q"], voice: #"{"stt":"x"}"#); let first = o.items[0].request as NSDictionary
+        XCTAssertEqual(first["clientId"] as? String, "c1"); XCTAssertEqual((first["voice"] as? [String: String])?["stt"], "x")
+        for _ in 0..<3 { o = Outbox.decoded(o.encoded()); o.push(thread: "t", text: "a", clientId: "c1"); XCTAssertEqual(o.items.count, 1); XCTAssertEqual(o.next(behind: [])!.request as NSDictionary, first) }
+    }
 }

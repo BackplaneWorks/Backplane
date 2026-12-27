@@ -57,10 +57,20 @@ struct DDelivery: Codable, Hashable {
     }
 }
 
+/// A text sent while connected is here too until the hub has answered, so it outlives the app. `going` are those: their bubble stands in the thread, so they
+/// have no row and do not go a second time.
 struct Outbox: Codable, Equatable {
     /// `replyTo`: the message it answers, as `message.send` takes it (`{id, text}`, feature `reply`); nil for a plain message (and in an older outbox file)
     /// `voice`: the mark of a dictated one, as JSON
-    struct Item: Codable, Equatable { var thread: String; var text: String; var clientId: String; var replyTo: [String: String]? = nil; var voice: String? = nil }
+    struct Item: Codable, Equatable { var thread: String; var text: String; var clientId: String; var replyTo: [String: String]? = nil; var voice: String? = nil
+        /// What `message.send` takes, the same at every try: by its clientId the hub knows a message it has posted already.
+        var request: [String: Any] {
+            var p: [String: Any] = ["thread": thread, "text": text, "clientId": clientId]
+            if let replyTo { p["replyTo"] = replyTo }
+            if let voice, let v = (try? JSONSerialization.jsonObject(with: Data(voice.utf8))) as? [String: Any] { p["voice"] = v }
+            return p
+        }
+    }
     /// oldest first: the order they were written, and the order they go
     private(set) var items: [Item] = []
 
@@ -86,13 +96,13 @@ struct Outbox: Codable, Equatable {
     /// What to send next: the oldest of all threads.
     var next: Item? { items.first }
     /// The same, but not of these threads: a message with pictures still goes first there.
-    func next(behind: Set<String>) -> Item? { items.first { !behind.contains($0.thread) } }
+    func next(behind: Set<String>, going: Set<String> = []) -> Item? { items.first { !behind.contains($0.thread) && !going.contains($0.clientId) } }
     var isEmpty: Bool { items.isEmpty }
     func has(_ thread: String) -> Bool { items.contains { $0.thread == thread } }
 
     /// A thread's rows for the strip, oldest first, in the hub's row shape.
-    func rows(_ thread: String) -> [DQueueRow] {
-        items.filter { $0.thread == thread }.map {
+    func rows(_ thread: String, going: Set<String> = []) -> [DQueueRow] {
+        items.filter { $0.thread == thread && !going.contains($0.clientId) }.map {
             DQueueRow(msg: $0.clientId, tag: Self.tag, text: Self.firstLine($0.text),
                       buttons: [DQueueButton(label: "Edit", action: Self.edit, value: $0.clientId), DQueueButton(label: "Remove", action: Self.remove, value: $0.clientId)])
         }

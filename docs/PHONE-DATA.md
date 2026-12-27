@@ -248,7 +248,8 @@ The phones draw a thread as the desktop does; the words are the hub's.
     these rows changed: ask `thread.queue` again.
   - The app's own socket is down: the app keeps the message in its own outbox (on disk), draws it in the same strip as an `Unsent` row with Edit and Remove of its
     own, and sends each with its `clientId`, in order, once it is connected again (`message.send` with a `clientId` posts once, so a send cut off and repeated is one
-    message). The phone's outbox is a pure function with a test (`Outbox.kt`, `Outbox.swift`); the desktop's is `native/gpui/src/screens/unsent.rs`.
+    message). A text sent while connected is in that file too until the hub has answered, so it outlives the app; it has no row while its bubble stands. A refusal
+    heard after `hub.restarting` counts as no answer. The phone's outbox is a pure function with a test (`Outbox.kt`, `Outbox.swift`); the desktop's is `native/gpui/src/screens/unsent.rs`.
 - `thread.order {thread}` → `{order}` (feature `order`): a buy thread's Order card, null for any other thread: `{name, steps:[{label, mark: "done"|"on"|""}], line, waiting, total, customs, pay, label}`. `pay` is the Buy now link (an http(s) address to open in the browser), empty unless the quote can be paid; `label` is its button's text. The hub decides all of it; the app asks again when the thread's entries or turn change. An assistant entry's text carries Buy now links ready to open (never `order:<quote>`).
 - `thread.pick {thread, action: model|effort|provider|runtime|account, value}` → `{thread}`: the desktop's own request (`thread.modes`, `thread.effort`, `thread.provider`, `accounts.select` with `value` "<profile>\u001f<epoch>", "" the CLI's own login). A provider changes between turns only; the refusal comes back as the error, to show as it stands.
 - `thread.create` also takes `effort` and `runtime` (`runtime` wins over `permission`). `thread.model` stays for older apps.
