@@ -726,10 +726,10 @@ fn clone_view_params(p: &Value) -> Value {
 }
 
 /// PRESENTER_UNAVAILABLE is retryable on the wire: a target the Rust presenter has not ported (the helper is not running) or a helper that is restarting answers "not yet", never "no"
-/// (Hub::error has retryable:false for every code).
+/// (Hub::error has retryable:false for every code). `kind` says this hub keeps the two apart: a thread that is gone is STALE_VIEW, never this.
 /// A refused typed field's name for the log (` field "title"`), never its text: which box the window types into that nothing takes.
 fn field_of(params: &Value) -> String { if params["action"] != "bfield" { return String::new() } params["value"].as_str().and_then(|v| v.split_once('\u{1f}')).map(|(n, _)| format!(" field {:?}", n.chars().take(60).collect::<String>())).unwrap_or_default() }
-fn unavailable(id: &Value) -> Value { json!({"t":"reply","id":id,"ok":false,"error":{"code":"PRESENTER_UNAVAILABLE","retryable":true,"compatibilityRequired":false}}) }
+fn unavailable(id: &Value) -> Value { json!({"t":"reply","id":id,"ok":false,"error":{"code":"PRESENTER_UNAVAILABLE","retryable":true,"kind":"later","compatibilityRequired":false}}) }
 
 /// The error a policy reply stands for: `refused` (page action not offered / token not held) is INVALID_REQUEST, `stale` (the target does not exist) STALE_VIEW.
 fn policy_error(pol: &Value) -> Option<&'static str> {
