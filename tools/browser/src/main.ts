@@ -17,6 +17,7 @@ import { defaultEngine, saveTab, restoreTab } from "./session.ts";
 
 import { findChromium, installChrome, INSTALL_HINT } from "./chromium.ts";
 import { cutOutline } from "./outline";
+import { PhoneStill } from "./phone_still.ts";
 import { decodePng } from "./png.ts";
 import { RECORDER_SCRIPT } from "./recorder.ts";
 import { resumePaused } from "./resume.ts";
@@ -103,10 +104,12 @@ type Shot = {
   // when the last frame every client gets went out
   lastAll: number;
   lastHash: bigint;
+  // Bumped on every accepted frame, input, resize, or teardown so an older
+  // in-flight manual screenshot cannot overwrite newer frames or geometry.
+  gen: number;
   pending: Buffer | null;
   timer: ReturnType<typeof setTimeout> | null;
-  sharp?: ReturnType<typeof setTimeout>;
-  castHash?: bigint;
+  still: PhoneStill;
   // the screencast runs (only while some client shows the page)
   casting: boolean;
   capture: (() => Promise<void>) | null;
@@ -144,22 +147,61 @@ const ownerOf = new WeakMap<Page, Owner>();
 // Closing an owner must not let the next frame lease reopen its home page.
 const homeStarted = new Set<string>();
 
+function makeShot(owner: () => Owner): Shot {
+  return {
+    cdp: null, seq: 0, last: 0, fast: 0, lastAll: 0, lastHash: 0n, gen: 0,
+    pending: null, timer: null,
+    still: new PhoneStill({
+      active: () => {
+        const o = owner();
+        return Boolean(o.beforePhone && o.shot.cdp && watched(o));
+      },
+      deliverCast: (jpeg) => {
+        const o = owner();
+        o.shot.gen += 1;
+        o.shot.pending = jpeg;
+        scheduleShot(o);
+      },
+      deliverStill: (jpeg) => {
+        const o = owner();
+        o.shot.gen += 1;
+        o.shot.pending = jpeg;
+        scheduleShot(o);
+      },
+      onBuffered: () => {
+        owner().shot.gen += 1;
+      },
+      capture: async () => {
+        const o = owner();
+        const s = o.shot.cdp;
+        if (!s || !o.beforePhone || !watched(o)) return null;
+        const r: any = await s.send("Page.captureScreenshot", { format: "jpeg", quality: 86 }).catch(() => null);
+        if (!r?.data || o.shot.cdp !== s) return null;
+        return Buffer.from(r.data, "base64");
+      },
+    }),
+    casting: false, capture: null, castTask: null, lease: null,
+  };
+}
+
 function ownerFor(name: string): Owner {
   let o = owners.get(name);
   if (!o) {
-    o = {
+    let created!: Owner;
+    created = {
       name,
       tabs: [],
       active: null,
       viewport: { ...DEFAULT_VIEWPORT },
       dpr: 1,
       console: [],
-      shot: { cdp: null, seq: 0, last: 0, fast: 0, lastAll: 0, lastHash: 0n, pending: null, timer: null, casting: false, capture: null, castTask: null, lease: null },
+      shot: makeShot(() => created),
       opening: null,
       homeOpening: null,
       recording: false,
       lastNav: "",
     };
+    o = created;
     owners.set(name, o);
   }
   return o;
@@ -790,20 +832,15 @@ async function startShots(o: Owner): Promise<void> {
   }
   s.on("Page.screencastFrame", (e: any) => {
     s.send("Page.screencastFrameAck", { sessionId: e.sessionId }).catch(() => {});
-    if (o.shot.cdp !== s) return;
+    if (o.shot.cdp !== s || !watched(o)) return;
     const jpeg = Buffer.from(e.data, "base64");
     // Chrome casts at CSS resolution even at DPR 2. Keep motion cheap, then
     // replace the resting frame with a device-resolution still for reading.
     if (o.beforePhone) {
-      const hash = Bun.hash(jpeg) as bigint;
-      if (hash === o.shot.castHash) return;
-      o.shot.castHash = hash;
-      if (o.shot.sharp) clearTimeout(o.shot.sharp);
-      o.shot.sharp = setTimeout(() => {
-        o.shot.sharp = undefined;
-        if (o.shot.cdp === s && watched(o) && o.beforePhone) void shotNow(o.name, hash);
-      }, 145);
+      o.shot.still.onFrame(jpeg);
+      return;
     }
+    o.shot.gen += 1;
     o.shot.pending = jpeg;
     scheduleShot(o);
   });
@@ -845,6 +882,8 @@ function castCheck(o: Owner): Promise<void> {
     } else {
       if (o.shot.casting && process.env.BACKPLANE_BROWSER_DEBUG) log(`screencast off ${o.name}`);
       o.shot.casting = false;
+      o.shot.gen += 1;
+      o.shot.still.reset();
       const release = o.shot.capture; o.shot.capture = null;
       await s.send("Page.stopScreencast").catch(() => {});
       if (release) await release();
@@ -876,8 +915,8 @@ setInterval(() => {
 async function stopShots(o: Owner): Promise<void> {
   const s = o.shot.cdp;
   o.shot.cdp = null;
-  o.shot.castHash = undefined;
-  if (o.shot.sharp) clearTimeout(o.shot.sharp);
+  o.shot.gen += 1;
+  o.shot.still.reset();
   o.shot.pending = null;
   o.shot.casting = false;
   const release = o.shot.capture; o.shot.capture = null;
@@ -890,8 +929,8 @@ async function stopShots(o: Owner): Promise<void> {
 
 function clearShot(o: Owner): void {
   o.shot.cdp = null;
-  o.shot.castHash = undefined;
-  if (o.shot.sharp) clearTimeout(o.shot.sharp);
+  o.shot.gen += 1;
+  o.shot.still.reset();
   o.shot.pending = null;
   o.shot.casting = false;
   const release = o.shot.capture; o.shot.capture = null;
@@ -906,14 +945,15 @@ function clearShot(o: Owner): void {
 
 // a page that painted before its screencast began sends nothing until it
 // paints again: after a navigation its frame is taken once by hand
-async function shotNow(name: string, afterCast?: bigint): Promise<void> {
+async function shotNow(name: string): Promise<void> {
   const o = owners.get(name);
   const s = o?.shot.cdp;
   if (!o || !s) return;
+  const gen = ++o.shot.gen;
   const r: any = await s.send("Page.captureScreenshot", { format: "jpeg", quality: o.beforePhone ? 86 : 70 }).catch(() => null);
-  if (afterCast !== undefined && (o.shot.castHash !== afterCast || !o.beforePhone)) return;
-  if (!r?.data || o.shot.cdp !== s) return;
-  o.shot.pending ??= Buffer.from(r.data, "base64");
+  if (!r?.data || o.shot.cdp !== s || o.shot.gen !== gen) return;
+  o.shot.still.markSharp();
+  o.shot.pending = Buffer.from(r.data, "base64");
   scheduleShot(o);
 }
 
@@ -1084,7 +1124,10 @@ const TEXT_SCRIPT = `(() => {
 // after input the next frame goes out at once, not in its slot
 function quick(name: string): void {
   const o = owners.get(name);
-  if (o) o.shot.last = 0;
+  if (!o) return;
+  o.shot.last = 0;
+  o.shot.gen += 1;
+  if (o.beforePhone) o.shot.still.onInput();
 }
 
 
@@ -1255,7 +1298,8 @@ const handlers: Record<string, (a: Json, name: string) => Promise<any>> = {
     if (!(width > 0 && height > 0 && width <= 4096 && height <= 4096)) throw new Error("resize needs width and height in 1..4096");
     // Attached desktop pages own their geometry. Fit the frame on the phone instead.
     if (a.phone && (engine === "cef" || (o.active && externalPages.has(o.active)))) return {};
-    o.shot.castHash = undefined;
+    o.shot.gen += 1;
+    o.shot.still.reset();
     if (a.phone) o.beforePhone ??= { ...o.viewport, dpr: o.dpr };
     else delete o.beforePhone;
     o.viewport = { width, height };
@@ -1311,7 +1355,8 @@ const handlers: Record<string, (a: Json, name: string) => Promise<any>> = {
       return String(window.getSelection?.() ?? "");
     }).catch(() => "");
     await p.keyboard.press("ControlOrMeta+x").catch(() => {});
-    await shotNow(name);
+    const o = owners.get(name);
+    if (!(o?.beforePhone && o.shot.casting)) await shotNow(name);
     return { text };
   },
   // Context hit-test for the hub-frame client. Never accept a script, local path

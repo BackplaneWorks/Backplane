@@ -9,20 +9,24 @@ const source=fs.readFileSync(require.resolve('../src/main.ts'),'utf8');
 function fixture({existing=false,goto=async()=>{},shotNow=async()=>{}}={}){
  const owners=new Map(),homeStarted=new Set(),calls=[];
  const ownerFor=name=>{
-  if(!owners.has(name))owners.set(name,{tabs:existing?[{}]:[],opening:null,homeOpening:null,shot:{fast:0,lease:null}});
+  if(!owners.has(name))owners.set(name,{tabs:existing?[{}]:[],opening:null,homeOpening:null,shot:{fast:0,lease:null,gen:0,still:{reset(){},cancel(){},markSharp(){}}}});
   return owners.get(name);
  };
  const context={owners,homeStarted,ownerFor,performance:{now:()=>1},switching:null,engine:'chrome',
   CEF_INPUT:new Set(),normalizeUrl:url=>url,timeoutOf:()=>15000,
   ensurePage:async name=>{const p={goto:async url=>{calls.push(url);await goto();}};ownerFor(name).tabs.push(p);return p;},
   tellTabs(){},externalPages:new Set(),sizePage:async()=>{},status:()=>({}),castCheck:async()=>{},castQuiet(){},shotNow,shotFps:()=>30,
-  setTimeout:()=>1,clearTimeout(){}};
+  scheduleShot(){},Buffer,setTimeout:()=>1,clearTimeout(){}};
  vm.createContext(context);
  const cast=vm.runInContext('({'+source.slice(source.indexOf('  async cast(a, name) {'),source.indexOf('  async status(_a, name) {'))+'}).cast',context);
  const resize=vm.runInContext('({'+stripTypeScriptTypes('x={'+source.slice(source.indexOf('  async resize(a, name) {'),source.indexOf('\n  },\n',source.indexOf('  async resize(a, name) {'))+5)+'}').slice(3,-1)+'}).resize',context);
+ const shotNowSrc=source.slice(source.indexOf('async function shotNow('),source.indexOf('\n// at most JPEG_FPS'));
+ const realShotNow=vm.runInContext('(()=>{'+stripTypeScriptTypes(shotNowSrc)+';return shotNow;})()',context);
+ const quickSrc=source.slice(source.indexOf('function quick('),source.indexOf('\n// ---- an external CEF'));
+ const quick=vm.runInContext('(()=>{'+stripTypeScriptTypes(quickSrc)+';return quick;})()',context);
  const start=source.indexOf('const SHOWING =');
  const dispatch=vm.runInContext(stripTypeScriptTypes(source.slice(start,source.indexOf('\nasync function handle(',start)))+';dispatch',context);
- return{owners,calls,ownerFor,cast,dispatch,resize};
+ return{owners,calls,ownerFor,cast,dispatch,resize,realShotNow,quick};
 }
 const args={ms:2500,homeUrl:'https://www.google.com/'};
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
@@ -84,4 +88,66 @@ test('the start page waits for a resize that is running, and not for a finished 
  const bad=fixture();await assert.rejects(bad.dispatch('resize',bad.resize,{width:0,height:0},'thread'));
  await tick();assert.equal(bad.ownerFor('thread').sizing,undefined);
  await bad.dispatch('cast',bad.cast,args,'thread');assert.deepEqual(bad.calls,[args.homeUrl]);
+});
+
+test('shotNow replaces a queued frame and only cancels still refinement on delivery',async()=>{
+ const h=fixture();
+ const o=h.ownerFor('phone');
+ let markedSharp=0,resets=0;
+ o.beforePhone={width:1280,height:800,dpr:1};
+ o.shot.still={cancel(){},markSharp(){markedSharp++;},reset(){resets++;},onInput(){}};
+ // Failed capture must not cancel still refinement.
+ o.shot.pending=Buffer.from('blurry');
+ o.shot.cdp={send:async()=>null};
+ await h.realShotNow('phone');
+ assert.equal(markedSharp,0);
+ assert.equal(o.shot.pending.toString(),'blurry');
+ // Successful capture with unchanged gen replaces queued blurry frame and marks sharp.
+ o.shot.cdp={send:async()=>({data:Buffer.from('sharp').toString('base64')})};
+ await h.realShotNow('phone');
+ assert.equal(markedSharp,1);
+ assert.equal(o.shot.pending.toString(),'sharp');
+ assert.equal(resets,0);
+});
+
+test('overlapping shotNow keeps the newer capture even when the older finishes first',async()=>{
+ const h=fixture();
+ const o=h.ownerFor('phone');
+ const resolvers=[];
+ o.shot.cdp={send:()=>new Promise(r=>{resolvers.push(r);})};
+ const older=h.realShotNow('phone');
+ const newer=h.realShotNow('phone');
+ resolvers[0]({data:Buffer.from('older').toString('base64')});
+ await older;
+ assert.equal(o.shot.pending,undefined);
+ resolvers[1]({data:Buffer.from('newer').toString('base64')});
+ await newer;
+ assert.equal(o.shot.pending.toString(),'newer');
+});
+
+test('slow shotNow is discarded after input or resize/restorePhone on the same CDP session',async()=>{
+ const h=fixture();
+ const o=h.ownerFor('phone');
+ let resolveA,resolveB;
+ let inputCalls=0;
+ o.viewport={width:1280,height:800};o.dpr=1;
+ o.beforePhone={width:1280,height:800,dpr:1};
+ o.shot.still={cancel(){},markSharp(){},reset(){},onInput(){inputCalls++;}};
+ const cdp={send:(method)=>method==='Page.captureScreenshot'?new Promise(r=>{if(!resolveA)resolveA=r;else resolveB=r;}):Promise.resolve({})};
+ o.shot.cdp=cdp;
+ // In-flight shotNow superseded by user input (quick).
+ const p1=h.realShotNow('phone');
+ h.quick('phone');
+ assert.equal(inputCalls,1);
+ o.shot.pending=null;
+ resolveA({data:Buffer.from('stale-before-input').toString('base64')});
+ await p1;
+ assert.equal(o.shot.pending,null);
+ // In-flight phone shotNow superseded by restorePhone keeping the same CDP session.
+ const p2=h.realShotNow('phone');
+ await h.resize({restorePhone:true},'phone');
+ o.shot.pending=null;
+ resolveB({data:Buffer.from('stale-phone').toString('base64')});
+ await p2;
+ assert.equal(o.shot.pending,null);
 });

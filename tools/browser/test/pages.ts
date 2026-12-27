@@ -36,6 +36,19 @@ const server = Bun.serve({
 });
 const base = `http://127.0.0.1:${server.port}`;
 
+function jpegWidth(file: string): number {
+  const jpg = readFileSync(file);
+  let i = 2;
+  while (i + 9 < jpg.length) {
+    if (jpg[i] !== 0xff) { i++; continue; }
+    const marker = jpg[i + 1];
+    if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) return jpg.readUInt16BE(i + 7);
+    if (marker === 0xd8 || marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) i += 2;
+    else i += 2 + jpg.readUInt16BE(i + 2);
+  }
+  return 0;
+}
+
 function start() {
   const flags = ["--frames", rgb, "--profile", profile, "--jpeg-dir", shots];
   const cmd = process.env.BACKPLANE_BROWSER
@@ -55,8 +68,10 @@ function start() {
         const line = buf.slice(0, nl);
         buf = buf.slice(nl + 1);
         const msg = JSON.parse(line);
-        if (msg.event) events.push(msg);
-        else waiting.get(msg.id)?.(msg);
+        if (msg.event) {
+          if (msg.event === "frame" && msg.path && existsSync(msg.path)) msg.jpegWidth = jpegWidth(msg.path);
+          events.push(msg);
+        } else waiting.get(msg.id)?.(msg);
       }
     }
   })();
@@ -134,6 +149,38 @@ async function ok(p: Promise<any>, what: string) {
   check("raw frame file", readFileSync(rgb).subarray(0, 4).toString() === "BPF1");
   const seqs = byPage("bot-1").map((e) => e.n);
   check("bot-1 n increases", seqs.every((n, i) => i === 0 || n > seqs[i - 1]), seqs);
+
+  // Phone takeover should keep a steady resolution through short pauses and
+  // deliver one high-DPI still after the page settles.
+  const page = "detail";
+  await ok(call("open", { page, url: `${base}/detail` }), "detail page");
+  await ok(call("resize", { page, width: 520, height: 360, dpr: 2, phone: true }), "high-DPI phone viewport");
+  const detailShot = join(shots, "detail.jpg");
+  const beforeCast = byPage(page).length;
+  await ok(call("cast", { page, ms: 10000 }), "detail cast");
+  for (let n = 0; n < 50 && byPage(page).length === beforeCast; n++) await Bun.sleep(20);
+  for (let n = 0; n < 150 && jpegWidth(detailShot) !== 1040; n++) await Bun.sleep(20);
+  check("initial phone frame settled sharp", jpegWidth(detailShot) === 1040, jpegWidth(detailShot));
+  const editStart = byPage(page).length;
+  const widths: number[] = [];
+  for (let i = 0; i < 4; i++) {
+    const before = byPage(page).length;
+    await ok(call("evaluate", { page, expression: `document.body.textContent = "change ${i}"` }), "edit");
+    for (let n = 0; n < 50 && byPage(page).length === before; n++) await Bun.sleep(20);
+    check("edit reached the viewer", byPage(page).length > before);
+    widths.push(jpegWidth(detailShot));
+    await Bun.sleep(350);
+    widths.push(jpegWidth(detailShot));
+  }
+  const editFrameWidths = byPage(page).slice(editStart).map((e) => e.jpegWidth);
+  check("one resolution throughout edits", widths[0] === 520 && new Set([...widths, ...editFrameWidths]).size === 1, { widths, editFrameWidths });
+  const edits = byPage(page).length;
+  for (let n = 0; n < 150 && byPage(page).length === edits; n++) await Bun.sleep(20);
+  await Bun.sleep(1400);
+  check("device pixels restored at rest", jpegWidth(detailShot) === 1040, jpegWidth(detailShot));
+  check("one sharp still without a repeat cast", byPage(page).length === edits + 1, byPage(page).length - edits);
+  await ok(call("resize", { page, restorePhone: true }), "restore phone viewport");
+  await ok(call("close", { page }), "close detail page");
 
   // ops on one owner leave the other alone
   await ok(call("navigate", { page: "bot-1", url: `${base}/form` }), "bot-1 navigate");
