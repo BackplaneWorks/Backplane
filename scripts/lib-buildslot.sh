@@ -17,6 +17,23 @@ bq_main_running() {
   [ -r "$f" ] && read -r p < "$f" && [[ "$p" =~ ^[1-9][0-9]*$ ]] &&
     [ -r "/proc/$p/cmdline" ] && grep -azEq '(^|/)main-build[.]sh$' "/proc/$p/cmdline" 2>/dev/null
 }
+# bq_main_in DIR: the main builder sits in a slot now ($d/main.slot: "N PID.START", written as it takes slot N; one that a dead builder left does not count)
+bq_main_in() {
+  local i id REPLY; read -r i id 2> /dev/null < "$1/main.slot" && [ -n "$id" ] || return 1
+  kill -0 "${id%%.*}" 2> /dev/null && bq_read_start "${id%%.*}" && [ "$REPLY" = "${id#*.}" ] && bq_slot_busy "$1/slot.$i"
+}
+# bq_lanes_full DIR N: no build of a lane may start now. One slot is kept for the main builder while it waits, or while its loop runs and it builds nothing: then
+# lanes hold N - 1 at most, whichever they are. Once it sits in one, the others are the lanes'. (Dec 27: lanes tried only the slots below N - 1, main had
+# taken slot 0 because the last one was busy as it came, and for two of its builds slot 1 stood empty with nine builds waiting.) Asked with `fit` held.
+bq_lanes_full() {
+  local i busy=0 most=$2
+  if [ -z "${BQ_MAIN:-}" ]; then
+    if bq_slot_busy "$1/slot.main"; then most=$(($2 - 1))
+    elif [ "$2" -gt 1 ] && [ -z "${BUILD_SLOTS:-}${BP_ON_BOAT:-}" ] && bq_main_running && ! bq_main_in "$1"; then most=$(($2 - 1)); fi
+  fi
+  for ((i = 0; i < $2; i++)); do ! bq_slot_busy "$1/slot.$i" || busy=$((busy + 1)); done
+  [ "$busy" -ge "$most" ]
+}
 # Overflow can use Boat immediately when a local slot is reserved for main.
 bq_offload_now() { [ "$1" -ge "${BQ_OFFLOAD_AFTER:-${2:-15}}" ] || [ "$(bq_mem_gb)" -lt "${BQ_LOW_GB:-8}" ]; }
 # bq_boat: asked once, as a job starts: may it go to a box? A pause of the boxes (bo_paused) says no, but not to a job with no local slot
@@ -129,7 +146,7 @@ bq_ahead() {
 . "$(dirname "${BASH_SOURCE[0]}")/lib-buildmem.sh"   # which builds fit in memory side by side
 bq_now() { local t; t=$(date +%s%N); case "$t" in *[!0-9]*) t=$(date +%s)000000000;; esac; echo "$t"; }   # (a date without %N)
 bq_slot_busy() { [ -e "$1" ] && ! flock -n "$1" true 2>/dev/null; }
-bq_run() { local cb=$1 d=${BUILD_LOCK_DIR:-$HOME/.cache/backplane-build.locks} i n sn busy mslot rc waited=0 tick=0 fair=${BQ_FAIR:-1} said=-60 me= t= bt= lt= local_ok=1 boat_ok= paused= mine offload_after REPLY
+bq_run() { local cb=$1 d=${BUILD_LOCK_DIR:-$HOME/.cache/backplane-build.locks} i n mslot rc waited=0 tick=0 fair=${BQ_FAIR:-1} said=-60 me= t= bt= lt= local_ok=1 boat_ok= paused= mine offload_after REPLY
   local bw_fit= bw_mb= bw_name= bw_id= bw_n=0 bw_used=0 bw_names= bw_was= bw_said= short=; shift; mkdir -p "$d"; bq_scope; bq_mem_init "$@"
   [ "$fair" != 0 ] && [ -z "${BQ_MAIN:-}" ] || fair=
   [ "$(bq_slots)" != 0 ] || [ -n "${BQ_MAIN:-}" ] || local_ok=
@@ -167,10 +184,10 @@ bq_run() { local cb=$1 d=${BUILD_LOCK_DIR:-$HOME/.cache/backplane-build.locks} i
           # Prefer the reserved slot so a lane can still acquire slot.0.
           bq_room "$d" && for ((i = n - 1; i >= 0; i--)); do
             exec 9>"$d/slot.$i"
-            if flock -n 9; then mslot=$i; [ -z "$bw_fit" ] || echo "$bw_mb $bw_id $bw_name" > "$d/job.$i"; break; fi
+            if flock -n 9; then mslot=$i; echo "$i $$.$(bq_start $$)" > "$d/main.slot"; [ -z "$bw_fit" ] || echo "$bw_mb $bw_id $bw_name" > "$d/job.$i"; break; fi
             exec 9>&-
           done
-          bq_room_end
+          exec 7>&-
           [ -n "$mslot" ] && break
           if [ "$waited" = 0 ]; then waited=1; [ -n "$cb" ] && "$cb" "$n"; [ -z "$short" ] || echo "cargo-q: $short: waiting (nothing else starts before main)" >&2; fi
           [ -z "$bw_fit" ] || [ $((tick % 10)) != 0 ] || bq_stuck "$d"
@@ -181,6 +198,7 @@ bq_run() { local cb=$1 d=${BUILD_LOCK_DIR:-$HOME/.cache/backplane-build.locks} i
           exec 8>&-
           rc=0; ${BQ_SCOPE[@]+"${BQ_SCOPE[@]}"} "${run[@]}" 9>&- || rc=$?
           [ -z "$bw_fit" ] || bq_unjob "$d/job.$mslot"
+          rm -f "$d/main.slot"
           exec 9>&-
         else
           rc=0; ${BQ_SCOPE[@]+"${BQ_SCOPE[@]}"} "${run[@]}" 8>&- || rc=$?
@@ -191,23 +209,13 @@ bq_run() { local cb=$1 d=${BUILD_LOCK_DIR:-$HOME/.cache/backplane-build.locks} i
       exec 8>&-
     fi
     if [ -z "$fair" ] || [ "${mine#local}" != "$mine" ]; then
-      sn=$n
-      if [ "$n" -gt 1 ] && [ -z "${BUILD_SLOTS:-}${BQ_MAIN:-}${BP_ON_BOAT:-}" ] && bq_main_running; then sn=$((n - 1)); fi
-      if [ -z "${BQ_MAIN:-}" ] && bq_slot_busy "$d/slot.main"; then
-        busy=0; for ((i = 0; i < n; i++)); do bq_slot_busy "$d/slot.$i" && busy=$((busy + 1)); done
-        [ "$busy" -ge $((n - 1)) ] && sn=0
-      fi
-      if [ -z "$bw_fit" ]; then
-        for ((i = 0; i < sn; i++)); do flock -n -E 200 -o "$d/slot.$i" ${BQ_SCOPE[@]+"${BQ_SCOPE[@]}"} "${run[@]}"; rc=$?; [ "$rc" -ne 200 ] && { bq_untake; return "$rc"; }; done
-      elif [ "$sn" -gt 0 ]; then
-        # the look at the memory and the slot are one step: `fit` is let go inside the slot, once the job's weight is written there
-        bq_room "$d" && for ((i = 0; i < sn; i++)); do
-          flock -n -E 200 -o "$d/slot.$i" sh -c 'echo "$2" > "$1"; flock -u 7; exec 7>&-; export BQ_JOB_FILE="$1" BQ_JOB_ID="$3"; shift 3; exec "$@"' sh "$d/job.$i" "$bw_mb $bw_id $bw_name" "$bw_id" \
-            ${BQ_SCOPE[@]+"${BQ_SCOPE[@]}"} "${run[@]}"; rc=$?
-          [ "$rc" -ne 200 ] && { exec 7>&-; bq_unjob "$d/job.$i"; bq_untake; return "$rc"; }
-        done
-        bq_room_end
-      fi
+      # the look (memory, how many slots are lanes') and the slot are one step: `fit` is let go inside the slot, once the job's weight is written there
+      bq_room "$d" && ! bq_lanes_full "$d" "$n" && for ((i = 0; i < n; i++)); do
+        flock -n -E 200 -o "$d/slot.$i" sh -c '[ -z "$2" ] || { echo "$2" > "$1"; export BQ_JOB_FILE="$1" BQ_JOB_ID="$3"; }; flock -u 7 2> /dev/null; exec 7>&-; shift 3; exec "$@"' sh "$d/job.$i" "${bw_fit:+$bw_mb $bw_id $bw_name}" "$bw_id" \
+          ${BQ_SCOPE[@]+"${BQ_SCOPE[@]}"} "${run[@]}"; rc=$?
+        [ "$rc" -ne 200 ] && { exec 7>&-; [ -z "$bw_fit" ] || bq_unjob "$d/job.$i"; bq_untake; return "$rc"; }
+      done
+      exec 7>&-
     fi
     # every lane slot is taken: with BQ_OFFLOAD=1 and bq_offload_now, the same command runs on a Boat box (scripts/lib-boat.sh;
     # the command sees BP_BOAT_IDX and does the run there). 98 = no box could be used (it said why): keep waiting locally, and at the back of the
@@ -241,9 +249,9 @@ bq_run() { local cb=$1 d=${BUILD_LOCK_DIR:-$HOME/.cache/backplane-build.locks} i
       echo "cargo-q: no build slot for ${BQ_WAIT_MAX}s ($([ -z "$t" ] || [ -z "$local_ok$bt" ] || echo "waiting for $(bq_places); ")$(bq_slots) here$(if [ -z "${BQ_OFFLOAD:-}" ]; then echo ', Boat not usable for this command'; elif bo_paused; then echo ", and the build boxes are paused: $(bq_why)"; else echo ', and no Boat box free'; fi)${short:+; $short}): giving up" >&2; bq_untake; return 75; fi
     tick=$((tick + 1)); sleep 1; done; }
 bq_why() { local w; w=$(head -c 270 "$(bo_dir)/boat.pause" 2> /dev/null | head -1); echo "${w:-no reason given}"; }
-# bq_room DIR: this job fits beside what runs (short: why not, in words). fd 7 keeps `fit` until bq_room_end, or until the job is in its slot.
-bq_room() { [ -n "$bw_fit" ] || return 0; exec 7> "$1/fit"; flock 7; bq_beside "$1"; short=; bq_fits "$bw_mb" || { short=$(bq_short); return 1; }; }
-bq_room_end() { [ -z "$bw_fit" ] || exec 7>&-; }
+# bq_room DIR: this job fits beside what runs (short: why not, in words). fd 7 keeps `fit` until it is closed, or until the job is in its slot. (Linux only:
+# not every flock of a Mac lets go of a lock by its number, and there a held `fit` would stop everybody. The slots alone keep it to N builds.)
+bq_room() { [ -d /proc/self ] || return 0; exec 7> "$1/fit"; flock 7; [ -n "$bw_fit" ] || return 0; bq_beside "$1"; short=; bq_fits "$bw_mb" || { short=$(bq_short); return 1; }; }
 bq_unjob() { local id; read -r _ id _ 2> /dev/null < "$1"; [ "$id" != "$bw_id" ] || rm -f "$1"; }   # (only this job's own)
 # The three below run inside bq_run and use its variables: this job's tickets removed, put back, and its places said.
 bq_untake() { [ -z "$t" ] || rm -f -- "$d"/line.*."$me" "$d"/boatline.*."$me"; }
