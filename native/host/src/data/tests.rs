@@ -2506,3 +2506,76 @@ async fn bench_sidebar_sections_subcaches_and_pack() {
         hit_old_ms / hit_new_ms.max(0.0001)
     );
 }
+
+/// Holds the hub's writer before it writes, as a busy disk does, while `held` is set; the presses' own page of settings.
+#[derive(Default)] struct SlowDisk { held: Mutex<bool>, go: std::sync::Condvar }
+impl SlowDisk { fn hold(&self, on: bool) { *self.held.lock().unwrap() = on; self.go.notify_all(); } }
+struct Slowly(Arc<SlowDisk>);
+impl crate::api::Transform for Slowly {
+    fn before_commit(&self, _f: u64, e: Vec<Value>) -> Vec<Value> { let mut h = self.0.held.lock().unwrap(); while *h { h = self.0.go.wait(h).unwrap() } e }
+    fn commit_failed(&self, _s: u64) {}
+}
+struct Page;
+impl RpcHandler for Page {
+    fn methods(&self) -> &'static [&'static str] { &["notify.page", "notify.page.act", "bots.voice"] }
+    fn call<'a>(&'a self, h: &'a Arc<Hub>, _w: &'a Caller, id: &'a Value, m: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
+        Box::pin(async move {
+            if m == "notify.page" { return vec![json!({"t":"reply","id":id,"ok":true,"rows":[h.setting("notify.quiet").await]})] }
+            if s(p, "value") == "panic" { panic!("a press that breaks") }
+            if s(p, "action") != "notify-quiet" { return vec![json!({"t":"reply","id":id,"ok":false,"error":"unknown action"})] }
+            h.commit(&json!({"$":"SettingSet","key":"notify.quiet","value":s(p, "value"),"at":1})).await.unwrap();
+            vec![json!({"t":"reply","id":id,"ok":true})]
+        })
+    }
+}
+async fn slow_up(name: &str) -> (crate::hub::TestHub, u16, Arc<SlowDisk>) {
+    let (hub, port) = up(name).await; let d = Arc::new(SlowDisk::default());
+    hub.register_transform(Arc::new(Slowly(d.clone()))); hub.register_rpc(Arc::new(Page)); (hub, port, d)
+}
+async fn say(ws: &mut Ws, id: u64, m: &str, p: Value) { ws.send(Message::Text(json!({"id":id,"m":m,"p":p}).to_string().into())).await.unwrap() }
+fn quiet(v: &str) -> Value { json!({"action":"notify-quiet","value":v,"fields":{}}) }
+async fn replies(ws: &mut Ws, n: usize) -> Vec<Value> { let mut all = vec![]; while all.len() < n { let v = next(ws).await; if v["t"] == "reply" { all.push(v) } } all }
+fn kept(hub: &Hub) -> Vec<String> { hub.store.all().iter().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|e| e["key"] == "notify.quiet").map(|e| s(&e, "value").to_string()).collect() }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_thread_opens_while_a_press_waits_for_the_disk() {
+    let (hub, port, disk) = slow_up("press-read").await; let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    disk.hold(true);
+    say(&mut ws, 1, "notify.page.act", quiet("on")).await; say(&mut ws, 2, "voice.page.act", quiet("off")).await;
+    let r = ask(&mut ws, 3, "thread.entries", json!({"thread":"t1"})).await; assert_eq!(r["ok"], true, "{r}");
+    assert!(kept(&hub).is_empty(), "nothing is written yet, and no press was answered");
+    disk.hold(false);
+    let r = replies(&mut ws, 2).await; assert_eq!(r.iter().map(|r| (r["id"].as_u64(), r["ok"].as_bool())).collect::<Vec<_>>(), [(Some(1), Some(true)), (Some(2), Some(true))]);
+    assert_eq!(kept(&hub), ["on", "off"]);
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn quick_presses_are_kept_in_their_order_also_past_a_full_queue() {
+    let (hub, port, disk) = slow_up("press-order").await; let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    let n = PRESSES + 10; disk.hold(true);
+    for i in 0..n { say(&mut ws, i as u64 + 1, "notify.page.act", quiet(&i.to_string())).await }
+    // the queue is full and the loop waits for a place: a read asked now is answered after it, as before, and no press is lost
+    say(&mut ws, 999, "ping.none", json!({})).await;
+    assert!(tokio::time::timeout(Duration::from_millis(300), replies(&mut ws, 1)).await.is_err(), "the loop waits");
+    disk.hold(false);
+    let r = replies(&mut ws, n + 1).await;
+    assert_eq!(r.iter().filter_map(|r| r["id"].as_u64()).filter(|i| *i != 999).collect::<Vec<_>>(), (1..=n as u64).collect::<Vec<_>>());
+    assert_eq!(kept(&hub), (0..n).map(|i| i.to_string()).collect::<Vec<_>>());
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn presses_of_a_phone_that_left_run_to_their_end() {
+    let (hub, port, disk) = slow_up("press-left").await; let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    disk.hold(true);
+    for v in ["a", "b", "c"] { say(&mut ws, 1, "notify.page.act", quiet(v)).await }
+    ask(&mut ws, 9, "thread.entries", json!({"thread":"t1"})).await; // all three are with the hub
+    drop(ws); tokio::time::sleep(Duration::from_millis(200)).await; assert!(kept(&hub).is_empty());
+    disk.hold(false);
+    for _ in 0..500 { if kept(&hub).len() == 3 { break } tokio::time::sleep(Duration::from_millis(10)).await }
+    assert_eq!(kept(&hub), ["a", "b", "c"]);
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_refused_press_says_why_and_the_page_behind_it_shows_what_is_stored() {
+    let (_hub, port, _disk) = slow_up("press-no").await; let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    assert_eq!(ask(&mut ws, 1, "notify.page.act", quiet("on")).await["ok"], true);
+    let r = ask(&mut ws, 2, "notify.page.act", json!({"action":"none","value":"off"})).await; assert_eq!((r["ok"].as_bool(), r["error"].as_str()), (Some(false), Some("unknown action")), "{r}");
+    assert_eq!(ask(&mut ws, 3, "notify.page", json!({})).await["result"]["rows"], json!(["on"]));
+    // one that breaks is answered as well, and the next one runs
+    assert_eq!(ask(&mut ws, 4, "notify.page.act", quiet("panic")).await["ok"], false);
+    assert_eq!(ask(&mut ws, 5, "notify.page.act", quiet("off")).await["ok"], true);
+    assert_eq!(ask(&mut ws, 6, "notify.page", json!({})).await["result"]["rows"], json!(["off"]));
+}
