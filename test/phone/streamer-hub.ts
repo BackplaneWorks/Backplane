@@ -46,6 +46,20 @@ let streamer = false;
 let sub = 0;
 let samples = 0;
 const renderFixture = port === 4897;
+const recoveryFixture = port === 49273;
+const retries = { board: 0, schematic: 0 };
+// One CBOR chunk, either a dangling index or a complete shape.
+function picture(key: string, good: boolean) {
+  function text(s: string) {
+    const b = [...Buffer.from(s)];
+    return [...(b.length < 24 ? [96 + b.length] : [120, b.length]), ...b];
+  }
+  return Uint8Array.from([
+    0xa6, 1, ...text("plot"), 24, 31, ...text(key), ...text("plotId"), ...text(good ? "full" : "bad"),
+    ...text("box"), 132, 0, 0, 25, 3, 232, 25, 3, 232, ...text("base"), ...text(key),
+    ...text("cs"), 129, ...(good ? [0xa2, ...text("l"), 1, ...text("d"), 0x40] : [0]),
+  ]);
+}
 const image = '/blob/' + 'a'.repeat(64);
 function capture(p: any) {
   switch (p.action) {
@@ -68,6 +82,7 @@ Bun.serve({
   fetch(req, server) {
     if (server.upgrade(req)) return;
     const path = new URL(req.url).pathname;
+    if (recoveryFixture && path === "/recovery") return Response.json(retries);
     if (renderFixture && path===image) return new Response(Bun.file('test/files/fixtures/mesh/glass.iso.png'));
     if (req.method==='POST' && ['/on','/off'].includes(path)) change(path==='/on');
     return Response.json({streamer});
@@ -75,12 +90,27 @@ Bun.serve({
   websocket:{
     open(ws) {
       clients.add(ws);
-      ws.send(JSON.stringify({t:'hello',proto:'data/1',features:[...(renderFixture ? ['viewers','blobs'] : []),'streamer','accounts','machines','search'],home:{kind:'local',id:'lab',name:'lab',online:true},hub:'lab',name:'lab',version:'fixture',epoch:'fixture',now,streamer}));
+      ws.send(JSON.stringify({t:'hello',proto:'data/1',features:[...(renderFixture || recoveryFixture ? ['viewers','blobs'] : []),'streamer','accounts','machines','search'],home:{kind:'local',id:'lab',name:'lab',online:true},hub:'lab',name:'lab',version:'fixture',epoch:'fixture',now,streamer}));
     },
     close(ws) { clients.delete(ws) },
     message(ws, data) {
       const {id,m,p} = JSON.parse(String(data));
       if (!m) return;
+      if (recoveryFixture && m === "viewer.watch" && p.kind) {
+        const kind = p.kind === "board" ? "board" : "schematic";
+        const key = (kind === "board" ? "0" : "1") + "|" + project.root + "|" + (p.path || "");
+        retries[kind] = 0;
+        ws.send(picture(key, false)); // broken picture before the watch reply
+        ws.send(JSON.stringify({t:"reply", id, ok:true, result:{root:project.root, keys:[key]}}));
+        return;
+      }
+      if (recoveryFixture && m === "viewer.resync") {
+        const kind = p.key.startsWith("1|") ? "schematic" : "board";
+        const n = ++retries[kind];
+        ws.send(JSON.stringify({t:"reply", id, ok:true, result:{subscribed:true}}));
+        ws.send(picture(p.key, kind === "schematic" || n >= 2)); // Board needs a tap
+        return;
+      }
       if (m==='streamer.set') change(p.on);
       // Exercise delayed pre-toggle notification data, deliberately unmasked.
       const pending = m==='push.state' && p?.pending && streamer ? [{
@@ -89,7 +119,7 @@ Bun.serve({
       }] : [];
 
       const result = renderFixture && m === 'sexcrandr.pane' ? capture(p) : ({
-        'viewer.files':renderFixture ? {root:project.root,pcb:'demo.kicad_pcb',sexcrandr:true} : {},
+        'viewer.files':recoveryFixture ? {root:project.root,pcb:'demo.kicad_pcb',sch:'demo.kicad_sch'} : renderFixture ? {root:project.root,pcb:'demo.kicad_pcb',sexcrandr:true} : {},
         'push.state':{pending,keys:pending.map(row=>row.key)}, 'streamer.set':{on:streamer}, 'privacy.ids':inventory, 'projects.list':{projects:[project]},
         'threads.list':{threads}, 'thread.entries':{thread:threads.find(t=>t.id===p?.thread),entries},
         'accounts.page':{providers:[{provider:'claude',title:'Claude',add:'Add account',accounts}],error:'',note:''},
