@@ -1,3 +1,4 @@
+import type { Params, Plain, Sent } from "./methods";
 import { pathIcon } from "./dom";
 import { openEditor } from "./editor";
 import { SandboxBadge, type SandboxAct, type SandboxPage, type SandboxThread } from "./sandbox";
@@ -1149,11 +1150,11 @@ function mountApp(): void {
     return null;
   }
 
-  function applyPlanModeRpc(method: string, params: Record<string, unknown>): void {
+  function applyPlanModeRpc(method: "thread.planonce" | "thread.pick", params: Params & { action?: Sent<"thread.pick">["action"] }): void {
     if (!selectedThreadId) return;
     const gen = threadGen;
     const tid = selectedThreadId;
-    void hub.rpc<{ thread?: ThreadItem }>(method, params)
+    void hub.rpc<{ thread?: ThreadItem }>(method as Plain, params)
       .then((res) => {
         if (gen !== threadGen || selectedThreadId !== tid) return;
         if (res.thread) {
@@ -1877,7 +1878,7 @@ function mountApp(): void {
         page: () => hub.rpc("accounts.page", {}),
         view: (profile) => hub.rpc("account.view", { profile }),
         act: async (params) => {
-          const res = await hub.rpc("account.act", params as unknown as Record<string, unknown>);
+          const res = await hub.rpc("account.act", params);
           if (onboard.isOpen()) void hub.rpc("onboard.check", {}).catch(() => {});
           return res;
         },

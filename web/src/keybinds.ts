@@ -1,3 +1,4 @@
+import type { Family } from "./methods";
 export interface Binding {
   id: string;
   title: string;
@@ -28,7 +29,7 @@ interface Snapshot {
   paths?: Record<string, string>;
   at: number;
 }
-type Rpc = (method: string, params: object) => Promise<unknown>;
+type Rpc = (method: Family<"keybinds">, params: object) => Promise<unknown>;
 let rpc: Rpc;
 let state: Snapshot = { rows: [], status: {}, at: 0 };
 const mac = typeof navigator !== "undefined" && /Mac/.test(navigator.platform);

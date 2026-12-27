@@ -166,7 +166,7 @@ export function mountFilesExplorer(
   stage.replaceChildren(root);
 
   // ---------------------------------------------------------------- data
-  async function rpc<T>(m: string, p: Record<string, unknown>): Promise<T> {
+  async function rpc<T>(m: import("../methods").Family<"files">, p: Record<string, unknown>): Promise<T> {
     return api.hub.rpc<T>(m, { thread: threadId, ...p });
   }
   async function list(dir: string): Promise<Entry[]> {

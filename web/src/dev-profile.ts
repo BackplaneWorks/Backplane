@@ -28,7 +28,7 @@ export function devCount(name: string, n = 1): void {
 }
 
 /** Starts the frame and long-task watchers and the posts to the hub. `rpc` is the hub client's call. */
-export function devStart(rpc: (method: string, params: Record<string, unknown>) => Promise<unknown>): void {
+export function devStart(rpc: (method: "dev.profile.web", params: Record<string, unknown>) => Promise<unknown>): void {
   if (!DEV_PROFILE) return;
   (window as unknown as Record<string, unknown>).__bpDevProfile = { marker: MARK, snapshot: () => ({ spans: Object.fromEntries(spans), counters: Object.fromEntries(counters) }) };
   let last = 0;

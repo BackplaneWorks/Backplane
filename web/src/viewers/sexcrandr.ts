@@ -188,7 +188,7 @@ function stills(parent: HTMLElement, hub: HubClient, thread: string, pcb: string
   let dead = false, job = "", url = "", generation = 0;
   let revision: string | undefined;
   const download = new AbortController();
-  const request = (action: string, extra = {}) =>
+  const request = (action: import("../methods").Sent<"sexcrandr.pane">["action"], extra = {}) =>
     hub.rpc<Reply>("sexcrandr.pane", { action, thread, pcb, ...extra });
   function cancel() {
     if (job) void request("cancel", { job }).catch(() => {});

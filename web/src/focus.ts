@@ -1,5 +1,6 @@
 // Executive Focus & Chief-of-Staff modal/view for the Backplane Web client.
 // Hidden cleanly when `focus.enabled` is OFF (default). Driven 100% by hub `focus.*` RPCs.
+import type { Family } from "./methods";
 import { trs } from "./i18n";
 import type { HubClient } from "./ws";
 
@@ -245,7 +246,7 @@ export class FocusView {
     }
   }
 
-  private async runRpc(method: string, params: Record<string, unknown>): Promise<void> {
+  private async runRpc(method: Family<"focus">, params: Record<string, unknown>): Promise<void> {
     try {
       const res = await this.hub.rpc<{ result?: FocusSnapshot } & Partial<FocusSnapshot>>(method, params);
       const data = (res && typeof res === "object" && "result" in res && res.result ? res.result : res) as FocusSnapshot;
