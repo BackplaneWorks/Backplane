@@ -199,16 +199,19 @@ pub fn send_post(this: &mut Backplane, field: &str, action: &str, cx: &mut Conte
     if action == "room-post" && this.data["bot"]["kind"] == "room" && !trimmed.is_empty() {
         this.echo_seq += 1;
         let eid = format!("local-echo-{}", this.echo_seq);
-        let sending = trs("Sending…");
-        if let Some(posts) = this.data["bot"]["swarm"]["posts"].as_array_mut() {
-            posts.push(serde_json::json!({"id": eid, "from": "you", "text": trimmed, "ago": sending, "mine": true, "guard": false, "blocks": []}));
-        } else if let Some(posts) = this.data["bot"]["posts"].as_array_mut() {
-            posts.push(serde_json::json!({"id": eid, "from": "you", "text": trimmed, "ago": sending, "mine": true, "blocks": []}));
-        }
+        echo_post(&mut this.data["bot"], &eid, &trimmed, &trs("Sending…"));
         this.ui_epoch += 1;
     }
     input.update(cx, |i, cx| i.set(String::new(), cx));
     cx.notify();
+}
+
+/// The person's post at the end of the room's list. Looked up, never indexed: `bot["swarm"]["posts"]` on a plain room makes a swarm of it, and
+/// the room then showed an empty swarm ("No posts yet") from the press until the hub's next picture.
+fn echo_post(bot: &mut Value, id: &str, text: &str, ago: &str) {
+    let mut post = serde_json::json!({"id": id, "from": "you", "text": text, "ago": ago, "mine": true, "blocks": []});
+    let at = if bot.pointer("/swarm/posts").is_some_and(Value::is_array) { post["guard"] = false.into(); "/swarm/posts" } else { "/posts" };
+    if let Some(posts) = bot.pointer_mut(at).and_then(Value::as_array_mut) { posts.push(post); }
 }
 
 fn field_box(light: bool, fields: &HashMap<String, FieldSlot>, name: &str) -> Option<AnyElement> { field_box_h(light, fields, name, 0.) }
@@ -807,6 +810,16 @@ mod tests {
     use super::*;
     use core::prelude::v1::test;
     fn j(s: &str) -> Value { serde_json::from_str(s).unwrap() }
+    #[test] fn a_post_shown_at_once_leaves_a_plain_room_a_plain_room() {
+        let mut room = j(r#"{"kind":"room","id":"r1","posts":[{"id":"p1"}]}"#);
+        echo_post(&mut room, "e1", "hello", "now");
+        assert!(room.get("swarm").is_none(), "{room}"); assert_eq!(room["posts"].as_array().unwrap().len(), 2); assert_eq!((room["posts"][1]["text"].as_str(), room["posts"][1]["mine"].as_bool()), (Some("hello"), Some(true)));
+        let mut swarm = j(r#"{"kind":"room","id":"s1","swarm":{"posts":[]}}"#);
+        echo_post(&mut swarm, "e2", "go on", "now");
+        assert_eq!(swarm["swarm"]["posts"][0]["id"], "e2"); assert!(swarm.get("posts").is_none());
+        // a room whose posts are not there yet: nothing is made up
+        let mut bare = j(r#"{"kind":"room","id":"r2"}"#); let was = bare.clone(); echo_post(&mut bare, "e3", "x", "now"); assert_eq!(bare, was);
+    }
     #[test] fn forms_and_boxes_ask_for_the_fields_they_show() {
         let d = j(r#"{"newBot":{"name":"","hint":"Name","persona":"","provider":"claude","providers":[{"label":"Claude","provider":"claude","on":true}]},"newRoom":null,"bot":{"kind":"room","id":"r1"}}"#);
         assert_eq!(form_fields(&d).iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["name", "persona", "rpost"]);

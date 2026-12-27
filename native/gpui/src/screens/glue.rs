@@ -433,13 +433,11 @@ impl Backplane {
     /// Drop any un-ACKed room/swarm optimistic echoes on disconnect so they never linger as delivered.
     pub(crate) fn clear_room_echoes(&mut self) {
         const ECHO: &str = "local-echo-";
-        for key in ["posts"] {
-            if let Some(arr) = self.data["bot"][key].as_array_mut() {
+        // (looked up, never indexed: an index would make a swarm of a plain room, see bots::echo_post)
+        for at in ["/bot/posts", "/bot/swarm/posts"] {
+            if let Some(arr) = self.data.pointer_mut(at).and_then(Value::as_array_mut) {
                 arr.retain(|r| !r["id"].as_str().is_some_and(|id| id.starts_with(ECHO)));
             }
-        }
-        if let Some(arr) = self.data["bot"]["swarm"]["posts"].as_array_mut() {
-            arr.retain(|r| !r["id"].as_str().is_some_and(|id| id.starts_with(ECHO)));
         }
     }
     /// Reconcile the current thread's optimistic outbox bubbles (`local-unsent-*`) in-place at the tail of the timeline.
