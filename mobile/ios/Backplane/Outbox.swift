@@ -135,6 +135,12 @@ enum BoxDraft {
         if let answered, !answered.isEmpty { return .gone }
         return field.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .field : .stay
     }
+    /// The answers kept for `thread` whose question its page does not show (`shown`, their ids): it was closed while this phone was away, and the hub sends only
+    /// open ones. A linked computer's thread (`~`) never lists its questions, so nothing is known there.
+    static func closedAway(_ hub: String, _ thread: String, shown: some Collection<String>, _ keys: some Sequence<String>) -> [String] {
+        let own = key(hub, ask(thread, ""))
+        return thread.contains("~") ? [] : keys.filter { $0.hasPrefix(own) && !shown.contains(String($0.dropFirst(own.count))) }.sorted()
+    }
     /// The ones of `hub` among all draft keys: they go when it is forgotten (a thread's draft has no space in its key).
     static func of(_ hub: String, _ keys: some Sequence<String>) -> [String] { keys.filter { $0.hasPrefix(hub + " ") } }
     /// `thread.create`'s clientId: made at the first Start and kept beside the text until the thread is there, so a Start pressed again after a lost

@@ -13,6 +13,11 @@ final class OutboxTests: XCTestCase {
         XCTAssertEqual(BoxDraft.closed("blue", field: ""), .gone); XCTAssertEqual(BoxDraft.closed("blue", field: "mine"), .gone) // answered, here or elsewhere
         XCTAssertEqual(BoxDraft.closed("", field: " \n"), .field); XCTAssertEqual(BoxDraft.closed(nil, field: ""), .field) // the hub restarted
         XCTAssertEqual(BoxDraft.closed("", field: "mine"), .stay) // never into words that are there
+        // closed while the phone was away: the page has no card for it
+        let keys = ["desk ask/t1/q1", "desk ask/t1/q2", "desk ask/t10/q3", "other ask/t1/q4", "t1", "desk new/p1", "desk ask/m~t1/q5"]
+        XCTAssertEqual(BoxDraft.closedAway("desk", "t1", shown: ["q1"], keys), ["desk ask/t1/q2"])
+        XCTAssertEqual(BoxDraft.closedAway("desk", "t1", shown: [], keys), ["desk ask/t1/q1", "desk ask/t1/q2"])
+        XCTAssertEqual(BoxDraft.closedAway("desk", "m~t1", shown: [], keys), [])
     }
 
     func testPushKeepsOrderAndSkipsEmptyAndRepeats() {

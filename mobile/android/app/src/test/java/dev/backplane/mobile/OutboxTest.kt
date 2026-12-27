@@ -72,6 +72,11 @@ class OutboxTest {
         assertEquals(BoxDraft.Closed.GONE, BoxDraft.closed("blue", "")); assertEquals(BoxDraft.Closed.GONE, BoxDraft.closed("blue", "mine")) // answered, here or elsewhere
         assertEquals(BoxDraft.Closed.FIELD, BoxDraft.closed("", " \n")); assertEquals(BoxDraft.Closed.FIELD, BoxDraft.closed(null, "")) // the hub restarted
         assertEquals(BoxDraft.Closed.STAY, BoxDraft.closed("", "mine")) // never into words that are there
+        // closed while the phone was away: the page has no card for it
+        val keys = listOf("desk ask/t1/q1", "desk ask/t1/q2", "desk ask/t10/q3", "other ask/t1/q4", "t1", "desk new/p1", "desk ask/m~t1/q5")
+        assertEquals(listOf("desk ask/t1/q2"), BoxDraft.closedAway("desk", "t1", listOf("q1"), keys))
+        assertEquals(listOf("desk ask/t1/q1", "desk ask/t1/q2"), BoxDraft.closedAway("desk", "t1", emptyList(), keys))
+        assertEquals(emptyList<String>(), BoxDraft.closedAway("desk", "m~t1", emptyList(), keys))
     }
 
     /** Words changed: the same id. Words taken out and others typed: another thread. */

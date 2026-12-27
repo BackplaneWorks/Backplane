@@ -1284,6 +1284,7 @@ object DataClient {
             // Persist advanced thread cursor even on unchanged:true so it survives a process kill without onPause.
             saveThread(id)
         }
+        asksClosedAway(id)
         val catchupMs = if (wakeStartMs > 0L) android.os.SystemClock.elapsedRealtime() - wakeStartMs else android.os.SystemClock.elapsedRealtime() - openT0
         wakeLog("catchup_done", "scope=thread id=$id ms=$catchupMs mode=${if (unchanged) "sinceSeq" else if (canSeq) "delta" else "have"} unchanged=$unchanged delta_entries=$deltaCount seq=${threadSeqs[id] ?: 0L}")
     }
@@ -1361,6 +1362,7 @@ object DataClient {
         entries = entries + (id to fresh + pending)
         older = if (r.isNull("next")) older - id else older + (id to r.optString("next"))
         olderUnknown.remove(id); pageStart(id, fresh.firstOrNull()?.id, older[id])
+        asksClosedAway(id)
         runCatching { loadWork(id) }
         r.optJSONObject("thread")?.let { upsert(parseThread(it)) }
         save()
@@ -1883,8 +1885,15 @@ object DataClient {
         val words = draft(box); if (words.isBlank()) return ""
         val to = BoxDraft.closed(answered, field(tid).text)
         if (to == BoxDraft.Closed.STAY) return words
+        // one write takes them from the question and puts them in the field: they never come twice, and are never in neither
+        prefs().edit().apply { remove("draft.$box"); if (to == BoxDraft.Closed.FIELD) putString("draft.$tid", words) }.apply()
         if (to == BoxDraft.Closed.FIELD) setField(tid, TextFieldValue(words, androidx.compose.ui.text.TextRange(words.length)), typed = false)
-        setDraft(box, ""); return ""
+        return ""
+    }
+    /** A thread's newest page is fresh from the hub (never the phone's own copy, never an older part): words typed for a question it no longer has go to the message field, or stay for a later page when that has words of its own. */
+    private fun asksClosedAway(tid: String) {
+        val keys = prefs().all.keys.filter { it.startsWith("draft.") }.map { it.removePrefix("draft.") }
+        BoxDraft.closedAway(hubKey() ?: return, tid, entries[tid].orEmpty().mapNotNull { it.ask?.id }, keys).forEach { askClosed(tid, it, null) }
     }
     private fun forgetBoxes(hub: String) = prefs().edit().apply { BoxDraft.of(hub, prefs().all.keys.map { it.removePrefix("draft.") }).forEach { remove("draft.$it") } }.apply()
     fun setDraft(tid: String, t: String) { prefs().edit().apply { if (t.isEmpty()) remove("draft.$tid") else putString("draft.$tid", t) }.apply() }
