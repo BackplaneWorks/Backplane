@@ -554,6 +554,8 @@ impl RpcHandler for Slow {
     b.hub.commit(&json!({"$":"PeerSet","id":l,"name":name,"url":at,"revoked":false,"at":9})).await.unwrap(); settle().await;
     let r = ask(&b, 7, "thread.create", json!({"project": format!("{l}~p"), "title": "New thread"})).await;
     assert_eq!(r["error"], "that machine is away");
+    // the same for an agent's tool, in exactly these words: by them its message or launch is held and goes later (agents/far.rs)
+    assert_eq!(b.hub.far_call(&l, "t9", "thread_launch", &json!({"prompt": "x"})).await.unwrap_err(), "that machine is away");
     let g = bodies.lock().unwrap(); assert_eq!(g.len(), 2, "{g:?}");
     assert!(g[0]["n"].as_str().is_some_and(|n| !n.is_empty())); assert_eq!(g[0], g[1]);
 }
