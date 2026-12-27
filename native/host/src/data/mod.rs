@@ -1278,6 +1278,15 @@ async fn rpc(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: Value) -> Result<Value, V
     };
     if r["ok"] == true { Ok(r) } else { Err(err_from_rpc(&r)) }
 }
+/// A press on a sidebar row (present/sections.rs `act`): its settings are written. `no`: what to say when the row or its target is not there.
+async fn side_act(hub: &Arc<Hub>, c: &mut Conn, a: &str, v: &str, no: &str) -> Result<(), Value> {
+    let Some(pol) = crate::statehost::policy_for(hub) else { return Err(err("state is starting")) };
+    let now = crate::hub::now_ms() / 1000;
+    let m = hub.mirrors();
+    let sets = m.shown(|far| pol.with_state(|st| crate::present::merged::merged_of(st, far, m, |rows| crate::present::sections::act(st, &rows, a, v, &json!({}), now).map(|x| x.sets)))).flatten().ok_or_else(|| err(no))?;
+    for (k, val) in sets { rpc(hub, c, "setting.set", json!({"key":k,"value":val})).await?; }
+    Ok(())
+}
 fn safe_id(x: &str) -> bool { !x.is_empty() && x.len() <= 64 && x.chars().all(|c| c.is_ascii_alphanumeric() || "-_.:".contains(c)) }
 // A clientId names a retry only in its original thread. Several hubs can share this process.
 type SentKey = (std::path::PathBuf, String, String);
@@ -2069,12 +2078,7 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
             }
             // `project-page` <key>: the person opened a project's page on this client, a visit (the bench orders by it; at most one write in ten minutes)
             if !matches!(a, "project-pin" | "project-fold" | "thread-hide" | "swarm-settle" | "group-rename" | "group-move" | "project-archive" | "project-wait" | "projects-settle" | "projects-unsettle" | "project-page" | "recent-read-all" | "tabs-order" | "pane-fold" | "pane-size" | "folder-new" | "folder-rename" | "folder-delete" | "folder-fold" | "thread-file") { return Err(err("no such action")) }
-            let Some(pol) = crate::statehost::policies() else { return Err(err("state is starting")) };
-            let now = crate::hub::now_ms() / 1000;
-            let m = hub.mirrors();
-            let sets = m.shown(|far| pol.with_state(|st| crate::present::merged::merged_of(st, far, m, |rows| crate::present::sections::act(st, &rows, a, v, &json!({}), now).map(|x| x.sets)))).flatten().ok_or_else(|| err("unknown project or group"))?;
-            for (k, val) in sets { rpc(hub, c, "setting.set", json!({"key":k,"value":val})).await?; }
-            Ok(json!({}))
+            side_act(hub, c, a, v, "unknown project or group").await.map(|()| json!({}))
         }
         "threads.list" => {
             prof!("data.threads.list");
