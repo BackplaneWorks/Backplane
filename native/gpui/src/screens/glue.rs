@@ -123,7 +123,7 @@ impl Backplane {
     fn sync_removed(&mut self) {
         let removing = &mut self.screens.attacher.removing;
         if removing.is_empty() { return }
-        if let Some(items) = self.data["thread"]["attaching"].as_array_mut() {
+        if let Some(items) = self.data.pointer_mut("/thread/attaching").and_then(Value::as_array_mut) {
             removing.retain(|p| items.iter().any(|a| a["path"] == *p));
             items.retain(|a| !removing.iter().any(|p| a["path"] == *p));
         }
