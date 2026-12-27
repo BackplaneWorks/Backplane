@@ -24,6 +24,11 @@ class VoiceTextTest {
         assertEquals("", VoiceText.sends("voice-jev-model", "", mapOf("vjevmodel" to "")))
         assertEquals("", VoiceText.sends("voice-always-ignore", "", mapOf("valwign" to "")))
         assertEquals(null, VoiceText.sends("voice-phrases", "", mapOf("vphrase" to " ")))
+        // the two keys: each Save its own box, an empty one nothing
+        val open = "@apikey\u001f@voice"; val jev = "typesafe-api-key\u001fTypeSafe Jev API key"; val both = mapOf("kval" to "one", "tskey" to "two")
+        assertEquals("one" to "two", VoiceText.sends("secret-save", open, both) to VoiceText.sends("secret-save", jev, both))
+        assertEquals(null, VoiceText.sends("secret-save", jev, mapOf("kval" to "one", "tskey" to " ")))
+        assertEquals(null, VoiceText.sends("secret-save", open, mapOf("tskey" to "two")))
         // a button with a value of its own
         assertEquals("voice.x=on", VoiceText.sends("setting", "voice.x=on", emptyMap()))
     }

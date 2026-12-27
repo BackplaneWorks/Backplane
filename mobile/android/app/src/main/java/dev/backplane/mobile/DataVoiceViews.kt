@@ -28,6 +28,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
@@ -141,7 +143,7 @@ internal fun VoiceSettings(highlightRow: String? = null) {
         onlyTyped = true,
     ) { action, value, typed ->
         // a box is spent once the hub has its text
-        if (DataVoice.pageAct(action, value, typed)) (if (action == "secret-save") "kval" else VoiceText.box(action)) else null
+        if (DataVoice.pageAct(action, value, typed)) VoiceText.box(action, value) else null
     }
 }
 
@@ -392,7 +394,9 @@ internal fun PlainRow(r: JSONObject, tag: String, shown: (String, String) -> Str
             Box(Modifier.fillMaxWidth().clip(dShape).background(dview).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).padding(horizontal = 10.dp, vertical = if (compact) 9.dp else 10.dp).testTag("$tag.field.$name")) {
                 if (v.isEmpty()) Text(streamed(Tr.t(f.optString("hint"))), color = dfaint, fontFamily = BpMono, fontSize = 13.sp, maxLines = 1)
                 BasicTextField(v, { type(name, it) }, textStyle = TextStyle(color = dcs.onSurface, fontFamily = BpMono, fontSize = 13.sp), cursorBrush = SolidColor(dcs.primary), singleLine = lines == 1, minLines = lines,
-                    visualTransformation = if (f.optBoolean("secret")) PasswordVisualTransformation() else VisualTransformation.None, modifier = Modifier.fillMaxWidth())
+                    visualTransformation = if (f.optBoolean("secret")) PasswordVisualTransformation() else VisualTransformation.None,
+                    // a key is not for the keyboard to learn
+                    keyboardOptions = if (f.optBoolean("secret")) KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false) else KeyboardOptions.Default, modifier = Modifier.fillMaxWidth())
             }
         }
         val bs = r.optJSONArray("buttons").objs()

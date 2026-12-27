@@ -472,12 +472,15 @@ final class VoiceModel {
         guard let client, let r: DVoicePage = try? await client.call("voice.page") else { return }
         setRows(r.rows)
     }
-    /// A press on a row's button; `typed`: the boxes the person changed. Returns the hub's error for the row, if any.
+    /// A press on a row's button; `typed`: the boxes the person changed. The OpenAI key goes as voice.key, the TypeSafe key as secret.set. Returns the hub's error for the row, if any.
     func pageAct(action: String, value: String, typed: [String: String]) async -> String {
         guard let client else { return "" }
         do {
-            if action == "secret-save" { _ = try await client.call("voice.key", ["key": typed["kval"] ?? ""], as: DEmpty.self) }
-            else if let sent = VoiceEdit.sends(action, value, typed: typed) { _ = try await client.call("voice.page.act", ["action": action, "value": sent], as: DEmpty.self) }
+            if let sent = VoiceEdit.sends(action, value, typed: typed) {
+                if action != "secret-save" { _ = try await client.call("voice.page.act", ["action": action, "value": sent], as: DEmpty.self) }
+                else if VoiceEdit.box(action, value) == "kval" { _ = try await client.call("voice.key", ["key": sent], as: DEmpty.self) }
+                else if let q = mcpVaultSave(packed: value, value: sent) { _ = try await client.call("secret.set", q, as: DEmpty.self) }
+            }
             await loadPage()
             return ""
         } catch { await loadPage(); return error.localizedDescription }
@@ -619,7 +622,7 @@ struct DataVoiceSection: View {
             autoOpenAdv: highlightRow == "voice-adv",
             advAnchorId: "voice-adv",
             highlighted: highlightRow == "dictation",
-            onlyTyped: true
+            spent: VoiceEdit.box
         ) { _, b, typed in
             await client.voice.pageAct(action: b.action, value: b.value, typed: typed)
         }
@@ -659,8 +662,9 @@ struct DPageRows: View {
     var autoOpenAdv = false
     var advAnchorId: String? = nil
     var highlighted = false
-    /// `act` gets the boxes the person changed, not the hub's text of the others.
-    var onlyTyped = false
+    /// The box a press (action, value) sends. With it `act` gets the boxes the person changed, not the hub's text of the others, and only that box is emptied
+    /// when the hub took it.
+    var spent: ((String, String) -> String?)? = nil
     let act: (DVoiceRow, (label: String, action: String, value: String, on: Bool), [String: String]) async -> String
     @State private var typed: [String: String] = [:]
     @State private var errors: [Int: String] = [:]
@@ -734,14 +738,14 @@ struct DPageRows: View {
         if DPageLocal.run(b.action, b.value) { told[r.id] = DPageLocal.copied(b.action) ? Tr.t("Copied") : nil; return }
         guard inFlight.start(action: b.action, value: b.value) else { return }
         var fields: [String: String] = [:]
-        for f in r.fields { fields[f.name] = typed[f.name] ?? (onlyTyped ? nil : f.value) }
+        for f in r.fields { fields[f.name] = typed[f.name] ?? (spent == nil ? f.value : nil) }
         Task {
             defer { inFlight.finish(action: b.action, value: b.value) }
             let err = await act(r, b, fields)
             errors[r.id] = err.isEmpty ? nil : err
             // a refusal under a folded row opens the fold, where the person is looking
             if !err.isEmpty, r.adv { advOpen = true }
-            if err.isEmpty { for f in r.fields { typed[f.name] = nil } }
+            if err.isEmpty { for f in r.fields where spent == nil || spent?(b.action, b.value) == f.name { typed[f.name] = nil } }
         }
     }
 }
