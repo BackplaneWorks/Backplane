@@ -232,6 +232,9 @@ wait each time. Then the client calls `hub.offer.done {id, ok}` on the hub in us
 Failover (`HubList.onHome` / `hubs::on_home`, the table's `failover`): the client remembers the added hub as the home (phones: the stored key
 `home`; GPUI: `home` in `hubs.json`). When the hub in use has not answered for 20 s and the home answers `/hello`, the client connects to the home.
 The list does not change. While on the home, the client asks the chosen hub's `/hello` every 10 s and goes back as soon as it answers.
+Nothing meant for one hub goes to the other. A message not sent yet waits for the hub it was written for (phones: an outbox for each hub; GPUI: the
+files beside each hub's credential) and goes when that hub is in use again. In GPUI the failover opens the other hub's files and addresses with the same
+step as a choice in the picker (`hubpick::use_hub`), before anything is sent there; a press (a setting, Stop, a new thread) that waited is dropped.
 This holds at a start with the chosen hub asleep too. The hub lists show which hub is connected now, and mark the home.
 
 A push may carry `hub` (the sending hub's url) and `link`. A tap on one from another hub on the list connects to that hub first, then opens the
