@@ -1006,6 +1006,12 @@ in the setting `peer.own.<link>`, which only the hub writes (a client's
   new one takes its place or a byte takes the doubt back, because the person's terminals and
   viewers on the owner end with it. An owner that does not say `once` would run a change
   twice: such a change keeps its 20 s.
+- Kept terminals. When the socket of a link ends, the owner keeps the machine terminals
+  (`rterm:<64 random bits>`) that windows had open over it for 10 minutes, counted while the
+  owner is awake (`term/mod.rs` `KEPT`). `machine.term.read` with the key, over the same link,
+  takes one over with a fresh screen; the asking hub does that by itself when the line is back
+  (`net/kept.rs`) and refuses keys until then. A terminal closed on purpose ends at once, and
+  with all places taken the longest lost one makes room.
   A peer may request version 4, which wraps a sufficiently large response
   in a gzip/base64 JSON envelope when that is smaller. Older peers continue
   to exchange plain JSON; a version 4 requester also accepts a plain answer

@@ -39,6 +39,7 @@ pub mod listener;
 pub mod machinespage;
 pub mod machinesetup;
 pub mod machines;
+pub mod kept;
 pub mod lan;
 pub mod life;
 pub mod mesh;

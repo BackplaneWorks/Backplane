@@ -1,0 +1,72 @@
+//! The terminals this hub's windows have open on other machines, by window. When the line to such a machine is lost, that machine keeps them for a
+//! while (term/mod.rs `lose_machine_shells`); this hub asks for them again by their keys, so a window gets its program back without asking itself.
+//! While the line is gone keys are refused at once: nothing is held and typed later.
+use super::peerver;
+use serde_json::{json, Value};
+use std::{collections::HashMap, sync::Mutex, time::Duration};
+
+/// How long a lost terminal is asked for: what the owner keeps it, and a minute.
+pub const ASK: Duration = Duration::from_secs(11 * 60);
+/// What a key gets meanwhile.
+pub const GONE: &str = "The line to that machine is gone: this was not typed.";
+
+/// `Stop`: its line is gone, and the person has closed it since; it is stopped there when the line is back.
+#[derive(Clone, Copy, PartialEq)]
+enum Line { Good, Gone, Stop }
+/// (window, link, terminal there)
+#[derive(Default)]
+pub struct Kept(Mutex<HashMap<(u64, String, String), Line>>);
+impl Kept {
+    fn key(client: u64, link: &str, key: &str) -> (u64, String, String) { (client, link.into(), key.into()) }
+    /// It answered: it is open, and its line is good.
+    pub fn open(&self, client: u64, link: &str, key: &str) { self.0.lock().unwrap().insert(Self::key(client, link, key), Line::Good); }
+    pub fn closed(&self, client: u64, link: &str, key: &str) { self.0.lock().unwrap().remove(&Self::key(client, link, key)); }
+    pub fn client_gone(&self, client: u64) { self.0.lock().unwrap().retain(|(c, _, _), _| *c != client); }
+    pub fn lost(&self, client: u64, link: &str, key: &str) -> bool { self.0.lock().unwrap().get(&Self::key(client, link, key)).is_some_and(|l| *l != Line::Good) }
+    pub fn stop(&self, client: u64, link: &str, key: &str) -> bool { self.0.lock().unwrap().get(&Self::key(client, link, key)) == Some(&Line::Stop) }
+    /// The terminals open on `link`; `lose`: its line is gone.
+    pub fn on(&self, link: &str, lose: bool) -> Vec<(u64, String)> {
+        self.0.lock().unwrap().iter_mut().filter(|((_, l, _), _)| l == link).map(|((c, _, k), at)| { if lose && *at == Line::Good { *at = Line::Gone } (*c, k.clone()) }).collect()
+    }
+    /// What a reply for a window says about its terminal. `local`: the parameters as the owner took them.
+    pub fn answered(&self, client: u64, link: &str, m: &str, local: &Value, reply: &Value) {
+        let (ok, asked) = (reply["ok"] == true, local["thread"].as_str().unwrap_or(""));
+        match m {
+            "machine.term.new" if ok => if let Some(k) = reply["result"]["key"].as_str().and_then(|k| k.rsplit_once('~')) { self.open(client, link, k.1) },
+            "machine.term.read" if crate::term::machine_id(asked).is_some() => if ok { self.open(client, link, asked) } else { self.closed(client, link, asked) },
+            "machine.term.stop" if ok || !self.lost(client, link, asked) => self.closed(client, link, asked),
+            "machine.term.stop" => { self.0.lock().unwrap().insert(Self::key(client, link, asked), Line::Stop); }
+            _ => {}
+        }
+    }
+}
+/// What the window is told of a terminal whose line is gone: `lost` when the owner keeps it, else "" (disconnected): one of an older build, or one
+/// that said it restarts.
+pub fn gone_state(home: &std::path::Path, link: &str) -> &'static str {
+    if peerver::has_feature(home, link, peerver::KEPT) && !super::peerws::is_draining(home, link) { "lost" } else { "" }
+}
+pub fn state_frame(link: &str, key: &str, state: &str) -> Value { json!({"t":"term","thread":super::far::id(link, key),"b":[],"state":state}) }
+/// The answer of `machine.term.read` as the frame that draws the screen anew.
+pub fn screen_frame(link: &str, key: &str, r: &Value) -> Value {
+    use base64::Engine;
+    let b = r["b"].as_str().and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok()).unwrap_or_default();
+    json!({"t":"term","thread":super::far::id(link, key),"b":b,"reset":[r["cols"], r["rows"]],"state":r["state"],"g":r["g"],"o":r["o"]})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn a_window_knows_its_terminals_and_which_line_is_gone() {
+        let k = Kept::default(); let new = |key: &str| json!({"ok":true,"result":{"key":key}});
+        k.answered(1, "p", "machine.term.new", &json!({}), &new("p~rterm:5")); k.answered(1, "q", "machine.term.new", &json!({}), &new("q~rterm:6"));
+        k.answered(2, "p", "machine.term.new", &json!({}), &json!({"ok":false}));
+        assert_eq!(k.on("p", true), [(1, "rterm:5".to_string())]);
+        assert!(k.lost(1, "p", "rterm:5") && !k.lost(1, "q", "rterm:6") && !k.lost(2, "p", "rterm:5"));
+        k.answered(1, "p", "machine.term.read", &json!({"thread":"rterm:5"}), &new("p~rterm:5")); assert!(!k.lost(1, "p", "rterm:5"));
+        k.on("p", true); k.answered(1, "p", "machine.term.read", &json!({"thread":"rterm:5"}), &json!({"ok":false})); assert!(k.on("p", false).is_empty());
+        k.answered(1, "q", "machine.term.stop", &json!({"thread":"rterm:6"}), &json!({"ok":true})); assert!(k.on("q", false).is_empty());
+        k.open(4, "p", "rterm:8"); k.on("p", true); k.answered(4, "p", "machine.term.stop", &json!({"thread":"rterm:8"}), &json!({"ok":false})); // (away)
+        assert!(k.stop(4, "p", "rterm:8") && k.lost(4, "p", "rterm:8")); k.client_gone(4);
+        k.open(3, "p", "rterm:7"); k.client_gone(3); assert!(k.on("p", false).is_empty());
+    }
+}

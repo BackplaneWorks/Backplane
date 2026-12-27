@@ -634,3 +634,41 @@ async fn one_run(seed: u64, paced: bool, resized: bool) -> (Vec<String>, usize) 
     assert!(bad.is_empty(), "{} seeds (of {from} to {to}, it stops at 5):\n{}", bad.len(), bad.join("\n")); assert!(snaps > 0, "the client that stopped reading was never behind");
 }
 #[test] fn only_a_zero_turns_pacing_off() { assert!(!pacing_on(Some("0"))); for v in [None, Some(""), Some("1"), Some("no")] { assert!(pacing_on(v), "{v:?}") } }
+
+/// A lost terminal runs on for nobody, goes to a window that names it over the same link and to no other, and ends when its time is over.
+#[tokio::test]
+async fn a_kept_terminal_waits_for_its_link_and_then_ends() {
+    use crate::data::term::machine_owner;
+    let (hub, _home, _work) = hub_in("kept").await; let t = get(&hub).unwrap();
+    let (first, later, other) = (hub.fresh_client(), hub.fresh_client(), hub.fresh_client()); let _tap = Tap::new(&hub, first);
+    let new = async || machine_owner(&hub, first, "machine.term.new", &json!({"cols":80,"rows":20})).await.unwrap()["key"].as_str().unwrap().to_string();
+    let (key, forgotten) = (new().await, new().await);
+    let id = |k: &str| machine_id(k).unwrap(); assert!(id(&key) > 1 << 32 && id(&forgotten).abs_diff(id(&key)) > 1 << 32, "not a number one can guess: {key} {forgotten}");
+    machine_owner(&hub, first, "machine.term.write", &json!({"thread":key,"text":"n=41\n"})).await.unwrap();
+    t.lose_machine_shells(first, "p1").await; hub.detach(first);
+    let (tap, bystander) = (Tap::new(&hub, later), Tap::new(&hub, other));
+    let read = json!({"thread":key}); let closed = machine_owner(&hub, other, "machine.term.read", &json!({"thread":"rterm:1"})).await.unwrap_err();
+    t.take_over(other, "p2", &key).await; assert_eq!(machine_owner(&hub, other, "machine.term.read", &read).await.unwrap_err(), closed, "another link hears nothing of it");
+    t.take_over(later, "p1", &key).await; let r = machine_owner(&hub, later, "machine.term.read", &read).await.unwrap();
+    assert_eq!((r["state"].as_str(), r["reset"].clone()), (Some("running"), json!([80,20])));
+    t.take_over(other, "p1", &key).await; assert!(machine_owner(&hub, other, "machine.term.read", &read).await.is_err(), "it has a window");
+    machine_owner(&hub, later, "machine.term.write", &json!({"thread":key,"text":"echo is $((n+1))\n"})).await.unwrap();
+    let mut b = vec![]; assert!(wait(5, || { drain(&tap, &key, &mut b, &mut vec![]); String::from_utf8_lossy(&b).contains("is 42") }).await);
+    for _ in 0..KEPT { t.age().await }
+    t.take_over(later, "p1", &forgotten).await; assert!(machine_owner(&hub, later, "machine.term.read", &json!({"thread":forgotten})).await.is_err(), "its time is over");
+    assert!(wait(5, || t.inner.try_lock().is_ok_and(|g| !g.shells.contains_key(&forgotten) && g.shells.contains_key(&key))).await);
+    assert!(bystander.take().iter().all(|f| f["t"] != "term"), "its end is told to nobody else");
+    t.close_machine_shells(later).await;
+}
+/// With every place taken a new terminal ends the longest lost one, and is refused when none is lost.
+#[tokio::test]
+async fn a_kept_terminal_makes_room_the_longest_lost_first() {
+    let (hub, _home, _work) = hub_in("kept-full").await; let t = get(&hub).unwrap(); let c = hub.fresh_client(); let d = hub.fresh_client(); let (_a, _b) = (Tap::new(&hub, c), Tap::new(&hub, d));
+    let old = t.new_machine_shell(c, 80, 20).await.unwrap(); t.lose_machine_shells(c, "p").await; t.age().await;
+    let young = t.new_machine_shell(c, 80, 20).await.unwrap(); t.lose_machine_shells(c, "p").await;
+    for _ in 2..MAX_SHELLS { t.new_machine_shell(d, 80, 20).await.unwrap(); }
+    t.new_machine_shell(d, 80, 20).await.unwrap();
+    { let g = t.inner.lock().await; assert!(!g.shells.contains_key(&old) && g.shells.contains_key(&young) && g.shells.len() == MAX_SHELLS); }
+    t.new_machine_shell(d, 80, 20).await.unwrap(); assert!(t.new_machine_shell(d, 80, 20).await.is_err());
+    t.close_machine_shells(d).await;
+}
