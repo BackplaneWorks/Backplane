@@ -985,13 +985,13 @@ impl View {
             let (asked, drafts) = tokio::time::timeout(Duration::from_secs(20), server).await.expect("the window asked for no more").unwrap();
             drop(cmd_tx); let _ = sess.await;
             let mut said = Vec::new();
-            while let Ok(e) = ev_rx.try_recv() { match e { Event::Refused(_) => said.push("refused".into()), Event::Compose(th, text) => said.push(format!("{th}: {text}")), _ => {} } }
+            while let Ok(e) = ev_rx.try_recv() { match e { Event::Refused(_) => said.push("refused".into()), Event::Compose(th, text) => said.push(format!("{th}: {text}")), _ => {} } } // i18n-ok: test
             Refusals { asked, drafts, said }
         })
     }
     fn ask(m: &str, id: &str) -> (String, String) { (m.into(), id.into()) }
-    fn is_gone(id: &str, gone: &str) -> Option<Value> { (id == gone).then(|| json!({"code":"STALE_VIEW","retryable":false})) }
-    fn not_now() -> Value { json!({"code":"PRESENTER_UNAVAILABLE","retryable":true,"kind":"later"}) }
+    fn is_gone(id: &str, gone: &str) -> Option<Value> { (id == gone).then(|| json!({"code":"STALE_VIEW","retryable":false})) } // i18n-ok: test
+    fn not_now() -> Value { json!({"code":"PRESENTER_UNAVAILABLE","retryable":true,"kind":"later"}) } // i18n-ok: test
     /// Without a view the hub tells a window nothing and takes no press: the sidebar stood still and Settings stayed shut after "Not ready yet".
     #[test] fn after_a_refused_open_the_window_is_back_where_it_was_and_lives() {
         let r = refusals(vec![Command::Select("gone".into())], 3, |_, id, _| is_gone(id, "gone"));
@@ -1002,8 +1002,14 @@ impl View {
     #[test] fn what_was_sent_and_typed_for_a_refused_thread_stays_with_it() {
         let r = refusals(vec![Command::Select("gone".into()), Command::Send("one".into()), Command::Send("two".into()), Command::Draft("three".into())], 3, |_, id, _| is_gone(id, "gone"));
         assert_eq!(r.asked, [ask("view.open", "gone"), ask("view.open", "t1"), ask("view.update", "t1")]);
-        assert_eq!(r.said, ["refused", "gone: one\n\ntwo\n\nthree"]);
+        assert_eq!(r.said, ["refused", "gone: one\n\ntwo\n\nthree"]); // i18n-ok: test
         assert_eq!((&r.drafts["gone"], &r.drafts["t1"]), (&json!("one\n\ntwo\n\nthree"), &Value::Null));
+    }
+    /// An answer to a question names the question, not the thread on show: it goes out over the next view, whatever that shows.
+    #[test] fn an_answer_that_waited_for_a_refused_thread_goes_out() {
+        let r = refusals(vec![Command::Select("gone".into()), Command::Action("answer".into(), "q1|yes".into())], 4, |_, id, _| is_gone(id, "gone"));
+        assert_eq!(r.asked[..2], [ask("view.open", "gone"), ask("view.open", "t1")]);
+        assert!(r.asked[2..].contains(&ask("view.action", "t1")), "{:?}", r.asked);
     }
     /// The thread on show deleted elsewhere: the window asks for it once more and then goes to the list, and lives there.
     #[test] fn a_shown_thread_that_is_deleted_gives_way_to_the_list() {
@@ -1012,9 +1018,9 @@ impl View {
     }
     /// A hub that says "not now" three times and then answers: the thread being read stays, what was typed is kept, and nothing is said.
     #[test] fn a_hub_that_cannot_just_now_moves_nobody() {
-        let r = refusals(vec![Command::Draft("half a word".into()), Command::Sub(String::new())], 4, |m, _, nth| (m == "view.update" && nth < 3).then(not_now));
+        let r = refusals(vec![Command::Draft("half a word".into()), Command::Sub(String::new())], 4, |m, _, nth| (m == "view.update" && nth < 3).then(not_now)); // i18n-ok: test
         assert_eq!(r.asked, vec![ask("view.update", "t1"); 4]);
-        assert_eq!(r.drafts["t1"], "half a word"); assert!(r.said.is_empty(), "{:?}", r.said);
+        assert_eq!(r.drafts["t1"], "half a word"); assert!(r.said.is_empty(), "{:?}", r.said); // i18n-ok: test
     }
     /// A thread pressed before the hub has it: opened as soon as it is there, by one press, and a message sent meanwhile goes to it then.
     #[test] fn a_thread_that_comes_later_opens_by_the_one_press() {
@@ -1026,7 +1032,7 @@ impl View {
     #[test] fn not_now_ends_except_for_the_thread_being_read() {
         let times = |error: Value, shown: &str| { let mut v = View::fresh(&test_config()); v.target = json!({"kind":"thread","id":"t1"}); v.at = Some((json!({"kind":"thread","id":shown}), json!(shown)));
             (0..20).take_while(|_| { v.again = None; v.later(&error) }).count() };
-        let old = json!({"code":"PRESENTER_UNAVAILABLE","retryable":true});
+        let old = json!({"code":"PRESENTER_UNAVAILABLE","retryable":true}); // i18n-ok: test
         assert_eq!((times(not_now(), "t1"), times(not_now(), "t2"), times(old.clone(), "t1"), times(old, "t2")), (20, 4, 4, 4));
         assert_eq!(times(is_gone("t1", "t1").unwrap(), "t1"), 0);
     }
@@ -1971,10 +1977,10 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                     if ours&&paged.is_none()&&v.later(&x["error"]) {v.controls.remove(&id);eprintln!("GPUI_LOG {}",json!({"view_later":method,"asked":v.asked_again}));continue;}
                     if x["ok"]!=true {v.controls.remove(&id);eprintln!("GPUI_LOG {}",json!({"view_refused":method,"code":x["error"]["code"],"retryable":x["error"]["retryable"]}));if let Some(cursor)=paged {let _=events.send(Event::Older(cursor,None)).await;if let Some(request)=v.finish_failed_page(&target){sink.send(Message::Binary(wire::encode(&request).into())).await?;}}let _=events.send(Event::Refused(refused_view_text(&x["error"]))).await;
                         if ours {v.view_id.clear();if let Some(request)=v.refused_open(&target) {
-                            // what waited for that view was for its thread, and goes to no other: messages come back to its box, in order, before what was typed since
+                            // what waited for that view was for its thread, and goes to no other (an answer names its own question, and goes): messages come back to its box, in order, before what was typed since
                             let id=v.left.clone().unwrap_or_default();let typed=v.session["drafts"][&id].as_str().unwrap_or("").to_string();
                             let mut texts=Vec::new();
-                            wait_view.retain(|c|match c {Command::Send(t)=>{texts.push(t.clone());false},Command::Page(_)=>true,Command::Action(a,_)=>["attach-end","flag","link-open"].contains(&a.as_str()),_=>false});
+                            wait_view.retain(|c|match c {Command::Send(t)=>{texts.push(t.clone());false},Command::Page(_)=>true,Command::Action(a,_)=>["attach-end","answer","flag","link-open"].contains(&a.as_str()),_=>false});
                             if !texts.is_empty() {if !texts.contains(&typed) {texts.push(typed);}texts.retain(|t|!t.trim().is_empty());let text=texts.join("\n\n");
                                 if !text.is_empty() {v.session["drafts"][&id]=json!(text);let _=events.send(Event::Compose(id,text)).await;}}
                             sink.send(Message::Binary(wire::encode(&request).into())).await?;}}
