@@ -873,6 +873,7 @@ mod tests {
         // begin_refold / commit_failed flip booted back to false and bump line_gen.
         let g_ref = p.line_gen.load(Ordering::Acquire);
         assert!(p.begin_refold());
+        assert!(p.with_state(|_| ()).is_none(), "no view is drawn from a state being folded: a thread not in it yet would be called gone");
         assert!(!p.booted());
         assert_ne!(p.line_gen.load(Ordering::Acquire), g_ref);
         assert!(p.line_why("t1", 200, "agent tool or stream output").is_empty());

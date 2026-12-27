@@ -1908,11 +1908,6 @@ fn mine(p: &Value) -> bool {
 fn setting<'a>(st: &'a State,k: &str) -> &'a str { st.settings.get(k).map(String::as_str).unwrap_or("") }
 pub use crate::sidebar::fuzzy_hit;
 fn flag(s: &Value,k: &str) -> bool { s["open"][k].as_bool().unwrap_or(false) }
-/// Whether `<link>~<id>`, which no mirror holds, is gone for good: the mirror of its link is here with other threads.
-fn far_gone<'a>(mut far: impl Iterator<Item=&'a State>, thread: &str) -> bool {
-    let Some((link, _)) = thread.split_once('~') else { return false };
-    far.any(|f| f.threads.keys().any(|k| k.split_once('~').is_some_and(|(l, _)| l == link)))
-}
 fn refused<T>(reason: &'static str) -> Option<T> { super::refusal::report(reason); None }
 
 /// Models info text for a local or far entity (`<link>~<id>`).
@@ -2893,11 +2888,8 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
             crate::session::dispatch::fab_tail(&crate::session::dispatch::StateFacts(st), hub, &mut session, &mut cmds);
             super::viewer::sync_gerbers(tst, hub, &mut session, &mut cmds);
         }
-        if thread.contains('~') && std::ptr::eq(tst, st) {
-            // that machine's threads are here and this one is not among them: gone. None of them here yet (just linked): later
-            if far_gone(far.iter().map(|(_, f)| *f), thread) { return Some(plain(json!({"stale":true}))) }
-            return refused("thread.far-unknown")
-        }
+        // (not known to be gone, only not here: a mirror fills in pieces, and a thread made there a moment ago comes with its next push)
+        if thread.contains('~') && std::ptr::eq(tst, st) { return refused("thread.far-unknown") }
     }
     // The first thread a connection draws may come with the tiles its window had before a lost connection or a hub restart.
     if action.is_empty() && !thread.is_empty() && text(&session["drafts"],"@view.on").is_empty() {
@@ -2938,7 +2930,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
             Ok((value, pa, te, vm))=>(value, pa, te, vm),
             // a swarm's page stands without its viewer's thread: the page is what the person opened
             Err(reason) if !room_view.is_empty() => { super::refusal::report(reason); (Value::Null, None, None, None) },
-            Err("thread.missing"|"thread.deleted")=>return Some(plain(json!({"stale":true}))), // STALE_VIEW: asking again changes nothing
+            Err("thread.missing"|"thread.deleted")=>return Some(plain(json!({"stale":true}))), // STALE_VIEW: it moves the person, so only for a deletion seen here, or a local id in the whole log's state (`with_state` gives none while that is folded)
             Err(reason)=>return refused(reason),
         }
     };
@@ -4491,8 +4483,8 @@ mod selected_thread_tests {
         let open=|tid: &str| recent_unified(&st,&[("desk".into(),&far_st)],&un,&json!({"target":{"kind":"thread","id":tid},"nativeSidebar":1,"nativeKey":"00112233445566778899aabbccddeeff",
             "hub":"h","generation":"g","epoch":"e","viewId":"v","revision":st.seq,"now":1000000,"session":{"drafts":{},"open":{}},"window":{"remaining":0},"page":{"thread":tid,"rows":[]}}));
         for tid in ["t1","L~t1"] { assert!(open(tid).unwrap()["shown"]["thread"].is_object(),"{tid}"); }
-        for tid in ["t2","L~t2","L~t9"] { assert_eq!(open(tid),Some(json!({"stale":true})),"{tid}"); }
-        assert_eq!(open("M~t1"),None,"nothing of that machine is here yet");
+        for tid in ["t2","L~t2","t9"] { assert_eq!(open(tid),Some(json!({"stale":true})),"{tid}"); }
+        assert_eq!(open("L~t9"),None,"its mirror has others, and may be filling still"); assert_eq!(open("M~t1"),None,"nothing of that machine is here yet");
     }
 
     #[test]
