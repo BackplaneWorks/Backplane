@@ -90,7 +90,10 @@ def main():
     XV, XLIB = find_xvfb()
     SC_DIR = find_solidcraft_bin_dir()
 
-    shutil.rmtree(OUT, ignore_errors=True)
+    if not SC_DIR:
+        sys.exit("Set SOLIDCRAFT_BIN_DIR to a SolidCraft installation with both programs")
+    if os.path.exists(OUT) and os.listdir(OUT):
+        sys.exit(f"Use a fresh output directory: {OUT}")
     P = lambda *a: os.path.join(OUT, *a)
     for d in ("home", "proj/mech", "proj/docs", "bin", "fakehome/.cache", "fakehome/.local/share", "frames", "keyframes"):
         os.makedirs(P(d), exist_ok=True)
@@ -130,7 +133,9 @@ def main():
                 },
                 fh,
             )
-        box_env = dict(os.environ, SOLIDCRAFT_NO_TELEMETRY="1", SOLIDCRAFT_UPDATE_CHECK="0")
+        box_env = dict(os.environ, HOME=P("fakehome"), XDG_CONFIG_HOME=P("fakehome/.config"),
+                       XDG_DATA_HOME=P("fakehome/.local/share"), SOLIDCRAFT_SETTINGS_DIR=P("fakehome/.config/solidcraft"),
+                       SOLIDCRAFT_NO_TELEMETRY="1", SOLIDCRAFT_UPDATE_CHECK="0")
         box_res = subprocess.run([cli, "run", script_path, "--save", P("proj/mech/box.sc"), "--out", P("proj/mech/box.stl")], env=box_env, check=False, capture_output=True, text=True)
         if box_res.returncode != 0 or not os.path.isfile(P("proj/mech/box.sc")):
             sys.exit(f"failed to build box.sc fixture (rc={box_res.returncode}): {box_res.stderr or box_res.stdout}")
@@ -152,6 +157,10 @@ def main():
         {"name": "solidcraft_status", "arguments": {}},
         {"name": "solidcraft_call", "arguments": {"tool": "open", "arguments": {"path": "mech/box.sc"}}},
         {"name": "solidcraft_summary", "arguments": {}},
+        {"name": "solidcraft_run_script", "arguments": {
+            "source": "console.log('pane-read'); inspect.measure({}).body_count",
+            "dry_run": True, "timeout_ms": 30000}},
+        {"name": "solidcraft_session_checkpoint", "arguments": {"name": "before_width"}},
         {"name": "solidcraft_call", "arguments": {"tool": "set_parameter", "arguments": {"name": "w", "expression": "90 mm"}}},
         {"name": "solidcraft_look", "arguments": {"views": ["iso"]}},
     ]
@@ -176,7 +185,7 @@ def main():
         print(("ok   " if ok else "FAIL ") + cid + " " + ev, flush=True)
 
     env = dict(os.environ)
-    for k in ("I3SOCK", "DBUS_SESSION_BUS_ADDRESS", "WAYLAND_DISPLAY"):
+    for k in ("DISPLAY", "I3SOCK", "DBUS_SESSION_BUS_ADDRESS", "WAYLAND_DISPLAY"):
         env.pop(k, None)
     path_parts = [P("bin")]
     if SC_DIR:
@@ -380,10 +389,12 @@ def main():
             sc_lines = [l for l in fake_log.splitlines() if "CALL solidcraft_" in l]
             status_line = next((l for l in sc_lines if "CALL solidcraft_status ok" in l), "")
             summary_line = next((l for l in sc_lines if "CALL solidcraft_summary ok" in l), "")
+            log("script_dry_run", any("CALL solidcraft_run_script ok" in line and "pane-read" in line for line in sc_lines), "read-only script with timeout_ms")
+            log("session_checkpoint", "CALL solidcraft_session_checkpoint ok" in fake_log, "named engine checkpoint")
             mcp_live_ok = (
                 "pane" in status_line
                 and '"name":"w"' in summary_line
-                and "CALL solidcraft_call ok" in fake_log
+                and fake_log.count("CALL solidcraft_call ok") == 2
                 and "CALL solidcraft_look ok" in fake_log
                 and len(wins_before) == 1
                 and wins_before == wins_after

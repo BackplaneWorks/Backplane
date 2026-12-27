@@ -96,6 +96,7 @@ import { swarmOfRoomLink } from "./linkroom";
 import { ViewerPopoutHost, canPopOut, runPopoutWindow } from "./viewer-popout";
 import { overflowEdges } from "./overflow-edges";
 import { parsePopoutHash, popoutTabs, type PopoutSpec } from "./viewer-popout-model";
+import { isSolidCraftCad } from "./viewers/files-model";
 import { mountViewerPane } from "./viewers/viewer-lazy";
 
 // What the viewer pane's chunk takes from this one instead of a second copy (build.ts VIEWER_SHARED)
@@ -2367,7 +2368,7 @@ function mountApp(): void {
     const ext = path.split(".").pop()?.toLowerCase() ?? "";
     if (ext === "kicad_pcb" || ext === "pcbdoc") return "board";
     if (ext === "kicad_sch" || ext === "schdoc") return "schematic";
-    if (["step", "stp", "glb", "sc", "solidcraft", "iges", "igs", "stl", "3mf", "obj"].includes(ext)) return "mech";
+    if (isSolidCraftCad(path)) return "mech";
     return "files";
   }
 

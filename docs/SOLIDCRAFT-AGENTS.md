@@ -14,22 +14,35 @@ rather than the design (`quit_app`, `preferences`, `agent_cursor`, `crash_report
 The harness adds five of its own: `solidcraft_look`, `solidcraft_summary`, `solidcraft_checkpoint`, `solidcraft_status` and
 `solidcraft_call` (any upstream tool by name, a plugin's included).
 
-A project gets the whole list when it holds a CAD file (`.sc`, `.solidcraft`, `.step`, `.stp`, `.iges`, `.igs`, `.stl`, `.3mf`,
+A project gets the whole list when it holds a CAD file (`.sc`, `.solidcraft`, `.step`, `.stp`, packed STEP, `.osd`, `.iges`, `.igs`, `.stl`, `.3mf`,
 `.obj`, `.glb`), a `mech` folder, no KiCad or Altium file yet, or has SolidCraft open in its pane. Any other project lists only
 `solidcraft_call` and `solidcraft_status` (`harness::wanted`, applied in `agents/mcp.rs` `tools/list`). The tool definitions are
 read from the program once, when it is installed; before that only the harness's own are listed.
 
+## SolidCraft 0.75 compatibility
+
+The [release](https://github.com/tangency-labs/solidcraft/releases/tag/v0.75.0) keeps the six desktop archive layouts and the web bundle. Saving writes document format 104. SolidCraft 0.67 reads through format 95 and warns on newer files. Update editing peers before saving a shared design. Packed STEP (`.stpz`, `.stepz`, `.step.gz`, `.stp.gz`) is import-only. Save edits as a design or export plain STEP. SprutCAM `.osd` meshes support import and export. Native Creo imports use `doc.open` on the host.
+
+The all-tools headless catalog grew from 36 to 42 tools and from 1,181 to 1,264 command IDs. Backplane loads schemas from the installed runtime. For discovery, unfiltered `list_commands` returns IDs by default. Use `compact:false` for details and `describe_command {id, schemas:true}` for full input and output schemas. In particular, `drawing.revision_table` requires `sheet`, and `pointcloud.deviation` can measure a mesh so its output need not include cloud metadata.
+
+- `solidcraft_session_checkpoint {name}` calls the engine's `checkpoint`. `solidcraft_restore_checkpoint {name}` restores that session's milestone. Restarting the session loses those milestones. `solidcraft_checkpoint` still manages Backplane's file copies.
+- `solidcraft_conjure_mode {enable:true, text_only:true}` opts the current session into automatic verification without automatic images. Omit `text_only` to include images. Use `enable:false` to leave it.
+- `solidcraft_capture_views` and `solidcraft_cross_section` inspect the model. `solidcraft_finalize_part {path:"mech/part.step"}` exports and verifies a STEP round trip under the same file guards as export.
+- `open` accepts KiCad stackup, mask and component-body options. Screenshots can isolate, hide, fit and change opacity, camera, transparency and cosmetic threads. The export schema includes OpenUSD and robot physics options. For a render in progress, `call_command {id:"render.status", wait_s:30}` can wait up to 300 seconds.
+
 ## Code Mode
 
-SolidCraft 0.67 exposes TypeScript through MCP `run_script`. The desktop Mech pane's **Code Mode** button and agents' `solidcraft_run_script` calls share the project's serialized session. Agents can run scripts with the pane closed. The desktop editor requires an open, local, saved design and rejects a tab switch or stale disk revision. It uses Backplane's multiline code input, so Enter inserts a line and Tab indents. Only **Run** and **Dry run** submit code.
+SolidCraft 0.75 exposes TypeScript through MCP `run_script`. The desktop Mech pane's **Code Mode** button and agents' `solidcraft_run_script` calls share the project's serialized session. Agents can run scripts with the pane closed. The desktop editor requires an open, local, saved design and rejects a tab switch or stale disk revision. It uses Backplane's multiline code input, so Enter inserts a line and Tab indents. Only **Run** and **Dry run** submit code.
 
 ```json
 {"design":"mech/plate.sc","source":"const m = inspect.measure({}); console.log(m.body_count); m.total","dry_run":true}
 ```
 
-The last expression supplies `value`, and console messages appear in `output`. A dry run holds the document lock through rollback and skips Backplane's checkpoint and autosave. A normal run keeps the edit safeguards and saves a dirty file. Use separate open, save and export tools for file operations. A rollback restores geometry and cannot undo external writes. See the [upstream guide](https://github.com/tangency-labs/solidcraft/blob/v0.67.0/skills/solidcraft-modeling/code-mode.md).
+The default script limit is 120 seconds. Agents can set `timeout_ms` from 1 through 600000. A command in progress finishes before cancellation. A read-only dry run can report `rolled_back:false` with zero commands. On `rollback_refused` or a batch's `restore_error`, inspect the current design before retrying. This protects an intervening user edit.
 
-Backplane sets `SOLIDCRAFT_MCP_ALL_TOOLS=1` so the smaller default 0.67 tool catalog still exposes open, save and export. Runtime changes refresh the catalog. The Web and phone viewers use the WebAssembly bundle. The native MCP runtime on the project hub runs agent scripts.
+The last expression supplies `value`, and console messages appear in `output`. A dry run holds the document lock through rollback and skips Backplane's checkpoint and autosave. A normal run keeps the edit safeguards and saves a dirty file. Use separate open, save and export tools for file operations. A rollback restores geometry and cannot undo external writes. See the [upstream guide](https://github.com/tangency-labs/solidcraft/blob/v0.75.0/skills/solidcraft-modeling/code-mode.md).
+
+Backplane sets `SOLIDCRAFT_MCP_ALL_TOOLS=1` so the catalog includes open, save and export. Runtime changes refresh the catalog. The Web and phone viewers use the WebAssembly bundle. The native MCP runtime on the project hub runs agent scripts.
 
 ## Headless or the pane
 
@@ -49,7 +62,7 @@ Headless programs stay open by default to preserve undo history. Set `BACKPLANE_
 | Paths | `path` / `reference` arguments are made absolute from the project's design folder. |
 | Snapshot | Files the call writes inside the project go through `files_write_guard`, as any project file write (the turn's snapshot; refused for a design file in review). |
 | Checkpoint | Before a call that changes or replaces the design, the design's file is copied to `<home>/solidcad/<digest of the root>/<id>.sc` when its bytes differ from the newest checkpoint. The last 24 are kept. Machine-local, never in the project. |
-| Budget | Each call has a time budget by kind (`harness::budget`: 20 s for control calls to 600 s for `open`, `export`, `batch`). |
+| Budget | The hub allows 600 s for open, export, finalization and batches. Scripts get 630 s to allow time for rollback after timeout. |
 | Stall | No answer inside the budget: bridged, the app is asked to `cancel` through a second server; the child is killed and replaced; headless, the design is reopened from its last save. The agent gets `{error, recovery, next}`. |
 | Crash | The child ended: replaced the same way. A read is asked again of the new child; a change never is. |
 | Interrupted | A changing call whose caller went away (the turn was interrupted) is said to the next caller, once. |

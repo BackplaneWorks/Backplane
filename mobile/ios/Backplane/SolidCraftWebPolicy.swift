@@ -186,7 +186,7 @@ enum SolidCraftBundleSupport {
         const JS_ENTRY = \(jsJSON);
         const WASM_ENTRY = \(wasmJSON);
         const DESIGN_EXTS = new Set([".sc", ".solidcraft"]);
-        const CAD_EXTS = new Set([".sc", ".solidcraft", ".step", ".stp", ".stl", ".3mf", ".iges", ".igs", ".obj", ".glb"]);
+        const CAD_EXTS = new Set([".sc", ".solidcraft", ".step", ".stp", ".osd", ".stl", ".3mf", ".iges", ".igs", ".obj", ".glb"]);
 
         const params = new URLSearchParams(window.location.search);
         let currentThread = params.get("thread") || "";
@@ -257,6 +257,7 @@ enum SolidCraftBundleSupport {
         }
 
         function extOf(p) {
+          for (const suffix of [".step.gz", ".stp.gz"]) if (p.toLowerCase().endsWith(suffix)) return suffix;
           const i = p.lastIndexOf(".");
           return i >= 0 ? p.slice(i).toLowerCase() : "";
         }

@@ -737,7 +737,7 @@ async fn ensure_active_doc_info_excluding(
     let Ok(list) = command(root, "document.list", json!({}), Duration::from_secs(5)).await else { return Ok(None) };
     let start_page = list.get("start_page").and_then(Value::as_bool).unwrap_or(false);
     let Some(docs) = list.get("documents").and_then(Value::as_array) else { return Ok(None) };
-    let stem = Path::new(file).file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let stem = super::catalog::stem(file);
     let not_excluded = |d: &&Value| {
         d.get("document_id")
             .and_then(Value::as_str)
@@ -754,7 +754,7 @@ async fn ensure_active_doc_info_excluding(
         let unbacked_stem = |d: &&Value| {
             not_excluded(d)
                 && is_explicitly_unbacked(d)
-                && d.get("name").and_then(Value::as_str).is_some_and(|n| n.eq_ignore_ascii_case(stem))
+                && d.get("name").and_then(Value::as_str).is_some_and(|n| n.eq_ignore_ascii_case(&stem))
         };
         docs.iter().rev().find(|d| unbacked_stem(d) && d.get("active").and_then(Value::as_bool).unwrap_or(false))
             .or_else(|| docs.iter().rev().find(unbacked_stem))
@@ -826,7 +826,7 @@ async fn find_live_tab(
         .get("documents")
         .and_then(Value::as_array)
         .ok_or_else(|| "SolidCraft document.list reply did not contain a documents array".to_string())?;
-    let stem = Path::new(file).file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let stem = super::catalog::stem(file);
     let doc = docs
         .iter()
         .rev()
@@ -848,7 +848,7 @@ async fn find_live_tab(
             docs.iter().rev().find(|d| {
                 d.get("active").and_then(Value::as_bool).unwrap_or(false)
                     && d.get("path").and_then(Value::as_str).is_none_or(str::is_empty)
-                    && d.get("name").and_then(Value::as_str).is_some_and(|n| n.eq_ignore_ascii_case(stem))
+                    && d.get("name").and_then(Value::as_str).is_some_and(|n| n.eq_ignore_ascii_case(&stem))
             })
         });
     let Some(doc) = doc else {
@@ -1664,7 +1664,7 @@ pub async fn unsaved_docs_checked(root: &str) -> Result<Vec<String>, String> {
                                 t.doc_id.is_empty()
                                     && t.is_import
                                     && !t.file.is_empty()
-                                    && Path::new(&t.file).file_stem().and_then(|s| s.to_str()) == Some(name)
+                                    && super::catalog::stem(&t.file) == name
                             }).map(|t| t.file.as_str())
                         }).flatten()
                     });
@@ -2339,7 +2339,7 @@ mod tests {
     #[test] fn design_locks_of_a_program_gone_are_removed_and_no_other() {
         let d = crate::plat::tmp::dir("sc-locks"); std::fs::create_dir_all(d.join("mech/sub")).unwrap();
         let host = crate::plat::hub::hostname();
-        let lock = |p: &str, host: &str, pid: u32| std::fs::write(d.join(p), json!({"host": host, "user": "u", "app": "0.67.0", "pid": pid, "process_exe": "solidcraft"}).to_string()).unwrap();
+        let lock = |p: &str, host: &str, pid: u32| std::fs::write(d.join(p), json!({"host": host, "user": "u", "app": crate::solidcraft::runtime::VERSION, "pid": pid, "process_exe": "solidcraft"}).to_string()).unwrap();
         lock("mech/.~a.sc.lock", &host, 111); lock("mech/sub/.~b.sc.lock", &host, 111);
         lock("mech/.~live.sc.lock", &host, 222); lock("mech/.~far.sc.lock", "another-computer", 111);
         std::fs::write(d.join("mech/.~junk.sc.lock"), "not json").unwrap();
@@ -2411,7 +2411,7 @@ mod tests {
             let Ok((s, _)) = l.accept().await else { return }; let (r, mut w) = s.into_split(); let mut line = String::new();
             if BufReader::new(r).read_line(&mut line).await.unwrap_or(0) == 0 { continue }
             let v: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
-            let reply = if v["token"] != token.as_str() { json!({"ok": false, "error": "unauthorized"}) } else if v["method"] == "control.capabilities" { json!({"id": 1, "ok": true, "result": {"version": "0.67.0"}}) }
+            let reply = if v["token"] != token.as_str() { json!({"ok": false, "error": "unauthorized"}) } else if v["method"] == "control.capabilities" { json!({"id": 1, "ok": true, "result": {"version": crate::solidcraft::runtime::VERSION}}) }
                 else if v["params"]["command"] == "document.list" { json!({"id": 1, "ok": true, "result": {"documents": []}}) }
                 else { opened.lock().unwrap().push(format!("{} {}", v["params"]["command"].as_str().unwrap_or(""), v["params"]["params"]["path"].as_str().unwrap_or(""))); json!({"id": 1, "ok": true, "result": {}}) };
             let _ = w.write_all(format!("{reply}\n").as_bytes()).await;
@@ -2700,12 +2700,17 @@ mod tests {
 
     #[tokio::test]
     async fn untouched_step_import_is_not_unsaved_and_reloads_on_same_path_disk_update() {
+        check_step_reload("mech/key_switch.step").await;
+        check_step_reload("mech/key_switch.step.gz").await;
+    }
+
+    async fn check_step_reload(file: &str) {
         let dir = crate::plat::tmp::dir("sc-step-reload");
         let home = dir.join("home");
         let proj = dir.join("proj");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::create_dir_all(proj.join("mech")).unwrap();
-        let fstep = proj.join("mech/key_switch.step");
+        let fstep = proj.join(file);
         std::fs::write(&fstep, b"STEP-VOL-70389").unwrap();
         let fstep_s = fstep.to_string_lossy().into_owned();
 
@@ -2714,7 +2719,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
 
-        // Simulate real SolidCraft 0.67.0 behavior for imported STEP files:
+        // Simulate SolidCraft behavior for imported STEP files:
         // - `doc.open` returns no `document_id` and creates a tab with `path: null, dirty: true, name: "key_switch"`
         // - `file.revert_saved` ALWAYS fails on imported STEP ("the design has no file to go back to yet")
         // - `document.inspect` reports `dirty: true, path: null, undo: N, redo: 0, active_sketch: null, params: [], sketches: [], revision: R`

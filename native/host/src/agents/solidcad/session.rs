@@ -494,7 +494,7 @@ impl Session {
     /// A pane submission is bound to the displayed design. Never follow a tab switch into
     /// another design or fall back to a headless session if the pane closed while queued.
     pub(super) async fn call_on(&self, seam: &Seam, tool: &str, args: &Value, guard: &Guard, pane_file: Option<&str>) -> (bool, Value) {
-        if tool == "run_script" && args.get("document").is_some() {
+        if h::active_design_only(tool) && args.get("document").is_some() {
             return fail(json!({"error":"Use design to target a project file instead of document."}));
         }
         let preview = tool == "run_script" && args["dry_run"] == true;

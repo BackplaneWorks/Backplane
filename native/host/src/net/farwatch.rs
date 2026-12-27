@@ -39,7 +39,6 @@ const MAX_FILES: usize = 4096;
 
 /// The kinds of design a mirror follows.
 pub const KINDS: &[&str] = &["kicad", "solidcraft"];
-const CAD_EXTS: &[&str] = &[".sc", ".solidcraft", ".step", ".stp", ".iges", ".igs", ".stl", ".3mf", ".obj", ".glb", ".fab.json"];
 
 /// Whether `rel` (from the folder, `/`-separated) is one of the files a mirror of `kind` keeps.
 pub fn follows(kind: &str, rel: &str) -> bool {
@@ -49,7 +48,7 @@ pub fn follows(kind: &str, rel: &str) -> bool {
         "solidcraft" => {
             if name == ".backplane.json" { return true }
             let l = name.to_ascii_lowercase();
-            !l.starts_with('.') && !l.ends_with('~') && !l.ends_with(".tmp") && !l.ends_with(".bak") && CAD_EXTS.iter().any(|e| l.len() > e.len() && l.ends_with(e))
+            !l.starts_with('.') && !l.ends_with('~') && !l.ends_with(".tmp") && !l.ends_with(".bak") && (crate::solidcraft::is_cad(&l) || l.ends_with(".fab.json"))
         }
         _ => false,
     }

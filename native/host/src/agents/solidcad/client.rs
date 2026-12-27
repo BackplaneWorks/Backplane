@@ -61,7 +61,7 @@ impl Client {
     pub async fn start_with(s: &Spawn, init_budget: Duration, last: impl FnOnce(&mut tokio::process::Command)) -> Result<Client, String> {
         let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, &s.program);
         c.args(args(s)).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
-        // 0.67 defaults to a small core list. Keep save, open, export and the rest discoverable too.
+        // SolidCraft defaults to a small core list. Keep save, open, export and the rest discoverable too.
         c.env("SOLIDCRAFT_MCP_ALL_TOOLS", "1");
         // never a window on the person's screen from the hub's own environment: a headless session draws on a headless GPU device
         c.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY").env_remove("SOLIDCRAFT_CONTROL_PORT");

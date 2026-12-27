@@ -16,7 +16,7 @@ use std::{
 };
 use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-/// Pinned `solidcraft-web` release asset from `tangency-labs/solidcraft` v0.67.0.
+/// Pinned `solidcraft-web` release asset from `tangency-labs/solidcraft` v0.75.0.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebPin {
     pub version: &'static str,
@@ -28,13 +28,13 @@ pub struct WebPin {
 
 pub const WEB_PIN: WebPin = WebPin {
     version: runtime::VERSION,
-    asset: "solidcraft-web-0.67.0.zip",
-    root: "solidcraft-web-0.67.0",
-    sha256: "c097b3573dffa7e3c4735ff8e2ad4ced4be3e5131d72cb01fc48d4d672495384",
-    size: 110_833_494,
+    asset: "solidcraft-web-0.75.0.zip",
+    root: "solidcraft-web-0.75.0",
+    sha256: "f4ae5bc4435d7f19f36304905317993db5885f5bf15a85824d3732aec1145a42",
+    size: 127_853_439,
 };
 
-/// Unpacked bundle cap (the 0.67.0 bundle unpacks well under 768 MiB).
+/// Unpacked bundle cap (the 0.75.0 bundle unpacks well under 768 MiB).
 pub const WEB_UNZIP_CAP: u64 = 768 << 20;
 
 /// Where managed web bundles live: `<home>/solidcraft/web` (or `%LOCALAPPDATA%\Backplane\solidcraft\web` on Windows).
@@ -623,7 +623,7 @@ pub fn render_boot_js(b: &WebBundle) -> String {
 const JS_ENTRY = {js_json};
 const WASM_ENTRY = {wasm_json};
 const DESIGN_EXTS = new Set([".sc", ".solidcraft"]);
-const CAD_EXTS = new Set([".sc", ".solidcraft", ".step", ".stp", ".stl", ".3mf", ".iges", ".igs", ".obj", ".glb"]);
+const CAD_EXTS = new Set([".sc", ".solidcraft", ".step", ".stp", ".osd", ".stl", ".3mf", ".iges", ".igs", ".obj", ".glb"]);
 
 const params = new URLSearchParams(window.location.search);
 let currentThread = params.get("thread") || "";
@@ -704,6 +704,7 @@ function seedPrefs(theme) {{
 }}
 
 function extOf(p) {{
+  for (const suffix of [".step.gz", ".stp.gz"]) if (p.toLowerCase().endsWith(suffix)) return suffix;
   const i = p.lastIndexOf(".");
   return i >= 0 ? p.slice(i).toLowerCase() : "";
 }}
@@ -1472,7 +1473,7 @@ pub fn cookie_bootstrap_header(req: &Req) -> String {
     format!("Set-Cookie: bp_token={tok}; Path=/; HttpOnly; SameSite=Strict{secure}\r\n")
 }
 
-/// Streams `/solidcraft-web` and `/solidcraft-web/*` directly off disk (so the 216 MB `.wasm` is never buffered in RAM).
+/// Streams `/solidcraft-web` and `/solidcraft-web/*` directly off disk (so the 283 MiB `.wasm` is never buffered in RAM).
 pub async fn serve_asset<W: AsyncWrite + Unpin>(
     hub: &Arc<Hub>,
     w: &mut W,
@@ -1729,7 +1730,7 @@ pub(crate) async fn handle_save_with(
     if !ops::plain_name(&last)
         || parent_rel.split('/').any(|p| p.starts_with('.'))
         || ops::zip_within(&rel)
-        || !super::is_cad(&rel)
+        || !super::is_cad(&rel) || super::is_packed_step(&rel)
     {
         return save_reply(
             "400 Bad Request",

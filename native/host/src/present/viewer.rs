@@ -275,7 +275,7 @@ pub fn rel_in(root: &str, p: &str) -> String {
     let eq = |a: &str, b: &str| if cfg!(windows) { a.eq_ignore_ascii_case(b) } else { a == b };
     match q.get(..r.len()) { Some(head) if eq(head, r) && q[r.len()..].starts_with('/') => q[r.len() + 1..].to_string(), _ => p.to_string() }
 }
-/// A file Mech / SolidCraft draws: .step, .stp, .sc, .solidcraft, .iges, .igs, .stl, .3mf, .obj, .glb, any case.
+/// A file Mech / SolidCraft draws: plain or packed STEP, .osd, .sc, .solidcraft, .iges, .igs, .stl, .3mf, .obj, .glb, any case.
 pub fn is_model(p: &str) -> bool { crate::files::fm::is_cad(p) }
 fn abs_of(root: &str, rel: &str) -> String { if crate::plat::fs::is_abs(rel) { rel.to_string() } else { format!("{root}/{rel}") } }
 /// viewer_show's check before it answers (the client's `shown` decides the page from the same kind and path): why this cannot be shown, None
@@ -287,7 +287,7 @@ pub fn show_refusal(kind: &str, path: &str, roots: &[String]) -> Option<String> 
     match kind {
         "mech" if path.is_empty() => None,
         "mech" | "3d" if is_model(path) => (!there()).then(|| format!("no such file: {path} (Mech shows a CAD or 3D model file that exists)")),
-        "mech" => Some(format!("Mech shows CAD/3D files (.step, .stp, .sc, .solidcraft, .iges, .stl, .3mf, .obj, .glb), not {path}")),
+        "mech" => Some(format!("Mech shows CAD/3D files (plain or packed STEP, .osd, .sc, .solidcraft, .iges, .stl, .3mf, .obj, .glb), not {path}")),
         "board" | "pcb" | "schematic" | "sch" | "3d" | "split" | "browser" | "files" | "review" | "gerbers" => None,
         "" if is_model(path) => (!there()).then(|| format!("no such file: {path}")),
         "" if circuit_source(&l) || l.ends_with(".kicad_pcb") || l.ends_with(".kicad_sch") || l.ends_with(".pcbdoc") || l.ends_with(".schdoc") => None,

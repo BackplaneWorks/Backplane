@@ -14,7 +14,7 @@ export interface OcctStatus {
 
 export interface LoadedCadModel {
   path: string;
-  kind: "sc" | "step" | "stl" | "glb";
+  kind: "osd" | "sc" | "step" | "stl" | "glb";
   mesh: RawTriangleMesh | null;
   scDoc?: WasmSolidCraftDoc;
   tessellateMs: number;
@@ -122,7 +122,7 @@ async function cleanupSolidCraftBridgeFile(name: string): Promise<void> {
 }
 
 /**
- * Tessellate any real `.sc` file (JSON v15 or ZIP container) using official pinned SolidCraft Web WASM v0.67.0.
+ * Tessellate any real `.sc` file (JSON v15 or ZIP container) using official pinned SolidCraft Web WASM v0.75.0.
  * Stages the input file into BOTH OPFS root and `localStorage` BEFORE booting a clean engine iframe so
  * SolidCraft's startup `files::start` VFS scan always discovers the file deterministically on every open.
  */
@@ -133,8 +133,8 @@ export async function tessellateScWithSolidCraftWeb(
   baseUrl = "/wasm/solidcraft-web"
 ): Promise<RawTriangleMesh> {
   const t0 = performance.now();
-  scWebStatus = { state: "loading", message: "Checking SolidCraft Web WASM v0.67.0…" };
-  onProgress?.("Checking SolidCraft Web WASM v0.67.0…");
+  scWebStatus = { state: "loading", message: "Checking SolidCraft Web WASM v0.75.0…" };
+  onProgress?.("Checking SolidCraft Web WASM v0.75.0…");
 
   const probe = await fetch(`${baseUrl}/index.html`, { method: "HEAD" });
   if (!probe.ok) {
@@ -159,7 +159,7 @@ export async function tessellateScWithSolidCraftWeb(
   document.body.appendChild(iframe);
 
   try {
-    onProgress?.(`Booting SolidCraft Web WASM v0.67.0 for ${baseName}…`);
+    onProgress?.(`Booting SolidCraft Web WASM v0.75.0 for ${baseName}…`);
     let api: any = null;
     const apiDeadline = performance.now() + 45_000;
     while (performance.now() < apiDeadline) {
@@ -215,7 +215,7 @@ export async function tessellateScWithSolidCraftWeb(
 
     scWebStatus = {
       state: "ready",
-      message: "SolidCraft Web WASM v0.67.0 ready",
+      message: "SolidCraft Web WASM v0.75.0 ready",
       loadMs: Math.round(performance.now() - t0),
     };
     return parseStlMesh(stlBytes);
@@ -535,6 +535,15 @@ export async function loadCadFromOpfs(
     return { path, kind: "stl", mesh, tessellateMs: Math.round(performance.now() - t0), engine: "stl-native" };
   }
 
+  if (/\.(?:osd|ste?pz|ste?p\.gz)$/.test(lower)) {
+    const kind = lower.endsWith(".osd") ? "osd" : "step";
+    const cached = meshCache.get(cacheKey);
+    if (cached) return { path, kind, mesh: cached.mesh, tessellateMs: 0, engine: cached.engine, cached: true };
+    const mesh = await tessellateScWithSolidCraftWeb(bytes, path, onProgress);
+    meshCache.set(cacheKey, { mesh, engine: "solidcraft-wasm" });
+    return { path, kind, mesh, tessellateMs: Math.round(performance.now() - t0), engine: "solidcraft-wasm" };
+  }
+
   if (lower.endsWith(".step") || lower.endsWith(".stp")) {
     const cached = meshCache.get(cacheKey);
     if (cached) return { path, kind: "step", mesh: cached.mesh, tessellateMs: 0, engine: cached.engine, cached: true };
@@ -613,7 +622,7 @@ export async function loadCadFromOpfs(
     }
   }
 
-  // 2. Real SolidCraft Web WASM v0.67.0 kernel (handles any real `.sc`: JSON v15 `pi-case.sc` & ZIP `key_switch.sc`)
+  // 2. Real SolidCraft Web WASM v0.75.0 kernel (handles any real `.sc`: JSON v15 `pi-case.sc` & ZIP `key_switch.sc`)
   let scError = "";
   if (typeof window !== "undefined") {
     try {

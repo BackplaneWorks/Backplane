@@ -5,7 +5,8 @@ describe("files-model: which viewer a file opens in", () => {
   test("design files hand off, documents get their viewer, the rest is code", () => {
     expect(viewerOf("boards/main/main.kicad_pcb")).toBe("board");
     expect(viewerOf("main.kicad_sch")).toBe("schematic");
-    for (const n of ["mech/case.sc", "a.STEP", "b.glb", "c.stl"]) expect(viewerOf(n)).toBe("mech");
+    for (const n of ["mech/case.sc", "a.STEP", "a.stpZ", "a.StepZ", "a.step.gz", "a.STP.GZ", "a.osd", "b.glb", "c.stl"]) expect(viewerOf(n)).toBe("mech");
+    expect(viewerOf("data.gz")).toBe("archive");
     expect(viewerOf("README.md")).toBe("markdown");
     expect(viewerOf("bom.csv")).toBe("csv");
     expect(viewerOf("pos.TSV")).toBe("csv");

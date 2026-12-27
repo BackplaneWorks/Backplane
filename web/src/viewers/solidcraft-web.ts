@@ -29,25 +29,7 @@ export interface SolidCraftWebCallbacks {
   onError?: (op: string, message: string) => void;
 }
 
-const SOLIDCRAFT_CAD_EXTS = new Set([
-  "sc",
-  "solidcraft",
-  "step",
-  "stp",
-  "stl",
-  "3mf",
-  "iges",
-  "igs",
-  "obj",
-  "glb",
-]);
-
-export function isSolidCraftCad(path: string): boolean {
-  const clean = path.trim().toLowerCase();
-  const dot = clean.lastIndexOf(".");
-  if (dot <= 0) return false;
-  return SOLIDCRAFT_CAD_EXTS.has(clean.slice(dot + 1));
-}
+export { isSolidCraftCad, isPackedStep } from "./files-model";
 
 export class SolidCraftWebEmbed {
   private iframe: HTMLIFrameElement;

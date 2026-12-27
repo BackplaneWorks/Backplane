@@ -6,7 +6,7 @@ export interface WorkspaceFileEntry {
   path: string;
   name: string;
   size: number;
-  kind: "pcb" | "sch" | "sc" | "step" | "stl" | "glb" | "code" | "doc" | "other";
+  kind: "osd" | "pcb" | "sch" | "sc" | "step" | "stl" | "glb" | "code" | "doc" | "other";
   modifiedAt: number;
 }
 
@@ -23,7 +23,8 @@ export function classifyFileKind(path: string): WorkspaceFileEntry["kind"] {
   if (lower.endsWith(".kicad_pcb")) return "pcb";
   if (lower.endsWith(".kicad_sch")) return "sch";
   if (lower.endsWith(".sc") || lower.endsWith(".solidcraft")) return "sc";
-  if (lower.endsWith(".step") || lower.endsWith(".stp")) return "step";
+  if (/\.ste?p(?:z|\.gz)?$/.test(lower)) return "step";
+  if (lower.endsWith(".osd")) return "osd";
   if (lower.endsWith(".stl")) return "stl";
   if (lower.endsWith(".glb") || lower.endsWith(".gltf")) return "glb";
   if (lower.endsWith(".md") || lower.endsWith(".txt") || lower.endsWith(".pdf")) return "doc";

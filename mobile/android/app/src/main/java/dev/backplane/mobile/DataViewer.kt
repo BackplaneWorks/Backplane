@@ -994,7 +994,7 @@ private fun SolidCraftWebModal(title: String, launch: Triple<String, String, Str
                 DBtn(
                     if (saving) Msg.solidcraft_web_saving else Msg.solidcraft_web_save,
                     true,
-                    enabled = !loading && !saving,
+                    enabled = !loading && !saving && ext(title) !in packedStepExt,
                     modifier = Modifier.testTag("solidcraft.web.save"),
                 ) {
                     saving = true
@@ -1601,8 +1601,10 @@ private fun Loading(text: String, modifier: Modifier) {
 // ---- Files: browse the project, preview what a phone can show, open a board, schematic or model in its tab
 private val imageExt = setOf("png", "jpg", "jpeg", "gif", "webp", "bmp")
 private val textExt = setOf("txt", "md", "markdown", "csv", "json", "log", "yaml", "yml", "toml", "kicad_pro", "sh", "rs", "py", "js", "ts", "kt", "swift", "bend", "cfg", "ini")
-private val cadExt = setOf("step", "stp", "glb", "sc", "solidcraft", "iges", "igs", "stl", "3mf", "obj")
-private fun ext(name: String) = name.substringAfterLast('.', "").lowercase()
+private val packedStepExt = setOf("stpz", "stepz", "step.gz", "stp.gz")
+private val cadExt = packedStepExt + setOf("osd", "step", "stp", "glb", "sc", "solidcraft", "iges", "igs", "stl", "3mf", "obj")
+private fun ext(name: String) = packedStepExt.firstOrNull { name.endsWith(".$it", ignoreCase = true) }
+    ?: name.substringAfterLast('.', "").lowercase()
 
 @Composable
 internal fun EditorMenu(tid: String, path: String, line: Int = 1, col: Int = 1, link: Boolean = false, compact: Boolean = false) {

@@ -54,7 +54,6 @@ pub fn register(hub: &Arc<Hub>, ag: &Arc<Agents>, seam: Seam) -> Arc<Cad> {
     cad
 }
 
-const CAD_EXT: &[&str] = &[".sc", ".solidcraft", ".step", ".stp", ".iges", ".igs", ".stl", ".3mf", ".obj", ".glb"];
 const BOARD_EXT: &[&str] = &[".kicad_pro", ".kicad_pcb", ".kicad_sch", ".prjpcb", ".pcbdoc", ".schdoc"];
 /// (CAD files, a `mech` folder, board files) in `root`, four folders deep, hidden and build folders left out.
 pub fn scan(root: &Path) -> (bool, bool, bool) {
@@ -68,7 +67,7 @@ pub fn scan(root: &Path) -> (bool, bool, bool) {
             if name.starts_with('.') || matches!(name.as_str(), "node_modules" | "target" | "build" | "dist") { continue }
             let Ok(t) = e.file_type() else { continue };
             if t.is_dir() { if name == "mech" { mech = true } if depth < 4 && !crate::plat::tcc_protected_dir(&e.path()) { stack.push((e.path(), depth + 1)) } }
-            else if CAD_EXT.iter().any(|x| name.ends_with(x)) { cad = true }
+            else if crate::solidcraft::is_cad(&name) { cad = true }
             else if BOARD_EXT.iter().any(|x| name.ends_with(x)) { board = true }
         }
     }
@@ -252,7 +251,12 @@ impl Cad {
             }
             "solidcraft_summary" => return mark(s.summary(&self.seam).await),
             "solidcraft_look" => return mark(s.look(&self.seam, a).await),
-            "solidcraft_call" => { let t = a.get("tool").and_then(Value::as_str).unwrap_or("").trim_start_matches(h::PREFIX).to_string(); if t.is_empty() { return (false, json!({"error":"tool is required"})) } (t, a.get("arguments").cloned().unwrap_or(json!({}))) }
+            "solidcraft_call" => {
+                let raw = a.get("tool").and_then(Value::as_str).unwrap_or("");
+                let t = h::upstream(raw).unwrap_or_else(|| raw.trim_start_matches(h::PREFIX));
+                if t.is_empty() { return (false, json!({"error":"tool is required"})) }
+                (t.to_string(), a.get("arguments").cloned().unwrap_or(json!({})))
+            }
             n => match h::upstream(n) { Some(t) => (t.to_string(), a.clone()), None => return (false, json!({"error":"unknown tool"})) },
         };
         if h::HIDDEN.contains(&tool.as_str()) { return (false, json!({"error": format!("{tool} acts on the person's SolidCraft app, not the design: it is not offered here")})) }
@@ -284,8 +288,13 @@ fn script_result(ok: bool, reply: &Value) -> Value {
     if unsaved {
         lines.push(format!("Not saved: {}", bp["backplane"]["not_saved"].as_str().unwrap_or("save the design in SolidCraft")));
     }
-    if result["rolled_back"] == false { lines.push("Rollback failed. Check the design before continuing.".into()); }
-    json!({"success":ok && !unsaved && result["rolled_back"] != false, "saved":bp["backplane"]["saved"].is_string(),
+    // A read-only dry run reports rolled_back:false because it has nothing to undo.
+    let refused = result["rollback_refused"].as_str();
+    let rollback_failed = refused.is_some() || (result["rolled_back"] == false && result["commands"] != 0);
+    if rollback_failed {
+        lines.push(format!("Rollback failed. {}", refused.unwrap_or("Check the design before continuing.")));
+    }
+    json!({"success":ok && !unsaved && !rollback_failed, "saved":bp["backplane"]["saved"].is_string(),
         "output": lines.join("\n").chars().take(8192).collect::<String>()})
 }
 
