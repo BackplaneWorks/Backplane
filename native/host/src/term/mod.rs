@@ -49,12 +49,14 @@ struct Shell { pid: i32, pty: Arc<pty::Pty> }
 async fn there(cwd: &str) -> Result<(), String> { if cwd.is_empty() { return Ok(()) } crate::files::reach::ask(cwd).await.map(|_| ()).map_err(|s| s.to_string()) }
 /// One terminal's screen and its stream: `gen` names this run of it (a new process or a screen read back from disk is a new one), `off` is how many
 /// bytes it printed in this run, `ring` the newest of them (at most RING), so a client that held up to an offset takes only what came after (stream.rs).
-struct Screen { title: String, vt: Vt, seen: bool, state: String, pid: i32, gen: u64, off: u64, ring: std::collections::VecDeque<u8>, dirty: bool, cwd: String, at: u64 }
+struct Screen { title: String, vt: Vt, seen: bool, state: String, pid: i32, gen: u64, off: u64, ring: std::collections::VecDeque<u8>, dirty: bool, cwd: String, at: u64,
+    /// when it printed last
+    said: u64 }
 impl Screen {
     fn new(title: &str, vt: Vt, seen: bool, state: &str, pid: i32, cwd: &str) -> Screen {
-        Screen { title: title.into(), vt, seen, state: state.into(), pid, gen: stream::gen(), off: 0, ring: Default::default(), dirty: false, cwd: cwd.into(), at: now_s() }
+        Screen { title: title.into(), vt, seen, state: state.into(), pid, gen: stream::gen(), off: 0, ring: Default::default(), dirty: false, cwd: cwd.into(), at: now_s(), said: 0 }
     }
-    fn took(&mut self, bs: &[u8]) { self.off += bs.len() as u64; stream::keep(&mut self.ring, bs); self.dirty = true; }
+    fn took(&mut self, bs: &[u8]) { self.said = now_s(); self.off += bs.len() as u64; stream::keep(&mut self.ring, bs); self.dirty = true; }
 }
 #[derive(Default)]
 struct Inner { machine_owners: HashMap<String, u64>, shells: HashMap<String, Shell>, screens: HashMap<String, Screen>, finished: std::collections::VecDeque<String>,
@@ -301,6 +303,19 @@ impl Terms {
         drop(g);
         if let Some(mut sf) = moved.filter(|_| !quiet(key)) { self.hub.push_term_all(&mut sf) }
         self.catch_up().await;
+    }
+    /// The last output on its way to these clients may be lost (a far window's socket was replaced): each terminal of theirs that printed lately goes
+    /// out again as a snapshot, with its state.
+    pub async fn missed(&self, clients: &[u64]) {
+        let mut g = self.inner.lock().await;
+        let keys: Vec<String> = g.screens.iter().filter(|(k, sc)| g.machine_owners.contains_key(*k) || sc.said + 90 >= now_s()).map(|(k, _)| k.clone()).collect();
+        for key in keys {
+            for c in self.viewers(&g, &key).into_iter().filter(|c| clients.contains(c)) {
+                if g.skipped.len() < MAX_SKIPPED { g.skipped.insert((c, key.clone())); }
+                if let Some(sc) = g.screens.get(&key) { self.send_to(c, state_frame(&key, sc)) }
+            }
+        }
+        drop(g); self.catch_up().await;
     }
     /// Each skipped client gets one snapshot of the screen it missed as soon as its outbox takes one (a budgeted push: over half full it is
     /// refused and the mark stays); gone clients are forgotten.

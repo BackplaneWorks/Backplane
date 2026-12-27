@@ -1873,7 +1873,7 @@ async fn resolve_target_root(hub: &Arc<Hub>, p: &Value) -> Result<(String, Optio
             let m = hub.model().await;
             m.projects.get(rem).is_some_and(|p| !p.removed)
                 || m.threads.values().any(|t| !t.deleted && t.project == rem)
-                || crate::net::peerws::connected(&hub.cfg.home, link)
+                || crate::net::peerws::open(&hub.cfg.home, link)
                 || super::remote::cache_dir(&hub.cfg.home, link, proj_id).is_dir()
         };
         if !known {

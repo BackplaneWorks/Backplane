@@ -455,6 +455,8 @@ struct PeerHandle {
     pending_blob: Arc<Mutex<HashMap<u64, oneshot::Sender<(Value, Vec<u8>)>>>>,
     shutdown_tx: watch::Sender<bool>,
     life: Arc<Life>,
+    /// this end dialled it
+    ours: bool,
 }
 
 #[derive(Default)]
@@ -550,7 +552,7 @@ pub fn start(hub: &Arc<Hub>, sync: Arc<FarSync>) {
                     if !is_dialable_url(&url) {
                         continue;
                     }
-                    if connected(&hub.cfg.home, &link) {
+                    if settled(&hub.cfg.home, &link) {
                         dialing.remove(&link);
                         continue;
                     }
@@ -609,16 +611,21 @@ pub(crate) fn default_tls_config() -> Arc<rustls::ClientConfig> {
 pub(crate) fn memo(home: &Path, link: &str) -> Option<Arc<super::quiet::Memo>> {
     let r = reg().lock().unwrap();
     let h = r.peers.get(&(home.to_path_buf(), link.to_owned()))?;
-    h.pack.load(Ordering::Acquire).then(|| h.memo.clone())
+    // (in doubt what the socket told is not relied on: everything is asked in full)
+    (h.pack.load(Ordering::Acquire) && !h.life.doubted()).then(|| h.memo.clone())
 }
 
-/// Whether a live `/far/ws` socket is currently open for `(home, link)`.
+/// Whether a `/far/ws` socket is open for `(home, link)` and answers: what asks something now goes over it.
 pub fn connected(home: &Path, link: &str) -> bool {
-    reg()
-        .lock()
-        .unwrap()
-        .peers
-        .contains_key(&(home.to_path_buf(), link.to_string()))
+    reg().lock().unwrap().peers.get(&(home.to_path_buf(), link.to_string())).is_some_and(|h| !h.life.doubted())
+}
+/// Whether one is open, also when it is in doubt (net/life.rs): what lives as long as the socket does (viewers, terminals) stays.
+pub fn open(home: &Path, link: &str) -> bool {
+    reg().lock().unwrap().peers.contains_key(&(home.to_path_buf(), link.to_string()))
+}
+/// Whether the dialler has nothing to do for `(home, link)`.
+fn settled(home: &Path, link: &str) -> bool {
+    reg().lock().unwrap().peers.get(&(home.to_path_buf(), link.to_string())).is_some_and(|h| !h.life.dial(h.ours))
 }
 
 /// Test-only: gracefully close an active `/far/ws` session via `shutdown_tx` so `run_session` runs its real disconnect cleanup.
@@ -660,20 +667,25 @@ pub async fn call_once(home: &Path, link: &str, path: &str, body: &str) -> Optio
         .cloned()?;
     let id = NEXT_REQ_ID.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = oneshot::channel();
+    let waiting = handle.life.wait(may_go_twice(home, link, path, body))?;
     handle.pending.lock().unwrap().insert(id, tx);
-    let _waiting = handle.life.wait(may_go_twice(home, link, path, body));
     let frame = encode_json(&json!({"k":"req","id":id,"path":path,"body":body}));
     if handle.tx.send(frame).await.is_err() {
         handle.pending.lock().unwrap().remove(&id);
         return None;
     }
-    match tokio::time::timeout(REQ_TIMEOUT, rx).await {
-        Ok(Ok(resp)) => Some(Some(resp)),
+    match answer(rx, &waiting).await {
+        Some(resp) => Some(Some(resp)),
         _ => {
             handle.pending.lock().unwrap().remove(&id);
             Some(None)
         }
     }
+}
+
+/// What came for a request; None: nothing in `REQ_TIMEOUT`, or the socket came in doubt or ended.
+async fn answer<T>(rx: oneshot::Receiver<T>, waiting: &Waiting) -> Option<T> {
+    tokio::select! { biased; r = tokio::time::timeout(REQ_TIMEOUT, rx) => r.ok()?.ok(), _ = waiting.given_up() => None }
 }
 
 /// Whether a request may go over the other road although this one may have arrived: the owner runs it once (net/once.rs), or it is a read. A push and
@@ -685,7 +697,7 @@ fn may_go_twice(home: &Path, link: &str, path: &str, body: &str) -> bool {
 
 /// For what goes over the socket and is answered outside `call` (net/farprefetch.rs): held while the answer is waited for.
 pub(super) fn waiting(home: &Path, link: &str) -> Option<Waiting> {
-    Some(reg().lock().unwrap().peers.get(&(home.to_path_buf(), link.to_string()))?.life.wait(true))
+    Some(reg().lock().unwrap().peers.get(&(home.to_path_buf(), link.to_string()))?.life.wait(true)?)
 }
 
 /// Push a viewer frame directly to a connected peer over `/far/ws` (zero base64, zero long-poll).
@@ -773,9 +785,9 @@ pub async fn call_blob_rpc(
     let id = NEXT_REQ_ID.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = oneshot::channel();
     if method=="stage.delta" && !handle.pack.load(Ordering::Acquire){return None}
-    handle.pending_blob.lock().unwrap().insert(id, tx);
     // (reads, and parts of a file that are put where they belong)
-    let _waiting = handle.life.wait(true);
+    let waiting = handle.life.wait(true)?;
+    handle.pending_blob.lock().unwrap().insert(id, tx);
     let mut meta = json!({"m": method, "p": params});
     let held = handle.uploads.lock().unwrap().offer(&mut meta);
     let frame = encode_blob_rpc(BLOB_RPC_REQ, id, &meta, payload);
@@ -783,8 +795,8 @@ pub async fn call_blob_rpc(
         handle.pending_blob.lock().unwrap().remove(&id);
         return None;
     }
-    match tokio::time::timeout(REQ_TIMEOUT, rx).await {
-        Ok(Ok((mut rep_meta, rep_payload))) => {
+    match answer(rx, &waiting).await {
+        Some((mut rep_meta, rep_payload)) => {
             if rep_meta["ok"] == true {
                 #[cfg(test)]
                 if rep_meta.get("reuseSha").is_some(){handle.memo.reused.fetch_add(1,Ordering::Relaxed);}
@@ -826,15 +838,15 @@ pub async fn send_blob_chunk(
         .cloned()?;
     let id = NEXT_REQ_ID.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = oneshot::channel();
+    let waiting = handle.life.wait(true)?;
     handle.pending.lock().unwrap().insert(id, tx);
-    let _waiting = handle.life.wait(true);
     let frame = encode_blob(id, sha256, offset, total, data);
     if handle.tx.send(frame).await.is_err() {
         handle.pending.lock().unwrap().remove(&id);
         return None;
     }
-    let (code, body) = match tokio::time::timeout(REQ_TIMEOUT, rx).await {
-        Ok(Ok(resp)) => resp,
+    let (code, body) = match answer(rx, &waiting).await {
+        Some(resp) => resp,
         _ => {
             handle.pending.lock().unwrap().remove(&id);
             return None;
@@ -1007,7 +1019,7 @@ pub async fn accept(hub: Arc<Hub>, mut s: TcpStream, req: Req, head_len: usize) 
     let _ = s.set_nodelay(true);
     let life = Life::new();
     let ws = tokio_tungstenite::accept_async_with_config(Counted(s, life.clone()), Some(ws_config())).await?;
-    run_session(hub, sync, link, ws, life).await;
+    run_session(hub, sync, link, ws, life, false).await;
     Ok(())
 }
 
@@ -1083,6 +1095,9 @@ async fn connect_outbound_with(
         .trim_end_matches(']');
     let port = req.uri().port_u16().unwrap_or(if is_tls { 443 } else { 80 });
     let tcp = tokio::time::timeout(Duration::from_secs(10), TcpStream::connect((host, port))).await??;
+    if settled(&hub.cfg.home, &link) { return Ok(()) }
+    // Once the other end has taken this one it has let go of the one in doubt, so this one is used also when the doubt is gone by then.
+    let beside = open(&hub.cfg.home, &link);
     let _ = tcp.set_nodelay(true);
     let life = Life::new();
     let connector = if is_tls {
@@ -1095,14 +1110,14 @@ async fn connect_outbound_with(
         tokio_tungstenite::client_async_tls_with_config(req, Counted(tcp, life.clone()), Some(ws_config()), Some(connector)),
     )
     .await??;
-    if connected(&hub.cfg.home, &link) {
+    if !beside && open(&hub.cfg.home, &link) {
         return Ok(());
     }
-    run_session(hub, sync, link, ws, life).await;
+    run_session(hub, sync, link, ws, life, true).await;
     Ok(())
 }
 
-async fn run_session<S>(hub: Arc<Hub>, sync: Arc<FarSync>, link: String, ws: WebSocketStream<S>, life: Arc<Life>)
+async fn run_session<S>(hub: Arc<Hub>, sync: Arc<FarSync>, link: String, ws: WebSocketStream<S>, life: Arc<Life>, ours: bool)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
@@ -1123,6 +1138,7 @@ where
         pending_blob: pending_blob.clone(),
         shutdown_tx,
         life: life.clone(),
+        ours,
     });
     // Immediately announce our version, commit, wire protocol range, log.read/log.write levels,
     // supported peer features, and current Uberbot ownership generation on the handshake.
@@ -1144,15 +1160,18 @@ where
     })));
 
     let key = (hub.cfg.home.clone(), link.clone());
-    {
+    let replaced = {
         let mut r = reg().lock().unwrap();
         if r.draining.remove(&key).is_some() {
             super::bump_enrich_state();
         }
-        if let Some(prev) = r.peers.insert(key.clone(), handle.clone()) {
+        let prev = r.peers.insert(key.clone(), handle.clone());
+        if let Some(prev) = &prev {
             let _ = prev.shutdown_tx.send(true);
         }
-    }
+        prev.is_some()
+    };
+    if replaced { super::farview::moved(&hub, &link).await; }
     hub.mirrors().set_away(&link, false);
     hub.mirrors().publish(&hub).await;
 
@@ -1229,9 +1248,9 @@ where
             _ = tokio::time::sleep_until(last_rx + IDLE_TIMEOUT) => {
                 break
             }
-            _ = life.gone() => {
-                eprintln!("far: the socket to {link} brings nothing any more: it is dropped");
-                break
+            _ = life.silence() => {
+                eprintln!("far: the socket to {link} brings nothing: plain HTTP until it does or a new one is there");
+                continue
             }
             next = stream.next() => match next {
                 Some(Ok(m)) => {

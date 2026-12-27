@@ -557,9 +557,11 @@ impl RpcHandler for Slow {
     let g = bodies.lock().unwrap(); assert_eq!(g.len(), 2, "{g:?}");
     assert!(g[0]["n"].as_str().is_some_and(|n| !n.is_empty())); assert_eq!(g[0], g[1]);
 }
-/// The asker with a socket to the owner through a line that can go dead: what is written into it is taken and goes nowhere, and nobody hangs up. The
-/// owner's address for plain HTTP stays good. `once`: the owner says it runs a request that comes twice once.
-async fn through_a_line(tag: &str, once: bool) -> (Node, Node, Arc<FarSync>, String, Arc<Slow>, Arc<std::sync::atomic::AtomicBool>) {
+/// The asker `b` with a socket to the owner through a line that can go silent (`dead`): what is written into it stays there, also that one end hung up,
+/// and comes when the line is good again. The owner's address for plain HTTP stays good; it takes sockets at `owner`.
+struct Line { a: Node, b: Node, fb: Arc<FarSync>, l: String, slow: Arc<Slow>, dead: Arc<std::sync::atomic::AtomicBool>, owner: String }
+/// `once`: the owner says it runs a request that comes twice once.
+async fn through_a_line(tag: &str, once: bool) -> Line {
     use super::super::{peerver, peerws};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (a, fa) = side(&format!("{tag}a"), true, false).await; let (b, fb) = side(&format!("{tag}b"), false, false).await;
@@ -575,8 +577,11 @@ async fn through_a_line(tag: &str, once: bool) -> (Node, Node, Arc<FarSync>, Str
         let ((nr, nw), (fr, fw)) = (near.into_split(), far.into_split());
         let carry = |mut r: tokio::net::tcp::OwnedReadHalf, mut w: tokio::net::tcp::OwnedWriteHalf| { let d = d.clone(); async move {
             let mut buf = vec![0; 16 << 10];
-            loop { let n = r.read(&mut buf).await.unwrap_or(0); if n == 0 { break } if !d.load(Relaxed) && w.write_all(&buf[..n]).await.is_err() { break } }
-            if d.load(Relaxed) { std::future::pending::<()>().await }
+            loop {
+                let n = r.read(&mut buf).await.unwrap_or(0);
+                while d.load(Relaxed) { tokio::time::sleep(std::time::Duration::from_millis(20)).await }
+                if n == 0 || w.write_all(&buf[..n]).await.is_err() { break }
+            }
         } };
         tokio::join!(carry(nr, fw), carry(fr, nw));
     });
@@ -584,26 +589,83 @@ async fn through_a_line(tag: &str, once: bool) -> (Node, Node, Arc<FarSync>, Str
     for _ in 0..400 { if peerver::has_feature(&b.home, &l, peerver::ONCE) { break } tokio::time::sleep(std::time::Duration::from_millis(25)).await }
     assert!(peerws::connected(&b.home, &l) && peerver::has_feature(&b.home, &l, peerver::ONCE), "the owner says it on the socket");
     peerver::record(&b.home, &l, "1.0.0", "x", peerver::PEER_FEATURES.iter().filter(|f| once || **f != peerver::ONCE).map(|f| f.to_string()).collect());
-    (a, b, fb, l, slow, dead)
+    Line { a, b, fb, l, slow, dead, owner: format!("http://{at}") }
 }
 const FORK: &str = r#"{"id":0,"m":"thread.fork","p":{"thread":"t"}}"#;
 /// On main it waited the 20 s of a request on that socket, and only then took the other road.
 #[tokio::test] async fn far_a_request_on_a_dead_line_goes_over_the_other_road_and_runs_once() {
-    let (_a, b, fb, l, slow, dead) = through_a_line("dl", true).await;
+    let Line { a: _a, b, fb, l, slow, dead, .. } = through_a_line("dl", true).await;
     dead.store(true, Relaxed);
     let r = tokio::time::timeout(std::time::Duration::from_secs(14), post(&fb, &b.hub, &l, FORK)).await.expect("the line is found dead");
     assert!(r.0 == 200 && r.1.contains("t-new-1"), "{r:?}");
     assert_eq!(slow.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+    // the next one does not wait for the line at all; the first copy comes when it is good again, and does not run
+    assert!(!crate::net::peerws::connected(&b.home, &l) && crate::net::peerws::open(&b.home, &l));
+    assert_eq!(crate::net::peerws::call_once(&b.home, &l, "/far/rpc", FORK).await, None);
+    dead.store(false, Relaxed);
+    for _ in 0..400 { if crate::net::peerws::connected(&b.home, &l) { break } tokio::time::sleep(std::time::Duration::from_millis(25)).await }
+    assert_eq!(post(&fb, &b.hub, &l, r#"{"id":0,"m":"home.ping","p":{}}"#).await.0 != 0, true);
+    assert!(crate::net::peerws::connected(&b.home, &l), "a byte took the doubt back"); assert_eq!(slow.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+/// One key for an owner that runs it once takes the other road too, under its number.
+#[tokio::test] async fn far_what_is_asked_only_once_takes_the_other_road_of_a_dead_line_when_the_owner_runs_it_once() {
+    let Line { a: _a, b, fb, l, slow, dead, .. } = through_a_line("d1", true).await;
+    dead.store(true, Relaxed);
+    let r = tokio::time::timeout(std::time::Duration::from_secs(14), post_once(&fb, &b.hub, &l, FORK)).await.expect("the line is found dead");
+    assert!(r.0 == 200 && r.1.contains("t-new-1"), "{r:?}"); assert_eq!(slow.0.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 #[tokio::test] async fn far_a_push_on_a_dead_line_is_told_at_once() {
-    let (_a, b, _fb, l, _slow, dead) = through_a_line("dp", true).await;
+    let Line { a: _a, b, fb: _fb, l, dead, .. } = through_a_line("dp", true).await;
     dead.store(true, Relaxed);
     let push = crate::net::farprefetch::push_delta(&b.home, &l, "E", 0, 1, &[], std::time::Duration::from_secs(60));
     assert_eq!(tokio::time::timeout(std::time::Duration::from_secs(14), push).await.expect("the line is found dead"), None);
 }
-/// An owner of an older build would run the change twice: it keeps its 20 s, and the socket stays.
+/// A program runs in a terminal on the owner while the line is silent for some seconds and a request waits: it goes on, takes keys and shows its text.
+/// `anew`: the line stays dead and a new socket takes its place; what the program printed into the old one is shown again.
+async fn a_terminal_over_a_hole(tag: &str, anew: bool) {
+    use crate::{hub::Out, net::peerws}; let secs = std::time::Duration::from_secs;
+    let Line { a, b, fb, l, dead, owner, .. } = through_a_line(tag, true).await;
+    crate::term::start(a.hub.clone());
+    let client = b.hub.fresh_client(); let mut ob = b.hub.attach(client);
+    let seen: Arc<Mutex<Vec<Value>>> = Default::default(); let keep = seen.clone();
+    tokio::spawn(async move { while let Some(o) = ob.recv().await { if let Out::Value(v) = o { keep.lock().unwrap().push(v) } } });
+    let mut c = Conn { local_view_socket: false, sent: vec![], client, gen: "t".into(), view_id: String::new(), target: Value::Null, cbor: false, lastrev: 0 };
+    let (mut id, s2, hub) = (0, seen.clone(), b.hub.clone());
+    let mut ask = async |m: &str, p: Value| -> Value {
+        id += 1; let r = hub.request(&mut c, &json!({"id": id, "m": m, "p": p})).await;
+        for _ in 0..800 {
+            if let Some(v) = r.iter().chain(s2.lock().unwrap().iter()).find(|v| v["t"] == "reply" && v["id"] == json!(id)) { return v.clone() }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await
+        }
+        panic!("no answer to {m}")
+    };
+    let shows = async |what: &str| { for _ in 0..400 {
+        let text: Vec<u8> = seen.lock().unwrap().iter().filter(|v| v["t"] == "term").flat_map(crate::term::frame::output).collect();
+        if String::from_utf8_lossy(&text).contains(what) { return true } tokio::time::sleep(std::time::Duration::from_millis(25)).await
+    } false };
+    let r = ask("machine.term.new", json!({"on": l, "cols": 80, "rows": 24})).await;
+    let key = r["result"]["key"].as_str().unwrap_or_else(|| panic!("{r}")).to_string();
+    let r = ask("machine.term.write", json!({"thread": key, "text": "n=0; while read x; do n=$((n+1)); echo \"got $n $x\"; done\n"})).await; assert_eq!(r["ok"], true, "{r}");
+    ask("machine.term.write", json!({"thread": key, "text": "one\n"})).await; assert!(shows("got 1 one").await);
+
+    dead.store(true, Relaxed); let began = std::time::Instant::now();
+    tokio::time::timeout(secs(14), post(&fb, &b.hub, &l, r#"{"id":0,"m":"home.ping","p":{}}"#)).await.expect("the line is found dead");
+    let r = ask("machine.term.write", json!({"thread": key, "text": "mid\n"})).await; assert_eq!(r["ok"], true, "a key in the hole: {r}");
+    if anew {
+        let (h, f, to) = (b.hub.clone(), fb.clone(), l.clone()); tokio::spawn(async move { let _ = peerws::connect_outbound(h, f, to, owner).await; });
+        for _ in 0..400 { if peerws::connected(&b.home, &l) { break } tokio::time::sleep(std::time::Duration::from_millis(25)).await }
+        assert!(peerws::connected(&b.home, &l), "a new socket is there");
+    } else { tokio::time::sleep(secs(6).saturating_sub(began.elapsed())).await; dead.store(false, Relaxed); }
+    assert!(shows("got 2 mid").await, "what was printed in the hole");
+    let r = ask("machine.term.write", json!({"thread": key, "text": "two\n"})).await; assert_eq!(r["ok"], true, "{r}");
+    assert!(shows("got 3 two").await, "the same program goes on");
+    ask("machine.term.stop", json!({"thread": key})).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn far_a_terminal_lives_through_a_hole_on_the_dead_line() { a_terminal_over_a_hole("dh", false).await }
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn far_a_terminal_moves_from_the_dead_line_to_a_new_socket() { a_terminal_over_a_hole("dm", true).await }
+/// An owner of an older build would run the change twice: it keeps its 20 s, and the socket is not doubted.
 #[tokio::test] async fn far_a_change_for_an_older_owner_waits_on_the_dead_line_and_a_read_does_not() {
-    let (_a, b, fb, l, slow, dead) = through_a_line("do", false).await;
+    let Line { a: _a, b, fb, l, slow, dead, .. } = through_a_line("do", false).await;
     dead.store(true, Relaxed);
     assert!(tokio::time::timeout(std::time::Duration::from_secs(9), post(&fb, &b.hub, &l, FORK)).await.is_err(), "still waiting");
     assert!(crate::net::peerws::connected(&b.home, &l)); assert_eq!(slow.0.load(std::sync::atomic::Ordering::SeqCst), 0);
