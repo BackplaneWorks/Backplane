@@ -506,6 +506,7 @@ fn ensure_layer_entry(plan: &mut Value, layer: &str, role: &str) {
 }
 
 
+/// (The lists are looked up with `get_mut`, never indexed: `plan["notes"]` through a `&mut` makes the key, and the file was saved with `"notes": null`.)
 fn apply_norm_ops(plan: &mut Value, ops: &[NormOp]) -> Result<Vec<String>, String> {
     if !plan.is_object() { return Err("invalid routing plan JSON".into()) }
     let mut touched = Vec::new();
@@ -516,7 +517,7 @@ fn apply_norm_ops(plan: &mut Value, ops: &[NormOp]) -> Result<Vec<String>, Strin
                 let id = op["id"].as_str().unwrap_or("");
                 let fields = op["fields"].as_object().or_else(|| op.as_object()).ok_or_else(|| "set op needs fields".to_string())?;
                 let mut new_layer = String::new();
-                let role = if let Some(it) = plan["corridors"].as_array_mut().and_then(|a| a.iter_mut().find(|x| x["id"] == id)) {
+                let role = if let Some(it) = plan.get_mut("corridors").and_then(Value::as_array_mut).and_then(|a| a.iter_mut().find(|x| x["id"] == id)) {
                     if let Some(obj) = it.as_object_mut() {
                         for (k, v) in fields {
                             if matches!(k.as_str(), "op" | "id" | "fields") { continue }
@@ -527,7 +528,7 @@ fn apply_norm_ops(plan: &mut Value, ops: &[NormOp]) -> Result<Vec<String>, Strin
                         obj.insert("author".into(), json!("person"));
                     }
                     "signal"
-                } else if let Some(it) = plan["planes"].as_array_mut().and_then(|a| a.iter_mut().find(|x| x["id"] == id)) {
+                } else if let Some(it) = plan.get_mut("planes").and_then(Value::as_array_mut).and_then(|a| a.iter_mut().find(|x| x["id"] == id)) {
                     if let Some(obj) = it.as_object_mut() {
                         for (k, v) in fields {
                             if matches!(k.as_str(), "op" | "id" | "fields") { continue }
@@ -571,7 +572,7 @@ fn apply_norm_ops(plan: &mut Value, ops: &[NormOp]) -> Result<Vec<String>, Strin
                 let id = op["id"].as_str().unwrap_or("");
                 let mut ok = false;
                 for arr_k in ["corridors", "planes"] {
-                    if let Some(it) = plan[arr_k].as_array_mut().and_then(|a| a.iter_mut().find(|x| x["id"] == id)) {
+                    if let Some(it) = plan.get_mut(arr_k).and_then(Value::as_array_mut).and_then(|a| a.iter_mut().find(|x| x["id"] == id)) {
                         it["status"] = op["status"].clone();
                         it["author"] = json!("person");
                         ok = true;
@@ -585,7 +586,7 @@ fn apply_norm_ops(plan: &mut Value, ops: &[NormOp]) -> Result<Vec<String>, Strin
                 let id = op["id"].as_str().unwrap_or("");
                 let mut removed = false;
                 for arr_k in ["corridors", "planes", "notes", "constraints"] {
-                    if let Some(arr) = plan[arr_k].as_array_mut() {
+                    if let Some(arr) = plan.get_mut(arr_k).and_then(Value::as_array_mut) {
                         let before = arr.len();
                         arr.retain(|x| x["id"] != id);
                         if arr.len() < before { removed = true; }
@@ -610,7 +611,7 @@ pub fn apply_person_approve(plan: &mut Value, layer: &str, ids: &[String], yes: 
     // items the person explicitly rejected or items that failed routing.
     let keep_bulk = |v: &Value| keep_done(v) || (yes && matches!(v["status"].as_str(), Some("rejected" | "failed")));
     if !layer.is_empty() && ids.is_empty() {
-        if let Some(layers) = plan["layers"].as_array_mut() {
+        if let Some(layers) = plan.get_mut("layers").and_then(Value::as_array_mut) {
             if let Some(lv) = layers.iter_mut().find(|l| l["layer"] == layer) {
                 lv["status"] = json!(target);
             } else {
@@ -618,7 +619,7 @@ pub fn apply_person_approve(plan: &mut Value, layer: &str, ids: &[String], yes: 
             }
         }
         for k in ["corridors", "planes"] {
-            for it in plan[k].as_array_mut().into_iter().flatten() {
+            for it in plan.get_mut(k).and_then(Value::as_array_mut).into_iter().flatten() {
                 if it["layer"] == layer && !keep_bulk(it) {
                     it["status"] = json!(target);
                     if let Some(id) = it["id"].as_str() { changed.push(id.to_string()); }
@@ -627,7 +628,7 @@ pub fn apply_person_approve(plan: &mut Value, layer: &str, ids: &[String], yes: 
         }
     } else if !ids.is_empty() {
         for k in ["corridors", "planes"] {
-            for it in plan[k].as_array_mut().into_iter().flatten() {
+            for it in plan.get_mut(k).and_then(Value::as_array_mut).into_iter().flatten() {
                 let matched = it["id"].as_str().filter(|id| ids.iter().any(|x| x == id)).map(str::to_string);
                 if let Some(id) = matched {
                     if !keep_done(it) {
@@ -638,11 +639,11 @@ pub fn apply_person_approve(plan: &mut Value, layer: &str, ids: &[String], yes: 
             }
         }
     } else {
-        for lv in plan["layers"].as_array_mut().into_iter().flatten() {
+        for lv in plan.get_mut("layers").and_then(Value::as_array_mut).into_iter().flatten() {
             lv["status"] = json!(target);
         }
         for k in ["corridors", "planes"] {
-            for it in plan[k].as_array_mut().into_iter().flatten() {
+            for it in plan.get_mut(k).and_then(Value::as_array_mut).into_iter().flatten() {
                 if !keep_bulk(it) {
                     it["status"] = json!(target);
                     if let Some(id) = it["id"].as_str() { changed.push(id.to_string()); }
@@ -1247,6 +1248,34 @@ mod tests {
         let rings2 = p["planes"][0]["outline"].as_array().unwrap();
         assert_eq!(rings2.len(), 2);
         assert_eq!(rings2[1], new_hole);
+    }
+
+    #[test] fn an_edit_adds_no_list_the_plan_does_not_have() {
+        let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+        let op = |p: &mut Value, o: Value| apply_norm_ops(p, &normalize_person_ops_checked(&[o]).unwrap());
+        // the starting floorplan as it is saved: it has no notes and no constraints
+        let seed = json!({"layers": [{"layer": "F.Cu", "role": "signal"}], "groups": [{"id": "g1", "nets": ["A"]}],
+            "corridors": [{"id": "c1", "group": "g1", "layer": "F.Cu"}, {"id": "c2", "group": "g1", "layer": "F.Cu"}], "planes": [{"id": "p1", "net": "GND", "layer": "In1.Cu"}]});
+        let mut p = Value::Null; merge_seed(&mut p, &seed, false);
+        let was = keys(&p); assert!(p.get("notes").is_none() && p.get("constraints").is_none());
+        op(&mut p, json!({"op": "delete", "id": "c1"})).unwrap();
+        assert_eq!(keys(&p), was); assert_eq!(p["corridors"].as_array().unwrap().len(), 1);
+        // the other ops, on a plan of planes only and on one of corridors only
+        for (list, id) in [("planes", "p1"), ("corridors", "c1")] {
+            let fresh = json!({"revision": 1, list: [{"id": id, "layer": "In1.Cu", "status": "proposed"}]}); let was = keys(&fresh);
+            for o in [json!({"op": "status", "id": id, "status": "approved"}), json!({"op": "delete", "id": id})] { let mut p = fresh.clone(); op(&mut p, o.clone()).unwrap(); assert_eq!(keys(&p), was, "{o}"); }
+            let mut p = fresh.clone(); op(&mut p, json!({"op": "set", "id": id, "locked": true})).unwrap(); assert_eq!(keys(&p), was, "set");
+            for (layer, ids) in [("", vec![]), ("In1.Cu", vec![]), ("", vec![id.to_string()])] { for yes in [true, false] {
+                let mut p = fresh.clone(); assert_eq!(apply_person_approve(&mut p, layer, &ids, yes), [id]); assert_eq!(keys(&p), was, "approve {layer:?} {ids:?} {yes}");
+            } }
+        }
+    }
+    #[test] fn a_plan_saved_with_nulls_is_read_and_edited_as_before() {
+        let plain = json!({"revision": 1, "corridors": [{"id": "c1", "group": "g1", "layer": "F.Cu", "status": "approved"}, {"id": "c2", "layer": "F.Cu"}]});
+        let mut old = plain.clone(); for k in ["planes", "notes", "constraints", "layers"] { old[k] = Value::Null; }
+        assert_eq!(items(&old), items(&plain)); assert_eq!(gate(&old, &[]).unwrap(), gate(&plain, &[]).unwrap());
+        apply_norm_ops(&mut old, &normalize_person_ops_checked(&[json!({"op": "delete", "id": "c2"}), json!({"op": "note", "text": "Keep clear"})]).unwrap()).unwrap();
+        assert_eq!(old["corridors"].as_array().unwrap().len(), 1); assert_eq!(old["notes"][0]["text"], "Keep clear", "a note makes the list of a null");
     }
 
     #[test] fn saved_plan_update_checks_base_revision_and_unique_note_ids() {
