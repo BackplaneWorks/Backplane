@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -83,6 +84,189 @@ def model_paths(pcb_path: Path, data: bytes) -> set[Path]:
     return paths
 
 
+def _win32_file_api():
+    """Return (kernel32, _ByHandleFileInfo, _FileBasicInfo, INVALID_HANDLE_VALUE)."""
+    import ctypes
+
+    class _FileTime(ctypes.Structure):
+        _fields_ = [("dwLowDateTime", ctypes.c_uint32), ("dwHighDateTime", ctypes.c_uint32)]
+
+    class _ByHandleFileInfo(ctypes.Structure):
+        _fields_ = [
+            ("dwFileAttributes", ctypes.c_uint32),
+            ("ftCreationTime", _FileTime),
+            ("ftLastAccessTime", _FileTime),
+            ("ftLastWriteTime", _FileTime),
+            ("dwVolumeSerialNumber", ctypes.c_uint32),
+            ("nFileSizeHigh", ctypes.c_uint32),
+            ("nFileSizeLow", ctypes.c_uint32),
+            ("nNumberOfLinks", ctypes.c_uint32),
+            ("nFileIndexHigh", ctypes.c_uint32),
+            ("nFileIndexLow", ctypes.c_uint32),
+        ]
+
+    class _FileBasicInfo(ctypes.Structure):
+        _fields_ = [
+            ("CreationTime", ctypes.c_int64),
+            ("LastAccessTime", ctypes.c_int64),
+            ("LastWriteTime", ctypes.c_int64),
+            ("ChangeTime", ctypes.c_int64),
+            ("FileAttributes", ctypes.c_uint32),
+        ]
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.argtypes = [
+        ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
+    ]
+    k32.CreateFileW.restype = ctypes.c_void_p
+    k32.GetFileType.argtypes = [ctypes.c_void_p]
+    k32.GetFileType.restype = ctypes.c_uint32
+    k32.GetFileInformationByHandle.argtypes = [ctypes.c_void_p, ctypes.POINTER(_ByHandleFileInfo)]
+    k32.GetFileInformationByHandle.restype = ctypes.c_int
+    k32.GetFileInformationByHandleEx.argtypes = [
+        ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32,
+    ]
+    k32.GetFileInformationByHandleEx.restype = ctypes.c_int
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    k32.CloseHandle.restype = ctypes.c_int
+    return k32, _ByHandleFileInfo, _FileBasicInfo, ctypes.c_void_p(-1).value
+
+
+def file_stamp(path: Path, *, regular_only: bool = False) -> list[int] | None:
+    """Return `[size, mtime_ns, identity, ctime, ctime_nsec]` matching bp-plat's FileStamp."""
+    try:
+        st = path.lstat() if regular_only else path.stat()
+        if regular_only:
+            if not stat.S_ISREG(st.st_mode):
+                return None
+            if getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
+                return None
+    except FileNotFoundError:
+        return None
+    if os.name != "nt":
+        ctime, ctime_nsec = divmod(st.st_ctime_ns, 1_000_000_000)
+        return [st.st_size, st.st_mtime_ns, st.st_ino, ctime, ctime_nsec]
+
+    import ctypes
+
+    k32, info_cls, basic_cls, invalid = _win32_file_api()
+    # Match bp-plat's windows_file_identity_and_ctime: fallback creation time in Windows FILETIME ticks,
+    # and fallback ctime from modified time (bp-plat's Windows MetadataExt::ctime uses modified()).
+    birth_ns = getattr(st, "st_birthtime_ns", st.st_ctime_ns)
+    identity = max(0, birth_ns // 100 + 116_444_736_000_000_000)
+    ctime, ctime_nsec = divmod(st.st_mtime_ns, 1_000_000_000)
+    flags = 0x02000000 | (0x00200000 if regular_only else 0)  # BACKUP_SEMANTICS | OPEN_REPARSE_POINT
+    handle = k32.CreateFileW(str(path), 0, 0x7, None, 3, flags, None)
+    if not handle or handle == invalid:
+        return None if regular_only else [st.st_size, st.st_mtime_ns, identity, ctime, ctime_nsec]
+    try:
+        if regular_only and k32.GetFileType(handle) != 1:
+            return None
+        info = info_cls()
+        if k32.GetFileInformationByHandle(handle, ctypes.byref(info)):
+            if regular_only and info.dwFileAttributes & (0x400 | 0x10):
+                return None
+            index = (info.nFileIndexHigh << 32) | info.nFileIndexLow
+            if index:
+                identity = index
+            else:
+                identity = (info.ftCreationTime.dwHighDateTime << 32) | info.ftCreationTime.dwLowDateTime
+        elif regular_only:
+            return None
+        basic = basic_cls()
+        if k32.GetFileInformationByHandleEx(handle, 0, ctypes.byref(basic), ctypes.sizeof(basic)) and basic.ChangeTime > 0:
+            unix_100ns = max(0, basic.ChangeTime - 116_444_736_000_000_000)
+            ctime, rem = divmod(unix_100ns, 10_000_000)
+            ctime_nsec = rem * 100
+    finally:
+        k32.CloseHandle(handle)
+    return [st.st_size, st.st_mtime_ns, identity, ctime, ctime_nsec]
+
+
+def _read_regular_file(path: Path, limit: int) -> bytes | None:
+    """Read a regular file without following symlinks or reparse points."""
+    try:
+        st = path.lstat()
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        if os.name == "nt":
+            if getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
+                return None
+            import ctypes
+            import msvcrt
+
+            k32, info_cls, _, invalid = _win32_file_api()
+            handle = k32.CreateFileW(str(path), 0x80000000, 0x7, None, 3, 0x00200000, None)
+            if not handle or handle == invalid:
+                return None
+            fd = None
+            try:
+                info = info_cls()
+                if (
+                    k32.GetFileType(handle) != 1
+                    or not k32.GetFileInformationByHandle(handle, ctypes.byref(info))
+                    or info.dwFileAttributes & (0x400 | 0x10)
+                ):
+                    return None
+                fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+            finally:
+                if fd is None:
+                    k32.CloseHandle(handle)
+            with os.fdopen(fd, "rb") as f:
+                data = f.read(limit + 1)
+        else:
+            # Don't follow a symlink or block on a FIFO swapped in after lstat.
+            flags = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+            with open(path, "rb", opener=lambda p, mode: os.open(p, mode | flags)) as f:
+                if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                    return None
+                data = f.read(limit + 1)
+    except OSError:
+        return None
+    return None if len(data) > limit else data
+
+
+def fab_style(pcb_path: Path) -> dict[str, str]:
+    """Read only this board's sibling spec. Never open a path supplied by the spec."""
+    data = _read_regular_file(pcb_path.with_suffix(".fab.json"), 1024 * 1024)
+    if data is None:
+        return {}
+    try:
+        spec = json.loads(data)
+    except (ValueError, RecursionError):
+        return {}
+    kind = spec.get("kind") if isinstance(spec, dict) else None
+    if kind not in ("pcb", "hdi", "flex", "aluminum", "copper_core", "rogers", "ptfe"):
+        return {}
+    source = spec.get("source")
+    if not isinstance(source, str) or Path(source) != Path(pcb_path.name):
+        return {}
+    options = spec.get("options")
+    if not isinstance(options, dict):
+        return {}
+
+    style: dict[str, str] = {}
+    if kind == "flex":
+        coverlay = options.get("coverlay")
+        if isinstance(coverlay, str):
+            coverlay = coverlay.strip().lower()
+            if coverlay in ("yellow", "black", "white"):
+                style["soldermask"] = coverlay
+    else:
+        color = options.get("color")
+        if isinstance(color, str):
+            color = color.strip().lower()
+            if color in ("green", "black", "white", "blue", "red", "yellow", "purple"):
+                style["soldermask"] = color
+    finish = options.get("finish")
+    if isinstance(finish, str):
+        finish = finish.strip().lower()
+        if finish in ("hasl", "hasl_lead_free", "enig", "osp"):
+            style["finish"] = "hasl" if finish == "hasl_lead_free" else finish
+    return style
+
+
 def _compute_digest(
     pcb_path: Path,
     style_override: dict[str, Any],
@@ -90,30 +274,35 @@ def _compute_digest(
     include_dnp: bool,
     fallback_models: bool = True,
     assembly_realism: bool = True,
+    fab: dict[str, str] | None = None,
 ) -> str:
     h = hashlib.sha256()
     h.update(
-        f"schema:{SCHEMA_VERSION}|materials:6|dim:{max_dim_px}|dnp:{include_dnp}|fallback:{fallback_models}|assembly:{assembly_realism}".encode()
+        f"schema:{SCHEMA_VERSION}|materials:7|dim:{max_dim_px}|dnp:{include_dnp}|fallback:{fallback_models}|assembly:{assembly_realism}".encode()
     )
     h.update(json.dumps(style_override, sort_keys=True).encode())
-    h.update(source_fingerprint(pcb_path)[0])
+    h.update(source_fingerprint(pcb_path, fab)[0])
     return h.hexdigest()[:16]
 
 
-def source_fingerprint(pcb_path: Path) -> tuple[bytes, set[Path]]:
+def source_fingerprint(pcb_path: Path, fab: dict[str, str] | None = None) -> tuple[bytes, set[Path]]:
     """Hash the same inputs for cache validation and live updates."""
     data = pcb_path.read_bytes()
     h = hashlib.sha256(data)
     # Identical board copies may share a cache directory but have different
     # source paths. The path in the manifest must always identify this board.
     h.update(os.fsencode(pcb_path))
+    if fab is None:
+        fab = fab_style(pcb_path)
+    if fab:
+        h.update(json.dumps(fab, sort_keys=True).encode())
     models = model_paths(pcb_path, data)
     for path in sorted(models):
         if path.is_file():
             with path.open("rb") as source:
                 h.update(os.fsencode(path))
                 h.update(hashlib.file_digest(source, "sha256").digest())
-    return h.digest(), models | {pcb_path}
+    return h.digest(), models | {pcb_path, pcb_path.with_suffix(".fab.json")}
 
 
 def _assembly_metadata(footprints, components):
@@ -172,6 +361,9 @@ def prepare_scene(
     }
     if material_overrides:
         style_override["material_overrides"] = material_overrides
+    # Bake the exact options hashed here. The check before publication reads
+    # the spec again, and the manifest keeps only explicit Studio overrides.
+    fab = fab_style(pcb_path)
     digest = _compute_digest(
         pcb_path,
         style_override,
@@ -179,6 +371,7 @@ def prepare_scene(
         include_dnp,
         fallback_models,
         assembly_realism,
+        fab,
     )
     scene_dir = pdir / ".kicad-mcp" / "sexcrandr" / digest
     manifest_path = scene_dir / "scene.json"
@@ -348,12 +541,7 @@ def prepare_scene(
         bbox_mm = pcb_mod.board_bbox(ast)
         if not bbox_mm:
             raise ValueError(f"Board {pcb_path} has no Edge.Cuts outline")
-        detected_style = tex_mod.detect_board_style(ast)
-        style = {
-            "soldermask": soldermask or detected_style["soldermask"],
-            "silkscreen": silkscreen or detected_style["silkscreen"],
-            "finish": finish or detected_style["finish"],
-        }
+        style = tex_mod.detect_board_style(ast, fab=fab, overrides=style_override)
         raster = workers.submit(
             tex_mod.raster_layers, pcb_path, tmp_dir, bbox_mm, kicad_cli, max_dim_px, plot
         )

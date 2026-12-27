@@ -73,6 +73,7 @@ jobs:
           python3 -m venv dist/sexcrandr/sexcrandr-venv
           dist/sexcrandr/sexcrandr-venv/bin/pip install --quiet --no-cache-dir numpy pillow pymupdf
           dist/sexcrandr/sexcrandr-venv/bin/python -I test/sexcrandr/integration_test.py
+          dist/sexcrandr/sexcrandr-venv/bin/python -I test/sexcrandr/fab_style_test.py
       - name: download Backplane KiCad runtime
         run: |
           set -euo pipefail

@@ -457,32 +457,52 @@ pub fn privacy_words(dir: &str, home: &str) -> String {
 pub type FileStamp = Option<(u64, u64, u64, i64, i64)>;
 
 #[cfg(windows)]
-fn windows_file_identity_and_ctime(path: &std::path::Path, meta: &std::fs::Metadata) -> (u64, i64, i64) {
+fn windows_file_identity_and_ctime(
+    path: &std::path::Path,
+    meta: &std::fs::Metadata,
+    regular_only: bool,
+) -> Option<(u64, i64, i64)> {
     use fs::MetadataExt;
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileBasicInfo,
-        GetFileInformationByHandle, GetFileInformationByHandleEx,
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK, FileBasicInfo,
+        GetFileInformationByHandle, GetFileInformationByHandleEx, GetFileType,
     };
     let mut identity = std::os::windows::fs::MetadataExt::creation_time(meta);
     let (mut ctime, mut ctime_nsec) = (meta.ctime(), meta.ctime_nsec());
+    let flags = if regular_only {
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
+    } else {
+        FILE_FLAG_BACKUP_SEMANTICS
+    };
     let Ok(file) = std::fs::OpenOptions::new()
         .access_mode(0)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .custom_flags(flags)
         .open(path)
     else {
-        return (identity, ctime, ctime_nsec);
+        return (!regular_only).then_some((identity, ctime, ctime_nsec));
     };
     let handle = file.as_raw_handle();
+    if regular_only && unsafe { GetFileType(handle) } != FILE_TYPE_DISK {
+        return None;
+    }
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
     if unsafe { GetFileInformationByHandle(handle, &mut info) } != 0 {
+        if regular_only
+            && info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY) != 0
+        {
+            return None;
+        }
         let index = ((info.nFileIndexHigh as u64) << 32) | (info.nFileIndexLow as u64);
         if index != 0 {
             identity = index;
         }
+    } else if regular_only {
+        return None;
     }
     let mut basic: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
     if unsafe {
@@ -500,13 +520,22 @@ fn windows_file_identity_and_ctime(path: &std::path::Path, meta: &std::fs::Metad
         ctime = unix_100ns.div_euclid(10_000_000);
         ctime_nsec = unix_100ns.rem_euclid(10_000_000) * 100;
     }
-    (identity, ctime, ctime_nsec)
+    Some((identity, ctime, ctime_nsec))
 }
 
 pub fn file_stamp(path: &std::path::Path) -> std::io::Result<FileStamp> {
     #[cfg(unix)]
     use fs::MetadataExt;
-    let m = match path.metadata() {
+    // Studio's optional fabrication sidecar is read only as a regular sibling.
+    // Watch the name even when absent, without following a project symlink.
+    let fab = path.file_name().is_some_and(|s| s.as_encoded_bytes().ends_with(b".fab.json"));
+    let meta = if fab { path.symlink_metadata() } else { path.metadata() };
+    let m = match meta {
+        Ok(m) if fab && !m.is_file() => return Ok(None),
+        #[cfg(windows)]
+        Ok(m) if fab && std::os::windows::fs::MetadataExt::file_attributes(&m) & 0x400 != 0 => {
+            return Ok(None);
+        }
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
@@ -517,6 +546,36 @@ pub fn file_stamp(path: &std::path::Path) -> std::io::Result<FileStamp> {
     #[cfg(unix)]
     let (identity, ctime, ctime_nsec) = (m.ino(), m.ctime(), m.ctime_nsec());
     #[cfg(windows)]
-    let (identity, ctime, ctime_nsec) = windows_file_identity_and_ctime(path, &m);
+    let Some((identity, ctime, ctime_nsec)) = windows_file_identity_and_ctime(path, &m, fab) else {
+        return Ok(None);
+    };
     Ok(Some((m.len(), ns, identity, ctime, ctime_nsec)))
+}
+
+#[cfg(test)]
+mod file_stamp_tests {
+    use super::file_stamp;
+
+    #[test]
+    fn fab_json_stamp_requires_regular_file() {
+        let dir = crate::plat::tmp::dir("fab-stamp");
+        let fab = dir.join("board.fab.json");
+        assert_eq!(file_stamp(&fab).unwrap(), None);
+        std::fs::write(&fab, b"{}").unwrap();
+        assert!(file_stamp(&fab).unwrap().is_some());
+        std::fs::remove_file(&fab).unwrap();
+        std::fs::create_dir(&fab).unwrap();
+        assert_eq!(file_stamp(&fab).unwrap(), None);
+        std::fs::remove_dir(&fab).unwrap();
+        #[cfg(unix)]
+        {
+            let target = dir.join("other.fab.json");
+            std::fs::write(&target, b"{}").unwrap();
+            std::os::unix::fs::symlink(&target, &fab).unwrap();
+            assert_eq!(file_stamp(&fab).unwrap(), None);
+            std::fs::remove_file(&fab).unwrap();
+            std::os::unix::fs::symlink(&fab, &fab).unwrap();
+            assert_eq!(file_stamp(&fab).unwrap(), None);
+        }
+    }
 }

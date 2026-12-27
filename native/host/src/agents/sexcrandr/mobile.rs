@@ -254,6 +254,23 @@ mod tests {
                 .unwrap()["phase"],
             "changed"
         );
+        // Editing only the sibling .fab.json triggers live Studio reload too.
+        let fab = root.join("live.fab.json");
+        let before_fab = runtime::scene_revision(&root, &board).unwrap();
+        fs::write(&fab, br#"{"kind":"pcb","source":"live.kicad_pcb","options":{"color":"black"}}"#).unwrap();
+        let after_create = check_revision(&root, &root, board.to_str(), &before_fab).await.unwrap();
+        assert_eq!(after_create["phase"], "changed");
+        let with_fab = after_create["revision"].as_str().unwrap().to_owned();
+        fs::write(&fab, br#"{"kind":"pcb","source":"live.kicad_pcb","options":{"color":"red"}}"#).unwrap();
+        assert_eq!(
+            check_revision(&root, &root, board.to_str(), &with_fab).await.unwrap()["phase"],
+            "changed"
+        );
+        fs::remove_file(&fab).unwrap();
+        assert_eq!(
+            check_revision(&root, &root, board.to_str(), &with_fab).await.unwrap()["phase"],
+            "changed"
+        );
     }
 
     #[test]
