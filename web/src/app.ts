@@ -19,6 +19,7 @@ import { ChatView, type EntryItem, type ReviewBar, type UnansweredNotice } from 
 import type { MessageRef } from "./user-refs";
 import { ComposerView, holdsParts, tooMuch, type Completion, type MentionItem, type PendingAttachment, type SlashCommand } from "./composer";
 import { DraftStore } from "./drafts";
+import { AskWords } from "./ask-words";
 import { DESK_LOOK_BEAT_MS, DeskPresenceTracker } from "./desk-presence";
 import type { DeliveryView } from "./delivery-ladder";
 import { renderMemoryConflicts, type MemoryConflictCard } from "./memory-conflicts";
@@ -623,6 +624,16 @@ function mountApp(): void {
   const projectHostThread = new Map<string, string>();
   const hostPaneState = new Map<string, { primary: string; secondary: string }>();
   const draftStore = new DraftStore<PendingAttachment>();
+  const askWords = new AskWords(draftStore);
+  /** Words typed at a question that was closed without them go into the message field when it is empty. */
+  function wordsBack(entries: readonly EntryItem[]): void {
+    for (const { ask } of entries) {
+      const words = ask ? askWords.closed(selectedThreadId, ask, composer.getDraft()) : "";
+      if (!words) continue;
+      draftStore.set(selectedThreadId, words);
+      composer.setDraft(words, false, false);
+    }
+  }
   let shellHashes: Record<string, string> = {};
   const threadCache = new SnapshotCache<{
     entries: EntryItem[];
@@ -1080,10 +1091,16 @@ function mountApp(): void {
           return;
         }
       }
-      void hub.rpc("ask.answer", { ask: askId, answer }).catch((e) => {
+      const thread = selectedThreadId;
+      void askWords.press(thread, askId, () => hub.rpc("ask.answer", { ask: askId, answer })).catch((e) => {
         const msg = e instanceof Error ? e.message : "Could not send answer";
         if (!chat.showProposalError(askId, msg)) composer.showError(msg);
+        if (thread === selectedThreadId) wordsBack(chat.getEntries().filter((x) => x.ask?.id === askId));
       });
+    },
+    askWords: {
+      get: (askId) => askWords.get(selectedThreadId, askId),
+      set: (askId, text) => askWords.set(selectedThreadId, askId, text),
     },
     onDecideApproval: async (params) => {
       try {
@@ -3167,6 +3184,7 @@ function mountApp(): void {
       seenByHub(threadId, entries);
       threadCache.set(threadId, { entries, ids, olderCursor, review, unanswered, rail: nextRail, hashes, work });
       chat.setThread(th, [...entries, ...localBubbles(threadId, entries)], Boolean(olderCursor), review, unanswered);
+      wordsBack(entries);
       chat.setParas(parseParas(res.paras));
       workStrip.set(threadId, work);
 
@@ -3233,6 +3251,7 @@ function mountApp(): void {
       hashes: cached?.hashes ?? {},
     });
     chat.setThread(th, [...entries, ...localBubbles(threadId, entries)], Boolean(olderCursor), review, unanswered);
+    wordsBack(entries);
 
     if (hub.hasFeature("reviewmode")) {
       void hub.rpc<{ review?: ReviewBar | null }>("thread.review", { thread: threadId }).then((r) => {
@@ -3918,6 +3937,7 @@ function mountApp(): void {
           seenByHub(p.thread, [entry]);
           if (p.thread === selectedThreadId) {
             chat.upsertEntry(entry, parseIds(p.paras));
+            wordsBack([entry]);
             // a message of the person's (from here or another client) joins or leaves the queue
             if (entry.kind === "user") void refreshQueue(selectedThreadId);
           }
