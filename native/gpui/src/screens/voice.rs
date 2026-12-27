@@ -189,10 +189,10 @@ impl Win {
                     self.voice_post(thread, &text, voice, cx); self.screens.voice.flash = Some(std::time::Instant::now());
                     cx.spawn(async move |w, cx| { cx.background_executor().timer(UNDO_ON_BUBBLE).await; prof_cause!("voice.undo"); let _ = w.update(cx, |w, cx| { w.screens.voice.recent.take_if(|r| r.3.elapsed() >= UNDO_ON_BUBBLE); cx.notify() }); }).detach();
                 }
-                SendRoute::HubComposer => {
+                SendRoute::Composed => {
                     self.screens.voice.typed.remove(thread); self.screens.voice.meta.remove(thread);
                     self.screens.voice.flash = Some(std::time::Instant::now());
-                    self.voice_send_via_hub(thread, text, false, cx);
+                    self.voice_send_composed(thread, text, cx);
                     cx.spawn(async move |w, cx| { cx.background_executor().timer(FLASH).await; prof_cause!("voice.flash"); let _ = w.update(cx, |_, cx| cx.notify()); }).detach();
                 }
                 SendRoute::WaitUpload => {
@@ -208,7 +208,7 @@ impl Win {
                             }).unwrap_or(true);
                             if done { break }
                         }
-                        let _ = w.update(cx, |w, cx| w.voice_send_via_hub(&thread_owned, text, true, cx));
+                        let _ = w.update(cx, |w, cx| w.voice_send_composed(&thread_owned, text, cx));
                     }).detach();
                 }
             }
@@ -220,21 +220,15 @@ impl Win {
         v.pending = Some(Pending { id, thread: thread.to_string(), text, cmd: cmd.clone() });
         cx.spawn(async move |w, cx| { cx.background_executor().timer(FLASH).await; prof_cause!("voice.flash"); let _ = w.update(cx, |_, cx| cx.notify()); cx.background_executor().timer(UNDO - FLASH).await; let _ = w.update(cx, |w, cx| w.voice_deliver(id, cx)); }).detach();
     }
-    /// Send a dictated message through the hub's composer action so pending attachments and reply context go with it.
-    fn voice_send_via_hub(&mut self, thread: &str, text: String, allow_empty: bool, cx: &mut Context<Self>) {
-        if thread != self.selected || self.status != "Connected" { return }
+    /// Send a dictated message with what waits above the box: the files and the message it answers.
+    fn voice_send_composed(&mut self, thread: &str, text: String, cx: &mut Context<Self>) {
+        let back = |now: String| if now.trim().is_empty() { text.clone() } else { format!("{text}\n") };
+        // the person went to another thread while its file was on the way: the words wait there, in its box
+        if thread != self.selected { if !text.trim().is_empty() { let ins = back(self.voice_text(thread)); self.voice_put(thread, 0..0, &ins, ins.len(), cx); } return }
         let has_att = self.data["thread"]["attaching"].as_array().map_or(false, |a| !a.is_empty());
-        if text.trim().is_empty() && !has_att && !allow_empty { return }
-        let echo_id = if !text.trim().is_empty() { self.echo_sent(&text) } else { None };
-        if !text.trim().is_empty() {
-            self.sent_wait = Some((self.selected.clone(), text.clone(), echo_id));
-        }
-        self.drafts.remove(&self.selected);
-        self.screens.drafts.set(&self.selected, "");
-        self.screens.pending_draft = None;
-        self.screens.popup_fast = None;
-        self.screens.last_caret = 0;
-        let _ = self.tx.try_send(crate::hub::Command::Send(text));
+        if text.trim().is_empty() && !has_att { return }
+        if !self.post_message(&text, cx) { let ins = back(self.input.read(cx).content.to_string()); self.voice_put(thread, 0..0, &ins, ins.len(), cx); return }
+        self.send_unsent(); self.sync_unsent_bubbles(); self.timeline_to_end();
         self.error.clear();
         self.note.clear();
         cx.notify();
@@ -505,11 +499,11 @@ pub fn flashing(v: &Voice) -> bool { v.flash.map_or(false, |t| t.elapsed() < FLA
 impl Win { pub(crate) fn voice_upload(&mut self) -> &mut Option<super::voice_mic::Upload> { &mut self.screens.voice.upload } }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SendRoute { Skip, VoicePost, HubComposer, WaitUpload }
+enum SendRoute { Skip, VoicePost, Composed, WaitUpload }
 fn send_route(text: &str, connected: bool, has_att: bool, replying: bool, uploading: bool) -> SendRoute {
     if text.trim().is_empty() && !has_att && !uploading { return SendRoute::Skip }
     if connected && uploading { return SendRoute::WaitUpload }
-    if connected && (has_att || replying) { return SendRoute::HubComposer }
+    if has_att || replying { return SendRoute::Composed }
     if text.trim().is_empty() { return SendRoute::Skip }
     SendRoute::VoicePost
 }
@@ -567,12 +561,12 @@ mod tests {
     #[test] fn send_route_handles_attachments_replies_and_uploads() {
         assert_eq!(send_route("", true, false, false, false), SendRoute::Skip);
         assert_eq!(send_route("hi", true, false, false, false), SendRoute::VoicePost);
-        assert_eq!(send_route("hi", true, true, false, false), SendRoute::HubComposer);
-        assert_eq!(send_route("", true, true, false, false), SendRoute::HubComposer);
-        assert_eq!(send_route("hi", true, false, true, false), SendRoute::HubComposer);
+        assert_eq!(send_route("hi", true, true, false, false), SendRoute::Composed);
+        assert_eq!(send_route("", true, true, false, false), SendRoute::Composed);
+        assert_eq!(send_route("hi", true, false, true, false), SendRoute::Composed);
         assert_eq!(send_route("hi", true, false, false, true), SendRoute::WaitUpload);
         assert_eq!(send_route("", true, false, false, true), SendRoute::WaitUpload);
-        assert_eq!(send_route("hi", false, true, false, false), SendRoute::VoicePost);
-        assert_eq!(send_route("", false, true, false, false), SendRoute::Skip);
+        assert_eq!(send_route("hi", false, true, false, false), SendRoute::Composed, "no line: its picture goes with it all the same");
+        assert_eq!(send_route("", false, true, false, false), SendRoute::Composed);
     }
 }
