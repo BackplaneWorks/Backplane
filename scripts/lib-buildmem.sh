@@ -9,8 +9,9 @@
 # Env: BQ_JOB_MB, BQ_JOB_NAME (what a job says of itself), BQ_FIT_MB (the limit; default the slice's MemoryHigh; 0: do not look), BQ_FILE_MB, BQ_PASS_SECS, BQ_SLICE_DIR.
 # Linux with the slice only: elsewhere (the Mac, a Boat box, BQ_NO_SCOPE=1) nothing is weighed.
 #
-# The weights: the most the compilers of one job held (VmHWM), MB, Dec 26, rustc 1.97.1 and 1.100.0, on a desktop with -j 6 to 12.
-BQ_MB_HUB_TEST=18000    # native/host, its tests: 12,776 to 13,287, and 17,902 once on old incremental state
+# The weights: the most the compilers of one job held (VmHWM), MB, Dec 26, rustc 1.97.1 and 1.100.0, on a desktop with -j 6 to 12. The ordinary case, not the
+# worst one: the hub's tests held 17,902 once, on old incremental state from another tree. Two hub compiles never fit, a check or a window beside one does.
+BQ_MB_HUB_TEST=13300    # native/host, its tests: 12,776 to 13,287 (17,902 once: above)
 BQ_MB_HUB=13300         # the hub itself: 12,152 and 13,076 (the fast build)
 BQ_MB_HUB_CHECK=6600    # 5,786 to 6,503
 BQ_MB_HUB_CHECK_ALL=16300   # with --all-targets or --tests cargo checks the hub and its tests at once: 6,503 and 9,757
@@ -18,7 +19,7 @@ BQ_MB_WINDOW=3600       # native/gpui: tests 3,230, the fast build 3,518
 BQ_MB_WINDOW_CHECK=2000 # 1,598
 BQ_MB_VIEWER=6400       # gpui-app, the KiCad viewer: tests 2,555 to 6,322
 BQ_MB_VIEWER_CHECK=2400 # 2,019 to 2,387
-BQ_MB_FULL=18000        # dev-build.sh: the hub's tests, later the hub and the window at once (15,300)
+BQ_MB_FULL=15300        # dev-build.sh: the hub and the window at once, 12,152 and 3,081
 BQ_MB_OTHER=3000        # any other crate (not measured)
 BQ_MB_TESTS=2000        # the compile is over, the tests run (scripts/cargo-q says so)
 # bq_weight DIR COMMAND...: REPLY = "MB words" of a command started in DIR (a cargo-q, a dev-build.sh, or what holds a slot: flock ... cargo-q ...)
