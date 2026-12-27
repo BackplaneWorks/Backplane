@@ -1095,6 +1095,14 @@ pub(super) async fn put_back(b: PutBack<'_>) -> Result<(usize, Vec<String>), Str
 
 /// git as the repository's own identity (`mine`), else as Backplane; the safe environment either way.
 async fn as_who(top: &str, mine: bool, args: &[&str]) -> Ran { if mine { git::run(top, args).await } else { g(top, None, args).await } }
+/// Whether `f` is not on disk. One in a folder that cannot be looked into is not known to be gone.
+fn is_gone(top: &str, f: &str) -> bool { use std::io::ErrorKind::{NotADirectory, NotFound}; Path::new(top).join(f).symlink_metadata().is_err_and(|e| matches!(e.kind(), NotFound | NotADirectory)) }
+/// The files of the index `idx` that fit `specs` and are gone from disk; git's failure when it does.
+async fn deleted_in(top: &str, idx: &str, specs: &[String]) -> Result<Vec<String>, Ran> {
+    let mut a = vec!["ls-files", "-z", "--deleted", "--"]; a.extend(specs.iter().map(String::as_str)); let r = git::run_idx(top, idx, &a).await; if r.code != 0 { return Err(r) }
+    // every name ends in a NUL; what git says besides (a folder it cannot look into) stands behind the last
+    Ok(r.out.rsplit_once('\0').map_or("", |x| x.0).split('\0').filter(|f| !f.is_empty() && is_gone(top, f)).map(str::to_string).collect())
+}
 /// A design commit kept off the person's branch (`off_branch`, #1188): `files` (repo-relative) as the work tree has them, on top of the
 /// last such commit, as a commit on `reference` (`design_ref`); the branch, the real index and the work tree are not touched. The chain
 /// follows the branch: while HEAD is an ancestor of the ref's tip it grows on the tip; once the person commits (HEAD moves past it) the next
@@ -1114,8 +1122,16 @@ where F: FnOnce(String, Vec<String>) -> Fut, Fut: std::future::Future<Output = S
     let own = git::free_index(format!("{gd}/backplane-design.index")).await; let idx = own.idx.clone(); // a killed hub's lock would fail the read-tree
     let _ = std::fs::remove_file(&idx);
     let seeded = if base.is_empty() { g(top, Some(&idx), &["read-tree", "--empty"]).await } else { g(top, Some(&idx), &["read-tree", &base]).await };
-    let mut add = vec!["add", "-A", "--"]; add.extend(files.iter().map(String::as_str));
-    let added = if seeded.code == 0 { g(top, Some(&idx), &add).await } else { seeded };
+    // A file that is gone from disk is named only while this index has it: the branch keeps one that an earlier of these commits took out, so
+    // `git status` names it again, and git refuses the whole `add` for one name it finds nowhere.
+    let (gone, here): (Vec<&str>, Vec<&str>) = files.iter().map(String::as_str).partition(|f| is_gone(top, f));
+    let has = if seeded.code == 0 && !gone.is_empty() { deleted_in(top, &idx, &gone.iter().map(|f| format!(":(top,literal){f}")).collect::<Vec<_>>()).await } else { Ok(vec![]) };
+    let added = match has {
+        _ if seeded.code != 0 => seeded,
+        Err(r) => r,
+        Ok(has) if here.is_empty() && has.is_empty() => { let _ = std::fs::remove_file(&idx); return Ok(None) } // nothing it does not have already (and `add -A` with no name takes everything)
+        Ok(has) => { let mut add = vec!["add", "-A", "--"]; add.extend(here); add.extend(has.iter().map(String::as_str)); g(top, Some(&idx), &add).await }
+    };
     let tree = if added.code == 0 { tree_ok(g(top, Some(&idx), &["write-tree"]).await) } else { ok(added, "add") };
     let _ = std::fs::remove_file(&idx); drop(own);
     let tree = tree?;
