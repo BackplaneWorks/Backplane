@@ -1065,8 +1065,8 @@ impl View {
         // another window took it in between: it stays that one's, until it closes; what this one wrote before is not left over from it
         let other = std::fs::File::create(f.with_extension("lock")).unwrap(); other.try_lock().unwrap(); files::stay_one(&f); // the other process
         put(&mut v, "/third.png"); files::close_one(&f); assert_eq!(on_disk(), json!([["t1", ["/later.png"]]]));
-        std::fs::write(&f, r#"{"t1":["/later.png"],"t2":["/theirs.png"]}"#).unwrap(); drop(other); // i18n-ok: test
-        put(&mut v, "/fourth.png"); files::release(&f);
+        std::fs::write(&f, r#"{"t1":["/later.png"],"t2":["/theirs.png"]}"#).unwrap(); other.unlock().unwrap(); // i18n-ok: test
+        put(&mut v, "/fourth.png"); assert!(files::ours(&f), "it has the list again"); files::release(&f); // i18n-ok: test
         let mut all = files::read(&f); all.sort(); assert_eq!(json!(all), json!([["t1", ["/fourth.png"]], ["t2", ["/theirs.png"]]])); // i18n-ok: test
     }
     /// A move from A to B is on, and the person picks C: what waits on A is not kept as B's.
@@ -1089,7 +1089,7 @@ impl View {
         assert_eq!(v.files_changed(), Some(json!({}))); assert!(v.ends.open().is_empty(), "no hub is told of it from here"); // i18n-ok: test
         v.session["drafts"]["@att:t2"] = json!("/b.png"); assert_eq!(v.files_changed(), Some(json!({"t2": ["/b.png"]})));
         assert_eq!(on_disk(), json!([["t1", ["/a.png"]]]));
-        drop(first); assert_eq!(v.files_changed(), None);
+        first.unlock().unwrap(); assert_eq!(v.files_changed(), None);
         v.session["drafts"]["@att:t2"] = json!("/b.png\n/c.png"); assert_eq!(v.files_changed(), Some(json!({"t2": ["/b.png", "/c.png"]})), "the first one's is not drawn here"); // i18n-ok: test
         files::release(&f); assert_eq!(on_disk(), json!([["t1", ["/a.png"]], ["t2", ["/b.png", "/c.png"]]])); // i18n-ok: test
         let mut next = View::fresh(&cfg); next.stand(f.clone(), None); assert_eq!(next.ends.open().len(), 3); files::release(&f);
