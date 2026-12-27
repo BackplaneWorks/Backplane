@@ -11,6 +11,14 @@ import org.json.JSONObject
 
 /** The text rules of dictation, in characters (code points), pure: the hub's `edit` frame applied at the thread's mark (place::apply). */
 object VoiceText {
+    /** Settings, Voice: the box whose text a button sends; null for a button that sends its own value. */
+    fun box(action: String): String? = when (action) { "voice-term" -> "vterm"; "voice-phrases" -> "vphrase"; "voice-jev-model" -> "vjevmodel"; "voice-always-ignore" -> "valwign"; else -> null }
+    /** What a press sends, `typed` being the boxes the person changed; null: nothing. A box not touched is not sent (an empty one would clear what the hub
+     *  keeps). Emptied by hand, the model and the apps are cleared; the phrases and the terms have nothing to clear that way. */
+    fun sends(action: String, value: String, typed: Map<String, String>): String? {
+        val text = typed[box(action) ?: return value] ?: return null
+        return if (text.isBlank() && (action == "voice-term" || action == "voice-phrases")) null else text
+    }
     data class Applied(val text: String, val mark: Int, val caret: Int)
     fun length(s: String) = s.codePointCount(0, s.length)
     /** UTF-16 index of the c-th character (the end when c is past it). */
@@ -350,13 +358,16 @@ object DataVoice {
     suspend fun loadPage() {
         try { rows = jsonObjects(DataClient.call("voice.page").optJSONArray("rows")); pageError = "" } catch (e: Exception) { pageError = e.message ?: "" }
     }
-    /** A button of the page. `secret-save` is voice.key with the key field's text; `voice-term` sends the term field's text. */
-    suspend fun pageAct(action: String, value: String, fields: Map<String, String>) {
-        try {
-            if (action == "secret-save") DataClient.call("voice.key", JSONObject().put("key", fields["kval"] ?: ""))
-            else DataClient.call("voice.page.act", JSONObject().put("action", action).put("value", when (action) { "voice-term" -> fields["vterm"] ?: ""; "voice-phrases" -> fields["vphrase"] ?: ""; else -> value }))
-            pageError = ""
-        } catch (e: Exception) { pageError = e.message ?: "" }
+    /** A button of the page; `typed`: the boxes the person changed. `secret-save` is voice.key with the key field's text. False when the hub did not take it: the text and the refusal stay. */
+    suspend fun pageAct(action: String, value: String, typed: Map<String, String>): Boolean {
+        val refused = try {
+            if (action == "secret-save") DataClient.call("voice.key", JSONObject().put("key", typed["kval"] ?: ""))
+            else VoiceText.sends(action, value, typed)?.let { DataClient.call("voice.page.act", JSONObject().put("action", action).put("value", it)) }
+            null
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { e.message ?: "" }
         loadPage()
+        // the refusal of the press, not wiped by the page that came after it
+        if (!refused.isNullOrEmpty()) pageError = refused
+        return refused == null
     }
 }

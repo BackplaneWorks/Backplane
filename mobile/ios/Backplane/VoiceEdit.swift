@@ -4,6 +4,16 @@ import Foundation
 
 /// The hub's edit and the typing rule, in characters (Unicode scalars, as the hub counts). Pure; the same vectors as the hub's place.rs.
 enum VoiceEdit {
+    /// Settings, Voice: the box whose text a button sends; nil for a button that sends its own value.
+    static func box(_ action: String) -> String? { ["voice-term": "vterm", "voice-phrases": "vphrase", "voice-jev-model": "vjevmodel", "voice-always-ignore": "valwign"][action] }
+    /// What a press sends, `typed` being the boxes the person changed; nil: nothing. A box not touched is not sent (an empty one would clear what the hub
+    /// keeps). Emptied by hand, the model and the apps are cleared; the phrases and the terms have nothing to clear that way.
+    static func sends(_ action: String, _ value: String, typed: [String: String]) -> String? {
+        guard let name = box(action) else { return value }
+        guard let text = typed[name] else { return nil }
+        let blank = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return blank && (action == "voice-term" || action == "voice-phrases") ? nil : text
+    }
     static func scalars(_ s: String) -> [Unicode.Scalar] { Array(s.unicodeScalars) }
     static func string(_ a: some Sequence<Unicode.Scalar>) -> String { var v = String.UnicodeScalarView(); v.append(contentsOf: a); return String(v) }
     static func count(_ s: String) -> Int { s.unicodeScalars.count }

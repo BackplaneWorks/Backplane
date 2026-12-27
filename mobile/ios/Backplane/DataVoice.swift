@@ -472,12 +472,12 @@ final class VoiceModel {
         guard let client, let r: DVoicePage = try? await client.call("voice.page") else { return }
         setRows(r.rows)
     }
-    /// A press on a row's button; `fields` are the texts typed in the page. Returns the hub's error for the row, if any.
-    func pageAct(action: String, value: String, fields: [String: String]) async -> String {
+    /// A press on a row's button; `typed`: the boxes the person changed. Returns the hub's error for the row, if any.
+    func pageAct(action: String, value: String, typed: [String: String]) async -> String {
         guard let client else { return "" }
         do {
-            if action == "secret-save" { _ = try await client.call("voice.key", ["key": fields["kval"] ?? ""], as: DEmpty.self) }
-            else { _ = try await client.call("voice.page.act", ["action": action, "value": action == "voice-term" ? (fields["vterm"] ?? "") : action == "voice-phrases" ? (fields["vphrase"] ?? "") : value], as: DEmpty.self) }
+            if action == "secret-save" { _ = try await client.call("voice.key", ["key": typed["kval"] ?? ""], as: DEmpty.self) }
+            else if let sent = VoiceEdit.sends(action, value, typed: typed) { _ = try await client.call("voice.page.act", ["action": action, "value": sent], as: DEmpty.self) }
             await loadPage()
             return ""
         } catch { await loadPage(); return error.localizedDescription }
@@ -618,9 +618,10 @@ struct DataVoiceSection: View {
             empty: Tr.t("Not connected"),
             autoOpenAdv: highlightRow == "voice-adv",
             advAnchorId: "voice-adv",
-            highlighted: highlightRow == "dictation"
-        ) { _, b, fields in
-            await client.voice.pageAct(action: b.action, value: b.value, fields: fields)
+            highlighted: highlightRow == "dictation",
+            onlyTyped: true
+        ) { _, b, typed in
+            await client.voice.pageAct(action: b.action, value: b.value, typed: typed)
         }
         .task(id: client.conn) { if client.conn == .online { await client.voice.loadPage() } }
     }
@@ -658,6 +659,8 @@ struct DPageRows: View {
     var autoOpenAdv = false
     var advAnchorId: String? = nil
     var highlighted = false
+    /// `act` gets the boxes the person changed, not the hub's text of the others.
+    var onlyTyped = false
     let act: (DVoiceRow, (label: String, action: String, value: String, on: Bool), [String: String]) async -> String
     @State private var typed: [String: String] = [:]
     @State private var errors: [Int: String] = [:]
@@ -726,12 +729,12 @@ struct DPageRows: View {
                      pendingLabel: { inFlight.labelFor(action: $0, value: $1) },
                      text: { binding($0) }, press: { press(r, $0) })
     }
-    private func binding(_ f: DVoiceField) -> Binding<String> { Binding(get: { typed[f.name] ?? f.value }, set: { typed[f.name] = $0 }) }
+    private func binding(_ f: DVoiceField) -> Binding<String> { Binding(get: { typed[f.name] ?? f.value }, set: { if typed[f.name] != nil || $0 != f.value { typed[f.name] = $0 } }) }
     private func press(_ r: DVoiceRow, _ b: (label: String, action: String, value: String, on: Bool)) {
         if DPageLocal.run(b.action, b.value) { told[r.id] = DPageLocal.copied(b.action) ? Tr.t("Copied") : nil; return }
         guard inFlight.start(action: b.action, value: b.value) else { return }
         var fields: [String: String] = [:]
-        for f in r.fields { fields[f.name] = typed[f.name] ?? f.value }
+        for f in r.fields { fields[f.name] = typed[f.name] ?? (onlyTyped ? nil : f.value) }
         Task {
             defer { inFlight.finish(action: b.action, value: b.value) }
             let err = await act(r, b, fields)
