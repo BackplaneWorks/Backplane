@@ -2933,11 +2933,20 @@ mod copy_tests {
             a.data["thread"]["entries"] = json!(thread()); a.data["bot"] = Value::Null;
             every_row(a, cx, "a thread");
             every_copy(a, cx, "a thread");
-            // a double click and a triple one, a press and a shift press in one screen: the word, the line, what is between
+            // in one screen (what `press` does once it knows the letter): a double click takes the word, a triple one the line; a press and a shift
+            // press, or a drag, take what is between, over two rows too, in either direction
             make(a, 0..4, cx);
-            let reg = a.screens.reg.clone(); let at = |off| Pos { block: 0, off };
-            { let mut r = reg.borrow_mut(); r.select(Selection { anchor: at(2), head: at(2) }); r.extend(at(10)); }
+            let (reg, texts) = (a.screens.reg.clone(), a.screens.reg.borrow().texts());
+            let at = |block, off| Pos { block, off };
+            let word = select::word_at(&texts[0].text, 4); reg.borrow_mut().select(Selection { anchor: at(0, word.start), head: at(0, word.end) });
             assert_eq!(a.timeline_selected(), "question");
+            reg.borrow_mut().select(select::line_range(&texts, at(0, texts[0].text.len() - 2)).unwrap()); assert_eq!(a.timeline_selected(), "and **stars**");
+            let code = texts.iter().position(|t| t.text.starts_with("make all\n")).unwrap();
+            reg.borrow_mut().select(select::line_range(&texts, at(code, 2)).unwrap()); assert_eq!(a.timeline_selected(), "make all");
+            for (from, to, want) in [(at(0, 2), at(0, 10), "question"), (at(0, 10), at(0, 2), "question"), (at(0, texts[0].text.len() - 7), at(1, 3), "stars**\n\nask")] {
+                { let mut r = reg.borrow_mut(); r.select(Selection { anchor: from, head: from }); r.extend(to); }
+                assert_eq!(a.timeline_selected(), want);
+            }
             // everything that folds the other way: a card's body, its rows, a receipt, a block's details
             for r in thread() {
                 let id = crate::string(&r, "id");
