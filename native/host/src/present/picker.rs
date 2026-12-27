@@ -11,10 +11,21 @@ fn expand(text: &str, home: &str) -> String {
     else if let Some(r) = text.strip_prefix("~/") { if r.starts_with('/') || r == "~" || r.starts_with("~/") || crate::plat::fs::is_abs(r) { expand(r, home) } else { format!("{}/{}", home.trim_end_matches('/'), r) } }
     else { text.to_string() }
 }
-/// What the field holds as the hub reads it. On Windows "\\" separates as "/" does ("D:\\x", "\\\\server\\share" read "D:/x", "//server/share"), and a bare drive "D:" is
+/// What the field holds as the hub reads it. On Windows "\\" separates as "/" does ("D:\\x", "\\\\server\\share" read "D:/x", "//server/share"),
+/// Explorer's "Copy as path" quotes are dropped (also when pasted behind the field's initial "~/"), and a bare drive "D:" is
 /// the drive's root. An empty field is the home folder, but stays empty: the field is the person's to clear (#1230: it was put back as "~/").
 fn norm(text: &str, win: bool) -> String {
-    let t = if win { text.replace('\\', "/") } else { text.to_string() };
+    let raw = if win {
+        if let Some(r) = text.strip_prefix("~/") {
+            let u = crate::commands::fs::slashed(r);
+            if u != r { u } else { text.to_string() }
+        } else {
+            crate::commands::fs::slashed(text)
+        }
+    } else {
+        text.to_string()
+    };
+    let t = if win { raw.replace('\\', "/") } else { raw };
     let b = t.as_bytes();
     if t.is_empty() { "~/".to_string() } else if win && b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':' { format!("{t}/") } else { t }
 }
@@ -26,6 +37,14 @@ fn split(expanded: &str) -> (String, String) {
 fn parent(dir: &str) -> String {
     let t = dir.trim_end_matches('/');
     match t.rfind('/') { Some(0) | None => "/".to_string(), Some(i) => format!("{}/", &t[..i]) }
+}
+fn whole_path(x: &str, win: bool) -> String {
+    let s = if win { x.replace('\\', "/") } else { x.to_string() };
+    let t = s.trim_end_matches('/');
+    let b = t.as_bytes();
+    if t.is_empty() { "/".to_string() }
+    else if win && b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':' { format!("{t}/") }
+    else { t.to_string() }
 }
 /// A path as the person reads it: under the home it is written "~/..." (the field and the labels; the values stay absolute).
 fn tilde(p: &str, home: &str) -> String {
@@ -136,6 +155,8 @@ pub fn folders(drafts: &Value, home: &str, roots: &[(&str, &str)]) -> Value {
 }
 fn folders_in(cache: &Shared, drafts: &Value, home: &str, roots: &[(&str, &str)]) -> Value {
     use crate::commands::clone::{self as cl, view as cv};
+    let home_n = if cfg!(windows) { home.replace('\\', "/") } else { home.to_string() };
+    let home = home_n.as_str();
     // Clone from git (commands/clone/view.rs): the clone under way, else the repository step; the destination step is drawn below, from the folders
     if !drafts["@proj.job"].as_str().unwrap_or("").is_empty() { return cv::job_step(drafts, home) }
     let clone_mode = drafts["@proj.mode"].as_str() == Some("clone");
@@ -161,8 +182,16 @@ fn folders_in(cache: &Shared, drafts: &Value, home: &str, roots: &[(&str, &str)]
     let t = |p: &str| tilde(p, home);
     let more = total - names.len();
     let mut items: Vec<Value> = vec![];
-    let whole = x.trim_end_matches('/'); let whole = if whole.is_empty() { "/" } else { whole };
-    let root_id = |p: &str| roots.iter().find(|(r, _)| r.trim_end_matches('/') == p).map(|(_, id)| *id);
+    let whole = whole_path(&x, cfg!(windows));
+    let whole = whole.as_str();
+    let root_id = |p: &str| {
+        let exact = roots.iter().find(|(r, _)| whole_path(r, cfg!(windows)) == p).map(|(_, id)| *id);
+        if exact.is_some() || !cfg!(windows) { return exact }
+        roots.iter().find(|(r, _)| {
+            let r = whole_path(r, true);
+            crate::files::fm::same_case(&r, p) && crate::files::fm::same_file_id(Path::new(&r), Path::new(p))
+        }).map(|(_, id)| *id)
+    };
     let is_root = |p: &str| root_id(p).is_some();
     // Clone it here (the machine picker: `@proj.clone` holds the remote): the folder is confirmed first; a folder that is there is taken only when it
     // is that repository (it is added as it is), never cloned into
@@ -260,5 +289,28 @@ mod tests {
             assert!(row.get("tag").is_none(), "must not peek/tag TCC-protected dir {name}: {row}");
         }
         let _ = std::fs::remove_dir_all(&home);
+    }
+    #[test] fn picker_norm_unquotes_windows_explorer_paths() {
+        for (typed, want) in [
+            (r#""D:\work\plain""#, "D:/work/plain"),
+            (r#" "D:\work\plain" "#, "D:/work/plain"),
+            (r#"~/"D:\work\plain""#, "D:/work/plain"),
+            (r#"~/D:\work\plain"#, "D:/work/plain"),
+            (r#""\\srv\share""#, "//srv/share"),
+            (r#"~/"\\srv\share""#, "//srv/share"),
+            ("D:", "D:/"),
+            ("", "~/"),
+            ("~/sub", "~/sub"),
+            (r#""notes""#, r#""notes""#),
+        ] {
+            assert_eq!(norm(typed, true), want, "{typed}");
+        }
+        assert_eq!(norm(r#""D:\work\plain""#, false), r#""D:\work\plain""#);
+        assert_eq!(whole_path("D:/", true), "D:/");
+        assert_eq!(whole_path("D:/work/", true), "D:/work");
+        assert_eq!(whole_path(r"C:\Users\Alex/Board", true), "C:/Users/Alex/Board");
+        assert_eq!(whole_path(r"D:\", true), "D:/");
+        assert_eq!(whole_path("/", false), "/");
+        assert_eq!(whole_path("/tmp/a/", false), "/tmp/a");
     }
 }

@@ -157,8 +157,11 @@ impl RpcHandler for Commands {
                 }
             }
             // a folder on a drive that does not answer is said so, before the looks below, which are made on a hub worker
-            if matches!(method, "fs.list" | "fs.mkdir" | "project.add" | "project.new" | "project.create") && crate::plat::fs::is_abs(&path) {
-                if let Err(s) = crate::files::reach::ask(&path).await { return answer(json!({"error": s.to_string()})) }
+            if matches!(method, "fs.list" | "fs.mkdir" | "project.add" | "project.new" | "project.create") {
+                let probe = fs::win_path(&path);
+                if crate::plat::fs::is_abs(&probe) {
+                    if let Err(s) = crate::files::reach::ask(&probe).await { return answer(json!({"error": s.to_string()})) }
+                }
             }
             let create_in: Option<String> = match method {
                 "fs.list" => return answer(fs::list(&path).await),
@@ -254,11 +257,55 @@ impl RpcHandler for Commands {
                     }
                 }
             }
+            // On Windows, match existing live or removed projects pointing to the same on-disk folder under different letter casing
+            // or separators (e.g. registered before #3052, or concurrent project.create calls), verifying true filesystem identity
+            // outside `self.fold` and re-checking under the synced lock so concurrent adds/restores cannot race.
+            let mut restore_case_id: Option<String> = None;
+            if cfg!(windows) {
+                if let Some(ref root) = create_in {
+                    let raw_n = plan::norm_root(root);
+                    let root_n = plan::norm_root(&fs::win_path(root));
+                    let mut checked: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+                    loop {
+                        let mut unchecked: Vec<String> = f.projects.values()
+                            .filter_map(|x| {
+                                let raw = plan::norm_root(&x.root);
+                                let r = plan::norm_root(&fs::win_path(&x.root));
+                                (raw != raw_n && crate::files::fm::same_case(&r, &root_n) && !checked.contains_key(&r)).then_some(r)
+                            })
+                            .collect();
+                        unchecked.sort();
+                        unchecked.dedup();
+                        if unchecked.is_empty() { break }
+                        drop(f);
+                        let root_check = root_n.clone();
+                        let Ok(results) = tokio::task::spawn_blocking(move || {
+                            unchecked.into_iter().map(|r| {
+                                let same = crate::files::fm::same_file_id(std::path::Path::new(&r), std::path::Path::new(&root_check));
+                                (r, same)
+                            }).collect::<Vec<_>>()
+                        }).await else { return vec![json!({"t":"reply","id":id,"ok":false,"error":"hub stopping"})] };
+                        checked.extend(results);
+                        f = self.fold.lock().await;
+                        if let Err(e) = f.sync(&hub.store) { return vec![json!({"t":"reply","id":id,"ok":false,"error":format!("{e:#}")})] }
+                    }
+                    let mut removed_id: Option<String> = None;
+                    for (pid, x) in &f.projects {
+                        let raw = plan::norm_root(&x.root);
+                        let r = plan::norm_root(&fs::win_path(&x.root));
+                        if raw != raw_n && checked.get(&r).copied() == Some(true) {
+                            if !x.removed { return vec![json!({"t":"reply","id":id,"ok":false,"error":format!("already a project: {root}")})] }
+                            if removed_id.is_none() { removed_id = Some(pid.clone()); }
+                        }
+                    }
+                    restore_case_id = removed_id;
+                }
+            }
             f.default_agent = crate::settings::models::live().then(|| crate::settings::models::default_now(f.setting("agent.provider"), f.setting("accounts.inventory")));
             f.chats_root = hub.cfg.home.join("chats").to_string_lossy().into_owned();
             f.alloc = Some(hub.alloc_n(4) as usize); // p<at>-<n>, t<at>-<n+1>, g<at>-<n+3>: a number no other request shares
             if let Some(root) = create_in {
-                let pl = plan::project_create(&f, now_s(), id, p, &root);
+                let pl = plan::project_create(&f, now_s(), id, p, &root, restore_case_id.as_deref());
                 if !pl.events.is_empty() && hub.commit_many(&pl.events).await.is_err() { return vec![json!({"t":"reply","id":id,"ok":false,"error":"store write failed"})] }
                 if let Some((th, r, mode, src, op)) = pl.wt { let (pv, bd) = capture(&f, &th, &pl.events); worktree::spawn(hub.clone(), self.fold.clone(), th, r, mode, src, pv, bd, op) }
                 // #1163: every project is a git repository, its existing work committed before any agent can change it (files/snapshot.rs);

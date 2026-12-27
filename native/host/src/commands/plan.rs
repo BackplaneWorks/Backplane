@@ -711,14 +711,15 @@ pub fn norm_root(r: &str) -> String {
 
 /// Hub.project_add (`project.create`): a folder becomes a project once (the same root twice is refused; a removed project's folder brings that
 /// project back with its threads); a project made afresh starts with a thread, made as thread.create makes one.
-pub fn project_create(f: &Fold, at: u64, id: &Value, p: &Value, root: &str) -> Plan {
+pub fn project_create(f: &Fold, at: u64, id: &Value, p: &Value, root: &str, restore: Option<&str>) -> Plan {
     let refuse = |m: String| Plan { events: vec![], reply: err(id, &m), stop: None, wt: None, scratch: None, chat: None, act: None };
     if root.trim().is_empty() { return refuse("no folder given".into()) }
     let root_n = norm_root(root);
     if f.projects.values().any(|x| !x.removed && norm_root(&x.root) == root_n) { return refuse(format!("already a project: {root}")) }
     let title = p.get("title").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| { let b = root.trim_end_matches(crate::plat::fs::SEPS).rsplit(crate::plat::fs::SEPS).next().unwrap_or(root); b.to_string() });
     let n = f.n();
-    let old = f.projects.iter().find(|(_, x)| x.removed && norm_root(&x.root) == root_n).map(|(i, _)| i.clone());
+    let old = f.projects.iter().find(|(_, x)| x.removed && norm_root(&x.root) == root_n).map(|(i, _)| i.clone())
+        .or_else(|| restore.filter(|pid| f.projects.get(*pid).is_some_and(|x| x.removed)).map(str::to_string));
     let mut pl = match old {
         // the removed project comes back as it was: its own name (a rename before it went is kept), unless a title is given now
         Some(pid) => {
