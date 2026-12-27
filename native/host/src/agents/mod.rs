@@ -1067,8 +1067,11 @@ impl Agents {
                             return Err(denial.message);
                         }
                     }
+                    // passed on by another hub, whose phone may send it again long after: posted once, as `message.send` does for this hub's own (data/posted.rs)
+                    let passed = matches!(who.gen.as_str(), "far" | "home") && !retry && p["msg"].as_str().is_some_and(|m| !m.is_empty());
+                    if passed { if crate::data::posted::find(&self.hub, th, &msg).await.is_some() { return Ok(()) } crate::data::posted::note(&self.hub, th, &msg).await }
                     let targets = if matches!(who.gen.as_str(), "far" | "home") { crate::session::composer::mention::received_targets(p) } else { Value::Null };
-                    if who.client > 0 && !retry && !text.trim().is_empty() {
+                    let r = if who.client > 0 && !retry && !text.trim().is_empty() {
                         // the star nudge counts this prompt in the same commit; the offer (the fifth) goes to this connection after it
                         let (mut extra, offer) = crate::statehost::policies().map(|p| p.star_prompt(&msg, now_s())).unwrap_or((vec![], None));
                         extra.extend(attached);
@@ -1099,7 +1102,9 @@ impl Agents {
                             }
                         }
                         r
-                    } else { self.deliver_k(false, "user", th, &msg, text, None, attached, targets).await }
+                    } else { self.deliver_k(false, "user", th, &msg, text, None, attached, targets).await };
+                    if passed && r.is_ok() { crate::data::posted::done(&self.hub, th, &msg).await }
+                    r
         }
     }
 }

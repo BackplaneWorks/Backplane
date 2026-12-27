@@ -6,6 +6,7 @@
 pub(crate) mod asks;
 pub(crate) mod ext;
 pub(crate) mod positional;
+pub(crate) mod posted;
 pub(crate) mod link;
 mod live;
 mod open;
@@ -1307,10 +1308,11 @@ async fn alone(key: SentKey) -> tokio::sync::OwnedMutexGuard<()> {
 }
 /// The entry of a message the thread's log already has (`recalled` forgets with the process): asked before anything of the send is stored, so a
 /// retry after a restart leaves no second copy of its pictures and wakes nobody it names again.
-async fn stored_entry(hub: &Hub, thread: &str, id: &str) -> Option<Value> {
-    if !hub.has_recent_message(thread, id).await { return None }
-    let rows = hub.tail(thread, 128).await;
-    let r = rows.iter().find(|r| r.kind == "msg" && r.role == "user" && r.id == id)?;
+async fn stored_entry(hub: &Arc<Hub>, thread: &str, id: &str) -> Option<Value> {
+    let recent = if hub.has_recent_message(thread, id).await { hub.tail(thread, 128).await.into_iter().find(|r| r.kind == "msg" && r.id == id) } else { None };
+    // further back, or removed since: where the list says it was posted (posted.rs)
+    let r = match recent { Some(r) => r, None => { let seq = posted::find(hub, thread, id).await?; crate::model::Model::hydrate_row(&hub.store, crate::model::Ent { seq, ord: 0 }, false).ok()? } };
+    let r = &Some(r).filter(|r| r.role == "user")?;
     let mut e = row_entry(r, bot_chat(thread)).filter(|e| e["kind"] == "user")?;
     if let Some(a) = attachments_of(hub, r) { e["attachments"] = a }
     e["clientId"] = json!(id);
@@ -1379,6 +1381,8 @@ async fn send_message(hub: &Arc<Hub>, c: &mut Conn, thread: &str, text: &str, cl
     let mut p = json!({"thread":thread,"text":text,"msg":msg});
     if !meta.is_empty() { p["attachments"] = json!(meta); p["agentText"] = json!(agent_text) }
     if voice.is_object() { p["voice"] = voice.clone() } // dictated (voice/mark.rs): the agent is told
+    let noted = !far && !client_id.is_empty(); // (a thread of another machine: its own hub notes it, agents/mod.rs `turn_start`)
+    if noted { posted::note(hub, thread, &msg).await }
     if let Err(e) = rpc(hub, c, "turn.start", p).await {
         // an error is no proof that the message is not in the log: a running agent of another provider is told of it only after its commit (agents/mod.rs
         // `user`, `steer_as`), and a thread's worker can end while its commit is still on the way. So: what is queued is written, then a look.
@@ -1387,6 +1391,7 @@ async fn send_message(hub: &Arc<Hub>, c: &mut Conn, thread: &str, text: &str, cl
         }
         return Err(e)
     }
+    if noted { posted::done(hub, thread, &msg).await }
     let mut e = user_entry(&msg, text, now_ms());
     with_refs(&mut e); if !far { with_skill_refs(&mut e, thread) } with_attached(&mut e, body);
     if voice.is_object() { e["voice"] = voice.clone() }
