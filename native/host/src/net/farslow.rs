@@ -1,9 +1,9 @@
 //! Files over a line between two computers that is too slow for four pieces of `FAR_PIECE` at once.
 //!
-//! A file is asked for one large piece, then four at a time (`files/share.rs`). All answers of a link share one ordered socket and each must
-//! come within `peerws::blob_wait` (20 s): under 7 Mbit/s four do not, the file broke off, and the keys typed meanwhile waited behind them and
-//! were lost. So the large pieces are timed. One that took longer than a fifth of that wait (4 s, 8.4 Mbit/s), or did not come at all, marks
-//! the link slow, and its files go in small pieces, a few at a time for all of them together.
+//! A file is asked for one large piece, then four at a time (`/file` in files/share.rs, `files.get` in farfiles.rs). All answers of a link share
+//! one ordered socket and each must come within `peerws::blob_wait` (20 s): under 7 Mbit/s four do not, the file broke off, and the keys typed
+//! meanwhile waited behind them and were lost. So the large pieces are timed. One that took longer than a fifth of that wait (4 s, 8.4 Mbit/s),
+//! or did not come at all, marks the link slow, and its files go in small pieces, a few at a time for all of them together.
 //!
 //! A new socket (it may be on another road) and `KEEP` make the mark expire. Then one large piece at a time goes for the whole link, all else
 //! stays small: a whole one that comes quickly takes the mark away, one that is late or slow sets it again, one whose socket ends says nothing.
@@ -12,6 +12,7 @@
 //! line that stays slow, one large piece per new socket or per `KEEP` while files are fetched: keys wait behind it, about 7 s at 5 Mbit/s and up
 //! to about 22 s at 1.5 Mbit/s.
 use crate::files::share::FAR_PIECE;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
@@ -20,7 +21,7 @@ use std::time::Duration;
 use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::time::Instant;
 
-pub const SMALL: u64 = 128 << 10;
+const SMALL: u64 = 128 << 10;
 const TURNS: usize = 3;
 const KEEP: Duration = Duration::from_secs(600);
 
@@ -50,13 +51,15 @@ impl Line {
         (mark.is_none() || len > SMALL && !self.small(*mark)).then(|| self.under.fetch_add(len, SeqCst))
     }
     /// The pieces (from where, how many bytes) of `at..end` to ask for together.
-    pub fn batch(&self, at: u64, end: u64) -> Vec<(u64, u64)> {
+    pub fn batch(&self, at: u64, end: u64) -> Vec<(u64, u64)> { self.uncut(at, end).into_iter().map(|(from, n)| (from, n.min(end - from))).collect() }
+    /// The same, with the last piece not cut at the end.
+    pub fn uncut(&self, at: u64, end: u64) -> Vec<(u64, u64)> {
         let mark = *self.slow.lock().unwrap();
         let (piece, many) = if self.small(mark) { (SMALL, 8) } else { (FAR_PIECE, if mark.is_some() { 1 } else { 4 }) };
-        (0..many).map(|i| at + i * piece).take_while(|from| *from < end).map(|from| (from, piece.min(end - from))).collect()
+        (0..many).map(|i| (at + i * piece, piece)).take_while(|p| p.0 < end).collect()
     }
     /// Before a piece of `len` bytes is asked for: on a slow line it waits its turn and asks for `SMALL` at most.
-    pub async fn ask(&self, len: u64, wait: Duration) -> Asked<'_> {
+    async fn ask(&self, len: u64, wait: Duration) -> Asked<'_> {
         let (len, before, turn) = match self.at_once(len) {
             Some(before) => (len, before, None),
             None => {
@@ -68,17 +71,37 @@ impl Line {
     }
 }
 
+/// `at..at + len` of a file at most, asked for over the link's socket: `method` with `q`, which names the file. A piece that did not come in time
+/// is asked for once more, smaller. `Err`: nothing came this way; the number of bytes to ask for on another.
+pub async fn piece(home: &Path, link: &str, method: &str, q: &Value, at: u64, mut len: u64) -> Result<Result<(Value, Vec<u8>), String>, u64> {
+    let line = of(home, link);
+    for _ in 0..2 {
+        if !super::peerws::supports_blob_rpc(home, link) { break }
+        let asked = line.ask(len, super::peerws::blob_wait(home)).await;
+        let mut q = q.clone();
+        (q["at"], q["len"]) = (json!(at), json!(asked.len));
+        if let Some(res) = super::peerws::call_blob_rpc(home, link, method, &q, &[]).await {
+            if let Ok((_, bytes)) = &res { asked.came(bytes.len() as u64) }
+            return Ok(res);
+        }
+        len = asked.len;
+        if !asked.late() { break }
+        len = len.min(SMALL);
+    }
+    Err(len)
+}
+
 /// One piece under way.
-pub struct Asked<'a> { line: &'a Line, pub len: u64, before: u64, at: Instant, wait: Duration, _turn: Option<SemaphorePermit<'a>> }
+struct Asked<'a> { line: &'a Line, len: u64, before: u64, at: Instant, wait: Duration, _turn: Option<SemaphorePermit<'a>> }
 impl Asked<'_> {
     /// It came, with `bytes`. Only a whole large piece tells the speed; what was asked for before it had to come first.
-    pub fn came(&self, bytes: u64) {
+    fn came(&self, bytes: u64) {
         if bytes < FAR_PIECE { return }
         let pieces = (self.before + self.len) as f64 / FAR_PIECE as f64;
         if self.at.elapsed() > (self.wait / 5).mul_f64(pieces) { self.line.mark() } else { self.line.quick() }
     }
     /// No answer. True: it was waited for, so the line is slow; false: the socket went before that.
-    pub fn late(&self) -> bool {
+    fn late(&self) -> bool {
         let late = self.at.elapsed() >= self.wait / 2;
         if late { self.line.mark() }
         late

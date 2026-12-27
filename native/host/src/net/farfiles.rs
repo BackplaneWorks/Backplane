@@ -181,13 +181,13 @@ pub async fn fetch_file_bytes(
         }
     }
     if super::peerws::supports_blob_rpc(&hub.cfg.home, link) {
-        let mut q = json!({"thread": local, "path": rel, "at": 0, "len": BIN_CHUNK});
+        let mut q = json!({"thread": local, "path": rel});
         if let Some(ref c) = cached {
             if !c.etag.is_empty() {
                 q["if_etag"] = json!(c.etag);
             }
         }
-        if let Some(res) = super::peerws::call_blob_rpc(&hub.cfg.home, link, "files.get", &q, &[]).await {
+        if let Ok(res) = super::farslow::piece(&hub.cfg.home, link, "files.get", &q, 0, BIN_CHUNK).await {
             let (meta, chunk0) = res?;
             let size = meta["size"].as_u64().unwrap_or(chunk0.len() as u64);
             let tag = meta["etag"].as_str().unwrap_or("").to_string();
@@ -199,8 +199,8 @@ pub async fn fetch_file_bytes(
                     }
                 }
                 // Cache evicted between check and revalidation: re-fetch without `if_etag`.
-                let q_full = json!({"thread": local, "path": rel, "at": 0, "len": BIN_CHUNK});
-                if let Some(Ok((m2, c0))) = super::peerws::call_blob_rpc(&hub.cfg.home, link, "files.get", &q_full, &[]).await {
+                let q_full = json!({"thread": local, "path": rel});
+                if let Ok(Ok((m2, c0))) = super::farslow::piece(&hub.cfg.home, link, "files.get", &q_full, 0, BIN_CHUNK).await {
                     let s2 = m2["size"].as_u64().unwrap_or(c0.len() as u64);
                     let t2 = m2["etag"].as_str().unwrap_or("").to_string();
                     return assemble_and_cache_file(hub, link, local, rel, s2, t2, c0).await;
@@ -245,30 +245,22 @@ async fn assemble_and_cache_file(
         return Err("too large to show from another machine".into());
     }
     let mut out = chunk0;
-    if (out.len() as u64) < size {
-        let mut offsets = Vec::new();
-        let mut at = out.len() as u64;
-        while at < size {
-            offsets.push(at);
-            at += BIN_CHUNK;
-        }
-        for batch in offsets.chunks(4) {
-            let futs = batch.iter().map(|&off| {
-                let q = json!({"thread": local, "path": rel, "at": off, "len": BIN_CHUNK});
-                async move {
-                    super::peerws::call_blob_rpc(&hub.cfg.home, link, "files.get", &q, &[])
-                        .await
-                        .ok_or_else(|| "That machine is away.".to_string())?
-                }
-            });
-            let replies = futures_util::future::try_join_all(futs).await?;
-            for (m, data) in replies {
-                let t = m["etag"].as_str().unwrap_or("");
-                if (!tag.is_empty() && t != tag) || data.is_empty() {
-                    return Err("file changed during sync".into());
-                }
-                out.extend_from_slice(&data);
+    let (line, q) = (super::farslow::of(&hub.cfg.home, link), json!({"thread": local, "path": rel}));
+    while (out.len() as u64) < size {
+        let batch = line.uncut(out.len() as u64, size);
+        let futs = batch.iter().map(|&(at, n)| {
+            let q = &q;
+            async move { super::farslow::piece(&hub.cfg.home, link, "files.get", q, at, n).await.map_err(|_| "That machine is away.".to_string())? }
+        });
+        let replies = futures_util::future::try_join_all(futs).await?;
+        for ((m, data), &(at, n)) in replies.into_iter().zip(&batch) {
+            let t = m["etag"].as_str().unwrap_or("");
+            if (!tag.is_empty() && t != tag) || data.is_empty() {
+                return Err("file changed during sync".into());
             }
+            out.extend_from_slice(&data);
+            // (the line turned out to be slow and a smaller piece came: on from there)
+            if (data.len() as u64) < n.min(size - at) { break }
         }
     }
     let sha = super::farblob::sha256_hex(&out);
