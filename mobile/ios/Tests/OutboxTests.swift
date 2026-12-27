@@ -168,6 +168,9 @@ final class OutboxTests: XCTestCase {
         XCTAssertFalse(goes(pressed, pics: [])) // the app was started anew: its pictures are gone, and it never goes without them
         var left = pressed; left.left = true
         XCTAssertTrue(goes(left)); XCTAssertFalse(goes(left, once: false)); XCTAssertTrue(goes(pressed, once: false)) // an older hub could make a second thread
+        var linked = pressed; linked.project = "m1~p1"
+        XCTAssertTrue(goes(linked)) // it never left the phone
+        linked.left = true; XCTAssertFalse(goes(linked)) // a linked machine could make a second too: this hub's word is not its word
     }
     func testAWaitingStartIsKeptAmongTheDrafts() {
         XCTAssertEqual(StartWait.decoded(pressed.encoded), pressed); XCTAssertNil(StartWait.decoded(nil)); XCTAssertNil(StartWait.decoded("{broken"))

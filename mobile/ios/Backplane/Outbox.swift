@@ -168,8 +168,9 @@ struct StartWait: Codable, Equatable {
     var left = false
     /// How long it goes by itself, ms: half an hour.
     static let lasts = 30 * 60_000
-    /// May it go without being asked? `once`: this hub answers a repeated Start with the thread already made (feature `startOnce`); an older one could make a second.
-    func goes(_ now: Int, mark: String, pics: [Int], once: Bool) -> Bool { now >= at && now <= at + Self.lasts && mark == self.mark && pics == self.pics && (once || !left) }
+    /// May it go without being asked? `once`: this hub answers a repeated Start with the thread already made (feature `startOnce`); an older one could make a second,
+    /// and so could another machine (`~` in the project: it is made there), whose version this hub does not say.
+    func goes(_ now: Int, mark: String, pics: [Int], once: Bool) -> Bool { now >= at && now <= at + Self.lasts && mark == self.mark && pics == self.pics && (!left || (once && !project.contains("~"))) }
     var encoded: String { (try? JSONEncoder().encode(self)).map { String(decoding: $0, as: UTF8.self) } ?? "" }
     static func decoded(_ s: String?) -> StartWait? { s.flatMap { try? JSONDecoder().decode(StartWait.self, from: Data($0.utf8)) } }
 }

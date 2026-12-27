@@ -2351,8 +2351,7 @@ final class DataClient {
     private static func nowMs() -> Int { Int(Date().timeIntervalSince1970 * 1000) }
     /// The Start kept for this box goes by itself; false: there is none, or its sheet asks.
     func goesByItself(_ box: String) -> Bool {
-        guard let w = waiting(box) else { return false } // (~: made on another machine, whose version this hub does not say)
-        return w.goes(Self.nowMs(), mark: pairingMark, pics: waitPictures(box).map(\.count), once: conn != .online || (has("startOnce") && !w.project.contains("~")))
+        waiting(box)?.goes(Self.nowMs(), mark: pairingMark, pics: waitPictures(box).map(\.count), once: conn != .online || has("startOnce")) ?? false
     }
     /// The person takes a waiting Start back (Edit, or any change). One on its way is answered; it does not go again.
     func takeBack(_ box: String) { if drafts[BoxDraft.waitKey(box)] != nil { keepWait(box, nil) } }

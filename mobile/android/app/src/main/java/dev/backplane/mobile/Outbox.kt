@@ -88,8 +88,9 @@ object BoxDraft {
  * anew has them no more. `left`: it was on its way once, so the thread may be there. Pure (test: OutboxTest; iOS: Outbox.swift).
  */
 data class StartWait(val at: Long, val mark: String, val project: String, val choice: DNewThreadChoice, val pics: List<Int>, val left: Boolean) {
-    /** May it go without being asked? `once`: this hub answers a repeated Start with the thread already made (feature `startOnce`); an older one could make a second. */
-    fun goes(now: Long, mark: String, pics: List<Int>, once: Boolean) = now in at..at + FOR && mark == this.mark && pics == this.pics && (once || !left)
+    /** May it go without being asked? `once`: this hub answers a repeated Start with the thread already made (feature `startOnce`); an older one could make a second,
+     *  and so could another machine (`~` in the project: it is made there), whose version this hub does not say. */
+    fun goes(now: Long, mark: String, pics: List<Int>, once: Boolean) = now in at..at + FOR && mark == this.mark && pics == this.pics && (!left || (once && '~' !in project))
     fun encode(): String = JSONObject().put("at", at).put("mark", mark).put("project", project).put("choice", choice.into(JSONObject())).put("pics", JSONArray(pics)).put("left", left).toString()
     companion object {
         /** how long it goes by itself, ms: half an hour */
