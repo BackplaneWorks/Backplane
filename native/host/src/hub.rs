@@ -34,6 +34,11 @@ fn write_or_recover<T>(m: &std::sync::RwLock<T>) -> std::sync::RwLockWriteGuard<
 /// The mean of the log's write times (µs, 0: none yet) with one more: it joins by a quarter, and a long one counts as 100 ms at most, so the mean is itself again a few writes later.
 pub(crate) fn write_mean(mean: u64, took: u64) -> u64 { let t = took.clamp(1, 100_000); if mean == 0 { t } else { ((3 * mean + t) / 4).max(1) } }
 
+/// When a line of the log was written (`at`), without parsing it. A quote inside a text is escaped in the line, so no text is taken for it.
+pub fn at_of(line: &str) -> Option<u64> {
+    let r = &line[line.rfind("\"at\":")? + 5..];
+    r[..r.bytes().take_while(u8::is_ascii_digit).count()].parse().ok()
+}
 /// The log as a start found it: how many lines, and when the last of them was written (seconds; 0 when none says)
 #[derive(Clone, Copy, Debug, Default)] pub struct Found { pub lines: usize, pub at: u64 }
 impl Found {
@@ -41,7 +46,7 @@ impl Found {
         let (lines, now) = (store.len(), now_ms() / 1000);
         // the newest of the last lines: a record of another machine may carry an older time, or one ahead of this clock
         let at = store.range(lines.saturating_sub(64), lines).unwrap_or_default().iter()
-            .filter_map(|l| serde_json::from_str::<Value>(l).ok()?["at"].as_u64()).filter(|at| *at <= now).max().unwrap_or(0);
+            .filter_map(|l| at_of(l)).filter(|at| *at <= now).max().unwrap_or(0);
         Found { lines, at }
     }
 }
@@ -1152,13 +1157,15 @@ impl Hub {
     /// A stored log line as ANY client receives it, join or live: a device's registration and drop
     /// travel as `{"$","at"}` only (the push token, platform and bundle never leave the hub: laws device_token_never_sent,
     /// device_drop_never_sent), and a turn's input and riding mail (`launch.input.`, `fallback.input.`, `ride.`) travel blank
-    /// (Setting.wire_blank). The log and the presenter keep the whole line.
+    /// (Setting.wire_blank). A room post travels without `wakes` (whom it woke here, for this hub's next start: bots/missed.rs).
+    /// The log and the presenter keep the whole line.
     pub fn wire_item(line: &str) -> Option<Value> {
         let v: Value = serde_json::from_str(line).ok()?;
         let at = v["at"].as_u64().unwrap_or(0);
         match v["$"].as_str() {
             Some(t @ ("DeviceRegistered" | "DeviceDropped" | "DevicePrefs")) => Some(json!({"$": t, "at": at})),
             Some("SettingSet") if v["key"].as_str().map_or(false, wire_blank) => Some(json!({"$":"SettingSet","key":v["key"],"value":"","at":at})),
+            Some("RoomPosted") => { let mut v = v; if let Some(o) = v.as_object_mut() { o.remove("wakes"); } Some(v) }
             _ => Some(v),
         }
     }
@@ -1345,6 +1352,17 @@ mod tests {
         let w = Hub::wire_item(&format!("{{\"$\":\"DevicePrefs\",\"token\":\"{TOKEN}\",\"mute\":true,\"at\":42}}")).unwrap();
         assert_eq!(w, json!({"$":"DevicePrefs","at":42}));
         assert_eq!(Hub::wire_item(r#"{"$":"SettingSet","key":"push.book","value":"{\"open\":[]}","at":1}"#).unwrap()["value"], "");
+    }
+    #[test] fn whom_a_post_wakes_never_travels() {
+        let w = Hub::wire_item(r#"{"$":"RoomPosted","id":"p1","room":"r1","from":"you","text":"hi","hop":0,"at":1,"wakes":[["b1","m1"]]}"#).unwrap();
+        assert_eq!(w, json!({"$":"RoomPosted","id":"p1","room":"r1","from":"you","text":"hi","hop":0,"at":1}));
+    }
+    #[test] fn a_line_s_time_is_read_without_parsing_it() {
+        for at in [json!(7), json!(1798168537)] {
+            let l = json!({"$":"MessagePosted","text":"said \"at\":99 and {\"at\":98}","at":at,"wakes":[["b1","m1"]]}).to_string();
+            assert_eq!(super::at_of(&l), at.as_u64(), "{l}");
+        }
+        assert_eq!(super::at_of("{\"$\":\"X\"}"), None);
     }
     // laws device_token_never_sent, device_drop_never_sent, input_wire_blank, ride_wire_blank
     #[test] fn device_token_never_sent() {
