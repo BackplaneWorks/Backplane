@@ -454,7 +454,7 @@ impl Agents {
         if !to_uber && !self.same_project(thread, target).await { return fail(NOT_HERE) }
         // `_msg`: the id a linked machine gave a send it may post again (its answer lost): the same message, taken once (Hub.dup)
         let given = sv(a, "_msg"); let msg = if !given.is_empty() && given.len() <= 64 && given.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) { format!("t:{thread}:{given}") } else { format!("t:{thread}:{}", hub_id("m", now_s(), self.seq())) };
-        match self.inbound("user", target, &msg, text, (format!("thread:{thread}"), "thread".into(), String::new()), vec![]).await { Ok(()) => (true, json!({"threadId":target,"state":"sent"})), Err(e) => fail(&e) }
+        match self.inbound("user", target, &msg, text, (format!("thread:{thread}"), "thread".into(), String::new()), vec![]).await { Ok(()) => { let mut out = json!({"threadId":target,"state":"sent"}); if self.waits_for_tool(target, &msg).await { out["note"] = json!(super::toolwait::NOTE) } (true, out) } Err(e) => fail(&e) }
     }
     pub async fn tool_update(&self, thread: &str, a: &Value) -> (bool, Value) {
         let target = if sv(a, "threadId").is_empty() { thread } else { sv(a, "threadId") };

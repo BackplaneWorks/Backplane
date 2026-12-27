@@ -2658,6 +2658,7 @@ mod halt_wait;
 mod human_waits;
 mod work_over;
 mod given_over;
+mod tool_wait;
 mod parts;
 mod retry;
 
