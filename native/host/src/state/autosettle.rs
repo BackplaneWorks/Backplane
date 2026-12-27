@@ -55,11 +55,78 @@ fn direct_seed(id: &str, text_is_direct: bool, seed: &str) -> bool { if !seed.is
 /// Launch.by: who launched a thread (the setting launch.<id> is the report flag and then the launcher)
 fn launch_by<'a>(st: &'a State, th: &str) -> &'a str { st.pebble.launch_parent(th) }
 
+struct ParsedWake<'a> {
+    th: &'a str,
+    id: &'a str,
+    kind: String,
+    target: String,
+    /// `u64::MAX` when `"created"` is absent or invalid (matching `gnat(&o, "created", ...)`).
+    created: u64,
+}
+
 pub struct Index<'a> {
     workers: FastMap<&'a str, &'a str>,
     owned: FastSet<Cow<'a, str>>,
     work: FastSet<&'a str>,
     working: FastSet<&'a str>,
+    parsed_wakes: Vec<ParsedWake<'a>>,
+}
+
+/// Static settle-candidate predicate matching `due_or_next_cfg` (independent of `now`, `cfg`, and `ix.owned`),
+/// evaluated against an explicit `PebbleIndex` so `PebbleIndex::rebuild_from` can populate `settle_cands` in one pass.
+pub(crate) fn is_settle_cand_with(st: &State, pebble: &crate::state::pebble::PebbleIndex, th: &str, t: &Thread) -> bool {
+    if !(t.turn == Turn::Completed
+        && shelf_of(t) == Shelf::Active
+        && t.override_ == Override::None
+        && t.pending == 0)
+    {
+        return false;
+    }
+    if !pebble.is_autosettle_unread(th) {
+        return true;
+    }
+    let is_task_child = if th.is_empty() {
+        st.tasks.values().any(|(_, c, _, _)| c.is_empty())
+    } else {
+        pebble.is_task_child(th)
+    };
+    let is_worker = th.starts_with("run")
+        || th.starts_with("mailcoord-")
+        || improvement(th)
+        || is_task_child
+        || !pebble.launch_parent(th).is_empty()
+        || pebble.has_thread_parent(th);
+    if !is_worker {
+        return false;
+    }
+    let mut kbuf = String::with_capacity(24 + th.len());
+    let sum = st.ext.sum.get(th);
+    let personal = sum.is_some_and(|s| {
+        !s.person.is_empty() && {
+            let v = get_prefixed(st, "autosettle.seed.", th, &mut kbuf);
+            let seed: Cow<'_, str> = if !v.is_empty() {
+                Cow::Borrowed(v)
+            } else if improvement(th) {
+                Cow::Owned(format!("improvement-request-{}", &th[12..]))
+            } else {
+                Cow::Owned(seed_id(is_task_child, th))
+            };
+            s.person.iter().any(|id| direct_seed(id, true, &seed))
+        }
+    });
+    if personal {
+        return false;
+    }
+    let audience = get_prefixed(st, "autosettle.audience.", th, &mut kbuf);
+    if audience == "person" || (!sum.is_some_and(|s| s.found) && audience.is_empty()) {
+        return false;
+    }
+    true
+}
+
+#[inline]
+pub(crate) fn is_settle_cand(st: &State, th: &str, t: &Thread) -> bool {
+    is_settle_cand_with(st, &st.pebble, th, t)
 }
 
 /// Handoffs keep owners live but do not reopen settled threads. Open children
@@ -119,19 +186,30 @@ pub fn index<'a>(st: &'a State) -> Index<'a> {
     }
     // wake subscriptions: thread waits link, work waits keep the subscriber live while the work runs, unknown kinds hold
     let mut links: FastMap<String, Vec<String>> = FastMap::default();
-    for (_, v) in st.settings_prefix("wakes.by.") {
-        if v.is_empty() { continue }
-        for id in lines(v) {
-            kbuf.clear();
-            kbuf.push_str("wake.");
-            kbuf.push_str(id);
-            let o = parse_or_null(st.settings.get(kbuf.as_str()).map_or("", String::as_str));
-            let (kind, target, by) = (gstr(&o, "kind", ""), gstr(&o, "target", ""), gstr(&o, "by", ""));
-            match kind {
-                "thread" => links.entry(target.to_string()).or_default().insert(0, by.to_string()),
-                "work" => if work.contains(target) && !by.is_empty() { live.insert(Cow::Owned(by.to_string())); },
-                "file" | "pr" => {}
-                _ => if !by.is_empty() { live.insert(Cow::Owned(by.to_string())); }
+    let mut parsed_wakes: Vec<ParsedWake<'a>> = Vec::new();
+    if st.pebble.has_any_wakes_by() {
+        for th in st.pebble.wakes_by_nonempty() {
+            let v = get_prefixed(st, "wakes.by.", th, &mut kbuf);
+            if v.is_empty() { continue }
+            for id in lines(v) {
+                kbuf.clear();
+                kbuf.push_str("wake.");
+                kbuf.push_str(id);
+                let o = parse_or_null(st.settings.get(kbuf.as_str()).map_or("", String::as_str));
+                let (kind, target, by) = (gstr(&o, "kind", ""), gstr(&o, "target", ""), gstr(&o, "by", ""));
+                match kind {
+                    "thread" => links.entry(target.to_string()).or_default().insert(0, by.to_string()),
+                    "work" => if work.contains(target) && !by.is_empty() { live.insert(Cow::Owned(by.to_string())); },
+                    "file" | "pr" => {}
+                    _ => if !by.is_empty() { live.insert(Cow::Owned(by.to_string())); }
+                }
+                parsed_wakes.push(ParsedWake {
+                    th,
+                    id,
+                    kind: kind.to_string(),
+                    target: target.to_string(),
+                    created: gnat(&o, "created", u64::MAX),
+                });
             }
         }
     }
@@ -147,7 +225,7 @@ pub fn index<'a>(st: &'a State) -> Index<'a> {
         }
         owned.insert(id);
     }
-    Index { workers: parents, owned, work, working }
+    Index { workers: parents, owned, work, working, parsed_wakes }
 }
 
 /// Auto.allow: a completed, idle, read, reported, quiet thread on the active shelf with no override settles
@@ -269,13 +347,14 @@ pub fn due(st: &State, th: &str, t: &Thread, now: u64, ix: &Index) -> bool {
 /// Auto.go: ThreadSettled for the threads that are due, plus earliest settle deadline across non-settled candidates.
 fn settles_with_due(st: &State, now: u64, ix: &Index) -> (Vec<Value>, u64) {
     let cfg = SettleCfg::from_state(st);
-    if cfg.idle == 0 && cfg.personal_window == 0 {
+    if (cfg.idle == 0 && cfg.personal_window == 0) || !st.pebble.has_any_settle_cand() {
         return (Vec::new(), u64::MAX);
     }
     let mut out = Vec::new();
     let mut next_due = u64::MAX;
     let mut kbuf = String::with_capacity(64);
-    for (th, t) in &st.threads {
+    for th in st.pebble.settle_cands() {
+        let Some(t) = st.threads.get(th) else { continue };
         let (is_due, deadline) = due_or_next_cfg(st, th, t, now, ix, &cfg, &mut kbuf);
         if is_due {
             out.push(json!({"$": "ThreadSettled", "id": th, "manual": false, "at": now}));
@@ -308,12 +387,18 @@ pub fn upgrade(st: &State, now: u64) -> Vec<Value> {
 /// Auto.changes: ThreadSettled for the threads that are due, WakeDropped for the subscriptions that ended,
 /// plus the earliest timestamp `next_due` at which any settle or wake expiry could fire if `st` does not change.
 pub fn changes_with_due(st: &State, now: u64) -> (Vec<Value>, u64) {
+    if !st.pebble.has_any_settle_cand() && !st.pebble.has_any_wakes_by() {
+        return (Vec::new(), u64::MAX);
+    }
     let ix = index(st);
     changes_with_due_indexed(st, now, &ix)
 }
 
 /// The minute tick shares one pass over busy threads, queues and work rows.
 pub(super) fn tick_with_due(st: &State, now: u64) -> (Vec<Value>, u64) {
+    if !st.pebble.has_any_settle_cand() && !st.pebble.has_any_wakes_by() {
+        return (post_for(st, now, working_ids(st, |_| {})), u64::MAX);
+    }
     let ix = index(st);
     let (mut events, due) = changes_with_due_indexed(st, now, &ix);
     events.extend(post_for(st, now, ix.working));
@@ -322,30 +407,29 @@ pub(super) fn tick_with_due(st: &State, now: u64) -> (Vec<Value>, u64) {
 
 fn changes_with_due_indexed(st: &State, now: u64, ix: &Index<'_>) -> (Vec<Value>, u64) {
     let (mut out, mut next_due) = settles_with_due(st, now, ix);
+    if ix.parsed_wakes.is_empty() {
+        return (out, next_due);
+    }
     let window = seconds(st, "settle.idle.minutes", 15);
-    let mut kbuf = String::with_capacity(64);
-    for (key, val) in st.settings_prefix("wakes.by.") {
-        if val.is_empty() { continue }
-        let th = &key[9..];
-        let blank = Thread::blank(); let t = st.threads.get(th).unwrap_or(&blank);
-        let retired = shelf_of(t) == Shelf::Settled && t.turn == Turn::Completed && !ix.owned.contains(th);
-        for id in lines(val) {
-            kbuf.clear();
-            kbuf.push_str("wake.");
-            kbuf.push_str(id);
-            let o = parse_or_null(st.settings.get(kbuf.as_str()).map_or("", String::as_str));
-            let (kind, target) = (gstr(&o, "kind", ""), gstr(&o, "target", ""));
-            let active = wake_active_kind(kind, target, &ix.work, &ix.owned);
-            let old = window > 0 && now >= gnat(&o, "created", now).saturating_add(window);
-            let drop = if retired { !active } else { expired_work(kind, ix.work.contains(target), old) };
-            if drop {
-                out.push(json!({"$": "WakeDropped", "id": id, "at": now}));
-            } else if !retired && kind == "work" && !ix.work.contains(target) && window > 0 {
-                let created = gnat(&o, "created", u64::MAX);
-                if created < u64::MAX {
-                    next_due = next_due.min(created.saturating_add(window));
-                }
-            }
+    let blank = Thread::blank();
+    let mut last_th: Option<&str> = None;
+    let mut retired = false;
+    for w in &ix.parsed_wakes {
+        if last_th != Some(w.th) {
+            let t = st.threads.get(w.th).unwrap_or(&blank);
+            retired = shelf_of(t) == Shelf::Settled && t.turn == Turn::Completed && !ix.owned.contains(w.th);
+            last_th = Some(w.th);
+        }
+        let kind = w.kind.as_str();
+        let target = w.target.as_str();
+        let active = wake_active_kind(kind, target, &ix.work, &ix.owned);
+        let created_or_now = if w.created == u64::MAX { now } else { w.created };
+        let old = window > 0 && now >= created_or_now.saturating_add(window);
+        let drop = if retired { !active } else { expired_work(kind, ix.work.contains(target), old) };
+        if drop {
+            out.push(json!({"$": "WakeDropped", "id": w.id, "at": now}));
+        } else if !retired && kind == "work" && !ix.work.contains(target) && window > 0 && w.created < u64::MAX {
+            next_due = next_due.min(w.created.saturating_add(window));
         }
     }
     (out, next_due)
@@ -535,5 +619,260 @@ mod tests {
         assert_eq!(woke(&[m("auto", "a1", 11), m("active", "a2", 11), m("seen", "dup", 11), m("manual", "a3", 9), m("manual", "a4", 10)]), vec!["auto", "manual"], "auto: yes; active: not settled; seen: already posted; manual before its settle: no; at its settle second: yes");
         assert!(woke(&[m("auto", "a1", 11), json!({"$":"ThreadSettled","id":"auto","manual":false,"at":11})]).is_empty(), "the batch settles it again: held");
         assert!(woke(&[m("ghost", "a1", 11)]).is_empty());
+    }
+
+    fn ref_changes_with_due(st: &State, now: u64) -> (Vec<Value>, u64) {
+        let ix = index(st);
+        let cfg = SettleCfg::from_state(st);
+        let mut out = Vec::new();
+        let mut next_due = u64::MAX;
+        let mut kbuf = String::with_capacity(64);
+        if cfg.idle > 0 || cfg.personal_window > 0 {
+            for (th, t) in &st.threads {
+                let (is_due, deadline) = due_or_next_cfg(st, th, t, now, &ix, &cfg, &mut kbuf);
+                if is_due {
+                    out.push(json!({"$": "ThreadSettled", "id": th, "manual": false, "at": now}));
+                } else if deadline < next_due {
+                    next_due = deadline;
+                }
+            }
+        }
+        let window = seconds(st, "settle.idle.minutes", 15);
+        for (key, val) in st.settings_prefix("wakes.by.") {
+            if val.is_empty() { continue }
+            let th = &key[9..];
+            let blank = Thread::blank();
+            let t = st.threads.get(th).unwrap_or(&blank);
+            let retired = shelf_of(t) == Shelf::Settled && t.turn == Turn::Completed && !ix.owned.contains(th);
+            for id in lines(val) {
+                kbuf.clear();
+                kbuf.push_str("wake.");
+                kbuf.push_str(id);
+                let o = parse_or_null(st.settings.get(kbuf.as_str()).map_or("", String::as_str));
+                let (kind, target) = (gstr(&o, "kind", ""), gstr(&o, "target", ""));
+                let active = wake_active_kind(kind, target, &ix.work, &ix.owned);
+                let old = window > 0 && now >= gnat(&o, "created", now).saturating_add(window);
+                let drop = if retired { !active } else { expired_work(kind, ix.work.contains(target), old) };
+                if drop {
+                    out.push(json!({"$": "WakeDropped", "id": id, "at": now}));
+                } else if !retired && kind == "work" && !ix.work.contains(target) && window > 0 {
+                    let created = gnat(&o, "created", u64::MAX);
+                    if created < u64::MAX {
+                        next_due = next_due.min(created.saturating_add(window));
+                    }
+                }
+            }
+        }
+        (out, next_due)
+    }
+
+    fn norm_events(mut evs: Vec<Value>) -> Vec<String> {
+        let mut s: Vec<String> = evs.drain(..).map(|v| v.to_string()).collect();
+        s.sort();
+        s
+    }
+
+    fn assert_settle_cands_parity(st: &State, step: &str, now: u64) {
+        let mut got_cands: Vec<String> = st.pebble.settle_cands().map(String::from).collect();
+        got_cands.sort();
+        let mut exp_cands: Vec<String> = st.threads.iter()
+            .filter(|(id, t)| is_settle_cand(st, id, t))
+            .map(|(id, _)| id.clone())
+            .collect();
+        exp_cands.sort();
+        assert_eq!(got_cands, exp_cands, "settle_cands mismatch at step: {step}");
+
+        let (got_ev, got_due) = changes_with_due(st, now);
+        let (exp_ev, exp_due) = ref_changes_with_due(st, now);
+        assert_eq!(got_due, exp_due, "next_due mismatch at step: {step}");
+        assert_eq!(norm_events(got_ev), norm_events(exp_ev), "changes events mismatch at step: {step}");
+    }
+
+    #[test]
+    fn settle_cands_and_tick_memo_parity_across_every_transition() {
+        let mut st = State::new();
+        st.lean = true;
+        let steps: &[(&str, &str)] = &[
+            ("v1", r#"{"$":"SettingSet","key":"autosettle.version","value":"1","at":1}"#),
+            ("personal_win", r#"{"$":"SettingSet","key":"settle.personal.minutes","value":"15","at":1}"#),
+            ("mk_boss", r#"{"$":"ThreadCreated","id":"boss","project":"p1","title":"Boss","at":1}"#),
+            ("mk_t1", r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"Personal","at":1}"#),
+            ("mk_run1", r#"{"$":"ThreadCreated","id":"run-1","project":"","title":"Run1","at":1}"#),
+            ("mk_mc1", r#"{"$":"ThreadCreated","id":"mailcoord-1","project":"","title":"MC1","at":1}"#),
+            ("mk_kid", r#"{"$":"ThreadCreated","id":"t100-1","project":"p1","title":"Kid","at":1}"#),
+            ("t1_run", r#"{"$":"TurnChanged","thread":"t1","state":"running","at":10}"#),
+            ("t1_user", r#"{"$":"MessagePosted","thread":"t1","msg":"m1","role":"user","text":"hi","at":10}"#),
+            ("t1_asst", r#"{"$":"MessagePosted","thread":"t1","msg":"a1","role":"assistant","text":"yo","at":11}"#),
+            ("t1_done_unread", r#"{"$":"TurnChanged","thread":"t1","state":"completed","at":12}"#),
+            ("t1_read", r#"{"$":"SettingSet","key":"autosettle.read.t1","value":"a1","at":13}"#),
+            ("t1_pending1", r#"{"$":"PendingChanged","thread":"t1","count":1,"at":14}"#),
+            ("t1_pending0", r#"{"$":"PendingChanged","thread":"t1","count":0,"at":15}"#),
+            ("t1_pin", r#"{"$":"ThreadPinned","id":"t1","pinned":true,"at":16}"#),
+            ("t1_unpin", r#"{"$":"ThreadPinned","id":"t1","pinned":false,"at":17}"#),
+            ("t1_settle", r#"{"$":"ThreadSettled","id":"t1","manual":false,"at":18}"#),
+            ("t1_unsettle", r#"{"$":"ThreadUnsettled","id":"t1","at":19}"#),
+            ("t1_woke", r#"{"$":"ThreadWoke","id":"t1","at":20}"#),
+            // Worker unread with audience transitions
+            ("run1_asst", r#"{"$":"MessagePosted","thread":"run-1","msg":"ra1","role":"assistant","text":"ok","at":21}"#),
+            ("run1_done", r#"{"$":"TurnChanged","thread":"run-1","state":"completed","at":22}"#),
+            ("run1_aud_worker", r#"{"$":"SettingSet","key":"autosettle.audience.run-1","value":"worker","at":23}"#),
+            ("run1_aud_person", r#"{"$":"SettingSet","key":"autosettle.audience.run-1","value":"person","at":24}"#),
+            ("run1_read", r#"{"$":"SettingSet","key":"autosettle.read.run-1","value":"ra1","at":25}"#),
+            // Task child with seed & direct user message
+            ("kid_task", r#"{"$":"TaskDelegated","task":"tk1","parent":"boss","child":"t100-1","depth":1,"at":30}"#),
+            ("kid_seed_msg", r#"{"$":"MessagePosted","thread":"t100-1","msg":"m100-2","role":"user","text":"seed","at":31}"#),
+            ("kid_asst", r#"{"$":"MessagePosted","thread":"t100-1","msg":"ka1","role":"assistant","text":"res","at":32}"#),
+            ("kid_done", r#"{"$":"TurnChanged","thread":"t100-1","state":"completed","at":33}"#),
+            ("kid_aud", r#"{"$":"SettingSet","key":"autosettle.audience.t100-1","value":"worker","at":34}"#),
+            ("kid_seed_override", r#"{"$":"SettingSet","key":"autosettle.seed.t100-1","value":"other","at":35}"#),
+            ("kid_seed_restore", r#"{"$":"SettingSet","key":"autosettle.seed.t100-1","value":"m100-2","at":36}"#),
+            ("kid_task_done", r#"{"$":"TaskStateSet","task":"tk1","state":"done","summary":"ok","at":37}"#),
+            ("kid_task_deliv", r#"{"$":"TaskDelivered","task":"tk1","at":38}"#),
+            // Wakes & inputs
+            ("wake_set", r#"{"$":"WakeSet","id":"w1","by":"boss","kind":"work","target":"j1","created":40,"at":40}"#),
+            ("input_launch", r#"{"$":"SettingSet","key":"launch.input.t1","value":"payload","at":41}"#),
+            ("input_fallback", r#"{"$":"SettingSet","key":"fallback.input.run-1","value":"payload","at":41}"#),
+            ("mc1_arch", r#"{"$":"ThreadArchived","id":"mailcoord-1","archived":true,"at":42}"#),
+            ("t1_merged", r#"{"$":"ThreadMerged","id":"t1","url":"u","at":43}"#),
+            ("run1_del", r#"{"$":"ThreadDeleted","id":"run-1","at":44}"#),
+            ("wake_drop", r#"{"$":"WakeDropped","id":"w1","at":45}"#),
+        ];
+        for (name, line) in steps {
+            assert!(st.apply_line(line), "failed to apply {name}: {line}");
+            assert_settle_cands_parity(&st, name, 2_000);
+            assert_settle_cands_parity(&st, name, 50);
+        }
+
+        // Verify input_prune parity
+        let pruned = super::super::turnend::input_prune(&st, 100);
+        let keys: Vec<&str> = pruned.iter().map(|e| e["key"].as_str().unwrap()).collect();
+        assert_eq!(keys, vec!["launch.input.t1", "fallback.input.run-1"]);
+
+        // Verify rebuild_pebble_index parity
+        st.rebuild_pebble_index();
+        assert_settle_cands_parity(&st, "after_rebuild", 2_000);
+
+        // Verify trim_cold_run_settings keeps settle_cands exact
+        st.apply_line(r#"{"$":"ThreadCreated","id":"run-cold","project":"","title":"Cold","at":1}"#);
+        st.apply_line(r#"{"$":"MessagePosted","thread":"run-cold","msg":"ca1","role":"assistant","text":"x","at":2}"#);
+        st.apply_line(r#"{"$":"TurnChanged","thread":"run-cold","state":"completed","at":3}"#);
+        st.apply_line(r#"{"$":"SettingSet","key":"autosettle.audience.run-cold","value":"worker","at":4}"#);
+        assert!(st.pebble.has_settle_cand("run-cold"));
+        let cold: std::collections::HashSet<String> = ["run-cold".to_string()].into_iter().collect();
+        st.trim_cold_run_settings(&cold);
+        assert_settle_cands_parity(&st, "after_trim_cold_run_settings", 2_000);
+
+        // Verify TickMemo invalidation on autosettle.quiet.*:
+        // Unread non-cand thread must NOT bump tick_rev; real settle_cand thread MUST bump tick_rev.
+        let mut core = super::super::policy::Core::new();
+        for l in [
+            r#"{"$":"SettingSet","key":"autosettle.version","value":"1","at":1}"#,
+            r#"{"$":"SettingSet","key":"settle.personal.minutes","value":"15","at":1}"#,
+            r#"{"$":"ThreadCreated","id":"unread-th","project":"p1","title":"U","at":1}"#,
+            r#"{"$":"MessagePosted","thread":"unread-th","msg":"ua1","role":"assistant","text":"x","at":2}"#,
+            r#"{"$":"TurnChanged","thread":"unread-th","state":"completed","at":3}"#,
+            r#"{"$":"ThreadCreated","id":"cand-th","project":"p1","title":"C","at":1}"#,
+            r#"{"$":"MessagePosted","thread":"cand-th","msg":"ca1","role":"assistant","text":"x","at":2}"#,
+            r#"{"$":"TurnChanged","thread":"cand-th","state":"completed","at":3}"#,
+            r#"{"$":"SettingSet","key":"autosettle.read.cand-th","value":"ca1","at":4}"#,
+        ] { core.fold_line(l); }
+        assert!(!core.st.pebble.has_settle_cand("unread-th"));
+        assert!(core.st.pebble.has_settle_cand("cand-th"));
+        assert!(core.tick(100).is_empty()); // primes TickMemo (next_due = 3 + 900 = 903)
+        let rev0 = core.st.tick_rev;
+        core.fold_line(r#"{"$":"SettingSet","key":"autosettle.quiet.unread-th","value":"500","at":500}"#);
+        assert_eq!(core.st.tick_rev, rev0, "quiet mark on unread non-cand must not bump tick_rev");
+        core.fold_line(r#"{"$":"SettingSet","key":"autosettle.quiet.cand-th","value":"500","at":500}"#);
+        assert_ne!(core.st.tick_rev, rev0, "quiet mark on settle_cand must bump tick_rev");
+        assert!(core.tick(950).is_empty(), "pushed deadline to 500 + 900 = 1400");
+        let settled = core.tick(1400);
+        assert!(settled.iter().any(|e| e["$"] == "ThreadSettled" && e["id"] == "cand-th"));
+    }
+
+    #[test]
+    #[ignore = "production-scale microbenchmark"]
+    fn bench_autosettle_tick_prod_scale() {
+        let mut st = State::new();
+        st.lean = true;
+        st.apply_line(r#"{"$":"SettingSet","key":"autosettle.version","value":"1","at":1}"#);
+        st.apply_line(r#"{"$":"SettingSet","key":"settle.idle.minutes","value":"15","at":1}"#);
+        st.apply_line(r#"{"$":"SettingSet","key":"settle.personal.minutes","value":"60","at":1}"#);
+
+        // 14,755 threads:
+        // - 4,739 run* unread Active+Completed
+        // - 5,458 mailcoord-* unread Active+Completed
+        // - 297 t* unread Active+Completed
+        // - 4,261 settled/archived/running
+        for i in 0..4739u64 {
+            let id = format!("run-{i}");
+            st.apply_line(&format!(r#"{{"$":"ThreadCreated","id":"{id}","project":"","title":"R","at":100}}"#));
+            st.apply_line(&format!(r#"{{"$":"MessagePosted","thread":"{id}","msg":"a{i}","role":"assistant","text":"ok","at":101}}"#));
+            st.apply_line(&format!(r#"{{"$":"TurnChanged","thread":"{id}","state":"completed","at":102}}"#));
+        }
+        for i in 0..5458u64 {
+            let id = format!("mailcoord-{i}");
+            st.apply_line(&format!(r#"{{"$":"ThreadCreated","id":"{id}","project":"","title":"MC","at":100}}"#));
+            st.apply_line(&format!(r#"{{"$":"MessagePosted","thread":"{id}","msg":"ma{i}","role":"assistant","text":"ok","at":101}}"#));
+            st.apply_line(&format!(r#"{{"$":"TurnChanged","thread":"{id}","state":"completed","at":102}}"#));
+        }
+        for i in 0..297u64 {
+            let id = format!("t{i}-1");
+            st.apply_line(&format!(r#"{{"$":"ThreadCreated","id":"{id}","project":"p1","title":"T","at":100}}"#));
+            st.apply_line(&format!(r#"{{"$":"MessagePosted","thread":"{id}","msg":"ta{i}","role":"assistant","text":"ok","at":101}}"#));
+            st.apply_line(&format!(r#"{{"$":"TurnChanged","thread":"{id}","state":"completed","at":102}}"#));
+        }
+        for i in 0..4261u64 {
+            let id = format!("ts-{i}");
+            st.apply_line(&format!(r#"{{"$":"ThreadCreated","id":"{id}","project":"p1","title":"S","at":100}}"#));
+            st.apply_line(&format!(r#"{{"$":"ThreadSettled","id":"{id}","manual":false,"at":200}}"#));
+        }
+        // 813 delivered terminal tasks
+        for i in 0..813u64 {
+            let tid = format!("tk-{i}");
+            st.apply_line(&format!(r#"{{"$":"TaskDelegated","task":"{tid}","parent":"ts-0","child":"ts-{}","depth":1,"at":100}}"#, (i % 1000) + 1));
+            st.apply_line(&format!(r#"{{"$":"TaskStateSet","task":"{tid}","state":"done","summary":"ok","at":101}}"#));
+            st.apply_line(&format!(r#"{{"$":"TaskDelivered","task":"{tid}","at":102}}"#));
+        }
+        // 1 active wake
+        st.apply_line(r#"{"$":"WakeSet","id":"w-live","by":"t0-1","kind":"file","target":"a.rs","created":100,"at":100}"#);
+        // Pad settings to ~289,350 realistic keys
+        let pad_needed = 289_350usize.saturating_sub(st.settings.len());
+        for i in 0..pad_needed {
+            st.settings.insert(format!("autosettle.quiet.pad-{i:06}"), "100".into());
+        }
+        st.rebuild_pebble_index();
+        assert_eq!(st.threads.len(), 14_755);
+        assert!(st.settings.len() >= 289_350);
+        assert_eq!(st.tasks.len(), 813);
+        assert_eq!(st.pebble.settle_cands().count(), 0);
+
+        let now = 50_000;
+        let iters = 30;
+        let t0 = std::time::Instant::now();
+        let mut ref_due_sum = 0u64;
+        for _ in 0..iters {
+            let (ev, due) = ref_changes_with_due(&st, now);
+            let pr: Vec<&String> = st.settings_prefix("launch.input.").chain(st.settings_prefix("fallback.input.")).map(|(k, _)| k).collect();
+            ref_due_sum = ref_due_sum.wrapping_add(due).wrapping_add(ev.len() as u64).wrapping_add(pr.len() as u64);
+        }
+        let d_ref = t0.elapsed();
+
+        let t1 = std::time::Instant::now();
+        let mut opt_due_sum = 0u64;
+        for _ in 0..iters {
+            let (ev, due) = tick_with_due(&st, now);
+            let pr = super::super::turnend::input_prune(&st, now);
+            opt_due_sum = opt_due_sum.wrapping_add(due).wrapping_add(ev.len() as u64).wrapping_add(pr.len() as u64);
+        }
+        let d_opt = t1.elapsed();
+        assert_eq!(ref_due_sum, opt_due_sum);
+
+        eprintln!(
+            "BENCH autosettle tick_with_due + input_prune (14755 threads, {} settings, 813 tasks, 1 wake): ref={:.2}ms/op opt={:.3}ms/op speedup={:.1}x",
+            st.settings.len(),
+            d_ref.as_secs_f64() * 1e3 / iters as f64,
+            d_opt.as_secs_f64() * 1e3 / iters as f64,
+            d_ref.as_secs_f64() / d_opt.as_secs_f64().max(1e-9),
+        );
     }
 }

@@ -2,6 +2,7 @@
 //! (newest first), the ids seen, and each bot's marks. Orderings and counts the requests need (slice 2) are computed from these on demand.
 use super::{head, Conv, Hdr};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 /// ML.Mark: one bot's state on a conversation
 #[derive(Clone, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
@@ -31,6 +32,8 @@ pub struct Box {
     #[serde(skip)] bound_mails: HashSet<String>,
     /// bot -> sorted ascending `(at, thread)` for O(recent) `run_capped` checks without scanning 10k+ runs.
     #[serde(skip)] recent_runs_by_bot: HashMap<String, Vec<(u64, String)>>,
+    /// Shared O(1) set of keys in `runs` where `!is_mail_run_id(tid)` for zero-clone `visibility_for`.
+    #[serde(skip)] non_mail_id_runs: Arc<HashSet<String>>,
 }
 
 fn parts_add(mut xs: Vec<String>, k: &str) -> Vec<String> { if !xs.iter().any(|x| x == k) { xs.insert(0, k.to_string()) } xs }
@@ -104,7 +107,11 @@ impl Box {
         self.bound_mails.clear();
         self.bound_mails.reserve(self.runs.len());
         self.recent_runs_by_bot.clear();
-        for r in self.runs.values() {
+        let mut non_mail = HashSet::new();
+        for (tid, r) in &self.runs {
+            if !crate::state::is_mail_run_id(tid) {
+                non_mail.insert(tid.clone());
+            }
             if !r.mail.is_empty() {
                 self.bound_mails.insert(r.mail.clone());
             }
@@ -113,7 +120,22 @@ impl Box {
         for v in self.recent_runs_by_bot.values_mut() {
             v.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
         }
+        self.non_mail_id_runs = Arc::new(non_mail);
         self.indexes_ready = true;
+    }
+    /// O(1) shared snapshot of all keys in `self.runs` where `!is_mail_run_id(tid)`.
+    pub fn non_mail_id_runs(&self) -> Arc<HashSet<String>> {
+        if self.indexes_ready || self.runs.is_empty() {
+            Arc::clone(&self.non_mail_id_runs)
+        } else {
+            Arc::new(
+                self.runs
+                    .keys()
+                    .filter(|tid| !crate::state::is_mail_run_id(tid))
+                    .cloned()
+                    .collect(),
+            )
+        }
     }
     /// O(1) check for whether any run is already bound to `mail_id` (avoids O(all runs) linear scan).
     pub fn has_run_for_mail(&self, mail_id: &str) -> bool {
@@ -171,6 +193,9 @@ impl Box {
             }
             if !mail.is_empty() {
                 self.bound_mails.insert(mail.into());
+            }
+            if !crate::state::is_mail_run_id(thread) && !self.non_mail_id_runs.contains(thread) {
+                Arc::make_mut(&mut self.non_mail_id_runs).insert(thread.into());
             }
             let v = self.recent_runs_by_bot.entry(bot.into()).or_default();
             if v.last().map_or(true, |(last_at, _)| at >= *last_at) {

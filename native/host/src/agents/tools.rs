@@ -285,28 +285,13 @@ impl Agents {
             Vis::NoMailroom
         };
         // Read before the model: the two locks are never held together.
-        // Invert the snapshot when `settled` is false: collect only the small active/non-resting set
-        // (~hundreds) instead of cloning ~14,000 settled/archived IDs.
+        // Invert the snapshot when `settled` is false: collect only the small active/non-resting
+        // project set (~hundreds) via `World::active_ids_for_page` instead of scanning 14k+ threads.
         let (has_resting, active_ids): (bool, std::collections::HashSet<String>) = if want_settled {
             (false, Default::default())
         } else {
             let w = self.world().await;
-            let mut any_resting = false;
-            let mut active = std::collections::HashSet::new();
-            for (id, t) in &w.threads {
-                if !project.map_or(true, |p| t.project == p) {
-                    continue;
-                }
-                if (!t.settled && !t.archived)
-                    || w.bg_nonempty.contains_key(id.as_str())
-                    || w.watch_nonempty.contains_key(id.as_str())
-                {
-                    active.insert(id.clone());
-                } else {
-                    any_resting = true;
-                }
-            }
-            (any_resting, active)
+            w.active_ids_for_page(project, |id| caller.is_empty() && crate::state::is_mail_run_id(id))
         };
         let (total, hidden, rows) = loop {
             let mut private_check: Vec<String> = Vec::new();

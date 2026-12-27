@@ -16,6 +16,8 @@ pub type Origin = (String, String, String);
 pub struct VisibilityFilter {
     /// Mail run IDs explicitly visible to `caller` (e.g. live runs of `caller`'s own bot).
     pub allow_runs: std::collections::HashSet<String>,
+    /// Shared read-only set of non-`is_mail_run_id` keys in `mail.runs` (overridden by `allow_runs`).
+    pub deny_shared: Option<Arc<std::collections::HashSet<String>>>,
     /// Non-`is_mail_run_id` threads explicitly hidden from `caller` (e.g. private back-office or custom-named runs).
     pub deny_extra: std::collections::HashSet<String>,
 }
@@ -29,6 +31,11 @@ impl VisibilityFilter {
         if !self.deny_extra.is_empty() && self.deny_extra.contains(id) {
             return false;
         }
+        if let Some(ref shared) = self.deny_shared {
+            if !shared.is_empty() && shared.contains(id) {
+                return false;
+            }
+        }
         !crate::state::is_mail_run_id(id)
     }
 
@@ -37,6 +44,7 @@ impl VisibilityFilter {
         id.starts_with("mailcoord-")
             && !self.allow_runs.contains(id)
             && !self.deny_extra.contains(id)
+            && !self.deny_shared.as_ref().is_some_and(|s| s.contains(id))
     }
 }
 
