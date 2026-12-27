@@ -81,6 +81,8 @@ pub struct Hub {
     pub home_move: crate::net::homemove::MoveRuntime,
     me: std::sync::OnceLock<std::sync::Weak<Hub>>,
     outboxes: std::sync::Mutex<std::collections::HashMap<u64, Slot>>, outbox_max: std::sync::atomic::AtomicUsize, signal_seq: AtomicU64,
+    /// What a window that shows a room hears while bots are woken (wire/gather.rs).
+    pub news: crate::wire::gather::News,
     /// How long a write to the log takes lately, its disk sync included, in µs (a moving mean of the last few; 0 before the first): `write_us`.
     write_us: AtomicU64,
     /// Where the messages with a client id were posted (data/posted.rs).
@@ -345,7 +347,7 @@ impl Hub {
         }
         let hub = Arc::new(Hub { found, cfg, auth, epoch, presenter, ask_index: Default::default(), store: store.clone(), commits: ctx, model: RwLock::new(model), gen: AtomicU64::new(1), changed: tx, frames: ftx, native_key: { let mut b = [0u8; 16]; let _ = crate::plat::fs::random(&mut b); hex::encode(b) },
             write_us: AtomicU64::new(0), posted: crate::data::posted::Posted::new(store.len()), #[cfg(test)] fail_writes: Default::default(),
-            paras: Default::default(),
+            paras: Default::default(), news: Default::default(),
             quiet: Default::default(), agents: Default::default(), rpc: Default::default(), mirrors: Default::default(), http: Default::default(), observers: Default::default(), transforms: Default::default(), far: Default::default(), far_router: Default::default(), far_mcp: Default::default(), mirror_feed: Default::default(), mirror_gate: Default::default(), rebuild_run: Default::default(), rebuild_again: Default::default(), pairing: Default::default(), auth_route: Default::default(), outbox_max: std::sync::atomic::AtomicUsize::new(OUTBOX_MAX), signal_seq: AtomicU64::new(store.len() as u64), id_alloc: AtomicU64::new(0), view_bump: AtomicU64::new(0), need_resync: Default::default(), tailnet: Default::default(), extra_info: Default::default(), info_gen: AtomicU64::new(0), enrich_info_gen: AtomicU64::new(0), info_cache: Default::default(), enrich_info_cache: Default::default(), setting_cache: Default::default(), returns_memo: Default::default(), claude_stream_allowance: Default::default(), live: Default::default(), incoming: Default::default(), window_bin: Default::default(), accounts: Default::default(), usage_history: Default::default(), voice_service: Default::default(), desks: crate::settings::alerts::Desks::new(), home_move: Default::default(), me: Default::default(), outboxes: Default::default(), reviews: Default::default() });
         let _ = hub.me.set(Arc::downgrade(&hub)); crate::data::posted::Posted::open(&hub);
         // housekeeping that cannot be written (a full disk) must not stop a hub that can still serve what it has
@@ -728,7 +730,7 @@ impl Hub {
                     }
                     hub.quiet.committed(&all);
                     { prof!("commit.observers"); let obs: Vec<Arc<dyn Observer>> = read_or_recover(&hub.observers).clone(); for o in obs { let first = (first_idx + 1) as u32; let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| o.committed(&hub, &all, first))); } }
-                    let affects_signal = all.iter().any(signal_affects);
+                    let affects_signal = all.iter().any(signal_affects); let posts = crate::wire::gather::posts(&all);
                     // after a presenter restart the whole log (this batch included) is folded instead of the batch
                     if hub.need_resync.swap(false, Relaxed) { if let Err(e) = hub.fold_log().await { eprintln!("presenter resync failed: {e:#}"); hub.need_resync.store(true, Relaxed); } }
                     else if !hub.presenter.absent() {
@@ -739,7 +741,7 @@ impl Hub {
                         frame.insert("now".into(), Value::from(now_ms()));
                         let _ = hub.presenter.fold(&Value::Object(frame)).await;
                     }
-                    let n = hub.store.len() as u64; if affects_signal { hub.signal_seq.store(n, Relaxed); } let _ = hub.changed.send(n);
+                    let n = hub.store.len() as u64; if affects_signal { hub.signal_seq.store(n, Relaxed); } if posts { hub.news.post(n) } let _ = hub.changed.send(n);
                     let mut upto = first_idx;
                     for (count, done) in waiters { upto += count; let _ = done.send(Ok(upto as u64)); }
                 }

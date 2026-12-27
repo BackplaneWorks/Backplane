@@ -40,9 +40,9 @@ impl Waking {
     fn busy(&self, thread: &str) -> bool { self.lines.lock().unwrap().get(thread).is_some_and(|l| l.iter().any(open)) }
 }
 
-/// `f`, whose place is given back when it is over or has taken `PLACE_FOR`
-async fn placed(places: Arc<Semaphore>, f: impl Future<Output = ()>) {
-    let place = places.acquire_owned().await;
+/// `f`, whose place is given back when it is over or has taken `PLACE_FOR`. Until then the windows are told less often (wire/gather.rs).
+async fn placed(hub: &Hub, places: Arc<Semaphore>, f: impl Future<Output = ()>) {
+    let place = (places.acquire_owned().await, hub.news.underway());
     tokio::pin!(f);
     if timeout(PLACE_FOR, &mut f).await.is_err() { drop(place); f.await }
 }
@@ -50,7 +50,7 @@ async fn placed(places: Arc<Semaphore>, f: impl Future<Output = ()>) {
 async fn wake_one(hub: Arc<Hub>, inbox: Arc<dyn Inbox>, places: Arc<Semaphore>, w: Wake, from: String, hop: u64, now: u64) {
     let Wake { bot, thread, msg, text, turn: Turn { before, _end } } = w;
     let _ = timeout(TURN_FOR, async { for mut e in before { while e.changed().await.is_ok() {} } }).await;
-    placed(places, async {
+    placed(&hub, places, async {
         if hub.commit(&json!({"$":"BotWoke","bot":bot,"hop":hop,"at":now})).await.is_err() { return }
         let o = super::mail::classify(&from, &msg, false, &text);
         let _ = inbox.deliver(&thread, &msg, &text, Some((o.from, o.kind, o.r#ref))).await;

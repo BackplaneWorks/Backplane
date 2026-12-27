@@ -23,7 +23,7 @@ enum Kind {
     Side,
     /// Writes the project's files or its repository.
     Write,
-    /// A post to a room: answered when every member has been woken, one after the other. Only what is about rooms and bots waits for it (`of_rooms`).
+    /// A post to a room: answered when every member has been woken, several at a time. Only what is about rooms and bots waits for it (`of_rooms`).
     Post,
 }
 use Kind::*;

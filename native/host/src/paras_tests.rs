@@ -165,12 +165,14 @@ impl Desk {
     async fn frame(&mut self, ms: u64) -> Option<Value> {
         loop { match tokio::time::timeout(Duration::from_millis(ms), self.ws.next()).await { Err(_) => return None, Ok(Some(Ok(Message::Binary(b)))) => return crate::cbor::decode(&b).ok(), Ok(Some(Ok(_))) => {} x => panic!("{x:?}") } }
     }
-    async fn ask(&mut self, m: &str, thread: &str) {
+    async fn ask(&mut self, m: &str, thread: &str) { self.see(m, "thread", thread).await; }
+    /// The answer's revision.
+    async fn see(&mut self, m: &str, kind: &str, thread: &str) -> u64 {
         self.id += 1;
-        let mut p = json!({"version":1,"hub":"h","generation":self.greeting["generation"],"epoch":self.greeting["epoch"],"requestRevision":self.id - (1 << 47),"viewId":self.view,"target":{"kind":"thread","id":thread},"session":{"sel":thread}});
+        let mut p = json!({"version":1,"hub":"h","generation":self.greeting["generation"],"epoch":self.greeting["epoch"],"requestRevision":self.id - (1 << 47),"viewId":self.view,"target":{"kind":kind,"id":thread},"session":{"sel":thread}});
         if self.asks { p["paragraphs"] = json!(1) }
         self.ws.send(Message::Binary(crate::cbor::encode(&json!({"id":self.id,"m":m,"p":p})).into())).await.unwrap();
-        loop { let f = self.frame(5000).await.expect("a reply"); if f["t"] == "reply" && f["id"] == self.id { assert_eq!(f["ok"], true, "{f}"); self.view = f["result"]["viewId"].as_str().unwrap().into(); self.shown = f["result"]["shown"]["paras"].clone(); return } }
+        loop { let f = self.frame(5000).await.expect("a reply"); if f["t"] == "reply" && f["id"] == self.id { assert_eq!(f["ok"], true, "{f}"); self.view = f["result"]["viewId"].as_str().unwrap().into(); self.shown = f["result"]["shown"]["paras"].clone(); let r = &f["result"]["viewRevision"]; return r.as_u64().or(r.as_str().and_then(|r| r.parse().ok())).expect("a revision") } }
     }
     /// As the desktop: asks again on every notice, until none comes for a while.
     async fn follow(&mut self, thread: &str) { while let Some(f) = self.frame(400).await { if f["t"] == "view.changed" { self.notices += 1; self.ask("view.update", thread).await } } }
@@ -216,4 +218,23 @@ async fn a_stop_ends_them_with_the_message_it_posts() {
     hub.live_end("t").await.unwrap();
     hub.commit_many(&[json!({"$":"MessagePosted","thread":"t","msg":"live:t:1:stopped","role":"assistant","text":"One.\n\nTwo is not wri","at":3}), json!({"$":"TurnChanged","thread":"t","state":"interrupted","at":3})]).await.unwrap();
     d.follow("t").await; assert!(d.shown.is_null()); assert!(hub.paras.held().is_empty());
+}
+/// Many bots woken in a row give a window that shows a room few words (wire/gather.rs), and the last picture has all of it. A thread's news come as ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_room_hears_little_of_the_waking_and_all_of_it_in_the_end() {
+    let (hub, port) = up("gather").await;
+    hub.commit(&json!({"$":"RoomSet","id":"r","name":"R","members":"","ephemeral":false,"closed":false,"at":3})).await.unwrap();
+    let mut d = Desk::open(port, "t", false).await; d.see("view.open", "room", "r").await;
+    while let Some(f) = d.frame(400).await { if f["t"] == "view.changed" { d.see("view.update", "room", "r").await; } } // what the start itself changed
+    let waking = hub.news.underway(); let (h, start) = (hub.hub.clone(), std::time::Instant::now());
+    let logged = tokio::spawn(async move {
+        for i in 0..150 { h.commit(&json!({"$":"BotWoke","bot":format!("b{i}"),"hop":0,"at":4})).await.unwrap(); tokio::time::sleep(Duration::from_millis(10)).await; }
+        drop(waking); h.revision().await
+    });
+    let (mut words, mut seen, mut took) = (0u32, 0, Duration::ZERO);
+    while let Some(f) = d.frame(2000).await { if f["t"] == "view.changed" { words += 1; took = start.elapsed(); seen = d.see("view.update", "room", "r").await; } }
+    let last = logged.await.unwrap();
+    assert!(seen >= last, "the window's last picture is of {seen}, the waking ended at {last}");
+    // measured against the time to the last word, so a slow computer may take as long as it likes; one more for the last, which may come 50 ms after all are awake
+    let most = (took.as_millis() / wire::gather::GATHER.as_millis()) as u32 + 1; assert!(words >= 1 && words <= most, "{words} words in {took:?}, at most {most}");
 }
