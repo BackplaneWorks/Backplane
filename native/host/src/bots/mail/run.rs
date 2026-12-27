@@ -172,6 +172,9 @@ impl Bots {
         self.facts_from_extra(input, report, &[], now).await
     }
     pub(crate) async fn facts_from_extra(&self, input: FactsInput, report: &[String], extra: &[String], now: u64) -> Facts {
+        self.facts_from_extra_preload(input, report, extra, &[], now).await
+    }
+    pub(crate) async fn facts_from_extra_preload(&self, input: FactsInput, report: &[String], extra: &[String], preload_keys: &[String], now: u64) -> Facts {
         let th = input.th;
         let viewed = self.hub.viewed_threads(now);
         let mut keys: Vec<String> = vec!["notify.needs".into(), "notify.settled".into()];
@@ -185,6 +188,31 @@ impl Bots {
         }
         let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
         let set: std::collections::HashMap<String, String> = self.hub.settings_batch(&[], &key_refs).await.into_iter().collect();
+        // Preload routing settings from the CoW `input.settings` DiskMap completely OFF `bots.world`
+        // so `Ctx::setting` hits `self.f.preloaded` in RAM (preserving exact absent -> default `d` semantics)
+        // with zero disk `pread`s while holding `bots.world`.
+        let mut preloaded: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
+        let mut preload_from_disk = |k: &str| {
+            if !set.contains_key(k) && !preloaded.contains_key(k) {
+                preloaded.insert(k.to_string(), input.settings.get(k).map(|v| v.into_owned()));
+            }
+        };
+        for k in ["mail.on", "text.provider", "text.model", "uber.bot", "notify.all"] {
+            preload_from_disk(k);
+        }
+        for bot in input.bot_names.keys() {
+            preload_from_disk(&format!("run.provider.{bot}"));
+            preload_from_disk(&format!("run.model.{bot}"));
+        }
+        for rt in &input.live_run_threads {
+            preload_from_disk(&format!("run.pending.{rt}"));
+            preload_from_disk(&format!("run.bound.{rt}"));
+            preload_from_disk(&format!("run.escalated.{rt}"));
+            preload_from_disk(&format!("run.forwarded.{rt}"));
+        }
+        for k in preload_keys {
+            preload_from_disk(k);
+        }
         let (threads, roots, th_snap, report_snaps, live_report, mut running_or_failed) = {
             let m = self.hub.model().await;
             let cap = input.bot_threads.len() + input.live_run_threads.len() + report.len() + extra.len() + 16;
@@ -388,7 +416,7 @@ impl Bots {
                 }
             }
         }
-        Facts { names, threads, roots, recent, set, last, status, parents, viewed, last_output, running_or_failed: Some(running_or_failed), board_by_bot: Some(board_by_bot), triage_audit, triage_queues: None }
+        Facts { names, threads, roots, recent, set, preloaded, last, status, parents, viewed, last_output, running_or_failed: Some(running_or_failed), board_by_bot: Some(board_by_bot), triage_audit, triage_queues: None }
     }
     /// Decide on the world as it is, commit the step, let the world go
     pub(crate) async fn decide(self: &Arc<Self>, report: &[String], f: impl FnOnce(&mut Ctx) -> Step) -> Vec<RouteOut> { self.decide_with(report, |c| ((), f(c))).await.1 }
@@ -405,9 +433,12 @@ impl Bots {
         self.decide_acc_at_extra_with(report, extra, accounts, now, None, f).await
     }
     async fn decide_acc_at_extra_with<T>(self: &Arc<Self>, report: &[String], extra: &[String], accounts: bool, now: u64, triage_queues: Option<Vec<(String, String)>>, f: impl FnOnce(&mut Ctx) -> (T, Step)) -> (T, Vec<RouteOut>) {
+        self.decide_acc_at_extra_preload(report, extra, &[], accounts, now, triage_queues, f).await
+    }
+    async fn decide_acc_at_extra_preload<T>(self: &Arc<Self>, report: &[String], extra: &[String], preload_keys: &[String], accounts: bool, now: u64, triage_queues: Option<Vec<(String, String)>>, f: impl FnOnce(&mut Ctx) -> (T, Step)) -> (T, Vec<RouteOut>) {
         let _tx = self.tx_lock().await;
         let input = { let w = self.world_read().await; FactsInput::from_world(&w) };
-        let mut facts = self.facts_from_extra(input, report, extra, now).await;
+        let mut facts = self.facts_from_extra_preload(input, report, extra, preload_keys, now).await;
         facts.triage_queues = triage_queues;
         let (t, mut st, deferred_briefs) = {
             let w = self.world_read().await;
@@ -474,7 +505,22 @@ impl Bots {
             })
             .into_iter().collect();
         let extra: Vec<String> = body.mail.from.strip_prefix("thread:").map(str::to_string).into_iter().collect();
-        let outs = self.decide_extra(&report, &extra, |c| c.route(&body)).await; self.perform(outs).await;
+        let mut preload_keys: Vec<String> = Vec::with_capacity(8);
+        preload_keys.push(format!("owner.mail.id.{}", body.mail.id));
+        if let Some(bot) = body.mail.to.strip_prefix("bot:") {
+            preload_keys.push(Ctx::hold_key(bot, &body.mail.conv));
+            preload_keys.push(Ctx::queue_key(bot, &body.mail.conv));
+            preload_keys.push(Ctx::triage_key(bot, &body.mail.id));
+        } else if body.mail.to.starts_with("room:") {
+            for part in &body.conv.parts {
+                if let Some(bot) = part.strip_prefix("bot:") {
+                    preload_keys.push(Ctx::hold_key(bot, &body.mail.conv));
+                    preload_keys.push(Ctx::queue_key(bot, &body.mail.conv));
+                    preload_keys.push(Ctx::triage_key(bot, &body.mail.id));
+                }
+            }
+        }
+        let outs = self.decide_acc_at_extra_preload(&report, &extra, &preload_keys, true, now_s(), None, |c| ((), c.route(&body))).await.1; self.perform(outs).await;
         self.done_tick().await; // what needs the person goes now, with facts of its own for every card that goes with it
         self.arm_done_timer().await;
     }
@@ -586,7 +632,12 @@ impl Bots {
     /// its answer: answering again changes nothing once answered) is answered now; with the carry on a queue with nothing live goes on (Run.queue.recover).
     pub async fn run_recover(self: &Arc<Self>, cut: &[String]) {
         if crate::copy::on() || crate::guard::safe() { return }
-        let runs: Vec<_> = { let w = self.world_read().await; let on = w.setting("mail.on", "off") == "on" || !w.uber_bot().is_empty(); if !on { return } w.mail.runs.values().cloned().collect() };
+        let (settings, ub_empty, runs) = {
+            let w = self.world_read().await;
+            (w.settings.clone(), w.uber_bot().is_empty(), w.mail.runs.values().cloned().collect::<Vec<_>>())
+        };
+        let on = settings.get("mail.on").as_deref() == Some("on") || !ub_empty;
+        if !on { return }
         let carry = self.hub.setting("restart.continue").await.map_or(true, |v| v != "off");
         let report: Vec<String> = cut.to_vec();
         let extra: Vec<String> = runs.iter().map(|r| r.thread.clone()).collect();
@@ -604,7 +655,8 @@ impl Bots {
     }
     /// RunJob.read: the bound input's exact body, else the conversation's last 20 (newest first); then Run.start
     async fn run_start(self: &Arc<Self>, th: String, conv: String, head: String) {
-        let bound = self.world_read().await.setting(&format!("run.bound.{th}"), "");
+        let settings = { self.world_read().await.settings.clone() };
+        let bound = settings.get(&format!("run.bound.{th}")).map(|v| v.into_owned()).unwrap_or_default();
         let home = self.hub.cfg.home.clone(); let (c2, b2) = (conv.clone(), bound.clone());
         let read = tokio::task::spawn_blocking(move || {
             let p = store::path(&home, &c2); if !p.exists() { return Err(format!("missing {}", p.display())) }
@@ -621,7 +673,11 @@ impl Bots {
     }
     /// Run.start.on (Run.ready): the first turn of a live run still waiting for its brief
     async fn run_ready(self: &Arc<Self>, th: String, head: String, bs: Vec<Body>) {
-        let (ready, now, seq) = { let w = self.world_read().await; (w.mail.run_of(&th).map_or(false, |r| r.live) && w.setting(&format!("run.pending.{th}"), "") == "on", now_s(), self.hub.store.len() as u64) };
+        let (live, settings, now, seq) = {
+            let w = self.world_read().await;
+            (w.mail.run_of(&th).map_or(false, |r| r.live), w.settings.clone(), now_s(), self.hub.store.len() as u64)
+        };
+        let ready = live && settings.get(&format!("run.pending.{th}")).as_deref() == Some("on");
         if !ready { return }
         // Run.pending.text: what reached the run while it waited for its brief, newest first
         let pending: String = self.hub.page(&th, 0, 32).await.map(|p| p.rows.iter().filter(|r| r.kind == "msg" && r.thread == th).map(|r| format!("{}\n", super::route::take_chars(&r.text, 2000))).collect()).unwrap_or_default();

@@ -199,18 +199,63 @@ impl Agents {
     async fn same_project(&self, a: &str, b: &str) -> bool { if crate::net::far::is(a) { return true } /* a thread of another of the owner's machines (net/rpc.rs vouched for the link) */ if let Some(m) = self.mailroom() { if let Some(v) = m.reach(a, b).await { return v } } let w = self.world().await; match (w.threads.get(a), w.threads.get(b)) { (Some(x), Some(y)) => !y.deleted && x.project == y.project, _ => false } }
 
     /// Mcp.phase: approval > input > by the turn (tasks and owned work are not ported).
+    /// Uses in-memory `bg_nonempty`/`watch_nonempty` secondary indexes — zero DiskMap I/O under `agents.world`.
     async fn phase(&self, th: &str, turn: &str, pending: u64) -> &'static str {
-        let w = self.world().await; let on = |k: &str| w.asks.values().any(|a| a.thread == th && a.kind == k); let busy = w.work(th).0;
-        if pending > 0 || on("approval") { "approval" } else if on("input") || on("plan") || on("browser") { "input" }
-        else { match turn { "running" => "working", "failed" => "failed", _ if busy > 0 => "monitoring", "completed" => "complete", "interrupted" => "stopped", _ => "idle" } }
+        let (has_approval, has_input, bg_raw, watch_raw) = {
+            let w = self.world().await;
+            let mut app = false;
+            let mut inp = false;
+            for a in w.asks.values() {
+                if a.thread == th {
+                    if a.kind == "approval" { app = true; }
+                    else if matches!(a.kind.as_str(), "input" | "plan" | "browser") { inp = true; }
+                }
+            }
+            (app, inp, w.bg_nonempty.get(th).cloned(), w.watch_nonempty.get(th).cloned())
+        };
+        if pending > 0 || has_approval { return "approval" }
+        if has_input { return "input" }
+        let busy = bg_raw.as_deref().map_or(0, |s| super::bg::lines(s).len())
+            + watch_raw.as_deref().map_or(0, |s| super::bg::lines(s).into_iter().filter(|l| super::bg::doing(l).strip_prefix(super::bg::ENDED).map_or(true, |x| x == "unknown")).count());
+        match turn { "running" => "working", "failed" => "failed", _ if busy > 0 => "monitoring", "completed" => "complete", "interrupted" => "stopped", _ => "idle" }
     }
-    /// Mcp.thread_json.w (without `parent`: the JS binary the fixtures come from does not write it)
+    /// Mcp.thread_json.w (without `parent`: the JS binary the fixtures come from does not write it).
+    /// Snapshots all in-memory fields in ONE `agents.world` lock acquisition (zero DiskMap I/O under lock).
     pub(super) async fn thread_json(&self, id: &str) -> Option<Value> {
         let m = self.hub.model().await; let t = m.threads.get(id)?.clone(); drop(m);
-        let phase = self.phase(id, &t.turn, t.pending).await;
-        let parent = { let w = self.world().await; let p = w.tree_raw(id); // Tree.raw: a link to a live thread of the same project, never to itself
-            if !p.is_empty() && p != id && w.threads.get(&p).map_or(false, |x| !x.deleted && x.project == t.project) && w.threads.get(id).map_or(false, |x| !x.deleted) { p } else { String::new() } };
-        let (busy, titles, model) = { let w = self.world().await; let (b, ti) = w.work(id); (b, ti, w.threads.get(id).map_or(t.model.clone(), |x| x.model.clone())) }; // the model as the agents run it: a model picked alone is a ModesSet, which the hub's model does not fold
+        let (has_approval, has_input, bg_raw, watch_raw, parent, model) = {
+            let w = self.world().await;
+            let mut app = false;
+            let mut inp = false;
+            for a in w.asks.values() {
+                if a.thread == id {
+                    if a.kind == "approval" { app = true; }
+                    else if matches!(a.kind.as_str(), "input" | "plan" | "browser") { inp = true; }
+                }
+            }
+            let bg_raw = w.bg_nonempty.get(id).cloned();
+            let watch_raw = w.watch_nonempty.get(id).cloned();
+            let wt = w.threads.get(id);
+            let parent = if wt.is_some_and(|x| !x.deleted) {
+                let p_ref = w.parent_overrides.get(id).or_else(|| w.parents.get(id));
+                match p_ref {
+                    Some(p) if !p.is_empty() && p != id && w.threads.get(p).is_some_and(|x| !x.deleted && x.project == t.project) => p.clone(),
+                    _ => String::new(),
+                }
+            } else {
+                String::new()
+            };
+            let model = wt.map_or(t.model.clone(), |x| x.model.clone());
+            (app, inp, bg_raw, watch_raw, parent, model)
+        };
+        let work_rows: Vec<String> = bg_raw.as_deref().map(super::bg::lines).into_iter().flatten()
+            .chain(watch_raw.as_deref().map(super::bg::lines).into_iter().flatten().filter(|l| super::bg::doing(l).strip_prefix(super::bg::ENDED).map_or(true, |x| x == "unknown")))
+            .collect();
+        let busy = work_rows.len();
+        let titles: Vec<String> = work_rows.iter().map(|l| super::bg::work_title(l)).collect();
+        let phase = if t.pending > 0 || has_approval { "approval" }
+            else if has_input { "input" }
+            else { match t.turn.as_str() { "running" => "working", "failed" => "failed", _ if busy > 0 => "monitoring", "completed" => "complete", "interrupted" => "stopped", _ => "idle" } };
         Some(json!({"id":id,"project":t.project,"title":t.title,"provider":t.provider,"model":model,"turn":t.turn,"activity":t.activity,"parent":parent,"phase":phase,"waiting":busy,"work":titles}))
     }
 

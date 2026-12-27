@@ -3574,7 +3574,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
               prof!("present.unified.hydrate");
               if use_lazy {
                   let cm = env.cached_merged.unwrap();
-                  let (r, d) = cm.hydrate_lazy(st, far);
+                  let (r, d) = cm.hydrate_lazy_all(st, far);
                   owned_rows = r;
                   lazy_deferred = Some((cm, d));
               } else {
@@ -3623,8 +3623,9 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
           let ppage_key = text(&session["drafts"], "@ppage");
           let page_req = (!ppage_key.is_empty()).then_some((ppage_key, open.contains("page-done")));
           let (sections_val, jump_val, groups_to_val, built_chats, built_page) = if let Some((cm, ref def)) = lazy_deferred {
-              super::sections::build_and_jump_cached_with_page_lazy(
+              super::sections::build_and_jump_cached_with_page_lazy_far(
                   st,
+                  far,
                   &mut owned_rows,
                   super::sections::LazySource { cm, deferred: def },
                   &bub,

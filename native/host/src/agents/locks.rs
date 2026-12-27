@@ -62,9 +62,13 @@ pub type Renewed = std::sync::Mutex<std::collections::HashMap<String, (String, u
 pub(super) struct LockTell { pub thread: String, pub name: String, pub say: String }
 
 impl Agents {
-    pub(super) async fn lock_get(&self, name: &str) -> Lock { let w = self.world().await; Lock::read(&w.setting(&format!("lock.{name}"))) }
-    pub(super) async fn lock_names(&self) -> Vec<String> { let w = self.world().await; bg::lines(&w.setting("locks.names")) }
-    async fn lease_at(&self, now: u64) -> u64 { let w = self.world().await; let m: u64 = w.setting("locks.lease.minutes").parse().unwrap_or(0); now + if m == 0 { 20 } else { m } * 60 }
+    async fn world_setting(&self, k: &str) -> String {
+        let st = { self.world().await.st.clone() };
+        st.get(k).map(|v| v.into_owned()).unwrap_or_default()
+    }
+    pub(super) async fn lock_get(&self, name: &str) -> Lock { Lock::read(&self.world_setting(&format!("lock.{name}")).await) }
+    pub(super) async fn lock_names(&self) -> Vec<String> { bg::lines(&self.world_setting("locks.names").await) }
+    async fn lease_at(&self, now: u64) -> u64 { let m: u64 = self.world_setting("locks.lease.minutes").await.parse().unwrap_or(0); now + if m == 0 { 20 } else { m } * 60 }
     fn lock_file(&self, name: &str) -> PathBuf {
         if let Some(d) = std::env::var_os("BACKPLANE_LOCK_DIR").filter(|d| !d.is_empty()) { return PathBuf::from(d).join(format!("bp-{name}.lock")) }
         if cfg!(test) { return self.hub.cfg.home.join(format!("bp-{name}.lock")) } // a test never touches the real /tmp/bp-<name>.lock
@@ -86,9 +90,15 @@ impl Agents {
 
     /// The lock a job holds or waits for.
     pub async fn lock_of(&self, id: &str) -> Option<(String, Lock)> {
-        let w = self.world().await;
-        let found = w.active_lock_names().find_map(|n| { let l = Lock::read(&w.setting(&format!("lock.{n}"))); l.has(id).then_some((n.to_string(), l)) });
-        found
+        let (st, active): (crate::ckpt::DiskMap, Vec<String>) = {
+            let w = self.world().await;
+            (w.st.clone(), w.active_lock_names().map(str::to_owned).collect())
+        };
+        active.into_iter().find_map(|n| {
+            let raw = st.get(&format!("lock.{n}"));
+            let l = Lock::read(raw.as_deref().unwrap_or(""));
+            l.has(id).then_some((n, l))
+        })
     }
     /// A new party. Holder of an empty lock with the flock free: held at once. Otherwise queued, or the head waiting on a flock outside. Writes nothing of its own: the caller commits `l`.
     pub(super) async fn lock_enter(&self, name: &str, p: Party, now: u64) -> Lock {
@@ -100,13 +110,14 @@ impl Agents {
     /// Every lock the thread holds or waits for (as itself: its own claims, not its work's, which work_cancel frees).
     pub(super) async fn locks_drop(self: &Arc<Self>, th: &str) {
         let mut tells = vec![];
-        let names: Vec<String> = {
+        let (st, active): (crate::ckpt::DiskMap, Vec<String>) = {
             let w = self.world().await;
-            w.active_lock_names()
-                .filter(|n| Lock::read(&w.setting(&format!("lock.{n}"))).has(th))
-                .map(str::to_string)
-                .collect()
+            (w.st.clone(), w.active_lock_names().map(str::to_owned).collect())
         };
+        let names: Vec<String> = active
+            .into_iter()
+            .filter(|n| Lock::read(st.get(&format!("lock.{n}")).as_deref().unwrap_or("")).has(th))
+            .collect();
         for n in names {
             let _g = self.work_lock.lock().await;
             let l = self.lock_get(&n).await;
@@ -160,7 +171,14 @@ impl Agents {
     pub async fn far_lock_renew(self: &Arc<Self>, link: &str) {
         if crate::copy::on() { return }
         let prefix = format!("{link}~"); let _g = self.work_lock.lock().await; let now = now_s();
-        let active: Vec<(String, Lock)> = { let w = self.world().await; w.active_lock_names().map(|n| (n.to_string(), Lock::read(&w.setting(&format!("lock.{n}"))))).collect() };
+        let (st, active_names): (crate::ckpt::DiskMap, Vec<String>) = {
+            let w = self.world().await;
+            (w.st.clone(), w.active_lock_names().map(str::to_owned).collect())
+        };
+        let active: Vec<(String, Lock)> = active_names
+            .into_iter()
+            .map(|n| { let raw = st.get(&format!("lock.{n}")); (n, Lock::read(raw.as_deref().unwrap_or(""))) })
+            .collect();
         for (name, mut l) in active {
             let mut moved = false;
             for p in l.holder.iter_mut().chain(l.waiters.iter_mut()).filter(|p| p.kind == "far" && p.id.starts_with(&prefix)) { if p.lease < now + FAR_LEASE - FAR_RENEW { p.lease = now + FAR_LEASE; moved = true } }
@@ -259,7 +277,8 @@ impl Agents {
         if !holder.starts_with("pid:") { return json!({"error":"holder must begin pid:"}) }
         if let Some(n) = names.iter().find(|n| !name_ok(n)) { return json!({"error":bad_name(n)}) }
         let _g = self.work_lock.lock().await; let now = now_s(); let lease = now + CLIENT_LEASE;
-        let had: Vec<Lock> = { let w = self.world().await; names.iter().map(|n| Lock::read(&w.setting(&format!("lock.{n}")))).collect() };
+        let st = { self.world().await.st.clone() };
+        let had: Vec<Lock> = names.iter().map(|n| Lock::read(st.get(&format!("lock.{n}")).as_deref().unwrap_or(""))).collect();
         // first, and also when another name is refused: the open editor must not lose the board it draws because an agent makes a new one beside it
         { let mut g = self.renewed.lock().unwrap_or_else(|e| e.into_inner()); for (n, l) in names.iter().zip(&had) { if l.owner() == holder && l.ready { g.insert(n.clone(), (holder.into(), lease)); } } }
         let (mut ev, mut taken) = (vec![], vec![]);
@@ -282,7 +301,8 @@ impl Agents {
         let mut tells = vec![]; let mut released = 0;
         {
             let _g = self.work_lock.lock().await; let now = now_s(); let (mut ev, mut next) = (vec![], vec![]);
-            let had: Vec<Lock> = { let w = self.world().await; names.iter().map(|n| Lock::read(&w.setting(&format!("lock.{n}")))).collect() };
+            let st = { self.world().await.st.clone() };
+        let had: Vec<Lock> = names.iter().map(|n| Lock::read(st.get(&format!("lock.{n}")).as_deref().unwrap_or(""))).collect();
             for (name, mut l) in names.iter().zip(had) {
                 if !l.release(holder) { continue }
                 self.guard_drop(name, holder); released += 1; if l.holder.is_some() { next.push(name) } ev.push(change(name, &l, now));
@@ -358,11 +378,12 @@ impl Agents {
         let post = json!({"$":"MessagePosted","thread":th,"msg":msg,"role":"system","text":say,"at":now_s()});
         if stopped { self.commit_events(vec![post]).await } else if self.inbound("system", th, &msg, say, (from, "system".into(), "lock".into()), vec![]).await.is_err() { self.commit_events(vec![post]).await }
     }
-    /// Locks.live (sync helper on an already-acquired `World` guard so `locks_tick` batches all party checks in one lock).
+    /// Locks.live (sync helper on an already-acquired `World` guard using only in-memory indexes — zero DiskMap I/O under `agents.world`).
     fn party_live_with(&self, w: &super::world::World, name: &str, p: &Party, now: u64) -> bool {
         if leased(&p.kind) { return p.lease > now || self.renewed.lock().unwrap_or_else(|e| e.into_inner()).get(name).is_some_and(|(h, until)| *h == p.id && *until > now) }
         if !w.threads.get(&p.thread).is_some_and(|t| !t.archived && !t.deleted) { return false }
-        p.kind != "work" || bg::lines(&w.setting(&format!("watch.{}", p.thread))).iter().any(|r| bg::field(r, 0) == bg::clean(&p.id) && !bg::ended(r))
+        if p.kind != "work" { return true }
+        w.watch_nonempty.get(&p.thread).is_some_and(|raw| bg::lines(raw).iter().any(|r| bg::field(r, 0) == bg::clean(&p.id) && !bg::ended(r)))
     }
     /// Locks.live: a thread's party while its thread is live, a job's while its row is open, a client's while its lease runs.
     async fn party_live(&self, name: &str, p: &Party, now: u64) -> bool {
@@ -370,8 +391,13 @@ impl Agents {
         let w = self.world().await;
         self.party_live_with(&w, name, p, now)
     }
-    /// Locks.lease.busy: a running turn, or work of its own at work.
-    pub(super) async fn party_busy(&self, p: &Party) -> bool { let w = self.world().await; w.running(&p.thread) || bg::lines(&w.setting(&format!("watch.{}", p.thread))).iter().any(|r| !bg::ended(r)) || bg::running(&bg::lines(&w.setting(&format!("bg.{}", p.thread)))) > 0 }
+    /// Locks.lease.busy: a running turn, or work of its own at work (uses in-memory indexes, zero DiskMap I/O under `agents.world`).
+    pub(super) async fn party_busy(&self, p: &Party) -> bool {
+        let w = self.world().await;
+        w.running(&p.thread)
+            || w.watch_nonempty.get(&p.thread).is_some_and(|raw| bg::lines(raw).iter().any(|r| !bg::ended(r)))
+            || w.bg_nonempty.get(&p.thread).is_some_and(|raw| bg::running(&bg::lines(raw)) > 0)
+    }
 
     /// One pass over the locks: parties that are gone leave, leases are walked, a grant held back is tried again.
     pub async fn locks_tick(self: &Arc<Self>) {
@@ -379,18 +405,30 @@ impl Agents {
         let mut tells = vec![];
         {
             let _g = self.work_lock.lock().await; let now = now_s();
-            // Snapshot all non-idle locks and evaluate `party_live` for every holder/waiter in ONE `agents.world` lock.
-            let active: Vec<(String, Lock, Lock)> = {
+            // Clone CoW DiskMap + active lock names under a brief lock, read lock records off-lock,
+            // then evaluate `party_live_with` using only in-memory indexes (zero DiskMap I/O under `agents.world`).
+            let (st, active_names): (crate::ckpt::DiskMap, Vec<String>) = {
                 let w = self.world().await;
-                let mut out = Vec::new();
-                for name in w.active_lock_names() {
-                    let l = Lock::read(&w.setting(&format!("lock.{name}")));
-                    if l.idle() { continue }
+                (w.st.clone(), w.active_lock_names().map(str::to_owned).collect())
+            };
+            let loaded: Vec<(String, Lock)> = active_names
+                .into_iter()
+                .filter_map(|name| {
+                    let l = Lock::read(st.get(&format!("lock.{name}")).as_deref().unwrap_or(""));
+                    (!l.idle()).then_some((name, l))
+                })
+                .collect();
+            let active: Vec<(String, Lock, Lock)> = if loaded.is_empty() {
+                Vec::new()
+            } else {
+                let w = self.world().await;
+                let mut out = Vec::with_capacity(loaded.len());
+                for (name, l) in loaded {
                     let mut n = l.clone();
-                    n.waiters.retain(|p| self.party_live_with(&w, name, p, now));
-                    let gone = match &n.holder { Some(h) if !self.party_live_with(&w, name, h, now) => Some(h.id.clone()), _ => None };
-                    if let Some(id) = &gone { n.release(id); self.guard_drop(name, id); }
-                    out.push((name.to_string(), l, n));
+                    n.waiters.retain(|p| self.party_live_with(&w, &name, p, now));
+                    let gone = match &n.holder { Some(h) if !self.party_live_with(&w, &name, h, now) => Some(h.id.clone()), _ => None };
+                    if let Some(id) = &gone { n.release(id); self.guard_drop(&name, id); }
+                    out.push((name, l, n));
                 }
                 out
             };
@@ -412,7 +450,7 @@ impl Agents {
     async fn lock_lease(self: &Arc<Self>, name: &str, l: &Lock, h: &Party, now: u64, tells: &mut Vec<LockTell>) {
         if h.lease == 0 { let mut n = l.clone(); let at = self.lease_at(now).await; if let Some(x) = &mut n.holder { x.lease = at } self.commit_events(vec![change(name, &n, now)]).await; return }
         if !lease_expired(h.lease, now) { return }
-        let key = format!("lock.warning.{name}"); let warned: Value = { let w = self.world().await; serde_json::from_str(&w.setting(&key)).unwrap_or(Value::Null) };
+        let key = format!("lock.warning.{name}"); let warned: Value = serde_json::from_str(&self.world_setting(&key).await).unwrap_or(Value::Null);
         if !(warned["owner"] == json!(h.id) && warned["lease"] == json!(h.lease)) {
             self.commit_events(vec![json!({"$":"SettingSet","key":key,"value":json!({"owner":h.id,"lease":h.lease,"at":now}).to_string(),"at":now})]).await;
             tells.push(LockTell { thread: h.thread.clone(), name: name.into(), say: format!("Lock {name} has no recent progress heartbeat. Report progress or release it. Busy work keeps its lock; an idle reservation is released after a 60-second warning grace period.") });
@@ -427,17 +465,17 @@ impl Agents {
     /// After a restart every client gets a fresh lease: the downtime must not cost a live helper its place.
     async fn locks_extend(&self) {
         let _g = self.work_lock.lock().await; let now = now_s();
-        let active: Vec<(String, Lock)> = {
+        let (st, active_names): (crate::ckpt::DiskMap, Vec<String>) = {
             let w = self.world().await;
-            let mut out = Vec::new();
-            for name in w.active_lock_names() {
-                let l = Lock::read(&w.setting(&format!("lock.{name}")));
-                if l.holder.iter().chain(l.waiters.iter()).any(|p| leased(&p.kind)) {
-                    out.push((name.to_string(), l));
-                }
-            }
-            out
+            (w.st.clone(), w.active_lock_names().map(str::to_owned).collect())
         };
+        let mut active: Vec<(String, Lock)> = Vec::new();
+        for name in active_names {
+            let l = Lock::read(st.get(&format!("lock.{name}")).as_deref().unwrap_or(""));
+            if l.holder.iter().chain(l.waiters.iter()).any(|p| leased(&p.kind)) {
+                active.push((name, l));
+            }
+        }
         let mut ev = vec![];
         for (name, mut l) in active {
             for p in l.holder.iter_mut().chain(l.waiters.iter_mut()).filter(|p| leased(&p.kind)) { p.lease = now + if p.kind == "far" { FAR_LEASE } else { CLIENT_LEASE } } // (every one of these has such a party)

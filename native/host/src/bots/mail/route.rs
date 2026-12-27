@@ -43,6 +43,8 @@ pub struct Facts {
     pub recent: Vec<String>,
     /// settings a step reads that the world does not keep: `alert.<thread>` of the bots' threads, `notify.*`, the coordinator's `account.thread.*` and `effort.*`
     pub set: HashMap<String, String>,
+    /// settings preloaded off `bots.world` from the CoW `DiskMap`: `Some(v)` if present, `None` if absent (so `Ctx::setting` falls back to default `d` with zero disk I/O under `bots.world`).
+    pub preloaded: HashMap<String, Option<String>>,
     /// the threads a step reports on: their last reply and their last error (Task.last, Run.unresolved.error)
     pub last: HashMap<String, (String, String)>,
     /// visible thread status (`done`, `monitoring`, `needs`, `limit`, `failed`, `running`, `idle`) for threads in `report`
@@ -168,7 +170,11 @@ impl<'a> Ctx<'a> {
             }
         }
     }
-    pub fn setting(&self, k: &str, d: &str) -> String { self.set.get(k).or_else(|| self.f.set.get(k)).cloned().unwrap_or_else(|| self.w.setting(k, d)) }
+    pub fn setting(&self, k: &str, d: &str) -> String {
+        if let Some(v) = self.set.get(k).or_else(|| self.f.set.get(k)) { return v.clone() }
+        if let Some(opt) = self.f.preloaded.get(k) { return opt.clone().unwrap_or_else(|| d.to_string()) }
+        self.w.setting(k, d)
+    }
     pub fn run_of(&self, th: &str) -> Option<Run> { self.over.runs.get(th).cloned().or_else(|| self.w.mail.run_of(th).cloned()) }
     pub fn live(&self, bot: &str, conv: &str) -> String { self.over.active.get(&format!("{bot}/{conv}")).cloned().unwrap_or_else(|| self.w.mail.live(bot, conv)) }
     pub fn live_n(&self, bot: &str) -> u64 { (self.w.mail.live_n(bot) as i64 + self.over.delta.get(bot).copied().unwrap_or(0)).max(0) as u64 }
