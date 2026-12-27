@@ -519,6 +519,7 @@ struct DataSettingsPageView: View {
     @State private var edaBackend: String = "auto"
     @State private var tscircuitCli: String = ""
     @State private var edaSaving = false
+    @State private var edaError = ""
     @State private var enterpriseAdvOpen: Bool = {
         #if DEBUG
         return ProcessInfo.processInfo.environment["BACKPLANE_SETTINGS_ADV"] == "1"
@@ -1244,10 +1245,13 @@ struct DataSettingsPageView: View {
                         let on = (edaBackend.isEmpty ? "auto" : edaBackend) == value
                         Button {
                             guard !edaSaving, !on else { return }
-                            edaBackend = value
-                            edaSaving = true
+                            edaSaving = true; edaError = ""
                             Task {
-                                _ = try? await client.call("limits.set", ["key": "eda.backend", "value": value]) as DEmpty
+                                // the choice is shown once the hub has it; a refusal is said, and what the hub holds is read again
+                                do {
+                                    let _: DEmpty = try await client.call("limits.set", ["key": "eda.backend", "value": value])
+                                    edaBackend = value
+                                } catch { edaError = error.localizedDescription; await loadEditors() }
                                 edaSaving = false
                             }
                         } label: {
@@ -1263,6 +1267,7 @@ struct DataSettingsPageView: View {
                         .accessibilityIdentifier("settings.eda.\(value)")
                     }
                 }
+                if !edaError.isEmpty { Text(edaError).dui(12).foregroundStyle(BackplaneDesign.bad).accessibilityIdentifier("settings.eda.error") }
             }
             .id("eda-backend")
             DLine()
@@ -1274,12 +1279,12 @@ struct DataSettingsPageView: View {
                     .multilineTextAlignment(.trailing)
             }
         }
-        .task {
-            if let r: DLimitsReply = try? await client.call("limits.get", ["editors": true]) {
-                edaBackend = r.edaBackend.isEmpty ? "auto" : r.edaBackend
-                tscircuitCli = r.tscircuitCli
-            }
-        }
+        .task(id: client.conn) { if client.conn == .online { await loadEditors() } }
+    }
+    private func loadEditors() async {
+        guard let r: DLimitsReply = try? await client.call("limits.get", ["editors": true]) else { return }
+        edaBackend = r.edaBackend.isEmpty ? "auto" : r.edaBackend
+        tscircuitCli = r.tscircuitCli
     }
 
     // MARK: 9. About & System
