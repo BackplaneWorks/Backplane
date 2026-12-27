@@ -491,8 +491,9 @@ pub async fn call(hub: &Arc<Hub>, c: &mut crate::hub::Conn, m: &str, p: &Value) 
     let locale = hub.setting("ui.lang").await.unwrap_or_default();
     let th = s(p, "thread").to_string();
     let bounds = parse_bounds(p.get("bounds").unwrap_or(&Value::Null)).map_err(|r| localized(r, &locale))?;
-    // the project's design folder, as `viewer.files` answers it, for the sources a client names
-    let root = if th.contains('~') { String::new() } else { crate::files::kicad::canonical::design_root(&super::ext::root_of(hub, &th).await.unwrap_or_default()) };
+    // the project's design folder, as `viewer.files` answers it, for the sources a client names; none while it does not answer: it is read under
+    // the state's lock below
+    let root = if th.contains('~') { String::new() } else { super::ext::design_of(hub, &th).await.unwrap_or_default() };
     let r = crate::statehost::with_state_of(hub, |st| match m {
         "viewer.layout" => read(st, store, &device, &th, bounds, s(p, "page"), p["diff"] == true, &root),
         _ => act(st, store, &device, &th, s(p, "op"), p, &root, &locale, bounds),
@@ -544,7 +545,7 @@ async fn install(hub: &Arc<Hub>, c: &mut crate::hub::Conn, store: &Store, device
 }
 async fn install_page(hub: &Arc<Hub>, c: &mut crate::hub::Conn, store: &Store, device: &str, th: &str, bounds: (f32, f32), force: bool, locale: &str, page: &str, diff: bool) -> Result<Value, Value> {
     if th.contains('~') { return Err(localized(extra("linked", "viewer.layout.refusal.linked"), locale)) }
-    let root = crate::files::kicad::canonical::design_root(&super::ext::root_of(hub, th).await.unwrap_or_default());
+    let root = super::ext::design_of(hub, th).await.unwrap_or_default();
     let sources = match crate::statehost::with_state_of(hub, |st| watch_set_sources(st, store, device, th, bounds, &root, page, diff, force)) {
         Some(r) => r.map_err(|r| localized(r, locale))?,
         None => return Err(localized(extra("starting", "viewer.layout.refusal.starting"), locale)),

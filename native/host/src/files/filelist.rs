@@ -28,8 +28,18 @@ impl Kept {
 }
 static KEPT: Mutex<Kept> = Mutex::new(Kept(Vec::new()));
 fn kept() -> std::sync::MutexGuard<'static, Kept> { KEPT.lock().unwrap_or_else(|e| e.into_inner()) }
-/// One missing list made at a time: the keys typed meanwhile use it.
-static MAKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// One missing list of a folder made at a time: the keys typed meanwhile use it. A folder's own, so none waits for another project's.
+static MAKING: Mutex<Vec<(String, Arc<tokio::sync::Mutex<()>>)>> = Mutex::new(Vec::new());
+fn making(cwd: &str) -> Arc<tokio::sync::Mutex<()>> {
+    let mut g = MAKING.lock().unwrap_or_else(|e| e.into_inner()); g.retain(|(_, m)| Arc::strong_count(m) > 1);
+    if let Some((_, m)) = g.iter().find(|(c, _)| c == cwd) { return m.clone() }
+    let m = Arc::new(tokio::sync::Mutex::new(())); g.push((cwd.into(), m.clone())); m
+}
+/// `first` and `search`, off the hub's workers, once the folder has answered.
+pub async fn list(cwd: &str, q: &str) -> Result<(Vec<String>, bool), String> {
+    let (c, q) = (cwd.to_string(), q.to_string());
+    super::reach::apart(cwd, move || async move { if q.trim().is_empty() { first(&c).await } else { search(&c, &q).await.map(|v| (v, false)) } }).await?
+}
 
 fn each(list: &str) -> impl Iterator<Item = &str> { list.split('\0').filter(|x| !x.is_empty()) }
 /// A list no longer than the most that is kept, cut after a whole path.
@@ -48,7 +58,7 @@ async fn walk(cwd: &str, max: usize) -> Vec<String> {
 
 /// The first files (git's view in a repository: cached and untracked, not ignored; else a bounded walk) and whether there are more.
 pub async fn first(cwd: &str) -> Result<(Vec<String>, bool), String> {
-    if !git::is_repo(cwd).await {
+    if !git::is_repo(cwd).await? {
         let mut v = walk(cwd, FIRST + 1).await;
         let more = v.len() > FIRST; v.truncate(FIRST);
         kept().drop_one(cwd); // the next search walks anew
@@ -67,12 +77,12 @@ pub async fn search(cwd: &str, q: &str) -> Result<Vec<String>, String> {
     let list = match have {
         Some(l) => l,
         None => {
-            let _one = MAKING.lock().await;
+            let _one = making(cwd).lock_owned().await;
             let have = kept().get(cwd);
             match have {
                 Some(l) => l,
                 None => {
-                    let all = if git::is_repo(cwd).await { git_list(cwd).await? } else { walk(cwd, WALK_MAX).await.join("\0") };
+                    let all = if git::is_repo(cwd).await? { git_list(cwd).await? } else { walk(cwd, WALK_MAX).await.join("\0") };
                     let l = Arc::new(bounded(all, KEPT_BYTES)); kept().put(cwd, l.clone()); l
                 }
             }

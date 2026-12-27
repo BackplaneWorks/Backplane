@@ -111,7 +111,7 @@ fn warns(ev: &[Value]) -> Vec<&str> { ev.iter().filter(|e| e["tone"] == "warn").
     // the thread did not move, and what is compared with its base finds the commit it began at
     assert_eq!((head(&ev[0]), g(&w, &["merge-base", "HEAD", "origin/main"])), (mine.clone(), r.old.clone()));
     let (root, branch) = (r.c(), g(&w, &["branch", "--show-current"]));
-    let refs = crate::files::git::refs(w.to_str().unwrap(), "t9121").await;
+    let refs = crate::files::git::refs(w.to_str().unwrap(), "t9121").await.unwrap();
     assert!(refs.lines().any(|l| l == format!("base\torigin/main\t{}", r.old)), "{refs}");
     assert_eq!(super::super::merge::landed(root.to_str().unwrap(), &branch, w.to_str().unwrap()).await, None);
     g(&r.d.join("o"), &["fetch", "-q", "../c", &format!("{branch}:theirs")]); g(&r.d.join("o"), &["merge", "-q", "--no-edit", "theirs"]);

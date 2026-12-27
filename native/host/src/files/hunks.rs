@@ -432,7 +432,7 @@ fn lines_say(h: &Hunk, sel: &BTreeSet<usize>) -> String {
 pub async fn act(cwd: &str, thread: &str, scope: Scope, action: &str, ctx: u64, t: &Target<'_>) -> Result<String, String> {
     // one hub git write at a time on a repository (the turn snapshots and the design commits take the same lock): two presses at once, from
     // two devices or a double click, are done one after the other, and the second is judged against what the first left
-    let top = super::snapshot::top_of(cwd).await.unwrap_or_else(|| cwd.to_string());
+    let top = super::snapshot::top_of(cwd).await?.unwrap_or_else(|| cwd.to_string());
     let _one = super::snapshot::repo_lock(&top).await;
     act_alone(cwd, thread, scope, action, ctx, t).await
 }

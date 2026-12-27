@@ -741,6 +741,7 @@ impl Mcp {
             "altium_write" => {
                 let Some(root) = crate::files::root_of(&ag.hub, thread).await else { return Some(result(id, shaped(false, &json!({"error":"this thread has no project folder"})))) };
                 let root = root.to_string_lossy().into_owned();
+                if let Err(s) = crate::files::reach::ask(&root).await { return Some(result(id, shaped(false, &json!({"error": s.to_string()})))) }
                 let targets = crate::files::altium::write::spec::targets(&a);
                 let base = crate::files::kicad::canonical::direct(&root, targets.first().map(|s| s.as_str()).unwrap_or("x.SchDoc")).0;
                 let mut gate = None;

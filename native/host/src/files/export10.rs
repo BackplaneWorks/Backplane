@@ -103,6 +103,7 @@ impl RpcHandler for Export10 {
             let j = J::of(p);
             let thread = j.get_str("thread", "");
             let Some(cwd) = super::root_of(hub, thread).await else { return vec![threadpath::refusal(id)] };
+            if let Err(s) = super::reach::ask(&cwd.to_string_lossy()).await { return vec![s.reply(id, thread)] }
             let (rt, home, pro) = (ipc::runtime(hub).await, hub.cfg.home.to_string_lossy().into_owned(), project::read(&cwd.to_string_lossy()).pro);
             let r = export(&rt, &home, &pro, j.get_bool("anyway", false), j.get_str("report", ""), false).await;
             let state = r.get_str("export10", "").to_string();

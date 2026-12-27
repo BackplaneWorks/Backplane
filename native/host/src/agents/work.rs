@@ -179,6 +179,8 @@ impl Agents {
         // in a memory scope of its own (memscope.rs), the command in an inner sh: after a kill the outer one keeps the scope there until its watcher
         // has looked (a fast eater's sh ends with it, and the scope with them); else it says so in `clean` and ends (SCOPED_WORK_WRAPPER)
         let clean = dir.join("clean");
+        // a start in a folder that does not answer would hold a hub worker for as long as it stays away
+        if !cwd.is_empty() { if let Err(s) = crate::files::reach::ask(&cwd).await { self.work_end(&th, &id, "gone", &format!("could not start: {s}")).await; return } }
         let make = |scope: Option<Vec<String>>| { let scoped = scope.is_some();
             if !scoped { use std::io::Seek; let _ = so.set_len(0); let _ = (&so).seek(std::io::SeekFrom::Start(0)); } // a failed scope's words are not the job's output
             let mut c = crate::proc::tokio_cmd_in(crate::proc::Kind::Shell, "sh", scope); crate::memscope::raise_oom(&mut c);

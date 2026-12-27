@@ -674,6 +674,7 @@ pub async fn reply(hub: &Arc<Hub>, id: &Value, method: &str, p: &Value) -> Value
     let thread = p.get("thread").and_then(Value::as_str).unwrap_or("");
     // the project home asks by project (it is no thread)
     if method == "fab.look" && thread.is_empty() { if let Some(pr) = p.get("project").and_then(Value::as_str).filter(|x| !x.is_empty()) { return json!({"t":"reply","id":id,"ok":true,"result":look_project(hub, pr).await}) } }
+    if let Some(cwd) = crate::files::root_of(hub, thread).await { if let Err(s) = crate::files::reach::ask(&cwd.to_string_lossy()).await { return s.reply(id, thread) } }
     if method == "fab.intent" {
         // the person's own words for .backplane/intent.md, then the card; a copy writes nothing into the project
         if crate::copy::on() { return json!({"t":"reply","id":id,"ok":false,"error":crate::copy::HOME_ONLY}) }

@@ -482,7 +482,7 @@ async fn code_comment(hub: &Arc<Hub>, who: &Caller, id: &Value, p: &Value) -> Ve
             let n = |k: &str| bj::nat(j.raw(k, "0")).unwrap_or(0);
             let (l0, l1) = (n("l0").min(n("l1")), n("l0").max(n("l1")));
             let now_send = j.get_bool("send", false);
-            let (hunk, snip) = if l1 == 0 || !super::git::is_repo(&cwd).await { (String::new(), String::new()) } else {
+            let (hunk, snip) = if l1 == 0 || !super::git::is_repo(&cwd).await.unwrap_or(false) { (String::new(), String::new()) } else {
                 let text = super::hunks::scope_text(&cwd, thread, super::hunks::Scope::of(j.get_str("scope", "")), bj::nat(j.raw("context", "3")).unwrap_or(3)).await;
                 super::codeview::snippet(&super::hunks::parse(text.as_bytes()), file, side, if l0 == 0 { l1 } else { l0 }, l1)
             };
@@ -515,7 +515,19 @@ async fn code_comment(hub: &Arc<Hub>, who: &Caller, id: &Value, p: &Value) -> Ve
 pub struct Rv;
 impl RpcHandler for Rv {
     fn methods(&self) -> &'static [&'static str] { &["review.bom", "review.checks", "review.tick", "review.comment", "review.code", "review.release", "review.released"] }
-    fn call<'a>(&'a self, hub: &'a Arc<Hub>, _who: &'a Caller, id: &'a Value, method: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
+    /// A review reads the project's files between its awaits: the folder is asked first (reach.rs), and the work is done on a thread that may wait. Asked on
+    /// a hub worker, each one held it for as long as the drive stayed away, and eight of them stopped the hub for everybody.
+    fn call<'a>(&'a self, hub: &'a Arc<Hub>, who: &'a Caller, id: &'a Value, method: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
+        Box::pin(async move {
+            let thread = p.get("thread").and_then(Value::as_str).unwrap_or("");
+            let Some(cwd) = super::root_of(hub, thread).await.filter(|_| method != "review.comment") else { return Rv::answer(hub, who, id, method, p).await };
+            let (h, w, i, m, q) = (hub.clone(), Caller { gen: who.gen.clone(), client: who.client }, id.clone(), method.to_string(), p.clone());
+            super::reach::apart(&cwd.to_string_lossy(), move || async move { Rv::answer(&h, &w, &i, &m, &q).await }).await.unwrap_or_else(|s| vec![s.reply(id, thread)])
+        })
+    }
+}
+impl Rv {
+    fn answer<'a>(hub: &'a Arc<Hub>, _who: &'a Caller, id: &'a Value, method: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
             let j = J::of(p);
             let thread = j.get_str("thread", "");
