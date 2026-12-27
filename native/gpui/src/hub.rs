@@ -359,6 +359,16 @@ impl View {
     }
 }
 #[cfg(test)] mod older_tests { use super::*;
+    #[test] fn a_hub_that_does_not_answer_is_away_since_it_went_and_not_since_the_last_try() {
+        let t0 = tokio::time::Instant::now(); let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let gone = down_since(None, Some(t0), at(60_000)); assert_eq!(gone, at(60_000), "it was up for a minute");
+        let (mut down, mut now) = (gone, 60_000);
+        while now < 90_000 { now += 5_010; down = down_since(Some(down), None, at(now)); } // each try gives up after five seconds
+        assert_eq!(down, gone); assert!(at(now) - down >= crate::hubs::FAILOVER_AFTER, "so the home hub takes over");
+        assert_eq!(down_since(Some(down), Some(at(now)), at(now + 300)), gone, "greeted and gone at once: still away");
+        assert_eq!(down_since(Some(down), Some(at(now)), at(now + 9_000)), at(now + 9_000), "it was back for a while");
+        assert_eq!(down_since(None, None, at(7)), at(7), "asleep at the start");
+    }
     #[test] fn a_hub_the_window_comes_back_to_opens_where_it_was_left() {
         let cfg = test_config(); let mut a = View::fresh(&cfg);
         a.target = json!({"kind": "thread", "id": "ta"}); a.session["sel"] = json!("ta");
@@ -1406,9 +1416,8 @@ pub fn connect(mut config:Config)->(Sender<Command>,async_channel::Receiver<Even
                 let began=tokio::time::Instant::now();
                 let back=on_home.as_ref().map(|_|crate::pairing::http_of(&config.hub));
                 let r=session(&cfg,&mut commands,&mut queued,&events,&mut view,back).await;
-                waits.ended(view.greeted.take(),std::time::Instant::now());
-                // a session that stood a while was up: the hub is down from now; quick failures keep the first time it went
-                if r.is_err() && (down.is_none()||began.elapsed()>Duration::from_secs(5)) {down=Some(tokio::time::Instant::now());}
+                let greeted=view.greeted.take();waits.ended(greeted,std::time::Instant::now());
+                if r.is_err() {down=Some(down_since(down,greeted.map(|_|began),tokio::time::Instant::now()));}
                 if let Err(error)=&r { if let Some(next)=failover(&config,&cfg,on_home.as_deref(),down.map_or(Duration::ZERO,|d|d.elapsed()),format!("{error:#}")=="home:back"||(on_home.is_some()&&refused(true,error))).await {
                     saved_targets.insert(cfg.hub.clone(),view.left());
                     match next {Some((key,ws,cred))=>{cfg.hub=ws;cfg.token_file=cred;cfg.paired=true;on_home=Some(key);}None=>{cfg=config.clone();on_home=None;}}
@@ -1465,6 +1474,11 @@ pub fn connect(mut config:Config)->(Sender<Command>,async_channel::Receiver<Even
             }
         });
     }).expect("hub worker");(tx,rx)
+}
+/// When the hub went away, for a connection that ended `now`. `up`: when it began, if the hub greeted it. One that stood a while was up, so the hub is
+/// away from now. Anything else keeps the first time: also a try that ended after its five seconds without an answer (a hub asleep or switched off).
+fn down_since(down:Option<tokio::time::Instant>,up:Option<tokio::time::Instant>,now:tokio::time::Instant)->tokio::time::Instant {
+    match down {Some(first) if !up.is_some_and(|began|now-began>Duration::from_secs(5))=>first,_=>now}
 }
 /// Where the connection goes next when a session ended: Some(Some(home)) to the home hub, Some(None) back to the chosen hub, None to try the same again.
 /// `main_back`: on the home, the chosen hub answered (the heartbeat's probe) or the home refused this device. The rule is `hubs::on_home`'s.
