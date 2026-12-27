@@ -2750,3 +2750,201 @@ async fn a_phone_presses_restore_to_before_this_and_a_browser_may_not() {
     // it changes files: a paired browser stays refused
     assert_eq!(webpolicy::policy("thread.restore", &json!({"thread":"t1","turn":1,"commit":"abcdef1"})), webpolicy::Policy::Denied);
 }
+
+#[test]
+fn far_thread_digest_matches_thread_json_exactly() {
+    let mut st = crate::state::State::default();
+    st.apply(&json!({"$":"ProjectCreated","id":"p~1","title":"P","root":"/p","at":100}));
+    let cases = [
+        ("m~t1", "plain title", "p~1", "completed", false, false, false, false, false),
+        ("m~t2", "title | with \"quotes\" & \n newline", "p~1", "running", true, false, false, true, false),
+        ("m~t3", "failed settled", "p~1", "failed", false, true, false, false, true),
+        ("m~t4", "archived pinned", "p~1", "completed", false, false, true, true, true),
+    ];
+    for (id, title, proj, turn, asking, settled, archived, pinned, away) in cases {
+        st.apply(&json!({"$":"ThreadCreated","id":id,"project":proj,"title":title,"provider":"claude","model":"","at":1000}));
+        st.apply(&json!({"$":"TurnChanged","thread":id,"state":turn,"at":1010}));
+        if asking {
+            st.apply(&json!({"$":"AskOpened","id":format!("a_{id}"),"thread":id,"kind":"input","tool":"ask","detail":"?","options":"","at":1015}));
+        }
+        if settled {
+            st.apply(&json!({"$":"ThreadSettled","id":id,"at":1020}));
+        }
+        if archived {
+            st.apply(&json!({"$":"ThreadArchived","id":id,"archived":true,"at":1025}));
+        }
+        if pinned {
+            st.apply(&json!({"$":"ThreadPinned","id":id,"pinned":true,"at":1030}));
+        }
+        let mark = crate::mirror::mark_of("peer", away);
+        let shown_proj = "local_p1";
+        let v = machines::thread_json(id, &st, shown_proj, &mark, "some preview").unwrap();
+        let expected = format!(
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            v["updatedAt"], v["state"], v["title"], v["settled"], v["archived"], v["pinned"], v["project"], v["mark"]["away"], v["suggest"]
+        );
+        let t = st.threads.get(id).unwrap();
+        let suggest = crate::present::suggest::shown(&st, id).filter(|_| crate::present::suggest::on(&setting_of(crate::present::suggest::ON)));
+        let got = far_thread_digest(t, asking, shown_proj, &mark["away"], suggest.as_deref());
+        assert_eq!(got, expected, "digest mismatch for {id}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_proj_stats_cache_hits_and_room_posted_skips_far_pushes() {
+    if crate::net::registry::run_cache_test_alone("data::tests::local_proj_stats_cache_hits_and_room_posted_skips_far_pushes") { return; }
+    let (h, _port) = up("proj-stats-cache").await;
+    let _pol = boot_unshared_policies(&h.hub).await;
+    let mut evs = Vec::new();
+    for p in 0..15 {
+        evs.push(json!({"$":"ProjectCreated","id":format!("cp{p}"),"title":format!("Proj {p}"),"root":"","at":1700001000 + p}));
+        for t in 0..4 {
+            evs.push(json!({"$":"ThreadCreated","id":format!("ct{p}_{t}"),"project":format!("cp{p}"),"title":"t","provider":"claude","model":"","at":1700001100 + p * 10 + t}));
+        }
+    }
+    h.hub.commit_many(&evs).await.unwrap();
+    // Wait for Policy to fold the new projects/threads.
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while std::time::Instant::now() < deadline {
+        if crate::statehost::with_state_of(&h.hub, |st| st.projects.contains_key("cp14")).unwrap_or(false) { break }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    local_proj_stats_cache_clear();
+    let projs = { let g = h.hub.model().await; capture_projects(&g) };
+    let asks = open_ask_counts(&h.hub);
+    let r1 = build_local_project_rows_with(&h.hub, &projs, &asks, true);
+    let misses_cold = LOCAL_PROJ_STATS_MISSES.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(misses_cold >= 15);
+
+    // Second call with no mutations: 100% cache hits.
+    let hits_before = LOCAL_PROJ_STATS_HITS.load(std::sync::atomic::Ordering::Relaxed);
+    let misses_before = LOCAL_PROJ_STATS_MISSES.load(std::sync::atomic::Ordering::Relaxed);
+    let r2 = build_local_project_rows_with(&h.hub, &projs, &asks, true);
+    assert_eq!(r1.len(), r2.len());
+    assert!(LOCAL_PROJ_STATS_HITS.load(std::sync::atomic::Ordering::Relaxed) >= hits_before + 15);
+    assert_eq!(LOCAL_PROJ_STATS_MISSES.load(std::sync::atomic::Ordering::Relaxed), misses_before);
+
+    // Mutate only 1 project (`cp3`): only 1 miss, rest hit cache!
+    h.hub.commit(&json!({"$":"ThreadSettled","id":"ct3_0","at":1700002000})).await.unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while std::time::Instant::now() < deadline {
+        if crate::statehost::with_state_of(&h.hub, |st| st.threads.get("ct3_0").is_some_and(|t| shelf_flags(t).1)).unwrap_or(false) { break }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let hits_b = LOCAL_PROJ_STATS_HITS.load(std::sync::atomic::Ordering::Relaxed);
+    let misses_b = LOCAL_PROJ_STATS_MISSES.load(std::sync::atomic::Ordering::Relaxed);
+    let r3 = build_local_project_rows_with(&h.hub, &projs, &asks, true);
+    let cp3_row = r3.iter().find(|(id, _)| id == "cp3").unwrap();
+    assert_eq!(cp3_row.1["settledCount"], 1);
+    assert_eq!(LOCAL_PROJ_STATS_MISSES.load(std::sync::atomic::Ordering::Relaxed), misses_b + 1, "only mutated project should miss cache");
+    assert!(LOCAL_PROJ_STATS_HITS.load(std::sync::atomic::Ordering::Relaxed) >= hits_b + 14, "untouched projects must hit cache");
+
+    // Verify `far_pushes` skips project rebuild on `RoomPosted` churn via `local_proj_sig`.
+    let mut subs = Subs::default();
+    subs.subs.push((1, Topic::Lists));
+    let _ = far_pushes(&h.hub, &mut subs).await;
+    assert!(subs.local_proj_sig.is_some());
+    let hits_before_room = LOCAL_PROJ_STATS_HITS.load(std::sync::atomic::Ordering::Relaxed);
+    let misses_before_room = LOCAL_PROJ_STATS_MISSES.load(std::sync::atomic::Ordering::Relaxed);
+    h.hub.commit(&json!({"$":"RoomPosted","room":"r1","id":"rp1","from":"bot","text":"hello","at":1700003000})).await.unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let old_fp = subs.proj_fp.clone();
+    while std::time::Instant::now() < deadline {
+        if MergedProjFp::of(&h.hub, FarThreadsFp::of(&h.hub)) != old_fp.clone().unwrap() { break }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let pushes = far_pushes(&h.hub, &mut subs).await;
+    assert!(pushes.is_empty(), "RoomPosted must not emit project pushes");
+    assert_eq!(LOCAL_PROJ_STATS_HITS.load(std::sync::atomic::Ordering::Relaxed), hits_before_room, "RoomPosted must skip build_local_project_rows entirely");
+    assert_eq!(LOCAL_PROJ_STATS_MISSES.load(std::sync::atomic::Ordering::Relaxed), misses_before_room);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore]
+async fn bench_perf_farpushes_and_local_proj_rows() {
+    let (h, _port) = up("bench-fp-proj").await;
+    let _pol = boot_unshared_policies(&h.hub).await;
+    let mut evs = Vec::new();
+    for p in 0..80 {
+        evs.push(json!({"$":"ProjectCreated","id":format!("bp{p}"),"title":format!("BenchProj {p}"),"root":"","at":1700001000 + p}));
+        for t in 0..120 {
+            evs.push(json!({"$":"ThreadCreated","id":format!("bt{p}_{t}"),"project":format!("bp{p}"),"title":"t","provider":"claude","model":"","at":1700001100 + p * 200 + t}));
+        }
+    }
+    for c in evs.chunks(1000) { h.hub.commit_many(c).await.unwrap(); }
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        if crate::statehost::with_state_of(&h.hub, |st| st.projects.contains_key("bp79")).unwrap_or(false) { break }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // Seed 300 far threads in a mirror.
+    h.mirrors().set_here("desktop");
+    h.mirrors().set_names(Arc::new(|| vec![("peer".into(), "Peer".into())]));
+    let mut far_evs = vec![json!({"$":"ProjectCreated","id":"peer~fp0","title":"FarP","root":"/far","at":1700001000})];
+    for i in 0..300 {
+        far_evs.push(json!({"$":"ThreadCreated","id":format!("peer~ft{i}"),"project":"peer~fp0","title":format!("Far {i}"),"provider":"claude","model":"","at":1700002000 + i}));
+    }
+    h.mirrors().fold("peer", &far_evs);
+
+    let projs = { let g = h.hub.model().await; capture_projects(&g) };
+    let asks = open_ask_counts(&h.hub);
+
+    // 1. build_local_project_rows: cold uncached vs warm cached (1 project mutated outside timer)
+    let t0 = std::time::Instant::now();
+    for _ in 0..20 {
+        local_proj_stats_cache_clear();
+        let _ = build_local_project_rows_with(&h.hub, &projs, &asks, true);
+    }
+    let cold_proj_ms = t0.elapsed().as_secs_f64() * 1000.0 / 20.0;
+
+    let _ = build_local_project_rows_with(&h.hub, &projs, &asks, true);
+    let mut warm_total = Duration::ZERO;
+    for i in 0..10 {
+        h.hub.commit(&json!({"$":"ThreadRenamed","id":"bt0_0","title":format!("r{i}"),"at":1700009000 + i})).await.unwrap();
+        let t1 = std::time::Instant::now();
+        let _ = build_local_project_rows_with(&h.hub, &projs, &asks, true);
+        warm_total += t1.elapsed();
+    }
+    let warm_proj_ms = warm_total.as_secs_f64() * 1000.0 / 10.0;
+
+    // 2. data.far_pushes (far threads phase): old `thread_rows_batch_from_snaps` over 300 far threads vs new digest-first `far_pushes` (projects already warm)
+    let empty_snaps = HashMap::new();
+    let empty_asks = HashMap::new();
+    let far_ids: Vec<String> = (0..300).map(|i| format!("peer~ft{i}")).collect();
+    let join = HashMap::new();
+    let t2 = std::time::Instant::now();
+    for _ in 0..20 {
+        let _ = thread_rows_batch_from_snaps(&h.hub, &empty_snaps, &far_ids, &empty_asks, &join);
+    }
+    let old_far_ms = t2.elapsed().as_secs_f64() * 1000.0 / 20.0;
+
+    let mut subs_far = Subs::default();
+    subs_far.subs.push((1, Topic::Lists));
+    let _ = far_pushes(&h.hub, &mut subs_far).await;
+    let t3 = std::time::Instant::now();
+    for _ in 0..20 {
+        // Force far_threads_fp miss while keeping proj_fp warm to isolate the far-threads phase.
+        subs_far.far_threads_fp = None;
+        let _ = far_pushes(&h.hub, &mut subs_far).await;
+    }
+    let new_far_ms = t3.elapsed().as_secs_f64() * 1000.0 / 20.0;
+
+    // 3. data.far_pushes under RoomPosted churn (local_proj_sig skip vs old full project rebuild)
+    let mut subs = Subs::default();
+    subs.subs.push((1, Topic::Lists));
+    let _ = far_pushes(&h.hub, &mut subs).await;
+    let mut room_total = Duration::ZERO;
+    for i in 0..10 {
+        h.hub.commit(&json!({"$":"RoomPosted","room":"r1","id":format!("rp{i}"),"from":"bot","text":"hi","at":1700010000 + i})).await.unwrap();
+        let t4 = std::time::Instant::now();
+        let _ = far_pushes(&h.hub, &mut subs).await;
+        room_total += t4.elapsed();
+    }
+    let room_churn_ms = room_total.as_secs_f64() * 1000.0 / 10.0;
+
+    println!("build_local_project_rows (80p x 120t): cold = {cold_proj_ms:.3} ms | warm (1p mutated) = {warm_proj_ms:.3} ms ({:.1}x faster)", cold_proj_ms / warm_proj_ms.max(0.0001));
+    println!("data.far_pushes (300 far threads)    : old batch = {old_far_ms:.3} ms | new digest-first = {new_far_ms:.3} ms ({:.1}x faster)", old_far_ms / new_far_ms.max(0.0001));
+    println!("data.far_pushes (RoomPosted churn)   : new local_proj_sig skip = {room_churn_ms:.4} ms");
+}
