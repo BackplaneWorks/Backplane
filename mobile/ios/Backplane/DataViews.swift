@@ -939,7 +939,7 @@ struct DataThreadsView: View {
     @ViewBuilder private func folderRows(_ r: DSecRow) -> some View {
         ForEach(r.shownFolders) { f in
             // open or shut for every device, as a project's own fold
-            Button { Task { await client.folderAct("folder-fold", f.id) } } label: {
+            Button { Task { await client.rowAct("folder-fold", f.id) } } label: {
                 HStack(spacing: 6) {
                     Image(systemName: f.open ? "chevron.down" : "chevron.right").font(.system(size: 10)).foregroundStyle(BackplaneDesign.faint)
                     Image(systemName: "folder").font(.system(size: 11)).foregroundStyle(BackplaneDesign.dim)

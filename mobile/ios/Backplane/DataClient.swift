@@ -1227,10 +1227,12 @@ final class DataClient {
         UserDefaults.standard.set(Array(sectionsOpen), forKey: "data.sections.open"); Task { await loadSections() }
     }
     func sidebarAct(_ action: String, _ value: String) async { _ = try? await call("sidebar.act", ["action": action, "value": value]) as DEmpty; await loadSections() }
-    /// A thread into a folder, out of it, or into a new one. A refusal is the note over the screen (`say`): `failure` is drawn only while offline.
-    func folderAct(_ action: String, _ value: String) async {
+    /// Why a press did nothing, as the note over the screen (`say`): `failure` is drawn only while offline, so a refusal put there was never seen.
+    func refused(_ e: Error) { say(conn == .online ? e.localizedDescription : Tr.t("Not connected to the hub.")) }
+    /// A thread to a project, to a machine, into a folder, out of it, or into a new one; a folder open or shut. A refusal is shown.
+    func rowAct(_ action: String, _ value: String) async {
         do { let _: DEmpty = try await call("sidebar.act", ["action": action, "value": value]) }
-        catch { say(conn == .online ? error.localizedDescription : Tr.t("Not connected to the hub.")) }
+        catch { refused(error) }
         await loadSections()
     }
     /// A section row's snooze or wake by the hub's own value (the row's `snooze` option or `wake`: "<thread>|1h", "|tomorrow", "|1w", "|off").
@@ -2336,7 +2338,7 @@ final class DataClient {
     }
     /// A user message's Restore to before this, confirmed: the hub restores the project and says so in the thread.
     func restore(_ tid: String, _ r: DRestore) async {
-        do { _ = try await call("thread.restore", ["thread": tid, "turn": r.turn, "commit": r.commit], as: DEmpty.self) } catch { failure = error.localizedDescription }
+        do { _ = try await call("thread.restore", ["thread": tid, "turn": r.turn, "commit": r.commit], as: DEmpty.self) } catch { refused(error) }
     }
     func interrupt(_ tid: String) async { SurfaceCenter.shared.voice.cut(usingKey, thread: tid); _ = try? await call("turn.interrupt", ["thread": tid], as: DEmpty.self) }
     func addProject(path: String, title: String = "") async throws -> DProject {
@@ -2477,7 +2479,7 @@ final class DataClient {
             flushLists()
             if action == "delete" { forgetThread(id) }
             else if let t = r.thread { upsert(t) }
-        } catch { failure = error.localizedDescription }
+        } catch { refused(error) }
     }
     /// Fork thread (feature `fork`): the hub makes a thread that starts from this one's conversation; its id, to open it.
     func forkThread(_ id: String) async -> String? {

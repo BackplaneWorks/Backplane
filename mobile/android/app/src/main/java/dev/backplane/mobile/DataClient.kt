@@ -935,11 +935,12 @@ object DataClient {
     }
     fun toggleSection(t: String) { sectionsOpen = if (t in sectionsOpen) sectionsOpen - t else sectionsOpen + t; prefs().edit().putStringSet("sections.open", sectionsOpen).apply(); scope.launch { loadSections() } }
     fun sidebarAct(action: String, value: String) { scope.launch { runCatching { call("sidebar.act", JSONObject().put("action", action).put("value", value)) }; loadSections() } }
-    /** A thread into a folder, out of it, or into a new one. A refusal is the note over the screen (`say`): `failure` is drawn only while offline. */
-    fun folderAct(action: String, value: String) { scope.launch {
+    /** Why a press did nothing, as the note over the screen (`say`): `failure` is drawn only while offline, so a refusal put there was never seen. */
+    private fun refused(e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; say(if (conn == Conn.ONLINE) e.message ?: "" else Msg.android_link_offline) }
+    /** A thread to a project, to a machine, into a folder, out of it, or into a new one; a folder open or shut. A refusal is shown. */
+    fun rowAct(action: String, value: String) { scope.launch {
         try { call("sidebar.act", JSONObject().put("action", action).put("value", value)) }
-        catch (e: kotlinx.coroutines.CancellationException) { throw e }
-        catch (e: Exception) { say(if (conn == Conn.ONLINE) e.message ?: "" else Msg.android_link_offline) }
+        catch (e: Exception) { refused(e) }
         loadSections()
     } }
     /** Snooze or wake a thread row using the hub's own `snooze[].value` (`<id>|1h|tomorrow|1w`) or `wake` (`<id>|off`). */
@@ -947,7 +948,7 @@ object DataClient {
     /** Record a project visit on the hub so the Recent bench order follows this phone too. */
     fun visitProject(key: String) { if (key.isNotEmpty()) sidebarAct("project-page", key) }
     /** A section row's menu item for a thread of this hub (the hub's `menu`: pin, unpin, settle, unsettle, archive): `thread.act`, then the sections as the hub has them now. */
-    fun sectionThreadAct(tid: String, action: String) { scope.launch { runCatching { call("thread.act", JSONObject().put("thread", tid).put("action", action)).optJSONObject("thread")?.let { upsert(parseThread(it)) } }; loadSections() } }
+    fun sectionThreadAct(tid: String, action: String) { scope.launch { try { call("thread.act", JSONObject().put("thread", tid).put("action", action)).optJSONObject("thread")?.let { upsert(parseThread(it)) } } catch (e: Exception) { refused(e) }; loadSections() } }
     suspend fun projectPage(key: String, done: Boolean, older: Boolean = false): List<DSection>? {
         if (!has("sections")) return null
         val open = openArr(); if (older) open.put("page-older")
@@ -1794,7 +1795,7 @@ object DataClient {
     }
     /** A user message's Restore to before this, confirmed: the hub restores the project and says so in the thread. */
     fun restore(tid: String, r: DRestore) = scope.launch {
-        try { call("thread.restore", JSONObject().put("thread", tid).put("turn", r.turn).put("commit", r.commit)) } catch (e: Exception) { failure = e.message ?: "" }
+        try { call("thread.restore", JSONObject().put("thread", tid).put("turn", r.turn).put("commit", r.commit)) } catch (e: Exception) { refused(e) }
     }
     fun interrupt(tid: String) { scope.launch { runCatching { call("turn.interrupt", JSONObject().put("thread", tid)) } } }
     suspend fun addProject(path: String): DProject {
@@ -1961,7 +1962,7 @@ object DataClient {
             val r = call("thread.act", p)
             if (action == "delete") forgetThread(tid)
             else r.optJSONObject("thread")?.let { upsert(parseThread(it)) }
-        } catch (e: Exception) { failure = e.message ?: "" }
+        } catch (e: Exception) { refused(e) }
     }
     /** Fork thread (feature `fork`): the hub makes a thread that starts from this one's conversation; `opened` gets it, to go there. */
     fun forkThread(tid: String, opened: (String) -> Unit) = scope.launch {
