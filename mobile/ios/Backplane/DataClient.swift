@@ -1224,6 +1224,12 @@ final class DataClient {
         UserDefaults.standard.set(Array(sectionsOpen), forKey: "data.sections.open"); Task { await loadSections() }
     }
     func sidebarAct(_ action: String, _ value: String) async { _ = try? await call("sidebar.act", ["action": action, "value": value]) as DEmpty; await loadSections() }
+    /// A thread into a folder, out of it, or into a new one. A refusal is the note over the screen (`say`): `failure` is drawn only while offline.
+    func folderAct(_ action: String, _ value: String) async {
+        do { let _: DEmpty = try await call("sidebar.act", ["action": action, "value": value]) }
+        catch { say(conn == .online ? error.localizedDescription : Tr.t("Not connected to the hub.")) }
+        await loadSections()
+    }
     /// A section row's snooze or wake by the hub's own value (the row's `snooze` option or `wake`: "<thread>|1h", "|tomorrow", "|1w", "|off").
     func snoozeRow(_ value: String) async { await sidebarAct("row-snooze", value) }
     /// A project's page opened here: a visit, so the bench (Recent) follows this phone too. The hub writes it at most once in ten minutes; an

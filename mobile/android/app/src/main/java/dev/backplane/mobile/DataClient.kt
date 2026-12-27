@@ -935,6 +935,13 @@ object DataClient {
     }
     fun toggleSection(t: String) { sectionsOpen = if (t in sectionsOpen) sectionsOpen - t else sectionsOpen + t; prefs().edit().putStringSet("sections.open", sectionsOpen).apply(); scope.launch { loadSections() } }
     fun sidebarAct(action: String, value: String) { scope.launch { runCatching { call("sidebar.act", JSONObject().put("action", action).put("value", value)) }; loadSections() } }
+    /** A thread into a folder, out of it, or into a new one. A refusal is the note over the screen (`say`): `failure` is drawn only while offline. */
+    fun folderAct(action: String, value: String) { scope.launch {
+        try { call("sidebar.act", JSONObject().put("action", action).put("value", value)) }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { say(if (conn == Conn.ONLINE) e.message ?: "" else Msg.android_link_offline) }
+        loadSections()
+    } }
     /** Snooze or wake a thread row using the hub's own `snooze[].value` (`<id>|1h|tomorrow|1w`) or `wake` (`<id>|off`). */
     fun snoozeRow(value: String) { if (value.isNotEmpty()) sidebarAct("row-snooze", value) }
     /** Record a project visit on the hub so the Recent bench order follows this phone too. */
