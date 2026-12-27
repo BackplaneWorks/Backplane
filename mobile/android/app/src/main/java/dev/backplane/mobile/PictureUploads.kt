@@ -60,6 +60,8 @@ class PictureUploads(private val scope: CoroutineScope, private val line: Line, 
     fun restore(m: SentPhotos.Message): List<PictureUpload> = m.pictures.map { p ->
         PictureUpload(m.hub, m.thread, p.key.orEmpty(), p.name, p.mime, p.bytes).also { it.taken = true; settle(it, PictureUpload.State.THERE); all.add(it) }
     }
+    /** The message is taken back: its uploads end, and it with them. */
+    fun stop(us: List<PictureUpload>) = us.forEach(::drop)
     fun release(us: List<PictureUpload>) { all.removeAll(us) }
     /** Back in the draft: shown again, and dropped when it is taken out. */
     fun giveBack(us: List<PictureUpload>) = us.forEach { it.taken = false }

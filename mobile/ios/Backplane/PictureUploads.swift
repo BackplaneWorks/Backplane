@@ -66,6 +66,8 @@ final class PictureUploads {
         for u in us { u.taken = true; u.settle(.there); all.append(u) }
         return us
     }
+    /// The message is taken back: its uploads end, and it with them.
+    func stop(_ us: [PictureUpload]) { us.forEach(drop) }
     func release(_ us: [PictureUpload]) { all.removeAll { u in us.contains { $0 === u } } }
     /// Back in the draft: shown again, and dropped when it is taken out.
     func giveBack(_ us: [PictureUpload]) { us.forEach { $0.taken = false } }

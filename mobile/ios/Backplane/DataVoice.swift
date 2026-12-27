@@ -377,7 +377,7 @@ final class VoiceModel {
     /// Undo on the bubble of a message just sent by voice: the hub takes it back (out of the queue, or its turn stopped) and its words return to the draft.
     func unsend() {
         guard let client, let r = recent else { return }
-        recent = nil
+        recent = nil; client.takeBack(r.thread, r.cid)
         Task { _ = try? await client.call("voice.act", ["thread": r.thread, "action": "voice-undo", "value": r.cid, "draft": ""], as: DEmpty.self) }
         Task { _ = try? await client.call("voice.act", ["thread": r.thread, "action": "voice-undid", "value": "send", "draft": ""], as: DEmpty.self) }
         if !r.text.isEmpty {

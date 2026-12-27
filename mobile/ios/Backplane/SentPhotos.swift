@@ -1,7 +1,7 @@
 import Foundation
 
 /// Messages with pictures that were sent and are not posted yet, on disk: they outlive the app. One folder each, written whole under another name and
-/// then renamed; gone when the hub has the message, says no, or is forgotten. Drafts are not kept. The folder is no part of the phone's backups.
+/// then renamed; gone when its row is: the hub has the message, the person takes it back or removes it, the hub is forgotten. Drafts are not kept. The folder is no part of the phone's backups.
 /// Pure (test: Tests/SentPhotosTests.swift). Android: SentPhotos.kt.
 struct SentPhotos {
     struct Picture: Codable, Equatable {
@@ -18,9 +18,12 @@ struct SentPhotos {
     struct Message: Codable, Equatable {
         var hub: String, thread: String, clientId: String, words: String, text: String, at: Int, pictures: [Picture]
         var replyTo: [String: String]? = nil, voice: String? = nil, files: [File] = [], older: [String] = []
+        /// Given up, it waits for the person ("Not sent"); the others go on by themselves after a start. A file beside the message, not in it.
+        var notSent = false
+        enum CodingKeys: String, CodingKey { case hub, thread, clientId, words, text, at, pictures, replyTo, voice, files, older }
     }
     static let cap = 50 * 1024 * 1024
-    private static let tmp = ".tmp", meta = "message.json"
+    private static let tmp = ".tmp", meta = "message.json", mark = "not-sent"
     let dir: URL
     var cap = Self.cap
 
@@ -38,6 +41,11 @@ struct SentPhotos {
             try fm.moveItem(at: t, to: to)
             return true
         } catch { try? fm.removeItem(at: t); return false }
+    }
+    /// It ended as "Not sent", or the person said Retry.
+    func notSent(_ clientId: String, _ on: Bool) {
+        let f = dir.appendingPathComponent(clientId).appendingPathComponent(Self.mark)
+        if on { try? Data().write(to: f) } else { try? FileManager.default.removeItem(at: f) } // no folder: nothing is written
     }
     func drop(_ clientId: String) { try? FileManager.default.removeItem(at: dir.appendingPathComponent(clientId)) }
     func forget(_ hub: String) { for f in folders() where head(f)?.hub == hub { try? FileManager.default.removeItem(at: f) } }
@@ -58,7 +66,7 @@ struct SentPhotos {
         f.lastPathComponent.hasSuffix(Self.tmp) ? nil : (try? Data(contentsOf: f.appendingPathComponent(Self.meta))).flatMap { try? JSONDecoder().decode(Message.self, from: $0) }
     }
     private func whole(_ f: URL, _ h: Message) -> Message? {
-        var m = h
+        var m = h; m.notSent = FileManager.default.fileExists(atPath: f.appendingPathComponent(Self.mark).path)
         for i in m.pictures.indices {
             guard let d = try? Data(contentsOf: f.appendingPathComponent("\(i)")), d.count == m.pictures[i].bytes else { return nil }
             m.pictures[i].data = d

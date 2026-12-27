@@ -2230,8 +2230,12 @@ private fun EntryRow(tid: String, e: DEntry, reveal: (Int) -> Unit, goTo: (Strin
                     DMono(Msg.voice_cmd_undo, dcs.primary, modifier = Modifier.clickable { DataVoice.unsend() }.testTag("thread.entry.undo"))
                 }
                 if (e.sending) DMono(Msg.thread_sending, dfaint)
-                else if (e.failed) DMono(Msg.android_send_retry, dcs.error, modifier = Modifier.clickable { DataClient.retry(tid, e) })
-                else { if (e.text.isNotBlank()) CopyButton(e.text, word = true, tag = "thread.entry.copy", size = 12); replyLink(); DMono(dStamp(e.at), dfaint) }
+                else if (!e.failed) { if (e.text.isNotBlank()) CopyButton(e.text, word = true, tag = "thread.entry.copy", size = 12); replyLink(); DMono(dStamp(e.at), dfaint) }
+            }
+            // a line of their own: beside a dictated one's mark the second is cut off on a narrow phone. And apart: one of the two cannot be undone
+            if (e.failed) Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                DMono(Msg.android_send_retry, dcs.error, modifier = Modifier.clickable { DataClient.retry(tid, e) }.padding(vertical = 6.dp).testTag("thread.entry.retry"))
+                DMono(Msg.queue_remove, modifier = Modifier.clickable { DataClient.removeNotSent(tid, e) }.padding(vertical = 6.dp).testTag("thread.entry.remove"))
             }
         }
         "assistant" -> if (e.push != null && e.push.items.isNotEmpty()) {

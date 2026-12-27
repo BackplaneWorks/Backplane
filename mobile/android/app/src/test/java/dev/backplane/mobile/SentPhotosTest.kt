@@ -28,6 +28,12 @@ class SentPhotosTest {
         assertEquals(listOf("z", "m", "a"), s.of("h").map { it.clientId }); s.drop("m"); assertEquals(listOf("z", "a"), s.of("h").map { it.clientId })
         s.forget("h"); assertTrue(s.of("h").isEmpty()); assertEquals(1, s.of("other").size); s.forget(null); assertFalse(dir.exists())
     }
+    /** "Not sent" outlives the app and waits for the person; Retry takes the mark away; Remove leaves nothing. */
+    @Test fun notSentWaitsForThePerson() {
+        val s = SentPhotos(dir); s.keep(message("a")); s.keep(message("b", 2)); s.notSent("a", true); s.notSent("gone", true)
+        assertEquals(listOf(true, false), SentPhotos(dir).of("h").map { it.notSent }); assertTrue(s.one("a")!!.notSent); assertEquals(setOf("a", "b"), dir.list()!!.toSet())
+        s.notSent("a", false); assertFalse(SentPhotos(dir).one("a")!!.notSent); s.notSent("a", true); s.drop("a"); s.drop("b"); assertEquals(0, dir.list()!!.size)
+    }
     @Test fun notOverTheCap() {
         val s = SentPhotos(dir, 5_000); assertTrue(s.keep(message("a", size = 2_000))); assertFalse(s.keep(message("b", size = 3_000)))
         assertEquals(listOf("a"), s.of("h").map { it.clientId }); s.drop("a"); assertTrue(s.keep(message("b", size = 3_000)))

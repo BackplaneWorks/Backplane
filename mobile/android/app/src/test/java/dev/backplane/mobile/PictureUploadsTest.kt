@@ -104,6 +104,11 @@ class PictureUploadsTest {
         us.forEach(ups::again); us.forEach { it.settled() }
         assertEquals("only what was missing", 1_000_000, h.sent); assertArrayEquals(a, h.held["x1"]!!.toByteArray()); assertTrue(us.all { it.state == PictureUpload.State.THERE })
     } }
+    /** Undo while the picture goes up: the upload ends, the hub drops what it has, and the message that waits hears it. */
+    @Test fun aMessageTakenBack() { val h = Hub(); run(h) { ups ->
+        val us = ups.take("t", listOf(picture(3_000_000))); h.begun("k0"); ups.stop(us); us[0].settled(); repeat(20) { yield() }
+        assertEquals(PictureUpload.State.GONE, us[0].state); assertEquals(listOf("k0"), h.drops); val posts = h.posts; repeat(20) { yield() }; assertEquals(posts, h.posts)
+    } }
     /** Two photo messages one behind the other: the second's upload, begun in the draft, goes on while the first is still being sent. */
     @Test fun aSecondPhotoMessageKeepsWhatIsUp() { val h = Hub(); run(h) { ups ->
         val a = picture(2_000_000, 1); val b = picture(2_000_000, 2); val first = kotlinx.coroutines.CompletableDeferred<Unit>(); val out = mutableListOf<String>(); var ended = 0

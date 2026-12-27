@@ -1513,6 +1513,7 @@ final class DataClient {
             if r.hasNext { olderUnknown.remove(id) }
             threadIds[id] = merged.ids
             if entries[id] != merged.entries { entries[id] = merged.entries }
+            dropPosted(id)
             older[id] = merged.older
             // the page's first entry, not the reply's: that has only what changed
             if r.hasNext { recordPageBoundary(id, firstEntryId: r.ids?.first ?? r.entries.first?.id, cursorBefore: r.next) }
@@ -1854,7 +1855,7 @@ final class DataClient {
     }
     private func put(_ e: DEntry, in tid: String) {
         guard let l = SnapshotReconcile.pushed(entries[tid] ?? [], e) else { return }
-        entries[tid] = l
+        entries[tid] = l; dropPosted(tid)
         dirtyThreads.insert(tid)
         scheduleSave()
     }
@@ -1890,7 +1891,7 @@ final class DataClient {
         setDraft(tid, "")
         if images.isEmpty { Task { await deliver(tid, text, cid, images, voice: voice, reply: rp, hub: hub) } }
         else {
-            photoLane(tid, cid) { [unowned self] in
+            photoLane(tid, cid, up) { [unowned self] in
                 await sendOlder(hub, older, wait: up != nil); await deliver(tid, text, cid, images, voice: voice, reply: rp, up: up, hub: hub)
             }
         }
@@ -1940,11 +1941,11 @@ final class DataClient {
         l[i].failed = false; l[i].sending = true; entries[tid] = l
         let hub = hubKey
         if entry.localImages.isEmpty { Task { await deliver(tid, entry.text, cid, [], reply: entry.replyParam, hub: hub) } }
-        else if let m = sentPhotos.one(cid) { resume(m) }
+        else if let m = sentPhotos.one(cid) { notSent[cid] = nil; sentPhotos.notSent(cid, false); resume(m) }
         else {
             let text = DAttachedFile.join(entry.text, entry.attached), up = takeUploads(tid, entry.localImages)
             keepSent(hub, tid, cid, entry.text, text, entry.localImages, up, entry.replyParam, nil, entry.attached, [])
-            photoLane(tid, cid) { [unowned self] in await deliver(tid, text, cid, entry.localImages, reply: entry.replyParam, up: up, hub: hub) }
+            photoLane(tid, cid, up) { [unowned self] in await deliver(tid, text, cid, entry.localImages, reply: entry.replyParam, up: up, hub: hub) }
         }
     }
     /// Pictures as `message.send` and `thread.create` take them: name, mime and the bytes in base64.
@@ -1985,11 +1986,28 @@ final class DataClient {
     }
     // MARK: messages with pictures on disk until they are posted (SentPhotos.swift)
     @ObservationIgnored private let sentPhotos = SentPhotos(dir: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("sent-photos"))
-    /// The client ids whose lane is there in this run of the app.
-    @ObservationIgnored private var inLane: Set<String> = []
-    private func photoLane(_ tid: String, _ cid: String, _ send: @escaping @MainActor () async -> Void) {
-        inLane.insert(cid)
-        lanes.add(tid, take: {}) { [unowned self] _ in await send(); inLane.remove(cid) }
+    /// The client ids whose lane is there in this run of the app, with their uploads.
+    @ObservationIgnored private var inLane: [String: [PictureUpload]] = [:]
+    /// "Not sent" and on disk: client id to thread. The person sends or removes them; if the hub turns out to have one, its folder goes.
+    @ObservationIgnored private var notSent: [String: String] = [:]
+    private func dropPosted(_ tid: String) {
+        for (c, t) in notSent where t == tid && entries[tid]?.contains(where: { $0.id == c }) == true { notSent[c] = nil; sentPhotos.drop(c) }
+    }
+    /// Remove on a "Not sent" row.
+    func removeNotSent(_ tid: String, _ e: DEntry) {
+        if let cid = e.clientId { notSent[cid] = nil; sentPhotos.drop(cid) }
+        entries[tid]?.removeAll { $0.id == e.id }
+    }
+    /// Undo of a message this phone has not handed over yet: it does not go. (One the hub has is the hub's to take back.)
+    func takeBack(_ tid: String, _ cid: String) {
+        if outbox.remove(cid) != nil { saveOutbox() }
+        guard let up = inLane.removeValue(forKey: cid) else { return }
+        uploads.stop(up); sentPhotos.drop(cid)
+        entries[tid]?.removeAll { $0.clientId == cid && $0.sending }
+    }
+    private func photoLane(_ tid: String, _ cid: String, _ up: [PictureUpload]? = nil, _ send: @escaping @MainActor () async -> Void) {
+        inLane[cid] = up ?? []
+        lanes.add(tid, take: {}) { [unowned self] _ in if inLane[cid] != nil { await send() }; inLane[cid] = nil }
         awake.want(true)
     }
     private func keepSent(_ hub: String, _ tid: String, _ cid: String, _ words: String, _ text: String, _ images: [Data], _ up: [PictureUpload]?, _ reply: [String: String]?, _ voice: String?, _ files: [DAttachedFile], _ older: [String]) {
@@ -2004,21 +2022,26 @@ final class DataClient {
         guard link != nil else { return }
         for m in sentPhotos.of(hubKey) {
             ensureThreadLoadedFromDisk(m.thread)
-            if !(entries[m.thread] ?? []).contains(where: { $0.id == m.clientId || $0.clientId == m.clientId }) {
+            let held = entries[m.thread] ?? []
+            if held.contains(where: { $0.id == m.clientId }) { sentPhotos.drop(m.clientId); continue } // the hub has it
+            if !held.contains(where: { $0.clientId == m.clientId }) {
                 var e = DEntry(id: "local:" + m.clientId, kind: "user", text: m.words, at: m.at, clientId: m.clientId)
-                e.sending = true; e.localImages = m.pictures.map(\.data); e.attached = m.files.map { DAttachedFile(name: $0.name, path: $0.path) }
+                e.sending = !m.notSent; e.failed = m.notSent; e.localImages = m.pictures.map(\.data); e.attached = m.files.map { DAttachedFile(name: $0.name, path: $0.path) }
                 e.voice = Self.voiceJson(m.voice).map(DVoiceMark.init); e.replyParam = m.replyTo
                 if let r = m.replyTo { let c = ReplyDraft.chip(DReplyRef(id: r["id"] ?? "", text: r["text"] ?? "", role: "assistant")); e.replyTo = DReplyTo(id: c.id, quote: c.quote) }
                 entries[m.thread, default: []].append(e)
             }
-            if !inLane.contains(m.clientId) { resume(m) }
+            if m.notSent { notSent[m.clientId] = m.thread } else if inLane[m.clientId] == nil { resume(m) }
         }
     }
     private func resume(_ m: SentPhotos.Message) {
         photoLane(m.thread, m.clientId) { [unowned self] in
-            while !at(m.hub) { guard links.contains(where: { Pairing.key($0) == m.hub }) else { return }; try? await Task.sleep(for: .milliseconds(250)) }
+            var waits = 0
+            while !at(m.hub) { guard links.contains(where: { Pairing.key($0) == m.hub }) else { return }; try? await Task.sleep(for: .milliseconds(waits < 40 ? 250 : 1000)); waits += 1 }
+            if inLane[m.clientId] == nil { return } // taken back meanwhile
             let pics = m.pictures.compactMap { p in p.key.map { (key: $0, name: p.name, mime: p.mime, bytes: p.data) } }
             let up = has("attachPictures") && pics.count == m.pictures.count ? uploads.restore(hub: m.hub, thread: m.thread, pics) : nil
+            inLane[m.clientId] = up ?? []
             await sendOlder(m.hub, m.older, wait: up != nil)
             await deliver(m.thread, m.text, m.clientId, m.pictures.map(\.data), voice: Self.voiceJson(m.voice), reply: m.replyTo, up: up, hub: m.hub)
         }
@@ -2074,7 +2097,6 @@ final class DataClient {
         } catch { return error }
     }
     private func notDelivered(_ tid: String, _ text: String, _ cid: String, _ images: [Data], _ voice: [String: Any]?, _ reply: [String: String]?, _ error: Error) {
-        if !images.isEmpty, !Self.socketGone(error) { sentPhotos.drop(cid) } // the hub said no
         if images.isEmpty, var l = entries[tid], let i = SnapshotReconcile.waiting(l, cid) {
             l.remove(at: i); entries[tid] = l
             // the socket went: into the outbox, sent again (same clientId, posted once) when connected
@@ -2084,6 +2106,7 @@ final class DataClient {
             return
         }
         if var l = entries[tid], let i = SnapshotReconcile.waiting(l, cid) { l[i].sending = false; l[i].failed = true; entries[tid] = l }
+        if !images.isEmpty { notSent[cid] = tid; sentPhotos.notSent(cid, true) } // also when the hub said no: the row stands
     }
     /// The call never got the hub's answer (no socket, cut, or no reply): not a refusal, so the message is kept and sent again.
     nonisolated static func socketGone(_ e: Error) -> Bool { guard let d = e as? DError else { return true }; return d.code == "OFFLINE" || d.code == "TIMEOUT" }
