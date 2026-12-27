@@ -314,7 +314,7 @@ fn announced(head: &[u8]) -> Option<usize> {
 fn fixed(url: &str) -> bool { url.starts_with("/message-image?") || url.starts_with("/blob/") }
 /// Where the hub serves an uploaded file, spelled as it spells it (host present/thread.rs `chip`). Spelled otherwise by some hub, its picture is
 /// only fetched.
-fn uploaded_url(path: &str) -> String {
+pub(super) fn uploaded_url(path: &str) -> String {
     /* i18n-ok: a URL */ format!("/img?path={}", path.bytes().map(|b| if b.is_ascii_alphanumeric() || b"/.-_".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>())
 }
 fn small_key(key: &str, most: (u32, u32)) -> String { format!("{key}#{}x{}", most.0, most.1) }

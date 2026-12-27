@@ -63,6 +63,14 @@ pub fn take_lists(session: &mut Value, answer: &Value) {
     drafts.extend(new.iter().filter(|(k, _)| k.starts_with("@att:")).map(|(k, v)| (k.clone(), v.clone())));
 }
 
+/// The message `text` is on the window's list of unsent ones, with its files: they wait above the box no longer, whatever the hub's answer still says.
+pub fn went(session: &mut Value, text: &str) {
+    for (_, v) in session.get_mut("drafts").and_then(Value::as_object_mut).into_iter().flatten().filter(|(k, _)| k.starts_with("@att:")) {
+        /* i18n-ok: the line that names a file */ let left: Vec<&str> = v.as_str().unwrap_or("").lines().filter(|p| !text.contains(&format!("[attachment: {}]", p.trim()))).collect();
+        let left = left.join("\n"); *v = json!(left);
+    }
+}
+
 /// A new connection's first picture has no files above the box yet: those that are being told again (`open`) stay as they were drawn.
 pub fn keep(prev: &Value, now: &mut Value, open: &[&str]) {
     if open.is_empty() || !prev["id"].is_string() || prev["id"] != now["id"] { return }
@@ -102,6 +110,11 @@ mod tests {
         take_lists(&mut s, &json!({"drafts": {"@att:t1": "", "@att:t2": "/b", "t1": "older"}}));
         assert_eq!(s, json!({"drafts": {"@att:t1": "", "@att:t2": "/b", "t1": "typed"}}));
         let mut e = Ends::default(); e.lost(&s); assert_eq!(e.open(), ["/b"]);
+    }
+    #[test] fn a_listed_message_takes_its_own_files_only() {
+        let mut s = json!({"drafts": {"@att:t1": "/a.png\n/later.png", "@att:t2": "/b.png", "t1": "/a.png"}});
+        went(&mut s, "look\n\n[attachment: /a.png]");
+        assert_eq!(s, json!({"drafts": {"@att:t1": "/later.png", "@att:t2": "/b.png", "t1": "/a.png"}}));
     }
     #[test] fn files_above_the_box_do_not_blink_while_they_are_told_again() {
         let at = |p: &str| json!({"path": p}); let prev = json!({"id": "t1", "attaching": [at("/a"), at("/sent"), at("/b")]});

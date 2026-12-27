@@ -4,6 +4,7 @@
 //! hub disconnects or restarts before acknowledging, they stay on disk as `"Queued — retrying"` and
 //! automatically resend once the hub reconnects (the hub deduplicates by `msg`, posting once). Permanent
 //! refusals stay visible with Retry, Edit, and Dismiss. Pure, apart from the file.
+//! A message with files, or one that answers another, is put together by the hub (`Command::Send`): the finished request joins the list (`adopt`).
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -50,6 +51,26 @@ pub fn thread_matches(item_thread: &str, open_thread: &str) -> bool {
     !a.is_empty() && a == b
 }
 
+/// A message's text without the lines at its end that name its files, and those files.
+pub fn split(text: &str) -> (&str, Vec<&str>) {
+    let (mut body, mut files) = (text, Vec::new());
+    while let Some((rest, path)) = body.trim_end().strip_suffix(']').and_then(|t| t.rsplit_once("[attachment: ")).filter(|(r, p)| (r.is_empty() || r.ends_with('\n')) && !p.contains('\n')) {
+        files.insert(0, path); body = rest.trim_end();
+    }
+    (body, files)
+}
+/// What is drawn of it: also without the quote it answers; the files as the hub's chips.
+pub fn shown(text: &str) -> (&str, Vec<Value>) {
+    let (body, files) = split(text);
+    let body = body.strip_prefix("<in_reply_to msg=").and_then(|t| t.split_once("\n</in_reply_to>")).map_or(body, |(_, b)| b.trim_start());
+    let chip = |p: &str| {
+        let base = p.rsplit(['/', '\\']).next().unwrap_or(p);
+        let image = matches!(super::attach::ext_of_name(base).as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp");
+        json!({"label": base.split_once('-').map_or(base, |(_, l)| l), "path": p, "image": image, "url": super::images::uploaded_url(p)})
+    };
+    (body, files.into_iter().map(chip).collect())
+}
+
 impl Unsent {
     pub fn open(path: PathBuf) -> Self {
         let mut items: Vec<Item> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
@@ -86,6 +107,12 @@ impl Unsent {
         if let Some(i) = self.items.last_mut() { i.voice = Some(voice); }
         self.save();
         m
+    }
+    /// Keep a message the hub has put together, under the id it gave it.
+    pub fn adopt(&mut self, item: Item) {
+        if self.items.iter().any(|x| x.msg == item.msg) { return; }
+        self.items.push(item);
+        self.save();
     }
     /// Edit or Remove: out of the outbox; its text.
     pub fn remove(&mut self, msg: &str) -> Option<String> {
@@ -168,13 +195,14 @@ impl Unsent {
                 } else {
                     "queued"
                 };
+                let (text, files) = shown(&x.text);
                 json!({
                     "id": format!("{LOCAL_PREFIX}{}", x.msg),
                     "kind": "user",
-                    "text": x.text,
+                    "text": text,
                     "stamp": "",
                     "blocks": [],
-                    "attachments": [],
+                    "attachments": files,
                     "localMsg": x.msg,
                     "localState": state,
                     "localWhy": x.why,
@@ -196,7 +224,11 @@ impl Unsent {
     /// Items actively in flight while connected (`live && out && why.is_empty()`) are shown on their timeline
     /// bubble as `"Sending…"` rather than flashing the composer strip.
     pub fn rows(&self, thread: &str) -> Vec<Value> {
-        let first = |t: &str| t.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().take(200).collect::<String>();
+        let first = |t: &str| {
+            let (body, files) = shown(t);
+            let names = || files.iter().filter_map(|f| f["label"].as_str()).collect::<Vec<_>>().join(", ");
+            body.lines().map(str::trim).find(|l| !l.is_empty()).map_or_else(names, str::to_string).chars().take(200).collect::<String>()
+        };
         self.items.iter()
             .filter(|x| thread_matches(&x.thread, thread) && !(self.live && x.out && x.why.is_empty()))
             .map(|x| {
@@ -250,6 +282,24 @@ mod tests {
         u.answered(&c, false, "unknown thread"); assert_eq!(u.rows("t2")[0]["text"], "other (unknown thread)"); assert!(u.next().is_none(), "a refused one is not sent again");
         assert_eq!(u.rows("t2")[0]["buttons"][0]["action"], "u-retry", "refused row offers Retry");
         let again = Unsent::open(f); assert_eq!(again.items.len(), 1, "kept on disk"); assert_eq!(again.items[0].why, "unknown thread");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test] fn a_message_with_files_waits_with_them_and_comes_back_with_them() {
+        let dir = crate::tmp::dir("unsent-files"); let f = dir.join("u.json"); let mut u = Unsent::open(f.clone());
+        let item = |msg: &str, text: &str| Item { thread: "t1".into(), text: text.into(), msg: msg.into(), out: false, why: String::new(), voice: None, bot: None };
+        let only = "[attachment: /a/k1-one.png]\n[attachment: /a/k2-two b.pdf]";
+        u.adopt(item("c1", &format!("look\n\n{only}"))); u.adopt(item("c1", "twice")); u.adopt(item("c2", only));
+        let mut u = Unsent::open(f); assert_eq!(u.items.len(), 2, "kept on disk, an id once");
+        let b = u.bubble_entries("h|t1", &HashSet::new());
+        assert_eq!((b[0]["text"].as_str(), b[1]["text"].as_str()), (Some("look"), Some("")));
+        assert_eq!(b[1]["attachments"][0], json!({"label": "one.png", "path": "/a/k1-one.png", "image": true, "url": "/img?path=/a/k1-one.png"}));
+        assert_eq!((&b[1]["attachments"][1]["label"], &b[1]["attachments"][1]["image"]), (&json!("two b.pdf"), &json!(false)));
+        assert_eq!(u.rows("t1")[1]["text"], "one.png, two b.pdf", "a message of pictures only has a row that says something");
+        let sent = u.next().unwrap(); assert_eq!(Unsent::request(&sent), json!({"thread": "t1", "text": format!("look\n\n{only}"), "msg": "c1", "mode": "steer"}));
+        let back = u.remove("c2").unwrap(); assert_eq!(split(&back), ("", vec!["/a/k1-one.png", "/a/k2-two b.pdf"]), "Edit: both go above the box again");
+        assert_eq!(split("a [attachment: /x] b\n"), ("a [attachment: /x] b\n", vec![])); assert_eq!(split("a [attachment: /x]").1.len(), 0, "not a line of its own");
+        assert_eq!(shown("<in_reply_to msg=m chars=3>\nold\n</in_reply_to>\n\nnew\n\n[attachment: /x.png]").0, "new");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
