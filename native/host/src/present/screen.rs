@@ -3147,7 +3147,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
             fopen = fo;
             fopts = sidebar::Opts { open:&fopen,..opts };
             far.iter().filter(|(_,f)|!f.projects.is_empty()).map(|(m,f)| {
-                let fp = if mode == "active" { sidebar::plan_for_active_mode(f, &fopts) } else { sidebar::plan(f, &fopts) };
+                let fp = if mode == "active" { sidebar::plan_for_active_mode(f, &fopts) } else { sidebar::plan_for_mode(f, &fopts, false) };
                 (m.as_str(), *f, fp)
             }).collect()
         };
@@ -3214,7 +3214,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                     let loc = patch_local_view_id(&entry.ns_local, &entry.view_id, cur_view_id);
                     return Some(ProjCacheHit::Packed(entry.projects_packed.clone(), entry.projects_page.clone(), loc, entry.valid_until));
                 }
-                if !far.is_empty() || !mpick.is_empty() {
+                if !mpick.is_empty() && mpick != "@here" {
                     return None;
                 }
                 (
@@ -3226,8 +3226,9 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                     entry.view_id.clone(),
                 )
             };
-            // Swarm-only update on local hub (non-swarm project state is unchanged): patch only projects
-            // that have live swarms (<= 8 projects) instead of rebuilding all 111 projects.
+            // Swarm-only update on local hub (non-swarm local state and all far peers' `sidebar_rev` are
+            // unchanged via `ProjectsCacheKey`): patch only local-owned projects that had or now have live
+            // swarms, leaving far-only projects and `@off:` rows untouched.
             // Skip patching if `entry_packed` fell out of `HOT_PACKED` (never synchronously decompress here).
             let hot = entry_packed.try_get_hot()?;
             let arr = hot.as_array()?;
@@ -3245,8 +3246,16 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
             let mut patches: Vec<(usize, Value)> = Vec::new();
             let mut swarm_vu = u64::MAX;
             for (idx, proj) in arr.iter().enumerate() {
+                // Far-only projects carry a non-empty `machine` and their swarms come from the far peer
+                // (whose `sidebar_rev` is pinned in `ProjectsCacheKey`). `@off:` rows are not in `st.projects`.
+                if !proj.get("machine").and_then(Value::as_str).unwrap_or("").is_empty() {
+                    continue;
+                }
                 let raw_id = proj.get("id").and_then(Value::as_str).unwrap_or("");
                 let owner = raw_id.strip_prefix(hub_prefix.as_str()).unwrap_or(raw_id);
+                if !st.projects.contains_key(owner) {
+                    continue;
+                }
                 let had_swarms = proj.get("swarms").and_then(Value::as_array).is_some_and(|a| !a.is_empty());
                 let has_swarms = live_sw_projs.contains(owner);
                 if !had_swarms && !has_swarms { continue; }
@@ -3395,11 +3404,18 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
         let mut projects: Vec<Value>=selected.into_iter().filter_map(|owner| {
             // the plan (and state) that holds this project: this hub's, else the linked machine's it came from
             let (pst,pplan,machine)=if st.projects.contains_key(owner) { (st,plan,"") } else { match fplans.iter().find(|(_,f,_)|f.projects.contains_key(owner)) { Some((m,f,fp)) => (*f,fp,*m), None => (st,plan,"") } };
+            let is_local_owner = std::ptr::eq(pst, st);
+            let mut far_sw_vu = u64::MAX;
             let mut project=pplan.project_with_vu(owner,&mut |kind,ids| {
                 let (mut indices,pager)=ns.slice_ids(ids,kind,owner,row_limit,side_sel);
                 indices.sort_unstable(); // Mob.native.tree_rows filters in tree order.
                 (indices,pager)
-            }, if track_proj_vu { Some((&mut proj_base_vu, &mut proj_swarm_vu)) } else { None })?;
+            }, if track_proj_vu {
+                if is_local_owner { Some((&mut proj_base_vu, &mut proj_swarm_vu)) } else { Some((&mut proj_base_vu, &mut far_sw_vu)) }
+            } else { None })?;
+            if !is_local_owner && far_sw_vu < proj_base_vu {
+                proj_base_vu = far_sw_vu;
+            }
             let (pick, icon_raw, color_raw) = if std::ptr::eq(pst, st) {
                 (
                     proj_picks.get(owner).copied().unwrap_or(""),
@@ -3432,7 +3448,9 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                 // a row drawn from a linked machine's copy (no copy here) names that machine among its machines, and no single "on <machine>"
                 if !machine.is_empty() { machines.push(json!(machine)); marks.push(un.mark(machine)); project.as_object_mut().unwrap().remove("mark"); }
                 for (m,_,fp,fid) in ps {
-                    let Some(mut fproj)=fp.project_with_vu(fid,&mut |kind,ids| { let (mut indices,pager)=ns.slice_ids(ids,kind,fid,row_limit,side_sel); indices.sort_unstable(); (indices,pager) }, if track_proj_vu { Some((&mut proj_base_vu, &mut proj_swarm_vu)) } else { None }) else { continue };
+                    let mut partner_sw_vu = u64::MAX;
+                    let Some(mut fproj)=fp.project_with_vu(fid,&mut |kind,ids| { let (mut indices,pager)=ns.slice_ids(ids,kind,fid,row_limit,side_sel); indices.sort_unstable(); (indices,pager) }, if track_proj_vu { Some((&mut proj_base_vu, &mut partner_sw_vu)) } else { None }) else { continue };
+                    if partner_sw_vu < proj_base_vu { proj_base_vu = partner_sw_vu; }
                     sidebar::label_rows(&mut fproj,&un.mark(m));
                     sidebar::join_project(&mut project,fproj,&row_key);
                     if !machines.contains(&json!(m)) { machines.push(json!(m)); marks.push(un.mark(m)); }
@@ -5441,6 +5459,400 @@ mod selected_thread_tests {
             st.rooms_nav.len(),
             st.settings.len(),
         );
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_sidebar_sections_jump_projects_far_scale() {
+        use std::time::Instant;
+        let now_s: u64 = 1_780_000_000;
+        let mut st = State::new();
+        // Live-scale 2026-12-27 audit distribution:
+        // 111 projects, ~14,790 threads (2,500 visible in p000 mega-project, 1,100 across p001..p110,
+        // 300 chats, 16 live swarm members, ~10,874 runs), 225 swarms (2 live in p000 + 223 ended),
+        // 55 normal rooms, ~120k settings, plus a non-empty far mirror state.
+        let n_projs = 111usize;
+        for pi in 0..n_projs {
+            let pid = format!("p{pi:03}");
+            st.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("Project {pi:03}"),"root":format!("/home/user/proj-{pi:03}"),"at":now_s - 86_400 * (pi as u64 + 1)}));
+            st.apply(&json!({"$":"SettingSet","key":format!("project.pick.{pid}"),"value":"cpu blue","at":now_s - 1000}));
+            if pi < 12 {
+                st.apply(&json!({"$":"SettingSet","key":format!("sidebar.visit.{pid}"),"value":(now_s - 100 * pi as u64).to_string(),"at":now_s - 100}));
+            }
+            if pi >= 4 && pi < 10 {
+                st.apply(&json!({"$":"SettingSet","key":format!("sidebar.fold.{pid}"),"value":(now_s - 50).to_string(),"at":now_s - 50}));
+            }
+        }
+        st.apply(&json!({"$":"SettingSet","key":"sidebar.attention","value":"off","at":now_s - 500}));
+        st.apply(&json!({"$":"SettingSet","key":"sidebar.view","value":"projects","at":now_s - 500}));
+
+        let mut vis_ids: Vec<String> = Vec::with_capacity(3_600);
+        for ti in 0..3_600usize {
+            let pi = if ti < 2_500 { 0 } else { 1 + ((ti - 2_500) % (n_projs - 1)) };
+            let pid = format!("p{pi:03}");
+            let tid = format!("v{ti:05}");
+            let at = now_s.saturating_sub(30 * (ti as u64 + 1) + (pi as u64) * 600);
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Task {ti} in {pid}"),"at":at}));
+            if ti < 8 {
+                st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"running","at":now_s - 10 - ti as u64}));
+            } else if ti < 20 {
+                st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"failed","at":now_s - 60 - ti as u64}));
+            } else if ti < 40 {
+                // Idle
+            } else if ti < 100 {
+                st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"interrupted","at":now_s - 300 - ti as u64}));
+                if ti >= 60 {
+                    st.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":now_s - 200}));
+                }
+            } else {
+                st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"completed","at":at}));
+                if ti >= 130 {
+                    st.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":at}));
+                }
+            }
+            vis_ids.push(tid);
+        }
+        for ci in 0..300usize {
+            let tid = format!("chat{ci:04}");
+            let at = now_s.saturating_sub(300 * (ci as u64 + 1));
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":"chats","title":format!("Chat {ci}"),"at":at}));
+            if ci >= 10 {
+                st.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":at}));
+            }
+        }
+        let mut swarm_member_ids: Vec<String> = Vec::new();
+        for si in 0..16usize {
+            let tid = format!("swm{si:04}");
+            let at = now_s.saturating_sub(20 + si as u64);
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":"p000","title":format!("Swarm member {si}"),"at":at}));
+            if si < 6 {
+                st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"running","at":now_s - 5}));
+            } else {
+                st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"completed","at":at}));
+            }
+            swarm_member_ids.push(tid);
+        }
+        for ri in 0..(14_790 - 3_600 - 300 - 16) {
+            let tid = format!("run-{ri:05}");
+            let pid = format!("p{:03}", ri % n_projs);
+            let at = now_s.saturating_sub(1000 + ri as u64);
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Run {ri}"),"at":at}));
+            st.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":at}));
+        }
+        // 2 live swarms in p000
+        for ri in 0..2usize {
+            let rid = format!("sw_live_{ri:02}");
+            let members: String = swarm_member_ids[ri * 8..(ri + 1) * 8].iter().map(|t| format!("thread:{t}")).collect::<Vec<_>>().join("\n");
+            st.apply(&json!({"$":"RoomSet","id":rid,"name":format!("Live Swarm {ri}"),"kind":"swarm","project":"p000","state":"active","members":members,"at":now_s - 30 - ri as u64}));
+        }
+        // 223 ended swarms across projects
+        for ri in 0..223usize {
+            let rid = format!("sw_end_{ri:03}");
+            let pid = format!("p{:03}", ri % n_projs);
+            let state = if ri % 2 == 0 { "done" } else { "stopped" };
+            let at = now_s.saturating_sub(if ri < 20 { 600 * (ri as u64 + 1) } else { 86_400 * 5 + ri as u64 * 100 });
+            st.apply(&json!({"$":"RoomSet","id":rid,"name":format!("Ended Swarm {ri}"),"kind":"swarm","project":pid,"state":state,"members":format!("thread:{}", vis_ids[ri % 50]),"at":at}));
+        }
+        for ri in 0..55usize {
+            let rid = format!("rm_{ri:02}");
+            st.apply(&json!({"$":"RoomSet","id":rid,"name":format!("Room {ri}"),"kind":"room","project":"p000","state":"active","threads":[],"at":now_s - 5000}));
+        }
+        while st.settings.len() < 120_000 {
+            let idx = st.settings.len();
+            st.settings.insert(format!("tok.t.noise{idx:06}"), "1234".to_string());
+        }
+        st.rebuild_pebble_index();
+
+        // Build a non-empty far peer mirror (5 projects, 40 threads, 1 live swarm + 5 ended swarms)
+        let mut far_st = State::new();
+        for fi in 0..5usize {
+            let pid = format!("fp{fi:02}");
+            far_st.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("Far Project {fi:02}"),"root":format!("/home/user/far-{fi:02}"),"at":now_s - 86_400 * (fi as u64 + 1)}));
+            for ti in 0..8usize {
+                let tid = format!("far~ft{fi:02}_{ti:02}");
+                far_st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Far task {fi}-{ti}"),"at":now_s - 1000 - (fi * 10 + ti) as u64}));
+                far_st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"completed","at":now_s - 900 - (fi * 10 + ti) as u64}));
+            }
+        }
+        far_st.apply(&json!({"$":"RoomSet","id":"far_sw_live","name":"Far Live Swarm","kind":"swarm","project":"fp00","state":"active","members":"thread:far~ft00_00","at":now_s - 45}));
+        for ri in 0..5usize {
+            far_st.apply(&json!({"$":"RoomSet","id":format!("far_sw_end_{ri}"),"name":format!("Far Ended {ri}"),"kind":"swarm","project":format!("fp{:02}", ri % 5),"state":"done","members":"thread:far~ft00_01","at":now_s - 86_400 * 3 - ri as u64 * 100}));
+        }
+        far_st.rebuild_pebble_index();
+
+        let far_vec: Vec<(String, &State)> = vec![("peer1".to_string(), &far_st)];
+        let empty_far = HashMap::new();
+        let mut marks = HashMap::new();
+        marks.insert("peer1".to_string(), crate::mirror::mark_of("peer1", false));
+        let empty_rows = HashMap::new();
+        let un = Unified { far: &empty_far, marks: &marks, here: "local", rows: &empty_rows };
+
+        let merged_init = merged_with(&st, &far_vec, &un, None, &[]);
+        let cached_merged = super::super::merged::CachedMerged::from_merged(&merged_init, &st, &far_vec);
+        let iters = 25usize;
+
+        // 1. present.unified (with non-empty far) on live-swarm churn in p000
+        let cache = std::sync::Mutex::new(RecentCache::default());
+        let reg_keep = Arc::new(Vec::<super::super::merged::RegProject>::new());
+        let mirrors = crate::mirror::Mirrors::default();
+        mirrors.set_here("local");
+        let req = json!({
+            "action": "",
+            "value": "",
+            "hub": "h1",
+            "now": now_s * 1000,
+            "generation": "1",
+            "epoch": "1",
+            "nativeSidebar": 1,
+            "nativeKey": "00112233445566778899aabbccddeeff",
+            "noOverlay": true,
+            "target": {"kind": "thread", "id": "v00000"},
+            "session": {"sel": "v00000", "open": {}, "drafts": {}, "rid": 1},
+            "local": {"local.native.sidebar.key": "00112233445566778899aabbccddeeff", "local.native.sidebar.context": "{\"viewId\":\"v1\"}", "local.native.sidebar.pages": "{}"},
+            "page": {"thread": "v00000", "rows": [], "before": 0, "hasMore": false},
+            "hubInfo": {"models": "[]", "modelsProbedHere": true},
+            "window": {"contextMessages":[],"messageIds":[],"historyUnits":[],"partial":[],"ids":[],"anchor":{"id":"","offset":0},"older":"","olderNext":"","hasMore":false,"remaining":0,"newer":0,"total":0}
+        });
+        let make_wk = |s: &State| WorldKey {
+            st: StateStamp {
+                ptr: s as *const State as usize,
+                sidebar_rev: s.sidebar_rev,
+                projects: s.projects.len(),
+                threads: s.threads.len(),
+                rooms_nav: s.rooms_nav.len(),
+                bots_nav: s.bots_nav.len(),
+            },
+            far: vec![(
+                "peer1".to_string(),
+                StateStamp {
+                    ptr: &far_st as *const State as usize,
+                    sidebar_rev: far_st.sidebar_rev,
+                    projects: far_st.projects.len(),
+                    threads: far_st.threads.len(),
+                    rooms_nav: far_st.rooms_nav.len(),
+                    bots_nav: far_st.bots_nav.len(),
+                },
+            )],
+            mirrors_gen: mirrors.generation(),
+            registry_fp: 0,
+            roots_gen: 0,
+            hw_gen: 0,
+        };
+        let run_deferred = |s: &State, cm: &super::super::merged::CachedMerged| -> (f64, f64) {
+            let wk = make_wk(s);
+            let env = ViewEnv {
+                cache: Some(&cache),
+                world_key: Some(&wk),
+                reg_keep: Some(&reg_keep),
+                mirrors: Some(&mirrors),
+                cached_merged: Some(cm),
+                defer_snap: true,
+                defer_post_state: true,
+                ..ViewEnv::default()
+            };
+            let t0 = Instant::now();
+            let (mut pr, dp) = recent_unified_with_merged_env_presented_inner(s, &far_vec, &un, None, &req, env).unwrap();
+            let d0 = t0.elapsed().as_secs_f64() * 1000.0;
+            let t1 = Instant::now();
+            if let Some(dp) = dp {
+                pr.snap = finish_deferred_pack(&cache, dp);
+            }
+            std::hint::black_box(&pr);
+            let d1 = t1.elapsed().as_secs_f64() * 1000.0;
+            (d0, d1)
+        };
+        // Warm twice
+        let _ = run_deferred(&st, &cached_merged);
+        let _ = run_deferred(&st, &cached_merged);
+        let mut far_swarm_onlock_ms = 0.0f64;
+        let mut far_swarm_pack_ms = 0.0f64;
+        for i in 0..iters {
+            let s = if i % 2 == 0 { "completed" } else { "running" };
+            st.apply(&json!({"$":"TurnChanged","thread":"swm0000","state":s,"at":now_s + 10 + i as u64}));
+            let (ol, pk) = run_deferred(&st, &cached_merged);
+            far_swarm_onlock_ms += ol;
+            far_swarm_pack_ms += pk;
+        }
+        far_swarm_onlock_ms /= iters as f64;
+        far_swarm_pack_ms /= iters as f64;
+
+        // 2. present.sections: swarm-only update on p000 + 1-project dirty update on 2,500-thread p000
+        let sec_open: HashSet<String> = HashSet::new();
+        super::super::sections::set_proj_row_cache_disabled(false);
+        super::super::sections::clear_proj_row_cache();
+        let mut bench_now = now_s + 100;
+        for _ in 0..2 {
+            let (mut m, def) = cached_merged.hydrate_lazy(&st, &far_vec);
+            let ls = super::super::sections::LazySource { cm: &cached_merged, deferred: &def };
+            let c = super::super::sections::Ctx { hub: "h1", now: bench_now, query: "", open: &sec_open, selected: "v00000" };
+            let _ = super::super::sections::build_and_jump_cached_with_page_lazy_far(&st, &far_vec, &mut m, ls, &Value::Null, &c, Some(Value::Null), Some(Value::Null), Some(Value::Null), None);
+        }
+        let mut sec_swarm_p000_ms = 0.0f64;
+        for i in 0..iters {
+            bench_now += 1;
+            let s = if i % 2 == 0 { "completed" } else { "running" };
+            st.apply(&json!({"$":"TurnChanged","thread":"swm0000","state":s,"at":bench_now}));
+            let (mut m, def) = cached_merged.hydrate_lazy(&st, &far_vec);
+            let ls = super::super::sections::LazySource { cm: &cached_merged, deferred: &def };
+            let c = super::super::sections::Ctx { hub: "h1", now: bench_now, query: "", open: &sec_open, selected: "v00000" };
+            let t0 = Instant::now();
+            std::hint::black_box(super::super::sections::build_and_jump_cached_with_page_lazy_far(&st, &far_vec, &mut m, ls, &Value::Null, &c, Some(Value::Null), Some(Value::Null), Some(Value::Null), None));
+            sec_swarm_p000_ms += t0.elapsed().as_secs_f64() * 1000.0;
+        }
+        sec_swarm_p000_ms /= iters as f64;
+
+        let mut sec_dirty_p000_ms = 0.0f64;
+        for i in 0..iters {
+            bench_now += 1;
+            let s = if i % 2 == 0 { "completed" } else { "running" };
+            st.apply(&json!({"$":"TurnChanged","thread":"v00010","state":s,"at":bench_now}));
+            let (mut m, def) = cached_merged.hydrate_lazy(&st, &far_vec);
+            let ls = super::super::sections::LazySource { cm: &cached_merged, deferred: &def };
+            let c = super::super::sections::Ctx { hub: "h1", now: bench_now, query: "", open: &sec_open, selected: "v00000" };
+            let t0 = Instant::now();
+            std::hint::black_box(super::super::sections::build_and_jump_cached_with_page_lazy_far(&st, &far_vec, &mut m, ls, &Value::Null, &c, Some(Value::Null), Some(Value::Null), Some(Value::Null), None));
+            sec_dirty_p000_ms += t0.elapsed().as_secs_f64() * 1000.0;
+        }
+        sec_dirty_p000_ms /= iters as f64;
+
+        // 3. present.jump (warm rebuild at JUMP=600)
+        let c_jump = super::super::sections::Ctx { hub: "h1", now: bench_now, query: "", open: &sec_open, selected: "v00000" };
+        // Warm once
+        {
+            let (mut m_w, def_w) = cached_merged.hydrate_lazy(&st, &far_vec);
+            let ls_w = super::super::sections::LazySource { cm: &cached_merged, deferred: &def_w };
+            let _ = super::super::sections::build_and_jump_cached_with_page_lazy_far(&st, &far_vec, &mut m_w, ls_w, &Value::Null, &c_jump, Some(Value::Null), Some(Value::Null), Some(Value::Null), None);
+        }
+        let mut sec_no_jump_ms = 0.0f64;
+        for _ in 0..iters {
+            let (mut m_j, def_j) = cached_merged.hydrate_lazy(&st, &far_vec);
+            let ls_j = super::super::sections::LazySource { cm: &cached_merged, deferred: &def_j };
+            let t0 = Instant::now();
+            std::hint::black_box(super::super::sections::build_and_jump_cached_with_page_lazy_far(&st, &far_vec, &mut m_j, ls_j, &Value::Null, &c_jump, Some(Value::Null), Some(Value::Null), Some(Value::Null), None));
+            sec_no_jump_ms += t0.elapsed().as_secs_f64() * 1000.0;
+        }
+        sec_no_jump_ms /= iters as f64;
+
+        let mut sec_with_jump_ms = 0.0f64;
+        for _ in 0..iters {
+            let (mut m_j, def_j) = cached_merged.hydrate_lazy(&st, &far_vec);
+            let ls_j = super::super::sections::LazySource { cm: &cached_merged, deferred: &def_j };
+            let t0 = Instant::now();
+            std::hint::black_box(super::super::sections::build_and_jump_cached_with_page_lazy_far(&st, &far_vec, &mut m_j, ls_j, &Value::Null, &c_jump, None, Some(Value::Null), Some(Value::Null), None));
+            sec_with_jump_ms += t0.elapsed().as_secs_f64() * 1000.0;
+        }
+        sec_with_jump_ms /= iters as f64;
+        let jump_only_ms = (sec_with_jump_ms - sec_no_jump_ms).max(0.0);
+
+        // 4. present.sidebar.plan (1-project dirty update on 2,500-thread p000 with subthread)
+        st.apply(&json!({"$":"SettingSet","key":"thread.parent.v00011","value":"v00010","at":bench_now}));
+        let plan_open: HashSet<String> = HashSet::new();
+        let opts_warm = crate::sidebar::Opts { hub: "h1", now: bench_now, selected: "v00000", open: &plan_open, older_open: false, query: "" };
+        let _ = crate::sidebar::plan_for_mode(&st, &opts_warm, false);
+        let mut plan_dirty_p000_ms = 0.0f64;
+        for i in 0..iters {
+            bench_now += 1;
+            st.apply(&json!({"$":"ThreadPinned","id":"v00012","pinned":i % 2 == 0,"at":bench_now}));
+            let opts = crate::sidebar::Opts { hub: "h1", now: bench_now, selected: "v00000", open: &plan_open, older_open: false, query: "" };
+            let t0 = Instant::now();
+            std::hint::black_box(crate::sidebar::plan_for_mode(&st, &opts, false));
+            plan_dirty_p000_ms += t0.elapsed().as_secs_f64() * 1000.0;
+        }
+        plan_dirty_p000_ms /= iters as f64;
+
+        eprintln!(
+            "BENCH_SIDEBAR_FAR_SCALE (111p+5far, {}t, {}r, {}s, p000=2500t, 2live+223ended):\n  \
+             [e2e far+swarm]  on-lock={far_swarm_onlock_ms:.3}ms  off-lock-pack={far_swarm_pack_ms:.3}ms\n  \
+             [sections p000]  swarm-only={sec_swarm_p000_ms:.3}ms  1proj-dirty={sec_dirty_p000_ms:.3}ms\n  \
+             [jump JUMP=600]  no-jump={sec_no_jump_ms:.3}ms  with-jump={sec_with_jump_ms:.3}ms  jump-delta={jump_only_ms:.3}ms\n  \
+             [sidebar.plan]   1proj-dirty(p000=2500t)={plan_dirty_p000_ms:.3}ms",
+            st.threads.len(),
+            st.rooms_nav.len(),
+            st.settings.len(),
+        );
+    }
+
+    #[test]
+    fn projects_cache_swarm_patch_matches_cold_with_far_mirror() {
+        let _cache_guard = super::super::sections::proj_row_cache_test_lock();
+        let now_s: u64 = 1_780_000_000;
+        let mut st = State::new();
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"Local One","root":"/home/user/p1","at":now_s - 5000}));
+        st.apply(&json!({"$":"ProjectCreated","id":"p2","title":"Local Two","root":"/home/user/p2","at":now_s - 4000}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T1","at":now_s - 200}));
+        st.apply(&json!({"$":"ThreadCreated","id":"swm1","project":"p1","title":"Swarm worker","at":now_s - 100}));
+        st.apply(&json!({"$":"TurnChanged","thread":"swm1","state":"running","at":now_s - 50}));
+        st.apply(&json!({"$":"RoomSet","id":"sw1","name":"Local Swarm","kind":"swarm","project":"p1","state":"active","members":"thread:swm1","at":now_s - 40}));
+        st.rebuild_pebble_index();
+
+        let mut far_st = State::new();
+        far_st.apply(&json!({"$":"ProjectCreated","id":"fp1","title":"Far One","root":"/home/user/fp1","at":now_s - 3000}));
+        far_st.apply(&json!({"$":"ThreadCreated","id":"peer1~ft1","project":"fp1","title":"Far T1","at":now_s - 150}));
+        far_st.apply(&json!({"$":"RoomSet","id":"far_sw1","name":"Far Swarm","kind":"swarm","project":"fp1","state":"active","members":"thread:peer1~ft1","at":now_s - 35}));
+        far_st.rebuild_pebble_index();
+
+        let far_vec: Vec<(String, &State)> = vec![("peer1".to_string(), &far_st)];
+        let empty_far = HashMap::new();
+        let mut marks = HashMap::new();
+        marks.insert("peer1".to_string(), crate::mirror::mark_of("peer1", false));
+        let empty_rows = HashMap::new();
+        let un = Unified { far: &empty_far, marks: &marks, here: "local", rows: &empty_rows };
+
+        let reg_keep = Arc::new(Vec::<super::super::merged::RegProject>::new());
+        let mirrors = crate::mirror::Mirrors::default();
+        mirrors.set_here("local");
+        let make_req = |mpick: &str| json!({
+            "action": "",
+            "value": "",
+            "hub": "h1",
+            "now": now_s * 1000,
+            "generation": "1",
+            "epoch": "1",
+            "nativeSidebar": 1,
+            "nativeKey": "00112233445566778899aabbccddeeff",
+            "noOverlay": true,
+            "target": {"kind": "thread", "id": "t1"},
+            "session": {"sel": "t1", "open": {}, "drafts": if mpick.is_empty() { json!({}) } else { json!({"@machine": mpick}) }, "rid": 1},
+            "local": {"local.native.sidebar.key": "00112233445566778899aabbccddeeff", "local.native.sidebar.context": "{\"viewId\":\"v1\"}", "local.native.sidebar.pages": "{}"},
+            "page": {"thread": "t1", "rows": [], "before": 0, "hasMore": false},
+            "hubInfo": {"models": "[]", "modelsProbedHere": true},
+            "window": {"contextMessages":[],"messageIds":[],"historyUnits":[],"partial":[],"ids":[],"anchor":{"id":"","offset":0},"older":"","olderNext":"","hasMore":false,"remaining":0,"newer":0,"total":0}
+        });
+        let make_wk = |s: &State| WorldKey {
+            st: StateStamp { ptr: s as *const State as usize, sidebar_rev: s.sidebar_rev, projects: s.projects.len(), threads: s.threads.len(), rooms_nav: s.rooms_nav.len(), bots_nav: s.bots_nav.len() },
+            far: vec![("peer1".to_string(), StateStamp { ptr: &far_st as *const State as usize, sidebar_rev: far_st.sidebar_rev, projects: far_st.projects.len(), threads: far_st.threads.len(), rooms_nav: far_st.rooms_nav.len(), bots_nav: far_st.bots_nav.len() })],
+            mirrors_gen: mirrors.generation(), registry_fp: 0, roots_gen: 0, hw_gen: 0,
+        };
+
+        for mpick in ["", "@here"] {
+            let cache = std::sync::Mutex::new(RecentCache::default());
+            let req = make_req(mpick);
+            let merged0 = merged_with(&st, &far_vec, &un, None, &[]);
+            let cm0 = super::super::merged::CachedMerged::from_merged(&merged0, &st, &far_vec);
+            // Warm cache
+            let wk0 = make_wk(&st);
+            let _ = recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req, ViewEnv {
+                cache: Some(&cache), world_key: Some(&wk0), reg_keep: Some(&reg_keep), mirrors: Some(&mirrors),
+                cached_merged: Some(&cm0), defer_snap: true, ..ViewEnv::default()
+            }).unwrap();
+
+            // Swarm-only update on local hub: member stops running (bumps sidebar_rev, NOT plan_rev/projects_non_swarm_rev)
+            st.apply(&json!({"$":"TurnChanged","thread":"swm1","state":"completed","at":now_s - 5}));
+            let wk1 = make_wk(&st);
+            let patched = recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req, ViewEnv {
+                cache: Some(&cache), world_key: Some(&wk1), reg_keep: Some(&reg_keep), mirrors: Some(&mirrors),
+                cached_merged: Some(&cm0), defer_snap: true, ..ViewEnv::default()
+            }).unwrap();
+            let cold_cache = std::sync::Mutex::new(RecentCache::default());
+            let cold = recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req, ViewEnv {
+                cache: Some(&cold_cache), world_key: Some(&wk1), reg_keep: Some(&reg_keep), mirrors: Some(&mirrors),
+                cached_merged: Some(&cm0), defer_snap: false, ..ViewEnv::default()
+            }).unwrap();
+            let patched_projects = patched.snap.as_ref().unwrap().fields.get("projects").unwrap().into_owned();
+            assert_eq!(patched_projects, cold.value["shown"]["projects"], "mpick={mpick:?}: swarm-patched projects must match cold rebuild");
+            // Restore running state for next mpick iteration
+            st.apply(&json!({"$":"TurnChanged","thread":"swm1","state":"running","at":now_s - 4}));
+        }
     }
 
     #[test]

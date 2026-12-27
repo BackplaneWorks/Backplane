@@ -588,7 +588,11 @@ pub fn live_swarms(st: &State) -> Vec<SwarmRow> {
 /// A project's swarms as sidebar rows, newest first: the live unsettled ones only (active or paused; one that is over or settled leaves).
 /// `working`: members whose turn runs now. A row opens the swarm's room page (`@room:<id>`).
 pub fn swarm_rows(st: &State, o: &Opts, pid: &str) -> Vec<Value> {
-    let mut v: Vec<(&String, &crate::state::RoomNav)> = st.rooms_nav.iter().filter(|(id, r)| r.swarm_live() && r.project == pid && !swarm_settled(st, id, r)).collect();
+    if !st.pebble.has_live_swarm() { return vec![] }
+    let mut v: Vec<(&String, &crate::state::RoomNav)> = st.pebble.live_swarm_ids()
+        .filter_map(|id| st.rooms_nav.get_key_value(id))
+        .filter(|(id, r)| r.swarm_live() && r.project == pid && !swarm_settled(st, id, r))
+        .collect();
     swarm_rows_from(st, o, &mut v)
 }
 fn swarm_rows_from(st: &State, o: &Opts, v: &mut [(&String, &crate::state::RoomNav)]) -> Vec<Value> {
@@ -754,6 +758,8 @@ struct DisplayTree {
     child_display_parent: crate::state::FastMap<String, String>,
     projects_with_kids: crate::state::FastSet<String>,
     kids_by_proj: crate::state::FastMap<String, Vec<String>>,
+    /// Union of `child_display_parent` keys and `kids_by` keys, for single-lookup standalone-settled filtering.
+    tree_members: crate::state::FastSet<String>,
 }
 
 static EMPTY_DISPLAY_TREE: std::sync::LazyLock<std::sync::Arc<DisplayTree>> = std::sync::LazyLock::new(|| {
@@ -762,6 +768,7 @@ static EMPTY_DISPLAY_TREE: std::sync::LazyLock<std::sync::Arc<DisplayTree>> = st
         child_display_parent: Default::default(),
         projects_with_kids: Default::default(),
         kids_by_proj: Default::default(),
+        tree_members: Default::default(),
     })
 });
 
@@ -807,7 +814,11 @@ fn display_tree_cached(st: &State) -> std::sync::Arc<DisplayTree> {
         child_display_parent.insert(id.to_string(), p.to_string());
         kids_by.entry(p.to_string()).or_default().push((id.to_string(), t.created));
     }
-    let tree = std::sync::Arc::new(DisplayTree { kids_by, child_display_parent, projects_with_kids, kids_by_proj });
+    let mut tree_members: crate::state::FastSet<String> =
+        crate::state::FastSet::with_capacity_and_hasher(child_display_parent.len() + kids_by.len(), Default::default());
+    for k in child_display_parent.keys() { tree_members.insert(k.clone()); }
+    for k in kids_by.keys() { tree_members.insert(k.clone()); }
+    let tree = std::sync::Arc::new(DisplayTree { kids_by, child_display_parent, projects_with_kids, kids_by_proj, tree_members });
     if let Ok(mut cache) = DISPLAY_TREE_CACHE.lock() {
         cache.retain(|(k, _)| k.0 != key.0 || k.1 != key.1);
         if cache.len() >= DISPLAY_TREE_CACHE_CAP {
@@ -1201,7 +1212,7 @@ fn plan_inner<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bool, act
                         } else if b.collect_settled {
                             b.settled_raw.push(id.as_str());
                         } else if b.proj_has_kid {
-                            if tree.child_display_parent.contains_key(id.as_str()) || tree.kids_by.contains_key(id.as_str()) {
+                            if tree.tree_members.contains(id.as_str()) {
                                 b.settled_raw.push(id.as_str());
                             } else {
                                 b.standalone_settled += 1;
