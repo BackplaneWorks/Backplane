@@ -1272,13 +1272,6 @@ impl Hub {
     /// The answer `out` to `msg` as the view `c` showed when it asked is told of it. `late`: it comes behind the answers to what was asked after it.
     pub fn asked(&self, c: &Conn, msg: &Value, out: &[Value], late: bool) {
         let method = msg.get("m").and_then(Value::as_str).unwrap_or("");
-        // a read sent to a linked machine is answered later (net/rpc.rs pushes it): kept, so it is recorded for the view when it comes (`far_replied`)
-        if out.is_empty() && !c.view_id.is_empty() && matches!(method, "git.diff" | "git.status" | "git.act" | "git.revert" | "git.review" | "git.hunk" | "review.code" | "files.dir" | "boards.list" | "history.refs")
-            && !crate::net::far::params_link(msg.get("p").unwrap_or(&Value::Null)).is_empty() {
-            let key = (c.client, msg.get("id").map(Value::to_string).unwrap_or_default());
-            let mut g = lock_or_recover(&FAR_READS); if g.len() > 256 { g.clear(); }
-            g.insert(key, (method.to_string(), c.view_id.clone(), c.target.clone()));
-        }
         // the Files tab and its kin are reads of the hub for a hub-drawn view: the policy applies the reply (Fm.reply, Pdf.got, Mech.after ...) on the view's next request
         // the intent written: the reply brings the composer back (pages::apply_reads), on the very next view request
         if method == "fab.intent" && !c.view_id.is_empty() { if let Some(r) = out.first().filter(|r| r["t"] == "reply") { crate::session::record_reply_bound(c.client, method, r, &c.view_id, &c.target); } }
@@ -1298,7 +1291,7 @@ impl Hub {
         if !method.starts_with("view.") { if let Some(id) = msg.get("id").and_then(Value::as_u64) { if late || crate::session::is_job(method) { crate::session::replied_late(c.client, id) } else { crate::session::replied(c.client, id) } } }
     }
     async fn request_one(&self, c: &mut Conn, msg: &Value) -> Vec<Value> { self.request_one_r(c, msg, true).await }
-    /// A linked machine answered a read this client's view sent (`request` kept it): recorded as the view's read, as a reply here would be.
+    /// A linked machine answered a read this client's view sent (`request_one_r` kept it): recorded as the view's read, as a reply here would be.
     pub fn far_replied(&self, client: u64, frame: &Value) {
         let Some((m, view, target)) = lock_or_recover(&FAR_READS).remove(&(client, frame.get("id").map(Value::to_string).unwrap_or_default())) else { return };
         if frame["t"] != "reply" { return }
@@ -1343,7 +1336,15 @@ impl Hub {
             if let Err(denial) = ent_pol.check_capability(crate::enterprise::policy::Capability::MachinesRemoteFar) {
                 return vec![json!({"t":"reply","id":id,"ok":false,"error":denial.message,"errorCode":denial.code})];
             }
-            return r.call(&self.arc(), c.client, &id, m, p).await
+            // a read is answered later (net/rpc.rs pushes it): who waits for it is kept before it goes, since an answer kept from the last time can be back before
+            // `call` is (`far_replied`). Answered here and now (refused, away), it is an answer like any other (`asked`), and nobody waits any more.
+            let read = !c.view_id.is_empty() && matches!(m, "git.diff" | "git.status" | "git.act" | "git.revert" | "git.review" | "git.hunk" | "review.code" | "files.dir" | "boards.list" | "history.refs")
+                && !crate::net::far::params_link(p).is_empty();
+            let key = (c.client, id.to_string());
+            if read { let mut g = lock_or_recover(&FAR_READS); if g.len() > 256 { g.clear(); } g.insert(key.clone(), (m.to_string(), c.view_id.clone(), c.target.clone())); }
+            let out = r.call(&self.arc(), c.client, &id, m, p).await;
+            if read && !out.is_empty() { lock_or_recover(&FAR_READS).remove(&key); }
+            return out
         } } }
         if m == "fab.look" {
             let reply = crate::settings::fab::reply(&self.arc(), &id, "fab.look", msg.get("p").unwrap_or(&Value::Null)).await; // settings/fab.rs: the project card
@@ -1409,6 +1410,27 @@ mod tests {
         let mut p = json!({"version":1,"hub":"http://x","generation":c.gen,"epoch":hub.epoch,"requestRevision":1,"target":{"kind":"recent","id":""},"viewId":c.view_id,"session":{}});
         for (k, v) in extra.as_object().into_iter().flatten() { p[k] = v.clone() }
         json!({"id":id,"m":m,"p":p})
+    }
+
+    /// Another machine's answer that is back before the request's own call is (one kept from the last time): the view that asked still has it, once. And one
+    /// refused here and now is one answer too, and nobody is left waiting.
+    #[tokio::test] async fn a_far_answer_that_overtakes_its_request_reaches_the_view_once() {
+        struct Quick;
+        impl crate::api::FarRouter for Quick {
+            fn wants(&self, _m: &str, p: &Value) -> bool { p["thread"].as_str().is_some_and(|t| t.contains('~')) }
+            fn call<'a>(&'a self, hub: &'a Arc<Hub>, client: u64, id: &'a Value, _m: &'a str, p: &'a Value) -> crate::api::Fut<'a, Vec<Value>> { Box::pin(async move {
+                let frame = json!({"t":"reply","id":id,"ok":p["away"] != true,"result":{"diff":"","thread":p["thread"]}});
+                if p["away"] == true { vec![frame] } else { hub.far_replied(client, &frame); vec![] } }) }
+        }
+        let t = start_hub("far-quick", Arc::new(Canned { reply: json!({}) })).await; t.hub.set_far_router(Arc::new(Quick));
+        let (mut c, _) = t.hub.connect(false); c.view_id = "v1".into(); c.target = json!({"kind":"thread","id":"p1~t1"});
+        for (id, m, away) in [(1u64, "git.diff", false), (2, "files.dir", false), (3, "git.diff", true), (4, "history.refs", true)] {
+            let out = t.hub.request(&mut c, &json!({"id":id,"m":m,"p":{"thread":"p1~t1","away":away}})).await;
+            assert_eq!(out.len(), usize::from(away), "{m}");
+            let mut reads = crate::session::take_reads(c.client, "v1", &c.target); reads.extend(crate::session::take_reads(c.client, "v1", &c.target)); // (one of the two methods' is given with the request after)
+            assert_eq!(reads.len(), 1, "{m}, refused at once {away}: {reads:?}"); assert_eq!(reads[0]["id"], id);
+            assert!(!lock_or_recover(&FAR_READS).contains_key(&(c.client, id.to_string())), "{m}: nobody waits any more");
+        }
     }
 
     const TOKEN: &str = "apns-token-SECRET-0123456789abcdef";
