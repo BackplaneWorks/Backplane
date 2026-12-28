@@ -69,9 +69,9 @@ import kotlin.math.abs
 
 // The viewer over a thread (the desktop's right rail): Board, Schematic, 3D, Mech, Files and Browser, on the data/1 viewer requests (native/host/src/data/ext.rs).
 // Plots and models arrive as the hub's own binary frames and are drawn by the app's GPU view (PlotStore, PlotSurface: pinch, pan, orbit, tap to inspect).
-private val tabs = listOf("Board", "Schematic", "3D", "Gerbers", "Split", "Mech", "Files", "Diff", "Review", "Browser")
+private val tabs = listOf("Board", "Schematic", "3D", "Gerbers", "Split", "Mech", "System", "Files", "Diff", "Review", "Browser")
 /** A tab's name on screen (the list above holds its id: tags, links and the debug intent use it). */
-private fun tabLabel(t: String) = when (t) { "Board" -> Msg.viewer_board; "Schematic" -> Msg.viewer_schematic; "3D" -> Msg.viewer_solid; "Gerbers" -> Msg.gpui_gerbers; "Split" -> Msg.android_viewer_split; "Mech" -> Msg.viewer_mech; "Files" -> Msg.viewer_files; "Diff" -> Msg.viewer_diff; "Review" -> Msg.viewer_review; "Browser" -> Msg.bots_tab_browser; else -> t }
+private fun tabLabel(t: String) = when (t) { "Board" -> Msg.viewer_board; "Schematic" -> Msg.viewer_schematic; "3D" -> Msg.viewer_solid; "Gerbers" -> Msg.gpui_gerbers; "Split" -> Msg.android_viewer_split; "Mech" -> Msg.viewer_mech; "System" -> Msg.gpui_c_system_title; "Files" -> Msg.viewer_files; "Diff" -> Msg.viewer_diff; "Review" -> Msg.viewer_review; "Browser" -> Msg.bots_tab_browser; else -> t }
 
 /** A file asked to be opened from the Files tab: the viewer jumps to its tab with the path. */
 private data class Target(val tab: String, val path: String)
@@ -466,6 +466,12 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
                 "Diff" -> DiffTab(thread)
                 "Review" -> ReviewTab(thread)
                 "Mech" -> MechTab(thread, target?.path?.takeIf { target?.tab == "Mech" })
+                "System" -> SystemTab(files?.systems) { rel ->
+                    target = Target("Board", rel)
+                    files?.let { selectBoard(rel, it) }
+                    tab = "Board"
+                    railState = railState.onLocalSelect()
+                }
                 "Files" -> FilesTab(
                     thread,
                     if (fx == "kicad_pcb" || fx == "kicad_sch" || fx == "pcbdoc" || fx == "schdoc") "" else file,
@@ -481,6 +487,39 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
                 "Browser" -> BrowserTab(thread, back)
                 "" -> Box(Modifier.fillMaxSize())
                 else -> BrowserTab(thread, back)
+            }
+        }
+    }
+}
+
+/** The project's multi-board systems as a list: the schematic and the 3D assembly are drawn by the desktop app. A press opens a board. */
+@Composable
+private fun SystemTab(systems: List<BoardSystem>?, open: (String) -> Unit) {
+    if (systems == null) { CircularProgressIndicator(Modifier.padding(24.dp)); return }
+    if (systems.isEmpty()) { DText(Msg.hub_view_system_none, dcs.onSurfaceVariant, 14, Modifier.padding(24.dp).testTag("system.none"), lines = 4); return }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).testTag("system.list")) {
+        DText(Msg.gpui_c_system_desktop, dcs.onSurfaceVariant, 13, Modifier.padding(horizontal = 12.dp, vertical = 10.dp), lines = 4)
+        systems.forEach { s ->
+            DLine()
+            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
+                DText(s.title, dcs.onSurface, 15, bold = true, lines = 2)
+                DMono(s.paths, dcs.onSurfaceVariant, 11, lines = 3)
+                ViewerSystem.troubles(s).forEach { DText(it, dwarn, 13, Modifier.padding(top = 6.dp), lines = 6) }
+                if (s.boards.isEmpty() && s.unread.isEmpty()) DText(Msg.gpui_c_system_no_boards, dcs.onSurfaceVariant, 13, Modifier.padding(top = 6.dp), lines = 2)
+            }
+            s.boards.forEach { b ->
+                val note = ViewerSystem.note(b)
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = b.opens) { open(b.rel) }.padding(horizontal = 12.dp, vertical = 8.dp).testTag("system.board.${b.path}"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        DText(b.name, if (b.opens) dcs.onSurface else dcs.onSurfaceVariant, 14, lines = 2)
+                        if (b.path.isNotEmpty()) DMono(b.path, dcs.onSurfaceVariant, 11, lines = 3)
+                    }
+                    if (note.isNotEmpty()) DText(note, if (b.missing) dwarn else dcs.onSurfaceVariant, 12, Modifier.widthIn(max = 140.dp), lines = 3)
+                }
             }
         }
     }

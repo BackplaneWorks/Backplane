@@ -2364,7 +2364,7 @@ object DataClient {
     /** A board of the viewer's picker (the hub's `boards`): `pcb` and `sch` are the paths its pages watch, "" for the project's own board (`default`), whose pages follow the project. */
     /** `project`: what the panels beside this board are of (`mgmt.watch`), from the hub; an older hub sends none, and the board's file (or the root) stands in. */
     data class BoardRow(val label: String, val value: String, val default: Boolean, val pcb: String, val sch: String, val project: String = "")
-    data class ProjectFiles(val root: String, val pcb: String, val sch: String, val boards: List<BoardRow> = emptyList(), val cad: String = "", val edaBackends: List<String> = emptyList(), val activeBoard: String = "", val sexcrandr: Boolean = false) {
+    data class ProjectFiles(val root: String, val pcb: String, val sch: String, val boards: List<BoardRow> = emptyList(), val cad: String = "", val edaBackends: List<String> = emptyList(), val activeBoard: String = "", val sexcrandr: Boolean = false, val systems: List<BoardSystem> = emptyList()) {
         /** The board on show: the one picked, else the active board, else the project's own, else the first listed; null when the hub lists no picker (one board or none). */
         fun board(picked: String): BoardRow? {
             val key = BoardPreference.resolve(
@@ -2380,7 +2380,7 @@ object DataClient {
     private fun parseProjectFiles(r: JSONObject): ProjectFiles {
         val boards = r.optJSONArray("boards")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { BoardRow(it.optString("label"), it.optString("value"), it.optBoolean("default"), it.optString("pcb"), it.optString("sch"), it.optString("project")) } }.orEmpty()
         val edaBackends = r.optJSONArray("edaBackends")?.let { a -> (0 until a.length()).mapNotNull { a.optString(it).takeIf { s -> s.isNotEmpty() } } }.orEmpty()
-        return ProjectFiles(r.optString("root"), r.optString("pcb"), r.optString("sch"), boards, r.optString("cad"), edaBackends, r.optString("activeBoard"), r.optBoolean("sexcrandr", false))
+        return ProjectFiles(r.optString("root"), r.optString("pcb"), r.optString("sch"), boards, r.optString("cad"), edaBackends, r.optString("activeBoard"), r.optBoolean("sexcrandr", false), ViewerSystem.parse(r.optJSONArray("systems")))
     }
     suspend fun viewerFiles(tid: String): ProjectFiles = parseProjectFiles(call("viewer.files", JSONObject().put("thread", tid)))
     suspend fun setViewerEda(tid: String, backend: String): ProjectFiles = parseProjectFiles(call("viewer.eda", JSONObject().put("thread", tid).put("backend", backend)))
@@ -2430,11 +2430,11 @@ object DataClient {
         call("limits.set", JSONObject().put("key", "eda.backend").put("value", value))
     }
     suspend fun viewerRail(tid: String, page: String = "", diff: Boolean = false): ViewerRailReply {
-        val r = call("viewer.rail", JSONObject().put("thread", tid).put("page", page).put("diff", diff))
+        val r = call("viewer.rail", JSONObject().put("thread", tid).put("page", page).put("diff", diff).put("system", true))
         return ViewerRail.parseReply(r)
     }
     suspend fun viewerRailProject(projectId: String, page: String = "", diff: Boolean = false, prefer: String = "", ensure: Boolean = false): ViewerRailReply {
-        val p = JSONObject().put("project", projectId).put("page", page).put("diff", diff)
+        val p = JSONObject().put("project", projectId).put("page", page).put("diff", diff).put("system", true)
         if (prefer.isNotEmpty()) p.put("prefer", prefer)
         if (ensure) p.put("ensure", true)
         return ViewerRail.parseReply(call("viewer.rail", p))
