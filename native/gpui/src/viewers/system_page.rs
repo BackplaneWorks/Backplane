@@ -261,8 +261,8 @@ mod held {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use serde_json::json;
+    use super::{list, place, shown, st, troubles, written_elsewhere, Show}; // not `*`: gpui has a `test` of its own
+    use serde_json::{json, Value};
     fn two() -> Value { json!([
         {"title": "Rover", "sch": "r.kicad_mbsch", "asm": "r.kicad_mbasm", "sch_file": "/p/r.kicad_mbsch", "asm_file": "/p/r.kicad_mbasm", "unread": [], "boards": [{"title": "Main", "path": "m/m.kicad_pcb", "missing": true}, {"title": "Blank", "path": "", "missing": true}, {"title": "Ok", "path": "ok.kicad_pcb", "missing": false}]},
         {"title": "stack", "sch": "", "asm": "a.kicad_mbasm", "sch_file": "", "asm_file": "/p/a.kicad_mbasm", "unread": [{"file": "a.kicad_mbasm", "why": "cut"}], "boards": []}]) }
