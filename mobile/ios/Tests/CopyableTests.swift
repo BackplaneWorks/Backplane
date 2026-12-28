@@ -76,5 +76,15 @@ check(ru != nil && Copyable.runFrom(ru!) == "git status", "runURL round-trips ex
 check(Copyable.isInlineCommand("git status", hub: nil) && !Copyable.isInlineCommand("EPC2306", hub: nil), "inline command detection")
 check(Copyable.isInlineCommand("git status", hub: hub) && !Copyable.isInlineCommand("make", hub: hub), "inline command honors hub list")
 
+// where Run in terminal goes: the same place is equal however often a screen says it (or every message is drawn again), another chat never is
+final class C {}
+let (c1, c2) = (C(), C())
+func to(_ c: C, _ chat: String, _ title: String = "Board") -> RunIn<C> { RunIn(client: c, chat: chat, title: title) }
+check(to(c1, ChatTerm.key(thread: "a")) == to(c1, ChatTerm.key(thread: "a")), "the same chat, said twice, is equal")
+check(to(c1, "a") != to(c1, "b"), "another thread is not, with the same title")
+check(to(c1, ChatTerm.key(room: "a")) != to(c1, ChatTerm.key(thread: "a")), "nor a room with a thread's id")
+check(to(c1, "a") != to(c1, "a", "Renamed"), "nor a new title: the terminal shows it")
+check(to(c1, "a") != to(c2, "a"), "nor another client")
+
 print("copyable: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

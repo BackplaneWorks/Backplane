@@ -219,11 +219,15 @@ fn info_of(v: &Value) -> ThreadInfo {
 /// The links a room's member threads are on, in the room's order.
 pub fn links_of(r: &Room) -> Vec<String> { let mut v: Vec<String> = vec![]; for th in r.threads() { if far::is(&th) { let l = far::link(&th); if !l.starts_with('=') && !v.contains(&l) { v.push(l) } } } v }
 /// The link to a room's home when this machine holds a replica of it.
-pub fn home_of(w: &World, room: &str) -> Option<String> { Some(w.setting(&home_key(room), "")).filter(|l| !l.is_empty()) }
+pub fn home_of(w: &World, room: &str) -> Option<String> { home_of_settings(&w.settings, room) }
+pub fn home_of_settings(settings: &crate::ckpt::DiskMap, room: &str) -> Option<String> {
+    settings.get(&home_key(room)).map(|v| v.into_owned()).filter(|l| !l.is_empty())
+}
 /// The posts waiting in a replica's outbox, oldest first: (msg, {thread, person, args, at}).
-pub fn outbox(w: &World, room: &str) -> Vec<(String, Value)> {
+pub fn outbox(w: &World, room: &str) -> Vec<(String, Value)> { outbox_from_settings(&w.settings, room) }
+pub fn outbox_from_settings(settings: &crate::ckpt::DiskMap, room: &str) -> Vec<(String, Value)> {
     let p = out_prefix(room);
-    let mut v: Vec<(String, Value)> = w.settings.entries_with_prefix(&p).into_iter().filter(|(_, x)| !x.is_empty()).filter_map(|(k, x)| Some((k[p.len()..].to_string(), serde_json::from_str::<Value>(&x).ok()?))).collect();
+    let mut v: Vec<(String, Value)> = settings.entries_with_prefix(&p).into_iter().filter(|(_, x)| !x.is_empty()).filter_map(|(k, x)| Some((k[p.len()..].to_string(), serde_json::from_str::<Value>(&x).ok()?))).collect();
     v.sort_by(|a, b| a.1["at"].as_u64().cmp(&b.1["at"].as_u64()).then(a.1["n"].as_u64().cmp(&b.1["n"].as_u64())).then(a.0.cmp(&b.0))); v
 }
 /// A swarm's usage with what the members elsewhere used (`room.xused.<room>.<link>`, as each machine last reported it).
@@ -246,7 +250,8 @@ impl Bots {
     }
     /// The names kept before a restart, for the machines not listed yet
     pub(super) async fn x_names_load(&self) {
-        let kept = self.world_read().await.settings.entries_with_prefix(NAME_KEY);
+        let settings = { self.world_read().await.settings.clone() };
+        let kept = settings.entries_with_prefix(NAME_KEY);
         let mut m = self.xs.names.lock().unwrap();
         for (k, v) in kept { if !v.is_empty() { m.entry(k[NAME_KEY.len()..].to_string()).or_insert(v.to_string()); } }
     }
@@ -368,9 +373,11 @@ impl Bots {
         self.xs.wake.notify_waiters();
     }
     /// The machines a swarm of ours is told about: those with a member now, and those told before that have none left (told once more: their copy goes).
-    fn x_targets(&self, w: &World, r: &Room) -> Vec<String> {
+    fn x_targets(&self, w: &World, r: &Room) -> Vec<String> { Self::x_targets_from_settings(&w.settings, r) }
+    fn x_targets_from_settings(settings: &crate::ckpt::DiskMap, r: &Room) -> Vec<String> {
         let mut v = if r.deleted { vec![] } else { links_of(r) };
-        for l in w.setting(&format!("room.xlinks.{}", r.id), "").split('\n').filter(|x| !x.is_empty()) { if !v.iter().any(|x| x == l) { v.push(l.to_string()) } }
+        let xlinks = settings.get(&format!("room.xlinks.{}", r.id)).map(|s| s.into_owned()).unwrap_or_default();
+        for l in xlinks.split('\n').filter(|x| !x.is_empty()) { if !v.iter().any(|x| x == l) { v.push(l.to_string()) } }
         v
     }
     /// The sender of one room to one machine: sends until that machine holds what this one does, trying again while it is away.
@@ -449,7 +456,7 @@ impl Bots {
             let evs = self.read_room_events(&lines, lines.len(), &after);
             let mut size = 0usize;
             for (_, e) in evs {
-                let mut p = (*e).clone(); if let Some(o) = p.as_object_mut() { o.remove("$"); o.remove("room");
+                let mut p = (*e).clone(); if let Some(o) = p.as_object_mut() { o.remove("$"); o.remove("room"); o.remove("wakes"); // (whom it woke here is no other machine's)
                     if let Some(t) = o.get("thread").and_then(Value::as_str).map(str::to_string) { if !t.is_empty() { o.insert("thread".into(), json!(out(&t))); } }
                     if let Some(a) = o.get_mut("mentions").and_then(Value::as_array_mut) { for x in a { if let Some(t) = x.as_str().and_then(|s| s.strip_prefix(THREAD)) { *x = json!(format!("{THREAD}{}", out(t))) } } } }
                 size += p.to_string().len(); if !posts.is_empty() && size > CHUNK { more = true; break }
@@ -564,7 +571,14 @@ impl Bots {
     /// (its lease ran out: a holder idle past it, a machine out of reach) is let go, and the board says so.
     pub(super) async fn x_claims_fix(&self, room: &str) {
         let _one = self.xs.fixing.lock().await;
-        let (cl, r) = { let w = self.world_read().await; let Some(r) = w.room(room).filter(|r| r.swarm() && !r.ended() && home_of(&w, room).is_none()).cloned() else { return }; (super::swarm::claims_of(&w, room), r) };
+        // Snapshot the room + CoW DiskMap under `bots.world` and run all DiskMap scans off-lock.
+        let (r, settings) = {
+            let w = self.world_read().await;
+            let Some(r) = w.room(room).filter(|r| r.swarm() && !r.ended()).cloned() else { return };
+            (r, w.settings.clone())
+        };
+        if home_of_settings(&settings, room).is_some() { return }
+        let cl = super::swarm::claims_from_settings(&settings, room);
         let now = now_s(); let mut evs = vec![]; let mut lapsed: Vec<(String, Value)> = vec![];
         for (post, c) in cl {
             let th = gs(&c, "thread"); let locks: Vec<&str> = c["locks"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
@@ -579,17 +593,20 @@ impl Bots {
         }
         if evs.is_empty() { return }
         let _tx = self.tx_lock().await;
-        let (evs, tells) = { let w = self.world_read().await; let mut evs = evs; let mut tells = vec![];
+        let mut tells = vec![];
+        if !lapsed.is_empty() {
+            let fresh_settings = { self.world_read().await.settings.clone() };
             for (post, c) in &lapsed {
                 // let go meanwhile (a done frees the locks and clears the record: between the two it is not a lapse)
-                if c.get("_key").and_then(Value::as_str).map_or(true, |k| w.setting(k, "").is_empty()) { continue }
-                let th = gs(c, "thread"); let nm = super::swarm::member_name(&w, room, &format!("{THREAD}{th}")); let mach = if far::is(th) { self.x_machine(&far::link(th)) } else { String::new() };
+                if c.get("_key").and_then(Value::as_str).map_or(true, |k| fresh_settings.get(k).map_or(true, |v| v.is_empty())) { continue }
+                let th = gs(c, "thread"); let nm = super::swarm::member_name_from_settings(&fresh_settings, room, &format!("{THREAD}{th}")); let mach = if far::is(th) { self.x_machine(&far::link(th)) } else { String::new() };
                 let files: Vec<&str> = c["files"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
                 let why = if far::is(th) { format!("{mach} was out of reach for {} minutes", crate::agents::locks::FAR_LEASE / 60) } else { "its lock's lease ran out while it was idle".to_string() };
                 evs.push(self.guard_post_ev(room, &format!("{}'s claim on {} lapsed: {why}. The files are free to claim.", label(&nm, &mach), files.join(", ")), now));
                 tells.push((th.to_string(), post.clone(), files.join(", ")));
             }
-            (w.also(now, evs), tells) };
+        }
+        let evs = { let w = self.world_read().await; w.also(now, evs) };
         if self.hub.commit_many(&evs).await.is_err() { return }
         drop(_tx);
         for (th, post, files) in tells { let text = format!("[#{}] Your claim {post} on {files} lapsed: stop editing those files, and claim them again if you still need them.", r.name);
@@ -797,7 +814,9 @@ impl Bots {
     /// A member here posts in a replica (or the person does: `thread` ""): asked of the home, which logs it; while the home is away it waits in the
     /// outbox, in order, and the answer says so (a claim is not granted until the home says it is).
     pub(super) async fn x_post_send(self: &Arc<Self>, thread: &str, room: &str, link: &str, a: &Value) -> (bool, Value) {
-        let now = now_s(); let msg = self.id("x", now);
+        // the person's window names its post, so that one sent again after a lost answer is one post
+        let (now, named) = (now_s(), if thread.is_empty() { gs(a, "msg") } else { "" });
+        let msg = if named.is_empty() || named.len() > 64 { self.id("x", now) } else { named.to_string() };
         let mut args = json!({"text":gs(a, "text")}); for k in ["tags", "reply", "files"] { if let Some(v) = a.get(k) { args[k] = v.clone() } }
         if thread.is_empty() && a["attachments"].as_array().is_some_and(|a| !a.is_empty()) { args["attachments"] = a["attachments"].clone() }
         else if gs(a, "text").trim().is_empty() { return (false, json!({"error":"a post needs text"})) }
@@ -805,8 +824,9 @@ impl Bots {
             args["machineTargets"] = a["machineTargets"].clone();
             crate::session::composer::mention::bind_forward(&mut args, a["machineTargets"].is_object());
         }
-        let (empty, n, name, ended) = { let w = self.world_read().await; let o = outbox(&w, room); (o.is_empty(), o.len() as u64, w.room(room).map(|r| r.name.clone()).unwrap_or_default(), w.room(room).map_or(true, |r| r.ended())) };
+        let (again, empty, n, name, ended) = { let w = self.world_read().await; let o = outbox(&w, room); (o.iter().any(|(m, _)| *m == msg), o.is_empty(), o.len() as u64, w.room(room).map(|r| r.name.clone()).unwrap_or_default(), w.room(room).map_or(true, |r| r.ended())) };
         if ended { return (false, json!({"error":format!("the swarm #{name} is over: its members are not woken any more")})) }
+        if again { return (true, json!({"ok":true,"room":room,"queued":true,"post":msg})) }
         let p = json!({"room":room,"thread":thread,"person":thread.is_empty(),"msg":msg,"args":args});
         if empty { match self.x_send(link, POST, p.clone()).await {
             Ok(v) => { if v["gone"] == true { self.x_replica_drop(room, "its home no longer lists a member here").await } return if v["ok"] == true { (true, v["body"].clone()) } else { (false, json!({"error":gs(&v, "error")})) } }
@@ -871,23 +891,43 @@ impl Bots {
     /// their states come back), its claims are put right. A replica: its home hears its members' states, its outbox is tried, and after `SUSPEND_AFTER`
     /// out of reach its members are told their claims are suspended.
     pub(super) async fn x_tick(self: &Arc<Self>, now: u64) {
-        let (homes, replicas): (Vec<(String, Vec<String>, bool)>, Vec<(Room, String, bool, bool)>) = { let w = self.world_read().await;
-            let mut h = vec![]; let mut r = vec![];
-            for room in w.rooms.values().filter(|r| r.swarm()) {
-                match home_of(&w, &room.id) {
-                    Some(l) if !room.deleted => { let mine = super::swarm::claims_of(&w, &room.id).iter().any(|(_, c)| !far::is(gs(c, "thread"))); r.push((room.clone(), l, mine, !outbox(&w, &room.id).is_empty())) }
-                    Some(_) => {}
-                    None => { let t = self.x_targets(&w, room); let claims = !room.deleted && !room.ended() && !super::swarm::claims_of(&w, &room.id).is_empty(); if !t.is_empty() || claims { h.push((room.id.clone(), if room.ended() { let m = self.xs.sync.lock().unwrap(); t.into_iter().filter(|l| !m.get(&(room.id.clone(), l.clone())).map_or(false, |s| s.level)).collect() } else { t }, claims)) } }
+        let (settings, swarm_rooms): (crate::ckpt::DiskMap, Vec<Room>) = {
+            let w = self.world_read().await;
+            (w.settings.clone(), w.rooms.values().filter(|r| r.swarm()).cloned().collect())
+        };
+        let mut homes: Vec<(String, Vec<String>, bool)> = vec![];
+        let mut replicas: Vec<(Room, String, bool, bool)> = vec![];
+        for room in swarm_rooms {
+            match home_of_settings(&settings, &room.id) {
+                Some(l) if !room.deleted => {
+                    let mine = super::swarm::claims_from_settings(&settings, &room.id).iter().any(|(_, c)| !far::is(gs(c, "thread")));
+                    let waiting = !outbox_from_settings(&settings, &room.id).is_empty();
+                    replicas.push((room, l, mine, waiting));
+                }
+                Some(_) => {}
+                None => {
+                    let t = Self::x_targets_from_settings(&settings, &room);
+                    let claims = !room.deleted && !room.ended() && !super::swarm::claims_from_settings(&settings, &room.id).is_empty();
+                    if !t.is_empty() || claims {
+                        let links = if room.ended() {
+                            let m = self.xs.sync.lock().unwrap();
+                            t.into_iter().filter(|l| !m.get(&(room.id.clone(), l.clone())).map_or(false, |s| s.level)).collect()
+                        } else {
+                            t
+                        };
+                        homes.push((room.id, links, claims));
+                    }
                 }
             }
-            (h, r) };
+        }
         for (room, links, claims) in homes { if !links.is_empty() { self.x_kick(&room, &links) } if claims { self.x_claims_fix(&room).await } }
         for (r, link, claims, waiting) in replicas {
             if !r.ended() || waiting { self.x_state_push(&r.id).await }
             if waiting { self.x_drain_kick(&r.id) }
             let reach = self.x_reach(&link, now);
             if claims && !r.ended() && !reach.up() && now.saturating_sub(reach.since()) >= SUSPEND_AFTER && self.xs.suspended.lock().unwrap().insert(r.id.clone()) {
-                let mine: Vec<(String, String)> = { let w = self.world_read().await; super::swarm::claims_of(&w, &r.id).into_iter().filter(|(_, c)| !far::is(gs(c, "thread"))).map(|(_, c)| (gs(&c, "thread").to_string(), c["files"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default())).collect() };
+                let fresh_settings = { self.world_read().await.settings.clone() };
+                let mine: Vec<(String, String)> = super::swarm::claims_from_settings(&fresh_settings, &r.id).into_iter().filter(|(_, c)| !far::is(gs(c, "thread"))).map(|(_, c)| (gs(&c, "thread").to_string(), c["files"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default())).collect();
                 for (th, files) in mine { let _ = self.inbox_ride(&th, &format!("room:{}:suspended:{}", r.id, reach.since()), &format!("[#{}] {}, this swarm's home, has been out of reach for {} minutes. Your claim on {files} is suspended: stop editing those files now. The home lets the claim go after {} minutes out of reach; when it is back, read the board and claim again before you go on.", r.name, self.x_machine(&link), SUSPEND_AFTER / 60, crate::agents::locks::FAR_LEASE / 60)).await; }
             }
         }
@@ -999,11 +1039,38 @@ impl crate::api::Observer for XOut {
         let Some(b) = self.0.upgrade() else { return };
         if rooms.is_empty() && !locks && !turns.iter().any(|t| b.member_of(t)) { return }
         tokio::spawn(async move {
-            let (kick, fix, push) = { let w = b.world_read().await;
-                let kick: Vec<(String, Vec<String>)> = rooms.iter().filter_map(|id| { let r = w.rooms.get(id)?; if !r.swarm() || home_of(&w, id).is_some() { return None } let t = b.x_targets(&w, r); (!t.is_empty()).then(|| (id.clone(), t)) }).collect();
-                let fix: Vec<String> = if locks { w.rooms.values().filter(|r| r.swarm() && !r.deleted && !r.ended() && home_of(&w, &r.id).is_none() && !super::swarm::claims_of(&w, &r.id).is_empty()).map(|r| r.id.clone()).collect() } else { vec![] };
-                let mut push: Vec<String> = vec![]; for t in &turns { for r in w.member_rooms.get(t).into_iter().flatten() { if home_of(&w, r).is_some() && !push.contains(r) { push.push(r.clone()) } } }
-                (kick, fix, push) };
+            // Snapshot in-memory room metadata + CoW DiskMap under `bots.world`, then perform all
+            // DiskMap lookups/prefix scans (`home_of_settings`, `x_targets_from_settings`, `claims_from_settings`) off-lock.
+            let (settings, kick_cands, fix_cands, push_cands) = {
+                let w = b.world_read().await;
+                let kick_cands: Vec<Room> = rooms.iter()
+                    .filter_map(|id| w.rooms.get(id).filter(|r| r.swarm()).cloned())
+                    .collect();
+                let fix_cands: Vec<String> = if locks {
+                    w.rooms.values()
+                        .filter(|r| r.swarm() && !r.deleted && !r.ended())
+                        .map(|r| r.id.clone())
+                        .collect()
+                } else {
+                    vec![]
+                };
+                let mut push_cands: Vec<String> = vec![];
+                for t in &turns {
+                    for r in w.member_rooms.get(t).into_iter().flatten() {
+                        if !push_cands.contains(r) { push_cands.push(r.clone()) }
+                    }
+                }
+                (w.settings.clone(), kick_cands, fix_cands, push_cands)
+            };
+            let kick: Vec<(String, Vec<String>)> = kick_cands.iter().filter_map(|r| {
+                if home_of_settings(&settings, &r.id).is_some() { return None }
+                let t = Bots::x_targets_from_settings(&settings, r);
+                (!t.is_empty()).then(|| (r.id.clone(), t))
+            }).collect();
+            let fix: Vec<String> = fix_cands.into_iter().filter(|id| {
+                home_of_settings(&settings, id).is_none() && !super::swarm::claims_from_settings(&settings, id).is_empty()
+            }).collect();
+            let push: Vec<String> = push_cands.into_iter().filter(|r| home_of_settings(&settings, r).is_some()).collect();
             for (room, links) in kick { b.x_kick(&room, &links) }
             for room in fix { b.x_claims_fix(&room).await }
             for room in push { b.x_state_push(&room).await }
@@ -1020,5 +1087,34 @@ mod tests {
         assert_eq!(end_synthesis(&probe, &[]), Some(("critic", "final result")));
         assert_eq!(end_synthesis(&json!({}), &[post]), Some(("critic", "final result")));
         assert_eq!(end_synthesis(&json!({}), &[]), None);
+    }
+
+    #[test] fn x_claims_fix_settings_helpers_match_world_methods_off_lock() {
+        let mut w = super::super::world::World::default();
+        w.settings.insert(home_key("r_rep"), "link1".into());
+        w.settings.insert(
+            "room.member.r_home.thread:t1".into(),
+            json!({"name":"alex"}).to_string(),
+        );
+        w.settings.insert(
+            "room.claim.r_home.p1".into(),
+            json!({"thread":"t1","locks":["lk1"],"files":["src/a.rs"],"state":"waiting"}).to_string(),
+        );
+        // CoW clone off-lock must produce identical results to in-lock World helpers
+        let snap = w.settings.clone();
+        assert_eq!(home_of_settings(&snap, "r_rep"), home_of(&w, "r_rep"));
+        assert_eq!(home_of_settings(&snap, "r_home"), home_of(&w, "r_home"));
+        assert_eq!(
+            super::super::swarm::claims_from_settings(&snap, "r_home"),
+            super::super::swarm::claims_of(&w, "r_home"),
+        );
+        assert_eq!(
+            super::super::swarm::member_name_from_settings(&snap, "r_home", "thread:t1"),
+            super::super::swarm::member_name(&w, "r_home", "thread:t1"),
+        );
+        assert_eq!(
+            super::super::swarm::member_name_from_settings(&snap, "r_home", "thread:missing"),
+            "peer",
+        );
     }
 }

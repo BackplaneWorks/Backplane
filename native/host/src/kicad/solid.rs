@@ -1,12 +1,11 @@
 //! core/plot's solids in Rust: a 3D model's triangles for the phones' 3D view, in board axes (x, y as on the board, z up) and 10
 //! micrometre units: each triangle is the XOR of its colour with the one before, then its 9 coordinates as zigzag deltas, varints.
 //! Grid.thin is the vertex clustering the phones and the web get a model through. The same bytes as `Line.solid`'s `m` line.
-use super::{fl, glb::Tri3, plot::{Plot, Rect, Solid}, plotgen::um};
+use super::{fl, glb::{Same, Tri3}, plot::{mesh_box, unfold, Plot, Rect, Short, Solid}, plotgen::zig, schematic::um};
 
 /// Solid.most: the biggest GLB the hub reads into a solid. reader took about 300 bytes of memory per byte; this reader does
 /// not, but the limit is the product's rule and its words, so the same models show.
 pub const MOST: u64 = 12582912;
-pub fn fits(size: u64) -> bool { size <= MOST }
 /// The biggest STEP mesh the hub reads (one it made: its triangles are then held to `STEP_TRIS` by `fit`, not by the file's size).
 pub const MOST_STEP: u64 = 64 << 20;
 /// Whether a model's GLB of `size` bytes is read: a STEP's mesh up to MOST_STEP, any other up to MOST.
@@ -21,8 +20,6 @@ pub const MOST_ASKED: u64 = 512 << 20;
 pub fn fits_asked(size: u64, step: bool, asked: bool) -> bool { size <= if asked { MOST_ASKED } else if step { MOST_STEP } else { MOST } }
 /// The words every refusal of a model for its size starts with (the hub marks such a refusal `big` for the page's "Load it anyway").
 pub const BIG_WORDS: &str = "This 3D model is too big to show here";
-/// Solid.big: what a refused model says (its size in whole megabytes, rounded up)
-pub fn big(size: u64) -> String { big_past(size, MOST) }
 /// What a model refused for its size says, with the limit it was held to (a STEP's mesh, or one the person asked for, has a higher one).
 pub fn big_for(size: u64, step: bool, asked: bool) -> String { big_past(size, if asked { MOST_ASKED } else if step { MOST_STEP } else { MOST }) }
 fn big_past(size: u64, most: u64) -> String { format!("{BIG_WORDS} ({} MB; the hub reads models up to {} MB)", (size + 1048575) >> 20, most >> 20) }
@@ -79,7 +76,6 @@ pub fn thin_by(ts: Vec<Tri3>, cells: f32) -> Vec<Tri3> {
     thin_with_bounds(&ts, lo, hi, cells)
 }
 
-fn zig(d: u32) -> u32 { (d << 1) ^ 0u32.wrapping_sub(d >> 31) }
 fn num(o: &mut Vec<u8>, mut z: u32) { while z >= 128 { o.push((z & 127) as u8 | 128); z >>= 7 } o.push(z as u8) }
 /// SE.u: a glTF coordinate (metres, y up) in 10 micrometre units
 fn unit(m: f32) -> u32 { um(m * 100.0) }
@@ -118,7 +114,40 @@ pub fn of(ts: &[Tri3]) -> Option<Solid> {
             b = Some(match b { None => [i, j, k, i, j, k], Some([x0, y0, z0, x1, y1, z1]) => [x0.min(i), y0.min(j), z0.min(k), x1.max(i), y1.max(j), z1.max(k)] });
         }
     }
-    Some(Solid { n: ts.len() as u32, b: b.unwrap().map(|v| v as u32), d, faces: vec![] })
+    Some(Solid { n: ts.len() as u32, b: b.unwrap().map(|v| v as u32), d, faces: vec![], without: "", short: None })
+}
+/// A glTF place (millimetres, z up: backplane-step2glb's) as a part frame's, from integers of a `per`th of the wire's 10 micrometres.
+pub fn place(m: &[f32; 12], per: f32) -> [f32; 12] {
+    let up = [1.0, -1.0, 1.0]; // the wire's y points the other way
+    std::array::from_fn(|i| { let (r, c) = (i / 4, i % 4); up[r] * m[i] * if c == 3 { 100.0 } else { up[c] / per } })
+}
+/// A STEP's model with its equal solids written once (`plot::Short`), when it has some and that is under three quarters of the bytes. Its triangles
+/// are the ones `unfold` makes of it, so a client that takes the short form and one that does not hold the same model, byte for byte. A
+/// copied solid's own corners go in micrometres: its copies round as the triangles written one by one do.
+pub fn short(ts: Vec<Tri3>, faces: Vec<u32>, same: &[Same]) -> Option<Solid> {
+    if same.is_empty() || faces.len() != ts.len() { return None }
+    // the lone triangles, in the place of them all: a big model is not held twice
+    let (all, mut lone, mut own, mut at, mut to) = (ts.len(), ts, faces, 0, 0);
+    for (from, upto) in same.iter().map(|s| (s.first, s.first + s.tris.len() * s.at.len())).chain([(all, all)]) {
+        if from < at || upto > all { return None }
+        lone.copy_within(at..from, to); own.copy_within(at..from, to); to += from - at; at = upto;
+    }
+    lone.truncate(to); lone.shrink_to_fit(); own.truncate(to);
+    metres(&mut lone); upright(&mut lone);
+    let (n, d) = part_mesh(&lone);
+    let mut sh = Short { n, d, faces: face_runs(&own, lone.len()), same: vec![] };
+    drop((lone, own));
+    for s in same {
+        let mut t = s.tris.clone(); metres(&mut t); upright(&mut t);
+        for t in &mut t { for v in [&mut t.a, &mut t.b, &mut t.c] { *v = v.map(|x| x * 10.0) } }
+        let ((n, d), runs) = (part_mesh(&t), face_runs(&s.faces, s.tris.len()));
+        for w in [n, s.at.len() as u32, d.len() as u32, runs.len() as u32] { sh.same.extend_from_slice(&w.to_le_bytes()) }
+        for m in &s.at { for x in place(m, 10.0) { sh.same.extend_from_slice(&x.to_le_bytes()) } }
+        sh.same.extend_from_slice(&d); sh.same.extend_from_slice(&runs);
+    }
+    let (n, d, faces) = unfold(&sh, all)?;
+    if (sh.d.len() + sh.faces.len() + sh.same.len()) * 4 > d.len() * 3 { return None }
+    Some(Solid { n, b: mesh_box(n, &d)?, d, faces, without: "", short: Some(Box::new(sh)) })
 }
 /// Plot.of.solid: the plot of a model: no chunks, Box.empty, thickness 0 (None: Line.solid prints nothing and no mesh goes out)
 pub fn plot(so: Option<Solid>) -> Plot {

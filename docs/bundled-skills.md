@@ -29,8 +29,8 @@ kept in `deploy/skills/<name>/` and compiled into the hub (`native/host/src/agen
   a file an older build shipped that this one does not is removed. Nothing is fetched at install.
 - **Claude** gets `<home>/bundled` as `--plugin-dir` and `--add-dir`, like KiStack: the skill loads natively, `$name`
   in a message becomes `/name`.
-- **Every provider's prompt** has a `<backplane_skills>` block naming each bundled skill and its SKILL.md
-  (`prompt::bundled_skills`), so Codex, Grok and the rest read it before the work it covers. `$name` names the file to
+- **Every provider's prompt** has a `<backplane_skills>` block naming each bundled skill and its SKILL.md,
+  so Codex, Grok and the rest read it before the work it covers. `$name` names the file to
   them as for any other skill.
 - **The `$` popup** lists them under Backplane (`skills.rs` scans `<home>/bundled/skills`).
 - **Adding one:** put it in `deploy/skills/<name>/`, list every file in `bundled.rs` `FILES`, test it (the hub's tests

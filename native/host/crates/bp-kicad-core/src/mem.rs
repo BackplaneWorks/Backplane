@@ -29,22 +29,36 @@ pub fn proc_mb(pid: u32) -> Option<(u64, u64)> {
     None
 }
 
+/// This process's own memory in MB, without the pages of files it reads (a program going through a big log would count the log): Linux resident
+/// less shared pages; macOS the physical footprint; Windows the private memory it has committed.
+pub fn own_mb() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    { let st = std::fs::read_to_string("/proc/self/statm").ok()?; let v: Vec<u64> = st.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+      return Some(v.get(1)?.saturating_sub(*v.get(2)?) * unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64 >> 20) }
+    #[cfg(target_os = "macos")]
+    unsafe {
+        let mut ri: libc::rusage_info_v4 = std::mem::zeroed();
+        if libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V4, &mut ri as *mut _ as *mut libc::rusage_info_t) != 0 { return None }
+        return Some(ri.ri_phys_footprint >> 20)
+    }
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::{ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS}, Threading::GetCurrentProcess};
+        let mut c: PROCESS_MEMORY_COUNTERS = std::mem::zeroed(); c.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        return (GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) != 0).then(|| (c.PagefileUsage >> 20) as u64)
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
 /// Memory a new program can have without the machine swapping, in MB: Linux MemAvailable; macOS free + inactive + purgeable pages, less
 /// speculative ones (free_count includes them; they are file cache read ahead); Windows the available physical memory.
 pub fn free_mb() -> Option<u64> {
     #[cfg(target_os = "linux")]
     { return kb_field(&std::fs::read_to_string("/proc/meminfo").ok()?, "MemAvailable:").map(|kb| kb / 1024) }
     #[cfg(target_os = "macos")]
-    unsafe {
-        let mut v: libc::vm_statistics64 = std::mem::zeroed();
-        let mut n = libc::HOST_VM_INFO64_COUNT;
-        #[allow(deprecated)]
-        let host = libc::mach_host_self();
-        if libc::host_statistics64(host, libc::HOST_VM_INFO64, &mut v as *mut _ as libc::host_info64_t, &mut n) != libc::KERN_SUCCESS { return None }
-        #[allow(deprecated)]
-        let page = libc::vm_page_size as u64;
-        return Some(mac_free_mb(v.free_count as u64, v.inactive_count as u64, v.purgeable_count as u64, v.speculative_count as u64, page))
-    }
+    { let (v, page) = mac_vm()?;
+      return Some(mac_free_mb(v.free_count as u64, v.inactive_count as u64, v.purgeable_count as u64, v.speculative_count as u64, page)) }
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
@@ -53,6 +67,54 @@ pub fn free_mb() -> Option<u64> {
     }
     #[allow(unreachable_code)]
     None
+}
+
+/// The machine's page counts and the size of a page.
+#[cfg(target_os = "macos")]
+fn mac_vm() -> Option<(libc::vm_statistics64, u64)> {
+    unsafe {
+        let mut v: libc::vm_statistics64 = std::mem::zeroed();
+        let mut n = libc::HOST_VM_INFO64_COUNT;
+        #[allow(deprecated)]
+        let host = libc::mach_host_self();
+        if libc::host_statistics64(host, libc::HOST_VM_INFO64, &mut v as *mut _ as libc::host_info64_t, &mut n) != libc::KERN_SUCCESS { return None }
+        #[allow(deprecated)]
+        let page = libc::vm_page_size as u64;
+        Some((v, page))
+    }
+}
+
+/// What MemAvailable means, on every system: memory that is free or holds files the system can read again, in MB, and no program's own pages.
+/// [`free_mb`] on macOS counts the inactive pages of programs, which must be compressed first, and misses file cache in use: on a small Mac it
+/// can stay low for good. Linux and Windows: [`free_mb`].
+pub fn avail_mb() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    { let (v, page) = mac_vm()?;
+      return Some(mac_avail_mb(v.free_count as u64, v.speculative_count as u64, v.purgeable_count as u64, v.external_page_count as u64, page)) }
+    #[allow(unreachable_code)]
+    free_mb()
+}
+
+/// [`free_mb`], or less when this process runs under a memory limit (Linux: its cgroup's or a parent's, which what it starts counts
+/// toward): what is left under the tightest one.
+pub fn room_mb() -> Option<u64> {
+    let free = free_mb()?;
+    #[cfg(target_os = "linux")]
+    if let Some(own) = std::fs::read_to_string("/proc/self/cgroup").ok().as_deref().and_then(|t| t.lines().find_map(|l| l.strip_prefix("0::/"))) {
+        let root = std::path::Path::new("/sys/fs/cgroup");
+        return Some(root.join(own).ancestors().take_while(|d| *d != root).filter_map(|d| {
+            let read = |f: &str| std::fs::read_to_string(d.join(f)).unwrap_or_default();
+            ["memory.max", "memory.high"].iter().filter_map(|f| under_limit_mb(&read(f), &read("memory.stat"))).min()
+        }).fold(free, u64::min))
+    }
+    Some(free)
+}
+/// What a cgroup's limit (`memory.max`'s text) leaves, in MB, its file cache counted as free. None: no limit.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn under_limit_mb(limit: &str, stat: &str) -> Option<u64> {
+    let limit: u64 = limit.trim().parse().ok()?;
+    let used: u64 = stat.lines().filter_map(|l| l.split_once(' ')).filter(|(k, _)| ["anon", "shmem", "slab_unreclaimable"].contains(k)).filter_map(|(_, v)| v.trim().parse::<u64>().ok()).sum();
+    Some(limit.saturating_sub(used) >> 20)
 }
 
 /// The machine's physical memory in MB.
@@ -93,6 +155,10 @@ pub fn psi_full_avg10(text: &str) -> Option<f64> {
 pub fn mac_free_mb(free: u64, inactive: u64, purgeable: u64, speculative: u64, page: u64) -> u64 {
     (free.saturating_sub(speculative) + inactive + purgeable) * page >> 20
 }
+/// macOS: free pages, purgeable ones and those of files. Speculative pages are in the free count and among the files': counted once.
+pub fn mac_avail_mb(free: u64, speculative: u64, purgeable: u64, files: u64, page: u64) -> u64 {
+    (free.saturating_sub(speculative) + purgeable + files) * page >> 20
+}
 
 #[cfg(test)]
 mod tests {
@@ -112,5 +178,21 @@ mod tests {
         assert_eq!(psi_full_avg10(thrash), Some(37.5));
         assert_eq!(psi_full_avg10("some avg10=4.00 avg60=1.00 avg300=0.20 total=1\n"), None, "no full line: unknown");
         assert_eq!(psi_full_avg10(""), None);
+    }
+    /// On each system the tests run on: a reading of 0 would let any limit through.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[test] fn this_process_and_the_machine_have_a_reading() {
+        let before = own_mb().unwrap();
+        let held = std::hint::black_box(vec![1u8; 64 << 20]); // written, so it is really there
+        let with = own_mb().unwrap();
+        assert!(with >= 60 && with >= before, "64 MB held, read {with} MB (before: {before})"); drop(held);
+        assert!(free_mb().unwrap() > 0 && avail_mb().unwrap() > 0 && avail_mb() <= total_mb());
+    }
+    #[test] fn a_memory_limit_leaves_what_is_not_used_for_good() {
+        let stat = "anon 1073741824\nfile 8589934592\nshmem 536870912\nslab_reclaimable 104857600\nslab_unreclaimable 536870912\n";
+        assert_eq!(under_limit_mb("4294967296\n", stat), Some(2048), "the file cache does not count");
+        assert_eq!(under_limit_mb("1073741824\n", stat), Some(0));
+        assert_eq!(under_limit_mb("max\n", stat), None);
+        assert_eq!(under_limit_mb("", ""), None);
     }
 }

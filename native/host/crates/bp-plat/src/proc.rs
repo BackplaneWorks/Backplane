@@ -152,13 +152,17 @@ pub fn background_qos(kind: Kind) -> bool {
 }
 /// Kinds whose process trees get conservative default build parallelism (`CMAKE_BUILD_PARALLEL_LEVEL`,
 /// `CARGO_BUILD_JOBS`) when not already set in the environment, so concurrent agent C++/Rust builds
-/// never spawn `nproc` compiler processes simultaneously and exhaust RAM.
+/// don't each start `nproc` compilers and exhaust RAM. Only `cargo` and `cmake --build` read these:
+/// `ninja` called directly still uses every CPU.
 /// `Kind::Terminal` (the user's own interactive shell) and `Kind::Local`/`Kind::Browser`/`Kind::Net` are untouched.
 pub fn cap_build_parallelism(kind: Kind) -> bool {
     matches!(kind, Kind::Agent | Kind::PersonTurn | Kind::Shell)
 }
-/// Default build parallelism for an agent/shell child, scaled to machine RAM (~6 GiB budget per job so
-/// 2-3 concurrent C++/Rust builds stay under the cgroup memory cap) and half of logical CPUs, clamped to `1..=12`.
+/// Default build parallelism for an agent/shell child: one job per 6 GiB of machine RAM and at most half of
+/// the logical CPUs, clamped to `1..=12`. This lowers the risk of hitting the cgroup memory cap; it does not
+/// rule it out. Measured under the caps of a 16 GiB machine (2 jobs): three heavy Rust builds at once lost
+/// nothing, three heavy C++ builds (0.9-1.5 GB a compiler) lost 1-3 compilers in every round, and 3 jobs
+/// lost more. Measure like that before raising it.
 pub fn default_build_jobs_for(total_ram: Option<u64>, cpus: usize) -> usize {
     const GIB: u64 = 1 << 30;
     let by_cpu = (cpus / 2).max(1);
@@ -202,11 +206,16 @@ fn tokio_cmd_inner<S: AsRef<OsStr>>(kind: Kind, program: S, lower_qos: bool) -> 
     #[cfg(windows)] c.creation_flags(crate::plat::proc::NO_WINDOW | if background_qos(kind) { crate::plat::proc::BELOW_NORMAL_PRIORITY_CLASS } else { 0 });
     if scrubbed(kind) { for k in hub_only_present() { c.env_remove(k); } }
     if let Some(d) = documents_for(kind) { c.env("KICAD_DOCUMENTS_HOME", d); }
+    c.env_remove(KICAD_BRIDGE);
     if let Some(d) = pycache_for(kind) { c.env("PYTHONPYCACHEPREFIX", d); }
     if let Some(d) = userbase_for(kind) { c.env("PYTHONUSERBASE", d); }
     for (k, v) in build_parallelism_env(kind) { c.env(k, v); }
     c
 }
+
+/// Names a regular kicad-cli for KiCad Blood's CLI to hand work to. No child gets it, the hub's own included: what Blood
+/// cannot do is said, never done by another KiCad unnoticed.
+const KICAD_BRIDGE: &str = "BLOOD_KICAD_BRIDGE";
 
 /// `tokio::process::Command::new`, gated.
 pub fn tokio_cmd<S: AsRef<OsStr>>(kind: Kind, program: S) -> tokio::process::Command {
@@ -259,6 +268,7 @@ pub fn tokio_cmd_boxed<S: AsRef<OsStr>>(kind: Kind, program: S, wrap: Option<Vec
     #[cfg(windows)] c.creation_flags(crate::plat::proc::NO_WINDOW | if background_qos(kind) { crate::plat::proc::BELOW_NORMAL_PRIORITY_CLASS } else { 0 });
     if scrubbed(kind) { for k in hub_only_present() { c.env_remove(k); } }
     if let Some(d) = documents_for(kind) { c.env("KICAD_DOCUMENTS_HOME", d); }
+    c.env_remove(KICAD_BRIDGE);
     if let Some(d) = pycache_for(kind) { c.env("PYTHONPYCACHEPREFIX", d); }
     if let Some(d) = userbase_for(kind) { c.env("PYTHONUSERBASE", d); }
     for (k, v) in build_parallelism_env(kind) { c.env(k, v); }
@@ -559,10 +569,9 @@ pub fn is_live_non_zombie(pid: &str) -> bool {
         .is_ok_and(|s| s.success());
     if !ok { return false; }
     #[cfg(target_os = "linux")]
-    if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-        if let Some((_, rest)) = stat.rsplit_once(')') {
-            if rest.trim_start().starts_with('Z') { return false; }
-        }
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => if stat.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with(['Z', 'X'])) { return false; },
+        Err(_) => return false, // cleared away since the question above
     }
     #[cfg(target_os = "macos")]
     if let Ok(o) = std::process::Command::new("ps").args(["-o", "state=", "-p", pid]).output() {
@@ -704,6 +713,7 @@ pub fn std_cmd<S: AsRef<OsStr>>(kind: Kind, program: S) -> std::process::Command
     #[cfg(windows)] { use std::os::windows::process::CommandExt; c.creation_flags(crate::plat::proc::NO_WINDOW | if background_qos(kind) { crate::plat::proc::BELOW_NORMAL_PRIORITY_CLASS } else { 0 }); }
     if scrubbed(kind) { for k in hub_only_present() { c.env_remove(k); } }
     if let Some(d) = documents_for(kind) { c.env("KICAD_DOCUMENTS_HOME", d); }
+    c.env_remove(KICAD_BRIDGE);
     if let Some(d) = pycache_for(kind) { c.env("PYTHONPYCACHEPREFIX", d); }
     if let Some(d) = userbase_for(kind) { c.env("PYTHONUSERBASE", d); }
     for (k, v) in build_parallelism_env(kind) { c.env(k, v); }
@@ -714,6 +724,11 @@ pub fn std_cmd<S: AsRef<OsStr>>(kind: Kind, program: S) -> std::process::Command
 mod tests {
     use super::*;
 
+    #[test] fn no_child_is_given_another_kicad() {
+        let dropped = |c: &std::process::Command| c.get_envs().any(|(k, v)| k == KICAD_BRIDGE && v.is_none());
+        assert!(dropped(&std_cmd(Kind::Local, "true")));
+        assert!(dropped(tokio_cmd(Kind::Shell, "true").as_std()), "nor a script that starts the CLI");
+    }
     #[cfg(unix)] #[tokio::test] async fn a_childs_exit_is_taken_without_sigchld_and_a_killed_child_is_reaped() {
         let mut c = tokio::process::Command::new("sh"); c.args(["-c", "printf out; printf err >&2; exit 3"]);
         let o = output(&mut c).await.unwrap();
@@ -1074,7 +1089,7 @@ mod tests {
     /// A raw socket to another machine is not a child process, so the gate above does not see it: every non-test connect is on this list,
     /// and each entry says why it is fine on a copy. A new one must be added here by a reviewer, not by accident.
     #[test] fn every_outbound_socket_is_on_the_allowlist() {
-        // presenter.rs: loopback to our own policy child; kicad/nng.rs: the KiCad unix socket; net/tailnet.rs: `hello_with` returns at once on a copy;
+        // presenter.rs: loopback to our own policy child; kicad/nng.rs: the KiCad unix socket; kicad/xprobe.rs: the same socket of the Desktop's editor, for its selection and view only; net/tailnet.rs: `hello_with` returns at once on a copy;
         // agents/mcp_stdio.rs: the `--mcp-stdio` bridge an agent starts, loopback only (`endpoint` refuses any other host) to the hub's own MCP server;
         // net/alwayson/tunnel.rs: `run_local`, 127.0.0.1 only, to this hub's own untrusted door for calls that came over the reverse link (never started on a copy);
         // net/webprovision.rs: `system_proxy_identity` reads peer_cred() on /run/tailscale/tailscaled.sock (sends no bytes; returns PermissionDenied immediately on a copy);
@@ -1083,7 +1098,8 @@ mod tests {
         // tray/linux.rs: local D-Bus session bus unix socket for Freedesktop SNI (`tray::start` returns a no-op immediately on a copy, never connecting);
         // agents/sandbox/bridge.rs: the sandboxed agent's way to this hub's own MCP server: 127.0.0.1 only on the hub's side, and a unix socket this hub
         // made (0700, under its own runtime folder) on the agent's side; started only for an agent this hub starts, never to another machine
-        const ALLOWED: [&str; 11] = ["presenter.rs", "kicad/nng.rs", "bp-kicad-core/src/nng.rs", "net/tailnet.rs", "agents/mcp_stdio.rs", "net/alwayson/tunnel.rs", "net/webprovision.rs", "net/peerws.rs", "solidcraft/embed.rs", "tray/linux.rs", "agents/sandbox/bridge.rs"];
+        // mcpx/remote.rs: `dial`, the hub's calls of the built-in parts service (one fixed address): returns an error at once on a copy, never connecting
+        const ALLOWED: [&str; 13] = ["mcpx/remote.rs", "presenter.rs", "kicad/nng.rs", "kicad/xprobe.rs", "bp-kicad-core/src/nng.rs", "net/tailnet.rs", "agents/mcp_stdio.rs", "net/alwayson/tunnel.rs", "net/webprovision.rs", "net/peerws.rs", "solidcraft/embed.rs", "tray/linux.rs", "agents/sandbox/bridge.rs"];
         fn walk(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) { for e in std::fs::read_dir(d).unwrap().flatten() { let p = e.path(); if p.is_dir() { if p.file_name().map_or(false, |n| n == "bin") { continue } walk(&p, out) } else if p.extension().map_or(false, |x| x == "rs") { out.push(p) } } }
         let host = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut files = vec![]; walk(&host.join("src"), &mut files); walk(&host.join("crates"), &mut files);
@@ -1102,19 +1118,6 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn warm_script(cli: &std::path::Path) {
-        let t = std::time::Instant::now();
-        loop {
-            match std::process::Command::new(cli).arg("--bp-test-noop").status() {
-                Err(e) if e.raw_os_error() == Some(crate::plat::errno::ETXTBSY) && t.elapsed() < std::time::Duration::from_secs(30) => {
-                    std::thread::sleep(std::time::Duration::from_millis(25));
-                }
-                _ => break,
-            }
-        }
-    }
-
-    #[cfg(unix)]
     fn pid_signal_ok(pid: &str) -> bool {
         std::process::Command::new("kill")
             .args(["-0", pid])
@@ -1129,21 +1132,17 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn probe_output_kills_sigterm_ignoring_process_group_and_reaps_child() {
-        use std::os::unix::fs::PermissionsExt;
         let d = crate::plat::tmp::dir("probe-kill-grp");
         let (cli, parent_pid_file, gc_pid_file) = (d.join("kicad-cli"), d.join("parent.pid"), d.join("gc.pid"));
-        std::fs::write(
+        crate::plat::tmp::exe(
             &cli,
             format!(
-                "#!/bin/sh\n[ \"$1\" = \"--bp-test-noop\" ] && exit 0\ntrap '' TERM\nsh -c \"trap '' TERM; echo \\$\\$ > '{}'; exec sleep 60\" &\nwhile [ ! -s '{}' ]; do sleep 0.01; done\necho $$ > '{}'\nexec sleep 60\n",
+                "#!/bin/sh\ntrap '' TERM\nsh -c \"trap '' TERM; echo \\$\\$ > '{}'; exec sleep 60\" &\nwhile [ ! -s '{}' ]; do sleep 0.01; done\necho $$ > '{}'\nexec sleep 60\n",
                 gc_pid_file.display(),
                 gc_pid_file.display(),
                 parent_pid_file.display(),
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
-        warm_script(&cli);
+        );
 
         let mut c = std_cmd(Kind::Local, &cli);
         c.arg("--version");
@@ -1166,21 +1165,17 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn probe_output_kills_descendant_holding_pipes_after_leader_exits() {
-        use std::os::unix::fs::PermissionsExt;
         let d = crate::plat::tmp::dir("probe-pipe-hold");
         let (cli, parent_pid_file, gc_pid_file) = (d.join("kicad-cli"), d.join("parent.pid"), d.join("gc.pid"));
-        std::fs::write(
+        crate::plat::tmp::exe(
             &cli,
             format!(
-                "#!/bin/sh\n[ \"$1\" = \"--bp-test-noop\" ] && exit 0\nsh -c \"trap '' TERM; echo \\$\\$ > '{}'; exec sleep 60\" &\nwhile [ ! -s '{}' ]; do sleep 0.01; done\necho $$ > '{}'\necho 10.99.0\nexit 0\n",
+                "#!/bin/sh\nsh -c \"trap '' TERM; echo \\$\\$ > '{}'; exec sleep 60\" &\nwhile [ ! -s '{}' ]; do sleep 0.01; done\necho $$ > '{}'\necho 10.99.0\nexit 0\n",
                 gc_pid_file.display(),
                 gc_pid_file.display(),
                 parent_pid_file.display(),
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
-        warm_script(&cli);
+        );
 
         let mut c = std_cmd(Kind::Local, &cli);
         c.arg("--version");
@@ -1203,20 +1198,16 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn probe_output_until_enforces_deadline_before_spawn_and_completion() {
-        use std::os::unix::fs::PermissionsExt;
         let d = crate::plat::tmp::dir("probe-dl");
         let (early_cli, marker, late_cli) = (d.join("early"), d.join("ran"), d.join("late"));
-        std::fs::write(&early_cli, format!("#!/bin/sh\n: > '{}'\necho ok\n", marker.display())).unwrap();
-        std::fs::set_permissions(&early_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::plat::tmp::exe(&early_cli, format!("#!/bin/sh\n: > '{}'\necho ok\n", marker.display()));
 
         let expired = std::time::Instant::now();
         let res_expired = probe_output_until(std_cmd(Kind::Local, &early_cli), expired, Some(expired), std::time::Duration::from_secs(1));
         assert!(matches!(res_expired, Err(ProbeError::Timeout)), "{res_expired:?}");
         assert!(!marker.exists(), "probe must not execute after deadline");
 
-        std::fs::write(&late_cli, "#!/bin/sh\n[ \"$1\" = \"--bp-test-noop\" ] && exit 0\nsleep 0.12\necho late\n").unwrap();
-        std::fs::set_permissions(&late_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
-        warm_script(&late_cli);
+        crate::plat::tmp::exe(&late_cli, "#!/bin/sh\nsleep 0.12\necho late\n");
 
         let mut c = std_cmd(Kind::Local, &late_cli);
         c.arg("--version");

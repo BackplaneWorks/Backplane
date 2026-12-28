@@ -1,6 +1,6 @@
 //! Hub-side MCP tool `viewer_render`: render KiCad schematics, 2D PCBs, 3D PCBs, and STEP/GLB/STL
 //! mechanical models to cached PNGs with optional hierarchical sheet selection and refdes/bbox zoom crops.
-use super::{board, render, schematic, sexpr};
+use super::{board, render, schematic, sexpr, svgpic};
 use crate::hub::Hub;
 use base64::Engine as _;
 use serde_json::{json, Value};
@@ -136,6 +136,113 @@ pub enum Focus {
     Box(Bbox),
 }
 
+/// First-class intermediate review view specification (`review-view`).
+/// Supports highlighting nets, footprints, ratsnest, pad nets, courtyards, DRC markers,
+/// callout pins (`{x, y, label}` / `{ref, label}` / `{net, label}`), and a color legend.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct ReviewViewSpec {
+    pub nets: Vec<String>,
+    pub footprints: Vec<String>,
+    pub layers: Vec<String>,
+    pub dim_others: bool,
+    pub show_ratsnest: bool,
+    pub show_pad_nets: bool,
+    pub show_courtyards: bool,
+    pub show_drc: bool,
+    pub focus_mode: Option<String>,
+    pub callouts: Vec<Value>,
+    pub show_legend: bool,
+    pub sync_editor: bool,
+    pub title: Option<String>,
+}
+
+impl ReviewViewSpec {
+    fn parse(a: &Value, default_layers: &[String]) -> Result<Option<Self>, String> {
+        let src = a
+            .get("review_view")
+            .or_else(|| a.get("review"))
+            .filter(|v| v.is_object())
+            .unwrap_or(a);
+
+        let has_review_fields = a.get("review_view").and_then(Value::as_object).is_some()
+            || a.get("review").and_then(Value::as_object).is_some()
+            || src.get("nets").is_some()
+            || src.get("footprints").is_some()
+            || src.get("callouts").is_some()
+            || src.get("dim_others").is_some()
+            || src.get("show_ratsnest").is_some()
+            || src.get("show_pad_nets").is_some()
+            || src.get("show_courtyards").is_some()
+            || src.get("show_drc").is_some()
+            || src.get("show_legend").is_some()
+            || src.get("sync_editor").is_some();
+        if !has_review_fields {
+            return Ok(None);
+        }
+
+        let nets = parse_str_list(src.get("nets"), "nets")?.unwrap_or_default();
+        let footprints = parse_str_list(src.get("footprints"), "footprints")?.unwrap_or_default();
+        let layers = parse_str_list(src.get("layers"), "layers")?
+            .unwrap_or_else(|| default_layers.to_vec());
+        let bool_opt = |k: &str, d: bool| src.get(k).and_then(Value::as_bool).unwrap_or(d);
+        let focus_mode = src
+            .get("focus")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| matches!(s.as_str(), "auto" | "board"));
+        let callouts = match src.get("callouts") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(arr)) => arr.clone(),
+            Some(_) => return Err("callouts must be an array of {x,y,label} / {ref,label} / {net,label} objects".into()),
+        };
+        for c in &callouts {
+            if c["label"].as_str().is_none_or(|s| s.trim().is_empty())
+                || !(c["ref"].is_string() || c["net"].is_string() || (c["x"].is_number() && c["y"].is_number())) {
+                return Err("A review callout needs a label and either ref, net or x and y in mm".into());
+            }
+        }
+        let title = src
+            .get("title")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        Ok(Some(ReviewViewSpec {
+            nets,
+            footprints,
+            layers,
+            dim_others: bool_opt("dim_others", true),
+            show_ratsnest: bool_opt("show_ratsnest", false),
+            show_pad_nets: bool_opt("show_pad_nets", false),
+            show_courtyards: bool_opt("show_courtyards", false),
+            show_drc: bool_opt("show_drc", false),
+            focus_mode,
+            callouts,
+            show_legend: bool_opt("show_legend", true),
+            sync_editor: bool_opt("sync_editor", false),
+            title,
+        }))
+    }
+
+    fn cache_json(&self) -> String {
+        json!({
+            "nets": self.nets,
+            "footprints": self.footprints,
+            "layers": self.layers,
+            "dim_others": self.dim_others,
+            "show_ratsnest": self.show_ratsnest,
+            "show_pad_nets": self.show_pad_nets,
+            "show_courtyards": self.show_courtyards,
+            "show_drc": self.show_drc,
+            "focus_mode": self.focus_mode,
+            "callouts": self.callouts,
+            "show_legend": self.show_legend,
+            "title": self.title,
+        })
+        .to_string()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Params {
     pub kind: Kind,
@@ -147,6 +254,7 @@ pub struct Params {
     pub width: Option<u32>,
     pub dpi: Option<f64>,
     pub inline: bool,
+    pub review_view: Option<ReviewViewSpec>,
 }
 
 fn round4(v: f64) -> f64 {
@@ -312,7 +420,16 @@ impl Params {
             Kind::Schematic | Kind::Pcb => raw_views.unwrap_or_default(),
         };
 
-        let focus = parse_focus(a.get("focus"))?;
+        // Let Blood choose all copper touched by the review when no layers were requested.
+        let review_view = ReviewViewSpec::parse(a, if a.get("layers").is_some() { &layers } else { &[] })?;
+        let raw_focus = a
+            .get("focus")
+            .or_else(|| a.get("review_view").and_then(|v| v.get("focus")))
+            .or_else(|| a.get("review").and_then(|v| v.get("focus")));
+        let focus = match raw_focus.and_then(Value::as_str).map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("auto") | Some("board") => None,
+            _ => parse_focus(raw_focus)?,
+        };
         if focus.is_some() && !matches!(kind, Kind::Schematic | Kind::Pcb) {
             return Err(format!(
                 "focus is only supported for schematic and 2D pcb renders (got kind {:?})",
@@ -361,6 +478,7 @@ impl Params {
             width,
             dpi,
             inline,
+            review_view,
         })
     }
 
@@ -433,6 +551,9 @@ pub fn cache_key(content_hash: &str, cli_version: &str, params: &Params) -> Stri
         "dpi",
         &params.dpi.map(|d| format!("{d:.4}")).unwrap_or_default(),
     );
+    if let Some(rv) = &params.review_view {
+        feed("review_view_flags_v1", &rv.cache_json());
+    }
     hex::encode(h.finalize())[..24].to_string()
 }
 
@@ -464,14 +585,8 @@ pub fn sch_subsheets(sch_bytes: &[u8]) -> Vec<(String, String)> {
             continue;
         }
         let x = sexpr::parse(f);
-        let mut name = board::prop(&x, "Sheetname").to_string();
-        if name.is_empty() {
-            name = board::prop(&x, "Sheet name").to_string();
-        }
-        let mut file = board::prop(&x, "Sheetfile").to_string();
-        if file.is_empty() {
-            file = board::prop(&x, "Sheet file").to_string();
-        }
+        let name = schematic::sheet_prop(&x, "Sheetname", "Sheet name").to_string();
+        let file = schematic::sheet_prop(&x, "Sheetfile", "Sheet file").to_string();
         if !file.is_empty() {
             out.push((name, file));
         }
@@ -682,18 +797,6 @@ impl AccBox {
     }
 }
 
-fn footprint_ref<'a>(x: &'a sexpr::Sx<'a>) -> &'a str {
-    let r = board::prop(x, "Reference");
-    if !r.is_empty() {
-        return r;
-    }
-    x.args()
-        .iter()
-        .find(|c| c.name() == "fp_text" && c.arg(0) == "reference")
-        .map(|c| c.arg(1))
-        .unwrap_or("")
-}
-
 /// Extract a footprint's bounding box in board millimetres by reference designator.
 pub fn pcb_refdes_bbox(pcb_bytes: &[u8], refdes: &str) -> Option<Bbox> {
     let want = refdes.trim();
@@ -708,7 +811,7 @@ pub fn pcb_refdes_bbox(pcb_bytes: &[u8], refdes: &str) -> Option<Bbox> {
             continue;
         }
         let x = sexpr::parse(form);
-        let r = footprint_ref(&x);
+        let r = crate::plan::geom::footprint_ref(&x);
         if r == want {
             matched = Some(x);
             break;
@@ -1046,6 +1149,7 @@ async fn run_local_with_dirs(
     if headless_display {
         cmd.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
     }
+    cmd.envs(super::blood::model_env(&program.to_string_lossy()));
     if let Some(dir) = kicad_config {
         cmd.env("KICAD_CONFIG_HOME", dir);
     }
@@ -1078,6 +1182,30 @@ fn cairosvg_python_code() -> &'static str {
     "import os, sys; d = os.environ.get('BACKPLANE_CAIRO_DLL_DIR'); (os.add_dll_directory(d) if d and hasattr(os, 'add_dll_directory') and os.path.isdir(d) else None); import cairosvg; cairosvg.svg2png(url=sys.argv[1], write_to=sys.argv[2], output_width=int(sys.argv[3]))"
 }
 
+/// `svgpic::png` on a blocking thread, then written to `part_path`: a drawing given up on writes nothing later. A panic in it is an error
+/// like any other. Two at a time: a dense page takes some 50 MB while it is drawn, all of it given back after.
+async fn draw_builtin(svg_path: &Path, part_path: &Path, px_w: u32) -> Result<(u32, u32), String> {
+    static SEATS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let svg = svg_path.to_path_buf();
+    let drawing = async {
+        let seat = SEATS.acquire().await.map_err(|e| e.to_string())?;
+        tokio::task::spawn_blocking(move || {
+            let _seat = seat;
+            let drawn = std::fs::read_to_string(&svg).map_err(|e| e.to_string()).and_then(|text| svgpic::png(&text, px_w));
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            unsafe { libc::malloc_trim(0); }
+            drawn
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    };
+    let (png, w, h) = tokio::time::timeout(CLI_TIMEOUT, drawing)
+        .await
+        .map_err(|_| format!("timed out after {}s", CLI_TIMEOUT.as_secs()))??;
+    std::fs::write(part_path, png).map_err(|e| e.to_string())?;
+    Ok((w, h))
+}
+
 async fn rasterize_svg_to_png(
     svg_path: &Path,
     png_path: &Path,
@@ -1092,6 +1220,18 @@ async fn rasterize_svg_to_png(
 
     let mut tried = Vec::new();
     let mut last_err = String::new();
+
+    if svgpic::on() {
+        match draw_builtin(svg_path, &part_path, px_w).await {
+            Ok(dims) if crate::plat::fs::rename(&part_path, png_path).is_ok() => return Ok(dims),
+            Ok(_) => last_err = "the picture could not be put in place".into(),
+            Err(e) => last_err = clip_raster_output(&e, RASTER_ERR_MAX_CHARS, false).to_string(),
+        }
+        let _ = std::fs::remove_file(&part_path);
+        eprintln!("viewer_render: the built-in SVG drawing failed, asking the converters on the PATH: {last_err}");
+        tried.push("built-in".into());
+        last_err = format!("built-in: {last_err}");
+    }
 
     let mut attempt = |label: &str, out: Result<std::process::Output, String>| -> Option<(u32, u32)> {
         tried.push(label.to_string());
@@ -1216,7 +1356,7 @@ fn format_raster_exit_error(label: &str, code: Option<i32>, stderr: &[u8], stdou
 }
 
 /// Why no PNG came out, and what to install. Python is on most Linux systems without CairoSVG,
-/// so a failed attempt can also mean that no converter is there.
+/// so a failed attempt can also mean that no converter is there. Said only after the built-in drawing failed, or when it is off.
 fn raster_error(tried: &[String], last_err: &str) -> String {
     let what = if tried.is_empty() {
         "no SVG-to-PNG converter found".to_string()
@@ -1226,8 +1366,13 @@ fn raster_error(tried: &[String], last_err: &str) -> String {
             tried.join(", ")
         )
     };
+    let need = if tried.iter().any(|t| t == "built-in") {
+        "The hub draws schematics and 2D boards itself; what it cannot draw needs"
+    } else {
+        "Schematic and 2D board renders need"
+    };
     format!(
-        "{what}\nSchematic and 2D board renders need one working converter on the hub's PATH: rsvg-convert (librsvg), resvg, CairoSVG for Python 3, Inkscape or ImageMagick."
+        "{what}\n{need} one working converter on the hub's PATH: rsvg-convert (librsvg), resvg, CairoSVG for Python 3, Inkscape or ImageMagick."
     )
 }
 
@@ -1323,9 +1468,6 @@ fn select_exported_svgs(
 
     if let Ok(page_num) = w.parse::<usize>() {
         if page_num >= 1 && page_num <= svgs.len() {
-            if svgs.len() == 1 {
-                return Ok((vec![svgs[0].clone()], available));
-            }
             return Ok((vec![svgs[page_num - 1].clone()], available));
         }
     }
@@ -1397,12 +1539,56 @@ fn plotted_sheet(path: &Path, stem: &str, target: &str) -> Option<Vec<u8>> {
     None
 }
 
+/// KiCad's export of a schematic (every sheet as an SVG) for the pictures of one call: exported once, and again only when one of its
+/// files has changed since (`hash`: `content_hash_for`, taken before each picture).
+#[derive(Default)]
+pub(super) struct SheetExport(tokio::sync::Mutex<Option<(String, Arc<StageDir>)>>);
+impl SheetExport {
+    async fn at(&self, hash: &str, cli: &str, root_sch: &Path, cache_root: &Path) -> Result<Arc<StageDir>, String> {
+        let mut kept = self.0.lock().await;
+        if let Some((_, dir)) = kept.as_ref().filter(|(h, _)| h == hash) {
+            return Ok(dir.clone());
+        }
+        let dir = Arc::new(StageDir::new(cache_root)?);
+        export_sheets(cli, root_sch, None, &dir.0).await?;
+        *kept = Some((hash.to_string(), dir.clone()));
+        Ok(dir)
+    }
+}
+
+/// Where `export_sheets` writes in its staging dir.
+const SHEET_SVGS: &str = "sch_svg";
+
+/// The schematic's sheets as SVGs from kicad-cli, all of them or one page.
+async fn export_sheets(cli: &str, root_sch: &Path, page: Option<&str>, stage: &Path) -> Result<(), String> {
+    let svg_dir = stage.join(SHEET_SVGS);
+    std::fs::create_dir_all(&svg_dir)
+        .map_err(|e| format!("could not create {}: {e}", svg_dir.display()))?;
+    let mut args = vec![
+        "sch".into(),
+        "export".into(),
+        "svg".into(),
+        "-o".into(),
+        svg_dir.to_string_lossy().into_owned(),
+    ];
+    if let Some(s) = page {
+        args.push("--pages".into());
+        args.push(s.to_string());
+    }
+    args.push(root_sch.to_string_lossy().into_owned());
+    // Newer CLIs plot hops by default. Use a fresh profile so local editor
+    // preferences cannot override Small when the project has no preference.
+    run_kicad_cli(cli, &args, Some(&stage.join("config"))).await
+}
+
+/// `once`: the export the call's pictures share, with the hash of the files as they are now.
 async fn render_schematic(
     cli: &str,
     path: &Path,
     params: &Params,
     out_dir: &Path,
     stage: &Path,
+    once: Option<(&SheetExport, &str)>,
 ) -> Result<Value, String> {
     let (root_sch, auto_sheet) = resolve_root_schematic(path);
     let root_stem = root_sch
@@ -1439,29 +1625,20 @@ async fn render_schematic(
         }
     };
 
-    let svg_dir = stage.join("sch_svg");
-    std::fs::create_dir_all(&svg_dir)
-        .map_err(|e| format!("could not create {}: {e}", svg_dir.display()))?;
-    let mut args = vec![
-        "sch".into(),
-        "export".into(),
-        "svg".into(),
-        "-o".into(),
-        svg_dir.to_string_lossy().into_owned(),
-    ];
-    let pages_filtered = effective_sheet
+    let page = effective_sheet
         .as_deref()
-        .is_some_and(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()));
-    if pages_filtered {
-        if let Some(s) = effective_sheet.as_deref() {
-            args.push("--pages".into());
-            args.push(s.to_string());
+        .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()));
+    let pages_filtered = page.is_some();
+    let shared = match once {
+        Some((export, hash)) if !pages_filtered => {
+            Some(export.at(hash, cli, &root_sch, stage.parent().unwrap_or(stage)).await?)
         }
-    }
-    args.push(root_sch.to_string_lossy().into_owned());
-    // Newer CLIs plot hops by default. Use a fresh profile so local editor
-    // preferences cannot override Small when the project has no preference.
-    run_kicad_cli(cli, &args, Some(&stage.join("config"))).await?;
+        _ => {
+            export_sheets(cli, &root_sch, page, stage).await?;
+            None
+        }
+    };
+    let svg_dir = shared.as_ref().map_or(stage, |d| &d.0).join(SHEET_SVGS);
 
     let mut svgs: Vec<PathBuf> = std::fs::read_dir(&svg_dir)
         .map_err(|e| format!("could not read {}: {e}", svg_dir.display()))?
@@ -1540,6 +1717,211 @@ async fn render_schematic(
     Ok(meta)
 }
 
+/// Compute the union bounding box across a list of footprint/symbol references in a board or schematic.
+fn union_refdes_bbox(bytes: &[u8], kind: Kind, refs: &[String]) -> Option<Bbox> {
+    let mut x0 = f64::INFINITY;
+    let mut y0 = f64::INFINITY;
+    let mut x1 = f64::NEG_INFINITY;
+    let mut y1 = f64::NEG_INFINITY;
+    let mut found = false;
+    for r in refs {
+        let bb = match kind {
+            Kind::Pcb => pcb_refdes_bbox(bytes, r),
+            Kind::Schematic => sch_refdes_bbox(bytes, r),
+            _ => None,
+        };
+        if let Some(b) = bb {
+            x0 = x0.min(b.x_mm);
+            y0 = y0.min(b.y_mm);
+            x1 = x1.max(b.x_mm + b.w_mm);
+            y1 = y1.max(b.y_mm + b.h_mm);
+            found = true;
+        }
+    }
+    found.then(|| Bbox {
+        x_mm: x0,
+        y_mm: y0,
+        w_mm: (x1 - x0).max(0.5),
+        h_mm: (y1 - y0).max(0.5),
+    })
+}
+
+fn review_spec(params: &Params, rv: &ReviewViewSpec) -> Value {
+    let mut refs = rv.footprints.clone();
+    let focus = match &params.focus {
+        Some(Focus::Box(b)) => format!("{},{},{},{}", b.x_mm, b.y_mm, b.x_mm + b.w_mm, b.y_mm + b.h_mm),
+        Some(Focus::Refdes(r)) => {
+            refs.push(r.clone());
+            "auto".into()
+        }
+        None => rv.focus_mode.clone().unwrap_or_else(|| "auto".into()),
+    };
+    let callouts: Vec<_> = rv
+        .callouts
+        .iter()
+        .map(|c| {
+            let kind = if c["ref"].is_string() {
+                "ref"
+            } else if c["net"].is_string() {
+                "net"
+            } else {
+                "xy"
+            };
+            json!({"kind":kind, "target":c[kind].as_str().unwrap_or(""), "label":c["label"],
+            "x_mm":c["x"].as_f64().unwrap_or_default(), "y_mm":c["y"].as_f64().unwrap_or_default()})
+        })
+        .collect();
+    json!({"nets":rv.nets, "refs":refs, "layers":rv.layers, "focus":focus, "callouts":callouts,
+        "dim_others":if rv.dim_others {0.18} else {1.0}, "ratsnest":rv.show_ratsnest,
+        "drc":rv.show_drc, "pad_nets":rv.show_pad_nets, "courtyards":rv.show_courtyards,
+        "legend":rv.show_legend, "width":params.width.unwrap_or(DEFAULT_2D_WIDTH), "format":"png"})
+}
+
+/// Render the open document before consulting the disk cache. The revision and
+/// PNG come from a single IPC response, including edits that have yet to save.
+pub(super) async fn live_review(
+    socket: &str,
+    path: &str,
+    params: &Params,
+    rv: &ReviewViewSpec,
+    cache: &Path,
+) -> Result<Value, String> {
+    let mut reply = super::blood::v2::as_client(
+        socket,
+        path,
+        "RenderReviewView",
+        json!({"spec":review_spec(params,rv)}),
+        "hub:review".into(),
+    )
+    .await?;
+    if reply["ok"] != true || reply["doc_id"] != path {
+        return Err(reply["error"]
+            .as_str()
+            .unwrap_or("Unexpected live review document")
+            .into());
+    }
+    let data = reply["png_base64"].take();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data.as_str().ok_or("Missing review image")?)
+        .map_err(|e| e.to_string())?;
+    let (width, height) = png_dimensions(&bytes).ok_or("Invalid review PNG")?;
+    let dir = cache.join(hex::encode(Sha256::digest(&bytes)));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let png = dir.join("review.png");
+    if !png.exists() {
+        let part = unique_part_path(&png, "part");
+        std::fs::write(&part, bytes).map_err(|e| e.to_string())?;
+        crate::plat::fs::rename(&part, &png).map_err(|e| e.to_string())?;
+    }
+    Ok(
+        json!({"paths":[png],"width":width,"height":height,"renderer":"blood-live","kind":params.kind.as_str(),
+        "cached":false,"seq":reply["seq"],"matched_nets":reply["matched_nets"],"matched_refs":reply["matched_refs"],
+        "layers":reply["layers"],"bbox_mm":reply["bbox_mm"],"review_view":rv}),
+    )
+}
+
+fn review_args(params: &Params, rv: &ReviewViewSpec) -> Option<Vec<String>> {
+    let subcmd = match params.kind {
+        Kind::Pcb => "pcb",
+        Kind::Schematic => "sch",
+        _ => return None,
+    };
+    let mut args = vec![subcmd.to_owned(), "render-view".to_owned()];
+    for (flag, values) in [
+        ("--nets", &rv.nets),
+        ("--refs", &rv.footprints),
+        ("--layers", &rv.layers),
+    ] {
+        if !values.is_empty() {
+            args.extend([flag.to_owned(), values.join(",")]);
+        }
+    }
+    let focus = match &params.focus {
+        Some(Focus::Box(b)) => format!("{},{},{},{}", b.x_mm, b.y_mm, b.x_mm + b.w_mm, b.y_mm + b.h_mm),
+        Some(Focus::Refdes(r)) => {
+            args.extend(["--refs".into(), r.clone()]);
+            "auto".into()
+        }
+        None => rv.focus_mode.clone().unwrap_or_else(|| "auto".into()),
+    };
+    args.extend([
+        "--focus".into(),
+        focus,
+        "--width".into(),
+        params.width.unwrap_or(DEFAULT_2D_WIDTH).to_string(),
+        "--dim-others".into(),
+        if rv.dim_others { "0.18" } else { "1" }.into(),
+    ]);
+    for (name, enabled) in [
+        ("ratsnest", rv.show_ratsnest),
+        ("pad-nets", rv.show_pad_nets),
+        ("courtyards", rv.show_courtyards),
+        ("legend", rv.show_legend),
+    ] {
+        args.push(if enabled {
+            format!("--{name}")
+        } else {
+            format!("--no-{name}")
+        });
+    }
+    if rv.show_drc {
+        args.push("--drc".into());
+    }
+    for c in &rv.callouts {
+        let label = c["label"].as_str()?;
+        if let Some(r) = c["ref"].as_str() {
+            args.extend(["--callout-ref".into(), format!("{r},{label}")]);
+        } else if let Some(net) = c["net"].as_str() {
+            args.extend(["--callout-net".into(), format!("{net},{label}")]);
+        } else {
+            args.extend([
+                "--callout".into(),
+                format!("{},{},{label}", c["x"].as_f64()?, c["y"].as_f64()?),
+            ]);
+        }
+    }
+    Some(args)
+}
+
+/// Older installations without render-view use the existing 2D fallback.
+async fn try_render_blood_review_view(
+    cli: &str,
+    src: &Path,
+    params: &Params,
+    rv: &ReviewViewSpec,
+    out_dir: &Path,
+) -> Option<Value> {
+    let mut args = review_args(params, rv)?;
+    let stem = sanitize_stem(src.file_stem().and_then(|s| s.to_str()).unwrap_or("view"));
+    let png_path = out_dir.join(format!("{stem}.{}.review.png", params.kind.as_str()));
+    let part_path = unique_part_path(&png_path, "part.png");
+    args.extend([
+        "-o".into(),
+        part_path.to_string_lossy().into_owned(),
+        src.to_string_lossy().into_owned(),
+    ]);
+    if run_kicad_cli(cli, &args, None).await.is_err() {
+        let _ = std::fs::remove_file(&part_path);
+        return None;
+    }
+    let bytes = std::fs::read(&part_path).ok()?;
+    let dims = png_dimensions(&bytes)?;
+    if crate::plat::fs::rename(&part_path, &png_path).is_err() {
+        let _ = std::fs::remove_file(&part_path);
+        return None;
+    }
+    Some(json!({
+        "paths": [png_path.to_string_lossy()],
+        "width": dims.0,
+        "height": dims.1,
+        "kind": params.kind.as_str(),
+        "layers": rv.layers,
+        "renderer": "blood-render-view",
+        "review_view": rv,
+        "cached": false,
+    }))
+}
+
 async fn render_pcb_2d(
     cli: &str,
     path: &Path,
@@ -1603,77 +1985,264 @@ async fn render_pcb_2d(
     Ok(meta)
 }
 
+fn sexcrandr_shot_for_view(view: &str) -> &'static str {
+    match view {
+        "top" => "top",
+        "bottom" => "bottom",
+        "front" => "front",
+        "back" => "back",
+        "left" => "left",
+        "right" => "right",
+        "iso_bottom" => "hero_bottom",
+        "iso" | _ => "hero",
+    }
+}
+
+/// Prefer SexyRendr for 3D PCB renders when installed; return `None` to fall back to `kicad-cli pcb render`.
+async fn try_render_pcb_3d_sexcrandr(
+    hub: &Arc<Hub>,
+    path: &Path,
+    params: &Params,
+    out_dir: &Path,
+) -> Option<Value> {
+    crate::agents::sexcrandr::runtime::probe(&hub.cfg.home)?;
+    let project_dir = path.parent()?.to_string_lossy().into_owned();
+    let pcb_str = path.to_string_lossy().into_owned();
+    let stem = sanitize_stem(path.file_stem().and_then(|s| s.to_str()).unwrap_or("pcb"));
+    let w = params.width.unwrap_or(DEFAULT_3D_WIDTH).clamp(200, 2400);
+    let h = (w * 3 / 4).max(200);
+
+    let mut paths = Vec::with_capacity(params.views.len());
+    let mut first_dims = (w, h);
+    let mut warning = Value::Null;
+    let shots: Vec<&str> = params.views.iter().map(|v| sexcrandr_shot_for_view(v)).collect();
+    let args = json!({"pcb": pcb_str, "width": w, "height": h, "mode": "pathtrace"});
+    let photos = crate::agents::sexcrandr::photos(hub, &project_dir, &args, &shots).await?;
+    for (idx, (view, (src_png, warn))) in params.views.iter().zip(photos).enumerate() {
+        warning = warn;
+        let bytes = std::fs::read(src_png).ok()?;
+        let dims = png_dimensions(&bytes)?;
+        let dst_png = out_dir.join(format!("{stem}.3d.{view}.png"));
+        let part_path = unique_part_path(&dst_png, "part.png");
+        std::fs::write(&part_path, &bytes).ok()?;
+        if crate::plat::fs::rename(&part_path, &dst_png).is_err() {
+            let _ = std::fs::remove_file(&part_path);
+            return None;
+        }
+        if idx == 0 {
+            first_dims = dims;
+        }
+        paths.push(dst_png.to_string_lossy().into_owned());
+    }
+
+    Some(json!({
+        "paths": paths,
+        "width": first_dims.0,
+        "height": first_dims.1,
+        "kind": params.kind.as_str(),
+        "views": params.views,
+        "renderer": "sexcrandr",
+        "warning": warning,
+        "cached": false,
+    }))
+}
+
+/// 3D views drawn at once in this hub, whatever number of calls asked for them (each call may always draw one).
+const MAX_VIEWS_AT_ONCE: usize = 4;
+/// Memory (MB) left to the rest of the machine when a view starts beside another.
+const VIEWS_KEEP_FREE_MB: u64 = 2048;
+
+/// What a `kicad-cli pcb render` takes at its peak, in MB: 330 for a board file of 0.2 MB, 410 for 0.9, 950 for 5.2, 2720 for 21.7.
+fn view_mb(board_bytes: u64) -> u64 {
+    350 + board_bytes * 115 / (1 << 20)
+}
+
+/// The cores, and the memory (MB) a new program can have; None: this system cannot say.
+fn views_room() -> (usize, Option<u64>) {
+    (std::thread::available_parallelism().map_or(1, |n| n.get()), super::mem::room_mb())
+}
+
+/// The views being drawn now: how many, and the memory they are expected to take together.
+struct Seats(std::sync::Mutex<(usize, u64)>);
+static VIEW_SEATS: Seats = Seats(std::sync::Mutex::new((0, 0)));
+struct Seat<'a>(&'a Seats, u64);
+
+impl Seats {
+    /// A seat for one more view of `mb`. `first` (its call draws nothing else now) is always given one. Another needs a core beside one left
+    /// for the rest of the machine, and memory: what the running views take is counted in full, since they may not have taken it yet.
+    fn take(&self, mb: u64, first: bool, (cores, free): (usize, Option<u64>)) -> Option<Seat<'_>> {
+        let mut now = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let fits = now.0 < cores.saturating_sub(1).min(MAX_VIEWS_AT_ONCE)
+            && free.is_some_and(|f| f >= VIEWS_KEEP_FREE_MB + now.1 + mb);
+        if !first && !fits {
+            return None;
+        }
+        *now = (now.0 + 1, now.1 + mb);
+        Some(Seat(self, mb))
+    }
+}
+impl Drop for Seat<'_> {
+    fn drop(&mut self) {
+        let mut now = self.0 .0.lock().unwrap_or_else(|e| e.into_inner());
+        *now = (now.0 - 1, now.1 - self.1);
+    }
+}
+
+/// Run `draw(0..n)` side by side as far as `seats` allow, else one after another. When one fails that had company, the company is
+/// stopped and what is missing is drawn again one at a time, in order: a call fails only where, and with the words, it would have
+/// failed drawing one by one. Everything runs inside this future: dropping it stops it all.
+async fn side_by_side<F: std::future::Future<Output = Result<(), String>>>(
+    n: usize,
+    mb: u64,
+    seats: &Seats,
+    room: impl Fn() -> (usize, Option<u64>),
+    draw: impl Fn(usize) -> F,
+) -> Result<(), String> {
+    use futures_util::stream::{FuturesUnordered, StreamExt};
+    let mut waiting: std::collections::VecDeque<usize> = (0..n).collect();
+    let mut drawn = vec![false; n];
+    let mut running = FuturesUnordered::new();
+    let (mut company, mut one_by_one) = (false, false);
+    loop {
+        while let Some(&i) = waiting.front() {
+            let first = running.is_empty();
+            if one_by_one && !first {
+                break;
+            }
+            let Some(seat) = seats.take(mb, first, room()) else { break };
+            waiting.pop_front();
+            company |= !first;
+            let view = draw(i);
+            running.push(async move {
+                let _seat = seat;
+                (i, view.await)
+            });
+        }
+        match running.next().await {
+            None => return Ok(()),
+            Some((i, Ok(()))) => drawn[i] = true,
+            Some((_, Err(e))) if one_by_one || !company => return Err(e),
+            Some((_, Err(_))) => {
+                running.clear();
+                waiting = (0..n).filter(|i| !drawn[*i]).collect();
+                one_by_one = true;
+            }
+        }
+    }
+}
+
+/// A file being written: gone when dropped, unless it was renamed to its name.
+struct PartFile(PathBuf);
+impl Drop for PartFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// The size of a finished picture; None: not there, or not a PNG.
+fn picture_dims(path: &Path) -> Option<(u32, u32)> {
+    use std::io::Read;
+    let mut head = Vec::with_capacity(24);
+    std::fs::File::open(path).ok()?.take(24).read_to_end(&mut head).ok()?;
+    png_dimensions(&head)
+}
+
+fn pcb_3d_args(view: &str, w: u32, h: u32, path: &Path, out: &Path) -> Vec<String> {
+    let mut args = vec![
+        "pcb".into(),
+        "render".into(),
+        "--width".into(),
+        w.to_string(),
+        "--height".into(),
+        h.to_string(),
+        "--background".into(),
+        "opaque".into(),
+        "--quality".into(),
+        "basic".into(),
+        "--use-board-stackup-colors".into(),
+    ];
+    match view {
+        "top" => args.extend(["--side".into(), "top".into()]),
+        "bottom" => args.extend(["--side".into(), "bottom".into()]),
+        "iso" => args.extend([
+            "--side".into(),
+            "top".into(),
+            "--rotate".into(),
+            "-45,0,45".into(),
+            "--perspective".into(),
+        ]),
+        "iso_bottom" => args.extend([
+            "--side".into(),
+            "bottom".into(),
+            "--rotate".into(),
+            "-45,0,45".into(),
+            "--perspective".into(),
+        ]),
+        "front" => args.extend(["--side".into(), "front".into()]),
+        "back" => args.extend(["--side".into(), "back".into()]),
+        "left" => args.extend(["--side".into(), "left".into()]),
+        "right" => args.extend(["--side".into(), "right".into()]),
+        _ => unreachable!(),
+    }
+    args.extend([
+        "-o".into(),
+        out.to_string_lossy().into_owned(),
+        path.to_string_lossy().into_owned(),
+    ]);
+    args
+}
+
+/// `view_dir`: the folder that keeps one view's picture, the same whatever other views were asked for with it.
 async fn render_pcb_3d(
     cli: &str,
     path: &Path,
     params: &Params,
     out_dir: &Path,
+    view_dir: &(dyn Fn(&str) -> PathBuf + Sync),
+    seats: &Seats,
+    room: &(dyn Fn() -> (usize, Option<u64>) + Sync),
 ) -> Result<Value, String> {
     let w = params.width.unwrap_or(DEFAULT_3D_WIDTH).clamp(200, 2400);
     let h = (w * 3 / 4).max(200);
     let stem = sanitize_stem(path.file_stem().and_then(|s| s.to_str()).unwrap_or("pcb"));
 
-    let mut paths = Vec::with_capacity(params.views.len());
-    let mut first_dims = (w, h);
-    for (idx, view) in params.views.iter().enumerate() {
-        let png_path = out_dir.join(format!("{stem}.3d.{view}.png"));
-        let part_path = unique_part_path(&png_path, "part.png");
-        let mut args = vec![
-            "pcb".into(),
-            "render".into(),
-            "--width".into(),
-            w.to_string(),
-            "--height".into(),
-            h.to_string(),
-            "--background".into(),
-            "opaque".into(),
-            "--quality".into(),
-            "basic".into(),
-            "--use-board-stackup-colors".into(),
-        ];
-        match view.as_str() {
-            "top" => args.extend(["--side".into(), "top".into()]),
-            "bottom" => args.extend(["--side".into(), "bottom".into()]),
-            "iso" => args.extend([
-                "--side".into(),
-                "top".into(),
-                "--rotate".into(),
-                "-45,0,45".into(),
-                "--perspective".into(),
-            ]),
-            "iso_bottom" => args.extend([
-                "--side".into(),
-                "bottom".into(),
-                "--rotate".into(),
-                "-45,0,45".into(),
-                "--perspective".into(),
-            ]),
-            "front" => args.extend(["--side".into(), "front".into()]),
-            "back" => args.extend(["--side".into(), "back".into()]),
-            "left" => args.extend(["--side".into(), "left".into()]),
-            "right" => args.extend(["--side".into(), "right".into()]),
-            _ => unreachable!(),
+    let name = |view: &str| format!("{stem}.3d.{view}.png");
+    let kept: Vec<PathBuf> = params.views.iter().map(|v| view_dir(v).join(name(v))).collect();
+    let todo: Vec<usize> = (0..kept.len()).filter(|&i| picture_dims(&kept[i]).is_none()).collect();
+    let mb = view_mb(std::fs::metadata(path).map_or(0, |m| m.len()));
+    side_by_side(todo.len(), mb, seats, room, |n| {
+        let (view, png_path) = (&params.views[todo[n]], &kept[todo[n]]);
+        async move {
+            if let Some(dir) = png_path.parent() {
+                std::fs::create_dir_all(dir)
+                    .map_err(|e| format!("could not create cache dir {}: {e}", dir.display()))?;
+            }
+            let part = PartFile(unique_part_path(png_path, "part.png"));
+            run_kicad_cli(cli, &pcb_3d_args(view, w, h, path, &part.0), None).await?;
+            let bytes = std::fs::read(&part.0)
+                .map_err(|e| format!("kicad-cli pcb render wrote no image: {e}"))?;
+            png_dimensions(&bytes)
+                .ok_or_else(|| "kicad-cli pcb render produced an invalid PNG".to_string())?;
+            crate::plat::fs::rename(&part.0, png_path)
+                .map_err(|e| format!("could not publish {}: {e}", png_path.display()))
         }
-        args.extend([
-            "-o".into(),
-            part_path.to_string_lossy().into_owned(),
-            path.to_string_lossy().into_owned(),
-        ]);
-        if let Err(e) = run_kicad_cli(cli, &args, None).await {
-            let _ = std::fs::remove_file(&part_path);
-            return Err(e);
-        }
-        let bytes = std::fs::read(&part_path)
-            .map_err(|e| format!("kicad-cli pcb render wrote no image: {e}"))?;
-        let dims = png_dimensions(&bytes)
-            .ok_or_else(|| "kicad-cli pcb render produced an invalid PNG".to_string())?;
-        crate::plat::fs::rename(&part_path, &png_path)
-            .map_err(|e| format!("could not publish {}: {e}", png_path.display()))?;
-        if idx == 0 {
-            first_dims = dims;
+    })
+    .await?;
+
+    // The answer's pictures stay together in one folder, as links to the kept ones.
+    let mut paths = Vec::with_capacity(kept.len());
+    for (view, from) in params.views.iter().zip(&kept) {
+        let png_path = out_dir.join(name(view));
+        if *from != png_path {
+            let part = PartFile(unique_part_path(&png_path, "part.png"));
+            std::fs::hard_link(from, &part.0)
+                .or_else(|_| std::fs::copy(from, &part.0).map(|_| ()))
+                .and_then(|()| crate::plat::fs::rename(&part.0, &png_path))
+                .map_err(|e| format!("could not publish {}: {e}", png_path.display()))?;
         }
         paths.push(png_path.to_string_lossy().into_owned());
     }
+    let first_dims = kept.first().and_then(|p| picture_dims(p)).unwrap_or((w, h));
 
     Ok(json!({
         "paths": paths,
@@ -1681,7 +2250,7 @@ async fn render_pcb_3d(
         "height": first_dims.1,
         "kind": params.kind.as_str(),
         "views": params.views,
-        "cached": false,
+        "cached": todo.is_empty(),
     }))
 }
 
@@ -1691,16 +2260,18 @@ fn mech_ext(low: &str) -> bool {
     [".step", ".stp", ".glb", ".stl"].iter().any(|e| low.ends_with(e)) || crate::solidcraft::is_design(low)
 }
 
-/// A model's views from `solidcraft-cli snapshot` (its kernel's own faces and edges), for the files it reads when it is on this
+/// A model's views from `solidcraft-cli` (its kernel's own faces and edges), for the files it reads when it is on this
 /// machine. None: not tried, or it failed (said on stderr) and the hub's own mesher draws the file, where it can.
-async fn render_mech_cli(path: &Path, params: &Params, out_dir: &Path) -> Option<Value> {
+async fn render_mech_cli(home: &Path, path: &Path, params: &Params, out_dir: &Path) -> Option<Value> {
     let path_str = path.to_string_lossy();
     if !crate::solidcraft::cli_reads(&path_str) { return None }
     let cli = crate::solidcraft::runtime::cli_path()?;
     let w = params.width.unwrap_or(DEFAULT_3D_WIDTH).clamp(200, 2400);
     let h = (w * 3 / 4).max(200);
     let stem = sanitize_stem(path.file_stem().and_then(|s| s.to_str()).unwrap_or("model"));
-    match crate::solidcraft::render::views(&cli, path, out_dir, &stem, &params.views, w, h).await {
+    if !crate::copy::on() { let _ = crate::solidcraft::embed::seed_settings(home); }
+    let env = crate::solidcraft::embed::data_env(home);
+    match crate::solidcraft::render::views(&cli, &env, path, out_dir, &stem, &params.views, w, h).await {
         Ok(paths) => Some(json!({"paths": paths, "width": w, "height": h, "kind": Kind::Mech.as_str(), "views": params.views, "cached": false, "renderer": "solidcraft"})),
         Err(why) => { eprintln!("viewer_render: solidcraft-cli could not draw {path_str}: {why}"); None }
     }
@@ -1712,7 +2283,7 @@ async fn render_mech(
     params: &Params,
     out_dir: &Path,
 ) -> Result<Value, String> {
-    if let Some(done) = render_mech_cli(path, params, out_dir).await { return Ok(done) }
+    if let Some(done) = render_mech_cli(home, path, params, out_dir).await { return Ok(done) }
     if crate::solidcraft::is_design(&path.to_string_lossy()) {
         return Err(format!("{} is a SolidCraft design: drawing it needs SolidCraft on this computer (Settings, CAD installs it)", path.display()));
     }
@@ -1862,6 +2433,11 @@ pub async fn call(hub: &Arc<Hub>, path: &str, a: &Value) -> (bool, Value) {
 
 /// Core render helper returning `(metadata_json, inline_flag)`.
 pub async fn render_inner(hub: &Arc<Hub>, path: &str, a: &Value) -> Result<(Value, bool), String> {
+    render_with(hub, path, a, None).await
+}
+
+/// `render_inner` for one of several pictures of a call, which share the schematic's export.
+pub(super) async fn render_with(hub: &Arc<Hub>, path: &str, a: &Value, once: Option<&SheetExport>) -> Result<(Value, bool), String> {
     if path.trim().is_empty() {
         return Err("path is required".into());
     }
@@ -1874,16 +2450,34 @@ pub async fn render_inner(hub: &Arc<Hub>, path: &str, a: &Value) -> Result<(Valu
     }
 
     let mut params = Params::parse(path, a)?;
-    let cli_env = if matches!(params.kind, Kind::Schematic | Kind::Pcb | Kind::Pcb3d) {
+    let has_sexcrandr = params.kind == Kind::Pcb3d
+        && crate::agents::sexcrandr::runtime::probe(&hub.cfg.home).is_some();
+    let cli_env = if matches!(params.kind, Kind::Schematic | Kind::Pcb)
+        || (params.kind == Kind::Pcb3d && !has_sexcrandr)
+    {
         let rt = super::ipc::runtime(hub).await;
         if rt.cli.is_empty() {
             return Err("KiCad CLI (kicad-cli) is not installed on this machine".into());
         }
         Some(rt)
+    } else if params.kind == Kind::Pcb3d {
+        let rt = super::ipc::runtime(hub).await;
+        (!rt.cli.is_empty()).then_some(rt)
     } else {
         None
     };
 
+    if let Some(rv) = params.review_view.as_ref().filter(|_| matches!(params.kind,Kind::Pcb|Kind::Schematic)) {
+        let file = src.canonicalize().map_err(|e|e.to_string())?;
+        let path = file.to_str().ok_or("Invalid review path")?;
+        if let Some(socket) = super::review_focus::socket(hub,path).await {
+            let docs = super::blood::v2::as_client(&socket,path,"ListDocuments",json!({}),"hub:review".into()).await?;
+            if docs["documents"].as_array().is_some_and(|ds| ds.iter().any(|d| d["doc_id"] == path || d["path"] == path)) {
+                let cache = hub.cfg.home.join("cache/viewer-render");
+                return live_review(&socket,path,&params,rv,&cache).await.map(|m|(m,params.inline));
+            }
+        }
+    }
     let hash_src = if params.kind == Kind::Schematic {
         let (root_sch, auto_sheet) = resolve_root_schematic(src);
         if params.sheet.is_none() {
@@ -1894,8 +2488,18 @@ pub async fn render_inner(hub: &Arc<Hub>, path: &str, a: &Value) -> Result<(Valu
         src.to_path_buf()
     };
     let chash = content_hash_for(&hash_src, params.kind)?;
-    let cli_ver = cli_env.as_ref().map(|r| r.version.as_str()).unwrap_or("");
-    let key = cache_key(&chash, cli_ver, &params);
+    let mut made_with = cli_env.as_ref().map(|r| r.version.clone()).unwrap_or_default();
+    // A picture made before a 3D model folder was found is made again with it.
+    if let Some(rt) = cli_env.as_ref().filter(|_| params.kind == Kind::Pcb3d) {
+        for (k, v) in super::blood::model_env(&rt.cli) {
+            made_with.push_str(&format!("\n{k}={v}"));
+        }
+    }
+    let mut key = cache_key(&chash, &made_with, &params);
+    // which way drew it; with the built-in one off, the name the kept picture always had
+    if matches!(params.kind, Kind::Schematic | Kind::Pcb) && svgpic::on() {
+        key.push_str("-b1");
+    }
 
     let cache_root = hub.cfg.home.join("cache").join("viewer-render");
     let out_dir = cache_root.join(&key);
@@ -1912,16 +2516,67 @@ pub async fn render_inner(hub: &Arc<Hub>, path: &str, a: &Value) -> Result<(Valu
         Kind::Schematic => {
             let rt = cli_env.as_ref().unwrap();
             let stage = StageDir::new(&cache_root)?;
-            render_schematic(&rt.cli, &hash_src, &params, &out_dir, &stage.0).await?
+            if let Some(rv) = params.review_view.clone() {
+                if let Some(m) = try_render_blood_review_view(&rt.cli, src, &params, &rv, &out_dir).await {
+                    m
+                } else {
+                    let mut fallback = params.clone();
+                    if fallback.focus.is_none() && rv.focus_mode.as_deref() != Some("board") && !rv.footprints.is_empty() {
+                        if let Ok(bytes) = std::fs::read(&hash_src) {
+                            if let Some(bb) = union_refdes_bbox(&bytes, Kind::Schematic, &rv.footprints) {
+                                fallback.focus = Some(Focus::Box(bb.expand(fallback.effective_margin_for_refdes())));
+                            }
+                        }
+                    }
+                    let mut m = render_schematic(&rt.cli, &hash_src, &fallback, &out_dir, &stage.0, None).await?;
+                    m["review_view"] = json!(rv);
+                    m["review_renderer"] = json!("fallback-2d");
+                    m
+                }
+            } else {
+                render_schematic(&rt.cli, &hash_src, &params, &out_dir, &stage.0, once.map(|o| (o, chash.as_str()))).await?
+            }
         }
         Kind::Pcb => {
             let rt = cli_env.as_ref().unwrap();
             let stage = StageDir::new(&cache_root)?;
-            render_pcb_2d(&rt.cli, src, &params, &out_dir, &stage.0).await?
+            if let Some(rv) = params.review_view.clone() {
+                if let Some(m) = try_render_blood_review_view(&rt.cli, src, &params, &rv, &out_dir).await {
+                    m
+                } else {
+                    let mut fallback = params.clone();
+                    if !rv.layers.is_empty() {
+                        fallback.layers = rv.layers.clone();
+                    }
+                    if fallback.focus.is_none() && rv.focus_mode.as_deref() != Some("board") && !rv.footprints.is_empty() {
+                        if let Ok(bytes) = std::fs::read(src) {
+                            if let Some(bb) = union_refdes_bbox(&bytes, Kind::Pcb, &rv.footprints) {
+                                fallback.focus = Some(Focus::Box(bb.expand(fallback.effective_margin_for_refdes())));
+                            }
+                        }
+                    }
+                    let mut m = render_pcb_2d(&rt.cli, src, &fallback, &out_dir, &stage.0).await?;
+                    m["review_view"] = json!(rv);
+                    m["review_renderer"] = json!("fallback-2d");
+                    m
+                }
+            } else {
+                render_pcb_2d(&rt.cli, src, &params, &out_dir, &stage.0).await?
+            }
         }
         Kind::Pcb3d => {
-            let rt = cli_env.as_ref().unwrap();
-            render_pcb_3d(&rt.cli, src, &params, &out_dir).await?
+            if let Some(meta) = try_render_pcb_3d_sexcrandr(hub, src, &params, &out_dir).await {
+                meta
+            } else {
+                let rt = cli_env
+                    .as_ref()
+                    .ok_or_else(|| "SexyRendr failed and KiCad CLI (kicad-cli) is not installed".to_string())?;
+                let view_dir = |view: &str| {
+                    let one = Params { views: vec![view.to_string()], ..params.clone() };
+                    cache_root.join(cache_key(&chash, &made_with, &one))
+                };
+                render_pcb_3d(&rt.cli, src, &params, &out_dir, &view_dir, &VIEW_SEATS, &views_room).await?
+            }
         }
         Kind::Mech => render_mech(&hub.cfg.home, src, &params, &out_dir).await?,
     };
@@ -1937,6 +2592,88 @@ pub async fn render_inner(hub: &Arc<Hub>, path: &str, a: &Value) -> Result<(Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires BACKPLANE_KICAD_BLOOD and BLOOD_TEST_BOARD"]
+    async fn review_view_native_png() {
+        let path = std::env::var("BLOOD_TEST_BOARD").unwrap();
+        let env = super::super::blood::runtime().await.unwrap();
+        let out = crate::plat::tmp::dir("review");
+        let p = Params::parse(
+            &path,
+            &json!({"review_view":{"nets":["GND"],"footprints":["U1"],
+            "callouts":[{"ref":"U1","label":"Check escape"}],"show_ratsnest":true}}),
+        )
+        .unwrap();
+        let result =
+            try_render_blood_review_view(&env.cli, Path::new(&path), &p, p.review_view.as_ref().unwrap(), &out)
+                .await
+                .expect("native review PNG");
+        assert_eq!(result["renderer"], "blood-render-view");
+        assert!(result["width"].as_u64().unwrap() >= 200);
+        println!("Native review PNG: {} x {}", result["width"], result["height"]);
+    }
+
+    #[test]
+    fn review_view_cli_flags() {
+        let p = Params::parse(
+            "/boards/b.kicad_pcb",
+            &json!({"review_view":{
+            "footprints":["U3"],"focus":{"x_mm":1,"y_mm":2,"w_mm":3,"h_mm":4},
+            "callouts":[{"net":"GND","label":"Return path"},{"x":2,"y":3,"label":"Check via"}]}}),
+        )
+        .unwrap();
+        let args = review_args(&p, p.review_view.as_ref().unwrap()).unwrap();
+        for expected in [
+            ["--refs", "U3"],
+            ["--focus", "1,2,4,6"],
+            ["--callout-net", "GND,Return path"],
+            ["--callout", "2,3,Check via"],
+        ] {
+            assert!(args.windows(2).any(|w| w == expected), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn review_view_parses_and_varies_cache_key_and_computes_union_bbox() {
+        let a = json!({
+            "nets": ["+3V3", "GND"],
+            "footprints": ["U1", "R1"],
+            "dim_others": true,
+            "show_ratsnest": true,
+            "show_legend": true,
+            "focus": "auto",
+            "callouts": [{"ref": "U1", "label": "Check decoupling"}],
+            "sync_editor": true,
+        });
+        let p1 = Params::parse("/tmp/b.kicad_pcb", &a).expect("review_view parses");
+        let rv = p1.review_view.as_ref().expect("review_view present");
+        assert_eq!(rv.nets, vec!["+3V3", "GND"]);
+        assert_eq!(rv.footprints, vec!["U1", "R1"]);
+        assert!(rv.dim_others && rv.show_ratsnest && rv.show_legend && rv.sync_editor);
+        assert_eq!(rv.focus_mode.as_deref(), Some("auto"));
+        assert!(p1.focus.is_none());
+
+        let p2 = Params::parse("/tmp/b.kicad_pcb", &json!({})).expect("plain params");
+        assert_ne!(cache_key("abc", "10.0", &p1), cache_key("abc", "10.0", &p2));
+
+        let pcb = include_bytes!("../../../../test/files/fixtures/plot/ecc83-pp.kicad_pcb");
+        let u1 = pcb_refdes_bbox(pcb, "U1").expect("U1");
+        let r1 = pcb_refdes_bbox(pcb, "R1").expect("R1");
+        let u = union_refdes_bbox(pcb, Kind::Pcb, &["U1".into(), "R1".into()]).expect("union");
+        assert!(u.x_mm <= u1.x_mm.min(r1.x_mm) + 1e-6);
+        assert!(u.x_mm + u.w_mm >= (u1.x_mm + u1.w_mm).max(r1.x_mm + r1.w_mm) - 1e-6);
+    }
+
+    #[test]
+    fn sexcrandr_shot_mapping_covers_all_pcb3d_views() {
+        assert_eq!(sexcrandr_shot_for_view("iso"), "hero");
+        assert_eq!(sexcrandr_shot_for_view("top"), "top");
+        assert_eq!(sexcrandr_shot_for_view("bottom"), "bottom");
+        assert_eq!(sexcrandr_shot_for_view("iso_bottom"), "hero_bottom");
+        assert_eq!(sexcrandr_shot_for_view("front"), "front");
+        assert_eq!(sexcrandr_shot_for_view("right"), "right");
+    }
 
     #[test]
     fn pcb_and_sch_refdes_bbox_extract_from_real_and_10_99_fixtures() {
@@ -2001,6 +2738,24 @@ mod tests {
         assert!(multi.contains("(tried python3(cairosvg), convert)"), "{multi}");
     }
 
+    #[tokio::test]
+    async fn schematics_and_boards_are_drawn_in_the_hub_before_any_converter() {
+        let dir = crate::plat::tmp::dir("vrender-builtin");
+        let (svg, png) = (dir.join("a.svg"), dir.join("a.png"));
+        let vb = Bbox { x_mm: 0.0, y_mm: 0.0, w_mm: 20.0, h_mm: 10.0 };
+        let page = |inner: &str| format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20mm\" height=\"10mm\" viewBox=\"0 0 20 10\"><rect width=\"20\" height=\"10\" fill=\"#eeeeee\"/><path d=\"M1 1 L19 9\" stroke=\"#008800\" stroke-width=\"0.15\"/>{inner}</svg>");
+        std::fs::write(&svg, page("")).unwrap();
+        assert_eq!(rasterize_svg_to_png(&svg, &png, 800, vb, None).await, Ok((800, 400)));
+        // byte for byte the hub's own picture: no converter on the PATH made it
+        assert_eq!(std::fs::read(&png).unwrap(), svgpic::png(&page(""), 800).unwrap().0);
+        // what it leaves to the converters: drawn by one of them, or an error that names what was tried
+        std::fs::write(&svg, page("<text x=\"2\" y=\"5\">R1</text>")).unwrap();
+        if let Err(e) = rasterize_svg_to_png(&svg, &png, 800, vb, None).await {
+            assert!(e.contains("(tried built-in") && e.contains("draws schematics and 2D boards itself") && e.contains("rsvg-convert"), "{e}");
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "a part file was left");
+    }
+
     #[test]
     fn clip_raster_output_handles_head_tail_and_multibyte_utf8() {
         assert_eq!(clip_raster_output("", 10, false), "");
@@ -2059,4 +2814,182 @@ mod tests {
         assert_eq!(fallback, "resvg exited with -1: bad svg input");
     }
 
+    #[test]
+    fn a_view_beside_another_needs_a_core_and_memory_that_the_running_ones_have_not_claimed() {
+        let s = Seats(std::sync::Mutex::new((0, 0)));
+        let short = [(1, Some(1 << 20)), (2, Some(1 << 20)), (32, Some(0)), (32, Some(VIEWS_KEEP_FREE_MB + 799)), (32, None)];
+        // a call's only view is always drawn, whatever the machine
+        for room in short {
+            assert!(s.take(400, true, room).is_some(), "{room:?}");
+        }
+        let a = s.take(400, true, (32, Some(0))).unwrap();
+        for room in short {
+            assert!(s.take(400, false, room).is_none(), "{room:?}");
+        }
+        let b = s.take(400, false, (32, Some(VIEWS_KEEP_FREE_MB + 800))).expect("room for one more");
+        assert!(s.take(400, false, (32, Some(VIEWS_KEEP_FREE_MB + 800))).is_none(), "the memory two views will take is claimed");
+        // four in all, another call's views included; that call still gets its one
+        let c = (s.take(400, false, (32, Some(1 << 20))).unwrap(), s.take(400, false, (32, Some(1 << 20))).unwrap());
+        assert!(s.take(400, false, (32, Some(1 << 20))).is_none());
+        let d = s.take(400, true, (32, Some(1 << 20)));
+        assert!(d.is_some());
+        drop((a, b, c, d));
+        assert_eq!(*s.0.lock().unwrap(), (0, 0));
+        assert_eq!([0, 5 << 20, 21 << 20].map(view_mb), [350, 925, 2765]);
+    }
+
+    /// The pictures of one call share KiCad's export of the sheet; an edit between two of them, in the sheet or in one below it, is
+    /// exported again and drawn. The stand-in kicad-cli counts its runs and draws the sheet as one bar, as wide as the file says.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_pictures_of_a_call_share_one_export_until_a_sheet_changes() {
+        let tmp = crate::plat::tmp::dir("sheetonce");
+        let d = tmp.path();
+        let cli = d.join("kicad-cli");
+        crate::plat::tmp::exe(&cli, r##"#!/bin/sh
+D=$(dirname "$0"); echo run >> "$D/log"
+[ -e "$D/fail" ] && exit 3
+while [ $# -gt 1 ]; do case $1 in -o) out=$2;; esac; shift; done
+W=$(sed -n 's/.*bar \([0-9]*\).*/\1/p' "$D/sub.kicad_sch")
+printf '<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><rect x="0" y="0" width="%s" height="100" fill="#000000"/></svg>' "$W" > "$out/t.svg"
+"##);
+        let (root, sub) = (d.join("t.kicad_sch"), d.join("sub.kicad_sch"));
+        std::fs::write(&root, "(kicad_sch (sheet (property \"Sheetname\" \"S\") (property \"Sheetfile\" \"sub.kicad_sch\")))").unwrap();
+        std::fs::write(&sub, "(kicad_sch (text \"bar 20\"))").unwrap();
+        let cli = cli.to_string_lossy().into_owned();
+        let once = SheetExport::default();
+        let draw = |n: &'static str, x: f64, share: bool| {
+            let (cli, root, once, out) = (&cli, &root, &once, d.join(n));
+            async move {
+                let params = Params::parse(&root.to_string_lossy(), &json!({"kind": "schematic", "margin_mm": 0, "width": 50, "focus": {"x_mm": x, "y_mm": 0, "w_mm": 50, "h_mm": 50}})).unwrap();
+                std::fs::create_dir_all(&out).unwrap();
+                let hash = content_hash_for(root, Kind::Schematic).unwrap();
+                let stage = StageDir::new(d).unwrap();
+                let m = render_schematic(cli, root, &params, &out, &stage.0, share.then_some((once, hash.as_str()))).await?;
+                Ok::<_, String>(std::fs::read(m["paths"][0].as_str().unwrap()).unwrap())
+            }
+        };
+        let runs = || std::fs::read_to_string(d.join("log")).unwrap_or_default().lines().count();
+        // an export that failed is not kept
+        std::fs::write(d.join("fail"), "").unwrap();
+        assert!(draw("f", 0.0, true).await.is_err());
+        std::fs::remove_file(d.join("fail")).unwrap();
+        std::fs::remove_file(d.join("log")).unwrap();
+        let (a, b) = (draw("a", 0.0, true).await.unwrap(), draw("b", 10.0, true).await.unwrap());
+        assert_eq!(runs(), 1, "one export for both");
+        assert_ne!(a, b);
+        // the same pictures as with an export each
+        assert_eq!((draw("c", 0.0, false).await.unwrap(), draw("d", 10.0, false).await.unwrap()), (a.clone(), b));
+        assert_eq!(runs(), 3);
+        // the sheet below changes: the next picture shows it
+        std::fs::write(&sub, "(kicad_sch (text \"bar 40\"))").unwrap();
+        let after = draw("e", 0.0, true).await.unwrap();
+        assert_eq!(runs(), 4);
+        assert_ne!(after, a);
+        assert_eq!(after, draw("g", 0.0, false).await.unwrap());
+        // nothing is left behind
+        drop(once);
+        assert!(!std::fs::read_dir(d).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with(".tmp-")));
+    }
+
+    /// Its seats are its own: another test that draws real views at the same time would take some of the hub's `VIEW_SEATS`. The stand-in kicad-cli writes `+ view pid` when it starts
+    /// and `- view` when its picture is written.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn board_views_are_drawn_side_by_side_kept_one_by_one_and_stopped_with_the_call() {
+        let tmp = crate::plat::tmp::dir("views");
+        let d = tmp.path();
+        let cli = d.join("kicad-cli");
+        crate::plat::tmp::exe(&cli, r#"#!/bin/sh
+D=$(dirname "$0"); v=
+while [ $# -gt 1 ]; do case $1 in --side) [ -n "$v" ] || v=$2;; --perspective) v=iso;; -o) out=$2;; esac; shift; done
+echo "+ $v $$" >> "$D/log"
+[ -e "$D/hang" ] && exec sleep 300
+if [ -e "$D/meet" ]; then i=0; while [ "$(grep -c '^+' "$D/log")" -lt 3 ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done; fi
+if [ -e "$D/fail-$v" ]; then echo "$v broke" >&2; exit 3; fi
+if [ -e "$D/once-$v" ]; then rm "$D/once-$v"; echo "killed" >&2; exit 3; fi
+{ cat "$D/head.png"; printf %s "$v"; } > "$out"
+echo "- $v" >> "$D/log"
+"#);
+        std::fs::write(d.join("head.png"), b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x04\xb0\0\0\x03\x84").unwrap();
+        let board = d.join("b.kicad_pcb");
+        std::fs::write(&board, "(kicad_pcb)").unwrap();
+
+        static SEATS: Seats = Seats(std::sync::Mutex::new((0, 0)));
+        const PLENTY: (usize, Option<u64>) = (32, Some(1 << 20));
+        let (cli, board) = (cli.to_string_lossy().into_owned(), board);
+        // `cache`: a fresh one draws everything again
+        let draw = |cache: &'static str, views: &'static [&'static str], room: (usize, Option<u64>)| {
+            let (cli, board, root) = (cli.clone(), board.clone(), d.join(cache));
+            async move {
+                let params = Params::parse(&board.to_string_lossy(), &json!({"kind": "3d", "views": views})).unwrap();
+                let out = root.join(views.join(","));
+                std::fs::create_dir_all(&out).unwrap();
+                render_pcb_3d(&cli, &board, &params, &out, &|v: &str| root.join(v), &SEATS, &move || room).await
+            }
+        };
+        let log = || std::fs::read_to_string(d.join("log")).unwrap_or_default();
+        let fresh_log = || { let _ = std::fs::remove_file(d.join("log")); };
+        // the log without the pids: "+top -top +bottom ..."
+        let steps = || log().lines().map(|l| l.split(' ').take(2).collect::<String>()).collect::<Vec<_>>().join(" ");
+        const THREE: &[&str] = &["top", "bottom", "iso"];
+        const ONE_BY_ONE: &str = "+top -top +bottom -bottom +iso -iso";
+
+        // three at once (each waits until all three have started), answered in the order asked for
+        std::fs::write(d.join("meet"), "").unwrap();
+        let v = draw("a", THREE, PLENTY).await.unwrap();
+        assert!(log().lines().take(3).all(|l| l.starts_with('+')), "drawn one after another: {}", steps());
+        let names: Vec<_> = v["paths"].as_array().unwrap().iter().map(|p| Path::new(p.as_str().unwrap()).strip_prefix(d).unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["a/top,bottom,iso/b.3d.top.png", "a/top,bottom,iso/b.3d.bottom.png", "a/top,bottom,iso/b.3d.iso.png"]);
+        for (n, view) in names.iter().zip(THREE) {
+            assert!(std::fs::read(d.join(n)).unwrap().ends_with(view.as_bytes()), "{n}");
+        }
+        assert_eq!((&v["width"], &v["height"], &v["views"], &v["cached"]), (&json!(1200), &json!(900), &json!(THREE), &json!(false)));
+        assert_eq!(std::fs::read_dir(d.join("a/top,bottom,iso")).unwrap().count(), 3, "no part file left");
+        std::fs::remove_file(d.join("meet")).unwrap();
+
+        // a kept view is not drawn again, alone or in another list
+        fresh_log();
+        assert_eq!(draw("a", &["top"], PLENTY).await.unwrap()["cached"], json!(true));
+        assert_eq!(steps(), "");
+        assert_eq!(draw("a", &["iso", "front"], PLENTY).await.unwrap()["cached"], json!(false));
+        assert_eq!(steps(), "+front -front");
+
+        // short of memory, of cores, or not known: one after another, in order
+        for (cache, room) in [("c0", (32, Some(1000))), ("c1", (2, Some(1 << 20))), ("c2", (32, None))] {
+            fresh_log();
+            draw(cache, THREE, room).await.unwrap();
+            assert_eq!(steps(), ONE_BY_ONE, "{room:?}");
+        }
+
+        // a view that cannot be drawn: the first one's words, as one by one, though a later one fails too
+        for f in ["fail-bottom", "fail-iso"] { std::fs::write(d.join(f), "").unwrap(); }
+        for (cache, room) in [("e0", (1, None)), ("e1", PLENTY)] {
+            assert_eq!(draw(cache, THREE, room).await.unwrap_err(), "kicad-cli exited with 3: bottom broke", "{room:?}");
+        }
+        for f in ["fail-bottom", "fail-iso"] { std::fs::remove_file(d.join(f)).unwrap(); }
+        // one that failed only beside the others (killed for memory) is drawn again alone
+        std::fs::write(d.join("once-bottom"), "").unwrap();
+        draw("f", THREE, PLENTY).await.unwrap();
+        assert!(!d.join("once-bottom").exists());
+
+        // a dropped call stops every view it started and leaves no file
+        std::fs::write(d.join("hang"), "").unwrap();
+        fresh_log();
+        let started = async { while log().lines().count() < 3 { tokio::time::sleep(Duration::from_millis(20)).await } };
+        tokio::select! {
+            r = draw("g", THREE, PLENTY) => panic!("{r:?}"),
+            r = tokio::time::timeout(Duration::from_secs(30), started) => r.expect("three views start"),
+        }
+        let pids: Vec<i32> = log().lines().map(|l| l.rsplit(' ').next().unwrap().parse().unwrap()).collect();
+        assert_eq!(pids.len(), 3);
+        for pid in pids {
+            for i in 0.. {
+                if unsafe { libc::kill(pid, 0) } != 0 { break }
+                assert!(i < 500, "view {pid} still runs");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+        assert_eq!(*SEATS.0.lock().unwrap(), (0, 0));
+    }
 }

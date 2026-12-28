@@ -1,12 +1,7 @@
 //! The check that a screen string does not bypass the catalog: every English-looking string literal in the client's source, outside tests, must
 //! be drawn through the catalog (`tr`, `trs`, `t`, `tf`, or `keys::tip`, which translates its text), or be something that is not words for a person (an id, a comparison, a log line, a key
-//! sent to the hub), or say why on its line with `// i18n-ok: <reason>`. `PENDING` is the list of files the move to the catalog has not reached yet;
-//! it only shrinks, and a file leaves it when this test passes for it.
+//! sent to the hub), or say why on its line with `// i18n-ok: <reason>`.
 use std::path::{Path, PathBuf};
-
-/// Files not yet moved to the catalog. Each lane removes its own as it finishes them.
-const PENDING: &[&str] = &[
-];
 
 fn files(dir: &Path, out: &mut Vec<PathBuf>) {
     for e in std::fs::read_dir(dir).unwrap().flatten() { let p = e.path(); if p.is_dir() { files(&p, out) } else if p.extension().map_or(false, |x| x == "rs") { out.push(p) } }
@@ -64,7 +59,7 @@ mod tests {
         let mut bad = Vec::new();
         for p in all {
             let rel = p.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
-            if PENDING.contains(&rel.as_str()) || rel == "i18n_scan.rs" || rel == "i18n.rs" { continue }
+            if rel == "i18n_scan.rs" || rel == "i18n.rs" { continue }
             for (n, lit) in bypasses(&std::fs::read_to_string(&p).unwrap()) { bad.push(format!("{rel}:{n}: \"{lit}\"")); }
         }
         assert!(bad.is_empty(), "screen strings that bypass the catalog (wrap in tr()/tf(), or `// i18n-ok: why`):\n{}", bad.join("\n"));

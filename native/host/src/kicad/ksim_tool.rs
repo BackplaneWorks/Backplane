@@ -65,7 +65,7 @@ impl Agents {
             ksim::Stop(Arc::new(move |m: Value| { let (ag, th, p) = (ag.clone(), th.clone(), p.clone()); tokio::spawn(async move { let _ = ag.kicad_call(&th, &p, "kiapi.backplane.sim.StopSimulation", m).await; }); })) }) };
         let via = Via { ag: self, thread, path, person: std::sync::Mutex::new(Value::Null), caps };
         let (r, entries) = ksim::run(&via, path, a, &ctx).await;
-        if ksim::writes(&a["ops"]) { super::coedit::agent_wrote(&pro) }
+        if ksim::writes(&a["ops"]) { super::coedit::hub_command(&pro) }
         // the log: one line per op, under the turn that asked (the time it started); the turn's cost joins it when the turn ends
         if !entries.is_empty() && !crate::copy::on() {
             let (turn, ring) = { let w = self.world().await; (w.threads.get(thread).map_or(0, |t| t.running_at), ring_of(&w, thread)) };

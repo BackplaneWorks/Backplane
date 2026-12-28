@@ -10,7 +10,7 @@
 use crate::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, DispatchPhase, Edges, Element, EntityId,
     FocusHandle, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, IntoElement,
-    Overflow, Pixels, Point, ScrollDelta, ScrollWheelEvent, Size, Style, StyleRefinement, Styled,
+    Overflow, Pixels, Point, ScrollWheelEvent, Size, Style, StyleRefinement, Styled,
     Window, point, px, size,
 };
 use collections::VecDeque;
@@ -71,6 +71,7 @@ struct StateInner {
     scroll_handler: Option<Box<dyn FnMut(&ListScrollEvent, &mut Window, &mut App)>>,
     scrollbar_drag_start_height: Option<Pixels>,
     measuring_behavior: ListMeasuringBehavior,
+    short_at_top: bool,
 }
 
 /// Whether the list is scrolling from top to bottom or bottom to top.
@@ -236,6 +237,7 @@ impl ListState {
             reset: false,
             scrollbar_drag_start_height: None,
             measuring_behavior: ListMeasuringBehavior::default(),
+            short_at_top: false,
         })));
         this.splice(0..0, item_count);
         this
@@ -246,6 +248,13 @@ impl ListState {
     /// This is useful for ensuring that the scrollbar size is correct instead of based on only rendered elements.
     pub fn measure_all(self) -> Self {
         self.0.borrow_mut().measuring_behavior = ListMeasuringBehavior::Measure(false);
+        self
+    }
+
+    /// Backplane's, not upstream's: a bottom aligned list with fewer rows than fit starts at the top, as a plain room's posts do.
+    /// It still sticks to its end, so it scrolls by itself once it is full.
+    pub fn short_at_top(self) -> Self {
+        self.0.borrow_mut().short_at_top = true;
         self
     }
 
@@ -825,6 +834,9 @@ impl StateInner {
                         item_ix: cursor.start().0,
                         offset_in_item: rendered_height - available_height,
                     };
+                    if self.short_at_top {
+                        scroll_top.offset_in_item = scroll_top.offset_in_item.max(px(0.));
+                    }
                     self.logical_scroll_top = None;
                 }
             };
@@ -1205,11 +1217,10 @@ impl Element for List {
         let height = bounds.size.height;
         let scroll_top = prepaint.layout.scroll_top;
         let hitbox_id = prepaint.hitbox.id;
-        let mut accumulated_scroll_delta = ScrollDelta::default();
         window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && hitbox_id.should_handle_scroll(window) {
-                accumulated_scroll_delta = accumulated_scroll_delta.coalesce(event.delta);
-                let pixel_delta = accumulated_scroll_delta.pixel_delta(px(20.));
+                // Backplane: this event's own movement. `scroll` starts from the live place, which already has the frame's earlier events in it.
+                let pixel_delta = event.delta.pixel_delta(px(20.));
                 list_state.0.borrow_mut().scroll(
                     &scroll_top,
                     height,

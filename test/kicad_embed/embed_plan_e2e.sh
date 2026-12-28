@@ -17,7 +17,6 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 [ "${2:-}" != "" ] && HUB_BIN=$2
 [ "${3:-}" != "" ] && OUT=$(mkdir -p "$3" && cd "$3" && pwd)
 discover_bins
-[ -x "$REAL_HOME/.bun/bin/bun" ] && PATH="$REAL_HOME/.bun/bin:$PATH"
 [ "$EMBED_MODE" != "spike" ] && discover_kicad
 init_isolated_dirs
 python3 "$SEED_PY" "$OUT" "$REPO_ROOT"
@@ -37,7 +36,6 @@ HOME="$OUT/fh" BACKPLANE_GPUI_ASSETS="$ASSETS_DIR" BACKPLANE_GPUI_RECTS=1 BACKPL
 CP=$!
 track_pid "$CP"
 wait_for_log "$OUT/client.log" '"name":"edit_ready","event":"mark"' 480 || { echo "FAIL the board never opened in KiCad"; tail -n 20 "$OUT/client.log"; exit 1; }
-N=0
 # one agent tool call: a message to the seeded thread t1 that the stand-in turns into the MCP call; its answer from the stand-in's log
 ask() {
   # a fresh message id each call (this runs in a $(...) subshell: a counter would not move)

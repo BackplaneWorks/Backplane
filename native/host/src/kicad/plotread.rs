@@ -149,6 +149,19 @@ pub fn read_in(kind: u32, path: &str, root: Option<&std::path::Path>) -> Read {
     plotgen::of_bytes_with(kind, &b, fixed, &family(path), drawing(path, root))
 }
 
+/// A board's content (SHA-256): all its normal plot depends on (not the net-colour one: that takes the project file's colours).
+pub type Sum = [u8; 32];
+pub fn is_live_board(path: &str) -> bool { kind_of(path) == 0 && path.ends_with(".kicad_pcb") }
+/// `read` of a live board, unless its content is still `had`: then None, nothing parsed. The content is that of the very bytes read.
+pub fn read_board(path: &str, had: Option<Sum>) -> (Option<Sum>, Option<Read>) {
+    use sha2::{Digest, Sha256};
+    let b = version(path);
+    if b.is_empty() || super::altium_hook::is_cfb(&b) { return (None, Some(read(0, path))) }
+    let sum: Sum = Sha256::digest(&b).into();
+    if had == Some(sum) { return (had, None) }
+    (Some(sum), Some(plotgen::of_bytes_at(0, &b, false, path)))
+}
+
 // A schematic's sheets: core/hier
 pub struct Kids { pub file: String, pub sheets: Vec<(String, String)> }
 /// Hier.dir: the folder of a path, with its trailing slash ("" for a bare name)

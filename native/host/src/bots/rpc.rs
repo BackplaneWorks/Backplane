@@ -1,7 +1,7 @@
 //! `bots.*` requests: create, edit, delete, say, room, room_delete, post, remember,
 //! forget, space, uber. decides one request at a time; here one async lock (the world's) is held from the decision to the commit
 //! of its events, so two requests never decide on the same state. The slow part (delivering to an agent) runs after, outside it.
-use super::{reply, world::World};
+use super::{far::gs, reply, world::World};
 use crate::{agents::{lines::hub_id, Agents}, api::{Caller, Fut, RpcHandler}, hub::Hub};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -77,10 +77,11 @@ impl Inbox for Arc<Agents> {
     fn note<'a>(&'a self, thread: &'a str, id: &'a str, text: &'a str) -> Fut<'a, Result<(), String>> { Box::pin(async move { Agents::ride_note(self, thread, id, text).await }) }
     fn defer<'a>(&'a self, thread: &'a str, id: &'a str, text: &'a str) -> Fut<'a, Result<(), String>> { Box::pin(async move { Agents::ride_defer(self, thread, id, text).await }) }
     fn info<'a>(&'a self, thread: &'a str) -> Fut<'a, Option<super::swarm::ThreadInfo>> { Box::pin(async move {
+        // Read wakes from state.read BEFORE taking agents.world so locks are never nested.
+        let wakes = crate::statehost::with_state_of(&self.hub, |st| st.settings.get(&format!("wakes.by.{thread}")).map_or(0, |v| v.split('\n').filter(|l| !l.is_empty()).count())).unwrap_or(0);
         let w = self.world().await; let t = w.threads.get(thread)?;
         let asks = w.asks.values().any(|a| a.thread == thread);
         // what it still owns between turns: background work, watched work (work_run), and the wakes it set (wake_on, the state lane's index)
-        let wakes = crate::statehost::with_state_of(&self.hub, |st| st.settings.get(&format!("wakes.by.{thread}")).map_or(0, |v| v.split('\n').filter(|l| !l.is_empty()).count())).unwrap_or(0);
         let busy = (w.work(thread).0 + wakes) as u64;
         Some(super::swarm::ThreadInfo { busy, provider: t.provider.clone(), model: t.model.clone(), title: t.title.clone(), turn: t.turn.clone(), asking: asks, gone: t.archived || t.deleted, project: t.project.clone(), root: w.roots.get(&t.project).cloned().unwrap_or_default(), why: t.why.clone() })
     }) }
@@ -166,6 +167,10 @@ pub struct Bots { pub hub: Arc<Hub>, tx: Mutex<()>, pub(super) xs: super::xswarm
     pub(crate) recall_on: std::sync::RwLock<std::collections::HashSet<String>>, pub(crate) recall: std::sync::OnceLock<Arc<super::recall::Recall>>,
     pub(crate) view_meta_cache: std::sync::Mutex<Option<super::api::ViewMetaCached>>,
     pub(super) room_news_cache: std::sync::Mutex<super::tools::NewsCache>,
+    /// whose turn it is to wake a bot for a room post, and how many are being woken
+    pub(super) waking: super::waking::Waking,
+    /// the posts the last run of the hub did not wake every bot for: their turns are taken, `wake_missed` starts them
+    pub(super) missed: std::sync::Mutex<Vec<super::missed::Missed>>,
     pub(super) context_cache: Arc<std::sync::Mutex<super::mail::tools::ContextCache>>,
     pub(super) told_cache: Arc<std::sync::Mutex<super::ledger::PrefixCache<super::ledger::Told>>>,
     pub(super) board_cache: Arc<std::sync::Mutex<super::ledger::PrefixCache<super::ledger::Item>>>,
@@ -176,10 +181,9 @@ pub struct Bots { pub hub: Arc<Hub>, tx: Mutex<()>, pub(super) xs: super::xswarm
 /// the state lane's star-nudge count for a human prompt (statehost::policies()?.star_prompt): the events to commit with the prompt and, on the fifth, the offer for its connection
 pub type StarPrompt = dyn Fn(&str, u64) -> (Vec<Value>, Option<Value>) + Send + Sync;
 
-fn ok(id: &Value) -> Value { json!({"t":"reply","id":id,"ok":true}) }
-fn err(id: &Value, e: &str) -> Value { json!({"t":"reply","id":id,"ok":false,"error":e}) }
+pub(super) fn ok(id: &Value) -> Value { json!({"t":"reply","id":id,"ok":true}) }
+pub(super) fn err(id: &Value, e: &str) -> Value { json!({"t":"reply","id":id,"ok":false,"error":e}) }
 pub fn now_s() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
-fn gs<'a>(p: &'a Value, k: &str) -> &'a str { p.get(k).and_then(Value::as_str).unwrap_or("") }
 /// J.Json.get_str(p, k, d)
 fn gsd<'a>(p: &'a Value, k: &str, d: &'a str) -> &'a str { p.get(k).and_then(Value::as_str).unwrap_or(d) }
 /// Nat.read(J.Json.as_raw(get(p, k), "")): a number, or a string of digits
@@ -194,9 +198,6 @@ pub use super::cat::seed;
 pub fn mem_kind(k: &str) -> String { let l = k.to_lowercase(); if ["user", "pref", "fact", "howto", "note"].contains(&l.as_str()) { l } else { "fact".into() } }
 /// Mem.key.norm: trimmed, anything but a letter, digit, '.' or '_' becomes '-', lower case, at most 64
 pub fn mem_key(k: &str) -> String { k.trim().chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' { c.to_ascii_lowercase() } else { '-' }).take(64).collect() }
-/// Hop.max: a bot's message goes out one hop past the turn that sent it, never past 6
-pub const HOP_MAX: u64 = 6;
-/// Hop.live: a message at this hop is heard by bots (a held one, past the bound, is kept in its room for the person)
 /// The threads a bot owns, which go with it: its chat and the threads of its mail runs (deduplicated, in that order)
 pub fn owned_threads(w: &World, bot: &str) -> Vec<String> {
     let mut v: Vec<String> = w.bot(bot).map(|b| b.thread.clone()).into_iter().collect();
@@ -204,7 +205,6 @@ pub fn owned_threads(w: &World, bot: &str) -> Vec<String> {
     for t in runs { if !v.contains(t) { v.push(t.clone()) } }
     v.retain(|t| !t.is_empty()); v
 }
-pub fn hop_live(h: u64) -> bool { h <= HOP_MAX }
 /// Bots.space.msg: a space's button or field, heard as a person's message
 pub fn space_msg(action: &str, value: &str) -> String { format!("[space] {action}{}", if value.is_empty() { String::new() } else { format!(": {value}") }) }
 /// Bots.note: what a bot reads when another bot (or a person) speaks to it
@@ -282,23 +282,25 @@ impl Bots {
         let rc = super::recall::Recall::new(&b, Arc::new(super::recall::AgentsWriter(Arc::downgrade(&agents))));
         agents.set_recall(Arc::new(super::recall::Seam(rc.clone()))); agents.add_tools(Arc::new(super::recall::Tools(rc.clone()))); rc.start();
         let cut = agents.cut_at_start(); b.run_recover(&cut).await; b.owner_legacy().await;
+        b.wake_missed(); // now that the agents have their tools
         b
     }
     pub async fn start_with(hub: Arc<Hub>, inbox: Arc<dyn Inbox>) -> Arc<Bots> {
         let store = hub.store.clone();
         let w = tokio::task::spawn_blocking(move || {
             let mut w = crate::ckpt::take("bots", &store, || World::load(&store)).unwrap_or_default();
+            let had_ckpt = w.seen() > 0;
             let from = w.seen();
             if let Err(e) = w.sync(&store) { eprintln!("bots: reading the log: {e:#}") }
-            if w.seen().saturating_sub(from) > 20_000 { w.save(&store); }
+            if (!had_ckpt && w.seen() >= 5_000) || w.seen().saturating_sub(from) > 20_000 { w.save(&store); }
             if w.settings.needs_compaction() { let _ = w.settings.compact_to(&crate::ckpt::dir(store.path()).join("bots_settings.bin")); }
             w
         }).await.unwrap_or_default();
         let mut w = w; w.steps.clear(); w.clear_threads_dirty(); // what the start folded was answered when it happened
         let init_seen = w.lines_seen();
-        let b = Arc::new(Bots { hub: hub.clone(), tx: Mutex::new(()), xs: Default::default(), world: RwLock::new(w), world_seen: std::sync::atomic::AtomicUsize::new(init_seen), preloading: Default::default(), preload_done: tokio::sync::Notify::new(), ckpt_in_flight: Default::default(), inflight: Default::default(), #[cfg(test)] preload_calls: Default::default(), inbox, router: Default::default(), last_id: Default::default(), owner_link: Default::default(), owner_busy: Default::default(), done_timer_at: Default::default(), star: Default::default(), threads: Default::default(), mail_lists: Default::default(), far: Default::default(), swarm: Default::default(), recall_on: Default::default(), recall: Default::default(), view_meta_cache: Default::default(), room_news_cache: Default::default(), context_cache: Default::default(), told_cache: Default::default(), board_cache: Default::default(), intents: Default::default(), #[cfg(test)] quiet: Default::default(), #[cfg(test)] world_acquires: Default::default() });
+        let b = Arc::new(Bots { hub: hub.clone(), tx: Mutex::new(()), xs: Default::default(), world: RwLock::new(w), world_seen: std::sync::atomic::AtomicUsize::new(init_seen), preloading: Default::default(), preload_done: tokio::sync::Notify::new(), ckpt_in_flight: Default::default(), inflight: Default::default(), #[cfg(test)] preload_calls: Default::default(), inbox, router: Default::default(), last_id: Default::default(), owner_link: Default::default(), owner_busy: Default::default(), done_timer_at: Default::default(), star: Default::default(), threads: Default::default(), mail_lists: Default::default(), far: Default::default(), swarm: Default::default(), recall_on: Default::default(), recall: Default::default(), view_meta_cache: Default::default(), room_news_cache: Default::default(), waking: Default::default(), missed: Default::default(), context_cache: Default::default(), told_cache: Default::default(), board_cache: Default::default(), intents: Default::default(), #[cfg(test)] quiet: Default::default(), #[cfg(test)] world_acquires: Default::default() });
         super::projindex::register_hub(&hub, &b);
-        { let mut g = b.world.write().await; g.ensure_recall_threads_seeded(); b.refresh_threads(&g, super::world::DIRTY_ALL); }
+        { let mut g = b.world.write().await; g.ensure_recall_threads_seeded(); g.ensure_private_owners_seeded(); b.refresh_threads(&g, super::world::DIRTY_ALL); }
         { let me = b.clone(); crate::ckpt::register(move |store| {
             // Fast pre-check without acquiring `bots.world` when fewer than 5,000 lines have been folded since the last save.
             let target = me.world_seen.load(std::sync::atomic::Ordering::Acquire);
@@ -326,6 +328,7 @@ impl Bots {
         let _ = b.router.set(Arc::new(super::mail::run::MailRouter(Arc::downgrade(&b))));
         b.swarm_start();
         b.start_after();
+        b.find_missed().await; // before the first request: what was posted earlier is heard earlier
         hub.register_rpc(Arc::new(Rpc(b.clone())));
         hub.register_rpc(Arc::new(super::focus_tools::FocusRpc(b.clone())));
         // the browser driver's wake (a task run asked for, a teach recording finished, or browser hand-back):
@@ -356,7 +359,7 @@ impl Bots {
         if mask == 0 { return }
         if mask & super::world::DIRTY_THREADS != 0 {
             let mut t: std::collections::HashMap<String, String> = w.bots.values().filter(|b| !b.deleted && !b.thread.is_empty()).map(|b| (b.thread.clone(), b.id.clone())).collect();
-            t.extend(w.mail.runs.values().filter(|r| r.live).filter_map(|r| w.run_bot(&r.thread).map(|b| (r.thread.clone(), b.id.clone())))); // a run and a back office work as their bot (Bots.route: Run.bot)
+            t.extend(w.mail.live_runs().filter_map(|r| w.run_bot(&r.thread).map(|b| (r.thread.clone(), b.id.clone())))); // a run and a back office work as their bot (Bots.route: Run.bot)
             *self.threads.write().unwrap() = t;
         }
         if mask & super::world::DIRTY_MAIL_LISTS != 0 {
@@ -379,51 +382,26 @@ impl Bots {
     /// Serializes mutating bot transactions from decision through `commit_many` without blocking `world_read()` during IO/commits.
     /// Lock ordering invariant: always acquire `tx_lock()` before `world` (never the reverse).
     pub(crate) async fn tx_lock(&self) -> MutexGuard<'_, ()> { self.tx.lock().await }
-    async fn sync_world_locked(&self, g: &mut World, preloaded: Option<(usize, Vec<String>)>) {
-        if let Some((from, lines)) = preloaded {
-            if g.lines_seen() >= from && g.lines_seen() < from + lines.len() {
-                prof!("bots.world.sync");
-                g.apply_preloaded(&self.hub.store, from, &lines);
-                let mask = g.take_dirty_mask();
-                if mask != 0 {
-                    if mask & super::world::DIRTY_RECALL != 0 { g.ensure_recall_threads_seeded(); }
-                    self.refresh_threads(g, mask);
-                }
-                self.world_seen.store(g.lines_seen(), std::sync::atomic::Ordering::Release);
-            }
+    async fn preload_range(&self, cur: usize, end: usize) -> Option<Vec<String>> {
+        if end <= cur {
+            return None;
         }
-        let behind = self.hub.store.len().saturating_sub(g.lines_seen());
-        if behind > 4096 { // a long catch-up runs off the workers
-            let store = self.hub.store.clone(); let mut w = std::mem::take(&mut *g);
-            *g = tokio::task::spawn_blocking(move || { if let Err(e) = w.sync(&store) { eprintln!("bots: reading the log: {e:#}") } w }).await.unwrap_or_default();
-        } else if behind > 0 {
-            prof!("bots.world.sync");
-            if let Err(e) = g.sync(&self.hub.store) { eprintln!("bots: reading the log: {e:#}") }
-        }
-        if behind > 0 {
-            let mask = g.take_dirty_mask();
-            if mask != 0 {
-                if mask & super::world::DIRTY_RECALL != 0 { g.ensure_recall_threads_seeded(); }
-                self.refresh_threads(g, mask);
-            }
-            self.world_seen.store(g.lines_seen(), std::sync::atomic::Ordering::Release);
-        }
-    }
-    fn preload_tail(&self) -> Option<(usize, Vec<String>)> {
-        let cur = self.world_seen.load(std::sync::atomic::Ordering::Acquire);
-        let total = self.hub.store.len();
-        let behind = total.saturating_sub(cur);
-        if behind > 0 && behind <= 4096 {
-            #[cfg(test)]
-            self.preload_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            self.hub.store.range(cur, total).ok().map(|lines| (cur, lines))
+        #[cfg(test)]
+        self.preload_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let store = self.hub.store.clone();
+        if end - cur > 64 {
+            tokio::task::spawn_blocking(move || store.range(cur, end).ok())
+                .await
+                .ok()
+                .flatten()
         } else {
-            None
+            store.range(cur, end).ok()
         }
     }
-    /// Read-only view of the world caught up with the log. Shared across concurrent readers and never blocked by writers' `commit_many` IO.
-    /// Single-flight `preloading` guard deduplicates `store.range` across concurrent catch-up callers.
-    pub async fn world_read(&self) -> impl std::ops::Deref<Target = World> + Send + '_ {
+    /// Catch up `bots.world` to `self.hub.store.len()` by reading every log chunk (up to 4096 lines)
+    /// strictly OFF-LOCK (using `spawn_blocking` for >64 lines), acquiring `bots.world.write()` ONLY
+    /// to fold already-loaded in-memory lines (zero `store.range` disk I/O under `bots.world`).
+    async fn catch_up_off_lock(&self) {
         struct PreloadClaim<'a> {
             flag: &'a std::sync::atomic::AtomicBool,
             notify: &'a tokio::sync::Notify,
@@ -434,14 +412,9 @@ impl Bots {
                 self.notify.notify_waiters();
             }
         }
-        #[cfg(test)]
-        self.world_acquires.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         loop {
             if self.hub.store.len() <= self.world_seen.load(std::sync::atomic::Ordering::Acquire) {
-                let g = prof_lock!("bots.world", self.world.read().await);
-                if self.hub.store.len() <= g.lines_seen() {
-                    return g;
-                }
+                return;
             }
             if self
                 .preloading
@@ -454,12 +427,33 @@ impl Bots {
                 .is_ok()
             {
                 let _claim = PreloadClaim { flag: &self.preloading, notify: &self.preload_done };
-                let pre = self.preload_tail();
-                let mut g = prof_lock!("bots.world", self.world.write().await);
-                self.sync_world_locked(&mut g, pre).await;
-                let g = prof_lock_map!(g, |g| g.downgrade());
-                drop(_claim);
-                return g;
+                loop {
+                    let cur = self.world_seen.load(std::sync::atomic::Ordering::Acquire);
+                    let total = self.hub.store.len();
+                    if total <= cur {
+                        break;
+                    }
+                    let end = (cur + 4096).min(total);
+                    let Some(lines) = self.preload_range(cur, end).await else { break };
+                    if lines.is_empty() { break; }
+                    let mut g = prof_lock!("bots.world", self.world.write().await);
+                    if g.lines_seen() >= cur && g.lines_seen() < cur + lines.len() {
+                        prof!("bots.world.sync");
+                        g.apply_preloaded(&self.hub.store, cur, &lines);
+                        let mask = g.take_dirty_mask();
+                        if mask != 0 {
+                            if mask & super::world::DIRTY_RECALL != 0 { g.ensure_recall_threads_seeded(); }
+                            self.refresh_threads(&g, mask);
+                        }
+                        self.world_seen.store(g.lines_seen(), std::sync::atomic::Ordering::Release);
+                    } else {
+                        self.world_seen.store(g.lines_seen(), std::sync::atomic::Ordering::Release);
+                        if g.lines_seen() >= total {
+                            break;
+                        }
+                    }
+                }
+                return;
             }
             let notified = self.preload_done.notified();
             tokio::pin!(notified);
@@ -467,6 +461,21 @@ impl Bots {
             if self.preloading.load(std::sync::atomic::Ordering::Acquire) {
                 notified.await;
             }
+        }
+    }
+    /// Read-only view of the world caught up with the log. Shared across concurrent readers and never blocked by writers' `commit_many` IO.
+    /// Single-flight `preloading` guard deduplicates `store.range` across concurrent catch-up callers, reading chunks strictly OFF-LOCK.
+    pub async fn world_read(&self) -> impl std::ops::Deref<Target = World> + Send + '_ {
+        #[cfg(test)]
+        self.world_acquires.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        loop {
+            if self.hub.store.len() <= self.world_seen.load(std::sync::atomic::Ordering::Acquire) {
+                let g = prof_lock!("bots.world", self.world.read().await);
+                if self.hub.store.len() <= g.lines_seen() {
+                    return g;
+                }
+            }
+            self.catch_up_off_lock().await;
         }
     }
     /// Drain pending `World::steps` for `after_steps()`.
@@ -488,40 +497,21 @@ impl Bots {
         (steps, on)
     }
     /// The world caught up with the log; the guard holds both the writer transaction lock (`tx`) and exclusive access to `World`.
+    /// Reads every new log chunk strictly OFF-LOCK via `catch_up_off_lock()` so `bots.world.write()` never performs disk I/O
+    /// or blocks concurrent `world_read()` callers (e.g. `view.bot_page`).
     pub async fn world(&self) -> impl std::ops::DerefMut<Target = World> + Send + '_ {
-        struct PreloadClaim<'a> {
-            flag: &'a std::sync::atomic::AtomicBool,
-            notify: &'a tokio::sync::Notify,
-        }
-        impl Drop for PreloadClaim<'_> {
-            fn drop(&mut self) {
-                self.flag.store(false, std::sync::atomic::Ordering::Release);
-                self.notify.notify_waiters();
-            }
-        }
         #[cfg(test)]
         self.world_acquires.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let _tx = self.tx.lock().await;
-        let mut pre = None;
-        let mut _claim = None;
-        if self.hub.store.len() > self.world_seen.load(std::sync::atomic::Ordering::Acquire)
-            && self
-                .preloading
-                .compare_exchange(
-                    false,
-                    true,
-                    std::sync::atomic::Ordering::Acquire,
-                    std::sync::atomic::Ordering::Relaxed,
-                )
-                .is_ok()
-        {
-            _claim = Some(PreloadClaim { flag: &self.preloading, notify: &self.preload_done });
-            pre = self.preload_tail();
+        loop {
+            if self.hub.store.len() <= self.world_seen.load(std::sync::atomic::Ordering::Acquire) {
+                let g = prof_lock!("bots.world", self.world.write().await);
+                if self.hub.store.len() <= g.lines_seen() {
+                    return WorldGuard { guard: g, _tx };
+                }
+            }
+            self.catch_up_off_lock().await;
         }
-        let mut g = prof_lock!("bots.world", self.world.write().await);
-        self.sync_world_locked(&mut g, pre).await;
-        drop(_claim);
-        WorldGuard { guard: g, _tx }
     }
     /// B.Hub.id(prefix, now, seq): seq is the log's length; one request at a time makes it unique within a prefix
     pub(super) fn hub_id(&self, prefix: &str, now: u64) -> String { self.id(prefix, now) }
@@ -577,8 +567,7 @@ impl Bots {
     }
 
     /// BotJob.home: the bot's folder `~/.backplane/bots/<bot>` (relocate::root; git init'ed), then the thread works there.
-    pub(super) async fn home_pub(&self, bot: &str, thread: &str) { self.home(bot, thread).await }
-    async fn home(&self, bot: &str, thread: &str) {
+    pub(super) async fn home(&self, bot: &str, thread: &str) {
         if !safe_id(bot) { eprintln!("bots: not a folder name: {bot}"); return }
         let home = self.hub.cfg.home.clone();
         if !home.exists() { return }
@@ -781,7 +770,7 @@ impl Bots {
         if text.trim().is_empty() && attachments.is_empty() { return Err("empty message".into()) }
         // a swarm whose home is another machine (bots/xswarm.rs): the person's post is asked of its home, and waits here while that machine is away
         let far_home = { let w = self.world_read().await; w.room(gs(p, "room")).filter(|r| r.swarm()).and_then(|r| super::xswarm::home_of(&w, &r.id).map(|l| (r.id.clone(), l))) };
-        if let Some((room, link)) = far_home { let Some(me) = self.swarm_arc() else { return Err("not ready".into()) }; let mut args = json!({"text":text,"tags":p["tags"],"machineTargets":p["machineTargets"]});
+        if let Some((room, link)) = far_home { let Some(me) = self.swarm_arc() else { return Err("not ready".into()) }; let mut args = json!({"text":text,"msg":msg,"tags":p["tags"],"machineTargets":p["machineTargets"]});
             if !attachments.is_empty() { args["attachments"] = Value::Array(attachments) }
             let (ok, r) = me.x_post_send("", &room, &link, &args).await; return if ok { Ok(()) } else { Err(gs(&r, "error").to_string()) } }
         let _tx = self.tx_lock().await;

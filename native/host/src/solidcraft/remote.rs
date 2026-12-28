@@ -1,7 +1,7 @@
 //! Remote Native SolidCraft (zero-frame-streaming CAD across linked Backplane machines).
 //!
 //! Architecture:
-//! - Owning hub serves `solidcraft.{project,manifest,blob,push,lock,unlock}` over the signed owner
+//! - Owning hub serves `solidcraft.{project,manifest,blobs,blob,push,lock,unlock}` over the signed owner
 //!   link (`/far/ws` / `/far/rpc`), sharing `net/farblob.rs` for chunked >256 KB transfer and
 //!   `net/farwatch.rs` for stat-based design-change notices.
 //! - Mirror hub pulls CAD designs and sidecars (`farwatch::follows("solidcraft", rel)`) into
@@ -16,7 +16,7 @@
 //!   `farblob::unstage` -> `ExternalGuard::reload_written`.
 use crate::{
     api::{Caller, Fut, RpcHandler},
-    files::{kicad::canonical, syncsafe},
+    files::{kicad::canonical, mirrorfetch, mirrorlist, mirrorpush::{self, Change}, syncsafe},
     hub::Hub,
     net::{botnet, farblob, farwatch},
 };
@@ -31,11 +31,8 @@ use std::{
 };
 
 pub const MAX_CAD_FILE: u64 = 64 << 20;
-const MAX_MANIFEST_FILES: usize = 1024;
-const MAX_CONCURRENT_BLOBS: usize = 6;
-const SHA_CACHE_CAP: usize = 8192;
+const SHA_CACHE_CAP: usize = 32768;
 const META_FILE: &str = ".bp-sync.json";
-const INLINE_FALLBACK_MAX: usize = 180 << 10;
 
 /// Stat-keyed SHA-256 memo cache: avoids re-reading and re-hashing unchanged CAD files on every
 /// mirror tick and remote `solidcraft.manifest` RPC while invalidating immediately on any
@@ -89,13 +86,8 @@ pub enum PullMode {
     Discard,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ManifestEntry {
-    pub rel: String,
-    pub sha256: String,
-    pub bytes: u64,
-    pub mtime: u64,
-}
+pub use crate::files::mirrorlist::Entry as ManifestEntry;
+pub const LIST: mirrorlist::Kind = mirrorlist::Kind { name: "solidcraft", max: 1024, max_file: MAX_CAD_FILE, whole: 0, takes: is_syncable, hash: sha256_cached };
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ConflictEntry {
@@ -115,6 +107,12 @@ pub struct SyncMeta {
     pub bases: BTreeMap<String, String>,
     #[serde(default)]
     pub conflicts: Vec<ConflictEntry>,
+    /// What a pull is bringing (`syncsafe::Incoming`); empty when the last one ended whole.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub incoming: syncsafe::Incoming,
+    /// Set while the mirror does not have every file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short: Option<mirrorlist::Short>,
 }
 
 /// Safe relative path check: no leading `/`, no `..`, no null bytes, no backslashes.
@@ -150,61 +148,8 @@ fn sha256_file(path: &Path) -> Option<String> {
     sha256_cached(path, &meta)
 }
 
-/// Walk `root` and build a deterministic manifest of all syncable SolidCraft design & sidecar files.
-pub fn build_manifest(root: &Path) -> Vec<ManifestEntry> {
-    let mut out = Vec::new();
-    let Ok(canon_root) = crate::plat::fs::canonicalize(root) else {
-        return out;
-    };
-    let mut stack = vec![(canon_root, String::new())];
-    while let Some((dir, prefix)) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-        let mut entries: Vec<_> = rd.flatten().collect();
-        entries.sort_by_key(|e| e.file_name());
-        for ent in entries {
-            if out.len() >= MAX_MANIFEST_FILES {
-                break;
-            }
-            let name = ent.file_name().to_string_lossy().into_owned();
-            if name == ".git"
-                || name == "target"
-                || name == "node_modules"
-                || name == "copies"
-                || name.ends_with("-backups")
-                || syncsafe::is_temp(&name)
-            {
-                continue;
-            }
-            let rel = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
-            let path = ent.path();
-            let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
-            if meta.file_type().is_symlink() {
-                continue;
-            }
-            if meta.is_dir() {
-                if !name.starts_with('.') && !crate::plat::tcc_protected_dir(&path) {
-                    stack.push((path, rel));
-                }
-            } else if meta.is_file() && meta.len() <= MAX_CAD_FILE && is_syncable(&rel) {
-                if let Some(sha256) = sha256_cached(&path, &meta) {
-                    let mtime = meta
-                        .modified()
-                        .ok()
-                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                        .map_or(0, |d| d.as_secs());
-                    out.push(ManifestEntry {
-                        rel,
-                        sha256,
-                        bytes: meta.len(),
-                        mtime,
-                    });
-                }
-            }
-        }
-    }
-    out.sort_by(|a, b| a.rel.cmp(&b.rel));
-    out
-}
+/// The mirror's own files, all of them.
+pub fn build_manifest(root: &Path) -> Vec<ManifestEntry> { mirrorlist::all(root, &LIST) }
 
 async fn resolve_project_root(hub: &Arc<Hub>, project_id: &str) -> Option<PathBuf> {
     let root = {
@@ -229,13 +174,6 @@ fn push_bytes(home: &Path, link: &str, item: &Value) -> Option<Vec<u8>> {
 
 fn manifest_sig(files: &[ManifestEntry]) -> u64 {
     syncsafe::signature(files.iter().map(|e| (e.rel.as_str(), e.sha256.as_str())))
-}
-
-fn peer_supports_staged(home: &Path, link: &str) -> bool {
-    match crate::net::peerver::get(home, link) {
-        Some(info) if !info.features.is_empty() => info.features.iter().any(|f| f == "stagedBlobs"),
-        _ => true,
-    }
 }
 
 // ---- Remote owning hub side (/far/rpc & /far/ws) ----
@@ -279,10 +217,13 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
     match m {
         "solidcraft.manifest" => {
             let r = root.clone();
-            let files = tokio::task::spawn_blocking(move || build_manifest(&r))
-                .await
-                .unwrap_or_default();
-            json!({"t":"reply","ok":true,"result":{"root":root.to_string_lossy(),"files":files}})
+            let p = p.clone();
+            let list = tokio::task::spawn_blocking(move || mirrorlist::answer(&r, &LIST, &p)).await;
+            mirrorlist::reply(list)
+        }
+        "solidcraft.blobs" => {
+            let p = p.clone();
+            mirrorlist::reply(tokio::task::spawn_blocking(move || mirrorfetch::answer(&root, &LIST, &p)).await)
         }
         "solidcraft.blob" => {
             let rel = p["rel"].as_str().unwrap_or("").to_string();
@@ -527,9 +468,12 @@ fn load_meta(dir: &Path, link: &str, project_id: &str) -> SyncMeta {
             link: link.to_string(),
             project: project_id.to_string(),
             bases: BTreeMap::new(),
-            conflicts: Vec::new(),
+            ..Default::default()
         })
 }
+
+/// What the mirror at `root` does not have.
+pub fn short(root: &str) -> Option<mirrorlist::Short> { let dir = Path::new(root); mirrorlist::short_of(dir, || load_meta(dir, "", "").short) }
 
 fn save_meta(dir: &Path, meta: &SyncMeta) -> std::io::Result<()> {
     let bytes = serde_json::to_vec_pretty(meta).unwrap_or_default();
@@ -547,8 +491,58 @@ pub async fn sync_pull(
     sync_pull_with_unsaved(hub, link, project_id, mode, &[]).await
 }
 
+/// Put what a pull has ready on disk: removals (`None`) first, then the fetched files. In `PullMode::Merge` a file SolidCraft has unsaved now, or whose
+/// bytes are no longer those of the last pull, stays as it is and becomes a conflict. If SolidCraft cannot answer nothing is touched, and the error
+/// makes the caller pull again. The disk is looked at only when a file's turn comes: after a rename in upper/lower case only, a disk that ignores case
+/// answers for the new name with the old file until that one is removed. The folders are not flushed here: the caller does that once, before it saves the record.
+async fn put(dir: &Path, mode: PullMode, ready: Vec<(String, Option<Vec<u8>>)>, remote: &BTreeMap<String, ManifestEntry>, meta: &mut SyncMeta, conflicts: &mut Vec<ConflictEntry>, done: &mut Vec<String>) -> Result<(), String> {
+    if ready.is_empty() { return Ok(()) }
+    let merge = mode == PullMode::Merge;
+    let unsaved = if merge { super::embed::unsaved_docs_checked(&dir.to_string_lossy()).await? } else { Vec::new() };
+    let unsaved: HashSet<String> = unsaved.iter().map(|p| canonical::same_file(p)).collect();
+    let (gone, mut new): (Vec<_>, Vec<_>) = ready.into_iter().partition(|(_, bytes)| bytes.is_none());
+    let mut first_err = None;
+    let mut turns: Vec<Vec<_>> = vec![gone];
+    while !new.is_empty() { turns.push(new.drain(..new.len().min(mirrorfetch::WRITES)).collect()) }
+    for turn in turns {
+        let writes: Vec<_> = turn.into_iter().map(|(rel, bytes)| {
+            let (path, base) = (dir.join(&rel), meta.bases.get(&rel).cloned());
+            let open = unsaved.contains(&canonical::same_file(&path.to_string_lossy()));
+            (rel, tokio::task::spawn_blocking(move || {
+                if open { return Ok(Some("unsaved local edit")) }
+                if merge && std::fs::read(&path).is_ok_and(|b| Some(farblob::sha256_hex(&b)) != base) { return Ok(Some("")) }
+                match bytes { Some(b) => syncsafe::write_unflushed(&path, &b)?, None => { let _ = std::fs::remove_file(&path); } }
+                Ok::<_, std::io::Error>(None)
+            }))
+        }).collect();
+        for (rel, write) in writes {
+            let sha = remote.get(&rel).map(|e| e.sha256.clone());
+            match write.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string())) {
+                Ok(None) => { match sha { Some(sha) => meta.bases.insert(rel.clone(), sha), None => meta.bases.remove(&rel) }; done.push(rel) }
+                Ok(Some(why)) => conflicts.push(ConflictEntry { base_sha256: meta.bases.get(&rel).cloned().unwrap_or_default(), remote_sha256: sha.unwrap_or_default(), rel, reason: why.into() }),
+                Err(e) => { first_err.get_or_insert(e); }
+            }
+        }
+    }
+    first_err.map_or(Ok(()), Err)
+}
+
+/// A pull that failed had replaced `files` already: when the open design is one of them its window reads it again. The next pull finds it in place and says
+/// nothing of it, so the window would go on showing, and saving, the old one. In a task of its own: an open that pulls holds the window's lock.
+fn reread_open(hub: &Arc<Hub>, dir: &Path, files: &[String]) {
+    let root = dir.to_string_lossy().into_owned(); let open = super::embed::open_file_of(&root); let same = canonical::same_file(&open);
+    if open.is_empty() || !Path::new(&open).is_file() || !files.iter().any(|rel| canonical::same_file(&dir.join(rel).to_string_lossy()) == same) { return }
+    let hub = hub.clone();
+    tokio::spawn(async move {
+        if let Err(why) = super::embed::reload_file(&hub, &root, &open).await {
+            super::embed::set_sync_state(&hub, &root, json!({"state": "conflict", "reason": why, "conflicts": [{"rel": open}]})).await;
+        }
+    });
+}
+
 /// Like `sync_pull`, but treats any path in `unsaved` as having unsaved local in-memory edits:
 /// in `PullMode::Merge`, a remote update to such a file records a Conflict instead of rewriting disk underneath SolidCraft.
+/// SolidCraft and the disk are asked again right before files are replaced or removed (`put`): an edit can begin, or be saved, while the pull runs.
 pub async fn sync_pull_with_unsaved(
     hub: &Arc<Hub>,
     link: &str,
@@ -560,8 +554,6 @@ pub async fn sync_pull_with_unsaved(
         return Err("invalid link or project id".into());
     }
     let res = farblob::ask(hub, link, "solidcraft.manifest", &json!({"project": project_id})).await?;
-    let remote_entries: Vec<ManifestEntry> =
-        serde_json::from_value(res["files"].clone()).map_err(|e| e.to_string())?;
     let dir = cache_dir(&hub.cfg.home, link, project_id);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
 
@@ -572,27 +564,32 @@ pub async fn sync_pull_with_unsaved(
         .await
         .unwrap_or_default();
 
-    let remote_map: BTreeMap<String, ManifestEntry> =
-        remote_entries.into_iter().map(|e| (e.rel.clone(), e)).collect();
-    let local_map: BTreeMap<String, ManifestEntry> =
-        local_entries.into_iter().map(|e| (e.rel.clone(), e)).collect();
+    let local_map: BTreeMap<String, String> = local_entries.into_iter().map(|e| (e.rel, e.sha256)).collect();
     let unsaved_norm: HashSet<String> = unsaved.iter().map(|p| canonical::same_file(p)).collect();
+    if !meta.incoming.is_empty() { syncsafe::take_arrived(&dir, &mut meta.bases, &mut meta.incoming, &local_map).await? }
+    let asked = meta.conflicts.iter().map(|c| c.rel.clone()).collect();
+    let own = mirrorlist::complete(hub, link, project_id, &LIST, &res, &meta.bases, &local_map, &asked, mode == PullMode::Discard).await?;
+    let remote_map = &own.files;
+    // the record as it is now: what the plan below adds to it is not flushed yet
+    let mut note = meta.clone();
 
     let mut all_rels: BTreeSet<String> = BTreeSet::new();
     all_rels.extend(meta.bases.keys().cloned());
     all_rels.extend(local_map.keys().cloned());
     all_rels.extend(remote_map.keys().cloned());
+    all_rels.retain(|rel| !own.unsure.contains(rel));
 
-    let mut pulled = 0usize;
-    let mut unchanged = 0usize;
-    let mut updated = Vec::<String>::new();
-    let mut removed = Vec::<String>::new();
-    let mut conflicts = Vec::<ConflictEntry>::new();
+    let mut unchanged = own.unsure.len();
+    let mut done = Vec::<String>::new();
+    let mut ready = Vec::<(String, Option<Vec<u8>>)>::new();
+    // a conflict in a file the owner cannot tell about is still one
+    let mut conflicts: Vec<ConflictEntry> = meta.conflicts.iter().filter(|c| own.unsure.contains(&c.rel) && local_map.get(&c.rel) != meta.bases.get(&c.rel)).cloned().collect();
     let mut to_download = Vec::<ManifestEntry>::new();
+    let mut folders = syncsafe::Folders::default();
 
     for rel in all_rels {
         let base = meta.bases.get(&rel).map(String::as_str);
-        let local_sha = local_map.get(&rel).map(|e| e.sha256.as_str());
+        let local_sha = local_map.get(&rel).map(String::as_str);
         let remote_ent = remote_map.get(&rel);
         let remote_sha = remote_ent.map(|e| e.sha256.as_str());
 
@@ -610,6 +607,7 @@ pub async fn sync_pull_with_unsaved(
         match decision {
             syncsafe::Decision::InSync => {
                 if let Some(sha) = remote_sha {
+                    if base != Some(sha) { folders.found(&dir, &rel) }
                     meta.bases.insert(rel, sha.to_string());
                 } else {
                     meta.bases.remove(&rel);
@@ -630,11 +628,10 @@ pub async fn sync_pull_with_unsaved(
                     continue;
                 }
                 if let Some(entry) = remote_ent {
+                    folders.writes(&dir, &rel);
                     to_download.push(entry.clone());
                 } else {
-                    let _ = std::fs::remove_file(dir.join(&rel));
-                    meta.bases.remove(&rel);
-                    removed.push(rel);
+                    ready.push((rel, None));
                 }
             }
             syncsafe::Decision::PushLocal => {
@@ -651,68 +648,60 @@ pub async fn sync_pull_with_unsaved(
         }
     }
 
+    note.incoming = to_download.iter().map(|e| (e.rel.clone(), Some(e.sha256.clone()))).chain(ready.iter().map(|(rel, _)| (rel.clone(), None))).collect();
+    if !note.incoming.is_empty() { if let Err(e) = save_meta(&dir, &note) { eprintln!("solidcraft: a pull goes on without a note of what it brings: {e}") } }
+    meta.incoming = note.incoming;
+
+    let mut failed = None;
     if !to_download.is_empty() {
-        let sem = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_BLOBS));
-        let mut set = tokio::task::JoinSet::new();
-        for entry in to_download {
-            let permit = sem.clone();
-            let hub_c = hub.clone();
-            let link_c = link.to_string();
-            let proj_c = project_id.to_string();
-            let dir_c = dir.clone();
-            set.spawn(async move {
-                let _p = permit.acquire_owned().await.map_err(|_| "download semaphore closed".to_string())?;
-                let bytes = farblob::download(
-                    &hub_c,
-                    &link_c,
-                    "solidcraft.blob",
-                    &json!({"project": proj_c, "rel": entry.rel, "sha256": entry.sha256}),
-                    &entry.sha256,
-                    entry.bytes,
-                )
-                .await
-                .map_err(|e| format!("fetch {} failed: {e}", entry.rel))?;
-                let dest = dir_c.join(&entry.rel);
-                tokio::task::spawn_blocking(move || syncsafe::write_atomic(&dest, &bytes))
-                    .await
-                    .map_err(|e| e.to_string())?
-                    .map_err(|e| e.to_string())?;
-                Ok::<(String, String), String>((entry.rel, entry.sha256))
-            });
-        }
-        while let Some(res) = set.join_next().await {
-            match res {
-                Ok(Ok((rel, sha))) => {
-                    meta.bases.insert(rel.clone(), sha);
-                    pulled += 1;
-                    updated.push(rel);
-                }
-                Ok(Err(e)) => {
-                    set.abort_all();
-                    let _ = save_meta(&dir, &meta);
-                    return Err(e);
-                }
-                Err(e) => {
-                    set.abort_all();
-                    let _ = save_meta(&dir, &meta);
-                    return Err(format!("download task failed: {e}"));
-                }
+        let count = mirrorfetch::Count::new(&dir, to_download.len());
+        let mut come = mirrorfetch::bring(hub, &LIST, link, project_id, to_download);
+        // one question to SolidCraft for all of them, or for each 64 MB of a large project
+        let mut held = 0;
+        while let Some(got) = come.recv().await {
+            match got {
+                Ok(got) => for (e, bytes) in got.files {
+                    count.add(1);
+                    held += bytes.len() as u64;
+                    ready.push((e.rel, Some(bytes)));
+                },
+                Err(e) => failed = Some(e),
             }
+            if failed.is_none() && held >= MAX_CAD_FILE {
+                held = 0;
+                failed = put(&dir, mode, std::mem::take(&mut ready), remote_map, &mut meta, &mut conflicts, &mut done).await.err();
+            }
+            if failed.is_some() { break }
         }
-        updated.sort();
+        failed = failed.or(count.whole().err());
     }
+    // what arrived before a failure is kept too
+    let last = put(&dir, mode, ready, remote_map, &mut meta, &mut conflicts, &mut done).await;
+    if let Some(e) = failed.or(last.err()) {
+        meta.incoming.retain(|rel, sha| meta.bases.get(rel) != sha.as_ref());
+        match folders.flush().await { Ok(()) => { let _ = save_meta(&dir, &meta); } Err(why) => eprintln!("solidcraft: the record of a pull was not saved: {why}") }
+        reread_open(hub, &dir, &done);
+        return Err(e);
+    }
+    done.sort();
+    let (updated, removed): (Vec<String>, Vec<String>) = done.into_iter().partition(|rel| remote_map.contains_key(rel));
 
     meta.conflicts = conflicts.clone();
-    save_meta(&dir, &meta).map_err(|e| e.to_string())?;
-    Ok(json!({
+    meta.incoming.clear();
+    meta.short = own.short(&dir, meta.bases.len(), meta.short);
+    let saved = match folders.flush().await { Ok(()) => save_meta(&dir, &meta).map_err(|e| e.to_string()), Err(why) => Err(why) };
+    if let Err(why) = saved { reread_open(hub, &dir, &updated); return Err(why) }
+    let mut all = json!({
         "dir": dir.to_string_lossy(),
-        "pulled": pulled,
+        "pulled": updated.len(),
         "unchanged": unchanged,
         "updated": updated,
         "removed": removed,
         "total": remote_map.len(),
         "conflicts": conflicts,
-    }))
+    });
+    mirrorlist::Short::tell(meta.short, &mut all);
+    Ok(all)
 }
 
 /// Push locally modified CAD files back to the remote owning hub using chunked `farblob::upload`
@@ -736,125 +725,39 @@ pub async fn sync_push(
     let current = tokio::task::spawn_blocking(move || build_manifest(&dir_scan))
         .await
         .unwrap_or_default();
-    let mut changed = Vec::new();
-    for entry in current {
-        let base = meta.bases.get(&entry.rel).cloned().unwrap_or_default();
-        if base == entry.sha256 {
-            continue;
-        }
-        let bytes = std::fs::read(dir.join(&entry.rel)).map_err(|e| e.to_string())?;
-        changed.push((entry.rel, base, entry.sha256, bytes));
-    }
-    if changed.is_empty() {
+    // what a killed pull brought is the owner's own, not an edit to send
+    if !meta.incoming.is_empty() { syncsafe::take_arrived(&dir, &mut meta.bases, &mut meta.incoming, &current.iter().map(|e| (e.rel.clone(), e.sha256.clone())).collect()).await? }
+    let files: Vec<Change> = current.into_iter().filter_map(|e| {
+        let base = meta.bases.get(&e.rel).cloned().unwrap_or_default();
+        (base != e.sha256).then(|| Change { rel: e.rel, base, sha256: e.sha256, bytes: e.bytes })
+    }).collect();
+    if files.is_empty() {
         return Ok(json!({"pushed": 0, "conflicts": meta.conflicts}));
     }
-
-    let use_staged = peer_supports_staged(&hub.cfg.home, link);
-    let mut payload = Vec::with_capacity(changed.len());
-    if use_staged && changed.len() > 1 {
-        let sem = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_BLOBS));
-        let mut set = tokio::task::JoinSet::new();
-        for (idx, (rel, base, sha, bytes)) in changed.into_iter().enumerate() {
-            let permit = sem.clone();
-            let hub_c = hub.clone();
-            let link_c = link.to_string();
-            set.spawn(async move {
-                let _p = permit.acquire_owned().await.map_err(|_| "upload semaphore closed".to_string())?;
-                let uploaded = farblob::upload(&hub_c, &link_c, &bytes).await?;
-                if uploaded != sha {
-                    return Err(format!("checksum mismatch staging {rel}"));
-                }
-                Ok::<(usize, Value), String>((
-                    idx,
-                    json!({
-                        "rel": rel,
-                        "baseSha256": base,
-                        "sha256": sha,
-                    }),
-                ))
-            });
-        }
-        let mut ordered = vec![Value::Null; set.len()];
-        while let Some(res) = set.join_next().await {
-            match res {
-                Ok(Ok((idx, item))) => ordered[idx] = item,
-                Ok(Err(e)) => { set.abort_all(); return Err(e); }
-                Err(e) => { set.abort_all(); return Err(format!("upload task failed: {e}")); }
-            }
-        }
-        payload = ordered;
-    } else {
-        for (rel, base, sha, bytes) in changed {
-            if use_staged {
-                let uploaded = farblob::upload(hub, link, &bytes).await?;
-                if uploaded != sha {
-                    return Err(format!("checksum mismatch staging {rel}"));
-                }
-                payload.push(json!({
-                    "rel": rel,
-                    "baseSha256": base,
-                    "sha256": sha,
-                }));
-            } else if bytes.len() <= INLINE_FALLBACK_MAX {
-                payload.push(json!({
-                    "rel": rel,
-                    "baseSha256": base,
-                    "sha256": sha,
-                    "data": base64::engine::general_purpose::STANDARD.encode(bytes),
-                }));
-            } else {
-                return Err("remote Backplane peer does not support stagedBlobs for files >180 KiB".into());
-            }
-        }
+    let of = files.len();
+    let sent = mirrorpush::send(hub, &LIST, link, &dir, &json!({"project": project_id, "copyLabel": copy_label}), files, |went| {
+        if !copy_label.is_empty() { return }
+        meta.bases.extend(went.iter().cloned());
+        let _ = save_meta(&dir, &meta);
+    }).await;
+    // the owner is busy with one of the files: tried again soon, no conflict to resolve
+    let busy = sent.busy.as_ref();
+    let conflicts: Vec<ConflictEntry> = busy.map_or(&sent.refused[..], |b| b["conflict"].as_array().map_or(&[], Vec::as_slice)).iter().filter_map(|c| serde_json::from_value(c.clone()).ok()).collect();
+    if !conflicts.is_empty() && busy.is_none() {
+        meta.conflicts = conflicts.clone();
+        let _ = save_meta(&dir, &meta);
     }
-
-    let (code, body) = hub
-        .far_raw(
-            link,
-            "solidcraft.push",
-            &json!({"project": project_id, "files": payload, "copyLabel": copy_label}),
-        )
-        .await;
-    if code != 200 {
-        return Err(format!("remote push failed ({code})"));
-    }
-    let reply: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-    if reply["ok"] != true {
-        if let Ok(conflicts) = serde_json::from_value::<Vec<ConflictEntry>>(reply["conflict"].clone()) {
-            if !conflicts.is_empty() {
-                let transient = matches!(
-                    reply["reason"].as_str(),
-                    Some("unsaved agent edit" | "agent session busy" | "embedded editor busy")
-                );
-                if !transient {
-                    meta.conflicts = conflicts.clone();
-                    let _ = save_meta(&dir, &meta);
-                }
-                return Ok(json!({
-                    "pushed": 0,
-                    "retry": transient,
-                    "conflict": true,
-                    "reason": reply["reason"],
-                    "conflicts": conflicts,
-                }));
-            }
-        }
-        return Err(reply["error"].as_str().unwrap_or("push refused").into());
-    }
-    if copy_label.is_empty() {
-        for w in reply["result"]["written"].as_array().into_iter().flatten() {
-            if let (Some(rel), Some(sha)) = (w["rel"].as_str(), w["sha256"].as_str()) {
-                meta.bases.insert(rel.to_string(), sha.to_string());
-            }
-        }
+    if let Some(why) = sent.failed(of) { return Err(why) }
+    let mut done = json!({"pushed": sent.went.len(), "copyLabel": copy_label, "conflicts": conflicts});
+    if !conflicts.is_empty() {
+        done["retry"] = json!(busy.is_some()); done["conflict"] = json!(true);
+        done["reason"] = busy.map_or_else(|| sent.refused[0]["reason"].clone(), |b| b["reason"].clone());
+    } else if copy_label.is_empty() {
         meta.conflicts.clear();
         let _ = save_meta(&dir, &meta);
     }
-    Ok(json!({
-        "pushed": reply["result"]["written"].as_array().map_or(0, Vec::len),
-        "copyLabel": copy_label,
-        "conflicts": [],
-    }))
+    sent.tell(&mut done);
+    Ok(done)
 }
 
 fn active_mirrors() -> &'static Mutex<HashSet<(PathBuf, String, String)>> {
@@ -1180,12 +1083,14 @@ impl RpcHandler for RemoteSolidCraftRpc {
                 }
                 "solidcraft.remote.status" => {
                     let meta = load_meta(&dir, &link, &project_id);
-                    vec![json!({"t":"reply","id":id,"ok":true,"result":{
+                    let mut r = json!({
                         "dir": root,
                         "synced": dir.is_dir(),
                         "tracked": meta.bases.len(),
                         "conflicts": meta.conflicts,
-                    }})]
+                    });
+                    mirrorlist::Short::tell(meta.short, &mut r);
+                    vec![json!({"t":"reply","id":id,"ok":true,"result":r})]
                 }
                 _ => vec![json!({"t":"reply","id":id,"ok":false,"error":"unknown method"})],
             }
@@ -1335,11 +1240,162 @@ mod tests {
         srv.abort();
     }
 
+    /// Two linked hubs, project p1 (`files` in mech/) on the first, pulled once: (keep, the viewer's hub, link, the owner's mech/, the mirror's).
+    async fn pulled(tag: &str, files: &[&str]) -> (impl Sized, Arc<Hub>, String, PathBuf, PathBuf) {
+        use crate::net::{farstore::FarStore, farsync::FarSync, peering::tests::{know, link_by_code, node_extra}, peerws, rpc::Router};
+        let (owner, viewer) = (node_extra(&format!("{tag}-o"), false, false, None).await, node_extra(&format!("{tag}-v"), false, false, None).await);
+        know(&owner, &viewer); know(&viewer, &owner);
+        let link = link_by_code(&owner, &viewer).await;
+        let mech = owner.home.join("proj/mech"); std::fs::create_dir_all(&mech).unwrap();
+        for f in files { std::fs::write(mech.join(f), b"v1").unwrap() }
+        owner.hub.commit(&json!({"$":"ProjectCreated","id":"p1","title":"Case","root":owner.home.join("proj").to_string_lossy(),"at":1})).await.unwrap();
+        let so = FarSync::new(FarStore::open(&owner.home).unwrap(), owner.p.clone()); let sv = FarSync::new(FarStore::open(&viewer.home).unwrap(), viewer.p.clone());
+        viewer.hub.set_far_router(Arc::new(Router::with_copy(sv.clone(), false)));
+        peerws::start(&owner.hub, so.clone()); peerws::start(&viewer.hub, sv.clone());
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let url = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+        let ho = owner.hub.clone();
+        tokio::spawn(async move { while let Ok((s, _)) = l.accept().await { let h = ho.clone(); tokio::spawn(async move { let _ = crate::wire::serve(h, s).await; }); } });
+        let (hv, sv2, l2) = (viewer.hub.clone(), sv.clone(), link.clone());
+        tokio::spawn(async move { let _ = peerws::connect_outbound(hv, sv2, l2, url).await; });
+        for _ in 0..250 { if peerws::connected(&owner.home, &link) && peerws::connected(&viewer.home, &link) { break } tokio::time::sleep(Duration::from_millis(40)).await }
+        let first = sync_pull(&viewer.hub, &link, "p1", PullMode::Merge).await.unwrap(); assert_eq!(first["pulled"], files.len(), "{first}");
+        let (hub, mirror) = (viewer.hub.clone(), cache_dir(&viewer.home, &link, "p1").join("mech"));
+        ((owner, viewer, so, sv), hub, link, mech, mirror)
+    }
+    /// A SolidCraft window on the mirror whose `document.list` is what `answer` says (its documents, or None for an error); counts the questions.
+    async fn window(root: &Path, answer: impl Fn(usize) -> Option<Value> + Send + Sync + 'static) -> Arc<std::sync::atomic::AtomicUsize> {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let port = l.local_addr().unwrap().port();
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0)); let n = asked.clone();
+        tokio::spawn(async move { while let Ok((mut s, _)) = l.accept().await {
+            let mut line = String::new(); if BufReader::new(&mut s).read_line(&mut line).await.unwrap_or(0) == 0 { continue }
+            let id = serde_json::from_str::<Value>(line.trim()).unwrap_or_default()["id"].clone();
+            let res = match answer(n.fetch_add(1, std::sync::atomic::Ordering::SeqCst)) {
+                Some(docs) => json!({"ok": true, "id": id, "result": {"documents": docs}}), None => json!({"ok": false, "id": id, "error": "busy"}) };
+            let _ = s.write_all(format!("{res}\n").as_bytes()).await;
+        } });
+        super::super::embed::set_control_for_test(&root.to_string_lossy(), port, "tok", &root.join("mech/a.sc").to_string_lossy());
+        asked
+    }
+
+    /// The owner changed three designs and removed a fourth; when the bytes are here the person has begun an edit in one, saved another, and opened the
+    /// removed one. Theirs stay, each a conflict on its old base. One question is asked for all, and a SolidCraft that cannot answer keeps every file.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_edit_begun_or_saved_while_the_pull_runs_is_not_replaced() {
+        let (_keep, hub, link, own, here) = pulled("sc-mid", &["a.sc", "b.sc", "c.sc", "gone.sc"]).await;
+        let root = here.parent().unwrap().to_path_buf(); let all = |d: &Path| ["a.sc", "b.sc", "c.sc", "gone.sc"].map(|f| std::fs::read_to_string(d.join(f)).unwrap_or_default());
+        for f in ["a.sc", "b.sc", "c.sc"] { std::fs::write(own.join(f), b"owner v2").unwrap() }
+        std::fs::remove_file(own.join("gone.sc")).unwrap();
+        let bases = load_meta(&root, &link, "p1").bases;
+        let h = here.clone();
+        let asked = window(&root, move |n| (n > 0).then(|| {
+            std::fs::write(h.join("b.sc"), b"saved in the pull").unwrap();
+            json!([{"document_id": "1", "path": h.join("a.sc"), "active": true, "dirty": true}, {"document_id": "2", "path": h.join("gone.sc"), "active": false, "dirty": true}])
+        })).await;
+        let why = sync_pull(&hub, &link, "p1", PullMode::Merge).await.unwrap_err();
+        assert!(why.contains("could not verify unsaved edits"), "{why}");
+        assert_eq!((all(&here), load_meta(&root, &link, "p1").bases), (["v1"; 4].map(String::from), bases.clone()), "no answer: every file stays");
+        let v = sync_pull(&hub, &link, "p1", PullMode::Merge).await.unwrap();
+        assert_eq!(all(&here), ["v1", "saved in the pull", "owner v2", "v1"].map(String::from), "{v}");
+        let mut c: Vec<(String, String)> = v["conflicts"].as_array().unwrap().iter().map(|c| (c["rel"].as_str().unwrap().into(), c["reason"].as_str().unwrap_or("").into())).collect(); c.sort();
+        assert_eq!(c, [("mech/a.sc", "unsaved local edit"), ("mech/b.sc", ""), ("mech/gone.sc", "unsaved local edit")].map(|(a, b)| (a.to_string(), b.to_string())));
+        assert_eq!((v["updated"].clone(), v["removed"].clone()), (json!(["mech/c.sc"]), json!([])));
+        let after = load_meta(&root, &link, "p1"); for f in ["mech/a.sc", "mech/b.sc", "mech/gone.sc"] { assert_eq!(after.bases.get(f), bases.get(f), "{f}: its base stays") }
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2, "one question a pull");
+        let v = sync_pull(&hub, &link, "p1", PullMode::Discard).await.unwrap();
+        assert_eq!((all(&here), v["conflicts"].clone()), (["owner v2", "owner v2", "owner v2", ""].map(String::from), json!([])), "Reload still takes the owner's");
+        super::super::embed::set_live_for_test(&root.to_string_lossy(), false);
+    }
+
+    async fn over_the_limit(old: bool) {
+        let (_keep, hub, link, own, here) = pulled(if old { "sc-long-old" } else { "sc-long" }, &["x.sc"]).await;
+        let here = here.parent().unwrap();
+        mirrorlist::tests::more_files_than_a_list_holds(own.parent().unwrap(), here, &LIST, "sc", "step", old,
+            |discard| sync_pull(&hub, &link, "p1", if discard { PullMode::Discard } else { PullMode::Merge }), |label| sync_push(&hub, &link, "p1", label)).await;
+        assert_eq!(short(&here.to_string_lossy()).map(|s| (s.here, s.of)), Some((1024, if old { 0 } else { 1076 })));
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn more_files_than_a_list_holds() { over_the_limit(false).await }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn more_files_than_a_list_holds_at_an_owner_of_before() { over_the_limit(true).await }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn small_files_come_together() {
+        let (_keep, hub, link, own, here) = pulled("sc-many", &["x.sc"]).await;
+        mirrorfetch::tests::small_files_come_together(&hub.cfg.home, own.parent().unwrap(), here.parent().unwrap(), &LIST, "step", || sync_pull(&hub, &link, "p1", PullMode::Merge)).await;
+    }
+
+    async fn pushes(case: crate::files::mirrorpush::tests::Case) {
+        let (_keep, hub, link, own, here) = pulled(&format!("sc-push-{}", case as u8), &["x.sc"]).await;
+        let busy = json!({"ok": false, "error": "conflict", "reason": "agent session busy", "conflict": [{"rel": "x.sc", "baseSha256": "", "remoteSha256": ""}]});
+        mirrorpush::tests::many_files(case, own.parent().unwrap(), here.parent().unwrap(), &LIST, "sc", "step", busy, || sync_pull(&hub, &link, "p1", PullMode::Merge), || sync_push(&hub, &link, "p1", "")).await;
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_of_many_files_arrives_whole_and_says_what_did_not() { pushes(crate::files::mirrorpush::tests::Case::Many).await }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_that_fails_on_the_way_keeps_what_went_and_sends_the_rest_next() { pushes(crate::files::mirrorpush::tests::Case::Fails).await }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_killed_at_any_step_makes_no_conflict() { pushes(crate::files::mirrorpush::tests::Case::Killed).await }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pull_killed_at_any_step_makes_no_conflict_and_sends_nothing_back() {
+        let (_keep, hub, link, own, here) = pulled("sc-kill", &["x.sc"]).await;
+        crate::files::syncsafe::tests::a_killed_pull(own.parent().unwrap(), here.parent().unwrap(), "sc", || sync_pull(&hub, &link, "p1", PullMode::Merge), || sync_push(&hub, &link, "p1", "")).await;
+    }
+
+    /// The folder flushes of a pull are counted by folder, not by file, and come before its record; a pull whose flush fails leaves the record as it was, says
+    /// so, and the next one ends without a conflict.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pull_flushes_each_folder_once_before_its_record() {
+        use crate::files::syncsafe::tests::{flushed, BAD};
+        let (_keep, hub, link, own, here) = pulled("sc-flush", &["a.sc"]).await; let root = here.parent().unwrap();
+        let pull = || sync_pull(&hub, &link, "p1", PullMode::Merge);
+        assert_eq!(flushed(root), ["", "", "", "mech"], "the first pull made the folder");
+        for i in 0..20 { std::fs::write(own.join(format!("f{i}.sc")), format!("{i}")).unwrap() }
+        let v = pull().await.unwrap(); assert_eq!((v["pulled"].as_u64(), flushed(root)), (Some(20), ["", "", "mech"].map(String::from).to_vec()), "{v}");
+        // what a killed pull left: the files are here, the record knows nothing of them
+        std::fs::remove_file(root.join(META_FILE)).unwrap(); let v = pull().await.unwrap();
+        assert_eq!((v["pulled"].as_u64(), v["conflicts"].clone(), flushed(root)), (Some(0), json!([]), ["", "", "mech"].map(String::from).to_vec()), "{v}");
+        let before = load_meta(root, &link, "p1").bases; BAD.lock().unwrap().push(here.clone()); std::fs::write(own.join("a.sc"), b"v2").unwrap();
+        let asked = window(root, |_| Some(json!([]))).await; let n = || asked.load(std::sync::atomic::Ordering::SeqCst); // (its open design is mech/a.sc)
+        let why = pull().await.unwrap_err(); assert!(why.contains("could not flush"), "{why}");
+        for _ in 0..200 { if n() > 1 { break } tokio::time::sleep(Duration::from_millis(20)).await }
+        assert!(n() > 1, "one question before the files are replaced, and then the open design is read again"); super::super::embed::set_live_for_test(&root.to_string_lossy(), false);
+        assert_eq!(load_meta(root, &link, "p1").bases, before, "the record stays");
+        BAD.lock().unwrap().retain(|d| *d != here); let v = pull().await.unwrap();
+        assert_eq!((v["conflicts"].clone(), std::fs::read(here.join("a.sc")).unwrap()), (json!([]), b"v2".to_vec()), "{v}");
+        assert_ne!(load_meta(root, &link, "p1").bases, before);
+    }
+
+    /// A rename on the owner in upper/lower case only, both ways, leaves one file with the owner's bytes; with the old name open and unsaved the old file
+    /// stays as it is. It says something only on a disk that ignores case (macOS, Windows): there the new name finds the old file.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_rename_in_case_only_leaves_one_file() {
+        let (_keep, hub, link, own, here) = pulled("sc-case", &["case.sc"]).await;
+        let files = || { let mut v: Vec<(String, String)> = std::fs::read_dir(&here).unwrap().flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::read_to_string(e.path()).unwrap())).collect(); v.sort(); v };
+        let (low, up) = ("case.sc", "Case.sc");
+        for (from, to, bytes) in [(low, up, None), (up, low, None), (low, up, Some("owner v2")), (up, low, Some("owner v3"))] {
+            std::fs::rename(own.join(from), own.join(to)).unwrap();
+            if let Some(b) = bytes { std::fs::write(own.join(to), b).unwrap() }
+            let v = sync_pull(&hub, &link, "p1", PullMode::Merge).await.unwrap();
+            assert_eq!((v["conflicts"].clone(), files()), (json!([]), vec![(to.to_string(), std::fs::read_to_string(own.join(to)).unwrap())]), "{from} to {to}: {v}");
+        }
+        std::fs::rename(own.join(low), own.join(up)).unwrap(); std::fs::write(own.join(up), b"owner v4").unwrap();
+        let root = here.parent().unwrap().to_path_buf(); let doc = here.join(low);
+        window(&root, move |_| Some(json!([{"document_id": "1", "path": doc, "active": true, "dirty": true}]))).await;
+        let v = sync_pull(&hub, &link, "p1", PullMode::Merge).await.unwrap();
+        assert!(files().contains(&(low.to_string(), "owner v3".to_string())), "open with unsaved edits, its file stays: {v}");
+        assert!(v["conflicts"].as_array().unwrap().iter().any(|c| c["rel"] == "mech/case.sc"), "{v}");
+        super::super::embed::set_live_for_test(&root.to_string_lossy(), false);
+        let v = sync_pull(&hub, &link, "p1", PullMode::Merge).await.unwrap();
+        assert_eq!((v["conflicts"].clone(), files()), (json!([]), vec![(up.to_string(), "owner v4".to_string())]), "closed without saving: {v}");
+    }
+
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn push_refuses_when_owner_session_has_unsaved_agent_edit() {
         use crate::agents::solidcad::session::{Seam, Session};
-        use std::os::unix::fs::PermissionsExt;
 
         let dir = crate::plat::tmp::dir("sc-dirty-push");
         let (proj, state, shome) = (dir.join("proj"), dir.join("state"), dir.join("shome"));
@@ -1373,8 +1429,7 @@ while IFS= read -r line; do
   esac
 done
 "#;
-        std::fs::write(&cli, script.replace("__STATE__", &state.to_string_lossy())).unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::plat::tmp::exe(&cli, script.replace("__STATE__", &state.to_string_lossy()));
 
         let seam = Seam { cli: Box::new(move || Some(cli.clone())), control: Box::new(|_| None) };
         let sess = Session::new(proj.clone(), shome);
@@ -1418,7 +1473,6 @@ done
     #[tokio::test(flavor = "multi_thread")]
     async fn push_refuses_fail_closed_when_inspect_design_errors() {
         use crate::agents::solidcad::session::{Seam, Session};
-        use std::os::unix::fs::PermissionsExt;
 
         let dir = crate::plat::tmp::dir("sc-busy-push");
         let (proj, state, shome) = (dir.join("proj"), dir.join("state"), dir.join("shome"));
@@ -1449,8 +1503,7 @@ while IFS= read -r line; do
   esac
 done
 "#;
-        std::fs::write(&cli, script.replace("__STATE__", &state.to_string_lossy())).unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::plat::tmp::exe(&cli, script.replace("__STATE__", &state.to_string_lossy()));
 
         let seam = Seam { cli: Box::new(move || Some(cli.clone())), control: Box::new(|_| None) };
         let sess = Session::new(proj.clone(), shome);

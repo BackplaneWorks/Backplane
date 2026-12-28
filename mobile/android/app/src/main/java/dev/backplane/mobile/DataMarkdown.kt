@@ -24,7 +24,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
@@ -334,13 +333,19 @@ private object MdPics {
                 }
                 url.startsWith("http://") || url.startsWith("https://") ->
                     runCatching { http.newCall(okhttp3.Request.Builder().url(url).build()).execute().use { r -> if (r.isSuccessful) r.body?.bytes() else null } }.getOrNull()
-                tid != null && url.startsWith("/") -> DataClient.fileBytes(tid, url)
+                tid != null && isHubFileImagePath(url) -> DataClient.fileBytes(tid, url)
                 else -> null
             }
         } ?: return null
         val bmp = PictureDecode.bitmap(bytes, PictureDecode.PREVIEW) ?: return null
         cache.put(url, bmp); return bmp
     }
+}
+
+internal fun isHubFileImagePath(url: String): Boolean {
+    if (url.startsWith("http://") || url.startsWith("https://")) return false
+    return url.startsWith("/") || url.startsWith("\\\\") ||
+        (url.length >= 3 && ((url[0] in 'A'..'Z') || (url[0] in 'a'..'z')) && url[1] == ':' && (url[2] == '/' || url[2] == '\\'))
 }
 
 private fun heading(level: Int) = when (level) { 1 -> 18; 2 -> 16; 3 -> 14 else -> 13 }

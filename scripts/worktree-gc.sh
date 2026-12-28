@@ -27,6 +27,9 @@ dcap=60G; if [ "$BP_DATA" = "$HOME/.cache" ]; then tcap=40G; else tcap=300G; fi 
 APPLY=0; HOURS=24; TMPH=24; MMIN=60; TMIN=1440; QUIET=0; SCC_SIZE=; TMP_CAP=${GC_TMP_CAP:-$dcap}; TGT_CAP=${GC_TARGET_CAP:-$tcap}; LOW_GB=${GC_LOW_GB:-150}; EVMIN=120
 # the data drive's bp-tmp (Nov 17: the home bp-tmp's idle entries moved there, links left behind): its idle entries go by the same 24 h rule
 LEGACY_TMP=${GC_LEGACY_TMP-$BP_DATA/bp-tmp}; [ "$(readlink -f "$LEGACY_TMP" 2>/dev/null)" = "$(readlink -f "$BP_TMP")" ] && LEGACY_TMP=""
+# the worktrees' build folders by their real path: links are read to their end, so where /data (or its target) is itself a link, $BP_DATA/target would match none of
+# them and every living worktree's folder would count as nobody's
+DT=$(readlink -m "$BP_DATA/target")
 while [ $# -gt 0 ]; do case "$1" in
   --apply) APPLY=1;; --quiet) QUIET=1;; --hours) HOURS=$2; shift;; --days) HOURS=$(( $2 * 24 )); shift;; --tmp-hours) TMPH=$2; shift;;
   --merged-minutes) MMIN=$2; shift;; --tmp-minutes) TMIN=$2; shift;; --sccache-size) SCC_SIZE=$2; shift;;
@@ -48,12 +51,15 @@ wipe() { [ "$APPLY" = 1 ] || return 0; if [ -L "$1" ] || [ ! -d "$1" ]; then rm 
 # What processes hold: cwd, executable, open files (what lsof lists), and the dirs their TMPDIR / CARGO_TARGET_DIR name. Read once.
 # its own lists (what processes hold, their environments, the work notes: 2 MB on a busy desktop) are made outside every folder it measures: made in
 # $BP_TMP (lib-bptmp.sh sets TMPDIR there) they counted against that folder's cap and a run on a busy machine evicted one entry too many
-SCR=$(mktemp -d "${GC_SCRATCH:-${XDG_RUNTIME_DIR:-/tmp}}/bp-gc.XXXXXX"); HELD=$SCR/held; ENVS=$SCR/envs; NOTED=$SCR/noted; : > "$HELD"; : > "$ENVS"; : > "$NOTED"
-trap 'rm -f "$HELD" "$ENVS" "$NOTED" "$HELD.wt"; rmdir "$SCR" 2>/dev/null' EXIT
+SCR=$(mktemp -d "${GC_SCRATCH:-${XDG_RUNTIME_DIR:-/tmp}}/bp-gc.XXXXXX"); HELD=$SCR/held; ENVS=$SCR/envs; NOTED=$SCR/noted; NL=$SCR/nl; : > "$HELD"; : > "$ENVS"; : > "$NOTED"; echo > "$NL"
+trap 'rm -f "$HELD" "$ENVS" "$NOTED" "$HELD.wt" "$NL"; rmdir "$SCR" 2>/dev/null' EXIT
+# procs NAME: every process's /proc/PID/NAME (environ, cmdline) as lines, each file ending its own line. One cat and one tr for all of them: a tr per
+# process was 1.4 s a scan on a desktop with 800 processes, and live() scans twice for every folder it is asked about.
+procs() { local f a=(); for f in /proc/[0-9]*/"$1"; do a+=("$f" "$NL"); done; cat -- "${a[@]}" 2>/dev/null | tr '\0' '\n'; }
 # the hub's work notes (noted, below): GC_WORK_NOTES (dirs; tests), else the hub home its jobs are given, and every Backplane home of this user
 if [ -n "${GC_WORK_NOTES+x}" ]; then WN=$GC_WORK_NOTES; else WN="${BACKPLANE_LOCK_HOME:+$BACKPLANE_LOCK_HOME/work} ${BACKPLANE_HOME:+$BACKPLANE_HOME/work} $(ls -d "$HOME"/.backplane*/home/work "$HOME"/.backplane/work 2>/dev/null | tr '\n' ' ')"; fi
 for w in $WN; do [ -d "$w" ] && find "$w" -mindepth 2 -maxdepth 2 -name cmd -mmin -$(( ${GC_WORK_HOURS:-24} * 60 )) -exec cat {} + 2>/dev/null; done > "$NOTED"
-for e in /proc/[0-9]*/environ; do tr '\0' '\n' < "$e" 2>/dev/null | grep -aE '^(TMPDIR|CARGO_TARGET_DIR)='; done 2>/dev/null | sort -u > "$ENVS"
+procs environ | grep -aE '^(TMPDIR|CARGO_TARGET_DIR)=' | sort -u > "$ENVS"
 { find /proc/[0-9]*/cwd /proc/[0-9]*/exe -maxdepth 0 -printf '%l\n'; find /proc/[0-9]*/fd -mindepth 1 -maxdepth 1 -printf '%l\n'; sed 's/^[A-Z_]*=//' "$ENVS"; } 2>/dev/null \
   | sed 's/ (deleted)$//' | grep '^/' | sort -u > "$HELD"
 # kept DIR: a .bp-keep someone put there, never one git tracks in that checkout (Nov 16: the repo carried an empty .bp-keep at its root since Oct 21, so every
@@ -65,9 +71,9 @@ live() { local q=$1; kept "$q" && return 1
   find /proc/[0-9]*/cwd /proc/[0-9]*/exe -maxdepth 0 -printf '%l\n' 2>/dev/null | sed 's/ (deleted)$//' | awk -v q="$q" 'BEGIN{p = q "/"} $0 == q || index($0, p) == 1 {f = 1; exit} END{exit !f}' && return 1
   find /proc/[0-9]*/fd -mindepth 1 -maxdepth 1 -printf '%l\n' 2>/dev/null | sed 's/ (deleted)$//' | awk -v q="$q" 'BEGIN{p = q "/"} $0 == q || index($0, p) == 1 {f = 1; exit} END{exit !f}' && return 1
   local qre; qre=$(printf '%s' "$q" | sed 's/[][\\.^$*+?(){}|]/\\&/g')
-  grep -qsaE "^(TMPDIR|CARGO_TARGET_DIR)=$qre(/|$)" <(for e in /proc/[0-9]*/environ; do tr '\0' '\n' < "$e"; done 2>/dev/null) && return 1
+  grep -qsaE "^(TMPDIR|CARGO_TARGET_DIR)=$qre(/|$)" <(procs environ) && return 1
   # a process naming it in its command line: an ssh master's ControlPath socket is no open file (Nov 17, bp-kembed-remote-*/cm of a running remote suite)
-  grep -qsaE "(^|[=:[:space:]])$qre(/|[[:space:]]|$)" <(for c in /proc/[0-9]*/cmdline; do tr '\0' '\n' < "$c"; done 2>/dev/null) && return 1
+  grep -qsaE "(^|[=:[:space:]])$qre(/|[[:space:]]|$)" <(procs cmdline) && return 1
   noted "$q" && return 1
   return 0; }
 # noted PATH: a work_run note of the last GC_WORK_HOURS (24: background work runs 2 h at most) names it, as written ($HOME, ~) or through bp-tmp's link to the
@@ -83,8 +89,8 @@ since() { if [ "$CT" = 1 ]; then echo "( -mmin -$1 -o -cmin -$1 )"; else echo "-
 recent() { local p=(); [ "${3:-}" = all ] || p=(-mindepth 1 -name target -prune -o); [ -n "$(find "$1" -xdev "${p[@]}" $(since "$2") -print -quit 2>/dev/null)" ]; }
 landed() { git -C "$REPO" merge-base --is-ancestor "refs/heads/$1" "$UP" 2>/dev/null && [ "$(git -C "$REPO" reflog show --format=%H "refs/heads/$1" -- 2>/dev/null | wc -l)" -gt 1 ]; }
 # a worktree's target dirs: real ones, and the data drive's dirs its links point at (lib-bptmp.sh bp_target_link)
-targets() { local t r; for t in "$1"/target "$1"/native/*/target "$1"/native/*/target-guard; do
-  if [ -L "$t" ]; then r=$(readlink -f "$t"); case "$r" in "$BP_DATA"/target/*) [ -d "$r" ] && echo "$r";; esac; elif [ -d "$t" ]; then echo "$t"; fi; done; }
+targets() { local t r; for t in "$1"/target "$1"/native/*/target "$1"/native/*/target-guard "$1"/native/*/target-wincheck; do
+  if [ -L "$t" ]; then r=$(readlink -f "$t"); case "$r" in "$DT"/*) [ -d "$r" ] && echo "$r";; esac; elif [ -d "$t" ]; then echo "$t"; fi; done; }
 
 # Worktrees: path, branch (empty when detached), locked
 git -C "$REPO" worktree list --porcelain | awk '/^worktree /{w=substr($0,10); b=""; l=0} /^branch /{b=substr($0,8)} /^locked/{l=1} /^$/{if (w!="") print w "\t" b "\t" l; w=""} END{if (w!="") print w "\t" b "\t" l}' \
@@ -105,17 +111,19 @@ while IFS=$'\t' read -r w ref locked; do
     if [ "$lnd" = 1 ]; then recent "$t" "$MMIN" all && continue; why="$b landed"; else recent "$t" $((HOURS * 60)) all && continue; why="idle ${HOURS} h"; fi
     live "$t" "$([ "$lnd" = 1 ] && echo "$MMIN" || echo $((HOURS * 60)))" || continue
     note target "$t" "$why"; N_TG=$((N_TG + 1)); wipe "$t"
-    case "$t" in "$BP_DATA"/target/*) [ "$APPLY" = 1 ] && mkdir -p "$t";; esac   # a link's dir comes back empty: cargo cannot build through a dangling link
+    case "$t" in "$DT"/*) [ "$APPLY" = 1 ] && mkdir -p "$t";; esac   # a link's dir comes back empty: cargo cannot build through a dangling link
   done
 done < "$HELD.wt"
 rm -f "$HELD.wt"
 
-# the data drive's worktree target dirs whose worktree is gone (removed with its link): idle --merged-minutes and held by nothing
-if [ -d "$BP_DATA/target" ]; then
+# the data drive's worktree target dirs whose worktree is gone (removed with its link): idle --merged-minutes and held by nothing. Any target-NAME link of a
+# worktree counts (Dec 26: one with only target-wincheck looked gone, and its link led nowhere). readlink -m: a link whose folder and its parent are gone still has a name; an empty one would end
+# the whole run ("bad array subscript")
+if [ -d "$DT" ]; then
   declare -A linked=()
-  while IFS= read -r w; do for t in "$w"/target "$w"/native/*/target "$w"/native/*/target-guard; do [ -L "$t" ] || continue; r=$(readlink -f "$t"); r=${r#"$BP_DATA"/target/}; linked[${r%%/*}]=1; done
+  while IFS= read -r w; do for t in "$w"/target "$w"/native/*/target "$w"/native/*/target-*; do [ -L "$t" ] || continue; r=$(readlink -m "$t"); case "$r" in "$DT"/?*) r=${r#"$DT"/}; linked[${r%%/*}]=1;; esac; done
   done < <(git -C "$REPO" worktree list --porcelain 2>/dev/null | awk '/^worktree /{print substr($0,10)}')
-  for o in "$BP_DATA"/target/*; do [ -d "$o" ] && [ -O "$o" ] || continue; [ -n "${linked[${o##*/}]:-}" ] && continue
+  for o in "$DT"/*; do [ -d "$o" ] && [ -O "$o" ] || continue; [ -n "${linked[${o##*/}]:-}" ] && continue
     live "$o" "$MMIN" || continue; note target "$o" "its worktree is gone"; N_TG=$((N_TG + 1)); wipe "$o"; done
 fi
 

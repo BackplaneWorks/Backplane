@@ -9,7 +9,7 @@ use std::{collections::HashMap, sync::{Arc, Mutex}};
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PeerRow { pub id: String, pub name: String, pub url: String, pub created: u64, pub revoked: bool }
 
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Peers {
     rows: HashMap<String, PeerRow>,
     settings: HashMap<String, String>,
@@ -117,7 +117,17 @@ impl PeerTable {
             let mut local = crate::ckpt::load_json(&path, &h.store, crate::ckpt::stamps::PEERS, |p: &Peers| p.applied as usize).unwrap_or_default();
             crate::ckpt::saved("peers", local.applied as usize);
             let mut at = local.applied as usize;
-            crate::ckpt::register(move |store| { let g = me.st.lock().unwrap(); let n = g.peers.applied as usize; if g.peers.replayed && crate::ckpt::due("peers", n) { crate::ckpt::save_json(&path, store, n, crate::ckpt::stamps::PEERS, &g.peers); crate::ckpt::saved("peers", n) } });
+            crate::ckpt::register(move |store| {
+                let snap = {
+                    let g = me.st.lock().unwrap();
+                    let n = g.peers.applied as usize;
+                    if g.peers.replayed && crate::ckpt::due("peers", n) { Some((n, g.peers.clone())) } else { None }
+                };
+                if let Some((n, peers)) = snap {
+                    crate::ckpt::save_json(&path, store, n, crate::ckpt::stamps::PEERS, &peers);
+                    crate::ckpt::saved("peers", n);
+                }
+            });
             while at < len {
                 let to = (at + CHUNK).min(len);
                 for l in h.store.range(at, to).unwrap_or_default() { fold_line(&mut local, &l) }
@@ -137,7 +147,7 @@ fn apply(p: &mut Peers, events: &[Value], first_seq: u32) {
     }
 }
 /// Only a line that names `PeerSet` or `SettingSet` is parsed.
-fn fold_line(p: &mut Peers, l: &str) {
+pub(crate) fn fold_line(p: &mut Peers, l: &str) {
     if !(l.contains("PeerSet") || l.contains("SettingSet")) { return }
     if let Ok(e) = serde_json::from_str::<Value>(l) { p.fold(&e) }
 }

@@ -11,8 +11,11 @@ use std::{path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicU64, Ordering
 /// Exit codes for what is not this build's fault (sysexits.h). The guard reads them; a build is never blamed for these.
 pub const EXIT_MACHINE: i32 = 75;
 pub const EXIT_REFUSED: i32 = 78;
-/// How long a step of the start may take before the hub goes on without it.
+/// How long a step of the start may stand still before the hub goes on without it.
 pub fn step_budget() -> u64 { std::env::var("BACKPLANE_STEP_BUDGET").ok().and_then(|v| v.parse().ok()).unwrap_or(120) }
+/// A step still folding the log gets more time than that, until the start has lasted this long. The guard ends a start after 900 s (`BACKPLANE_GUARD_BOOT`): the steps left, which
+/// have their budget still, and the listener fit in between, so the hub comes up without the part and says so instead of being killed for it.
+const STEP_START_MAX_S: u64 = 600;
 /// The least a start has to hold before the uberbot is told of it.
 pub const WAKE_HOLD_S: u64 = 30;
 /// How often the watched parts are checked, how long each may take, and how old the last good check may be before the hub calls itself hung.
@@ -21,6 +24,7 @@ const WATCH_TIMEOUT_S: u64 = 30;
 const WATCH_STALE_S: u64 = 90;
 
 static HOME: OnceLock<PathBuf> = OnceLock::new();
+static BEGAN: OnceLock<u64> = OnceLock::new();
 static READY: AtomicBool = AtomicBool::new(false);
 static DEGRADED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 static WATCHED: Mutex<Vec<(&'static str, Arc<AtomicU64>)>> = Mutex::new(Vec::new());
@@ -48,29 +52,31 @@ pub fn incident(what: &str, why: &str, did: &str) {
     eprintln!("backplane-hub: {what}: {why}; {did}");
     if let Some(d) = dir() { use std::io::Write; if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(d.join("incidents.jsonl")) { let _ = writeln!(f, "{}", json!({"at": now_s(), "what": what, "why": why, "did": did})); } }
 }
-/// `BACKPLANE_FAULT=panic:<step>` or `hang:<step>`, for test/guard/faults.sh: a real hub, failing in a real place. Read at the start of a step only.
+/// `BACKPLANE_FAULT=panic:<step>`, `hang:<step>`, `die:<step>` or `work:<step>` (at work for ever, 0.2 s of a CPU each second), for test/guard/faults.sh: a real hub, failing in a real place. Read at the start of a step only.
 fn fault(name: &str) -> Option<&'static str> {
     let v = std::env::var("BACKPLANE_FAULT").ok()?;
-    if v == format!("panic:{name}") { Some("panic") } else if v == format!("hang:{name}") { Some("hang") } else if v == format!("die:{name}") { Some("die") } else { None }
+    if v == format!("panic:{name}") { Some("panic") } else if v == format!("hang:{name}") { Some("hang") } else if v == format!("die:{name}") { Some("die") } else if v == format!("work:{name}") { Some("work") } else { None }
 }
 fn injected(name: &str) {
     match fault(name) {
         Some("panic") => panic!("BACKPLANE_FAULT: {name} panicked"),
         Some("hang") => { eprintln!("BACKPLANE_FAULT: {name} hangs"); loop { std::thread::sleep(Duration::from_secs(3600)); } }
         Some("die") => { eprintln!("BACKPLANE_FAULT: {name} takes the process down"); std::process::abort() }
+        Some("work") => { eprintln!("BACKPLANE_FAULT: {name} works for ever"); loop { let t = std::time::Instant::now(); while t.elapsed().as_millis() < 200 { std::hint::spin_loop() } std::thread::sleep(Duration::from_millis(800)); } }
         _ => {}
     }
 }
 /// First thing in a start: where to write, and the panic hook. A panic anywhere leaves its place in `guard/panic.txt` and the log, whichever thread it was on.
 pub fn begin(home: &Path) {
     let _ = HOME.set(home.to_path_buf());
+    let _ = BEGAN.set(mono_s());
     let _ = crate::startup::ON_MARK.set(phase);
     let _ = crate::store::ON_QUARANTINE.set(|line| incident("A log record broke a fold", &format!("line {line}"), "quarantined it and went on; the log keeps it"));
     if safe() { let _ = crate::proc::PAUSED.set(format!("backplane: {SAFE_TOLD}")); }
     // a long fold writes no phase: while lines are being read, the phase file is kept fresh, so a slow start is not taken for a hung one
     std::thread::spawn(|| { let mut seen = 0; while !READY.load(Relaxed) {
         std::thread::sleep(Duration::from_secs(5));
-        let n = crate::store::PROGRESS.load(Relaxed);
+        let n = crate::store::progress(None);
         if n != seen { seen = n; if let Some(d) = dir() { if let Ok(t) = std::fs::read_to_string(d.join("phase")) { put("phase", &t); } } }
     } });
     if let Some(d) = dir() { let _ = std::fs::create_dir_all(&d); let _ = std::fs::remove_file(d.join("panic.txt")); let _ = std::fs::remove_file(d.join("listeners")); }
@@ -84,7 +90,9 @@ pub fn begin(home: &Path) {
     }));
 }
 /// Called by `startup::mark`: the guard watches this file's age while the hub starts.
-pub fn phase(what: &str) { put("phase", what); }
+pub fn phase(what: &str) { MARKS.fetch_add(1, Relaxed); put("phase", what); }
+/// Marks passed so far (`Late::end`: a start that passes one is not stuck).
+static MARKS: AtomicU64 = AtomicU64::new(0);
 pub fn listening(addr: &str) { if let Some(d) = dir() { use std::io::Write; if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(d.join("listeners")) { let _ = writeln!(f, "{addr}"); } } }
 
 pub fn degraded(what: &str, why: &str) {
@@ -92,18 +100,93 @@ pub fn degraded(what: &str, why: &str) {
     eprintln!("backplane-hub: {what} is not running: {why}");
     let mut d = DEGRADED.lock().unwrap_or_else(|e| e.into_inner()); if !d.iter().any(|(w, _)| w == what) { d.push((what.to_string(), why)); }
 }
+/// The part runs after all: what was said of it no longer holds.
+fn runs(what: &str) { DEGRADED.lock().unwrap_or_else(|e| e.into_inner()).retain(|(w, _)| w != what); }
+/// Parts of the start the hub went on without, whose start is still running. Each holds the build's proof back (`Folding`): an update is judged by how that start ends.
+static LATE: Mutex<Vec<(&'static str, Folding)>> = Mutex::new(Vec::new());
+pub fn late_list() -> Vec<&'static str> { LATE.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(n, _)| *n).collect() }
+fn not_late(name: &str) { LATE.lock().unwrap_or_else(|e| e.into_inner()).retain(|(n, _)| *n != name); }
+/// What a request that needs the agents is told while they are not there; None: they are, or this hub was never to have them.
+pub fn agents_away() -> Option<&'static str> {
+    if late_list().contains(&"agents") { return Some(AGENTS_LATE) }
+    degraded_list().iter().any(|(w, _)| w == "agents").then_some(AGENTS_DOWN)
+}
+const AGENTS_LATE: &str = "The agents are still starting: try again in a moment.";
+const AGENTS_DOWN: &str = "The agents are not running: restart the hub.";
 pub fn degraded_list() -> Vec<(String, String)> { DEGRADED.lock().unwrap_or_else(|e| e.into_inner()).clone() }
 pub fn skipped(name: &str) -> bool { safe() && skips().iter().any(|s| s == name) }
 
+/// How long a step is waited for: `budget_s` from its beginning or from the last log line folded for it (`store::progress`: what
+/// other parts and the checkpoint task fold beside it does not count, so a hung step still ends on its budget). Past STEP_START_MAX_S folding buys no more time.
+struct Patience { budget_s: u64, began: u64, moved: u64, seen: u64 }
+impl Patience {
+    fn new(budget_s: u64, now: u64, progress: u64) -> Patience { Patience { budget_s, began: now, moved: now, seen: progress } }
+    /// Why the step is given up; None: wait on. `start_s`: how long the whole start has lasted.
+    fn over(&mut self, now: u64, progress: u64, start_s: u64) -> Option<String> {
+        if progress != self.seen { self.seen = progress; self.moved = now; }
+        if now.saturating_sub(self.moved) >= self.budget_s { return Some(format!("no answer in {} s", now.saturating_sub(self.began))) }
+        if start_s >= STEP_START_MAX_S && now.saturating_sub(self.began) >= self.budget_s { return Some(format!("still reading the log {start_s} s into the start")) }
+        None
+    }
+}
+async fn out_of_time(name: &str, budget_s: u64) -> String {
+    let progress = || crate::store::progress(Some(name));
+    let mut p = Patience::new(budget_s, mono_s(), progress());
+    loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let now = mono_s();
+        if let Some(why) = p.over(now, progress(), BEGAN.get().map_or(0, |b| now.saturating_sub(*b))) { return why }
+    }
+}
 /// A part of the start as a task of its own: a panic or a hang costs that part, not the hub. None: it did not finish (the hub says so on /healthz).
 pub async fn step<T: Send + 'static>(name: &'static str, budget_s: u64, fut: impl std::future::Future<Output = T> + Send + 'static) -> Option<T> {
-    if skipped(name) { degraded(name, "skipped in safe mode: it stopped the last start"); return None }
-    phase(&format!("step:{name}"));
-    let h = tokio::spawn(async move { injected(name); fut.await });
-    match tokio::time::timeout(Duration::from_secs(budget_s), h).await {
-        Ok(Ok(v)) => Some(v),
-        Ok(Err(e)) => { degraded(name, &if e.is_panic() { format!("it panicked: {}", panic_text(e)) } else { "it was cancelled".to_string() }); None }
-        Err(_) => { degraded(name, &format!("no answer in {budget_s} s")); None }
+    match step_or_late(name, budget_s, fut).await { Step::Done(v) => Some(v), Step::Failed => None, Step::Late(l) => { degraded(name, &l.why); None } }
+}
+/// How a step ended: with its value, not at all (`degraded` says why), or not yet, when the hub goes on and `Late::end` waits for it.
+pub enum Step<T> { Done(T), Failed, Late(Late<T>) }
+pub struct Late<T> { name: &'static str, budget_s: u64, why: String, task: tokio::task::JoinHandle<T> }
+fn ended<T>(name: &str, r: Result<T, tokio::task::JoinError>) -> Option<T> {
+    match r { Ok(v) => Some(v), Err(e) => { degraded(name, &if e.is_panic() { format!("it panicked: {}", panic_text(e)) } else { "it was cancelled".to_string() }); None } }
+}
+/// `step` for a part whose start is still wanted after its time is up.
+pub async fn step_or_late<T: Send + 'static>(name: &'static str, budget_s: u64, fut: impl std::future::Future<Output = T> + Send + 'static) -> Step<T> {
+    if skipped(name) { degraded(name, "skipped in safe mode: it stopped the last start"); return Step::Failed }
+    if !is_ready() { phase(&format!("step:{name}")); } // (the bots after late agents: the start is over)
+    let mut h = tokio::spawn(async move { injected(name); fut.await });
+    let why = tokio::select! { r = &mut h => return ended(name, r).map_or(Step::Failed, Step::Done), why = out_of_time(name, budget_s) => why };
+    Step::Late(Late { name, budget_s, why, task: h })
+}
+/// How many more budgets a late part is said to be starting; after that it is not running, until it does.
+const LATE_BUDGETS: u64 = 4;
+/// The same for a late part whose start shows no sign of work at all (stuck.rs), counted from the last sign. LATE_BUDGETS here switches this off: every late part then gets the full time.
+const STUCK_BUDGETS: u64 = 1;
+/// Ends when a late part is to be called down, with why.
+async fn given_up(name: &str, budget_s: u64) -> String {
+    let home = HOME.get().cloned().unwrap_or_default();
+    let count = || crate::store::progress(Some(name)) + MARKS.load(Relaxed); let (full, stuck) = (budget_s * LATE_BUDGETS, budget_s * STUCK_BUDGETS);
+    let mut still = crate::stuck::Still::new(count(), crate::stuck::look(&home)); let end = tokio::time::Instant::now() + Duration::from_secs(full);
+    loop {
+        tokio::time::sleep_until(end.min(tokio::time::Instant::now() + Duration::from_secs(1))).await;
+        if tokio::time::Instant::now() >= end { return format!("nor in {full} s more") }
+        if stuck < full && still.look(count(), crate::stuck::look(&home)) >= stuck { return format!("and nothing of it has moved for {stuck} s more") }
+    }
+}
+impl<T: Send + 'static> Late<T> {
+    /// The hub goes on, and says the part is still starting. `up` gets what the start ends with and finishes the job (false: it failed, and `up` said so with
+    /// `degraded`); only then does the part count as running.
+    pub fn end<F: std::future::Future<Output = bool> + Send + 'static>(self, up: impl FnOnce(T) -> F + Send + 'static) {
+        let Late { name, budget_s, why, task: mut h } = self;
+        eprintln!("backplane-hub: {name}: {why}; the hub goes on, it is still starting");
+        LATE.lock().unwrap_or_else(|e| e.into_inner()).push((name, Folding::begin()));
+        tokio::spawn(async move {
+            let r = tokio::select! { biased;
+                r = &mut h => r,
+                more = given_up(name, budget_s) => { degraded(name, &format!("{why}, {more}")); not_late(name); h.await }
+            };
+            // in a task of its own: a panic in it must not leave the part "starting" for ever
+            if let Some(v) = ended(name, r) { if ended(name, tokio::spawn(up(v)).await) == Some(true) { runs(name); eprintln!("backplane-hub: {name}: started late, and running"); } }
+            not_late(name);
+        });
     }
 }
 fn panic_text(e: tokio::task::JoinError) -> String { e.try_into_panic().ok().map_or("unknown".into(), |p| p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "unknown".into())) }
@@ -140,11 +223,11 @@ pub fn ready() { READY.store(true, Relaxed); phase("ready"); }
 
 /// GET /healthz: for the guard and anyone who wants to know, so no credential and nothing private. 200: serving. 503: starting, or something inside stopped.
 pub fn health() -> (&'static str, Value) {
-    let (hung, degraded) = (hung(), degraded_list());
-    let status = if !READY.load(Relaxed) { "starting" } else if !hung.is_empty() { "hung" } else if !degraded.is_empty() { "degraded" } else { "ok" };
+    let (hung, degraded, late) = (hung(), degraded_list(), late_list());
+    let status = if !READY.load(Relaxed) { "starting" } else if !hung.is_empty() { "hung" } else if !degraded.is_empty() || !late.is_empty() { "degraded" } else { "ok" };
     let code = if matches!(status, "ok" | "degraded") { "200 OK" } else { "503 Service Unavailable" };
     let phase = dir().and_then(|d| std::fs::read_to_string(d.join("phase")).ok()).unwrap_or_default();
-    let mut v = json!({"status": status, "phase": phase.trim(), "safe": safe(), "control": 1, "guarded": supervised(), "folding": FOLDING.load(Relaxed), "hung": hung, "degraded": degraded.iter().map(|(w, _)| w).collect::<Vec<_>>()});
+    let mut v = json!({"status": status, "phase": phase.trim(), "safe": safe(), "control": 1, "guarded": supervised(), "folding": FOLDING.load(Relaxed), "hung": hung, "degraded": degraded.iter().map(|(w, _)| w).collect::<Vec<_>>(), "late": late});
     // a 0.14 home coming across: well, and not yet proven (it holds a Folding too); the guard and the watchdog read it as progress, never as a hang
     if let Some(m) = crate::import014::migrating() { v["migrating"] = m; }
     (code, v)
@@ -188,13 +271,17 @@ fn open_incident_for(s: &Value, skip: &[&str]) -> Value {
     }
     Value::Null
 }
+/// (Only the agents' start can be late, `Late`.)
+const LATE_NOTICE: &str = "The agents are still starting.";
 /// What a client shows about the hub, and when: `text` empty means all is well.
 pub fn notice(s: &Value) -> Value {
     let safe = s["hub"]["safe"] == true; let degraded = s["hub"]["degraded"].as_array().map_or(0, Vec::len) > 0;
+    let late = s["hub"]["late"].as_array().map_or(false, |l| !l.is_empty());
     let last = open_incident_for(s, &["Hub is down"]);
     let fresh = last["at"].as_u64().map_or(false, |at| now_s().saturating_sub(at) < 3600);
     let text = if safe { format!("Safe mode: agents, routines and bots are paused. {}", last["why"].as_str().unwrap_or("")) }
         else if degraded { format!("Hub is running without {}.", s["hub"]["degraded"].as_array().map_or(String::new(), |a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "))) }
+        else if late { LATE_NOTICE.to_string() }
         else if fresh { format!("{}: {}", last["what"].as_str().unwrap_or(""), last["did"].as_str().unwrap_or("")) }
         else if s["watcher"] == false { crate::restarting::NO_WATCHER.to_string() }
         else { String::new() };
@@ -386,6 +473,99 @@ mod tests {
         assert_eq!(step("slow", 0, async { tokio::time::sleep(Duration::from_secs(30)).await; 1 }).await, None);
         let d = degraded_list(); assert!(d.iter().any(|(w, y)| w == "boom" && y.contains("panicked")), "{d:?}"); assert!(d.iter().any(|(w, y)| w == "slow" && y.contains("no answer")));
         assert_eq!(step_now("ok2", || 1), Some(1)); assert_eq!(step_now("boom2", || -> i32 { panic!("y") }), None);
+    }
+    fn late<T: Send + 'static>(name: &'static str, f: impl std::future::Future<Output = T> + Send + 'static) -> Late<T> { Late { name, budget_s: 1, why: "no answer in 1 s".into(), task: tokio::spawn(f) } }
+    fn down(name: &str) -> Option<String> { degraded_list().into_iter().find(|(w, _)| w == name).map(|x| x.1) }
+    async fn until(f: impl Fn() -> bool) -> bool { for _ in 0..200 { if f() { return true } tokio::time::sleep(Duration::from_millis(50)).await } false }
+    #[tokio::test] async fn a_step_out_of_time_can_be_waited_for() {
+        assert!(matches!(step_or_late("in-time", 5, async { 7 }).await, Step::Done(7)));
+        assert!(matches!(step_or_late("late-boom", 5, async { if true { panic!("x") } 1 }).await, Step::Failed)); assert!(down("late-boom").is_some());
+        let Step::Late(l) = step_or_late("late-out", 0, async { tokio::time::sleep(Duration::from_secs(3)).await; 7 }).await else { panic!("not late") };
+        assert_eq!(l.task.await.unwrap(), 7, "it was never stopped");
+    }
+    #[tokio::test] async fn a_late_part_is_starting_until_all_of_it_is_up() {
+        let (go, wait) = tokio::sync::oneshot::channel::<()>(); let (fin, last) = tokio::sync::oneshot::channel::<()>();
+        late("late-ok", async { let _ = wait.await; 7 }).end(|v| async move { assert_eq!(v, 7); let _ = last.await; true });
+        assert!(late_list().contains(&"late-ok") && down("late-ok").is_none()); assert!(health().1["folding"].as_u64().unwrap() > 0, "no build is proven meanwhile");
+        go.send(()).unwrap(); tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(late_list().contains(&"late-ok"), "its start is through, what hangs on it is not set up yet");
+        fin.send(()).unwrap(); assert!(until(|| !late_list().contains(&"late-ok")).await); assert!(down("late-ok").is_none());
+    }
+    #[tokio::test] async fn a_late_part_that_fails_is_said_to_be_down() {
+        late("late-panic", async { if true { panic!("x") } }).end(|_| async { true });
+        late("late-error", async {}).end(|_| async { degraded("late-error", "its own words"); false });
+        late("late-up", async {}).end(|_| async { if true { panic!("while it was set up") } true });
+        assert!(until(|| !late_list().iter().any(|n| ["late-panic", "late-error", "late-up"].contains(n))).await);
+        assert!(down("late-panic").unwrap().contains("panicked")); assert_eq!(down("late-error").as_deref(), Some("its own words")); assert!(down("late-up").unwrap().contains("while it was set up"));
+    }
+    #[tokio::test] async fn a_late_part_is_down_after_its_budgets_and_up_when_it_comes() {
+        let (go, wait) = tokio::sync::oneshot::channel::<()>();
+        late("late-long", async { let _ = wait.await; }).end(|_| async { true });
+        tokio::time::sleep(Duration::from_secs(2)).await; assert!(down("late-long").is_none() && late_list().contains(&"late-long"));
+        assert!(until(|| down("late-long").is_some()).await); assert!(until(|| !late_list().contains(&"late-long")).await);
+        go.send(()).unwrap(); assert!(until(|| down("late-long").is_none()).await, "better late than never: it runs, and nothing says otherwise");
+    }
+    #[test] fn clients_are_told_a_late_start_is_a_start() {
+        let s = |late: Value, down: Value| json!({"guard": null, "incidents": [], "hub": {"safe": false, "late": late, "degraded": down}});
+        let n = notice(&s(json!(["agents"]), json!([]))); assert_eq!((n["text"].as_str(), n["tone"].as_str()), (Some(LATE_NOTICE), Some("info")));
+        assert_eq!(notice(&s(json!(["agents"]), json!(["bots"])))["text"], "Hub is running without bots.", "what is really down goes first");
+        assert_eq!(notice(&s(json!([]), json!([])))["text"], "");
+    }
+    #[tokio::test] async fn a_message_is_refused_while_no_agent_would_get_it() {
+        // in a process of its own: what is down is the whole process's, and every other test's hub would say so too
+        const ALONE: &str = "BACKPLANE_TEST_AWAY";
+        if std::env::var_os(ALONE).is_none() {
+            let o = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", "guard::tests::a_message_is_refused_while_no_agent_would_get_it", "--nocapture"]).env(ALONE, "1").output().unwrap();
+            let said = String::from_utf8_lossy(&o.stdout) + String::from_utf8_lossy(&o.stderr);
+            assert!(o.status.success() && said.contains("1 passed"), "{said}"); return
+        }
+        let d = crate::plat::tmp::dir("guard-away"); std::fs::write(d.join("events.jsonl"), "{\"$\":\"ThreadCreated\",\"id\":\"t\",\"project\":\"p\",\"title\":\"T\",\"at\":1}\n").unwrap();
+        let hub = Hub::start(crate::hub::Cfg { home: d.to_path_buf(), version: "0".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        let (mut c, _) = hub.connect(true); let send = json!({"id":1,"m":"turn.start","p":{"thread":"t","text":"hello","msg":"m1"}}); let bots = json!({"id":2,"m":"bots.edit","p":{}});
+        assert_eq!(hub.request(&mut c, &bots).await[0]["error"], "unknown method");
+        let (go, wait) = tokio::sync::oneshot::channel::<()>(); late("agents", async { let _ = wait.await; }).end(|_| async { true });
+        let n = hub.store.len();
+        for m in [&send, &bots] { let r = hub.request(&mut c, m).await; assert_eq!((r[0]["ok"].as_bool(), r[0]["error"].as_str()), (Some(false), Some(AGENTS_LATE))); }
+        assert!(until(|| down("agents").is_some() && !late_list().contains(&"agents")).await);
+        assert_eq!(hub.request(&mut c, &send).await[0]["error"], AGENTS_DOWN); assert_eq!(hub.store.len(), n, "nothing kept that would never run");
+        go.send(()).unwrap(); assert!(until(|| down("agents").is_none()).await); assert_eq!(hub.request(&mut c, &send).await[0]["ok"], true);
+    }
+    #[tokio::test] async fn a_step_that_still_folds_outlives_its_budget() {
+        let folding = async { for _ in 0..40 { crate::store::PROGRESS.fetch_add(1, Relaxed); tokio::time::sleep(Duration::from_millis(100)).await } 7 };
+        assert_eq!(step("folding", 2, folding).await, Some(7), "4 s of folding on a budget of 2 s");
+    }
+    #[tokio::test] async fn another_parts_fold_does_not_hold_a_hung_step() {
+        // in a process of its own: a fold nobody has a name for counts for every step, and the tests beside this one fold too
+        const ALONE: &str = "BACKPLANE_TEST_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            let o = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", "guard::tests::another_parts_fold_does_not_hold_a_hung_step", "--nocapture"]).env(ALONE, "1").output().unwrap();
+            let said = String::from_utf8_lossy(&o.stdout) + String::from_utf8_lossy(&o.stderr);
+            assert!(o.status.success() && said.contains("1 passed"), "{said}"); return
+        }
+        let d = crate::plat::tmp::dir("guard-aside"); let p = d.join("events.jsonl"); std::fs::write(&p, "{\"$\":\"A\"}\n").unwrap(); let s = crate::store::Store::open(&p).unwrap();
+        let on = Arc::new(AtomicBool::new(true));
+        // (preload's thread, as `bots` folds beside the agents' step)
+        { let (on, s2) = (on.clone(), s.clone()); crate::ckpt::preload("aside-other", &s, move || { while on.load(Relaxed) { s2.fold(0, "x", |_| ()); std::thread::sleep(Duration::from_millis(20)) } Some(1) }); }
+        let hang = |name| step(name, 2, async { tokio::time::sleep(Duration::from_secs(6)).await; 7 });
+        let all = crate::store::progress(None);
+        let (hung, waits) = tokio::join!(hang("aside-hung"), hang("aside-other"));
+        on.store(false, Relaxed);
+        assert_eq!(hung, None, "it ends on its own budget"); assert_eq!(waits, Some(7), "the part the fold is for is waited for");
+        assert!(crate::store::progress(None) > all, "the guard still sees the start at work");
+    }
+    #[test] fn a_step_is_given_up_when_it_stands_still_or_the_start_has_lasted_too_long() {
+        let mut p = Patience::new(120, 1000, 5);
+        assert_eq!(p.over(1119, 5, 119), None);
+        assert_eq!(p.over(1120, 5, 120).as_deref(), Some("no answer in 120 s"), "a hang: as before, on the clock");
+        let mut p = Patience::new(120, 1000, 5);
+        for t in (1100..1590).step_by(100) { assert_eq!(p.over(t, t, t - 990), None, "a line folded since the last look: {t}") }
+        assert_eq!(p.over(1619, 1500, 595), None); assert_eq!(p.over(1620, 1500, 599).as_deref(), Some("no answer in 620 s"), "it folded, then hung");
+        let mut p = Patience::new(120, 1000, 5);
+        assert_eq!(p.over(1599, 9, STEP_START_MAX_S - 1), None);
+        assert!(p.over(1600, 10, STEP_START_MAX_S).unwrap().contains("still reading the log"), "folding for ever is no way to hold a start");
+        let mut late = Patience::new(120, 1650, 10);
+        assert_eq!(late.over(1769, 11, STEP_START_MAX_S + 169), None, "the step after it keeps its own budget"); assert!(late.over(1770, 12, STEP_START_MAX_S + 170).is_some());
+        assert!(STEP_START_MAX_S + 2 * 120 < 900, "agents and bots both at their worst still end before the guard ends the start");
     }
     #[tokio::test] async fn remote_control_refuses_stop_while_local_request_stop_at_works_with_live_guard() {
         let home = crate::plat::tmp::dir("guard-stop-req");

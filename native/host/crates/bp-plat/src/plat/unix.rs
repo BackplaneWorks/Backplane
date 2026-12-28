@@ -110,6 +110,13 @@ pub mod proc {
             }
         }
     }
+    /// This thread, not the process, behind the hub's other threads, for work somebody waits for. On Linux nice 5, ahead of what agents run
+    /// (10): at 19 it gets about 1/70 of a processor that a busy program shares with it, and nobody's wait ends.
+    pub fn lower_thread_priority_now() {
+        // on Linux "process 0" is the calling thread
+        #[cfg(target_os = "linux")] unsafe { let _ = libc::setpriority(libc::PRIO_PROCESS, 0, 5); }
+        #[cfg(target_os = "macos")] unsafe { let _ = libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0); }
+    }
     #[allow(dead_code)]
     pub fn lower_priority(c: &mut std::process::Command) { use std::os::unix::process::CommandExt; unsafe { c.pre_exec(|| { lower_priority_now(); Ok(()) }); } }
     #[allow(dead_code)]

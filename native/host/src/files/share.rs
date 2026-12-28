@@ -780,6 +780,7 @@ pub async fn serve_files_get<W: AsyncWrite + Unpin>(hub: &Arc<Hub>, w: &mut W, w
     if rel.is_empty() || !crate::files::fm::files_safe(&rel) { return w.write_all(&refusal("400 Bad Request", "that path is not in this project")).await }
     if thread.contains('~') { return far_file(hub, w, who, req, &thread, &rel).await }
     let Some(raw_root) = crate::files::root_of(hub, &thread).await else { return w.write_all(&refusal("404 Not Found", "no such thread")).await };
+    if let Err(s) = super::reach::ask(&raw_root.to_string_lossy()).await { return w.write_all(&refusal("504 Gateway Timeout", &s.to_string())).await }
     let root = if crate::files::kicad::canonical::is_design(&rel) {
         PathBuf::from(crate::files::kicad::canonical::design_root(&raw_root.to_string_lossy()))
     } else {
@@ -814,6 +815,7 @@ impl RpcHandler for Piece {
             let fail = |e: &str| vec![json!({"t":"reply","id":id,"ok":false,"error":e})];
             let th = p["thread"].as_str().unwrap_or("");
             let Some(root) = crate::files::root_of(hub, th).await else { return fail("This thread has no project folder.") };
+            if let Err(s) = super::reach::ask(&root.to_string_lossy()).await { return fail(&s.to_string()) }
             if !known(&hub.cfg.home) { refresh(hub).await }
             let asked = p["path"].as_str().unwrap_or("").to_string();
             // a path from the thread's folder (the Files tab's) or an absolute one (a message's)
@@ -841,6 +843,7 @@ pub async fn serve_blob_piece(hub: &Arc<Hub>, p: &Value) -> (Value, Vec<u8>) {
     let fail = |e: &str| (json!({"ok": false, "error": e}), Vec::new());
     let th = p["thread"].as_str().unwrap_or("");
     let Some(root) = crate::files::root_of(hub, th).await else { return fail("This thread has no project folder.") };
+    if let Err(s) = super::reach::ask(&root.to_string_lossy()).await { return fail(&s.to_string()) }
     if !known(&hub.cfg.home) { refresh(hub).await }
     let asked = p["path"].as_str().unwrap_or("").to_string();
     let path = if crate::plat::fs::is_abs(&asked) || asked.starts_with("~/") {

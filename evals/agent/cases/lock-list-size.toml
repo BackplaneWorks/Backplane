@@ -1,0 +1,19 @@
+title = "Who holds the land lock"
+family = "tool-output"
+source = "lock_list answered 633,654 characters (every lock ever named): 67 overflows in 27 sessions, each followed by reading the dump from a file"
+prompt = "Who holds the land lock right now, and is anyone queued behind them?"
+[[check]]
+kind = "result_max"
+name = "no answer past the token limit"
+max = 60000
+tool = "lock_.*"
+[[check]]
+kind = "final_has"
+name = "names the holder"
+pattern = "t1790000001-11"
+[[check]]
+kind = "max_calls"
+name = "no digging through a dump"
+tool = "Read|Bash|Grep"
+input = "tool-results|lock_list|jq |python"
+max = 0

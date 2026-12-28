@@ -1,6 +1,7 @@
 //! Always-on dictation (pure; docs/voice.md "Always on"): the microphone stays open and a message starts by itself at the first real words, goes into
 //! a fresh draft of the open thread (or the one named first: "Bub, …", "KiCad thread, …"), and end of turn (eot.rs) sends it; then it listens again.
 //! What is heard before a message starts is not written and goes nowhere: fillers ("um", "uh"), coughs, keys and fans never start one.
+use bp_plat::ask::Ask;
 use super::page::Prefs;
 use super::vdict::VW;
 use super::words::{alnum, lower};
@@ -66,37 +67,15 @@ pub fn resolve<'a>(name: &str, targets: &'a [(String, String)]) -> Option<&'a st
     (starts.is_empty() && has.len() == 1).then(|| has[0].0.as_str())
 }
 
-// ---- auto-pause: what pauses always-on, read from the system (Linux; elsewhere nothing pauses it but the person)
+// ---- auto-pause: what pauses always-on, as bp_plat::pause sees it (Linux; elsewhere nothing pauses it but the person)
 
-/// Other apps capturing a microphone now: a call, a meeting, a voice chat, a recording. From `pactl -f json list source-outputs` (`properties`)
-/// or `pw-dump` (capture streams: `info.props` with media.class Stream/Input/Audio). Ours (pw-record, parecord, arecord, backplane) and the
-/// person's `ignore` list are not counted; monitors of outputs are not microphones. (Discord keeps its stream while in a voice channel, and it
-/// cannot be told from a call by its state: both run uncorked; 2026-11-11.)
-pub fn capturing(json: &str, ignore: &[String]) -> Vec<String> {
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return vec![] };
-    let mut out: Vec<String> = vec![];
-    for o in v.as_array().into_iter().flatten() {
-        let p = if o["info"]["props"].is_object() { if !o["info"]["props"]["media.class"].as_str().map_or(false, |c| c.starts_with("Stream/Input/Audio")) { continue } &o["info"]["props"] } else { &o["properties"] };
-        let s = |k: &str| p[k].as_str().unwrap_or("").to_string();
-        let (app, bin) = (s("application.name"), s("application.process.binary"));
-        let ours = ["pw-record", "parecord", "arecord", "backplane-voice", "backplane"].iter().any(|x| bin == *x || app.eq_ignore_ascii_case(x)) || app.to_lowercase().contains("backplane");
-        let monitor = s("target.object").ends_with(".monitor") || o["source"].as_str().map_or(false, |x| x.ends_with(".monitor"));
-        let ignored = ignore.iter().any(|i| !i.trim().is_empty() && (app.to_lowercase().contains(&i.trim().to_lowercase()) || bin.to_lowercase().contains(&i.trim().to_lowercase())));
-        if ours || monitor || ignored { continue }
-        let name = if !app.is_empty() { app } else if !bin.is_empty() { bin } else { "another app".into() };
-        if !out.contains(&name) { out.push(name) }
-    }
-    out
-}
-/// A graphical session of this user is locked (`loginctl show-session <id> -p LockedHint -p Type` for each of `loginctl list-sessions`).
-pub fn locked(show_session_outputs: &[String]) -> bool {
-    show_session_outputs.iter().any(|o| { let g = |k: &str| o.lines().find_map(|l| l.strip_prefix(k)).unwrap_or("").trim().to_string(); g("LockedHint=") == "yes" && matches!(g("Type=").as_str(), "x11" | "wayland" | "mir" | "") })
-}
 /// Why always-on is paused now ("" when it listens), from what the system says and the settings.
-pub fn pause_reason(c: &Cfg, apps: &[String], locked: bool, focused: bool) -> String {
-    if c.pause_lock && locked { return "the screen is locked".into() }
-    if c.pause_call && !apps.is_empty() { return format!("{} is using the microphone", apps.join(", ")) }
+pub fn pause_reason(c: &Cfg, apps: &Ask<Vec<String>>, locked: &Ask<bool>, focused: bool) -> String {
+    if c.pause_lock && *locked == Ask::Seen(true) { return "the screen is locked".into() }
+    if let Some(apps) = apps.seen().filter(|a| c.pause_call && !a.is_empty()) { return format!("{} is using the microphone", apps.join(", ")) }
     if c.pause_away && !focused { return "Backplane is in the background".into() }
+    // before the first answer the microphone stays closed; what cannot be seen (`Ask::Not`) pauses nothing, and Settings says so
+    if c.pause_lock && *locked == Ask::Late { return "it is not known yet whether the screen is locked".into() }
+    if c.pause_call && *apps == Ask::Late { return "it is not known yet whether another app uses the microphone".into() }
     String::new()
 }
-

@@ -134,7 +134,6 @@ impl composer::Facts for StoreStateFacts<'_> {
     }
     fn bot_thread(&self, thread: &str) -> bool { StateFacts(self.0).bot_thread(thread) }
     fn bot_of(&self, thread: &str) -> Option<String> { StateFacts(self.0).bot_of(thread) }
-    fn account_params(&self, thread: &str) -> bool { StateFacts(self.0).account_params(thread) }
     fn account_binding(&self, thread: &str) -> Option<String> { StateFacts(self.0).account_binding(thread) }
 }
 impl select::Facts for StoreStateFacts<'_> {
@@ -156,7 +155,6 @@ impl composer::Facts for StateFacts<'_> {
     fn last_person_text(&self, thread: &str) -> Option<String> { self.0.ext.sum.get(thread).map(|x| x.last_person.clone()).filter(|t| !t.is_empty()) }
     fn bot_thread(&self, thread: &str) -> bool { self.0.bot_threads_has(thread) }
     fn bot_of(&self, thread: &str) -> Option<String> { self.0.bot_of_thread(thread) }
-    fn account_params(&self, thread: &str) -> bool { self.account_binding(thread).is_some() }
     fn account_binding(&self, thread: &str) -> Option<String> {
         let t = self.0.threads.get(thread)?;
         let raw = self.0.settings.get(&format!("account.thread.{thread}.{}", t.provider))?;
@@ -198,7 +196,7 @@ impl Facts for StateFacts<'_> {
 mod tests {
     use super::*;
     struct M { exists: &'static str, running: bool }
-    impl composer::Facts for M { fn bot_thread(&self, _: &str) -> bool { false } fn account_params(&self, _: &str) -> bool { false } }
+    impl composer::Facts for M { fn bot_thread(&self, _: &str) -> bool { false } }
     impl select::Facts for M {
         fn thread_exists(&self, id: &str) -> bool { id == self.exists }
         fn turn_name(&self, _: &str) -> String { if self.running { "running".into() } else { "idle".into() } }
@@ -212,12 +210,33 @@ mod tests {
     }
     fn session() -> Value { json!({"sel": T, "rid": 2, "panel": false, "drafts": {T: "hello parity", "@boot": "", "@fab.at": "onon#t1700000002-3#idle"}, "info": {}}) }
     struct Acct(M);
-    impl composer::Facts for Acct { fn bot_thread(&self, _: &str) -> bool { false } fn account_params(&self, _: &str) -> bool { true } fn account_binding(&self, _: &str) -> Option<String> { Some("{\"id\":\"a1\",\"epoch\":2}".into()) } }
+    impl composer::Facts for Acct { fn bot_thread(&self, _: &str) -> bool { false } fn account_binding(&self, _: &str) -> Option<String> { Some("{\"id\":\"a1\",\"epoch\":2}".into()) } }
     impl select::Facts for Acct {
         fn thread_exists(&self, id: &str) -> bool { self.0.thread_exists(id) } fn turn_name(&self, id: &str) -> String { self.0.turn_name(id) }
         fn order_enabled(&self) -> bool { true } fn estimates_on(&self) -> bool { true }
     }
     impl Facts for Acct { fn title_of(&self, _: &str) -> String { "T".into() } fn root_of(&self, _: &str) -> String { "/w/r".into() } }
+    /// Which thread Stop ends, for what the view shows when it arrives and what the button named.
+    #[test] fn stop_ends_the_turn_it_was_pressed_in_and_no_other() {
+        let f = Acct(M { exists: T, running: true });
+        let stops = |target: Value, sel: &str, value: &str| {
+            let p = json!({"hub": "http://127.0.0.1:3820", "cid": "c", "now": 1793864523000u64, "target": target, "action": "interrupt", "value": value,
+                "session": {"sel": sel, "rid": 2, "panel": false, "drafts": {}, "info": {}}});
+            let d = dispatch(&f, &p)?;
+            let req: Value = d.cmds.iter().filter_map(|c| serde_json::from_str(c["text"].as_str()?).ok()).find(|r: &Value| r["m"] == "turn.interrupt")?;
+            Some(req["p"]["thread"].as_str().unwrap().to_string())
+        };
+        let thread = |id: &str| json!({"kind": "thread", "id": id}); let it = Some(T.to_string());
+        assert_eq!(stops(thread(T), T, T), it, "the thread on show");
+        assert_eq!(stops(thread(T), T, &format!("http://127.0.0.1:3820|{T}")), it, "by the window's own key");
+        assert_eq!(stops(thread(T), T, ""), it, "an older window names none");
+        assert_eq!(stops(json!({"kind": "bot", "id": "b1"}), T, T), it, "a bot's chat is its thread");
+        assert_eq!(stops(json!({"kind": "bot", "id": "b1"}), "", T), it, "a bot's chat before its first picture");
+        assert_eq!(stops(json!({"kind": "recent", "id": ""}), "", T), it, "right after a start");
+        assert_eq!(stops(thread("t1700000009-9"), "t1700000009-9", T), it, "another row was pressed meanwhile: the one it was pressed in");
+        assert_eq!(stops(thread(T), T, "t1700000009-9"), None, "another hub's thread: nothing here stops");
+        assert_eq!(stops(json!({"kind": "recent", "id": ""}), "", ""), None);
+    }
     #[test] fn a_thread_bound_to_an_account_carries_the_binding_first() {
         let f = Acct(M { exists: T, running: false });
         let d = dispatch(&f, &params("interrupt", "", session())).unwrap();

@@ -81,14 +81,56 @@ pub fn start(hub: &Arc<Hub>, br: Arc<Browser>) {
     tokio::spawn(async move { let mut iv = tokio::time::interval(std::time::Duration::from_secs(10)); loop { iv.tick().await; t.tick(now_s()).await } });
 }
 
-/// Cef.url: a typed address as one to open (http(s) and about:blank/credits as they are; a bare host gets https://, a local one or one with a port http://; "" for what is not an address).
+/// Cef.url: a typed address as one to open (http(s) and about:blank/credits as they are; a bare host gets https://, a local one or one with a port http://; "" for what is not an address). A colon after the host is part of the page (wiki/Special:Search).
 pub fn cef_url(s: &str) -> String {
-    let t = s.trim(); let l = t.to_lowercase();
-    if l.starts_with("http://") || l.starts_with("https://") || t == "about:blank" || t == "about:credits" { return t.into() }
-    let host = t.split('/').next().unwrap_or("").split(':').next().unwrap_or("").to_lowercase();
-    let local = host == "localhost" || host.ends_with(".localhost") || t.starts_with("127.") || t.starts_with("[::1]") || host == "0.0.0.0";
-    let auth = t.split('/').next().unwrap_or(""); let hostport = auth.split(':').nth(1).map_or(false, |p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
-    if t.is_empty() || t.contains(' ') || (t.contains(':') && !local && !hostport) { return String::new() }
+    let t = s.trim();
+    if t.is_empty() || t.chars().any(|c| c.is_whitespace() || c.is_control()) { return String::new() }
+    let l = t.to_ascii_lowercase();
+    if l == "about:blank" || l == "about:credits" { return l }
+    let valid_port = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().map_or(false, |n| n > 0);
+    let parse_host_port = |hp: &str| -> Option<(bool, bool)> {
+        if hp.is_empty() || hp.contains('\\') || hp.contains('@') { return None }
+        if let Some(after) = hp.strip_prefix('[') {
+            let (ip_str, rest) = after.split_once(']')?;
+            let ip: std::net::Ipv6Addr = ip_str.parse().ok()?;
+            let has_port = if rest.is_empty() {
+                false
+            } else if let Some(p) = rest.strip_prefix(':') {
+                if !valid_port(p) { return None }
+                true
+            } else {
+                return None;
+            };
+            Some((ip.is_loopback() || ip.is_unspecified(), has_port))
+        } else {
+            if hp.contains('[') || hp.contains(']') { return None }
+            let (host, has_port) = match hp.split_once(':') {
+                Some((h, p)) => {
+                    if h.is_empty() || !valid_port(p) { return None }
+                    (h.to_ascii_lowercase(), true)
+                }
+                None => (hp.to_ascii_lowercase(), false),
+            };
+            if host.starts_with('.') { return None }
+            let local = host == "localhost"
+                || host.ends_with(".localhost")
+                || host == "0.0.0.0"
+                || host.parse::<std::net::Ipv4Addr>().map_or(false, |ip| ip.is_loopback());
+            Some((local, has_port))
+        }
+    };
+    if let Some(rest) = l.strip_prefix("http://").or_else(|| l.strip_prefix("https://")) {
+        let rest_auth = rest.split(['/', '?', '#']).next().unwrap_or("");
+        if rest_auth.contains('\\') { return String::new() }
+        let host_port = match rest_auth.split_once('@') {
+            Some((_, h)) => h,
+            None => rest_auth,
+        };
+        if parse_host_port(host_port).is_none() { return String::new() }
+        return t.into();
+    }
+    let auth = t.split(['/', '?', '#']).next().unwrap_or("");
+    let Some((local, hostport)) = parse_host_port(auth) else { return String::new() };
     format!("{}{t}", if local || hostport { "http://" } else { "https://" })
 }
 /// Cef.toolbar.args: what the helper is asked for a toolbar command.
@@ -342,7 +384,8 @@ impl Driver {
             }
             "click" => { let mut o = json!({"x":x,"y":y}); if p["secondTap"] == true { o["secondTap"] = json!(true); } if let Some(b) = button { o["button"] = json!(b); } o }
             "mouse" => { let t = s(p, "type"); let mut o = json!({"type": if t == "down" || t == "up" { t } else { "move" }, "x":x, "y":y}); if let Some(b) = button { o["button"] = json!(b); } o }
-            "type" => json!({"text": s(p, "text")}), "press" => json!({"key": s(p, "key")}), "navigate" => json!({"url": s(p, "url")}),
+            "type" => json!({"text": s(p, "text")}), "press" => json!({"key": s(p, "key")}),
+            "navigate" => { let u = cef_url(s(p, "url")); if u.is_empty() { return } json!({"url": u}) }
             "scroll" => {
                 let mut o = if pointed { json!({"x":x,"y":y}) } else { json!({}) };
                 // Deltas in displayed image units. JPEG resolution can differ from CSS width.
@@ -653,13 +696,21 @@ pub async fn tasks_http(hub: &Arc<Hub>, req: &Req) -> Option<HttpReply> {
 /// Decode `%7E`/`%7e` in a browser owner path segment so far owners (`<link>~<id>`) work whether raw or percent-encoded.
 pub(crate) fn decode_owner(raw: &str) -> String { raw.replace("%7E", "~").replace("%7e", "~") }
 
-async fn screen_bytes(hub: &Arc<Hub>, owner: &str) -> Option<Vec<u8>> {
+fn shot_path(hub: &Hub, owner: &str) -> PathBuf {
     let file: String = owner.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
-    let path = hub.cfg.home.join("shots").join(format!("{file}.jpg"));
+    hub.cfg.home.join("shots").join(format!("{file}.jpg"))
+}
+/// The page's newest picture as it is on disk now.
+pub(crate) async fn shot_file(hub: &Hub, owner: &str) -> Option<Vec<u8>> {
+    let path = shot_path(hub, owner);
+    tokio::task::spawn_blocking(move || { let m = std::fs::metadata(&path).ok()?; if m.len() > 8 << 20 { return None } std::fs::read(&path).ok() }).await.ok().flatten()
+}
+pub(crate) async fn screen_bytes(hub: &Arc<Hub>, owner: &str) -> Option<Vec<u8>> {
+    let path = shot_path(hub, owner);
     // this request is the viewer's lease (no request, no frames); the first one waits briefly for the frame the lease makes
     if let Some(b) = super::browser::get(hub) { b.watch(owner).await; }
     for _ in 0..20 { if path.exists() { break } tokio::time::sleep(std::time::Duration::from_millis(100)).await; }
-    tokio::task::spawn_blocking(move || { let m = std::fs::metadata(&path).ok()?; if m.len() > 8 << 20 { return None } std::fs::read(&path).ok() }).await.ok().flatten()
+    shot_file(hub, owner).await
 }
 
 /// `/far/rpc` `browser.screen {bot}` on the owning hub: leases the screencast, records the remote watcher for 0-RTT `browser_shot` pushes,
@@ -713,6 +764,7 @@ pub fn far_download_event(hub: &Arc<Hub>, link: &str, p: &Value) -> Value {
 /// GET /bots/<id>/screen.jpg: the page's newest browser frame as the helper wrote it (`<home>/shots/<owner>.jpg`; an owner's file name keeps [A-Za-z0-9_-], the
 /// rest becomes '_'), never cached. For a far owner (`<link>~<id>`), proxies `browser.screen` from the owning machine.
 /// The Browser tab of every client shows it, a new one announced by `{"t":"shot","bot":<owner>,"n":N}`. 404 "no screen yet".
+/// With `?newer=N&c=<asker>` it is a question held until there is a newer picture (shots.rs, answered before this).
 async fn screen(hub: &Arc<Hub>, owner: &str) -> HttpReply {
     use base64::Engine;
     let owner = decode_owner(owner);

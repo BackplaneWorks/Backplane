@@ -46,7 +46,7 @@ async fn join(port: u16, since: Option<(usize, String)>) -> Probe {
     Probe { items, frames, log_since, origin, lives, task, tx }
 }
 
-async fn test_hub(name: &str, log: &str) -> (hub::TestHub, u16) {
+pub(super) async fn test_hub(name: &str, log: &str) -> (hub::TestHub, u16) {
     let dir = crate::plat::tmp::dir(name);
     std::fs::write(dir.join("token"), "tok").unwrap(); std::fs::write(dir.join("events.jsonl"), log).unwrap();
     let cfg = hub::Cfg { home: dir.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() };
@@ -437,4 +437,148 @@ async fn http_auth_consistency_across_hub_endpoints_for_root_and_paired_devices(
     rev_req.headers_mut().insert(AUTHORIZATION, HeaderValue::from_str(&format!("Bearer {dev_revoked}")).unwrap());
     assert!(connect_async(rev_req).await.is_err(), "revoked device must be refused on /ws");
     assert!(connect_async(ws_url).await.is_err(), "missing token must be refused on /ws");
+}
+
+/// Everything after a scene request waited for the scene (28 s on a big board): chat, the heartbeat, every other answer. Now the scene is made
+/// beside the connection: later requests are answered first, one board is prepared once for all who ask, and one window's boards in turn.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_studio_scene_holds_up_nothing_else_on_its_connection() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = crate::plat::tmp::dir("scene-beside-project"); let root = crate::plat::fs::canonicalize(&*tmp).unwrap();
+    let log = json!({"$":"ProjectCreated","id":"p1","title":"p","root":root,"at":1}).to_string() + "\n"
+        + &json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}).to_string() + "\n";
+    let (hub, port) = test_hub("scene-beside", &log).await;
+    crate::files::kicad::start(&hub);
+    let s = hub.cfg.home.join("sexcrandr");
+    for d in ["assets/shaders", "py", "sexcrandr-venv/bin"] { std::fs::create_dir_all(s.join(d)).unwrap() }
+    for f in ["backplane-sexcrandr", "assets/shaders/pathtrace.wgsl", "py/cli.py"] { std::fs::write(s.join(f), "").unwrap() }
+    // the stand-in for the preparation: notes that it began, and goes on when `go` is there
+    let py = s.join("sexcrandr-venv/bin/python"); let (go, began) = (s.join("go"), s.join("began"));
+    std::fs::write(&py, format!("#!/bin/sh\n[ \"$2\" = -c ] && exit 0\necho x >> '{}'\nwhile [ ! -e '{}' ]; do sleep 0.02; done\ncat \"$5.answer\"\n", began.display(), go.display())).unwrap();
+    std::fs::set_permissions(&py, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for b in ["a", "b"] {
+        let (board, dir) = (root.join(format!("{b}.kicad_pcb")), root.join(".kicad-mcp/sexcrandr").join(b));
+        std::fs::create_dir_all(&dir).unwrap(); std::fs::write(&board, b).unwrap(); std::fs::write(dir.join("scene.json"), "{}").unwrap();
+        let stamp = bp_plat::plat::file_stamp(&board).unwrap().map(|t| (t.0, t.1));
+        std::fs::write(root.join(format!("{b}.kicad_pcb.answer")), json!({"schema":4,"scene_json":dir.join("scene.json"),"assets":[],"inputs":{(board.to_str().unwrap()):stamp}}).to_string()).unwrap();
+    }
+    let scene = |id: u64, b: &str, force: bool| json!({"id":id,"m":"sexcrandr.pane","p":{"action":"scene","thread":"t1","pcb":format!("{b}.kicad_pcb"),"force":force}});
+    let begun = || std::fs::read_to_string(&began).unwrap_or_default().lines().count();
+    let ids = |c: &Probe| c.frames.lock().unwrap().iter().filter(|f| f["t"] == "reply").map(|f| (f["id"].as_u64().unwrap(), f["result"]["phase"] == "scene")).collect::<Vec<_>>();
+    async fn until(what: &str, f: impl Fn() -> bool) { for _ in 0..500 { if f() { return } tokio::time::sleep(Duration::from_millis(20)).await } panic!("{what}") }
+    let view = || async { let mut c = join(port, None).await; c.task.abort(); // the window's own stream
+        let (ws, _) = connect_async(format!("ws://127.0.0.1:{port}/ws?view=1&mobile=1&enc=cbor&token=tok")).await.unwrap(); let (tx, mut rx) = ws.split(); let f = c.frames.clone(); f.lock().unwrap().clear();
+        c.task = tokio::spawn(async move { while let Some(Ok(m)) = rx.next().await { if let Message::Binary(b) = m { f.lock().unwrap().push(cbor::decode(&b).unwrap()) } } }); c.tx = tx; c };
+
+    let (mut one, mut two) = (view().await, view().await);
+    one.send(scene(10, "a", false)).await; one.send(scene(11, "a", false)).await; two.send(scene(20, "a", false)).await;
+    until("no preparation began", || begun() == 1).await;
+    one.send(json!({"id":12,"m":"no.such.method","p":{}})).await;
+    until("a later request waited for the scene", || ids(&one) == [(12, false)]).await;
+    std::fs::write(&go, "").unwrap();
+    until("the scenes were not answered", || ids(&one).len() == 3 && ids(&two).len() == 1).await;
+    assert!(ids(&one)[1..].iter().all(|r| r.1) && ids(&one)[1..].iter().map(|r| r.0).sum::<u64>() == 21, "{:?}", ids(&one)); assert_eq!(ids(&two), [(20, true)]);
+    assert_eq!(begun(), 1, "one board is prepared once, whoever asks");
+
+    // a window that leaves: its scene is made all the same, for who asks next; the next board of one window waits for the one before
+    std::fs::remove_file(&go).unwrap();
+    two.send(scene(21, "a", true)).await; until("not made again by hand", || begun() == 2).await;
+    two.tx.close().await.unwrap(); two.task.abort();
+    one.send(scene(13, "a", false)).await; one.send(scene(14, "b", false)).await;
+    one.send(json!({"id":15,"m":"no.such.method","p":{}})).await; until("held", || ids(&one).len() == 4).await;
+    assert_eq!(begun(), 2, "one window's boards one at a time");
+    std::fs::write(&go, "").unwrap(); until("both boards", || ids(&one).len() == 6).await;
+    assert!(ids(&one)[4..].iter().all(|r| r.1)); assert_eq!(begun(), 3, "the scene of the window that left was used");
+    one.task.abort();
+}
+
+/// A hub's own heartbeat, by its home.
+pub(super) static BEATS: std::sync::Mutex<std::collections::BTreeMap<std::path::PathBuf, Duration>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+/// Stands in for requests that wait for something, as the first fetch of a project of another machine does: each sends its asker a frame, then
+/// waits (not `test.quick`).
+struct Waits { go: tokio::sync::Notify, ended: std::sync::atomic::AtomicBool }
+impl crate::api::RpcHandler for Waits {
+    fn methods(&self) -> &'static [&'static str] { &["editor.kicad.attach", "editor.solidcraft.attach", "test.waits", "test.quick"] }
+    fn call<'a>(&'a self, hub: &'a Arc<Hub>, who: &'a crate::api::Caller, id: &'a Value, m: &'a str, _: &'a Value) -> crate::api::Fut<'a, Vec<Value>> {
+        Box::pin(async move {
+            hub.push(who.client, json!({"t":"said","m":m}));
+            if m != "test.quick" { self.go.notified().await; self.ended.store(true, std::sync::atomic::Ordering::SeqCst); }
+            vec![json!({"t":"reply","id":id,"ok":true})]
+        })
+    }
+}
+/// The window's connection was silent for as long as one request took: no word of how far a fetch is, no heartbeat (the window gives a hub up
+/// after 35 s of silence). Now the heartbeat comes during every long request; what is queued only during those of `TELLS`, else after the answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_request_does_not_silence_its_connection() {
+    let (hub, port) = test_hub("long-request", FIXTURE).await;
+    BEATS.lock().unwrap().insert(hub.cfg.home.clone(), Duration::from_millis(700));
+    let w = Arc::new(Waits { go: Default::default(), ended: Default::default() }); hub.register_rpc(w.clone());
+    let (mut ws, _) = connect_async(format!("ws://127.0.0.1:{port}/ws?view=1&mobile=1&enc=cbor&token=tok")).await.unwrap();
+    // the next frame of these: an answer, what a request sent its asker, a heartbeat
+    async fn any(ws: &mut (impl StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin)) -> String {
+        loop {
+            let m = tokio::time::timeout(Duration::from_secs(20), ws.next()).await.expect("silent").unwrap().unwrap();
+            let Message::Binary(b) = m else { continue }; let v = cbor::decode(&b).unwrap();
+            match v["t"].as_str() { Some("reply") => return format!("answer {}", v["id"]), Some("said") => return v["m"].as_str().unwrap().into(), Some("hb") => return "hb".into(), _ => {} }
+        }
+    }
+    async fn next(ws: &mut (impl StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin)) -> String { loop { let f = any(ws).await; if f != "hb" { return f } } }
+    let ask = |id: u64, m: &str| Message::Binary(cbor::encode(&json!({"id":id,"m":m,"p":{}})).into());
+    ws.send(ask(1, "test.quick")).await.unwrap();
+    assert_eq!((next(&mut ws).await, next(&mut ws).await), ("answer 1".into(), "test.quick".into()), "a quick request is answered first");
+    // not on the list: heartbeats past SLOW (two, so that none from before counts), and nothing else until the answer
+    ws.send(ask(2, "test.waits")).await.unwrap(); tokio::time::sleep(SLOW + Duration::from_millis(300)).await;
+    for _ in 0..3 { assert_eq!(any(&mut ws).await, "hb", "what an unlisted request sends waits for its answer") }
+    w.go.notify_one(); assert_eq!((next(&mut ws).await, next(&mut ws).await), ("answer 2".into(), "test.waits".into()), "answered first, however long it took");
+    for (id, m) in [(3, TELLS[0]), (4, TELLS[1])] {
+        ws.send(ask(id, m)).await.unwrap(); assert_eq!(next(&mut ws).await, m, "said while the request still runs");
+        w.go.notify_one(); assert_eq!(next(&mut ws).await, format!("answer {id}"));
+    }
+    // a client that leaves meanwhile: the request runs to its end (an editor's lock on the other machine is given back there)
+    w.ended.store(false, std::sync::atomic::Ordering::SeqCst);
+    ws.send(ask(5, TELLS[0])).await.unwrap(); assert_eq!(next(&mut ws).await, TELLS[0]); drop(ws);
+    for i in 0..20 { hub.set_info("test.more", &i.to_string()).await; tokio::time::sleep(Duration::from_millis(20)).await }
+    w.go.notify_one();
+    for _ in 0..500 { if w.ended.load(std::sync::atomic::Ordering::SeqCst) { return } tokio::time::sleep(Duration::from_millis(20)).await }
+    panic!("the request was dropped with its connection");
+}
+
+/// Asks its folder first, as every handler about a project does.
+struct Asks(String);
+impl crate::api::RpcHandler for Asks {
+    fn methods(&self) -> &'static [&'static str] { &["git.hunk", "thread.restore"] }
+    fn call<'a>(&'a self, _: &'a Arc<Hub>, _: &'a crate::api::Caller, id: &'a Value, _: &'a str, p: &'a Value) -> crate::api::Fut<'a, Vec<Value>> {
+        Box::pin(async move { vec![match crate::files::reach::ask(&self.0).await { Ok(_) => json!({"t":"reply","id":id,"ok":true}), Err(s) => s.reply(id, p["thread"].as_str().unwrap()) }] })
+    }
+}
+/// A press in a project whose drive is gone: the window that pressed hears of it while it waits, also when the request holds the connection's loop
+/// (a restore), and that it is over no later than the answer. One without a view hears only the answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_press_that_waits_for_a_silent_folder_is_told_so_before_its_answer() {
+    use crate::files::reach;
+    let (hub, port) = test_hub("folder-waits", FIXTURE).await; let t = crate::plat::tmp::dir("folder-waits-p"); let d = t.to_string_lossy().into_owned(); hub.register_rpc(Arc::new(Asks(d.clone())));
+    for (late, m) in [("&late=1", "git.hunk"), ("&late=1", "thread.restore"), ("", "git.hunk")] { for view in [true, false] {
+        let (mut ws, _) = connect_async(format!("ws://127.0.0.1:{port}/ws?view=1&mobile=1&enc=cbor{late}&token=tok")).await.unwrap();
+        let mut frames = Vec::<Value>::new(); let quiet;
+        macro_rules! until { ($f:expr) => { loop {
+            let f = tokio::time::timeout(Duration::from_secs(20), ws.next()).await.expect("silent").unwrap().unwrap(); let Message::Binary(b) = f else { continue };
+            let v = cbor::decode(&b).unwrap(); let done = $f(&v); frames.push(v); if done { break }
+        } } }
+        if view {
+            until!(|v: &Value| v["t"] == "view"); let g = frames.last().unwrap().clone(); let first = (1u64 << 47) + 1; // (a view's requests are numbered above the others')
+            let p = json!({"version":1,"hub":"http://x","generation":g["generation"],"epoch":g["epoch"],"requestRevision":1,"target":{"kind":"recent","id":""},"viewId":"v1","session":{}});
+            ws.send(Message::Binary(cbor::encode(&json!({"id":first,"m":"view.open","p":p})).into())).await.unwrap(); until!(|v: &Value| v["id"] == first); assert_eq!(frames.last().unwrap()["ok"], true, "{frames:?}");
+        }
+        quiet = reach::tests::silence(&d); frames.clear();
+        ws.send(Message::Binary(cbor::encode(&json!({"id":7,"m":m,"p":{"thread":"t1"}})).into())).await.unwrap(); until!(|v: &Value| v["t"] == "reply" && v["id"] == 7);
+        assert_eq!(frames.last().unwrap()["code"], reach::CODE); let waits: Vec<&Value> = frames.iter().filter(|v| v["t"] == "folder.waits").collect();
+        if view {
+            assert_eq!(waits.first().map(|v| (v["id"].clone(), v["m"].clone(), v["thread"].clone(), v["on"].clone())), Some((json!(7), json!(m), json!("t1"), json!(true))), "{m}{late}: {frames:?}");
+            if waits.len() < 2 { until!(|v: &Value| v["t"] == "folder.waits"); }
+            assert_eq!(frames.iter().filter(|v| v["t"] == "folder.waits").map(|v| v["on"] == true).collect::<Vec<_>>(), [true, false]);
+        } else { assert!(waits.is_empty(), "{frames:?}") }
+        drop(quiet); while reach::ask(&d).await.is_err() { tokio::time::sleep(Duration::from_millis(5)).await }
+    } }
 }

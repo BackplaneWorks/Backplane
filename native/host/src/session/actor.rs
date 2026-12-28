@@ -26,8 +26,11 @@ fn render_scratch(key: &str) -> bool { key.starts_with("@more.") || key == "@pil
 /// The info keys Actor.seed.view gives a thread the actor has shown no viewer for (Actor.seed.key).
 const VIEW_INFO: [&str; 5] = ["view.design:", "view.kind:", "view.path:", "view.sheet:", "view.tree:"];
 
+/// A layout a page may bring back: one the hub could have written itself (its invariants hold, no more tiles than it allows).
+fn whole_layout(t: &str) -> bool { use crate::present::layout::{Layout, MAX_TILES}; serde_json::from_str::<Layout>(t).is_ok_and(|l| (1..=MAX_TILES).contains(&l.tiles().len())) }
+
 #[derive(Default)]
-pub struct ViewActor { watch_order: u64, watched: Option<(String, Value, Value)>, view: String, target: Option<Value>, sel: Option<String>, keys: BTreeSet<String>, away: BTreeMap<String, String>, page: Option<(String, Value, u64)>, local: Option<(String, Value, Value)>, held_drafts: Map<String, Value>, held_info: Map<String, Value>, rid: u64, panel: bool, hub_view: bool, reads: Vec<(Option<(String, Value)>, Value)>, bot: Option<(String, String)>,
+pub struct ViewActor { watch_order: u64, watched: Option<(String, Value, Value)>, view: String, target: Option<Value>, sel: Option<String>, away: BTreeMap<String, String>, page: Option<(String, Value, u64)>, local: Option<(String, Value, Value)>, held_drafts: Map<String, Value>, held_info: Map<String, Value>, rid: u64, panel: bool, hub_view: bool, reads: Vec<(Option<(String, Value)>, Value)>, bot: Option<(String, String)>,
     /// ids of the requests this view's commands told the client to send (`cmds` of type send), and of those the hub has since answered
     sent: BTreeSet<u64>, replied: BTreeSet<u64>, late: BTreeSet<u64> }
 
@@ -122,9 +125,16 @@ impl ViewActor {
             for (k, v) in seed_info(ci) { i.insert(k, v); }
             // the viewer the person had open (#1225): a new connection (a reconnect to the same hub) is a fresh actor, and without the record
             // of what was on show its first picture says no viewer is open, which closes it. The page's own record is taken, bounded.
-            if thread_ok { for (k, n) in [(format!("@view:{th}"), 32), (format!("@view.file:{th}"), 4096), (format!("@files.dir:{th}"), 4096), (format!("@mech.part:{th}"), 4096), ("@view.at".to_string(), 4096)] {
+            if thread_ok { for (k, n) in [(format!("@view:{th}"), 32), (format!("@view.file:{th}"), 4096), (format!("@files.dir:{th}"), 4096), (format!("@mech.part:{th}"), 4096), ("@view.at".to_string(), 4096),
+                // the tiles, with what the focused one shows (its board, sheet or Gerber set), and that the project's remembered layout had its turn in this window
+                (format!("@view.board:{th}"), 4096), (format!("@view.sheet:{th}"), 4096), (format!("@view.gerbers:{th}"), 32), (format!("@view.mem:{th}"), 32)] {
                 if let Some(t) = cd.get(&k).and_then(|v| within(v, n)).filter(|t| !t.is_empty()) { d.insert(k, json!(t)); }
-            } }
+            }
+                let k = format!("@view.layout:{th}");
+                if let Some(t) = cd.get(&k).and_then(|v| within(v, 65536)).filter(|t| whole_layout(t)) { d.insert(k, json!(t)); }
+            }
+            // the Settings page that is open, with what was typed in it: without them the window's page came back empty under its title
+            for (k, v) in crate::present::settings::kept_after_reconnect(&req["session"]) { d.insert(k, v); }
             drafts = d; info = i;
         } else {
             let mut d = self.held_drafts.clone();
@@ -255,11 +265,12 @@ impl ViewActor {
         // Actor.away.input: a request without the mark leaves it as it was; the marks are kept per thread (Actor.scope.keep keeps @away.*).
         if !th.is_empty() && !th.starts_with('@') { if let Some(a) = req["away"].as_str().filter(|a| a.len() <= 128) { self.away.insert(th.clone(), a.to_string()); } }
         for (t, a) in &self.away { drafts.insert(format!("@away.{t}"), json!(a)); }
+        let had_key = |k: &str| self.held_drafts.contains_key(k) || self.held_info.contains_key(k);
         if !first {
             // Actor.scope.drafts: another view or target forgets what was asked for the last
-            if moved { drafts.retain(|k, _| scope_kept(k) || !self.keys.contains(k) && !rebuilt(k)); }
+            if moved { drafts.retain(|k, _| scope_kept(k) || !had_key(k) && !rebuilt(k)); }
             // A changed selection ran Ui.reselect in the actor itself, which sets them; otherwise they are only on the rebuilt Ui.
-            if !reselected { drafts.retain(|k, v| !(rebuilt(k) && v.as_str() == Some("") && (moved || !self.keys.contains(k)))); }
+            if !reselected { drafts.retain(|k, v| !(rebuilt(k) && v.as_str() == Some("") && (moved || !had_key(k)))); }
         }
         // Actor.bound.input, Session.input and Actor.selector always give these.
         let bound = req["session"]["drafts"]["@draft.bound"].as_str().filter(|b| b.len() <= 128).unwrap_or("");
@@ -274,11 +285,10 @@ impl ViewActor {
         let had_info = session.contains_key("info");
         let mut info = match session.remove("info") { Some(Value::Object(m)) => m, _ => Map::new() };
         // Actor.refresh: a thread (or none) this actor has shown no viewer for takes the page's record, "" when it has none.
-        if !first && !self.keys.contains(&format!("view.kind:{th}")) {
+        if !first && !had_key(&format!("view.kind:{th}")) {
             for k in ["@sch:", "@split.sheet:"] { drafts.entry(format!("{k}{th}")).or_insert_with(|| json!("")); }
             for k in VIEW_INFO { info.entry(format!("{k}{th}")).or_insert_with(|| json!("")); }
         }
-        self.keys = drafts.keys().cloned().chain(info.keys().cloned()).collect();
         self.held_drafts = drafts.clone();
         self.hub_view = info.get("local.hub.view").and_then(Value::as_str) == Some("1");
         self.held_info = info.clone();
@@ -455,6 +465,20 @@ mod tests {
     fn keys(v: &Value) -> Vec<String> { let mut k: Vec<String> = v["drafts"].as_object().unwrap().keys().cloned().collect(); k.sort(); k }
     fn has(v: &Value, k: &str) -> bool { keys(v).contains(&k.to_string()) }
 
+    /// A new connection takes the open Settings page and what was typed in it, never a box that can hold a secret (the hub that answers can be another one).
+    #[test] fn a_reconnect_keeps_the_open_settings_page_and_its_boxes() {
+        let taken = |open: bool, page: &str, more: Value| {
+            let mut d = more; d["@settings.page"] = json!(page);
+            ViewActor::default().input("v1", &json!({"target": {"kind": "recent", "id": ""}, "session": {"open": {"settings": open}, "drafts": d}}))["drafts"].clone()
+        };
+        let typed = json!({"@f.vphrase": "over now", "@f.qfrom": "", "@f.whurl": "https://x/hook", "@f.whsec": "s", "@f.mcode": "1", "@f.fcode": "1", "@f.aoncode": "1", "@f.mpaste": "{}", "@f.mcmd": "x --token s",
+            "@f.menv": "KEY=s", "@f.murl": "https://x?key=s", "@f.mhdr": "Authorization: s", "@f.mgarg": "s", "@f.mclientid": "s", "@f.skgit": "https://s@x/r", "@f.kval": "s", "@f.rtext": "a".repeat(4097), "@key.err": "no"});
+        let d = taken(true, "voice", typed.clone());
+        assert_eq!((d["@settings.page"].as_str(), d["@f.vphrase"].as_str(), d["@f.qfrom"].as_str()), (Some("voice"), Some("over now"), Some("")));
+        for k in typed.as_object().unwrap().keys().filter(|k| !["@f.vphrase", "@f.qfrom"].contains(&k.as_str())) { assert!(d.get(k).is_none(), "{k} is not taken"); }
+        assert_eq!(taken(true, "cad", json!({}))["@settings.page"], "editors", "a page's old name");
+        for d in [taken(true, "nosuch", typed.clone()), taken(true, "", typed.clone()), taken(false, "voice", typed)] { assert!(d.get("@settings.page").is_none() && d.get("@f.vphrase").is_none(), "{d}"); }
+    }
     /// #1225: a new connection to the same hub (a fresh actor) takes the viewer record the page sends, so its first picture keeps the viewer open.
     #[test] fn a_reconnect_keeps_the_open_viewer_in_its_first_session() {
         let r = json!({"target": {"kind": "thread", "id": "t1"}, "session": {"drafts": {"@view:t1": "board", "@view.at": "0|/p|", "@view.file:t1": "a.kicad_pcb", "@view:t2": "board"}}});
@@ -462,6 +486,21 @@ mod tests {
         assert_eq!((s["drafts"]["@view:t1"].as_str(), s["drafts"]["@view.at"].as_str(), s["drafts"]["@view.file:t1"].as_str()), (Some("board"), Some("0|/p|"), Some("a.kicad_pcb")));
         assert!(!has(&s, "@view:t2"), "another thread's record is not taken");
         let none = ViewActor::default().input("v1", &req("thread", "t1")); assert!(!has(&none, "@view:t1"));
+    }
+
+    /// A new connection keeps the window's own tiles, not only the page of the focused one; a layout the hub could not have written is not taken.
+    #[test] fn a_reconnect_keeps_the_tiles_in_its_first_session() {
+        let tile = |i: usize| json!({"type": "tile", "id": format!("t{i}"), "kind": "files", "source": ""});
+        let tiles = |n: usize| { let root = (2..=n).fold(tile(1), |a, i| json!({"type": "split", "id": format!("s{i}"), "axis": "row", "ratio": 0.5, "a": a, "b": tile(i)})); json!({"version": 1, "root": root, "focus": "t1"}).to_string() };
+        let taken = |l: &str| { let r = json!({"target": {"kind": "thread", "id": "t1"}, "session": {"drafts": {"@view:t1": "board", "@view.layout:t1": l, "@view.board:t1": "b.kicad_pcb", "@view.sheet:t1": "s.kicad_sch", "@view.gerbers:t1": "1", "@view.mem:t1": "1", "@view.layout:t2": l}}}); ViewActor::default().input("v1", &r)["drafts"].clone() };
+        let two = tiles(2); let d = taken(&two);
+        assert_eq!(d["@view.layout:t1"], json!(two));
+        assert_eq!((d["@view.board:t1"].as_str(), d["@view.sheet:t1"].as_str(), d["@view.gerbers:t1"].as_str(), d["@view.mem:t1"].as_str()), (Some("b.kicad_pcb"), Some("s.kicad_sch"), Some("1"), Some("1")));
+        assert!(d.get("@view.layout:t2").is_none(), "another thread's record is not taken");
+        assert!(taken(&tiles(crate::present::layout::MAX_TILES)).get("@view.layout:t1").is_some());
+        for bad in [tiles(crate::present::layout::MAX_TILES + 1), "{}".into(), "not json".into(), two.replace("\"focus\":\"t1\"", "\"focus\":\"t9\""), two.replacen("\"source\":\"\"", "\"source\":\"../x\"", 1), format!("{two}{}", " ".repeat(65536))] {
+            let d = taken(&bad); assert!(d.get("@view.layout:t1").is_none(), "{bad:.80}"); assert_eq!(d["@view:t1"], "board", "one page is left");
+        }
     }
 
     #[test] fn the_policys_local_memory_stays_with_the_view_and_never_reaches_the_client() {

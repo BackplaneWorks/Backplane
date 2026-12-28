@@ -12,6 +12,100 @@ async fn setup(name: &str) -> (Arc<Hub>, Arc<Driver>, PathBuf, crate::plat::tmp:
     let (hub, d) = hub_with_helper(name).await; let log = d.join("standin.log"); (hub.clone(), get(&hub).unwrap(), log, d)
 }
 
+#[test] fn a_typed_address_may_hold_a_colon_after_its_host() {
+    for (typed, url) in [
+        ("example.com", "https://example.com"),
+        ("en.wikipedia.org/wiki/Special:Search", "https://en.wikipedia.org/wiki/Special:Search"),
+        ("example.com/a?t=12:30", "https://example.com/a?t=12:30"),
+        ("example.com?next=http://x.org", "https://example.com?next=http://x.org"),
+        ("example.com#a:b", "https://example.com#a:b"),
+        ("example.com:8080/x", "http://example.com:8080/x"),
+        ("example.com:8080?x=1", "http://example.com:8080?x=1"),
+        ("localhost:3000/a:b", "http://localhost:3000/a:b"),
+        ("localhost?a=b", "http://localhost?a=b"),
+        ("app.localhost#section:1", "http://app.localhost#section:1"),
+        ("127.0.0.1/a:b", "http://127.0.0.1/a:b"),
+        ("127.example.com", "https://127.example.com"),
+        ("0.0.0.0:3000/a:b", "http://0.0.0.0:3000/a:b"),
+        ("[::1]:3000/x", "http://[::1]:3000/x"),
+        ("[::1]/a:b", "http://[::1]/a:b"),
+        ("[2001:db8::1]/a:b", "https://[2001:db8::1]/a:b"),
+        ("[2001:db8::1]:8080/a:b", "http://[2001:db8::1]:8080/a:b"),
+        ("https://example.com/a:b", "https://example.com/a:b"),
+        ("http://user:pass@example.com:8080/a", "http://user:pass@example.com:8080/a"),
+        ("http://[::1]:3000/a:b", "http://[::1]:3000/a:b"),
+        ("  https://example.com/a:b\n", "https://example.com/a:b"),
+        ("about:blank", "about:blank"),
+        ("ABOUT:BLANK", "about:blank"),
+        ("about:credits", "about:credits"),
+    ] { assert_eq!(cef_url(typed), url, "{typed}"); }
+    for s in [
+        "",
+        "   ",
+        "two words",
+        "example.com\t/a",
+        "example.com\n/a",
+        "http://example.com\nfoo",
+        "http://example.com foo",
+        "java\tscript:alert(1)",
+        "javascript:alert(1)",
+        "javascript:alert(1)//x",
+        "javascript:1:alert(1)",
+        "file:///etc/passwd",
+        "data:text/html,x",
+        "mailto:a@b.c",
+        "ftp://example.com",
+        "chrome://settings",
+        "http://",
+        "https://",
+        "http:///etc/passwd",
+        "https://\\evil.com",
+        "http://user@",
+        "http://:80",
+        "http://example.com:99999/x",
+        "http://example.com:abc/x",
+        "http://example.com:0/x",
+        "http://[::1]evil.com",
+        "http://[not-an-ip]/x",
+        "http://a@b@evil.com",
+        "https://.localhost",
+        "//evil.com",
+        "\\\\evil.com",
+        "/etc/passwd",
+        "?a=b",
+        "#a:b",
+        "example.com\\foo",
+        "localhost\\evil.com",
+        "user:pass@example.com",
+        "user@example.com",
+        "localhost:pass@evil.com",
+        "127.0.0.1@evil.com",
+        "[::1]:pass@evil.com",
+        ":8080/x",
+        "example.com:x/1",
+        "example.com:/1",
+        "example.com:0/1",
+        "example.com:65536/1",
+        "example.com:80:90",
+        "localhost:abc",
+        "[::1]evil.com",
+        "[::1]:abc",
+        "[not-an-ip]:80",
+        ".localhost",
+    ] { assert_eq!(cef_url(s), "", "{s:?}"); }
+}
+
+#[tokio::test] async fn person_navigate_input_normalizes_and_blocks_unsafe_schemes() {
+    let (hub, _d, log, _tmp) = setup("nav-safe").await;
+    assert_eq!(rpc(&hub, "bots.browser", json!({"bot":"b1","op":"takeover"})).await["ok"], true);
+    assert_eq!(rpc(&hub, "bots.browser", json!({"bot":"b1","op":"navigate","url":"file:///etc/passwd"})).await["ok"], true);
+    assert_eq!(rpc(&hub, "bots.browser", json!({"bot":"b1","op":"navigate","url":"javascript:alert(1)"})).await["ok"], true);
+    assert_eq!(rpc(&hub, "bots.browser", json!({"bot":"b1","op":"navigate","url":"en.wikipedia.org/wiki/Special:Search"})).await["ok"], true);
+    assert!(wait(10, || sent(&log).iter().any(|r| r["op"] == "navigate")).await);
+    let navs: Vec<String> = sent(&log).iter().filter(|r| r["op"] == "navigate").filter_map(|r| r["url"].as_str().map(str::to_string)).collect();
+    assert_eq!(navs, vec!["https://en.wikipedia.org/wiki/Special:Search"]);
+}
+
 #[tokio::test] async fn the_persons_input_is_scaled_and_refused_while_the_bot_drives() {
     let (hub, d, log, _tmp) = setup("input").await;
     let r = rpc(&hub, "bots.browser", json!({"bot":"b1","op":"click","x":500,"y":500})).await; assert_eq!(r["ok"], false, "{r}");

@@ -269,10 +269,11 @@ export function parsePickerResponse(raw: unknown, fallbackFavKeys: string[] = []
       models = modelChoicesRaw.map((m) => {
         const value = asStr(m.value);
         const rawLabel = asStr(m.label);
+        const rawNote = asStr(m.note);
         return {
           value,
           label: value === "" ? "default" : value,
-          note: rawLabel && rawLabel !== value ? rawLabel : "",
+          note: rawNote || (rawLabel && rawLabel !== value && !(value === "" && rawLabel === "default") ? rawLabel : ""),
           on: m.on === true,
           ok: m.ok !== false && ok,
           why: asStr(m.why) || why,
@@ -366,25 +367,97 @@ export function applyFavoriteKeysToSnapshot(snap: PickerSnapshot, keys: string[]
   };
 }
 
+/** Normalize short hyphenated version numbers (`5-6`, `4-5-1`) to dotted form (`5.6`, `4.5.1`) without touching dates (`-20251001`, `2025-08-07`). */
+export function normalizeVersions(s: string): string {
+  const low = s.toLowerCase();
+  let out = "";
+  let i = 0;
+  while (i < low.length) {
+    const ch = low[i];
+    if (ch === "-" && i > 0 && i + 1 < low.length && isAsciiDigit(low.charCodeAt(i - 1)) && isAsciiDigit(low.charCodeAt(i + 1))) {
+      let l = i;
+      while (l > 0 && isAsciiDigit(low.charCodeAt(l - 1))) l--;
+      let r = i + 1;
+      while (r < low.length && isAsciiDigit(low.charCodeAt(r))) r++;
+      const llen = i - l;
+      const rlen = r - (i + 1);
+      let afterYear = false;
+      if (l >= 2 && low[l - 1] === "-") {
+        let y = l - 1;
+        while (y > 0 && isAsciiDigit(low.charCodeAt(y - 1))) y--;
+        afterYear = l - 1 - y >= 4;
+      }
+      if (llen >= 1 && llen <= 3 && rlen >= 1 && rlen <= 3 && !afterYear) {
+        out += ".";
+        i++;
+        continue;
+      }
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+function isAsciiDigit(code: number): boolean {
+  return code >= 48 && code <= 57;
+}
+
+function containsModelWord(hay: string, w: string): boolean {
+  if (!w.includes(".")) return hay.includes(w);
+  const lb = isAsciiDigit(w.charCodeAt(0));
+  const rb = isAsciiDigit(w.charCodeAt(w.length - 1));
+  let from = 0;
+  while (from <= hay.length - w.length) {
+    const start = hay.indexOf(w, from);
+    if (start < 0) return false;
+    const end = start + w.length;
+    const okL = !lb || start === 0 || !isAsciiDigit(hay.charCodeAt(start - 1));
+    const okR = !rb || end === hay.length || !isAsciiDigit(hay.charCodeAt(end));
+    if (okL && okR) return true;
+    from = start + 1;
+  }
+  return false;
+}
+
+/** Visible chip label for compact model buttons (e.g. swarm add): surfaces `"Opus 5.6"` / `"Claude Opus 5.6"` from `"Opus 5.6 · claude-opus-5-6"` when `label` is a bare family alias, preserving `[1m]`-style window tags when absent from the display name. */
+export function compactModelLabel(value: string, label: string, note: string): string {
+  if (!value || label === "default") return label || "default";
+  const head = (note.split(" · ")[0] ?? "").trim();
+  const base = label.split("[")[0].toLowerCase();
+  const headLow = head.toLowerCase();
+  const cmp = headLow.startsWith("claude ") ? headLow.slice(7) : headLow;
+  if (base && cmp.startsWith(`${base} `)) {
+    const src = value.includes("[") ? value : label;
+    const br = src.indexOf("[");
+    if (br >= 0) {
+      const tag = src.slice(br).replace(/^\[+|\]+$/g, "").toUpperCase();
+      if (tag && !headLow.includes(tag.toLowerCase())) {
+        return `${head} (${tag})`;
+      }
+    }
+    return head;
+  }
+  return label;
+}
+
+export function matchesModelQuery(query: string, hay: string): boolean {
+  const words = normalizeVersions(query).trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return true;
+  const norm = normalizeVersions(hay);
+  return words.every((w) => containsModelWord(norm, w));
+}
+
 export function buildPickerViewModel(snap: PickerSnapshot, query: string): PickerViewModel {
-  const words = query
-    .trim()
-    .toLowerCase()
-    .split(/\s+/)
-    .filter(Boolean);
-  const matches = (hay: string) => {
-    if (words.length === 0) return true;
-    const low = hay.toLowerCase();
-    return words.every((w) => low.includes(w));
-  };
+  const hasQuery = query.trim().length > 0;
 
   const favSet = new Set(snap.favoriteKeys);
-  const favorites = snap.favorites.filter((f) => matches(`${f.provider} ${f.model} ${f.label} ${f.note}`));
+  const favorites = snap.favorites.filter((f) => matchesModelQuery(query, `${f.provider} ${f.model} ${f.label} ${f.note}`));
 
   const groups: PickerViewModelGroup[] = [];
   for (const g of snap.providers) {
     const models: PickerViewModelRow[] = g.models
-      .filter((m) => matches(`${g.provider} ${g.label} ${m.value} ${m.label} ${m.note}`))
+      .filter((m) => matchesModelQuery(query, `${g.provider} ${g.label} ${m.value} ${m.label} ${m.note}`))
       .map((m) => {
         const key = m.value ? normalizeFavKey(g.provider, m.value) : "";
         return {
@@ -394,7 +467,7 @@ export function buildPickerViewModel(snap: PickerSnapshot, query: string): Picke
           starred: Boolean(key && favSet.has(key)),
         };
       });
-    if (models.length > 0 || (words.length === 0 && !g.ok && g.why)) {
+    if (models.length > 0 || (!hasQuery && !g.ok && g.why)) {
       groups.push({
         provider: g.provider,
         label: g.label,

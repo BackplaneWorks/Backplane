@@ -28,6 +28,9 @@ pub(crate) struct Scene {
     pub(crate) shadows: Vec<Shadow>,
     pub(crate) quads: Vec<Quad>,
     pub(crate) paths: Vec<Path<ScaledPixels>>,
+    /// Backplane (PATCH.md): vertices of paths that are not drawn yet but will be, to be on the GPU by then.
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    pub(crate) ahead: Vec<std::sync::Arc<Vec<PathVertex<Pixels>>>>,
     pub(crate) underlines: Vec<Underline>,
     pub(crate) monochrome_sprites: Vec<MonochromeSprite>,
     pub(crate) polychrome_sprites: Vec<PolychromeSprite>,
@@ -40,6 +43,8 @@ impl Scene {
         self.primitive_bounds.clear();
         self.layer_stack.clear();
         self.paths.clear();
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        self.ahead.clear();
         self.shadows.clear();
         self.quads.clear();
         self.underlines.clear();
@@ -122,12 +127,36 @@ impl Scene {
         if clipped_bounds.is_empty() {
             return;
         }
-        let order = self
-            .layer_stack
-            .last()
-            .copied()
-            .unwrap_or_else(|| self.primitive_bounds.insert(clipped_bounds));
-        path.order = order;
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        {
+            path.order = self
+                .layer_stack
+                .last()
+                .copied()
+                .unwrap_or_else(|| self.primitive_bounds.insert(clipped_bounds));
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        {
+            // A contiguous run of paths can share one bounds-tree entry
+            // covering the clip. No other primitive intervenes, and the
+            // stable sort in finish() preserves their painter order.
+            path.shared_order = false;
+            path.order = if let Some(&layer) = self.layer_stack.last() {
+                layer
+            } else if let Some(previous) = self.paths.last().filter(|previous| {
+                matches!(self.paint_operations.last(), Some(PaintOperation::Path(_)))
+                    && previous.content_mask.bounds == path.content_mask.bounds
+            }) {
+                path.shared_order = true;
+                if previous.shared_order {
+                    previous.order
+                } else {
+                    self.primitive_bounds.insert(path.content_mask.bounds)
+                }
+            } else {
+                self.primitive_bounds.insert(clipped_bounds)
+            };
+        }
         path.id = PathId(self.paths.len());
         self.paint_operations.push(PaintOperation::Path(path.id));
         self.paths.push(path);
@@ -705,6 +734,14 @@ pub struct Path<P: Clone + Debug + Default + PartialEq> {
     pub(crate) order: DrawOrder,
     pub(crate) bounds: Bounds<P>,
     pub(crate) content_mask: ContentMask<P>,
+    // The renderer applies this projection in the vertex shader. The scaled path has physical bounds, but shares logical vertices.
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    pub(crate) vertices: std::sync::Arc<Vec<PathVertex<Pixels>>>,
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    pub(crate) projection: (Point<Pixels>, f32),
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    pub(crate) shared_order: bool,
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     pub(crate) vertices: Vec<PathVertex<P>>,
     pub(crate) color: Background,
     start: Point<P>,
@@ -718,7 +755,11 @@ impl Path<Pixels> {
         Self {
             id: PathId(0),
             order: DrawOrder::default(),
-            vertices: Vec::new(),
+            vertices: Default::default(),
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            shared_order: false,
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            projection: (Point::default(), 1.),
             start,
             current: start,
             bounds: Bounds {
@@ -738,6 +779,13 @@ impl Path<Pixels> {
             order: self.order,
             bounds: self.bounds.scale(factor),
             content_mask: self.content_mask.scale(factor),
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            vertices: self.vertices.clone(),
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            shared_order: false,
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            projection: (Point::default(), factor),
+            #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
             vertices: self
                 .vertices
                 .iter()
@@ -762,6 +810,13 @@ impl Path<Pixels> {
             }
             .scale(factor),
             content_mask: self.content_mask.scale(factor),
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            vertices: self.vertices.clone(),
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            shared_order: false,
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            projection: (offset, factor),
+            #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
             vertices: self
                 .vertices
                 .iter()
@@ -814,6 +869,35 @@ impl Path<Pixels> {
         self.current = to;
     }
 
+    /// Backplane (PATCH.md): the triangles of `other` behind this path's own.
+    pub fn append(&mut self, other: &Path<Pixels>) {
+        if other.vertices.is_empty() {
+            return;
+        }
+        self.bounds = self.bounds.union(&other.bounds);
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        let vertices = std::sync::Arc::make_mut(&mut self.vertices);
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        let vertices = &mut self.vertices;
+        vertices.extend(other.vertices.iter().cloned());
+    }
+
+    /// Backplane (PATCH.md): widens the box this path is clipped to. A pixel whose centre is outside is dropped, so the
+    /// tight box cuts the soft edge off a shape that ends between two pixel centres.
+    pub fn outset(&mut self, by: Pixels) {
+        self.bounds = self.bounds.dilate(by);
+    }
+
+    /// The vertices of this path, three to a triangle.
+    pub fn vertex_count(&self) -> usize {
+        self.vertices.len()
+    }
+
+    /// What this path takes up.
+    pub fn bounds(&self) -> Bounds<Pixels> {
+        self.bounds
+    }
+
     /// Push a triangle to the Path.
     pub fn push_triangle(
         &mut self,
@@ -835,19 +919,26 @@ impl Path<Pixels> {
                 size: Default::default(),
             });
 
-        self.vertices.push(PathVertex {
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        let vertices = std::sync::Arc::make_mut(&mut self.vertices);
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        let vertices = &mut self.vertices;
+        vertices.push(PathVertex {
             xy_position: xy.0,
             st_position: st.0,
+            #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
             content_mask: Default::default(),
         });
-        self.vertices.push(PathVertex {
+        vertices.push(PathVertex {
             xy_position: xy.1,
             st_position: st.1,
+            #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
             content_mask: Default::default(),
         });
-        self.vertices.push(PathVertex {
+        vertices.push(PathVertex {
             xy_position: xy.2,
             st_position: st.2,
+            #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
             content_mask: Default::default(),
         });
     }
@@ -874,9 +965,11 @@ impl From<Path<ScaledPixels>> for Primitive {
 pub(crate) struct PathVertex<P: Clone + Debug + Default + PartialEq> {
     pub(crate) xy_position: Point<P>,
     pub(crate) st_position: Point<f32>,
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     pub(crate) content_mask: ContentMask<P>,
 }
 
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 impl PathVertex<Pixels> {
     pub fn scale(&self, factor: f32) -> PathVertex<ScaledPixels> {
         PathVertex {

@@ -1,3 +1,4 @@
+import { pathIcon } from "./dom";
 import { editorButton } from "./editor";
 // Safe, zero-dependency Markdown -> DOM renderer (never assigns untrusted innerHTML).
 // Supports fenced code blocks (with copy button), headings (h1-h6), hr, tables,
@@ -61,26 +62,10 @@ function makeRunButton(cmd: string, opts: RenderMarkdownOptions | undefined, wor
   return btn;
 }
 
-const SVG_NS = "http://www.w3.org/2000/svg";
 const COPY_PATHS = ["M9 9h11v11H9z", "M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"];
 const CHECK_PATHS = ["M20 6L9 17l-5-5"];
 
-function makeTinySvg(paths: string[]): SVGSVGElement {
-  const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("width", "11");
-  svg.setAttribute("height", "11");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "2");
-  svg.setAttribute("aria-hidden", "true");
-  for (const d of paths) {
-    const p = document.createElementNS(SVG_NS, "path");
-    p.setAttribute("d", d);
-    svg.appendChild(p);
-  }
-  return svg;
-}
+const makeTinySvg = (paths: string[]) => pathIcon(paths, 11, 2);
 
 export function exactCopyText(text: string): string {
   return text.replace(/[\r\n]+$/, "");
@@ -805,11 +790,9 @@ function parseList(lines: string[], start: number, minIndent: number, opts?: Ren
 
 export function renderMarkdown(
   src: string,
-  depthOrOpts?: number | RenderMarkdownOptions,
-  depthArg = 0,
+  opts?: RenderMarkdownOptions,
+  depth = 0,
 ): DocumentFragment {
-  const opts = typeof depthOrOpts === "object" && depthOrOpts !== null ? depthOrOpts : undefined;
-  const depth = typeof depthOrOpts === "number" ? depthOrOpts : depthArg;
   const frag = document.createDocumentFragment();
   const lines = src.replace(/\r\n/g, "\n").split("\n");
   let i = 0;

@@ -44,7 +44,7 @@ private sealed class Par {
     class I(val inter: Int) : Par()
     class C(val pv: Int, val ps: ArrayList<Int>, val cur: Int, val inter: Int) : Par()
     class O(val acc: java.io.ByteArrayOutputStream, val esc: Boolean) : Par()
-    class S(val esc: Boolean) : Par()
+    class S(val esc: Boolean, val pm: Boolean) : Par()
 }
 
 private fun clampc(n: Int) = n.coerceIn(1, VT_MAX_COLS)
@@ -273,7 +273,14 @@ class Vt(cols: Int, rows: Int) {
                     else -> { if (p.acc.size() < OSC_MAX) p.acc.write(b); par = Par.O(p.acc, false) }
                 }
             }
-            is Par.S -> if ((p.esc && b == '\\'.code) || b == 24 || b == 26) {} else if (b == 27) par = Par.S(true) else par = Par.S(false)
+            // DCS, SOS, APC and PM: nothing of them is drawn, up to `ESC \`. A PM (`ESC ^`) is mostly none: output cut right after an ESC, then the tty's own echo of
+            // Ctrl-C (`^C`), would hide the prompt. So a PM ends at a line break or another escape sequence too, which then do their work (vt.rs has the same rule).
+            is Par.S -> when {
+                (p.esc && b == '\\'.code) || b == 24 || b == 26 -> {}
+                p.esc && p.pm -> afterEsc(b)
+                p.pm && (b == 13 || b == 10) -> ctl(b)
+                else -> par = Par.S(b == 27, p.pm)
+            }
         }
     }
     private fun c0(b: Int, stay: Par) { when (b) { 27 -> par = Par.E; 24, 26 -> {}; else -> { par = stay; ctl(b) } } }
@@ -295,7 +302,7 @@ class Vt(cols: Int, rows: Int) {
             in 0x20..0x2f -> par = Par.I(b)
             '['.code -> par = Par.C(0, ArrayList(), 0, 0)
             ']'.code -> par = Par.O(java.io.ByteArrayOutputStream(), false)
-            'P'.code, 'X'.code, '^'.code, '_'.code -> par = Par.S(false)
+            'P'.code, 'X'.code, '^'.code, '_'.code -> par = Par.S(false, b == '^'.code)
             in 0x30..0x7e -> esc(0, b)
         }
     }

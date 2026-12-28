@@ -134,9 +134,7 @@ fn reason(rs: &mut Vec<String>, name: &str, fs: &[Finding], source: &str, level:
     if n > 0 { rs.push(format!("{name}: {}", if level == "warning" { format!("{n} errors or warnings") } else { plural(n, "error") })) }
 }
 fn reasons(fs: &[Finding], g: &Gate) -> Vec<String> { let mut r = vec![]; reason(&mut r, "ERC", fs, "erc", &g.erc); reason(&mut r, "DRC", fs, "drc", &g.drc); r }
-/// Checks.gate: "" when the findings pass, else why not; exclusions and notes never block, "off" turns a source off
-pub fn gate(fs: &[Finding], g: &Gate) -> String { reasons(fs, g).join("; ") }
-/// Checks.gate.all: findings, unticked boxes when the config says so, failed custom checks
+/// Checks.gate.all: findings (exclusions and notes never block, "off" turns a source off), unticked boxes when the config says so, failed custom checks
 pub fn gate_all(fs: &[Finding], tasks: &[Task], runs: &[Run], g: &Gate) -> String {
     let mut r = reasons(fs, g);
     let n = if g.checklist { open(tasks) } else { 0 };
@@ -196,9 +194,9 @@ mod tests {
         assert_eq!(erc("{oops").len(), 0); assert_eq!(drc("{}").len(), 0);
         let both: Vec<Finding> = fs.iter().chain(ds.iter()).cloned().collect();
         assert_eq!(line(&both), "ERC 1 error, 1 warning; DRC 2 errors, 1 warning, 1 excluded"); assert_eq!(line(&[]), "No findings");
-        assert_eq!(gate(&both, &gate_default()), "ERC: 1 error; DRC: 2 errors");
-        assert_eq!(gate(&both, &Gate { erc: "warning".into(), drc: "warning".into(), checklist: false }), "ERC: 2 errors or warnings; DRC: 3 errors or warnings");
-        assert_eq!(gate(&both, &Gate { erc: "off".into(), drc: "off".into(), checklist: false }), ""); assert_eq!(gate(&both, &Gate { erc: "error".into(), drc: "off".into(), checklist: false }), "ERC: 1 error");
+        assert_eq!(gate_all(&both, &[], &[], &gate_default()), "ERC: 1 error; DRC: 2 errors");
+        assert_eq!(gate_all(&both, &[], &[], &Gate { erc: "warning".into(), drc: "warning".into(), checklist: false }), "ERC: 2 errors or warnings; DRC: 3 errors or warnings");
+        assert_eq!(gate_all(&both, &[], &[], &Gate { erc: "off".into(), drc: "off".into(), checklist: false }), ""); assert_eq!(gate_all(&both, &[], &[], &Gate { erc: "error".into(), drc: "off".into(), checklist: false }), "ERC: 1 error");
         assert!(report_valid("erc", erc_text()) && report_valid("drc", drc_text()) && !report_valid("x", "{}") && !report_valid("erc", "[") );
         assert!(!report_valid("drc", r#"{"violations":[{"severity":"fatal","type":"t","description":"d","items":[]}],"unconnected_items":[],"schematic_parity":[]}"#));
     }

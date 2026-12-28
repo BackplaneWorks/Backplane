@@ -721,4 +721,78 @@ class AndroidTest(unittest.TestCase):
                                 'input tap 110 470', 'input tap 110 40'])
         self.assertNotIn('input tap 110 330', taps)  # never tapped Home's UNREAD e2e thread 0
 
+    def test_streaming_waits_for_ime_and_cleans_unfocused_or_partial_draft(self):
+        draft = 'stream a long turn for the layout check'
+        partial = 'stream a turn for layout check'  # dropped words in the middle (non-contiguous subsequence)
+        idle = composer(1)
+        unfocused_full = composer(1, draft).replace('focused="true"', 'focused="false"')
+        unfocused_partial = composer(1, partial).replace('focused="true"', 'focused="false"')
+        focused_partial = composer(1, partial)
+        # 1) type waits for keyboard_up (dumpsys input_method) *between* tapping EditText and input text.
+        busy = composer(1, working=True)
+        status, errors, actions, _ = drive('streaming', idle, composer(1, draft), busy, busy, busy, busy, idle)
+        self.assertEqual((status, errors), (0, []))
+        field_tap_idx = actions.index('input tap 110 160')
+        type_idx = next(i for i, a in enumerate(actions) if a.startswith('input text'))
+        self.assertLess(field_tap_idx, type_idx)
+        self.assertTrue(any('mInputShown' in a for a in actions[field_tap_idx + 1:type_idx]))
+        # 2) If hide_keyboard left a partial draft (even with middle keystrokes dropped) unfocused,
+        #    streaming fails on this combo, but cleanup refocuses EditText (second tap on 110 160)
+        #    and clears both sides of the caret (KEYCODE_DEL + KEYCODE_FORWARD_DEL) so subsequent
+        #    font-scale runs do not inherit a stale draft.
+        status, errors, actions, _ = drive('streaming', idle, unfocused_partial, unfocused_partial, focused_partial, idle)
+        self.assertEqual((status, errors), (1, ['streaming']))
+        self.assertEqual(actions.count('input tap 110 160'), 2)  # initial EditText tap + cleanup refocus tap
+        del_cmds = [a for a in actions if 'KEYCODE_DEL' in a]
+        self.assertEqual(len(del_cmds), 1)
+        self.assertIn('KEYCODE_MOVE_END', del_cmds[0])
+        self.assertEqual(del_cmds[0].count('KEYCODE_DEL'), len(partial))
+        self.assertEqual(del_cmds[0].count('KEYCODE_FORWARD_DEL'), len(partial))
+        # 3) If hide_keyboard unfocused the full draft and Send was not tapped (e.g. composer not idle),
+        #    cleanup still refocuses the EditText and clears the full draft cleanly.
+        no_send_unfocused = unfocused_full.replace('Send', 'Gone')
+        status, errors, actions, _ = drive(
+            'streaming', idle, no_send_unfocused, unfocused_full, composer(1, draft), idle,
+        )
+        self.assertEqual((status, errors), (1, ['streaming']))
+        self.assertEqual(actions.count('input tap 110 160'), 2)
+        del_cmds = [a for a in actions if 'KEYCODE_DEL' in a]
+        self.assertEqual(len(del_cmds), 1)
+        self.assertEqual(del_cmds[0].count('KEYCODE_DEL'), len(draft))
+        self.assertEqual(del_cmds[0].count('KEYCODE_FORWARD_DEL'), len(draft))
+
+    def test_streaming_settle_rejects_torn_mid_scroll_dump_and_ignores_window_id_drift(self):
+        # A mid-scroll uiautomator dump during streaming can read item k before a LazyColumn append
+        # and item k+1 after the list shifts by one item height, reporting identical bounds twice.
+        # settle(True) must ignore status-bar/window-id drift and accept the next two agreeing
+        # app-window snapshots rather than failing on the transient torn dump.
+        draft = 'stream a long turn for the layout check'
+        idle = composer(1)
+        busy_a = composer(1, working=True)
+        busy_b = busy_a.replace('<window>', '<window id="99">')  # window id / status bar drift
+        self.assertNotEqual(busy_a, busy_b)
+        dup_item = node('1 tool call · Bash', 300) + node('Some words of an answer', 330)
+        torn = busy_a.replace('</hierarchy>', dup_item + dup_item + '</hierarchy>')
+        status, errors, _, _ = drive('streaming', idle, composer(1, draft), torn, busy_a, busy_b, busy_a, idle)
+        self.assertEqual((status, errors), (0, []))
+        # Even if all 8 settle tries differ (slow emulator racing 3 s appends) and the final dump
+        # is a transient torn dump, an overlap absent from the preceding dump is not reported.
+        changing = [busy_a.replace('</hierarchy>', node('msg %d' % i, 300 + i * 2) + '</hierarchy>') for i in range(7)]
+        status, errors, _, _ = drive('streaming', idle, composer(1, draft), *changing, torn, busy_a, idle)
+        self.assertEqual((status, errors), (0, []))
+        # A persistent real overlap (present in two agreeing dumps, or in both of the last two
+        # differing dumps when settle runs out of tries) still fails overlap.
+        status, errors, _, _ = drive('streaming', idle, composer(1, draft), torn, torn, busy_a, idle)
+        self.assertEqual(status, 1)
+        self.assertIn('1 tool call · Bash | 1 tool call · Bash', errors)
+        torn_prev = busy_a.replace('</hierarchy>', node('msg 6', 360) + dup_item + dup_item + '</hierarchy>')
+        status, errors, _, _ = drive('streaming', idle, composer(1, draft), *changing[:6], torn_prev, torn, busy_a, idle)
+        self.assertEqual(status, 1)
+        self.assertIn('1 tool call · Bash | 1 tool call · Bash', errors)
+        # Two app-less dumps (only system UI) do not falsely count as settled; settle keeps waiting
+        # until the app window returns and settles.
+        sys_only = '<displays><display id="0"><window bounds="[0,0][360,640]" layer="0"><hierarchy rotation="0"><node index="0" text="12:04" resource-id="" class="android.widget.TextView" package="com.android.systemui" content-desc="" clickable="false" scrollable="false" enabled="true" bounds="[0,0][80,20]"/></hierarchy></window></display></displays>'
+        status, errors, _, _ = drive('streaming', idle, composer(1, draft), sys_only, sys_only, busy_a, busy_b, busy_a, idle)
+        self.assertEqual((status, errors), (0, []))
+
 if __name__ == '__main__': unittest.main()

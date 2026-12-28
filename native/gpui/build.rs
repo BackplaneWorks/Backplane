@@ -3,6 +3,11 @@ mod winres;
 use std::{env, fs, path::PathBuf};
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    // the commit of KiCad Blood the editor is built from: only a KiCad package of the same one is loaded (viewers/kicad_blood_package.rs)
+    println!("cargo:rerun-if-changed=Cargo.toml");
+    let pin = fs::read_to_string("Cargo.toml").unwrap();
+    let pin = pin.lines().find(|l| l.starts_with("kicad-blood-sys = ")).and_then(|l| l.split("rev = \"").nth(1)?.split('"').next()).expect("kicad-blood-sys has no rev in Cargo.toml");
+    println!("cargo:rustc-env=BACKPLANE_BLOOD_COMMIT={pin}");
     // the Files rows' drag out to other apps (built on Participant #1's bridges): AppKit's dragging session and the Shell's data object
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         let source = "src/screens/filesui/drag_mac.m";

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import os
 import sys
@@ -28,6 +29,9 @@ def main() -> int:
 
     args = parser.parse_args()
     if args.cmd == "prepare":
+        # A parsed board is millions of lists that stay until this short run
+        # ends. Collecting among them again and again only costs time.
+        gc.disable()
         from kicad_mcp import safety
         from kicad_mcp.sexcrandr.prepare import model_paths, prepare_scene
 
@@ -60,6 +64,8 @@ def main() -> int:
                     "board_size_mm": meta.get("board_size_mm"),
                     "layer_count": meta.get("layer_count", 0),
                     "component_count": len(meta.get("components", [])),
+                    # parts with no 3D model, drawn as simple shapes
+                    "standins": (meta.get("fallback_models") or {}).get("generated_refs", []),
                 }
             )
         )

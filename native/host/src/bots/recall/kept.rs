@@ -8,19 +8,31 @@ use super::tree::Part;
 pub struct Kept { pub nodes: Vec<Vec<u64>>, pub parts: Vec<Part>,
     #[serde(default)] pub revision: usize,
     #[serde(default)] pub indexed: bool,
+    // The pre-filter prefix already has permanent node IDs. Reproduce its
+    // numbering even when rebuilding from the log without recall.json.
+    #[serde(default)] pub legacy_through: usize,
+    #[serde(default)] pub extractive: std::collections::BTreeSet<Part>,
 }
 impl Kept {
     /// RecallNoted at log line `line` (1-based): its lines, [[l, i, text], ...]
     pub fn noted(&mut self, line: usize, e: &Value) {
         self.revision = line;
+        if e["$"] == "RecallNotedV2" && e["filter"] != 2 { self.legacy_through = line; }
         for (k, n) in e["nodes"].as_array().into_iter().flatten().enumerate().take(64) {
             let (Some(l), Some(i)) = (n[0].as_u64(), n[1].as_u64()) else { continue };
             if l > 40 || i > (1 << 40) { continue }
             // A repaired line supersedes any summaries made from its old text.
             if e["$"] == "RecallNotedV2" {
                 if i >= line as u64 { continue }
+                let part = (l as u32, i);
+                if l > 0 && e["model"] != true && n[2].as_str().is_some_and(|s| s.contains(" · ")) {
+                    self.extractive.insert(part);
+                } else {
+                    self.extractive.remove(&part);
+                }
                 let mut parent = super::tree::parent((l as u32, i));
                 while parent.0 < self.nodes.len() as u32 {
+                    self.extractive.remove(&parent);
                     if let Some(ptr) = self.nodes[parent.0 as usize].get_mut(parent.1 as usize) { *ptr = 0; }
                     parent = super::tree::parent(parent);
                 }

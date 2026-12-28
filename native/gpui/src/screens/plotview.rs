@@ -1275,9 +1275,6 @@ pub fn canvas_el(cx: &mut Context<Backplane>, slot: usize, focus: Option<FocusHa
         let measure = this.update(cx, |app, _| { let pv = app.screens.pv(slot); if crate::art::rects_on() { pv.presented += 1; } pv.measure });
         let t0 = measure.then(std::time::Instant::now); let mut sp = [0f32; 3];
         let (lit, probe) = this.update(cx, |app, _| { let pv = app.screens.pv(slot); if pv.markup.open {(None,vec![])}else{(pv.picked.clone(), pv.lit.clone())} });
-        // the paths kept from an earlier paint are drawn again, moved by what the camera moved since (a drag tessellates nothing here);
-        // none that fit (the first paint, a zoom, another plot or size): the canvas alone is tessellated now, as little as shows it, and
-        // the plot around it off this thread, for the paints that follow
         // The geometry kept from an earlier paint serves this one if the chunks, zoom and canvas are the same (a layer toggle, a dim or a
         // drag re-composite or move it, and tessellate nothing); none that fit (the first paint, a zoom, another plot or size): the canvas
         // alone is tessellated now, as little as shows it, and the plot around it off this thread, for the paints that follow.

@@ -404,7 +404,7 @@ void DeferredRenderer::createTracePipeline(const WgpuContext& ctx) {
     const auto& shadersDir = mShaderDir;
     // 5. Stage 2 GPU Compute Multi-Bounce MIS Path Tracer / Real-Time RT GI pipeline
     if (std::filesystem::is_regular_file(shadersDir / "pathtrace.wgsl")) {
-        WGPUBindGroupLayoutEntry e0[16]{};
+        WGPUBindGroupLayoutEntry e0[17]{};
         e0[0].binding = 0; e0[0].visibility = WGPUShaderStage_Compute; e0[0].buffer.type = WGPUBufferBindingType_Uniform;
         e0[1].binding = 1; e0[1].visibility = WGPUShaderStage_Compute; e0[1].sampler.type = WGPUSamplerBindingType_Filtering;
         for (int i = 2; i <= 4; ++i) {
@@ -425,7 +425,9 @@ void DeferredRenderer::createTracePipeline(const WgpuContext& ctx) {
             e0[i].texture.sampleType = WGPUTextureSampleType_Float;
             e0[i].texture.viewDimension = WGPUTextureViewDimension_2D;
         }
-        WGPUBindGroupLayoutDescriptor d0{}; d0.entryCount = 16; d0.entries = e0;
+        e0[16] = e0[3];
+        e0[16].binding = 16;
+        WGPUBindGroupLayoutDescriptor d0{}; d0.entryCount = 17; d0.entries = e0;
         mPtBGL0 = wgpuDeviceCreateBindGroupLayout(ctx.device, &d0);
 
         WGPUBindGroupLayoutEntry e1[3]{};
@@ -681,14 +683,34 @@ void DeferredRenderer::ensureBvhForFlip(const WgpuContext& ctx, bool flipBack) {
 void DeferredRenderer::createBvhGpuBuffers(const WgpuContext& ctx) {
     if (mBvhNodeBuf) { wgpuBufferRelease(mBvhNodeBuf); mBvhNodeBuf = nullptr; }
     if (mBvhTriBuf)  { wgpuBufferRelease(mBvhTriBuf);  mBvhTriBuf = nullptr; }
+    if (mBvhTriTail) { wgpuBufferRelease(mBvhTriTail); mBvhTriTail = nullptr; }
     if (mBvhMatBuf)  { wgpuBufferRelease(mBvhMatBuf);  mBvhMatBuf = nullptr; }
+    // The WebGPU storage binding limit can be smaller than a single board's
+    // triangle array. Keep global BVH indices, splitting at a triangle boundary.
+    WGPULimits limits{};
+    wgpuDeviceGetLimits(ctx.device, &limits);
+    const auto bytes = std::min<uint64_t>(limits.maxBufferSize, limits.maxStorageBufferBindingSize);
+    const size_t capacity = bytes / sizeof(GpuBvhTri);
+    if (mBvh.triangles.size() > 2 * capacity ||
+        mBvh.nodes.size() > bytes / sizeof(GpuBvhNode) ||
+        mBvh.materials.size() > bytes / sizeof(GpuBvhMat)) {
+        std::cerr << "[sexcrandr] BVH exceeds device storage limits, retaining raster preview\n";
+        rebuildPathTraceBindGroups(ctx);
+        return;
+    }
     if (!mBvh.nodes.empty()) {
         mBvhNodeBuf = ctx.createBuffer(mBvh.nodes.data(), mBvh.nodes.size() * sizeof(GpuBvhNode),
                                        WGPUBufferUsage_Storage, "bvh_nodes");
     }
     if (!mBvh.triangles.empty()) {
-        mBvhTriBuf = ctx.createBuffer(mBvh.triangles.data(), mBvh.triangles.size() * sizeof(GpuBvhTri),
+        const size_t count = std::min(mBvh.triangles.size(), capacity);
+        mBvhTriBuf = ctx.createBuffer(mBvh.triangles.data(), count * sizeof(GpuBvhTri),
                                       WGPUBufferUsage_Storage, "bvh_tris");
+        if (count < mBvh.triangles.size()) {
+            mBvhTriTail = ctx.createBuffer(mBvh.triangles.data() + count,
+                (mBvh.triangles.size() - count) * sizeof(GpuBvhTri),
+                WGPUBufferUsage_Storage, "bvh_tris_tail");
+        }
     }
     if (!mBvh.materials.empty()) {
         mBvhMatBuf = ctx.createBuffer(mBvh.materials.data(), mBvh.materials.size() * sizeof(GpuBvhMat),
@@ -818,7 +840,7 @@ void DeferredRenderer::rebuildPathTraceBindGroups(const WgpuContext& ctx) {
         return;
     }
 
-    WGPUBindGroupEntry e0[16]{};
+    WGPUBindGroupEntry e0[17]{};
     e0[0].binding = 0; e0[0].buffer = mPtUbo; e0[0].size = sizeof(PathTraceUboData);
     e0[1].binding = 1; e0[1].sampler = mLinearSampler;
     e0[2].binding = 2; e0[2].buffer = mBvhNodeBuf; e0[2].size = WGPU_WHOLE_SIZE;
@@ -834,8 +856,11 @@ void DeferredRenderer::rebuildPathTraceBindGroups(const WgpuContext& ctx) {
     e0[13].binding = 13; e0[13].textureView = mBotBC.view ? mBotBC.view : mWhiteTex.view;
     e0[14].binding = 14; e0[14].textureView = mTopSurf.view;
     e0[15].binding = 15; e0[15].textureView = mBotSurf.view;
+    // A small scene aliases the first read-only binding without extra allocation.
+    e0[16].binding = 16; e0[16].buffer = mBvhTriTail ? mBvhTriTail : mBvhTriBuf;
+    e0[16].size = WGPU_WHOLE_SIZE;
     WGPUBindGroupDescriptor bgd0{};
-    bgd0.layout = mPtBGL0; bgd0.entryCount = 16; bgd0.entries = e0;
+    bgd0.layout = mPtBGL0; bgd0.entryCount = 17; bgd0.entries = e0;
     mPtBG0 = wgpuDeviceCreateBindGroup(ctx.device, &bgd0);
 
     WGPUBindGroupEntry e1[3]{};
@@ -1484,7 +1509,7 @@ void DeferredRenderer::shutdown() {
 
     auto relBuf = [](WGPUBuffer& b) { if (b) { wgpuBufferRelease(b); b = nullptr; } };
     relBuf(mVertexBuf); relBuf(mIndexBuf); relBuf(mSlateVertexBuf); relBuf(mSlateIndexBuf);
-    relBuf(mBvhNodeBuf); relBuf(mBvhTriBuf); relBuf(mBvhMatBuf);
+    relBuf(mBvhNodeBuf); relBuf(mBvhTriBuf); relBuf(mBvhTriTail); relBuf(mBvhMatBuf);
     relBuf(mShadowUbo); relBuf(mFrameUbo); relBuf(mLightUbo); relBuf(mPtUbo); relBuf(mPostUbo); relBuf(mSlateMatUbo);
 
     auto relBG = [](WGPUBindGroup& g) { if (g) { wgpuBindGroupRelease(g); g = nullptr; } };

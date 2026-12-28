@@ -16,6 +16,8 @@ pub mod layout_fit;
 pub mod rail;
 pub mod identity_context;
 pub mod viewer;
+pub mod offdisk;
+#[cfg(test)] mod silent_window_tests;
 pub mod settings;
 pub mod onboard;
 pub mod onboard_alwayson;
@@ -32,7 +34,6 @@ pub mod tz;
 pub mod window;
 #[cfg(test)] mod viewer_parity_tests;
 use crate::presenter::{Fut, Presenter};
-use anyhow::Result;
 use serde_json::{json, Value};
 use std::{io::Write, path::PathBuf, sync::{Arc, Mutex}};
 pub mod screen;
@@ -107,9 +108,7 @@ impl Presenter for Routed {
     }
     fn ping(&self) -> Fut<'_, ()> { self.helper.ping() }
     fn wants_log(&self) -> bool { self.helper.wants_log() }
-    fn is_down(&self) -> bool { self.helper.is_down() }
     fn restart(&self) -> Fut<'_, ()> { self.helper.restart() }
-    fn why_down(&self) -> Option<String> { self.helper.why_down() }
     fn absent(&self) -> bool { self.helper.absent() }
 }
 
@@ -126,9 +125,6 @@ impl Presenter for NotPorted {
     fn wants_log(&self) -> bool { false }
     fn absent(&self) -> bool { true }
 }
-
-#[allow(dead_code)]
-type _R = Result<()>;
 
 #[cfg(test)]
 mod tests {
@@ -717,6 +713,32 @@ mod tests {
         };
         // the revision lacks gone.kicad_pcb: that tile is left out; the others come back
         assert_eq!(restored(&st), ["t1", "t2", "t3", "t4"]);
+        // the tiles a window brings back over a reconnect: as they are while everything is there; a tile whose file is gone is closed, the others keep their
+        // place, and nothing is written to what the project remembers; fewer than two left: the one open page
+        let mut mine = layout::Layout::single(tile("t1", layout::PageKind::Board, "unit.kicad_pcb", None)).unwrap();
+        for t in [tile("t2", layout::PageKind::Files, "", None), tile("t3", layout::PageKind::Schematic, "unit.kicad_sch", None)] { mine = layout::add(&mine, None, layout::Side::Right, t, false, None).unwrap(); }
+        let back = |l: &layout::Layout| { let mut s = fresh.clone(); s["drafts"] = json!({"@view:tv":"board","@view.layout:tv":serde_json::to_string(l).unwrap()}); viewer::reopened(&st, "h", &s, Some(2), "en").map(|o| {
+            assert!(!o.before.iter().any(|c| c["text"].as_str().unwrap().contains("setting.set")), "{:?}", o.before);
+            let sets = o.before.iter().filter(|c| c["text"].as_str().unwrap().contains("kicad.watch.set")).count();
+            crate::session::patch::merge(&mut s, &o.patch); (serde_json::from_str::<layout::Layout>(s["drafts"]["@view.layout:tv"].as_str().unwrap()).map(|l| l.tiles().iter().map(|t| t.id.clone()).collect::<Vec<_>>()).unwrap_or_default(), sets, s["drafts"]["@view:tv"].clone()) }) };
+        assert!(back(&mine).is_none(), "nothing is gone: nothing is changed");
+        std::fs::rename(d.join("unit.kicad_sch"), d.join("kept")).unwrap();
+        assert_eq!(back(&mine), Some((vec!["t1".to_string(), "t2".into()], 1, json!("board"))));
+        let pair = layout::close(&mine, "t2", None).unwrap();
+        assert_eq!(back(&pair), Some((vec![], 0, json!("board"))), "one is left: one page");
+        // a version whose repository does not answer (its HEAD is a pipe nobody writes to) is not known to be gone: its tile and its overlay stay, and the
+        // first picture waits for no git, whether every file is there or one is gone
+        std::fs::rename(d.join(".git/HEAD"), d.join("head")).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(d.join(".git/HEAD")).status().unwrap().success());
+        let mut busy = layout::add(&mine, None, layout::Side::Right, tile("t4", layout::PageKind::Board, "unit.kicad_pcb", Some("v1")), false, None).unwrap();
+        let over = layout::Tile { overlay: Some(layout::Overlay { kind: layout::PageKind::Board, source: "unit.kicad_pcb".into(), version: tile("", layout::PageKind::Board, "", Some("v1")).version, mode: layout::OverlayMode::Diff, layer_bits: None }), ..tile("t5", layout::PageKind::Board, "unit.kicad_pcb", None) };
+        busy = layout::add(&busy, None, layout::Side::Right, over, false, None).unwrap();
+        let probes = || crate::files::rv::PROBES.with(|n| n.get()); let n = probes();
+        assert_eq!(back(&busy), Some((["t1", "t2", "t4", "t5"].map(String::from).to_vec(), 1, json!("board"))));
+        std::fs::rename(d.join("kept"), d.join("unit.kicad_sch")).unwrap();
+        assert!(back(&busy).is_none(), "every file is there: nothing is changed");
+        assert_eq!(probes(), n, "no git is started");
+        std::fs::remove_file(d.join(".git/HEAD")).unwrap(); std::fs::rename(d.join("head"), d.join(".git/HEAD")).unwrap();
         // two named files deleted: the Schematic and the extra board: t1 and the versioned t4 remain: two
         std::fs::remove_file(d.join("unit.kicad_sch")).unwrap(); std::fs::remove_file(d.join("extra.kicad_pcb")).unwrap();
         assert_eq!(restored(&st), ["t1", "t4"], "tiles whose files are gone are dropped");

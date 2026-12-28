@@ -21,9 +21,8 @@ fn cfg(home: &Path) -> Cfg { Cfg { home: home.to_path_buf(), version: "0.1.0-dev
 /// The stand-ins, their record folder and a work folder.
 struct Bins { rec: crate::plat::tmp::TempDir, bin: crate::plat::tmp::TempDir, work: crate::plat::tmp::TempDir }
 fn bins(name: &str) -> Bins {
-    use crate::plat::fs::PermissionsExt;
     let (rec, bin, work) = (fresh(&format!("{name}-rec")), fresh(&format!("{name}-bin")), fresh(&format!("{name}-work")));
-    for cli in ["claude", "codex"] { let p = bin.join(cli); std::fs::write(&p, STANDIN.replace("@DIR@", &crate::plat::fs::script_path(&rec))).unwrap(); std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap(); }
+    for cli in ["claude", "codex"] { let p = bin.join(cli); crate::plat::tmp::exe(&p, STANDIN.replace("@DIR@", &crate::plat::fs::script_path(&rec))); }
     Bins { rec, bin, work }
 }
 impl Bins {
@@ -321,5 +320,55 @@ async fn the_retire_watch_cuts_a_turn_running_on_the_changed_account_but_not_one
     all(&up.hub, &[tid(0)], "completed", 60).await;
     assert_eq!(b.turns()[before..].iter().map(|t| t["who"].as_str().unwrap_or("").to_string()).collect::<Vec<_>>(), vec!["p0@x.com".to_string()], "it went on under Personal: {:#?}", b.turns());
     assert_eq!(lines(&up.hub, &tid(0)).iter().filter(|l| l.starts_with("Started on")).count(), 1, "said once: {:?}", lines(&up.hub, &tid(0)));
+    up.ag.shutdown(); let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The default for new threads and the threads on an account follow it through a new sign-in when the provider names the same login, and only then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_account_signed_in_again_as_the_same_login_keeps_its_threads_and_the_default_and_another_login_does_not() {
+    async fn sign_in(up: &Up, b: &Bins, id: &str, email: &str) -> u64 {
+        up.ag.stop(&tid(0)).await.unwrap(); quiet(&up.mgr, &threads(1)).await;
+        std::fs::write(b.rec.join("login.email"), email).unwrap();
+        let r = up.mgr.request(&json!({"op":"login","profile":id})).await; assert_eq!(r["error"], "", "{r}");
+        let att = |s: &str| up.mgr.snapshot()["attempts"].as_array().unwrap().iter().rev().find(|a| a["profile"] == id && a["state"] == s).map(|a| a["id"].clone());
+        let end = Instant::now() + Duration::from_secs(60);
+        let aid = loop { if let Some(a) = att("waiting") { break a } assert!(Instant::now() < end, "{}", up.mgr.snapshot()); tokio::time::sleep(Duration::from_millis(50)).await };
+        let r = up.mgr.request(&json!({"op":"respond","profile":id,"attempt":aid,"code":"CODE#STATE9"})).await; assert_eq!(r["error"], "", "{r}");
+        while att("done").as_ref() != Some(&aid) { assert!(Instant::now() < end, "{}", up.mgr.snapshot()); tokio::time::sleep(Duration::from_millis(50)).await }
+        let epoch = ac::profile(&up.mgr.snapshot().to_string(), id)["epoch"].as_u64().unwrap();
+        // what the hub's log says of it: the inventory at the new number
+        while ac::profile(&up.hub.setting("accounts.inventory").await.unwrap_or_default(), id)["epoch"] != epoch { assert!(Instant::now() < end); tokio::time::sleep(Duration::from_millis(50)).await }
+        epoch
+    }
+    async fn say(up: &Up, b: &Bins, msg: &str, text: &str) -> Value {
+        let n = b.turns().len(); up.ag.deliver_person(&tid(0), msg, text, vec![]).await.unwrap();
+        let end = Instant::now() + Duration::from_secs(60); while b.turns().len() <= n { assert!(Instant::now() < end, "{:?}", lines(&up.hub, &tid(0))); tokio::time::sleep(Duration::from_millis(50)).await }
+        all(&up.hub, &[tid(0)], "completed", 60).await; b.turns()[n].clone()
+    }
+    let b = bins("same"); let home = fresh("same-home");
+    let ps = saved_home(&home, &b, 1, &["Personal"]).await; let work = ps[0].0.clone();
+    let up = boot(&home, &b).await; all(&up.hub, &threads(1), "completed", 60).await; up.ag.stop(BUB_T).await.unwrap();
+    let (dk, bk) = ("account.default.claude", ac::binding_key(&tid(0), "claude"));
+    let moved = || lines(&up.hub, &tid(0)).iter().filter(|l| l.starts_with("Started on Personal")).count();
+    // the login it had did not say whose it is: nothing moves, as before
+    let e = sign_in(&up, &b, &work, "w@x.com").await; assert_eq!(e, ps[0].1 + 1);
+    assert_eq!(up.hub.setting(dk).await.unwrap(), ac::binding_show(&work, ps[0].1), "unproven: outdated, and left");
+    assert_eq!(say(&up, &b, "m-1", "first").await["who"], "p0@x.com"); assert_eq!(moved(), 1);
+    // the person says it is still the one, for new threads and for this one, and signs in once more: the same login
+    let set = |k: &str, v: String| json!({"$":"SettingSet","key":k,"value":v,"at":now()});
+    up.hub.commit_many(&[set(dk, ac::binding_show(&work, e)), set(&bk, ac::binding_show(&work, e)), set(&ac::chosen_key(&tid(0), "claude"), ac::chosen_show(&work, e, "person", "", 1))]).await.unwrap();
+    let e = sign_in(&up, &b, &work, "w@x.com").await;
+    assert_eq!(up.hub.setting(dk).await.unwrap(), ac::binding_show(&work, e), "the default moved with the inventory");
+    let t = say(&up, &b, "m-2", "second").await;
+    assert_eq!((t["who"].as_str().unwrap(), t["resume"].as_str().unwrap()), ("w@x.com", ""), "on its own account, in a new session: {t}");
+    assert!(t["text"].as_str().unwrap().contains("first"), "with the conversation: {t}"); assert_eq!(moved(), 1, "no other account took it");
+    assert_eq!(up.hub.setting(&bk).await.unwrap(), ac::binding_show(&work, e)); assert_eq!(up.hub.setting(&accounts_hub::fallback_key(&tid(0))).await.unwrap_or_default(), "");
+    let pin: Value = serde_json::from_str(&up.hub.setting(&ac::chosen_key(&tid(0), "claude")).await.unwrap()).unwrap(); assert_eq!((pin["epoch"].clone(), pin["by"].clone()), (json!(e), json!("person")), "still the person's pick");
+    assert_ne!(say(&up, &b, "m-3", "third").await["home"], "", "and it goes on there"); assert_eq!(moved(), 1);
+    // somebody else signs in to it: the default and the thread stay on the login they were given, which is gone
+    sign_in(&up, &b, &work, "z@x.com").await;
+    assert_eq!(up.hub.setting(dk).await.unwrap(), ac::binding_show(&work, e), "another login: outdated, and left");
+    assert_eq!(say(&up, &b, "m-4", "fourth").await["who"], "p0@x.com"); assert_eq!(moved(), 2);
+    assert_eq!(up.hub.setting(&bk).await.unwrap(), ac::binding_show(&work, e));
     up.ag.shutdown(); let _ = std::fs::remove_dir_all(&home);
 }

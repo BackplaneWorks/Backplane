@@ -109,6 +109,7 @@ pub fn field(light: bool, fields: &HashMap<String, FieldSlot>, id: &str, menu: b
 }
 
 /// The rename when no row can show it (its project folded, the sidebar shut): a small bar at the top of the main column, never the whole of it.
+/// The thread's Delete asks in its menu (ctxmenu), so nothing is drawn for `deleting`: neither question covers the window as a page.
 pub fn bar(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, FieldSlot>, data: &Value, sidebar_open: bool) -> Option<AnyElement> {
     let r = &data["renaming"];
     if !r.is_object() || rename_in_sidebar(data, sidebar_open) { return None }
@@ -136,8 +137,7 @@ pub const HOST_ROW: f32 = 36.;
 /// The press a row's pin makes: Unpin on a pinned row, Pin on the others (the hub's `row-pin` / `row-unpin`, the context menu's too).
 pub fn pin_press(t: &Value) -> (&'static str, String) { (if t["pinned"].as_bool().unwrap_or(false) { "row-unpin" } else { "row-pin" }, t["id"].as_str().unwrap_or("").to_string()) }
 /// A thread row's pin: drawn on a pinned row, shown on hover on the others; a press pins or unpins and does not select the row.
-pub fn pin_button(cx: &mut Context<Backplane>, light: bool, t: &Value, group: SharedString) -> AnyElement { pin_button_as(cx, light, t, group, "pin") }
-/// The same pin under another control name (`<name>:<thread>`): a project page's row and the sidebar's row of one thread are both on screen.
+/// `name`: its control name (`<name>:<thread>`), "pin" in the sidebar: a project page's row and the sidebar's row of one thread are both on screen.
 pub fn pin_button_as(cx: &mut Context<Backplane>, light: bool, t: &Value, group: SharedString, name: &'static str) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let (action, value) = pin_press(t); let pinned = action == "row-unpin";
@@ -237,7 +237,8 @@ pub fn project_fits(title: &str, sub: &str, side: f32) -> bool {
     let (t, s) = (title.chars().count() as f32 * 7.8, sub.chars().count().min(9) as f32 * 6.6);
     t + s <= room
 }
-pub fn compact_row(cx: &mut Context<Backplane>, light: bool, t: &Value, sub: &str, selected: bool, ctl: &mut Vec<crate::script::CtlEntry>) -> AnyElement {
+/// `title_box`: the row's thread is being renamed; its box (`field`) takes the whole text width, as in a two-line row, and the rest steps aside.
+pub fn compact_row(cx: &mut Context<Backplane>, light: bool, t: &Value, sub: &str, selected: bool, title_box: Option<AnyElement>, ctl: &mut Vec<crate::script::CtlEntry>) -> AnyElement {
     let title = t["title"].as_str().unwrap_or("");
     let sub = if project_fits(title, sub, t["sideWidth"].as_f64().unwrap_or(264.) as f32) { sub.trim() } else { "" };
     let c = |n: &str| theme::color(light, n);
@@ -246,16 +247,17 @@ pub fn compact_row(cx: &mut Context<Backplane>, light: bool, t: &Value, sub: &st
     if !off { ctl.push(crate::script::CtlEntry { id: format!("thread:{raw}"), label: title.to_string(), ctl: crate::script::Ctl::Select(id.clone()) }); }
     let group = SharedString::from(format!("row-in-{id}"));
     let raise = c("raise");
-    crate::ui::with_rect(div().id(SharedString::from(format!("thread-in-{id}"))), move || format!("thread:{raw}"))
+    let row = crate::ui::with_rect(div().id(SharedString::from(format!("thread-in-{id}"))), move || format!("thread:{raw}"))
         .group(group.clone()).relative().flex().items_center().gap(px(8.)).pl(px(super::sidetabs::GUTTER - 2.)).pr(px(super::sidetabs::GUTTER)).h(crate::scale::tpx(super::sidetabs::ROW)).when(off, |d| d.opacity(0.55))
         .border_l_2().border_color(if selected { c("accent") } else { transparent_black().into() }).when(selected, |d| d.bg(raise)).cursor_pointer().hover(move |s| s.bg(raise))
         .when(!off, |d| d.on_mouse_down(MouseButton::Left, cx.listener({ let sid = id.clone(); move |this, _, window, cx| this.select(sid.clone(), window, cx) })))
         .on_mouse_down(MouseButton::Right, { let row = t.clone(); cx.listener(move |this, e: &MouseDownEvent, _, cx| { let items = crate::screens::ctxmenu::thread_items(&row, ""); this.ctx_open(e.position, items, cx); }) })
-        .child(dot(light, t))
-        // the title has the row; its project is a short column at its end (whole or cut at the column, never mid-row), then its age
-        // the title has the row: its project takes only the room the title leaves (a column of 64 at most, cut at its end, gone before the
-        // title loses a letter to it), then its age. Under the pointer the project and the age give their place whole to the row's actions
-        .child(div().flex_shrink().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(title.to_string()))
+        .child(dot(light, t));
+    if let Some(title_box) = title_box { return row.child(title_box).into_any_element() }
+    // the title has the row; its project is a short column at its end (whole or cut at the column, never mid-row), then its age
+    // the title has the row: its project takes only the room the title leaves (a column of 64 at most, cut at its end, gone before the
+    // title loses a letter to it), then its age. Under the pointer the project and the age give their place whole to the row's actions
+    row.child(div().flex_shrink().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(title.to_string()))
         .child(div().flex_1().min_w_0().flex().justify_end().group_hover(group.clone(), |s| s.min_w(px(40.)))
             .children((!sub.is_empty()).then(|| {
                 let proj_id = string(t, "projectId");
@@ -310,13 +312,10 @@ pub fn wait_due_row(cx: &mut Context<Backplane>, light: bool, t: &Value, ctl: &m
 pub const WAIT: &str = "warn";
 /// The colour token of a label's tone.
 pub fn pill_token(tone: &str) -> &'static str { match tone { "bad" => "bad", "run" => "accent", "wait" => "waiting", "ok" => "ok", _ => "dim" } }
-pub trait PillEl { fn clone_el(&self) -> Option<AnyElement>; }
-impl PillEl for Option<Pill> {
-    fn clone_el(&self) -> Option<AnyElement> {
-        let p = self.as_ref()?; let col = theme::color(p.light, p.token);
-        // a plain word in its tone's colour, no box: the dot before it (the row's glyph) and this word say the row's state
-        Some(div().flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(col).child(crate::i18n::trs(&p.text)).into_any_element())
-    }
+pub fn pill_el(p: &Option<Pill>) -> Option<AnyElement> {
+    let p = p.as_ref()?; let col = theme::color(p.light, p.token);
+    // a plain word in its tone's colour, no box: the dot before it (the row's glyph) and this word say the row's state
+    Some(div().flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(col).child(crate::i18n::trs(&p.text)).into_any_element())
 }
 /// Snooze, under the pointer: a clock that opens the hub's spans (`snooze`: 1 hour, Tomorrow, 1 week); on a snoozed row (`wake`) it wakes it in
 /// one press. None for a row that can do neither.
@@ -398,7 +397,7 @@ pub fn actions_of(cx: &mut Context<Backplane>, light: bool, t: &Value, group: Sh
         match act {
             RowAction::Wake | RowAction::Snooze => { strip = strip.children(snooze_button(cx, light, t, group.clone())); }
             RowAction::Settle => { strip = strip.children(settle_button(cx, light, t, group.clone())); }
-            RowAction::Pin | RowAction::Unpin => { strip = strip.child(pin_button(cx, light, t, group.clone())); }
+            RowAction::Pin | RowAction::Unpin => { strip = strip.child(pin_button_as(cx, light, t, group.clone(), "pin")); }
         }
     }
     strip

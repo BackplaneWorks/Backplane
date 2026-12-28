@@ -18,7 +18,6 @@ thread_local! { static TILES: std::cell::RefCell<(Vec<Value>, Vec<Value>)> = con
 pub type SplitterDrag = Box<dyn Fn(&str, [f32; 2], [f32; 2], u32, &mut App) -> bool>;
 thread_local! { static DRAG_HOOK: std::cell::RefCell<Option<SplitterDrag>> = const { std::cell::RefCell::new(None) }; }
 /// Called by the tile renderer on every tile, layout or frame change: stores what is drawn (selectors resolve against it) and emits the `tiles` metric.
-#[allow(dead_code)]
 pub fn tiles_metric(started: Instant, tiles: Vec<Value>, splitters: Vec<Value>) {
     TILES.with_borrow_mut(|last| {
         if last.0 != tiles || last.1 != splitters {
@@ -28,7 +27,6 @@ pub fn tiles_metric(started: Instant, tiles: Vec<Value>, splitters: Vec<Value>) 
     });
 }
 /// Called by the tile renderer once: how a scripted splitter drag is delivered as a real pointer drag.
-#[allow(dead_code)]
 pub fn set_splitter_drag(f: SplitterDrag) { DRAG_HOOK.with(|h| *h.borrow_mut() = Some(f)); }
 fn rect_center(v: &Value) -> Option<[f32; 2]> {
     let f = |k: &str| v["rect"][k].as_f64().map(|x| x as f32);
@@ -52,7 +50,7 @@ pub(crate) fn resolve_selector(sel: &str, tiles: &[Value], splitters: &[Value]) 
 }
 
 #[derive(Clone, Debug)]
-/* i18n-ok: scripted e2e input and its metrics, not drawn */ pub enum Step { /** {"clipboard":"text"}: the system clipboard, for a Ctrl+V keystroke after it */ Clipboard(String), /** Escape, as the person presses it */ Escape, /** {"diff_key":"n"} (or "shift-j"): a key on the Diff page, as its key handler takes it (screens/diffview.rs `key`) */ DiffKey(String), /** the last frame's painted text, boxes and named divs (BACKPLANE_GPUI_AUDIT=1) */ Audit(String), PairFill(String, String, String), /** keystrokes typed as the person would ("ctrl-j e c h o enter"), through the window's bindings */ Keys(String), Cef(Value), Browser(Value), /** {"kicad":{"report":true}}: the embedded editor's report */ Kicad(Value), /** {"solidcraft":{"report":true}}: the embedded SolidCraft pane's report/actions */ SolidCraft(Value), Files(String), /** {"mgmt":"bom:set:mpn=X"}: a management panel's press or edit (screens/mgmt.rs `act`) */ Mgmt(String), ScrollState(String), Home(usize), Select(usize), Tap(f32, f32, usize), Sheets(bool), Compare(Option<usize>), Hist(Option<i64>), HistMode(u8), HistPlay, ViewShow(String, String), Popup(String), Type(String), Send, Attach(String), Action(String, String), Field(String, String), Wait(u64), Record(Option<String>), Click(String), /** {"press":id}: the click, not waiting for the hub to answer it (a person watching the window meanwhile: the tab-loading e2e) */ Press(String), /** {"click":id,"within":ms}: the click, retried every 250 ms until the control exists or ms runs out (a view still drawing) */ ClickWithin(String, u64), Imp(String), Read(String), View(String), Layers(bool, Option<f32>, f32), Expect(String), Pan(f32, f32), Zoom(f32, f32, f32), Scroll(f32), NetSleep(f64), Mark(String), /** {"shot":"<name>","settle":"<kind>"?,"timeout_ms":N?}: wait until settled (if requested) and painted, emit shot-ready, wait for <BACKPLANE_GPUI_SHOT_DIR>/<name>.done */ Shot { name: String, settle: Option<String>, timeout_ms: u64 }, /** {"wait_settled":"<kind>","tag":"<tag>","timeout_ms":N?}: wait until the page settles and emit a `settled` metric with its viewer state */ WaitSettled { kind: String, tag: String, timeout_ms: u64 }, /** {"pointer":"<control id>"}: a real mouse move, down and up at the centre of the control's drawn rect, through the window's own dispatch (no registered control needed); "link=<text>" aims at the last message link drawn whose address contains the text, a "right:" prefix presses the right button */ Pointer { id: String, shift: bool, middle: bool }, /** {"drag":{"splitter":"@splitter"|id,"dx":N,"dy":N,"moves":N}}: a pointer drag on a drawn splitter, along its axis */ Drag(Value), /** {"tap_mm":[x,y,slot]}: a tap at a board point in millimetres (a part's position from the design file), wherever the view has put it */ TapMm(f32, f32, usize), Fit, /** {"viewer_window":"out"|"dock"|"show"}: the viewer's own window (screens/detach.rs), as its buttons do */ ViewerWindow(String), Unsupported(String) }
+/* i18n-ok: scripted e2e input and its metrics, not drawn */ pub enum Step { /** {"clipboard":"text"}: the system clipboard, for a Ctrl+V keystroke after it */ Clipboard(String), /** Escape, as the person presses it */ Escape, /** {"diff_key":"n"} (or "shift-j"): a key on the Diff page, as its key handler takes it (screens/diffview.rs `key`) */ DiffKey(String), Key(String), Mouse(Value), /** the last frame's painted text, boxes and named divs (BACKPLANE_GPUI_AUDIT=1) */ Audit(String), PairFill(String, String, String), /** keystrokes typed as the person would ("ctrl-j e c h o enter"), through the window's bindings */ Keys(String), Cef(Value), Browser(Value), /** {"kicad":{"report":true}}: the embedded editor's report */ Kicad(Value), /** {"solidcraft":{"report":true}}: the embedded SolidCraft pane's report/actions */ SolidCraft(Value), Files(String), /** {"mgmt":"bom:set:mpn=X"}: a management panel's press or edit (screens/mgmt.rs `act`) */ Mgmt(String), ScrollState(String), Home(usize), Select(usize), Tap(f32, f32, usize), Sheets(bool), Compare(Option<usize>), Hist(Option<i64>), HistMode(u8), HistPlay, ViewShow(String, String), Popup(String), Type(String), Send, Attach(String), Action(String, String), Field(String, String), Wait(u64), Record(Option<String>), Click(String), /** {"press":id}: the click, not waiting for the hub to answer it (a person watching the window meanwhile: the tab-loading e2e) */ Press(String), /** {"click":id,"within":ms}: the click, retried every 250 ms until the control exists or ms runs out (a view still drawing) */ ClickWithin(String, u64), Imp(String), Read(String), View(String), Layers(bool, Option<f32>, f32), Expect(String), Pan(f32, f32), Zoom(f32, f32, f32), Scroll(f32), NetSleep(f64), Mark(String), /** {"shot":"<name>","settle":"<kind>"?,"timeout_ms":N?}: wait until settled (if requested) and painted, emit shot-ready, wait for <BACKPLANE_GPUI_SHOT_DIR>/<name>.done */ Shot { name: String, settle: Option<String>, timeout_ms: u64 }, /** {"wait_settled":"<kind>","tag":"<tag>","timeout_ms":N?}: wait until the page settles and emit a `settled` metric with its viewer state */ WaitSettled { kind: String, tag: String, timeout_ms: u64 }, /** {"pointer":"<control id>"}: a real mouse move, down and up at the centre of the control's drawn rect, through the window's own dispatch (no registered control needed); "link=<text>" aims at the last message link drawn whose address contains the text, a "right:" prefix presses the right button */ Pointer { id: String, shift: bool, middle: bool }, /** {"drag":{"splitter":"@splitter"|id,"dx":N,"dy":N,"moves":N}}: a pointer drag on a drawn splitter, along its axis */ Drag(Value), /** {"tap_mm":[x,y,slot]}: a tap at a board point in millimetres (a part's position from the design file), wherever the view has put it */ TapMm(f32, f32, usize), Fit, /** {"viewer_window":"out"|"dock"|"show"}: the viewer's own window (screens/detach.rs), as its buttons do */ ViewerWindow(String), Unsupported(String) }
 /// Script coordinates use physical window pixels, as do the painted control rectangles.
 #[derive(Clone, Debug)]
 pub struct Drag { to: [f32; 2], moves: usize }
@@ -169,8 +167,76 @@ pub fn valid_shot_name(name: &str) -> bool {
     !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
+// --script only. camera is the camera.get result after positioning the editor.
+// GPUI and the editor both use logical pixels even on a Retina display.
+fn mouse_point(spec: &Value, canvases: &[[f64; 4]]) -> Option<[f64; 2]> {
+    let pair = |v: &Value| serde_json::from_value::<[f64; 2]>(v.clone()).ok();
+    match (spec.get("at"), spec.get("mm")) {
+        (Some(at), None) => pair(at),
+        (None, Some(mm)) => {
+            let [x, y] = pair(mm)?;
+            let camera = &spec["camera"];
+            let [cx, cy] = pair(&camera["center_mm"])?;
+            let scale = camera["px_per_mm"].as_f64().filter(|s| *s > 0.)?;
+            let mut matches = canvases.iter().filter(|[_, _, w, h]| {
+                camera.get("viewport_px").is_none_or(|v| {
+                    pair(v).is_some_and(|[vw, vh]| (vw - w).abs() < 0.5 && (vh - h).abs() < 0.5)
+                })
+            });
+            let &[left, top, w, h] = matches.next()?;
+            if matches.next().is_some() { return None; }
+            let dx = w / 2. + (x - cx) * scale;
+            let dy = h / 2. + (y - cy) * scale;
+            ((0.0..w).contains(&dx) && (0.0..h).contains(&dy)).then_some([left + dx, top + dy])
+        }
+        _ => None,
+    }
+}
+
+fn script_mouse(spec: &Value, window: &mut Window, cx: &mut App) -> Value {
+    let canvases: Vec<_> = window.cursor_hitboxes(CursorStyle::Crosshair).into_iter()
+        .map(|b| [b.origin.x, b.origin.y, b.size.width, b.size.height].map(|p| f32::from(p) as f64))
+        .collect();
+    let action = &spec["mouse"];
+    let mut report = json!({"mouse": action, "canvases": canvases, "dispatched": false, "ok": false});
+    if action == "report" {
+        report["ok"] = json!(true);
+        return report;
+    }
+    let Some([x, y]) = mouse_point(spec, &canvases) else { return report };
+    let size = window.viewport_size();
+    if x < 0. || y < 0. || x >= f32::from(size.width) as f64 || y >= f32::from(size.height) as f64 {
+        return report;
+    }
+    let position = point(px(x as f32), px(y as f32));
+    let modifiers = Modifiers {
+        shift: spec["shift"] == true, control: spec["ctrl"] == true,
+        platform: spec["cmd"] == true, alt: spec["alt"] == true, ..Default::default()
+    };
+    let button = match spec.get("button").map(Value::as_str) {
+        None | Some(Some("left")) => MouseButton::Left,
+        Some(Some("right")) => MouseButton::Right,
+        Some(Some("middle")) => MouseButton::Middle,
+        _ => return report,
+    };
+    let event = match action.as_str() {
+        Some("move") => PlatformInput::MouseMove(MouseMoveEvent {
+            position, modifiers, pressed_button: (spec["held"] == true).then_some(button),
+        }),
+        Some("down") => PlatformInput::MouseDown(MouseDownEvent {
+            position, modifiers, button, click_count: 1, first_mouse: false,
+        }),
+        Some("up") => PlatformInput::MouseUp(MouseUpEvent { position, modifiers, button, click_count: 1 }),
+        _ => return report,
+    };
+    window.dispatch_event(event, cx);
+    json!({"mouse": action, "canvases": canvases, "at": [x, y], "dispatched": true, "ok": true})
+}
+
 /// Steps: {"select":N} {"home":N} {"popup":"/"} {"type":"text"} {"send":true} {"wait":ms}; e2e hooks: {"record":"start","name":"x"} {"record":"stop"}
 /// {"click":"<control id>"} {"scroll":px} {"net_sleep":secs}; {"open_viewer":"files"} {"files":"select:N|open:N|key:down|filter:text|new:name|rename:N:name|delete:N|confirm_delete|menu:N|upload:PATH|download:N|zip|copy:N|up|back|cancel"} {"files_download":N|"name"}; {"open_settings":true} opens Settings (a click on `ui:Settings`); {"paste_image"} answers ok:false, error:not_implemented (the e2e pastes a real clipboard with Ctrl+V instead).
+/// {"key":"ctrl-s"} or {"mouse":"move","at":[x,y],"held":true}. For board coordinates replace
+/// at with "mm":[x,y],"camera":{"center_mm":[cx,cy],"px_per_mm":40}. {"mouse":"report"} lists canvases.
 pub fn load(path: &Path) -> VecDeque<Step> {
     let list: Vec<Value> = std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     list.iter().filter_map(|v| {
@@ -191,6 +257,8 @@ pub fn load(path: &Path) -> VecDeque<Step> {
         else if let Some(t) = v["keys"].as_str() { Some(Step::Keys(t.into())) }
         else if v["send"].as_bool() == Some(true) { Some(Step::Send) }
         else if let Some(p) = v["attach"].as_str() { Some(Step::Attach(p.into())) }
+        else if v.get("mouse").is_some() { Some(Step::Mouse(v.clone())) }
+        else if let Some(k) = v["key"].as_str() { Some(Step::Key(k.into())) }
         else if let Some(k) = v["diff_key"].as_str() { Some(Step::DiffKey(k.into())) }
         else if let Some(a) = v["field"].as_array() { Some(Step::Field(a.first().and_then(|x| x.as_str()).unwrap_or("").into(), a.get(1).and_then(|x| x.as_str()).unwrap_or("").into())) }
         else if let Some(a) = v["action"].as_array() { Some(Step::Action(a.first().and_then(|x| x.as_str()).unwrap_or("").into(), a.get(1).and_then(|x| x.as_str()).unwrap_or("").into())) }
@@ -513,17 +581,7 @@ impl Backplane {
             let state = match self.viewer_settled(&kind, cx) {
                 Some(st) => st,
                 None if (t0.elapsed().as_millis() as u64) < timeout_ms => {
-                    if !polling {
-                        if let Some(Pending { goal: Goal::WaitSettled { polling, .. }, .. }) = &mut self.pending { *polling = true; }
-                        cx.spawn(async move |this, cx| {
-                            cx.background_executor().timer(Duration::from_millis(100)).await;
-                            let _ = this.update(cx, |t, cx| {
-                                if let Some(Pending { seq: s, goal: Goal::WaitSettled { polling, .. }, .. }) = &mut t.pending {
-                                    if *s == seq { *polling = false; cx.notify(); }
-                                }
-                            });
-                        }).detach();
-                    }
+                    if !polling { self.poll_settle(seq, cx); }
                     return;
                 }
                 None => "timeout",
@@ -544,17 +602,7 @@ impl Backplane {
                 Some(want) => match self.viewer_settled(want, cx) {
                     Some(st) => st,
                     None if (t0.elapsed().as_millis() as u64) < timeout_ms => {
-                        if !polling {
-                            if let Some(Pending { goal: Goal::Shot { polling, .. }, .. }) = &mut self.pending { *polling = true; }
-                            cx.spawn(async move |this, cx| {
-                                cx.background_executor().timer(Duration::from_millis(100)).await;
-                                let _ = this.update(cx, |t, cx| {
-                                    if let Some(Pending { seq: s, goal: Goal::Shot { polling, .. }, .. }) = &mut t.pending {
-                                        if *s == seq { *polling = false; cx.notify(); }
-                                    }
-                                });
-                            }).detach();
-                        }
+                        if !polling { self.poll_settle(seq, cx); }
                         return;
                     }
                     None => "timeout",
@@ -591,8 +639,8 @@ impl Backplane {
         let (label, t0, seq) = (p.label.clone(), p.started, p.seq);
         if let Some(p) = &mut self.pending { p.armed = true; }
         if let Some((id, action)) = self.click_info.take() { self.m("click", json!({"id": id, "changed": true, "action": action})); }
-        // where the result came from: the hub, the cache of a thread seen before, or rows drawn locally while the hub answers
-        let source = if self.popup_local() { "local" } else { self.thread_source };
+        // where the result came from: the hub or the cache of a thread seen before
+        let source = self.thread_source;
         if source != "hub" { self.confirm = Some((format!("{}:hub", self.pending.as_ref().map_or(String::new(), |p| p.label.clone())), self.pending.as_ref().map_or(Instant::now(), |p| p.started))); }
         // where the time went: hub round trip, decode, delta/merge, applying the body, building the tree, waiting for the frame
         let phases = match (&self.timing, self.applied_at) {
@@ -695,14 +743,15 @@ impl Backplane {
             // where the timeline stands: e2e reads this, a picture cannot say whether a scroll held
             Step::ScrollState(name) => {
                 let is_swarm = crate::screens::swarm::over_thread(&self.data) && self.data["bot"]["swarm"].is_object();
-                let list = if is_swarm { &self.screens.swarm_list } else { &self.timeline };
+                let is_room = !is_swarm && matches!(self.data["bot"]["kind"].as_str(), Some("room" | "remote"));
+                let list = if is_swarm { &self.screens.swarm_list } else if is_room { &self.screens.room_list } else { &self.timeline };
                 let max = f32::from(list.max_offset_for_scrollbar().height);
                 let y = -(-f32::from(list.scroll_px_offset_for_scrollbar().y)).min(max);
                 let rows = self.active_rows();
                 let ids: std::collections::HashSet<&str> = rows.iter().filter_map(|e| e["id"].as_str()).collect();
                 let top = list.logical_scroll_top();
                 self.m("scroll", json!({"name": name, "y": y, "max": max, "entries": rows.len(), "dups": rows.len() - ids.len(), "first": rows.first().map_or("", |e| e["id"].as_str().unwrap_or("")),
-                    "last": rows.last().map_or("", |e| e["id"].as_str().unwrap_or("")), "top": rows.get(top.item_ix).map_or("(end)", |e| e["id"].as_str().unwrap_or("")), "px": f32::from(top.offset_in_item), "more": !is_swarm && self.data["thread"]["historyOlder"].as_str().is_some_and(|c| !c.is_empty())}));
+                    "last": rows.last().map_or("", |e| e["id"].as_str().unwrap_or("")), "top": rows.get(top.item_ix).map_or("(end)", |e| e["id"].as_str().unwrap_or("")), "px": f32::from(top.offset_in_item), "more": !is_swarm && !is_room && self.data["thread"]["historyOlder"].as_str().is_some_and(|c| !c.is_empty())}));
                 self.pump(cx);
             }
             Step::Scroll(n) => {
@@ -716,6 +765,12 @@ impl Backplane {
                     let at_end = self.screens.swarm_list.logical_scroll_top().item_ix >= self.screens.swarm_list.item_count();
                     self.screens.swarm_list.scroll_by(px(n) - if at_end { self.screens.swarm_list.viewport_bounds().size.height } else { px(0.) });
                     self.ui_epoch += 1; self.screens.parts.notify(Backplane::swarm_part, cx); cx.notify(); return;
+                }
+                if matches!(self.data["bot"]["kind"].as_str(), Some("room" | "remote")) {
+                    let list = &self.screens.room_list;
+                    let at_end = list.logical_scroll_top().item_ix >= list.item_count();
+                    list.scroll_by(px(n) - if at_end { list.viewport_bounds().size.height } else { px(0.) });
+                    self.ui_epoch += 1; cx.notify(); return;
                 }
                 // at the end the list's own top is past its last row, a screen below where the wheel starts from
                 let at_end = self.timeline.logical_scroll_top().item_ix >= self.timeline.item_count();
@@ -895,6 +950,29 @@ impl Backplane {
                 self.begin_for(format!("wait_settled:{tag}"), Goal::WaitSettled { kind, tag, timeout_ms, polling: false }, fail_s, cx);
                 cx.notify();
             }
+            Step::Mouse(_) | Step::Key(_) => {
+                // Release the Backplane entity before dispatch, as input handlers can update it.
+                let win = HEADER.with_borrow(|r| r.window).or_else(|| cx.windows().into_iter().next());
+                let entity = cx.entity();
+                cx.defer(move |cx| {
+                    let name = if matches!(step, Step::Mouse(_)) { "mouse" } else { "key" };
+                    let report = win.and_then(|w| w.update(cx, |_, window, cx| match step {
+                        Step::Mouse(spec) => script_mouse(&spec, window, cx),
+                        Step::Key(k) => {
+                            let stroke = Keystroke::parse(&k).ok();
+                            let sent = stroke.is_some();
+                            let handled = stroke.is_some_and(|s| window.dispatch_keystroke(s, cx));
+                            json!({"key": k, "sent": sent, "handled": handled, "ok": sent})
+                        }
+                        _ => unreachable!(),
+                    }).ok()).unwrap_or_else(|| json!({"ok": false, "error": "no_window"}));
+                    entity.update(cx, |this, cx| {
+                        this.m(name, report);
+                        this.begin(name.into(), Goal::Frame, cx);
+                        cx.notify();
+                    });
+                });
+            }
             Step::Pointer { id, shift, middle } => {
                 let modifier = if shift { "shift" } else { "none" };
                 // Real pointer route: what a person's mouse does at the control's drawn rect, dispatched through GPUI's own window input.
@@ -912,10 +990,13 @@ impl Backplane {
                 let entity = cx.entity();
                 match (rect, win) {
                     (Some(r), Some(win)) => {
-                        let at = gpui::point(px(r[0] + r[2] / 2.), px(r[1] + r[3] / 2.));
+                        // Control probes use physical pixels. Link bounds and GPUI input use logical pixels.
+                        let physical = !target.starts_with("link=");
                         cx.defer(move |cx| {
                             let ok = win.update(cx, |_, window, cx| {
                                 use gpui::{MouseDownEvent, MouseMoveEvent, MouseUpEvent, Modifiers, PlatformInput};
+                                let scale = if physical { window.scale_factor() } else { 1. };
+                                let at = gpui::point(px((r[0] + r[2] / 2.) / scale), px((r[1] + r[3] / 2.) / scale));
                                 let modifiers = Modifiers { shift, ..Default::default() };
                                 window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: at, pressed_button: None, modifiers }), cx);
                                 window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button, position: at, modifiers, click_count: 1, first_mouse: false }), cx);
@@ -1129,40 +1210,26 @@ impl Backplane {
                 // the e2e hook for typing into a named form field (the rename box): its text set as typing would
                 let input = match name.as_str() { "pq" => self.screens.projects.search.clone(), "picker" => self.screens.projects.folder.clone(), "dc" => crate::screens::diffview::write_input(), _ => self.screens.fields.get(&name).map(|s| s.input.clone()) };
                 if let Some(input) = input { input.update(cx, |i, cx| i.set(text.clone(), cx)); }
-                self.seq += 1; let seq = self.seq;
-                self.pending = Some(Pending { label: "field".into(), started: Instant::now(), goal: Goal::Sleep, armed: true, seq });
-                cx.spawn(async move |this, cx| { cx.background_executor().timer(Duration::from_millis(100)).await; let _ = this.update(cx, |t, cx| { if t.pending.as_ref().map_or(false, |p| p.seq == seq) { t.pending = None; t.pump(cx); } }); }).detach();
+                self.sleep_step("field", 100, cx);
             }
             Step::Action(a, v) => {
                 // the e2e hook for a view action a menu or a row would send (e.g. a delete asked on a thread that is not selected)
                 let v = if a.starts_with("row-") { crate::screens::tools::qualify(&self.data, &v) } else { v.clone() }; // a row's own menu sends the id as the sidebar carries it
                 let _ = self.tx.try_send(crate::hub::Command::Action(a.clone(), v));
-                self.seq += 1; let seq = self.seq;
-                self.pending = Some(Pending { label: "action".into(), started: Instant::now(), goal: Goal::Sleep, armed: true, seq });
-                cx.spawn(async move |this, cx| { cx.background_executor().timer(Duration::from_millis(100)).await; let _ = this.update(cx, |t, cx| { if t.pending.as_ref().map_or(false, |p| p.seq == seq) { t.pending = None; t.pump(cx); } }); }).detach();
+                self.sleep_step("action", 100, cx);
             }
             Step::Imp(op) => {
                 // Improvements e2e hook (screens::improvements::script_op): the same code as the panel, then a short wait for its effect
                 crate::screens::improvements::script_op(self, &op, cx);
-                self.seq += 1; let seq = self.seq;
-                self.pending = Some(Pending { label: "imp".into(), started: Instant::now(), goal: Goal::Sleep, armed: true, seq });
-                cx.spawn(async move |this, cx| { cx.background_executor().timer(Duration::from_millis(250)).await; let _ = this.update(cx, |t, cx| { if t.pending.as_ref().map_or(false, |p| p.seq == seq) { t.pending = None; t.pump(cx); } }); }).detach();
+                self.sleep_step("imp", 250, cx);
             }
             Step::Attach(path) => {
                 // the e2e hook for a dropped or picked file: the same path as a drop on the window (screens::glue::attach_event)
                 self.attach_event(&crate::screens::composer::ComposerEvent::Files(vec![std::path::PathBuf::from(path)]), cx);
-                self.seq += 1; let seq = self.seq;
-                self.pending = Some(Pending { label: "attach".into(), started: Instant::now(), goal: Goal::Sleep, armed: true, seq });
-                cx.spawn(async move |this, cx| { cx.background_executor().timer(Duration::from_millis(100)).await; let _ = this.update(cx, |t, cx| { if t.pending.as_ref().map_or(false, |p| p.seq == seq) { t.pending = None; t.pump(cx); } }); }).detach();
+                self.sleep_step("attach", 100, cx);
             }
             Step::Wait(ms) => {
-                self.seq += 1;
-                let seq = self.seq;
-                self.pending = Some(Pending { label: "wait".into(), started: Instant::now(), goal: Goal::Sleep, armed: true, seq });
-                cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(Duration::from_millis(ms)).await;
-                    let _ = this.update(cx, |t, cx| { if t.pending.as_ref().map_or(false, |p| p.seq == seq) { t.pending = None; t.pump(cx); } });
-                }).detach();
+                self.sleep_step("wait", ms, cx);
             }
         }
     }
@@ -1253,8 +1320,24 @@ impl Backplane {
             /* i18n-ok: scripted e2e input and its metrics, not drawn */ Ctl::Node(a, p) => { if a == "open-thread" { self.select_id(p.clone(), cx); return format!("view.action {a}"); } if a == "run-on" { if let Some((pj, to)) = p.split_once('|') { self.screens.projects.picked.insert(pj.to_string(), to.to_string()); } } if a == "flag" && p == "settings" { self.open_settings(cx); return format!("view.action {a}"); } if a == "proj-add" || a == "proj-new" || a == "new-thread" || crate::screens::tools::makes_thread(&a) { self.arm_new(); } self.go(&a, p.clone(), cx); format!("view.action {a}") }
         }
     }
-    /// The popup is always the hub's rows now (no client-side rows), so a popup step is never local.
-    pub fn popup_local(&self) -> bool { false }
+    /// A step that only waits `ms`, then the next one runs.
+    fn sleep_step(&mut self, label: &str, ms: u64, cx: &mut Context<Self>) {
+        self.seq += 1; let seq = self.seq;
+        self.pending = Some(Pending { label: label.into(), started: Instant::now(), goal: Goal::Sleep, armed: true, seq });
+        cx.spawn(async move |this, cx| { cx.background_executor().timer(Duration::from_millis(ms)).await; let _ = this.update(cx, |t, cx| { if t.pending.as_ref().map_or(false, |p| p.seq == seq) { t.pending = None; t.pump(cx); } }); }).detach();
+    }
+    /// Look again in 100 ms whether the viewer the step `seq` waits on (a WaitSettled or a Shot) has settled.
+    fn poll_settle(&mut self, seq: u64, cx: &mut Context<Self>) {
+        let set = move |t: &mut Self, on: bool| match &mut t.pending {
+            Some(Pending { seq: s, goal: Goal::WaitSettled { polling, .. } | Goal::Shot { polling, .. }, .. }) if *s == seq => { *polling = on; true }
+            _ => false,
+        };
+        set(self, true);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(100)).await;
+            let _ = this.update(cx, |t, cx| if set(t, false) { cx.notify(); });
+        }).detach();
+    }
     fn set_text(&mut self, text: String, cx: &mut Context<Self>) {
         self.input.update(cx, |i, cx| i.set(text, cx));
     }
@@ -1456,6 +1539,31 @@ mod tests {
 
     use super::*;
     use core::prelude::v1::test;
+    #[test]
+    fn script_mouse_and_key_use_logical_window_coordinates() {
+        let p = crate::tmp::file("script", "input.json");
+        std::fs::write(&p, r#"[{"mouse":"move","at":[10,22.5],"held":true,"shift":true},{"key":"ctrl-s"}]"#).unwrap();
+        let steps = load(&p);
+        let Step::Mouse(spec) = &steps[0] else { panic!() };
+        assert_eq!(mouse_point(spec, &[]), Some([10., 22.5]));
+        assert!(spec["held"] == true && spec["shift"] == true);
+        assert!(matches!(&steps[1], Step::Key(k) if k == "ctrl-s"));
+    }
+
+    #[test]
+    fn editor_mouse_checks_viewport_and_rejects_uncertain_targets() {
+        let mut spec = json!({"mm":[242.8,83.0],"camera":{"center_mm":[242.5,83.0],"px_per_mm":40,"viewport_px":[550,541]}});
+        let canvas = [70., 20., 550., 541.];
+        let [x,y] = mouse_point(&spec, &[canvas]).unwrap();
+        assert!((x - 357.).abs() < 1e-6 && y == 290.5);
+        assert_eq!(mouse_point(&spec, &[canvas, canvas]), None);
+        assert_eq!(mouse_point(&spec, &[[0.,0.,400.,400.]]), None);
+        spec["mm"] = json!([0,0]);
+        assert_eq!(mouse_point(&spec, &[canvas]), None);
+        spec["at"] = json!([0,0]);
+        assert_eq!(mouse_point(&spec, &[canvas]), None);
+    }
+
     #[test] fn tap_mm_loads_board_millimetres_and_a_slot() {
         let p = crate::tmp::file("script", "t.json");
         std::fs::write(&p, r#"[{"tap_mm":[136.271,107.95,2]}]"#).unwrap();

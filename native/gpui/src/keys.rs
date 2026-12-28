@@ -15,10 +15,10 @@ actions!(keys, [NewProject, NewThread, NewChat, OpenDiff, OpenFiles, StopTurn, M
 
 // Shared exclusions keep the rail, timeline and viewer shortcuts in sync when a field is added.
 macro_rules! outside_fields {
-    /* i18n-ok: key contexts */ ($extra:literal) => { concat!("!TextInput && !PickInput && !FindInput && !AskInput && !ImpInput && !CodeInput && ", $extra) };
+    /* i18n-ok: key contexts */ ($extra:literal) => { concat!("!BloodEditor && !TextInput && !PickInput && !FindInput && !AskInput && !ImpInput && !CodeInput && ", $extra) };
 }
 macro_rules! file_shortcut_scope {
-    /* i18n-ok: key contexts */ () => { "!FilesDoc && !CodeInput && !(FilesPage > AskInput)" };
+    /* i18n-ok: key contexts */ () => { "!BloodEditor && !FilesDoc && !CodeInput && !(FilesPage > AskInput)" };
 }
 /// GPUI resolves actions before FilesDoc's key-down handler. Leave the focused
 /// editor and its Find/Replace fields their document commands, even after rebinding.
@@ -36,19 +36,25 @@ macro_rules! file_shortcut_scope {
 /// No text field has the keyboard (so a chord that edits text there is the field's: Option+digit types a character on a Mac, Ctrl+C copies).
 /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ const NOT_MAC_COMPOSER: &str = outside_fields!("!Composer");
 /// Where Esc is the field's or the page's own: the viewer does not shut under it.
-/* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ const ESC_OWNERS: [&str; 11] = ["CodeInput", "TextInput", "PickInput", "FindInput", "AskInput", "ImpInput", "Terminal", "BrowserBar", "BrowserView", "CefBar", "CefPage"];
+/* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ const ESC_OWNERS: [&str; 12] = ["BloodEditor", "CodeInput", "TextInput", "PickInput", "FindInput", "AskInput", "ImpInput", "Terminal", "BrowserBar", "BrowserView", "CefBar", "CefPage"];
+/// Esc that nothing over the page took goes on to the hub's pictures of a page (its own Esc) or to the address field (back to the page). An action that
+/// ran ends its key, so without this the key was lost. The embedded engine hears of its page's keys in its own way.
+pub fn escape_is_the_pages(window: &Window) -> bool { window.context_stack().iter().any(|k| k.contains("BrowserView") || k.contains("BrowserBar")) }
 /// Where a bare backtick shows the terminal: nowhere that types. Every text field (the message box too, #1172: a backtick there is typed, for code),
 /// the shell and a viewer keep their backticks; Ctrl+J (Cmd+J on a Mac) remains available outside file editing.
 /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ const TERM_BARE: &str = outside_fields!("!Composer && !Viewer && !BrowserBar && !FilesPage && !Terminal");
-/// Where Ctrl+H is the viewer's: everywhere but the small fields, the terminal and web pages, whose own it stays (it deletes a character in many fields and in a shell, and opens a web page's history).
+/// Where Ctrl+H is the viewer's: everywhere but the small fields, the terminal and the embedded engine's page, whose own it stays (it deletes a character in many fields and in a shell, and opens a web page's history).
 /// The composer is included, as in the old client: the board beside it answers without a click on the canvas. With no plot on show the key goes on to the composer (`key_layers`).
-/// Ctrl+L and thread Find leave file editing, the shell and the browser their own shortcuts.
-/* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ const NOT_SHELL: &str = concat!(file_shortcut_scope!(), " && !Terminal && !BrowserBar && !BrowserView && !CefBar && !CefPage");
-/// Where F2 renames the open thread: no small text field, no shell, no web page has the keyboard. The message box may: it keeps the keyboard
+/// Ctrl+L and thread Find leave file editing, the shell and the embedded engine's page their own shortcuts.
+/* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ const NOT_SHELL: &str = concat!(file_shortcut_scope!(), " && !Terminal && !CefBar && !CefPage");
+/// The address field and the hub's pictures of a page keep only what they use themselves (Ctrl+A, Ctrl+L, the page keys, and Back and Forward on the
+/// page): every other chord stays the app's there, or it would do nothing. The embedded engine's page (`CefPage`) gets all its chords.
+/* i18n-ok: key contexts */ const NOT_WEB: &str = " && !BrowserBar && !BrowserView";
+/// Where F2 renames the open thread: no small text field, no shell, no embedded engine's page has the keyboard. The message box may: it keeps the keyboard
 /// nearly always (a click on the timeline leaves it there) and F2 types nothing in it.
 /// Where Ctrl+=/-/0 change the text size: as `NOT_SHELL`, and not over a picture's lightbox (images.rs) or Files image preview (filesui/picture.rs).
-/* i18n-ok: key contexts */ const ZOOM: &str = concat!(file_shortcut_scope!(), " && !Terminal && !BrowserBar && !BrowserView && !CefBar && !CefPage && !Lightbox && !FileImagePreview");
-/* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ const NOT_FIELD: &str = outside_fields!("!Terminal && !BrowserBar && !BrowserView && !CefBar && !CefPage");
+/* i18n-ok: key contexts */ const ZOOM: &str = concat!(file_shortcut_scope!(), " && !Terminal && !CefBar && !CefPage && !Lightbox && !FileImagePreview");
+/* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ const NOT_FIELD: &str = outside_fields!("!Terminal && !CefBar && !CefPage");
 /// The open model menu has its keys wherever the keyboard is: the window says `Picker` while it is open, and these bind at the depth of each text field, after the field's own keys, so they come first.
 /* i18n-ok: key contexts */ const PICK_SCOPES: [&str; 6] = ["Picker", "Picker > Composer", "Picker > PickInput", "Picker > TextInput", "Picker > AskInput", "Picker > ImpInput"];
 /// An open right-click menu (ctxmenu.rs) has its keys wherever the keyboard is, as the model menu: the window says `CtxMenu` while it is open, and
@@ -58,9 +64,6 @@ macro_rules! file_shortcut_scope {
     /* i18n-ok: key contexts */ "CtxMenu > FindInput", "CtxMenu > PadLength", "CtxMenu > Terminal", "CtxMenu > Copyable", "CtxMenu > CopyRun", "CtxMenu > Viewer", "CtxMenu > FilesPage", "CtxMenu > Sidebar"];
 
 include!("../../host/src/settings/shortcut_table.rs");
-/// Keys the old client had that this one cannot do yet (no equivalent): listed, not faked.
-pub const MISSING: &[(&str, &str)] = &[
-];
 
 pub fn find(id: &str) -> Option<&'static Entry> { TABLE.iter().find(|x| x.id == id) }
 pub fn rebindable(id: &str) -> bool { find(id).map_or(false, |x| x.kind != Fixed) }
@@ -183,10 +186,12 @@ pub fn bindings(l: &Local) -> Vec<KeyBinding> {
         KeyBinding::new("secondary-0", crate::screens::images::ZoomFit, FILE_IMG),
     ]);
     let k = |id: &str| {let key=l.key(id); if key.is_empty(){"unbound".into()}else{key}};
+    // a browser's own chord (Alt+Left, Ctrl+L) is the browser's where it has the keyboard; a chord the person chose in its place is not, and stays the app's
+    let own = |id: &str, scope: &str, web: &str| if find(id).is_some_and(|x| norm(x.key) == norm(&k(id))) { format!("{scope}{web}") } else { scope.to_string() };
     v.extend([KeyBinding::new(&k("send"), crate::Send, Some("Composer")), KeyBinding::new("ctrl-enter", crate::Send, Some("Composer")),
-        KeyBinding::new(&k("close"), crate::ClosePopup, Some("(!FilesDoc && !CodeInput) || CtxMenu || Picker || AccountMenu")), KeyBinding::new("secondary-c", crate::CopySelection, Some(NOT_MAC_COMPOSER)),
+        KeyBinding::new(&k("close"), crate::ClosePopup, Some("(!BloodEditor && !FilesDoc && !CodeInput) || CtxMenu || Picker || AccountMenu")), KeyBinding::new("secondary-c", crate::CopySelection, Some(NOT_MAC_COMPOSER)),
         // outside a field, a terminal or a web page, Ctrl+A (Cmd+A) selects the thread (or the open document) as a browser selects its page
-        /* i18n-ok: key contexts */ KeyBinding::new("secondary-a", crate::SelectAllKey, Some(&format!("{NOT_FIELD} && !Composer"))),
+        /* i18n-ok: key contexts */ KeyBinding::new("secondary-a", crate::SelectAllKey, Some(&format!("{NOT_FIELD}{NOT_WEB} && !Composer"))),
         KeyBinding::new(&k("sidebar"), crate::ToggleSidebarKey, APP_SHORTCUT), KeyBinding::new(&k("search"), crate::FocusSearchKey, APP_SHORTCUT),
         KeyBinding::new(&k("palette"), crate::OpenPaletteKey, APP_SHORTCUT), KeyBinding::new("secondary-shift-p", crate::OpenPaletteKey, APP_SHORTCUT),
         KeyBinding::new(&k("new-project"), NewProject, APP_SHORTCUT), KeyBinding::new(&k("new"), NewThread, APP_SHORTCUT), KeyBinding::new(&k("new-chat"), NewChat, APP_SHORTCUT), KeyBinding::new(&k("diff"), OpenDiff, APP_SHORTCUT), KeyBinding::new(&k("files"), OpenFiles, APP_SHORTCUT),
@@ -194,12 +199,12 @@ pub fn bindings(l: &Local) -> Vec<KeyBinding> {
         KeyBinding::new(&k("prev"), PrevThread, APP_SHORTCUT), KeyBinding::new(&k("next"), NextThread, APP_SHORTCUT),
         // back and forward through the places this window showed (screens/navhist.rs), as a mouse's thumb buttons; a field, the shell and a web page keep the chord
         // (Alt+Left is a word in a field on a Mac and in a shell, and a web page's own Back)
-        KeyBinding::new(&k("back"), GoBack, Some(NOT_FIELD)), KeyBinding::new(&k("forward"), GoForward, Some(NOT_FIELD)),
+        /* i18n-ok: key contexts */ KeyBinding::new(&k("back"), GoBack, Some(&own("back", NOT_FIELD, " && !BrowserView"))), KeyBinding::new(&k("forward"), GoForward, Some(&own("forward", NOT_FIELD, " && !BrowserView"))),
         KeyBinding::new(&k("uber"), UberChat, APP_SHORTCUT), KeyBinding::new(&k("always"), AlwaysOn, APP_SHORTCUT), KeyBinding::new(&k("settle"), SettleThread, APP_SHORTCUT), KeyBinding::new(&k("layers"), CycleLayers, Some(NOT_FIELD)), KeyBinding::new(&k("perf"), PerfOverlay, APP_SHORTCUT), KeyBinding::new(&k("studio-open"), StudioOpen, APP_SHORTCUT), KeyBinding::new(&k("studio-png"), StudioPng, APP_SHORTCUT), KeyBinding::new(&k("viewer-window"), ToggleViewerWindow, APP_SHORTCUT),
-        KeyBinding::new("/", FocusComposer, Some(SLASH)), KeyBinding::new(&k("focus-key"), FocusComposer, Some(NOT_SHELL)), KeyBinding::new(&k("find"), crate::FindInThreadKey, Some(NOT_SHELL)),
+        KeyBinding::new("/", FocusComposer, Some(SLASH)), KeyBinding::new(&k("focus-key"), FocusComposer, Some(&own("focus-key", NOT_SHELL, NOT_WEB))), KeyBinding::new(&k("find"), crate::FindInThreadKey, Some(NOT_SHELL)),
         KeyBinding::new("?", ShowKeys, Some(FREE)), KeyBinding::new("shift-/", ShowKeys, Some(FREE)), KeyBinding::new("shift-?", ShowKeys, Some(FREE)), KeyBinding::new("f1", ShowKeys, APP_SHORTCUT), KeyBinding::new("f2", RenameThread, Some(NOT_FIELD)),
         // the text size (Settings, This device, Text size), as a browser, an editor or a terminal zooms: Ctrl+= or Ctrl++ up, Ctrl+- down, Ctrl+0 back to 100%.
-        // Not from the shell or a web page, whose own they stay, nor over a picture's lightbox, which zooms the picture (images.rs)
+        // Not from the shell or the embedded engine's page, whose own they stay, nor over a picture's lightbox, which zooms the picture (images.rs)
         KeyBinding::new("secondary-=", TextBigger, Some(ZOOM)), KeyBinding::new("secondary-+", TextBigger, Some(ZOOM)), KeyBinding::new("secondary-shift-=", TextBigger, Some(ZOOM)),
         KeyBinding::new("secondary--", TextSmaller, Some(ZOOM)), KeyBinding::new("secondary-0", TextReset, Some(ZOOM)),
         KeyBinding::new("ctrl-;", CommentKicad, APP_SHORTCUT), KeyBinding::new(&k("term"), ToggleTerminal, APP_SHORTCUT), KeyBinding::new("`", ToggleTerminal, Some(TERM_BARE)), KeyBinding::new("shift-escape", DismissTerminal, APP_SHORTCUT)]);
@@ -309,9 +314,9 @@ fn pad_bindings(all: &[KeyBinding], close: &str) -> Vec<KeyBinding> {
 }
 pub fn bind_all(cx: &mut App, l: &Local) { cx.clear_key_bindings(); cx.bind_keys(bindings(l)); install_menus(cx); prof_only! { crate::devprof::bind(cx); } }
 
-/// The sidebar's threads, project by project: (project id, thread ids).
+/// The sidebar's threads a press opens, project by project: (project id, thread ids). Not those of a machine that is off (`off`): only their names are here.
 pub fn sidebar(data: &Value) -> Vec<(String, Vec<String>)> {
-    data["projects"].as_array().into_iter().flatten().map(|p| (crate::string(p, "id"), p["threads"].as_array().into_iter().flatten().map(|t| crate::string(t, "id")).collect())).collect()
+    data["projects"].as_array().into_iter().flatten().map(|p| (crate::string(p, "id"), p["threads"].as_array().into_iter().flatten().filter(|t| t["off"] != true).map(|t| crate::string(t, "id")).collect())).collect()
 }
 fn raw(id: &str) -> &str { id.rsplit_once('|').map_or(id, |(_, r)| r) }
 /// The raw id of the project holding thread `sel` (active or settled), "" for none.
@@ -552,7 +557,7 @@ impl Backplane {
             let _ = self.tx.try_send(crate::screens::viewer::close()); self.want_focus = true; return true
         }
         // (not a blur: with nothing focused the window hears no keys at all; the window's own handle has only its shortcuts)
-        if self.input.focus_handle(cx).is_focused(window) { window.focus(&self.screens.root_focus); return true }
+        if self.shown_box().is_some_and(|i| i.focus_handle(cx).is_focused(window)) { window.focus(&self.screens.root_focus); return true }
         self.want_focus = true; true
     }
     /// A modifier went down or up: draw again only when what the hints show changes.
@@ -596,7 +601,7 @@ pub fn attach(el: Div, picker: bool, menu: bool, cx: &mut Context<Backplane>) ->
     let el = on!(el, NewChat, |this: &mut Backplane, _, cx: &mut Context<Backplane>| this.new_chat(cx));
     let el = on!(el, OpenDiff, |this: &mut Backplane, _, cx: &mut Context<Backplane>| this.key_rail("diff", "", cx));
     let el = on!(el, OpenFiles, |this: &mut Backplane, _, cx: &mut Context<Backplane>| this.key_rail("view-kind", "files", cx));
-    let el = on!(el, StopTurn, |this: &mut Backplane, _, cx: &mut Context<Backplane>| if has_tool(&this.data, "interrupt") { let _ = this.tx.try_send(Command::Action("interrupt".into(), String::new())); cx.notify(); });
+    let el = on!(el, StopTurn, |this: &mut Backplane, _, cx: &mut Context<Backplane>| if has_tool(&this.data, "interrupt") { let _ = this.tx.try_send(Command::Action("interrupt".into(), crate::screens::sidebox::stop_thread(&this.data, &this.selected))); cx.notify(); });
     let el = on!(el, StreamerToggle, |this: &mut Backplane, _, cx: &mut Context<Backplane>| this.streamer_toggle(cx));
     let el = on!(el, SettleThread, |this: &mut Backplane, _, cx: &mut Context<Backplane>| for a in ["settle", "unsettle"] { if has_tool(&this.data, a) { let _ = this.tx.try_send(Command::Action(a.into(), String::new())); cx.notify(); break } });
     let el = on!(el, ModelPicker, |this: &mut Backplane, w: &mut Window, cx: &mut Context<Backplane>| this.combo_model(w, cx));
@@ -621,14 +626,14 @@ pub fn attach(el: Div, picker: bool, menu: bool, cx: &mut Context<Backplane>) ->
     let el = on!(el, NextThread, |this: &mut Backplane, _, cx: &mut Context<Backplane>| { let n = neighbour(&this.data, &this.selected, true); this.key_go(n, cx) });
     let el = on!(el, GoBack, |this: &mut Backplane, _, cx: &mut Context<Backplane>| if !this.covered() { this.nav_step(false, cx) });
     let el = on!(el, GoForward, |this: &mut Backplane, _, cx: &mut Context<Backplane>| if !this.covered() { this.nav_step(true, cx) });
-    let el = on!(el, CloseWindow, |this: &mut Backplane, _: &mut Window, _: &mut Context<Backplane>| this.close_window()); // Cmd+W (#1198): the red button's path
+    let el = on!(el, CloseWindow, |this: &mut Backplane, _: &mut Window, cx: &mut Context<Backplane>| this.close_window(cx)); // Cmd+W (#1198): the red button's path
     let el = on!(el, AlwaysOn, |this: &mut Backplane, _, cx: &mut Context<Backplane>| this.voice_always_toggle(cx));
     let el = on!(el, UberChat, |this: &mut Backplane, _, cx: &mut Context<Backplane>| {
         let id = this.data["bots"].as_array().into_iter().flatten().find(|b| b["uber"].as_bool().unwrap_or(false)).map(|b| crate::string(b, "id"));
         if let Some(id) = id { this.go("bot", id, cx); }
     });
     let el = on!(el, FocusComposer, |this: &mut Backplane, w: &mut Window, cx: &mut Context<Backplane>| {
-        // the Browser page (and its address bar, whose context the viewer's overrides) types its own "/"
+        // the Browser page types its own "/"
         if w.context_stack().iter().any(|k| k.contains("Viewer")) && crate::screens::viewer::active_kind(&this.data["thread"]["viewer"], None) == "browser" { cx.propagate(); return }
         this.want_focus = true; cx.notify();
     });
@@ -692,7 +697,21 @@ mod tests {
         b.first().map(|b| b.action().name().to_string()).unwrap_or_default()
     }
     fn d(key: &str, ctx: &[&str]) -> String { does(&Local::default(), key, ctx) }
+    /// A thread of a machine that is off is only a name: no click opens it, and no key does either (its id is not even the one it has when the machine is back).
+    #[test] fn the_keys_pass_over_threads_of_a_machine_that_is_off() {
+        let data = serde_json::json!({"projects":[{"id":"h|p1","threads":[{"id":"h|t1"},{"id":"h|desk~t2","off":true},{"id":"h|t3","off":false}]}]});
+        assert_eq!(neighbour(&data, "t1", true), Some("h|t3".into())); assert_eq!(neighbour(&data, "t3", false), Some("h|t1".into()));
+        assert_eq!(nth_thread(&data, "t1", None, 2), Some("h|t3".into())); assert_eq!(nth_thread(&data, "t1", None, 3), None);
+    }
 
+    #[test] fn a_browsers_own_chords_are_its_own_and_a_chord_chosen_for_them_stays_the_apps() {
+        let web = [&["BrowserView Viewer"][..], &["BrowserBar Viewer"][..]];
+        assert_eq!(web.map(|c| d("alt-left", c)), ["", "keys::GoBack"]); assert_eq!(web.map(|c| d("ctrl-l", c)), ["", ""]);
+        let mut l = Local::default(); for (id, key) in [("back", "ctrl-alt-9"), ("focus-key", "ctrl-alt-0")] { l.shortcuts.insert(id.into(), key.into()); }
+        assert_eq!(web.map(|c| does_as_typed(&l, "ctrl-alt-9", c)), ["keys::GoBack"; 2]); assert_eq!(web.map(|c| does_as_typed(&l, "ctrl-alt-0", c)), ["keys::FocusComposer"; 2]);
+        // the embedded engine's page keeps its chords
+        for k in ["ctrl-a", "ctrl-l", "ctrl-f", "ctrl-h", "ctrl-=", "ctrl--", "ctrl-0", "f2", "alt-left", "pagedown"] { assert_eq!(d(k, &["CefPage Viewer"]), "", "{k}"); }
+    }
     #[test] fn escape_routes_by_the_page_and_split_panes_on_show() {
         let plan = |open, diff, split, lit, kept, solid| Backplane::escape_plan(open, diff, split, lit, kept, solid, None);
         // Main consumes Escape for any lit slot. The first three cases fail there:
@@ -814,6 +833,11 @@ mod tests {
         for (id, key) in [("close-window", "secondary-w"), ("hide", "secondary-h")] { assert_eq!(find(id).map(|x| (x.key, x.kind)), Some((key, Fixed))); }
         assert_eq!(hint(&Local::default(), "hide"), if mac() { "⌘H" } else { "Ctrl+H" });
         for k in ["gpui.hide.backplane =", "gpui.hide.others =", "gpui.show.all =", "gpui.close.window =", "gpui.window ="] { assert_eq!(crate::i18n::JA_MSG.lines().filter(|l| l.starts_with(k)).count(), 1, "{k} in the catalog"); }
+    }
+    #[test] fn focused_blood_canvas_owns_editor_shortcuts() {
+        for key in ["escape", "ctrl-k", "home", "pageup", "pagedown", "b", "g", "m", "ctrl-s", "ctrl-z", "ctrl-d", "f2", "f8"] {
+            assert_eq!(d(key, &["Viewer", "BloodEditor"]), "", "{key}");
+        }
     }
     #[test] fn viewer_scope_keeps_its_keys_but_the_chords_work() {
         assert_eq!(d("ctrl-d", &["Viewer"]), "keys::OpenDiff"); assert_eq!(d("ctrl-p", &["Viewer"]), "keys::OpenFiles"); assert_eq!(d("m", &["Viewer"]), "");

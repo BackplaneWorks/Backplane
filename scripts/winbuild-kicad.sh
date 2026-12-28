@@ -34,7 +34,7 @@ stamp() { echo "== $(date -u +%FT%TZ) $*"; }
 [ -n "$keep" ] || trap '"$here/winbuild-down.sh" || true' EXIT
 host=$("$here/winbuild-up.sh")
 # the direct path's host (bpadmin@<address>) takes the VMs' key and bp-winbuild's known host key; Tailscale's and the jump's come from ~/.ssh/config
-sx=(); case "$host" in *@*) sx=(-i "${WINBUILD_KEY:-$HOME/.ssh/bp-win}" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o HostKeyAlias="${WINBUILD_VM:-bp-winbuild}");; esac
+sx=(); case "$host" in *@*) sx=(-i "${WINBUILD_KEY:-$HOME/.ssh/bp-win}" -o IdentitiesOnly=yes -o PubkeyAcceptedAlgorithms=+ssh-ed25519 -o StrictHostKeyChecking=yes -o HostKeyAlias="${WINBUILD_VM:-bp-winbuild}");; esac
 stamp "host $host, commit $commit${scripts_from:+, scripts from $scripts_from}${clean:+, clean build}"
 # sshd keeps the PATH it started with: each command reads the machine's current one (the toolchain adds to it)
 win() { ssh -o ServerAliveInterval=30 -o ServerAliveCountMax=10 "${sx[@]}" "$host" \

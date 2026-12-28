@@ -115,8 +115,7 @@ fn delete_note(v: &Value) -> String {
 
 /// Sub-steps 3 and 4 once a machine is linked: sign it in to the agents (present/signin_there.rs: its button opens that machine's panel),
 /// move the uberbot there (`home.move`, net/homemove.rs).
-pub fn after_rows(link: &str, name: &str) -> Vec<Value> { after_rows_with(link, name, &Value::Null) }
-/// `after_rows`, with the move's state from the view (`move`: the home move's info, `move_err`: why a press was refused) on its row.
+/// The move's state comes from the view (`move`: the home move's info, `move_err`: why a press was refused) on its row.
 pub fn after_rows_with(link: &str, name: &str, v: &Value) -> Vec<Value> {
     if link.is_empty() { return vec![] }
     let mv = &v["move"];
@@ -198,7 +197,7 @@ pub fn other_rows(picked: &Value, linked: &Value, fname: &dyn Fn(&str) -> String
         let note = if !on { format!("{} · linked", s(l, "url")) } else if picked["server"] == true { "Always-on: it runs as a server.".into() } else if picked["asked"] == false { "It did not answer: it runs while that machine is on.".into() } else { "It runs while that machine is on.".into() };
         r.push(row(s(l, "name"), &note, vec![btn(if on { "Chosen" } else { "Use this one" }, "alwayson-other-pick", s(l, "id"), on)]));
     }
-    if !chosen.is_empty() { r.extend(after_rows(chosen, s(picked, "name"))) }
+    if !chosen.is_empty() { r.extend(after_rows_with(chosen, s(picked, "name"), &Value::Null)) }
     r
 }
 

@@ -117,7 +117,6 @@ log('F04',states.at(-1)==='interrupted',`restart.continue=off; after hub restart
 // F10 mail and subthreads
 {const m=await c.rpc('mail.send',{to:'thread:'+A,text:'e2e mail to a thread'});const ls=await c.rpc('mail.list',{});
  const sub=await c.rpc('thread.create',{project:P,title:'sub',env:'local',parent:A});await sleep(500);
- const parented=has(e=>e.$==='ThreadCreated'&&e.id===sub.thread)&&(has(e=>e.$==='ThreadParentSet'&&e.id===sub.thread)||true);
  const det=await c.rpc('thread.detach',{thread:sub.thread});const re=await c.rpc('thread.reparent',{thread:sub.thread,parent:A});await sleep(500);
  const links=events().filter(e=>e.$==='ThreadParentSet'&&e.id===sub.thread).map(e=>e.parent===''?'detach':'parent');
  log('F10',m.ok&&ls.ok&&sub.ok&&det.ok&&re.ok&&links.includes('detach')&&links.includes('parent'),`mail.send ok=${m.ok} (${m.error||''}) mail.list ok=${ls.ok} subthread create ok=${sub.ok} detach/reparent ${links.join(',')}; orchestration tools (delegate/launch from an agent) and the subthreads panel: not run`)}
@@ -143,5 +142,3 @@ log('F04',states.at(-1)==='interrupted',`restart.continue=off; after hub restart
  log('F23',before&&gone,`agent pid ${agent} alive before=${before}; after SIGKILL of hub pid ${pid1} it is gone=${gone}`);
  if(!gone){try{process.kill(agent,'SIGKILL')}catch{}}
  writeFileSync(OUT+'/rows.json',JSON.stringify(rows,null,1));process.exit(0)}
-writeFileSync(OUT+'/rows.json',JSON.stringify(rows,null,1));
-c.ws.close(); try{process.kill(pid1,'SIGTERM')}catch{} await sleep(500); process.exit(0);

@@ -586,26 +586,37 @@ pub fn too_long(program: &Path, e: std::io::Error) -> std::io::Error {
 pub struct RunFile(PathBuf);
 impl RunFile {
     pub fn private(dir: &Path, name: &str, text: &str) -> std::io::Result<RunFile> {
-        use crate::plat::fs::{DirBuilderExt, OpenOptionsExt}; use std::io::Write;
+        use crate::plat::fs::DirBuilderExt;
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
         #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?; }
-        let f = dir.join(name); let _ = std::fs::remove_file(&f);
-        let r = RunFile(f.clone()); // removed again if the write fails
-        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&f)?.write_all(text.as_bytes())?;
-        Ok(r)
+        Self::private_in(dir, name, text)
     }
     /// Like [`private`], but does not change permissions on an existing directory (e.g. a user's `~/.codex`).
     pub fn private_in(dir: &Path, name: &str, text: &str) -> std::io::Result<RunFile> {
         use crate::plat::fs::{DirBuilderExt, OpenOptionsExt}; use std::io::Write;
         if !dir.exists() { std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?; }
         let f = dir.join(name); let _ = std::fs::remove_file(&f);
-        let r = RunFile(f.clone());
+        let r = RunFile(f.clone()); // removed again if the write fails
+        #[cfg(test)] tests::note(&f, "write");
         std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&f)?.write_all(text.as_bytes())?;
         Ok(r)
     }
     pub fn path(&self) -> &Path { &self.0 }
 }
-impl Drop for RunFile { fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); } }
+impl Drop for RunFile { fn drop(&mut self) {
+    #[cfg(test)] tests::note(&self.0, "remove");
+    let _ = std::fs::remove_file(&self.0); } }
+/// Removes run files on the blocking pool (a delete takes over a second on a busy disk, and a runtime worker would wait it out), and returns when they are gone.
+/// The files move into the job, so one that never runs (the runtime is shutting down) still removes them as it is dropped.
+pub async fn put_away(files: Vec<RunFile>) { if !files.is_empty() { let _ = tokio::task::spawn_blocking(move || drop(files)).await; } }
+/// Runs a start's file work on the blocking pool. What it made moves with the job: if nobody waits for it any more, its run files are removed there. Err: the hub is stopping.
+pub async fn file_work<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+    match tokio::task::spawn_blocking(f).await {
+        Ok(v) => Ok(v),
+        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+        Err(_) => Err("agents shut down".into()),
+    }
+}
 /// A name part no other run file of this hub has: two processes of one thread and generation (a restart over a process still ending) never share, or delete, a file.
 pub fn unique() -> String { static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0); format!("{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) }
 /// Where the hub keeps its agents' run files (`RunFile`), under its home.
@@ -616,10 +627,38 @@ pub fn clear_run_files(home: &Path) -> usize { std::fs::read_dir(run_dir(home)).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Exit { pub code: Option<i32>, pub signal: Option<i32>, pub stderr: String }
 
+/// What a process wrote and the hub has not handled yet, in order, and how much of it cannot wait for the end of a pause between reads
+/// (lines.rs `PACE_MS`). The reader goes on filling the queue during the pause, up to OUT_QUEUE lines; `due` tells the actor to read on.
+pub struct Lines { rx: mpsc::Receiver<String>, due: std::sync::Arc<Due> }
+/// The lines on their way through the queue that are not partial text (`lines::can_wait`): all of them, and those due on any disk (`lines::cannot_wait`).
+#[derive(Default)]
+pub struct Due { n: std::sync::atomic::AtomicUsize, now: std::sync::atomic::AtomicUsize, wake: tokio::sync::Notify }
+impl Due {
+    /// Whether a line that ends the pause is there. `slow`: the disk is, and only a question or a turn's end does.
+    pub fn any(&self, slow: bool) -> bool { (if slow { &self.now } else { &self.n }).load(std::sync::atomic::Ordering::Acquire) > 0 }
+    fn add(&self, l: &str) { use std::sync::atomic::Ordering::AcqRel; if super::lines::cannot_wait(l) { self.now.fetch_add(1, AcqRel); } self.n.fetch_add(1, AcqRel); }
+    fn sub(&self, l: &str) { use std::sync::atomic::Ordering::AcqRel; if super::lines::cannot_wait(l) { self.now.fetch_sub(1, AcqRel); } self.n.fetch_sub(1, AcqRel); }
+    /// Resolves when a line that is not partial text came (or had come); `any` says whether one is still there.
+    pub async fn came(&self) { self.wake.notified().await }
+}
+impl Lines {
+    pub async fn recv(&mut self) -> Option<String> { let l = self.rx.recv().await?; self.took(&l); Some(l) }
+    pub fn try_recv(&mut self) -> Result<String, mpsc::error::TryRecvError> { let l = self.rx.try_recv()?; self.took(&l); Ok(l) }
+    pub fn due(&self) -> std::sync::Arc<Due> { self.due.clone() }
+    fn took(&self, l: &str) { if !super::lines::can_wait(l) { self.due.sub(l) } }
+}
+/// The reader's end: false when nobody reads any more.
+async fn put(tx: &mpsc::Sender<String>, due: &Due, l: String) -> bool {
+    if super::lines::can_wait(&l) { return tx.send(l).await.is_ok() }
+    // counted before it is sent, so the count never runs behind the queue; a full queue is emptied for it rather than waited out
+    due.add(&l); if tx.capacity() == 0 { due.wake.notify_one() }
+    let ok = tx.send(l).await.is_ok(); due.wake.notify_one(); ok
+}
+
 pub struct Proc {
     pub pid: u32,
     pub input: mpsc::Sender<String>,
-    pub lines: mpsc::Receiver<String>,
+    pub lines: Lines,
     pub exit: oneshot::Receiver<Exit>,
 }
 
@@ -637,6 +676,20 @@ pub async fn read_capped<R: AsyncBufReadExt + Unpin>(r: &mut R, cap: usize) -> s
     }
 }
 
+/// Where agents and their jobs put temporary files, when the hub was given a place (`BACKPLANE_AGENT_TMPDIR`): `TMPDIR` and Claude Code's own
+/// `CLAUDE_CODE_TMPDIR`. For a machine whose /tmp is a tmpfs: what agents leave there is RAM that no reclaim gets back, charged to the slice every
+/// agent shares (Dec 24: 5 GB of its 30). A sandboxed agent keeps the private folder its sandbox gives it, and the hub's own temp dir never moves.
+pub fn agent_tmp_env() -> &'static [(&'static str, PathBuf)] {
+    static T: std::sync::OnceLock<Vec<(&'static str, PathBuf)>> = std::sync::OnceLock::new();
+    T.get_or_init(|| agent_tmp_from(std::env::var_os("BACKPLANE_AGENT_TMPDIR").map(PathBuf::from)))
+}
+/// Nothing for a relative path or a folder that cannot be made: the agent then starts with the hub's own TMPDIR, as before.
+fn agent_tmp_from(dir: Option<PathBuf>) -> Vec<(&'static str, PathBuf)> {
+    let Some(d) = dir.filter(|d| d.is_absolute()) else { return vec![] };
+    let claude = d.join("claude");
+    if let Err(e) = std::fs::create_dir_all(&claude) { eprintln!("agents: BACKPLANE_AGENT_TMPDIR {}: {e}; temporary files stay where they were", d.display()); return vec![] }
+    vec![("TMPDIR", d), ("CLAUDE_CODE_TMPDIR", claude)]
+}
 static OWNER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// Every agent process carries BACKPLANE_AGENT_OWNER=<home>: after a hub is SIGKILLed (the kernel kills the agent itself, PDEATHSIG, but not what it
 /// started), the next hub on that home ends what is left. One hub per home, so nothing live is taken.
@@ -836,6 +889,7 @@ fn spawn_with(kind: crate::proc::Kind, person: Option<&PersonChild>, program: &P
     if person.is_none() { for k in crate::settings::accounts_io::STORE_ENV { c.env_remove(k); } } // the default login is ~/.claude, never a profile store the hub itself inherited; a named account puts its own back below
     for k in api_vars { c.env_remove(k); } // a test hub's Codex inherits no OpenAI key from the lane's shell (#1321); what `env` passes below is kept
     for k in crate::settings::accounts_io::scrub_for(env) { c.env_remove(k); } // a named account's child inherits no provider credential (a sync account's token is its own, below)
+    if person.is_none() && sandbox.is_none() { for (k, v) in agent_tmp_env() { c.env(k, v); } } // before `env`: a provider's own TMPDIR wins
     for (k, v) in env.iter().filter(|(k, _)| k != super::kicadsel::SHIMS_KEY) { c.env(k, v); }
     match person {
         None => { if let Some(o) = OWNER.get() { c.env("BACKPLANE_AGENT_OWNER", o).env("BACKPLANE_LOCK_HOME", o); } } // scripts/bp-lock.sh finds its hub by it (never BACKPLANE_HOME: proc::HUB_ONLY)
@@ -854,21 +908,21 @@ fn spawn_with(kind: crate::proc::Kind, person: Option<&PersonChild>, program: &P
     let (Some(mut stdin), Some(stdout), Some(mut stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {
         crate::plat::proc::kill_group(pid, crate::plat::proc::KILL); let _ = child.start_kill(); unwatch_group(pid); return Err(std::io::Error::other("the agent started without its pipes")) };
     let (in_tx, mut in_rx) = mpsc::channel::<String>(IN_QUEUE);
-    let (out_tx, out_rx) = mpsc::channel::<String>(OUT_QUEUE);
+    let (out_tx, out_rx) = mpsc::channel::<String>(OUT_QUEUE); let due = std::sync::Arc::new(Due::default()); let lines = Lines { rx: out_rx, due: due.clone() };
     let (exit_tx, exit_rx) = oneshot::channel();
     tokio::spawn(async move { while let Some(l) = in_rx.recv().await { let l = crate::settings::mask::mask_owned(l); /* Agent.write */ if stdin.write_all(l.as_bytes()).await.is_err() || stdin.write_all(b"\n").await.is_err() || stdin.flush().await.is_err() { break } } });
-    tokio::spawn(async move { let mut r = BufReader::with_capacity(64 << 10, stdout); while let Ok(Some(l)) = read_capped(&mut r, LINE_CAP).await { let l = crate::settings::mask::mask_owned(l); /* Hub.tagged */ if out_tx.send(l).await.is_err() { break } } });
+    tokio::spawn(async move { let mut r = BufReader::with_capacity(64 << 10, stdout); while let Ok(Some(l)) = read_capped(&mut r, LINE_CAP).await { let l = crate::settings::mask::mask_owned(l); /* Hub.tagged */ if !put(&out_tx, &due, l).await { break } } });
     let tail = tokio::spawn(async move { let mut keep: Vec<u8> = Vec::new(); let mut b = [0u8; 4096]; loop { match stderr.read(&mut b).await { Ok(0) | Err(_) => break, Ok(n) => { keep.extend_from_slice(&b[..n]); if keep.len() > STDERR_TAIL { let cut = keep.len() - STDERR_TAIL; keep.drain(..cut); } } } } crate::settings::mask::mask(&String::from_utf8_lossy(&keep)) });
     tokio::spawn(async move {
         let st = child.wait().await; // always reaped
-        drop(keep); // the files it read at its start
+        put_away(keep).await; // the files it read at its start
         if pid > 0 { crate::plat::proc::kill_group(pid, crate::plat::proc::KILL); } // the group: anything the agent left behind (also closes inherited stderr pipes so `tail` finishes promptly)
         unwatch_group(pid);
         let err = tail.await.unwrap_or_default();
         let e = match st { Ok(s) => Exit { code: s.code(), signal: crate::plat::proc::signal(&s), stderr: err }, Err(e) => Exit { code: None, signal: None, stderr: e.to_string() } };
         let _ = exit_tx.send(e);
     });
-    Ok(Proc { pid, input: in_tx, lines: out_rx, exit: exit_rx })
+    Ok(Proc { pid, input: in_tx, lines, exit: exit_rx })
 }
 
 /// Bounded wait after escalating to SIGKILL in [`Stopping::wait`] (guards against uninterruptible D-state).
@@ -995,8 +1049,30 @@ pub fn terminate(pid: u32, grace: std::time::Duration) {
 /// Whether a process is still there (kill 0): for tests that check nothing is left.
 pub fn alive(pid: u32) -> bool { crate::plat::proc::alive(pid) }
 
+/// Whether a process has ended, for tests. One that nobody has waited for yet counts as ended (`Z`; a killed grandchild stays so in a container
+/// whose PID 1 waits for nobody), and so does one that is cleared away right between the two questions (`X`, or no stat file any more).
+#[cfg(all(test, unix))]
+pub fn gone(pid: u32) -> bool {
+    if !alive(pid) { return true }
+    #[cfg(target_os = "linux")]
+    return match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(s) => s.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with(['Z', 'X'])),
+        Err(_) => !alive(pid),
+    };
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
 #[cfg(test)]
-mod tests {
+pub(in crate::agents) mod tests {
+    #[test] fn agents_get_the_temp_folder_the_hub_was_given() {
+        let d = crate::plat::tmp::dir("agent-tmp"); let want = d.join("scratch");
+        assert_eq!(agent_tmp_from(Some(want.clone())), vec![("TMPDIR", want.clone()), ("CLAUDE_CODE_TMPDIR", want.join("claude"))]);
+        assert!(want.join("claude").is_dir(), "both are made");
+        assert!(agent_tmp_from(None).is_empty()); assert!(agent_tmp_from(Some("scratch".into())).is_empty(), "never relative to an agent's folder");
+        std::fs::write(d.join("file"), "").unwrap();
+        assert!(agent_tmp_from(Some(d.join("file"))).is_empty(), "a folder that cannot be made changes nothing");
+    }
     #[test] fn only_a_test_hubs_codex_loses_an_inherited_api_key() {
         for p in ["/usr/bin/codex", "/x/codex.cmd", "C:/npm/codex.exe", "/x/Codex", "/x/codex-aarch64-apple-darwin"] {
             assert!(no_api_key(Path::new(p), true).contains(&"OPENAI_API_KEY") && no_api_key(Path::new(p), true).contains(&"CODEX_API_KEY"), "{p}");
@@ -1014,13 +1090,8 @@ mod tests {
         let _ = child.kill(); let _ = child.wait();
     }
     use super::*;
-    /// Runs `f` (no arguments, no environment, output dropped) until its exec is no longer "Text file busy" (at most 120 s): a script written a moment ago can
-    /// still be open for writing in a child another test thread just forked, until that child execs.
-    #[cfg(unix)]
-    fn wait_execs(f: &Path) { let t = std::time::Instant::now();
-        while matches!(std::process::Command::new(f).env_clear().stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status(), Err(ref e) if e.raw_os_error() == Some(crate::plat::errno::ETXTBSY)) && t.elapsed() < std::time::Duration::from_secs(120) { std::thread::sleep(std::time::Duration::from_millis(25)) } }
     fn dir(name: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("agents-{name}")) }
-    fn script(d: &Path, name: &str, body: &str) -> PathBuf { use crate::plat::fs::PermissionsExt; let p = d.join(name); std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap(); std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap(); p }
+    fn script(d: &Path, name: &str, body: &str) -> PathBuf { let p = d.join(name); crate::plat::tmp::exe(&p, format!("#!/bin/sh\n{body}\n")); p }
 
     #[test] fn test_mode_runs_only_the_standin_folder() {
         let d = dir("res"); script(&d, "claude", "exit 0"); let a = Cli::standin(&d);
@@ -1124,9 +1195,6 @@ mod tests {
         let h = dir("shell");
         // a stand-in shell: interactive (-ilc) it reads "rc" (prints a greeting, adds .grok/bin, or hangs when told to), then runs the command
         let sh = script(&h, "fakesh", "case \"$1\" in -ilc) echo hello from rc; [ -f \"$HOME/hang\" ] && sleep 30; PATH=\"$HOME/.grok/bin:$PATH\";; esac\nPATH=\"$HOME/.login/bin:$PATH\"\nexport PATH\neval \"$2\"");
-        // "Text file busy": the script written a moment ago can still be open for writing in a child another test thread just forked, and then the probe gets no PATH
-        // at all (a full --all-targets run under load, once). Wait until it execs.
-        wait_execs(&sh);
         let got = shell_path_dirs(sh.to_str().unwrap(), Some(&h), 5);
         assert_eq!(got[..2], [h.join(".login/bin"), h.join(".grok/bin")], "{got:?}");
         std::fs::write(h.join("hang"), "").unwrap(); let t = std::time::Instant::now();
@@ -1138,6 +1206,16 @@ mod tests {
 
     /// The child half of the two tests below: a hub process with an OPENAI_API_KEY and a base URL in its own environment (a user's, or a
     /// lane's shell) starts a Codex, as a person's hub (`BP_KEY_PROBE=user`, no stand-in folder) or a test hub (`test`, the stand-in folder).
+    #[tokio::test] async fn a_line_that_cannot_wait_is_counted_until_taken_even_behind_a_full_queue() {
+        let (tx, rx) = mpsc::channel(2); let due = std::sync::Arc::new(Due::default()); let mut ls = Lines { rx, due: due.clone() };
+        let d = |i: u32| format!("{{\"type\":\"stream_event\",\"n\":{i}}}");
+        assert!(put(&tx, &due, d(1)).await); assert!(put(&tx, &due, d(2)).await); assert!(!due.any(false));
+        let d2 = due.clone(); let w = tokio::spawn(async move { put(&tx, &d2, "{\"type\":\"result\"}".into()).await && put(&tx, &d2, "{\"type\":\"stream_event\",\"n\":3}".into()).await });
+        due.came().await; assert!(due.any(false), "asked for while the queue is still full");
+        assert_eq!(ls.recv().await.unwrap(), d(1)); assert_eq!(ls.recv().await.unwrap(), d(2)); assert!(due.any(false));
+        assert_eq!(ls.recv().await.unwrap(), "{\"type\":\"result\"}"); assert!(!due.any(false), "taken: nothing is due");
+        assert_eq!(ls.recv().await.unwrap(), d(3)); assert!(w.await.unwrap()); assert!(ls.recv().await.is_none()); assert!(!due.any(false));
+    }
     #[tokio::test] async fn key_probe() {
         let Ok(mode) = std::env::var("BP_KEY_PROBE") else { return };
         let d = dir("keyprobe"); script(&d, "codex", "echo \"key=${OPENAI_API_KEY:-none} cx=${CODEX_API_KEY:-none} base=${OPENAI_BASE_URL:-none}\"");
@@ -1267,6 +1345,36 @@ mod tests {
         assert!(plan(&sh, &hard, true, &|| None).is_err()); assert_eq!(plan_for(&sh, &hard, true, &|| None, true).unwrap(), (sh.clone(), vec![]));
         assert!(is_standin(&sh, &d) && !is_standin(&sh, &d.join("nope")));
     }
+    /// Which thread wrote or removed each run file.
+    static TOUCHED: std::sync::Mutex<Vec<(PathBuf, &'static str, std::thread::ThreadId)>> = std::sync::Mutex::new(vec![]);
+    pub(super) fn note(f: &Path, what: &'static str) { TOUCHED.lock().unwrap().push((f.to_path_buf(), what, std::thread::current().id())); }
+    /// (writes, removals) of the run files under `dir`, and how many of them this thread did itself.
+    pub(in crate::agents) fn touched(dir: &Path) -> (usize, usize, usize) {
+        let (t, me) = (TOUCHED.lock().unwrap(), std::thread::current().id());
+        let mine: Vec<_> = t.iter().filter(|(f, _, _)| f.starts_with(dir)).collect();
+        (mine.iter().filter(|x| x.1 == "write").count(), mine.iter().filter(|x| x.1 == "remove").count(), mine.iter().filter(|x| x.2 == me).count())
+    }
+    #[test] fn a_run_file_put_away_while_the_runtime_shuts_down_is_still_removed() {
+        let d = dir("runfile-stop");
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).max_blocking_threads(1).enable_all().build().unwrap();
+        let (go, held) = std::sync::mpsc::channel::<()>(); let (up, busy) = std::sync::mpsc::channel::<()>();
+        rt.spawn_blocking(move || { up.send(()).unwrap(); let _ = held.recv(); }); busy.recv().unwrap(); // the only blocking thread is taken: what follows stays queued
+        let make = |n: &str| { let r = RunFile::private(&d, n, "k").unwrap(); let f = r.path().to_path_buf(); (r, f) };
+        let ((a, fa), (b, fb)) = (make("ended.json"), make("started.json"));
+        rt.spawn(put_away(vec![a]));
+        rt.spawn(file_work(move || b)); // a start's file, and nobody left to take it
+        std::thread::sleep(std::time::Duration::from_millis(100)); assert!(fa.exists() && fb.exists());
+        let end = std::thread::spawn(move || drop(rt)); std::thread::sleep(std::time::Duration::from_millis(100)); go.send(()).unwrap(); end.join().unwrap();
+        assert!(!fa.exists() && !fb.exists(), "a secret outlived the hub");
+    }
+    #[tokio::test] async fn a_start_given_up_on_removes_the_files_it_was_writing() {
+        let d = dir("runfile-abort"); let d2 = d.to_path_buf(); let (up, busy) = std::sync::mpsc::channel::<()>(); let (go, held) = std::sync::mpsc::channel::<()>();
+        let j = tokio::spawn(file_work(move || { let r = RunFile::private(&d2, "x.json", "k").unwrap(); up.send(()).unwrap(); let _ = held.recv(); r }));
+        tokio::task::spawn_blocking(move || busy.recv().unwrap()).await.unwrap(); assert!(d.join("x.json").exists());
+        j.abort(); let _ = j.await; go.send(()).unwrap();
+        for _ in 0..200 { if !d.join("x.json").exists() { break } tokio::time::sleep(std::time::Duration::from_millis(10)).await }
+        assert!(!d.join("x.json").exists());
+    }
     #[test] fn a_run_file_is_private_and_goes_with_its_process() {
         let d = dir("runfile"); let r = RunFile::private(&d.join("secrets/run"), "t-1.mcp.json", "{\"k\":1}").unwrap(); let f = r.path().to_path_buf();
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "{\"k\":1}");
@@ -1299,7 +1407,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(g.path()).unwrap(), r#"{"fastMode":false}"#, "Claude's settings go to a file too");
         assert_eq!(serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(f.path()).unwrap()).unwrap()["mcpServers"]["backplane"]["url"], url, "Claude reads the same config from the file");
         let mut lines: Vec<(&str, Vec<String>)> = vec![("claude", ca)];
-        for p in ["codex", "grok", "muse", "opencode", "pi", "omp"] {
+        for p in ["codex", "grok", "muse", "opencode", "pi", "omp", "deepseek"] {
             let mut made = providers::driver(p).unwrap_or_else(|| panic!("{p}"));
             made.driver.prepare(&a).unwrap_or_else(|e| panic!("{p} prepare: {e}"));
             let v = made.driver.argv(&a);

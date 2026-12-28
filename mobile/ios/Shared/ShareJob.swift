@@ -57,6 +57,7 @@ final class ShareJob {
     private struct Made: Decodable { struct T: Decodable { var id: String }; var thread: T }
     private(set) var clientId = UUID().uuidString
     private var threads: [String: String] = [:]
+    private var starts: [String: String] = [:] // the id each new thread was asked for with: a try whose answer was lost is the same thread
     private var paths: [String: String] = [:]
     private var last = ""
     /// The hub did not say whether it has the last message: sending the same again is safe, sending other words is a second message.
@@ -80,7 +81,8 @@ final class ShareJob {
         if to.kind == .project {
             let k = to.id + "|" + model.sorted { $0.key < $1.key }.map { $0.key + "=" + $0.value }.joined(separator: "&")
             if let t = threads[k] { thread = t } else {
-                let d = try await wire.call(to.hub, "thread.create", model.merging(["project": to.ref, "permission": "ask"]) { _, b in b })
+                let id = starts[k] ?? UUID().uuidString; starts[k] = id
+                let d = try await wire.call(to.hub, "thread.create", model.merging(["project": to.ref, "permission": "ask", "clientId": id]) { _, b in b })
                 thread = try JSONDecoder().decode(Made.self, from: d).thread.id
                 threads[k] = thread
             }

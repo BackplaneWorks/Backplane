@@ -40,7 +40,7 @@ email=231940135+i2cjak@users.noreply.github.com
 export GIT_AUTHOR_NAME=i2cjak GIT_AUTHOR_EMAIL=$email GIT_COMMITTER_NAME=i2cjak GIT_COMMITTER_EMAIL=$email
 git init -q --bare -b main "$ORIGIN"
 W=$T/main; git clone -q "$ORIGIN" "$W" 2>/dev/null; g checkout -q -b main 2>/dev/null
-mkdir -p "$W/scripts"; cp "$ROOT/scripts/land.sh" "$ROOT/scripts/land-windows.sh" "$ROOT/scripts/bp-lock.sh" "$ROOT/scripts/hub-outside-files.py" "$ROOT/scripts/land-gate.sh" "$ROOT/scripts/i18n-gate.sh" "$W/scripts/"; printf '#!/bin/sh\nexit 0\n' > "$W/scripts/check-author.sh"; chmod +x "$W/scripts/"*.sh
+mkdir -p "$W/scripts"; cp "$ROOT/scripts/land.sh" "$ROOT/scripts/land-windows.sh" "$ROOT/scripts/bp-lock.sh" "$ROOT/scripts/hub-outside-files.py" "$ROOT/scripts/land-gate.sh" "$ROOT/scripts/engine-check.sh" "$ROOT/scripts/i18n-gate.sh" "$W/scripts/"; printf '#!/bin/sh\nexit 0\n' > "$W/scripts/check-author.sh"; chmod +x "$W/scripts/"*.sh
 echo base > "$W/f"; g add -A; g commit -qm base; g push -q origin main
 LANE=$T/lane; g worktree add -q -b lane "$LANE" 2>/dev/null; W=$LANE
 echo one > "$LANE/doc"; g add -A; g commit -qm "docs: one"
@@ -123,14 +123,30 @@ echo '<html>2' > "$LANE/web/dist/index.html"; g commit -qam "web/dist only"
 gland > "$T/o20"; rc=$?; [ $rc = 0 ] && [ ! -s "$T/cargolog" ] && grep -q "host: web/dist only: every file it names is there; no build" "$T/o20"; ok $? "a web/dist-only PR builds nothing (the hub embeds web/dist), and lands (rc $rc)"
 mkdir -p "$LANE/native/gpui/src"; echo 'fn g() {}' > "$LANE/native/gpui/src/g.rs"; g add -A; g commit -qm "gpui: g"
 gland > "$T/o21"; rc=$?; [ $rc = 0 ] && [ "$(cut -d' ' -f1 "$T/cargolog" | sort -u | tr '\n' ' ')" = "gpui wincheck " ] && grep -q -x "wincheck gpui" "$T/cargolog"; ok $? "a gpui PR: the gpui crate alone, its Windows check too (rc $rc)"
-# 21b. a PR touching both host and gpui runs all 4 checks (host test and then its --bins check, host wincheck, gpui test, gpui wincheck) in parallel
+grep -q -x "gpui check --locked --offline --features cef --tests" "$T/cargolog" && grep -q "gate: passed in .*gpui: with the browser engine [0-9]*s" "$T/o21"; ok $? "a gpui PR is checked with the browser engine"
+! grep -q "browser engine" "$T/o19" "$T/o18"; ok $? "a PR that does not touch gpui is not"
+# 21a. the engine's check: red for the PR's own error; an engine that cannot be fetched is asked for twice, said in the summary, and fails nothing
+printf '#!/bin/sh\necho "$(basename "$PWD") $*" >> %s\ncase "$*" in *cef*) cat "$SAYS"; exit 101;; esac\nexit 0\n' "$T/cargolog" > "$T/engcargo"; chmod +x "$T/engcargo"
+eland() { : > "$T/cargolog"; (cd "$LANE" && SAYS=$1 LAND_GATE_BASE=origin/main LAND_GATE_LOCAL=1 LAND_GATE_CARGO=$T/engcargo LAND_GATE_WINCHECK=$T/wincheck bash scripts/land-gate.sh 2>&1); }
+echo 'fn g2() {}' > "$LANE/native/gpui/src/g2.rs"; g add -A; g commit -qm "gpui: g2"
+printf 'error[E0308]: mismatched types\n  --> src/a.rs:1:1\nerror: could not compile `backplane-gpui` (bin "backplane-gpui") due to 1 previous error\n' > "$T/s-code"
+printf 'error: failed to run custom build command for `cef-dll-sys v1.0.0`\n\nCaused by:\n  process did not exit successfully\n' > "$T/s-engine"
+printf 'error: failed to download `cef v1.0.0`\n\nCaused by:\n  attempting to make an HTTP request, but --offline was specified\n' > "$T/s-crate"
+printf 'error: the lock file Cargo.lock needs to be updated but --locked was passed to prevent this\n' > "$T/s-lock"
+for s in code lock; do eland "$T/s-$s" > "$T/o21-$s"; rc=$?; [ $rc = 1 ] && tail -n 1 "$T/o21-$s" | grep -q "gate: FAILED .*gpui: with the browser engine FAILED" && [ "$(grep -c cef "$T/cargolog")" = 1 ]; ok $? "the engine's build broken by the PR ($s): the gate fails (rc $rc)"; done
+for s in engine crate; do eland "$T/s-$s" > "$T/o21-$s"; rc=$?; [ $rc = 0 ] && tail -n 1 "$T/o21-$s" | grep -q "gate: passed .*gpui: with the browser engine NOT CHECKED" && [ "$(grep -c cef "$T/cargolog")" = 2 ] && [ "$(grep cef "$T/cargolog" | grep -vc offline)" = 1 ]; ok $? "nothing fetched ($s): asked twice, NOT CHECKED in the summary, no failure (rc $rc)"; done
+# 21c. a test that writes into the source tree fails a gate whose tests run here, and the file is named
+printf '#!/bin/sh\n: > .new\nexit 0\n' > "$T/leavecargo"; chmod +x "$T/leavecargo"
+(cd "$LANE" && LAND_GATE_BASE=origin/main LAND_GATE_LOCAL=1 LAND_GATE_CARGO=$T/leavecargo LAND_GATE_WINCHECK=$T/wincheck LAND_GATE_ENGINE=true bash scripts/land-gate.sh) > "$T/o21c" 2>&1; rc=$?; rm -f "$LANE/native/gpui/.new"
+[ $rc = 1 ] && grep -q "^> ?? native/gpui/.new" "$T/o21c" && tail -n 1 "$T/o21c" | grep -q "gate: FAILED .*gpui: unit tests FAILED"; ok $? "a file the tests leave in the source tree fails the gate, by name (rc $rc)"
+# 21b. a PR touching both host and gpui runs all 5 checks (host test and then its --bins check, host wincheck, gpui test, gpui wincheck, gpui with the engine) in parallel
 printf '#!/bin/sh\nsleep 1; echo "$(basename "$PWD") $*" >> %s\nexit 0\n' "$T/cargolog" > "$T/slowcargo"; chmod +x "$T/slowcargo"
 printf '#!/bin/sh\nsleep 1; echo "wincheck $1" >> %s\nexit 0\n' "$T/cargolog" > "$T/slowwin"; chmod +x "$T/slowwin"
 echo 'fn p1() {}' > "$LANE/native/host/src/p1.rs"; echo 'fn p2() {}' > "$LANE/native/gpui/src/p2.rs"; g add -A; g commit -qm "host+gpui: parallel gate"
 tpar0=$(date +%s); : > "$T/cargolog"
 (cd "$LANE" && LAND_GATE_CARGO=$T/slowcargo LAND_GATE_WINCHECK=$T/slowwin sh -c 'unset LAND_TEST; sh scripts/land.sh' > "$T/o21b" 2>&1); rc=$?
 tpardt=$(( $(date +%s) - tpar0 ))
-[ $rc = 0 ] && [ "$tpardt" -lt 4 ] && [ "$(wc -l < "$T/cargolog")" = 5 ] && grep -q "running 4 checks in parallel" "$T/o21b"; ok $? "a host+gpui PR runs all 4 gate checks in parallel (${tpardt}s < 4s, rc $rc)"
+[ $rc = 0 ] && [ "$tpardt" -lt 4 ] && [ "$(wc -l < "$T/cargolog")" = 6 ] && grep -q "running 5 checks in parallel" "$T/o21b"; ok $? "a host+gpui PR runs all 5 gate checks in parallel (${tpardt}s < 4s, rc $rc)"
 touch "$LANE/native/host/FAIL"; echo 'fn c() {}' > "$LANE/native/host/src/c.rs"; g add -A; g commit -qm "host: c, failing"; before=$(git --git-dir="$ORIGIN" rev-parse -q --verify refs/heads/lane)
 gland > "$T/o22"; rc=$?; [ $rc != 0 ] && grep -q "gate: FAILED" "$T/o22" && grep -q "the gate failed (above); nothing pushed" "$T/o22" && [ "$(git --git-dir="$ORIGIN" rev-parse -q --verify refs/heads/lane)" = "$before" ]; ok $? "a failing check: the gate fails, nothing pushed (rc $rc)"
 # 23. a Windows-only compile error (the cross-compile check fails, Linux is fine) stops the landing

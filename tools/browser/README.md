@@ -10,6 +10,7 @@ panel clicks) stays in .
 scripts/build-browser.sh              # -> dist/backplane-browser (bun --compile)
 dist/backplane-browser --frames /tmp/bp-preview.rgb --profile ~/.x/browser-profile --jpeg-dir ~/.x/shots
 bun tools/browser/test/smoke.ts [URL] # end-to-end check (src/main.ts, or $BACKPLANE_BROWSER)
+bun test ./tools/browser/test/shotfile.test.ts # the JPEG writer, without a browser
 bun tools/browser/test/pages.ts       # pages per owner, the new ops, profile persistence
 bun tools/browser/test/record.ts      # the in-page recorder
 ```
@@ -102,7 +103,7 @@ written to stdout; diagnostics go to stderr.
 | `type` | `text`, a target?, `clear?`, `timeoutMs?` | `{}`. Focuses the target (or clears it with `clear`), then inserts `text` literally. Without a target it types into the focused element. |
 | `press` | `key` (Playwright key name: `Enter`, `Escape`, `Tab`, `ArrowDown`, `Backspace`, `a`), `modifiers?` (`["Alt","Control","Meta","Shift"]`) | `{}` |
 | `scroll` | `dx?`, `dy?` (aliases `deltaX`, `deltaY`; positive is right/down), `x?`, `y?`, or a target | `{}`. A wheel event at (x, y) (default: viewport centre); with a target, `element.scrollBy(dx, dy)`. |
-| `snapshot` | `screenshot?` (bool), `timeoutMs?` | Snapshot |
+| `snapshot` | `screenshot?` (bool), `outlineFrom?` (line), `timeoutMs?` | Snapshot |
 | `evaluate` | `expression`, `awaitPromise?` (default true) | the value, JSON-serialised by Playwright. Over 64 KB: `{"truncated": true, "json": "<first 64000 chars>"}` |
 | `wait_for` | any of: a target (visible), `text` (substring of `document.body.innerText`), `url` (alias `urlIncludes`; substring of `location.href`); `timeoutMs?` | `{}` once all hold, else an error |
 | `text` | a target?, `max?` (default 20000, up to 200000), `timeoutMs?` | `{url, title, text, length, truncated}`. The page's readable text: its `main`/`article` when that holds most of it, else the body (or the target's text); blank runs squeezed, cut to `max`. |
@@ -156,6 +157,9 @@ Snapshot:
 
 `outline` is Playwright's AI aria snapshot (YAML-like, one node per line,
 with `[ref=eN]` on each). Refs stay valid until the next snapshot.
+Over 60,000 characters it is cut at a line: `outlineCut` says where and
+gives the `outlineFrom` for the next part, and `outlineControls` lists the
+buttons, fields and links further down.
 `interactiveElements` (up to 200) are visible `a[href]`, `button`, `input`,
 `textarea`, `select`, `[role]`, `[tabindex]` with viewport boxes. `console`
 is the last 50 console messages and page errors. `screenshot` is present
@@ -266,6 +270,10 @@ screencast began. The newest frame is written to
 `--jpeg-fps` times a second (a frame arriving early waits for its slot;
 older ones are dropped; a frame identical to the last is skipped), and
 announced with `{"event":"frame","page":<owner>,"n":<seq>,"path":...,"all":...}`.
+The write runs beside the main loop, one at a time over all pages: a disk
+that stands still holds up frames, never an op. The newest frame waits for
+it, so the last one of a page at rest is always written; the event goes out
+after the rename. A closed page gets no frame any more.
 `n` counts that owner's writes from 1 in this helper run. While a `cast`
 lease is on (a client shows the page and renews it every second or so),
 the cap is `--cast-fps` instead; frames past the `--jpeg-fps` rate carry

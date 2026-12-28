@@ -15,6 +15,24 @@ class VoiceTextTest {
         assertEquals(3, VoiceText.index(t, 2))
     }
 
+    @Test fun aSaveSendsItsOwnBoxAndNeverOneNobodyTouched() {
+        for ((action, box) in listOf("voice-jev-model" to "vjevmodel", "voice-always-ignore" to "valwign", "voice-phrases" to "vphrase", "voice-term" to "vterm")) {
+            assertEquals("typed", VoiceText.sends(action, "", mapOf(box to "typed", "tskey" to "other")))
+            assertEquals(null, VoiceText.sends(action, "", mapOf("tskey" to "other")))
+        }
+        // emptied by hand
+        assertEquals("", VoiceText.sends("voice-jev-model", "", mapOf("vjevmodel" to "")))
+        assertEquals("", VoiceText.sends("voice-always-ignore", "", mapOf("valwign" to "")))
+        assertEquals(null, VoiceText.sends("voice-phrases", "", mapOf("vphrase" to " ")))
+        // the two keys: each Save its own box, an empty one nothing
+        val open = "@apikey\u001f@voice"; val jev = "typesafe-api-key\u001fTypeSafe Jev API key"; val both = mapOf("kval" to "one", "tskey" to "two")
+        assertEquals("one" to "two", VoiceText.sends("secret-save", open, both) to VoiceText.sends("secret-save", jev, both))
+        assertEquals(null, VoiceText.sends("secret-save", jev, mapOf("kval" to "one", "tskey" to " ")))
+        assertEquals(null, VoiceText.sends("secret-save", open, mapOf("tskey" to "two")))
+        // a button with a value of its own
+        assertEquals("voice.x=on", VoiceText.sends("setting", "voice.x=on", emptyMap()))
+    }
+
     // test/fixtures/voice-edits.json: the hub's own edits, applied the way the phone does, must reach its `want` (GPUI and iOS check the same file)
     private fun fixture(): JSONObject {
         var f = File("").absoluteFile
@@ -55,6 +73,16 @@ class VoiceTextTest {
         assertEquals(false, VoiceText.shouldMarkVoice("look at this", hasAttachments = true, hubSupportsVoiceAttachments = false))
         assertEquals(true, VoiceText.shouldMarkVoice("look at this", hasAttachments = true, hubSupportsVoiceAttachments = true))
         assertEquals(false, VoiceText.shouldMarkVoice("   ", hasAttachments = true, hubSupportsVoiceAttachments = true))
+    }
+    @Test fun aHoldIsLetGoOnceWhenReleasedAndWhenItsGestureIsCancelled() = kotlinx.coroutines.runBlocking {
+        val said = mutableListOf<Boolean>()
+        letGo({ said.add(it) }) {}
+        assertEquals(listOf(false), said)
+        said.clear()
+        val gesture = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { letGo({ said.add(it) }) { kotlinx.coroutines.awaitCancellation() } }
+        assertEquals(emptyList<Boolean>(), said)
+        gesture.cancel(); gesture.join()
+        assertEquals(listOf(false), said)
     }
     @Test fun pendingAttachmentsTakeRestoreAndAwaitUploadsPerThread() {
         val store = PendingAttachmentStore()

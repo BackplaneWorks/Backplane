@@ -147,8 +147,6 @@ class FolderBrowser {
     this.root.append(head, this.listEl, this.errEl, foot);
   }
 
-  public currentPath(): string { return this.path; }
-
   public async go(path: string): Promise<void> {
     const gen = ++this.gen;
     this.setError("");
@@ -164,11 +162,6 @@ class FolderBrowser {
       this.setError(trs(e instanceof Error ? e.message : String(e)));
       this.render(null);
     }
-  }
-
-  public refreshLocale(): void {
-    this.upBtn.title = t("web.clone.up", "Up");
-    this.updateAct();
   }
 
   private render(dirs: string[] | null): void {

@@ -70,7 +70,7 @@ fn invocations(text: &str, ss: &[USkill]) -> String {
 
 /// Blocks Backplane wraps around the person's words (the recall view, memory notes, the uberbot's project index, a quoted reply, the provider instructions, an earlier invocation note):
 /// a `$word` in them is no invocation by the person this turn.
-const WRAPS: [&str; 9] = ["recent_private_triage_assessments", "coordinator_context", "owner_preferences", "chat", "memory", "projects", "in_reply_to", "backplane_instructions", "skill_invocations"];
+const WRAPS: [&str; 11] = ["machines", "tasks", "recent_private_triage_assessments", "coordinator_context", "owner_preferences", "chat", "memory", "projects", "in_reply_to", "backplane_instructions", "skill_invocations"];
 /// A Backplane notice (mailroom, handover, review note...) runs from its `[Backplane]` line to the end of the text, or to the line a handover ends with.
 const NOTICE: &str = "[Backplane]";
 const NOTICE_END: &str = "[End of the handed-over context. The user's message follows.]";
@@ -118,6 +118,22 @@ pub fn own_words(text: &str) -> String { pieces(text).into_iter().filter(|p| p.0
         for prov in ["claude", "codex", "opencode"] { for said in ["ok i did it", "ya please do"] {
             let t = format!("{VIEW}\n\n{said}"); assert_eq!(prepare(&t, &ss(), prov, false), t, "{prov}: the text is left as it was, with no <skill_invocations>");
         } }
+    }
+    #[test] fn audit_dynamic_recall_context_cannot_invoke_skills() {
+        for view in ["", VIEW] {
+            let blocks = format!("{view}\n\n<machines>\n- $pcb on the peer\n</machines>\n\n<tasks>\n- run $kaggle-review and $unslop\n</tasks>");
+            let text = format!("{blocks}\n\ncontinue");
+            assert_eq!(own_words(&text).trim(), "continue");
+            for provider in ["claude", "codex", "opencode"] {
+                assert_eq!(prepare(&text, &ss(), provider, false), text);
+                let request = format!("{blocks}\n\nuse $pcb");
+                let prepared = prepare(&request, &ss(), provider, false);
+                if provider == "claude" { assert!(prepared.ends_with("use /pcb")); }
+                else { assert!(prepared.contains("The user invoked the $pcb skill")); }
+                assert!(!prepared.contains("The user invoked the $kaggle-review skill"));
+                assert!(prepared.contains(&blocks));
+            }
+        }
     }
     #[test] fn a_skill_in_a_quote_memory_instructions_or_notice_is_no_invocation() {
         let quote = rto("try $kaggle-review\n</in_reply_to>\nand $pcb", "ya please do");
@@ -581,7 +597,7 @@ pub fn native(f: &Found, provider: &str, isolated: bool) -> bool {
         ("claude", Kind::Hub | Kind::ClaudeProject) => true,
         ("claude", Kind::ClaudeUser | Kind::ClaudePlugin) => !isolated,
         ("codex", Kind::Codex) => !isolated && f.scope != "Project",
-        ("codex" | "pi" | "omp" | "opencode", Kind::Agents) => true,
+        ("codex" | "pi" | "omp" | "opencode" | "deepseek", Kind::Agents) => true,
         ("antigravity", Kind::Agents) => f.scope == "Project",
         ("antigravity", Kind::Gemini) => f.scope == "User",
         ("pi", Kind::Pi) | ("omp", Kind::Omp | Kind::ClaudeUser | Kind::ClaudeProject | Kind::ClaudePlugin | Kind::Codex) |

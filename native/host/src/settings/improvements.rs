@@ -62,9 +62,23 @@ pub fn pick_projects(rows: &[Row], q: &str, last: &str) -> (Vec<Row>, String) {
 }
 /// Every project a request may go to: this machine's that are not removed and whose folder is there, and the shown linked machines'.
 pub async fn all_projects(hub: &Arc<Hub>) -> Vec<Row> {
-    let mut rows: Vec<Row> = { let m = hub.model().await; m.projects.iter().filter(|(id, p)| !p.removed && !p.root.is_empty() && id.as_str() != crate::sidebar::SCRATCH && std::path::Path::new(&p.root).is_dir()).map(|(id, p)| Row { id: id.clone(), title: p.title.clone(), root: p.root.clone(), machine: String::new() }).collect() };
+    let mut rows: Vec<Row> = {
+        let m = hub.model().await;
+        m.projects.iter()
+            .filter(|(id, p)| !p.removed && !p.root.is_empty() && id.as_str() != crate::sidebar::SCRATCH)
+            .map(|(id, p)| Row { id: id.clone(), title: p.title.clone(), root: p.root.clone(), machine: String::new() })
+            .collect()
+    };
+    let mut there = there(rows.iter().map(|r| r.root.clone()).collect()).await.into_iter();
+    rows.retain(|_| there.next() == Some(true));
     hub.mirrors().shown(|far| for (name, st) in far { for (id, p) in &st.projects { if !p.removed && !p.root.is_empty() && crate::net::far::is(id) { rows.push(Row { id: id.clone(), title: p.title.clone(), root: p.root.clone(), machine: name.clone() }) } } });
     rows
+}
+/// Whether each of the projects' folders is there, all asked at once ("" is a project without one). One that does not answer soon is not called gone: the picker
+/// waits a quarter of a second for lost drives, however many they are, and holds no hub worker for it.
+async fn there(roots: Vec<String>) -> Vec<bool> {
+    use crate::files::reach::{ask_for, GLANCE};
+    futures_util::future::join_all(roots.into_iter().map(|r| async move { r.is_empty() || ask_for(&r, GLANCE).await.unwrap_or(true) })).await
 }
 /// `improvements.projects`: the picker's rows and the choice to start from.
 pub async fn projects(hub: &Arc<Hub>, q: &str) -> Value {
@@ -83,9 +97,10 @@ pub async fn context(hub: &Arc<Hub>, thread: &str) -> Value {
         ps.sort_by(|a, b| a.0.cmp(&b.0));
         (t.map(|t| t.project.clone()).unwrap_or_default(), t.map(|t| t.provider.clone()), ps)
     };
-    let mut projects: Vec<Value> = raw_projects.into_iter()
-        .filter(|(_, _, root)| root.is_empty() || std::path::Path::new(root).is_dir())
-        .map(|(id, title, root)| json!({"id":id,"title":title,"root":root}))
+    let there = there(raw_projects.iter().map(|p| p.2.clone()).collect()).await;
+    let mut projects: Vec<Value> = raw_projects.into_iter().zip(there)
+        .filter(|(_, there)| *there)
+        .map(|((id, title, root), _)| json!({"id":id,"title":title,"root":root}))
         .collect();
     projects.shrink_to_fit();
     let binding = match &owns { Some(provider) => hub.setting(&format!("account.thread.{thread}.{provider}")).await.unwrap_or_default(), None => String::new() };
@@ -96,15 +111,14 @@ pub async fn context(hub: &Arc<Hub>, thread: &str) -> Value {
 /// completed, then the body is its newest assistant message (looking back at most 200 entries).
 pub async fn report(hub: &Arc<Hub>, thread: &str) -> Value {
     let refuse = || json!({"error":"Choose the report-writing thread first."});
-    let (turn, project) = {
+    let turn = {
         let m = hub.model().await;
         let Some(t) = m.threads.get(thread).filter(|t| !t.deleted) else { return refuse() };
         if !thread.starts_with("improvement-") { return refuse() }
         let live = m.projects.get(&t.project).map_or(false, |p| !p.removed && !p.root.is_empty());
         if !(live || t.project == "scratch") { return refuse() }
-        (t.turn.clone(), t.project.clone())
+        t.turn.clone()
     };
-    let _ = project;
     let done = turn == "completed";
     let mut body = String::new();
     if done {
@@ -145,5 +159,16 @@ mod tests {
         hub.commit(&json!({"$":"TurnChanged","thread":th,"state":"completed","at":5})).await.unwrap();
         let r = report(&hub, &th).await; assert_eq!((r["done"].clone(), r["body"].clone()), (json!(true), json!("The draft report.")), "{r}");
         let _ = std::fs::remove_dir_all(&home);
+    }
+    /// Eight projects on a lost drive: all asked at once, on a runtime of one thread that goes on with other work meanwhile, and all still offered.
+    #[tokio::test] async fn many_lost_projects_are_waited_for_together() {
+        use crate::files::reach::{tests::silence, GLANCE};
+        let home = crate::plat::tmp::dir("imp-lost"); let roots: Vec<String> = (0..8).map(|i| { let d = home.join(format!("r{i}")); std::fs::create_dir_all(&d).unwrap(); d.to_string_lossy().into_owned() }).collect();
+        let log: String = roots.iter().enumerate().map(|(i, r)| format!("{}\n", json!({"$":"ProjectCreated","id":format!("p{i}"),"title":"x","root":r,"at":1}))).collect(); std::fs::write(home.join("events.jsonl"), log).unwrap();
+        let hub = Hub::start(Cfg { home: home.to_path_buf(), version: "9.9.9".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+        let _quiet: Vec<_> = roots.iter().map(|r| silence(r)).collect(); let t0 = std::time::Instant::now();
+        let (rows, c, other) = tokio::join!(async { let r = all_projects(&hub).await; (r.len(), t0.elapsed()) }, async { let c = context(&hub, "").await; (c["projects"].as_array().unwrap().len(), t0.elapsed()) },
+            async { tokio::time::sleep(std::time::Duration::from_millis(20)).await; t0.elapsed() });
+        assert_eq!((rows.0, c.0), (8, 8)); assert!(rows.1 < GLANCE * 4 && c.1 < GLANCE * 4, "together, not one after another: {:?} {:?}", rows.1, c.1); assert!(other < GLANCE, "other work went on: {other:?}");
     }
 }

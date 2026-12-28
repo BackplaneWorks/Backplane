@@ -67,14 +67,13 @@ fn reference(dir: &str, wav: &Path) -> String {
 
 const NONE: &str = "http://127.0.0.1:9/v1";
 
-fn live_run(dir: &str, wav: &Path, extra: &[&str], feed: impl FnOnce(&mut Run)) -> Run {
+fn live_run(dir: &str, extra: &[&str], feed: impl FnOnce(&mut Run)) -> Run {
     let mut args = vec!["live", "--engine", "local", "--local-dir", dir, "--source", "stdin"];
     args.extend_from_slice(extra);
     let mut r = Run::new(&args, NONE, &[]);
     feed(&mut r);
     let code = r.done();
     assert_eq!(code, 0, "{:?}", r.names());
-    let _ = wav;
     r
 }
 
@@ -97,7 +96,7 @@ fn live_in_real_time_hyps_settle_into_a_done_with_real_words() {
         let pcm = pcm_of(wav);
         // real time, 100 ms at a time, then a second of silence
         let all = [pcm, vec![0u8; 32000]].concat();
-        let r = live_run(&dir, wav, &[], |r| {
+        let r = live_run(&dir, &[], |r| {
             let t0 = Instant::now();
             for (i, c) in all.chunks(3200).enumerate() {
                 r.write(c);
@@ -135,12 +134,14 @@ fn a_resident_server_decodes_for_live_and_file_and_a_session_without_it_loads_it
     let sock = sock.to_str().unwrap();
     let mut srv = Run::new(&["serve", "--local-dir", &dir, "--socket", sock], NONE, &[]);
     let l = srv.wait_for("loaded", Duration::from_secs(60)).expect("loaded");
+    // the recognizer's three sessions soon sleep between pieces of work (src/spin.rs)
+    assert_eq!(l["quiet"], 3, "{l}");
     eprintln!("serve: loaded in {} ms, {} MB resident", l["ms"], l["rss_kb"].as_u64().unwrap() / 1024);
     let all = [pcm_of(wav), vec![0u8; 32000]].concat();
     // a live session and a ring's file at once, both through the one recognizer
     let p = wav.to_str().unwrap();
     let mut f = Run::new(&["file", p, "--engine", "local", "--local-dir", &dir, "--server", sock], NONE, &[]);
-    let r = live_run(&dir, wav, &["--server", sock], |r| {
+    let r = live_run(&dir, &["--server", sock], |r| {
         r.write(&all);
         r.close_stdin();
     });
@@ -148,18 +149,29 @@ fn a_resident_server_decodes_for_live_and_file_and_a_session_without_it_loads_it
     assert_eq!(loaded["resident"], true, "{loaded}");
     assert!(loaded["ms"].as_i64().unwrap() < 200, "{loaded}");
     let text = report("resident", &r);
+    let before = text.clone();
     assert!(overlap(&text, &want) >= 0.9, "{text:?} against {want:?}");
     assert_eq!(f.done(), 0);
     let ft = f.events()[1]["text"].as_str().unwrap().to_string();
     assert!(overlap(&ft, &want) >= 0.9, "{ft:?} against {want:?}");
     // no server there: the session builds its own
-    let r = live_run(&dir, wav, &["--server", &format!("{sock}.none")], |r| {
+    let r = live_run(&dir, &["--server", &format!("{sock}.none")], |r| {
         r.write(&all);
         r.close_stdin();
     });
     assert_eq!(r.next("loaded")["resident"], false);
     let text = report("no server", &r);
     assert!(overlap(&text, &want) >= 0.9, "{text:?} against {want:?}");
+    // BACKPLANE_VOICE_SPIN=1: onnxruntime is left alone, and the words are the same
+    let mut alone = Run::new(&["serve", "--local-dir", &dir, "--socket", &format!("{sock}.alone")], NONE, &[("BACKPLANE_VOICE_SPIN", Some("1"))]);
+    assert_eq!(alone.wait_for("loaded", Duration::from_secs(60)).expect("loaded")["quiet"], 0);
+    let r = live_run(&dir, &["--server", &format!("{sock}.alone")], |r| {
+        r.write(&all);
+        r.close_stdin();
+    });
+    assert_eq!(report("left alone", &r), before);
+    alone.close_stdin();
+    assert_eq!(alone.done(), 0);
     // its stdin's end is the server's
     srv.close_stdin();
     assert_eq!(srv.done(), 0);

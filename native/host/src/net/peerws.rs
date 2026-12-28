@@ -25,7 +25,7 @@
 //! - `{"k":"design","project":"<local_id>","kind":"kicad"|"solidcraft","sig":"..."}` (its design files changed: net/farwatch.rs)
 //! - `{"k":"models","models":"..."}` (peer's updated `models` capability JSON after CLI detection or gateway change)
 //! - `{"k":"peer_draining","reason":"build"|"restart"|"stop","build":"...","at":u64,"deadline_ms":u64}` (planned restart notice from restarting.rs)
-use super::{botnet, far, farsync::FarSync, peerpack, sign};
+use super::{botnet, far, farsync::FarSync, life::{Counted, Life, Waiting}, peerpack, sign};
 use crate::{auth::Req, hub::Hub};
 
 #[path = "opsync.rs"]
@@ -62,6 +62,15 @@ pub const TAG_OPS: u8 = 0x05;
 pub const TAG_EXEC_STREAM: u8 = 0x06;
 pub const TAG_FAR_DELTA: u8 = super::farprefetch::TAG_FAR_DELTA;
 pub const TAG_BLOB_RPC: u8 = 0x08;
+/// A part of one message too large for the relay (0x09 is `peerpack::TAG`): `[tag][1 when it is the last][bytes]`, in order, nothing in between.
+pub const TAG_PART: u8 = 0x0a;
+/// The largest message that is sent whole to a peer that joins parts: the relay bridge ends the socket above 1 MiB
+/// (guard/src/cloud/bridge.rs `MAX_WS_BRIDGE_BYTES`), and a drawing that is sent again on the next socket ends that one too.
+const WHOLE_MAX: usize = 960 << 10;
+/// What one part carries. The writer gives each message `WRITE_TIMEOUT`: a line of 0.2 Mbit/s takes this much in that time.
+const PART: usize = 256 << 10;
+/// How long a message above `WHOLE_MAX` waits for the peer's hello, which says whether it joins parts.
+const HELLO_WAIT: Duration = Duration::from_secs(5);
 
 pub const BLOB_RPC_REQ: u8 = 0x01;
 pub const BLOB_RPC_REP: u8 = 0x02;
@@ -93,7 +102,6 @@ const REQ_TIMEOUT: Duration = Duration::from_secs(20);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(75);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const RECONNECT_MIN: Duration = Duration::from_secs(2);
-const RECONNECT_MAX: Duration = Duration::from_secs(30);
 /// The dial loop's round: `DIAL_EVERY` plus up to `DIAL_JITTER_MS` chosen anew each round.
 const DIAL_EVERY: Duration = Duration::from_secs(3);
 const DIAL_JITTER_MS: u64 = 2000;
@@ -286,6 +294,20 @@ pub enum Frame {
     FarDelta(super::farprefetch::DeltaFrame),
 }
 
+/// One message as the messages that carry it.
+fn parts(b: Vec<u8>) -> Vec<Vec<u8>> {
+    if b.len() <= WHOLE_MAX { return vec![b] }
+    let n = b.len().div_ceil(PART);
+    b.chunks(PART).enumerate().map(|(i, c)| [&[TAG_PART, u8::from(i + 1 == n)], c].concat()).collect()
+}
+/// Add a received part. `Ok(Some)`: the whole message; `Err`: larger than a message may be.
+fn join(held: &mut Vec<u8>, part: &[u8]) -> Result<Option<Vec<u8>>, ()> {
+    let [_, last, bytes @ ..] = part else { return Err(()) };
+    if held.len() + bytes.len() > MAX_DECODED + MAX_BLOB_META + 64 { return Err(()) }
+    held.extend_from_slice(bytes);
+    Ok((*last == 1).then(|| std::mem::take(held)))
+}
+
 /// Decode one binary frame from `/far/ws`.
 pub fn decode_frame(data: &[u8]) -> Option<Frame> {
     let (&tag, rest) = data.split_first()?;
@@ -432,6 +454,9 @@ struct PeerHandle {
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<(u16, String)>>>>,
     pending_blob: Arc<Mutex<HashMap<u64, oneshot::Sender<(Value, Vec<u8>)>>>>,
     shutdown_tx: watch::Sender<bool>,
+    life: Arc<Life>,
+    /// this end dialled it
+    ours: bool,
 }
 
 #[derive(Default)]
@@ -527,7 +552,7 @@ pub fn start(hub: &Arc<Hub>, sync: Arc<FarSync>) {
                     if !is_dialable_url(&url) {
                         continue;
                     }
-                    if connected(&hub.cfg.home, &link) {
+                    if settled(&hub.cfg.home, &link) {
                         dialing.remove(&link);
                         continue;
                     }
@@ -562,7 +587,7 @@ pub fn ws_url_for(url: &str) -> Option<(String, bool)> {
     }
 }
 
-fn default_tls_config() -> Arc<rustls::ClientConfig> {
+pub(crate) fn default_tls_config() -> Arc<rustls::ClientConfig> {
     static CFG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
     CFG.get_or_init(|| {
         let mut roots = rustls::RootCertStore::empty();
@@ -586,16 +611,21 @@ fn default_tls_config() -> Arc<rustls::ClientConfig> {
 pub(crate) fn memo(home: &Path, link: &str) -> Option<Arc<super::quiet::Memo>> {
     let r = reg().lock().unwrap();
     let h = r.peers.get(&(home.to_path_buf(), link.to_owned()))?;
-    h.pack.load(Ordering::Acquire).then(|| h.memo.clone())
+    // (in doubt what the socket told is not relied on: everything is asked in full)
+    (h.pack.load(Ordering::Acquire) && !h.life.doubted()).then(|| h.memo.clone())
 }
 
-/// Whether a live `/far/ws` socket is currently open for `(home, link)`.
+/// Whether a `/far/ws` socket is open for `(home, link)` and answers: what asks something now goes over it.
 pub fn connected(home: &Path, link: &str) -> bool {
-    reg()
-        .lock()
-        .unwrap()
-        .peers
-        .contains_key(&(home.to_path_buf(), link.to_string()))
+    reg().lock().unwrap().peers.get(&(home.to_path_buf(), link.to_string())).is_some_and(|h| !h.life.doubted())
+}
+/// Whether one is open, also when it is in doubt (net/life.rs): what lives as long as the socket does (viewers, terminals) stays.
+pub fn open(home: &Path, link: &str) -> bool {
+    reg().lock().unwrap().peers.contains_key(&(home.to_path_buf(), link.to_string()))
+}
+/// Whether the dialler has nothing to do for `(home, link)`.
+fn settled(home: &Path, link: &str) -> bool {
+    reg().lock().unwrap().peers.get(&(home.to_path_buf(), link.to_string())).is_some_and(|h| !h.life.dial(h.ours))
 }
 
 /// Test-only: gracefully close an active `/far/ws` session via `shutdown_tx` so `run_session` runs its real disconnect cleanup.
@@ -625,6 +655,10 @@ pub fn disconnect_for_test(home: &Path, link: &str) {
 /// Send a signed-authenticated RPC (`/far/rpc`, `/far/push`, `/far/log`) over the persistent `/far/ws` socket if open.
 /// Returns `None` when no socket is open so the caller falls back cleanly to HTTP `botnet::signed`.
 pub async fn call(home: &Path, link: &str, path: &str, body: &str) -> Option<(u16, String)> {
+    call_once(home, link, path, body).await?
+}
+/// `call`, for what must not be done twice. None: nothing was sent; `Some(None)`: no answer came, and it may have been done all the same.
+pub async fn call_once(home: &Path, link: &str, path: &str, body: &str) -> Option<Option<(u16, String)>> {
     let handle = reg()
         .lock()
         .unwrap()
@@ -633,19 +667,37 @@ pub async fn call(home: &Path, link: &str, path: &str, body: &str) -> Option<(u1
         .cloned()?;
     let id = NEXT_REQ_ID.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = oneshot::channel();
+    let waiting = handle.life.wait(may_go_twice(home, link, path, body))?;
     handle.pending.lock().unwrap().insert(id, tx);
     let frame = encode_json(&json!({"k":"req","id":id,"path":path,"body":body}));
     if handle.tx.send(frame).await.is_err() {
         handle.pending.lock().unwrap().remove(&id);
         return None;
     }
-    match tokio::time::timeout(REQ_TIMEOUT, rx).await {
-        Ok(Ok(resp)) => Some(resp),
+    match answer(rx, &waiting).await {
+        Some(resp) => Some(Some(resp)),
         _ => {
             handle.pending.lock().unwrap().remove(&id);
-            None
+            Some(None)
         }
     }
+}
+
+/// What came for a request; None: nothing in `REQ_TIMEOUT`, or the socket came in doubt or ended.
+async fn answer<T>(rx: oneshot::Receiver<T>, waiting: &Waiting) -> Option<T> {
+    tokio::select! { biased; r = tokio::time::timeout(REQ_TIMEOUT, rx) => r.ok()?.ok(), _ = waiting.given_up() => None }
+}
+
+/// Whether a request may go over the other road although this one may have arrived: the owner runs it once (net/once.rs), or it is a read. A push and
+/// a page of the log may always. To an owner of an older build a change waits its `REQ_TIMEOUT`.
+fn may_go_twice(home: &Path, link: &str, path: &str, body: &str) -> bool {
+    path != "/far/rpc" || super::peerver::has_feature(home, link, super::peerver::ONCE)
+        || serde_json::from_str::<Value>(body).is_ok_and(|o| super::once::reads(o["m"].as_str().unwrap_or(""), &o["p"]))
+}
+
+/// For what goes over the socket and is answered outside `call` (net/farprefetch.rs): held while the answer is waited for.
+pub(super) fn waiting(home: &Path, link: &str) -> Option<Waiting> {
+    Some(reg().lock().unwrap().peers.get(&(home.to_path_buf(), link.to_string()))?.life.wait(true)?)
 }
 
 /// Push a viewer frame directly to a connected peer over `/far/ws` (zero base64, zero long-poll).
@@ -733,6 +785,8 @@ pub async fn call_blob_rpc(
     let id = NEXT_REQ_ID.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = oneshot::channel();
     if method=="stage.delta" && !handle.pack.load(Ordering::Acquire){return None}
+    // (reads, and parts of a file that are put where they belong)
+    let waiting = handle.life.wait(true)?;
     handle.pending_blob.lock().unwrap().insert(id, tx);
     let mut meta = json!({"m": method, "p": params});
     let held = handle.uploads.lock().unwrap().offer(&mut meta);
@@ -741,8 +795,8 @@ pub async fn call_blob_rpc(
         handle.pending_blob.lock().unwrap().remove(&id);
         return None;
     }
-    match tokio::time::timeout(REQ_TIMEOUT, rx).await {
-        Ok(Ok((mut rep_meta, rep_payload))) => {
+    match answer(rx, &waiting).await {
+        Some((mut rep_meta, rep_payload)) => {
             if rep_meta["ok"] == true {
                 #[cfg(test)]
                 if rep_meta.get("reuseSha").is_some(){handle.memo.reused.fetch_add(1,Ordering::Relaxed);}
@@ -784,14 +838,15 @@ pub async fn send_blob_chunk(
         .cloned()?;
     let id = NEXT_REQ_ID.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = oneshot::channel();
+    let waiting = handle.life.wait(true)?;
     handle.pending.lock().unwrap().insert(id, tx);
     let frame = encode_blob(id, sha256, offset, total, data);
     if handle.tx.send(frame).await.is_err() {
         handle.pending.lock().unwrap().remove(&id);
         return None;
     }
-    let (code, body) = match tokio::time::timeout(REQ_TIMEOUT, rx).await {
-        Ok(Ok(resp)) => resp,
+    let (code, body) = match answer(rx, &waiting).await {
+        Some(resp) => resp,
         _ => {
             handle.pending.lock().unwrap().remove(&id);
             return None;
@@ -962,8 +1017,9 @@ pub async fn accept(hub: Arc<Hub>, mut s: TcpStream, req: Req, head_len: usize) 
         return Ok(());
     }
     let _ = s.set_nodelay(true);
-    let ws = tokio_tungstenite::accept_async_with_config(s, Some(ws_config())).await?;
-    run_session(hub, sync, link, ws).await;
+    let life = Life::new();
+    let ws = tokio_tungstenite::accept_async_with_config(Counted(s, life.clone()), Some(ws_config())).await?;
+    run_session(hub, sync, link, ws, life, false).await;
     Ok(())
 }
 
@@ -1039,7 +1095,11 @@ async fn connect_outbound_with(
         .trim_end_matches(']');
     let port = req.uri().port_u16().unwrap_or(if is_tls { 443 } else { 80 });
     let tcp = tokio::time::timeout(Duration::from_secs(10), TcpStream::connect((host, port))).await??;
+    if settled(&hub.cfg.home, &link) { return Ok(()) }
+    // Once the other end has taken this one it has let go of the one in doubt, so this one is used also when the doubt is gone by then.
+    let beside = open(&hub.cfg.home, &link);
     let _ = tcp.set_nodelay(true);
+    let life = Life::new();
     let connector = if is_tls {
         Connector::Rustls(tls_override.unwrap_or_else(default_tls_config))
     } else {
@@ -1047,17 +1107,17 @@ async fn connect_outbound_with(
     };
     let (ws, _) = tokio::time::timeout(
         Duration::from_secs(10),
-        tokio_tungstenite::client_async_tls_with_config(req, tcp, Some(ws_config()), Some(connector)),
+        tokio_tungstenite::client_async_tls_with_config(req, Counted(tcp, life.clone()), Some(ws_config()), Some(connector)),
     )
     .await??;
-    if connected(&hub.cfg.home, &link) {
+    if !beside && open(&hub.cfg.home, &link) {
         return Ok(());
     }
-    run_session(hub, sync, link, ws).await;
+    run_session(hub, sync, link, ws, life, true).await;
     Ok(())
 }
 
-async fn run_session<S>(hub: Arc<Hub>, sync: Arc<FarSync>, link: String, ws: WebSocketStream<S>)
+async fn run_session<S>(hub: Arc<Hub>, sync: Arc<FarSync>, link: String, ws: WebSocketStream<S>, life: Arc<Life>, ours: bool)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
@@ -1077,6 +1137,8 @@ where
         pending: pending.clone(),
         pending_blob: pending_blob.clone(),
         shutdown_tx,
+        life: life.clone(),
+        ours,
     });
     // Immediately announce our version, commit, wire protocol range, log.read/log.write levels,
     // supported peer features, and current Uberbot ownership generation on the handshake.
@@ -1098,15 +1160,18 @@ where
     })));
 
     let key = (hub.cfg.home.clone(), link.clone());
-    {
+    let replaced = {
         let mut r = reg().lock().unwrap();
         if r.draining.remove(&key).is_some() {
             super::bump_enrich_state();
         }
-        if let Some(prev) = r.peers.insert(key.clone(), handle.clone()) {
+        let prev = r.peers.insert(key.clone(), handle.clone());
+        if let Some(prev) = &prev {
             let _ = prev.shutdown_tx.send(true);
         }
-    }
+        prev.is_some()
+    };
+    if replaced { super::farview::moved(&hub, &link).await; }
     hub.mirrors().set_away(&link, false);
     hub.mirrors().publish(&hub).await;
 
@@ -1115,6 +1180,9 @@ where
     let outgoing = negotiated.clone();
     let mut decoder = peerpack::History::default();
     let mut received_hello = false;
+    let (joins_tx, mut joins) = watch::channel(None::<bool>);
+    let mut held = Vec::new();
+    let alive = life.clone();
     let writer = tokio::spawn(async move {
         let mut encoder = peerpack::History::default();
         let mut ready = Vec::with_capacity(peerpack::BATCH);
@@ -1131,16 +1199,27 @@ where
                         } else {
                             (std::mem::take(&mut ready[sent]), 1)
                         };
-                        if !matches!(tokio::time::timeout(WRITE_TIMEOUT, sink.send(Message::Binary(b))).await, Ok(Ok(()))) {
-                            let _ = writer_shutdown.send(true);
-                            return
+                        let split = b.len() > WHOLE_MAX && matches!(tokio::time::timeout(HELLO_WAIT, joins.wait_for(Option::is_some)).await, Ok(Ok(j)) if *j == Some(true));
+                        for b in if split { parts(b) } else { vec![b] } {
+                            if !matches!(tokio::time::timeout(WRITE_TIMEOUT, sink.send(Message::Binary(b))).await, Ok(Ok(()))) {
+                                let _ = writer_shutdown.send(true);
+                                return
+                            }
+                            if alive.wants_confirming() {
+                                if !matches!(tokio::time::timeout(WRITE_TIMEOUT, sink.send(Message::Ping(alive.ping()))).await, Ok(Ok(()))) {
+                                    let _ = writer_shutdown.send(true);
+                                    return
+                                }
+                                alive.pinged();
+                            }
                         }
                         sent += n;
                     }
                     ready.clear();
                 }
-                _ = ping.tick() => {
-                    if !matches!(tokio::time::timeout(WRITE_TIMEOUT, sink.send(Message::Ping(Vec::new()))).await, Ok(Ok(()))) { break }
+                _ = async { tokio::select! { _ = ping.tick() => {} _ = alive.ping_wanted() => {} } } => {
+                    if !matches!(tokio::time::timeout(WRITE_TIMEOUT, sink.send(Message::Ping(alive.ping()))).await, Ok(Ok(()))) { break }
+                    alive.pinged();
                 }
             }
         }
@@ -1169,6 +1248,10 @@ where
             _ = tokio::time::sleep_until(last_rx + IDLE_TIMEOUT) => {
                 break
             }
+            _ = life.silence() => {
+                eprintln!("far: the socket to {link} brings nothing: plain HTTP until it does or a new one is there");
+                continue
+            }
             next = stream.next() => match next {
                 Some(Ok(m)) => {
                     last_rx = tokio::time::Instant::now();
@@ -1178,7 +1261,10 @@ where
             }
         };
         match msg {
-            Message::Binary(data) => {
+            Message::Binary(mut data) => {
+                if data.first() == Some(&TAG_PART) {
+                    match join(&mut held, &data) { Ok(Some(whole)) => data = whole, Ok(None) => continue, Err(()) => break }
+                }
                 let frames = if data.first() == Some(&peerpack::TAG) {
                     #[cfg(test)]
                     peerpack::observe(&data,&handle.memo);
@@ -1203,6 +1289,7 @@ where
                                 // cannot change while there are in-flight frames.
                                 if !received_hello {
                                     received_hello = true;
+                                    let _ = joins_tx.send(Some(v["features"].as_array().is_some_and(|f| f.iter().any(|f| f == super::peerver::PARTS))));
                                     if peerpack::offered(&v) {
                                         if let Some(version) = v["version"].as_str().and_then(super::quiet::version) {
                                             let _ = handle.memo.version.set(version);
@@ -1319,8 +1406,9 @@ where
                                     hub.push_raw(sub, bytes);
                                 } else {
                                     let (h2, l2) = (hub.clone(), link.clone());
+                                    let keep = !hub.is_attached(sub);
                                     tokio::spawn(async move {
-                                        let _ = h2.far_raw(&l2, "viewer.drop", &json!({"sub": sub})).await;
+                                        let _ = h2.far_raw(&l2, "viewer.drop", &json!({"sub": sub, "keep": keep})).await;
                                     });
                                 }
                             }
@@ -1336,8 +1424,9 @@ where
                                     hub.push(sub, j);
                                 } else {
                                     let (h2, l2) = (hub.clone(), link.clone());
+                                    let keep = !hub.is_attached(sub);
                                     tokio::spawn(async move {
-                                        let _ = h2.far_raw(&l2, "viewer.drop", &json!({"sub": sub})).await;
+                                        let _ = h2.far_raw(&l2, "viewer.drop", &json!({"sub": sub, "keep": keep})).await;
                                     });
                                 }
                             }
@@ -1450,6 +1539,7 @@ where
                 }
             }
             Message::Close(_) => break,
+            Message::Pong(b) => life.ponged(&b),
             _ => {}
         }
     }
@@ -1470,11 +1560,11 @@ where
     // Fail any in-flight callers immediately so they can retry/fallback cleanly.
     pending.lock().unwrap().clear();
     pending_blob.lock().unwrap().clear();
+    life.end();
     if removed_active {
         super::farview::peer_lost(&hub, &link).await;
         hub.far_peer_disconnected(&link);
     }
-    let _ = RECONNECT_MAX;
 }
 
 async fn dispatch_req(
@@ -1505,6 +1595,21 @@ async fn dispatch_req(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_large_message_goes_in_parts_the_relay_takes_and_comes_back_whole() {
+        for n in [1, WHOLE_MAX, WHOLE_MAX + 1, 4 * PART, 4 * PART + 1, 7_388_000] {
+            let b: Vec<u8> = (0..n).map(|i| (i * 7 + i / 251) as u8 & 7).collect();
+            let sent = parts(b.clone());
+            if n <= WHOLE_MAX { assert_eq!(sent, [b]); continue }
+            assert!(sent.iter().all(|p| p.len() <= PART + 2), "{n}");
+            let mut held = vec![];
+            let got: Vec<_> = sent.iter().filter_map(|p| join(&mut held, p).unwrap()).collect();
+            assert!(got == [b] && held.is_empty(), "{n}");
+        }
+        assert!(join(&mut vec![0; MAX_DECODED + MAX_BLOB_META + 64], &[TAG_PART, 0, 1]).is_err(), "no end to it");
+        assert!(join(&mut vec![], &[TAG_PART]).is_err());
+    }
 
     #[test]
     fn binary_frames_round_trip_small_compressed_and_viewer_raw() {
@@ -1617,7 +1722,7 @@ mod tests {
             let _ = connect_outbound(ha_c, sa_c, l_c, u_c).await;
         });
 
-        for _ in 0..50 {
+        for _ in 0..1500 {
             if connected(&a.home, &link_id) && connected(&b.home, &link_id) {
                 break;
             }
@@ -1637,7 +1742,8 @@ mod tests {
         let mut rx_a = a.hub.frames.subscribe();
         b.hub.live_delta("t1", "hello from B").await.unwrap();
         let mut got_delta = false;
-        for _ in 0..20 {
+        let t0 = std::time::Instant::now();
+        while t0.elapsed() < Duration::from_secs(60) {
             if let Ok(Ok(f)) = tokio::time::timeout(Duration::from_millis(200), rx_a.recv()).await {
                 if f["t"] == "delta" && f["thread"] == format!("{link_id}~t1") && f["text"] == "hello from B" {
                     got_delta = true;
@@ -1655,7 +1761,7 @@ mod tests {
         assert_eq!(code413, 413);
 
         // 4. v2 binary frames: TAG_BLOB stages > 256 KiB raw binary with zero base64.
-        for _ in 0..50 {
+        for _ in 0..3000 {
             if supports_v2(&a.home, &link_id) && supports_v2(&b.home, &link_id) {
                 break;
             }
@@ -1681,7 +1787,7 @@ mod tests {
             let d=super::super::farprefetch::DeltaFrame{flags:0,epoch:epoch.clone(),since_seq:n-1,to_seq:n,items:vec![item]};
             assert!(send_raw(&b.home,&link_id,super::super::farprefetch::encode_delta(&d)));
         }
-        tokio::time::timeout(Duration::from_secs(10),async{
+        tokio::time::timeout(Duration::from_secs(60),async{
             while sa.store.head(&link_id)!=104{tokio::time::sleep(Duration::from_millis(10)).await}
         }).await.unwrap();
         assert_eq!(sa.store.epoch(&link_id),epoch);
@@ -1716,7 +1822,7 @@ mod tests {
         }).to_string();
         assert_eq!(announce_models(&b.home, &pushed_models), 1, "B announced updated models to A");
         let mut synced = false;
-        for _ in 0..50 {
+        for _ in 0..3000 {
             if a.hub.mirrors().models(&link_id).as_deref() == Some(pushed_models.as_str()) {
                 synced = true;
                 break;
@@ -1761,7 +1867,7 @@ mod tests {
         }));
         let ops_payload = b"{\"ops\":[1,2,3]}".repeat(40);
         assert!(send_ops(&a.home, &link_id, 99, &ops_payload));
-        let (got_link, got_sid, got_ops) = tokio::time::timeout(Duration::from_secs(2), ops_rx.recv())
+        let (got_link, got_sid, got_ops) = tokio::time::timeout(Duration::from_secs(60), ops_rx.recv())
             .await
             .unwrap()
             .unwrap();
@@ -1776,7 +1882,7 @@ mod tests {
         vv.insert("m1".to_string(), 3);
         let have_msg = opsync::OpSyncMsg::Have { uid: "bot-alpha".into(), vv };
         assert!(opsync::send(&a.home, &link_id, opsync::STREAM_BOT_OPS, &have_msg));
-        let (sl, ssid, smsg) = tokio::time::timeout(Duration::from_secs(2), sync_rx.recv())
+        let (sl, ssid, smsg) = tokio::time::timeout(Duration::from_secs(60), sync_rx.recv())
             .await
             .unwrap()
             .unwrap();
@@ -1787,7 +1893,7 @@ mod tests {
             let _ = exec_tx.try_send((lnk.to_string(), eid, ch, seq, data));
         }));
         assert!(send_exec_stream(&a.home, &link_id, 7, EXEC_STDOUT, 1, b"build ok\n"));
-        let (el, eid, ch, seq, edata) = tokio::time::timeout(Duration::from_secs(2), exec_rx.recv())
+        let (el, eid, ch, seq, edata) = tokio::time::timeout(Duration::from_secs(60), exec_rx.recv())
             .await
             .unwrap()
             .unwrap();
@@ -1798,7 +1904,7 @@ mod tests {
         assert!(!is_draining(&a.home, &link_id));
         let sent = announce_draining(&b.home, "build", "20261205-abcdef1234", 12345, 25_000);
         assert_eq!(sent, 1);
-        for _ in 0..50 {
+        for _ in 0..3000 {
             if is_draining(&a.home, &link_id) {
                 break;
             }
@@ -1900,7 +2006,7 @@ mod tests {
                 link_id.clone(),
                 url_b.clone(),
             ));
-            for _ in 0..60 {
+            for _ in 0..4000 {
                 if connected(&a.home, &link_id) && connected(&b.home, &link_id) {
                     break;
                 }

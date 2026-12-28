@@ -12,14 +12,15 @@ import { createInterface } from "node:readline";
 import { chromium } from "./playwright.ts";
 import type { BrowserContext, CDPSession, Locator, Page } from "playwright-core";
 import { useBunWs } from "./bunws.ts";
-import { chromium as pwChromium } from "./playwright.ts";
 import { CefEngine, findCef, type CefOptions } from "./cef.ts";
 import { defaultEngine, saveTab, restoreTab } from "./session.ts";
 
 import { findChromium, installChrome, INSTALL_HINT } from "./chromium.ts";
+import { cutOutline } from "./outline";
 import { decodePng } from "./png.ts";
 import { RECORDER_SCRIPT } from "./recorder.ts";
 import { resumePaused } from "./resume.ts";
+import { ShotFiles } from "./shotfile.ts";
 
 type Json = Record<string, any>;
 
@@ -61,10 +62,6 @@ const JPEG_FPS = Math.max(1, Math.min(30, Number(argValue("--jpeg-fps") ?? 4) ||
 // while some client shows a page (the cast op leases it), its frames go out
 // at up to CAST_FPS a second instead of JPEG_FPS
 const CAST_FPS = Math.max(1, Math.min(60, Number(argValue("--cast-fps") ?? 30) || 30));
-// a page no client shows is not cast at all (no screencast: Chrome encodes
-// nothing for it); a still is taken every IDLE_STILL_MS instead, and once
-// after each request for the page, for whoever opens it next
-const IDLE_STILL_MS = Math.max(1000, Number(argValue("--idle-still-ms") ?? 5000) || 5000);
 const CHROMIUM_ARG = argValue("--chromium");
 const HEADED = process.argv.includes("--headed");
 const DEBUG = Boolean(process.env.BACKPLANE_BROWSER_DEBUG);
@@ -95,6 +92,8 @@ function shotPath(name: string): string | null {
   return JPEG_DIR ? join(JPEG_DIR, safeOwner(name) + ".jpg") : null;
 }
 
+const shotFiles = new ShotFiles(undefined, log);
+
 type Shot = {
   cdp: CDPSession | null;
   seq: number;
@@ -112,8 +111,6 @@ type Shot = {
   casting: boolean;
   capture: (() => Promise<void>) | null;
   castTask: Promise<void> | null;
-  // when the last idle still was taken (performance.now ms)
-  still: number;
   // fires when the cast lease runs out
   lease: ReturnType<typeof setTimeout> | null;
 };
@@ -131,6 +128,10 @@ type Owner = {
   shot: Shot;
   opening: Promise<Page> | null;
   homeOpening: Promise<void> | null;
+  // the page exists only because a client said its size (resize), nobody has asked for anything on it: it still gets the start page
+  sizedOnly?: boolean;
+  // a resize that is running, settled either way
+  sizing?: Promise<void>;
   // the in-page recorder is on for this owner (record op)
   recording: boolean;
   lastNav: string;
@@ -153,7 +154,7 @@ function ownerFor(name: string): Owner {
       viewport: { ...DEFAULT_VIEWPORT },
       dpr: 1,
       console: [],
-      shot: { cdp: null, seq: 0, last: 0, fast: 0, lastAll: 0, lastHash: 0n, pending: null, timer: null, casting: false, capture: null, castTask: null, still: 0, lease: null },
+      shot: { cdp: null, seq: 0, last: 0, fast: 0, lastAll: 0, lastHash: 0n, pending: null, timer: null, casting: false, capture: null, castTask: null, lease: null },
       opening: null,
       homeOpening: null,
       recording: false,
@@ -544,11 +545,7 @@ async function adopt(o: Owner, p: Page): Promise<void> {
     void adopt(o, q).then(() => activate(o, q)).catch((e) => log(`popup: ${e}`));
   });
   // a page changes its title without navigating (a script, a single-page app): poll it once a second and tell the clients only when it changed
-  const poll = setInterval(() => {
-    if (p.isClosed()) { clearInterval(poll); return; }
-    void p.title().then((title) => { if (!p.isClosed() && (tabTitles.get(p) ?? "") !== title && ownerOf.get(p) === o) { tabTitles.set(p, title); tellTabs(o); } }).catch(() => {});
-  }, 1000);
-  poll.unref();
+  pollTitle(o, p);
   p.on("close", () => {
     o.tabs = o.tabs.filter((t) => t !== p);
     if (o.active !== p) { tellTabs(o); return; }
@@ -861,8 +858,15 @@ function castQuiet(o: Owner): void {
   void castCheck(o).catch(e => log(`cast: ${e}`));
 }
 
-// once a second: leases that ran out stop their screencast; an unwatched
-// page gets a still every IDLE_STILL_MS (written only when it changed)
+function pollTitle(o: Owner, p: Page): void {
+  const poll = setInterval(() => {
+    if (p.isClosed()) { clearInterval(poll); return; }
+    void p.title().then((title) => { if (!p.isClosed() && (tabTitles.get(p) ?? "") !== title && ownerOf.get(p) === o) { tabTitles.set(p, title); tellTabs(o); } }).catch(() => {});
+  }, 1000);
+  poll.unref();
+}
+
+// once a second: leases that ran out stop their screencast
 setInterval(() => {
   // no frames without a watcher: a page nobody holds a lease on is neither cast nor given stills (the native window shows its own page itself;
   // a phone's screen.jpg request is the lease, see the hub's `watch`)
@@ -894,6 +898,10 @@ function clearShot(o: Owner): void {
   if (release) void release();
   if (o.shot.timer) clearTimeout(o.shot.timer);
   o.shot.timer = null;
+  // the frame on its way is not written any more, so the same one is new again; the file may be that of a page opened anew under this name
+  const path = shotPath(o.name);
+  if (path && (owners.get(o.name) ?? o) === o) shotFiles.drop(path);
+  o.shot.lastHash = 0n;
 }
 
 // a page that painted before its screencast began sends nothing until it
@@ -931,16 +939,20 @@ function writeShot(o: Owner): void {
   if (!jpg || !path) return;
   const hash = Bun.hash(jpg) as bigint;
   if (hash === o.shot.lastHash) return;
-  try {
-    const tmp = path + ".tmp";
-    writeFileSync(tmp, jpg);
-    renameSync(tmp, path);
-  } catch (e) {
-    log(`shot: ${e}`);
-    return;
-  }
   o.shot.lastHash = hash;
   o.shot.last = performance.now();
+  shotFiles.put(path, jpg, (error) => {
+    if (error) {
+      log(`shot: ${error}`);
+      if (o.shot.lastHash === hash) o.shot.lastHash = 0n;
+      return;
+    }
+    shotWritten(o, path);
+  });
+}
+
+// the frame is in its place: only now is it announced
+function shotWritten(o: Owner, path: string): void {
   o.shot.seq += 1;
   // every client gets a frame at most JPEG_FPS a second ("all"); the rest
   // only the clients showing the page
@@ -1010,10 +1022,11 @@ async function closeOwner(name: string): Promise<void> {
   o.recording = false;
   await stopShots(o);
   clearShot(o);
+  const path = shotPath(name);
+  const removed = path ? shotFiles.remove(path) : null;
   if (name === "") await stopScreencast();
   for (const t of [...o.tabs]) await closeTab(t).catch(() => {});
-  const path = shotPath(name);
-  if (path) rmSync(path, { force: true });
+  await removed;
 }
 
 const SNAPSHOT_SCRIPT = `(() => {
@@ -1078,7 +1091,7 @@ function quick(name: string): void {
 // ---- an external CEF (the native client's embedded Chromium) ----
 // The client sends {op:"attach", endpoint:"http://127.0.0.1:PORT", urls:[...], active:N}: connect over CDP (once per endpoint) and make the page it shows
 // (the active tab's url) the owner's active page, so preview_* acts on what the person sees. "detach" drops it.
-const external = new Map<string, Awaited<ReturnType<typeof pwChromium.connectOverCDP>>>();
+const external = new Map<string, Awaited<ReturnType<typeof chromium.connectOverCDP>>>();
 const externalPages = new WeakSet<Page>();
 const externalCtx = new WeakSet<object>();
 // Several address notifications can race the first CDP connection. Two connections
@@ -1097,7 +1110,7 @@ async function attachOnce(a: Json, name: string): Promise<Json> {
   let b = external.get(ep);
   if (!b || !b.isConnected()) {
     useBunWs(); process.env.PW_CHROMIUM_ATTACH_TO_OTHER = "1";
-    b = await pwChromium.connectOverCDP(ep, { timeout: 15000 });
+    b = await chromium.connectOverCDP(ep, { timeout: 15000 });
     external.set(ep, b);
     // a window the page opens is created paused for a debugger, and Playwright's own attach to it waits on it: resume it (see resume.ts)
     const rs = await fetch(`${ep.replace(/\/$/, "")}/json/version`).then((r) => r.json()).then((j: any) => resumePaused(String(j.webSocketDebuggerUrl))).catch(() => null);
@@ -1119,11 +1132,7 @@ async function attachOnce(a: Json, name: string): Promise<Json> {
       if (o.recording && p === o.active) recordNavigate(o, f.url());
       tellTabs(o); if (p === o.active) send({ event: "navigated", page: o.name, url: f.url() }); } });
     // playwright has no title event: poll the attached page's title (and address) once a second, telling the clients only when one changed
-    const poll = setInterval(() => {
-      if (p.isClosed()) { clearInterval(poll); return; }
-      void p.title().then((title) => { if (!p.isClosed() && (tabTitles.get(p) ?? "") !== title && ownerOf.get(p) === o) { tabTitles.set(p, title); tellTabs(o); } }).catch(() => {});
-    }, 1000);
-    poll.unref();
+    pollTitle(o, p);
     p.on("close", () => { o.tabs = o.tabs.filter((t) => t !== p); if (o.active === p) o.active = o.tabs[o.tabs.length - 1] ?? null; tellTabs(o); });
   }
   // teach mode records the person's native clicks on this page: the recorder's binding and script go into the external browser's own context
@@ -1250,6 +1259,7 @@ const handlers: Record<string, (a: Json, name: string) => Promise<any>> = {
     if (a.phone) o.beforePhone ??= { ...o.viewport, dpr: o.dpr };
     else delete o.beforePhone;
     o.viewport = { width, height };
+    if (!o.tabs.length && !o.opening) o.sizedOnly = true;
     if (typeof a.dpr === "number" && Number.isFinite(a.dpr)) {
       o.dpr = Math.max(1, Math.min(2, a.dpr));
     }
@@ -1413,14 +1423,19 @@ const handlers: Record<string, (a: Json, name: string) => Promise<any>> = {
   async snapshot(a, name) {
     const p = await ensurePage(name);
     const o = ownerFor(name);
-    const page = await p.evaluate(SNAPSHOT_SCRIPT) as Json;
-    const outline = await p.ariaSnapshot({ mode: "ai", timeout: timeoutOf(a) }).catch((e) => `(no outline: ${e.message})`);
+    const from = Number(a.outlineFrom) || 1;
+    // the next part of an outline: the rest of the snapshot was in the first answer
+    const page = from > 1 ? {} : await p.evaluate(SNAPSHOT_SCRIPT) as Json;
+    const full = await p.ariaSnapshot({ mode: "ai", timeout: timeoutOf(a) }).catch((e) => `(no outline: ${e.message})`);
+    const { outline, outlineCut, outlineControls } = cutOutline(full, from);
     const out: Json = {
       url: p.url(),
       title: await p.title(),
+      ...(outlineCut ? { outlineCut } : {}),
       ...page,
       outline,
-      console: o.console.slice(-50),
+      ...(outlineControls ? { outlineControls } : {}),
+      ...(from > 1 ? {} : { console: o.console.slice(-50) }),
     };
     if (a.screenshot) {
       const png = await p.screenshot({ type: "png" });
@@ -1619,10 +1634,13 @@ const handlers: Record<string, (a: Json, name: string) => Promise<any>> = {
   async cast(a, name) {
     const o = ownerFor(name);
     const ms = Math.max(0, Math.min(10_000, Number(a.ms ?? 2500) || 0));
-    if (ms > 0 && a.homeUrl && !homeStarted.has(name) && !o.tabs.length && !o.opening) {
+    if (ms > 0 && a.homeUrl && !homeStarted.has(name) && (o.sizedOnly || (!o.tabs.length && !o.opening))) {
       homeStarted.add(name);
       const opening = (async () => {
         const p = await ensurePage(name);
+        // Chrome never answers a picture asked for (resize ends with one) while
+        // the page leaves about:blank, and that resize would never be answered.
+        if (o.sizing) await Promise.race([o.sizing, new Promise((done) => setTimeout(done, 3000))]);
         await p.goto(normalizeUrl(a.homeUrl), { waitUntil: "load", timeout: timeoutOf(a) });
       })();
       o.homeOpening = opening;
@@ -1656,9 +1674,9 @@ const handlers: Record<string, (a: Json, name: string) => Promise<any>> = {
 // Loop
 // ----
 
-// requests that change nothing on the page (no still for them)
-const STILL_QUIET = new Set(["cast", "status", "frames", "frame", "close", "close_page", "snapshot", "console", "tabs"]);
-
+// Ops a client sends just by showing the page. After any other one the page is
+// somebody's as it is, a blank one too, and is not sent to the start page.
+const SHOWING = new Set(["resize", "cast", "status"]);
 // Focus is needed for native hidden-page input, not for idle pages,
 // snapshots or background evaluations. The scope is released even on error.
 const CEF_INPUT = new Set(["click", "mouse", "type", "press", "scroll", "select"]);
@@ -1668,6 +1686,13 @@ async function dispatch(op: string, h: (a: Json, name: string) => Promise<any>, 
   // a failed load. They must never race it and lose the requested address.
   const home = owners.get(name)?.homeOpening;
   if (op !== "cast" && home) await home.catch(() => {});
+  if (!SHOWING.has(op)) { const o = owners.get(name); if (o) o.sizedOnly = false; }
+  if (op === "resize") {
+    const run = h(args, name), o = ownerFor(name);
+    const sizing = run.then(() => {}, () => {}).then(() => { if (o.sizing === sizing) o.sizing = undefined; });
+    o.sizing = sizing;
+    return run;
+  }
   if (engine !== "cef" || !CEF_INPUT.has(op)) return h(args, name);
   const p = await ensurePage(name);
   return cef!.input(p, () => h(args, name));
@@ -1701,9 +1726,6 @@ async function handle(line: string): Promise<void> {
   } catch (e: any) {
     send({ id, ok: false, error: String(e?.message ?? e).split("\n")[0] });
   }
-  // what a request did to an unwatched page shows in a still soon after
-  const o = owners.get(name);
-  if (o && !watched(o) && !STILL_QUIET.has(op)) o.shot.still = Math.min(o.shot.still, performance.now() - IDLE_STILL_MS + 300);
   if (op === "close") process.exit(0);
 }
 
@@ -1716,6 +1738,7 @@ async function shutdown(exit: boolean): Promise<void> {
   frames.on = false;
   for (const o of owners.values()) clearShot(o);
   try { await stopEngine(); } catch {}
+  await shotFiles.end();
   if (!FRAMES_ARG) rmSync(FRAMES_PATH, { force: true });
   rmSync(FRAMES_PATH + ".tmp", { force: true });
   if (exit) process.exit(0);

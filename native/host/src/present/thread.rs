@@ -288,8 +288,8 @@ fn summary_refs(run: &[&Ent], live: bool) -> activity::Summary {
         }
     }
     if let Some(last) = current.filter(|_| live) {
-        let first = last.text.split('\n').next().unwrap_or("").chars().take(160).collect::<String>();
-        result.running = Some(if todo(&last.akind) || first.trim().is_empty() { shown_name(&last.akind) } else { first.trim().to_string() });
+        let first: String = last.text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().take(160).collect();
+        result.running = Some(if todo(&last.akind) || first.is_empty() { shown_name(&last.akind) } else { first });
     }
     result
 }
@@ -387,10 +387,6 @@ impl Blocks {
     }
     pub fn len(&self) -> usize { self.0.len() }
 }
-
-/// Every row draws; where its own key is not ready it degrades (images are not found: `images` is empty; attachment lines stay in the text; a reminder, a terminal
-/// and a review comment show as plain activity rows; a thought shows only when the setting is on, and that setting refuses the thread). Kept for the refusal API.
-fn plain(_e: &Ent) -> bool { true }
 
 const CARRY: &str = "Backplane restarted while you were working. Continue where you left off.";
 fn api_err(x: &str) -> bool { x.starts_with("API Error") }
@@ -520,7 +516,8 @@ pub fn backend_replies<'a>(rows: impl IntoIterator<Item = (&'a str, bool, &'a st
 /// The backend replies among `es` (oldest first, with disambiguated ids),
 /// advancing `Turnk` across the page's lookahead rows (newest first) first so a user or
 /// system message in the 17-row lookahead is never in a blind spot between `backendBefore` and `es`.
-fn backend_replies_for_page(rows: &[Value], thread: &str, es: &[Ent], before: bool) -> std::collections::HashSet<String> {
+/// Answers also whether the turn after the last of them is a backend one, whose reply will be hidden too.
+fn backend_replies_for_page(rows: &[Value], thread: &str, es: &[Ent], before: bool) -> (std::collections::HashSet<String>, bool) {
     let mut t = Turnk { backend: before, fresh: false };
     for r in rows.iter().rev() {
         if r.get(3).and_then(Value::as_str) != Some(thread) { continue }
@@ -536,11 +533,22 @@ fn backend_replies_for_page(rows: &[Value], thread: &str, es: &[Ent], before: bo
             out.insert(e.id.clone());
         }
     }
-    out
+    (out, t.backend)
 }
 /// The state of that walk: whether the turn being written is a backend one, and whether a reply came since its last input.
 pub struct Turnk { pub backend: bool, pub fresh: bool }
 impl Turnk {
+    /// Only poll the history read if the first message needs the prior state.
+    pub(crate) async fn first_step(id: &str, role: &str, text: &str, history: impl std::future::Future<Output = Self>) -> Self {
+        // A person's input makes both branches of step's backend assignment false.
+        if role == "user" && !text.starts_with(CARRY) && !input_backend(id, role, text) {
+            return Self { backend: false, fresh: false };
+        }
+        let mut prior = history.await;
+        prior.step(id, role, text);
+        prior
+    }
+
     /// one message; answers whether the turn is a backend one after it. The restart's carry (agents::carry_on) starts no turn of its own: it goes on
     /// with the turn the restart cut, so that turn stays whose it was (Dec 2: a person's turn that had already replied once was cut by a restart, and
     /// the carried turn's reply was hidden from Bub's chat as a backend one).
@@ -551,6 +559,42 @@ impl Turnk {
         self.backend
     }
 }
+#[tokio::test]
+async fn bot_batch_first_message_matches_step_from_every_state() {
+    let cases = [
+        ("m", "user", "hello", true),
+        ("m", "user", "", true),
+        ("m", "user", "[message from person@peer] hello", true),
+        ("m", "user", CARRY, false),
+        ("m", "user", "[Backplane] note", false),
+        ("m", "user", "[mail inbox] hello", false),
+        ("m", "user", "[routine: daily]", false),
+        ("t:thread:1", "user", "hello", false),
+        ("m", "system", "hello", false),
+        ("m", "assistant", "reply", false),
+        ("m", "other", "hello", false),
+    ];
+    let (mut before, mut after) = (0, 0);
+    for (id, role, text, skip) in cases {
+        for backend in [false, true] {
+            for fresh in [false, true] {
+                let mut old = async { before += 1; Turnk { backend, fresh } }.await;
+                old.step(id, role, text);
+                let count = after;
+                let history = async { after += 1; Turnk { backend, fresh } };
+                let mut new = Turnk::first_step(id, role, text, history).await;
+                assert_eq!(after - count, if skip { 0 } else { 1 }, "{id} {role} {text}");
+                assert_eq!((new.backend, new.fresh), (old.backend, old.fresh));
+                for (id, role, text, _) in cases.into_iter().rev() {
+                    assert_eq!(new.step(id, role, text), old.step(id, role, text));
+                    assert_eq!(new.fresh, old.fresh);
+                }
+            }
+        }
+    }
+    assert_eq!((before, after), (44, 32));
+}
+
 /// Whether the turn being written now (the newest rows, newest first) is a backend one (false when no input is among them).
 pub fn last_input_backend(rows: &[crate::model::Row]) -> bool { turn_of(rows).backend }
 /// The walk's state after the newest rows (newest first).
@@ -618,7 +662,7 @@ pub(crate) fn images(entry: &str, text: &str) -> Vec<Value> {
 }
 
 /// `entries` of shown.thread for a plain page; `running`: the thread's turn runs; `open`: runs the person opened (the "fold:<id>" choices = "1");
-/// `now_ms`: the request's clock. None when any row needs what this cut does not do.
+/// `now_ms`: the request's clock.
 /// `waiting`: the turn has ended but the thread still waits on work it started (subagents, background shells, watched jobs): its last reply says
 /// "Waiting since", never "Finished" before it is.
 pub fn entries(es: &[Ent], running: bool, open: &dyn Fn(&str) -> bool, now_ms: u64, zone: Option<&Rule>, marks: &dyn Fn(&str) -> u8, end: u8) -> Option<Vec<Value>> { entries_w(es, running, false, "", open, now_ms, zone, marks, end) }
@@ -627,14 +671,12 @@ pub fn entries_w(es: &[Ent], running: bool, waiting: bool, unread: &str, open: &
     entries_w_with_blocks(es, None, running, waiting, unread, open, now_ms, zone, marks, end, &|t, _| md_blocks(t))
 }
 fn entries_w_with_blocks(es: &[Ent], boundary: Option<&str>, running: bool, waiting: bool, unread: &str, open: &dyn Fn(&str) -> bool, now_ms: u64, zone: Option<&Rule>, marks: &dyn Fn(&str) -> u8, end: u8, render_blocks: &dyn Fn(&str, bool) -> Vec<Value>) -> Option<Vec<Value>> {
-    if !es.iter().all(plain) { return None }
     // Hist.seen: the design as it was before is no row
     let mut seen: Vec<Ent> = es.iter().filter(|e| !step_base(e)).cloned().collect();
     dedup_ids(&mut seen);
     entries_w_with_blocks_deduped(seen.as_slice(), boundary, running, waiting, unread, open, now_ms, zone, marks, end, render_blocks)
 }
 fn entries_w_with_blocks_deduped(es: &[Ent], boundary: Option<&str>, running: bool, waiting: bool, unread: &str, open: &dyn Fn(&str) -> bool, now_ms: u64, zone: Option<&Rule>, marks: &dyn Fn(&str) -> u8, end: u8, render_blocks: &dyn Fn(&str, bool) -> Vec<Value>) -> Option<Vec<Value>> {
-    if !es.iter().all(plain) { return None }
     let restore = restore_points(es.iter().map(|e| (e.id.as_str(), e.msg, e.role.as_str(), e.akind.as_str(), e.text.as_str())));
     let vis: Vec<&Ent> = fold_shown_refs(es);
     let now = now_ms / 1000;
@@ -867,18 +909,6 @@ pub fn metadata_refusal(st: &State, id: &str) -> Option<&'static str> {
     }
     None
 }
-fn row_refusal(e: &Ent) -> Option<&'static str> {
-    if plain(e) { return None }
-    Some(if e.msg {
-        if e.id.starts_with("@live:") { "row.live" }
-        else if e.text.starts_with("API Error") { "row.api-error" }
-        else if e.text.starts_with("Backplane") || e.text.starts_with("[Backplane]") { "row.backplane-note" }
-        else if e.role=="user" { "row.attachment" }
-        else if e.role=="assistant" { "row.image-or-blank" }
-        else { "row.message-role" }
-    } else if e.akind=="restart" { "row.restart" }else{ "row.activity-kind" })
-}
-
 fn state_keys_refusal(st: &State,id: &str) -> &'static str {
     if st.threads.get(id).map_or(false,|t|t.pending>0) { return "thread.pending" }
     if crate::signal::stalled(st,id) { return "thread.stalled" }
@@ -925,6 +955,13 @@ pub(crate) fn person_zone(st: &State) -> Option<Rule> {
 /// (`thread.review {on}`); null otherwise.
 /// Settings › CAD › Mech tab: "backplane" when set so, else "solidcraft".
 pub fn mech_view(st: &State) -> &'static str { if st.settings.get("viewer.mech").map(String::as_str) == Some("backplane") { "backplane" } else { "solidcraft" } }
+pub fn kicad_engine(st: &State) -> &'static str {
+    match st.settings.get("kicad.engine").map(String::as_str) {
+        Some("blood") => "blood",
+        Some("legacy") => "legacy",
+        _ => "auto",
+    }
+}
 pub fn review_json(st: &State, thread: &str) -> Value { crate::agents::review_mode::bar(st.settings.get(&crate::agents::review_mode::review_key(thread)).map_or("", String::as_str)) }
 
 /// Sbox.asks: the secrets the agents asked for and the person has not answered: `(name, purpose, thread)`, oldest key first.
@@ -966,7 +1003,8 @@ pub(crate) fn order_json(st: &State, thread: &str, running: bool) -> Value {
         let root = super::viewer::root_of(st, thread);
         if root.is_empty() { String::new() } else {
             let droot = crate::files::kicad::canonical::design_root(&root);
-            crate::settings::order::cached_fingerprint(std::path::Path::new(&droot))
+            let key = droot.clone();
+            super::offdisk::kept("order", &key, super::offdisk::LATE, move || crate::settings::order::cached_fingerprint(std::path::Path::new(&droot))).unwrap_or_default()
         }
     } else { String::new() };
     let card = crate::settings::order::card(name, asked, files, waiting, running, quote, &design_fp);
@@ -991,7 +1029,6 @@ fn needs_json(id: &str, kind: &str, tool: &str, detail: &str, options: &str, off
 }
 /// Mob.asks / Mob.ask.std: the thread's open asks (newest first) as cards with their buttons (English). A buy thread's are "Backplane needs" cards (Mob.needs); a browser task's has its own card: not drawn here.
 fn asks_json(st: &State, thread: &str, draft: &str) -> Result<Vec<Value>, &'static str> {
-    let _ = st.lean;
     if st.ask_data.is_empty() || !st.pebble.has_open_ask(thread) { return Ok(vec![]) }
     let mine: Vec<_> = st.ask_data.iter().rev().filter(|a| a.1 == thread).collect();
     if mine.is_empty() { return Ok(vec![]) }
@@ -1333,6 +1370,11 @@ impl DeferredEntries {
     }
 }
 
+/// The reply being written, as far as its paragraphs are finished (paras.rs): drawn as its message will be, without what comes with the message (stamp, files, pictures).
+fn paras_entry(id: &str, text: &str, blocks: Vec<Value>) -> Value {
+    json!({"id": id, "kind": "assistant", "text": text, "blocks": blocks, "images": [], "stamp": "", "partial": true})
+}
+
 fn working_entry_for(thread: &str) -> Value {
     static WORKING_BLOCKS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| Value::Array(md_blocks("Working")));
     json!({"id": format!("@working:{thread}"), "kind": "assistant", "text": "Working", "blocks": WORKING_BLOCKS.clone(), "images": [], "stamp": ""})
@@ -1407,6 +1449,8 @@ struct CachedTimeline {
     push_summary: Option<Value>,
     why: String,
     newest_id: Option<String>,
+    /// the reply to come is a bot's to itself (`Turnk::backend`)
+    backend: bool,
     watched_settings: Vec<(String, String)>,
     watched_titles: Vec<(String, String)>,
     watched_projects: Vec<super::mailpush::ProjectWatch>,
@@ -1526,8 +1570,6 @@ fn fingerprint_ents(es: &[Ent]) -> (usize, u64, u64) {
 /// `es[..u]`'s packed base array in O(1).
 fn find_prefix_split(es: &[Ent], running: bool, waiting: bool, unread: &str) -> Option<usize> {
     if es.len() < 4 { return None; }
-    // Ensure every assistant reply in `es` is within the newest 30 (`newest_replies`).
-    if es.iter().filter(|e| e.msg && e.role == "assistant").count() > 30 { return None; }
     // Skip split when push cards are present so `mailpush::fold_bursts` / `push_summary` run over the whole page.
     if es.iter().any(|e| e.msg && !e.id.starts_with("@live:") && super::mailpush::card(&e.id, &e.akind, &e.text, e.at).is_some()) {
         return None;
@@ -1541,6 +1583,18 @@ fn find_prefix_split(es: &[Ent], running: bool, waiting: bool, unread: &str) -> 
             && incoming_info(&e.id, &e.role, &e.text).is_none()
             && !tool(&es[i - 1])
     })?;
+    // `newest_replies` only attaches `images` to the newest 30 assistant replies. If `es[u..]` has
+    // `tail_asst` assistant replies, only the `<= 30` replies in `es[..u]` displaced out of the
+    // newest-30 window could differ between rendering `es[..u]` alone vs full `es`.
+    let tail_asst = es[u..].iter().filter(|e| e.msg && e.role == "assistant").count();
+    if tail_asst > 0 {
+        let displaced_has_img = es[..u].iter().rev()
+            .filter(|e| e.msg && e.role == "assistant")
+            .skip(30usize.saturating_sub(tail_asst))
+            .take(tail_asst.min(30))
+            .any(|e| crate::files::mimg::may(&e.text));
+        if displaced_has_img { return None; }
+    }
     // A warning in `es[u..]` could dedup against an identical warning in `es[..u]` via `Noise`.
     if es[u..].iter().any(|e| !e.msg && e.role == "warn") { return None; }
     // If waiting && !running, `waits` attaches to the newest assistant reply; require one in `es[u..]`.
@@ -1621,16 +1675,46 @@ impl ProcessedBlocksCache {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct LiveParaKey {
+    id_h: u64,
+    text_len: usize,
+    text_h1: u64,
+    text_h2: u64,
+    repo_h: u64,
+    unbound: bool,
+    is_far: bool,
+    rel_roots_h: u64,
+}
+
+#[derive(Clone)]
+struct LiveParaEntry {
+    id: std::sync::Arc<str>,
+    rel_ver: Option<u64>,
+    value: std::sync::Arc<Value>,
+}
+
+const LIVE_PARA_CACHE_CAP: usize = 256;
+const LIVE_PARA_CACHE_BYTES: usize = 4 << 20;
+const LIVE_PARA_ITEM_MAX: usize = 512 << 10;
+
+presenter_cache!(live_para_cache: crate::retained::Cache<LiveParaKey, LiveParaEntry, LIVE_PARA_CACHE_CAP, LIVE_PARA_CACHE_BYTES> = crate::retained::Cache::default());
+
 presenter_cache!(processed_blocks_cache: ProcessedBlocksCache = ProcessedBlocksCache::default());
 
-/// Release the hot-decoded `ProcessedBlocksCache` tier (called by `crate::retained::release_buffers()`
-/// / `trim_when_idle()`), keeping the compact cold byte tier intact.
+/// Release the hot-decoded `ProcessedBlocksCache` and `LiveParaCache` tiers (called by
+/// `crate::retained::release_buffers()` / `trim_when_idle()`), keeping the compact cold byte tier intact.
 pub(crate) fn release_hot_processed_blocks() {
     let old = {
         let mut g = processed_blocks_cache().lock().unwrap_or_else(|e| e.into_inner());
         std::mem::take(&mut g.hot)
     };
     drop(old);
+    let old_live = {
+        let mut g = live_para_cache().lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *g)
+    };
+    drop(old_live);
 }
 
 fn processed_blocks(
@@ -1813,9 +1897,6 @@ pub(crate) struct CachedPageGuard {
 }
 
 impl CachedPageGuard {
-    pub(crate) fn set(page: Option<std::sync::Arc<Value>>) -> Self {
-        Self::set_source(page.map(CachedPageSource::from_arc))
-    }
     pub(crate) fn set_source(page: Option<CachedPageSource>) -> Self {
         let prev = CACHED_PAGE_JSON.with(|c| std::mem::replace(&mut *c.borrow_mut(), page));
         Self { prev }
@@ -1826,6 +1907,42 @@ impl Drop for CachedPageGuard {
     fn drop(&mut self) {
         let prev = self.prev.take();
         CACHED_PAGE_JSON.with(|c| { *c.borrow_mut() = prev; });
+    }
+}
+
+thread_local! {
+    static CACHED_SUB_LOG: std::cell::RefCell<Option<std::sync::Arc<Value>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// RAII guard binding a cached `subLog` `Arc<Value>` on the presenter thread so `rpc.view.update`
+/// avoids deep-cloning the entire subagent log into `params["subLog"]` on every view update.
+pub(crate) struct CachedSubLogGuard {
+    prev: Option<std::sync::Arc<Value>>,
+}
+
+impl CachedSubLogGuard {
+    pub(crate) fn set(sub_log: Option<std::sync::Arc<Value>>) -> Self {
+        let prev = CACHED_SUB_LOG.with(|c| std::mem::replace(&mut *c.borrow_mut(), sub_log));
+        Self { prev }
+    }
+}
+
+impl Drop for CachedSubLogGuard {
+    fn drop(&mut self) {
+        let prev = self.prev.take();
+        CACHED_SUB_LOG.with(|c| { *c.borrow_mut() = prev; });
+    }
+}
+
+#[inline]
+fn with_cached_sub_log<R>(fallback: &Value, f: impl FnOnce(&Value) -> R) -> R {
+    if !fallback.is_null() {
+        return f(fallback);
+    }
+    let arc = CACHED_SUB_LOG.with(|c| c.borrow().as_ref().cloned());
+    match arc.as_deref() {
+        Some(v) => f(v),
+        None => f(fallback),
     }
 }
 
@@ -1945,7 +2062,9 @@ pub(super) fn thread_with_projects(
     let running = t.turn == Turn::Running;
     let now_ms = params["now"].as_u64().unwrap_or(0);
     let end = match t.turn { Turn::Interrupted => 1, Turn::Failed => 3, _ => 0 };
-    let subs = super::panels::subs_at(st, thread, &params["subLog"], now_ms / 1000);
+    let subs = with_cached_sub_log(&params["subLog"], |sub_log| {
+        super::panels::subs_at(st, thread, sub_log, now_ms / 1000)
+    });
     // Signal.out: the turn ended but the thread waits on work it started (a subagent, a background shell, a watched job, a delegated task)
     let waiting = subs["live"].as_u64().unwrap_or(0) > 0 || st.pebble.has_active_task(thread);
     let mut kbuf = String::with_capacity(24 + thread.len());
@@ -2039,11 +2158,70 @@ pub(super) fn thread_with_projects(
     let mut ref_idx: Option<crate::session::composer::mention::RefIndex<'_>> = None;
     let mut skill_scope: Option<crate::session::composer::mention::SkillScope> = None;
 
-    // Only posted messages belong in the history. While a turn runs, append
-    // the same Working indicator on cache hits, misses and deferred views.
+    let repo_h = {
+        let (a, b) = hash_bytes_128(repo.as_bytes());
+        a ^ b.rotate_left(17)
+    };
+    let mut rel_roots_h: u64 = 0xcbf2_9ce4_8422_2325;
+    for r in &rel_roots {
+        let (a, b) = hash_bytes_128(r.as_bytes());
+        rel_roots_h = (rel_roots_h.rotate_left(7) ^ a ^ b.rotate_left(13)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    // Only posted messages belong in the history. While a turn runs, append the finished paragraphs of the reply being
+    // written and the same Working indicator on cache hits, misses and deferred views.
+    let paras = |backend: bool| -> Vec<std::sync::Arc<Value>> {
+        if backend { return vec![] }
+        let Some(arr) = params["liveParas"].as_array().filter(|a| !a.is_empty()) else {
+            return vec![];
+        };
+        let cur_ver = md::links::rel_cache_version();
+        let eff_unbound = unbound || proj_root.is_empty();
+        let is_far = thread.contains('~');
+        arr.iter().filter_map(|p| {
+            let (id, text) = (p["id"].as_str()?, p["text"].as_str()?);
+            let (ia, ib) = hash_bytes_128(id.as_bytes());
+            let (text_h1, text_h2) = hash_bytes_128(text.as_bytes());
+            let key = LiveParaKey {
+                id_h: ia ^ ib.rotate_left(17),
+                text_len: text.len(),
+                text_h1,
+                text_h2,
+                repo_h,
+                unbound: eff_unbound,
+                is_far,
+                rel_roots_h,
+            };
+            {
+                let mut g = live_para_cache().lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(hit) = g.get_if(key, |e| {
+                    e.id.as_ref() == id
+                        && e.rel_ver.is_none_or(|v| v == cur_ver)
+                        && e.value["text"].as_str() == Some(text)
+                }) {
+                    return Some(hit.value);
+                }
+            }
+            let (blocks, rel_ver, _) = processed_blocks(text, text.contains('#'), &repo, repo_h, unbound, rel_roots_h, &filter_blocks);
+            let val = std::sync::Arc::new(paras_entry(id, text, blocks));
+            let cost = text.len().max(crate::json_budget::weight(&val));
+            if cost <= LIVE_PARA_ITEM_MAX {
+                let mut g = live_para_cache().lock().unwrap_or_else(|e| e.into_inner());
+                g.evict(&key);
+                g.put(key, LiveParaEntry {
+                    id: std::sync::Arc::from(id),
+                    rel_ver,
+                    value: std::sync::Arc::clone(&val),
+                }, cost);
+            }
+            Some(val)
+        }).collect()
+    };
     let timeline = |cached: &CachedTimeline| {
-        let mut tail = Vec::with_capacity(cached.tail_entries.len() + usize::from(running));
+        let paras = paras(cached.backend);
+        let mut tail = Vec::with_capacity(cached.tail_entries.len() + paras.len() + usize::from(running));
         tail.extend(cached.tail_entries.iter().cloned());
+        tail.extend(paras);
         if running { tail.push(std::sync::Arc::new(working_entry_for(thread))); }
         let entries = DeferredEntries { base_id: cached.entries_id, base: cached.entries.clone(), tail };
         if defer_entries { (Value::Null, Some(entries)) } else { (entries.materialize(), None) }
@@ -2062,14 +2240,15 @@ pub(super) fn thread_with_projects(
         };
         let page_size = page_size.min(rows_slice.len());
         let mut es = page_ents(&rows_slice[..page_size], thread).ok_or("row.malformed-or-foreign")?;
-        if let Some(reason)=es.iter().find_map(row_refusal) { return Err(reason) }
         let newest_id = es.last().map(|e| e.id.clone()); // U.Hold.newest over the whole page (a hidden thought included)
         if !think_on {
             es.retain(|e| !(!e.msg && e.role == "thinking"));
         }
+        let mut backend = false;
         if bot {
-            let backend = backend_replies_for_page(&rows_slice[page_size..], thread, &es, page["backendBefore"] == true);
-            es.retain(|e| !(e.msg && (bot_private(&e.id, &e.role, &e.text) || backend.contains(&e.id))));
+            let (hidden, after) = backend_replies_for_page(&rows_slice[page_size..], thread, &es, page["backendBefore"] == true);
+            backend = after;
+            es.retain(|e| !(e.msg && (bot_private(&e.id, &e.role, &e.text) || hidden.contains(&e.id))));
         }
         let linkable_ver_start = crate::files::share::linkable_version();
         let skills_ver_start = crate::agents::skills::popup_cache_gen();
@@ -2093,18 +2272,8 @@ pub(super) fn thread_with_projects(
         let (mut es, unread) = with_incoming(es, unread_raw, &params["incoming"]);
         let unread = unread.as_str();
         // Filter step_base and dedup_ids once in place so `entries_w_with_blocks_deduped` never clones `es`.
-        if !es.iter().all(plain) { return Err("rows.unsupported") }
         es.retain(|e| !step_base(e));
         dedup_ids(&mut es);
-        let repo_h = {
-            let (a, b) = hash_bytes_128(repo.as_bytes());
-            a ^ b.rotate_left(17)
-        };
-        let mut rel_roots_h: u64 = 0xcbf2_9ce4_8422_2325;
-        for r in &rel_roots {
-            let (a, b) = hash_bytes_128(r.as_bytes());
-            rel_roots_h = (rel_roots_h.rotate_left(7) ^ a ^ b.rotate_left(13)).wrapping_mul(0x517c_c1b7_2722_0a95);
-        }
         let watched_rel_ver = std::cell::Cell::new(None::<u64>);
         let watched_rel_hrefs: std::cell::RefCell<Vec<String>> = std::cell::RefCell::new(Vec::new());
         let render_blocks = |text: &str, link_issues: bool| -> Vec<Value> {
@@ -2154,7 +2323,8 @@ pub(super) fn thread_with_projects(
                     let id = e["id"].as_str().unwrap_or("").to_string();
                     let raw = record_setting(crate::agents::halt::key(thread, &id));
                     if let Some(c) = (!raw.is_empty()).then(|| serde_json::from_str::<Value>(&raw).ok()).flatten() {
-                        *e = crate::agents::halt::entry(&id, e["text"].as_str().unwrap_or(""), &c);
+                        let waits = c["why"] == "full" && crate::agents::halt::waits_for(&record_setting(crate::agents::halt::wait_key(thread))) == id;
+                        *e = crate::agents::halt::entry(&id, e["text"].as_str().unwrap_or(""), &c, waits);
                     }
                 }
             }
@@ -2247,6 +2417,7 @@ pub(super) fn thread_with_projects(
                 push_summary: None,
                 why: why.clone(),
                 newest_id: newest_id.clone(),
+                backend,
                 watched_settings: ws,
                 watched_titles,
                 watched_projects,
@@ -2302,6 +2473,7 @@ pub(super) fn thread_with_projects(
                     push_summary: push_summary.clone(),
                     why: why.clone(),
                     newest_id: newest_id.clone(),
+                    backend,
                     watched_settings: ws,
                     watched_titles,
                     watched_projects,
@@ -2320,6 +2492,9 @@ pub(super) fn thread_with_projects(
                 let (ev, de) = timeline(&cached);
                 (ev, de, push_summary, why, newest_id)
             } else {
+                // before the person's messages on their way in: a message that cuts the reply is logged after what was written of it
+                let at = entries.iter().position(|e| params["incoming"].as_array().into_iter().flatten().any(|m| m["id"] == e["id"])).unwrap_or(entries.len());
+                entries.splice(at..at, paras(backend).into_iter().map(std::sync::Arc::unwrap_or_clone));
                 // Mob.pending: a thread that works shows the agent's "Working" row after its last entry
                 if running {
                     entries.push(working_entry_for(thread));
@@ -2366,6 +2541,10 @@ pub(super) fn thread_with_projects(
         }
     }
     viewer["mode"] = super::viewer::surface_with_session(st, &viewer, params, session, thread);
+    viewer["kicadEngine"] = json!(kicad_engine(st));
+    // Local desktop compares this session's hub PID with credentials from
+    // the accepted Unix socket. The PID alone never grants a human claim.
+    viewer["kicadHubPid"] = json!(std::process::id());
     o.insert("viewer".into(), viewer);
     o.insert("diff".into(), crate::session::pages::diff_json(session, thread));
     o.insert("id".into(), json!(format!("{hub}|{thread}")));
@@ -2472,10 +2651,37 @@ pub(super) fn thread_with_projects(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn multi_select_redraws_from_the_desktop_lean_state() {
+        let mut st = State::new();
+        st.lean = true;
+        let (detail, spec) = crate::agents::ask::parse_input(&json!({"questions":[{
+            "question":"Which items?", "multi_select":true, "options":["A","B","C","D","E","F","G"]
+        }]})).unwrap();
+        st.apply(&json!({"$":"AskOpened","id":"q1","thread":"t1","kind":"input","tool":"ask_user",
+            "detail":detail,"options":spec.encode(),"at":1}));
+        let key = crate::agents::ask::sel_key("q1");
+        for (value, checked) in [("6", vec![6]), ("0,6", vec![0,6]), ("0", vec![0]), ("", vec![]), ("3", vec![3])] {
+            st.apply(&json!({"$":"SettingSet","key":key,"value":value,"at":2}));
+            let cards = asks_json(&st, "t1", "").unwrap();
+            let buttons = cards[0]["buttons"].as_array().unwrap();
+            for (i, button) in buttons[..7].iter().enumerate() {
+                assert_eq!(button["value"], format!("q1|toggle:{i}"));
+                assert_eq!(button["selected"], checked.contains(&i), "selection {value}, option {i}");
+            }
+            assert_eq!(buttons[7]["primary"], !checked.is_empty());
+        }
+        st.apply(&json!({"$":"AskClosed","id":"q1","answer":"","at":3}));
+        assert!(!st.settings.contains_key(&key), "closing a card drops the selection even on cancellation");
+        st.apply(&json!({"$":"SettingSet","key":key,"value":"","at":3}));
+        assert!(!st.settings.contains_key(&key));
+        assert!(asks_json(&st, "t1", "").unwrap().is_empty());
+    }
+
     /// The recorded helper replies predate s04 (a reply inside a turn keeps its time for hover) and s03 (the running call marked): put those back as the helper drew them.
     fn as_helper(v: &Value) -> Value {
         let mut v = v.clone();
-        if let Some(viewer) = v.get_mut("viewer").and_then(Value::as_object_mut) { assert_eq!(viewer.remove("mode").unwrap()["want"], "viewer"); assert!(viewer.get("tiled").is_none()); viewer.remove("runtime"); viewer.remove("rail"); viewer.remove("has"); viewer.remove("layout"); viewer.remove("tiles"); viewer.remove("showToken"); }
+        if let Some(viewer) = v.get_mut("viewer").and_then(Value::as_object_mut) { assert_eq!(viewer.remove("mode").unwrap()["want"], "viewer"); assert!(viewer.get("tiled").is_none()); viewer.remove("runtime"); viewer.remove("rail"); viewer.remove("has"); viewer.remove("layout"); viewer.remove("tiles"); viewer.remove("showToken"); viewer.remove("kicadEngine"); assert_eq!(viewer.remove("kicadHubPid"), Some(json!(std::process::id()))); }
         let fix = |e: &mut Value| { if let Some(h) = e.as_object_mut().and_then(|o| o.remove("hover")) { e["stamp"] = h } if let Some(o) = e.as_object_mut() { o.remove("now"); o.remove("activity"); } };
         match &mut v { Value::Array(a) => a.iter_mut().for_each(fix), Value::Object(o) => {
             if let Some(Value::Array(a)) = o.get_mut("entries") { a.iter_mut().for_each(fix) }
@@ -2565,6 +2771,35 @@ mod tests {
         let uncached = thread_object(&st, "h", th, &params, "").unwrap();
         assert!(!uncached.to_string().contains("The **pour**"));
         assert_eq!(uncached["entries"].as_array().unwrap().last().unwrap()["id"], format!("@working:{th}"));
+    }
+    /// The finished paragraphs of the reply being written (paras.rs): one row above Working, its blocks the start of the message's, on every path.
+    #[test] fn finished_paragraphs_stand_above_working_as_their_message_will_draw() {
+        let p = fixture(); let th = p["params"]["page"]["thread"].as_str().unwrap();
+        let mut st = State::new();
+        for l in std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/slim/fixtures/thread-log.jsonl")).unwrap().lines() { st.apply_line(l); }
+        st.apply_line(&format!(r#"{{"$":"TurnChanged","thread":"{th}","state":"running","at":9}}"#));
+        let entries = |params: &Value| thread_object(&st, "h", th, params, "").unwrap()["entries"].as_array().unwrap().clone();
+        let bare = entries(&p["params"]);
+        let mut params = p["params"].clone(); params["liveParas"] = json!([{"id":"@paras:t:1","text":"The **pour** goes\n\n- a\n- b"}]);
+        for round in ["cold", "cached"] {
+            if round == "cold" { clear_timeline_cache_for_test(); }
+            let es = entries(&params); let n = bare.len();
+            assert_eq!(es.len(), n + 1, "{round}"); assert_eq!((&es[..n - 1], &es[n]), (&bare[..n - 1], &bare[n - 1]), "{round}: every other row, Working last, as without");
+            assert_eq!((&es[n - 1]["id"], &es[n - 1]["partial"], &es[n - 1]["stamp"]), (&json!("@paras:t:1"), &json!(true), &json!("")));
+            let whole = md_fresh("The **pour** goes\n\n- a\n- b\n\nAnd the rest");
+            assert_eq!(es[n - 1]["blocks"].as_array().unwrap()[..], whole[..2]);
+        }
+        // a message on its way in comes after what was written before it
+        params["incoming"] = json!([{"id":"queued","text":"follow up","at":10}]);
+        let ids: Vec<String> = entries(&params).iter().map(|e| e["id"].as_str().unwrap().to_string()).collect();
+        assert_eq!(ids[ids.len() - 3..], ["@paras:t:1".to_string(), "queued".into(), format!("@working:{th}")]);
+    }
+    /// In a bot's chat the reply to the hub's own input is hidden once posted: its paragraphs never show.
+    #[test] fn a_bots_reply_to_the_hub_shows_no_paragraphs() {
+        let row = |ord: u64, id: &str, role: &str, text: &str| json!([ord, ord, id, "t", "", "msg", role, "", text, ord]);
+        let of = |rows: Vec<Value>| { let es = page_ents(&rows, "t").unwrap(); backend_replies_for_page(&[], "t", &es, false).1 };
+        assert!(!of(vec![row(1, "u1", "user", "hello")]));
+        assert!(of(vec![row(2, "s1", "user", "[Backplane] Launched thread x (y) completed"), row(1, "u1", "user", "hello")]) || of(vec![row(3, "s1", "user", "[Backplane] Launched thread x (y) completed"), row(2, "a1", "assistant", "hi"), row(1, "u1", "user", "hello")]));
     }
     #[test] fn relative_file_links_are_stripped_in_bots_and_chats_and_checked_in_projects() {
         let dir = crate::plat::tmp::canonical("thread-rel-links");
@@ -2810,7 +3045,7 @@ mod tests {
     }
 
     #[test]
-    fn perf_timeline_prefix_reuse_parity_and_hit_bench() {
+    fn timeline_prefix_reuse_matches_a_full_build() {
         clear_timeline_cache_for_test();
         let mut st = State::new();
         st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P","root":"","at":1}));
@@ -2854,50 +3089,10 @@ mod tests {
         clear_timeline_cache_for_test();
         let (_, _, full_de, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-pfx", &p1, &session, &hub_info, "", false, true).unwrap();
         assert_eq!(reused_mat, full_de.unwrap().materialize(), "prefix-reused timeline must match uncached build byte-for-byte");
-
-        // Benchmark: streaming tail update (prefix-reused vs uncached full rebuild) + TimelineCache hit
-        let iters = 30u32;
-        let t_uncached = std::time::Instant::now();
-        for k in 0..iters {
-            clear_timeline_cache_for_test();
-            let mut r = base_rows.clone();
-            r[0] = json!(["32", "32", "a15", "t-pfx", "", "msg", "assistant", "", format!("Streaming update {k}"), (1990 + k as u64).to_string()]);
-            let p = json!({"page":{"thread":"t-pfx","rows":r,"pageSize":32},"now":2000_000u64});
-            let _ = std::hint::black_box(thread_object_checked_with_session_and_info_defer(&st, "h", "t-pfx", &p, &session, &hub_info, "", false, true).unwrap());
-        }
-        let uncached_ms = t_uncached.elapsed().as_secs_f64() * 1e3 / f64::from(iters);
-
-        // Prime cache once, then stream `iters` updates hitting prefix reuse
-        let _ = thread_object_checked_with_session_and_info_defer(&st, "h", "t-pfx", &p0, &session, &hub_info, "", false, true).unwrap();
-        let t_pfx = std::time::Instant::now();
-        for k in 0..iters {
-            let mut r = base_rows.clone();
-            r[0] = json!(["32", "32", "a15", "t-pfx", "", "msg", "assistant", "", format!("Streaming update {k}"), (1990 + k as u64).to_string()]);
-            let p = json!({"page":{"thread":"t-pfx","rows":r,"pageSize":32},"now":2000_000u64});
-            let _ = std::hint::black_box(thread_object_checked_with_session_and_info_defer(&st, "h", "t-pfx", &p, &session, &hub_info, "", false, true).unwrap());
-        }
-        let pfx_ms = t_pfx.elapsed().as_secs_f64() * 1e3 / f64::from(iters);
-
-        // Benchmark TimelineCache hit (with precomputed _fp + CachedPageGuard, like rapid typing)
-        let fp = fingerprint_rows(&base_rows, false);
-        let p_hit = json!({"page":{"thread":"t-pfx","pageSize":32,"_fp":fp.to_json(),"_fpBb":false},"now":2000_000u64});
-        let _guard = CachedPageGuard::set(Some(std::sync::Arc::new(json!({"thread":"t-pfx","rows":base_rows,"pageSize":32}))));
-        let _ = thread_object_checked_with_session_and_info_defer(&st, "h", "t-pfx", &p_hit, &session, &hub_info, "", false, true).unwrap();
-        let hit_iters = 500u32;
-        let t_hit = std::time::Instant::now();
-        for _ in 0..hit_iters {
-            let _ = std::hint::black_box(thread_object_checked_with_session_and_info_defer(&st, "h", "t-pfx", &p_hit, &session, &hub_info, "", false, true).unwrap());
-        }
-        let hit_us = t_hit.elapsed().as_micros() as f64 / f64::from(hit_iters);
-
-        eprintln!(
-            "PERF_TIMELINE_PREFIX_AND_HIT (32 rich rows): uncached_miss={uncached_ms:.3}ms -> prefix_reused_miss={pfx_ms:.3}ms ({:.1}x) | cache_hit={hit_us:.1}us",
-            uncached_ms / pfx_ms.max(0.001)
-        );
     }
 
     #[test]
-    fn perf_timeline_prefix_reuse_across_running_waiting_end_transitions() {
+    fn timeline_prefix_reuse_across_running_waiting_end_transitions() {
         clear_timeline_cache_for_test();
         let mut st = State::new();
         st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P","root":"","at":1}));
@@ -2970,29 +3165,168 @@ mod tests {
         let es_check = page_ents(&base_rows, "t-trans").unwrap();
         assert!(find_prefix_split(&es_check, true, false, "u14").is_none(), "unread message in prefix must disable split");
         assert!(find_prefix_split(&es_check, true, false, "u15").is_some(), "unread message at tail u15 still splits cleanly");
+    }
 
-        // Benchmark: turn state flip (running <-> completed) uncached full rebuild vs prefix reuse.
-        st.apply(&json!({"$":"SettingSet","key":"wait.t-trans","value":"","at":2007}));
-        let iters = 30u32;
-        let t_uncached = std::time::Instant::now();
-        for k in 0..iters {
+    #[test]
+    fn shell_tool_call_summary_and_running_header_show_command() {
+        let es = vec![
+            tl("a1", "shell", "git status", 100),
+            tl("a2", "shell", "\n  cargo test --offline\n  echo done", 101),
+        ];
+        assert_eq!(label(&es, true), "2 tool calls · running: cargo test --offline");
+        let open_rows = entries(&es, true, &|_| true, 200_000, None, &|_| 0, 0).unwrap();
+        assert_eq!(open_rows[1]["label"], "shell");
+        assert_eq!(open_rows[1]["text"], "git status");
+        assert_eq!(open_rows[2]["label"], "shell");
+        assert_eq!(open_rows[2]["now"], true);
+        assert!(open_rows[2]["text"].as_str().unwrap().contains("cargo test --offline"));
+    }
+
+    #[test]
+    fn live_paras_cache_parity_and_prefix_split_over_30_replies() {
+        clear_timeline_cache_for_test();
+        release_hot_processed_blocks();
+        let mut st = State::new();
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/tmp/no-such-proj","at":1}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t-long","project":"p1","title":"Long","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}));
+        st.apply(&json!({"$":"TurnChanged","thread":"t-long","state":"running","at":5000}));
+
+        // Build 40 user+assistant turns (> 30 assistant replies!) without images
+        let mut rows_no_img = Vec::new();
+        for k in (0..40usize).rev() {
+            let seq_a = (k * 2 + 2).to_string();
+            let seq_u = (k * 2 + 1).to_string();
+            rows_no_img.push(json!([seq_a, seq_a, format!("a{k}"), "t-long", "", "msg", "assistant", "", format!("Reply {k} referencing #42 with `code_{k}`"), (1000 + k * 20 + 10).to_string()]));
+            rows_no_img.push(json!([seq_u, seq_u, format!("u{k}"), "t-long", "", "msg", "user", "", format!("Prompt {k}"), (1000 + k * 20).to_string()]));
+        }
+        let live_paras: Vec<Value> = (0..10).map(|i| json!({
+            "id": format!("@live:p{i}"),
+            "text": format!("Paragraph {i} with **bold**, `inline_code_{i}`, and issue #123.\n\n```rust\nfn f_{i}() -> usize {{ {i} }}\n```"),
+        })).collect();
+        let session = json!({"info":{}});
+        let hub_info = json!({});
+        let p = json!({
+            "page": {"thread": "t-long", "rows": rows_no_img, "pageSize": 80},
+            "liveParas": live_paras,
+            "now": 5000_000u64,
+        });
+
+        // 1. First call populates TimelineCache (with prefix split even at 40 replies!) and LiveParaCache
+        let (_, _, de1, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-long", &p, &session, &hub_info, "", false, true).unwrap();
+        let de1 = de1.unwrap();
+        let base_id_1 = de1.base_id;
+        let mat1 = de1.materialize();
+
+        // 2. Second call hits both TimelineCache and LiveParaCache — must reuse exact Arc pointers for liveParas
+        let (_, _, de2, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-long", &p, &session, &hub_info, "", false, true).unwrap();
+        let de2 = de2.unwrap();
+        assert_eq!(de2.base_id, base_id_1);
+        assert_eq!(de2.materialize(), mat1, "cached liveParas must match cold build bit-for-bit");
+        // Verify Arc pointer reuse on liveParas entries
+        let lp1: Vec<_> = de1.tail.iter().filter(|v| v["partial"] == true).collect();
+        let lp2: Vec<_> = de2.tail.iter().filter(|v| v["partial"] == true).collect();
+        assert_eq!(lp1.len(), 10);
+        for (a, b) in lp1.iter().zip(&lp2) {
+            assert!(std::sync::Arc::ptr_eq(a, b), "liveParas cache hit must reuse the exact Arc<Value>");
+        }
+
+        // 3. Running -> completed on 40-reply thread MUST reuse prefix base_id and match cold build bit-for-bit!
+        st.apply(&json!({"$":"TurnChanged","thread":"t-long","state":"completed","at":5001}));
+        let p_done = json!({"page": {"thread": "t-long", "rows": rows_no_img, "pageSize": 80}, "now": 5001_000u64});
+        let (_, _, de_done, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-long", &p_done, &session, &hub_info, "", false, true).unwrap();
+        let de_done = de_done.unwrap();
+        assert_eq!(de_done.base_id, base_id_1, "40-reply thread without displaced images must reuse prefix base_id");
+        let done_mat = de_done.materialize();
+        clear_timeline_cache_for_test();
+        let (_, _, cold_done, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-long", &p_done, &session, &hub_info, "", false, true).unwrap();
+        assert_eq!(done_mat, cold_done.unwrap().materialize(), "40-reply prefix split must match cold build bit-for-bit");
+
+        // 4. Displaced reply containing an image filename safely disables prefix split
+        let mut rows_with_img = rows_no_img.clone();
+        // Reply a9 is the 30th newest assistant reply in es[..u] (indices 0..39 -> 39 is newest, 38..9 is 30 replies; tail has a39)
+        // Put an image path in a9 so it sits at reverse-index 29 of es[..u] (displaced by tail's a39)
+        for row in &mut rows_with_img {
+            if row[2] == "a9" {
+                row[8] = json!("Here is the screenshot:\n/tmp/shot.png");
+            }
+        }
+        let es_img = page_ents(&rows_with_img, "t-long").unwrap();
+        assert!(find_prefix_split(&es_img, false, false, "").is_none(), "displaced reply with image filename must safely disable prefix split");
+
+        // 5. release_hot_processed_blocks() clears live_para_cache()
+        release_hot_processed_blocks();
+        assert_eq!(live_para_cache().lock().unwrap().len(), 0, "release_hot_processed_blocks must clear live_para_cache");
+    }
+
+    #[test]
+    #[ignore]
+    fn perf_bench_live_paras_and_long_timeline() {
+        clear_timeline_cache_for_test();
+        release_hot_processed_blocks();
+        let mut st = State::new();
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/tmp/no-such-proj","at":1}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t-bench","project":"p1","title":"Bench","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}));
+        st.apply(&json!({"$":"TurnChanged","thread":"t-bench","state":"running","at":5000}));
+
+        let rich_md = "### Analysis\n\nChecked `native/host/src/present/thread.rs` and fixed #1042:\n\n- **Cache**: bounded LRU keyed by 128-bit hash\n- **Parity**: exact JSON output\n\n```rust\nfn fast_path(x: u64) -> u64 {\n    x.wrapping_mul(0x517c_c1b7_2722_0a95)\n}\n```\n";
+        let mut rows = Vec::new();
+        for k in (0..45usize).rev() {
+            let seq_a = (k * 2 + 2).to_string();
+            let seq_u = (k * 2 + 1).to_string();
+            rows.push(json!([seq_a, seq_a, format!("a{k}"), "t-bench", "", "msg", "assistant", "", format!("Turn {k}:\n{rich_md}"), (1000 + k * 20 + 10).to_string()]));
+            rows.push(json!([seq_u, seq_u, format!("u{k}"), "t-bench", "", "msg", "user", "", format!("Question {k}"), (1000 + k * 20).to_string()]));
+        }
+        let live_paras: Vec<Value> = (0..25).map(|i| json!({
+            "id": format!("@live:p{i}"),
+            "text": format!("Streaming paragraph {i}:\n{rich_md}"),
+        })).collect();
+        let session = json!({"info":{}});
+        let hub_info = json!({});
+        let p = json!({
+            "page": {"thread": "t-bench", "rows": rows, "pageSize": 90},
+            "liveParas": live_paras,
+            "now": 5000_000u64,
+        });
+
+        let iters = 40usize;
+        // Cold liveParas (simulating uncached md_fresh per call on TimelineCache hit)
+        let _ = thread_object_checked_with_session_and_info_defer(&st, "h", "t-bench", &p, &session, &hub_info, "", false, true).unwrap();
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            release_hot_processed_blocks();
+            let _ = thread_object_checked_with_session_and_info_defer(&st, "h", "t-bench", &p, &session, &hub_info, "", false, true).unwrap();
+        }
+        let cold_lp_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        // Warm liveParas (TimelineCache hit + LiveParaCache hit)
+        let _ = thread_object_checked_with_session_and_info_defer(&st, "h", "t-bench", &p, &session, &hub_info, "", false, true).unwrap();
+        let t1 = std::time::Instant::now();
+        for _ in 0..iters {
+            let _ = thread_object_checked_with_session_and_info_defer(&st, "h", "t-bench", &p, &session, &hub_info, "", false, true).unwrap();
+        }
+        let warm_lp_ms = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        // Long 45-turn timeline: full cold rebuild vs prefix-split reuse when tail changes
+        let t2 = std::time::Instant::now();
+        for _ in 0..iters {
             clear_timeline_cache_for_test();
-            st.apply(&json!({"$":"TurnChanged","thread":"t-trans","state":if k % 2 == 0 { "running" } else { "completed" },"at":2010 + k as u64}));
-            let _ = std::hint::black_box(thread_object_checked_with_session_and_info_defer(&st, "h", "t-trans", &p, &session, &hub_info, "", false, true).unwrap());
+            let _ = thread_object_checked_with_session_and_info_defer(&st, "h", "t-bench", &p, &session, &hub_info, "", false, true).unwrap();
         }
-        let uncached_ms = t_uncached.elapsed().as_secs_f64() * 1e3 / f64::from(iters);
+        let cold_long_ms = t2.elapsed().as_secs_f64() * 1000.0 / iters as f64;
 
-        // Prime cache, then flip running <-> completed hitting prefix reuse every time.
-        let _ = thread_object_checked_with_session_and_info_defer(&st, "h", "t-trans", &p, &session, &hub_info, "", false, true).unwrap();
-        let t_reuse = std::time::Instant::now();
-        for k in 0..iters {
-            st.apply(&json!({"$":"TurnChanged","thread":"t-trans","state":if k % 2 == 0 { "running" } else { "completed" },"at":2100 + k as u64}));
-            let _ = std::hint::black_box(thread_object_checked_with_session_and_info_defer(&st, "h", "t-trans", &p, &session, &hub_info, "", false, true).unwrap());
+        let t3 = std::time::Instant::now();
+        for i in 0..iters {
+            let mut r2 = rows.clone();
+            r2.insert(0, json!([(91 + i).to_string(), (91 + i).to_string(), format!("act{i}"), "t-bench", "", "act", "shell", "shell", format!("step {i}"), (5000 + i).to_string()]));
+            let p2 = json!({"page": {"thread": "t-bench", "rows": r2, "pageSize": 91}, "liveParas": live_paras, "now": 5000_000u64});
+            let _ = thread_object_checked_with_session_and_info_defer(&st, "h", "t-bench", &p2, &session, &hub_info, "", false, true).unwrap();
         }
-        let reuse_ms = t_reuse.elapsed().as_secs_f64() * 1e3 / f64::from(iters);
+        let split_long_ms = t3.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
         eprintln!(
-            "PERF_TIMELINE_STATE_FLIP (32 rich rows, running<->completed): uncached={uncached_ms:.3}ms -> prefix_reused={reuse_ms:.3}ms ({:.1}x)",
-            uncached_ms / reuse_ms.max(0.001)
+            "BENCH timeline liveParas(25): cold={cold_lp_ms:.3}ms warm={warm_lp_ms:.3}ms ({:.1}x) | 45-turn tail update: full={cold_long_ms:.3}ms prefix_split={split_long_ms:.3}ms ({:.1}x)",
+            cold_lp_ms / warm_lp_ms.max(0.001),
+            cold_long_ms / split_long_ms.max(0.001),
         );
     }
 }

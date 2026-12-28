@@ -4,10 +4,30 @@
 //! was kept and what to check, instead of a tool call that never answers.
 use super::{client::{self, CallErr, Client, Mode, Spawn}, harness::{self as h, Class}};
 use serde_json::{json, Value};
-use std::{path::{Path, PathBuf}, sync::{Arc, Mutex as StdMutex}, time::Duration};
+use std::{collections::BTreeSet, path::{Path, PathBuf}, sync::{Arc, Mutex as StdMutex}, time::{Duration, Instant}};
 
 const START: Duration = Duration::from_secs(30);
 const PROBE: Duration = Duration::from_secs(30);
+/// How soon an idle program that could not be closed yet is looked at again, and what one gets to end by itself.
+const IDLE_AGAIN: Duration = Duration::from_secs(5 * 60);
+pub(super) const CLOSE: Duration = Duration::from_secs(5);
+/// How long a headless program is kept without a call: for good (None), since closing it loses the design's undo steps.
+/// `BACKPLANE_SOLIDCAD_IDLE_S` sets a time in seconds for whoever wants the memory back (0: for good).
+pub fn idle_limit() -> Option<Duration> { idle_from(std::env::var("BACKPLANE_SOLIDCAD_IDLE_S").ok().as_deref()) }
+pub(super) fn idle_from(set: Option<&str>) -> Option<Duration> { set.and_then(|v| v.trim().parse().ok()).filter(|s| *s > 0).map(Duration::from_secs) }
+fn minutes(d: Duration) -> String { let s = d.as_secs(); if s < 120 { format!("{s} seconds") } else { format!("{} minutes", s / 60) } }
+
+/// Who uses the program: what `close_idle` goes by.
+#[derive(Default)]
+struct Used { calls: u32, last: Option<Instant>, threads: BTreeSet<String>, watched: bool }
+/// A call, from before it waits for its turn until it has answered (or its caller went away).
+pub struct Using(Arc<Session>);
+impl Drop for Using { fn drop(&mut self) { let mut u = self.0.used.lock().unwrap(); u.calls -= 1; u.last = Some(Instant::now()); } }
+/// A program closed because nobody used it: the design's file as it was then, and whether undo steps went with it.
+#[derive(Clone)]
+struct Closed { after: Duration, file: crate::solidcraft::embed::FileStamp, undo: bool }
+#[derive(Debug, PartialEq)]
+pub enum Idle { Closed, Nothing, Wait(Duration) }
 
 /// Where the program and the pane's control channel come from (the runtime lane's functions; a test's stand-ins).
 pub struct Seam {
@@ -29,6 +49,12 @@ struct Inner {
     edits_since_look: u32,
     repeats: h::Repeats,
     restarts: u32,
+    /// the design's file when the program last read or wrote it: another file there now is another writer's
+    on_disk: Option<crate::solidcraft::embed::FileStamp>,
+    /// set while the program is closed for want of use
+    closed: Option<Closed>,
+    /// the program was closed and started again since the design was opened: what its history no longer has
+    lost: Option<Closed>,
 }
 
 pub struct Session {
@@ -38,6 +64,7 @@ pub struct Session {
     inner: Arc<tokio::sync::Mutex<Inner>>,
     /// a changing call whose caller went away before the answer (the turn was interrupted): said once, to the next caller
     interrupted: StdMutex<Option<String>>,
+    used: StdMutex<Used>,
     /// the child's environment: SolidCraft's own folders under the hub's home (solidcraft/embed.rs `data_env`, the pane's too), so
     /// nothing lands in the person's own SolidCraft
     pub env: Vec<(&'static str, std::ffi::OsString)>,
@@ -96,7 +123,7 @@ fn fail(v: Value) -> (bool, Value) { (false, v) }
 fn noted(mut v: Value, notes: &[String]) -> Value { if !notes.is_empty() { v["earlier"] = json!(notes) } v }
 
 impl Session {
-    pub fn new(root: PathBuf, dir: PathBuf) -> Session { Session { root, dir, inner: Default::default(), interrupted: Default::default(), env: vec![], fixed_budget: None, hub: None, #[cfg(test)] interactive_gate: None } }
+    pub fn new(root: PathBuf, dir: PathBuf) -> Session { Session { root, dir, inner: Default::default(), interrupted: Default::default(), used: Default::default(), env: vec![], fixed_budget: None, hub: None, #[cfg(test)] interactive_gate: None } }
     fn budget(&self, tool: &str, class: Class) -> Duration { self.fixed_budget.unwrap_or_else(|| h::budget(tool, class)) }
     fn can_prompt(&self) -> bool {
         #[cfg(test)]
@@ -327,7 +354,7 @@ impl Session {
     /// A live child in the mode this moment calls for. A new headless one reopens the design. Says what it did in `notes`.
     async fn ensure(&self, seam: &Seam, inner: &mut Inner, notes: &mut Vec<String>) -> Result<(), String> {
         let want = self.want(seam);
-        if let Some(c) = &inner.client { if c.alive() && c.mode == want {
+        if let Some(c) = inner.client.as_ref().filter(|_| inner.closed.is_none()) { if c.alive() && c.mode == want {
             // Switch to a newly installed CLI without dropping an unsaved headless design.
             if (seam.cli)().as_ref() == Some(&c.program) || (want == Mode::Headless
                 && Self::probe_inspect(c).await.is_none_or(|i| i["dirty"] != false)) { return Ok(()) }
@@ -340,7 +367,16 @@ impl Session {
         if let Some(old) = had { if old.mode != want { notes.push(match &want {
             Mode::Bridged { .. } => "SolidCraft is now open on this project: these tools act on the design in its window, and the person sees each change.".to_string(),
             Mode::Headless => "SolidCraft's window was closed: the session is headless again, on the design's last saved file.".to_string() }) } }
-        if want == Mode::Headless {
+        let was = inner.closed.clone();
+        if was.is_some() && want != Mode::Headless { notes.push("SolidCraft is now open on this project: these tools act on the design in its window, and the person sees each change.".into()); inner.closed = None }
+        if let (Some(was), Mode::Headless, Some(p)) = (was, &want, inner.design.clone().filter(|p| Path::new(p).is_file())) {
+            // the same file again, as if the program had never been closed
+            let why = match c.call("open", &json!({"path": p}), self.budget("open", Class::Replace)).await { Ok(r) if !client::is_error(&r) => None, Ok(r) => Some(client::first_text(&r)), Err(e) => Some(client::say(&e)) };
+            if let Some(why) = why { c.kill(); return Err(format!("SolidCraft was closed after {} without use, and {p} could not be opened again: {why}. Nothing was done. {}checkpoint lists the earlier states of the file.", minutes(was.after), h::PREFIX)) }
+            inner.on_disk = crate::solidcraft::embed::snapshot_file_stamp(&p);
+            if !inner.on_disk.as_ref().is_some_and(|now| now.same_content(&was.file)) { notes.push(format!("{p} was changed by someone else while SolidCraft was closed ({} without use): this is the design as the file has it now.", minutes(was.after))) }
+            inner.closed = None; inner.lost = Some(was);
+        } else if want == Mode::Headless && inner.closed.is_none() {
             if let Some(p) = inner.design.clone().or_else(|| inner.source.clone()).filter(|p| Path::new(p).is_file()) {
                 match c.call("open", &json!({"path": p}), self.budget("open", Class::Replace)).await {
                     Ok(r) if !client::is_error(&r) => notes.push(format!("The session was started on {p}.")),
@@ -351,6 +387,47 @@ impl Session {
         }
         inner.client = Some(c);
         Ok(())
+    }
+
+    /// The program was closed for want of use and the design's file has gone since: nothing may act on an empty design in its place.
+    fn vanished(&self, seam: &Seam, inner: &Inner) -> Option<String> {
+        if self.want(seam) != Mode::Headless { return None }
+        let (was, p) = (inner.closed.as_ref()?, inner.design.as_ref()?);
+        (!Path::new(p).is_file()).then(|| format!("{p} is no longer there: it was moved or deleted while SolidCraft was closed ({} without use). Nothing was done. Open another design, or put this one back with {}checkpoint {{action:\"restore\"}}.", minutes(was.after), h::PREFIX))
+    }
+
+    /// One call by `thread` begins. The answer's last act is to drop this.
+    pub fn using(self: &Arc<Self>, thread: &str) -> Using {
+        let mut u = self.used.lock().unwrap(); u.calls += 1; u.last = Some(Instant::now()); if !thread.is_empty() { u.threads.insert(thread.to_string()); }
+        drop(u); Using(self.clone())
+    }
+    /// True once for each time somebody must begin to watch this session's program (`close_idle`).
+    pub fn watch(&self) -> bool { !std::mem::replace(&mut self.used.lock().unwrap().watched, true) }
+
+    /// Closes the headless program when no call came for `limit`, none runs or waits, no turn that used it still runs (`turns`), and
+    /// closing loses nothing but its undo steps: the design has a file, is saved, and that file is the one the program knows.
+    pub async fn close_idle<F: std::future::Future<Output = bool>>(&self, limit: Duration, turns: impl FnOnce(Vec<String>) -> F) -> Idle {
+        let again = IDLE_AGAIN.min(limit);
+        let threads = { let u = self.used.lock().unwrap();
+            let since = u.last.map_or(limit, |t| t.elapsed());
+            if u.calls > 0 { return Idle::Wait(again) } if since < limit { return Idle::Wait(limit - since) }
+            u.threads.iter().cloned().collect::<Vec<_>>() };
+        if turns(threads).await { return Idle::Wait(again) }
+        let Ok(mut guard) = self.inner.try_lock() else { return Idle::Wait(again) }; let inner = &mut *guard;
+        // (a call that comes from here on waits for `inner`, and finds the program closed)
+        let left = |s: &Self| { let mut u = s.used.lock().unwrap(); if u.calls > 0 { return Idle::Wait(again) } u.watched = false; u.threads.clear(); Idle::Nothing };
+        let Some(c) = inner.client.as_ref().filter(|c| c.alive()) else { return left(self) };
+        if c.mode != Mode::Headless { return Idle::Wait(again) }
+        let busy = c.call("running", &json!({}), PROBE).await.ok().and_then(|r| client::first_json(&r)).is_none_or(|r| r["running"].as_array().is_none_or(|a| !a.is_empty()));
+        let Some(i) = Self::probe_inspect(c).await else { return Idle::Wait(again) };
+        let saved = i["dirty"] == false && i["path"].as_str().is_some_and(|p| inner.design.as_deref() == Some(p));
+        let file = inner.design.as_deref().and_then(crate::solidcraft::embed::snapshot_file_stamp);
+        let (Some(known), Some(file)) = (&inner.on_disk, file) else { return Idle::Wait(again) };
+        if busy || !saved || !known.same_content(&file) || self.used.lock().unwrap().calls > 0 { return Idle::Wait(again) }
+        let undo = ["undo", "redo"].iter().any(|k| i[*k].as_u64().unwrap_or(0) > 0) || inner.lost.as_ref().is_some_and(|l| l.undo);
+        inner.closed = Some(Closed { after: limit, file, undo }); inner.lost = None;
+        if let Some(c) = inner.client.take() { c.close(CLOSE).await }
+        match left(self) { Idle::Nothing => Idle::Closed, wait => wait }
     }
 
     /// The upstream tool list (a child is started for it when none runs).
@@ -424,6 +501,7 @@ impl Session {
         let args = h::resolve_paths(&self.root, tool, args); let class = h::class(tool, &args);
         if crate::copy::on() && h::writes_files(tool, &args) { return fail(json!({"error": crate::copy::HOME_ONLY})) }
         let mut guard_ = self.inner.lock().await; let inner = &mut *guard_; let mut notes: Vec<String> = vec![];
+        if class != Class::Replace && !h::about_program(tool) { if let Some(why) = self.vanished(seam, inner) { return fail(json!({"error": why})) } }
         if let Some(prev) = self.interrupted.lock().unwrap().take() { notes.push(format!("The earlier {}{prev} call was interrupted before it answered: it may or may not have been applied. Check the design ({}summary) before relying on it.", h::PREFIX, h::PREFIX)) }
         if let Err(e) = self.ensure(seam, inner, &mut notes).await { return fail(json!({"error": e})) }
         let changing = matches!(class, Class::Edit | Class::Replace);
@@ -682,6 +760,9 @@ impl Session {
         let mut blocks = res.get("content").and_then(Value::as_array).cloned().unwrap_or_default();
         let mut bp = serde_json::Map::new();
         if let Some(n) = inner.repeats.record(tool, &args, ok) { bp.insert("stuck".into(), json!(h::repeat_advice(tool, n))); }
+        if !ok { if let (Some(l), Some(want)) = (&inner.lost, h::needs_history(tool, &args)) { if l.undo || want == h::History::Checkpoint {
+            bp.insert("why".into(), json!(format!("SolidCraft was closed after {} without use, and its undo steps and edit checkpoints went with it. The design itself is as it was saved. {p}checkpoint {{action:\"list\"}} shows the states Backplane kept before each change, {{action:\"restore\", id}} puts one back.", minutes(l.after), p = h::PREFIX)));
+        } } }
         if ok && !preview { match class {
             Class::Look => inner.edits_since_look = 0,
             Class::Edit | Class::Replace | Class::Write => {
@@ -716,8 +797,9 @@ impl Session {
                 let ((i, path, saved_note), m) = tokio::join!(inspect_and_save, Self::probe_measure(c));
                 // Release `root_locks.docs` after mutating RPC + auto-save complete, before `sync_bridged_file` / `refresh_if_changed`.
                 drop(docs_guard.take());
-                if class == Class::Replace { inner.source = args.get("path").or_else(|| args.pointer("/params/path")).and_then(Value::as_str).map(str::to_string); inner.design = None; inner.edits_since_look = 1 }
+                if class == Class::Replace { inner.source = args.get("path").or_else(|| args.pointer("/params/path")).and_then(Value::as_str).map(str::to_string); inner.design = None; inner.edits_since_look = 1; inner.closed = None; inner.lost = None }
                 if path.is_some() { inner.design = path.clone() }
+                if class != Class::Write || saves_open_doc { inner.on_disk = path.as_deref().and_then(crate::solidcraft::embed::snapshot_file_stamp); }
                 if is_edit { inner.edits_since_look += 1; }
                 let did_save = saved_note.as_ref().is_some_and(|(k, _)| *k == "saved");
                 if let Some((k, v)) = saved_note {
@@ -785,6 +867,7 @@ impl Session {
             "list" => (true, json!({"checkpoints": list(self)})),
             "save" => {
                 let mut guard_ = self.inner.lock().await; let inner = &mut *guard_; let mut notes = vec![];
+                if let Some(why) = self.vanished(seam, inner) { return fail(json!({"error": why})) }
                 if let Err(e) = self.ensure(seam, inner, &mut notes).await { return fail(json!({"error": e})) }
                 let is_bridged = inner.client.as_ref().is_some_and(|c| matches!(c.mode, Mode::Bridged { .. }));
                 let root_str = self.root.to_string_lossy().into_owned();
@@ -809,7 +892,7 @@ impl Session {
                     }
                 }
                 drop(_docs_guard);
-                inner.design = Some(p.clone());
+                inner.design = Some(p.clone()); inner.on_disk = crate::solidcraft::embed::snapshot_file_stamp(&p);
                 match self.checkpoint_file(&p, a.get("note").and_then(Value::as_str).unwrap_or("saved by the agent"), true) {
                     Ok(Some(c)) => (true, json!({"checkpoint": {"id": c.id, "file": c.file, "bytes": c.bytes}})),
                     Ok(None) => fail(json!({"error": format!("{p} could not be read")})), Err(e) => fail(json!({"error": e})) }
@@ -902,6 +985,7 @@ impl Session {
                     self.publish_coedit(Value::Null).await;
                 }
                 inner.design = Some(ck.file.clone()); inner.source = Some(ck.file.clone()); inner.edits_since_look = 1; inner.repeats = Default::default();
+                inner.on_disk = opened.as_ref().is_ok_and(|r| !client::is_error(r)).then(|| crate::solidcraft::embed::snapshot_file_stamp(&ck.file)).flatten(); inner.closed = None; inner.lost = None;
                 let mut out = json!({"restored": {"id": ck.id, "file": ck.file, "note": ck.note}, "design": h::digest(i.as_ref(), m.as_ref())});
                 if let Some(k) = kept { out["kept"] = json!({"id": k.id, "note": k.note}) }
                 match opened { Ok(r) if !client::is_error(&r) => (true, out), Ok(r) => { out["error"] = json!(format!("the file was restored, but SolidCraft did not reopen it: {}", client::first_text(&r))); fail(out) } Err(e) => { out["error"] = json!(format!("the file was restored, but SolidCraft did not reopen it: {}", client::say(&e))); fail(out) } }
@@ -913,6 +997,7 @@ impl Session {
     /// `solidcraft_summary`
     pub async fn summary(&self, seam: &Seam) -> (bool, Value) {
         let mut guard_ = self.inner.lock().await; let inner = &mut *guard_; let mut notes = vec![];
+        if let Some(why) = self.vanished(seam, inner) { return fail(json!({"error": why})) }
         if let Err(e) = self.ensure(seam, inner, &mut notes).await { return fail(json!({"error": e})) }
         let c = inner.client.as_ref().unwrap();
         let i = c.call("inspect_design", &json!({"measure":false,"sketches":false,"timeline":"summary","bodies":"names","joints":false}), PROBE).await;
@@ -939,6 +1024,7 @@ impl Session {
         let dim = |k: &str, d: u64| a.get(k).and_then(Value::as_u64).unwrap_or(d).clamp(160, 1600);
         let (w, hgt) = (dim("width", 560), dim("height", 420));
         let mut guard_ = self.inner.lock().await; let inner = &mut *guard_; let mut notes = vec![];
+        if let Some(why) = self.vanished(seam, inner) { return fail(json!({"error": why})) }
         if let Err(e) = self.ensure(seam, inner, &mut notes).await { return fail(json!({"error": e})) }
         let mut blocks = vec![]; let mut seen = 0;
         for v in &views {
@@ -1050,11 +1136,12 @@ impl ExternalGuard {
         let Some(c) = self.inner.client.as_ref() else { return };
         if !c.alive() || !matches!(c.mode, Mode::Headless) { return }
         let current = self.inner.design.as_deref().or(self.inner.source.as_deref());
-        let Some(cur) = current else { return };
-        let cur_norm = crate::files::kicad::canonical::same_file(cur);
+        let Some(cur) = current.map(str::to_string) else { return };
+        let cur_norm = crate::files::kicad::canonical::same_file(&cur);
         let hit = written.iter().any(|p| crate::files::kicad::canonical::same_file(&p.to_string_lossy()) == cur_norm);
         if !hit { return }
         let ok = matches!(c.call("open", &json!({"path": cur}), PROBE).await, Ok(r) if !client::is_error(&r));
+        if ok { self.inner.on_disk = crate::solidcraft::embed::snapshot_file_stamp(&cur); }
         if !ok {
             if let Some(old) = self.inner.client.take() { old.kill(); }
         }

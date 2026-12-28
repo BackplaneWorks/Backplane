@@ -130,15 +130,11 @@ impl Cad {
         if let Ok(tools) = c.tools(Duration::from_secs(30)).await {
             if (self.seam.cli)().as_ref() == Some(&spawn.program) { self.learned(&tools) }
         }
-        c.kill();
+        c.close(session::CLOSE).await; // (killed, it leaves its folder in the temp folder)
     }
     fn learned(&self, tools: &[Value]) { let v: Vec<Value> = tools.iter().filter_map(h::listed).collect(); if !v.is_empty() { *self.defs.lock().unwrap() = Some(v) } }
 
     /// The folder a thread's design files live in (the main checkout for a hardware project).
-    async fn root_of(&self, thread: &str) -> Option<PathBuf> {
-        let r = crate::files::root_of(&self.hub, thread).await?;
-        Some(PathBuf::from(kc::design_root(&r.to_string_lossy())))
-    }
     fn session(&self, root: &Path) -> Arc<Session> {
         let key = root.to_string_lossy().into_owned();
         self.sessions.lock().unwrap().entry(key.clone()).or_insert_with(|| {
@@ -149,29 +145,49 @@ impl Cad {
         }).clone()
     }
 
+    /// Closes this session's headless program once nobody uses it (`Session::close_idle`), when a time is set for that; else nothing
+    /// watches it (`session::idle_limit`). One watcher while there is a program, none after.
+    fn watch(&self, s: &Arc<Session>) {
+        let Some(limit) = session::idle_limit() else { return };
+        if !s.watch() { return }
+        let (s, ag) = (Arc::downgrade(s), self.ag.clone());
+        tokio::spawn(async move {
+            let mut wait = limit;
+            loop {
+                tokio::time::sleep(wait).await;
+                let Some(s) = s.upgrade() else { return };
+                let ag = ag.clone();
+                let turns = |threads: Vec<String>| async move { let Some(ag) = ag.upgrade() else { return true }; let w = ag.world().await; threads.iter().any(|t| w.running(t)) };
+                match s.close_idle(limit, turns).await { session::Idle::Wait(d) => wait = d, _ => return }
+            }
+        });
+    }
+
     /// Local desktop input. Use the agent session's serialization, document checks, checkpoint
     /// and autosave. A human action has no agent turn to snapshot.
     pub(crate) async fn pane_script(&self, root: &str, file: &str, source: &str, dry_run: bool) -> Value {
-        let session = self.session(Path::new(root));
+        let session = self.session(Path::new(root)); let _using = session.using(""); self.watch(&session);
         let args = json!({"source":source, "dry_run":dry_run});
         let (ok, reply) = session.call_on(&self.seam, "run_script", &args, &|_| Box::pin(async { Ok(()) }), Some(file)).await;
         script_result(ok, &reply)
     }
 
     /// Whether this thread's project gets the tools up front (harness::wanted).
-    pub async fn wanted(&self, thread: &str) -> bool {
-        let Some(root) = self.root_of(thread).await else { return false };
-        let key = root.to_string_lossy().into_owned();
+    /// Asked before every tool: the folder is waited for `most`, then it is what it said last (files/reach.rs `known`); not wanted while nothing is known.
+    pub async fn wanted(&self, thread: &str, most: Duration) -> bool {
+        use crate::files::reach::known;
+        let Some(r) = crate::files::root_of(&self.hub, thread).await else { return false }; let r = r.to_string_lossy().into_owned(); let d = r.clone();
+        let Some(key) = known("solidcad-root", &r, most, move || kc::design_root(&d)).await else { return false };
         if (self.seam.control)(&key).is_some() { return true }
         if let Some((at, v)) = self.wanted.lock().unwrap().get(&key) { if at.elapsed() < Duration::from_secs(10) { return *v } }
-        let r2 = root.clone();
-        let (cad, mech, board) = tokio::task::spawn_blocking(move || scan(&r2)).await.unwrap_or((false, false, true));
+        let d = key.clone();
+        let Some((cad, mech, board)) = known("solidcad", &key, most, move || scan(Path::new(&d))).await else { return false };
         let v = h::wanted(cad, mech, board, false);
         self.wanted.lock().unwrap().insert(key, (Instant::now(), v)); v
     }
     /// tools/list for one thread: a project with nothing mechanical keeps only the two small entry tools.
-    pub async fn filter(&self, thread: &str, tools: &mut Vec<Value>) {
-        if self.wanted(thread).await { super::mcp::always_load(tools, "solidcraft_look"); return }
+    pub async fn filter(&self, thread: &str, tools: &mut Vec<Value>, most: Duration) {
+        if self.wanted(thread, most).await { super::mcp::always_load(tools, "solidcraft_look"); return }
         tools.retain(|t| { let n = t.get("name").and_then(Value::as_str).unwrap_or(""); !n.starts_with(h::PREFIX) || matches!(n, "solidcraft_call" | "solidcraft_status") });
     }
 
@@ -197,8 +213,9 @@ impl Cad {
     }
 
     async fn run(&self, thread: &str, name: &str, a: &Value) -> (bool, Value) {
-        let Some(root) = self.root_of(thread).await else { return (false, json!({"error":"this thread has no project folder: SolidCraft works on a project's files"})) };
-        let s = self.session(&root);
+        let Some(root) = crate::files::root_of(&self.hub, thread).await else { return (false, json!({"error":"this thread has no project folder: SolidCraft works on a project's files"})) };
+        let root = match crate::files::reach::design_root(&root.to_string_lossy()).await { Ok(r) => PathBuf::from(r), Err(s) => return (false, json!({"error": s.to_string(), "errorCode": crate::files::reach::CODE})) };
+        let s = self.session(&root); let _using = s.using(thread); self.watch(&s);
         let (ag, th) = (self.ag.clone(), thread.to_string());
         let guard = move |paths: Vec<String>| -> Fut<'static, Result<(), String>> { let (ag, th) = (ag.clone(), th.clone()); Box::pin(async move {
             let Some(ag) = ag.upgrade() else { return Ok(()) };

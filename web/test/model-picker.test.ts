@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import {
   applyFavoriteKeysToSnapshot,
   buildPickerViewModel,
+  compactModelLabel,
+  matchesModelQuery,
   MAX_FAVORITES,
   normalizeFavKey,
   parsePickerResponse,
@@ -157,5 +159,79 @@ describe("Web model picker & favorites", () => {
       { value: "persistent", label: "persistent", on: true, ok: true, why: "", note: "Keep working on long-running tasks" },
       { value: "ultra", label: "ultra", on: false, ok: false, why: "Capped at high", note: "" },
     ]);
+  });
+
+  test("search matches versioned Claude labels and equates dots and hyphens across default and model rows", () => {
+    const snap = parsePickerResponse({
+      picker: {
+        chip: "claude / opus / high",
+        agents: {
+          claude: {
+            ok: true,
+            why: "",
+            models: [
+              { label: "default", value: "", note: "Default (recommended) · claude-opus-5-6" },
+              { label: "opus", value: "opus", note: "Opus 5.6 · claude-opus-5-6" },
+              { label: "haiku", value: "haiku", note: "Haiku 4.5 · claude-haiku-4-5-20251001" },
+            ],
+          },
+          codex: {
+            ok: true,
+            why: "",
+            models: [{ label: "gpt-6.1-sol", value: "gpt-6.1-sol", note: "GPT-6.1-Sol" }],
+          },
+        },
+        sections: [
+          {
+            title: "Model",
+            action: "model",
+            choices: [
+              { label: "default", value: "", note: "Default (recommended) · claude-opus-5-6", on: false, ok: true, why: "" },
+              { label: "Opus 5.6 · claude-opus-5-6", value: "opus", on: true, ok: true, why: "" },
+            ],
+          },
+          { title: "Provider", action: "provider", choices: [{ label: "claude", value: "claude", on: true, ok: true, why: "" }] },
+        ],
+      },
+    });
+    expect(buildPickerViewModel(snap, "opus 5.6").groups[0]?.models.map((m) => m.value)).toEqual(["", "opus"]);
+    expect(buildPickerViewModel(snap, "opus 5-6").groups[0]?.models.map((m) => m.value)).toEqual(["", "opus"]);
+    expect(buildPickerViewModel(snap, "haiku 4.5").groups[0]?.models.map((m) => m.value)).toEqual(["haiku"]);
+    expect(buildPickerViewModel(snap, "gpt 6-1").groups[0]?.models.map((m) => m.value)).toEqual(["gpt-6.1-sol"]);
+    expect(buildPickerViewModel(snap, "opus 5.9").groups).toEqual([]);
+    expect(buildPickerViewModel(snap, "haiku 5.2").groups).toEqual([]);
+    expect(buildPickerViewModel(snap, "haiku 5-2").groups).toEqual([]);
+    expect(matchesModelQuery("opus 5.6", "Default (recommended) · claude-opus-5-6")).toBe(true);
+    expect(matchesModelQuery("opus 5.6", "Opus 5.5 · claude-opus-5-5")).toBe(false);
+    expect(matchesModelQuery("opus 5.6", "Opus 15.6 · claude-opus-15-6")).toBe(false);
+    expect(matchesModelQuery("opus 5.6", "Opus 5.60 · claude-opus-5-60")).toBe(false);
+    expect(matchesModelQuery("gpt 8.07", "gpt-5-2025-08-07")).toBe(false);
+    expect(compactModelLabel("opus", "opus", "Opus 5.6 · claude-opus-5-6")).toBe("Opus 5.6");
+    expect(compactModelLabel("opus[1m]", "opus[1m]", "Opus 5.6 · claude-opus-5-6")).toBe("Opus 5.6 (1M)");
+    expect(compactModelLabel("opus[1m]", "opus[1m]", "Opus 5.6 (1M context) · claude-opus-5-6[1m]")).toBe("Opus 5.6 (1M context)");
+    expect(compactModelLabel("opus", "opus", "Claude Opus 5.6 · claude-opus-5-6")).toBe("Claude Opus 5.6");
+    expect(compactModelLabel("opus[1m]", "opus[1m]", "Claude Opus 5.6 · claude-opus-5-6")).toBe("Claude Opus 5.6 (1M)");
+    expect(compactModelLabel("gpt-6.1-sol", "gpt-6.1-sol", "GPT-6.1-Sol · Latest")).toBe("gpt-6.1-sol");
+    expect(compactModelLabel("", "default", "Default (recommended) · claude-opus-5-6")).toBe("default");
+
+    // Fallback when `agents` is absent still preserves default row note
+    const fallback = parsePickerResponse({
+      picker: {
+        chip: "claude / default",
+        sections: [
+          {
+            title: "Model",
+            action: "model",
+            choices: [
+              { label: "default", value: "", note: "Default (recommended) · claude-opus-5-6", on: true, ok: true, why: "" },
+              { label: "Opus 5.6 · claude-opus-5-6", value: "opus", on: false, ok: true, why: "" },
+            ],
+          },
+          { title: "Provider", action: "provider", choices: [{ label: "claude", value: "claude", on: true, ok: true, why: "" }] },
+        ],
+      },
+    });
+    expect(fallback.providers[0]?.models[0]?.note).toBe("Default (recommended) · claude-opus-5-6");
+    expect(buildPickerViewModel(fallback, "opus 5.6").groups[0]?.models.map((m) => m.value)).toEqual(["", "opus"]);
   });
 });

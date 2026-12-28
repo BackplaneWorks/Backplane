@@ -226,8 +226,6 @@ fn failure_lines(resp: &Value) -> Vec<String> {
     if let Some(t) = resp["tried"].as_array().filter(|t| !t.is_empty()) { l.push(format!("tried without success: {}", t.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; then "))) }
     l
 }
-/// What a transient that did not converge is tried again with, in order (label, the options line); the last also shortens the step.
-pub const LOOSE: &str = "itl4=500 gmin=1e-9 abstol=1e-8 vntol=1e-5 rshunt=1e9";
 /// (label, the options line, whether the step is shortened too.) Each is tried on its own, the cheap ones first; the one with the
 /// shorter step, which makes the run longer, last. The second is what a vendor's switching-regulator model converged with.
 pub const RETRY: &[(&str, &str, bool)] = &[("gear integration", ".options method=gear", false),
@@ -965,7 +963,18 @@ mod tests {
         let ctx = Ctx { project_dir: PathBuf::from("/x"), libs: vec![], now: 0, log: None, gui: false, stop: Some(Stop(std::sync::Arc::new(move |m| st.lock().unwrap().push(m)))) };
         let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
         let a = json!({"ops": [{"run": ".tran 1u 1m"}]});
-        assert!(rt.block_on(async { tokio::time::timeout(std::time::Duration::from_millis(100), run(&f, "/p/t.kicad_sch", &a, &ctx)).await }).is_err());
+        // Drop the call while it is polling, regardless of timer coalescing or host load.
+        rt.block_on(async {
+            tokio::select! {
+                _ = run(&f, "/p/t.kicad_sch", &a, &ctx) => panic!("the simulated run ended early"),
+                _ = async {
+                    while sent(&f, "GetSimulationResult").len() < 4 {
+                        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                    }
+                } => {}
+                _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => panic!("the simulation did not poll"),
+            }
+        });
         let told = stopped.lock().unwrap().clone();
         assert_eq!((told.len(), told[0]["run_id"].clone(), sent(&f, "GetSimulationResult").len() > 3), (1, json!("7"), true));
         // a run that ended leaves nothing to stop

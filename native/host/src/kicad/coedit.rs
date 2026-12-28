@@ -75,8 +75,6 @@ const PERSON_RECENT: Duration = Duration::from_secs(120);
 /// The hub sent this KiCad a command that can change its selection (any request but a read): a selection KiCad reports after it, however
 /// late, is that command's (KiCad's selection event names no actor) unless the person gave input in the pane since.
 pub fn hub_command(pro: &str) { let mut s = state().lock().unwrap(); s.person.entry(pro.to_string()).or_default().ours = Some(Instant::now()); }
-/// An agent's edit to this project ended now (kicad_edit): the same as its commands (kept for its callers).
-pub fn agent_wrote(pro: &str) { hub_command(pro) }
 /// The person pressed or typed in the pane (the client's editor.kicad.touched): what KiCad selects after this may be theirs.
 pub fn person_input(pro: &str) { let mut s = state().lock().unwrap(); s.person.entry(pro.to_string()).or_default().input = Some(Instant::now()); }
 /// Whether a selection now is the person's: not when it follows a command of the hub's with no input of the person's since.
@@ -159,8 +157,6 @@ pub fn control_of(ev: &Value) -> Option<(String, String, String)> {
     let th = thread_of(d["actor"].as_str()?)?.to_string();
     Some((th, d["action"].as_str().unwrap_or("").to_string(), d["text"].as_str().unwrap_or("").to_string()))
 }
-
-pub fn paused(thread: &str) -> bool { state().lock().unwrap().paused.contains(thread) }
 
 /// Apply a control: pause / resume here; steer goes to the thread.
 pub fn on_event(ev: &Value) -> bool {

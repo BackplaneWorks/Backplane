@@ -55,6 +55,7 @@ struct Acc {
     outline: Vec<Shape>,
     copper: Vec<(Side, Shape)>,
     silk: Vec<(Side, Shape)>,
+    lettering: Vec<std::ops::Range<usize>>,
     mask: Vec<(Side, Shape)>,
     crtyd: Vec<Shape>,
     fab: Vec<Shape>,
@@ -73,6 +74,7 @@ impl Acc {
     }
     fn wants(layer: &str) -> bool { matches!(layer, "Edge.Cuts" | "F.Cu" | "B.Cu" | "F.SilkS" | "B.SilkS" | "F.Mask" | "B.Mask" | "F.CrtYd" | "B.CrtYd" | "F.Fab" | "B.Fab") }
     fn append(&mut self, o: Acc) {
+        let n = self.silk.len(); self.lettering.extend(o.lettering.into_iter().map(|r| r.start + n..r.end + n));
         self.outline.extend(o.outline); self.copper.extend(o.copper); self.silk.extend(o.silk); self.mask.extend(o.mask);
         self.crtyd.extend(o.crtyd); self.fab.extend(o.fab);
     }
@@ -168,6 +170,7 @@ fn draw(acc: &mut Acc, s: &str, p: P2, a: f64, x: &Sx, up: bool) {
     let ps = strokefont::text_full(s, p.x as f32, p.y as f32, h as f32, w as f32, pen as f32, ang as f32,
         if turn { 2u32.wrapping_sub(hj) } else { hj }, if turn { 2u32.wrapping_sub(vj) } else { vj }, flag(j, "mirror"), flag(font, "italic"));
     let q = |p: &b2::Pt| P2::new(p.x as f64, p.y as f64);
+    let first = acc.silk.len();
     for prim in ps {
         match prim {
             b2::Prim::Seg { a, b, w } => acc.put(ly, Shape::Seg { a: q(&a), b: q(&b), w: w as f64 }),
@@ -180,6 +183,7 @@ fn draw(acc: &mut Acc, s: &str, p: P2, a: f64, x: &Sx, up: bool) {
             b2::Prim::Tint { .. } => {}
         }
     }
+    if acc.silk.len() > first { acc.lettering.push(first..acc.silk.len()) }
 }
 /// A text box's text, drawn at the middle of its box (borders are not drawn).
 fn text_box(acc: &mut Acc, x: &Sx, tf: &Tf, up: bool) {
@@ -194,9 +198,7 @@ fn expand(s: &str, r: &str, v: &str) -> String { if s.contains("${") { s.replace
 
 // ---- pads
 
-#[derive(Clone, Copy, PartialEq)]
-enum Part2 { Both, Front, Back }
-fn pad_layers(x: &Sx, ty: &str) -> PadLayers {
+fn pad_layers(x: &Sx) -> PadLayers {
     let mut l = PadLayers::default();
     for n in x.get("layers").args() {
         match n.text() {
@@ -207,7 +209,6 @@ fn pad_layers(x: &Sx, ty: &str) -> PadLayers {
             _ => {}
         }
     }
-    let _ = ty;
     l
 }
 /// `key` from the layer's own entry of a 10.99 padstack, else from the pad.
@@ -270,7 +271,7 @@ fn drill_of(pad: &Sx, tf: &Tf, plated: bool) -> Option<Drill> {
 
 fn pads(out: &mut Vec<Pad>, pad: &Sx, tf: &Tf, fp_margin: Option<f64>, reference: &str) {
     let ty = pad.arg(1);
-    let layers = pad_layers(pad, ty);
+    let layers = pad_layers(pad);
     let drill = drill_of(pad, tf, ty != "np_thru_hole");
     let margin = match nf_opt(pad.get("solder_mask_margin")).or(fp_margin) { Some(m) => m, None => f64::NAN };
     let ps = pad.get("padstack");
@@ -278,18 +279,15 @@ fn pads(out: &mut Vec<Pad>, pad: &Sx, tf: &Tf, fp_margin: Option<f64>, reference
     let (fe, be) = (layer_entry("F.Cu"), layer_entry("B.Cu"));
     let front = pad_shapes(pad, fe, tf);
     let back = if matches!(be, Sx::End) && matches!(fe, Sx::End) { front.clone() } else { pad_shapes(pad, be, tf) };
-    let which = if layers.cu_top && layers.cu_bottom && front != back { Part2::Both } else { Part2::Front };
+    let both = layers.cu_top && layers.cu_bottom && front != back;
     let mk = |shapes: Vec<Shape>, l: PadLayers, drill: Option<Drill>| Pad { shapes, layers: l, drill, mask_margin: margin, reference: reference.to_string() };
-    match which {
-        Part2::Both => {
-            out.push(mk(front, PadLayers { cu_top: true, cu_bottom: false, mask_top: layers.mask_top, mask_bottom: false }, drill));
-            out.push(mk(back, PadLayers { cu_top: false, cu_bottom: true, mask_top: false, mask_bottom: layers.mask_bottom }, None));
-        }
-        _ => {
-            // only a back pad (no front copper) takes the back shape
-            let s = if !layers.cu_top && layers.cu_bottom { back } else { front };
-            out.push(mk(s, layers, drill));
-        }
+    if both {
+        out.push(mk(front, PadLayers { cu_top: true, cu_bottom: false, mask_top: layers.mask_top, mask_bottom: false }, drill));
+        out.push(mk(back, PadLayers { cu_top: false, cu_bottom: true, mask_top: false, mask_bottom: layers.mask_bottom }, None));
+    } else {
+        // only a back pad (no front copper) takes the back shape
+        let s = if !layers.cu_top && layers.cu_bottom { back } else { front };
+        out.push(mk(s, layers, drill));
     }
 }
 fn nf_opt(x: &Sx) -> Option<f64> { if matches!(x, Sx::End) { None } else { Some(nf(x, 0)) } }
@@ -516,7 +514,7 @@ pub fn board(bytes: &[u8]) -> Result<Board, String> {
             pads.push(Pad { shapes: vec![Shape::Circle { c: v.c, r: v.d / 2.0, w: 0.0, fill: true }], layers: l, drill: None, mask_margin: stack.mask_margin, reference: String::new() });
         }
     }
-    Ok(Board { outline: all.acc.outline, stack, copper: all.acc.copper, zones: all.zones, pads, vias, holes: vec![], silk: all.acc.silk, mask: all.acc.mask, footprints: all.fps, flex_regions: vec![] })
+    Ok(Board { outline: all.acc.outline, stack, copper: all.acc.copper, zones: all.zones, pads, vias, holes: vec![], silk: all.acc.silk, lettering: all.acc.lettering, mask: all.acc.mask, footprints: all.fps, flex_regions: vec![] })
 }
 
 /// Extract rigid-flex `FlexRegion` polygons and thicknesses from a companion `<board>.kicad_pcb.backplane.json`

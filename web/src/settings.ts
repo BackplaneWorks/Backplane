@@ -10,6 +10,8 @@ import { renderCloudCostCard, type CloudVmCostCardView } from "./cloud-cost-card
 import type { NoProviderNotice } from "./provider-notice";
 import {
   BUDGET_PRESETS,
+  bloodAction, bloodRefresh, type BloodTransition,
+  type BloodOffer,
   QUOTA_PRESETS,
   SETTINGS_GROUPS,
   SETTINGS_PAGES,
@@ -162,6 +164,7 @@ export interface SkillPageReply {
 export type HubLimitKey =
   | "labs.kicad_code"
   | "eda.backend"
+  | "kicad.engine"
   | "person.tz"
   | "task.budget.default_usd"
   | "quota.stop.five_hour_pct"
@@ -174,6 +177,7 @@ export interface HubLimitsSnapshot {
   timeZone?: string;
   timeZoneAuto?: string;
   edaBackend?: string;
+  blood?: BloodOffer | null;
   kicadCodeSupported?: boolean;
   kicadCode?: boolean;
   tscircuitCli?: string;
@@ -219,7 +223,8 @@ export interface SettingsCallbacks {
   onGetLocalePref?: () => WebLocalePref;
   onSetLocalePref?: (pref: WebLocalePref) => void;
   /** Hub-synced limits & time zone (via `limits.get` / `limits.set` when supported by the hub). */
-  onLoadLimits?: (editors?: boolean) => Promise<HubLimitsSnapshot>;
+  onInstallBlood?: (version: string) => Promise<void>;
+  onLoadLimits?: (editors?: boolean, labs?: boolean) => Promise<HubLimitsSnapshot>;
   onSetLimit?: (key: HubLimitKey, value: string) => Promise<HubLimitsSnapshot | void>;
   /** Time zone (empty = Automatic / hub-detected time zone). Only interactive when hub-backed. */
   onGetTimezone?: () => string;
@@ -265,6 +270,8 @@ export interface SettingsCallbacks {
   /** Accounts on the connected hub (data/1 `accounts.page`, `account.view`, `account.act`): all three, or the page says they are managed in the apps. */
   onAccountsPage?: () => Promise<unknown>;
   onAccountView?: (profile: string) => Promise<unknown>;
+  /** The usage charts (data/1 `accounts.usage`), when the hub has them. */
+  onAccountsUsage?: () => ((frame: string) => Promise<unknown>) | undefined;
   onAccountAct?: (params: ActParams) => Promise<unknown>;
   onSyncEnterprise?: () => Promise<EnterpriseStatus>;
   /** Fleet-wide update status, start, cancel, and silent background auto-update settings. */
@@ -398,7 +405,7 @@ function pageTitle(id: SettingsPageId, fallback: string): string {
       return t("gpui.settings.group.agents", fallback);
     case "voice":
       return t("settings.voice", fallback);
-    case "labs":
+    case "labs": return t("settings.row.labs", fallback);
     case "keybinds": return fallback;
     case "editors":
       return t("eda.editors", fallback);
@@ -695,6 +702,7 @@ export class SettingsModal {
 
   public close(): void {
     this.openState = false;
+    this.stopBloodRefresh();
     this.resetMachineSetup();
     this.cb.onOpenChange?.(false);
     this.accountsPanel?.dispose();
@@ -896,6 +904,7 @@ export class SettingsModal {
     const si = (pageId: SettingsPageId, pageTitle: string, groupLabel: string, rowTitle: string, rowDetail: string, rowId: string, kw: string): SettingsSearchItem =>
       ({ pageId, pageTitle, groupLabel, rowTitle, rowDetail, rowId, keywords: kw.split(",") });
     const items: SettingsSearchItem[] = [
+      si("labs", pageTitle("labs", "Labs"), systemLbl, t("settings.kicad.blood.label", "KiCad Blood (Experimental)"), t("settings.kicad.blood.losses"), "kicad-blood", "kicad,blood,experimental,labs"),
       si("general", generalTitle, generalLbl, t("settings.theme", "Theme"), "Auto, Dark, or Light for this browser.", "general-theme", "theme,dark,light,dark mode,light mode,auto,appearance,colors,colours"),
       si("general", generalTitle, generalLbl, t("settings.lang", "Language"), "", "general-language", "locale,english,espanol,japanese,language,font size,scale"),
       si("general", generalTitle, generalLbl, t("settings.streamer", "Streamer mode"), "Hides accounts, projects, paths and keys. Drawings stay visible." + (/Mac/.test(navigator.platform) ? " · ⌘⌥⇧S" : " · Ctrl+Alt+Shift+S"), "general-streamer", "streamer,privacy,mask,hide,redact,screen share,recording,obs"),
@@ -1062,6 +1071,7 @@ export class SettingsModal {
   }
 
   private renderPane(): void {
+    if (this.activePage !== "labs" && this.activePage !== "editors") this.stopBloodRefresh();
     const frag = document.createDocumentFragment();
     const q = this.query.trim();
     const active = document.activeElement;
@@ -1118,6 +1128,7 @@ export class SettingsModal {
         break;
       case "keybinds": frag.append(keybindPage(trs)); break;
       case "labs": {
+        if (this.hubLimits.blood) frag.append(this.bloodRow());
         const available = this.hubLimits.kicadCodeSupported === true;
         const note = this.limitsError || (this.limitsLoading ? "Loading…" : available
           ? "Agents read and edit KiCad designs in sandboxed JavaScript. Start a new thread to use it."
@@ -1136,6 +1147,7 @@ export class SettingsModal {
         break;
       }
       case "editors": {
+        if (this.hubLimits.blood?.active) frag.append(this.bloodRow());
         frag.append(this.makeSegmentedRow(t("eda.backend", "EDA backend"),
           t("eda.backend.detail", "Use either automatically, or prefer one when a project has both."),
           [{value:"auto", label:t("eda.auto", "Either (auto)")}, {value:"kicad", label:"KiCad"}, {value:"tscircuit", label:"tscircuit"}],
@@ -1264,7 +1276,7 @@ export class SettingsModal {
     frag.append(wrap);
   }
 
-  private renderAppearancePage(frag: DocumentFragment, onlyRows?: Set<string>): void {
+  private renderAppearancePage(frag: DocumentFragment): void {
     const card = mkEl("div", "bp-settings-card");
     const themePref = this.cb.onGetThemePref?.() ?? "auto";
     const hubTheme = this.cb.onGetHubTheme?.() ?? "dark";
@@ -1272,108 +1284,100 @@ export class SettingsModal {
     const themeTitle = t("settings.theme", "Theme");
     const langTitle = t("settings.lang", "Language");
 
-    if (!onlyRows || onlyRows.has(themeTitle)) {
-      const darkLabel = t("settings.theme.dark", "Dark");
-      const lightLabel = t("settings.theme.light", "Light");
-      const themeDesc = themePref === "auto"
-        ? `Following hub theme (${hubTheme === "light" ? lightLabel : darkLabel}).`
-        : "";
+    const darkLabel = t("settings.theme.dark", "Dark");
+    const lightLabel = t("settings.theme.light", "Light");
+    const themeDesc = themePref === "auto"
+      ? `Following hub theme (${hubTheme === "light" ? lightLabel : darkLabel}).`
+      : "";
 
-      card.append(this.makeSegmentedRow(
-        themeTitle,
-        themeDesc,
-        [
-          { value: "auto", label: "Auto" },
-          { value: "dark", label: darkLabel },
-          { value: "light", label: lightLabel },
-        ],
-        themePref,
-        "settings-theme",
-        "general-theme",
-        (next) => {
-          this.cb.onSetThemePref?.(next as WebThemePref);
-          this.render();
-        },
-      ));
-    }
-
-    if (!onlyRows || onlyRows.has("Open in Editor")) {
-      const target = editorTarget();
-      const pick = (next: string) => {
-        try { localStorage.setItem("bp.editor", next); } catch { return; }
+    card.append(this.makeSegmentedRow(
+      themeTitle,
+      themeDesc,
+      [
+        { value: "auto", label: "Auto" },
+        { value: "dark", label: darkLabel },
+        { value: "light", label: lightLabel },
+      ],
+      themePref,
+      "settings-theme",
+      "general-theme",
+      (next) => {
+        this.cb.onSetThemePref?.(next as WebThemePref);
         this.render();
-      };
-      const row = this.makeSegmentedRow(
-        "Open in Editor", "A local handler needs the same path on this computer.",
-        [{ value: "host", label: "Host desktop" }, { value: "local", label: "Local URI handler" }],
-        target === "host" ? "host" : "local", "settings-editor", "general-editor",
-        next => pick(next === "host" ? "host" : "vscode"),
-      );
-      card.append(row);
-      if (target === "host") {
-        const label = row.querySelector('[data-testid="settings-editor-host"]');
-        if (label) this.cb.onGetHostEditor?.().then(name => {
-          label.textContent = name ? "Host · " + name : "Host · unavailable";
-        }).catch(() => {});
-      } else {
-        card.append(this.makeSegmentedRow(
-          "Local editor", "Uses the selected application’s registered URI handler.",
-          [
-            { value: "vscode", label: "VS Code" },
-            { value: "vscode-insiders", label: "Insiders" },
-            { value: "cursor", label: "Cursor" },
-            { value: "windsurf", label: "Windsurf" },
-            { value: "zed", label: "Zed" },
-          ],
-          target, "settings-local-editor", "general-local-editor", pick,
-        ));
-      }
-    }
+      },
+    ));
 
-    if (!onlyRows || onlyRows.has(langTitle)) {
+    const target = editorTarget();
+    const pick = (next: string) => {
+      try { localStorage.setItem("bp.editor", next); } catch { return; }
+      this.render();
+    };
+    const row = this.makeSegmentedRow(
+      "Open in Editor", "A local handler needs the same path on this computer.",
+      [{ value: "host", label: "Host desktop" }, { value: "local", label: "Local URI handler" }],
+      target === "host" ? "host" : "local", "settings-editor", "general-editor",
+      next => pick(next === "host" ? "host" : "vscode"),
+    );
+    card.append(row);
+    if (target === "host") {
+      const label = row.querySelector('[data-testid="settings-editor-host"]');
+      if (label) this.cb.onGetHostEditor?.().then(name => {
+        label.textContent = name ? "Host · " + name : "Host · unavailable";
+      }).catch(() => {});
+    } else {
       card.append(this.makeSegmentedRow(
-        langTitle,
-        "",
+        "Local editor", "Uses the selected application’s registered URI handler.",
         [
-          { value: "auto", label: t("settings.lang.auto", "Automatic") },
-          { value: "en", label: t("settings.lang.en", "English") },
-          { value: "es", label: t("settings.lang.es", "Español") },
-          { value: "ja", label: t("settings.lang.ja", "日本語") },
+          { value: "vscode", label: "VS Code" },
+          { value: "vscode-insiders", label: "Insiders" },
+          { value: "cursor", label: "Cursor" },
+          { value: "windsurf", label: "Windsurf" },
+          { value: "zed", label: "Zed" },
         ],
-        localePref,
-        "settings-locale",
-        "general-language",
-        (next) => {
-          this.cb.onSetLocalePref?.(next as WebLocalePref);
-          this.render();
-        },
+        target, "settings-local-editor", "general-local-editor", pick,
       ));
     }
+
+    card.append(this.makeSegmentedRow(
+      langTitle,
+      "",
+      [
+        { value: "auto", label: t("settings.lang.auto", "Automatic") },
+        { value: "en", label: t("settings.lang.en", "English") },
+        { value: "es", label: t("settings.lang.es", "Español") },
+        { value: "ja", label: t("settings.lang.ja", "日本語") },
+      ],
+      localePref,
+      "settings-locale",
+      "general-language",
+      (next) => {
+        this.cb.onSetLocalePref?.(next as WebLocalePref);
+        this.render();
+      },
+    ));
 
     const streamerTitle = t("settings.streamer", "Streamer mode");
-    if (!onlyRows || onlyRows.has(streamerTitle)) {
-      const streamerOn = this.getStreamer();
-      const streamerRow = this.makeSwitchRow(
-        streamerTitle,
-        "Hides accounts, projects, paths and keys. Drawings stay visible." + (/Mac/.test(navigator.platform) ? " · ⌘⌥⇧S" : " · Ctrl+Alt+Shift+S"),
-        streamerOn,
-        "settings-streamer",
-        "general-streamer",
-        (next) => {
-          this.setStreamer(next);
-          this.render();
-        },
-      );
-      const example = mkEl("div", "bp-settings-row-detail", "Preview · sam@example.org · /home/sam/board");
-      if (streamerOn) {
-        const counts = mkEl("span", "bp-streamer-counts", "…");
-        example.append(mkEl("br"), "Projects / accounts / groups · ", counts);
-      }
-      streamerRow.querySelector(".bp-settings-row-info")!.append(example);
-      card.append(streamerRow);
+    const streamerOn = this.getStreamer();
+    const streamerRow = this.makeSwitchRow(
+      streamerTitle,
+      "Hides accounts, projects, paths and keys. Drawings stay visible." + (/Mac/.test(navigator.platform) ? " · ⌘⌥⇧S" : " · Ctrl+Alt+Shift+S"),
+      streamerOn,
+      "settings-streamer",
+      "general-streamer",
+      (next) => {
+        this.setStreamer(next);
+        this.render();
+      },
+    );
+    const example = mkEl("div", "bp-settings-row-detail", "Preview · sam@example.org · /home/sam/board");
+    if (streamerOn) {
+      const counts = mkEl("span", "bp-streamer-counts", "…");
+      example.append(mkEl("br"), "Projects / accounts / groups · ", counts);
     }
+    streamerRow.querySelector(".bp-settings-row-info")!.append(example);
+    card.append(streamerRow);
     if (card.childElementCount > 0) {
-      if (!onlyRows) this.appendGroupHeading(frag, "This browser");
+      this.appendGroupHeading(frag, "This browser");
       frag.append(card);
     }
   }
@@ -1851,6 +1855,56 @@ export class SettingsModal {
     frag.append(tzRow);
   }
 
+  private bloodTimer?: ReturnType<typeof setTimeout>;
+  private bloodPending?: BloodTransition;
+  private stopBloodRefresh(): void {
+    clearTimeout(this.bloodTimer);
+    this.bloodPending = undefined;
+  }
+  private bloodBusy = false;
+  private bloodError = "";
+
+  private bloodRow(): HTMLElement {
+    const row = mkEl("div", "bp-settings-row");
+    this.applyRowHighlight(row, "kicad-blood");
+    const view = this.hubLimits.blood;
+    const title = t("settings.kicad.blood.label", "KiCad Blood (Experimental)");
+    const detail = (text: string) => text.replace(
+      /Not yet included: .+$/, trs,
+    );
+    if (!view) return row;
+    row.append(mkInfo(title, this.bloodError || this.limitsError || detail(view.note)));
+    const action = bloodAction(view);
+    if (!action) return row;
+    let label = trs(action.label);
+    if (action.engine === "auto") label = t("settings.kicad.blood.use");
+    if (action.engine === "legacy" && action.label.startsWith("Go back to ")) {
+      label = t("settings.kicad.blood.back", action.label, { version: action.label.slice("Go back to ".length) });
+    }
+    const btn = mkBtn("bp-settings-btn", label, "kicad-blood-action");
+    btn.disabled = this.bloodBusy || !!this.bloodPending || (action.engine ? !this.cb.onSetLimit : !this.cb.onInstallBlood);
+    btn.onclick = async () => {
+      if (this.bloodBusy || this.bloodPending) return;
+      if (action.version && !window.confirm(detail(action.note))) return;
+      this.bloodBusy = btn.disabled = true;
+      this.bloodError = "";
+      try {
+        if (action.engine) await this.cb.onSetLimit!("kicad.engine", action.engine);
+        else if (action.version) await this.cb.onInstallBlood!(action.version);
+        if (this.openState && (this.activePage === "labs" || this.activePage === "editors")) {
+          this.bloodPending = { previous: view, active: action.engine !== "legacy", since: Date.now() };
+        }
+      } catch (err) {
+        this.bloodError = err instanceof Error ? err.message : String(err);
+      } finally {
+        this.bloodBusy = false;
+        await this.loadLimits();
+      }
+    };
+    row.append(btn);
+    return row;
+  }
+
   private async loadLimits(): Promise<void> {
     if (!this.cb.onLoadLimits) return;
     const gen = ++this.limitsGen;
@@ -1859,13 +1913,21 @@ export class SettingsModal {
       this.renderPane();
     }
     try {
-      const snap = await this.cb.onLoadLimits(this.activePage === "editors");
+      const snap = await this.cb.onLoadLimits(this.activePage === "editors", this.activePage === "labs" || !!this.bloodPending);
       if (gen !== this.limitsGen) return;
       this.hubLimits = snap ?? {};
+      if (this.openState && (this.activePage === "labs" || this.activePage === "editors")) {
+        const state = bloodRefresh(snap?.blood, this.bloodPending, Date.now());
+        this.hubLimits = { ...this.hubLimits, blood: state.view };
+        this.bloodPending = state.pending;
+        clearTimeout(this.bloodTimer);
+        if (state.delay) this.bloodTimer = setTimeout(() => void this.loadLimits(), state.delay);
+      }
       this.limitsError = "";
       this.limitsLoaded = true;
     } catch (e) {
       if (gen !== this.limitsGen) return;
+      this.stopBloodRefresh();
       this.limitsError = e instanceof Error && e.message ? e.message : "Could not load hub limits.";
       this.limitsLoaded = true;
     } finally {
@@ -2274,7 +2336,7 @@ export class SettingsModal {
     const { onAccountsPage: page, onAccountView: view, onAccountAct: act } = this.cb;
     if (!page || !view || !act) return null;
     if (!this.accountsPanel) {
-      this.accountsPanel = new AccountsPanel({ page, view, act, hubName: () => this.cb.onGetHubName?.() ?? "" });
+      this.accountsPanel = new AccountsPanel({ page, view, act, usage: this.cb.onAccountsUsage?.(), hubName: () => this.cb.onGetHubName?.() ?? "" });
       void this.accountsPanel.load();
     }
     return this.accountsPanel;
@@ -2543,38 +2605,30 @@ export class SettingsModal {
     frag.append(sec);
   }
 
-  private renderDevicesPage(frag: DocumentFragment, onlyRows?: Set<string>): void {
-    const showSelf = !onlyRows || onlyRows.has("This browser");
-    const showPaired = !onlyRows || onlyRows.has("Paired devices") || this.devicesRows.some((r) => onlyRows.has(r.title || r.head || ""));
+  private renderDevicesPage(frag: DocumentFragment): void {
+    // This browser (session logout)
+    const selfHead = mkEl("div", "bp-settings-subhead", "This browser");
+    frag.append(selfHead);
 
-    if (showSelf) {
-      // This browser (session logout)
-      const selfHead = mkEl("div", "bp-settings-subhead", "This browser");
-      frag.append(selfHead);
+    const selfRow = mkEl("div", "bp-settings-row");
+    this.applyRowHighlight(selfRow, "machines-this-browser");
+    const selfInfo = mkInfo("Browser session", "Signs out and revokes this browser.");
+    const selfDetail = selfInfo.lastElementChild as HTMLElement;
 
-      const selfRow = mkEl("div", "bp-settings-row");
-      this.applyRowHighlight(selfRow, "machines-this-browser");
-      const selfInfo = mkInfo("Browser session", "Signs out and revokes this browser.");
-      const selfDetail = selfInfo.lastElementChild as HTMLElement;
-
-      const logoutBtn = mkBtn("primary stop");
-      logoutBtn.textContent = t("agy.signout", "Sign out");
-      logoutBtn.setAttribute("data-testid", "logout-btn");
-      logoutBtn.addEventListener("click", () => {
-        logoutBtn.disabled = true;
-        void this.cb.onLogout().catch(() => {
-          selfDetail.setAttribute("role", "alert");
-          selfDetail.className = "bp-settings-row-detail bp-bad";
-          selfDetail.textContent = t("web.logout.failed", "Could not confirm sign-out. Try again.");
-          logoutBtn.disabled = false;
-        });
+    const logoutBtn = mkBtn("primary stop");
+    logoutBtn.textContent = t("agy.signout", "Sign out");
+    logoutBtn.setAttribute("data-testid", "logout-btn");
+    logoutBtn.addEventListener("click", () => {
+      logoutBtn.disabled = true;
+      void this.cb.onLogout().catch(() => {
+        selfDetail.setAttribute("role", "alert");
+        selfDetail.className = "bp-settings-row-detail bp-bad";
+        selfDetail.textContent = t("web.logout.failed", "Could not confirm sign-out. Try again.");
+        logoutBtn.disabled = false;
       });
-      selfRow.append(selfInfo, logoutBtn);
-      frag.append(selfRow);
-    }
-
-    if (!showPaired) return;
-
+    });
+    selfRow.append(selfInfo, logoutBtn);
+    frag.append(selfRow);
     // Paired devices from hub
     const devHead = mkEl("div", "bp-settings-subhead", "Paired devices");
     this.applyRowHighlight(devHead, "machines-paired");
@@ -2594,9 +2648,7 @@ export class SettingsModal {
       return;
     }
 
-    const visibleDevices = !onlyRows || onlyRows.has("Paired devices")
-      ? this.devicesRows
-      : this.devicesRows.filter((r) => onlyRows.has(r.title || r.head || ""));
+    const visibleDevices = this.devicesRows;
 
     if (visibleDevices.length === 0) {
       const empty = mkEl("div", "bp-settings-empty", "No paired devices listed.");
@@ -2646,10 +2698,8 @@ export class SettingsModal {
       }
     }
 
-    if (!onlyRows) {
-      const note = mkEl("div", "bp-settings-footnote", "Pair new browsers or phones, configure Tailscale HTTPS forwarding, or revoke access in desktop or mobile Settings → Devices.");
-      frag.append(note);
-    }
+    const note = mkEl("div", "bp-settings-footnote", "Pair new browsers or phones, configure Tailscale HTTPS forwarding, or revoke access in desktop or mobile Settings → Devices.");
+    frag.append(note);
   }
 
   private renderRingPage(frag: DocumentFragment): void {

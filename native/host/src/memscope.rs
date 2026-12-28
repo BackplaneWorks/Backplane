@@ -137,6 +137,7 @@ pub fn init() {
     }
     let capped = s.as_ref().map_or(false, |s| s.props.iter().any(|p| p.starts_with("MemoryMax=")));
     let high_capped = s.as_ref().map_or(false, |s| s.props.iter().any(|p| p.starts_with("MemoryHigh=")));
+    let no_expand = s.as_ref().map_or(false, |s| s.no_expand);
     if on {
         let (sh, sm, sw) = (slice_high().unwrap_or_else(|| "infinity".into()), slice_max(), slice_swap_max());
         let mut sp = vec!["--user".to_string(), "set-property".into(), "--runtime".into(), slice()];
@@ -155,6 +156,7 @@ pub fn init() {
     }
     let _ = CAPPED.set(capped);
     let _ = HIGH_CAPPED.set(high_capped);
+    let _ = NO_EXPAND.set(no_expand);
     let _ = ON.set(on);
 }
 /// Whether a scope can be made here: the probe found it so (and no scoped launch has failed since), or the probe has not run (a command-line
@@ -170,8 +172,26 @@ pub fn takes(prop: &str) -> bool {
 /// Whether systemd took MemoryMax / MemoryHigh in a scope here (else scopes go on, uncapped).
 static CAPPED: OnceLock<bool> = OnceLock::new();
 static HIGH_CAPPED: OnceLock<bool> = OnceLock::new();
+/// Whether `systemd-run` accepts `--expand-environment=no` here (systemd >= 254).
+static NO_EXPAND: OnceLock<bool> = OnceLock::new();
 fn capped() -> bool { *CAPPED.get().unwrap_or(&true) }
 fn high_capped() -> bool { *HIGH_CAPPED.get().unwrap_or(&true) }
+/// Whether `systemd-run` here accepts `--expand-environment=no` (from `init()`, or lazily probed via `--version` if `init()` did not run).
+pub fn no_expand() -> bool {
+    *NO_EXPAND.get_or_init(|| {
+        if !cfg!(target_os = "linux") { return false }
+        let prog = crate::scopeprobe::program();
+        crate::proc::std_cmd(crate::proc::Kind::Local, &prog)
+            .arg("--version")
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| crate::scopeprobe::supports_no_expand(crate::scopeprobe::parse_version(&String::from_utf8_lossy(&o.stdout))))
+            .unwrap_or(false)
+    })
+}
 
 /// Where a scoped launch's systemd-run would have said why it failed: its stderr pipe (read, and put back when it was not that), the file its
 /// stderr went to (a job's output), or nowhere (`Assume`: a long-lived helper ending at once with systemd-run's exit code 1 is taken as one).
@@ -223,7 +243,7 @@ pub fn wrap(what: &str) -> Option<Vec<String>> {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let max = capped().then(scope_max);
     let high = if throttle() && high_capped() { max.as_deref().and_then(high_from_max) } else { None };
-    Some(args_with_high(what, std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed), high.as_deref(), max.as_deref(), &slice(), &props()))
+    Some(args_with_opts(what, std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed), high.as_deref(), max.as_deref(), &slice(), &props(), no_expand()))
 }
 /// The hub's own long-lived helpers, each in a scope of its own outside the hub's (a kill there never stops the hub, and never takes the hub's
 /// other children with it): the embedded KiCad (`kicad`: in bpkicad.slice, BACKPLANE_KICAD_MEM_MAX, 12G by default: lane A's real boards peak at
@@ -233,7 +253,7 @@ pub fn wrap_helper(what: &str) -> Option<Vec<String>> {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let (slice, max) = helper_cap(what);
     let high = if throttle() && high_capped() && capped() { high_from_max(&max) } else { None };
-    Some(args_with_high(what, std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed), high.as_deref(), capped().then_some(max.as_str()), &slice, &props()))
+    Some(args_with_opts(what, std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed), high.as_deref(), capped().then_some(max.as_str()), &slice, &props(), no_expand()))
 }
 pub fn helper_cap(what: &str) -> (String, String) {
     let env = |k: &str, d: &str| std::env::var(k).ok().filter(|v| valid_size(v)).unwrap_or_else(|| d.into());
@@ -274,7 +294,11 @@ pub fn args_with(what: &str, hub: u32, n: u64, max: Option<&str>, slice: &str, p
 }
 /// ... with optional `MemoryHigh` (`high`), optional `MemoryMax` (`max`), and `props`.
 pub fn args_with_high(what: &str, hub: u32, n: u64, high: Option<&str>, max: Option<&str>, slice: &str, props: &[String]) -> Vec<String> {
-    let mut a: Vec<String> = ["--user", "--scope", "-q", "--collect"].iter().map(|s| s.to_string()).collect();
+    args_with_opts(what, hub, n, high, max, slice, props, false)
+}
+/// ... plus optional `--expand-environment=no` (`no_expand`, systemd >= 254).
+pub fn args_with_opts(what: &str, hub: u32, n: u64, high: Option<&str>, max: Option<&str>, slice: &str, props: &[String], no_expand: bool) -> Vec<String> {
+    let mut a = crate::scopeprobe::scope_base_args(no_expand);
     a.push(format!("--slice={slice}")); a.push(format!("--unit=bp-{what}-{hub}-{n}"));
     if let Some(h) = high { a.push("-p".into()); a.push(format!("MemoryHigh={h}")); }
     if let Some(m) = max { a.push("-p".into()); a.push(format!("MemoryMax={m}")); }
@@ -329,6 +353,50 @@ pub fn told_as(helper: Option<&str>, big: Option<&Big>, cap: &str) -> String {
 /// `oom_kill N` from a cgroup's memory.events.
 pub fn kills(events: &str) -> Option<u64> { events.lines().find_map(|l| l.strip_prefix("oom_kill ")).and_then(|n| n.trim().parse().ok()) }
 
+/// The slice's cgroup folder, known once the first scope in it was found (`watch_k`).
+static SLICE_DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
+/// How full the slice every agent shares is, in percent of its cap, counting only what the kernel cannot drop: page cache and reclaimable
+/// kernel memory are left out (they fill any slice up to its cap on a busy machine, so `memory.current` says nothing). None without scopes or a cap. Read at most every 5 s.
+pub fn slice_load() -> Option<u64> {
+    static LAST: std::sync::Mutex<Option<(std::time::Instant, Option<u64>)>> = std::sync::Mutex::new(None);
+    let dir = SLICE_DIR.get()?;
+    let mut g = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, v)) = *g { if at.elapsed() < std::time::Duration::from_secs(5) { return v } }
+    let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
+    let v = load_of(&read("memory.stat"), &read("memory.max"));
+    *g = Some((std::time::Instant::now(), v)); v
+}
+/// The slice now, not cached: (`full avg10` of its memory pressure, percent of its cap held). It holds nothing when its folder is not there (no agent
+/// or job since the machine's start, or all are gone). None without scopes, a cap, or a user systemd to look under.
+#[cfg_attr(test, allow(dead_code))] // tests say it themselves (`Agents::room`)
+pub fn slice_now() -> Option<(f64, u64)> {
+    if !on() { return None }
+    let dir = SLICE_DIR.get().cloned().or_else(slice_path)?; if !dir.is_dir() { return Some((0.0, 0)) }
+    let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
+    Some((full_of(&read("memory.pressure"))?, load_of(&read("memory.stat"), &read("memory.max"))?))
+}
+/// `full avg10` of a pressure file (Linux PSI).
+pub fn full_of(p: &str) -> Option<f64> { p.lines().find_map(|l| l.strip_prefix("full avg10="))?.split(' ').next()?.parse().ok() }
+/// Where the slice's folder is or will be, for a hub that has started no scope yet: under this person's systemd, "a-b.slice" in "a.slice".
+fn slice_path() -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "linux")] {
+        use std::os::unix::fs::MetadataExt;
+        let uid = std::fs::metadata("/proc/self").ok()?.uid();
+        let base = std::path::PathBuf::from(format!("/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service")); if !base.is_dir() { return None }
+        let s = slice(); let stem = s.strip_suffix(".slice")?;
+        return Some(stem.match_indices('-').map(|(i, _)| &stem[..i]).chain([stem]).fold(base, |p, x| p.join(format!("{x}.slice"))))
+    }
+    #[cfg(not(target_os = "linux"))] None
+}
+/// `slice_load` from the cgroup's files. No cap ("max") or an unreadable file: None.
+pub fn load_of(stat: &str, max: &str) -> Option<u64> {
+    let max: u64 = max.trim().parse().ok().filter(|m| *m > 0)?;
+    let of = |k: &str| stat.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix(' ')).and_then(|n| n.trim().parse::<u64>().ok());
+    // shmem (a tmpfs /tmp) is counted in `file` but only swap could take it back
+    let held = of("anon")? + of("shmem").unwrap_or(0) + of("slab_unreclaimable").unwrap_or(0);
+    Some(held.saturating_mul(100) / max)
+}
+
 /// Watches the scope `pid` runs in: each time the kernel kills a process there for memory, `tell` gets the words (`told`). Ends with the scope.
 pub fn watch(pid: u32, tell: impl Fn(Kill) + Send + 'static) { watch_k(pid, tell) }
 fn watch_as(pid: u32, helper: Option<&'static str>, tell: impl Fn(String) + Send + 'static) { watch_k(pid, move |k| tell(told_as(helper, k.big.as_ref(), &k.cap))) }
@@ -346,61 +414,37 @@ fn watch_k(pid: u32, tell: impl Fn(Kill) + Send + 'static) {
         let dbg = std::env::var_os("BACKPLANE_MEMSCOPE_DEBUG").is_some();
         let Some(dir) = dir else { if dbg { eprintln!("memscope: pid {pid}: no scope found") } return };
         if dbg { eprintln!("memscope: pid {pid} in {}", dir.display()) }
-        let ev = dir.join("memory.events");
-        let mut seen = 0; // a new scope: any kill counted there already is one to tell (a fast eater is killed before this first look)
-        let mut big: Option<Big> = None;
-        // the slice's count too: a scope whose last process the kernel killed is gone before its own count can be read (a lone KiCad), and the
-        // slice's (hierarchical) count went up by that kill
-        let pev = dir.parent().map(|p| p.join("memory.events"));
-        let slice_ev = || pev.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
-        // whether the slice hit its own cap: its local count (memory.events counts every scope in it too, a scope's own cap included)
-        let plocal = dir.parent().map(|p| p.join("memory.events.local"));
-        let slice_oom = || plocal.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| ooms(&s)).unwrap_or(0);
-        let s0 = slice_ev(); let (slice0, slice_oom0) = (kills(&s0), slice_oom());
-        let (mut cap, mut cap_b, mut oom_seen) = (String::new(), 0u64, 0u64);
-        loop {
-            let evs = std::fs::read_to_string(&ev).ok();
-            let Some(k) = evs.as_deref().and_then(kills) else {
-                let s1 = slice_ev();
-                if dbg { eprintln!("memscope: pid {pid}: scope gone (kills seen {seen}, slice {:?} -> {:?}, last biggest {:?})", slice0, kills(&s1), big) }
-                // its last process killed: the scope went with it (so did the watched process); its own counts are gone, the slice's say why
-                if seen == 0 && kills(&s1).zip(slice0).map_or(false, |(now, then)| now > then) && big.is_some() {
-                    // its own counts went with it: the slice's own cap, or near the scope's cap at the last look (sampled every 100 ms, so 80%), or the machine
-                    let w = if slice_oom() > slice_oom0 { Why::Shared } else if cap_b > 0 && big.as_ref().map_or(false, |b| (b.mb << 20) * 10 >= cap_b * 8) { Why::Cap } else { Why::Machine };
-                    tell(Kill { big: big.clone(), cap: cap.clone(), cap_bytes: cap_b, why: w, whole: true });
-                }
-                break // the scope is gone
-            };
-            if k > seen {
-                seen = k;
-                // the watched process itself, or something it started: the largest one was it, or it is gone a moment later
-                let mut whole = big.as_ref().map_or(false, |b| b.pid == pid);
-                for _ in 0..6 { if whole || !alive(pid) { whole = true; break } tokio::time::sleep(std::time::Duration::from_millis(50)).await; }
-                let o = evs.as_deref().and_then(ooms).unwrap_or(0); let so = slice_oom();
-                let w = why((oom_seen, o), (slice_oom0, so)); oom_seen = o;
-                tell(Kill { big: big.clone(), cap: cap.clone(), cap_bytes: cap_b, why: w, whole });
+        if in_agent_slice(&dir) { let _ = SLICE_DIR.set(dir.parent().map(|p| p.to_path_buf()).unwrap_or_default()); }
+        #[cfg(target_os = "linux")] {
+            let told = std::sync::Arc::default();
+            loop {
+                let mut said = crate::memwatch::add(dir.clone(), pid, &told); while let Some(k) = said.recv().await { tell(k) }
+                if !crate::memwatch::live(&dir) { break }
+                eprintln!("memscope: pid {pid}: its memory watch ended before it did: started again"); tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             }
-            if let Some(b) = std::fs::read_to_string(dir.join("memory.max")).ok().and_then(|s| s.trim().parse::<u64>().ok()) { cap = human(b); cap_b = b } else if cap.is_empty() { cap = scope_max() }
-            big = biggest(&dir).or(big);
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
+        #[cfg(not(target_os = "linux"))] { let _ = (dir, tell); } // never here: no scopes (`on`)
     });
 }
-/// Whether `pid` still runs (a zombie waiting to be reaped does not).
-fn alive(pid: u32) -> bool { std::fs::read_to_string(format!("/proc/{pid}/stat")).ok().and_then(|s| s.rsplit_once(')').map(|(_, r)| r.trim_start().chars().next() != Some('Z'))).unwrap_or(false) }
-/// The largest process in a cgroup now.
-fn biggest(dir: &std::path::Path) -> Option<Big> {
-    std::fs::read_to_string(dir.join("cgroup.procs")).ok()?.lines().filter_map(|l| l.trim().parse::<u32>().ok()).filter_map(|p| {
-        let st = std::fs::read_to_string(format!("/proc/{p}/status")).ok()?;
-        let mb = st.lines().find_map(|l| l.strip_prefix("VmRSS:")).and_then(|v| v.trim().trim_end_matches("kB").trim().parse::<u64>().ok())? >> 10;
-        let name = st.lines().find_map(|l| l.strip_prefix("Name:")).unwrap_or("").trim().to_string();
-        Some(Big { name, pid: p, mb })
-    }).max_by_key(|b| b.mb)
-}
+/// Whether a scope is in the agents' slice (KiCad's own scope is in another: `wrap_helper`).
+fn in_agent_slice(scope: &std::path::Path) -> bool { scope.parent().and_then(|p| p.file_name()).is_some_and(|n| n.to_string_lossy() == slice()) }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn the_pressure_is_the_full_line_of_the_last_ten_seconds() {
+        assert_eq!(full_of("some avg10=71.20 avg60=40.00 avg300=9.00 total=12\nfull avg10=63.52 avg60=31.00 avg300=7.10 total=9\n"), Some(63.52));
+        assert_eq!(full_of("some avg10=71.20 avg60=40.00 avg300=9.00 total=12\n"), None);
+        assert_eq!(full_of(""), None);
+    }
+    #[test] fn the_slice_load_counts_only_what_the_kernel_cannot_drop() {
+        // bpagent.slice on Dec 24, both times at its cap by memory.current: once really filling up, once mostly page cache
+        let stat = "anon 17154703360\nfile 10552868864\nshmem 5343543296\nactive_file 209715200\nslab_reclaimable 3784310784\nslab_unreclaimable 158334976\nslab 3942645760\n";
+        assert_eq!(load_of(stat, "31906070528\n"), Some(71));
+        assert_eq!(load_of("anon 10000\nfile 20000\nshmem 4000\nactive_file 15000\nslab_unreclaimable 800\n", "30428"), Some(48));
+        assert_eq!(load_of(stat, "max"), None, "no cap, no load");
+        assert_eq!(load_of("", "31906070528"), None);
+    }
     #[test] fn a_scope_is_capped_and_outlives_a_kill_inside_it() {
         let a = args("work", 7, 3, "40%", "bpagent.slice");
         assert_eq!(a.last().map(String::as_str), Some("--"), "the command follows");
@@ -417,6 +461,11 @@ mod tests {
             assert_eq!(scope_high(), None);
         }
         if std::env::var_os("BACKPLANE_SLICE_MEM_HIGH").is_none() { assert_eq!(slice_high(), None); }
+        let ne = args_with_opts("work", 7, 3, None, Some("40%"), "bpagent.slice", &[], true);
+        let pos_ne = ne.iter().position(|x| x == "--expand-environment=no").expect("--expand-environment=no present");
+        let pos_dd = ne.iter().position(|x| x == "--").expect("-- present");
+        assert!(pos_ne < pos_dd, "--expand-environment=no must precede --: {ne:?}");
+        assert!(!args_with_opts("work", 7, 3, None, Some("40%"), "bpagent.slice", &[], false).iter().any(|x| x == "--expand-environment=no"));
     }
     /// A scope systemd would not make (an older systemd's "Unknown assignment: OOMPolicy=continue"): the same launch again unscoped, and the
     /// command runs; one that systemd made runs scoped.
@@ -455,8 +504,7 @@ mod tests {
 #[cfg(all(test, target_os = "linux"))]
 pub mod probe_tests {
     use crate::scopeprobe::*;
-    use std::process::{Command, Stdio};
-    use std::time::Duration;
+    use std::process::Command;
     /// A stand-in systemd-run: `version` for --version, rejecting every property in `rejects` the way systemd does ("Unknown assignment"),
     /// else running what follows `--`; `no_manager`: one that cannot make any scope (no user manager). Each call's arguments are appended
     /// to `<its path>.calls` (`scopes_made`).
@@ -467,10 +515,7 @@ pub mod probe_tests {
         let rej: String = rejects.iter().map(|r| format!("{r}=*) echo \"Unknown assignment: $a\" >&2; exit 1;; ")).collect();
         let body = format!("#!/bin/sh\necho \"$*\" >> \"$0.calls\"\ncase \"$1\" in --version) echo \"systemd {version} (test)\"; echo +PAM; exit 0;; esac\n{}for a; do case \"$a\" in {rej}esac; done\nwhile [ $# -gt 0 ] && [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"\n",
             if no_manager { "echo 'Failed to create bus connection: No such file or directory' >&2; exit 1\n" } else { "" });
-        std::fs::write(&p, body).unwrap();
-        use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-        // a fork elsewhere in this test process may still hold the file open for writing a moment (ETXTBSY): run it until it runs
-        for _ in 0..200 { match Command::new(&p).arg("--version").stdout(Stdio::null()).status() { Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => std::thread::sleep(Duration::from_millis(10)), _ => break } }
+        crate::plat::tmp::exe(&p, body);
         (d, p)
     }
     fn w(v: &[&str]) -> Vec<String> { v.iter().map(|s| s.to_string()).collect() }
@@ -487,24 +532,63 @@ pub mod probe_tests {
         let probe = |name: &str, v: u32, rejects: &[&str]| { let (d, f) = fake(name, v, rejects, false); let s = probe_in(&|p| Command::new(p), f.to_str().unwrap(), true, &[], &want); (s, scopes_made(&f), d) };
 
         let (s, made, _d) = probe("v249", 249, &["OOMPolicy"]);
-        assert!(s.ok, "{s:?}"); assert_eq!(s.props, no_oom); assert_eq!(made.len(), 1, "one probe scope: {made:?}");
-        assert!(!made.iter().any(|m| m.contains("OOMPolicy")), "249 is never asked for OOMPolicy: {made:?}");
+        assert!(s.ok, "{s:?}"); assert!(!s.no_expand); assert_eq!(s.props, no_oom); assert_eq!(made.len(), 1, "one probe scope: {made:?}");
+        assert!(!made.iter().any(|m| m.contains("OOMPolicy") || m.contains("--expand-environment")), "249 is never asked for OOMPolicy or --expand-environment: {made:?}");
         assert_eq!(describe(&s, &want), "systemd 249; without OOMPolicy=continue (not supported here)");
 
         let (s, made, _d) = probe("v252-0", 252, &["OOMPolicy"]); // 252.0: refuses it, so the retry leaves it out
-        assert!(s.ok); assert_eq!(s.props, no_oom); assert!(made[0].contains("OOMPolicy=continue"), "{made:?}");
+        assert!(s.ok); assert!(!s.no_expand); assert_eq!(s.props, no_oom); assert!(made[0].contains("OOMPolicy=continue"), "{made:?}");
         assert!(!made[1].contains("-p "), "then the scope alone: {made:?}");
         assert_eq!(made.len(), 6, "all four at once, the scope alone, then each of the four alone: {made:?}");
 
         let (s, made, _d) = probe("v252-39", 252, &[]); // Debian 12's 252.39 takes it
-        assert_eq!(s.props, want); assert_eq!(made.len(), 1);
+        assert!(!s.no_expand); assert_eq!(s.props, want); assert_eq!(made.len(), 1);
 
-        for v in [253, 255] {
+        let (s, made, _d) = probe("v253", 253, &[]);
+        assert!(s.ok); assert!(!s.no_expand); assert_eq!(s.props, want); assert_eq!(made.len(), 1);
+        assert!(!made[0].contains("--expand-environment"), "253 does not take --expand-environment=no: {made:?}");
+
+        for v in [254, 255, 259] {
             let (s, made, _d) = probe(&format!("v{v}"), v, &[]);
-            assert!(s.ok); assert_eq!(s.props, want, "systemd {v}"); assert_eq!(made.len(), 1, "systemd {v}: one probe scope");
+            assert!(s.ok); assert!(s.no_expand, "systemd {v} takes --expand-environment=no"); assert_eq!(s.props, want, "systemd {v}"); assert_eq!(made.len(), 1, "systemd {v}: one probe scope");
+            assert!(made[0].contains("--expand-environment=no"), "systemd {v}: {made:?}");
             assert_eq!(describe(&s, &want), format!("systemd {v}"));
         }
         let (s, _, _d) = probe("v253-odd", 253, &["OOMPolicy"]); // a build that refuses it anyway: the probe, not the version, decides
-        assert!(s.ok); assert_eq!(s.props, no_oom);
+        assert!(s.ok); assert!(!s.no_expand); assert_eq!(s.props, no_oom);
+
+        // A build whose version is 254..257 (or unknown) that rejects --expand-environment=no falls back cleanly without it,
+        // and describe() reports the missing flag.
+        for (name, ver_line) in [("v254-no-flag", "systemd 254 (test)"), ("unknown-no-flag", "custom-init 1.0")] {
+            let d = crate::plat::tmp::dir(&format!("scopeprobe-{name}"));
+            let p = d.join("systemd-run");
+            let body = format!("#!/bin/sh\ncase \"$1\" in --version) echo \"{ver_line}\"; exit 0;; esac\nfor a; do case \"$a\" in --expand-environment=*) echo \"systemd-run: unrecognized option '$a'\" >&2; exit 1;; esac; done\nwhile [ $# -gt 0 ] && [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"\n");
+            crate::plat::tmp::exe(&p, body);
+            let s = probe_in(&|prog| Command::new(prog), p.to_str().unwrap(), true, &[], &want);
+            assert!(s.ok, "{name}: {s:?}");
+            assert!(!s.no_expand, "{name}: should fall back to no_expand=false");
+            assert_eq!(s.props, want, "{name}: should still keep all wanted props");
+            assert!(describe(&s, &want).contains("--expand-environment=no"), "{name}: describe should note missing flag: {}", describe(&s, &want));
+        }
+
+        // systemd >= 258 expands --scope argv by default: never fail open to no_expand=false on either
+        // a refused option or a transient timeout / D-Bus error.
+        {
+            let d = crate::plat::tmp::dir("scopeprobe-v259-timeout");
+            let p = d.join("systemd-run");
+            let ctr = d.join("cnt");
+            let body = format!("#!/bin/sh\ncase \"$1\" in --version) echo \"systemd 259 (test)\"; exit 0;; esac\nn=$(cat \"{}\" 2>/dev/null || echo 0); n=$((n + 1)); echo \"$n\" > \"{}\"\nif [ \"$n\" -le 2 ]; then echo \"Connection timed out\" >&2; exit 1; fi\nwhile [ $# -gt 0 ] && [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"\n", ctr.display(), ctr.display());
+            crate::plat::tmp::exe(&p, body);
+            let s = probe_in(&|prog| Command::new(prog), p.to_str().unwrap(), true, &[], &want);
+            assert!(!s.ok, "v259 transient timeout must NOT fail open to no_expand=false: {s:?}");
+        }
+        {
+            let d = crate::plat::tmp::dir("scopeprobe-v258-refused");
+            let p = d.join("systemd-run");
+            let body = "#!/bin/sh\ncase \"$1\" in --version) echo \"systemd 258 (test)\"; exit 0;; esac\nfor a; do case \"$a\" in --expand-environment=*) echo \"systemd-run: unrecognized option '$a'\" >&2; exit 1;; esac; done\nwhile [ $# -gt 0 ] && [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"\n";
+            crate::plat::tmp::exe(&p, body);
+            let s = probe_in(&|prog| Command::new(prog), p.to_str().unwrap(), true, &[], &want);
+            assert!(!s.ok, "v258 refusing --expand-environment=no must disable scopes rather than run unsafely: {s:?}");
+        }
     }
 }

@@ -3,6 +3,7 @@
 # Never run on the desktop. Writes build/gpui-visual/ (PNGs, logs, results.txt). Xft settings mirror the real display:
 # Xft.dpi 96, hinting 1, hintslight, rgba none, antialias 1 (scale 2 doubles the dpi).
 set -u
+[ "$(id -un)" = user ] || { echo "boat-visual.sh: not a Boat sandbox (user $(id -un)); refusing" >&2; exit 3; }
 V=build/gpui-visual; mkdir -p $V; : > $V/results.txt
 BIN=$PWD/build/gpui-target/release/backplane-gpui; export BACKPLANE_GPUI_ASSETS=$PWD/build/gpui-artifacts/assets
 say() { echo "$*" | tee -a $V/results.txt; }

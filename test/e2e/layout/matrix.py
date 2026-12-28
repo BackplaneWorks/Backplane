@@ -20,6 +20,8 @@ ap.add_argument('--pictures', default='', help='write the hub picture each scree
 ap.add_argument('--allow-known', action='store_true', help='record the findings as known.json (the first run on a new platform)')
 A = ap.parse_args()
 OUT = os.path.abspath(A.out); CLIENT = os.path.abspath(A.client); HUB = os.path.abspath(A.hub); ASSETS = os.path.abspath(A.assets)
+for flag, p in (('--client', CLIENT), ('--hub', HUB)):
+    if not os.path.isfile(p): sys.exit('%s not found: %s' % (flag, p))
 SZ = json.load(open(os.path.join(HERE, 'sizes.json'))); SC = json.load(open(os.path.join(HERE, 'scenarios.json')))
 KNOWN = json.load(open(os.path.join(HERE, 'known.json'))) if os.path.exists(os.path.join(HERE, 'known.json')) else {}
 IS_WIN = A.platform == 'windows'
@@ -74,7 +76,7 @@ def plain_zone(row, zone='Europe/London', label='Europe/London (UTC+00:00)'):
     sel = row['select']; row['note'] = (row.get('note') or '').replace(sel['current'], zone)
     sel.update(current=zone, currentLabel=label, options=[o for o in sel['options'] if o['value'] != sel['current']][:12])
 
-def run_one(size, pct, port, disp):
+def run_one(size, pct, port, disp, lp_threads=2):
     tag = '%s-t%d' % (size['name'], pct); d = P(tag); shutil.rmtree(d, ignore_errors=True)
     for x in ['shots', 'root']: os.makedirs(os.path.join(d, x), exist_ok=True)
     root = os.path.join(d, 'root'); fixture(root)
@@ -121,14 +123,19 @@ def run_one(size, pct, port, disp):
             if size['dpi'] != 96 and shutil.which('xrdb'): subprocess.run(['xrdb', '-merge'], input=('Xft.dpi: %d\n' % size['dpi']).encode(), env=env)
             open(os.path.join(d, 'i3.conf'), 'w').write('font pango:monospace 8\nnew_window none\nfor_window [class=".*"] border none\ndefault_border none\nhide_edge_borders both\nipc-socket %s/i3.sock\n' % run)
             if shutil.which('i3'): spawn(['i3', '-c', os.path.join(d, 'i3.conf')], 'i3.log'); time.sleep(1)   # no i3 (this desktop): the window is placed by the client itself, which is enough on a bare Xvfb of the same size
-            env.update(VK_ICD_FILENAMES=(sorted(glob.glob('/usr/share/vulkan/icd.d/lvp_icd*.json')) or ['/usr/share/vulkan/icd.d/lvp_icd.json'])[0], LP_NUM_THREADS='2')
+            env.update(VK_ICD_FILENAMES=(sorted(glob.glob('/usr/share/vulkan/icd.d/lvp_icd*.json')) or ['/usr/share/vulkan/icd.d/lvp_icd.json'])[0], LP_NUM_THREADS=str(lp_threads))
+            import_black = [False]
             def grab(f):
                 # ImageMagick's import, then xwd when it returns a black image (the CI runner's ImageMagick 6 does, as in gpui-f-rows.py); PIL's grab last
                 try:
+                    if import_black[0] and shutil.which('xwd'):
+                        subprocess.run(['sh', '-c', 'xwd -root -silent | convert xwd:- "png:$1"', 'sh', f], env=env, timeout=30)
+                        return
                     if shutil.which('import'):
                         subprocess.run(['import', '-window', 'root', f], env=env, timeout=30)
                         from PIL import Image
                         if Image.open(f).convert('L').getextrema()[1] == 0 and shutil.which('xwd'):
+                            import_black[0] = True
                             subprocess.run(['sh', '-c', 'xwd -root -silent | convert xwd:- "png:$1"', 'sh', f], env=env, timeout=30)
                         return
                 except Exception: pass
@@ -141,18 +148,33 @@ def run_one(size, pct, port, disp):
         for _ in range(100):
             if subprocess.run(['curl', '-s', '-m1', '-o', '/dev/null', 'http://127.0.0.1:%d/hello' % port]).returncode == 0: break
             time.sleep(0.2)
-        cl = spawn([CLIENT, '--url', 'http://127.0.0.1:%d' % port, '--token-file', os.path.join(root, 'home/token'), '--script', script, '--exit-after', '600'], 'client.log')
-        seen_marks, audits = set(), {}; log = os.path.join(d, 'client.log'); end = time.time() + 420
+        # Software-rendered high-res Xvfb runs (hidpi-2880x1920 and 3840x2160 on lavapipe, 4 text scales each)
+        # take up to ~380-460 s across 42 screens, hitting the 420 s cutoff on ubuntu-22.04 3840x2160.
+        # Keep 420 s elsewhere so 8-scale jobs (1280x720, 1920x1080) stay under the 60 min CI job limit.
+        run_secs = 720 if A.platform == 'linux' and size['w'] * size['h'] >= 2880 * 1920 else 420
+        cl = spawn([CLIENT, '--url', 'http://127.0.0.1:%d' % port, '--token-file', os.path.join(root, 'home/token'), '--script', script, '--exit-after', str(run_secs + 60)], 'client.log')
+        seen_marks, audits = set(), {}; log = os.path.join(d, 'client.log'); end = time.time() + run_secs; log_pos = 0
+        def poll_log():
+            nonlocal log_pos
+            if not os.path.exists(log): return
+            with open(log, 'rb') as lf:
+                lf.seek(log_pos)
+                while True:
+                    raw = lf.readline()
+                    if not raw or not raw.endswith(b'\n'): break
+                    log_pos = lf.tell()
+                    l = raw.decode('utf-8', 'replace')
+                    if 'GPUI_METRIC ' not in l: continue
+                    try: m = json.loads(l.split('GPUI_METRIC ', 1)[1])
+                    except Exception: continue
+                    if m.get('event') == 'audit': audits[m['name']] = m
+                    if m.get('event') == 'mark' and m['name'] not in seen_marks:
+                        seen_marks.add(m['name']); grab(os.path.join(d, 'shots', m['name'] + '.png'))
         while time.time() < end and cl.poll() is None:
-            for l in open(log, errors='replace'):
-                if 'GPUI_METRIC ' not in l: continue
-                try: m = json.loads(l.split('GPUI_METRIC ', 1)[1])
-                except Exception: continue
-                if m.get('event') == 'audit': audits[m['name']] = m
-                if m.get('event') == 'mark' and m['name'] not in seen_marks:
-                    seen_marks.add(m['name']); grab(os.path.join(d, 'shots', m['name'] + '.png'))
+            poll_log()
             if len(audits) >= len(scen_all): break
             time.sleep(0.4)
+        poll_log()
         cl.terminate()
     finally:
         for p in mine:
@@ -188,13 +210,14 @@ def run_one(size, pct, port, disp):
     return {'size': size['name'], 'logical': [lw, lh], 'text_pct': pct, 'new': new, 'known': old, 'screens': len(audits)}
 
 jobs = (A.jobs or min(8, max(1, (os.cpu_count() or 1) // 3))) if A.platform == 'linux' and A.backend == 'xvfb' else 1   # one desktop session, one window at a time
+lp_threads = max(2, min(4, (os.cpu_count() or 2) // max(1, jobs)))
 with ThreadPoolExecutor(max(1, jobs)) as pool:
     slots = max(5, jobs)
     free = queue.SimpleQueue()
     for k in range(slots): free.put(k)
     def one(c):
         k = free.get()
-        try: return run_one(*c, A.port + k, A.display + k)
+        try: return run_one(*c, A.port + k, A.display + k, lp_threads=lp_threads)
         finally: free.put(k)
     report = list(pool.map(one, combos))
 json.dump(report, open(P('report.json'), 'w'), indent=1)

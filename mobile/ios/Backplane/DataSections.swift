@@ -29,6 +29,15 @@ struct DSecAction: Codable, Equatable, Identifiable {
     }
 }
 
+/// A folder of a project (the hub's `folders` of a project row): a thread filed in one is in the folder's `threads`, not in the project's.
+struct DSecFolder: Codable, Identifiable, Equatable {
+    var id: String; var title: String; var count: Int; var open: Bool; var threads: [DSecRow]
+    enum CodingKeys: String, CodingKey { case id, title, count, open, threads }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        id = c.str(.id); title = c.str(.title); count = c.int(.count); open = c.bool(.open); threads = (try? c.decode([DSecRow].self, forKey: .threads)) ?? []
+    }
+}
 /// One row of a section: a thread (kind "threads"), a project with its visible threads under it (kind "projects"), or an agenda item (kind "agenda").
 struct DSecRow: Codable, Identifiable, Equatable {
     var id: String; var title: String
@@ -37,7 +46,6 @@ struct DSecRow: Codable, Identifiable, Equatable {
     // a project's
     var kind: String
     var key: String; var running: Int; var needsCount: Int; var threads: [DSecRow]; var icon: String; var css: String; var dots: [DSecDot]; var more: Int
-    var projOff: Bool { off }
     /// a project's threads with no row under it (finished ones, on its page): counted on its row so none seems lost
     var rest: Int = 0
     /// its menu (SectionMenu.swift), the hub's; an older hub sends none
@@ -56,6 +64,12 @@ struct DSecRow: Codable, Identifiable, Equatable {
     var provider: String
     /// collapsed-by-default Done (N) fold under a project
     var doneCount: Int; var doneOpen: Bool; var doneToggle: String; var done: [DSecRow]
+    /// the project's folders, between its threads and Done
+    var folders: [DSecFolder]
+    /// none under a folded project (the hub sends none then)
+    var shownFolders: [DSecFolder] { folded ? [] : folders }
+    /// a settled thread in a folder: it stays there, dimmed
+    var faded: Bool
     /// high-signal Inbox fields: concrete detail line, PR/commit refs, check status, next decision, model, swarm counts, agenda schedule/status
     var detail: String; var refs: [DSecRef]; var checks: String; var next: String; var model: String
     var members: Int; var working: Int; var when: String; var status: String
@@ -64,7 +78,7 @@ struct DSecRow: Codable, Identifiable, Equatable {
     var age: String; var waitTag: String; var waitWhen: String; var waitOver: Bool; var settleReady: Bool; var settleAction: String
     /// the hub's status glyph (present/sections.rs `glyph`: asks, works, finished, failed, waits), what a finished row did (`tip`), and whether it is a project-free chat
     var glyph: String; var tip: String; var chat: Bool
-    enum CodingKeys: String, CodingKey { case glyph, tip, chat, id, title, word, say, want, ago, machine, mark, project, projectKey, off, nav, pinned, hide, kind, key, running, needsCount, threads, icon, css, dots, more, rest, menu, fold, folded, under, need, label, badgeTone = "tone", snooze, settle, wake, hasBoard, provider, doneCount, doneOpen, doneToggle, done, detail, refs, checks, next, model, members, working, when, status, unread, page, actions, age, waitTag, waitWhen, waitOver, settleReady, settleAction }
+    enum CodingKeys: String, CodingKey { case glyph, tip, chat, id, title, word, say, want, ago, machine, mark, project, projectKey, off, nav, pinned, hide, kind, key, running, needsCount, threads, icon, css, dots, more, rest, menu, fold, folded, under, need, label, badgeTone = "tone", snooze, settle, wake, hasBoard, provider, doneCount, doneOpen, doneToggle, done, folders, faded, detail, refs, checks, next, model, members, working, when, status, unread, page, actions, age, waitTag, waitWhen, waitOver, settleReady, settleAction }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         id = c.str(.id); title = c.str(.title); word = c.str(.word); say = c.str(.say); want = c.str(.want); ago = c.str(.ago); machine = c.str(.machine)
@@ -77,6 +91,7 @@ struct DSecRow: Codable, Identifiable, Equatable {
         label = c.str(.label); badgeTone = c.str(.badgeTone); snooze = (try? c.decode([DSnoozeOpt].self, forKey: .snooze)) ?? []; settle = c.str(.settle); wake = c.str(.wake)
         hasBoard = c.bool(.hasBoard); provider = c.str(.provider)
         doneCount = c.int(.doneCount); doneOpen = c.bool(.doneOpen); doneToggle = c.str(.doneToggle); done = (try? c.decode([DSecRow].self, forKey: .done)) ?? []
+        folders = (try? c.decode([DSecFolder].self, forKey: .folders)) ?? []; faded = c.bool(.faded)
         detail = c.str(.detail); refs = (try? c.decode([DSecRef].self, forKey: .refs)) ?? []; checks = c.str(.checks); next = c.str(.next); model = c.str(.model)
         members = c.int(.members); working = c.int(.working); when = c.str(.when); status = c.str(.status)
         unread = c.bool(.unread); page = c.str(.page); actions = (try? c.decode([DSecAction].self, forKey: .actions)) ?? []
@@ -492,7 +507,7 @@ struct DataWaitingProjectRow: View {
                 let waitText = [r.waitTag, r.waitWhen].filter { !$0.isEmpty }.map { Tr.t($0) }.joined(separator: " · ")
                 Text(waitText).dui(12, weight: .medium).foregroundStyle(r.waitOver ? BackplaneDesign.bad : BackplaneDesign.warn).lineLimit(1).fixedSize()
             }
-        }.padding(.leading, 14).padding(.trailing, 12).frame(minHeight: 44).contentShape(Rectangle()).opacity(r.projOff ? 0.55 : 1)
+        }.padding(.leading, 14).padding(.trailing, 12).frame(minHeight: 44).contentShape(Rectangle()).opacity(r.off ? 0.55 : 1)
     }
 }
 
@@ -570,6 +585,30 @@ struct DataSwarmNeedRow: View {
         }
     }
 }
+/// New folder… pressed in a row's menu: the item, and what to read again once the hub made the folder.
+struct DFolderAsk { let item: DMenuItem; let after: () async -> Void }
+/// Asks its name, once for the whole app: the row that was pressed may move or leave the list meanwhile.
+struct DFolderAskAlert: ViewModifier {
+    @Bindable var client: DataClient
+    func body(content: Content) -> some View {
+        content.alert(Tr.t("New folder"), isPresented: Binding(get: { client.folderAsk != nil }, set: { if !$0 { client.folderAsk = nil } }), presenting: client.folderAsk) { ask in
+            TextField(Tr.t("Title"), text: $client.folderName)
+            Button(Tr.t("Create")) { if let v = ask.item.folderNamed(client.folderName) { Task { await client.rowAct(DMenuItem.folderNew, v); await ask.after() } } }
+            Button(Tr.t("Cancel"), role: .cancel) {}
+        }
+    }
+}
+extension DataClient {
+    func askFolder(_ m: DMenuItem, after: @escaping () async -> Void = {}) { folderName = ""; folderAsk = DFolderAsk(item: m, after: after) }
+    /// An item of a thread menu's list (a project, a machine, a folder, New folder…), or Remove from folder.
+    func pick(_ m: DMenuItem, after: @escaping () async -> Void) {
+        if m.isNewFolder { askFolder(m, after: after); return }
+        Task {
+            await rowAct(m.action.isEmpty ? DMenuItem.moveProject : m.action, m.value)
+            await after()
+        }
+    }
+}
 extension View {
     /// A long press on a thread row. Another machine's thread (the hub's `hide`): Hide, here only, until something new happens there (`thread-hide`).
     /// A thread of this hub (the hub's `menu`): Pin or Unpin (a pinned thread stays under its project and never settles by itself), Settle or
@@ -578,8 +617,10 @@ extension View {
         contextMenu {
             if !r.hide.isEmpty { Button(Tr.t("Hide"), systemImage: "eye.slash") { Task { await client.sidebarAct("thread-hide", r.hide) } } }
             if !r.isProject && r.swarmRoom == nil { ForEach(DMenuItem.thread(r.menu)) { m in
-                // a chat in no project: Move to project… lists the hub's projects (`sub`, each a `row-move-project`); every other item is a thread.act
-                if m.isMove { Menu { ForEach(m.sub.indices, id: \.self) { i in Button(streamed(m.sub[i].label)) { Task { await client.sidebarAct(m.sub[i].action.isEmpty ? DMenuItem.moveProject : m.sub[i].action, m.sub[i].value); await after() } }.accessibilityIdentifier("data.section." + m.id + "." + r.id + ".\(i)") } } label: { Label(streamed(Tr.t(m.label)), systemImage: m.id == "move_machine" ? "desktopcomputer" : "folder") }.accessibilityIdentifier("data.section." + m.id + "." + r.id) }
+                // a chat in no project: Move to project… lists the hub's projects (`sub`, each a `row-move-project`), Move to folder… the project's folders; Remove from folder is a
+                // `sidebar.act` too, every other item a thread.act
+                if m.isMove { Menu { ForEach(m.sub.indices, id: \.self) { i in Button(streamed(m.sub[i].isNewFolder ? Tr.t(m.sub[i].label) : m.sub[i].label)) { client.pick(m.sub[i], after: after) }.accessibilityIdentifier("data.section." + m.id + "." + r.id + ".\(i)") } } label: { Label(streamed(Tr.t(m.label)), systemImage: m.id == "move_machine" ? "desktopcomputer" : "folder") }.accessibilityIdentifier("data.section." + m.id + "." + r.id) }
+                else if m.isUnfile { Button(streamed(Tr.t(m.label))) { client.pick(m, after: after) }.accessibilityIdentifier("data.section." + m.id + "." + r.id) }
                 else { Button(streamed(Tr.t(m.label))) { Task { await client.sectionThreadAct(r.id, m.id); await after() } }.accessibilityIdentifier("data.section." + m.id + "." + r.id) }
             } }
             // what a swipe does, for a finger that would rather press: the spans it can be snoozed for, or Wake
@@ -633,7 +674,7 @@ struct DataSectionProject: View {
             if !r.age.isEmpty { Text(r.age).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1).fixedSize() }
             if r.pinned { Image(systemName: "pin.fill").font(.system(size: 10)).foregroundStyle(BackplaneDesign.dim) }
             Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(BackplaneDesign.faint).accessibilityHidden(true)
-        }.padding(.leading, 8).padding(.trailing, 12).frame(minHeight: tall ? 52 : 46).contentShape(Rectangle()).opacity(faded || r.projOff ? 0.55 : 1)
+        }.padding(.leading, 8).padding(.trailing, 12).frame(minHeight: tall ? 52 : 46).contentShape(Rectangle()).opacity(faded || r.off ? 0.55 : 1)
     }
 }
 

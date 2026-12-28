@@ -2,7 +2,7 @@
 //! Bun or JS process runs under it. It takes the helper's NDJSON objects and answers the same objects, without the pipe:
 //!   {"id","sock","type","message","timeout"?,"desc"?} -> {"id","ok":true,"type","message"} | {"id","ok":false,"status"?,"error"}
 //!   {"id","op":"close","sock"} drops a socket's connection
-//!   {"id","op":"spawn","key","argv","memory"?,"env"?} starts a KiCad server -> {"id","ok":true}, then
+//!   {"id","op":"spawn","key","argv","env"?} starts a KiCad server -> {"id","ok":true}, then
 //!   {"event":"line","key","text"} and {"event":"exit","key","code","tail"}
 //! One task per socket owns its connection: requests go out one at a time in order, a failed one drops the connection and
 //! the next dials again, and the token KiCad hands out is kept per socket. The `lib` field is ignored: there is no libnng.
@@ -18,6 +18,10 @@ pub type Sink = Arc<dyn Fn(Value) + Send + Sync>;
 /// What a closed connection's requests hear (replies.ts): they may have reached KiCad, so an error is not a rollback.
 pub const CONN_CLOSED: &str = "KiCad IPC connection closed; request outcome unknown";
 const READY: &str = "KiCad API server listening at ";
+/// The 3D model folder variables a server may need, newest first. The hub sends these and no others (`pcb3d::models::Env::missing_from`).
+pub const MODEL_VARS: [&str; 6] = ["KICAD10_3DMODEL_DIR", "KICAD9_3DMODEL_DIR", "KICAD8_3DMODEL_DIR", "KICAD7_3DMODEL_DIR", "KICAD6_3DMODEL_DIR", "KISYS3DMOD"];
+/// What a server may be started with: its library, settings, schema and model folders.
+pub fn server_var(k: &str) -> bool { matches!(k, "BACKPLANE_KICAD_LIBRARY" | "KICAD_CONFIG_HOME" | "KICAD_API_DESCRIPTOR") || MODEL_VARS.contains(&k) }
 const TIMEOUT_MS: u64 = 30000;
 /// How long after child exit we keep draining stdout/stderr before emitting `exit` anyway (so a pipe-holding grandchild never stalls readiness invalidation).
 pub const PIPE_DRAIN_GRACE: Duration = Duration::from_millis(1500);
@@ -102,7 +106,7 @@ impl Native {
         match r.get("env") {
             None | Some(Value::Null) => {}
             Some(Value::Object(o)) => for (k, v) in o {
-                let Some(v) = v.as_str().filter(|v| (k == "BACKPLANE_KICAD_LIBRARY" || k == "KICAD_CONFIG_HOME") && !v.contains('\0')) else { return (self.sink)(fail(id, "invalid KiCad environment", None)) };
+                let Some(v) = v.as_str().filter(|v| server_var(k) && !v.contains('\0')) else { return (self.sink)(fail(id, "invalid KiCad environment", None)) };
                 if !v.is_empty() { env.push((k.clone(), v.to_string())) }
             },
             Some(_) => return (self.sink)(fail(id, "invalid KiCad environment", None)),
@@ -111,7 +115,7 @@ impl Native {
         self.next_seq += 1;
         let seq = self.next_seq;
         self.runs.lock().unwrap().insert(key.clone(), SpawnState { seq, pid: 0, exited: false });
-        start_server(key, seq, launch_gen, argv, r["memory"].as_str().map(String::from), env, self.runs.clone(), self.pipe_drain_grace, self.sink.clone());
+        start_server(key, seq, launch_gen, argv, env, self.runs.clone(), self.pipe_drain_grace, self.sink.clone());
         (self.sink)(json!({"id":id,"ok":true}))
     }
 }
@@ -216,9 +220,6 @@ async fn one(sock: &str, job: Job, conn: &mut Option<nng::Req>, token: &mut Stri
 
 // Starting a server -----------------------------------------------------------------------------------------------------
 
-fn which(cmd: &str) -> Option<String> { std::env::var("PATH").ok()?.split(':').map(|d| format!("{d}/{cmd}")).find(|f| Path::new(f).exists()) }
-/// KiCad runs as it is: no memory cap (the `memory` field of a spawn request is ignored).
-fn wrap(argv: Vec<String>, _memory: Option<&str>) -> Vec<String> { argv }
 /// KiCad may choose api-<pid>.sock when the requested path is occupied. Each socket with what tells it from one bound before.
 #[cfg(unix)]
 pub fn sockets_at(requested: &str) -> HashMap<String, String> {
@@ -291,15 +292,13 @@ fn start_server(
     key: String,
     seq: u64,
     launch_gen: Option<u64>,
-    argv0: Vec<String>,
-    memory: Option<String>,
+    argv: Vec<String>,
     env: Vec<(String, String)>,
     runs: Arc<Mutex<HashMap<String, SpawnState>>>,
     pipe_drain_grace: Duration,
     sink: Sink,
 ) {
-    let at = socket_arg(&argv0); let before = sockets_at(&at);
-    let argv = wrap(argv0, memory.as_deref());
+    let at = socket_arg(&argv); let before = sockets_at(&at);
     let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, &argv[0]);
     c.args(&argv[1..]).envs(env).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).current_dir("/").kill_on_drop(false);
     let run = Arc::new(Run { key, launch_gen, said: AtomicBool::new(false), exited: AtomicBool::new(false), done: AtomicBool::new(false), tail: Mutex::new(VecDeque::new()), sink });
@@ -389,6 +388,13 @@ mod tests {
         n.handle(json!({"id":2,"sock":path,"type":"kiapi.common.commands.GetVersion"})); assert_eq!(next(&mut r).await["ok"], json!(true));
         srv.await.unwrap();
     }
+    /// A variable that is not on the list refuses the start, and the refusal is answered.
+    #[tokio::test] async fn a_start_with_an_unknown_variable_is_refused() {
+        for k in ["PATH", "LD_PRELOAD", "KICAD10_SYMBOL_DIR", "KICAD11_3DMODEL_DIR"] { assert!(!server_var(k), "{k}") }
+        let (mut n, mut r) = native("");
+        n.handle(json!({"id":1,"op":"spawn","key":"p","argv":["/nowhere"],"env":{"LD_PRELOAD":"/x"}}));
+        assert_eq!(next(&mut r).await, json!({"id":1,"ok":false,"error":"invalid KiCad environment"}));
+    }
     #[tokio::test] async fn close_answers_what_it_holds() {
         let (path, l, _d) = stand_in::sock("close");
         tokio::spawn(async move { let (mut s, _) = stand_in::accept(&l).await; let _ = stand_in::read_req(&mut s).await; std::future::pending::<()>().await; });
@@ -399,7 +405,7 @@ mod tests {
         let mut got: Vec<Value> = vec![next(&mut r).await, next(&mut r).await, next(&mut r).await]; got.sort_by_key(|o| o["id"].as_i64());
         assert_eq!(got, vec![json!({"id":1,"ok":false,"error":CONN_CLOSED}), json!({"id":2,"ok":false,"error":CONN_CLOSED}), json!({"id":3,"ok":true})]);
     }
-    fn script(d: &str, body: &str) -> String { let p = format!("{d}/fake"); std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap(); use crate::plat::fs::PermissionsExt; std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap(); p }
+    fn script(d: &str, body: &str) -> String { let p = format!("{d}/fake"); crate::plat::tmp::exe(&p, format!("#!/bin/sh\n{body}\n")); p }
     fn tmp(name: &str) -> crate::plat::tmp::TempStr { crate::plat::tmp::short_dir_str(&format!("kipc-{name}")) }
 
     #[cfg(unix)]

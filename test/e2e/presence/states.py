@@ -282,12 +282,12 @@ def main():
     B = m.start("B")
     back = m.wait(lambda: (lambda q: q if q and q.get("state") == "awake" else None)(presence(A)[0]), 120) or {}
     check("B back: Bub is awake again", back.get("attention") is False, json.dumps(back)[:300])
-    finish()
+    return finish()
 
 
 if __name__ == "__main__":
     try:
-        main()
+        sys.exit(main())
     finally:
         # a check that threw leaves no hub behind on the rig's ports
         for n in list(m.procs):

@@ -23,7 +23,7 @@ Split and History views, cross-probing, the phones and comparisons need nothing 
 - `pcb.rs`: a `.PcbDoc` as board items: outline, tracks, arcs, vias, pads (shapes, holes, slots), fills, regions and
   poured copper with its clearances, text, cutouts and keepouts; the layer stack's copper on In1..In6 in stack order
   (more inner layers share the six), mechanical layers by kind. `thickness_um`, `components`, `nets`, `layers`.
-- `plotgen::of_bytes` sends an OLE file to these readers; the sheet tree, sheet boxes and reference lists read Altium sheets too.
+- `plotgen::of_bytes_at` sends an OLE file to these readers; the sheet tree, sheet boxes and reference lists read Altium sheets too.
   A sheet symbol may name its file without `.SchDoc`. A flat design's sheets (none placed by a sheet symbol) are reached
   from the top sheet, so the Sheets menu, the BOM and the names list see every sheet.
 - 3D (`board3d.rs`, no KiCad): the .PcbDoc becomes the native 3D path's board model (`kicad/pcb3d`, which sends a compound file

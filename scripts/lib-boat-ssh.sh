@@ -3,4 +3,7 @@
 # PubkeyAcceptedAlgorithms without ssh-ed25519 (a hardened list) makes ssh never offer that key: "Permission denied (publickey)" on every
 # box (Dec 11: the bare gate and the build offload stopped). boat-shim/ puts ssh-ed25519 back for the commands these scripts start (the
 # command line wins over the config); the person's ssh config is never changed.
-case ":$PATH:" in *":$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/boat-shim:"*) ;; *) PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/boat-shim:$PATH"; export PATH;; esac
+# Only one such folder is on PATH: this one replaces another worktree's (a script of one worktree that builds in another).
+_bp_shim=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/boat-shim; . "$_bp_shim/real.sh"; _bp_path=$_bp_shim
+while IFS= read -r -d : _bp_dir; do bp_is_shim "$_bp_dir" || _bp_path=$_bp_path:$_bp_dir; done <<< "$PATH:"
+PATH=$_bp_path; export PATH; unset _bp_shim _bp_path _bp_dir

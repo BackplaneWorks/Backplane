@@ -146,7 +146,7 @@ impl Config {
         let state = self.state(home);
         if !s.enabled { return "Disabled" }
         if state != "Enabled" { return state }
-        if provider_blocked || matches!(provider, "pi" | "omp" | "muse") && s.transport == "sse" { return "Unavailable" }
+        if provider_blocked || matches!(provider, "pi" | "omp" | "muse" | "deepseek") && s.transport == "sse" { return "Unavailable" }
         if !s.missing(&|n| crate::settings::vault::person_get(n).is_some()).is_empty() { return "Missing vault secret" }
         if s.env.iter().chain(&s.headers).filter(|kv| !kv.secret).any(|kv| environment_values(&kv.v, &|n| std::env::var(n).ok()).is_none()) { return "Missing environment value" }
         state

@@ -6,12 +6,15 @@
 pub(crate) mod asks;
 pub(crate) mod ext;
 pub(crate) mod positional;
+pub(crate) mod posted;
 pub(crate) mod link;
+mod live;
 mod open;
 pub mod term;
 pub mod webpolicy;
 pub mod layout;
 pub mod machines;
+mod previews;
 pub(crate) use asks::AskIndex;
 /// What a phone hears of a push on its socket (ext.rs `notify_of`).
 pub fn ext_notify(e: &Value) -> Value { ext::notify_of(e) }
@@ -27,7 +30,7 @@ use tokio_tungstenite::tungstenite::{protocol::WebSocketConfig, Message};
 
 pub const PROTO: &str = "data/1";
 /// What this hub does beyond the base of data/1; a hub from before an addition does not list it (the app can warn instead of sending what would be dropped).
-pub const FEATURES: &[&str] = &["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "browserTabs", "diff", "review", "codereview", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal", "orderCancel", "voiceAttachments", "streamer", "sandbox", "glance", "widgets"];
+pub const FEATURES: &[&str] = &["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "browserTabs", "diff", "review", "codereview", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "accounts.usage", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal", "orderCancel", "voiceAttachments", "streamer", "sandbox", "glance", "widgets", "paras", "attachPictures", "startOnce"];
 /// The second-machine prompt as a client draws it (the object the desktop view carries as `shown.secondMachinePrompt`), null when there is
 /// none: no bot, or no machine waiting for the person's yes or not-now.
 async fn second_machine_prompt(hub: &Arc<Hub>) -> Value {
@@ -71,6 +74,14 @@ fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX
 pub(super) fn ms(at: u64) -> u64 { if at < 100_000_000_000 { at * 1000 } else { at } }
 fn clip(s: &str, n: usize) -> String { let t: String = s.chars().take(n).collect(); t.replace('\n', " ") }
 fn s<'a>(v: &'a Value, k: &str) -> &'a str { v.get(k).and_then(Value::as_str).unwrap_or("") }
+fn changed_fleet_update(info: &Value, sent: &mut String) -> Option<Value> {
+    let raw = s(info, "fleet.update");
+    if raw.is_empty() || raw == sent.as_str() { return None }
+    // Remember malformed updates too, so the next tick won't retry them.
+    raw.clone_into(sent);
+    serde_json::from_str(raw).ok()
+}
+
 fn err<T: ToString>(e: T) -> Value { json!(e.to_string()) }
 pub(crate) fn no_provider_err(why: &str) -> Value {
     json!({"message": why, "errorCode": crate::settings::provider_notice::SEND_GUARD_CODE})
@@ -123,9 +134,17 @@ fn pack(v: &Value, json_mode: bool) -> Message { if json_mode { Message::Text(v.
 
 // ---- reading ----
 /// Every ask still open, for the badge (push).
-pub fn open_ask_total(hub: &Hub) -> u64 { open_ask_counts(hub).values().sum() }
+pub fn open_ask_total(hub: &Hub) -> u64 { with_ask_index(hub, |ix| ix.open.len() as u64) }
 /// (ask, thread, zero-based opening line), oldest first.
 pub(crate) fn open_ask_index(hub: &Hub) -> Vec<(String, String, usize)> {
+    with_ask_index(hub, |ix| {
+        let mut v: Vec<_> = ix.open.iter().map(|(a, (t, at))| (a.clone(), t.clone(), *at)).collect();
+        v.sort_by_key(|x| x.2);
+        v
+    })
+}
+/// Read the index as far as replay got, leaving any unfinished tail for the next read.
+fn with_ask_index<T>(hub: &Hub, read: impl FnOnce(&AskIndex) -> T) -> T {
     let (v, to_save) = {
         let mut ix = hub.ask_index.lock().unwrap();
         let n = hub.store.len();
@@ -144,8 +163,7 @@ pub(crate) fn open_ask_index(hub: &Hub) -> Vec<(String, String, usize)> {
         if ix.upto < n {
             let _ = hub.store.replay(ix.upto, n, |from, lines| ix.fold_batch(from, &lines));
         }
-        let mut v: Vec<_> = ix.open.iter().map(|(a, (t, at))| (a.clone(), t.clone(), *at)).collect();
-        v.sort_by_key(|x| x.2);
+        let v = read(&ix);
         let to_save = (ix.upto >= start_upto + asks::COLD_SAVE_LINES).then(|| ix.clone());
         (v, to_save)
     };
@@ -199,15 +217,14 @@ pub(crate) fn ask_risk(hub: &Hub, root: &str, id: &str) -> (String, &'static str
 /// Whether `thread` currently has any open ask.
 pub fn thread_has_open_ask(hub: &Hub, thread: &str) -> bool { open_ask_index(hub).into_iter().any(|(_, t, _)| t == thread) }
 pub(crate) fn open_ask_counts(hub: &Hub) -> HashMap<String, u64> {
+    let threads = with_ask_index(hub, |ix| {
+        ix.open.values().map(|(th, _)| th.clone()).collect::<Vec<_>>()
+    });
     let mut m = HashMap::new();
-    for (_, th, _) in open_ask_index(hub) { *m.entry(th).or_insert(0) += 1 }
+    for th in threads { *m.entry(th).or_insert(0) += 1 }
     m
 }
 /// (pinned, on the Settled shelf, when it was settled in unix ms): the desktop's own shelf (shelf.rs: a manual settle or an unsettle wins over the clock, a snooze is not a settle).
-fn flags(hub: &Hub, id: &str) -> (bool, bool, u64) {
-    let _ = hub;
-    crate::statehost::policies().and_then(|p| p.with_state(|st| st.threads.get(id).map(shelf_flags))).flatten().unwrap_or((false, false, 0))
-}
 pub(crate) fn shelf_flags(t: &crate::state::Thread) -> (bool, bool, u64) {
     let settled = crate::shelf::shelf_of(t) == crate::shelf::Shelf::Settled;
     (t.pinned, settled, if settled { ms(t.settled_at) } else { 0 })
@@ -256,16 +273,8 @@ fn message_preview(r: &crate::model::Row) -> String {
 }
 fn preview_from_snap(hub: &Hub, id: &str, snap: &ThreadSnap) -> String {
     if let Some(p) = &snap.preview { return p.clone() }
-    let p = snap.preview_snap.as_ref()
-        .map(|s| s.clone().resolve().page_picks(0, 8))
-        .and_then(|picks| crate::model::Model::hydrate_page(&hub.store, picks).ok())
-        .and_then(|p| p.rows.iter().find(|r| r.kind == "msg" && !r.text.trim().is_empty()).map(message_preview))
-        .unwrap_or_default();
-    let key = (hub.store.path().to_path_buf(), id.to_string());
-    let mut c = PREVIEWS.lock().unwrap();
-    if c.len() > 20_000 { c.clear() }
-    c.insert(key, (snap.tip, p.clone()));
-    p
+    let Some(s) = &snap.preview_snap else { return String::new() };
+    previews::read(&hub.store, vec![previews::Want::new(id, snap.tip, s.clone(), &snap.meta)]).pop().map(|(_, p)| p).unwrap_or_default()
 }
 /// Lightweight snapshot of local projects captured under a brief `model.read` guard.
 pub(super) struct ProjectSnap {
@@ -534,25 +543,61 @@ const FOLDER_GONE_TTL: Duration = Duration::from_secs(10);
 const FOLDER_GONE_CACHE_CAP: usize = 2048;
 static FOLDER_GONE_CACHE: std::sync::LazyLock<Mutex<HashMap<String, (std::time::Instant, bool)>>> =
     std::sync::LazyLock::new(Default::default);
+static FOLDER_GONE_INFLIGHT: std::sync::LazyLock<Mutex<HashSet<String>>> =
+    std::sync::LazyLock::new(Default::default);
 #[cfg(test)]
 pub(crate) fn folder_gone_cache_clear() {
     FOLDER_GONE_CACHE.lock().unwrap().clear();
+    FOLDER_GONE_INFLIGHT.lock().unwrap().clear();
 }
 
 /// A project whose folder is not there any more (moved, deleted, an unplugged drive): its row says `gone`, and a phone's project page says so in red
-/// under the path, as the desktop's page does. Cached briefly (10s) so `projects.list` and `far_pushes` avoid 100+ synchronous `Path::is_dir()` syscalls.
+/// under the path, as the desktop's page does. Cached briefly (10s) so `projects.list`, `sections::page`, and `far_pushes` avoid synchronous `Path::is_dir()` syscalls.
 pub(crate) fn folder_gone(root: &str) -> bool {
+    folder_gone_cached(root, false)
+}
+
+/// Like `folder_gone`, but when `nonblocking` is true (e.g. under `state.read`), never runs synchronous `Path::is_dir()`
+/// on stale or cold-miss entries: returns the cached value (or `false` on cold miss) and refreshes asynchronously.
+pub(crate) fn folder_gone_cached(root: &str, nonblocking: bool) -> bool {
     if root.is_empty() { return false }
     let now = std::time::Instant::now();
-    {
+    let stale_val = {
         let cache = FOLDER_GONE_CACHE.lock().unwrap();
         if let Some(&(at, gone)) = cache.get(root) {
             if now.saturating_duration_since(at) < FOLDER_GONE_TTL {
                 return gone;
             }
+            Some(gone)
+        } else {
+            None
         }
+    };
+    if nonblocking {
+        if FOLDER_GONE_INFLIGHT.lock().unwrap().insert(root.to_string()) {
+            let r = root.to_string();
+            let work = move || {
+                let gone = !std::path::Path::new(&r).is_dir();
+                let ts = std::time::Instant::now();
+                {
+                    let mut cache = FOLDER_GONE_CACHE.lock().unwrap();
+                    if cache.len() >= FOLDER_GONE_CACHE_CAP && !cache.contains_key(&r) {
+                        cache.clear();
+                    }
+                    cache.insert(r.clone(), (ts, gone));
+                }
+                FOLDER_GONE_INFLIGHT.lock().unwrap().remove(&r);
+            };
+            if let Ok(h) = tokio::runtime::Handle::try_current() {
+                h.spawn_blocking(work);
+            } else {
+                std::thread::spawn(work);
+            }
+        }
+        return stale_val.unwrap_or(false);
     }
-    let gone = !std::path::Path::new(root).is_dir();
+    // a folder that does not answer (its drive is gone) keeps what was last known of it: the list of projects, and with it a phone's or the web page's whole line, does not wait for it
+    let gone = match crate::files::reach::ask_here(root, crate::files::reach::GLANCE) { Ok(there) => !there, Err(_) => return stale_val.unwrap_or(false) };
     let mut cache = FOLDER_GONE_CACHE.lock().unwrap();
     if cache.len() >= FOLDER_GONE_CACHE_CAP && !cache.contains_key(root) {
         cache.clear();
@@ -812,6 +857,16 @@ fn ask_opened(hub: &Hub, id: &str) -> Option<Value> {
     }
     None
 }
+// Keep wire order and move the already-built page into the response. json!
+// would serialize each interpolated value back into a fresh Value.
+fn entries_response(thread: Value, out: Vec<Value>, next: Value) -> Value {
+    let mut page = serde_json::Map::with_capacity(3);
+    page.insert("thread".into(), thread);
+    page.insert("entries".into(), Value::Array(out));
+    page.insert("next".into(), next);
+    Value::Object(page)
+}
+
 fn far_entries(f: &Arc<dyn crate::api::FarView>, th: &str, p: &Value, bot: bool) -> Result<Value, Value> {
     let before: u64 = s(p, "before").parse().unwrap_or(0);
     // The mirror caches display pages for the desktop, which may include
@@ -829,7 +884,7 @@ fn far_entries(f: &Arc<dyn crate::api::FarView>, th: &str, p: &Value, bot: bool)
     let next = if more { rows.first().map(|r| json!(r.ord.to_string())).unwrap_or(Value::Null) } else { Value::Null };
     let title = rows.iter().find(|r| r.kind == "msg" && r.role == "user").map(|r| clip(&shown_text(&r.text), 60)).unwrap_or_default();
     let thread = json!({"id":th,"project":"","title":title,"state":"idle","updatedAt":rows.last().map_or(0, |r| ms(r.at)),"pinned":false,"settled":false,"settledAt":0,"archived":false,"provider":"","model":"","effort":"","runtime":"","chip":"","preview":"","waiting":0,"parent":"","history":false});
-    Ok(json!({"thread":thread,"entries":out,"next":next}))
+    Ok(entries_response(thread, out, next))
 }
 /// Bot.backend over a page: its rows oldest first, and `older` (the rows before it, any order) for the turn the first one was written in.
 fn backend_of(thread: &str, rows: &[crate::model::Row], older: Vec<crate::model::Row>) -> HashSet<String> {
@@ -1046,14 +1101,17 @@ async fn entries(hub: &Hub, p: &Value) -> Result<Value, Value> {
         let mut r = far_entries(&f, th, p, far_bot(hub, th))?; let join = with_far(hub, "", |_, un, _| un.far.clone());
         if let Some(es) = r["entries"].as_array_mut() { push_projects(hub, es); }
         if let Some(t) = thread_row_from_snap(hub, None, th, &HashMap::new(), &join) { r["thread"] = t } // (the mirror knows its title, project and machine)
+        if live::asked(p) && s(p, "before").is_empty() { r["paras"] = json!([]) }
         return Ok(r) } }
     let before: u64 = s(p, "before").parse().unwrap_or(0);
     let bot = bot_chat(th);
-    let (snap, ents_snap) = {
+    let (snap, ents_snap, paras) = {
         let m = hub.model().await;
         let snap = ThreadSnap::capture(hub.store.path(), &m, th).ok_or_else(|| err("unknown thread"))?;
         let ents_snap = m.data_snap(th, before);
-        (snap, ents_snap)
+        // with the model held, as `Paras::committed` runs: the page holds a reply's paragraphs or its message, never both and never neither
+        let paras = (before == 0 && live::asked(p)).then(|| (hub.paras.shown(th), m.threads.get(th).map(|t| t.turn.clone()).unwrap_or_default()));
+        (snap, ents_snap, paras)
     };
     let resolved = ents_snap.resolve();
     let picks = resolved.page_picks(before, limit_of(p, 32, 32));
@@ -1090,7 +1148,8 @@ async fn entries(hub: &Hub, p: &Value) -> Result<Value, Value> {
         out.extend(open_asks_for(hub, th).await);
     }
     push_projects(hub, &mut out);
-    let mut resp = json!({"thread":thread,"entries":out,"next":next});
+    let mut resp = entries_response(thread, out, next);
+    if let Some((rows, turn)) = paras { resp["paras"] = live::wire(&live::said_in(hub, th, bot, rows).await); resp["turn"] = json!(turn) }
     if before == 0 {
         let now_s = now_ms() / 1000;
         let read_meta = |st: &crate::state::State| {
@@ -1219,6 +1278,15 @@ async fn rpc(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: Value) -> Result<Value, V
     };
     if r["ok"] == true { Ok(r) } else { Err(err_from_rpc(&r)) }
 }
+/// A press on a sidebar row (present/sections.rs `act`): its settings are written. `no`: what to say when the row or its target is not there.
+async fn side_act(hub: &Arc<Hub>, c: &mut Conn, a: &str, v: &str, no: &str) -> Result<(), Value> {
+    let Some(pol) = crate::statehost::policy_for(hub) else { return Err(err("state is starting")) };
+    let now = crate::hub::now_ms() / 1000;
+    let m = hub.mirrors();
+    let sets = m.shown(|far| pol.with_state(|st| crate::present::merged::merged_of(st, far, m, |rows| crate::present::sections::act(st, &rows, a, v, &json!({}), now).map(|x| x.sets)))).flatten().ok_or_else(|| err(no))?;
+    for (k, val) in sets { rpc(hub, c, "setting.set", json!({"key":k,"value":val})).await?; }
+    Ok(())
+}
 fn safe_id(x: &str) -> bool { !x.is_empty() && x.len() <= 64 && x.chars().all(|c| c.is_ascii_alphanumeric() || "-_.:".contains(c)) }
 // A clientId names a retry only in its original thread. Several hubs can share this process.
 type SentKey = (std::path::PathBuf, String, String);
@@ -1236,38 +1304,71 @@ fn recalled(hub: &Hub, thread: &str, id: &str) -> Option<Value> {
     SENT.lock().unwrap().as_ref().and_then(|(m, _)| m.get(&sent_key(hub, thread, id)).cloned())
 }
 
+/// What a restart does to `SENT`, for this hub alone.
+#[cfg(test)] fn forget_sent(hub: &Hub) { if let Some((m, _)) = SENT.lock().unwrap().as_mut() { m.retain(|k, _| k.0 != hub.store.path()) } }
+/// One send of an id at a time: the same message asked again while the first is still on its way (a new line, an impatient retry) waits here and finds it posted.
+async fn alone(key: SentKey) -> tokio::sync::OwnedMutexGuard<()> {
+    static AT_WORK: Mutex<Option<HashMap<SentKey, std::sync::Weak<tokio::sync::Mutex<()>>>>> = Mutex::new(None);
+    let gate = {
+        let mut g = AT_WORK.lock().unwrap(); let m = g.get_or_insert_with(Default::default);
+        m.retain(|_, w| w.strong_count() > 0);
+        match m.get(&key).and_then(std::sync::Weak::upgrade) { Some(x) => x, None => { let x = Arc::new(tokio::sync::Mutex::new(())); m.insert(key, Arc::downgrade(&x)); x } }
+    };
+    gate.lock_owned().await
+}
+/// What a `thread.create` with this clientId names its thread by, on the machine the project is on (commands/plan.rs `create`).
+fn client_key(id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(&Sha256::digest(format!("thread.create\0{id}"))[..16])
+}
+/// The entry of a message the thread's log already has (`recalled` forgets with the process): asked before anything of the send is stored, so a
+/// retry after a restart leaves no second copy of its pictures and wakes nobody it names again.
+async fn stored_entry(hub: &Arc<Hub>, thread: &str, id: &str) -> Option<Value> {
+    let recent = if hub.has_recent_message(thread, id).await { hub.tail(thread, 128).await.into_iter().find(|r| r.kind == "msg" && r.id == id) } else { None };
+    // further back, or removed since: where the list says it was posted (posted.rs)
+    let r = match recent { Some(r) => r, None => { let seq = posted::find(hub, thread, id).await?; crate::model::Model::hydrate_row(&hub.store, crate::model::Ent { seq, ord: 0 }, false).ok()? } };
+    let r = &Some(r).filter(|r| r.role == "user")?;
+    let mut e = row_entry(r, bot_chat(thread)).filter(|e| e["kind"] == "user")?;
+    if let Some(a) = attachments_of(hub, r) { e["attachments"] = a }
+    e["clientId"] = json!(id);
+    Some(e)
+}
+
 const MAX_ATTACH: usize = 8;
-const MAX_ATTACH_BYTES: usize = 8 << 20;
-fn mime_ok(m: &str) -> bool { matches!(m, "image/jpeg" | "image/png" | "image/webp" | "image/gif" | "image/heic" | "image/heif" | "video/mp4" | "video/quicktime" | "video/webm" | "video/x-m4v" | "video/3gpp") }
-fn mime_of(name: &str) -> &'static str { match name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() { "jpg" | "jpeg" => "image/jpeg", "png" => "image/png", "webp" => "image/webp", "gif" => "image/gif", "heic" => "image/heic", "heif" => "image/heif", "mp4" => "video/mp4", "mov" => "video/quicktime", "webm" => "video/webm", "m4v" => "video/x-m4v", "3gp" => "video/3gpp", _ => "application/octet-stream" } }
-/// Stores a message's images under `<home>/attachments/<thread>/` (safe names, 0600) and returns their metadata and paths.
-fn store_attachments(hub: &Hub, thread: &str, list: &Value) -> Result<(Vec<Value>, Vec<String>), Value> {
+pub(crate) const MAX_ATTACH_BYTES: usize = 8 << 20;
+pub(crate) fn mime_ok(m: &str) -> bool { matches!(m, "image/jpeg" | "image/png" | "image/webp" | "image/gif" | "image/heic" | "image/heif" | "video/mp4" | "video/quicktime" | "video/webm" | "video/x-m4v" | "video/3gpp") }
+pub(crate) fn mime_of(name: &str) -> &'static str { match name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() { "jpg" | "jpeg" => "image/jpeg", "png" => "image/png", "webp" => "image/webp", "gif" => "image/gif", "heic" => "image/heic", "heif" => "image/heif", "mp4" => "video/mp4", "mov" => "video/quicktime", "webm" => "video/webm", "m4v" => "video/x-m4v", "3gp" => "video/3gpp", _ => "application/octet-stream" } }
+/// Stores a message's images under `<home>/attachments/<thread>/` (safe names, 0600) and returns their metadata and paths, and the names of those moved here that
+/// went up before the message did (`{key, name, mime, bytes}` for `data`; files/waiting.rs). One of those that is not all here: `errorCode` attachment.gone, nothing stored.
+fn store_attachments(hub: &Hub, thread: &str, list: &Value) -> Result<(Vec<Value>, Vec<String>, Vec<String>), Value> {
     use base64::Engine; use crate::plat::fs::{DirBuilderExt, OpenOptionsExt}; use std::io::Write;
-    let Some(xs) = list.as_array() else { return Ok((vec![], vec![])) };
+    let Some(xs) = list.as_array() else { return Ok((vec![], vec![], vec![])) };
     if xs.len() > MAX_ATTACH { return Err(err(format!("at most {MAX_ATTACH} images in a message"))) }
     if xs.iter().map(|x| s(x, "data").len()).sum::<usize>() > 36 << 20 { return Err(err("attachments too large for one message")) }
     let dir = crate::files::attach::dir(&hub.cfg.home, thread);
-    let (mut meta, mut paths) = (vec![], vec![]);
+    let up = |x: &Value| x["key"].is_string();
+    if xs.iter().any(|x| up(x) && crate::files::waiting::whole(&hub.cfg.home, thread, x).is_none()) { return Err(json!({"message":"a picture has to go up again","errorCode":"attachment.gone"})) }
+    let (mut meta, mut paths, mut taken) = (vec![], vec![], vec![]);
     for x in xs {
         let (name, mime) = (s(x, "name"), s(x, "mime"));
         if !mime_ok(mime) { return Err(err("images and videos only: jpeg, png, webp, gif, heic, mp4, mov, webm, m4v")) }
+        if let Some(stored) = up(x).then(|| crate::files::waiting::whole(&hub.cfg.home, thread, x)).flatten() {
+            let (path, moved) = crate::files::waiting::take(&hub.cfg.home, thread, &stored).map_err(|_| err("cannot store the image"))?;
+            meta.push(json!({"id":format!("{}~{}",crate::files::attach::safe(thread),stored),"name":name,"mime":mime,"bytes":x["bytes"]}));
+            paths.push(path.to_string_lossy().into_owned()); if moved { taken.push(stored) }
+            continue
+        }
         let bytes = base64::engine::general_purpose::STANDARD.decode(s(x, "data")).map_err(|_| err("an image is not valid base64"))?;
         if bytes.is_empty() || bytes.len() > MAX_ATTACH_BYTES { return Err(err("an image must be 1 byte to 8 MB")) }
         let key = hex::encode(&crate::net::pairing::urandom(8));
-        let mut stored = crate::files::attach::stored(&key, if name.is_empty() { "image" } else { name });
-        // Image numbers are derived from stored extensions. Keep extensionless
-        // clipboard files and long names truncated by safe() in the same slot.
-        if mime_of(&stored) != mime && matches!(mime, "image/png" | "image/jpeg" | "image/gif" | "image/webp") {
-            stored.push('.');
-            stored.push_str(&mime[6..]);
-        }
+        let stored = crate::files::waiting::stored(&key, name, mime);
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|_| err("cannot store the image"))?;
         let path = dir.join(&stored);
         std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path).and_then(|mut f| f.write_all(&bytes)).map_err(|_| err("cannot store the image"))?;
         meta.push(json!({"id":format!("{}~{}",crate::files::attach::safe(thread),stored),"name":name,"mime":mime,"bytes":bytes.len()}));
         paths.push(path.to_string_lossy().into_owned());
     }
-    Ok((meta, paths))
+    Ok((meta, paths, taken))
 }
 /// Feature `reply`: `replyTo {id, text}` on a send is the desktop's Reply (session/composer.rs): the message answered and its text as the phone shows it. The hub keeps the
 /// `<in_reply_to msg=… chars=…>` block ahead of what the person wrote (bots/reply.rs `wrap`), so the agent reads the same as from the desktop.
@@ -1281,18 +1382,31 @@ async fn send_message(hub: &Arc<Hub>, c: &mut Conn, thread: &str, text: &str, cl
     if text.trim().is_empty() && !has { return Err(err("empty message")) }
     // a command of the composer is never a message: an app that does not know `composer.run` would post a side question to the thread, or a secret to the log
     if crate::session::composer::word_of(text).is_some() { return Err(err("This app is too old for this composer command. Update it. Nothing was sent.")) }
-    if !client_id.is_empty() { if !safe_id(client_id) { return Err(err("clientId: letters, digits and - _ . : only, 64 at most")) } if let Some(e) = recalled(hub, thread, client_id) { return Ok(e) } }
+    if !client_id.is_empty() { if !safe_id(client_id) { return Err(err("clientId: letters, digits and - _ . : only, 64 at most")) } }
+    let _alone = if client_id.is_empty() { None } else { Some(alone(sent_key(hub, thread, client_id)).await) };
+    if !client_id.is_empty() { if let Some(e) = recalled(hub, thread, client_id) { return Ok(e) } }
     let far = machines::is_far(thread);
     if far { if !hub.far().map_or(false, |f| f.has(thread)) { return Err(err("unknown thread")) } if has { return Err(err("Images go to threads on this machine only.")) } }
     else if !hub.model().await.threads.get(thread).map_or(false, |t| !t.deleted) { return Err(err("unknown thread")) }
-    let (meta, paths) = store_attachments(hub, thread, attachments)?;
+    if !far && !client_id.is_empty() { if let Some(e) = stored_entry(hub, thread, client_id).await { remember(hub, thread, client_id, &e); return Ok(e) } }
+    let (meta, paths, taken) = store_attachments(hub, thread, attachments)?;
     let body = text; let wrapped = wrapped_reply(reply, body); let text = wrapped.as_deref().unwrap_or(body);
     let agent_text = if paths.is_empty() { String::new() } else { format!("{}{}{}", text, if text.is_empty() { "" } else { "\n\n" }, paths.iter().map(|p| format!("[attachment: {p}]")).collect::<Vec<_>>().join("\n")) };
     let msg = if client_id.is_empty() { format!("m{}-{}", now_ms(), hub.fresh_client()) } else { client_id.to_string() };
     let mut p = json!({"thread":thread,"text":text,"msg":msg});
     if !meta.is_empty() { p["attachments"] = json!(meta); p["agentText"] = json!(agent_text) }
     if voice.is_object() { p["voice"] = voice.clone() } // dictated (voice/mark.rs): the agent is told
-    rpc(hub, c, "turn.start", p).await?;
+    let noted = !far && !client_id.is_empty(); // (a thread of another machine: its own hub notes it, agents/mod.rs `turn_start`)
+    if noted { posted::note(hub, thread, &msg).await }
+    if let Err(e) = rpc(hub, c, "turn.start", p).await {
+        // an error is no proof that the message is not in the log: a running agent of another provider is told of it only after its commit (agents/mod.rs
+        // `user`, `steer_as`), and a thread's worker can end while its commit is still on the way. So: what is queued is written, then a look.
+        if !taken.is_empty() && hub.ping_writer().await.is_ok() && !hub.has_recent_message(thread, &msg).await {
+            for f in &taken { crate::files::waiting::put_back(&hub.cfg.home, thread, f) }
+        }
+        return Err(e)
+    }
+    if noted { posted::done(hub, thread, &msg).await }
     let mut e = user_entry(&msg, text, now_ms());
     with_refs(&mut e); if !far { with_skill_refs(&mut e, thread) } with_attached(&mut e, body);
     if voice.is_object() { e["voice"] = voice.clone() }
@@ -1378,24 +1492,183 @@ struct SidebarSectionsKey {
     want_jump: bool,
 }
 
+pub(super) struct CachedSidebarSections {
+    pub value: Value,
+    json_bytes: std::sync::OnceLock<Arc<str>>,
+    cbor_bytes: std::sync::OnceLock<Arc<[u8]>>,
+}
+
+impl CachedSidebarSections {
+    fn new(value: Value) -> Self {
+        Self {
+            value,
+            json_bytes: std::sync::OnceLock::new(),
+            cbor_bytes: std::sync::OnceLock::new(),
+        }
+    }
+    pub(super) fn json(&self) -> &str {
+        self.json_bytes.get_or_init(|| Arc::from(self.value.to_string().into_boxed_str()))
+    }
+    pub(super) fn cbor(&self) -> &[u8] {
+        self.cbor_bytes.get_or_init(|| {
+            let mut o = Vec::new();
+            cbor_plain(&self.value, &mut o);
+            Arc::from(o)
+        })
+    }
+}
+
+/// Pack a `sidebar.sections` reply directly from a cached entry without cloning `Value`
+/// or re-serializing the cached payload on hits. Wire-identical to `pack(&rpc_reply(id, Ok(v)), json_mode)`.
+pub(super) fn pack_reply_cached(id: &Value, entry: &CachedSidebarSections, json_mode: bool) -> Message {
+    if json_mode {
+        let id_s = id.to_string();
+        let res_s = entry.json();
+        let mut s = String::with_capacity(38 + id_s.len() + res_s.len());
+        s.push_str("{\"t\":\"reply\",\"id\":");
+        s.push_str(&id_s);
+        s.push_str(",\"ok\":true,\"result\":");
+        s.push_str(res_s);
+        s.push('}');
+        Message::Text(s.into())
+    } else {
+        let res_b = entry.cbor();
+        let mut o = Vec::with_capacity(32 + res_b.len());
+        head(&mut o, 5, 4);
+        head(&mut o, 3, 1); o.extend_from_slice(b"t");
+        head(&mut o, 3, 5); o.extend_from_slice(b"reply");
+        head(&mut o, 3, 2); o.extend_from_slice(b"id");
+        cbor_plain(id, &mut o);
+        head(&mut o, 3, 2); o.extend_from_slice(b"ok");
+        o.push(0xf5);
+        head(&mut o, 3, 6); o.extend_from_slice(b"result");
+        o.extend_from_slice(res_b);
+        Message::Binary(o.into())
+    }
+}
+
+#[inline]
+fn ago_next_change_s(now: u64, at: u64) -> u64 {
+    let s = now.saturating_sub(at);
+    if s < 60 {
+        at.saturating_add(60)
+    } else if s < 3600 {
+        at.saturating_add((s / 60 + 1) * 60)
+    } else if s < 86400 {
+        at.saturating_add((s / 3600 + 1) * 3600)
+    } else {
+        at.saturating_add((s / 86400 + 1) * 86400)
+    }
+}
+
 struct SidebarSectionsEntry {
     key: SidebarSectionsKey,
+    valid_from: u64,
+    valid_until: u64,
+    value: Arc<CachedSidebarSections>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct SidebarJumpKey {
+    store_path: std::path::PathBuf,
+    jump_rev: u64,
+    mirrors_gen: u64,
+    mirrors_state_gen: u64,
+    mirrors_names: Vec<(String, String)>,
+    registry_fp: u64,
+    roots_gen: u64,
+    hw_gen: u64,
+    machine: String,
+}
+
+struct SidebarJumpEntry {
+    key: SidebarJumpKey,
+    valid_from: u64,
+    valid_until: u64,
+    value: Arc<Value>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct SidebarGroupsToKey {
+    store_path: std::path::PathBuf,
+    projects_non_swarm_rev: u64,
+    groups_settings_fp: u64,
+    mirrors_gen: u64,
+    mirrors_state_gen: u64,
+    mirrors_names: Vec<(String, String)>,
+    registry_fp: u64,
+    roots_gen: u64,
+    hw_gen: u64,
+}
+
+fn groups_settings_fp(st: &crate::state::State) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    for (k, v) in st.settings_prefix("sidebar.group") {
+        h = crate::ckpt::fnv_parts(&[&h.to_le_bytes(), k.as_bytes(), b"\0", v.as_bytes(), b"\xff"]);
+    }
+    h
+}
+
+struct SidebarGroupsToEntry {
+    key: SidebarGroupsToKey,
+    value: Arc<Value>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct SidebarChatsKey {
+    store_path: std::path::PathBuf,
+    chats_rev: u64,
+    projects_non_swarm_rev: u64,
+}
+
+struct SidebarChatsEntry {
+    key: SidebarChatsKey,
     valid_from: u64,
     valid_until: u64,
     value: Arc<Value>,
 }
 
 const SIDEBAR_SECTIONS_CACHE_CAP: usize = 16;
+const SIDEBAR_JUMP_CACHE_CAP: usize = 4;
+const SIDEBAR_GROUPS_TO_CACHE_CAP: usize = 4;
+const SIDEBAR_CHATS_CACHE_CAP: usize = 4;
 static SIDEBAR_SECTIONS_CACHE: std::sync::LazyLock<Mutex<Vec<SidebarSectionsEntry>>> =
+    std::sync::LazyLock::new(Default::default);
+static SIDEBAR_JUMP_CACHE: std::sync::LazyLock<Mutex<Vec<SidebarJumpEntry>>> =
+    std::sync::LazyLock::new(Default::default);
+static SIDEBAR_GROUPS_TO_CACHE: std::sync::LazyLock<Mutex<Vec<SidebarGroupsToEntry>>> =
+    std::sync::LazyLock::new(Default::default);
+static SIDEBAR_CHATS_CACHE: std::sync::LazyLock<Mutex<Vec<SidebarChatsEntry>>> =
     std::sync::LazyLock::new(Default::default);
 #[cfg(test)]
 static SIDEBAR_SECTIONS_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 #[cfg(test)]
+static SIDEBAR_GROUPS_TO_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(test)]
+static SIDEBAR_CHATS_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(test)]
 pub(super) fn sidebar_sections_cache_hits() -> u64 { SIDEBAR_SECTIONS_HITS.load(std::sync::atomic::Ordering::Relaxed) }
 #[cfg(test)]
-pub(super) fn sidebar_sections_cache_clear() { SIDEBAR_SECTIONS_CACHE.lock().unwrap().clear(); }
+pub(super) fn sidebar_groups_to_cache_hits() -> u64 { SIDEBAR_GROUPS_TO_HITS.load(std::sync::atomic::Ordering::Relaxed) }
+#[cfg(test)]
+pub(super) fn sidebar_chats_cache_hits() -> u64 { SIDEBAR_CHATS_HITS.load(std::sync::atomic::Ordering::Relaxed) }
+#[cfg(test)]
+pub(super) fn sidebar_sections_cache_clear() {
+    SIDEBAR_SECTIONS_CACHE.lock().unwrap().clear();
+    SIDEBAR_JUMP_CACHE.lock().unwrap().clear();
+    SIDEBAR_GROUPS_TO_CACHE.lock().unwrap().clear();
+    SIDEBAR_CHATS_CACHE.lock().unwrap().clear();
+}
+#[cfg(test)]
+pub(super) fn sidebar_sections_outer_cache_clear() {
+    SIDEBAR_SECTIONS_CACHE.lock().unwrap().clear();
+}
 
 pub(super) fn sidebar_sections_at(hub: &Arc<Hub>, p: &Value, now: u64) -> Result<Value, Value> {
+    sidebar_sections_cached_at(hub, p, now).map(|e| e.value.clone())
+}
+
+pub(super) fn sidebar_sections_cached_at(hub: &Arc<Hub>, p: &Value, now: u64) -> Result<Arc<CachedSidebarSections>, Value> {
     prof!("data.sidebar.sections");
     let Some(pol) = crate::statehost::policy_for(hub) else { return Err(err("state is starting")) };
     let Some((st_sidebar_rev, st_jump_rev, _)) = pol.state_revs() else {
@@ -1470,12 +1743,42 @@ pub(super) fn sidebar_sections_at(hub: &Arc<Hub>, p: &Value, now: u64) -> Result
                 }
             }
         }
-        return Ok((*cached).clone());
+        return Ok(cached);
     }
     let _nb_roots = crate::mirror::NonblockingRootsGuard::enter();
     let _nb_hw = crate::present::sections::NonblockingHwGuard::enter();
     let open: std::collections::HashSet<String> = cache_key.open.iter().cloned().collect();
-    let (v, valid_until, actual_revs, warm_plan, keep_arcs) = pol.with_state(|st| {
+    let jump_key = if want_jump {
+        Some(SidebarJumpKey {
+            store_path: cache_key.store_path.clone(),
+            jump_rev: st_jump_rev,
+            mirrors_gen: cache_key.mirrors_gen,
+            mirrors_state_gen: cache_key.mirrors_state_gen,
+            mirrors_names: cache_key.mirrors_names.clone(),
+            registry_fp: cache_key.registry_fp,
+            roots_gen: cache_key.roots_gen,
+            hw_gen: cache_key.hw_gen,
+            machine: cache_key.machine.clone(),
+        })
+    } else {
+        None
+    };
+    let cached_jump_hit: Option<(Arc<Value>, u64)> = jump_key.as_ref().and_then(|jk| {
+        let mut guard = SIDEBAR_JUMP_CACHE.lock().unwrap();
+        if let Some(idx) = guard.iter().position(|e| now >= e.valid_from && now < e.valid_until && e.key == *jk) {
+            let last = guard.len() - 1;
+            if idx != last {
+                let entry = guard.remove(idx);
+                guard.push(entry);
+            }
+            let e = guard.last().unwrap();
+            Some((Arc::clone(&e.value), e.valid_until))
+        } else {
+            None
+        }
+    });
+    // the linked machines first, then the state (lockorder.rs), as the desktop's picture takes them (present/screen.rs)
+    let (v, valid_until, actual_revs, warm_plan, keep_arcs, built_jump, built_groups_to, built_chats) = mirrors.shown(|far| pol.with_state(|st| {
         let missing_roots = crate::mirror::missing_project_roots(
             st.projects.values().filter(|p| !p.removed && !p.root.is_empty()).map(|p| p.root.as_str()),
         );
@@ -1487,52 +1790,204 @@ pub(super) fn sidebar_sections_at(hub: &Arc<Hub>, p: &Value, now: u64) -> Result
         } else {
             Vec::new()
         };
-        let (v, valid_until, keep_arcs) = mirrors.shown(|far| {
+        let groups_key = SidebarGroupsToKey {
+            store_path: cache_key.store_path.clone(),
+            projects_non_swarm_rev: st.projects_non_swarm_rev,
+            groups_settings_fp: groups_settings_fp(st),
+            mirrors_gen: cache_key.mirrors_gen,
+            mirrors_state_gen: cache_key.mirrors_state_gen,
+            mirrors_names: cache_key.mirrors_names.clone(),
+            registry_fp: cache_key.registry_fp,
+            roots_gen: cache_key.roots_gen,
+            hw_gen: cache_key.hw_gen,
+        };
+        let cached_groups_hit: Option<Value> = {
+            let mut guard = SIDEBAR_GROUPS_TO_CACHE.lock().unwrap();
+            if let Some(idx) = guard.iter().position(|e| e.key == groups_key) {
+                let last = guard.len() - 1;
+                if idx != last {
+                    let entry = guard.remove(idx);
+                    guard.push(entry);
+                }
+                #[cfg(test)]
+                SIDEBAR_GROUPS_TO_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Some((*guard.last().unwrap().value).clone())
+            } else {
+                None
+            }
+        };
+        let chats_key = if cache_key.query.is_empty() {
+            Some(SidebarChatsKey {
+                store_path: cache_key.store_path.clone(),
+                chats_rev: st.chats_rev,
+                projects_non_swarm_rev: st.projects_non_swarm_rev,
+            })
+        } else {
+            None
+        };
+        let (v, valid_until, keep_arcs, built_jump, built_groups_to, built_chats) = {
             let pick = machines::pick_of(&cache_key.machine, far);
+            let cached_chats_hit: Option<Value> = if pick.is_empty() {
+                chats_key.as_ref().and_then(|ck| {
+                    let mut guard = SIDEBAR_CHATS_CACHE.lock().unwrap();
+                    if let Some(idx) = guard.iter().position(|e| now >= e.valid_from && now < e.valid_until && e.key == *ck) {
+                        let last = guard.len() - 1;
+                        if idx != last {
+                            let entry = guard.remove(idx);
+                            guard.push(entry);
+                        }
+                        #[cfg(test)]
+                        SIDEBAR_CHATS_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        Some((*guard.last().unwrap().value).clone())
+                    } else {
+                        None
+                    }
+                })
+            } else {
+                None
+            };
             let marks = mirrors.marks(far.iter().map(|(n, _)| n.as_str()).chain([here.as_str()]));
             let none = HashMap::new();
             let empty_rows = HashMap::new();
             let chips = machines::chips(far, &crate::present::screen::Unified { far: &none, marks: &marks, here: &here, rows: &empty_rows }, &pick);
             let reg = crate::net::registry::cached_arc();
             let (j_arc, cm_arc, pre_merged) = crate::present::screen::shared_join_and_merged(st, far, mirrors, &reg);
-            let hydrated_rows;
-            let rows: &[crate::present::merged::MergedProject] = match pre_merged {
-                Some(ref m) => m,
-                None => {
-                    hydrated_rows = cm_arc.hydrate(st, far);
-                    &hydrated_rows
+            let use_lazy = pre_merged.is_none() && pick.is_empty() && cache_key.query.is_empty();
+            let mut owned_rows: Vec<crate::present::merged::MergedProject<'_>> = Vec::new();
+            let mut lazy_deferred: Option<Vec<Option<usize>>> = None;
+            if pre_merged.is_none() {
+                if use_lazy {
+                    let (r, d) = cm_arc.hydrate_lazy_all(st, far);
+                    owned_rows = r;
+                    lazy_deferred = Some(d);
+                } else {
+                    owned_rows = cm_arc.hydrate(st, far);
                 }
-            };
+            }
             let c = crate::present::sections::Ctx { hub: "", now, query: &cache_key.query, open: &open, selected: "" };
-            let (sections, jump, groups_to) = if pick.is_empty() {
-                crate::present::sections::build_and_jump_cached_with_groups(
-                    st,
-                    rows,
-                    &Value::Null,
-                    &c,
-                    if want_jump { None } else { Some(Value::Null) },
-                    None,
-                )
+            let page_req = (!cache_key.page.is_empty()).then_some((cache_key.page.as_str(), done));
+            let reuse_jump = cached_jump_hit.as_ref().filter(|_| st.jump_rev == st_jump_rev);
+            let groups_was_cached = cached_groups_hit.is_some();
+            let (sections, jump, groups_to, built_chats_val, page_opt) = if pick.is_empty() {
+                if let Some(ref def) = lazy_deferred {
+                    crate::present::sections::build_and_jump_cached_with_page_lazy_far(
+                        st,
+                        far,
+                        &mut owned_rows,
+                        crate::present::sections::LazySource { cm: &cm_arc, deferred: def },
+                        &Value::Null,
+                        &c,
+                        if !want_jump || reuse_jump.is_some() { Some(Value::Null) } else { None },
+                        cached_groups_hit,
+                        cached_chats_hit,
+                        page_req,
+                    )
+                } else {
+                    let rows: &[crate::present::merged::MergedProject<'_>] = pre_merged.as_deref().unwrap_or(&owned_rows);
+                    crate::present::sections::build_and_jump_cached_with_page(
+                        st,
+                        rows,
+                        &Value::Null,
+                        &c,
+                        if !want_jump || reuse_jump.is_some() { Some(Value::Null) } else { None },
+                        cached_groups_hit,
+                        cached_chats_hit,
+                        page_req,
+                    )
+                }
             } else {
+                let rows: &[crate::present::merged::MergedProject<'_>] = pre_merged.as_deref().unwrap_or(&owned_rows);
                 // one machine picked (`machine`, as projects.list takes it): skip building discarded unpicked sections
                 let sections = crate::present::sections::build_picked(st, rows, &Value::Null, &c, &pick);
-                let groups_to = crate::present::sections::move_targets(st, rows);
-                let jump = if want_jump { crate::present::sections::jump(st, rows, &c) } else { Value::Null };
-                (sections, jump, groups_to)
+                let groups_to = cached_groups_hit.unwrap_or_else(|| crate::present::sections::move_targets(st, rows));
+                let jump = if want_jump && reuse_jump.is_none() { crate::present::sections::jump(st, rows, &c) } else { Value::Null };
+                let page_opt = page_req.map(|(pk, pd)| crate::present::sections::page(st, rows, pk, &c, pd));
+                (sections, jump, groups_to, None, page_opt)
+            };
+            let rows: &[crate::present::merged::MergedProject<'_>] = pre_merged.as_deref().unwrap_or(&owned_rows);
+            let built_groups_to = (!groups_was_cached).then(|| (groups_key, Arc::new(groups_to.clone())));
+            let built_chats = match (chats_key, built_chats_val) {
+                (Some(ck), Some(bc)) => {
+                    let mut c_vu = u64::MAX;
+                    for cid in st.pebble.project_threads(crate::sidebar::CHATS).into_iter().flatten() {
+                        if let Some(t) = st.threads.get(cid) {
+                            c_vu = c_vu.min(ago_next_change_s(now, t.activity));
+                        }
+                        if let Some(&u) = st.snooze_until.get(cid) {
+                            if u > now { c_vu = c_vu.min(u); }
+                        }
+                    }
+                    (c_vu > now).then(|| (ck, Arc::new(bc), c_vu))
+                }
+                _ => None,
             };
             // the sidebar's tabs (in the person's saved order, defaulting to Focus, Projects, Crew) with their counts, as the window's `sideTabs`
             let tabs = crate::present::sections::tabs_for(st, &sections, 0);
             let mut v = json!({"sections": sections, "groupsTo": groups_to, "tabs": tabs, "machines": chips});
-            if want_jump { v["jump"] = jump; }
-            if !cache_key.page.is_empty() { v["page"] = crate::present::sections::page(st, rows, &cache_key.page, &c, done); }
+            let mut built_jump: Option<(Arc<Value>, u64)> = None;
+            let mut jump_vu = u64::MAX;
+            if want_jump {
+                if let Some((j_arc_hit, vu)) = reuse_jump {
+                    v["jump"] = (**j_arc_hit).clone();
+                    jump_vu = *vu;
+                } else {
+                    jump_vu = crate::present::sections::jump_valid_until(rows, now);
+                    if jump_vu > now {
+                        let arc_j = Arc::new(jump.clone());
+                        built_jump = Some((arc_j, jump_vu));
+                    }
+                    v["jump"] = jump;
+                }
+            }
+            if let Some(page_val) = page_opt { v["page"] = page_val; }
             let mut valid_until = crate::present::screen::sections_valid_until(st, far, &reg, &v["sections"], v.get("page"), now);
             if want_jump {
-                valid_until = valid_until.min(crate::present::sections::jump_valid_until(rows, now));
+                valid_until = valid_until.min(jump_vu);
             }
-            (v, valid_until, (j_arc, cm_arc, reg))
-        });
-        (v, valid_until, (st.sidebar_rev, st.jump_rev, st.proj_usage_rev), (missing_roots, missing_hw, all_roots), keep_arcs)
-    }).ok_or_else(|| err("state is starting"))?;
+            (v, valid_until, (j_arc, cm_arc, reg), built_jump, built_groups_to, built_chats)
+        };
+        (v, valid_until, (st.sidebar_rev, st.jump_rev, st.proj_usage_rev), (missing_roots, missing_hw, all_roots), keep_arcs, built_jump, built_groups_to, built_chats)
+    })).ok_or_else(|| err("state is starting"))?;
+    // (the keys keep the mirrors' `state_gen` from before the build: a mirror replaced since would else pass this old list for the new one)
+    #[cfg(test)] crate::mirror::at(&format!("sections {}", hub.cfg.home.display()));
+    if let (Some(mut jk), Some((arc_j, j_vu))) = (jump_key, built_jump) {
+        let here_after = mirrors.here();
+        jk.jump_rev = actual_revs.1;
+        jk.mirrors_gen = mirrors.generation();
+        jk.registry_fp = crate::net::registry::remote_fingerprint(&here_after);
+        jk.roots_gen = crate::mirror::roots_cache_gen();
+        jk.hw_gen = crate::present::sections::hw_cache_gen();
+        let mut guard = SIDEBAR_JUMP_CACHE.lock().unwrap();
+        if let Some(idx) = guard.iter().position(|e| e.key == jk) {
+            guard.remove(idx);
+        } else if guard.len() >= SIDEBAR_JUMP_CACHE_CAP {
+            guard.remove(0);
+        }
+        guard.push(SidebarJumpEntry { key: jk, valid_from: now, valid_until: j_vu, value: arc_j });
+    }
+    if let Some((mut gk, arc_g)) = built_groups_to {
+        let here_after = mirrors.here();
+        gk.mirrors_gen = mirrors.generation();
+        gk.registry_fp = crate::net::registry::remote_fingerprint(&here_after);
+        gk.roots_gen = crate::mirror::roots_cache_gen();
+        gk.hw_gen = crate::present::sections::hw_cache_gen();
+        let mut guard = SIDEBAR_GROUPS_TO_CACHE.lock().unwrap();
+        if let Some(idx) = guard.iter().position(|e| e.key == gk) {
+            guard.remove(idx);
+        } else if guard.len() >= SIDEBAR_GROUPS_TO_CACHE_CAP {
+            guard.remove(0);
+        }
+        guard.push(SidebarGroupsToEntry { key: gk, value: arc_g });
+    }
+    if let Some((ck, arc_c, c_vu)) = built_chats {
+        let mut guard = SIDEBAR_CHATS_CACHE.lock().unwrap();
+        if let Some(idx) = guard.iter().position(|e| e.key == ck) {
+            guard.remove(idx);
+        } else if guard.len() >= SIDEBAR_CHATS_CACHE_CAP {
+            guard.remove(0);
+        }
+        guard.push(SidebarChatsEntry { key: ck, valid_from: now, valid_until: c_vu, value: arc_c });
+    }
     let (missing_roots, missing_hw, all_roots) = warm_plan;
     if !missing_roots.is_empty() {
         crate::mirror::warm_missing_roots_async_then(missing_roots, bump_on_warm.clone());
@@ -1554,17 +2009,16 @@ pub(super) fn sidebar_sections_at(hub: &Arc<Hub>, p: &Value, now: u64) -> Result
     crate::present::screen::drop_arc_off_thread(Some(j_arc));
     crate::present::screen::drop_arc_off_thread(Some(cm_arc));
     crate::present::screen::drop_arc_off_thread(Some(reg_arc));
+    let arc_v = Arc::new(CachedSidebarSections::new(v));
     if valid_until > now {
         let here_after = mirrors.here();
         cache_key.sidebar_rev = actual_revs.0;
         cache_key.jump_rev = if want_jump { actual_revs.1 } else { 0 };
         cache_key.page_usage_rev = if !cache_key.page.is_empty() { actual_revs.2 } else { 0 };
         cache_key.mirrors_gen = mirrors.generation();
-        cache_key.mirrors_state_gen = mirrors.state_gen();
         cache_key.registry_fp = crate::net::registry::remote_fingerprint(&here_after);
         cache_key.roots_gen = crate::mirror::roots_cache_gen();
         cache_key.hw_gen = crate::present::sections::hw_cache_gen();
-        let arc_v = Arc::new(v.clone());
         let mut guard = SIDEBAR_SECTIONS_CACHE.lock().unwrap();
         if let Some(idx) = guard.iter().position(|e| e.key == cache_key) {
             guard.remove(idx);
@@ -1575,18 +2029,18 @@ pub(super) fn sidebar_sections_at(hub: &Arc<Hub>, p: &Value, now: u64) -> Result
             key: cache_key,
             valid_from: now,
             valid_until,
-            value: arc_v,
+            value: Arc::clone(&arc_v),
         });
     }
-    Ok(v)
+    Ok(arc_v)
 }
 
 async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: bool) -> Result<Value, Value> {
     match m {
         "projects.list" => {
             prof!("data.projects.list");
-            // a machine just linked whose origins are not known yet is asked first (bounded), so its copies are in the merged rows of this answer
-            for l in crate::mirror::unknown_links(hub) { let _ = tokio::time::timeout(Duration::from_secs(3), crate::mirror::ask_origins(hub, &l)).await; }
+            // machines just linked whose origins are not known yet are asked first (all at once, 3 s in all), so their copies are in the merged rows of this answer
+            crate::mirror::ask_unknown(hub).await;
             let projs = { let g = hub.model().await; capture_projects(&g) };
             let asks = open_ask_counts(hub);
             let local_rows = build_local_project_rows(hub, &projs, &asks);
@@ -1624,11 +2078,7 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
             }
             // `project-page` <key>: the person opened a project's page on this client, a visit (the bench orders by it; at most one write in ten minutes)
             if !matches!(a, "project-pin" | "project-fold" | "thread-hide" | "swarm-settle" | "group-rename" | "group-move" | "project-archive" | "project-wait" | "projects-settle" | "projects-unsettle" | "project-page" | "recent-read-all" | "tabs-order" | "pane-fold" | "pane-size" | "folder-new" | "folder-rename" | "folder-delete" | "folder-fold" | "thread-file") { return Err(err("no such action")) }
-            let Some(pol) = crate::statehost::policies() else { return Err(err("state is starting")) };
-            let now = crate::hub::now_ms() / 1000;
-            let sets = pol.with_state(|st| crate::present::merged::merged_of(st, hub.mirrors(), |rows| crate::present::sections::act(st, &rows, a, v, &json!({}), now).map(|x| x.sets))).flatten().ok_or_else(|| err("unknown project or group"))?;
-            for (k, val) in sets { rpc(hub, c, "setting.set", json!({"key":k,"value":val})).await?; }
-            Ok(json!({}))
+            side_act(hub, c, a, v, "unknown project or group").await.map(|()| json!({}))
         }
         "threads.list" => {
             prof!("data.threads.list");
@@ -1721,7 +2171,8 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
             let more = select_top_k_threads(&mut keyed, lim);
             // only the page's threads are built in full (the preview reads the log outside the model lock)
             let page_ids: Vec<String> = keyed.iter().map(|(_, i)| i.clone()).collect();
-            let snaps = { let g = hub.model().await; ThreadSnap::capture_many(hub.store.path(), &g, page_ids.iter().map(String::as_str)) };
+            let mut snaps = { let g = hub.model().await; ThreadSnap::capture_many(hub.store.path(), &g, page_ids.iter().map(String::as_str)) };
+            previews::fill(hub, &mut snaps).await;
             let asks = open_ask_counts(hub);
             let mut built = thread_rows_batch_from_snaps(hub, &snaps, &page_ids, &asks, &join);
             let mut items = vec![];
@@ -1751,7 +2202,7 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
             for _ in 0..40 {
                 let found = {
                     let g = hub.model().await;
-                    g.projects.iter().find(|(_, x)| !x.removed && (x.root == want || x.root == path)).map(|(id, _)| (id.clone(), capture_projects(&g)))
+                    crate::files::threadpath::root_at(g.projects.iter().filter(|(_, x)| !x.removed).map(|(id, x)| (id, x.root.as_str())), &[&want, path], cfg!(windows)).map(|id| (id.clone(), capture_projects(&g)))
                 };
                 if let Some((id, projs)) = found {
                     if let Some(v) = project_json_from_snap(&projs, &id, &HashMap::new()) { return Ok(json!({"project":v})) }
@@ -1779,19 +2230,39 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
             if !s(p, "env").is_empty() { if !matches!(s(p, "env"), "auto" | "worktree" | "local") { return Err(err("env: auto, worktree or local")) } q["env"] = p["env"].clone() }
             for k in ["title", "provider", "model"] { if !s(p, k).is_empty() { q[k] = p[k].clone() } }
             if project == crate::sidebar::CHATS && s(p, "title").is_empty() { q["title"] = json!("New chat"); }
+            // the same clientId again (the answer was lost and Start pressed once more) is the thread already made, whatever else changed; its first
+            // message has that id too. One at a time, as a message's is.
+            let client_id = Some(s(p, "clientId")).filter(|x| safe_id(x)).unwrap_or("");
+            let _alone = if client_id.is_empty() { None } else { Some(alone(sent_key(hub, "", client_id)).await) };
+            if !client_id.is_empty() {
+                let key = client_key(client_id);
+                // made here before, and now meant for a project of another machine: still that thread
+                if far_proj { if let Some(t) = hub.model().await.threads.get(&format!("tp-{key}")).filter(|t| !t.deleted) { q["project"] = json!(t.project) } }
+                q["clientKey"] = json!(key);
+            }
             let r = rpc(hub, c, "thread.create", q).await?;
             let id = r["thread"].as_str().unwrap_or("").to_string(); if id.is_empty() { return Err(err("no thread was made")) }
             let far = machines::is_far(&id);
             let runtime = if !s(p, "runtime").is_empty() { s(p, "runtime") } else if s(p, "permission") == "auto" { "full-access" } else { "approval-required" };
-            rpc(hub, c, "thread.modes", json!({"thread":id,"runtime":runtime})).await?;
-            if !s(p, "effort").is_empty() { rpc(hub, c, "thread.effort", json!({"thread":id,"effort":s(p, "effort")})).await?; }
-            if !s(p, "speed").is_empty() { rpc(hub, c, "thread.speed", json!({"thread":id,"speed":s(p, "speed")})).await?; }
+            // known: the answer says the text its first message has (`text`), so the phone can keep words changed since. Of a thread on another machine
+            // that is not known here: nothing is sent and `text` is empty, so the words stay with the person.
+            let again = r["again"] == true;
+            let first = if again && !far { stored_entry(hub, &id, client_id).await } else { None };
+            // it began already: what was chosen since stands
+            let began = first.is_some() || (again && far);
+            let mut stands = again.then(|| first.as_ref().map_or("", |e| s(e, "text")).to_string());
+            if !began {
+                rpc(hub, c, "thread.modes", json!({"thread":id,"runtime":runtime})).await?;
+                if !s(p, "effort").is_empty() { rpc(hub, c, "thread.effort", json!({"thread":id,"effort":s(p, "effort")})).await?; }
+                if !s(p, "speed").is_empty() { rpc(hub, c, "thread.speed", json!({"thread":id,"speed":s(p, "speed")})).await?; }
+            }
             // (a thread just made on a linked machine is not in the mirror yet: its first message goes straight there)
-            if has_text {
+            if has_text && !began {
                 let sent = if far {
-                    rpc(hub, c, "turn.start", json!({"thread":id,"text":s(p, "text"),"msg":format!("m{}-{}", now_ms(), hub.fresh_client())})).await.map(|_| ())
+                    let msg = if client_id.is_empty() { format!("m{}-{}", now_ms(), hub.fresh_client()) } else { client_id.to_string() };
+                    rpc(hub, c, "turn.start", json!({"thread":id,"text":s(p, "text"),"msg":msg})).await.map(|_| ())
                 } else {
-                    send_message(hub, c, &id, s(p, "text"), "", &atts, &Value::Null, &Value::Null).await.map(|_| ())
+                    send_message(hub, c, &id, s(p, "text"), client_id, &atts, &Value::Null, &Value::Null).await.map(|_| ())
                 };
                 if let Err(mut e) = sent {
                     if !e.is_object() {
@@ -1801,18 +2272,20 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
                     e["thread"] = json!(id);
                     return Err(e);
                 }
+                if again { stands = Some(s(p, "text").to_string()) } // (made by an earlier try that ended before its message: this one sent it)
             }
+            let answer = |thread: Value| { let mut a = json!({"thread":thread}); if let Some(t) = &stands { a["text"] = json!(t) } a };
             let snap = { let g = hub.model().await; ThreadSnap::capture(hub.store.path(), &g, &id) };
             let asks = open_ask_counts(hub);
-            if far { return Ok(json!({"thread":far_made_from_snap(hub, snap.as_ref(), &id, project, s(p, "title"))})) }
-            snap.map(|s| json!({"thread":thread_json_from_snap(hub, &id, &s, &asks)})).ok_or_else(|| err("no thread was made"))
+            if far { return Ok(answer(far_made_from_snap(hub, snap.as_ref(), &id, project, s(p, "title")))) }
+            snap.map(|s| answer(thread_json_from_snap(hub, &id, &s, &asks))).ok_or_else(|| err("no thread was made"))
         }
         "message.send" => Ok(json!({"entry":send_message(hub, c, s(p, "thread"), s(p, "text"), s(p, "clientId"), p.get("attachments").unwrap_or(&Value::Null), p.get("voice").unwrap_or(&Value::Null), p.get("replyTo").unwrap_or(&Value::Null)).await?})),
         "attachment.get" => attachment_get(hub, p),
         "message.image" => message_image(hub, p).await,
         "ask.answer" => {
             if p.get("quick").is_some() {
-                let root=thread_root(&*hub.model.read().await,s(p,"thread"));
+                let root=thread_root(&*hub.model().await,s(p,"thread"));
                 let expected=quick_approval(hub,&root,s(p,"thread"),s(p,"ask"));
                 if expected.as_deref()!=Some(s(p,"quick")) || !matches!(s(p,"answer"),"accept"|"decline") {
                     return Err(err("Open the thread to review this request"))
@@ -1929,7 +2402,9 @@ fn value_hash_u64(v: &Value) -> u64 {
 #[derive(Default)]
 struct Subs { far_rows: HashMap<String, (HashSet<String>, String)>, far_seen: Option<HashMap<String, String>>, proj_seen: Option<HashMap<String, u64>>, far_threads_fp: Option<FarThreadsFp>, proj_fp: Option<MergedProjFp>, next: u64, subs: Vec<(u64, Topic)>, counts: HashMap<String, (u64, u64)>, terms: HashSet<String>,
     /// `parts:1` subagent subscriptions: the parts each one's client holds (data/open.rs `sub_parts`), so a push carries only what moved
-    sub_held: HashMap<u64, HashMap<String, String>> }
+    sub_held: HashMap<u64, HashMap<String, String>>,
+    /// `paras:1` thread subscriptions: the finished paragraphs each one's client holds
+    live: live::Live }
 impl Subs {
     /// Unlike the global phone feed, page addresses and handoff state belong
     /// only to panes that asked to watch this particular browser.
@@ -2007,7 +2482,7 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
     let mut last_in: HashMap<String, crate::present::thread::Turnk> = HashMap::new();
     let mut viewed: Vec<(u64, String, String)> = vec![];
     let mut allowances = HashSet::new();
-    for l in lines {
+    for (l, seq) in lines.iter().zip(start + 1..) {
         let Ok(e) = serde_json::from_str::<Value>(l) else { continue };
         let opened = if s(&e, "$") == "AskClosed" { ask_opened(hub, s(&e, "id")) } else { None };
         let th = if matches!(s(&e, "$"), "ThreadCreated" | "ThreadRenamed" | "ThreadSettled" | "ThreadUnsettled" | "ThreadWoke" | "ThreadMerged" | "ThreadArchived" | "ThreadPinned" | "ThreadForked" | "ThreadProjectSet" | "ProviderSet" | "ModesSet" | "ThreadDeleted") { s(&e, "id") } else if let Some(o) = &opened { s(o, "thread") } else { s(&e, "thread") }.to_string();
@@ -2064,11 +2539,16 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
                 let bot = bot_chat(&th);
                 let backend = bot && {
                     use std::collections::hash_map::Entry;
-                    let t = match last_in.entry(th.clone()) {
-                        Entry::Occupied(t) => t.into_mut(),
-                        Entry::Vacant(t) => t.insert(bot_turn_before(hub, &th, start).await),
+                    let text = s(&e, "text");
+                    let backend = match last_in.entry(th.clone()) {
+                        Entry::Occupied(t) => t.into_mut().step(id, role, text),
+                        Entry::Vacant(t) => {
+                            let history = bot_turn_before(hub, &th, start);
+                            let turn = crate::present::thread::Turnk::first_step(id, role, text, history).await;
+                            t.insert(turn).backend
+                        }
                     };
-                    t.step(id, role, s(&e, "text")) && role == "assistant" && !crate::present::thread::told_row(id)
+                    backend && role == "assistant" && !crate::present::thread::told_row(id)
                 };
                 if crate::present::thread::hidden(bot, id, role, s(&e, "text")) || backend { en["agentOnly"] = json!(true) }
                 if let Some(a) = e.get("attachments") { en["attachments"] = a.clone() }
@@ -2123,7 +2603,12 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
         if !th.is_empty() && !matches!(s(&e, "$"), "ThreadDeleted") && !th.starts_with("remind") { if !upsert.contains(&th) { upsert.push(th.clone()) } }
         if let Some(mut en) = entry {
             push_projects(hub, std::slice::from_mut(&mut en));
-            for sub in subs.threads(&th) { out.push(d(sub, "entry", json!({"thread":th,"entry":en}))) }
+            let reply = s(&e, "$") == "MessagePosted" && s(&e, "role") == "assistant";
+            for sub in subs.threads(&th) {
+                let mut body = json!({"thread":th,"entry":en});
+                if let Some(ids) = if reply { subs.live.beside(hub, sub, seq) } else { None } { body["paras"] = ids }
+                out.push(d(sub, "entry", body))
+            }
         }
     }
     // a lock moving changes the rows of every thread with a place on it, so each open thread is sent its own again
@@ -2180,8 +2665,9 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
     let moved: Vec<String> = moved.into_iter().filter(|pid| upsert.iter().any(|th| !batch.is_run_hidden(th) && snaps.get(th).is_some_and(|s| s.meta.project == *pid))).collect();
     let asks = open_ask_counts(hub);
     for th in &upsert { if let Some(s) = snaps.get(th) {
-        let t = thread_json_batched_from_snap(hub, th, s, &asks, &batch);
         let targets: Vec<u64> = if batch.is_run_hidden(th) { subs.threads(th) } else { lists.iter().copied().chain(subs.threads(th)).collect() };
+        if targets.is_empty() { continue }
+        let t = thread_json_batched_from_snap(hub, th, s, &asks, &batch);
         for sub in targets { out.push(d(sub, "thread", json!({"thread":t}))) }
     } }
     // pushed only when a count moved (a message in a thread leaves them as they were)
@@ -2268,12 +2754,19 @@ async fn far_pushes(hub: &Hub, subs: &mut Subs) -> Vec<Value> {
         let turn = hub.mirrors().shown(|far| machines::holder(far, &th).map_or(String::new(), |(_, st)| st.threads.get(&th).map_or(String::new(), |t| turn_word(t.turn.word()).to_string())));
         let targets = subs.threads(&th); let bot = far_bot(hub, &th);
         let known = subs.far_rows.entry(th.clone()).or_insert_with(|| (rows.iter().map(|r| r.id.clone()).collect(), turn.clone()));
-        let backend = if bot { let o = oldest_ord(&page.rows); backend_of(&th, &page.rows, if o > 1 { f.page(&th, o, 32).map(|p| p.rows).unwrap_or_default() } else { vec![] }) } else { HashSet::new() };
+        // Only new visible rows need bot history. Share it across this page's entries.
+        let backend = std::cell::OnceCell::new();
         let mut noise = crate::present::thread::Noise::default();
         for r in rows {
             let shows = noise.shown(r.kind == "msg", &r.role, &r.akind, &r.text);
             if !known.0.insert(r.id.clone()) || !shows { continue }
-            if let Some(mut en) = row_entry_hid(r, bot, &backend) {
+            let hidden = backend.get_or_init(|| {
+                if !bot { return HashSet::new() }
+                let o = oldest_ord(&page.rows);
+                let older = if o > 1 { f.page(&th, o, 32).map(|p| p.rows).unwrap_or_default() } else { vec![] };
+                backend_of(&th, &page.rows, older)
+            });
+            if let Some(mut en) = row_entry_hid(r, bot, hidden) {
                 push_projects(hub, std::slice::from_mut(&mut en));
                 for sub in &targets { out.push(d(*sub, "entry", json!({"thread":th,"entry":en}))) }
             }
@@ -2309,11 +2802,7 @@ fn live_pushes(f: &Value, subs: &Subs) -> Vec<Value> {
         "clone.repos" => out.push(json!({"t":"d","k":"clone.repos"})),
         "clone.signin" => out.push(json!({"t":"d","k":"clone.signin","signin":f["signin"]})),
         // the hub the person's home moved to (net/homemove.rs): the phone adds it by itself
-        "info" => if let Some(m) = f["info"].as_object() {
-            // the hub offer, and what the management windows and checks draw (feature "mgmt"): the phones show the same panels
-            let keep: serde_json::Map<String, Value> = m.iter().filter(|(k, _)| phone_info(k)).map(|(k, v)| (k.clone(), v.clone())).collect();
-            if !keep.is_empty() { out.push(json!({"t":"info","info":keep})) }
-        },
+        "info" => out.extend(phone_info_frame(f)),
         _ => {}
     }
     out
@@ -2326,7 +2815,7 @@ pub fn phone_info_frame(v: &Value) -> Option<Value> {
     let keep: serde_json::Map<String, Value> = v["info"].as_object()?.iter().filter(|(k, _)| phone_info(k)).map(|(k, v)| (k.clone(), v.clone())).collect();
     (!keep.is_empty()).then(|| json!({"t":"info","info":keep}))
 }
-pub fn phone_info(key: &str) -> bool { key == "keybinds.changed" || key == "hub.offer" || key == "hub.back" || key == crate::settings::provider_notice::INFO_KEY || key == crate::enterprise::policy::INFO_KEY || key == "enterprise.status" || key.starts_with("mgmt.") || key.starts_with("kicad.checks.") || key.starts_with("review.") }
+pub fn phone_info(key: &str) -> bool { key == "keybinds.changed" || key == "hub.offer" || key == "hub.back" || key == "hub.notice" || key == crate::settings::provider_notice::INFO_KEY || key == crate::enterprise::policy::INFO_KEY || key == "enterprise.status" || key.starts_with("mgmt.") || key.starts_with("kicad.checks.") || key.starts_with("review.") }
 
 async fn handle(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, v: &Value) -> Value {
     handle_for(hub, c, subs, v, false).await
@@ -2337,7 +2826,8 @@ async fn handle_for(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, v: &Value, is
     let res = match m {
         "subscribe" => match (s(&p, "topic"), s(&p, "thread")) {
             ("lists", _) => { subs.next += 1; subs.subs.push((subs.next, Topic::Lists)); Ok(json!({"sub":subs.next})) }
-            ("thread", th) if hub.model().await.threads.get(th).map_or(false, |t| !t.deleted) || hub.far().map_or(false, |f| f.has(th)) => { subs.next += 1; subs.subs.push((subs.next, Topic::Thread(th.into()))); far_seed(hub, subs, th); Ok(json!({"sub":subs.next})) }
+            ("thread", th) if hub.model().await.threads.get(th).map_or(false, |t| !t.deleted) || hub.far().map_or(false, |f| f.has(th)) => { subs.next += 1; subs.subs.push((subs.next, Topic::Thread(th.into()))); far_seed(hub, subs, th);
+                let mut r = json!({"sub":subs.next}); if live::asked(&p) { live::caught_up(hub, subs.live.seen).await; r["paras"] = live::begin(hub, &mut subs.live, subs.next, th).await } Ok(r) }
             ("browser", th) if ext::known_any(hub, &*hub.model().await, th) => {
                 subs.next += 1;
                 // Native phones use this owner for shot notifications and the JPEG path.
@@ -2358,26 +2848,52 @@ async fn handle_for(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, v: &Value, is
             ("sub", _) => Err(err("unknown thread or key")),
             _ => Err(err("topic: lists, thread, browser or sub")),
         },
-        "unsubscribe" => { let n = p["sub"].as_u64().unwrap_or(0); subs.subs.retain(|(i, _)| *i != n); subs.sub_held.remove(&n); Ok(json!({})) }
+        "unsubscribe" => { let n = p["sub"].as_u64().unwrap_or(0); subs.subs.retain(|(i, _)| *i != n); subs.sub_held.remove(&n); subs.live.drop_sub(n); Ok(json!({})) }
         // feature "open": the thread's page and panels in one reply, by hashed parts (data/open.rs)
         "thread.open" => open::thread_open(hub, c, subs, &p, is_browser).await,
         // feature "shell": the sidebar in one reply, by hashed parts per project (data/open.rs)
         "shell.sync" => open::shell_sync(hub, c, subs, &p, is_browser).await,
         _ => match term::call(hub, c.client, &mut subs.terms, m, &p).await { Some(r) => r, None => call(hub, c, m, &p, is_browser).await },
     };
-    match res { Ok(r) => json!({"t":"reply","id":id,"ok":true,"result":r}), Err(e) => err_reply(id, e) }
+    rpc_reply(id, res)
+}
+
+fn rpc_reply(id: Value, res: Result<Value, Value>) -> Value {
+    let result = match res {
+        Ok(result) => result,
+        Err(e) => return err_reply(id, e),
+    };
+    // Keep wire order and move the owned payload instead of serializing it through json!.
+    let mut reply = json!({"t":"reply","id":id,"ok":true});
+    reply["result"] = result;
+    reply
 }
 
 /// A request that waits on another machine (its thread or project is `<link>~<id>`, or a viewer read about a drawing watched there) is run off the socket's loop,
 /// so a machine that is slow or away holds up nothing else on this phone; its reply comes when it comes.
 fn waits_far(v: &Value) -> bool {
     let (m, p) = (s(v, "m"), v.get("p").unwrap_or(&Value::Null));
+    if matches!(m, "kicad.blood.scene" | "kicad.blood.edit" | "kicad.blood.takeover" | "kicad.blood.review_focus") || (m == "sexcrandr.pane" && matches!(s(p, "action"), "frame" | "live")) { return true }
     if matches!(m, "machine.term.new" | "machine.term.signin") || m.starts_with("term.") { return term::far_wait(m, p) }
     if matches!(m, "subscribe" | "unsubscribe" | "thread.entries" | "thread.open" | "link.resolve") { return false }
     // A command can name a remote project in the draft itself.
     if m == "composer.run" && matches!(crate::session::composer::word_of(s(p, "text")), Some(crate::session::composer::Word::Spawn)) { return true }
     if m == "clone.repos" || m == "clone.signin" { return true } // gh may take seconds: answered later, the socket keeps answering meanwhile
     machines::is_far(s(p, "thread")) || machines::is_far(s(p, "project")) || matches!(m, "viewer.info" | "viewer.probe" | "viewer.watch")
+}
+/// A press on Settings' Notifications or Voice page is answered when it is on the disk, and a busy disk takes seconds: it runs beside the socket's loop, so a thread
+/// opened meanwhile does not wait for it. The presses of one connection run one after the other in the order they came (two quick ones on a switch: the last one
+/// stands; the key's Save and its Remove too), and the queued ones run to their end when the phone leaves, as they did in the loop.
+fn is_press(m: &str) -> bool { matches!(m, "notify.page.act" | "voice.page.act" | "voice.key") }
+/// The most presses of a connection that wait; past it the loop waits for a place, as it waited for every press before. None is dropped.
+const PRESSES: usize = 32;
+/// (id, method, params)
+type Press = (Value, String, Value);
+async fn presses(hub: Arc<Hub>, mut c: Conn, is_browser: bool, mut rx: tokio::sync::mpsc::Receiver<Press>, late: tokio::sync::mpsc::UnboundedSender<Value>) {
+    while let Some((id, m, p)) = rx.recv().await {
+        // (`answered`: one that panics is answered too, and the next ones run)
+        for r in wire::beside::answered(id.clone(), async { vec![rpc_reply(id, call(&hub, &mut c, &m, &p, is_browser).await)] }).await { let _ = late.send(r); }
+    }
 }
 /// Who owns a `data/1` WebSocket connection.
 /// `Native`: hub token or paired phone/desktop token, verified via `hub.admit_blocking`.
@@ -2446,7 +2962,7 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
     // every frame after the hello compressed when the client asked for a codec this hub has (docs/PHONE-DATA.md, Compression)
     let mut tx = crate::wire::z::ZSink::new(tx, z);
     let (mut conn, _) = hub.connect(true);
-    let mut outbox = hub.attach(conn.client);
+    let mut outbox = hub.attach_as(conn.client, crate::term::frame::Form::Text);
     struct Detach(Arc<Hub>, u64); impl Drop for Detach { fn drop(&mut self) { layout::global(&self.0.cfg.home).forget_client(self.1); self.0.detach(self.1) } }
     let _detach = Detach(hub.clone(), conn.client);
     let browser = match principal {
@@ -2486,8 +3002,9 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
     let (hub_offer, notice, migrating) = if browser.is_some() {
         (String::new(), Value::Null, Value::Null)
     } else {
+        let offer = s(&hub.info_arc(), "hub.offer").to_owned();
         (
-            hub.info_now()["hub.offer"].as_str().unwrap_or("").to_string(),
+            offer,
             crate::guard::notice(&crate::guard::status(&hub.cfg.home)),
             crate::import014::phone_state(&hub).await,
         )
@@ -2497,7 +3014,7 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
     let favorite_models = crate::settings::models::parse_favorite_keys(&hub.setting(crate::settings::models::FAVORITES_KEY).await.unwrap_or_default());
     let streamer = hub.setting("privacy.streamer").await.as_deref() == Some("on");
     let notify_sound = crate::push::sound_on(hub.setting(crate::push::SOUND).await.as_deref());
-    let mut hello = json!({"t":"hello","proto":PROTO,"hub":host,"name":name,"version":hub.cfg.version,"epoch":hub.epoch,"seq":seen,"now":now_ms(),"features":FEATURES,"theme":theme,"locale":locale,"favoriteModels":favorite_models,"hubOffer":hub_offer,"hubBack":hub.info_now()["hub.back"].as_str().unwrap_or(""),"commands":crate::session::composer::words(),"notice":notice,"migrating":migrating,"noProvider":no_provider,"streamer":streamer,"notifySound":notify_sound,"enterprisePolicy":crate::enterprise::policy::state_for(&hub.cfg.home).summary_json()}); if let Some(c) = z { hello["z"] = json!(c) }
+    let mut hello = json!({"t":"hello","proto":PROTO,"hub":host,"name":name,"version":hub.cfg.version,"epoch":hub.epoch,"seq":seen,"now":now_ms(),"features":FEATURES,"theme":theme,"locale":locale,"favoriteModels":favorite_models,"hubOffer":hub_offer,"hubBack":s(&hub.info_arc(), "hub.back"),"commands":crate::session::composer::words(),"notice":notice,"migrating":migrating,"noProvider":no_provider,"streamer":streamer,"notifySound":notify_sound,"enterprisePolicy":crate::enterprise::policy::state_for(&hub.cfg.home).summary_json()}); if let Some(c) = z { hello["z"] = json!(c) }
     if browser.as_ref().is_some_and(|(id, reg)| reg.browser_machine_setup(id)) {
         hello["features"].as_array_mut().unwrap().push(json!("machineSetupOwner"));
     }
@@ -2507,7 +3024,7 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
     let mut presence_sent = crate::net::presence::now(&hub).await; hello["presence"] = presence_sent.clone();
     // the fleet's versions in one line (feature "fleet", present/fleet.rs): null for one machine; `k:"fleet"` pushes follow it
     let mut fleet_sent = crate::present::fleet::fleet_now(&hub).await; hello["fleet"] = fleet_sent.clone();
-    let mut fleet_update_sent = hub.info_now()["fleet.update"].as_str().unwrap_or("").to_string();
+    let mut fleet_update_sent = s(&hub.info_arc(), "fleet.update").to_owned();
     // a machine paired since the bot got its home, not yet allowed or put off (feature "secondmachine", present/prompts.rs): the prompt a phone
     // draws in Needs you; null when there is none (or no bot); `k:"secondMachinePrompt"` pushes follow it
     let mut prompt_sent = second_machine_prompt(&hub).await; hello["secondMachinePrompt"] = prompt_sent.clone();
@@ -2529,7 +3046,9 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
         if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&json!({"t":"info","info":{crate::settings::provider_notice::INFO_KEY:val}}), json_mode)).await? { return Ok(()) }
     }
     let (late_tx, mut late_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
-    let mut subs = Subs::default();
+    let mut press_tx: Option<tokio::sync::mpsc::Sender<Press>> = None;
+    let mut subs = Subs::default(); subs.live.seen = seen;
+    let mut grew = hub.paras.grew.subscribe();
     let mut beat = tokio::time::interval(Duration::from_millis(15000)); beat.tick().await;
     let mut far_beat = tokio::time::interval(Duration::from_millis(2000)); far_beat.tick().await;
     let mut swarm_marks: Option<HashMap<String, String>> = None;
@@ -2595,14 +3114,29 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                 }
                 // Opt in per watch. Clients predating this field keep their old frame set.
                 if method == "viewer.watch" { wants_sheets = params["sheets"] == true }
+                if is_press(method) {
+                    let q = press_tx.get_or_insert_with(|| {
+                        let (q, rx) = tokio::sync::mpsc::channel(PRESSES);
+                        tokio::spawn(presses(hub.clone(), conn.asker(), browser.is_some(), rx, late_tx.clone())); q
+                    });
+                    if q.send((v["id"].clone(), method.to_string(), params.clone())).await.is_ok() { continue }
+                }
                 if waits_far(&v) {
                     let is_browser = browser.is_some();
                     let (hub, late, id, m, p) = (hub.clone(), late_tx.clone(), v["id"].clone(), v["m"].as_str().unwrap_or("").to_string(), v.get("p").cloned().unwrap_or(Value::Null));
                     let mut c2 = Conn { local_view_socket: false, sent: vec![], client: conn.client, gen: conn.gen.clone(), view_id: String::new(), target: Value::Null, cbor: false, lastrev: 0 };
                     tokio::spawn(async move {
                         let res = match term::far_wait(&m, &p) { true => term::far_call(&hub, c2.client, &m, &p).await, false => call(&hub, &mut c2, &m, &p, is_browser).await };
-                        let _ = late.send(match res { Ok(r) => json!({"t":"reply","id":id,"ok":true,"result":r}), Err(e) => err_reply(id, e) });
+                        let _ = late.send(rpc_reply(id, res));
                     });
+                    continue
+                }
+                if method == "sidebar.sections" {
+                    let msg = match sidebar_sections_cached_at(&hub, params, crate::hub::now_ms() / 1000) {
+                        Ok(entry) => pack_reply_cached(&v["id"], &entry, json_mode),
+                        Err(e) => pack(&err_reply(v["id"].clone(), e), json_mode),
+                    };
+                    if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, msg).await? { return Ok(()) }
                     continue
                 }
                 let r = handle_for_boxed(&hub, &mut conn, &mut subs, &v, browser.is_some()).await;
@@ -2617,7 +3151,9 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
             // inbound requests and heartbeats can run without waking every client.
             n = async { if catching_up { Ok(0) } else { changes.recv().await } } => {
                 if let Err(tokio::sync::broadcast::error::RecvError::Closed) = n { return Ok(()) }
-                let len = hub.store.len();
+                let mut len = hub.store.len();
+                // the log is written a moment before the model has it, and only then is it known which paragraphs a message took
+                if subs.live.any() { len = len.min(hub.model().await.lines as usize) }
                 let mut sent = false;
                 if len > seen {
                     let lines = hub.store.range(seen, len.min(seen + 2000))?;
@@ -2627,8 +3163,9 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                         let f = json!({"t":"streamer","on":on});
                         if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&f, json_mode)).await? { return Ok(()) }
                     }
-                    let pushes = deltas(&hub, seen, &lines, &mut subs).await;
-                    seen += lines.len();
+                    let mut pushes = deltas(&hub, seen, &lines, &mut subs).await;
+                    seen += lines.len(); subs.live.seen = seen;
+                    pushes.extend(subs.live.gone(&hub, seen));
                     let inv_changed = lines.iter().any(|l| l.contains("\"accounts.inventory\""));
                     let home_changed = lines.iter().any(|l| l.contains("\"home.moving\"") || l.contains("\"home.at\""));
                     for mut f in pushes {
@@ -2675,6 +3212,15 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                     }
                 }
             }
+            // the finished paragraphs of a reply being written, for the subscriptions that asked (data/live.rs)
+            g = grew.recv() => match g {
+                Ok(th) => subs.live.grew(Some(&th)),
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => subs.live.grew(None),
+                Err(_) => return Ok(()),
+            },
+            _ = subs.live.wait() => for p in subs.live.pushes(&hub).await {
+                if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&p, json_mode)).await? { return Ok(()) }
+            },
             o = outbox.recv() => { let Some(o) = o else { return Ok(()) };
                 match o { Out::Close => { if browser.is_some() { let _ = tx.send(Message::Close(None)).await; } return Ok(()) }
                     // a viewer's plot frames (binary CBOR) and its small announcements; anything else the hub pushes is for the other clients
@@ -2702,7 +3248,8 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                             let frame = json!({"t":"info","info":pane});
                             if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&frame, json_mode)).await? { return Ok(()) }
                         }
-                        if let Some(f) = phone_info_frame(&v) {
+                        // `hub.notice` is hello's `notice` as it changes; a browser is not told it there either
+                        if let Some(f) = phone_info_frame(&v).filter(|f| browser.is_none() || f["info"].as_object().is_some_and(|m| m.keys().any(|k| k != "hub.notice"))) {
                             if let Some(raw) = f["info"].get(crate::settings::provider_notice::INFO_KEY) {
                                 no_provider_sent = raw.as_str().and_then(|s| if s.is_empty() { None } else { serde_json::from_str(s).ok() }).unwrap_or(Value::Null);
                             }
@@ -2730,7 +3277,12 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                 }
                 { let sm = second_machine_prompt(&hub).await; if sm != prompt_sent { prompt_sent = sm.clone(); for sub in subs.lists() { if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&d(sub, "secondMachinePrompt", json!({"secondMachinePrompt": sm})), json_mode)).await? { return Ok(()) } } } }
                 { let fl = crate::present::fleet::fleet_now(&hub).await; if fl != fleet_sent { fleet_sent = fl.clone(); for sub in subs.lists() { if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&d(sub, "fleet", json!({"fleet": fl})), json_mode)).await? { return Ok(()) } } } }
-                { let fu = hub.info_now()["fleet.update"].as_str().unwrap_or("").to_string(); if !fu.is_empty() && fu != fleet_update_sent { fleet_update_sent = fu.clone(); if let Ok(st) = serde_json::from_str::<Value>(&fu) { for sub in subs.lists() { if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&d(sub, "fleet.update", json!({"state": st})), json_mode)).await? { return Ok(()) } } } } }
+                let update = changed_fleet_update(&hub.info_arc(), &mut fleet_update_sent);
+                if let Some(st) = update {
+                    for sub in subs.lists() {
+                        if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&d(sub, "fleet.update", json!({"state": st})), json_mode)).await? { return Ok(()) }
+                    }
+                }
                 { let pr = crate::net::presence::now(&hub).await; if pr != presence_sent { presence_sent = pr.clone(); for sub in subs.lists() { if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&d(sub, "presence", json!({"presence": pr})), json_mode)).await? { return Ok(()) } } } }
                 let h = crate::net::home::now(&hub).await;
                 if h != home_sent { home_sent = h.clone(); for sub in subs.lists() { if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&d(sub, "home", json!({"home": h})), json_mode)).await? { return Ok(()) } } }

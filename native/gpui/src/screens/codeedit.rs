@@ -88,7 +88,8 @@ pub fn open(this: &mut Backplane, rel: &str, cx: &mut Context<Backplane>) {
     let repl = field(cx, "AskInput", &trs("Replace with")); // i18n-ok: a key context
     cx.subscribe(&find, |this, _, ev: &ComposerEvent, cx| match ev { ComposerEvent::Submit => step_find(this, 1, cx), ComposerEvent::SubmitBack => step_find(this, -1, cx), _ => {} }).detach();
     cx.subscribe(&repl, |this, _, ev: &ComposerEvent, cx| if matches!(ev, ComposerEvent::Submit) { replace(this, false, cx) }).detach();
-    cx.observe(&ed, |_, _, cx| cx.notify()).detach();
+    // the colours follow each change of the text (`sync` is otherwise called only when the hub's data comes)
+    cx.observe(&ed, |this, _, cx| { sync(this, cx); cx.notify() }).detach();
     let view = if has_rendered(rel) { View::Rendered } else { View::Edit };
     this.screens.files.doc = Some(Doc { rel: rel.to_string(), ed, find, repl, find_open: false, sha: String::new(), saved: String::new(), load: Load::Loading, truncated: false, view, head: None, conflict: None,
         lang: syntax::lang_of(rel), painted: None, find_sig: None, matches: vec![], csv_sort: None, csv: UniformListScrollHandle::new(), csv_cache: RefCell::new(None), diff_cache: RefCell::new(None), said: String::new() });
@@ -98,7 +99,7 @@ pub fn close(this: &mut Backplane) { this.screens.files.doc = None; }
 
 pub fn dirty(d: &Doc, cx: &App) -> bool { d.load == Load::Ready && d.ed.read(cx).content.as_ref() != d.saved }
 
-/// Each frame: the colours and the find bar's matches follow the text (recomputed only when it changed).
+/// At each change of the text or of the hub's data: the colours and the find bar's matches follow the text (recomputed only when it changed).
 pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
     let light = this.light();
     let Some(d) = this.screens.files.doc.as_mut() else { return };
@@ -107,7 +108,7 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
     let paint_key = sig_mix((text_sig, text.len(), light));
     if d.painted != Some(paint_key) {
         d.painted = Some(paint_key);
-        let spans: Vec<(Range<usize>, gpui::Hsla)> = syntax::spans(&text, d.lang).into_iter().map(|(r, t)| (r, syntax::color(t, light))).collect();
+        let spans = syntax::spans(&text, d.lang).into_iter().map(|(r, t)| (r, syntax::color(t, light))).collect();
         d.ed.update(cx, |c, _| { c.syntax = spans; c.light = light; });
     }
     if !d.find_open {
@@ -430,18 +431,38 @@ pub fn sep_of(rel: &str, text: &str) -> char {
     let n = |c: char| first.matches(c).count();
     if n(';') > n(',') && n(';') > n('\t') { ';' } else if n('\t') > n(',') { '\t' } else { ',' }
 }
-/// A cell's value when it is a number with an SI prefix and a unit (a BOM's 10k, 4.7uF, 100nF), for sorting.
+/// A cell's value when it is a number with an SI prefix and a unit (a BOM's 10k, 4.7uF, 100 nF) or an exponent (SPICE's 1.0e-06), for sorting.
+/// The web's `cellValue` (files-model.ts) reads the same numbers.
 pub fn value_of(s: &str) -> Option<f64> {
-    let t = s.trim(); let end = t.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+')).unwrap_or(t.len());
+    let t = s.trim();
+    let mut end = t.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+')).unwrap_or(t.len());
     if end == 0 { return None }
+    // an e with no digits after it is a unit's letter
+    if t[end..].starts_with(['e', 'E']) {
+        let sign = usize::from(t[end + 1..].starts_with(['-', '+']));
+        let digits = t[end + 1 + sign..].bytes().take_while(u8::is_ascii_digit).count();
+        if (1..=3).contains(&digits) { end += 1 + sign + digits }
+    }
     let n: f64 = t[..end].parse().ok()?;
     if !n.is_finite() { return None }
-    let rest = &t[end..];
+    let rest = t[end..].trim_start();
+    let is_unit = |c: char| c.is_ascii_alphabetic() || matches!(c, 'Ω' | '\u{2126}' | '%');
     let mut ch = rest.chars();
-    let m = match ch.next() { None => 1., Some('p') => 1e-12, Some('n') => 1e-9, Some('u') | Some('µ') => 1e-6, Some('m') => 1e-3, Some('k') | Some('K') => 1e3, Some('M') => 1e6, Some('G') => 1e9, Some(c) if c.is_alphabetic() || c == '%' || c == 'Ω' => return if rest.chars().all(|c| c.is_alphabetic() || c == '%' || c == 'Ω') { Some(n) } else { None }, _ => return None };
-    if !ch.all(|c| c.is_alphabetic() || c == 'Ω' || c == '%') { return None }
+    let m = match ch.next() {
+        None => 1.,
+        Some('p') => 1e-12,
+        Some('n') => 1e-9,
+        Some('u') | Some('µ') | Some('\u{3bc}') => 1e-6,
+        Some('m') => 1e-3,
+        Some('k') | Some('K') => 1e3,
+        Some('M') => 1e6,
+        Some('G') => 1e9,
+        Some(c) if is_unit(c) => return if ch.all(is_unit) { Some(if n == 0. { 0. } else { n }) } else { None },
+        _ => return None,
+    };
+    if !ch.as_str().trim_start().chars().all(is_unit) { return None }
     let v = n * m;
-    v.is_finite().then_some(v)
+    v.is_finite().then_some(if v == 0. { 0. } else { v })
 }
 /// Natural order: digits as numbers ("R2" before "R10"), case-insensitive, without heap allocations.
 pub fn natural(a: &str, b: &str) -> std::cmp::Ordering {
@@ -633,6 +654,40 @@ fn diff_view(light: bool, d: &Doc, cx: &mut Context<Backplane>) -> AnyElement {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[cfg(target_os = "linux")] // windows that draw nowhere are the Linux client's
+    #[test] fn the_colours_follow_the_text() {
+        let o = crate::screens::size_matrix::child("screens::codeedit::tests::colours_in_a_window", &crate::tmp::dir("colours-home")).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    /// A file opened, typed in and taken back, with nothing from the hub but the file.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "opens a window: the_colours_follow_the_text runs it in a home of its own"]
+    fn colours_in_a_window() {
+        use crate::hub;
+        gpui::enable_headless_windows();
+        gpui::Application::headless().with_assets(crate::art::Assets).run(|cx| {
+            let window = cx.open_window(Default::default(), |w, cx| cx.new(|cx| {
+                let config = hub::Config { hub: String::new(), token_file: std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join("token")).unwrap(), unpaired: true, paired: false, pending: false,
+                    launched: false, swatches: false, gallery: false, fonts: false, pair_link: None, theme: None, exit_after: None, script: None, solid_demo: None };
+                Backplane::new(w, cx, config, std::time::Instant::now())
+            })).unwrap();
+            let mut step = |what: &str, f: &mut dyn FnMut(&mut Backplane, &mut Context<Backplane>)| {
+                window.update(cx, |a, _, cx| f(a, cx)).unwrap();
+                window.update(cx, |a, _, cx| {
+                    let light = a.light();
+                    let d = a.screens.files.doc.as_ref().unwrap();
+                    let text = d.ed.read(cx).content.clone();
+                    assert!(!text.is_empty() && d.painted == Some(sig_mix((sig(&text), text.len(), light))), "{what}: the colours are another text's");
+                }).unwrap();
+            };
+            step("opened", &mut |a, cx| { open(a, "x.rs", cx); assert!(rpc_done(a, "files-load", true, &json!({"path": "x.rs", "text": "fn a() {}\nlet b = 1;", "sha": "1"}).to_string(), cx)); });
+            step("typed in", &mut |a, cx| script(a, "type:// new\\n", cx).unwrap());
+            step("deleted", &mut |a, cx| { let ed = a.screens.files.doc.as_ref().unwrap().ed.clone(); ed.update(cx, |c, cx| c.editor_mut(cx, |e| { e.set_selection(0..3); e.insert(""); })); });
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
     #[test] fn file_editor_document_keys_are_exact() {
         let key = |s| doc_key(&Keystroke::parse(s).unwrap());
         assert_eq!(key("secondary-s"), Some(DocKey::Save));
@@ -647,6 +702,35 @@ mod tests {
         assert_eq!(parse_csv("a,b\r\n\"x, y\",\"say \"\"hi\"\"\"\n\"two\nlines\",3\n", ',', 100), vec![vec!["a", "b"], vec!["x, y", "say \"hi\""], vec!["two\nlines", "3"]]);
         assert_eq!(sep_of("p.tsv", "a,b"), '\t'); assert_eq!(sep_of("p.csv", "a;b;c"), ';'); assert_eq!(sep_of("p.csv", "a,b"), ',');
         assert_eq!(parse_csv("a\nb\nc\n", ',', 2).len(), 2);
+    }
+    #[test] fn csv_columns_sort_by_value_in_every_spelling_of_a_number() {
+        let asc = |cells: &[&str]| -> Vec<String> {
+            let rows: Vec<Vec<String>> = cells.iter().map(|c| vec![c.to_string()]).collect();
+            order(&rows, Some((0, false))).into_iter().map(|i| cells[i].to_string()).collect()
+        };
+        // what SPICE and instruments export
+        assert_eq!(asc(&["1.0e-3", "2.0e-6", "0.5", "5.0E-9", "1e+0"]), ["5.0E-9", "2.0e-6", "1.0e-3", "0.5", "1e+0"]);
+        assert_eq!(asc(&["-1.0e-3", "-2.0e-6", "-0", "0", "+1.0e-6", "1.0e-3"]), ["-1.0e-3", "-2.0e-6", "-0", "0", "+1.0e-6", "1.0e-3"]);
+        assert_eq!(asc(&["2", ".5", "0.1", "5."]), ["0.1", ".5", "2", "5."]);
+        // micro is U+00B5 or U+03BC, ohm U+03A9 or U+2126
+        assert_eq!(asc(&["1mF", "10\u{3bc}F", "1\u{b5}F", "100nF"]), ["100nF", "1\u{b5}F", "10\u{3bc}F", "1mF"]);
+        assert_eq!(asc(&["10 k\u{2126}", "4.7k\u{3a9}", "100 \u{2126}"]), ["100 \u{2126}", "4.7k\u{3a9}", "10 k\u{2126}"]);
+        assert_eq!(asc(&["1e308", "-1e308", "0"]), ["-1e308", "0", "1e308"]);
+        assert_eq!(natural("-0", "0"), std::cmp::Ordering::Equal);
+    }
+    #[test] fn a_csv_exponent_needs_its_digits_and_a_value_that_fits_no_number_is_text() {
+        assert_eq!(value_of("2.5e-3A"), Some(0.0025));
+        assert!((value_of("2.5e-3 mA").unwrap() - 2.5e-6).abs() < 1e-18);
+        assert_eq!(value_of(".5e-3"), Some(0.0005));
+        assert_eq!(value_of("5.e2"), Some(500.));
+        assert_eq!(value_of("5E"), Some(5.));
+        assert_eq!(value_of("5eV"), Some(5.));
+        assert_eq!(value_of("-0").map(f64::to_bits), Some(0.0_f64.to_bits()));
+        assert!((value_of("10\u{3bc}").unwrap() - 10e-6).abs() < 1e-18);
+        assert_eq!(value_of("10 k \u{3a9}"), Some(10000.));
+        for s in ["1e999", "1e308k", "12E4567", "1e-", "1e+", "1e-V", "1N4148", "e5", ".", "+inf", "-inf", "10 V A", "10 k \u{3a9} A", "10V\u{b5}", "10\u{3c0}"] {
+            assert_eq!(value_of(s), None, "{s}");
+        }
     }
 
     #[test]

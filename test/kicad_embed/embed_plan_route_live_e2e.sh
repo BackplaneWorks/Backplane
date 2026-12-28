@@ -16,7 +16,6 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/lib/env_xvfb.sh"
 [ "$EMBED_MODE" = "fork" ] || { echo "embed_plan_route_live_e2e: fork only"; exit 0; }
 discover_bins
-[ -x "$REAL_HOME/.bun/bin/bun" ] && PATH="$REAL_HOME/.bun/bin:$PATH"
 discover_kicad
 RT=$(dirname "$(dirname "$KICAD_BIN")")
 grep -q '"plan-view-api"' "$RT/manifest.json" 2>/dev/null || grep -qa "plan-view-api" "$RT/bin/kicad.real" 2>/dev/null \

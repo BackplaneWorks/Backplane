@@ -28,6 +28,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
@@ -36,15 +38,25 @@ import org.json.JSONObject
 
 private fun JSONArray?.objs(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
 
+/** Waits for the finger to lift, then says the hold is let go: also when the gesture is cancelled under it (the chip left the screen), or
+ *  dictation would go on with nobody holding it. */
+internal suspend fun letGo(held: (Boolean) -> Unit, awaitRelease: suspend () -> Unit) { try { awaitRelease() } finally { held(false) } }
+
 /** The composer's mic chip: red while the hub has a session on. */
 @Composable
 internal fun MicChip(on: Boolean, held: (Boolean) -> Unit = {}, press: () -> Unit) {
     // a tap starts or stops; held (0.4 s), it is hold-to-talk: `held(true)` when the hold begins, `held(false)` when it is let go
-    val hold = Modifier.pointerInput(on) { detectTapGestures(
-        onTap = { press() },
-        onLongPress = { held(true) },
-        onPress = { tryAwaitRelease(); held(false) },
-    ) }
+    // The gesture is never keyed on what the chip shows: dictation starting flips `on` while the finger is still down, and a new key cancels the
+    // gesture. The callbacks are read when a press begins and kept to its end, so a tap or a hold stays in the thread it began in.
+    val pressNow by rememberUpdatedState(press); val heldNow by rememberUpdatedState(held)
+    val hold = Modifier.pointerInput(Unit) {
+        var tapped = pressNow; var mine = heldNow
+        detectTapGestures(
+            onTap = { tapped() },
+            onLongPress = { mine(true) },
+            onPress = { tapped = pressNow; mine = heldNow; letGo(mine) { tryAwaitRelease() } },
+        )
+    }
     Box(Modifier.size(40.dp).clip(dShape).background(if (on) dcs.error else dcs.surfaceVariant).border(BorderStroke(1.dp, if (on) dcs.error else dcs.outlineVariant), dShape).then(hold).testTag("thread.mic"), contentAlignment = Alignment.Center) {
         Icon(if (on) Icons.Default.Stop else Icons.Default.Mic, Msg.android_dictate, tint = if (on) dcs.onError else dcs.onSurfaceVariant, modifier = Modifier.size(18.dp))
     }
@@ -53,7 +65,7 @@ internal fun MicChip(on: Boolean, held: (Boolean) -> Unit = {}, press: () -> Uni
 /** Always on: one tap stops it ("● Listening · Stop"), the same to listen again ("Always on · Listen"). */
 @Composable
 internal fun AlwaysPill() {
-    val stops = DataVoice.always; val paused = DataVoice.alwaysPaused.isNotEmpty()
+    val stops = DataVoice.always; val paused = DataVoice.alwaysPaused.isNotEmpty() || DataVoice.alwaysWaits
     Row(Modifier.heightIn(min = 40.dp).clip(dShape).background(dcs.surfaceVariant).border(BorderStroke(1.dp, if (stops) dcs.error else dcs.outlineVariant), dShape).clickable { DataVoice.alwaysToggle() }.padding(horizontal = 8.dp).testTag("voice.always"),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         DDot(if (!stops) dcs.outlineVariant else if (paused) dcs.onSurfaceVariant else dcs.error, 8)
@@ -128,17 +140,18 @@ internal fun VoiceSettings(highlightRow: String? = null) {
         DataVoice.pageError,
         autoOpenAdv = highlightRow == "voice-adv",
         highlighted = highlightRow == "dictation",
-    ) { action, value, sent ->
-        DataVoice.pageAct(action, value, sent)
-        // the key and the term are spent once the hub has them
-        setOf("secret-save" to "kval", "voice-term" to "vterm", "voice-phrases" to "vphrase").firstOrNull { it.first == action }?.second
+        onlyTyped = true,
+    ) { action, value, typed ->
+        // a box is spent once the hub has its text
+        if (DataVoice.pageAct(action, value, typed)) VoiceText.box(action, value) else null
     }
 }
 
 /**
  * The hub's rows {label, note, tone, buttons:[{label, action, value, on}], fields:[{name, hint, secret, value}]}, drawn the same for every page that has them (Voice, Machines).
  * A row may carry a code to scan: `qr` (one string of '0'/'1' per module row, '1' dark, no quiet zone) and `qrnote`, the line under it.
- * A press calls [act] with the button's action, value and the texts typed; it returns the name of a typed field to clear, if any.
+ * A press calls [act] with the button's action, value and the texts typed; it returns the names of the typed fields to clear (a space between), if any.
+ * [onlyTyped]: [act] gets the boxes the person changed, not the hub's text of the others.
  * The phone's own actions never go to the hub (PageRow.local): `copy` (the value to the clipboard), `share-text` (the share sheet), `open-url` (the browser).
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -150,6 +163,7 @@ internal fun PageRows(
     error: String,
     autoOpenAdv: Boolean = false,
     highlighted: Boolean = false,
+    onlyTyped: Boolean = false,
     act: suspend (String, String, Map<String, String>) -> String?,
 ) {
     val scope = rememberCoroutineScope()
@@ -176,14 +190,14 @@ internal fun PageRows(
                 error = if (atRow && label == pressed) error else "",
                 pendingLabel = { a, v -> inFlight.labelFor(a, v) },
             ) { b ->
-                val action = b.optString("action"); val value = b.optString("value"); val sent = r.optJSONArray("fields").objs().associate { field ->
+                val action = b.optString("action"); val value = b.optString("value"); val sent = r.optJSONArray("fields").objs().filter { !onlyTyped || typed.containsKey(it.getString("name")) }.associate { field ->
                     val name = field.getString("name")
                     name to (typed[name] ?: field.optString("value"))
                 }
                 pressed = label
                 if (!pageLocal(ctx, action, value) && inFlight.start(action, value)) {
                     scope.launch {
-                        try { act(action, value, sent)?.let { typed.remove(it) } }
+                        try { act(action, value, sent)?.split(' ')?.forEach { typed.remove(it) } }
                         finally { inFlight.finish(action, value) }
                     }
                 }
@@ -380,7 +394,9 @@ internal fun PlainRow(r: JSONObject, tag: String, shown: (String, String) -> Str
             Box(Modifier.fillMaxWidth().clip(dShape).background(dview).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).padding(horizontal = 10.dp, vertical = if (compact) 9.dp else 10.dp).testTag("$tag.field.$name")) {
                 if (v.isEmpty()) Text(streamed(Tr.t(f.optString("hint"))), color = dfaint, fontFamily = BpMono, fontSize = 13.sp, maxLines = 1)
                 BasicTextField(v, { type(name, it) }, textStyle = TextStyle(color = dcs.onSurface, fontFamily = BpMono, fontSize = 13.sp), cursorBrush = SolidColor(dcs.primary), singleLine = lines == 1, minLines = lines,
-                    visualTransformation = if (f.optBoolean("secret")) PasswordVisualTransformation() else VisualTransformation.None, modifier = Modifier.fillMaxWidth())
+                    visualTransformation = if (f.optBoolean("secret")) PasswordVisualTransformation() else VisualTransformation.None,
+                    // a key is not for the keyboard to learn
+                    keyboardOptions = if (f.optBoolean("secret")) KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false) else KeyboardOptions.Default, modifier = Modifier.fillMaxWidth())
             }
         }
         val bs = r.optJSONArray("buttons").objs()

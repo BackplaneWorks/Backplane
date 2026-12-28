@@ -25,7 +25,6 @@ pub fn rel(cwd: &str, p: &str) -> String {
     for c in crate::plat::fs::path_forms(cwd) { if p.starts_with(&format!("{c}/")) { return p[c.len() + 1..].to_string() } }
     p.into()
 }
-fn mark(id: &str) -> String { format!("\n{id}\n") }
 
 fn signin(low: &str) -> bool { low.contains("auth") || low.contains("login") || low.contains("no models are available") || low.contains("api key") }
 /// Ocp.hint: the reason, and how to fix it when that is known.
@@ -38,7 +37,12 @@ pub fn hint(msg: &str) -> String {
 }
 /// Ocp.lost: opencode no longer has the session, or it was made in another folder.
 pub fn lost(msg: &str) -> bool { msg.contains("session not found") || msg.contains("does not belong to cwd") }
-fn fail(a: &mut Acp, msg: &str) -> Out { a.done = true; Out { send: vec![], shapes: vec![acp::failed(&hint(msg))] } }
+fn fail(a: &mut Acp, msg: &str, cwd: &str) -> Out {
+    a.done = true;
+    let mut shapes = a.flush_pending(cwd);
+    shapes.push(acp::failed(&hint(msg)));
+    Out { send: vec![], shapes }
+}
 fn err(o: &Value) -> String { acp::error(o, "opencode failed") }
 
 fn opened(fresh: bool, a: &mut Acp, t: &OcpTurn, sid: &str) -> Out {
@@ -55,47 +59,24 @@ fn reply(a: &mut Acp, t: &OcpTurn, o: &Value) -> Out {
     match (id, ok) {
         (1, true) => Out { send: vec![open(&t.acp)], shapes: vec![] },
         (2, true) => { let sid = sid_of(&t.acp.session); opened(t.acp.session.is_empty(), a, t, &sid) }
-        (2, false) => if !t.acp.session.is_empty() && lost(&err(o)) { Out { send: vec![new_rpc(7, &t.acp.cwd, t.acp.servers())], shapes: vec![] } } else { fail(a, &err(o)) },
+        (2, false) => if !t.acp.session.is_empty() && lost(&err(o)) { Out { send: vec![new_rpc(7, &t.acp.cwd, t.acp.servers())], shapes: vec![] } } else { fail(a, &err(o), &t.acp.cwd) },
         (5, true) | (15, true) => Out { send: vec![acp::say(id == 5, &t.acp, &a.sid)], shapes: vec![] },
-        (5, false) | (15, false) => fail(a, &format!("opencode refused the model {}: {}", t.model, err(o))),
+        (5, false) | (15, false) => fail(a, &format!("opencode refused the model {}: {}", t.model, err(o)), &t.acp.cwd),
         (7, true) => { let sid = sid_of(""); let mut r = opened(true, a, t, &sid); r.shapes.push(acp::event("notice", json!({"message":renewed_msg(&t.acp.session)}))); r }
-        (3, true) => Out { send: vec![], shapes: acp::finished_with(a, o.get("result").unwrap_or(&Value::Null)) },
-        (_, false) => fail(a, &err(o)),
+        (3, true) => Out { send: vec![], shapes: acp::finished_with_in(a, o.get("result").unwrap_or(&Value::Null), &t.acp.cwd) },
+        (_, false) => fail(a, &err(o), &t.acp.cwd),
         _ => Out::default(),
     }
 }
 
-/// Ocp.where: what a call works on: its file, pattern, URL or query, else the first place it names.
-pub fn where_(u: &Value, cwd: &str) -> String {
-    let raw = u.get("rawInput").unwrap_or(&Value::Null);
-    let a = acp::gs(raw, "filePath", acp::gs(raw, "path", ""));
-    let p = acp::gs(raw, "pattern", acp::gs(raw, "url", acp::gs(raw, "query", "")));
-    let l = u.get("locations").and_then(Value::as_array).and_then(|l| l.first()).map(|l| acp::gs(l, "path", "").to_string()).unwrap_or_default();
-    rel(cwd, &acp::or(a, &acp::or(p, &l)))
-}
 /// Ocp.say.k: the tool's title (a shell's is its command) and what it works on, unless the title already says it.
 pub fn say_k(title: &str, what: &str) -> String { if what.is_empty() || title.contains(what) { title.into() } else { format!("{title} {what}") } }
-fn what(u: &Value, cwd: &str) -> String { let t = acp::s(u, "title"); let t = if t.is_empty() { let k = acp::s(u, "kind"); if k.is_empty() { "tool" } else { k } } else { t }; say_k(t, &where_(u, cwd)) }
-fn finished(u: &Value) -> bool { matches!(acp::s(u, "status"), "completed" | "failed") }
-fn done_line(u: &Value) -> Vec<Value> { if finished(u) { vec![acp::event("tool.done", json!({"id":acp::s(u, "toolCallId")}))] } else { vec![] } }
 
-fn update(a: &mut Acp, t: &AcpTurn, o: &Value) -> Out {
-    let u = o.get("params").and_then(|p| p.get("update")).unwrap_or(&Value::Null);
-    match acp::s(u, "sessionUpdate") {
-        "tool_call" => Out::default(), // no input yet: logged at its first update
-        "tool_call_update" => {
-            let id = acp::s(u, "toolCallId").to_string();
-            if a.seen.contains(&mark(&id)) { Out { send: vec![], shapes: done_line(u) } }
-            else { a.seen.push_str(&mark(&id)); let mut v = vec![acp::event("item.completed", json!({"item":{"type":"command_execution","id":id,"command":what(u, &t.cwd)}}))]; v.extend(done_line(u)); Out { send: vec![], shapes: v } }
-        }
-        _ => acp::request(a, t, o),
-    }
-}
 /// Ocp.line: one line from opencode.
 pub fn line(a: &mut Acp, t: &OcpTurn, o: &Value) -> Out {
     if !o.is_object() { return Out::default() }
     if acp::s(o, "method").is_empty() { return reply(a, t, o) }
-    if acp::s(o, "method") == "session/update" && a.open_now() { update(a, &t.acp, o) } else { acp::request(a, &t.acp, o) }
+    acp::request_opts(a, &t.acp, o, true)
 }
 
 /// Oc.perm / Oc.config / Oc.args: the model and permissions as config (no flag takes them).
@@ -173,7 +154,7 @@ pub fn patch(j: &Value, out: &str) -> Value {
     ab.insert("opencode".into(), about(ver, out)); m.insert("about".into(), Value::Object(ab)); Value::Object(m)
 }
 /// Port.tmo: `tmo SECS CMD...` (timeout(1), gtimeout, or a perl supervisor).
-const TMO: &str = r#"tmo() { t=$1; shift; if command -v timeout >/dev/null 2>&1; then timeout -k 1 "$t" "$@"; elif command -v gtimeout >/dev/null 2>&1; then gtimeout -k 1 "$t" "$@"; else perl -e 'use POSIX qw(setpgid); my $t=shift; my $p=fork; defined($p) or exit 125; if (!$p) { setpgid(0,0)==0 or exit 125; exec {$ARGV[0]} @ARGV; exit 127; } setpgid($p,$p); my $stop=sub { my ($sig,$code)=@_; kill $sig,-$p; sleep 1; kill "KILL",-$p; waitpid($p,0); exit $code; }; $SIG{ALRM}=sub { $stop->("TERM",124); }; $SIG{HUP}=sub { $stop->("HUP",129); }; $SIG{INT}=sub { $stop->("INT",130); }; $SIG{QUIT}=sub { $stop->("QUIT",131); }; $SIG{TERM}=sub { $stop->("TERM",143); }; alarm $t; my $r; do { $r=waitpid($p,0); } while ($r<0 && $!{EINTR}); my $s=$?; alarm 0; exit($r<0 ? 125 : ($s & 127) ? 128+($s & 127) : $s >> 8);' "$t" "$@"; fi; }; "#;
+pub(super) const TMO: &str = r#"tmo() { t=$1; shift; if command -v timeout >/dev/null 2>&1; then timeout -k 1 "$t" "$@"; elif command -v gtimeout >/dev/null 2>&1; then gtimeout -k 1 "$t" "$@"; else perl -e 'use POSIX qw(setpgid); my $t=shift; my $p=fork; defined($p) or exit 125; if (!$p) { setpgid(0,0)==0 or exit 125; exec {$ARGV[0]} @ARGV; exit 127; } setpgid($p,$p); my $stop=sub { my ($sig,$code)=@_; kill $sig,-$p; sleep 1; kill "KILL",-$p; waitpid($p,0); exit $code; }; $SIG{ALRM}=sub { $stop->("TERM",124); }; $SIG{HUP}=sub { $stop->("HUP",129); }; $SIG{INT}=sub { $stop->("INT",130); }; $SIG{QUIT}=sub { $stop->("QUIT",131); }; $SIG{TERM}=sub { $stop->("TERM",143); }; alarm $t; my $r; do { $r=waitpid($p,0); } while ($r<0 && $!{EINTR}); my $s=$?; alarm 0; exit($r<0 ? 125 : ($s & 127) ? 128+($s & 127) : $s >> 8);' "$t" "$@"; fi; }; "#;
 /// Oc.models.sh: the listing script (run with `sh -c`): each model, "!exit <code>\t<last error>" on failure, "!auth\t<provider>\t<method>" per sign-in.
 pub fn models_sh() -> String {
     format!("{TMO}{}", r#"command -v opencode >/dev/null || exit 0; f=$(mktemp); e=$(mktemp); tmo 30 opencode models > "$f" 2> "$e"; c=$?; grep -E '^[A-Za-z0-9][^ ]*/[^ ]*$' "$f"; [ "$c" -eq 0 ] || printf '!exit %s\t%s\n' "$c" "$(grep -v '^[[:space:]]*$' "$e" | tail -n 1 | sed 's/^[[:space:]]*//' | tr -d '\t' | cut -c1-200)"; tmo 15 opencode auth list 2>/dev/null | awk -F '  +' '{sub(/[[:space:]]+$/, "")} NF >= 3 && $NF == "stored" {printf "!auth\t%s\t%s\n", $1, $2}'; rm -f "$f" "$e"; exit 0"#)
@@ -226,4 +207,36 @@ mod tests {
     }
 
     // ---- the laws: each a Rust test named after it ----
+    #[test] fn shell_execute_updates_extract_command_from_raw_input() {
+        let mut a = Acp { sid: "S0".into(), ..Default::default() };
+        let tt = turn("S0", "", false);
+        let u = |v: Value| serde_json::json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"S0","update":v}}).to_string();
+        assert_eq!(emits(&ln(&mut a, &tt, &u(json!({"sessionUpdate":"tool_call","toolCallId":"s1","title":"execute","kind":"execute","status":"pending","rawInput":{"cwd":"/tmp/p"}})))), "");
+        assert_eq!(
+            emits(&ln(&mut a, &tt, &u(json!({"sessionUpdate":"tool_call_update","toolCallId":"s1","status":"in_progress","kind":"execute","title":"execute","rawInput":{"command":"cargo test --offline"}})))),
+            r#"{"type":"item.completed","item":{"type":"command_execution","id":"s1","command":"cargo test --offline"}}"#
+        );
+        assert_eq!(emits(&ln(&mut a, &tt, &u(json!({"sessionUpdate":"tool_call_update","toolCallId":"s1","status":"completed"})))), r#"{"type":"tool.done","id":"s1"}"#);
+        // Eager tool_call with rawInput.command logs immediately and is not lost if update omits rawInput.
+        assert_eq!(
+            emits(&ln(&mut a, &tt, &u(json!({"sessionUpdate":"tool_call","toolCallId":"s2","kind":"execute","rawInput":{"command":"git diff --stat"}})))),
+            r#"{"type":"item.completed","item":{"type":"command_execution","id":"s2","command":"git diff --stat"}}"#
+        );
+        assert_eq!(emits(&ln(&mut a, &tt, &u(json!({"sessionUpdate":"tool_call_update","toolCallId":"s2","status":"completed"})))), r#"{"type":"tool.done","id":"s2"}"#);
+        // OpenCode non-generic titles with empty rawInput on tool_call wait for tool_call_update so arguments are never lost.
+        for (id, title, raw, want) in [
+            ("g1", "grep", json!({"pattern":"foo"}), "grep foo"),
+            ("g2", "glob", json!({"pattern":"**/*.rs"}), "glob **/*.rs"),
+            ("g3", "webfetch", json!({"url":"https://example.com"}), "webfetch https://example.com"),
+            ("g4", "backplane_kicad_edit", json!({"path":"/tmp/p/a.kicad_sch"}), "backplane_kicad_edit a.kicad_sch"),
+        ] {
+            assert_eq!(emits(&ln(&mut a, &tt, &u(json!({"sessionUpdate":"tool_call","toolCallId":id,"title":title,"status":"pending","rawInput":{}})))), "", "{id} must wait for update");
+            assert_eq!(
+                emits(&ln(&mut a, &tt, &u(json!({"sessionUpdate":"tool_call_update","toolCallId":id,"status":"in_progress","title":title,"rawInput":raw})))),
+                format!(r#"{{"type":"item.completed","item":{{"type":"command_execution","id":"{id}","command":"{want}"}}}}"#),
+                "{id}"
+            );
+            assert_eq!(emits(&ln(&mut a, &tt, &u(json!({"sessionUpdate":"tool_call_update","toolCallId":id,"status":"completed"})))), format!(r#"{{"type":"tool.done","id":"{id}"}}"#));
+        }
+    }
 }

@@ -210,6 +210,8 @@ impl DiskModel {
     // Same partition as before_seq, using only the sequence field. Search
     // after releasing the model lock, then read the selected range contiguously.
     fn before_in_slice(&self, s: DiskSlice, seq: u64) -> Option<usize> {
+        // A cursor in one index can be past the other index's entire checkpoint.
+        if (s.last_seq as u64) < seq { return Some(s.len as usize) }
         let (mut lo, mut hi) = (0, s.len as usize);
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
@@ -634,6 +636,9 @@ pub struct Model {
     own_mat: HashSet<String>,               // threads whose `own` was materialized into RAM (after MessageDeleted)
     sent_mat: HashSet<String>,              // threads whose `sent` was materialized into RAM (after MessageDeleted)
     pub threads: HashMap<String, ThreadMeta>,
+    /// Non-deleted threads whose `turn` is currently `"running"` or `"failed"`.
+    /// Kept in exact sync across `TurnChanged`, `ThreadDeleted`, `ThreadCreated`, and checkpoint load.
+    pub active_turns: HashSet<String>,
     pub projects: HashMap<String, ProjectMeta>,
     /// Live setting deltas over `disk` (`Some(seq)` = set, `None` = removed). When `disk` is None, holds all settings.
     settings: BTreeMap<String, Option<u32>>,
@@ -1094,8 +1099,12 @@ impl Model {
         let (own, sent) = (read_index(&h["own"])?, read_index(&h["sent"])?);
         if at != flen { return None }
         let disk = DiskModel { file, settings_off, settings_end, settings_count, settings_idx, all_off, all_len, own, sent };
+        let active_turns: HashSet<String> = meta.threads.iter()
+            .filter(|(_, th)| !th.deleted && (th.turn == "running" || th.turn == "failed"))
+            .map(|(k, _)| k.clone())
+            .collect();
         Some(Model { next_ord: h["next_ord"].as_u64()? as u32, lines: lines as u32, disk: Some(std::sync::Arc::new(disk)), all: vec![], own: HashMap::new(), sent: HashMap::new(), own_mat: HashSet::new(), sent_mat: HashSet::new(),
-            folds: meta.folds, threads: meta.threads, projects: meta.projects, settings: BTreeMap::new(), dead: vec![] })
+            folds: meta.folds, threads: meta.threads, active_turns, projects: meta.projects, settings: BTreeMap::new(), dead: vec![] })
     }
     pub fn apply_line(&mut self, seq: u32, line: &str) { self.lines = self.lines.max(seq); if let Ok(e) = serde_json::from_str::<Ev>(line) { self.apply(seq, &e) } }
 
@@ -1116,18 +1125,38 @@ impl Model {
             }
             "ProjectCreated" => { self.projects.insert(t(&e.id), ProjectMeta { title: t(&e.title), root: t(&e.root), removed: false }); return }
             "ProjectRemoved" => { if let Some(p) = self.projects.get_mut(&t(&e.id)) { p.removed = true } return }
-            "ThreadCreated" => { self.threads.insert(t(&e.id), ThreadMeta { project: t(&e.project), title: t(&e.title), env: t(&e.env), branch: t(&e.branch), worktree: t(&e.worktree),
+            "ThreadCreated" => { let th_id = t(&e.id); self.active_turns.remove(&th_id); self.threads.insert(th_id, ThreadMeta { project: t(&e.project), title: t(&e.title), env: t(&e.env), branch: t(&e.branch), worktree: t(&e.worktree),
                 provider: t(&e.provider), model: t(&e.model), turn: "idle".into(), created: e.at.unwrap_or(0), activity: e.at.unwrap_or(0), ..Default::default() }); return }
             "ThreadRenamed" => { if let Some(th) = self.threads.get_mut(&t(&e.id)) { th.title = t(&e.title) } return }
             "ThreadProjectSet" => { if let Some(th) = self.threads.get_mut(&t(&e.id)) { th.project = t(&e.project); th.env = "local".into(); th.branch.clear(); th.worktree.clear(); } return }
-            "TurnChanged" => { if let Some(th) = self.threads.get_mut(&t(&e.thread)) { th.turn = t(&e.state); th.activity = e.at.unwrap_or(th.activity); th.turn_seq = seq } return }
+            "TurnChanged" => {
+                let th_id = t(&e.thread);
+                if let Some(th) = self.threads.get_mut(&th_id) {
+                    th.turn = t(&e.state);
+                    th.activity = e.at.unwrap_or(th.activity);
+                    th.turn_seq = seq;
+                    if !th.deleted && (th.turn == "running" || th.turn == "failed") {
+                        self.active_turns.insert(th_id);
+                    } else {
+                        self.active_turns.remove(&th_id);
+                    }
+                }
+                return;
+            }
             "PendingChanged" => { if let Some(th) = self.threads.get_mut(&t(&e.thread)) { th.pending = e.count.unwrap_or(0) } return }
             "SessionSet" => { if let Some(th) = self.threads.get_mut(&t(&e.id)) { th.session = t(&e.session) } return }
             "WorktreeSet" => { if let Some(th) = self.threads.get_mut(&t(&e.id)) { th.branch = t(&e.branch); th.worktree = t(&e.worktree) } return }
             "ProviderSet" => { if let Some(th) = self.threads.get_mut(&t(&e.id)) { th.provider = t(&e.provider); th.model = t(&e.model) } return }
             // an archive is read as a settle (state/mod.rs says why): the thread stays listed
             "ThreadArchived" => return,
-            "ThreadDeleted" => { if let Some(th) = self.threads.get_mut(&t(&e.id)) { th.deleted = true } return }
+            "ThreadDeleted" => {
+                let th_id = t(&e.id);
+                if let Some(th) = self.threads.get_mut(&th_id) {
+                    th.deleted = true;
+                    self.active_turns.remove(&th_id);
+                }
+                return;
+            }
             // a message the person deleted (session/msgdel.rs): its entries leave the thread's pages at `settle`
             "MessageDeleted" => { let (th, msg) = (t(&e.thread), t(&e.msg)); if !th.is_empty() && !msg.is_empty() { self.dead.push((th, msg, seq)) } return }
             _ => return,
@@ -1385,10 +1414,11 @@ impl Model {
     /// Pure in-memory snapshot of a thread's (or `@sub:<thread>` log's) `own` slice for `tail_ents` outside `model.read()`.
     pub(crate) fn tail_ents_snap(&self, thread: &str, n: usize) -> TailEntsSnap {
         let own_disk = if self.own_mat.contains(thread) { None } else { self.disk.as_ref().and_then(|d| d.own.get(thread).copied()) };
+        let own = self.own.get(thread).map_or(&[][..], Vec::as_slice);
         TailEntsSnap {
             disk: self.disk.as_ref().map(std::sync::Arc::clone),
             own_disk,
-            own_tail: self.own.get(thread).cloned().unwrap_or_default(),
+            own_tail: own[own.len().saturating_sub(n)..].to_vec(),
             n,
         }
     }
@@ -1599,6 +1629,43 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
     fn fixtures() -> PathBuf { PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../test/hub/fixtures") }
+    #[test] fn tail_snapshot_copies_only_requested_entries() {
+        let mut model = Model::default();
+        model.own.insert("t".into(), (1..=10_000).map(|i| Ent { seq: i, ord: i }).collect());
+        for n in [0, 1, 128, usize::MAX] {
+            let snap = model.tail_ents_snap("t", n);
+            assert_eq!(snap.own_tail.len(), n.min(10_000));
+            assert_eq!(snap.resolve(), model.tail_ents("t", n));
+        }
+    }
+    #[test] fn older_cursor_past_one_disk_index() {
+        let p = crate::plat::tmp::file("model-cursor", "events.jsonl");
+        let mut log = String::new();
+        for i in 1..=256 {
+            // a's sent index ends at 128, its own index continues through 256.
+            let (thread, prefix) = if i <= 128 { ("b", "t:a:") } else { ("a", "") };
+            log.push_str(&format!(r#"{{"$":"MessagePosted","thread":"{thread}","msg":"{prefix}m{i}","at":{i}}}"#));
+            log.push('\n');
+        }
+        std::fs::write(&p, log).unwrap();
+        let store = Store::open(&p).unwrap();
+        let full = Model::build(&store).unwrap();
+        assert!(full.save(&store).unwrap());
+        let loaded = Model::load(&store).unwrap();
+        let disk = loaded.disk.as_ref().unwrap();
+        let sent = disk.sent["a"];
+        assert_eq!(sent.last_seq, 128);
+        assert_eq!(disk.before_in_slice(DiskSlice { off: 0, len: 0, last_seq: 0 }, 1), Some(0));
+        for (seq, end) in [(1, 0), (128, 127), (129, 128), (u64::MAX, 128)] {
+            assert_eq!(disk.before_in_slice(sent, seq), Some(end));
+        }
+        for before in [128, 129, 144, 256] {
+            let a = full.thread_ents_snap("a", before).resolve().page_picks(before, 32);
+            let b = loaded.data_snap("a", before).resolve().page_picks(before, 32);
+            assert_eq!((&a.picks, &a.ids, a.above, a.below), (&b.picks, &b.ids, b.above, b.below));
+        }
+    }
+
     #[test] fn older_cursor_is_bounded_and_matches_full_index() {
         let mut model = Model::default();
         for i in 1..=100_000 {
@@ -1643,15 +1710,6 @@ mod tests {
             let (_, display) = model.display_snap("t", before).pick(32);
             assert_eq!(display.picks, a.picks);
             assert_eq!((display.above, display.below), (a.above, a.below));
-        }
-        for bounded in [false, true] {
-            let t = std::time::Instant::now();
-            for before in 50000..51000 {
-                let page = if bounded { model.data_snap("t", before).resolve().page_picks(before, 32) }
-                    else { reference(before) };
-                std::hint::black_box(page);
-            }
-            eprintln!("1000 older pages, bounded={bounded}: {:?}", t.elapsed());
         }
     }
 
@@ -1722,6 +1780,18 @@ mod tests {
         assert_eq!(loaded.setting_seq("k.9999"), Some(s.len() as u32));
         assert_eq!(loaded.settings_count(), 200);
         assert_eq!(loaded.digest(), Model::build(&s).unwrap().digest());
+
+        assert_eq!(loaded.tail_ents_snap("t1", 1).resolve(), loaded.tail_ents("t1", 1));
+        loaded.own.entry("t1".into()).or_default().push(Ent { seq: 206, ord: 3 });
+        for n in [1, 2, usize::MAX] {
+            assert_eq!(loaded.tail_ents_snap("t1", n).resolve(), loaded.tail_ents("t1", n));
+        }
+        let full = loaded.read_own("t1");
+        loaded.own.insert("t1".into(), full);
+        loaded.own_mat.insert("t1".into());
+        let snap = loaded.tail_ents_snap("t1", 4);
+        assert!(snap.own_disk.is_none());
+        assert_eq!(snap.resolve(), loaded.tail_ents("t1", 4));
     }
     #[test] fn has_recent_message_deduplicates_persisted_ids_across_restart() {
         let d = crate::plat::tmp::dir("model-dedup");
@@ -1810,53 +1880,65 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
-    fn bench_model_advance_checkpoint() {
-        let d = crate::plat::tmp::dir("bench-model-advance");
+    fn active_turns_parity_across_live_apply_deletes_and_checkpoint_load() {
+        let d = crate::plat::tmp::dir("model-active-turns");
         let p = d.join("events.jsonl");
-        let mut log = String::with_capacity(8 * 1024 * 1024);
-        log.push_str(&json!({"$":"ProjectCreated","id":"p1","title":"P1","root":"/p1","at":1}).to_string());
-        log.push('\n');
-        // 12,800 threads + 20,000 settings + 10,000 messages to mimic production `model.bin` scale.
-        for i in 0..12_800usize {
-            log.push_str(&json!({"$":"ThreadCreated","id":format!("t{i}"),"project":"p1","title":format!("Thread {i}"),"at":i + 2}).to_string());
-            log.push('\n');
+        let mut lines = vec![
+            json!({"$":"ProjectCreated","id":"p1","title":"P1","root":"/p1","at":1}).to_string(),
+        ];
+        // Create 15,000 threads, 5 active (3 running, 2 failed), 2 deleted while active.
+        for i in 0..15_000usize {
+            lines.push(json!({"$":"ThreadCreated","id":format!("t-{i:05}"),"project":"p1","title":format!("Thread {i}"),"at":2}).to_string());
         }
-        for i in 0..20_000usize {
-            log.push_str(&json!({"$":"SettingSet","key":format!("s.{i:06}"),"value":format!("v{i}"),"at":20_000 + i}).to_string());
-            log.push('\n');
-        }
-        for i in 0..10_000usize {
-            log.push_str(&json!({"$":"MessagePosted","thread":format!("t{}", i % 100),"msg":format!("m{i}"),"role":"user","text":"hello","at":50_000 + i}).to_string());
-            log.push('\n');
-        }
-        std::fs::write(&p, &log).unwrap();
+        lines.push(json!({"$":"TurnChanged","thread":"t-00010","state":"running","at":3}).to_string());
+        lines.push(json!({"$":"TurnChanged","thread":"t-00100","state":"failed","at":3}).to_string());
+        lines.push(json!({"$":"TurnChanged","thread":"t-01000","state":"running","at":3}).to_string());
+        lines.push(json!({"$":"TurnChanged","thread":"t-05000","state":"failed","at":3}).to_string());
+        lines.push(json!({"$":"TurnChanged","thread":"t-10000","state":"running","at":3}).to_string());
+        lines.push(json!({"$":"TurnChanged","thread":"t-00020","state":"running","at":3}).to_string());
+        lines.push(json!({"$":"TurnChanged","thread":"t-00020","state":"completed","at":4}).to_string());
+        lines.push(json!({"$":"TurnChanged","thread":"t-00030","state":"running","at":3}).to_string());
+        lines.push(json!({"$":"ThreadDeleted","id":"t-00030","at":4}).to_string());
+        lines.push(json!({"$":"TurnChanged","thread":"t-00030","state":"failed","at":5}).to_string());
+        std::fs::write(&p, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
         let s = Store::open(&p).unwrap();
-        let mut m = Model::build(&s).unwrap();
-        assert!(m.save(&s).unwrap());
 
-        // Append 5,000 new lines (one checkpoint interval).
-        for i in 0..5_000usize {
-            let line = json!({"$":"MessagePosted","thread":format!("t{}", i % 100),"msg":format!("m_new_{i}"),"role":"assistant","text":"reply","at":80_000 + i}).to_string();
-            s.append(&line).unwrap();
-            m.apply_line(s.len() as u32, &line);
+        let live = Model::build(&s).unwrap();
+        let expected: HashSet<String> = live.threads.iter()
+            .filter(|(_, th)| !th.deleted && (th.turn == "running" || th.turn == "failed"))
+            .map(|(k, _)| k.clone())
+            .collect();
+        assert_eq!(expected.len(), 5);
+        assert_eq!(live.active_turns, expected, "live Model::active_turns must match full threads scan");
+
+        // Save checkpoint and reload from disk: active_turns must still match 100%.
+        assert!(live.save(&s).unwrap());
+        let loaded = Model::load(&s).expect("checkpoint must load");
+        assert_eq!(loaded.active_turns, expected, "loaded Model::active_turns must match full threads scan");
+
+        // Microbenchmark: 1,000 iterations of active_turns scan vs full 15,000-thread scan.
+        let t0 = std::time::Instant::now();
+        let mut c_full = 0usize;
+        for _ in 0..1000 {
+            for (_, th) in &loaded.threads {
+                if !th.deleted && (th.turn == "running" || th.turn == "failed") { c_full += 1; }
+            }
         }
-        let n = s.len();
-
-        // Baseline: `snapshot_for_save(n)` hold time under `model.read` lock.
-        let t_lock = std::time::Instant::now();
-        let snap = m.snapshot_for_save(n).unwrap();
-        let lock_hold_ms = t_lock.elapsed().as_secs_f64() * 1000.0;
-        drop(snap);
-
-        // New: off-lock `Model::advance_checkpoint(&s, n)` -> 0.00ms `model.read` lock hold.
-        let t_adv = std::time::Instant::now();
-        assert!(Model::advance_checkpoint(&s, n).unwrap());
-        let adv_total_ms = t_adv.elapsed().as_secs_f64() * 1000.0;
-
+        let full_elapsed = t0.elapsed();
+        let t1 = std::time::Instant::now();
+        let mut c_fast = 0usize;
+        for _ in 0..1000 {
+            for k in &loaded.active_turns {
+                if let Some(th) = loaded.threads.get(k) {
+                    if !th.deleted && (th.turn == "running" || th.turn == "failed") { c_fast += 1; }
+                }
+            }
+        }
+        let fast_elapsed = t1.elapsed();
+        assert_eq!(c_full, c_fast);
         eprintln!(
-            "BENCH model checkpoint (12.8k threads, 20k settings, +5k lines): OLD_LOCK_HOLD={:.2}ms | NEW_LOCK_HOLD=0.00ms (off-lock total={:.2}ms)",
-            lock_hold_ms, adv_total_ms
+            "BENCH model active_turns (15,000 threads, 5 active, 1000 iters): full_scan={:?} vs active_turns={:?}",
+            full_elapsed, fast_elapsed
         );
         let _ = std::fs::remove_dir_all(&d);
     }

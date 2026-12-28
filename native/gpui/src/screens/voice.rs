@@ -20,12 +20,16 @@ pub struct Voice { pub views: HashMap<String, Value>, marks: HashMap<String, usi
     pub always: bool, always_target: String, always_focus: Option<bool>, pub always_paused: String, pub always_live: bool,
     /// always on is turned on in Settings (the hub's `always` frame): the pill shows even while it is muted, to listen again
     pub always_wanted: bool,
+    /// always-on with this window's own recorder: what pauses it, whether the recorder is to start when nothing does, what this machine cannot show, and which watcher looks (0: none)
+    pub pause: super::voice_pause::Rules, always_due: bool, pub always_blind: &'static str, always_watch: u64, /** what is known of this machine */ always_seen: super::voice_pause::Seen,
     /// what the hub knows of each thread's dictated draft (its `meta` frame), and whether the person typed in it since; the message just sent by voice
     /// (its thread, id, words and when), whose bubble offers Undo for a moment
     meta: HashMap<String, Value>, typed: std::collections::HashSet<String>, pub recent: Option<(String, String, String, std::time::Instant)>,
     /// the mic pressed in a thread while another thread's dictation was still ending (the hub has one session at a time): that thread and when,
     /// started once the other one's strip goes off (`due`)
-    after: Option<(String, std::time::Instant)> }
+    after: Option<(String, std::time::Instant)>,
+    /// threads whose last dictation from this machine's microphone did not all reach the hub: the strip says so until it is closed or dictation starts again
+    lost: std::collections::HashSet<String> }
 /// How long a message sent by voice offers Undo on its bubble.
 pub const UNDO_ON_BUBBLE: std::time::Duration = std::time::Duration::from_secs(4);
 /// Held this long, the mic chip is hold-to-talk: letting go stops and sends.
@@ -102,7 +106,8 @@ impl Win {
                 // hold-to-talk let go: the session has ended with its last words written; the draft goes, with the undo window
                 if !on && self.screens.voice.send_on_end.remove(&thread) { self.voice_command(&thread, &json!({"cmd": "send", "cut": 0}), cx); }
                 if f["view"]["ask"]["fixing"] == true { self.voice_fix_open(s(&f["view"]["ask"]["field"], "value").to_string(), cx); } else { self.screens.voice.fix = None; }
-                self.screens.voice.views.insert(thread, f["view"].clone());
+                self.screens.voice.views.insert(thread.clone(), f["view"].clone()); self.voice_finishing(&thread);
+                if self.screens.voice.lost.contains(&thread) { self.voice_lost_note(&thread) }
                 // the thread left has stopped: the mic pressed in the open one meanwhile starts now
                 if !on && due(self.screens.voice.after.as_ref(), &self.screens.voice.views, &self.selected) { self.screens.voice.after = None; self.voice_press(cx); }
             }
@@ -120,7 +125,11 @@ impl Win {
             "audio" => self.voice_mic_send(s(&f, "path")),
             "meta" => { self.screens.voice.meta.insert(thread.clone(), f["voice"].clone()); }
             // the hub: always-on is wanted (start it here, in the open thread), or not
-            "always" => { self.screens.voice.always_wanted = f["want"] == true; if f["want"] == true && f["running"] != true && !self.screens.voice.always { self.voice_always_start(cx) } else if f["want"] == false { let v = &mut self.screens.voice; v.always = false; v.always_live = false; v.always_paused.clear(); } }
+            "always" => { self.screens.voice.always_wanted = f["want"] == true;
+                if let Some(p) = f["pause"].as_object() { self.screens.voice.pause = super::voice_pause::Rules { lock: p["lock"] == true, call: p["call"] == true, away: p["away"] == true, ignore: p["ignore"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect() } }
+                 if f["want"] == true && f["running"] != true && !self.screens.voice.always { self.voice_always_start(cx) } else if f["want"] == false { let v = &mut self.screens.voice; v.always = false; v.always_live = false; v.always_paused.clear(); if self.voice_upload().as_ref().is_some_and(|u| u.always) { self.voice_mic_end(Value::Null) } } }
+            // stopped, but not here (another window, a phone, Settings): this machine's microphone goes off now, and what it heard still goes
+            "stop" => { let v = &mut self.screens.voice; if v.always { (v.always, v.always_live) = (false, false) } if self.voice_upload().as_ref().is_some_and(|u| u.always || u.thread == thread) { self.voice_mic_end(Value::Null); self.voice_finishing(&thread) } }
             "command" => { self.screens.voice.countdown = None; self.voice_command(&thread, &f, cx) }
             // end of turn: the hub will send when this runs out unless more is said (or Keep talking is pressed)
             "countdown" => {
@@ -180,10 +189,10 @@ impl Win {
                     self.voice_post(thread, &text, voice, cx); self.screens.voice.flash = Some(std::time::Instant::now());
                     cx.spawn(async move |w, cx| { cx.background_executor().timer(UNDO_ON_BUBBLE).await; prof_cause!("voice.undo"); let _ = w.update(cx, |w, cx| { w.screens.voice.recent.take_if(|r| r.3.elapsed() >= UNDO_ON_BUBBLE); cx.notify() }); }).detach();
                 }
-                SendRoute::HubComposer => {
+                SendRoute::Composed => {
                     self.screens.voice.typed.remove(thread); self.screens.voice.meta.remove(thread);
                     self.screens.voice.flash = Some(std::time::Instant::now());
-                    self.voice_send_via_hub(thread, text, false, cx);
+                    self.voice_send_composed(thread, text, cx);
                     cx.spawn(async move |w, cx| { cx.background_executor().timer(FLASH).await; prof_cause!("voice.flash"); let _ = w.update(cx, |_, cx| cx.notify()); }).detach();
                 }
                 SendRoute::WaitUpload => {
@@ -199,7 +208,7 @@ impl Win {
                             }).unwrap_or(true);
                             if done { break }
                         }
-                        let _ = w.update(cx, |w, cx| w.voice_send_via_hub(&thread_owned, text, true, cx));
+                        let _ = w.update(cx, |w, cx| w.voice_send_composed(&thread_owned, text, cx));
                     }).detach();
                 }
             }
@@ -208,24 +217,18 @@ impl Win {
         if text.trim().is_empty() { return }
         self.voice_put(thread, 0..text.len(), "", 0, cx); self.screens.voice.marks.insert(thread.to_string(), 0);
         let v = &mut self.screens.voice; v.next += 1; let id = v.next;
-        v.pending = Some(Pending { id, thread: thread.to_string(), text, cmd: cmd.clone() }); if cmd == "send" { v.flash = Some(std::time::Instant::now()) }
+        v.pending = Some(Pending { id, thread: thread.to_string(), text, cmd: cmd.clone() });
         cx.spawn(async move |w, cx| { cx.background_executor().timer(FLASH).await; prof_cause!("voice.flash"); let _ = w.update(cx, |_, cx| cx.notify()); cx.background_executor().timer(UNDO - FLASH).await; let _ = w.update(cx, |w, cx| w.voice_deliver(id, cx)); }).detach();
     }
-    /// Send a dictated message through the hub's composer action so pending attachments and reply context go with it.
-    fn voice_send_via_hub(&mut self, thread: &str, text: String, allow_empty: bool, cx: &mut Context<Self>) {
-        if thread != self.selected || self.status != "Connected" { return }
+    /// Send a dictated message with what waits above the box: the files and the message it answers.
+    fn voice_send_composed(&mut self, thread: &str, text: String, cx: &mut Context<Self>) {
+        let back = |now: String| if now.trim().is_empty() { text.clone() } else { format!("{text}\n") };
+        // the person went to another thread while its file was on the way: the words wait there, in its box
+        if thread != self.selected { if !text.trim().is_empty() { let ins = back(self.voice_text(thread)); self.voice_put(thread, 0..0, &ins, ins.len(), cx); } return }
         let has_att = self.data["thread"]["attaching"].as_array().map_or(false, |a| !a.is_empty());
-        if text.trim().is_empty() && !has_att && !allow_empty { return }
-        let echo_id = if !text.trim().is_empty() { self.echo_sent(&text) } else { None };
-        if !text.trim().is_empty() {
-            self.sent_wait = Some((self.selected.clone(), text.clone(), echo_id));
-        }
-        self.drafts.remove(&self.selected);
-        self.screens.drafts.set(&self.selected, "");
-        self.screens.pending_draft = None;
-        self.screens.popup_fast = None;
-        self.screens.last_caret = 0;
-        let _ = self.tx.try_send(crate::hub::Command::Send(text));
+        if text.trim().is_empty() && !has_att { return }
+        if !self.post_message(&text, cx) { let ins = back(self.input.read(cx).content.to_string()); self.voice_put(thread, 0..0, &ins, ins.len(), cx); return }
+        self.send_unsent(); self.sync_unsent_bubbles(); self.timeline_to_end();
         self.error.clear();
         self.note.clear();
         cx.notify();
@@ -256,31 +259,53 @@ impl Win {
         self.voice_put(&thread, 0..now.len(), &t, caret, cx); if self.screens.voice.marks.contains_key(&thread) { self.screens.voice.marks.insert(thread, m); }
         cx.notify();
     }
-    /// The undo window of command `id` ended (or another came): a send goes, a cancel is gone.
+    /// The undo window of the cancel `id` ended (or another command came): the draft is gone. A send has no window here (`voice_command`).
     pub fn voice_deliver(&mut self, id: u64, cx: &mut Context<Self>) {
-        let Some(p) = self.screens.voice.pending.take_if(|p| p.id == id) else { return };
-        let line = if p.cmd == "send" {
-            let th = p.thread.rsplit('|').next().unwrap_or("").to_string();
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-            /* i18n-ok: drawn through trs in pending_view */ self.screens.unsent.push(&th, &p.text, now); self.send_unsent();
-            if p.thread == self.selected { self.sync_unsent_bubbles(); self.timeline_to_end(); }
-            /* i18n-ok: drawn through trs in pending_view */ "Sent by voice"
-        /* i18n-ok: drawn through trs in pending_view */ } else { "Draft cleared by voice" };
-        self.screens.voice.said = Some((line.to_string(), std::time::Instant::now()));
+        if self.screens.voice.pending.take_if(|p| p.id == id).is_none() { return }
+        /* i18n-ok: drawn through trs in pending_view */ self.screens.voice.said = Some(("Draft cleared by voice".to_string(), std::time::Instant::now()));
         cx.spawn(async move |w, cx| { cx.background_executor().timer(SAID).await; prof_cause!("voice.said"); let _ = w.update(cx, |_, cx| cx.notify()); }).detach();
         cx.notify();
     }
     /// Always on: listening starts in the open thread (the hub picks Bub's chat when none is), after what is typed there.
     pub fn voice_always_start(&mut self, cx: &mut Context<Self>) {
+        // this window records: first a look whether the microphone may be on (a reconnect behind a locked screen)
+        if self.voice_mic_here() { let t = self.selected.clone(); let v = &mut self.screens.voice; v.always = true; v.always_due = true; v.always_target = t; v.always_paused.clear(); return self.voice_pause_watch(cx) }
+        self.voice_always_go(cx)
+    }
+    fn voice_always_go(&mut self, cx: &mut Context<Self>) {
         let thread = self.selected.clone(); let text = self.input.read(cx).content.to_string(); let caret = text.chars().count();
         self.screens.voice.marks.insert(thread.clone(), caret);
-        let src = if self.voice_mic_begin() { "client" } else { "hub" };
-        let v = &mut self.screens.voice; v.always = true; v.always_target = thread.clone(); v.always_focus = None;
-        rpc(self, json!({"op": "start", "thread": thread, "draft": text, "caret": caret, "src": src, "always": true})); cx.notify();
+        let src = if self.voice_mic_begin(&thread, true, cx) { "client" } else { "hub" };
+        let v = &mut self.screens.voice; v.always = true; v.always_due = false; v.always_target = thread.clone(); if src == "hub" { v.always_focus = None } let blind = v.always_blind;
+        rpc(self, json!({"op": "start", "thread": thread, "draft": text, "caret": caret, "src": src, "always": true, "blind": blind})); cx.notify();
+    }
+    /// Looks at this machine every 2 s for as long as always-on is on (voice_pause.rs): the hub's own pauses are about its machine, not this one.
+    fn voice_pause_watch(&mut self, cx: &mut Context<Self>) {
+        let v = &mut self.screens.voice; v.always_watch += 1; v.always_seen = Default::default(); let n = v.always_watch;
+        cx.spawn(async move |w, cx| { let mut m = super::voice_pause::Machine::default(); loop {
+            let seen; (m, seen) = cx.background_executor().spawn(async move { let s = super::voice_pause::look(&mut m); (m, s) }).await;
+            if !w.update(cx, |w, cx| w.voice_pause_seen(n, seen, cx)).unwrap_or(false) { return }
+            cx.background_executor().timer(super::voice_pause::EVERY).await;
+        } }).detach(); cx.notify();
+    }
+    /// One look now, by the watcher there is or was: with always-on off, none comes by itself any more.
+    #[cfg(test)] pub fn voice_look(&mut self, cx: &mut Context<Self>) { let n = self.screens.voice.always_watch; self.voice_pause_seen(n, super::voice_pause::look(&mut Default::default()), cx); }
+    /// False: this watcher is done.
+    fn voice_pause_seen(&mut self, n: u64, seen: super::voice_pause::Seen, cx: &mut Context<Self>) -> bool {
+        let connected = self.status == "Connected"; let v = &mut self.screens.voice; if !v.always || v.always_watch != n { return false }
+        let seen = seen.after(std::mem::take(&mut v.always_seen)); v.always_seen = seen.clone();
+        v.always_blind = seen.blind(); let why = super::voice_pause::reason(&v.pause, &seen, v.always_focus != Some(false)); // i18n-ok: protocol status above
+        if why != v.always_paused { v.always_paused = why.clone(); cx.notify(); }
+        let on = v.upload.as_ref().is_some_and(|u| u.always && !u.ended);
+        // as the person's own stop: the recorder ends now, what was said before still goes. On again only from here
+        if !why.is_empty() { if on { v.always_due = true; self.voice_mic_end(json!({"op": "stop"})); } }
+        else if v.always_due && v.upload.is_none() && connected { self.voice_always_go(cx) }
+        #[cfg(test)] super::voice_pause::LOOKS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        true
     }
     /// Always on: mute (the hub stops listening until it is turned on again), or listen.
     pub fn voice_always_toggle(&mut self, cx: &mut Context<Self>) {
-        if self.screens.voice.always { self.screens.voice.always = false; self.screens.voice.always_live = false; self.voice_mic_end(); rpc(self, json!({"op": "stop"})); cx.notify(); } else { self.voice_always_start(cx) }
+        if self.screens.voice.always { self.screens.voice.always = false; self.screens.voice.always_live = false; self.voice_mic_end(json!({"op": "stop"})); cx.notify(); } else { self.voice_always_start(cx) }
     }
     /// Always on, every frame drawn: the hub hears when another thread opens (the next message goes there) and when the window's focus changes.
     pub fn voice_watch(&mut self, active: bool) {
@@ -328,24 +353,40 @@ impl Win {
         let v = &mut self.screens.voice; if v.after.as_ref().is_some_and(|a| a.0 != to) { v.after = None }
         if !stops_on_leave(&v.views, from, to, v.always) { return }
         v.press = None; v.send_on_end.remove(from); v.countdown.take_if(|c| c.0 == from);
-        self.voice_mic_end(); rpc(self, json!({"op": "stop", "thread": from})); cx.notify();
+        self.voice_mic_end(json!({"op": "stop", "thread": from})); cx.notify();
     }
     /// The mic chip: start listening into the open thread, or stop.
     pub fn voice_press(&mut self, cx: &mut Context<Self>) {
         let thread = self.selected.clone(); if thread.is_empty() { return }
-        if self.screens.voice.views.get(&thread).map_or(false, |v| v["on"] == true) { self.voice_mic_end(); rpc(self, json!({"op": "stop", "thread": thread})); return }
+        if self.screens.voice.views.get(&thread).map_or(false, |v| v["on"] == true) { self.voice_mic_end(json!({"op": "stop", "thread": thread})); self.voice_finishing(&thread); return cx.notify() }
         // pressed again while waiting: it does not start after all
         if self.screens.voice.after.as_ref().is_some_and(|a| a.0 == thread) { self.screens.voice.after = None; self.screens.voice.send_on_end.remove(&thread); return cx.notify() }
         // another thread is still dictating (or its last words are still coming): it stops, and this one starts when it has
         if let Some(o) = other_on(&self.screens.voice.views, &thread, self.screens.voice.always) {
-            self.voice_mic_end(); rpc(self, json!({"op": "stop", "thread": o})); self.screens.voice.after = Some((thread, std::time::Instant::now())); return cx.notify()
+            self.voice_mic_end(json!({"op": "stop", "thread": o})); self.screens.voice.after = Some((thread, std::time::Instant::now())); return cx.notify()
         }
+        self.screens.voice.lost.remove(&thread);
         let i = self.input.read(cx); let text = i.content.to_string(); let head = i.editor().head(); let caret = text[..head.min(text.len())].chars().count();
         self.screens.voice.marks.insert(thread.clone(), caret); self.screens.voice.cuts.remove(&thread); self.screens.voice.seqs.remove(&thread); self.screens.voice.held.remove(&thread);
-        let src = if self.voice_mic_begin() { "client" } else { "hub" };
+        let src = if self.voice_mic_begin(&thread, false, cx) { "client" } else { "hub" };
         rpc(self, json!({"op": "start", "thread": thread, "draft": text, "caret": caret, "src": src})); cx.notify();
     }
+    /// Stopped, with sound of this machine's microphone still on its way: the strip says Finishing until the hub has it.
+    pub fn voice_finishing(&mut self, thread: &str) {
+        if !self.voice_upload().as_ref().is_some_and(|u| u.ended) { return }
+        /* i18n-ok: drawn through trs in view */ if let Some(v) = self.screens.voice.views.get_mut(thread).filter(|v| v["on"] == true) { v["status"] = json!("Finishing…"); }
+    }
+    /// Some of what was said did not reach the hub: the strip says so, and a message held to talk stays in the draft instead of going out with words missing.
+    /// `last`: no newer dictation runs (its held message is not touched).
+    pub fn voice_lost(&mut self, thread: &str, last: bool, cx: &mut Context<Self>) {
+        self.screens.voice.lost.insert(thread.to_string()); if last { self.screens.voice.send_on_end.remove(thread); } self.voice_lost_note(thread); cx.notify();
+    }
+    fn voice_lost_note(&mut self, thread: &str) {
+        let v = self.screens.voice.views.entry(thread.to_string()).or_insert_with(|| json!({}));
+        if v["bad"] != true { v["note"] = json!(crate::i18n::tf("voice.error", &[("error", crate::i18n::trs("the upload did not arrive whole").into())])); v["bad"] = json!(true); }
+    }
     pub fn voice_act(&mut self, action: &str, value: &str, cx: &mut Context<Self>) {
+        if action == "voice-err" { let t = self.selected.clone(); if self.screens.voice.lost.remove(&t) { if let Some(v) = self.screens.voice.views.get_mut(&t) { v["note"] = json!(""); v["bad"] = json!(false); } cx.notify(); } }
         let t = self.selected.clone(); let draft = self.input.read(cx).content.to_string();
         rpc(self, json!({"op": "act", "thread": t, "action": action, "value": value, "draft": draft}));
     }
@@ -359,8 +400,8 @@ impl Win {
     }
 }
 
-fn button(cx: &mut Context<Win>, light: bool, id: SharedString, label: String, primary: bool, tip: bool, f: impl Fn(&mut Win, &mut Context<Win>) + 'static) -> Stateful<Div> {
-    let c = |n: &str| theme::color(light, n); let _ = tip;
+fn button(cx: &mut Context<Win>, light: bool, id: SharedString, label: String, primary: bool, f: impl Fn(&mut Win, &mut Context<Win>) + 'static) -> Stateful<Div> {
+    let c = |n: &str| theme::color(light, n);
     div().id(id).px_2().py_1().cursor_pointer().border_1().border_color(c(if primary { "accent" } else { "line" })).bg(c(if primary { "accent" } else { "panel" })).text_color(c(if primary { "on-accent" } else { "text" }))
         .text_size(crate::scale::tpx(12.)).whitespace_nowrap().child(crate::i18n::trs(&label)).on_click(cx.listener(move |this, _, _, cx| f(this, cx)))
 }
@@ -372,16 +413,16 @@ pub fn view(cx: &mut Context<Win>, light: bool, v: &Value, level: u32, fix: Opti
     let mut col = div().id("voice").flex().flex_col().gap_1().text_size(crate::scale::tpx(12.));
     if !note.is_empty() {
         col = col.child(div().flex().items_center().gap_2().child(div().flex_1().min_w_0().text_color(c(if v["bad"] == true { "bad" } else { "dim" })).child(crate::i18n::trs(note)))
-            /* i18n-ok: drawn through trs in button */ .child(button(cx, light, "voice-err".into(), "Close".into(), false, false, |w, cx| w.voice_act("voice-err", "", cx))));
+            /* i18n-ok: drawn through trs in button */ .child(button(cx, light, "voice-err".into(), "Close".into(), false, |w, cx| w.voice_act("voice-err", "", cx))));
     }
     if on {
         col = col.child(div().id("voice-strip").flex().items_center().gap_2().child(div().size(px(8.)).bg(c("bad"))).child(div().text_color(c("dim")).child(crate::i18n::trs(s(v, "status"))))
             .child(div().w(px(72.)).h(px(4.)).bg(c("line")).child(div().h_full().w(px(0.72 * level.min(100) as f32)).bg(c("accent"))))
-            .child(div().flex_1()).child(button(cx, light, "voice-stop".into(), s(v, "stop").to_string(), false, false, |w, cx| w.voice_press(cx))));
+            .child(div().flex_1()).child(button(cx, light, "voice-stop".into(), s(v, "stop").to_string(), false, |w, cx| w.voice_press(cx))));
     }
     if !fixes.is_empty() {
         let mut row = div().flex().flex_wrap().gap_1();
-        for (i, f) in fixes.iter().enumerate() { let (a, val) = (s(f, "action").to_string(), s(f, "value").to_string()); row = row.child(button(cx, light, format!("voice-fix-{i}").into(), s(f, "label").to_string(), false, true, move |w, cx| w.voice_act(&a, &val, cx))); }
+        for (i, f) in fixes.iter().enumerate() { let (a, val) = (s(f, "action").to_string(), s(f, "value").to_string()); row = row.child(button(cx, light, format!("voice-fix-{i}").into(), s(f, "label").to_string(), false, move |w, cx| w.voice_act(&a, &val, cx))); }
         col = col.child(row);
     }
     if !ask.is_null() {
@@ -389,7 +430,7 @@ pub fn view(cx: &mut Context<Win>, light: bool, v: &Value, level: u32, fix: Opti
         if let (true, Some(i)) = (ask["fixing"] == true, fix) { row = row.child(div().w(crate::scale::tpx(220.)).px_2().py_1().border_1().border_color(c("line")).bg(c("view")).child(i.clone())); }
         for (n, b) in ask["buttons"].as_array().cloned().unwrap_or_default().iter().enumerate() {
             let (a, val, input) = (s(b, "action").to_string(), s(b, "value").to_string(), fix.cloned());
-            row = row.child(button(cx, light, format!("voice-ask-{n}").into(), s(b, "label").to_string(), b["primary"] == true, false, move |w, cx| { let typed = if a == "voice-fixed" { input.as_ref().map(|i| i.read(cx).content.to_string()) } else { None }; w.voice_act(&a, typed.as_deref().unwrap_or(&val), cx) }));
+            row = row.child(button(cx, light, format!("voice-ask-{n}").into(), s(b, "label").to_string(), b["primary"] == true, move |w, cx| { let typed = if a == "voice-fixed" { input.as_ref().map(|i| i.read(cx).content.to_string()) } else { None }; w.voice_act(&a, typed.as_deref().unwrap_or(&val), cx) }));
         }
         col = col.child(row);
     }
@@ -403,12 +444,11 @@ pub fn pending_view(cx: &mut Context<Win>, light: bool, v: &Voice, thread: &str)
         return Some(div().id("voice-countdown").flex().items_center().gap_2().text_size(crate::scale::tpx(12.)).child(div().size(px(8.)).bg(c("ok")))
             .child(div().text_color(c("dim")).child(crate::i18n::trs("Sending…")))
             .child(div().w(px(72.)).h(px(4.)).bg(c("line")).child(div().h_full().w(px(72. * (left / 2.0).min(1.0))).bg(c("ok")))).child(div().flex_1())
-            /* i18n-ok: drawn through trs in button */ .child(button(cx, light, "voice-hold".into(), "Keep talking".into(), true, false, |w, cx| w.voice_hold(cx))).into_any_element());
+            /* i18n-ok: drawn through trs in button */ .child(button(cx, light, "voice-hold".into(), "Keep talking".into(), true, |w, cx| w.voice_hold(cx))).into_any_element());
     }
-    if let Some(p) = v.pending.as_ref().filter(|p| p.thread == thread) {
-        /* i18n-ok: drawn through trs below */ let line = if p.cmd == "send" { "Sending by voice…" } else { "Draft cleared by voice" };
-        return Some(div().id("voice-pending").flex().items_center().gap_2().text_size(crate::scale::tpx(12.)).child(div().size(px(8.)).bg(c(if p.cmd == "send" { "ok" } else { "warn" }))).child(div().flex_1().text_color(c("dim")).child(crate::i18n::trs(line)))
-            /* i18n-ok: drawn through trs in button */ .child(button(cx, light, "voice-undo".into(), "Undo".into(), true, false, |w, cx| w.voice_undo(cx))).into_any_element());
+    if v.pending.as_ref().is_some_and(|p| p.thread == thread) {
+        /* i18n-ok: drawn through trs */ return Some(div().id("voice-pending").flex().items_center().gap_2().text_size(crate::scale::tpx(12.)).child(div().size(px(8.)).bg(c("warn"))).child(div().flex_1().text_color(c("dim")).child(crate::i18n::trs("Draft cleared by voice")))
+            /* i18n-ok: drawn through trs in button */ .child(button(cx, light, "voice-undo".into(), "Undo".into(), true, |w, cx| w.voice_undo(cx))).into_any_element());
     }
     let (line, at) = v.said.as_ref()?; if at.elapsed() > SAID { return None }
     Some(div().id("voice-said").text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(crate::i18n::trs(line)).into_any_element())
@@ -459,11 +499,11 @@ pub fn flashing(v: &Voice) -> bool { v.flash.map_or(false, |t| t.elapsed() < FLA
 impl Win { pub(crate) fn voice_upload(&mut self) -> &mut Option<super::voice_mic::Upload> { &mut self.screens.voice.upload } }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SendRoute { Skip, VoicePost, HubComposer, WaitUpload }
+enum SendRoute { Skip, VoicePost, Composed, WaitUpload }
 fn send_route(text: &str, connected: bool, has_att: bool, replying: bool, uploading: bool) -> SendRoute {
     if text.trim().is_empty() && !has_att && !uploading { return SendRoute::Skip }
     if connected && uploading { return SendRoute::WaitUpload }
-    if connected && (has_att || replying) { return SendRoute::HubComposer }
+    if has_att || replying { return SendRoute::Composed }
     if text.trim().is_empty() { return SendRoute::Skip }
     SendRoute::VoicePost
 }
@@ -521,12 +561,12 @@ mod tests {
     #[test] fn send_route_handles_attachments_replies_and_uploads() {
         assert_eq!(send_route("", true, false, false, false), SendRoute::Skip);
         assert_eq!(send_route("hi", true, false, false, false), SendRoute::VoicePost);
-        assert_eq!(send_route("hi", true, true, false, false), SendRoute::HubComposer);
-        assert_eq!(send_route("", true, true, false, false), SendRoute::HubComposer);
-        assert_eq!(send_route("hi", true, false, true, false), SendRoute::HubComposer);
+        assert_eq!(send_route("hi", true, true, false, false), SendRoute::Composed);
+        assert_eq!(send_route("", true, true, false, false), SendRoute::Composed);
+        assert_eq!(send_route("hi", true, false, true, false), SendRoute::Composed);
         assert_eq!(send_route("hi", true, false, false, true), SendRoute::WaitUpload);
         assert_eq!(send_route("", true, false, false, true), SendRoute::WaitUpload);
-        assert_eq!(send_route("hi", false, true, false, false), SendRoute::VoicePost);
-        assert_eq!(send_route("", false, true, false, false), SendRoute::Skip);
+        assert_eq!(send_route("hi", false, true, false, false), SendRoute::Composed, "no line: its picture goes with it all the same");
+        assert_eq!(send_route("", false, true, false, false), SendRoute::Composed);
     }
 }

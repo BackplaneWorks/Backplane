@@ -40,7 +40,7 @@ fn change(was: &Value, is: &Value) -> Change {
 }
 
 /// The content state for a glance. Every key the first app version read keeps its meaning; the rest is optional there.
-fn state(g: &Value) -> Value {
+pub(super) fn state(g: &Value) -> Value {
     let none = Vec::new();
     let threads = g["threads"].as_array().unwrap_or(&none);
     let lines: Vec<Value> = threads.iter().take(3).map(|t| {
@@ -94,9 +94,9 @@ pub(super) fn start(hub: &Arc<Hub>, bots: &Arc<Bots>, carrier: &Arc<dyn Carrier>
                 .collect();
             sent.retain(|k, _| devices.iter().any(|d| &d.token == k));
             if !devices.is_empty() {
-                let shown = state(&glance::snapshot(&hub, &bots, &live, false).await);
+                let shown = state(&glance::island_snapshot(&hub, &bots, &live, false).await);
                 // a phone whose Focus hides names gets this one, and only that phone
-                let hidden = if devices.iter().any(|d| d.private) { state(&glance::snapshot(&hub, &bots, &live, true).await) } else { Value::Null };
+                let hidden = if devices.iter().any(|d| d.private) { state(&glance::island_snapshot(&hub, &bots, &live, true).await) } else { Value::Null };
                 let now = now_s();
                 let idle = shown["running"] == 0;
                 if idle {

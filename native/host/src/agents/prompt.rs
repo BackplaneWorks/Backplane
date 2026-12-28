@@ -16,8 +16,6 @@ pub struct PromptEnv {
     /// Where this thread's design files and code go, and the document locks (`design_words`).
     pub design: String,
     pub keys: String, pub machines: String, pub buy: bool, pub lang: String,
-    /// Backplane's own skills (bundled.rs): (name, description, SKILL.md path)
-    pub skills: Vec<(String, String, String)>,
     /// KiStack's copy the agents get (kistack.rs); None when the hub has none, and then no prompt claims it
     pub kistack: Option<crate::agents::kistack::Copy>,
     /// SolidCraft on this machine (solidcraft/runtime.rs): "ok" names its tools and skill, "missing" says where it is installed, "" says nothing
@@ -35,7 +33,7 @@ pub struct PromptEnv {
 }
 impl Default for PromptEnv {
     fn default() -> Self { PromptEnv { fc: String::new(), render: String::new(), kicad: Kicad { status: "missing".into(), ..Default::default() }, kicad_ipc: true, models: String::new(), may_delegate: true, orders_on: true, routing_plan: false,
-        root: String::new(), pro: String::new(), pcb: String::new(), sch: String::new(), all: String::new(), altium_projects: vec![], altium_installed: false, design: String::new(), keys: String::new(), machines: String::new(), buy: false, lang: String::new(), skills: vec![], kistack: None, solidcraft: "", tier: super::tier::ModelTier::Standard, has_mech: false, is_bot: false, greenfield: false, hardware_intent: false } }
+        root: String::new(), pro: String::new(), pcb: String::new(), sch: String::new(), all: String::new(), altium_projects: vec![], altium_installed: false, design: String::new(), keys: String::new(), machines: String::new(), buy: false, lang: String::new(), kistack: None, solidcraft: "", tier: super::tier::ModelTier::Standard, has_mech: false, is_bot: false, greenfield: false, hardware_intent: false } }
 }
 
 /// Detect whether `root` contains mechanical CAD artifacts (`mech/` directory or `.sc`/`.FCStd`/`.step`/`.stp` files).
@@ -141,6 +139,13 @@ pub fn mech(fc: &str, render: &str) -> String {
 /// sensor). ERC/DRC say the files are clean, not that the request is met: before it reports a design finished the agent checks the request item
 /// by item against what it saved, ends with that list, and names every unmet or substituted item instead of calling the work done.
 pub const DONE_CHECK: &str = "Done means what the person asked for exists. Before you report a design finished, save it, list each thing they asked for (named parts and MCU, counts such as headers or channels, connectors, rails and regulators, sensors, protection, where the files go) and check each against the saved design read back with its own tools (KiCad: `kicad_edit` `{find: {kind: \"symbol\"}}` or `{kind: \"footprint\"}`), not from memory. End your reply with that list, each item met, or not met and why. ERC/DRC clean is not done. Never swap a named part, change a count or drop an item without the person's OK: ask with `ask_user` first, also when a part cannot be had, and until they answer list that item as not met. While any item is unmet, say the work is not done and what remains; never call it done.";
+/// How a turn ends, from the person's most repeated corrections: length, unfinished or unasked work, dead paths, claims (evals/agent, families brevity,
+/// scope, finish and links).
+pub const ANSWERS: &str = "<answers>\n\
+Answer a short question in one to three sentences: no table, no tour of what else you saw. Go longer when asked to explain or compare. Report finished work in a few lines: what changed, how you checked it, anything the person must decide.\n\
+Finish what was asked, in this turn: what you could do yourself is not a next step, an offer or a \"before you ship\" list. Do what was asked and not more. After changing a value, name or behaviour, search the whole project for lines that still state the old one (docs, comments, tests; `grep -rn` for the value and the name), and correct each or name it in your reply.\n\
+Name files by absolute path. Say something is shown, sent or saved only when the tool said so.\n\
+</answers>";
 /// #2410: a bot's (the assistant's) folder is its own workspace; a design asked for in a project belongs in that project.
 pub const BOT_WORKSPACE: &str = "This folder is your bot's own workspace, not one of the person's projects. A design they ask for in a project (a `%project` reference, or a project they name) is built in that project: launch a thread there (`thread_launch` with its `project`), which commits its design files, instead of writing them from here. Build here only when they ask for it here, and name the folder used in your reply.";
 pub fn min_version() -> &'static str { "10.99.0-bp.4" }
@@ -201,12 +206,11 @@ pub fn key_name(raw: &str) -> String {
 pub fn key_names(text: &str) -> Vec<String> {
     text.lines().filter(|l| !l.trim().is_empty()).filter_map(|l| { let mut p = l.trim().split('='); let n = p.next()?; p.next()?; if !n.is_empty() && key_name(n) == n { Some(n.to_string()) } else { None } }).collect()
 }
-fn shell_quote(s: &str) -> String { format!("'{}'", s.split('\'').collect::<Vec<_>>().join("'\\''")) }
 /// Keys.prompt: the api_keys block (names only, never the file); nothing when there are none.
 pub fn api_keys(path: &str, names: &[String]) -> String {
     if names.is_empty() { return String::new() }
     let k = T::KEYS_PROMPT_K; let list = names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ");
-    format!("{}{path}{}{list}{}{}{}{}{}{}{}{}{}{}", k[1], k[2], k[3], k[4], shell_quote(path), k[5], names.first().map_or("NAME", |s| s.as_str()), k[7], k[8], k[9], shell_quote(path), k[10])
+    format!("{}{path}{}{list}{}{}{}{}{}{}{}{}{}{}", k[1], k[2], k[3], k[4], crate::files::kicad::checkrun::shell_quote(path), k[5], names.first().map_or("NAME", |s| s.as_str()), k[7], k[8], k[9], crate::files::kicad::checkrun::shell_quote(path), k[10])
 }
 
 /// Prompt.lang
@@ -214,11 +218,6 @@ pub fn lang_line(setting: &str) -> &'static str { match setting { "ja" => T::PRO
 /// Prompt.lang for Spanish (prompt_text.rs is generated and has ja and en only).
 const PROMPT_LANG_ES: &str = "Reply in Spanish (español) unless the person writes in another language or asks otherwise. Keep code, commands, paths and identifiers as they are.";
 
-/// The backplane_skills block: one line per bundled skill, its SKILL.md named, so any provider can read it.
-pub fn bundled_skills(ss: &[(String, String, String)]) -> String {
-    let (b, l) = (T::PROMPT_BUNDLED, T::PROMPT_SKILL_LINE);
-    format!("{}{}{}", b[0], ss.iter().map(|(n, d, p)| format!("{}{n}{}{d}{}{p}{}", l[0], l[1], l[2], l[3])).collect::<Vec<_>>().join("\n"), b[1])
-}
 /// The kistack_skills block: KiStack's copy, each skill and its SKILL.md, and that it is the one to use. Every provider gets it;
 /// Claude (`--plugin-dir`, as `kistack:<name>`) and Pi (`--skill`) also load the same folder as skills of their own.
 pub fn kistack_skills(c: &crate::agents::kistack::Copy) -> String {
@@ -280,21 +279,9 @@ fn dir_entries_hash(p: &std::path::Path) -> u64 {
 }
 
 fn cad_stamp(root: &str) -> (u128, u128, u64) {
+    #[cfg(test)] crate::files::reach::tests::held_in(root);
     let p = std::path::Path::new(root);
     (crate::plat::fs::change_stamp(p), crate::plat::fs::change_stamp(&p.join(".backplane.json")), dir_entries_hash(p) ^ crate::files::kicad::project::backend_gen().rotate_left(17))
-}
-
-/// Fast-path lookup for cached CAD project discovery without spawning a blocking task.
-pub fn read_cad_cached(root: &str) -> Option<CadProjects> {
-    let stamp = cad_stamp(root);
-    let now = std::time::Instant::now();
-    let cache = CAD_CACHE.get()?.lock().unwrap();
-    let (at, prev, cad) = cache.get(root)?;
-    if now.saturating_duration_since(*at) < CAD_CACHE_TTL && *prev == stamp {
-        Some(cad.clone())
-    } else {
-        None
-    }
 }
 
 pub fn read_cad(root: &str) -> CadProjects {
@@ -372,12 +359,12 @@ pub fn build(e: &PromptEnv) -> String {
     }
     if e.is_bot { blocks.push(format!("<backplane_bot_workspace>{BOT_WORKSPACE}</backplane_bot_workspace>")); }
     blocks.push(format!("<backplane_done>{DONE_CHECK}</backplane_done>"));
+    blocks.push(ANSWERS.into());
     blocks.extend([orchestration(e.may_delegate, &e.models), background().into(), order_project(e.orders_on)]);
     let mac_note = macos_privacy(cfg!(target_os = "macos"));
     if !mac_note.is_empty() { blocks.push(mac_note.into()); }
     let mut s = blocks.join("\n\n");
     if let Some(k) = e.kistack.as_ref().filter(|k| !k.skills.is_empty()) { s += "\n\n"; s += &kistack_skills(k) }
-    if !e.skills.is_empty() { s += "\n\n"; s += &bundled_skills(&e.skills) }
     if !e.keys.is_empty() { s += "\n\n"; s += &e.keys }
     if !e.machines.is_empty() { s += "\n\n"; s += &e.machines }
     if has_kicad && e.kicad.status == "ok" && e.kicad_ipc {
@@ -415,7 +402,7 @@ fn build_frontier(e: &PromptEnv) -> String {
 
     // 1. Runtime, UI interaction, images, and browser (single unified block, zero duplication)
     blocks.push(
-        "<runtime>Backplane harness. After `wake_on`, `work_run`, or delegation, end your turn instead of polling. \
+        "<runtime>Backplane harness. After `wake_on`, `work_run`, or delegation, end your turn instead of polling. The person's shell may be zsh with aliases: quote globs (`--include='*.rs'`), never name a variable `status` or `path` or a function with one or two letters, call `python3`, and `tail -n N` one file at a time. \
 Embed images/videos by writing their absolute path on its own line (no spaces). \
 Use `ask_user` for structured choices/trade-offs instead of plain-text numbered lists. \
 Live browser: `preview_*` tools (`preview_snapshot` first, act by ref).</runtime>".into(),
@@ -583,13 +570,7 @@ Background jobs: `work_run`/`work_watch` with optional named locks (`lock_acquir
         }
     }
 
-    // 9. Bundled skills if explicitly passed
-    if !e.skills.is_empty() {
-        let list = e.skills.iter().map(|(n, d, p)| format!("- {n}: {d} (`{p}`)")).collect::<Vec<_>>().join("\n");
-        blocks.push(format!("<backplane_skills>\n{list}\n</backplane_skills>"));
-    }
-
-    // 10. Progressive disclosure trigger (only topics that add detail in this mode, with unambiguous hardware requirement on coding repos)
+    // 9. Progressive disclosure trigger (only topics that add detail in this mode, with unambiguous hardware requirement on coding repos)
     if include_hardware {
         if has_kicad_files && e.routing_plan {
             blocks.push("<on_demand>Call `harness_guide(topic)` if you need: `plan` (full corridor/plane floorplan rules), `ordering` (fab-spec/manufacturing-review details), `skills` (full skill index).</on_demand>".into());
@@ -609,6 +590,7 @@ Background jobs: `work_run`/`work_watch` with optional named locks (`lock_acquir
         blocks.push(T::ORDER_PROMPT_BUY[0].into());
     }
 
+    blocks.push(ANSWERS.into());
     let s = blocks.join("\n\n");
     let l = lang_line(&e.lang);
     if l.is_empty() { s } else { format!("{s}\n{l}") }

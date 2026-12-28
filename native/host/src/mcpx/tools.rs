@@ -19,7 +19,7 @@ fn kvmap(d: &str) -> Value { json!({"type":"object","description":d,"additionalP
 fn fail(m: &str) -> (bool, Value) { (false, json!({"error": m})) }
 
 fn defs() -> Vec<Value> {
-    let scope = |p: &mut serde_json::Map<String, Value>| { p.insert("providers".into(), arr("providers that get it (claude, codex, antigravity, grok, opencode, muse); empty or absent: all"));
+    let scope = |p: &mut serde_json::Map<String, Value>| { p.insert("providers".into(), arr("providers that get it (claude, codex, antigravity, grok, opencode, muse, deepseek); empty or absent: all"));
         p.insert("projects".into(), arr("project ids whose threads get it; empty: all")); p.insert("bots".into(), json!({"description":"bot ids that get it; absent: every bot; []: none","type":["array","null"],"items":{"type":"string"}})); };
     let mut add = json!({"name":st("what agents call it (mcp__<name>__tool): lower case, digits, - and _"),"transport":st("stdio, http or sse"),"command":st("stdio: the program"),"args":arr("stdio: its arguments"),
         "env":kvmap("stdio: environment. A key or token is {\"secret\": \"vault-name\"} (secret_request it first), never its text"),"cwd":st("stdio: where it starts"),"url":st("http/sse: the URL"),

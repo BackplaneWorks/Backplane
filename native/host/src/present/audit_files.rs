@@ -3,6 +3,7 @@
 #[path="../files/dir.rs"] pub mod dir;
 #[path="../files/ops.rs"] pub mod ops;
 #[path="../files/mimg.rs"] pub mod mimg;
+#[path="../files/threadpath.rs"] #[allow(dead_code)] pub mod threadpath;
 /// The audit serves no files: no message names a file it links.
 pub mod share {
     pub struct NonblockingLinkableGuard;
@@ -15,8 +16,10 @@ pub mod share {
     pub fn listed_now() -> Vec<serde_json::Value> { vec![] }
     pub fn revoke_now(_: &str) -> Result<(), String> { Ok(()) }
 }
+/// The audit draws outside a window, so it never says these words (present/offdisk.rs).
+pub mod reach { pub struct Silent(pub String); impl std::fmt::Display for Silent { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "{}", self.0) } } pub mod tests { pub fn held_in(_: &str) {} } }
 /// The folder watcher needs the hub; the audit has none, so its calls do nothing.
-pub mod watch_dir { pub fn touch(_root: &str, _dir: &str, _sig: u64) {} pub fn signature(_listing: &str) -> u64 { 0 } pub fn generation() -> u64 { 0 } }
+pub mod watch_dir { pub fn touch(_root: &str, _dir: &str, _sig: u64) {} pub fn signature(_listing: &str) -> u64 { 0 } pub fn generation() -> u64 { 0 } pub fn away(_: &str) -> bool { false } }
 /// Pure version wire encoder matching `files/rv.rs` `hist_git`.
 pub mod rv { pub fn hist_git(g: &str, c: &str, top: &str, rel: &str) -> String { format!("git\t{g}\t{c}\t{}\t{top}/{rel}", top.chars().count()) } pub struct ProbeBudget; impl ProbeBudget { pub fn new(_: std::time::Duration) -> Self { ProbeBudget } } pub const PROBE_BUDGET: std::time::Duration = std::time::Duration::from_secs(4); pub fn version_has_file_in(_: &ProbeBudget, _: &str, _: &str, _: &str) -> bool { false } }
 /// The audit reads no project folders: a thread's design is shown from the folder it names.

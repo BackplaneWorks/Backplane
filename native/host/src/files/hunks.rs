@@ -272,20 +272,20 @@ fn flags(ctx: u64) -> Vec<String> {
     ["-c", "core.quotepath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/"].iter().map(|s| s.to_string()).chain([format!("-U{}", context_of(ctx))]).collect()
 }
 fn seq(r: git::Ran) -> Result<String, String> { if r.code == 0 { Ok(r.out.trim().to_string()) } else { Err(format!("error: {}", r.out.trim())) } }
-/// The private index a scope's diff is read through (never the thread's snapshot index: a snapshot may be running).
-async fn scope_index(cwd: &str, thread: &str) -> Result<String, String> {
+/// The private index a scope's diff is read through (never the thread's snapshot index: a snapshot may be running), held until the diff is read.
+async fn scope_index(cwd: &str, thread: &str) -> Result<git::OwnIndex, String> {
     let gd = seq(git::run(cwd, &["rev-parse", "--absolute-git-dir"]).await)?;
-    let idx = format!("{gd}/backplane-{}.rv.index", git::b64url(thread));
-    git::seed_in(cwd, &gd, &idx).await?;
+    let own = git::free_index(format!("{gd}/backplane-{}.rv.index", git::b64url(thread))).await; // a killed hub's lock would fail the add
+    git::seed_in(cwd, &gd, &own.idx).await?;
     // files git does not know yet are shown as added: intent-to-add, in the private index only
     // (--ignore-removal: a file deleted on disk stays in this index, so the diff shows it as deleted; without it `add` took the removal
     // into the index and the deletion was no unstaged change any more)
-    seq(git::run_idx(cwd, &idx, &["add", "-N", "--ignore-removal", "--", ":/"]).await)?;
-    Ok(idx)
+    seq(git::run_idx(cwd, &own.idx, &["add", "-N", "--ignore-removal", "--", ":/"]).await)?;
+    Ok(own)
 }
 /// What a scope's diff is run with: the arguments after the flags, and the private index when it reads one. None: nothing to compare (a
 /// thread with no checkpoint yet).
-async fn scope_args(cwd: &str, thread: &str, scope: Scope, shown: bool) -> Result<Option<(Vec<String>, Option<String>)>, String> {
+async fn scope_args(cwd: &str, thread: &str, scope: Scope, shown: bool) -> Result<Option<(Vec<String>, Option<git::OwnIndex>)>, String> {
     Ok(Some(match scope {
         Scope::Thread => {
             let base = git::checkpoint_ref(thread, 0);
@@ -305,8 +305,36 @@ pub async fn scope_text(cwd: &str, thread: &str, scope: Scope, ctx: u64) -> Stri
         let (rest, idx) = match scope_args(cwd, thread, scope, true).await { Ok(Some(x)) => x, Ok(None) => return String::new(), Err(e) => return e };
         let mut a = flags(ctx); a.extend(rest); a.push("--".into());
         let av: Vec<&str> = a.iter().map(String::as_str).collect();
-        let env: Vec<(&str, &str)> = idx.as_deref().map(|i| ("GIT_INDEX_FILE", i)).into_iter().collect();
+        let env: Vec<(&str, &str)> = idx.as_ref().map(|o| ("GIT_INDEX_FILE", o.idx.as_str())).into_iter().collect();
         git::flat(match git::run_capped_env(cwd, &av, &env).await { r if r.code == 0 => Ok(r.out), r => Err(format!("error: {}", r.out.trim())) })
+    }).await
+}
+/// What the Diff page is made of, read from git with nothing asked twice and nothing waiting that need not, at most two git programs at a time:
+/// the scope's diff (`scope_text`), for the thread's own changes also `base_to_index`, and `scope_counts`.
+pub async fn page_text(cwd: &str, thread: &str, scope: Scope, ctx: u64) -> Result<(String, Option<Vec<u8>>, (usize, usize)), String> {
+    let whole = |t: String| if git::failed(&t) { Err(t) } else { Ok(t) };
+    if scope != Scope::Thread {
+        return git::with_safe_if_needed(cwd, async {
+            let (text, counts) = tokio::join!(scope_text(cwd, thread, scope, ctx), scope_counts(cwd));
+            Ok((whole(text)?, None, counts))
+        }).await
+    }
+    let base = git::checkpoint_ref(thread, 0);
+    let at = format!("{base}^{{tree}}"); let ask = ["rev-parse", "--verify", "-q", at.as_str()];
+    let (safe, began) = tokio::join!(git::safe_env(cwd), git::run_ro(cwd, &ask));
+    git::with_safe_env(cwd, safe, async {
+        if began.code != 0 { return Ok((String::new(), None, scope_counts(cwd).await)) } // no checkpoint yet: nothing to compare
+        let (tree, counts) = tokio::join!(git::snapshot(cwd, thread), scope_counts(cwd));
+        let tree = tree?;
+        if tree == began.out.trim() { return Ok((String::new(), None, counts)) } // the same tree: no diff to make
+        // (-M: the page shows a moved file as a rename, as `scope_args`)
+        let mut a = flags(ctx); a.extend(["-M".to_string(), base.clone(), tree, "--".into()]);
+        let av: Vec<&str> = a.iter().map(String::as_str).collect();
+        // which of the thread's changes the index holds already (not worth a second diff past a few megabytes of it)
+        let (r, index) = tokio::join!(git::run_capped_env(cwd, &av, &[]), base_to_index(cwd, thread, ctx, None));
+        let text = whole(if r.code == 0 { r.out } else { format!("error: {}", r.out.trim()) })?;
+        let index = index.ok().filter(|b| b.len() < 4 << 20 && text.contains("diff --git "));
+        Ok((text, index, counts))
     }).await
 }
 /// One file's diff in a scope, whole and to the byte (what a hunk is built from).
@@ -315,7 +343,7 @@ pub async fn scope_bytes(cwd: &str, thread: &str, scope: Scope, ctx: u64, path: 
         let Some((rest, idx)) = scope_args(cwd, thread, scope, false).await? else { return Ok(vec![]) };
         let mut a = flags(ctx); a.extend(rest); a.push("--".into()); a.push(format!(":(top,literal){path}"));
         let av: Vec<&str> = a.iter().map(String::as_str).collect();
-        let env: Vec<(&str, &str)> = idx.as_deref().map(|i| ("GIT_INDEX_FILE", i)).into_iter().collect();
+        let env: Vec<(&str, &str)> = idx.as_ref().map(|o| ("GIT_INDEX_FILE", o.idx.as_str())).into_iter().collect();
         git::run_ro_bytes(cwd, &av, &env).await.map_err(|e| format!("error: {e}"))
     }).await
 }
@@ -328,8 +356,9 @@ pub async fn base_to_index(cwd: &str, thread: &str, ctx: u64, path: Option<&str>
     git::with_safe_if_needed(cwd, git::run_ro_bytes(cwd, &av, &[])).await.map_err(|e| format!("error: {e}"))
 }
 /// How many files each scope holds, for the page's scope switch: (unstaged, staged). Untracked files count as unstaged.
+/// The repository's own index is read and never written (GIT_OPTIONAL_LOCKS): a snapshot, which has an index of its own, may run beside this.
 pub async fn scope_counts(cwd: &str) -> (usize, usize) {
-    let r = git::run_ro(cwd, &["-c", "core.quotepath=false", "status", "--porcelain=v1", "-uall", "-z"]).await;
+    let r = git::run_ro_env(cwd, &["-c", "core.quotepath=false", "status", "--porcelain=v1", "-uall", "-z"], &[("GIT_OPTIONAL_LOCKS", "0")]).await;
     if r.code != 0 { return (0, 0) }
     let (mut u, mut s) = (0, 0);
     let mut it = r.out.split('\0');
@@ -403,7 +432,7 @@ fn lines_say(h: &Hunk, sel: &BTreeSet<usize>) -> String {
 pub async fn act(cwd: &str, thread: &str, scope: Scope, action: &str, ctx: u64, t: &Target<'_>) -> Result<String, String> {
     // one hub git write at a time on a repository (the turn snapshots and the design commits take the same lock): two presses at once, from
     // two devices or a double click, are done one after the other, and the second is judged against what the first left
-    let top = super::snapshot::top_of(cwd).await.unwrap_or_else(|| cwd.to_string());
+    let top = super::snapshot::top_of(cwd).await?.unwrap_or_else(|| cwd.to_string());
     let _one = super::snapshot::repo_lock(&top).await;
     act_alone(cwd, thread, scope, action, ctx, t).await
 }
@@ -578,6 +607,21 @@ mod tests {
         assert_eq!(act(&d, thread, Scope::Staged, "unstage", 3, &t("b.bin", "", None)).await.unwrap(), "Unstaged b.bin"); assert!(!g(&d, &["ls-files", "b.bin"]).await.out.contains("b.bin"));
         assert!(act(&d, thread, Scope::Unstaged, "discard", 3, &t("b.bin", "", None)).await.unwrap_err().contains("binary"));
         assert_eq!(scope_counts(&d).await.1, 2, "win.txt and the oddly named file are staged");
+    }
+    #[tokio::test] async fn a_lock_a_killed_hub_left_does_not_end_the_unstaged_view() {
+        let d = repo("left-lock").await; let thread = test_thread(&d);
+        let name = format!("backplane-{}.rv.index", git::b64url(thread)); let gd = std::path::Path::new(&*d).join(".git"); let lock = gd.join(format!("{name}.lock"));
+        let want = scope_text(&d, thread, Scope::Unstaged, 3).await; assert!(want.contains("+++ b/f.txt") && want.contains("+++ b/new.txt"), "{want}");
+        for old in [false, true] {
+            std::fs::write(&lock, "half").unwrap();
+            if old { std::fs::OpenOptions::new().write(true).open(&lock).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(700)).unwrap() }
+            assert_eq!(scope_text(&d, thread, Scope::Unstaged, 3).await, want, "old lock {old}");
+            // staging and unstaging a hunk of it
+            let (_, ids) = hunks_of(&d, Scope::Unstaged, "f.txt").await; act(&d, thread, Scope::Unstaged, "stage", 3, &t("f.txt", &ids[0], None)).await.unwrap(); assert!(idx(&d, "f.txt").await.contains("line three\n"));
+            let (_, ids) = hunks_of(&d, Scope::Staged, "f.txt").await; act(&d, thread, Scope::Staged, "unstage", 3, &t("f.txt", &ids[0], None)).await.unwrap();
+            assert_eq!(lock.exists(), !old, "a held one stays, an old one goes"); let _ = std::fs::remove_file(&lock);
+            let left: Vec<String> = std::fs::read_dir(&gd).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with(&name)).collect(); assert_eq!(left, [name.clone()], "the view's one index, as before");
+        }
     }
     #[tokio::test] async fn a_file_that_moved_on_is_refused_whole() {
         let d = repo("stale").await;

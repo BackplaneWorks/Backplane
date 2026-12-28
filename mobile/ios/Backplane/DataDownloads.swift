@@ -115,7 +115,7 @@ final class DDownloads {
     }
 
     private static var ql: DQuickLook?
-    private static func topVC() -> UIViewController? {
+    static func topVC() -> UIViewController? {
         let top = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController }.first
         var at = top; while let p = at?.presentedViewController { at = p }
         return at

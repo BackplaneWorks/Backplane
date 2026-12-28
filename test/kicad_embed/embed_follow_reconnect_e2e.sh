@@ -9,7 +9,6 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/lib/env_xvfb.sh"
 [ "$EMBED_MODE" = "fork" ] || { echo "embed_follow_reconnect_e2e: fork only"; exit 0; }
 discover_bins
-[ -x "$REAL_HOME/.bun/bin/bun" ] && PATH="$REAL_HOME/.bun/bin:$PATH"
 discover_kicad
 init_isolated_dirs
 python3 "$SEED_PY" "$OUT" "$REPO_ROOT"
@@ -33,33 +32,6 @@ hub_lines() { wc -l <"$OUT/hub.log"; }
 since() { tail -n +"$(( $1 + 1 ))" "$OUT/hub.log"; }
 sel() { python3 "$IPC_PY" selection "$SOCK" "$1" 2>/dev/null || echo '{}'; }
 has_ref() { python3 -c 'import json,sys; print(int(sys.argv[2] in json.loads(sys.argv[1]).get("refs",[])))' "$1" "$2" 2>/dev/null || echo 0; }
-# the editor frames mapped on screen now (X: KiCad's PCB Editor / Schematic Editor windows that are viewable)
-shown_frame() { python3 "$DRIVER_PY" list-windows --pid "$KP" 2>/dev/null | python3 -c 'import json,sys
-t=[w.get("title") or "" for w in json.load(sys.stdin) if w.get("shown") and w.get("w",0)>=200]
-print(",".join([k for k,s in (("PCB","PCB Editor"),("SCH","Schematic Editor")) if any(s in x for x in t)]) or "-")' 2>/dev/null || echo "?"; }
-# a click on a control the window drew: its rect from the latest `controls` or `rects` metric (the Follow toggle is only a rect)
-ctl() {
-  local xy; xy=$(python3 - "$OUT/client.log" "$DRIVER_PY" "$GPUI_XID" "$1" "${3:-0}" <<'PY'
-import json, subprocess, sys
-log, drv, gx_s, cid, dx = sys.argv[1:6]
-rect = None
-for line in open(log, encoding="utf-8", errors="replace"):
-    if "GPUI_METRIC " not in line or cid not in line: continue
-    try: o = json.loads(line.split("GPUI_METRIC ", 1)[1])
-    except Exception: continue
-    for c in (o.get("controls") or []) + (o.get("rects") or []):
-        if c.get("id") == cid: rect = c.get("rect") or c
-if not rect: sys.exit(0)
-gid = int(gx_s, 0); gx = gy = 0
-for w in json.loads(subprocess.check_output([sys.executable, drv, "list-windows"], text=True)):
-    if w["xid_int"] == gid: gx, gy = w["root_x"], w["root_y"]; break
-print(int(gx + rect["x"] + rect["w"] / 2 + float(dx)), int(gy + rect["y"] + rect["h"] / 2))
-PY
-)
-  [ -n "$xy" ] || { echo "DIAG ctl: '$1' not drawn"; return 1; }
-  # shellcheck disable=SC2086
-  python3 "$XINPUT_PY" click $xy; sleep "${2:-1.5}"
-}
 # the person back in Backplane's composer (left of its Send button): never a fixed point of the thread, where a file link to the board
 # can come to sit as the agent's calls add rows (a click there opened the Board page)
 person_in_chat() { ctl send 0.8 -200 || { python3 "$XINPUT_PY" click 400 500; sleep 0.8; }; }

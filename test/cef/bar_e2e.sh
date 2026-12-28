@@ -1,13 +1,10 @@
 #!/bin/sh
-# bar_e2e.sh CLIENT_BIN HUB_BIN : the embedded Chromium end to end on a private Xvfb with a local hub, stand-in agents and a local test page.
-# Real X input (XTest) clicks the page's button and types in its field; CDP (the engine's loopback port) shows the page reacted; the hub's preview_*
-# tools (an agent's, through the stand-in's `mcpcall:`) read the same page, are refused while the person has it, and see the person's changes after hand back.
-# usage: test/cef/bar_e2e.sh CLIENT_BIN HUB_BIN   -> prints PASS/FAIL lines, exit 0 when all pass; artifacts in $OUT (default /tmp/cef-e2e)
+# bar_e2e.sh CLIENT_BIN HUB_BIN : the Browser tab in hub-frame mode (BACKPLANE_CEF_OFF=1) on a private Xvfb with a local hub, stand-in agents and a local test page.
+# usage: test/cef/bar_e2e.sh CLIENT_BIN HUB_BIN   -> prints PASS/FAIL lines, exit 0 when all pass; artifacts in $OUT (default /tmp/cef-bar-e2e)
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd); MAIN=${GPUI_MAIN:-$(dirname "$(git -C "$(dirname "$0")" rev-parse --path-format=absolute --git-common-dir)")}
 fp() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'; }
-CLIENT=$1; HUB=$2; OUT=${OUT:-/tmp/cef-bar-e2e}; DISP=${DISP:-:78}; HPORT=${HPORT:-$(fp)}; PPORT=${PPORT:-$(fp)}; CDP=${CDP:-$(fp)}
-RT=${BACKPLANE_CEF:-$HOME/.cache/backplane/cef-runtime/154.0.34}
+CLIENT=$1; HUB=$2; OUT=${OUT:-/tmp/cef-bar-e2e}; DISP=${DISP:-:78}; HPORT=${HPORT:-$(fp)}; PPORT=${PPORT:-$(fp)}
 XV=$MAIN/build/gpui/xvfb
 rm -rf "$OUT"; mkdir -p "$OUT/home" "$OUT/proj" "$OUT/bin" "$OUT/fakehome/.cache"
 [ ! -e /tmp/.X11-unix/X${DISP#:} ] || { echo "display $DISP in use"; exit 2; }

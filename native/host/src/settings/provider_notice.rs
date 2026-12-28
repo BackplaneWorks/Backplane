@@ -49,7 +49,7 @@ pub fn rewrite_remote_reply(mut frame: Value, machine: &str) -> Value {
     frame
 }
 
-const NON_ACCOUNT_PROVIDERS: &[&str] = &["grok", "muse", "antigravity", "opencode", "pi", "omp"];
+const NON_ACCOUNT_PROVIDERS: &[&str] = &["grok", "muse", "antigravity", "opencode", "pi", "omp", "deepseek"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
@@ -140,14 +140,6 @@ pub fn from_screen_value(models: &Value, probed_here: Option<bool>, inventory: &
         return Value::Null;
     }
     check(models, inventory).map_or(Value::Null, |n| n.json())
-}
-
-/// Pure send guard predicate for testability without mutating process-global `models` state.
-pub fn guard_for(models: &Value, inventory: &str, client: u64, retry: bool, has_content: bool) -> Option<&'static str> {
-    if client == 0 || retry || !has_content {
-        return None;
-    }
-    check(models, inventory).map(|_| SEND_GUARD_ERROR)
 }
 
 #[cfg(test)]

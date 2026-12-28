@@ -91,9 +91,8 @@ def control(cid):
     c = next((c for c in (ctl[-1].get("controls", []) if ctl else []) if c.get("id") == cid), None)
     return c.get("rect") if c else None
 def controls_like(pat):
-    for m in reversed(metrics("controls")):
-        return [c for c in m.get("controls", []) if re.search(pat, c.get("id", "")) and c.get("rect")]
-    return []
+    ms = metrics("controls")
+    return [c for c in (ms[-1].get("controls", []) if ms else []) if re.search(pat, c.get("id", "")) and c.get("rect")]
 GX = GY = 0
 PANE = {}
 WARNED = set()
@@ -808,7 +807,6 @@ if "tools" in JOURNEYS and SOCK:
     m_ = [w for w in windows() if w.get("shown") and w.get("override_redirect") and 60 < w["w"] < 1200 and 40 < w["h"] < 900]
     if m_: print(f"JANK tools: a KiCad popup is still open after Escape {[[w['w'], w['h']] for w in m_]}", flush=True)
     dialog_run("pcbnew.DRCTool.runDRC", "Design Rules Checker", "drc_gui")
-    gerb0 = set(glob.glob(os.path.join(PROJ_DIR, "**", "*.g*"), recursive=True))
     dialog_run("common.Control.plot", "Plot", "plot_gui", press_return=False)
     tab("SCH", "tools_sch", 1.5); rt("click", CX, PANE["y"] + PANE["h"] - 40); time.sleep(0.4)
     dialog_run("eeschema.InspectionTool.runERC", "Electrical Rules Checker", "erc_gui"); step("erc_escaped")
@@ -1653,12 +1651,12 @@ elif "markers" in JOURNEYS and SOCK:
 # 7f. side panels (bp.13 batch 3, autopanels): the board in the pane as it opens, then Full size and back: what KiCad shows at each width
 if "panels" in JOURNEYS and SOCK:
     tab("PCB", "panels_board", 1.2); shot("panels_narrow")
-    fs = [{"id": "kicad:full"}] if PANE else []  # the pane's "Full size" (kicad_pane.rs; no rect: click_ctl clicks its measured place)
-    print(f"INFO panels: Full size control {'found' if fs else 'missing'}", flush=True)
-    if fs:
-        t0 = click_ctl(fs[0]["id"]); time.sleep(2.0); shot("panels_wide")
+    # the pane's "Full size" (kicad_pane.rs; no rect: click_ctl clicks its measured place)
+    print(f"INFO panels: Full size control {'found' if PANE else 'missing'}", flush=True)
+    if PANE:
+        t0 = click_ctl("kicad:full"); time.sleep(2.0); shot("panels_wide")
         if t0: EVENTS.append({"kind": "switch", "t0": t0, "tag": "panels_full_size", "window_ms": 2000})
-        t1 = click_ctl(fs[0]["id"]); time.sleep(2.0); shot("panels_back")
+        t1 = click_ctl("kicad:full"); time.sleep(2.0); shot("panels_back")
         if t1: EVENTS.append({"kind": "switch", "t0": t1, "tag": "panels_back", "window_ms": 2000})
         restore("panels")
     else:

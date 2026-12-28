@@ -15,11 +15,15 @@ pub struct Cmds { pub cs: Vec<Cmd>, pub mode: u8, pub wake: bool }
 
 fn s<'a>(o: &'a Value, k: &str) -> &'a str { o.get(k).and_then(Value::as_str).unwrap_or("") }
 pub const MIN: &str = "2.1.286";
+/// The oldest Claude Code measured to take a `priority: "next"` line right after the running step's tool calls, inside the same turn (agents/arrive.rs).
+pub const NEXT_MIN: &str = "2.1.356";
 
 /// Cmds.lifecycle: whether a `claude_code_version` reports command lifecycles (digits read by hand: "286-beta" is 286).
-pub fn lifecycle(v: &str) -> bool {
+pub fn lifecycle(v: &str) -> bool { since(v, MIN) }
+/// Whether version `v` is `min` or newer.
+pub fn since(v: &str, min: &str) -> bool {
     let nums = |x: &str| -> Vec<u64> { x.trim().split('.').map(|p| p.chars().take_while(|c| c.is_ascii_digit()).fold(0u64, |a, c| a * 10 + c.to_digit(10).unwrap() as u64)).collect() };
-    let (a, b) = (nums(v), nums(MIN)); let part = |n: &Vec<u64>, i: usize| n.get(i).copied().unwrap_or(0);
+    let (a, b) = (nums(v), nums(min)); let part = |n: &Vec<u64>, i: usize| n.get(i).copied().unwrap_or(0);
     for i in 0..3 { if part(&a, i) != part(&b, i) { return part(&a, i) > part(&b, i) } } true
 }
 fn is(o: &Value, t: &str, sub: &str) -> bool { s(o, "type") == t && s(o, "subtype") == sub }
@@ -35,6 +39,12 @@ impl Cmds {
     fn outstanding(st: u8) -> bool { st < 4 }
     /// a command not yet answered (st 0..3), other than `but`
     pub fn open(&self, but: &str) -> bool { self.cs.iter().any(|c| Cmds::outstanding(c.st) && c.uuid != but) }
+    /// a stopped command the CLI has not settled yet: an init read now is that turn's own, said before the CLI took the Stop, and no new turn
+    fn stopping(&self) -> bool { self.cs.iter().any(|c| c.st == 4) }
+    /// what the CLI writes now is still a stopped turn's: it is not settled, and nothing else is at work
+    pub fn ending(&self) -> bool { self.stopping() && !self.started() && !self.wake }
+    /// The `started` of a stopped command. Read before the CLI answered the interrupt, it is the stopped turn's own (the actor knows: `interrupt_deadline`); after it, the CLI runs the command all the same.
+    pub fn stopped_start(&self, o: &Value) -> bool { is_lc(o) && lc_state(o) == 1 && self.state(s(o, "command_uuid")) == 4 }
     pub fn started(&self) -> bool { self.cs.iter().any(|c| c.st == 2) }
     pub fn find(&self, u: &str) -> Option<&Cmd> { self.cs.iter().find(|c| c.uuid == u) }
     /// a command's st (5: not one of ours)
@@ -57,10 +67,10 @@ impl Cmds {
             0 => { let u = s(o, "command_uuid"); match lc_state(o) {
                 1 => if c.has(u) && !run { 6 } else { 2 },
                 2 => Cmds::end_v(true, c.state(u), c.open(u) || c.wake, c.find(u).map_or(false, |x| x.err)),
-                3 => Cmds::end_v(false, c.state(u), c.open(u), false),
+                3 => if !run { 1 } else { Cmds::end_v(false, c.state(u), c.open(u), false) }, // nothing runs: a Stop ended it already
                 _ => 2 } }
             1 => if !run && !c.started() { 6 } else { c.flow() },
-            2 => if !run && !c.open("") { 6 } else { c.flow() },
+            2 => if !run && !c.open("") && !c.stopping() { 6 } else { c.flow() },
             3 => c.result_v(o.get("is_error").and_then(Value::as_bool).unwrap_or(false)),
             _ => c.flow(),
         }
@@ -73,7 +83,7 @@ impl Cmds {
         match kind(o) {
             0 => { let u = s(o, "command_uuid"); match lc_state(o) { 1 => for x in c.cs.iter_mut().filter(|x| x.uuid == u) { x.st = 2 }, 2 | 3 => c.cs.retain(|x| x.uuid != u), _ => {} } }
             1 => if !c.started() { c.wake = true },
-            2 => if !c.open("") { c.wake = true },
+            2 => if !c.open("") && !c.stopping() { c.wake = true },
             3 => if c.started() { let (err, text) = (o.get("is_error").and_then(Value::as_bool).unwrap_or(false), s(o, "result").to_string());
                     if let Some(x) = c.cs.iter_mut().find(|x| x.st == 2) { x.st = 3; x.err = err; x.text = text } } else { c.wake = false },
             4 => { let still: Vec<String> = o.get("response").and_then(|r| r.get("response")).and_then(|r| r.get("still_queued")).and_then(Value::as_array).map(|a| a.iter().map(|x| x.as_str().unwrap_or("").to_string()).collect()).unwrap_or_default();
@@ -135,6 +145,12 @@ mod tests {
         assert_eq!(c.verdict(true, &note()), 1, "a running turn folds it in");
         let w = c.see(&note()); assert_eq!(w.verdict(true, &result(false)), 3, "its result ends it"); assert_eq!(w.verdict(true, &result(true)), 4);
         assert_eq!(Cmds { wake: true, ..two(1, 1) }.verdict(true, &result(false)), 1, "unless something is outstanding");
+    }
+    #[test] fn an_init_read_after_the_stop_of_its_turn_starts_no_turn() {
+        let c = one("u1", 1, false).stop(&[]); assert_eq!(c.verdict(false, &init("2.1.356")), 1); let c = c.see(&init("2.1.356")); assert!(!c.wake);
+        assert!(c.stopped_start(&lc("u1", "started")) && !c.stopped_start(&lc("u1", "queued")) && !one("u1", 1, false).stopped_start(&lc("u1", "started")));
+        let back = c.see(&json!({"type":"control_response","response":{"response":{"still_queued":["u1"]}}})); assert_eq!(back.verdict(false, &lc("u1", "cancelled")), 1, "still queued at the interrupt, then cancelled: it has ended once already");
+        let c = c.see(&lc("u1", "cancelled")); assert_eq!(c.verdict(false, &init("2.1.356")), 6, "the stopped turn is settled: this one is Claude's own");
     }
     #[test] fn stop_makes_tombs_of_what_is_unanswered_unless_the_cli_kept_it_queued() {
         let c = two(2, 1).stop(&[]); assert_eq!(c.cs.iter().map(|x| x.st).collect::<Vec<_>>(), [4, 4]);

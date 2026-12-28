@@ -23,6 +23,10 @@ mod altium_hook {
 #[path = "../kicad/render.rs"] mod render;
 #[path = "../kicad/solid.rs"] mod solid;
 #[path = "../kicad/solidread.rs"] mod solidread;
+/// The hub's `blood` module as `solidread` asks for it: here Blood gets the variables this command was started with, nothing more.
+mod blood {
+    pub fn model_env(_cli: &str) -> Vec<(String, String)> { vec![] }
+}
 use std::io::Write;
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();

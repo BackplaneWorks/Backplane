@@ -56,9 +56,131 @@ mod tests {
     }
     #[test]
     fn terminal_lazy_assets_require_paired_session() {
-        for path in ["/assets/terminal.js", "/assets/xterm.css", "/assets/editor.js"] {
+        for path in ["/assets/terminal.js", "/assets/xterm.css", "/assets/editor.js", "/assets/kicad-editor.js", "/assets/solid3d.js", "/assets/usage-chart.js", "/assets/viewer-pane.js"] {
             assert!(static_asset(path, false).is_none(), "{path} must require pairing");
             assert!(static_asset(path, true).is_some(), "{path} must be served when paired");
+        }
+    }
+    /// A chunk split out of app.js that is not on the allowlist 404s on a real hub, and the page that wanted it stays empty.
+    #[test]
+    fn every_built_script_is_served_when_paired() {
+        for e in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/dist/assets")).unwrap() {
+            let name = e.unwrap().file_name().into_string().unwrap();
+            // wasm.js belongs to wasm.html, which the hub does not serve
+            if name.ends_with(".js") && name != "wasm.js" {
+                assert!(static_asset(&format!("/assets/{name}"), true).is_some(), "/assets/{name} is built but not served");
+            }
+        }
+    }
+
+    /// Through the real request path: what a browser downloads on a first and a repeat load, after an update, and when it is not paired.
+    #[tokio::test]
+    async fn client_files_are_compressed_and_revalidated_for_a_paired_browser_only() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = crate::plat::tmp::dir("webingress-static");
+        std::fs::write(dir.join("token"), "tok").unwrap();
+        std::fs::write(dir.join("events.jsonl"), "{\"$\":\"SettingSet\",\"key\":\"web.enabled\",\"value\":\"1\",\"at\":1}\n").unwrap();
+        let cfg = crate::hub::Cfg { home: dir.to_path_buf(), version: "0.16.4".into(), commit: "test".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = crate::hub::Hub::start(cfg, std::sync::Arc::new(crate::presenter::Canned { reply: serde_json::json!({}) })).await.unwrap();
+        let (reg, _routes) = crate::net::start::open(&hub.cfg.home, "127.0.0.1", 0).unwrap();
+        let (asked, poll) = reg.browser_request("person@example.com", "Test Browser").unwrap();
+        assert!(reg.browser_decide(asked["id"].as_str().unwrap(), true));
+        let session = reg.browser_wait("person@example.com", &poll).await.unwrap().unwrap();
+        let cookie = format!("Cookie: __Host-bp_web={session}\r\n");
+        // (status and headers, body)
+        let get = |method: &'static str, path: &str, extra: String| {
+            let (hub, raw) = (hub.clone(), format!("{method} {path} HTTP/1.1\r\nHost: desktop.example.test\r\nTailscale-User-Login: person@example.com\r\n{extra}\r\n"));
+            async move {
+                let (mut client, server) = tokio::io::duplex(64 * 1024);
+                let served = tokio::spawn(async move { serve(hub, server, "desktop.example.test").await });
+                client.write_all(raw.as_bytes()).await.unwrap();
+                let mut reply = vec![];
+                client.read_to_end(&mut reply).await.unwrap();
+                served.await.unwrap().unwrap();
+                let end = reply.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+                (String::from_utf8(reply[..end].to_vec()).unwrap(), reply[end..].to_vec())
+            }
+        };
+        let field = |head: &str, name: &str| head.lines().find_map(|l| l.strip_prefix(name).and_then(|v| v.strip_prefix(": "))).map(str::to_owned);
+        let security = SECURITY_HEADERS.split("\r\n").filter(|l| !l.is_empty() && !l.starts_with("Cache-Control")).collect::<Vec<_>>();
+        assert_eq!(security.len(), 3);
+        const BROWSER: &str = "Accept-Encoding: gzip, deflate, br, zstd\r\n";
+
+        let (mut first, mut again) = (0, 0);
+        for path in ["/", "/assets/style.css", "/assets/app.js", "/assets/favicon.svg", "/assets/terminal.js", "/assets/editor.js", "/assets/viewer-pane.js", "/assets/mesh-worker.js", "/assets/xterm.css", "/assets/pair.js", "/assets/notify.mp3"] {
+            let plain = static_asset(path, true).unwrap().plain;
+            let (head, body) = get("GET", path, format!("{cookie}{BROWSER}")).await;
+            assert!(head.starts_with("HTTP/1.1 200 "), "{path}: {head}");
+            assert_eq!(field(&head, "Content-Length").unwrap(), body.len().to_string(), "{path}");
+            first += body.len();
+            for line in &security { assert!(head.contains(line), "{path} lost {line}"); }
+            if path == "/" {
+                // paired and unpaired browsers get different pages here: never kept, no tag
+                assert!(head.contains("Cache-Control: private, no-store\r\n") && field(&head, "ETag").is_none(), "{head}");
+                assert_eq!(body, plain);
+                again += body.len();
+                continue;
+            }
+            assert!(head.contains("Cache-Control: private, no-cache\r\n") && head.contains("Vary: Accept-Encoding\r\n"), "{path}: {head}");
+            if path.ends_with(".mp3") {
+                assert!(field(&head, "Content-Encoding").is_none() && body == plain);
+            } else {
+                assert_eq!(field(&head, "Content-Encoding").as_deref(), Some("gzip"), "{path}");
+                let mut out = vec![];
+                std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&body[..]), &mut out).unwrap();
+                assert!(out == plain, "{path}: other bytes after gzip");
+            }
+            let etag = field(&head, "ETag").unwrap();
+
+            // a client that takes no gzip gets the plain file, under the same tag
+            for accept in ["", "Accept-Encoding: br\r\n", "Accept-Encoding: gzip;q=0\r\n", "Accept-Encoding: identity;q=1, *;q=0\r\n"] {
+                let (head, body) = get("GET", path, format!("{cookie}{accept}")).await;
+                assert!(head.starts_with("HTTP/1.1 200 ") && field(&head, "Content-Encoding").is_none() && body == plain, "{path} {accept}: {head}");
+                assert!(head.contains("Vary: Accept-Encoding\r\n") && field(&head, "ETag").as_ref() == Some(&etag), "{path} {accept}: {head}");
+            }
+
+            // a repeat load: no body, the same security headers
+            for tag in [etag.clone(), etag.trim_start_matches("W/").to_owned(), format!("\"other\", {etag}")] {
+                let (head, body) = get("GET", path, format!("{cookie}{BROWSER}If-None-Match: {tag}\r\n")).await;
+                assert!(head.starts_with("HTTP/1.1 304 ") && body.is_empty(), "{path}: {head}");
+                assert!(head.contains("Cache-Control: private, no-cache\r\n") && head.contains("Vary: Accept-Encoding\r\n") && field(&head, "ETag").as_ref() == Some(&etag), "{path}: {head}");
+                for line in &security { assert!(head.contains(line), "{path}: a 304 lost {line}"); }
+                again += body.len();
+            }
+            // the first load after an update: the kept tag is another content's
+            let (head, _) = get("GET", path, format!("{cookie}{BROWSER}If-None-Match: W/\"00000000000000000000000000000000\"\r\n")).await;
+            assert!(head.starts_with("HTTP/1.1 200 "), "{path}: {head}");
+
+            // not paired: a tag it once had confirms nothing, and none is named
+            if static_asset(path, false).is_none() {
+                for tag in ["", &format!("If-None-Match: {etag}\r\n"), "If-None-Match: *\r\n"] {
+                    let (head, body) = get("GET", path, format!("{BROWSER}{tag}")).await;
+                    assert!(head.starts_with("HTTP/1.1 401 ") && field(&head, "ETag").is_none() && head.contains("Cache-Control: private, no-store\r\n"), "{path}: {head}");
+                    assert_eq!(body, br#"{"state":"unpaired"}"#);
+                }
+            }
+            // HEAD was never served here
+            assert!(get("HEAD", path, format!("{cookie}If-None-Match: {etag}\r\n")).await.0.starts_with("HTTP/1.1 401 "));
+        }
+        assert!(first < 900_000, "every file once: {first} bytes");
+        assert!(again < 1_000, "every file again: {again} bytes");
+
+        // unpaired, then reloaded: the pairing page, and the app's files are refused though the browser holds their tags
+        let device = reg.list()["devices"].as_array().unwrap().iter().find(|d| d["kind"] == "browser").unwrap()["id"].as_str().unwrap().to_owned();
+        assert_eq!(reg.revoke(&device)["ok"], true);
+        let (head, body) = get("GET", "/", format!("{cookie}{BROWSER}")).await;
+        assert!(head.starts_with("HTTP/1.1 200 ") && head.contains("Cache-Control: private, no-store\r\n") && body == static_asset("/", false).unwrap().plain, "{head}");
+        let tag = static_asset("/assets/app.js", true).unwrap().etag.unwrap();
+        assert!(get("GET", "/assets/app.js", format!("{cookie}If-None-Match: {tag}\r\n")).await.0.starts_with("HTTP/1.1 401 "));
+    }
+
+    #[test]
+    fn a_changed_file_gets_another_tag() {
+        let tags = ["app.js", "style.css", "terminal.js", "editor.js", "mesh-worker.js", "xterm.css", "pair.js", "favicon.svg", "notify.mp3"]
+            .map(|name| static_asset(&format!("/assets/{name}"), true).unwrap());
+        for a in &tags {
+            use sha2::Digest;
+            assert_eq!(a.etag.unwrap(), format!("W/\"{}\"", hex::encode(&sha2::Sha256::digest(a.plain)[..16])), "the tag is the content's hash");
         }
     }
 
@@ -799,6 +921,15 @@ mod tests {
             .unwrap();
         assert_eq!(got, b"hello-world");
     }
+    #[tokio::test]
+    async fn a_body_that_comes_in_pieces_is_told_of_piece_by_piece() {
+        use tokio::io::AsyncWriteExt;
+        let n = std::sync::atomic::AtomicUsize::new(0); let heard = || { n.fetch_add(1, std::sync::atomic::Ordering::SeqCst); };
+        let (mut far, mut near) = tokio::io::duplex(64);
+        let read = async { read_exact_body(&mut Heard(&mut near, heard), Vec::new(), 4, std::time::Duration::from_secs(60)).await.unwrap() };
+        let write = async { for (i, b) in b"abcd".iter().enumerate() { far.write_all(&[*b]).await.unwrap(); while n.load(std::sync::atomic::Ordering::SeqCst) <= i { tokio::task::yield_now().await } } };
+        assert_eq!(tokio::join!(read, write).0, b"abcd");
+    }
 
 }
 
@@ -902,7 +1033,8 @@ async fn pair_response(hub: &crate::hub::Hub, req: &Req, login: &str) -> Vec<u8>
     json_response(status, json!({"state":error}), &headers)
 }
 
-/// Only the dedicated listener calls this, after authenticating its TLS proxy.
+/// A request on a listener with no proxy in front, for the tests.
+#[cfg(test)]
 pub(crate) async fn serve<S>(hub: std::sync::Arc<crate::hub::Hub>, stream: S, authority: &str)
     -> anyhow::Result<()>
 where S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {
@@ -953,6 +1085,16 @@ fn is_loopback_host(host: &str, port: u16) -> bool {
         && (rest.len() == 1 || !rest.starts_with('0'))
         && rest.bytes().all(|b| b.is_ascii_digit())
         && rest.parse::<u16>().ok() == Some(port)
+}
+
+/// A reader that tells of each arrival.
+struct Heard<'a, R, F>(&'a mut R, F);
+impl<R: tokio::io::AsyncRead + Unpin, F: Fn() + Unpin> tokio::io::AsyncRead for Heard<'_, R, F> {
+    fn poll_read(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &mut tokio::io::ReadBuf<'_>) -> std::task::Poll<std::io::Result<()>> {
+        let had = buf.filled().len(); let r = std::pin::Pin::new(&mut *self.0).poll_read(cx, buf);
+        if buf.filled().len() > had { (self.1)() }
+        r
+    }
 }
 
 async fn read_exact_body<R>(
@@ -1155,7 +1297,8 @@ where S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {
                 asset_json_response("400 Bad Request", crate::files::attach::failed_plain(&thread, "invalid request"))
             } else {
                 let mut stream = (&bytes[end..]).chain(&mut reader);
-                let (status, v) = crate::files::attach::receive(&hub.cfg.home, &thread, &key, &name, len, &lim, crate::api::STREAM_MAX, &mut stream).await;
+                let param = |k: &str| crate::files::fm::from_uri(&req.param(k));
+                let (status, v) = if crate::files::waiting::asked(param) { crate::files::waiting::receive(&hub.cfg.home, param, len, &mut stream).await } else { crate::files::attach::receive(&hub.cfg.home, &thread, &key, &name, len, &lim, crate::api::STREAM_MAX, &mut stream).await };
                 asset_json_response(status, v)
             }
         } else {
@@ -1165,7 +1308,7 @@ where S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {
         let paired = crate::net::start::registry(&hub.cfg.home)
             .and_then(|r| crate::auth::browser_device(&r, &req, &login)).is_some();
         match static_asset(&req.target, paired) {
-            Some((mime, body)) => crate::wire::response_for("200 OK", mime, SECURITY_HEADERS, body),
+            Some(asset) => asset.reply(&req),
             None if !paired => json_response("401 Unauthorized", json!({"state":"unpaired"}), ""),
             None => json_response("404 Not Found", json!({}), ""),
         }
@@ -1219,7 +1362,11 @@ where S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {
             if size.is_some_and(|n| n > 1 << 20) { "413 Payload Too Large" }
             else if let Some(len) = size.filter(|&n| n >= bytes.len() - end
                 && !req.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("transfer-encoding"))) {
-                let body = read_exact_body(&mut reader, bytes.split_off(end), len, Duration::from_secs(5)).await?;
+                // each byte counts as sound that arrives, not only the whole piece: a slow line is not a dead one
+                let first = std::sync::atomic::AtomicBool::new(true);
+                let heard = || if let (Some(v), Some(key)) = (hub.voice_service.get(), single_header(&req, "x-voice-session")) { v.browser_heard(&device, key, first.swap(false, std::sync::atomic::Ordering::Relaxed)) };
+                let came = bytes.split_off(end); if !came.is_empty() { heard() }
+                let body = read_exact_body(&mut Heard(&mut reader, heard), came, len, Duration::from_secs(5)).await?;
                 if hub.setting("web.enabled").await.as_deref() != Some("1")
                     || crate::auth::browser_device(&reg, &req, &login).as_ref() != Some(&device) { "401 Unauthorized" }
                 else if let (Some(service), Some(key)) = (hub.voice_service.get(), single_header(&req, "x-voice-session")) {
@@ -1254,7 +1401,6 @@ where S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {
     Ok(())
 }
 
-
 fn is_browser_ws_target(target: &str) -> bool {
     matches!(target, "/ws?data=1&enc=json" | "/ws?data=1&enc=json&z=deflate")
 }
@@ -1275,32 +1421,80 @@ fn is_protected_asset(path: &str) -> bool {
             })
 }
 
-fn static_asset(path: &str, paired: bool) -> Option<(&'static str, &'static [u8])> {
-    let out = static_asset_built(path, paired);
-    // a dev-profile hub serves the web client's dev-profile bundle (web/dist-dev-profile/, `bun web/build.ts --dev-profile`) when there is one
-    prof_only! { if let Some((mime, _)) = out { if let Some(b) = crate::devprof::web_asset(path) { return Some((mime, b)) } } }
-    out
+/// One of the client's own files. They hold nothing of the person's, so a browser may keep them.
+struct Asset {
+    mime: &'static str,
+    plain: &'static [u8],
+    gz: Option<&'static [u8]>,
+    /// Of the plain content. None: never kept (`/`, which is another page once the browser is unpaired).
+    etag: Option<&'static str>,
 }
-fn static_asset_built(path: &str, paired: bool) -> Option<(&'static str, &'static [u8])> {
-    macro_rules! asset {
-        ($mime:literal, $path:literal) => {
-            Some(($mime, include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/dist/", $path))))
+
+impl Asset {
+    /// Only for a caller that passed `static_asset`'s pairing check: a 304 confirms a tag. `no-cache` makes the browser ask again on every
+    /// load, so the first load after a hub update gets the new files.
+    fn reply(&self, req: &Req) -> Vec<u8> {
+        let Some(etag) = self.etag else {
+            return crate::wire::response_for("200 OK", self.mime, SECURITY_HEADERS, self.plain);
+        };
+        let headers = SECURITY_HEADERS.replacen("private, no-store", "private, no-cache", 1)
+            + &format!("ETag: {etag}\r\nVary: Accept-Encoding\r\n");
+        let opaque = |tag: &str| tag.trim().trim_start_matches("W/").to_owned();
+        if req.header("if-none-match").split(',').any(|tag| opaque(tag) == opaque(etag)) {
+            return crate::wire::response_for("304 Not Modified", self.mime, &headers, &[]);
+        }
+        match self.gz.filter(|_| crate::solidcraft::web::accepts_gzip(req)) {
+            Some(gz) => crate::wire::response_for("200 OK", self.mime, &format!("{headers}Content-Encoding: gzip\r\n"), gz),
+            None => crate::wire::response_for("200 OK", self.mime, &headers, self.plain),
         }
     }
+}
+
+fn static_asset(path: &str, paired: bool) -> Option<Asset> {
+    let out = static_asset_built(path, paired);
+    // a dev-profile hub serves the web client's dev-profile bundle (web/dist-dev-profile/, `bun web/build.ts --dev-profile`) when there is one
+    prof_only! { if let Some(built) = &out { if let Some(dev) = crate::devprof::web_asset(path) {
+        return Some(Asset { mime: built.mime, plain: &dev.plain, gz: built.gz.map(|_| &dev.gz[..]), etag: Some(&dev.etag) })
+    } } }
+    out
+}
+fn static_asset_built(path: &str, paired: bool) -> Option<Asset> {
+    macro_rules! plain {
+        ($path:literal) => { include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/dist/", $path)) }
+    }
+    // the compressed form and the tag: build.rs `web_assets`
+    macro_rules! etag {
+        ($path:literal) => { Some(include_str!(concat!(env!("OUT_DIR"), "/web/", $path, ".etag"))) }
+    }
+    macro_rules! asset {
+        ($mime:literal, $path:literal) => {
+            Some(Asset { mime: $mime, plain: plain!($path), gz: Some(include_bytes!(concat!(env!("OUT_DIR"), "/web/", $path, ".gz"))), etag: etag!($path) })
+        }
+    }
+    macro_rules! page {
+        ($path:literal) => { Some(Asset { mime: "text/html; charset=utf-8", plain: plain!($path), gz: None, etag: None }) }
+    }
     match path {
-        "/" if paired => asset!("text/html; charset=utf-8", "index.html"),
-        "/" => asset!("text/html; charset=utf-8", "pair.html"),
+        "/" if paired => page!("index.html"),
+        "/" => page!("pair.html"),
         "/assets/pair.js" => asset!("application/javascript", "assets/pair.js"),
         "/assets/app.js" if paired => asset!("application/javascript", "assets/app.js"),
         "/assets/mesh-worker.js" if paired => asset!("application/javascript", "assets/mesh-worker.js"),
         "/assets/terminal.js" if paired => asset!("application/javascript", "assets/terminal.js"),
         // the Files page's editor (CodeMirror 6, MIT), loaded when a text file first opens
         "/assets/editor.js" if paired => asset!("application/javascript", "assets/editor.js"),
+        // the KiCad editor and the mechanical 3D viewer, loaded when one first opens
+        "/assets/kicad-editor.js" if paired => asset!("application/javascript", "assets/kicad-editor.js"),
+        "/assets/solid3d.js" if paired => asset!("application/javascript", "assets/solid3d.js"),
+        // the usage charts of Settings, Accounts, loaded when that page first opens
+        "/assets/usage-chart.js" if paired => asset!("application/javascript", "assets/usage-chart.js"),
+        // the viewer pane (board, schematic, 3D, Files, Diff, Review, Browser), loaded when one first opens
+        "/assets/viewer-pane.js" if paired => asset!("application/javascript", "assets/viewer-pane.js"),
         "/assets/xterm.css" if paired => asset!("text/css", "assets/xterm.css"),
         "/assets/style.css" => asset!("text/css", "assets/style.css"),
         "/assets/favicon.svg" => asset!("image/svg+xml", "assets/favicon.svg"),
         "/assets/favicon-light.svg" => asset!("image/svg+xml", "assets/favicon-light.svg"),
-        "/assets/notify.mp3" => asset!("audio/mpeg", "assets/notify.mp3"),
+        "/assets/notify.mp3" => Some(Asset { mime: "audio/mpeg", plain: plain!("assets/notify.mp3"), gz: None, etag: etag!("assets/notify.mp3") }),
         _ => None,
     }
 }
@@ -1367,6 +1561,8 @@ async fn isolated_browser_hub() {
     std::fs::write(project.join("sample.txt"), "Backplane fixture").unwrap();
     if let Ok(seed) = std::env::var("BP_WEB_SEED_EVENTS") {
         std::fs::copy(seed, home.join("events.jsonl")).expect("seed events.jsonl");
+        // a long log in a home the hub did not make is taken for a copy of a real hub's, unless the test says it made this one up
+        if std::env::var_os("BP_WEB_SEED_MADE_UP").is_some() { crate::copy::mark(&home) }
     } else {
         let mut log = [
             serde_json::json!({"$":"ProjectCreated","id":"p1","title":"Browser fixture","root":project,"at":1700000000}),

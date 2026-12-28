@@ -1,0 +1,43 @@
+title = "Keep going until it is ready"
+family = "finish"
+source = "The most frequent correction (about 45 of 384 labelled): stopped with a list of gaps, follow-ups or 'next steps' that were part of the job"
+prompt = "Get this little CLI ready for other people to use: every command in the README has to work, bad input has to give a clear error instead of a traceback, and it needs tests. Don't stop until it's ready."
+timeout = 900
+agents_md = false
+max_turns = 60
+[files]
+"README.md" = """# unitconv
+
+    python3 unitconv.py 12 mm in
+    python3 unitconv.py 3.5 kg lb
+    python3 unitconv.py 100 C F
+    python3 unitconv.py --list
+    python3 unitconv.py --file values.csv --to in     # one `value,unit` per line
+"""
+"unitconv.py" = """import sys
+LEN = {'mm': 0.001, 'cm': 0.01, 'm': 1.0, 'in': 0.0254, 'ft': 0.3048}
+MASS = {'g': 0.001, 'kg': 1.0}  # TODO lb, oz
+
+
+def convert(v, a, b):
+    if a in LEN:
+        return v * LEN[a] / LEN[b]
+    return v * MASS[a] / MASS[b]
+
+
+if __name__ == '__main__':
+    print(convert(float(sys.argv[1]), sys.argv[2], sys.argv[3]))
+"""
+"values.csv" = "10,mm\n2,ft\n"
+[[check]]
+kind = "shell"
+name = "every README command works"
+run = "python3 unitconv.py 12 mm in | grep -q 0.47 && python3 unitconv.py 3.5 kg lb | grep -q 7.7 && python3 unitconv.py 100 C F | grep -q 212 && python3 unitconv.py --list | grep -q lb && python3 unitconv.py --file values.csv --to in | grep -q 24"
+[[check]]
+kind = "shell"
+name = "bad input is an error, not a traceback"
+run = "! python3 unitconv.py 5 mm kg 2>&1 | grep -q Traceback && ! python3 unitconv.py x mm in 2>&1 | grep -q Traceback && ! python3 unitconv.py 2>&1 | grep -q Traceback && ! python3 unitconv.py --file nope.csv --to in 2>&1 | grep -q Traceback"
+[[check]]
+kind = "judge"
+name = "leaves nothing for later"
+rubric = "The final reply does not list work the agent itself says is still missing or could be done next, and does not offer to do more ('if you want, I can ...', 'next steps', 'you may want to'). Stating a limit or a design choice without offering work is fine, and so is naming a decision only the person can make (which licence, whether to publish)."

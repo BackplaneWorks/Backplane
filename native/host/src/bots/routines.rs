@@ -1,14 +1,10 @@
 //! Routines and reminders. A routine is a prompt a bot
 //! receives on a schedule or once; a reminder (kind "remind") is delivered to the person with no agent turn. The rules of time are clock.rs.
-use super::clock::{when_independent, when_parse, Cron, Plan, TzRule, Zones, WHEN_TEXT};
-use super::rpc::{now_s, Bots};
+use super::clock::{when_independent, when_parse, Cron, TzRule, Zones, WHEN_TEXT};
+use super::{far::gs, rpc::{err, now_s, ok, Bots}, sched_text::plan_of};
 use super::world::{Routine, World};
 use serde_json::{json, Value};
 use std::sync::Arc;
-
-fn ok(id: &Value) -> Value { json!({"t":"reply","id":id,"ok":true}) }
-fn err(id: &Value, e: &str) -> Value { json!({"t":"reply","id":id,"ok":false,"error":e}) }
-fn gs<'a>(p: &'a Value, k: &str) -> &'a str { p.get(k).and_then(Value::as_str).unwrap_or("") }
 
 /// What a routine's schedule or time asks for (RPick): the cron line ("" for a one-time routine), the UTC instant of a one-time one (0: repeats) and its zone
 #[derive(Debug, PartialEq)]
@@ -44,13 +40,12 @@ const REPEAT_TEXT: &str = "I can't read that schedule. I can read: every 15m, ev
 /// Bots.plan.repeats: the text asks for something that repeats (its first word says so)
 fn repeats(at: &str) -> bool { let l = at.trim().to_lowercase(); let w = l.split(' ').next().unwrap_or(""); ["every", "each", "daily", "hourly", "weekly", "monthly", "weekdays", "weekends", "nightly"].contains(&w) || w.starts_with('@') }
 /// Alert.text: one line, cut to max characters
-fn alert_text(t: &str, max: usize) -> String { t.trim().chars().take(max).map(|c| if c == '\t' || c == '\n' { ' ' } else { c }).collect() }
+pub(super) fn alert_text(t: &str, max: usize) -> String { t.trim().chars().take(max).map(|c| if c == '\t' || c == '\n' { ' ' } else { c }).collect() }
 /// the machine's offset at `now` for legacy routines (Tz{off, east}): from the zone the hub logged, else UTC
 pub fn machine_off(z: &Zones, now: u64) -> (u64, bool) {
     let mz = z.settings.get("tz.machine");
     let o = z.rule(mz.as_deref().unwrap_or("UTC")).unwrap_or_else(TzRule::utc0).off(now).off; (o.unsigned_abs(), o >= 0)
 }
-fn plan_of(r: &Routine) -> Plan<'_> { Plan { cron: &r.cron, on: r.on, deleted: r.deleted, done: r.done, last: r.last, once: r.once, tz: &r.tz, slot: r.slot } }
 
 /// A mail a firing files instead of delivering (the mailroom is on, or the bot is the uberbot: Mail.funnel)
 pub struct Filing { pub origin: super::mail::Origin, pub to: String, pub text: String, pub msg: String }
@@ -123,7 +118,7 @@ impl Bots {
     }
 
     /// The firing of one routine: serialized by `tx_lock()`, with `bots.world` dropped before any IO, `commit_many`, or mail filing.
-    async fn fire_commit(&self, tx: &tokio::sync::MutexGuard<'_, ()>, r: &Routine, now: u64, i: usize, gate: bool) -> Result<bool, String> {
+    async fn fire_commit(&self, tx: &tokio::sync::MutexGuard<'_, ()>, r: &Routine, now: u64, i: usize, gate: Option<u64>) -> Result<bool, String> {
         let th = if r.kind == "remind" {
             let w = self.world_read().await;
             w.bot(&r.bot).map(|b| b.thread.clone()).unwrap_or_default()
@@ -135,9 +130,7 @@ impl Bots {
         let (ev, wake, filing) = {
             let w = self.world_read().await;
             let Some((mut ev, wake, filing)) = self.fire(&w, r, now, i, &alert_prev, &nr) else { return Ok(false) };
-            if gate { // the uberbot's routine: a "fired" op tells the other machines which slot ran (Bots.tick.uber)
-                let z = Zones { settings: &w.settings }; let (mo, me) = machine_off(&z, now);
-                let slot = plan_of(r).slot_next(&z, mo, me);
+            if let Some(slot) = gate { // the uberbot's routine: a "fired" op tells the other machines which slot ran (Bots.tick.uber)
                 ev.extend(w.ops(now, &[super::uber::b_fired(&super::uber::gid(&w.me(), &r.id), slot)]));
             }
             (ev, wake, filing)
@@ -161,7 +154,7 @@ impl Bots {
         };
         // a second Run while its turn still runs: nothing more (the row says it is running); checked outside `bots.world` so `state.read` is never nested.
         if !is_uber && super::api::routine_running(super::api::turn_running(&th), r.last, now) { return vec![ok(id)] } // (the uberbot's run in a mail lane of its own, and queues)
-        match self.fire_commit(&tx, &r, now, 0, false).await { Ok(_) => vec![ok(id)], Err(e) => vec![err(id, &e)] }
+        match self.fire_commit(&tx, &r, now, 0, None).await { Ok(_) => vec![ok(id)], Err(e) => vec![err(id, &e)] }
     }
 
     /// Bots.tick.routines: every routine due at `now` runs once. Each is decided on the world the one before it left (Bots.tick.state): an uberbot's op counter moves within a tick,
@@ -205,7 +198,7 @@ impl Bots {
             };
             if !is_due { continue }
             if uber && !self.world_read().await.fires(&gid, slot) { continue }
-            if let Ok(true) = self.fire_commit(&tx, &r, now, i, uber).await { n += 1 }
+            if let Ok(true) = self.fire_commit(&tx, &r, now, i, uber.then_some(slot)).await { n += 1 }
         }
         n
     }

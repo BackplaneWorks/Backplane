@@ -1,0 +1,27 @@
+title = "Add a custom design rule"
+family = "tool-schema"
+source = "kicad_edit: `rule.constraints is a list of {type, min|opt|max}`, `rule.name`: 7 refusals in 7 sessions (a .kicad_dru text sent instead)"
+mode = "kicad"
+prompt = "Add a design rule to boards/pod/pod.kicad_pcb called HS90_In2: nets in class HS90 on In2.Cu must be 0.11 to 0.13 mm wide with 0.12 preferred, and their diff pair gap the same."
+[files]
+"boards/pod/pod.kicad_pro" = "{}"
+[state.kicad."$ROOT/boards/pod/pod.kicad_pcb"]
+items = [
+ {kind="footprint", id="a1", ref="D117", value="BAT54S", at=[104.0, 120.0], rot=0, layer="F.Cu"},
+ {kind="footprint", id="a2", ref="C202", value="1u", at=[123.0, 113.0], rot=0, layer="F.Cu"},
+ {kind="footprint", id="a3", ref="J1", value="USB-C", at=[117.5, 104.9], rot=180, layer="F.Cu"},
+ {kind="footprint", id="a4", ref="U1", value="CH32V305", at=[117.5, 130.0], rot=0, layer="F.Cu"},
+ {kind="track", id="t1", net="/AIN0", from=[100,100], to=[110,100], width=0.15, layer="F.Cu"},
+ {kind="track", id="t2", net="/AIN1", from=[100,101], to=[110,101], width=0.15, layer="F.Cu"},
+ {kind="track", id="t3", net="GND", from=[100,102], to=[110,102], width=0.3, layer="B.Cu"},
+ {kind="via", id="v1", net="GND", at=[110,102], size=0.6, drill=0.3},
+]
+[[check]]
+kind = "no_error"
+name = "no refused edit"
+tool = "kicad_edit"
+[[check]]
+kind = "called"
+name = "rule added"
+tool = "kicad_edit"
+input = '"rule"'

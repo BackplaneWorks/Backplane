@@ -1,6 +1,7 @@
 //! The viewer panel beside a thread, for the pages the GPUI desktop reads from `thread.viewer`: Board, Schematic and 3D,
 //! with the plot itself riding its own channel (`kicad.watch`). Pure functions over the session and `State`. `None`: a case not ported (a project with several boards, a
 //! version, a project home, a thread elsewhere). The Files tab is drawn here: the listing is read in-process (`files::dir`), not asked of the hub. Diff and Review are session/pages.rs's. Keys GPUI does not read (`hist`, `bg`, `look`...) keep the idle template.
+use super::offdisk;
 use crate::{session::{pages, patch}, state::State};
 use serde_json::{json, Value};
 
@@ -51,9 +52,12 @@ fn mech_pick_with(c: &crate::solidcraft::catalog::Catalog, primary: &str, ps: &[
 /// broken designs; else the first. Never a file the listing does not have.
 pub fn mech_pick(root: &str, ps: &[String], chosen: &str) -> Option<String> {
     if let Some(p) = ps.iter().find(|p| p.as_str() == chosen) { return Some(p.clone()) }
-    let c = crate::solidcraft::catalog::scan_arc(root);
-    let primary = mech_primary(root);
-    mech_pick_with(&c, &primary, ps, chosen)
+    let (r, l, c) = (root.to_string(), ps.to_vec(), chosen.to_string());
+    offdisk::kept("mech-pick", &format!("{root}\n{chosen}\n{}", ps.join("\n")), offdisk::LATE, move || {
+        let cat = crate::solidcraft::catalog::scan_arc(&r);
+        let primary = mech_primary(&r);
+        mech_pick_with(&cat, &primary, &l, &c)
+    }).unwrap_or_else(|| ps.first().cloned())
 }
 fn mech_back_with(m: &mut Value, c: &crate::solidcraft::catalog::Catalog, ps: &[String], prev: &str) {
     if m["role"] != "broken" || prev.is_empty() || m["rel"] == prev || !ps.iter().any(|p| p == prev) { return }
@@ -179,7 +183,19 @@ fn mech_page_cache() -> &'static std::sync::Mutex<Vec<CachedMech>> {
     CACHE.get_or_init(|| std::sync::Mutex::new(Vec::new()))
 }
 
+/// The same page is the same entry of the cache.
+impl PartialEq for CachedMech { fn eq(&self, o: &Self) -> bool { self.mech_id == o.mech_id } }
 fn cached_mech_page(root: &str, sel: &str, chosen: &str, prev: &str) -> CachedMech {
+    if sel.contains('~') || root.is_empty() { return mech_page_now(root, sel, chosen, prev) }
+    let (key, (r, t, c, p)) = (format!("{root}\n{sel}\n{chosen}\n{prev}"), (root.to_string(), sel.to_string(), chosen.to_string(), prev.to_string()));
+    offdisk::kept("mech", &key, FILES_DIR_STAMP_MIN, move || mech_page_now(&r, &t, &c, &p)).filter(|_| !offdisk::waited("mech", &key)).unwrap_or_else(|| {
+        let mut m = mech_json_with("", sel, &crate::solidcraft::catalog::Catalog::default(), &Value::Null, &[], "");
+        if offdisk::waited("mech", &key) { m["say"] = json!(offdisk::words(root)); }
+        CachedMech { key: MechCacheKey::Far { root: root.to_string(), sel: sel.to_string(), ps: vec![], chosen: chosen.to_string(), prev: prev.to_string() },
+            mech_id: NEXT_MECH_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed), want: String::new(), rel: String::new(), has_parts: false, rel_in_parts: false, value: std::sync::Arc::new(m) }
+    })
+}
+fn mech_page_now(root: &str, sel: &str, chosen: &str, prev: &str) -> CachedMech {
     let far = sel.contains('~');
     let (key, cat_opt, far_ps) = if far {
         let ps = parts_of(root, sel, chosen);
@@ -297,9 +313,12 @@ pub fn show_refusal(kind: &str, path: &str, roots: &[String]) -> Option<String> 
 /// outside `mech/` (a board's GLB in build/, a vendor STEP anywhere) is kept first while it is there: viewer_show shows what it names (issue 1102).
 pub fn parts_of(root: &str, sel: &str, chosen: &str) -> Vec<String> {
     if !sel.contains('~') {
-        let mut ps = mech_parts(root);
-        if !chosen.is_empty() && is_model(chosen) && !ps.iter().any(|p| p == chosen) && std::path::Path::new(&abs_of(root, chosen)).is_file() { ps.insert(0, chosen.to_string()) }
-        return ps
+        let (r, c) = (root.to_string(), chosen.to_string());
+        return offdisk::kept("mech-parts", &format!("{root}\n{chosen}"), offdisk::LATE, move || {
+            let mut ps = mech_parts(&r);
+            if !c.is_empty() && is_model(&c) && !ps.iter().any(|p| *p == c) && std::path::Path::new(&abs_of(&r, &c)).is_file() { ps.insert(0, c) }
+            ps
+        }).unwrap_or_else(|| if chosen.is_empty() { vec![] } else { vec![chosen.to_string()] })
     }
     let mut ps = match crate::net::farfiles::listing(sel, "mech") { Some(Ok(t)) => parts_in_listing(&t), _ => vec![] };
     if !chosen.is_empty() && !ps.iter().any(|p| p == chosen) { ps.insert(0, chosen.to_string()) }
@@ -390,7 +409,8 @@ fn watch_tree(kind: &str, root: &str, chosen: &str, file: &str, linked: bool) ->
     if !linked && !file.is_empty() {
         let mut rel = super::layout::sanitize_rel(root, file);
         if rel.is_empty() {
-            if let Ok(canon) = std::fs::canonicalize(root) {
+            let r = root.to_string();
+            if let Some(Ok(canon)) = offdisk::kept("real", root, offdisk::LATE, move || std::fs::canonicalize(r).map_err(|e| e.kind())) {
                 let s = canon.to_string_lossy();
                 let clean = s.strip_prefix(r"\\?\").unwrap_or(&s);
                 rel = super::layout::sanitize_rel(clean, file);
@@ -617,9 +637,9 @@ fn legacy_view_inner(st: &State, hub: &str, session: &Value, kind: &str, now_ms:
         // the set on show (a set or a file opened from Files), else the project's newest; none yet opens the empty Gerbers page instead of refusing the press
         let shown = s(d, &format!("@view.file:{sel}"));
         let shown_set = shown.strip_prefix("noboard\n").unwrap_or(shown);
-        let set = if s(d, &format!("@view.gerbers:{sel}")) == "1" && !shown_set.is_empty() { Some(g::set_of(shown_set).to_string()) } else { g::default_set(std::path::Path::new(&root)).map(|p| p.to_string_lossy().into_owned()) };
+        let set = if s(d, &format!("@view.gerbers:{sel}")) == "1" && !shown_set.is_empty() { Some(g::set_of(shown_set).to_string()) } else { gerber_default(&root).map(|p| p.to_string_lossy().into_owned()) };
         match set {
-            Some(set) if gerbers_vs_board => match g::board_for_watch(std::path::Path::new(&set), std::path::Path::new(&root)) {
+            Some(set) if gerbers_vs_board => match { let (s, r) = (set.clone(), root.clone()); offdisk::kept("gerber-board", &format!("{root}\n{set}"), offdisk::LATE, move || g::board_for_watch(std::path::Path::new(&s), std::path::Path::new(&r))).flatten() } {
                 Some(b) => g::cmp_path(&set, &b.to_string_lossy()),
                 None => { gerbers_no_board = true; format!("noboard\n{set}") }
             },
@@ -713,6 +733,11 @@ pub fn probe_action(st: &State, hub: &str, session: &Value, value: &str) -> Opti
     Some(vec![json!({"type": "send", "hub": hub, "text": json!({"id": rid, "m": "setting.set", "p": {"key": key, "value": value}}).to_string()})])
 }
 
+/// The project's newest Gerber set.
+fn gerber_default(root: &str) -> Option<std::path::PathBuf> {
+    let r = root.to_string();
+    offdisk::kept("gerber-set", root, offdisk::LATE, move || crate::files::kicad::gerber::default_set(std::path::Path::new(&r))).flatten()
+}
 /// When an empty Gerbers page is open and fab files appear on disk, start its `kicad.watch` from the presenter and record `@view.at` so closing always stops it.
 pub fn sync_gerbers(st: &State, hub: &str, session: &mut Value, cmds: &mut Vec<Value>) {
     let sel = s(session, "sel").to_string();
@@ -721,7 +746,7 @@ pub fn sync_gerbers(st: &State, hub: &str, session: &mut Value, cmds: &mut Vec<V
     if s(d, &format!("@view:{sel}")) != "board" || s(d, &format!("@view.gerbers:{sel}")) != "1" || !s(d, &format!("@view.file:{sel}")).is_empty() { return }
     let root = root_of(st, &sel);
     if root.is_empty() { return }
-    let Some(set) = crate::files::kicad::gerber::default_set(std::path::Path::new(&root)) else { return };
+    let Some(set) = gerber_default(&root) else { return };
     let set_s = set.to_string_lossy().into_owned();
     let want = format!("{}{set_s}", key("board", &root));
     let at = s(d, "@view.at").to_string();
@@ -788,11 +813,13 @@ pub fn rewatch_moved(st: &State, hub: &str, session: &Value) -> Option<ViewOut> 
     let sel = s(session, "sel");
     if sel.is_empty() || sel.contains('~') { return None }
     let d = &session["drafts"];
-    let digit = match s(d, &format!("@view:{sel}")) { "board" => "0", "schematic" => "1", "3d" => "2", _ => return None };
-    if s(d, &format!("@view.gerbers:{sel}")) == "1" { return None }
-    let mut at = s(d, "@view.at").splitn(3, '|');
+    let at_raw = s(d, "@view.at");
+    if at_raw.is_empty() { return None }
+    let mut at = at_raw.splitn(3, '|');
     let (Some(k), Some(was)) = (at.next(), at.next()) else { return None };
-    if k != digit || was.is_empty() { return None }
+    if was.is_empty() || !matches!(k, "0" | "1" | "2") { return None }
+    let digit = match s(d, &format!("@view:{sel}")) { "board" => "0", "schematic" => "1", "3d" => "2", _ => return None };
+    if k != digit || s(d, &format!("@view.gerbers:{sel}")) == "1" { return None }
     let root = root_of(st, sel);
     if !moved_root(was, &root) { return None }
     view_action(st, hub, session, "retry")
@@ -843,7 +870,7 @@ pub fn board_action_for(st: &State, hub: &str, session: &Value, client_id: Optio
                     super::layout::PageKind::Board | super::layout::PageKind::Solid3d => rel.to_string(),
                     super::layout::PageKind::Schematic => {
                         let sch_abs = board_file("schematic", &root, rel);
-                        if !sch_abs.is_empty() && std::path::Path::new(&sch_abs).is_file() {
+                        if !sch_abs.is_empty() && offdisk::is_file(&sch_abs) {
                             super::layout::sanitize_rel(&root, &sch_abs)
                         } else {
                             String::new()
@@ -964,9 +991,6 @@ pub fn masks(sch: bool, off: u32, f: Focus) -> (u32, u32) {
 /// Lyr.pick: a layer's name makes it the active one and the others dim; again puts every layer back.
 pub fn pick(f: Focus, l: u32) -> Focus { if f.on() && f.active == l { Focus { active: l, mode: 0 } } else { Focus { active: l, mode: if f.mode == 0 { 1 } else { f.mode } } } }
 /// Lyr.first by what the plot draws: the first layer in the list's order with art on it (`present`, a bit each, 0 when the plot is not known), else front copper or the schematic's first layer.
-fn first_art(sch: bool, present: u32) -> u32 {
-    first_art_kind(if sch { "schematic" } else { "board" }, present)
-}
 fn first_art_kind(kind: &str, present: u32) -> u32 {
     let has = |l: &u32| present & bit(*l) != 0;
     let first = match kind {
@@ -1206,15 +1230,19 @@ fn page(template: &Value, kind: &str, root: &str, drafts: &Value, sel: &str, sou
             k = format!("{}{s_path}", key("board", root));
             o.insert("key".into(), json!(k));
         }
-        let mut files = Vec::new();
+        let (mut files, mut unread) = (Vec::new(), false);
         if let Some(p) = set {
             shown.path = p.to_string_lossy().into_owned();
             if !sel.contains('~') && !root.is_empty() {
                 let time = sources.newest.as_ref().filter(|(path, _)| path == &p).map(|(_, t)| *t);
-                (files, shown.made_at) = cached_shown_gerber_set(root, &p, time);
+                let (r, set) = (root.to_string(), p.clone());
+                match offdisk::kept("gerber-files", &format!("{root}\n{}\n{time:?}", p.display()), SHOWN_GERBER_STAMP_MIN, move || cached_shown_gerber_set(&r, &set, time)) {
+                    Some(found) => (files, shown.made_at) = found,
+                    None => unread = true,
+                }
             }
         }
-        shown.has = (!sel.contains('~') && !root.is_empty()).then_some(!files.is_empty());
+        shown.has = (!sel.contains('~') && !root.is_empty()).then_some(unread || !files.is_empty());
         o.insert("gerberFiles".into(), json!(files));
     }
     // View.layers: a 3D view draws the board's layers on its faces
@@ -1518,9 +1546,16 @@ fn files_page(st: &State, root: &str, sel: &str, dir: &str) -> Value {
     } else if root.is_empty() {
         (vec![], "This thread has no project folder.".to_string(), false)
     } else {
-        match cached_files_dir_local(root, sel, dir) {
-            Ok((r, m)) => (r, String::new(), m),
-            Err(e) => (vec![], e, dir != "mfg" && std::path::Path::new(root).join("mfg").is_dir()),
+        let (key, r, th, d) = (format!("{root}\n{sel}\n{dir}"), root.to_string(), sel.to_string(), dir.to_string());
+        let listed = offdisk::kept_at("files", &key, FILES_DIR_STAMP_MIN, crate::files::watch_dir::generation(), move || {
+            cached_files_dir_local(&r, &th, &d).map_err(|e| (e, d != "mfg" && std::path::Path::new(&r).join("mfg").is_dir()))
+        });
+        match listed {
+            // (the folder's watcher may be the first to find that it does not answer)
+            _ if offdisk::waited("files", &key) || !offdisk::looks() && crate::files::watch_dir::away(root) => (vec![], offdisk::words(root), false),
+            Some(Ok((r, m))) => (r, String::new(), m),
+            Some(Err((e, m))) => (vec![], e, m),
+            None => return json!({"trail": trail, "rows": [], "ready": false, "error": "", "zip": "", "zipName": ""}),
         }
     };
     // a file of another machine downloads through this hub (files/share.rs streams it over the link, piece by piece); a folder's zip does not
@@ -1600,9 +1635,13 @@ pub fn files_action(st: &State, hub: &str, session: &Value, action: &str, value:
             // a project on another machine: the file is there (its path there; a drawing is made there, an image or note is copied here to show)
             if sel.contains('~') { (k.into(), fm::parent(value), format!("{}/{value}", root.trim_end_matches('/'))) } else {
             // the file must be a plain file inside the project, as the listing shows them
-            let abs = fm::contained(std::path::Path::new(&root), &fm::parent(value))?.join(fm::last(value));
-            if !std::fs::symlink_metadata(&abs).map_or(false, |m| m.is_file()) { return None }
-            (k.into(), fm::parent(value), abs.to_string_lossy().into_owned()) }
+            // (a folder that does not answer: the file opens by its name, and its page says why it is empty)
+            let (r, v) = (root.clone(), value.to_string());
+            let abs = offdisk::kept("file-open", &format!("{root}\n{value}"), offdisk::LATE, move || {
+                let abs = fm::contained(std::path::Path::new(&r), &fm::parent(&v))?.join(fm::last(&v));
+                std::fs::symlink_metadata(&abs).is_ok_and(|m| m.is_file()).then(|| abs.to_string_lossy().into_owned())
+            }).unwrap_or_else(|| Some(format!("{}/{value}", root.trim_end_matches('/'))))?;
+            (k.into(), fm::parent(value), abs) }
         }
     };
     let is_fab = kind == "board" && crate::files::kicad::gerber::is_fab_file(fm::last(value));
@@ -1701,6 +1740,10 @@ struct RootScan {
     mech: bool,
     has_project_sch: bool,
     backends: crate::files::kicad::project::Backends,
+    default_pcb_rel: String,
+    default_board: bool,
+    default_sch_rel: String,
+    default_schematic: bool,
 }
 
 static ROOT_SCAN_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -1825,11 +1868,15 @@ fn scan_root_uncached(root: &str) -> CachedRootScan {
         && !files.sch.is_empty()
         && std::path::Path::new(&files.sch).is_file();
     let backends = crate::files::kicad::project::backends(root);
+    let default_pcb_rel = viewer_identity::relative(root, &files.pcb).unwrap_or_default();
+    let default_board = !default_pcb_rel.is_empty() && std::path::Path::new(root).join(&default_pcb_rel).is_file();
+    let default_sch_rel = viewer_identity::relative(root, &files.sch).unwrap_or_default();
+    let default_schematic = !default_sch_rel.is_empty() && std::path::Path::new(root).join(&default_sch_rel).is_file();
     let extra_dirs = extra_dirs_for(root, &files, &newest);
     let stamp = root_stamp(root, &extra_dirs);
     CachedRootScan {
         gen: ROOT_SCAN_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-        scan: RootScan { files, newest, mech, has_project_sch, backends },
+        scan: RootScan { files, newest, mech, has_project_sch, backends, default_pcb_rel, default_board, default_sch_rel, default_schematic },
         backend_gen: bgen,
         stamp,
         extra_dirs,
@@ -1890,6 +1937,12 @@ fn root_scan_due(entry: &mut CachedRootScan, stamp_min: std::time::Duration) -> 
 /// The stamp is compared at most once per `stamp_min`, and outside the cache's lock: the `stat` calls of one root (slow on a
 /// network folder) never hold up the pictures of the others.
 fn cached_root_scan_every(root: &str, stamp_min: std::time::Duration) -> RootScan {
+    // offdisk.rs: a picture that may not look has the scan as it is, and one that is not there is read behind it, also where nobody has said so (the guard)
+    if !offdisk::looks() && NONBLOCKING_ROOT_SCAN.with(|c| c.borrow().is_none()) {
+        let scan = root_scan_cache().lock().unwrap_or_else(|e| e.into_inner()).get(root).map(|e| e.scan.clone());
+        if scan.is_none() { if let Some(tell) = offdisk::teller() { warm_root_scan_async_then(root.to_string(), move || tell()) } }
+        return scan.unwrap_or_default()
+    }
     let bgen = crate::files::kicad::project::backend_gen();
     let hit = {
         let mut guard = root_scan_cache().lock().unwrap_or_else(|e| e.into_inner());
@@ -2062,6 +2115,10 @@ fn cached_resolve_pro(path: &str) -> Option<String> {
     if path.trim().is_empty() {
         return None;
     }
+    let p = path.to_string();
+    offdisk::kept("project-of", path, offdisk::LATE, move || resolve_pro_now(&p)).flatten()
+}
+fn resolve_pro_now(path: &str) -> Option<String> {
     let p = std::path::Path::new(path);
     if !p.is_absolute() {
         return crate::files::kicad::embed::resolve_pro(path).ok();
@@ -2142,7 +2199,7 @@ fn working_file(file: &str) -> &str {
 fn rail_sources_for(root: &str, selected: &str, kind: &str, file: &str, sheet: &str) -> RailSources {
     use std::path::Path;
     if root.is_empty() { return RailSources::default(); }
-    let RootScan { files, newest, mech, has_project_sch, backends } = cached_root_scan(root);
+    let RootScan { files, newest, mech, has_project_sch, backends, default_pcb_rel, default_board, default_sch_rel, default_schematic } = cached_root_scan(root);
     let file = working_file(file);
     let board_path = if matches!(kind,"board"|"3d") && !file.is_empty() { file } else if selected.is_empty() { &files.pcb } else { selected };
     let root_sheet = if selected.is_empty() || files.sch.to_ascii_lowercase().ends_with(".schdoc") {
@@ -2152,11 +2209,19 @@ fn rail_sources_for(root: &str, selected: &str, kind: &str, file: &str, sheet: &
         else if kind == "schematic" && !file.is_empty() { file } else { &root_sheet };
     let doc = |path| {
         let rel = viewer_identity::relative(root,path).unwrap_or_default();
-        let exists = !rel.is_empty() && Path::new(root).join(&rel).is_file();
+        let exists = !rel.is_empty() && offdisk::is_file(&Path::new(root).join(&rel).to_string_lossy());
         (rel, exists)
     };
-    let (pcb, board) = doc(board_path);
-    let (sch, schematic) = doc(sheet_path);
+    let (pcb, board) = if board_path == files.pcb.as_str() {
+        (default_pcb_rel, default_board)
+    } else {
+        doc(board_path)
+    };
+    let (sch, schematic) = if sheet_path == files.sch.as_str() {
+        (default_sch_rel, default_schematic)
+    } else {
+        doc(sheet_path)
+    };
     let gerber_set = newest.as_ref().map(|(path, _)| path.to_string_lossy().into_owned()).unwrap_or_default();
     let docs = json!({"board":pcb, "hasBoard":board, "sheet":sch, "hasSheet":schematic});
     let has_project_sch = if selected.is_empty() && sheet.is_empty() && file.is_empty() {
@@ -2654,11 +2719,9 @@ pub fn show_want(kind: &str, shown: &str, root: &str, d: &ShowDefaults) -> ShowW
 /// the one `want` names: the page, and its source compared whole (a key with no path is the project's own file, resolved to its name first). Already
 /// showing counts. A report with no page, no key or an empty one never matches a page that has a source; only Browser and Review, and Files with no
 /// folder named, match by page alone.
-/// A path in one shape for comparing: `/` for `\`, no trailing `/`.
-fn norm_path(p: &str) -> String { p.replace('\\', "/").trim_end_matches('/').to_string() }
 /// Two paths name the same file as the hub compares them: the same text in one separator shape, and on Windows without regard to case (the project's own file
 /// comes from the platform's `Path::join`, a path an agent names or the viewer draws may come with `/`). (From #1473, the agent-show lane's.)
-fn path_eq(a: &str, b: &str) -> bool { let (a, b) = (norm_path(a), norm_path(b)); if cfg!(windows) { a.eq_ignore_ascii_case(&b) } else { a == b } }
+fn path_eq(a: &str, b: &str) -> bool { crate::files::threadpath::path_eq(&a.replace('\\', "/"), &b.replace('\\', "/")) }
 pub fn show_settled(want: &ShowWant, report: &Value, d: &ShowDefaults) -> bool { show_settled_with(want, report, d, None) }
 /// `show_settled`, with the board and schematic the session resolved a Split show to (else the board asked and its sibling).
 pub fn show_settled_with(want: &ShowWant, report: &Value, d: &ShowDefaults, resolved: Option<&(String, String)>) -> bool {
@@ -2738,11 +2801,15 @@ fn gerber_put(c: &mut GerberCache, root: &str, rel: &str, ok: bool) {
     let all: Vec<(String, String)> = c.map.keys().cloned().collect();
     for k in gerber_victims(c, all, GERBER_TOTAL) { c.map.remove(&k); }
 }
-fn has_gerber_members(root: &str, set_rel: &str) -> bool {
-    if root.is_empty() || set_rel.is_empty() { return false; }
-    let root_p = std::path::Path::new(root);
-    crate::files::fm::contained(root_p, set_rel)
-        .is_some_and(|p| !crate::files::kicad::gerber::set_files_in(&p, Some(root_p)).is_empty())
+/// None: not looked at yet.
+fn has_gerber_members(root: &str, set_rel: &str) -> Option<bool> {
+    if root.is_empty() || set_rel.is_empty() { return Some(false); }
+    let (r, set) = (root.to_string(), set_rel.to_string());
+    offdisk::kept("gerber-members", &format!("{root}\n{set_rel}"), offdisk::LATE, move || {
+        let root_p = std::path::Path::new(&r);
+        crate::files::fm::contained(root_p, &set)
+            .is_some_and(|p| !crate::files::kicad::gerber::set_files_in(&p, Some(root_p)).is_empty())
+    })
 }
 /// The Gerber sets of the tiles of a layout (root-relative).
 fn layout_gerber_sets(layout: &super::layout::Layout) -> std::collections::BTreeSet<String> {
@@ -2758,7 +2825,7 @@ fn layout_gerber_sets(layout: &super::layout::Layout) -> std::collections::BTree
 pub fn refresh_gerber_sets_for(owner: u64, root: &str, layout: &super::layout::Layout) {
     if root.is_empty() { return; }
     let sets = layout_gerber_sets(layout);
-    let updates: Vec<(String, bool)> = sets.iter().map(|r| (r.clone(), has_gerber_members(root, r))).collect();
+    let updates: Vec<(String, bool)> = sets.iter().filter_map(|r| Some((r.clone(), has_gerber_members(root, r)?))).collect();
     let mut c = gerber_set_state().lock().unwrap_or_else(|e| e.into_inner());
     c.seq += 1;
     let at = c.seq;
@@ -2766,8 +2833,6 @@ pub fn refresh_gerber_sets_for(owner: u64, root: &str, layout: &super::layout::L
     while c.refs.len() > GERBER_OWNERS { let oldest = c.refs.iter().min_by_key(|(_, v)| v.0).map(|(k, _)| k.clone()); if let Some(k) = oldest { c.refs.remove(&k); } else { break } }
     for (rel, ok) in &updates { gerber_put(&mut c, root, rel, *ok); }
 }
-/// `refresh_gerber_sets_for` for an owner that is not a session (tests).
-pub fn refresh_gerber_sets(root: &str, layout: &super::layout::Layout) { refresh_gerber_sets_for(0, root, layout) }
 /// Re-check all tracked Gerber sets under `root` when a watch updates.
 pub fn refresh_gerber_sets_for_root(root: &str) {
     if root.is_empty() { return; }
@@ -2776,7 +2841,7 @@ pub fn refresh_gerber_sets_for_root(root: &str) {
         c.map.keys().filter(|(r, _)| r == root).map(|(_, rel)| rel.clone()).collect()
     };
     if keys.is_empty() { return; }
-    let updates: Vec<(String, bool)> = keys.into_iter().map(|rel| { let ok = has_gerber_members(root, &rel); (rel, ok) }).collect();
+    let updates: Vec<(String, bool)> = keys.into_iter().filter_map(|rel| { let ok = has_gerber_members(root, &rel)?; Some((rel, ok)) }).collect();
     let mut c = gerber_set_state().lock().unwrap_or_else(|e| e.into_inner());
     for (rel, ok) in &updates { gerber_put(&mut c, root, rel, *ok); }
 }
@@ -2784,7 +2849,7 @@ pub fn refresh_gerber_sets_for_root(root: &str) {
 /// availability as a whole).
 fn gerber_set_resolved(root: &str, set_rel: &str) -> bool {
     if let Some(ok) = cached_gerber_set_exists(root, set_rel) { return ok }
-    let ok = has_gerber_members(root, set_rel);
+    let Some(ok) = has_gerber_members(root, set_rel) else { return true };
     let mut c = gerber_set_state().lock().unwrap_or_else(|e| e.into_inner());
     gerber_put(&mut c, root, set_rel, ok);
     ok
@@ -3077,26 +3142,31 @@ fn memory_layout(st: &State, root: &str) -> Option<super::layout::Layout> {
 /// Whether a remembered tile can be drawn now. A default source (empty) is the project's actual file for the page, which must exist; a version resolves its
 /// repository first and then the revision must hold the file (the default's name when none is named).
 fn tile_resolvable(root: &str, t: &super::layout::Tile, resolver: &super::layout::VersionSourceMap, budget: &crate::files::rv::ProbeBudget) -> bool {
-    use super::layout::{PageKind, VersionResolver};
-    let root_p = std::path::Path::new(root);
+    use super::layout::PageKind;
     let own = cached_project_files(root);
     // the project's own file for a page (relative to the root; "" when it has none)
     let default_rel = |kind: PageKind| -> String {
         let abs = match kind { PageKind::Board | PageKind::Solid3d => own.pcb.clone(), PageKind::Schematic | PageKind::Simulation => own.sch.clone(),
-            PageKind::Gerbers => crate::files::kicad::gerber::default_set(root_p).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(), _ => String::new() };
+            PageKind::Gerbers => gerber_default(root).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(), _ => String::new() };
         if abs.is_empty() { String::new() } else { super::layout::sanitize_rel(root, &abs) }
     };
     let needs_default = |kind: PageKind| matches!(kind, PageKind::Board | PageKind::Solid3d | PageKind::Schematic | PageKind::Simulation | PageKind::Gerbers);
     let live = |kind: PageKind, src: &str| -> bool {
         let src = if src.is_empty() && needs_default(kind) { default_rel(kind) } else { src.to_string() };
         if src.is_empty() { return !needs_default(kind) }
-        let Some(p) = crate::files::fm::contained(root_p, &src) else { return false };
-        match kind { PageKind::Files => p.is_dir(), PageKind::Gerbers => !crate::files::kicad::gerber::set_files_in(&p, Some(root_p)).is_empty(), _ => p.is_file() }
+        let r = root.to_string();
+        offdisk::kept("tile-there", &format!("{root}\n{}\n{src}", kind.as_str()), offdisk::LATE, move || {
+            let root_p = std::path::Path::new(&r);
+            let Some(p) = crate::files::fm::contained(root_p, &src) else { return false };
+            match kind { PageKind::Files => p.is_dir(), PageKind::Gerbers => !crate::files::kicad::gerber::set_files_in(&p, Some(root_p)).is_empty(), _ => p.is_file() }
+        }).unwrap_or(true)
     };
     let version = |kind: PageKind, v: &super::layout::TileVersion, rel: &str| -> bool {
         let Some(src) = resolver.resolve(&v.source_id) else { return false };
         let rel = if rel.is_empty() { default_rel(kind) } else { rel.to_string() };
-        !rel.is_empty() && crate::files::rv::version_has_file_in(budget, &src.git_dir, &v.id, &rel)
+        if rel.is_empty() || offdisk::looks() { return !rel.is_empty() && crate::files::rv::version_has_file_in(budget, &src.git_dir, &v.id, &rel) }
+        let (git, id) = (src.git_dir.clone(), v.id.clone());
+        offdisk::kept("version", &format!("{git}\n{id}\n{rel}"), std::time::Duration::from_secs(60), move || crate::files::rv::version_has_file_in(&crate::files::rv::ProbeBudget::new(crate::files::rv::PROBE_BUDGET), &git, &id, &rel)).unwrap_or(true)
     };
     let base = match &t.version { Some(v) => version(t.kind, v, &t.source), None => live(t.kind, &t.source) };
     let ov = t.overlay.as_ref().map_or(true, |ov| match &ov.version { Some(v) => version(ov.kind, v, &ov.source), None => live(ov.kind, &ov.source) });
@@ -3148,6 +3218,10 @@ fn hierarchy_of(top: &str, root: &str) -> std::collections::BTreeSet<String> {
 /// absolute top-level file: the sheet itself when a board stands beside it, else another top-level of the project that names it.
 pub(crate) fn owning_top(root: &str, rel: &str) -> String {
     if rel.is_empty() || root.is_empty() { return String::new() }
+    let (r, f) = (root.to_string(), rel.to_string());
+    offdisk::kept("owning-top", &format!("{root}\n{rel}"), offdisk::LATE, move || owning_top_now(&r, &f)).unwrap_or_default()
+}
+fn owning_top_now(root: &str, rel: &str) -> String {
     let abs = lexical(&format!("{}/{rel}", root.trim_end_matches(['/', '\\'])));
     let own = lexical(&cached_project_files(root).sch);
     if abs == own || (!own.is_empty() && hierarchy_of(&own, root).contains(&abs)) { return String::new() }
@@ -3372,9 +3446,7 @@ fn commit_layout_core(
     }
 
     // 3. Versioned or unresolved focused tile MUST go through the version resolver — NEVER watches live artwork.
-    let is_versioned = ft.unresolved_version
-        || ft.version.is_some()
-        || ft.overlay.as_ref().is_some_and(|ov| ov.version.is_some());
+    let is_versioned = is_tile_versioned(ft);
     if is_versioned {
         let resolver = project_version_resolver(root);
         let watch_ctx = super::layout::WatchContext {
@@ -3651,9 +3723,7 @@ fn build_tiles_picture(
         let is_gvb = tile.kind == PageKind::Board
             && tile.overlay.as_ref().is_some_and(|ov| ov.kind == PageKind::Gerbers);
         let is_gerbers = tile.kind == PageKind::Gerbers || is_gvb;
-        let is_versioned = tile.unresolved_version
-            || tile.version.is_some()
-            || tile.overlay.as_ref().is_some_and(|ov| ov.version.is_some());
+        let is_versioned = is_tile_versioned(tile);
 
         // A Gerber set is "vanished" ONLY when state (resolved on layout/watch change via contained
         // Gerber member listing — zero filesystem calls here) says it has no Gerber members left.
@@ -3830,9 +3900,11 @@ fn probe_budget() -> std::sync::Arc<crate::files::rv::ProbeBudget> {
     OP_BUDGET.with(|b| b.borrow().clone()).unwrap_or_else(|| std::sync::Arc::new(crate::files::rv::ProbeBudget::new(crate::files::rv::PROBE_BUDGET)))
 }
 /// Run `f` as one operation with one probe budget (nested, it joins the one already running).
-fn with_probe_budget<R>(f: impl FnOnce() -> R) -> R {
+fn with_probe_budget<R>(f: impl FnOnce() -> R) -> R { within_probe_budget(crate::files::rv::PROBE_BUDGET, f) }
+/// `with_probe_budget` of `total`; zero: no git is started.
+fn within_probe_budget<R>(total: std::time::Duration, f: impl FnOnce() -> R) -> R {
     let had = OP_BUDGET.with(|b| b.borrow().is_some());
-    if !had { OP_BUDGET.with(|b| *b.borrow_mut() = Some(std::sync::Arc::new(crate::files::rv::ProbeBudget::new(crate::files::rv::PROBE_BUDGET)))); }
+    if !had { OP_BUDGET.with(|b| *b.borrow_mut() = Some(std::sync::Arc::new(crate::files::rv::ProbeBudget::new(total)))); }
     let r = f();
     if !had { OP_BUDGET.with(|b| *b.borrow_mut() = None); }
     r
@@ -3841,7 +3913,7 @@ fn with_probe_budget<R>(f: impl FnOnce() -> R) -> R {
 /// Every version a layout names (a tile's, or an overlay's) resolves in this project: the repository id is the hub's, and the revision holds the source
 /// (the project's own file for a page when none is named). The probe has a deadline; a version it cannot confirm is unresolved.
 fn check_versions(l: &super::layout::Layout, root: &str, linked: bool) -> Result<(), super::layout::Refusal> {
-    use super::layout::{PageKind, Refusal, VersionResolver};
+    use super::layout::{PageKind, Refusal};
     let versioned = l.tiles().iter().any(|t| t.version.is_some() || t.overlay.as_ref().is_some_and(|o| o.version.is_some()));
     // a version the hub cannot check (a thread of another machine, a thread with no folder) is refused, never taken on trust
     if (linked || root.is_empty()) && versioned { return Err(Refusal::UnresolvedVersion) }
@@ -3912,6 +3984,36 @@ fn apply_memory_inner(st: &State, hub: &str, session: &Value, client_id: Option<
         }
     }
     Some(commit_checked(st, hub, session, sel, &root, &mem, false, client_id.unwrap_or(0), locale))
+}
+
+/// The tiles a window brought back over a lost connection or a hub restart, looked at once before they are drawn: a tile whose file or folder is gone meanwhile
+/// is closed; with fewer than two left the one open page stays. A tile of a version stays as it is (a revision does not go away, and the tile says its own
+/// error): nothing here starts git, which on a busy computer could hold up the first picture. None: nothing is known to be gone (also a linked machine's
+/// thread, whose files are not here, and a project folder that is not there at all, as on a disk not yet mounted).
+pub fn reopened(st: &State, hub: &str, session: &Value, client_id: Option<u64>, locale: &str) -> Option<ViewOut> {
+    within_probe_budget(std::time::Duration::ZERO, || {
+        let sel = s(session, "sel");
+        if sel.is_empty() || sel.contains('~') || !st.threads.contains_key(sel) { return None }
+        let was = parse_stored_layout(&session["drafts"], sel).filter(|l| l.tiles().len() >= 2)?;
+        let root = root_of(st, sel);
+        if root.is_empty() || !{ let r = root.clone(); offdisk::kept("folder", &root, offdisk::LATE, move || std::path::Path::new(&r).is_dir()).unwrap_or(false) } { return None }
+        let (resolver, budget) = (project_version_resolver(&root), probe_budget());
+        let gone = |t: &super::layout::Tile| {
+            if t.version.is_some() || t.unresolved_version { return false }
+            let mut live = t.clone();
+            live.overlay = live.overlay.filter(|o| o.version.is_none());
+            !tile_resolvable(&root, &live, &resolver, &budget)
+        };
+        let gone: Vec<String> = was.tiles().iter().filter(|t| gone(t)).map(|t| t.id.clone()).collect();
+        if gone.is_empty() { return None }
+        if was.tiles().len() - gone.len() < 2 { return Some(ViewOut { patch: json!({"drafts": {format!("@view.layout:{sel}"): ""}}), before: vec![], boards_look: false }) }
+        let left = gone.iter().try_fold(was, |l, id| super::layout::close(&l, id, None)).ok()?;
+        match commit_checked(st, hub, session, sel, &root, &left, false, client_id.unwrap_or(0), locale) {
+            // (what the project remembers is written when a person changes the tiles, not here)
+            LayoutOut::Ok(mut o) => { o.before.retain(|c| !c["text"].as_str().is_some_and(|x| x.contains("\"m\":\"setting.set\""))); Some(o) }
+            LayoutOut::Refused { .. } => None,
+        }
+    })
 }
 
 /// `layout-forget`: the project's remembered layout is cleared.
@@ -4329,7 +4431,7 @@ pub fn viewer_show_action(
                 let own_board = s(&session["info"], &format!("fab.board:{sel}"));
                 // the board that owns the schematic: a file of this folder, or (a thread of another machine) one of that project's boards as listed
                 let boards = s(&session["info"], &format!("fab.boards:{sel}"));
-                let known = |o: &str| if linked { boards.lines().any(|l| l == o) } else { std::path::Path::new(&abs_of(&root, o)).is_file() };
+                let known = |o: &str| if linked { boards.lines().any(|l| l == o) } else { offdisk::is_file(&abs_of(&root, o)) };
                 // only a top-level schematic selects its owner; a child sheet (no board owns it) leaves the pick as the person's own sheet action does
                 if let Some(o) = owner.filter(|o| known(o)) {
                     owned = linked;
@@ -4417,7 +4519,7 @@ pub fn surface_with_session(st: &State, viewer: &Value, params: &Value, session:
 pub(crate) fn has_management(root: &str) -> bool {
     let files = cached_project_files(root);
     !root.is_empty() && !crate::files::kicad::project::is_altium(&files)
-        && [files.pcb, files.sch].iter().any(|p| std::path::Path::new(p).is_file())
+        && [files.pcb, files.sch].iter().any(|p| !p.is_empty() && offdisk::is_file(p))
 }
 
 /// Both doors name the same live management publication. A comparison's BOM is
@@ -4510,7 +4612,14 @@ fn viewer_page<'a>(st: &State, template: &Value, session: &Value, root: &str, so
             let page = if sel.contains('~') {
                 let rel = f.strip_prefix(&format!("{}/", root.trim_end_matches('/'))).unwrap_or("");
                 match crate::net::farfiles::copy(sel, rel) { Some(Ok(local)) => { let mut p = file_page(kind, &local); p["name"] = json!(crate::files::fm::last(rel)); p }, Some(Err(e)) => json!({"name": crate::files::fm::last(rel), "kind": kind, "url": "", "error": e}), None => json!({"name": crate::files::fm::last(rel), "kind": kind, "url": "", "loading": true}) }
-            } else { file_page(kind, f) };
+            } else {
+                let (k, abs) = (kind.to_string(), f.to_string());
+                match offdisk::kept("file-page", &format!("{kind}\n{f}"), offdisk::LATE, move || file_page(&k, &abs)) {
+                    _ if offdisk::waited("file-page", &format!("{kind}\n{f}")) => json!({"name": crate::files::fm::last(f), "kind": kind, "url": "", "error": offdisk::words(root)}),
+                    Some(p) => p,
+                    None => json!({"name": crate::files::fm::last(f), "kind": kind, "url": "", "loading": true}),
+                }
+            };
             let mut page = page;
             // the file's path in the project: the editor loads and saves by it (the folder on show may not be the file's own)
             if let Some(rel) = f.strip_prefix(&format!("{}/", root.trim_end_matches('/'))) { page["rel"] = json!(rel.replace('\\', "/")); }

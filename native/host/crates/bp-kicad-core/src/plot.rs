@@ -18,7 +18,10 @@ pub struct Rect { pub x0: u32, pub y0: u32, pub x1: u32, pub y1: u32 }
 #[derive(Clone, Debug, PartialEq)]
 /// `faces`: the triangles' B-rep faces as runs (varints, one a face: how many triangles in a row are of it), when the model's mesher said
 /// them (a STEP's, unthinned): a client smooths normals within a face and leaves every face's edge crisp. Empty otherwise.
-pub struct Solid { pub n: u32, pub b: [u32; 6], pub d: Vec<u8>, pub faces: Vec<u8> }
+/// `short`: the same model with its equal parts written once, when that is much less.
+/// `without`: what a board too large for the apps is drawn without ("lettering", "silkscreen"), for the page to say so; "" for one drawn whole.
+pub struct Solid { pub n: u32, pub b: [u32; 6], pub d: Vec<u8>, pub faces: Vec<u8>, pub without: &'static str, pub short: Option<Box<Short>> }
+pub use super::unfold::{mesh_box, unfold, Short};
 #[derive(Clone, Debug, PartialEq)]
 /// `note`: a line the page shows over the drawing (a Gerber set's: kicad/gerber), `warn` when it is a warning (amber); empty for others.
 pub struct Plot { pub cs: Vec<Chunk>, pub b: Rect, pub thick: u32, pub solid: Option<Solid>, pub edge: Rect, pub note: String, pub warn: bool }
@@ -61,7 +64,7 @@ pub fn parse_child(out: &str) -> Plot {
                 if at + dl > cs.len() { return p }
                 let d: Vec<u8> = cs[at..at + dl].iter().map(|c| *c as u32 as u8).collect(); at += dl;
                 if cs.get(at) == Some(&'\n') { at += 1 }
-                p.solid = Some(Solid { n: nums[0], b: [nums[1], nums[2], nums[3], nums[4], nums[5], nums[6]], d, faces: vec![] });
+                p.solid = Some(Solid { n: nums[0], b: [nums[1], nums[2], nums[3], nums[4], nums[5], nums[6]], d, faces: vec![], without: "", short: None });
             }
             _ => {}
         }
@@ -193,13 +196,26 @@ pub fn frame_kept(key: &str, fam: &str, base: &str, p: &Plot, rs: &[Ref], with_h
 /// A model's id on the wire: FNV-1a, 64 bits, of its `mesh` bytes. A phone keeps the model it last showed and names it (as 16 hex digits,
 /// `viewer.watch {kept}`); the hub then sends that model only if it changed. The phones compute the same over the bytes they received.
 pub fn mesh_id(d: &[u8]) -> u64 { d.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3)) }
-/// Plot.msg.solid: `{1: "plot", 31: key, box3, n, mesh}`.
+/// Plot.msg.solid: `{1: "plot", 31: key, box3, n, mesh}`, with `faces` and `without` when there are any (a client that does not know them skips them).
 pub fn solid_frame(key: &str, so: &Solid) -> Vec<u8> {
     let mut o = Vec::with_capacity(64 + key.len() + so.d.len() + so.faces.len() + if so.faces.is_empty() { 0 } else { 16 });
-    head(&mut o, 5, if so.faces.is_empty() { 5 } else { 6 }); uint(&mut o, 1); text(&mut o, "plot"); uint(&mut o, 31); text(&mut o, key);
+    head(&mut o, 5, 5 + !so.faces.is_empty() as u32 + !so.without.is_empty() as u32); uint(&mut o, 1); text(&mut o, "plot"); uint(&mut o, 31); text(&mut o, key);
     text(&mut o, "box3"); head(&mut o, 4, 6); for v in so.b { int(&mut o, v) }
     text(&mut o, "n"); uint(&mut o, so.n); text(&mut o, "mesh"); bytes(&mut o, &so.d);
-    if !so.faces.is_empty() { text(&mut o, "faces"); bytes(&mut o, &so.faces); } // a client that does not know it skips it
+    if !so.faces.is_empty() { text(&mut o, "faces"); bytes(&mut o, &so.faces); }
+    if !so.without.is_empty() { text(&mut o, "without"); text(&mut o, so.without); }
+    o
+}
+
+/// `solid_frame` for a client that asked for places, of a model that has them: `n` counts the triangles in `mesh` alone, `same` holds
+/// the rest (`Short`). `unfold` makes the frame `solid_frame` would have been.
+pub fn short_frame(key: &str, so: &Solid, s: &Short) -> Vec<u8> {
+    let mut o = Vec::with_capacity(96 + key.len() + s.d.len() + s.faces.len() + s.same.len());
+    head(&mut o, 5, 8); uint(&mut o, 1); text(&mut o, "plot"); uint(&mut o, 31); text(&mut o, key);
+    text(&mut o, "id"); hex16(&mut o, mesh_id(&so.d)); // the whole model's: what `kept` names it by
+    text(&mut o, "box3"); head(&mut o, 4, 6); for v in so.b { int(&mut o, v) }
+    text(&mut o, "n"); uint(&mut o, s.n); text(&mut o, "mesh"); bytes(&mut o, &s.d);
+    text(&mut o, "faces"); bytes(&mut o, &s.faces); text(&mut o, "same"); bytes(&mut o, &s.same);
     o
 }
 

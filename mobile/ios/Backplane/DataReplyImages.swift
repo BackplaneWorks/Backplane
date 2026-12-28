@@ -1,6 +1,5 @@
 import SwiftUI
 import UIKit
-import ImageIO
 
 // A reply's pictures (feature replyImages): read through the hub (`message.image`, the snapshot the desktop's /message-image serves), drawn
 // where ReplyImages puts them: one picture inline, several as a carousel; a tap opens them all full screen at the one tapped.
@@ -44,6 +43,25 @@ struct DReplyOpen: Identifiable { let entry: String; let all: [String]; let star
         if let i = fulls.object(forKey: pic.id as NSString) { return (i, d) }
         guard let i = await Task.detached(priority: .userInitiated, operation: { DDecodedImage.decode(d) }).value else { return nil }
         fulls.setObject(i, forKey: pic.id as NSString); return (i, d)
+    }
+}
+
+extension View {
+    /// Runs `ask` for the picture `id` (nil: the row is out of the way) when DPictureTries says so. It answers whether the picture is there.
+    func dPictureTask(_ id: String?, _ ask: @escaping @MainActor () async -> Bool) -> some View { modifier(DPictureTask(id: id, ask: ask)) }
+}
+struct DPictureTask: ViewModifier {
+    let id: String?
+    let ask: @MainActor () async -> Bool
+    @State private var tries = DPictureTries()
+    func body(content: Content) -> some View {
+        let connection = DataClient.shared.connection
+        content.task(id: tries.key(id, connection)) {
+            guard tries.due(id, connection) else { return }
+            guard let id else { tries.away(); _ = await ask(); return }
+            let ok = await ask()
+            tries.ended(id, on: connection, ok: ok, cancelled: Task.isCancelled)
+        }
     }
 }
 
@@ -134,17 +152,16 @@ struct DReplyTile: View {
         .onTapGesture { tap() }
         .dImageMenu(decoded?.image)
         .background { if !carousel { DImageHeightProbe() } }
-        .onGeometryChange(for: Bool.self) { geometry in
-            guard let viewport = geometry.bounds(of: .scrollView) else { return true }
-            return viewport.insetBy(dx: 0, dy: -viewport.height)
-                .intersects(CGRect(origin: .zero, size: geometry.size))
-        } action: { nearby = $0 }
-        .task(id: nearby || carousel ? pic : nil) {
-            guard nearby || carousel else { decoded = nil; return }
+        .onGeometryChange(for: DNearby.self) { geometry in
+            DNearby(viewport: geometry.bounds(of: .scrollView), row: geometry.size)
+        } action: { if nearby != $0.near { nearby = $0.near } }
+        .dPictureTask(nearby || carousel ? pic.id : nil) { [nearby] in // as it was drawn: a row on its way back asks in its own run, not in this one as well
+            guard nearby || carousel else { decoded = nil; return true }
             let result = await DReplyStore.thumb(pic)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else { return false }
             decoded = result
             failed = result == nil
+            return result != nil
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(streamed(name))

@@ -49,17 +49,6 @@ fi
 python3 "$SEED_PY" "$OUT" "$REPO_ROOT"
 start_xvfb_and_wm; start_hub
 
-ctl_at() { python3 - "$OUT/client.log" "$1" <<'PY'
-import json, sys
-last = None
-for l in open(sys.argv[1], errors="ignore"):
-    if "GPUI_METRIC " in l and '"controls":[' in l:
-        try: last = json.loads(l.split("GPUI_METRIC ", 1)[1])["controls"]
-        except Exception: pass
-c = next((c for c in (last or []) if c.get("id") == sys.argv[2] and c.get("rect")), None)
-print(f'{int(c["rect"]["x"] + c["rect"]["w"] / 2)} {int(c["rect"]["y"] + c["rect"]["h"] / 2)}' if c else "")
-PY
-}
 # the rail as the client drew it last (GPUI_METRIC event "rail", under BACKPLANE_GPUI_RECTS): "$1" = lit | entries | disabled, labels joined by "|";
 # "none" when the client has said nothing of its rail yet
 rail() { python3 -c 'import json, sys

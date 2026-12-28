@@ -23,12 +23,7 @@ pub fn split_attachments(text: &str) -> (&str, Vec<String>) {
 }
 pub fn att_paths(text: &str) -> Vec<String> { split_attachments(text).1 }
 pub fn mime(path: &str) -> &'static str { match path.rsplit('.').next().unwrap_or("").to_lowercase().as_str() { "png" => "image/png", "jpg" | "jpeg" => "image/jpeg", "gif" => "image/gif", "webp" => "image/webp", _ => "" } }
-pub fn b64(bytes: &[u8]) -> String {
-    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"; let mut o = String::with_capacity(bytes.len() / 3 * 4 + 4);
-    for c in bytes.chunks(3) { let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
-        o.push(A[(n >> 18) as usize & 63] as char); o.push(A[(n >> 12) as usize & 63] as char); o.push(if c.len() > 1 { A[(n >> 6) as usize & 63] as char } else { '=' }); o.push(if c.len() > 2 { A[n as usize & 63] as char } else { '=' }) }
-    o
-}
+pub fn b64(bytes: &[u8]) -> String { use base64::Engine; base64::engine::general_purpose::STANDARD.encode(bytes) }
 /// Media.img: an attached image small enough to send inline (1 byte up to INLINE_MAX); bigger ones Claude reads by path.
 pub fn read_images(text: &str) -> Vec<(String, String)> {
     att_paths(text).into_iter().filter(|p| !mime(p).is_empty()).filter_map(|p| { let n = std::fs::metadata(&p).ok()?.len(); if n == 0 || n > INLINE_MAX { return None } Some((mime(&p).to_string(), b64(&std::fs::read(&p).ok()?))) }).collect()
@@ -106,10 +101,11 @@ pub fn claude_content(text: &str) -> Vec<Value> {
     out
 }
 
-pub fn claude_line_blocks(text: &str, uuid: &str, now: bool) -> String {
+/// `priority`: the CLI's own word for when it takes the line ("now", "next"), "" for none (agents/arrive.rs).
+pub fn claude_line_blocks(text: &str, uuid: &str, priority: &str) -> String {
     let content = claude_content(text);
     let mut o = serde_json::Map::new(); if !uuid.is_empty() { o.insert("uuid".into(), json!(uuid)); }
-    if now { o.insert("priority".into(), json!("now")); }
+    if !priority.is_empty() { o.insert("priority".into(), json!(priority)); }
     o.insert("type".into(), json!("user")); o.insert("message".into(), json!({"role":"user","content":content})); Value::Object(o).to_string()
 }
 /// Att.claude + Claude.tag: the stream-json user line, images first, then the text; the command's uuid first.
@@ -140,7 +136,7 @@ mod tests {
         assert_eq!(b[0]["text"], "Image 1 (a.png):"); assert_eq!(b[1]["source"]["data"], "AQID");
         assert_eq!(b[2]["text"], format!("Image 2 (b.png): not included inline; read it from {}", big.display()), "a file that is not a picture is not counted");
         assert_eq!(b[3]["text"], "Image 3 (c.jpg):"); assert_eq!(b[4]["source"]["media_type"], "image/jpeg");
-        let l: Value = serde_json::from_str(&claude_line_blocks(&text, "U", false)).unwrap(); assert_eq!(l["message"]["content"][5]["text"], text.as_str());
+        let l: Value = serde_json::from_str(&claude_line_blocks(&text, "U", "")).unwrap(); assert_eq!(l["message"]["content"][5]["text"], text.as_str());
         let one = format!("look\n\n[attachment: {}]", a.display()); let mut b1 = claude_content(&one); b1.pop(); assert_eq!(b1.len(), 1, "one picture: no label"); assert_eq!(b1[0]["type"], "image");
         assert!(claude_content(&format!("x\n\n[attachment: {}]", big.display())).len() == 1, "one too big: read by path, as before");
     }
@@ -151,7 +147,7 @@ mod tests {
         let quote = "old [Image 1]";
         let text = format!("<in_reply_to msg=m chars={}>\n{quote}\n</in_reply_to>\n\nCompare [Image 2] with [Image 1] — fix [Image 2]\n\n[attachment: {}]\n[attachment: x.pdf]\n[attachment: {}]",
             quote.chars().count(), a.display(), b.display());
-        let line: Value = serde_json::from_str(&claude_line_blocks(&text, "U", true)).unwrap();
+        let line: Value = serde_json::from_str(&claude_line_blocks(&text, "U", "now")).unwrap();
         assert_eq!(line["priority"], "now");
         let blocks = line["message"]["content"].as_array().unwrap();
         assert_eq!(blocks.len(), 5);

@@ -197,6 +197,20 @@ pub fn missing_note(log: &str) -> String {
     if n == 0 { return String::new() }
     format!("{n} {} no 3D model on the hub's machine (KiCad's 3D library is not installed there, or the paths are wrong)", if n == 1 { "part has" } else { "parts have" })
 }
+/// What a board's export left out or warned of, for its watchers: the parts with no 3D model, then each warning on a line of its own
+fn board_note(log: &str) -> String {
+    let mut note: Vec<String> = Some(missing_note(log)).filter(|n| !n.is_empty()).into_iter().collect();
+    note.extend(bp_kicad_core::release::said_warnings(log));
+    note.join("\n")
+}
+/// A cached model's note. The export says it once (`log`); the model comes from the cache from then on (None), so it is kept beside it.
+fn kept_note(glb: &str, log: Option<&str>) -> String {
+    let at = format!("{glb}.note");
+    let Some(log) = log else { return std::fs::read_to_string(at).unwrap_or_default() };
+    let note = board_note(log);
+    if note.is_empty() { let _ = std::fs::remove_file(at); } else { plotgen::write_infos(&at, &note) }
+    note
+}
 /// The staged export's file name: the board's own, because kicad-cli writes its output's stem as the model's `pcb_name`, which names the
 /// board's layers (`<pcb_name>_soldermask`...). Other characters than a file name's plain ones become `_`.
 pub fn stage_name(path: &str) -> String {
@@ -215,13 +229,13 @@ fn export(step: bool, bare: bool, full: bool, path: &str, out: &str, cli: &str, 
         let mut on = on;
         let mut each = |e: stepglb::Event| if let Some(f) = on.as_mut() { match e {
             stepglb::Event::Of { leaves, .. } => f(Streamed::Of(leaves)),
-            stepglb::Event::Part { leaves, glb, .. } => if let Some((ts, faces)) = std::fs::read(&glb).ok().and_then(|b| part_tris(&b)) { f(Streamed::Part { tris: ts, faces, leaves }) },
+            stepglb::Event::Part { leaves, glb, .. } => if let Some((tris, faces, same)) = std::fs::read(&glb).ok().and_then(|b| part_tris(&b)) { f(Streamed::Part { tris, faces, same, leaves }) },
         } };
         stepglb::convert_streaming(tools, path, &at, Some(detail), true, Some(&mut each))
     } else {
         let a = flags(bare, full, &at, path);
         let mut argv = vec![cli]; argv.extend(a.iter().map(String::as_str));
-        stepglb::run_merged(&argv, true)
+        stepglb::run_merged(&argv, true, &super::blood::model_env(cli))
     };
     let r = stepglb::publish(r, &stage, out);
     let _ = std::fs::remove_dir_all(&dir);
@@ -230,18 +244,32 @@ fn export(step: bool, bare: bool, full: bool, path: &str, out: &str, cli: &str, 
 /// What a STEP's conversion gives as it goes: how many placed solids it has, then a batch of them meshed (triangles as `plot_of`'s, in
 /// metres and upright, not thinned), in the order they were done. The whole model comes after, as always.
 #[derive(Debug)]
-pub enum Streamed { Of(u32), Part { tris: Vec<glb::Tri3>, faces: Vec<u8>, leaves: u32 } }
-/// A streamed batch's GLB as triangles in the axes and units of the STEP's whole model (`plot_of`), and its faces' runs; None when it has none.
-pub fn part_tris(bytes: &[u8]) -> Option<(Vec<glb::Tri3>, Vec<u8>)> {
-    let (mut ts, faces) = glb::tris_faces(bytes).ok()?;
+pub enum Streamed { Of(u32), Part { tris: Vec<glb::Tri3>, faces: Vec<u8>, same: Vec<PartSame>, leaves: u32 } }
+/// A batch's equal solids: their triangles once, as `Part`'s, and their places as a part frame's.
+#[derive(Debug)]
+pub struct PartSame { pub tris: Vec<glb::Tri3>, pub faces: Vec<u8>, pub at: Vec<[f32; 12]> }
+/// A streamed batch's GLB as triangles in the axes and units of the STEP's whole model (`plot_of`), and its faces' runs, its equal
+/// solids apart; None when it has none.
+pub fn part_tris(bytes: &[u8]) -> Option<(Vec<glb::Tri3>, Vec<u8>, Vec<PartSame>)> {
+    let (mut ts, mut faces, same) = glb::tris_same(bytes).ok()?;
     if ts.is_empty() { return None }
-    solid::metres(&mut ts); solid::upright(&mut ts);
-    let runs = solid::face_runs(&faces, ts.len());
-    Some((ts, runs))
+    let one = |mut ts: Vec<glb::Tri3>, faces: &[u32]| { solid::metres(&mut ts); solid::upright(&mut ts); let runs = solid::face_runs(faces, ts.len()); (ts, runs) };
+    for s in same.iter().rev() {
+        let r = s.first..s.first + s.tris.len() * s.at.len();
+        if !faces.is_empty() { faces.drain(r.clone()); }
+        ts.drain(r);
+    }
+    let same = same.into_iter().map(|s| { let (tris, faces) = one(s.tris, &s.faces); PartSame { tris, faces, at: s.at.iter().map(|m| solid::place(m, 1.0)).collect() } }).collect();
+    let (ts, runs) = one(ts, &faces);
+    Some((ts, runs, same))
 }
 /// Pv.solid.parse, without the cached text: a model's plot from its GLB
 pub fn plot_of(bytes: &[u8], step: bool) -> Result<Plot, glb::TooBig> {
-    let (mut ts, faces) = glb::tris_faces(bytes)?;
+    let (mut ts, mut faces, same) = glb::tris_same(bytes)?;
+    if step && ts.len() <= solid::STEP_TRIS && !same.is_empty() {
+        if let Some(so) = solid::short(ts, faces, &same) { return Ok(solid::plot(Some(so))) }
+        (ts, faces, _) = glb::tris_same(bytes)?; // too little to gain: as a file without places, read again rather than held twice
+    }
     if step { solid::metres(&mut ts); solid::upright(&mut ts) } // a part from STEP stands Z up, in metres
     else if glb::is_circuit_json_glb(bytes) { solid::metres(&mut ts) } // circuit-json-to-gltf exports Y up in millimetres
     // a STEP is sent as meshed while it fits (the grid of `thin` made small holes in big assemblies jagged), with its B-rep faces when
@@ -260,8 +288,6 @@ pub fn warm(path: &str, tools: &[Mesher]) -> bool {
     if stepglb::have(&out) { return false }
     export(true, false, false, path, &out, "", tools, stepglb::NORMAL, None).code == 0
 }
-/// Pv.child.solid: what `--plot KIND FILE INFOS` does for a 3D model. The note (parts without a model) goes to `infos`, as the child left it.
-pub fn read(kind: u32, path: &str, cli: &str, tools: &[Mesher], infos: &str) -> Got { read_streaming(kind, path, cli, tools, infos, None, false, None) }
 /// Bounded in-memory LRU cache of decoded `Plot`s keyed by `(glb_path, file_revision, step)`.
 /// Eliminates repeated GLB disk reads, glTF parsing, decimation, and zigzag encoding on warm reopens
 /// and A→B→A switches while invalidating automatically whenever the GLB's filesystem revision changes.
@@ -280,7 +306,7 @@ fn plot_cache() -> &'static std::sync::Mutex<Vec<CachedPlot>> {
 }
 
 fn plot_approx_bytes(p: &Plot) -> usize {
-    p.solid.as_ref().map_or(0, |s| s.d.len() + s.faces.len())
+    p.solid.as_ref().map_or(0, |s| s.d.len() + s.faces.len() + s.short.as_ref().map_or(0, |s| s.d.len() + s.faces.len() + s.same.len()))
         + p.cs.iter().map(|c| c.d.len()).sum::<usize>()
         + 256
 }
@@ -327,9 +353,10 @@ pub fn read_streaming(kind: u32, path: &str, cli: &str, tools: &[Mesher], infos:
     }
     let out = glb_at(kind, &model_path, fine);
     let detail = fine.map_or(stepglb::NORMAL, stepglb::Detail::refined);
-    let r = if isglb || stepglb::have(&out) { Ran::default() } else { export(step, kind == 3, kind == 4, &model_path, &out, cli, tools, detail, on) };
+    let made = !isglb && !stepglb::have(&out);
+    let r = if !made { Ran::default() } else { export(step, kind == 3, kind == 4, &model_path, &out, cli, tools, detail, on) };
     if r.code != 0 { return fail(format!("3D export failed: {}", r.out.trim().chars().take(600).collect::<String>())) }
-    plotgen::write_infos(infos, &missing_note(&r.out));
+    plotgen::write_infos(infos, &if isglb || step { String::new() } else { kept_note(&out, made.then_some(r.out.as_str())) });
     let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
     if !solid::fits_asked(size, step, asked) { return fail(solid::big_for(size, step, asked)) }
     let out_rev = revision(&out);
@@ -367,14 +394,89 @@ mod tests {
         let legacy = cached(&dir, &a, &revision(&a), true, false, false); std::fs::write(&legacy, b"glb").unwrap();
         take_over(&legacy, &ca); assert_eq!(std::fs::read(&cb).unwrap(), b"glb", "0.14's mesh serves the copy too");
     }
+    #[test] fn what_a_boards_export_warned_of_is_still_told_when_the_model_comes_from_the_cache() {
+        let d = work("note"); let out = d.join("board-1.glb").to_string_lossy().into_owned();
+        let log = "Could not add 3D model for C1.\nFile not found: a.wrl\nWarning: the flexible layers are not in this file\n";
+        let want = "1 part has no 3D model on the hub's machine (KiCad's 3D library is not installed there, or the paths are wrong)\nthe flexible layers are not in this file";
+        assert_eq!(kept_note(&out, None), "", "a model cached before notes were kept");
+        assert_eq!(kept_note(&out, Some(log)), want);
+        assert_eq!(kept_note(&out, None), want, "from the cache");
+        assert_eq!((kept_note(&out, Some("GLB file created.\n")), kept_note(&out, None)), (String::new(), String::new()), "made again with nothing to warn of");
+    }
     fn work(tag: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("solidread-{tag}")) }
     #[test] fn a_glb_too_big_is_refused_saying_so_and_garbage_is_no_model() {
         let d = work("big"); let f = d.join("m.glb"); let infos = d.join("i").to_string_lossy().into_owned();
         let big = vec![0u8; solid::MOST as usize + 1]; std::fs::write(&f, &big).unwrap();
         let p = f.to_string_lossy();
-        let g = read(2, &p, "", &[], &infos); assert_eq!((g.code, g.text.as_str()), (3, "This 3D model is too big to show here (13 MB; the hub reads models up to 12 MB)"));
+        let g = read_streaming(2, &p, "", &[], &infos, None, false, None); assert_eq!((g.code, g.text.as_str()), (3, "This 3D model is too big to show here (13 MB; the hub reads models up to 12 MB)"));
         let g = read_streaming(2, &p, "", &[], &infos, None, true, None); assert_eq!(g.code, 0, "asked for: read past the limit ({})", g.text);
         std::fs::write(&f, b"not a model").unwrap();
-        let g = read(2, &p, "", &[], &infos); assert_eq!(g.code, 0); let pl = g.plot.unwrap(); assert_eq!((pl.solid, pl.thick), (None, 0));
+        let g = read_streaming(2, &p, "", &[], &infos, None, false, None); assert_eq!(g.code, 0); let pl = g.plot.unwrap(); assert_eq!((pl.solid, pl.thick), (None, 0));
+    }
+    /// A STEP's GLB as backplane-step2glb writes it: a plate alone, then a curved solid of two colours at `at` (column-major), its mesh
+    /// once with a node a place, or (`flat`) once a place.
+    fn step_glb(at: &[[f64; 16]], flat: bool) -> Vec<u8> {
+        let plate = [[0.0f32, 0., 0.], [40., 0., 0.], [0., 25., 0.013]];
+        let ring: Vec<[f32; 3]> = (0..60).map(|i| { let a = i as f32 * 0.1; [2.75 * a.cos(), 2.75 * a.sin(), if i % 2 == 0 { 0. } else { 3.0417 }] }).collect();
+        let mut bin: Vec<u8> = plate.iter().chain(&ring).flatten().flat_map(|x| x.to_le_bytes()).collect();
+        let (vp, vr, ip) = (36, ring.len() * 12, bin.len());
+        bin.extend([0u32, 1, 2].iter().flat_map(|x| x.to_le_bytes()));
+        let ix = |a: u32, b: u32| (a..b - 2).flat_map(|k| if k % 2 == 0 { [k, k + 1, k + 2] } else { [k + 1, k, k + 2] }).flat_map(u32::to_le_bytes).collect::<Vec<u8>>();
+        let (one, two) = (ix(0, 30), ix(30, 60)); let (i1, i2) = (bin.len(), bin.len() + one.len()); bin.extend(&one); bin.extend(&two);
+        let mesh = r#"{"primitives":[{"attributes":{"POSITION":2},"indices":3,"material":1,"extras":{"faces":[0,16]}},{"attributes":{"POSITION":2},"indices":4,"material":2,"extras":{"faces":[30]}}]}"#;
+        let nodes: Vec<String> = at.iter().enumerate().map(|(k, m)| format!(r#"{{"mesh":{},"matrix":{m:?}}}"#, if flat { k + 1 } else { 1 })).collect();
+        glb::tests::glb(&format!(r#"{{"asset":{{"generator":"backplane-step2glb (OpenCascade)"}},"scene":0,"scenes":[{{"nodes":[{}]}}],"nodes":[{{"mesh":0}},{}],
+          "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}},"indices":1,"material":0,"extras":{{"faces":[0]}}}}]}},{}],
+          "materials":[{{"pbrMetallicRoughness":{{"baseColorFactor":[1,0,0,1]}}}},{{"pbrMetallicRoughness":{{"baseColorFactor":[0,1,0,1]}}}},{{"pbrMetallicRoughness":{{"baseColorFactor":[0,0,1,1]}}}}],
+          "bufferViews":[{{"byteOffset":0,"byteLength":{vp}}},{{"byteOffset":{ip},"byteLength":12}},{{"byteOffset":{vp},"byteLength":{vr}}},{{"byteOffset":{i1},"byteLength":{}}},{{"byteOffset":{i2},"byteLength":{}}}],
+          "accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}},{{"bufferView":1,"componentType":5125,"count":3,"type":"SCALAR"}},{{"bufferView":2,"componentType":5126,"count":60,"type":"VEC3"}},{{"bufferView":3,"componentType":5125,"count":{},"type":"SCALAR"}},{{"bufferView":4,"componentType":5125,"count":{},"type":"SCALAR"}}]}}"#,
+            (0..=at.len()).map(|k| k.to_string()).collect::<Vec<_>>().join(","), nodes.join(","), vec![mesh; if flat { at.len() } else { 1 }].join(","), one.len(), two.len(), one.len() / 4, two.len() / 4), &bin)
+    }
+    /// Turned about a skew axis and moved; every fifth mirrored too.
+    fn places(n: usize) -> Vec<[f64; 16]> {
+        (0..n).map(|i| { let (s, c) = (i as f64 * 0.37).sin_cos(); let (r, q) = (0.6f64, 0.8f64); let f = if i % 5 == 4 { -1.0 } else { 1.0 };
+            [c * f, s * r * f, s * q * f, 0., -s, c * r, c * q, 0., 0., -q, r, 0., i as f64 * 8.0037, (i % 7) as f64 * -3.3, 0.5, 1.] }).collect()
+    }
+    fn corners(so: &super::super::plot::Solid) -> Vec<(u32, [i32; 9])> {
+        let (mut at, mut c, mut p) = (0, 0u32, [0i32; 3]);
+        let mut next = || { let (mut z, mut s) = (0u32, 0); loop { let b = so.d[at]; at += 1; z |= ((b & 127) as u32) << s; s += 7; if b & 128 == 0 { return z } } };
+        (0..so.n).map(|_| { c ^= next(); (c, std::array::from_fn(|k| { let z = next(); p[k % 3] += ((z >> 1) as i32) ^ -((z & 1) as i32); p[k % 3] })) }).collect()
+    }
+    #[test] fn equal_solids_go_once_and_make_the_triangles_colours_and_faces_there_were() {
+        let at = places(40);
+        let (now, was) = (plot_of(&step_glb(&at, false), true).unwrap().solid.unwrap(), plot_of(&step_glb(&at, true), true).unwrap().solid.unwrap());
+        assert!(was.short.is_none(), "forty meshes: nothing to write once");
+        assert_eq!((now.n, was.n), (1 + 40 * 56, 1 + 40 * 56));
+        assert_eq!(now.faces, was.faces);
+        for ((ca, a), (cb, b)) in corners(&now).iter().zip(corners(&was)) { assert!(*ca == cb && a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 1), "a corner moved more than 10 um: {a:?} {b:?}") }
+        assert!(now.b.iter().zip(was.b).all(|(x, y)| (*x as i32 - y as i32).abs() <= 1), "{:?} {:?}", now.b, was.b);
+        let s = now.short.as_ref().unwrap();
+        assert_eq!(super::super::plot::unfold(s, 10_000), Some((now.n, now.d.clone(), now.faces.clone())), "a client that unfolds it holds the same bytes");
+        assert!((s.d.len() + s.same.len()) * 3 < now.d.len(), "{} + {} of {}", s.d.len(), s.same.len(), now.d.len());
+        // two places of a small solid are not worth it, and a board or a GLB is left as it is
+        assert!(plot_of(&step_glb(&at[..1], false), true).unwrap().solid.unwrap().short.is_none());
+        assert!(plot_of(&step_glb(&at, false), false).unwrap().solid.unwrap().short.is_none());
+    }
+    #[test] fn a_step_with_too_little_to_gain_is_the_mesh_it_was() {
+        // the plate, one triangle, at eight places in a row between solids of their own: a place is more bytes than the triangle
+        let mut b = step_glb(&places(12), true);
+        for k in 2..10 { let (from, to) = (format!(r#"{{"mesh":{k},"#), r#"{"mesh":0,"#); let i = b.windows(10).position(|w| w == from.as_bytes()).unwrap(); b[i..i + 10].copy_from_slice(to.as_bytes()) }
+        let (mut ts, _, same) = glb::tris_same(&b).unwrap(); assert_eq!(same.iter().map(|s| s.at.len()).collect::<Vec<_>>(), [8]);
+        solid::metres(&mut ts); solid::upright(&mut ts);
+        let so = plot_of(&b, true).unwrap().solid.unwrap();
+        assert!(so.short.is_none()); assert_eq!((so.n, so.d), solid::part_mesh(&ts), "every triangle in its order, to the byte");
+    }
+    #[test] fn a_streamed_batch_gives_its_equal_solids_once_with_their_places() {
+        let at = places(6);
+        let (tris, faces, same) = part_tris(&step_glb(&at, false)).unwrap();
+        assert_eq!((tris.len(), faces.as_slice(), same.len(), same[0].tris.len(), same[0].at.len()), (1, &[1u8][..], 1, 56, 6));
+        let whole = plot_of(&step_glb(&at, true), true).unwrap().solid.unwrap();
+        let want = &corners(&whole)[1..];
+        for (k, m) in same[0].at.iter().enumerate() { for (j, (t, color)) in solid::ints(&same[0].tris).enumerate() {
+            let (c, w) = &want[k * 56 + j]; assert_eq!(color, *c);
+            for v in 0..3 { for r in 0..3 { let x = (0..3).map(|a| m[4 * r + a] * t[3 * v + a] as f32).sum::<f32>() + m[4 * r + 3]; assert!((x - w[3 * v + r] as f32).abs() <= 1.6, "{x} {}", w[3 * v + r]) } }
+        } }
+        let (tris, _, same) = part_tris(&step_glb(&at, true)).unwrap();
+        assert_eq!((tris.len(), same.len()), (1 + 6 * 56, 0));
     }
 }

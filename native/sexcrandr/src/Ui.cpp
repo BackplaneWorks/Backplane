@@ -17,6 +17,8 @@ double noticeTime() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
+constexpr double kFadeSec = 0.8;
+
 enum class Icon {
     None,
     Menu,
@@ -853,7 +855,7 @@ void Ui::inspector(Json& s, const SceneManifest& scene, const std::string& statu
             float fade = 1.0f;
             if (msg.expiresAt > 0.0) {
                 const double rem = msg.expiresAt - nowSec;
-                if (rem < 0.8) fade = static_cast<float>(std::clamp(rem / 0.8, 0.0, 1.0));
+                if (rem < kFadeSec) fade = static_cast<float>(std::clamp(rem / kFadeSec, 0.0, 1.0));
             }
             const ImU32 col = msg.color ? msg.color : kYellow;
             drawShadowedLine(msg.text, col, fade);
@@ -1110,6 +1112,13 @@ void Ui::inspector(Json& s, const SceneManifest& scene, const std::string& statu
     ImGui::End();
     ImGui::PopStyleVar(3);
     ImGui::PopStyleColor(2);
+}
+
+bool Ui::fading() const {
+    const double nowSec = noticeTime();
+    return std::any_of(mDebugMessages.begin(), mDebugMessages.end(), [nowSec](const DebugMessage& m) {
+        return m.expiresAt > 0.0 && m.expiresAt - nowSec < kFadeSec;
+    });
 }
 
 void Ui::pushDebugMessage(const std::string& text, uint32_t color, float durationSec,

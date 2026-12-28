@@ -13,7 +13,6 @@ const FILE_OPEN: &str = include_str!("scripts/file_open.sh");
 #[cfg(target_os = "macos")]
 const FILE_REVEAL: &str = include_str!("scripts/file_reveal.sh");
 const PDF: &str = include_str!("scripts/pdf.sh");
-const MECH_LIST: &str = include_str!("scripts/mech_list.sh");
 const RESOLVE: &str = include_str!("scripts/resolve.sh");
 /// a render takes seconds of every core and memory for the whole model: one at a time, the next waits
 static RENDER: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
@@ -24,21 +23,6 @@ pub fn mech_error(code: i32, out: &str) -> String {
     let text = out.trim();
     let fallback = if text.is_empty() { format!("backplane --render failed (exit {code})") } else { text.chars().take(300).collect() };
     text.split('\n').map(str::trim).find(|l| l.starts_with("backplane --render:")).map(|l| l.chars().take(300).collect()).unwrap_or(fallback)
-}
-/// FileList.cmd outside a repository: files up to eight folders down, not under a hidden folder or node_modules, 3000 at most (sorted: find's own order is unspecified).
-fn walk_files(root: &std::path::Path) -> Vec<String> {
-    fn go(dir: &std::path::Path, rel: &str, depth: usize, out: &mut Vec<String>) {
-        let Ok(rd) = std::fs::read_dir(dir) else { return };
-        let mut es: Vec<_> = rd.flatten().collect(); es.sort_by_key(|e| e.file_name());
-        for e in es {
-            let Some(name) = e.file_name().to_str().map(str::to_string) else { continue };
-            if name.starts_with('.') || out.len() >= 3000 { continue }
-            let Ok(ft) = e.file_type() else { continue };
-            let p = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
-            if ft.is_dir() { if depth < 8 && name != "node_modules" && !crate::plat::tcc_protected_dir(&e.path()) { go(&e.path(), &p, depth + 1, out) } } else if ft.is_file() { out.push(p) }
-        }
-    }
-    let mut v = vec![]; go(root, "", 1, &mut v); v
 }
 /// PdfJob.why
 fn pdf_why(out: &str) -> String { if out.contains("nopoppler") { "PDFs show here with poppler's pdftoppm (the poppler or poppler-utils package)".into() } else { out.trim().into() } }
@@ -256,10 +240,15 @@ fn open_on_windows(path: &str, reveal: bool) -> Result<(), String> {
     c.spawn().map(|_| ()).map_err(|e| format!("could not open {norm}: {e}"))
 }
 
-/// Validate and resolve a `file.open` path on Linux/Unix (matching `file_open.sh`/`file_reveal.sh`):
-/// expands `~/`, resolves relative paths against `/`, verifies existence, and checks `DISPLAY`/`WAYLAND_DISPLAY`.
+/// Pure core of `validate_linux_open`, parameterized on the existence probe so POSIX path
+/// semantics (`~/`, relative-to-`/`, error contracts) are tested identically on every OS.
 #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
-pub fn validate_linux_open(path: &str, home: Option<&str>, has_display: bool) -> Result<String, String> {
+fn validate_linux_open_with(
+    path: &str,
+    home: Option<&str>,
+    has_display: bool,
+    exists: impl FnOnce(&str) -> bool,
+) -> Result<String, String> {
     let expanded = if let Some(rest) = path.strip_prefix("~/") {
         let h = home.unwrap_or("");
         format!("{h}/{rest}")
@@ -267,13 +256,20 @@ pub fn validate_linux_open(path: &str, home: Option<&str>, has_display: bool) ->
         path.to_string()
     };
     let resolved = if expanded.starts_with('/') { expanded } else { format!("/{expanded}") };
-    if !std::path::Path::new(&resolved).exists() {
+    if !exists(&resolved) {
         return Err(format!("No such file: {resolved}"));
     }
     if !has_display {
         return Err("No desktop on this machine to open it on".into());
     }
     Ok(resolved)
+}
+
+/// Validate and resolve a `file.open` path on Linux/Unix (matching `file_open.sh`/`file_reveal.sh`):
+/// expands `~/`, resolves relative paths against `/`, verifies existence, and checks `DISPLAY`/`WAYLAND_DISPLAY`.
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+pub fn validate_linux_open(path: &str, home: Option<&str>, has_display: bool) -> Result<String, String> {
+    validate_linux_open_with(path, home, has_display, |p| std::path::Path::new(p).exists())
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -360,7 +356,9 @@ impl RpcHandler for Misc {
                     let mut path = s("path"); if path.contains('\0') { return reply(false, json!({"text":"bad path"})) }
                     // a link in a message names a path from the thread's folder, maybe with a `:line` after it
                     let thread = s("thread");
-                    if !thread.is_empty() { if let Some(root) = super::root_of(hub, &thread).await { path = link_path(&path, &root.to_string_lossy()) } }
+                    if !thread.is_empty() { if let Some(root) = super::root_of(hub, &thread).await {
+                        if let Err(silent) = super::reach::ask(&root.to_string_lossy()).await { return vec![silent.reply(id, &thread)] }
+                        path = link_path(&path, &root.to_string_lossy()) } }
                     let reveal = s("how") == "reveal";
                     #[cfg(windows)]
                     {
@@ -410,24 +408,29 @@ impl RpcHandler for Misc {
                     let cwd = cwd_p.to_string_lossy().into_owned();
                     let err = |why: String| reply(false, json!({"error":why}));
                     if rf.is_empty() || rf.starts_with('-') || rf.contains('\0') { return err(format!("no commit, branch or tag named {rf}")) }
+                    if let Err(silent) = super::reach::ask(&cwd).await { let mut r = silent.reply(id, &thread); r["result"]["error"] = json!(silent.to_string()); return vec![r] }
                     let r = proc_ro("sh", &["-c", RESOLVE, "sh", &cwd, &rf], "/", &[]).await;
                     if r.code == 0 { let ls: Vec<&str> = r.out.split('\n').collect(); let at = |i: usize| ls.get(i).map(|x| x.trim()).unwrap_or("");
                         reply(true, json!({"resolved":{"thread":thread,"side":side,"ref":rf,"commit":at(0),"git":at(1),"top":at(2)}})) }
                     else { err(if r.out.trim().is_empty() { format!("could not resolve {rf}") } else { r.out.trim().to_string() }) }
                 }
-                // the file picker's list (FileList.cmd): git's view of the tree in a repository (cached + untracked, not ignored), else a bounded walk; 3000 at most
+                // the Files search's list (filelist.rs): the project's first 3,000 files, with `more: true` when there are more; with `q`, the
+                // best matches among all of them, and `q` again so a late answer is known
                 "files.list" => {
                     let thread = s("thread");
                     // `pane` (the Files tab's search, files.tree find): the folder the tab lists, a hardware project's main checkout (mod.rs pane_root)
                     let root = if p.get("pane") == Some(&Value::Bool(true)) { super::pane_root(hub, &thread).await } else { super::root_of(hub, &thread).await };
                     let Some(cwd_p) = root else { return vec![super::threadpath::refusal(id)] };
                     let cwd = cwd_p.to_string_lossy().into_owned();
-                    let files: Vec<String> = if super::git::is_repo(&cwd).await {
-                        let r = super::git::run_ro(&cwd, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).await;
-                        if r.code != 0 { return reply(false, json!({"text":r.out})) }
-                        r.out.split('\0').filter(|x| !x.is_empty()).take(3000).map(str::to_string).collect()
-                    } else { tokio::task::spawn_blocking(move || walk_files(std::path::Path::new(&cwd))).await.unwrap_or_default() };
-                    reply(true, json!({"files":files,"thread":thread}))
+                    let q = s("q");
+                    if let Err(silent) = super::reach::ask(&cwd).await { return vec![silent.reply(id, &thread)] }
+                    if !q.trim().is_empty() {
+                        return match super::filelist::list(&cwd, &q).await { Ok((files, _)) => reply(true, json!({"files":files,"thread":thread,"q":q})), Err(why) => reply(false, json!({"text":why})) }
+                    }
+                    match super::filelist::list(&cwd, "").await {
+                        Ok((files, more)) => { let mut r = json!({"files":files,"thread":thread}); if more { r["more"] = json!(true); } reply(true, r) }
+                        Err(why) => reply(false, json!({"text":why})),
+                    }
                 }
                 // jobs the Rust hub does not run yet: the folder is resolved first (a thread without one is refused as everywhere), then they say so
                 "kicad.components" => {
@@ -440,11 +443,15 @@ impl RpcHandler for Misc {
                     let Some(cwd_p) = super::root_of(hub, &thread).await else { return vec![super::threadpath::refusal(id)] };
                     // a hardware project's boards are in its main checkout: the thread's code worktree holds none of them (design files stay
                     // on main, kicad/canonical.rs), so the list read there was empty and the picker showed only the default board
-                    let cwd = crate::files::kicad::canonical::design_root(&cwd_p.to_string_lossy());
-                    let found = crate::files::kicad::boards::find(std::path::Path::new(&cwd));
-                    let f = crate::files::kicad::project::read(&cwd); // Od.pcb: the folder's own board, from its root
-                    let bd = crate::files::kicad::boards::default_board(&cwd, &f.pcb);
-                    let list = crate::files::kicad::boards::pick(&found, &bd);
+                    let folder = cwd_p.to_string_lossy().into_owned();
+                    let read = super::reach::apart(&folder.clone(), move || async move {
+                        let cwd = crate::files::kicad::canonical::design_root(&folder);
+                        let found = crate::files::kicad::boards::find(std::path::Path::new(&cwd));
+                        let f = crate::files::kicad::project::read(&cwd); // Od.pcb: the folder's own board, from its root
+                        let bd = crate::files::kicad::boards::default_board(&cwd, &f.pcb);
+                        let list = crate::files::kicad::boards::pick(&found, &bd); (cwd, bd, list)
+                    }).await;
+                    let (cwd, bd, list) = match read { Ok(r) => r, Err(silent) => return vec![silent.reply(id, &thread)] };
                     let mut out = json!({"thread":thread,"board_list":list,"board_default":bd});
                     if p["activeBoard"] == true {
                         let active = crate::files::kicad::histsteps::active_board(hub, &thread, &cwd, &list).await;
@@ -455,7 +462,7 @@ impl RpcHandler for Misc {
                 _ => { // mech.list, mech.render
                     let thread = s("thread");
                     let Some(cwd_p) = super::root_of(hub, &thread).await else { return vec![super::threadpath::refusal(id)] };
-                    let cwd = crate::files::kicad::canonical::design_root(&cwd_p.to_string_lossy());
+                    let cwd = match super::reach::design_root(&cwd_p.to_string_lossy()).await { Ok(c) => c, Err(silent) => return vec![silent.reply(id, &thread)] };
                     let (mut rendered, mut err) = (String::new(), String::new());
                     if method == "mech.render" {
                         // mech.render writes renders/<part>.<view>.png into the project's folder: outside a copy's home, so a copy is told, not run
@@ -480,7 +487,7 @@ impl RpcHandler for Misc {
                         };
                         err = mech_error(code, &out); rendered = path;
                     }
-                    let l = proc_ro("sh", &["-c", MECH_LIST], &cwd, &[]).await;
+                    let l = super::mech_list::run(&cwd).await;
                     let cfg = std::fs::read_to_string(format!("{cwd}/.backplane.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v.get("mech").and_then(Value::as_str).map(str::to_string)).unwrap_or_default();
                     // the catalog (solidcraft/catalog.rs): what each file is, read from the designs' links, and the file on show (`path`, the
                     // client's choice; else the project's default), the same picture GPUI's Mech page gets as `viewer.mech`
@@ -512,6 +519,31 @@ mod tests {
     }
 
     #[test] fn validate_linux_open_preserves_error_contracts_and_tilde_expansion() {
+        let ok_file = "/home/user/doc.txt";
+        let exists = |p: &str| p == ok_file || p == "/doc.txt" || p == "/rel/doc.txt";
+        assert_eq!(validate_linux_open_with(ok_file, None, true, exists).unwrap(), ok_file);
+        assert_eq!(
+            validate_linux_open_with("~/doc.txt", Some("/home/user"), true, exists).unwrap(),
+            ok_file
+        );
+        assert_eq!(validate_linux_open_with("~/doc.txt", None, true, exists).unwrap(), "/doc.txt");
+        assert_eq!(validate_linux_open_with("rel/doc.txt", None, true, exists).unwrap(), "/rel/doc.txt");
+        assert_eq!(
+            validate_linux_open_with(ok_file, None, false, exists).unwrap_err(),
+            "No desktop on this machine to open it on"
+        );
+        assert_eq!(
+            validate_linux_open_with("/home/user/nope.txt", None, true, exists).unwrap_err(),
+            "No such file: /home/user/nope.txt"
+        );
+        assert_eq!(
+            validate_linux_open_with("/home/user/nope.txt", None, false, exists).unwrap_err(),
+            "No such file: /home/user/nope.txt"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test] fn validate_linux_open_checks_real_filesystem_on_unix() {
         let dir = crate::plat::tmp::dir("file-open-linux");
         let f = dir.join("doc.txt");
         std::fs::write(&f, "hi").unwrap();

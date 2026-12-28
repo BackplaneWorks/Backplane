@@ -528,6 +528,19 @@ def turntable(s, frames):
         s.render.image_settings.file_format = "PNG"
 
 
+def gpu_can_denoise(cycles, width, height):
+    """Whether the graphics card that renders this picture should denoise it too.
+
+    Cycles denoises a tiled picture after its session has ended. Running out of graphics
+    memory there raises nothing and leaves a black picture, so tiles stay on the CPU.
+    """
+    return (
+        cycles.device == "GPU"
+        and hasattr(cycles, "denoising_use_gpu")
+        and max(width, height) <= cycles.tile_size
+    )
+
+
 def render(a):
     s = bpy.context.scene
     final = a.get("quality") == "final"
@@ -556,13 +569,25 @@ def render(a):
         return bpy.ops.render.render(write_still=True)
 
     start = time.monotonic()
-    try:
+    if a.get("gpu_denoise", True) and gpu_can_denoise(
+        s.cycles, s.render.resolution_x, s.render.resolution_y
+    ):
+        # A denoiser short of graphics memory can break the GPU for this whole process, so
+        # there is no second try here. The hub repeats the request in a fresh worker.
+        print("BP_GPU_DENOISE", flush=True)
+        chosen = s.cycles.denoising_use_gpu
+        s.cycles.denoising_use_gpu = True
         outcome = draw()
-    except RuntimeError:
-        if s.cycles.device == "CPU":
-            raise
-        s.cycles.device = "CPU"
-        outcome = draw()
+        # The scene is saved and can be opened in Blender. Leave its own choice in it.
+        s.cycles.denoising_use_gpu = chosen
+    else:
+        try:
+            outcome = draw()
+        except RuntimeError:
+            if s.cycles.device == "CPU":
+                raise
+            s.cycles.device = "CPU"
+            outcome = draw()
     if "FINISHED" not in outcome or not os.path.isfile(a["path"]):
         raise RuntimeError("Blender did not finish writing the image or movie")
     s.render.filepath = "//product"

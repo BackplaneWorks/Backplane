@@ -45,6 +45,122 @@ fn typing(w: &str) -> Option<(char, String)> {
     q.chars().all(ok).then(|| (sig, q.to_ascii_lowercase()))
 }
 
+/// Normalize short hyphenated version numbers (`5-6`, `4-5-1`) to dotted form (`5.6`, `4.5.1`)
+/// without touching date suffixes (`-20251001`, `2025-08-07`) or non-numeric hyphens.
+pub fn normalize_versions(s: &str) -> String {
+    let low = s.to_lowercase();
+    let b = low.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'-' && i > 0 && i + 1 < b.len() && b[i - 1].is_ascii_digit() && b[i + 1].is_ascii_digit() {
+            let mut l = i;
+            while l > 0 && b[l - 1].is_ascii_digit() { l -= 1; }
+            let mut r = i + 1;
+            while r < b.len() && b[r].is_ascii_digit() { r += 1; }
+            let (llen, rlen) = (i - l, r - (i + 1));
+            let after_year = l >= 2 && b[l - 1] == b'-' && {
+                let mut y = l - 1;
+                while y > 0 && b[y - 1].is_ascii_digit() { y -= 1; }
+                (l - 1 - y) >= 4
+            };
+            if (1..=3).contains(&llen) && (1..=3).contains(&rlen) && !after_year {
+                out.push(b'.');
+                i += 1;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or(low)
+}
+
+/// Substring match on normalized text, enforcing non-digit boundaries around dotted version tokens
+/// so `5.6` matches `5.6`, `5.6.1`, `claude-opus-5.6`, `5.6[1m]` without matching `15.6` or `5.60`.
+pub fn contains_model_word(hay: &str, w: &str) -> bool {
+    if !w.contains('.') { return hay.contains(w); }
+    let lb = w.as_bytes().first().is_some_and(u8::is_ascii_digit);
+    let rb = w.as_bytes().last().is_some_and(u8::is_ascii_digit);
+    let hb = hay.as_bytes();
+    let mut from = 0;
+    while let Some(rel) = hay[from..].find(w) {
+        let start = from + rel;
+        let end = start + w.len();
+        let ok_l = !lb || start == 0 || !hb[start - 1].is_ascii_digit();
+        let ok_r = !rb || end == hb.len() || !hb[end].is_ascii_digit();
+        if ok_l && ok_r { return true; }
+        from = start + w.chars().next().map_or(1, char::len_utf8);
+    }
+    false
+}
+
+/// Score a `&` model mention candidate against normalized version query `q`.
+fn model_score(slug_id: &str, hay: &str, q: &str) -> u32 {
+    if q.is_empty() { return 1 }
+    let qn = normalize_versions(&q.replace('/', "-"));
+    let nslug = normalize_versions(slug_id);
+    let nhay = normalize_versions(hay);
+    if nslug.starts_with(&qn) && contains_model_word(&nslug, &qn) { return 100 }
+    if nslug.split('-').any(|p| p.starts_with(&qn) && contains_model_word(p, &qn))
+        || nhay.split(|c: char| !c.is_alphanumeric() && c != '.').any(|p| p.starts_with(&qn) && contains_model_word(p, &qn))
+    {
+        return 60;
+    }
+    if contains_model_word(&nslug, &qn) || contains_model_word(&nhay, &qn) { return 40 }
+    if !qn.contains('.') {
+        let mut it = nslug.chars();
+        if qn.chars().all(|c| it.any(|x| x == c)) { return 15 }
+    }
+    0
+}
+
+/// Whether `mentions.list` (`&` kind) matches a model row `(id = "provider/value", detail = label)` against query `q`.
+pub fn matches_model_mention(id: &str, detail: &str, q: &str) -> bool {
+    let q = q.trim();
+    if q.is_empty() { return true }
+    let words: Vec<String> = normalize_versions(q).split_whitespace().map(str::to_string).collect();
+    if words.is_empty() { return true }
+    let hay = normalize_versions(&format!("{id} &{id} {} {detail}", id.replace('/', "-")));
+    words.iter().all(|w| {
+        let ws = w.replace('/', "-");
+        contains_model_word(&hay, w) || (ws != *w && contains_model_word(&hay, &ws))
+    })
+}
+
+fn model_candidates(all: &Value, q: &str) -> Vec<Cand> {
+    let mut c = vec![];
+    for (provider, rows) in all.as_object().into_iter().flatten() {
+        // equal matches keep the hub's own order of a provider's models (the picker's: the current ones first), and the model named exactly comes first:
+        // `&sonnet` offers claude/sonnet before claude/claude-sonnet-4-6, where the alphabet put the oldest on top, under Enter
+        for (i, r) in rows.as_array().into_iter().flatten().enumerate() {
+            let Some(v) = r["value"].as_str() else { continue };
+            let id = format!("{provider}/{v}"); let label = r["label"].as_str().unwrap_or(v);
+            let slug_id = id.to_ascii_lowercase().replace('/', "-");
+            let hay = format!("{id} {label}");
+            let sc = model_score(&slug_id, &hay, q);
+            let exact = !q.is_empty() && (v.eq_ignore_ascii_case(q) || id.eq_ignore_ascii_case(q));
+            if sc > 0 {
+                c.push(Cand {
+                    word: format!("&{id}"),
+                    about: if r["ok"].as_bool().unwrap_or(false) { label.to_string() } else { format!("{label} (not usable now)") },
+                    score: sc + if r["ok"].as_bool().unwrap_or(false) { 5 } else { 0 } + if exact { 30 } else { 0 },
+                    same: false,
+                    at: 10_000u64.saturating_sub(i as u64),
+                });
+            }
+        }
+    }
+    c
+}
+
+fn model_rows_for(all: &Value, q: &str) -> Vec<Value> {
+    let mut c = model_candidates(all, q);
+    c.sort_by(|a, b| b.score.cmp(&a.score).then(b.same.cmp(&a.same)).then(b.at.cmp(&a.at)).then(a.word.cmp(&b.word)));
+    c.truncate(MAX);
+    c.into_iter().map(|x| json!({"word": x.word, "label": x.word, "desc": x.about})).collect()
+}
+
 /// 0: no match; a prefix beats a word start beats a substring beats letters in order. An empty query matches everything a little.
 pub(crate) fn score(slug: &str, name: &str, q: &str) -> u32 {
     if q.is_empty() { return 1 }
@@ -138,17 +254,7 @@ pub fn rows_at(st: &State, here: &str, draft: &str, caret: usize) -> Vec<Value> 
         }
         '&' => {
             let all = models_catalog_arc();
-            for (provider, rows) in all.as_object().into_iter().flatten() {
-                // equal matches keep the hub's own order of a provider's models (the picker's: the current ones first), and the model named exactly comes first:
-                // `&sonnet` offers claude/sonnet before claude/claude-sonnet-4-6, where the alphabet put the oldest on top, under Enter
-                for (i, r) in rows.as_array().into_iter().flatten().enumerate() {
-                    let Some(v) = r["value"].as_str() else { continue };
-                    let id = format!("{provider}/{v}"); let label = r["label"].as_str().unwrap_or(v);
-                    let sc = score(&id.to_ascii_lowercase().replace('/', "-"), &format!("{id} {label}"), &q.replace('/', "-"));
-                    let exact = !q.is_empty() && (v.eq_ignore_ascii_case(&q) || id.eq_ignore_ascii_case(&q));
-                    if sc > 0 { c.push(Cand { word: format!("&{id}"), about: if r["ok"].as_bool().unwrap_or(false) { label.to_string() } else { format!("{label} (not usable now)") }, score: sc + if r["ok"].as_bool().unwrap_or(false) { 5 } else { 0 } + if exact { 30 } else { 0 }, same: false, at: 10_000u64.saturating_sub(i as u64) }) }
-                }
-            }
+            c.extend(model_candidates(&all, &q));
         }
         '%' => for p in st.pebble.projects_iter() {
             let sc = crate::state::pebble::sigil_score(&p.slug, &p.title_lower, &q);
@@ -450,5 +556,50 @@ mod tests {
         let plain = refs_plain(&st, "(>fix-perf-lag)");
         assert_eq!((plain[0]["id"].as_str(), plain[0]["desc"].as_str(), plain[0]["word"].as_str()), (Some("t1-1"), Some("Profiling the render loop"), Some(">fix-perf-lag")), "the phones' own ids, and the summary when there is one");
         assert!(has_ref_word("see >x") && !has_ref_word("a > b") && !has_ref_word("cost $5"));
+    }
+    #[test] fn model_mentions_surface_versioned_claude_label_and_match_dot_or_hyphen() {
+        let all = json!({
+            "claude": [
+                {"value": "opus", "label": "Opus 5.6 \u{b7} claude-opus-5-6", "ok": true, "why": ""},
+                {"value": "sonnet", "label": "Sonnet 5 \u{b7} claude-sonnet-5", "ok": true, "why": ""},
+                {"value": "haiku", "label": "Haiku 4.5 \u{b7} claude-haiku-4-5-20251001", "ok": true, "why": ""},
+                {"value": "claude-sonnet-4-6", "label": "Sonnet 4.6 \u{b7} claude-sonnet-4-6", "ok": true, "why": ""},
+                {"value": "claude-opus-5-5", "label": "Opus 5.5 \u{b7} From gateway", "ok": true, "why": ""},
+                {"value": "claude-opus-15-6", "label": "Opus 15.6 \u{b7} claude-opus-15-6", "ok": true, "why": ""},
+                {"value": "claude-opus-5-60", "label": "Opus 5.60 \u{b7} claude-opus-5-60", "ok": true, "why": ""},
+                {"value": "claude-haiku-4-5-20251001", "label": "Haiku 4.5 \u{b7} Dated", "ok": true, "why": ""},
+            ],
+            "codex": [
+                {"value": "gpt-6.1-sol", "label": "GPT-6.1-Sol \u{b7} Latest", "ok": true, "why": ""},
+                {"value": "gpt-5-2025-08-07", "label": "GPT-5", "ok": true, "why": ""},
+            ]
+        });
+        let refs = model_refs_in_catalog("compare &claude/opus and &claude/haiku", &all);
+        assert_eq!(refs.len(), 2);
+        assert_eq!(refs[0]["label"], "Opus 5.6");
+        assert_eq!(refs[1]["label"], "Haiku 4.5");
+
+        let words = |q: &str| model_rows_for(&all, &q.to_ascii_lowercase()).into_iter().map(|r| r["word"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        // Exact alias beats prefixed historical id
+        assert_eq!(words("sonnet")[0], "&claude/sonnet");
+        // Version queries match across dot and hyphen, including provider-qualified & mixed case
+        assert_eq!(words("5.6"), vec!["&claude/opus"]);
+        assert_eq!(words("5-6"), vec!["&claude/opus"]);
+        assert_eq!(words("Opus-5.6"), vec!["&claude/opus"]);
+        assert_eq!(words("claude/opus-5.6"), vec!["&claude/opus"]);
+        assert_eq!(words("6-1"), vec!["&codex/gpt-6.1-sol"]);
+        // Date suffixes and non-matching version boundaries never trigger false positives
+        assert!(words("haiku-5.2").is_empty(), "5.2 must not match 4-5-20251001");
+        assert!(words("haiku-4.2").is_empty(), "4.2 must not fuzzily match 4-5-20251001");
+        assert!(words("8.07").is_empty(), "ISO date 2025-08-07 is not version 8.07");
+        // 6-result cap & ordering preserved
+        assert_eq!(words("claude").len(), MAX);
+
+        // Mobile/Web mentions.list parity helper
+        assert!(matches_model_mention("claude/opus", "Opus 5.6 \u{b7} claude-opus-5-6", "claude/opus-5.6"));
+        assert!(matches_model_mention("claude/opus", "Opus 5.6 \u{b7} claude-opus-5-6", "opus 5.6"));
+        assert!(matches_model_mention("claude/opus", "Opus 5.6 \u{b7} claude-opus-5-6", "5-6"));
+        assert!(!matches_model_mention("claude/haiku", "Haiku 4.5 \u{b7} claude-haiku-4-5-20251001", "haiku 5.2"));
+        assert!(!matches_model_mention("claude/opus", "Opus 15.6 \u{b7} claude-opus-15-6", "opus 5.6"));
     }
 }

@@ -397,6 +397,8 @@ internal fun UsageSheetDialog(
     var combo by remember(thread) { mutableStateOf<UsageComboData?>(null) }
     var busy by remember(thread) { mutableStateOf(false) }
     var error by remember(thread) { mutableStateOf("") }
+    // why the hub did not take a budget button; stays until the next press (`load` clears only `error`)
+    var refused by remember(thread) { mutableStateOf("") }
 
     suspend fun load() {
         if (busy) return
@@ -451,6 +453,15 @@ internal fun UsageSheetDialog(
                 }
             }
             DLine()
+            if (refused.isNotEmpty()) {
+                Text(
+                    streamed(refused),
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp).testTag("usage.refused"),
+                    color = dcs.error,
+                    fontFamily = BpUi,
+                    fontSize = 13.sp,
+                )
+            }
             when {
                 payload != null -> UsageSheetContent(
                     usage = payload!!,
@@ -464,11 +475,16 @@ internal fun UsageSheetDialog(
                     },
                     onBudgetAction = { action, value ->
                         scope.launch {
-                            runCatching {
+                            refused = ""
+                            try {
                                 DataClient.call(
                                     "thread.budget",
                                     JSONObject().put("thread", thread).put("action", action).put("value", value),
                                 )
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                refused = if (DataClient.conn == DataClient.Conn.ONLINE) Tr.t(e.message.orEmpty()) else Msg.android_link_offline
                             }
                             load()
                         }

@@ -58,7 +58,7 @@ object DataFold {
         val last = tools.lastOrNull()
         if (last != null && live && !isThought(run.last())) {
             val name = last.tool?.name ?: ""
-            val first = last.text.split('\n').first().take(160).trim()
+            val first = (last.text.split('\n').map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: "").take(160)
             val what = if (name == "To-do" || first.isEmpty()) name else first
             if (d > 0) parts += steps(d)
             parts += "running: $what"
@@ -70,8 +70,9 @@ object DataFold {
         return parts.joinToString(" · ")
     }
 
-    /** `running`: the thread's turn runs, so a run at the very end of the thread is still growing. */
-    fun rows(all: List<DEntry>, running: Boolean): List<DRow> {
+    /** `running`: the thread's turn runs, so a run at the very end of the thread is still growing. `split`: runs the reader opened, by first
+     *  entry; older entries that arrive before one fold on their own, so the open run keeps its id, its state and its place. */
+    fun rows(all: List<DEntry>, running: Boolean, split: Set<String> = emptySet()): List<DRow> {
         // Older snapshots cleared the live flag but kept the synthetic ID.
         // A :stopped message was committed when the turn was interrupted.
         val entries = all.filterNot { e ->
@@ -82,11 +83,20 @@ object DataFold {
         while (i < entries.size) {
             if (!folds(entries[i])) { out += DRow.Entry(entries[i]); i++; continue }
             var j = i
-            while (j < entries.size && folds(entries[j])) j++
+            while (j < entries.size && folds(entries[j]) && (j == i || entries[j].id !in split)) j++
             val run = entries.subList(i, j); val live = running && j == entries.size
             out += DRow.Fold(DFold(run[0].id, run.toList(), label(run, live), live))
             i = j
         }
         return out
+    }
+
+    /** The list's key for each row; a run's and an entry's never meet ("f:", "e:"; an entry's id is whatever a client sent). A run is named by its first entry, which changes when older entries join its front; the list would lose the
+     *  row it holds its place by and jump. So a run keeps the key it was first shown under: `shown` is those entries, and grows here. */
+    fun keys(rows: List<DRow>, shown: MutableSet<String>): List<String> = rows.map { r ->
+        if (r !is DRow.Fold) return@map "e:${r.id}"
+        val first = r.fold.items.lastOrNull { it.id in shown }?.id ?: r.fold.id
+        shown += first
+        "f:$first"
     }
 }

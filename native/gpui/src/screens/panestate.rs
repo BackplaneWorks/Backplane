@@ -247,12 +247,17 @@ pub fn view_on_backdrop(back: Backdrop, st: &PaneState, retry: Option<AnyElement
 }
 
 fn body_box(primary: Hsla, secondary: Hsla, st: &PaneState, retry: Option<AnyElement>) -> Stateful<Div> {
-    div().id("pane-state-body").size_full().flex_1().min_h_0().overflow_y_scroll().flex().flex_col().items_center().px_6().py_4()
+    div().id("pane-state-body").size_full().flex_1().min_h_0().overflow_y_scroll().flex().flex_col().px_6().py_4()
         .child(div().flex_1().min_h_0())
-        .child(div().flex_shrink_0().w_full().max_w(px(360.)).flex().flex_col().items_center().gap_2()
-            .child(div().w_full().text_center().text_size(crate::scale::tpx(13.)).text_color(primary).child(st.line.clone()))
-            .when(!st.next.is_empty(), |d| d.child(div().w_full().text_center().text_size(crate::scale::tpx(12.)).text_color(secondary).child(st.next.clone())))
-            .when(st.retry, |d| d.children(retry)))
+        // Center on a horizontal flex row (`w(360).max_w_full().min_w_0()`, matching ui.rs `timeline_center_shell` / `composer_column`)
+        // instead of placing `.w_full().max_w(360)` directly inside `flex().flex_col().items_center()`: Taffy 0.9.0's
+        // `determine_flex_base_size` passes unclamped `child.size.width` (full pane width) while measuring flex-base height,
+        // which widened wrapped text to the pane content width and clipped on the right under nested flex columns.
+        .child(div().flex_shrink_0().w_full().flex().justify_center().child(
+            div().w(px(360.)).max_w_full().min_w_0().flex().flex_col().gap_2()
+                .child(div().min_w_0().text_center().text_size(crate::scale::tpx(13.)).text_color(primary).child(st.line.clone()))
+                .when(!st.next.is_empty(), |d| d.child(div().min_w_0().text_center().text_size(crate::scale::tpx(12.)).text_color(secondary).child(st.next.clone())))
+                .when(st.retry, |d| d.child(div().flex().justify_center().children(retry)))))
         .child(div().flex_1().min_h_0())
 }
 
@@ -344,6 +349,112 @@ mod tests {
         // Switching to a thread whose pane is shut clears and cancels the timer
         c.clear();
         assert!(!c.fire());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test] fn body_box_clamps_long_diff_path_to_column_width() {
+        let out = crate::screens::size_matrix::child(
+            "screens::panestate::tests::body_box_clamps_long_diff_path_in_window",
+            &crate::tmp::dir("panestate-clip"),
+        ).output().unwrap();
+        assert!(
+            out.status.success(),
+            "stdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "run in a child process by body_box_clamps_long_diff_path_to_column_width"]
+    fn body_box_clamps_long_diff_path_in_window() {
+        gpui::enable_headless_windows();
+        Application::headless().with_assets(crate::art::Assets).run(|cx| {
+            crate::art::load_fonts(cx);
+            gpui::audit::enable();
+            crate::art::enable_rects();
+            let all: serde_json::Value = serde_json::from_str(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/e2e/layout/pictures.json"))).unwrap();
+            let token_file = std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join("token")).unwrap();
+            for (pct, w, h, line) in [
+                (100u32, 1028.0f32, 720.0f32, "D:\\a\\_temp\\sizes\\1280x720-t100\\root\\proj is not a git repository, so there is nothing to compare this thread's files with."),
+                (100u32, 1280.0f32, 720.0f32, "D:\\a\\_temp\\sizes\\1280x720-t100\\root\\proj is not a git repository, so there is nothing to compare this thread's files with."),
+                (80u32, 960.0f32, 1080.0f32, "/home/runner/work/_temp/sizes/tile-960x1080-t80/root/proj is not a git repository, so there is nothing to compare this thread's files with."),
+                (100u32, 960.0f32, 1080.0f32, "/home/runner/work/_temp/sizes/tile-960x1080-t100/root/proj is not a git repository, so there is nothing to compare this thread's files with."),
+                (100u32, 800.0f32, 600.0f32, "D:\\a\\_temp\\sizes\\800x600-t100\\root\\proj is not a git repository, so there is nothing to compare this thread's files with."),
+                (160u32, 640.0f32, 1080.0f32, "/home/runner/work/_temp/sizes/tile-640x1080-t160/root/proj is not a git repository, so there is nothing to compare this thread's files with."),
+            ] {
+                let bounds = Bounds::new(point(px(0.), px(0.)), size(px(w), px(h)));
+                let tf = token_file.clone();
+                let win = cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() }, |window, cx| cx.new(|cx| {
+                    let mut a = crate::screens::text_bounds::test_app(window, cx, tf);
+                    (a.pair, a.usable, a.local.text_pct) = (None, true, pct);
+                    let mut p = all[""].clone();
+                    for (k, v) in all["viewer-diff"].as_object().unwrap() { p[k] = v.clone(); }
+                    p["thread"]["diff"]["summary"] = serde_json::Value::String(line.to_string());
+                    a.receive(crate::hub::Event::Picture(serde_json::json!({"shown": p}), Default::default()), cx);
+                    a
+                })).unwrap();
+                AnyWindowHandle::from(win).update(cx, |_, w, cx| { w.refresh(); w.draw(cx).clear() }).unwrap();
+                AnyWindowHandle::from(win).update(cx, |_, w, cx| { w.refresh(); w.draw(cx).clear() }).unwrap();
+                let audit: serde_json::Value = serde_json::from_str(&gpui::audit::take()).unwrap();
+                let recs = audit["recs"].as_array().unwrap();
+                let hits: Vec<_> = recs.iter().filter(|r| r["k"] == "t" && r["s"].as_str().is_some_and(|s| s.contains("not a git") || s.contains("sizes"))).collect();
+                assert!(!hits.is_empty(), "pct={pct} {w}x{h}: diff summary text missing from audit");
+                for r in hits {
+                    let b = r["b"].as_array().unwrap();
+                    let m = r["mask"].as_array().unwrap();
+                    let x0 = b[0].as_f64().unwrap();
+                    let x1 = x0 + b[2].as_f64().unwrap();
+                    let m0 = m[0].as_f64().unwrap();
+                    let m1 = m0 + m[2].as_f64().unwrap();
+                    assert!(x0 >= m0 - 1.5 && x1 <= m1 + 1.5, "pct={pct} {w}x{h}: text x{x0:.1}..{x1:.1} exceeds clip x{m0:.1}..{m1:.1}");
+                    assert!(b[2].as_f64().unwrap() <= 360.0 + 1.5, "pct={pct} {w}x{h}: text width {} exceeds max_w 360", b[2]);
+                }
+                win.update(cx, |_, w, _| w.remove_window()).unwrap();
+            }
+            // Also verify two-line (empty with next) and retryable error states clamp cleanly inside a nested measured flex column.
+            for (pct, pane_w, st) in [
+                (100u32, 514.0f32, PaneState::empty("No board in this project yet".into(), "Ask an agent to lay one out for D:\\a\\_temp\\sizes\\1280x720-t100\\root\\proj.".into())),
+                (125u32, 320.0f32, PaneState::error("Could not load /home/runner/work/_temp/sizes/tile-960x1080-t80/root/proj because the file is unreadable.".into(), true)),
+            ] {
+                crate::scale::set(pct);
+                struct StateView { st: PaneState }
+                impl Render for StateView {
+                    fn render(&mut self, _w: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                        let btn = self.st.retry.then(|| {
+                            div().id("test-retry").px_3().py_1().text_size(crate::scale::tpx(12.)).child("Retry").into_any_element()
+                        });
+                        div().size_full().font_family(crate::art::MONO).line_height(crate::scale::tpx(20.))
+                            .child(div().id("viewer-body").size_full().overflow_y_scroll().child(
+                                div().size_full().flex().flex_col()
+                                    .child(div().h(px(32.)).flex_none())
+                                    .child(div().flex_1().min_h_0().flex().flex_col().child(view(false, &self.st, btn)))
+                            ))
+                    }
+                }
+                let bounds = Bounds::new(point(px(0.), px(0.)), size(px(pane_w), px(480.)));
+                let win = cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() }, |_, cx| {
+                    cx.new(|_| StateView { st: st.clone() })
+                }).unwrap();
+                AnyWindowHandle::from(win).update(cx, |_, w, cx| { w.refresh(); w.draw(cx).clear() }).unwrap();
+                let audit: serde_json::Value = serde_json::from_str(&gpui::audit::take()).unwrap();
+                let texts: Vec<_> = audit["recs"].as_array().unwrap().iter().filter(|r| r["k"] == "t").collect();
+                assert!(texts.len() >= 2, "pct={pct} pane_w={pane_w}: expected both lines/controls painted, got {}", texts.len());
+                for r in &texts {
+                    let b = r["b"].as_array().unwrap();
+                    let m = r["mask"].as_array().unwrap();
+                    let x0 = b[0].as_f64().unwrap();
+                    let x1 = x0 + b[2].as_f64().unwrap();
+                    let m0 = m[0].as_f64().unwrap();
+                    let m1 = m0 + m[2].as_f64().unwrap();
+                    assert!(x0 >= m0 - 1.5 && x1 <= m1 + 1.5, "pct={pct} pane_w={pane_w}: text x{x0:.1}..{x1:.1} exceeds clip x{m0:.1}..{m1:.1}");
+                    assert!(b[2].as_f64().unwrap() <= 360.0 + 1.5, "pct={pct} pane_w={pane_w}: text width {} exceeds max_w 360", b[2]);
+                }
+                win.update(cx, |_, w, _| w.remove_window()).unwrap();
+            }
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
     }
 
 }

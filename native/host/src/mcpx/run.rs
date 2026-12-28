@@ -659,7 +659,8 @@ pub fn run_sse_io<R: BufRead, W: Write + Send + 'static>(
     0
 }
 
-fn run_stdio(url: &str, id: &str, spec: &Value, off: &[String]) -> i32 {
+/// The command a person's own server is started with: its env from the list, and nothing that holds the thread's key.
+pub(crate) fn server_cmd(id: &str, spec: &Value) -> std::process::Command {
     let s = |k: &str| spec[k].as_str().unwrap_or("").to_string();
     let mut c = crate::proc::std_cmd(crate::proc::Kind::Shell, s("command"));
     if id.starts_with("project-") {
@@ -670,10 +671,13 @@ fn run_stdio(url: &str, id: &str, spec: &Value, off: &[String]) -> i32 {
     }
     c.args(spec["args"].as_array().into_iter().flatten().filter_map(Value::as_str));
     for kv in spec["env"].as_array().into_iter().flatten() { if let (Some(k), Some(v)) = (kv[0].as_str(), kv[1].as_str()) { c.env(k, v); } }
-    for name in ["BACKPLANE_MCP_URL", super::gen::CODEX_URL_VAR, "BACKPLANE_PI_MCP", "BACKPLANE_OMP_MCP"] {
-        c.env_remove(name);
-    }
+    for name in super::gen::KEY_VARS { c.env_remove(name); }
     let cwd = s("cwd"); if !cwd.is_empty() { c.current_dir(&cwd); }
+    c
+}
+fn run_stdio(url: &str, id: &str, spec: &Value, off: &[String]) -> i32 {
+    let s = |k: &str| spec[k].as_str().unwrap_or("").to_string();
+    let mut c = server_cmd(id, spec);
     c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     let mut child = match c.spawn() { Ok(ch) => ch, Err(e) => {
         let msg = format!("could not start {}: {e}", s("command")); eprintln!("{msg}");
@@ -730,6 +734,13 @@ pub fn headers_main(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct SharedBuf(Arc<Mutex<Vec<u8>>>);
+    impl Write for SharedBuf {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> { self.0.lock().unwrap().extend_from_slice(buf); Ok(buf.len()) }
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+
     #[test] fn turned_off_tools_are_hidden_and_refused() {
         let off = vec!["delete".to_string()];
         let l = filter_list(json!({"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"echo"},{"name":"delete"}]}}), &off);
@@ -809,11 +820,6 @@ mod tests {
         ].join("\n") + "\n";
 
         let out_buf: Arc<Mutex<Vec<u8>>> = Default::default();
-        struct SharedBuf(Arc<Mutex<Vec<u8>>>);
-        impl Write for SharedBuf {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> { self.0.lock().unwrap().extend_from_slice(buf); Ok(buf.len()) }
-            fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
-        }
         let headers = vec![("Authorization".into(), "Bearer secret-tok".into()), ("X-Mode".into(), "ro".into())];
         run_http_io(std::io::Cursor::new(input), SharedBuf(out_buf.clone()), "", "qrpedia", &format!("http://{addr}/mcp"), &headers, &["qr_delete".into()]);
         server.join().unwrap();
@@ -869,11 +875,6 @@ mod tests {
         ].join("\n") + "\n";
 
         let out_buf: Arc<Mutex<Vec<u8>>> = Default::default();
-        struct SharedBuf(Arc<Mutex<Vec<u8>>>);
-        impl Write for SharedBuf {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> { self.0.lock().unwrap().extend_from_slice(buf); Ok(buf.len()) }
-            fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
-        }
         let headers = vec![("Authorization".into(), "Bearer sse-tok".into())];
         let code = run_sse_io(std::io::Cursor::new(input), SharedBuf(out_buf.clone()), "", "legacy", &format!("http://{addr}/sse"), &headers, &["bad".into()]);
         assert_eq!(code, 0);

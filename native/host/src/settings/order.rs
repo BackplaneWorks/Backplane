@@ -125,8 +125,12 @@ async fn question(ag: &Arc<Agents>, thread: &str, a: &Value) -> (bool, Value) {
 pub fn review_state(fp: &str, rec: &Value) -> &'static str { let r = sv(rec, "fingerprint"); if r.is_empty() { "none" } else if r == fp { "current" } else { "stale" } }
 /// Order.review.lines: an issues list's strings, trimmed, blank ones left out, at most eight.
 fn review_lines(v: &Value) -> Vec<String> { v.as_array().into_iter().flatten().filter_map(Value::as_str).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).take(ISSUES_KEPT).collect() }
-/// Order.review.said: what check answers.
-pub fn review_said(fp: &str, rec: &Value) -> Value { json!({"state":review_state(fp, rec),"verdict":sv(rec, "verdict"),"summary":sv(rec, "summary"),"issues":review_lines(&rec["issues"]),"at":rec["at"].as_u64().unwrap_or(0)}) }
+/// Order.review.said: what check answers; `why` for a record of a hub that did not note the rules (it cannot tell whether they changed).
+pub fn review_said(fp: &str, rec: &Value) -> Value {
+    let mut said = json!({"state":review_state(fp, rec),"verdict":sv(rec, "verdict"),"summary":sv(rec, "summary"),"issues":review_lines(&rec["issues"]),"at":rec["at"].as_u64().unwrap_or(0)});
+    if said["state"] == "stale" && before_rules(sv(rec, "fingerprint")) { said["why"] = json!("recorded by an earlier Backplane, which did not note the design rules: review once more") }
+    said
+}
 /// Order.review.verdict: ok or issues, nothing else.
 fn verdict(v: &str) -> &'static str { if v.trim() == "ok" { "ok" } else { "issues" } }
 /// Order.review.rec.with: what record keeps.
@@ -136,15 +140,23 @@ fn review_write(cwd: &Path, rec: &Value) -> std::io::Result<()> {
     let d = cwd.join(".backplane"); std::fs::create_dir_all(&d)?; let f = d.join("review.json");
     std::fs::write(&f, format!("{rec}\n"))?; std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644))
 }
+const CHANGED_SINCE: &str = "The design was saved while it was reviewed, so this record is not of the design as it is now: run the review and record it again.";
 /// Od.review: checked or recorded in the thread's folder, off the hub's threads (a design can be large).
 async fn review(cwd: &str, a: &Value) -> (bool, Value) {
     if cwd.is_empty() { return fail("this thread has no folder") }
     let (cwd, a, now) = (std::path::PathBuf::from(cwd), a.clone(), now_s());
     let r = tokio::task::spawn_blocking(move || {
         let fp = fingerprint(&cwd);
-        if sv(&a, "action") != "record" { return (true, review_said(&fp, &review_read(&cwd))) }
-        let rec = review_rec(&fp, &a, now);
-        match review_write(&cwd, &rec) { Ok(()) => (true, json!({"recorded":true,"verdict":rec["verdict"]})), Err(_) => fail("the review could not be written") }
+        if sv(&a, "action") != "record" {
+            // by content alone: `rev` is made of file times, which a fresh checkout or a KiCad writing its window settings changes
+            return (true, review_said(&fp, &review_read(&cwd)))
+        }
+        // under the fingerprint of what the run looked at: a save since then leaves the record stale
+        let mut rec = review_rec(sv(&a, "fingerprint"), &a, now); let current = review_state(&fp, &rec) == "current";
+        rec["rev"] = a["rev"].clone(); // the files its DRC and ERC were of
+        // the BOM lines the parts service left open (said when the gate passes; whom that was said to stays while the design is the same)
+        if a["parts"].is_object() { rec["parts"] = a["parts"].clone(); let old = review_read(&cwd); if old["fingerprint"] == rec["fingerprint"] && old["told"].is_array() { rec["told"] = old["told"].clone() } }
+        match review_write(&cwd, &rec) { Ok(()) => { let mut out = json!({"recorded":true,"verdict":rec["verdict"]}); if !current { out["current"] = json!(false); out["note"] = json!(CHANGED_SINCE) } (true, out) }, Err(_) => fail("the review could not be written") }
     }).await;
     r.unwrap_or_else(|_| fail("the review could not be read"))
 }
@@ -153,9 +165,11 @@ async fn review(cwd: &str, a: &Value) -> (bool, Value) {
 /// it is now (run first, scope "order", when there is none): its must-changes lead the issues and make the verdict "issues" whatever the
 /// agent says; the agent's own issues follow (eight at most in all); `.backplane/review.md` is the run's findings with the agent's notes.
 pub fn merge_record(run: &Value, a: &Value) -> Value {
-    let mut issues = crate::review::must_lines(run, ISSUES_KEPT);
+    // a DRC or ERC that did not run leads: no order passes on a check nobody made
+    let not_run = review_lines(&run["not_run"]);
+    let mut issues = not_run.clone(); issues.extend(crate::review::must_lines(run, ISSUES_KEPT - not_run.len()));
     for x in review_lines(&a["issues"]) { if issues.len() >= ISSUES_KEPT { break } if !issues.contains(&x) { issues.push(x) } }
-    let verdict = if run["verdict"] == "issues" || verdict(sv(a, "verdict")) == "issues" { "issues" } else { "ok" };
+    let verdict = if !not_run.is_empty() || run["verdict"] == "issues" || verdict(sv(a, "verdict")) == "issues" { "issues" } else { "ok" };
     let c = &run["counts"]; let own = sv(a, "summary").trim();
     let mut summary = format!("{}{}{} must change, {} should, {} notes (design review)", own, if own.is_empty() { "" } else { "; " }, c["error"], c["warning"], c["info"]);
     // a review never reads as clean on a DRC that can miss a short: the warning (or what the second opinion ran) in the verdict's words
@@ -166,9 +180,11 @@ async fn record(ag: &Arc<Agents>, cwd: &str, a: &Value) -> (bool, Value) {
     if cwd.is_empty() { return fail("this thread has no folder") }
     let root = std::path::PathBuf::from(cwd);
     let r2 = root.clone();
-    let run = match tokio::task::spawn_blocking(move || crate::review::current(&r2)).await.ok().flatten() { Some(v) => v, None => match crate::review::run(&ag.hub, &root, "order").await { Ok(v) => v, Err(e) => return fail(&format!("the design review could not run: {e}")) } };
+    // one kept with parts unanswered asks for those again, and for nothing else
+    let kept = match tokio::task::spawn_blocking(move || crate::review::current(&r2)).await.ok().flatten() { Some(v) if v["parts"].is_object() => crate::review::parts_again(&ag.hub, &root, &v).await, v => v };
+    let run = match kept { Some(v) => v, None => match crate::review::run(&ag.hub, &root, "order").await { Ok(v) => v, Err(e) => return fail(&format!("the design review could not run: {e}")) } };
     let merged = merge_record(&run, a);
-    let (ok, mut out) = review(cwd, &json!({"action": "record", "verdict": merged["verdict"], "summary": merged["summary"], "issues": merged["issues"]})).await;
+    let (ok, mut out) = review(cwd, &json!({"action": "record", "fingerprint": run["fingerprint"], "rev": run["rev"], "parts": run["parts"], "verdict": merged["verdict"], "summary": merged["summary"], "issues": merged["issues"]})).await;
     if ok {
         let (r3, notes, run2) = (root.clone(), sv(a, "summary").to_string(), run.clone());
         let _ = tokio::task::spawn_blocking(move || std::fs::write(r3.join(".backplane/review.md"), crate::review::md(&run2, &notes))).await;
@@ -192,7 +208,10 @@ pub fn gate_md(said: &Value) -> String {
     format!("**The manufacturing review found what to fix before ordering:**\n\n{list}\nDetails: `.backplane/review.md`")
 }
 const GATE_REVIEW_Q: &str = "This design hasn't been checked for manufacturing since it changed. A review finds what a fab would refuse or charge more for.";
+const GATE_OLDER_Q: &str = "This design's last review was made by an earlier Backplane, which didn't note the design rules it checked against. Review it once more, so an order doesn't rest on rules that may have changed.";
 const GATE_FIX_Q: &str = "Fix these before ordering, or order as it is?";
+/// What the person is asked when there is no current review.
+fn gate_ask(said: &Value) -> &'static str { if said["why"].is_string() { GATE_OLDER_Q } else { GATE_REVIEW_Q } }
 /// Order.gate.said: what the agent hears (Backplane did the asking).
 pub fn gate_said(kind: u8) -> &'static str {
     match kind {
@@ -201,14 +220,27 @@ pub fn gate_said(kind: u8) -> &'static str {
         _ => "The current review found issues: Backplane posted them in this thread and asked the person \"Fix them first\" or \"Order anyway\". Don't repeat them. End your turn now; their answer comes as their next message.",
     }
 }
+/// The passed review's line about parts not checked, the first time this thread's gate passes on it: which threads were told is kept with the
+/// record, so a second look at the same design says nothing and a changed one is said anew.
+async fn parts_told(cwd: &str, thread: &str) -> Option<String> {
+    let (cwd, thread) = (std::path::PathBuf::from(cwd), thread.to_string());
+    tokio::task::spawn_blocking(move || {
+        let mut rec = review_read(&cwd); let line = crate::review::parts_line(&rec);
+        let mut told: Vec<Value> = rec["told"].as_array().cloned().unwrap_or_default();
+        if line.is_empty() || told.iter().any(|t| *t == json!(thread)) { return None }
+        told.push(json!(thread)); rec["told"] = json!(told); review_write(&cwd, &rec).ok()?; Some(line)
+    }).await.ok().flatten()
+}
 /// Od.gate.go then Hub.order.gate: the gate is the hub's: it tells the person where the review stands and asks, so an agent cannot skip it.
 async fn gate(ag: &Arc<Agents>, thread: &str, cwd: &str) -> (bool, Value) {
     let (ok, said) = review(cwd, &json!({"action":"check"})).await;
     if !ok { return (ok, said) }
     let kind = gate_kind(&said);
     match kind {
-        0 => {}
-        1 => open_ask(ag, thread, "order_ask", GATE_REVIEW_Q, "Review for manufacturing\nOrder without a review", vec![]).await,
+        0 => if let Some(line) = parts_told(cwd, thread).await {
+            ag.commit_events(vec![json!({"$":"ActivityLogged","thread":thread,"act":hub_id("a", now_s(), ag.seq_n()),"tone":"warn","kind":"order","summary":line,"at":now_s()})]).await
+        },
+        1 => open_ask(ag, thread, "order_ask", gate_ask(&said), "Review for manufacturing\nOrder without a review", vec![]).await,
         _ => { let now = now_s(); let post = json!({"$":"MessagePosted","thread":thread,"msg":format!("gate:{}", hub_id("q", now, ag.seq_n())),"role":"assistant","text":gate_md(&said),"at":now});
             open_ask(ag, thread, "order_ask", GATE_FIX_Q, "Fix them first\nOrder anyway", vec![post]).await }
     }
@@ -388,7 +420,7 @@ async fn quote(ag: &Arc<Agents>, thread: &str, cwd: &str, a: &Value) -> (bool, V
     let got = tokio::task::spawn_blocking(move || {
         sendable(&r2, &d2)?; fill_finish(&r2, &d2);
         let (m, ps, h) = sendable(&r2, &d2)?;
-        let fp = if design.is_dir() { let fp = fingerprint(&design); seed_fingerprint(&design, &fp); fp } else { String::new() };
+        let fp = if design.is_dir() { let fp = design_print(&design); seed_fingerprint(&design, &fp); fp } else { String::new() };
         Some((m, ps, h, fp))
     }).await.ok().flatten();
     let Some((m, files, manifest, fp)) = got else { return fail(&format!("no manifest.json with files to send in {dir} (paths must stay inside the folder, plain characters only, and the folder must hold plain files, no links)")) };
@@ -547,7 +579,7 @@ async fn go(ag: &Arc<Agents>, q: Asked) {
         q.fingerprint.clone()
     } else {
         let design = PathBuf::from(crate::files::kicad::canonical::design_root(&q.cwd.to_string_lossy()));
-        tokio::task::spawn_blocking(move || if design.is_dir() { let fp = fingerprint(&design); seed_fingerprint(&design, &fp); fp } else { String::new() }).await.unwrap_or_default()
+        tokio::task::spawn_blocking(move || if design.is_dir() { let fp = design_print(&design); seed_fingerprint(&design, &fp); fp } else { String::new() }).await.unwrap_or_default()
     };
     let r = Rec { id: id.into(), token: token.into(), thread: th, server: q.server.clone(), boards, fingerprint: fp };
     let _ = keep(&home, &r, "quoting"); poll(ag.clone(), r).await;
@@ -707,6 +739,43 @@ mod tests {
         assert_eq!(review_said("fp", &rec), json!({"state":"current","verdict":"ok","summary":"fine","issues":["a","b"],"at":9}));
         assert_eq!(review_said("x", &json!({"fingerprint":"old","verdict":"ok","summary":"s","at":3}))["issues"], json!([]), "a review kept by 0.14 has no issues key");
     }
+    const PRO: &str = r#"{"board":{"design_settings":{"rules":{"min_clearance":0.2,"min_track_width":0.15},"rule_severities":{"clearance":"error"},"drc_exclusions":["a|1","b|2"],"track_widths":[0.2]},"layer_presets":[],"viewports":[]},"net_settings":{"classes":[{"name":"Default","clearance":0.2,"pcb_color":"red"}],"net_colors":null,"netclass_assignments":{"meta":["Default"]}},"erc":{"rule_severities":{"pin_not_driven":"error"},"erc_exclusions":[]},"pcbnew":{"last_paths":{"step":""}},"text_variables":{"meta":"1"}}"#;
+    #[test] fn a_review_goes_stale_with_the_rules_it_was_checked_against() {
+        let d = tmp("rules"); let at = |f: &str| d.join(f);
+        put(at("a.kicad_pcb"), "(kicad_pcb)"); put(at("a.kicad_pro"), PRO); put(at("a.kicad_dru"), "(version 1)");
+        let (rec, quoted) = (review_rec(&fingerprint(&d), &json!({"verdict":"ok"}), 1), design_print(&d));
+        let state = || review_state(&fingerprint(&d), &rec);
+        assert_eq!(state(), "current");
+        // what decides DRC and ERC: stale
+        for (a, b, what) in [("\"min_clearance\":0.2", "\"min_clearance\":0.1", "a minimum"), ("\"clearance\":\"error\"", "\"clearance\":\"ignore\"", "a severity"), ("\"b|2\"", "\"b|2\",\"c|3\"", "an exclusion"),
+            ("\"clearance\":0.2,\"pcb", "\"clearance\":0.3,\"pcb", "a net class"), ("\"pin_not_driven\":\"error\"", "\"pin_not_driven\":\"ignore\"", "an ERC severity"), ("{\"meta\":[\"Default\"]}", "{\"meta\":[\"HV\"]}", "a net's class, whatever the net's name"), ("\"meta\":\"1\"", "\"meta\":\"2\"", "a text variable, whatever its name"),
+            ("\"min_track_width\":0.15", "\"min_track_width\":0.15,\"new_in_a_later_kicad\":1", "a rule not known here")] {
+            assert_eq!(PRO.matches(a).count(), 1, "{what}"); put(at("a.kicad_pro"), &PRO.replace(a, b)); assert_eq!(state(), "stale", "{what}");
+        }
+        // what KiCad keeps there for its windows, and the order it wrote things in: not
+        for (a, b, what) in [("\"viewports\":[]", "\"viewports\":[{\"name\":\"v\"}]", "a viewport"), ("\"step\":\"\"", "\"step\":\"out/a.step\"", "a last path"), ("\"track_widths\":[0.2]", "\"track_widths\":[0.2,0.5]", "a pick list"), ("\"red\"", "\"blue\"", "a colour"),
+            ("[\"a|1\",\"b|2\"]", "[\"b|2\",\"a|1\"]", "the exclusions' order"), ("\"min_clearance\":0.2,\"min_track_width\":0.15", "\"min_track_width\": 0.15, \"min_clearance\": 0.20", "the keys' order and how a number is written")] {
+            assert_eq!(PRO.matches(a).count(), 1, "{what}"); put(at("a.kicad_pro"), &PRO.replace(a, b)); assert_eq!(state(), "current", "{what}");
+        }
+        put(at("a.kicad_pro"), PRO); put(at("a.kicad_dru"), "(version 1)(rule x)"); assert_eq!(state(), "stale", "a custom rule"); put(at("a.kicad_dru"), "(version 1)");
+        put(at("mfg/1/a.kicad_dru"), "x"); put(at("mfg/1/gerbers.zip"), "x"); assert_eq!(state(), "current", "an order's own export does not end the review it asked for");
+        std::fs::remove_file(at("a.kicad_dru")).unwrap(); assert_eq!(state(), "stale", "the custom rules taken away");
+        assert_eq!(design_print(&d), quoted, "a quote is for what is made: rules do not make it old");
+        put(at("a.kicad_pro"), "not json"); let a = fingerprint(&d); put(at("a.kicad_pro"), "not json."); assert_ne!(a, fingerprint(&d), "unreadable counts whole");
+    }
+    #[test] fn a_quote_kept_by_an_older_hub_still_holds() {
+        let d = tmp("quoted"); put(d.join("a.kicad_pcb"), "(kicad_pcb)"); put(d.join("sub/b.kicad_sch"), "(kicad_sch)"); put(d.join("a.kicad_pro"), PRO);
+        use sha2::Digest; let old = hex::encode(sha2::Sha256::digest(b"./a.kicad_pcb\n(kicad_pcb)./sub/b.kicad_sch\n(kicad_sch)"))[..32].to_string();
+        assert_eq!(design_print(&d), old); assert_eq!(cached_fingerprint(&d), old);
+    }
+    #[test] fn a_review_of_an_older_hub_is_asked_for_again_and_says_why() {
+        let d = tmp("older"); put(d.join("a.kicad_pcb"), "(kicad_pcb)");
+        let older = review_said(&fingerprint(&d), &json!({"fingerprint":design_print(&d),"verdict":"ok","summary":"s","at":3}));
+        assert_eq!((gate_kind(&older), gate_ask(&older)), (1, GATE_OLDER_Q), "{older}");
+        let rec = review_rec(&fingerprint(&d), &json!({"verdict":"ok"}), 3); assert_eq!(gate_kind(&review_said(&fingerprint(&d), &rec)), 0);
+        put(d.join("a.kicad_pcb"), "(kicad_pcb 2)"); let changed = review_said(&fingerprint(&d), &rec); assert_eq!((gate_kind(&changed), gate_ask(&changed)), (1, GATE_REVIEW_Q));
+        assert_eq!(gate_ask(&review_said("2:x", &Value::Null)), GATE_REVIEW_Q, "never reviewed");
+    }
     fn ready(pilot: bool) -> Value { json!({"id":"q_1","status":"ready","pilot":pilot,"quote":{"total":112.4,"lead_days":9,"pay_label":"Buy now · $112.40","markdown":"| a | b |","problems":[],"warnings":["w"],"shipping":{"ddp":true}}}) }
     #[test] fn a_quote_says_what_it_covers_and_its_link_never_holds_the_token() {
         let q = ready(false); assert!(payable(&q) && !pending(&q)); assert_eq!(state(&q), "ready");
@@ -772,12 +841,12 @@ mod tests {
         let d = tmp("stale-cache");
         put(d.join("board.kicad_pcb"), "(kicad_pcb v1)");
         let fp1 = cached_fingerprint_with(&d, Duration::ZERO);
-        assert_eq!(fp1, fingerprint(&d));
+        assert_eq!(fp1, design_print(&d));
         assert_eq!(cached_fingerprint_with(&d, Duration::from_secs(60)), fp1);
         put(d.join("board.kicad_pcb"), "(kicad_pcb v2)");
         let fp2 = cached_fingerprint_with(&d, Duration::ZERO);
         assert_ne!(fp2, fp1);
-        assert_eq!(fp2, fingerprint(&d));
+        assert_eq!(fp2, design_print(&d));
         assert_eq!(cached_fingerprint(&d.join("does-not-exist")), "");
     }
     #[test] fn the_real_link_is_only_in_what_is_drawn() {

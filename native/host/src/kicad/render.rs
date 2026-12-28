@@ -148,14 +148,7 @@ fn views(ts: &[glb::Tri3], model: &str, say: &mut Vec<String>) -> bool {
 fn one(model: &str, cwd: &str, cache: &str, tools: &[Mesher], say: &mut Vec<String>) -> bool {
     let path = if crate::plat::fs::is_abs(model) { model.to_string() } else { format!("{cwd}/{model}") };
     let mut failed = |why: String| { say.push(format!("backplane --render: {why}")); false };
-    let _ = std::fs::create_dir_all(cache);
-    let file = match model_glb(&path, cache, tools) { Ok(f) => f, Err(why) => {
-        let why = if why.is_empty() { String::new() } else { format!(": {}", why.chars().take(600).collect::<String>()) };
-        return failed(format!("could not mesh {path} (a STEP or GLB file; a large STEP needs FreeCAD installed){why}. Nothing was drawn.")) } };
-    if std::fs::metadata(&file).map_or(0, |m| m.len()) > MOST_FILE { return failed(format!("{path} is too big to draw here. Nothing was drawn.")) }
-    let Ok(mut ts) = glb::tris(&std::fs::read(&file).unwrap_or_default()) else { return failed(format!("{path} has too many triangles to draw here. Nothing was drawn.")) };
-    if is_step(&path) { solid::upright(&mut ts) }
-    if ts.is_empty() { return failed(format!("no renderable triangles in {path}. Nothing was drawn.")) }
+    let ts = match load_tris(&path, cache, tools) { Ok(ts) => ts, Err(why) => return failed(format!("{why}. Nothing was drawn.")) };
     if let Err(e) = std::fs::create_dir_all(parent(&path_of(&path, "iso"))) { return failed(format!("could not create render directory for {path}: {e}")) }
     views(&ts, &path, say)
 }

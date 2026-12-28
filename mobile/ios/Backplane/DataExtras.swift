@@ -385,7 +385,7 @@ struct DataRoomView: View {
     @State private var deleting: DPost?   // Delete post (feature `delete`), pressed: its confirm is up
     var body: some View {
         VStack(spacing: 0) {
-            ScrollView {
+            ChatFeed(items: posts, tag: "room") {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     ForEach(posts) { p in
                         Group {
@@ -418,9 +418,9 @@ struct DataRoomView: View {
                         .accessibilityElement(children: .contain).accessibilityIdentifier("data.room.post")
                     }
                 }.padding()
-            }
+            }.id(room.id)
             DLine()
-            RoomComposer(hint: Tr.ios_room_post_to(room: room.name), tag: "room") { text, images in
+            RoomComposer(client: client, room: room.id, hint: Tr.ios_room_post_to(room: room.name), tag: "room") { text, images in
                 try await client.roomPost(room.id, text, images: images)
                 posts = await client.roomPosts(room.id)
             }.id(room.id)
@@ -441,7 +441,6 @@ struct DataRoomView: View {
     }
 }
 
-/// The SF Symbol drawn for a project's icon name (the hub's list, present/badge.rs); anything else is the folder.
 
 /// A project's badge: the hub's tints and icons (`badge.list`); a press is `project.act color|icon|pick`.
 struct DataBadgeSheet: View {

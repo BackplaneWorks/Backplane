@@ -36,7 +36,8 @@ while IFS= read -r line; do
       fi
       p=null; [ -s "$S/path" ] && p="\\\"$(cat "$S/path")\\\""
       d=false; [ -f "$S/dirty" ] && d=true
-      ok "$id" "{\\\"path\\\":$p,\\\"dirty\\\":$d,\\\"timeline\\\":[{\\\"id\\\":1,\\\"name\\\":\\\"Base\\\"}],\\\"params\\\":[]}";;
+      u=0; [ -f "$S/undo" ] && u=2
+      ok "$id" "{\\\"undo\\\":$u,\\\"path\\\":$p,\\\"dirty\\\":$d,\\\"timeline\\\":[{\\\"id\\\":1,\\\"name\\\":\\\"Base\\\"}],\\\"params\\\":[]}";;
     measure) if [ -f "$S/die_once" ]; then rm "$S/die_once"; echo "kernel panic" >&2; exit 3; fi
       ok "$id" "{\\\"bodies\\\":[{\\\"name\\\":\\\"Body1\\\",\\\"closed\\\":true,\\\"bbox\\\":{\\\"min\\\":[0,0,0],\\\"max\\\":[4,2,1]},\\\"volume_mm3\\\":8}],\\\"body_count\\\":1,\\\"total\\\":{\\\"volume_mm3\\\":8}}";;
     open) printf '%s' "$path" > "$S/path"; case "$path" in *.step) : > "$S/path";; esac; rm -f "$S/dirty" "$S/untouched_import" "$S/edited_import"; ok "$id" "{}";;
@@ -50,20 +51,22 @@ while IFS= read -r line; do
         *) : > "$S/dirty"; ok "$id" "{}";; esac;;
     screenshot) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"image","data":"AAAA","mimeType":"image/png"},{"type":"text","text":"{}"}]}}\n' "$id";;
     cancel) ok "$id" "cancelled";;
+    running) if [ -f "$S/works" ]; then ok "$id" "{\\\"running\\\":[{\\\"id\\\":1}]}"; else ok "$id" "{\\\"running\\\":[]}"; fi;;
+    undo) bad "$id" "nothing to undo";;
     *) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"unknown tool"}}\n' "$id";;
   esac
 done
+echo ended >> "$S/log"
+[ -f "$S/stay" ] && exec sleep 600
 "#;
 
 struct Rig { _tmp: crate::plat::tmp::TempDir, root: PathBuf, state: PathBuf, seam: Seam, pane: Arc<AtomicBool>, s: Session }
 fn rig() -> Rig {
-    use std::os::unix::fs::PermissionsExt;
     let tmp = crate::plat::tmp::dir("solidcad");
     let (root, state, dir) = (tmp.path().join("proj"), tmp.path().join("state"), tmp.path().join("home"));
     for d in [&root, &state] { std::fs::create_dir_all(d).unwrap() }
     let prog = tmp.path().join("solidcraft-cli");
-    std::fs::write(&prog, SERVER.replace("__STATE__", &state.to_string_lossy())).unwrap();
-    std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::plat::tmp::exe(&prog, SERVER.replace("__STATE__", &state.to_string_lossy()));
     let pane = Arc::new(AtomicBool::new(false)); let p2 = pane.clone();
     let seam = Seam { cli: Box::new(move || Some(prog.clone())), control: Box::new(move |_| p2.load(Ordering::SeqCst).then(|| (27878, "tok".to_string()))) };
     let s = Session::new(root.clone(), dir);
@@ -407,3 +410,70 @@ async fn untouched_step_import_allows_bridged_open_and_edited_import_blocks_it()
     srv.abort();
 }
 
+
+/// `close_idle` as the watcher calls it, with nothing left of the wait; `turn`: a turn that used the program still runs.
+async fn idle(s: &Session, turn: bool) -> session::Idle { s.close_idle(Duration::ZERO, |_| async move { turn }).await }
+
+#[test]
+fn an_unused_program_is_closed_only_when_a_time_is_set() {
+    for never in [None, Some("0"), Some(""), Some("x"), Some("-5")] { assert_eq!(session::idle_from(never), None, "{never:?}") }
+    assert_eq!(session::idle_from(Some("8")), Some(Duration::from_secs(8)));
+}
+
+#[tokio::test]
+async fn an_unused_program_ends_and_the_next_call_goes_on_with_the_same_design() {
+    let r = rig(); let f = r.opened().await; let (ok, _) = r.call("execute", json!({"command":"solid.box"})).await; assert!(ok);
+    std::fs::write(r.state.join("undo"), "").unwrap();
+    assert_eq!(idle(&r.s, false).await, session::Idle::Closed);
+    assert!(r.log().ends_with("ended\n"), "it ended by itself: {}", r.log()); assert_eq!(r.s.status(&r.seam).await["running"], false); assert_eq!(r.s.status(&r.seam).await["design"], f);
+    std::fs::remove_file(r.state.join("undo")).unwrap();
+    // the next call opens the same file and says nothing of it
+    let (ok, v) = r.call("execute", json!({"command":"solid.box"})).await; assert!(ok, "{v}");
+    let b = bp(&v); assert_eq!(b["saved"], f); assert!(b.get("notes").is_none(), "{b}");
+    assert_eq!(r.log().matches("start ").count(), 2); assert_eq!(r.log().matches(&format!("call open  {f}")).count(), 2);
+    // what it cannot give back, it explains
+    let (ok, v) = r.call("undo", json!({})).await; let why = bp(&v)["why"].as_str().unwrap_or("").to_string();
+    assert!(!ok && why.contains("without use") && why.contains("solidcraft_checkpoint"), "{v}");
+    // a design opened afresh has a history of its own
+    let _ = r.opened().await; let (_, v) = r.call("undo", json!({})).await; assert!(!v.to_string().contains("without use"), "{v}");
+}
+
+#[tokio::test]
+async fn a_program_in_use_or_with_something_to_lose_is_not_ended() {
+    let r = rig(); let wait = |i| assert!(matches!(i, session::Idle::Wait(_)), "{i:?}");
+    // never saved
+    r.call("new_design", json!({})).await; r.call("execute", json!({"command":"solid.box"})).await; wait(idle(&r.s, false).await);
+    let f = r.opened().await; let s = Arc::new(r.s); let state = &r.state;
+    wait(idle(&s, true).await);
+    { let _using = s.using("t1"); wait(idle(&s, false).await); }
+    wait(s.close_idle(Duration::from_secs(600), |_| async { if true { panic!("asked too early") } true }).await);
+    s.close_idle(Duration::ZERO, |t| async move { assert_eq!(t, ["t1"]); true }).await;
+    for flag in ["dirty", "works", "inspect_fail"] { std::fs::write(state.join(flag), "").unwrap(); wait(idle(&s, false).await); std::fs::remove_file(state.join(flag)).unwrap(); }
+    // the file is not the one the program knows: its state may be the only copy
+    std::fs::write(&f, "someone else's").unwrap(); wait(idle(&s, false).await);
+    std::fs::remove_file(&f).unwrap(); wait(idle(&s, false).await);
+    std::fs::write(&f, "v0").unwrap(); assert_eq!(idle(&s, false).await, session::Idle::Closed);
+    assert_eq!(idle(&s, false).await, session::Idle::Nothing);
+}
+
+#[tokio::test]
+async fn a_file_that_changed_or_went_while_the_program_was_closed_is_named() {
+    let r = rig(); let f = r.opened().await; r.call("execute", json!({"command":"solid.box"})).await;
+    assert_eq!(idle(&r.s, false).await, session::Idle::Closed); std::fs::write(&f, "someone else's").unwrap();
+    let (ok, v) = r.call("execute", json!({"command":"solid.box"})).await;
+    assert!(ok && bp(&v)["notes"].to_string().contains("changed by someone else"), "{v}");
+    assert_eq!(idle(&r.s, false).await, session::Idle::Closed); std::fs::remove_file(&f).unwrap(); let before = r.log();
+    for (ok, v) in [r.call("execute", json!({"command":"solid.box"})).await, r.s.summary(&r.seam).await, r.s.look(&r.seam, &json!({})).await] {
+        assert!(!ok && v["error"].as_str().unwrap().contains("no longer there"), "{v}");
+    }
+    assert_eq!(r.log(), before, "nothing acted on an empty design");
+    let (ok, v) = r.s.checkpoint(&r.seam, &json!({"action":"restore"}), &|_| Box::pin(async { Ok(()) })).await; assert!(ok && Path::new(&f).is_file(), "{v}");
+    let (ok, v) = r.call("execute", json!({"command":"solid.box"})).await; assert!(ok && bp(&v)["saved"] == f, "{v}");
+}
+
+#[tokio::test]
+async fn a_program_that_does_not_end_by_itself_is_killed() {
+    let r = rig(); std::fs::write(r.state.join("stay"), "").unwrap();
+    let c = client::Client::start(&client::Spawn { program: (r.seam.cli)().unwrap(), mode: client::Mode::Headless, allow: vec![], env: vec![] }, Duration::from_secs(10)).await.unwrap();
+    let t = Instant::now(); c.close(Duration::from_millis(300)).await; assert!(t.elapsed() < Duration::from_secs(5)); assert!(!c.alive() && r.log().ends_with("ended\n"));
+}

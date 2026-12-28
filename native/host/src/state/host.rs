@@ -51,7 +51,7 @@ fn state_path(store: &crate::store::Store) -> std::path::PathBuf { crate::ckpt::
 /// The saved fold (ckpt/state.json) and the number of log lines it covers, without rebuilding `PebbleIndex`.
 fn load_state_raw(store: &crate::store::Store) -> Option<(crate::state::State, usize)> {
     #[derive(serde::Deserialize)] struct Snap { v: u64, #[serde(default)] stamp: u64, lines: usize, fp: u64, st: crate::state::State }
-    let snap: Snap = serde_json::from_slice(&std::fs::read(state_path(store)).ok()?).ok()?;
+    let snap: Snap = serde_json::from_slice(&crate::ckpt::read_summed(&state_path(store))?).ok()?;
     if snap.v != crate::ckpt::VERSION || snap.stamp != crate::ckpt::stamps::STATE || snap.lines > store.len() || snap.fp != crate::ckpt::fingerprint(store, snap.lines) { return None }
     Some((snap.st, snap.lines))
 }
@@ -63,7 +63,7 @@ fn load_state(store: &crate::store::Store) -> Option<(crate::state::State, usize
 }
 fn save_state(store: &crate::store::Store, st: &crate::state::State, lines: usize) {
     #[derive(serde::Serialize)] struct Snap<'a> { v: u64, stamp: u64, lines: usize, fp: u64, st: &'a crate::state::State }
-    let r = serde_json::to_vec(&Snap { v: crate::ckpt::VERSION, stamp: crate::ckpt::stamps::STATE, lines, fp: crate::ckpt::fingerprint(store, lines), st }).map_err(std::io::Error::from).and_then(|b| crate::ckpt::write_atomic(&state_path(store), &[&b]));
+    let r = serde_json::to_vec(&Snap { v: crate::ckpt::VERSION, stamp: crate::ckpt::stamps::STATE, lines, fp: crate::ckpt::fingerprint(store, lines), st }).map_err(std::io::Error::from).and_then(|b| crate::ckpt::write_summed(&state_path(store), &b));
     if let Err(e) = r { eprintln!("checkpoint: state not saved: {e}") }
 }
 /// Fold the log lines [from, len) into `core`, `len` read first.
@@ -155,7 +155,7 @@ fn read_log(hub: &Hub) -> (Core, u64) {
         }
         let run_cutoff = now_s - 86_400;
         let cold_runs: std::collections::HashSet<String> = core.st.threads.iter()
-            .filter(|(id, t)| (id.starts_with("run-") || id.starts_with("mailcoord-")) && t.turn != crate::state::Turn::Running && t.activity < run_cutoff)
+            .filter(|(id, t)| crate::state::is_mail_run_id(id) && t.turn != crate::state::Turn::Running && t.activity < run_cutoff)
             .map(|(id, _)| id.clone())
             .collect();
         core.st.trim_cold_run_settings(&cold_runs);
@@ -178,6 +178,7 @@ impl Policies {
     /// The star offer every client shows while it is out and undecided (`star::offer`), null otherwise
     pub fn star_offer(&self) -> Value { self.policy.star_offer(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)) }
     /// Borrow the existing lean fold; no state clone or second log projection. None during boot/resync.
+    #[track_caller]
     pub fn with_state<R>(&self, f: impl FnOnce(&crate::state::State) -> R) -> Option<R> { self.policy.with_state(f) }
     /// Lock-free revision counter for `view.enrich` caching (0 while booting).
     pub fn enrich_rev(&self) -> u64 { self.policy.enrich_rev() }
@@ -261,8 +262,6 @@ impl RpcHandler for StarRpc {
 }
 
 static POLICIES: OnceLock<Arc<Policies>> = OnceLock::new();
-/// The 0.14 import (`Hub::import_lines`) writes history no transform sees. `refold_begin` before its first line holds the policies' batches;
-/// `refold_end` after its last folds the whole log again, as a start does. True from begin when this call owns the fold.
 static FOLDS: std::sync::Mutex<Vec<(std::path::PathBuf, std::sync::Weak<Policy>)>> = std::sync::Mutex::new(Vec::new());
 pub(crate) fn policy_of(hub: &Hub) -> Option<Arc<Policy>> { FOLDS.lock().unwrap().iter().find(|(h, _)| h == &hub.cfg.home).and_then(|(_, w)| w.upgrade()) }
 /// This hub's own policy if registered, falling back to the process-wide `policies()`.
@@ -271,10 +270,9 @@ pub(crate) fn policy_for(hub: &Hub) -> Option<Arc<Policy>> { policy_of(hub).or_e
 pub fn fold_quiet(hub: &Hub, first_seq: u64, events: Vec<serde_json::Value>) -> u64 { policy_of(hub).map_or(0, |p| p.fold_quiet(first_seq, events)) }
 /// Whether the policies' start fold is over (an import that begins by itself waits for it).
 /// Borrow this hub's lean fold (None before its policies started or during boot): what a hub-side reply reads of the state the views have, such as the day's token totals.
+#[track_caller]
 pub fn with_state_of<R>(hub: &Hub, f: impl FnOnce(&crate::state::State) -> R) -> Option<R> { policy_of(hub)?.with_state(f) }
 pub fn booted(hub: &Hub) -> bool { policy_of(hub).map_or(true, |p| p.with_state(|_| ()).is_some()) }
-pub fn refold_begin(hub: &Hub) -> bool { policy_of(hub).map_or(false, |p| p.begin_refold()) }
-pub fn refold_end(hub: &Arc<Hub>, owned: bool) { if !owned { return } if let Some(p) = policy_of(hub) { tokio::spawn(boot_task(p, hub.clone(), crate::guard::Folding::begin())); } }
 /// The policies, once `start` has run: for actors that cannot be handed them (agents: `Policies::line` per provider line, `read` on a view open)
 pub fn policies() -> Option<Arc<Policies>> { POLICIES.get().cloned() }
 

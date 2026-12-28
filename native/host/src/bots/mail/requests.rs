@@ -1,18 +1,12 @@
 //! The mail requests a client makes: mail.list, mail.read,
 //! mail.find, mail.mark, mail.tag, mail.send. They are the person's: always on, whatever `mail.on` says. Bodies are read from the journal (store.rs) only here.
-//! Not ported (PARITY): mail.read of a room's conversation (RoomHistory), owner.mail (the owner's exchange with other machines).
 use super::{file::subject, store, Body, Conv, Hdr, Origin};
-use crate::{api::{Caller, Fut, RpcHandler}, hub::Hub};
-use crate::bots::{rpc::{now_s, Bots}, world::World};
+use crate::{api::{Caller, Fut, RpcHandler}, hub::Hub, state::fam::json::gnat as gn};
+use crate::bots::{far::gs, rpc::{err, now_s, ok, Bots}, world::World};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-fn err(id: &Value, m: &str) -> Value { json!({"t":"reply","id":id,"ok":false,"error":m}) }
-fn ok(id: &Value) -> Value { json!({"t":"reply","id":id,"ok":true}) }
 fn data(id: &Value, v: Value) -> Value { json!({"t":"reply","id":id,"ok":true,"result":v}) }
-fn gs<'a>(p: &'a Value, k: &str) -> &'a str { p.get(k).and_then(Value::as_str).unwrap_or("") }
-/// J.Json.get_nat: a number, else the default
-fn gn(p: &Value, k: &str, d: u64) -> u64 { match p.get(k) { Some(Value::Number(n)) => n.as_u64().unwrap_or(d), Some(Value::String(s)) if !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()) => s.parse().unwrap_or(d), _ => d } }
 /// Mail.limit
 fn limit(n: u64) -> usize { n.min(200) as usize }
 
@@ -23,12 +17,19 @@ fn row(w: &World, bot: &str, c: &Conv) -> Value {
     json!({"id":c.id,"subject":c.subject,"kind":c.kind,"parts":c.parts,"project":c.project,"tags":tags,"last":c.last,"n":c.n,"status":mark.status,"unread":mark.status == "unread","head":last.head,"from":last.from})
 }
 /// the conversations of a scope (Box.order_of), newest first, equal times by id
-fn scope(w: &World, bot: &str) -> Vec<Conv> {
+fn scope<'a>(w: &'a World, bot: &str) -> Vec<&'a Conv> {
     let key = if bot.starts_with("thread:") { bot.to_string() } else { format!("bot:{bot}") };
-    let mut v: Vec<Conv> = w.mail.convs.values().filter(|c| bot == "*" || c.parts.contains(&key)).cloned().collect();
+    let mut v: Vec<&'a Conv> = w.mail.convs.values().filter(|c| bot == "*" || c.parts.contains(&key)).collect();
     v.sort_by(|a, b| b.last.cmp(&a.last).then_with(|| a.id.cmp(&b.id))); v
 }
-fn has(s: &str, q: &str) -> bool { s.to_lowercase().contains(q) }
+fn has(s: &str, q_lower: &str) -> bool {
+    if q_lower.is_empty() { return true }
+    if s.is_ascii() && q_lower.is_ascii() {
+        let qb = q_lower.as_bytes();
+        return s.as_bytes().windows(qb.len()).any(|w| w.eq_ignore_ascii_case(qb));
+    }
+    s.to_lowercase().contains(q_lower)
+}
 /// Box.search over short header metadata
 fn search(w: &World, bot: &str, c: &Conv, q: &str) -> bool {
     q.is_empty() || has(&c.subject, q) || c.parts.iter().any(|p| has(p, q)) || c.tags.iter().any(|t| has(t, q)) || w.mail.mark_of(bot, &c.id).tags.iter().any(|t| has(t, q)) || has(&w.mail.newest(&c.id).head, q)
@@ -38,14 +39,18 @@ pub fn list(w: &World, p: &Value) -> Value {
     let bot = p.get("bot").and_then(Value::as_str).unwrap_or("*"); let (status, project) = (gs(p, "status"), gs(p, "project"));
     let all = scope(w, bot);
     let plain = status.is_empty() && project.is_empty();
-    let hits: Vec<Conv> = all.into_iter().filter(|c| plain || ((status.is_empty() || w.mail.mark_of(bot, &c.id).status == status) && (project.is_empty() || c.project == project))).collect();
+    let hits: Vec<&Conv> = if plain {
+        all
+    } else {
+        all.into_iter().filter(|c| (status.is_empty() || w.mail.mark_of(bot, &c.id).status == status) && (project.is_empty() || c.project == project)).collect()
+    };
     let total = hits.len();
     let page: Vec<Value> = hits.iter().skip(gn(p, "skip", 0) as usize).take(limit(gn(p, "n", 50))).map(|c| row(w, bot, c)).collect();
     json!({"convs":page,"total":total})
 }
 pub fn find(w: &World, p: &Value) -> Value {
     let bot = p.get("bot").and_then(Value::as_str).unwrap_or("*"); let q = gs(p, "q").to_lowercase();
-    let cs: Vec<Value> = scope(w, bot).iter().filter(|c| search(w, bot, c, &q)).take(limit(gn(p, "n", 50))).map(|c| row(w, bot, c)).collect();
+    let cs: Vec<Value> = scope(w, bot).into_iter().filter(|c| search(w, bot, c, &q)).take(limit(gn(p, "n", 50))).map(|c| row(w, bot, c)).collect();
     json!({"total":cs.len(),"convs":cs})
 }
 fn body_row(b: &Body) -> Value { let m = &b.mail; json!({"id":m.id,"from":m.from,"to":m.to,"kind":m.kind,"want":m.want,"at":m.at,"text":b.text}) }

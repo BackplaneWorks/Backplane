@@ -52,14 +52,21 @@ fn button(v: &Value) -> Option<Button> {
 pub fn parse(asks: &Value) -> Vec<Ask> {
     asks.as_array().into_iter().flatten().filter_map(|a| {
         let id = a["id"].as_str()?.to_string();
+        let multi = a["multi"].as_bool().unwrap_or(false);
+        let inline_input = a["inlineInput"].as_bool().unwrap_or(false);
+        let pre = string(a, "pre");
+        let mut buttons: Vec<_> = a["buttons"].as_array().into_iter().flatten().filter_map(button).collect();
+        // The inline Submit sends both ticks and text. A second, choices-only
+        // Submit would silently discard whatever was typed in the field.
+        if multi && inline_input && pre == format!("{id}|submit:") {
+            buttons.retain(|b| Some(b.value.as_str()) != pre.strip_suffix(':'));
+        }
         Some(Ask {
             id, kind: string(a, "kind"), head: string(a, "head"), detail: string(a, "detail"),
             blocks: a["blocks"].as_array().cloned().unwrap_or_default(),
-            buttons: a["buttons"].as_array().into_iter().flatten().filter_map(button).collect(),
+            buttons,
             needs: a["needs"].as_bool().unwrap_or(false), typed: a["typed"].as_bool().unwrap_or(false),
-            multi: a["multi"].as_bool().unwrap_or(false),
-            inline_input: a["inlineInput"].as_bool().unwrap_or(false),
-            pre: string(a, "pre"), placeholder: string(a, "placeholder"),
+            multi, inline_input, pre, placeholder: string(a, "placeholder"),
             go: string(a, "go"),
             skip: button(&a["skip"]),
             revise: a["revise"] == true,
@@ -73,10 +80,11 @@ pub fn parse(asks: &Value) -> Vec<Ask> {
 /// What pressing a button sends.
 pub fn answer(value: &str) -> Command { Command::Action("answer".into(), value.to_string()) }
 
-/// What the typed box sends: the ask's `pre` or `revise_pre` and the trimmed text, nothing for empty text.
+/// A multi-select may have only ticks. The hub checks its latest selection
+/// before closing, even if Submit was clicked before the last toggle redrew.
 pub fn typed_answer(ask: &Ask, text: &str) -> Option<Command> {
     let t = text.trim();
-    if t.is_empty() { return None }
+    if t.is_empty() && !(ask.multi && ask.inline_input) { return None }
     let prefix = if !ask.pre.is_empty() { &ask.pre } else { &ask.revise_pre };
     if prefix.is_empty() { None } else { Some(answer(&format!("{prefix}{t}"))) }
 }
@@ -464,10 +472,11 @@ fn card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<Entit
     let chips = chips.children(chip_els);
     if let (true, Some(input)) = ((ask.needs || ask.inline_input) && !ask.pre.is_empty(), input) {
         let id = ask.id.clone();
+        let primary = ask.typed || ask.buttons.is_empty() || ask.multi && ask.buttons.iter().any(|b| b.selected);
         let boxed = div().flex().gap_2().items_center()
             .child(with_rect(div(), || format!("ask:{i}:box")).flex_1().min_w_0().px_2().py_1().border_1().border_color(c("line")).bg(c("view")).child(input))
             .child(with_rect(crate::ui::compact_action().id(SharedString::from(format!("ask-{i}-go"))), || format!("ask:{i}:go")).min_w_0().px_3().py_1().cursor_pointer().text_size(crate::scale::tpx(12.))
-                .bg(if ask.typed || ask.buttons.is_empty() { c("accent") } else { c("raise") }).text_color(if ask.typed || ask.buttons.is_empty() { c("on-accent") } else { c("text") }).child(trs(&ask.go))
+                .bg(if primary { c("accent") } else { c("raise") }).text_color(if primary { c("on-accent") } else { c("text") }).child(trs(&ask.go))
                 .on_click(cx.listener(move |this, _, _, cx| submit(this, &id, cx))));
         col = if ask.typed { col.child(boxed).child(chips) } else if ask.buttons.is_empty() { col.child(boxed) } else { col.child(chips).child(boxed) };
     } else {
@@ -778,7 +787,8 @@ mod tests {
         let a = parse(&serde_json::from_str(r#"[{"id":"q1","kind":"input","head":"The agent asks · Interfaces","detail":"Pick interfaces","blocks":[],"multi":true,"inlineInput":true,"pre":"q1|submit:","placeholder":"Or type another answer","go":"Submit","skip":{"label":"Dismiss","value":"q1|","primary":false},"buttons":[{"label":"USB-C","description":"Power + data","value":"q1|toggle:0","primary":false,"selected":true},{"label":"SWD","description":"Debug header","value":"q1|toggle:1","primary":false,"selected":false},{"label":"Submit","value":"q1|submit","primary":true}]}]"#).unwrap());
         assert_eq!(a.len(), 1);
         assert!(a[0].multi && a[0].inline_input);
-        assert_eq!(a[0].buttons.len(), 3);
+        assert_eq!(a[0].buttons.len(), 2, "only the inline Submit should be shown");
+        assert!(matches!(typed_answer(&a[0], " "), Some(Command::Action(_, v)) if v == "q1|submit:"));
         assert_eq!(a[0].buttons[0].description, "Power + data");
         assert!(a[0].buttons[0].selected && !a[0].buttons[1].selected);
         match typed_answer(&a[0], " CAN ").unwrap() {

@@ -7,6 +7,7 @@ use super::json::gnat;
 use super::summary;
 use super::turnend;
 use super::watchdog;
+use crate::lockorder::{held, Lock};
 use crate::state::State;
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,6 +29,8 @@ pub fn gate_presence(k: &str) -> bool { GATE_PRESENCE.iter().any(|p| k.starts_wi
 // same way, key only, for Input.prune (the minute tick removes those of threads at rest); a thread's riding mail (ride.) is never kept.
 pub fn lean_keeps(k: &str) -> bool {
     if GATE_EXACT.contains(&k) || gate_presence(k) { return true }
+    // The desktop question card reads the selected indices until the ask closes.
+    if k.starts_with("ask.sel.") { return true }
     // the to-do panel reads the thread's list and whether it shows (small); the merge base (`todos.base.`) stays out
     if k.starts_with("todos.") && !k.starts_with("todos.base.") { return true }
     // The GPUI recent root and existing sidebar read only bounded navigation settings.
@@ -42,11 +45,19 @@ pub fn lean_keeps(k: &str) -> bool {
     // the Context panel's readings (present/tokstats.rs): one short string a thread, and the epoch that names the thread totals' key; a provider's day (`.dv.`, Settings › Accounts)
     if ["tok.epoch", "tok.recount"].contains(&k) || ["turn.last.", "turn.speed.", "turn.models.", "turn.live.", "turn.tier."].iter().any(|p| k.starts_with(p)) || (k.starts_with("tok.") && [".t.", ".td.", ".tr.", ".tm.", ".bl.", ".bm.", ".dv."].iter().any(|p| k.starts_with(&format!("tok{p}")) || k.contains(p))) { return true }
     // the Settings pages' values (present/settings.rs): short strings, one per control
-    if ["web.enabled", "settle.idle.minutes", "settle.personal.minutes", "settle.done", "restart.continue", "thread.env", "agent.provider", "agent.model", "models.favorites", "telemetry.share", "telemetry.usage.asked", "telemetry.asked", "telemetry.usage.generation", "telemetry.choice.revision", "telemetry.reset", "telemetry.notice", "onboard.usage", "update.channel", "update.silent.app", "update.silent.providers", "update.silent.peers", "text.provider", "text.model", "kicad.path", "freecad.path", "kicad.ipc", "labs.kicad_code", "eda.backend", "tscircuit.path", "viewer.board3d", "viewer.mech", "plan.routing", "fallback.chain", "fallback.on", "fallback.add.provider", "fallback.add.model", "recall.bots", "browser.start"].contains(&k) || ["push.webhook.", "notify.", "tz.rule.", "eda.project."].iter().any(|p| k.starts_with(p)) { return true }
+    if ["web.enabled", "settle.idle.minutes", "settle.personal.minutes", "settle.done", "restart.continue", "thread.env", "agent.provider", "agent.model", "models.favorites", "telemetry.share", "telemetry.usage.asked", "telemetry.asked", "telemetry.usage.generation", "telemetry.choice.revision", "telemetry.reset", "telemetry.notice", "onboard.usage", "update.channel", "update.silent.app", "update.silent.providers", "update.silent.peers", "text.provider", "text.model", "kicad.path", "freecad.path", "solidcraft.path", "kicad.ipc", "kicad.engine", "labs.kicad_code", "eda.backend", "tscircuit.path", "viewer.board3d", "viewer.mech", "plan.routing", "fallback.chain", "fallback.on", "fallback.add.provider", "fallback.add.model", "recall.bots", "browser.start"].contains(&k) || ["push.webhook.", "notify.", "tz.rule.", "eda.project."].iter().any(|p| k.starts_with(p)) { return true }
     // Settings, Voice (voice/page.rs, drawn by present/settings.rs from this copy): the engine, the model and the microphone, and the dictionary's
     // entries and learned fixes (a short line each, a removed one is gone, `blank_gone`). Without them every choice there looked unchosen (matrix S09).
     if k.starts_with("mouse.") { return true }
     if ["voice.engine", "voice.model", "voice.device"].contains(&k) || k.starts_with("voice.e.") || k.starts_with("voice.l.") { return true }
+    // The page's other switches and choices (voice/always.rs, eot.rs, cmds.rs): a word, a number or a line the person typed. Each by its name, never `voice.` as a whole: a key or a record
+    // that grows must not come in with them. Without them the page said Always on is Off while the microphone was open, and its switch could only turn it on again.
+    if ["voice.always", "voice.always.words", "voice.always.ms", "voice.always.speaker", "voice.always.pause.call", "voice.always.pause.lock", "voice.always.pause.away", "voice.always.target", "voice.always.ignore",
+        "voice.eot", "voice.eot.jev", "voice.eot.model", "voice.eot.threshold", "voice.eot.learned",
+        "voice.cmd.send", "voice.cmd.scratch", "voice.cmd.newline", "voice.cmd.cancel", "voice.cmd.auto"].contains(&k) { return true }
+    // Three more choices of one word each (present/settings.rs, agents/quota.rs, present/design_mode.rs): the tray icon, the subagents' effort, what opens a design. Without them
+    // the pages said On, Inherit and Auto whatever was chosen, and the tray's switch could not put it back on.
+    if ["tray.enabled", "task.effort.default", "viewer.designMode"].contains(&k) { return true }
     // Settings, Rules and task board: the person's standing rules and the task board's items (a few, each at most a few KB; a removed one is gone, `blank_gone`)
     if k.starts_with("rule.") || k.starts_with("board.") { return true }
     // Settings, Threads and git, its Git section (present/settings.rs `git`): git.auto_push and git.off_branch, one on/off value each; without them both chips always looked Off (#1232)
@@ -359,13 +370,18 @@ impl Policy {
         Some((jr, ur))
     }
     /// Read-only presentation over the same committed state the policies use. The closure must do no IO.
+    /// The linked machines' states, when it needs them too, are taken before this one (lockorder.rs).
+    #[track_caller]
     pub fn with_state<R>(&self, f: impl FnOnce(&State) -> R) -> Option<R> {
         let g = self.shared();
         if g.booting.is_some() { None } else { Some(f(&g.core.st)) }
     }
     /// The lock, even after a panic inside it: the copy may be half-folded then, so it is flagged and the host folds the log again
     /// (`take_poisoned`); until that finishes the policies decide nothing, and a later batch never panics on the poisoned lock.
-    fn lock(&self) -> impl std::ops::DerefMut<Target = Inner> + '_ {
+    #[track_caller]
+    fn lock(&self) -> impl std::ops::DerefMut<Target = Inner> + '_ { held(Lock::State, self, || self.write()) }
+    /// `lock`, for one who has said that this thread holds it.
+    fn write(&self) -> impl std::ops::DerefMut<Target = Inner> + '_ {
         prof_lock!("state.write", self.inner.write().unwrap_or_else(|p| {
             self.poisoned.store(true, Ordering::SeqCst);
             self.booted.store(false, Ordering::Release);
@@ -376,8 +392,9 @@ impl Policy {
     }
     /// The lock for reading (views, the ticker, a provider line): readers hold it together. Poisoned (a writer panicked), the write side
     /// flags it and starts the refold first, as `lock` does.
+    #[track_caller]
     fn shared(&self) -> impl std::ops::Deref<Target = Inner> + '_ {
-        prof_lock!("state.read", match self.inner.read() { Ok(g) => g, Err(p) => { drop(p); drop(self.lock()); self.inner.read().unwrap_or_else(|p| p.into_inner()) } })
+        held(Lock::State, self, || prof_lock!("state.read", match self.inner.read() { Ok(g) => g, Err(p) => { drop(p); drop(self.write()); self.inner.read().unwrap_or_else(|p| p.into_inner()) } }))
     }
     /// true once after the lock was found poisoned: the caller starts the fold of the log again
     /// The star nudge's count (STARN Star.accept) for one accepted human prompt (the caller's accepted-input boundary: turn.start, bots.say/post/tell from a
@@ -484,7 +501,7 @@ impl Policy {
         most
     }
     /// The 0.14 import is about to write lines no transform sees: hold every batch from now on, as a start does, until `finish_boot` folds the
-    /// log again (`host::refold_end`). False when a fold is already pending (its own `finish_boot` covers the import too).
+    /// log again. False when a fold is already pending (its own `finish_boot` covers the import too).
     pub fn begin_refold(&self) -> bool {
         let mut g = self.lock();
         if g.booting.is_some() { return false }
@@ -567,7 +584,24 @@ impl Policy {
     }
     pub fn read(&self, thread: &str, now_s: u64) -> Vec<Value> {
         let g = self.shared();
-        if g.booting.is_some() { vec![] } else { let mut v = autosettle::read(&g.core.st, thread, now_s); v.extend(crate::state::visible::look(&g.core.st, thread, now_s)); v.extend(crate::state::visible::visit(&g.core.st, thread, now_s)); v }
+        if g.booting.is_some() { vec![] } else { Self::marks(&g.core.st, thread, now_s) }
+    }
+    fn marks(st: &State, thread: &str, now_s: u64) -> Vec<Value> {
+        let mut v = autosettle::read(st, thread, now_s); v.extend(crate::state::visible::look(st, thread, now_s)); v.extend(crate::state::visible::visit(st, thread, now_s)); v
+    }
+    /// The person opened the thread: `read`'s marks are in this state when it returns, and `send` put them in the writer's queue. True when there were any.
+    /// Nobody waits for the write (a busy disk takes seconds). Both under one lock, so the queue has the marks in the order the state took them, each behind the
+    /// answer it names: the writer's own fold of them, later, changes nothing. `send` must not wait. A write that fails has the log folded again
+    /// (`commit_failed`), and the thread is unread again.
+    pub fn read_now(&self, thread: &str, now_s: u64, send: impl FnOnce(Vec<Value>)) -> bool {
+        if self.read(thread, now_s).is_empty() { return false } // (most opens: the shared lock is enough)
+        let mut g = self.lock();
+        if g.booting.is_some() { return false }
+        let v = Self::marks(&g.core.st, thread, now_s);
+        if v.is_empty() { return false }
+        for e in &v { g.core.st.apply(e); }
+        self.sync_revs(&g.core.st);
+        send(v); true
     }
 }
 
@@ -580,6 +614,40 @@ mod tests {
     const T: &str = r#"{"$":"ThreadCreated","id":"t1","project":"p","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}"#;
     fn booted() -> Policy { let p = Policy::new(); let mut c = Core::new(); c.fold_line(P); c.fold_line(T); assert!(p.finish_boot(c, 2, 1000).iter().all(|e| e["key"] == "autosettle.version")); p }
     fn keys(evs: &[Value]) -> Vec<String> { evs.iter().filter_map(|e| e["key"].as_str().map(String::from)).collect() }
+    fn unread(p: &Policy) -> bool { p.with_state(|st| st.pebble.is_autosettle_unread("t1")).unwrap() }
+    /// Two opens with a new answer between them, and the writer takes everything in only afterwards: the thread stays read.
+    #[test] fn an_older_read_mark_taken_in_late_does_not_hide_a_newer_one() {
+        let p = booted(); let sent = std::cell::RefCell::new(vec![]);
+        let open = |at| p.read_now("t1", at, |v| sent.borrow_mut().push(v));
+        p.before_commit(3, vec![msg("t1", "a", "assistant", 10)]); assert!(unread(&p));
+        assert!(open(11)); assert!(!unread(&p), "read at once, before any write");
+        assert!(!open(12), "read already: nothing more to write"); assert_eq!(sent.borrow().len(), 1);
+        // the new answer goes into the queue behind the first mark; the writer takes both in, in that order, then the second open's
+        p.before_commit_batch(5, &mut [sent.borrow()[0].clone(), vec![msg("t1", "b", "assistant", 13)]]); assert!(unread(&p), "a new answer is not covered by the mark of the one before");
+        assert!(open(14)); assert!(!unread(&p));
+        p.before_commit(9, sent.borrow()[1].clone()); assert!(!unread(&p));
+        let marks: Vec<String> = sent.borrow().iter().flatten().filter(|e| e["key"] == "autosettle.read.t1").map(|e| e["value"].as_str().unwrap().into()).collect(); assert_eq!(marks, ["a", "b"]);
+        assert!(!open(15));
+    }
+    /// The same mark taken in twice, at the open and by the writer, leaves the state and what is derived from it as once.
+    #[test] fn a_read_mark_taken_in_twice_changes_nothing() {
+        let (once, twice) = (booted(), booted());
+        for p in [&once, &twice] { p.before_commit(3, vec![msg("t1", "a", "assistant", 10), json!({"$":"TurnChanged","thread":"t1","turn":"r","state":"completed","at":11})]); }
+        let evs = once.read("t1", 12); let mut sent = vec![]; assert!(twice.read_now("t1", 12, |v| sent = v)); assert_eq!(evs, sent);
+        assert_eq!(once.before_commit(9, evs), twice.before_commit(9, sent), "the writer adds the same lines");
+        let all = |p: &Policy| p.with_state(|st| st.settings_prefix("").map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>()).unwrap(); assert_eq!(all(&once), all(&twice));
+        // the time to settle counts from the thread's last sign of life, not from the mark
+        for at in [12, 11 + 14 * 60, 11 + 61 * 60, 11 + 24 * 3600] { assert_eq!(once.tick(at), twice.tick(at), "at {at}"); }
+    }
+    /// A write that failed: the log, folded again, does not have the mark, and the next open writes it.
+    #[test] fn a_read_mark_whose_write_failed_is_unread_again() {
+        let p = booted(); p.before_commit(3, vec![msg("t1", "a", "assistant", 10)]);
+        let mut sent = vec![]; assert!(p.read_now("t1", 11, |v| sent = v)); assert!(!unread(&p));
+        p.before_commit(5, sent); assert!(p.commit_failed(5));
+        assert!(!p.read_now("t1", 12, |_| panic!("the state is being folded")), "nothing is marked meanwhile, as before");
+        let mut c = Core::new(); c.fold_line(P); c.fold_line(T); c.fold_line(&msg("t1", "a", "assistant", 10).to_string());
+        p.finish_boot(c, 3, 13); assert!(unread(&p)); assert!(p.read_now("t1", 14, |_| ())); assert!(!unread(&p));
+    }
 
     #[test] fn lean_keeps_what_policies_read_and_drops_what_grows() {
         for k in ["sidebar.hide.L~t1", "sidebar.fold.k1", "todos.t1", "todos.visible.t1", "text.provider", "text.model", "kicad.path", "kicad.ipc", "fallback.chain", "fallback.on", "fallback.add.provider", "fallback.add.model", "autosettle.quiet.t1", "liveness.t1", "wake.w1", "lock.merge", "launch.t2", "alert.t1", "told.k1-1", "settle.done", "launch.input.t1", "fallback.input.t1", "order.enabled", "order.estimates", "recall.bots", "account.thread.t1.claude", "files.max.mb", "person.tz", "tz.machine", "think", "permissions.default", "effort:t1", "wait.t1", "stop.t1", "fail.t1", "speed.t1", "turn.tier.t1"] { assert!(lean_keeps(k), "{k}"); }
@@ -598,6 +666,7 @@ mod tests {
         for k in ["quota.stop.five_hour_pct", "quota.stop.weekly_pct", "quota.stop.override.t1", "quota.stop.paused.t1"] { assert!(lean_keeps(k), "{k}: optional unattended usage-window stop setting and pause prompt"); }
         for k in ["focus.enabled", "focus.rhythm", "focus.solo_calendar"] { assert!(lean_keeps(k), "{k}: opt-in Executive Focus / Chief-of-Staff settings"); }
         for k in ["voice.engine", "voice.model", "voice.device", "voice.e.kicad", "voice.l.jason"] { assert!(lean_keeps(k), "{k}: Settings, Voice shows it"); }
+        for k in ["voice.key", "voice.eot.key", "voice.print", "voice.eot.last", "voice.eot.test", "voice.anything.new"] { assert!(!lean_keeps(k), "{k}: only the voice settings named one by one come in"); }
         for k in ["tok.dv.2026-11-19|grok", "tok.1b.dv.2026-11-19|pi"] { assert!(lean_keeps(k), "{k}: Settings › Accounts says what a provider without a usage reading ran today (provider_usage.rs)"); }
         for k in ["tok.t.t1", "tok.1b.t.t1", "tok.1b.tm.t1", "turn.last.t1", "turn.speed.t1", "turn.models.t1", "turn.live.t1", "tok.epoch", "tok.recount"] { assert!(lean_keeps(k), "{k}"); }
         for k in ["onboard.step", "onboard.skipped", "onboard.seen", "onboard.done", "onboard.checks", "onboard.usage", "freecad.path"] { assert!(lean_keeps(k), "{k}: setup reads it, and without it every press forgets the last"); }
@@ -804,6 +873,7 @@ mod tests {
         // begin_refold / commit_failed flip booted back to false and bump line_gen.
         let g_ref = p.line_gen.load(Ordering::Acquire);
         assert!(p.begin_refold());
+        assert!(p.with_state(|_| ()).is_none(), "no view is drawn from a state being folded: a thread not in it yet would be called gone");
         assert!(!p.booted());
         assert_ne!(p.line_gen.load(Ordering::Acquire), g_ref);
         assert!(p.line_why("t1", 200, "agent tool or stream output").is_empty());
@@ -819,57 +889,13 @@ mod tests {
     }
 
     #[test]
-    fn perf_policy_line_freshness_cache_bench() {
+    fn a_line_moments_after_another_changes_nothing() {
         let p = booted();
         let text_line = json!({"type":"stream_event","event":{"delta":{"text":"chunk"}}});
-        let ping_line = json!({"type":"system","subtype":"ping"});
         let ev = p.line("t1", 1000, &text_line);
         p.before_commit(3, ev);
         // Prime freshness cache for [1000..1005).
         assert!(p.line_why("t1", 1001, "agent tool or stream output").is_empty());
-
-        let iters = 20_000u32;
-        // Before: uncached state.read + watchdog::line per streamed line (simulated 80% output, 20% pings).
-        let t_uncached = std::time::Instant::now();
-        for i in 0..iters {
-            let line = if i % 5 == 0 { &ping_line } else { &text_line };
-            let g = p.shared();
-            let res = watchdog::line(&g.core.st, 1002, "t1", line);
-            std::hint::black_box(res);
-        }
-        let uncached_ms = t_uncached.elapsed().as_secs_f64() * 1e3;
-
-        // After: Policy::line (pure line_why short-circuit + lock-free booted + freshness cache).
-        let t_cached = std::time::Instant::now();
-        for i in 0..iters {
-            let line = if i % 5 == 0 { &ping_line } else { &text_line };
-            let res = p.line("t1", 1002, line);
-            std::hint::black_box(res);
-        }
-        let cached_ms = t_cached.elapsed().as_secs_f64() * 1e3;
-
-        // Batch-accumulated: 1 call per 20-line batch via Policy::line_why.
-        let t_batch = std::time::Instant::now();
-        for b in 0..(iters / 20) {
-            let mut batch_why: Option<&'static str> = None;
-            for j in 0..20u32 {
-                let line = if (b * 20 + j) % 5 == 0 { &ping_line } else { &text_line };
-                if let Some(why) = watchdog::line_why(line) {
-                    if batch_why.is_none() || (batch_why == Some("agent thinking") && why != "agent thinking") {
-                        batch_why = Some(why);
-                    }
-                }
-            }
-            if let Some(why) = batch_why {
-                std::hint::black_box(p.line_why("t1", 1002, why));
-            }
-        }
-        let batch_ms = t_batch.elapsed().as_secs_f64() * 1e3;
-        eprintln!(
-            "PERF_POLICY_LINE ({iters} streamed lines): uncached_state_read={uncached_ms:.3}ms -> cached_line={cached_ms:.3}ms ({:.1}x) | batch_line_why={batch_ms:.3}ms ({:.1}x)",
-            uncached_ms / cached_ms.max(0.001),
-            uncached_ms / batch_ms.max(0.001),
-        );
     }
 }
 

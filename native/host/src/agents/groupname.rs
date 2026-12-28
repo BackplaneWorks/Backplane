@@ -49,7 +49,7 @@ struct MetaEnv {
 }
 
 impl MetaEnv {
-    /// Collect mirror + registry + roots-cache stamps OUTSIDE `state.read` (never nesting mirror lock before state lock).
+    /// Collect mirror + registry + roots-cache stamps OUTSIDE `state.read`.
     fn capture(m: &crate::mirror::Mirrors) -> Self {
         let reg = crate::net::registry::cached_arc();
         let mirrors_gen = m.generation();
@@ -75,6 +75,7 @@ impl MetaEnv {
 /// Returns `(sets, cache_hit)`. On an empty result, `last_stamp` is updated so idle 60s ticks skip `merged_meta_of`.
 fn key_moves_cached(
     st: &crate::state::State,
+    far: &[(String, &crate::state::State)],
     m: &crate::mirror::Mirrors,
     env: &MetaEnv,
     last_stamp: &mut Option<MetaStamp>,
@@ -83,7 +84,7 @@ fn key_moves_cached(
     if last_stamp.as_ref() == Some(&stamp) {
         return (Vec::new(), true);
     }
-    let sets = crate::present::merged::merged_meta_of(st, m, &env.reg, |rows| crate::present::merged::key_moves(st, &rows));
+    let sets = crate::present::merged::merged_meta_of(st, far, m, &env.reg, |rows| crate::present::merged::key_moves(st, &rows));
     if sets.is_empty() {
         let mut fresh = stamp;
         fresh.roots_gen = crate::mirror::roots_cache_gen();
@@ -97,6 +98,7 @@ fn key_moves_cached(
 /// while still allowing failed groups to retry once `RETRY` elapses.
 fn groups_due_cached(
     st: &crate::state::State,
+    far: &[(String, &crate::state::State)],
     m: &crate::mirror::Mirrors,
     env: &MetaEnv,
     cache: &mut Option<(MetaStamp, Vec<(String, String, Vec<String>)>)>,
@@ -107,7 +109,7 @@ fn groups_due_cached(
             return (cached_due.clone(), true);
         }
     }
-    let due = crate::present::merged::merged_meta_of(st, m, &env.reg, |rows| crate::present::sections::groups_due(st, &rows));
+    let due = crate::present::merged::merged_meta_of(st, far, m, &env.reg, |rows| crate::present::sections::groups_due(st, &rows));
     let mut fresh = stamp;
     fresh.roots_gen = crate::mirror::roots_cache_gen();
     *cache = Some((fresh, due.clone()));
@@ -131,7 +133,7 @@ pub fn start(ag: &Arc<Agents>, hub: &Arc<Hub>, before_recover: u64) {
             let m = hub.mirrors();
             let env = MetaEnv::capture(m);
             let sets = crate::statehost::policies()
-                .and_then(|pol| pol.with_state(|st| key_moves_cached(st, m, &env, &mut last_stamp).0))
+                .and_then(|pol| m.shown(|far| pol.with_state(|st| key_moves_cached(st, far, m, &env, &mut last_stamp).0)))
                 .unwrap_or_default();
             if !sets.is_empty() {
                 let at = super::now_s();
@@ -160,7 +162,7 @@ impl Agents {
         let Some(pol) = crate::statehost::policies() else { return };
         let m = self.hub.mirrors();
         let env = MetaEnv::capture(m);
-        let due = pol.with_state(|st| groups_due_cached(st, m, &env, cache).0).unwrap_or_default();
+        let due = m.shown(|far| pol.with_state(|st| groups_due_cached(st, far, m, &env, cache).0)).unwrap_or_default();
         let due: Vec<_> = { let f = failed().lock().unwrap(); due.into_iter().filter(|g| f.get(&g.0).map_or(true, |at| now >= at + RETRY)).collect() };
         for (gid, raw, members) in due {
             match self.shot_healthy(textgen::TITLE_MODEL, &system(), &input(&raw, &members), "swarm names").await.map(|a| parse(&a)).filter(|n| !n.is_empty()) {

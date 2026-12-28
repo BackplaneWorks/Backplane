@@ -166,7 +166,6 @@ pub fn words_json(j: &Value) -> Vec<VW> {
     let n = |x: &Value| x.as_u64().or_else(|| x.as_f64().map(|f| f as u64)).unwrap_or(0) as u32;
     j.as_array().map_or(vec![], |a| a.iter().filter_map(|x| { let x = x.as_array()?; Some(VW { w: x.first()?.as_str()?.to_string(), s: n(x.get(1)?), e: n(x.get(2)?), p: n(x.get(3)?) }) }).collect())
 }
-pub fn fixes_json(fs: &[VFx]) -> Value { Value::Array(fs.iter().map(|f| json!({"heard": f.heard, "out": f.out})).collect()) }
 
 /// A learned fix: "<to>\t<confirmed>\t<undone>".
 #[derive(Clone, Debug, PartialEq, Eq)]

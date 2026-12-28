@@ -33,8 +33,7 @@ static SEQ: AtomicU64 = AtomicU64::new(0);
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Last { pub at: u64, pub sent: usize, pub restored: usize, pub error: Option<String> }
 static LAST: Mutex<Option<Last>> = Mutex::new(None);
-fn last() -> Option<Last> { LAST.lock().unwrap().clone() }
-pub fn last_status() -> Option<Last> { last() }
+pub fn last() -> Option<Last> { LAST.lock().unwrap().clone() }
 
 /// A key the server takes. The hub's allowlist, and (as the server checks too) nothing whose name reads as a credential.
 pub fn backed_up(key: &str) -> bool {

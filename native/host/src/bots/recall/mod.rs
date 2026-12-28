@@ -75,7 +75,18 @@ fn message(v: &Value) -> Option<(u8, String, u64)> {
 #[derive(Default, Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Check { wake: Option<Leaf>, interrupted: bool }
 
-fn leaf_of(seq: u32, line: &str, pending: &mut Check, out: &mut Vec<Leaf>) {
+// For an ambiguous backend interruption only. Legacy rows have no start
+// marker, and a steer can solicit a substantive reply in the current turn.
+fn clean_restart_reply(text: &str) -> bool {
+    let first = text.lines().next().unwrap_or_default().to_ascii_lowercase();
+    let Some((prefix, rest)) = first.split_once("restart check") else { return false };
+    let prefix = prefix.trim_end().strip_suffix("post-").unwrap_or(prefix);
+    if prefix.chars().any(|c| c.is_alphabetic()) { return false }
+    matches!(rest.split(|c: char| !c.is_alphanumeric()).find(|w| !w.is_empty()),
+        Some("clean" | "complete" | "completed"))
+}
+
+fn leaf_of(seq: u32, line: &str, pending: &mut Check, out: &mut Vec<Leaf>, legacy: bool) {
     let Ok(v) = serde_json::from_str::<Value>(&crate::store::clean(line)) else { return };
     if v["$"] == "ActivityLogged" && v["tone"] == "tool" {
         let summary = v["summary"].as_str().unwrap_or_default().trim_start();
@@ -92,20 +103,48 @@ fn leaf_of(seq: u32, line: &str, pending: &mut Check, out: &mut Vec<Leaf>) {
     let leaf = Leaf { seq, at, bytes: said.len() as u32, shown_bytes: tree::clip(&said).len() as u16, who };
     if who == 3 && super::uber::restart_wake(&t) { *pending = Check { wake: Some(leaf), interrupted: false }; return }
     let msg = v["msg"].as_str().unwrap_or_default();
-    if who == 1 {
-        let told = crate::present::thread::told_row(msg);
-        let check = std::mem::take(pending);
-        if let Some(wake) = check.wake {
-            if !told { return }
-            out.push(wake);
-        } else if check.interrupted && !told && t.trim_start().to_ascii_lowercase().starts_with("restart check complete") {
-            return
+    if legacy {
+        // Old V2 references are positional. Preserve the historical filter
+        // only for the prefix already referenced by those events.
+        if who == 1 {
+            let told = crate::present::thread::told_row(msg);
+            let check = std::mem::take(pending);
+            if let Some(wake) = check.wake {
+                if !told { return }
+                out.push(wake);
+            } else if check.interrupted && !told && t.trim_start().to_ascii_lowercase().starts_with("restart check complete") {
+                return
+            }
+        } else {
+            pending.interrupted = (pending.wake.take().is_some() || pending.interrupted)
+                && crate::present::thread::input_backend(msg, if who == 0 { "user" } else { "system" }, &t);
+        }
+    } else if who == 1 {
+        // A push card isn't a reply. Only the check's own answer ends it.
+        if !crate::present::thread::told_row(msg) {
+            let check = std::mem::take(pending);
+            if check.interrupted {
+                if clean_restart_reply(&t) { return }
+            } else if check.wake.is_some() { return }
         }
     } else {
-        // A worker report can steer an active check. Keep that report and any
-        // substantive answer. A direct question always ends the private filter.
-        pending.interrupted = (pending.wake.take().is_some() || pending.interrupted)
-            && crate::present::thread::input_backend(msg, if who == 0 { "user" } else { "system" }, &t);
+        if who == 0 && !crate::present::thread::input_backend(msg, "user", &t) {
+            out.extend(pending.wake.take());
+            pending.interrupted = false;
+        } else if v["turnStart"] == true {
+            // A new backend turn supersedes a silent private check.
+            *pending = Check::default();
+        } else if pending.wake.is_some() {
+            pending.interrupted = true;
+        }
+        // Filter only the guard's routine delivery, after the starter was
+        // woken. Budget and other escalations remain in the conversation.
+        if who == 0 && msg.starts_with("t:room:") && (msg.contains(":pause:idle:")
+            || (msg.contains(":pause:") && t.starts_with("[Backplane] Swarm ")
+                && t.contains(") paused itself: Paused: every member has been idle for ")
+                && t.ends_with(" minutes. swarm_control resumes it, raises its budget or stops it."))) {
+            return
+        }
     }
     out.push(leaf);
 }
@@ -133,7 +172,7 @@ impl Writer for AgentsWriter {
 #[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 struct Msgs { scanned: usize, last: u32, pending: Check, leaves: Vec<Leaf> }
 
-const RECALL_CKPT_TAG: &[u8] = b"recall_ckpt:v1";
+const RECALL_CKPT_TAG: &[u8] = b"recall_ckpt:v2";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct RecallCkpt {
@@ -152,7 +191,7 @@ fn recall_ckpt_path(store: &Store) -> std::path::PathBuf {
 }
 
 fn load_recall_ckpt(store: &Store) -> Option<(HashMap<String, Msgs>, HashMap<String, rebuild::Audit>, HashMap<usize, Vec<Option<u16>>>)> {
-    let bytes = std::fs::read(recall_ckpt_path(store)).ok()?;
+    let bytes = crate::ckpt::read_summed(&recall_ckpt_path(store))?;
     let snap: RecallCkpt = serde_json::from_slice(&bytes).ok()?;
     let stamp = crate::ckpt::fnv(RECALL_CKPT_TAG);
     if snap.v != crate::ckpt::VERSION
@@ -273,6 +312,12 @@ fn parse_noted_texts(raw: &str) -> Vec<Option<String>> {
         .unwrap_or_default()
 }
 
+fn noted_lens_of_texts(nodes: &[Option<String>]) -> Vec<Option<u16>> {
+    nodes.iter()
+        .map(|o| o.as_deref().map(|t| tree::flat(t).len().min(u16::MAX as usize) as u16))
+        .collect()
+}
+
 fn parse_noted_lens(raw: &str) -> Vec<Option<u16>> {
     serde_json::from_str::<Value>(raw)
         .ok()
@@ -307,6 +352,8 @@ pub struct Recall {
     kick: tokio::sync::Notify,
     /// what a thread's progress was last measured from (messages, lines written, the kept view's lines, held until): a round measures it again only when one moved
     measured: StdMutex<HashMap<String, (usize, usize, usize, Option<u64>)>>,
+    /// Cached `Recall::stats` result per thread keyed by `(leaves.len(), kept.revision, kept.parts.len())`.
+    stats_cache: StdMutex<HashMap<String, ((usize, usize, usize), (usize, usize, usize))>>,
     /// True when `msgs`, `audit`, or `noted_lens` advanced since the last `ckpt/recall.json` write.
     ckpt_dirty: std::sync::atomic::AtomicBool,
 }
@@ -336,18 +383,26 @@ impl<'a> Reader<'a> {
         Reader { draft: HashMap::new(), store, kept, leaves, noted_lens: Some(noted_lens), noted_texts, leaf_texts, events: Default::default(), parsed_msgs: Default::default(), shown: Default::default(), lens: Default::default() }
     }
     /// Batch-load flat line lengths for `RecallNoted` log lines not yet in `noted_lens` (256-line `store.get_many` chunks).
+    /// When `noted_texts` is attached, reuses cached texts without disk I/O and populates `noted_texts` from any fetched lines.
     /// Returns `true` if any previously uncached line was populated into `noted_lens`.
     fn preload_noted_lens(&self, lines: &[usize]) -> bool {
         if lines.is_empty() { return false }
+        let q = self.store.quarantine_count();
         let mut missing: Vec<usize> = Vec::new();
+        let mut from_texts: Vec<(usize, Vec<Option<u16>>)> = Vec::new();
         {
             let mut local = self.lens.borrow_mut();
+            let mut shared_texts = self.noted_texts.map(|nt| nt.lock().unwrap());
             if let Some(shared) = self.noted_lens {
                 let g = shared.lock().unwrap();
                 for &line in lines {
                     if line == 0 || local.contains_key(&line) { continue }
                     if let Some(v) = g.get(&line) {
                         local.insert(line, v.clone());
+                    } else if let Some(texts) = shared_texts.as_mut().and_then(|c| c.get(q, line)) {
+                        let lens = noted_lens_of_texts(&texts);
+                        local.insert(line, lens.clone());
+                        from_texts.push((line, lens));
                     } else {
                         missing.push(line);
                     }
@@ -358,24 +413,46 @@ impl<'a> Reader<'a> {
                 }
             }
         }
-        if missing.is_empty() { return false }
+        if !from_texts.is_empty() {
+            if let Some(shared) = self.noted_lens {
+                let mut g = shared.lock().unwrap();
+                for (line, v) in &from_texts { g.insert(*line, v.clone()); }
+            }
+        }
+        if missing.is_empty() { return !from_texts.is_empty() }
         missing.sort_unstable();
         missing.dedup();
         let mut newly: Vec<(usize, Vec<Option<u16>>)> = Vec::with_capacity(missing.len());
+        let mut newly_texts: Vec<(usize, Vec<Option<String>>)> = if self.noted_texts.is_some() { Vec::with_capacity(missing.len()) } else { Vec::new() };
         for chunk in missing.chunks(256) {
             let idxs: Vec<usize> = chunk.iter().map(|&l| l - 1).collect();
             if let Ok(raws) = self.store.get_many(&idxs) {
                 for (&line, raw) in chunk.iter().zip(raws) {
-                    newly.push((line, parse_noted_lens(&raw)));
+                    if self.noted_texts.is_some() {
+                        let texts = parse_noted_texts(&raw);
+                        newly.push((line, noted_lens_of_texts(&texts)));
+                        newly_texts.push((line, texts));
+                    } else {
+                        newly.push((line, parse_noted_lens(&raw)));
+                    }
                 }
             } else {
                 for &line in chunk {
-                    let v = self.store.get(line - 1).ok().map(|r| parse_noted_lens(&r)).unwrap_or_default();
+                    let v = self.store.get(line - 1).ok().map(|r| {
+                        if self.noted_texts.is_some() {
+                            let texts = parse_noted_texts(&r);
+                            let lens = noted_lens_of_texts(&texts);
+                            newly_texts.push((line, texts));
+                            lens
+                        } else {
+                            parse_noted_lens(&r)
+                        }
+                    }).unwrap_or_default();
                     newly.push((line, v));
                 }
             }
         }
-        let added = !newly.is_empty();
+        let added = !newly.is_empty() || !from_texts.is_empty();
         {
             let mut local = self.lens.borrow_mut();
             for (line, v) in &newly { local.insert(*line, v.clone()); }
@@ -383,6 +460,12 @@ impl<'a> Reader<'a> {
         if let Some(shared) = self.noted_lens {
             let mut g = shared.lock().unwrap();
             for (line, v) in newly { g.insert(line, v); }
+        }
+        if !newly_texts.is_empty() {
+            if let Some(shared) = self.noted_texts {
+                let mut c = shared.lock().unwrap();
+                for (line, texts) in newly_texts { c.put(q, line, texts); }
+            }
         }
         added
     }
@@ -438,6 +521,17 @@ impl<'a> Reader<'a> {
             }
         }
         if !newly_noted.is_empty() {
+            if let Some(shared_lens) = self.noted_lens {
+                let mut lg = shared_lens.lock().unwrap();
+                let mut local_lens = self.lens.borrow_mut();
+                for (line, nodes) in &newly_noted {
+                    if !lg.contains_key(line) {
+                        let lens = noted_lens_of_texts(nodes);
+                        local_lens.insert(*line, lens.clone());
+                        lg.insert(*line, lens);
+                    }
+                }
+            }
             if let Some(shared) = self.noted_texts {
                 let mut c = shared.lock().unwrap();
                 for (line, nodes) in newly_noted { c.put(q, line, nodes); }
@@ -590,6 +684,7 @@ impl Recall {
             hold: Default::default(),
             kick: Default::default(),
             measured: Default::default(),
+            stats_cache: Default::default(),
             ckpt_dirty: std::sync::atomic::AtomicBool::new(false),
         });
         let _ = bots.recall.set(r.clone()); r
@@ -626,7 +721,7 @@ impl Recall {
             let path = recall_ckpt_path(&store);
             match serde_json::to_vec(&snap)
                 .map_err(std::io::Error::from)
-                .and_then(|b| crate::ckpt::write_atomic(&path, &[&b]))
+                .and_then(|b| crate::ckpt::write_summed(&path, &b))
             {
                 Ok(()) => true,
                 Err(e) => {
@@ -648,6 +743,10 @@ impl Recall {
         let m = g.entry(th.to_string()).or_default();
         let snap = { let model = self.hub.model().await; if model.count(th) == m.scanned && model.tip(th).1 == m.last { return m.leaves.clone() } model.own_ents_snap(th) };
         let (store, from, last, mut pending) = (self.hub.store.clone(), m.scanned, m.last, m.pending);
+        let legacy_through = match self.bots.upgrade() {
+            Some(b) => b.world_read().await.recall_v2.get(th).map_or(0, |k| k.legacy_through),
+            None => 0,
+        };
         let scan = tokio::task::spawn_blocking(move || {
             let ents = snap.read();
             let reset = from > 0 && ents.get(from - 1).map(|e| e.seq) != Some(last);
@@ -658,7 +757,7 @@ impl Recall {
                 // A failed frame must never permanently renumber later messages.
                 let lines = store.get_many(&idxs)?;
                 for (idx, line) in idxs.into_iter().zip(lines) {
-                    leaf_of((idx + 1) as u32, &line, &mut pending, &mut out);
+                    leaf_of((idx + 1) as u32, &line, &mut pending, &mut out, idx < legacy_through);
                 }
             }
             Ok::<_, anyhow::Error>((reset, ents.len(), ents.last().map_or(0, |e| e.seq), pending, out))
@@ -685,7 +784,7 @@ impl Recall {
         let (store, noted_lens, noted_texts, leaf_texts) = (self.hub.store.clone(), self.noted_lens.clone(), self.noted_texts.clone(), self.leaf_texts.clone());
         let (parts, changed, block, lens_added) = tokio::task::spawn_blocking(move || {
             let r = Reader::with_caches(&store, &kept, &leaves, &noted_lens, Some(&noted_texts), Some(&leaf_texts));
-            let lens_added = r.preload_noted_lens(&kept.all_lines());
+            let lens_added = r.preload_noted_lens(kept.all_lines());
             let (parts, changed) = tree::fit(&kept.parts, to as u64, &|p| r.size(p), &|p| r.built(p), HIGH);
             let mut from = 0usize;
             let mut total: usize = parts.iter().map(|p| r.size(*p)).sum();
@@ -708,7 +807,14 @@ impl Recall {
     pub async fn zoom(&self, th: &str, id: u64, n: u64, at: usize) -> String {
         let leaves = self.leaves(th).await; let count = leaves.len() as u64;
         let kept = self.kept(th, &leaves).await;
-        let zone = match self.bots.upgrade() { Some(b) => { let w = b.world_read().await; let z = super::clock::Zones { settings: &w.settings }; z.rule(&z.person()) } None => None }.unwrap_or_else(super::clock::TzRule::utc0);
+        let zone = match self.bots.upgrade() {
+            Some(b) => {
+                let settings = { b.world_read().await.settings.clone() };
+                let z = super::clock::Zones { settings: &settings };
+                z.rule(&z.person())
+            }
+            None => None,
+        }.unwrap_or_else(super::clock::TzRule::utc0);
         let (store, noted_lens, noted_texts, leaf_texts) = (self.hub.store.clone(), self.noted_lens.clone(), self.noted_texts.clone(), self.leaf_texts.clone());
         tokio::task::spawn_blocking(move || {
             let r = Reader::with_caches(&store, &kept, &leaves, &noted_lens, Some(&noted_texts), Some(&leaf_texts));
@@ -729,19 +835,45 @@ impl Recall {
     }
 
     /// What the bot's Settings show: (messages, lines the compactor wrote, nodes it has still to write).
+    /// Runs off Tokio workers using shared `noted_lens`/`noted_texts`/`leaf_texts` caches and caches the
+    /// result by `(leaves.len(), kept.revision, kept.parts.len())` so warm calls perform 0 disk reads.
     pub async fn stats(&self, th: &str) -> (usize, usize, usize) {
-        let leaves = self.leaves(th).await; let kept = self.kept(th, &leaves).await;
-        let r = Reader::new(&self.hub.store, &kept, &leaves);
-        let left = tree::todo(leaves.len() as u64, &|p| r.built(p)).len();
-        (leaves.len(), kept.written(), left)
+        let leaves = self.leaves(th).await;
+        let kept = self.kept(th, &leaves).await;
+        let sig = (leaves.len(), kept.revision, kept.parts.len());
+        if let Some(&(cached_sig, res)) = self.stats_cache.lock().unwrap().get(th) {
+            if cached_sig == sig {
+                return res;
+            }
+        }
+        let n_leaves = leaves.len();
+        let written = kept.written();
+        let (store, noted_lens, noted_texts, leaf_texts) = (
+            self.hub.store.clone(),
+            self.noted_lens.clone(),
+            self.noted_texts.clone(),
+            self.leaf_texts.clone(),
+        );
+        let (left, lens_added) = tokio::task::spawn_blocking(move || {
+            let r = Reader::with_caches(&store, &kept, &leaves, &noted_lens, Some(&noted_texts), Some(&leaf_texts));
+            let lens_added = r.preload_noted_lens(kept.all_lines());
+            let left = tree::todo(leaves.len() as u64, &|p| r.built(p)).len();
+            (left, lens_added)
+        }).await.unwrap_or((0, false));
+        if lens_added {
+            self.mark_ckpt_dirty();
+        }
+        let res = (n_leaves, written, left);
+        self.stats_cache.lock().unwrap().insert(th.to_string(), (sig, res));
+        res
     }
 
     /// How far the thread's tree is written (progress.rs), read from the log off the runtime's workers.
     pub async fn measure(&self, th: &str) -> progress::Progress {
         let leaves = self.leaves(th).await; let kept = self.kept(th, &leaves).await;
         let retry = self.hold.lock().unwrap().get(th).map(|(u, _)| *u).filter(|u| *u > now_s());
-        let (store, noted_lens) = (self.hub.store.clone(), self.noted_lens.clone());
-        let (prog, lens_added) = tokio::task::spawn_blocking(move || measure_of(&store, &kept, &leaves, retry, &noted_lens))
+        let (store, noted_lens, noted_texts) = (self.hub.store.clone(), self.noted_lens.clone(), self.noted_texts.clone());
+        let (prog, lens_added) = tokio::task::spawn_blocking(move || measure_of(&store, &kept, &leaves, retry, &noted_lens, Some(&noted_texts)))
             .await
             .unwrap_or_default();
         if lens_added { self.mark_ckpt_dirty(); }
@@ -753,11 +885,18 @@ impl Recall {
     pub async fn publish(&self, th: &str, force: bool) -> Value {
         let rows = self.leaves(th).await; let leaves = rows.len(); let kept = self.kept(th, &rows).await;
         let retry = self.hold.lock().unwrap().get(th).map(|(u, _)| *u).filter(|u| *u > now_s());
-        let sig = (leaves, kept.written(), kept.parts.len(), retry);
+        let sig = (leaves, kept.revision, kept.parts.len(), retry);
         let home = self.hub.cfg.home.clone();
         if !force && self.measured.lock().unwrap().get(th) == Some(&sig) { if let Some(v) = progress::shown(&home, th) { return v } }
         let p = self.measure(th).await;
-        let zone = match self.bots.upgrade() { Some(b) => { let w = b.world_read().await; let z = super::clock::Zones { settings: &w.settings }; z.rule(&z.person()) } None => None }.unwrap_or_else(super::clock::TzRule::utc0);
+        let zone = match self.bots.upgrade() {
+            Some(b) => {
+                let settings = { b.world_read().await.settings.clone() };
+                let z = super::clock::Zones { settings: &settings };
+                z.rule(&z.person())
+            }
+            None => None,
+        }.unwrap_or_else(super::clock::TzRule::utc0);
         let v = progress::json(&p, &|t| { let w = zone.wall(t); format!("{:02}:{:02}", w % 86400 / 3600, w % 3600 / 60) });
         self.measured.lock().unwrap().insert(th.to_string(), sig);
         if progress::keep(&home, th, v.clone()) { let _ = self.hub.frames.send(json!({"t":"memory","thread":th})); self.hub.bump_views(); }
@@ -767,6 +906,7 @@ impl Recall {
     fn unpublish(&self, on: &HashSet<String>) {
         let gone = progress::retain(&self.hub.cfg.home, &|t| on.contains(t));
         { let mut m = self.measured.lock().unwrap(); m.retain(|t, _| on.contains(t)); }
+        { let mut s = self.stats_cache.lock().unwrap(); s.retain(|t, _| on.contains(t)); }
         for t in &gone { let _ = self.hub.frames.send(json!({"t":"memory","thread":t})); }
         if !gone.is_empty() { self.hub.bump_views(); }
     }
@@ -829,23 +969,42 @@ impl Recall {
         // Snapshot busy nodes first. A concurrent write may release them while
         // validation is awaiting archive IO, after our snapshot of the tree.
         let mut busy: HashSet<Part> = self.busy.lock().unwrap().iter().filter(|(t, _)| t == th).map(|(_, p)| *p).collect();
+        let writing = !busy.is_empty();
         let leaves = self.leaves(th).await; let kept = self.kept(th, &leaves).await;
         {
             let mut deferred = self.deferred.lock().unwrap();
             let now = now_s();
-            deferred.retain(|_,until| *until > now);
+            // An optional upgrade that failed TRIES times keeps its usable
+            // extract for this process. A missing or invalidated line still
+            // returns to ordinary compaction after the normal delay.
+            deferred.retain(|(thread, p), until| thread != th || *until > now
+                || (kept.extractive.contains(p) && kept.at(*p).is_some()));
             busy.extend(deferred.keys().filter(|(t,_)| t == th).map(|(_,p)| *p));
         }
         let (store, noted_lens, noted_texts, leaf_texts) = (self.hub.store.clone(), self.noted_lens.clone(), self.noted_texts.clone(), self.leaf_texts.clone());
         tokio::task::spawn_blocking(move || {
             let r = Reader::with_caches(&store, &kept, &leaves, &noted_lens, Some(&noted_texts), Some(&leaf_texts));
-            let todo: Vec<Part> = tree::todo(leaves.len() as u64, &|p| r.built(p)).into_iter().filter(|p| !busy.contains(p)).collect();
+            let mut todo: Vec<Part> = tree::todo(leaves.len() as u64, &|p| r.built(p)).into_iter().filter(|p| !busy.contains(p)).collect();
+            // Upgrade only the displayed frontier when ordinary compaction
+            // is idle. Never schedule a parent alongside a changing child.
+            if todo.is_empty() && !writing && !kept.extractive.is_empty() {
+                for &p in &kept.parts {
+                    if !busy.contains(&p) && kept.extractive.contains(&p) && tree::halves(p).iter().all(|&h| r.built(h)) {
+                        todo.push(p);
+                    }
+                }
+            }
             if todo.is_empty() { return None; }
+            // The closing message is when both halves first exist. Don't
+            // delay historical work or let a quiet thread wait indefinitely.
+            if todo.len() < 4 && !todo.iter().any(|&p| {
+                leaves.get(tree::span(p).1 as usize).is_some_and(|l| now_s().saturating_sub(l.at) >= 150)
+            }) { return None; }
             let recent = |p: &Part| p.0 == 0 && p.1 as usize + RECENT >= leaves.len();
             let ordered: Vec<Part> = todo.iter().filter(|p| recent(p)).chain(todo.iter().filter(|p| !recent(p))).copied().collect();
-            if let Some(first_level) = ordered.first().map(|p| p.0) {
+            {
                 let mut to_preload: Vec<Part> = Vec::with_capacity(BATCH * 2);
-                for &p in ordered.iter().filter(|p| p.0 == first_level).take(BATCH) {
+                for &p in ordered.iter().take(BATCH) {
                     if p.0 == 0 {
                         to_preload.push(p);
                     } else {
@@ -856,9 +1015,9 @@ impl Recall {
             }
             let (mut out, mut bytes) = (Vec::<(Part,String)>::new(), 0usize);
             for p in ordered {
-                if out.first().is_some_and(|(first,_)| first.0 != p.0) { continue }
+                if out.len() >= BATCH { break }
                 let Some(src) = r.source(p) else { continue };
-                if !out.is_empty() && (out.len() >= BATCH || bytes + src.len() > BATCH_BYTES) { break }
+                if !out.is_empty() && bytes + src.len() > BATCH_BYTES { break }
                 bytes += src.len(); out.push((p, src));
             }
             if out.is_empty() { None } else { Some(out) }
@@ -886,7 +1045,7 @@ impl Recall {
             }
         }
         let n = nodes.len();
-        if n > 0 { if let Err(e) = self.hub.commit_many(&[json!({"$":"RecallNotedV2","thread":th,"nodes":nodes,"at":now_s()})]).await { eprintln!("recall: {th}: lines not kept: {e:#}") } }
+        if n > 0 { if let Err(e) = self.hub.commit_many(&[json!({"$":"RecallNotedV2","filter":2,"model":true,"thread":th,"nodes":nodes,"at":now_s()})]).await { eprintln!("recall: {th}: lines not kept: {e:#}") } }
         if let Some(b) = self.bots.upgrade() { let _ = b.world_read().await; } // the lines folded before the nodes are let go, so the next batch sees them written
         { let mut b = self.busy.lock().unwrap(); for (p, _) in &batch { b.remove(&(th.to_string(), *p)); } }
         self.publish(th, false).await;
@@ -896,8 +1055,8 @@ impl Recall {
 
 /// A thread's progress from its messages, its tree as kept and its hold (progress.rs): the lines there and to write, the messages
 /// whose own line is not written, and the view's bytes as the next turn would read it (a batch merge it would make included).
-fn measure_of(store: &Store, kept: &Kept, leaves: &[Leaf], retry: Option<u64>, noted_lens: &NotedLens) -> (progress::Progress, bool) {
-    let r = Reader::with_caches(store, kept, leaves, noted_lens, None, None); let count = leaves.len() as u64;
+fn measure_of(store: &Store, kept: &rebuild::Snapshot, leaves: &[Leaf], retry: Option<u64>, noted_lens: &NotedLens, noted_texts: Option<&NotedTexts>) -> (progress::Progress, bool) {
+    let r = Reader::with_caches(store, kept, leaves, noted_lens, noted_texts, None); let count = leaves.len() as u64;
     let (mut done, mut behind) = (0u64, 0u64);
     for l in 0..=40u32 { let n = count >> l; if n == 0 { break } for i in 0..n { if r.built((l, i)) { done += 1 } else if l == 0 { behind += 1 } } }
     let left = tree::todo(count, &|p| r.built(p)).len() as u64;
@@ -905,7 +1064,7 @@ fn measure_of(store: &Store, kept: &Kept, leaves: &[Leaf], retry: Option<u64>, n
     let (view, lens_added) = if to == 0 {
         (0, false)
     } else {
-        let added = r.preload_noted_lens(&kept.all_lines());
+        let added = r.preload_noted_lens(kept.all_lines());
         let (parts, _) = tree::fit(&kept.parts, to as u64, &|p| r.size(p), &|p| r.built(p), HIGH);
         (parts.iter().map(|p| r.size(*p) as u64).sum(), added)
     };

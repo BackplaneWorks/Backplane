@@ -255,6 +255,8 @@ mod tests {
             Next::Again { after: 0 },
             "external stops outside window age out"
         );
+        let mut rescue = RescueState::default();
+        assert!(rescue.enter() && !rescue.enter(), "only the first rescue cycle alerts");
     }
     #[test] fn a_requested_stop_is_no_failure() { assert_eq!(next(&T(), &[], &End::Asked, "b", Mode::Normal, &[], &[], &all, 1), Next::Again { after: 0 }); }
 

@@ -35,7 +35,6 @@ impl Editor {
     pub fn selection(&self) -> Range<usize> { self.anchor.min(self.head)..self.anchor.max(self.head) }
     pub fn selected(&self) -> &str { &self.text[self.selection()] }
     pub fn is_empty(&self) -> bool { self.text.is_empty() }
-    pub fn lines(&self) -> usize { self.text.split('\n').count() }
 
     /// Replace everything (a thread switch, a restored draft, a sent message). History is dropped.
     pub fn set(&mut self, text: &str) { *self = Self::new(text); }
@@ -131,7 +130,6 @@ impl Editor {
     pub fn place(&mut self, offset: usize, extend: bool) { let o = self.clamp(offset); if !extend { self.unit = Unit::Char; } self.go(o, extend); }
     /// Shift+click: extend to `offset` by character, whatever the last multi-click was.
     pub fn extend_chars(&mut self, offset: usize) { self.unit = Unit::Char; self.place(offset, true); }
-    pub fn unit(&self) -> Unit { self.unit }
     fn clamp(&self, mut o: usize) -> usize { o = o.min(self.text.len()); while !self.text.is_char_boundary(o) { o -= 1; } o }
     /// Double click: the word under `offset`; triple click: its line.
     pub fn select_word_at(&mut self, offset: usize) {
@@ -219,7 +217,7 @@ mod tests {
     }
     #[test] fn multi_line_with_crlf_and_vertical_motion() {
         let mut e = Editor::default(); e.insert("one\r\ntwo three\rfour");
-        assert_eq!(e.text(), "one\ntwo three\nfour"); assert_eq!(e.lines(), 3);
+        assert_eq!(e.text(), "one\ntwo three\nfour"); assert_eq!(e.text().split('\n').count(), 3);
         e.up(false); assert_eq!(e.head(), 8); // column 4 of "two three"
         e.up(false); assert_eq!(e.head(), 3); // clamps to the end of the shorter first line
         e.down(false); assert_eq!(e.head(), 7); e.down(false); assert_eq!(e.head(), 17); e.down(false); assert_eq!(e.head(), e.text().len());

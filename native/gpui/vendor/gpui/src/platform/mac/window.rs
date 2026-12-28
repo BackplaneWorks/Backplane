@@ -3,7 +3,7 @@ use crate::{
     AnyWindowHandle, Bounds, Capslock, DisplayLink, ExternalPaths, FileDropEvent,
     ForegroundExecutor, KeyDownEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformAtlas, PlatformDisplay,
-    PlatformInput, PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions,
+    PlatformInput, PlatformWindow, Point, PromptButton, PromptLevel, Repeats, RequestFrameOptions,
     SharedString, Size, SystemWindowTab, Timer, WindowAppearance, WindowBackgroundAppearance,
     WindowBounds, WindowControlArea, WindowKind, WindowParams, dispatch_get_main_queue,
     dispatch_sys::dispatch_async_f, platform::PlatformInputHandler, point, px, size,
@@ -47,7 +47,7 @@ use std::{
     path::PathBuf,
     ptr::{self, NonNull},
     rc::Rc,
-    sync::{Arc, Weak},
+    sync::{Arc, OnceLock, Weak},
     time::Duration,
 };
 use util::ResultExt;
@@ -328,6 +328,10 @@ unsafe fn build_window_class(name: &'static str, superclass: &Class) -> *const C
             window_did_change_screen as extern "C" fn(&Object, Sel, id),
         );
         decl.add_method(
+            sel!(backplaneScreensChanged:),
+            screens_changed as extern "C" fn(&Object, Sel, id),
+        );
+        decl.add_method(
             sel!(windowDidBecomeKey:),
             window_did_change_key_status as extern "C" fn(&Object, Sel, id),
         );
@@ -404,6 +408,13 @@ struct MacWindowState {
     native_view: NonNull<Object>,
     blurred_view: Option<id>,
     display_link: Option<DisplayLink>,
+    // Backplane: what this window's screen needs, read by `read_screen_rate`
+    repeats: Repeats,
+    // Backplane: the next refresh presents the picture even when nothing changed
+    present_next: bool,
+    // Backplane: the system's word that no pixel of the window is on a screen, and who is told when it changes
+    hidden: bool,
+    hidden_callback: Option<Box<dyn FnMut()>>,
     renderer: renderer::Renderer,
     request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
     event_callback: Option<Box<dyn FnMut(PlatformInput) -> crate::DispatchEventResult>>,
@@ -485,8 +496,26 @@ impl MacWindowState {
         }
     }
 
+    /// Backplane: ask the screen the window is on now for its refresh rate. No screen, or a system that cannot say: upstream's repeats.
+    fn read_screen_rate(&mut self) {
+        self.repeats = unsafe {
+            let screen = self.native_window.screen();
+            let known: BOOL =
+                msg_send![screen, respondsToSelector: sel!(maximumRefreshInterval)];
+            if screen == nil || known != YES {
+                Repeats::AfterEveryInput
+            } else {
+                let max_fps: NSInteger = msg_send![screen, maximumFramesPerSecond];
+                let shortest: f64 = msg_send![screen, minimumRefreshInterval];
+                let longest: f64 = msg_send![screen, maximumRefreshInterval];
+                crate::screen_repeats(max_fps as i64, shortest, longest, repeat_switch() == "2")
+            }
+        };
+    }
+
     fn start_display_link(&mut self) {
         self.stop_display_link();
+        self.read_screen_rate();
         unsafe {
             if !self
                 .native_window
@@ -502,6 +531,15 @@ impl MacWindowState {
         {
             display_link.start().log_err();
             self.display_link = Some(display_link);
+        }
+    }
+
+    // Backplane: the callback only takes note (window.rs), so it may be called with the lock held
+    fn set_hidden(&mut self, hidden: bool) {
+        if std::mem::replace(&mut self.hidden, hidden) != hidden
+            && let Some(callback) = self.hidden_callback.as_mut()
+        {
+            callback();
         }
     }
 
@@ -701,6 +739,10 @@ impl MacWindow {
                 native_view: NonNull::new_unchecked(native_view),
                 blurred_view: None,
                 display_link: None,
+                repeats: Repeats::AfterEveryInput,
+                present_next: false,
+                hidden: false,
+                hidden_callback: None,
                 renderer: renderer::new_renderer(
                     renderer_context,
                     native_window as *mut _,
@@ -744,6 +786,21 @@ impl MacWindow {
                 Arc::into_raw(window.0.clone()) as *const c_void,
             );
             native_window.setDelegate_(native_window);
+            // Backplane: the screens' own events (removed in `drop`)
+            let screens: id = msg_send![class!(NSNotificationCenter), defaultCenter];
+            let workspace: id = msg_send![class!(NSWorkspace), sharedWorkspace];
+            let system: id = msg_send![workspace, notificationCenter];
+            for (center, name) in [
+                (screens, "NSApplicationDidChangeScreenParametersNotification"),
+                (system, "NSWorkspaceScreensDidWakeNotification"),
+                (system, "NSWorkspaceSessionDidBecomeActiveNotification"),
+            ] {
+                let _: () = msg_send![center, addObserver: native_window
+                    selector: sel!(backplaneScreensChanged:)
+                    name: ns_string(name)
+                    object: nil
+                ];
+            }
             (*native_view).set_ivar(
                 WINDOW_STATE_IVAR,
                 Arc::into_raw(window.0.clone()) as *const c_void,
@@ -949,6 +1006,11 @@ impl Drop for MacWindow {
         this.display_link.take();
         unsafe {
             this.native_window.setDelegate_(nil);
+            let screens: id = msg_send![class!(NSNotificationCenter), defaultCenter];
+            let workspace: id = msg_send![class!(NSWorkspace), sharedWorkspace];
+            let system: id = msg_send![workspace, notificationCenter];
+            let _: () = msg_send![screens, removeObserver: window];
+            let _: () = msg_send![system, removeObserver: window];
         }
         this.input_handler.take();
         this.executor
@@ -1390,6 +1452,32 @@ impl PlatformWindow for MacWindow {
 
     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {
         self.0.as_ref().lock().request_frame_callback = Some(callback);
+        // On a displayless Mac, CVDisplayLink can fail with kCVReturnInvalidArgument.
+        // Drive bounded UI scripts through the same dirty-frame callback while
+        // the display link is absent. Normal clients never schedule this timer.
+        if std::env::var_os("GPUI_TEST_OCCLUDED_FRAMES").as_deref() == Some(std::ffi::OsStr::new("1"))
+            && std::env::args_os().any(|arg| arg == "--script")
+            && std::env::args_os().any(|arg| arg == "--exit-after")
+        {
+            let state = Arc::downgrade(&self.0);
+            let executor = self.0.lock().executor.clone();
+            executor
+                .spawn(async move {
+                    loop {
+                        Timer::after(Duration::from_millis(33)).await;
+                        let Some(window) = state.upgrade() else { break };
+                        let mut lock = window.lock();
+                        if lock.display_link.is_none() {
+                            if let Some(mut callback) = lock.request_frame_callback.take() {
+                                drop(lock);
+                                callback(Default::default());
+                                window.lock().request_frame_callback = Some(callback);
+                            }
+                        }
+                    }
+                })
+                .detach();
+        }
     }
 
     fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> crate::DispatchEventResult>) {
@@ -1398,6 +1486,14 @@ impl PlatformWindow for MacWindow {
 
     fn on_active_status_change(&self, callback: Box<dyn FnMut(bool)>) {
         self.0.as_ref().lock().activate_callback = Some(callback);
+    }
+
+    fn is_hidden(&self) -> bool {
+        self.0.as_ref().lock().hidden
+    }
+
+    fn on_hidden_status_change(&self, callback: Box<dyn FnMut()>) {
+        self.0.as_ref().lock().hidden_callback = Some(callback);
     }
 
     fn on_hover_status_change(&self, _: Box<dyn FnMut(bool)>) {}
@@ -1484,6 +1580,19 @@ impl PlatformWindow for MacWindow {
     fn draw(&self, scene: &crate::Scene) {
         let mut this = self.0.lock();
         this.renderer.draw(scene);
+    }
+
+    fn repeats_presents(&self) -> Repeats {
+        if skip_repeats() {
+            self.0.lock().repeats
+        } else {
+            Repeats::AfterEveryInput
+        }
+    }
+
+    #[cfg(not(feature = "macos-blade"))]
+    fn take_lost_picture(&self) -> bool {
+        self.0.lock().renderer.take_lost_picture() && skip_repeats()
     }
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
@@ -1935,9 +2044,12 @@ extern "C" fn window_did_change_occlusion_state(this: &Object, _: Sel, _: id) {
             .contains(NSWindowOcclusionState::NSWindowOcclusionStateVisible)
         {
             lock.move_traffic_light();
+            lock.present_next = true;
             lock.start_display_link();
+            lock.set_hidden(false);
         } else {
             lock.stop_display_link();
+            lock.set_hidden(true);
         }
     }
 }
@@ -1991,7 +2103,36 @@ extern "C" fn window_did_move(this: &Object, _: Sel, _: id) {
 extern "C" fn window_did_change_screen(this: &Object, _: Sel, _: id) {
     let window_state = unsafe { get_window_state(this) };
     let mut lock = window_state.as_ref().lock();
+    lock.present_next = true;
     lock.start_display_link();
+}
+
+/// Backplane: a screen was added, removed or changed its mode, or the screens or the person's session came back.
+extern "C" fn screens_changed(this: &Object, _: Sel, _: id) {
+    let window_state = unsafe { get_window_state(this) };
+    let mut lock = window_state.as_ref().lock();
+    lock.read_screen_rate();
+    lock.present_next = true;
+}
+
+/// Backplane: `BACKPLANE_GPUI_SKIP_REPEATS`. `0`: present as upstream does, the same picture again for a second after every input on every
+/// screen, a lost one not again. `2`: a screen whose rate varies gets the repeats only after fast input too. Anything else: as shipped.
+fn repeat_switch() -> &'static str {
+    static SWITCH: OnceLock<String> = OnceLock::new();
+    SWITCH.get_or_init(|| std::env::var("BACKPLANE_GPUI_SKIP_REPEATS").unwrap_or_default())
+}
+
+fn skip_repeats() -> bool {
+    repeat_switch() != "0"
+}
+
+/// Backplane: what a refresh asks for. `now`: present in any case.
+fn frame_options(state: &mut MacWindowState, now: bool) -> RequestFrameOptions {
+    let present = mem::take(&mut state.present_next) || now;
+    RequestFrameOptions {
+        require_presentation: present && skip_repeats(),
+        force_render: false,
+    }
 }
 
 extern "C" fn window_did_change_key_status(this: &Object, selector: Sel, _: id) {
@@ -2033,8 +2174,9 @@ extern "C" fn window_did_change_key_status(this: &Object, selector: Sel, _: id) 
                 #[cfg(not(feature = "macos-blade"))]
                 lock.renderer.set_presents_with_transaction(true);
                 lock.stop_display_link();
+                let options = frame_options(&mut lock, true);
                 drop(lock);
-                callback(Default::default());
+                callback(options);
 
                 let mut lock = window_state.lock();
                 lock.request_frame_callback = Some(callback);
@@ -2161,8 +2303,9 @@ extern "C" fn display_layer(this: &Object, _: Sel, _: id) {
         #[cfg(not(feature = "macos-blade"))]
         lock.renderer.set_presents_with_transaction(true);
         lock.stop_display_link();
+        let options = frame_options(&mut lock, true);
         drop(lock);
-        callback(Default::default());
+        callback(options);
 
         let mut lock = window_state.lock();
         lock.request_frame_callback = Some(callback);
@@ -2178,8 +2321,9 @@ unsafe extern "C" fn step(view: *mut c_void) {
     let mut lock = window_state.lock();
 
     if let Some(mut callback) = lock.request_frame_callback.take() {
+        let options = frame_options(&mut lock, false);
         drop(lock);
-        callback(Default::default());
+        callback(options);
         window_state.lock().request_frame_callback = Some(callback);
     }
 }

@@ -1,6 +1,8 @@
 //! Production element trees, real fonts, Taffy, prepaint and paint, with names, paths and links too long for their panes, in windows that
 //! draw nowhere (no display; the size matrix's `child` gives each run an empty home). Part of the merge gate.
 #[cfg(test)]
+pub(crate) use tests::test_app;
+#[cfg(test)]
 mod tests {
     use crate::{
         Backplane, art, hub, scale,
@@ -59,7 +61,7 @@ mod tests {
         })
     }
 
-    fn test_app(w: &mut Window, cx: &mut Context<Backplane>, token_file: std::path::PathBuf) -> Backplane {
+    pub(crate) fn test_app(w: &mut Window, cx: &mut Context<Backplane>, token_file: std::path::PathBuf) -> Backplane {
         let config = hub::Config {
             hub: String::new(),
             token_file,

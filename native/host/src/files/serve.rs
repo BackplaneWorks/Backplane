@@ -62,6 +62,15 @@ pub fn send(path: &str, ctype: &str, range_header: &str) -> HttpReply {
     head(status, ctype, extra, body)
 }
 
+/// `r`, or a 304 without the bytes when the client says it holds them: `If-None-Match` with the SHA-256 of the file, which the client counts itself
+/// (no reply carries an ETag, so only a client that knows this asks, and nothing is hashed for the others).
+pub fn unless_held(r: HttpReply, if_none_match: &str) -> HttpReply {
+    use sha2::{Digest, Sha256};
+    let Some(tag) = if_none_match.trim().strip_prefix('"').and_then(|t| t.strip_suffix('"')).filter(|t| t.len() == 64) else { return r };
+    if r.status != "200 OK" || hex::encode(Sha256::digest(&r.body)) != tag { return r }
+    HttpReply { status: "304 Not Modified", body: Vec::new(), ..r }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -83,6 +92,18 @@ mod tests {
         assert_eq!(send(d.join("none.png").to_str().unwrap(), "image/png", "").status, "404 Not Found");
         assert_eq!(send("/etc/pass\0wd", "image/png", "").status, "400 Bad Request"); assert_eq!(send("/dev/null", "image/png", "").status, "404 Not Found");
         let _ = std::fs::remove_dir_all(&d);
+    }
+    #[test] fn a_client_that_holds_the_file_is_not_sent_it_again_until_it_changes() {
+        use sha2::{Digest, Sha256};
+        let d = tmp("held"); let f = d.join("a.png"); std::fs::write(&f, b"first").unwrap();
+        let ask = |range: &str, tag: &str| unless_held(send(f.to_str().unwrap(), "image/png", range), tag);
+        let held = format!("\"{}\"", hex::encode(Sha256::digest(b"first")));
+        let r = ask("", &held); assert_eq!((r.status, r.body.len()), ("304 Not Modified", 0)); assert!(r.extra.contains("Content-Security-Policy"));
+        for other in ["", "*", "\"x\"", &held[1..65]] { assert_eq!(ask("", other).body, b"first", "{other}"); }
+        assert_eq!(ask("bytes=0-1", &held).body, b"fi");
+        std::fs::write(&f, b"other").unwrap(); // the same length
+        let r = ask("", &held); assert_eq!((r.status, r.body.as_slice()), ("200 OK", &b"other"[..]));
+        std::fs::remove_file(&f).unwrap(); assert_eq!(ask("", &held).status, "404 Not Found");
     }
     #[test] fn every_response_is_sandboxed_and_sends_no_referrer() {
         let d = tmp("csp"); let f = d.join("a.svg"); std::fs::write(&f, b"<svg xmlns='http://www.w3.org/2000/svg'><script>1</script></svg>").unwrap();

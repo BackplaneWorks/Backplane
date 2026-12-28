@@ -1,0 +1,47 @@
+// Windows drive and UNC path resolution in PlanFloorplannerLogic.resolveMgmtProject.
+// Compiled with PlanFloorplannerModel.swift alone via scripts/mobile/ios-unit-tests.sh.
+import Foundation
+
+var failed = 0, passed = 0
+func check(_ ok: Bool, _ name: String, _ got: Any = "") { if ok { passed += 1 } else { failed += 1; print("FAIL \(name): got \(got)") } }
+
+do {
+    let winRoot = "C:\\work\\proj"
+    let bsBoard = PlanBoardRef(
+        value: "C:\\work\\proj\\boards\\main\\main.kicad_pcb",
+        pcb: "C:\\work\\proj\\boards\\main\\main.kicad_pcb",
+        sch: "C:\\work\\proj\\boards\\main\\main.kicad_sch",
+        project: "C:\\work\\proj\\boards\\main\\main.kicad_pro"
+    )
+    let gotBs = PlanFloorplannerLogic.resolveMgmtProject(
+        targetPath: "C:\\work\\proj\\boards\\main\\main.kicad_pcb",
+        selectedBoard: bsBoard,
+        boards: [bsBoard],
+        root: winRoot
+    )
+    check(gotBs == "C:/work/proj/boards/main/main.kicad_pro", "Windows backslash path resolves without prepending root", gotBs)
+
+    let gotFs = PlanFloorplannerLogic.resolveMgmtProject(
+        targetPath: "C:/work/proj/boards/main/main.kicad_pcb",
+        selectedBoard: bsBoard,
+        boards: [bsBoard],
+        root: winRoot
+    )
+    check(gotFs == "C:/work/proj/boards/main/main.kicad_pro", "Windows forward-slash path resolves without prepending root", gotFs)
+
+    let uncBoard = PlanBoardRef(
+        value: "\\\\server\\share\\proj\\b.kicad_pcb",
+        pcb: "\\\\server\\share\\proj\\b.kicad_pcb",
+        sch: "\\\\server\\share\\proj\\b.kicad_sch",
+        project: "\\\\server\\share\\proj\\b.kicad_pro"
+    )
+    let gotUnc = PlanFloorplannerLogic.resolveMgmtProject(
+        targetPath: "\\\\server\\share\\proj\\b.kicad_pcb",
+        selectedBoard: uncBoard,
+        boards: [uncBoard],
+        root: "\\\\server\\share\\proj"
+    )
+    check(gotUnc == "//server/share/proj/b.kicad_pro", "UNC path resolves without prepending root", gotUnc)
+}
+
+print("plan floorplanner paths: \(passed) passed, \(failed) failed"); exit(failed == 0 ? 0 : 1)

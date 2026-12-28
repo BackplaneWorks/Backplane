@@ -48,6 +48,9 @@ let rows = DataFold.rows([t("1"), t("2"), u, t("3")], running: true)
 if rows.map(\.id) != ["fold:1", "u", "fold:3"] { print("rows", rows.map(\.id)); bad += 1 }
 if case .fold(let f) = rows[0], f.live { print("an earlier run is not live"); bad += 1 }
 if case .fold(let f) = rows[2], !f.live { print("the last run of a running turn is live"); bad += 1 }
+// a run the reader opened is not joined by older calls that arrive before it
+precondition(DataFold.rows([t("1"), t("2"), t("3")], running: false, split: ["2"]).map(\.id) == ["fold:1", "fold:2"])
+precondition(DataFold.rows([t("2"), t("3")], running: false, split: ["2"]).map(\.id) == ["fold:2"])
 let partials = DataFold.rows([
     DEntry(id: "live:t:42:stopped", kind: "assistant", text: "Stopped", at: 1),
     t("1"),

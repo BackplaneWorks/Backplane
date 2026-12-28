@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { badgeOf, dragPayload, handoffOf, nameProblem, parseCsv, sepOf, viewerOf } from "../src/viewers/files-model";
+import { badgeOf, cellValue, compareCells, dragPayload, fuzzyFilter, handoffOf, nameProblem, parseCsv, sepOf, sortedOrder, viewerOf, withHits } from "../src/viewers/files-model";
 
 describe("files-model: which viewer a file opens in", () => {
   test("design files hand off, documents get their viewer, the rest is code", () => {
@@ -31,6 +31,33 @@ describe("files-model: CSV", () => {
     expect(sepOf("a.csv", "a,b,c")).toBe(",");
     expect(parseCsv("a\nb\nc\n", ",", 2)).toEqual({ rows: [["a"], ["b"]], truncated: true });
   });
+  test("a column sorts by value in every spelling of a number", () => {
+    const asc = (...cells: string[]) => sortedOrder(cells.map((c) => [c]), 0, false).map((i) => cells[i]);
+    // what SPICE and instruments export
+    expect(asc("1.0e-3", "2.0e-6", "0.5", "5.0E-9", "1e+0")).toEqual(["5.0E-9", "2.0e-6", "1.0e-3", "0.5", "1e+0"]);
+    expect(asc("-1.0e-3", "-2.0e-6", "-0", "0", "+1.0e-6", "1.0e-3")).toEqual(["-1.0e-3", "-2.0e-6", "-0", "0", "+1.0e-6", "1.0e-3"]);
+    expect(asc("2", ".5", "0.1", "5.")).toEqual(["0.1", ".5", "2", "5."]);
+    // micro is U+00B5 or U+03BC, ohm U+03A9 or U+2126
+    expect(asc("1mF", "10\u03bcF", "1\u00b5F", "100nF")).toEqual(["100nF", "1\u00b5F", "10\u03bcF", "1mF"]);
+    expect(asc("10 k\u2126", "4.7k\u03a9", "100 \u2126")).toEqual(["100 \u2126", "4.7k\u03a9", "10 k\u2126"]);
+    // extreme finite values sort without subtraction overflow
+    expect(asc("1e308", "-1e308", "0")).toEqual(["-1e308", "0", "1e308"]);
+    expect(compareCells("-0", "0")).toBe(0);
+  });
+  test("an exponent needs its digits, and a value that fits no number is text", () => {
+    expect(cellValue("2.5e-3A")).toBe(0.0025);
+    expect(cellValue("2.5e-3 mA")).toBeCloseTo(2.5e-6, 12);
+    expect(cellValue(".5e-3")).toBe(0.0005);
+    expect(cellValue("5.e2")).toBe(500);
+    expect(cellValue("5E")).toBe(5);
+    expect(cellValue("5eV")).toBe(5);
+    expect(cellValue("-0")).toBe(0);
+    expect(cellValue("10\u03bc")).toBeCloseTo(10e-6, 12);
+    expect(cellValue("10 k \u03a9")).toBe(10000);
+    for (const s of ["1e999", "1e308k", "12E4567", "1e-", "1e+", "1e-V", "1N4148", "e5", ".", "+inf", "-inf", "10 V A", "10 k \u03a9 A", "10V\u00b5", "10\u03c0", "9".repeat(400)]) {
+      expect(cellValue(s)).toBeNull();
+    }
+  });
 });
 
 describe("files-model: explorer actions", () => {
@@ -51,5 +78,14 @@ describe("files-model: explorer actions", () => {
     expect(badgeOf({ "a.rs": "?" }, "a.rs")?.title).toBe("Untracked");
     expect(badgeOf({ src: "•" }, "src")?.letter).toBe("•");
     expect(badgeOf({}, "x")).toBeNull();
+  });
+});
+
+describe("files-model: the hub's matches in a project with more files than the list here", () => {
+  test("a file the list does not hold is found, one both hold shows once", () => {
+    const paths = ["a/motor.rs", "a/x.rs"];
+    expect(fuzzyFilter("last", withHits(paths, []))).toEqual([]);
+    expect(fuzzyFilter("last", withHits(paths, ["zz/last.rs"])).map((m) => m.path)).toEqual(["zz/last.rs"]);
+    expect(withHits(paths, ["a/x.rs", "zz/last.rs"])).toEqual(["a/motor.rs", "a/x.rs", "zz/last.rs"]);
   });
 });

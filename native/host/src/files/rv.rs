@@ -29,7 +29,6 @@ const PR: &str = include_str!("scripts/review_pr.sh");
 const MISSING: &str = "KiCad is not installed on this machine (no kicad-cli): get it from kicad.org/download or its package manager";
 const WAIT_OK: &str = "this project's own checks wait for your OK";
 
-fn copy() -> bool { crate::copy::on() }
 fn lines(s: &str) -> Vec<String> { bj::trim(s).split('\n').map(str::to_string).collect() }
 fn at(xs: &[String], i: usize) -> &str { xs.get(i).map(String::as_str).unwrap_or("") }
 fn or<'a>(text: &'a str, d: &'a str) -> &'a str { if bj::trim(text).is_empty() { d } else { text } }
@@ -47,7 +46,9 @@ async fn kicad_with(argv: &[String], ro: bool) -> Ran {
     let Some((c, rest)) = argv.split_first() else { return Ran { code: 127, out: MISSING.into() } };
     if c.is_empty() { return Ran { code: 127, out: MISSING.into() } }
     let a = rest.iter().map(String::as_str).collect::<Vec<_>>();
-    if ro { proc_ro(c, &a, "/", &[]).await } else { proc(c, &a, "/", &[]).await }
+    let models = super::kicad::blood::model_env(c);
+    let env = models.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect::<Vec<_>>();
+    if ro { proc_ro(c, &a, "/", &env).await } else { proc(c, &a, "/", &env).await }
 }
 
 // Versions: core/hist
@@ -78,9 +79,11 @@ impl ProbeBudget {
     pub fn run(&self, c: std::process::Command) -> bool {
         let left = self.end.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() { return false }
+        #[cfg(test)] PROBES.with(|n| n.set(n.get() + 1));
         succeeds_within(c, left.min(PROBE_DEADLINE))
     }
 }
+#[cfg(test)] thread_local! { /** how many probes this thread started */ pub static PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 /// Whether the revision `id` of the repository at `git_dir` holds the file `rel` (a read of the object store, nothing is checked out), within the budget.
 pub fn version_has_file_in(budget: &ProbeBudget, git_dir: &str, id: &str, rel: &str) -> bool {
     let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, "git");
@@ -182,7 +185,7 @@ async fn checks_inputs(cli: &str, out: &str, dir: &str, home: &str, trigger: &st
     let hash = hex::encode(Sha256::digest(cj.as_bytes()));
     // the OK is for the whole file (its hash), so the question shows every command in it, whatever the trigger: none is allowed unseen
     let trusted = text_of(&format!("{home}/checks.trusted")).split('\n').any(|l| bj::trim(l) == hash);
-    let ok = cs.is_empty() || (trusted && !copy());
+    let ok = cs.is_empty() || (trusted && !crate::copy::on());
     let mut runs = vec![];
     if ok { for c in &cs { let r = proc("sh", &["-c", &c.run], dir, &[]).await; runs.push(checks::Run { name: c.name.clone(), ok: r.code == 0, out: cut(&r.out, 4000) }) } }
     let tasks = checks::parse(or(&cl, checks::DEFAULT));
@@ -280,14 +283,15 @@ fn tick(cwd: &str, index: u64) -> Option<String> {
 
 // Releases
 fn rel_report(thread: &str, md: &str, why: &str) -> Value { json!({"report":{"thread":thread,"page":"release","md":md,"err":why}}) }
-/// Rvr.run.cmd: an export counts when its command worked and left new nonempty output
-async fn export_step(argv: &[String], label: &str) -> String {
+/// Rvr.run.cmd: an export counts when its command worked and left new nonempty output; what it warned of all the same goes to `warned`
+async fn export_step(argv: &[String], label: &str, warned: &mut Vec<String>) -> String {
     if argv.is_empty() { return format!("{label} failed: no export command") }
     let path = argv.iter().position(|a| a == "-o").and_then(|i| argv.get(i + 1)).cloned().unwrap_or_default();
     let before = sh(REL_OUTPUT, &[&path], "/").await;
     if before.code != 0 { return release::command_error(&format!("{label} output inspection"), before.code, &before.out) }
     let ran = kicad(argv).await;
     if ran.code != 0 { return release::command_error(label, ran.code, &ran.out) }
+    for w in release::export_warnings(&ran.out) { if !warned.contains(&w) { warned.push(w) } }
     let after = sh(REL_OUTPUT, &[&path], "/").await;
     if after.code != 0 { return release::command_error(&format!("{label} output inspection"), after.code, &after.out) }
     if bj::trim(&after.out).is_empty() || before.out == after.out { format!("{label} produced no new nonempty output") } else { String::new() }
@@ -308,7 +312,7 @@ async fn drawing_step(stage: &str, pcb: &str, tag: &str, commit: &str) -> Result
     }).await.unwrap_or_else(|e| Err(format!("drawings failed: {e}")))
 }
 /// Rvr.outputs.done: the BOM change, the notes, the file list, the metadata, and the staged folder renamed into place
-async fn publish_stage(ls: &[String], tag: &str, sch: &str, open: &[String]) -> J {
+async fn publish_stage(ls: &[String], tag: &str, sch: &str, open: &[String], warned: &[String]) -> J {
     let (t, src, gd, top, c, prev, pc, fin, stage, object) = (at(ls, 0), at(ls, 1), at(ls, 2), at(ls, 3), at(ls, 4), at(ls, 5), at(ls, 6), at(ls, 7), at(ls, 8), at(ls, 10));
     let rel = bj::drop(sch, 1 + bj::len(src));
     let prefix = bj::drop(src, 5 + bj::len(t));
@@ -320,12 +324,12 @@ async fn publish_stage(ls: &[String], tag: &str, sch: &str, open: &[String]) -> 
     if lst.code != 0 { return err(release::command_error("list release outputs", lst.code, &lst.out)) }
     let files: Vec<String> = bj::trim(&lst.out).split('\n').filter(|x| !bj::trim(x).is_empty()).map(str::to_string).collect();
     let when = iso_utc(now_s());
-    let written = std::fs::write(format!("{stage}/notes.md"), &notes).is_ok() & std::fs::write(format!("{stage}/manifest.json"), release::manifest(tag, c, &when, &files, open)).is_ok();
+    let written = std::fs::write(format!("{stage}/notes.md"), &notes).is_ok() & std::fs::write(format!("{stage}/manifest.json"), release::manifest(tag, c, &when, &files, open, warned)).is_ok();
     if !written { return err("release metadata could not be written; no outputs published, retry the same tag") }
     let done = sh(REL_COMMIT, &[stage, fin, gd, tag, c], "/").await;
     if done.code != 0 { return err(release::command_error("publish output directory", done.code, &done.out)) }
     J::obj(&[("dir", J::str(fin)), ("files", J::Arr(files.into_iter().map(J::Str).collect())), ("notes", J::Str(notes)), ("prev", J::str(prev)), ("commit", J::str(c)), ("tagObject", J::str(object)),
-        ("open", J::Arr(open.iter().map(|x| J::str(x)).collect()))])
+        ("open", J::Arr(open.iter().map(|x| J::str(x)).collect())), ("warnings", J::Arr(warned.iter().map(|x| J::str(x)).collect()))])
 }
 /// Rvr.in: the outputs built from the snapshot into a private staging folder; both it and the snapshot go, and the lock with them
 async fn release_in(ls: &[String], tag: &str, cli: &str) -> J {
@@ -344,12 +348,12 @@ async fn release_in(ls: &[String], tag: &str, cli: &str) -> J {
         else if let Err(e) = made { err(format!("create export directory failed: {e}")) }
         else if steps.is_empty() { err("no supported design files or export steps; no outputs published") }
         else {
-            let mut e = String::new();
-            for s in &steps { e = export_step(&s.argv, &format!("{} ({})", s.label, s.id)).await; if !e.is_empty() { break } }
+            let (mut e, mut warned) = (String::new(), vec![]);
+            for s in &steps { e = export_step(&s.argv, &format!("{} ({})", s.label, s.id), &mut warned).await; if !e.is_empty() { break } }
             let open = if e.is_empty() { match drawing_step(stage, &f.pcb, tag, at(ls, 4)).await { Ok(open) => open, Err(why) => { e = why; vec![] } } } else { vec![] };
             // a schematic-only project has no drawings: its empty drawings/ is not an output
             if f.pcb.is_empty() { let _ = std::fs::remove_dir(format!("{stage}/drawings")); }
-            if e.is_empty() { publish_stage(ls, tag, &f.sch, &open).await } else { err(format!("{e}; no outputs published, retry the same tag")) }
+            if e.is_empty() { publish_stage(ls, tag, &f.sch, &open, &warned).await } else { err(format!("{e}; no outputs published, retry the same tag")) }
         };
     if !t.is_empty() { let _ = std::fs::remove_dir_all(t); }
     if !stage.is_empty() { let _ = std::fs::remove_dir_all(stage); }
@@ -393,12 +397,12 @@ fn done_md(o: &J, published: &str) -> String {
     let list = |k: &str| -> Vec<String> { o.get_obj(k).elems().iter().map(|x| if let J::Str(s) = x { s.clone() } else { String::new() }).collect() };
     let (dir, names) = (o.get_str("dir", ""), list("files"));
     let files: Vec<String> = names.iter().map(|f| format!("- `{f}`")).collect();
-    format!("{}\n\n{}**Files** in `{dir}`\n\n{}{}", o.get_str("notes", ""), release::package_md(dir, &names, &list("open")), files.join("\n"), if published.is_empty() { String::new() } else { format!("\n\n{published}") })
+    format!("{}\n\n{}{}**Files** in `{dir}`\n\n{}{}", o.get_str("notes", ""), release::warnings_md(&list("warnings")), release::package_md(dir, &names, &list("open")), files.join("\n"), if published.is_empty() { String::new() } else { format!("\n\n{published}") })
 }
 /// RvJob.release: a release of the thread's folder at a resolved immutable commit
 async fn release_job(cli: &str, thread: &str, cwd: &str, tag: &str, publish_it: bool, force: bool, home: &str) -> Value {
     if !release::valid(tag) || cwd.is_empty() { return rel_report(thread, "", "invalid release tag or project folder") }
-    if copy() { return rel_report(thread, "", "No release: a hub on a copied log makes no releases") }
+    if crate::copy::on() { return rel_report(thread, "", "No release: a hub on a copied log makes no releases") }
     let r = sh(REL_SOURCE, &[cwd], "/").await;
     if r.code != 0 { return rel_report(thread, "", &format!("No release: {}", bj::trim(&r.out))) }
     let commit = bj::trim(&r.out).to_string();
@@ -478,7 +482,7 @@ async fn code_comment(hub: &Arc<Hub>, who: &Caller, id: &Value, p: &Value) -> Ve
             let n = |k: &str| bj::nat(j.raw(k, "0")).unwrap_or(0);
             let (l0, l1) = (n("l0").min(n("l1")), n("l0").max(n("l1")));
             let now_send = j.get_bool("send", false);
-            let (hunk, snip) = if l1 == 0 || !super::git::is_repo(&cwd).await { (String::new(), String::new()) } else {
+            let (hunk, snip) = if l1 == 0 || !super::git::is_repo(&cwd).await.unwrap_or(false) { (String::new(), String::new()) } else {
                 let text = super::hunks::scope_text(&cwd, thread, super::hunks::Scope::of(j.get_str("scope", "")), bj::nat(j.raw("context", "3")).unwrap_or(3)).await;
                 super::codeview::snippet(&super::hunks::parse(text.as_bytes()), file, side, if l0 == 0 { l1 } else { l0 }, l1)
             };
@@ -487,7 +491,7 @@ async fn code_comment(hub: &Arc<Hub>, who: &Caller, id: &Value, p: &Value) -> Ve
             if now_send { send.push(aid.clone()) }
         }
         "send" => {
-            let cs = super::thread_comments(hub, thread);
+            let cs = super::thread_comments(hub, thread).await;
             let want: Vec<String> = j.get_obj("ids").elems().iter().filter_map(|x| match x { J::Str(s) => Some(s.clone()), _ => None }).collect();
             send = review::held(&cs).into_iter().filter(|c| review::is_code(c) && (want.is_empty() || want.contains(&c.id))).map(|c| c.id.clone()).collect();
             if send.is_empty() { return fail("There are no comments waiting to be sent.".into()) }
@@ -497,7 +501,7 @@ async fn code_comment(hub: &Arc<Hub>, who: &Caller, id: &Value, p: &Value) -> Ve
     }
     if send.is_empty() { return vec![json!({"t":"reply","id":id,"ok":true,"result":{"id":aid,"thread":thread}})] }
     // the review goes to the agent as the person's message (a running turn is steered with it), the comments' ids after it (Review.prompt)
-    let mut body = review::packet(&super::thread_comments(hub, thread), &send);
+    let mut body = review::packet(&super::thread_comments(hub, thread).await, &send);
     let note = bj::trim(j.get_str("note", ""));
     if !note.is_empty() { body = format!("{note}\n\n{body}") }
     let Some(h) = hub.rpc_for("turn.start") else { return fail("The comments are kept, but the review was not delivered: no agent can be started here. They go with your next message.".into()) };
@@ -511,7 +515,19 @@ async fn code_comment(hub: &Arc<Hub>, who: &Caller, id: &Value, p: &Value) -> Ve
 pub struct Rv;
 impl RpcHandler for Rv {
     fn methods(&self) -> &'static [&'static str] { &["review.bom", "review.checks", "review.tick", "review.comment", "review.code", "review.release", "review.released"] }
-    fn call<'a>(&'a self, hub: &'a Arc<Hub>, _who: &'a Caller, id: &'a Value, method: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
+    /// A review reads the project's files between its awaits: the folder is asked first (reach.rs), and the work is done on a thread that may wait. Asked on
+    /// a hub worker, each one held it for as long as the drive stayed away, and eight of them stopped the hub for everybody.
+    fn call<'a>(&'a self, hub: &'a Arc<Hub>, who: &'a Caller, id: &'a Value, method: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
+        Box::pin(async move {
+            let thread = p.get("thread").and_then(Value::as_str).unwrap_or("");
+            let Some(cwd) = super::root_of(hub, thread).await.filter(|_| method != "review.comment") else { return Rv::answer(hub, who, id, method, p).await };
+            let (h, w, i, m, q) = (hub.clone(), Caller { gen: who.gen.clone(), client: who.client }, id.clone(), method.to_string(), p.clone());
+            super::reach::apart(&cwd.to_string_lossy(), move || async move { Rv::answer(&h, &w, &i, &m, &q).await }).await.unwrap_or_else(|s| vec![s.reply(id, thread)])
+        })
+    }
+}
+impl Rv {
+    fn answer<'a>(hub: &'a Arc<Hub>, _who: &'a Caller, id: &'a Value, method: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
             let j = J::of(p);
             let thread = j.get_str("thread", "");
@@ -554,7 +570,7 @@ impl RpcHandler for Rv {
                 }
                 "review.tick" => {
                     let index = bj::nat(j.raw("index", "0")).unwrap_or(0);
-                    if copy() { return reply(false, json!({"error":"a hub on a copied log writes no checklist"})) }
+                    if crate::copy::on() { return reply(false, json!({"error":"a hub on a copied log writes no checklist"})) }
                     let (c, i) = (cwd.clone(), index);
                     match tokio::task::spawn_blocking(move || tick(&c, i)).await.ok().flatten() {
                         Some(text) => reply(true, json!({"ticked":{"thread":thread,"tasks":tasks_json(&checks::parse(&text)).value()}})),
@@ -611,8 +627,7 @@ mod tests {
     /// a stand-in kicad-cli: every export writes what -o names, ERC and DRC write empty reports
     fn fake_cli(dir: &str) -> String {
         let p = format!("{dir}/kicad-cli");
-        std::fs::write(&p, "#!/bin/sh\nout=; prev=; for a in \"$@\"; do [ \"$prev\" = -o ] && out=$a; prev=$a; done\ncase \"$1 $2\" in\n'sch erc') echo '{\"sheets\":[]}' > \"$out\";;\n'pcb drc') echo '{\"violations\":[],\"unconnected_items\":[],\"schematic_parity\":[]}' > \"$out\";;\n*) case \"$out\" in */) mkdir -p \"$out\"; echo x >> \"$out/$3.gbr\";; *) echo x > \"$out\";; esac;;\nesac\n").unwrap();
-        use crate::plat::fs::PermissionsExt; std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap(); p
+        crate::plat::tmp::exe(&p, "#!/bin/sh\nout=; prev=; for a in \"$@\"; do [ \"$prev\" = -o ] && out=$a; prev=$a; done\ncase \"$1 $2\" in\n'sch erc') echo '{\"sheets\":[]}' > \"$out\";;\n'pcb drc') echo '{\"violations\":[],\"unconnected_items\":[],\"schematic_parity\":[]}' > \"$out\";;\n*) case \"$out\" in */) mkdir -p \"$out\"; echo x >> \"$out/$3.gbr\";; *) echo x > \"$out\";; esac; echo \"warning: font 'Lato' is not installed\" >&2;;\nesac\n"); p
     }
     fn sym(r: &str, v: &str) -> String { format!("(symbol (lib_id \"Device:R\") (property \"Reference\" \"{r}\") (property \"Value\" \"{v}\") (property \"Footprint\" \"R_0603\"))\n") }
     #[tokio::test] async fn a_release_tags_exports_and_publishes_only_when_asked() {
@@ -629,6 +644,8 @@ mod tests {
         let r = release_job(&cli, "t", &d, "v1", false, false, &home).await; assert!(r["report"]["err"].as_str().unwrap().contains("commit or stash working changes"), "{r}"); std::fs::remove_file(format!("{d}/dirty.txt")).unwrap();
         let r = release_job(&cli, "t", &d, "v1", false, false, &home).await; assert_eq!(r["report"]["err"], "", "{r}");
         let md = r["report"]["md"].as_str().unwrap(); assert!(md.starts_with("# v1\n\nCommit `") && md.contains("First release.") && md.contains("- `b-bom.csv`") && md.contains("- `gerbers/gerbers.gbr`"), "{md}");
+        // every export warned of the same font: told once, though each worked
+        assert_eq!(md.matches("- font 'Lato' is not installed").count(), 1, "{md}");
         // the drawing package: the hub's fabrication and drill drawings and KiCad's two assembly views, on the page by their paths and in the manifest
         let fin = format!("{d}/.backplane/releases/v1");
         // release_prep.sh reports cygpath -m paths on Windows. Readback uses the caller's folder.
@@ -648,8 +665,7 @@ mod tests {
         let r = release_job(&cli, "t", &d, "v1", false, false, &home).await; assert!(r["report"]["err"].as_str().unwrap().contains("already exist"), "{r}");
         // the second release: notes carry the BOM change, the tag goes out by its object, gh is the stand-in
         std::fs::write(format!("{d}/b.kicad_sch"), format!("(kicad_sch {}{})", sym("R1", "2k"), sym("R2", "2k"))).unwrap(); g(&["add", "."]); g(&["commit", "-qm", "two"]);
-        std::fs::write(format!("{bin}/gh"), "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\necho https://example.invalid/releases/v2\n").unwrap();
-        use crate::plat::fs::PermissionsExt; std::fs::set_permissions(format!("{bin}/gh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::plat::tmp::exe(&format!("{bin}/gh"), "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\necho https://example.invalid/releases/v2\n");
         struct PathGuard(Option<std::ffi::OsString>);
         impl Drop for PathGuard { fn drop(&mut self) { match self.0.take() { Some(p) => std::env::set_var("PATH", p), None => std::env::remove_var("PATH") } } }
         let old_path = std::env::var_os("PATH");
@@ -667,7 +683,7 @@ mod tests {
     #[tokio::test] async fn a_failed_gate_stops_a_release_unless_forced_and_an_execution_failure_always() {
         for (k, v) in [("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@t"), ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@t")] { std::env::set_var(k, v) }
         let (d, home, bin) = (tmp("gate"), tmp("gate-home"), tmp("gate-bin")); let cli = fake_cli(&bin);
-        std::fs::write(&cli, "#!/bin/sh\nout=; prev=; for a in \"$@\"; do [ \"$prev\" = -o ] && out=$a; prev=$a; done\ncase \"$1 $2\" in\n'sch erc') echo '{\"sheets\":[{\"path\":\"/\",\"violations\":[{\"type\":\"t\",\"severity\":\"error\",\"description\":\"d\",\"items\":[]}]}]}' > \"$out\";;\n'pcb drc') echo '{\"violations\":[],\"unconnected_items\":[],\"schematic_parity\":[]}' > \"$out\";;\n*) case \"$out\" in */) mkdir -p \"$out\"; echo x >> \"$out/$3.gbr\";; *) echo x > \"$out\";; esac;;\nesac\n").unwrap();
+        crate::plat::tmp::exe(&cli, "#!/bin/sh\nout=; prev=; for a in \"$@\"; do [ \"$prev\" = -o ] && out=$a; prev=$a; done\ncase \"$1 $2\" in\n'sch erc') echo '{\"sheets\":[{\"path\":\"/\",\"violations\":[{\"type\":\"t\",\"severity\":\"error\",\"description\":\"d\",\"items\":[]}]}]}' > \"$out\";;\n'pcb drc') echo '{\"violations\":[],\"unconnected_items\":[],\"schematic_parity\":[]}' > \"$out\";;\n*) case \"$out\" in */) mkdir -p \"$out\"; echo x >> \"$out/$3.gbr\";; *) echo x > \"$out\";; esac;;\nesac\n");
         for a in [&["init", "-q"][..]] { proc("git", a, &d, &[]).await; }
         std::fs::write(format!("{d}/.gitignore"), ".backplane/releases\n").unwrap(); std::fs::write(format!("{d}/b.kicad_pro"), "{}").unwrap(); std::fs::write(format!("{d}/b.kicad_pcb"), "(kicad_pcb)").unwrap(); std::fs::write(format!("{d}/b.kicad_sch"), "(kicad_sch)").unwrap();
         proc("git", &["add", "."], &d, &[]).await; proc("git", &["commit", "-qm", "i"], &d, &[]).await;

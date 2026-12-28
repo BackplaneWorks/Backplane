@@ -20,7 +20,6 @@ def wait(f, s=20):
     return False
 time.sleep(5)
 x("click", 295, 421); time.sleep(1.5); shot("01-notifications-page")
-ok("the hub's page is drawn in the window", True)
 rpc("turn.start", {"thread": "t1", "text": "work first"})
 ok("Settled on: a finished turn raises a desktop notification", wait(lambda: len(notified()) >= 1), notified()); n1 = len(notified()); shot("02-finished-with-settled-on")
 x("click", 1193, 351); time.sleep(1.5); shot("03-settled-clicked-off")

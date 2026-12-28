@@ -30,7 +30,7 @@ direct() {
     --destination-port-ranges 22 --source-address-prefixes "$me/32" -o none 2>/dev/null || { echo "$vm: could not open ssh to $me in $vm-gate-nsg; the direct path is skipped" >&2; return 1; }
   echo "bpadmin@$pub"; }
 # the direct host's ssh options: the VMs' key, and bp-winbuild's host key as already known here (never a first key from a public address)
-sshx() { SX=(); case "$1" in *@*) SX=(-i "${WINBUILD_KEY:-$HOME/.ssh/bp-win}" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o HostKeyAlias="$vm");; esac; }
+sshx() { SX=(); case "$1" in *@*) SX=(-i "${WINBUILD_KEY:-$HOME/.ssh/bp-win}" -o IdentitiesOnly=yes -o PubkeyAcceptedAlgorithms=+ssh-ed25519 -o StrictHostKeyChecking=yes -o HostKeyAlias="$vm");; esac; }
 # the rule is this run's until it hands the direct host out: on any other end (a fallback, a failure, a signal) it is closed again
 used=; d=
 close_rule() { [ -n "$d" ] && [ -z "$used" ] && { az network nsg rule delete -g "$rg" --nsg-name "$vm-gate-nsg" -n winbuild-ssh -o none 2>/dev/null || echo "$vm: could not close the NSG rule winbuild-ssh (the desktop's watcher closes it once the VM is deallocated)" >&2; }; return 0; }

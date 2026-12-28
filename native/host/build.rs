@@ -36,10 +36,33 @@ fn build_worker() {
     assert!(status.success(), "cm-jail build failed");
 }
 
+/// The browser client's files (net/webingress.rs `static_asset`), compressed here once instead of per request: `$OUT_DIR/web/<file>.gz`, and
+/// `<file>.etag`, a tag of the plain content. Weak, because one tag stands for the plain and the compressed form.
+fn web_assets() {
+    use sha2::Digest;
+    use std::io::Write;
+    let (dist, out) = (Path::new("../../web/dist/assets"), Path::new(&env::var("OUT_DIR").unwrap()).join("web/assets"));
+    fs::create_dir_all(&out).unwrap();
+    for name in ["app.js", "mesh-worker.js", "terminal.js", "editor.js", "kicad-editor.js", "solid3d.js", "usage-chart.js", "viewer-pane.js", "pair.js", "style.css", "xterm.css", "favicon.svg", "favicon-light.svg", "notify.mp3"] {
+        println!("cargo:rerun-if-changed=../../web/dist/assets/{name}");
+        let plain = fs::read(dist.join(name)).unwrap_or_else(|e| panic!("web/dist/assets/{name}: {e}"));
+        let hash: String = sha2::Sha256::digest(&plain)[..16].iter().map(|b| format!("{b:02x}")).collect();
+        fs::write(out.join(format!("{name}.etag")), format!("W/\"{hash}\"")).unwrap();
+        if name.ends_with(".mp3") { continue } // compressed already
+        let mut gz = flate2::write::GzEncoder::new(vec![], flate2::Compression::best());
+        gz.write_all(&plain).unwrap();
+        fs::write(out.join(format!("{name}.gz")), gz.finish().unwrap()).unwrap();
+    }
+}
+
 fn main() {
     build_worker();
+    web_assets();
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/fold_inputs.rs");
+    println!("cargo:rerun-if-changed=Cargo.lock");
+    println!("cargo:rerun-if-changed=Cargo.toml");
+    let deps = fold_inputs::deps(&fs::read_to_string("Cargo.lock").unwrap(), &fs::read_to_string("Cargo.toml").unwrap());
     let mut out = String::new();
     for (name, _, _) in fold_inputs::FOLDS {
         let files = fold_inputs::inputs(name);
@@ -50,7 +73,7 @@ fn main() {
                 fs::read_to_string(Path::new("src").join(f)).unwrap_or_else(|e| panic!("{f}: {e}"))
             })
             .collect();
-        out.push_str(&format!("pub const {name}: u64 = {};\n", fold_inputs::stamp(texts.iter().map(String::as_str))));
+        out.push_str(&format!("pub const {name}: u64 = {};\n", fold_inputs::stamp(texts.iter().chain([&deps]).map(String::as_str))));
     }
     write_if_changed(&Path::new(&env::var("OUT_DIR").unwrap()).join("fold_stamps.rs"), &out);
     // Windows: the logo and VERSIONINFO of backplane-hub.exe (and every other binary of this crate)

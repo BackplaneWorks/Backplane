@@ -59,11 +59,14 @@ the DNP attribute are written; a new MPN or LCSC field is hidden.
 The fab's stock comes from the `pcbparts` MCP server (Settings > MCP servers can turn it off: `mcp.pcbparts`; the tests' stand-in is
 `BACKPLANE_PCBPARTS_URL`), through the hub (`kicad/parts.rs`): a fab number by `jlc_get_part`; an MPN by `jlc_get_part`, then
 `jlc_stock_check` (it also finds parts out of stock), then the fab number's price breaks; a part found before (within 7 days) is asked
-by its fab number only, one call. One worker asks, one call every 3 s at most and 300 an hour (the jlc tools take one part a call, so
-there is nothing to batch); answers are cached 6 h (a failure 15 min), outlive a restart through the history's last sample, and are
+by its fab number only, one call. One worker asks, one call every 3 s at most and 300 an hour. What waits goes up to 50 parts in one
+`jlc_get_parts` call (the fab's daily snapshot); a part it does not settle for certain (not found, gone, no price steps, an MPN several
+makers have), and every part of a call that failed, gets the lookup above, alone. The weekly `jlc_stock_history` reads come after all
+stock, one part a call. `BACKPLANE_PARTS_BATCH=0` asks every part alone, its history right after it. Answers are cached 6 h (a failure 15 min), outlive a restart through the history's last sample, and are
 refreshed on that schedule while a BOM shows them. A 429 pauses every lookup for the `retry_after` it names (at least a minute, doubled
 for each limit in a row, at most 30 minutes; the key goes back to the head of the queue, never retried in a loop), and the BOM says
-"Stock check paused" (`paused`). A typed MPN is looked up once it is on the line, never per keystroke. `mgmt.bom.alts {project, fab, need}` → `{alternatives: [{fab, model, mfr, stock, class, price,
+"Stock check paused" (`paused`). A call is one `curl`: the MCP session is opened once per URL and kept for 30 minutes (`mcpx/health.rs`); a server
+that no longer knows it is asked once more on a new one, and nothing else is sent twice. A typed MPN is looked up once it is on the line, never per keystroke. `mgmt.bom.alts {project, fab, need}` → `{alternatives: [{fab, model, mfr, stock, class, price,
 package}]}` asks `jlc_find_alternatives` on demand.
 
 ## Lifecycle (`mgmt.life.<digest>`)
@@ -78,7 +81,8 @@ last}], bom: {cost: [[day, $ a board]], instock: [[day, lines in stock]], lines}
   day for parts that ran low); at most 2000 a part (past 2500 the oldest go). It starts when Backplane first looks a part up; with one reading the
   panel says so and shows the values it has.
 - Lifecycle readings: `mouser_get_part`, ten parts a call, each part once a day, at most 40 calls a day (the distributors' allowance is
-  shared), mapped to active, NRND, EOL or unknown (Mouser states none for most parts: unknown). The badge counts NRND and EOL parts (`bad`
+  shared), full calls 5 s apart and one of fewer parts at most each minute; an outage is tried again after 5 min, doubled each time to an hour, inside the 40; a quota, or an error said as an
+  answer, checks nothing and ends the day's calls; mapped to active, NRND, EOL or unknown (Mouser states none for most parts: unknown). The badge counts NRND and EOL parts (`bad`
   with any EOL).
 
 ## Checks (`mgmt.checks.<digest>`)
@@ -89,7 +93,7 @@ summary (`kicad.checks.<digest>`: `drc`, `erc`, `sources`, `order`, `chip`) plus
 and `groups` (by source and rule, worst first, each with its count `n` and its first rows within the info's size; `kicad.checks.list` has
 the rest). A row: `{id, source, severity, rule, title, names, doc}`.
 
-- Each check's `state`: `none`, `running`, `deferred` (waiting for memory or another heavy KiCad job: `reason`), `fresh`, `stale` (the design
+- Each check's `state`: `none`, `running`, `deferred` (waiting for memory, a heavy job in KiCad or, for a run nobody asked for, another `kicad-cli`: `reason`), `fresh`, `stale` (the design
   changed since), `failed` (`reason`). Background runs leave KiCad's library checks out (`note`); `kicad.checks.run {full: true}` runs them too.
 - Background checks use `kicad-cli` on saved files, including after an agent releases the document. Unsaved edits can mark a prior
   editor result stale. Only an explicit Run or agent request can run checks in the editor and place markers on its canvas.

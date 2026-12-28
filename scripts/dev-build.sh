@@ -5,14 +5,13 @@
 # Whatever the flags, a build whose hub cannot start on a real-shaped home is not published (scripts/smoke-start.sh; SKIP_SMOKE=1 only when that script itself is what is broken).
 # The strip estimates time from the last successful build with the same test suites outstanding: an incremental build compiles one crate, a full one
 # hundreds, so counting crates says nothing. The bar stops at 95% until the build is done.
-# When every local build slot is taken this queues locally, and runs the tests and builds on a Boat box after BQ_OFFLOAD_AFTER (default 0 s with a reserved main slot, 420 s otherwise) or with free memory under BQ_LOW_GB (8) (scripts/lib-boat.sh; BP_NO_BOAT=1 forces local) and copies the programs
+# When every local build slot is taken this queues locally, and runs the tests and builds on a Boat box after BQ_OFFLOAD_AFTER (default 0 s with a reserved main slot, 15 s otherwise) or with free memory under BQ_LOW_GB (8) (scripts/lib-boat.sh; BP_NO_BOAT=1 forces local) and copies the programs
 # back to the paths a local run writes, after a sha256 check; the stage, the smoke start (always, SKIP_SMOKE is ignored for a box's build) and the publish happen here as ever.
 # Env: GPUI_DEV_DIR (default ~/.backplane-gpui-dev), BACKPLANE_DEV_STATUS (the status file; default $DEV/BUILD), BUILD_ROOT (the checkout to build; default this one),
 #      BP_GATE_TEST_SECS (positive seconds per test binary, default 600, also applies to isolated retries),
 #      KEEP_STAGE=1 (with --no-cut: keep the staged build in $DEV/.stage.XXXX and print its path; without it the stage is removed like every other exit's),
 #      PROFILE (cargo profile, default fast; release for fat LTO), HOST_TARGET / GPUI_TARGET / VOICE_TARGET (a CARGO_TARGET_DIR for each crate), ASSETS (an assets/ folder to ship; default the one in the build now current), JOBS (default: about 2 GB of free memory a job, a share of the cores, at most 28), BUILD_SLOTS / BUILD_LOCK_DIR / NO_SCCACHE (scripts/lib-buildslot.sh).
 set -u
-declare -A KEY   # the gate fills it; a cut built on a Boat box reads it without having gated here (an undeclared KEY made `${KEY[hub]}` an arithmetic name: "hub: unbound variable")
 ROOT=${BUILD_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}; HERE=$(cd "$(dirname "$0")" && pwd)
 DEV=${GPUI_DEV_DIR:-$HOME/.backplane-gpui-dev}; ST=${BACKPLANE_DEV_STATUS:-$DEV/BUILD}; J=${JOBS:-}  # cargo -j: JOBS, else sized from free memory once the build lock is held (below)
 case " $* " in *" --no-cut "*) [ -n "${BACKPLANE_DEV_STATUS:-}" ] || ST=$DEV/BUILD.nocut.$$;; esac   # a build that publishes nothing must not write the person's progress strip
@@ -20,7 +19,8 @@ case " $* " in *" --no-cut "*) [ -n "${BACKPLANE_DEV_STATUS:-}" ] || ST=$DEV/BUI
 # compiling together and filling RAM. This script runs again inside the slot (BQ_HELD); nothing it leaves behind can keep the slot.
 if [ -z "${BQ_HELD:-}" ]; then . "$HERE/lib-buildslot.sh"; export BQ_HELD=1
   queued() { mkdir -p "$DEV"; printf '{"phase":"building","text":"Queued behind %s local builds","done":0,"total":0}\n' "${1:-other}" > "$ST"; }
-  bo_ready && export BQ_OFFLOAD=1   # every slot taken: queue locally; a Boat box when eligible (lib-buildslot.sh bq_offload_now)
+  bq_boat && export BQ_OFFLOAD=1   # every slot taken: queue locally; a Boat box when eligible (lib-buildslot.sh bq_offload_now)
+  [ "$(bq_slots)" != 0 ] || [ -n "${BQ_OFFLOAD:-}" ] || [ -n "${BQ_MAIN:-}" ] || { echo "dev-build: BUILD_SLOTS=0, and Boat is off, or boat, rsync or flock is missing: not waiting forever" >&2; exit 2; }
   bq_run queued "$0" "$@"; rc=$?; rm -f "$ST"; exit $rc; fi
 . "$HERE/lib-buildslot.sh"; bp_notmp_target "${HOST_TARGET:-}" && bp_notmp_target "${GPUI_TARGET:-}" || exit 1   # lane temp and target dirs are on disk (lib-bptmp.sh)
 declare -A KEY SKIP   # the gate's suite keys; read by the smoke start on every path (a Boat build has none: `${KEY[hub]:-}` on an undeclared name is an unbound variable under set -u)
@@ -93,7 +93,6 @@ if [ "${BACKPLANE_DEV_PROFILE:-}" = 1 ]; then DEVF=dev-profile; HOSTF=(--feature
   # the web client with its profiler, into web/dist-dev-profile/ (never web/dist): the dev-profile hub serves it from there
   (cd "$ROOT/web" && bun build.ts --dev-profile) >&2 || echo "warning: the web client's dev-profile bundle did not build: the hub serves the plain one" >&2; fi
 # the voice helper: the hub looks for `backplane-voice` beside itself
-voicestep() { mark "voice"; CG "$ROOT/native/voice" "$VT" build --profile "$PROFILE" $OFFLINE -j "$J" --bin backplane-voice > "$LOG" 2>&1 || fail voice; }
 winstep() {
   mark "window"
   local BACKPLANE_COMMIT=   # the profiler reads the staged COMMIT for dev cuts
@@ -104,7 +103,6 @@ winstep() {
   grep 'Finished .* profile' "$LOG" | tail -1 | sed 's/^ */build: window /'
 }
 # `backplane`, the guard (native/guard): a small crate of its own, built first
-guardstep() { mark "guard"; CG "$ROOT/native/guard" "$UT" build --profile "$PROFILE" $OFFLINE -j "$J" > "$LOG" 2>&1 || fail guard; }
 # the four builds: four crates, four target dirs, so no cargo lock is shared. When free memory is tight (under BQ_SEQ_BUILD_GB, default 24 GiB or 14 on warm Boat fast builds),
 # finish host+guard+voice before linking/building the window so hub and gpui do not double peak RSS and trigger systemd-oomd.
 buildall() {
@@ -131,9 +129,10 @@ buildall() {
 # comes back into $LOG, and the programs are copied back to $HT/$GT/$VT/$UT/$PROFILE, hashed on the box and again here. The stage, the smoke start and the publish below stay local.
 boat_core() {
   BJOB="$(date +%s)-$$"; mark "boat"; local pullcef=0 ver RT body rc PULL f
-  BOXID=$(bo_box "$BX") || { bo_down "no box"; exit 98; }
+  BOXID=$(bo_box "$BX") || { rc=$?; [ "$rc" = 3 ] && { BOXID=; exit 94; }; [ "$rc" = 2 ] && { rc=$BOXID; BOXID=; bo_down "no box${rc:+: $rc}"; exit 98; }; BOXID=; bo_fault "$BX" "bp-build-$BX cannot be used"; exit; }
   bo_say "all build slots are busy: $([ "$GATE" = 1 ] && echo 'testing and ')building on Boat bp-build-$BX ($BOXID)"
-  bo_sync "$BOXID" "$ROOT" "$BJOB" || { bo_down "could not copy the worktree to $BOXID"; exit 98; }
+  bo_keep "$BX" "$BOXID" "$BJOB"
+  bo_sync "$BOXID" "$ROOT" "$BJOB" || { bo_fault "$BX" "could not copy the worktree to $BOXID"; exit; }
   if [ -n "$FEATURES" ]; then ver=$(sed -n 's/^pub const VERSION: &str = "\(.*\)";.*/\1/p' "$ROOT/native/gpui/src/viewers/cef.rs" | head -1); RT=${XDG_CACHE_HOME:-$HOME/.cache}/backplane/cef-runtime/$ver
     { [ -f "$RT/libcef.so" ] && [ -f "$RT/icudtl.dat" ]; } || pullcef=1; fi   # the Chromium runtime is already cached here, or it comes back with the window
   body="export BP_REMOTE_CORE=1 BQ_HELD=1 BACKPLANE_DEV_PROFILE=${BACKPLANE_DEV_PROFILE:-} BP_PULL_CEF=$pullcef PROFILE=$PROFILE BACKPLANE_COMMIT=${BACKPLANE_COMMIT:-} BACKPLANE_DEV_VERSION=$BACKPLANE_DEV_VERSION BUILD_ROOT=\$HOME/ws/src GPUI_DEV_DIR=\$BP_JOB/dev CEF_PATH=\$HOME/.cache/backplane/cef-rs"
@@ -141,7 +140,7 @@ boat_core() {
   [ "$GATE" = 0 ] || body+=" BP_GATE_TEST_SECS=$test_secs BP_TEST_REPORT_COMPILER=1"
   body+=" HOST_TARGET=\$HOME/target/native-host GPUI_TARGET=\$HOME/target/native-gpui VOICE_TARGET=\$HOME/target/native-voice GUARD_TARGET=\$HOME/target/native-guard"$'\n'"exec bash ~/ws/src/scripts/dev-build.sh$([ "$GATE" = 1 ] && echo ' --gate') --no-cut"
   bo_run "$BOXID" "$BJOB" "" "$body" > "$LOG" 2>&1; rc=$?
-  [ "$rc" = 98 ] && { bo_down "the build could not run on $BOXID"; exit 98; }
+  [ "$rc" = 98 ] && { bo_fault "$BX" "the build could not run on $BOXID"; exit; }
   [ "$rc" = 0 ] || fail "$(phase)"
   grep -E '^(gate: |build: |time: (compiling tests|testing) )' "$LOG"
   if [ "$GATE" = 1 ] && [ "${ok:-0}" = 1 ] && [ "$(gate_clean_head)" = "$GATE_HEAD" ] && grep -Fxq "gate-compiler: $GATE_COMPILER" "$LOG"; then for k in hub window voice guard; do [ "${SKIP[$k]:-0}" = 1 ] || { g=$(grep "^gate: $k tests" "$LOG" | tail -1); case "$g" in *" 0 failed"*) gok_put "$k" "${KEY[$k]}" "$(git -C "$ROOT" rev-parse --short HEAD)" "$g (on Boat bp-build-$BX)";; esac; }; done; fi
@@ -293,20 +292,21 @@ command -v bun >/dev/null 2>&1 || { [ -x "${BUN_INSTALL:-$HOME/.bun}/bin/bun" ] 
 command -v bun >/dev/null 2>&1 && { . "$ROOT/scripts/bun-pin.sh"; bun_pin_check bun; }   # a release builds it with deploy/bun-version's Bun
 if command -v bun >/dev/null 2>&1 && ( cd "$ROOT/tools/browser" && bun install --frozen-lockfile >/dev/null 2>&1 && bun build.ts "$D/backplane-browser" >/dev/null 2>&1 ); then :
 else prev=$DEV/builds/$(head -1 "$DEV/CURRENT" 2>/dev/null)/backplane-browser; [ -x "$prev" ] && cp "$prev" "$D/" || echo "warning: no browser helper built (bun missing or the build failed) and none to reuse" >&2; fi
-# Keep the opt-in dev Python environment, but stage the matching native
-# renderer when available. An explicit release bundle still takes priority.
-if [ -z "${SEXCRANDR_BUNDLE:-}" ] && [ -x "$DEV/sexcrandr/backplane-sexcrandr" ]; then
-  studio=$(sh "$ROOT/scripts/build-sexcrandr.sh" --dev-path)
-  if [ -x "$studio/backplane-sexcrandr" ]; then
-    cp -a "$studio/." "$D/" || exit 1
-    if [ -d "$DEV/sexcrandr/sexcrandr-venv" ]; then cp -a "$DEV/sexcrandr/sexcrandr-venv" "$D/" || exit 1; fi
-  fi
-fi
+mark "photo renderer"
+# SexyRendr beside the hub, of this checkout; an old one is never kept without a word (said again in the last lines), and never fails a build
+OLD_RENDERER=$(JOBS=$J sh "$ROOT/scripts/stage-sexcrandr.sh" "$D" "$DEV"); old_renderer() { [ -z "$OLD_RENDERER" ] || echo "warning: $OLD_RENDERER" >&2; }; old_renderer
 mark "step mesher"
 # the STEP mesher (native/step2glb, OpenCascade natively): the hub looks for `backplane-step2glb` beside itself; without one every STEP goes to
 # FreeCAD, seconds each. Built against the system's OpenCascade here (libocct-*-dev), kept between builds of the same sources.
 if sh "$ROOT/scripts/build-step2glb.sh" "$D/backplane-step2glb" > /dev/null 2> "$DEV/.step2glb-build.log"; then :
 else prev=$DEV/builds/$(head -1 "$DEV/CURRENT" 2>/dev/null)/backplane-step2glb; [ -x "$prev" ] && cp "$prev" "$D/" || echo "warning: no STEP mesher built (see $DEV/.step2glb-build.log) and none to reuse: STEP files go to FreeCAD" >&2; fi
+mark "kicad blood"
+# KiCad Blood's CLI, IPC server and library beside the hub and the client, from the commit the client's editor is pinned to. A build before is
+# reused only at that same commit: another one may speak a different ABI.
+if bash "$ROOT/scripts/build-kicad-blood.sh" "$D/kicad-blood" > "$DEV/.kicad-blood-build.log" 2>&1; then :
+else prev=$DEV/builds/$(head -1 "$DEV/CURRENT" 2>/dev/null)/kicad-blood; rm -rf "$D/kicad-blood"
+  if [ -s "$prev/REVISION" ] && [ "$(cat "$prev/REVISION")" = "$(. "$ROOT/scripts/lib-blood.sh"; blood_rev)" ]; then cp -r "$prev" "$D/kicad-blood"
+  else echo "warning: no KiCad Blood runtime built (see $DEV/.kicad-blood-build.log) and none of this commit to reuse: the native KiCad editor will not start" >&2; fi; fi
 mark "assets"
 A=${ASSETS:-$DEV/builds/$(head -1 "$DEV/CURRENT" 2>/dev/null)/assets}; [ -d "$A" ] && cp -r "$A" "$D/assets"
 # the generated assets the client draws come from this checkout (assets/GENERATED.md: kept in the repo), never only from the build before: a build that carried the
@@ -342,6 +342,6 @@ finish_time() {
   [ "$elapsed" -lt 1 ] || echo "$elapsed" > "$SECS"
 }
 kill "$TK" 2>/dev/null; wait "$TK" 2>/dev/null; TK=
-[ "$CUT" = 0 ] && { mark ""; finish_time; if [ -n "${KEEP_STAGE:-}" ]; then echo "built in $D"; D=; fi; exit 0; }
+[ "$CUT" = 0 ] && { mark ""; finish_time; if [ -n "${KEEP_STAGE:-}" ]; then echo "built in $D"; D=; fi; old_renderer; exit 0; }
 status ready "Build $(cat "$D/COMMIT") ready: publishing" "$est" "$est"; mark "publish"
-"$HERE/dev-cut.sh" "$D" 9>&-; rc=$?; mark ""; [ "$rc" != 0 ] || finish_time; exit $rc
+"$HERE/dev-cut.sh" "$D" 9>&-; rc=$?; mark ""; [ "$rc" != 0 ] || finish_time; old_renderer; exit $rc

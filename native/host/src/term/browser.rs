@@ -23,11 +23,10 @@ const ACTIVE_WATCH_GRACE: Duration = Duration::from_secs(10);
 /// Teach.refusal
 pub const REFUSAL: &str = "The person has the browser (teaching or taking over); wait for them to hand it back.";
 const NO_HELPER: &str = "the Backplane browser could not start: no backplane-browser helper next to the hub, in ~/.local/share/backplane or on PATH (set BACKPLANE_BROWSER=/path, or build it with scripts/build-browser.sh)";
-pub const PREVIEW: &[&str] = &["preview_open", "preview_navigate", "preview_snapshot", "preview_click", "preview_type", "preview_press", "preview_scroll", "preview_evaluate", "preview_wait_for", "preview_resize", "preview_status"];
 
 #[derive(Default)]
 struct St { input: Option<mpsc::Sender<String>>, pid: Option<u32>, exited: Option<watch::Receiver<bool>>, last_active: Option<std::time::Instant>, pending: HashMap<u64, oneshot::Sender<String>>, next: u64, gen: u64, drive: HashMap<String, String>, tabs: HashMap<String, String>, cast: HashMap<String, std::time::Instant>, far_watchers: HashMap<(String, String), (std::time::Instant, Option<std::time::Instant>)>, downloads: Vec<(String, PathBuf, String)> }
-pub struct Browser { hub: Arc<Hub>, st: Mutex<St>, exe: Option<PathBuf>, events: tokio::sync::broadcast::Sender<Value>, idle_ms: AtomicU64 }
+pub struct Browser { hub: Arc<Hub>, st: Mutex<St>, exe: Option<PathBuf>, events: tokio::sync::broadcast::Sender<Value>, idle_ms: AtomicU64, pub(crate) shots: Arc<super::shots::Shots> }
 
 static BROWSERS: OnceLock<std::sync::Mutex<HashMap<PathBuf, Arc<Browser>>>> = OnceLock::new();
 static STOPPED: AtomicBool = AtomicBool::new(false);
@@ -111,7 +110,7 @@ impl crate::api::HttpHandler for Downloads {
 }
 pub fn start(hub: &Arc<Hub>) {
     hub.register_http(Arc::new(Downloads));
-    let b = Arc::new(Browser { hub: hub.clone(), st: Mutex::new(St::default()), exe: helper_path(), events: tokio::sync::broadcast::channel(256).0, idle_ms: AtomicU64::new(default_idle_ms()) });
+    let b = Arc::new(Browser { hub: hub.clone(), st: Mutex::new(St::default()), exe: helper_path(), events: tokio::sync::broadcast::channel(256).0, idle_ms: AtomicU64::new(default_idle_ms()), shots: Arc::default() });
     BROWSERS.get_or_init(Default::default).lock().unwrap().insert(hub.cfg.home.clone(), b.clone());
     hub.register_rpc(Arc::new(Close(b.clone())));
     super::driver::start(hub, b);
@@ -328,6 +327,7 @@ impl Browser {
             match ev {
                 "frame" => if o.get("page").is_some() {
                     let n = o.get("n").cloned().unwrap_or(json!(0));
+                    self.shots.arrived(page);
                     self.hub.push_all(&json!({"t":"shot","bot":page,"n":n}));
                     let links: Vec<String> = {
                         let mut st = self.st.lock().await;
@@ -438,16 +438,21 @@ impl Browser {
     /// last request. Without a request nothing is cast and no JPEG is encoded (the native window draws its own page and never asks). At most one `cast` a second per page.
     /// The start page a new or empty page opens (Settings › Browser › Start page), None for a blank one.
     pub async fn home_url(&self) -> Option<String> { crate::settings::browser_start::home(&self.hub.setting(crate::settings::browser_start::KEY).await.unwrap_or_default()) }
-    pub async fn watch(self: &Arc<Self>, owner: &str) {
-        { let mut st = self.st.lock().await; let now = std::time::Instant::now();
+    /// Lease `owner`'s page so that its pictures come. False when nobody did in the last LEASE_MS: its newest picture may then be long out of date.
+    pub async fn watch(self: &Arc<Self>, owner: &str) -> bool {
+        const LEASE_MS: u64 = 2500;
+        let watched = { let mut st = self.st.lock().await; let now = std::time::Instant::now();
           st.last_active = Some(now);
-          if st.cast.get(owner).map_or(false, |t| now.duration_since(*t) < Duration::from_secs(1)) { return }
-          if st.cast.len() >= MAX_OWNERS { st.cast.clear() } st.cast.insert(owner.to_string(), now); }
+          let since = st.cast.get(owner).map(|t| now.duration_since(*t));
+          if since.is_some_and(|d| d < Duration::from_secs(1)) { return true }
+          if st.cast.len() >= MAX_OWNERS { st.cast.clear() } st.cast.insert(owner.to_string(), now); since.is_some_and(|d| d < Duration::from_millis(LEASE_MS)) };
         let (me, o) = (self.clone(), owner.to_string());
         // a phone's first look at a page that has none yet opens the start page (the helper does it once, on a page with no tabs)
         let home = self.home_url().await;
-        tokio::spawn(async move { let _ = me.ask(&o, "cast", &with_home_url(&json!({"ms": 2500}), home.as_deref())).await; });
+        tokio::spawn(async move { let _ = me.ask(&o, "cast", &with_home_url(&json!({"ms": LEASE_MS}), home.as_deref())).await; });
+        watched
     }
+    #[cfg(test)] pub(crate) async fn leased_ago(&self, owner: &str, ago: Duration) { self.st.lock().await.cast.insert(owner.to_string(), std::time::Instant::now().checked_sub(ago).unwrap()); }
     /// Who drives an owner's page: "" (the agent), "teach" or "takeover" (docs/teach.md `drive.<bot>`).
     /// Past MAX_OWNERS owners a new mode is refused (false) and the caller must not hand the page over; an existing owner's can always change.
     pub async fn set_drive(&self, owner: &str, mode: &str) -> bool {
@@ -520,6 +525,7 @@ impl crate::api::RpcHandler for Close {
         Box::pin(async move {
             let t = p.get("thread").and_then(Value::as_str).unwrap_or("");
             if !t.is_empty() && self.0.st.lock().await.input.is_some() { let _ = self.0.ask(t, "close", &json!({})).await; }
+            self.0.shots.gone(t);
             self.0.set_drive(t, "").await; self.0.st.lock().await.tabs.remove(t); self.0.hub.set_info(&format!("browser.tabs.{t}"), "").await;
             if !t.is_empty() && !crate::net::far::is(t) {
                 let (hub, ann_tabs, ann_drive) = (self.0.hub.clone(), json!({"bot": t, "tabs": ""}), json!({"bot": t, "drive": ""}));

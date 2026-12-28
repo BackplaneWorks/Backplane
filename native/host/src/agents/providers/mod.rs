@@ -1,5 +1,5 @@
 //! Providers whose turns are a process each, reported to the hub in Codex's shapes.
-//! Codex is the reference: providers/codex.rs. Grok/OpenCode/Muse/Antigravity/Pi/Oh My Pi are one file each, owned by their lanes
+//! Codex is the reference: providers/codex.rs. Grok/OpenCode/Muse/Antigravity/Pi/Oh My Pi/DeepSeek are one file each, owned by their lanes
 //! (docs/LANES.md); each exports `driver(provider) -> Option<Made>`, and the single chain in `driver()` below already lists all of them:
 //! a lane edits ONLY its own file(s). This file is the agents lane's.
 //!
@@ -12,7 +12,7 @@
 //! A driver is a small state machine for ONE turn: it names the command line, writes its handshake, and turns the process's own protocol
 //! (ACP / MSP / RPC JSON lines) into shapes and replies. It is built fresh per turn (`driver()`), so it keeps whatever it needs in itself.
 use serde_json::Value;
-pub mod acp; pub mod agy; pub mod agy_cli; pub mod codex; pub mod dialog; pub mod grok; pub mod msp; pub mod muse; pub mod omp; pub mod opencode; pub mod pi;
+pub mod acp; pub mod agy; pub mod agy_cli; pub mod codex; pub mod deepseek; pub mod dialog; pub mod grok; pub mod msp; pub mod muse; pub mod omp; pub mod opencode; pub mod pi;
 
 /// Everything about the turn a driver may read. `text` is the message with `$skill` mentions made real; `images` its image attachments' paths;
 /// `prompt` the runtime prompt (Hub.prompt ++ skills); `mcp_url` this process's Backplane MCP endpoint; `home` the hub's home;
@@ -98,7 +98,7 @@ pub struct Made { pub cli: &'static str, pub driver: Box<dyn Driver> }
 pub fn driver(provider: &str) -> Option<Made> {
     #[cfg(test)] { if provider == "testprov" { return Some(Made { cli: "testcli", driver: Box::new(test_driver::Td) }) } }
     codex::driver(provider).or_else(|| grok::driver(provider)).or_else(|| opencode::driver(provider)).or_else(|| muse::driver(provider))
-        .or_else(|| agy::driver(provider)).or_else(|| pi::driver(provider)).or_else(|| omp::driver(provider))
+        .or_else(|| agy::driver(provider)).or_else(|| pi::driver(provider)).or_else(|| omp::driver(provider)).or_else(|| deepseek::driver(provider))
 }
 
 /// A test-only provider: asks once, writes the person's answer back, ends with its turn (the seams a lane's driver uses).

@@ -13,7 +13,8 @@ use parking_lot::Mutex;
 use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle};
 use std::{
     borrow::Cow,
-    rc::Rc,
+    cell::{Cell, RefCell},
+    rc::{Rc, Weak},
     sync::Arc,
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -25,11 +26,72 @@ pub fn enable_headless_windows() {
     ENABLED.store(true, Ordering::Relaxed);
 }
 
+thread_local! { static SCALE: Cell<f32> = const { Cell::new(1.) }; }
+
+/// The display scale of this thread's headless windows (1 until it is called). An open window takes it at `Window::bounds_changed`.
+pub fn set_headless_scale(scale: f32) {
+    SCALE.with(|s| s.set(scale));
+}
+
 pub(crate) fn enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
 
+/// The monitor and the graphics adapter of a headless window, for tests that count presents.
+#[derive(Default)]
+pub struct HeadlessScreen {
+    software: Cell<bool>,
+    repeats: Cell<Option<crate::Repeats>>,
+    failing: Cell<bool>,
+    lost: Cell<bool>,
+    draws: Cell<usize>,
+    presents: Cell<usize>,
+    request_frame: RefCell<Option<Box<dyn FnMut(RequestFrameOptions)>>>,
+}
+
+thread_local! { static SCREEN: RefCell<Weak<HeadlessScreen>> = const { RefCell::new(Weak::new()) } }
+
+impl HeadlessScreen {
+    /// The screen of the window opened last on this thread, while that window is open.
+    pub fn last() -> Option<Rc<Self>> {
+        SCREEN.with(|s| s.borrow().upgrade())
+    }
+    /// Make the adapter one that draws on the processor, or a real one (as it starts).
+    pub fn set_software(&self, software: bool) {
+        self.software.set(software);
+    }
+    /// Make the monitor one that needs these repeats, or one that does not say (as it starts).
+    pub fn set_repeats(&self, repeats: Option<crate::Repeats>) {
+        self.repeats.set(repeats);
+    }
+    /// From now on no picture reaches the monitor, or every one does (as it starts).
+    pub fn set_failing(&self, failing: bool) {
+        self.failing.set(failing);
+    }
+    /// The graphics card reports now that the last picture was lost.
+    pub fn lose_last(&self) {
+        self.lost.set(true);
+    }
+    /// How many pictures were drawn for the monitor so far, the lost ones too.
+    pub fn draws(&self) -> usize {
+        self.draws.get()
+    }
+    /// The monitor refreshes `n` times. Answers how many pictures were presented. Call it outside an `App` update.
+    pub fn refresh(&self, n: usize, exposed: bool) -> usize {
+        let before = self.presents.get();
+        for _ in 0..n {
+            let mut request_frame = self.request_frame.borrow_mut();
+            request_frame.as_mut().expect("the window asks for frames")(RequestFrameOptions {
+                require_presentation: exposed,
+                force_render: false,
+            });
+        }
+        self.presents.get() - before
+    }
+}
+
 pub(crate) struct HeadlessWindow {
+    screen: Rc<HeadlessScreen>,
     bounds: Bounds<Pixels>,
     input_handler: Option<PlatformInputHandler>,
     atlas: Arc<SizeAtlas>,
@@ -37,7 +99,10 @@ pub(crate) struct HeadlessWindow {
 
 impl HeadlessWindow {
     pub(crate) fn new(params: WindowParams) -> Self {
+        let screen = Rc::new(HeadlessScreen::default());
+        SCREEN.with(|s| *s.borrow_mut() = Rc::downgrade(&screen));
         Self {
+            screen,
             bounds: params.bounds,
             input_handler: None,
             atlas: Arc::new(SizeAtlas::default()),
@@ -74,7 +139,7 @@ impl PlatformWindow for HeadlessWindow {
         self.bounds.size = size;
     }
     fn scale_factor(&self) -> f32 {
-        1.
+        SCALE.with(|s| s.get())
     }
     fn appearance(&self) -> WindowAppearance {
         WindowAppearance::Light
@@ -122,7 +187,9 @@ impl PlatformWindow for HeadlessWindow {
     fn is_fullscreen(&self) -> bool {
         false
     }
-    fn on_request_frame(&self, _: Box<dyn FnMut(RequestFrameOptions)>) {}
+    fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {
+        *self.screen.request_frame.borrow_mut() = Some(callback);
+    }
     fn on_input(&self, _: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>) {}
     fn on_active_status_change(&self, _: Box<dyn FnMut(bool)>) {}
     fn on_hover_status_change(&self, _: Box<dyn FnMut(bool)>) {}
@@ -132,13 +199,33 @@ impl PlatformWindow for HeadlessWindow {
     fn on_hit_test_window_control(&self, _: Box<dyn FnMut() -> Option<WindowControlArea>>) {}
     fn on_close(&self, _: Box<dyn FnOnce()>) {}
     fn on_appearance_changed(&self, _: Box<dyn FnMut()>) {}
-    fn draw(&self, _: &Scene) {}
+    fn draw(&self, _: &Scene) {
+        self.screen.draws.set(self.screen.draws.get() + 1);
+        if self.screen.failing.get() {
+            self.screen.lost.set(true);
+        } else {
+            self.screen.presents.set(self.screen.presents.get() + 1);
+        }
+    }
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
         self.atlas.clone()
     }
     fn update_ime_position(&self, _: Bounds<Pixels>) {}
     fn gpu_specs(&self) -> Option<GpuSpecs> {
         None
+    }
+    fn draws_in_software(&self) -> bool {
+        self.screen.software.get()
+    }
+    fn repeats_presents(&self) -> crate::Repeats {
+        if self.draws_in_software() {
+            crate::Repeats::Never
+        } else {
+            self.screen.repeats.get().unwrap_or(crate::Repeats::AfterEveryInput)
+        }
+    }
+    fn take_lost_picture(&self) -> bool {
+        self.screen.lost.take()
     }
 }
 

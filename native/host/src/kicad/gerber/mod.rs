@@ -39,7 +39,6 @@ pub type Diffs = (String, String, Vec<(String, compare::Place)>, u64);
 pub static DIFFS: std::sync::Mutex<Vec<Diffs>> = std::sync::Mutex::new(Vec::new());
 /// Exact-geometry Gerber-to-netlist reports (`iso_verify`) paired with a comparison, keyed by set path.
 pub static ISO_REPORTS: std::sync::Mutex<Vec<(String, String, iso_verify::Report)>> = std::sync::Mutex::new(Vec::new());
-fn cmp_board_is(path: &str) -> bool { path.starts_with(CMP) }
 
 /// Read a Gerber set (confined to canonical `root` when provided) into `iso_verify::Board`.
 pub fn iso_board_in(path: &Path, root: Option<&Path>) -> iso_verify::Board {
@@ -151,9 +150,7 @@ pub fn iso_report_json(r: &iso_verify::Report, set: &str, netlist_source: &str, 
 
 /// A set as a plot, as the board viewer draws one (kicad/plotread.rs `read` sends a Gerber path here), with its note: the set, its age
 /// against the board, what did not read; compared with the board (a CMP path), the differences marked and counted.
-pub fn plot(path: &str) -> super::plotgen::Read { plot_in(path, None) }
-
-/// The same, confined to canonical `root` when provided (skipping symlinked sets/members and companion boards outside `root`).
+/// Confined to canonical `root` when provided (skipping symlinked sets/members and companion boards outside `root`).
 pub fn plot_in(path: &str, root: Option<&Path>) -> super::plotgen::Read {
     let (set, cmp_board) = match path.strip_prefix(CMP) { Some(r) => { let (a, b) = r.split_once('\n').unwrap_or((r, "")); (a.to_string(), Some(b.to_string())) } None => (path.to_string(), None) };
     let sp = Path::new(&set);
@@ -218,7 +215,7 @@ pub fn plot_in(path: &str, root: Option<&Path>) -> super::plotgen::Read {
     if (p.edge.x0 as i32) > (p.edge.x1 as i32) { p.edge = p.b }
     p.note = note; p.warn = warn;
     // Fit fits the board's outline (not parts placed off it, nor marks of theirs)
-    if (p.edge.x0 as i32) <= (p.edge.x1 as i32) && cmp_board_is(path) { p.b = p.edge }
+    if (p.edge.x0 as i32) <= (p.edge.x1 as i32) && path.starts_with(CMP) { p.b = p.edge }
     super::plotgen::Read::Plot(Box::new(p), t)
 }
 
@@ -322,9 +319,7 @@ pub fn drill_items(file: &str, d: &excellon::Drills, plated: bool, out: &mut Vec
 }
 
 /// A set (folder, job file, or one file) read: its items, each file's (name, layer, objects), and what did not read.
-pub fn read_set(path: &Path) -> Read { read_set_in(path, None) }
-
-/// The same, confining every file read to canonical `root` when provided.
+/// Confines every file read to canonical `root` when provided.
 pub fn read_set_in(path: &Path, root: Option<&Path>) -> Read {
     let files = set_files_in(path, root);
     let mut r = Read::default();
@@ -373,9 +368,7 @@ pub fn read_set_in(path: &Path, root: Option<&Path>) -> Read {
 }
 
 /// The stamp of a set: every file's (name, size, modified), so a new export (files rewritten in place or replaced) shows at once.
-pub fn set_stamp(path: &Path) -> String { set_stamp_in(path, None) }
-
-/// The same, confining metadata enumeration to canonical `root` when provided.
+/// Confines metadata enumeration to canonical `root` when provided.
 pub fn set_stamp_in(path: &Path, root: Option<&Path>) -> String {
     let mut s = String::new();
     for f in set_files_in(path, root) { if let Ok(m) = std::fs::metadata(&f) { s.push_str(&format!("{}:{}:{:?};", f.display(), m.len(), m.modified().ok())) } }
@@ -389,7 +382,7 @@ mod tests {
     #[test] fn a_real_set_reads_cleanly() {
         let Ok(dir) = std::env::var("BACKPLANE_TEST_GERBERS") else { eprintln!("skipped: no BACKPLANE_TEST_GERBERS"); return };
         let t = std::time::Instant::now();
-        let r = read_set(Path::new(&dir));
+        let r = read_set_in(Path::new(&dir), None);
         let ms = t.elapsed().as_millis();
         let t2 = std::time::Instant::now();
         let (p, _) = super::super::plotgen::items_plot(r.items, 0);
@@ -405,7 +398,7 @@ mod tests {
     /// The comparison on a real set (BACKPLANE_TEST_GERBERS, BACKPLANE_TEST_BOARD): what each layer came to, and how long it took.
     #[test] fn a_real_set_compared_with_its_board() {
         let (Ok(dir), Ok(pcb)) = (std::env::var("BACKPLANE_TEST_GERBERS"), std::env::var("BACKPLANE_TEST_BOARD")) else { eprintln!("skipped"); return };
-        let r = read_set(Path::new(&dir));
+        let r = read_set_in(Path::new(&dir), None);
         let b = std::fs::read(&pcb).unwrap(); let fs = super::super::sexpr::forms(&b).unwrap(); let bi = super::super::plotgen::board_items(&fs);
         let t = std::time::Instant::now();
         let (marks, layers) = compare::compare(&r.items, &bi);

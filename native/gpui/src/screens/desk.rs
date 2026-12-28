@@ -189,7 +189,7 @@ pub fn deep_link_url(f: &Value) -> String {
 
 /// Parse a `backplane://` / `bpgpui://` / `backplane-gpui://` deep-link URL into a structured `NotifyTarget`.
 pub fn parse_target_url(url: &str) -> Option<NotifyTarget> {
-    use super::linkroute::unpct as pct_decode;
+    use crate::viewers::downloads::unpct as pct_decode;
     let raw = url.trim();
     if !crate::pairing::is_open_link(raw) { return None }
     let rest = ["backplane://", "bpgpui://", "backplane-gpui://"] // i18n-ok: protocol schemes
@@ -531,20 +531,30 @@ pub fn tick(this: &mut Backplane, window: &mut Window, _cx: &mut Context<Backpla
 
 static LINUX_NOTIFY_ACTIONS: OnceLock<bool> = OnceLock::new();
 
+/// Ubuntu (26.04's /etc/apparmor.d/notify-send) lets `notify-send` show a notification and no more: it drops the action, and hears of neither a
+/// click nor the end of its notification, so with `--wait` it would wait for ever and keep GNOME Shell from closing the notification for us.
+fn confined(label: &str) -> bool {
+    label.trim().strip_suffix(" (enforce)").is_some_and(|profile| profile.rsplit('/').next() == Some("notify-send")) // i18n-ok: an AppArmor label
+}
+
+/// Whether `notify-send` can tell of a click: it knows the flags, and the system lets it.
 fn linux_notify_supports_actions() -> bool {
     *LINUX_NOTIFY_ACTIONS.get_or_init(|| {
         if !cfg!(target_os = "linux") {
             return false;
         }
-        std::process::Command::new("notify-send") // i18n-ok: system binary
+        let Ok(help) = std::process::Command::new("notify-send") // i18n-ok: system binary
             .arg("--help")
             .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
-            .output()
-            .map_or(false, |o| {
-                let s = String::from_utf8_lossy(&o.stdout);
-                s.contains("--action") && s.contains("--wait") // i18n-ok: CLI flags
-            })
+            .spawn() else { return false };
+        // it runs the program by now (`spawn` returns after the exec), and its entry stays until it is waited for
+        let label = std::fs::read_to_string(format!("/proc/{}/attr/current", help.id())).unwrap_or_default();
+        help.wait_with_output().is_ok_and(|o| {
+            let s = String::from_utf8_lossy(&o.stdout);
+            s.contains("--action") && s.contains("--wait") // i18n-ok: CLI flags
+        }) && !confined(&label)
     })
 }
 
@@ -636,15 +646,17 @@ pub fn command(f: &Value) -> (String, Vec<String>) {
     let s = spec_for(f, current_os());
     (s.prog, s.args)
 }
+/// How many shown notifications are remembered and, on Linux, may wait for a click; an older one stays, but opens nothing and is not closed for you.
+pub(super) const KEPT: usize = 100;
 /// The notifications shown, by the alert's key: the id `notify-send` printed on Linux or the deterministic toast tag on Windows,
-/// so an answered need can close its own (bounded).
+/// so an answered need can close its own (the newest `KEPT`).
 static SHOWN: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 fn remember_shown(key: String, id: String) {
     if key.is_empty() { return }
     let mut v = SHOWN.lock().unwrap();
     v.retain(|(k, _)| *k != key);
     v.push((key, id));
-    if v.len() > 64 { v.remove(0); }
+    if v.len() > KEPT { v.remove(0); }
 }
 /// Shows the notification and keeps its id/tag under the alert's key; a missing notifier binary is not an error.
 pub fn show(f: &Value) {
@@ -673,7 +685,11 @@ pub fn show(f: &Value) {
         }
     }
     let spec = spec_for(f, os);
-    let linux_wait = os == "linux" && !over && spec.args.iter().any(|a| a == "--wait"); // i18n-ok: CLI flag
+    #[cfg(target_os = "linux")]
+    let linux_wait = !over && spec.args.iter().any(|a| a == "--wait"); // i18n-ok: CLI flag
+    // `notify-send` cannot tell of a click: shown over the bus, or with it as before
+    #[cfg(target_os = "linux")]
+    let words = (!over && !linux_wait && !url.is_empty()).then(|| spec.args[spec.args.len() - 2..].to_vec()).map(|mut v| { let body = v.pop().unwrap_or_default(); (v.pop().unwrap_or_default(), body) });
     if os == "windows" && !over && !key.is_empty() {
         remember_shown(key.clone(), win_tag(&key));
     }
@@ -682,26 +698,19 @@ pub fn show(f: &Value) {
     for (k, v) in spec.env {
         cmd.env(k, v);
     }
-    let _ = cmd.args(spec.args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().map(|mut c| {
+    cmd.args(spec.args);
+    #[cfg(target_os = "linux")]
+    if linux_wait || words.is_some() {
+        use super::waiters::{show, Said};
+        show(cmd, words, move |said| match said {
+            Said::Shown(id) => remember_shown(key.clone(), id),
+            Said::Clicked if !url.is_empty() => crate::push_opened(url.clone()),
+            Said::Clicked => {}
+        });
+        return;
+    }
+    let _ = cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().map(|mut c| {
         std::thread::spawn(move || {
-            if linux_wait {
-                if let Some(stdout) = c.stdout.take() {
-                    let reader = BufReader::new(stdout);
-                    let mut id_saved = false;
-                    for line in reader.lines().map_while(Result::ok) {
-                        let s = line.trim();
-                        if s.is_empty() { continue }
-                        if !id_saved && s.bytes().all(|b| b.is_ascii_digit()) {
-                            remember_shown(key.clone(), s.to_string());
-                            id_saved = true;
-                        } else if s == "default" && !url.is_empty() { // i18n-ok: freedesktop action id
-                            crate::push_opened(url.clone());
-                        }
-                    }
-                }
-                let _ = c.wait();
-                return;
-            }
             let Ok(o) = c.wait_with_output() else { return };
             if os == "windows" && !over { return }
             let id = String::from_utf8_lossy(&o.stdout).trim().to_string();
@@ -785,11 +794,27 @@ pub fn clear(f: &Value) {
     for (k, v) in spec.env {
         cmd.env(k, v);
     }
-    let _ = cmd.args(spec.args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map(|mut c| { std::thread::spawn(move || { let _ = c.wait(); }); });
+    cmd.args(spec.args);
+    #[cfg(target_os = "linux")]
+    if let Some(id) = id.filter(|_| !std::env::var("BACKPLANE_GPUI_NOTIFY_CMD").is_ok_and(|p| !p.is_empty())) { // i18n-ok: env var name
+        super::waiters::close(id, cmd);
+        return;
+    }
+    run_apart(cmd);
+}
+/// Starts `cmd` with no input or output and leaves it to a thread that only reaps it.
+pub(super) fn run_apart(mut cmd: std::process::Command) {
+    let _ = cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map(|mut c| { std::thread::spawn(move || { let _ = c.wait(); }); });
 }
 
 #[cfg(test)]
 mod tests { use super::*;
+    #[test] fn a_confined_notify_send_is_not_asked_to_wait() {
+        for l in ["notify-send (enforce)\n", "/usr/bin/notify-send (enforce)"] { assert!(confined(l), "{l}"); }
+        for l in ["", "unconfined\n", "notify-send (complain)", "snap.shop.app (enforce)", "my-notify-send (enforce)"] { assert!(!confined(l), "{l}"); }
+        let f = json!({"title":"T","body":"B","thread":"t1"});
+        assert!(!spec_for_with_linux_actions(&f, "linux", None, false).args.iter().any(|a| a == "--wait" || a.starts_with("--action")));
+    }
     #[test] fn speaks_on_a_change_and_each_beat_only_while_focused() {
         let s = said("t1", true);
         /* i18n-ok: a name */ assert!(due("", 0, "t1", true, 10), "never spoke");

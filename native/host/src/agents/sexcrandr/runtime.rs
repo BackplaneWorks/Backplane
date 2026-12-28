@@ -248,6 +248,27 @@ pub fn parse_stage_line(line: &str) -> Option<(u32, u32, String)> {
 mod scene_cache;
 pub(crate) use scene_cache::current as scene_revision;
 
+/// One preparation of a board at a time: who asks meanwhile waits and takes that one's scene from the cache.
+#[derive(Default)]
+struct BoardLine {
+    turn: tokio::sync::Mutex<()>,
+    forced: std::sync::atomic::AtomicU64,
+}
+
+fn board_line(home: &Path, pcb: &Path) -> std::sync::Arc<BoardLine> {
+    use std::{collections::HashMap, sync::{Arc, LazyLock, Mutex, Weak}};
+    type Lines = HashMap<(PathBuf, PathBuf), Weak<BoardLine>>;
+    static LINES: LazyLock<Mutex<Lines>> = LazyLock::new(Default::default);
+    let mut lines = LINES.lock().unwrap_or_else(|e| e.into_inner());
+    lines.retain(|_, l| l.strong_count() > 0);
+    let slot = lines.entry((home.into(), pcb.into())).or_default();
+    slot.upgrade().unwrap_or_else(|| {
+        let line = Arc::new(BoardLine::default());
+        *slot = Arc::downgrade(&line);
+        line
+    })
+}
+
 /// Run the cached scene synthesizer (`cli.py prepare`) and return its JSON manifest summary,
 /// streaming optional stage progress updates from stderr.
 pub async fn prepare_scene_with_progress<F>(
@@ -261,7 +282,13 @@ pub async fn prepare_scene_with_progress<F>(
 where
     F: FnMut(u32, u32, String) + Send,
 {
-    let key = scene_cache::Key::new(home, prep_cli, pcb, kicad_cli);
+    let models = crate::files::kicad::blood::model_env(kicad_cli);
+    let key = scene_cache::Key::new(home, prep_cli, pcb, kicad_cli, &models);
+    let line = board_line(home, pcb);
+    let forced = line.forced.load(std::sync::atomic::Ordering::Relaxed);
+    let _turn = line.turn.lock().await;
+    // one asked for again by hand that waited for another such is answered by it
+    let force = force && line.forced.load(std::sync::atomic::Ordering::Relaxed) == forced;
     if let Some(summary) = key.lookup(force) {
         on_stage(4, 5, "Loaded cached PCB scene...".into());
         return Ok(summary);
@@ -270,13 +297,16 @@ where
     // Retry that race even on first open, before a client has a revision.
     for attempt in 0..3 {
         let before = scene_revision(home, pcb)?;
-        match prepare_once(home, prep_cli, pcb, kicad_cli, force, &mut on_stage).await {
+        match prepare_once(home, prep_cli, pcb, kicad_cli, &models, force, &mut on_stage).await {
             Ok(summary) => {
                 let mut meta = key.remember(summary);
                 // Older helpers lack a model list. Also retain the pre-export
                 // revision if a save raced dependency validation.
                 if meta["revision"].is_null() {
                     meta["revision"] = Value::String(before);
+                }
+                if force {
+                    line.forced.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
                 return Ok(meta);
             }
@@ -294,6 +324,7 @@ async fn prepare_once(
     prep_cli: &Path,
     pcb: &Path,
     kicad_cli: &str,
+    models: &[(String, String)],
     force: bool,
     on_stage: &mut (impl FnMut(u32, u32, String) + Send),
 ) -> Result<Value> {
@@ -311,6 +342,7 @@ async fn prepare_once(
     if force {
         cmd.arg("--force");
     }
+    cmd.envs(models.iter().map(|(k, v)| (k, v)));
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

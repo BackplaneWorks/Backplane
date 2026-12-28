@@ -444,17 +444,13 @@ pub async fn run(spec: Value) -> Value {
     let mut child = match cmd.spawn() { Ok(c) => c, Err(e) => { cleanup(&dir); return answer(json!({"error": format!("could not start: {}", errs(&e.to_string()))})) } };
     let pid = child.id(); guard.pid = pid; crate::plat::proc::adopt(pid.unwrap_or(0), false);
     let (out, err) = (std::sync::Arc::new(Mutex::new(Tail { bytes: vec![], cut: 0 })), std::sync::Arc::new(Mutex::new(Tail { bytes: vec![], cut: 0 })));
-    let pump = |r: Option<tokio::process::ChildStdout>, t: std::sync::Arc<Mutex<Tail>>| tokio::spawn(async move {
-        let Some(mut r) = r else { return };
+    async fn pump(reader: Option<impl tokio::io::AsyncRead + Unpin>, t: std::sync::Arc<Mutex<Tail>>) {
+        let Some(mut r) = reader else { return };
         let mut buf = vec![0u8; 8192];
         while let Ok(n) = r.read(&mut buf).await { if n == 0 { break } let mut g = t.lock().unwrap(); g.bytes.extend_from_slice(&buf[..n]); if g.bytes.len() > 8 * CAP { let drop = g.bytes.len() - 4 * CAP; g.bytes.drain(..drop); g.cut += drop; } }
-    });
-    let pump_err = |r: Option<tokio::process::ChildStderr>, t: std::sync::Arc<Mutex<Tail>>| tokio::spawn(async move {
-        let Some(mut r) = r else { return };
-        let mut buf = vec![0u8; 8192];
-        while let Ok(n) = r.read(&mut buf).await { if n == 0 { break } let mut g = t.lock().unwrap(); g.bytes.extend_from_slice(&buf[..n]); if g.bytes.len() > 8 * CAP { let drop = g.bytes.len() - 4 * CAP; g.bytes.drain(..drop); g.cut += drop; } }
-    });
-    let (mut h_out, mut h_err) = (pump(child.stdout.take(), out.clone()), pump_err(child.stderr.take(), err.clone()));
+    }
+    let mut h_out = tokio::spawn(pump(child.stdout.take(), out.clone()));
+    let mut h_err = tokio::spawn(pump(child.stderr.take(), err.clone()));
     let sleep = |ms: u64| tokio::time::sleep(std::time::Duration::from_millis(ms));
     let mut timed_out = false;
     let status = tokio::select! {
@@ -481,9 +477,24 @@ pub async fn run(spec: Value) -> Value {
 pub(crate) fn test_home(tag: &str) -> crate::plat::tmp::TempDir {
     crate::plat::tmp::dir(&format!("vault-{tag}"))
 }
-/// The vault is process-wide, so tests that open one take this lock.
+/// The vault is process-wide, so tests that open one, or keep a secret, take this lock. When it is let go, also by a test that failed, the vault is
+/// as in a new process: a test that locks one on purpose leaves nothing for the next.
 #[cfg(test)]
-pub(crate) static TEST_LOCK: Mutex<()> = Mutex::new(());
+pub(crate) static TEST_LOCK: TestLock = TestLock(Mutex::new(()));
+#[cfg(test)]
+pub(crate) struct TestLock(Mutex<()>);
+#[cfg(test)]
+pub(crate) struct TestVault(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+#[cfg(test)]
+impl TestLock {
+    pub(crate) fn lock(&'static self) -> std::sync::LockResult<TestVault> {
+        self.0.lock().map(TestVault).map_err(|e| std::sync::PoisonError::new(TestVault(e.into_inner())))
+    }
+}
+#[cfg(test)]
+impl Drop for TestVault {
+    fn drop(&mut self) { *V.lock().unwrap_or_else(|e| e.into_inner()) = None } // the lock itself goes after this
+}
 
 #[cfg(test)]
 mod tests {
@@ -494,7 +505,7 @@ mod tests {
         let _l = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = crate::plat::tmp::dir("fakekr");
         let mark = dir.join("called");
-        for n in ["secret-tool", "security"] { let f = dir.join(n); std::fs::write(&f, format!("#!/bin/sh\necho $0 >> {}\nexit 1\n", crate::plat::fs::script_path(&mark))).unwrap(); std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap(); }
+        for n in ["secret-tool", "security"] { let f = dir.join(n); crate::plat::tmp::exe(&f, format!("#!/bin/sh\necho $0 >> {}\nexit 1\n", crate::plat::fs::script_path(&mark))); }
         let old = std::env::var_os("PATH").unwrap_or_default(); let mut p = vec![dir.to_path_buf()]; p.extend(std::env::split_paths(&old)); std::env::set_var("PATH", std::env::join_paths(p).unwrap());
         std::env::remove_var("BACKPLANE_VAULT_KEYRING");
         let v = Vault { home: dir.to_path_buf(), items: vec![], key: None, backend: String::new(), locked: false, why: String::new(), flush: String::new() };

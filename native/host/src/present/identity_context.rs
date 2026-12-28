@@ -72,18 +72,50 @@ pub(crate) fn watched(p: &Value) -> Option<Value> {
     Some(json!({"kind":p["kind"],"version":version,"comparison":comparison,"historyRel":rel}))
 }
 
+const BROWSER_PARSE_CAP: usize = 32;
+static BROWSER_PARSE_CACHE: std::sync::LazyLock<std::sync::Mutex<Vec<(String, (String, String))>>> =
+    std::sync::LazyLock::new(Default::default);
+
 /// Browser helper info is available in the presenter's hubInfo, or in session.info.
 pub fn browser(info: &Value, sel: &str) -> (String, String) {
+    if sel.is_empty() { return Default::default() }
+    let Some(obj) = info.as_object() else { return Default::default() };
     let key = format!("browser.tabs.{sel}");
-    let parsed: Value = serde_json::from_str(info[&key].as_str().unwrap_or("")).unwrap_or(Value::Null);
-    let Some(tab) = parsed["tabs"].as_array().and_then(|tabs| tabs.iter().find(|t| t["active"] == true)) else { return Default::default() };
-    let url = tab["url"].as_str().unwrap_or("");
-    if !(url.starts_with("https://") || url.starts_with("http://") || url == "about:blank") { return Default::default() }
-    let title = tab["title"].as_str().unwrap_or("");
-    let private_path = |s: &str| s.contains("/home/") || s.contains("/Users/") || s.contains(":\\");
-    let url = if private_path(url) { "" } else { url };
-    let title = if private_path(title) { "" } else { title };
-    (title.into(), url.into())
+    let raw = obj.get(&key).and_then(Value::as_str).unwrap_or("");
+    if raw.is_empty() { return Default::default() }
+    {
+        let mut guard = BROWSER_PARSE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pos) = guard.iter().position(|(k, _)| k == raw) {
+            let last = guard.len() - 1;
+            if pos != last {
+                let e = guard.remove(pos);
+                guard.push(e);
+            }
+            return guard.last().unwrap().1.clone();
+        }
+    }
+    let parsed: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
+    let out = match parsed["tabs"].as_array().and_then(|tabs| tabs.iter().find(|t| t["active"] == true)) {
+        Some(tab) => {
+            let url = tab["url"].as_str().unwrap_or("");
+            if !(url.starts_with("https://") || url.starts_with("http://") || url == "about:blank") {
+                Default::default()
+            } else {
+                let title = tab["title"].as_str().unwrap_or("");
+                let private_path = |s: &str| s.contains("/home/") || s.contains("/Users/") || s.contains(":\\");
+                let url = if private_path(url) { "" } else { url };
+                let title = if private_path(title) { "" } else { title };
+                (title.into(), url.into())
+            }
+        }
+        None => Default::default(),
+    };
+    let mut guard = BROWSER_PARSE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.len() >= BROWSER_PARSE_CAP {
+        guard.remove(0);
+    }
+    guard.push((raw.to_string(), out.clone()));
+    out
 }
 
 pub fn facts(_st: &State, session: &Value, sel: &str, local_docs: &Value) -> Value {
@@ -137,7 +169,10 @@ mod tests {
         ] {
             let info = json!({"browser.tabs.t":json!({"tabs":[{"title":title,"url":url,"active":true}]}).to_string()});
             assert_eq!(browser(&info, "t"), (visible_title.into(), visible_url.into()));
+            // Repeated lookup hits parse cache identically
+            assert_eq!(browser(&info, "t"), (visible_title.into(), visible_url.into()));
         }
+        assert_eq!(browser(&json!({}), "t"), (String::new(), String::new()));
     }
 
 }

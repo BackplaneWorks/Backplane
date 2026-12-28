@@ -23,12 +23,12 @@ done
 static BROWSER_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub(crate) async fn hub_with_helper(name: &str) -> (Arc<Hub>, crate::plat::tmp::TempDir) {
-    use crate::plat::fs::PermissionsExt;
     let d = crate::plat::tmp::dir(&format!("br-{name}"));
-    let exe = d.join("backplane-browser"); std::fs::write(&exe, STANDIN).unwrap(); std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let exe = d.join("backplane-browser"); crate::plat::tmp::exe(&exe, STANDIN);
     let mut log = String::from("{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"f\",\"root\":\"/tmp\",\"at\":1700000000}\n");
     for t in ["t1", "t2", "b1", "b2", "b9"] { log += &format!("{{\"$\":\"ThreadCreated\",\"id\":\"{t}\",\"project\":\"p1\",\"title\":\"T\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"claude\",\"model\":\"\",\"at\":1700000001}}\n"); }
     std::fs::write(d.join("events.jsonl"), log).unwrap();
+    std::fs::write(d.join("token"), "roottoken").unwrap(); // a hub without one refuses every request
     let hub = Hub::start(Cfg { home: d.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
     // the helper is found when the driver starts: the variable and the start are one step, or a parallel test would give this hub its own helper
     { let _g = BROWSER_ENV_LOCK.lock().unwrap(); std::env::set_var("BACKPLANE_BROWSER", &exe); super::super::start(hub.clone()); }
@@ -97,22 +97,8 @@ fn text(body: &Value) -> String { body["$content"][0]["text"].as_str().unwrap().
 }
 
 #[cfg(unix)]
-fn proc_gone(pid: u32) -> bool {
-    if !crate::agents::proc::alive(pid) { return true }
-    // On Linux containers without a PID-1 zombie reaper, a killed grandchild stays a 'Z' zombie
-    // (kill(pid, 0) == 0 even though the process is already dead).
-    #[cfg(target_os = "linux")]
-    if let Ok(s) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-        if let Some((_, rest)) = s.rsplit_once(')') {
-            if rest.trim_start().starts_with('Z') { return true }
-        }
-    }
-    false
-}
-
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")] async fn browser_idle_reap_and_stop_kill_entire_process_group() {
-    use crate::plat::fs::PermissionsExt;
+    use crate::agents::proc::gone as proc_gone;
     let d = crate::plat::tmp::dir("br-reap");
     let pidf = d.join("helper.pid");
     let kidf = d.join("chrome.pid");
@@ -122,8 +108,7 @@ fn proc_gone(pid: u32) -> bool {
         k = kidf.display(),
     );
     let exe = d.join("backplane-browser");
-    std::fs::write(&exe, script).unwrap();
-    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::plat::tmp::exe(&exe, script);
     std::fs::write(d.join("events.jsonl"), "{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"f\",\"root\":\"/tmp\",\"at\":1700000000}\n{\"$\":\"ThreadCreated\",\"id\":\"t1\",\"project\":\"p1\",\"title\":\"T\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"claude\",\"model\":\"\",\"at\":1700000001}\n").unwrap();
     let hub = Hub::start(Cfg { home: d.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
     { let _g = BROWSER_ENV_LOCK.lock().unwrap(); std::env::set_var("BACKPLANE_BROWSER", &exe); super::super::start(hub.clone()); }

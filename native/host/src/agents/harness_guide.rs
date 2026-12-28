@@ -49,6 +49,15 @@ pub fn kicad_edit_reference() -> String {
         .unwrap_or_default()
 }
 
+/// What Claude is given as `kicad_edit`'s description. Claude Code shows the model the first 4,096 characters of an MCP tool's text, and the whole
+/// reference has 15,000: everything after `route` was never seen (evals/agent, kicad-*). The rest is `{describe: ...}` and `harness_guide(kicad)`.
+pub const KICAD_EDIT_BRIEF: &str = include_str!("kicad_edit_brief.md");
+/// Claude Code's limit on a tool description, less its own `… [truncated]`.
+pub const CLAUDE_DESCRIPTION_MAX: usize = 4096;
+pub fn brief_for_claude(tools: &mut [Value]) {
+    if let Some(t) = tools.iter_mut().find(|t| t["name"] == "kicad_edit") { t["description"] = json!(KICAD_EDIT_BRIEF.trim_end()); }
+}
+
 /// Frontier `kicad_edit` description for active KiCad threads: strips the duplicate opening KiStack sentence
 /// (already in `<cad>`) and removes ALL-CAPS shouting while preserving 100% of the ops grammar.
 pub fn kicad_edit_frontier_description() -> String {
@@ -177,7 +186,8 @@ Tools: `fab_profile`, `plan_get`, `plan_propose`, `plan_update`, `plan_approve`,
         "skills" => {
             let env = super::skills::env_from(&ag.host.user_home, &ag.host.home, ag.host.kistack.as_deref());
             let dir = if main.is_empty() { cwd.clone() } else { main.clone() };
-            let discovered = super::skills::index(&env, &dir);
+            let d = dir.clone();
+            let discovered = match crate::files::reach::apart(&dir, move || async move { super::skills::index(&env, &d) }).await { Ok(v) => v, Err(s) => return (false, json!({"error": s.to_string()})) };
             let lines: Vec<String> = discovered
                 .iter()
                 .filter(|s| s.enabled && s.model)
@@ -287,15 +297,15 @@ fn concise_description(name: &str, has_kicad_files: bool) -> Option<&'static str
         "thread_launch" => Some("Launch a continuing subthread (optional provider/model/effort/speed, remote `machine`). Reports arrive automatically on turn end or ask (end turn instead of polling; `report: false` disables). Use `subthread: false` only when explicitly requested. Bots must pass `project`; call `model_list` for loose model names."),
         "delegate_task" => Some("Delegate one bounded task to a child thread (sees only `prompt`, no parent history; inherits Backplane skills so name a skill rather than pasting it). Result wakes this thread on completion; call `model_list` for loose model names."),
         "thread_update" => Some("Update a thread's title, report flag, provider/model/effort, account, pinned state, or parent. Sends no message and rejects provider/model/effort changes while a turn is running."),
-        "viewer_render" => Some("Render a KiCad board, schematic, 3D board, or STEP/GLB/STL model to PNGs for your own visual inspection (supports sheet, layers, 3D views, and zoomed component/region focus)."),
+        "viewer_render" => Some("Render a KiCad board, schematic, 3D board, or STEP/GLB/STL model to PNGs for your own visual inspection (sheet, layers, 3D views, crops). Use review_view for highlighted nets, footprints and callouts. Set review_view.sync_editor to show the focus in the live editor."),
         "viewer_show" => Some("Show a file in the user's Backplane viewer panel (displays to the user and returns UI state, NOT image pixels — use `viewer_render` or pass `render: true` for PNG pixels). Follows `.kicad_pcb` (Board/3d), `.kicad_sch` (Schematic), and `.step`/`.stp`/`.glb` (Mech) live."),
         "ask_user" => Some("Present an interactive choice card (single/multi-select + free-text) across desktop/web/mobile and wake this thread with the answer. End the turn while waiting."),
         "secret_run" => Some("Run a shell command with vault secrets injected via `env` or private temp `files` (prefer `files` over `$VAR` on a command line); secret values are masked from output."),
         "terminal_open" => Some("Open a visible interactive terminal in the person's chat so they can see and type into it (e.g. for a TUI, picker, or interactive prompt); returns terminal ID for `terminal_read`/`terminal_send`/`terminal_close`."),
         "model_list" => Some("List exact installed provider/model IDs and supported reasoning efforts (call before launching with a loosely named model)."),
-        "told_check" => Some("Check whether a topic/event key was already reported to the person."),
+        "told_check" => Some("Whether the person was already told something: pass `key` (as given to told_mark) or `text` (what you are about to say), one of the two is required."),
         "told_mark" => Some("Record a topic/event key as reported to the person to prevent duplicate updates."),
-        "work_run" => Some("Start a long-running or detached shell job (optional named lock); Backplane wakes you on completion."),
+        "work_run" => Some("Start a long or detached shell job (optional named lock); Backplane wakes you with its exit code and output. Then end your turn: no sleep, no polling. It can also wait: `until [ -e /abs/file ]; do sleep 5; done`."),
         "order_review" => Some("Manufacturing review: `gate` (buy thread pre-export check), `check` (state none/stale/current + verdict/issues), or `record` (save verdict ok/issues + summary after review)."),
         "gerber_verify" => Some("Exact integer-nanometre Gerber/Excellon-to-netlist isomorphism check (spanning-forest & Farkas certificates): reports certified/failed/inconclusive verdict, exact nm coordinates, net names, short chains, open gaps, ties, and missing pads."),
         _ => None,
@@ -595,6 +605,35 @@ struct LiveCapture {
     std_tools: Vec<Value>,
     fr_tools: Vec<Value>,
     guide_kicad_bytes: usize,
+    /// What the agent evals run on (evals/agent): a Claude thread of a KiCad project and of a code project, as (name, prompt, tools).
+    claude: Vec<(&'static str, String, Vec<Value>)>,
+    guide_kicad: String,
+}
+
+#[cfg(test)]
+mod brief_tests {
+    use super::*;
+    use crate::files::kicad::kedit::{describe, EXTRA};
+    /// Claude Code cuts a tool's text at CLAUDE_DESCRIPTION_MAX: an op past the cut is one Claude does not know.
+    #[test] fn the_kicad_edit_brief_reaches_claude_whole_and_names_real_ops() {
+        assert!(KICAD_EDIT_BRIEF.trim_end().encode_utf16().count() < CLAUDE_DESCRIPTION_MAX - 200, "{}", KICAD_EDIT_BRIEF.len());
+        let ops: Vec<&str> = describe::all(EXTRA).map(|d| d.name).collect();
+        for line in KICAD_EDIT_BRIEF.lines().filter_map(|l| l.strip_prefix("- {")) {
+            let op = line.split(':').next().unwrap();
+            assert!(ops.contains(&op), "the brief offers `{op}`, which kicad_edit does not have");
+        }
+        for op in ["find", "move", "set", "flip", "add", "delete", "route", "place", "place_board", "rule", "netclass", "place_footprint", "import_netlist", "plan_apply", "audit", "nets", "stackup", "lib_table"] {
+            assert!(KICAD_EDIT_BRIEF.contains(op), "the brief lacks `{op}`");
+        }
+    }
+}
+
+/// Tools no project thread lists: the mailroom's and the ledger's, for the evals of a coordinator's private run.
+fn bot_tools() -> Vec<Value> {
+    let mut v: Vec<Value> = crate::bots::mail::tools::OWN.iter().map(|n| crate::bots::mail::tools::tool(n)).collect();
+    v.extend(crate::bots::ledger::defs());
+    shorten(&mut v, false);
+    v
 }
 
 /// Real temp-hub capture: spins up `Hub` + `Agents` + `Mcp` on a temp home, creates one coding thread
@@ -647,11 +686,29 @@ async fn capture_live_turn() -> Result<LiveCapture, String> {
     // 3. Verify live progressive disclosure call: harness_guide(topic: "kicad")
     let (ok, guide_val) = call(&ag, th, &json!({"topic": "kicad"})).await;
     if !ok { return Err(format!("harness_guide(kicad) failed: {guide_val}")) }
-    let guide_kicad_bytes = guide_val["guide"].as_str().map_or(0, str::len);
+    let guide_kicad = guide_val["guide"].as_str().unwrap_or("").to_string();
+    let guide_kicad_bytes = guide_kicad.len();
+
+    // 4. The same hub's Claude threads (Claude lists every tool; Codex only the compact core)
+    let kwork = dir.join("board");
+    std::fs::create_dir_all(kwork.join("boards/main")).map_err(|e| format!("mkdir board: {e}"))?;
+    for ext in ["kicad_pro", "kicad_pcb", "kicad_sch"] {
+        std::fs::write(kwork.join(format!("boards/main/main.{ext}")), "{}").map_err(|e| format!("write board: {e}"))?;
+    }
+    let mut claude = vec![];
+    for (name, id, root) in [("coding", "t-live-claude", &work), ("kicad", "t-live-claude-kicad", &kwork)] {
+        let root = root.to_string_lossy().into_owned();
+        let project = format!("p-{name}");
+        hub.commit(&json!({"$":"ProjectCreated","id":project,"title":name,"root":root,"at":1700000004})).await.map_err(|e| format!("{e:#}"))?;
+        hub.commit(&json!({"$":"ThreadCreated","id":id,"project":project,"title":"Live Audit","env":"local","branch":"","worktree":"","provider":"claude","model":"opus","at":1700000005})).await.map_err(|e| format!("{e:#}"))?;
+        let clean = |s: String| s.replace(&*dir.to_string_lossy(), "/home/user");
+        let prompt = clean(ag.prompt_for(id, &root).await);
+        claude.push((name, prompt, mcp_srv.list_tools(&ag, id).await));
+    }
 
     ag.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
-    Ok(LiveCapture { std_prompt, fr_prompt, std_tools, fr_tools, guide_kicad_bytes })
+    Ok(LiveCapture { std_prompt, fr_prompt, std_tools, fr_tools, guide_kicad_bytes, claude, guide_kicad })
 }
 
 /// CLI entrypoint for `backplane-hub --harness-audit [--json] [--dump-dir DIR]`.
@@ -706,6 +763,27 @@ pub async fn run_audit(as_json: bool, dump_dir: Option<&Path>) -> i32 {
         {
             eprintln!("{e}");
             return 1;
+        }
+        let mut evals: Vec<(String, String)> = vec![("claude.tools.bot.json".into(), serde_json::to_string_pretty(&bot_tools()).unwrap_or_default()), ("claude.guide.kicad.md".into(), live.guide_kicad.clone())];
+        // what `kicad_edit {describe}` answers offline, so the evals' stand-in hub says the same
+        {
+            use crate::files::kicad::kedit::{describe, EXTRA};
+            let mut said = serde_json::Map::new();
+            said.insert(String::new(), describe::describe(&json!(true), None, None, EXTRA).unwrap_or_default());
+            for word in describe::words(EXTRA) {
+                if let Ok(v) = describe::describe(&json!(word), None, None, EXTRA) { said.insert(word, v); }
+            }
+            evals.push(("claude.describe.json".into(), serde_json::to_string_pretty(&said).unwrap_or_default()));
+        }
+        for (name, prompt, tools) in &live.claude {
+            evals.push((format!("claude.system.{name}.md"), prompt.clone()));
+            evals.push((format!("claude.tools.{name}.json"), serde_json::to_string_pretty(tools).unwrap_or_default()));
+        }
+        for (name, body) in &evals {
+            if let Err(e) = write_art(dir.join(name), body) {
+                eprintln!("{e}");
+                return 1;
+            }
         }
     }
 
@@ -876,12 +954,7 @@ mod tests {
         let kc_bin = kc_root.join("bin");
         std::fs::create_dir_all(&kc_bin).unwrap();
         let kc_cli = kc_bin.join(if cfg!(windows) { "kicad-cli.exe" } else { "kicad-cli" });
-        std::fs::write(&kc_cli, "#!/bin/sh\necho 10.99.0-bp.13.5\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&kc_cli, std::fs::Permissions::from_mode(0o755));
-        }
+        crate::plat::tmp::exe(&kc_cli, "#!/bin/sh\necho 10.99.0-bp.13.5\n");
         std::fs::write(
             kc_root.join("manifest.json"),
             r#"{"version":"10.99.0-bp.13.5","apiVersion":2,"sourceCommit":"abc1234"}"#,

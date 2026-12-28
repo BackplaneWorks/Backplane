@@ -2,7 +2,7 @@
 //! and stock and price over time, for the whole BOM and per part. History starts when Backplane first looked a part up; with one reading so
 //! far the panel says so and shows the values it has. Graphs: thin lines on the panel's ground, no decoration; hover shows the value and day.
 //! Pure rules first (dates, scaling, the nearest point), tested; the element code only lays out and paints.
-use crate::{hub::Command, i18n::{tf, trs}, theme, Backplane};
+use crate::{hub::Command, i18n::{tf, trs}, screens::mgmt_bom::money, theme, Backplane};
 use gpui::{prelude::*, *};
 use serde_json::{json, Value};
 use std::{cell::Cell, rc::Rc};
@@ -52,7 +52,6 @@ pub fn series(samples: &Value) -> (Vec<(f64, f64)>, Vec<(f64, f64)>) {
     let ss: Vec<&Value> = samples["samples"].as_array().into_iter().flatten().filter(|s| s["stock"].is_i64() && s["stock"].as_i64().unwrap_or(-1) >= 0).collect();
     (ss.iter().filter_map(|s| Some((s["at"].as_f64()?, s["stock"].as_f64()?))).collect(), ss.iter().filter_map(|s| Some((s["at"].as_f64()?, s["price"].as_f64()?))).collect())
 }
-pub fn money(v: f64) -> String { super::mgmt_bom::money(v) }
 fn count(v: f64) -> String { super::mgmt_bom::abbrev(v.round() as i64) }
 /// What a lifecycle reads as, and its tone.
 pub fn life_word(l: &str) -> (String, &'static str) {

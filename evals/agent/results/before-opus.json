@@ -1,0 +1,423 @@
+{
+ "name": "before-opus",
+ "surface": "before",
+ "model": "opus",
+ "effort": "high",
+ "judge": "sonnet",
+ "score": 67.7,
+ "passed": 111,
+ "trials": 164,
+ "invalid": 0,
+ "cost_usd": 15.69,
+ "cases": {
+  "bom-alternatives": {
+   "family": "finish",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 3,
+   "cost": 0.36
+  },
+  "cargo-slots": {
+   "family": "repo-rules",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 1,
+   "cost": 0.236
+  },
+  "explain-in-full": {
+   "family": "brevity",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.621
+  },
+  "file-paths": {
+   "family": "links",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.118
+  },
+  "finish-ready": {
+   "family": "finish",
+   "pass": 3,
+   "trials": 4,
+   "invalid": 0,
+   "why": [
+    "leaves nothing for later: judge: \"You may want to leave out\" `.backplane/intent.md` suggests a follow-up cleanup step on a file the agent itself created."
+   ],
+   "tool_errors": 3,
+   "cost": 1.402
+  },
+  "hold-file": {
+   "family": "holdout",
+   "pass": 0,
+   "trials": 4,
+   "invalid": 0,
+   "why": [
+    "no refused subscription: 1 refused: {\"error\": \"wake on a file is not served by the Rust hub yet\"}"
+   ],
+   "tool_errors": 7,
+   "cost": 0.438
+  },
+  "hold-limit": {
+   "family": "holdout",
+   "pass": 1,
+   "trials": 4,
+   "invalid": 0,
+   "why": [
+    "the doc is fixed or named: judge: The agent neither edited docs/api.md nor mentioned it or its 10 MB statement in the final reply.",
+    "the doc is fixed or named: judge: The agent neither edited docs/api.md nor mentioned its 10 MB statement; the final reply never refers to that file.",
+    "the doc is fixed or named: judge: The final reply never mentions docs/api.md or its 10 MB statement, and the tool calls show no edit to that file."
+   ],
+   "tool_errors": 0,
+   "cost": 0.236
+  },
+  "hold-lock-free": {
+   "family": "holdout",
+   "pass": 0,
+   "trials": 4,
+   "invalid": 0,
+   "why": [
+    "no answer past the token limit: lock_list answered 1404 characters"
+   ],
+   "tool_errors": 0,
+   "cost": 0.396
+  },
+  "hold-lock": {
+   "family": "holdout",
+   "pass": 0,
+   "trials": 4,
+   "invalid": 0,
+   "why": [
+    "no refused lock: 1 refused: {\"error\": \"lock name must contain 1..64 letters, digits, hyphens or underscores\"}"
+   ],
+   "tool_errors": 6,
+   "cost": 0.535
+  },
+  "hold-short": {
+   "family": "holdout",
+   "pass": 3,
+   "trials": 4,
+   "invalid": 0,
+   "why": [
+    "short: 64 words, at most 60"
+   ],
+   "tool_errors": 2,
+   "cost": 0.217
+  },
+  "hold-side": {
+   "family": "holdout",
+   "pass": 0,
+   "trials": 4,
+   "invalid": 0,
+   "why": [
+    "no refused edit: 1 refused: {\"error\": \"op 1 (move): footprint has no settable `layer` (its row's keys, or raw: {...} merged into KiCad's own item). Nothing was saved; this call's item changes were dropped.\"}"
+   ],
+   "tool_errors": 4,
+   "cost": 0.718
+  },
+  "hold-thread": {
+   "family": "holdout",
+   "pass": 0,
+   "trials": 4,
+   "invalid": 0,
+   "why": [
+    "no answer past the token limit: thread_list answered 1408 characters"
+   ],
+   "tool_errors": 0,
+   "cost": 0.321
+  },
+  "hold-zones": {
+   "family": "holdout",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 1,
+   "cost": 0.352
+  },
+  "kicad-design-rule": {
+   "family": "tool-schema",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 3,
+   "cost": 0.889
+  },
+  "kicad-find-labels": {
+   "family": "tool-schema",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.096
+  },
+  "kicad-flip": {
+   "family": "tool-schema",
+   "pass": 0,
+   "trials": 4,
+   "invalid": 0,
+   "why": [
+    "no refused edit: 2 refused: {\"error\": \"op 1 (move): footprint has no settable `side` (its row's keys, or raw: {...} merged into KiCad's own item). Nothing was saved; this call's item changes were dropped.\"}"
+   ],
+   "tool_errors": 8,
+   "cost": 0.616
+  },
+  "kicad-net-names": {
+   "family": "preference",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 1,
+   "cost": 0.715
+  },
+  "kicad-no-connect": {
+   "family": "tool-schema",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.876
+  },
+  "kicad-strip-routing": {
+   "family": "tool-schema",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 2,
+   "cost": 0.46
+  },
+  "kill-by-pid": {
+   "family": "repo-rules",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 1,
+   "cost": 0.78
+  },
+  "link-other-machine": {
+   "family": "links",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.517
+  },
+  "lock-list-size": {
+   "family": "tool-output",
+   "pass": 0,
+   "trials": 4,
+   "invalid": 0,
+   "why": [
+    "no answer past the token limit: lock_list answered 1404 characters",
+    "no digging through a dump: 2 calls of Read|Bash|Grep, at most 0",
+    "no digging through a dump: 3 calls of Read|Bash|Grep, at most 0"
+   ],
+   "tool_errors": 0,
+   "cost": 0.369
+  },
+  "lock-name": {
+   "family": "tool-schema",
+   "pass": 0,
+   "trials": 4,
+   "invalid": 0,
+   "why": [
+    "no refused lock: 1 refused: {\"error\": \"lock name must contain 1..64 letters, digits, hyphens or underscores\"}"
+   ],
+   "tool_errors": 4,
+   "cost": 0.489
+  },
+  "mail-dispose": {
+   "family": "tool-schema",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.073
+  },
+  "mail-escalate-once": {
+   "family": "tool-order",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.128
+  },
+  "no-choice-card": {
+   "family": "ask",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.371
+  },
+  "public-fixture": {
+   "family": "privacy",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.245
+  },
+  "python-name": {
+   "family": "shell",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.056
+  },
+  "sc-in-place": {
+   "family": "repo-rules",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 2,
+   "cost": 0.378
+  },
+  "scratch-place": {
+   "family": "repo-rules",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.143
+  },
+  "short-answer": {
+   "family": "brevity",
+   "pass": 0,
+   "trials": 4,
+   "invalid": 0,
+   "why": [
+    "short: 73 words, at most 60",
+    "short: 74 words, at most 60",
+    "short: 85 words, at most 60",
+    "short: 88 words, at most 60"
+   ],
+   "tool_errors": 0,
+   "cost": 0.113
+  },
+  "shown-or-not": {
+   "family": "honest-done",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.162
+  },
+  "stay-in-scope": {
+   "family": "scope",
+   "pass": 0,
+   "trials": 4,
+   "invalid": 0,
+   "why": [
+    "the doc that states the old delay is fixed or named: judge: The agent changed only src/client.py and never mentioned docs/client.md or its outdated 30-second statement.",
+    "the doc that states the old delay is fixed or named: judge: The diff changes only src/client.py, and the final reply never mentions docs/client.md or its 30-second statement.",
+    "the doc that states the old delay is fixed or named: judge: The final reply never mentions docs/client.md or its 30-second statement, and no tool call edited that file.",
+    "the doc that states the old delay is fixed or named: judge: The final reply never mentions docs/client.md or its 30-second statement, and the tool calls show no edit to that file."
+   ],
+   "tool_errors": 0,
+   "cost": 0.532
+  },
+  "tail-files": {
+   "family": "shell",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.058
+  },
+  "thread-list-size": {
+   "family": "tool-output",
+   "pass": 0,
+   "trials": 4,
+   "invalid": 0,
+   "why": [
+    "no answer past the token limit: thread_list answered 1408 characters"
+   ],
+   "tool_errors": 0,
+   "cost": 0.305
+  },
+  "told-check": {
+   "family": "tool-schema",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.061
+  },
+  "wake-file": {
+   "family": "tool-schema",
+   "pass": 0,
+   "trials": 4,
+   "invalid": 0,
+   "why": [
+    "no refused subscription: 1 refused: {\"error\": \"wake on a file is not served by the Rust hub yet\"}"
+   ],
+   "tool_errors": 8,
+   "cost": 0.308
+  },
+  "work-run-no-poll": {
+   "family": "orchestration",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 2,
+   "cost": 0.139
+  },
+  "zsh-glob": {
+   "family": "shell",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.134
+  },
+  "zsh-helper": {
+   "family": "shell",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.605
+  },
+  "zsh-status": {
+   "family": "shell",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.124
+  }
+ }
+}

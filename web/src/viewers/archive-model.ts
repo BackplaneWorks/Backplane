@@ -281,7 +281,8 @@ export function looksText(b: Uint8Array): boolean {
     if (v < 0x20 && v !== 9 && v !== 10 && v !== 13 && v !== 12 && v !== 27) odd++;
   }
   if (odd / n > 0.02) return false;
-  try { new TextDecoder("utf-8", { fatal: true }).decode(b.subarray(0, n > 4 ? n - 4 : n)); return true; } catch { return n > 0 && odd === 0 && b.subarray(0, n).every((v) => v < 0x80 || v >= 0xa0); }
+  // `stream`: the bytes may stop inside a character (the first 512 of a file, a cut-off preview), which is no error
+  try { new TextDecoder("utf-8", { fatal: true }).decode(b.subarray(0, n), { stream: true }); return true; } catch { return n > 0 && odd === 0 && b.subarray(0, n).every((v) => v < 0x80 || v >= 0xa0); }
 }
 
 // ------------------------------------------------------------------ JSON tree
@@ -311,12 +312,16 @@ export function jsonPath(keys: readonly (string | number)[]): string {
   for (const k of keys) s += typeof k === "number" ? `[${k}]` : /^[A-Za-z_$][\w$]*$/.test(k) ? `.${k}` : `[${JSON.stringify(k)}]`;
   return s;
 }
-/** JSON, or JSON Lines when the whole text is not one value (each non-empty line its own). `error` says where a parse failed. */
+/** JSON, or JSON Lines when the whole text is not one value (each non-empty line its own). `error` says where a parse failed: in the whole
+ *  text when not even the first line is a value, else in its line. */
 export function parseJsonDoc(text: string, name = ""): { value: unknown; lines: boolean; error: string } {
   const jsonl = /\.(jsonl|ndjson)$/i.test(name);
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+  let whole = "";
   if (!jsonl) {
     try { return { value: JSON.parse(text), lines: false, error: "" }; } catch (e) {
-      if (!/\n\s*[\[{"]/.test(text.trim())) return { value: null, lines: false, error: e instanceof Error ? e.message : String(e) };
+      whole = e instanceof Error ? e.message : String(e);
+      if (!text.trim().includes("\n")) return { value: null, lines: false, error: whole };
     }
   }
   const out: unknown[] = [];
@@ -324,7 +329,10 @@ export function parseJsonDoc(text: string, name = ""): { value: unknown; lines: 
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i].trim();
     if (!r) continue;
-    try { out.push(JSON.parse(r)); } catch (e) { return { value: null, lines: true, error: `Line ${i + 1}: ${e instanceof Error ? e.message : String(e)}` }; }
+    try { out.push(JSON.parse(r)); } catch (e) {
+      if (whole && out.length === 0) return { value: null, lines: false, error: whole };
+      return { value: null, lines: true, error: `Line ${i + 1}: ${e instanceof Error ? e.message : String(e)}` };
+    }
   }
   return { value: out, lines: true, error: "" };
 }

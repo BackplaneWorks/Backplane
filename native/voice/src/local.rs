@@ -28,14 +28,11 @@ pub struct Model {
     pub id: String,
     pub label: String,
     pub dir: String,
-    /// About what a download is, for the page.
+    /// What a download is, for the page.
     pub size: u64,
-    /// The archive. Upstream repacks it now and then (the same files, a new archive: 2026-11-07), so its own size and
-    /// checksum are not what is trusted: `files` are, checked after unpacking and before anything uses them.
-    pub pin: Pin,
-    /// A second source of the same files, one by one (`<mirror><name>`), when the archive fails or its files do not match.
-    pub mirror: Option<String>,
-    /// What must be in `dir` whatever the source: name, size, sha256.
+    /// Where its files are, one by one (`<from><name>`).
+    pub from: String,
+    /// What must be in `dir`: name, size, sha256.
     pub files: Vec<(String, u64, String)>,
 }
 
@@ -60,15 +57,15 @@ fn github(file: &str, size: u64, sha256: &str) -> Pin {
     Pin { url: format!("{GH}{file}"), size: Some(size), sha256: Some(sha256.to_string()), sha512: None }
 }
 
-/// A model: its archive on GitHub (unpinned: its files are), the same files on Hugging Face, and their pins.
-fn parakeet(v: &str, label: &str, size: u64, files: [(&str, u64, &str); 4]) -> Model {
+/// A model: its four files at REV of the publisher's repository. A full commit id, never a branch: `main` moves (on 2026-12-24 both models' encoders
+/// were replaced there), and so do the archives in sherpa-onnx's releases (replaced a day later), and then nothing fetched matches its pin.
+fn parakeet(v: &str, label: &str, rev: &str, files: [(&str, u64, &str); 4]) -> Model {
     let dir = format!("sherpa-onnx-nemo-parakeet-tdt-0.6b-{v}-int8");
     Model {
         id: format!("parakeet-{v}"),
         label: label.into(),
-        size,
-        pin: Pin { url: format!("{GH}{dir}.tar.bz2"), size: None, sha256: None, sha512: None },
-        mirror: Some(format!("https://huggingface.co/csukuangfj/{dir}/resolve/main/")),
+        size: files.iter().map(|f| f.1).sum(),
+        from: format!("https://huggingface.co/csukuangfj/{dir}/resolve/{rev}/"),
         files: files.iter().map(|(n, s, h)| (n.to_string(), *s, h.to_string())).collect(),
         dir,
     }
@@ -85,13 +82,13 @@ impl Pins {
                 npm("win-x64", "7vwdAw9PGEb0JLSpK7UFxAdp1vabBHK9Nhw2jFRBWSFgtslUPHIB0T6syJfRgiUGyCeNW9fJvcFAk2F2u7hBEw=="),
             ],
             models: vec![
-                parakeet("v2", "Parakeet TDT 0.6B v2 (English)", 482440461, [
+                parakeet("v2", "Parakeet TDT 0.6B v2 (English)", "84b478d541cdbf0c296a7ab5f1e20a6f8f998114", [
                     ("encoder.int8.onnx", 652282309, "92a10bd9c23936ea0566c29f963bc57c2a5df4261b6a8921c39abea66557ca8b"),
                     ("decoder.int8.onnx", 7257753, "4d097bae3bac5c96018d5293ba39f1b657296102b142affda40378f38b020f41"),
                     ("joiner.int8.onnx", 1739080, "77a29f3e5ac7d37074e0af465391b80f314015d5b97f0f90c6c7767f1d56f428"),
                     ("tokens.txt", 9384, "ec182b70dd42113aff6c5372c75cac58c952443eb22322f57bbd7f53977d497d"),
                 ]),
-                parakeet("v3", "Parakeet TDT 0.6B v3 (25 languages)", 487211443, [
+                parakeet("v3", "Parakeet TDT 0.6B v3 (25 languages)", "ed5d745623472f97cfc2e6c2916ee248798fc5a8", [
                     ("encoder.int8.onnx", 652282294, "1afbe69c1ffdabee94755f42e4daf1d93549131a3da11356bda84fcef0f2c479"),
                     ("decoder.int8.onnx", 11845274, "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5"),
                     ("joiner.int8.onnx", 6355277, "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98"),
@@ -175,7 +172,8 @@ pub fn install_turn(dir: &Path, progress: Progress) -> Result<(), String> {
 pub const SPEAKER_FILE: &str = "nemo_en_titanet_small.onnx";
 pub const SPEAKER_SIZE: u64 = 40257283;
 pub const SPEAKER_SHA256: &str = "ad4a1802485d8b34c722d2a9d04249662f2ece5d28a7a039063ca22f515a789e";
-const SPEAKER_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/nemo_en_titanet_small.onnx";
+/// The publisher's repository at one commit; the file in sherpa-onnx's releases can be replaced.
+const SPEAKER_URL: &str = "https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/7829dca2f727a909e19d85983779c16db91a8f98/nemo_en_titanet_small.onnx";
 pub fn speaker_path(dir: &Path) -> PathBuf { dir.join(SPEAKER_FILE) }
 pub fn speaker_ok(dir: &Path) -> bool { fs::metadata(speaker_path(dir)).is_ok_and(|m| m.is_file() && m.len() == SPEAKER_SIZE) && runtime_ok(dir, false) }
 /// `local-speaker`: fetches the speaker model alone, as `local-turn` does.
@@ -380,7 +378,6 @@ fn fetch_once(pin: &Pin, path: &Path, what: &str, progress: Progress) -> Result<
     progress(what, 0, pin.size.unwrap_or(0), "download");
     let res = match net::agent(None).get(&pin.url).call() {
         Ok(r) => r,
-        Err(ureq::Error::StatusCode(c)) => return Err((format!("{what}: HTTP {c}"), c >= 500)),
         Err(e) => return Err((net::error_msg(&e), true)),
     };
     if !res.status().is_success() {
@@ -430,12 +427,11 @@ fn fetch_once(pin: &Pin, path: &Path, what: &str, progress: Progress) -> Result<
 }
 
 /// Unpacks in-process; the tar crate refuses paths that climb out of INTO.
-fn untar(archive: &Path, into: &Path, bz2: bool) -> Result<(), String> {
+fn untar(archive: &Path, into: &Path) -> Result<(), String> {
     let tar_err = |e: std::io::Error| format!("tar: {e}");
     fs::create_dir_all(into).map_err(tar_err)?;
     let f = std::io::BufReader::new(fs::File::open(archive).map_err(tar_err)?);
-    let r: Box<dyn Read> = if bz2 { Box::new(bzip2::read::MultiBzDecoder::new(f)) } else { Box::new(flate2::read::MultiGzDecoder::new(f)) };
-    tar::Archive::new(r).unpack(into).map_err(tar_err)?;
+    tar::Archive::new(flate2::read::MultiGzDecoder::new(f)).unpack(into).map_err(tar_err)?;
     sync_tree(into)
 }
 
@@ -463,7 +459,7 @@ fn pieces(dir: &Path, stage: &Path, pins: &Pins, m: &Model, progress: Progress) 
         let tgz = stage.join("runtime.tgz");
         fetch_to(pin, &tgz, "speech runtime", progress)?;
         progress("speech runtime", 0, 0, "unpack");
-        untar(&tgz, &stage.join("rt"), false)?;
+        untar(&tgz, &stage.join("rt"))?;
         let pkg = stage.join("rt").join("package");
         if !fs::metadata(pkg.join(c_library())).is_ok_and(|m| m.len() > 0) {
             return Err(format!("speech runtime: {} is missing or empty in the package", c_library()));
@@ -474,13 +470,7 @@ fn pieces(dir: &Path, stage: &Path, pins: &Pins, m: &Model, progress: Progress) 
         sync_dir(dir);
     }
     if check_files(&dir.join(&m.dir), m).is_err() {
-        let got = match from_archive(stage, m, progress) {
-            Ok(d) => d,
-            Err(e) => match &m.mirror {
-                Some(base) => from_mirror(base, stage, m, progress).map_err(|e2| format!("{e}; second source: {e2}"))?,
-                None => return Err(e),
-            },
-        };
+        let got = one_by_one(stage, m, progress)?;
         sync_tree(&got)?;
         rm(&dir.join(&m.dir));
         fs::rename(&got, dir.join(&m.dir)).map_err(io)?;
@@ -513,30 +503,14 @@ fn bundled_ok(pins: &Pins) -> bool {
     pins.vad.size.is_none_or(|s| s == md.len()) && pins.vad.sha256.as_ref().is_none_or(|h| sha256_of(b).ok().as_ref() == Some(h))
 }
 
-/// The model's archive, unpacked in the staging folder, its files checked: the folder they are in.
-fn from_archive(stage: &Path, m: &Model, progress: Progress) -> Result<PathBuf, String> {
-    let tb = stage.join("model.tar.bz2");
-    fetch_to(&m.pin, &tb, &m.label, progress)?;
-    progress(&m.label, 0, 0, "unpack");
-    let un = untar(&tb, &stage.join("m"), true);
-    rm(&tb);
-    un?;
-    let d = stage.join("m").join(&m.dir);
-    rm(&d.join("test_wavs"));
-    check_files(&d, m)?;
-    Ok(d)
-}
-
-/// The model's files one by one from its second source, each checked as it comes.
-fn from_mirror(base: &str, stage: &Path, m: &Model, progress: Progress) -> Result<PathBuf, String> {
-    let d = stage.join("m2").join(&m.dir);
-    rm(&d);
+/// The model's files one by one, each checked as it comes: the staging folder they are in.
+fn one_by_one(stage: &Path, m: &Model, progress: Progress) -> Result<PathBuf, String> {
+    let d = stage.join(&m.dir);
     fs::create_dir_all(&d).map_err(|e| e.to_string())?;
-    let total: u64 = m.files.iter().map(|f| f.1).sum();
     let mut off = 0u64;
     for (name, size, sha) in &m.files {
-        let pin = Pin { url: format!("{base}{name}"), size: Some(*size), sha256: Some(sha.clone()), sha512: None };
-        let mut each = |what: &str, done: u64, _: u64, phase: &str| progress(what, off + done, total, phase);
+        let pin = Pin { url: format!("{}{name}", m.from), size: Some(*size), sha256: Some(sha.clone()), sha512: None };
+        let mut each = |what: &str, done: u64, _: u64, phase: &str| progress(what, off + done, m.size, phase);
         fetch_to(&pin, &d.join(name), &m.label, &mut each).map_err(|e| format!("{e} ({name})"))?;
         off += size;
     }
@@ -713,12 +687,27 @@ pub fn words_of(r: &Value) -> Vec<Word> {
 mod tests {
     use super::*;
 
+    /// Every model's address names a whole commit. A branch's or a release's file is replaced under us, and then no fresh install works.
+    #[test]
+    fn no_model_comes_from_an_address_that_moves() {
+        let p = Pins::pinned();
+        let mut urls: Vec<String> = p.models.iter().flat_map(|m| m.files.iter().map(|f| format!("{}{}", m.from, f.0))).collect();
+        urls.extend([crate::turn::URL.to_string(), SPEAKER_URL.to_string()]);
+        assert_eq!(urls.len(), 10);
+        for u in urls {
+            let rev = u.strip_prefix("https://huggingface.co/").and_then(|r| r.split_once("/resolve/")).and_then(|(_, r)| r.split('/').next()).unwrap_or("");
+            assert!(rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit()), "{u}");
+        }
+        // the npm packages: one version each, which npm does not let anyone publish twice
+        assert!(p.runtimes.iter().all(|r| r.1.url.ends_with(&format!("-{RUNTIME_VERSION}.tgz")) && r.1.sha512.is_some()));
+    }
+
     #[test]
     fn the_pins_are_0_14s() {
         let p = Pins::pinned();
         assert_eq!(p.runtimes.len(), 5);
-        assert_eq!(p.model("parakeet-v2").unwrap().size, 482440461);
-        assert!(p.models.iter().all(|m| m.files.len() == 4 && m.mirror.as_deref().is_some_and(|u| u.contains(&m.dir)) && m.pin.sha256.is_none()), "every model pins its files and has a second source");
+        assert_eq!(p.model("parakeet-v2").unwrap().size, 661288526);
+        assert!(p.models.iter().all(|m| m.files.len() == 4 && m.from.contains(&m.dir)));
         assert_eq!(p.model("parakeet-v3").unwrap().dir, "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8");
         assert_eq!(p.vad.sha256.as_deref(), Some("9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"));
         assert_eq!(p.vad.url, "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx");
@@ -787,7 +776,7 @@ mod tests {
         let p = t.path().join("a.tgz");
         fs::write(&p, gz.finish().unwrap()).unwrap();
         let into = t.path().join("deep/into");
-        let _ = untar(&p, &into, false);
+        let _ = untar(&p, &into);
         assert!(!t.path().join("deep/escape").exists());
     }
 }

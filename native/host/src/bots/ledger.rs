@@ -1,9 +1,9 @@
 //! The ledger tools of every thread's agent, a bot's or a plain thread's: told_check and told_mark (what the person was
 //! already told) and task_board_* (the shared task board). Records are the settings `told.<id>` and `board.<id>`, read from the model's index of the log; a change is a
 //! SettingSet committed through `World::also` like every tool's. order is kept where a list has ties: a family is read in reverse key order, then sorted stably.
-use super::rpc::Bots;
+use super::{api::ago, far::gs, rpc::Bots};
 use super::world::World;
-use crate::state::fam::turnend::{trim_ws as trim, key_norm};
+use crate::state::fam::{turnend::{trim_ws as trim, key_norm}, json::gnat};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -43,11 +43,9 @@ pub fn defs() -> Vec<Value> { serde_json::from_str(JSON).unwrap_or_default() }
 
 type Res = (bool, Value);
 fn fail(m: &str) -> Res { (false, json!({"error":m})) }
-fn gs<'a>(a: &'a Value, k: &str) -> &'a str { a.get(k).and_then(Value::as_str).unwrap_or("") }
 /// J.Json.get_str(o, k, d)
 fn gsd<'a>(a: &'a Value, k: &str, d: &'a str) -> &'a str { a.get(k).and_then(Value::as_str).unwrap_or(d) }
 /// J.Json.get_nat: a number, or a string of digits
-fn gnat(a: &Value, k: &str, d: u64) -> u64 { match a.get(k) { Some(Value::Number(n)) => n.as_u64().unwrap_or(d), Some(Value::String(s)) if !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()) => s.parse().unwrap_or(d), _ => d } }
 fn take(s: &str, n: usize) -> String { s.chars().take(n).collect() }
 fn drop_n(s: &str, n: usize) -> &str { s.char_indices().nth(n).map_or("", |(i, _)| &s[i..]) }
 fn len(s: &str) -> usize { s.chars().count() }
@@ -100,11 +98,6 @@ pub fn check<'a>(all: &'a [Told], now: u64, key: &str, text: &str, d: u64) -> Ve
         if (!k.is_empty() && r.key == k) || same(&qw, &words(&r.text)) { out.push(r) }
     }
     out
-}
-/// Ledger.ago.k
-fn ago(now: u64, at: u64) -> String {
-    let d = now.saturating_sub(at);
-    if d < 60 { "just now".into() } else if d < 3600 { format!("{}m ago", d / 60) } else if d < 86400 { format!("{}h ago", d / 3600) } else { format!("{}d ago", d / 86400) }
 }
 
 // ---- the board ----
@@ -280,19 +273,30 @@ impl Bots {
         let now = super::rpc::now_s();
         // Read board items from model/store BEFORE taking `bots.world` so we never hold `bots.world` across store IO.
         let mut xs = self.board_all().await; xs.retain(|t| rank(&t.status) < 3); order(&mut xs);
-        let rows = {
+        // Snapshot settings, raw reminders, and task rows under `bots.world` (zero `DiskMap` preads
+        // under lock), then evaluate `Zones` + `person_rule` completely off `bots.world`.
+        let (settings, raw_reminders, task_rows) = {
             let w = self.world_read().await;
-            let z = super::clock::Zones { settings: &w.settings }; let rule = super::sched_text::person_rule(&z, now);
             let mut rs: Vec<&super::world::Routine> = w.routines.values().filter(|r| !r.deleted && r.on && !r.done && r.kind == "remind" && r.once > 0).collect();
             rs.sort_by(|a, b| a.once.cmp(&b.once).then(a.id.cmp(&b.id)));
-            let mut rows: Vec<Value> = rs.into_iter().take(REMINDERS).map(|r| {
+            let raw_reminders: Vec<(String, String, u64, String, String)> = rs.into_iter().take(REMINDERS).map(|r| {
                 let text = if trim(&r.prompt).is_empty() { r.name.as_str() } else { r.prompt.as_str() };
-                json!({"id":format!("reminder:{}",r.id),"kind":"reminder","title":take(trim(text.lines().next().unwrap_or("")), 140),"when":format!("{} ({})", rule.show(r.once), super::sched_text::rel(now, r.once)),
-                    "status":if r.once <= now { "due" } else { "" },"project":"","owner":w.bot(&r.bot).map_or(String::new(), |b| b.name.clone()),"nav":w.bot(&r.bot).map_or(String::new(), |b| b.thread.clone())}) }).collect();
-            rows.extend(xs.iter().take(TASKS).map(|t| json!({"id":format!("task:{}",t.id),"kind":"task","title":take(trim(&t.title), 140),"when":if t.due.is_empty() { String::new() } else { format!("due {}", t.due) },
-                "status":t.status,"project":Self::proj_name(&w, &t.project),"owner":Self::owner_name(&w, &t.owner),"nav":""})));
-            rows
+                let title = take(trim(text.lines().next().unwrap_or("")), 140);
+                let owner = w.bot(&r.bot).map_or(String::new(), |b| b.name.clone());
+                let nav = w.bot(&r.bot).map_or(String::new(), |b| b.thread.clone());
+                (r.id.clone(), title, r.once, owner, nav)
+            }).collect();
+            let task_rows: Vec<Value> = xs.iter().take(TASKS).map(|t| json!({"id":format!("task:{}",t.id),"kind":"task","title":take(trim(&t.title), 140),"when":if t.due.is_empty() { String::new() } else { format!("due {}", t.due) },
+                "status":t.status,"project":Self::proj_name(&w, &t.project),"owner":Self::owner_name(&w, &t.owner),"nav":""})).collect();
+            (w.settings.clone(), raw_reminders, task_rows)
         };
+        let z = super::clock::Zones { settings: &settings };
+        let rule = super::sched_text::person_rule(&z, now);
+        let mut rows: Vec<Value> = raw_reminders.into_iter().map(|(id, title, once, owner, nav)| {
+            json!({"id":format!("reminder:{id}"),"kind":"reminder","title":title,"when":format!("{} ({})", rule.show(once), super::sched_text::rel(now, once)),
+                "status":if once <= now { "due" } else { "" },"project":"","owner":owner,"nav":nav})
+        }).collect();
+        rows.extend(task_rows);
         crate::present::home::agenda_set(rows);
     }
     /// Incrementally load a setting prefix (`told.` or `board.`) off the `model.read()` lock and
@@ -406,7 +410,7 @@ impl Bots {
         let id = trim(gs(a, "id")).to_string();
         match name {
             "told_check" => {
-                if trim(gs(a, "key")).is_empty() && trim(gs(a, "text")).is_empty() { return fail("give a key or a text to check") }
+                if trim(gs(a, "key")).is_empty() && trim(gs(a, "text")).is_empty() { return fail("pass key (as given to told_mark) or text (what you are about to say)") }
                 let all = self.told_all().await;
                 let w = self.world_read().await;
                 let rows: Vec<Value> = check(&all, now, gs(a, "key"), gs(a, "text"), gnat(a, "days", 0)).into_iter().map(|t| {
@@ -628,67 +632,4 @@ mod ledger_cache_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[tokio::test]
-    #[ignore]
-    async fn bench_ledger_told_board_cached() {
-        let dir = crate::plat::tmp::dir("bench-ledger-cache");
-        let path = dir.join("events.jsonl");
-        let mut log = String::with_capacity(2 * 1024 * 1024);
-        for i in 0..2000usize {
-            let val = json!({"key":format!("k{i}"),"text":format!("told event {i} details"),"channel":"chat","bot":"","at":1000 + i}).to_string();
-            log.push_str(&json!({"$":"SettingSet","key":format!("told.{i:05}"),"value":val,"at":1000 + i}).to_string());
-            log.push('\n');
-        }
-        for i in 0..500usize {
-            let val = json!({"id":format!("b{i:04}"),"title":format!("Task {i}"),"status":"todo","at":2000 + i,"updated":2000 + i}).to_string();
-            log.push_str(&json!({"$":"SettingSet","key":format!("board.b{i:04}"),"value":val,"at":2000 + i}).to_string());
-            log.push('\n');
-        }
-        std::fs::write(&path, &log).unwrap();
-        let store = crate::store::Store::open(&path).unwrap();
-        let cfg_c = crate::store::CompactConfig {
-            trigger_bytes: 1,
-            hot_target_bytes: 32 * 1024,
-            segment_bytes: 512 * 1024,
-            frame_bytes: 128 * 1024,
-            min_archive_bytes: 32 * 1024,
-        };
-        let _ = store.compact(&cfg_c).unwrap();
-        drop(store);
-
-        let cfg = crate::hub::Cfg { home: dir.to_path_buf(), version: "0.17.3".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
-        let hub = crate::hub::Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
-        let bots = Bots::start_with(hub.clone(), Arc::new(NoopInbox)).await;
-
-        // Baseline: uncached `family("told.")` + JSON parse (cold Hub::setting_cache).
-        hub.store.reset_get_many_calls();
-        let t0 = std::time::Instant::now();
-        let raw_told: Vec<Told> = bots.family("told.").await.iter().rev().filter_map(|(k, x)| parse_told(k, x)).collect();
-        let old_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        let old_calls = hub.store.get_many_calls();
-        assert_eq!(raw_told.len(), 2000);
-
-        // New: cold `told_all()` then 100 steady-state `told_all()` calls.
-        hub.store.reset_get_many_calls();
-        let t1 = std::time::Instant::now();
-        let cold = bots.told_all().await;
-        let cold_ms = t1.elapsed().as_secs_f64() * 1000.0;
-        let cold_calls = hub.store.get_many_calls();
-        assert_eq!(cold.len(), 2000);
-
-        hub.store.reset_get_many_calls();
-        let t2 = std::time::Instant::now();
-        for _ in 0..100 {
-            let v = bots.told_all().await;
-            std::hint::black_box(v.len());
-        }
-        let warm_per_call_ms = t2.elapsed().as_secs_f64() * 1000.0 / 100.0;
-        let warm_calls = hub.store.get_many_calls();
-
-        eprintln!(
-            "BENCH ledger told_all (2000 zstd entries): OLD_COLD={:.2}ms ({} get_many) | NEW_COLD={:.2}ms ({} get_many) | NEW_WARM={:.3}ms/call ({} get_many over 100 calls, {:.1}x)",
-            old_ms, old_calls, cold_ms, cold_calls, warm_per_call_ms, warm_calls, old_ms / warm_per_call_ms
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }

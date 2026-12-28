@@ -88,4 +88,57 @@ class VtTest {
         v.feed("$E]0;${"x".repeat(100000)}\u0007"); assertTrue(v.title().length <= 4096)
         repeat(5000) { v.feed("$E[6n") }; assertTrue(v.replies().size <= 4096)
     }
+    /** Recorded from a pty: `ls --color -la`, `grep --color -n` and two lines of a coloured flood (256 and true colour, wide characters). */
+    private val flood = ("drwxrwxr-x 3 1000 4096 12 \u001b[0m\u001b[01;34m.\u001b[0m\r\n" +
+        "drwxrwxr-x 4 1000 4096 12 \u001b[01;34m..\u001b[0m\r\n" +
+        "-rw-rw-r-- 1 1000    8 12 \u001b[01;31ma.tar\u001b[0m\r\n" +
+        "-rwxr-xr-x 1 1000    8 12 \u001b[01;32mrun.sh\u001b[0m\r\n" +
+        "drwxrwxr-x 2 1000 4096 12 \u001b[01;34msrc\u001b[0m\r\n" +
+        "\u001b[35m\u001b[Knotes.txt\u001b[m\u001b[K\u001b[36m\u001b[K:\u001b[m\u001b[K\u001b[32m\u001b[K1\u001b[m\u001b[K\u001b[36m\u001b[K:\u001b[m\u001b[Kred \u001b[01;31m\u001b[Kfox\u001b[m\u001b[K\r\n" +
+        "\u001b[35m\u001b[Krun.sh\u001b[m\u001b[K\u001b[36m\u001b[K:\u001b[m\u001b[K\u001b[32m\u001b[K1\u001b[m\u001b[K\u001b[36m\u001b[K:\u001b[m\u001b[Kred \u001b[01;31m\u001b[Kfox\u001b[m\u001b[K\r\n" +
+        "\u001b[31m000000000\u001b[0m \u001b[4;38;5;197muickbro\u001b[0m \u001b[1;38;5;60mickbr\u001b[0m \u001b[4;38;5;70mckbrow\u001b[0m \u001b[1;38;5;39mickbrown\u001b[0m \u001b[48;5;20m | \u001b[0m \u001b[38;2;95;135;0mcafé\u001b[0m │ 漢字\r\n" +
+        "\u001b[32m000000001\u001b[0m \u001b[4;38;5;56muickbr\u001b[0m \u001b[48;5;21m | \u001b[0m \u001b[38;2;95;135;1mcafé\u001b[0m │ 漢字\r\n").toByteArray(Charsets.UTF_8)
+    /** Output cut anywhere, right after an ESC too, then the tty's echo of Ctrl-C or Ctrl-Z and a prompt with no colours: the prompt is on the screen. */
+    @Test fun a_prompt_after_ctrl_c_shows_wherever_the_output_was_cut() {
+        for (cut in 0..flood.size) for (echo in listOf("^C\r\n", "^C\n\r", "^Z\r\n[1]+  Stopped                 sh gen\r\n")) {
+            val v = Vt(100, 6); v.feed(flood.copyOfRange(0, cut)); v.feed(echo); v.feed("\$ echo hello\r\nhello\r\n\$ ")
+            val y = v.cursor().y; eq("cut at $cut, $echo", (0..2).joinToString("|") { if (y < it) "" else text(v.lines(0)[y - it]).trimEnd() }, "\$|hello|\$ echo hello")
+        }
+        eq("a colour ends it", screen(run(20, 2, "a\u001b^C\u001b[31mred")), "ared|")
+    }
+    @Test fun strings_and_what_ends_them() {
+        for ((s, want) in listOf("A^B" to "A^B|",
+            "A\u001b^B" to "A|",
+            "A\u001b^x\u001b[0mB" to "AB|",
+            "A\u001b^x\r\nB" to "A|B",
+            "A\u001b^x\u0007B" to "A|",
+            "A\u001b^x\u0018B" to "AB|",
+            "A\u001b^x\u001aB" to "AB|",
+            "A\u001b^x\u001b\\B" to "AB|",
+            "A\u001b^x\u001bcB" to "B|",
+            "A\u001b_B" to "A|",
+            "A\u001bXB" to "A|",
+            "A\u001bPB" to "A|",
+            "A\u001b\u001b[0mB" to "AB|",
+            "A\u001b[3^CB" to "ACB|",
+            "A\u001b_x\u001b[0mB" to "A|",
+            "A\u001bXx\r\nB" to "A|",
+            "A\u001bPx\u001b[0m\r\nB" to "A|")) eq(s, screen(run(10, 2, s)), want)
+    }
+    /** A string that is ended stays hidden, however the bytes are cut into reads. */
+    @Test fun an_ended_string_is_never_drawn() {
+        for ((name, s) in listOf("kitty" to "\u001b_Ga=T,f=100,m=1;iVBORw0KGgoAAAANSUhEUg\r\nAAAAUA\u001b\\\u001b_Gm=0;AAAFCAYAAACNbyblAAAA\u001b\\",
+            "sixel" to "\u001bP0;0;8q\"1;1;12;12#0;2;0;0;0#1;2;100;0;0\r\n#1!12~-\r\n#1!12~-\u001b\\",
+            "tmux" to "\u001bPtmux;\u001b\u001b]2;inner\u0007\u001b\u001b[31mred\r\ntext\u001b\\",
+            "decrqss" to "\u001bP\$qm\u001b\\\u001bP+q544e\u001b\\",
+            "pm" to "\u001b^a message\u001b\\",
+            "sos" to "\u001bXa\r\nb\u001b\\",
+            "apc" to "\u001b_title\u001b\\")) {
+            val b = "A${s}B".toByteArray(Charsets.UTF_8)
+            for (cut in 0..b.size) {
+                val v = Vt(20, 3); v.feed(b.copyOfRange(0, cut)); v.feed(b.copyOfRange(cut, b.size))
+                eq("$name cut at $cut", "${screen(v)} ${v.title()} ${v.replies().size} ${cur(v)}", "AB||  0 2,01")
+            }
+        }
+    }
 }

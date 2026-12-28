@@ -29,7 +29,9 @@ pub const NANO_PER_USD: u64 = 1_000_000_000;
 pub const MAX_USD: u64 = 100_000;
 pub const BAD: &str = "Enter a positive dollar amount (for example 5 or 12.50), or leave empty for unlimited.";
 
-pub fn thread_key(thread: &str) -> String { format!("task.budget.thread.{thread}") }
+/// Where a thread's own limit is kept, before its id.
+pub const THREAD_PRE: &str = "task.budget.thread.";
+pub fn thread_key(thread: &str) -> String { format!("{THREAD_PRE}{thread}") }
 pub fn paused_key(thread: &str) -> String { format!("task.budget.paused.{thread}") }
 
 /// Parse a USD string (e.g. "5", "$12.50", "0.25") into nano-dollars.

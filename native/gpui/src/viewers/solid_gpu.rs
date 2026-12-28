@@ -636,6 +636,7 @@ mod tests {
             colors: vec![c],
             groups: vec![0],
             refs: vec![String::new()],
+            without: crate::viewers::solid::LeftOut::Nothing,
             center: [x + 0.3, 0.3, 0.0],
             radius: 1.0,
         });
@@ -671,6 +672,7 @@ mod tests {
             colors: vec![0x00ff0000],
             groups: vec![0],
             refs: vec![String::new()],
+            without: crate::viewers::solid::LeftOut::Nothing,
             center: [x + 0.3, 0.3, 0.0],
             radius: 1.0,
         });

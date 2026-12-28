@@ -64,6 +64,14 @@ struct BvhMat {
 @group(0) @binding(1)  var sLinear      : sampler;
 @group(0) @binding(2)  var<storage, read> bvhNodes : array<BvhNode>;
 @group(0) @binding(3)  var<storage, read> bvhTris  : array<BvhTri>;
+@group(0) @binding(16) var<storage, read> bvhTriTail : array<BvhTri>;
+
+fn readTriangle(index: u32) -> BvhTri {
+    let count = arrayLength(&bvhTris);
+    if (index < count) { return bvhTris[index]; }
+    return bvhTriTail[index - count];
+}
+
 @group(0) @binding(4)  var<storage, read> bvhMats  : array<BvhMat>;
 @group(0) @binding(5)  var tRT0         : texture_2d<f32>;
 @group(0) @binding(6)  var tRT1         : texture_2d<f32>;
@@ -204,7 +212,7 @@ fn traceScene(orig : vec3<f32>, dir : vec3<f32>, tMin : f32, tMax : f32, include
             let first = node.leftOrFirst;
             let last = first + node.count;
             for (var i = first; i < last; i = i + 1u) {
-                let tri = bvhTris[i];
+                let tri = readTriangle(i);
                 let h = cross(dir, tri.e2);
                 let a = dot(tri.e1, h);
                 if (abs(a) < 1e-11) { continue; }
@@ -524,7 +532,7 @@ fn buildHitSurface(hit : HitInfo, rayOrig : vec3<f32>, rayDir : vec3<f32>) -> Su
         return s;
     }
 
-    let tri = bvhTris[hit.triIdx];
+    let tri = readTriangle(hit.triIdx);
     let mat = bvhMats[tri.matIdx];
     let w = 1.0 - hit.u - hit.v;
     var N = normalize(tri.n0 * w + tri.n1 * hit.u + tri.n2 * hit.v);

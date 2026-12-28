@@ -68,12 +68,18 @@ pub fn can_compact(provider: &str) -> bool { provider == "claude" || provider.is
 
 /// The setting a halt row's card is kept in: `halt.<thread>.<act>` (activity ids repeat across threads).
 pub fn key(th: &str, act: &str) -> String { format!("halt.{th}.{act}") }
+/// The id of the message a card's Resume sends.
+pub fn resume_id(act: &str) -> String { format!("t:backplane:hl-{act}") }
+/// The setting that says a thread goes on by itself (halt_wait.rs), and the card (its `act`) that waits by it, "" for none.
+pub fn wait_key(th: &str) -> String { format!("halt.wait.{th}") }
+pub fn waits_for(raw: &str) -> String { serde_json::from_str::<Value>(raw).ok().and_then(|v| v["act"].as_str().map(str::to_string)).unwrap_or_default() }
 /// A card's state after one of its actions: the action taken (`took`), so the card shows what was done in place of its buttons.
 pub fn took(card: &str, what: &str) -> String { let mut v: Value = serde_json::from_str(card).unwrap_or(json!({})); v["took"] = json!(what); v.to_string() }
 
 /// The timeline entry for a halt row (present/thread.rs): head, the plain sentence, facts (label, value, and a fill 0..1 for a meter), the
 /// actions (`action`/`value` for the client's Command::Action: `halt` with `<act>|<do>`, or the composer's `retry`), and the raw text for Details.
-pub fn entry(id: &str, text: &str, card: &Value) -> Value {
+/// `waits`: the hub resumes it by itself once there is room (`waits_for` names this row).
+pub fn entry(id: &str, text: &str, card: &Value, waits: bool) -> Value {
     let cause = card["cause"].as_str().unwrap_or("");
     let b = |label: &str, action: &str, value: String, primary: bool| json!({"label": label, "action": action, "value": value, "primary": primary});
     let go = |what: &str| format!("{id}|{what}");
@@ -84,8 +90,10 @@ pub fn entry(id: &str, text: &str, card: &Value) -> Value {
         let cap = card["capBytes"].as_u64().unwrap_or(0);
         if why == "cap" && cap > 0 { let used = card["mb"].as_u64().unwrap_or(0) << 20; facts.push(json!({"label": "Limit", "value": card["cap"], "fill": (used as f64 / cap as f64).min(1.0)})) }
         else if let Some(c) = card["cap"].as_str() { facts.push(json!({"label": "Limit", "value": c})) }
-        facts.push(json!({"label": "Cause", "value": match why { "cap" => "this thread's memory limit", "shared" => "the limit all agents share", "machine" => "the computer ran out of memory", _ => "killed (signal 9)" }}));
-        let mut v = vec![b("Resume", "halt", go("resume"), true), b("Retry last message", "retry", String::new(), false)];
+        facts.push(json!({"label": "Cause", "value": match why { "cap" => "this thread's memory limit", "shared" => "the limit all agents share", "full" => "the memory all agents share was full", "machine" => "the computer ran out of memory", _ => "killed (signal 9)" }}));
+        if waits { facts.push(json!({"label": "Next", "value": "goes on by itself once there is room"})) }
+        let mut v = vec![b("Resume", "halt", go("resume"), true)]; if waits { v.push(b("Stop", "halt", go("stop"), false)) }
+        v.push(b("Retry last message", "retry", String::new(), false));
         if let Some(r) = card["raiseShown"].as_str().filter(|_| why == "cap") { v.push(b(&format!("Raise limit to {r}"), "halt", go("raise"), false)) }
         ("Out of memory", v)
     } else {
@@ -98,7 +106,7 @@ pub fn entry(id: &str, text: &str, card: &Value) -> Value {
         (if card["compactFailed"] == true { "Compaction failed" } else { "Context full" }, v)
     };
     let took = card["took"].as_str().unwrap_or("");
-    let done = match took { "resume" => "Resumed", "raise" => "Limit raised; resumed", "compact" => "Compacting", "fresh" => "Started fresh with a summary", _ => "" };
+    let done = match took { "resume" => "Resumed", "auto" => "Resumed by itself", "raise" => "Limit raised; resumed", "compact" => "Compacting", "fresh" => "Started fresh with a summary", _ => "" };
     json!({"id": id, "kind": "halt", "cause": cause, "head": head, "text": text, "facts": facts, "buttons": if done.is_empty() { Value::Array(buttons) } else { json!([]) }, "done": done, "detail": card["detail"]})
 }
 

@@ -128,10 +128,6 @@ struct DLine: View {
     var body: some View { Rectangle().fill(BackplaneDesign.line).frame(height: 1) }
 }
 
-/// A thread's activity, one colour each (native/gpui/src/ui.rs `side_thread`): green working; red wanting the person or failed; grey otherwise.
-func dStateColor(_ state: String) -> Color {
-    switch state { case "working": BackplaneDesign.ok; case "asking", "failed": BackplaneDesign.bad; default: BackplaneDesign.faint }
-}
 /// A row's dot as the desktop's sidebar draws it (gpui siderow.rs `dot_of`) from the hub's word (`status`): finished is the green dot; an older hub sends none and the turn's state decides.
 struct DStatusDot: View {
     let thread: DThread
@@ -213,16 +209,23 @@ struct DChoices<V: Hashable>: View {
     }
 }
 
-/// The working square: breathes while the turn runs (the one animation on screen, and only while this row is).
+/// The working square beside its word, while the turn runs.
 struct DWorkingRow: View {
-    @State private var up = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         HStack(spacing: 8) {
-            ZStack { Rectangle().fill(BackplaneDesign.ok).frame(width: up ? 12 : 5, height: up ? 12 : 5).opacity(up ? 1 : 0.45) }.frame(width: 12, height: 12)
+            DWorkingSquare(still: reduceMotion).frame(width: WorkingSquare.side, height: WorkingSquare.side)
             Text(Tr.t("Working…")).dui(14).foregroundStyle(BackplaneDesign.dim)
         }
         .padding(.vertical, 6)
-        .onAppear { withAnimation(.easeInOut(duration: 0.55).repeatForever(autoreverses: true)) { up = true } }
         .accessibilityIdentifier("data.thinking")
+    }
+}
+
+extension View {
+    /// Extend only the paint below the dock. The keyboard still changes the
+    /// proposed height of the controls and the scrolling viewport above them.
+    func chatSurface(_ color: Color) -> some View {
+        background { color.ignoresSafeArea(.all, edges: .bottom) }
     }
 }

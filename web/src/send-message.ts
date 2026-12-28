@@ -1,11 +1,7 @@
 import type { EntryItem } from "./chat";
 import type { PendingAttachment } from "./composer";
-
-export interface SendImageAttachment {
-  name: string;
-  mime: string;
-  data: string;
-}
+import type { SentOnce } from "./sent-once";
+import { HubRpcError } from "./ws";
 
 export interface SendVideoAttachment {
   name: string;
@@ -20,11 +16,53 @@ export interface ReplyTarget {
   role: "user" | "assistant";
 }
 
+/** A picture as `message.send` takes it: inside the message, or by the key it went up under. */
+export type WirePicture = { name: string; mime: string; data: string } | { key: string; name: string; mime: string; bytes: number };
+
+/** A message with pictures or files that is not in the thread yet. */
+export interface OutgoingMessage {
+  readonly thread: string;
+  readonly clientId: string;
+  readonly text: string;
+  readonly reply: ReplyTarget | null;
+  readonly attachments: PendingAttachment[];
+  readonly videos: SendVideoAttachment[];
+  /** Its bubble; `localState` says how far it is: "uploading" can be taken back, "sending" is with the hub, "failed" waits for the person. */
+  readonly entry: EntryItem;
+  stop: AbortController;
+  /** Settles when it is sent, has failed or is taken back: the next message with pictures of its thread goes after it. */
+  over: Promise<void>;
+}
+
+/** The messages with pictures or files on their way, over all threads. */
+export class Outgoing {
+  private items: OutgoingMessage[] = [];
+
+  add(m: OutgoingMessage): void { this.items.push(m); }
+  remove(clientId: string): OutgoingMessage | undefined {
+    const m = this.get(clientId);
+    this.items = this.items.filter((x) => x !== m);
+    return m;
+  }
+  get(clientId: string): OutgoingMessage | undefined { return this.items.find((x) => x.clientId === clientId); }
+  /** The one a new message of the thread goes after; one that failed holds nothing up. */
+  last(thread: string): OutgoingMessage | undefined { return this.items.filter((x) => x.thread === thread && x.entry.localState !== "failed").at(-1); }
+  bubbles(thread: string, existing: ReadonlyArray<{ id: string; clientId?: string }>): EntryItem[] {
+    return this.items.filter((m) => m.thread === thread && !existing.some((e) => !e.id.startsWith("local-") && (e.id === m.clientId || e.clientId === m.clientId)))
+      .map((m) => m.entry);
+  }
+  /** Those that stand in the thread now, with their entries there. */
+  among(thread: string, entries: readonly EntryItem[]): Array<{ m: OutgoingMessage; entry: EntryItem }> {
+    return this.items.filter((m) => m.thread === thread).flatMap((m) => {
+      const entry = entries.find((e) => !e.id.startsWith("local-") && (e.id === m.clientId || e.clientId === m.clientId));
+      return entry ? [{ m, entry }] : [];
+    });
+  }
+  /** The messages these pictures belong to. */
+  with(a: PendingAttachment): OutgoingMessage[] { return this.items.filter((m) => m.attachments.includes(a)); }
+}
+
 export interface SendMessageComposer {
-  getDraft(): string;
-  getAttachments(): PendingAttachment[];
-  setAttachments(list: PendingAttachment[]): void;
-  setDraft(text: string, focus?: boolean, notify?: boolean): void;
   restoreDraftIfEmpty(text: string, attachments?: PendingAttachment[]): boolean;
 }
 
@@ -35,6 +73,9 @@ export interface SendMessageContext {
   setReplying(reply: ReplyTarget | null): void;
   hasReplyFeature(): boolean;
   makeClientId(): string;
+  /** What went out and is not certain yet: a draft that came back keeps its id. */
+  sent: SentOnce;
+  outgoing: Outgoing;
   replyLine(text: string): string;
   queuePlainText(item: {
     thread: string;
@@ -45,32 +86,50 @@ export interface SendMessageContext {
   }): void;
   upsertEntry(entry: EntryItem): void;
   removeEntry(id: string): void;
-  uploadAttachedFile(threadId: string, file: File, name?: string): Promise<{ name: string; path: string }>;
-  rpc<T>(method: string, params: Record<string, unknown>): Promise<T>;
+  uploadAttachedFile(threadId: string, file: File, name?: string, signal?: AbortSignal): Promise<{ name: string; path: string }>;
+  /** The pictures of a message, once they are ready to be named or carried. `gone`: the hub said it does not have them. */
+  pictures(m: OutgoingMessage, gone: boolean): WirePicture[] | Promise<WirePicture[]>;
+  /** Waits until there is a connection to try again on. False: this hub is not asked twice, the error is the person's. */
+  tryAgain(signal: AbortSignal): Promise<boolean>;
+  /** The message is in the thread; `entry` when the hub answered with it. */
+  delivered(m: OutgoingMessage, entry?: EntryItem): void;
+  rpc<T>(method: "message.send", params: Record<string, unknown>): Promise<T>;
   refreshQueue(threadId: string): void;
   composer: SendMessageComposer;
+  /** The draft of a thread that is not open, when it has none. */
+  restoreElsewhere(thread: string, text: string, attachments: PendingAttachment[]): boolean;
   showSendError(err: unknown, fallback: string): void;
   revokeObjectUrl?: (url: string) => void;
   now?: () => number;
 }
 
+function partIds(pictures: PendingAttachment[], files: SendVideoAttachment[]): Array<string | File> {
+  return [...pictures.map((a) => a.key ?? a.data), ...files.map((v) => v.file)];
+}
+
+/** What the box held: its pictures, then its files. */
+function parts(m: OutgoingMessage): PendingAttachment[] {
+  return [...m.attachments, ...m.videos.map((v) => ({ ...v, data: "" }))];
+}
+
+function revoke(ctx: SendMessageContext, m: OutgoingMessage): void {
+  for (const v of m.videos) {
+    if (v.previewUrl.startsWith("blob:")) (ctx.revokeObjectUrl ?? ((url: string) => URL.revokeObjectURL(url)))(v.previewUrl);
+  }
+}
+
 export async function sendMessage(
   ctx: SendMessageContext,
   text: string,
-  attachments: SendImageAttachment[] = [],
+  attachments: PendingAttachment[] = [],
   videos: SendVideoAttachment[] = [],
 ): Promise<void> {
-  const selectedThreadId = ctx.getSelectedThreadId();
-  if (!selectedThreadId) return;
-  const gen = ctx.getThreadGen();
-  const threadId = selectedThreadId;
-  const clientId = ctx.makeClientId();
-  const localId = `local-${clientId}`;
+  const threadId = ctx.getSelectedThreadId();
+  if (!threadId) return;
   const replying = ctx.getReplying();
   const reply = replying && text.trim() && ctx.hasReplyFeature() ? replying : null;
   if (reply) ctx.setReplying(null);
-  const now = ctx.now ?? Date.now;
-  const revokeUrl = ctx.revokeObjectUrl ?? ((url: string) => URL.revokeObjectURL(url));
+  const at = (ctx.now ?? Date.now)();
 
   // Plain text messages (with or without reply-to) go through the durable localStorage outbox
   // so a hub restart, disconnect, or thread switch never silently drops them.
@@ -78,72 +137,144 @@ export async function sendMessage(
     ctx.queuePlainText({
       thread: threadId,
       text,
-      clientId,
-      at: now(),
+      clientId: ctx.makeClientId(),
+      at,
       replyTo: reply ? { id: reply.id, text: reply.text } : null,
     });
     return;
   }
 
-  ctx.upsertEntry({
-    id: localId,
-    kind: "user",
-    text,
-    at: now(),
-    clientId,
-    localState: "sending",
-    ...(reply ? { replyTo: { id: reply.id, quote: ctx.replyLine(reply.text) } } : {}),
-    attachments: [
-      ...attachments.map((a) => ({
-        name: a.name,
-        mime: a.mime,
-        previewUrl: `data:${a.mime};base64,${a.data}`,
-      })),
-      ...videos.map((v) => ({
-        name: v.name,
-        mime: v.mime,
-        previewUrl: v.previewUrl,
-      })),
-    ],
-  });
-  try {
-    const uploaded: Array<{ name: string; path: string }> = [];
-    for (const v of videos) {
-      uploaded.push(await ctx.uploadAttachedFile(threadId, v.file, v.name));
-    }
-    const trimmed = text.trimEnd();
-    const fullText = uploaded.length > 0
-      ? `${trimmed}${trimmed ? "\n\n" : ""}${uploaded.map((u) => `[attachment: ${u.path}]`).join("\n")}`
-      : text;
-    const params: Record<string, unknown> = {
-      thread: threadId,
-      text: fullText,
+  const clientId = ctx.sent.start({ thread: threadId, text, reply: reply?.id ?? "", parts: partIds(attachments, videos) }, ctx.makeClientId);
+  const m: OutgoingMessage = {
+    thread: threadId, clientId, text, reply, attachments, videos, stop: new AbortController(), over: Promise.resolve(),
+    entry: {
+      id: `local-${clientId}`,
+      kind: "user",
+      text,
+      at,
       clientId,
+      localState: "uploading",
+      ...(reply ? { replyTo: { id: reply.id, quote: ctx.replyLine(reply.text) } } : {}),
+      attachments: [...attachments, ...videos].map(({ name, mime, previewUrl }) => ({ name, mime, previewUrl })),
+    },
+  };
+  const before = ctx.outgoing.last(threadId)?.over;
+  ctx.outgoing.add(m);
+  await (m.over = deliver(ctx, m, before));
+}
+
+function show(ctx: SendMessageContext, m: OutgoingMessage, state: EntryItem["localState"], why = ""): void {
+  m.entry.localState = state;
+  m.entry.localWhy = why;
+  if (ctx.getSelectedThreadId() === m.thread) ctx.upsertEntry({ ...m.entry });
+}
+
+async function deliver(ctx: SendMessageContext, m: OutgoingMessage, before?: Promise<void>): Promise<void> {
+  const gen = ctx.getThreadGen(), { signal } = m.stop;
+  const ready = !m.videos.length && !before ? ctx.pictures(m, false) : null;
+  show(ctx, m, Array.isArray(ready) ? "sending" : "uploading");
+  try {
+    if (before) await before;
+    const uploaded: Array<{ name: string; path: string }> = [];
+    for (const v of m.videos) {
+      if (signal.aborted) return;
+      uploaded.push(await ctx.uploadAttachedFile(m.thread, v.file, v.name, signal));
+    }
+    const trimmed = m.text.trimEnd();
+    const params: Record<string, unknown> = {
+      thread: m.thread,
+      text: uploaded.length > 0
+        ? `${trimmed}${trimmed ? "\n\n" : ""}${uploaded.map((u) => `[attachment: ${u.path}]`).join("\n")}`
+        : m.text,
+      clientId: m.clientId,
     };
-    if (attachments.length > 0) params.attachments = attachments;
-    if (reply) params.replyTo = { id: reply.id, text: reply.text };
-    const res = await ctx.rpc<{ entry?: EntryItem }>("message.send", params);
-    for (const v of videos) {
-      if (v.previewUrl.startsWith("blob:")) revokeUrl(v.previewUrl);
-    }
-    ctx.refreshQueue(threadId);
-    if (gen !== ctx.getThreadGen() || ctx.getSelectedThreadId() !== threadId) return;
-    if (res.entry) ctx.upsertEntry(res.entry);
-  } catch (e) {
-    let restored = false;
-    if (gen === ctx.getThreadGen() && ctx.getSelectedThreadId() === threadId) {
-      ctx.removeEntry(localId);
-      restored = ctx.composer.restoreDraftIfEmpty(text, [
-        ...attachments.map((a) => ({ ...a, previewUrl: `data:${a.mime};base64,${a.data}` })),
-        ...videos.map((v) => ({ ...v, data: "" })),
-      ]);
-      if (restored && reply && !ctx.getReplying()) ctx.setReplying(reply);
-      ctx.showSendError(e, "Failed to send message");
-    }
-    if (!restored) {
-      for (const v of videos) {
-        if (v.previewUrl.startsWith("blob:")) revokeUrl(v.previewUrl);
+    if (m.reply) params.replyTo = { id: m.reply.id, text: m.reply.text };
+    let wire = ready ?? ctx.pictures(m, false), gone = 0, res: { entry?: EntryItem } | null = null;
+    while (!res) {
+      if (wire instanceof Promise) wire = await wire;
+      if (signal.aborted) return;
+      if (wire.length > 0) params.attachments = wire;
+      if (m.entry.localState !== "sending") show(ctx, m, "sending");
+      try {
+        res = await ctx.rpc<{ entry?: EntryItem }>("message.send", params);
+      } catch (e) {
+        if (ctx.sent.stands(m.clientId)) break;
+        // the pictures waited longer than the hub keeps them: once more, a few times at most
+        if (e instanceof HubRpcError ? e.code !== "attachment.gone" || ++gone > 3 : false) throw e;
+        show(ctx, m, "uploading");
+        if (e instanceof HubRpcError) { wire = ctx.pictures(m, true); continue; }
+        // no answer. The hub takes an id once, so a message that only names its pictures is asked again when there is a line; one that carries them would
+        // hold the line up each time: once, as ever
+        if (wire.some((p) => "data" in p)) throw e;
+        if (!await ctx.tryAgain(signal)) throw e;
+        if (ctx.sent.stands(m.clientId)) break;
+        wire = ctx.pictures(m, false);
       }
     }
+    ctx.sent.done(m.clientId);
+    ctx.outgoing.remove(m.clientId);
+    ctx.delivered(m, res?.entry);
+    revoke(ctx, m);
+    ctx.refreshQueue(m.thread);
+    if (ctx.getSelectedThreadId() !== m.thread) return;
+    // opened anew meanwhile: the thread brings the message itself
+    if (gen === ctx.getThreadGen() && res?.entry) ctx.upsertEntry(res.entry);
+    else ctx.removeEntry(m.entry.id);
+  } catch (e) {
+    if (signal.aborted) return;
+    if (!ctx.sent.failed(m.clientId)) {
+      // no answer came, but the message stands in the thread: it was sent
+      ctx.outgoing.remove(m.clientId);
+      if (ctx.getSelectedThreadId() === m.thread) ctx.removeEntry(m.entry.id);
+      ctx.delivered(m);
+      revoke(ctx, m);
+      ctx.refreshQueue(m.thread);
+      return;
+    }
+    const why = e instanceof Error && e.message ? e.message : "Failed to send message";
+    if (!restore(ctx, m)) {
+      // something newer is in the box: the message stays where it is, with Retry and Edit
+      ctx.sent.keep(m.clientId);
+      show(ctx, m, "failed", why);
+    }
+    if (ctx.getSelectedThreadId() === m.thread) ctx.showSendError(e, "Failed to send message");
   }
+}
+
+/** Back into the box it came from, when that is empty. */
+function restore(ctx: SendMessageContext, m: OutgoingMessage): boolean {
+  const here = ctx.getSelectedThreadId() === m.thread;
+  if (here ? !ctx.composer.restoreDraftIfEmpty(m.text, parts(m)) : !ctx.restoreElsewhere(m.thread, m.text, parts(m))) return false;
+  if (here && m.reply && !ctx.getReplying()) ctx.setReplying(m.reply);
+  ctx.outgoing.remove(m.clientId);
+  if (here) ctx.removeEntry(m.entry.id);
+  return true;
+}
+
+/** Edit on a message that is not with the hub: it is a draft again, with its pictures. False when the box holds something else. */
+export function takeBack(ctx: SendMessageContext, m: OutgoingMessage): boolean {
+  if (ctx.sent.stands(m.clientId)) return true;
+  if (m.entry.localState === "sending" || !restore(ctx, m)) return false;
+  m.stop.abort();
+  ctx.sent.failed(m.clientId); // it may have reached the hub before the line fell: unchanged, it is still the same message
+  return true;
+}
+
+/** Dismiss: neither a message nor a draft. */
+export function discard(ctx: SendMessageContext, m: OutgoingMessage): void {
+  if (m.entry.localState === "sending") return;
+  m.stop.abort();
+  ctx.sent.done(m.clientId);
+  ctx.outgoing.remove(m.clientId);
+  if (ctx.getSelectedThreadId() === m.thread) ctx.removeEntry(m.entry.id);
+  revoke(ctx, m);
+}
+
+/** Retry on one that failed. */
+export async function sendAgain(ctx: SendMessageContext, m: OutgoingMessage): Promise<void> {
+  if (m.entry.localState !== "failed") return;
+  ctx.sent.start({ thread: m.thread, text: m.text, reply: m.reply?.id ?? "", parts: partIds(m.attachments, m.videos) }, () => m.clientId);
+  const before = ctx.outgoing.last(m.thread)?.over;
+  m.entry.localState = "uploading";
+  await (m.over = deliver(ctx, m, before));
 }

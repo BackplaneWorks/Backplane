@@ -26,7 +26,7 @@ impl Tap {
     pub(crate) fn take(&self) -> Vec<Value> { std::mem::take(&mut *self.0.lock().unwrap()) }
 }
 fn drain(rx: &Tap, key: &str, acc: &mut Vec<u8>, resets: &mut Vec<Value>) {
-    for v in rx.take() { { if v["t"] == "term" && v["thread"] == key { acc.extend(v["b"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as u8)); if v.get("reset").is_some() { resets.push(v["reset"].clone()) } } } }
+    for v in rx.take() { { if v["t"] == "term" && v["thread"] == key { acc.extend(frame::output(&v)); if v.get("reset").is_some() { resets.push(v["reset"].clone()) } } } }
 }
 
 // One deadline for all output and the exit notification, even if bytes keep arriving.
@@ -142,6 +142,18 @@ async fn collect_pty(mut sp: pty::Spawned) -> (String, i32) {
     assert_eq!(t.shell_count().await, 0); assert!(!t.read_known("x:t1:xcopy-1").await); assert!(!marker.exists());
     // the person's own panel shell still opens, as in (TermOp is allowed on a copy)
     t.open_shell("t1", 80, 24).await; assert_eq!(t.shell_count().await, 1); t.kill("t1").await;
+}
+/// A terminal in a folder that does not answer says so and starts nothing; once the folder is back it opens, and there is one shell however many asked.
+#[tokio::test] async fn a_terminal_in_a_silent_folder_says_so_and_holds_nobody() {
+    use crate::files::reach::{ask, tests::{silence, WAIT}, Silent};
+    let (hub, _home, work) = hub_in("silent").await; let t = get(&hub).unwrap(); let rx = Tap::new(&hub, 1); let dir = work.to_string_lossy().into_owned(); let words = Silent(dir.clone()).to_string();
+    let quiet = silence(&dir); let t0 = Instant::now(); assert_eq!(rpc(&hub, "term.open", json!({"thread":"t1"})).await["ok"], true); assert!(t0.elapsed() < WAIT / 2, "the window's loop goes on: {:?}", t0.elapsed());
+    let t0 = Instant::now(); let (a, b, c, _) = tokio::join!(t.open_shell("t1", 80, 24), t.new_shell("p1", &dir, 80, 24), t.run_with(false, "x:t1:s", "T", &dir, "true", 40, 5, false),
+        async { tokio::time::sleep(Duration::from_millis(50)).await; assert!(t0.elapsed() < WAIT / 2, "the one thread of this test went on: {:?}", t0.elapsed()) });
+    let _: ((), ()) = (a, c); assert_eq!(b.unwrap_err(), words); assert_eq!(t.shell_count().await, 0);
+    let (mut got, mut resets) = (vec![], vec![]); assert!(wait(5, || { drain(&rx, "t1", &mut got, &mut resets); String::from_utf8_lossy(&got).contains(&words) }).await, "{}", String::from_utf8_lossy(&got));
+    drop(quiet); while ask(&dir).await.is_err() { tokio::time::sleep(Duration::from_millis(5)).await }
+    tokio::join!(t.open_shell("t1", 80, 24), t.open_shell("t1", 80, 24), t.open_shell("t1", 80, 24)); assert_eq!(t.shell_count().await, 1); t.kill("t1").await;
 }
 #[tokio::test] async fn dropping_a_terminal_ends_its_reader_and_a_program_that_ignores_the_hangup_is_killed() {
     let (hub, _home, _work) = hub_in("force").await; let t = get(&hub).unwrap();
@@ -281,11 +293,7 @@ async fn machine_signin_terminal_attaches_owner_only_and_detach_keeps_signin_run
     // Start a quiet sign-in PTY for agy
     let key = crate::settings::accounts_there::key_of("agy");
     t.run_alone(&key, "Sign in to Antigravity", &work.to_string_lossy(), "/bin/sh", &["-c".into(), "echo MENU_READY; read line; echo GOT:$line; sleep 5".into()], 80, 16).await.unwrap();
-    assert!(wait(5, || {
-        // Wait for MENU_READY to appear on screen
-        true
-    }).await);
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(wait(10, || t.inner.try_lock().is_ok_and(|g| g.screens.get(&key).is_some_and(|sc| emb::text(&sc.vt).contains("MENU_READY")))).await);
     // Attach owner via machine.term.signin
     let attached = machine_owner(&hub, owner, "machine.term.signin", &json!({"provider":"agy","cols":80,"rows":16})).await.unwrap();
     assert_eq!(attached["key"], key);
@@ -308,4 +316,359 @@ async fn machine_signin_terminal_attaches_owner_only_and_detach_keeps_signin_run
     t.kill(&key).await;
     hub.detach(owner);
     hub.detach(other);
+}
+
+// ---- a snapshot taken in the middle of a sequence ----
+/// Recorded from a pty (`ls --color`, `grep --color`, a coloured flood with 256 and true colour and wide characters), then a title, a character set, a string and a character of four bytes.
+const CUT: &str = "drwxrwxr-x 4 1000 4096 12 \x1b[01;34m..\x1b[0m\r\n\x1b[35m\x1b[Knotes.txt\x1b[m\x1b[K\x1b[36m\x1b[K:\x1b[m\x1b[Kred \x1b[01;31m\x1b[Kfox\x1b[m\x1b[K\r\n\
+\x1b[31m000000000\x1b[0m \x1b[4;38;5;197muickbro\x1b[0m \x1b[48;5;20m | \x1b[0m \x1b[38;2;95;135;0mcaf\u{e9}\x1b[0m \u{2502} \u{6f22}\u{5b57}\r\n\
+\x1b]0;a title\x07\x1b]2;another\x1b\\\x1b(Bplain \x1bPq#1!12~\x1b\\\x1b_Ga=T;iVBO\x1b\\a\x1b^C\r\n$ \x1b^x\x1b[31mred\x1b[0m \x1b[?25l\u{1f600}\x1b[?2004h\x1b[?25h end\r\n\
+\x1b[1;2;4;7;93;104mall \x1b[22;27mfewer \x1b[8mhidden\x1b[28;39m \x1b[48;5;250m\x1b[K\x1b[24;49mplain\r\n\x1b[41mred to the end\x1b[J";
+/// What a person sees: the text with its colours and style, the title and the cursor.
+fn sees(v: &Vt) -> (Vec<vt::VLine>, String, vt::VCur) { (v.lines(0), v.title().to_string(), v.cursor()) }
+
+/// The hub's snapshots, each taken at every byte of the output, and what follows fed to a client's own emulator: the client shows what the hub does.
+#[tokio::test] async fn a_snapshot_at_any_byte_and_the_output_after_it_look_as_the_hubs_screen() {
+    use base64::Engine as _;
+    let (hub, _home, _work) = hub_in("cut").await; let t = get(&hub).unwrap(); let out = CUT.as_bytes();
+    let mut ob = hub.attach(1); let mut wrong = vec![];
+    for cut in 0..=out.len() { for way in ["snap", "resize", "catch_up", "read"] {
+        t.inner.lock().await.screens.insert("t1".into(), Screen::new("", Vt::new(80, 8), true, "running", 0, ""));
+        t.fed("t1", 0, &out[..cut]).await; while ob.try_recv().is_ok() {}
+        let mut client = Vt::new(1, 1);
+        match way {
+            "snap" => t.snap(1, "t1").await,
+            "resize" => t.resize("t1", 90, 8).await,
+            "catch_up" => { t.inner.lock().await.skipped.insert((1, "t1".into())); t.catch_up().await }
+            _ => { let v = t.stream_read("t1", 0, None).await.unwrap(); assert_eq!(v["reset"], json!([80, 8])); client = Vt::new(80, 8); client.feed(&base64::engine::general_purpose::STANDARD.decode(v["b"].as_str().unwrap()).unwrap()) }
+        }
+        t.fed("t1", 0, &out[cut..]).await;
+        while let Ok(Out::Value(v)) = ob.try_recv() { if let Some(r) = v["reset"].as_array() { client = Vt::new(r[0].as_u64().unwrap() as usize, r[1].as_u64().unwrap() as usize) } client.feed(&frame::output(&v)) }
+        if sees(&client) != sees(&t.inner.lock().await.screens["t1"].vt) { wrong.push((way, cut)) }
+    } }
+    assert!(wrong.is_empty(), "{} of {} snapshots, the first {:?}", wrong.len(), 4 * (out.len() + 1), &wrong[..wrong.len().min(6)]);
+}
+/// `pending` brings a parser at rest to where this one is, for bytes of any kind: it says the same of itself, and what follows does the same.
+#[test] fn what_is_pending_brings_another_parser_to_the_same_place() {
+    for (s, want) in [("a", ""), ("a\x1b", "\x1b"), ("\x1b[", "\x1b["), ("\x1b[4;38;5;1", "\x1b[4;38;5;1"), ("\x1b[?20", "\x1b[?20"), ("\x1b[3 ", "\x1b[3 "), ("\x1b(", "\x1b("), ("\x1b]0;ti", "\x1b]0;ti"), ("\x1b]0;ti\x1b", "\x1b]0;ti\x1b"), ("\x1b^x", "\x1b^"), ("\x1b^x\x1b", "\x1b^\x1b"), ("\x1bPq#1", "\x1b_"), ("\x1b_G\x1b", "\x1b_\x1b"), ("\x1b[31m", "")] {
+        let mut v = Vt::new(20, 3); v.feed(s.as_bytes()); assert_eq!(String::from_utf8(v.pending()).unwrap(), want, "{s:?}");
+    }
+    for c in ["\u{e9}", "\u{7ff}", "\u{800}", "\u{2502}", "\u{ffff}", "\u{10000}", "\u{1f600}", "\u{10ffff}"] { for n in 1..c.len() { let mut v = Vt::new(20, 3); v.feed(&c.as_bytes()[..n]); assert_eq!(v.pending(), &c.as_bytes()[..n], "{c:?}") } }
+    let bits: &[&[u8]] = &[b"\x1b", b"[", b"]", b"0;", b";", b"38;5;1", b"?", b"25", b"h", b"m", b"H", b"\x1b\\", b"\x07", b"P", b"_", b"^", b"X", b"(", b" ", b"\x18", b"\r\n", b"text", "\u{6f22}\u{1f600}".as_bytes()];
+    for seed in 1..=4000u64 {
+        let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)); let mut piece = |n: usize| { let mut o = vec![]; for _ in 0..n { if r.below(6) == 0 { o.push(r.next() as u8) } else { o.extend(bits[r.below(bits.len())]) } } o };
+        let (head, tail) = (piece(12), piece(12));
+        let mut a = Vt::new(20, 4); a.feed(&head); let p = a.pending();
+        let mut b = Vt::new(20, 4); b.feed(&p); assert_eq!(b.pending(), p, "seed {seed} {head:?}");
+        b.feed(&tail); a.feed(&tail); assert_eq!(a.pending(), b.pending(), "seed {seed} {head:?} {tail:?}");
+    }
+}
+/// `style` sets on another emulator what is in force here, whatever was in force there, for any run of colour codes.
+#[test] fn the_style_in_force_is_set_from_none() {
+    for (s, want) in [("", ""), ("\x1b[31m", "\x1b[0;31m"), ("\x1b[1;2;4;7;8m", "\x1b[0;1;2;4;7;8m"), ("\x1b[97;40m", "\x1b[0;97;40m"), ("\x1b[38;5;15;48;5;16m", "\x1b[0;97;48;5;16m"), ("\x1b[38;2;0;0;0;48;2;255;254;1m", "\x1b[0;38;2;0;0;0;48;2;255;254;1m"), ("\x1b[1;31m\x1b[m", "")] {
+        let mut v = Vt::new(20, 3); v.feed(s.as_bytes()); assert_eq!(String::from_utf8(v.style()).unwrap(), want, "{s:?}");
+    }
+    let one = |r: &mut Rng| match r.below(8) { 0 => format!("38;5;{}", r.below(256)), 1 => format!("48;5;{}", r.below(256)), 2 => format!("38;2;{};{};{}", r.below(256), r.below(256), r.below(256)), 3 => format!("48;2;{};{};{}", r.below(256), r.below(256), r.below(256)), _ => r.below(110).to_string() };
+    for seed in 1..=4000u64 {
+        let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)); let mut code = |n: usize| (0..n).map(|_| format!("\x1b[{}m", one(&mut r))).collect::<String>();
+        let (mut a, mut b) = (Vt::new(20, 3), Vt::new(20, 3)); a.feed(code(6).as_bytes()); let s = a.style();
+        // the other one has a style of its own; an empty `style` comes after a snapshot, which ends in a reset
+        b.feed(code(3).as_bytes()); b.feed(if s.is_empty() { b"\x1b[0m" } else { &s }); assert_eq!(b.style(), s, "seed {seed}");
+        for v in [&mut a, &mut b] { v.feed(b"x\x1b[K") } assert_eq!(a.lines(0), b.lines(0), "seed {seed}");
+    }
+}
+/// The file of a chat terminal's last screen has only the screen: nothing comes after it, so nothing may be left begun, and no colour in force.
+#[tokio::test] async fn the_screen_on_disk_ends_with_nothing_begun_and_no_colour() {
+    let (hub, _home, _work) = hub_in("cutfile").await; let t = get(&hub).unwrap(); let mut vt = Vt::new(80, 24); vt.feed(b"done \x1b[1;31;44m \x1b[m\x1b[7;32m\x1b]0;half a ti"); assert!(!vt.style().is_empty());
+    let sc = Screen::new("", vt, true, "running", 0, ""); t.save("x:t1:cut", &sc);
+    t.snap(1, "x:t1:cut").await; let g = t.inner.lock().await; let sc = &g.screens["x:t1:cut"]; assert!(sc.vt.pending().is_empty() && sc.vt.style().is_empty()); assert_eq!(emb::text(&sc.vt), "done  ", "a blank on blue is seen, so it is kept");
+}
+
+// ---- the forms a frame travels in (frame.rs) ----
+fn screen_after(chunks: &[Value]) -> Vec<u8> { let mut vt = Vt::new(60, 12); for f in chunks { vt.feed(&frame::output(f)); } let mut s = emb::snap(&vt); s.extend(emb::text(&vt).into_bytes()); s }
+/// xorshift: the same bytes every run
+struct Rng(u64);
+impl Rng { fn next(&mut self) -> u64 { self.0 ^= self.0 << 13; self.0 ^= self.0 >> 7; self.0 ^= self.0 << 17; self.0 } fn below(&mut self, n: usize) -> usize { (self.next() % n as u64) as usize } }
+
+/// Any output, cut anywhere (in an escape sequence, in a character, not UTF-8 at all): the wire's two forms give back every byte in order, and the same screen.
+#[test] fn both_forms_of_random_output_give_the_same_bytes_and_the_same_screen() {
+    let bits: &[&[u8]] = &[b"\x1b[31m", b"\x1b[H", b"\x1b[2J", b"\x1b[?1049h", b"\x1b[?1049l", b"\x1b[5;9H", b"\x1b]0;title\x07", b"\r\n", "\u{2502}\u{2588}\u{6f22}\u{1f600}".as_bytes(), b"plain text ", b"\xff\xfe\x80", b"\0\x07\t"];
+    for seed in 1..=60u64 {
+        let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)); let mut out = vec![];
+        while out.len() < 6000 { if r.below(4) == 0 { for _ in 0..r.below(40) { out.push(r.next() as u8) } } else { out.extend(bits[r.below(bits.len())]) } }
+        let (mut numbers, mut text, mut at) = (vec![], vec![], 0);
+        while at < out.len() {
+            let n = (1 + r.below(700)).min(out.len() - at); let mut f = frame("t1", Some(4), &out[at..at + n], None); f.set("o", json!(at)); at += n;
+            for view in [true, false] { for (t, to) in [(false, &mut numbers), (true, &mut text)] {
+                let Out::Raw(b) = f.out(frame::Form::Packed { view, text: t }) else { panic!("packed") };
+                let v = if view { crate::cbor::decode_view(&b) } else { crate::cbor::decode(&b) }.unwrap(); assert_eq!((v.get("s").is_some(), v.get("b").is_some()), (t, !t));
+                if view { to.push(v) } else { assert_eq!(Some(&v), to.last(), "one value in either dictionary") }
+            } }
+        }
+        for form in [&numbers, &text] { assert_eq!(form.iter().flat_map(frame::output).collect::<Vec<u8>>(), out, "seed {seed}"); }
+        assert_eq!(screen_after(&numbers), screen_after(&text), "seed {seed}");
+    }
+}
+/// A client that says nothing gets today's frame to the byte, and counts as much against its outbox.
+#[test] fn a_client_that_says_nothing_gets_the_frame_as_it_always_was() {
+    let mut f = frame("t1", Some(9), b"a\xff\0", Some((80, 24))); f.set("g", json!(7)); f.set("o", json!(12));
+    let was = json!({"t":"term","thread":"t1","pid":9,"b":[97,255,0],"reset":[80,24],"g":7,"o":12});
+    let Out::Value(v) = f.out(frame::Form::Numbers) else { panic!("a value") }; assert_eq!(v.to_string(), was.to_string());
+    let Out::Raw(b) = f.out(frame::Form::Packed { view: true, text: false }) else { panic!("packed") }; assert_eq!(b, crate::cbor::encode_view(&was));
+    let Out::Raw(b) = f.out(frame::Form::Packed { view: false, text: false }) else { panic!("packed") }; assert_eq!(b, crate::cbor::encode(&was));
+    assert_eq!(f.counts(), crate::hub::frame_bytes(&was));
+}
+/// Counts, not times: a chunk is built once a form however many windows take it, never for nobody, and costs a window that reads text about a byte a byte.
+#[tokio::test] async fn a_chunk_is_built_once_a_form_and_a_byte_of_text_is_a_byte_on_the_wire() {
+    use frame::Form::*;
+    let (hub, _home, _work) = hub_in("forms").await; let t = get(&hub).unwrap();
+    t.inner.lock().await.screens.insert("t1".into(), Screen::new("", Vt::new(80, 24), true, "running", 0, ""));
+    let chunk = b"the quick brown fox jumps over the lazy dog\r\n".repeat(80);
+    let built = || frame::BUILT.with(|n| n.replace(0));
+    built(); t.fed("t1", 0, &chunk).await; assert_eq!(built(), 0, "no client: no frame");
+    let mut text: Vec<_> = (1..=3).map(|c| hub.attach_as(c, Packed { view: true, text: true })).collect();
+    let mut old: Vec<_> = (4..=5).map(|c| hub.attach_as(c, Packed { view: true, text: false })).collect();
+    let mut plain = hub.attach(6);
+    t.fed("t1", 0, &chunk).await; assert_eq!(built(), 3, "six clients, three forms");
+    let raw = |o: &mut crate::hub::Outbox| match o.try_recv() { Ok(Out::Raw(b)) => b, _ => panic!("one packed frame") };
+    let (a, b): (Vec<_>, Vec<_>) = (text.iter_mut().map(raw).collect(), old.iter_mut().map(raw).collect());
+    assert!(a.windows(2).all(|w| w[0] == w[1]) && b.windows(2).all(|w| w[0] == w[1]));
+    assert!(a[0].len() <= chunk.len() + 80, "{} bytes on the wire for {} of output", a[0].len(), chunk.len());
+    assert!(b[0].len() > chunk.len() * 19 / 10, "an old window's numbers: {}", b[0].len());
+    let Ok(Out::Value(v)) = plain.try_recv() else { panic!("a value") }; assert_eq!(frame::output(&v), chunk); assert!(v["b"].is_array());
+    // the same budget for every form: a slow client may fall as far behind as before
+    t.fed("t1", 0, &chunk).await; for c in 1..=6 { assert_eq!(hub.outbox_pending(c), chunk.len() * 4 + 96) }
+}
+/// A phone's push is the same whichever form its socket took from the hub.
+#[test] fn a_phones_push_is_the_same_from_either_form() {
+    let watch = std::collections::HashSet::from(["t1".to_string()]); let mut f = frame("t1", Some(9), b"caf\xc3\xa9 \xff\0", Some((80, 24))); f.set("g", json!(7)); f.set("o", json!(12));
+    let push = |o| { let Out::Value(v) = o else { panic!("a value") }; crate::data::term::push_of(&watch, &v).unwrap() };
+    let (n, t) = (push(f.out(frame::Form::Numbers)), push(f.out(frame::Form::Text)));
+    assert_eq!(n, t); assert_eq!(n["b"], "Y2Fmw6kg/wA="); assert_eq!((n["o"].as_u64(), n["g"].as_u64()), (Some(12), Some(7)));
+}
+/// What is there goes as one chunk, in order and no larger than a read; nothing is waited for.
+#[tokio::test] async fn ready_output_is_joined_in_order_up_to_one_reads_size() {
+    let (tx, mut out) = tokio::sync::mpsc::channel(64); let all: Vec<u8> = (0..40 * 4096u32).map(|i| (i % 251) as u8).collect();
+    for c in all.chunks(4096) { tx.try_send(c.to_vec()).unwrap(); }
+    let (mut got, mut next, mut chunks) = (vec![], out.try_recv().ok(), 0);
+    while let Some(c) = next { let (c, rest) = join(c, &mut out); assert!(c.len() <= pty::CHUNK); chunks += 1; got.extend(c); next = rest.or_else(|| out.try_recv().ok()); }
+    assert_eq!(got, all); assert_eq!(chunks, 3, "40 reads of 4 KB in three frames");
+    assert_eq!(join(b"k".to_vec(), &mut out), (b"k".to_vec(), None), "a key's echo with nothing behind it goes as it is");
+    tx.try_send(vec![1; pty::CHUNK]).unwrap(); assert_eq!(join(vec![2; pty::CHUNK], &mut out), (vec![2; pty::CHUNK], Some(vec![1; pty::CHUNK])));
+}
+/// A client that does not read costs no snapshot a chunk: none is built until its outbox can take one.
+#[tokio::test] async fn a_stalled_client_costs_nothing_until_it_has_room() {
+    let (hub, _home, _work) = hub_in("stalled").await; hub.set_outbox_max(64 * 1024); let t = get(&hub).unwrap();
+    t.inner.lock().await.screens.insert("t1".into(), Screen::new("", Vt::new(80, 24), true, "running", 0, ""));
+    let mut stalled = hub.attach(1); let chunk = vec![b'x'; 4096];
+    while t.inner.lock().await.skipped.is_empty() { t.fed("t1", 0, &chunk).await }
+    while hub.has_room(1, 0) == Some(true) { assert!(hub.push(1, json!({"t":"x"}))) }
+    let built = || frame::BUILT.with(|n| n.replace(0));
+    built(); for _ in 0..50 { t.fed("t1", 0, &chunk).await } assert_eq!(built(), 0, "nothing is built for a client that cannot take it");
+    while stalled.try_recv().is_ok() {}
+    t.catch_up().await; let Ok(Out::Value(v)) = stalled.try_recv() else { panic!("its snapshot") }; assert_eq!(v["reset"], json!([80, 24])); assert_eq!(v["o"], json!(t.inner.lock().await.screens["t1"].off));
+}
+/// A client that reads is waited for, so it misses nothing; one that was skipped, or is gone, holds nobody up, and a stalled one only for the time given.
+#[tokio::test] async fn output_waits_for_a_client_that_reads_and_not_for_one_that_does_not() {
+    let (hub, _home, _work) = hub_in("pace").await; hub.set_outbox_max(1 << 20); let t = get(&hub).unwrap(); let long = Duration::from_secs(20);
+    t.inner.lock().await.screens.insert("t1".into(), Screen::new("", Vt::new(80, 24), true, "running", 0, ""));
+    let mut ob = hub.attach(1); let chunk = vec![b'x'; 8192]; let total = 60 * chunk.len();
+    let reader = tokio::spawn(async move { let mut n = 0; while n < total { let Some(Out::Value(v)) = ob.recv().await else { panic!("a frame") }; assert_eq!(v["o"], json!(n)); assert!(v.get("reset").is_none(), "skipped"); n += frame::output(&v).len(); tokio::time::sleep(Duration::from_millis(1)).await } ob });
+    for _ in 0..60 { let _turn = t.pace("t1", chunk.len(), long).await; t.fed("t1", 0, &chunk).await }
+    let _ob = tokio::time::timeout(long, reader).await.expect("it got every byte").unwrap();
+    // it stops reading: the time given, once, and then it is marked and not waited for
+    while hub.has_room(1, budget(chunk.len())) == Some(true) { t.fed("t1", 0, &chunk).await }
+    let a = Instant::now(); drop(t.pace("t1", chunk.len(), Duration::from_millis(30)).await); assert!(a.elapsed() >= Duration::from_millis(30));
+    // (a snapshot is smaller than a chunk: it is caught up with a few of those first, until its outbox takes none)
+    for _ in 0..1000 { if !t.inner.lock().await.skipped.is_empty() { break } t.fed("t1", 0, &chunk).await }
+    assert_eq!(t.inner.lock().await.skipped.len(), 1);
+    assert!(tokio::time::timeout(Duration::from_secs(5), t.pace("t1", chunk.len(), long)).await.is_ok(), "a skipped client is not waited for");
+    hub.detach(1); assert!(tokio::time::timeout(Duration::from_secs(5), t.pace("t1", chunk.len(), long)).await.is_ok(), "nor one that has gone");
+}
+/// Terminals that flood together share a client's room: it is skipped by none of them while it reads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn terminals_that_print_together_do_not_fill_the_same_room() {
+    let (hub, _home, _work) = hub_in("together").await; hub.set_outbox_max(1 << 20); let t = get(&hub).unwrap(); let chunk = vec![b'x'; 32768];
+    for i in 0..8 { t.inner.lock().await.screens.insert(format!("t{i}"), Screen::new("", Vt::new(80, 24), true, "running", 0, "")); }
+    let mut ob = hub.attach_as(1, frame::Form::Text);
+    let reader = tokio::spawn(async move { let mut n = 0; while n < 8 * 10 * 32768 { let Some(Out::Value(v)) = ob.recv().await else { panic!("a frame") }; assert!(v.get("reset").is_none(), "skipped"); n += frame::output(&v).len(); tokio::time::sleep(Duration::from_millis(1)).await } });
+    let floods: Vec<_> = (0..8).map(|i| { let (t, chunk, k) = (t.clone(), chunk.clone(), format!("t{i}")); tokio::spawn(async move { for _ in 0..10 { let _turn = t.pace(&k, chunk.len(), Duration::from_secs(20)).await; t.fed(&k, 0, &chunk).await } }) }).collect();
+    for f in floods { f.await.unwrap() }
+    tokio::time::timeout(Duration::from_secs(20), reader).await.expect("it got every byte").unwrap();
+}
+/// One old window holds a flood to what it can take; with nobody watching there is no limit.
+#[tokio::test] async fn output_is_as_fast_as_its_slowest_kind_of_reader() {
+    use frame::Form::*;
+    let (hub, _home, _work) = hub_in("rate").await; let t = get(&hub).unwrap();
+    assert_eq!(t.rate("t1").await, None); let _new = hub.attach_as(1, Packed { view: true, text: true }); assert_eq!(t.rate("t1").await, Some(RATE));
+    let _phone = hub.attach_as(2, Text); assert_eq!(t.rate("t1").await, Some(RATE)); assert_eq!(t.rate("q:signin-claude").await, None, "a quiet terminal nobody is attached to");
+    let _old = hub.attach_as(3, Packed { view: true, text: false }); assert_eq!(t.rate("t1").await, Some(RATE_NUMBERS));
+}
+/// A program that writes a few bytes at a time makes no more frames than the rate allows, and every byte is in them.
+#[cfg(unix)]
+#[tokio::test] async fn small_writes_are_bounded_in_frames() {
+    assert_eq!(cost(1, RATE), cost(4096, RATE)); assert_eq!(cost(65536, RATE), 16 * cost(4096, RATE)); assert!(cost(1, RATE) < Duration::from_millis(1), "a key's echo is never ahead");
+    let (hub, _home, work) = hub_in("small").await; let t = get(&hub).unwrap(); let mut ob = hub.attach_as(1, frame::Form::Text); let a = Instant::now();
+    t.launch("t1", "/bin/sh", &["-c".into(), "yes | head -c 400000".into()], &work.to_string_lossy(), 80, 24, "", true).await.unwrap();
+    let (mut out, mut frames) = (vec![], 0u32);
+    while !String::from_utf8_lossy(&out[out.len().saturating_sub(40)..]).contains("[process exited 0]") {
+        let o = tokio::time::timeout(Duration::from_secs(30), ob.recv()).await.expect("output"); let Some(Out::Value(v)) = o else { continue };
+        if v["t"] == "term" && v.get("state").is_none() { assert_eq!(v["o"], json!(out.len())); out.extend(frame::output(&v)); frames += 1 }
+    }
+    assert_eq!(out.iter().filter(|&&b| b == b'y').count(), 200_000);
+    let most = a.elapsed().as_micros() / cost(1, RATE).as_micros() + 8; assert!(u128::from(frames) <= most, "{frames} frames, {most} at the most");
+}
+
+// ---- a client's own account of what it gets ----
+/// A client as the window is one: a snapshot replaces its screen, everything else is fed to it. It keeps its own account by the frames' offsets.
+struct Seen { vt: Vt, last: (u64, usize, usize), held: u64, got: Vec<u8>, resets: usize, gap: bool, wrong: Vec<String> }
+impl Seen {
+    fn take(&mut self, v: &Value) {
+        let (b, o) = (frame::output(v), v["o"].as_u64().unwrap());
+        if let Some(r) = v["reset"].as_array() {
+            if o < self.held { self.wrong.push(format!("a snapshot at {o} came after the output up to {}", self.held)) }
+            self.vt = Vt::new(r[0].as_u64().unwrap() as usize, r[1].as_u64().unwrap() as usize); self.vt.feed(&b); self.held = o; self.last = (o, self.vt.cols(), self.vt.rows()); self.resets += 1; self.gap = false;
+        } else if !b.is_empty() {
+            if o < self.held { self.wrong.push(format!("output from {o} came twice, it had {}", self.held)) } else if o > self.held { self.gap = true }
+            self.vt.feed(&b); self.held = o + b.len() as u64; self.got.extend(b);
+        }
+    }
+}
+/// A snapshot leaves in its turn: output read after it was made is sent after it. Sent before, it would be wiped from the window by the older screen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_new_size_while_a_program_prints_loses_no_output() {
+    let (hub, _home, _work) = hub_in("turns").await; let t = get(&hub).unwrap(); hub.set_outbox_max(1 << 30);
+    t.inner.lock().await.screens.insert("t1".into(), Screen::new("", Vt::new(80, 24), true, "running", 0, ""));
+    let mut ob = hub.attach_as(1, frame::Form::Text); let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let prints = { let (t, stop) = (t.clone(), stop.clone()); tokio::spawn(async move { let mut n = 0u64; while !stop.load(std::sync::atomic::Ordering::SeqCst) { t.fed("t1", 0, b"x").await; n += 1 } n }) };
+    for i in 0..4000u16 { if i % 2 == 0 { t.resize("t1", 81 + i % 7, 24).await } else { t.snap(1, "t1").await } }
+    stop.store(true, std::sync::atomic::Ordering::SeqCst); let printed = prints.await.unwrap();
+    let mut c = Seen { vt: Vt::new(80, 24), last: (0, 0, 0), held: 0, got: vec![], resets: 0, gap: false, wrong: vec![] };
+    while let Ok(f) = ob.try_recv() { if let Out::Value(v) = f { if v["thread"] == "t1" { c.take(&v) } } }
+    assert!(c.wrong.is_empty(), "{} of {} snapshots, {printed} bytes printed; the first: {}", c.wrong.len(), c.resets, c.wrong[0]); assert_eq!(c.held, printed); assert!(printed > 100 && c.resets > 3000);
+}
+
+// ---- generated output, clients of every speed ----
+/// Output as programs make it, cut and mixed at random. `resized`: only what a snapshot carries (no scroll region, no other screen, no other character set, no
+/// line up to the right edge, no wide character half written over: see `emb::snap`), as every client is given one at each new size.
+fn generated(r: &mut Rng, resized: bool, len: usize) -> Vec<u8> {
+    const WORDS: &[&str] = &["plain ", "caf\u{e9} ", "\u{6f22}\u{5b57}", "\u{2502}\u{2588} ", "\u{1f600}", "0123456789 ", "x"];
+    let line = if resized { "\r\n\x1b[2K" } else { "\r\n" }; let mut o = vec![];
+    while o.len() < len {
+        let mut p = String::new();
+        match r.below(if resized { 9 } else { 14 }) {
+            0..=3 => { p += line; for _ in 0..r.below(7) { if r.below(3) == 0 { p += &format!("\x1b[{}m", [0, 1, 4, 7, 31, 44, 97][r.below(7)]) } p += WORDS[r.below(7)] } }
+            4 => p += &format!("\x1b[38;5;{};48;2;{};9;200m", r.below(256), r.below(256)),
+            5 if resized => p += &format!("\x1b[{}H\x1b[2K{}", 1 + r.below(12), WORDS[r.below(7)]),
+            5 => p += &format!("\x1b[{};{}H{}", 1 + r.below(12), 1 + r.below(20), WORDS[r.below(7)]),
+            6 => p += ["\r\x1b[K", "\r\x1b[2L", "\r\x1b[M", "\x1b[H\x1b[J", "\x1b[?25l", "\x1b[?25h", "\r\x1b[3P"][r.below(if resized { 6 } else { 7 })],
+            7 => p += &format!("\x1b]0;title {}\x07", r.below(99)),
+            8 => p += &format!("\x1b[m{line}$ "),
+            9 => p += ["\x1b[3;9r", "\x1b[r", "\x1b7", "\x1b8", "\x1b(0", "\x1b(B", "\x1b[4h", "\x1b[4l"][r.below(8)],
+            10 => p += ["\x1b[?1049h", "\x1b[?1049l"][r.below(2)],
+            11 => p += &"wide line ".repeat(1 + r.below(40)),
+            12 => { for _ in 0..r.below(30) { o.push(r.next() as u8) } }
+            _ => p += "\x1b_G;aGk=\x1b\\\x1bPq#1~\x1b\\",
+        }
+        // Ctrl-C: the output stops anywhere, the tty echoes it, a prompt follows
+        let cut = if r.below(40) == 0 { r.below(p.len() + 1) } else { p.len() }; o.extend(&p.as_bytes()[..cut]);
+        if cut < p.len() { if resized { o.extend(line.as_bytes()) } o.extend(format!("^C{line}$ ").as_bytes()) }
+    }
+    if !resized { o.extend(b"\x18\x1bc"); o.extend(generated(r, true, 3000)) } // what a snapshot leaves out is set back before the end
+    o
+}
+/// What can be seen of a screen: a blank has no colour of its own, and those at the end of a line are not there.
+fn drawn(v: &Vt) -> (Vec<Vec<(char, u32, u32, bool, bool)>>, String, vt::VCur) {
+    let line = |l: &vt::VLine| { let mut o: Vec<_> = l.runs.iter().flat_map(|r| r.text.chars().map(move |c| if c == ' ' && !r.underline { (c, 0, r.bg, false, false) } else { (c, r.fg, r.bg, r.bold, r.underline) })).collect();
+        while o.last() == Some(&(' ', 0, vt::DEFAULT_BG, false, false)) { o.pop(); } o };
+    (v.lines(0).iter().map(line).collect(), v.title().to_string(), v.cursor())
+}
+/// One seed: a program's output through `flow` to four clients. What went wrong, if anything, and how many snapshots the one that stopped reading got.
+async fn one_run(seed: u64, paced: bool, resized: bool) -> (Vec<String>, usize) {
+    let (hub, _home, _work) = hub_in(&format!("gen{seed}{paced}{resized}")).await; hub.set_outbox_max(1_200_000);
+    let t = Arc::new(Terms { hub: hub.clone(), inner: Default::default(), home: hub.cfg.home.clone(), shell: "/bin/sh".into(), pacing: Default::default(), paced });
+    let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)); let out = generated(&mut r, resized, 300_000); let total = out.len() as u64;
+    t.inner.lock().await.screens.insert("t1".into(), Screen::new("", Vt::new(100, 24), true, "running", 0, ""));
+    // a window that keeps up, an old one that reads numbers and keeps up, a slow one, and one that stops reading in the middle and comes back
+    let stop = 40_000 + r.below(60_000) as u64; let end = Arc::new(std::sync::atomic::AtomicBool::new(false)); let mut seen = vec![]; let mut tasks = vec![];
+    for (c, form) in [(1, frame::Form::Text), (2, frame::Form::Numbers), (3, frame::Form::Text), (4, frame::Form::Text)] {
+        let mut ob = hub.attach_as(c, form); let me = Arc::new(std::sync::Mutex::new(Seen { vt: Vt::new(100, 24), last: (0, 0, 0), held: 0, got: vec![], resets: 0, gap: false, wrong: vec![] })); seen.push(me.clone()); let end = end.clone();
+        tasks.push(tokio::spawn(async move { while let Some(f) = ob.recv().await {
+            if let Out::Value(v) = f { if v["thread"] == "t1" { me.lock().unwrap().take(&v) } }
+            if c == 3 { tokio::time::sleep(Duration::from_millis(4)).await }
+            if c == 4 && me.lock().unwrap().held > stop { while !end.load(std::sync::atomic::Ordering::SeqCst) { tokio::time::sleep(Duration::from_millis(2)).await } }
+        } }));
+    }
+    let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+    let flow = { let t = t.clone(); tokio::spawn(async move { t.flow("t1", 0, &mut rx).await }) };
+    let sizes = { let t = t.clone(); let mut r = Rng(seed ^ 0x5DEECE66D); let keeps = seen[0].clone(); tokio::spawn(async move { if resized { for i in 1..=6u64 {
+        while keeps.lock().unwrap().held < total * i / 8 { tokio::time::sleep(Duration::from_micros(200)).await }
+        t.resize("t1", 100 + r.below(60) as u16, 14 + r.below(26) as u16).await } } }) };
+    let (mut at, mut stuck) = (0, false);
+    while at < out.len() && !stuck {
+        let n = (1 + if r.below(4) == 0 { r.below(9000) } else { r.below(300) }).min(out.len() - at); tx.send(out[at..at + n].to_vec()).await.unwrap(); at += n;
+        if r.below(60) == 0 { tokio::time::sleep(Duration::from_micros(r.below(3000) as u64)).await }
+        // the program is held until the two that keep up have all but 100 KB of it (more than one frame, less than makes the hub skip them): whether they are skipped is then no matter of how busy the machine is
+        let a = Instant::now(); while seen[..2].iter().any(|s| s.lock().unwrap().held + 100_000 < at as u64) { if a.elapsed() > Duration::from_secs(20) { stuck = true; break } tokio::time::sleep(Duration::from_micros(300)).await }
+    }
+    drop(tx); let mut wrong = vec![]; if stuck { wrong.push("a client that reads got no more output".to_string()) }
+    if tokio::time::timeout(Duration::from_secs(20), flow).await.is_err() { wrong.push("the output never ended".into()) }
+    let _ = tokio::time::timeout(Duration::from_secs(20), sizes).await; end.store(true, std::sync::atomic::Ordering::SeqCst);
+    // the last new size may come after the last byte: its snapshot counts too
+    let size = { let g = t.inner.lock().await; let v = &g.screens["t1"].vt; (v.cols(), v.rows()) };
+    let done = |s: &Seen| s.held == total && !s.gap && (s.vt.cols(), s.vt.rows()) == size;
+    let a = Instant::now(); while !seen.iter().all(|s| done(&s.lock().unwrap())) && a.elapsed() < Duration::from_secs(20) { t.catch_up().await; tokio::time::sleep(Duration::from_millis(5)).await }
+    let g = t.inner.lock().await; let sc = &g.screens["t1"]; assert_eq!(sc.off, total);
+    for (i, s) in seen.iter().enumerate() { let s = s.lock().unwrap(); let who = ["keeps up", "old, keeps up", "slow", "stops and comes back"][i];
+        wrong.extend(s.wrong.iter().take(3).map(|w| format!("{who}: {w}")));
+        if !done(&s) { wrong.push(format!("{who}: it has {} of {total}, gap {}, at {}x{} and not {size:?}", s.held, s.gap, s.vt.cols(), s.vt.rows())) } else if drawn(&s.vt) != drawn(&sc.vt) { let (c, h) = (drawn(&s.vt), drawn(&sc.vt)); let row = c.0.iter().zip(&h.0).position(|(a, b)| a != b); let line = |l: &[(char, u32, u32, bool, bool)]| l.iter().map(|x| x.0).collect::<String>();
+            wrong.push(format!("{who}: another screen than the hub's since the snapshot (offset, columns, rows) {:?}: cursor {:?} and {:?}, title {:?} and {:?}, row {row:?}{}", s.last, c.2, h.2, c.1, h.1, row.map_or(String::new(), |r| format!(" {:?} and {:?}", line(&c.0[r]), line(&h.0[r]))))) }
+        if i < 2 && s.got != out { wrong.push(format!("{who}: not every byte in order ({} of {total})", s.got.len())) }
+    }
+    for x in tasks { x.abort() }
+    let n = seen[3].lock().unwrap().resets; (wrong, n)
+}
+/// Every client ends with the hub's screen, and one that keeps up gets every byte in order: seeds 1 to 12, or TERM_SEEDS=<from>-<to> (one number twice repeats a failure's output). Paced and not, resized and not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn every_client_ends_with_the_hubs_screen_whatever_is_printed() {
+    let (from, to) = std::env::var("TERM_SEEDS").ok().and_then(|v| { let (a, b) = v.split_once('-')?; Some((a.parse().ok()?, b.parse().ok()?)) }).unwrap_or((1u64, 12u64));
+    let (mut bad, mut snaps) = (vec![], 0);
+    for seed in from..=to { let (paced, resized) = (seed % 3 != 0, seed % 2 == 0); let (w, n) = one_run(seed, paced, resized).await; snaps += n; if !w.is_empty() { bad.push(format!("seed {seed} (paced {paced}, resized {resized}): {}", w.join("; "))); if bad.len() == 5 { break } } }
+    assert!(bad.is_empty(), "{} seeds (of {from} to {to}, it stops at 5):\n{}", bad.len(), bad.join("\n")); assert!(snaps > 0, "the client that stopped reading was never behind");
+}
+#[test] fn only_a_zero_turns_pacing_off() { assert!(!pacing_on(Some("0"))); for v in [None, Some(""), Some("1"), Some("no")] { assert!(pacing_on(v), "{v:?}") } }
+
+/// A lost terminal runs on for nobody, goes to a window that names it over the same link and to no other, and ends when its time is over.
+#[tokio::test]
+async fn a_kept_terminal_waits_for_its_link_and_then_ends() {
+    use crate::data::term::machine_owner;
+    let (hub, _home, _work) = hub_in("kept").await; let t = get(&hub).unwrap();
+    let (first, later, other) = (hub.fresh_client(), hub.fresh_client(), hub.fresh_client()); let _tap = Tap::new(&hub, first);
+    let new = async || machine_owner(&hub, first, "machine.term.new", &json!({"cols":80,"rows":20})).await.unwrap()["key"].as_str().unwrap().to_string();
+    let (key, forgotten) = (new().await, new().await);
+    let id = |k: &str| machine_id(k).unwrap(); assert!(id(&key) > 1 << 32 && id(&forgotten).abs_diff(id(&key)) > 1 << 32, "not a number one can guess: {key} {forgotten}");
+    machine_owner(&hub, first, "machine.term.write", &json!({"thread":key,"text":"n=41\n"})).await.unwrap();
+    t.lose_machine_shells(first, "p1").await; hub.detach(first);
+    let (tap, bystander) = (Tap::new(&hub, later), Tap::new(&hub, other));
+    let read = json!({"thread":key}); let closed = machine_owner(&hub, other, "machine.term.read", &json!({"thread":"rterm:1"})).await.unwrap_err();
+    t.take_over(other, "p2", &key).await; assert_eq!(machine_owner(&hub, other, "machine.term.read", &read).await.unwrap_err(), closed, "another link hears nothing of it");
+    t.take_over(later, "p1", &key).await; let r = machine_owner(&hub, later, "machine.term.read", &read).await.unwrap();
+    assert_eq!((r["state"].as_str(), r["reset"].clone()), (Some("running"), json!([80,20])));
+    t.take_over(other, "p1", &key).await; assert!(machine_owner(&hub, other, "machine.term.read", &read).await.is_err(), "it has a window");
+    machine_owner(&hub, later, "machine.term.write", &json!({"thread":key,"text":"echo is $((n+1))\n"})).await.unwrap();
+    let mut b = vec![]; assert!(wait(5, || { drain(&tap, &key, &mut b, &mut vec![]); String::from_utf8_lossy(&b).contains("is 42") }).await);
+    for _ in 0..KEPT { t.age().await }
+    t.take_over(later, "p1", &forgotten).await; assert!(machine_owner(&hub, later, "machine.term.read", &json!({"thread":forgotten})).await.is_err(), "its time is over");
+    assert!(wait(5, || t.inner.try_lock().is_ok_and(|g| !g.shells.contains_key(&forgotten) && g.shells.contains_key(&key))).await);
+    assert!(bystander.take().iter().all(|f| f["t"] != "term"), "its end is told to nobody else");
+    t.close_machine_shells(later).await;
+}
+/// With every place taken a new terminal ends the longest lost one, and is refused when none is lost.
+#[tokio::test]
+async fn a_kept_terminal_makes_room_the_longest_lost_first() {
+    let (hub, _home, _work) = hub_in("kept-full").await; let t = get(&hub).unwrap(); let c = hub.fresh_client(); let d = hub.fresh_client(); let (_a, _b) = (Tap::new(&hub, c), Tap::new(&hub, d));
+    let old = t.new_machine_shell(c, 80, 20).await.unwrap(); t.lose_machine_shells(c, "p").await; t.age().await;
+    let young = t.new_machine_shell(c, 80, 20).await.unwrap(); t.lose_machine_shells(c, "p").await;
+    for _ in 2..MAX_SHELLS { t.new_machine_shell(d, 80, 20).await.unwrap(); }
+    t.new_machine_shell(d, 80, 20).await.unwrap();
+    { let g = t.inner.lock().await; assert!(!g.shells.contains_key(&old) && g.shells.contains_key(&young) && g.shells.len() == MAX_SHELLS); }
+    t.new_machine_shell(d, 80, 20).await.unwrap(); assert!(t.new_machine_shell(d, 80, 20).await.is_err());
+    t.close_machine_shells(d).await;
 }

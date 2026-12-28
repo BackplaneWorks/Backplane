@@ -227,12 +227,65 @@ enum Swarm {
 
     /// The providers a member may run on: those with a model the hub can run now, in name order (`models.list` is a map).
     static func providers(_ models: [String: [DModelRow]]) -> [String] { models.filter { $0.value.contains { $0.ok } }.keys.sorted() }
-    /// Multi-word case-insensitive match across model id, label, and note fields.
+    /// Normalize short hyphenated version numbers (`5-6`, `4-5-1`) to dotted form (`5.6`, `4.5.1`) without touching dates (`-20251001`, `2025-08-07`).
+    static func normalizeVersions(_ s: String) -> String {
+        let low = s.lowercased()
+        let bytes = Array(low.utf8)
+        var out: [UInt8] = []
+        out.reserveCapacity(bytes.count)
+        let isDigit: (UInt8) -> Bool = { $0 >= 48 && $0 <= 57 }
+        var i = 0
+        while i < bytes.count {
+            if bytes[i] == 45 && i > 0 && i + 1 < bytes.count && isDigit(bytes[i - 1]) && isDigit(bytes[i + 1]) {
+                var l = i
+                while l > 0 && isDigit(bytes[l - 1]) { l -= 1 }
+                var r = i + 1
+                while r < bytes.count && isDigit(bytes[r]) { r += 1 }
+                let llen = i - l
+                let rlen = r - (i + 1)
+                var afterYear = false
+                if l >= 2 && bytes[l - 1] == 45 {
+                    var y = l - 1
+                    while y > 0 && isDigit(bytes[y - 1]) { y -= 1 }
+                    afterYear = (l - 1 - y) >= 4
+                }
+                if (1...3).contains(llen) && (1...3).contains(rlen) && !afterYear {
+                    out.append(46)
+                    i += 1
+                    continue
+                }
+            }
+            out.append(bytes[i])
+            i += 1
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+    private static func containsModelWord(_ hay: String, _ w: Substring) -> Bool {
+        if !w.contains(".") { return hay.contains(w) }
+        let hb = Array(hay.utf8), wb = Array(w.utf8)
+        guard !wb.isEmpty, wb.count <= hb.count else { return false }
+        let isDigit: (UInt8) -> Bool = { $0 >= 48 && $0 <= 57 }
+        let lb = isDigit(wb[0]), rb = isDigit(wb[wb.count - 1])
+        let lastStart = hb.count - wb.count
+        var i = 0
+        while i <= lastStart {
+            if hb[i] == wb[0] && hb[i..<(i + wb.count)].elementsEqual(wb) {
+                let end = i + wb.count
+                let okL = !lb || i == 0 || !isDigit(hb[i - 1])
+                let okR = !rb || end == hb.count || !isDigit(hb[end])
+                if okL && okR { return true }
+            }
+            i += 1
+        }
+        return false
+    }
+    /// Multi-word case-insensitive match across model id, label, and note fields (normalizing version hyphens and dots with digit boundaries).
     static func matchesModelQuery(_ query: String, fields: [String]) -> Bool {
-        let words = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().split(whereSeparator: { $0.isWhitespace })
+        let normQ = normalizeVersions(query)
+        let words = normQ.trimmingCharacters(in: .whitespacesAndNewlines).split(whereSeparator: { $0.isWhitespace })
         if words.isEmpty { return true }
-        let hay = fields.joined(separator: " ").lowercased()
-        return words.allSatisfy { hay.contains($0) }
+        let hay = normalizeVersions(fields.joined(separator: " "))
+        return words.allSatisfy { containsModelWord(hay, $0) }
     }
     /// Filter swarm model rows without truncation.
     static func filterModels(_ rows: [DModelRow], query: String) -> [DModelRow] {

@@ -5,7 +5,6 @@ use crate::hub::Hub;
 use serde_json::{json, Value};
 use std::{sync::{atomic::{AtomicU64, Ordering}, Arc}, time::Duration};
 
-pub const TERMINAL: &[&str] = &["terminal_open", "terminal_read", "terminal_send", "terminal_close"];
 /// Every tool this lane serves (the agents lane lists them from the JS hub's definitions and routes them to `call`).
 pub const NAMES: &[&str] = &["terminal_open", "terminal_read", "terminal_send", "terminal_close", "preview_open", "preview_navigate", "preview_snapshot", "preview_click", "preview_type", "preview_press", "preview_scroll", "preview_evaluate", "preview_wait_for", "preview_resize", "preview_status", "task_list", "task_get", "task_save", "task_delete", "task_run", "task_step", "task_pause", "task_end"];
 static SEQ: AtomicU64 = AtomicU64::new(0);

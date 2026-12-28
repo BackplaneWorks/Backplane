@@ -3,6 +3,7 @@
 import { JsonPatch } from "./jsonPatch";
 import { RawInflater } from "./inflate";
 import { DEV_PROFILE, devRecord } from "./dev-profile";
+import type { Call } from "./methods";
 import type { NoProviderNotice } from "./provider-notice";
 
 export interface HomeMoving {
@@ -108,13 +109,20 @@ export class HubRpcError extends Error {
   }
 }
 
+/** The shortest time a call took on this connection, in ms: about the line's round trip, and next to nothing when the hub is on this machine. */
+export let quickestAnswer = Infinity;
+
 interface PendingCall {
+  sent: number;
+  scene: boolean;
   resolve: (v: unknown) => void;
   reject: (e: Error) => void;
   timer: number;
 }
 
 export class HubClient {
+  /** A refusal's text as the person reads it. The app sets it (i18n.ts folderSilent): this file knows no catalog. */
+  words: (english: string) => string = (english) => english;
   private ws: WebSocket | null = null;
   private nextId = 1;
   private pending = new Map<number, PendingCall>();
@@ -122,6 +130,10 @@ export class HubClient {
   private reconnectDelay = 500;
   private reconnectTimer: number | null = null;
   private closed = false;
+  /** When the hub was last heard (wall clock: it goes on while the computer sleeps); it sends a frame every 15 s. */
+  private heard = 0;
+  private watching = false;
+  private lost: (() => void) | null = null;
   private requests: JsonPatch | null = null;
   private replies: JsonPatch | null = null;
   private inflater: RawInflater | null = null;
@@ -139,6 +151,20 @@ export class HubClient {
   public connect(): void {
     this.closed = false;
     this.openSocket();
+    if (this.watching) return;
+    this.watching = true;
+    window.setInterval(() => this.checkLine(35_000), 5_000);
+    window.addEventListener("online", () => this.checkLine(16_000));
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) this.checkLine(16_000); });
+  }
+
+  /** A line can die without a close (sleep, another network). After `quiet` ms of silence ask the hub something; 5 s more without a frame, and the page connects anew. */
+  private checkLine(quiet: number): void {
+    const ws = this.ws, asked = Date.now();
+    // a board's scene is one frame, and nothing else is heard while a slow line brings it
+    if (!ws || asked - this.heard < quiet || [...this.pending.values()].some((p) => p.scene)) return;
+    void this.rpc("focus.get").catch(() => { /* the frame counts, not the answer */ });
+    window.setTimeout(() => { if (this.ws === ws && this.heard < asked) { this.lost?.(); ws.close(); } }, 5_000);
   }
 
   public disconnect(): void {
@@ -149,6 +175,7 @@ export class HubClient {
     }
     this.ws?.close();
     this.ws = null;
+    this.rejectAllPending("Connection closed");
   }
 
   public getState(): ConnState {
@@ -174,6 +201,8 @@ export class HubClient {
     return () => { this.binaryListeners.delete(fn); };
   }
 
+  /** Only the requests of methods.ts, which the hub's tests hold against what a browser may send. */
+  public rpc<T = Record<string, unknown>>(...call: Call): Promise<T>;
   public rpc<T = Record<string, unknown>>(method: string, params: Record<string, unknown> = {}, timeoutMs = 20_000): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
@@ -187,6 +216,8 @@ export class HubClient {
         reject(new Error(`RPC timeout: ${method}`));
       }, timeoutMs);
       this.pending.set(id, {
+        sent: performance.now(),
+        scene: method === "kicad.blood.scene",
         resolve: DEV_PROFILE ? (v: unknown) => { devRecord("rpc." + method, performance.now() - t0); (resolve as (v: unknown) => void)(v); } : resolve as (v: unknown) => void,
         reject,
         timer,
@@ -218,6 +249,8 @@ export class HubClient {
     const ws = new WebSocket(url);
     ws.binaryType = "arraybuffer";
     this.ws = ws;
+    this.heard = Date.now();
+    quickestAnswer = Infinity;
 
     const handleJson = (text: string): void => {
       if (DEV_PROFILE) { const t0 = performance.now(); try { handleJsonInner(text); } finally { devRecord("ws.frame", performance.now() - t0); } return; }
@@ -248,6 +281,7 @@ export class HubClient {
         const call = this.pending.get(frame.id);
         if (call) {
           this.pending.delete(frame.id);
+          quickestAnswer = Math.min(quickestAnswer, performance.now() - call.sent);
           window.clearTimeout(call.timer);
           if (frame.ok) {
             call.resolve(frame.result ?? {});
@@ -262,7 +296,7 @@ export class HubClient {
             const code = typeof frame.errorCode === "string" ? frame.errorCode : undefined;
             const machine = typeof frame.machine === "string" ? frame.machine : undefined;
             const thread = typeof frame.thread === "string" ? frame.thread : undefined;
-            call.reject(new HubRpcError(msg, { code, machine, thread }));
+            call.reject(new HubRpcError(this.words(msg), { code, machine, thread }));
           }
         }
         return;
@@ -271,12 +305,18 @@ export class HubClient {
     };
 
     ws.addEventListener("message", (ev) => {
+      if (this.ws !== ws) return;
+      this.heard = Date.now();
       if (ev.data instanceof ArrayBuffer) {
         if (this.inflater) {
           let raw: Uint8Array;
           try {
             const b = new Uint8Array(ev.data);
-            raw = this.replies ? this.replies.reply(b, (x, max) => this.inflater!.feed(x, max)) : this.inflater.feed(b);
+            // Large copper pours can have over a million vertices in one
+            // scene. Keep the default cap outside a pending scene request,
+            // and always respect the patch decoder's smaller explicit cap.
+            const limit = [...this.pending.values()].some(p => p.scene) ? 64 << 20 : undefined;
+            raw = this.replies ? this.replies.reply(b, (x, max) => this.inflater!.feed(x, max ?? limit)) : this.inflater.feed(b, limit);
           } catch {
             // Broken deflate stream: close and reconnect.
             ws.close();
@@ -298,31 +338,35 @@ export class HubClient {
       handleJson(ev.data);
     });
 
-    ws.addEventListener("close", (ev) => {
-      if (this.ws === ws) this.ws = null;
+    const gone = (code: number): void => {
+      if (this.ws !== ws) return;
+      this.ws = null;
       this.rejectAllPending("Connection closed");
       if (this.closed) return;
 
       // Explicit unauthorized/revoked close codes return immediately to pairing page.
-      if (ev.code === 4001 || ev.code === 4401 || ev.code === 1008) {
+      if (code === 4001 || code === 4401 || code === 1008) {
         this.handleRevoked();
         return;
       }
-      void this.probeSessionOrReconnect();
-    });
+      void this.probeSessionOrReconnect(code !== 0);
+    };
+    ws.addEventListener("close", (ev) => gone(ev.code));
+    this.lost = () => gone(0); // a dead line's own close comes late or never, and a page asked over it would wait too
 
     ws.addEventListener("error", () => {
       // close event follows and handles reconnect/revocation
     });
   }
 
-  private async probeSessionOrReconnect(): Promise<void> {
-    try {
+  private async probeSessionOrReconnect(probe: boolean): Promise<void> {
+    if (probe) try {
       // Probe root with no-store; if revoked/expired, hub returns 401 or serves pair.html.
       const res = await fetch("/", {
         method: "GET",
         credentials: "same-origin",
         cache: "no-store",
+        signal: AbortSignal.timeout(5_000),
       });
       if (res.status === 401 || res.status === 403) {
         this.handleRevoked();

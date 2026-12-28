@@ -232,6 +232,40 @@ mod tests {
         drop(d); assert!(!launch.exists());
         a.model = "openai/gpt".into(); a.effort = "turbo".into(); let d2 = OmpDriver::new(); let v2 = d2.argv(&a); assert_eq!(&v2[v2.len() - 2..], ["--model", "openai/gpt"]); drop(d2);
     }
+    /// The extension run by node itself with a stand-in for Oh My Pi, which waits for all of it before a turn starts.
+    #[test] fn a_projects_silent_http_server_is_given_up_at_the_start_and_said() {
+        let Some(node) = crate::agents::proc::find_in(crate::agents::proc::search_dirs(), "node", cfg!(windows)) else { eprintln!("no node on this machine: the extension is not run here"); return };
+        let d = crate::plat::tmp::uncreated("omp-limit"); std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("omp.mjs"), EXT).unwrap();
+        std::fs::write(d.join("t.mjs"), r#"
+import omp from './omp.mjs'; import assert from 'node:assert';
+const real = AbortSignal.timeout.bind(AbortSignal), limits = [];
+AbortSignal.timeout = ms => { limits.push(ms); return real(20); };
+const alive = setInterval(() => {}, 1000);
+for (const silent of ['initialize', 'tools/list', 'the body']) {
+  process.env.BACKPLANE_OMP_MCP = 'http://a/own'; limits.length = 0;
+  process.env.BACKPLANE_OMP_SERVERS = JSON.stringify(['silent', 'good'].map(n => ({ type: 'http', name: 'project-' + n, url: 'http://a/' + n, headers: [] })));
+  const sent = [], got = {}, said = [];
+  globalThis.fetch = async (url, { body, signal }) => {
+    const q = JSON.parse(body); sent.push([url, q.method, signal]);
+    const never = () => new Promise((_, no) => signal?.addEventListener('abort', () => no(signal.reason)));
+    if (url.endsWith('silent') && q.method === silent) return never();
+    return { headers: new Map(), text: () => url.endsWith('silent') && silent === 'the body' ? never() : JSON.stringify({ result: q.method === 'tools/list' ? { tools: [{ name: 'z' }] } : { content: [] } }) };
+  };
+  await omp({ registerTool: t => { got[t.name] = t; }, on: (e, f) => { assert.equal(e, 'session_start'); f(null, { ui: { notify: (text, kind) => said.push([text, kind]) } }); } });
+  assert.deepEqual(Object.keys(got).sort(), ['mcp__backplane__z', 'mcp__project-good__z'], silent);
+  assert.equal(said.length, 1, silent); assert.match(said[0][0], /^The project-silent tools are not available: .*timeout/); assert.equal(said[0][1], 'warning');
+  assert(limits.length >= 4 && limits.every(ms => ms === 30_000), silent);
+  assert(sent.filter(s => s[0].endsWith('own')).every(s => s[2] === undefined), "Backplane's own server is waited for");
+  // a tool call has the turn's own signal and no limit
+  const n = limits.length, turn = new AbortController().signal; await got['mcp__project-good__z'].execute('1', {}, turn); await got['mcp__project-good__z'].execute('2', {});
+  assert.equal(limits.length, n); assert.equal(sent.at(-2)[2], turn); assert.equal(sent.at(-1)[2], undefined);
+}
+clearInterval(alive); console.log('all good');
+"#).unwrap();
+        let o = std::process::Command::new(node).arg("t.mjs").current_dir(&d).output().unwrap(); let _ = std::fs::remove_dir_all(&d);
+        assert!(String::from_utf8_lossy(&o.stdout).contains("all good"), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    }
     #[test] fn a_completed_turn_counts_the_sessions_totals() {
         let mut d = OmpDriver::new(); d.start(&ti("full-access"));
         let r = feed(&mut d, &[

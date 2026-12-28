@@ -17,13 +17,13 @@ use std::{path::Path, sync::Arc, time::Duration};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
 /// The providers this module reads, in the failover order's sense (Antigravity before Grok), then the rest.
-pub const OTHERS: &[&str] = &["antigravity", "grok", "muse", "omp", "pi", "opencode"];
+pub const OTHERS: &[&str] = &["antigravity", "grok", "muse", "omp", "pi", "opencode", "deepseek"];
 /// How often a reading is taken.
 pub const EVERY: Duration = Duration::from_secs(300);
 /// A reading the same as the last is written again only after this long: the log keeps the change, not every look.
 pub const KEEP_S: u64 = 1800;
 /// The CLI each provider runs.
-pub fn cli_of(provider: &str) -> &str { if provider == "antigravity" { "agy" } else { provider } }
+pub fn cli_of(provider: &str) -> &str { super::agent_versions::program(provider) }
 pub fn key(provider: &str) -> String { format!("allowance.{provider}") }
 /// The last rate limit a turn of the provider met: `{scope, reason, reset, at}` (settings/driver.rs `on_limit`).
 pub fn seen_key(provider: &str) -> String { format!("allowance.seen.{provider}") }
@@ -299,6 +299,8 @@ pub async fn refresh(hub: &Arc<Hub>, cli: &Cli) -> usize {
     for p in OTHERS {
         let now = crate::hub::now_ms() / 1000;
         let Some(v) = read(cli, &home, p, now).await else { continue };
+        // every reading is a point of the usage history, also one the log has no need of
+        super::usage_history::of(hub).note(people(&json!([{"provider":p,"allowance":v}]), "", now), now);
         let old = hub.setting(&key(p)).await.unwrap_or_default();
         if worth(&old, &v, now) { let _ = hub.commit(&json!({"$":"SettingSet","key":key(p),"value":v.to_string(),"at":now})).await; n += 1 }
     }
@@ -360,7 +362,7 @@ pub fn people(others: &Value, zone: &str, now: u64) -> Vec<Value> {
         if !out && lim.is_object() { let at = lim["at"].as_u64().unwrap_or(0); if at > 0 { note.push(format!("Last rate limit {}", crate::agents::rules::when(zone, at, now))) } }
         let note = note.into_iter().map(|n| { let mut c = n.chars(); c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default() }).collect::<Vec<_>>().join(". ");
         let login = json!({"provider":p,"title":name(p),"kind":"provider","profile":"","epoch":0,"plan":s(al, "plan"),"state":state,"line":line,"tone":tone,"hold":hold,"out":out,
-            "default":false,"bars":bars,"note":note,"also":[],"label":""});
+            "default":false,"bars":bars,"at":al["at"].as_u64().unwrap_or(0),"hist":super::usage_history::hist_key(p, &format!("provider:{p}"), ""),"note":note,"also":[],"label":""});
         Some(json!({"key":format!("provider:{p}"),"title":name(p),"logins":[login]}))
     }).collect()
 }

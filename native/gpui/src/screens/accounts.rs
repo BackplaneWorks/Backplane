@@ -31,13 +31,17 @@ pub struct Accounts {
     pub polling: bool,
     /// The Backplane Cloud / Enterprise card at the top of Settings → Accounts (screens/enterprise.rs).
     pub enterprise: super::enterprise::Enterprise,
+    /// Usage over time: the page's chart and each card's lines (screens/usage_chart.rs).
+    pub usage: super::usage_chart::Usage,
     /// The Google accounts section under the profiles (screens/google.rs).
     pub google: super::google::Google,
-    /// Add Claude/Codex gateway: its form is open, which provider it adds (`"claude"` or `"codex"`), and its address and (masked) API key boxes. The key goes to the hub in the `accounts` request and is never kept here.
+    /// Add Claude/Codex gateway: its form is open, which provider it adds (`"claude"` or `"codex"`), and its address and (masked) API key boxes. The key goes to the hub in the `accounts` request and stays in its box until the hub has it; it is kept nowhere else here.
     pub gw_open: bool,
     pub gw_provider: String,
     pub gw_url: Option<Entity<Composer>>,
     pub gw_key: Option<Entity<Composer>>,
+    /// Add gateway was pressed and the hub has not answered: a mark of what was sent (`gateway_mark`), never the texts.
+    pub gw_wait: Option<u64>,
     /// Attempts whose code was sent and not yet answered (the hub checks the sign-in before it says).
     pub checking: std::collections::HashSet<String>,
     /// Which provider the add box makes an account for ("" is Claude).
@@ -239,10 +243,14 @@ pub fn quiet_note(note: &str) -> String {
 /// The hub knows a thread by its own id; the picture names it with the hub in front (`hub|id`).
 fn current_thread(this: &Backplane) -> String { super::attach::raw_id(&string(&this.data["thread"], "id")).to_string() }
 /// An `accounts` request; the snapshot comes back as `Event::Data("acct", ..)`.
-pub fn ask(this: &mut Backplane, mut params: Value) {
+pub fn ask(this: &mut Backplane, params: Value) { ask_as(this, params, "acct"); }
+/// `ask`, answered under `tag`. False: it did not go out, which is said.
+fn ask_as(this: &mut Backplane, mut params: Value, tag: &'static str) -> bool {
     let th = current_thread(this);
     if !th.is_empty() { params["thread"] = json!(th); }
-    /* i18n-ok: drawn through tr */ if this.tx.try_send(Command::Rpc("accounts".into(), Secret(params), "acct")).is_err() { this.screens.acct.notice = "The hub is not reachable. Try again.".into(); }
+    let went = this.tx.try_send(Command::Rpc("accounts".into(), Secret(params), tag)).is_ok();
+    if !went { this.screens.acct.notice = UNREACHABLE.into(); }
+    went
 }
 pub fn list(this: &mut Backplane) { ask(this, json!({"op": "list"})) }
 
@@ -289,12 +297,15 @@ pub fn got(this: &mut Backplane, v: Value, cx: &mut Context<Backplane>) {
     let said: Vec<String> = v["attempts"].as_array().into_iter().flatten().filter(|a| !a["message"].as_str().unwrap_or("").is_empty()).filter_map(|a| a["id"].as_str().map(str::to_string)).collect();
     this.screens.acct.checking.retain(|k| live.contains(k) && !said.contains(k));
     this.screens.acct.snap = v;
+    super::usage_chart::follow(this, cx);
     if this.screens.streamer.why.is_some() { this.streamer_apply(cx); }
     super::onboard::accounts_changed(this);
     poll(this, cx);
 }
 /// An answer to one of the requests: a refusal is said; a success asks for the snapshot again where the request has none of its own.
 pub fn done(this: &mut Backplane, tag: &str, ok: bool, why: &str, _cx: &mut Context<Backplane>) {
+    if tag == GATEWAY_TAG { this.screens.acct.gw_wait = None; }
+    if tag == super::usage_chart::TAG { if !ok { super::usage_chart::failed(this) } return }
     if !ok {
         // a refusal of an `accounts` request carries its reason in the snapshot's `error` (kept by `got`); only a request that has none is given a plain sentence
         /* i18n-ok: drawn through tr */ if !why.is_empty() { this.screens.acct.notice = why.to_string() } else if this.screens.acct.notice.is_empty() { this.screens.acct.notice = "The hub refused that.".into() }
@@ -377,18 +388,49 @@ fn toggle_gateway(this: &mut Backplane, cx: &mut Context<Backplane>, provider: &
         url.update(cx, |i, _| i.set_placeholder(&ph));
     }
 }
-/// Add Claude or Codex gateway: the name in the add box, the address and key in the gateway form; the key box is emptied at once (it is never kept here).
-fn add_gateway(this: &mut Backplane, cx: &mut Context<Backplane>) {
-    let (Some(input), Some(url), Some(key)) = (this.screens.acct.label.clone(), this.screens.acct.gw_url.clone(), this.screens.acct.gw_key.clone()) else { return };
-    let k = key.read(cx).content.to_string();
-    /* i18n-ok: drawn through tr */ if k.trim().is_empty() { this.screens.acct.notice = "Paste the gateway's API key first.".into(); return }
-    let (label, u) = (input.read(cx).content.to_string(), url.read(cx).content.to_string());
+/// The tag of Add gateway's request. Its answer is the accounts snapshot too, and it says whether the form may be emptied.
+pub const GATEWAY_TAG: &str = "acct-gateway";
+/* i18n-ok: drawn through tr */ const UNREACHABLE: &str = "The hub is not reachable. Try again.";
+/// The gateway form as it stands: the name, the address and the key.
+fn gateway_texts(this: &Backplane, cx: &App) -> Option<[String; 3]> {
+    let st = &this.screens.acct;
+    let text = |e: &Option<Entity<Composer>>| e.as_ref().map(|e| e.read(cx).content.to_string());
+    Some([text(&st.label)?, text(&st.gw_url)?, text(&st.gw_key)?])
+}
+/// A number that stands for the form's texts, to see that they are still the ones that were sent.
+fn gateway_mark(provider: &str, texts: &[String; 3]) -> u64 {
+    use std::hash::{BuildHasher, RandomState};
+    static KEYS: std::sync::OnceLock<RandomState> = std::sync::OnceLock::new();
+    KEYS.get_or_init(RandomState::new).hash_one((provider, texts))
+}
+/// Add Claude or Codex gateway: the name in the add box, the address and key in the gateway form. The boxes keep their texts until the hub's yes
+/// (`gateway_got`), so a refusal or a lost line costs nobody a pasted key. A second press while the first one waits does nothing.
+pub(super) fn add_gateway(this: &mut Backplane, cx: &mut Context<Backplane>) {
+    if this.screens.acct.gw_wait.is_some() { return }
+    let Some(texts) = gateway_texts(this, cx) else { return };
+    let [label, url, key] = &texts;
+    /* i18n-ok: drawn through tr */ if key.trim().is_empty() { this.screens.acct.notice = "Paste the gateway's API key first.".into(); return }
+    // with no line to the hub it would wait there and go later, beside the person's second press: two accounts
+    if this.status != "Connected" { this.screens.acct.notice = UNREACHABLE.into(); return } // i18n-ok: protocol status
     let pv = if this.screens.acct.gw_provider == "codex" { "codex" } else { "claude" };
     this.screens.acct.notice.clear();
-    ask(this, gateway_add_for(pv, &label, &u, &k));
-    key.update(cx, |i, cx| i.set(String::new(), cx)); url.update(cx, |i, cx| i.set(String::new(), cx)); input.update(cx, |i, cx| i.set(String::new(), cx));
-    this.screens.acct.gw_open = false;
+    if ask_as(this, gateway_add_for(pv, label, url, key), GATEWAY_TAG) { this.screens.acct.gw_wait = Some(gateway_mark(pv, &texts)); }
 }
+/// The hub answered Add gateway with its snapshot. A yes (no `error` in it) empties the boxes and shuts the form, if they still hold what was sent.
+pub fn gateway_got(this: &mut Backplane, v: Value, cx: &mut Context<Backplane>) {
+    let sent = this.screens.acct.gw_wait.take();
+    if v.is_object() && v["error"].as_str().unwrap_or("").is_empty() && let Some(texts) = gateway_texts(this, cx) {
+        let pv = if this.screens.acct.gw_provider == "codex" { "codex" } else { "claude" };
+        if sent == Some(gateway_mark(pv, &texts)) {
+            let st = &this.screens.acct;
+            for e in [&st.label, &st.gw_url, &st.gw_key].into_iter().flatten().cloned().collect::<Vec<_>>() { e.update(cx, |i, cx| i.set(String::new(), cx)); }
+            this.screens.acct.gw_open = false;
+        }
+    }
+    got(this, v, cx);
+}
+/// The line to the hub went before its answer came: the form is as it was, and can be sent again.
+pub fn gateway_lost(this: &mut Backplane) { if this.screens.acct.gw_wait.take().is_some() { this.screens.acct.notice = UNREACHABLE.into(); } }
 fn respond(this: &mut Backplane, attempt: &str, cx: &mut Context<Backplane>) {
     let Some(input) = this.screens.acct.codes.get(attempt).cloned() else { return };
     let profile = this.screens.acct.snap["attempts"].as_array().into_iter().flatten().find(|a| a["id"] == attempt).map(|a| string(a, "profile")).unwrap_or_default();
@@ -400,9 +442,10 @@ fn respond(this: &mut Backplane, attempt: &str, cx: &mut Context<Backplane>) {
 
 // ---- the page --------------------------------------------------------------------------------------------------------------------------------------
 
+/// A button as wide as its label; a label wider than the row wraps and the button grows with it.
 pub(super) fn button(cx: &mut Context<Backplane>, light: bool, id: String, label: &str, primary: bool, danger: bool, on: impl Fn(&mut Backplane, &mut Context<Backplane>) + 'static) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
-    let d = div().id(SharedString::from(id)).h(crate::scale::tpx(28.)).px_3().flex().items_center().justify_center().text_size(crate::scale::tpx(12.)).border_1().cursor_pointer();
+    let d = div().id(SharedString::from(id)).min_h(crate::scale::tpx(28.)).max_w_full().px_3().py(crate::scale::tpx(2.)).flex().items_center().justify_center().text_size(crate::scale::tpx(12.)).border_1().cursor_pointer();
     let d = if primary {
         d.bg(c("accent")).border_color(c("accent")).text_color(c("on-accent")).font_weight(FontWeight::SEMIBOLD)
     } else if danger {
@@ -410,7 +453,7 @@ pub(super) fn button(cx: &mut Context<Backplane>, light: bool, id: String, label
     } else {
         d.bg(c("raise")).border_color(c("line")).text_color(c("text")).hover(|s| s.bg(c("line")).border_color(c("rule")))
     };
-    d.child(crate::i18n::trs(label)).on_click(cx.listener(move |this, _, _, cx| { on(this, cx); cx.notify(); })).into_any_element()
+    d.child(div().min_w_0().text_center().child(crate::i18n::trs(label))).on_click(cx.listener(move |this, _, _, cx| { on(this, cx); cx.notify(); })).into_any_element()
 }
 
 /// A sign-in link whose redirect comes back to this computer (a CLI's own loopback listener, as Codex's login): it completes without a pasted code.
@@ -421,14 +464,25 @@ pub fn returns_here(url: &str) -> bool {
 /// The press that opens a sign-in's link: its label, and the device code it also copies (None when the sign-in shows no code).
 pub fn open_press(code: &str) -> (String, Option<String>) { if code.trim().is_empty() { (trs("Open"), None) } else { (trs("Open & copy code"), Some(code.trim().to_string())) } }
 
+/// What a sign-in's panel says. `checking`: the provider's part is done and the hub checks the login, so nothing is asked (the hub's accounts_phone.rs says the same).
+fn attempt_help(url: &str, code: &str, checking: bool) -> &'static str {
+    /* i18n-ok: drawn through trs */ if checking { "The sign-in went through. The account is being checked now; on a slow computer this can take a minute." }
+    /* i18n-ok: drawn through trs */ else if url.is_empty() { "Generating the sign-in link…" } else if !code.is_empty() { "Open the link and enter this code." }
+    // a link that comes back to this computer (Codex: redirect_uri on 127.0.0.1) finishes by itself: no code to paste
+    /* i18n-ok: drawn through trs */ else if returns_here(url) { "Open the link and sign in. Setup carries on by itself when you're done." } else { "Open the link, sign in to Claude, then paste the code it shows." }
+}
+/// A sign-in's link and code as its panel shows them: none while its login is checked.
+fn attempt_asks(a: &Value) -> (String, String, bool) {
+    if a["checking"] == true { (String::new(), String::new(), true) } else { (string(a, "url"), string(a, "userCode"), false) }
+}
 fn attempt_panel(cx: &mut Context<Backplane>, light: bool, st: &Accounts, a: &Value, pid: &str) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
-    let (aid, url, code, msg) = (string(a, "id"), string(a, "url"), string(a, "userCode"), string(a, "message"));
+    let (aid, msg) = (string(a, "id"), string(a, "message"));
+    let (url, code, checking) = attempt_asks(a);
     let mut col = div().flex().flex_col().gap_2().mt_3().p_3().bg(c("panel")).border_1().border_color(c("line"));
     let ready = !url.is_empty();
-    // a link that comes back to this computer (Codex: redirect_uri on 127.0.0.1) finishes by itself: no code to paste
     let back_here = returns_here(&url);
-    let help = if !ready { trs("Generating the sign-in link…") } else if !code.is_empty() { trs("Open the link and enter this code.") } else if back_here { trs("Open the link and sign in. Setup carries on by itself when you're done.") } else { trs("Open the link, sign in to Claude, then paste the code it shows.") };
+    let help = trs(attempt_help(&url, &code, checking));
     col = col.child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c(if ready { "dim" } else { "accent" })), help));
     if !code.is_empty() { col = col.child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(20.)).font_weight(FontWeight::BOLD), if crate::streamer::is_on() { crate::streamer::HIDDEN.to_owned() } else { code.clone() })); }
     if !url.is_empty() {
@@ -441,13 +495,12 @@ fn attempt_panel(cx: &mut Context<Backplane>, light: bool, st: &Accounts, a: &Va
             .child(button(cx, light, format!("acct-copy-{aid}"), &trs("Copy link"), false, false, move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(u2.clone())))));
     }
     if let Some(input) = st.codes.get(&aid).filter(|_| code.is_empty() && ready && !back_here) {
-        let (a1, a2, p2) = (aid.clone(), aid.clone(), pid.to_string());
-        let _ = (&a2, &p2);
+        let a1 = aid.clone();
         col = col.child(div().flex().items_center().gap_2()
             .child(div().flex_1().h(crate::scale::tpx(28.)).px_2().flex().items_center().bg(c("raise")).child(input.clone()))
             .child(button(cx, light, format!("acct-code-{aid}"), &trs("Submit code"), true, false, move |this, cx| respond(this, &a1, cx))));
     }
-    if st.checking.contains(&aid) { col = col.child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c("accent")), trs("Checking the code and your sign-in…"))); }
+    if st.checking.contains(&aid) && !checking { col = col.child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c("accent")), trs("Checking the code and your sign-in…"))); }
     if !msg.is_empty() { col = col.child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c("bad")), trs(&msg))); }
     let (aid2, pid2) = (aid.clone(), pid.to_string());
     col.child(div().flex().child(button(cx, light, format!("acct-cancel-{aid}"), &trs("Cancel sign-in"), false, false, move |this, _| ask(this, json!({"op": "cancel", "profile": pid2, "attempt": aid2}))))).into_any_element()
@@ -510,7 +563,7 @@ fn controls(cx: &mut Context<Backplane>, light: bool, st: &Accounts, p: &Value, 
     }
     let mut out = vec![];
     if !default && stale_default(&st.snap, p) {
-        out.push(div().text_size(crate::scale::tpx(12.)).text_color(c("warn")).child(t("gpui.acct.changed")).into_any_element());
+        out.push(div().text_size(crate::scale::tpx(12.)).text_color(c("warn")).child(t("accounts.default.outdated")).into_any_element());
     }
     out.push(row.into_any_element());
     for a in attempts_of(&st.snap, &id) { out.push(attempt_panel(cx, light, st, &a, &id)); }
@@ -575,6 +628,8 @@ pub fn page(cx: &mut Context<Backplane>, light: bool, st: &Accounts, avail: f32,
     let mut out: Vec<AnyElement> = vec![];
     if !st.notice.is_empty() { out.push(super::settings::words(cx, light, div().mb_3().p_3().bg(c("raise")).text_size(crate::scale::tpx(12.)).text_color(c("bad")), trs(&st.notice)).into_any_element()); }
     if !st.info.is_empty() { out.push(super::settings::words(cx, light, div().mb_3().p_3().bg(c("raise")).text_size(crate::scale::tpx(12.)).text_color(c("text")), st.info.clone()).into_any_element()); }
+    // what each account had used over time; an older hub has no such chart, and the bars on the cards stand alone
+    out.extend(super::usage_chart::card(cx, light, st, avail));
     // the hub's accounts by person (host settings/accounts_people.rs): one entry per email, each login of it with its bars; an older hub sends none and the cards below stand
     if let Some(people) = st.snap["people"].as_array() {
         // the logins in use first (the default one always), then one fold line over the providers that are not set up
@@ -621,7 +676,7 @@ pub fn page(cx: &mut Context<Backplane>, light: bool, st: &Accounts, avail: f32,
         out.push(div().flex().flex_col().gap_2().mb_3().p_3().border_1().border_color(c("line")).bg(c("view"))
             .child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c("dim")), about))
             .child(field(url)).child(field(key))
-            .child(div().flex().gap_2().child(button(cx, light, "acct-gw-add".into(), &trs("Add gateway"), true, false, |this, cx| add_gateway(this, cx)))
+            .child(div().flex().gap_2().child(button(cx, light, "acct-gw-add".into(), &if st.gw_wait.is_some() { t("phase.working") } else { trs("Add gateway") }, true, false, |this, cx| add_gateway(this, cx)))
                 .child(button(cx, light, "acct-gw-cancel".into(), &trs("Cancel"), false, false, |this, _| this.screens.acct.gw_open = false))).into_any_element());
     }
     }
@@ -631,15 +686,23 @@ pub fn page(cx: &mut Context<Backplane>, light: bool, st: &Accounts, avail: f32,
 
 /// A bar's colour from the hub's tone: ok, warn (from 75%), bad (from 90%, or held), dim (a last reading).
 pub fn bar_color(tone: &str) -> &'static str { match tone { "ok" => "ok", "warn" => "warn", "bad" => "bad", _ => "faint" } }
-/// One limit window: its name and the hub's words over a bar filled to its share, in its tone.
-fn usage_bar(cx: &mut Context<Backplane>, light: bool, b: &Value) -> AnyElement {
+/// One limit window: its name, its line over the chart's range (screens/usage_chart.rs `spark`) and the hub's words; with no line, the words over a bar filled to its
+/// share, in its tone. `hist` is the login's name in the usage history.
+fn usage_bar(cx: &mut Context<Backplane>, light: bool, st: &Accounts, hist: &str, b: &Value, narrow: bool) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let tone = bar_color(b["tone"].as_str().unwrap_or(""));
+    if let Some(line) = super::usage_chart::spark(light, &st.usage, &format!("{hist}/{}", string(b, "window"))) {
+        let name = super::settings::words(cx, light, div().text_color(c("dim")).whitespace_nowrap().truncate(), trs(&string(b, "name")));
+        let said = super::settings::words(cx, light, div().text_color(c(if tone == "ok" { "dim" } else { tone })), trs(&string(b, "text")));
+        let row = div().w_full().text_size(crate::scale::tpx(11.));
+        return if narrow { row.flex().flex_col().gap(px(2.)).child(div().flex().flex_wrap().gap_x_2().child(name.flex_1()).child(said.min_w_0().max_w_full())).child(line).into_any_element() }
+        else { row.flex().items_center().gap_3().child(name.w(crate::scale::tpx(150.)).flex_shrink_0()).child(div().flex_1().min_w_0().child(line)).child(said.w(crate::scale::tpx(236.)).flex_shrink_0().text_right()).into_any_element() }
+    }
     let used = (b["used"].as_f64().unwrap_or(0.0) / 100.0).clamp(0.0, 1.0) as f32;
     div().flex().flex_col().gap(px(3.)).w_full()
-        .child(div().flex().items_center().gap_2().text_size(crate::scale::tpx(11.))
-            .child(super::settings::words(cx, light, div().flex_1().text_color(c("dim")), trs(&string(b, "name"))))
-            .child(super::settings::words(cx, light, div().text_color(c(if tone == "ok" { "faint" } else { tone })), trs(&string(b, "text")))))
+        .child(div().flex().items_center().gap_x_2().text_size(crate::scale::tpx(11.)).when(narrow, |d| d.flex_wrap())
+            .child(super::settings::words(cx, light, div().flex_1().whitespace_nowrap().text_color(c("dim")), trs(&string(b, "name"))))
+            .child(super::settings::words(cx, light, div().min_w_0().max_w_full().text_color(c(if tone == "ok" { "faint" } else { tone })), trs(&string(b, "text")))))
         .child(div().w_full().h(px(6.)).bg(c("raise")).border_1().border_color(c("line")).child(div().h_full().w(relative(used)).bg(c(tone))))
         .into_any_element()
 }
@@ -660,18 +723,20 @@ fn person(cx: &mut Context<Backplane>, light: bool, st: &Accounts, e: &Value, i:
         let label = string(l, "label"); if !label.is_empty() && !label.eq_ignore_ascii_case(&string(e, "title")) { what.push(label) }
         let out = l["out"] == true;
         let (word, tok) = if out { (trs(&string(l, "hold")), "warn") } else { (trs(&string(l, "line")), bar_color(l["tone"].as_str().unwrap_or(""))) };
+        let fit = |d: Div| if narrow { d.min_w_0().max_w_full() } else { d };
         let head = if narrow { div().flex().flex_col().items_start() } else { div().flex().flex_wrap().items_center() }.gap_x_3().gap_y_2()
-            // what it is grows over the line's rest; its state goes under it where both do not fit
+            // what it is grows over the line's rest; its state goes under it where both do not fit; on a narrow page a text wider than the card wraps in it
             .child(div().flex().flex_wrap().items_center().gap_x_2().gap_y_1().flex_grow().min_w_0().max_w_full().child(super::picker::logo(&pv))
-                .when(one, |d| d.child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(14.)).font_weight(FontWeight::BOLD), string(e, "title"))))
-                .child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c("dim")), what.join(" · ")))
-                .when(l["default"] == true, |d| d.child(div().px_2().py(px(1.)).bg(c("raise")).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs("Used for new threads")))))
+                .when(one, |d| d.child(super::settings::words(cx, light, fit(div()).text_size(crate::scale::tpx(14.)).font_weight(FontWeight::BOLD), string(e, "title"))))
+                .child(super::settings::words(cx, light, fit(div()).text_size(crate::scale::tpx(12.)).text_color(c("dim")), what.join(" · ")))
+                .when(l["default"] == true, |d| d.child(fit(div()).px_2().py(px(1.)).bg(c("raise")).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs("Used for new threads")))))
             .child(div().flex().items_center().gap_2().flex_shrink_0().when(tok != "faint", |d| d.child(div().size(px(8.)).bg(c(tok)))).child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c(tok)), word.clone())));
         let mut col = div().flex().flex_col().gap_2().when(j > 0, |d| d.pt_3().border_t_1().border_color(c("line"))).child(head);
-        for b in l["bars"].as_array().into_iter().flatten() { col = col.child(usage_bar(cx, light, b)); }
+        for b in l["bars"].as_array().into_iter().flatten() { col = col.child(usage_bar(cx, light, st, &string(l, "hist"), b, narrow)); }
         let note = if quiet { quiet_note(&string(l, "note")) } else { trs(&string(l, "note")) };
         let dup_unavail = note.to_ascii_lowercase().starts_with("usage not reported") && word.to_ascii_lowercase().contains("usage");
-        if !note.is_empty() && !dup_unavail { col = col.child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(11.)).text_color(c("faint")), note)); }
+        let dup_outdated = note == t("accounts.default.outdated"); // said with its button by the account's own controls below
+        if !note.is_empty() && !dup_unavail && !dup_outdated { col = col.child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(11.)).text_color(c("faint")), note)); }
         let also: Vec<String> = l["also"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_string)).collect();
         if !also.is_empty() { col = col.child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(11.)).text_color(c("faint")), format!("{} {}: {}", trs("Also added as"), also.join(", "), trs("the same account, counted once")))); }
         if let Some(p) = profiles(&st.snap).into_iter().find(|p| string(p, "id") == pid && !pid.is_empty()) {
@@ -703,7 +768,7 @@ pub fn usage_summary(cx: &mut Context<Backplane>, light: bool, st: &Accounts) ->
             card = card.child(div().flex().items_center().gap_2().child(super::picker::logo(&pv))
                 .child(super::settings::words(cx, light, div().flex_1().text_size(crate::scale::tpx(12.)).text_color(c("dim")), what.join(" · ")))
                 .child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c(tok)), word.clone())));
-            for b in l["bars"].as_array().into_iter().flatten() { card = card.child(usage_bar(cx, light, b)); }
+            for b in l["bars"].as_array().into_iter().flatten() { card = card.child(usage_bar(cx, light, st, &string(l, "hist"), b, true)); }
             let note = string(l, "note");
             let dup_unavail = note.to_ascii_lowercase().starts_with("usage not reported") && word.to_ascii_lowercase().contains("usage");
             if !note.is_empty() && !dup_unavail { card = card.child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(11.)).text_color(c("faint")), trs(&note))); }
@@ -726,7 +791,6 @@ pub fn panel(cx: &mut Context<Backplane>, light: bool, st: &Accounts, provider: 
 // ---- the chip's menu -------------------------------------------------------------------------------------------------------------------------------
 
 /// The account key: the one menu with the keyboard on its accounts (screens/combo.rs).
-pub fn toggle(this: &mut Backplane, window: &mut Window, cx: &mut Context<Backplane>) { this.combo_account(window, cx) }
 /// A row pressed, by the mouse or its digit: a usable account is asked for; one that is not signed in goes to where it is signed in.
 fn press(this: &mut Backplane, row: &MenuRow, cx: &mut Context<Backplane>) {
     if row.usable {
@@ -844,6 +908,14 @@ mod tests {
         let snap = json!({"attempts": [{"id": "a1", "profile": "d", "state": "waiting", "url": "https://claude.com/cai/oauth/authorize?x"}]});
         assert_eq!(link_to_open(&snap, "d", &opened), Some(("a1".into(), "https://claude.com/cai/oauth/authorize?x".into())));
         opened.insert("a1".to_string()); assert_eq!(link_to_open(&snap, "d", &opened), None, "once");
+    }
+    #[test] fn a_sign_in_whose_login_is_checked_asks_nothing_and_says_it_can_take_a_minute() {
+        let mut a = json!({"id": "a1", "profile": "d", "state": "waiting", "url": "https://claude.com/cai/oauth/authorize?x", "userCode": "ABCD"});
+        assert_eq!(attempt_asks(&a), ("https://claude.com/cai/oauth/authorize?x".to_string(), "ABCD".to_string(), false), "an older hub says nothing of a check");
+        a["checking"] = json!(true); let (url, code, checking) = attempt_asks(&a);
+        assert_eq!((url.as_str(), code.as_str(), checking, is_live(&a)), ("", "", true, true));
+        let said = attempt_help(&url, &code, checking); assert!(said.contains("being checked") && said.contains("a minute"), "{said}");
+        assert_eq!(attempt_help("", "", false), "Generating the sign-in link…"); assert_eq!(attempt_help("https://x", "ABCD", false), "Open the link and enter this code.");
     }
     #[test] fn reselect_after_sign_in_changed_with_signed_out_cli() {
         let mut s = snap();

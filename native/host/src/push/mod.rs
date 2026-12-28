@@ -221,10 +221,13 @@ pub fn short(t: &str, max: usize) -> String {
     format!("{}…", cut.rsplit_once(' ').map_or(cut.as_str(), |(a, _)| a).trim_end())
 }
 
+#[cfg(test)] thread_local! { /// how many texts `plain` cleaned on this thread
+    pub(crate) static CLEANED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 /// What a phone shows of a text: its first line with something to say, in plain words, at most `max` characters, ended at a sentence when one fits. Markdown goes (a
 /// link or image is its text; `**`, `*`, `__`, `~~`, backticks, headings, quotes and list marks are dropped), and so do backplane:// and file:// addresses and the hub's
 /// own ids (`t1794347576-102`, `p1794357742-592218`): Nov 10, a body read "The [Boat thread](backplane://thread/t…) has answered my questions. … **You can…".
 pub fn plain(t: &str, max: usize) -> String {
+    #[cfg(test)] CLEANED.with(|n| n.set(n.get() + 1));
     let line = t.lines().map(unmark).find(|l| !l.is_empty()).unwrap_or_default();
     if line.chars().count() <= max { return line }
     let cut: String = line.chars().take(max).collect();
@@ -861,16 +864,28 @@ impl crate::api::RpcHandler for PushRpc {
                 let home = self.0.bots.world_read().await.triage_thread();
                 let urgent = hub.setting(QUIET_URGENT).await.as_deref() == Some("on");
                 let sound = sound_on(hub.setting(SOUND).await.as_deref());
-                let m = hub.model.read().await;
-                for key in keys.iter().rev().take(40) {
-                    let rows: Vec<_> = book.open.iter().filter(|i| &i.key == key).cloned().collect();
-                    let title = m.threads.get(&rows[0].thread).map(|t| t.title.as_str()).unwrap_or("");
-                    let mut say = collapse(&rows, title, &home, "");
+                let items: Vec<(&String, Say, String)> = {
+                    let m = hub.model().await;
+                    keys.iter().rev().take(40).map(|key| {
+                        let rows: Vec<_> = book.open.iter().filter(|i| &i.key == key).cloned().collect();
+                        let title = m.threads.get(&rows[0].thread).map(|t| t.title.as_str()).unwrap_or("");
+                        let mut say = collapse(&rows, title, &home, "");
+                        let root = if streamer {
+                            say.title = "Backplane".into();
+                            say.body = "•••".into();
+                            String::new()
+                        } else {
+                            crate::data::thread_root(&m, &say.thread)
+                        };
+                        (key, say, root)
+                    }).collect()
+                };
+                for (key, say, root) in items {
                     let quick = if streamer {
-                        say.title = "Backplane".into();
-                        say.body = "•••".into();
                         String::new()
-                    } else { crate::data::quick_approval(hub,&crate::data::thread_root(&m,&say.thread),&say.thread,&say.ask).unwrap_or_default() };
+                    } else {
+                        crate::data::quick_approval(hub, &root, &say.thread, &say.ask).unwrap_or_default()
+                    };
                     pending.push(json!({"quick":quick,"through":urgent && say.reason=="needs_you","key":key,"title":say.title,"body":say.body,"thread":say.thread,"ask":say.ask,"subKey":say.sub,"room":say.room,"link":say.link,"kind":say.reason,"hub":hub_url(),"sound":sound}));
                 }
             }
@@ -945,7 +960,7 @@ impl Worker {
             }
             Msg::Prefs => {
                 let now = now_s();
-                let (q, _) = self.quiet(now).await;
+                let q = self.quiet_end(now).await;
                 // Only adjust quiet-held items; preserve active-session deferred timers and 1-hour secret reminders.
                 for i in &mut self.book.held {
                     if !i.deferred && !i.id.ends_with("-again") {
@@ -981,7 +996,7 @@ impl Worker {
         let b: Value = serde_json::from_str(v).unwrap_or(Value::Null);
         let (thread, purpose) = (b["thread"].as_str().unwrap_or("").to_string(), b["purpose"].as_str().unwrap_or("").to_string());
         let at = b["at"].as_u64().filter(|a| *a > 0).unwrap_or_else(now_s);
-        let title = { let m = self.hub.model.read().await; m.threads.get(&thread).map(|t| t.title.clone()).unwrap_or_default() };
+        let title = { let m = self.hub.model().await; m.threads.get(&thread).map(|t| t.title.clone()).unwrap_or_default() };
         let (e, home) = { let w = self.bots.world_read().await; (secret_order(&w, name, &thread, &secret_say(name, &purpose, &title, false), at), w.triage_thread()) };
         let Some(e) = e else { eprintln!("push: an agent asked for the secret {name} and there is no uberbot to alert the phones"); return };
         // the uberbot's conversation: the ask in its own words, linking to the masked box (a `tell:` line, as notify_person writes from a private turn)
@@ -993,14 +1008,19 @@ impl Worker {
         self.save().await;
         let _ = self.hub.commit(&e).await;
     }
-    /// The quiet window's end, if in one, and whether a needs_you passes it.
-    async fn quiet(&self, now: u64) -> (Option<u64>, bool) {
+    async fn quiet_end(&self, now: u64) -> Option<u64> {
         let spec = self.hub.setting(QUIET).await.unwrap_or_default();
         let spec = if spec.is_empty() { QUIET_DEFAULT.to_string() } else { spec };
         let rule = { let w = self.bots.world_read().await; let z = crate::bots::clock::Zones { settings: &w.settings }; let n = z.person();
             if n == "UTC" { crate::bots::clock::TzRule::parse(ZONE_DEFAULT) } else { z.rule(&n).or_else(|| crate::bots::clock::TzRule::parse(ZONE_DEFAULT)) } };
         let wall = rule.map_or(now, |r| r.wall(now));
-        (quiet_left(&spec, wall).map(|left| now + left), self.hub.setting(QUIET_URGENT).await.as_deref() == Some("on"))
+        quiet_left(&spec, wall).map(|left| now + left)
+    }
+    async fn urgent_allowed(&self) -> bool {
+        self.hub.setting(QUIET_URGENT).await.as_deref() == Some("on")
+    }
+    async fn through_quiet(&self, reason: &str) -> bool {
+        reason == "needs_you" && self.urgent_allowed().await
     }
     async fn order(&mut self, e: Value) {
         let (ok, is_swarm) = {
@@ -1038,9 +1058,10 @@ impl Worker {
             self.save().await;
             return persist_diag(&self.hub, &self.diag, now).await;
         }
-        let (quiet, allowed) = self.quiet(now).await;
+        let quiet = self.quiet_end(now).await;
+        let through = self.through_quiet(&item.reason).await;
         let burst = self.hub.setting(BURST).await.and_then(|v| v.parse().ok()).unwrap_or(BURST_S);
-        let base_due = route(now, self.book.last, burst, quiet, allowed && item.reason == "needs_you");
+        let base_due = route(now, self.book.last, burst, quiet, through);
         // Presence-aware active desktop/web suppression & grace timeout.
         let timeout_s = desk_timeout_s(self.hub.setting(DESK_TIMEOUT).await.as_deref());
         let presence = self.hub.desks.presence(&self.hub, &item.thread, now, timeout_s);
@@ -1073,7 +1094,7 @@ impl Worker {
         let mut d = self.book.due(now);
         // a reminder due in quiet hours waits for their end, as any order does (`route`)
         if d.iter().any(|i| i.id.ends_with("-again")) {
-            if let (Some(q), false) = self.quiet(now).await { let (wait, go): (Vec<Item>, Vec<Item>) = d.into_iter().partition(|i| i.id.ends_with("-again")); d = go; self.book.held.extend(wait.into_iter().map(|i| Item { due: q, ..i })); }
+            if let (Some(q), false) = (self.quiet_end(now).await, self.urgent_allowed().await) { let (wait, go): (Vec<Item>, Vec<Item>) = d.into_iter().partition(|i| i.id.ends_with("-again")); d = go; self.book.held.extend(wait.into_iter().map(|i| Item { due: q, ..i })); }
         }
         // Re-validate due items: drop already-closed asks and non-urgent deferred items whose thread is now actively viewed.
         // Never re-defer a once_deferred item (guarantees zero infinite deferral when user walks away).
@@ -1103,7 +1124,7 @@ impl Worker {
     async fn deliver(&mut self, mut items: Vec<Item>) {
         let now = now_s();
         let (devices, home) = { let w = self.bots.world_read().await; (w.devices.values().cloned().collect::<Vec<_>>(), w.triage_thread()) };
-        let title = { let m = self.hub.model.read().await; items.first().and_then(|i| m.threads.get(&i.thread)).map(|t| t.title.clone()).unwrap_or_default() };
+        let title = { let m = self.hub.model().await; items.first().and_then(|i| m.threads.get(&i.thread)).map(|t| t.title.clone()).unwrap_or_default() };
         let mut say = collapse(&items, &title, &home, &format!("{now}-{}", items.len()));
         let streamer = self.hub.setting("privacy.streamer").await.as_deref() == Some("on");
         if streamer {
@@ -1114,14 +1135,14 @@ impl Worker {
         self.book.open.retain(|o| !(thread_news(o) && items.iter().any(|i| thread_news(i) && i.thread == o.thread)));
         for i in &mut items { i.key = say.key.clone(); i.deferred = false; self.book.remember(&i.id, now); }
         self.book.open.extend(items.iter().cloned()); self.book.last = now; self.book.trim(now);
-        let through = self.hub.setting(QUIET_URGENT).await.as_deref() == Some("on") && say.reason == "needs_you";
+        let through = self.through_quiet(&say.reason).await;
         let badge = self.book.badge(self.asks());
         let sound = sound_on(self.hub.setting(SOUND).await.as_deref());
-        let root = crate::data::thread_root(&*self.hub.model.read().await, &say.thread);
+        let root = crate::data::thread_root(&*self.hub.model().await, &say.thread);
         let quick = if streamer { String::new() } else { crate::data::quick_approval(&self.hub,&root,&say.thread,&say.ask).unwrap_or_default() };
         let (kind, risk) = crate::data::ask_risk(&self.hub, &root, &say.ask);
         let needs = !say.ask.is_empty() || say.reason == "needs_you";
-        let project = { let m = self.hub.model.read().await; m.threads.get(&say.thread).map(|t| t.project.clone()).unwrap_or_default() };
+        let project = { let m = self.hub.model().await; m.threads.get(&say.thread).map(|t| t.project.clone()).unwrap_or_default() };
         let frame = apns::Frame::alert_with_sound(&say, badge, sound).treated(&treat(&say, &kind, risk, !quick.is_empty()), &quick).criteria(needs, &project, streamer);
         // for a phone whose own Focus hides names: the same alert, saying nothing
         let hidden = { let mut s = say.clone(); s.title = "Backplane".into(); s.body = "•••".into(); apns::Frame::alert_with_sound(&s, badge, sound).treated(&treat(&s, &kind, risk, false), "").criteria(needs, &project, true) };
@@ -1240,5 +1261,7 @@ impl Worker {
         }
         (n, failed, miss)
     }
-    async fn save(&self) { if let Ok(v) = serde_json::to_string(&self.book) { let _ = self.hub.commit(&json!({"$":"SettingSet","key":BOOK,"value":v,"at":now_s()})).await; } }
+    /// The book as it is now, unless the log's last one says the same (a press on Notifications mostly changes nothing in it, and a write waits for the
+    /// disk). Compared with what is stored, not with what was last handed over: one that failed is written at the next call.
+    async fn save(&self) { if let Ok(v) = serde_json::to_string(&self.book) { if self.hub.setting(BOOK).await.as_ref() == Some(&v) { return } let _ = self.hub.commit(&json!({"$":"SettingSet","key":BOOK,"value":v,"at":now_s()})).await; } }
 }

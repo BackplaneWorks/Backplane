@@ -98,6 +98,12 @@ class DeferredRenderer {
                           uint32_t w, uint32_t h, int samples, const std::filesystem::path& outPng,
                           std::vector<uint8_t>* memory = nullptr);
 
+    // Offscreen target for a streamed session (`--serve`), sized by resize().
+    WGPUTextureView offscreenView() const { return mHeadlessOut.view; }
+    std::vector<uint8_t> readOffscreen(const WgpuContext& ctx) const {
+        return ctx.readTextureRGBA8(mHeadlessOut.texture, mWidth, mHeight);
+    }
+
     // Build/rebuild Stage 2 BVH when board flip changes.
     bool pollBvh(const WgpuContext& ctx, bool flipBack);
     void ensureBvhForFlip(const WgpuContext& ctx, bool flipBack);
@@ -156,6 +162,7 @@ class DeferredRenderer {
     // Stage 2 GPU BVH buffers (uploaded on demand per assembly orientation)
     WGPUBuffer mBvhNodeBuf = nullptr;
     WGPUBuffer mBvhTriBuf = nullptr;
+    WGPUBuffer mBvhTriTail = nullptr;
     WGPUBuffer mBvhMatBuf = nullptr;
 
     // Samplers

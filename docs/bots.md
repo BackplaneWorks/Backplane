@@ -748,6 +748,18 @@ profile, so logins last). The page's frames are JPEG files the hub serves at
 `GET /bots/<id>/screen.jpg`; a `{"t":"shot","bot":...,"n":...}` message says
 when a new one is ready, and only clients showing that tab fetch it.
 
+A desktop window that shows its own hub's frames asks for the next one instead:
+`screen.jpg?newer=N&c=<asker>` is held for up to 4 s until the page has a frame
+that is not number N and that this asker was not given yet (`X-Shot` names it,
+`X-Held` says how many ms the hub waited; `204` when there was none). It keeps
+one question open, and a second one on a far line while the person acts on the
+page (and 10 s after). While the person acts, a question follows when the frame
+before it is on the screen, so a slow window fetches only what it shows. Phones, the web client and pages on a linked machine
+fetch the plain address, as does any client of a hub that answers without
+`X-Shot`. When nobody had looked at the page for 2.5 s, an asker that already has
+a picture waits up to 150 ms for a new one before it gets the one left from then.
+(`native/host/src/term/shots.rs`, `native/gpui/src/viewers/browser_shots.rs`)
+
 ## Google
 
 Gmail and Calendar through Google's APIs, not the browser: OAuth 2.0 for
@@ -984,6 +996,25 @@ in the setting `peer.own.<link>`, which only the hub writes (a client's
   start, then grown by each commit). A batch that comes twice, late or out
   of order changes nothing (laws `far_gap_takes_nothing`,
   `far_old_takes_nothing`, `far_overlap_takes_new`, `far_batch_again`).
+  A new link is asked once by itself (`net/firstfetch.rs`): 6 to 9 s after it is the owner's
+  own, unless `/far/ws` has brought its threads by then; a fetch that fails is tried
+  again after 2, 5, 15 and 60 s, then by the round every five minutes.
+- Silent socket. While an answer is waited for on a `/far/ws` that has been silent for 2 s, a
+  ping goes out; when not one byte comes within 3 s after it left (longer while an upload is
+  still on its way), the socket is in doubt (`net/life.rs`): what waited and what is asked
+  next goes over plain HTTP, and a new socket is dialled. The old one stays open until the
+  new one takes its place or a byte takes the doubt back, because the person's terminals and
+  viewers on the owner end with it. An owner that does not say `once` would run a change
+  twice: such a change keeps its 20 s.
+- Kept terminals. When the socket of a link ends, the owner keeps the machine terminals
+  (`rterm:<64 random bits>`) that windows had open over it for 10 minutes, counted while the
+  owner is awake (`term/mod.rs` `KEPT`). `machine.term.read` with the key, over the same link,
+  takes one over with a fresh screen; the asking hub does that by itself when the line is back
+  (`net/kept.rs`) and refuses keys until then. The same holds for a window or a phone whose
+  connection to its own hub goes (`viewer.drop {keep: true}`): it asks with the key again. A window that fails over to its home hub keeps the key and
+  asks when it is back on its own hub. A terminal closed on purpose, by the window's end or by a switch to another hub
+  ends at once, and
+  with all places taken the longest lost one makes room.
   A peer may request version 4, which wraps a sufficiently large response
   in a gzip/base64 JSON envelope when that is smaller. Older peers continue
   to exchange plain JSON; a version 4 requester also accepts a plain answer
@@ -1224,6 +1255,14 @@ the way it works with its own project. `src/core/fmcp` is the whole of it.
   projects, ids as clients name them (`<link>~<id>`), each with its folder and `origin` (the normalized git origin remote,
   `github.com/o/r`; "" for none: one repository on two machines is one sidebar project). Every hub starts an agent's prompt with the
   machines linked then (`<machines>`), and the orchestration paragraph says how to address them.
+- `thread_list` orders visible threads by newest activity, breaking ties by ID.
+  Use `query` for a case-insensitive title or ID substring and `turn` for an exact
+  state such as `running`. Settled and archived threads that own no work are left
+  out and counted in `hidden`; `settled: true` lists them. Results include `total` after visibility and filters.
+  Pass `nextOffset` back as `offset` with the same filters until absent.
+  The list is live, so activity can reorder pages between calls. Each page
+  returns up to `limit` rows (default 40, maximum 100) within 12 KiB of JSON.
+  An oversized row is marked `truncated`. Use `thread_read` for its status.
 - `thread_list` and `thread_launch` take a `machine` (its name or link id; a project there by name or id,
   or its `<link>~<id>` as `project`). `thread_send` (auto, queue, steer), `thread_wait`,
   `thread_interrupt` and `thread_update` take a thread's `<link>~<id>`, which any answer carries in

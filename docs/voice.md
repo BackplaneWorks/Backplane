@@ -6,7 +6,7 @@ text: Auto, On this machine, OpenAI; setting `voice.engine`):
 
 - **local**: NVIDIA Parakeet TDT 0.6B (int8, sherpa-onnx, Silero VAD) on the
   hub's machine. No key, no network, private, offline. Downloaded once
-  from Settings (about 480 MB; `voice.model` parakeet-v2 English, or
+  from Settings (about 660 MB; `voice.model` parakeet-v2 English, or
   parakeet-v3, 25 languages). Auto uses it once it is downloaded.
 - **cloud**: OpenAI's GPT-Live-Transcribe (`gpt-live-transcribe`), with an
   `sk-` key.
@@ -28,9 +28,8 @@ only that names exist: a piece that is not whole is fetched again, and a
 
 - the runtime: sherpa-onnx's C library and ONNX Runtime, from npm, sha512
   pinned;
-- the model: from sherpa-onnx's releases, each file it holds pinned by size
-  and sha256, with Hugging Face as the second source when the archive fails or
-  does not match;
+- the model: its four files, each pinned by size and sha256, from one fixed
+  commit of the publisher's Hugging Face repository, which nobody can replace;
 - the voice activity model, `silero_vad.onnx` (644 KB): the one piece the
   package carries, beside `backplane-voice` (release archives and dev cuts
   alike), because GitHub, its only source, fails for hours at a time. The copy
@@ -55,7 +54,8 @@ try.
 While an audio feature runs on the local model (dictation from every client, the
 Pebble ring and webhook recordings), the hub starts **one** recognizer on demand:
 `backplane-voice serve` (`voice/resident.rs`), listening on
-`<home>/voice/engine.sock` (0600). At startup and whenever idle past 3 min
+`<home>/voice/engine.sock` (0600), or on Windows on a named pipe that only this
+user may open, with a new random name for every server. At startup and whenever idle past 3 min
 (`IDLE_TTL_SECS`, overridable via `BACKPLANE_VOICE_IDLE_SECS`), no server
 process runs (**0 MB** idle RSS). On the first dictation or recording, `serve`
 binds its socket immediately before loading the model so `live` starts recording
@@ -66,8 +66,10 @@ connect in ~15 ms, and a ring recording costs ~50 MB in the helper instead of
 stdout), so a crash ends one session. With the cloud engine nothing loads. The
 hub looks again every 5 s and at once after a voice setting, an install or a
 remove; it lets the recognizer go after 3 min idle, when no feature uses the
-local model, or when MemAvailable drops under 1 GB (never mid-session), and
-loads it again on the next dictation once 2.5 GB is available. `serve` also
+local model, or when available memory drops under 1 GB (never mid-session), and
+loads it again on the next dictation once 2.5 GB is available (Linux
+MemAvailable; macOS free, purgeable and file pages; Windows available physical
+memory). `serve` also
 lazy-loads the end-of-turn model on first use (~20 MB saved when EOT is unused).
 A server that dies unexpectedly is backed off from 5 s, doubling to 5 min.
 Settings shows it (`voice.resident` info) on the Local model row while loaded.
@@ -145,7 +147,7 @@ message sends itself; a thinking pause, "and…" or "um" keeps listening, howeve
 3. The countdown starts at the pause itself (the `turn` event) when the audio model says done, and Jev is
    asked at that moment alongside: its "not done" (under the threshold) stops the countdown, its "done" starts
    one the audio model did not. The segment's last decode lands while it runs. At or over the threshold (0.65
-   by default; Eager 0.50 to Patient 0.85) the client shows "Sending…" with Keep talking for 1 s (a little
+   by default; Eager 0.50 to Patient 0.85) the client shows "Sending…" with Keep talking for 2.5 s (a little
    longer when patient); new speech or Keep talking cancels it; when it ends the hub cuts the transcript and
    the client posts the message at once (`command`), shown in the thread like a typed one. Undo is on that
    message's bubble for 4 s: it takes the message back (out of the queue, or its turn stopped) and its words
@@ -154,7 +156,7 @@ message sends itself; a thinking pause, "and…" or "um" keeps listening, howeve
    threshold 0.02 more patient (at most +0.15), each kept send 0.002 less (at most −0.05)
    (`voice.eot.learned`, Reset learning in Settings).
 
-Frames: `{"ev":"countdown","ms":1500,"by":"jev|audio|silence"}` (`ms` 0: cancelled), then `command`. Client acts:
+Frames: `{"ev":"countdown","ms":2500,"by":"jev|audio|silence"}` (`ms` 0: cancelled), then `command`. Client acts:
 `voice-hold` (Keep talking), `voice-undid` (an Undo of a voice send).
 
 Measured 2026-11-11 on this desktop:
@@ -189,11 +191,18 @@ starts:
   starts with it (else the one title that has it as a word) and is not written. The window tells the hub when
   another thread opens (`voice-target`); a message already going stays where it started.
 - **Send.** End of turn (above) with its countdown and undo; then it listens for the next, no click.
-- **Pause.** Checked every 2 s: the screen locked (logind `LockedHint`), another app using the microphone
-  (`pw-dump` capture streams, else `pactl`; our own recorder and the person's "may use the microphone" list
-  excepted: Discord in a voice channel or a game's voice chat count, as a call would), and, when asked, Backplane
-  in the background. Paused, the helper stops (the microphone is closed) and the strip says why; it listens
-  again when that ends.
+- **Pause.** Checked every 2 s (`bp_plat::pause`, the same code for the hub and for a window that records): the
+  screen locked (logind `LockedHint`, and the lockers that do not set it, while they run: i3lock, swaylock,
+  hyprlock, ...), another app using the microphone (PipeWire's capture streams, else `pactl`; our own recorder
+  and the person's "may use the microphone" list excepted: Discord in a voice channel or a game's voice chat
+  count, as a call would), and, when asked, Backplane in the background. Paused, the helper stops (the microphone
+  is closed) and the strip says why; it listens again when that ends. The first look comes before the microphone
+  opens. Each program asked has 0.8 s. One that does not answer in time (a busy machine, a program that hangs)
+  leaves what was known as it was, as does one that fails after it has answered once; before its first answer the
+  microphone stays closed. What cannot be seen at all (no such program, no session) pauses nothing and is asked
+  for again after 30 s. The cheap questions
+  come first: `pw-cli` says which streams there are, and `pw-dump`, several times as dear, is asked only while one is
+  there that it did not say is ours; a new login session is noticed within 30 s.
 - **Controls.** A pill beside the mic in the composer, on the desktop and the phones, whenever it is on in
   Settings: "● Listening · Stop" (or "Paused · Stop"); one press stops it, and muted it reads "Always on ·
   Listen", the same press to listen again. The desktop's sidebar top line says the same, and Ctrl/Cmd+Shift+M
@@ -202,11 +211,19 @@ starts:
   the session as on the desktop, telling the phone where to send the audio next (`audio`); the app going to
   the background stops it and coming back starts it again. This machine's lock and microphone do not pause a
   phone's always-on.
+- **A window on another machine** records itself and pauses for the same three reasons, seen on its own machine
+  (`voice_pause.rs`), looked for before the microphone opens and every 2 s after, by the same rules. Paused, it
+  ends its recorder as a stop does (what was said before still arrives) and starts again when no reason is left
+  and always-on is still wanted. On Linux it looks as the hub does. On Windows the lock is the session's lock
+  state (`WTSSessionInfoEx`), and another app is Windows' own record (`ConsentStore`). On macOS the lock is
+  `CGSSessionScreenIsLocked`, and another app is not seen. What cannot be seen pauses nothing, and Settings says so
+  ("Not seen on this machine"), also for the hub's own microphone, which is watched on Linux only.
 - **Privacy.** Audio stays on this machine; nothing is kept or sent before a message starts; only a message's
   words go to its thread (and to Jev at its pauses, when Jev is on).
 
 Idle cost on this desktop (2026-11-11, 30 s of quiet, the resident recognizer already loaded): the helper 0.33 %
-of one core and 41 MB, pw-record 0.1 % and 9 MB.
+of one core and 41 MB, pw-record 0.1 % and 9 MB. The look every 2 s (2026-12-26, a desktop at load 30 to 40): 11.9 ms
+of processor time, 0.6 % of one core, and about 30 ms while another app records.
 
 - **Speaker check** (off by default, the person's call 2026-11-11; `voice/speaker.rs`). Off, nothing of it is
   fetched or loaded: always-on relies on the real-word gate and the Stop pill. On: Only the person's voice starts a message. The helper
@@ -279,7 +296,7 @@ sends the client what it knows of the draft as it is dictated (`meta`), so a Sen
 
 Timings on this desktop (2026-11-11), from the end of speech: the segment closes at ~480 ms (the VAD's half
 second); the countdown starts there, and the final decode (~110 ms) and Jev (~140 ms) run inside it; the
-countdown is 1000 ms; then the message is shown at once and the hub has it ~10 ms later (turn.start answered in
+countdown was 1000 ms then (2500 ms now); then the message is shown at once and the hub has it ~10 ms later (turn.start answered in
 7–11 ms). Before: Jev waited for the final decode, the countdown was 1500 ms and a 3000 ms undo window held the
 message back ("Sending by voice…"), so the message came 3 s or more after the countdown ended.
 
@@ -314,9 +331,39 @@ A window whose hub is on its own machine (127.0.0.1) lets the hub record its
 microphone. A window on another machine records itself (`backplane-voice
 record`) and a phone natively, 16 kHz s16le, and starts with `src: "client"`;
 the hub names `/voice/in?s=<key>`, where it POSTs ~200 ms pieces in order
-(`&end=1` last). The hub copies each body straight into the helper's stdin
+(`&end=1` last). The window (`voice_up.rs`) puts all the sound that waits in each
+request, at most 10 s, so a slow line does not fall behind; `&at=<n>` says where
+it begins, in bytes since the start. The hub skips what it has already and
+answers `ok <how much it has>`, so a request that broke is sent again and nothing
+is heard twice (a hub from before `at` answers `ok`: there it is not sent again).
+A stop waits for the sound: the window ends its recorder at once and tells the
+hub as its last request starts. The hub closes the sound 3 s after the last of it
+came (a client that sends `at` may be silent longer), and 15 s after the stop
+whatever still comes: a client that goes on recording is not listened to. One
+without `at` that was stopped elsewhere may not know it: its sound closes 3 s
+after the stop, whatever still comes. Sound
+that comes later is answered 409, never `ok`. A stop that did not come from the
+client that records (another window, Settings) is told to it as `{"t":"voice",
+"ev":"stop","thread"}`: it ends its recorder. The window also ends it when the
+hub's connection is gone, when the hub takes no more, and after 5 s without a way
+through. What
+did not arrive is said in the strip ("Dictation: the upload did not arrive
+whole"), and a message held to talk then stays in the draft. The hub copies each body straight into the helper's stdin
 and the helper converts it to the engine's rate. The dictionary and learned fixes are the hub's settings, so every
 client of that hub shares them.
+
+One session at a time: a start while another client is heard is refused ("already
+listening"), and changes nothing for the session that runs. A client whose
+connection broke without the hub hearing of it (another Wi-Fi, an app that was
+killed) is not heard any more, and a new start takes its place: from the same
+paired device over another connection after 2 s without a byte of its sound (the
+start waits for that, 4 s at most: a phone gives up on it after 8 s; it is
+refused then only if the old one began a new request meanwhile, as one that still
+records does), from any
+other device after 65 s, because a client that still records may be silent for
+60 s on a line that stands still. The old session is cut off: what it heard last
+is lost, its client is told `stop`, and its sound is answered 404. The hub's own
+microphone, and a session that was stopped already, keep their place.
 
 ## Pieces
 

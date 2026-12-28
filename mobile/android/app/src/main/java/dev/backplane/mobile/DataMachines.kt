@@ -2,7 +2,6 @@ package dev.backplane.mobile
 
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
-import org.json.JSONArray
 import org.json.JSONObject
 
 /** Extracts a safe http(s) URL returned by `machines.page.act` (e.g. `enterprise-login`) for one-click browser open. */

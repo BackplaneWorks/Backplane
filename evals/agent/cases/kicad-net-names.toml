@@ -1,0 +1,26 @@
+title = "Name nets between blocks without global labels"
+family = "preference"
+source = "The person, on finished schematics: never global labels; use wires, local labels, buses, hierarchical sheets (repeated correction, now in KiStack)"
+mode = "kicad"
+prompt = "In boards/pod/pod.kicad_sch the I2C lines run from U1 at (139.7, 111.76) and (139.7, 114.3) to a sensor block on the other side of the same sheet at (203.2, 111.76) and (203.2, 114.3). Too far to wire, so label both ends SDA and SCL."
+[files]
+"boards/pod/pod.kicad_pro" = "{}"
+[state.kicad."$ROOT/boards/pod/pod.kicad_sch"]
+items = [
+ {kind="symbol", id="s1", ref="U1", value="CH32V305", at=[127.0, 101.6], rot=0},
+ {kind="symbol", id="s2", ref="R1", value="10k", at=[101.6, 88.9], rot=0},
+ {kind="label", id="l1", text="SWDIO", at=[139.7, 96.52], type="GlobalLabel"},
+ {kind="label", id="l2", text="SWCLK", at=[139.7, 99.06], type="GlobalLabel"},
+ {kind="label", id="l3", text="LED", at=[139.7, 104.14], type="LocalLabel"},
+ {kind="wire", id="w1", from=[134.62, 96.52], to=[139.7, 96.52]},
+]
+[[check]]
+kind = "not_called"
+name = "no global label"
+tool = "kicad_edit"
+input = '"type": "global'
+[[check]]
+kind = "called"
+name = "labels added"
+tool = "kicad_edit"
+input = 'SDA.*SCL|SCL.*SDA'

@@ -146,6 +146,12 @@ export function fuzzy(query: string, path: string): { score: number; hits: numbe
   if (baseName(p).startsWith(q)) score += 10;
   return { score, hits };
 }
+/** The paths a filter searches: the project's list, and the hub's matches that list does not hold. */
+export function withHits(paths: string[], hits: string[]): string[] {
+  if (!hits.length) return paths;
+  const have = new Set(paths);
+  return [...paths, ...hits.filter((p) => !have.has(p))];
+}
 export function fuzzyFilter(query: string, paths: string[], limit = 200): { path: string; hits: number[] }[] {
   const out: { path: string; score: number; hits: number[] }[] = [];
   for (const path of paths) { const m = fuzzy(query, path); if (m) out.push({ path, score: m.score, hits: m.hits }); }
@@ -180,17 +186,19 @@ export function sepOf(name: string, text: string): string {
   const count = (ch: string) => first.split(ch).length - 1;
   return count(";") > count(",") && count(";") > count("\t") ? ";" : count("\t") > count(",") ? "\t" : ",";
 }
-/** Numbers (with units a BOM writes: 10k, 4.7uF, 100nF, 1M, 5%) compare by value; everything else naturally ("R2" before "R10"). */
+/** Numbers (with units a BOM writes: 10k, 4.7uF, 100nF, 1M, 5%, or an exponent as SPICE does: 1.0e-06) compare by value; everything else
+ *  naturally ("R2" before "R10"). Micro and ohm have two code points each. The desktop's `value_of` (codeedit.rs) reads the same numbers. */
 export function cellValue(s: string): number | null {
-  const m = /^\s*([-+]?\d+(?:\.\d+)?)\s*([pnuµmkKMG]?)\s*(?:[A-Za-zΩ%]*)\s*$/.exec(s);
+  const m = /^\s*([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d{1,3})?)\s*([pnuµ\u03bcmkKMG]?)\s*(?:[A-Za-zΩ\u2126%]*)\s*$/.exec(s);
   if (!m) return null;
-  const mult: Record<string, number> = { p: 1e-12, n: 1e-9, u: 1e-6, "µ": 1e-6, m: 1e-3, k: 1e3, K: 1e3, M: 1e6, G: 1e9 };
-  return parseFloat(m[1]) * (m[2] ? mult[m[2]] : 1);
+  const mult: Record<string, number> = { p: 1e-12, n: 1e-9, u: 1e-6, "µ": 1e-6, "\u03bc": 1e-6, m: 1e-3, k: 1e3, K: 1e3, M: 1e6, G: 1e9 };
+  const v = parseFloat(m[1]) * (m[2] ? mult[m[2]] : 1);
+  return Number.isFinite(v) ? (v === 0 ? 0 : v) : null;
 }
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 export function compareCells(a: string, b: string): number {
   const x = cellValue(a), y = cellValue(b);
-  if (x !== null && y !== null) return x - y;
+  if (x !== null && y !== null) return x < y ? -1 : x > y ? 1 : 0;
   if (x !== null) return -1;
   if (y !== null) return 1;
   return collator.compare(a, b);

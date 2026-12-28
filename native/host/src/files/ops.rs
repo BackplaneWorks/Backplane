@@ -147,7 +147,6 @@ pub(crate) fn read_forbidden(p: &str) -> bool {
 
 /// The most a folder download carries.
 pub const MAX_ZIP: u64 = 256 << 20;
-fn crc32(b: &[u8]) -> u32 { let mut c = !0u32; for &x in b { c ^= x as u32; for _ in 0..8 { c = if c & 1 == 1 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 } } } !c }
 fn collect(dir: &Path, base: &str, prefix: &str, out: &mut Vec<(String, PathBuf)>, total: &mut u64) -> Result<(), String> {
     let mut names: Vec<_> = std::fs::read_dir(dir).map_err(|e| e.to_string())?.filter_map(|e| e.ok()).collect();
     names.sort_by_key(|e| e.file_name());
@@ -173,7 +172,7 @@ pub fn zip_dir(root: &Path, rel: &str) -> Result<Vec<u8>, String> {
     let le16 = |v: &mut Vec<u8>, x: u16| v.extend_from_slice(&x.to_le_bytes());
     let le32 = |v: &mut Vec<u8>, x: u32| v.extend_from_slice(&x.to_le_bytes());
     for (name, path) in &files {
-        let data = std::fs::read(path).map_err(|e| e.to_string())?; let (crc, off) = (crc32(&data), out.len() as u32);
+        let data = std::fs::read(path).map_err(|e| e.to_string())?; let (crc, off) = (crc32fast::hash(&data), out.len() as u32);
         out.extend_from_slice(b"PK\x03\x04"); le16(&mut out, 20); le16(&mut out, 0x0800); le16(&mut out, 0); le16(&mut out, 0); le16(&mut out, 0x21);
         le32(&mut out, crc); le32(&mut out, data.len() as u32); le32(&mut out, data.len() as u32); le16(&mut out, name.len() as u16); le16(&mut out, 0);
         out.extend_from_slice(name.as_bytes()); out.extend_from_slice(&data);
@@ -203,6 +202,21 @@ pub fn run(root: &Path, p: &serde_json::Value) -> Result<String, String> {
 mod tests {
     use super::*; use crate::plat::fs::symlink;
     fn tmp(n: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("ops-{n}")) }
+    /// Every entry of a folder's zip carries the format's CRC-32, whatever the file's length (the fast checksum works in blocks), and a reader accepts it.
+    #[test] fn a_folders_zip_carries_the_formats_checksums() {
+        let plain = |b: &[u8]| !b.iter().fold(!0u32, |c, &x| (0..8).fold(c ^ x as u32, |c, _| if c & 1 == 1 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 }));
+        let b = tmp("zipcrc"); let d = b.join("d"); std::fs::create_dir_all(&d).unwrap();
+        let bytes: Vec<u8> = (0..70_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+        let lens: Vec<usize> = (0..140).chain([1023, 1024, 1025, 65_535, 65_536, 70_000]).collect();
+        for n in &lens { std::fs::write(d.join(format!("{n}.bin")), &bytes[..*n]).unwrap() }
+        std::fs::write(d.join("check.txt"), "123456789").unwrap();
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(zip_dir(&b, "d").unwrap())).unwrap(); assert_eq!(z.len(), lens.len() + 1);
+        assert_eq!(z.by_name("check.txt").unwrap().crc32(), 0xCBF4_3926);
+        for n in lens {
+            let mut f = z.by_name(&format!("{n}.bin")).unwrap(); let mut got = vec![]; std::io::Read::read_to_end(&mut f, &mut got).unwrap(); // (reading to the end checks the entry's checksum)
+            assert_eq!((f.crc32(), got.as_slice()), (plain(&bytes[..n]), &bytes[..n]), "{n} bytes");
+        }
+    }
     #[test] fn nothing_leaves_the_project_or_touches_hidden_names() {
         let b = tmp("esc"); let r = b.join("r"); std::fs::create_dir_all(&r).unwrap(); std::fs::create_dir_all(b.join("out")).unwrap(); symlink(b.join("out"), r.join("link")).unwrap();
         std::fs::write(r.join("keep"), "k").unwrap(); std::fs::create_dir_all(r.join(".git")).unwrap();

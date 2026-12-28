@@ -251,7 +251,6 @@ fn read_files(root: &str, req: &Value) -> (Value, bool, PathBuf) {
     }
     let git = real.join(".git").exists();
     let revision = hash(serde_json::to_string(&art.iter().map(|a| json!([a["path"], a["mtime"], a["size"]])).collect::<Vec<_>>()).unwrap_or_default().as_bytes());
-    let _ = (&mut issues, scanned);
     let snapshot = json!({"project_home": project, "root": real.to_string_lossy(), "artifacts": art, "intentRevision": intent_rev,
         "intentComplete": saved.as_ref().map_or(true, |s| s.3.is_none()), "revision": revision, "next": next, "after": after, "scanNext": scan_next, "issues": issues,
         "readme": readme, "intentSaved": op == "intent", "intentOffset": editor, "intentNext": saved.as_ref().and_then(|s| s.3), "intentBytes": saved.as_ref().map_or(0, |s| s.2),

@@ -49,14 +49,14 @@ pub fn limit_lines(p: &Value, zone: &str, now: u64) -> Vec<String> {
 /// A window's share used, 0..=100: `used_percent`, else `used_permille` (as the desktop reads it, screens/accounts.rs `window_line`).
 fn used_of(w: &Value) -> Option<f64> { w["used_percent"].as_f64().or_else(|| w["used_permille"].as_f64().map(|p| p / 10.0)).filter(|u| (0.0..=100.0).contains(u)) }
 /// Allowance.bars: one bar a window, for a phone to draw: `name` ("5h"), `used` 0..=100, `text` ("42% used · resets 15:40"), `tone` (bad when held or 90% and up,
-/// warn from 75%, dim for a last reading, else ok). A held account's bars are all bad: it is out whatever a window says.
+/// warn from 75%, dim for a last reading, else ok), and `window`, its name in the usage history (usage_history.rs). A held account's bars are all bad: it is out whatever a window says.
 pub fn bars(allowance: &Value, held: bool, zone: &str, now: u64) -> Vec<Value> {
     let stale = s(allowance, "state") == "stale";
     allowance["windows"].as_array().into_iter().flatten().filter_map(|w| {
         let used = used_of(w)?;
         let reset = w["resets_at"].as_f64().map(|r| r as u64).filter(|r| *r > now).map(|r| format!(" · resets {}", crate::agents::rules::when(zone, r, now))).unwrap_or_default();
         let tone = if held || used >= 90.0 { "bad" } else if stale { "dim" } else if used >= 75.0 { "warn" } else { "ok" };
-        Some(json!({"name":window_name(w),"used":(used * 10.0).round() / 10.0,"resets_at":w["resets_at"].as_f64().map(|r| r as u64).filter(|r| *r > now),"text":format!("{}% used{reset}{}", used.round() as u64, if stale { " (last reading)" } else { "" }),"tone":tone}))
+        Some(json!({"name":window_name(w),"window":super::usage_history::window_key(w),"used":(used * 10.0).round() / 10.0,"resets_at":w["resets_at"].as_f64().map(|r| r as u64).filter(|r| *r > now),"text":format!("{}% used{reset}{}", used.round() as u64, if stale { " (last reading)" } else { "" }),"tone":tone}))
     }).collect()
 }
 /// The hub's own sign-ins (each provider's CLI login, holds key "" for Claude's), each when it is known and no added account is that same login: its usage as a
@@ -75,7 +75,7 @@ pub fn own(snap: &Value, zone: &str, now: u64) -> Vec<Value> {
         let mut limits = limit_lines(&p, zone, now);
         if limits.is_empty() && tone == "ok" { limits.push("no usage reading yet".into()) }
         Some(json!({"id":"","provider":pv,"label":if *pv == "claude" { "This hub's Claude sign-in" } else { "This hub's Codex sign-in" },"email":s(d, "email"),
-            "state":if tone == "ok" { "connected" } else { "disconnected" },"line":line,"tone":tone,"limits":limits.join(" · "),"hold":hold,"bars":bars(al, held, zone, now),"out":held,"open":false}))
+            "state":if tone == "ok" { "connected" } else { "disconnected" },"line":line,"tone":tone,"limits":limits.join(" · "),"hold":hold,"bars":bars(al, held, zone, now),"hist":super::usage_history::hist_key(pv, &if s(d, "email").is_empty() { format!("cli:{pv}") } else { s(d, "email").to_lowercase() }, s(d, "org")),"out":held,"open":false}))
     }).collect()
 }
 /// One account in the list.
@@ -86,7 +86,7 @@ pub fn row(p: &Value, holds: &Value, zone: &str, now: u64) -> Value {
     // the hub's own CLI login under another name: one account, said so (its usage and holds count once)
     let line = if p["sameAsDefault"] == true && s(p, "state") == "connected" { "connected, the same account as the hub's own sign-in" } else { line };
     json!({"id":id,"provider":s(p, "provider"),"label":s(p, "label"),"email":s(&p["identity"], "email"),"state":s(p, "state"),"line":line,"tone":tone,
-        "limits":limit_lines(p, zone, now).join(" · "),"hold":s(&holds[id], "text"),"bars":bars(&p["allowance"], holds[id]["text"].is_string(), zone, now),"out":holds[id]["text"].is_string(),"open":true})
+        "limits":limit_lines(p, zone, now).join(" · "),"hold":s(&holds[id], "text"),"bars":bars(&p["allowance"], holds[id]["text"].is_string(), zone, now),"hist":super::accounts_people::hist_of(p),"out":holds[id]["text"].is_string(),"open":true})
 }
 /// Page: every provider with accounts here, in order, with its accounts as they were saved.
 pub fn page(snap: &Value, zone: &str, now: u64) -> Value {
@@ -97,11 +97,14 @@ pub fn page(snap: &Value, zone: &str, now: u64) -> Value {
 }
 /// The newest sign-in attempt of a profile.
 fn attempt<'a>(snap: &'a Value, id: &str) -> Option<&'a Value> { snap["attempts"].as_array()?.iter().filter(|a| s(a, "profile") == id).last() }
+/// While the login is checked (the attempt's `checking`): nothing is asked of the person. The desktop's page says the same (gpui screens/accounts.rs).
+const CHECKING: &str = "The sign-in went through. The account is being checked now; on a slow computer this can take a minute.";
 /// Attempt.step: what a sign-in in progress (or just over) shows and asks. `paste`: Claude's sign-in page shows a code the person pastes back here; Codex's device sign-in
 /// takes the code shown here on its own page and the hub hears when it is done. `busy`: the phone asks again until it is not.
 pub fn signin(a: &Value, provider: &str) -> Value {
-    let st = s(a, "state"); let claude = provider != "codex";
+    let st = s(a, "state"); let claude = provider != "codex"; let checking = a["checking"] == true;
     let text = match st {
+        "starting" | "waiting" if checking => CHECKING.to_string(),
         "starting" => "Starting the sign-in on the hub.".to_string(),
         "waiting" if claude => "Open the link and sign in. The page then shows a code: copy it and paste it here.".to_string(),
         "waiting" => "Open the link, sign in, and enter this code there.".to_string(),
@@ -110,7 +113,7 @@ pub fn signin(a: &Value, provider: &str) -> Value {
         "cancelled" => "Sign-in cancelled.".to_string(),
         _ => { let m = s(a, "message"); if m.is_empty() { "The sign-in did not finish. Start it again.".to_string() } else { m.to_string() } }
     };
-    let waiting = st == "waiting";
+    let waiting = st == "waiting" && !checking;
     json!({"attempt":s(a, "id"),"state":st,"url":if waiting { s(a, "url") } else { "" },"code":if waiting && !claude { s(a, "userCode") } else { "" },"paste":waiting && claude,
         "text":text,"error":if waiting { s(a, "message") } else { "" },"busy":matches!(st, "starting" | "waiting"),"done":st == "done"})
 }
@@ -121,12 +124,14 @@ pub fn view(snap: &Value, id: &str, zone: &str, now: u64) -> Option<Value> {
     let (line, tone) = state_line(state);
     let sg = attempt(snap, id).map(|a| signin(a, provider));
     let busy = sg.as_ref().map_or(false, |x| x["busy"] == true);
+    let outdated = super::accounts_people::outdated(snap, p);
     let act = |label: &str, action: &str, danger: bool| json!({"label":label,"action":action,"danger":danger});
     let actions: Vec<Value> = if busy { vec![act("Cancel sign-in", "cancel", false)] } else {
         let sync = s(p, "kind") == super::accounts_io::SYNC;
         // a gateway has no sign-in on the phone (its key is given on the desktop): it is checked or removed
         if s(p, "kind") == super::accounts_io::GATEWAY { return Some(gateway_view(snap, p, id, zone, now)) }
         let mut v = vec![if sync { act(if state == "disconnected" { "Make the sync token" } else { "Renew the sync token" }, "signin", false) } else { match state { "connected" => act("Sign in again", "signin", false), "expired" => act("Sign in again", "signin", false), _ => act("Sign in", "signin", false) } }];
+        if outdated { v.insert(0, act("Use for new threads", "default", false)) }
         if matches!(state, "connected" | "expired" | "unchecked") { v.push(act("Check now", "check", false)) }
         v.push(act("Remove", "remove", true)); v
     };
@@ -135,7 +140,7 @@ pub fn view(snap: &Value, id: &str, zone: &str, now: u64) -> Option<Value> {
     let mut limits = limit_lines(p, zone, now);
     if s(p, "kind") == super::accounts_io::SYNC && ends > 0 { limits.insert(0, if ends > now { format!("Sync token ends {}", crate::agents::rules::when(zone, ends, now)) } else { "Sync token ended".to_string() }) }
     Some(json!({"id":id,"provider":provider,"title":if s(p, "kind") == super::accounts_io::SYNC { "Claude (sync)" } else { title(provider) },"label":s(p, "label"),"email":s(&p["identity"], "email"),"plan":s(&p["identity"], "plan"),"state":state,"line":line,"tone":tone,
-        "message":if msg == super::accounts_io::EXPIRED_SHORT { "" } else { msg },"limits":limits,"hold":s(&snap["holds"][id], "text"),"bars":bars(&p["allowance"], snap["holds"][id]["text"].is_string(), zone, now),"signin":sg,"actions":actions,
+        "message":if msg == super::accounts_io::EXPIRED_SHORT { "" } else if msg.is_empty() && outdated { super::accounts_people::OUTDATED } else { msg },"limits":limits,"hold":s(&snap["holds"][id], "text"),"bars":bars(&p["allowance"], snap["holds"][id]["text"].is_string(), zone, now),"signin":sg,"actions":actions,
         "remove":format!("Remove {}? Threads on it stop and must choose another account.", s(p, "label"))}))
 }
 /// View of a gateway account: what it is and where it sends requests, no usage bars (the gateway bills per request), and Check now and Remove.

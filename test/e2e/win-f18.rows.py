@@ -1,12 +1,10 @@
 # ---- F18 on Windows: the Browser tab is the hub's helper's frames (no embedded Chromium in a release): open a page by its address, click, type, scroll,
 # a popup and a download, all with real input on the frames. Judged from screenshots of the frame, the client's tab list and the file that lands.
-MAIN = lambda: rects()['main']
 def pause(s=1.2): time.sleep(s)
 def sel(i): click_ctl('thread:t%d' % i); pause(1.0)
 def chord(c): xin('chord', *c.split())
 if want('F18'):
     import http.server, functools
-    from PIL import Image
     pg = P('page'); os.makedirs(pg, exist_ok=True)
     open(os.path.join(pg, 'index.html'), 'w').write('''<!doctype html><html><head><title>f18</title></head>
 <body style="margin:0;height:4000px;background:linear-gradient(#202020,#e0e0e0)">
@@ -32,7 +30,6 @@ if want('F18'):
     mag = lambda r, g, b: r > 200 and b > 200 and g < 80
     cyan = lambda r, g, b: g > 200 and b > 200 and r < 80
     centre = lambda bb: ((bb[0] + bb[2]) // 2, (bb[1] + bb[3]) // 2)
-    tabs = lambda: [m for m in metrics() if 'browser_tabs' in json.dumps(m)]
     def tab_count():
         n = 0
         for l in open(P('client.log'), errors='replace'):

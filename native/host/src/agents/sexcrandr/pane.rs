@@ -29,6 +29,36 @@ pub(crate) async fn request(hub: &Arc<Hub>, client: u64, p: &Value) -> Result<Va
 
     let (scene, meta) = ensure_scene(hub, &inst, &pcb, p["force"] == true, None).await?;
     Ok(
-        json!({"phase":"scene","scene":scene,"pcb":pcb,"revision":meta["revision"],"dependencies":meta["dependencies"]}),
+        json!({"phase":"scene","scene":scene,"pcb":pcb,"revision":meta["revision"],"dependencies":meta["dependencies"],"standins":standins(&meta)}),
     )
+}
+
+/// A desktop's scene takes seconds: made beside its connection, which goes on, and answered through its outbox when ready. A window's
+/// scenes are made one at a time, as when its connection waited for each. One that has left leaves the scene to who asks next.
+pub(crate) fn scene_later(hub: &Arc<Hub>, client: u64, id: &Value, p: &Value) {
+    let (hub, id, p) = (hub.clone(), id.clone(), p.clone());
+    let turn = client_turn(client);
+    tokio::spawn(async move {
+        let _turn = turn.lock().await;
+        let made = crate::wire::beside::answered(id.clone(), async {
+            vec![match request(&hub, client, &p).await {
+                Ok(result) => json!({"t":"reply","id":id,"ok":true,"result":result}),
+                Err(e) => json!({"t":"reply","id":id,"ok":false,"error":e.to_string()}),
+            }]
+        });
+        for reply in made.await { hub.push(client, reply); }
+    });
+}
+
+fn client_turn(client: u64) -> Arc<tokio::sync::Mutex<()>> {
+    use std::{collections::HashMap, sync::{LazyLock, Mutex, Weak}};
+    static TURNS: LazyLock<Mutex<HashMap<u64, Weak<tokio::sync::Mutex<()>>>>> = LazyLock::new(Default::default);
+    let mut turns = TURNS.lock().unwrap_or_else(|e| e.into_inner());
+    turns.retain(|_, t| t.strong_count() > 0);
+    let slot = turns.entry(client).or_default();
+    slot.upgrade().unwrap_or_else(|| {
+        let turn = Arc::new(tokio::sync::Mutex::new(()));
+        *slot = Arc::downgrade(&turn);
+        turn
+    })
 }

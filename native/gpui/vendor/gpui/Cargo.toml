@@ -162,6 +162,12 @@ package = "gpui_http_client"
 
 [dependencies.image]
 version = "0.25.1"
+# image 0.25 defaults except the unused AVIF encoder. Keep every decoder.
+default-features = false
+features = [
+    "rayon", "bmp", "dds", "exr", "ff", "gif", "hdr", "ico", "jpeg",
+    "png", "pnm", "qoi", "tga", "tiff", "webp",
+]
 
 [dependencies.inventory]
 version = "0.3.19"

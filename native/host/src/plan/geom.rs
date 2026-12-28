@@ -460,7 +460,7 @@ fn parse_copper_layers(fs: &[&[u8]]) -> Vec<CopperLayer> {
     out
 }
 
-fn footprint_ref<'a>(x: &'a Sx<'a>) -> &'a str {
+pub(crate) fn footprint_ref<'a>(x: &'a Sx<'a>) -> &'a str {
     let r = board::prop(x, "Reference");
     if !r.is_empty() {
         return r;

@@ -21,7 +21,6 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 if [ "$EMBED_MODE" = "spike" ]; then echo "SKIP embed_checks_e2e: product modes only (EMBED_MODE=stock|fork)"; exit 0; fi
 
 discover_bins
-[ -x "$REAL_HOME/.bun/bin/bun" ] && PATH="$REAL_HOME/.bun/bin:$PATH"
 discover_kicad
 [ -n "${KICAD_CLI:-}" ] || KICAD_CLI="$(dirname "${KICAD_BIN:-/usr/bin/kicad}")/kicad-cli"
 [ -x "$KICAD_CLI" ] || { echo "FAIL embed_checks_e2e: no kicad-cli (KICAD_CLI=${KICAD_CLI:-unset}): an environment problem, not a skip"; exit 1; }

@@ -68,6 +68,7 @@ impl Hasher for WordHasher {
 }
 
 type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<WordHasher>>;
+type FastSet<K> = HashSet<K, BuildHasherDefault<WordHasher>>;
 
 #[inline]
 fn lower_fast(s: &str) -> String {
@@ -217,6 +218,12 @@ pub struct PebbleIndex {
     threads_by_project: HashMap<String, HashSet<String>>,
     /// thread_id -> project_id for ALL non-deleted threads (including run_hidden), preventing leaks in threads_by_project
     thread_project: FastMap<String, String>,
+    /// project_id -> deleted non-run-hidden thread ids (for O(visible) `sidebar::plan_for_mode` `latest` parity)
+    deleted_project_threads: HashMap<String, HashSet<String>>,
+    /// thread_id -> project_id for deleted non-run-hidden threads
+    deleted_thread_project: FastMap<String, String>,
+    /// project_id -> Some((best_live_thread_id, activity)) or None when invalidated by delete/archive/move of the best thread
+    project_best_live: FastMap<String, Option<(String, u64)>>,
 
     // --- Fast per-thread hot-setting indexes (avoids format! + 140k BTreeMap lookup per thread) ---
     auth_wait: HashSet<String>,
@@ -234,6 +241,14 @@ pub struct PebbleIndex {
     thread_parent: HashMap<String, String>,
     /// Thread IDs where effective `autosettle.output.<id>` (or `ext.sum.output`) is non-empty and differs from `autosettle.read.<id>`.
     autosettle_unread: HashSet<String>,
+    /// Thread IDs that are statically eligible settle candidates (Active shelf, Completed, Override::None,
+    /// pending == 0, and not statically unread-blocked), so `settles_with_due` skips scanning 14k+ threads.
+    settle_cands: HashSet<String>,
+    /// Thread IDs with non-empty `wakes.by.<th >` settings (BTreeSet preserves exact key order).
+    wakes_by_nonempty: BTreeSet<String>,
+    /// Thread IDs with non-empty `launch.input.<th >` / `fallback.input.<th >` settings (BTreeSet preserves exact key order).
+    launch_inputs: BTreeSet<String>,
+    fallback_inputs: BTreeSet<String>,
     /// Thread IDs whose `liveness.<id>` JSON has `"stalled": true`.
     stalled_threads: HashSet<String>,
     thread_children: HashMap<String, HashSet<String>>,
@@ -248,6 +263,15 @@ pub struct PebbleIndex {
     read_at: HashMap<String, u64>,
     looked_since: u64,
     summaries: FastMap<String, String>,
+    /// Sparse `sidebar.*` and `thread.tree.*` setting indexes (avoids repeated 265k-entry BTreeMap prefix scans).
+    sidebar_wait: FastMap<String, String>,
+    sidebar_pin: FastMap<String, u64>,
+    sidebar_archived: FastMap<String, u64>,
+    sidebar_visit: FastMap<String, u64>,
+    sidebar_fold: FastMap<String, u64>,
+    sidebar_group_of: FastMap<String, String>,
+    sidebar_swarm_settled: FastMap<String, u64>,
+    thread_tree: FastMap<String, bool>,
 
     // --- Dense thread sigil & title search index ---
     slots: Vec<Option<ThreadSlot>>,
@@ -261,6 +285,11 @@ pub struct PebbleIndex {
     by_settled_at: BTreeSet<(Reverse<u64>, u32)>,
     /// project_id -> live indexed slot ids
     project_slots: HashMap<String, Vec<u32>>,
+    /// project_id -> live non-deleted non-run-hidden thread IDs (direct iteration without `slots[sid]` indirection)
+    visible_project_threads: FastMap<String, FastSet<String>>,
+    /// project_id -> subset of `visible_project_threads` whose `shelf_of(t) != Shelf::Settled` (Pinned, Active, Archived).
+    /// Enables O(non_settled + recent_settled) `sidebar::plan_for_active_mode` without scanning 8,500+ old settled threads.
+    non_settled_project_threads: FastMap<String, FastSet<String>>,
     /// 3-byte trigram -> sorted ascending slot ids
     trigrams: TriMap,
     /// lowercase alphanumeric word -> sorted ascending slot ids
@@ -273,6 +302,9 @@ pub struct PebbleIndex {
     bot_slugs: HashMap<String, Vec<String>>,
     rooms: HashMap<String, RoomSlot>,
     room_slugs: HashMap<String, Vec<String>>,
+    /// Live (`swarm_live()`) and ended (`swarm() && !swarm_live()`) swarm room IDs for O(swarms) iteration.
+    live_swarms: FastSet<String>,
+    ended_swarms: FastSet<String>,
 }
 
 fn sorted_insert(v: &mut Vec<u32>, val: u32) {
@@ -393,12 +425,22 @@ impl PebbleIndex {
             "order.state.",
             "thread.parent.",
             "launch.",
+            "fallback.input.",
+            "wakes.by.",
             "provider.resume.",
             "carry.wait.",
             "sidebar.cut.",
             "sidebar.pagehost.",
             "sidebar.looked.",
             "sidebar.read.",
+            "sidebar.wait.",
+            "sidebar.pin.",
+            "sidebar.archived.",
+            "sidebar.visit.",
+            "sidebar.fold.",
+            "sidebar.group.of.",
+            "sidebar.swarm.settled.",
+            "thread.tree.",
             "bg.",
             "watch.",
             "lock.",
@@ -413,6 +455,8 @@ impl PebbleIndex {
         idx.thread_project.reserve(n_threads);
         idx.threads_by_project.reserve(n_projects);
         idx.project_slots.reserve(n_projects);
+        idx.visible_project_threads.reserve(n_projects);
+        idx.non_settled_project_threads.reserve(n_projects);
         idx.slug_to_slots.reserve(n_threads);
         idx.trigrams.reserve(4096.min(n_threads.saturating_mul(4)));
         idx.projects.reserve(n_projects);
@@ -447,6 +491,11 @@ impl PebbleIndex {
             idx.upsert_bot(bid, b);
         }
         for (rid, r) in &st.rooms_nav {
+            if r.swarm_live() {
+                idx.live_swarms.insert(rid.clone());
+            } else if r.swarm() {
+                idx.ended_swarms.insert(rid.clone());
+            }
             if !r.ephemeral {
                 let s = slug(&r.name);
                 if !s.is_empty() {
@@ -562,7 +611,14 @@ impl PebbleIndex {
             if t.turn == super::Turn::Running || t.pending > 0 {
                 idx.busy_turn_threads.insert(id.clone());
             }
+            if super::fam::autosettle::is_settle_cand_with(st, &idx, id, t) {
+                idx.settle_cands.insert(id.clone());
+            }
             if t.deleted {
+                if !t.project.is_empty() && !st.run_hidden_fast(id, has_runs) {
+                    idx.deleted_thread_project.insert(id.clone(), t.project.clone());
+                    idx.deleted_project_threads.entry(t.project.clone()).or_default().insert(id.clone());
+                }
                 continue;
             }
             if t.pending > 0 {
@@ -575,6 +631,22 @@ impl PebbleIndex {
                 let mut set = HashSet::new();
                 set.insert(id.clone());
                 idx.threads_by_project.insert(t.project.clone(), set);
+            }
+            if !t.archived {
+                match idx.project_best_live.get_mut(&t.project) {
+                    Some(Some((best_id, best_at))) => {
+                        if (t.activity, id.as_str()) > (*best_at, best_id.as_str()) {
+                            *best_id = id.clone();
+                            *best_at = t.activity;
+                        }
+                    }
+                    Some(slot @ None) => {
+                        *slot = Some((id.clone(), t.activity));
+                    }
+                    None => {
+                        idx.project_best_live.insert(t.project.clone(), Some((id.clone(), t.activity)));
+                    }
+                }
             }
             if st.run_hidden_fast(id, has_runs) {
                 continue;
@@ -600,6 +672,22 @@ impl PebbleIndex {
                 v.push(slot_id);
             } else {
                 idx.project_slots.insert(t.project.clone(), vec![slot_id]);
+            }
+            if let Some(s) = idx.visible_project_threads.get_mut(&t.project) {
+                s.insert(id.clone());
+            } else {
+                let mut s = FastSet::default();
+                s.insert(id.clone());
+                idx.visible_project_threads.insert(t.project.clone(), s);
+            }
+            if crate::shelf::shelf_of(t) != crate::shelf::Shelf::Settled {
+                if let Some(s) = idx.non_settled_project_threads.get_mut(&t.project) {
+                    s.insert(id.clone());
+                } else {
+                    let mut s = FastSet::default();
+                    s.insert(id.clone());
+                    idx.non_settled_project_threads.insert(t.project.clone(), s);
+                }
             }
 
             let title_ascii = title_lower.is_ascii();
@@ -773,6 +861,11 @@ impl PebbleIndex {
 
     pub fn upsert_room(&mut self, id: &str, r: &RoomNav) {
         self.remove_room(id);
+        if r.swarm_live() {
+            self.live_swarms.insert(id.to_string());
+        } else if r.swarm() {
+            self.ended_swarms.insert(id.to_string());
+        }
         if r.ephemeral {
             return;
         }
@@ -793,6 +886,8 @@ impl PebbleIndex {
     }
 
     pub fn remove_room(&mut self, id: &str) {
+        self.live_swarms.remove(id);
+        self.ended_swarms.remove(id);
         if let Some(old) = self.rooms.remove(id) {
             if let Some(v) = self.room_slugs.get_mut(&old.slug) {
                 v.retain(|x| x != id);
@@ -969,6 +1064,30 @@ impl PebbleIndex {
             }
             return BitSync::None;
         }
+        if let Some(tid) = k.strip_prefix("launch.input.") {
+            if v.is_empty() {
+                self.launch_inputs.remove(tid);
+            } else {
+                self.launch_inputs.insert(tid.to_string());
+            }
+            return BitSync::None;
+        }
+        if let Some(tid) = k.strip_prefix("fallback.input.") {
+            if v.is_empty() {
+                self.fallback_inputs.remove(tid);
+            } else {
+                self.fallback_inputs.insert(tid.to_string());
+            }
+            return BitSync::None;
+        }
+        if let Some(th) = k.strip_prefix("wakes.by.") {
+            if v.is_empty() {
+                self.wakes_by_nonempty.remove(th);
+            } else {
+                self.wakes_by_nonempty.insert(th.to_string());
+            }
+            return BitSync::None;
+        }
         if let Some(child) = k.strip_prefix("launch.") {
             if let Some(old_by) = self.launch_parent.remove(child) {
                 if let Some(set) = self.launch_children.get_mut(&old_by) {
@@ -1021,6 +1140,43 @@ impl PebbleIndex {
         if let Some(id) = k.strip_prefix("sidebar.read.") {
             let n: u64 = v.parse().unwrap_or(0);
             if n == 0 { self.read_at.remove(id); } else { self.read_at.insert(id.to_string(), n); }
+            return BitSync::None;
+        }
+        if let Some(id) = k.strip_prefix("sidebar.wait.") {
+            if v.is_empty() { self.sidebar_wait.remove(id); } else { self.sidebar_wait.insert(id.to_string(), v.to_string()); }
+            return BitSync::None;
+        }
+        if let Some(id) = k.strip_prefix("sidebar.pin.") {
+            let n: u64 = v.parse().unwrap_or(0);
+            if n == 0 { self.sidebar_pin.remove(id); } else { self.sidebar_pin.insert(id.to_string(), n); }
+            return BitSync::None;
+        }
+        if let Some(id) = k.strip_prefix("sidebar.archived.") {
+            let n: u64 = v.parse().unwrap_or(0);
+            if n == 0 { self.sidebar_archived.remove(id); } else { self.sidebar_archived.insert(id.to_string(), n); }
+            return BitSync::None;
+        }
+        if let Some(id) = k.strip_prefix("sidebar.visit.") {
+            let n: u64 = v.parse().unwrap_or(0);
+            if n == 0 { self.sidebar_visit.remove(id); } else { self.sidebar_visit.insert(id.to_string(), n); }
+            return BitSync::None;
+        }
+        if let Some(id) = k.strip_prefix("sidebar.fold.") {
+            let n: u64 = v.parse().unwrap_or(0);
+            if n == 0 { self.sidebar_fold.remove(id); } else { self.sidebar_fold.insert(id.to_string(), n); }
+            return BitSync::None;
+        }
+        if let Some(id) = k.strip_prefix("sidebar.group.of.") {
+            if v.is_empty() { self.sidebar_group_of.remove(id); } else { self.sidebar_group_of.insert(id.to_string(), v.to_string()); }
+            return BitSync::None;
+        }
+        if let Some(id) = k.strip_prefix("sidebar.swarm.settled.") {
+            let n: u64 = v.parse().unwrap_or(0);
+            if n == 0 { self.sidebar_swarm_settled.remove(id); } else { self.sidebar_swarm_settled.insert(id.to_string(), n); }
+            return BitSync::None;
+        }
+        if let Some(id) = k.strip_prefix("thread.tree.") {
+            if v.is_empty() { self.thread_tree.remove(id); } else { self.thread_tree.insert(id.to_string(), v == "1"); }
             return BitSync::None;
         }
         if let Some(id) = k.strip_prefix("bg.") {
@@ -1148,9 +1304,10 @@ impl PebbleIndex {
     /// Upsert a thread into the live index (or remove it if deleted or run_hidden).
     pub fn upsert_thread(&mut self, id: &str, t: &Thread, run_hidden: bool) {
         if t.deleted {
-            self.remove_thread(id);
+            self.on_thread_deleted(id, &t.project, run_hidden);
             return;
         }
+        self.clear_deleted_project_thread(id);
         // Maintain threads_by_project for all live non-deleted threads using `thread_project` so run_hidden threads never leak.
         if let Some(old_proj) = self.thread_project.get(id) {
             if old_proj != &t.project {
@@ -1161,12 +1318,40 @@ impl PebbleIndex {
                         self.threads_by_project.remove(&old_proj);
                     }
                 }
+                if let Some(slot) = self.project_best_live.get_mut(&old_proj) {
+                    if slot.as_ref().is_some_and(|(b, _)| b == id) {
+                        *slot = None;
+                    }
+                }
                 self.thread_project.insert(id.to_string(), t.project.clone());
                 self.threads_by_project.entry(t.project.clone()).or_default().insert(id.to_string());
             }
         } else {
             self.thread_project.insert(id.to_string(), t.project.clone());
             self.threads_by_project.entry(t.project.clone()).or_default().insert(id.to_string());
+        }
+        if t.deleted || t.archived {
+            if let Some(slot) = self.project_best_live.get_mut(&t.project) {
+                if slot.as_ref().is_some_and(|(b, _)| b == id) {
+                    *slot = None;
+                }
+            }
+        } else {
+            match self.project_best_live.get_mut(&t.project) {
+                Some(slot @ Some(_)) => {
+                    let (best_id, best_at) = slot.as_mut().unwrap();
+                    if (t.activity, id) > (*best_at, best_id.as_str()) {
+                        *best_id = id.to_string();
+                        *best_at = t.activity;
+                    } else if best_id == id && t.activity < *best_at {
+                        *slot = None;
+                    }
+                }
+                Some(None) => {}
+                None => {
+                    self.project_best_live.insert(t.project.clone(), Some((id.to_string(), t.activity)));
+                }
+            }
         }
 
         if run_hidden {
@@ -1200,6 +1385,14 @@ impl PebbleIndex {
                     slot.created = t.created;
                     slot.archived = t.archived;
                 }
+                if crate::shelf::shelf_of(t) != crate::shelf::Shelf::Settled {
+                    self.non_settled_project_threads.entry(t.project.clone()).or_default().insert(id.to_string());
+                } else if let Some(s) = self.non_settled_project_threads.get_mut(&t.project) {
+                    s.remove(id);
+                    if s.is_empty() {
+                        self.non_settled_project_threads.remove(&t.project);
+                    }
+                }
                 return;
             }
             self.remove_thread_slot(id);
@@ -1224,6 +1417,10 @@ impl PebbleIndex {
             self.by_settled_at.insert((Reverse(t.settled_at), slot_id));
         }
         sorted_insert(self.project_slots.entry(t.project.clone()).or_default(), slot_id);
+        self.visible_project_threads.entry(t.project.clone()).or_default().insert(id.to_string());
+        if crate::shelf::shelf_of(t) != crate::shelf::Shelf::Settled {
+            self.non_settled_project_threads.entry(t.project.clone()).or_default().insert(id.to_string());
+        }
 
         // Index trigrams and words from both title_lower and slug
         let mut tris = Vec::with_capacity(title_lower.len() + s.len());
@@ -1284,7 +1481,27 @@ impl PebbleIndex {
         }
     }
 
+    fn clear_deleted_project_thread(&mut self, id: &str) {
+        if let Some(old_proj) = self.deleted_thread_project.remove(id) {
+            if let Some(set) = self.deleted_project_threads.get_mut(&old_proj) {
+                set.remove(id);
+                if set.is_empty() {
+                    self.deleted_project_threads.remove(&old_proj);
+                }
+            }
+        }
+    }
+
+    pub fn on_thread_deleted(&mut self, id: &str, project: &str, run_hidden: bool) {
+        self.remove_thread(id);
+        if !run_hidden && !project.is_empty() {
+            self.deleted_thread_project.insert(id.to_string(), project.to_string());
+            self.deleted_project_threads.entry(project.to_string()).or_default().insert(id.to_string());
+        }
+    }
+
     pub fn remove_thread(&mut self, id: &str) {
+        self.clear_deleted_project_thread(id);
         self.pending_threads.remove(id);
         if let Some(old_proj) = self.thread_project.remove(id) {
             if let Some(set) = self.threads_by_project.get_mut(&old_proj) {
@@ -1293,8 +1510,24 @@ impl PebbleIndex {
                     self.threads_by_project.remove(&old_proj);
                 }
             }
+            if let Some(slot) = self.project_best_live.get_mut(&old_proj) {
+                if slot.as_ref().is_some_and(|(b, _)| b == id) {
+                    *slot = None;
+                }
+            }
         }
         self.remove_thread_slot(id);
+    }
+
+    /// O(1) lookup for the most-recent live (`!archived && !deleted`) thread in `pid` (matching `rail::host` tie-break `(activity, id)`).
+    /// Returns `Some("")` when `pid` has no live threads, `Some(id)` when known exact, or `None` when invalidated and caller should fall back to scanning.
+    #[inline]
+    pub fn project_best_live(&self, pid: &str) -> Option<&str> {
+        match self.project_best_live.get(pid) {
+            None => Some(""),
+            Some(Some((id, _))) => Some(id.as_str()),
+            Some(None) => None,
+        }
     }
 
     fn remove_thread_slot(&mut self, id: &str) {
@@ -1320,6 +1553,18 @@ impl PebbleIndex {
             sorted_remove(v, slot_id);
             if v.is_empty() {
                 self.project_slots.remove(&old.project);
+            }
+        }
+        if let Some(s) = self.visible_project_threads.get_mut(&old.project) {
+            s.remove(id);
+            if s.is_empty() {
+                self.visible_project_threads.remove(&old.project);
+            }
+        }
+        if let Some(s) = self.non_settled_project_threads.get_mut(&old.project) {
+            s.remove(id);
+            if s.is_empty() {
+                self.non_settled_project_threads.remove(&old.project);
             }
         }
 
@@ -1642,6 +1887,58 @@ impl PebbleIndex {
         self.threads_by_project.get(project)
     }
 
+    /// Live, non-deleted, non-run-hidden thread IDs in `project` (direct `FastSet` scan, zero `slots[sid]` indirection).
+    #[inline]
+    pub fn project_visible_thread_ids<'a>(&'a self, project: &str) -> impl Iterator<Item = &'a str> {
+        self.visible_project_threads
+            .get(project)
+            .into_iter()
+            .flat_map(|s| s.iter().map(String::as_str))
+    }
+
+    #[inline]
+    pub fn project_visible_count(&self, project: &str) -> usize {
+        self.visible_project_threads.get(project).map_or(0, HashSet::len)
+    }
+
+    #[inline]
+    pub fn project_non_settled_ids<'a>(&'a self, project: &str) -> impl Iterator<Item = &'a str> {
+        self.non_settled_project_threads
+            .get(project)
+            .into_iter()
+            .flat_map(|s| s.iter().map(String::as_str))
+    }
+
+    /// Live non-deleted, non-run-hidden threads whose `settled_at > cutoff`, newest first,
+    /// yielding `(thread_id, project_id)` in O(recent_settled) using `by_settled_at`.
+    pub fn recent_settled_thread_projects_since<'a>(&'a self, cutoff: u64) -> impl Iterator<Item = (&'a str, &'a str)> {
+        self.by_settled_at
+            .iter()
+            .take_while(move |(Reverse(at), _)| *at > cutoff)
+            .filter_map(|&(_, sid)| self.slots.get(sid as usize).and_then(Option::as_ref))
+            .map(|slot| (slot.id.as_str(), slot.project.as_str()))
+    }
+
+    #[inline] pub fn sidebar_wait(&self, key: &str) -> Option<&str> { self.sidebar_wait.get(key).map(String::as_str) }
+    #[inline] pub fn sidebar_wait_is_empty(&self) -> bool { self.sidebar_wait.is_empty() }
+    #[inline] pub fn sidebar_pin(&self, key: &str) -> u64 { if self.sidebar_pin.is_empty() { 0 } else { self.sidebar_pin.get(key).copied().unwrap_or(0) } }
+    #[inline] pub fn sidebar_archived(&self, key: &str) -> u64 { if self.sidebar_archived.is_empty() { 0 } else { self.sidebar_archived.get(key).copied().unwrap_or(0) } }
+    #[inline] pub fn sidebar_visit(&self, key: &str) -> u64 { if self.sidebar_visit.is_empty() { 0 } else { self.sidebar_visit.get(key).copied().unwrap_or(0) } }
+    #[inline] pub fn sidebar_fold(&self, key: &str) -> u64 { if self.sidebar_fold.is_empty() { 0 } else { self.sidebar_fold.get(key).copied().unwrap_or(0) } }
+    #[inline] pub fn sidebar_group_of(&self, key: &str) -> Option<&str> { if self.sidebar_group_of.is_empty() { None } else { self.sidebar_group_of.get(key).map(String::as_str) } }
+    #[inline] pub fn sidebar_group_of_is_empty(&self) -> bool { self.sidebar_group_of.is_empty() }
+    #[inline] pub fn sidebar_swarm_settled(&self, room: &str) -> u64 { if self.sidebar_swarm_settled.is_empty() { 0 } else { self.sidebar_swarm_settled.get(room).copied().unwrap_or(0) } }
+    #[inline] pub fn thread_tree_override(&self, id: &str) -> Option<bool> { if self.thread_tree.is_empty() { None } else { self.thread_tree.get(id).copied() } }
+    #[inline] pub fn has_any_thread_tree_override(&self) -> bool { !self.thread_tree.is_empty() }
+    #[inline] pub fn has_live_swarm(&self) -> bool { !self.live_swarms.is_empty() }
+    #[inline] pub fn live_swarm_ids(&self) -> impl Iterator<Item = &str> { self.live_swarms.iter().map(String::as_str) }
+    #[inline] pub fn ended_swarm_ids(&self) -> impl Iterator<Item = &str> { self.ended_swarms.iter().map(String::as_str) }
+
+    #[inline]
+    pub fn project_deleted_visible_ids(&self, project: &str) -> Option<&HashSet<String>> {
+        self.deleted_project_threads.get(project)
+    }
+
     #[inline]
     pub fn has_any_task_parent(&self) -> bool { !self.task_parents_by_child.is_empty() }
     #[inline]
@@ -1687,9 +1984,35 @@ impl PebbleIndex {
             self.autosettle_unread.remove(thread)
         }
     }
+    #[inline]
+    pub fn has_any_settle_cand(&self) -> bool { !self.settle_cands.is_empty() }
+    #[inline]
+    pub fn has_settle_cand(&self, thread: &str) -> bool { !self.settle_cands.is_empty() && self.settle_cands.contains(thread) }
+    #[inline]
+    pub fn settle_cands(&self) -> impl Iterator<Item = &str> { self.settle_cands.iter().map(String::as_str) }
+    #[inline]
+    pub fn set_settle_cand(&mut self, thread: &str, cand: bool) {
+        if cand {
+            if !self.settle_cands.contains(thread) {
+                self.settle_cands.insert(thread.to_string());
+            }
+        } else {
+            self.settle_cands.remove(thread);
+        }
+    }
+    #[inline]
+    pub fn has_any_wakes_by(&self) -> bool { !self.wakes_by_nonempty.is_empty() }
+    #[inline]
+    pub fn wakes_by_nonempty(&self) -> impl Iterator<Item = &str> { self.wakes_by_nonempty.iter().map(String::as_str) }
+    #[inline]
+    pub fn has_any_turn_inputs(&self) -> bool { !self.launch_inputs.is_empty() || !self.fallback_inputs.is_empty() }
+    #[inline]
+    pub fn launch_input_threads(&self) -> impl Iterator<Item = &str> { self.launch_inputs.iter().map(String::as_str) }
+    #[inline]
+    pub fn fallback_input_threads(&self) -> impl Iterator<Item = &str> { self.fallback_inputs.iter().map(String::as_str) }
     /// Populate the PebbleIndex-backed bits of `Thread::pebble_bits` across `threads` in O(sparse sets).
-    pub fn apply_thread_bits(&self, threads: &mut HashMap<String, Thread>) {
-        fn set_all(threads: &mut HashMap<String, Thread>, ids: &HashSet<String>, bit: u32) {
+    pub fn apply_thread_bits(&self, threads: &mut super::FastMap<String, Thread>) {
+        fn set_all(threads: &mut super::FastMap<String, Thread>, ids: &HashSet<String>, bit: u32) {
             for id in ids {
                 if let Some(t) = threads.get_mut(id) { t.pebble_bits |= bit; }
             }

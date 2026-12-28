@@ -82,10 +82,12 @@ async fn stop_while_a_turn_waits_for_the_checkpoint_cancels_the_start() {
     let held = ag.ends_of(T1); held.n.fetch_add(1, Relaxed);
     let from = len(&hub).await;
     assert_eq!(rpc(&hub, "turn.start", json!({"thread":T1,"text":"please write stopped.txt"})).await["ok"], true);
-    until(&hub, from, 10, |ev| ev.iter().any(|e| is(e, "ActivityLogged") && e["kind"] == "checkpoint")).await;      // "Saving the last turn's checkpoint…" is on screen
-    let t = Instant::now(); let r = tokio::time::timeout(Duration::from_secs(5), rpc(&hub, "turn.interrupt", json!({"thread":T1}))).await.expect("Stop is answered while the start waits");
-    assert_eq!(r["ok"], true); assert!(t.elapsed() < Duration::from_secs(1), "Stop took {:?}", t.elapsed());
-    let ev = until(&hub, from, 10, |ev| ev.iter().any(|e| turn_is(e, "interrupted"))).await;
+    until(&hub, from, 60, |ev| ev.iter().any(|e| is(e, "ActivityLogged") && e["kind"] == "checkpoint")).await;      // "Saving the last turn's checkpoint…" is on screen
+    // The capture is held until the test ends it below, so a Stop that waited for it would be answered only when the wait gives up, after HIST_JOB. Half of that is no measure of the
+    // machine: a Stop writes to the log a few times, and on a slow disk that alone takes more than a second.
+    let r = tokio::time::timeout(super::super::HIST_JOB / 2, rpc(&hub, "turn.interrupt", json!({"thread":T1}))).await.expect("Stop is answered while the start waits");
+    assert_eq!(r["ok"], true);
+    let ev = until(&hub, from, 60, |ev| ev.iter().any(|e| turn_is(e, "interrupted"))).await;
     assert!(ev.iter().any(|e| turn_is(e, "interrupted")), "the turn ends interrupted: {ev:?}");
     held.n.fetch_sub(1, Relaxed); held.done.notify_waiters();                                           // the capture ends: nothing starts
     tokio::time::sleep(Duration::from_millis(1500)).await;
@@ -95,7 +97,8 @@ async fn stop_while_a_turn_waits_for_the_checkpoint_cancels_the_start() {
     assert_eq!(ev.iter().filter(|e| is(e, "MessagePosted") && e["role"] == "user" && e["text"] == "please write stopped.txt").count(), 1, "the message stays");
     // the thread is not wedged: the next message runs
     assert_eq!(rpc(&hub, "turn.start", json!({"thread":T1,"text":"please write next.txt"})).await["ok"], true);
-    for _ in 0..100 { if work.join("next.txt").exists() { break } tokio::time::sleep(Duration::from_millis(50)).await }
+    let t = Instant::now(); while !work.join("next.txt").exists() && t.elapsed() < Duration::from_secs(60) { tokio::time::sleep(Duration::from_millis(50)).await }
     assert!(work.join("next.txt").exists(), "the next turn starts");
+    assert!(!work.join("stopped.txt").exists(), "nor did the stopped turn's agent start later");
     ag.shutdown();
 }

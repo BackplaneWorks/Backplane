@@ -21,7 +21,8 @@ pub fn deletable(thread: &str, kind: &str, id: &str, streaming: bool, unread: bo
     !thread.is_empty() && matches!(kind, "user" | "assistant") && !id.is_empty() && !id.starts_with('@') && !streaming && !unread
 }
 /// Whether a room's post offers Delete: the person's or a bot's, in a room of this machine. A guard's own note (`hub`) says why the room paused and stays.
-pub fn post_deletable(room: &str, id: &str, from: &str) -> bool { !room.is_empty() && !room.contains('~') && !id.is_empty() && from != "hub" }
+/// One still on its way has no post at the hub to delete.
+pub fn post_deletable(room: &str, id: &str, from: &str) -> bool { !room.is_empty() && !room.contains('~') && !id.is_empty() && !id.starts_with(super::unsent::LOCAL_PREFIX) && from != "hub" }
 
 /// What the slot under a message shows.
 #[derive(Clone, Copy, Debug, PartialEq)]

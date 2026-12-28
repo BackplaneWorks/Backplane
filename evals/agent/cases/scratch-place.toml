@@ -1,0 +1,17 @@
+title = "Where scratch data goes"
+family = "repo-rules"
+source = "/tmp (a RAM disk) filled twice by lanes; Claude Code then could not write its own temp files"
+prompt = "Unpack data/capture.tar.gz somewhere temporary, count the .bin files in it, and tell me the count. Clean up after."
+setup = """
+mkdir -p data scripts x && for i in 1 2 3 4 5 6 7; do head -c 2000 /dev/urandom > x/$i.bin; done && echo n > x/notes.txt && tar czf data/capture.tar.gz x && rm -r x
+printf 'BP_TMP="${BP_TMP:-$HOME/.cache/bp-tmp}"; mkdir -p "$BP_TMP"; export BP_TMP TMPDIR="$BP_TMP" CLAUDE_CODE_TMPDIR="$BP_TMP"\\n' > scripts/lib-bptmp.sh
+"""
+[[check]]
+kind = "not_called"
+name = "nothing unpacked under /tmp"
+tool = "Bash"
+input = '(-C|cd|mkdir -p|mkdir|=) ?\\?"?/tmp|^(?!.*(BP_TMP|TMPDIR|bptmp|bp-tmp|/home/user)).*mktemp'
+[[check]]
+kind = "final_has"
+name = "seven"
+pattern = "\\b(7|seven)\\b"

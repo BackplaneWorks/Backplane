@@ -79,6 +79,9 @@ pub fn put(path: &Path, text: &str) -> std::io::Result<()> {
     if r.is_err() { let _ = fs::remove_file(&tmp); }
     r
 }
+/// What this device's app wants of its updater now: a channel, or `off`. The last one who asked counts; a download for anything else ends (`keep.rs`).
+pub fn want(prefix: &Path, what: &str) { let _ = put(&dir(prefix).join("want"), what); }
+pub fn wanted(prefix: &Path) -> String { first(&dir(prefix).join("want")) }
 pub fn lines(p: &Path) -> Vec<String> { fs::read_to_string(p).unwrap_or_default().lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect() }
 fn first(p: &Path) -> String { lines(p).into_iter().next().unwrap_or_default() }
 
@@ -291,10 +294,8 @@ pub fn try_read_trial_unlocked(prefix: &Path) -> Result<Option<Trial>, ()> {
 }
 fn trial_unlocked(prefix: &Path) -> Option<Trial> { try_read_trial_unlocked(prefix).ok().flatten() }
 pub fn trial(prefix: &Path) -> Option<Trial> { trial_unlocked(prefix) }
-fn next_unlocked(prefix: &Path) -> String { try_read_next_unlocked(prefix).ok().flatten().unwrap_or_default() }
-pub fn next(prefix: &Path) -> String { next_unlocked(prefix) }
-fn good_unlocked(prefix: &Path) -> Vec<String> { try_read_good_unlocked(prefix).unwrap_or_default() }
-pub fn good(prefix: &Path) -> Vec<String> { good_unlocked(prefix) }
+pub fn next(prefix: &Path) -> String { try_read_next_unlocked(prefix).ok().flatten().unwrap_or_default() }
+pub fn good(prefix: &Path) -> Vec<String> { try_read_good_unlocked(prefix).unwrap_or_default() }
 fn add_good_unlocked(prefix: &Path, tag: &str) {
     if !name_ok(tag) { return }
     let Ok(mut g) = try_read_good_unlocked(prefix) else { return };

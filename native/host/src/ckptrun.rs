@@ -4,18 +4,21 @@ use std::sync::Arc;
 
 /// Keeps the checkpoints fresh while the hub runs: the line index and the read model as they are (when no write is between them and the log),
 /// the policies' fold brought forward from its own file, and every registered fold. The first round waits for the hub to settle; a round that
-/// finds nothing new writes nothing.
+/// finds nothing new writes nothing. A fold that registers after a round (a start that read a long log) is saved once things settle again, not two minutes
+/// later: a restart before that would read the log again.
 pub fn start(hub: Arc<crate::hub::Hub>) {
     tokio::spawn(async move {
-        let mut wait = std::env::var("BACKPLANE_CKPT_INITIAL_SECS")
+        let settle = std::env::var("BACKPLANE_CKPT_INITIAL_SECS")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
             .map(|s| s.clamp(1, 600))
             .unwrap_or(10);
+        let settle = std::time::Duration::from_secs(settle);
+        tokio::time::sleep(settle).await;
         loop {
-            tokio::time::sleep(std::time::Duration::from_secs(wait)).await; wait = 120;
             let h = hub.clone();
-            let _ = tokio::task::spawn_blocking(move || round(&h)).await;
+            let _ = tokio::task::spawn_blocking(move || crate::store::fold_for("checkpoints", || round(&h))).await;
+            tokio::select! { _ = tokio::time::sleep(std::time::Duration::from_secs(120)) => {} _ = late_saver() => tokio::time::sleep(settle).await }
         }
     });
 }
@@ -96,8 +99,13 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    // Both tests mutate the process-global `ckpt::LAST` table; serialize them so
+    // `round_advances_model_checkpoint` cannot bump `"model"` between `saved` and `due`.
+    static CKPT_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[tokio::test]
     async fn round_skips_when_already_saved_and_writes_when_due() {
+        let _guard = CKPT_TEST_LOCK.lock().await;
         let dir = crate::plat::tmp::dir("ckptrun-round");
         let cfg = crate::hub::Cfg { home: dir.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
         let hub = crate::hub::Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
@@ -112,6 +120,8 @@ mod tests {
 
         // Mark index and model far behind (0) while store has >5000 lines? Or simulate saved at n - 5000 if n >= 5000;
         // instead verify due() semantics directly and round() when index/model have never been saved (or >5000 behind).
+        saved("index", n);
+        saved("model", n);
         assert!(!due("index", n));
         assert!(!due("model", n));
         assert!(due("index", n + 5_000));
@@ -119,8 +129,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The guard holds the checkpoints from before an update as hard links (native/guard run.rs, `keep_checkpoints`): a writer that wrote in place would change them too.
+    #[test] fn a_hard_link_to_a_checkpoint_keeps_its_bytes_when_the_checkpoint_is_written_again() {
+        let d = crate::plat::tmp::dir("ckpt-links"); let p = d.join("events.jsonl"); std::fs::write(&p, "{\"$\":\"A\",\"at\":1}\n").unwrap();
+        let s = crate::store::Store::open(&p).unwrap(); let c = dir(&p);
+        let mut map = DiskMap::default(); map.insert("k".into(), "1".into());
+        let write = |map: &mut DiskMap| {
+            save_json(&c.join("x.json"), &s, s.len(), 11, &s.len()); map.compact_to(&c.join("m.bin")).unwrap(); assert!(s.save_index().unwrap() > 0);
+            assert!(crate::model::Model::open(&s).unwrap().save(&s).unwrap());
+            let mut ix = crate::session::index::Index::default(); ix.sync(&s); assert!(ix.flush_to_disk(&s));
+        };
+        write(&mut map);
+        let files = ["x.json", "m.bin", "index.bin", "model.bin", "search.bin"]; let k = d.join("kept"); std::fs::create_dir(&k).unwrap();
+        let before: Vec<Vec<u8>> = files.iter().map(|f| { std::fs::hard_link(c.join(f), k.join(f)).unwrap(); std::fs::read(c.join(f)).unwrap() }).collect();
+        s.append("{\"$\":\"MessagePosted\",\"thread\":\"t\",\"msg\":\"m\",\"role\":\"user\",\"text\":\"hello there\",\"at\":2}").unwrap(); map.insert("k".into(), "22".into());
+        write(&mut map);
+        for (f, b) in files.iter().zip(&before) { assert_ne!(&std::fs::read(c.join(f)).unwrap(), b, "{f} was written again"); assert_eq!(&std::fs::read(k.join(f)).unwrap(), b, "{f}: its link still has the old bytes"); }
+    }
+
     #[tokio::test]
     async fn round_advances_model_checkpoint_without_acquiring_model_read_lock() {
+        let _guard = CKPT_TEST_LOCK.lock().await;
         let dir = crate::plat::tmp::dir("ckptrun-off-lock-model");
         let cfg = crate::hub::Cfg { home: dir.to_path_buf(), version: "0.17.3".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
         let hub = crate::hub::Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();

@@ -2,7 +2,8 @@
 //! owner of the files has new ones, so it pulls and reloads its native editor. No picture crosses; only a few bytes saying "look again".
 //!
 //! Owning side: `design.watch {project, kind}` from a mirror registers `(link, project, kind)` for [`TTL`] (the mirror asks again while its
-//! editor is open) and answers the folder's signature now. While any watch lives, one task looks at the watched folders each [`LOOK`]: a
+//! editor is open) and answers the folder's signature now. While any watch lives, one task looks at the watched folders each [`LOOK`] (a folder
+//! that takes long to look at less often: [`pause`]): a
 //! signature is the names, sizes and modification times of the design files of that kind (no file is read), so whatever wrote them is seen:
 //! an agent's `kicad_edit`, a `solidcraft_*` save, the person's own editor there, git. A signature that differs from the last one told goes to
 //! the watcher over the persistent `/far/ws` as `{"k":"design","project","kind","sig"}`. `design.sig` answers the signature without
@@ -25,6 +26,12 @@ use tokio::sync::{broadcast, Notify};
 pub const TTL: Duration = Duration::from_secs(90);
 /// How often the owner looks at a watched folder.
 pub const LOOK: Duration = Duration::from_millis(700);
+/// The longest pause between two looks at a folder, however long one takes.
+const LOOK_MAX: Duration = Duration::from_secs(15);
+/// The pause after a look that took `took`: four times that, so a folder of very many files, or one on a slow drive, is not walked without end. A look
+/// under 175 ms (tens of thousands of files on a local disk) keeps [`LOOK`]. The shorter of it and the look before (`last`) counts: a slow folder is slow
+/// twice, a look held up once by a busy machine is not a slow folder.
+fn pause(last: Option<Duration>, took: Duration) -> Duration { (last.map_or(took, |l| l.min(took)) * 4).clamp(LOOK, LOOK_MAX) }
 /// How often a mirror asks when no socket brings notices, and how often it renews its watch when one does (a third of [`TTL`]).
 pub const ASK: Duration = Duration::from_secs(2);
 const RENEW: Duration = Duration::from_secs(30);
@@ -121,12 +128,14 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
 
 /// The one looking task of a hub: runs while it has a live watch.
 async fn look(hub: std::sync::Weak<Hub>, home: PathBuf) {
+    let mut next: HashMap<(PathBuf, String), (Instant, Duration)> = HashMap::new(); // when a folder is looked at again (each its own, a slow one delays no other's), and what its last look took
     let wake = wakers().lock().unwrap().entry(home.clone()).or_insert_with(|| Arc::new(Notify::new())).clone();
     loop {
-        tokio::select! {
-            _ = tokio::time::sleep(LOOK) => {}
-            _ = wake.notified() => {}
-        }
+        // (a save made through this hub is looked at at once, whatever the pause)
+        let told_now = tokio::select! {
+            _ = tokio::time::sleep(LOOK) => false,
+            _ = wake.notified() => true,
+        };
         let now = Instant::now();
         let live: Vec<(Key, PathBuf, String)> = {
             let mut w = watches().lock().unwrap();
@@ -143,10 +152,15 @@ async fn look(hub: std::sync::Weak<Hub>, home: PathBuf) {
             }
             continue;
         }
+        next.retain(|k, _| live.iter().any(|(key, root, _)| *root == k.0 && key.3 == k.1));
         let mut sigs: HashMap<(PathBuf, String), String> = HashMap::new(); // one look at a folder however many machines watch it
         for (key, root, told) in live {
             let k = (root.clone(), key.3.clone());
-            let sig = match sigs.get(&k) { Some(s) => s.clone(), None => { let s = sig_of(root, key.3.clone()).await; sigs.insert(k, s.clone()); s } };
+            let sig = match sigs.get(&k) {
+                Some(s) => s.clone(),
+                None if !told_now && next.get(&k).is_some_and(|t| now < t.0) => continue,
+                None => { let t = Instant::now(); let s = sig_of(root, key.3.clone()).await; let took = t.elapsed(); let last = next.get(&k).map(|n| n.1); next.insert(k.clone(), (Instant::now() + pause(last, took), took)); sigs.insert(k, s.clone()); s }
+            };
             if sig == told { continue }
             // told only once it went: a link with no socket now is told at the next look after it has one (or asks `design.sig` itself)
             if super::peerws::send_json(&home, &key.1, &json!({"k":"design","project":key.2,"kind":key.3,"sig":sig})) {
@@ -264,4 +278,10 @@ mod tests {
         conn.abort(); srv.abort();
     }
 
+    #[test] fn a_folder_that_takes_long_to_look_at_is_looked_at_less_often() {
+        let ms = Duration::from_millis;
+        for (took, want) in [(0, 700), (3, 700), (175, 700), (176, 704), (600, 2_400), (3_750, 15_000), (100_000, 15_000)] { assert_eq!(pause(None, ms(took)), ms(want), "{took} ms"); }
+        // one look held up is no slow folder; two are
+        for (looks, want) in [(&[3, 4_000, 3][..], &[700, 700, 700][..]), (&[600, 600], &[2_400, 2_400])] { let mut last = None; for (took, want) in looks.iter().zip(want) { assert_eq!(pause(last, ms(*took)), ms(*want), "{looks:?}"); last = Some(ms(*took)); } }
+    }
 }

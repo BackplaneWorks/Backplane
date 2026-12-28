@@ -29,21 +29,7 @@ pub fn now_s() -> u64 { crate::hub::now_ms() / 1000 }
 pub fn allow_key(project: &str) -> String { format!("skills.agents.{project}") }
 
 pub fn start(hub: &Arc<Hub>, ag: &Arc<Agents>, user_home: PathBuf) -> Arc<Skillx> {
-    let home = hub.cfg.home.clone();
-    let (reg, load_error, notice) = match Registry::load_checked(&home) {
-        Ok(r) => (r, None, String::new()),
-        Err(e) => (Registry::default(), Some(e.clone()), e),
-    };
-    let _ = crate::agents::bundled::install_with_disabled(&home, &reg.disabled_bundled);
-    let s = Arc::new(Skillx {
-        hub: hub.clone(),
-        ag: Arc::downgrade(ag),
-        home,
-        user_home,
-        reg: Mutex::new(reg),
-        load_error: Mutex::new(load_error),
-        notice: Mutex::new(notice),
-    });
+    let s = Skillx::new(hub, ag, user_home);
     let _ = ME.set(s.clone());
     hub.register_rpc(Arc::new(super::act::PageRpc));
     ag.add_tools(Arc::new(super::tools::SkillTools));
@@ -127,7 +113,6 @@ pub fn prepare_from_content(
 
     let mut total: u64 = 0;
     let mut files = vec!["SKILL.md".to_string()];
-    let mut written_extras = vec![];
     for (rel_raw, body) in extra_files {
         let rel = validate_rel_path(rel_raw)?;
         let len = body.len() as u64;
@@ -143,9 +128,7 @@ pub fn prepare_from_content(
         std::fs::write(&target, body.as_bytes()).map_err(|e| format!("Could not write {rel_raw}: {e}"))?;
         let rel_norm = rel.to_string_lossy().replace('\\', "/");
         files.push(rel_norm);
-        written_extras.push(target);
     }
-    let _ = written_extras;
 
     // Parse what the author put in frontmatter first to derive defaults cleanly.
     let parsed_pre = crate::agents::skills::parse_skill(content, "", "");
@@ -398,8 +381,7 @@ pub fn list_files_in_dir(dir: &Path) -> Vec<String> {
 }
 
 impl Skillx {
-    #[cfg(test)]
-    pub fn test_instance(hub: &Arc<Hub>, ag: &Arc<Agents>, user_home: PathBuf) -> Arc<Skillx> {
+    pub(super) fn new(hub: &Arc<Hub>, ag: &Arc<Agents>, user_home: PathBuf) -> Arc<Skillx> {
         let home = hub.cfg.home.clone();
         let (reg, load_error, notice) = match Registry::load_checked(&home) {
             Ok(r) => (r, None, String::new()),
@@ -732,7 +714,7 @@ mod tests {
             crate::agents::proc::Cli::standin(&root.join("bin")),
             crate::agents::host::HostInfo { home: home_bad.clone(), ..Default::default() },
         ).await.unwrap();
-        let sx_bad = Skillx::test_instance(&hub_bad, &ag_bad, root.to_path_buf());
+        let sx_bad = Skillx::new(&hub_bad, &ag_bad, root.to_path_buf());
         assert!(sx_bad.change(|r| { r.disabled_bundled.push("x".into()); Ok(()) }).await.is_err());
         assert_eq!(std::fs::read_to_string(super::super::model::path(&home_bad)).unwrap(), "{broken json");
 
@@ -754,7 +736,7 @@ mod tests {
             crate::agents::proc::Cli::standin(&root.join("bin2")),
             crate::agents::host::HostInfo { home: home_ok.clone(), ..Default::default() },
         ).await.unwrap();
-        let sx_ok = Skillx::test_instance(&hub_ok, &ag_ok, root.to_path_buf());
+        let sx_ok = Skillx::new(&hub_ok, &ag_ok, root.to_path_buf());
         let staged = sx_ok.staging_dir("bad-stage");
         std::fs::create_dir_all(&staged).unwrap();
         std::fs::write(staged.join("SKILL.md"), "---\nname: bad\n---\n").unwrap();

@@ -52,4 +52,4 @@ On an empty design already saved as `mech/plate.sc`, try
 - Fillet outside edges before a shell; build inside features after it; then holes and cuts through walls.
 - An open body has no volume and does not print: `design.open_bodies` in the answer names the count.
 - `viewer_render` gives pictures of a file on disk; `solidcraft_look` gives the session's design as it is now, saved or not.
-- These tools work on this machine's files. For a project on another machine, start a thread there (`thread_launch {machine}`).
+- SolidCraft works on local files. Honor any `~machine` or `machine_route` pin. Otherwise you may offload independent checks via `thread_launch {machine}`. First check `machine_list` for an online peer with the project and verify SolidCraft and the current files are there. Keep one writer per design.

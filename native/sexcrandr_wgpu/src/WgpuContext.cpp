@@ -132,26 +132,41 @@ bool WgpuContext::init(SDL_Window* window, int width, int height, bool headless)
         bool done = false;
     } aw;
 
-    WGPURequestAdapterOptions opts{};
-    opts.powerPreference = WGPUPowerPreference_HighPerformance;
-    opts.compatibleSurface = surface;
-
-    WGPURequestAdapterCallbackInfo acb{};
-    acb.mode = WGPUCallbackMode_AllowSpontaneous;
-    acb.callback = [](WGPURequestAdapterStatus status, WGPUAdapter ad, WGPUStringView msg, void* ud1, void*) {
-        auto* w = static_cast<AdapterWait*>(ud1);
-        if (status == WGPURequestAdapterStatus_Success) {
-            w->adapter = ad;
-        } else {
-            std::cerr << "[wgpu] Adapter request failed: "
-                      << std::string_view(msg.data ? msg.data : "", msg.length) << "\n";
-        }
-        w->done = true;
+    auto requestAdapter = [&](bool forceFallback) -> WGPUAdapter {
+        AdapterWait aw;
+        WGPURequestAdapterOptions opts{};
+        opts.powerPreference = WGPUPowerPreference_HighPerformance;
+        opts.compatibleSurface = surface;
+        opts.forceFallbackAdapter = forceFallback;
+#ifdef __linux__
+        // Sexcrandr's WGSL shaders use textureLoad on depth textures, which wgpu's
+        // OpenGL/GLSL backend rejects; always target Vulkan (hardware or lavapipe).
+        opts.backendType = WGPUBackendType_Vulkan;
+#endif
+        WGPURequestAdapterCallbackInfo acb{};
+        acb.mode = WGPUCallbackMode_AllowSpontaneous;
+        acb.callback = [](WGPURequestAdapterStatus status, WGPUAdapter ad, WGPUStringView msg, void* ud1, void*) {
+            auto* w = static_cast<AdapterWait*>(ud1);
+            if (status == WGPURequestAdapterStatus_Success) {
+                w->adapter = ad;
+            } else {
+                std::cerr << "[wgpu] Adapter request failed: "
+                          << std::string_view(msg.data ? msg.data : "", msg.length) << "\n";
+            }
+            w->done = true;
+        };
+        acb.userdata1 = &aw;
+        wgpuInstanceRequestAdapter(instance, &opts, acb);
+        while (!aw.done) wgpuInstanceProcessEvents(instance);
+        return aw.adapter;
     };
-    acb.userdata1 = &aw;
-    wgpuInstanceRequestAdapter(instance, &opts, acb);
-    while (!aw.done) wgpuInstanceProcessEvents(instance);
-    adapter = aw.adapter;
+
+    const char* swEnv = std::getenv("SEXCRANDR_SOFTWARE");
+    bool wantSoftware = swEnv && swEnv[0] != '\0' && std::string_view(swEnv) != "0";
+    adapter = requestAdapter(wantSoftware);
+    if (!adapter && !wantSoftware) {
+        adapter = requestAdapter(true);
+    }
     if (!adapter) return false;
 
     WGPUAdapterInfo info{};

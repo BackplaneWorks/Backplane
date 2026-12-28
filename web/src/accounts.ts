@@ -18,11 +18,15 @@ import {
   type AccountsPage,
   type ActParams,
 } from "./accounts-model";
+import type { UsageChart } from "./usage-chart";
+import { makeProviderMarkSvg, providerBadge } from "./provider-mark";
 
 export interface AccountsCallbacks {
   page: () => Promise<unknown>;
   view: (profile: string) => Promise<unknown>;
   act: (params: ActParams) => Promise<unknown>;
+  /** the usage charts for a range ("5h", "24h", "7d"); absent when the hub has none */
+  usage?: (frame: string) => Promise<unknown>;
   /** opens a provider's page; the default is a new tab */
   openUrl?: (url: string) => void;
   copy?: (text: string) => void;
@@ -55,14 +59,35 @@ export class AccountsPanel {
   private loading = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private copied = false;
+  private chart: UsageChart | null = null;
+  private readonly chartPlace = el("div");
+  /** the page is on screen: from `load` to `dispose` */
+  private up = false;
+  /** what stands over the chart and under it: the chart itself is never moved, so a redraw takes nothing from under the pointer or the keyboard */
+  private readonly above = el("div");
+  private readonly below = el("div");
 
   constructor(private readonly cb: AccountsCallbacks) {
     this.root = el("div", "bp-accounts");
     this.root.setAttribute("data-testid", "settings-accounts");
+    this.root.append(this.above, this.chartPlace, this.below);
+  }
+
+  /** The charts, once their chunk is here; without it (a hub that went away) the page is as it was before them, and the next load asks again. */
+  private async charts(): Promise<void> {
+    const usage = this.cb.usage; if (!usage || !this.root.isConnected) return;
+    if (!this.chart) {
+      const url = ["", "assets", "usage-chart.js"].join("/"); // a runtime string: the chunk is fetched, never bundled into app.js
+      const mod = await (import(/* @vite-ignore */ url) as Promise<typeof import("./usage-chart")>).catch(() => null);
+      if (!mod || !this.up || !this.root.isConnected) return; // (another page of Settings was opened meanwhile: this one loads again when it is back)
+      if (!this.chart) { this.chart = mod.make({ t, trs, makeProviderMarkSvg, providerBadge }, usage, () => { if (this.page && !this.openId) this.draw(); }); this.chartPlace.append(this.chart.root); }
+    }
+    await this.chart.load();
   }
 
   /** Read the list (and the open account) again and draw it. */
   async load(): Promise<void> {
+    this.up = true;
     if (this.loading) return;
     this.loading = true;
     if (!this.page) this.draw();
@@ -77,10 +102,18 @@ export class AccountsPanel {
       this.loading = false;
     }
     this.draw();
+    if (this.page && this.up) void this.charts();
   }
 
   /** Stop asking the hub (Settings closed). */
   dispose(): void {
+    this.up = false;
+    this.chart?.dispose();
+    this.rest();
+  }
+
+  /** No sign-in is watched any more; the charts go on. */
+  private rest(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
   }
@@ -138,7 +171,7 @@ export class AccountsPanel {
   }
 
   private async open(id: string): Promise<void> {
-    if (this.openId === id) { this.openId = ""; this.account = null; this.dispose(); this.draw(); return; }
+    if (this.openId === id) { this.openId = ""; this.account = null; this.rest(); this.draw(); return; }
     this.openId = id; this.account = null; this.failure = ""; this.copied = false;
     await this.refresh(false);
     this.draw();
@@ -156,8 +189,8 @@ export class AccountsPanel {
   }
 
   private draw(): void {
-    const r = this.root;
-    r.textContent = "";
+    let r = this.above;
+    r.textContent = ""; this.below.textContent = "";
     // the machine by its name: on a Cloud VM this page is where its agents are signed in, and "this hub" says nothing to someone who has two
     const name = (this.cb.hubName?.() ?? "").trim();
     const head = el("div", "bp-settings-subhead", name ? t("web.accounts.title.on", "Agents on {name}", { name }) : t("web.accounts.title", "Accounts on this hub"));
@@ -177,6 +210,7 @@ export class AccountsPanel {
       r.appendChild(n);
     }
     if (!this.page) { r.appendChild(el("div", "bp-settings-empty", t("web.accounts.loading", "Loading accounts…"))); return; }
+    r = this.below;
     if (this.page.error) r.appendChild(el("div", "bp-settings-row-detail", trs(this.page.error)));
     for (const own of this.page.own) r.appendChild(this.rowOf(own));
     for (const g of this.page.providers) {
@@ -214,8 +248,15 @@ export class AccountsPanel {
     pill.setAttribute("data-testid", "account-state");
     wrap.appendChild(pill);
     info.appendChild(wrap);
-    const sub = [a.email && a.email !== a.label ? a.email : "", a.hold || a.limits].filter((x) => x !== "").join(" · ");
+    // each window with its line over the chart's range; a hub without charts says its windows in one line
+    const lines = a.bars.map((b) => [b, b.line ? this.chart?.spark(b.line) ?? null : null] as const).filter((x) => x[1]);
+    const sub = [a.email && a.email !== a.label ? a.email : "", a.hold || (lines.length ? "" : a.limits)].filter((x) => x !== "").join(" · ");
     if (sub) info.appendChild(el("div", "bp-settings-row-detail", sub));
+    for (const [b, line] of lines) {
+      const w = el("div", "bp-usage-win");
+      w.append(el("span", "", trs(b.name)), line!, el("span", b.tone === "warn" || b.tone === "bad" ? b.tone : "", this.chart!.said(b.text)));
+      info.appendChild(w);
+    }
     row.appendChild(info);
     if (a.open) {
       const btns = el("div", "bp-set-btns");

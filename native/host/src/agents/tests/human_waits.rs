@@ -44,7 +44,6 @@ async fn answer_survives_the_stdio_client_leaving_and_two_days_of_idle_time() {
     tokio::time::advance(Duration::from_secs(2 * 86400)).await;
     tokio::task::yield_now().await;
     tokio::time::resume();
-    assert!(ag.parked.lock().unwrap().contains_key(&id));
     assert!(ag.world().await.asks.contains_key(&id));
     let from = len(&hub).await;
     ag.answer(&id, "USB-C").await.unwrap();
@@ -239,4 +238,133 @@ async fn delegated_task_cannot_finish_between_card_close_and_result() {
     ag.shutdown();
     drop(pending);
     assert!(!ag.pending_result(T1));
+}
+
+const T2: &str = "t1700000002-1";
+/// Two Codex threads with a session, at rest: what a restart may carry on.
+fn two(work: &Path) -> String {
+    let s = |t: &str| format!("{}\n", json!({"$":"SessionSet","id":t,"session":"cs-1","at":1700000010}));
+    base_log(work, 2, "").replace("\"provider\":\"claude\"", "\"provider\":\"codex\"").replace("t1700001001-1", T2) + &s(T1) + &s(T2)
+}
+/// A hub on a log, as after a kill: what the last one held in memory is gone.
+async fn on(name: &str, log: &str) -> (Arc<Hub>, Arc<Agents>, crate::plat::tmp::TempDir) {
+    let mut sd = dir(&format!("{name}-bin")); script(&sd, "codex", CODEX_STANDIN);
+    let (hub, ag, h, w) = start(name, |w| if log.is_empty() { two(w) } else { log.into() }, |_| Cli::standin(&sd)).await;
+    sd.keep(h); sd.keep(w); (hub, ag, sd)
+}
+fn text(hub: &Hub, upto: usize) -> String { hub.store.range(0, upto).unwrap().iter().map(|l| format!("{l}\n")).collect() }
+async fn card(ag: &Arc<Agents>, th: &str, q: &str) -> String {
+    ag.set_gen(th, "live");
+    let (_, r) = rpc_mcp(ag, th, "live", "tools/call", json!({"name":"ask_user","arguments":{"question":q,"options":["USB-C","Micro"]}})).await;
+    let b = tool_text(&r); assert_eq!(b["status"], "awaiting person", "{r}"); b["request"].as_str().unwrap().to_owned()
+}
+fn runs(ev: &[Value], th: &str) -> usize { ev.iter().filter(|e| turn_is(e, "running") && e["thread"] == th).count() }
+fn closes(ev: &[Value], id: &str) -> usize { ev.iter().filter(|e| is(e, "AskClosed") && e["id"] == id).count() }
+/// How often an agent of this stand-in folder was given `what`.
+fn given(sd: &Path, what: &str) -> usize { ["argv.log", "stdin.log"].iter().map(|f| std::fs::read_to_string(sd.join(f)).unwrap_or_default().matches(what).count()).sum() }
+async fn ended(hub: &Arc<Hub>, from: usize, th: &str) -> Vec<Value> { let ev = until(hub, from, 30, |ev| ev.iter().any(|e| turn_is(e, "completed") && e["thread"] == th)).await; assert!(ev.iter().any(|e| turn_is(e, "completed") && e["thread"] == th), "{ev:?}"); ev }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cards_stay_over_a_restart_and_each_answer_wakes_its_thread_once() {
+    let (hub, ag, _sd) = on("keep-a", "").await;
+    let (a, b, c) = (card(&ag, T1, "Which port?").await, card(&ag, T1, "Which fuse?").await, card(&ag, T2, "Which port?").await);
+    let log = text(&hub, usize::MAX); ag.shutdown();
+    let (hub, ag, sd) = on("keep-b", &log).await;
+    let ev = log_from(&hub, log.lines().count()).await;
+    assert!(!ev.iter().any(|e| is(e, "AskOpened") || is(e, "AskClosed") || is(e, "PendingChanged") || (is(e, "ActivityLogged") && e["kind"] == "restart")), "nothing is said of a card that stays: {ev:?}");
+    assert_eq!(ag.world().await.asks.len(), 3); assert_eq!((hub.model().await.threads[T1].pending, hub.model().await.threads[T2].pending), (2, 1));
+    // two taps at once, and one more later
+    let from = len(&hub).await;
+    let (x, y) = tokio::join!(ag.answer(&a, "USB-C"), ag.answer(&a, "Micro")); x.unwrap(); y.unwrap();
+    let ev = ended(&hub, from, T1).await; ag.answer(&a, "Micro").await.unwrap();
+    assert_eq!((runs(&ev, T1), closes(&ev, &a), runs(&ev, T2)), (1, 1, 0)); assert_eq!(given(&sd, &format!("(request {a})")), 1);
+    assert_eq!(hub.model().await.threads[T1].pending, 1);
+    assert!(hub.setting(&format!("ask.last.{T1}")).await.unwrap_or_default().is_empty(), "the turn that read it is over");
+    // dismissed: closed, and nobody is woken
+    let from = len(&hub).await; ag.answer(&b, "").await.unwrap();
+    let ev = log_from(&hub, from).await; assert_eq!((closes(&ev, &b), runs(&ev, T1)), (1, 0));
+    let from = len(&hub).await; ag.answer(&c, "Micro").await.unwrap(); let ev = ended(&hub, from, T2).await;
+    assert_eq!((runs(&ev, T1), runs(&ev, T2)), (0, 1)); assert_eq!(given(&sd, &format!("(request {c})")), 1);
+    assert!(ag.world().await.asks.is_empty()); ag.shutdown();
+}
+
+/// A kill after every line of the log from the card to the end of the turn that its answer starts: the card is open, or the agent has the answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kill_at_any_line_of_the_answer_neither_loses_nor_doubles_it() {
+    let (hub, ag, _sd) = on("cut-a", "").await; let id = card(&ag, T1, "Which port?").await; let from = len(&hub).await;
+    ag.answer(&id, "USB-C").await.unwrap(); ended(&hub, from, T1).await; let to = len(&hub).await; ag.shutdown();
+    let (mut open, mut carried) = (0, 0);
+    for n in from..=to {
+        let log = text(&hub, n); let was: Vec<Value> = lines_of(&log);
+        let (h2, a2, sd) = on(&format!("cut-{n}"), &log).await;
+        if closes(&was, &id) == 0 {
+            open += 1; assert!(a2.world().await.asks.contains_key(&id), "line {n}: the card is gone");
+            if runs(&was, T1) > 0 { ended(&h2, n, T1).await; } // a torn batch: the turn it began is carried on
+            let at = len(&h2).await; a2.answer(&id, "USB-C").await.unwrap(); let ev = ended(&h2, at, T1).await;
+            assert_eq!((closes(&ev, &id), runs(&ev, T1)), (1, 1), "line {n}"); assert!(given(&sd, "USB-C") > 0, "line {n}");
+        } else {
+            assert!(!a2.world().await.asks.contains_key(&id), "line {n}: a second card");
+            if !was.iter().any(|e| turn_is(e, "completed")) { carried += 1; let ev = ended(&h2, n, T1).await; assert_eq!(runs(&ev, T1), 1, "line {n}"); assert!(given(&sd, &format!("(request {id})")) >= 1, "line {n}: the answer is lost"); }
+        }
+        a2.shutdown();
+    }
+    assert!(open > 0 && carried > 0, "{open} {carried}");
+}
+
+/// Killed between the card and the agent's receipt: the turn is carried on, is told of the card, and a second ask of the same closes the first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_card_whose_receipt_never_came_wakes_nobody_twice() {
+    let (hub, ag, _sd) = on("rcpt-a", "").await;
+    hub.commit(&json!({"$":"TurnChanged","thread":T1,"state":"running","at":now_s()})).await.unwrap();
+    let old = card(&ag, T1, "Which port?").await; let log = text(&hub, usize::MAX); ag.shutdown();
+    let (hub, ag, sd) = on("rcpt-b", &log).await; let n = log.lines().count();
+    ended(&hub, n, T1).await; assert_eq!(given(&sd, &format!("(request {old}) is still open")), 1);
+    let new = card(&ag, T1, "Which port?").await; let other = card(&ag, T1, "Which fuse?").await;
+    let open: std::collections::BTreeSet<String> = ag.world().await.asks.keys().cloned().collect(); assert_eq!(open, [new.clone(), other.clone()].into());
+    assert_eq!(hub.model().await.threads[T1].pending, 2);
+    let from = len(&hub).await; ag.answer(&old, "Micro").await.unwrap(); assert_eq!(len(&hub).await, from, "the older card wakes nobody");
+    ag.answer(&new, "USB-C").await.unwrap(); let ev = ended(&hub, from, T1).await; assert_eq!(runs(&ev, T1), 1);
+    ag.shutdown();
+}
+
+/// What a restart still closes: a card from before `wake`, one an agent waits in, and one of a thread that is archived or gone. Stop closes a kept one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_keeps_no_card_that_nothing_would_hear() {
+    let (hub, ag, _sd) = on("not-a", "").await; let kept = card(&ag, T1, "Which port?").await; card(&ag, T2, "Which port?").await;
+    let log = text(&hub, usize::MAX); ag.shutdown();
+    let old = json!({"$":"AskOpened","id":"q-old","thread":T1,"kind":"input","tool":"ask_user","detail":"Old?","options":"","at":5});
+    let arch = json!({"$":"ThreadArchived","id":T2,"archived":true,"at":6});
+    let (hub, ag, _sd) = on("not-b", &format!("{log}{old}\n{arch}\n")).await;
+    let open: Vec<String> = ag.world().await.asks.keys().cloned().collect(); assert_eq!(open, [kept.clone()]); assert_eq!(hub.model().await.threads[T1].pending, 1);
+    let from = len(&hub).await; ag.interrupt(T1).await.unwrap(); ag.answer(&kept, "USB-C").await.unwrap();
+    let ev = log_from(&hub, from).await; assert_eq!((closes(&ev, &kept), runs(&ev, T1)), (1, 0)); ag.shutdown();
+}
+
+/// A restart loses what an agent at rest waits for: it is told once, of all of it, whatever restarts follow. Not a running turn, nor a card the hub asked by itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_whose_requests_a_restart_lost_is_told_once() {
+    let done = |t: &str| json!({"$":"TurnChanged","thread":t,"state":"completed","at":1700000020});
+    let ask = |id: &str, t: &str, kind: &str, tool: &str| json!({"$":"AskOpened","id":id,"thread":t,"kind":kind,"tool":tool,"detail":format!("detail {id}\nmore"),"options":"","at":1700000021});
+    let work = dir("lost-work"); let base = two(&work);
+    let log: String = base + &[done(T1), done(T2), ask("q1", T1, "approval", "project_create"), ask("q2", T1, "input", "ask_user"), ask("q3", T2, "input", "checks_ok"), ask("q4", T2, "plan", "ExitPlanMode")].iter().map(|e| format!("{e}\n")).collect::<String>();
+    let from = log.lines().count();
+    let (hub, ag, sd) = on("lost-a", &log).await; let ev = ended(&hub, from, T1).await; tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!((runs(&ev, T1), runs(&log_from(&hub, from).await, T2)), (1, 0)); assert!(ag.world().await.asks.is_empty());
+    assert_eq!((given(&sd, "nothing was done"), given(&sd, "- project_create: detail q1"), given(&sd, "- ask_user: detail q2")), (1, 1, 1));
+    // killed after the note was saved and before its turn began, or in that turn before the agent read it: the next start tells it; after the turn: nobody is told again
+    let all = log_from(&hub, 0).await; let end = all.len(); ag.shutdown();
+    let saved = all.iter().position(|e| is(e, "SettingSet") && e["key"] == format!("ride.{T1}") && e["value"].as_str().unwrap().contains("nothing was done")).unwrap() + 1;
+    let begun = saved + all[saved..].iter().position(|e| is(e, "SettingSet") && e["key"] == format!("ride.{T1}") && e["value"] == "").unwrap() + 1;
+    let begun = begun.max(saved + all[saved..].iter().position(|e| is(e, "TurnChanged") && e["thread"] == T1 && e["state"] == "running").unwrap() + 1);
+    assert!(!all[..begun].iter().skip(saved).any(|e| is(e, "TurnChanged") && e["state"] == "completed")); assert!(all.iter().rfind(|e| is(e, "SettingSet") && e["key"] == format!("ask.last.{T1}")).unwrap()["value"] == "", "the turn that read it is over");
+    for (n, times) in [(saved, 1), (begun, 1), (end, 0)] {
+        let (h2, a2, s2) = on(&format!("lost-{n}"), &text(&hub, n)).await;
+        if times == 1 { ended(&h2, n, T1).await; } tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!((runs(&log_from(&h2, n).await, T1), given(&s2, "nothing was done")), (times, times), "line {n}"); a2.shutdown();
+    }
+    // told not to go on after a restart: the note waits for the person's next message
+    let off = json!({"$":"SettingSet","key":"restart.continue","value":"off","at":1700000022});
+    let (h3, a3, s3) = on("lost-off", &format!("{log}{off}\n")).await; tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(given(&s3, "nothing was done"), 0); let n = len(&h3).await;
+    rpc(&h3, "turn.start", json!({"thread":T1,"text":"go on"})).await; ended(&h3, n, T1).await; assert_eq!(given(&s3, "nothing was done"), 1); a3.shutdown();
 }

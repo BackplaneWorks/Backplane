@@ -4,6 +4,7 @@
 //! (`bp_safe`) and the capped diff behave exactly as there. Every command runs with Proc.git.env: no fsmonitor, no hooks,
 //! no pager. stdout and stderr come back together, as P.Proc.run gives them. Answers are text: the result, or "error: <git's output>".
 use std::path::Path;
+use super::{idxmemo, reach::{self, Silent}};
 
 pub const SAFE: &str = include_str!("scripts/safe.sh");
 // (scripts/index_seed.sh stays in the tree for test/files/extract_scripts.py's equality check and files/snapshot.rs's own use;
@@ -21,8 +22,40 @@ pub const GIT_ENV: [(&str, &str); 12] = [("GIT_CONFIG_COUNT", "5"), ("GIT_CONFIG
 
 pub struct Ran { pub code: i32, pub out: String }
 
+/// Every program `spawn_in` started, (folder, program, arguments, the folder's real path): what a test counts, by its own folder, however that is
+/// written or reached: git names a test's `C:\a` as `C:/a` and macOS's `/var/x` as `/private/var/x`, and the hub then starts it there.
+#[cfg(test)] pub static STARTED: std::sync::Mutex<Vec<(String, String, Vec<String>, Option<std::path::PathBuf>)>> = std::sync::Mutex::new(Vec::new());
+#[cfg(test)] pub fn started(cwd: &str) -> Vec<Vec<String>> {
+    let real = std::fs::canonicalize(cwd).ok();
+    STARTED.lock().unwrap().iter().filter(|(d, c, _, r)| c == "git" && (super::threadpath::path_eq(d, cwd) || real.is_some() && *r == real)).map(|x| x.2.clone()).collect()
+}
+/// git for `args`: the real program instead of macOS's or Git for Windows' wrapper around it (bp_plat::realgit) for the commands below, which are
+/// nearly all the hub starts. They run no hook and no fsmonitor here (GIT_ENV), none signs (each commit-tree says --no-gpg-sign), and what one may still start (a person's own filter, a partial
+/// clone's fetch) sees the wrapper's environment. Any other command, and one given variables that are not git's own, starts `git` as before;
+/// so does everything on Linux.
+fn git_cmd(args: &[&str], env: &[(&str, &str)]) -> tokio::process::Command {
+    #[cfg(any(target_os = "macos", windows))]
+    if past_the_wrapper(args, env) { if let Some(g) = bp_plat::realgit::find() {
+        let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, &g.program); c.envs(g.env.iter().map(|(k, v)| (k, v))); return c
+    } }
+    let _ = (args, env);
+    crate::proc::tokio_cmd(crate::proc::Kind::Local, "git")
+}
+/// Where a git works: started in the root and sent to `cwd` with -C, as `cd` before it. A program started *in* a folder holds the thread that starts it until
+/// the folder answers, and with it a lock of this whole process (std's, on the environment; Windows' own on starting programs): on a drive that is
+/// gone every other thread then waits too. A folder that is not absolute, or Windows' `\\?\` form, which git does not take, stays the start's own.
+pub(super) fn git_in(c: &mut tokio::process::Command, cwd: &str) {
+    if super::threadpath::absolute(cwd) && !cwd.starts_with(r"\\?\") { c.arg("-C").arg(cwd).current_dir("/"); } else { c.current_dir(cwd); }
+}
+#[cfg(any(target_os = "macos", windows, test))]
+fn past_the_wrapper(args: &[&str], env: &[(&str, &str)]) -> bool {
+    env.iter().all(|(k, _)| k.starts_with("GIT_")) && subcommand(args).is_some_and(|i| matches!(args[i], "rev-parse" | "for-each-ref" | "ls-files" | "ls-tree" | "cat-file" | "status"
+        | "diff" | "diff-tree" | "log" | "rev-list" | "merge-base" | "show-ref" | "config" | "write-tree" | "add" | "commit-tree" | "update-ref"))
+}
+
 /// P.Proc.run: `cmd args` in `cwd`, stdin closed (or fed `stdin`), stdout then stderr, code 127 when it cannot start.
 async fn spawn(cmd: &str, args: &[&str], cwd: &str, env: &[(&str, &str)], kill: bool, write: bool) -> Ran { spawn_in(cmd, args, cwd, env, kill, write, None).await }
+tokio::task_local! { /** the commands this task starts get the lowest priority */ static LOW: (); }
 async fn spawn_in(cmd: &str, args: &[&str], cwd: &str, env: &[(&str, &str)], kill: bool, write: bool, stdin: Option<&[u8]>) -> Ran {
     // default-deny on a copy (BACKPLANE_COPY=1): only a call that says it is a read (`read`, `proc_ro`, `run_ro`, `sh_ro`) runs; `proc`, `run`, `run_idx`, `sh` are writes or unknown
     if let Some(why) = write_refused(crate::copy::on(), write, cmd) { return Ran { code: 126, out: why } }
@@ -30,10 +63,16 @@ async fn spawn_in(cmd: &str, args: &[&str], cwd: &str, env: &[(&str, &str)], kil
     if cwd.is_empty() { return Ran { code: 2, out: "No working folder: refusing to use the hub working directory".into() } }
     // a copy of a log runs no network command (copy.rs: curl, gh, ssh, git push/fetch..., also through sh -c)
     if crate::copy::refused(cmd, args) { return Ran { code: 126, out: crate::copy::refusal(cmd) } }
-    let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, cmd);
-    c.args(args).current_dir(cwd).envs(GIT_ENV.iter().copied()).envs(env.iter().copied()).kill_on_drop(kill);
+    #[cfg(test)] STARTED.lock().unwrap().push((cwd.to_string(), cmd.to_string(), args.iter().map(|a| a.to_string()).collect(), std::fs::canonicalize(cwd).ok()));
+    let mut c = if cmd == "git" { git_cmd(args, env) } else { crate::proc::tokio_cmd(crate::proc::Kind::Local, cmd) };
+    if cmd == "git" { git_in(&mut c, cwd) } else { c.current_dir(cwd); }
+    c.args(args).envs(GIT_ENV.iter().copied()).envs(env.iter().copied()).kill_on_drop(kill);
     // a listed read on a copy must not refresh the real repository's index or take its lock while a live agent works there (git status would)
     if crate::copy::on() { c.env("GIT_OPTIONAL_LOCKS", "0"); }
+    if LOW.try_with(|_| ()).is_ok() {
+        #[cfg(unix)] unsafe { c.pre_exec(|| { libc::setpriority(libc::PRIO_PROCESS as _, 0, 19); Ok(()) }); }
+        #[cfg(windows)] { const BELOW_NORMAL: u32 = 0x0000_4000; c.creation_flags(crate::plat::proc::NO_WINDOW | BELOW_NORMAL); }
+    }
     // the exit through proc::output (proc::wait): tokio's own output() waits for SIGCHLD once the pipes close, and a macOS hub that misses it waits for ever (#1108, #1110).
     // When `kill` is set (bounded reads), isolate in a process group / Windows Job Object so dropping the future kills descendants too.
     let res = if kill { crate::proc::output_in_group(&mut c, stdin).await } else { crate::proc::output_in(&mut c, stdin).await };
@@ -277,31 +316,107 @@ tokio::task_local! { static SAFE_HELD: (String, Vec<(String, String)>); }
 pub async fn with_safe<F: std::future::Future>(cwd: &str, f: F) -> F::Output { let e = safe_env(cwd).await; SAFE_HELD.scope((cwd.to_string(), e), f).await }
 /// `with_safe` using a pre-computed safe environment (e.g. from a combined `git config` query).
 pub async fn with_safe_env<F: std::future::Future>(cwd: &str, env: Vec<(String, String)>, f: F) -> F::Output { SAFE_HELD.scope((cwd.to_string(), env), f).await }
+
+/// Files a new worktree writes at once (git's `checkout.workers`; git's own default is one). Past four little more is gained, for more CPU.
+const CHECKOUT_WORKERS: u32 = 4;
+/// How many such workers the whole hub may have running, by cores and system. Under four cores none: git's documentation says one worker is
+/// often faster there. macOS one checkout's worth: its file system gets slower, not faster, when many processes make files (eight new worktrees at
+/// once with a worker per core: 14.8 s, with git's default 1.7 s). Elsewhere one a core.
+fn checkout_budget(cores: usize, macos: bool) -> usize { let w = CHECKOUT_WORKERS as usize; if cores < w { 0 } else if macos { w } else { cores } }
+/// The workers one `git worktree add` may use, given back when dropped. None (git's default, one) when the person set `checkout.workers`
+/// themselves, the disk under `dir` spins (many writers make it seek) or the hub's other checkouts have them all.
+pub(crate) struct Workers { _held: tokio::sync::SemaphorePermit<'static>, pub arg: String }
+pub(crate) fn checkout_workers(dir: &str, set_by_person: bool) -> Option<Workers> {
+    static FREE: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
+    let free = FREE.get_or_init(|| tokio::sync::Semaphore::new(checkout_budget(std::thread::available_parallelism().map_or(1, |n| n.get()), cfg!(target_os = "macos"))));
+    if set_by_person || spins(dir) { None } else { workers_from(free) }
+}
+fn workers_from(free: &'static tokio::sync::Semaphore) -> Option<Workers> {
+    Some(Workers { _held: free.try_acquire_many(CHECKOUT_WORKERS).ok()?, arg: format!("checkout.workers={CHECKOUT_WORKERS}") })
+}
+/// Linux says so of a disk or a partition of it; a network drive, and every other system, reads as not spinning.
+#[cfg(target_os = "linux")]
+fn spins(dir: &str) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(m) = std::fs::metadata(dir) else { return false };
+    let dev = format!("/sys/dev/block/{}:{}", libc::major(m.dev()), libc::minor(m.dev()));
+    ["queue", "../queue"].iter().find_map(|q| std::fs::read_to_string(format!("{dev}/{q}/rotational")).ok()).is_some_and(|r| r.trim() == "1")
+}
+#[cfg(not(target_os = "linux"))]
+fn spins(_: &str) -> bool { false }
+/// `git worktree add <args>` in `top` with several checkout workers for this one command (`-c`, nothing is written to a config). Whether the person
+/// set `checkout.workers` is read by the same `git config` that reads the filters to blank, so it costs no git start of its own.
+pub async fn worktree_add(top: &str, args: &[&str]) -> Ran {
+    let r = proc_ro("git", &["config", "--show-scope", "--name-only", "--get-regexp", "^(filter[.].*[.](clean|smudge|process)|checkout[.]workers)$"], top, &[]).await;
+    let (workers, filters): (Vec<&str>, Vec<&str>) = (if r.code == 0 { r.out.as_str() } else { "" }).lines().partition(|l| l.ends_with("\tcheckout.workers"));
+    let w = checkout_workers(top, !workers.is_empty());
+    let mut a = vec![]; if let Some(w) = &w { a.extend(["-c", w.arg.as_str()]) }
+    a.extend(["worktree", "add"]); let flags = &a;
+    with_safe_env(top, safe_env_of(&filters.join("\n")), add_again(top, args, |args| async move { let a: Vec<&str> = flags.iter().copied().chain(args.iter().map(String::as_str)).collect(); run(top, &a).await })).await
+}
+/// Who is making or pruning worktrees in a repository (by its common folder, so its linked worktrees count as one with it): adds share it, a
+/// prune has it alone. A prune that meets a half-made entry removes it, and git may then say the new worktree is there when it is none.
+async fn worktrees_of(top: &str) -> std::sync::Arc<tokio::sync::RwLock<()>> {
+    static M: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::RwLock<()>>>>> = std::sync::OnceLock::new();
+    let common = dirs_of(top).await.ok().flatten().map_or_else(|| top.to_string(), |d| d.common);
+    let key = crate::files::kicad::canonical::same_file(&common);
+    M.get_or_init(Default::default).lock().unwrap().entry(key).or_default().clone()
+}
+/// `git worktree prune` in `top` while the hub makes no worktree there. Asked for again and again, never queued: a waiting writer would hold up
+/// every thread that starts. After 10 s it goes ahead.
+pub async fn worktree_prune(top: &str) -> Ran {
+    let l = worktrees_of(top).await; let t = std::time::Instant::now();
+    let alone = loop { match l.try_write() { Ok(g) => break Some(g), Err(_) if t.elapsed().as_secs() >= 10 => break None, Err(_) => tokio::time::sleep(std::time::Duration::from_millis(20)).await } };
+    let r = run(top, &["worktree", "prune"]).await; drop(alone); r
+}
+/// git lists the worktrees before it adds one, and ends when it meets one that another git is making at that moment ("failed to read
+/// .git/worktrees/x/commondir"; the words are the person's language, the path is not). Nothing of its own is made by then but the branch.
+fn met_half_made(r: &Ran) -> bool { r.code != 0 && r.out.contains("worktrees/") && r.out.contains("/commondir") }
+/// `add` run with the arguments of a `git worktree add`, again for a moment while it meets a half-made worktree: the person or an agent may run
+/// git here too, so no lock of the hub's is enough. A branch asked for with `-b` is there by then and this call made it: git refuses a name that
+/// is taken before it lists the worktrees, with another error. So the next try checks that branch out instead of making it.
+pub(crate) async fn add_again<F: std::future::Future<Output = Ran>>(top: &str, args: &[&str], add: impl Fn(Vec<String>) -> F) -> Ran {
+    let l = worktrees_of(top).await; let _making = l.read().await;
+    let mut args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    let mut wait = 20;
+    loop {
+        let r = add(args.clone()).await;
+        if !met_half_made(&r) || wait > 640 { return r }
+        tokio::time::sleep(std::time::Duration::from_millis(wait)).await; wait *= 2;
+        if let Some(i) = args.iter().position(|a| a == "-b").filter(|i| args.len() > i + 2) {
+            if run_ro(top, &["rev-parse", "--verify", "-q", &format!("refs/heads/{}", args[i + 1])]).await.code == 0 {
+                let mut there: Vec<String> = args[..i].iter().filter(|a| *a != "--no-track").cloned().collect(); there.extend([args[i + 2].clone(), args[i + 1].clone()]); args = there;
+            }
+        }
+    }
+}
 /// Whether a `git` invocation can trigger repository clean/smudge/process filters.
 /// Pure plumbing/query subcommands (`rev-parse`, `for-each-ref`, `ls-files`, `log`, `write-tree`,
 /// `commit-tree`, `update-ref`, `symbolic-ref`, `merge-base`, `config`, etc.) never run worktree
 /// filters, so skipping the pre-flight `git config` spawn saves an entire process launch per call
 /// (critical on Windows, #2310).
 pub fn needs_safe_env(args: &[&str]) -> bool {
+    let Some(i) = subcommand(args) else { return true };
+    match args[i] {
+        "rev-parse" | "for-each-ref" | "symbolic-ref" | "update-ref" | "commit-tree"
+        | "write-tree" | "ls-files" | "log" | "merge-base" | "config" | "rev-list"
+        | "show-ref" | "--version" => false,
+        "cat-file" => args[i + 1..].iter().any(|x| *x == "--filters" || *x == "--textconv"),
+        _ => true,
+    }
+}
+/// Where git's own options end and its subcommand is.
+fn subcommand(args: &[&str]) -> Option<usize> {
     let mut i = 0;
     while i < args.len() {
-        let a = args[i];
-        match a {
-            "-c" | "-C" | "--git-dir" | "--work-tree" | "--namespace" | "--super-prefix" => { i += 2; continue }
-            _ if a.starts_with("--git-dir=") || a.starts_with("--work-tree=") || a.starts_with("--namespace=") => { i += 1; continue }
-            "--no-pager" | "-p" | "--paginate" | "--bare" | "--no-replace-objects" | "--literal-pathspecs" | "--glob-pathspecs" | "--noglob-pathspecs" | "--icase-pathspecs" | "--no-optional-locks" => { i += 1; continue }
-            _ => {
-                return match a {
-                    "rev-parse" | "for-each-ref" | "symbolic-ref" | "update-ref" | "commit-tree"
-                    | "write-tree" | "ls-files" | "log" | "merge-base" | "config" | "rev-list"
-                    | "show-ref" | "--version" => false,
-                    "cat-file" => args[i + 1..].iter().any(|x| *x == "--filters" || *x == "--textconv"),
-                    _ => true,
-                };
-            }
+        match args[i] {
+            "-c" | "-C" | "--git-dir" | "--work-tree" | "--namespace" | "--super-prefix" => i += 2,
+            a if a.starts_with("--git-dir=") || a.starts_with("--work-tree=") || a.starts_with("--namespace=") => i += 1,
+            "--no-pager" | "-p" | "--paginate" | "--bare" | "--no-replace-objects" | "--literal-pathspecs" | "--glob-pathspecs" | "--noglob-pathspecs" | "--icase-pathspecs" | "--no-optional-locks" => i += 1,
+            _ => return Some(i),
         }
     }
-    true
+    None
 }
 /// `f` with `cwd`'s safe environment read once if not already held for `cwd`.
 pub(crate) async fn with_safe_if_needed<F: std::future::Future>(cwd: &str, f: F) -> F::Output {
@@ -341,9 +456,9 @@ pub fn checkpoint_ref(thread: &str, n: u64) -> String { format!("refs/backplane/
 fn checkpoint_prev(thread: &str, n: u64) -> String { if n == 0 { "refs/backplane/none".into() } else { checkpoint_ref(thread, n - 1) } }
 
 /// Inside a git work tree: the folders `dirs_of` keeps (no git once known), else `git rev-parse --is-inside-work-tree`.
-pub async fn is_repo(cwd: &str) -> bool {
-    if dirs_kept(cwd).is_some() { return true }
-    let r = run_ro(cwd, &["rev-parse", "--is-inside-work-tree"]).await; r.code == 0 && r.out.trim() == "true"
+pub async fn is_repo(cwd: &str) -> Result<bool, Silent> {
+    if super::threadpath::absolute(cwd) { if !reach::ask(cwd).await? { return Ok(false) } if kept(cwd).await.is_some() { return Ok(true) } }
+    let r = run_ro(cwd, &["rev-parse", "--is-inside-work-tree"]).await; Ok(r.code == 0 && r.out.trim() == "true")
 }
 /// Git.status: `git status --porcelain=v1 --branch -uall` text, or "error: ...".
 pub async fn status(cwd: &str) -> String { flat(seq(run_ro(cwd, &["-c", "core.quotepath=false", "status", "--porcelain=v1", "--branch", "-uall"]).await, true)) }
@@ -358,8 +473,8 @@ pub(crate) async fn run_stdout_bytes_ro(cwd: &str, args: &[&str]) -> Result<Vec<
 async fn stdout_bytes(cwd: &str, args: &[&str]) -> Result<Vec<u8>, String> {
     if cwd.is_empty() { return Err("No working folder: refusing to use the hub working directory".into()) }
     if crate::copy::refused("git", args) { return Err(crate::copy::refusal("git")) }
-    let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, "git");
-    c.args(args).current_dir(cwd).envs(GIT_ENV.iter().copied());
+    let mut c = git_cmd(args, &[]);
+    git_in(&mut c, cwd); c.args(args).envs(GIT_ENV.iter().copied());
     if crate::copy::on() { c.env("GIT_OPTIONAL_LOCKS", "0"); }
     match crate::proc::output(&mut c).await {
         Ok(o) if o.status.success() => Ok(o.stdout),
@@ -410,15 +525,124 @@ pub async fn snapshot(cwd: &str, thread: &str) -> Result<String, String> {
     if let Some(why) = write_refused(crate::copy::on(), true, "git") { return Err(why) }
     with_safe_if_needed(cwd, async {
         let gd = own_git_dir(cwd).await?;
-        let idx = format!("{gd}/backplane-{}.index", b64url(thread));
-        seed_in(cwd, &gd, &idx).await?;
-        seq(run_idx(cwd, &idx, &["add", "-A"]).await, false)?;
-        seq(run_idx(cwd, &idx, &["write-tree"]).await, false)
+        let own = own_index(&gd, thread).await;
+        if !idxmemo::on() || own.beside.is_some() { return plain_tree(cwd, &gd, &own.idx).await }
+        let turn = idxmemo::began(&gd);
+        if let Some((tree, taken)) = remembered_tree(cwd, &gd, &own.idx, idxmemo::CLOCK).await {
+            if taken > 0 && idxmemo::due(&gd) { tokio::spawn(look_later(cwd.to_string(), gd.clone(), own.idx.clone(), tree.clone(), turn)); }
+            return Ok(tree)
+        }
+        idxmemo::forget(&gd);
+        plain_tree(cwd, &gd, &own.idx).await
     }).await
+}
+/// How long after a snapshot its check starts: the checkpoint is written and a message sent at once has been taken by then.
+const LOOK_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
+/// The tree a remembered snapshot gave, made the plain way too (`idxmemo::due`: the first few of a checkout, then one now and then). At the lowest
+/// priority, one at a time, and given up once the next snapshot of the checkout has begun. A wrong one switches the memory off until the hub restarts.
+async fn look_later(cwd: String, gd: String, idx: String, tree: String, turn: u64) {
+    static ONE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    tokio::time::sleep(LOOK_AFTER).await;
+    let Ok(_one) = ONE.try_acquire() else { return }; let still = || idxmemo::on() && idxmemo::turn(&gd) == turn;
+    let same = LOW.scope((), async { let mut same = None; let _ = with_safe_if_needed(&cwd, async { same = same_tree(&cwd, &gd, &idx, &tree, idxmemo::CLOCK, &still).await; Ok::<String, String>(String::new()) }).await; same }).await;
+    looked(&gd, same);
+}
+fn looked(gd: &str, same: Option<bool>) {
+    match same { None => {} Some(true) => idxmemo::checked(gd), Some(false) => { idxmemo::distrust(gd); eprintln!("checkpoint: the remembered index gave another tree than a plain git add; it is not used again until the hub restarts") } }
+}
+/// Whether `tree`, a remembered snapshot's, is what the plain way gives. Another tree is no proof, a file may have changed since: the plain way, the
+/// remembered one and the plain one again are made now, and only two like plain ones around another remembered one are. None: not known.
+async fn same_tree(cwd: &str, gd: &str, idx: &str, tree: &str, clock: idxmemo::Clock, still: &(dyn Fn() -> bool + Sync)) -> Option<bool> {
+    let own = beside(idx); let i = &own.0;
+    if !still() { return None } let plain = plain_tree(cwd, gd, i).await.ok()?; if plain == tree { return Some(true) }
+    if !still() { return None } let (_, _, taken) = seed_known(cwd, gd, i, clock).await?; if taken == 0 { return None }
+    seq(run_idx(cwd, i, &["add", "-A"]).await, false).ok()?; let known = tree_id(run_idx(cwd, i, &["write-tree"]).await).ok()?;
+    if !still() { return None } let again = plain_tree(cwd, gd, i).await.ok()?;
+    (plain == again).then_some(known == plain)
+}
+/// A lock on a thread's private index this old belongs to nobody: git holds it for one `add`.
+const LOCK_LEFT: std::time::Duration = std::time::Duration::from_secs(600);
+/// The private index one snapshot or revert of a thread writes: `idx` is the thread's own, or one beside it while its lock is held. One job
+/// of this hub at a time has it (a turn's end, the Diff page and a revert use the same). The snapshot before a turn has its own (snapshot.rs).
+pub(super) struct OwnIndex { pub idx: String, pub beside: Option<Beside>, _one: tokio::sync::OwnedMutexGuard<()> }
+/// An index for one job, gone with it.
+pub(super) struct Beside(String);
+impl Drop for Beside { fn drop(&mut self) { for f in [self.0.clone(), format!("{}.lock", self.0)] { let _ = std::fs::remove_file(f); } } }
+fn beside(idx: &str) -> Beside {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    Beside(format!("{idx}.{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)))
+}
+/// `OwnIndex` of `thread`. A hub killed in the middle of an `add` leaves the index's lock, and every later `add` of the thread failed on it, for
+/// good and without a word: a lock older than `LOCK_LEFT` goes, a younger one (the killed hub's git may still be at work) is stepped round.
+async fn own_index(gd: &str, thread: &str) -> OwnIndex { free_index(format!("{gd}/backplane-{}.index", b64url(thread))).await }
+/// The private indexes in use or waited for, by path.
+static BUSY: std::sync::Mutex<Option<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>> = std::sync::Mutex::new(None);
+fn index_turn(idx: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    let mut g = BUSY.lock().unwrap_or_else(|e| e.into_inner()); let g = g.get_or_insert_with(Default::default); g.retain(|_, m| std::sync::Arc::strong_count(m) > 1); g.entry(idx.to_string()).or_default().clone()
+}
+/// Whether a snapshot of any checkout is being made.
+pub(super) fn snapshot_running() -> bool { BUSY.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|g| g.values().any(|m| std::sync::Arc::strong_count(m) > 1)) }
+/// `idx` held as a snapshot holds it (one that begins meanwhile waits), None while one has it.
+pub(super) fn hold_index(idx: &str) -> Option<tokio::sync::OwnedMutexGuard<()>> { index_turn(idx).try_lock_owned().ok() }
+pub(super) async fn free_index(idx: String) -> OwnIndex {
+    let lock = format!("{idx}.lock");
+    let one = index_turn(&idx).lock_owned().await;
+    if std::fs::metadata(&lock).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|a| a > LOCK_LEFT)) { let _ = std::fs::remove_file(&lock); drop_beside(&idx); }
+    if !Path::new(&lock).exists() { return OwnIndex { idx, beside: None, _one: one } }
+    let b = beside(&idx); OwnIndex { idx: b.0.clone(), beside: Some(b), _one: one }
+}
+/// The indexes made beside a thread's own (`<idx>.<pid>-<n>`, their locks and seeds, and its own seed) that a killed hub left.
+fn drop_beside(idx: &str) {
+    let p = Path::new(idx); let (Some(dir), Some(name)) = (p.parent(), p.file_name().map(|n| format!("{}.", n.to_string_lossy()))) else { return };
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let n = e.file_name(); let Some(rest) = n.to_str().and_then(|n| n.strip_prefix(&name)) else { continue };
+        let ours = rest == "seed" || rest.strip_suffix(".lock").or(rest.strip_suffix(".seed")).unwrap_or(rest).split_once('-').is_some_and(|(a, b)| [a, b].iter().all(|x| !x.is_empty() && x.bytes().all(|c| c.is_ascii_digit())));
+        if ours { let _ = std::fs::remove_file(e.path()); }
+    }
+}
+/// The work tree as a tree id from a fresh copy of the real index.
+async fn plain_tree(cwd: &str, gd: &str, idx: &str) -> Result<String, String> {
+    seed_in(cwd, gd, idx).await?;
+    seq(run_idx(cwd, idx, &["add", "-A"]).await, false)?;
+    tree_id(run_idx(cwd, idx, &["write-tree"]).await)
+}
+/// `write-tree`'s answer: the id alone. Now and then git warns below it (a `.gitattributes` that is a link), and that is no part of the tree.
+fn tree_id(r: Ran) -> Result<String, String> { seq(r, false).map(|s| id_line(&s)) }
+/// The id in what `write-tree` answered: its first line.
+pub(super) fn id_line(out: &str) -> String { out.trim().lines().next().unwrap_or("").to_string() }
+/// `plain_tree`, with what the last one hashed (files/idxmemo.rs), and how many entries that was. None: not for this repository, or git refused; the caller then goes the plain way.
+async fn remembered_tree(cwd: &str, gd: &str, idx: &str, clock: idxmemo::Clock) -> Option<(String, usize)> {
+    if split_index_in(gd) { return None }
+    if !idxmemo::wants(gd) { // nothing worth it last time: as before, then look whether that has changed
+        let tree = plain_tree(cwd, gd, idx).await.ok()?;
+        let (g, i) = (gd.to_string(), idx.to_string()); let _ = tokio::task::spawn_blocking(move || idxmemo::look_again(&g, &i)).await;
+        return Some((tree, 0))
+    }
+    let (place, seeded, taken) = seed_known(cwd, gd, idx, clock).await?;
+    if run_idx(cwd, idx, &["add", "-A"]).await.code != 0 { return None }
+    let tree = tree_id(run_idx(cwd, idx, &["write-tree"]).await).ok()?;
+    let i = idx.to_string(); let _ = tokio::task::spawn_blocking(move || idxmemo::learn(&place, &i, seeded, clock)).await;
+    Some((tree, taken))
+}
+/// `idx` made from the real index and the remembered entries that hold, and how many those are.
+async fn seed_known(cwd: &str, gd: &str, idx: &str, clock: idxmemo::Clock) -> Option<(idxmemo::Place, idxmemo::Seeded, usize)> {
+    let d = dirs_of(cwd).await.ok()?.filter(|d| d.object_format == "sha1")?;
+    let place = idxmemo::Place { top: d.top.clone(), gd: gd.to_string(), common: d.common };
+    let config = proc_ro("git", &["config", "--list", "-z"], cwd, &[]).await; if config.code != 0 { return None }
+    let (p, c) = (place.clone(), config.out.clone());
+    let mut plan: idxmemo::Plan = tokio::task::spawn_blocking(move || idxmemo::plan(&p, &c, clock)).await.ok()??;
+    let ask = std::mem::take(&mut plan.ask); let taken = plan.taken();
+    let ignored = if ask.is_empty() { None } else {
+        let r = spawn_in("git", &["check-ignore", "--no-index", "-z", "--stdin"], &d.top, &[], false, false, Some(&nul_list(&ask))).await;
+        matches!(r.code, 0 | 1).then(|| r.out.split('\0').map(str::to_string).collect::<std::collections::HashSet<String>>())
+    };
+    let (p, i, c) = (place.clone(), idx.to_string(), config.out);
+    let seeded = tokio::task::spawn_blocking(move || idxmemo::write(&p, &i, plan, ignored.as_ref(), c, clock)).await.ok()??;
+    Some((place, seeded, taken))
 }
 /// This checkout's own git dir (`dirs_of`, no git once known), else `git rev-parse --absolute-git-dir`.
 async fn own_git_dir(cwd: &str) -> Result<String, String> {
-    if let Some(d) = dirs_of(cwd).await { return Ok(d.git_dir) }
+    if let Some(d) = dirs_of(cwd).await? { return Ok(d.git_dir) }
     seq(run(cwd, &["rev-parse", "--absolute-git-dir"]).await, false)
 }
 /// `src` (a real index) copied to `idx` with its own modification time: git takes an entry whose file changed in the second the index was
@@ -477,20 +701,20 @@ pub(crate) async fn seed_in(cwd: &str, gd: &str, idx: &str) -> Result<(), String
     if !Path::new(&src).is_file() { let _ = std::fs::remove_file(idx); return Ok(()) }
     // #2310: the real index copied as it is (skip-worktree bits and its stat cache with it: `add -A` then hashes only what changed),
     // as files/snapshot.rs seeds its own; it was ls-files, read-tree and update-index, three git starts each snapshot
-    if !split_index_in(gd) && dirs_of(cwd).await.is_some_and(|d| d.object_format == "sha1") && copy_index(&src, idx) { return Ok(()) }
+    if !split_index_in(gd) && dirs_of(cwd).await.ok().flatten().is_some_and(|d| d.object_format == "sha1") && copy_index(&src, idx) { return Ok(()) }
     let raw = run_stdout_bytes(cwd, &["ls-files", "-t", "--full-name", "--stage", "-z", "--", ":/"]).await?;
     let (listing, skip) = parse_ls_files_tagged_stage(&raw);
     seq(run_idx(cwd, idx, &["read-tree", "--empty"]).await, false)?;
     if !listing.is_empty() {
         seq(run_idx_in(cwd, idx, &["-c", "core.ignorestat=false", "update-index", "-z", "--index-info"], &listing).await, false)?;
     }
-    for chunk in skip.chunks(200) {
-        let mut a = vec!["update-index", "--skip-worktree", "--"];
-        a.extend(chunk.iter().map(String::as_str));
-        seq(run_idx(cwd, idx, &a).await, false)?;
-    }
+    if !skip.is_empty() { seq(run_idx_in(cwd, idx, &SKIP_WORKTREE, &nul_list(&skip)).await, false)?; }
     Ok(())
 }
+/// Marks the paths on its input (`nul_list`) skip-worktree: one git and one index write however many there are (it was one per 200 paths), and
+/// all of them or, on an error, none.
+pub(crate) const SKIP_WORKTREE: [&str; 4] = ["update-index", "--skip-worktree", "-z", "--stdin"];
+pub(crate) fn nul_list<S: AsRef<str>>(paths: &[S]) -> Vec<u8> { paths.iter().flat_map(|p| p.as_ref().bytes().chain([0])).collect() }
 /// The skip-worktree paths in `git ls-files -t -z` output (its "S " entries), relative to where it ran.
 pub fn skip_worktree(out: &str) -> Vec<String> { out.split('\0').filter_map(|e| e.strip_prefix("S ")).filter(|p| !p.is_empty()).map(str::to_string).collect() }
 /// Git.checkpoint.capture: the work tree as turn n of a thread (no commit lands on any branch); answers the commit id.
@@ -504,7 +728,11 @@ async fn capture_on(cwd: &str, thread: &str, n: u64, prev: Option<String>) -> Re
     with_safe_if_needed(cwd, async {
         let tree = snapshot(cwd, thread).await?;
         let parents: Vec<String> = match prev { Some(p) if !p.is_empty() => vec!["-p".into(), p], _ => vec![] };
-        let msg = format!("backplane checkpoint {thread} turn {n}");
+        let mut msg = format!("backplane checkpoint {thread} turn {n}");
+        let safe = SAFE_HELD.try_with(|(_, e)| e.clone()).unwrap_or_default();
+        if !super::snapshot::blanked(&safe).is_empty() {
+            if let Some(d) = dirs_of(cwd).await? { msg = with_safe_env(&d.top, safe.clone(), super::snapshot::with_note(&d.top, &tree, &msg, &safe)).await }
+        }
         let mut a: Vec<&str> = vec!["commit-tree", "--no-gpg-sign", "-m", &msg, &tree];
         a.extend(parents.iter().map(String::as_str));
         let env = [("GIT_AUTHOR_NAME", "Backplane"), ("GIT_AUTHOR_EMAIL", "backplane@localhost"), ("GIT_COMMITTER_NAME", "Backplane"), ("GIT_COMMITTER_EMAIL", "backplane@localhost")];
@@ -543,8 +771,8 @@ async fn capped(cwd: &str, args: &[&str], env: &[(&str, &str)], safe: bool) -> R
     if crate::copy::refused("git", args) { return Ran { code: 126, out: crate::copy::refusal("git") } }
     let held = if safe { SAFE_HELD.try_with(|(c, e)| (c == cwd).then(|| e.clone())).ok().flatten() } else { Some(vec![]) };
     let extra = match held { Some(e) => e, None => safe_env(cwd).await };
-    let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, "git");
-    c.args(args).current_dir(cwd).envs(GIT_ENV.iter().copied()).envs(extra.iter().map(|(k, v)| (k.as_str(), v.as_str()))).envs(env.iter().copied()).kill_on_drop(false);
+    let mut c = git_cmd(args, env);
+    git_in(&mut c, cwd); c.args(args).envs(GIT_ENV.iter().copied()).envs(extra.iter().map(|(k, v)| (k.as_str(), v.as_str()))).envs(env.iter().copied()).kill_on_drop(false);
     if crate::copy::on() { c.env("GIT_OPTIONAL_LOCKS", "0"); }
     // git's stdout read a line at a time through the cap, as the script's pipe into awk did: a huge diff is never held whole
     use tokio::io::{AsyncBufReadExt, AsyncReadExt};
@@ -608,8 +836,8 @@ pub(crate) async fn run_ro_bytes(cwd: &str, args: &[&str], env: &[(&str, &str)])
     if crate::copy::refused("git", args) { return Err(crate::copy::refusal("git")) }
     let held = SAFE_HELD.try_with(|(c, e)| (c == cwd).then(|| e.clone())).ok().flatten();
     let safe = match held { Some(e) => e, None => safe_env(cwd).await };
-    let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, "git");
-    c.args(args).current_dir(cwd).envs(GIT_ENV.iter().copied()).envs(safe.iter().map(|(k, v)| (k.as_str(), v.as_str()))).envs(env.iter().copied()).kill_on_drop(true);
+    let mut c = git_cmd(args, env);
+    git_in(&mut c, cwd); c.args(args).envs(GIT_ENV.iter().copied()).envs(safe.iter().map(|(k, v)| (k.as_str(), v.as_str()))).envs(env.iter().copied()).kill_on_drop(true);
     if crate::copy::on() { c.env("GIT_OPTIONAL_LOCKS", "0"); }
     match crate::proc::output(&mut c).await {
         Ok(o) if o.status.success() => Ok(o.stdout),
@@ -637,17 +865,42 @@ pub async fn diff(cwd: &str, thread: &str, a: &str, b: &str) -> String {
     } else { checkpoint_diff(cwd, thread, an, b.parse().unwrap_or(0)).await }
 }
 /// Git.checkpoint.revert: the work tree exactly as checkpoint n had it; HEAD, the branch and the real index do not move. "" when done.
+/// Whole or not at all, by the same steps as `/restore` (snapshot.rs `put_back`), but only what differs is written. A file the checkout leaves out
+/// (skip-worktree) that differs is written or removed too, unless it was changed on disk: that is in no checkpoint, so nothing is done then.
 pub async fn checkpoint_revert(cwd: &str, thread: &str, n: u64) -> String {
-    let go = with_safe_if_needed(cwd, async {
-        let gd = seq(run(cwd, &["rev-parse", "--absolute-git-dir"]).await, false)?;
-        let idx = format!("{gd}/backplane-{}.index", b64url(thread));
-        let tree = seq(run(cwd, &["rev-parse", "--verify", &format!("{}^{{tree}}", checkpoint_ref(thread, n))]).await, false)?;
-        seed_in(cwd, &gd, &idx).await?;
-        seq(run_idx(cwd, &idx, &["add", "-A"]).await, false)?;
-        seq(run_idx(cwd, &idx, &["read-tree", "-u", "--reset", &tree]).await, false)?;
-        Ok::<String, String>(String::new())
+    let dirs = match dirs_of(cwd).await { Ok(Some(d)) => d, Ok(None) => return "error: not a git repository".into(), Err(s) => return format!("error: {s}") };
+    if let Err(e) = super::snapshot::put_cut_back(&dirs.top).await { return format!("error: {e}. No file was changed.") }
+    let _l = super::snapshot::repo_lock(&dirs.top).await; let safe = safe_env(cwd).await;
+    let go: std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + '_>> = Box::pin(async {
+        let (top, gd) = (dirs.top.as_str(), dirs.git_dir.as_str());
+        let to = seq(run(top, &["rev-parse", "--verify", &format!("{}^{{commit}}", checkpoint_ref(thread, n))]).await, false)?;
+        let own = own_index(gd, thread).await; let idx = &own.idx;
+        seed_in(top, gd, idx).await?;
+        seq(run_idx(top, idx, &["add", "-A"]).await, false)?;
+        let mut now = seq(run_idx(top, idx, &["write-tree"]).await, false)?;
+        let out = run_idx(top, idx, &["ls-files", "-t", "-z"]).await; let mut skip = skip_worktree(&seq(out, true)?);
+        if !skip.is_empty() {
+            let d = seq(run_ro(top, &["diff-tree", "-r", "--no-renames", "--raw", "-z", &now, &to]).await, true)?; let d: Vec<&str> = d.split('\0').collect();
+            let d: std::collections::HashMap<&str, &str> = d.chunks_exact(2).map(|c| (c[1], c[0])).collect(); skip.retain(|p| d.contains_key(p.as_str()));
+            if !skip.is_empty() {
+                seq(run_idx_in(top, idx, &["update-index", "--no-skip-worktree", "-z", "--stdin"], &nul_list(&skip)).await, false)?;
+                // a submodule may be at any commit, as for git itself
+                let m = seq(run_idx(top, idx, &["diff-files", "--name-only", "--ignore-submodules=all", "-z"]).await, true)?; let m: std::collections::HashSet<&str> = m.split('\0').collect();
+                let mut leave = vec![];
+                for p in &skip {
+                    let Ok(on) = std::fs::symlink_metadata(Path::new(top).join(p)) else { continue };
+                    // something else in the place of a submodule stays where the turn has nothing there, as with git itself
+                    let other = d[p.as_str()].starts_with(":160000") && !on.is_dir(); let under = format!("{p}/");
+                    if other && d[p.as_str()].split(' ').nth(1) == Some("000000") && !d.keys().any(|q| q.starts_with(&under)) { leave.push(p.clone()) }
+                    else if other || m.contains(p.as_str()) { return Err(format!("error: {p} was changed on disk, and git leaves it out of this checkout, so it is in no checkpoint. Move it out of the project, then revert again. No file was changed.")) }
+                }
+                if !leave.is_empty() { seq(run_idx_in(top, idx, &["update-index", "--force-remove", "-z", "--stdin"], &nul_list(&leave)).await, false)?; now = seq(run_idx(top, idx, &["write-tree"]).await, false)?; }
+            }
+        }
+        super::snapshot::put_back(super::snapshot::PutBack { top, gd, thread, idx, now: &now, to: &to, safe: &safe, skipped: &[], big: u64::MAX, changed_only: true, held_by: "They" }).await.map_err(|e| format!("error: {e}"))?;
+        Ok(String::new())
     });
-    flat(go.await)
+    flat(with_safe_env(&dirs.top, safe.clone(), go).await)
 }
 /// Git.step.capture: a step of the thread's KiCad files ("" when nothing changed); `reg` is the hub's history.trusted file.
 pub async fn step_capture(cwd: &str, thread: &str, reg: &str) -> String {
@@ -674,81 +927,96 @@ fn logical_top(cwd: &str, cdup: &str, real_top: &str) -> String {
     }
     real_top.to_string()
 }
-/// A repository's folders as git names them: the common git dir, the top as the caller opened it (`logical_top`) and this checkout's own git dir.
+/// A repository's folders as git names them: the common git dir, the top as the caller opened it (`logical_top`), the top as git says it and this
+/// checkout's own git dir.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Dirs { pub common: String, pub top: String, pub git_dir: String, /** `sha1` or `sha256` */ pub object_format: String }
-/// What `<top>/.git` was when its folders were read: a folder, or a worktree's `gitdir:` file (its length and time).
+pub struct Dirs { pub common: String, pub top: String, pub real_top: String, pub git_dir: String, /** `sha1` or `sha256` */ pub object_format: String }
+/// What `<top>/.git` was when its folders were read: a folder (its `config`: `core.worktree` there moves the top), or a worktree's `gitdir:`
+/// file; each with its length and time.
 #[derive(Clone, Copy, PartialEq)]
-enum DotGit { Dir, File(u64, Option<std::time::SystemTime>) }
+enum DotGit { Dir(Option<(u64, Option<std::time::SystemTime>)>), File(u64, Option<std::time::SystemTime>) }
 fn dot_git(top: &Path) -> Option<DotGit> {
     let m = std::fs::symlink_metadata(top.join(".git")).ok()?;
-    if m.is_dir() { Some(DotGit::Dir) } else if m.is_file() { Some(DotGit::File(m.len(), m.modified().ok())) } else { None }
+    if m.is_dir() { Some(DotGit::Dir(std::fs::metadata(top.join(".git/config")).ok().map(|c| (c.len(), c.modified().ok())))) } else if m.is_file() { Some(DotGit::File(m.len(), m.modified().ok())) } else { None }
 }
+#[derive(Clone)]
 struct Known { dirs: Dirs, depth: usize, dot: DotGit, real: Option<std::path::PathBuf>, at: std::time::Instant }
 /// #2310: each folder's `Dirs`, read with one `git rev-parse` and then kept: a panel opening, a step after each tool call and a turn's
 /// checkpoint asked git again every time (40 ms a start on a Windows machine with Defender on). Kept while the `.git` the top had is
 /// unchanged and no folder between `cwd` and the top has gained one of its own, for at most DIRS_KEPT; git's own environment
 /// (GIT_DIR and the rest) keeps nothing.
+/// The lock is every project's: never held while a folder is asked.
 static DIRS: std::sync::Mutex<Option<std::collections::HashMap<String, Known>>> = std::sync::Mutex::new(None);
 const DIRS_KEPT: std::time::Duration = std::time::Duration::from_secs(300);
-const DIRS_MAX: usize = 256;
-fn git_env_set() -> bool { ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM"].iter().any(|k| std::env::var_os(k).is_some()) }
+/// The tests of one program share the map: hundreds of folders in seconds, and one that counts git's starts relies on its own staying kept.
+const DIRS_MAX: usize = if cfg!(test) { usize::MAX } else { 256 };
+/// Room for one more: what is past its time goes, then the folders read longest ago; never all, or a person with that many worktrees would lose every one at once.
+fn dirs_room(m: &mut std::collections::HashMap<String, Known>, max: usize) {
+    if m.len() < max { return }
+    m.retain(|_, k| k.at.elapsed() <= DIRS_KEPT);
+    while m.len() >= max { let Some(p) = m.iter().min_by_key(|(_, k)| k.at).map(|(p, _)| p.clone()) else { return }; m.remove(&p); }
+}
+pub(crate) fn git_env_set() -> bool { ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM"].iter().any(|k| std::env::var_os(k).is_some()) }
 /// `cwd`'s ancestor `depth` folders up, and whether each folder below it still has no `.git`.
 fn up(cwd: &str, depth: usize) -> Option<std::path::PathBuf> {
+    #[cfg(test)] reach::tests::held(cwd);
     let mut p = Path::new(cwd);
     for _ in 0..depth { if p.join(".git").exists() { return None } p = p.parent()?; }
     Some(p.to_path_buf())
 }
-fn dirs_kept(cwd: &str) -> Option<Dirs> {
+pub(super) fn dirs_kept(cwd: &str) -> Option<Dirs> {
     if git_env_set() { return None }
-    let g = DIRS.lock().unwrap_or_else(|e| e.into_inner());
-    let k = g.as_ref()?.get(cwd)?;
+    let k = DIRS.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(cwd)?.clone();
     if k.at.elapsed() > DIRS_KEPT { return None }
     let top = up(cwd, k.depth)?;
     // the same folder still: a symlink anywhere on the way that now leads elsewhere makes it another folder
-    (dot_git(&top) == Some(k.dot) && std::fs::canonicalize(cwd).ok() == k.real).then(|| k.dirs.clone())
+    (dot_git(&top) == Some(k.dot) && std::fs::canonicalize(cwd).ok() == k.real).then_some(k.dirs)
 }
+async fn kept(cwd: &str) -> Option<Dirs> { let c = cwd.to_string(); reach::blocking(move || dirs_kept(&c)).await }
 fn dirs_keep(cwd: &str, dirs: &Dirs, cdup: &str) {
     if git_env_set() { return }
     let depth = cdup.split('/').filter(|s| *s == "..").count();
     let Some(top) = up(cwd, depth) else { return };
     let Some(dot) = dot_git(&top) else { return };
+    let real = std::fs::canonicalize(cwd).ok(); if real.is_none() { return }
     let mut g = DIRS.lock().unwrap_or_else(|e| e.into_inner());
     let m = g.get_or_insert_with(Default::default);
-    if m.len() >= DIRS_MAX { m.retain(|_, k| k.at.elapsed() <= DIRS_KEPT); if m.len() >= DIRS_MAX { m.clear() } }
-    let real = std::fs::canonicalize(cwd).ok(); if real.is_none() { return }
+    dirs_room(m, DIRS_MAX);
     m.insert(cwd.to_string(), Known { dirs: dirs.clone(), depth, dot, real, at: std::time::Instant::now() });
 }
 /// The folders of the repository `cwd` is in (`Dirs`), None outside one (or for a relative or missing `cwd`). One `git rev-parse` the
-/// first time, none after (`DIRS`).
-pub async fn dirs_of(cwd: &str) -> Option<Dirs> {
-    if !super::threadpath::absolute(cwd) || !Path::new(cwd).is_dir() { return None }
-    if let Some(d) = dirs_kept(cwd) { return Some(d) }
+/// first time, none after (`DIRS`). `Silent`: the folder does not answer, and nothing is known of it.
+pub async fn dirs_of(cwd: &str) -> Result<Option<Dirs>, Silent> {
+    if !super::threadpath::absolute(cwd) || !reach::ask(cwd).await? { return Ok(None) }
+    if let Some(d) = kept(cwd).await { return Ok(Some(d)) }
     let r = read("git", &["rev-parse", "--show-toplevel", "--show-cdup", "--path-format=absolute", "--git-common-dir", "--absolute-git-dir", "--show-object-format"], cwd, &[]).await;
-    if r.code != 0 { return None }
-    let mut lines = r.out.lines();
+    if r.code != 0 { return Ok(None) }
+    let cwd = cwd.to_string(); Ok(reach::blocking(move || dirs_read(&cwd, &r.out)).await)
+}
+fn dirs_read(cwd: &str, out: &str) -> Option<Dirs> {
+    let mut lines = out.lines();
     let (raw_top, cdup, gd, own, fmt) = (lines.next().unwrap_or(""), lines.next().unwrap_or("").trim(), lines.next().unwrap_or(""), lines.next().unwrap_or(""), lines.next().unwrap_or("").trim());
     if raw_top.is_empty() || gd.is_empty() || own.is_empty() { return None }
-    let d = Dirs { common: gd.to_string(), top: logical_top(cwd, cdup, raw_top), git_dir: own.to_string(), object_format: fmt.to_string() };
+    let d = Dirs { common: gd.to_string(), top: logical_top(cwd, cdup, raw_top), real_top: raw_top.to_string(), git_dir: own.to_string(), object_format: fmt.to_string() };
     dirs_keep(cwd, &d, cdup);
     Some(d)
 }
 /// Resolve `(git_common_dir, top_level, is_git_repo)` (was `scripts/refs.sh`); outside a repository, the folder's own history.git.
-async fn resolve_repo_dirs(cwd: &str) -> Option<(String, String, bool)> {
-    if !super::threadpath::absolute(cwd) || !Path::new(cwd).is_dir() { return None }
-    if let Some(d) = dirs_of(cwd).await { return Some((d.common, d.top, true)) }
+async fn resolve_repo_dirs(cwd: &str) -> Result<Option<(String, String, bool)>, Silent> {
+    if !super::threadpath::absolute(cwd) || !reach::ask(cwd).await? { return Ok(None) }
+    if let Some(d) = dirs_of(cwd).await? { return Ok(Some((d.common, d.top, true))) }
     let norm = cwd.replace('\\', "/");
     let top = if norm.len() > 1 { norm.trim_end_matches('/').to_string() } else { norm };
-    Some((format!("{top}/.backplane/history.git"), top, false))
+    Ok(Some((format!("{top}/.backplane/history.git"), top, false)))
 }
 /// Git.refs: what a file may be compared with (git dir, top, then `kind\tlabel\tcommit` lines).
 /// Native Rust implementation (replaces spawning `sh` + 10 sequential `git` calls + `awk` in `scripts/refs.sh`,
 /// which caused multi-second PCB/schematic panel stalls on Windows: #2310).
-pub async fn refs(cwd: &str, thread: &str) -> String {
-    let dirs = dirs_of(cwd).await;
-    let Some((gd, top, is_git)) = (match &dirs { Some(d) => Some((d.common.clone(), d.top.clone(), true)), None => resolve_repo_dirs(cwd).await }) else { return String::new() };
+pub async fn refs(cwd: &str, thread: &str) -> Result<String, Silent> {
+    let dirs = dirs_of(cwd).await?;
+    let Some((gd, top, is_git)) = (match &dirs { Some(d) => Some((d.common.clone(), d.top.clone(), true)), None => resolve_repo_dirs(cwd).await? }) else { return Ok(String::new()) };
     let mut out = format!("{gd}\n{top}\n");
-    if !is_git { return out }
+    if !is_git { return Ok(out) }
     let name = b64url(thread);
     let cp_prefix = format!("refs/backplane/checkpoints/{name}/turn/");
     let snap_prefix = format!("refs/backplane/snapshots/{name}/");
@@ -845,7 +1113,7 @@ pub async fn refs(cwd: &str, thread: &str) -> String {
     }
     for (refname, oid) in turns { out.push_str(&format!("turn\t{refname}\t{oid}\n")); }
     for (refname, oid) in snaps { out.push_str(&format!("snap\t{refname}\t{oid}\n")); }
-    out
+    Ok(out)
 }
 /// What a checkout's HEAD file says, when it says it plainly: a branch (`ref: refs/heads/...`) or a commit. Anything else (a reftable
 /// repository, whose HEAD names `.invalid`; a symbolic ref to elsewhere; no file) is Unknown, and git is asked.
@@ -878,11 +1146,8 @@ async fn merge_base(cwd: &str, common: &str, head: &str, short: &str, other: &st
     Some(m)
 }
 /// Just the git dir and top lines (`history.steps` needs only those, not branches/tags/log).
-pub async fn repo_dirs(cwd: &str) -> String {
-    match resolve_repo_dirs(cwd).await {
-        Some((gd, top, _)) => format!("{gd}\n{top}\n"),
-        None => String::new(),
-    }
+pub async fn repo_dirs(cwd: &str) -> Result<String, Silent> {
+    Ok(resolve_repo_dirs(cwd).await?.map_or_else(String::new, |(gd, top, _)| format!("{gd}\n{top}\n")))
 }
 /// Git.show: a file as a commit has it (`git --git-dir G show OBJ`), None when it is not there.
 /// Calls `git` directly (no `sh` wrapper) to avoid shell-spawn overhead on Windows (#2310).
@@ -910,7 +1175,55 @@ const QUIET: [(&str, &str); 3] = [("GH_PROMPT_DISABLED", "1"), ("GH_NO_UPDATE_NO
 pub async fn plain(cwd: &str, cmd: &str, args: &[&str]) -> Ran { if copy_refused() { return Ran { code: 126, out: format!("refused: {cmd} on a copy of a log") } } proc(cmd, args, cwd, &QUIET).await }
 
 /// GhRun.push (git push and ls-remote): as the user's git has it set up, refused on a copied log. (Its several-accounts retry is GhRun.try, not ported.)
-pub async fn push(cwd: &str, args: &[&str]) -> Ran { plain(cwd, "git", args).await }
+/// It ends when nothing moves any more (`idle_env`), and says that in plain words.
+pub async fn push(cwd: &str, args: &[&str]) -> Ran {
+    if copy_refused() { return plain(cwd, "git", args).await }
+    let idle = idle_env(cwd, None).await;
+    let env: Vec<(&str, &str)> = QUIET.iter().copied().chain(idle.iter().map(|(k, v)| (*k, v.as_str()))).collect();
+    let mut r = proc("git", args, cwd, &env).await;
+    if r.code != 0 { if let Some(plain) = no_answer(&r.out) { r.out = plain.into() } }
+    r
+}
+/// How long an ssh connection may stand still, in seconds: ssh asks the server three times in that time (its own ServerAliveCountMax), and one
+/// that is busy answers.
+const IDLE_S: u32 = if cfg!(test) { 3 } else { 60 };
+/// The same for http, where a server that checks a big push for long says nothing git counts: 60 s would cut off a push that works.
+const SILENT_S: u32 = if cfg!(test) { 3 } else { 300 };
+/// What makes git give up on a server where nothing moves any more: never a limit on the whole, a big push over a slow line goes through.
+/// Only added to what the person set (their environment, their git's configuration, their ssh's), never in place of it.
+/// `ssh`: the caller's own ssh command, which takes the place of theirs.
+pub async fn idle_env(cwd: &str, ssh: Option<&str>) -> Vec<(&'static str, String)> { idle_env_in(cwd, ssh, |k| std::env::var(k).ok()).await }
+async fn idle_env_in(cwd: &str, ssh: Option<&str>, var: impl Fn(&str) -> Option<String>) -> Vec<(&'static str, String)> {
+    let set = |k: &str| var(k).filter(|v| !v.is_empty());
+    let conf = proc_ro("git", &["config", "-z", "--get-regexp", r"^(http\.(.*\.)?lowspeed(limit|time)|core\.sshcommand|ssh\.variant)$"], cwd, &[]).await;
+    if conf.code > 1 { return vec![] } // not read: what they set is not known
+    let conf: Vec<(&str, &str)> = conf.out.split('\0').filter_map(|e| e.split_once('\n')).collect();
+    let mut env = vec![];
+    if set("GIT_HTTP_LOW_SPEED_LIMIT").is_none() && set("GIT_HTTP_LOW_SPEED_TIME").is_none() && !conf.iter().any(|(k, _)| k.starts_with("http.")) {
+        env.extend([("GIT_HTTP_LOW_SPEED_LIMIT", "1".to_string()), ("GIT_HTTP_LOW_SPEED_TIME", SILENT_S.to_string())]);
+    }
+    let theirs = ssh.map(str::to_string).or_else(|| set("GIT_SSH_COMMAND")).or_else(|| conf.iter().rev().find(|(k, _)| *k == "core.sshcommand").map(|(_, v)| v.to_string()));
+    let variant = set("GIT_SSH_VARIANT").is_some() || conf.iter().any(|(k, _)| *k == "ssh.variant");
+    let ssh = match theirs { Some(c) => c, None if set("GIT_SSH").is_some() => return env, None => "ssh".into() };
+    if !variant { if let Some(c) = idle_ssh(&ssh) { env.extend([("GIT_SSH_COMMAND", c), ("GIT_SSH_VARIANT", "ssh".to_string())]); } }
+    env
+}
+/// The ssh command `ssh` with the options its owner has not set, None when it is not plainly OpenSSH's. ssh itself says what is set, for the
+/// host git asks for (`-G`, which connects to nothing): an option given here would win over their ~/.ssh/config.
+fn idle_ssh(ssh: &str) -> Option<String> {
+    let name = ssh.split_whitespace().next()?.trim_matches(['"', '\'']).rsplit(['/', '\\']).next()?.to_ascii_lowercase();
+    if !matches!(name.as_str(), "ssh" | "ssh.exe") { return None }
+    Some(format!("bp_ssh() {{ c=$({ssh} -G \"$@\" 2>/dev/null </dev/null); o=; case \"$c\" in *'connecttimeout none'*) o='-o ConnectTimeout={}';; esac; \
+case \"$c\" in *'serveraliveinterval 0'*) o=\"$o -o ServerAliveInterval={}\";; esac; {ssh} $o \"$@\"; }}; bp_ssh", IDLE_S / 2, IDLE_S / 3))
+}
+/// A push that ended because the server did not answer: curl's words and ssh's, neither is translated. Any other failure stays as git said it.
+fn no_answer(out: &str) -> Option<&'static str> {
+    if out.contains("Operation too slow") || (out.contains("Timeout, server") && out.contains("not responding")) {
+        Some("The server stopped answering, so git stopped waiting. Nothing is lost: your commits are still in this project. Try again when the connection works.")
+    } else if out.contains("ssh: connect to host") && out.contains("timed out") || out.contains("Connection timed out during banner exchange") {
+        Some("The server could not be reached. Nothing is lost: your commits are still in this project. Try again when the connection works.")
+    } else { None }
+}
 
 /// Ask Git for both identities before changing the real index; discards the resolved values on success.
 pub(crate) async fn check_commit_identity(cwd: &str) -> Result<(), String> {
@@ -939,16 +1252,26 @@ async fn step_commit(cwd: &str, msg: &str) -> Result<String, String> {
     }).await)
 }
 async fn branch(cwd: &str) -> Result<String, String> { let b = seq(run(cwd, &["symbolic-ref", "--short", "-q", "HEAD"]).await, false).unwrap_or_default(); if b.is_empty() { Err("error: detached HEAD".into()) } else { Ok(b) } }
+/// The hub's pushes of one repository (its common git dir: worktrees share it) go one after the other, first come, first served: of two at once the server
+/// refuses one. Held while git talks to the server, so nothing but a push may wait for it, and nobody takes it while they hold `repo_lock`.
+pub async fn push_lock(cwd: &str) -> Result<tokio::sync::OwnedMutexGuard<()>, Silent> {
+    static M: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>> = std::sync::LazyLock::new(Default::default);
+    let key = super::kicad::canonical::same_file(&dirs_of(cwd).await?.map_or_else(|| cwd.to_string(), |d| d.common));
+    let m = M.lock().unwrap().entry(key).or_default().clone();
+    Ok(m.lock_owned().await)
+}
 async fn step_push(cwd: &str) -> Result<String, String> {
     label("push", async {
+        let _one = push_lock(cwd).await?;
         let b = branch(cwd).await?;
         let up = run(cwd, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).await;
-        if up.code == 0 { seq(plain(cwd, "git", &["push"]).await, false)?; Ok(format!("push: {b}")) }
-        else { seq(plain(cwd, "git", &["push", "-u", "origin", &b]).await, false)?; Ok(format!("push: {b} -> origin/{b}")) }
+        if up.code == 0 { seq(push(cwd, &["push"]).await, false)?; Ok(format!("push: {b}")) }
+        else { seq(push(cwd, &["push", "-u", "origin", &b]).await, false)?; Ok(format!("push: {b} -> origin/{b}")) }
     }.await)
 }
 async fn step_pr(cwd: &str, title: &str, body: &str) -> Result<String, String> {
     label("pr", async {
+        drop(push_lock(cwd).await?); // behind the pushes before it; `gh` has no time limit, and no push waits for it
         let b = branch(cwd).await?;
         let args: Vec<&str> = if title.trim().is_empty() { vec!["pr", "create", "--fill", "--head", &b] } else { vec!["pr", "create", "--title", title, "--body", body, "--head", &b] };
         let out = seq(plain(cwd, "gh", &args).await, false)?;
@@ -964,6 +1287,7 @@ pub async fn act(cwd: &str, action: &str, message: &str, title: &str, body: &str
     let steps: &[&str] = match action { "commit" => &["c"], "push" => &["p"], "create_pr" => &["r"], "commit_push" => &["c", "p"], "commit_push_pr" => &["c", "p", "r"], "init" => &["i"], _ => return format!("error: unknown action {action}") };
     let mut log = String::new();
     for s in steps {
+        if matches!(*s, "p" | "r") { crate::wire::beside::network().await }
         let line = match *s { "c" => step_commit(cwd, message).await, "p" => step_push(cwd).await, "r" => step_pr(cwd, title, body).await, _ => step_init(cwd).await };
         let (l, bad) = match line { Ok(l) => (l, false), Err(e) => (e, true) };
         log = if log.is_empty() { l } else { format!("{log}\n{l}") };
@@ -971,16 +1295,111 @@ pub async fn act(cwd: &str, action: &str, message: &str, title: &str, body: &str
     }
     log
 }
-pub fn exists(p: &str) -> bool { Path::new(p).exists() }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test] fn only_reads_add_and_write_tree_go_past_gits_wrapper() {
+        for a in [&["rev-parse", "HEAD"][..], &["-c", "core.quotepath=false", "status", "--porcelain=v1"], &["--literal-pathspecs", "add", "-f"], &["write-tree"], &["commit-tree", "--no-gpg-sign", "x"], &["update-ref", "x", "y"], &["config", "--get-regexp", "x"]] { assert!(past_the_wrapper(a, &[("GIT_INDEX_FILE", "i")]), "{a:?}") }
+        // hooks, passwords, the network, a checkout; an alias or a word that is no command of the list
+        for a in ["commit", "push", "fetch", "pull", "clone", "merge", "rebase", "checkout", "switch", "restore", "worktree", "stash", "submodule", "ls-remote", "remote", "lfs", "init", "reset", "co"] { assert!(!past_the_wrapper(&[a], &[]), "{a}") }
+        assert!(!past_the_wrapper(&["-c", "status"], &[]) && !past_the_wrapper(&[], &[]));
+        assert!(!past_the_wrapper(&["status"], &[("PATH", "/x")]), "a caller's own search path decides");
+    }
+    /// A program git starts sees the same environment, byte for byte, with and without the wrapper. A filter of the person's own (their global
+    /// configuration, which `safe_env` leaves alone) is what `add` can start; an alias shows it for any other.
+    #[cfg(any(target_os = "macos", windows))]
+    #[tokio::test] async fn past_the_wrapper_a_filter_and_an_alias_see_the_wrappers_environment() {
+        let mut real = None;
+        for _ in 0..500 { real = bp_plat::realgit::find(); if real.is_some() { break } tokio::time::sleep(std::time::Duration::from_millis(10)).await }
+        let Some(real) = real else { eprintln!("the git on PATH has no wrapper: skipped"); return };
+        let d = crate::plat::tmp::dir("past-wrapper"); let cwd = d.to_string_lossy().replace('\\', "/");
+        assert_eq!(proc("git", &["init", "-q"], &cwd, &[]).await.code, 0);
+        std::fs::write(d.join(".gitattributes"), "*.x filter=show\n").unwrap();
+        let mut seen: Vec<String> = vec![];
+        for direct in [false, true] {
+            std::fs::write(d.join("a.x"), format!("{direct}\n")).unwrap();
+            for args in [&["-c", "filter.show.clean=env > seen; cat", "add", "a.x"][..], &["-c", "alias.show-env=!env > seen", "show-env"]] {
+                let mut c = if direct { let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, &real.program); c.envs(real.env.iter().map(|(k, v)| (k, v))); c } else { crate::proc::tokio_cmd(crate::proc::Kind::Local, "git") };
+                let o = c.args(args).current_dir(&cwd).envs(GIT_ENV).output().await.unwrap();
+                assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+                let mut l: Vec<String> = std::fs::read_to_string(d.join("seen")).unwrap().lines().map(str::to_string).collect(); l.sort(); seen.push(l.join("\n"));
+            }
+        }
+        assert_eq!(seen[0], seen[2], "a filter's"); assert_eq!(seen[1], seen[3], "an alias's");
+        // and the call the hub makes takes that way
+        assert_eq!(git_cmd(&["status"], &[]).as_std().get_program(), real.program.as_os_str());
+        assert_eq!(git_cmd(&["commit"], &[]).as_std().get_program(), "git");
+        let _ = std::fs::remove_dir_all(&d);
+    }
     fn tmp(n: &str) -> crate::plat::tmp::TempStr { crate::plat::tmp::dir_str(&format!("git-{n}")) }
+    /// commit-tree and update-ref as the hub starts them (past the wrapper where there is one) and as a bare `git` in the same settings write the same
+    /// repository, byte for byte, in one whose own settings ask for signing and that has hooks: no hook runs either way, `reference-transaction` too.
+    #[tokio::test] async fn commits_and_refs_made_past_the_wrapper_are_the_same_bytes() {
+        #[cfg(windows)] for _ in 0..500 { if bp_plat::realgit::find().is_some() { break } tokio::time::sleep(std::time::Duration::from_millis(10)).await }
+        const DATED: [(&str, &str); 6] = [("GIT_AUTHOR_NAME", "Zo\u{eb}"), ("GIT_AUTHOR_EMAIL", "t@t"), ("GIT_COMMITTER_NAME", "Zo\u{eb}"), ("GIT_COMMITTER_EMAIL", "t@t"), ("GIT_AUTHOR_DATE", "1700000000 +0130"), ("GIT_COMMITTER_DATE", "1700000001 +0000")];
+        async fn bare(cwd: &str, args: &[&str]) -> Ran {
+            let o = crate::proc::tokio_cmd(crate::proc::Kind::Local, "git").args(args).current_dir(cwd).envs(GIT_ENV).envs(DATED).output().await.unwrap();
+            Ran { code: o.status.code().unwrap_or(1), out: format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)) }
+        }
+        fn files(dir: &Path, base: &Path, out: &mut std::collections::BTreeMap<String, Vec<u8>>) {
+            for e in std::fs::read_dir(dir).into_iter().flatten().flatten() { let p = e.path(); if p.is_dir() { files(&p, base, out) } else { out.insert(p.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/"), std::fs::read(&p).unwrap()); } }
+        }
+        let mut seen = vec![];
+        for direct in [true, false] {
+            let d = tmp("same-bytes"); let cwd = d.replace('\\', "/"); let git = Path::new(&*d).join(".git");
+            for a in [&["init", "-q", "-b", "main"][..], &["config", "core.autocrlf", "false"], &["config", "core.logAllRefUpdates", "always"], &["config", "commit.gpgSign", "true"], &["config", "tag.gpgSign", "true"], &["config", "gpg.program", "./sign.sh"]] { assert_eq!(bare(&cwd, a).await.code, 0) }
+            let marks = |what: &str| format!("#!/bin/sh\necho {what} >> \"{cwd}/ran\"\nexit 1\n");
+            std::fs::write(d.path().join("sign.sh"), marks("sign")).unwrap(); std::fs::create_dir_all(git.join("hooks")).unwrap();
+            let hooks = ["reference-transaction", "pre-commit", "commit-msg", "post-commit", "update", "post-index-change"]; for h in hooks { std::fs::write(git.join("hooks").join(h), marks(h)).unwrap() }
+            #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; for f in hooks.iter().map(|h| git.join("hooks").join(h)).chain([d.path().join("sign.sh")]) { std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o755)).unwrap() } }
+            let run = |a: Vec<String>| { let cwd = cwd.clone(); async move { let a: Vec<&str> = a.iter().map(String::as_str).collect(); let r = if direct { proc("git", &a, &cwd, &DATED).await } else { bare(&cwd, &a).await }; format!("{} {}", r.code, r.out) } };
+            let v = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>(); let id = |s: &str| s.split_whitespace().nth(1).unwrap().to_string();
+            std::fs::write(d.path().join("f"), "one\n").unwrap(); bare(&cwd, &["add", "f"]).await; let tree = id(&run(v(&["write-tree"])).await); let mut said = vec![];
+            let c1 = run(v(&["commit-tree", "--no-gpg-sign", "-m", "subj\u{e9}ct\n\n\"quoted\" {braces} $HOME\\ end\n", &tree])).await; said.push(c1.clone()); let c1 = id(&c1);
+            let c2 = run(v(&["commit-tree", "--no-gpg-sign", "-m", "two", &tree, "-p", &c1])).await; said.push(c2.clone()); let c2 = id(&c2);
+            for a in [&["update-ref", "-m", "first", "HEAD", &c1][..], &["update-ref", "-m", "sna\u{fc}p", "refs/backplane/snapshots/dGg/1", &c1], &["update-ref", "--create-reflog", "-m", "d", "refs/backplane/design/main", &c1], &["update-ref", "-m", "on", "HEAD", &c2, &c1],
+                // the old value is not that one: refused, and in the same words
+                &["update-ref", "HEAD", &c1, &c1], &["update-ref", "refs/bad..name", &c1], &["commit-tree", "--no-gpg-sign", "-m", "x", &c1]] { said.push(run(v(a)).await) }
+            assert!(!d.path().join("ran").exists(), "a hook or the signing program ran: {}", std::fs::read_to_string(d.path().join("ran")).unwrap_or_default());
+            assert!(said[..6].iter().all(|s| s.starts_with("0 ")) && said[6..].iter().all(|s| !s.starts_with("0 ")), "{said:?}");
+            let mut all = Default::default(); for part in ["objects", "refs", "logs"] { files(&git.join(part), &git, &mut all) } all.insert("HEAD".into(), std::fs::read(git.join("HEAD")).unwrap());
+            assert!(all.len() >= 11, "{:?}", all.keys());
+            // the hook is a working one: a git without the hub's settings runs it, and its refusal stops the change
+            let o = crate::proc::tokio_cmd(crate::proc::Kind::Local, "git").args(["update-ref", "refs/x", &c1]).current_dir(&cwd).envs(DATED).output().await.unwrap();
+            assert!(!o.status.success() && std::fs::read_to_string(d.path().join("ran")).unwrap().contains("reference-transaction"));
+            seen.push((said, all));
+        }
+        assert_eq!(seen[0].0, seen[1].0, "the answers"); assert_eq!(seen[0].1, seen[1].1, "objects, refs and their logs");
+        #[cfg(windows)] if let Some(g) = bp_plat::realgit::find() { for a in ["commit-tree", "update-ref"] { assert_eq!(git_cmd(&[a], &DATED).as_std().get_program(), g.program.as_os_str()) } eprintln!("compared with the real git") }
+    }
     async fn g(cwd: &str, a: &[&str]) -> Ran { proc("git", a, cwd, &[("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@t"), ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@t")]).await }
     /// The native index seed (index_seed, was scripts/index_seed.sh through sh): the thread's private
     /// index holds exactly what the repository's own does — its write-tree gives the same tree id —
     /// and the real index is never touched (a.txt stays unstaged, new.txt untracked).
+    #[tokio::test] async fn a_lock_a_killed_hub_left_costs_no_checkpoint_and_no_revert() {
+        let d = tmp("left-lock"); let d: &str = &d; g(d, &["init", "-q"]).await; g(d, &["config", "core.autocrlf", "false"]).await;
+        std::fs::write(format!("{d}/a.txt"), "one\n").unwrap(); g(d, &["add", "."]).await; g(d, &["commit", "-qm", "i"]).await;
+        let gd = own_git_dir(d).await.unwrap(); let idx = format!("{gd}/backplane-{}.index", b64url("th")); let lock = format!("{idx}.lock");
+        checkpoint_capture(d, "th", 0).await.unwrap();
+        let ours = || { let mut v: Vec<String> = std::fs::read_dir(&gd).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("backplane-")).collect(); v.sort(); v };
+        let plain = |n: &'static str| async move { let i = format!("{d}/.git/{n}"); std::fs::copy(format!("{d}/.git/index"), &i).unwrap(); run_idx(d, &i, &["add", "-A"]).await; run_idx(d, &i, &["write-tree"]).await.out.trim().to_string() };
+        // held: its owner may still be at work, so it stays, and the snapshot and the revert are made beside it
+        std::fs::write(&lock, "half").unwrap(); std::fs::write(format!("{d}/a.txt"), "two!\n").unwrap(); std::fs::write(format!("{d}/new"), "n").unwrap();
+        assert_eq!(snapshot(d, "th").await.unwrap(), plain("p1").await);
+        assert_eq!(checkpoint_revert(d, "th", 0).await, ""); assert_eq!(std::fs::read_to_string(format!("{d}/a.txt")).unwrap(), "one\n"); assert!(!Path::new(&format!("{d}/new")).exists());
+        assert_eq!(std::fs::read_to_string(&lock).unwrap(), "half", "left to its owner"); assert_eq!(ours().len(), 2, "nothing stays beside it: {:?}", ours());
+        // old: it goes, with what killed hubs left beside it; another thread's and a name that is not ours stay
+        let old = || std::fs::OpenOptions::new().write(true).open(&lock).unwrap().set_modified(std::time::SystemTime::now() - LOCK_LEFT - std::time::Duration::from_secs(5)).unwrap();
+        let other = format!("{gd}/backplane-{}.index.77-1", b64url("th2")); let odd = format!("{idx}.77-x");
+        for f in [format!("{idx}.77-1"), format!("{idx}.77-1.lock"), other.clone(), odd.clone()] { std::fs::write(f, "x").unwrap() } old();
+        std::fs::write(format!("{d}/a.txt"), "three\n").unwrap(); assert_eq!(snapshot(d, "th").await.unwrap(), plain("p2").await);
+        for f in [&other, &odd] { std::fs::remove_file(f).expect("not ours to remove") } assert_eq!(ours(), vec![format!("backplane-{}.index", b64url("th"))]);
+        std::fs::write(&lock, "half").unwrap(); old(); assert_eq!(checkpoint_revert(d, "th", 0).await, ""); assert_eq!(std::fs::read_to_string(format!("{d}/a.txt")).unwrap(), "one\n"); assert!(!Path::new(&lock).exists());
+        // many at once of one thread: each gets its tree, none fails on another's lock
+        let want = plain("p3").await; for r in futures_util::future::join_all((0..8).map(|_| snapshot(d, "th"))).await { assert_eq!(r.unwrap(), want) }
+    }
     #[tokio::test] async fn the_private_index_is_seeded_from_the_real_one_without_touching_it() {
         let d = tmp("seed"); g(&d, &["init", "-q"]).await; g(&d, &["config", "core.autocrlf", "false"]).await;
         std::fs::write(format!("{d}/a.txt"), "one\n").unwrap(); std::fs::write(format!("{d}/b.txt"), "two\n").unwrap();
@@ -1009,7 +1428,7 @@ mod tests {
     }
     #[tokio::test] async fn checkpoints_diff_revert_and_status() {
         let d = tmp("cp"); g(&d, &["init", "-q"]).await; std::fs::write(format!("{d}/a.txt"), "one\n").unwrap(); g(&d, &["add", "."]).await; g(&d, &["commit", "-qm", "i"]).await;
-        assert!(is_repo(&d).await); assert_eq!(checkpoint_count(&d, "th").await, 0);
+        assert!(is_repo(&d).await.unwrap()); assert_eq!(checkpoint_count(&d, "th").await, 0);
         let c0 = checkpoint_capture(&d, "th", 0).await.unwrap(); assert_eq!(c0.len(), 40);
         assert_eq!(g(&d, &["show", "-s", "--format=%an <%ae> / %cn <%ce>", &c0]).await.out.trim(), "Backplane <backplane@localhost> / Backplane <backplane@localhost>");
         std::fs::write(format!("{d}/a.txt"), "two\n").unwrap(); std::fs::write(format!("{d}/new.txt"), "n\n").unwrap();
@@ -1022,8 +1441,106 @@ mod tests {
         assert!(status(&d).await.lines().count() == 1, "HEAD and index unmoved: {}", status(&d).await);
         // a missing checkpoint is an empty diff; outside a repository git's error
         assert_eq!(diff(&d, "other", "0", "-1").await, "");
-        let none = tmp("nogit"); assert!(!is_repo(&none).await); assert!(failed(&status(&none).await));
+        let none = tmp("nogit"); assert!(!is_repo(&none).await.unwrap()); assert!(failed(&status(&none).await));
     }
+    #[test] fn checkouts_share_the_hubs_workers() {
+        assert_eq!([(2, false), (3, true), (4, false), (16, false), (12, true)].map(|(c, m)| checkout_budget(c, m)), [0, 0, 4, 16, 4]);
+        let two: &'static tokio::sync::Semaphore = Box::leak(Box::new(tokio::sync::Semaphore::new(checkout_budget(8, false))));
+        let (a, b) = (workers_from(two), workers_from(two)); assert_eq!(a.as_ref().unwrap().arg, "checkout.workers=4"); assert!(b.is_some());
+        assert!(workers_from(two).is_none(), "a third at once is git's default"); drop(a); assert!(workers_from(two).is_some(), "given back");
+    }
+    #[tokio::test] async fn a_new_worktree_is_written_by_several_workers_unless_the_person_chose() {
+        async fn ok(d: &str, a: &[&str]) -> String { let r = g(d, a).await; assert_eq!(r.code, 0, "{a:?}: {}", r.out); r.out }
+        // the real folder, which git names and `started` compares: macOS's temp folder is reached through a link
+        let d = crate::plat::tmp::canonical_str("wtw"); let d: &str = &d; ok(d, &["init", "-q"]).await; let a_txt = format!("{d}/a.txt"); std::fs::write(&a_txt, "x\n").unwrap();
+        // older than the index, so git never has to read it again to know it is unchanged
+        std::fs::OpenOptions::new().write(true).open(&a_txt).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60)).unwrap();
+        ok(d, &["add", "."]).await; ok(d, &["commit", "-qm", "i"]).await;
+        let adds = || started(d).into_iter().filter(|a| a.iter().any(|x| x == "add") && a.iter().any(|x| x == "worktree")).collect::<Vec<_>>();
+        let several = |a: &Vec<String>| a[..2] == ["-c", "checkout.workers=4"];
+        // other tests may hold the workers for a moment: one of these gets them
+        let can = checkout_budget(std::thread::available_parallelism().map_or(1, |n| n.get()), cfg!(target_os = "macos")) > 0 && !spins(d);
+        for i in 0..40 {
+            let r = crate::commands::worktree::thread_wt(d, false, &format!("w{i}"), "", &mut None).await; assert!(Path::new(&format!("{r}/a.txt")).is_file(), "{r}");
+            if !can || adds().iter().any(several) { break }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(adds().iter().any(several), can, "{:?}", adds());
+        assert_ne!(g(d, &["config", "--get", "checkout.workers"]).await.code, 0, "nothing is written to a config");
+        // the person's own value, and the filters to blank, in one `git config`
+        ok(d, &["config", "checkout.workers", "1"]).await; ok(d, &["config", "filter.x.smudge", "tr x y"]).await;
+        std::fs::write(format!("{d}/.gitattributes"), "*.txt filter=x\n").unwrap(); ok(d, &["add", ".gitattributes"]).await; ok(d, &["commit", "-qm", "f"]).await;
+        assert_eq!(ok(d, &["show", "HEAD:.gitattributes"]).await, "*.txt filter=x\n", "a new worktree is due the filter");
+        let (adds0, conf) = (adds().len(), |v: Vec<Vec<String>>| v.iter().filter(|a| a[0] == "config").count()); let conf0 = conf(started(d));
+        let r = worktree_add(d, &["-q", "--detach", &format!("{d}/.backplane/worktrees/own"), "HEAD"]).await; assert_eq!(r.code, 0, "{}", r.out);
+        assert_eq!(adds()[adds0][..2], ["worktree", "add"], "the person's value stands"); assert_eq!(conf(started(d)) - conf0, 1);
+        assert_eq!(std::fs::read_to_string(format!("{d}/.backplane/worktrees/own/a.txt")).unwrap(), "x\n", "the repository's filter did not run");
+    }
+    /// A repository with one commit, and what another git has made of a worktree at the moment it is listed: its `commondir` still empty.
+    async fn with_half_made(n: &str) -> (crate::plat::tmp::TempStr, std::path::PathBuf) {
+        let d = tmp(n); g(&d, &["init", "-q", "-b", "main"]).await; std::fs::write(format!("{d}/a.txt"), "x\n").unwrap(); g(&d, &["add", "."]).await; g(&d, &["commit", "-qm", "i"]).await;
+        let e = Path::new(&*d).join(".git/worktrees/other"); std::fs::create_dir_all(&e).unwrap();
+        std::fs::write(e.join("locked"), "initializing").unwrap(); std::fs::write(e.join("gitdir"), format!("{d}/other/.git\n")).unwrap(); std::fs::write(e.join("commondir"), "").unwrap();
+        (d, e)
+    }
+    fn adds(d: &str) -> usize { started(d).iter().filter(|a| a.iter().any(|x| x == "add") && a.iter().any(|x| x == "worktree")).count() }
+    #[tokio::test] async fn a_worktree_another_git_is_making_only_delays_a_new_one() {
+        let (d, e) = with_half_made("wthalf").await; let d: &str = &d;
+        let done = { let (d, e) = (d.to_string(), e.clone()); tokio::spawn(async move { until(|| adds(&d) >= 2).await; std::fs::remove_dir_all(e).unwrap() }) };
+        let w = crate::commands::worktree::thread_wt(d, false, "backplane/new", "", &mut None).await; done.await.unwrap();
+        assert_eq!(std::fs::read_to_string(format!("{w}/a.txt")).expect(&w), "x\n");
+        assert_eq!(run_ro(&w, &["symbolic-ref", "HEAD"]).await.out.trim(), "refs/heads/backplane/new");
+        assert_ne!(run_ro(d, &["config", "--get-regexp", "^branch[.]"]).await.code, 0, "it tracks nothing");
+    }
+    #[tokio::test] async fn an_entry_that_stays_half_made_ends_in_gits_error() {
+        let (d, _) = with_half_made("wtstuck").await; let d: &str = &d;
+        let w = crate::commands::worktree::thread_wt(d, false, "backplane/new", "", &mut None).await;
+        assert!(w.starts_with("error: ") && w.contains("commondir"), "{w}"); assert_eq!(adds(d), 7);
+        // the same for a folder that is made again: it says so in the end and has no branch to take over
+        let r = worktree_add(d, &["--detach", &format!("{d}/again"), "HEAD"]).await; assert!(r.code != 0 && !Path::new(&format!("{d}/again")).exists());
+    }
+    #[tokio::test] async fn a_branch_that_was_there_before_is_left_alone() {
+        let (d, _e) = with_half_made("wttaken").await; let d: &str = &d;
+        g(d, &["branch", "backplane/taken"]).await; std::fs::write(format!("{d}/a.txt"), "y\n").unwrap(); g(d, &["commit", "-qam", "j"]).await;
+        let at = || async { run_ro(d, &["rev-parse", "backplane/taken"]).await.out }; let was = at().await;
+        let w = crate::commands::worktree::thread_wt(d, false, "backplane/taken", "", &mut None).await;
+        assert!(w.starts_with("error: ") && w.contains("backplane/taken") && !w.contains("commondir"), "{w}");
+        assert_eq!((adds(d), at().await), (1, was), "one try, and the branch is where it was");
+    }
+    #[tokio::test] async fn six_worktrees_at_once_are_all_made() {
+        // about 1 round in 100 failed; a prune beside them could also take a new one away
+        for round in 0..60 {
+            let d = tmp(&format!("wtsix{round}")); g(&d, &["init", "-q"]).await; std::fs::write(format!("{d}/a.txt"), "x\n").unwrap(); g(&d, &["add", "."]).await; g(&d, &["commit", "-qm", "i"]).await;
+            let all: Vec<_> = (0..6).map(|k| { let d = d.to_string(); tokio::spawn(async move { if k % 3 == 0 { worktree_prune(&d).await; } crate::commands::worktree::thread_wt(&d, false, &format!("backplane/{k}"), "", &mut None).await }) }).collect();
+            for (k, t) in all.into_iter().enumerate() { let w = t.await.unwrap(); assert!(Path::new(&format!("{w}/a.txt")).is_file(), "round {round}: {w}"); assert_eq!(run_ro(&w, &["symbolic-ref", "HEAD"]).await.out.trim(), format!("refs/heads/backplane/{k}"), "round {round}"); }
+        }
+    }
+    #[tokio::test] async fn a_prune_waits_for_the_worktrees_being_made_and_holds_up_none() {
+        let (d, e) = with_half_made("wtprune").await; let d: &str = &d;
+        let l = worktrees_of(d).await; let making = l.read().await;
+        let p = { let d = d.to_string(); tokio::spawn(async move { worktree_prune(&d).await }) };
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!started(d).iter().any(|a| a.iter().any(|x| x == "prune"))); drop(l.try_read().expect("another add goes on meanwhile"));
+        std::fs::remove_dir_all(e).unwrap(); drop(making); assert_eq!(p.await.unwrap().code, 0);
+        assert!(started(d).iter().any(|a| a.iter().any(|x| x == "prune")));
+        // a linked worktree is the same repository
+        let w = format!("{d}/w"); assert_eq!(worktree_add(d, &["-q", "--detach", &w, "HEAD"]).await.code, 0); assert!(std::sync::Arc::ptr_eq(&l, &worktrees_of(&w).await));
+    }
+    #[test] fn a_full_map_of_kept_folders_loses_the_oldest_and_not_all() {
+        let now = std::time::Instant::now(); let mut m = std::collections::HashMap::new();
+        let known = |i: u64| Known { dirs: Dirs { common: String::new(), top: String::new(), real_top: String::new(), git_dir: String::new(), object_format: String::new() }, depth: 0, dot: DotGit::Dir(None), real: None, at: now + std::time::Duration::from_millis(i) };
+        for i in 0..20 { dirs_room(&mut m, 8); m.insert(format!("/{i}"), known(i)); assert_eq!(m.len(), 8.min(i as usize + 1)); assert!(m.contains_key(&format!("/{i}"))); }
+        let mut left: Vec<_> = m.into_keys().collect(); left.sort(); assert_eq!(left, ["/12", "/13", "/14", "/15", "/16", "/17", "/18", "/19"]);
+    }
+    #[tokio::test] async fn a_git_started_in_a_folder_is_counted_however_the_folder_is_named() {
+        let d = tmp("counted"); let d: &str = &d; let (a, b) = (format!("{d}/a"), format!("{d}/b")); for x in [&a, &b] { std::fs::create_dir(x).unwrap(); }
+        g(&a, &["init", "-q"]).await; let top = run_ro(&a, &["rev-parse", "--show-toplevel"]).await.out.trim().to_string();
+        let n = started(&a).len(); assert_eq!(n, 2); run_ro(&top, &["for-each-ref"]).await; // as git names it
+        assert_eq!((started(&a).len(), started(&top).len(), started(&b).len()), (n + 1, n + 1, 0));
+        #[cfg(unix)] { let link = format!("{d}/link"); std::os::unix::fs::symlink(&a, &link).unwrap(); assert_eq!(started(&link).len(), n + 1); run_ro(&link, &["for-each-ref"]).await; assert_eq!(started(&a).len(), n + 2); }
+        #[cfg(windows)] { let (x, y) = (a.replace('/', "\\"), a.replace('\\', "/")); assert_ne!(x, y); assert_eq!((started(&x).len(), started(&y).len()), (n + 1, n + 1)); }
+    }
+    async fn until(f: impl Fn() -> bool) { let t = std::time::Instant::now(); while !f() { assert!(t.elapsed().as_secs() < 30); tokio::time::sleep(std::time::Duration::from_millis(5)).await } }
     #[tokio::test] async fn a_code_worktrees_design_files_are_not_taken_for_deleted() {
         assert_eq!(skip_worktree("H a.py\0S b.kicad_pcb\0S sub/c.kicad_sch\0"), ["b.kicad_pcb", "sub/c.kicad_sch"]);
         // a hardware thread's code worktree: its design files skip-worktree and gone from disk (canonical::strip_design)
@@ -1044,6 +1561,245 @@ mod tests {
         assert_eq!(std::fs::read_to_string(format!("{w}/code.py")).unwrap(), "one\n");
         assert!(!Path::new(&format!("{w}/a.kicad_pcb")).exists(), "no design file appears in the code worktree");
     }
+    // ---- files/idxmemo.rs: a snapshot with what the last one hashed is the one without it ----
+    /// The margin a test can wait for (Windows stamps files with a clock that moves every 16 ms), and an index dated far ahead: git then trusts every entry it is given, so one given wrongly shows.
+    const TEST_CLOCK: idxmemo::Clock = idxmemo::Clock { quiet: std::time::Duration::from_millis(if cfg!(windows) { 50 } else { 12 }), ahead: std::time::Duration::from_secs(100), files: 1 };
+    async fn both(d: &str, th: &str) -> (Option<String>, Result<String, String>) {
+        let gd = own_git_dir(d).await.unwrap(); let idx = format!("{gd}/backplane-{th}.index");
+        // the plain way first: it is what the files are now, and writes only its own index
+        let plain = plain_tree(d, &gd, &format!("{gd}/plain-{th}.index")).await;
+        (remembered_tree(d, &gd, &idx, TEST_CLOCK).await.map(|x| x.0), plain)
+    }
+    async fn fresh_repo(n: &str) -> crate::plat::tmp::TempStr {
+        let d = tmp(n); assert_eq!(g(&d, &["init", "-q", "-b", "main"]).await.code, 0);
+        for (k, v) in [("user.name", "t"), ("user.email", "t@t"), ("commit.gpgsign", "false"), ("gc.auto", "0")] { g(&d, &["config", k, v]).await; } d
+    }
+    const NAP: std::time::Duration = std::time::Duration::from_millis(if cfg!(windows) { 100 } else { 30 });
+
+    #[tokio::test] async fn a_snapshot_keeps_what_the_last_one_hashed() {
+        let d = fresh_repo("memo").await; let d: &str = &d;
+        std::fs::write(format!("{d}/a"), "a").unwrap(); g(d, &["add", "."]).await; g(d, &["commit", "-qm", "i"]).await;
+        std::fs::create_dir(format!("{d}/u")).unwrap();
+        for i in 0..300 { std::fs::write(format!("{d}/u/{i}"), vec![i as u8; 5000]).unwrap() }
+        let gd = own_git_dir(d).await.unwrap(); std::thread::sleep(NAP);
+        let mut taken = vec![];
+        for _ in 0..3 {
+            let (m, p) = both(d, "th").await; assert_eq!(m.unwrap(), p.unwrap()); std::thread::sleep(NAP);
+            taken.push(idxmemo::taken(d, &gd, TEST_CLOCK));
+        }
+        assert!(taken.iter().all(|&n| n >= 300), "each untracked file is known after the first: {taken:?}");
+        // one written again, with the same size and its old time back: only that one is read (on Windows it would not be seen: `idxmemo::TESTED`)
+        let f = format!("{d}/u/7"); let old = std::fs::metadata(&f).unwrap().modified().unwrap(); std::fs::write(&f, vec![200u8; 5000]).unwrap();
+        if cfg!(unix) { std::fs::OpenOptions::new().write(true).open(&f).unwrap().set_modified(old).unwrap(); }
+        assert_eq!(idxmemo::taken(d, &gd, TEST_CLOCK), taken[2] - 1);
+        { let (m, p) = both(d, "th").await; assert_eq!(m.unwrap(), p.unwrap()); }
+        assert_eq!(g(d, &["status", "--porcelain"]).await.out, "?? u/\n", "the real index has none of it");
+        // another thread of the same checkout starts with it
+        std::thread::sleep(NAP); let (m, p) = both(d, "other").await; assert_eq!(m.unwrap(), p.unwrap());
+    }
+    #[test] fn a_warning_is_no_part_of_a_tree_id() {
+        assert_eq!(tree_id(Ran { code: 0, out: "0274ee\nwarning: unable to access '.gitattributes'\n".into() }), Ok("0274ee".into()));
+        assert_eq!(tree_id(Ran { code: 128, out: "fatal: a\nb".into() }), Err("error: fatal: a\nb".into()));
+    }
+    /// `.gitattributes` deleted in the folder: git reads the index's copy while its entry is there, and `add -A` keeps to it for the whole run once a
+    /// changed file before it in the index (`.a.txt`) made it look. The files next to it are hashed by rules that are gone at the next snapshot.
+    #[tokio::test] async fn attributes_only_the_index_still_has_are_not_remembered_by() {
+        for (sub, link) in [("", false), ("p/", false), ("", true)] {
+            if link && !cfg!(unix) { continue }
+            let d = fresh_repo("memo-attrs").await; let d: &str = &d; g(d, &["config", "core.autocrlf", "false"]).await; let gd = own_git_dir(d).await.unwrap();
+            let at = |f: &str| format!("{d}/{sub}{f}"); let attrs = format!("{sub}.gitattributes"); std::fs::create_dir_all(at("")).unwrap();
+            std::fs::write(at(".a.txt"), "x\r\n").unwrap(); g(d, &["add", "."]).await; std::fs::write(at(".gitattributes"), "*.txt text\n").unwrap(); g(d, &["add", &attrs]).await; g(d, &["commit", "-qm", "i"]).await;
+            std::fs::write(at(".a.txt"), "x\r\ny\r\n").unwrap(); for i in 0..5 { std::fs::write(at(&format!("u{i}.txt")), format!("{i}\r\n")).unwrap() }
+            let u = |t: &str| { let f = format!("{t}:{sub}u1.txt"); async move { g(d, &["cat-file", "-p", &f]).await.out } };
+            let step = |what: &'static str| async move { std::thread::sleep(NAP); let mut t = String::new();
+                for i in 0..2 { let (m, p) = both(d, "th").await; assert_eq!(m.as_ref(), p.as_ref().ok(), "{sub} link {link}, {what}, {i}"); t = p.unwrap(); std::thread::sleep(NAP); } t };
+            let t = step("the file is there").await; assert_eq!(u(&t).await, "1\n"); assert!(idxmemo::taken(d, &gd, TEST_CLOCK) >= 6);
+            std::fs::remove_file(at(".gitattributes")).unwrap(); #[cfg(unix)] { if link { std::fs::write(at("rules"), "").unwrap(); std::os::unix::fs::symlink("rules", at(".gitattributes")).unwrap(); } }
+            let t = step("only the index has it").await; assert_eq!(u(&t).await, "1\n", "by the index's rules"); assert_eq!(idxmemo::taken(d, &gd, TEST_CLOCK), 0);
+            g(d, &["rm", "-q", "--cached", "--", &attrs]).await;
+            let t = step("gone from the index too").await; assert_eq!(u(&t).await, "1\r\n"); assert!(link || idxmemo::taken(d, &gd, TEST_CLOCK) >= 6);
+            g(d, &["reset", "-q", "--", &attrs]).await;
+            let t = step("back in the index only").await; assert_eq!(u(&t).await, "1\n");
+            g(d, &["rm", "-q", "--cached", "--", &attrs]).await; g(d, &["commit", "-qm", "gone"]).await;
+            let t = step("its deletion committed").await; assert_eq!(u(&t).await, "1\r\n");
+        }
+    }
+    #[tokio::test] async fn a_file_changed_in_the_tick_after_it_was_read_is_seen() {
+        let d = fresh_repo("memo-tick").await; let d: &str = &d; let gd = own_git_dir(d).await.unwrap();
+        for i in 0..260 { std::fs::write(format!("{d}/f{i}"), "0000").unwrap() } g(d, &["add", "."]).await; g(d, &["commit", "-qm", "i"]).await;
+        let f = format!("{d}/f0"); let idx = format!("{gd}/backplane-t.index");
+        let rounds: u32 = std::env::var("BP_MEMO_TICKS").ok().and_then(|v| v.parse().ok()).unwrap_or(100);
+        for i in 0..rounds {
+            std::fs::write(&f, format!("{i:04}")).unwrap(); let at = std::fs::metadata(&f).unwrap().modified().unwrap();
+            // the shipping margin: a file this new is never remembered. The index git compares with is dated ahead, as if git trusted all of it
+            let c = idxmemo::Clock { ahead: std::time::Duration::from_secs(100), ..idxmemo::CLOCK };
+            remembered_tree(d, &gd, &idx, c).await.unwrap();
+            std::fs::write(&f, format!("{:04}", i + 5000)).unwrap(); std::fs::OpenOptions::new().write(true).open(&f).unwrap().set_modified(at).unwrap();
+            let t = remembered_tree(d, &gd, &idx, c).await.unwrap().0;
+            assert_eq!(run_ro(d, &["cat-file", "-p", &format!("{t}:f0")]).await.out, format!("{:04}", i + 5000), "round {i}");
+        }
+    }
+    #[tokio::test] async fn a_kept_index_would_be_wrong_here() {
+        let step = |d: &str| { let d = d.to_string(); async move { std::thread::sleep(NAP); let (m, p) = both(&d, "k").await; assert_eq!(m, p.ok()); } };
+        let filler = |d: &str| for i in 0..260 { std::fs::write(format!("{d}/z{i}"), "z").unwrap() };
+        let w = |d: &str, f: &str, s: &str| std::fs::write(format!("{d}/{f}"), s).unwrap();
+        // untracked, later ignored; and ignored by the repository's own exclude file
+        let d = fresh_repo("k1").await; filler(&d); w(&d, "u.log", "x"); for _ in 0..3 { step(&d).await } w(&d, ".gitignore", "*.log\n"); step(&d).await; w(&d, ".git/info/exclude", "z1*\n"); step(&d).await;
+        // tracked but ignored: deleted, then made again
+        let d = fresh_repo("k2").await; filler(&d); w(&d, "t.o", "1"); g(&d, &["add", "t.o"]).await; g(&d, &["commit", "-qm", "i"]).await; w(&d, ".gitignore", "*.o\n");
+        step(&d).await; step(&d).await; std::fs::remove_file(format!("{d}/t.o")).unwrap(); step(&d).await; step(&d).await; w(&d, "t.o", "2"); step(&d).await;
+        // an untracked folder becomes a repository; attributes and config that change what is stored
+        let d = fresh_repo("k3").await; filler(&d); std::fs::create_dir_all(format!("{d}/n/m")).unwrap(); w(&d, "n/m/x", "1"); w(&d, "c.txt", "a\r\nb\r\n"); step(&d).await; step(&d).await;
+        w(&d, "n/m/.gitattributes", "x text\n"); w(&d, "n/m/x", "1\r\n"); step(&d).await; step(&d).await; w(&d, ".gitattributes", "*.txt text\n"); step(&d).await; step(&d).await; std::fs::remove_file(format!("{d}/.gitattributes")).unwrap(); step(&d).await;
+        g(&d, &["config", "core.autocrlf", "input"]).await; step(&d).await; step(&d).await; g(&d, &["config", "core.autocrlf", "false"]).await; step(&d).await;
+        g(&format!("{d}/n"), &["init", "-q"]).await; g(&format!("{d}/n"), &["add", "-A"]).await; g(&format!("{d}/n"), &["commit", "-qm", "n"]).await; step(&d).await; step(&d).await;
+    }
+    #[tokio::test] async fn a_file_is_known_only_once_it_was_left_alone() {
+        let d = fresh_repo("memo-quiet").await; let d: &str = &d; let gd = own_git_dir(d).await.unwrap(); let idx = format!("{gd}/backplane-q.index");
+        for i in 0..300 { std::fs::write(format!("{d}/u{i}"), "x").unwrap() }
+        for _ in 0..2 { remembered_tree(d, &gd, &idx, idxmemo::CLOCK).await.unwrap(); assert_eq!(idxmemo::taken(d, &gd, idxmemo::CLOCK), 0, "written just before git read them") }
+        std::thread::sleep(idxmemo::CLOCK.quiet + NAP); remembered_tree(d, &gd, &idx, idxmemo::CLOCK).await.unwrap();
+        assert_eq!(idxmemo::taken(d, &gd, idxmemo::CLOCK), 300);
+    }
+    #[tokio::test] async fn another_entry_in_the_real_index_asks_git_again() {
+        // git keeps a file's CRLF where the index has it with CRLF, else stores LF: what a file is stored as depends on the real index's entry
+        let d = fresh_repo("memo-base").await; let d: &str = &d; let gd = own_git_dir(d).await.unwrap(); g(d, &["config", "core.autocrlf", "input"]).await;
+        for i in 0..260 { std::fs::write(format!("{d}/z{i}"), "z").unwrap() }
+        let blob = |t: &'static str| async move { std::fs::write(format!("{d}/.git/x"), t).unwrap(); g(d, &["hash-object", "-w", "--no-filters", ".git/x"]).await.out.trim().to_string() };
+        let (lf, crlf) = (blob("a\nb\n").await, blob("a\r\nb\r\nc\r\n").await); std::fs::write(format!("{d}/f.txt"), "a\r\nb\r\n").unwrap();
+        let mut trees = vec![];
+        for base in [&lf, &crlf, &lf] {
+            assert_eq!(g(d, &["update-index", "--add", "--cacheinfo", &format!("100644,{base},f.txt")]).await.code, 0); std::thread::sleep(NAP);
+            for _ in 0..2 { let (m, p) = both(d, "b").await; assert_eq!(m, p.clone().ok()); trees.push(p.unwrap()); std::thread::sleep(NAP); }
+            assert!(idxmemo::taken(d, &gd, TEST_CLOCK) >= 260);
+        }
+        assert_ne!(trees[0], trees[2], "the two bases do differ");
+    }
+    #[tokio::test] async fn a_wrong_remembered_entry_is_caught_and_switches_the_memory_off() {
+        let d = fresh_repo("memo-wrong").await; let d: &str = &d; let gd = own_git_dir(d).await.unwrap(); let idx = format!("{gd}/backplane-{}.index", b64url("th"));
+        for i in 0..300 { std::fs::write(format!("{d}/u{i}"), format!("{i:04}")).unwrap() }
+        let next = || async { std::thread::sleep(NAP); remembered_tree(d, &gd, &idx, TEST_CLOCK).await.unwrap() };
+        next().await; let (tree, taken) = next().await; assert!(taken >= 300, "{taken}"); let yes = || true;
+        let left = || std::fs::read_dir(&gd).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("backplane-")).count();
+        assert_eq!(same_tree(d, &gd, &idx, &tree, TEST_CLOCK, &yes).await, Some(true)); assert_eq!(left(), 1, "the check leaves nothing");
+        // a file changed after the snapshot is no fault of the memory
+        std::fs::write(format!("{d}/u7"), "new!").unwrap(); assert_eq!(same_tree(d, &gd, &idx, &tree, TEST_CLOCK, &yes).await, Some(true));
+        // the next turn has begun: given up
+        assert_eq!(same_tree(d, &gd, &idx, &tree, TEST_CLOCK, &|| false).await, None);
+        next().await; std::thread::sleep(NAP); idxmemo::spoil(&gd, "u5", "u6"); let (bad, _) = next().await;
+        let u5 = g(d, &["cat-file", "-p", &format!("{bad}:u5")]).await; assert_eq!(u5.out, "0006", "the wrong entry got into the snapshot, or this test proves nothing");
+        let same = same_tree(d, &gd, &idx, &bad, TEST_CLOCK, &yes).await; assert_eq!(same, Some(false)); assert_eq!(left(), 1);
+        assert!(idxmemo::on()); looked(&gd, same); assert!(!idxmemo::on(), "off until the hub restarts");
+        let t = snapshot(d, "th").await.unwrap(); assert_eq!(g(d, &["cat-file", "-p", &format!("{t}:u5")]).await.out, "0005"); assert_eq!(idxmemo::taken(d, &gd, TEST_CLOCK), 0);
+    }
+    #[test] fn the_memory_is_on_by_itself_only_where_it_was_tested() {
+        assert_eq!(idxmemo::TESTED, cfg!(any(target_os = "linux", target_os = "macos")));
+        for tested in [true, false] {
+            assert_eq!((idxmemo::wanted(None, tested), idxmemo::wanted(Some(""), tested)), (tested, tested));
+            for v in ["on", "1", "true"] { assert!(idxmemo::wanted(Some(v), tested)) } for v in ["off", "0", "false"] { assert!(!idxmemo::wanted(Some(v), tested)) }
+        }
+    }
+    #[test] fn the_first_snapshots_are_checked_and_then_one_in_fifty() {
+        let gd = "/memo-due"; let due: Vec<u64> = (1..=200).filter(|_| idxmemo::due(gd)).collect(); assert_eq!(due.len(), 3 + 20, "none got to the end: one in ten");
+        let gd = "/memo-due-2"; let due: Vec<u64> = (1..=200).filter(|_| { let d = idxmemo::due(gd); if d { idxmemo::checked(gd) } d }).collect(); assert_eq!(due, [1, 2, 3, 50, 100, 150, 200]);
+    }
+    #[tokio::test] async fn a_broken_index_or_a_left_lock_costs_the_turn_nothing() {
+        let d = fresh_repo("memo-broken").await; let d: &str = &d; let gd = own_git_dir(d).await.unwrap(); let idx = format!("{gd}/backplane-{}.index", b64url("th"));
+        for i in 0..300 { std::fs::write(format!("{d}/u{i}"), "x").unwrap() }
+        let want = snapshot(d, "th").await.unwrap();
+        for bad in [&b""[..], b"DIRC", b"DIRC\0\0\0\x02\0\0\x01\x2c garbage that is no index at all, long enough"] { std::fs::write(&idx, bad).unwrap(); assert_eq!(snapshot(d, "th").await.unwrap(), want); }
+        let half = std::fs::read(&idx).unwrap(); std::fs::write(&idx, &half[..half.len() / 2]).unwrap(); assert_eq!(snapshot(d, "th").await.unwrap(), want);
+        std::fs::write(format!("{idx}.lock"), "half").unwrap(); assert_eq!(snapshot(d, "th").await.unwrap(), want, "beside a lock that is held");
+        assert!(Path::new(&format!("{idx}.lock")).exists(), "which is left to its owner");
+        // what hubs killed beside it left goes with it; nothing else does
+        let other = format!("{gd}/backplane-{}.index.77-1", b64url("th2")); for f in [format!("{idx}.77-1"), format!("{idx}.77-1.lock"), format!("{idx}.seed"), other.clone()] { std::fs::write(f, "x").unwrap() }
+        std::fs::OpenOptions::new().write(true).open(format!("{idx}.lock")).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600)).unwrap();
+        assert_eq!(snapshot(d, "th").await.unwrap(), want); assert!(!Path::new(&format!("{idx}.lock")).exists(), "an old one goes"); std::fs::remove_file(&other).expect("another thread's is not touched");
+        // a hashed blob git has thrown away since
+        for e in std::fs::read_dir(format!("{gd}/objects")).unwrap().flatten() { if e.file_name().len() == 2 { std::fs::remove_dir_all(e.path()).unwrap() } }
+        assert_eq!(snapshot(d, "th").await.unwrap(), want); assert_eq!(g(d, &["cat-file", "-e", &format!("{want}:u5")]).await.code, 0);
+        let left: Vec<String> = std::fs::read_dir(&gd).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("backplane-")).collect();
+        assert_eq!(left, vec![format!("backplane-{}.index", b64url("th"))], "one index, as before");
+        // many at once, some of them the same thread, with the person's own git beside them
+        let git = async { for i in 0..12 { g(d, &["add", &format!("u{i}")]).await; g(d, &["status"]).await; } };
+        let snaps = futures_util::future::join_all((0..16).map(|i| async move { snapshot(d, ["th", "a", "b"][i % 3]).await }));
+        for t in tokio::join!(git, snaps).1 { assert_eq!(t.unwrap(), want) }
+        assert_eq!(run_ro(d, &["diff", "--cached", "--name-only"]).await.code, 0); assert_eq!(run_ro(d, &["ls-files"]).await.out.lines().count(), 12, "the real index has what the person added");
+    }
+    /// Several hundred random steps of an agent and a person at work; after each the remembered way and the plain way give one tree.
+    #[tokio::test] async fn random_work_gives_the_same_trees() {
+        let seeds: u64 = std::env::var("BP_MEMO_SEEDS").ok().and_then(|v| v.parse().ok()).unwrap_or(1); let steps: usize = std::env::var("BP_MEMO_STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(150);
+        let first: u64 = std::env::var("BP_MEMO_FIRST").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+        let mut used = 0usize; let mut errors = 0usize; let mut same = 0usize; let mut left = 0usize;
+        for seed in first..first + seeds {
+            let d = fresh_repo("memo-rand").await; let d: &str = &d; let gd = own_git_dir(d).await.unwrap();
+            let mut x = seed.wrapping_mul(0x9E3779B97F4A7C15) | 1; let mut r = move |n: usize| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x % n as u64) as usize };
+            for i in 0..270 { std::fs::create_dir_all(format!("{d}/k{}", i % 9)).unwrap(); std::fs::write(format!("{d}/k{}/{i}", i % 9), format!("{i}\n")).unwrap() }
+            let sub = fresh_repo("memo-sub").await; std::fs::write(format!("{sub}/s"), "s").unwrap(); g(&sub, &["add", "."]).await; g(&sub, &["commit", "-qm", "s"]).await;
+            g(d, &["add", "k0", "k1", "k2", "k3"]).await; g(d, &["commit", "-qm", "0"]).await; let mut log: Vec<String> = vec![];
+            let names = ["a", "b.txt", "c.log", "p/a", "p/b.txt", "p/q/c.log", "p/q/d", "k1/1", "k1/10", "k5/5", "k5/14", "k2", "A", "p", "s.sh", "\u{e9}.txt", "sp ace", ".a.txt", "p/.a.txt"];
+            for step in 0..steps {
+                let f = names[r(names.len())]; let p = format!("{d}/{f}"); let is_dir = std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir());
+                let text = ["1\n", "2\n", "a\r\nb\r\n", "a\nb\n", "", "$Id$\n"][r(6)]; let k = r(41);
+                match k {
+                    0..=7 => if !is_dir { let _ = Path::new(&p).parent().map(std::fs::create_dir_all); let _ = std::fs::write(&p, text); },
+                    8..=9 => { let _ = std::fs::remove_file(&p); }
+                    10 => { let _ = std::fs::rename(&p, format!("{d}/{}", names[r(names.len())])); }
+                    #[cfg(unix)] 11 => { use std::os::unix::fs::PermissionsExt; if !is_dir { let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode([0o644, 0o755][r(2)])); } }
+                    #[cfg(unix)] 12 => { let _ = std::fs::remove_file(&p); let _ = std::os::unix::fs::symlink(["a", "p", "nowhere"][r(3)], &p); }
+                    #[cfg(not(unix))] 11 => { g(d, &["update-index", ["--chmod=+x", "--chmod=-x"][r(2)], "--", f]).await; }
+                    #[cfg(not(unix))] 12 => { let _ = std::fs::remove_file(&p); let _ = std::fs::write(&p, ["a", "p", "nowhere"][r(3)]); }
+                    13 => { let _ = std::fs::remove_file(&p); let _ = std::fs::remove_dir_all(&p); let _ = std::fs::create_dir_all(&p); let _ = std::fs::write(format!("{p}/in"), text); }
+                    14 => { let _ = std::fs::remove_dir_all(&p); let _ = std::fs::write(&p, text); }
+                    15..=16 => { let _ = std::fs::write(format!("{d}/{}", [".gitignore", "p/.gitignore", ".git/info/exclude"][r(3)]), ["*.log\n", "p\n", "", "k5/\n!k5/5\n", "b.txt\n"][r(5)]); }
+                    17..=18 => { let _ = std::fs::write(format!("{d}/{}", [".gitattributes", "p/.gitattributes", "k5/.gitattributes", ".git/info/attributes"][r(4)]), ["* text\n", "*.txt eol=crlf\n", "", "* ident\n", "* -text\n"][r(5)]); }
+                    19 => { g(d, &["config", "core.autocrlf", ["true", "input", "false"][r(3)]]).await; }
+                    20 => { g(d, &["config", "core.filemode", ["true", "false"][r(2)]]).await; }
+                    21..=22 => { g(d, &["add", "--", f]).await; }
+                    23 => { g(d, &["add", ["-A", "-N"][r(2)], "."]).await; }
+                    24 => { g(d, &["reset", "-q", ["--mixed", "--hard"][r(2)]]).await; }
+                    25..=26 => { g(d, &["commit", "-qam", "c"]).await; }
+                    27 => { g(d, &["checkout", "-q", "-B", ["x", "y"][r(2)]]).await; }
+                    28 => { g(d, &["checkout", "-q", ["x", "y", "main"][r(3)]]).await; }
+                    29 => { g(d, &["stash", ["push", "pop"][r(2)]]).await; }
+                    30 => { g(d, &[["rebase", "merge"][r(2)], ["x", "y", "main"][r(3)]]).await; if r(2) == 0 { g(d, &["rebase", "--abort"]).await; g(d, &["merge", "--abort"]).await; } }
+                    31 => { g(d, &["update-index", ["--skip-worktree", "--no-skip-worktree", "--assume-unchanged", "--no-assume-unchanged"][r(4)], "--", ["k1/1", "k1/10", "k2/2"][r(3)]]).await; }
+                    32 => { g(d, &["rm", "-q", "--cached", "-r", "--", f]).await; }
+                    33 => { g(d, &["config", ["core.untrackedCache", "core.fsmonitor"][r(2)], ["true", "false"][r(2)]]).await; g(d, &["status"]).await; }
+                    34 => { if r(3) == 0 { g(d, &["update-index", ["--split-index", "--no-split-index"][r(2)]]).await; } g(d, &["update-index", "--index-version", ["2", "3", "4"][r(3)]]).await; }
+                    35 => { let n = format!("{d}/k{}", 6 + r(2)); if Path::new(&format!("{n}/.git")).exists() { let _ = std::fs::remove_dir_all(format!("{n}/.git")); } else { g(&n, &["init", "-q"]).await; g(&n, &["add", "-A"]).await; g(&n, &["commit", "-qm", "n"]).await; } }
+                    36 => { g(d, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", &sub, "sub"]).await; let _ = std::fs::write(format!("{d}/sub/s"), text); }
+                    // an attributes file gone from the folder, the index or both, and back: git falls back from the one to the other
+                    37..=39 => { let a = [".gitattributes", "p/.gitattributes", "k5/.gitattributes"][r(3)]; match r(6) { 0..=1 => { let _ = std::fs::remove_file(format!("{d}/{a}")); }
+                        2 => { g(d, &["rm", "-q", "--cached", "--", a]).await; } 3 => { g(d, &["reset", "-q", "--", a]).await; } 4 => { g(d, &["add", "--", a]).await; } _ => { g(d, &["commit", "-qm", "attrs", "--", a]).await; } } }
+                    _ => { if r(2) == 0 { g(d, &["sparse-checkout", "set", "k1", "p"]).await; } else { g(d, &["sparse-checkout", "disable"]).await; } }
+                }
+                log.push(format!("{k}:{f}")); if r(3) > 0 { std::thread::sleep(NAP); }
+                if split_index_in(&gd) { continue }
+                used += idxmemo::taken(d, &gd, TEST_CLOCK);
+                let before = std::fs::read(format!("{gd}/index")).ok();
+                let (m, p) = both(d, ["th", "tw"][r(2)]).await;
+                assert_eq!(std::fs::read(format!("{gd}/index")).ok(), before, "the real index is not touched");
+                match (m, p) { (Some(m), Ok(p)) => { same += 1; assert_eq!(m, p, "seed {seed} step {step}: {:?}", &log[log.len().saturating_sub(12)..]) } (_, Err(_)) => { errors += 1;
+                    // out of what git add refuses, or the rest of the run compares nothing
+                    g(d, &["sparse-checkout", "disable"]).await; g(d, &["config", "--unset", "core.sparseCheckout"]).await;
+                    for n in ["k6", "k7", "sub"] { let _ = std::fs::remove_dir_all(format!("{d}/{n}/.git")); let _ = std::fs::remove_file(format!("{d}/{n}/.git")); } g(d, &["rm", "-rq", "--cached", "sub", "k6", "k7"]).await; } (None, Ok(_)) => left += 1 }
+            }
+        }
+        eprintln!("same tree: {same} steps, entries taken over: {used}, left to the plain way: {left}, the plain way failed: {errors}"); if same >= 40 { assert!(used > 300, "{used} entries taken over in {same} compared snapshots") } // few compared (git add refused the rest): the count says nothing
+    }
+    #[tokio::test] async fn a_private_index_gets_every_skip_worktree_bit_in_one_git() {
+        // sha256: the index is listed and rebuilt, not copied
+        let d = tmp("seed"); let d: &str = &d; if g(d, &["init", "-q", "--object-format=sha256"]).await.code != 0 { return }
+        for i in 0..450 { std::fs::write(format!("{d}/f {i}.kicad_mod"), "x").unwrap() } std::fs::write(format!("{d}/a.py"), "x").unwrap();
+        g(d, &["add", "."]).await; let all: Vec<String> = (0..450).map(|i| format!("f {i}.kicad_mod")).collect();
+        let mut a = vec!["update-index", "--skip-worktree", "--"]; a.extend(all.iter().map(String::as_str)); assert_eq!(g(d, &a).await.code, 0);
+        let out = tmp("seed-i"); let idx = format!("{out}/index"); let bits = |d: String| d.split('\0').filter(|e| e.starts_with("S ")).count();
+        let n0 = started(d).len(); seed_in(d, &format!("{d}/.git"), &idx).await.unwrap();
+        assert_eq!(started(d)[n0..].iter().filter(|a| a.iter().any(|x| x == "--skip-worktree")).count(), 1);
+        let (real, private) = (run_ro(d, &["ls-files", "-t", "-s", "-z"]).await.out, run_ro_env(d, &["ls-files", "-t", "-s", "-z"], &[("GIT_INDEX_FILE", &idx)]).await.out);
+        assert_eq!(private, real); assert_eq!(bits(private), 450);
+    }
     #[tokio::test] async fn stacked_actions_against_a_local_bare_remote() {
         let d = tmp("act"); let bare = tmp("bare"); g(&bare, &["init", "-q", "--bare"]).await; g(&d, &["init", "-q", "-b", "work"]).await;
         g(&d, &["config", "user.name", "t"]).await; g(&d, &["config", "user.email", "t@t"]).await;
@@ -1060,8 +1816,7 @@ mod tests {
         let r = act(&d, "commit_push", "third", "", "").await; assert!(r.lines().nth(1).unwrap().starts_with("error: push: "), "{r}");
         g(&d, &["checkout", "-q", "--detach"]).await; assert_eq!(act(&d, "push", "", "", "").await, "error: push: detached HEAD");
         // the pull request goes through gh: a stand-in on PATH answers
-        let fake = tmp("fakegh"); std::fs::write(format!("{fake}/gh"), "#!/bin/sh\necho creating\necho https://example.invalid/pr/7\n").unwrap();
-        use crate::plat::fs::PermissionsExt; std::fs::set_permissions(format!("{fake}/gh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let fake = tmp("fakegh"); crate::plat::tmp::exe(&format!("{fake}/gh"), "#!/bin/sh\necho creating\necho https://example.invalid/pr/7\n");
         g(&d, &["checkout", "-q", "work"]).await;
         let old_path = std::env::var_os("PATH");
         let mut paths = vec![fake.path().to_path_buf()];
@@ -1075,6 +1830,97 @@ mod tests {
             .output()
             .unwrap();
         assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("stacked_actions_pr_probe ... ok"), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    }
+    /// A server on this machine: `f` gets each request's first line and its connection.
+    fn server(f: impl Fn(&str, &mut std::net::TcpStream) + Send + Sync + 'static) -> String {
+        use std::io::{BufRead, BufReader};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let at = format!("http://127.0.0.1:{}/r", l.local_addr().unwrap().port()); let f = std::sync::Arc::new(f);
+        std::thread::spawn(move || for c in l.incoming().flatten() {
+            let f = f.clone();
+            std::thread::spawn(move || { let mut c = c; let mut r = BufReader::new(c.try_clone().unwrap()); let mut first = String::new(); let _ = r.read_line(&mut first);
+                let mut l = String::new(); while r.read_line(&mut l).is_ok_and(|n| n > 2) { l.clear() } f(&first, &mut c) });
+        });
+        at
+    }
+    async fn repo_at(name: &str, origin: &str) -> crate::plat::tmp::TempStr {
+        let d = tmp(name); g(&d, &["init", "-q", "-b", "main"]).await; std::fs::write(format!("{d}/a"), "a").unwrap();
+        g(&d, &["add", "-A"]).await; g(&d, &["commit", "-qm", "i"]).await; g(&d, &["remote", "add", "origin", origin]).await; d
+    }
+    /// A push to a server that takes the connection and says nothing ends, and the person reads that nothing is lost.
+    #[tokio::test] async fn a_push_ends_when_the_server_says_nothing() {
+        let at = server(|_, _| std::thread::sleep(std::time::Duration::from_secs(60)));
+        let d = repo_at("idlehang", &at).await; let t = std::time::Instant::now();
+        let r = act(&d, "push", "", "", "").await;
+        assert_eq!(r, "error: push: The server stopped answering, so git stopped waiting. Nothing is lost: your commits are still in this project. Try again when the connection works.");
+        assert!(t.elapsed().as_secs() < 40, "{:?}", t.elapsed());
+    }
+    /// One that is slow but sends a byte now and then is waited for, longer than a connection may stand still. A machine that itself stands still for
+    /// that long ends one try, so one of five must come through.
+    #[tokio::test] async fn a_slow_server_that_moves_is_waited_for() {
+        use std::io::Write;
+        let at = server(|first, c| {
+            let body = format!("{}\trefs/heads/main\n", "a".repeat(40));
+            if !first.contains("/info/refs") { let _ = c.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"); return }
+            let _ = c.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes());
+            for b in body.bytes() { std::thread::sleep(std::time::Duration::from_millis(130)); if c.write_all(&[b]).is_err() { return } }
+        });
+        let d = repo_at("idleslow", &at).await; let mut ended = vec![];
+        for _ in 0..5 {
+            let t = std::time::Instant::now(); let r = push(&d, &["ls-remote", "origin"]).await;
+            if r.code != 0 { ended.push((t.elapsed(), r.out)); continue }
+            assert!(r.out.contains("refs/heads/main"), "{}", r.out);
+            assert!(t.elapsed().as_secs() >= 2 * SILENT_S as u64, "{:?}", t.elapsed());
+            return
+        }
+        panic!("every try was ended: {ended:?}");
+    }
+    /// One that asks for a password is refused at once in git's own words, as before.
+    #[tokio::test] async fn a_password_is_not_waited_for() {
+        use std::io::Write;
+        let at = server(|_, c| { let _ = c.write_all(b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"); });
+        let d = repo_at("idlepass", &at).await; g(&d, &["config", "credential.helper", ""]).await;
+        let mut r = String::new();
+        for _ in 0..5 { r = act(&d, "push", "", "", "").await; if !r.contains("Nothing is lost") { break } } // as above: a machine that stood still
+        assert!(r.starts_with("error: push: ") && r.contains("Username") && !r.contains("Nothing is lost"), "{r}");
+    }
+    #[tokio::test] async fn what_the_person_set_for_a_slow_server_stays() {
+        let d = repo_at("idleown", "http://127.0.0.1:1/r").await;
+        let http = |e: Vec<(&str, String)>| e.iter().any(|(k, _)| k.starts_with("GIT_HTTP"));
+        assert!(http(idle_env(&d, None).await));
+        for key in ["http.lowSpeedLimit", "http.lowSpeedTime", "http.https://example.invalid/.lowSpeedTime"] {
+            g(&d, &["config", key, "900"]).await; assert!(!http(idle_env(&d, None).await), "{key}"); g(&d, &["config", "--unset", key]).await;
+        }
+        let ssh = |e: Vec<(&str, String)>| e.into_iter().find(|(k, _)| *k == "GIT_SSH_COMMAND").map(|(_, v)| v);
+        g(&d, &["config", "core.sshCommand", "ssh -i '/k/my key'"]).await;
+        assert!(ssh(idle_env(&d, None).await).unwrap().contains("ssh -i '/k/my key' $o \"$@\""));
+        // a program that is not plainly OpenSSH may not know its options
+        for c in ["plink -batch", "/opt/bin/my-ssh-wrapper"] { g(&d, &["config", "core.sshCommand", c]).await; assert_eq!(ssh(idle_env(&d, None).await), None, "{c}"); }
+        g(&d, &["config", "core.sshCommand", "ssh"]).await; g(&d, &["config", "ssh.variant", "simple"]).await; assert_eq!(ssh(idle_env(&d, None).await), None);
+        // their environment, which git puts before the configuration
+        g(&d, &["config", "--unset", "ssh.variant"]).await; g(&d, &["config", "core.sshCommand", "ssh -i conf"]).await;
+        let with = |k: &'static str, v: &'static str| idle_env_in(&d, None, move |x| (x == k).then(|| v.to_string()));
+        for k in ["GIT_HTTP_LOW_SPEED_LIMIT", "GIT_HTTP_LOW_SPEED_TIME"] { assert!(!http(with(k, "9").await), "{k}"); }
+        let own = ssh(with("GIT_SSH_COMMAND", "ssh -i env").await).unwrap(); assert!(own.contains("ssh -i env $o") && !own.contains("conf"), "{own}");
+        assert_eq!(ssh(with("GIT_SSH_COMMAND", "my-wrapper").await), None); assert_eq!(ssh(with("GIT_SSH_VARIANT", "plink").await), None);
+        g(&d, &["config", "--unset", "core.sshCommand"]).await; assert_eq!(ssh(with("GIT_SSH", "/opt/bin/x").await), None);
+    }
+    /// ssh is given only what its owner has not set for that host, after their own options, and a push through it works.
+    #[cfg(unix)] #[tokio::test] async fn ssh_gets_only_what_is_not_set() {
+        let up = tmp("idlebare"); g(&up, &["init", "-q", "--bare", "-b", "main"]).await;
+        let d = repo_at("idlessh", &format!("ssh://host.invalid{up}")).await; let bin = tmp("idlebin"); let ssh = format!("{bin}/ssh");
+        g(&d, &["config", "core.sshCommand", &format!("'{ssh}' -i mine")]).await;
+        for (said, added) in [("connecttimeout none\nserveraliveinterval 0", "-o ConnectTimeout=1 -o ServerAliveInterval=1 "), ("connecttimeout none\nserveraliveinterval 7", "-o ConnectTimeout=1 "), ("connecttimeout 9\nserveraliveinterval 0", "-o ServerAliveInterval=1 "), ("connecttimeout 9\nserveraliveinterval 7", "")] {
+            crate::plat::tmp::exe(&ssh, format!("#!/bin/sh\ncase \" $* \" in *' -G '*) printf '{said}\\n'; exit 0;; esac\necho \"$*\" > '{bin}/args'\nfor a in \"$@\"; do c=$a; done\nexec sh -c \"$c\"\n"));
+            let r = push(&d, &["push", "origin", "main"]).await; assert_eq!(r.code, 0, "{}", r.out);
+            let args = std::fs::read_to_string(format!("{bin}/args")).unwrap(); let want = format!("-i mine {added}");
+            assert!(args.starts_with(&want) && !args[want.len()..].contains("ConnectTimeout") && !args[want.len()..].contains("ServerAlive"), "{said:?}: {args}");
+        }
+    }
+    #[test] fn only_a_server_that_did_not_answer_is_put_in_plain_words() {
+        for (out, plain) in [("error: RPC failed; curl 28 Operation too slow. Less than 1 bytes/sec transferred the last 60 seconds\nfatal: the remote end hung up unexpectedly", "stopped answering"),
+            ("Timeout, server example.com not responding.\r\nfatal: Could not read from remote repository.", "stopped answering"),
+            ("ssh: connect to host example.com port 22: Connection timed out\nfatal: Could not read from remote repository.", "could not be reached")] { assert!(no_answer(out).is_some_and(|s| s.contains(plain)), "{out}") }
+        for out in ["! [rejected] main -> main (fetch first)", "remote: error: hook timed out", "git@example.com: Permission denied (publickey).", ""] { assert_eq!(no_answer(out), None, "{out}") }
     }
     #[tokio::test] async fn stacked_actions_pr_probe() {
         let Ok(d) = std::env::var("BP_STACKED_PR_DIR") else { return };
@@ -1107,8 +1953,8 @@ mod tests {
         assert_eq!(index_copyable(&std::fs::read(format!("{gd}/index")).unwrap()), Some(true));
         assert_eq!(index_copyable(b"DIRC"), None); assert_eq!(index_copyable(b"nope"), None);
         // a SHA-256 repository's index is never copied (its ids are 32 bytes): git names the format
-        assert_eq!(dirs_of(&d).await.unwrap().object_format, "sha1");
-        let s256 = tmp("sha256"); if g(&s256, &["init", "-q", "--object-format=sha256"]).await.code == 0 { assert_eq!(dirs_of(&s256).await.unwrap().object_format, "sha256") }
+        assert_eq!(dirs_of(&d).await.unwrap().unwrap().object_format, "sha1");
+        let s256 = tmp("sha256"); if g(&s256, &["init", "-q", "--object-format=sha256"]).await.code == 0 { assert_eq!(dirs_of(&s256).await.unwrap().unwrap().object_format, "sha256") }
     }
     #[test] fn a_copy_refuses_every_command_not_listed_as_a_read() {
         assert!(write_refused(true, true, "touch").is_some()); assert!(write_refused(true, true, "git").unwrap().contains("BACKPLANE_COPY=1"));
@@ -1143,25 +1989,20 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")] async fn git_probe_timeout_twice_reports_transient_error_not_missing() {
-        use std::os::unix::fs::PermissionsExt;
         let d = crate::plat::tmp::dir("git-probe-timeout-twice");
         let count_file = d.join("count");
         let script_path = d.join("fake-git");
         let body = format!(
             "#!/bin/sh\n\
-             n=0\n\
-             [ -f \"{cf}\" ] && n=$(cat \"{cf}\")\n\
-             n=$((n + 1))\n\
-             echo \"$n\" > \"{cf}\"\n\
+             echo x >> \"{cf}\"\n\
              exec sleep 5\n",
             cf = count_file.display()
         );
-        std::fs::write(&script_path, body).unwrap();
-        std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::plat::tmp::exe(&script_path, body);
 
         let res = probe_git_cmd(
             &script_path.to_string_lossy(),
-            std::time::Duration::from_millis(250),
+            std::time::Duration::from_millis(500),
             true,
             true,
         ).await;
@@ -1172,7 +2013,7 @@ mod tests {
             }
             other => panic!("expected TransientError, got {other:?}"),
         }
-        assert_eq!(std::fs::read_to_string(&count_file).unwrap().trim(), "2", "attempted twice");
+        assert_eq!(std::fs::read_to_string(&count_file).unwrap().lines().count(), 2, "attempted twice");
     }
 
 }

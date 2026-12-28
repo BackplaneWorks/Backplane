@@ -440,3 +440,5 @@ async fn ask_on(h: &Arc<Hub>, c: &mut crate::hub::Conn, m: &str, p: Value) -> (V
     assert_eq!(e[0]["model"], "", "fork of persisted codex+opus clears model");
 }
 
+// a new thread and the fetch before its worktree, against origins that are slow, silent or refuse
+#[cfg(unix)] #[path = "fetch_tests.rs"] mod fetch;

@@ -6,7 +6,7 @@ export PATH=$HOME/.cargo/bin:$PATH CARGO_BUILD_JOBS=5 CARGO_TARGET_DIR=$B/$LANE/
 # This tree's .cargo/config.toml wants clang + mold; the builder has neither. A set RUSTFLAGS skips the config's rustflags,
 # and the linker env var beats its `linker`, so link with the system cc there.
 if ! command -v clang >/dev/null 2>&1; then
-  export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=cc RUSTFLAGS="${RUSTFLAGS:-} --cfg bp_cc_link"
+  export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=cc RUSTFLAGS="${RUSTFLAGS:-} --cfg bp_cc_link --cfg tokio_unstable"
 fi
 [ -x "$HOME/.cargo/bin/sccache" ] && export RUSTC_WRAPPER=$HOME/.cargo/bin/sccache
 cd "$B/$LANE" || exit 70
@@ -19,7 +19,7 @@ fi
 while :; do
   s=1
   while [ "$s" -le "$N" ]; do
-    flock -n -o -E 200 "$B/.slot.$s" timeout 3000 systemd-run --user --scope -q -- sh -c "$CMD"
+    BP_SLOT_CMD=$CMD flock -n -o -E 200 "$B/.slot.$s" timeout 3000 systemd-run --user --scope -q -- sh -c 'set -- "$BP_SLOT_CMD"; unset BP_SLOT_CMD; exec sh -c -- "$1"'
     rc=$?; [ "$rc" = 200 ] || exit "$rc"
     s=$((s+1))
   done

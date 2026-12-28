@@ -83,7 +83,7 @@ impl Backplane {
                 self.error = crate::i18n::tf("gpui.attach.first", &[("max", attach::MAX_FILES.into()), ("skipped", skipped.into())]);
             }
             if slots > 0 {
-                if let Err(e) = self.screens.attacher.event(&self.tx, &room, 8 << 20, limited.as_ref().unwrap_or(event), "", 0) { self.error = e; }
+                if let Err(e) = self.screens.attacher.event(&self.tx, &self.screens.images, &room, 8 << 20, limited.as_ref().unwrap_or(event), "", 0) { self.error = e; }
             }
             cx.notify();
             return
@@ -92,7 +92,7 @@ impl Backplane {
         let to = box_thread(&self.selected, self.project_page.is_some()).to_string();
         // on a page, its own line by the box says why (it goes with the page), not the window's error line, which stayed after it
         let editor = self.input.read(cx).editor();
-        if let Err(e) = self.screens.attacher.event(&self.tx, &to, cap, event, editor.text(), editor.head()) { if self.project_page.is_some() { self.screens.projects.refused = e; } else { self.error = e; } }
+        if let Err(e) = self.screens.attacher.event(&self.tx, &self.screens.images, &to, cap, event, editor.text(), editor.head()) { if self.project_page.is_some() { self.screens.projects.refused = e; } else { self.error = e; } }
         cx.notify();
     }
     pub(super) fn remove_images(&mut self, numbers: &[usize], cx: &mut Context<Self>) {
@@ -119,14 +119,83 @@ impl Backplane {
         self.input.update(cx, |i,cx| i.discard_images(paths.len(), &removed, cx));
         cx.notify();
     }
-    // An older picture may arrive between the click and the hub's acknowledgement.
-    fn sync_removed(&mut self) {
-        let removing = &mut self.screens.attacher.removing;
-        if removing.is_empty() { return }
-        if let Some(items) = self.data["thread"]["attaching"].as_array_mut() {
-            removing.retain(|p| items.iter().any(|a| a["path"] == *p));
-            items.retain(|a| !removing.iter().any(|p| a["path"] == *p));
+    /// The message in the box goes: `text`, the files above it and the message it answers are on this window's own list on the disk (unsent.rs) before the
+    /// hub is asked for anything, and leave it with the hub's yes. False: it is more than one request can carry, and stays where it is.
+    pub(crate) fn post_message(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        let thread = &self.data["thread"]; let to = crate::string(thread, "id");
+        let files: Vec<String> = thread["attaching"].as_array().into_iter().flatten().map(|a| crate::string(a, "path")).filter(|p| !p.is_empty()).collect();
+        let replying = thread["replying"].clone(); let part = |k: &str| replying[k].as_str().filter(|s| !s.is_empty());
+        let answers = part("id").zip(part("full").or(part("text")));
+        let whole = if files.is_empty() && answers.is_none() { text.to_string() } else { super::unsent::compose(text, &files, answers) };
+        if whole.len() > crate::wire::TEXT_MAX { self.error = crate::i18n::t("gpui.hub.text.long"); cx.notify(); return false }
+        let bot = &self.data["bot"]; let bot = (bot["kind"] == "bot").then(|| crate::string(bot, "id"));
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        self.screens.unsent.push_bot(&to, bot.as_deref(), &whole, now);
+        if !files.is_empty() {
+            let _ = self.tx.try_send(Command::Went(files.clone()));
+            self.screens.attacher.went(&files);
+            self.screens.attacher.removing.extend(files);
+            self.input.update(cx, |i, cx| i.set_images(0, cx));
         }
+        if let Some(id) = part("id") {
+            if self.status == "Connected" { let _ = self.tx.try_send(Command::Action("reply-drop".into(), String::new())); }
+            self.screens.attacher.replied = id.to_string();
+        }
+        self.sync_removed();
+        self.drafts.remove(&self.selected); self.screens.drafts.set(&self.selected, "");
+        self.screens.pending_draft = None; self.screens.popup_fast = None; self.screens.last_caret = 0;
+        true
+    }
+    /// The thread on show is still "Loading…": the files above its box are drawn from the window's own list, and a message sent from there takes them.
+    pub(crate) fn files_while_loading(&mut self, cx: &mut Context<Self>) {
+        if self.data["thread"]["loading"] != true { return }
+        let id = crate::string(&self.data["thread"], "id");
+        self.data["thread"]["attaching"] = self.screens.attacher.listed(&id);
+        self.sync_removed();
+        let count = attach::pictures(&self.data["thread"]).len();
+        self.input.update(cx, |i, cx| i.set_images(count, cx));
+        cx.notify();
+    }
+    /// Files the window told a hub again (a restart, a line or a hub that came back) may be gone from its disk. The hub lists them all the same, and the
+    /// message would go without them: it is asked once for each, when its thread is on show and lists it. `open`: not yet taken by the hub.
+    pub(crate) fn look_for_files(&mut self, open: &[String], cx: &mut Context<Self>) {
+        let a = &mut self.screens.attacher;
+        for p in open { if !a.again.contains(p) { a.again.push(p.clone()); } }
+        if a.again.is_empty() || self.data["thread"]["loading"] == true { return }
+        let Some(target) = a.target.clone() else { return };
+        let here: Vec<String> = attach::pictures(&self.data["thread"]).into_iter().filter(|p| a.again.contains(p) && !open.contains(p)).collect();
+        if here.is_empty() { return }
+        a.again.retain(|p| !here.contains(p));
+        let thread = crate::string(&self.data["thread"], "id");
+        let ask = cx.background_executor().spawn(async move { here.into_iter().filter(|p| attach::gone(&target, p)).collect::<Vec<_>>() });
+        cx.spawn(async move |weak, cx| {
+            let gone = ask.await;
+            if !gone.is_empty() { let _ = weak.update(cx, |this, cx| this.files_gone(&thread, gone, cx)); }
+        }).detach();
+    }
+    /// They leave the box with their marks in the words, and one line says so. Another thread is on show by now: when this one is again.
+    fn files_gone(&mut self, thread: &str, gone: Vec<String>, cx: &mut Context<Self>) {
+        if crate::string(&self.data["thread"], "id") != thread || self.data["thread"]["loading"] == true { self.screens.attacher.again.extend(gone); return }
+        let numbers: Vec<usize> = attach::pictures(&self.data["thread"]).iter().enumerate().filter(|(_, p)| gone.contains(p)).map(|(i, _)| i + 1).collect();
+        if numbers.is_empty() { return }
+        self.remove_images(&numbers, cx);
+        self.error = crate::i18n::t("gpui.imp.the.file.is.gone.choose"); self.ui_epoch += 1;
+        cx.notify();
+    }
+    // An older picture may arrive between the click and the hub's acknowledgement.
+    pub(super) fn sync_removed(&mut self) {
+        let attacher = &mut self.screens.attacher;
+        if !attacher.replied.is_empty() {
+            if self.data["thread"]["replying"]["id"] == attacher.replied.as_str() { self.data["thread"]["replying"] = Value::Null; } else { attacher.replied.clear(); }
+        }
+        let removing = &mut attacher.removing;
+        if removing.is_empty() { return }
+        let mut listed = Vec::new();
+        for at in ["/thread/attaching", "/bot/attaching"] {
+            let Some(items) = self.data.pointer_mut(at).and_then(Value::as_array_mut) else { continue };
+            items.retain(|a| match removing.iter().find(|p| a["path"] == **p) { Some(p) => { listed.push(p.clone()); false } None => true });
+        }
+        removing.retain(|p| listed.contains(p));
     }
     pub(crate) fn pick_files(&mut self, cx: &mut Context<Self>) {
         // test hook: BACKPLANE_GPUI_PICK_FILES=<path>:<path> stands in for the system file dialog (a private display has no portal)
@@ -136,9 +205,25 @@ impl Backplane {
             if let Ok(Ok(Some(paths))) = rx.await { let _ = weak.update(cx, |this, cx| this.attach_event(&ComposerEvent::Files(paths), cx)); }
         }).detach();
     }
+    /// On the list after a refused thread: what the person edits there is kept as that thread's draft, as it was while the thread was open. True when
+    /// the box holds such an edit.
+    pub(crate) fn keep_list_edit(&mut self, text: &str) -> bool {
+        let Some(list) = self.refused_list.as_mut() else { return false };
+        if let Some(draft) = list.keep(&mut self.drafts, text) { self.screens.drafts.set(&list.thread, &draft); }
+        list.edited(text)
+    }
+    /// The list after a refused thread is left, or its hub is: None when the window was not on one, else whether the person had edited the words there.
+    pub(crate) fn leave_refused_list(&mut self, cx: &App) -> Option<bool> {
+        let text = self.input.read(cx).content.to_string();
+        let edited = self.keep_list_edit(&text);
+        self.refused_list.take()?;
+        self.screens.drafts.kick();
+        Some(edited)
+    }
     /// The composer's text changed: keep it as this thread's draft (written in the background) and tell the hub,
     /// which decides the popup rows (`thread.skills`) from it. True when the text really changed.
     pub(crate) fn draft_changed(&mut self, text: &str) -> bool {
+        self.keep_list_edit(text);
         if self.drafts.get(&self.selected).map_or(text.is_empty(), |d| d == text) { return false; }
         let old = self.drafts.get(&self.selected).cloned().unwrap_or_default(); self.voice_typed(&old, text);
         if box_thread(&self.selected, self.project_page.is_some()).is_empty() { return true; }
@@ -165,6 +250,17 @@ impl Backplane {
             self.screens.popup_off = None;
             self.input.update(cx, |i, cx| i.set_with_caret(d, caret, cx));
         }
+    }
+    /// The hub holds the box's newer text and nothing else changed (`Event::DraftSeen`): kept in the picture, where the popup, the pills and a picked
+    /// row's completion compare it with the box. True when one of those is on screen and has to be drawn again.
+    pub(crate) fn draft_seen(&mut self, seen: crate::delta::DraftSeen, cx: &mut Context<Self>) -> bool {
+        let Some(thread) = self.data.get_mut("thread").and_then(Value::as_object_mut).filter(|t| t.get("id") == Some(&seen.thread)) else { return false };
+        thread.insert("draft".into(), seen.draft);
+        if seen.caret.is_null() { thread.remove("draftCaret"); } else { thread.insert("draftCaret".into(), seen.caret); }
+        let rows = |k: &str| thread.get(k).and_then(Value::as_array).is_some_and(|a| !a.is_empty());
+        let drawn = rows("skills") || rows("draftRefs") || !self.screens.draft_skills.1.is_empty();
+        self.draft_from_hub(cx);
+        drawn
     }
     /// Flush any coalesced pending draft immediately before sending a popup pick (`skill`) so the hub sees the latest text and caret.
     pub(crate) fn flush_pending_draft(&mut self) {
@@ -225,19 +321,57 @@ impl Backplane {
             });
         }).detach();
     }
+    /// A picture without a thread arrived. A room's is one: `picture_arrived` is not called for it.
+    pub(crate) fn room_arrived(&mut self, cx: &mut Context<Self>) { if self.room_pictures() { self.sync_removed(); } else { self.list_arrived(cx); } }
+    /// The list is on show, no thread is selected and the box is empty: the words typed on it before the hub changed are back in the box, and saved no
+    /// more, so that they do not come again once they are sent.
+    fn list_arrived(&mut self, cx: &mut Context<Self>) {
+        if !self.data.is_object() || self.data["bot"].is_object() || self.project_page.is_some() || !self.selected.is_empty() { return }
+        if !self.input.read(cx).content.trim().is_empty() { return }
+        let Some(words) = self.drafts.remove(super::drafts::LIST) else { return };
+        self.leave_refused_list(cx); // the box is not the refused thread's any more
+        self.screens.drafts.set(super::drafts::LIST, "");
+        self.screens.drafts.kick();
+        self.screens.last_caret = words.len();
+        self.input.update(cx, |i, cx| i.set(words, cx));
+    }
+    /// The hub is left with no thread selected: what the box holds is the list's, and waits under its own name in this hub's drafts. A Send whose chat
+    /// was not made yet has not gone either: its text is kept with it, and is not given back on the next hub.
+    pub(crate) fn keep_list_words(&mut self, cx: &App) {
+        if self.project_page.is_some() || !self.selected.is_empty() { return }
+        let text = self.input.read(cx).content.to_string();
+        let sent = super::projects::take_back(&mut self.screens.projects.first_send);
+        if sent.is_some() { self.arm_new = None; }
+        for words in [sent.filter(|t| *t != text), Some(text)].into_iter().flatten() {
+            let Some(all) = super::drafts::list_words(&self.drafts, &words) else { continue };
+            self.screens.drafts.set(super::drafts::LIST, &all);
+            self.drafts.insert(super::drafts::LIST.into(), all);
+        }
+    }
+    /// The uploads the hub lists above the box of the room on screen are over, and its box can post again. False: no room is shown.
+    fn room_pictures(&mut self) -> bool {
+        let Some(room) = attach::room_target(&self.data["bot"]) else { return false };
+        let paths = attach::pictures(&self.data["bot"]);
+        self.screens.attacher.show(&room);
+        self.screens.attacher.previews.reconcile(&room, &paths);
+        for b in self.screens.attacher.batches.iter().filter(|b| b.thread == room) {
+            b.paths.lock().unwrap().retain(|p| !paths.contains(p));
+        }
+        true
+    }
     /// A picture arrived: startup restores its saved draft, and a hub-driven thread/bot switch swaps the composer's draft; open asks get their boxes.
     pub(crate) fn picture_arrived(&mut self, selected: &str, cx: &mut Context<Self>) {
         // every picture names the thread on screen, so an upload that ends later is reported only if it is still the one shown (a bot's chat is opened by its row, which never goes through thread_switch)
-        if let Some(room) = attach::room_target(&self.data["bot"]) {
-            let paths = attach::pictures(&self.data["bot"]);
-            self.screens.attacher.show(&room);
-            self.screens.attacher.previews.reconcile(&room, &paths);
-            for b in self.screens.attacher.batches.iter().filter(|b| b.thread == room) {
-                b.paths.lock().unwrap().retain(|p| !paths.contains(p));
-            }
-        } else if !selected.is_empty() { self.screens.attacher.show(selected); }
+        if !self.room_pictures() && !selected.is_empty() { self.screens.attacher.show(selected); }
         let box_now = self.input.read(cx).content.to_string();
-        if let Some(next) = super::drafts::on_picture(&mut self.drafts, &self.selected, selected, &box_now, self.project_page.is_some()) {
+        // A link skips select_id. After a refusal the words are saved under the thread left: the original with
+        // its image marks, or what the person made of it. Restore only the destination's draft, even when it is blank.
+        let next = if self.leave_refused_list(cx).is_some() {
+            Some(self.drafts.get(selected).cloned().unwrap_or_default())
+        } else {
+            super::drafts::on_picture(&mut self.drafts, &self.selected, selected, &box_now, self.project_page.is_some())
+        };
+        if let Some(next) = next {
             if !self.selected.is_empty() {
                 self.screens.drafts.set(&self.selected, if box_now.trim().is_empty() { "" } else { &box_now });
                 self.screens.drafts.kick();
@@ -312,7 +446,7 @@ impl Backplane {
     fn timeline_seek(&mut self) {
         let Some((id, off)) = self.screens.seeking.clone() else { return };
         if self.timeline.logical_scroll_top().item_ix < self.timeline.item_count() { self.screens.seeking = None; return; }
-        if let Some(ix) = self.data["thread"]["entries"].as_array().and_then(|r| r.iter().position(|e| e["id"].as_str() == Some(&id))) {
+        if let Some(ix) = self.data["thread"]["entries"].as_array().and_then(|r| history::seek_row(r, &id)) {
             self.timeline.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(off) });
             self.screens.seeking = None;
         }
@@ -393,17 +527,8 @@ impl Backplane {
             "y": -f32::from(self.timeline.scroll_px_offset_for_scrollbar().y), "max": f32::from(self.timeline.max_offset_for_scrollbar().height),
             "seeking": self.screens.seeking.is_some(), "paging": self.screens.paging.is_some(), "older": !crate::string(&self.data["thread"], "historyOlder").is_empty()}));
     }
-    /// Whether the reader is far from the end of the thread (more than about a screen of rows below): the "Latest" chip shows then. Kept here,
-    /// one window per process, so the timeline's part can show it without a field of its own.
-    pub(crate) fn far_from_end(&self) -> bool { LATEST_FAR.load(std::sync::atomic::Ordering::Relaxed) }
-    /// The newest reading of the list: true when what is below the screen is more than FAR px. Answers whether it changed.
-    pub(crate) fn note_far(&self) -> bool {
-        let (max, y) = (f32::from(self.timeline.max_offset_for_scrollbar().height), -f32::from(self.timeline.scroll_px_offset_for_scrollbar().y));
-        let far = far_from(max, y);
-        LATEST_FAR.swap(far, std::sync::atomic::Ordering::Relaxed) != far
-    }
     /// The end of the thread, and following it again. (Past the last row: the list takes it for its end.)
-    pub(crate) fn timeline_to_end(&self) { self.timeline.scroll_to(ListOffset { item_ix: self.timeline.item_count(), offset_in_item: px(0.) }); LATEST_FAR.store(false, std::sync::atomic::Ordering::Relaxed); }
+    pub(crate) fn timeline_to_end(&self) { self.timeline.scroll_to(ListOffset { item_ix: self.timeline.item_count(), offset_in_item: px(0.) }); }
     /// Scroll the timeline up (`dir < 0`) or down (`dir > 0`) by ~85% of one viewport (PageUp / PageDown),
     /// proactively triggering older-history prefetch when scrolling up and resuming stick-to-bottom at the end.
     pub(crate) fn timeline_page(&mut self, dir: i32, cx: &mut Context<Self>) {
@@ -415,7 +540,6 @@ impl Backplane {
             self.timeline_to_end();
         } else {
             self.timeline.scroll_by(px(dir.signum() as f32 * step));
-            let _ = self.note_far();
             if dir < 0 { self.history_want(cx); }
         }
         cx.notify();
@@ -424,23 +548,23 @@ impl Backplane {
     pub(crate) fn timeline_to_top(&mut self, cx: &mut Context<Self>) {
         if self.data["thread"]["entries"].as_array().map_or(true, |a| a.is_empty()) { return; }
         self.timeline.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
-        let _ = self.note_far();
         self.history_want(cx);
         cx.notify();
     }
-    /// Keep optimistic room/swarm post echoes across intermediate pictures until the hub's real post arrives.
-    pub(crate) fn room_picture(&mut self, prev_bot: &Value) { keep_room_echoes(prev_bot, &mut self.data["bot"]); }
-    /// Drop any un-ACKed room/swarm optimistic echoes on disconnect so they never linger as delivered.
-    pub(crate) fn clear_room_echoes(&mut self) {
-        const ECHO: &str = "local-echo-";
-        for key in ["posts"] {
-            if let Some(arr) = self.data["bot"][key].as_array_mut() {
-                arr.retain(|r| !r["id"].as_str().is_some_and(|id| id.starts_with(ECHO)));
-            }
-        }
-        if let Some(arr) = self.data["bot"]["swarm"]["posts"].as_array_mut() {
-            arr.retain(|r| !r["id"].as_str().is_some_and(|id| id.starts_with(ECHO)));
-        }
+    /// The open room's page with this window's own posts that are on their way (unsent.rs), after the hub's.
+    pub(crate) fn sync_room_posts(&mut self) {
+        let Some(bot) = self.data.pointer_mut("/bot").filter(|b| b["kind"] == "room") else { return };
+        if self.screens.unsent_rooms.into_room(bot) { self.send_room_posts(); }
+    }
+    /// The next post to a room goes, when none is on its way.
+    pub(crate) fn send_room_posts(&mut self) {
+        if !self.screens.unsent_rooms.live { return }
+        let Some((tag, i)) = self.screens.unsent_rooms.next_asked() else { return };
+        if self.tx.try_send(Command::Ask(super::unsent::Unsent::method(&i).into(), super::unsent::Unsent::request(&i), tag)).is_err() { self.screens.unsent_rooms.not_asked(tag); }
+    }
+    /// The list of room posts changed: what can go goes, and the open room is drawn anew.
+    pub(crate) fn room_posts_changed(&mut self, cx: &mut Context<Self>) {
+        self.send_room_posts(); self.sync_room_posts(); self.ui_epoch += 1; cx.notify();
     }
     /// Reconcile the current thread's optimistic outbox bubbles (`local-unsent-*`) in-place at the tail of the timeline.
     pub(crate) fn sync_unsent_bubbles(&mut self) {
@@ -475,7 +599,11 @@ impl Backplane {
         // Reconcile outbox items whose `msg` id has already landed in the hub's picture (e.g. committed just before a restart).
         self.screens.unsent.ack_seen(&id, &fresh);
         let prev_id = crate::string(&prev, "id");
-        let held = if attach::raw_id(&prev_id) == raw && prev["loading"] != true { match prev["entries"].take() { Value::Array(a) => a, _ => vec![] } } else { vec![] };
+        let mut held = if attach::raw_id(&prev_id) == raw && prev["loading"] != true { match prev["entries"].take() { Value::Array(a) => a, _ => vec![] } } else { vec![] };
+        for (old, new) in history::land(&mut held, &fresh) {
+            if let Some(t) = self.screens.born.remove(&old) { self.screens.born.insert(new.clone(), t); }
+            self.screens.reg.borrow_mut().rename(&old, &new);
+        }
         // the window's own echo of a message just sent: kept at the end until a picture has the hub's row for it (a picture made before
         // the hub took the message, by the draft's last change or a turn's progress, would take it away again for a second or two)
         let has_echo = self.screens.born.keys().any(|id| id.starts_with(ECHO));
@@ -674,6 +802,7 @@ impl Backplane {
             if hub_on == p || self.screens.rail_at.map_or(true, |t| t.elapsed() > super::viewer::PRESS_WAIT) { self.screens.rail_pending = None; self.screens.rail_at = None; }
         }
         super::settings::sync(self, cx);
+        self.post_box_follows(cx);
         super::onboard::sync(self, cx);
         super::projects::sync(self, cx);
         super::plotview::report_state(self);
@@ -683,7 +812,8 @@ impl Backplane {
         self.browser_page(cx);
         self.solidcraft_sync(cx);
         // a form or a room page opened: its first field takes the keys; closed: back to the composer
-        let open = super::bots::focus_target(&self.data);
+        let mut open = super::bots::focus_target(&self.data);
+        if matches!(open.as_str(), "rpost" | "rtext") && !matches!(self.keys_go(), super::shown::Keys::Field(_)) { open.clear(); } // (a project's page is over it)
         if open != self.screens.bots_open { self.screens.bots_open = open.clone(); if open.is_empty() { self.want_focus = true; } else { self.screens.focus_field = Some(open); } }
         // settings opened: the keys go into it; closed: back to the composer
         let open = super::settings::is_open(self);
@@ -905,12 +1035,6 @@ pub fn start_page(data: &serde_json::Value) -> String {
     data["browserStart"].as_str().filter(|s| !s.is_empty()).unwrap_or("https://www.google.com").to_string() /* i18n-ok: an address */
 }
 
-/// How far below the screen the thread may go on before "Latest" is offered (about a screen of rows).
-pub const FAR: f32 = 600.0;
-static LATEST_FAR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// `max` the list's scroll range, `y` how far down it is (both px): far when more than FAR is left below.
-pub fn far_from(max: f32, y: f32) -> bool { max - y > FAR }
-
 #[cfg(test)]
 mod tests {
     #[core::prelude::v1::test]
@@ -1049,26 +1173,6 @@ pub(crate) fn keep_echoes(mut fresh: Vec<Value>, echoes: &[Value], held_ids: &st
     let extra_new = new_users.saturating_sub(matched_by_id);
     fresh.extend(remaining.into_iter().skip(extra_new).cloned());
     fresh
-}
-
-/// Keep optimistic `local-echo-*` room/swarm posts across intermediate pictures until the hub's own `mine` post arrives.
-pub(crate) fn keep_room_echoes(prev_bot: &Value, next_bot: &mut Value) {
-    const ECHO: &str = "local-echo-";
-    if prev_bot["kind"] != "room" || next_bot["kind"] != "room" || prev_bot["id"] != next_bot["id"] { return }
-    let merge_arr = |prev: &Value, next: &mut Value| {
-        let Some(held) = prev.as_array() else { return };
-        let echoes: Vec<Value> = held.iter().filter(|r| r["id"].as_str().is_some_and(|id| id.starts_with(ECHO))).cloned().collect();
-        if echoes.is_empty() { return }
-        let Some(fresh) = next.as_array_mut() else { return };
-        let held_ids: std::collections::HashSet<&str> = held.iter().filter_map(|r| r["id"].as_str()).collect();
-        let new_mine = fresh.iter().filter(|r| r["mine"] == true && r["id"].as_str().is_some_and(|id| !held_ids.contains(id))).count();
-        fresh.extend(echoes.into_iter().skip(new_mine));
-    };
-    if prev_bot["swarm"]["posts"].is_array() && next_bot["swarm"]["posts"].is_array() {
-        merge_arr(&prev_bot["swarm"]["posts"], &mut next_bot["swarm"]["posts"]);
-    } else if prev_bot["posts"].is_array() && next_bot["posts"].is_array() {
-        merge_arr(&prev_bot["posts"], &mut next_bot["posts"]);
-    }
 }
 
 #[cfg(test)]

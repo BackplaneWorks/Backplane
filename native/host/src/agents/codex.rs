@@ -78,7 +78,10 @@ pub fn profile_toml(a: &ArgsIn) -> String {
     // a long kicad_edit (a route, a plan_apply) runs past Codex's 60 s default for one tool call: the hub's tools bound themselves
     lines.push(format!("mcp_servers.backplane.tool_timeout_sec = {}", TOOL_TIMEOUT_SEC));
     if !a.pcbparts.is_empty() {
-        lines.push(format!("mcp_servers.pcbparts.url = {}", Value::String(a.pcbparts.into())));
+        // at the hub's own address it takes the thread's key, as `backplane` does: by the env var, never written here
+        let (url, key) = split_key(a.pcbparts);
+        lines.push(format!("mcp_servers.pcbparts.url = {}", Value::String(url.into())));
+        if !key.is_empty() { lines.push(format!("mcp_servers.pcbparts.bearer_token_env_var = \"{BEARER_VAR}\"")); }
         lines.push(format!("mcp_servers.pcbparts.default_tools_approval_mode = \"{}\"", backplane_mcp_approval(a.runtime)));
     }
     let mut i = 0;
@@ -177,7 +180,7 @@ impl Cx {
                 let it = o.get("item").unwrap_or(&Value::Null); self.seq += 1; let seq = self.seq; let id = s(it, "id");
                 match s(it, "type") {
                     "agent_message" => { out.push(json!({"$":"MessagePosted","thread":th,"msg":if id.is_empty() { hub_id("c", at, seq) } else { format!("{id}-{at}-{seq}") },"role":"assistant","text":s(it, "text"),"at":at})); fx.delta_end = true }
-                    "command_execution" => out.push(json!({"$":"ActivityLogged","thread":th,"act":if id.is_empty() { hub_id("x", at, seq) } else { format!("{id}-{at}-{seq}") },"tone":"tool","kind":"shell","summary":s(it, "command"),"at":at})),
+                    "command_execution" => out.push(json!({"$":"ActivityLogged","thread":th,"act":if id.is_empty() { hub_id("x", at, seq) } else { format!("{id}-{at}-{seq}") },"tone":"tool","kind":"shell","summary":super::providers::acp::extract_command(it, true).unwrap_or_else(|| s(it, "command").to_string()),"at":at})),
                     "file_change" => out.push(json!({"$":"ActivityLogged","thread":th,"act":hub_id("f", at, seq),"tone":"tool","kind":"edit","summary":it.get("changes").map(|c| c.to_string()).unwrap_or_else(|| "null".into()),"at":at})),
                     "todo_list" => out.push(json!({"$":"TodosChanged","thread":th,"who":"agent","data":todo_data(it),"at":at})),
                     "reasoning" if self.think && !s(it, "text").trim().is_empty() => out.push(json!({"$":"ActivityLogged","thread":th,"act":format!("think:{}", if id.is_empty() { hub_id("r", at, seq) } else { format!("{id}-{at}-{seq}") }),"tone":"thinking","kind":"thinking","summary":s(it, "text"),"at":at})),
@@ -248,16 +251,23 @@ pub fn step_for(o: &Value) -> Option<String> {
 }
 
 // ---- Riding mail: a message for a running Codex turn waits as the setting `ride.<thread>` ----
-fn ride_entries(v: &str) -> Vec<(String, String, bool)> {
+#[derive(Clone, Copy, PartialEq)]
+enum Wake { Normal, Room, Quiet }
+fn ride_entries(v: &str) -> Vec<(String, String, Wake)> {
     serde_json::from_str::<Value>(v).ok().and_then(|j| j.as_array().map(|a| a.iter().map(|x| {
         let id = s(x, "id").to_string();
         let quiet = x.get("quiet").and_then(Value::as_bool).unwrap_or(false) || id.starts_with("told:");
-        (id, s(x, "text").to_string(), quiet)
+        let wake = if quiet { Wake::Quiet } else if x["room"] == true { Wake::Room } else { Wake::Normal };
+        (id, s(x, "text").to_string(), wake)
     }).collect())).unwrap_or_default()
 }
-fn ride_show_entries(xs: &[(String, String, bool)]) -> String {
+fn ride_show_entries(xs: &[(String, String, Wake)]) -> String {
     if xs.is_empty() { return String::new() }
-    Value::Array(xs.iter().map(|(i, t, q)| if *q { json!({"id":i,"text":t,"quiet":true}) } else { json!({"id":i,"text":t}) }).collect()).to_string()
+    Value::Array(xs.iter().map(|(i, t, wake)| match wake {
+        Wake::Quiet => json!({"id":i,"text":t,"quiet":true}),
+        Wake::Room => json!({"id":i,"text":t,"room":true}),
+        Wake::Normal => json!({"id":i,"text":t}),
+    }).collect()).to_string()
 }
 pub fn ride_read(v: &str) -> Vec<(String, String)> {
     ride_entries(v).into_iter().map(|(i, t, _)| (i, t)).collect()
@@ -266,19 +276,30 @@ pub fn ride_show(xs: &[(String, String)]) -> String {
     if xs.is_empty() { String::new() } else { Value::Array(xs.iter().map(|(i, t)| json!({"id":i,"text":t})).collect()).to_string() }
 }
 /// Whether the waiting ride carries at least one wake-worthy entry (not solely quiet context notes like `told:` or `ride_note`).
-pub fn ride_wakes(v: &str) -> bool { ride_entries(v).iter().any(|(_, _, quiet)| !*quiet) }
+pub fn ride_wakes(v: &str) -> bool { ride_entries(v).iter().any(|(_, _, wake)| *wake != Wake::Quiet) }
+/// A deliberate Stop leaves pending room posts for the next real turn. Other wakes keep their usual priority.
+pub fn ride_stop_rooms(v: &str) -> Option<String> {
+    let mut xs = ride_entries(v);
+    if !xs.iter().any(|(_, _, wake)| *wake == Wake::Room) { return None }
+    for (_, _, wake) in &mut xs { if *wake == Wake::Room { *wake = Wake::Quiet } }
+    Some(ride_show_entries(&xs))
+}
+pub fn ride_add_room(v: &str, id: &str, text: &str) -> String { ride_append(v, id, text, Wake::Room) }
 /// Ride.add: once (a message already there is not added again). The mailroom's `told:` notes (bots/mail/escalate.rs `private_tell`: "your private mailroom just told
 /// the person this") fold into ONE waiting entry, the newest's id: they start no turn, so before Nov 20 they waited until the person wrote and arrived 110 and 41 at a time.
 pub fn ride_add(v: &str, id: &str, text: &str) -> String { ride_add_k(v, id, text, id.starts_with("told:")) }
 /// Ride.add with explicit quietness: `quiet` entries wait for the next Backplane tool result or the next real turn and never start a turn on their own.
 pub fn ride_add_k(v: &str, id: &str, text: &str, quiet: bool) -> String {
+    ride_append(v, id, text, if quiet { Wake::Quiet } else { Wake::Normal })
+}
+fn ride_append(v: &str, id: &str, text: &str, wake: Wake) -> String {
     let mut xs = ride_entries(v); if xs.iter().any(|(i, _, _)| i == id) { return ride_show_entries(&xs) }
-    if !id.starts_with("told:") { xs.push((id.into(), text.into(), quiet)); return ride_show_entries(&xs) }
+    if !id.starts_with("told:") { xs.push((id.into(), text.into(), wake)); return ride_show_entries(&xs) }
     let (mut earlier, mut told) = (0, vec![]);
     for t in xs.iter().filter(|(i, _, _)| i.starts_with("told:")).map(|(_, t, _)| t.as_str()).chain([text]) { let (n, mut ys) = told_items(t); earlier += n; told.append(&mut ys) }
     xs.retain(|(i, _, _)| !i.starts_with("told:"));
     let text = if told.len() == 1 && earlier == 0 { text.to_string() } else { told_fold(earlier, &told) };
-    xs.push((id.into(), text, true)); ride_show_entries(&xs)
+    xs.push((id.into(), text, Wake::Quiet)); ride_show_entries(&xs)
 }
 const TOLD_HEAD: &str = "[Backplane] Your private mailroom told the person these in your conversation since your last turn. They are on screen there, and no phone alert went out: only your notify_person reaches their phone, so call it if they must know now. Do not repeat them otherwise, take them into account. If you have nothing to add, end with an empty reply.";
 const TOLD_KEEP: usize = 8;
@@ -297,14 +318,25 @@ fn told_fold(earlier: usize, xs: &[String]) -> String {
     format!("{TOLD_HEAD}{more}\n\n{}", xs[skip..].iter().map(|x| format!("- {}", one(x))).collect::<Vec<_>>().join("\n\n"))
 }
 
+/// The ride without the message `id`.
+pub fn ride_drop(v: &str, id: &str) -> String { let mut xs = ride_entries(v); xs.retain(|(i, _, _)| i != id); ride_show_entries(&xs) }
 pub fn ride_input(v: &str) -> String { ride_read(v).into_iter().map(|(_, t)| t).collect::<Vec<_>>().join("\n\n") }
 pub fn ride_block(v: &str) -> String {
     format!("[Backplane] Incoming messages, sent to you while this turn ran. Each is shown to you once; take them into account now:\n\n{}", ride_read(v).into_iter().map(|(_, t)| t).collect::<Vec<_>>().join("\n\n---\n\n"))
 }
+/// Ride.done: the ride emptied (when `clear_setting` is true), and the log told how much went where.
+pub fn ride_done_events(th: &str, v: &str, into: &str, at: u64, clear_setting: bool) -> Vec<Value> {
+    let xs = ride_read(v); let last = xs.last().map(|x| x.0.clone()).unwrap_or_default();
+    let act = json!({"$":"ActivityLogged","thread":th,"act":format!("ride:{last}"),"tone":"info","kind":"ride","summary":format!("Delivered {into}: {} waiting message(s)", xs.len()),"at":at});
+    if clear_setting {
+        vec![setting(format!("ride.{th}"), String::new(), at), act]
+    } else {
+        vec![act]
+    }
+}
 /// Ride.done: the ride emptied, and the log told how much went where.
 pub fn ride_done(th: &str, v: &str, into: &str, at: u64) -> Vec<Value> {
-    let xs = ride_read(v); let last = xs.last().map(|x| x.0.clone()).unwrap_or_default();
-    vec![setting(format!("ride.{th}"), String::new(), at), json!({"$":"ActivityLogged","thread":th,"act":format!("ride:{last}"),"tone":"info","kind":"ride","summary":format!("Delivered {into}: {} waiting message(s)", xs.len()),"at":at})]
+    ride_done_events(th, v, into, at, true)
 }
 pub fn ride_last(v: &str) -> String { ride_read(v).last().map(|x| x.0.clone()).unwrap_or_default() }
 
@@ -392,6 +424,14 @@ mod tests {
         assert_eq!(ride_input(&v), "one\n\ntwo"); assert!(ride_block(&v).ends_with("one\n\n---\n\ntwo"));
         let d = ride_done("t", &v, "into the running turn", 5); assert_eq!(d[0]["value"], ""); assert_eq!(d[1]["act"], "ride:m2"); assert_eq!(d[1]["summary"], "Delivered into the running turn: 2 waiting message(s)");
     }
+    #[test] fn command_execution_extracts_string_and_argv_commands() {
+        let mut cx = Cx::new("t1");
+        let fx1 = cx.codex_line(&json!({"type":"item.completed","item":{"id":"c1","type":"command_execution","command":"cargo test --offline"}}), "codex", "gpt", 10);
+        assert_eq!(fx1.events[0]["kind"], "shell");
+        assert_eq!(fx1.events[0]["summary"], "cargo test --offline");
+        let fx2 = cx.codex_line(&json!({"type":"item.completed","item":{"id":"c2","type":"command_execution","command":["/bin/bash","-lc","git status"]}}), "codex", "gpt", 11);
+        assert_eq!(fx2.events[0]["summary"], "git status");
+    }
 }
 
 #[cfg(test)]
@@ -409,5 +449,22 @@ mod laws {
         let mixed = ride_add_k(&q2, "room:r1:p1", "peer post", false);
         assert!(ride_wakes(&mixed), "adding a wake-worthy entry flips ride_wakes to true");
         assert_eq!(ride_read(&mixed).len(), 3);
+    }
+    #[test] fn room_ride_entries_wake_normally_and_become_quiet_on_stop() {
+        assert_eq!(ride_stop_rooms(""), None);
+        let q = ride_add_k("", "note-1", "fyi", true);
+        assert_eq!(ride_stop_rooms(&q), None);
+        let r = ride_add_room(&q, "p1", "peer 1");
+        let r = ride_add_room(&r, "p2", "peer 2");
+        assert!(ride_wakes(&r));
+        let held = ride_stop_rooms(&r).expect("room entries downgraded on stop");
+        assert!(!ride_wakes(&held), "stopped room entries do not immediately wake");
+        assert_eq!(ride_read(&held).len(), 3, "unread room entries stay preserved in order");
+        assert_eq!(ride_stop_rooms(&held), None, "already quiet");
+        // Normal wakes keep their priority even when room entries are downgraded.
+        let both = ride_add_room(&ride_add("", "w1", "urgent wake"), "p3", "peer 3");
+        let kept = ride_stop_rooms(&both).expect("room entry downgraded");
+        assert!(ride_wakes(&kept), "normal wake still wakes after stop");
+        assert_eq!(ride_read(&kept).len(), 2);
     }
 }

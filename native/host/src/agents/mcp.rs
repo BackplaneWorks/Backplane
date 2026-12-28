@@ -1,13 +1,11 @@
 //! The Backplane MCP server an agent is started with (`--mcp-config`): JSON-RPC over HTTP POST on a loopback port,
 //! one URL per thread and process generation (`/mcp/<thread>.<gen>?k=<HMAC>`), as src/core/mcp and server's
-//! Mcp.* do. Ported tools: permission_prompt (with its parked answer), thread_list, thread_read, thread_send,
-//! thread_interrupt, thread_wait, thread_update (title), viewer_show, orchestrator_capabilities, kicad_ipc and kicad_ipc_status (the files stream's crate::files::kicad::ipc). Every other tool the JS hub
-//! lists (delegation and tasks, work/wake/lock, secrets, terminals, browser, kicad_ipc, deploy, review, told, task board,
-//! settings) is not listed here and answers "unknown tool": it belongs to the stream that owns that area.
+//! Mcp.* do.
 //! tools/list is the JS hub's own definitions (fixtures/mcp-tools.json) for the tools implemented, plus the order tools, which depend on the thread (settings/order.rs).
 mod gate;
+pub(crate) mod page;
 mod human;
-pub(crate) use human::{dismissed, publishing, waiting_for_person, PendingResult, Prompt};
+pub(crate) use human::{answer_unread, dismissed, publishing, waiting_for_person, PendingResult, Prompt};
 #[cfg(test)]
 pub(crate) mod registry;
 #[cfg(test)]
@@ -16,7 +14,7 @@ pub use registry::Registered;
 pub use ToolSet as Registered;
 pub(crate) mod kicad_code;
 pub(crate) mod pilot;
-use super::{lines::hub_id, now_s, Agents};
+use super::{lines::{hub_id, s as sv}, now_s, Agents};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{sync::{Arc, Weak}, time::Duration};
@@ -109,7 +107,7 @@ pub fn shaped(ok: bool, body: &Value) -> Value {
         _ => content(ok, body),
     }
 }
-fn fail(msg: &str) -> (bool, Value) { (false, json!({"error":msg})) }
+pub(super) fn fail(msg: &str) -> (bool, Value) { (false, json!({"error":msg})) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AltiumTools { None, WriteOnly, All }
@@ -132,7 +130,6 @@ pub fn perm_text(v: &Value) -> Value { json!({"content":[{"type":"text","text":v
 pub fn perm_allow(input: &Value) -> Value { json!({"behavior":"allow","updatedInput":input}) }
 pub fn perm_deny(msg: &str) -> Value { json!({"behavior":"deny","message":msg}) }
 pub const PLAN_NOTE: &str = "The client captured your proposed plan. Stop here and wait for the user's feedback or implementation request.";
-fn sv<'a>(v: &'a Value, k: &str) -> &'a str { v.get(k).and_then(Value::as_str).unwrap_or("") }
 pub fn perm_detail(input: &Value) -> String {
     for k in ["command", "file_path", "url", "pattern"] { let x = sv(input, k); if !x.is_empty() { return x.to_string() } }
     input.to_string().chars().take(400).collect()
@@ -268,7 +265,38 @@ pub(super) enum Permission {
 
 pub struct Parked { pub thread: String, pub tool: String, pub input: Value, pub id: Value, pub tx: oneshot::Sender<String> }
 
-pub struct Mcp { pub port: u16, pub(crate) secret: String, ag: Weak<Agents>, tools: Vec<Value>, sem: Arc<Semaphore> }
+/// How long an agent's first tool list waits for the project's folder (it is asked for once a process, and a slow disk's tools should be on it).
+const LISTED: Duration = Duration::from_secs(5);
+/// What a thread's tool list needs to know of the project's folder.
+#[derive(Clone, Default)]
+struct Folder { kicad: bool, altium: bool, /** a board or a schematic */ design: bool, mech: bool, greenfield: bool, intent: bool, circuit: bool }
+impl Folder {
+    /// A folder that never answered: every tool a project may have is on the list, and says itself that the folder does not answer.
+    const UNSEEN: Folder = Folder { kicad: false, altium: false, design: false, mech: false, greenfield: true, intent: false, circuit: true };
+    /// Reads the folder: on a thread that may wait.
+    fn look(cwd: &str) -> Folder {
+        use super::prompt as p;
+        let main = crate::files::kicad::canonical::main_of(cwd); let cad = p::read_cad(&main);
+        let drawn = |c: &p::CadProjects| !c.canonical.pcb.is_empty() || !c.canonical.sch.is_empty();
+        Folder { kicad: cad.has_kicad(), altium: cad.has_altium(), design: drawn(&cad) || main != cwd && drawn(&p::read_cad(cwd)), mech: p::has_mech_files(&main), greenfield: p::is_greenfield_project(&main),
+            intent: p::intent_md_has_hardware_intent(&main), circuit: crate::files::kicad::project::circuit_entry(std::path::Path::new(cwd)).is_some() }
+    }
+}
+/// Whether the tool works in the project's folder. (SolidCraft's ask it themselves, solidcad.rs; a job's start and a terminal do too.)
+fn in_folder(name: &str) -> bool {
+    !matches!(name, "blender_status" | "blender_runtime" | "blender_library" | "blender_swatches" | "sexcrandr_status")
+        && (["kicad_", "blender_", "sexcrandr_", "files_", "viewer_"].iter().any(|p| name.starts_with(p)) || matches!(name, "altium_write" | "tscircuit_export" | "design_review" | "design_review_judged" | "gerber_verify" | "order_review" | "secret_run"))
+}
+/// The folder a tool call has to ask first; None when it needs none, or names a file somewhere else.
+async fn folder_of(ag: &Arc<Agents>, thread: &str, name: &str, a: &Value) -> Option<String> {
+    if !in_folder(name) { return None }
+    let cwd = ag.world().await.cwd(thread); if cwd.is_empty() { return None }
+    let path = sv(a, "path").trim(); if name == "kicad_edit" && path.is_empty() { return None } // (only describes itself)
+    if crate::plat::fs::is_abs(path) && !std::path::Path::new(path).starts_with(crate::files::kicad::canonical::main_of(&cwd)) { return None }
+    Some(cwd)
+}
+
+pub struct Mcp { pub port: u16, pub(crate) secret: String, ag: Weak<Agents>, tools: Vec<Value>, sem: Arc<Semaphore>, /** the parts server at our own address (mcpx/parts.rs) */ pub parts: Arc<crate::mcpx::parts::Parts> }
 
 impl Mcp {
     pub async fn start(ag: &Arc<Agents>) -> anyhow::Result<Arc<Mcp>> {
@@ -299,7 +327,8 @@ impl Mcp {
         let port = l.local_addr()?.port();
         let all: Value = serde_json::from_str(TOOLS_JSON)?;
         let tools: Vec<Value> = all["result"]["tools"].as_array().cloned().unwrap_or_default().into_iter().filter(|t| IMPLEMENTED.contains(&sv(t, "name"))).collect();
-        let m = Arc::new(Mcp { port, secret, ag: Arc::downgrade(ag), tools, sem: Arc::new(Semaphore::new(MAX_CONNS)) });
+        let parts = Arc::new({ let h = home.clone(); tokio::task::spawn_blocking(move || crate::mcpx::parts::Parts::load(&h)).await? });
+        let m = Arc::new(Mcp { port, secret, ag: Arc::downgrade(ag), tools, sem: Arc::new(Semaphore::new(MAX_CONNS)), parts });
         if m.port != want_port || saved["secret"].as_str() != Some(m.secret.as_str()) {
             let (file, body) = (home.join("mcp").join("endpoint.json"), json!({"port": m.port, "secret": m.secret}).to_string());
             let _ = tokio::task::spawn_blocking(move || { let _ = std::fs::create_dir_all(file.parent().unwrap_or(std::path::Path::new("."))); let _ = std::fs::write(&file, body); }).await;
@@ -406,6 +435,7 @@ impl Mcp {
             trace(port, cid, &format!("head {method} {} clen={clen} chunked={chunked} close={close} got={}", target.split('?').next().unwrap_or(""), buf.len() - head_len));
             let (path, query) = target.split_once('?').unwrap_or((&target, ""));
             let seg = path.strip_prefix("/mcp/").unwrap_or("");
+            let (seg, parts) = match seg.strip_suffix("/parts") { Some(s) => (s, true), None => (seg, false) }; // the parts server, by the same key
             // the key rides in `Authorization: Bearer` (Codex: its argv never carries it, F-009) or, for a client that can only hold a URL, in `?k=`
             let k = if bearer.is_empty() { query.split('&').find_map(|p| p.strip_prefix("k=")).unwrap_or("") } else { bearer.as_str() };
             if seg.is_empty() || !same(k, &mcp_key(&self.secret, seg)) {
@@ -470,6 +500,11 @@ impl Mcp {
                 if close { finish_close(&mut s).await; return Ok(()) }
                 continue;
             }
+            if parts {
+                self.parts.serve(self.ag.upgrade(), seg, &body, &mut s, close).await?;
+                if close { finish_close(&mut s).await; return Ok(()) }
+                continue;
+            }
             let (thread, gen) = seg.split_once('.').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or((seg.to_string(), String::new()));
             if tracing() { let o: Value = serde_json::from_str(&body).unwrap_or(Value::Null); trace(port, cid, &format!("dispatch {seg} {} {}", sv(&o, "method"), o.pointer("/params/name").and_then(Value::as_str).unwrap_or(""))); }
             let t0 = std::time::Instant::now();
@@ -485,13 +520,14 @@ impl Mcp {
     /// The initial provider payload. Discovery and authorization use the complete
     /// thread-specific catalog, including tools omitted from this projection.
     pub async fn list_tools(&self, ag: &Arc<Agents>, thread: &str) -> Vec<Value> {
-        let (tools, compact, kicad) = self.catalog(ag, thread).await;
+        let (tools, compact, kicad) = self.catalog(ag, thread, LISTED).await;
         if !compact { return tools }
         let parts = match crate::mcpx::svc::get() { Some(m) => m.pcbparts().await, None => true };
         super::discovery::initial(tools, kicad, parts)
     }
 
-    async fn catalog(&self, ag: &Arc<Agents>, thread: &str) -> (Vec<Value>, bool, bool) {
+    /// `most`: how long to wait for what the project's folder says; past that it is what it said last (files/reach.rs `known`).
+    async fn catalog(&self, ag: &Arc<Agents>, thread: &str, most: Duration) -> (Vec<Value>, bool, bool) {
         let mut tools = self.tools.clone();
         if let Some(driver) = crate::term::driver::get(&ag.hub) {
             let owner = crate::term::driver::browser_owner(&ag.hub, thread);
@@ -499,7 +535,7 @@ impl Mcp {
         }
         tools.extend(crate::settings::order::listed(ag, thread).await);
         for s in ag.tool_sets() { tools.extend(s.list(thread)) }
-        let (cwd, tier, is_bot, th_hw, th_title, compact) = {
+        let (cwd, tier, is_bot, th_hw, th_title, compact, claude) = {
             let w = ag.world().await;
             let cwd = w.cwd(thread);
             let t = w.threads.get(thread);
@@ -509,51 +545,25 @@ impl Mcp {
             let model = crate::settings::models::sanitize_model_now(&prov, &raw_model);
             let tier = super::tier::ModelTier::classify(&prov, &model, &w.setting(super::tier::SETTING_TIER), &w.setting(super::tier::SETTING_FRONTIER_MODELS));
             let is_bot = !w.bot(thread).is_empty();
-            (cwd, tier, is_bot, th_hw, th_title, super::discovery::compact(&prov))
+            (cwd, tier, is_bot, th_hw, th_title, super::discovery::compact(&prov), prov == "claude")
         };
+        // the folder is never looked at here: this runs before every tool, and most of them need nothing of it
+        let folder = if cwd.is_empty() { Folder::default() } else { let d = cwd.clone(); crate::files::reach::known("tools", &cwd, most, move || Folder::look(&d)).await.unwrap_or(Folder::UNSEEN) };
         let (alt_tools, has_design, has_ki, has_alt, has_mech, alt_inst, greenfield, hw_intent) = if cwd.is_empty() {
             (AltiumTools::None, false, false, false, false, false, false, th_hw || super::prompt::has_hardware_intent(&th_title))
         } else {
-            let main = crate::files::kicad::canonical::main_of(&cwd);
-            let altium_override = ag.host.altium_installed;
-            let cad = if let Some(c) = super::prompt::read_cad_cached(&main) {
-                c
-            } else {
-                let m = main.clone();
-                tokio::task::spawn_blocking(move || super::prompt::read_cad(&m)).await.unwrap_or_else(|_| super::prompt::CadProjects { canonical: Default::default(), kicad: vec![], altium: vec![] })
-            };
-            let has_alt = cad.has_altium();
-            let has_ki = cad.has_kicad();
-            let (has_mech, greenfield, intent_hw) = {
-                let m = main.clone();
-                tokio::task::spawn_blocking(move || {
-                    (
-                        super::prompt::has_mech_files(&m),
-                        !is_bot && super::prompt::is_greenfield_project(&m),
-                        super::prompt::intent_md_has_hardware_intent(&m),
-                    )
-                }).await.unwrap_or((false, false, false))
-            };
-            let hw_intent = th_hw || intent_hw || super::prompt::has_hardware_intent(&th_title);
+            let (has_alt, has_ki, has_mech, hd) = (folder.altium, folder.kicad, folder.mech, folder.design);
+            let greenfield = !is_bot && folder.greenfield;
+            let hw_intent = th_hw || folder.intent || super::prompt::has_hardware_intent(&th_title);
             let installed = if has_alt || has_ki { false } else {
-                altium_override.unwrap_or_else(crate::files::altium::live::installed)
+                ag.host.altium_installed.unwrap_or_else(crate::files::altium::live::installed)
             };
             let at = altium_tools_for(has_alt, has_ki, installed);
-            let hd = if !cad.canonical.pcb.is_empty() || !cad.canonical.sch.is_empty() {
-                true
-            } else if main != cwd {
-                let c2 = if let Some(c) = super::prompt::read_cad_cached(&cwd) { c } else {
-                    let cw = cwd.clone();
-                    tokio::task::spawn_blocking(move || super::prompt::read_cad(&cw)).await.unwrap_or_else(|_| super::prompt::CadProjects { canonical: Default::default(), kicad: vec![], altium: vec![] })
-                };
-                !c2.canonical.pcb.is_empty() || !c2.canonical.sch.is_empty()
-            } else { false };
             (at, hd, has_ki, has_alt, has_mech, installed, greenfield, hw_intent)
         };
         let hardware_active = has_ki || has_alt || has_mech || greenfield || hw_intent;
         let kicad_active = has_ki || (!has_alt && hardware_active);
-        let project = cwd.clone();
-        if !project.is_empty() && tokio::task::spawn_blocking(move || crate::files::kicad::project::circuit_entry(std::path::Path::new(&project)).is_some()).await.unwrap_or(false) {
+        if folder.circuit {
             tools.push(tscircuit_def());
         }
         match alt_tools {
@@ -567,11 +577,12 @@ impl Mcp {
             // and `kicad_sim` (kicad/ksim.rs) where the KiCad runtime simulates
             if crate::files::kicad::ksim_tool::available(ag).await { tools.push(crate::files::kicad::ksim_tool::def()) } }
         // SolidCraft's tools (agents/solidcad.rs): all of them where the project has something mechanical (or nothing yet), else the two entry tools
-        if let Some(cad) = super::solidcad::get() { cad.filter(thread, &mut tools).await }
+        if let Some(cad) = super::solidcad::get() { cad.filter(thread, &mut tools, most).await }
         tools.extend(super::blender::tools());
         tools.extend(super::sexcrandr::tools());
         // Frontier tier: progressive disclosure (`harness_guide`), omit dead CAD tools on pure software projects, keep full hardware tools on CAD/greenfield/hardware-intent threads
         if tier.is_frontier() { super::harness_guide::compact_tools_for_frontier(&mut tools, kicad_active, has_alt, has_mech || hardware_active, alt_inst); }
+        if claude && kicad_active { super::harness_guide::brief_for_claude(&mut tools); }
         if pilot::enabled(ag).await { tools.push(pilot::definition()); }
         if kicad_code::enabled(ag).await && tools.iter().any(|t| t["name"] == "kicad_edit") {
             tools.push(kicad_code::definition());
@@ -613,7 +624,7 @@ impl Mcp {
     async fn call(&self, ag: &Arc<Agents>, thread: &str, gen: &str, id: &Value, p: &Value, sock: &mut TcpStream) -> Option<Value> {
         // Resolve once before every rule, permission, mailroom, remote and write
         // check. No recursive dispatch and no separate execution path.
-        let (discovery, compact, _) = self.catalog(ag, thread).await;
+        let (discovery, compact, _) = self.catalog(ag, thread, crate::files::reach::SOON).await;
         let p = if sv(p, "name") == "tool_call" && compact {
             let Some(target) = super::discovery::target(&discovery, &p["arguments"]) else {
                 return Some(result(id, shaped(false, &json!({"error":"unknown tool"}))))
@@ -661,15 +672,14 @@ impl Mcp {
         }
         if name == super::ask::TOOL {
             let (agent, th, request) = (ag.clone(), thread.to_owned(), id.clone());
-            let call = async move { Self::ask_user(&agent, &th, &request, &a).await };
             let (ok, body) = if gen.is_empty() {
                 tokio::select! {
-                    r = call => r,
+                    r = Self::ask_user(&agent, &th, &request, &a) => r,
                     _ = disconnected(sock) => return None,
                 }
-            } else { human::interactive(ag, thread, gen, name, call).await };
+            } else { Self::ask_card(ag, thread, &a).await };
             let mut res = result(id, shaped(ok, &body));
-            if let Some(block) = ag.ride_take(thread).await {
+            if let Some(block) = ag.ride_take_gen(thread, gen).await {
                 if let Some(arr) = res.pointer_mut("/result/content").and_then(Value::as_array_mut) {
                     arr.push(json!({"type":"text","text":block}));
                 }
@@ -680,6 +690,8 @@ impl Mcp {
         if let Some((ok, body)) = ag.far_route(thread, name, &a).await { return Some(result(id, shaped(ok, &body))) }
         // a tool that needs a local thing (a board, a file of a project) asked by a thread of no project here: what it names is on another machine (agents/far.rs)
         if let Some(why) = ag.not_here(thread, name, &a).await { return Some(result(id, shaped(false, &json!({"error": why})))) }
+        // a tool that works in the project's folder asks it first: a folder that does not answer is said, and nothing starts late
+        if let Some(dir) = folder_of(ag, thread, name, &a).await { if let Err(s) = crate::files::reach::ask(&dir).await { return Some(result(id, shaped(false, &json!({"error": s.to_string(), "errorCode": crate::files::reach::CODE})))) } }
         let (ok, body) = match name {
             "kicad_code" => kicad_code::run(&caller, &a, sock).await,
             "code_run" => pilot::run(&caller, &a, sock).await,
@@ -703,7 +715,7 @@ impl Mcp {
             "lock_acquire" => ag.tool_lock_acquire(thread, &a).await,
             "lock_release" => ag.tool_lock_release(thread, &a).await,
             "lock_cancel" => ag.tool_lock_cancel(thread, &a).await,
-            "lock_list" => ag.tool_lock_list().await,
+            "lock_list" => ag.tool_lock_list(&a).await,
             "thread_launch" => ag.tool_launch(thread, &a).await,
             "delegate_task" => ag.tool_delegate(thread, &a).await,
             "task_status" => ag.tool_task_status(thread, &a).await,
@@ -737,6 +749,7 @@ impl Mcp {
             "altium_write" => {
                 let Some(root) = crate::files::root_of(&ag.hub, thread).await else { return Some(result(id, shaped(false, &json!({"error":"this thread has no project folder"})))) };
                 let root = root.to_string_lossy().into_owned();
+                if let Err(s) = crate::files::reach::ask(&root).await { return Some(result(id, shaped(false, &json!({"error": s.to_string()})))) }
                 let targets = crate::files::altium::write::spec::targets(&a);
                 let base = crate::files::kicad::canonical::direct(&root, targets.first().map(|s| s.as_str()).unwrap_or("x.SchDoc")).0;
                 let mut gate = None;
@@ -783,6 +796,13 @@ impl Mcp {
                     crate::term::tools::call(&hub, &th, "task_pause", &a).await.unwrap_or_else(|| fail("unknown tool"))
                 }).await
             }
+            // it only waits (up to 2 minutes): a message that came in ends the wait, and the answer is the terminal as it is now
+            "terminal_read" => {
+                let read = |a: Value| async move { crate::term::tools::call(&ag.hub, thread, name, &a).await.unwrap_or_else(|| fail("unknown tool")) };
+                let mail = async { while !ag.mail_waits(thread) { tokio::time::sleep(std::time::Duration::from_millis(250)).await } };
+                let r = tokio::select! { biased; r = read(a.clone()) => Some(r), _ = mail => None };
+                match r { Some(r) => r, None => read(json!({"id": a["id"], "waitMs": 0})).await }
+            }
             n if crate::term::tools::NAMES.contains(&n) => crate::term::tools::call(&ag.hub, thread, n, &a).await.unwrap_or_else(|| fail("unknown tool")),
             "viewer_show" => if a.get("render").and_then(Value::as_bool) == Some(true) { ag.viewer_show_and_render(thread, &a).await } else { ag.viewer_show(thread, sv(&a, "path"), sv(&a, "kind"), true, true).await },
             "tscircuit_export" => {
@@ -803,7 +823,8 @@ impl Mcp {
                     Err(error) => (false, json!({"error":error})),
                 }
             }
-            "viewer_render" => ag.viewer_render(thread, &a).await,
+            // (a large model's pictures take minutes and gigabytes: when the agent hangs up, the programs that draw them end with the call)
+            "viewer_render" => tokio::select! { r = ag.viewer_render(thread, &a) => r, _ = disconnected(sock) => return None },
             n if ag.tool_sets().iter().any(|s| s.owns(n)) => {
                 // a board or schematic written/renamed/deleted directly holds its document's lock and refuses over unsaved KiCad edits
                 let gate = if matches!(n, "files_write" | "files_rename" | "files_delete") {
@@ -829,7 +850,7 @@ impl Mcp {
             _ => fail("unknown tool"),
         };
         let mut res = result(id, shaped(ok, &body));
-        if let Some(block) = ag.ride_take(thread).await { if let Some(a) = res.pointer_mut("/result/content").and_then(Value::as_array_mut) { a.push(json!({"type":"text","text":block})) } }
+        if let Some(block) = ag.ride_take_gen(thread, gen).await { if let Some(a) = res.pointer_mut("/result/content").and_then(Value::as_array_mut) { a.push(json!({"type":"text","text":block})) } }
         Some(res)
     }
 
@@ -838,7 +859,7 @@ impl Mcp {
     pub(super) async fn claude_permission(&self, ag: &Arc<Agents>, thread: &str, mut a: Value) -> Permission {
         let gen = ag.gen_of(thread).unwrap_or_default();
         let caller = gate::Caller { server: self, ag, thread, gen: &gen };
-        let (catalog, _, _) = self.catalog(ag, thread).await;
+        let (catalog, _, _) = self.catalog(ag, thread, crate::files::reach::SOON).await;
         if let Err(d) = caller.authorize("permission_prompt", &mut a, &catalog, None).await {
             return Permission::Reply(perm_deny(d.body.as_str().unwrap_or_else(|| sv(&d.body, "error"))));
         }
@@ -895,14 +916,19 @@ impl Mcp {
         Permission::Ask(ev)
     }
 
-    async fn ask_user(ag: &Arc<Agents>, thread: &str, id: &Value, a: &Value) -> (bool, Value) {
-        let (detail, spec) = match super::ask::parse_input(a) {
-            Ok(x) => x,
-            Err(why) => return fail(&why),
-        };
+    fn ask_opened(ag: &Arc<Agents>, thread: &str, a: &Value) -> Result<(super::ask::QuestionSpec, Value), String> {
+        let (detail, spec) = super::ask::parse_input(a)?;
         let now = now_s();
-        let ask = hub_id("q", now, ag.seq_n());
-        let ev = json!({"$":"AskOpened","id":ask,"thread":thread,"kind":"input","tool":super::ask::TOOL,"detail":detail,"options":spec.encode(),"at":now});
+        let ev = json!({"$":"AskOpened","id":hub_id("q", now, ag.seq_n()),"thread":thread,"kind":"input","tool":super::ask::TOOL,"detail":detail,"options":spec.encode(),"at":now});
+        Ok((spec, ev))
+    }
+    /// An agent's `ask_user`: the card is opened and the call answered at once; the person's answer wakes the thread (human.rs `open_card`).
+    async fn ask_card(ag: &Arc<Agents>, thread: &str, a: &Value) -> (bool, Value) {
+        match Self::ask_opened(ag, thread, a) { Ok((_, ev)) => ag.open_card(ev).await, Err(why) => fail(&why) }
+    }
+    /// A caller that is no agent of a thread: it cannot be woken, so it waits on its connection.
+    async fn ask_user(ag: &Arc<Agents>, thread: &str, id: &Value, a: &Value) -> (bool, Value) {
+        let (spec, ev) = match Self::ask_opened(ag, thread, a) { Ok(x) => x, Err(why) => return fail(&why) };
         match ag.wait_for_answer(ev, a.clone(), id.clone()).await {
             Ok(answer) => (true, super::ask::tool_result(&spec, &answer)),
             Err(e) => fail(&e),
@@ -910,7 +936,7 @@ impl Mcp {
     }
 }
 
-async fn disconnected(sock: &mut TcpStream) {
+pub(crate) async fn disconnected(sock: &mut TcpStream) {
     let mut probe = [0u8; 1];
     while matches!(sock.read(&mut probe).await, Ok(1)) {}
 }

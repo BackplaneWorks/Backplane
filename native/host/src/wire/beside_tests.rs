@@ -1,0 +1,276 @@
+use super::*;
+use std::{collections::HashSet, sync::Mutex};
+
+/// Stand-in for the slow requests: notes when each begins and ends, and waits for `open(id)` where the request says `gate`.
+#[derive(Default)]
+struct Fake { log: Mutex<Vec<String>>, open: Mutex<HashSet<u64>> }
+impl Fake {
+    fn note(&self, s: String) { self.log.lock().unwrap().push(s) }
+    fn log(&self) -> String { self.log.lock().unwrap().join(" ") }
+    fn at(&self, s: &str) -> usize { self.log.lock().unwrap().iter().position(|l| l == s).unwrap_or_else(|| panic!("no {s} in {}", self.log())) }
+    fn open(&self, id: u64) { self.open.lock().unwrap().insert(id); }
+    async fn gate(&self, id: u64) { while !self.open.lock().unwrap().contains(&id) { tokio::time::sleep(Duration::from_millis(2)).await } }
+}
+struct Rpc(Arc<Fake>);
+impl crate::api::RpcHandler for Rpc {
+    fn methods(&self) -> &'static [&'static str] { &["git.act", "git.revert", "git.status", "git.diff", "review.checks", "pdf.page", "thread.new", "files.save", "turn.start"] }
+    fn call<'a>(&'a self, _: &'a Arc<Hub>, _: &'a crate::api::Caller, id: &'a Value, _: &'a str, p: &'a Value) -> crate::api::Fut<'a, Vec<Value>> {
+        Box::pin(async move {
+            let (f, n) = (&self.0, id.as_u64().unwrap()); f.note(format!("{n}+"));
+            if p["panic"] == true { panic!("on purpose") }
+            if p["net"] == true { network().await; f.note(format!("{n}net")) }
+            let lock = p["index"].as_str(); if let Some(l) = lock { std::fs::write(l, "").unwrap() } // as git does while it refreshes the index
+            if p["gate"] == true { f.gate(n).await }
+            if let Some(l) = lock { std::fs::remove_file(l).unwrap() }
+            if let Some(d) = p["commit"].as_str() { let said = crate::files::git::act(d, p["action"].as_str().unwrap_or("commit"), "m", "", "").await; f.note(format!("{n}:{said}")) }
+            if let Some(ms) = p["ms"].as_u64() { tokio::time::sleep(Duration::from_millis(ms)).await }
+            f.note(format!("{n}-")); vec![json!({"t":"reply","id":id,"ok":true,"big":"x".repeat(p["big"].as_u64().unwrap_or(0) as usize)})]
+        })
+    }
+}
+/// A window's connection: `ask` is what the loop does with a request.
+struct T { hub: hub::TestHub, port: u16, b: Beside, c: Conn, out: hub::Outbox, f: Arc<Fake>, got: Vec<(u64, bool)> }
+async fn t(name: &str) -> T {
+    let (hub, port) = crate::wire::tests::test_hub(name, "").await; let f = Arc::<Fake>::default(); hub.register_rpc(Arc::new(Rpc(f.clone())));
+    let (c, _) = hub.connect(true); let out = hub.attach(c.client);
+    T { b: Beside::on(true, None).unwrap(), c, out, f, got: vec![], hub, port }
+}
+impl T {
+    fn take(&mut self, frames: Vec<Value>) { self.got.extend(frames.iter().filter(|f| f["t"] == "reply").map(|f| (f["id"].as_u64().unwrap(), f["ok"] == true))) }
+    fn drain(&mut self) { let late = self.b.came(); self.take(late) }
+    async fn ask(&mut self, id: u64, m: &str, p: Value) { let a = self.b.request(&self.hub, &mut self.c, &json!({"id":id,"m":m,"p":p})).await; self.take(a) }
+    /// Asks what must wait: it is not answered until `id` is opened.
+    async fn held_by(&mut self, open: u64, id: u64, m: &str, p: Value) {
+        let f = self.f.clone(); let begun = format!("{id}+");
+        { let ask = self.ask(id, m, p); tokio::pin!(ask); assert!(tokio::time::timeout(Duration::from_millis(100), &mut ask).await.is_err(), "{m} did not wait"); assert!(!f.log().contains(&begun), "{}", f.log()); f.open(open); ask.await }
+        assert!(f.at(&format!("{open}-")) < f.at(&begun), "{}", f.log());
+    }
+    async fn answers(&mut self, n: usize) -> Vec<u64> {
+        for _ in 0..3000 { self.drain(); if self.got.len() >= n { return self.got.iter().map(|g| g.0).collect() } tokio::time::sleep(Duration::from_millis(10)).await }
+        panic!("{n} answers did not come: {:?}, {}", self.got, self.f.log())
+    }
+}
+
+/// A request is added here only after it was read what it writes: everything not named runs in the loop, in the order asked.
+#[test] fn the_requests_that_run_beside_the_loop() {
+    let of = |k: Kind| LIST.iter().filter(|l| l.1 == k).map(|l| l.0).collect::<Vec<_>>().join(" ");
+    assert_eq!(of(Write), "git.act git.hunk git.revert project.push");
+    assert_eq!(of(Side), "review.checks onboard.connect");
+    assert_eq!(of(Repo), "git.status git.diff git.review history.refs history.resolve history.steps files.git files.list");
+    assert_eq!(of(Read), "files.video pdf.page fab.look mgmt.bom.alts mgmt.bom.recheck project.home thread.btw");
+    assert!(!LIST.iter().any(|l| always(l.0)));
+}
+#[test] fn only_a_window_that_says_so_and_a_hub_that_may() {
+    assert!(Beside::on(true, None).is_some() && Beside::on(true, Some("1")).is_some());
+    assert!(Beside::on(false, None).is_none() && Beside::on(true, Some("0")).is_none());
+}
+/// The message for a thread that is still being made finds it.
+#[tokio::test] async fn a_message_waits_for_its_thread_to_be_made() {
+    let mut t = t("beside-made").await; t.f.open(9);
+    { let f = t.f.clone(); let ask = t.ask(1, "thread.new", json!({"project":"p1","gate":true})); tokio::pin!(ask); assert!(tokio::time::timeout(Duration::from_millis(100), &mut ask).await.is_err(), "the loop went on"); f.open(1); ask.await }
+    t.ask(2, "turn.start", json!({"thread":"t1"})).await;
+    assert_eq!((t.f.log().as_str(), t.answers(2).await), ("1+ 1- 2+ 2-", vec![1, 2]));
+}
+#[tokio::test] async fn what_the_loop_runs_waits_for_a_writer_of_its_thread() {
+    let mut t = t("beside-write").await;
+    t.ask(1, "git.revert", json!({"thread":"t1","gate":true})).await; assert!(t.got.is_empty());
+    // another thread's, keys and the view do not wait
+    t.ask(2, "files.save", json!({"thread":"t2"})).await; t.ask(3, "ping", json!({})).await; t.ask(4, "term.input", json!({"thread":"t1"})).await;
+    assert_eq!(t.answers(3).await, [2, 3, 4]);
+    t.held_by(1, 5, "files.save", json!({"thread":"t1"})).await;
+    // one that names no thread waits for every writer, and so does one that names only a project
+    t.ask(6, "git.act", json!({"thread":"t1","action":"commit","gate":true})).await; t.held_by(6, 7, "files.save", json!({})).await;
+    t.ask(8, "review.checks", json!({"thread":"t1","gate":true})).await; t.held_by(8, 9, "turn.start", json!({"project":"p1"})).await;
+    let mut all = t.answers(9).await; all.sort(); assert_eq!(all, (1..=9).collect::<Vec<_>>());
+}
+#[tokio::test] async fn reads_of_one_kind_keep_their_order_and_a_commit_waits_for_them() {
+    let mut t = t("beside-reads").await;
+    t.ask(1, "git.status", json!({"thread":"t1","gate":true})).await; t.ask(2, "git.status", json!({"thread":"t1"})).await;
+    t.ask(3, "git.diff", json!({"thread":"t1"})).await; t.ask(4, "git.status", json!({"thread":"t2"})).await;
+    let mut free = t.answers(2).await; free.sort(); assert_eq!(free, [3, 4]);
+    t.ask(5, "git.act", json!({"thread":"t2","action":"commit"})).await; assert!(!t.f.log().contains("5+"), "git may hold the index");
+    t.f.open(1); let got = t.answers(5).await; let at = |id: u64| got.iter().position(|g| *g == id).unwrap();
+    assert!(at(1) < at(2), "{got:?}"); assert!(t.f.at("1-") < t.f.at("2+") && t.f.at("1-") < t.f.at("5+") && t.f.at("2-") < t.f.at("5+"), "{}", t.f.log());
+    // an answer that is ready at once goes behind a late one the loop has not taken yet
+    let mut got = t.got.len(); t.ask(6, "pdf.page", json!({"gate":true})).await; t.f.open(6);
+    while !t.f.log().contains("6-") { tokio::time::sleep(Duration::from_millis(2)).await }
+    t.ask(7, "pdf.page", json!({})).await; got += 2; assert_eq!(t.answers(got).await[got - 2..], [6, 7]);
+}
+/// Two threads share a folder: git reads for one of them and holds the index, the other's commit waits and comes through.
+#[tokio::test] async fn a_commit_does_not_meet_the_index_lock_of_another_threads_read() {
+    let mut t = t("beside-index").await; let d = crate::plat::tmp::dir_str("beside-index-repo"); let index = format!("{d}/.git/index.lock");
+    for a in [&["init", "-q"][..], &["config", "user.name", "t"], &["config", "user.email", "t@t"]] { assert_eq!(crate::files::git::proc("git", a, &d, &[]).await.code, 0) }
+    std::fs::write(format!("{d}/a"), "a").unwrap();
+    // the lock is in the way of a commit that does not wait
+    std::fs::write(&index, "").unwrap(); let said = crate::files::git::act(&d, "commit", "m", "", "").await; assert!(said.contains("index.lock"), "{said}"); std::fs::remove_file(&index).unwrap();
+    t.ask(1, "git.status", json!({"thread":"t1","gate":true,"index":index})).await;
+    for _ in 0..3000 { if std::path::Path::new(&index).exists() { break } tokio::time::sleep(Duration::from_millis(10)).await }
+    t.ask(2, "git.act", json!({"thread":"t2","action":"commit","commit":d.as_str()})).await; t.f.open(1); t.answers(2).await;
+    let log = t.f.log(); assert!(!log.contains("index.lock") && !log.contains("error"), "{log}");
+    assert_eq!(crate::files::git::proc("git", &["log", "--format=%s"], &d, &[]).await.out.trim(), "m");
+}
+/// The other way round: a read of another thread that shares the folder does not begin while a commit runs, or it could take the index just as the
+/// commit comes to it.
+#[tokio::test] async fn a_read_does_not_begin_beside_another_threads_commit() {
+    let mut t = t("beside-index2").await; let d = crate::plat::tmp::dir_str("beside-index2-repo"); let index = format!("{d}/.git/index.lock");
+    for a in [&["init", "-q"][..], &["config", "user.name", "t"], &["config", "user.email", "t@t"]] { assert_eq!(crate::files::git::proc("git", a, &d, &[]).await.code, 0) }
+    std::fs::write(format!("{d}/a"), "a").unwrap();
+    t.ask(1, "git.act", json!({"thread":"t1","action":"commit","gate":true,"commit":d.as_str()})).await;
+    t.ask(2, "git.status", json!({"thread":"t2","gate":true,"index":index})).await;
+    for _ in 0..30 { if std::path::Path::new(&index).exists() { break } tokio::time::sleep(Duration::from_millis(10)).await }
+    t.f.open(1); t.answers(1).await; t.f.open(2); assert_eq!(t.answers(2).await, [1, 2]);
+    let log = t.f.log(); assert!(!log.contains("index.lock") && !log.contains("error"), "{log}"); assert!(t.f.at("1-") < t.f.at("2+"), "{log}");
+}
+/// A window on a slow line: 20 late answers of 1 MB and chat meanwhile. It is never dropped, and gets every answer once, in the order asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_window_that_reads_slowly_keeps_its_connection_and_its_answers() {
+    let t = t("beside-slow").await; let known = t.hub.clients();
+    let (ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{}/ws?view=1&mobile=1&enc=cbor&token=tok&late=1", t.port)).await.unwrap(); let (mut tx, mut rx) = ws.split();
+    let me = loop { if let Some(c) = t.hub.clients().into_iter().find(|c| !known.contains(c)) { break c } tokio::time::sleep(Duration::from_millis(5)).await };
+    for id in 1..=20u64 { tx.send(Message::Binary(cbor::encode(&json!({"id":id,"m":"pdf.page","p":{"thread":"t1","gate":true,"big":1 << 20}})).into())).await.unwrap() }
+    for _ in 0..3000 { if t.f.log().contains("1+") { break } tokio::time::sleep(Duration::from_millis(10)).await }
+    tokio::time::sleep(Duration::from_millis(200)).await; for id in 1..=20 { t.f.open(id) }
+    for _ in 0..3000 { if t.f.log().contains("20-") { break } tokio::time::sleep(Duration::from_millis(10)).await } t.f.at("20-");
+    // nothing is read yet; chat goes on
+    let mut most = 0; for n in 0..50 { assert!(t.hub.push(me, json!({"t":"chat","n":n})), "dropped before it read anything"); most = most.max(t.hub.outbox_pending(me)); tokio::time::sleep(Duration::from_millis(5)).await }
+    assert!(most < 1 << 20, "{most} bytes wait in the outbox");
+    let (mut got, mut chat) = (vec![], vec![]);
+    while got.len() < 20 || chat.len() < 50 {
+        let m = tokio::time::timeout(Duration::from_secs(60), rx.next()).await.expect("nothing came").expect("the hub ended the connection").unwrap(); let Message::Binary(b) = m else { continue };
+        // the decoder takes 512 KiB (a request's most): the filler is taken out first, whole
+        let filler = b.windows(5).position(|w| w == [0x7a, 0, 0x10, 0, 0]); let thin = filler.map_or(b.to_vec(), |k| { let end = k + 5 + (1 << 20); assert!(b[k + 5..end].iter().all(|x| *x == b'x')); [&b[..k], &[0x60], &b[end..]].concat() });
+        let v = cbor::decode(&thin).unwrap(); if v["t"] == "chat" { chat.push(v["n"].as_u64().unwrap()) }
+        if v["t"] == "reply" { assert!(filler.is_some()); got.push(v["id"].as_u64().unwrap()); tokio::time::sleep(Duration::from_millis(20)).await }
+    }
+    assert_eq!((got, chat), ((1..=20).collect::<Vec<_>>(), (0..50).collect::<Vec<_>>())); assert!(t.hub.is_attached(me));
+}
+#[tokio::test] async fn a_commit_goes_ahead_of_a_read_that_hangs_but_never_of_a_commit() {
+    let mut t = t("beside-hangs").await; t.b.reads = Duration::from_millis(200);
+    t.ask(1, "git.status", json!({"thread":"t1","gate":true})).await; t.ask(2, "git.act", json!({"thread":"t1","action":"commit","gate":true})).await;
+    for _ in 0..3000 { if t.f.log().contains("2+") { break } tokio::time::sleep(Duration::from_millis(10)).await } t.f.at("2+");
+    t.ask(3, "git.act", json!({"thread":"t1","action":"commit"})).await; tokio::time::sleep(Duration::from_millis(600)).await; assert!(!t.f.log().contains("3+"), "two commits at once");
+    t.f.open(2); assert_eq!(t.answers(2).await, [2, 3]); t.f.open(1); assert_eq!(t.answers(3).await, [2, 3, 1]);
+}
+#[tokio::test] async fn nothing_waits_for_a_push_but_the_next_push() {
+    let mut t = t("beside-push").await; let push = || json!({"thread":"t1","action":"push","net":true,"gate":true});
+    t.ask(1, "git.act", push()).await;
+    t.ask(2, "git.act", json!({"thread":"t1","action":"commit"})).await; t.ask(3, "turn.start", json!({"thread":"t1"})).await;
+    let mut done = t.answers(2).await; done.sort(); assert_eq!(done, [2, 3]);
+    t.ask(4, "git.act", push()).await; t.f.open(4); t.ask(5, "turn.start", json!({"thread":"t1"})).await; assert!(!t.f.log().contains("4net"), "{}", t.f.log());
+    t.f.open(1); t.answers(5).await; assert!(t.f.at("1-") < t.f.at("4net"), "{}", t.f.log());
+}
+#[tokio::test] async fn a_panic_is_answered_and_holds_nothing() {
+    let mut t = t("beside-panic").await;
+    t.ask(1, "git.act", json!({"thread":"t1","panic":true})).await; t.ask(2, "git.act", json!({"thread":"t1"})).await; t.ask(3, "turn.start", json!({"thread":"t1"})).await;
+    let mut got = { t.answers(3).await; t.got.clone() }; got.sort(); assert_eq!(got, [(1, false), (2, true), (3, true)]);
+}
+#[tokio::test] async fn the_33rd_waits_and_a_window_that_leaves_loses_only_the_answers() {
+    let mut t = t("beside-many").await; let most = MOST as u64;
+    for i in 1..=most { t.ask(i, "git.diff", json!({"thread":format!("t{i}"),"gate":true})).await } assert!(t.got.is_empty());
+    t.held_by(1, most + 1, "git.diff", json!({"thread":"other"})).await; t.answers(2).await;
+    let places = t.b.places.clone(); t.hub.detach(t.c.client); drop(t.b);
+    for i in 2..=most { t.f.open(i) }
+    for _ in 0..3000 { if places.available_permits() == MOST { break } tokio::time::sleep(Duration::from_millis(10)).await }
+    assert_eq!(places.available_permits(), MOST, "one is left over"); for i in 2..=most { t.f.at(&format!("{i}-")); }
+    assert!(!t.hub.is_attached(t.c.client)); while let Ok(o) = t.out.try_recv() { assert!(!matches!(o, hub::Out::Value(v) if v["t"] == "reply"), "an answer for nobody") }
+}
+/// Answers the loop has not taken keep their places, and only the loop takes them: it must not wait for a place, or for a writer, without doing so.
+#[tokio::test] async fn the_loop_never_waits_for_an_answer_only_it_can_take() {
+    let most = MOST as u64; let soon = Duration::from_secs(60);
+    let mut t = t("beside-full").await;
+    for i in 1..=most { t.ask(i, "pdf.page", json!({"thread":format!("t{i}"),"gate":true})).await }
+    for i in 1..=most { t.f.open(i) } while (1..=most).any(|i| !t.f.log().split(' ').any(|l| l == format!("{i}-"))) { tokio::time::sleep(Duration::from_millis(5)).await }
+    tokio::time::timeout(soon, t.ask(most + 1, "pdf.page", json!({"thread":"other"}))).await.expect("no place for the 33rd");
+    let mut got = t.answers(most as usize + 1).await; got.sort(); assert_eq!(got, (1..=most + 1).collect::<Vec<_>>());
+    // full again, a writer among them: the message behind it, and one more after that
+    let from = 100; t.ask(from, "git.act", json!({"thread":"t0","action":"commit","gate":true})).await;
+    for i in 1..most { t.ask(from + i, "pdf.page", json!({"thread":format!("t{i}"),"gate":true})).await }
+    let f = t.f.clone(); let open = tokio::spawn(async move { tokio::time::sleep(Duration::from_millis(100)).await; for i in 0..most { f.open(from + i) } });
+    tokio::time::timeout(soon, t.ask(200, "turn.start", json!({"thread":"t0"}))).await.expect("the message waits for ever");
+    tokio::time::timeout(soon, t.ask(201, "git.act", json!({"thread":"t0","action":"commit"}))).await.expect("the commit waits for ever"); open.await.unwrap();
+    let all = t.answers(2 * most as usize + 3).await; assert_eq!(all.len(), 2 * most as usize + 3); assert!(t.f.at("100-") < t.f.at("200+"));
+}
+/// 1,000 requests with random delays: each is answered once, and those that depend on each other run one after the other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_thousand_mixed_requests_keep_their_order() {
+    let mut t = t("beside-mixed").await; let mut r = 7u64; let mut any = |n: u64| { r = r.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (r >> 33) % n };
+    let ms = ["git.status", "git.diff", "git.act", "review.checks", "files.save", "turn.start"]; let mut asked = vec![];
+    for id in 1..=1000u64 {
+        let (m, th) = (ms[any(6) as usize], any(3)); let push = m == "git.act" && any(2) == 0; asked.push((id, m, th, push));
+        t.ask(id, m, json!({"thread":format!("t{th}"),"action":if push {"push"} else {"commit"},"net":push,"ms":any(4)})).await; t.drain();
+    }
+    let mut got = t.answers(1000).await; let order = got.clone(); got.sort(); assert_eq!(got, (1..=1000).collect::<Vec<_>>());
+    let log = t.f.log.lock().unwrap().clone(); let at: std::collections::HashMap<&str, usize> = log.iter().enumerate().map(|(i, l)| (l.as_str(), i)).collect();
+    let sent: std::collections::HashMap<u64, usize> = order.iter().enumerate().map(|(i, g)| (*g, i)).collect();
+    let in_loop = |m: &str| matches!(m, "files.save" | "turn.start");
+    for (i, a) in asked.iter().enumerate() { for b in asked[i + 1..].iter() {
+        let a_done = at[format!("{}{}", a.0, if a.3 { "+" } else { "-" }).as_str()]; // a push holds back nothing once it began to send
+        let b_begun = at[format!("{}+", b.0).as_str()];
+        let git = |m: &str| matches!(m, "git.status" | "git.diff"); if a.1 == "git.act" && git(b.1) || git(a.1) && b.1 == "git.act" { assert!(a_done < b_begun, "{a:?} {b:?}") } // whatever their threads
+        if a.2 != b.2 { continue }
+        if a.1 == b.1 && !a.3 || matches!(a.1, "git.act" | "review.checks") && (in_loop(b.1) || b.1 == "git.act") { assert!(a_done < b_begun, "{a:?} {b:?}") }
+        if a.1 == b.1 && !a.3 && !in_loop(a.1) { assert!(sent[&a.0] < sent[&b.0], "answers of {a:?} {b:?}") }
+    } }
+}
+/// Over a real connection: a window that says `late=1` is answered meanwhile, one that does not gets every answer in the order asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn an_older_window_is_answered_in_the_order_asked() {
+    let t = t("beside-old").await;
+    for (late, first) in [("", 1), ("&late=1", 2)] {
+        t.f.open.lock().unwrap().clear();
+        let (ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{}/ws?view=1&mobile=1&enc=cbor&token=tok{late}", t.port)).await.unwrap(); let (mut tx, mut rx) = ws.split();
+        for v in [json!({"id":1,"m":"git.status","p":{"thread":"t1","gate":true}}), json!({"id":2,"m":"no.such.method","p":{}})] { tx.send(Message::Binary(cbor::encode(&v).into())).await.unwrap() }
+        if first == 1 { tokio::time::sleep(Duration::from_millis(200)).await; t.f.open(1) }
+        let mut got = vec![];
+        while got.len() < 2 { let Message::Binary(b) = tokio::time::timeout(Duration::from_secs(30), rx.next()).await.expect("no answer").unwrap().unwrap() else { continue }; let v = cbor::decode(&b).unwrap(); if v["t"] == "reply" { got.push(v["id"].as_u64().unwrap()); t.f.open(1) } }
+        assert_eq!(got, [first, 3 - first], "late: {late:?}");
+    }
+}
+/// A repository with a server beside it. While `hold` is there the server keeps every push; it writes a `+` when one comes and a `-` when it lets it go.
+struct Served { d: crate::plat::tmp::TempStr, up: crate::plat::tmp::TempStr }
+async fn git(d: &str, a: &[&str]) -> String { let r = crate::files::git::proc("git", a, d, &[]).await; assert_eq!(r.code, 0, "{a:?}: {}", r.out); r.out.trim().to_string() }
+async fn served(name: &str) -> Served {
+    let (d, up) = (crate::plat::tmp::dir_str(name), crate::plat::tmp::dir_str(&format!("{name}-up"))); let u = up.replace('\\', "/");
+    git(&up, &["init", "-q", "--bare", "-b", "main"]).await;
+    for a in [&["init", "-q", "-b", "main"][..], &["config", "user.name", "t"], &["config", "user.email", "t@t"], &["commit", "-q", "--allow-empty", "-m", "0"], &["remote", "add", "origin", &u], &["push", "-q", "-u", "origin", "main"], &["commit", "-q", "--allow-empty", "-m", "1"]] { git(&d, a).await; }
+    let hook = format!("{u}/hooks/pre-receive"); std::fs::create_dir_all(format!("{u}/hooks")).unwrap();
+    std::fs::write(&hook, format!("#!/bin/sh\nprintf + >> '{u}/log'\nwhile [ -f '{u}/hold' ]; do sleep 0.05; done\nprintf - >> '{u}/log'\n")).unwrap();
+    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap(); }
+    std::fs::write(format!("{u}/hold"), "").unwrap();
+    Served { d, up }
+}
+impl Served {
+    fn log(&self) -> String { std::fs::read_to_string(format!("{}/log", &*self.up)).unwrap_or_default() }
+    async fn came(&self) { for _ in 0..3000 { if self.log().contains('+') { return } tokio::time::sleep(Duration::from_millis(10)).await } panic!("no push came") }
+    fn let_go(&self) { std::fs::remove_file(format!("{}/hold", &*self.up)).unwrap() }
+    /// Everything is on the server, and no push came while another was there.
+    async fn sound(&self) { assert!(!self.log().contains("++"), "two pushes at once: {}", self.log()); assert_eq!(git(&self.d, &["rev-parse", "main"]).await, git(&self.up, &["rev-parse", "main"]).await); }
+}
+/// Two threads of one folder, one in a worktree and the push after a turn, all while the server keeps the first: the server would refuse the others. Another repository's push and
+/// what only commits do not wait for it.
+#[tokio::test] async fn pushes_of_one_repository_go_one_after_the_other() {
+    let soon = Duration::from_secs(20);
+    let mut t = t("beside-pushes").await; let (r, other) = (served("beside-pushes-a").await, served("beside-pushes-b").await); other.let_go();
+    let act = |th: &str, a: &str, d: &str| json!({"thread":th,"action":a,"commit":d});
+    t.ask(1, "git.act", act("t1", "push", &r.d)).await; r.came().await;
+    std::fs::create_dir_all(format!("{}/boards/main", &*r.d)).unwrap(); std::fs::write(format!("{}/boards/main/main.kicad_pcb", &*r.d), "(pcb)").unwrap();
+    let d = r.d.to_string(); let auto = tokio::spawn(async move { crate::files::kicad::canonical::commit_design(&d, "", &[], true, false).await });
+    for _ in 0..1000 { if git(&r.d, &["rev-list", "--count", "main"]).await == "3" { break } tokio::time::sleep(Duration::from_millis(10)).await }
+    std::fs::write(format!("{}/b", &*r.d), "b").unwrap(); t.ask(2, "git.act", act("t2", "commit_push", &r.d)).await;
+    t.ask(3, "git.act", act("t3", "push", &other.d)).await;
+    std::fs::write(format!("{}/c", &*r.d), "c").unwrap(); t.ask(4, "git.act", act("t4", "commit", &r.d)).await;
+    let mut done = tokio::time::timeout(soon, t.answers(2)).await.expect("they wait for the push"); done.sort(); assert_eq!(done, [3, 4], "{}", t.f.log()); other.sound().await;
+    let wt = crate::plat::tmp::dir_str("beside-pushes-w"); let w = format!("{}/w", &*wt); git(&r.d, &["worktree", "add", "-q", "-b", "w", &w]).await; t.ask(5, "git.act", act("t5", "push", &w)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await; assert_eq!(r.log(), "+", "two pushes at the server at once");
+    drop(tokio::time::timeout(soon, crate::files::snapshot::repo_lock(&r.d)).await.expect("the push after a turn holds the snapshots"));
+    r.let_go(); t.answers(5).await; let rec = auto.await.unwrap().unwrap();
+    assert!(!t.f.log().contains("error"), "{}", t.f.log()); assert_eq!(rec.pushed, "origin/main"); r.sound().await;
+}
+/// The project page's Push goes behind a thread's push of the same repository, and the window goes on.
+#[tokio::test] async fn a_projects_push_goes_behind_a_threads_push() {
+    let mut t = t("beside-project-push").await; let r = served("beside-project-push-a").await;
+    t.hub.register_rpc(Arc::new(crate::settings::autopush::AutoPushRpc));
+    t.hub.commit_many(&[json!({"$":"ProjectCreated","id":"p1","title":"p","root":&*r.d,"at":1700000000})]).await.unwrap();
+    t.ask(1, "git.act", json!({"thread":"t1","action":"push","commit":&*r.d})).await; r.came().await; git(&r.d, &["commit", "-q", "--allow-empty", "-m", "2"]).await;
+    tokio::time::timeout(Duration::from_secs(20), async { t.ask(2, "project.push", json!({"project":"p1"})).await; t.ask(3, "files.save", json!({"project":"p1"})).await }).await.expect("the window stands still");
+    assert_eq!(t.answers(1).await, [3]);
+    tokio::time::sleep(Duration::from_millis(300)).await; assert_eq!(r.log(), "+", "two pushes at the server at once");
+    r.let_go(); let mut got = { t.answers(3).await; t.got.clone() }; got.sort(); assert_eq!(got, [(1, true), (2, true), (3, true)]); assert!(!t.f.log().contains("error"), "{}", t.f.log()); r.sound().await;
+}

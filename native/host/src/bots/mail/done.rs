@@ -1,15 +1,16 @@
 //! Done is material (Nov 11, the person: "are you not receiving and bubbling up status updates from the mailroom?"). A finished thread
-//! (launched report "… completed" or unmanaged `triage-end:` completion/failure) emits a structured push notification card directly in
-//! pure Rust (`synthesize`) with zero debounce timer and zero blocking LLM round-trip (< 100 ms end-to-end). Adjacent rapid push cards
-//! fold live into one burst card on presentation (`present::mailpush::fold_bursts`).
-//! Empty turns, threads still monitoring/asking/rate-limited, and no-change recurring-lead chatter are suppressed deterministically.
+//! (launched report "… completed" or unmanaged `triage-end:` completion/failure) becomes a structured push notification card directly in
+//! pure Rust (`synthesize`), with no LLM round-trip. The card joins the owner's tell batch (gate.rs `tell_collect`): finishes that come together
+//! are one message, and messages keep their distance; a card that needs the person goes at once.
+//! Workers' own subthreads (escalate.rs `worker_owned`), empty turns, threads still monitoring/asking/rate-limited, bare tallies and no-change
+//! recurring-lead chatter are suppressed deterministically.
 //! Progress (a thread's message mid-turn) and asks keep their own paths. No message text or address is logged here.
 use super::{escalate::private_told_key, route::{jshow, ref_uri, take_chars, Ctx, Step}, Body};
 use crate::bots::rpc::{now_s, Bots};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-/// Done.window: `0` = instant push emission on arrival (no debounce hold; rapid pushes fold live on screen)
+/// Done.window: seconds a finish detached from a running lane waits before a lane of its own (cards wait in the tell batch instead: gate.rs `HOLD`)
 pub const WINDOW: u64 = 0;
 /// Done.fallback: seconds after a finish is admitted (or a lane fails) before an untold completion gets a plain fallback tell
 pub const FALLBACK_AFTER: u64 = 60;
@@ -25,6 +26,13 @@ pub fn due_key(bot: &str) -> String { format!("mail.private.done.due.{bot}") }
 pub fn pending_key(bot: &str) -> String { format!("mail.private.done.pending.{bot}") }
 pub fn told_at_key(bot: &str, thread: &str) -> String { format!("mail.private.done.told.{bot}.{thread}") }
 pub fn fallback_at_key(bot: &str, thread: &str) -> String { format!("mail.private.done.fallback.{bot}.{thread}") }
+/// When a turn-end mail was made: its second, then the sequence its id ends with (`triage-end:<thread>:<at>-<seq>`, 0 when it has none)
+fn made(m: &super::Hdr) -> (u64, u64) {
+    let seq = m.id.contains("triage-end:").then(|| m.id.trim_end_matches(['"', ']']).rsplit_once(':')).flatten().and_then(|(_, t)| t.split_once('-')).and_then(|(_, n)| n.parse().ok());
+    (m.at, seq.unwrap_or(0))
+}
+/// the newest end of a thread that was taken for the person: `<failed or ok>:<at>:<seq>` (`made`)
+fn end_key(bot: &str, thread: &str) -> String { format!("mail.private.done.end.{bot}.{thread}") }
 fn item_key(input: &str) -> String { format!("mail.private.done.item.{input}") }
 /// the plain digest a done lane owes, kept until it ends or tells
 pub fn lane_key(lane: &str) -> String { format!("mail.private.done.lane.{lane}") }
@@ -43,11 +51,9 @@ pub fn triage_end_thread_of_id(mail_id: &str) -> Option<String> {
     let th = raw.rsplit_once(':').map(|(t, _)| t).unwrap_or(&raw);
     (!th.is_empty()).then(|| th.to_string())
 }
-/// Extract `<thread>` from a `triage-end:` mail id (local or owner-imported).
-pub fn triage_end_thread(mail_id: &str) -> Option<String> { triage_end_thread_of_id(mail_id) }
 /// Extract `<thread>` (preferring `m.from` `thread:<link>~<id>` for owner-imported mail) from a header.
 pub fn triage_end_thread_of_hdr(m: &super::Hdr) -> Option<String> {
-    let extracted = triage_end_thread(&m.id)?;
+    let extracted = triage_end_thread_of_id(&m.id)?;
     if m.id.starts_with("owner:") {
         Some(m.from.strip_prefix("thread:").filter(|t| !t.is_empty()).map(str::to_string).unwrap_or(extracted))
     } else {
@@ -263,6 +269,7 @@ pub fn synthesize(
     {
         return None;
     }
+    if super::gate::tally_only(reply) { return None }
     if reply.chars().count() <= 320 && super::gate::quiet_report(&first_lines(reply, 2, 320)) {
         return None;
     }
@@ -387,6 +394,12 @@ pub fn done_report(text: &str) -> Option<(String, String)> {
     let open = rest[..end].rfind(" (")?; let title = rest[..open].strip_suffix('"')?; let thread = &rest[open + 2..end];
     (!thread.is_empty()).then(|| (thread.to_string(), title.to_string()))
 }
+/// `done_report` of a launch mail. A launcher elsewhere is told by `far_report`: the words name the thread as its own machine does, the sender as this one does.
+pub fn done_report_of(body: &Body) -> Option<(String, String)> {
+    let (th, title) = done_report(&body.text).or_else(|| done_report(&body.mail.head))?;
+    let from = body.mail.from.strip_prefix("thread:").filter(|f| crate::net::far::is(f) && crate::net::far::local(f) == th);
+    Some((from.map_or(th, str::to_string), title))
+}
 /// Done.summary: the reply's first line of substance, one line, at most 200 characters
 fn summary(text: &str) -> String {
     let line = text.lines().skip(1).map(|l| l.trim().trim_start_matches(['#', '*', '-', '>', ' '])).find(|l| !l.is_empty()).unwrap_or("");
@@ -402,20 +415,16 @@ fn line(i: &Value) -> String {
     let facts = i["facts"].as_str().unwrap_or("");
     format!("{title}{} ({}){}", if sum.is_empty() { " finished".to_string() } else { format!(": {sum}") }, ref_uri("thread", th), if facts.is_empty() { String::new() } else { format!(" \u{2014} {facts}") })
 }
-/// Done.digest: the hub's own words when the lane said nothing: one line for one finish, a line each for several
-pub fn digest(xs: &[Value]) -> String {
-    match xs { [one] => format!("Done: {}", line(one)), _ => format!("Done:\n{}", xs.iter().map(|i| format!("- {}", line(i))).collect::<Vec<_>>().join("\n")) }
-}
 /// The build the person runs: the hub's own build folder (`<date>-<time>-<commit>`), "" when it is not one
 pub fn running_build() -> String {
     std::env::current_exe().ok().and_then(|p| p.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().to_string())).filter(|n| n.matches('-').count() >= 2).unwrap_or_default()
 }
-const DONE_HEAD: &str = "[Private mailroom: threads ended a turn. Each item below is a thread (launched or user-requested) that ended a turn; most recurring-lead turn-ends are progress, not news. The person's rules in <owner_preferences> (pref.fewer-progress-notes among them) rule here: speak only when something landed on main, was released for them to try, a non-PR deliverable/user-requested thread actually finished (local firmware build, CAD/PDF render, hardware BOM, local analysis/task with no PR/commit/release ref), or something needs their decision, approval or answer. Never use completed for intermediate progress turns of recurring software leads. For each item, thread_read it if unsure. If one is material, call tell_person ONCE with the key given below, its kind (landed, release, completed or needs_you) and its ref (owner/repo#N merged, commit:owner/repo@sha, release:owner/repo@tag published, thread:<id> local or <link>~<id> completed, ask:<id> open: the hub verifies it and refuses a tell without one). Write like a crisp push notification (at most 3 short lines): line 1 is a punchy headline naming what changed for them and its ref (never just \"finished\" or the thread's title); line 2 is concrete details + test/check result + whether it is in their running build (use a full absolute path under its project folder for any file); optional line 3 starts with \"Next:\" if a decision or follow-up is waiting. Each item's line below ends with the refs, check result and Next the hub read from its reply: verify them with thread_read and use them. A bare one-liner that names no change and no ref is not a report. If nothing is material, end silently with no tell: that is the right outcome. Never tell \"nothing landed\", \"nothing to try\", \"still waiting\", \"in review\", \"queued\" or \"rebased\": the hub refuses it. Material updates push out within seconds (micro-coalesced); needs_you pushes at once.]\n";
+const DONE_HEAD: &str = "[Private mailroom: threads ended a turn. Each item below is a thread (launched or user-requested) that ended a turn; most recurring-lead turn-ends are progress, not news. The person's rules in <owner_preferences> (pref.fewer-progress-notes among them) rule here: speak only when something landed on main, was released for them to try, a non-PR deliverable/user-requested thread actually finished (local firmware build, CAD/PDF render, hardware BOM, local analysis/task with no PR/commit/release ref), or something needs their decision, approval or answer. Never use completed for intermediate progress turns of recurring software leads. For each item, thread_read it if unsure. If one is material, call tell_person ONCE with the key given below, its kind (landed, release, completed or needs_you) and its ref (owner/repo#N merged, commit:owner/repo@sha, release:owner/repo@tag published, thread:<id> local or <link>~<id> completed, ask:<id> open: the hub verifies it and refuses a tell without one). Write like a crisp push notification (at most 3 short lines): line 1 is a punchy headline naming what changed for them and its ref (never just \"finished\" or the thread's title); line 2 is concrete details + test/check result + whether it is in their running build (use a full absolute path under its project folder for any file); optional line 3 starts with \"Next:\" if a decision or follow-up is waiting. Each item's line below ends with the refs, check result and Next the hub read from its reply: verify them with thread_read and use them. A bare one-liner that names no change and no ref is not a report. If nothing is material, end silently with no tell: that is the right outcome. Never tell \"nothing landed\", \"nothing to try\", \"still waiting\", \"in review\", \"queued\" or \"rebased\": the hub refuses it. Material updates are collected and go out together; needs_you goes at once.]\n";
 
 impl<'a> Ctx<'a> {
     /// Done.admit (Mail.route, the owner's inbound launch or `triage-end:` completion/failure):
-    /// synthesizes and emits a crisp push notification card immediately in pure Rust (< 100 ms),
-    /// with zero debounce hold and zero LLM round-trip. Duplicate turns and quiet/no-change reports stay silent.
+    /// synthesizes a crisp push notification card in pure Rust, with no LLM round-trip, and puts it in the tell batch.
+    /// Workers' subthreads, duplicate turns and quiet/no-change reports stay silent.
     pub fn done_admit(&mut self, body: &Body, bot: &str) -> Option<Step> {
         let m = &body.mail;
         // Only the room itself sends a synthesis. Its stable mail id survives
@@ -428,16 +437,15 @@ impl<'a> Ctx<'a> {
             }
             let key = format!("instant:{}", self.id("done"));
             let text = format!("{}\n{}", take_chars(&body.text, 600), ref_uri("room", &m.r#ref));
-            let entry = json!({"kind":"completed","ref":m.from,"text":text,"at":self.now});
-            let push = crate::present::mailpush::from_batch(&[entry], |_| String::new(), self.now);
+            let entry = json!({"key":key,"kind":"completed","ref":m.from,"text":text,"lane":"","at":self.now});
             cs.push(set(item_key(&m.id), &key, self.now));
             self.replay(&cs);
-            return Some(Step { cs, outs: vec![] }.cat(self.private_tell_as_with_push(bot, "", &text, &key, Some(push))));
+            return Some(Step { cs, outs: vec![] }.cat(self.tell_collect(bot, entry)));
         }
         let (thread, title, state, source) = if m.kind == "launch" {
-            let (th, ti) = done_report(&body.text).or_else(|| done_report(&m.head))?;
+            let (th, ti) = done_report_of(body)?;
             (th, ti, "completed", "launch")
-        } else if triage_end_thread(&m.id).is_some() {
+        } else if triage_end_thread_of_id(&m.id).is_some() {
             let Some((th, ti, st)) = triage_end_status(m, &body.text) else {
                 let mut cs = self.owner_claim(&m.id);
                 if self.setting(&item_key(&m.id), "").is_empty() { cs.push(set(item_key(&m.id), "ignored", self.now)); }
@@ -482,6 +490,8 @@ impl<'a> Ctx<'a> {
         // Replayed triage mail can be the only record of a completed turn
         // when the local thread has no turn history yet.
         let thread_status = if source == "triage-end" && thread_status == "idle" && last_reply.is_empty() { "" } else { thread_status };
+        // The report of another machine's turn end can come before that machine's mirror shows the end, or after it shows a later one: gate.rs `tell_fate` judges it
+        let thread_status = if crate::net::far::is(&thread) && matches!(thread_status, "running" | "idle" | "failed") { "" } else { thread_status };
         let turn_tok = self.thread_turn_token(&thread);
         let mut cs = self.owner_claim(&m.id);
 
@@ -508,6 +518,13 @@ impl<'a> Ctx<'a> {
             return Some(Step { cs, outs: vec![] });
         }
 
+        // An older machine's hub, or one that did not know the parent yet, still files a worker's subthread
+        if source == "triage-end" && self.worker_owned(&thread) {
+            cs.push(set(item_key(&m.id), "worker", self.now));
+            self.replay(&cs);
+            return Some(Step { cs, outs: vec![] });
+        }
+
         let Some(card) = synthesize(&thread, &title, state, reply, error, thread_status) else {
             cs.push(set(item_key(&m.id), "quiet", self.now));
             self.replay(&cs);
@@ -515,8 +532,18 @@ impl<'a> Ctx<'a> {
         };
 
         let is_thread_ref = card.ref_key.starts_with("thread:");
+        let end = if card.kind == "failed" { "failed" } else { "ok" };
+        let last = self.setting(&end_key(bot, &thread), "");
+        let mut last = last.split(':'); let was = last.next().unwrap_or("");
+        let [was_at, was_seq] = [(); 2].map(|_| last.next().and_then(|n| n.parse::<u64>().ok()).unwrap_or(0));
+        let (at, seq) = made(m);
+        // mail can come newest first; two of one second are told apart by their sequence when both have one
+        let older = at < was_at || at == was_at && seq > 0 && was_seq > 0 && seq < was_seq;
         let ref_dup = if is_thread_ref {
-            source == "triage-end" && self.told_recently(bot, &thread)
+            // an older end is no news after a newer one. With no turn token to tell turns apart, the other outcome is another turn, and a newer end
+            // takes the place of a card that still waits
+            let another = turn_tok.is_empty() && (was != end || (at, seq) > (was_at, was_seq) && self.tell_waits(bot, &thread));
+            older || source == "triage-end" && self.told_recently(bot, &thread) && !another
         } else {
             !self.setting(&private_told_key(bot, &card.ref_key), "").is_empty()
         };
@@ -537,26 +564,24 @@ impl<'a> Ctx<'a> {
             "lane": "",
             "kind": card.kind,
             "at": self.now,
+            "turn": turn_tok,
+            "title": title,
+            "source": source,
+            "older": older,
+            "done": true,
         });
-        let push = crate::present::mailpush::from_batch(&[entry], |th| {
-            if th == thread.as_str() && !title.trim().is_empty() { title.clone() } else { self.th(th).title }
-        }, self.now);
 
         cs.push(set(item_key(&m.id), &key, self.now));
         let tok_val = if turn_tok.is_empty() { self.now.to_string() } else { format!("{}:{turn_tok}", self.now) };
         cs.push(set(told_at_key(bot, &thread), &tok_val, self.now));
+        if !older { cs.push(set(end_key(bot, &thread), &format!("{end}:{at}:{seq}"), self.now)); }
         if is_thread_ref {
             cs.push(set(private_told_key(bot, &card.ref_key), &format!("turn:{}:{turn_tok}", self.now), self.now));
         } else {
             cs.push(set(private_told_key(bot, &card.ref_key), &key, self.now));
         }
-        cs.push(set(super::gate::last_key(bot), &self.now.to_string(), self.now));
-        if card.kind == "needs_you" {
-            cs.push(set(super::gate::last_urgent_key(bot), &self.now.to_string(), self.now));
-        }
         self.replay(&cs);
-        let told = self.private_tell_as_with_push(bot, "", &card.text, &key, Some(push));
-        Some(Step { cs, outs: vec![] }.cat(told))
+        Some(Step { cs, outs: vec![] }.cat(self.tell_collect(bot, entry)))
     }
     /// Whether `thread` was already told on `cur_tok` specifically.
     fn told_same_turn(&self, bot: &str, thread: &str, cur_tok: &str) -> bool {
@@ -644,8 +669,8 @@ impl<'a> Ctx<'a> {
     /// Latest stall deadline across live done lanes for `bot` (0 when none is running within grace).
     pub(super) fn live_done_lane_until(&self, bot: &str) -> u64 {
         if bot.is_empty() { return 0 }
-        self.w.mail.runs.values().filter(|r| {
-            r.live && r.bot == bot && self.w.private_is(&r.thread)
+        self.w.mail.live_runs().filter(|r| {
+            r.bot == bot && self.w.private_is(&r.thread)
                 && !self.setting(&lane_key(&r.thread), "").is_empty()
                 && self.th(&r.thread).turn == "running"
                 && self.now.saturating_sub(r.at) < LANE_STALL_AFTER
@@ -776,7 +801,7 @@ impl<'a> Ctx<'a> {
         self.replay(&cs);
         let spawn = self.private_spawn(bot, &format!("done-batch:{id}"), &note);
         let lane = spawn.cs.iter().find(|e| e["$"] == "ThreadCreated").and_then(|e| e["id"].as_str()).unwrap_or("").to_string();
-        let mut own = vec![set(lane_key(&lane), &jshow(json!({"key":key,"text":digest(&xs),"turns":turns})), self.now)];
+        let mut own = vec![set(lane_key(&lane), &jshow(json!({"key":key,"turns":turns})), self.now)];
         let mut pend = items(&self.setting(&pending_key(bot), "[]"));
         if !pend.is_empty() && !lane.is_empty() {
             let mut changed = false;
@@ -837,7 +862,6 @@ impl<'a> Ctx<'a> {
         let owed = self.setting(&lane_key(lane), ""); if owed.is_empty() { return None }
         if !["completed", "failed", "interrupted"].contains(&state) { return Some(Step::none()) }
         if !self.setting(&handed_key(lane), "").is_empty() { return Some(Step::none()) }
-        let v: Value = serde_json::from_str(&owed).unwrap_or(Value::Null); let (key, text) = (v["key"].as_str().unwrap_or("").to_string(), v["text"].as_str().unwrap_or("").to_string());
         let mut cs = vec![set(handed_key(lane), &self.now.to_string(), self.now)];
         let bot = self.w.private_owner(lane);
         let mut pend = items(&self.setting(&pending_key(&bot), "[]"));
@@ -883,10 +907,9 @@ impl<'a> Ctx<'a> {
             }
         }
         self.replay(&cs);
-        if key.is_empty() || text.is_empty() || !self.setting(&private_told_key(&bot, &key), "").is_empty() { return Some(Step { cs, outs: vec![] }) }
         // Gate.tell: the hub's own digest names no verified landing, release or ask, so it is never told (Nov 20: 56 "Done: …" digests reached the person): a lane
         // that has something material tells it with tell_person and its ref; silence is the right end
-        let _ = text; Some(Step { cs, outs: vec![] })
+        Some(Step { cs, outs: vec![] })
     }
     /// the owners with a done batch whose window is over (waiting if another done lane is still running inside its grace window)
     pub fn done_due(&self) -> Vec<String> {
@@ -979,8 +1002,8 @@ pub fn next_deadline(w: &crate::bots::world::World, bot: &str) -> u64 {
     if bot.is_empty() { return 0 }
     let mut best = 0u64;
     let mut consider = |v: u64| { if v > 0 && (best == 0 || v < best) { best = v; } };
-    let live_done = w.mail.runs.values().any(|r| {
-        r.live && r.bot == bot && w.private_is(&r.thread) && !w.setting(&lane_key(&r.thread), "").is_empty()
+    let live_done = w.mail.live_runs().any(|r| {
+        r.bot == bot && w.private_is(&r.thread) && !w.setting(&lane_key(&r.thread), "").is_empty()
     });
     if !live_done {
         consider(w.setting(&due_key(bot), "").parse().unwrap_or(0));
@@ -1038,14 +1061,12 @@ impl Bots {
                 if !report.contains(&s) { report.push(s); }
             }
         }
-        let mut extra: Vec<String> = vec![];
+        // the threads a due batch tells of: each card is checked against what its thread does now (gate.rs `tell_moot`)
         if tell_due {
             let tell_raw = settings.get(&super::gate::batch_key(&ub)).map(|v| v.into_owned()).unwrap_or_else(|| "[]".into());
             for i in items(&tell_raw) {
-                if let Some(th) = i["thread"].as_str().filter(|t| !t.is_empty()) {
-                    let s = th.to_string();
-                    if !extra.contains(&s) { extra.push(s); }
-                }
+                let s = super::gate::card_thread(&i).to_string();
+                if !s.is_empty() && !report.contains(&s) { report.push(s); }
             }
         }
         let expired_threads: Vec<(String, bool)> = if expired_ids.is_empty() {
@@ -1066,7 +1087,7 @@ impl Bots {
             };
             verified.insert(th, res);
         }
-        let outs = self.decide_at_extra(&report, &extra, now, |c| {
+        let outs = self.decide_at(&report, now, |c| {
             let mut st = Step::none();
             for b in c.done_due() { let s = c.done_flush(&b); st = st.cat(s); }
             for b in c.done_fallback_due() { let s = c.done_fallback_flush(&b, &verified); st = st.cat(s); }

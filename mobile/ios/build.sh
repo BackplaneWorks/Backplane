@@ -281,7 +281,4 @@ PLIST
   fi
   echo "uploaded Backplane $ver ($n) to App Store Connect (TestFlight)"
   ;;
-*)
-  echo "usage: $0 [sim|device|archive]"; exit 2
-  ;;
 esac

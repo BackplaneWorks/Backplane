@@ -141,12 +141,11 @@ impl Peering {
     /// The person approves: the secret is kept here, the link is recorded as made by an approved pairing, and the machine
     /// that asked can collect its invite.
     pub async fn approve(&self, hub: &Arc<Hub>, id: &str) -> Result<(), String> {
-        let (peer, here) = {
+        let peer = {
             let mut g = self.flow.inner.lock().unwrap(); self.sweep(&mut g);
             let Some(r) = g.incoming.iter().find(|x| x.id == id && x.state == In::Pending) else { return Err("that request has expired, or was answered".into()) };
-            (r.peer.clone(), ())
+            r.peer.clone()
         };
-        let _ = here;
         let addr = botnet::url_here(self.tailnet, &self.host, self.port).await;
         let secret = botnet::fresh_secret();
         if !botnet::peer_save(&self.home, &peer, &secret) { return Err("could not keep the link's secret".into()) }

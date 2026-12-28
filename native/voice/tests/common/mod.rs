@@ -246,7 +246,9 @@ impl Files {
                     count.fetch_add(1, Ordering::SeqCst);
                     // /504/<n>/<path>: a gateway timeout for the first n asks overall, then <path> (GitHub's release files, some days)
                     let (path, busy) = match h.path.strip_prefix("/504/").and_then(|r| r.split_once('/')) { Some((n, rest)) => (format!("/{rest}"), count.load(Ordering::SeqCst) <= n.parse().unwrap_or(0)), None => (h.path.clone(), false) };
-                    let answer = if busy {
+                    // /cut/<n>/<path>: <path>, but the connection drops halfway through it for the first n asks overall
+                    let (path, cut) = match path.strip_prefix("/cut/").and_then(|r| r.split_once('/')) { Some((n, rest)) => (format!("/{rest}"), count.load(Ordering::SeqCst) <= n.parse().unwrap_or(0)), None => (path, false) };
+                    let mut answer = if busy {
                         http("504 Gateway Time-out", "text/html", b"<html><body><h1>504 Gateway Time-out</h1></body></html>")
                     } else if let Some(rest) = h.path.strip_prefix("/redirect") {
                         format!("HTTP/1.1 302 Found\r\nLocation: {rest}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes()
@@ -255,6 +257,7 @@ impl Files {
                     } else {
                         http("404 Not Found", "text/plain", b"not found")
                     };
+                    if cut { answer.truncate(answer.len() - files.get(&path).map_or(0, |b| b.len().div_ceil(2))); }
                     let _ = c.write_all(&answer).await;
                 });
             }

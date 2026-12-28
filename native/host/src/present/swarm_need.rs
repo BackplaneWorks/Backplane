@@ -29,7 +29,7 @@ pub struct Member<'a> { pub thread: &'a str, pub name: &'a str, pub provider: &'
 
 /// The provider's name as the person knows the sign-in (Antigravity runs Gemini on a Google sign-in).
 pub fn provider_say(p: &str) -> &'static str {
-    match p { "antigravity" | "agy" => "Gemini", "codex" => "Codex", "grok" => "Grok", "opencode" => "OpenCode", "pi" => "Pi", "omp" => "Oh My Pi", "muse" => "Muse", _ => "Claude" }
+    match p { "antigravity" | "agy" => "Gemini", "codex" => "Codex", "grok" => "Grok", "opencode" => "OpenCode", "pi" => "Pi", "omp" => "Oh My Pi", "muse" => "Muse", "deepseek" => "DeepSeek", _ => "Claude" }
 }
 
 /// Whether a failed turn's words are a sign-in or account problem the person has to fix (an expired or missing sign-in, a key that is refused), not the work's.

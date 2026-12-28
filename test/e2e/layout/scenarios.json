@@ -720,7 +720,7 @@
      "action": ["select", "t9"]
     },
     {
-     "wait": 1500
+     "wait": 4000
     }
    ],
    "text": ["thanks"]

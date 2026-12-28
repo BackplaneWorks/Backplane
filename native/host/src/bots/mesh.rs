@@ -243,12 +243,19 @@ impl Bots {
     pub fn machines_prompt(&self) -> String {
         let ms = self.machines();
         if ms.is_empty() { return String::new() }
-        let mut s = String::from("<machines>\nThis machine is paired with the person's other machines, each reachable by name. A person's ~name assigns work there. Use the resolved link as machine for thread_launch and each requested swarm_create member. ~local means the composing hub. Follow machine_route and omit machine only for a target local to you. Honor %project on that machine and &provider/model together. Never silently substitute another machine.\n");
+        let mut s = String::from(
+            "<machines>\n\
+             A person's ~machine or machine_route pins the target. ~local means the composing hub. Honor %project and &provider/model on the target. \
+             Never silently substitute another machine. Clarify ambiguous targets and report offline ones.\n\
+             Without a pin, you may proactively spread parallel threads, swarm members or OS-specific work across paired machines when helpful, e.g. to ease local load or lock contention. \
+             First check machine_list for online peers (here means away=false) with the project. Verify the required environment.\n\
+             Pass the resolved link as machine to thread_launch or each relevant swarm_create member. Omit machine only for a target local to you.\n",
+        );
         for (link, name, _) in ms {
             let away = self.hub.mirrors().mark(&name)["away"].as_bool().unwrap_or(false);
             s += &format!("- ~{} ({}, link {link}): {}\n", word(&name), name, if away { "away now" } else { "here" });
         }
-        s += "machine_list shows their projects; thread_launch with `machine` starts a thread on one; thread_list/thread_send/thread_read reach threads there as <link>~<id>; plane_read, room members (name@machine) and bots work the same on every machine.\n</machines>";
+        s += "Use <link>~<id> for remote thread_send/thread_read and name@machine for room members and bots. thread_list and plane_read accept machine.\n</machines>";
         s
     }
 }

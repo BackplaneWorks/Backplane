@@ -48,7 +48,17 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 httparse = "1"
 serde = { version = "1", features = ["derive"] }
 tiny-skia = "0.11.4"
+# KiCad's SVG drawn to the PNG an agent sees (kicad/svgpic.rs; Apache-2.0/MIT, the version the window app has). No "text": KiCad draws its
+# text as paths. "raster-images" for the pictures placed in a schematic.
+resvg = { version = "0.45.0", default-features = false, features = ["raster-images"] }
+# A thread's pictures made small (files/blobsmall.rs). The decoders are the ones resvg brings; the JPEG encoder is our own
+# (files/jpegenc.rs).
+png = "0.17.16"
+zune-jpeg = "0.4.21"
+zune-core = "0.4.12"
+image-webp = "0.2.5"
 serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
+sha1 = "0.10"
 sha2 = "0.10"
 ed25519-compact = { path = "vendor/ed25519-compact", default-features = false }
 aes-gcm = "0.10"
@@ -56,6 +66,7 @@ base64 = "0.22"
 hex = "0.4"
 tokio = { version = "1", features = ["rt-multi-thread", "signal", "net", "io-util", "sync", "time", "process", "macros", "fs"] }
 tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots", "rustls-tls-native-roots"] }
+tokio-rustls = { version = "0.26", default-features = false } # already in the tree through tokio-tungstenite: the parts client (mcpx/remote.rs)
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring"] }
 rustls-native-certs = "0.8"
 webpki-roots = "0.26"
@@ -69,11 +80,12 @@ cfb = "0.16" # Altium documents are OLE compound files (MIT)
 uuid = "1" # a compound file storage's CLSID, kept when an Altium library is rewritten (already in the tree through cfb)
 zip = { version = "2.6.1", default-features = false, features = ["deflate-flate2", "flate2"] } # Windows' KiCad zip, unpacked in-process (flate2: its pure-Rust miniz backend)
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] } # the zip's inflate: miniz_oxide, no C
+crc32fast = "1.5" # already in the tree through flate2: mech.list's POSIX cksum
 encoding_rs = "0.8" # Altium's 8-bit strings written on a Chinese Windows: GBK (code page 936)
 trash = "5" # the explorer's Delete to Trash (MIT): FreeDesktop trash, Finder, Recycle Bin — recoverable, never remove_dir_all
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Pipes", "Win32_System_Threading", "Win32_System_Time", "Win32_Storage_FileSystem", "Win32_Storage_Packaging_Appx", "Win32_System_IO", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_System_RestartManager", "Win32_System_Registry", "Win32_System_Diagnostics_ToolHelp", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_RemoteDesktop", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Pipes", "Win32_System_Threading", "Win32_System_Time", "Win32_Storage_FileSystem", "Win32_Storage_Packaging_Appx", "Win32_System_IO", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_System_RestartManager", "Win32_System_Registry", "Win32_System_Diagnostics_ToolHelp", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_RemoteDesktop", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
@@ -81,6 +93,9 @@ memchr = "2" # binary marker scan in devprof_gate_tests
 
 [build-dependencies]
 cc = "1"
+# the browser client's files, compressed and tagged at build time (build.rs web_assets)
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+sha2 = "0.10"
 # the Windows icon and VERSIONINFO resources (build.rs, native/winres.rs)
 embed-resource = "3.0"
 

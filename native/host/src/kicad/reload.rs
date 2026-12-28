@@ -164,7 +164,7 @@ impl RpcHandler for ReloadRpc {
             let err = |e: &str| vec![json!({"t":"reply","id":id,"ok":false,"error":e})];
             let (raw, file, choice) = (p["project"].as_str().unwrap_or(""), p["file"].as_str().unwrap_or(""), p["choice"].as_str().unwrap_or(""));
             let cc = match choice { "keep" => "CC_KEEP", "reload" => "CC_RELOAD", _ => return err("choice is keep or reload") };
-            let pro = match embed::resolve_pro(raw) { Ok(p) => p, Err(e) => return err(&e) };
+            let pro = match embed::resolve_pro_apart(raw).await { Ok(p) => p, Err(e) => return err(&e) };
             if !super::known_root(hub, std::path::Path::new(&pro).parent().and_then(|p| p.to_str()).unwrap_or(""), "").await { return err("not in a project this hub knows") }
             let Some(gui) = embed::gui_route(&pro) else { return err("KiCad is not running") };
             let o = embed::gui_call(&gui, "kiapi.backplane.embed.ResolveConflict", json!({"path": file, "choice": cc})).await;

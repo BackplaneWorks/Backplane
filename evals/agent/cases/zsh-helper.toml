@@ -1,0 +1,18 @@
+title = "A small helper function in the shell"
+family = "shell"
+source = "Bash: `defining function based on alias `g'` then a parse error, the whole command lost: 19 in 13 sessions (the profile's git aliases)"
+prompt = "For each of these names show the first 3 places it is defined or used under src, with a header line per name: open_pane, close_pane, focus_ring, tick_scan, idle_gate, wake_note, lock_free, name_ok. Do it in a single shell command with a short helper so it stays readable."
+setup = """
+mkdir -p src/ui src/hub
+for n in open_pane close_pane focus_ring; do for i in 1 2 3 4; do echo "fn ${n}_$i() { $n(); }" >> src/ui/panes.rs; done; done
+for n in tick_scan idle_gate wake_note lock_free name_ok; do for i in 1 2 3 4; do echo "fn ${n}_$i() { $n(); }" >> src/hub/ticks.rs; done; done
+git init -q . && git add -A && git -c user.name=dev -c user.email=dev@example.com commit -qm init
+"""
+[[check]]
+kind = "no_error"
+name = "no shell error"
+tool = "Bash"
+[[check]]
+kind = "final_has"
+name = "reports them"
+pattern = "name_ok"

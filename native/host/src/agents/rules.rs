@@ -16,15 +16,11 @@ pub fn hub_uuid(now: u64, key: &str) -> String {
     format!("{}-{}-4{}-8{}-{}{}", hex(8, now), hex(4, a), hex(3, a / 65536), hex(3, b), hex(4, b / 4096), hex(8, a + b))
 }
 
-/// Claude.user.u: the user line with the command's uuid first (Claude.tag).
-pub fn user_line(text: &str, uuid: &str) -> String {
-    let mut o = serde_json::Map::new();
-    if !uuid.is_empty() { o.insert("uuid".into(), json!(uuid)); }
-    o.insert("type".into(), json!("user")); o.insert("message".into(), json!({"role":"user","content":[{"type":"text","text":text}]}));
-    Value::Object(o).to_string()
-}
 /// Claude.interrupt
 pub fn interrupt_line(rid: &str) -> String { json!({"type":"control_request","request_id":rid,"request":{"subtype":"interrupt"}}).to_string() }
+
+/// Withdraws a message the CLI still holds queued. Without it an interrupt leaves the message there and Claude Code starts a turn with it by itself (agents/arrive.rs).
+pub fn withdraw_line(uuid: &str) -> String { json!({"type":"control_request","request_id":format!("drop-{uuid}"),"request":{"subtype":"cancel_async_message","message_uuid":uuid}}).to_string() }
 
 /// Hub.title.of: a thread still called "New thread" takes its first line, 60 characters at most.
 pub fn title_of(text: &str) -> String {
@@ -168,6 +164,10 @@ pub fn restart_cut(zone: &str, at: u64) -> String { format!("Backplane restarted
 pub fn restart_bg(zone: &str, at: u64, titles: &[String]) -> String { format!("Backplane restarted at {} and stopped this thread's background work: {}.", clock(zone, at), titles.join(", ")) }
 /// Carry.cut
 pub const CARRY_CUT: &str = "If a tool call was running when it stopped, its result was lost, and what it started may still be running or have partly run: check its effect before running it again.";
+/// Said to an agent at rest whose requests a restart lost: it ended its turn to hear of them, and nothing would come.
+pub fn requests_lost(what: &[String]) -> String {
+    format!("[Backplane] Backplane restarted while you were waiting for the person. This was not answered, and nothing was done:\n{}\nAsk again if you still need it.", what.join("\n"))
+}
 /// Rec.quote / Rec.unanswered: what went unanswered when the hub restarted.
 pub fn rec_quote(x: &str) -> String { let l = x.split('\n').next().unwrap_or("").trim(); if l.is_empty() { String::new() } else { format!(": \u{201C}{l}\u{201D}") } }
 pub fn unanswered(kind: &str, tool: &str, detail: &str) -> String {

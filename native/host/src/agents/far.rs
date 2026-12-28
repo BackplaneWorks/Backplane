@@ -3,13 +3,10 @@
 //! (`FarServe`, installed with `Hub::set_far_mcp`): the caller there is the thread `<link>~<its id>`, which is no thread of that machine's project
 //! and may reach any of them. Everything is gated on the link being one of the owner's own machines (net/rpc.rs).
 //! A thread launched from elsewhere reports back the same way a local one does: its turn ends and asks go to the launcher as `launch_report`.
-use super::{lines::hub_id, now_s, Agents};
+use super::{lines::{hub_id, s as sv}, mcp::fail, now_s, Agents};
 use crate::net::far;
 use serde_json::{json, Value};
 use std::sync::{Arc, Weak};
-
-fn sv<'a>(v: &'a Value, k: &str) -> &'a str { v.get(k).and_then(Value::as_str).unwrap_or("") }
-fn fail(m: &str) -> (bool, Value) { (false, json!({"error":m})) }
 
 fn remote_task_title_key(tool: &str, args: &Value) -> (&'static str, Vec<(String, String)>) {
     match tool {
@@ -212,7 +209,10 @@ impl Agents {
         if !local_thing(name) { return None }
         let path = sv(a, "path").trim(); if path.is_empty() { return None }
         let no_project = self.world().await.threads.get(thread).map_or(false, |t| t.project.is_empty());
-        if !no_project || std::path::Path::new(path).exists() { return None }
+        if !no_project { return None }
+        // (a path on a drive that does not answer: the tool itself says so)
+        let p = path.to_string(); let up = std::path::Path::new(path).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+        if crate::files::reach::apart(&up, move || async move { std::path::Path::new(&p).exists() }).await.unwrap_or(true) { return None }
         let here = crate::net::botnet::name().await;
         let elsewhere: Vec<String> = self.hub.far_machines().into_iter().map(|(_, n, _)| n).collect();
         Some(format!("{path} is not on this machine ({here}): {name} runs where the file is. Start a thread there with thread_launch {{machine, project}} (machine_list shows {}) and ask it to do this.",
@@ -223,7 +223,11 @@ impl Agents {
         let end = tokio::time::Instant::now() + std::time::Duration::from_secs(super::tools::wait_clamp(a.get("timeoutMs").and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))).unwrap_or(30000)));
         loop {
             match self.hub.far_call(link, thread, "thread_wait_now", a).await {
-                Ok((true, body)) => { if body["done"].as_bool().unwrap_or(false) || tokio::time::Instant::now() >= end { return (true, prefixed(link, body)) } }
+                Ok((true, mut body)) => {
+                    let done = body["done"].as_bool().unwrap_or(false); let mail = !done && self.mail_waits(thread);
+                    if mail { body["note"] = json!(super::arrive::WAIT_ENDED) }
+                    if done || mail || tokio::time::Instant::now() >= end { return (true, prefixed(link, body)) }
+                }
                 Ok((false, body)) => return (false, body),
                 Err(e) => return fail(&e),
             }
@@ -292,25 +296,7 @@ impl Agents {
     /// thread_list for a thread elsewhere: every project's threads, or the one `project` names
     async fn list_for_far(&self, a: &Value) -> (bool, Value) {
         let want = { let p = sv(a, "project").trim(); if p.is_empty() { None } else { let w = self.world().await; match w.project_find(p) { Some(id) => Some(id), None => return fail(&format!("no project {p} on this machine (machine_list shows them)")) } } };
-        let room = self.mailroom();
-        let mut rows: Vec<super::tools::ListRow> = {
-            let m = self.hub.model().await;
-            m.threads.iter()
-                .filter(|(k, t)| !t.deleted && !crate::state::is_mail_run_id(k) && !t.project.is_empty() && want.as_ref().map_or(true, |p| &t.project == p))
-                .map(|(k, t)| super::tools::ListRow::from_meta(k, t))
-                .collect()
-        };
-        rows.sort_by(|a, b| a.id.cmp(&b.id));
-        if let Some(m) = &room {
-            let ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
-            let visible = m.filter_visible("", ids).await;
-            let mut vi = 0usize;
-            rows.retain(|r| {
-                if vi < visible.len() && visible[vi] == r.id { vi += 1; true } else { false }
-            });
-        }
-        let out = self.threads_json(rows).await;
-        (true, json!({"threads":out}))
+        self.thread_page("", want.as_deref(), a).await
     }
 
     /// The owning side: `tool` for the thread `from` (named `<link>~<id>`) of another machine.
@@ -332,20 +318,18 @@ impl Agents {
                 "models": crate::settings::models::info(),
             })),
             "launch_report" => self.far_report(link, from, a).await,
-            "lock_acquire" => {
+            "lock_acquire" | "lock_release" => {
                 let mut args = a.clone();
                 if !args["holder"].as_str().is_some_and(|h| h.starts_with("pid:")) {
                     args["holder"] = json!(format!("pid:remote-{link}-{}", from.replace('~', "-")));
                 }
-                let r = self.lock_http("acquire", &args).await;
+                let r = self.lock_http(&tool["lock_".len()..], &args).await;
                 (r.get("error").is_none(), r)
             }
-            "lock_release" => {
-                let mut args = a.clone();
-                if !args["holder"].as_str().is_some_and(|h| h.starts_with("pid:")) {
-                    args["holder"] = json!(format!("pid:remote-{link}-{}", from.replace('~', "-")));
-                }
-                let r = self.lock_http("release", &args).await;
+            // the document locks of a mirrored project, all in one: asked by this hub's own handler only (`MCP_REMOTE` does not name them)
+            "locks_acquire" | "locks_release" => {
+                let names: Vec<String> = a["names"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(String::from)).collect();
+                let r = if tool == "locks_acquire" { self.locks_take(sv(a, "holder"), &names, sv(a, "note")).await } else { self.locks_let_go(sv(a, "holder"), &names).await };
                 (r.get("error").is_none(), r)
             }
             _ => fail("not something this machine shares"),

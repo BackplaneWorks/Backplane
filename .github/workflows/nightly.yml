@@ -107,6 +107,7 @@ jobs:
     permissions:
       contents: write
       actions: read
+      attestations: read
       # release.yml's build job requests id-token: write for Azure Trusted Signing
       id-token: write
   prune:

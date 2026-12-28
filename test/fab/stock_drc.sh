@@ -22,7 +22,6 @@ for case in 'pcb|{"layers":2}|free' 'pcb|{"layers":4}|extra' 'pcb|{"layers":2,"t
   "$cli" pcb drc --format json -o "$work/r.json" "$pcb" > "$work/out" 2>&1 || true
   said=$(grep -v -e '^Found [0-9]* ' -e '^Saved DRC Report' -e '^$' "$work/out" || true)
   n=$(python3 -I -c "import json,sys;d=json.load(open(sys.argv[1]));print(sum(1 for v in d['violations'] if v['type']=='track_width'))" "$work/r.json")
-  fab=$(python3 -I -c "import json,sys;d=json.load(open(sys.argv[1]));print(sum(1 for v in d['violations'] if 'fab:' in v.get('description','')))" "$work/r.json")
   if [ "$n" -gt 0 ] && [ -z "$said" ]; then echo "ok   $case: loads ($(grep -c '^(rule "fab:' "$dru") fab rules, sentinel fired $n times)"
   else echo "FAIL $case: sentinel $n, kicad-cli said: $said"; sed -n '/BEGIN/,/END/p' "$dru"; fail=1; fi
 done

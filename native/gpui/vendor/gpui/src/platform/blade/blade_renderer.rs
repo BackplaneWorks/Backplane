@@ -1,6 +1,8 @@
 // Doing `if let` gives you nice scoping with passes/encoders
 #![allow(irrefutable_let_patterns)]
 
+#[cfg(target_os = "linux")]
+use super::kept_vertices::KeptVertices;
 use super::{BladeAtlas, BladeContext};
 use crate::{
     Background, Bounds, DevicePixels, GpuSpecs, MonochromeSprite, Path, Point, PolychromeSprite,
@@ -117,20 +119,19 @@ struct PathSprite {
 #[derive(Clone, Debug)]
 #[repr(C)]
 struct PathRasterizationVertex {
-    xy_position: Point<ScaledPixels>,
+    xy_position: Point<f32>,
     st_position: Point<f32>,
-    path_id: u32,
-    pad: u32, // (a vec2<f32> aligns the shader's struct to 8 bytes)
 }
 
-/// Backplane (PATCH.md): what every vertex of a path shares, held once a path (`PathRasterizationVertex::path_id`).
-/// In every vertex it made a vertex 104 bytes (24 now), of which 88 were the same for the whole path: a board plot of half a
-/// million vertices was 60 MB written and sent to the GPU every frame.
+/// Backplane (PATCH.md): what every vertex of a path shares, held once a path and named by the draw's instance.
+/// The vertex shader places a vertex at `(position + offset) * scale`.
 #[derive(Clone, Debug)]
 #[repr(C)]
 struct PathRasterizationPath {
     color: Background,
     bounds: Bounds<ScaledPixels>,
+    offset: [f32; 2],
+    scale: [f32; 2],
 }
 
 struct BladePipelines {
@@ -178,8 +179,11 @@ impl BladePipelines {
             write_mask: gpu::ColorWrites::default(),
         }];
 
-        Self {
-            quads: gpu.create_render_pipeline(gpu::RenderPipelineDesc {
+        // Compile independent pipelines on the Vulkan driver concurrently.
+        // Descriptors borrow the local shader and layouts, so join every
+        // worker before leaving this scope. Keep non-Linux backends serial.
+        let quads = || {
+            gpu.create_render_pipeline(gpu::RenderPipelineDesc {
                 name: "quads",
                 data_layouts: &[&ShaderQuadsData::layout()],
                 vertex: shader.at("vs_quad"),
@@ -192,8 +196,10 @@ impl BladePipelines {
                 fragment: Some(shader.at("fs_quad")),
                 color_targets,
                 multisample_state: gpu::MultisampleState::default(),
-            }),
-            shadows: gpu.create_render_pipeline(gpu::RenderPipelineDesc {
+            })
+        };
+        let shadows = || {
+            gpu.create_render_pipeline(gpu::RenderPipelineDesc {
                 name: "shadows",
                 data_layouts: &[&ShaderShadowsData::layout()],
                 vertex: shader.at("vs_shadow"),
@@ -206,8 +212,10 @@ impl BladePipelines {
                 fragment: Some(shader.at("fs_shadow")),
                 color_targets,
                 multisample_state: gpu::MultisampleState::default(),
-            }),
-            path_rasterization: gpu.create_render_pipeline(gpu::RenderPipelineDesc {
+            })
+        };
+        let path_rasterization = || {
+            gpu.create_render_pipeline(gpu::RenderPipelineDesc {
                 name: "path_rasterization",
                 data_layouts: &[&ShaderPathRasterizationData::layout()],
                 vertex: shader.at("vs_path_rasterization"),
@@ -234,8 +242,10 @@ impl BladePipelines {
                     sample_count: path_sample_count,
                     ..Default::default()
                 },
-            }),
-            paths: gpu.create_render_pipeline(gpu::RenderPipelineDesc {
+            })
+        };
+        let paths = || {
+            gpu.create_render_pipeline(gpu::RenderPipelineDesc {
                 name: "paths",
                 data_layouts: &[&ShaderPathsData::layout()],
                 vertex: shader.at("vs_path"),
@@ -255,8 +265,10 @@ impl BladePipelines {
                     write_mask: gpu::ColorWrites::default(),
                 }],
                 multisample_state: gpu::MultisampleState::default(),
-            }),
-            underlines: gpu.create_render_pipeline(gpu::RenderPipelineDesc {
+            })
+        };
+        let underlines = || {
+            gpu.create_render_pipeline(gpu::RenderPipelineDesc {
                 name: "underlines",
                 data_layouts: &[&ShaderUnderlinesData::layout()],
                 vertex: shader.at("vs_underline"),
@@ -269,8 +281,10 @@ impl BladePipelines {
                 fragment: Some(shader.at("fs_underline")),
                 color_targets,
                 multisample_state: gpu::MultisampleState::default(),
-            }),
-            mono_sprites: gpu.create_render_pipeline(gpu::RenderPipelineDesc {
+            })
+        };
+        let mono_sprites = || {
+            gpu.create_render_pipeline(gpu::RenderPipelineDesc {
                 name: "mono-sprites",
                 data_layouts: &[&ShaderMonoSpritesData::layout()],
                 vertex: shader.at("vs_mono_sprite"),
@@ -283,8 +297,10 @@ impl BladePipelines {
                 fragment: Some(shader.at("fs_mono_sprite")),
                 color_targets,
                 multisample_state: gpu::MultisampleState::default(),
-            }),
-            poly_sprites: gpu.create_render_pipeline(gpu::RenderPipelineDesc {
+            })
+        };
+        let poly_sprites = || {
+            gpu.create_render_pipeline(gpu::RenderPipelineDesc {
                 name: "poly-sprites",
                 data_layouts: &[&ShaderPolySpritesData::layout()],
                 vertex: shader.at("vs_poly_sprite"),
@@ -297,8 +313,10 @@ impl BladePipelines {
                 fragment: Some(shader.at("fs_poly_sprite")),
                 color_targets,
                 multisample_state: gpu::MultisampleState::default(),
-            }),
-            surfaces: gpu.create_render_pipeline(gpu::RenderPipelineDesc {
+            })
+        };
+        let surfaces = || {
+            gpu.create_render_pipeline(gpu::RenderPipelineDesc {
                 name: "surfaces",
                 data_layouts: &[&ShaderSurfacesData::layout()],
                 vertex: shader.at("vs_surface"),
@@ -311,7 +329,40 @@ impl BladePipelines {
                 fragment: Some(shader.at("fs_surface")),
                 color_targets,
                 multisample_state: gpu::MultisampleState::default(),
-            }),
+            })
+        };
+
+        #[cfg(target_os = "linux")]
+        if std::thread::available_parallelism().is_ok_and(|n| n.get() >= 4) {
+            return std::thread::scope(|scope| {
+                let a = scope.spawn(|| (quads(), shadows()));
+                let b = scope.spawn(|| (path_rasterization(), paths()));
+                let c = scope.spawn(|| (mono_sprites(), poly_sprites()));
+                let (underlines, surfaces) = (underlines(), surfaces());
+                let (quads, shadows) = a.join().unwrap();
+                let (path_rasterization, paths) = b.join().unwrap();
+                let (mono_sprites, poly_sprites) = c.join().unwrap();
+                Self {
+                    quads,
+                    shadows,
+                    path_rasterization,
+                    paths,
+                    underlines,
+                    mono_sprites,
+                    poly_sprites,
+                    surfaces,
+                }
+            });
+        }
+        Self {
+            quads: quads(),
+            shadows: shadows(),
+            path_rasterization: path_rasterization(),
+            paths: paths(),
+            underlines: underlines(),
+            mono_sprites: mono_sprites(),
+            poly_sprites: poly_sprites(),
+            surfaces: surfaces(),
         }
     }
 
@@ -347,6 +398,8 @@ pub struct BladeRenderer {
     /// Backplane (PATCH.md): the paths' vertices as the shader takes them, kept between frames.
     path_vertices: Vec<PathRasterizationVertex>,
     path_data: Vec<PathRasterizationPath>,
+    #[cfg(target_os = "linux")]
+    kept_vertices: KeptVertices,
     atlas: Arc<BladeAtlas>,
     atlas_sampler: gpu::Sampler,
     #[cfg(target_os = "macos")]
@@ -356,6 +409,12 @@ pub struct BladeRenderer {
     path_intermediate_msaa_texture: Option<gpu::Texture>,
     path_intermediate_msaa_texture_view: Option<gpu::TextureView>,
     rendering_parameters: RenderingParameters,
+    /// Backplane (PATCH.md): a picture was not presented, not yet asked for by `take_lost_picture`.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    lost_picture: bool,
+    /// Backplane (PATCH.md): the swapchain is out of date: it takes no picture until it is made anew.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    out_of_date: bool,
 }
 
 impl BladeRenderer {
@@ -364,6 +423,15 @@ impl BladeRenderer {
         window: &I,
         config: BladeSurfaceConfig,
     ) -> anyhow::Result<Self> {
+        // Opt-in stage durations for the standalone startup benchmark.
+        let mut stamp = std::env::var_os("KB_PROFILE_GPU").map(|_| std::time::Instant::now());
+        let mut stage = |name: &str| {
+            if let Some(start) = stamp.as_mut() {
+                let ms = start.elapsed().as_secs_f64() * 1000.0;
+                eprintln!(r#"{{"timing":"{name}","ms":{ms:.3}}}"#);
+                *start = std::time::Instant::now();
+            }
+        };
         let surface_config = gpu::SurfaceConfig {
             size: config.size,
             usage: gpu::TextureUsage::TARGET,
@@ -377,6 +445,7 @@ impl BladeRenderer {
             .create_surface_configured(window, surface_config)
             .map_err(|err| anyhow::anyhow!("Failed to create surface: {err:?}"))?;
 
+        stage("blade_surface");
         let command_encoder = context.gpu.create_command_encoder(gpu::CommandEncoderDesc {
             name: "main",
             buffer_count: 2,
@@ -387,6 +456,7 @@ impl BladeRenderer {
             surface.info(),
             rendering_parameters.path_sample_count,
         );
+        stage("blade_pipelines");
         let instance_belt = BufferBelt::new(BufferBeltDescriptor {
             memory: gpu::Memory::Shared,
             min_chunk_size: 0x1000,
@@ -435,6 +505,8 @@ impl BladeRenderer {
             instance_belt,
             path_vertices: Vec::new(),
             path_data: Vec::new(),
+            #[cfg(target_os = "linux")]
+            kept_vertices: KeptVertices::default(),
             atlas,
             atlas_sampler,
             #[cfg(target_os = "macos")]
@@ -444,6 +516,10 @@ impl BladeRenderer {
             path_intermediate_msaa_texture,
             path_intermediate_msaa_texture_view,
             rendering_parameters,
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            lost_picture: false,
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            out_of_date: false,
         })
     }
 
@@ -476,10 +552,7 @@ impl BladeRenderer {
     /// Like `update_drawable_size` but skips the check that the size has changed. This is useful in
     /// cases like restoring a window from minimization where the size is the same but the
     /// renderer's swap chain needs to be recreated.
-    #[cfg_attr(
-        any(target_os = "macos", target_os = "linux", target_os = "freebsd"),
-        allow(dead_code)
-    )]
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn update_drawable_size_even_if_unchanged(&mut self, size: Size<DevicePixels>) {
         self.update_drawable_size_impl(size, true);
     }
@@ -496,6 +569,10 @@ impl BladeRenderer {
             self.surface_config.size = gpu_size;
             self.gpu
                 .reconfigure_surface(&mut self.surface, self.surface_config);
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            {
+                self.out_of_date = false;
+            }
             self.gpu.destroy_texture(self.path_intermediate_texture);
             self.gpu
                 .destroy_texture_view(self.path_intermediate_texture_view);
@@ -567,6 +644,11 @@ impl BladeRenderer {
         }
     }
 
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub fn draws_in_software(&self) -> bool {
+        self.gpu.device_information().is_software_emulated
+    }
+
     #[cfg(target_os = "macos")]
     pub fn layer(&self) -> metal::MetalLayer {
         unsafe { foreign_types::ForeignType::from_ptr(self.layer_ptr()) }
@@ -581,6 +663,7 @@ impl BladeRenderer {
     fn draw_paths_to_intermediate(
         &mut self,
         paths: &[Path<ScaledPixels>],
+        first: usize,
         width: f32,
         height: f32,
     ) {
@@ -617,39 +700,84 @@ impl BladeRenderer {
             };
             let mut encoder = pass.with(&self.pipelines.path_rasterization);
 
-            // Backplane (PATCH.md): one buffer kept between frames and sized once a batch. A new Vec grown path by
-            // path was copied again each time it doubled and came back as untouched pages every frame: on a board
-            // of a million vertices (104 bytes each here) that was most of a frame.
-            let count: usize = paths.iter().map(|path| path.vertices.len()).sum();
+            // Backplane (PATCH.md): vertices that the last frame drew too are on the GPU already (`KeptVertices`) and
+            // only their path's place is sent. The others go into one buffer that is kept between frames and sized
+            // once a batch. Each path is drawn by itself, in order, its index the instance.
+            #[cfg(target_os = "linux")]
+            let kept = |i: usize| self.kept_vertices.place(first + i);
+            #[cfg(not(target_os = "linux"))]
+            let kept = |_: usize| {
+                let _ = first;
+                None::<(usize, u32)>
+            };
+            let count: usize = paths
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| kept(*i).is_none())
+                .map(|(_, path)| path.vertices.len())
+                .sum();
             let vertices = &mut self.path_vertices;
             vertices.clear();
             vertices.reserve(count);
             let data = &mut self.path_data;
             data.clear();
-            for (path_id, path) in paths.iter().enumerate() {
+            data.reserve(paths.len());
+            for (i, path) in paths.iter().enumerate() {
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let (offset, scale) = ([path.projection.0.x.0, path.projection.0.y.0], path.projection.1);
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                let (offset, scale) = ([0.; 2], 1.);
                 data.push(PathRasterizationPath {
                     color: path.color,
                     bounds: path.clipped_bounds(),
+                    offset,
+                    scale: [scale; 2],
                 });
-                let path_id = path_id as u32;
-                vertices.extend(path.vertices.iter().map(|v| PathRasterizationVertex {
-                    xy_position: v.xy_position,
-                    st_position: v.st_position,
-                    path_id,
-                    pad: 0,
-                }));
+                if kept(i).is_none() {
+                    vertices.extend(path.vertices.iter().map(|v| PathRasterizationVertex {
+                        xy_position: v.xy_position.map(|p| p.0),
+                        st_position: v.st_position,
+                    }));
+                }
             }
-            let vertex_buf = unsafe { self.instance_belt.alloc_typed(vertices, &self.gpu) };
-            let data_buf = unsafe { self.instance_belt.alloc_typed(data, &self.gpu) };
-            encoder.bind(
-                0,
-                &ShaderPathRasterizationData {
-                    globals,
-                    b_path_vertices: vertex_buf,
-                    b_path_data: data_buf,
-                },
-            );
-            encoder.draw(0, vertices.len() as u32, 0, 1);
+            let fresh = (!vertices.is_empty())
+                .then(|| unsafe { self.instance_belt.alloc_typed(vertices, &self.gpu) });
+            let b_path_data = unsafe { self.instance_belt.alloc_typed(data, &self.gpu) };
+            // (the page bound now; the fresh vertices are no page)
+            let mut bound: Option<Option<usize>> = None;
+            let mut next = 0;
+            for (i, path) in paths.iter().enumerate() {
+                let count = path.vertices.len() as u32;
+                if count == 0 {
+                    continue;
+                }
+                let (page, start) = match kept(i) {
+                    Some((page, start)) => (Some(page), start),
+                    None => {
+                        next += count;
+                        (None, next - count)
+                    }
+                };
+                if bound != Some(page) {
+                    #[cfg(target_os = "linux")]
+                    let buffer = page.map_or(fresh, |page| self.kept_vertices.page(page));
+                    #[cfg(not(target_os = "linux"))]
+                    let buffer = fresh;
+                    let Some(b_path_vertices) = buffer else {
+                        continue;
+                    };
+                    encoder.bind(
+                        0,
+                        &ShaderPathRasterizationData {
+                            globals,
+                            b_path_vertices,
+                            b_path_data,
+                        },
+                    );
+                    bound = Some(page);
+                }
+                encoder.draw(start, count, i as u32, 1);
+            }
             // (a buffer far larger than this batch needed is of a plot no longer on show: it goes back)
             if vertices.capacity() > 4 * count.max(1 << 16) {
                 vertices.clear();
@@ -663,6 +791,8 @@ impl BladeRenderer {
         self.atlas.destroy();
         self.gpu.destroy_sampler(self.atlas_sampler);
         self.instance_belt.destroy(&self.gpu);
+        #[cfg(target_os = "linux")]
+        self.kept_vertices.destroy(&self.gpu);
         self.gpu.destroy_command_encoder(&mut self.command_encoder);
         self.pipelines.destroy(&self.gpu);
         self.gpu.destroy_surface(&mut self.surface);
@@ -677,9 +807,35 @@ impl BladeRenderer {
         }
     }
 
+    /// Backplane (PATCH.md): whether a picture given to `draw` since the last call was not presented.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pub fn take_lost_picture(&mut self) -> bool {
+        std::mem::take(&mut self.lost_picture)
+    }
+
+    /// Backplane (PATCH.md): whether no picture can be presented before `update_drawable_size_even_if_unchanged`.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pub fn is_out_of_date(&self) -> bool {
+        self.out_of_date
+    }
+
+    /// Backplane patch (PATCH.md): what a frame does for the atlas, and nothing drawn or presented (a window nobody can see). The textures'
+    /// uploads must not wait for the next presented frame: a texture may be gone by then, and their staging memory would grow.
+    pub fn draw_unseen(&mut self) {
+        self.command_encoder.start();
+        self.atlas.before_frame(&mut self.command_encoder);
+        let sync_point = self.gpu.submit(&mut self.command_encoder);
+        self.atlas.after_frame(&sync_point);
+        self.wait_for_gpu();
+        self.last_sync_point = Some(sync_point);
+    }
+
     pub fn draw(&mut self, scene: &Scene) {
         self.command_encoder.start();
         self.atlas.before_frame(&mut self.command_encoder);
+        #[cfg(target_os = "linux")]
+        self.kept_vertices
+            .prepare(&self.gpu, &mut self.command_encoder, &scene.paths, &scene.ahead);
 
         let frame = {
             profiling::scope!("acquire frame");
@@ -712,6 +868,7 @@ impl BladeRenderer {
         );
 
         profiling::scope!("render pass");
+        let mut first = 0; // of a batch's paths, in `scene.paths`
         for batch in scene.batches() {
             match batch {
                 PrimitiveBatch::Quads(quads) => {
@@ -746,9 +903,11 @@ impl BladeRenderer {
                     drop(pass);
                     self.draw_paths_to_intermediate(
                         paths,
+                        first,
                         self.surface_config.size.width as f32,
                         self.surface_config.size.height as f32,
                     );
+                    first += paths.len();
                     pass = self.command_encoder.render(
                         "main",
                         gpu::RenderTargetSet {
@@ -764,11 +923,12 @@ impl BladeRenderer {
                     // When copying paths from the intermediate texture to the drawable,
                     // each pixel must only be copied once, in case of transparent paths.
                     //
-                    // If all paths have the same draw order, then their bounds are all
-                    // disjoint, so we can copy each path's bounds individually. If this
-                    // batch combines different draw orders, we perform a single copy
-                    // for a minimal spanning rect.
-                    let sprites = if paths.last().unwrap().order == first_path.order {
+                    // A shared clip run can overlap even at a single order.
+                    // Resolve its union once to preserve transparent fills.
+                    let disjoint = paths.last().unwrap().order == first_path.order;
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    let disjoint = disjoint && !paths.iter().any(|path| path.shared_order);
+                    let sprites = if disjoint {
                         paths
                             .iter()
                             .map(|path| PathSprite {
@@ -945,6 +1105,11 @@ impl BladeRenderer {
 
         self.command_encoder.present(frame);
         let sync_point = self.gpu.submit(&mut self.command_encoder);
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        if self.surface.take_out_of_date() | self.command_encoder.take_present_out_of_date() {
+            self.lost_picture = true;
+            self.out_of_date = true;
+        }
 
         profiling::scope!("finish");
         self.instance_belt.flush(&sync_point);

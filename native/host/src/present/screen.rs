@@ -210,6 +210,9 @@ impl InvValues {
         let static_bytes = crate::json_budget::weight(&rooms) + crate::json_budget::weight(&groups_to);
         Self { rooms, groups_to, jump, static_bytes }
     }
+    pub(crate) fn new_with_bytes(rooms: Arc<Value>, groups_to: Arc<Value>, jump: crate::retained::Packed, static_bytes: usize) -> Self {
+        Self { rooms, groups_to, jump, static_bytes }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -377,23 +380,49 @@ impl From<serde_json::Map<String, Value>> for SidebarMap {
     }
 }
 impl SidebarMap {
-    /// Maximum JSON nodes walked synchronously on `state.read` when attempting to reuse an
-    /// unchanged small sidebar field (`bots`, `sideTabs`, `olderProjects`, `sidebarPages`, etc.).
+    /// Maximum JSON nodes walked when attempting to reuse an unchanged small sidebar field
+    /// (`bots`, `sideTabs`, `olderProjects`, `sidebarPages`, etc.).
     /// Large/frequently-mutated fields (`sections`, `projects`) are skipped outright so
-    /// `present.unified.pack` stays strictly O(1) while holding `state.read`.
+    /// `present.unified.pack` never wastes milliseconds walking thousands of JSON nodes on cache misses.
     const REUSE_NODE_BUDGET: usize = 512;
 
+    fn from_reusing_with_prepacked(
+        fields: serde_json::Map<String, Value>,
+        prev: Option<&SidebarMap>,
+        prepacked: Vec<(String, crate::retained::Packed)>,
+        discarded: &mut Vec<Value>,
+    ) -> Self {
+        let mut map = Self::from_reusing_collecting(fields, prev, discarded);
+        for (k, p) in prepacked {
+            if let Some(slot) = map.0.iter_mut().find(|(ek, _)| *ek == k) {
+                slot.1 = p;
+            } else {
+                map.0.push((k, p));
+            }
+        }
+        map
+    }
     fn from_reusing(fields: serde_json::Map<String, Value>, prev: Option<&SidebarMap>) -> Self {
+        let mut discarded = Vec::new();
+        let out = Self::from_reusing_collecting(fields, prev, &mut discarded);
+        if !discarded.is_empty() {
+            drop_off_thread(discarded);
+        }
+        out
+    }
+    fn from_reusing_collecting(fields: serde_json::Map<String, Value>, prev: Option<&SidebarMap>, discarded: &mut Vec<Value>) -> Self {
         let Some(prev) = prev else { return Self::from(fields) };
         let mut reused: Vec<(String, crate::retained::Packed)> = Vec::with_capacity(fields.len());
         let mut fresh = serde_json::Map::new();
         for (k, v) in fields {
-            if !matches!(k.as_str(), "sections" | "projects") {
+            let skip_reuse = k == "sections" || (k == "projects" && !v.as_array().is_some_and(Vec::is_empty));
+            if !skip_reuse {
                 if let Some(p) = prev.field(&k) {
-                    if p.is_hot() {
+                    if let Some(hot) = p.try_get_hot() {
                         let mut budget = Self::REUSE_NODE_BUDGET;
-                        if crate::delta::value_eq_ordered_bounded(&p.get_hot(), &v, &mut budget) {
+                        if crate::delta::value_eq_ordered_bounded(&hot, &v, &mut budget) {
                             reused.push((k, p.clone()));
+                            discarded.push(v);
                             continue;
                         }
                     }
@@ -430,6 +459,14 @@ pub struct CoreFields {
 
 impl CoreFields {
     fn from_map(fields: serde_json::Map<String, Value>, prev: Option<&SidebarMap>) -> Self {
+        let mut discarded = Vec::new();
+        let out = Self::from_map_collecting(fields, prev, &mut discarded);
+        if !discarded.is_empty() {
+            drop_off_thread(discarded);
+        }
+        out
+    }
+    fn from_map_collecting(fields: serde_json::Map<String, Value>, prev: Option<&SidebarMap>, discarded: &mut Vec<Value>) -> Self {
         let first_bot_name = fields.get("bots")
             .and_then(Value::as_array)
             .and_then(|bs| bs.first())
@@ -437,7 +474,7 @@ impl CoreFields {
             .filter(|s| !s.is_empty())
             .map(str::to_string);
         let id = NEXT_CORE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Self { id, fields: SidebarMap::from_reusing(fields, prev), first_bot_name }
+        Self { id, fields: SidebarMap::from_reusing_collecting(fields, prev, discarded), first_bot_name }
     }
 }
 
@@ -461,6 +498,23 @@ impl SnapFields {
         inv: Option<Arc<InvValues>>,
         prev: Option<&SidebarMap>,
     ) -> Self {
+        let mut discarded = Vec::new();
+        let out = Self::from_map_with_prepacked(id, inv_id, fields, core, inv, prev, Vec::new(), &mut discarded);
+        if !discarded.is_empty() {
+            drop_off_thread(discarded);
+        }
+        out
+    }
+    fn from_map_with_prepacked(
+        id: u64,
+        inv_id: u64,
+        fields: serde_json::Map<String, Value>,
+        core: Option<Arc<CoreFields>>,
+        inv: Option<Arc<InvValues>>,
+        prev: Option<&SidebarMap>,
+        prepacked: Vec<(String, crate::retained::Packed)>,
+        discarded: &mut Vec<Value>,
+    ) -> Self {
         let first_bot_name = fields.get("bots")
             .and_then(Value::as_array)
             .and_then(|bs| bs.first())
@@ -468,7 +522,7 @@ impl SnapFields {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .or_else(|| core.as_ref().and_then(|c| c.first_bot_name.clone()));
-        Self { id, inv_id, fields: SidebarMap::from_reusing(fields, prev), core, inv, first_bot_name, charge: Default::default() }
+        Self { id, inv_id, fields: SidebarMap::from_reusing_with_prepacked(fields, prev, prepacked, discarded), core, inv, first_bot_name, charge: Default::default() }
     }
 
     pub(crate) fn same_stream(&self, key: &str, other: &Self) -> bool {
@@ -655,6 +709,7 @@ pub(crate) fn drop_arc_off_thread<T: Send + Sync + 'static>(v: Option<Arc<T>>) {
 
 struct SidebarSnap {
     bytes: usize,
+    project_page_bytes: usize,
     valid_from: u64,
     valid_until: u64,
     key: SidebarSnapKey,
@@ -724,11 +779,74 @@ struct ChatsCacheEntry {
     value: Value,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ProjectsCacheKey {
+    st_ptr: usize,
+    state_id: u64,
+    plan_rev: u64,
+    tree_rev: u64,
+    projects_non_swarm_rev: u64,
+    far: Vec<(String, usize, u64, u64, u64, u64, u64)>,
+    mirrors_gen: u64,
+    registry_fp: u64,
+    hub: String,
+    generation: String,
+    epoch: String,
+    target_kind: String,
+    target_id: String,
+    native_key: String,
+    local_override: Option<(String, String, String)>,
+    mode: &'static str,
+    query: String,
+    mpick: String,
+    side_sel: String,
+    open_bools: Vec<(String, bool)>,
+    look: String,
+    runon: Vec<(String, String)>,
+    boat_ready: bool,
+}
+
+struct ProjectsCacheEntry {
+    key: ProjectsCacheKey,
+    verified_sidebar_rev: u64,
+    valid_from: u64,
+    base_valid_until: u64,
+    valid_until: u64,
+    projects_packed: crate::retained::Packed,
+    projects_page: Value,
+    ns_local: Value,
+    view_id: String,
+}
+
+enum ProjectsPendingData {
+    Built(Value),
+    Patch {
+        base: crate::retained::Packed,
+        /// Already-hot `Arc<Value>` captured when `base` was inspected, avoiding any cold
+        /// decompression or `HOT_PACKED` lookup inside `finish_deferred_pack`.
+        base_hot: Option<Arc<Value>>,
+        patches: Vec<(usize, Value)>,
+    },
+}
+
+struct ProjectsCachePending {
+    key: ProjectsCacheKey,
+    verified_sidebar_rev: u64,
+    valid_from: u64,
+    base_valid_until: u64,
+    valid_until: u64,
+    data: ProjectsPendingData,
+    projects_page: Value,
+}
+
+const PROJECTS_CACHE_CAP: usize = 3;
+
 #[derive(Default)]
 struct RecentCache {
-    rooms: Option<(RoomsCacheKey, Arc<Value>)>,
+    rooms: Option<(RoomsCacheKey, Arc<Value>, usize)>,
     chats: Option<ChatsCacheEntry>,
     jump: Option<JumpCacheEntry>,
+    projects: Vec<ProjectsCacheEntry>,
     invariant: Option<Arc<InvariantEntry>>,
     core: Vec<Arc<SidebarCore>>,
     sidebar: Vec<Arc<SidebarSnap>>,
@@ -736,6 +854,21 @@ struct RecentCache {
     /// Last `(state_id, join_rev, projects_len)` whose `missing_project_roots` / `missing_hardware_roots`
     /// were scanned, avoiding 200+ RwLock HashMap lookups on every `view.update` when projects are unchanged.
     warmed_roots_key: Option<(u64, u64, usize)>,
+}
+
+/// Deferred `InvValues` assembly + `jump` packing + `groupsTo` reuse check + `RecentCache`
+/// insertion, executed off `state.read` inside `finish_deferred_pack` to eliminate the
+/// `present.jump -> present.unified.legacy` stall on `state.read`.
+struct DeferredInvBuild {
+    inv_id: u64,
+    inv_key: InvariantKey,
+    jump_cache_key: Option<JumpCacheKey>,
+    reused_jump_packed: Option<(crate::retained::Packed, u64)>,
+    jump_val: Option<Value>,
+    jump_valid_until: u64,
+    rooms_shared: Arc<Value>,
+    groups_to_val: Value,
+    reg_keep: Arc<Vec<super::merged::RegProject>>,
 }
 
 /// Deferred sidebar packing payload executed AFTER `policies.with_state` (`state.read`) and
@@ -747,10 +880,13 @@ struct DeferredSidebarPack {
     valid_until: u64,
     view_id: String,
     snap_key: SidebarSnapKey,
+    inv_build: Option<DeferredInvBuild>,
     core_build: Option<(SidebarCoreKey, serde_json::Map<String, Value>)>,
     shared_core: Option<Arc<CoreFields>>,
     shared_inv: Option<Arc<InvValues>>,
     fields: serde_json::Map<String, Value>,
+    reused_projects_packed: Option<crate::retained::Packed>,
+    projects_pending: Option<ProjectsCachePending>,
     project_page_base: Option<(u64, Arc<Value>)>,
     ns_local: Value,
     reg_keep: Arc<Vec<super::merged::RegProject>>,
@@ -769,19 +905,92 @@ fn finish_deferred_pack(
         valid_until,
         view_id,
         snap_key,
+        inv_build,
         core_build,
         mut shared_core,
-        shared_inv,
+        mut shared_inv,
         fields,
+        reused_projects_packed,
+        projects_pending,
         project_page_base,
         ns_local,
         reg_keep,
         defer_snap,
     } = plan;
-    if let Some((ck, core_map)) = core_build {
-        let prev_core: Option<Arc<CoreFields>> = cm.lock().ok()
-            .and_then(|guard| guard.core.last().map(|c| Arc::clone(&c.fields)));
-        let cf = Arc::new(CoreFields::from_map(core_map, prev_core.as_deref().map(|c| &c.fields)));
+    let (prev_inv_vals, cached_rooms_bytes, prev_core, prev_snap_fields, prev_ppage): (
+        Option<Arc<InvValues>>,
+        Option<(Arc<Value>, usize)>,
+        Option<Arc<CoreFields>>,
+        Option<Arc<SnapFields>>,
+        Option<(Arc<Value>, usize)>,
+    ) = cm.lock().ok()
+        .map(|guard| {
+            let last_snap = guard.sidebar.last();
+            (
+                if inv_build.is_some() { guard.invariant.as_ref().map(|e| Arc::clone(&e.values)) } else { None },
+                if inv_build.is_some() { guard.rooms.as_ref().map(|(_, v, w)| (Arc::clone(v), *w)) } else { None },
+                if core_build.is_some() { guard.core.last().map(|c| Arc::clone(&c.fields)) } else { None },
+                last_snap.map(|s| Arc::clone(&s.fields)),
+                last_snap.and_then(|s| s.project_page.as_ref().map(|(_, p)| (Arc::clone(p), s.project_page_bytes))),
+            )
+        })
+        .unwrap_or((None, None, None, None, None));
+
+    let mut discarded_vals: Vec<Value> = Vec::new();
+    let mut inv_store: Option<(Option<(JumpCacheKey, u64, crate::retained::Packed)>, Arc<InvariantEntry>)> = None;
+    if let Some(ib) = inv_build {
+        let jump_reused = ib.reused_jump_packed.is_some();
+        let (jump_packed, jump_vu) = match ib.reused_jump_packed {
+            Some((p, vu)) => (p, vu),
+            None => (
+                crate::retained::Packed::from_hot(ib.jump_val.unwrap_or(Value::Null)),
+                ib.jump_valid_until,
+            ),
+        };
+        const GROUPS_EQ_NODE_BUDGET: usize = 1024;
+        let groups_shared = match prev_inv_vals.as_ref().map(|e| Arc::clone(&e.groups_to)) {
+            Some(prev) if {
+                let mut budget = GROUPS_EQ_NODE_BUDGET;
+                crate::delta::value_eq_ordered_bounded(prev.as_ref(), &ib.groups_to_val, &mut budget)
+            } => {
+                discarded_vals.push(ib.groups_to_val);
+                prev
+            }
+            _ => Arc::new(ib.groups_to_val),
+        };
+        let static_bytes = prev_inv_vals.as_ref()
+            .filter(|prev| Arc::ptr_eq(&prev.rooms, &ib.rooms_shared) && Arc::ptr_eq(&prev.groups_to, &groups_shared))
+            .map(|prev| prev.static_bytes)
+            .unwrap_or_else(|| {
+                let rw = match cached_rooms_bytes.as_ref() {
+                    Some((rv, w)) if Arc::ptr_eq(rv, &ib.rooms_shared) => *w,
+                    _ => crate::retained::quick_est_bytes(&ib.rooms_shared),
+                };
+                rw + crate::retained::quick_est_bytes(&groups_shared)
+            });
+        let inv_vals = Arc::new(InvValues::new_with_bytes(
+            ib.rooms_shared,
+            groups_shared,
+            jump_packed.clone(),
+            static_bytes,
+        ));
+        let entry = Arc::new(InvariantEntry {
+            id: ib.inv_id,
+            key: ib.inv_key,
+            values: Arc::clone(&inv_vals),
+            jump_valid_until: jump_vu,
+            _reg_keep: ib.reg_keep,
+        });
+        let jump_store = if !jump_reused {
+            ib.jump_cache_key.map(|jk| (jk, jump_vu, jump_packed))
+        } else {
+            None
+        };
+        inv_store = Some((jump_store, entry));
+        shared_inv = Some(inv_vals);
+    }
+    let core_entry_store = core_build.map(|(ck, core_map)| {
+        let cf = Arc::new(CoreFields::from_map_collecting(core_map, prev_core.as_deref().map(|c| &c.fields), &mut discarded_vals));
         let core_entry = Arc::new(SidebarCore {
             valid_from,
             valid_until,
@@ -790,36 +999,67 @@ fn finish_deferred_pack(
             project_page: project_page_base.clone(),
             _reg_keep: Arc::clone(&reg_keep),
         });
-        let evicted_core = cm.lock().ok().and_then(|mut guard| {
-            if let Some(pos) = guard.core.iter().position(|c| c.key == core_entry.key) {
-                let old = guard.core.remove(pos);
-                guard.core.push(core_entry);
-                Some(old)
-            } else {
-                guard.core.push(core_entry);
-                if guard.core.len() > SIDEBAR_CORE_CAP {
-                    Some(guard.core.remove(0))
+        shared_core = Some(cf);
+        core_entry
+    });
+    let mut prepacked = Vec::new();
+    let mut projects_store: Option<ProjectsCacheEntry> = None;
+    if let Some(pp) = projects_pending {
+        let projects_val = match pp.data {
+            ProjectsPendingData::Built(v) => v,
+            ProjectsPendingData::Patch { base, base_hot, patches } => {
+                let hot_ref = match base_hot {
+                    Some(arc) => crate::retained::PackedRef::Shared(arc),
+                    None => base.get_hot(),
+                };
+                if let Some(arr) = hot_ref.as_array() {
+                    let mut cloned = arr.clone();
+                    for (idx, new_sw) in patches {
+                        if let Some(obj) = cloned.get_mut(idx).and_then(Value::as_object_mut) {
+                            obj.insert("swarms".into(), new_sw);
+                        }
+                    }
+                    Value::Array(cloned)
                 } else {
-                    None
+                    hot_ref.into_owned()
                 }
             }
+        };
+        let packed = crate::retained::Packed::from_hot(projects_val);
+        prepacked.push(("projects".to_string(), packed.clone()));
+        projects_store = Some(ProjectsCacheEntry {
+            key: pp.key,
+            verified_sidebar_rev: pp.verified_sidebar_rev,
+            valid_from: pp.valid_from,
+            base_valid_until: pp.base_valid_until,
+            valid_until: pp.valid_until,
+            projects_packed: packed,
+            projects_page: pp.projects_page,
+            ns_local: ns_local.clone(),
+            view_id: view_id.clone(),
         });
-        drop_arc_off_thread(evicted_core);
-        shared_core = Some(cf);
+    } else if let Some(pp) = reused_projects_packed {
+        prepacked.push(("projects".to_string(), pp));
     }
-    let prev_snap: Option<Arc<SnapFields>> = cm.lock().ok()
-        .and_then(|guard| guard.sidebar.last().map(|s| Arc::clone(&s.fields)));
-    let snap_fields = Arc::new(SnapFields::from_map(
+    let snap_fields = Arc::new(SnapFields::from_map_with_prepacked(
         new_snap_id,
         inv_id,
         fields,
         shared_core,
         shared_inv,
-        prev_snap.as_deref().map(|s| &s.fields),
+        prev_snap_fields.as_deref().map(|s| &s.fields),
+        prepacked,
+        &mut discarded_vals,
     ));
+    let project_page_bytes = project_page_base.as_ref().map_or(0, |(_, page)| {
+        match prev_ppage.as_ref() {
+            Some((prev_p, w)) if Arc::ptr_eq(prev_p, page) => *w,
+            _ => crate::retained::quick_est_bytes(page),
+        }
+    });
     let snap = Arc::new(SidebarSnap {
-        bytes: snap_fields.bytes() + crate::json_budget::weight(&ns_local)
-            + project_page_base.as_ref().map_or(0, |(_, page)| crate::json_budget::weight(page)),
+        bytes: snap_fields.bytes() + crate::retained::quick_est_bytes(&ns_local) + project_page_bytes,
+        project_page_bytes,
         valid_from,
         valid_until,
         key: snap_key,
@@ -829,8 +1069,39 @@ fn finish_deferred_pack(
         local: ns_local,
         _reg_keep: reg_keep,
     });
+    let mut old_inv = None;
+    let mut old_jump = None;
+    let mut old_proj = None;
+    let mut evicted_core = None;
     let mut evicted = Vec::new();
+    let mut oversize_snap = None;
     if let Ok(mut guard) = cm.lock() {
+        if let Some((jump_store, entry)) = inv_store {
+            if let Some((jk, jump_vu, jump_packed)) = jump_store {
+                old_jump = guard.jump.replace(JumpCacheEntry { key: jk, valid_until: jump_vu, packed: jump_packed });
+            }
+            old_inv = guard.invariant.replace(entry);
+        }
+        if let Some(pe) = projects_store {
+            if let Some(pos) = guard.projects.iter().position(|e| e.key == pe.key) {
+                old_proj = Some(guard.projects.remove(pos));
+            } else if guard.projects.len() >= PROJECTS_CACHE_CAP {
+                old_proj = Some(guard.projects.remove(0));
+            }
+            guard.projects.push(pe);
+        }
+        if let Some(core_entry) = core_entry_store {
+            if let Some(pos) = guard.core.iter().position(|c| c.key == core_entry.key) {
+                let old = guard.core.remove(pos);
+                guard.core.push(core_entry);
+                evicted_core = Some(old);
+            } else {
+                guard.core.push(core_entry);
+                if guard.core.len() > SIDEBAR_CORE_CAP {
+                    evicted_core = Some(guard.core.remove(0));
+                }
+            }
+        }
         if let Some(pos) = guard.sidebar.iter().position(|s| s.key == snap.key) {
             evicted.push(guard.sidebar.remove(pos));
         }
@@ -839,16 +1110,50 @@ fn finish_deferred_pack(
         if snap.bytes <= SIDEBAR_SNAP_BYTES {
             let mut bytes = snap.bytes + guard.sidebar.iter().map(|s| s.bytes).sum::<usize>();
             while guard.sidebar.len() >= 4 || bytes > SIDEBAR_SNAP_BYTES {
-                let unused = guard.sidebar.iter().position(|s| Arc::strong_count(&s.fields) == 1);
+                let unused = guard.sidebar.iter().position(|s| {
+                    let expected = 1 + usize::from(prev_snap_fields.as_ref().is_some_and(|p| Arc::ptr_eq(&s.fields, p)));
+                    Arc::strong_count(&s.fields) <= expected
+                });
                 let full = guard.sidebar.len() >= SIDEBAR_SNAP_CAP || bytes > SIDEBAR_SNAP_BYTES;
                 let Some(i) = unused.or_else(|| full.then_some(0)) else { break };
                 bytes -= guard.sidebar[i].bytes;
                 evicted.push(guard.sidebar.remove(i));
             }
             guard.sidebar.push(snap);
+        } else {
+            oversize_snap = Some(snap);
         }
     }
-    for old in evicted { drop_arc_off_thread(Some(old)); }
+    // Drop all replaced/evicted/previous references off the hot path in a single task so
+    // `finish_deferred_pack` never synchronously frees large JSON trees or `Arc`s on return.
+    let has_drops = old_inv.is_some()
+        || old_jump.is_some()
+        || old_proj.is_some()
+        || evicted_core.is_some()
+        || !evicted.is_empty()
+        || oversize_snap.is_some()
+        || !discarded_vals.is_empty()
+        || prev_inv_vals.is_some()
+        || cached_rooms_bytes.is_some()
+        || prev_core.is_some()
+        || prev_snap_fields.is_some()
+        || prev_ppage.is_some();
+    if has_drops {
+        drop_off_thread((
+            old_inv,
+            old_jump,
+            old_proj,
+            evicted_core,
+            evicted,
+            oversize_snap,
+            discarded_vals,
+            prev_inv_vals,
+            cached_rooms_bytes,
+            prev_core,
+            prev_snap_fields,
+            prev_ppage,
+        ));
+    }
     defer_snap.then_some(snap_fields)
 }
 
@@ -1190,11 +1495,19 @@ fn hydrate_project_page_cached(
     let usage_proj_rev = if pid.is_empty() { 0 } else { st.usage_proj_rev(pid) };
     let pr = if pid.is_empty() { None } else { st.projects.get(pid).filter(|pr| !pr.removed) };
     let (host, host_quiet, rail_flags, findings, diff_files, terminal) = if let Some(pr) = pr {
-        let host = super::rail::host(
-            st.pebble.project_threads(pid).into_iter().flatten()
-                .filter_map(|id| st.threads.get(id).filter(|t| !t.archived && !t.deleted).map(|t| (id.as_str(), t.activity))),
-            side_sel,
-        );
+        let host = if !side_sel.is_empty()
+            && st.threads.get(side_sel).is_some_and(|t| t.project == pid && !t.archived && !t.deleted)
+        {
+            side_sel.to_string()
+        } else if let Some(best) = st.pebble.project_best_live(pid) {
+            best.to_string()
+        } else {
+            super::rail::host(
+                st.pebble.project_threads(pid).into_iter().flatten()
+                    .filter_map(|id| st.threads.get(id).filter(|t| !t.archived && !t.deleted).map(|t| (id.as_str(), t.activity))),
+                side_sel,
+            )
+        };
         let root = crate::files::kicad::canonical::design_root(&pr.root);
         let src = super::viewer::rail_sources(&root);
         let findings = if src.board || src.schematic {
@@ -1343,15 +1656,57 @@ fn settings_view_flags(params: &Value) -> (bool, bool) {
     (settings_open, machines_page)
 }
 
+/// `f`, which may wait: a picture is drawn on one of the hub's few workers, and the others' tasks go on elsewhere meanwhile.
+fn may_wait<T>(f: impl FnOnce() -> T) -> T {
+    match tokio::runtime::Handle::try_current() { Ok(h) if h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => tokio::task::block_in_place(f), _ => f() }
+}
 impl Recent {
+    /// The picture, with every look at a project's folder outside the hub's state lock (offdisk.rs). A picture alone is drawn again once what it
+    /// lacked is read, all of it within `LATE`; an action is done once, and its folder is asked before.
     fn view_inner(&self, params: &Value, defer_snap: bool) -> Option<crate::presenter::Presented> {
+        use super::offdisk::{self, Mode};
+        let hub = self.hub.get().cloned().unwrap_or_default();
+        let tell: Arc<dyn Fn() + Send + Sync> = Arc::new(move || { if let Some(h) = hub.upgrade() { h.bump_views(); } });
+        let until = std::time::Instant::now() + offdisk::LATE;
+        let mode = if text(params, "action").is_empty() { Mode::Draw } else {
+            let folders = self.pressed_folders(params);
+            // how long the folder has been waited for, of those that do not answer
+            let ask = || folders.iter().filter(|f| crate::files::reach::ask_here(f, until.saturating_duration_since(std::time::Instant::now())).is_err()).map(|f| crate::files::reach::since(f).unwrap_or_default()).max();
+            match may_wait(ask) { None => Mode::Press, Some(so_long) => Mode::Silent(so_long) }
+        };
+        let drawing = offdisk::Drawing::start(mode, tell);
+        // (what was read may name another thing to read: a layout's tiles, a sheet's top)
+        for round in 0.. {
+            let picture = self.draw(params, defer_snap);
+            let missed = drawing.missed();
+            if missed.is_empty() { return picture }
+            if round == 4 || std::time::Instant::now() >= until { offdisk::later(missed); return picture }
+            may_wait(|| offdisk::read(missed, until));
+        }
+        None
+    }
+    /// The folders an action may look at: the project's of the thread on show, and that of a file it names by its whole path or its project.
+    fn pressed_folders(&self, params: &Value) -> Vec<String> {
+        let sel = match text(&params["session"], "sel") { "" => text(&params["target"], "id"), s => s };
+        let value = text(params, "value"); let value = value.strip_prefix("file://").unwrap_or(value);
+        let (theirs, file) = (value.strip_prefix("backplane://file/").and_then(|v| v.split('/').next()), std::path::Path::new(value));
+        let named = (file.is_absolute() && !value.contains(['\n', '\t'])).then(|| file.parent()).flatten().map(|d| d.to_string_lossy().into_owned());
+        let of_state = |st: &State| {
+            let own = if sel.is_empty() || sel.contains('~') { String::new() } else { super::viewer::root_of(st, sel) };
+            [own, theirs.and_then(|p| st.projects.get(p)).map(|p| p.root.clone()).unwrap_or_default()]
+        };
+        let known = self.hub.get().and_then(Weak::upgrade).and_then(|h| crate::statehost::policy_for(&h)).and_then(|p| p.with_state(of_state));
+        let mut all: Vec<String> = known.into_iter().flatten().chain(named).filter(|f| !f.is_empty()).collect();
+        all.sort(); all.dedup(); all
+    }
+    fn draw(&self, params: &Value, defer_snap: bool) -> Option<crate::presenter::Presented> {
         prof!("present.recent");
         let plain = |v: Value| crate::presenter::Presented { value: v, snap: None, snap_bots_in_body: false, picker_agents: None, thread_entries: None, viewer_mech: None, project_page: None };
         if params["target"]["kind"]=="bot" && params["nativeSidebar"]==json!(1) && !params["botPage"].is_object() && !text(&params["target"],"id").contains('~') { return Some(plain(json!({"stale":true}))) } // an unknown bot: STALE_VIEW
         if params["target"]["kind"]=="room" && params["nativeSidebar"]==json!(1) && !params["roomPage"].is_object() { return Some(plain(json!({"stale":true}))) } // an unknown room: STALE_VIEW
         if !mine(params) { return refused("target.or-native-sidebar") }
         let Some(_hub)=self.hub.get().and_then(Weak::upgrade) else { return refused("screen.hub-not-bound") };
-        let Some(policies)=crate::statehost::policies() else { return refused("state.not-started") };
+        let Some(policies)=crate::statehost::policy_for(&_hub) else { return refused("state.not-started") };
         let ob_closed = text(&params["session"]["drafts"], "@ob.closed") == "1";
         let ob_open = !ob_closed && text(&params["session"]["drafts"], "@ob.open") == "1";
         let setup = text(params,"action").starts_with("ob-") || ob_open || (!ob_closed && policies.with_state(|st|super::onboard::due(st,&params["session"])).unwrap_or(false));
@@ -1425,58 +1780,58 @@ impl Recent {
         let _nb_rel = crate::md::links::NonblockingRelGuard::enter_with(Arc::clone(&bump_arc));
         let _nb_mimg = crate::files::mimg::NonblockingMimgGuard::enter_with(Arc::clone(&bump_arc));
         let _nb_link = crate::files::share::NonblockingLinkableGuard::enter_with(bump_arc);
-        // Single `policies.with_state` acquisition: collect any cold-miss warmer inputs (skipping
-        // the 200+ project root lookups when projects haven't changed and no TTL refresh is due),
-        // present the view, and return `DeferredSidebarPack` + large `Arc`s so packing and drops
-        // execute AFTER `state.read` and `mirrors.shown` are released.
-        let lock_res = policies.with_state(|st| {
-            let roots_key = (st.state_id.0, st.join_rev, st.projects.len());
-            let need_missing_scan = roots_due || hw_due
-                || self.cache.lock().ok().map_or(true, |c| c.warmed_roots_key != Some(roots_key));
-            let (missing_roots, missing_hw, all_roots) = if need_missing_scan {
-                let missing = crate::mirror::missing_project_roots(
-                    st.projects.values().filter(|p| !p.removed && !p.root.is_empty()).map(|p| p.root.as_str()),
-                );
-                let missing_hw = super::sections::missing_hardware_roots(
-                    st.projects.values().filter(|p| !p.removed && !p.root.is_empty()).map(|p| p.root.as_str()),
-                );
-                let all = if roots_due || hw_due {
-                    st.projects.values().filter(|p| !p.removed && !p.root.is_empty()).map(|p| p.root.clone()).collect::<Vec<_>>()
-                } else {
-                    Vec::new()
-                };
-                if missing.is_empty() && missing_hw.is_empty() {
-                    if let Ok(mut c) = self.cache.lock() {
-                        c.warmed_roots_key = Some(roots_key);
+        // Acquire `mirrors.shown` (`m.st.read()`) BEFORE `policies.with_state` (`state.read()`) so waiting
+        // on a concurrent `Mirrors::fold` write lock never extends `lock.hold.state.read` (and never stalls
+        // `commit.transforms` on `state.write`). Also prepare `reg`, `here`, `reg_fp`, `marks`, and
+        // `FAR_ORIGINS` outside `state.read`.
+        let lock_res = m.shown(|far| {
+            let reg = crate::net::registry::cached_arc();
+            let here = m.here();
+            let reg_fp = crate::net::registry::remote_fingerprint(&here);
+            if need_far_origins && !far.is_empty() {
+                FAR_ORIGINS.with(|o| *o.borrow_mut() = far.iter().flat_map(|(_, f)| f.projects.keys()).map(|id| (id.clone(), m.origin(id))).collect());
+            }
+            SECTION_HUB.with(|h| *h.borrow_mut() = Arc::downgrade(&_hub));
+            let marks: HashMap<String, Value> = far.iter().map(|(n, _)| n).chain([&here]).map(|n| (n.clone(), m.mark(n))).collect();
+            policies.with_state(|st| {
+                let roots_key = (st.state_id.0, st.join_rev, st.projects.len());
+                let need_missing_scan = roots_due || hw_due
+                    || self.cache.lock().ok().map_or(true, |c| c.warmed_roots_key != Some(roots_key));
+                let (missing_roots, missing_hw, all_roots) = if need_missing_scan {
+                    let missing = crate::mirror::missing_project_roots(
+                        st.projects.values().filter(|p| !p.removed && !p.root.is_empty()).map(|p| p.root.as_str()),
+                    );
+                    let missing_hw = super::sections::missing_hardware_roots(
+                        st.projects.values().filter(|p| !p.removed && !p.root.is_empty()).map(|p| p.root.as_str()),
+                    );
+                    let all = if roots_due || hw_due {
+                        st.projects.values().filter(|p| !p.removed && !p.root.is_empty()).map(|p| p.root.clone()).collect::<Vec<_>>()
+                    } else {
+                        Vec::new()
+                    };
+                    if missing.is_empty() && missing_hw.is_empty() {
+                        if let Ok(mut c) = self.cache.lock() {
+                            c.warmed_roots_key = Some(roots_key);
+                        }
                     }
-                }
-                (missing, missing_hw, all)
-            } else {
-                (Vec::new(), Vec::new(), Vec::new())
-            };
-            let missing_skill_cwd = viewed_thread.and_then(|th| {
-                let cwd = crate::session::composer::mention::thread_skill_facts(st, th).0;
-                (!cwd.is_empty() && !crate::agents::skills::popup_index_cached(&cwd)).then_some(cwd)
-            });
-            let missing_viewer_root = viewed_thread
-                .filter(|th| !th.contains('~'))
-                .and_then(|th| {
-                    let root = super::viewer::root_of(st, th);
-                    (!root.is_empty() && !super::viewer::root_scan_cached(&root)).then_some(root)
+                    (missing, missing_hw, all)
+                } else {
+                    (Vec::new(), Vec::new(), Vec::new())
+                };
+                let missing_skill_cwd = viewed_thread.and_then(|th| {
+                    let cwd = crate::session::composer::mention::thread_skill_facts(st, th).0;
+                    (!cwd.is_empty() && !crate::agents::skills::popup_index_cached(&cwd)).then_some(cwd)
                 });
-            let warm_plan = (missing_roots, missing_hw, all_roots, missing_skill_cwd, missing_viewer_root);
-            let (presented_opt, keep_arcs) = m.shown(|far| {
-                let reg = crate::net::registry::cached_arc();
-                let here = m.here();
-                let reg_fp = crate::net::registry::remote_fingerprint(&here);
+                let missing_viewer_root = viewed_thread
+                    .filter(|th| !th.contains('~'))
+                    .and_then(|th| {
+                        let root = super::viewer::root_of(st, th);
+                        (!root.is_empty() && !super::viewer::root_scan_cached(&root)).then_some(root)
+                    });
+                let warm_plan = (missing_roots, missing_hw, all_roots, missing_skill_cwd, missing_viewer_root);
                 let world_key = WorldKey::of(st, far, m, reg_fp);
                 let (j_arc, cached_merged_arc, pre_merged_opt) = shared_join_and_merged(st, far, m, &reg);
                 let cached_merged_arc = Some(cached_merged_arc);
-                if need_far_origins && !far.is_empty() {
-                    FAR_ORIGINS.with(|o|*o.borrow_mut()=far.iter().flat_map(|(_,f)|f.projects.keys()).map(|id|(id.clone(),m.origin(id))).collect());
-                }
-                SECTION_HUB.with(|h|*h.borrow_mut()=Arc::downgrade(&_hub));
-                let marks: HashMap<String,Value>=far.iter().map(|(n,_)|n).chain([&here]).map(|n|(n.clone(),m.mark(n))).collect();
                 let env = ViewEnv {
                     cache: Some(&self.cache),
                     world_key: Some(&world_key),
@@ -1488,11 +1843,10 @@ impl Recent {
                     defer_post_state: true,
                     ..env
                 };
-                let res = recent_unified_with_merged_env_presented_inner(st,far,&Unified{ far:&j_arc.far, marks:&marks, here:&here, rows:&j_arc.rows },pre_merged_opt.as_deref(),params,env);
+                let res = recent_unified_with_merged_env_presented_inner(st, far, &Unified { far: &j_arc.far, marks: &marks, here: &here, rows: &j_arc.rows }, pre_merged_opt.as_deref(), params, env);
                 drop(pre_merged_opt);
-                (res, (j_arc, cached_merged_arc, reg))
-            });
-            (presented_opt, warm_plan, keep_arcs)
+                (res, warm_plan, (j_arc, cached_merged_arc, reg))
+            })
         });
         match lock_res {
             Some((presented_opt, (missing_roots, missing_hw, all_roots, missing_skill_cwd, missing_viewer_root), (j_arc, cached_merged_arc, reg))) => {
@@ -1796,7 +2150,6 @@ pub fn picker_on(project: &mut Value,row: &Value,here: &str,chosen: &str) {
         let ids=row["ids"].as_array().cloned().unwrap_or_default();
         let mach=ids.iter().find(|i|text(i,"id")==first_id).map(|i|text(i,"machine").to_string()).unwrap_or_else(||text(&row["default"],"machine").to_string());
         chip_short(&|c|text(c,"name")==mach).unwrap_or_else(||crate::machine_label::label(&mach)) };
-    let _=here_has;
     // the machine picked is away: the line says so (Wait for it, or pick another); it never falls back to another machine by itself
     let away=first["away"]==true;
     project["runsOn"]=json!(if m.is_empty() { String::new() } else if away { format!("{m} is away") } else { format!("runs on {m}") });
@@ -1915,9 +2268,9 @@ fn link_file_of(st: &State,p: &Value,href: &str) -> LinkFile {
     // a design file named alone (`main.kicad_sch`) that is not at the thread's root: the one of that name below it
     let base=super::filelink::root_of(st,&shown);
     let bare=crate::data::link::split_line(href.trim()).0.to_string();
-    let found=if !base.is_empty() && !bare.contains('/') && !std::path::Path::new(&format!("{base}/{bare}")).is_file() { super::filelink::find_named(&base,&bare) } else { None };
+    let found=if !base.is_empty() && !bare.contains('/') && !super::offdisk::is_file(&format!("{base}/{bare}")) { let (b,n)=(base.clone(),bare.clone()); super::offdisk::kept("named",&format!("{base}\n{bare}"),super::offdisk::LATE,move||super::filelink::find_named(&b,&n)).flatten() } else { None };
     let href=found.as_deref().unwrap_or(href);
-    let (thread,out)=match plan(st,&shown,href,&home,&|x| std::path::Path::new(x).is_file()) {
+    let (thread,out)=match plan(st,&shown,href,&home,&|x| super::offdisk::is_file(x)) {
         Plan::Note(n) => return LinkFile::Note(n),
         Plan::Os(path) => return LinkFile::Os(path),
         Plan::Open { thread, open, action, value } => {
@@ -2090,10 +2443,11 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
         return Some(plain(json!({"remoteReady":false,"nextTarget":target,"session":session,"cmds":cmds,"local":p.get("local").cloned().unwrap_or(json!({"local.native.sidebar.pages":"","local.native.sidebar.context":"","local.native.sidebar.key":"","local.native.sidebar.budget":""}))})));
     } }
     // The shared pure dispatcher owns composer/commands/select; this root owns private sidebar paging.
-    let dispatched=if action.is_empty() { None } else {
-        let store_opt=SECTION_HUB.with(|h|h.borrow().upgrade().map(|hub|hub.store.clone()));
-        crate::session::dispatch::dispatch_with_session(&crate::session::dispatch::StoreStateFacts(st,store_opt.as_ref()),p,&session)
-    };
+    // Skip all action dispatchers (including `onboard::act`, `swarmform::act`, `botforms::act`, `settings::act`)
+    // on idle `view.update` calls (`action.is_empty()`).
+    if !action.is_empty() {
+    let store_opt=SECTION_HUB.with(|h|h.borrow().upgrade().map(|hub|hub.store.clone()));
+    let dispatched=crate::session::dispatch::dispatch_with_session(&crate::session::dispatch::StoreStateFacts(st,store_opt.as_ref()),p,&session);
     if let Some(out)=dispatched {
         session=out.session; cmds=[read_cmds.clone(),out.cmds].concat();
         if action=="select" && session["drafts"].is_object() { session["drafts"]["@ppage"]=json!(""); } // a thread opened: the project page it came from shuts
@@ -2516,19 +2870,32 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
         },
         _ => return refused("action.unported"),
     } }
-    // Dv.sync: an open Diff follows its thread
-    // (a thread of another machine: its turn is in that machine's mirror, so its Diff is asked again when that turn moves)
-    if !thread.is_empty() { let hold: &State=far.iter().map(|(_,f)|*f).find(|f|thread.contains('~') && f.threads.contains_key(thread)).unwrap_or(st); crate::session::pages::dv_sync(&crate::session::dispatch::StateFacts(hold),hub,&mut session,&mut cmds); }
-    // Fab.sync for every request on a thread, view.open included: the window opens a thread with view.open (no select action), and the card
-    // (Buy it in the header) comes only from fab.look. fab_tail asks only when where the thread stands changed since the last ask (@fab.at).
-    let is_chat = !thread.is_empty() && st.threads.get(thread).is_some_and(|t| t.project == sidebar::CHATS);
-    if !thread.is_empty() && !is_chat { crate::session::dispatch::fab_tail(&crate::session::dispatch::StateFacts(st),hub,&mut session,&mut cmds); }
-    // A thread is drawn only when the async session seam supplied a native window and indexed page.
-    // Composer fields are drawn from the same adopted draft that the action dispatcher patches.
-    // a thread of a linked machine is drawn from that machine's display state (its page and window come from the mirror)
-    let tst: &State=far.iter().map(|(_,f)|*f).find(|f|thread.contains('~') && f.threads.contains_key(thread)).unwrap_or(st);
-    if !thread.is_empty() && !is_chat { super::viewer::sync_gerbers(tst,hub,&mut session,&mut cmds); }
-    if thread.contains('~') && std::ptr::eq(tst,st) { return refused("thread.far-unknown") }
+    }
+    // Resolve the thread's owning state once (local `st`, or a linked machine's mirror for `<link>~<id>`).
+    let tst: &State = if thread.contains('~') {
+        far.iter().map(|(_, f)| *f).find(|f| f.threads.contains_key(thread)).unwrap_or(st)
+    } else {
+        st
+    };
+    if !thread.is_empty() {
+        // Dv.sync: an open Diff follows its thread
+        if session["info"].as_object().is_some_and(|m| !m.is_empty()) {
+            crate::session::pages::dv_sync(&crate::session::dispatch::StateFacts(tst), hub, &mut session, &mut cmds);
+        }
+        // Fab.sync & Gerbers sync for non-chat threads
+        let is_chat = st.threads.get(thread).is_some_and(|t| t.project == sidebar::CHATS);
+        if !is_chat {
+            crate::session::dispatch::fab_tail(&crate::session::dispatch::StateFacts(st), hub, &mut session, &mut cmds);
+            super::viewer::sync_gerbers(tst, hub, &mut session, &mut cmds);
+        }
+        // (not known to be gone, only not here: a mirror fills in pieces, and a thread made there a moment ago comes with its next push)
+        if thread.contains('~') && std::ptr::eq(tst, st) { return refused("thread.far-unknown") }
+    }
+    // The first thread a connection draws may come with the tiles its window had before a lost connection or a hub restart.
+    if action.is_empty() && !thread.is_empty() && text(&session["drafts"],"@view.on").is_empty() {
+        let locale=p["locale"].as_str().filter(|s|!s.is_empty()).unwrap_or_else(||st.settings.get("ui.lang").map_or("",String::as_str));
+        if let Some(o)=super::viewer::reopened(st,hub,&session,p["designDesktop"].as_u64(),locale) { crate::session::patch::merge(&mut session,&o.patch); cmds.extend(o.before); }
+    }
     // A remembered layout comes back by itself: only on a client that says it can draw tiles (`tiles` in its request), once per session and thread, onto a
     // thread of this machine with nothing open in this session; any other client, or a session with a page open, is never changed.
     if action.is_empty() && p["tiles"]==true && !thread.is_empty() && !thread.contains('~') && text(&session["drafts"],&format!("@view.mem:{thread}")).is_empty() {
@@ -2541,14 +2908,15 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
     // another thread whose page may have replaced the set) a stored layout of several tiles sends its set whole; the hub keeps what stays.
     if action.is_empty() && !thread.is_empty() {
         let stayed=text(&session["drafts"],"@view.on")==thread;
-        if !stayed && !cmds.iter().any(|c|c["text"].as_str().is_some_and(|x|x.contains("kicad.watch.set"))) {
-            if let Some((c,rid))=super::viewer::selection_set(st,hub,&session) { cmds.push(c); session["rid"]=json!(rid); }
-            // a single page (Board, Schematic, 3D...) is watched again too: the connection's one watch was the last thread's
-            else if let Some(o)=super::viewer::selection_watch(tst,hub,&session) { crate::session::patch::merge(&mut session,&o.patch); cmds.extend(o.before); }
-        }
-        session["drafts"]["@view.on"]=json!(thread);
-        // the page on show was watched from a folder the thread's design is no longer shown from (it became a hardware project: viewer::rewatch_moved)
-        if stayed && text(&session,"sel")==thread && !cmds.iter().any(|c|c["text"].as_str().is_some_and(|x|x.contains("\"kicad.watch"))) {
+        if !stayed {
+            if !cmds.iter().any(|c|c["text"].as_str().is_some_and(|x|x.contains("kicad.watch.set"))) {
+                if let Some((c,rid))=super::viewer::selection_set(st,hub,&session) { cmds.push(c); session["rid"]=json!(rid); }
+                // a single page (Board, Schematic, 3D...) is watched again too: the connection's one watch was the last thread's
+                else if let Some(o)=super::viewer::selection_watch(tst,hub,&session) { crate::session::patch::merge(&mut session,&o.patch); cmds.extend(o.before); }
+            }
+            session["drafts"]["@view.on"]=json!(thread);
+        } else if text(&session,"sel")==thread && !cmds.iter().any(|c|c["text"].as_str().is_some_and(|x|x.contains("\"kicad.watch"))) {
+            // the page on show was watched from a folder the thread's design is no longer shown from (it became a hardware project: viewer::rewatch_moved)
             if let Some(o)=super::viewer::rewatch_moved(st,hub,&session) { crate::session::patch::merge(&mut session,&o.patch); cmds.extend(o.before); }
         }
     }
@@ -2562,6 +2930,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
             Ok((value, pa, te, vm))=>(value, pa, te, vm),
             // a swarm's page stands without its viewer's thread: the page is what the person opened
             Err(reason) if !room_view.is_empty() => { super::refusal::report(reason); (Value::Null, None, None, None) },
+            Err("thread.missing"|"thread.deleted")=>return Some(plain(json!({"stale":true}))), // STALE_VIEW: it moves the person, so only for a deletion seen here, or a local id in the whole log's state (`with_state` gives none while that is folded)
             Err(reason)=>return refused(reason),
         }
     };
@@ -2762,7 +3131,13 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
         let open: HashSet<String>=session["open"].as_object().into_iter().flatten().filter(|(_,v)|v.as_bool()==Some(true)).map(|(k,_)|k.clone()).collect();
         // a search unfolds the older projects too (Side.unfolded)
         let opts=sidebar::Opts { hub,now:now_s,selected:side_sel,open:&open,older_open:flag(&session,"old-projects") || !query.is_empty(),query:&query };
-        let plan_opt = (!skip_plan).then(|| sidebar::plan_for_mode(st, &opts, mode == "active"));
+        let plan_opt = (!skip_plan).then(|| {
+            if mode == "active" {
+                sidebar::plan_for_active_mode(st, &opts)
+            } else {
+                sidebar::plan_for_mode(st, &opts, false)
+            }
+        });
         let fopen: HashSet<String>;
         let fopts;
         let fplans: Vec<(&str,&State,sidebar::Plan)>=if skip_plan || far.is_empty() { vec![] } else {
@@ -2771,10 +3146,195 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
             for (f,l) in un_far.iter() { if open.contains(l) { fo.insert(f.clone()); } if open.contains(&format!("arch:{l}")) { fo.insert(format!("arch:{f}")); } }
             fopen = fo;
             fopts = sidebar::Opts { open:&fopen,..opts };
-            far.iter().filter(|(_,f)|!f.projects.is_empty()).map(|(m,f)|(m.as_str(),*f,sidebar::plan(f,&fopts))).collect()
+            far.iter().filter(|(_,f)|!f.projects.is_empty()).map(|(m,f)| {
+                let fp = if mode == "active" { sidebar::plan_for_active_mode(f, &fopts) } else { sidebar::plan(f, &fopts) };
+                (m.as_str(), *f, fp)
+            }).collect()
         };
-        let (projects, projects_page) = if skip_plan {
-            (vec![], Value::Null)
+        let mut reused_projects_packed: Option<crate::retained::Packed> = None;
+        let mut projects_pending: Option<ProjectsCachePending> = None;
+        let mut projects_valid_until: Option<u64> = None;
+        let mut cached_ns_local: Option<Value> = None;
+        let (projects_val, projects_page) = if skip_plan {
+            (Value::Array(vec![]), Value::Null)
+        } else if mode == "active" {
+            let selected_project = st.threads.get(side_sel).map(|t| t.project.as_str()).unwrap_or("");
+            let (_, projects_page) = ns.slice_ids(&[], "projects", "", ns.project_limit(), selected_project);
+            (Value::Array(vec![]), projects_page)
+        } else {
+        let proj_cache_key: Option<ProjectsCacheKey> = match (&snap_key, env.cache, env.world_key) {
+            (Some(sk), Some(_), Some(wk)) if action != "native-sidebar-page" => Some(ProjectsCacheKey {
+                st_ptr: st as *const State as usize,
+                state_id: st.state_id.0,
+                plan_rev: st.plan_rev,
+                tree_rev: st.tree_rev,
+                projects_non_swarm_rev: st.projects_non_swarm_rev,
+                far: far.iter().map(|(m, f)| (m.clone(), *f as *const State as usize, f.state_id.0, f.plan_rev, f.tree_rev, f.projects_non_swarm_rev, f.sidebar_rev)).collect(),
+                mirrors_gen: wk.mirrors_gen,
+                registry_fp: wk.registry_fp,
+                hub: sk.hub.clone(),
+                generation: sk.generation.clone(),
+                epoch: sk.epoch.clone(),
+                target_kind: sk.target_kind.clone(),
+                target_id: sk.target_id.clone(),
+                native_key: sk.native_key.clone(),
+                local_override: sk.local_override.clone(),
+                mode: sk.mode,
+                query: sk.query.clone(),
+                mpick: sk.mpick.clone(),
+                side_sel: sk.side_sel.clone(),
+                open_bools: sk.open_bools.clone(),
+                look: sk.look.clone(),
+                runon: sk.runon.clone(),
+                boat_ready: crate::net::registry::boat_ready(),
+            }),
+            _ => None,
+        };
+        enum ProjCacheHit {
+            Packed(crate::retained::Packed, Value, Value, u64),
+            DeferredPatch(ProjectsCachePending, Value, Value),
+        }
+        let defer_projects_pack = defer_snap && snap_key.is_some();
+        let proj_cache_hit: Option<ProjCacheHit> = proj_cache_key.as_ref().and_then(|pk| {
+            let cm = env.cache?;
+            // Snapshot entry handles under `cm.lock()` and release the lock before any
+            // `try_get_hot()` / `swarm_rows()` work so concurrent `finish_deferred_pack` calls never contend on `cm`.
+            let (entry_packed, entry_valid_from, entry_base_vu, entry_page, entry_ns_local, entry_view_id) = {
+                let mut guard = cm.lock().ok()?;
+                let pos = guard.projects.iter().position(|e| {
+                    e.key == *pk && now_s >= e.valid_from && now_s < e.base_valid_until
+                })?;
+                let last = guard.projects.len() - 1;
+                if pos != last {
+                    let e = guard.projects.remove(pos);
+                    guard.projects.push(e);
+                }
+                let entry = guard.projects.last().unwrap();
+                if entry.verified_sidebar_rev == st.sidebar_rev && now_s < entry.valid_until {
+                    let loc = patch_local_view_id(&entry.ns_local, &entry.view_id, cur_view_id);
+                    return Some(ProjCacheHit::Packed(entry.projects_packed.clone(), entry.projects_page.clone(), loc, entry.valid_until));
+                }
+                if !far.is_empty() || !mpick.is_empty() {
+                    return None;
+                }
+                (
+                    entry.projects_packed.clone(),
+                    entry.valid_from,
+                    entry.base_valid_until,
+                    entry.projects_page.clone(),
+                    entry.ns_local.clone(),
+                    entry.view_id.clone(),
+                )
+            };
+            // Swarm-only update on local hub (non-swarm project state is unchanged): patch only projects
+            // that have live swarms (<= 8 projects) instead of rebuilding all 111 projects.
+            // Skip patching if `entry_packed` fell out of `HOT_PACKED` (never synchronously decompress here).
+            let hot = entry_packed.try_get_hot()?;
+            let arr = hot.as_array()?;
+            let hub_prefix = if hub.is_empty() { String::new() } else { format!("{hub}|") };
+            let mut live_sw_projs: crate::state::FastSet<&str> = Default::default();
+            if st.pebble.has_live_swarm() {
+                for rid in st.pebble.live_swarm_ids() {
+                    if let Some(r) = st.rooms_nav.get(rid) {
+                        if r.swarm_live() {
+                            live_sw_projs.insert(r.project.as_str());
+                        }
+                    }
+                }
+            }
+            let mut patches: Vec<(usize, Value)> = Vec::new();
+            let mut swarm_vu = u64::MAX;
+            for (idx, proj) in arr.iter().enumerate() {
+                let raw_id = proj.get("id").and_then(Value::as_str).unwrap_or("");
+                let owner = raw_id.strip_prefix(hub_prefix.as_str()).unwrap_or(raw_id);
+                let had_swarms = proj.get("swarms").and_then(Value::as_array).is_some_and(|a| !a.is_empty());
+                let has_swarms = live_sw_projs.contains(owner);
+                if !had_swarms && !has_swarms { continue; }
+                let new_sw = Value::Array(sidebar::swarm_rows(st, &opts, owner));
+                if let Some(sws) = new_sw.as_array() {
+                    for sw in sws {
+                        if let Some(srid) = sw.get("id").and_then(Value::as_str) {
+                            let rid = srid.strip_prefix(hub_prefix.as_str()).unwrap_or(srid);
+                            if let Some(r) = st.rooms_nav.get(rid) {
+                                if r.last > 0 {
+                                    let next_t = ago_next_change(now_s, r.last);
+                                    if next_t > now_s && next_t < swarm_vu { swarm_vu = next_t; }
+                                }
+                            }
+                        }
+                    }
+                }
+                if proj.get("swarms") != Some(&new_sw) {
+                    patches.push((idx, new_sw));
+                }
+            }
+            let new_vu = entry_base_vu.min(swarm_vu);
+            let loc = patch_local_view_id(&entry_ns_local, &entry_view_id, cur_view_id);
+            if patches.is_empty() {
+                if let Ok(mut guard) = cm.lock() {
+                    if let Some(e) = guard.projects.iter_mut().rev().find(|e| e.key == *pk) {
+                        e.verified_sidebar_rev = st.sidebar_rev;
+                        e.valid_until = new_vu;
+                    }
+                }
+                return Some(ProjCacheHit::Packed(entry_packed, entry_page, loc, new_vu));
+            }
+            if defer_projects_pack {
+                let base_hot = match &hot {
+                    crate::retained::PackedRef::Shared(arc) => Some(Arc::clone(arc)),
+                    _ => None,
+                };
+                let pending = ProjectsCachePending {
+                    key: pk.clone(),
+                    verified_sidebar_rev: st.sidebar_rev,
+                    valid_from: entry_valid_from,
+                    base_valid_until: entry_base_vu,
+                    valid_until: new_vu,
+                    data: ProjectsPendingData::Patch {
+                        base: entry_packed,
+                        base_hot,
+                        patches,
+                    },
+                    projects_page: entry_page.clone(),
+                };
+                return Some(ProjCacheHit::DeferredPatch(pending, entry_page, loc));
+            }
+            let mut cloned = arr.clone();
+            for (idx, new_sw) in patches {
+                if let Some(obj) = cloned[idx].as_object_mut() {
+                    obj.insert("swarms".into(), new_sw);
+                }
+            }
+            let new_packed = crate::retained::Packed::from_hot(Value::Array(cloned));
+            if let Ok(mut guard) = cm.lock() {
+                if let Some(e) = guard.projects.iter_mut().rev().find(|e| e.key == *pk) {
+                    e.projects_packed = new_packed.clone();
+                    e.verified_sidebar_rev = st.sidebar_rev;
+                    e.valid_until = new_vu;
+                }
+            }
+            Some(ProjCacheHit::Packed(new_packed, entry_page, loc, new_vu))
+        });
+        if let Some(hit) = proj_cache_hit {
+            match hit {
+                ProjCacheHit::Packed(packed, pp, loc, vu) => {
+                    let pval = if defer_projects_pack {
+                        Value::Null
+                    } else {
+                        packed.get_hot().into_owned()
+                    };
+                    reused_projects_packed = Some(packed);
+                    projects_valid_until = Some(vu);
+                    cached_ns_local = Some(loc);
+                    (pval, pp)
+                }
+                ProjCacheHit::DeferredPatch(pending, pp, loc) => {
+                    projects_valid_until = Some(pending.valid_until);
+                    projects_pending = Some(pending);
+                    cached_ns_local = Some(loc);
+                    (Value::Null, pp)
+                }
+            }
         } else {
         prof!("present.unified.projects");
         let plan = plan_opt.as_ref().unwrap();
@@ -2828,15 +3388,18 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
         let proj_colors: crate::state::FastMap<&str, &str> = st.settings_prefix("project.color.")
             .filter_map(|(k, v)| (!v.is_empty()).then(|| k.strip_prefix("project.color.").map(|id| (id, v.as_str()))).flatten())
             .collect();
+        let track_proj_vu = defer_projects_pack && proj_cache_key.is_some();
+        let mut proj_base_vu = u64::MAX;
+        let mut proj_swarm_vu = u64::MAX;
         let mut kbuf = String::with_capacity(48);
         let mut projects: Vec<Value>=selected.into_iter().filter_map(|owner| {
             // the plan (and state) that holds this project: this hub's, else the linked machine's it came from
             let (pst,pplan,machine)=if st.projects.contains_key(owner) { (st,plan,"") } else { match fplans.iter().find(|(_,f,_)|f.projects.contains_key(owner)) { Some((m,f,fp)) => (*f,fp,*m), None => (st,plan,"") } };
-            let mut project=pplan.project(owner,&mut |kind,ids| {
+            let mut project=pplan.project_with_vu(owner,&mut |kind,ids| {
                 let (mut indices,pager)=ns.slice_ids(ids,kind,owner,row_limit,side_sel);
                 indices.sort_unstable(); // Mob.native.tree_rows filters in tree order.
                 (indices,pager)
-            })?;
+            }, if track_proj_vu { Some((&mut proj_base_vu, &mut proj_swarm_vu)) } else { None })?;
             let (pick, icon_raw, color_raw) = if std::ptr::eq(pst, st) {
                 (
                     proj_picks.get(owner).copied().unwrap_or(""),
@@ -2869,7 +3432,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                 // a row drawn from a linked machine's copy (no copy here) names that machine among its machines, and no single "on <machine>"
                 if !machine.is_empty() { machines.push(json!(machine)); marks.push(un.mark(machine)); project.as_object_mut().unwrap().remove("mark"); }
                 for (m,_,fp,fid) in ps {
-                    let Some(mut fproj)=fp.project(fid,&mut |kind,ids| { let (mut indices,pager)=ns.slice_ids(ids,kind,fid,row_limit,side_sel); indices.sort_unstable(); (indices,pager) }) else { continue };
+                    let Some(mut fproj)=fp.project_with_vu(fid,&mut |kind,ids| { let (mut indices,pager)=ns.slice_ids(ids,kind,fid,row_limit,side_sel); indices.sort_unstable(); (indices,pager) }, if track_proj_vu { Some((&mut proj_base_vu, &mut proj_swarm_vu)) } else { None }) else { continue };
                     sidebar::label_rows(&mut fproj,&un.mark(m));
                     sidebar::join_project(&mut project,fproj,&row_key);
                     if !machines.contains(&json!(m)) { machines.push(json!(m)); marks.push(un.mark(m)); }
@@ -2885,10 +3448,46 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
             Some(project)
         }).collect();
         // a project every machine of which is off (known from the registry on the home): its row, dimmed, after the live ones
-        if mode!="active" { for (k,r) in un.rows.iter().filter(|(k,_)|k.starts_with("@off:")) { if query.is_empty() || fuzzy_hit(text(r,"name"),&query) { projects.push(off_project(k,r,hub,opts.now)); } } }
+        if mode!="active" {
+            for (k,r) in un.rows.iter().filter(|(k,_)|k.starts_with("@off:")) {
+                if track_proj_vu {
+                    if let Some(off_ths) = r.pointer("/off/threads").and_then(Value::as_array) {
+                        for t in off_ths {
+                            if let Some(at) = t.get("activity").and_then(Value::as_u64) {
+                                if at > 0 {
+                                    let nt = ago_next_change(now_s, at);
+                                    if nt > now_s && nt < proj_base_vu { proj_base_vu = nt; }
+                                }
+                            }
+                        }
+                    }
+                }
+                if query.is_empty() || fuzzy_hit(text(r,"name"),&query) { projects.push(off_project(k,r,hub,opts.now)); }
+            }
+        }
         // the machine switcher filters the merged rows: the rows that machine has a copy of, with that machine's threads only
         if !mpick.is_empty() { projects=pick_filter(projects,&mpick); }
-        (projects, projects_page)
+        if defer_projects_pack {
+            if let Some(pk) = proj_cache_key {
+                let vu = proj_base_vu.min(proj_swarm_vu);
+                projects_valid_until = Some(vu);
+                projects_pending = Some(ProjectsCachePending {
+                    key: pk,
+                    verified_sidebar_rev: st.sidebar_rev,
+                    valid_from: now_s,
+                    base_valid_until: proj_base_vu,
+                    valid_until: vu,
+                    data: ProjectsPendingData::Built(Value::Array(projects)),
+                    projects_page: projects_page.clone(),
+                });
+                (Value::Null, projects_page)
+            } else {
+                (Value::Array(projects), projects_page)
+            }
+        } else {
+            (Value::Array(projects), projects_page)
+        }
+        }
         };
 
         // Tier 2 (InvariantCache): reuse `rooms`, `groupsTo`, and `jump` when WorldKey + hub match and `now_s < jump_valid_until`.
@@ -2933,12 +3532,13 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                     hub: hub.to_string(),
                 };
                 let rooms_arc = env.cache
-                    .and_then(|cm| cm.lock().ok().and_then(|c| c.rooms.as_ref().filter(|(k, _)| *k == rkey).map(|(_, v)| Arc::clone(v))))
+                    .and_then(|cm| cm.lock().ok().and_then(|c| c.rooms.as_ref().filter(|(k, _, _)| *k == rkey).map(|(_, v, _)| Arc::clone(v))))
                     .unwrap_or_else(|| {
                         let v = Arc::new(Value::Array(rooms(st, far, un, hub)));
+                        let w = crate::json_budget::weight(&v);
                         if let Some(cm) = env.cache {
                             if let Ok(mut c) = cm.lock() {
-                                c.rooms = Some((rkey, Arc::clone(&v)));
+                                c.rooms = Some((rkey, Arc::clone(&v), w));
                             }
                         }
                         v
@@ -2970,6 +3570,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
         };
         let mut shared_core: Option<Arc<CoreFields>> = None;
         let mut core_valid_until: Option<u64> = None;
+        let mut inv_build: Option<DeferredInvBuild> = None;
         let mut project_page_base: Option<(u64, Arc<Value>)> = None;
         let mut out_project_page: Option<(u64, Arc<Value>)> = None;
         let mut shown = if let (Some(core), Some(cached_jump_val), Some(cached_groups_val)) = (&cached_core, cached_jump.as_ref(), cached_groups_to.as_ref()) {
@@ -2985,7 +3586,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                 Value::Null
             };
             let mut sm = serde_json::Map::with_capacity(32);
-            sm.insert("projects".into(), Value::Array(projects));
+            sm.insert("projects".into(), projects_val);
             sm.insert("sidebarPages".into(), pages);
             sm.insert("nativeSidebar".into(), json!(1));
             sm.insert("active".into(), get_c("active"));
@@ -3035,7 +3636,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
         } else {
         let mut shown = {
             let mut sm = serde_json::Map::with_capacity(32);
-            sm.insert("projects".into(), Value::Array(projects));
+            sm.insert("projects".into(), projects_val);
             sm.insert("sidebarPages".into(), pages);
             sm.insert("nativeSidebar".into(), json!(1));
             sm.insert("active".into(), Value::Array(vec![]));
@@ -3065,21 +3666,26 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
             Value::Object(sm)
         };
         // the sections (docs/ALWAYS-ON.md section 8): Bub, Needs you, Pinned, Active, groups, Quiet; the project page; Ctrl+K's list
-        { let owned_rows;
-          let rows=match pre_merged {
-              Some(r)=>r,
-              None=>{
-                  prof!("present.unified.hydrate");
-                  owned_rows=match env.cached_merged {
+        { let mut owned_rows: Vec<super::merged::MergedProject<'_>> = Vec::new();
+          let mut lazy_deferred: Option<(&super::merged::CachedMerged, Vec<Option<usize>>)> = None;
+          let use_lazy = pre_merged.is_none() && mpick.is_empty() && query.is_empty() && env.cached_merged.is_some();
+          if pre_merged.is_none() {
+              prof!("present.unified.hydrate");
+              if use_lazy {
+                  let cm = env.cached_merged.unwrap();
+                  let (r, d) = cm.hydrate_lazy_all(st, far);
+                  owned_rows = r;
+                  lazy_deferred = Some((cm, d));
+              } else {
+                  owned_rows = match env.cached_merged {
                       Some(cm) => cm.hydrate(st, far),
                       None => match (env.mirrors, env.reg_keep) {
                           (Some(m), Some(reg)) => merged_list_with_reg(st, far, m, reg),
                           _ => merged_here(st, far, un),
                       },
                   };
-                  &owned_rows
               }
-          };
+          }
           let open=super::sections::opened(&session);
           let c=super::sections::Ctx{ hub,now:opts.now,query:&query,open:&open,selected:side_sel };
           let bub=shown["bots"].as_array().and_then(|b|b.iter().find(|r|r["uber"]==json!(true))).cloned().unwrap_or(Value::Null);
@@ -3113,7 +3719,26 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                   c.chats.as_ref().filter(|e| e.key == *ck && now_s < e.valid_until).map(|e| e.value.clone())
               }))
           });
-          let (sections_val, jump_val, groups_to_val, built_chats) = super::sections::build_and_jump_cached_with_chats(st, rows, &bub, &c, cached_jump, cached_groups_to, cached_chats_val);
+          let ppage_key = text(&session["drafts"], "@ppage");
+          let page_req = (!ppage_key.is_empty()).then_some((ppage_key, open.contains("page-done")));
+          let (sections_val, jump_val, groups_to_val, built_chats, built_page) = if let Some((cm, ref def)) = lazy_deferred {
+              super::sections::build_and_jump_cached_with_page_lazy_far(
+                  st,
+                  far,
+                  &mut owned_rows,
+                  super::sections::LazySource { cm, deferred: def },
+                  &bub,
+                  &c,
+                  cached_jump,
+                  cached_groups_to,
+                  cached_chats_val,
+                  page_req,
+              )
+          } else {
+              let rows: &[super::merged::MergedProject<'_>] = pre_merged.unwrap_or(&owned_rows);
+              super::sections::build_and_jump_cached_with_page(st, rows, &bub, &c, cached_jump, cached_groups_to, cached_chats_val, page_req)
+          };
+          let rows: &[super::merged::MergedProject<'_>] = pre_merged.unwrap_or(&owned_rows);
           if let (Some(ck), Some(bc), Some(cm)) = (chats_key, built_chats, env.cache) {
               let mut valid_until = u64::MAX;
               for cid in st.pebble.project_threads(crate::sidebar::CHATS).into_iter().flatten() {
@@ -3144,62 +3769,72 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
           }
           if need_inv_store {
               if let (Some(ik), Some(cm), Some(reg)) = (inv_key, env.cache, env.reg_keep) {
-                  let mut jump_opt = Some(jump_val);
-                  let (jump_packed, valid_until) = match reused_jump_packed {
-                      Some((p, vu)) => (p, vu),
-                      None => {
-                          let vu = super::sections::jump_valid_until(rows, opts.now);
-                          let p = if zero_clone_inv {
-                              crate::retained::Packed::from_hot(jump_opt.take().unwrap())
-                          } else {
-                              crate::retained::Packed::from_hot(jump_opt.as_ref().unwrap().clone())
-                          };
-                          if let Some(jk) = jump_cache_key {
-                              if let Ok(mut guard) = cm.lock() {
-                                  guard.jump = Some(JumpCacheEntry { key: jk, valid_until: vu, packed: p.clone() });
-                              }
-                          }
-                          (p, vu)
-                      }
-                  };
-                  let prev_groups_to: Option<Arc<Value>> = cm.lock().ok()
-                      .and_then(|guard| guard.invariant.as_ref().map(|e| Arc::clone(&e.values.groups_to)));
-                  let new_id = next_cache_id();
                   if zero_clone_inv {
-                      // Zero-clone path: share `rooms` and unchanged `groupsTo` `Arc<Value>` and move `jump` directly into shared `Arc<InvValues>`.
+                      // Zero-clone deferred path: move `jump` packing, `groupsTo` equality, `json_budget::weight`,
+                      // and `RecentCache` updates off `state.read` into `finish_deferred_pack`.
+                      let valid_until = match &reused_jump_packed {
+                          Some((_, vu)) => *vu,
+                          None => super::sections::jump_valid_until(rows, opts.now),
+                      };
                       let rooms_shared = rooms_arc.unwrap_or_else(|| {
                           let raw = shown.as_object_mut().and_then(|sm| sm.get_mut("rooms")).map(|slot| std::mem::replace(slot, Value::Null)).unwrap_or(Value::Null);
                           Arc::new(raw)
                       });
-                      let groups_shared = match prev_groups_to {
-                          Some(prev) if crate::delta::value_eq_ordered(prev.as_ref(), &groups_to_val) => prev,
-                          _ => Arc::new(groups_to_val),
-                      };
-                      let inv_vals = Arc::new(InvValues::new(rooms_shared, groups_shared, jump_packed));
-                      let entry = Arc::new(InvariantEntry {
-                          id: new_id,
-                          key: ik,
-                          values: Arc::clone(&inv_vals),
+                      let new_id = next_cache_id();
+                      let jump_reused = reused_jump_packed.is_some();
+                      inv_build = Some(DeferredInvBuild {
+                          inv_id: new_id,
+                          inv_key: ik,
+                          jump_cache_key,
+                          reused_jump_packed,
+                          jump_val: if jump_reused { None } else { Some(jump_val) },
                           jump_valid_until: valid_until,
-                          _reg_keep: Arc::clone(reg),
+                          rooms_shared,
+                          groups_to_val,
+                          reg_keep: Arc::clone(reg),
                       });
-                      let _old_inv = cm.lock().ok().and_then(|mut guard| guard.invariant.replace(entry));
-                      drop_arc_off_thread(_old_inv);
-                      shared_inv = Some(inv_vals);
                       inv_id = new_id;
                       shown["jump"] = Value::Null;
                       shown["groupsTo"] = Value::Null;
                   } else {
+                      let mut jump_opt = Some(jump_val);
+                      let (jump_packed, valid_until) = match reused_jump_packed {
+                          Some((p, vu)) => (p, vu),
+                          None => {
+                              let vu = super::sections::jump_valid_until(rows, opts.now);
+                              let p = crate::retained::Packed::from_hot(jump_opt.as_ref().unwrap().clone());
+                              if let Some(jk) = jump_cache_key {
+                                  if let Ok(mut guard) = cm.lock() {
+                                      guard.jump = Some(JumpCacheEntry { key: jk, valid_until: vu, packed: p.clone() });
+                                  }
+                              }
+                              (p, vu)
+                          }
+                      };
+                      let (prev_inv_vals, cached_rooms_bytes): (Option<Arc<InvValues>>, Option<(Arc<Value>, usize)>) = cm.lock().ok()
+                          .map(|guard| (
+                              guard.invariant.as_ref().map(|e| Arc::clone(&e.values)),
+                              guard.rooms.as_ref().map(|(_, v, w)| (Arc::clone(v), *w)),
+                          ))
+                          .unwrap_or((None, None));
+                      let prev_groups_to = prev_inv_vals.as_ref().map(|e| Arc::clone(&e.groups_to));
+                      let new_id = next_cache_id();
                       let rooms_shared = rooms_arc.unwrap_or_else(|| Arc::new(rooms_for_cache.unwrap_or(Value::Null)));
                       let groups_shared = match prev_groups_to {
                           Some(prev) if crate::delta::value_eq_ordered(prev.as_ref(), &groups_to_val) => prev,
                           _ => Arc::new(groups_to_val.clone()),
                       };
-                      let inv_vals = Arc::new(InvValues::new(
-                          rooms_shared,
-                          groups_shared,
-                          jump_packed,
-                      ));
+                      let static_bytes = prev_inv_vals.as_ref()
+                          .filter(|prev| Arc::ptr_eq(&prev.rooms, &rooms_shared) && Arc::ptr_eq(&prev.groups_to, &groups_shared))
+                          .map(|prev| prev.static_bytes)
+                          .unwrap_or_else(|| {
+                              let rw = match cached_rooms_bytes.as_ref() {
+                                  Some((rv, w)) if Arc::ptr_eq(rv, &rooms_shared) => *w,
+                                  _ => crate::json_budget::weight(&rooms_shared),
+                              };
+                              rw + crate::json_budget::weight(&groups_shared)
+                          });
+                      let inv_vals = Arc::new(InvValues::new_with_bytes(rooms_shared, groups_shared, jump_packed, static_bytes));
                       let entry = Arc::new(InvariantEntry {
                           id: new_id,
                           key: ik,
@@ -3222,9 +3857,8 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
               shown["jump"] = jump_val;
               shown["groupsTo"] = groups_to_val;
           }
-          let key=text(&session["drafts"],"@ppage");
-          if !key.is_empty() {
-            let base_pp = Arc::new(super::sections::page(st,rows,key,&c,open.contains("page-done")));
+          if let Some(page_val) = built_page {
+            let base_pp = Arc::new(page_val);
             let base_id = next_cache_id();
             let (pp_id, pp_arc) = hydrate_project_page_cached(base_id, base_pp.as_ref(), st, side_sel, hub_info, env.cache);
             project_page_base = Some((base_id, base_pp));
@@ -3238,23 +3872,26 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
         // the Active view: what needs the person first, then the recently settled folded under "Settled N" (a search shows them)
         let plan = plan_opt.as_ref().unwrap();
         if mode=="active" {
+            let open=flag(&session,"active-settled") || !query.is_empty();
             let keep=|title:&str,proj:&str| query.is_empty() || fuzzy_hit(title,&query) || fuzzy_hit(proj,&query);
-            let (live,faded)=if here_on { plan.active_keyed(&keep) } else { (vec![],vec![]) };
+            let (live,faded,mut faded_len)=if here_on { plan.active_keyed_opt(&keep, open) } else { (vec![],vec![],0) };
             let (mut lives,mut fadeds)=(vec![live],vec![faded]);
-            for (m,_,fp) in fplans.iter().filter(|(m,_,_)|mpick.is_empty() || *m==mpick) { let (mut l,mut f)=fp.active_keyed(&keep);
+            for (m,_,fp) in fplans.iter().filter(|(m,_,_)|mpick.is_empty() || *m==mpick) {
+                let (mut l,mut f,fc)=fp.active_keyed_opt(&keep, open);
+                faded_len += fc;
                 // a linked machine's thread names its machine, and the project it is shown in here
                 for r in l.iter_mut().chain(f.iter_mut()).map(|x|&mut x.1) { r["machine"]=json!(m); r["mark"]=un.mark(m); let fid=text(r,"projectId").strip_prefix(&format!("{hub}|")).unwrap_or("").to_string(); if let Some(lp)=un.far.get(&fid).and_then(|l|st.projects.get(l).or_else(||far.iter().find_map(|(_,f)|f.projects.get(l))).map(|p|(l,p))) { r["projectId"]=json!(format!("{hub}|{}",lp.0)); r["project"]=json!(lp.1.title); } }
-                lives.push(l); fadeds.push(f); }
+                lives.push(l);
+                if open { fadeds.push(f); }
+            }
             // every machine's rows in one order: what needs the person first, then the newest
             let live: Vec<Value>=sidebar::merge_ordered(lives,&|x|x.0).into_iter().map(|x|x.1).collect();
-            let faded: Vec<Value>=sidebar::merge_ordered(fadeds,&|x|x.0).into_iter().map(|x|x.1).collect();
-            let open=flag(&session,"active-settled") || !query.is_empty();
-            let faded_len = faded.len();
+            let faded_rows: Vec<Value>=if open { sidebar::merge_ordered(fadeds,&|x|x.0).into_iter().map(|x|x.1).collect() } else { vec![] };
             shown["active"] = Value::Array(live);
             let mut as_map = serde_json::Map::with_capacity(3);
             as_map.insert("count".into(), json!(faded_len));
             as_map.insert("open".into(), Value::Bool(open));
-            as_map.insert("rows".into(), Value::Array(if open { faded } else { vec![] }));
+            as_map.insert("rows".into(), Value::Array(faded_rows));
             shown["activeSettled"] = Value::Object(as_map);
         }
         // Conversation history: the Scratch chats. 0.14 stopped new ones and kept these; a search opens the group by itself, and the palette jumps to any of them
@@ -3279,7 +3916,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
         if mode!="active" && query.is_empty() && older>0 { shown["olderProjects"]=json!({"count":older,"open":flag(&session,"old-projects")}); }
         shown
         };
-        let ns_local = ns.local();
+        let ns_local = cached_ns_local.unwrap_or_else(|| ns.local());
         let mut snap_id = 0u64;
         let mut out_snap: Option<Arc<SnapFields>> = None;
         let mut deferred_pack: Option<DeferredSidebarPack> = None;
@@ -3289,15 +3926,19 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
             let valid_until = {
                 prof!("present.unified.valid_until");
                 let pp_val = project_page_base.as_ref().map(|(_, v)| v.as_ref());
-                if let Some(mut vu) = core_valid_until {
+                let mut vu = if let Some(mut vu) = core_valid_until {
                     // Core valid_until already checked all 8k threads + sections + bots + legacy; only cap against `projects`.
                     cap_rendered_ago(Some(&shown), shown.get("sections"), pp_val, st, far, hub, now_s, &mut vu);
                     vu
                 } else {
                     sidebar_valid_until(st, far, un, &shown, pp_val, hub, now_s)
+                };
+                if let Some(pvu) = projects_valid_until {
+                    if pvu < vu { vu = pvu; }
                 }
+                vu
             };
-            let has_shared_inv = shared_inv.is_some();
+            let has_shared_inv = shared_inv.is_some() || inv_build.is_some();
             // Extract core/snap maps out of `shown` (replacing with `Value::Null` when `defer_snap`),
             // then defer `CoreFields`/`SnapFields` packing + cache insertion off `state.read` when
             // `env.defer_post_state` is true.
@@ -3343,6 +3984,9 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                         if has_core_entries && CORE_SHOWN_KEYS.contains(&k) {
                             continue;
                         }
+                        if (reused_projects_packed.is_some() || projects_pending.is_some()) && k == "projects" {
+                            continue;
+                        }
                         if let Some(slot) = sm.get_mut(k) {
                             let val = std::mem::replace(slot, Value::Null);
                             fields.insert(k.to_string(), val);
@@ -3363,6 +4007,9 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                     if has_core_entries && CORE_SHOWN_KEYS.contains(&k) {
                         continue;
                     }
+                    if (reused_projects_packed.is_some() || projects_pending.is_some()) && k == "projects" {
+                        continue;
+                    }
                     if let Some(v) = sm.get(k) {
                         fields.insert(k.to_string(), v.clone());
                     }
@@ -3375,10 +4022,13 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                 valid_until,
                 view_id: cur_view_id.to_string(),
                 snap_key: sk,
+                inv_build,
                 core_build,
                 shared_core,
                 shared_inv,
                 fields,
+                reused_projects_packed,
+                projects_pending,
                 project_page_base,
                 ns_local: ns_local.clone(),
                 reg_keep: Arc::clone(reg),
@@ -3760,6 +4410,12 @@ mod thread_binding_tests {
         assert_eq!(serde_json::from_str::<layout::Layout>(&layout_of(&out)).unwrap().tiles().len(),2,"it comes back");
         assert_eq!(sets(&out),1,"with its watches");
         assert!(layout_of(&req(Some(true),json!({format!("@view:{tid}"):"files"}))).is_empty(),"a session with a page open is not changed");
+        // a window that comes back with its own tiles (a new connection) keeps them, whatever the project remembers from another window, and they are watched
+        let mine=layout::add(&layout::Layout::single(tile("m1",layout::PageKind::Files,"")).unwrap(),Some("m1"),layout::Side::Bottom,tile("m2",layout::PageKind::Files,""),false,None).unwrap();
+        let mine=serde_json::to_string(&mine).unwrap();
+        let mut r=p0.clone(); r["session"]=json!({"drafts":{format!("@view:{tid}"):"files",format!("@view.layout:{tid}"):mine}}); r["tiles"]=json!(true);
+        let taken=crate::session::ViewActor::default().input("v",&r);
+        let own=req(Some(true),taken["drafts"].clone()); assert_eq!(layout_of(&own),mine); assert_eq!(sets(&own),1);
         // once per session and thread: the same session, asked again, is left as it is (the person may have closed the tiles)
         let mut again=p0.clone(); again["tiles"]=json!(true); again["session"]=out["session"].clone(); again["session"]["drafts"][format!("@view.layout:{tid}")]=json!(""); again["session"]["drafts"][format!("@view:{tid}")]=json!("");
         let o2=recent(&st,&again).unwrap();
@@ -3775,7 +4431,13 @@ mod thread_binding_tests {
             edge["activity"]=json!({"thinking":false,"calls":1,"steps":0,"steers":0,"names":["Bash"],"running":null});
             let out=recent(&st,&p).expect("plain thread root is supported");
             // the Allowance chip's text (keys.rs `allowance`), the picker's other agents (`pickerAgents`) and the masked box and the composer's commands (`secretBox`, `commands`; `btw` is the helper's own key) are Backplane's own: the recorded helper reply has no such keys
-            let bare=|mut t:Value|{ assert!(t["viewer"].get("tiled").is_none()); t["viewer"].as_object_mut().unwrap().remove("runtime"); assert_eq!(t["viewer"].as_object_mut().unwrap().remove("mode").unwrap()["want"], "viewer"); assert!(t["viewer"].as_object_mut().unwrap().remove("rail").unwrap().is_array()); assert!(t["viewer"].as_object_mut().unwrap().remove("has").unwrap().is_object()); assert!(t["viewer"].as_object_mut().unwrap().remove("layout").unwrap().is_object()); assert!(t["viewer"].as_object_mut().unwrap().remove("tiles").unwrap().is_object()); assert_eq!(t["viewer"].as_object_mut().unwrap().remove("showToken").unwrap(), true); for k in ["allowance","combo","pickerAgents","secretBox","commands","project","subView","planOnce","planMode","review","unanswered","budget","quota","mechView"] { t.as_object_mut().unwrap().remove(k); } t["picker"]=crate::present::keys::as_helper(&t["picker"]); t };
+            let bare=|mut t:Value|{
+                // Both local views must carry the current hub's PID, even when
+                // the underlying thread was restored from a recorded session.
+                let viewer = t["viewer"].as_object_mut().unwrap();
+                assert_eq!(viewer.remove("kicadHubPid"), Some(json!(std::process::id())));
+                assert_eq!(viewer.remove("kicadEngine").unwrap(), "auto");
+                assert!(t["viewer"].get("tiled").is_none()); t["viewer"].as_object_mut().unwrap().remove("runtime"); assert_eq!(t["viewer"].as_object_mut().unwrap().remove("mode").unwrap()["want"], "viewer"); assert!(t["viewer"].as_object_mut().unwrap().remove("rail").unwrap().is_array()); assert!(t["viewer"].as_object_mut().unwrap().remove("has").unwrap().is_object()); assert!(t["viewer"].as_object_mut().unwrap().remove("layout").unwrap().is_object()); assert!(t["viewer"].as_object_mut().unwrap().remove("tiles").unwrap().is_object()); assert_eq!(t["viewer"].as_object_mut().unwrap().remove("showToken").unwrap(), true); for k in ["allowance","combo","pickerAgents","secretBox","commands","project","subView","planOnce","planMode","review","unanswered","budget","quota","mechView"] { t.as_object_mut().unwrap().remove(k); } t["picker"]=crate::present::keys::as_helper(&t["picker"]); t };
             assert_eq!(bare(out["shown"]["thread"].clone()),expected); assert_eq!(bare(out["overlay"]["j"]["thread"].clone()),expected);
             assert_eq!(out["session"]["sel"],p["target"]["id"]); assert_eq!(out["window"],p["window"]);
             assert_eq!(out["shown"]["nativeSidebar"],1);
@@ -3807,6 +4469,22 @@ mod selected_thread_tests {
         assert_eq!(merged["shown"]["thread"]["project"]["id"],"p1");
         let solo=recent_unified(&st,&[("desk".into(),&far_st)],&un,&req("L~t8")).unwrap();
         assert_eq!(solo["shown"]["thread"]["project"]["id"],"L~p8");
+    }
+    /// Asked for again, a thread that is gone is gone still: the window is told so (STALE_VIEW) and goes back. "Not now" is only for one that may come.
+    #[test] fn a_thread_that_is_gone_is_told_apart_from_one_that_is_not_here_yet() {
+        let mut st=State::new(); st.lean=true; let mut far_st=State::new(); far_st.lean=true;
+        for (s,l) in [(&mut st,""),(&mut far_st,"L~")] {
+            s.apply(&json!({"$":"ProjectCreated","id":format!("{l}p1"),"title":"Board","root":"/home/user/board","at":1}));
+            for t in ["t1","t2"] { s.apply(&json!({"$":"ThreadCreated","id":format!("{l}{t}"),"project":format!("{l}p1"),"title":"T","provider":"claude","model":"","at":2})); }
+            s.apply(&json!({"$":"ThreadDeleted","id":format!("{l}t2"),"at":3}));
+        }
+        let (far_map,rows)=(HashMap::new(),HashMap::new()); let marks: HashMap<String,Value>=[("desk".into(),json!({"name":"desk","short":"desk","away":false}))].into();
+        let un=Unified{ far:&far_map, marks:&marks, here:"laptop", rows:&rows };
+        let open=|tid: &str| recent_unified(&st,&[("desk".into(),&far_st)],&un,&json!({"target":{"kind":"thread","id":tid},"nativeSidebar":1,"nativeKey":"00112233445566778899aabbccddeeff",
+            "hub":"h","generation":"g","epoch":"e","viewId":"v","revision":st.seq,"now":1000000,"session":{"drafts":{},"open":{}},"window":{"remaining":0},"page":{"thread":tid,"rows":[]}}));
+        for tid in ["t1","L~t1"] { assert!(open(tid).unwrap()["shown"]["thread"].is_object(),"{tid}"); }
+        for tid in ["t2","L~t2","t9"] { assert_eq!(open(tid),Some(json!({"stale":true})),"{tid}"); }
+        assert_eq!(open("L~t9"),None,"its mirror has others, and may be filling still"); assert_eq!(open("M~t1"),None,"nothing of that machine is here yet");
     }
 
     #[test]
@@ -4121,6 +4799,1195 @@ mod selected_thread_tests {
     }
 
     #[test]
+    #[ignore]
+    fn bench_13k8_delta_plan_sections_hydrate() {
+        use std::time::Instant;
+        let now_s: u64 = 1_780_000_000;
+        let mut st = State::new();
+        // Realistic live-profile scale: 109 projects, 13,885 threads (including 2,400 thread_parents,
+        // 300 CHATS, 4,500 hidden runs), 272 rooms (20 live swarms, 252 ended), 11 bots, 192k settings.
+        let n_projs = 109usize;
+        for pi in 0..n_projs {
+            let pid = format!("p{pi:03}");
+            st.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("Project {pi:03}"),"root":format!("/home/user/proj-{pi:03}"),"at":now_s - 86_400 * (pi as u64 + 1)}));
+            st.apply(&json!({"$":"SettingSet","key":format!("project.pick.{pid}"),"value":"cpu blue","at":now_s - 1000}));
+            if pi < 8 {
+                st.apply(&json!({"$":"SettingSet","key":format!("sidebar.visit.{pid}"),"value":(now_s - 100 * pi as u64).to_string(),"at":now_s - 100}));
+            }
+        }
+        st.apply(&json!({"$":"SettingSet","key":"sidebar.attention","value":"off","at":now_s - 500}));
+        let mut tid_seq = 0usize;
+        // 9,085 project threads across 109 projects (~83/proj), with 2,400 subthreads in thread_parents
+        let mut parent_ids: Vec<String> = Vec::with_capacity(n_projs * 4);
+        for ti in 0..9_085usize {
+            tid_seq += 1;
+            let pi = ti % n_projs;
+            let pid = format!("p{pi:03}");
+            let tid = format!("t{tid_seq:05}");
+            let at = now_s.saturating_sub(60 * ((ti / n_projs) as u64 + 1) + (pi as u64) * 1800);
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Thread {tid_seq} work item"),"at":at}));
+            if ti < n_projs * 4 {
+                parent_ids.push(tid.clone());
+            } else if ti < n_projs * 4 + 2_400 {
+                let p_idx = pi + ((ti / n_projs) % 4) * n_projs;
+                st.apply(&json!({"$":"SettingSet","key":format!("thread.parent.{tid}"),"value":parent_ids[p_idx],"at":at}));
+                if ti % 3 == 0 {
+                    st.apply(&json!({"$":"ThreadDeleted","id":tid,"at":at + 1}));
+                }
+            }
+            if ti >= n_projs * 6 {
+                st.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":at}));
+            } else if ti < 25 {
+                st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"running","at":now_s - 10}));
+            } else if ti < 45 {
+                st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"completed","at":now_s - 20}));
+            }
+        }
+        // 300 CHATS
+        for ci in 0..300usize {
+            let tid = format!("chat{ci:04}");
+            let at = now_s.saturating_sub(300 * (ci as u64 + 1));
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":"chats","title":format!("Chat {ci}"),"at":at}));
+            if ci >= 15 {
+                st.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":at}));
+            }
+        }
+        // 4,500 hidden mail/routine runs (total threads = 13,885)
+        for ri in 0..4_500usize {
+            let tid = format!("run-{ri:05}");
+            let pid = format!("p{:03}", ri % n_projs);
+            let at = now_s.saturating_sub(1000 + ri as u64);
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Run {ri}"),"at":at}));
+            st.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":at}));
+        }
+        // 272 rooms (20 live swarms, 252 ended)
+        for ri in 0..272usize {
+            let rid = format!("r{ri:03}");
+            let pid = format!("p{:03}", ri % n_projs);
+            let state = if ri < 20 { "active" } else { "done" };
+            let at = now_s.saturating_sub(120 * (ri as u64 + 1));
+            st.apply(&json!({"$":"RoomSet","id":rid,"name":format!("Swarm {ri}"),"kind":"swarm","project":pid,"state":state,"threads":[format!("t{:05}", ri + 1)],"at":at}));
+        }
+        // 11 bots
+        for bi in 0..11usize {
+            let bid = format!("b{bi:02}");
+            st.apply(&json!({"$":"BotSet","id":bid,"name":format!("Bot {bi}"),"project":"p000","at":now_s - 100}));
+        }
+        // 192k settings
+        for si in 0..192_000usize {
+            st.settings.insert(format!("tok.t.noise{si:06}"), "1234".to_string());
+        }
+        st.rebuild_pebble_index();
+
+        let far_vec: Vec<(String, &State)> = vec![];
+        let empty_far = HashMap::new();
+        let empty_marks = HashMap::new();
+        let empty_rows = HashMap::new();
+        let un = Unified { far: &empty_far, marks: &empty_marks, here: "", rows: &empty_rows };
+
+        // 1. present.sidebar.plan
+        let open_set: HashSet<String> = (0..6).map(|i| format!("p{i:03}")).collect();
+        let opts = sidebar::Opts { hub: "h1", now: now_s, selected: "t00001", open: &open_set, older_open: false, query: "" };
+        let _ = sidebar::plan_for_mode(&st, &opts, false);
+        let iters = 20usize;
+        let t0 = Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(sidebar::plan_for_mode(&st, &opts, false));
+        }
+        let plan_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        // 2. present.unified.projects
+        let plan = sidebar::plan_for_mode(&st, &opts, false);
+        let proj_ids = plan.ids();
+        let t1 = Instant::now();
+        for _ in 0..iters {
+            let mut built = Vec::with_capacity(proj_ids.len());
+            for &pid in &proj_ids {
+                if let Some(v) = plan.project(pid, &mut |_kind, ids| {
+                    let take = ids.len().min(30);
+                    ((0..take).collect(), json!({"offset":0,"total":ids.len()}))
+                }) {
+                    built.push(v);
+                }
+            }
+            std::hint::black_box(built);
+        }
+        let projs_ms = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        // 3. present.unified.hydrate
+        let merged_init = merged_with(&st, &far_vec, &un, None, &[]);
+        let cached_merged = super::super::merged::CachedMerged::from_merged(&merged_init, &st, &far_vec);
+        let _ = cached_merged.hydrate(&st, &far_vec);
+        let t_hyd = Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(cached_merged.hydrate(&st, &far_vec));
+        }
+        let hydrate_ms = t_hyd.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        // 4. present.sections
+        let merged = cached_merged.hydrate(&st, &far_vec);
+        let sec_open: HashSet<String> = HashSet::from(["sec:all".to_string()]);
+        let sc = super::super::sections::Ctx { hub: "h1", now: now_s, query: "", open: &sec_open, selected: "t00001" };
+        let (sec0, _, _, _) = super::super::sections::build_and_jump_cached_with_chats(&st, &merged, &Value::Null, &sc, Some(Value::Null), Some(Value::Null), None);
+        let t_sec = Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(super::super::sections::build_and_jump_cached_with_chats(&st, &merged, &Value::Null, &sc, Some(Value::Null), Some(Value::Null), None));
+        }
+        let sections_ms = t_sec.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        // 5. view.delta on single-thread change deep inside shown.sections + shown.projects
+        let mut projs_v1 = Vec::with_capacity(proj_ids.len());
+        for &pid in &proj_ids {
+            if let Some(v) = plan.project(pid, &mut |_kind, ids| {
+                let take = ids.len().min(30);
+                ((0..take).collect(), json!({"offset":0,"total":ids.len()}))
+            }) {
+                projs_v1.push(v);
+            }
+        }
+        let mut sec1 = sec0.clone();
+        // Mutate a single thread title deep inside the last project of the `all` section
+        if let Some(arr) = sec1.as_array_mut() {
+            if let Some(all_sec) = arr.iter_mut().find(|s| s["id"] == "all") {
+                if let Some(rows) = all_sec["rows"].as_array_mut() {
+                    if let Some(last_proj) = rows.last_mut() {
+                        if let Some(ths) = last_proj["threads"].as_array_mut() {
+                            if let Some(last_th) = ths.last_mut() {
+                                last_th["ago"] = json!("just now");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut projs_v2 = projs_v1.clone();
+        if let Some(last_proj) = projs_v2.last_mut() {
+            if let Some(ths) = last_proj["threads"].as_array_mut() {
+                if let Some(last_th) = ths.last_mut() {
+                    last_th["ago"] = json!("just now");
+                }
+            }
+        }
+        let v_old = json!({"shown": {"sections": sec0, "projects": projs_v1}});
+        let v_new = json!({"shown": {"sections": sec1, "projects": projs_v2}});
+        let ops0 = crate::delta::diff(&v_old, &v_new).unwrap();
+        assert!(!ops0.is_empty());
+        let t_delta = Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(crate::delta::diff(&v_old, &v_new).unwrap());
+        }
+        let delta_ms = t_delta.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        // 6. present.unified.pack (with realistic project_page_base)
+        let ppage = Arc::new(super::super::sections::page(&st, &merged, &merged[0].key, &sc, true));
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let pack_ms = rt.block_on(async {
+            let cm_mutex = std::sync::Mutex::new(RecentCache::default());
+            let mut total_us = 0.0f64;
+            for i in 0..iters {
+                let mut core_map = serde_json::Map::new();
+                core_map.insert("sections".into(), v_new["shown"]["sections"].clone());
+                core_map.insert("sideTabs".into(), json!([]));
+                let mut snap_map = serde_json::Map::new();
+                snap_map.insert("projects".into(), v_new["shown"]["projects"].clone());
+                let wk = WorldKey {
+                    st: StateStamp {
+                        ptr: &st as *const State as usize,
+                        sidebar_rev: i as u64,
+                        projects: st.projects.len(),
+                        threads: st.threads.len(),
+                        rooms_nav: st.rooms_nav.len(),
+                        bots_nav: st.bots_nav.len(),
+                    },
+                    far: vec![],
+                    mirrors_gen: 0,
+                    registry_fp: 0,
+                    roots_gen: 0,
+                    hw_gen: 0,
+                };
+                let plan_pack = DeferredSidebarPack {
+                    new_snap_id: 100 + i as u64,
+                    inv_id: 1,
+                    valid_from: now_s,
+                    valid_until: now_s + 60,
+                    view_id: "v1".into(),
+                    snap_key: SidebarSnapKey {
+                        world: wk.clone(),
+                        hub: "h1".into(),
+                        generation: "1".into(),
+                        epoch: "1".into(),
+                        target_kind: "thread".into(),
+                        target_id: "t00001".into(),
+                        native_key: String::new(),
+                        local_override: None,
+                        mode: "projects",
+                        query: String::new(),
+                        mpick: String::new(),
+                        side_sel: "t00001".into(),
+                        open_bools: vec![],
+                        ppage: "p000".into(),
+                        look: String::new(),
+                        runon: vec![],
+                    },
+                    inv_build: None,
+                    core_build: Some((SidebarCoreKey {
+                        world: wk,
+                        hub: "h1".into(),
+                        mode: "projects",
+                        query: String::new(),
+                        mpick: String::new(),
+                        side_sel: "t00001".into(),
+                        open_bools: vec![],
+                        ppage: "p000".into(),
+                    }, core_map)),
+                    shared_core: None,
+                    shared_inv: None,
+                    fields: snap_map,
+                    reused_projects_packed: None,
+                    projects_pending: None,
+                    project_page_base: Some((1, Arc::clone(&ppage))),
+                    ns_local: json!({}),
+                    reg_keep: Arc::new(vec![]),
+                    defer_snap: true,
+                };
+                let tp = Instant::now();
+                let sf = finish_deferred_pack(&cm_mutex, plan_pack);
+                total_us += tp.elapsed().as_secs_f64() * 1e6;
+                std::hint::black_box(sf);
+            }
+            total_us / (iters as f64 * 1000.0)
+        });
+
+        eprintln!(
+            "BENCH_13K8_DELTA_PLAN_SECTIONS_HYDRATE (109p, {}t, {}r, {}s):\n  \
+             view.delta (deep 1-thread change) = {delta_ms:.3}ms (ops={})\n  \
+             present.sidebar.plan              = {plan_ms:.3}ms\n  \
+             present.unified.projects          = {projs_ms:.3}ms\n  \
+             present.unified.hydrate           = {hydrate_ms:.3}ms\n  \
+             present.sections                  = {sections_ms:.3}ms\n  \
+             present.unified.pack              = {pack_ms:.3}ms",
+            st.threads.len(),
+            st.rooms_nav.len(),
+            st.settings.len(),
+            ops0.len(),
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_live_scale_sections_projects_hydrate_jump() {
+        use std::time::Instant;
+        let now_s: u64 = 1_780_000_000;
+        let mut st = State::new();
+        // Live-scale distribution: 111 projects, 3,426 visible non-run project threads
+        // (2,383 in p000, 1,043 across p001..p110; 3,325 Completed, 59 Interrupted, 18 Idle,
+        // 13 Failed, 11 Running) + hidden runs/chats/deleted subthreads = 14,421 total threads,
+        // 201,132 settings, 277 rooms (8 active + 5 paused live swarms, 214 ended/stopped swarms,
+        // 50 regular rooms), sidebar.attention = off, sidebar.view = projects.
+        let n_projs = 111usize;
+        for pi in 0..n_projs {
+            let pid = format!("p{pi:03}");
+            st.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("Project {pi:03}"),"root":format!("/home/user/proj-{pi:03}"),"at":now_s - 86_400 * (pi as u64 + 1)}));
+            st.apply(&json!({"$":"SettingSet","key":format!("project.pick.{pid}"),"value":"cpu blue","at":now_s - 1000}));
+            if pi < 12 {
+                st.apply(&json!({"$":"SettingSet","key":format!("sidebar.visit.{pid}"),"value":(now_s - 100 * pi as u64).to_string(),"at":now_s - 100}));
+            }
+            // Fold half of the bench projects (excluding p000 which holds selected)
+            if pi >= 4 && pi < 10 {
+                st.apply(&json!({"$":"SettingSet","key":format!("sidebar.fold.{pid}"),"value":(now_s - 50).to_string(),"at":now_s - 50}));
+            }
+        }
+        st.apply(&json!({"$":"SettingSet","key":"sidebar.attention","value":"off","at":now_s - 500}));
+        st.apply(&json!({"$":"SettingSet","key":"sidebar.view","value":"projects","at":now_s - 500}));
+
+        // 3,426 visible non-run project threads: 2,383 in p000, 1,043 across p001..p110
+        let mut vis_ids: Vec<String> = Vec::with_capacity(3_426);
+        for ti in 0..3_426usize {
+            let pi = if ti < 2_383 { 0 } else { 1 + ((ti - 2_383) % (n_projs - 1)) };
+            let pid = format!("p{pi:03}");
+            let tid = format!("v{ti:05}");
+            let at = now_s.saturating_sub(30 * (ti as u64 + 1) + (pi as u64) * 600);
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Task {ti} in {pid}"),"at":at}));
+            if ti < 11 {
+                st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"running","at":now_s - 10 - ti as u64}));
+            } else if ti < 11 + 13 {
+                st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"failed","at":now_s - 60 - ti as u64}));
+            } else if ti < 11 + 13 + 18 {
+                // Idle
+            } else if ti < 11 + 13 + 18 + 59 {
+                st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"interrupted","at":now_s - 300 - ti as u64}));
+                if ti >= 50 {
+                    st.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":now_s - 200}));
+                }
+            } else {
+                st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"completed","at":at}));
+                if ti >= 120 {
+                    st.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":at}));
+                }
+            }
+            vis_ids.push(tid);
+        }
+        // 300 CHATS
+        for ci in 0..300usize {
+            let tid = format!("chat{ci:04}");
+            let at = now_s.saturating_sub(300 * (ci as u64 + 1));
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":"chats","title":format!("Chat {ci}"),"at":at}));
+            if ci >= 10 {
+                st.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":at}));
+            }
+        }
+        // 10,695 hidden runs + swarm members to reach 14,421 total threads
+        let mut swarm_member_ids: Vec<String> = Vec::new();
+        for si in 0..104usize {
+            let tid = format!("swm{si:04}");
+            let pid = format!("p{:03}", si % 8);
+            let at = now_s.saturating_sub(20 + si as u64);
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Swarm member {si}"),"at":at}));
+            if si < 40 {
+                st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"running","at":now_s - 5}));
+            } else {
+                st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"completed","at":at}));
+            }
+            swarm_member_ids.push(tid);
+        }
+        for ri in 0..(14_421 - 3_426 - 300 - 104) {
+            let tid = format!("run-{ri:05}");
+            let pid = format!("p{:03}", ri % n_projs);
+            let at = now_s.saturating_sub(1000 + ri as u64);
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Run {ri}"),"at":at}));
+            st.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":at}));
+        }
+        // 277 rooms: 8 active live swarms + 5 paused live swarms + 214 ended/stopped swarms + 50 normal rooms
+        for ri in 0..8usize {
+            let rid = format!("sw_act_{ri:02}");
+            let pid = format!("p{ri:03}");
+            let members: String = swarm_member_ids[ri * 8..(ri + 1) * 8].iter().map(|t| format!("thread:{t}")).collect::<Vec<_>>().join("\n");
+            st.apply(&json!({"$":"RoomSet","id":rid,"name":format!("Active Swarm {ri}"),"kind":"swarm","project":pid,"state":"active","members":members,"at":now_s - 30 - ri as u64}));
+        }
+        for ri in 0..5usize {
+            let rid = format!("sw_pau_{ri:02}");
+            let pid = format!("p{:03}", ri % 8);
+            let members: String = swarm_member_ids[64 + ri * 8..64 + (ri + 1) * 8].iter().map(|t| format!("thread:{t}")).collect::<Vec<_>>().join("\n");
+            st.apply(&json!({"$":"RoomSet","id":rid,"name":format!("Paused Swarm {ri}"),"kind":"swarm","project":pid,"state":"paused","members":members,"at":now_s - 120 - ri as u64}));
+        }
+        for ri in 0..214usize {
+            let rid = format!("sw_end_{ri:03}");
+            let pid = format!("p{:03}", ri % n_projs);
+            let state = if ri % 2 == 0 { "done" } else { "stopped" };
+            let at = now_s.saturating_sub(if ri < 20 { 600 * (ri as u64 + 1) } else { 86_400 * 5 + ri as u64 * 100 });
+            st.apply(&json!({"$":"RoomSet","id":rid,"name":format!("Ended Swarm {ri}"),"kind":"swarm","project":pid,"state":state,"members":format!("thread:{}", vis_ids[ri % 50]),"at":at}));
+        }
+        for ri in 0..50usize {
+            let rid = format!("rm_{ri:02}");
+            st.apply(&json!({"$":"RoomSet","id":rid,"name":format!("Room {ri}"),"kind":"room","project":"p000","state":"active","threads":[],"at":now_s - 5000}));
+        }
+        // 11 bots
+        for bi in 0..11usize {
+            let bid = format!("b{bi:02}");
+            st.apply(&json!({"$":"BotSet","id":bid,"name":format!("Bot {bi}"),"project":"p000","at":now_s - 100}));
+        }
+        // Pad settings to ~201,132
+        while st.settings.len() < 201_132 {
+            let idx = st.settings.len();
+            st.settings.insert(format!("tok.t.noise{idx:06}"), "1234".to_string());
+        }
+        st.rebuild_pebble_index();
+
+        let far_vec: Vec<(String, &State)> = vec![];
+        let empty_far = HashMap::new();
+        let empty_marks = HashMap::new();
+        let empty_rows = HashMap::new();
+        let un = Unified { far: &empty_far, marks: &empty_marks, here: "", rows: &empty_rows };
+
+        let merged_init = merged_with(&st, &far_vec, &un, None, &[]);
+        let cached_merged = super::super::merged::CachedMerged::from_merged(&merged_init, &st, &far_vec);
+        let _ = cached_merged.hydrate(&st, &far_vec);
+
+        let iters = 30usize;
+        // 1. present.unified.hydrate
+        let t_hyd = Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(cached_merged.hydrate(&st, &far_vec));
+        }
+        let hydrate_ms = t_hyd.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        // 2. present.sections (jump cached vs jump uncached)
+        let merged = cached_merged.hydrate(&st, &far_vec);
+        let sec_open: HashSet<String> = HashSet::new();
+        let sc = super::super::sections::Ctx { hub: "h1", now: now_s, query: "", open: &sec_open, selected: "v00000" };
+        let _ = super::super::sections::build_and_jump_cached_with_chats(&st, &merged, &Value::Null, &sc, Some(Value::Null), Some(Value::Null), None);
+        let t_sec_jcached = Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(super::super::sections::build_and_jump_cached_with_chats(&st, &merged, &Value::Null, &sc, Some(Value::Null), Some(Value::Null), None));
+        }
+        let sections_jcached_ms = t_sec_jcached.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        let t_sec_jmiss = Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(super::super::sections::build_and_jump_cached_with_chats(&st, &merged, &Value::Null, &sc, None, Some(Value::Null), None));
+        }
+        let sections_plus_jump_ms = t_sec_jmiss.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+        let jump_ms = (sections_plus_jump_ms - sections_jcached_ms).max(0.0);
+
+        // 2b. Sub-phase breakdown of present.sections
+        super::super::sections::profile_sections_phases(&st, &merged, &sc, iters);
+
+        // 3. End-to-end present.unified + view.delta on live-swarm churn (SidebarSnapCache miss, plan_rev/tree_rev unchanged)
+        let cache = std::sync::Mutex::new(RecentCache::default());
+        let reg_keep = Arc::new(Vec::<super::super::merged::RegProject>::new());
+        let mirrors = crate::mirror::Mirrors::default();
+        mirrors.set_here("local");
+        let req = json!({
+            "action": "",
+            "value": "",
+            "hub": "h1",
+            "now": now_s * 1000,
+            "generation": "1",
+            "epoch": "1",
+            "nativeSidebar": 1,
+            "nativeKey": "00112233445566778899aabbccddeeff",
+            "noOverlay": true,
+            "target": {"kind": "thread", "id": "v00000"},
+            "session": {"sel": "v00000", "open": {}, "drafts": {}, "rid": 1},
+            "local": {"local.native.sidebar.key": "00112233445566778899aabbccddeeff", "local.native.sidebar.context": "{\"viewId\":\"v1\"}", "local.native.sidebar.pages": "{}"},
+            "page": {"thread": "v00000", "rows": [], "before": 0, "hasMore": false},
+            "hubInfo": {"models": "[]", "modelsProbedHere": true},
+            "window": {"contextMessages":[],"messageIds":[],"historyUnits":[],"partial":[],"ids":[],"anchor":{"id":"","offset":0},"older":"","olderNext":"","hasMore":false,"remaining":0,"newer":0,"total":0}
+        });
+        let make_wk = |s: &State| WorldKey {
+            st: StateStamp {
+                ptr: s as *const State as usize,
+                sidebar_rev: s.sidebar_rev,
+                projects: s.projects.len(),
+                threads: s.threads.len(),
+                rooms_nav: s.rooms_nav.len(),
+                bots_nav: s.bots_nav.len(),
+            },
+            far: vec![],
+            mirrors_gen: mirrors.generation(),
+            registry_fp: 0,
+            roots_gen: 0,
+            hw_gen: 0,
+        };
+        let run_present = |s: &State, cm: &super::super::merged::CachedMerged| {
+            let wk = make_wk(s);
+            let env = ViewEnv {
+                cache: Some(&cache),
+                world_key: Some(&wk),
+                reg_keep: Some(&reg_keep),
+                mirrors: Some(&mirrors),
+                cached_merged: Some(cm),
+                defer_snap: true,
+                defer_post_state: false,
+                ..ViewEnv::default()
+            };
+            recent_unified_with_merged_env_presented(s, &far_vec, &un, None, &req, env).unwrap()
+        };
+        // Warm caches
+        let mut prev_pr = run_present(&st, &cached_merged);
+        let mut total_unified_ms = 0.0f64;
+        let mut total_delta_ms = 0.0f64;
+        let mut last_ops = 0usize;
+        for i in 0..iters {
+            // Simulate a live swarm member TurnChanged (bumps sidebar_rev, NOT plan_rev/tree_rev/join_rev)
+            let state_str = if i % 2 == 0 { "completed" } else { "running" };
+            st.apply(&json!({"$":"TurnChanged","thread":"swm0000","state":state_str,"at":now_s + 1 + i as u64}));
+            let t0 = Instant::now();
+            let pr = run_present(&st, &cached_merged);
+            total_unified_ms += t0.elapsed().as_secs_f64() * 1000.0;
+
+            let old_body = json!({"shown": prev_pr.value["shown"], "session": prev_pr.value["session"]});
+            let new_body = json!({"shown": pr.value["shown"], "session": pr.value["session"]});
+            let ctx = crate::delta::SnapDiffCtx {
+                old_snap: prev_pr.snap.as_deref(),
+                new_snap: pr.snap.as_deref(),
+                old_bots_in_body: prev_pr.snap_bots_in_body,
+                new_bots_in_body: pr.snap_bots_in_body,
+                skip_inv: prev_pr.snap.as_ref().zip(pr.snap.as_ref()).is_some_and(|(a, b)| a.inv_id != 0 && a.inv_id == b.inv_id),
+                ..Default::default()
+            };
+            let t1 = Instant::now();
+            let ops = crate::delta::diff_with_snaps(&old_body, &new_body, &ctx).unwrap();
+            total_delta_ms += t1.elapsed().as_secs_f64() * 1000.0;
+            last_ops = ops.len();
+            prev_pr = pr;
+        }
+        let unified_ms = total_unified_ms / iters as f64;
+        let delta_ms = total_delta_ms / iters as f64;
+
+        // 4. Compare present.sections on:
+        //    (i) 1-project non-swarm dirty (common ~87.5% case),
+        //    (ii) live-swarm churn (0 non-swarm projects dirty),
+        //    (iii) global miss (proj_sidebar_global_rev bump, all projects dirty),
+        //    (iv) pre-2932 baseline (proj_row_cache disabled),
+        //    both with default sidebar (`sec:all` closed) and `sec:all` open (all 111 projects).
+        let mut sec_open_all: HashSet<String> = HashSet::new();
+        sec_open_all.insert("sec:all".to_string());
+        let mut bench_now = now_s + 200;
+        let mut bench_sections_case = |st: &mut State, open_set: &HashSet<String>, mode: &str| -> f64 {
+            let mut sum_ms = 0.0f64;
+            // Warm twice (arm scope + populate cache under 2-hit admission)
+            for _ in 0..2 {
+                let m = cached_merged.hydrate(st, &far_vec);
+                let c = super::super::sections::Ctx { hub: "h1", now: bench_now, query: "", open: open_set, selected: "v00000" };
+                let _ = super::super::sections::build_and_jump_cached_with_chats(st, &m, &Value::Null, &c, Some(Value::Null), Some(Value::Null), None);
+            }
+            for i in 0..iters {
+                bench_now += 1;
+                match mode {
+                    "1proj" => {
+                        let s = if i % 2 == 0 { "completed" } else { "running" };
+                        st.apply(&json!({"$":"TurnChanged","thread":"v02384","state":s,"at":bench_now}));
+                    }
+                    "swarm" => {
+                        let s = if i % 2 == 0 { "completed" } else { "running" };
+                        st.apply(&json!({"$":"TurnChanged","thread":"swm0000","state":s,"at":bench_now}));
+                    }
+                    "global" => {
+                        st.proj_sidebar_global_rev = st.proj_sidebar_global_rev.wrapping_add(1);
+                    }
+                    "pre2932" => {
+                        let s = if i % 2 == 0 { "completed" } else { "running" };
+                        st.apply(&json!({"$":"TurnChanged","thread":"v02384","state":s,"at":bench_now}));
+                    }
+                    _ => {}
+                }
+                let m = cached_merged.hydrate(st, &far_vec);
+                let c = super::super::sections::Ctx { hub: "h1", now: bench_now, query: "", open: open_set, selected: "v00000" };
+                let t0 = Instant::now();
+                std::hint::black_box(super::super::sections::build_and_jump_cached_with_chats(st, &m, &Value::Null, &c, Some(Value::Null), Some(Value::Null), None));
+                sum_ms += t0.elapsed().as_secs_f64() * 1000.0;
+            }
+            sum_ms / iters as f64
+        };
+        super::super::sections::set_proj_row_cache_disabled(false);
+        super::super::sections::clear_proj_row_cache();
+        let sec_def_1proj = bench_sections_case(&mut st, &sec_open, "1proj");
+        let sec_def_swarm = bench_sections_case(&mut st, &sec_open, "swarm");
+        let sec_def_global = bench_sections_case(&mut st, &sec_open, "global");
+        super::super::sections::set_proj_row_cache_disabled(true);
+        let sec_def_pre = bench_sections_case(&mut st, &sec_open, "pre2932");
+
+        super::super::sections::set_proj_row_cache_disabled(false);
+        super::super::sections::clear_proj_row_cache();
+        let sec_all_1proj = bench_sections_case(&mut st, &sec_open_all, "1proj");
+        let sec_all_swarm = bench_sections_case(&mut st, &sec_open_all, "swarm");
+        let sec_all_global = bench_sections_case(&mut st, &sec_open_all, "global");
+        super::super::sections::set_proj_row_cache_disabled(true);
+        let sec_all_pre = bench_sections_case(&mut st, &sec_open_all, "pre2932");
+        super::super::sections::set_proj_row_cache_disabled(false);
+
+        // 5. End-to-end present.unified on-lock (`defer_post_state=true`) vs off-lock pack
+        //    on 1-project non-swarm dirty (projects cache miss) vs swarm churn (projects cache hit).
+        let mut onlock_1proj_ms = 0.0f64;
+        let mut pack_1proj_ms = 0.0f64;
+        let mut onlock_swarm_ms = 0.0f64;
+        let mut pack_swarm_ms = 0.0f64;
+        let run_deferred = |s: &State, cm: &super::super::merged::CachedMerged| -> (f64, f64) {
+            let wk = make_wk(s);
+            let env = ViewEnv {
+                cache: Some(&cache),
+                world_key: Some(&wk),
+                reg_keep: Some(&reg_keep),
+                mirrors: Some(&mirrors),
+                cached_merged: Some(cm),
+                defer_snap: true,
+                defer_post_state: true,
+                ..ViewEnv::default()
+            };
+            let t0 = Instant::now();
+            let (mut pr, deferred_pack) = recent_unified_with_merged_env_presented_inner(s, &far_vec, &un, None, &req, env).unwrap();
+            let d_onlock = t0.elapsed().as_secs_f64() * 1000.0;
+            let t1 = Instant::now();
+            if let Some(dp) = deferred_pack {
+                pr.snap = finish_deferred_pack(&cache, dp);
+            }
+            std::hint::black_box(&pr);
+            let d_pack = t1.elapsed().as_secs_f64() * 1000.0;
+            (d_onlock, d_pack)
+        };
+        let _ = run_deferred(&st, &cached_merged);
+        for i in 0..iters {
+            let s = if i % 2 == 0 { "completed" } else { "running" };
+            st.apply(&json!({"$":"TurnChanged","thread":"v02384","state":s,"at":now_s + 500 + i as u64}));
+            let (ol, pk) = run_deferred(&st, &cached_merged);
+            onlock_1proj_ms += ol;
+            pack_1proj_ms += pk;
+        }
+        for i in 0..iters {
+            let s = if i % 2 == 0 { "completed" } else { "running" };
+            st.apply(&json!({"$":"TurnChanged","thread":"swm0000","state":s,"at":now_s + 600 + i as u64}));
+            let (ol, pk) = run_deferred(&st, &cached_merged);
+            onlock_swarm_ms += ol;
+            pack_swarm_ms += pk;
+        }
+        onlock_1proj_ms /= iters as f64;
+        pack_1proj_ms /= iters as f64;
+        onlock_swarm_ms /= iters as f64;
+        pack_swarm_ms /= iters as f64;
+
+        eprintln!(
+            "BENCH_LIVE_SCALE (111p, {}t, {}r, {}s, p000=2383t, attention=off):\n  \
+             present.unified.hydrate            = {hydrate_ms:.3}ms\n  \
+             present.sections (jump cached)     = {sections_jcached_ms:.3}ms\n  \
+             present.sections + present.jump    = {sections_plus_jump_ms:.3}ms (jump ~{jump_ms:.3}ms)\n  \
+             e2e present.unified (swarm churn)  = {unified_ms:.3}ms\n  \
+             e2e view.delta (swarm churn)       = {delta_ms:.3}ms (ops={last_ops})\n  \
+             [sections default] 1proj={sec_def_1proj:.3}ms swarm={sec_def_swarm:.3}ms global={sec_def_global:.3}ms pre2932={sec_def_pre:.3}ms\n  \
+             [sections sec:all] 1proj={sec_all_1proj:.3}ms swarm={sec_all_swarm:.3}ms global={sec_all_global:.3}ms pre2932={sec_all_pre:.3}ms\n  \
+             [deferred e2e 1proj] on-lock={onlock_1proj_ms:.3}ms off-lock-pack={pack_1proj_ms:.3}ms\n  \
+             [deferred e2e swarm] on-lock={onlock_swarm_ms:.3}ms off-lock-pack={pack_swarm_ms:.3}ms",
+            st.threads.len(),
+            st.rooms_nav.len(),
+            st.settings.len(),
+        );
+    }
+
+    #[test]
+    fn sections_projects_hydrate_cache_exact_parity() {
+        let _cache_guard = super::super::sections::proj_row_cache_test_lock();
+        let now_s: u64 = 1_780_000_000;
+        let mut st = State::new();
+        for pi in 0..8usize {
+            let pid = format!("p{pi:02}");
+            st.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("Proj {pi}"),"root":format!("/home/user/proj-{pi}"),"at":now_s - 86_400 * (pi as u64 + 1)}));
+            st.apply(&json!({"$":"SettingSet","key":format!("project.pick.{pid}"),"value":"cpu blue","at":now_s - 500}));
+            if pi < 5 {
+                st.apply(&json!({"$":"SettingSet","key":format!("sidebar.visit.{pid}"),"value":(now_s - 100 * pi as u64).to_string(),"at":now_s - 100}));
+            }
+            if pi == 2 || pi == 3 {
+                st.apply(&json!({"$":"SettingSet","key":format!("sidebar.fold.{pid}"),"value":(now_s - 50).to_string(),"at":now_s - 50}));
+            }
+        }
+        st.apply(&json!({"$":"SettingSet","key":"sidebar.attention","value":"off","at":now_s - 400}));
+        st.apply(&json!({"$":"SettingSet","key":"sidebar.view","value":"projects","at":now_s - 400}));
+        for ti in 0..80usize {
+            let pi = if ti < 50 { 0 } else { 1 + (ti % 7) };
+            let pid = format!("p{pi:02}");
+            let tid = format!("t{ti:03}");
+            let at = now_s - 30 * (ti as u64 + 1);
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Work {ti}"),"at":at}));
+            if ti == 0 {
+                st.apply(&json!({"$":"ThreadPinned","id":tid,"pinned":true,"at":at}));
+            } else if ti < 5 {
+                st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"running","at":now_s - 10}));
+            } else if ti < 8 {
+                st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"failed","at":now_s - 40}));
+            } else {
+                st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"completed","at":at}));
+                if ti >= 15 {
+                    st.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":at}));
+                }
+            }
+        }
+        // Live swarm + paused swarm + ended swarm
+        for sm in 0..4usize {
+            let tid = format!("swm{sm}");
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":"p00","title":format!("Swarm member {sm}"),"at":now_s - 20}));
+            st.apply(&json!({"$":"TurnChanged","thread":tid,"state":if sm < 2 { "running" } else { "completed" },"at":now_s - 15}));
+        }
+        st.apply(&json!({"$":"RoomSet","id":"sw_live","name":"Live Swarm","kind":"swarm","project":"p00","state":"active","members":"thread:swm0\nthread:swm1","at":now_s - 30}));
+        st.apply(&json!({"$":"RoomSet","id":"sw_pau","name":"Paused Swarm","kind":"swarm","project":"p01","state":"paused","members":"thread:swm2\nthread:swm3","at":now_s - 90}));
+        st.apply(&json!({"$":"RoomSet","id":"sw_end","name":"Ended Swarm","kind":"swarm","project":"p02","state":"done","members":"thread:t020","at":now_s - 120}));
+        st.rebuild_pebble_index();
+
+        let far_vec: Vec<(String, &State)> = vec![];
+        let empty_far = HashMap::new();
+        let empty_marks = HashMap::new();
+        let empty_rows = HashMap::new();
+        let un = Unified { far: &empty_far, marks: &empty_marks, here: "", rows: &empty_rows };
+        let mirrors = crate::mirror::Mirrors::default();
+        mirrors.set_here("local");
+        let cache = std::sync::Mutex::new(RecentCache::default());
+        let reg_keep = Arc::new(Vec::<super::super::merged::RegProject>::new());
+
+        let hydrate_presented = |pr: &crate::presenter::Presented| -> Value {
+            let mut v = pr.value.clone();
+            if let Some(sm) = v.get_mut("shown").and_then(Value::as_object_mut) {
+                if let Some(sf) = pr.snap.as_deref() {
+                    hydrate_shown_in_place(sm, sf, pr.snap_bots_in_body);
+                }
+            }
+            v
+        };
+
+        let assert_parity = |st: &State, now_sec: u64, sel: &str, query: &str, open: Value, label: &str| {
+            let merged_fresh = merged_with(st, &far_vec, &un, None, &[]);
+            let cm = super::super::merged::CachedMerged::from_merged(&merged_fresh, st, &far_vec);
+            let req = json!({
+                "action": "",
+                "value": "",
+                "hub": "h1",
+                "now": now_sec * 1000,
+                "generation": "1",
+                "epoch": "1",
+                "nativeSidebar": 1,
+                "nativeKey": "00112233445566778899aabbccddeeff",
+                "noOverlay": true,
+                "target": {"kind": "thread", "id": sel},
+                "session": {"sel": sel, "open": open, "drafts": if query.is_empty() { json!({}) } else { json!({"@f.pq": query}) }, "rid": 1},
+                "local": {"local.native.sidebar.key": "00112233445566778899aabbccddeeff", "local.native.sidebar.context": "{\"viewId\":\"v1\"}", "local.native.sidebar.pages": "{}"},
+                "page": {"thread": sel, "rows": [], "before": 0, "hasMore": false},
+                "hubInfo": {"models": "[]", "modelsProbedHere": true},
+                "window": {"contextMessages":[],"messageIds":[],"historyUnits":[],"partial":[],"ids":[],"anchor":{"id":"","offset":0},"older":"","olderNext":"","hasMore":false,"remaining":0,"newer":0,"total":0}
+            });
+            let wk = WorldKey {
+                st: StateStamp {
+                    ptr: st as *const State as usize,
+                    sidebar_rev: st.sidebar_rev,
+                    projects: st.projects.len(),
+                    threads: st.threads.len(),
+                    rooms_nav: st.rooms_nav.len(),
+                    bots_nav: st.bots_nav.len(),
+                },
+                far: vec![],
+                mirrors_gen: mirrors.generation(),
+                registry_fp: 0,
+                roots_gen: 0,
+                hw_gen: super::super::sections::hw_cache_gen(),
+            };
+            // Cached path
+            let env_cached = ViewEnv {
+                cache: Some(&cache),
+                world_key: Some(&wk),
+                reg_keep: Some(&reg_keep),
+                mirrors: Some(&mirrors),
+                cached_merged: Some(&cm),
+                defer_snap: true,
+                defer_post_state: false,
+                ..ViewEnv::default()
+            };
+            let pr_cached = recent_unified_with_merged_env_presented(st, &far_vec, &un, None, &req, env_cached).unwrap();
+            let val_cached = hydrate_presented(&pr_cached);
+
+            // Uncached reference path (clear section proj_row_cache + no RecentCache + fresh merged)
+            super::super::sections::clear_proj_row_cache();
+            let env_ref = ViewEnv {
+                mirrors: Some(&mirrors),
+                defer_snap: false,
+                ..ViewEnv::default()
+            };
+            let pr_ref = recent_unified_with_merged_env_presented(st, &far_vec, &un, Some(&merged_fresh), &req, env_ref).unwrap();
+            assert_eq!(val_cached["shown"]["projects"], pr_ref.value["shown"]["projects"], "{label}: projects mismatch");
+            assert_eq!(val_cached["shown"]["sections"], pr_ref.value["shown"]["sections"], "{label}: sections mismatch");
+            assert_eq!(val_cached["shown"]["jump"], pr_ref.value["shown"]["jump"], "{label}: jump mismatch");
+            assert_eq!(val_cached["local"], pr_ref.value["local"], "{label}: local mismatch");
+            (pr_cached, val_cached)
+        };
+
+        // 1. Initial warm (attention=off, folded + unfolded projects)
+        let (pr0, v0) = assert_parity(&st, now_s, "t000", "", json!({}), "initial attention=off");
+
+        // 2. Live swarm TurnChanged (sidebar_rev bumps, non_swarm_sidebar_rev & projects_non_swarm_rev do NOT)
+        let nsr0 = st.non_swarm_sidebar_rev;
+        let pnr0 = st.projects_non_swarm_rev;
+        st.apply(&json!({"$":"TurnChanged","thread":"swm0","state":"completed","at":now_s + 2}));
+        assert_eq!(st.non_swarm_sidebar_rev, nsr0);
+        assert_eq!(st.projects_non_swarm_rev, pnr0);
+        let (pr1, v1) = assert_parity(&st, now_s + 2, "t000", "", json!({}), "swarm TurnChanged");
+
+        // Verify delta_with_snaps produces exact patch from v0 -> v1
+        let old_body = json!({"shown": pr0.value["shown"], "session": pr0.value["session"]});
+        let new_body = json!({"shown": pr1.value["shown"], "session": pr1.value["session"]});
+        let ctx = crate::delta::SnapDiffCtx {
+            old_snap: pr0.snap.as_deref(),
+            new_snap: pr1.snap.as_deref(),
+            old_bots_in_body: pr0.snap_bots_in_body,
+            new_bots_in_body: pr1.snap_bots_in_body,
+            skip_inv: pr0.snap.as_ref().zip(pr1.snap.as_ref()).is_some_and(|(a, b)| a.inv_id != 0 && a.inv_id == b.inv_id),
+            ..Default::default()
+        };
+        let ops = crate::delta::diff_with_snaps(&old_body, &new_body, &ctx).unwrap();
+        let base = json!({"shown": v0["shown"], "session": v0["session"]});
+        let applied = crate::delta::apply(&ops, &base);
+        assert_eq!(applied["shown"]["projects"], v1["shown"]["projects"], "delta projects parity");
+        assert_eq!(applied["shown"]["sections"], v1["shown"]["sections"], "delta sections parity");
+
+        // 3. Live swarm RoomPosted (advances nav.last)
+        st.apply(&json!({"$":"RoomPosted","room":"sw_live","id":"rp1","from":"agent","text":"update","at":now_s + 5}));
+        assert_eq!(st.non_swarm_sidebar_rev, nsr0);
+        assert_eq!(st.projects_non_swarm_rev, pnr0);
+        assert_parity(&st, now_s + 5, "t000", "", json!({}), "swarm RoomPosted");
+
+        // 4. Advance clock past ago boundary (+90s)
+        assert_parity(&st, now_s + 95, "t000", "", json!({}), "ago expiry +95s");
+
+        // 5. Selected done thread + query non-empty + sec:all open + proj-done open
+        assert_parity(&st, now_s + 95, "t025", "", json!({"sec:all": true}), "selected done thread + sec:all open");
+        assert_parity(&st, now_s + 95, "t025", "Work 1", json!({}), "non-empty query");
+
+        // 6. Toggle sidebar.attention = on
+        st.apply(&json!({"$":"SettingSet","key":"sidebar.attention","value":"on","at":now_s + 100}));
+        assert_parity(&st, now_s + 100, "t000", "", json!({}), "attention=on");
+
+        // 7. Non-swarm thread rename + swarm ends (RoomSet state=done)
+        st.apply(&json!({"$":"ThreadRenamed","id":"t001","title":"Renamed work","at":now_s + 105}));
+        st.apply(&json!({"$":"RoomSet","id":"sw_live","name":"Live Swarm","kind":"swarm","project":"p00","state":"done","members":"thread:swm0\nthread:swm1","at":now_s + 106}));
+        assert_parity(&st, now_s + 106, "t000", "", json!({}), "rename + swarm done");
+    }
+
+    #[test]
+    fn per_project_row_cache_and_deferred_projects_pack_parity() {
+        let _cache_guard = super::super::sections::proj_row_cache_test_lock();
+        let now_s: u64 = 1_780_000_000;
+        let mut st = State::new();
+        for pi in 0..10usize {
+            let pid = format!("p{pi:02}");
+            st.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("Proj {pi}"),"root":format!("/home/user/proj-{pi}"),"at":now_s - 86_400 * (pi as u64 + 1)}));
+            st.apply(&json!({"$":"SettingSet","key":format!("project.pick.{pid}"),"value":"cpu blue","at":now_s - 500}));
+            if pi < 6 {
+                st.apply(&json!({"$":"SettingSet","key":format!("sidebar.visit.{pid}"),"value":(now_s - 100 * pi as u64).to_string(),"at":now_s - 100}));
+            }
+            if pi == 2 || pi == 3 {
+                st.apply(&json!({"$":"SettingSet","key":format!("sidebar.fold.{pid}"),"value":(now_s - 50).to_string(),"at":now_s - 50}));
+            }
+        }
+        st.apply(&json!({"$":"SettingSet","key":"sidebar.attention","value":"off","at":now_s - 400}));
+        st.apply(&json!({"$":"SettingSet","key":"sidebar.view","value":"projects","at":now_s - 400}));
+        for ti in 0..40usize {
+            let pi = ti % 10;
+            let pid = format!("p{pi:02}");
+            let tid = format!("t{ti:03}");
+            let at = now_s - 30 * (ti as u64 + 1);
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Work {ti}"),"at":at}));
+            if ti < 10 || pi == 1 || pi == 5 {
+                st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"running","at":now_s - 10}));
+            } else {
+                st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"completed","at":at}));
+            }
+        }
+        st.apply(&json!({"$":"ThreadCreated","id":"swm0","project":"p00","title":"Lead · worker","at":now_s - 20}));
+        st.apply(&json!({"$":"TurnChanged","thread":"swm0","state":"running","at":now_s - 15}));
+        st.apply(&json!({"$":"RoomSet","id":"sw_live","name":"Live Swarm","kind":"swarm","project":"p00","state":"active","members":"thread:swm0","at":now_s - 30}));
+        st.rebuild_pebble_index();
+
+        let far_vec: Vec<(String, &State)> = vec![];
+        let empty_far = HashMap::new();
+        let empty_marks = HashMap::new();
+        let empty_rows = HashMap::new();
+        let un = Unified { far: &empty_far, marks: &empty_marks, here: "", rows: &empty_rows };
+        let mirrors = crate::mirror::Mirrors::default();
+        mirrors.set_here("local");
+        let cache = std::sync::Mutex::new(RecentCache::default());
+        let reg_keep = Arc::new(Vec::<super::super::merged::RegProject>::new());
+
+        let hydrate_presented = |pr: &crate::presenter::Presented| -> Value {
+            let mut v = pr.value.clone();
+            if let Some(sm) = v.get_mut("shown").and_then(Value::as_object_mut) {
+                if let Some(sf) = pr.snap.as_deref() {
+                    hydrate_shown_in_place(sm, sf, pr.snap_bots_in_body);
+                }
+            }
+            v
+        };
+
+        let check_warm_parity = |st: &State, now_sec: u64, sel: &str, open: Value, defer_snap: bool, label: &str| {
+            let merged_fresh = merged_with(st, &far_vec, &un, None, &[]);
+            let cm = super::super::merged::CachedMerged::from_merged(&merged_fresh, st, &far_vec);
+            let req = json!({
+                "action": "",
+                "value": "",
+                "hub": "h1",
+                "now": now_sec * 1000,
+                "generation": "1",
+                "epoch": "1",
+                "nativeSidebar": 1,
+                "nativeKey": "00112233445566778899aabbccddeeff",
+                "noOverlay": true,
+                "target": {"kind": "thread", "id": sel},
+                "session": {"sel": sel, "open": open, "drafts": {}, "rid": 1},
+                "local": {"local.native.sidebar.key": "00112233445566778899aabbccddeeff", "local.native.sidebar.context": "{\"viewId\":\"v1\"}", "local.native.sidebar.pages": "{}"},
+                "page": {"thread": sel, "rows": [], "before": 0, "hasMore": false},
+                "hubInfo": {"models": "[]", "modelsProbedHere": true},
+                "window": {"contextMessages":[],"messageIds":[],"historyUnits":[],"partial":[],"ids":[],"anchor":{"id":"","offset":0},"older":"","olderNext":"","hasMore":false,"remaining":0,"newer":0,"total":0}
+            });
+            let wk = WorldKey {
+                st: StateStamp {
+                    ptr: st as *const State as usize,
+                    sidebar_rev: st.sidebar_rev,
+                    projects: st.projects.len(),
+                    threads: st.threads.len(),
+                    rooms_nav: st.rooms_nav.len(),
+                    bots_nav: st.bots_nav.len(),
+                },
+                far: vec![],
+                mirrors_gen: mirrors.generation(),
+                registry_fp: 0,
+                roots_gen: 0,
+                hw_gen: super::super::sections::hw_cache_gen(),
+            };
+            // Cached path with defer_post_state=true when defer_snap=true (exercises off-lock pack!)
+            super::super::sections::set_proj_row_cache_disabled(false);
+            let env_cached = ViewEnv {
+                cache: Some(&cache),
+                world_key: Some(&wk),
+                reg_keep: Some(&reg_keep),
+                mirrors: Some(&mirrors),
+                cached_merged: Some(&cm),
+                defer_snap,
+                defer_post_state: defer_snap,
+                ..ViewEnv::default()
+            };
+            let (mut pr_cached, deferred_pack) = recent_unified_with_merged_env_presented_inner(st, &far_vec, &un, None, &req, env_cached).unwrap();
+            if let Some(dp) = deferred_pack {
+                pr_cached.snap = finish_deferred_pack(&cache, dp);
+            }
+            let val_cached = hydrate_presented(&pr_cached);
+
+            // Reference path WITHOUT clearing proj_row_cache (only disabling it for this call)
+            super::super::sections::set_proj_row_cache_disabled(true);
+            let env_ref = ViewEnv {
+                mirrors: Some(&mirrors),
+                defer_snap: false,
+                ..ViewEnv::default()
+            };
+            let pr_ref = recent_unified_with_merged_env_presented(st, &far_vec, &un, Some(&merged_fresh), &req, env_ref).unwrap();
+            super::super::sections::set_proj_row_cache_disabled(false);
+
+            assert_eq!(val_cached["shown"]["projects"], pr_ref.value["shown"]["projects"], "{label}: projects mismatch");
+            assert_eq!(val_cached["shown"]["sections"], pr_ref.value["shown"]["sections"], "{label}: sections mismatch");
+            assert_eq!(val_cached["shown"]["jump"], pr_ref.value["shown"]["jump"], "{label}: jump mismatch");
+            assert_eq!(val_cached["local"], pr_ref.value["local"], "{label}: local mismatch");
+        };
+
+        super::super::sections::clear_proj_row_cache();
+        // 1. Initial warm with sec:all open (2-hit admission: 1st call arms scope, 2nd call populates per-project row cache)
+        check_warm_parity(&st, now_s, "t000", json!({"sec:all": true}), true, "arm defer_snap=true");
+        assert_eq!(cache.lock().unwrap().projects.len(), 1, "finish_deferred_pack must populate projects cache");
+        check_warm_parity(&st, now_s, "t001", json!({"sec:all": true}), true, "populate defer_snap=true");
+
+        // 2. Multi-client differing selected threads share proj_row_cache without wiping it
+        let g0 = st.proj_sidebar_global_rev;
+        check_warm_parity(&st, now_s, "t001", json!({"sec:all": true}), true, "client B selected=t001");
+        check_warm_parity(&st, now_s, "t002", json!({"sec:all": true}), true, "client C selected=t002");
+        check_warm_parity(&st, now_s, "t003", json!({"sec:all": true}), true, "client D selected=t003");
+        assert_eq!(st.proj_sidebar_global_rev, g0);
+        assert!(cache.lock().unwrap().projects.len() <= PROJECTS_CACHE_CAP, "projects cache must respect PROJECTS_CACHE_CAP=3");
+
+        // 3. Single-project non-swarm thread change bumps ONLY p01's rev, NOT global or p02
+        let p01_r0 = st.proj_sidebar_rev("p01");
+        let p02_r0 = st.proj_sidebar_rev("p02");
+        st.apply(&json!({"$":"ThreadRenamed","id":"t001","title":"Renamed p01 thread","at":now_s + 2}));
+        assert_eq!(st.proj_sidebar_global_rev, g0, "single-project rename must not bump global rev");
+        assert!(st.proj_sidebar_rev("p01") > p01_r0, "p01 rev must bump");
+        assert_eq!(st.proj_sidebar_rev("p02"), p02_r0, "p02 rev must not bump");
+        check_warm_parity(&st, now_s + 2, "t000", json!({"sec:all": true}), true, "1-proj rename warm parity");
+
+        // 4. Single-project summary setting change + swarm member summary change (swarm_detail invalidation)
+        st.apply(&json!({"$":"SettingSet","key":"summary.t001","value":"Wiring per-project cache","at":now_s + 3}));
+        assert_eq!(st.proj_sidebar_global_rev, g0);
+        check_warm_parity(&st, now_s + 3, "t000", json!({"sec:all": true}), true, "1-proj summary warm parity");
+        st.apply(&json!({"$":"SettingSet","key":"summary.swm0","value":"Swarm step done","at":now_s + 4}));
+        check_warm_parity(&st, now_s + 4, "t000", json!({"sec:all": true}), true, "swarm member summary warm parity");
+
+        // 5. Cross-project move (ThreadProjectSet) bumps BOTH old and new project revs
+        let p03_r0 = st.proj_sidebar_rev("p03");
+        let p04_r0 = st.proj_sidebar_rev("p04");
+        st.apply(&json!({"$":"ThreadProjectSet","id":"t003","project":"p04","at":now_s + 5}));
+        assert!(st.proj_sidebar_rev("p03") > p03_r0);
+        assert!(st.proj_sidebar_rev("p04") > p04_r0);
+        check_warm_parity(&st, now_s + 5, "t000", json!({"sec:all": true}), true, "ThreadProjectSet warm parity");
+
+        // 6. Fold/unfold + attention=on/off + non-deferred mode
+        st.apply(&json!({"$":"SettingSet","key":"sidebar.fold.p01","value":(now_s + 6).to_string(),"at":now_s + 6}));
+        assert!(st.proj_sidebar_global_rev > g0, "fold setting must bump global rev");
+        check_warm_parity(&st, now_s + 6, "t000", json!({"sec:all": true}), true, "fold p01 warm parity");
+        check_warm_parity(&st, now_s + 6, "t000", json!({"sec:all": true}), false, "defer_snap=false parity");
+        st.apply(&json!({"$":"SettingSet","key":"sidebar.attention","value":"on","at":now_s + 7}));
+        check_warm_parity(&st, now_s + 7, "t000", json!({"sec:all": true}), true, "attention=on warm parity");
+        st.apply(&json!({"$":"SettingSet","key":"sidebar.attention","value":"off","at":now_s + 8}));
+        check_warm_parity(&st, now_s + 8, "t000", json!({"sec:all": true}), true, "attention=off warm parity");
+    }
+
+    #[test]
+    fn finish_deferred_pack_parity_and_hot_patch_benchmark() {
+        use std::time::Instant;
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        rt.block_on(async {
+            let cm = std::sync::Mutex::new(RecentCache::default());
+            let rooms_val = Arc::new(Value::Array((0..280).map(|i| json!({"id": format!("r{i}"), "name": format!("Room {i}"), "unread": i % 3})).collect()));
+            let groups_val = Value::Array((0..111).map(|i| json!({"id": format!("g{i}"), "name": format!("Group {i}")})).collect());
+            let jump_val = Value::Array((0..200).map(|i| json!({"kind": "thread", "label": format!("Thread {i}"), "value": format!("t{i}")})).collect());
+            let projects_val = Value::Array((0..111).map(|i| json!({"id": format!("h1|p{i:03}"), "name": format!("Proj {i}"), "swarms": []})).collect());
+            let ppage_val = Arc::new(json!({"id": "p000", "threads": (0..120).map(|i| json!({"id": format!("t{i}"), "title": format!("Work {i}")})).collect::<Vec<_>>()}));
+
+            let base_packed = crate::retained::Packed::from_hot(projects_val.clone());
+            let base_hot = match base_packed.try_get_hot() {
+                Some(crate::retained::PackedRef::Shared(arc)) => Some(arc),
+                _ => None,
+            };
+            assert!(base_hot.is_some(), "freshly packed projects must be hot via try_get_hot");
+
+            let mk_plan = |iter: u64, with_patch: bool| -> DeferredSidebarPack {
+                let mut core_map = serde_json::Map::new();
+                core_map.insert("bots".into(), json!([{"id": "b1", "name": "Bub"}]));
+                core_map.insert("sections".into(), json!([{"id": "active", "rows": []}]));
+                core_map.insert("sideTabs".into(), json!([]));
+                let mut fields = serde_json::Map::new();
+                fields.insert("sidebarPages".into(), json!({"version": 1}));
+                let wk = WorldKey {
+                    st: StateStamp {
+                        ptr: 1,
+                        sidebar_rev: iter,
+                        projects: 111,
+                        threads: 15000,
+                        rooms_nav: 280,
+                        bots_nav: 2,
+                    },
+                    far: vec![],
+                    mirrors_gen: 1,
+                    registry_fp: 0,
+                    roots_gen: 0,
+                    hw_gen: 0,
+                };
+                let sk = SidebarSnapKey {
+                    world: wk.clone(),
+                    hub: "h1".into(),
+                    generation: "1".into(),
+                    epoch: "1".into(),
+                    target_kind: "thread".into(),
+                    target_id: "t0".into(),
+                    native_key: "nk".into(),
+                    local_override: None,
+                    mode: "projects",
+                    query: String::new(),
+                    mpick: String::new(),
+                    side_sel: "t0".into(),
+                    open_bools: vec![],
+                    ppage: "p000".into(),
+                    look: String::new(),
+                    runon: vec![],
+                };
+                let pk = ProjectsCacheKey {
+                    st_ptr: 1,
+                    state_id: 1,
+                    plan_rev: 1,
+                    tree_rev: 1,
+                    projects_non_swarm_rev: 1,
+                    far: vec![],
+                    mirrors_gen: 1,
+                    registry_fp: 0,
+                    hub: "h1".into(),
+                    generation: "1".into(),
+                    epoch: "1".into(),
+                    target_kind: "thread".into(),
+                    target_id: "t0".into(),
+                    native_key: "nk".into(),
+                    local_override: None,
+                    mode: "projects",
+                    query: String::new(),
+                    mpick: String::new(),
+                    side_sel: "t0".into(),
+                    open_bools: vec![],
+                    look: String::new(),
+                    runon: vec![],
+                    boat_ready: false,
+                };
+                let projects_pending = if with_patch {
+                    Some(ProjectsCachePending {
+                        key: pk,
+                        verified_sidebar_rev: iter,
+                        valid_from: 100,
+                        base_valid_until: 200,
+                        valid_until: 200,
+                        data: ProjectsPendingData::Patch {
+                            base: base_packed.clone(),
+                            base_hot: base_hot.clone(),
+                            patches: vec![(0, json!([{"id": "sw1", "word": "running"}]))],
+                        },
+                        projects_page: json!({"version": 1}),
+                    })
+                } else {
+                    Some(ProjectsCachePending {
+                        key: pk,
+                        verified_sidebar_rev: iter,
+                        valid_from: 100,
+                        base_valid_until: 200,
+                        valid_until: 200,
+                        data: ProjectsPendingData::Built(projects_val.clone()),
+                        projects_page: json!({"version": 1}),
+                    })
+                };
+                DeferredSidebarPack {
+                    new_snap_id: iter + 1,
+                    inv_id: iter + 1,
+                    valid_from: 100,
+                    valid_until: 200,
+                    view_id: "v1".into(),
+                    snap_key: sk,
+                    inv_build: Some(DeferredInvBuild {
+                        inv_id: iter + 1,
+                        inv_key: InvariantKey {
+                            world: wk.clone(),
+                            hub: "h1".into(),
+                        },
+                        jump_cache_key: None,
+                        reused_jump_packed: None,
+                        jump_val: Some(jump_val.clone()),
+                        jump_valid_until: 200,
+                        rooms_shared: Arc::clone(&rooms_val),
+                        groups_to_val: groups_val.clone(),
+                        reg_keep: Arc::new(vec![]),
+                    }),
+                    core_build: Some((SidebarCoreKey {
+                        world: wk,
+                        hub: "h1".into(),
+                        mode: "projects",
+                        query: String::new(),
+                        mpick: String::new(),
+                        side_sel: "t0".into(),
+                        open_bools: vec![],
+                        ppage: "p000".into(),
+                    }, core_map)),
+                    shared_core: None,
+                    shared_inv: None,
+                    fields,
+                    reused_projects_packed: None,
+                    projects_pending,
+                    project_page_base: Some((1, Arc::clone(&ppage_val))),
+                    ns_local: json!({"local.native.sidebar.context": "{\"viewId\":\"v1\"}"}),
+                    reg_keep: Arc::new(vec![]),
+                    defer_snap: true,
+                }
+            };
+
+            // Parity check for hot patch
+            let sf = finish_deferred_pack(&cm, mk_plan(1, true)).expect("snap fields");
+            let projs = sf.get("projects").expect("projects field");
+            assert_eq!(projs.as_array().unwrap().len(), 111);
+            assert_eq!(projs[0]["swarms"], json!([{"id": "sw1", "word": "running"}]));
+            assert_eq!(projs[1]["swarms"], json!([]));
+
+            // Cold Packed::try_get_hot must return None without synchronous decode
+            let deflated = crate::retained::Packed::from(projects_val.clone());
+            crate::retained::release_hot_packed();
+            assert!(deflated.try_get_hot().is_none(), "cold deflated Packed must return None from try_get_hot");
+
+            // Microbenchmark across 40 iterations (plan built outside timer so we measure finish_deferred_pack only)
+            let iters = 40u64;
+            let mut built_us = 0.0f64;
+            for i in 2..(2 + iters) {
+                let plan = mk_plan(i, false);
+                let t0 = Instant::now();
+                let sf_i = finish_deferred_pack(&cm, plan);
+                built_us += t0.elapsed().as_secs_f64() * 1e6;
+                std::hint::black_box(sf_i);
+            }
+            let built_ms = built_us / (iters as f64 * 1000.0);
+            let mut patch_us = 0.0f64;
+            for i in (2 + iters)..(2 + 2 * iters) {
+                let plan = mk_plan(i, true);
+                let t1 = Instant::now();
+                let sf_i = finish_deferred_pack(&cm, plan);
+                patch_us += t1.elapsed().as_secs_f64() * 1e6;
+                std::hint::black_box(sf_i);
+            }
+            let patch_ms = patch_us / (iters as f64 * 1000.0);
+            eprintln!("[bench present.unified.pack 280r / 111p / 200j] built={built_ms:.3}ms | hot_patch={patch_ms:.3}ms");
+        });
+    }
+
+    #[test]
     fn two_stage_idle_preserves_hot_caches_on_active_pauses_and_releases_on_deep_idle_or_detach() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::time::Duration;
@@ -4185,171 +6052,6 @@ mod selected_thread_tests {
         });
     }
 
-    #[test]
-    #[ignore]
-    fn bench_idle_hot_vs_cold_delta_and_usage() {
-        use std::time::Instant;
-        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
-        rt.block_on(async {
-            // 1. view.delta with HOT_PACKED warm (two-stage Stage 1 preserves it across >2s pauses)
-            //    vs cold (old 2s trim_when_idle called release_buffers()).
-            let mk_rows = |rev: usize| -> Value {
-                Value::Array((0..120).map(|i| json!({
-                    "id": format!("p{i:03}"),
-                    "title": format!("Project {i:03}"),
-                    "threads": (0..6).map(|j| json!({
-                        "id": format!("h|t{i}_{j}"),
-                        "title": format!("Workstream {i}-{j} rev {}", if i == 0 && j == 0 { rev } else { 0 }),
-                        "ago": "2m",
-                        "status": "active",
-                        "detail": "Running integration tests and validating hardware timings across lanes",
-                    })).collect::<Vec<_>>()
-                })).collect())
-            };
-            let p1 = mk_rows(1);
-            let p2 = mk_rows(2);
-            let s1 = mk_rows(10);
-            let s2 = mk_rows(11);
-            let j1 = Value::Array((0..600).map(|i| json!({"kind":"thread","label":format!("Thread {i}"),"place":"Proj","action":"select","value":format!("h|t{i}"),"word":"done","status":"finished","state":"idle","want":"","off":false})).collect());
-            let rooms_v = Arc::new(Value::Array((0..256).map(|i| json!({"id":format!("h|r{i}"),"name":format!("Room {i}"),"members":3})).collect()));
-            let groups_v = Arc::new(json!([]));
-            let inv1 = Arc::new(InvValues::new(Arc::clone(&rooms_v), Arc::clone(&groups_v), crate::retained::Packed::from_hot(j1.clone())));
-            let inv2 = Arc::new(InvValues::new(Arc::clone(&rooms_v), Arc::clone(&groups_v), crate::retained::Packed::from_hot(j1)));
-
-            let mut cm1 = serde_json::Map::new(); cm1.insert("sections".into(), s1);
-            let mut cm2 = serde_json::Map::new(); cm2.insert("sections".into(), s2);
-            let mut sm1 = serde_json::Map::new(); sm1.insert("projects".into(), p1);
-            let mut sm2 = serde_json::Map::new(); sm2.insert("projects".into(), p2);
-            let cf1 = Arc::new(CoreFields::from_map(cm1, None));
-            let cf2 = Arc::new(CoreFields::from_map(cm2, Some(&cf1.fields)));
-            let sf1 = SnapFields::from_map(1, 1, sm1, Some(cf1), Some(inv1), None);
-            let sf2 = SnapFields::from_map(2, 2, sm2, Some(cf2), Some(inv2), Some(&sf1.fields));
-            let body_stub = json!({"shown": {"projects": null, "sections": null, "rooms": null, "groupsTo": null, "jump": null}});
-            // Wait for background compression to complete so both snapshots are in Deflated form.
-            tokio::time::sleep(std::time::Duration::from_millis(120)).await;
-
-            // Measure COLD view.delta (old 2s trim called release_buffers(), wiping HOT_PACKED before every update).
-            let iters = 15usize;
-            let mut cold_ms_sum = 0.0f64;
-            for _ in 0..iters {
-                crate::retained::release_buffers();
-                let ctx = crate::delta::SnapDiffCtx { old_snap: Some(&sf1), new_snap: Some(&sf2), ..Default::default() };
-                let t0 = Instant::now();
-                std::hint::black_box(crate::delta::diff_with_snaps(&body_stub, &body_stub, &ctx).unwrap());
-                cold_ms_sum += t0.elapsed().as_secs_f64() * 1000.0;
-            }
-            let delta_cold_ms = cold_ms_sum / iters as f64;
-
-            // Measure WARM view.delta after Stage 1 (release_scratch_buffers() keeps HOT_PACKED warm!).
-            let _ = crate::delta::diff_with_snaps(&body_stub, &body_stub, &crate::delta::SnapDiffCtx { old_snap: Some(&sf1), new_snap: Some(&sf2), ..Default::default() }).unwrap();
-            let mut warm_ms_sum = 0.0f64;
-            for _ in 0..iters {
-                crate::retained::release_scratch_buffers();
-                let ctx = crate::delta::SnapDiffCtx { old_snap: Some(&sf1), new_snap: Some(&sf2), ..Default::default() };
-                let t0 = Instant::now();
-                std::hint::black_box(crate::delta::diff_with_snaps(&body_stub, &body_stub, &ctx).unwrap());
-                warm_ms_sum += t0.elapsed().as_secs_f64() * 1000.0;
-            }
-            let delta_warm_ms = warm_ms_sum / iters as f64;
-
-            // 2. present.timeline on a 32-row rich thread after >2s idle pause
-            //    (cold HOT_PROCESSED_BLOCKS from old 2s release_buffers() vs warm after Stage 1).
-            let tl_now_s: u64 = 1_780_000_000;
-            let mut tl_st = State::new();
-            tl_st.apply(&json!({"$":"ProjectCreated","id":"ptl","title":"P","root":"","at":1}));
-            tl_st.apply(&json!({"$":"ThreadCreated","id":"t-tl","project":"ptl","title":"Timeline","at":1}));
-            tl_st.apply(&json!({"$":"TurnChanged","thread":"t-tl","state":"running","at":tl_now_s}));
-            let rich_md = "Implemented the cache optimization in `native/host/src/present/thread.rs`.\n\n\
-                - Avoided synchronous metadata syscalls\n\
-                - Reused immutable prefix arrays across streaming tail updates\n\n\
-                ```rust\nfn fast(x: usize) -> usize { x.saturating_mul(2) }\n```\n\
-                Verified parity against uncached full builds.\n".repeat(4);
-            let mut tl_rows: Vec<Value> = Vec::with_capacity(32);
-            for k in (0..16).rev() {
-                let seq_a = (k * 2 + 2).to_string();
-                let seq_u = (k * 2 + 1).to_string();
-                tl_rows.push(json!([seq_a, seq_a, format!("a{k}"), "t-tl", "", "msg", "assistant", "", format!("Turn {k}:\n{rich_md}"), (tl_now_s - 500 + k * 20 + 10).to_string()]));
-                tl_rows.push(json!([seq_u, seq_u, format!("u{k}"), "t-tl", "", "msg", "user", "", format!("Question {k} about performance"), (tl_now_s - 500 + k * 20).to_string()]));
-            }
-            let tl_session = json!({"info":{}});
-            let tl_hub = json!({});
-            let tl_page = json!({"page":{"thread":"t-tl","rows":tl_rows,"pageSize":32},"now":tl_now_s * 1000});
-            // Prime processed_blocks_cache (both hot + cold tiers populated) and let any background tasks settle.
-            let _ = super::super::thread::thread_object_checked_with_session_and_info_defer(&tl_st, "h", "t-tl", &tl_page, &tl_session, &tl_hub, "", false, true).unwrap();
-            let tl_iters = 20usize;
-            let mut tl_cold_sum = 0.0f64;
-            for _ in 0..tl_iters {
-                super::super::thread::clear_timeline_only_for_test();
-                crate::retained::release_buffers();
-                // Wait briefly so previous iteration's async Packed::timeline compression does not overlap timing.
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-                let t0 = Instant::now();
-                let res = std::hint::black_box(super::super::thread::thread_object_checked_with_session_and_info_defer(&tl_st, "h", "t-tl", &tl_page, &tl_session, &tl_hub, "", false, true).unwrap());
-                tl_cold_sum += t0.elapsed().as_secs_f64() * 1000.0;
-                drop(res);
-            }
-            let tl_cold_ms = tl_cold_sum / tl_iters as f64;
-            let mut tl_warm_sum = 0.0f64;
-            for _ in 0..tl_iters {
-                super::super::thread::clear_timeline_only_for_test();
-                crate::retained::release_scratch_buffers();
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-                let t0 = Instant::now();
-                let res = std::hint::black_box(super::super::thread::thread_object_checked_with_session_and_info_defer(&tl_st, "h", "t-tl", &tl_page, &tl_session, &tl_hub, "", false, true).unwrap());
-                tl_warm_sum += t0.elapsed().as_secs_f64() * 1000.0;
-                drop(res);
-            }
-            let tl_warm_ms = tl_warm_sum / tl_iters as f64;
-
-            // 3. present.unified.usage on 170k-settings state for streaming bot thread (Bub with 400 memories).
-            let now_s: u64 = 1_780_000_000;
-            let mut st = State::new();
-            st.lean = true;
-            st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/p","at":now_s - 1000}));
-            st.apply(&json!({"$":"ThreadCreated","id":"tbub","project":"","title":"Bub","env":"local","branch":"","worktree":"","provider":"claude","model":"claude-opus-5-5","at":now_s - 500}));
-            st.apply(&json!({"$":"BotSet","id":"b1","name":"Bub","thread":"tbub","look":0,"persona":"","at":now_s - 499}));
-            st.apply(&json!({"$":"SettingSet","key":"uber.bot","value":"b1","at":now_s - 498}));
-            st.apply(&json!({"$":"TurnChanged","thread":"tbub","state":"running","at":now_s - 10}));
-            st.apply(&json!({"$":"SettingSet","key":"usage.tbub","value":"42000/200000","at":now_s - 20}));
-            st.apply(&json!({"$":"SettingSet","key":"tok.t.tbub","value":"12/10000/90000/5000/4000/0/1500000000/12/12","at":now_s - 20}));
-            st.apply(&json!({"$":"SettingSet","key":"tok.tm.tbub","value":"claude|claude-opus-5-5\t12/10000/90000/5000/4000/0/1500000000/12/12/0/0","at":now_s - 20}));
-            st.apply(&json!({"$":"SettingSet","key":"tok.tr.tbub","value":"12000/100000000/42000/1779999900/claude-opus-5-5 15000/120000000/45000/1779999950/claude-opus-5-5","at":now_s - 20}));
-            for mi in 0..400usize {
-                st.apply(&json!({"$":"MemorySaved","bot":"b1","key":format!("k{mi:04}"),"kind":if mi % 10 == 0 { "pref" } else { "note" },"text":"remembered fact about project and workflow preferences","at":now_s - 300}));
-            }
-            for si in 0..170_000usize {
-                st.settings.insert(format!("tok.t.noise{si:06}"), "1234".to_string());
-            }
-            st.rebuild_pebble_index();
-            // Warm cache
-            let _ = super::super::keys::usage_and_chip(&st, "tbub", now_s);
-            let u_iters = 100usize;
-            let tu0 = Instant::now();
-            for i in 1..=u_iters {
-                st.apply(&json!({"$":"SettingSet","key":"turn.live.tbub","value":format!("{}/1000/0/{}/5000000", 1000 + i * 50, 200 + i * 10),"at":now_s}));
-                std::hint::black_box(super::super::keys::usage_and_chip(&st, "tbub", now_s));
-            }
-            let usage_bot_stream_ms = tu0.elapsed().as_secs_f64() * 1000.0 / u_iters as f64;
-            // Compare against forced cold rebuild (what bot streaming did before usage_nonlive_thread_rev).
-            let tu1 = Instant::now();
-            for i in 1..=20usize {
-                st.usage_global_rev = st.usage_global_rev.wrapping_add(1);
-                st.apply(&json!({"$":"SettingSet","key":"turn.live.tbub","value":format!("{}/1000/0/{}/5000000", 2000 + i * 50, 300 + i * 10),"at":now_s}));
-                std::hint::black_box(super::super::keys::usage_and_chip(&st, "tbub", now_s));
-            }
-            let usage_bot_cold_ms = tu1.elapsed().as_secs_f64() * 1000.0 / 20.0;
-
-            eprintln!(
-                "BENCH_IDLE_DELTA_USAGE:\n  \
-                 view.delta: cold_after_2s_wipe={delta_cold_ms:.3}ms -> warm_after_stage1={delta_warm_ms:.3}ms ({:.1}x)\n  \
-                 present.timeline(32_rows_miss): cold_after_2s_wipe={tl_cold_ms:.3}ms -> warm_after_stage1={tl_warm_ms:.3}ms ({:.1}x)\n  \
-                 usage_and_chip(bot_stream_170k_settings): old_full_rebuild={usage_bot_cold_ms:.3}ms -> new_nonlive_fastpath={usage_bot_stream_ms:.3}ms ({:.1}x)",
-                delta_cold_ms / delta_warm_ms.max(0.001),
-                tl_cold_ms / tl_warm_ms.max(0.001),
-                usage_bot_cold_ms / usage_bot_stream_ms.max(0.001),
-            );
-        });
-    }
 }
 
 #[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
@@ -4523,6 +6225,7 @@ fn run_idle_stage1() {
 fn run_idle_stage2() {
     crate::session::release_hot_windows();
     crate::retained::release_buffers();
+    super::sections::release_hot_proj_row_cache();
     let freed = unsafe { libc::malloc_trim(0) };
     if std::env::var_os("BP_TRACE_TRIM").is_some() {
         eprintln!("idle trim stage2 returned {freed}");

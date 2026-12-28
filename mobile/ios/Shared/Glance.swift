@@ -1,6 +1,6 @@
 import Foundation
 
-// What a person needs at a glance, as the hub says it (`glance.get`, native/host/src/push/glance.rs). The Live Activity, the widgets, Siri, the quick bar and
+// What a person needs at a glance, as the hub says it (`glance.get`, native/host/src/push/glance.rs). The Live Activity, the widgets, Siri, the Needs you strip and
 // the car all read this one picture. Under Streamer Mode the hub sends it with every name and request already hidden.
 struct Glance: Codable, Hashable {
     struct Row: Codable, Hashable, Identifiable {
@@ -153,7 +153,17 @@ enum Briefing {
     }
 
     /// Text as it should be said: no markdown, no code, no addresses or long ids, and no longer than a person will listen to.
-    static func spoken(_ text: String, max: Int = 600) -> String {
+    static func spoken(_ text: String, max: Int = Briefing.limit) -> String {
+        let all = lines(text).joined(separator: " ")
+        if all.count <= max { return all.hasSuffix(".") && !text.contains("\n") && !text.trimmingCharacters(in: .whitespaces).hasSuffix(".") ? String(all.dropLast()) : all }
+        let cut = String(all.prefix(max))
+        let end = cut.lastIndex { ends.contains($0) } ?? cut.lastIndex(of: " ") ?? cut.endIndex
+        return String(cut[..<end]) + ". " + Tr.k("surface.say.more")
+    }
+    /// The most that is said of one answer, in characters, and the marks a longer one may be cut at.
+    static let limit = 600, ends = ".!?。！？"
+    /// What is said of each line that says anything, uncut. The lines of a text's start are the first lines of the whole text's.
+    static func lines(_ text: String) -> [String] {
         var out: [String] = [], code = false
         for raw in text.components(separatedBy: .newlines) {
             var l = raw.trimmingCharacters(in: .whitespaces)
@@ -169,18 +179,21 @@ enum Briefing {
             if let e = l.last, !".!?:;。！？".contains(e) { l += "." }
             out.append(l)
         }
-        let all = out.joined(separator: " ")
-        if all.count <= max { return all.hasSuffix(".") && !text.contains("\n") && !text.trimmingCharacters(in: .whitespaces).hasSuffix(".") ? String(all.dropLast()) : all }
-        let cut = String(all.prefix(max))
-        let end = cut.lastIndex { ".!?。！？".contains($0) } ?? cut.lastIndex(of: " ") ?? cut.endIndex
-        return String(cut[..<end]) + ". " + Tr.k("surface.say.more")
+        return out
     }
 }
 
 /// The end of a thread, as `thread.entries` gives it. The hub keeps a sent message under the id the phone gave it.
 struct ThreadPage: Decodable {
-    struct Entry: Decodable { var id: String?; var kind: String?; var text: String?; var live: Bool? }
+    struct Entry: Decodable { var id: String?; var kind: String?; var text: String?; var live: Bool?; var agentOnly: Bool? }
+    struct Row: Decodable { var id: String; var text: String }
     var entries: [Entry]
+    /// How the thread's turn stands ("running", "completed", "failed", "interrupted"), with `paras`.
+    var turn: String?
+    /// Where the page before this one ends.
+    var next: String?
+    /// The finished paragraphs of replies still being written, when they were asked for; nil from a hub that knows of none.
+    var paras: [Row]?
     init(_ d: Data) throws { self = try JSONDecoder().decode(ThreadPage.self, from: d) }
     /// What the agent has said since that message, and whether those words are whole.
     func answer(to id: String) -> (text: String, whole: Bool) {
@@ -188,4 +201,6 @@ struct ThreadPage: Decodable {
         guard let last = entries[(from + 1)...].last(where: { $0.kind == "assistant" && $0.text?.isEmpty == false }) else { return ("", false) }
         return (last.text ?? "", last.live != true)
     }
+    /// The entries behind the message `id`, or all of them when it is on an older page.
+    func since(_ id: String) -> ArraySlice<Entry> { entries.lastIndex { $0.id == id }.map { entries[($0 + 1)...] } ?? entries[...] }
 }

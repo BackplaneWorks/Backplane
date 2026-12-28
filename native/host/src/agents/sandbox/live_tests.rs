@@ -6,7 +6,6 @@
 //!
 //! Run: `scripts/cargo-q test --offline agents::sandbox` in native/host (the live ones alone: `agents::sandbox::live_tests`).
 use super::*;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -28,17 +27,19 @@ impl Root {
 impl Drop for Root { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
 impl std::ops::Deref for Root { type Target = Path; fn deref(&self) -> &Path { &self.0 } }
 
-/// The program that applies Landlock inside the sandbox: the real hub when it is built beside this test program (`--sandbox-exec`, the
-/// code a release runs), else this test program itself through `sandbox_exec_entry` below (the same `exec::main`, so the same rules).
+/// The program that applies Landlock inside the sandbox: this test program itself through `sandbox_exec_entry` below (the `exec::main` a release
+/// runs with `--sandbox-exec`), or the hub named in `BACKPLANE_SANDBOX_HELPER`. Never a hub found beside it: `cargo test` does not build that one, so
+/// it is whatever was left there (Dec 25: a build box kept one of Dec 18, without the flag, and every branch tested on it failed three tests).
 pub(crate) fn helper() -> PathBuf {
-    if let Some(h) = probe::helper() { return h }
-    let exe = std::env::current_exe().unwrap(); let shim = exe.parent().unwrap().join(format!("sbx-live-helper-{}.sh", std::process::id()));
-    if !shim.exists() {
-        let text = format!("#!/bin/sh\n# stands in for `backplane-hub --sandbox-exec JOB -- PROGRAM ARGS` where the hub is not built: the test program runs exec::main\nBP_SBX_JOB=\"$2\"; export BP_SBX_JOB; shift 3\nBP_SBX_ARGC=$#; export BP_SBX_ARGC; i=0\nfor a in \"$@\"; do export \"BP_SBX_ARG_$i=$a\"; i=$((i+1)); done\nexec 3>&1 1>/dev/null\nexec '{}' --exact agents::sandbox::live_tests::sandbox_exec_entry --nocapture --test-threads=1\n", exe.display());
+    if let Some(h) = std::env::var_os("BACKPLANE_SANDBOX_HELPER").filter(|h| !h.is_empty()) { return PathBuf::from(h) }
+    static SHIM: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    SHIM.get_or_init(|| {
+        let exe = std::env::current_exe().unwrap(); let shim = exe.parent().unwrap().join(format!("sbx-live-helper-{}.sh", std::process::id()));
+        let text = format!("#!/bin/sh\n# stands in for `backplane-hub --sandbox-exec JOB -- PROGRAM ARGS`: the test program runs exec::main\nBP_SBX_JOB=\"$2\"; export BP_SBX_JOB; shift 3\nBP_SBX_ARGC=$#; export BP_SBX_ARGC; i=0\nfor a in \"$@\"; do export \"BP_SBX_ARG_$i=$a\"; i=$((i+1)); done\nexec 3>&1 1>/dev/null\nexec '{}' --exact agents::sandbox::live_tests::sandbox_exec_entry --nocapture --test-threads=1\n", exe.display());
         let tmp = shim.with_extension(format!("{}.tmp", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-        std::fs::write(&tmp, text).unwrap(); std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap(); std::fs::rename(&tmp, &shim).unwrap();
-    }
-    shim
+        crate::plat::tmp::exe(&tmp, text); std::fs::rename(&tmp, &shim).unwrap();
+        shim
+    }).clone()
 }
 /// Not a test of its own: the helper shim's way into `exec::main` (see `helper`). Without the shim's variables it does nothing.
 #[test] fn sandbox_exec_entry() {
@@ -253,8 +254,7 @@ fn try_write(name: &str, path: &str) -> String { format!("if echo data > \"{path
         let w = world("spawn"); let l = w.launch(&caps, &pol(Profile::Workspace), &w.wt, None);
         // a stand-in agent: answers each line it is sent, tries a write outside, and starts a grandchild that would outlive it
         let agent = w.wt.join("agent.sh");
-        std::fs::write(&agent, "#!/bin/sh\necho \"ready $BACKPLANE_SANDBOX\"\nsh -c \"sleep 300; : $WT\" &\nwhile read line; do\n  if echo x > \"$SIB/leak.txt\" 2>/dev/null; then echo \"heard $line LEAKED\"; else echo \"heard $line refused\"; fi\n  echo made > \"$WT/made-$line.txt\"\ndone\n").unwrap();
-        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::plat::tmp::exe(&agent, "#!/bin/sh\necho \"ready $BACKPLANE_SANDBOX\"\nsh -c \"sleep 300; : $WT\" &\nwhile read line; do\n  if echo x > \"$SIB/leak.txt\" 2>/dev/null; then echo \"heard $line LEAKED\"; else echo \"heard $line refused\"; fi\n  echo made > \"$WT/made-$line.txt\"\ndone\n");
         let env = vec![("WT".to_string(), w.wt.to_string_lossy().into_owned()), ("SIB".to_string(), w.sibling.to_string_lossy().into_owned())];
         let mut p = crate::agents::proc::spawn_boxed(Some(&l), None, Path::new("/bin/sh"), &[agent.to_string_lossy().into_owned()], &w.wt, None, &env, vec![]).unwrap();
         let line = tokio::time::timeout(std::time::Duration::from_secs(20), p.lines.recv()).await.unwrap().unwrap(); assert_eq!(line, format!("ready workspace:{name}"));

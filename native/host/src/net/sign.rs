@@ -10,15 +10,8 @@ use super::owner::{hmac_sha256, same};
 /// How far a timestamp may sit from the hub's clock, in seconds.
 pub const WINDOW: u64 = 300;
 
-/// Hex.decode: either case; None on an odd length or a character that is not a digit.
-fn unhex(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 { return None }
-    s.as_bytes().chunks(2).map(|p| Some((val(p[0])? << 4) | val(p[1])?)).collect()
-}
-fn val(c: u8) -> Option<u8> { match c { b'0'..=b'9' => Some(c - b'0'), b'a'..=b'f' => Some(c - b'a' + 10), b'A'..=b'F' => Some(c - b'A' + 10), _ => None } }
-
 /// The secret's bytes: its hex, or its text when it is not hex.
-fn key(secret_hex: &str) -> Vec<u8> { unhex(secret_hex).unwrap_or_else(|| secret_hex.as_bytes().to_vec()) }
+fn key(secret_hex: &str) -> Vec<u8> { hex::decode(secret_hex).unwrap_or_else(|_| secret_hex.as_bytes().to_vec()) }
 
 /// The signature header's value for a body sent at `ts`.
 pub fn header(secret_hex: &str, ts: u64, body: &str) -> String {
@@ -58,7 +51,7 @@ pub fn invite_parse(s: &str) -> Option<Inv> {
     let mut parts: Vec<&str> = rest.split(':').collect();
     if parts.len() < 3 { return None }
     let secret = parts.pop()?; let id = parts.pop()?; let url = parts.join(":");
-    if url.is_empty() || id.is_empty() || secret.len() != 64 || unhex(secret).is_none() { return None }
+    if url.is_empty() || id.is_empty() || secret.len() != 64 || hex::decode(secret).is_err() { return None }
     Some(Inv { url, id: id.into(), secret: secret.into() })
 }
 

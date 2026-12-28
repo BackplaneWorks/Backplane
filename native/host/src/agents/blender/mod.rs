@@ -83,6 +83,8 @@ struct Worker {
     exe: PathBuf,
     selection: String,
     last: Instant,
+    /// The request in flight denoises on the graphics card.
+    gpu_denoise: bool,
     _lease: fs::File,
 }
 impl Worker {
@@ -130,10 +132,12 @@ impl Worker {
             exe,
             selection,
             last: Instant::now(),
+            gpu_denoise: false,
             _lease: lease,
         })
     }
     async fn exchange(&mut self, a: &Value) -> Result<Value> {
+        self.gpu_denoise = false;
         let line = format!("{a}\n");
         self.child
             .stdin
@@ -142,6 +146,9 @@ impl Worker {
             .write_all(line.as_bytes())
             .await?;
         while let Some(line) = self.lines.next_line().await? {
+            if line == "BP_GPU_DENOISE" {
+                self.gpu_denoise = true;
+            }
             if let Some(data) = line.strip_prefix("BP_RESULT ") {
                 let mut response: Value = serde_json::from_str(data)?;
                 if response["recoverable"] == true && response["error"].is_string() {
@@ -411,12 +418,20 @@ async fn run(home: &Path, project: &Path, op: &str, mut a: Value) -> Result<Valu
     });
     // Moving it out means cancellation, protocol errors and timeouts all drop and kill the worker.
     let mut worker = state.take().unwrap();
-    let mut value = timeout(
-        Duration::from_secs(if op == "render" { 900 } else { 120 }),
-        worker.exchange(&a),
-    )
-    .await
-    .context("Blender timeout. Retry from checkpoint.")??;
+    let limit = Duration::from_secs(if op == "render" { 900 } else { 120 });
+    let late = "Blender timeout. Retry from checkpoint.";
+    let mut reply = timeout(limit, worker.exchange(&a)).await.context(late)?;
+    if reply.is_err() && worker.gpu_denoise {
+        // Out of graphics memory in the denoiser can break the GPU for the whole process.
+        // Draw the checkpoint again in a fresh one that denoises on the CPU.
+        let selection = worker.selection.clone();
+        let _ = worker.child.kill().await;
+        drop(worker);
+        worker = Worker::start(&base, &dir, selection).await?;
+        a["gpu_denoise"] = json!(false);
+        reply = timeout(limit, worker.exchange(&a)).await.context(late)?;
+    }
+    let mut value = reply?;
     if let Some(message) = value["error"].as_str() {
         worker.last = Instant::now();
         *state = Some(worker);
@@ -534,5 +549,88 @@ mod tests {
             assert!(path(&root, &json!({"path":"escape/test.png"}), "render").is_err());
             assert!(path(&root, &json!({"path":"escape/new/sub/test.png"}), "render").is_err());
         }
+    }
+    #[test]
+    fn gpu_denoises_only_where_running_out_of_memory_is_seen() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/agents/blender");
+        let Some(py) = ["python3", "/usr/bin/python3"].into_iter().find(|p| {
+            std::process::Command::new(p)
+                .arg("-V")
+                .output()
+                .is_ok_and(|o| o.status.success())
+        }) else {
+            eprintln!("skipped: no python3");
+            return;
+        };
+        let out = std::process::Command::new(py)
+            .arg("-I")
+            .arg(dir.join("bridge_test.py"))
+            .arg(dir.join("bridge.py"))
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).replace('\r', "");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let want = [
+            "gpu told gpu/gpu OPTIX kept",
+            "cpu cpu/cpu CPU kept",
+            "old-blender gpu/cpu OPTIX kept",
+            "one-tile told gpu/gpu OPTIX kept",
+            "tiled gpu/cpu OPTIX kept",
+            "failed-once told gpu/gpu error",
+            "repeated gpu/cpu OPTIX kept",
+            "repeated-gpu-out-of-memory gpu/cpu cpu/cpu CPU kept",
+            "repeated-all-fail gpu/cpu cpu/cpu error",
+        ];
+        assert_eq!(said.lines().collect::<Vec<_>>(), want);
+    }
+    /// A stand-in Blender: `first` is what the first worker does once told to draw.
+    #[cfg(unix)]
+    async fn rendered(first: &str) -> (Result<Value>, String) {
+        let temp = crate::plat::tmp::dir("blender-retry");
+        let home = temp.path().join("home");
+        let project = temp.path().join("project");
+        fs::create_dir_all(&project).unwrap();
+        let exe = runtime::binary(&home.join("blender").join(runtime::VERSION));
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        let log = temp.path().join("log");
+        let script = format!(
+            r#"#!/bin/sh
+[ "$1" = --version ] && echo "Blender 4.5.10" && exit
+read -r a
+case "$a" in *'"gpu_denoise":false'*) cpu=1;; *) cpu=0;; esac
+echo "cpu=$cpu" >> '{log}'
+if [ $cpu = 0 ]; then {first}; fi
+echo drawn > image.png
+echo saved > scene.blend.next.blend
+echo 'BP_RESULT {{"ok":{{}}}}'
+read -r a
+"#,
+            log = log.display()
+        );
+        crate::plat::tmp::exe(&exe, script);
+        fs::write(home.join("blender/selection"), "managed").unwrap();
+        let out = run(&home, &project, "render", json!({"path":"a.png"})).await;
+        (out, fs::read_to_string(log).unwrap())
+    }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_gpu_denoise_is_drawn_again_in_a_fresh_worker() {
+        let failed = r#"echo 'BP_RESULT {"error":"illegal memory access"}'; exit 1"#;
+        for first in [failed, "kill -9 $$"] {
+            let (out, log) = rendered(&format!("echo BP_GPU_DENOISE; {first}")).await;
+            assert!(out.unwrap()["bytes"].as_u64().unwrap() > 0);
+            assert_eq!(log, "cpu=0\ncpu=1\n");
+        }
+        // Any other failure is reported at once, as is one that was not the denoiser's.
+        let (out, log) = rendered(failed).await;
+        assert!(out
+            .unwrap_err()
+            .to_string()
+            .contains("illegal memory access"));
+        assert_eq!(log, "cpu=0\n");
     }
 }

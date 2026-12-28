@@ -15,7 +15,9 @@ pub mod windows;
 use crate::hub::{now_ms, Hub};
 use serde_json::json;
 use state::{MenuAction, TraySnapshot, SETTING_ENABLED};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -220,7 +222,8 @@ impl TrayCache {
 async fn build_snapshot(hub: &Arc<Hub>, cache: &mut Option<TrayCache>) -> TraySnapshot {
     let degraded_items = crate::guard::degraded_list();
     let degraded = !degraded_items.is_empty();
-    let degraded_reason = state::format_degraded_reason(&degraded_items);
+    let late = crate::guard::late_list();
+    let (degraded, degraded_reason) = if degraded || late.is_empty() { (degraded, state::format_degraded_reason(&degraded_items)) } else { (true, format!("Still starting: {}", late.join(", "))) };
     let safe_mode = crate::guard::safe();
     let supervised = crate::guard::supervised();
     let info = hub.info_now();
@@ -287,29 +290,102 @@ async fn handle_action(hub: &Arc<Hub>, action: MenuAction) {
             }
         }
         MenuAction::Quit => {
-            perform_quit(hub, crate::guard::supervised(), crate::guard::STOP_TIMEOUT, || {
-                crate::restarting::on_exit();
-                std::process::exit(0);
-            })
-            .await;
+            // on its own: a person may take their time over a Desktop's question, and the tray goes on meanwhile
+            let hub = hub.clone();
+            tokio::spawn(async move {
+                perform_quit(&hub, crate::guard::supervised(), crate::guard::STOP_TIMEOUT, || {
+                    crate::restarting::on_exit();
+                    std::process::exit(0);
+                })
+                .await;
+            });
+        }
+    }
+}
+
+/// How long a client has to say that it needs an answer from the person before Backplane quits. A phone and a browser never do.
+const ANSWER: Duration = Duration::from_secs(1);
+/// The same for a Desktop, which either says so or closes. It may be busy and not read this for a while, with work in it that the question
+/// is about. After this it is taken to hang.
+const DESKTOP: Duration = Duration::from_secs(60);
+
+/// The tray's Quit while Desktops may still have a question for the person: unsaved work, and whether to leave at all.
+#[derive(Default)]
+pub struct Quitting {
+    /// one quit at a time
+    on: AtomicBool,
+    /// the clients told, and what each said (`tray.quit {asking}`): wait for it, or the person stays
+    told: Mutex<HashMap<u64, Option<bool>>>,
+    /// the clients that said they are Desktops (`desk.look`)
+    desktops: Mutex<HashSet<u64>>,
+}
+
+impl Quitting {
+    fn told(&self) -> std::sync::MutexGuard<'_, HashMap<u64, Option<bool>>> {
+        self.told.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    fn desktops(&self) -> std::sync::MutexGuard<'_, HashSet<u64>> {
+        self.desktops.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub fn desktop(&self, client: u64) {
+        self.desktops().insert(client);
+    }
+    pub fn forget(&self, client: u64) {
+        self.desktops().remove(&client);
+    }
+    pub fn said(&self, client: u64, asking: bool) {
+        if let Some(s) = self.told().get_mut(&client) {
+            *s = Some(asking);
+        }
+    }
+    /// Tells every client (`tray.quit`: a Desktop then closes). True once all that asked for time have gone; false when a person stays.
+    async fn free(&self, hub: &Arc<Hub>) -> bool {
+        *self.told() = hub.clients().into_iter().map(|c| (c, None)).collect();
+        hub.push_all(&json!({"t":"tray.quit"}));
+        let start = tokio::time::Instant::now();
+        loop {
+            {
+                let mut told = self.told();
+                told.retain(|c, _| hub.is_attached(*c));
+                if told.values().any(|s| *s == Some(false)) {
+                    return false;
+                }
+                let desktops = self.desktops();
+                let late = |c: &u64| start.elapsed() >= if desktops.contains(c) { DESKTOP } else { ANSWER };
+                if told.iter().all(|(c, s)| s.is_none() && late(c)) {
+                    return true;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
 }
 
 /// Intentional full shutdown triggered from the OS tray / menu bar "Quit Backplane" action (#2617):
-/// 1. Write `restart.next` (`{"reason":"stop"}`) so `restarting::announce()` reports a clean stop.
-/// 2. If running in a `fresh.sh` dev home (`../.fresh`), mark `../.stopped` so the outside watchdog respects the quit.
-/// 3. Notify connected clients (`tray.quit`) so desktop windows flush drafts and close cleanly.
+/// 1. Notify connected clients (`tray.quit`) so desktop windows flush drafts and close cleanly, and wait for one that asks its person about
+///    unsaved work. If they stay, nothing below happens.
+/// 2. Write `restart.next` (`{"reason":"stop"}`) so `restarting::announce()` reports a clean stop.
+/// 3. If running in a `fresh.sh` dev home (`../.fresh`), mark `../.stopped` so the outside watchdog respects the quit.
 /// 4. If supervised by the guard (`BACKPLANE_GUARD=1`), send a local `stop` request to the guard and wait briefly for
 ///    acknowledgment so the guard exits cleanly instead of respawning the hub.
 /// 5. Run `finish` (on production: `restarting::on_exit()` — which removes the tray icon and stops managed Backplane
 ///    KiCad, SolidCraft, browser, and agent process groups — followed by process exit).
+///
+/// Whether the guard acknowledged; None when Backplane runs on: the person stayed, or a quit is already under way.
 async fn perform_quit(
     hub: &Arc<Hub>,
     supervised: bool,
     stop_timeout: Duration,
     finish: impl FnOnce() + Send + 'static,
-) -> bool {
+) -> Option<bool> {
+    let quitting = &hub.desks.quitting;
+    if quitting.on.swap(true, SeqCst) {
+        return None;
+    }
+    if !quitting.free(hub).await {
+        quitting.on.store(false, SeqCst);
+        return None;
+    }
     let _ = std::fs::write(
         hub.cfg.home.join(crate::restarting::NEXT),
         r#"{"reason":"stop"}"#,
@@ -319,14 +395,13 @@ async fn perform_quit(
             let _ = std::fs::write(parent.join(".stopped"), "");
         }
     }
-    hub.push_all(&json!({"t":"tray.quit"}));
     let guard_acked = if supervised {
         crate::guard::request_stop_at(&hub.cfg.home, stop_timeout).await
     } else {
         false
     };
     let _ = tokio::task::spawn_blocking(finish).await;
-    guard_acked
+    Some(guard_acked)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -542,7 +617,7 @@ mod tests {
         })
         .await;
 
-        assert!(acked, "supervised quit must acknowledge local stop request with guard");
+        assert_eq!(acked, Some(true), "supervised quit must acknowledge local stop request with guard");
         assert!(responder.join().unwrap(), "guard must have received stop request");
         assert!(finished.load(std::sync::atomic::Ordering::SeqCst), "finish callback must run");
         assert_eq!(
@@ -582,7 +657,7 @@ mod tests {
         })
         .await;
 
-        assert!(!acked);
+        assert_eq!(acked, Some(false));
         assert!(finished.load(std::sync::atomic::Ordering::SeqCst));
         assert!(!home.join("guard").join("request").exists());
         assert_eq!(
@@ -593,5 +668,89 @@ mod tests {
             crate::hub::Out::Value(v) => assert_eq!(v["t"], "tray.quit"),
             _ => panic!("expected Value frame"),
         }
+    }
+
+    /// A hub with one Desktop (7) and one phone (9), and a quit under way whose `finish` sets the flag.
+    async fn quitting(name: &str) -> (Arc<Hub>, crate::plat::tmp::TempDir, crate::hub::Outbox, Arc<AtomicBool>, tokio::task::JoinHandle<Option<bool>>) {
+        quitting_with(name, &[]).await
+    }
+    /// `looks`: the clients that said before what they are.
+    async fn quitting_with(name: &str, looks: &[(u64, &str)]) -> (Arc<Hub>, crate::plat::tmp::TempDir, crate::hub::Outbox, Arc<AtomicBool>, tokio::task::JoinHandle<Option<bool>>) {
+        let root = crate::plat::tmp::dir(name);
+        let home = root.join("home");
+        std::fs::create_dir_all(home.join("guard")).unwrap();
+        std::fs::write(root.join(".fresh"), "").unwrap();
+        let cfg = Cfg { home, version: "0.1.0-dev".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = Hub::start(cfg, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+        crate::settings::alerts::start(&hub);
+        let (mut desk, finished) = (hub.attach(7), Arc::new(AtomicBool::new(false)));
+        std::mem::forget(hub.attach(9)); // it never answers
+        for (client, kind) in looks {
+            let who = crate::api::Caller { gen: String::new(), client: *client };
+            hub.rpc_for("desk.look").unwrap().call(&hub, &who, &json!(1), "desk.look", &json!({"thread":"","focused":true,"kind":kind})).await;
+        }
+        let quit = tokio::spawn(quit(hub.clone(), finished.clone()));
+        let told = tokio::time::timeout(Duration::from_secs(30), desk.recv()).await.unwrap();
+        assert!(matches!(told, Some(crate::hub::Out::Value(v)) if v["t"] == "tray.quit"));
+        (hub, root, desk, finished, quit)
+    }
+    async fn quit(hub: Arc<Hub>, finished: Arc<AtomicBool>) -> Option<bool> {
+        perform_quit(&hub, true, Duration::from_millis(200), move || finished.store(true, SeqCst)).await
+    }
+    async fn say(hub: &Arc<Hub>, client: u64, asking: bool) {
+        let who = crate::api::Caller { gen: String::new(), client };
+        let r = hub.rpc_for("tray.quit").unwrap().call(hub, &who, &json!(1), "tray.quit", &json!({"asking":asking})).await;
+        assert_eq!(r[0]["ok"], true, "{r:?}");
+    }
+    /// Nothing written, the guard not asked, the hub not ended.
+    fn untouched(root: &Path, finished: &AtomicBool) -> bool {
+        let home = root.join("home");
+        !finished.load(SeqCst) && ![home.join(crate::restarting::NEXT), root.join(".stopped"), home.join("guard/request")].iter().any(|f| f.exists())
+    }
+
+    #[tokio::test]
+    async fn quit_waits_for_a_desktop_that_asks_and_goes_on_when_it_leaves() {
+        let (hub, root, _desk, finished, quit) = quitting("tray-quit-leaves").await;
+        say(&hub, 7, true).await;
+        tokio::time::sleep(ANSWER * 2).await;
+        assert!(!quit.is_finished() && untouched(&root, &finished), "it waits for the answer, however long");
+        hub.detach(7);
+        assert!(quit.await.unwrap().is_some());
+        assert!(finished.load(SeqCst) && root.join(".stopped").exists() && root.join("home").join(crate::restarting::NEXT).exists());
+    }
+
+    #[tokio::test]
+    async fn quit_is_dropped_when_the_person_stays_and_can_be_asked_for_again() {
+        let (hub, root, mut desk, finished, first) = quitting("tray-quit-stays").await;
+        say(&hub, 7, true).await;
+        assert_eq!(quit(hub.clone(), finished.clone()).await, None, "a second Quit while the question is up starts nothing");
+        assert!(desk.try_recv().is_err(), "nor asks again");
+        say(&hub, 7, false).await;
+        assert_eq!(first.await.unwrap(), None);
+        tokio::time::sleep(ANSWER * 2).await;
+        assert!(untouched(&root, &finished) && hub.is_attached(7), "Backplane runs on as before");
+        let again = tokio::spawn(quit(hub.clone(), finished.clone()));
+        tokio::time::timeout(Duration::from_secs(30), desk.recv()).await.unwrap().unwrap();
+        hub.detach(7);
+        assert!(again.await.unwrap().is_some() && finished.load(SeqCst), "the next Quit quits");
+    }
+
+    /// Its window is busy: it is a Desktop, but has not read of the quit.
+    #[tokio::test]
+    async fn quit_waits_longer_for_a_desktop_that_has_not_answered_yet() {
+        let (hub, root, _desk, finished, quit) = quitting_with("tray-quit-busy", &[(7, "desktop"), (9, "mobile")]).await;
+        tokio::time::sleep(ANSWER * 3).await;
+        assert!(!quit.is_finished() && untouched(&root, &finished), "the quit waits for it");
+        say(&hub, 7, true).await;
+        say(&hub, 7, false).await;
+        assert_eq!(quit.await.unwrap(), None, "and the person can still stay");
+        assert!(untouched(&root, &finished));
+    }
+
+    #[tokio::test]
+    async fn quit_does_not_wait_for_clients_that_say_nothing() {
+        let (hub, _root, _desk, finished, quit) = quitting("tray-quit-silent").await;
+        assert!(tokio::time::timeout(Duration::from_secs(60), quit).await.unwrap().unwrap().is_some());
+        assert!(finished.load(SeqCst) && hub.is_attached(7));
     }
 }

@@ -40,7 +40,7 @@ pub fn parity_hidden(caps: &Value) -> bool { caps["capabilities"].as_array().is_
 /// The capability, asked once per editor process (its socket): (socket, checks itself, DRC parity safe with no schematic editor).
 static CAPS: OnceLock<Mutex<HashMap<String, (String, bool, bool)>>> = OnceLock::new();
 /// The open editor of the project when it runs checks itself.
-pub async fn ready(hub: &std::sync::Arc<crate::hub::Hub>, pro: &str) -> Option<GuiRoute> {
+pub async fn ready(pro: &str) -> Option<GuiRoute> {
     // BACKPLANE_CHECKS_IN_KICAD=0: never in the open KiCad, kicad-cli on the saved files (a test that wants KiCad free of checks)
     if std::env::var("BACKPLANE_CHECKS_IN_KICAD").is_ok_and(|v| v == "0") { return None }
     let route = embed::gui_route(pro)?;
@@ -48,7 +48,6 @@ pub async fn ready(hub: &std::sync::Arc<crate::hub::Hub>, pro: &str) -> Option<G
     let m = CAPS.get_or_init(Default::default);
     if let Some((sock, ok, _)) = m.lock().unwrap().get(pro).cloned() { if sock == route.sock { return ok.then_some(route) } }
     // the embedded GUI's own answer (the headless server's manifest never has the embed capabilities)
-    let _ = hub;
     let o = embed::gui_call_as(&route, "kiapi.backplane.GetCapabilities", json!({}), embed::CHECKS_CLIENT).await;
     if !o["ok"].as_bool().unwrap_or(false) { return None } // no answer now: ask again next time
     let caps = o["message"].clone();
@@ -216,8 +215,6 @@ static SEEN_SHEETS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
 /// The editor's own KIID path for a sheet name, when a run gave it (no need to read the schematic files then).
 pub fn seen_path(name: &str) -> Option<String> { SEEN_SHEETS.get_or_init(Default::default).lock().unwrap().get(name).cloned() }
 fn seen_sheet(name: &str, kiid_path: &str) { if !kiid_path.is_empty() { SEEN_SHEETS.get_or_init(Default::default).lock().unwrap().insert(name.to_string(), kiid_path.to_string()); } }
-/// A KIID path as the sheet map keys it: "/a/b/" (KiCad writes "/a/b").
-fn slashed(p: &str) -> String { let t = p.trim_matches('/'); if t.is_empty() { "/".into() } else { format!("/{t}/") } }
 /// The schematic parity checks' types (kicad-cli lists them apart).
 fn parity(t: &str) -> bool { matches!(t, "missing_footprint" | "extra_footprint" | "duplicate_footprints" | "net_conflict" | "footprint_symbol_mismatch" | "footprint_filters_mismatch" | "schematic_parity") }
 

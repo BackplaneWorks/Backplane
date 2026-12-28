@@ -1,0 +1,29 @@
+kicad-blood is licensed under the GNU General Public License, version 3 or, at your option, any
+later version (GPL-3.0-or-later), the licence KiCad is distributed under. The text is in LICENSE.
+
+It is not part of KiCad and not endorsed by the KiCad project. Parts of it follow KiCad's code or
+carry its data, and parts come from other projects:
+
+KiCad (Copyright The KiCad Developers, GPL-3.0-or-later as a whole)
+    Geometry, checks and file writers that work as KiCad's do. The interface table in
+    pkg/kicad_ipc/src/api_descriptor.blood holds the names and numbers of KiCad's published API.
+
+Newstroke font (GPL-2.0-or-later, with parts under the MIT licence and the SIL Open Font License 1.1)
+    Copyright (C) 2010 vladimir uryvaev, (c) 2018 Lingdong Huang, The KiCad Developers.
+    pkg/kicad_scene/src/newstroke*.blood and gpui-app/assets/newstroke.*. The notices are in
+    gpui-app/assets/newstroke-license.txt.
+
+Clipper2 (Copyright Angus Johnson, Boost Software License 1.0)
+    pkg/kicad_plot/src/clipper.blood and offset.blood, pkg/kicad_geom/src/clip.blood and
+    clip_offset.blood follow KiCad's copy of it.
+
+FreeType (The FreeType Project, FreeType License or GPL-2.0)
+    pkg/kicad_plot/src/font_*.blood fit letters to the pixel grid as FreeType does.
+
+Adobe Glyph List (Copyright 2002-2019 Adobe, BSD 3-Clause)
+    pkg/kicad_plot/src/font_names_data.blood. https://github.com/adobe-type-tools/agl-aglfn
+
+The desktop application's vendored crates in gpui-app/vendor keep their own licences: see the
+licence files and Cargo.toml in each folder, and ORIGIN for where they come from.
+
+Circuit boards and schematics made or edited with kicad-blood are not covered by this licence.

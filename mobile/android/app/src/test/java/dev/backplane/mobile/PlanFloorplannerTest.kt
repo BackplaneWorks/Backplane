@@ -153,4 +153,47 @@ class PlanFloorplannerTest {
         assertEquals("Paused", parsedPaused.guide?.badgeLabel)
         assertEquals("resume", PlanFloorplannerModel.resolveGuide(parsedPaused).primaryAction)
     }
+
+    @Test fun resolveMgmtProjectHandlesWindowsAbsoluteAndUncPaths() {
+        val winRoot = "C:\\work\\proj"
+        val bsBoard = PlanBoardRef(
+            value = "C:\\work\\proj\\boards\\main\\main.kicad_pcb",
+            pcb = "C:\\work\\proj\\boards\\main\\main.kicad_pcb",
+            sch = "C:\\work\\proj\\boards\\main\\main.kicad_sch",
+            project = "C:\\work\\proj\\boards\\main\\main.kicad_pro",
+        )
+        assertEquals(
+            "C:/work/proj/boards/main/main.kicad_pro",
+            PlanFloorplannerModel.resolveMgmtProject(
+                targetPath = "C:\\work\\proj\\boards\\main\\main.kicad_pcb",
+                selectedBoard = bsBoard,
+                boards = listOf(bsBoard),
+                root = winRoot,
+            ),
+        )
+        assertEquals(
+            "C:/work/proj/boards/main/main.kicad_pro",
+            PlanFloorplannerModel.resolveMgmtProject(
+                targetPath = "C:/work/proj/boards/main/main.kicad_pcb",
+                selectedBoard = bsBoard,
+                boards = listOf(bsBoard),
+                root = winRoot,
+            ),
+        )
+        val uncBoard = PlanBoardRef(
+            value = "\\\\server\\share\\proj\\b.kicad_pcb",
+            pcb = "\\\\server\\share\\proj\\b.kicad_pcb",
+            sch = "\\\\server\\share\\proj\\b.kicad_sch",
+            project = "\\\\server\\share\\proj\\b.kicad_pro",
+        )
+        assertEquals(
+            "//server/share/proj/b.kicad_pro",
+            PlanFloorplannerModel.resolveMgmtProject(
+                targetPath = "\\\\server\\share\\proj\\b.kicad_pcb",
+                selectedBoard = uncBoard,
+                boards = listOf(uncBoard),
+                root = "\\\\server\\share\\proj",
+            ),
+        )
+    }
 }

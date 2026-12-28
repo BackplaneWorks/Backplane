@@ -127,10 +127,9 @@ async fn refresh_account(hub: &Arc<Hub>, sh: &Shared) {
 
 /// The start of this month, as Boat's usage API takes it.
 pub fn month_start(now_s: u64) -> String {
-    let days = now_s / 86_400; let (y, m, _) = civil(days as i64);
+    let days = now_s / 86_400; let (y, m, _) = crate::google::cal::civil(days as i64);
     format!("{y:04}-{m:02}-01T00:00:00Z")
 }
-fn civil(z: i64) -> (i64, u32, u32) { let z = z + 719_468; let era = z.div_euclid(146_097); let doe = z - era * 146_097; let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365; let y = yoe + era * 400; let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); let mp = (5 * doy + 2) / 153; let d = (doy - (153 * mp + 2) / 5 + 1) as u32; let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32; (if m <= 2 { y + 1 } else { y }, m, d) }
 
 /// Every 5 minutes: the Boat's state and its hub (through the link, else its address), its cost this month and the plan hours left.
 /// Down for 15 minutes: one alert, and the row says so; up again clears it.

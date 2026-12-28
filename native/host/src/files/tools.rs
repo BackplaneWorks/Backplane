@@ -34,6 +34,7 @@ impl ToolSet for Tools {
         Box::pin(async move {
             let bad = |e: String| (false, json!({"error":e}));
             let Some(root) = root_of(&self.0, thread).await else { return bad("this thread has no project folder".into()) };
+            if let Err(s) = super::reach::ask(&root.to_string_lossy()).await { return bad(s.to_string()) }
             if crate::copy::on() && matches!(name, "files_mkdir" | "files_rename" | "files_delete" | "files_write") { return bad(crate::copy::HOME_ONLY.into()) }
             let g = |k: &str| a.get(k).and_then(Value::as_str).unwrap_or("").to_string();
             let (name, a2) = (name.to_string(), a.clone());

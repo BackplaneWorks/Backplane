@@ -1,11 +1,12 @@
 //! Screens the hub's screen model describes beyond generic nodes. Each one reads a plain JSON shape the
 //! hub already sends the phones and answers with a view action; no decision lives here.
+pub mod chat;
 pub mod thread_context;
 pub mod asks;
 pub mod review;
 pub mod popover;
 pub mod dropdown;
-pub mod sections; pub mod sidetabs; pub mod crewbar;
+pub mod sections; pub mod rows_in_view; pub mod sidetabs; pub mod crewbar;
 pub mod find;
 pub mod navhist;
 pub mod focus;
@@ -21,9 +22,15 @@ pub mod google;
 pub mod migrate;
 pub mod voice;
 pub mod voice_mic;
+pub mod voice_pause;
+pub mod voice_up;
 pub mod attach;
+pub mod attach_ends;
+pub mod waiting_files;
 mod image_tokens;
 pub mod desk;
+#[cfg(target_os = "linux")] pub(crate) mod waiters;
+#[cfg(target_os = "linux")] pub(crate) mod notify_bus;
 pub mod notify_diag;
 pub mod sound;
 pub mod devbar;
@@ -47,6 +54,7 @@ pub mod memory_conflicts;
 pub mod second_machine;
 pub mod cloud_cost_card;
 pub mod composer;
+mod rows;
 pub mod edit;
 pub mod histbar;
 pub mod filesui;
@@ -54,6 +62,7 @@ pub mod codeedit;
 pub mod syntax;
 pub mod history;
 pub mod images;
+pub mod picdisk;
 pub mod pair;
 pub mod improv_model;
 pub mod improvements;
@@ -69,6 +78,7 @@ pub mod pills;
 pub mod dial;
 pub mod pad;
 pub mod usage;
+pub mod usage_chart;
 pub mod padview;
 pub mod palette;
 pub mod panels;
@@ -81,6 +91,7 @@ pub mod queue;
 pub mod unsent;
 pub mod plotview;
 pub mod redline;
+pub mod folder_waits;
 pub mod follow;
 pub mod sheets;
 pub mod docking; pub mod themes;
@@ -187,6 +198,8 @@ pub struct Screens {
     pub drafts: drafts::Writer,
     /// messages sent while the window had no hub (unsent.rs): shown in the queue strip, sent in order once it is back
     pub unsent: unsent::Unsent,
+    /// posts to rooms, the same way, in a list and a file of their own
+    pub unsent_rooms: unsent::Unsent,
     /// The place a thread was left at, the row on top and the px scrolled into it, so a thread left scrolled up keeps it. One left at its end has none.
     pub offsets: HashMap<String, place::RowPlace>,
     /// A place not in the rows held yet, only the newest page being there after a relaunch: history is read until it comes.
@@ -265,6 +278,9 @@ pub struct Screens {
     pub rail_scroll: gpui::ScrollHandle,
     pub rail_last_lit: Option<String>,
     pub rail_pending: Option<String>,
+    /// The board page's own refusal while it stands on the thread's line ("": it is the next to come); viewer.rs `page_says`
+    pub page_refused: Option<String>,
+    pub folder_waits: folder_waits::Waits,
     pub rail_at: Option<std::time::Instant>,
     /// Last `GPUI_METRIC {"event":"rail",...}` payload emitted under `BACKPLANE_GPUI_RECTS=1` (change-only).
     pub rail_metric: Option<serde_json::Value>,
@@ -321,7 +337,7 @@ pub struct Screens {
     pub settings_was_open: bool,
     pub settings_ui: settings::SettingsUi,
     pub parsed: timeline::ParseCache,
-    /// Isolated view for the `@working:` breathing animation so its 83 ms pulse never rebuilds the timeline's visible rows.
+    /// The `@working:` row's breathing square, a view of its own (screens/timeline.rs `WorkingPulse`).
     pub working_pulse: Option<Entity<timeline::WorkingPulse>>,
     /// Rows that came in after the thread was shown, by id: when each was first drawn (for the arrival fade); `shown_at` is when the thread was shown.
     pub born: HashMap<String, std::time::Instant>,
@@ -341,6 +357,11 @@ pub struct Screens {
     /// a project's page: its list, the project it is for, and the README block each anchor is in
     pub home_list: gpui::ListState, pub home_list_key: String, pub home_anchors: std::collections::HashMap<String, usize>,
     /// a swarm room's virtualized post list, room id, and post signatures for minimal splice
+    pub thread_feed: chat::Feed,
+    pub room_feed: chat::Feed,
+    pub swarm_feed: chat::Feed,
+    /// a plain room's posts, or a linked machine's bot's (bots.rs `sync_list`)
+    pub room_list: gpui::ListState, pub room_list_key: String, pub room_post_sigs: Vec<swarm::PostSig>,
     pub swarm_list: gpui::ListState, pub swarm_list_key: String, pub swarm_post_sigs: Vec<swarm::PostSig>,
     /// A popup row was pressed: the hub's reply carries the new draft; take it once.
     pub await_draft: Option<(String, std::time::Instant)>,
@@ -567,12 +588,22 @@ impl Screens {
     pub fn pv(&mut self, slot: usize) -> &mut plotview::PlotView { &mut self.plots[slot] }
     pub fn new<T: 'static>(_cx: &mut Context<T>, target: Option<attach::Target>, drafts_path: std::path::PathBuf, saved: HashMap<String, String>) -> Self {
         let imp = improvements::Imp::new(&drafts_path, target.clone());
-        let unsent = unsent::Unsent::open(drafts_path.with_file_name("gpui-unsent.json"));
-        Self { folded_orders: Default::default(), order_notes: Default::default(), nav: Default::default(), tile_menu: Default::default(), parts: Default::default(), side_force: false, side_shown: true, pending_notify_sub: None, pending_notify_ask: None, runs_at: Default::default(), hubbar: Default::default(), elsewhere: None, media_copy: Default::default(), offers: Default::default(), star: None, tm_notice: None, tm_shown: String::new(), gp_notice: None, term: term::Term::new(_cx.focus_handle()), pad: None, voice: Default::default(), streamer: Default::default(), setup: Default::default(), setup_focus: _cx.focus_handle(), keysheet: false, halt_open: Default::default(), kcomment: None, acct: Default::default(), ctx_open: false, usage_models_expanded: false, usage_spark_sel: None, usage_scroll: Default::default(), thread_context: Default::default(), ctx_chip: Default::default(), box_at: Default::default(), pick_slot: None, last_state: String::new(), kicad_shown: (false, String::new()), ask_inputs: HashMap::new(), attacher: attach::Attacher::new(target), drafts: drafts::Writer::start(drafts_path, saved), unsent, offsets: HashMap::new(), seeking: None, restore_ask: String::new(), delete_ask: String::new(), delete_sent: None, paging: None, paging_cursor: None, paging_error: None, paging_slow_armed: false, reg: Default::default(), projects: Default::default(), files: Default::default(), downloads: Default::default(), solids: Default::default(), solid_slot: None, solid_order: Default::default(), tile_pages: Default::default(), retired_solids: Vec::new(), browser: None, browser_kept: Default::default(), browser_tabs: HashMap::new(), browser_teach: HashMap::new(), browser_drive: HashMap::new(), kicad: None, kicad_loan: None, kicad_update: kicad_update::Update::from_env(), kicad_infos: HashMap::new(), kicad_closed: Default::default(), kicad_adrift_tried: Default::default(), host_sends: Default::default(), mgmt: Default::default(), detach: Default::default(), kicad_window: None, kicad_full: false, kicad_screen: false, shell: Default::default(), solidcraft: None, solidcraft_infos: HashMap::new(), solidcraft_window: None, solidcraft_full: false, solidcraft_create_next: false, kicad_comments_seen: Default::default(), xprobe: Default::default(), rail_scroll: Default::default(), rail_last_lit: None, rail_pending: None, rail_at: None, rail_metric: None, focus_field: None, rename_was: None, bots_open: String::new(), plot_click: None, plot: Default::default(), dock: Default::default(), plots: Default::default(), picker_open: false, pick: Default::default(), panels: Default::default(), head: Default::default(), palette: Default::default(), find: Default::default(), focus: Default::default(), lightbox: None, draft_skills: Default::default(), popup_off: None, popup_shut: false, popup_fast: None, popup_seq: 0, fields: HashMap::new(), settings_focus: _cx.focus_handle(), focus_settings: false, settings_was_open: false, settings_ui: Default::default(), parsed: Default::default(), working_pulse: None, born: HashMap::new(), pages_read: Default::default(), shown_at: std::time::Instant::now(), images: Default::default(), ctx_img: None, ctx_save: None, ctx_field: None, img_poll: false, home_scroll: Default::default(), home_list: gpui::ListState::new(0, gpui::ListAlignment::Top, gpui::px(1200.)), home_list_key: String::new(), home_anchors: Default::default(), swarm_list: gpui::ListState::new(0, gpui::ListAlignment::Bottom, gpui::px(timeline::RUNWAY)), swarm_list_key: String::new(), swarm_post_sigs: Vec::new(), await_draft: None, pending_draft: None, draft_timer: false, last_caret: 0, proposal_modal: Default::default(), proposal_focus: _cx.focus_handle(), proposal_was_open: false, studio: Default::default(), imp, devbar: None, devbar_confirm: None, ctx: None, scroll_logged: None, popup_ix: 0, popup_key: String::new(), popup_scroll: Default::default(),  held: Default::default(), hold_threads: vec![], hold_projects: vec![], root_focus: _cx.focus_handle(), side_focus: _cx.focus_handle(), side_hover: None, pane_scrolls: HashMap::new(), pane_over: None, pane_gen: 0, crew_open: false, crew_bounces: HashMap::new(), top_bounces: HashMap::new(), edit_after: None, rail_labels: Default::default(), hidden_asks: Default::default(), plan_expanded: Default::default(), plan_revising: None }
+        let unsent = unsent::Unsent::open(unsent::beside(&drafts_path, unsent::FILES[0]));
+        let unsent_rooms = unsent::Unsent::open_rooms(unsent::beside(&drafts_path, unsent::FILES[1]));
+        Self { page_refused: None, folder_waits: Default::default(), folded_orders: Default::default(), order_notes: Default::default(), nav: Default::default(), tile_menu: Default::default(), parts: Default::default(), side_force: false, side_shown: true, pending_notify_sub: None, pending_notify_ask: None, runs_at: Default::default(), hubbar: Default::default(), elsewhere: None, media_copy: Default::default(), offers: Default::default(), star: None, tm_notice: None, tm_shown: String::new(), gp_notice: None, term: term::Term::new(_cx.focus_handle()), pad: None, voice: Default::default(), streamer: Default::default(), setup: Default::default(), setup_focus: _cx.focus_handle(), keysheet: false, halt_open: Default::default(), kcomment: None, acct: Default::default(), ctx_open: false, usage_models_expanded: false, usage_spark_sel: None, usage_scroll: Default::default(), thread_context: Default::default(), ctx_chip: Default::default(), box_at: Default::default(), pick_slot: None, last_state: String::new(), kicad_shown: (false, String::new()), ask_inputs: HashMap::new(), attacher: attach::Attacher::new(target), drafts: drafts::Writer::start(drafts_path, saved), unsent, unsent_rooms, offsets: HashMap::new(), seeking: None, restore_ask: String::new(), delete_ask: String::new(), delete_sent: None, paging: None, paging_cursor: None, paging_error: None, paging_slow_armed: false, reg: Default::default(), projects: Default::default(), files: Default::default(), downloads: Default::default(), solids: Default::default(), solid_slot: None, solid_order: Default::default(), tile_pages: Default::default(), retired_solids: Vec::new(), browser: None, browser_kept: Default::default(), browser_tabs: HashMap::new(), browser_teach: HashMap::new(), browser_drive: HashMap::new(), kicad: None, kicad_loan: None, kicad_update: kicad_update::Update::from_env(), kicad_infos: HashMap::new(), kicad_closed: Default::default(), kicad_adrift_tried: Default::default(), host_sends: Default::default(), mgmt: Default::default(), detach: Default::default(), kicad_window: None, kicad_full: false, kicad_screen: false, shell: Default::default(), solidcraft: None, solidcraft_infos: HashMap::new(), solidcraft_window: None, solidcraft_full: false, solidcraft_create_next: false, kicad_comments_seen: Default::default(), xprobe: Default::default(), rail_scroll: Default::default(), rail_last_lit: None, rail_pending: None, rail_at: None, rail_metric: None, focus_field: None, rename_was: None, bots_open: String::new(), plot_click: None, plot: Default::default(), dock: Default::default(), plots: Default::default(), picker_open: false, pick: Default::default(), panels: Default::default(), head: Default::default(), palette: Default::default(), find: Default::default(), focus: Default::default(), lightbox: None, draft_skills: Default::default(), popup_off: None, popup_shut: false, popup_fast: None, popup_seq: 0, fields: HashMap::new(), settings_focus: _cx.focus_handle(), focus_settings: false, settings_was_open: false, settings_ui: Default::default(), parsed: Default::default(), working_pulse: None, born: HashMap::new(), pages_read: Default::default(), shown_at: std::time::Instant::now(), images: Default::default(), ctx_img: None, ctx_save: None, ctx_field: None, img_poll: false, home_scroll: Default::default(), home_list: gpui::ListState::new(0, gpui::ListAlignment::Top, gpui::px(1200.)), home_list_key: String::new(), home_anchors: Default::default(), thread_feed: Default::default(), room_feed: Default::default(), swarm_feed: Default::default(), room_list: gpui::ListState::new(0, gpui::ListAlignment::Bottom, gpui::px(timeline::RUNWAY)).short_at_top(), room_list_key: String::new(), room_post_sigs: Vec::new(), swarm_list: gpui::ListState::new(0, gpui::ListAlignment::Bottom, gpui::px(timeline::RUNWAY)), swarm_list_key: String::new(), swarm_post_sigs: Vec::new(), await_draft: None, pending_draft: None, draft_timer: false, last_caret: 0, proposal_modal: Default::default(), proposal_focus: _cx.focus_handle(), proposal_was_open: false, studio: Default::default(), imp, devbar: None, devbar_confirm: None, ctx: None, scroll_logged: None, popup_ix: 0, popup_key: String::new(), popup_scroll: Default::default(),  held: Default::default(), hold_threads: vec![], hold_projects: vec![], root_focus: _cx.focus_handle(), side_focus: _cx.focus_handle(), side_hover: None, pane_scrolls: HashMap::new(), pane_over: None, pane_gen: 0, crew_open: false, crew_bounces: HashMap::new(), top_bounces: HashMap::new(), edit_after: None, rail_labels: Default::default(), hidden_asks: Default::default(), plan_expanded: Default::default(), plan_revising: None }
     }
 }
 
 #[cfg(all(test, target_os = "linux"))]
-mod text_bounds;
+pub(crate) mod text_bounds;
 #[cfg(all(test, target_os = "linux"))]
-mod size_matrix;
+pub(crate) mod size_matrix;
+#[cfg(all(test, target_os = "linux"))]
+mod key_box;
+pub mod shown;
+#[cfg(all(test, target_os = "linux"))]
+mod push_line;
+#[cfg(all(test, target_os = "linux"))]
+mod present_repeat;
+#[cfg(all(test, target_os = "linux"))]
+mod gif_frames;

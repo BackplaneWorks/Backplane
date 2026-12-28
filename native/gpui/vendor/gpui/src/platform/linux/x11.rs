@@ -3,6 +3,7 @@ mod clipboard;
 mod display;
 mod event;
 pub(crate) mod scale;
+pub(crate) mod visibility;
 mod window;
 mod xim_handler;
 

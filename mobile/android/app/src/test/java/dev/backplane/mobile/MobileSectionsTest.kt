@@ -118,4 +118,33 @@ class MobileSectionsTest {
         assertEquals(listOf("stale"), quietInbox(p.inbox).map { it.id })
         assertEquals("Settle 4", p.inbox[0].headAction?.label)
     }
+
+    @Test fun moveToFolderListsTheFoldersAndNewFolderAsksItsName() {
+        val menu = DMenuItem.thread(DMenuItem.list(JSONArray("""[{"id":"pin","label":"Pin","action":"row-pin","value":"h|t1"},
+            {"id":"file","label":"Move to folder…","sub":[{"id":"folder","label":"Bring-up","action":"thread-file","value":"h|t1\u001ff1"},{"id":"new-folder","label":"New folder…","action":"folder-new-start","value":"k1\u001ft1"}]},
+            {"id":"unfile","label":"Remove from folder","action":"thread-file","value":"h|t1\u001f"}]""")))
+        assertEquals(listOf("pin", "file", "unfile"), menu.map { it.id })
+        assertTrue(DMenuItem.isMove(menu[1]))
+        assertEquals("h|t1\u001ff1", menu[1].sub[0].value)
+        assertTrue(DMenuItem.isUnfile(menu[2]) && menu[2].value == "h|t1\u001f")
+        assertFalse(DMenuItem.isUnfile(menu[0]) || DMenuItem.isMove(menu[0]))
+        val new = menu[1].sub[1]
+        assertEquals(DMenuItem.NEW_FOLDER, new.id)
+        assertEquals("k1\u001fRev B\u001ft1", DMenuItem.folderNamed(new.value, "  Rev B "))
+        assertEquals("a project's New folder… has no thread, and a name cannot add one", "k1\u001fRevB", DMenuItem.folderNamed("k1", "Rev\u001fB"))
+        assertEquals(null, DMenuItem.folderNamed(new.value, "  "))
+        assertTrue("no folder list: no item", DMenuItem.thread(DMenuItem.list(JSONArray("""[{"id":"file","label":"Move to folder…"}]"""))).isEmpty())
+    }
+
+    @Test fun aFiledThreadIsUnderItsFolder() {
+        val p = DSecRow.of(JSONObject("""{"id":"p1","key":"k1","title":"amp","threads":[{"id":"t2","title":"Loose"}],
+            "folders":[{"id":"f1","title":"Bring-up","count":1,"open":true,"threads":[{"id":"t1","title":"Filed"},{"id":"t3","title":"Settled","faded":true}]},{"id":"f2","title":"Later","count":2,"open":false,"threads":[]}]}"""))
+        assertEquals(listOf("t2"), p.threads.map { it.id })
+        assertEquals(listOf("Bring-up", "Later"), p.folders.map { it.title })
+        assertEquals(listOf("t1" to false, "t3" to true), p.folders[0].threads.map { it.id to it.faded })
+        assertEquals(p.folders, p.shownFolders)
+        assertTrue("a folded project shows no folder", p.copy(folded = true).shownFolders.isEmpty())
+        assertTrue(p.folders[0].open && !p.folders[1].open && p.folders[1].count == 2)
+        assertTrue("an older hub sends none", DSecRow.of(JSONObject("""{"id":"p1"}""")).folders.isEmpty())
+    }
 }

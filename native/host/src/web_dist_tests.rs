@@ -76,12 +76,12 @@ fn web_dist_is_fresh_and_meets_csp_and_size_budget() {
         );
     }
 
-    // 1b. Shared CSS base tokens (first 90 lines of assets/web/style.css) must match.
+    // 1b. Shared CSS base tokens (assets/web/style.css before its first button state: web/build.ts extractBaseTokens) must match.
     let style_raw = fs::read_to_string(root.join("assets/web/style.css"))
         .expect("missing assets/web/style.css");
     let tokens_block: String = style_raw
         .lines()
-        .take(90)
+        .take_while(|l| !l.starts_with("button:hover"))
         .collect::<Vec<_>>()
         .join("\n");
     let want_tokens = manifest["styleTokensSha256"]
@@ -197,23 +197,33 @@ fn web_dist_is_fresh_and_meets_csp_and_size_budget() {
         "unexpected unrecorded files in web/dist: {actual_outputs:?}"
     );
 
-    // 4. Size budget: JS + CSS <= 500 KB gzipped. It was 300 KB (P1); Plan Mode and Enterprise brought the
-    //    bundle to 36 bytes under that even after the strips, so any further web change failed here.
-    //    The Files editor (assets/editor.js: CodeMirror 6 and its merge view, imported only when a file is opened)
+    // 4. Size budget: JS + CSS <= 450 KB gzipped: what a page loads at its start is about 431 KB since the viewer pane is a chunk of its
+    //    own, and the limit stays near it, so that the next large part becomes a chunk too instead of filling the room.
+    //    The Files editor (assets/editor.js: CodeMirror 6 and its merge view, imported only when a file is opened),
+    //    the usage charts (assets/usage-chart.js, imported only when Settings, Accounts is opened),
+    //    the viewer pane (assets/viewer-pane.js, imported only when a pane is opened beside the thread)
     //    and the standalone Browser WASM app (assets/wasm.js + assets/wasm.css, loaded only by wasm.html) are not
-    //    part of what a normal hub page loads; each has a budget of its own, so neither grows unnoticed.
+    //    part of what a normal hub page loads; each has a budget of its own, so none grows unnoticed.
     let gz = manifest["totalAssetGzipBytes"]
         .as_u64()
         .expect("totalAssetGzipBytes must be a number");
     let editor = manifest["outputs"]["assets/editor.js"]["gzipBytes"].as_u64().unwrap_or(0);
+    let kicad_editor = manifest["outputs"]["assets/kicad-editor.js"]["gzipBytes"].as_u64().unwrap_or(0);
+    let solid3d = manifest["outputs"]["assets/solid3d.js"]["gzipBytes"].as_u64().unwrap_or(0);
     let wasm = manifest["outputs"]["assets/wasm.js"]["gzipBytes"].as_u64().unwrap_or(0)
         + manifest["outputs"]["assets/wasm.css"]["gzipBytes"].as_u64().unwrap_or(0);
+    let charts = manifest["outputs"]["assets/usage-chart.js"]["gzipBytes"].as_u64().unwrap_or(0);
+    let viewer = manifest["outputs"]["assets/viewer-pane.js"]["gzipBytes"].as_u64().expect("the lazy viewer pane chunk");
     assert!(
-        gz - editor - wasm <= 500 * 1024,
-        "web bundle exceeds the 500 KB gz budget: {} bytes (editor {editor}, wasm {wasm})",
-        gz - editor - wasm
+        gz - editor - kicad_editor - solid3d - wasm - charts - viewer <= 450 * 1024,
+        "web bundle exceeds the 450 KB gz budget: {} bytes (editor {editor}, kicad-editor {kicad_editor}, solid3d {solid3d}, wasm {wasm}, charts {charts}, viewer {viewer})",
+        gz - editor - kicad_editor - solid3d - wasm - charts - viewer
     );
+    assert!(viewer <= 84 * 1024, "the lazy viewer pane chunk exceeds its 84 KB gz budget: {viewer} bytes");
+    assert!(charts <= 8 * 1024, "the lazy usage charts chunk exceeds its 8 KB gz budget: {charts} bytes");
     assert!(editor <= 320 * 1024, "the lazy Files editor chunk exceeds its 320 KB gz budget: {editor} bytes");
+    assert!(kicad_editor <= 64 * 1024, "the lazy KiCad editor chunk exceeds its 64 KB gz budget: {kicad_editor} bytes");
+    assert!(solid3d <= 32 * 1024, "the lazy Solid3D chunk exceeds its 32 KB gz budget: {solid3d} bytes");
     assert!(wasm <= 64 * 1024, "the standalone Browser WASM bundle exceeds its 64 KB gz budget: {wasm} bytes");
 
     // 5. S8 CSP guard: HTML shells must contain no inline scripts or inline style attributes.

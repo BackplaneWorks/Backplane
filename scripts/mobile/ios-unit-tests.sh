@@ -81,14 +81,21 @@ run enterprise EnterpriseLogicTests.swift "$ROOT/test/mobile/enterprise_cases.js
 run thread-groups ThreadGroupsTests.swift "" ThreadGroups.swift
 run badge-symbols BadgeSymbolsTests.swift "$ROOT/native/host/src/present/badge.rs" BadgeSymbols.swift
 run voice-edit VoiceEditTests.swift "$ROOT/test/fixtures/voice-edits.json" VoiceEdit.swift
+run voice-upload VoiceUploadTests.swift "" VoiceUpload.swift
+run picture-uploads PictureUploadsTests.swift "" PictureUploads.swift
+run sent-photos SentPhotosTests.swift "" SentPhotos.swift
 run plot-parts PlotPartsTests.swift "" Plot.swift PlotParts.swift
+run plan-floorplanner-paths PlanFloorplannerPathTests.swift "" PlanFloorplannerModel.swift
 run term-stream TermStreamTests.swift "" TermStream.swift
 run vt VtTests.swift "" Vt.swift
 run copyable CopyableTests.swift "" Copyable.swift TermPrefill.swift Vt.swift
 S=$ROOT/mobile/ios/Shared; run tr TrTests.swift "" Tr.swift TrCatalog.swift; S=$ROOT/mobile/ios/Backplane
+S=$ROOT/mobile/ios/Shared; run web-cache WebCacheTests.swift "" WebCache.swift; S=$ROOT/mobile/ios/Backplane
 run browser-input BrowserInputTests.swift "$ROOT/test/mobile/browser_input_cases.json" BrowserInput.swift
 run google-loop GoogleLoopTests.swift "" GoogleLoopLogic.swift
 run swarm-model SwarmModelTests.swift "" SwarmModel.swift Copyable.swift
+run working-square WorkingSquareTests.swift "$ROOT/native/gpui/src" WorkingSquare.swift
+run usage-chart UsageChartTests.swift "" UsageChartModel.swift
 run section-menu SectionMenuTests.swift "" SectionMenu.swift
 run mcp-page McpPageTests.swift "" McpPage.swift
 run skill-pills SkillPillsTests.swift "$ROOT/test/fixtures/skill_pills.json" SkillPills.swift
@@ -98,9 +105,14 @@ run file-fetch FileFetchTests.swift "" FileFetch.swift DataLinkGrammar.swift
 run render-board RenderBoardTests.swift "" RenderBoard.swift
 run diff-model DiffModelTests.swift "" DiffModel.swift
 run review-model ReviewModelTests.swift "" ReviewModel.swift
+run picture-tries PictureTriesTests.swift "" PictureTries.swift
 run solidcraft-web-policy SolidCraftWebPolicyTests.swift "" SolidCraftWebPolicy.swift
 run thread-scroll-logic ThreadScrollLogicTests.swift "" ThreadScrollLogic.swift
 run connect-lifecycle ConnectLifecycleTests.swift "" ConnectLifecycle.swift
+run settings-model SettingsModelTests.swift "" SettingsModel.swift
+run live-paras LiveParasTests.swift "" LiveParas.swift
+run spoken-answer SpokenAnswerTests.swift "" SpokenAnswer.swift ../Shared/Glance.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift
+run spoken-turn SpokenTurnTests.swift "" SpokenTurn.swift SpokenAnswer.swift ../Shared/Glance.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift
 run snapshot-store SnapshotStoreTests.swift "" SnapshotStore.swift DataModels.swift HomeModel.swift WireJSON.swift FileFetch.swift ThreadGroups.swift TermModels.swift Outbox.swift Copyable.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift
 
 wait

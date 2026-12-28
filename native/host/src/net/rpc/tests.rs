@@ -412,3 +412,327 @@ async fn two_hub_bot_tools_consent_grandfathering_and_structured_refusal_code() 
     assert_eq!(rows[0]["delivery"]["reason_code"], "delivery.failed.not_allowed");
 }
 
+/// A terminal that keeps what was typed. Every other request takes it 40 ms; it refuses one that has the byte `!` in it, and one with `~` it answers late.
+struct Shell(Mutex<Vec<Vec<u8>>>, std::sync::atomic::AtomicU64);
+impl RpcHandler for Shell {
+    fn methods(&self) -> &'static [&'static str] { &["term.input"] }
+    fn call<'a>(&'a self, _h: &'a Arc<Hub>, _w: &'a Caller, id: &'a Value, _m: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
+        Box::pin(async move {
+            let b: Vec<u8> = p["b"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as u8).collect();
+            if self.1.fetch_add(1, Relaxed) % 2 == 0 { tokio::time::sleep(std::time::Duration::from_millis(40)).await }
+            let late = b.contains(&b'~');
+            if b.contains(&b'!') { return vec![json!({"t":"reply","id":id,"ok":false,"error":"gone"})] }
+            self.0.lock().unwrap().push(b);
+            if late { tokio::time::sleep(std::time::Duration::from_millis(600)).await }
+            vec![json!({"t":"reply","id":id,"ok":true})]
+        })
+    }
+}
+/// What the asker knows of the owner: numbers or not, and the road. `cut`: the socket is cut that long after the last key.
+#[derive(Clone, Copy)]
+struct How { socket: bool, numbered: bool, cut: Option<u64> }
+/// Types each of `keys` as a request of its own, without waiting, and gives what the terminal got and the replies by request.
+async fn type_all(tag: &str, keys: &[Vec<u8>], how: How) -> (Vec<Vec<u8>>, Vec<Value>) {
+    use super::super::{peerver, peerws};
+    let (a, fa) = side(&format!("{tag}a"), true, false).await; let (b, fb) = side(&format!("{tag}b"), false, false).await;
+    let shell = Arc::new(Shell(Default::default(), Default::default())); a.hub.register_rpc(shell.clone());
+    let l = link(&a, &b, true).await;
+    if how.socket {
+        peerws::start(&a.hub, fa.clone()); peerws::start(&b.hub, fb.clone());
+        let li = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let u = format!("http://{}", li.local_addr().unwrap());
+        let h = a.hub.clone(); tokio::spawn(async move { while let Ok((s, _)) = li.accept().await { let h = h.clone(); tokio::spawn(async move { let _ = crate::wire::serve(h, s).await; }); } });
+        let (h, to) = (b.hub.clone(), l.clone()); tokio::spawn(async move { let _ = peerws::connect_outbound(h, fb, to, u).await; });
+        for _ in 0..400 { if peerver::has_feature(&b.home, &l, peerver::TYPED) { break } tokio::time::sleep(std::time::Duration::from_millis(25)).await }
+        assert!(peerws::connected(&b.home, &l) && peerver::has_feature(&b.home, &l, peerver::TYPED), "the owner says it on the socket");
+    }
+    peerver::record(&b.home, &l, "1.0.0", "x", peerver::PEER_FEATURES.iter().filter(|f| how.numbered || !matches!(**f, peerver::TYPED | peerver::ONCE)).map(|f| f.to_string()).collect());
+    let client = b.hub.fresh_client(); let mut ob = b.hub.attach(client);
+    let mut c = Conn { local_view_socket: false, sent: vec![], client, gen: "t".into(), view_id: String::new(), target: Value::Null, cbor: false, lastrev: 0 };
+    let mut got = vec![Value::Null; keys.len()]; let mut left = keys.len();
+    for (i, k) in keys.iter().enumerate() {
+        for v in b.hub.request(&mut c, &json!({"id": i, "m": "term.input", "p": {"thread": format!("{l}~t"), "b": k}})).await { got[i] = v; left -= 1 }
+    }
+    if let Some(ms) = how.cut { tokio::time::sleep(std::time::Duration::from_millis(ms)).await; peerws::disconnect(&b.home, &l); }
+    while left > 0 {
+        let Ok(Some(o)) = tokio::time::timeout(std::time::Duration::from_secs(40), ob.recv()).await else { panic!("{left} without a reply") };
+        if let crate::hub::Out::Value(v) = o { if v["t"] == "reply" { let i = v["id"].as_u64().unwrap() as usize; assert!(got[i].is_null(), "one reply each"); got[i] = v; left -= 1 } }
+    }
+    let seen = shell.0.lock().unwrap().clone(); (seen, got)
+}
+fn text(keys: &[&str]) -> Vec<Vec<u8>> { keys.iter().map(|s| s.as_bytes().to_vec()).collect() }
+/// On main 8 requests of a window could wait; the ninth key typed meanwhile was refused and lost.
+#[tokio::test] async fn far_text_typed_faster_than_the_road_arrives_whole_and_in_order() {
+    let mut keys: Vec<Vec<u8>> = (0..200).map(|i| format!("{i};").into_bytes()).collect();
+    keys.extend((0..100u32 << 10).map(|i| (i % 251) as u8 | 0x40).collect::<Vec<u8>>().chunks(64 << 10).map(<[u8]>::to_vec)); // a paste as the window sends it
+    keys.extend((0..20).map(|i| format!("after {i};").into_bytes()));
+    keys.push(vec![3]);
+    for (tag, socket, numbered) in [("ra9", false, false), ("rs9", true, false), ("rt9", false, true), ("ru9", true, true)] {
+        let (seen, got) = type_all(tag, &keys, How { socket, numbered, cut: None }).await;
+        assert!(got.iter().all(|r| r["ok"] == true), "{tag} {:?}", got.iter().find(|r| r["ok"] != true));
+        // (an owner without numbers runs the requests of a socket side by side, as before: there only the bytes are held to)
+        let (mut a, mut b) = (seen.concat(), keys.concat());
+        if socket && !numbered { a.sort(); b.sort() }
+        assert!(a == b, "{tag}: every byte once and in order, Ctrl-C last");
+        assert!(seen.len() <= 40, "{tag}: {} requests for {} keys", seen.len(), keys.len());
+    }
+}
+#[tokio::test] async fn far_text_behind_a_request_that_failed_is_refused_not_sent_with_a_hole() {
+    for (tag, socket, numbered) in [("rb9", false, false), ("rd9", true, true)] {
+        let (seen, got) = type_all(tag, &text(&["r", "!", "m", " ", "x", "\n"]), How { socket, numbered, cut: None }).await;
+        assert_eq!(got[0]["ok"], true);
+        assert!(got[1..].iter().all(|r| r["ok"] == false && r["error"] == "gone"), "{got:?}");
+        assert_eq!(seen.concat(), b"r", "{tag}: nothing of what came after");
+    }
+}
+/// The socket closed before the answer came: the same request went again over HTTP, and the text was typed twice.
+#[tokio::test] async fn far_text_whose_answer_was_lost_with_the_socket_is_typed_once() {
+    let keys = text(&["l", "s~", " ", "-", "a", "\n"]);
+    let (seen, got) = type_all("rc9", &keys, How { socket: true, numbered: true, cut: Some(200) }).await;
+    assert!(got.iter().all(|r| r["ok"] == true), "{got:?}");
+    assert_eq!(seen.concat(), keys.concat(), "all of it, once");
+}
+#[tokio::test] async fn an_owner_without_numbers_is_sent_nothing_twice_and_the_person_is_told() {
+    let (seen, got) = type_all("re9", &text(&["l", "s~"]), How { socket: true, numbered: false, cut: Some(200) }).await;
+    tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+    assert_eq!(seen.concat().iter().filter(|b| **b == b'~').count(), 1);
+    assert!(got[1]["error"].as_str().is_some_and(|e| e.contains("may not have arrived")), "{got:?}");
+}
+#[tokio::test] async fn numbered_text_is_done_once_and_in_order_whatever_comes_first() {
+    use super::super::fartype::once;
+    let done = Arc::new(Mutex::new(vec![]));
+    let act = |n: u64, ok: bool| { let d = done.clone(); async move { d.lock().unwrap().push(n); json!({"t":"reply","ok":ok,"error":"gone"}) } };
+    let r = tokio::join!(once("l", "r", 2, act(2, true)), once("l", "r", 0, act(0, true)), once("l", "r", 1, act(1, true)), once("l", "r", 1, act(1, true)));
+    assert!([&r.0, &r.1, &r.2, &r.3].iter().all(|r| r["ok"] == true), "{r:?}");
+    assert_eq!(*done.lock().unwrap(), [0, 1, 2]);
+    let r = tokio::join!(once("l", "r", 4, act(4, true)), once("l", "r", 3, act(3, false)));
+    assert_eq!((&r.0["error"], &r.1["error"]), (&json!("gone"), &json!("gone")), "what is behind a failure is not done");
+    assert_eq!(*done.lock().unwrap(), [0, 1, 2, 3]);
+}
+#[tokio::test(start_paused = true)] async fn text_whose_predecessor_never_comes_is_asked_for_again() {
+    use super::super::fartype::once;
+    assert_eq!(once("l", "s", 1, async { panic!("not its turn") }).await["want"], 0);
+}
+
+/// Takes its time, and counts.
+struct Slow(std::sync::atomic::AtomicUsize);
+impl RpcHandler for Slow {
+    fn methods(&self) -> &'static [&'static str] { &["thread.fork"] }
+    fn call<'a>(&'a self, _h: &'a Arc<Hub>, _w: &'a Caller, id: &'a Value, _m: &'a str, _p: &'a Value) -> Fut<'a, Vec<Value>> {
+        Box::pin(async move { let n = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1; tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            vec![json!({"t":"reply","id":id,"ok":true,"thread":format!("t-new-{n}")})] })
+    }
+}
+/// The owner is slow, and the asking hub sends the same bytes again before the answer (over the other road): one thread, and both get its answer.
+#[tokio::test] async fn far_a_change_sent_twice_while_the_owner_is_slow_runs_once() {
+    let (a, _fa) = side("once-a", true, false).await; let (b, _fb) = side("once-b", false, false).await; let l = link(&a, &b, true).await;
+    let slow = Arc::new(Slow(Default::default())); a.hub.register_rpc(slow.clone());
+    let body: Value = serde_json::from_str(&nonced(r#"{"id":0,"m":"thread.fork","p":{"thread":"t"}}"#)).unwrap();
+    // (a second apart: the same bytes signed in the same second are a replay)
+    let again = async { tokio::time::sleep(std::time::Duration::from_millis(1100)).await; signed(&b, &a, &l, body.clone()).await };
+    let (x, y) = tokio::join!(signed(&b, &a, &l, body.clone()), again);
+    assert_eq!((x.code, y.code), (200, 200), "{} {}", x.body, y.body);
+    assert_eq!(slow.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(x.body.contains("t-new-1") && x.body == y.body, "{} {}", x.body, y.body);
+}
+/// The second try of a new thread there is the same request, by its number: the owner may have made it and only the answer was lost.
+#[tokio::test] async fn far_a_new_thread_asked_again_keeps_its_number() {
+    let (a, _fa) = side("num-a", true, false).await; let (b, _fb) = side("num-b", false, false).await; let l = link(&a, &b, true).await;
+    // the owner's address becomes one that takes a request and hangs up without an answer
+    let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let at = format!("http://127.0.0.1:{}", door.local_addr().unwrap().port());
+    let bodies: Arc<Mutex<Vec<Value>>> = Default::default(); let got = bodies.clone();
+    tokio::spawn(async move { loop {
+        use tokio::io::AsyncReadExt;
+        let Ok((mut s, _)) = door.accept().await else { return }; let mut buf = vec![]; let mut chunk = [0u8; 4096];
+        let v = loop {
+            if let Some(v) = buf.windows(4).position(|w| w == b"\r\n\r\n").and_then(|i| serde_json::from_slice::<Value>(&buf[i + 4..]).ok()) { break v }
+            match s.read(&mut chunk).await { Ok(n) if n > 0 => buf.extend_from_slice(&chunk[..n]), _ => break Value::Null }
+        };
+        if v["m"] == "thread.create" { got.lock().unwrap().push(v) }
+    } });
+    let name = b.p.table.with(|p| p.peer(&l).unwrap().name.clone());
+    b.p.routes.machines(json!({"self":{"name":"b","url":url(&b),"domain":""},"peers":[{"name":name,"url":at,"version":"1","named":true}]}), vec![]);
+    b.hub.commit(&json!({"$":"PeerSet","id":l,"name":name,"url":at,"revoked":false,"at":9})).await.unwrap(); settle().await;
+    let r = ask(&b, 7, "thread.create", json!({"project": format!("{l}~p"), "title": "New thread"})).await;
+    assert_eq!(r["error"], "that machine is away");
+    // the same for an agent's tool, in exactly these words: by them its message or launch is held and goes later (agents/far.rs)
+    assert_eq!(b.hub.far_call(&l, "t9", "thread_launch", &json!({"prompt": "x"})).await.unwrap_err(), "that machine is away");
+    let g = bodies.lock().unwrap(); assert_eq!(g.len(), 2, "{g:?}");
+    assert!(g[0]["n"].as_str().is_some_and(|n| !n.is_empty())); assert_eq!(g[0], g[1]);
+}
+/// The asker `b` with a socket to the owner through a line that can go silent (`dead`): what is written into it stays there, also that one end hung up,
+/// and comes when the line is good again. The owner's address for plain HTTP stays good; it takes sockets at `owner`.
+struct Line { a: Node, b: Node, fb: Arc<FarSync>, l: String, slow: Arc<Slow>, dead: Arc<std::sync::atomic::AtomicBool>, owner: String }
+/// `once`: the owner says it runs a request that comes twice once.
+async fn through_a_line(tag: &str, once: bool) -> Line {
+    use super::super::{peerver, peerws};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (a, fa) = side(&format!("{tag}a"), true, false).await; let (b, fb) = side(&format!("{tag}b"), false, false).await;
+    let slow = Arc::new(Slow(Default::default())); a.hub.register_rpc(slow.clone());
+    let l = link(&a, &b, true).await;
+    peerws::start(&a.hub, fa);
+    let owner = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let at = owner.local_addr().unwrap();
+    let h = a.hub.clone(); tokio::spawn(async move { while let Ok((s, _)) = owner.accept().await { let h = h.clone(); tokio::spawn(async move { let _ = crate::wire::serve(h, s).await; }); } });
+    let dead = Arc::new(std::sync::atomic::AtomicBool::new(false)); let d = dead.clone();
+    let line = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let u = format!("http://{}", line.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (near, _) = line.accept().await.unwrap(); let far = tokio::net::TcpStream::connect(at).await.unwrap();
+        let ((nr, nw), (fr, fw)) = (near.into_split(), far.into_split());
+        let carry = |mut r: tokio::net::tcp::OwnedReadHalf, mut w: tokio::net::tcp::OwnedWriteHalf| { let d = d.clone(); async move {
+            let mut buf = vec![0; 16 << 10];
+            loop {
+                let n = r.read(&mut buf).await.unwrap_or(0);
+                while d.load(Relaxed) { tokio::time::sleep(std::time::Duration::from_millis(20)).await }
+                if n == 0 || w.write_all(&buf[..n]).await.is_err() { break }
+            }
+        } };
+        tokio::join!(carry(nr, fw), carry(fr, nw));
+    });
+    let (h, f, to) = (b.hub.clone(), fb.clone(), l.clone()); tokio::spawn(async move { let _ = peerws::connect_outbound(h, f, to, u).await; });
+    for _ in 0..400 { if peerver::has_feature(&b.home, &l, peerver::ONCE) { break } tokio::time::sleep(std::time::Duration::from_millis(25)).await }
+    assert!(peerws::connected(&b.home, &l) && peerver::has_feature(&b.home, &l, peerver::ONCE), "the owner says it on the socket");
+    peerver::record(&b.home, &l, "1.0.0", "x", peerver::PEER_FEATURES.iter().filter(|f| once || **f != peerver::ONCE).map(|f| f.to_string()).collect());
+    Line { a, b, fb, l, slow, dead, owner: format!("http://{at}") }
+}
+const FORK: &str = r#"{"id":0,"m":"thread.fork","p":{"thread":"t"}}"#;
+/// On main it waited the 20 s of a request on that socket, and only then took the other road.
+#[tokio::test] async fn far_a_request_on_a_dead_line_goes_over_the_other_road_and_runs_once() {
+    let Line { a: _a, b, fb, l, slow, dead, .. } = through_a_line("dl", true).await;
+    dead.store(true, Relaxed);
+    let r = tokio::time::timeout(std::time::Duration::from_secs(14), post(&fb, &b.hub, &l, FORK)).await.expect("the line is found dead");
+    assert!(r.0 == 200 && r.1.contains("t-new-1"), "{r:?}");
+    assert_eq!(slow.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+    // the next one does not wait for the line at all; the first copy comes when it is good again, and does not run
+    assert!(!crate::net::peerws::connected(&b.home, &l) && crate::net::peerws::open(&b.home, &l));
+    assert_eq!(crate::net::peerws::call_once(&b.home, &l, "/far/rpc", FORK).await, None);
+    dead.store(false, Relaxed);
+    for _ in 0..400 { if crate::net::peerws::connected(&b.home, &l) { break } tokio::time::sleep(std::time::Duration::from_millis(25)).await }
+    assert_eq!(post(&fb, &b.hub, &l, r#"{"id":0,"m":"home.ping","p":{}}"#).await.0 != 0, true);
+    assert!(crate::net::peerws::connected(&b.home, &l), "a byte took the doubt back"); assert_eq!(slow.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+/// One key for an owner that runs it once takes the other road too, under its number.
+#[tokio::test] async fn far_what_is_asked_only_once_takes_the_other_road_of_a_dead_line_when_the_owner_runs_it_once() {
+    let Line { a: _a, b, fb, l, slow, dead, .. } = through_a_line("d1", true).await;
+    dead.store(true, Relaxed);
+    let r = tokio::time::timeout(std::time::Duration::from_secs(14), post_once(&fb, &b.hub, &l, FORK)).await.expect("the line is found dead");
+    assert!(r.0 == 200 && r.1.contains("t-new-1"), "{r:?}"); assert_eq!(slow.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+#[tokio::test] async fn far_a_push_on_a_dead_line_is_told_at_once() {
+    let Line { a: _a, b, fb: _fb, l, dead, .. } = through_a_line("dp", true).await;
+    dead.store(true, Relaxed);
+    let push = crate::net::farprefetch::push_delta(&b.home, &l, "E", 0, 1, &[], std::time::Duration::from_secs(60));
+    assert_eq!(tokio::time::timeout(std::time::Duration::from_secs(14), push).await.expect("the line is found dead"), None);
+}
+/// A program runs in a terminal on the owner while the line is silent for some seconds and a request waits: it goes on, takes keys and shows its text.
+/// `Anew`: the line stays dead and a new socket takes its place; what the program printed into the old one is shown again.
+/// `Cut`: the socket ends on both sides and the owner cannot be asked at all until a new one stands. `Over`: the same, and the owner has the terminal no more.
+#[derive(Clone, Copy, PartialEq)]
+enum Fate { Hole, Anew, Cut, Over }
+/// The program of these tests: it counts the lines it gets. Its first line is typed only when it says "ready": the end of a line that arrives while
+/// the shell is starting a program can be lost, in any terminal.
+const COUNTS: &str = r#"n=0; echo rea""dy; while read x; do n=$((n+1)); echo "got $n $x"; done"#;
+async fn a_terminal_over_a_hole(tag: &str, fate: Fate) {
+    use crate::{hub::Out, net::peerws}; let secs = std::time::Duration::from_secs;
+    let Line { a, b, fb, l, dead, owner, .. } = through_a_line(tag, true).await;
+    crate::term::start(a.hub.clone());
+    let client = b.hub.fresh_client(); let mut ob = b.hub.attach(client);
+    let seen: Arc<Mutex<Vec<Value>>> = Default::default(); let keep = seen.clone();
+    tokio::spawn(async move { while let Some(o) = ob.recv().await { if let Out::Value(v) = o { keep.lock().unwrap().push(v) } } });
+    let mut c = Conn { local_view_socket: false, sent: vec![], client, gen: "t".into(), view_id: String::new(), target: Value::Null, cbor: false, lastrev: 0 };
+    let (mut id, s2, hub) = (0, seen.clone(), b.hub.clone());
+    let mut ask = async |m: &str, p: Value| -> Value {
+        id += 1; let r = hub.request(&mut c, &json!({"id": id, "m": m, "p": p})).await;
+        for _ in 0..800 {
+            if let Some(v) = r.iter().chain(s2.lock().unwrap().iter()).find(|v| v["t"] == "reply" && v["id"] == json!(id)) { return v.clone() }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await
+        }
+        panic!("no answer to {m}")
+    };
+    let shows = async |what: &str| { for _ in 0..400 {
+        let text: Vec<u8> = seen.lock().unwrap().iter().filter(|v| v["t"] == "term").flat_map(crate::term::frame::output).collect();
+        if String::from_utf8_lossy(&text).contains(what) { return true } tokio::time::sleep(std::time::Duration::from_millis(25)).await
+    } false };
+    let r = ask("machine.term.new", json!({"on": l, "cols": 80, "rows": 24})).await;
+    let key = r["result"]["key"].as_str().unwrap_or_else(|| panic!("{r}")).to_string();
+    let r = ask("machine.term.write", json!({"thread": key, "text": format!("{COUNTS}\n")})).await; assert_eq!(r["ok"], true, "{r}");
+    assert!(shows("ready").await);
+    ask("machine.term.write", json!({"thread": key, "text": "one\n"})).await;
+    assert!(shows("got 1 one").await, "the terminal shows {:?}", String::from_utf8_lossy(&seen.lock().unwrap().iter().filter(|v| v["t"] == "term").flat_map(crate::term::frame::output).collect::<Vec<u8>>()));
+
+    let said = async |state: &str| { for _ in 0..400 {
+        if seen.lock().unwrap().iter().rev().find(|v| v["t"] == "term" && v["state"].is_string()).is_some_and(|v| v["state"] == state) { return true }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await
+    } false };
+    if matches!(fate, Fate::Cut | Fate::Over) {
+        // plain HTTP goes nowhere either
+        let name = b.p.table.with(|p| p.peer(&l).unwrap().name.clone()); let nowhere = "http://127.0.0.1:9";
+        b.p.routes.machines(json!({"self":{"name":"b","url":url(&b),"domain":""},"peers":[{"name":name,"url":nowhere,"version":"1","named":true}]}), vec![]);
+        b.hub.commit(&json!({"$":"PeerSet","id":l,"name":name,"url":nowhere,"revoked":false,"at":9})).await.unwrap(); settle().await;
+        peerws::disconnect(&b.home, &l);
+        for _ in 0..400 { if !peerws::open(&a.home, &l) && !peerws::open(&b.home, &l) { break } tokio::time::sleep(std::time::Duration::from_millis(25)).await }
+        assert!(!peerws::open(&a.home, &l), "the owner has seen it end too");
+        assert!(said("lost").await, "the window is told");
+        let r = ask("machine.term.write", json!({"thread": key, "text": "gone\n"})).await; assert_eq!((r["ok"].clone(), r["error"].as_str()), (json!(false), Some(crate::net::kept::GONE)));
+        if fate == Fate::Over { let t = crate::term::get(&a.hub).unwrap(); for _ in 0..crate::term::KEPT { t.age().await } }
+        let (h, f, to) = (b.hub.clone(), fb.clone(), l.clone()); tokio::spawn(async move { let _ = peerws::connect_outbound(h, f, to, owner).await; });
+        if fate == Fate::Over { assert!(said("stopped").await, "closed, not kept"); return }
+        assert!(said("running").await, "it is there again");
+        let r = ask("machine.term.write", json!({"thread": key, "text": "two\n"})).await; assert_eq!(r["ok"], true, "{r}");
+        assert!(shows("got 2 two").await, "the same program goes on, and the key pressed meanwhile was not typed");
+        ask("machine.term.stop", json!({"thread": key})).await;
+        return
+    }
+    dead.store(true, Relaxed); let began = std::time::Instant::now();
+    tokio::time::timeout(secs(14), post(&fb, &b.hub, &l, r#"{"id":0,"m":"home.ping","p":{}}"#)).await.expect("the line is found dead");
+    let r = ask("machine.term.write", json!({"thread": key, "text": "mid\n"})).await; assert_eq!(r["ok"], true, "a key in the hole: {r}");
+    if fate == Fate::Anew {
+        let (h, f, to) = (b.hub.clone(), fb.clone(), l.clone()); tokio::spawn(async move { let _ = peerws::connect_outbound(h, f, to, owner).await; });
+        for _ in 0..400 { if peerws::connected(&b.home, &l) { break } tokio::time::sleep(std::time::Duration::from_millis(25)).await }
+        assert!(peerws::connected(&b.home, &l), "a new socket is there");
+    } else { tokio::time::sleep(secs(6).saturating_sub(began.elapsed())).await; dead.store(false, Relaxed); }
+    assert!(shows("got 2 mid").await, "what was printed in the hole");
+    let r = ask("machine.term.write", json!({"thread": key, "text": "two\n"})).await; assert_eq!(r["ok"], true, "{r}");
+    assert!(shows("got 3 two").await, "the same program goes on");
+    ask("machine.term.stop", json!({"thread": key})).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn far_a_terminal_lives_through_a_hole_on_the_dead_line() { a_terminal_over_a_hole("dh", Fate::Hole).await }
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn far_a_terminal_moves_from_the_dead_line_to_a_new_socket() { a_terminal_over_a_hole("dm", Fate::Anew).await }
+/// On main the program was ended with the socket, also when a new one stood half a second later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn far_a_kept_terminal_lives_through_a_cut() { a_terminal_over_a_hole("dc", Fate::Cut).await }
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn far_a_kept_terminal_that_is_over_is_said_to_be_closed() { a_terminal_over_a_hole("de", Fate::Over).await }
+/// A phone goes to the background and comes back at once on a new connection: on main its program on the other machine had ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn far_a_kept_terminal_waits_for_a_phone_that_was_in_the_background() {
+    let Line { a, b, l, .. } = through_a_line("dk", true).await; crate::term::start(a.hub.clone());
+    let ask = async |client: u64, m: &str, p: Value| b.hub.far_ask(client, m, &p).await.unwrap();
+    let there = |client: u64| { let mut ob = b.hub.attach(client); let text = Arc::new(Mutex::new(vec![])); let t = text.clone();
+        tokio::spawn(async move { while let Some(o) = ob.recv().await { if let crate::hub::Out::Value(v) = o { if v["t"] == "term" { t.lock().unwrap().extend(crate::term::frame::output(&v)) } } } }); text };
+    let shows = async |t: &Arc<Mutex<Vec<u8>>>, what: &str| { for _ in 0..400 { if String::from_utf8_lossy(&t.lock().unwrap()).contains(what) { return true } tokio::time::sleep(std::time::Duration::from_millis(25)).await } false };
+    let (one, two) = (b.hub.fresh_client(), b.hub.fresh_client()); let text = there(one);
+    let r = ask(one, "machine.term.new", json!({"on": l, "cols": 80, "rows": 24})).await; let key = r["result"]["key"].as_str().unwrap_or_else(|| panic!("{r}")).to_string();
+    ask(one, "machine.term.write", json!({"thread": key, "text": format!("{COUNTS}\n")})).await; assert!(shows(&text, "ready").await);
+    ask(one, "machine.term.write", json!({"thread": key, "text": "one\n"})).await; assert!(shows(&text, "got 1 one").await);
+    b.hub.detach(one); let text = there(two);
+    let r = ask(two, "machine.term.read", json!({"thread": key})).await; assert_eq!((r["ok"].clone(), r["result"]["state"].as_str()), (json!(true), Some("running")), "{r}");
+    ask(two, "machine.term.write", json!({"thread": key, "text": "two\n"})).await; assert!(shows(&text, "got 2 two").await, "the same program");
+    // a read that is refused enters nobody, and takes nothing from who is entered
+    let nobody = b.hub.fresh_client(); let _seen = there(nobody);
+    for (client, stays) in [(nobody, false), (two, true)] {
+        let r = ask(client, "machine.term.read", json!({"thread": format!("{l}~rterm:7")})).await; assert_eq!(r["ok"], false, "{r}");
+        assert_eq!(b.hub.far_watching(client, &l), stays);
+    }
+    // closed and gone at once: it ends there, whichever of the two is heard first
+    let local = key.split_once('~').unwrap().1.to_string(); let running = async || { let t = crate::term::get(&a.hub).unwrap(); for _ in 0..200 { if !t.runs(&local).await { return false } tokio::time::sleep(std::time::Duration::from_millis(25)).await } true };
+    assert!(crate::term::get(&a.hub).unwrap().runs(&local).await);
+    b.hub.detach(two); let last = b.hub.fresh_client();
+    b.hub.far_raw(&l, "viewer.drop", &json!({"sub": two, "keep": true})).await;
+    b.hub.far_raw(&l, "viewer.call", &json!({"sub": last, "m": "machine.term.stop", "p": {"thread": local}})).await;
+    assert!(!running().await);
+}
+/// An owner of an older build would run the change twice: it keeps its 20 s, and the socket is not doubted.
+#[tokio::test] async fn far_a_change_for_an_older_owner_waits_on_the_dead_line_and_a_read_does_not() {
+    let Line { a: _a, b, fb, l, slow, dead, .. } = through_a_line("do", false).await;
+    dead.store(true, Relaxed);
+    assert!(tokio::time::timeout(std::time::Duration::from_secs(9), post(&fb, &b.hub, &l, FORK)).await.is_err(), "still waiting");
+    assert!(crate::net::peerws::connected(&b.home, &l)); assert_eq!(slow.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+    let r = tokio::time::timeout(std::time::Duration::from_secs(14), post(&fb, &b.hub, &l, r#"{"id":0,"m":"home.ping","p":{}}"#)).await.expect("the line is found dead");
+    assert!(r.0 != 0, "{r:?}");
+}

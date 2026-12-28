@@ -838,8 +838,6 @@ pub fn mode_with(override_mode: Option<&str>, env: &Env, has_embed_schema: bool,
 /// runs (`runs`), and nothing in it is unsaved. A session that never said its runtime (a stand-in's) is left alone.
 pub fn runtime_moved(runs: &str, now: &str, unsaved: bool) -> bool { !runs.is_empty() && !now.is_empty() && runs != now && !unsaved }
 
-/// Command line for stock mode: `kicad --frame pcb <pcb>` when a board exists so `API_HANDLER_PCB` serves `RunAction`
-/// while `Kiway` stays project-suite (`IsSingle() == false`), else `--frame sch <sch>`, else `<pro>`.
 /// Stock KiCad 10.0: the project manager on the project (`kicad --frame pcb <board>` segfaults in 10.0.7 on a fresh config, exit 139);
 /// the client opens the editors with KiCad's own shortcuts (viewers/native_child.rs `stock_opener`).
 pub fn stock_argv(kicad_bin: &str, files: &Files) -> Vec<String> { vec![kicad_bin.into(), files.pro.clone()] }
@@ -1152,8 +1150,9 @@ fn rt_bump() { let h = rt().lock().unwrap().hub.as_ref().and_then(|w| w.upgrade(
 /// Change a project's entry; the views are bumped when it changed.
 fn rt_update(pro: &str, f: impl FnOnce(&mut RtEntry)) -> bool {
     let changed = {
+        let k = norm_pro_key(pro);
         let mut r = rt().lock().unwrap();
-        let e = r.entries.entry(norm_pro_key(pro)).or_default();
+        let e = r.entries.entry(k).or_default();
         let before = e.clone(); f(e); *e != before
     };
     if changed { rt_bump(); }
@@ -1169,8 +1168,8 @@ fn rt_note_session(s: &Session) {
         e.session = Some(facts);
     });
     {
-        let mut r = rt().lock().unwrap();
         let k = norm_pro_key(&s.pro);
+        let mut r = rt().lock().unwrap();
         if s.is_live() {
             r.unsaved.insert(k, s.unsaved_docs());
         } else {
@@ -1187,18 +1186,20 @@ pub(super) fn any_session_live() -> bool {
 }
 /// Whether an embedded KiCad session for `pro` is currently starting or live.
 pub fn is_session_live(pro: &str) -> bool {
+    let k = norm_pro_key(pro);
     let r = rt().lock().unwrap();
     r.entries
-        .get(&norm_pro_key(pro))
+        .get(&k)
         .and_then(|e| e.session.as_ref())
         .is_some_and(|s| matches!(s.session, "live" | "starting"))
 }
 /// Documents with unsaved in-memory edits in a live embedded KiCad session (plus agent-unsaved docs).
 pub fn unsaved_docs_for(pro: &str) -> Vec<String> {
+    let k = norm_pro_key(pro);
     rt().lock()
         .unwrap()
         .unsaved
-        .get(&norm_pro_key(pro))
+        .get(&k)
         .cloned()
         .unwrap_or_default()
 }
@@ -1329,22 +1330,28 @@ fn tracing_stale(method: &str, pro: &str, asked: u64, pic: &Value) {
     }
 }
 /// `viewer.runtime` for a project's canonical .kicad_pro (as the session info carries it).
-pub fn runtime_picture_of(pro: &str) -> Value { let r = rt().lock().unwrap(); let a = hub_attached(&r); rt_picture(&r, r.entries.get(&norm_pro_key(pro)), &a) }
+pub fn runtime_picture_of(pro: &str) -> Value { let k = norm_pro_key(pro); let r = rt().lock().unwrap(); let a = hub_attached(&r); rt_picture(&r, r.entries.get(&k), &a) }
 /// `viewer.runtime` for a thread's project folder and the board or schematic the viewer shows ("" for the folder's own): the KiCad Edit
 /// would open (a folder of several boards: the chosen one's). Sync and cheap: the folder is resolved at most every 5 s.
 pub fn runtime_picture(root: &str, board_file: &str) -> Value {
-    static SEEN: OnceLock<Mutex<HashMap<(String, String), (std::time::Instant, String)>>> = OnceLock::new();
-    let pro = {
-        let mut seen = SEEN.get_or_init(Default::default).lock().unwrap();
-        let k = (root.to_string(), board_file.to_string());
-        match seen.get(&k) {
-            Some((at, p)) if at.elapsed() < Duration::from_secs(5) => p.clone(),
-            _ => { let p = resolve_project(if board_file.is_empty() { root } else { board_file }, "").map(|r| r.pro).unwrap_or_default(); if seen.len() > 512 { seen.clear(); } seen.insert(k, (std::time::Instant::now(), p.clone())); p }
-        }
-    };
+    let (r, b) = (root.to_string(), board_file.to_string());
+    // (a window's picture never looks itself: present/offdisk.rs)
+    let pro = crate::present::offdisk::kept("kicad-of", &format!("{root}\n{board_file}"), Duration::from_secs(5), move || shown_pro(&r, &b)).unwrap_or_default();
     let r = rt().lock().unwrap();
     let a = hub_attached(&r);
-    rt_picture(&r, if pro.is_empty() { None } else { r.entries.get(&norm_pro_key(&pro)) }, &a)
+    rt_picture(&r, if pro.is_empty() { None } else { r.entries.get(&pro) }, &a)
+}
+/// The key of the project a folder or board belongs to ("" none), looked for at most every 5 s.
+fn shown_pro(root: &str, board_file: &str) -> String {
+    static SEEN: OnceLock<Mutex<HashMap<(String, String), (std::time::Instant, String)>>> = OnceLock::new();
+    let k = (root.to_string(), board_file.to_string());
+    let seen = || SEEN.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, p)) = seen().get(&k) { if at.elapsed() < Duration::from_secs(5) { return p.clone() } }
+    let pro = resolve_project(if board_file.is_empty() { root } else { board_file }, "").map(|r| norm_pro_key(&r.pro)).unwrap_or_default();
+    let mut seen = seen();
+    if seen.len() > 512 { seen.clear(); }
+    seen.insert(k, (std::time::Instant::now(), pro.clone()));
+    pro
 }
 
 /// How long after the last desktop client that used KiCad went before its KiCads are closed: a reconnect (a new connection id) is not a close.
@@ -1687,7 +1694,7 @@ pub struct GuiRoute {
 pub(crate) fn norm_pro_key(pro: &str) -> String {
     // one project however its path is spelled (a symlinked folder, macOS's /var for /private/var): the open KiCad's route, its unsaved
     // state and its frames are found from any spelling, so an agent's write never misses the open editor and goes around it
-    let pro = &super::canonical::same_file(pro);
+    let pro = &super::canonical::name_of(pro);
     let mut n = pro.replace('\\', "/");
     while n.len() > 1 && n.ends_with('/') && !(n.len() == 3 && n.as_bytes()[1] == b':') {
         n.pop();
@@ -1710,11 +1717,22 @@ static NOTES: OnceLock<Mutex<HashMap<String, Value>>> = OnceLock::new();
 fn session_notes() -> &'static Mutex<HashMap<String, Value>> { NOTES.get_or_init(Default::default) }
 /// What an agent asking the session's state reads beside its server: KiCad's open dialogs and its notices (`notice_of`), and whether
 /// this KiCad reports its dialogs at all (on Windows only with `embed-dialog-events`: without it an empty list says nothing). Null: no session.
-pub fn session_state(pro: &str) -> Value { session_notes().lock().unwrap().get(&norm_pro_key(pro)).cloned().unwrap_or(Value::Null) }
+pub fn session_state(pro: &str) -> Value { let k = norm_pro_key(pro); session_notes().lock().unwrap().get(&k).cloned().unwrap_or(Value::Null) }
 
 /// Active `"ready"` GUI session route for `pro`, if any (`ipc::run` checks this before headless `kserve`).
 pub fn gui_route(pro: &str) -> Option<GuiRoute> {
-    routes().lock().unwrap().get(&norm_pro_key(pro)).cloned()
+    // one lock for every project's KiCad: held to look the name up, never while a project's folder is looked at
+    let key = norm_pro_key(pro);
+    let open = routes().lock().unwrap().get(&key).cloned();
+    open.or_else(|| {
+        let sock = super::blood::desktop_socket(pro)?;
+        let tx = ACTOR_TX.get()?.lock().ok()?.clone()?;
+        Some(GuiRoute {
+            pro: pro.to_owned(), mode: "blood".into(), sock, tx,
+            desc: super::blood::schema(), cli: String::new(), argv: "Blood GPUI".into(),
+            version: super::blood::VERSION.into(), pid: 0, caps: vec!["coedit".into()],
+        })
+    })
 }
 
 /// If the project's GUI KiCad process has already exited before the actor recorded it, notify the embed actor at once.
@@ -1788,24 +1806,28 @@ fn person_edited_at() -> &'static Mutex<HashMap<String, std::time::Instant>> { P
 const PERSON_EDIT_SYNC_GRACE: Duration = Duration::from_secs(3);
 /// Record a person edit from `ET_DOCUMENT_EDITED`: sets `Unsaved { person: true, modified: true }` and records the timestamp.
 pub fn note_person_edited(pro: &str) -> Unsaved {
-    person_edited_at().lock().unwrap().insert(norm_pro_key(pro), std::time::Instant::now());
+    let k = norm_pro_key(pro);
+    person_edited_at().lock().unwrap().insert(k, std::time::Instant::now());
     unsaved_update(pro, |u| u.person_edited())
 }
 /// Clear the person's unsaved state explicitly (after a confirmed save/revert/reload).
 pub fn clear_unsaved(pro: &str) {
-    person_edited_at().lock().unwrap().remove(&norm_pro_key(pro));
+    let k = norm_pro_key(pro);
+    person_edited_at().lock().unwrap().remove(&k);
     unsaved_update(pro, |u| u.seen(false));
     super::coedit::clear_waiting(pro);
 }
 /// Update `Unsaved` from a `Session::frames` snapshot, preserving a very recent `note_person_edited` until `Msg::Sync` catches up.
 fn unsaved_seen_frames(pro: &str, any_modified: bool) -> Unsaved {
     if !any_modified {
-        let recent = person_edited_at().lock().unwrap().get(&norm_pro_key(pro))
+        let k = norm_pro_key(pro);
+        let recent = person_edited_at().lock().unwrap().get(&k)
             .is_some_and(|t| t.elapsed() < PERSON_EDIT_SYNC_GRACE);
         if recent {
             return unsaved_update(pro, |u| u);
         }
-        person_edited_at().lock().unwrap().remove(&norm_pro_key(pro));
+        let k = norm_pro_key(pro);
+        person_edited_at().lock().unwrap().remove(&k);
         super::coedit::clear_waiting(pro);
     }
     unsaved_update(pro, |u| u.seen(any_modified))
@@ -1816,14 +1838,17 @@ fn unsaved_seen_frames(pro: &str, any_modified: bool) -> Unsaved {
 pub(crate) async fn save_continue_open_docs(gui: &GuiRoute) -> Result<Vec<String>, String> {
     let person_actor = super::coedit::client_name(&super::coedit::Who::Person);
     let mut saved: Vec<String> = Vec::new();
-    for kind in ["DOCTYPE_PCB", "DOCTYPE_SCHEMATIC"] {
+    for (kind, ext) in [("DOCTYPE_PCB", ".kicad_pcb"), ("DOCTYPE_SCHEMATIC", ".kicad_sch")] {
+        let blood = gui.mode == "blood";
+        if blood && !super::blood::unsaved(&gui.sock, ext).await.map_err(|e| format!("ListDocuments failed (fail-closed): {e}"))? { continue }
         let open = gui_call(gui, "kiapi.common.commands.GetOpenDocuments", json!({"type": kind})).await;
         if !open["ok"].as_bool().unwrap_or(false) {
             return Err(format!("GetOpenDocuments ({kind}) failed (fail-closed): {}", open["error"].as_str().unwrap_or("no answer")));
         }
         let docs = open["message"]["documents"].as_array().cloned().unwrap_or_default();
         for doc in &docs {
-            let is_mod = super::savegate::modified_result(gui, doc).await
+            // KiCad Blood's save of the root writes its changed sheets too
+            let is_mod = blood || super::savegate::modified_result(gui, doc).await
                 .map_err(|e| format!("GetDocumentModifiedState ({kind}) failed (fail-closed): {e}"))?;
             if is_mod {
                 let s = gui_call_as(gui, "kiapi.common.commands.SaveDocument", json!({"document": doc}), &person_actor).await;
@@ -1848,13 +1873,13 @@ pub fn unsaved_update(pro: &str, f: impl FnOnce(Unsaved) -> Unsaved) -> Unsaved 
 // `--theme` at launch and SetTheme while it runs. Stock KiCad keeps its own.
 static THEMES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
 fn themes() -> &'static Mutex<HashMap<String, String>> { THEMES.get_or_init(Default::default) }
-pub fn theme_of(pro: &str) -> String { themes().lock().unwrap().get(&norm_pro_key(pro)).cloned().unwrap_or_default() }
+pub fn theme_of(pro: &str) -> String { let k = norm_pro_key(pro); themes().lock().unwrap().get(&k).cloned().unwrap_or_default() }
 
 // The polarity ("light" | "dark") last applied to the running fork KiCad for each project
 // (via `--theme` at launch, attach/ready sync, or `editor.kicad.theme`).
 static LAUNCHED_THEMES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
 fn launched_themes() -> &'static Mutex<HashMap<String, String>> { LAUNCHED_THEMES.get_or_init(Default::default) }
-pub fn launched_theme_of(pro: &str) -> String { launched_themes().lock().unwrap().get(&norm_pro_key(pro)).cloned().unwrap_or_default() }
+pub fn launched_theme_of(pro: &str) -> String { let k = norm_pro_key(pro); launched_themes().lock().unwrap().get(&k).cloned().unwrap_or_default() }
 
 // The `(pid, mode)` last confirmed applied via `SetTheme` to the currently running KiCad process.
 // Deduplicates back-to-back `editor.kicad.theme` RPCs for the same `(pid, mode)` without hiding
@@ -1862,7 +1887,8 @@ pub fn launched_theme_of(pro: &str) -> String { launched_themes().lock().unwrap(
 static APPLIED_THEMES: OnceLock<Mutex<HashMap<String, (u32, String)>>> = OnceLock::new();
 fn applied_themes() -> &'static Mutex<HashMap<String, (u32, String)>> { APPLIED_THEMES.get_or_init(Default::default) }
 pub(crate) fn theme_already_applied(pro: &str, pid: u32, mode: &str) -> bool {
-    pid != 0 && applied_themes().lock().unwrap().get(&norm_pro_key(pro)).is_some_and(|(p, m)| *p == pid && m == mode)
+    let k = norm_pro_key(pro);
+    pid != 0 && applied_themes().lock().unwrap().get(&k).is_some_and(|(p, m)| *p == pid && m == mode)
 }
 pub(crate) fn mark_theme_applied(pro: &str, pid: u32, mode: &str) {
     let key = norm_pro_key(pro);
@@ -1962,7 +1988,7 @@ fn publish_live_sock(pro: &str, sock: &str) {
 /// The kinds of the frames each project's KiCad has open now ("PCB", "SCH", ...), kept with its route (put_route, at every publish).
 fn open_frames() -> &'static Mutex<HashMap<String, Vec<String>>> { static F: OnceLock<Mutex<HashMap<String, Vec<String>>>> = OnceLock::new(); F.get_or_init(Default::default) }
 /// Whether the project's open KiCad has a frame of `kind` open (shown or not): no round trip.
-pub fn has_frame(pro: &str, kind: &str) -> bool { open_frames().lock().unwrap().get(&norm_pro_key(pro)).is_some_and(|v| v.iter().any(|k| k == kind)) }
+pub fn has_frame(pro: &str, kind: &str) -> bool { let k = norm_pro_key(pro); open_frames().lock().unwrap().get(&k).is_some_and(|v| v.iter().any(|k| k == kind)) }
 /// Whether each project's ready KiCad is in a client's pane (attached to a container, not parked), kept at every publish (put_route).
 fn attached_panes() -> &'static Mutex<HashMap<String, bool>> { static P: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new(); P.get_or_init(Default::default) }
 fn attach_clients() -> &'static Mutex<HashMap<String, u64>> { static C: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new(); C.get_or_init(Default::default) }
@@ -1998,14 +2024,17 @@ pub fn pane_key_from(attached: bool, cid: &str, connected: bool, conn: Option<u6
 /// first, and the GUI KiCad would ask "File Open Warning: already open" outside the pane: the release check's fresh-home stall, Nov 16).
 fn gui_holding() -> &'static Mutex<std::collections::HashSet<String>> { static H: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new(); H.get_or_init(Default::default) }
 /// Whether the project's GUI KiCad is starting or closing (not ready, not gone): a headless KiCad must not be started for it now.
-pub fn gui_starting(pro: &str) -> bool { gui_holding().lock().unwrap().contains(&norm_pro_key(pro)) }
+pub fn gui_starting(pro: &str) -> bool { let k = norm_pro_key(pro); gui_holding().lock().unwrap().contains(&k) }
 fn put_route(s: &Session, tx: &mpsc::UnboundedSender<Msg>) {
     { let mut h = gui_holding().lock().unwrap(); let k = norm_pro_key(&s.pro);
       if s.state == "starting" || (s.closing && s.is_live()) { h.insert(k); } else { h.remove(&k); } }
-    session_notes().lock().unwrap().insert(norm_pro_key(&s.pro), json!({"dialogs": s.dialogs, "notices": s.notices,
+    let k = norm_pro_key(&s.pro);
+    session_notes().lock().unwrap().insert(k, json!({"dialogs": s.dialogs, "notices": s.notices,
         "dialogs_reported": !cfg!(windows) || s.caps.iter().any(|c| c == "embed-dialog-events")}));
-    open_frames().lock().unwrap().insert(norm_pro_key(&s.pro), s.frames.iter().map(|f| f.kind.clone()).collect());
-    attached_panes().lock().unwrap().insert(norm_pro_key(&s.pro), s.state == "ready" && s.container != 0 && !s.parked);
+    let k = norm_pro_key(&s.pro);
+    open_frames().lock().unwrap().insert(k, s.frames.iter().map(|f| f.kind.clone()).collect());
+    let k = norm_pro_key(&s.pro);
+    attached_panes().lock().unwrap().insert(k, s.state == "ready" && s.container != 0 && !s.parked);
     unsaved_seen_frames(&s.pro, s.frames.iter().any(|f| f.modified));
     let k = norm_pro_key(&s.pro);
     let mut r = routes().lock().unwrap();
@@ -2094,6 +2123,12 @@ pub async fn open_for_agent(gui: &GuiRoute, path: &str, wait: Duration) -> Resul
     let doc = super::canonical::route(path);
     let open_doc = || async { let r = gui_call(gui, "kiapi.common.commands.GetOpenDocuments", json!({"type": doc_kind})).await;
         if r["ok"] == true { r["message"]["documents"].get(0).cloned() } else { None } };
+    if gui.mode == "blood" {
+        if let Some(d) = open_doc().await { return Ok(d) }
+        let r = gui_call(gui, "kiapi.common.commands.OpenDocument", json!({"type":doc_kind,"path":doc})).await;
+        return r["message"]["document"].as_object().map(|_| r["message"]["document"].clone())
+            .ok_or_else(|| r["error"].as_str().unwrap_or("Blood did not open the document").to_owned())
+    }
     if let Some(d) = open_doc().await { return Ok(d) }
     let hidden = gui.mode == "fork" && !gui.desc.is_empty() && proto::load(&gui.desc).has_field("kiapi.backplane.embed.ShowFrame", "prewarm");
     if hidden { open_hidden(gui, kind, &doc).await? } else {
@@ -2352,6 +2387,18 @@ struct ResolvedProject {
 
 /// The canonical .kicad_pro for a project path (a .kicad_pro, .kicad_pcb, .kicad_sch or the project's folder).
 pub fn resolve_pro(raw_path: &str) -> Result<String, String> { resolve_project(raw_path, "").map(|r| r.pro) }
+/// Before a write, or anything that decides whether to write around an open KiCad: `pro`'s name as the disk has it now, so that `gui_route` and all that is kept
+/// under a project's name are exact after it. It waits for a slow folder; one that does not answer is refused in words, never written around.
+pub async fn known_name(pro: &str) -> Result<(), String> {
+    if pro.is_empty() { return Ok(()) }
+    let p = pro.to_string();
+    crate::files::reach::apart(super::canonical::folder_of(pro), move || async move { super::canonical::exact_name(&p); }).await.map_err(|s| s.to_string())
+}
+/// `resolve_pro` for a request: it looks at a dozen files, so the folder is asked first and the looks are made on a thread that may wait (files/reach.rs).
+pub async fn resolve_pro_apart(raw_path: &str) -> Result<String, String> {
+    let raw = raw_path.to_string();
+    crate::files::reach::apart(super::canonical::folder_of(raw_path), move || async move { resolve_pro(&raw) }).await.map_err(|s| s.to_string())?
+}
 
 fn resolve_project(raw_path: &str, req_frame: &str) -> Result<ResolvedProject, String> {
     if raw_path.trim().is_empty() { return Err("project is required".into()) }
@@ -2465,6 +2512,8 @@ fn short_sock_dir(home: &Path, digest: &str, gen: u64) -> PathBuf {
 fn kicad_gui_bin(cli: &str) -> Result<PathBuf, String> {
     if cli.is_empty() { return Err("KiCad was not found: set its path in Settings > CAD".into()) }
     if let Some(b) = open::program(cli, "kicad") { return Ok(b) }
+    // the pane knows this one by its first words (kicad_pane.rs `no_windows`)
+    if super::blood::is_cli(cli) { return Err("KiCad has no windows of its own in the installed package".into()) }
     // macOS bundle layout: Contents/MacOS/kicad beside kicad-cli or one bundle up
     Err(format!("KiCad GUI binary (`kicad`) was not found beside {cli}"))
 }
@@ -2845,7 +2894,7 @@ impl Actor {
             let _ = reply.send(Ok(out)); return
         }
         // which client's pane holds this project's KiCad (Follow agent: kicad/follow.rs follows into that window's pane only)
-        if container > 0 { attach_clients().lock().unwrap().insert(norm_pro_key(&pro), client); }
+        if container > 0 { let k = norm_pro_key(&pro); attach_clients().lock().unwrap().insert(k, client); }
         // the runtime selected now is another than the one this project's KiCad runs (Backplane KiCad installed or updated since it started,
         // the path set in Settings): Open in KiCad gets the selected one, not the stock KiCad left running from before the install. One
         // with unsaved work is kept as it is
@@ -3608,12 +3657,14 @@ impl Actor {
             }
             Msg::CloseUnanswered { pro, gen, why, reply } => {
                 // its exit (if that is what it was) is recorded by ChildExited; a live KiCad whose Close was lost is live as it was
-                if let Some(s) = self.sessions.get_mut(&pro).filter(|s| s.gen == gen && s.is_live()) {
-                    let was = s.stop_reason.clone();
-                    if s.on_close_unanswered(ipc::now_s()) {
-                        eprintln!("kicad embed: {pro}: its {was} close got no answer ({why}): not taken for `exiting`; it is live as it was");
-                        let snap = s.clone(); self.publish(&snap, None);
-                    }
+                let Some(s) = self.sessions.get_mut(&pro).filter(|s| s.gen == gen && s.is_live()) else {
+                    if let Some(r) = reply { let _ = r.send(Ok(json!({"closed": true}))); }
+                    return;
+                };
+                let was = s.stop_reason.clone();
+                if s.on_close_unanswered(ipc::now_s()) {
+                    eprintln!("kicad embed: {pro}: its {was} close got no answer ({why}): not taken for `exiting`; it is live as it was");
+                    let snap = s.clone(); self.publish(&snap, None);
                 }
                 if let Some(r) = reply { let _ = r.send(Ok(json!({"closed": false, "error": format!("KiCad did not answer the close ({why})")}))); }
             }
@@ -5283,6 +5334,7 @@ impl RpcHandler for EmbedRpc {
                 Ok(r) => r,
                 Err(why) => return err_reply(id, &why),
             };
+            if let Err(why) = known_name(&resolved.pro).await { return err_reply(id, &why) } // (what the session is kept under from here on)
             if !super::known_root(hub, &resolved.root, "").await {
                 return err_reply(id, &format!("{} is not in a project this hub knows", resolved.pro));
             }
@@ -5293,13 +5345,15 @@ impl RpcHandler for EmbedRpc {
                 remote_attach_info = super::remote_embed::ensure_active(hub, &resolved.pro).await;
             }
             if let Some(t) = p["theme"].as_str().filter(|t| matches!(*t, "light" | "dark")) {
-                themes().lock().unwrap().insert(norm_pro_key(&resolved.pro), t.to_string());
+                let k = norm_pro_key(&resolved.pro);
+                themes().lock().unwrap().insert(k, t.to_string());
             } else if matches!(method, "editor.kicad.attach" | "editor.kicad.warm" | "editor.kicad.restart")
                 && theme_of(&resolved.pro).is_empty()
             {
                 let hub_theme = hub.setting("ui.theme").await;
                 let resolved_theme = effective_theme("", hub_theme.as_deref());
-                themes().lock().unwrap().insert(norm_pro_key(&resolved.pro), resolved_theme.to_string());
+                let k = norm_pro_key(&resolved.pro);
+                themes().lock().unwrap().insert(k, resolved_theme.to_string());
             }
             // a request decided on a session the client saw (`generation`, the runtime's): stale once that session has stopped or another
             // runs, so a late automatic attach or show never reopens what the person closed nor drives a KiCad started since. Answered, no change
@@ -5386,7 +5440,8 @@ impl RpcHandler for EmbedRpc {
                 let mode = p["mode"].as_str().unwrap_or("");
                 let rpc_mode = theme_mode(mode);
                 if rpc_mode.is_empty() { return err_reply(id, "mode is light or dark") }
-                themes().lock().unwrap().insert(norm_pro_key(&resolved.pro), mode.to_string());
+                let k = norm_pro_key(&resolved.pro);
+                themes().lock().unwrap().insert(k, mode.to_string());
                 let color_theme = bp_kicad_core::ae_theme::theme_name(mode == "light");
                 // a running fork that can: now, live; otherwise ensure themes are installed for the next launch
                 let Some(gui) = gui_route(&resolved.pro) else {
@@ -5637,7 +5692,8 @@ mod tests {
                     let docs = match p.as_mut() { Some(0) => vec![d2.clone()], Some(n) => { *n -= 1; vec![] } None => vec![] };
                     let _ = reply.send(json!({"ok": true, "message": {"documents": docs}})); }
             });
-            routes().lock().unwrap().insert(norm_pro_key(&pro), route.clone());
+            let k = norm_pro_key(&pro);
+            routes().lock().unwrap().insert(k, route.clone());
             (route, seen)
         };
         // opened by Backplane, then reported: the document, with no word for the person
@@ -5665,7 +5721,8 @@ mod tests {
         // a document that is not there is never opened (KiCad would ask to create it)
         let e = open_for_agent(&route, &format!("{}/gone.kicad_sch", dir.display()), Duration::from_millis(100)).await.unwrap_err();
         assert!(e.contains("does not exist"), "{e}");
-        routes().lock().unwrap().remove(&norm_pro_key(&pro));
+        let k = norm_pro_key(&pro);
+        routes().lock().unwrap().remove(&k);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5739,7 +5796,6 @@ mod tests {
     /// the pane is told it failed; a start that succeeds clears the retry (covered by the stand-in test above: one start, ready).
     #[cfg(unix)]
     #[tokio::test] async fn a_kicad_that_misses_the_start_window_is_started_once_more_then_failed() {
-        use crate::plat::fs::PermissionsExt;
         let base = crate::plat::tmp::short_dir("ke-r");
         let (home_dir, proj_dir, bin_dir) = (base.join("home"), base.join("proj"), base.join("bin"));
         for d in [&home_dir, &proj_dir, &bin_dir] { std::fs::create_dir_all(d).unwrap(); }
@@ -5750,12 +5806,11 @@ mod tests {
         ipc::start(&hub); start(&hub);
         let _ = hub.commit(&json!({"$":"ProjectCreated","id":"p1","title":"slow","root":proj_dir.to_string_lossy(),"at":1})).await;
         let (cli, gui, starts) = (bin_dir.join("kicad-cli"), bin_dir.join("kicad"), base.join("starts"));
-        std::fs::write(&cli, "#!/bin/sh\nif [ \"$2\" = \"--describe\" ]; then echo '{\"version\":\"10.99.0-bp.8\",\"capabilities\":[\"api-server\"]}'; exit 0; fi\necho 10.99.0\n").unwrap();
+        crate::plat::tmp::exe(&cli, "#!/bin/sh\nif [ \"$2\" = \"--describe\" ]; then echo '{\"version\":\"10.99.0-bp.8\",\"capabilities\":[\"api-server\"]}'; exit 0; fi\necho 10.99.0\n");
         // the stand-in KiCad counts its starts and never opens its socket (held by real-time scanning, as on bp-win); it ignores the ask to
         // close (so the retry has to kill it) and notes an overlap when the one before it is still there as it starts
         let pidf = base.join("pid");
-        std::fs::write(&gui, format!("#!/bin/sh\ntrap '' TERM\np=$(cat '{pf}' 2>/dev/null)\nif [ -n \"$p\" ] && kill -0 \"$p\" 2>/dev/null; then echo overlap >> '{st}'; fi\necho $$ > '{pf}'\necho x >> '{st}'\nwhile :; do sleep 0.2; done\n", pf = pidf.display(), st = starts.display())).unwrap();
-        for f in [&cli, &gui] { std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o755)).unwrap(); }
+        crate::plat::tmp::exe(&gui, format!("#!/bin/sh\ntrap '' TERM\np=$(cat '{pf}' 2>/dev/null)\nif [ -n \"$p\" ] && kill -0 \"$p\" 2>/dev/null; then echo overlap >> '{st}'; fi\necho $$ > '{pf}'\necho x >> '{st}'\nwhile :; do sleep 0.2; done\n", pf = pidf.display(), st = starts.display()));
         let _ = hub.commit(&json!({"$":"SettingSet","key":"kicad.path","value":cli.to_string_lossy(),"at":2})).await;
         let (mut conn, _) = hub.connect(true);
         let t0 = std::time::Instant::now();
@@ -5773,7 +5828,6 @@ mod tests {
     /// ask to close (so it is killed) and notes an overlap when the one before it is still there as it starts.
     #[cfg(unix)]
     #[tokio::test] async fn a_restart_starts_the_next_kicad_only_once_the_running_one_is_gone() {
-        use crate::plat::fs::PermissionsExt;
         let base = crate::plat::tmp::short_dir("ke-rs");
         let (home_dir, proj_dir, bin_dir) = (base.join("home"), base.join("proj"), base.join("bin"));
         for d in [&home_dir, &proj_dir, &bin_dir] { std::fs::create_dir_all(d).unwrap(); }
@@ -5784,9 +5838,8 @@ mod tests {
         ipc::start(&hub); start(&hub);
         let _ = hub.commit(&json!({"$":"ProjectCreated","id":"p1","title":"re","root":proj_dir.to_string_lossy(),"at":1})).await;
         let (cli, gui, starts, pidf) = (bin_dir.join("kicad-cli"), bin_dir.join("kicad"), base.join("starts"), base.join("pid"));
-        std::fs::write(&cli, "#!/bin/sh\nif [ \"$2\" = \"--describe\" ]; then echo '{\"version\":\"10.99.0-bp.8\",\"capabilities\":[\"api-server\"]}'; exit 0; fi\necho 10.99.0\n").unwrap();
-        std::fs::write(&gui, format!("#!/bin/sh\ntrap '' TERM\np=$(cat '{pf}' 2>/dev/null)\nif [ -n \"$p\" ] && kill -0 \"$p\" 2>/dev/null; then echo overlap >> '{st}'; fi\necho $$ > '{pf}'\necho x >> '{st}'\nwhile :; do sleep 0.2; done\n", pf = pidf.display(), st = starts.display())).unwrap();
-        for f in [&cli, &gui] { std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o755)).unwrap(); }
+        crate::plat::tmp::exe(&cli, "#!/bin/sh\nif [ \"$2\" = \"--describe\" ]; then echo '{\"version\":\"10.99.0-bp.8\",\"capabilities\":[\"api-server\"]}'; exit 0; fi\necho 10.99.0\n");
+        crate::plat::tmp::exe(&gui, format!("#!/bin/sh\ntrap '' TERM\np=$(cat '{pf}' 2>/dev/null)\nif [ -n \"$p\" ] && kill -0 \"$p\" 2>/dev/null; then echo overlap >> '{st}'; fi\necho $$ > '{pf}'\necho x >> '{st}'\nwhile :; do sleep 0.2; done\n", pf = pidf.display(), st = starts.display()));
         let _ = hub.commit(&json!({"$":"SettingSet","key":"kicad.path","value":cli.to_string_lossy(),"at":2})).await;
         let p = json!({"project": pcb.to_string_lossy(), "container": 9001, "toplevel": 8001, "display": ":99", "frame": "PCB"});
         // the first KiCad starting (it waits for its window), then a restart while it runs
@@ -5970,6 +6023,19 @@ mod tests {
         assert!(s.reopen && s.info_json()["reopen"] == json!(true), "the pane on show opens KiCad again");
         child.stop();
     }
+    #[tokio::test] async fn close_unanswered_after_child_exited_still_answers_closed() {
+        // KiCad can exit before its Close reply arrives, causing ChildExited to mark the session stopped and close its socket;
+        // the caller whose Close got no answer because KiCad already exited must still hear `closed: true`.
+        let mut child = sleep_child(); let pid = child.id();
+        let (mut a, _h) = test_actor().await;
+        let mut s = seq_session(pid); assert!(s.close_sent("closeAsked")); a.sessions.insert(s.pro.clone(), s);
+        child.stop();
+        a.handle(Msg::ChildExited { pro: "/p/a.kicad_pro".into(), gen: 3, pid, code: 0, how: String::new(), tail: String::new(), reply: None });
+        assert_eq!(a.sessions["/p/a.kicad_pro"].state, "stopped");
+        let (tx, rx) = oneshot::channel();
+        a.handle(Msg::CloseUnanswered { pro: "/p/a.kicad_pro".into(), gen: 3, why: "KiCad closed the connection before answering".into(), reply: Some(tx) });
+        assert_eq!(rx.await.unwrap().unwrap()["closed"], json!(true));
+    }
     #[tokio::test] async fn a_kicad_that_answered_exiting_then_was_killed_leaves_its_session_for_a_fresh_start() {
         // Carbon's Windows row: `exiting`, still alive 30 s later, killed (by anyone): the next Edit must start a new KiCad, never wait on
         // a failed session
@@ -5986,7 +6052,7 @@ mod tests {
         // the next Edit: not answered closing, not held for a previous KiCad: the start path, a new generation starting
         let bin = h.join("bin"); std::fs::create_dir_all(&bin).unwrap();
         for (n, body) in [("kicad-cli", "#!/bin/sh\necho 10.99.0\n"), ("kicad", "#!/bin/sh\nsleep 5\n")] {
-            let f = bin.join(n); std::fs::write(&f, body).unwrap(); use crate::plat::fs::PermissionsExt; std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let f = bin.join(n); crate::plat::tmp::exe(&f, body);
         }
         // Select fork mode via `caps` so Windows does not take the stock no-spawn early return (`state = "ready"`),
         // and use a non-version placeholder so `start_mode` skips `describe_cli` without `wheel_zoom_once`/`geomguard` touching user KiCad config.
@@ -6112,7 +6178,6 @@ mod tests {
     #[tokio::test]
     async fn stock_and_fork_standins_and_live_ipc_routing() {
         use super::super::nng::tests as stand_in;
-        use crate::plat::fs::PermissionsExt;
 
         let base = crate::plat::tmp::short_dir("ke-t");
 
@@ -6168,20 +6233,20 @@ mod tests {
         // --- 1. Fork mode stand-in ---
         let cli_path = bin_dir.join("kicad-cli");
         let gui_path = bin_dir.join("kicad");
-        std::fs::write(&cli_path, "#!/bin/sh\nif [ \"$1\" = \"api-server\" ] && [ \"$2\" = \"--describe\" ]; then\n  echo '{\"version\":\"10.99.0-bp.8\",\"capabilities\":[\"api-server\"]}'\n  exit 0\nfi\necho '10.99.0'\n").unwrap();
-        std::fs::set_permissions(&cli_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::plat::tmp::exe(&cli_path, "#!/bin/sh\nif [ \"$1\" = \"api-server\" ] && [ \"$2\" = \"--describe\" ]; then\n  echo '{\"version\":\"10.99.0-bp.8\",\"capabilities\":[\"api-server\"]}'\n  exit 0\nfi\necho '10.99.0'\n");
 
         // Stand-in `kicad` records the `--api-socket` path in `sock_file` and sleeps until closed.
         let sock_notice = base.join("fork_sock_path");
-        std::fs::write(&gui_path, format!(
+        crate::plat::tmp::exe(&gui_path, format!(
             "#!/bin/sh\nsock=\"\"\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"--api-socket\" ]; then sock=\"$2\"; shift 2; continue; fi\n  shift\ndone\nprintf '%s' \"$sock\" > '{}'\nwhile [ ! -S \"$sock\" ]; do sleep 0.02; done\necho \"KiCad embed events at ipc://$sock.events\"\necho \"KiCad API server listening at ipc://$sock\"\ni=0; while [ ! -e \"$sock.closed\" ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done\n",
             sock_notice.display()
-        )).unwrap();
-        std::fs::set_permissions(&gui_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        ));
         let _ = hub.commit(&json!({"$":"SettingSet","key":"kicad.path","value":cli_path.to_string_lossy(),"at":2})).await;
 
         let dialog_open = Arc::new(AtomicBool::new(false));
         let dialog_srv = dialog_open.clone();
+        let allow_exit = Arc::new(tokio::sync::Notify::new());
+        let allow_exit_srv = allow_exit.clone();
         let pro_str = pro.to_string_lossy().to_string();
         let pcb_str = pcb.to_string_lossy().to_string();
         let sch_str = sch.to_string_lossy().to_string();
@@ -6264,6 +6329,9 @@ mod tests {
                         }
                     } else if txt.contains("embed.Close") {
                         stand_in::write_rep(&mut ms, id, &ok_close).await;
+                        // Hold the stand-in alive until the test observes the `closing: true` reply so ChildExited
+                        // cannot close the socket before `Close` reads `ok_close` under heavy load.
+                        let _ = tokio::time::timeout(Duration::from_secs(10), allow_exit_srv.notified()).await;
                         // as KiCad does once it has answered: it ends (the hub waits for the real exit since the close-wait PR)
                         let _ = std::fs::write(format!("{sock_path}.closed"), "");
                         break;
@@ -6317,6 +6385,7 @@ mod tests {
         assert_eq!(cls[0]["ok"], json!(true));
         assert_eq!(cls[0]["closed"], json!(true));
         assert_eq!(cls[0]["closing"], json!(true), "answered exiting: closing until its real exit: {cls:?}");
+        allow_exit.notify_one();
         // its real exit is what ends the session now (no made-up exit 0): the stand-in ends once it answered
         for _ in 0..100 {
             let cur = hub.info_now()[&key].as_str().unwrap_or("").to_string();
@@ -6331,15 +6400,13 @@ mod tests {
         std::fs::create_dir_all(&stock_dir).unwrap();
         let stock_cli = stock_dir.join("kicad-cli");
         let stock_gui = stock_dir.join("kicad");
-        std::fs::write(&stock_cli, "#!/bin/sh\nif [ \"$1\" = \"api-server\" ]; then exit 2; fi\necho '10.0.7'\n").unwrap();
-        std::fs::set_permissions(&stock_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::plat::tmp::exe(&stock_cli, "#!/bin/sh\nif [ \"$1\" = \"api-server\" ]; then exit 2; fi\necho '10.0.7'\n");
 
         let stock_tmp_notice = base.join("stock_tmp_path");
-        std::fs::write(&stock_gui, format!(
+        crate::plat::tmp::exe(&stock_gui, format!(
             "#!/bin/sh\nprintf '%s' \"$TMPDIR\" > '{}'\nsleep 30\n",
             stock_tmp_notice.display()
-        )).unwrap();
-        std::fs::set_permissions(&stock_gui, std::fs::Permissions::from_mode(0o755)).unwrap();
+        ));
         let _ = hub.commit(&json!({"$":"SettingSet","key":"kicad.path","value":stock_cli.to_string_lossy(),"at":3})).await;
 
         let stock_actions = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -6461,7 +6528,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn stock_kicad_hub_exit_probe_child() {
-        use std::os::unix::fs::PermissionsExt;
         let Ok(raw) = std::env::var("BP_KICAD_EXIT_PROBE") else { return };
         let base = PathBuf::from(raw);
         crate::plat::hub::exit_on_signals(super::shutdown_all);
@@ -6479,13 +6545,11 @@ mod tests {
         let cli = bin_dir.join("kicad-cli");
         let gui = bin_dir.join("kicad");
         let sub_pid_file = base.join("sub_pid");
-        std::fs::write(&cli, "#!/bin/sh\nif [ \"$1\" = \"api-server\" ]; then exit 2; fi\necho '10.0.7'\n").unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::write(&gui, format!(
+        crate::plat::tmp::exe(&cli, "#!/bin/sh\nif [ \"$1\" = \"api-server\" ]; then exit 2; fi\necho '10.0.7'\n");
+        crate::plat::tmp::exe(&gui, format!(
             "#!/bin/sh\nsleep 120 &\nprintf '%s' \"$!\" > '{}'\nexec sleep 120\n",
             sub_pid_file.display()
-        )).unwrap();
-        std::fs::set_permissions(&gui, std::fs::Permissions::from_mode(0o755)).unwrap();
+        ));
 
         let cfg = crate::hub::Cfg {
             home: home_dir, version: "0.15.0".into(), commit: "test".into(),

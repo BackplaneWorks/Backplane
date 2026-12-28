@@ -6,7 +6,7 @@
 //! The transport is the net lane's: `OwnerLink` (a signed POST to a linked machine) is installed with `Bots::set_owner_link`; with none, the outbox waits.
 //! The receiving side is `Bots::owner_received(link, request)`, which the /far/rpc route calls with the request's link and `{"m":"owner.mail","p":{..}}`.
 use super::{body_line, body_parse, store, Body, Conv, Hdr};
-use crate::{api::Fut, bots::{rpc::{now_s, Bots}, world::World}};
+use crate::{api::Fut, bots::{far::gs, rpc::{now_s, Bots}, world::World}};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -22,7 +22,6 @@ pub trait OwnerLink: Send + Sync {
 /// longest a walk waits on one request
 pub const POST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-fn gs<'a>(v: &'a Value, k: &str) -> &'a str { v.get(k).and_then(Value::as_str).unwrap_or("") }
 fn gn(v: &Value, k: &str) -> u64 { v.get(k).and_then(Value::as_u64).unwrap_or(0) }
 fn show(v: &Value) -> String { serde_json::to_string(v).unwrap_or_default() }
 fn set(k: &str, v: &str, at: u64) -> Value { json!({"$":"SettingSet","key":k,"value":v,"at":at}) }
@@ -156,28 +155,47 @@ impl Bots {
         let _idle = Idle(&self.owner_busy);
         let records = self.owner_records().await;
         if records.is_empty() { return }
-        let records: Vec<Value> = {
+        enum RecSnap {
+            Keep,
+            Drop,
+            Check { hdr_to: String, live: bool },
+        }
+        let (skip_filter, ub, settings, snaps) = {
             let w = self.world_read().await;
             let is_remote = remote(&w);
             let ub = w.uber_bot();
             if is_remote || ub.is_empty() || !w.triage_owner(&ub) {
-                records
+                (true, String::new(), w.settings.clone(), Vec::new())
             } else {
-                let mail_on = w.setting("mail.on", "off") == "on";
-                let ub_addr = format!("bot:{ub}");
-                let mut conv_state: std::collections::HashMap<String, (bool, Vec<String>)> = std::collections::HashMap::new();
-                records.into_iter().filter(|r| {
-                    if !gs(r, "to").is_empty() { return true }
+                let snaps: Vec<RecSnap> = records.iter().map(|r| {
+                    if !gs(r, "to").is_empty() { return RecSnap::Keep }
                     let (conv, id) = (gs(r, "conv"), gs(r, "id"));
-                    if conv.is_empty() || id.is_empty() { return false }
-                    let Some(hdr) = w.mail.headers(conv).iter().find(|h| h.id == id) else { return true };
-                    let only_owner = hdr.to == ub_addr || (hdr.to.starts_with("room:") && !mail_on);
-                    if !only_owner || hdr.kind == "launch" || super::done::triage_end_thread(id).is_some() { return true }
+                    if conv.is_empty() || id.is_empty() { return RecSnap::Drop }
+                    let Some(hdr) = w.mail.headers(conv).iter().find(|h| h.id == id) else { return RecSnap::Keep };
+                    if hdr.kind == "launch" || super::done::triage_end_thread_of_id(id).is_some() { return RecSnap::Keep }
+                    RecSnap::Check { hdr_to: hdr.to.clone(), live: !w.mail.live(&ub, conv).is_empty() }
+                }).collect();
+                (false, ub, w.settings.clone(), snaps)
+            }
+        };
+        let records: Vec<Value> = if skip_filter {
+            records
+        } else {
+            let mail_on = settings.get("mail.on").as_deref() == Some("on");
+            let ub_addr = format!("bot:{ub}");
+            let mut conv_state: std::collections::HashMap<String, (bool, Vec<String>)> = std::collections::HashMap::new();
+            records.into_iter().zip(snaps).filter_map(|(r, snap)| match snap {
+                RecSnap::Keep => Some(r),
+                RecSnap::Drop => None,
+                RecSnap::Check { hdr_to, live } => {
+                    let only_owner = hdr_to == ub_addr || (hdr_to.starts_with("room:") && !mail_on);
+                    if !only_owner { return Some(r) }
+                    let (conv, id) = (gs(&r, "conv"), gs(&r, "id"));
                     let (blocked, queue) = conv_state.entry(conv.to_string()).or_insert_with(|| {
-                        let held = !w.setting(&hold_key(&ub, conv), "").is_empty();
-                        let live = !w.mail.live(&ub, conv).is_empty();
+                        let held = settings.get(&hold_key(&ub, conv)).is_some_and(|v| !v.is_empty());
                         let q = if held || live {
-                            serde_json::from_str::<Value>(&w.setting(&queue_key(&ub, conv), "[]"))
+                            let raw = settings.get(&queue_key(&ub, conv));
+                            serde_json::from_str::<Value>(raw.as_deref().unwrap_or("[]"))
                                 .ok()
                                 .and_then(|v| v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()))
                                 .unwrap_or_default()
@@ -186,9 +204,9 @@ impl Bots {
                         };
                         (held || live, q)
                     });
-                    !(*blocked && queue.iter().any(|q_id| q_id == id))
-                }).collect()
-            }
+                    (!(*blocked && queue.iter().any(|q_id| q_id == id))).then_some(r)
+                }
+            }).collect()
         };
         if records.is_empty() { return }
         for r in records {
@@ -240,18 +258,28 @@ impl Bots {
         if crate::copy::on() { return }
         let _tx = self.tx_lock().await;
         let (now, seq) = (now_s(), self.hub.store.len());
-        let (ub, uid, me, term, candidates) = {
-            let w = self.world_read().await;
-            let mut entries = w.settings.entries_with_prefix("triage.queue.");
+        // Read `triage.queue.*` from a cheap cloned `DiskMap` OFF `bots.world`, then only acquire
+        // `world_read()` for the (usually empty) non-empty queues.
+        let settings = { self.world_read().await.settings.clone() };
+        let mut raw_queues: Vec<(String, String, Vec<String>)> = Vec::new();
+        {
+            let mut entries = settings.entries_with_prefix("triage.queue.");
             entries.sort_by(|a, b| b.0.cmp(&a.0));
-            let mut candidates: Vec<(String, Body)> = Vec::new();
             for (k, raw) in entries {
                 if raw.len() <= 2 { continue }
                 let Ok(parts) = serde_json::from_str::<Vec<String>>(&k[13..]) else { continue };
                 let Ok([bot, conv]) = <[String; 2]>::try_from(parts) else { continue };
-                if !w.triage_owner(&bot) { continue }
                 let Ok(ids) = serde_json::from_str::<Vec<String>>(&raw) else { continue };
-                if ids.is_empty() { continue }
+                if !ids.is_empty() {
+                    raw_queues.push((bot, conv, ids));
+                }
+            }
+        }
+        let (ub, uid, me, term, candidates) = {
+            let w = self.world_read().await;
+            let mut candidates: Vec<(String, Body)> = Vec::new();
+            for (bot, conv, ids) in raw_queues {
+                if !w.triage_owner(&bot) { continue }
                 let headers = w.mail.headers(&conv);
                 let conv_rec = w.mail.conv(&conv);
                 for id in ids {

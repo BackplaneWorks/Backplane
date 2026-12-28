@@ -200,7 +200,46 @@ pub fn picture(r: Value, offered: &str, request_revision: u64, lookup: impl FnOn
     picture_for(false, r, offered, request_revision, lookup, draft)
 }
 
+/// Whether a delta changes nothing but the message box's own text and caret as the hub holds them (and the session, which is not drawn). A popup,
+/// a pill, the Send button or a streamed word is an op on another path, and then the reply is a picture like any other.
+pub fn draft_only(r: &Value) -> bool {
+    let d = &r["viewDelta"];
+    d["base"].as_str().is_some_and(|b| !b.is_empty()) && d["ops"].as_array().is_some_and(|ops| ops.iter().all(|op| {
+        let Some(path) = op[1].as_array() else { return false };
+        let at = |i: usize| path.get(i).and_then(Value::as_str).unwrap_or("");
+        at(0) == "session" || (path.len() == 3 && at(0) == "shown" && at(1) == "thread" && matches!(at(2), "draft" | "draftCaret"))
+    }))
+}
+
+/// What a `draft_only` reply tells the window: the thread and the draft and caret the hub now holds for it (null: no caret, it is at the end).
+#[derive(Debug, Default, PartialEq)]
+pub struct DraftSeen { pub thread: Value, pub draft: Value, pub caret: Value }
+
+/// A `draft_only` reply: the kept body is patched where it is, and the reply gets its session but no `shown`. Nothing is copied or packed.
+pub fn draft_seen(mut r: Value, offered: &str, request_revision: u64, lookup: impl FnOnce(&str) -> Option<Value>, draft: Option<&str>) -> Result<(Value, String, Saved, DraftSeen)> {
+    let (token, body) = patched(&mut r, offered, request_revision, lookup, draft)?;
+    r["session"] = body["session"].clone();
+    let t = &body["shown"]["thread"];
+    let seen = DraftSeen { thread: t["id"].clone(), draft: t["draft"].clone(), caret: t["draftCaret"].clone() };
+    Ok((r, token, Saved::Current(body), seen))
+}
+
 pub fn picture_for(hot: bool, mut r: Value, offered: &str, request_revision: u64, lookup: impl FnOnce(&str) -> Option<Value>, draft: Option<&str>) -> Result<(Value, String, Saved)> {
+    let (token, body) = patched(&mut r, offered, request_revision, lookup, draft)?;
+    let obj = r.as_object_mut().context("reply not an object")?;
+    // Keep small bases movable for the next patch. For larger pictures,
+    // encode by reference and give the window the original allocations.
+    if !hot && let Some(bytes) = Saved::pack(&body) {
+        let Value::Object(fields) = body else { unreachable!() };
+        for (k, v) in fields { obj.insert(k, v); }
+        return Ok((r, token, Saved::Cold(bytes)));
+    }
+    for (k, v) in body.as_object().unwrap() { obj.insert(k.clone(), v.clone()); }
+    Ok((r, token, Saved::Current(body)))
+}
+
+/// Take the delta (or the whole view) out of a reply: its token and the whole body it stands for.
+fn patched(r: &mut Value, offered: &str, request_revision: u64, lookup: impl FnOnce(&str) -> Option<Value>, draft: Option<&str>) -> Result<(String, Value)> {
     let d = r.as_object_mut().and_then(|o| o.remove("viewDelta")).context("no view delta")?;
     /* i18n-ok: decoder errors, logged */ ensure!(d.is_object() && d["version"] == 1, "invalid view delta");
     let token = valid_token(&d["token"]).context("invalid token")?.to_string();
@@ -227,15 +266,7 @@ pub fn picture_for(hot: bool, mut r: Value, offered: &str, request_revision: u64
         /* i18n-ok: decoder errors, logged */ ensure!(body.is_object() && body.get("shown").is_some(), "invalid view delta body");
         body
     };
-    // Keep small bases movable for the next patch. For larger pictures,
-    // encode by reference and give the window the original allocations.
-    if !hot && let Some(bytes) = Saved::pack(&body) {
-        let Value::Object(fields) = body else { unreachable!() };
-        for (k, v) in fields { obj.insert(k, v); }
-        return Ok((r, token, Saved::Cold(bytes)));
-    }
-    for (k, v) in body.as_object().unwrap() { obj.insert(k.clone(), v.clone()); }
-    Ok((r, token, Saved::Current(body)))
+    Ok((token, body))
 }
 
 #[cfg(test)]
@@ -265,6 +296,42 @@ mod tests {
         bases.keep_for(&thread, token, body);
         assert_eq!(bases.offer_for(&thread), "2");
         assert_eq!(bases.order.len(), 1);
+    }
+    #[test] fn only_the_box_text_and_the_session_count_as_draft_only() {
+        let r = |ops: Value| json!({"viewDelta":{"version":1,"base":"1","token":"2","ops":ops}});
+        let plain = json!([["t",["shown","thread","draft"]],["t",["session","drafts","a"]],["s",["session","drafts","@caret:a"],"2"]]);
+        assert!(draft_only(&r(plain.clone())));
+        assert!(draft_only(&r(json!([["s",["shown","thread","draftCaret"],1],["s",["session"],{}]]))));
+        for (path, v) in [(json!(["shown","thread","skills"]), json!([])), (json!(["shown","thread","send"]), json!("Queue")), (json!(["shown","thread","draftRefs"]), json!([])),
+            (json!(["shown","thread"]), json!({})), (json!(["shown"]), json!({})), (json!([]), json!({})), (json!(["shown","thread","draft","x"]), json!(1)), (json!(["shown","bot","draft"]), json!("x")),
+            (json!(["window","messageIds"]), json!([])), (json!(["overlay"]), json!({}))] {
+            let mut ops = plain.clone(); ops.as_array_mut().unwrap().push(json!(["s", path, v]));
+            assert!(!draft_only(&r(ops)), "{path}");
+        }
+        let mut whole = r(plain); whole["viewDelta"]["base"] = json!("");
+        assert!(!draft_only(&whole));
+        assert!(!draft_only(&json!({"viewDelta":{"version":1,"base":"","token":"2"},"shown":{}})));
+        assert!(!draft_only(&json!({"shown":{}})));
+    }
+    /// A big view (packed after every picture) is patched where it is while a draft is typed, and equals what a picture would have made of it.
+    #[test] fn a_draft_only_reply_keeps_the_body_right_without_a_copy() {
+        let target = json!({"kind":"thread","id":"a"}); let none = HashSet::new();
+        let body = json!({"shown":{"list":"x".repeat(400 << 10),"thread":{"id":"a","draft":"h"}},"session":{"drafts":{"a":"h","@caret:a":"1"}},"window":{},"overlay":null});
+        let r = |base: &str, token: &str, n: &str| json!({"viewId":"v","viewDelta":{"version":1,"base":base,"token":token,"ops":[["t",["shown","thread","draft"]],["t",["session","drafts","a"]],["s",["session","drafts","@caret:a"],n]]}});
+        let mut bases = Bases::default(); bases.keep_for(&target, "1".into(), body.clone());
+        assert!(matches!(bases.map["1"], Saved::Cold(_)));
+        let (out, token, kept, seen) = draft_seen(r("1","2","2"), "1", 2, |k| bases.for_update(&target,k,&none), Some("he")).unwrap();
+        assert_eq!(seen, DraftSeen { thread: json!("a"), draft: json!("he"), caret: Value::Null });
+        assert!(out.get("shown").is_none() && out["session"]["drafts"]["a"] == "he" && out["viewId"] == "v");
+        bases.keep_for(&target, token, kept);
+        let ptr = bases.expanded("2").unwrap()["shown"]["list"].as_str().unwrap().as_ptr();
+        let (_, token, kept, _) = draft_seen(r("2","3","3"), "2", 3, |k| bases.for_update(&target,k,&none), Some("hel")).unwrap();
+        bases.keep_for(&target, token, kept);
+        assert_eq!(bases.expanded("3").unwrap()["shown"]["list"].as_str().unwrap().as_ptr(), ptr);
+        let (full, _, packed) = picture(r("3","4","4"), "3", 4, |k| bases.for_update(&target,k,&none), Some("help")).unwrap();
+        let mut want = body; want["shown"]["thread"]["draft"] = json!("help"); want["session"]["drafts"] = json!({"a":"help","@caret:a":"4"});
+        for k in FIELDS { assert_eq!(full[k], want[k], "{k}"); }
+        assert!(matches!(packed, Saved::Cold(_)), "the next picture packs it again");
     }
     #[test]
     fn byte_pressure_preserves_inflight_and_newest_and_forgets_evicted_targets() {

@@ -6,8 +6,6 @@ import org.json.JSONObject
 // Clone from git's pure part (CloneCoreTest): the hub's answers as values (docs/CLONE.md, data/1's clone.* methods), the parameters the screen
 // sends, and what the screen does when a clone ends. The clone itself runs in the hub; the screen only draws these.
 
-private fun JSONArray?.strs(): List<String> = if (this == null) emptyList() else (0 until length()).map { optString(it) }.filter { it.isNotEmpty() }
-
 /** A clone job as the hub tells it (`clone.start`/`status`/`retry` and the `clone` push). `pct` null: the bar is indeterminate. */
 data class CloneJob(
     val id: String, val repo: String, val origin: String, val dest: String, val destShown: String, val name: String, val state: String,
@@ -22,7 +20,7 @@ data class CloneJob(
             if (o == null || o.optString("id").isEmpty()) return null
             return CloneJob(o.optString("id"), o.optString("repo"), o.optString("origin"), o.optString("dest"), o.optString("destShown"), o.optString("name"),
                 o.optString("state"), o.optString("phase"), if (o.isNull("pct")) null else o.optInt("pct").coerceIn(0, 100), o.optString("detail"), o.optString("error"),
-                o.optBoolean("signin"), o.optJSONArray("notes").strs(), o.optString("project"), o.optString("thread"), o.optLong("ended"))
+                o.optBoolean("signin"), o.optJSONArray("notes").nonEmptyStrings(), o.optString("project"), o.optString("thread"), o.optLong("ended"))
         }
     }
 }

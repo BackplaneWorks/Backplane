@@ -26,7 +26,7 @@ pub const NO_POST: &str = "That post is not in this room (it may already be dele
 fn now_s() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
 
 /// Ids the clients draw that are no logged message: the reply being streamed (`live:…` on data/1, `@live:`/`@working:` on the desktop) and other synthetic rows (`@…`).
-fn streaming_id(msg: &str) -> bool { msg.starts_with("live:") && !msg.ends_with(":stopped") || msg.starts_with("@live:") || msg.starts_with("@stream:") || msg.starts_with("@working:") }
+fn streaming_id(msg: &str) -> bool { msg.starts_with("live:") && !msg.ends_with(":stopped") || msg.starts_with("@live:") || msg.starts_with("@stream:") || msg.starts_with("@paras:") || msg.starts_with("@working:") }
 
 /// What a delete of `msg` in `thread` would be refused for, or the role of the message it may delete. Pure over the model and the log.
 pub fn check(m: &crate::model::Model, store: &crate::store::Store, thread: &str, msg: &str) -> Result<String, &'static str> {

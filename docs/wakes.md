@@ -4,6 +4,8 @@ something happens. They also work for a bot's thread, which has no project.
 Use `wake_on {kind, target, events?, once?, note?}`. It returns the subscription
 id and its record. `wake_list {}` lists your active subscriptions;
 `wake_cancel {id}` cancels one you own. Subscriptions survive hub restarts.
+An end that a restart kept from you is told by the next start, once. A turn that
+the restart cut and carries on wakes you at its real end, not at the cut.
 
 | Kind | Target | Events | Default |
 | --- | --- | --- | --- |

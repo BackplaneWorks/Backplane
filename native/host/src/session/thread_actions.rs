@@ -11,10 +11,6 @@ fn s<'a>(v: &'a Value, k: &str) -> &'a str { v[k].as_str().unwrap_or("") }
 fn draft<'a>(session: &'a Value, k: &str) -> &'a str { s(&session["drafts"], k) }
 fn info<'a>(session: &'a Value, k: &str) -> &'a str { s(&session["info"], k) }
 
-/// Mech.is_model: a CAD or 3D model file supported by SolidCraft / Mech, by extension without regard to case.
-fn is_model(path: &str) -> bool {
-    crate::files::fm::is_cad(path)
-}
 
 /// Mpage.sync (the page on show asks for its parts when the thread or view.n moved from "@mech.at") and Dv.sync (an open Diff follows the thread's changes) have something
 /// to add for this session: the dispatcher cannot produce it. A thread of another machine has none here: its requests go to that machine (net/rpc.rs), and its viewers
@@ -24,7 +20,7 @@ pub fn syncs_pending(session: &Value) -> bool {
     if sel.is_empty() { return false }
     if sel.contains('~') { return false }
     let kind = info(session, &format!("view.kind:{sel}"));
-    let mech = kind == "mech" || (kind == "3d" && is_model(info(session, &format!("view.path:{sel}"))));
+    let mech = kind == "mech" || (kind == "3d" && crate::files::fm::is_cad(info(session, &format!("view.path:{sel}"))));
     if mech && format!("{sel}#{}", info(session, &format!("view.n:{sel}"))) != draft(session, "@mech.at") { return true }
     session["panel"].as_bool().unwrap_or(false) && kind == "diff"
 }
@@ -54,6 +50,21 @@ impl<'a> B<'a> {
 
 /// The picker's four (model, effort, speed, provider) act on a thread the facts know, this machine's or, over that machine's mirror, a linked machine's.
 fn picks<F: Facts>(f: &F, sel: &str) -> bool { !sel.is_empty() && !sel.starts_with('@') && crate::session::select::Facts::thread_exists(f, sel) }
+
+/// The word on a button of the budget and quota prompts and of the usage popover (agents/budget.rs, agents/quota.rs) -> the request it is and that
+/// request's own word. The window sends the request itself; the phones and the web client send the button's word as it is (data/ext.rs).
+pub fn pause_word(word: &str) -> Option<(&'static str, &'static str)> {
+    Some(match word {
+        "budget-raise" => ("thread.budget", "raise"),
+        "budget-unlimited" => ("thread.budget", "unlimited"),
+        "budget-default" => ("thread.budget", "default"),
+        "budget-stop" => ("thread.budget", "stop"),
+        "quota-continue" => ("thread.quota", "continue"),
+        "quota-default" => ("thread.quota", "default"),
+        "quota-stop" => ("thread.quota", "stop"),
+        _ => return None,
+    })
+}
 
 pub fn act<F: Facts>(f: &F, hub: &str, session: &Value, sel: &str, action: &str, value: &str) -> Option<Out> {
     let mut b = B::new(hub, session);
@@ -103,16 +114,21 @@ pub fn act<F: Facts>(f: &F, hub: &str, session: &Value, sel: &str, action: &str,
             if id.is_empty() || id.starts_with('@') || !matches!(open, "0" | "1") { return None }
             b.rpc("setting.set", json!({"key": format!("thread.tree.{id}"), "value": open}));
         }
-        "interrupt" => { if sel.is_empty() { return None } b.rpc("turn.interrupt", json!({"thread": sel})) }
-        // Optional per-task budget prompt / usage popover actions (agents `thread.budget`)
-        "budget-raise" => { if sel.is_empty() { return None } b.rpc("thread.budget", json!({"thread": sel, "action": "raise", "value": value})) }
-        "budget-unlimited" => { if sel.is_empty() { return None } b.rpc("thread.budget", json!({"thread": sel, "action": "unlimited", "value": ""})) }
-        "budget-default" => { if sel.is_empty() { return None } b.rpc("thread.budget", json!({"thread": sel, "action": "default", "value": ""})) }
-        "budget-stop" => { if sel.is_empty() { return None } b.rpc("thread.budget", json!({"thread": sel, "action": "stop", "value": ""})) }
-        // Optional unattended usage-window stop prompt actions (agents `thread.quota`)
-        "quota-continue" => { if sel.is_empty() { return None } b.rpc("thread.quota", json!({"thread": sel, "action": "continue"})) }
-        "quota-default" => { if sel.is_empty() { return None } b.rpc("thread.quota", json!({"thread": sel, "action": "default"})) }
-        "quota-stop" => { if sel.is_empty() { return None } b.rpc("thread.quota", json!({"thread": sel, "action": "stop"})) }
+        // `value`: the thread Stop was drawn for. That one stops, also when the view shows another by now; one this hub does not have (another hub's:
+        // the window moved here meanwhile) stops nothing. Empty from an older window: the thread on show.
+        "interrupt" => {
+            let id = if value.is_empty() { sel } else { value.rsplit('|').next().unwrap_or(value) };
+            if id.is_empty() || !(id == sel || f.thread_exists(id)) { return None }
+            b.rpc("turn.interrupt", json!({"thread": id}))
+        }
+        // the buttons of the budget and quota prompts and of the usage popover (`pause_word`)
+        a if pause_word(a).is_some() => {
+            if sel.is_empty() { return None }
+            let (m, word) = pause_word(a)?;
+            let mut p = json!({"thread": sel, "action": word});
+            if m == "thread.budget" { p["value"] = json!(if word == "raise" { value } else { "" }) }
+            b.rpc(m, p);
+        }
         "copy" => {}
         // Ui.toggle_panel: opened or shut by hand (the hub's own view leaves it alone now); shut forgets the Mech parts asked for
         "panel" => {
@@ -235,7 +251,7 @@ mod tests {
     use super::*;
     use crate::session::{composer, select};
     struct F;
-    impl composer::Facts for F { fn bot_thread(&self, _: &str) -> bool { false } fn account_params(&self, _: &str) -> bool { false } }
+    impl composer::Facts for F { fn bot_thread(&self, _: &str) -> bool { false } }
     impl select::Facts for F {
         fn thread_exists(&self, id: &str) -> bool { id.starts_with('t') } fn turn_name(&self, _: &str) -> String { "idle".into() }
         fn order_enabled(&self) -> bool { true } fn estimates_on(&self) -> bool { true }
@@ -265,7 +281,7 @@ mod tests {
     #[test] fn the_picker_acts_on_a_linked_machines_thread() {
         const FAR: &str = "lap~t1700000002-3";
         struct Far;
-        impl composer::Facts for Far { fn bot_thread(&self, _: &str) -> bool { false } fn account_params(&self, _: &str) -> bool { false } }
+        impl composer::Facts for Far { fn bot_thread(&self, _: &str) -> bool { false } }
         impl select::Facts for Far {
             fn thread_exists(&self, id: &str) -> bool { id == FAR } fn turn_name(&self, _: &str) -> String { "idle".into() }
             fn order_enabled(&self) -> bool { true } fn estimates_on(&self) -> bool { true }
@@ -281,6 +297,12 @@ mod tests {
             assert_eq!(crate::net::far::params_local(&req["p"], "lap")["thread"], json!("t1700000002-3"));
         }
         assert!(act(&Far, "h", &s, "other~t1", "model", "opus").is_none(), "a thread no mirror holds");
+        for (sel, value) in [(FAR, FAR), (FAR, ""), ("t9", FAR)] {
+            let o = act(&Far, "h", &s, sel, "interrupt", value).unwrap_or_else(|| panic!("Stop {sel} {value}: refused"));
+            let req: Value = serde_json::from_str(o.cmds[0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!((req["m"].as_str(), req["p"]["thread"].as_str()), (Some("turn.interrupt"), Some(FAR)));
+        }
+        assert!(act(&Far, "h", &s, FAR, "interrupt", "other~t1").is_none(), "Stop in a thread no mirror holds");
         assert!(act(&Far, "h", &s, "@lap~x", "model", "opus").is_none());
     }
 }

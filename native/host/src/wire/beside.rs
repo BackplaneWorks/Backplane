@@ -1,0 +1,156 @@
+//! Slow requests of a window beside its connection. The loop that reads them also sends chat, changes and the heartbeat: a request of `LIST`
+//! runs as its own task, the loop waits a moment for it and answers in place, as ever; one that takes longer is answered later, by
+//! the loop as well (`late`): a slow line slows it down, as ever, and fills no outbox. Every other request runs in the loop to its end, in the order asked. Only for a window that can take answers in another order (`late=1`).
+//! A request comes on the list when it can take long and what it writes was read; `waits` says what it then waits for.
+use super::*;
+use std::{future::Future, panic::AssertUnwindSafe, sync::Arc};
+use tokio::sync::{mpsc, oneshot, watch, OwnedSemaphorePermit, Semaphore};
+
+/// The most requests of a connection that may be unfinished; past it the loop waits for one to end.
+const MOST: usize = 32;
+/// How long the loop waits for answers in all until every request is finished again: ten slow ones in a row cost it this once.
+const HERE: Duration = Duration::from_millis(50);
+/// The longest a writer waits for reads that do not end (git on a drive that is gone has no limit of its own); then it goes ahead beside them.
+const READS: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Kind {
+    /// Writes nothing but caches in the hub's own home.
+    Read,
+    /// A read by git, which may hold the repository's index for a moment (status and diff refresh it): a commit beside it would fail.
+    Repo,
+    /// Writes, but not what the reads show: they need not wait for it.
+    Side,
+    /// Writes the project's files or its repository.
+    Write,
+}
+use Kind::*;
+const LIST: &[(&str, Kind)] = &[
+    ("git.act", Write), ("git.hunk", Write), ("git.revert", Write), ("project.push", Write),
+    ("review.checks", Side), // runs the project's own checks in its folder, and may ask the person
+    ("onboard.connect", Side), // the account it makes and signs in
+    ("git.status", Repo), ("git.diff", Repo), ("git.review", Repo), ("history.refs", Repo), ("history.resolve", Repo), ("history.steps", Repo), ("files.git", Repo), ("files.list", Repo),
+    ("files.video", Read), ("pdf.page", Read), ("fab.look", Read), ("mgmt.bom.alts", Read), ("mgmt.bom.recheck", Read),
+    ("project.home", Read), // the window only reads with it; its `op: "intent"` writes the goal and notes, and no window sends that
+    ("thread.btw", Read), // a side question: no turn sees it and nothing is logged
+];
+/// Keys and what the window shows wait for nothing.
+fn always(m: &str) -> bool { m.starts_with("view.") || m.starts_with("term.") || matches!(m, "" | "ping" | "load.ping" | "machine.term.write" | "machine.term.resize") }
+/// Whether a request (None: one the loop runs) waits for the end of an unfinished one asked before it. `apart`: they name two threads, or two projects.
+fn waits(new: Option<Kind>, old: Kind, same: bool, apart: bool) -> bool {
+    match new {
+        None => !apart && matches!(old, Side | Write),
+        // git takes the index of a folder, and two threads or projects may share one
+        Some(Write) => matches!(old, Write | Repo) || !apart,
+        Some(Repo) => old == Write || !apart && same,
+        Some(_) => !apart && (same || old == Write),
+    }
+}
+
+/// Something that ends when its other half is dropped, however that happens.
+type End = watch::Receiver<()>;
+async fn ended(e: Vec<End>) { for mut e in e { while e.changed().await.is_ok() {} } }
+/// The reads before the writer `m` have ended, or `most` is over.
+async fn read(m: &str, reads: Vec<(&'static str, End)>, most: Duration) {
+    let until = tokio::time::Instant::now() + most; let mut left = vec![];
+    for (r, e) in reads { if tokio::time::timeout_at(until, ended(vec![e])).await.is_err() { left.push(r) } }
+    if !left.is_empty() { eprintln!("{m} waited {} s for {} and goes ahead", most.as_secs(), left.join(", ")) }
+}
+/// An unfinished request.
+struct Open { m: &'static str, kind: Kind, thread: String, project: String, push: bool, end: End, net: End }
+impl Open {
+    fn apart(&self, thread: &str, project: &str) -> bool {
+        let two = |a: &str, b: &str| !a.is_empty() && !b.is_empty();
+        if two(&self.thread, thread) { self.thread != thread } else { two(&self.project, project) && self.project != project }
+    }
+}
+
+/// What a running request holds back, and the pushes it goes behind.
+struct Hold { end: Option<watch::Sender<()>>, pushes: Vec<End> }
+tokio::task_local! { static HOLD: std::cell::RefCell<Hold>; }
+/// The running request is done with the files and goes to the network (a push, a pull request): what waits for it goes on, and it waits for the pushes before it.
+pub async fn network() {
+    let Ok(before) = HOLD.try_with(|h| { let mut h = h.borrow_mut(); h.end = None; std::mem::take(&mut h.pushes) }) else { return };
+    ended(before).await
+}
+
+/// `f`'s answer to request `id`, also when it panics: nobody else would tell the window, and a pane would wait for ever.
+pub async fn answered(id: Value, f: impl Future<Output = Vec<Value>>) -> Vec<Value> {
+    use futures_util::FutureExt;
+    AssertUnwindSafe(f).catch_unwind().await.unwrap_or_else(|_| vec![json!({"t":"reply","id":id,"ok":false,"error":"Something went wrong inside Backplane, and this was not finished. Try it again."})])
+}
+
+/// A late answer, with the place its request keeps until the loop takes it: at most `MOST` lie here.
+type Late = (Vec<Value>, OwnedSemaphorePermit);
+pub struct Beside { places: Arc<Semaphore>, left: Duration, reads: Duration, open: Vec<Open>, tell: mpsc::UnboundedSender<Late>, late: mpsc::UnboundedReceiver<Late> }
+/// The next late answer; the loop sends it.
+pub async fn late(b: &mut Option<Beside>) -> Vec<Value> {
+    if let Some(b) = b { if let Some((f, _)) = b.late.recv().await { return f } }
+    std::future::pending().await
+}
+impl Beside {
+    /// None: every request in the loop, as before (a window that does not say `late=1`, or `BACKPLANE_LATE=0`).
+    pub fn of(late: bool) -> Option<Beside> { Self::on(late, std::env::var("BACKPLANE_LATE").ok().as_deref()) }
+    fn on(late: bool, set: Option<&str>) -> Option<Beside> {
+        if !late || set == Some("0") { return None }
+        let (tell, late) = mpsc::unbounded_channel();
+        Some(Beside { places: Arc::new(Semaphore::new(MOST)), left: HERE, reads: READS, open: vec![], tell, late })
+    }
+    /// The late answers that are there.
+    fn came(&mut self) -> Vec<Value> { let mut all = vec![]; while let Ok((f, _)) = self.late.try_recv() { all.extend(f) } all }
+    /// The frames to send now: late answers first, then that to `v`, if it is there.
+    pub async fn request(&mut self, hub: &Arc<Hub>, c: &mut Conn, v: &Value) -> Vec<Value> {
+        let (m, p) = (v["m"].as_str().unwrap_or(""), &v["p"]);
+        let (thread, project) = (p["thread"].as_str().unwrap_or(""), p["project"].as_str().unwrap_or(""));
+        let listed = LIST.iter().find(|l| l.0 == m).copied();
+        if listed.is_none() && always(m) { return hub.request(c, v).await }
+        self.open.retain(|o| o.net.has_changed().is_ok());
+        let (mut before, mut reads) = (vec![], vec![]); let kind = listed.map(|l| l.1);
+        for o in self.open.iter().filter(|o| waits(kind, o.kind, o.m == m, o.apart(thread, project))) {
+            if kind == Some(Write) && matches!(o.kind, Read | Repo) { reads.push((o.m, o.end.clone())) } else { before.push(o.end.clone()) }
+        }
+        let Some((m, kind)) = listed else {
+            ended(before).await;
+            let out = hub.request(c, v).await;
+            let mut all = self.came(); all.extend(out); return all
+        };
+        let mut all = vec![];
+        if self.places.available_permits() == 0 { eprintln!("a window has {MOST} unfinished requests: {m} waits until one ends") }
+        let permit = loop {
+            // an answer that lies here has a place too, and nobody but this loop takes it
+            tokio::select! { p = self.places.clone().acquire_owned() => match p { Ok(p) => break p, Err(_) => return all }, Some((f, _)) = self.late.recv() => all.extend(f) }
+        };
+        if self.places.available_permits() == MOST - 1 { self.left = HERE } // nothing else is unfinished
+        let push = m == "project.push" || m == "git.act" && matches!(p["action"].as_str(), Some("push" | "create_pr" | "commit_push" | "commit_push_pr"));
+        // of one thread: a pull request right behind a push finds the branch. All others go by `git::push_lock`, which a hanging push of another repository does not hold
+        let pushes = self.open.iter().filter(|o| push && o.push && o.thread == thread && o.project == project).map(|o| o.net.clone()).collect();
+        let ((end_tx, end), (net_tx, net)) = (watch::channel(()), watch::channel(()));
+        self.open.push(Open { m, kind, thread: thread.into(), project: project.into(), push, end, net });
+        let (answer, mut here) = oneshot::channel();
+        tokio::spawn(run(hub.clone(), c.asker(), v.clone(), (before, reads, self.reads), Hold { end: Some(end_tx), pushes }, (net_tx, permit), (answer, self.tell.clone())));
+        let t = tokio::time::Instant::now();
+        let out = tokio::time::timeout(self.left, &mut here).await;
+        self.left = self.left.saturating_sub(t.elapsed());
+        // closed first: an answer sent in this very moment is taken here, one after it comes late
+        let out = match out { Ok(r) => r.ok(), Err(_) => { here.close(); here.try_recv().ok() } };
+        all.extend(self.came()); // before this one: an older answer never comes after a newer one
+        if let Some(out) = out { hub.asked(c, v, &out, false); all.extend(out) }
+        all
+    }
+}
+async fn run(hub: Arc<Hub>, mut c: Conn, v: Value, (before, reads, most): (Vec<End>, Vec<(&'static str, End)>, Duration), hold: Hold, (_net, permit): (watch::Sender<()>, OwnedSemaphorePermit), (answer, tell): (oneshot::Sender<Vec<Value>>, mpsc::UnboundedSender<Late>)) {
+    // what waits for this one goes on when its answer is on its way, not before
+    HOLD.scope(std::cell::RefCell::new(hold), async {
+        read(v["m"].as_str().unwrap_or(""), reads, most).await;
+        ended(before).await;
+        let out = answered(v["id"].clone(), hub.run(&mut c, &v)).await;
+        let Err(out) = answer.send(out) else { return };
+        if !hub.is_attached(c.client) { return } // the window left: nothing is kept for it
+        hub.asked(&c, &v, &out, true);
+        let _ = tell.send((out, permit));
+    }).await
+}
+
+#[cfg(test)]
+#[path = "beside_tests.rs"]
+mod tests;

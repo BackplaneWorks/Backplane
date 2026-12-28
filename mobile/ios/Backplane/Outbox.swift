@@ -57,9 +57,20 @@ struct DDelivery: Codable, Hashable {
     }
 }
 
+/// A text sent while connected is here too until the hub has answered, so it outlives the app. `going` are those: their bubble stands in the thread, so they
+/// have no row and do not go a second time.
 struct Outbox: Codable, Equatable {
     /// `replyTo`: the message it answers, as `message.send` takes it (`{id, text}`, feature `reply`); nil for a plain message (and in an older outbox file)
-    struct Item: Codable, Equatable { var thread: String; var text: String; var clientId: String; var replyTo: [String: String]? = nil }
+    /// `voice`: the mark of a dictated one, as JSON
+    struct Item: Codable, Equatable { var thread: String; var text: String; var clientId: String; var replyTo: [String: String]? = nil; var voice: String? = nil
+        /// What `message.send` takes, the same at every try: by its clientId the hub knows a message it has posted already.
+        var request: [String: Any] {
+            var p: [String: Any] = ["thread": thread, "text": text, "clientId": clientId]
+            if let replyTo { p["replyTo"] = replyTo }
+            if let voice, let v = (try? JSONSerialization.jsonObject(with: Data(voice.utf8))) as? [String: Any] { p["voice"] = v }
+            return p
+        }
+    }
     /// oldest first: the order they were written, and the order they go
     private(set) var items: [Item] = []
 
@@ -70,10 +81,10 @@ struct Outbox: Codable, Equatable {
     init(items: [Item] = []) { self.items = items }
 
     /// Keep a message. An empty text, or a clientId already kept, changes nothing.
-    mutating func push(thread: String, text: String, clientId: String, replyTo: [String: String]? = nil) {
+    mutating func push(thread: String, text: String, clientId: String, replyTo: [String: String]? = nil, voice: String? = nil) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty, !clientId.isEmpty, !items.contains(where: { $0.clientId == clientId }) else { return }
-        items.append(Item(thread: thread, text: t, clientId: clientId, replyTo: replyTo))
+        items.append(Item(thread: thread, text: t, clientId: clientId, replyTo: replyTo, voice: voice))
     }
     /// Take one out (Remove, or Edit, whose text goes back into the draft); nil when it is not here.
     @discardableResult mutating func remove(_ clientId: String) -> Item? {
@@ -84,12 +95,14 @@ struct Outbox: Codable, Equatable {
     mutating func sent(_ clientId: String) { remove(clientId) }
     /// What to send next: the oldest of all threads.
     var next: Item? { items.first }
+    /// The same, but not of these threads: a message with pictures still goes first there.
+    func next(behind: Set<String>, going: Set<String> = []) -> Item? { items.first { !behind.contains($0.thread) && !going.contains($0.clientId) } }
     var isEmpty: Bool { items.isEmpty }
     func has(_ thread: String) -> Bool { items.contains { $0.thread == thread } }
 
     /// A thread's rows for the strip, oldest first, in the hub's row shape.
-    func rows(_ thread: String) -> [DQueueRow] {
-        items.filter { $0.thread == thread }.map {
+    func rows(_ thread: String, going: Set<String> = []) -> [DQueueRow] {
+        items.filter { $0.thread == thread && !going.contains($0.clientId) }.map {
             DQueueRow(msg: $0.clientId, tag: Self.tag, text: Self.firstLine($0.text),
                       buttons: [DQueueButton(label: "Edit", action: Self.edit, value: $0.clientId), DQueueButton(label: "Remove", action: Self.remove, value: $0.clientId)])
         }
@@ -108,4 +121,71 @@ struct Outbox: Codable, Equatable {
     func encoded() -> Data { (try? JSONEncoder().encode(self)) ?? Data("{\"items\":[]}".utf8) }
     /// What was saved; an unreadable file is an empty outbox.
     static func decoded(_ d: Data?) -> Outbox { d.flatMap { try? JSONDecoder().decode(Outbox.self, from: $0) } ?? Outbox() }
+}
+
+/// Draft keys of the text fields that belong to no thread (a new thread's text, a room's post): the computer, a space, what is written. Pure (test: OutboxTests).
+enum BoxDraft {
+    static func key(_ hub: String, _ what: String) -> String { hub + " " + what }
+    /// What is typed as the answer to an agent's question.
+    static func ask(_ thread: String, _ ask: String) -> String { "ask/" + thread + "/" + ask }
+    /// Where the words go when their question is closed: with it when it was answered; else to the thread's empty message field, or they stay
+    /// ("" is the hub's word for no answer: it restarted, or somebody dismissed it).
+    enum Closed { case gone, field, stay }
+    static func closed(_ answered: String?, field: String) -> Closed {
+        if let answered, !answered.isEmpty { return .gone }
+        return field.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .field : .stay
+    }
+    /// The answers kept for `thread` whose question its page does not show (`shown`, their ids): it was closed while this phone was away, and the hub sends only
+    /// open ones. A linked computer's thread (`~`) never lists its questions, so nothing is known there.
+    static func closedAway(_ hub: String, _ thread: String, shown: some Collection<String>, _ keys: some Sequence<String>) -> [String] {
+        let own = key(hub, ask(thread, ""))
+        return thread.contains("~") ? [] : keys.filter { $0.hasPrefix(own) && !shown.contains(String($0.dropFirst(own.count))) }.sorted()
+    }
+    /// The ones of `hub` among all draft keys: they go when it is forgotten (a thread's draft has no space in its key).
+    static func of(_ hub: String, _ keys: some Sequence<String>) -> [String] { keys.filter { $0.hasPrefix(hub + " ") } }
+    /// `thread.create`'s clientId: made at the first Start and kept beside the text until the thread is there, so a Start pressed again after a lost
+    /// answer, also in an app started anew, names the thread already made. Also whether `pics` (the pictures' sizes) are the first Start's.
+    static func start(_ box: String, pics: [Int], get: (String) -> String?, put: (String, String) -> Void, fresh: () -> String) -> (id: String, samePics: Bool) {
+        let sizes = pics.map(String.init).joined(separator: ",")
+        guard let kept = get(idKey(box)), !kept.isEmpty else { let id = fresh(); put(idKey(box), id + " " + sizes); return (id, true) }
+        let p = kept.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        return (p[0], p.last == sizes)
+    }
+    static func idKey(_ box: String) -> String { box + " id" }
+    /// The person took every word out: what is typed next is another thread, so the id goes; not while a Start is on its way (its answer decides).
+    static func emptied(_ old: String, _ new: String, starting: Bool) -> Bool { !old.isEmpty && new.isEmpty && !starting }
+    /// The hub made this thread at an earlier Start, with `first` as its message (nil: it was made now): the words it has not got, for its draft.
+    static func left(_ text: String, first: String?) -> String? {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let first, !t.isEmpty, t != first.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        return t
+    }
+    /// What New thread still says of a failed Start: that there was no line goes once there is one again, any other reason stays.
+    static func still(_ error: String, online: Bool) -> String { online && error == "Offline" ? "" : error }
+    /// Where a pressed Start waits (StartWait): among the drafts, beside its text, so it goes with them when the computer is forgotten.
+    static func waitKey(_ box: String) -> String { box + " wait" }
+    static func waiting(_ hub: String, _ keys: some Sequence<String>) -> [String] { of(hub, keys).filter { $0.hasSuffix(" wait") }.map { String($0.dropLast(5)) } }
+}
+
+/// A pressed Start the hub has not answered yet (New thread), kept beside its text and id (BoxDraft). It goes by itself when the phone is connected, until
+/// the person takes it back or changes anything, or it is too old: then the sheet asks. Pure (test: OutboxTests). Android: Outbox.kt.
+struct StartWait: Codable, Equatable {
+    /// When it was pressed, by this phone's clock, ms.
+    var at: Int
+    /// The pairing it was pressed for, as a hash: a computer paired anew at the same address is another one.
+    var mark: String
+    var project: String
+    /// What it runs with (DNewThreadChoice.params).
+    var choice: [String: String]
+    /// Its pictures' sizes: they are in memory only, so an app started anew has them no more.
+    var pics: [Int]
+    /// It was on its way once, so the thread may be there.
+    var left = false
+    /// How long it goes by itself, ms: half an hour.
+    static let lasts = 30 * 60_000
+    /// May it go without being asked? `once`: this hub answers a repeated Start with the thread already made (feature `startOnce`); an older one could make a second,
+    /// and so could another machine (`~` in the project: it is made there), whose version this hub does not say.
+    func goes(_ now: Int, mark: String, pics: [Int], once: Bool) -> Bool { now >= at && now <= at + Self.lasts && mark == self.mark && pics == self.pics && (!left || (once && !project.contains("~"))) }
+    var encoded: String { (try? JSONEncoder().encode(self)).map { String(decoding: $0, as: UTF8.self) } ?? "" }
+    static func decoded(_ s: String?) -> StartWait? { s.flatMap { try? JSONDecoder().decode(StartWait.self, from: Data($0.utf8)) } }
 }

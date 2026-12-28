@@ -14,9 +14,8 @@ struct Rig { hub: Arc<Hub>, ag: Arc<Agents>, mgr: Arc<Accounts>, dir: crate::pla
 fn fresh(name: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("fo-{name}")) }
 fn now() -> u64 { crate::hub::now_ms() / 1000 }
 async fn rig(name: &str, provider: &str) -> Rig {
-    use crate::plat::fs::PermissionsExt;
     let (mut dir, home, work, bin) = (fresh(&format!("{name}-rec")), fresh(&format!("{name}-home")), fresh(&format!("{name}-work")), fresh(&format!("{name}-bin")));
-    for cli in ["claude", "codex"] { let p = bin.join(cli); std::fs::write(&p, STANDIN.replace("@DIR@", &crate::plat::fs::script_path(&dir))).unwrap(); std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap(); }
+    for cli in ["claude", "codex"] { let p = bin.join(cli); crate::plat::tmp::exe(&p, STANDIN.replace("@DIR@", &crate::plat::fs::script_path(&dir))); }
     let log = format!("{{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"f\",\"root\":{root},\"at\":1700000000}}\n{{\"$\":\"ThreadCreated\",\"id\":\"{T}\",\"project\":\"p1\",\"title\":\"Fixture\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"{provider}\",\"model\":\"\",\"at\":1700000001}}\n", root = serde_json::to_string(&work.to_string_lossy()).unwrap());
     std::fs::write(home.join("events.jsonl"), log).unwrap();
     std::fs::write(home.join("token"), "tok").unwrap(); // a phone's socket (data/1) presents it
@@ -286,6 +285,9 @@ impl Rig {
     assert!(hello["features"].as_array().unwrap().contains(&json!("accounts")));
     let (id, m) = call("accounts.page", json!({})); let page = reply(&mut ws, id, m).await; assert_eq!(page["ok"], true, "{page}");
     let row = &page["result"]["providers"][0]["accounts"][0]; assert_eq!((row["label"].as_str().unwrap(), row["line"].as_str().unwrap(), row["tone"].as_str().unwrap()), ("Work", "sign-in expired", "bad"));
+    // the charts, which a browser may read, are only read: nothing named beside them is done
+    let (id, m) = call("accounts.usage", json!({"frame":"7d","profile":w.0,"action":"remove"})); let u = reply(&mut ws, id, m).await; assert_eq!((u["ok"].clone(), u["result"]["frame"].clone()), (json!(true), json!("7d")), "{u}");
+    let (id, m) = call("accounts.page", json!({})); assert_eq!(reply(&mut ws, id, m).await["result"]["providers"][0]["accounts"][0]["label"], "Work", "the account is still there");
     let (id, m) = call("account.act", json!({"profile":w.0,"action":"signin"})); let v = reply(&mut ws, id, m).await; assert_eq!(v["ok"], true, "{v}");
     let mut view = v["result"]["account"].clone();
     let end = Instant::now() + Duration::from_secs(PATIENCE);
@@ -353,7 +355,6 @@ impl Rig {
 /// When a thread is waiting on a missing CLI and the CLI is still absent when the 15-minute hold ends, ticks stay quiet (no repeated failed starts or messages).
 /// As soon as the CLI appears (or another installed provider in the order frees up), the thread resumes with `RETRY_TEXT` and never claims a limit reset.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_missing_cli_waits_quietly_until_installed_or_another_provider_frees_up() {
-    use crate::plat::fs::PermissionsExt;
     let r = rig("missing-quiet", "claude").await;
     let bin = r.ag.cli.dir().unwrap().to_path_buf();
     let claude_bin = bin.join("claude");
@@ -374,8 +375,7 @@ impl Rig {
     assert_eq!(r.turns().len(), 0);
     assert!(!r.hub.setting(&format!("provider.resume.{T}")).await.unwrap_or_default().is_empty(), "resume record stays ready until CLI appears");
     // 2. Installing the CLI lets the next tick resume cleanly with RETRY_TEXT and the original user request.
-    std::fs::write(&claude_bin, &saved).unwrap();
-    std::fs::set_permissions(&claude_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::plat::tmp::exe(&claude_bin, &saved);
     r.tick(due + 61).await;
     r.rest(T, "completed", 1).await;
     let ts = r.turns();
@@ -410,8 +410,7 @@ impl Rig {
     r.tick(codex_reset + 60).await;
     assert_eq!(r.provider(T).await, "codex", "returns must skip missing Claude CLI");
     // Once Claude is installed again, returns() moves the thread back saying "trying it again" (not "it has reset")
-    std::fs::write(&claude_bin, &saved).unwrap();
-    std::fs::set_permissions(&claude_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::plat::tmp::exe(&claude_bin, &saved);
     r.tick(codex_reset + 120).await;
     assert_eq!(r.provider(T).await, "claude");
     r.said(T, |l| l == "Back on Claude (Personal): trying it again" || l == "Back on Claude (Work): trying it again").await;

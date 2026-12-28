@@ -9,7 +9,7 @@ use std::{
 };
 
 #[derive(PartialEq, serde::Serialize, serde::Deserialize)]
-pub(super) struct Key(PathBuf, PathBuf, PathBuf, String);
+pub(super) struct Key(PathBuf, PathBuf, PathBuf, String, Vec<(String, String)>);
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Entry {
@@ -55,8 +55,9 @@ pub(crate) fn current(home: &Path, pcb: &Path) -> std::io::Result<String> {
 }
 
 impl Key {
-    pub(super) fn new(home: &Path, cli: &Path, pcb: &Path, kicad: &str) -> Self {
-        Self(home.into(), cli.into(), pcb.into(), kicad.into())
+    /// `models`: the model folders the scene is made with. One made before they were found is not this one.
+    pub(super) fn new(home: &Path, cli: &Path, pcb: &Path, kicad: &str, models: &[(String, String)]) -> Self {
+        Self(home.into(), cli.into(), pcb.into(), kicad.into(), models.into())
     }
 
     fn index_path(&self) -> Option<PathBuf> {
@@ -185,7 +186,7 @@ fn index_rejects_changed_models_missing_assets_and_force() {
     for path in [&board, &scene, &glb] {
         fs::write(path, b"test").unwrap();
     }
-    let key = || Key::new(&root, &board, &board, "");
+    let key = || Key::new(&root, &board, &board, "", &[]);
     let summary = serde_json::json!({
         "inputs": {(board.to_str().unwrap()):file_stamp(&board).unwrap().map(|t| (t.0,t.1)), (model.to_str().unwrap()):null},
         "scene_json":scene, "assets":["board.glb"], "schema":4
@@ -194,6 +195,8 @@ fn index_rejects_changed_models_missing_assets_and_force() {
     let initial = current(&root, &board).unwrap();
     assert_eq!(prepared["revision"], initial);
     assert!(key().lookup(false).is_some());
+    let models = [("KICAD10_3DMODEL_DIR".to_string(), "/models".to_string())];
+    assert!(Key::new(&root, &board, &board, "", &models).lookup(false).is_none(), "made without the models");
     // Simulate a restarted hub, then invalidate both tiers.
     RECENT.lock().unwrap().retain(|e| e.key != key());
     assert!(key().lookup(false).is_some());

@@ -4,6 +4,21 @@ import Foundation
 
 /// The hub's edit and the typing rule, in characters (Unicode scalars, as the hub counts). Pure; the same vectors as the hub's place.rs.
 enum VoiceEdit {
+    /// The Save of the TypeSafe key: name, purpose. Any other key Save of the page is the OpenAI key's.
+    private static let jevKey = "typesafe-api-key\u{1f}"
+    /// Settings, Voice: the box whose text a button sends; nil for a button that sends its own value.
+    static func box(_ action: String, _ value: String) -> String? {
+        if action == "secret-save" { return value.hasPrefix(jevKey) ? "tskey" : "kval" }
+        return ["voice-term": "vterm", "voice-phrases": "vphrase", "voice-jev-model": "vjevmodel", "voice-always-ignore": "valwign"][action]
+    }
+    /// What a press sends, `typed` being the boxes the person changed; nil: nothing. A box not touched is not sent (an empty one would clear what the hub
+    /// keeps). Emptied by hand, the model and the apps are cleared; the keys, the phrases and the terms have nothing to clear that way.
+    static func sends(_ action: String, _ value: String, typed: [String: String]) -> String? {
+        guard let name = box(action, value) else { return value }
+        guard let text = typed[name] else { return nil }
+        let blank = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return blank && ["secret-save", "voice-term", "voice-phrases"].contains(action) ? nil : text
+    }
     static func scalars(_ s: String) -> [Unicode.Scalar] { Array(s.unicodeScalars) }
     static func string(_ a: some Sequence<Unicode.Scalar>) -> String { var v = String.UnicodeScalarView(); v.append(contentsOf: a); return String(v) }
     static func count(_ s: String) -> Int { s.unicodeScalars.count }

@@ -63,7 +63,8 @@ enum DataFold {
         if !tools.isEmpty { parts.append(calls(tools.count)) }
         if let last = tools.last, live, run.last.map(isThought) != true {
             let name = last.tool?.name ?? ""
-            let first = String((last.text.split(separator: "\n", omittingEmptySubsequences: false).first ?? "").prefix(160)).trimmingCharacters(in: .whitespacesAndNewlines)
+            let firstLine = last.text.split(separator: "\n", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? ""
+            let first = String(firstLine.prefix(160))
             let what = name == "To-do" || first.isEmpty ? name : first
             if d > 0 { parts.append(steps(d)) }
             parts.append("running: " + what)
@@ -86,8 +87,9 @@ enum DataFold {
         return first.count < t.count ? first + " …" : first
     }
 
-    /// `running`: the thread's turn runs, so a run at the very end of the thread is still growing.
-    static func rows(_ all: [DEntry], running: Bool) -> [DRow] {
+    /// `running`: the thread's turn runs, so a run at the very end of the thread is still growing. `split`: runs the reader opened, by first
+    /// entry; older entries that arrive before one fold on their own, so the open run keeps its id, its state and its place.
+    static func rows(_ all: [DEntry], running: Bool, split: Set<String> = []) -> [DRow] {
         // Older snapshots cleared the live flag but kept the synthetic ID.
         // A :stopped message was committed when the turn was interrupted.
         let entries = all.filter { e in
@@ -99,7 +101,7 @@ enum DataFold {
         while i < entries.count {
             guard folds(entries[i]) else { out.append(.entry(entries[i])); i += 1; continue }
             var j = i
-            while j < entries.count, folds(entries[j]) { j += 1 }
+            while j < entries.count, folds(entries[j]), j == i || !split.contains(entries[j].id) { j += 1 }
             let run = Array(entries[i..<j]); let live = running && j == entries.count
             out.append(.fold(DFold(id: run[0].id, items: run, label: label(run, live: live), live: live)))
             i = j

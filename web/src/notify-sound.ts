@@ -9,6 +9,10 @@ export interface NeedsSectionLike {
 
 export const NOTIFY_SOUND_COOLDOWN_MS = 3000;
 export const NOTIFY_SOUND_URL = "/assets/notify.mp3";
+/** How long an idle audio context stays awake: after the unlock, and after the last sound (its tail is still on its way to a slow headset). */
+export const NOTIFY_SOUND_REST_MS = 500;
+/** How long a sleeping context gets to wake up before the sound is played without it. */
+export const NOTIFY_SOUND_WAKE_MS = 300;
 
 /** Pure tracker for newly arrived "needs" items and alert frames with cooldown coalescing. */
 export class NeedsSoundTracker {
@@ -77,13 +81,31 @@ export class NeedsSoundTracker {
   }
 }
 
-/** Browser audio player backed by Web Audio API with HTMLAudioElement fallback. */
+/** Chrome and Firefox on a computer play the plain audio element. WebKit, which has no requestIdleCallback, wants a context; on Android the
+ * element would ask for the phone's sound and lower other music, which a context does not. */
+export function playsPlainly(): boolean {
+  return typeof window !== "undefined" && "requestIdleCallback" in window && !/Android/.test(navigator.userAgent);
+}
+
+/** Browser audio player. Once the person has clicked or typed, Chrome and Firefox on a computer play the plain audio element: opening an audio context
+ * makes the page wait for the computer's audio system, on Linux measured up to 2.4 s with nothing answering. WebKit and Android play through a context,
+ * which WebKit wants opened in a gesture; so does any browser that refuses the element.
+ * An awake context renders silence some 290 times a second, in a hidden tab too, so it sleeps whenever nothing plays. */
 export class NotifySoundPlayer {
   private readonly tracker = new NeedsSoundTracker();
   private ctx: AudioContext | null = null;
   private buffer: AudioBuffer | null = null;
   private loading: Promise<AudioBuffer | null> | null = null;
   private unlocked = false;
+  /** Sounds on their way or playing: the context stays awake while there is one. */
+  private busy = 0;
+  /** We asked the context to suspend. Its `state` may still say "running" for a moment. */
+  private asleep = false;
+  /** The browser did not wake the context without a gesture: it is never put to sleep again on this page. */
+  private stayAwake = false;
+  /** Plays instead of the context, or when that will not. Loaded once in a gesture: WebKit lets no other element play later without one. */
+  private spare: HTMLAudioElement | null = null;
+  private restTimer: ReturnType<typeof setTimeout> | null = null;
 
   public setEnabled(on: boolean): void {
     this.tracker.setEnabled(on);
@@ -120,15 +142,66 @@ export class NotifySoundPlayer {
     const unlock = () => {
       if (this.unlocked) return;
       this.unlocked = true;
-      const ctx = this.ensureContext();
-      if (ctx && ctx.state === "suspended") {
-        void ctx.resume().catch(() => {});
-      }
+      this.spareElement()?.load();
+      const open = () => {
+        const ctx = this.ensureContext();
+        if (ctx) ctx.resume().then(() => { this.asleep = false; this.restSoon(); }, () => {});
+      };
+      // WebKit, which wants it inside the gesture, has no requestIdleCallback; a browser that refused once gets it inside the gesture too.
+      // Where the element plays none is needed, unless a sound from before this gesture opened one and waits in it.
+      if (!window.requestIdleCallback || this.stayAwake) open();
+      else if (this.ctx || !playsPlainly()) window.requestIdleCallback(open, { timeout: 900 });
       window.removeEventListener("pointerdown", unlock, true);
       window.removeEventListener("keydown", unlock, true);
     };
     window.addEventListener("pointerdown", unlock, { capture: true, passive: true });
     window.addEventListener("keydown", unlock, { capture: true, passive: true });
+  }
+
+  private restSoon(): void {
+    if (this.restTimer !== null) clearTimeout(this.restTimer);
+    this.restTimer = null;
+    if (this.stayAwake) return;
+    this.restTimer = setTimeout(() => {
+      this.restTimer = null;
+      if (this.busy > 0 || this.stayAwake || this.ctx?.state !== "running") return;
+      this.asleep = true;
+      void this.ctx.suspend().catch(() => {});
+    }, NOTIFY_SOUND_REST_MS);
+  }
+
+  private soundDone(): void {
+    this.busy--;
+    if (this.busy === 0) this.restSoon();
+  }
+
+  /** Awake and ready to play. False: the browser refused, and the caller plays the sound another way. */
+  private async wake(ctx: AudioContext): Promise<boolean> {
+    if (ctx.state === "running" && !this.asleep) return true;
+    const resumed = ctx.resume();
+    // Before the first gesture nothing was put to sleep by us: the browser holds the sound back until there is one, as ever.
+    if (!this.unlocked && !this.stayAwake) { await resumed; return true; }
+    const ok = await new Promise<boolean>((done) => {
+      const timer = setTimeout(() => done(false), NOTIFY_SOUND_WAKE_MS);
+      const end = (awake: boolean) => { clearTimeout(timer); done(awake); };
+      resumed.then(() => end(ctx.state === "running"), () => end(false));
+    });
+    if (ok) { this.asleep = false; return true; }
+    if (!this.stayAwake) {
+      this.stayAwake = true;
+      this.unlocked = false;
+      this.installUnlockListeners(); // the next gesture wakes it, and awake it stays
+    }
+    return false;
+  }
+
+  private spareElement(): HTMLAudioElement | null {
+    if (!this.spare && typeof Audio !== "undefined") {
+      this.spare = new Audio();
+      this.spare.preload = "none"; // nothing is fetched before it is needed
+      this.spare.src = NOTIFY_SOUND_URL;
+    }
+    return this.spare;
   }
 
   private ensureContext(): AudioContext | null {
@@ -161,31 +234,43 @@ export class NotifySoundPlayer {
     return this.loading;
   }
 
+  private async playPlain(): Promise<boolean> {
+    try {
+      const el = this.spareElement();
+      if (!el) return false;
+      if (el.currentTime > 0) el.currentTime = 0;
+      await el.play();
+      return true;
+    } catch {
+      return false; // Browser autoplay blocked before user gesture — ignore silently.
+    }
+  }
+
   private async playNow(): Promise<void> {
+    if (this.unlocked && !this.stayAwake && playsPlainly() && await this.playPlain()) return;
     const ctx = this.ensureContext();
     if (ctx) {
+      this.busy++;
+      let started = false;
       try {
-        if (ctx.state === "suspended") await ctx.resume();
-        const buf = await this.loadBuffer(ctx);
-        if (buf) {
-          const src = ctx.createBufferSource();
-          src.buffer = buf;
-          src.connect(ctx.destination);
-          src.start(0);
-          return;
+        if (await this.wake(ctx)) {
+          const buf = await this.loadBuffer(ctx);
+          if (buf) {
+            const src = ctx.createBufferSource();
+            src.buffer = buf;
+            src.connect(ctx.destination);
+            src.onended = () => this.soundDone();
+            src.start(0);
+            started = true;
+            return;
+          }
         }
       } catch {
         // Fall through to HTMLAudioElement or silently ignore autoplay restriction.
+      } finally {
+        if (!started) this.soundDone();
       }
     }
-    if (typeof Audio !== "undefined") {
-      try {
-        const el = new Audio(NOTIFY_SOUND_URL);
-        el.preload = "auto";
-        await el.play();
-      } catch {
-        // Browser autoplay blocked before user gesture — ignore silently.
-      }
-    }
+    await this.playPlain();
   }
 }

@@ -1,3 +1,4 @@
+import { ChatFeed } from "./chat-feed";
 // Swarm board view: full parity with GPUI desktop and mobile swarm rooms.
 // Uses the shared DOM-only markdown renderer (`md.ts`), incremental post DOM
 // reconciliation (so native text selection across posts is preserved across
@@ -8,13 +9,16 @@
 // badge (`@Desk`) on its chip, its posts and its claims, a member here none;
 // `room.sync` is the strip under the bar (where the swarm runs; what is wrong
 // or was just put right); Add member offers the linked machines (`room.machines`).
+import { el } from "./dom";
 import { preparePostImage, type PostImage } from "./image-upload";
+import { Pictures } from "./picture-again";
+import { showSmallPicture } from "./small-picture";
 import { ImageUrlCache } from "./snapshot-cache";
 import { t, trs } from "./i18n";
 import { DeleteAsk, postDeletable, withoutEntry } from "./message-delete";
 import { renderMarkdown } from "./md";
 import { formatAge } from "./sidebar";
-import { parsePickerResponse, type PickerProviderGroup } from "./model-picker-model";
+import { compactModelLabel, matchesModelQuery, parsePickerResponse, type PickerProviderGroup } from "./model-picker-model";
 
 export interface SwarmRoom {
   id: string;
@@ -126,13 +130,6 @@ export interface SwarmViewCallbacks {
   onLoadPicker?: (thread: string) => Promise<unknown>;
   onOpenThread: (threadId: string) => void;
   onLoadImage: (entryId: string, path: string) => Promise<{ url?: string; mime?: string; data?: string } | null>;
-}
-
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string): HTMLElementTagNameMap[K] {
-  const n = document.createElement(tag);
-  if (cls) n.className = cls;
-  if (text !== undefined) n.textContent = text;
-  return n;
 }
 
 function str(o: Record<string, unknown>, k: string): string {
@@ -348,7 +345,7 @@ export class SwarmView {
   private membersEl: HTMLElement;
   private scrollEl: HTMLElement;
   private feedEl: HTMLElement;
-  private latestBtn: HTMLButtonElement;
+  private follow: ChatFeed;
   private composerEl: HTMLElement;
   private inputEl: HTMLTextAreaElement;
   private postBtn: HTMLButtonElement;
@@ -375,8 +372,8 @@ export class SwarmView {
     this.renderBoard();
   }
   private postEls = new Map<string, { sig: string; el: HTMLElement }>();
-  private imageCache = new ImageUrlCache();
-  private pinnedToBottom = true;
+  private postPictures = new Pictures(new ImageUrlCache(), showSmallPicture);
+
   private pollTimer: number | null = null;
   private loadingGen = -1;
 
@@ -398,19 +395,7 @@ export class SwarmView {
     this.feedEl = el("div", "bp-swarm-feed");
     this.scrollEl.appendChild(this.feedEl);
 
-    this.latestBtn = el("button", "bp-swarm-latest bp-hidden", t("gpui.swarm.latest", "Latest"));
-    this.latestBtn.type = "button";
-    this.latestBtn.addEventListener("click", () => {
-      this.pinnedToBottom = true;
-      this.latestBtn.classList.add("bp-hidden");
-      this.scrollEl.scrollTop = this.scrollEl.scrollHeight;
-    });
-
-    this.scrollEl.addEventListener("scroll", () => {
-      const near = this.scrollEl.scrollHeight - this.scrollEl.scrollTop - this.scrollEl.clientHeight <= 24;
-      this.pinnedToBottom = near;
-      this.latestBtn.classList.toggle("bp-hidden", near);
-    });
+    this.follow = new ChatFeed(this.scrollEl);
 
     // Drag selection copy: strip hover Copy buttons and insert newlines between multiple posts.
     this.feedEl.addEventListener("copy", (e) => {
@@ -480,7 +465,7 @@ export class SwarmView {
     this.composerEl.append(this.inputEl, this.postBtn);
 
     const wrap = el("div", "bp-swarm-scroll-wrap");
-    wrap.append(this.scrollEl, this.latestBtn);
+    wrap.append(this.scrollEl, this.follow.bar);
 
     this.root.append(this.barEl, this.syncEl, this.membersEl, this.addEl, this.errEl, wrap, this.composerEl);
     container.appendChild(this.root);
@@ -488,6 +473,11 @@ export class SwarmView {
 
   public currentRoomId(): string { return this.roomId; }
   public currentRoom(): SwarmRoom | null { return this.board?.room ?? null; }
+
+  /** A new connection to the hub is up: pictures that failed are asked for again. */
+  public connected(): void {
+    this.postPictures.connected();
+  }
 
   public open(roomId: string): void {
     const changed = this.roomId !== roomId;
@@ -497,17 +487,18 @@ export class SwarmView {
       this.resetComposer();
       this.board = null;
       this.postEls.clear();
+      this.postPictures.clear();
       this.feedEl.replaceChildren(el("div", "bp-dim bp-swarm-empty", t("common.loading", "Loading…")));
       this.barEl.replaceChildren();
       this.membersEl.replaceChildren();
       this.syncEl.classList.add("bp-hidden");
       this.addOpen = false;
       this.addEl.classList.add("bp-hidden");
-      this.pinnedToBottom = true;
-      this.latestBtn.classList.add("bp-hidden");
+      this.follow.reset();
     }
     this.setError("");
     this.root.classList.remove("bp-hidden");
+    this.follow.observe();
     this.stopPoll();
     void this.refresh(false, g).then(() => {
       if (g === this.gen && this.roomId === roomId) this.startPoll(g);
@@ -515,6 +506,7 @@ export class SwarmView {
   }
 
   public hide(): void {
+    this.follow.disconnect();
     this.gen++;
     this.roomId = "";
     this.resetComposer();
@@ -631,7 +623,7 @@ export class SwarmView {
       await this.cb.onPost(id, text, pictures.map(({ name, mime, data }) => ({ name, mime, data })));
       if (pictures !== this.pictures) return;
       this.resetComposer();
-      this.pinnedToBottom = true;
+      this.follow.end();
       await this.refresh(true, this.gen);
     } catch (e) {
       if (pictures !== this.pictures) return;
@@ -751,6 +743,7 @@ export class SwarmView {
     // Posts (reconcile incrementally so selection is kept)
     if (b.posts.length === 0) {
       this.postEls.clear();
+      this.postPictures.clear();
       this.feedEl.replaceChildren(el("div", "bp-dim bp-swarm-empty", t("android.swarm.none", "No posts yet.")));
       return;
     }
@@ -762,11 +755,12 @@ export class SwarmView {
     }
     const offThreads = new Set(b.members.filter((m) => m.reachSay !== "" && m.thread).map((m) => m.thread));
 
-    const wasAtBottom = this.pinnedToBottom;
+
     const prevNodes = new Set(b.posts.map((p) => p.id));
     for (const [id, rec] of this.postEls) {
       if (!prevNodes.has(id)) {
         rec.el.remove();
+        this.postPictures.release(rec.el);
         this.postEls.delete(id);
       }
     }
@@ -787,6 +781,7 @@ export class SwarmView {
         const node = this.buildPostEl(p, claimState, memberMap, off);
         if (rec.el === cursor) cursor = node;
         rec.el.replaceWith(node);
+        this.postPictures.release(rec.el);
         rec.sig = sig;
         rec.el = node;
       }
@@ -797,12 +792,8 @@ export class SwarmView {
       }
     }
 
-    if (wasAtBottom) {
-      this.scrollEl.scrollTop = this.scrollEl.scrollHeight;
-      this.latestBtn.classList.add("bp-hidden");
-    } else {
-      this.latestBtn.classList.remove("bp-hidden");
-    }
+    this.follow.update(b.posts);
+    if (this.follow.pinned) this.follow.end();
   }
 
   /** Add member: an agent like the swarm's first member's, a role, and (with machines linked) where it runs. The hub's refusal is shown as it words it. */
@@ -847,26 +838,27 @@ export class SwarmView {
     const agents = this.addAgents ?? [];
     const group = agents.find((g) => g.provider === f.provider);
     const provRow = agents.length > 0 ? pickRow("bp-swarm-add-agents", "swarm-add-provider", agents.map((g) => ({ value: g.provider, label: g.label || g.provider, ok: g.ok, why: g.why })), f.provider, (v) => { f.provider = v; f.model = ""; f.modelQuery = ""; }) : null;
-    const models = [{ value: "", label: trs("default"), ok: true, why: "", note: "" }, ...(group?.models ?? []).filter((m) => m.value).map((m) => ({ value: m.value, label: m.label || m.value, ok: m.ok, why: m.why, note: m.note || "" }))];
+    const hubDefault = group?.models.find((m) => m.value === "");
+    const models = [
+      { value: "", label: trs("default"), ok: hubDefault ? hubDefault.ok : true, why: hubDefault?.why ?? "", note: hubDefault?.note ?? "" },
+      ...(group?.models ?? []).filter((m) => m.value).map((m) => ({ value: m.value, label: m.label || m.value, ok: m.ok, why: m.why, note: m.note || "" })),
+    ];
     let modelSection: HTMLElement | null = null;
     if (group && models.length > 1) {
       modelSection = el("div", "bp-swarm-add-model-section");
       const listEl = el("div", "bp-swarm-add-machines bp-swarm-add-models");
       const renderModels = () => {
         listEl.replaceChildren();
-        const words = f.modelQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
-        const filtered = words.length === 0
+        const filtered = !f.modelQuery.trim()
           ? models
-          : models.filter((c) => {
-              const hay = `${c.value} ${c.label} ${c.note}`.toLowerCase();
-              return words.every((w) => hay.includes(w));
-            });
+          : models.filter((c) => matchesModelQuery(f.modelQuery, `${c.value} ${c.label} ${c.note}`));
         if (filtered.length === 0) {
           listEl.appendChild(el("span", "bp-swarm-add-empty", t("gpui.nothing.matches", "Nothing matches")));
           return;
         }
         for (const c of filtered) {
-          const btn = el("button", "bp-swarm-pick" + (c.value === f.model ? " on" : ""), c.label);
+          const chipLabel = c.value ? compactModelLabel(c.value, c.label, c.note) : c.label;
+          const btn = el("button", "bp-swarm-pick" + (c.value === f.model ? " on" : ""), chipLabel);
           btn.type = "button";
           btn.disabled = !c.ok;
           if (c.why) btn.title = c.why;
@@ -1000,18 +992,10 @@ export class SwarmView {
         const img = document.createElement("img");
         img.className = "bp-reply-img";
         img.alt = path;
-        const key = `${p.id}|${path}`;
-        const cached = this.imageCache.get(key);
-        if (cached) img.src = cached;
-        else {
-          void this.cb.onLoadImage(p.id, path).then((res) => {
-            if (!res) return;
-            const url = res.url ?? (res.mime && res.data ? `data:${res.mime};base64,${res.data}` : "");
-            if (!url) return;
-            this.imageCache.set(key, url);
-            img.src = url;
-          });
-        }
+        this.postPictures.show(img, `${p.id}|${path}`, async () => {
+          const res = await this.cb.onLoadImage(p.id, path);
+          return res?.url ?? (res?.mime && res.data ? `data:${res.mime};base64,${res.data}` : "");
+        });
         imgsEl.appendChild(img);
       }
     }

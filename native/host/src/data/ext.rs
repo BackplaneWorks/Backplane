@@ -25,8 +25,6 @@
 //! through (never for a turn's end or an ask by themselves: native/host/src/push), and `{"k":"clear","keys","badge"}` when one is dealt with.
 use super::*;
 
-pub const FEATURES: &[&str] = &["actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "diff", "review", "fold", "picker", "voice", "layers", "onboard", "push", "commands", "work", "star", "accounts", "machines", "history", "devices", "find", "notifysettings", "ring", "threadContext", "chats", "codereview"];
-
 const THREAD_ACTS: &[&str] = &["pin", "unpin", "settle", "unsettle", "archive", "unarchive", "delete", "detach", "back"];
 
 /// The composer's chip as the desktop draws it: "claude / opus / high".
@@ -47,7 +45,10 @@ pub fn picker_sections_of(info: &Value, models: &Value, provider: &str, model: &
         let mut o = json!({"label":c["label"],"value":if strip { v.trim_start_matches('@') } else { v },"on":c["on"],"ok":ok,"why":if ok { "" } else { note }});
         if ok && !note.is_empty() { o["note"] = json!(note); }
         o }).collect() };
-    let mut rows = vec![json!({"label":"default","value":"","on":model.is_empty(),"ok":true,"why":""})];
+    let default_note = info["about"][provider]["labels"]["default"].as_str().unwrap_or("");
+    let mut default_row = json!({"label":"default","value":"","on":model.is_empty(),"ok":true,"why":""});
+    if !default_note.is_empty() { default_row["note"] = json!(default_note); }
+    let mut rows = vec![default_row];
     for r in models[provider].as_array().into_iter().flatten() { let v = r["value"].as_str().unwrap_or(""); if !v.is_empty() { rows.push(json!({"label":r["label"],"value":v,"on":v == model,"ok":r["ok"],"why":r["why"]})) } }
     if !model.is_empty() && !rows.iter().any(|c| c["value"] == model) { rows.push(json!({"label":model,"value":model,"on":true,"ok":true,"why":""})) }
     let efforts = plain(&k["efforts"], false);
@@ -204,6 +205,9 @@ pub(super) fn known_any(hub: &Hub, m: &crate::model::Model, id: &str) -> bool { 
 
 fn contains(hay: &str, needle: &str) -> bool { hay.to_lowercase().contains(needle) }
 
+/// Whether an account method is of a Google account: only the two that name one. The page and the charts are nobody's, whatever else came with the request.
+fn googles(m: &str, p: &Value) -> bool { matches!(m, "account.view" | "account.act") && crate::google::phone::is(s(p, "profile")) || m == "account.act" && s(p, "provider") == "google" && s(p, "action") == "add" }
+
 /// Accounts on a phone (feature "accounts"; settings/accounts_phone.rs draws them): the hub's own `accounts` request, as this connection. A data/1 socket is admitted only with the
 /// hub's token or a paired device's (every pairing is full access; a linked machine never holds one), so it is granted the accounts the way a desktop view is by naming
 /// `accountProfiles`, and the grant ends with the connection. `account.act {profile?, provider?, action: signin|add|code|cancel|check|remove, label?, code?}` answers the account
@@ -213,18 +217,21 @@ async fn accounts(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value) -> Result<Va
     crate::settings::accounts_hub::grant_client(&c.gen, c.client);
     let (zone, now) = (hub.setting("tz.machine").await.unwrap_or_default(), crate::hub::now_ms() / 1000);
     let list = |r: Value| r["result"].clone();
+    // the charts are read, whatever else is asked with them: `profile`, `provider` and `action` belong to the account methods below
+    if m == "accounts.usage" { return Ok(list(rpc(hub, c, "accounts", json!({"op":"usage","frame":p["frame"]})).await?)) }
     let id = s(p, "profile").to_string();
     let one = |snap: &Value, id: &str| ph::view(snap, id, &zone, now).map(|a| json!({"account":a})).ok_or_else(|| err("that account is gone"));
     // Google (google/phone.rs): a third provider, `google:<id>` profiles
     let g = crate::google::get();
-    if let Some(g) = &g { if crate::google::phone::is(&id) || (m == "account.act" && s(p, "provider") == "google" && s(p, "action") == "add") {
+    if let Some(g) = &g { if googles(m, p) {
         return match m {
             "account.view" => g.phone_view(&id).await.map(|a| json!({"account":a})).ok_or_else(|| err("that account is gone")),
-            _ => match g.phone_act(p).await {
+            "account.act" => match g.phone_act(p).await {
                 Ok(Some(a)) => Ok(json!({"account":a})),
                 Ok(None) => { let r = rpc(hub, c, "accounts", json!({"op":"list"})).await?; let mut page = ph::page(&list(r), &zone, now); if let Some(a) = page["providers"].as_array_mut() { a.push(g.phone_provider().await) } Ok(page) }
                 Err(e) => Err(err(&e)),
             },
+            _ => Err(err("no such account method")),
         }
     } }
     match m {
@@ -248,13 +255,20 @@ async fn accounts(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value) -> Result<Va
                 }
                 "signin" => list(rpc(hub, c, "accounts", json!({"op":"login","profile":id,"mode":"device"})).await?),
                 "check" => list(rpc(hub, c, "accounts", json!({"op":"status","profile":id,"asked":true})).await?),
+                // the saved default names this account's number before its last sign-in: the person says it is still the one (`accounts.default`, as the desktop's button)
+                "default" => {
+                    let cur = list(rpc(hub, c, "accounts", json!({"op":"list"})).await?);
+                    let Some(a) = cur["profiles"].as_array().and_then(|a| a.iter().find(|x| x["id"] == id.as_str())) else { return Err(err("that account is gone")) };
+                    rpc(hub, c, "accounts.default", json!({"provider":a["provider"],"profile":id,"epoch":a["epoch"]})).await?;
+                    list(rpc(hub, c, "accounts", json!({"op":"list"})).await?)
+                }
                 "code" | "cancel" => {
                     let cur = list(rpc(hub, c, "accounts", json!({"op":"list"})).await?); let att = attempt(&cur);
                     let q = if action == "code" { json!({"op":"respond","profile":id,"attempt":att,"code":s(p, "code")}) } else { json!({"op":"cancel","profile":id,"attempt":att}) };
                     list(rpc(hub, c, "accounts", q).await?)
                 }
                 "remove" => { let r = list(rpc(hub, c, "accounts", json!({"op":"remove","profile":id})).await?); return Ok(ph::page(&r, &zone, now)) }
-                _ => return Err(err("action: signin, add, code, cancel, check or remove")),
+                _ => return Err(err("action: signin, add, code, cancel, check, default or remove")),
             };
             one(&snap, &id)
         }
@@ -268,6 +282,7 @@ pub fn for_browser(mut v: Value) -> Value {
     let may = |p: Value| policy("account.act", &p) != Policy::Denied;
     if let Some(a) = v.get_mut("account") {
         if let Some(acts) = a.get_mut("actions").and_then(Value::as_array_mut) { acts.retain(|x| may(json!({"action": s(x, "action")}))) }
+        if a["message"] == crate::settings::accounts_people::OUTDATED { a["message"] = json!("") } // the page shows no default, and has no button for it
         a["remove"] = json!(""); a["web"] = json!(true);
     }
     if let Some(ps) = v.get_mut("providers").and_then(Value::as_array_mut) {
@@ -350,7 +365,7 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
             }
         }
         "badge.list" => Ok(crate::present::badge::list()),
-        "accounts.page" | "account.view" | "account.act" => Box::pin(accounts(hub, c, m, p)).await.map(|v| if is_browser { for_browser(v) } else { v }),
+        "accounts.page" | "accounts.usage" | "account.view" | "account.act" => Box::pin(accounts(hub, c, m, p)).await.map(|v| if is_browser { for_browser(v) } else { v }),
         "search" => Box::pin(search(hub, p)).await,
         // find in a thread (Ctrl+F on the desktop): every message with every word, oldest first, for next and previous
         "find" => { let th = s(p, "thread"); if !known_thread(&*hub.model().await, th) { return Some(Err(err("unknown thread"))) }
@@ -453,12 +468,17 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
         "files.act" => { let op = s(p, "op");
             if !matches!(op, "save" | "trash" | "duplicate" | "newfile" | "mkdir" | "rename") { return Some(Err(err("op: save, trash, duplicate, newfile, mkdir or rename"))) }
             rpc(hub, c, "files.op", json!({"thread":s(p, "thread"),"op":op,"path":s(p, "path"),"to":s(p, "to"),"text":s(p, "text"),"base":s(p, "base")})).await.map(result) }
-        "files.find" => rpc(hub, c, "files.list", json!({"thread":s(p, "thread")})).await.map(result),
+        "files.find" => rpc(hub, c, "files.list", json!({"thread":s(p, "thread"),"q":s(p, "q")})).await.map(result),
         "files.git" => rpc(hub, c, "files.git", json!({"thread":s(p, "thread"),"path":s(p, "path")})).await.map(result),
         "files.reveal" => rpc(hub, c, "files.reveal", json!({"thread":s(p, "thread"),"path":s(p, "path"),"how":s(p, "how"),"line":p["line"],"col":p["col"]})).await.map(result),
         "thread.context" | "thread.context.mcp" => rpc(hub, c, m, p.clone()).await.map(result),
-        "thread.budget" => { let th = s(p, "thread"); if th.is_empty() { return Some(Err(err("thread"))) } rpc(hub, c, "thread.budget", json!({"thread":th,"action":s(p, "action"),"value":s(p, "value")})).await.map(|_| json!({})) }
-        "thread.quota" => { let th = s(p, "thread"); if th.is_empty() { return Some(Err(err("thread"))) } rpc(hub, c, "thread.quota", json!({"thread":th,"action":s(p, "action")})).await.map(|_| json!({})) }
+        // a user entry's `restore` (Restore to before this), pressed on a paired phone and confirmed there: the hub's own request, as the window sends it
+        // (agents/snapguard.rs `restore_pressed`). A browser never gets here (webpolicy.rs).
+        "thread.restore" => { let th = s(p, "thread");
+            if !known_any(hub, &*hub.model().await, th) { return Some(Err(err("unknown thread"))) }
+            rpc(hub, c, "thread.restore", json!({"thread":th,"turn":p["turn"],"commit":s(p, "commit")})).await.map(|_| json!({})) }
+        "thread.budget" => { let th = s(p, "thread"); if th.is_empty() { return Some(Err(err("thread"))) } rpc(hub, c, "thread.budget", json!({"thread":th,"action":own_word(m, s(p, "action")),"value":s(p, "value")})).await.map(|_| json!({})) }
+        "thread.quota" => { let th = s(p, "thread"); if th.is_empty() { return Some(Err(err("thread"))) } rpc(hub, c, "thread.quota", json!({"thread":th,"action":own_word(m, s(p, "action"))})).await.map(|_| json!({})) }
         "thread.usage" => {
             let th = s(p, "thread");
             if th.is_empty() { return Some(Err(err("thread"))) }
@@ -473,7 +493,46 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
                 .unwrap_or_else(|| (Value::Null, Value::Null));
             Ok(json!({"thread": th, "usage": usage, "combo": combo}))
         }
+        "kicad.blood.install" => {
+            let version = s(p, "version");
+            if p["consent"] != true || !crate::files::kicad::install::blood_package().is_some_and(|bp| bp.version == version && crate::files::kicad::install::is_blood_package(bp)) {
+                Err(err("Choose a KiCad Blood version and confirm the installation."))
+            } else {
+                crate::files::kicad::install::install_version(hub, true, Some(version)).await.map(|_| json!({"started":true})).map_err(|e| err(e))
+            }
+        }
         "limits.get" => {
+            // Use the same confirmation, progress and rollback actions as native Settings.
+            let blood = if p["labs"] == true || p["editors"] == true {
+                use crate::files::kicad::install;
+                let home = hub.cfg.home.clone();
+                let info = hub.info_arc();
+                let (legacy, installed, package) = tokio::task::spawn_blocking(move ||
+                    (install::legacy_on_disk(&home), install::blood_on_disk(&home), install::blood_package())
+                ).await.unwrap_or_default();
+                let progress: Value = serde_json::from_str(s(&info, "kicad.install")).unwrap_or_default();
+                let running = progress["state"] == "running" && package.is_some_and(|bp| progress["version"] == bp.version);
+                let read = |st: &crate::state::State| {
+                    let row = |session: Value| crate::present::settings::blood_try_row(
+                        st, &session, &info, package, legacy.as_deref(), installed.as_deref(), install::OFFER_BLOOD);
+                    let mut view = row(json!({}))?;
+                    // Editors shows the active runtime and optional rollback only.
+                    let cli = std::path::Path::new(s(&info, "kicad.cli")).file_name().and_then(|n| n.to_str());
+                    // Regular KiCad chosen: Go back is taking effect, or it is gone from disk and the row offers KiCad Blood again.
+                    let active = (matches!(cli, Some("blood-kicad-cli" | "blood-kicad-cli.exe"))
+                        || install::is_blood_version(s(&info, "kicad.package_version")))
+                        && st.settings.get("kicad.engine").map(String::as_str) != Some("legacy");
+                    if p["labs"] != true && !active { return None }
+                    view["active"] = json!(active);
+                    view["running"] = json!(running);
+                    if view["buttons"][0]["action"] == "kicad-blood-ask" {
+                        view["confirmation"] = row(json!({"drafts":{"@kblood":"ask"}}))?;
+                    }
+                    Some(view)
+                };
+                crate::statehost::with_state_of(hub, read)
+                    .or_else(|| crate::statehost::policies().and_then(|p| p.with_state(read))).flatten()
+            } else { None };
             let cli = if p["editors"] == true {
                 let root = root_of(hub, s(p,"thread")).await.unwrap_or_default();
                 let configured = hub.setting("tscircuit.path").await.unwrap_or_default();
@@ -493,9 +552,10 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
                 if !d.is_empty() { d } else { setting_of("tz.machine") }
             };
             Ok(json!({
+                "blood": blood,
                 "kicadCodeSupported": crate::agents::mcp::pilot::SUPPORTED,
                 "kicadCode": setting_of(crate::agents::mcp::kicad_code::SETTING) == "on" && crate::agents::mcp::pilot::SUPPORTED,
-                "edaBackend": setting_of("eda.backend"), "tscircuitCli": cli,
+                "kicadEngine": setting_of("kicad.engine"), "edaBackend": setting_of("eda.backend"), "tscircuitCli": cli,
                 "budgetDefault": budget_default,
                 "quotaFiveHour": quota_five_hour,
                 "quotaWeekly": quota_weekly,
@@ -598,6 +658,10 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
                 Ok(q) => rpc(hub, c, m, q).await.map(|r| json!({"result": r["result"]})),
                 Err(e) => Err(e),
             }
+        }
+        // A large scene can carry a million polygon vertices. Move the result out of the RPC envelope.
+        "kicad.blood.scene" | "kicad.blood.edit" | "kicad.blood.takeover" | "kicad.blood.review_focus" => {
+            rpc(hub, c, m, p.clone()).await.map(|mut r| r["result"].take())
         }
         // feature "mgmt": the management panels (docs/MANAGEMENT.md) and the design checks, the same calls the desktop makes; a BOM edit from the
         // phone is the person's, as the desktop's (kicad/bomedit.rs)
@@ -702,6 +766,9 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
     })
 }
 
+/// `thread.budget` and `thread.quota` take the word of the hub's own button (`budget-raise`) as well as their own (`raise`).
+fn own_word<'a>(m: &str, word: &'a str) -> &'a str { crate::session::thread_actions::pause_word(word).map_or(word, |(of, own)| if of == m { own } else { word }) }
+
 async fn thread_act(hub: &Arc<Hub>, c: &mut Conn, p: &Value) -> Result<Value, Value> {
     let (th, act) = (s(p, "thread"), s(p, "action"));
     if !known_any(hub, &*hub.model().await, th) { return Err(err("unknown thread")) }
@@ -725,10 +792,15 @@ async fn thread_act(hub: &Arc<Hub>, c: &mut Conn, p: &Value) -> Result<Value, Va
     } else if act == "move_project" {
         if s(p, "project").is_empty() { return Err(err("project")) }
         rpc(hub, c, "thread.move_project", json!({"thread":th,"project":s(p, "project")})).await?;
+    } else if act == "file" || act == "unfile" {
+        // the thread menu's Move to folder… and Remove from folder (sections.rs `thread-file`); the menu's own row carries no folder, its choices do
+        let folder = if act == "file" { s(p, "folder") } else { "" };
+        if act == "file" && folder.is_empty() { return Err(err("Choose the folder in the desktop app: this app cannot do it yet.")) }
+        super::side_act(hub, c, "thread-file", &format!("{th}\u{1f}{folder}"), if act == "file" { "This thread cannot go in that folder. The folder must be in the thread's project, and the thread must not be pinned." } else { "This thread cannot be taken out of its folder here." }).await?;
     } else if THREAD_ACTS.contains(&act) {
         rpc(hub, c, &format!("thread.{act}"), json!({"thread":th})).await?;
         if act == "delete" { return Ok(json!({})) }
-    } else { return Err(err("action: pin, unpin, settle, unsettle, archive, unarchive, delete, detach, back, reparent, rename, fork or move_project")) }
+    } else { return Err(err("action: pin, unpin, settle, unsettle, archive, unarchive, delete, detach, back, reparent, rename, fork, file, unfile or move_project")) }
     thread_now(hub, th).await.map(|t| json!({"thread":t}))
 }
 
@@ -946,6 +1018,7 @@ pub(super) async fn mentions(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> 
             if want("%") { for (i, x) in g.projects.iter().filter(|(i, x)| !x.removed && i.as_str() != crate::sidebar::SCRATCH && !crate::sidebar::is_chats(i)) { push("%", i, &x.title, &x.root, format!("%{}", slug(&x.title))) } }
         }
     }
+    drop(push);
     if want("&") {
         let far_link = far_link_of(p);
         let all = if !far_link.is_empty() {
@@ -953,9 +1026,17 @@ pub(super) async fn mentions(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> 
         } else {
             crate::settings::models::all_value()
         };
-        for (prov, rows) in all.as_object().into_iter().flatten() { for r in rows.as_array().into_iter().flatten() { if r["ok"] == true { push("&", &format!("{prov}/{}", s(r, "value")), &format!("{prov}/{}", s(r, "value")), s(r, "label"), format!("&{prov}/{}", s(r, "value"))) } } }
+        for (prov, rows) in all.as_object().into_iter().flatten() {
+            for r in rows.as_array().into_iter().flatten() {
+                if r["ok"] != true { continue }
+                let id = format!("{prov}/{}", s(r, "value"));
+                let detail = s(r, "label");
+                if mn::matches_model_mention(&id, detail, &q) {
+                    items.push(json!({"sigil":"&","id":id,"label":id,"detail":detail,"word":format!("&{id}")}));
+                }
+            }
+        }
     }
-    drop(push);
     if want("~") { items.extend(mn::machine_choices(&mn::machines_arc(), &q, lim)); }
     items.extend(pebble_out);
     if want("$") {
@@ -1056,6 +1137,10 @@ pub(super) async fn root_of(hub: &Arc<Hub>, thread: &str) -> Result<String, Valu
     if let Some((_, root)) = machines::far_root(hub, thread) { return Ok(root) }
     crate::files::root_of(hub, thread).await.map(|p| p.to_string_lossy().into_owned()).ok_or_else(|| err("that thread has no folder"))
 }
+/// The folder a thread's design is shown from, once it has answered (files/reach.rs): a silent one is an error in words, and no worker waits for it.
+pub(crate) async fn design_of(hub: &Arc<Hub>, thread: &str) -> Result<String, Value> {
+    crate::files::reach::design_root(&root_of(hub, thread).await?).await.map_err(|s| json!({"message": s.to_string(), "errorCode": crate::files::reach::CODE}))
+}
 /// A reply's `result`, or its error.
 // File contents and diffs can be large. Transfer the owned payload out of its envelope.
 fn result(mut r: Value) -> Value { r.get_mut("result").map(Value::take).unwrap_or_else(|| json!({})) }
@@ -1066,14 +1151,17 @@ fn entries_of(text: &str) -> Vec<Value> {
 }
 async fn viewer_files(hub: &Hub, thread: &str, root: &str) -> Value {
     use crate::files::kicad::{boards, gerber, histsteps, project};
-    let f = project::read(root);
-    let default = boards::default_board(root, &f.pcb);
+    let r = root.to_string();
+    let (f, default, list, eb, gerbers) = crate::files::reach::blocking(move || {
+        let f = project::read(&r);
+        let default = boards::default_board(&r, &f.pcb);
+        let list = boards::pick(&boards::find(std::path::Path::new(&r)), &default);
+        (f, default, list, project::backends(&r), gerber::has_gerbers(std::path::Path::new(&r)))
+    }).await;
     let default = default.as_str();
-    let list = boards::pick(&boards::find(std::path::Path::new(root)), default);
-    let eb = project::backends(root);
     let active = histsteps::active_board(hub, thread, root, &list).await;
     json!({"root":root,"pro":f.pro,"pcb":f.pcb,"sch":f.sch,"cad":eb.active,"edaBackends":eb.available,
-        "sexcrandr":true,"boards":machines::board_rows(root, &list, default),"activeBoard":active,"hasGerbers":gerber::has_gerbers(std::path::Path::new(root))})
+        "sexcrandr":true,"boards":machines::board_rows(root, &list, default),"activeBoard":active,"hasGerbers":gerbers})
 }
 
 async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: bool) -> Option<Result<Value, Value>> {
@@ -1110,14 +1198,14 @@ async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: b
             // `boards`: the project's boards for the viewer's picker (two or more; the desktop's Boards menu, `boards.list`), each with the files its pages watch
             // the design's folder: the main checkout for a hardware project's thread with a code worktree (which holds no board), as boards.list reads it
             "viewer.files" => {
-                let root = crate::files::kicad::canonical::design_root(&root_of(hub, th).await?);
+                let root = design_of(hub, th).await?;
                 Ok(viewer_files(hub, th, &root).await)
             }
             "viewer.eda" => {
                 if machines::is_far(th) { return Err(err("switching EDA backend on another machine is not supported yet")) }
                 let backend = s(p, "backend");
                 if !matches!(backend, "" | "auto" | "kicad" | "tscircuit") { return Err(err("Choose auto, kicad or tscircuit")) }
-                let root = crate::files::kicad::canonical::design_root(&root_of(hub, th).await?);
+                let root = design_of(hub, th).await?;
                 let key = format!("{}{root}", crate::files::kicad::project::PROJECT_SETTING_PREFIX);
                 rpc(hub, c, "setting.set", json!({"key": key, "value": backend})).await?;
                 Ok(viewer_files(hub, th, &root).await)
@@ -1130,7 +1218,7 @@ async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: b
                 // the design's folder, as viewer.files answers it: a hardware thread working in a code worktree has no board there
                 let raw_kind = s(p, "kind"); let raw_path = s(p, "path");
                 if raw_kind == "gerbers" && machines::is_far(th) { return Err(err("Gerbers of a project on another machine are not shown yet")) }
-                let root = crate::files::kicad::canonical::design_root(&root_of(hub, th).await?);
+                let root = design_of(hub, th).await?;
                 if raw_path.split('/').any(|x| x == "..") || raw_path.contains('\0') { return Err(err("that path is not in this project")) }
                 let (kind, path) = if raw_kind == "gerbers" {
                     if !raw_path.is_empty() { return Err(err("that path is not in this project")) }
@@ -1146,6 +1234,7 @@ async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: b
                 if !s(p, "kept").is_empty() { q["kept"] = p["kept"].clone() }
                 if p.get("keptChunks").is_some_and(Value::is_array) { q["keptChunks"] = p["keptChunks"].clone() }
                 if p["force"] == true { q["force"] = json!(true) }
+                if p["places"] == true { q["places"] = json!(true) }
                 if leaving { q["leave"] = json!(true) }
                 // Split of a board picked in the viewer (`viewer.files` → `boards`, a row's `pcb`): its file and the schematic beside it are the panes' sources
                 let board = s(p, "board");
@@ -1212,12 +1301,23 @@ async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: b
                         rail(RailInput { board: false, schematic: false, mech: false, gerbers: false, simulation: false, altium: false, page, diff: false, no_project: true, ..Default::default() }),
                         json!({"board": false, "schematic": false, "mech": false, "gerbers": false}),
                     )
+                } else if crate::files::reach::ask_for(&root_of(hub, th).await?, std::time::Duration::from_secs(1)).await.is_err() {
+                    // its folder does not answer: every page is offered, as for a far thread, and says so itself; the thread opens without waiting for it
+                    (
+                        rail(RailInput { board: true, schematic: true, mech: true, page, diff, ..Default::default() }),
+                        json!({"board": true, "schematic": true, "mech": true, "gerbers": false}),
+                    )
                 } else {
-                    let root = crate::files::kicad::canonical::design_root(&root_of(hub, th).await?);
-                    let src = crate::present::viewer::rail_sources(&root);
+                    let root = design_of(hub, th).await?;
+                    // (dozens of looks: on a thread that may wait, so a slow drive holds only this request)
+                    let (src, findings) = crate::files::reach::blocking(move || {
+                        let src = crate::present::viewer::rail_sources(&root);
+                        let findings = if src.board || src.schematic { crate::files::kicad::checkrun::open_findings(&root) } else { (0, false) };
+                        (src, findings)
+                    }).await;
                     (
                         rail(RailInput { board: src.board, schematic: src.schematic, mech: src.mech, gerbers: src.gerbers, simulation: false, altium: src.altium, page, diff, no_project: false,
-                            findings: if src.board || src.schematic { crate::files::kicad::checkrun::open_findings(&root) } else { (0, false) }, ..Default::default() }),
+                            findings, ..Default::default() }),
                         json!({"board": src.board, "schematic": src.schematic, "mech": src.mech, "gerbers": src.gerbers}),
                     )
                 };
@@ -1251,7 +1351,7 @@ async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: b
                 Ok(json!({"refs":crate::present::viewer::ref_rows(s(&r, "refs")).into_iter().map(|(kind, label, commit)| json!({"kind":kind,"label":label,"commit":commit})).collect::<Vec<_>>()}))
             }
             "viewer.compare" => {
-                let root = crate::files::kicad::canonical::design_root(&root_of(hub, th).await?); let (kind, commit, file) = (s(p, "kind"), s(p, "commit"), s(p, "path"));
+                let root = design_of(hub, th).await?; let (kind, commit, file) = (s(p, "kind"), s(p, "commit"), s(p, "path"));
                 if !matches!(kind, "board" | "schematic") { return Err(err("only a board or a schematic compares")) }
                 if file.split('/').any(|x| x == "..") || file.contains(['\0', '\n', '\t']) { return Err(err("that path is not in this project")) }
                 let r = result(rpc(hub, c, "history.refs", json!({"thread":th})).await?);
@@ -1314,7 +1414,7 @@ pub(crate) fn browser_requests(th: &str, p: &Value) -> Result<Vec<Value>, String
 pub fn wants_raw(b: &[u8]) -> bool { b.len() > 7 && (0xA0..=0xB7).contains(&b[0]) && b[1] == 1 && b[2..7] == [0x64, b'p', b'l', b'o', b't'] }
 pub fn wants_value(v: &Value, sheets: bool) -> bool {
     if s(v, "t") == "sheets" { return sheets }
-    matches!(s(v, "t"), "plot" | "shot" | "voice" | "star" | "migrating" | "hub.restarting" | "layout") || (s(v, "t") == "d" && s(v, "k") == "btw")
+    matches!(s(v, "t"), "plot" | "shot" | "voice" | "star" | "migrating" | "hub.restarting" | "layout") || (s(v, "t") == "d" && matches!(s(v, "k"), "btw" | "kicad.review.focus"))
 }
 
 /// `composer.run {thread, text}`: the draft is one of `hello.commands`, run the way the desktop runs it (session/composer.rs). The answer's `kind` says what became of it: `btw` (a side
@@ -1455,14 +1555,8 @@ async fn review(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value) -> Option<Resu
                 let mut q = p.clone(); if let Some(o) = q.as_object_mut() { o.insert("thread".into(), json!(th)); }
                 Box::pin(rpc(hub, c, "review.comment", q)).await.map(|_| json!({}))
             }
-            _ => { // review.list: this thread's review acts, in the log's tail, folded
-                use crate::files::kicad::review as rv;
-                let n = hub.store.len(); let from = n.saturating_sub(300_000);
-                let lines = hub.store.range(from, n).map_err(err)?;
-                let mark = format!("\"thread\":\"{th}\"");
-                let ops: Vec<rv::Op> = lines.iter().filter(|l| l.contains("\"tone\":\"review\"") && l.contains(&mark)).filter_map(|l| serde_json::from_str::<Value>(l).ok())
-                    .filter(|e| s(e, "$") == "ActivityLogged" && s(e, "thread") == th).filter_map(|e| rv::of(s(&e, "tone"), s(&e, "kind"), s(&e, "summary"), ms(e["at"].as_u64().unwrap_or(0)) / 1000)).collect();
-                let cs = rv::fold(&ops);
+            _ => { // review.list: this thread's review acts, all of them, from the agents' world (agents/world.rs `reviews`)
+                let cs = crate::files::thread_comments(hub, th).await;
                 Ok(json!({"comments":cs.iter().map(|c| json!({"id":c.id,"text":c.text,"by":c.by,"at":ms(c.at),"parent":c.parent,"resolved":c.resolved,"file":c.anchor.file,"layer":c.anchor.layer,"x":c.anchor.x,"y":c.anchor.y,"item":c.anchor.item,
                     "kind":c.anchor.kind,"side":c.anchor.code.side,"l0":c.anchor.code.l0,"l1":c.anchor.code.l1,"held":c.held})).collect::<Vec<_>>()}))
             }
@@ -1534,26 +1628,34 @@ async fn sanitize_browser_plan_params(hub: &Arc<Hub>, m: &str, p: &Value) -> Res
         }
         return Err(err("pro (the project's .kicad_pro)"));
     }
-    let roots = {
+    let (proj_roots, worktrees): (Vec<String>, Vec<String>) = {
         let g = hub.model().await;
-        let mut raw_roots: Vec<String> = Vec::new();
-        for proj in g.projects.values().filter(|pr| !pr.removed && !pr.root.is_empty()) {
-            raw_roots.push(proj.root.clone());
-            raw_roots.push(crate::files::kicad::canonical::design_root(&proj.root));
-        }
-        for t in g.threads.values().filter(|t| !t.deleted && !t.worktree.is_empty()) {
-            raw_roots.push(crate::files::kicad::canonical::design_root(&t.worktree));
-        }
-        let mut out = Vec::new();
-        for r in raw_roots {
-            if let Ok(c) = crate::plat::fs::canonicalize(std::path::Path::new(&r)) {
-                if c.is_dir() && !out.contains(&c) && !too_wide_plan_root(&c) {
-                    out.push(c);
-                }
+        let prs = g.projects.values()
+            .filter(|pr| !pr.removed && !pr.root.is_empty())
+            .map(|pr| pr.root.clone())
+            .collect();
+        let wts = g.threads.values()
+            .filter(|t| !t.deleted && !t.worktree.is_empty())
+            .map(|t| t.worktree.clone())
+            .collect();
+        (prs, wts)
+    };
+    let mut raw_roots: Vec<String> = Vec::with_capacity(proj_roots.len() * 2 + worktrees.len());
+    for pr in proj_roots {
+        raw_roots.push(crate::files::kicad::canonical::design_root(&pr));
+        raw_roots.push(pr);
+    }
+    for wt in worktrees {
+        raw_roots.push(crate::files::kicad::canonical::design_root(&wt));
+    }
+    let mut roots = Vec::new();
+    for r in raw_roots {
+        if let Ok(c) = crate::plat::fs::canonicalize(std::path::Path::new(&r)) {
+            if c.is_dir() && !roots.contains(&c) && !too_wide_plan_root(&c) {
+                roots.push(c);
             }
         }
-        out
-    };
+    }
     let (real, real_pcb) = check_browser_plan_path(&roots, &hub.cfg.home, raw).map_err(err)?;
     let mut q = p.clone();
     if let Some(o) = q.as_object_mut() {
@@ -1576,6 +1678,7 @@ fn limits_set_request(key: &str, val: &str) -> Result<(&'static str, Value, Stri
     }
     let clean = match key {
         crate::agents::mcp::kicad_code::SETTING if matches!(val, "on" | "off") => val.to_owned(),
+        "kicad.engine" if matches!(val, "auto" | "blood" | "legacy") => val.to_owned(),
         "eda.backend" if matches!(val, "auto" | "kicad" | "tscircuit") => val.to_owned(),
         k if k == crate::agents::budget::DEFAULT_KEY => crate::agents::budget::validate_input(val)?,
         k if k == crate::agents::quota::FIVE_HOUR_KEY || k == crate::agents::quota::WEEKLY_KEY => {
@@ -1588,6 +1691,12 @@ fn limits_set_request(key: &str, val: &str) -> Result<(&'static str, Value, Stri
 
 #[cfg(test)]
 mod pick_tests {
+    #[test] fn only_an_account_method_is_a_google_accounts() {
+        let act = |a: &str| serde_json::json!({"profile":"google:1","provider":"google","action":a});
+        for a in ["remove", "add", "check", ""] { assert!(!super::googles("accounts.usage", &act(a)) && !super::googles("accounts.page", &act(a)), "{a}: a page a browser may read does nothing to an account"); }
+        assert!(super::googles("account.act", &act("remove")) && super::googles("account.view", &act(""))); assert!(super::googles("account.act", &serde_json::json!({"provider":"google","action":"add"})));
+        assert!(!super::googles("account.act", &serde_json::json!({"profile":"p1","action":"remove"})));
+    }
     use super::*;
 
     #[test] fn browser_plan_path_is_confined_to_authorized_projects() {
@@ -1633,6 +1742,33 @@ mod pick_tests {
             std::os::unix::fs::symlink(&outside_plan, &sub_sidecar).unwrap();
             assert!(check_browser_plan_path(&roots, &home, sub_pro.to_str().unwrap()).is_err());
         }
+    }
+
+    #[test] fn picker_sections_of_carries_versioned_claude_labels_and_default_note() {
+        let info = json!({
+            "claude": ["opus", "haiku"],
+            "probed": true,
+            "about": {
+                "claude": {
+                    "cli": "2.1.357",
+                    "labels": {
+                        "default": "Default (recommended) \u{b7} claude-opus-5-6",
+                        "opus": "Opus 5.6 \u{b7} claude-opus-5-6",
+                        "haiku": "Haiku 4.5 \u{b7} claude-haiku-4-5-20251001"
+                    },
+                    "efforts": {"default": ["low", "high"], "haiku": []}
+                }
+            }
+        });
+        let models = crate::settings::models::all_value_of(&info);
+        let out = picker_sections_of(&info, &models, "claude", "opus", "high", "", "approval-required");
+        let choices = out["sections"][0]["choices"].as_array().unwrap();
+        assert_eq!(choices[0]["label"], "default");
+        assert_eq!(choices[0]["note"], "Default (recommended) \u{b7} claude-opus-5-6");
+        assert_eq!(choices[1]["value"], "opus");
+        assert_eq!(choices[1]["label"], "Opus 5.6 \u{b7} claude-opus-5-6");
+        assert_eq!(choices[2]["value"], "haiku");
+        assert_eq!(choices[2]["label"], "Haiku 4.5 \u{b7} claude-haiku-4-5-20251001");
     }
 
 }

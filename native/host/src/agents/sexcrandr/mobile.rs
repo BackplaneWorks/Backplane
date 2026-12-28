@@ -94,6 +94,9 @@ pub(crate) async fn call(hub: &Arc<Hub>, client: u64, p: &Value) -> Result<Value
     {
         return Ok(json!({"phase":"unavailable"}));
     }
+    if matches!(action, "live" | "frame" | "input" | "png") || (action == "cancel" && p["session"].is_string()) {
+        return Box::pin(live::call(hub, client, p)).await;
+    }
     if matches!(action, "poll" | "cancel") {
         let id = p["job"].as_str().context("Missing job")?;
         let job = JOBS
@@ -191,7 +194,7 @@ pub(crate) async fn call(hub: &Arc<Hub>, client: u64, p: &Value) -> Result<Value
                     .flatten();
                     match registered {
                         Some((sha, _)) => {
-                            json!({"phase":"done","blob":format!("/blob/{sha}"),"revision":meta["revision"]})
+                            json!({"phase":"done","blob":format!("/blob/{sha}"),"revision":meta["revision"],"standins":meta["standins"]})
                         }
                         None => json!({"phase":"failed"}),
                     }

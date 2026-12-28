@@ -4,7 +4,7 @@
 //! normal way. One writer per board or schematic: each has a named lock (locks.rs), gated on the
 //! hub's KiCad and file writes, released at the turn's end, and freed from a holder that sits idle
 //! or is gone (a crash). The setting `kicad.main.<thread>` = "on" marks a thread that works this way.
-use super::{lockrec::Party, lines::{hub_id, s}, now_s, Agents};
+use super::{lockrec::Party, lines::{hub_id, s}, mcp::fail, now_s, Agents};
 use crate::files::kicad::canonical as kc;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -14,7 +14,6 @@ pub const DESIGN_COMMIT_TIMEOUT: std::time::Duration = std::time::Duration::from
 /// Bound on acquiring a free document lock in `kicad_gate_take` so a stalled `work_lock` never silently hangs `kicad_edit`.
 pub const LOCK_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
-fn fail(m: &str) -> (bool, Value) { (false, json!({"error":m})) }
 fn ipc_description_query(a: &Value) -> Result<Option<&str>, &'static str> {
     if let Some(q) = a.get("describe") {
         if a.get("type").is_some() || a.get("message").is_some() {
@@ -94,18 +93,27 @@ impl Agents {
     pub(crate) async fn kicad_gate_take_within(self: &Arc<Self>, thread: &str, path: &str, ty: &str, limit: std::time::Duration) -> Result<String, String> {
         match self.kicad_gate(thread, path, ty).await {
             Err(why) if why.starts_with("writes to") => {
-                let doc = kc::doc_of(&kc::route(path));
-                let name = kc::doc_lock(&doc);
-                let (ok, r) = match tokio::time::timeout(limit, self.tool_lock_acquire(thread, &json!({"name": name, "note": "editing"}))).await {
-                    Ok(res) => res,
-                    Err(_) => {
-                        let secs = limit.as_secs_f64();
-                        let secs_str = if secs >= 1.0 && secs.fract() == 0.0 { format!("{} s", secs as u64) } else { format!("{secs:.2} s") };
-                        return Err(format!("document lock wait timed out after {secs_str} while acquiring lock `{name}` for {doc}"));
-                    }
-                };
-                if ok && r["held"] == true { self.kicad_gate(thread, path, ty).await } else { Err(why) }
+                if self.take_doc_lock(thread, &kc::doc_of(&kc::route(path)), limit).await? { self.kicad_gate(thread, path, ty).await } else { Err(why) }
             }
+            r => r,
+        }
+    }
+    /// The free lock of `doc`, taken for this thread as `lock_acquire` would: whether it is held now.
+    async fn take_doc_lock(self: &Arc<Self>, thread: &str, doc: &str, limit: std::time::Duration) -> Result<bool, String> {
+        let name = kc::doc_lock(doc);
+        match tokio::time::timeout(limit, self.tool_lock_acquire(thread, &json!({"name": name, "note": "editing"}))).await {
+            Ok((ok, r)) => Ok(ok && r["held"] == true),
+            Err(_) => {
+                let secs = limit.as_secs_f64();
+                let secs_str = if secs >= 1.0 && secs.fract() == 0.0 { format!("{} s", secs as u64) } else { format!("{secs:.2} s") };
+                Err(format!("document lock wait timed out after {secs_str} while acquiring lock `{name}` for {doc}"))
+            }
+        }
+    }
+    /// `doc_gate` for a file an agent's own tool call writes (a stackup): a lock nobody holds is taken on the spot, as `kicad_gate_take` does.
+    pub(crate) async fn doc_gate_take(self: &Arc<Self>, thread: &str, doc: &str) -> Result<(), String> {
+        match self.doc_gate(thread, doc).await {
+            Err(why) if why.starts_with("writes to") => if self.take_doc_lock(thread, doc, LOCK_WAIT_TIMEOUT).await? { self.doc_gate(thread, doc).await } else { Err(why) },
             r => r,
         }
     }
@@ -144,6 +152,7 @@ impl Agents {
         if query.is_none() && (!crate::plat::fs::is_abs(path) || requested.is_empty()) {
             return fail("Provide an absolute path and command type, or use {\"describe\":\"GetItems\"} to inspect the schema.");
         }
+        if let Err(e) = ipc::known_pro(path).await { return fail(&e) }
         // Use the open editor's descriptor when present. Discovery never opens
         // a document, obtains a write lock, or starts a headless process.
         let gui = (!path.is_empty()).then(|| ipc::pro_of(&kc::route(path))).and_then(|p| embed::gui_route(&p));
@@ -298,7 +307,7 @@ impl Agents {
                 let routed = kc::route(sch_path);
                 crate::files::kicad::checkrun::export_netlist(&self.ag.hub, &routed).await.map(|p| json!(p))
             }) }
-            fn check<'b>(&'b self) -> kedit::Fut<'b> { Box::pin(async move { Ok(crate::files::kicad::checkrun::report_of(&self.ag.hub, &kc::route(self.path)).await.unwrap_or(Value::Null)) }) }
+            fn check<'b>(&'b self) -> kedit::Fut<'b> { Box::pin(async move { Ok(crate::files::kicad::checkrun::report_after(&self.ag.hub, &kc::route(self.path)).await.unwrap_or(Value::Null)) }) }
             fn check_before<'b>(&'b self) -> kedit::Fut<'b> { Box::pin(async move { Ok(crate::files::kicad::checkrun::report_of_cached(&self.ag.hub, &kc::route(self.path)).await.unwrap_or(Value::Null)) }) }
             // (a link that points nowhere counts as there: KiCad would write through it)
             fn exists(&self, path: &str) -> Option<bool> { Some(std::path::Path::new(&kc::route(path)).symlink_metadata().is_ok()) }
@@ -312,8 +321,8 @@ impl Agents {
                 let routed = kc::route(self.path);
                 self.ag.write_guard(self.thread, self.path).await?;
                 // the gate of the file as asked and of the file written (a worktree's alias is main's board: the same project, the same lock)
-                self.ag.doc_gate(self.thread, self.path).await?;
-                if routed != self.path { self.ag.doc_gate(self.thread, &routed).await? }
+                self.ag.doc_gate_take(self.thread, self.path).await?;
+                if routed != self.path { self.ag.doc_gate_take(self.thread, &routed).await? }
                 let (results, changed) = tokio::task::spawn_blocking(move || kedit::stackup::run_file(&routed, &args.iter().collect::<Vec<_>>())).await.map_err(|e| e.to_string())??;
                 Ok(json!({"results": results, "changed": changed}))
             }) }
@@ -328,6 +337,7 @@ impl Agents {
         // another tool's design (JLC EDA / EasyEDA, ...) brought into a new project by KiCad's own importers (kicad/kimport.rs)
         if !a["import"].is_null() { return self.kicad_import(thread, path, a).await }
         if !crate::plat::fs::is_abs(path) { return fail("path must be the absolute path of the board (.kicad_pcb) or schematic (.kicad_sch) to edit. What kicad_edit can do needs no path: {ops: [{describe: true}]}") }
+        if let Err(e) = crate::files::kicad::ipc::known_pro(path).await { return fail(&e) }
         let creating = !a["create"].is_null() && a["create"] != json!(false);
         // schematic capture (kicad/sch_tool.rs): pins, localsym, plan_check, audit, nets and render are answered without KiCad;
         // plan_apply becomes the ordinary ops that draw the plan, in this call's one commit
@@ -352,7 +362,10 @@ impl Agents {
         let requested = kc::route(path);
         let (document, sheet) = if !creating && path.ends_with(".kicad_sch") && std::path::Path::new(&requested).is_file() {
             let target = requested.clone();
-            match tokio::task::spawn_blocking(move || sch_tool::schematic_target(&target, apply_plan)).await {
+            let Some(boundary) = crate::files::kicad::ipc::sheet_boundary(&self.hub, &target).await else {
+                return fail("Schematic is outside the projects this hub knows")
+            };
+            match tokio::task::spawn_blocking(move || sch_tool::schematic_target(&target, apply_plan, &boundary)).await {
                 Ok(Ok(t)) => t, Ok(Err(e)) => return fail(&e), Err(e) => return fail(&e.to_string()),
             }
         } else { (requested.clone(), "/".to_string()) };
@@ -368,6 +381,8 @@ impl Agents {
                 Ok(Err(e)) => return (false, e),
                 Err(e) => return fail(&e.to_string()),
             }
+        } else if document != requested && a["ops"].is_array() {
+            let mut v = a.clone(); sch_tool::drawn_on(&mut v["ops"], &sheet); expanded = v; &expanded
         } else { a };
         let path = if !creating && path.ends_with(".kicad_sch") { document.as_str() } else { path };
         let no_ops = a["ops"].as_array().map_or(a["ops"].is_null(), |o| o.is_empty());
@@ -434,7 +449,7 @@ impl Agents {
             (r, SERVED.with(|s| s.borrow().word()))
         }).await;
         if kedit::writes(&a["ops"]) {
-            crate::files::kicad::coedit::agent_wrote(&crate::files::kicad::ipc::pro_of(path));
+            crate::files::kicad::coedit::hub_command(&crate::files::kicad::ipc::pro_of(path));
             if deferred_save_for_dirty {
                 crate::files::kicad::coedit::set_waiting_unsaved(&pro_for_gate, thread, path);
             }
@@ -500,7 +515,7 @@ impl Agents {
         if crate::copy::on() { return fail("this hub runs on a copy of a real log and writes no design files: nothing was imported") }
         let routed = kc::route(path);
         let cwd = self.world().await.cwd(thread);
-        let root = if cwd.is_empty() { String::new() } else { kc::design_root(&cwd) };
+        let root = if cwd.is_empty() { String::new() } else { match crate::files::reach::design_root(&cwd).await { Ok(r) => r, Err(s) => return fail(&s.to_string()) } };
         let (r2, s2) = (routed.clone(), src.clone());
         let plan = match tokio::task::spawn_blocking(move || {
             let dir = std::path::Path::new(&r2).parent().and_then(kimport::dir_state);
@@ -535,7 +550,7 @@ impl Agents {
         use crate::files::kicad::knew;
         let (routed, opts) = (kc::route(path), opts.clone());
         let cwd = self.world().await.cwd(thread);
-        let root = if cwd.is_empty() { String::new() } else { kc::design_root(&cwd) };
+        let root = if cwd.is_empty() { String::new() } else { crate::files::reach::design_root(&cwd).await? };
         tokio::task::spawn_blocking(move || { let p = std::path::Path::new(&routed);
             let exists = p.symlink_metadata().is_ok_and(|m| m.is_file() || m.is_dir() || m.file_type().is_symlink());
             let planned = knew::plan(&routed, &opts, exists, &p.parent().map(knew::pros_in).unwrap_or_default())?;
@@ -566,7 +581,7 @@ impl Agents {
     /// (issue 1355); a tool's own show after a save (kicad_edit, kicad_sim) never does.
     pub async fn viewer_show(self: &Arc<Self>, thread: &str, path: &str, kind: &str, wait: bool, explicit: bool) -> (bool, Value) {
         let shown = kc::route(path);
-        let cwd = self.world().await.cwd(thread); let roots = [kc::design_root(&cwd), cwd];
+        let cwd = self.world().await.cwd(thread); let roots = match crate::files::reach::design_root(&cwd).await { Ok(r) => [r, cwd], Err(s) => return fail(&s.to_string()) };
         if let Some(why) = crate::present::viewer::show_refusal(kind, &shown, &roots) { return fail(&why) }
         // If SolidCraft is already showing this exact CAD file and the file changed on disk,
         // reload it before replying so `viewer_show` never leaves stale geometry in the live CAD pane.
@@ -660,24 +675,38 @@ impl Agents {
         }
         Ok((path.to_string(), args))
     }
+    /// `raw` on the thread's folder, as its canonical copy when that file exists; None: relative, and the thread has no folder.
+    async fn routed_path(&self, thread: &str, raw: &str) -> Option<String> {
+        let abs = if crate::plat::fs::is_abs(raw) { raw.to_string() } else {
+            let cwd = self.world().await.cwd(thread); if cwd.is_empty() { return None }
+            std::path::Path::new(&cwd).join(raw).to_string_lossy().into_owned()
+        };
+        let routed = kc::route(&abs);
+        Some(if std::path::Path::new(&routed).is_file() { routed } else { abs })
+    }
     /// The MCP tool `viewer_render`: render `.kicad_sch`, `.kicad_pcb` (2D or 3D), or `.step`/`.stp`/`.glb`/`.stl` to cached PNGs for agent inspection.
     pub async fn viewer_render(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) {
         let raw = a.get("path").and_then(Value::as_str).unwrap_or("").trim();
         if raw.is_empty() { return fail("path is required") }
-        let abs = if crate::plat::fs::is_abs(raw) {
-            raw.to_string()
-        } else {
-            let cwd = self.world().await.cwd(thread);
-            if cwd.is_empty() { return fail("path must be absolute") }
-            std::path::Path::new(&cwd).join(raw).to_string_lossy().into_owned()
-        };
-        let routed = kc::route(&abs);
-        let path = if std::path::Path::new(&routed).is_file() { routed } else { abs };
+        let Some(path) = self.routed_path(thread, raw).await else { return fail("path must be absolute") };
         let (target, args) = match self.resolve_render_target(thread, &path, a).await {
             Ok(v) => v,
             Err(error) => return fail(&error),
         };
-        crate::files::kicad::vrender::call(&self.hub, &target, &args).await
+        let sync = args.get("review_view").or_else(|| args.get("review"))
+            .and_then(|r| r.get("sync_editor")).or_else(|| args.get("sync_editor")) == Some(&Value::Bool(true));
+        if !sync { return crate::files::kicad::vrender::call(&self.hub, &target, &args).await }
+        let (mut meta, inline) = match crate::files::kicad::vrender::render_inner(&self.hub, &target, &args).await {
+            Ok(v) => v,
+            Err(e) => return fail(&e),
+        };
+        if meta["review_view"].is_object() {
+            let (shown, reply) = self.viewer_show(thread, &target, "", true, true).await;
+            if shown {
+                crate::files::kicad::review_focus::sync(&self.hub, thread, &target, &args, &mut meta).await;
+            } else { meta["editor_sync"] = reply; }
+        }
+        crate::files::kicad::vrender::build_mcp_content(meta, inline)
     }
     /// Combined `viewer_show` + `viewer_render` when `viewer_show {render: true}` is called.
     pub async fn viewer_show_and_render(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) {
@@ -685,18 +714,15 @@ impl Agents {
         let raw_kind = a.get("kind").and_then(Value::as_str).unwrap_or("");
         let (ok, show_val) = self.viewer_show(thread, raw_path, raw_kind, true, true).await;
         if !ok { return (false, show_val) }
-        let trimmed = raw_path.trim();
-        let abs = if crate::plat::fs::is_abs(trimmed) {
-            trimmed.to_string()
-        } else {
-            let cwd = self.world().await.cwd(thread);
-            if cwd.is_empty() { return fail("path must be absolute") }
-            std::path::Path::new(&cwd).join(trimmed).to_string_lossy().into_owned()
-        };
-        let routed = kc::route(&abs);
-        let resolved = if std::path::Path::new(&routed).is_file() { routed } else { abs };
+        let Some(resolved) = self.routed_path(thread, raw_path.trim()).await else { return fail("path must be absolute") };
         let render_res = match self.resolve_render_target(thread, &resolved, a).await {
-            Ok((target, ra)) => crate::files::kicad::vrender::render_inner(&self.hub, &target, &ra).await,
+            Ok((target, ra)) => {
+                let mut result = crate::files::kicad::vrender::render_inner(&self.hub, &target, &ra).await;
+                if let Ok((meta, _)) = &mut result {
+                    crate::files::kicad::review_focus::sync(&self.hub, thread, &target, &ra, meta).await;
+                }
+                result
+            }
             Err(e) => Err(e),
         };
         match render_res {
@@ -720,7 +746,7 @@ impl Agents {
     /// The same gate for a direct write of a board or schematic (`files_write`, `files_rename`, `files_delete`): Err names the holder or active unsaved KiCad edits.
     pub async fn doc_gate(&self, thread: &str, doc: &str) -> Result<(), String> {
         if crate::copy::on() || !kc::is_document(doc) { return Ok(()) }
-        let pro = crate::files::kicad::ipc::pro_of(doc);
+        let pro = crate::files::kicad::ipc::known_pro(doc).await?;
         if !pro.is_empty() && crate::files::kicad::embed::gui_route(&pro).is_some() {
             if let Some(why) = crate::files::kicad::embed::file_edit_refused(&pro, doc) {
                 return Err(why);
@@ -766,24 +792,29 @@ impl Agents {
     }
     pub(crate) async fn design_record_note_within(self: &Arc<Self>, th: &str, why: &str, note: &str, limit: std::time::Duration) {
         if crate::copy::on() { return }
-        let root = self.main_root(th).await; if root.is_empty() || !kc::hardware(&root) { return }
+        let root = self.main_root(th).await; if root.is_empty() { return }
         let (title, mine, push, off) = { let w = self.world().await; (w.threads.get(th).map(|t| t.title.clone()).unwrap_or_default(), w.setting(&main_key(th)) == "on", crate::settings::autopush::on(&w.setting(crate::settings::autopush::KEY)), crate::settings::offbranch::on(&w.setting(crate::settings::offbranch::KEY))) };
         if !mine && why == "turn" { return } // a thread still in an older worktree edits its own copies (bring_back moves them)
+        // the project's documents, each with its lock's name; asked first and apart: every turn ends here, also one that could not start because the folder's drive is gone
+        let r = root.clone();
+        let docs: Vec<(String, String)> = match crate::files::reach::apart(&root, move || async move {
+            kc::hardware(&r).then(|| { let f = kc::for_cwd(&r); [f.pcb, f.sch].into_iter().filter(|d| !d.is_empty()).map(|d| { let l = kc::doc_lock(&d); (d, l) }).collect() })
+        }).await { Ok(Some(d)) => d, _ => return };
         let mut held: Vec<String> = vec![];
         for n in self.lock_names().await.into_iter().filter(|n| kc::is_doc_lock(n)) {
             let l = self.lock_get(&n).await;
             if let Some(h) = &l.holder { if h.thread != th { held.push(n) } }
         }
         // the documents of the project whose lock another thread holds
-        let f = kc::for_cwd(&root);
-        let skip: Vec<String> = [f.pcb, f.sch].into_iter().filter(|d| !d.is_empty() && held.contains(&kc::doc_lock(d))).collect();
+        let skip: Vec<String> = docs.into_iter().filter(|(_, l)| held.contains(l)).map(|(d, _)| d).collect();
         // #1188: the subject says what changed (kc::describe); the thread it came from is the body, never the subject
         let body = design_body(th, &title, why, note);
         let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
         let me = self.clone();
         let th_s = th.to_string();
         tokio::spawn(async move {
-            let rec = kc::commit_design(&root, &body, &skip, push, off).await;
+            let (r, k) = (root.clone(), skip.clone());
+            let rec = crate::files::reach::apart(&root, move || async move { kc::commit_design(&r, &body, &k, push, off).await }).await.unwrap_or_else(|s| Err(s.to_string()));
             me.finish_design_record(&th_s, &root, &skip, rec).await;
             let _ = done_tx.send(());
         });
@@ -793,8 +824,7 @@ impl Agents {
                 self.say(th, "warn", "git", "Design files not committed to main: commit task stopped unexpectedly.".into()).await;
             }
             Err(_) => {
-                let secs = limit.as_secs_f64();
-                let secs_str = if secs >= 1.0 && secs.fract() == 0.0 { format!("{} s", secs as u64) } else { format!("{secs:.2} s") };
+                let secs_str = super::snapguard::fmt_limit(limit);
                 let prefix = if why == "save" { "Design files were saved, but committing to main" } else { "Committing design files to main" };
                 self.say(th, "warn", "git", format!("{prefix} did not finish within {secs_str} (git or the repository lock is still busy); it will finish in the background.")).await;
             }
@@ -833,13 +863,14 @@ impl Agents {
     pub async fn design_ensure(&self, th: &str) {
         if crate::copy::on() || !self.on_main(th).await { return }
         let (wt, branch) = { let w = self.world().await; w.threads.get(th).map(|t| (t.worktree.clone(), t.branch.clone())).unwrap_or_default() };
-        if wt.is_empty() || std::path::Path::new(&wt).is_dir() || kc::split_worktree(&wt).is_none() { return }
+        // (before every turn: a folder that does not answer is not made again, and the turn says so itself)
+        if wt.is_empty() || kc::split_worktree(&wt).is_none() || crate::files::reach::ask(&wt).await != Ok(false) { return }
         let main = kc::main_of(&wt);
         let top = crate::files::git::run_ro(&main, &["rev-parse", "--show-toplevel"]).await.out.trim().to_string();
         let wtop = kc::split_worktree(&wt).map(|(m, r)| { let first = r.split('/').next().unwrap_or(""); format!("{m}/.backplane/worktrees/{first}") }).unwrap_or_default();
         if top.is_empty() || wtop.is_empty() { return }
-        let _ = crate::files::git::run(&top, &["worktree", "prune"]).await;
-        let r = if branch.is_empty() { crate::files::git::run(&top, &["worktree", "add", "--detach", &wtop, "HEAD"]).await } else { crate::files::git::run(&top, &["worktree", "add", &wtop, &branch]).await };
+        let _ = crate::files::git::worktree_prune(&top).await;
+        let r = if branch.is_empty() { crate::files::git::worktree_add(&top, &["--detach", &wtop, "HEAD"]).await } else { crate::files::git::worktree_add(&top, &[&wtop, &branch]).await };
         if r.code == 0 { let _ = kc::strip_design(&wtop).await; }
     }
 

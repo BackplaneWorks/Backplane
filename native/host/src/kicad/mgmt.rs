@@ -119,7 +119,7 @@ impl RpcHandler for MgmtRpc {
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, _who: &'a Caller, id: &'a Value, m: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
             let err = |e: &str| vec![json!({"t":"reply","id":id,"ok":false,"error":e})];
-            let pro = match embed::resolve_pro(p["project"].as_str().unwrap_or("")) { Ok(p) => p, Err(e) => return err(&e) };
+            let pro = match embed::resolve_pro_apart(p["project"].as_str().unwrap_or("")).await { Ok(p) => p, Err(e) => return err(&e) };
             let dir = std::path::Path::new(&pro).parent().and_then(|p| p.to_str()).unwrap_or("").to_string();
             if !super::known_root(hub, &dir, "").await { return err("not in a project this hub knows") }
             let ps = all();

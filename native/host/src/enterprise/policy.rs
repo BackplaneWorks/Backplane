@@ -2272,6 +2272,7 @@ impl PolicyState {
                     | "mentions.list"
                     | "mentions.resolve"
                     | "accounts.page"
+                    | "accounts.usage"
                     | "account.view"
                     | "accounts"
                     | "devices.page"
@@ -2313,6 +2314,7 @@ impl PolicyState {
                     | "push.seen"
                     | "push.clear"
                     | "desk.look"
+                    | "tray.quit"
                     | "star.offer"
                     | "star.nudge"
                     | "telemetry.notice"
@@ -2539,12 +2541,13 @@ impl PolicyState {
             }
 
             // Hardware: parts, boards, orders
+            "kicad.blood.review_focus" if params["clear"] == true => self.check_capability(Capability::BoardsWrite),
             "mgmt.bom.alts" | "mgmt.life.part" => self.check_capability(Capability::PartsRead),
             "mgmt.bom.edit" => self.check_capability(Capability::PartsWrite),
             "review.release" => self.check_capability(Capability::PartsRelease),
             "viewer.files" | "viewer.eda" | "viewer.watch" | "viewer.layers" | "viewer.probe" | "viewer.info"
             | "viewer.rail" | "kicad.watch" | "kicad.probe" | "kicad.info" | "boards.list"
-            | "kicad.components" | "review.page" | "review.bom" | "review.checks"
+            | "kicad.blood.scene" | "kicad.blood.review_focus" | "kicad.components" | "review.page" | "review.bom" | "review.checks"
             | "review.released" | "review.list" | "kicad.checks.list" | "kicad.checks.watch"
             | "plan.get" | "fab.profile" => self.check_capability(Capability::BoardsRead),
             "viewer.redline" | "kicad.redline" => {
@@ -2553,7 +2556,7 @@ impl PolicyState {
                 self.check_capability(Capability::AiLlmUse)
             }
             "review.comment" | "review.tick" => self.check_capability(Capability::BoardsComment),
-            "kicad.shell" | "kicad.checks.run" | "kicad.checks.fix" | "kicad.export10" | "plan.approve"
+            "kicad.shell" | "kicad.blood.edit" | "kicad.blood.takeover" | "kicad.checks.run" | "kicad.checks.fix" | "kicad.export10" | "plan.approve"
             | "plan.enable" | "plan.update" | "plan.seed" | "plan.stop" | "plan.resume" | "plan.verify"
             | "fab.intent" | "kicad.optimize" | "viewer.optimize" => self.check_capability(Capability::BoardsWrite),
             "thread.order" => self.check_capability(Capability::OrdersRead),

@@ -6,6 +6,7 @@
 //! A project row's chevron (and Left/Right while the sidebar has the keyboard) folds its threads away; the hub keeps the fold per project.
 use crate::i18n::{tf, trs};
 use crate::script::{Ctl, CtlEntry};
+use super::rows_in_view::Rows;
 use crate::{string, theme, Backplane};
 use gpui::{prelude::*, *};
 use serde_json::Value;
@@ -23,6 +24,8 @@ pub fn find<'a>(data: &'a Value, pid: &str) -> Option<&'a Value> {
     projects(data).into_iter().find(|p| string(p, "id").rsplit('|').next() == Some(pid)).or_else(|| (page.is_object() && string(page, "id").rsplit('|').next() == Some(pid)).then_some(page))
 }
 
+/// How high `head` is, its space above counted.
+fn head_height() -> Pixels { crate::scale::tpx(super::sidetabs::HEAD + 4.) + px(6.) }
 /// The head of a section: its title, its count when it folds or lists threads, a chevron when it folds.
 fn head(this: &Backplane, cx: &mut Context<Backplane>, light: bool, s: &Value, ctl: &mut Vec<CtlEntry>) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
@@ -309,36 +312,44 @@ impl Backplane {
         let Some((action, key, folded)) = fold_target(&self.data, self.screens.side_hover.as_deref(), self.project_page.as_deref(), &self.selected) else { return };
         if folded != fold { self.go(&action, key, cx); }
     }
+    /// The box a thread's title is typed in, while its row is being renamed.
+    fn title_box(&self, light: bool, t: &Value) -> Option<AnyElement> {
+        let id = string(t, "id");
+        crate::screens::siderow::renaming(&self.data, &id, "thread").then(|| crate::screens::siderow::field(light, &self.screens.fields, &id, self.screens.ctx.is_some() || self.screens.ctx_field.is_some()))
+    }
     /// The sections' rows, in the hub's order (Bub is drawn above them by the window).
-    pub(crate) fn section_rows(&self, cx: &mut Context<Self>, light: bool, tab: &str, searching: bool, rows: &mut Vec<AnyElement>, ctl: &mut Vec<CtlEntry>) {
+    pub(crate) fn section_rows(&self, cx: &mut Context<Self>, light: bool, tab: &str, searching: bool, rows: &mut Rows, ctl: &mut Vec<CtlEntry>) {
         let c = |n: &str| theme::color(light, n);
+        let (line, two) = (crate::scale::tpx(super::sidetabs::ROW), crate::scale::tpx(38.)); // a one-line row; a wait, a reminder, a swarm
         // the swarm page on show (its room), for the row's highlight (screens/swarm.rs draws the swarm rows)
         let open_room = if self.data["bot"]["kind"] == "room" { string(&self.data["bot"], "id") } else { String::new() };
-        let from = rows.len();
         for s in self.data["sections"].as_array().into_iter().flatten() {
             // only this pane's sections (screens/sidetabs.rs); a search filters each pane's own
             if s["kind"] != "bub" && super::sidetabs::tab_of(s) != tab { continue }
             match s["kind"].as_str().unwrap_or("") {
                 "bub" => continue,
                 // a line of its own with no rows (Idle: what a week old can be settled, named in its head with the press that does it)
-                "note" => rows.push(head(self, cx, light, s, ctl)),
+                "note" => rows.add(head_height(), || head(self, cx, light, s, ctl)),
                 "threads" => {
-                    rows.push(head(self, cx, light, s, ctl));
+                    rows.add(head_height(), || head(self, cx, light, s, ctl));
                     for t in s["rows"].as_array().into_iter().flatten() {
                         // a swarm that waits on the person: its own row (screens/swarm.rs), which opens the swarm's page
-                        if t["kind"] == "swarm" { rows.extend(crate::screens::swarm::side_rows(cx, light, &serde_json::json!({"swarms": [t]}), &open_room, ctl)); continue }
+                        if t["kind"] == "swarm" { if rows.keeps(two) { for r in crate::screens::swarm::side_rows(cx, light, &serde_json::json!({"swarms": [t]}), &open_room, ctl) { rows.put(r); } } continue }
                         // a wait that is due: the project asks, with its answers in the row
-                        if t["kind"] == "wait" { rows.push(crate::screens::siderow::wait_due_row(cx, light, t, ctl)); continue }
+                        if t["kind"] == "wait" { if rows.wants(two) { rows.put(crate::screens::siderow::wait_due_row(cx, light, t, ctl)); } continue }
                         let running = s["id"] == "running";
+                        // (a title being typed is kept: its box has the keys)
+                        let h = if running || !t["label"].is_string() { line } else { crate::scale::tpx(crate::screens::siderow::inbox_height(t)) };
+                        let title_box = self.title_box(light, t);
+                        if !(if title_box.is_some() { rows.keeps(h) } else { rows.wants(h) }) { continue }
                         let on_show = { let id = string(t, "id"); id.rsplit('|').next() == Some(self.selected.as_str()) && self.project_page.is_none() };
                         let t = &if running { running_row(t, on_show) } else { t.clone() };
                         if running {
                             let sub = if t["chat"] == true { String::new() } else { let s = string(t, "project"); if s.is_empty() { s } else { crate::streamer::project_shown(&s) } };
                             // (one dot colour in Running: every row there is at work, whether it works itself or watches what it started)
                             let mut r = running_row(t, false); r["status"] = serde_json::json!("active"); r["sideWidth"] = serde_json::json!(self.local.sidebar_px);
-                            rows.push(crate::screens::siderow::compact_row(cx, light, &r, &sub, on_show, ctl)); continue
+                            rows.put(crate::screens::siderow::compact_row(cx, light, &r, &sub, on_show, title_box, ctl)); continue
                         }
-                        let pid = string(t, "projectKey");
                         // no project name after the title: the sidebar is narrow and the title is what the person reads (sub " ": an Active-view row, so no tree chevron and no drag)
                         // a stop says so by its dot alone (the right column is the title's); an ask keeps its red word (approval, question)
                         let mut t = t.clone(); if matches!(t["want"].as_str(), Some("failed" | "stopped")) { t["want"] = serde_json::json!(""); }
@@ -347,61 +358,63 @@ impl Backplane {
                         let sub = if t["chat"] == true { String::new() } else { let s = string(&t, "project"); if s.is_empty() { s } else { crate::streamer::project_shown(&s) } };
                         // Recently finished: what the person has read is dimmed, so what they have not stands out
                         let read = s["id"] == "recent" && t["unread"] != true;
-                        rows.push(self.side_thread(cx, light, &t, "", if sub.is_empty() { " " } else { &sub }, t["off"] == true || read, ctl));
+                        rows.put(self.side_thread(cx, light, &t, "", if sub.is_empty() { " " } else { &sub }, t["off"] == true || read, ctl));
                     }
                     // what a shut section holds past the rows it lists (New results: the hub's `more`): one faint line that opens it
                     let more = s["more"].as_u64().unwrap_or(0);
                     if more > 0 { let (toggle, sid) = (string(s, "toggle"), string(s, "id"));
-                        rows.push(div().id(SharedString::from(format!("sec-more-{sid}"))).pl(px(super::sidetabs::GUTTER + 14.)).pr_3().h(crate::scale::tpx(24.)).flex().items_center().text_size(crate::scale::tpx(11.)).text_color(c("faint")).cursor_pointer()
+                        rows.add(crate::scale::tpx(24.), || div().id(SharedString::from(format!("sec-more-{sid}"))).pl(px(super::sidetabs::GUTTER + 14.)).pr_3().h(crate::scale::tpx(24.)).flex().items_center().text_size(crate::scale::tpx(11.)).text_color(c("faint")).cursor_pointer()
                             .hover(|s| s.text_color(c("dim"))).child(trs(&format!("{more} more")))
                             .on_click(cx.listener(move |this, _, _, cx| { this.go("side-section", toggle.clone(), cx); })).into_any_element()); }
                 }
                 // Waiting: the projects that wait on the world, one line each, then the threads the person snoozed
                 "waiting" => {
-                    rows.push(head(self, cx, light, s, ctl));
+                    rows.add(head_height(), || head(self, cx, light, s, ctl));
                     for r in s["rows"].as_array().into_iter().flatten() {
                         if r["kind"] == "project" {
-                            rows.push(project(self, cx, light, r, false, true, ctl));
+                            rows.add(line, || project(self, cx, light, r, false, true, ctl));
                             let qid = string(r, "id"); let pid = qid.rsplit_once('|').map_or(qid.as_str(), |(_, x)| x).to_string();
-                            for t in r["threads"].as_array().into_iter().flatten() { let mut t = t.clone(); t["under"] = serde_json::json!(true); rows.push(self.side_thread(cx, light, &t, &pid, "", false, ctl)); }
+                            for t in r["threads"].as_array().into_iter().flatten() { rows.add(line, || { let mut t = t.clone(); t["under"] = serde_json::json!(true); self.side_thread(cx, light, &t, &pid, "", false, ctl) }); }
                             continue
                         }
+                        let title_box = self.title_box(light, r);
+                        if !(if title_box.is_some() { rows.keeps(line) } else { rows.wants(line) }) { continue }
                         let sub = if r["chat"] == true { String::new() } else { let p = string(r, "project"); if p.is_empty() { p } else { crate::streamer::project_shown(&p) } };
                         // a snoozed thread: one line, its clock, and when it wakes ("in 1d")
                         let mut t = running_row(r, false); t["ago"] = serde_json::json!(wakes_in(&string(r, "ago"))); t["sideWidth"] = serde_json::json!(self.local.sidebar_px);
                         let on_show = { let id = string(r, "id"); id.rsplit('|').next() == Some(self.selected.as_str()) && self.project_page.is_none() };
-                        rows.push(crate::screens::siderow::compact_row(cx, light, &t, &sub, on_show, ctl));
+                        rows.put(crate::screens::siderow::compact_row(cx, light, &t, &sub, on_show, title_box, ctl));
                     }
                 }
                 // Reminders & tasks: what is coming up, each row drawn by screens/siderow.rs
                 "agenda" => {
-                    rows.push(head(self, cx, light, s, ctl));
-                    for r in s["rows"].as_array().into_iter().flatten() { rows.push(crate::screens::siderow::agenda_row(cx, light, r)); }
+                    rows.add(head_height(), || head(self, cx, light, s, ctl));
+                    for r in s["rows"].as_array().into_iter().flatten() { if rows.wants(two) { rows.put(crate::screens::siderow::agenda_row(cx, light, r)); } }
                 }
                 _ => {
                     let empty = s["rows"].as_array().map_or(true, |r| r.is_empty());
                     if s["id"] == "active" && empty && s["fold"] != true { continue }
-                    rows.push(head(self, cx, light, s, ctl));
+                    rows.add(head_height(), || head(self, cx, light, s, ctl));
                     let faded = s["id"] == "quiet";
                     for p in s["rows"].as_array().into_iter().flatten() {
-                        rows.push(project(self, cx, light, p, faded, false, ctl));
+                        rows.add(line, || project(self, cx, light, p, faded, false, ctl));
                         // its live swarms, above its threads (their members have no rows: the swarm stands for them)
-                        rows.extend(crate::screens::swarm::project_side_rows(cx, light, p, &open_room, ctl));
+                        for r in crate::screens::swarm::project_side_rows(cx, light, p, &open_room, ctl) { rows.add(two, || r); }
                         let qid = string(p, "id"); let pid = qid.rsplit_once('|').map_or(qid.as_str(), |(_, r)| r).to_string();
-                        for t in p["threads"].as_array().into_iter().flatten() { let mut t = t.clone(); t["under"] = serde_json::json!(true); rows.push(self.side_thread(cx, light, &t, &pid, "", faded, ctl)); }
+                        for t in p["threads"].as_array().into_iter().flatten() { let mut t = t.clone(); t["under"] = serde_json::json!(true); rows.add(line, || self.side_thread(cx, light, &t, &pid, "", faded, ctl)); }
                         for fld in p["folders"].as_array().into_iter().flatten() {
-                            rows.push(folder_row(self, cx, light, fld, faded, ctl));
+                            rows.add(line, || folder_row(self, cx, light, fld, faded, ctl));
                             for t in fld["threads"].as_array().into_iter().flatten() {
                                 let mut t = t.clone();
                                 t["under"] = serde_json::json!(true);
                                 t["inFolder"] = serde_json::json!(true);
-                                rows.push(self.side_thread(cx, light, &t, &pid, "", faded || t["faded"] == true, ctl));
+                                rows.add(line, || self.side_thread(cx, light, &t, &pid, "", faded || t["faded"] == true, ctl));
                             }
                         }
                         if let Some((done_n, done_open, done_toggle)) = project_done_fold(p) {
                             /* i18n-ok: a ctl label */ ctl.push(CtlEntry { id: format!("project-done:{pid}"), label: format!("Done ({done_n})"), ctl: Ctl::Node("side-section".into(), done_toggle.clone()) });
                             let toggle_click = done_toggle.clone();
-                            rows.push(crate::ui::with_rect(div().id(SharedString::from(format!("pdone-{pid}"))), { let p = pid.clone(); move || format!("project-done:{p}") })
+                            rows.add(crate::scale::tpx(24.), || crate::ui::with_rect(div().id(SharedString::from(format!("pdone-{pid}"))), { let p = pid.clone(); move || format!("project-done:{p}") })
                                 .flex().items_center().gap_1().pl(px(22.)).pr_3().h(crate::scale::tpx(24.)).text_size(crate::scale::tpx(11.)).text_color(c("faint")).cursor_pointer().hover(|s| s.bg(c("raise")).text_color(c("dim")))
                                 .child(crate::ui::ic(light, if done_open { "chevron-down" } else { "chevron-right" }, 12., "dim"))
                                 .child(tf("gpui.sections.done", &[("n", done_n.into())]))
@@ -410,7 +423,7 @@ impl Backplane {
                             if done_open {
                                 for t in p["done"].as_array().into_iter().flatten() {
                                     let mut t = t.clone(); t["under"] = serde_json::json!(true);
-                                    rows.push(self.side_thread(cx, light, &t, &pid, "", true, ctl));
+                                    rows.add(line, || self.side_thread(cx, light, &t, &pid, "", true, ctl));
                                 }
                             }
                         }
@@ -418,16 +431,17 @@ impl Backplane {
                 }
             }
         }
+        // (what follows the lists is always there: its height counts for nothing out of view)
         if tab == "focus" {
             if let Some(sm) = super::second_machine::prompt_el(cx, light, &self.data["secondMachinePrompt"]) {
-                rows.push(div().px_2().pt_2().pb_2().child(sm).into_any_element());
+                rows.put(div().px_2().pt_2().pb_2().child(sm).into_any_element());
             }
             if let Some(cards) = self.data["memoryConflicts"].as_array() {
                 let uid = string(&self.data, "memoryConflictUid");
                 let uid = if uid.is_empty() { "uber".to_string() } else { uid };
                 for (ci, card) in cards.iter().enumerate() {
                     if let Some(el) = super::memory_conflicts::card_el(cx, light, uid.clone(), card, ci) {
-                        rows.push(div().px_2().pt_1().pb_2().child(el).into_any_element());
+                        rows.put(div().px_2().pt_1().pb_2().child(el).into_any_element());
                     }
                 }
             }
@@ -435,7 +449,7 @@ impl Backplane {
                 let pending = super::focus::pending_count(&self.screens.focus)
                     .max(self.data["focusPendingCount"].as_u64().unwrap_or(0));
                 if pending > 0 {
-                    rows.push(
+                    rows.put(
                         div()
                             .id("side-exec-focus")
                             .mx_2()
@@ -484,8 +498,8 @@ impl Backplane {
             }
         }
         // Focus with nothing in it: a calm line, so an empty tab does not read as a broken one
-        if rows.len() == from && tab == "focus" && !searching {
-            rows.push(div().pl(px(super::sidetabs::GUTTER)).pr_3().pt(px(14.)).text_size(crate::scale::tpx(12.)).text_color(c("faint")).child(trs("Nothing needs you. Nothing is running.")).into_any_element());
+        if rows.is_empty() && tab == "focus" && !searching {
+            rows.put(div().pl(px(super::sidetabs::GUTTER)).pr_3().pt(px(14.)).text_size(crate::scale::tpx(12.)).text_color(c("faint")).child(trs("Nothing needs you. Nothing is running.")).into_any_element());
         }
     }
 }

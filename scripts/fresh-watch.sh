@@ -3,8 +3,10 @@
 #   scripts/fresh-watch.sh            stay in the foreground (Ctrl-C stops following; the app keeps running)
 # Same hub binary: only the window is reopened, at once. A new hub waits while a turn the person is waiting on runs (a thread they wrote to in the last 10 minutes),
 # and never longer than GPUI_RELOAD_CAP (600 s): other turns carry on after the restart. Enter in a terminal, or the bar's Restart now, relaunches at once.
+# While it waits, the new build folds the log for the checkpoints it would reject (backplane-hub --prefold, docs/STARTUP.md), beside the hub that still serves and at idle priority;
+# the relaunch waits for that too, within the same cap. Restart now, Enter, the cap and a dead hub end it at once: what it saved until then still counts.
 # The window comes back where it was (gpui-place.json, gpui-drafts.json in the home). A build whose hub does not answer is marked bad and the build before is put back; with a guard (docs/HUB-RESILIENCE.md) that happens inside the start.
-# Env: FRESH_DIR, FRESH_PORT (as fresh.sh), GPUI_DEV_DIR, GPUI_RELOAD_POLL (s, default 2), GPUI_RELOAD_BOOT (s the hub may take to answer, default 120), GPUI_RELOAD_CAP (s a new build waits at most, default 600).
+# Env: FRESH_DIR, FRESH_PORT (as fresh.sh), GPUI_DEV_DIR, GPUI_RELOAD_POLL (s, default 2), GPUI_RELOAD_BOOT (s the hub may take to answer, default 120), GPUI_RELOAD_CAP (s a new build waits at most, default 600), FRESH_NO_PREFOLD=1 (no fold before the relaunch).
 set -u
 # The hub reaps every process that carries its BACKPLANE_AGENT_OWNER mark and is not its child (agents/proc.rs reap_orphans). A watcher started from an agent turn inherits the mark,
 # and the first hub restart it makes would kill it, and the window it is about to open. Run again without the mark.
@@ -52,20 +54,30 @@ go() {  # go BUILD_DIR WHAT(client|both): relaunch on that build
   "$HERE/fresh.sh" start || return 1
   local i=0; while [ $i -lt "$BOOT" ]; do hello && return 0; alive "$(pid hub)" || return 1; sleep 1; i=$((i+1)); done; return 1
 }
-trap 'echo; say "stopped following; the app keeps running"; exit 0' INT TERM
+PF= PFB=   # the fold before the relaunch: its process, and the build it is for
+prefold_end() { alive "$PF" && kill -9 "$PF" 2>/dev/null; PF= PFB=; }   # every file it writes is renamed into place: an end is safe anywhere
+prefold() {  # prefold BUILD: once for each build that waits. A build from before the flag answers with its usage and touches nothing
+  local run=() i=0 was=$PF
+  if [ "$PFB" = "$1" ]; then [ -z "$PF" ] || alive "$PF" || { say "fold before the relaunch: $(tail -n 1 "$D/prefold.log" 2>/dev/null | cut -c1-200)"; PF=; }; return; fi
+  prefold_end; PFB=$1; [ -z "${FRESH_NO_PREFOLD:-}" ] || return
+  while alive "$was" && [ $i -lt 20 ]; do sleep 0.1; i=$((i+1)); done   # two never run at once
+  systemd-run --user --scope -q true 2>/dev/null && run=(systemd-run --user --scope -q -p CPUWeight=idle -p MemoryMax=3G)
+  "${run[@]}" "$DEV/builds/$1/backplane-hub" --prefold --home "$H" > "$D/prefold.log" 2>&1 < /dev/null & PF=$!
+}
+trap 'echo; prefold_end; say "stopped following; the app keeps running"; exit 0' INT TERM
 [ -d "$H" ] || { echo "fresh-watch: no fresh home in $H: run fresh.sh start first" >&2; exit 1; }
 # the hub tells every client when no watcher runs (native/host/src/restarting.rs, watcher): this file is how it knows one does
 WPID=$D/watch.pid; printf '%s\n' "$$" > "$WPID"; trap 'rm -f "$WPID"' EXIT
 # the watchdog that brings this watcher back when it dies: its units and timer put right if they are not (hub-watchdog.sh ensure). Only for the person's own fresh home.
 [ "$D" != "$HOME/.backplane-gpui-fresh" ] || [ -n "${FRESH_NO_WATCHDOG:-}" ] || "$HERE/hub-watchdog.sh" ensure 2>&1 | while read -r l; do say "$l"; done
 say "following $DEV/CURRENT (shown: $(shown), hub: $(basename "$(running_dir)"))"
-rm -f "$REQ"; waiting=
+rm -f "$REQ"; waiting= told=
 SELF=$(cksum < "$0")
 while :; do
   # a watcher outlives many merges: a new script takes over here, if it at least parses
-  if [ "$SELF" != "$(cksum < "$0")" ]; then if bash -n "$0" 2>/dev/null; then say "this script changed: running the new one"; exec "$0" "$@"; else SELF=$(cksum < "$0"); say "this script changed and does not parse: staying on the old one"; fi; fi
+  if [ "$SELF" != "$(cksum < "$0")" ]; then if bash -n "$0" 2>/dev/null; then say "this script changed: running the new one"; prefold_end; exec "$0" "$@"; else SELF=$(cksum < "$0"); say "this script changed and does not parse: staying on the old one"; fi; fi
   c=$(cur); now=$(shown); [ -n "$now" ] || { now=$(basename "$(running_dir)"); printf '%s\n' "$now" > "$SHOWN"; }
-  if [ -z "$c" ] || [ "$c" = "$now" ] || is_bad "$c" || [ ! -d "$DEV/builds/$c" ]; then waiting=; sleep "$POLL"; continue; fi
+  if [ -z "$c" ] || [ "$c" = "$now" ] || is_bad "$c" || [ ! -d "$DEV/builds/$c" ]; then waiting=; prefold_end; sleep "$POLL"; continue; fi
   what=both; cmp -s "$(running_dir)/backplane-hub" "$DEV/builds/$c/backplane-hub" 2>/dev/null && what=client
   if [ "$what" = both ] && alive "$(pid hub)"; then
     # A new build waits only for the turns the person is waiting on (a thread they wrote to in the last 10 minutes: /dev/turns `waited`; an older hub
@@ -74,20 +86,22 @@ while :; do
     n=$(turns); w=$(turns waited); [ "$w" = '?' ] && w=$n
     [ -n "$waiting" ] || since=$(date +%s)
     left=$(( CAP - ($(date +%s) - since) )); [ "$left" -gt 0 ] || left=0
-    if [ "$w" != 0 ] && [ "$left" -gt 0 ]; then
+    prefold "$c"
+    if { [ "$w" != 0 ] || alive "$PF"; } && [ "$left" -gt 0 ]; then
       mins=$(( (left + 59) / 60 ))
       # one desktop notification per build; the window's bar follows the count and the countdown silently
-      [ "$waiting" = "$c" ] || tell "Build $c is ready; it relaunches within $mins min, sooner when the $w turn(s) you are waiting on end (Enter relaunches now)."
+      [ "$told" = "$c" ] || [ "$w" = 0 ] || { told=$c; tell "Build $c is ready; it relaunches within $mins min, sooner when the $w turn(s) you are waiting on end (Enter relaunches now)."; }
+      when="the $w turn(s) you are waiting on end"; [ "$w" != 0 ] || when="it has read the log"
       hk=; [ -r "$DEV/builds/$c/HAIKU" ] && hk=$(tr -d '"\\' < "$DEV/builds/$c/HAIKU" | paste -sd'|' | sed 's/|/ \/ /g')   # the build's haiku, on one line (a build may have none)
       tn=$n; [ "$tn" = '?' ] && tn=0
-      waiting=$c; status waiting "Build ${c##*-} ready: relaunching in $mins min, or when the $w turn(s) you are waiting on end" ",\"action\":\"restart\",\"turns\":$tn,\"haiku\":\"$hk\",\"deadline\":$((since + CAP))" "$((CAP - left))" "$CAP"
+      waiting=$c; status waiting "Build ${c##*-} ready: relaunching in $mins min, or when $when" ",\"action\":\"restart\",\"turns\":$tn,\"haiku\":\"$hk\",\"deadline\":$((since + CAP))" "$((CAP - left))" "$CAP"
       if [ -e "$REQ" ]; then rm -f "$REQ"; say "relaunch asked for from the window"
       elif [ -t 0 ]; then read -r -t "$POLL" _ || continue
       else sleep "$POLL"; continue; fi
     elif [ "$w" != 0 ]; then say "relaunching after $((CAP / 60)) min with $w turn(s) still running: they carry on after the restart"
     elif [ "$n" != 0 ]; then say "relaunching with $n running turn(s) nobody is waiting on: they carry on after the restart"; fi
   fi
-  waiting=; prev=$(running_dir); say "relaunching on $c ($what)"; status relaunching "Relaunching on build ${c##*-}"
+  waiting=; prefold_end; prev=$(running_dir); say "relaunching on $c ($what)"; status relaunching "Relaunching on build ${c##*-}"
   if go "$DEV/builds/$c" "$what"; then printf '%s\n' "$c" > "$SHOWN"; clear_status; g=$(guard_build)
     if [ "$what" = both ] && [ -n "$g" ] && [ "$g" != "$c" ]; then tell "Build $c did not hold; the guard is back on $g"; elif [ ! -x "$DEV/builds/$c/backplane" ]; then tell "Now running $c without the guard: a crash is not restarted"; else tell "Now running $c"; fi
   else

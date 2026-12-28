@@ -5,7 +5,7 @@
 #[cfg(test)]
 use crate::{hub::{Cfg, Hub}, presenter::Canned};
 use serde_json::json;
-use std::{path::{Path, PathBuf}, sync::Arc}; use crate::plat::fs::PermissionsExt;
+use std::{path::{Path, PathBuf}, sync::Arc};
 
 const PROBE: &str = "BP_SETTINGS_COPY_PROBE";
 fn home(tag: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("scg-{tag}")) }
@@ -13,7 +13,7 @@ async fn hub_in(h: &Path) -> Arc<Hub> { Hub::start(Cfg { home: h.to_path_buf(), 
 /// Fake tools on PATH (returns the marker file they append to). Restore PATH with the returned guard value.
 fn fakes(h: &Path) -> (PathBuf, std::ffi::OsString) {
     let dir = h.join("fakebin"); std::fs::create_dir_all(&dir).unwrap(); let mark = h.join("called");
-    for n in ["claude", "codex", "curl", "secret-tool", "security"] { let f = dir.join(n); std::fs::write(&f, format!("#!/bin/sh\necho {n} >> {}\nexit 1\n", crate::plat::fs::script_path(&mark))).unwrap(); std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap(); }
+    for n in ["claude", "codex", "curl", "secret-tool", "security"] { let f = dir.join(n); crate::plat::tmp::exe(&f, format!("#!/bin/sh\necho {n} >> {}\nexit 1\n", crate::plat::fs::script_path(&mark))); }
     let old = std::env::var_os("PATH").unwrap_or_default(); let mut p = vec![dir]; p.extend(std::env::split_paths(&old)); std::env::set_var("PATH", std::env::join_paths(p).unwrap());
     (mark, old)
 }
@@ -66,7 +66,6 @@ mod tests {
         if std::env::var(PROBE).as_deref() != Ok("nothing-sent") { return }
         assert!(crate::copy::on());
         let h = home("sent"); let (mark, old) = fakes(&h); let hub = hub_in(&h).await; let n = hub.store.len();
-        // the telemetry choice is only a setting; there is no sender in the Rust hub, and the opt-out reads as off
         hub.commit_many(&[json!({"$":"SettingSet","key":"push.webhook.url","value":"http://127.0.0.1:9/x","at":1})]).await.unwrap();
         let r = crate::settings::webhook::deliver(&hub, "t1", "done", "completed", "", "", "ok", "T").await; assert_eq!(r, Err("a copy of a log posts nothing".to_string()));
         // the process gate: a curl made through proc (the one way settings makes one) does not start

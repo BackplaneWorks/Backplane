@@ -217,7 +217,7 @@ pub fn circuit_entry(root: &Path) -> Option<String> {
     }
     let config = files.iter().any(|name| name.starts_with("tscircuit.config.") && root.join(name).is_file());
     let depends = || -> Option<bool> {
-        let package: serde_json::Value = serde_json::from_reader(std::fs::File::open(root.join("package.json")).ok()?).ok()?;
+        let package: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("package.json")).ok()?).ok()?; // one read: from_reader on a bare File asks the system for each byte
         Some(["dependencies", "devDependencies", "peerDependencies"].iter().filter_map(|key| package[key].as_object())
             .any(|deps| deps.keys().any(|name| name == "tscircuit" || name.starts_with("@tscircuit/"))))
     };
@@ -433,6 +433,18 @@ mod tests {
         std::fs::write(dual.join(".backplane.json"), r#"{"eda":"tscircuit"}"#).unwrap();
         assert!(read_with(dr, "auto").pcb.ends_with("a.circuit.tsx"));
         assert_eq!(backends(dr), Backends { available: vec!["kicad", "tscircuit"], active: "tscircuit" });
+    }
+    #[test] fn a_package_that_uses_tscircuit_is_known_by_its_package_json_read_at_once() {
+        let r = tmp("pkg"); touch(r.join("index.tsx"));
+        let pkg = |deps: &str| std::fs::write(r.join("package.json"), format!(r#"{{"name":"web","description":"{}","devDependencies":{{{deps}}}}}"#, "x".repeat(8000))).unwrap();
+        pkg(r#""react":"19""#); assert_eq!(circuit_entry(&r), None, "an ordinary React package");
+        pkg(r#""@tscircuit/core":"1""#); assert_eq!(circuit_entry(&r).as_deref(), Some("index.tsx"));
+        #[cfg(target_os = "linux")] { // this thread's own reads: every tool call of an agent comes through here, and one call a byte cost milliseconds
+            let reads = || std::fs::read_to_string("/proc/thread-self/io").unwrap().lines().find_map(|l| l.strip_prefix("syscr: ")?.parse::<u64>().ok()).unwrap();
+            let before = reads(); circuit_entry(&r); let n = reads() - before; assert!(n < 50, "{n} reads for one small file");
+        }
+        std::fs::write(r.join("package.json"), "{ not json").unwrap(); assert_eq!(circuit_entry(&r), None);
+        std::fs::remove_file(r.join("package.json")).unwrap(); assert_eq!(circuit_entry(&r), None);
     }
     #[test] fn project_in_the_root_wins_and_prefers_the_matching_name() {
         let r = tmp("a"); for f in ["x.kicad_pro", "x.kicad_pcb", "other.kicad_pcb", "x.kicad_sch", "sub/y.kicad_pro", "sub/y.kicad_pcb"] { touch(r.join(f)) }

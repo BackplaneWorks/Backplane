@@ -25,13 +25,16 @@ pub fn linux_clipboard_bytes_for<'a>(offers: &'a [(&'static str, Vec<u8>)], mime
 /// Pure X11 RandR monitor-matching and scale-factor resolution helpers (Backplane patch, PATCH.md).
 /// Re-exported so the client can unit-test them deterministically without an X server.
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-pub use linux::enable_headless_windows;
+pub use linux::{HeadlessScreen, enable_headless_windows, set_headless_scale};
 #[cfg(all(any(target_os = "linux", target_os = "freebsd"), feature = "x11"))]
 pub use linux::scale::{
     X11EnvScale, X11Monitor, X11Rect, X11ScalePolicy, fallback_x11_randr_scale, match_x11_monitor,
     parse_x11_env_scale, resolve_x11_initial_scale, resolve_x11_scale_policy,
     resolve_x11_window_scale, x11_dpi_factor,
 };
+/// When an X11 window counts as hidden and how often it draws then (Backplane patch, PATCH.md), for the client's unit tests.
+#[cfg(all(any(target_os = "linux", target_os = "freebsd"), feature = "x11"))]
+pub use linux::visibility::{X11Sight, x11_hidden_wait};
 
 #[cfg(any(
     all(
@@ -44,7 +47,7 @@ mod blade;
 
 /// Linux Vulkan ICD auto-narrowing fallback hooks (Backplane patch, PATCH.md).
 #[cfg(all(target_os = "linux", any(feature = "x11", feature = "wayland")))]
-pub use blade::{init_gpu_with_vk_driver_fallback, set_vk_driver_files_auto_narrowed};
+pub use blade::{init_gpu_with_vk_driver_fallback, on_gpu_init_failure, set_vk_driver_files_auto_narrowed};
 
 #[cfg(any(test, feature = "test-support"))]
 mod test;
@@ -527,6 +530,10 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn activate(&self);
     fn is_active(&self) -> bool;
     fn is_hovered(&self) -> bool;
+    /// Backplane patch (PATCH.md): the system says that no pixel of the window is on a screen; false where it does not say so.
+    fn is_hidden(&self) -> bool {
+        false
+    }
     fn set_title(&mut self, title: &str);
     fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance);
     fn minimize(&self);
@@ -537,6 +544,8 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>);
     fn on_active_status_change(&self, callback: Box<dyn FnMut(bool)>);
     fn on_hover_status_change(&self, callback: Box<dyn FnMut(bool)>);
+    /// Backplane patch: called when `is_hidden` changed, possibly in the middle of the platform's own work: the callback only takes note.
+    fn on_hidden_status_change(&self, _callback: Box<dyn FnMut()>) {}
     fn on_resize(&self, callback: Box<dyn FnMut(Size<Pixels>, f32)>);
     fn on_moved(&self, callback: Box<dyn FnMut()>);
     fn on_should_close(&self, callback: Box<dyn FnMut() -> bool>);
@@ -594,6 +603,23 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     }
     fn set_client_inset(&self, _inset: Pixels) {}
     fn gpu_specs(&self) -> Option<GpuSpecs>;
+    /// Backplane: whether the processor draws this window's pictures, as the graphics adapter itself says. False when it cannot say.
+    fn draws_in_software(&self) -> bool {
+        false
+    }
+    /// Backplane: when the same picture is presented again, so that this window's screen does not slow down.
+    fn repeats_presents(&self) -> crate::Repeats {
+        if self.draws_in_software() {
+            crate::Repeats::Never
+        } else {
+            crate::Repeats::AfterEveryInput
+        }
+    }
+    /// Backplane: whether a picture given to `draw` did not reach the screen, asked after each refresh. It is then presented again.
+    /// It may be known only later (the graphics card reports it), so it is not `draw`'s answer. False where the platform cannot say.
+    fn take_lost_picture(&self) -> bool {
+        false
+    }
 
     fn update_ime_position(&self, _bounds: Bounds<Pixels>);
 

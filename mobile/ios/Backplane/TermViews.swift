@@ -8,7 +8,7 @@ import UIKit
 private struct TermState: View {
     let state: String
     var body: some View {
-        Text(Tr.t(TermCard.word(state))).dmono(11).lineLimit(1)
+        Text(Tr.t(state)).dmono(11).lineLimit(1)
             .foregroundStyle(TermCard.live(state) ? BackplaneDesign.ok : state.hasPrefix("exited 0") ? BackplaneDesign.dim : state.hasPrefix("exited") || state == "failed to start" ? BackplaneDesign.bad : BackplaneDesign.dim)
     }
 }
@@ -192,7 +192,6 @@ struct DataTermsView: View {
     @State private var error = ""
 
     private func load() async { if let r = await client.terms.list(project: project) { rows = r; loaded = true } }
-    private func word(_ r: DTermRow) -> String { r.kind == "chat" ? "chat" : r.kind == "shell" ? "shell" : r.kind }
     var body: some View {
         VStack(spacing: 0) {
             HStack {
@@ -215,7 +214,7 @@ struct DataTermsView: View {
                                 Image(systemName: "terminal").font(.system(size: 12)).foregroundStyle(BackplaneDesign.dim)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(r.title.isEmpty ? Tr.t("Terminal") : r.title).dmono(13, bold: true).foregroundStyle(BackplaneDesign.text).lineLimit(1)
-                                    HStack(spacing: 8) { TermState(state: r.state); Text(Tr.t(word(r))).dmono(11).foregroundStyle(BackplaneDesign.faint) }
+                                    HStack(spacing: 8) { TermState(state: r.state); Text(Tr.t(r.kind)).dmono(11).foregroundStyle(BackplaneDesign.faint) }
                                 }
                                 Spacer(minLength: 0)
                             }.padding(.horizontal, 12).frame(minHeight: 50).contentShape(Rectangle())

@@ -228,21 +228,40 @@ pub fn defs() -> Vec<Value> {
 
 /// The board a call is about: `path` (a board or any file of a project), else the thread's project's board.
 async fn board_of(hub: &Arc<Hub>, thread: &str, path: &str) -> Result<String, String> {
-    let root = if !path.is_empty() { PathBuf::from(path) } else { let r = crate::files::root_of(hub, thread).await.ok_or("this thread has no project folder")?; PathBuf::from(crate::files::kicad::canonical::design_root(&r.to_string_lossy())) };
-    let base = if root.is_dir() { root.clone() } else { root.parent().map(Path::to_path_buf).unwrap_or_default() };
-    if root.extension().map_or(false, |x| x == "kicad_pcb") { return Ok(root.to_string_lossy().into_owned()) }
-    let f = crate::files::kicad::project::read(&base.to_string_lossy());
-    if f.pcb.is_empty() { Err("no KiCad board in this project".into()) } else { Ok(f.pcb) }
+    use crate::files::{kicad::{canonical, project}, reach};
+    // (looked for on a thread that may wait, once the folder has answered: files/reach.rs)
+    let root = if !path.is_empty() { path.to_string() } else {
+        let r = crate::files::root_of(hub, thread).await.ok_or("this thread has no project folder")?;
+        reach::design_root(&r.to_string_lossy()).await.map_err(|s| s.to_string())?
+    };
+    if root.ends_with(".kicad_pcb") { reach::ask(canonical::folder_of(&root)).await.map_err(|s| s.to_string())?; return Ok(root) }
+    let dir = canonical::folder_of(&root).to_string();
+    reach::apart(&dir, move || async move {
+        let root = PathBuf::from(root);
+        let base = if root.is_dir() { root } else { root.parent().map(Path::to_path_buf).unwrap_or_default() };
+        let f = project::read(&base.to_string_lossy());
+        if f.pcb.is_empty() { Err("no KiCad board in this project".into()) } else { Ok(f.pcb) }
+    }).await.map_err(|s| s.to_string())?
 }
 fn spec(pcb: &str) -> Value { crate::fab::setup::spec(pcb) }
 /// Whether the KiCad this board goes to has the plan API.
 async fn capable(hub: &Arc<Hub>, thread: Option<&str>, pcb: &str) -> Result<(), String> {
+    // first, as asking for the status starts a KiCad for the board
+    if let Some(why) = lacking(hub).await { return Err(why) }
     let st = crate::files::kicad::ipc::kicad_ipc_status_in(hub, thread, pcb).await?;
     let caps = st["capabilities"]["capabilities"].as_array().or(st["capabilities"].as_array()).cloned().unwrap_or_default();
     let txt = st["capabilities"].to_string();
-    if caps.iter().any(|c| c == CAP) || txt.contains(CAP) { Ok(()) } else { Err(format!("this KiCad ({}) has no routing plan: it needs Backplane KiCad bp.11 or later", st["version"].as_str().unwrap_or("unknown version"))) }
+    if caps.iter().any(|c| c == CAP) || txt.contains(CAP) { return Ok(()) }
+    Err(format!("this KiCad ({}) has no routing plan: it needs Backplane KiCad bp.11 or later", st["version"].as_str().unwrap_or("unknown version")))
+}
+/// Why there are no routing plans at all, when the runtime is a KiCad without them (Blood's): opening the board does not help.
+pub async fn lacking(hub: &Arc<Hub>) -> Option<String> {
+    let rt = crate::files::kicad::ipc::runtime(hub).await;
+    if rt.caps.iter().any(|c| c == CAP) { return None }
+    crate::files::kicad::blood::lacks(&rt.cli, "routing plan")
 }
 async fn call(hub: &Arc<Hub>, thread: Option<&str>, pcb: &str, ty: &str, msg: Value) -> Result<Value, String> {
+    if let Some(why) = lacking(hub).await { return Err(why) }
     let o = crate::files::kicad::ipc::kicad_ipc_in(hub, thread, pcb, &format!("{NS}{ty}"), msg).await
         .map_err(|e| if e.contains("AS_UNHANDLED") { "the routing plan needs the board open in KiCad (Backplane KiCad's background server has no plan API yet): ask the person to open it (Open in KiCad), then try again".to_string() } else { e })?;
     Ok(o.get("message").cloned().unwrap_or(o))
@@ -482,11 +501,6 @@ fn normalize_person_ops_checked(ops: &[Value]) -> Result<Vec<NormOp>, String> {
     Ok(out)
 }
 
-/// Validate and normalize person steering ops into KiCad `UpdatePlan` JSON ops (`set` uses `"fields"`, `"note"` becomes `add` note).
-pub fn normalize_person_ops(ops: &[Value]) -> Result<Vec<Value>, String> {
-    Ok(normalize_person_ops_checked(ops)?.into_iter().map(|n| n.wire).collect())
-}
-
 fn ensure_layer_entry(plan: &mut Value, layer: &str, role: &str) {
     if layer.is_empty() { return }
     let arr = plan.as_object_mut().and_then(|m| {
@@ -500,34 +514,8 @@ fn ensure_layer_entry(plan: &mut Value, layer: &str, role: &str) {
     }
 }
 
-/// Apply normalized person ops directly to a saved `<board>.kicad_plan` JSON document.
-pub fn apply_person_ops(plan: &mut Value, ops: &[Value]) -> Result<Vec<String>, String> {
-    let wrapped: Vec<NormOp> = ops.iter().map(|op| {
-        let mut wire = op.clone();
-        let preserve_holes = if wire["op"] == "set" {
-            let raw_o = wire["fields"].get("outline").or_else(|| wire.get("outline")).cloned();
-            if let Some(ov) = raw_o {
-                let flat = is_flat_outline(&ov);
-                if flat {
-                    let norm = norm_outline(&ov)?;
-                    if let Some(flds) = wire.get_mut("fields").and_then(Value::as_object_mut) {
-                        flds.insert("outline".into(), norm);
-                    } else if let Some(obj) = wire.as_object_mut() {
-                        obj.insert("outline".into(), norm);
-                    }
-                }
-                flat
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-        Ok(NormOp { wire, preserve_holes })
-    }).collect::<Result<Vec<_>, String>>()?;
-    apply_norm_ops(plan, &wrapped)
-}
 
+/// (The lists are looked up with `get_mut`, never indexed: `plan["notes"]` through a `&mut` makes the key, and the file was saved with `"notes": null`.)
 fn apply_norm_ops(plan: &mut Value, ops: &[NormOp]) -> Result<Vec<String>, String> {
     if !plan.is_object() { return Err("invalid routing plan JSON".into()) }
     let mut touched = Vec::new();
@@ -538,7 +526,7 @@ fn apply_norm_ops(plan: &mut Value, ops: &[NormOp]) -> Result<Vec<String>, Strin
                 let id = op["id"].as_str().unwrap_or("");
                 let fields = op["fields"].as_object().or_else(|| op.as_object()).ok_or_else(|| "set op needs fields".to_string())?;
                 let mut new_layer = String::new();
-                let role = if let Some(it) = plan["corridors"].as_array_mut().and_then(|a| a.iter_mut().find(|x| x["id"] == id)) {
+                let role = if let Some(it) = plan.get_mut("corridors").and_then(Value::as_array_mut).and_then(|a| a.iter_mut().find(|x| x["id"] == id)) {
                     if let Some(obj) = it.as_object_mut() {
                         for (k, v) in fields {
                             if matches!(k.as_str(), "op" | "id" | "fields") { continue }
@@ -549,7 +537,7 @@ fn apply_norm_ops(plan: &mut Value, ops: &[NormOp]) -> Result<Vec<String>, Strin
                         obj.insert("author".into(), json!("person"));
                     }
                     "signal"
-                } else if let Some(it) = plan["planes"].as_array_mut().and_then(|a| a.iter_mut().find(|x| x["id"] == id)) {
+                } else if let Some(it) = plan.get_mut("planes").and_then(Value::as_array_mut).and_then(|a| a.iter_mut().find(|x| x["id"] == id)) {
                     if let Some(obj) = it.as_object_mut() {
                         for (k, v) in fields {
                             if matches!(k.as_str(), "op" | "id" | "fields") { continue }
@@ -593,7 +581,7 @@ fn apply_norm_ops(plan: &mut Value, ops: &[NormOp]) -> Result<Vec<String>, Strin
                 let id = op["id"].as_str().unwrap_or("");
                 let mut ok = false;
                 for arr_k in ["corridors", "planes"] {
-                    if let Some(it) = plan[arr_k].as_array_mut().and_then(|a| a.iter_mut().find(|x| x["id"] == id)) {
+                    if let Some(it) = plan.get_mut(arr_k).and_then(Value::as_array_mut).and_then(|a| a.iter_mut().find(|x| x["id"] == id)) {
                         it["status"] = op["status"].clone();
                         it["author"] = json!("person");
                         ok = true;
@@ -607,7 +595,7 @@ fn apply_norm_ops(plan: &mut Value, ops: &[NormOp]) -> Result<Vec<String>, Strin
                 let id = op["id"].as_str().unwrap_or("");
                 let mut removed = false;
                 for arr_k in ["corridors", "planes", "notes", "constraints"] {
-                    if let Some(arr) = plan[arr_k].as_array_mut() {
+                    if let Some(arr) = plan.get_mut(arr_k).and_then(Value::as_array_mut) {
                         let before = arr.len();
                         arr.retain(|x| x["id"] != id);
                         if arr.len() < before { removed = true; }
@@ -632,7 +620,7 @@ pub fn apply_person_approve(plan: &mut Value, layer: &str, ids: &[String], yes: 
     // items the person explicitly rejected or items that failed routing.
     let keep_bulk = |v: &Value| keep_done(v) || (yes && matches!(v["status"].as_str(), Some("rejected" | "failed")));
     if !layer.is_empty() && ids.is_empty() {
-        if let Some(layers) = plan["layers"].as_array_mut() {
+        if let Some(layers) = plan.get_mut("layers").and_then(Value::as_array_mut) {
             if let Some(lv) = layers.iter_mut().find(|l| l["layer"] == layer) {
                 lv["status"] = json!(target);
             } else {
@@ -640,7 +628,7 @@ pub fn apply_person_approve(plan: &mut Value, layer: &str, ids: &[String], yes: 
             }
         }
         for k in ["corridors", "planes"] {
-            for it in plan[k].as_array_mut().into_iter().flatten() {
+            for it in plan.get_mut(k).and_then(Value::as_array_mut).into_iter().flatten() {
                 if it["layer"] == layer && !keep_bulk(it) {
                     it["status"] = json!(target);
                     if let Some(id) = it["id"].as_str() { changed.push(id.to_string()); }
@@ -649,7 +637,7 @@ pub fn apply_person_approve(plan: &mut Value, layer: &str, ids: &[String], yes: 
         }
     } else if !ids.is_empty() {
         for k in ["corridors", "planes"] {
-            for it in plan[k].as_array_mut().into_iter().flatten() {
+            for it in plan.get_mut(k).and_then(Value::as_array_mut).into_iter().flatten() {
                 let matched = it["id"].as_str().filter(|id| ids.iter().any(|x| x == id)).map(str::to_string);
                 if let Some(id) = matched {
                     if !keep_done(it) {
@@ -660,11 +648,11 @@ pub fn apply_person_approve(plan: &mut Value, layer: &str, ids: &[String], yes: 
             }
         }
     } else {
-        for lv in plan["layers"].as_array_mut().into_iter().flatten() {
+        for lv in plan.get_mut("layers").and_then(Value::as_array_mut).into_iter().flatten() {
             lv["status"] = json!(target);
         }
         for k in ["corridors", "planes"] {
-            for it in plan[k].as_array_mut().into_iter().flatten() {
+            for it in plan.get_mut(k).and_then(Value::as_array_mut).into_iter().flatten() {
                 if !keep_bulk(it) {
                     it["status"] = json!(target);
                     if let Some(id) = it["id"].as_str() { changed.push(id.to_string()); }
@@ -793,6 +781,7 @@ pub async fn update(hub: &Arc<Hub>, pcb: &str, base: Option<u64>, ops: &[Value])
     let ops = &rest[..];
     let norm_ops = normalize_person_ops_checked(ops)?;
     let pro = crate::files::kicad::project::read(&Path::new(pcb).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default()).pro;
+    crate::files::kicad::embed::known_name(&pro).await?;
     if let Some(r) = crate::files::kicad::embed::gui_route(&pro) {
         let needs_holes = norm_ops.iter().any(|n| n.preserve_holes);
         let live_plan = if needs_holes {
@@ -846,6 +835,7 @@ pub async fn approve(hub: &Arc<Hub>, pcb: &str, layer: &str, ids: &[String], yes
     }
     let msg = json!({"board": spec(pcb), "layer": layer, "ids": ids, "approve": yes});
     let pro = crate::files::kicad::project::read(&Path::new(pcb).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default()).pro;
+    crate::files::kicad::embed::known_name(&pro).await?;
     let o = match crate::files::kicad::embed::gui_route(&pro) {
         Some(r) => {
             // For bulk approval on a live KiCad board, pass explicit pending IDs so KiCad
@@ -1003,6 +993,7 @@ pub async fn seed_save(hub: &Arc<Hub>, pcb: &str, redo: bool) -> Result<Value, S
     let mut body = seed.clone();
     if let Some(m) = body.as_object_mut() { m.remove("placements"); m.remove("seed"); m.remove("revision"); }
     let pro = crate::files::kicad::project::read(&Path::new(pcb).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default()).pro;
+    crate::files::kicad::embed::known_name(&pro).await?;
     let n = |k: &str| seed[k].as_array().map_or(0, Vec::len);
     let said = json!({"corridors": n("corridors"), "planes": n("planes"), "placements": n("placements")});
     if crate::files::kicad::embed::gui_route(&pro).is_some() {
@@ -1043,7 +1034,10 @@ impl RpcHandler for Rpc {
                 // the person's switch: kept as a setting, the Plan panel of the project shown follows at once
                 let v = if p["on"] == true { "on" } else { "off" };
                 let r = hub.commit(&json!({"$": "SettingSet", "key": SETTING, "value": v, "at": crate::agents::now_s()})).await;
-                if !sv(p, "pro").is_empty() { panel::publish(hub, sv(p, "pro")).await }
+                if !sv(p, "pro").is_empty() {
+                    let (h, pro) = (hub.clone(), sv(p, "pro").to_string()); let dir = crate::files::kicad::canonical::folder_of(&pro).to_string();
+                    let _ = crate::files::reach::apart(&dir, move || async move { panel::publish(&h, &pro).await }).await; // (the setting is kept either way)
+                }
                 return vec![match r { Ok(_) => json!({"t": "reply", "id": id, "ok": true, "result": {"on": v == "on"}}), Err(e) => json!({"t": "reply", "id": id, "ok": false, "error": e.to_string()}) }]
             }
             let r = async {
@@ -1269,6 +1263,34 @@ mod tests {
         let rings2 = p["planes"][0]["outline"].as_array().unwrap();
         assert_eq!(rings2.len(), 2);
         assert_eq!(rings2[1], new_hole);
+    }
+
+    #[test] fn an_edit_adds_no_list_the_plan_does_not_have() {
+        let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+        let op = |p: &mut Value, o: Value| apply_norm_ops(p, &normalize_person_ops_checked(&[o]).unwrap());
+        // the starting floorplan as it is saved: it has no notes and no constraints
+        let seed = json!({"layers": [{"layer": "F.Cu", "role": "signal"}], "groups": [{"id": "g1", "nets": ["A"]}],
+            "corridors": [{"id": "c1", "group": "g1", "layer": "F.Cu"}, {"id": "c2", "group": "g1", "layer": "F.Cu"}], "planes": [{"id": "p1", "net": "GND", "layer": "In1.Cu"}]});
+        let mut p = Value::Null; merge_seed(&mut p, &seed, false);
+        let was = keys(&p); assert!(p.get("notes").is_none() && p.get("constraints").is_none());
+        op(&mut p, json!({"op": "delete", "id": "c1"})).unwrap();
+        assert_eq!(keys(&p), was); assert_eq!(p["corridors"].as_array().unwrap().len(), 1);
+        // the other ops, on a plan of planes only and on one of corridors only
+        for (list, id) in [("planes", "p1"), ("corridors", "c1")] {
+            let fresh = json!({"revision": 1, list: [{"id": id, "layer": "In1.Cu", "status": "proposed"}]}); let was = keys(&fresh);
+            for o in [json!({"op": "status", "id": id, "status": "approved"}), json!({"op": "delete", "id": id})] { let mut p = fresh.clone(); op(&mut p, o.clone()).unwrap(); assert_eq!(keys(&p), was, "{o}"); }
+            let mut p = fresh.clone(); op(&mut p, json!({"op": "set", "id": id, "locked": true})).unwrap(); assert_eq!(keys(&p), was, "set");
+            for (layer, ids) in [("", vec![]), ("In1.Cu", vec![]), ("", vec![id.to_string()])] { for yes in [true, false] {
+                let mut p = fresh.clone(); assert_eq!(apply_person_approve(&mut p, layer, &ids, yes), [id]); assert_eq!(keys(&p), was, "approve {layer:?} {ids:?} {yes}");
+            } }
+        }
+    }
+    #[test] fn a_plan_saved_with_nulls_is_read_and_edited_as_before() {
+        let plain = json!({"revision": 1, "corridors": [{"id": "c1", "group": "g1", "layer": "F.Cu", "status": "approved"}, {"id": "c2", "layer": "F.Cu"}]});
+        let mut old = plain.clone(); for k in ["planes", "notes", "constraints", "layers"] { old[k] = Value::Null; }
+        assert_eq!(items(&old), items(&plain)); assert_eq!(gate(&old, &[]).unwrap(), gate(&plain, &[]).unwrap());
+        apply_norm_ops(&mut old, &normalize_person_ops_checked(&[json!({"op": "delete", "id": "c2"}), json!({"op": "note", "text": "Keep clear"})]).unwrap()).unwrap();
+        assert_eq!(old["corridors"].as_array().unwrap().len(), 1); assert_eq!(old["notes"][0]["text"], "Keep clear", "a note makes the list of a null");
     }
 
     #[test] fn saved_plan_update_checks_base_revision_and_unique_note_ids() {

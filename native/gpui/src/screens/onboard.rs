@@ -160,12 +160,20 @@ pub fn accounts_changed(this: &mut Backplane) {
     }
 }
 
+/// Start again and choose the data folder anew.
+fn other_home(cx: &mut gpui::App) {
+    if !crate::closing::free(cx, other_home) { return }
+    crate::launch::forget();
+    if let Ok(me) = std::env::current_exe() { let _ = std::process::Command::new(me).args(std::env::args().skip(1)).spawn(); }
+    cx.quit();
+}
+
 /// The presses the client answers itself, before or beside the hub. True when nothing more is to be sent.
 pub fn press(this: &mut Backplane, b: &settings::Btn, cx: &mut Context<Backplane>) -> bool {
     if this.data["tour"].is_object() { this.error.clear(); }
     match (b.action.as_str(), b.value.as_str()) {
         ("copy", v) => { cx.write_to_clipboard(ClipboardItem::new_string(v.to_string())); true }
-        ("ob-home", _) => { crate::launch::forget(); if let Ok(me) = std::env::current_exe() { let _ = std::process::Command::new(me).args(std::env::args().skip(1)).spawn(); } cx.quit(); true }
+        ("ob-home", _) => { other_home(cx); true }
         ("ob-connect", v @ ("claude" | "codex")) => { super::accounts::connect(this, v); false }
         ("ob-open-accounts", _) => { this.open_accounts(cx); true }
         ("ob-cloud-signin", _) => { this.screens.setup.want_open = true; false }
@@ -410,9 +418,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
             let can_change_home = rows.iter().find(|r| r.label == "Data folder").is_some_and(|r| r.buttons.iter().any(|b| b.action == "ob-home"));
             if can_change_home {
                 quiet = quiet.child(div().child("·")).child(div().id("setup-welcome-home").cursor_pointer().underline().hover(|s| s.text_color(c("text"))).child(trs("Change data folder")).on_click(cx.listener(|_, _, _, cx| {
-                    crate::launch::forget();
-                    if let Ok(me) = std::env::current_exe() { let _ = std::process::Command::new(me).args(std::env::args().skip(1)).spawn(); }
-                    cx.quit();
+                    other_home(cx);
                 })));
             }
             body = body.child(quiet);
@@ -696,7 +702,7 @@ pub fn thread_starters(is_bot: bool) -> &'static [&'static str] {
 /// Actionable empty timeline view (replaces dead-end passive text when no thread or no messages exist yet).
 pub fn empty_timeline(cx: &mut Context<Backplane>, light: bool, has_thread: bool, loading: bool, is_bot: bool, has_projects: bool, attaching: bool) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
-    if has_thread && attaching { return div().flex_1().into_any_element(); }
+    if has_thread && attaching && !loading { return div().flex_1().into_any_element(); }
     if has_thread && loading {
         return div().flex_1().flex().justify_center().items_end()
             .child(div().w_full().max_w(px(930.)).px_4().py_6().text_color(c("dim")).child(trs("Loading…")))

@@ -303,6 +303,37 @@ impl RedirectCap {
     }
 }
 
+/// How many sampled BGRA pixels of a picture are painted (neither black nor the placeholder's ground); 0 under four distinct colours.
+#[cfg(any(target_os = "linux", windows))]
+fn lit_pixels(bgra: &[u8]) -> usize {
+    let mut lit = 0usize;
+    let mut buckets = std::collections::HashSet::new();
+    for p in bgra.chunks(4).step_by(97) {
+        if p.len() < 3 { continue }
+        let (b, g, r) = (p[0], p[1], p[2]);
+        let is_placeholder = r <= 12 && (8..=28).contains(&g) && (20..=52).contains(&b);
+        if (b > 24 || g > 24 || r > 24) && !is_placeholder {
+            lit += 1;
+            buckets.insert((b >> 4, g >> 4, r >> 4));
+        }
+    }
+    if buckets.len() >= 4 { lit } else { 0 }
+}
+
+/// The windows under `root`: each child but `skip`, then its children, then theirs, `deep` levels down, before the next child. `kids` answers the children
+/// of many windows at once and is asked once a level, however many windows there are.
+#[cfg(target_os = "linux")]
+fn below(root: u32, skip: u32, deep: usize, kids: &dyn Fn(&[u32]) -> Vec<Vec<u32>>) -> Vec<u32> {
+    // of each child: all found so far, and where its last level begins
+    let mut tops: Vec<(Vec<u32>, usize)> = kids(&[root]).concat().into_iter().filter(|w| *w != skip).map(|w| (vec![w], 0)).collect();
+    for _ in 0..deep {
+        let last: Vec<u32> = tops.iter().flat_map(|(ws, at)| ws[*at..].iter().copied()).collect(); if last.is_empty() { break }
+        let mut found = kids(&last).into_iter();
+        for (ws, at) in &mut tops { let n = ws.len() - *at; *at = ws.len(); ws.extend(found.by_ref().take(n).flatten()); }
+    }
+    tops.into_iter().flat_map(|(ws, _)| ws).collect()
+}
+
 #[cfg(target_os = "linux")]
 mod imp {
     use super::{Frame, R};
@@ -697,23 +728,29 @@ mod imp {
     }
     pub fn adopt_window(pid: u32, container: u64, toplevel: u64) -> Vec<u64> { adopt(pid, container, toplevel) }
 
+    /// The windows of `pid` on the desktop: the root's children but `skip`, and `deep` levels below each. The pane looks
+    /// 25 times a second, so the questions of a level go out together and are waited for once, not once a window (60 framed windows: 477 waits a look).
+    fn windows_of(c: &RustConnection, root: Window, skip: Window, deep: usize, pid: u32, pid_atom: u32) -> Vec<Window> {
+        let kids = |ws: &[Window]| -> Vec<Vec<Window>> {
+            let asked: Vec<_> = ws.iter().map(|w| c.query_tree(*w).ok()).collect();
+            asked.into_iter().map(|r| r.and_then(|r| r.reply().ok()).map(|t| t.children).unwrap_or_default()).collect()
+        };
+        let ws = super::below(root, skip, deep, &kids);
+        let asked: Vec<_> = ws.iter().map(|w| c.get_property(false, *w, pid_atom, AtomEnum::CARDINAL, 0, 64).ok()).collect();
+        let is: Vec<bool> = asked.into_iter().map(|r| r.and_then(|r| r.reply().ok()).and_then(|r| r.value32().and_then(|mut v| v.next())) == Some(pid)).collect();
+        ws.into_iter().zip(is).filter_map(|(w, is)| is.then_some(w)).collect()
+    }
+
     /// The program's dialogs (top-levels transient for one of its frames, which the window manager no longer knows) made transient for the
     /// client's top-level instead, so they stay above Backplane and are centred on it.
     fn dialogs_over(c: &RustConnection, pid: u32, container: u32, toplevel: u32) {
         let Some(root) = root(c) else { return };
         let pid_atom = atom(c, "_NET_WM_PID");
-        let kids = |w: Window| c.query_tree(w).ok().and_then(|r| r.reply().ok()).map(|t| t.children).unwrap_or_default();
         let ours = frame_windows(c, container);
-        for a in kids(root) {
-            if a == toplevel { continue }
-            let l1 = kids(a);
-            let l2: Vec<Window> = l1.iter().flat_map(|b| kids(*b)).collect();
-            for w in std::iter::once(a).chain(l1).chain(l2) {
-                if prop32(c, w, pid_atom, AtomEnum::CARDINAL).first() != Some(&pid) { continue }
-                let t = prop32(c, w, u32::from(AtomEnum::WM_TRANSIENT_FOR), AtomEnum::WINDOW);
-                if t.first().map_or(false, |f| ours.contains(f)) {
-                    let _ = c.change_property32(PropMode::REPLACE, w, AtomEnum::WM_TRANSIENT_FOR, AtomEnum::WINDOW, &[toplevel]);
-                }
+        for w in windows_of(c, root, toplevel, 2, pid, pid_atom) {
+            let t = prop32(c, w, u32::from(AtomEnum::WM_TRANSIENT_FOR), AtomEnum::WINDOW);
+            if t.first().map_or(false, |f| ours.contains(f)) {
+                let _ = c.change_property32(PropMode::REPLACE, w, AtomEnum::WM_TRANSIENT_FOR, AtomEnum::WINDOW, &[toplevel]);
             }
         }
     }
@@ -731,22 +768,18 @@ mod imp {
         let Some(g) = conn() else { return open }; let c = g.as_ref().unwrap();
         let Some(root) = root(c) else { return open };
         let pid_atom = atom(c, "_NET_WM_PID"); // i18n-ok: X11 atom name
-        let kids = |w: Window| c.query_tree(w).ok().and_then(|r| r.reply().ok()).map(|t| t.children).unwrap_or_default();
         let mut done = DONE.lock().unwrap();
         let mut moved = false;
-        for a in kids(root) {
-            for w in std::iter::once(a).chain(kids(a)) {
-                if prop32(c, w, pid_atom, AtomEnum::CARDINAL).first() != Some(&pid) { continue }
-                if prop32(c, w, u32::from(AtomEnum::WM_TRANSIENT_FOR), AtomEnum::WINDOW).is_empty() { continue }
-                let Some(at) = c.get_window_attributes(w).ok().and_then(|r| r.reply().ok()) else { continue };
-                if at.override_redirect || at.map_state != MapState::VIEWABLE { continue }
-                open.push(title(c, w)); seen_now.push(w);
-                if done.contains(&w) || over.w <= 0 { continue }
-                let Some(geo) = c.get_geometry(w).ok().and_then(|r| r.reply().ok()) else { continue };
-                let (x, y) = (over.x + (over.w - geo.width as i32) / 2, over.y + (over.h - geo.height as i32) / 2);
-                let _ = c.configure_window(w, &ConfigureWindowAux::new().x(x.max(0)).y(y.max(0)));
-                done.push(w); moved = true;
-            }
+        for w in windows_of(c, root, 0, 1, pid, pid_atom) {
+            if prop32(c, w, u32::from(AtomEnum::WM_TRANSIENT_FOR), AtomEnum::WINDOW).is_empty() { continue }
+            let Some(at) = c.get_window_attributes(w).ok().and_then(|r| r.reply().ok()) else { continue };
+            if at.override_redirect || at.map_state != MapState::VIEWABLE { continue }
+            open.push(title(c, w)); seen_now.push(w);
+            if done.contains(&w) || over.w <= 0 { continue }
+            let Some(geo) = c.get_geometry(w).ok().and_then(|r| r.reply().ok()) else { continue };
+            let (x, y) = (over.x + (over.w - geo.width as i32) / 2, over.y + (over.h - geo.height as i32) / 2);
+            let _ = c.configure_window(w, &ConfigureWindowAux::new().x(x.max(0)).y(y.max(0)));
+            done.push(w); moved = true;
         }
         if done.len() > 256 { done.drain(..128); }
         if moved { let _ = c.flush(); }
@@ -763,14 +796,10 @@ mod imp {
         let Some(g) = conn() else { return out }; let c = g.as_ref().unwrap();
         let Some(root) = root(c) else { return out };
         let pid_atom = atom(c, "_NET_WM_PID"); // i18n-ok: X11 atom name
-        let kids = |w: Window| c.query_tree(w).ok().and_then(|r| r.reply().ok()).map(|t| t.children).unwrap_or_default();
-        for a in kids(root) {
-            for w in std::iter::once(a).chain(kids(a)) {
-                if prop32(c, w, pid_atom, AtomEnum::CARDINAL).first() != Some(&pid) { continue }
-                if prop32(c, w, u32::from(AtomEnum::WM_TRANSIENT_FOR), AtomEnum::WINDOW).is_empty() { continue }
-                let Some(at) = c.get_window_attributes(w).ok().and_then(|r| r.reply().ok()) else { continue };
-                if !at.override_redirect && at.map_state == MapState::VIEWABLE { out.push(w as u64); }
-            }
+        for w in windows_of(c, root, 0, 1, pid, pid_atom) {
+            if prop32(c, w, u32::from(AtomEnum::WM_TRANSIENT_FOR), AtomEnum::WINDOW).is_empty() { continue }
+            let Some(at) = c.get_window_attributes(w).ok().and_then(|r| r.reply().ok()) else { continue };
+            if !at.override_redirect && at.map_state == MapState::VIEWABLE { out.push(w as u64); }
         }
         out
     }
@@ -1346,10 +1375,6 @@ mod imp {
         if kept { PENDING.lock().unwrap_or_else(|e| e.into_inner()).extend(out); }
         kept
     }
-    pub fn events() -> Vec<super::Ev> {
-        pump();
-        std::mem::take(&mut *PENDING.lock().unwrap_or_else(|e| e.into_inner())).into_iter().map(|(_, ev)| ev).collect()
-    }
     pub fn events_for(container: u64, toplevel: u64) -> Vec<super::Ev> {
         pump();
         let mut q = PENDING.lock().unwrap_or_else(|e| e.into_inner());
@@ -1387,20 +1412,7 @@ mod imp {
         let mapped = mapped(w as u64)?;
         let g = conn()?; let c = g.as_ref().unwrap();
         let painted = if mapped {
-            c.get_image(ImageFormat::Z_PIXMAP, w, 0, 0, geo.width, geo.height, !0).ok().and_then(|r| r.reply().ok()).map_or(0, |img| {
-                let mut lit = 0usize;
-                let mut buckets = std::collections::HashSet::new();
-                for p in img.data.chunks(4).step_by(97) {
-                    if p.len() < 3 { continue }
-                    let (b, g, r) = (p[0], p[1], p[2]);
-                    let is_placeholder = r <= 12 && (8..=28).contains(&g) && (20..=52).contains(&b);
-                    if (b > 24 || g > 24 || r > 24) && !is_placeholder {
-                        lit += 1;
-                        buckets.insert((b >> 4, g >> 4, r >> 4));
-                    }
-                }
-                if buckets.len() >= 4 { lit } else { 0 }
-            })
+            c.get_image(ImageFormat::Z_PIXMAP, w, 0, 0, geo.width, geo.height, !0).ok().and_then(|r| r.reply().ok()).map_or(0, |img| super::lit_pixels(&img.data))
         } else { 0 };
         Some((R { x: geo.x as i32, y: geo.y as i32, w: geo.width as i32, h: geo.height as i32 }, mapped, painted))
     }
@@ -2127,8 +2139,6 @@ mod imp {
             Some(cid)
         }
     }
-
-    pub fn container(parent: u64) -> Option<u64> { container_for(parent, "") }
 
     /// Park `old` (when distinct from `new`) under an immortal off-screen host HWND so closing a pop-out window never destroys it.
     pub fn move_frames(old: u64, new: u64) {
@@ -3144,9 +3154,6 @@ mod imp {
         }
     }
 
-    pub fn events() -> Vec<Ev> {
-        events_q().lock().map_or_else(|_| Vec::new(), |mut q| std::mem::take(&mut *q).into_iter().map(|(_, ev)| ev).collect())
-    }
     pub fn events_for(container: u64, toplevel: u64) -> Vec<Ev> {
         events_q().lock().map_or_else(|_| Vec::new(), |mut q| super::take_events_for(&mut q, container, toplevel))
     }
@@ -3214,19 +3221,7 @@ mod imp {
                 };
                 let mut px = vec![0u8; (w as usize) * (ht as usize) * 4];
                 let lines = GetDIBits(mdc, bmp, 0, ht as u32, px.as_mut_ptr() as *mut _, &mut bi, DIB_RGB_COLORS);
-                if lines > 0 {
-                    let mut buckets = HashSet::new();
-                    for p in px.chunks(4).step_by(97) {
-                        if p.len() < 3 { continue }
-                        let (b, g, r) = (p[0], p[1], p[2]);
-                        let is_placeholder = r <= 12 && (8..=28).contains(&g) && (20..=52).contains(&b);
-                        if (b > 24 || g > 24 || r > 24) && !is_placeholder {
-                            lit += 1;
-                            buckets.insert((b >> 4, g >> 4, r >> 4));
-                        }
-                    }
-                    if buckets.len() < 4 { lit = 0; }
-                }
+                if lines > 0 { lit = super::lit_pixels(&px); }
             }
             SelectObject(mdc, old);
             DeleteObject(bmp);
@@ -3297,7 +3292,6 @@ mod imp {
     /// The canvas fit is measured on X11 only so far: here KiCad's frame fills the pane.
     pub fn canvas_insets(_k: u64) -> Option<(super::Insets, (i32, i32))> { None }
     use super::{Frame, R};
-    pub fn container(_parent: u64) -> Option<u64> { None }
     pub fn container_for(_parent: u64, _key: &str) -> Option<u64> { None }
     pub fn move_frames(_old: u64, _new: u64) {}
     pub fn destroy(_container: u64) {}
@@ -3343,7 +3337,6 @@ mod imp {
     pub fn grab_click(_container: u64, _on: bool) {}
 
     pub fn grab_escape(_top: u64, _on: bool) {}
-    pub fn events() -> Vec<super::Ev> { vec![] }
     pub fn events_for(_container: u64, _toplevel: u64) -> Vec<super::Ev> { vec![] }
     pub fn discard_events_for(_container: u64) {}
     pub fn poke(_w: u64, _keysym: u32, _mods: u16) {}
@@ -3379,6 +3372,22 @@ pub fn set_bg_pixel(_w: u64, _rgb: u32) {}
 
 #[cfg(test)]
 mod tests {
+    /// 60 windows as a window manager frames them (frame, client, two inside), one of them Backplane's: the order the lookup had window by window, in one ask a level.
+    #[cfg(target_os = "linux")]
+    #[test] fn the_desktops_windows_are_asked_for_once_a_level_and_come_in_the_same_order() {
+        let tree = |w: u32| -> Vec<u32> { match w { 1 => (1..=60).map(|i| i * 100).collect(), w if w == 700 => vec![], w if w % 100 == 0 => vec![w + 1, w + 2], w if w % 100 == 1 => vec![w + 10, w + 11], _ => vec![] } };
+        for (skip, deep, asks) in [(0, 1, 2), (0, 2, 3), (500, 2, 3)] {
+            let n = std::cell::Cell::new(0);
+            let got = super::below(1, skip, deep, &|ws: &[u32]| { n.set(n.get() + 1); ws.iter().map(|w| tree(*w)).collect() });
+            let mut want = vec![];
+            for a in tree(1).into_iter().filter(|a| *a != skip) {
+                let l1 = tree(a); let l2: Vec<u32> = if deep == 2 { l1.iter().flat_map(|b| tree(*b)).collect() } else { vec![] };
+                want.push(a); want.extend(l1); want.extend(l2);
+            }
+            assert_eq!((got, n.get()), (want, asks), "without {skip}, {deep} deep");
+        }
+        assert!(super::below(1, 0, 2, &|ws: &[u32]| vec![vec![]; ws.len()]).is_empty(), "an empty desktop");
+    }
     #[test] fn a_hand_back_collapses_to_the_latest_wanted_owner() {
         use super::focusq::{Q, To, STUCK_AFTER, MAX_STUCK};
         use std::time::{Duration, Instant};

@@ -9,7 +9,7 @@
 //! refused 403. The same signed owner link carries the uberbot op exchange.
 //!
 //! `OwnerLink` (the bots lane's transport for `owner.mail`): a signed POST of the request to a linked machine, only to one of the owner's own.
-use super::{far, farsend::{self, Outbox}, farsync::FarSync, peering::PReq};
+use super::{far, kept::{self, Kept}, fartype::{typed, Typing}, farsend::{self, Outbox}, farsync::FarSync, peering::PReq};
 use crate::{api::{Fut, FarRouter, HttpHandler, HttpReply}, bots::mail::owner::OwnerLink, hub::{Conn, Hub}};
 use serde_json::{json, Value};
 use std::sync::{atomic::{AtomicU64, Ordering::Relaxed}, Arc};
@@ -22,10 +22,26 @@ pub(super) fn nonced(body: &str) -> String { format!("{{\"n\":{},{}", Value::Str
 pub(crate) fn unavailable(code: u16) -> bool { matches!(code, 0 | 502 | 503 | 504) }
 
 /// One signed POST to `link`'s /far/rpc: (status, body); status 0 when it could not be made (no address, away, a copy).
-pub(super) async fn post(sync: &FarSync, hub: &Arc<Hub>, link: &str, body: &str) -> (u16, String) {
+pub(super) async fn post(sync: &FarSync, hub: &Arc<Hub>, link: &str, body: &str) -> (u16, String) { post_numbered(sync, hub, link, &nonced(body)).await }
+/// `post` of a body that has its number (`nonced`): sent again with the same one, the owner runs it once (net/once.rs).
+async fn post_numbered(sync: &FarSync, hub: &Arc<Hub>, link: &str, body: &str) -> (u16, String) {
     let url = sync.peering.table.with(|p| p.url(link));
     if url.is_empty() { return (0, String::new()) }
-    let r = super::botnet::to_peer(&hub.cfg.home, &url, link, now(), "/far/rpc", true, &nonced(body)).await;
+    let r = super::botnet::to_peer(&hub.cfg.home, &url, link, now(), "/far/rpc", true, body).await;
+    told(hub, link, r).await
+}
+/// `post` for what must not be done twice: one road is taken, once. Only an owner that runs it once (net/once.rs) is asked again over the other one.
+pub(super) async fn post_once(sync: &FarSync, hub: &Arc<Hub>, link: &str, body: &str) -> (u16, String) {
+    let url = sync.peering.table.with(|p| p.url(link));
+    if url.is_empty() { return (0, String::new()) }
+    let body = nonced(body);
+    if let Some(r) = super::peerws::call_once(&hub.cfg.home, link, "/far/rpc", &body).await {
+        if r.is_some() || !super::peerver::has_feature(&hub.cfg.home, link, super::peerver::ONCE) { return r.unwrap_or_default() }
+    }
+    let r = super::botnet::web(&hub.cfg.home, &url, link, &super::botnet::peer_secret(&hub.cfg.home, link), now(), "/far/rpc", true, &body).await;
+    told(hub, link, r).await
+}
+async fn told(hub: &Arc<Hub>, link: &str, r: super::botnet::Resp) -> (u16, String) {
     // the link's own answer says whether that machine is up, at once (the sidebar's "desktop is off"; mirror.rs also asks each minute),
     // unless the peer announced a planned restart (`peer_draining`) whose grace window has not yet expired.
     let away = unavailable(r.code) && !super::peerws::is_draining(&hub.cfg.home, link);
@@ -43,14 +59,13 @@ const IN_FLIGHT: usize = 8;
 type Watching = Arc<std::sync::Mutex<std::collections::HashMap<u64, (String, String)>>>;
 /// The last remote watch request per client (`client -> (link, method, local_params)`) so `/far/ws` reconnects can replay it automatically.
 type LastWatch = Arc<std::sync::Mutex<std::collections::HashMap<u64, (String, String, Value)>>>;
-pub struct Router { sync: Arc<FarSync>, copy: bool, waiting: Arc<std::sync::Mutex<std::collections::HashMap<u64, usize>>>, watching: Watching, last_watch: LastWatch, pulling: Arc<std::sync::Mutex<std::collections::HashSet<u64>>>, hub: Arc<std::sync::OnceLock<std::sync::Weak<Hub>>>,
+pub struct Router { sync: Arc<FarSync>, copy: bool, waiting: Arc<std::sync::Mutex<std::collections::HashMap<u64, usize>>>, typing: Arc<Typing>, kept: Arc<Kept>, watching: Watching, last_watch: LastWatch, pulling: Arc<std::sync::Mutex<std::collections::HashSet<u64>>>, hub: Arc<std::sync::OnceLock<std::sync::Weak<Hub>>>,
     /// a person's messages to threads elsewhere that have not reached their machine yet (net/farsend.rs), and whether its worker runs
     pub out: Arc<Outbox>, working: std::sync::atomic::AtomicBool }
 impl Router {
-    pub fn new(sync: Arc<FarSync>) -> Router { Router::with_copy(sync, crate::copy::on()) }
     /// `copy`: a hub on a copy of a log reaches no other machine: a request about a thing elsewhere is answered with an error here and no connection is made
     pub fn with_copy(sync: Arc<FarSync>, copy: bool) -> Router { Router::with_outbox(sync, copy, Outbox::open(None)) }
-    pub fn with_outbox(sync: Arc<FarSync>, copy: bool, out: Arc<Outbox>) -> Router { Router { sync, copy, waiting: Default::default(), watching: Default::default(), last_watch: Default::default(), pulling: Default::default(), hub: Default::default(), out, working: Default::default() } }
+    pub fn with_outbox(sync: Arc<FarSync>, copy: bool, out: Arc<Outbox>) -> Router { Router { sync, copy, waiting: Default::default(), typing: Default::default(), kept: Default::default(), watching: Default::default(), last_watch: Default::default(), pulling: Default::default(), hub: Default::default(), out, working: Default::default() } }
     fn remember_hub(&self, hub: &Arc<Hub>) { let _ = self.hub.set(Arc::downgrade(hub)); }
     /// Start the worker that posts the held messages (once): at startup, for what a restart left held, and on the first message held.
     pub fn work(&self, hub: &Arc<Hub>) {
@@ -68,9 +83,15 @@ impl Router {
         if on_root { link.clone() } else { String::new() }
     }
 }
-fn spawn_drop(sync: Arc<FarSync>, hub: Arc<Hub>, link: String, client: u64) {
+/// The window left what it had open on `link`. Whether it only went away (a phone in the background, a connection that dropped) is told too: then its
+/// terminals are kept there for a while. What the person closes is stopped by a request of its own.
+fn spawn_drop(sync: Arc<FarSync>, hub: Arc<Hub>, link: String, client: u64) { drop_then(sync, hub, link, client, ()) }
+/// `told` is let go when that machine has it.
+fn drop_then<T: Send + 'static>(sync: Arc<FarSync>, hub: Arc<Hub>, link: String, client: u64, told: T) {
+    let body = json!({"id": 0, "m": "viewer.drop", "p": {"sub": client, "keep": !hub.is_attached(client)}}).to_string();
     tokio::spawn(async move {
-        let _ = post(&sync, &hub, &link, &json!({"id": 0, "m": "viewer.drop", "p": {"sub": client}}).to_string()).await;
+        let _ = post(&sync, &hub, &link, &body).await;
+        drop(told);
     });
 }
 /// Forward what the owning machine pushed to this window (plot frames and the like) until the window leaves, looks elsewhere, or `/far/ws` takes over.
@@ -82,7 +103,7 @@ fn pull_loop(sync: Arc<FarSync>, hub: Arc<Hub>, watching: Watching, pulling: Arc
         loop {
             let here = watching.lock().unwrap().get(&client).map_or(false, |(l, _)| *l == link);
             if !here || !hub.is_attached(client) { break }
-            if super::peerws::connected(&hub.cfg.home, &link) {
+            if super::peerws::open(&hub.cfg.home, &link) {
                 handed_to_ws = true;
                 break;
             }
@@ -96,7 +117,7 @@ fn pull_loop(sync: Arc<FarSync>, hub: Arc<Hub>, watching: Watching, pulling: Arc
         pulling.lock().unwrap().remove(&client);
         let still_watching_link = watching.lock().unwrap().get(&client).is_some_and(|(l, _)| *l == link);
         if !handed_to_ws && (!hub.is_attached(client) || !still_watching_link) {
-            let _ = post(&sync, &hub, &link, &json!({"id": 0, "m": "viewer.drop", "p": {"sub": client}}).to_string()).await;
+            let _ = post(&sync, &hub, &link, &json!({"id": 0, "m": "viewer.drop", "p": {"sub": client, "keep": !hub.is_attached(client)}}).to_string()).await;
         }
     });
 }
@@ -106,9 +127,9 @@ fn term_here(mut j: Value, link: &str) -> Value {
     j
 }
 /// What a request to another machine needs besides the router's checks (cheap to clone into a task).
-struct Parts { sync: Arc<FarSync>, waiting: Arc<std::sync::Mutex<std::collections::HashMap<u64, usize>>>, watching: Watching, last_watch: LastWatch, pulling: Arc<std::sync::Mutex<std::collections::HashSet<u64>>> }
+struct Parts { sync: Arc<FarSync>, kept: Arc<Kept>, waiting: Arc<std::sync::Mutex<std::collections::HashMap<u64, usize>>>, watching: Watching, last_watch: LastWatch, pulling: Arc<std::sync::Mutex<std::collections::HashSet<u64>>> }
 impl Router {
-    fn parts(&self) -> Parts { Parts { sync: self.sync.clone(), waiting: self.waiting.clone(), watching: self.watching.clone(), last_watch: self.last_watch.clone(), pulling: self.pulling.clone() } }
+    fn parts(&self) -> Parts { Parts { sync: self.sync.clone(), kept: self.kept.clone(), waiting: self.waiting.clone(), watching: self.watching.clone(), last_watch: self.last_watch.clone(), pulling: self.pulling.clone() } }
     /// The machine a request goes to, or the error frames to answer at once; counts it as waiting (`Parts::run` gives it back).
     /// A person's message to a thread on one of the owner's machines, answering now or away: held here and answered at once (net/farsend.rs); the worker takes it
     /// there, where it cuts into the running turn, and the thread's queue strip shows it while it has not arrived. None for anything else.
@@ -136,7 +157,23 @@ impl Router {
         self.out.hold_m(&th, &l, m, &msg, local, farsend::now_ms()); self.work(hub);
         Some(json!({"t":"reply","id":id,"ok":true,"result":{"held":true,"state":"queued"}}))
     }
+    /// Typed text for a terminal of another machine: its place in the text is taken here, in the order asked. None for any other request.
+    fn type_in(&self, hub: &Arc<Hub>, client: u64, id: &Value, m: &str, p: &Value) -> Option<Result<tokio::sync::oneshot::Receiver<Value>, Vec<Value>>> {
+        let bytes = typed(m, p)?;
+        let l = match self.reach(client, id, m, p) {
+            Ok(l) => l,
+            Err(e) => { let l = self.viewer_link(client, m, p); if !self.typing.under_way(client, &l, m, &far::params_local(p, &l)) { return Some(Err(e)) } l }
+        };
+        if self.kept.lost(client, &l, far::params_local(p, &l)["thread"].as_str().unwrap_or("")) { return Some(Err(err(id, kept::GONE))) }
+        Some(Ok(self.typing.add(&self.sync, hub, client, &l, id.clone(), m, far::params_local(p, &l), bytes)))
+    }
     fn plan(&self, client: u64, id: &Value, m: &str, p: &Value) -> Result<String, Vec<Value>> {
+        let l = self.reach(client, id, m, p)?;
+        { let mut w = self.waiting.lock().unwrap(); let n = w.entry(client).or_insert(0); if *n >= IN_FLIGHT { return Err(err(id, "too many requests to other machines are waiting")) } *n += 1; }
+        Ok(l)
+    }
+    /// The machine a request goes to, when it may go there.
+    fn reach(&self, client: u64, id: &Value, m: &str, p: &Value) -> Result<String, Vec<Value>> {
         let viewer = super::farview::is_viewer(m);
         let l = if viewer { self.viewer_link(client, m, p) } else { far::params_link(p) };
         if self.copy { return Err(err(id, "a hub on a copied log does not reach other machines")) }
@@ -144,7 +181,6 @@ impl Router {
         // (one of the owner's machines that is not listed as theirs right now: it is away or still starting, which is what the person is told)
         if !self.sync.own(&l) && self.sync.mine(&l) && (viewer || far::may(m)) { return Err(err(id, "that machine is away")) }
         if !self.sync.own(&l) || !(viewer || far::may(m)) { return Err(err(id, "that is done on its own machine")) }
-        { let mut w = self.waiting.lock().unwrap(); let n = w.entry(client).or_insert(0); if *n >= IN_FLIGHT { return Err(err(id, "too many requests to other machines are waiting")) } *n += 1; }
         Ok(l)
     }
 }
@@ -170,11 +206,14 @@ impl Parts {
                 return frame;
             }
         }
+        // a phone or window that is back takes its terminal over with a read: from here on what it prints is for this client
+        let taking = viewer && m == "machine.term.read";
         let starting_watch = viewer
-            && (matches!(m, "term.open" | "machine.term.new" | "machine.term.signin")
+            && (taking || matches!(m, "term.open" | "machine.term.new" | "machine.term.signin")
                 || ((m == "kicad.watch" || m == "kicad.watch.set")
                     && (p["sources"].as_array().map_or(false, |a| !a.is_empty())
                         || !p["kind"].as_str().unwrap_or("").is_empty())));
+        let mut before = None;
         if starting_watch {
             // Register `watching` BEFORE sending `viewer.call` so frames pushed immediately over `/far/ws`
             // during `kicad.watch` / `term.open` are never dropped as stale before the RPC reply returns.
@@ -183,15 +222,16 @@ impl Parts {
             } else {
                 watching.lock().unwrap().get(&client).filter(|(wl, _)| wl == l).map(|(_, r)| r.clone()).unwrap_or_default()
             };
-            let prev = watching.lock().unwrap().insert(client, (l.to_string(), root));
-            if let Some((old_link, _)) = prev {
-                if old_link != l {
-                    spawn_drop(sync.clone(), hub.clone(), old_link, client);
-                }
+            before = watching.lock().unwrap().insert(client, (l.to_string(), root));
+            // (a read that is refused leaves the client with the machine it looked at)
+            if let Some((old_link, _)) = before.as_ref().filter(|(old, _)| old != l && !taking) {
+                spawn_drop(sync.clone(), hub.clone(), old_link.clone(), client);
             }
         }
         let body = if viewer { json!({"id": 0, "m": "viewer.call", "p": {"sub": client, "m": m, "p": local}}).to_string() } else { json!({"id": 0, "m": m, "p": local}).to_string() };
-        let (mut code, mut text) = post(&sync, hub, l, &body).await;
+        if m == "machine.term.read" { self.kept.left(l, local["thread"].as_str().unwrap_or("")).await }
+        let body = nonced(&body);
+        let (mut code, mut text) = post_numbered(&sync, hub, l, &body).await;
         if code == 200 && (m == "git.act" || m == "git.revert") {
             let th = local["thread"].as_str().unwrap_or("");
             if !th.is_empty() {
@@ -199,43 +239,54 @@ impl Parts {
                 super::farfiles::invalidate_thread(l, th);
             }
         }
-        // a new thread there whose request got no answer is asked once more (a link that dropped a request is not a machine that is away)
-        if code == 0 && m == "thread.create" { tokio::time::sleep(std::time::Duration::from_millis(800)).await; (code, text) = post(&sync, hub, l, &body).await; }
-        if viewer && (m == "kicad.watch" || m == "kicad.watch.set" || matches!(m, "term.open" | "machine.term.new" | "machine.term.signin")) {
+        // a new thread there whose request got no answer is asked once more, under the same number (a link that dropped a request is not a machine that
+        // is away); over a second later, or the same bytes signed in the same second would be refused as a replay
+        if code == 0 && m == "thread.create" { tokio::time::sleep(std::time::Duration::from_millis(1100)).await; (code, text) = post_numbered(&sync, hub, l, &body).await; }
+        if viewer && (m == "kicad.watch" || m == "kicad.watch.set" || taking || matches!(m, "term.open" | "machine.term.new" | "machine.term.signin")) {
             let ok = code == 200 && serde_json::from_str::<Value>(&text).map_or(false, |v| v["ok"] == true);
             if ok && starting_watch {
                 if m == "kicad.watch" || m == "kicad.watch.set" {
                     last_watch.lock().unwrap().insert(client, (l.to_string(), m.to_string(), local.clone()));
                 }
-                if !super::peerws::connected(&hub.cfg.home, l) && pulling.lock().unwrap().insert(client) { pull_loop(sync.clone(), hub.clone(), watching.clone(), pulling.clone(), client, l.to_string()); }
+                if let Some((old, _)) = before.filter(|(old, _)| taking && old != l) { spawn_drop(sync.clone(), hub.clone(), old, client) }
+                if !super::peerws::open(&hub.cfg.home, l) && pulling.lock().unwrap().insert(client) { pull_loop(sync.clone(), hub.clone(), watching.clone(), pulling.clone(), client, l.to_string()); }
             } else if ok {
                 watching.lock().unwrap().remove(&client);
                 last_watch.lock().unwrap().remove(&client);
                 spawn_drop(sync.clone(), hub.clone(), l.to_string(), client);
             } else if starting_watch {
-                // Watch call failed: roll back pre-registered watch if still pointing at `l`.
+                // Watch call failed: roll back pre-registered watch if still pointing at `l` (a read: unless another terminal there is this client's).
+                let asked = local["thread"].as_str().unwrap_or("");
+                let others = taking && self.kept.on(l, false).iter().any(|(c, k)| *c == client && k != asked);
                 let mut w = watching.lock().unwrap();
-                if w.get(&client).is_some_and(|(wl, _)| wl == l) {
-                    w.remove(&client);
+                if !others && w.get(&client).is_some_and(|(wl, _)| wl == l) {
+                    match before.filter(|_| taking) { Some(b) => { w.insert(client, b); } None => { w.remove(&client); } }
                 }
             }
         }
-        let frame = if code == 200 {
-            let r = far::reply_on(serde_json::from_str::<Value>(&text).unwrap_or_else(|_| json!({"t":"reply","ok":false,"error":"invalid reply from that machine","id":0})), id, l);
-            if matches!(m, "machine.term.new" | "machine.term.signin" | "machine.term.read") && r["ok"] == true {
-                let want = if m == "machine.term.read" {
-                    Some(local["thread"].as_str().unwrap_or("").to_string())
-                } else if m == "machine.term.signin" {
-                    Some(crate::settings::accounts_there::key_of(local["provider"].as_str().unwrap_or("")))
-                } else {
-                    None
-                };
-                qualify_terminal(r, id, l, want.as_deref())
-            } else { crate::settings::provider_notice::rewrite_remote_reply(r, &machine_name(&sync, l)) }
-        } else if code == 0 { err(id, "that machine is away").remove(0) } else { err(id, &format!("that machine did not take it: {}", text.chars().take(120).collect::<String>())).remove(0) };
+        let mut frame = answered(&sync, m, id, l, code, &text);
+        if code == 200 && frame["ok"] == true && matches!(m, "machine.term.new" | "machine.term.signin" | "machine.term.read") {
+            let want = if m == "machine.term.read" {
+                Some(local["thread"].as_str().unwrap_or("").to_string())
+            } else if m == "machine.term.signin" {
+                Some(crate::settings::accounts_there::key_of(local["provider"].as_str().unwrap_or("")))
+            } else {
+                None
+            };
+            frame = qualify_terminal(frame, id, l, want.as_deref());
+        }
+        if viewer && (code == 200 || m == "machine.term.stop") { self.kept.answered(client, l, m, &local, &frame) }
         { let mut w = waiting.lock().unwrap(); if let Some(n) = w.get_mut(&client) { *n -= 1; if *n == 0 { w.remove(&client); } } }
         frame
     }
+}
+/// The frame for a client of what that machine answered.
+pub(super) fn answered(sync: &FarSync, m: &str, id: &Value, l: &str, code: u16, text: &str) -> Value {
+    if code == 0 { return err(id, "that machine is away").remove(0) }
+    if code != 200 { return err(id, &format!("that machine did not take it: {}", text.chars().take(120).collect::<String>())).remove(0) }
+    let r = far::reply_on(serde_json::from_str::<Value>(text).unwrap_or_else(|_| json!({"t":"reply","ok":false,"error":"invalid reply from that machine","id":0})), id, l);
+    if r["ok"] == true && matches!(m, "machine.term.new" | "machine.term.signin" | "machine.term.read") { return r }
+    crate::settings::provider_notice::rewrite_remote_reply(r, &machine_name(sync, l))
 }
 /// The signed channel determines the destination. A read also has to name the exact
 /// terminal requested before the caller may consume any of its screen bytes.
@@ -295,6 +346,11 @@ impl FarRouter for Router {
         self.remember_hub(hub);
         Box::pin(async move {
             if let Some(r) = self.hold(hub, id, m, p).await { return vec![r] }
+            if let Some(r) = self.type_in(hub, client, id, m, p) {
+                let (hub, rx) = (hub.clone(), match r { Ok(rx) => rx, Err(e) => return e });
+                tokio::spawn(async move { if let Ok(frame) = rx.await { hub.far_replied(client, &frame); hub.push(client, frame); } });
+                return vec![]
+            }
             let l = match self.plan(client, id, m, p) { Ok(l) => l, Err(e) => return e };
             // (Far.rpc.job): the request is out on a task of its own and the answer is pushed when it comes; this connection goes on meanwhile
             let (me, hub, id, m, p) = (self.parts(), hub.clone(), id.clone(), m.to_string(), p.clone());
@@ -310,6 +366,7 @@ impl FarRouter for Router {
         Box::pin(async move {
             if !self.wants_for(client, m, p) { return None }
             if let Some(r) = self.hold(hub, id, m, p).await { return Some(r) }
+            if let Some(r) = self.type_in(hub, client, id, m, p) { return match r { Ok(rx) => rx.await.ok(), Err(mut e) => Some(e.remove(0)) } }
             let l = match self.plan(client, id, m, p) { Ok(l) => l, Err(mut e) => return Some(e.remove(0)) };
             Some(self.parts().run(hub, client, id, m, p, &l).await)
         })
@@ -382,10 +439,11 @@ impl FarRouter for Router {
         self.watching.lock().unwrap().get(&client).is_some_and(|(l, _)| l == link)
     }
     fn client_gone(&self, hub: &Arc<Hub>, client: u64) {
+        let told = self.kept.client_gone(client);
         let prev = self.watching.lock().unwrap().remove(&client);
         self.last_watch.lock().unwrap().remove(&client);
         if let Some((old_link, _)) = prev {
-            spawn_drop(self.sync.clone(), hub.clone(), old_link, client);
+            drop_then(self.sync.clone(), hub.clone(), old_link, client, told);
         }
     }
     fn on_peer_connected(&self, hub: &Arc<Hub>, link: &str) {
@@ -400,6 +458,12 @@ impl FarRouter for Router {
             .filter(|(c, (l, _, _))| l == link && hub.is_attached(**c))
             .map(|(c, (_, m, p))| (*c, m.clone(), p.clone()))
             .collect();
+        // (also those whose line was not seen to go: the other end may have seen it)
+        let mine = self.kept.on(link, false);
+        if !mine.is_empty() {
+            let (at, hub, link) = (self.parts(), hub.clone(), link.to_string());
+            tokio::spawn(async move { for (client, key) in mine { if !rejoin(&at, &hub, client, &link, &key).await { break } } });
+        }
         let machine = machine_name(&self.sync, link);
         for (client, m, mut local) in replay {
             // Ensure `watching` holds `(client, link)` before replaying `last_watch` so incoming
@@ -431,6 +495,11 @@ impl FarRouter for Router {
             .filter(|(c, (l, _))| l == link && hub.is_attached(**c))
             .map(|(c, _)| *c)
             .collect();
+        for (client, key) in self.kept.on(link, true) {
+            self.typing.lose(client, link, &key, kept::GONE);
+            hub.push(client, kept::state_frame(link, &key, kept::gone_state(&hub.cfg.home, link)));
+        }
+        tokio::spawn(ask_lost(self.parts(), hub.clone(), link.to_string()));
         let machine = machine_name(&self.sync, link);
         for client in clients {
             hub.push(client, json!({"t": "plot", "offline": true, "link": link, "machine": machine}));
@@ -446,6 +515,41 @@ impl FarRouter for Router {
             }
         }
     }
+}
+/// The line to `link` has just gone: its terminals are asked for until that machine answers, one after the other, by one asker for all of them. Plain
+/// HTTP may still work: it is tried every 5 s, and a machine that does not answer for one terminal is not asked for the others in that turn.
+async fn ask_lost(at: Parts, hub: Arc<Hub>, link: String) {
+    if !at.kept.ask(&link) { return }
+    let sec = std::time::Duration::from_secs; tokio::time::sleep(sec(1)).await;
+    while let Some(lost) = at.kept.next(&link) {
+        let mut answers = true;
+        for (client, key, over) in lost {
+            if !hub.is_attached(client) { at.kept.closed(client, &link, &key) }
+            else if over { at.kept.closed(client, &link, &key); hub.push(client, kept::state_frame(&link, &key, "stopped")); }
+            // (it may have been found meanwhile)
+            else if answers && at.kept.lost(client, &link, &key) { answers = rejoin(&at, &hub, client, &link, &key).await }
+        }
+        tokio::time::sleep(sec(5)).await;
+    }
+}
+/// Ask for a window's terminal on `link` again: its screen is drawn anew and it goes on, or it is closed there. False: no answer.
+async fn rejoin(at: &Parts, hub: &Arc<Hub>, client: u64, link: &str, key: &str) -> bool {
+    let call = |m: &str| json!({"id": 0, "m": "viewer.call", "p": {"sub": client, "m": m, "p": {"thread": key}}}).to_string();
+    let (code, text) = post(&at.sync, hub, link, &call("machine.term.read")).await;
+    let r = if code == 200 { serde_json::from_str::<Value>(&text).unwrap_or(Value::Null) } else { Value::Null };
+    if r["ok"] == false { at.kept.closed(client, link, key); hub.push(client, kept::state_frame(link, key, "stopped")); return true }
+    if r["ok"] != true || r["result"]["key"] != json!(key) { return false }
+    if !hub.is_attached(client) { spawn_drop(at.sync.clone(), hub.clone(), link.to_string(), client); return true }
+    if at.kept.stop(client, link, key) {
+        let done = post(&at.sync, hub, link, &call("machine.term.stop")).await.0 == 200;
+        if done { at.kept.closed(client, link, key) }
+        return done
+    }
+    at.kept.open(client, link, key);
+    at.watching.lock().unwrap().entry(client).or_insert_with(|| (link.to_string(), String::new()));
+    hub.push(client, kept::screen_frame(link, key, &r["result"]));
+    if !super::peerws::open(&hub.cfg.home, link) && at.pulling.lock().unwrap().insert(client) { pull_loop(at.sync.clone(), hub.clone(), at.watching.clone(), at.pulling.clone(), client, link.to_string()); }
+    true
 }
 /// The worker of the held messages: each thread's oldest goes to its machine (several machines at once), the owner's answer decides (farsend::outcome), and when
 /// what the strip shows changes the views are told (the window asks again) and the phones get a `queue` push for the thread.
@@ -576,10 +680,14 @@ pub(crate) async fn serve_authenticated(copy: bool, sync: &Arc<FarSync>, hub: &A
     if let Ok(o) = serde_json::from_slice::<Value>(body) { if o["m"] == "peer.address" { return super::mesh::address_received(sync, hub, &link, &o["p"]).await } }
     if !sync.own(&link) { return refused_not_allowed("threads are shared with the owner's own machines") }
     let Ok(o) = serde_json::from_slice::<Value>(body) else { return HttpReply::text("400 Bad Request", "not JSON") };
+    sync.once.run(&link, &o, body, Box::pin(serve_own(sync, hub, link.clone(), &o))).await
+}
+/// The request `o` of the owner's own machine `link`, run here.
+async fn serve_own(sync: &Arc<FarSync>, hub: &Arc<Hub>, link: String, o: &Value) -> HttpReply {
     let m = o["m"].as_str().unwrap_or("");
     if m == "owner.mail" {
         let Some(bots) = crate::bots::api::of(hub) else { return HttpReply::text("503 Service Unavailable", "bots are not running") };
-        let (code, body) = bots.owner_received(&link, &o).await;
+        let (code, body) = bots.owner_received(&link, o).await;
         return HttpReply { status: status(code), ctype: "text/plain".into(), extra: String::new(), body: body.into_bytes() };
     }
     let p = o.get("p").cloned().unwrap_or(Value::Null);
@@ -643,8 +751,8 @@ pub(crate) async fn serve_authenticated(copy: bool, sync: &Arc<FarSync>, hub: &A
     // the design mirrors' transport (remote KiCad, remote SolidCraft): a file staged in pieces (net/farblob.rs), "its files changed" (net/farwatch.rs)
     if m == "stage.has" || m == "stage.put" { return json_reply(&super::farblob::serve(hub, &link, m, &p).await) }
     if m == "design.watch" || m == "design.sig" { return json_reply(&super::farwatch::serve(hub, &link, m, &p).await) }
-    if matches!(m, "kicad.manifest" | "kicad.blob" | "kicad.push" | "kicad.project" | "kicad.lock" | "kicad.unlock") { return json_reply(&crate::files::kicad::remote::serve(hub, &link, m, &p).await) }
-    if matches!(m, "solidcraft.manifest" | "solidcraft.blob" | "solidcraft.push" | "solidcraft.project" | "solidcraft.lock" | "solidcraft.unlock") { return json_reply(&crate::solidcraft::remote::serve(hub, &link, m, &p).await) }
+    if matches!(m, "kicad.manifest" | "kicad.blob" | "kicad.blobs" | "kicad.push" | "kicad.project" | "kicad.lock" | "kicad.unlock") { return json_reply(&crate::files::kicad::remote::serve(hub, &link, m, &p).await) }
+    if matches!(m, "solidcraft.manifest" | "solidcraft.blob" | "solidcraft.blobs" | "solidcraft.push" | "solidcraft.project" | "solidcraft.lock" | "solidcraft.unlock") { return json_reply(&crate::solidcraft::remote::serve(hub, &link, m, &p).await) }
     if m == "mcp.call" {
         let tool = p["tool"].as_str().unwrap_or("");
         if !MCP_REMOTE.contains(&tool) { return refused_not_allowed("not something this machine shares") }

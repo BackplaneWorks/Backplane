@@ -7,7 +7,7 @@ use super::{md::{self, Block, Inline, Span}, settings::{flush_fields, Field, Fie
 use crate::{art, hub::Command, i18n::{tf, trs}, script::{Ctl, CtlEntry}, string, theme, Backplane};
 use gpui::{prelude::*, *};
 use serde_json::Value;
-use std::{collections::HashMap, rc::Rc, sync::atomic::{AtomicBool, Ordering::Relaxed}};
+use std::{collections::HashMap, rc::Rc};
 
 const SEP: char = '\u{1f}';
 fn arr<'a>(v: &'a Value, k: &str) -> impl Iterator<Item = &'a Value> { v[k].as_array().into_iter().flatten() }
@@ -174,14 +174,35 @@ fn has_many_models(row: &Value) -> bool {
     arr(row, "models").filter(|m| !string(m, "value").is_empty()).count() > MODEL_SEARCH_THRESHOLD
 }
 
-/// Filter a swarm member's model choices by multi-word case-insensitive query across label, value, and note,
+/// Visible swarm model chip label: surfaces the versioned display name from `note` (e.g. `"Opus 5.6"` or `"Claude Opus 5.6"` from `"Opus 5.6 · claude-opus-5-6"`)
+/// when `label` is a bare family alias, preserving any `[1m]`-style context-window tag when absent from the display name, while leaving `"default"` and full model IDs unchanged.
+pub fn model_chip_label(value: &str, label: &str, note: &str) -> String {
+    if value.is_empty() || label == "default" { return trs("default"); }
+    let head = note.split(" \u{b7} ").next().map(str::trim).unwrap_or("");
+    let base = label.split('[').next().unwrap_or(label).to_ascii_lowercase();
+    let head_low = head.to_ascii_lowercase();
+    let cmp = head_low.strip_prefix("claude ").unwrap_or(&head_low);
+    if !base.is_empty() && cmp.starts_with(&format!("{base} ")) { // i18n-ok: model alias prefix check
+        let tag = value.find('[').or_else(|| label.find('[')).map(|i| {
+            let src = if value.contains('[') { value } else { label };
+            src[i..].trim_matches(['[', ']']).to_uppercase()
+        }).filter(|t| !t.is_empty());
+        if let Some(t) = tag {
+            if !head_low.contains(&t.to_ascii_lowercase()) {
+                return format!("{head} ({t})"); // i18n-ok: model display name and context window tag
+            }
+        }
+        return head.to_string();
+    }
+    label.to_string()
+}
+
+/// Filter a swarm member's model choices by multi-word case-insensitive query across label, value, and note (normalizing version hyphens and dots),
 /// returning `(original_index, model)` pairs so element IDs remain stable while filtering.
 pub fn filter_models<'a>(models: &'a [Value], q: &str) -> Vec<(usize, &'a Value)> {
-    let words: Vec<String> = q.trim().to_lowercase().split_whitespace().map(str::to_string).collect();
-    if words.is_empty() { return models.iter().enumerate().collect(); }
+    if q.trim().is_empty() { return models.iter().enumerate().collect(); }
     models.iter().enumerate().filter(|(_, m)| {
-        let hay = format!("{} {} {}", string(m, "value"), string(m, "label"), string(m, "note")).to_lowercase();
-        words.iter().all(|w| hay.contains(w.as_str()))
+        super::picker::matches_model_query(q, &format!("{} {} {}", string(m, "value"), string(m, "label"), string(m, "note")))
     }).collect()
 }
 
@@ -248,8 +269,7 @@ fn inert(light: bool, label: String) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     div().px_2().py_1().text_size(crate::scale::tpx(12.)).border_1().border_color(c("line")).bg(c("raise")).text_color(c("faint")).opacity(0.6).child(label).into_any_element()
 }
-fn field_box(light: bool, fields: &HashMap<String, FieldSlot>, name: &str, min_h: f32) -> Option<AnyElement> { field_box_w(light, fields, name, min_h, Some(560.)) }
-/// `field_box` that spans its parent (`max` None): the New swarm form's boxes all end on the column's right edge.
+/// A field's box, at most `max` wide or spanning its parent (None): the New swarm form's boxes all end on the column's right edge.
 fn field_box_w(light: bool, fields: &HashMap<String, FieldSlot>, name: &str, min_h: f32, max: Option<f32>) -> Option<AnyElement> {
     let c = |n: &str| theme::color(light, n);
     fields.get(name).map(|s| div().w_full().when_some(max, |d, m| d.max_w(px(m))).min_h(px(min_h)).px_2().py_1().border_1().border_color(c("line")).bg(c("view")).child(s.input.clone()).into_any_element())
@@ -277,9 +297,9 @@ fn picks(cx: &mut Context<Backplane>, light: bool, id: &str, row: &Value, fields
         models_el = models_el.child(div().px_1().py_1().text_size(crate::scale::tpx(12.)).text_color(c("faint")).child(trs("Nothing matches")));
     } else {
         models_el = models_el.children(shown.into_iter().map(|(orig_idx, m)| {
-            let (label, note) = (string(m, "label"), string(m, "note"));
-            let label = if label == "default" { trs("default") } else { label };
-            let el = button(cx, light, format!("{id}-m{orig_idx}"), label, m["on"] == true, ma, format!("{pre}{}", string(m, "value")));
+            let (value, raw_label, note) = (string(m, "value"), string(m, "label"), string(m, "note"));
+            let label = model_chip_label(&value, &raw_label, &note);
+            let el = button(cx, light, format!("{id}-m{orig_idx}"), label, m["on"] == true, ma, format!("{pre}{value}"));
             if note.is_empty() { el } else { div().id(SharedString::from(format!("{id}-mt{orig_idx}"))).tooltip(crate::keys::tip(&note, "", light)).child(el).into_any_element() }
         }).collect::<Vec<_>>());
     }
@@ -349,6 +369,21 @@ pub fn diff_range(old: &[PostSig], new: &[PostSig]) -> Option<(std::ops::Range<u
     let mut s = 0;
     while s < old.len() - p && s < new.len() - p && old[old.len() - 1 - s] == new[new.len() - 1 - s] { s += 1; }
     Some((p..old.len() - s, new.len() - p - s))
+}
+
+/// The board holds the newest posts only, so in a full room each new one drops the oldest. The rows above the reader go first, on their own (the list
+/// then keeps the heights of the others), and the reader stays on the post they read, by its id: as in a thread (`splice_anchored`).
+pub(super) fn posts_changed(list: &gpui::ListState, old: &[PostSig], new: &[PostSig]) {
+    let gone = new.first().and_then(|n| old.iter().position(|o| o.id == n.id)).unwrap_or(0);
+    if gone > 0 { list.splice(0..gone, 0); }
+    let old = &old[gone..];
+    let Some((range, count)) = diff_range(old, new) else { return };
+    let rows = |sigs: &[PostSig]| sigs.iter().map(|s| serde_json::json!({"id": s.id})).collect::<Vec<Value>>();
+    let top = list.logical_scroll_top();
+    // the person's own post, drawn before the hub had it, and now the hub's row for it: the same post under another id
+    if count == range.len() && range.contains(&top.item_ix) && old[top.item_ix].id.starts_with("local-") { return super::glue::splice_keeping(list, range, count) }
+    let anchor = super::history::capture_anchor(&rows(old), top.item_ix, f32::from(top.offset_in_item));
+    super::glue::splice_anchored(list, range, count, &anchor, &rows(new));
 }
 
 fn highlight_spans(spans: &[Span], mentions: &[String], names: &HashMap<String, String>) -> Vec<Span> {
@@ -424,13 +459,6 @@ pub struct BoardMeta {
     pub machines: HashMap<String, (String, bool)>,
 }
 
-static SWARM_FAR: AtomicBool = AtomicBool::new(false);
-fn note_swarm_far(list: &ListState) -> bool {
-    let (max, y) = (f32::from(list.max_offset_for_scrollbar().height), -f32::from(list.scroll_px_offset_for_scrollbar().y));
-    let far = super::glue::far_from(max, y);
-    SWARM_FAR.swap(far, Relaxed) != far
-}
-
 impl Backplane {
     pub(crate) fn swarm_part(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let light = self.light();
@@ -467,9 +495,8 @@ impl Backplane {
         if self.screens.swarm_list_key != room_id {
             self.screens.swarm_list.reset(posts_slice.len());
             self.screens.swarm_list_key = room_id.clone();
-            SWARM_FAR.store(false, Relaxed);
-        } else if let Some((range, count)) = diff_range(&self.screens.swarm_post_sigs, &sigs) {
-            super::glue::splice_keeping(&self.screens.swarm_list, range, count);
+        } else {
+            posts_changed(&self.screens.swarm_list, &self.screens.swarm_post_sigs, &sigs);
         }
         self.screens.swarm_post_sigs = sigs;
 
@@ -543,7 +570,7 @@ impl Backplane {
             div().flex().flex_col().gap_2().px_3().py_2().border_b_1().border_color(c("line")).bg(c("panel"))
                 .child(picks(cx, light, "swarm-add", add, &self.screens.fields, "safind", "swarm-add-provider", "swarm-add-model", ""))
                 .children(machine_picks(cx, light, "swarm-add", add, "swarm-add-machine", ""))
-                .child(div().flex().gap_2().items_center().children(field_box(light, &self.screens.fields, "sarole", 0.))
+                .child(div().flex().gap_2().items_center().children(field_box_w(light, &self.screens.fields, "sarole", 0., Some(560.)))
                     .child(div().id("swarm-add-cancel").px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1().bg(c("raise")).border_color(c("line")).child(trs("Cancel")).on_click(cx.listener(|this, _, _, cx| send(this, "form-close", "@sadd", cx))))
                     .child(div().id("swarm-add-go").px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1().bg(c("accent")).text_color(c("on-accent")).border_color(c("accent")).child(trs("Add")).on_click(cx.listener(move |this, _, _, cx| {
                         let role = this.screens.fields.get("sarole").map(|s| s.input.read(cx).content.to_string()).unwrap_or_default();
@@ -574,32 +601,12 @@ impl Backplane {
                 move |_, window, cx| {
                     let Some(this) = me.upgrade() else { return };
                     let rows = this.read(cx).active_rows();
-                    reg.borrow_mut().resolve_by(|id| rows.iter().position(|e| e["id"].as_str() == Some(id)));
-                    let needs_poll = { let r = this.read(cx); !r.screens.img_poll && r.screens.images.loading() };
-                    if needs_poll { window.refresh(); }
+                    reg.borrow_mut().resolve_by(|id| super::timeline::row_at(rows, id));
+                    super::timeline::poll_after_frame(&this, window, cx);
                 }
             }, |_, _, _, _| {}).absolute().size_0())
-            .child(canvas({
-                let me = cx.entity().downgrade();
-                move |_, _, cx| {
-                    let Some(this) = me.upgrade() else { return };
-                    if note_swarm_far(&this.read(cx).screens.swarm_list) {
-                        cx.defer(move |cx| this.update(cx, |_, cx| cx.notify()));
-                    }
-                }
-            }, |_, _, _, _| {}).absolute().size_0())
-            .when(!no_posts && SWARM_FAR.load(Relaxed), |d| {
-                d.child(div().absolute().bottom_3().left_0().right_0().flex().justify_center()
-                    .child(div().id("swarm-to-latest").flex().items_center().gap_1().px_3().py_1().border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().hover(|s| s.bg(c("panel")))
-                        .text_size(crate::scale::tpx(12.)).text_color(c("text")).tooltip(crate::keys::tip("Go to the newest post", "", light))
-                        .child(art::icon("chevron-down", 14., c("dim"))).child(trs("Latest"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let n = this.screens.swarm_list.item_count();
-                            this.screens.swarm_list.scroll_to(ListOffset { item_ix: n, offset_in_item: px(0.) });
-                            SWARM_FAR.store(false, Relaxed);
-                            cx.notify();
-                        }))))
-            })
+            .child(self.screens.swarm_feed.footer(cx, light, "swarm-to-latest", room_id.clone(),
+        posts_slice, Some(self.screens.swarm_list.clone())))
             .when(!hover_text.is_empty(), |d| {
                 d.child(crate::ui::link_address(light, &hover_text, self.screens.swarm_list.viewport_bounds().size.width))
             });
@@ -845,6 +852,32 @@ mod tests {
         let e = post_sigs(&[json!({"id":"p1","text":"hi"}), json!({"id":"p2","text":"there"})], &claims);
         assert_eq!(diff_range(&a, &e), Some((0..1, 1)), "claim change invalidates sig");
     }
+    #[test] fn a_reader_scrolled_up_stays_on_their_post_when_a_full_room_drops_its_oldest() {
+        let sigs = |r: std::ops::Range<usize>| post_sigs(&r.map(|i| json!({"id": format!("p{i}"), "text": format!("post {i}")})).collect::<Vec<_>>(), &HashMap::new());
+        let at = |l: &gpui::ListState| { let t = l.logical_scroll_top(); (t.item_ix, f32::from(t.offset_in_item)) };
+        let list = |n: usize, top: Option<(usize, f32)>| { let l = gpui::ListState::new(n, gpui::ListAlignment::Bottom, px(100.));
+            if let Some((item_ix, off)) = top { l.scroll_to(gpui::ListOffset { item_ix, offset_in_item: px(off) }); } l };
+        // a full room: one in, one out; then five at once
+        let l = list(200, Some((50, 30.)));
+        posts_changed(&l, &sigs(0..200), &sigs(1..201)); assert_eq!((at(&l), l.item_count()), ((49, 30.), 200));
+        posts_changed(&l, &sigs(1..201), &sigs(6..206)); assert_eq!((at(&l), l.item_count()), ((44, 30.), 200));
+        // a room that is not full; one post in the middle deleted
+        let l = list(9, Some((3, 12.))); posts_changed(&l, &sigs(0..9), &sigs(0..10)); assert_eq!((at(&l), l.item_count()), ((3, 12.), 10));
+        let (old, mut new) = (sigs(0..10), sigs(0..10)); new.remove(1); posts_changed(&l, &old, &new); assert_eq!(at(&l), (2, 12.));
+        // the post being read changes: the place in it is kept
+        let (old, mut new) = (sigs(0..9), sigs(0..9)); new[2].hash ^= 1; let l = list(9, Some((2, 40.))); posts_changed(&l, &old, &new); assert_eq!(at(&l), (2, 40.));
+        // the post being read is the one that goes: the next one is at the top
+        let l = list(200, Some((0, 30.))); posts_changed(&l, &sigs(0..200), &sigs(1..201)); assert_eq!(at(&l), (0, 0.));
+        // at the bottom the list follows
+        let l = list(200, None); posts_changed(&l, &sigs(0..200), &sigs(1..201)); assert_eq!(at(&l).0, l.item_count());
+        let l = list(9, None); posts_changed(&l, &sigs(0..9), &sigs(0..10)); assert_eq!(at(&l).0, 10);
+        // the hub's row takes the place of the person's own post drawn before it: read above it, read inside it, and at the bottom
+        let own = |mut s: Vec<PostSig>| { s.last_mut().unwrap().id = "local-echo-1".into(); s };
+        for top in [Some((3, 12.)), Some((8, 40.)), None] {
+            let l = list(9, top); posts_changed(&l, &own(sigs(0..9)), &sigs(0..9)); assert_eq!((at(&l), l.item_count()), (top.unwrap_or((9, 0.)), 9));
+        }
+        let l = list(200, Some((199, 40.))); posts_changed(&l, &own(sigs(0..200)), &sigs(0..200)); posts_changed(&l, &sigs(0..200), &sigs(1..201)); assert_eq!(at(&l), (198, 40.));
+    }
     #[test] fn highlight_mentions_bolds_names_inside_markdown_blocks_and_preserves_code_links() {
         let names: HashMap<String, String> = [("thread:1", "opus"), ("thread:2", "neon")].into_iter().map(|(a, b)| (a.into(), b.into())).collect();
         let blocks = md::parse(&[json!({
@@ -867,5 +900,22 @@ mod tests {
         assert_eq!(ps[5].text, "@opus"); assert!(ps[5].style.link.is_some() && !ps[5].style.bold, "link unchanged");
         let Block::List { items, .. } = &out[1] else { panic!() };
         assert_eq!(items[0].spans[1].text, "@neon"); assert!(items[0].spans[1].style.bold);
+    }
+    #[test] fn swarm_model_chips_show_versioned_alias_names_and_filter_accurately() {
+        assert_eq!(model_chip_label("opus", "opus", "Opus 5.6 \u{b7} claude-opus-5-6"), "Opus 5.6");
+        assert_eq!(model_chip_label("opus[1m]", "opus[1m]", "Opus 5.6 \u{b7} claude-opus-5-6"), "Opus 5.6 (1M)");
+        assert_eq!(model_chip_label("opus[1m]", "opus[1m]", "Opus 5.6 (1M context) \u{b7} claude-opus-5-6[1m]"), "Opus 5.6 (1M context)");
+        assert_eq!(model_chip_label("opus", "opus", "Claude Opus 5.6 \u{b7} claude-opus-5-6"), "Claude Opus 5.6");
+        assert_eq!(model_chip_label("opus[1m]", "opus[1m]", "Claude Opus 5.6 \u{b7} claude-opus-5-6"), "Claude Opus 5.6 (1M)");
+        assert_eq!(model_chip_label("gpt-6.1-sol", "gpt-6.1-sol", "GPT-6.1-Sol \u{b7} Latest"), "gpt-6.1-sol");
+        assert_eq!(model_chip_label("", "default", "Default (recommended) \u{b7} claude-opus-5-6"), trs("default"));
+        let rows = vec![
+            json!({"value": "", "label": "default", "note": "Default (recommended) \u{b7} claude-opus-5-6"}),
+            json!({"value": "opus", "label": "opus", "note": "Opus 5.6 \u{b7} claude-opus-5-6"}),
+            json!({"value": "haiku", "label": "haiku", "note": "Haiku 4.5 \u{b7} claude-haiku-4-5-20251001"}),
+        ];
+        let got = |q: &str| filter_models(&rows, q).into_iter().map(|(_, m)| string(m, "value")).collect::<Vec<_>>();
+        assert_eq!(got("opus 5.6"), vec!["", "opus"]);
+        assert!(got("haiku 5.2").is_empty());
     }
 }

@@ -355,3 +355,49 @@ if want('ISSUE'):
     code = any(h and h.endswith('/issues/7') for h in links())
     log('ISSUE-links', ok and not code, 'a message in a project whose origin is github.com/BackplaneWorks/Backplane: the window drew links %s; #1163 and other/thing#5 linked=%s, page#7 linked=%s (issue-links.png)' % ([h for h in links() if 'github' in (h or '')], ok, code))
     shutil.rmtree(P('proj/.git'), ignore_errors=True)
+
+# Run gpui-f-rows.py with F06M alone, e.g. ROWS_SCREEN=950x720. Use real mouse
+# clicks and sample the inside of the checkbox, excluding hover/row borders.
+if ONLY == {'F06M'}:
+    sel(1)
+    xin('type', 'zqcalls'); xin('key', 'Return')
+    def ask_rect(part):
+        return probes().get('ask:0:' + str(part))
+    def ask_click(part, tick=False):
+        r = ask_rect(part)
+        x, y = (18, 18) if tick else (r['w'] / 2, r['h'] / 2)
+        xin('click', int(r['x'] + x), int(r['y'] + y))
+    def tick_pixels(name):
+        r = ask_rect(0)
+        x, y = int(r['x']) + 14, int(r['y']) + 14
+        shot(name)
+        return px(name).crop((x, y, x + 9, y + 9)).tobytes()
+    if until(lambda: ask_rect('go'), 20):
+        pause(1)
+        aid = next(e['id'] for e in events() if e['$'] == 'AskOpened' and e['tool'] == 'ask_user')
+        closed = lambda: [e['answer'] for e in events() if e['$'] == 'AskClosed' and e['id'] == aid]
+        changes = lambda: [e['value'] for e in events() if e.get('key') == 'ask.sel.' + aid]
+        single_submit = ask_rect(7) is None
+        before = tick_pixels('multi-before')
+        ask_click(0, tick=True)
+        checked = until(lambda: changes() == ['0'] and tick_pixels('multi-checked') != before, 5)
+        ask_click(0)
+        cleared = until(lambda: changes() == ['0', ''] and tick_pixels('multi-cleared') == before, 5)
+        ask_click(1)
+        until(lambda: changes()[-1:] == ['1'], 5)
+        first_y = ask_rect(0)['y']
+        r = ask_rect(2)
+        for _ in range(6):
+            xin('wheel', int(r['x'] + 80), int(r['y'] + 15), -1)
+        pause(1)
+        scrolled = ask_rect(0)['y'] < first_y
+        ask_click('box'); xin('type', 'extra')
+        ask_click(6, tick=True)
+        picked = until(lambda: changes() == ['0', '', '1', '1,6'], 5) and not closed()
+        pause(0.6); shot('multi-scrolled')
+        ask_click('go')
+        sent = until(lambda: closed() == ['Connectors, Enclosure, extra'], 8)
+        log('F06M', single_submit and checked and cleared and picked and scrolled and sent,
+            f'single_submit={single_submit}, checked={checked}, cleared={cleared}, scrolled={scrolled}, changes={changes()}, answer={closed()}')
+    else:
+        log('F06M', False, 'multi-select did not open')

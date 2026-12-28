@@ -1,3 +1,4 @@
+import { el } from "./dom";
 import { editorButton } from "./editor";
 // Project Home: the page a project's name opens (the desktop's project page, native/gpui/src/screens/projects.rs): the project and
 // its folder, New thread, its threads, the goal and notes, the mechanical parts, what there is to order (with the last estimate's
@@ -50,13 +51,6 @@ function threadChipInfo(row: HomeThreadRow): { text: string; cls: string } | nul
     return { text: t("gpui.failed", "Failed"), cls: "bp-home-chip is-bad" };
   }
   return null;
-}
-
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string): HTMLElementTagNameMap[K] {
-  const e = document.createElement(tag);
-  if (cls) e.className = cls;
-  if (text !== undefined) e.textContent = text;
-  return e;
 }
 
 export class ProjectHomeView {

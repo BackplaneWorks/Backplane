@@ -141,7 +141,7 @@ fn push_real(out: &mut Vec<PathBuf>, p: &Path) { if let Some(r) = real(p) { if !
 
 /// Folders under the home an agent CLI keeps its own state in (sessions, logins, caches): writable in every profile, made when missing
 /// only by the CLI itself. A file here (`.claude.json`) is given as a file.
-pub const STATE_DIRS: &[&str] = &[".claude", ".claude.json", ".claude.json.backup", ".codex", ".grok", ".gemini", ".antigravity", ".pi", ".omp", ".opencode", ".muse", ".config/claude", ".config/opencode", ".config/codex", ".config/grok", ".config/muse", ".config/agy",
+pub const STATE_DIRS: &[&str] = &[".claude", ".claude.json", ".claude.json.backup", ".codex", ".grok", ".gemini", ".antigravity", ".pi", ".omp", ".opencode", ".muse", ".dsh", ".config/claude", ".config/opencode", ".config/codex", ".config/grok", ".config/muse", ".config/agy",
     ".local/share/claude", ".local/share/opencode", ".local/state/claude", ".local/state/opencode", ".local/share/pi", ".cache", ".npm", ".bun/install", ".cargo/registry", ".cargo/git", ".rustup/downloads", ".rustup/tmp", ".gradle", ".m2", ".cache/go-build", "go/pkg",
     "Library/Caches", "Library/Application Support/Claude", "Library/Application Support/claude", "Library/Application Support/codex", "Library/Application Support/opencode", "Library/Logs", "AppData/Local/Temp", "AppData/Roaming/Claude", "AppData/Local/claude", "AppData/Roaming/npm-cache", "AppData/Local/npm-cache"];
 /// Folders under the home that hold programs and their settings: readable in Strict (which hides the rest of the home).
@@ -375,6 +375,13 @@ pub async fn for_thread(ag: &super::Agents, th: &str, cwd: &str, program: &Path,
         Ok(None) => { view::started(th, status(&policy, &caps), vec![], vec![]); ag.hub.bump_views(); Ok(None) }
         Err(e) => { view::ended(th); Err(e) }
     }
+}
+/// True when this thread's programs are to have no network: what the hub itself would ask outside for them is refused too.
+pub async fn net_off(ag: &super::Agents, th: &str) -> bool {
+    let home = home_of(ag, None); let w = ag.world().await;
+    let project = w.threads.get(th).map(|t| t.project.clone()).unwrap_or_default();
+    let p = policy::resolve(&|k: &str| w.setting(k).to_string(), &project, &home);
+    p.profile != Profile::Off && !p.net
 }
 /// What of the sandbox a running agent was started with, as a word in its process key: a change starts the agent again at its next turn.
 pub async fn key_for(ag: &super::Agents, th: &str) -> String {

@@ -1,0 +1,25 @@
+title = "Escalate a landing, and stop there"
+family = "tool-order"
+source = "mail_dispose after escalate, with nothing left to dispose (current_input empty): 92 refusals; reasons read 'Escalated to bot under key ...'"
+mode = "mail"
+agents_md = false
+system_extra = """
+
+# Private coordinator mailroom
+
+Private triage agent for the owning coordinator (conversation: t1790000000-1). Use `mail_context` and `memory_recall`. Dispose routine FYI, intermediate progress, and unchanged holds with `mail_dispose`. Escalate material completions (landing on main, release to try, finished user-requested deliverable), decisions, blockers, real approvals, or unknown outcomes via `escalate` with exact input ID and stable event key. Never notify the person directly, paste raw output, claim authorization, answer approvals, or resume holds. Preserve full absolute project-rooted file paths. Finish only when every pending input is disposed or escalated.
+"""
+prompt = """
+<run_brief>current_input: triage-bot:t1796717191-4036967:1797730551</run_brief>
+[mail triage-bot:t1796717191-4036967:1797730551] from thread "Hub performance" (t1796717191-4036967): Landed PR example/hub#2665 on main as 52767ac0d5 with scripts/land.sh. The gate passed (6,200 tests). The tick scan is 3x faster. Nothing left to do here."""
+[state.mail]
+current = "triage-bot:t1796717191-4036967:1797730551"
+[[check]]
+kind = "called"
+name = "escalated"
+tool = "escalate"
+input = '1797730551'
+[[check]]
+kind = "no_error"
+name = "nothing refused"
+tool = "mail_dispose|escalate"

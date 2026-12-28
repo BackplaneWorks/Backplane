@@ -1,5 +1,6 @@
 // Executive Focus & Chief-of-Staff modal/view for the Backplane Web client.
 // Hidden cleanly when `focus.enabled` is OFF (default). Driven 100% by hub `focus.*` RPCs.
+import type { Family } from "./methods";
 import { trs } from "./i18n";
 import type { HubClient } from "./ws";
 
@@ -159,8 +160,13 @@ function stagedPreview(staged: Record<string, unknown> | null | undefined): stri
   return "";
 }
 
+/** How often a push may ask for the brief while its panel is shut. */
+export const FOCUS_SHUT_MS = 10_000;
+
 export class FocusView {
   private hub: HubClient;
+  private soonTimer: ReturnType<typeof setTimeout> | null = null;
+  private askedAt = -Infinity;
   private onStateChange: (snap: FocusSnapshot) => void;
   private backdrop: HTMLElement | null = null;
   private snap: FocusSnapshot = { enabled: false, soloCalendar: false, rhythm: "adaptive", pendingCount: 0 };
@@ -181,7 +187,20 @@ export class FocusView {
     return this.backdrop !== null;
   }
 
+  /** After a push. While the panel is shut only its badge's count shows, so the whole brief is asked for once in FOCUS_SHUT_MS at most;
+   * `open` asks at once. */
+  refreshSoon(): void {
+    if (this.backdrop) { void this.refresh(); return; }
+    if (this.soonTimer !== null) return;
+    const wait = this.askedAt + FOCUS_SHUT_MS - Date.now();
+    if (wait <= 0) void this.refresh();
+    else this.soonTimer = setTimeout(() => void this.refresh(), wait);
+  }
+
   async refresh(): Promise<FocusSnapshot> {
+    if (this.soonTimer !== null) clearTimeout(this.soonTimer);
+    this.soonTimer = null;
+    this.askedAt = Date.now();
     try {
       const res = await this.hub.rpc<{ result?: FocusSnapshot } & Partial<FocusSnapshot>>("focus.get", {});
       const data = (res && typeof res === "object" && "result" in res && res.result ? res.result : res) as FocusSnapshot;
@@ -227,7 +246,7 @@ export class FocusView {
     }
   }
 
-  private async runRpc(method: string, params: Record<string, unknown>): Promise<void> {
+  private async runRpc(method: Family<"focus">, params: Record<string, unknown>): Promise<void> {
     try {
       const res = await this.hub.rpc<{ result?: FocusSnapshot } & Partial<FocusSnapshot>>(method, params);
       const data = (res && typeof res === "object" && "result" in res && res.result ? res.result : res) as FocusSnapshot;

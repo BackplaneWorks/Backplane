@@ -61,13 +61,11 @@ surface.quiet	No activity	動きなし	Sin actividad
 surface.open.thread	Open thread	スレッドを開く	Abrir hilo
 surface.mute.hour	Mute for 1 hour	1時間ミュート	Silenciar 1 hora
 surface.talk	Talk	話す	Hablar
-surface.talk.hold	Talk, or hold to speak	タップか長押しで話す	Hablar, o mantén pulsado
 surface.voice.reply	Reply by voice	声で返信	Responder por voz
 surface.voice.listening	Listening	聞き取り中	Escuchando
 surface.voice.thinking	Thinking	考えています	Pensando
 surface.voice.speaking	Speaking	話しています	Hablando
 surface.voice.idle	Tap to talk	タップして話す	Toca para hablar
-surface.voice.release	Release to send	離すと送信	Suelta para enviar
 surface.voice.with	Talking to	話し相手	Hablando con
 surface.voice.interrupt	Interrupt	さえぎる	Interrumpir
 surface.voice.hint.send	It sends when you pause. Tap to send now.	話し終えると送信します。タップですぐ送信。	Se envía cuando haces una pausa. Toca para enviar ya.
@@ -397,7 +395,6 @@ ios.devices.lastseen	Last seen\s	最終接続：	Visto por última vez\s
 ios.pad.length.ask	Length, e.g. 40 mm	長さ（例：40 mm）	Longitud, p. ej. 40 mm
 ios.licences	Licences	ライセンス	Licencias
 ios.links.none	Links made with Add a device, and invites made in Bots to link a machine, appear here.	「デバイスを追加」で作ったリンクと、ボットでマシンをリンクするために作った招待がここに表示されます。	Aquí aparecen los enlaces creados con Añadir un dispositivo y las invitaciones creadas en Bots para vincular una máquina.
-ios.thread.older	load earlier	以前を読み込む	cargar anteriores
 ios.mech.loading	Loading 3D model…	3Dモデルを読み込み中…	Cargando modelo 3D…
 ios.thread.detach	Move to top level	トップレベルに移動	Mover al nivel superior
 ios.accounts.name	Name (Work, Personal)	名前（仕事、個人など）	Nombre (Trabajo, Personal)
@@ -1191,6 +1188,13 @@ approval.deny	Deny	拒否	Denegar
 empty.add	Add a project with + to start.	＋でプロジェクトを追加してください。	Añade un proyecto con + para empezar.
 empty.thread	Pick a thread, or start one with + next to a project.	スレッドを選ぶか、プロジェクト横の＋で作成してください。	Elige un hilo o inicia uno con + junto a un proyecto.
 settings.kicad.install	Install Backplane KiCad	Backplane KiCadを導入	Instalar Backplane KiCad
+settings.kicad.blood.try	KiCad Blood (Experimental)	KiCad Blood（実験的）	KiCad Blood (Experimental)
+settings.kicad.blood.try.ask	Install KiCad Blood (Experimental)?	KiCad Blood（実験的）を導入しますか？	¿Instalar KiCad Blood (Experimental)?
+settings.kicad.blood.label	KiCad Blood (Experimental)	KiCad Blood（実験的）	KiCad Blood (Experimental)
+settings.kicad.blood.use	Use KiCad Blood	KiCad Blood を使う	Usar KiCad Blood
+settings.kicad.blood.losses	Not yet included: Simulator, GerbView, PCB Calculator, drawing sheet editor, separate KiCad windows, multi-board and assembly editing, KiCad 10 export, routing plan, and ODB++, VRML, GenCAD and PostScript export.	未対応: シミュレータ、GerbView、PCB 計算機、図面シートエディタ、独立した KiCad ウィンドウ、マルチボードおよびアセンブリ編集、KiCad 10 エクスポート、配線計画、ODB++・VRML・GenCAD・PostScript エクスポート。	Aún no incluido: Simulador, GerbView, Calculadora de PCB, editor de hoja de dibujo, ventanas independientes de KiCad, edición multiplaca y de ensamblaje, exportación a KiCad 10, plan de enrutado y exportación ODB++, VRML, GenCAD y PostScript.
+settings.kicad.blood.back	Go back to {version}	{version} に戻す	Volver a {version}
+settings.kicad.blood.hub.note	Downloads and installs on the computer running Backplane, not on this device.	この端末ではなく、Backplane を実行しているコンピュータにダウンロードしてインストールされます。	Se descarga e instala en el ordenador que ejecuta Backplane, no en este dispositivo.
 settings.voice	Voice	音声	Voz
 settings.voice.key	OpenAI API key	OpenAI APIキー	Clave API de OpenAI
 settings.voice.microphone	Microphone	マイク	Micrófono
@@ -2747,6 +2751,23 @@ gpui.bots.name.rule	A bot's name is 1 to 24 letters, digits, - or _, with no spa
 gpui.acct.open.the.link.and.sign	Open the link and sign in. Setup carries on by itself when you're done.	リンクを開いてサインインしてください。終わるとセットアップは自動で続きます。	Abre el enlace e inicia sesión. La configuración continúa sola cuando termines.
 bots.delete.removes	This removes {name}'s threads, its routines and its home folder.	{name}のスレッド、ルーティン、ホームフォルダを削除します。	Esto elimina los hilos de {name}, sus rutinas y su carpeta personal.
 bots.settings.head	Bots	ボット	Bots
+gpui.usage.runs.out	Runs out {when}, {span} before the reset	{when}に使い切ります（リセットの{span}前）	Se agota {when}, {span} antes del reinicio
+gpui.usage.pace	On pace for {pct}% at the reset	このペースだとリセット時に{pct}%	A este ritmo, {pct}% al reiniciarse
+gpui.usage.out.until	Out until {when}	{when}まで使えません	Agotado hasta {when}
+gpui.usage.resets.in	resets in {span}	{span}後にリセット	se reinicia en {span}
+gpui.usage.steady	steady	変化なし	estable
+gpui.usage.per.hour	+{n}%/h	+{n}%/時	+{n}%/h
+gpui.usage.per.day	+{n}%/day	+{n}%/日	+{n}%/día
+gpui.usage.hour	{d} in an hour	1時間で{d}	{d} en una hora
+gpui.usage.day	{d} in a day	1日で{d}	{d} en un día
+gpui.usage.turns	{n, plural, one {# turn} other {# turns}}	{n, plural, other {#ターン}}	{n, plural, one {# turno} other {# turnos}}
+gpui.usage.at.pace	at this pace	このペースの場合	a este ritmo
+gpui.usage.first	Usage is read every 5 minutes. The line grows from here.	使用量は5分ごとに読み取ります。線はここから伸びていきます。	El uso se lee cada 5 minutos. La línea crece desde aquí.
+gpui.usage.daily	Daily	毎日	Diario
+gpui.usage.monthly	Monthly	毎月	Mensual
+gpui.usage.billing	Billing period	請求期間	Periodo de facturación
+web.usage.used	{pct}% used	{pct}%使用	{pct}% usado
+web.usage.last	last reading	前回の値	última lectura
 gpui.send.the.message	Send the message	メッセージを送信	Enviar el mensaje
 gpui.new.line.in.the.message	New line in the message	メッセージ内で改行	Nueva línea en el mensaje
 gpui.send.also	Send (also)	送信（別のキー）	Enviar (también)
@@ -3190,6 +3211,9 @@ gpui.kicad.update.install	Install KiCad	KiCad をインストール	Instalar KiC
 gpui.kicad.update.set.path	Set a path…	パスを設定…	Indicar una ruta…
 gpui.c.kicad.missing.row	Install KiCad above to edit here, or set the path of a KiCad you have.	ここで編集するには上で KiCad をインストールするか、お持ちの KiCad のパスを設定してください。	Instala KiCad arriba para editar aquí, o indica la ruta de un KiCad que tengas.
 gpui.c.kicad.missing.edit	KiCad isn't installed. Press Edit to install it here.	KiCad がインストールされていません。編集を押すとここにインストールできます。	KiCad no está instalado. Pulsa Editar para instalarlo aquí.
+gpui.c.kicad.nowindows	The installed KiCad package works inside Backplane and has no windows of its own. To edit here, press Use KiCad Blood in Settings > Labs.	インストール済みの KiCad パッケージは Backplane の中で動作し、独自のウィンドウはありません。ここで編集するには、設定 > Labs で「KiCad Blood を使う」を押してください。	El paquete de KiCad instalado funciona dentro de Backplane y no tiene ventanas propias. Para editar aquí, pulsa Usar KiCad Blood en Ajustes > Labs.
+gpui.c.kicad.package.other	The installed KiCad package ({version}) is not the one this Backplane needs. Update KiCad above. If no update is offered, update Backplane.	インストール済みの KiCad パッケージ（{version}）は、この Backplane に必要なものではありません。上で KiCad を更新してください。更新が表示されない場合は、Backplane を更新してください。	El paquete de KiCad instalado ({version}) no es el que necesita este Backplane. Actualiza KiCad arriba. Si no se ofrece ninguna actualización, actualiza Backplane.
+gpui.c.kicad.package.broken	The installed KiCad package could not be loaded: {why}	インストール済みの KiCad パッケージを読み込めませんでした: {why}	No se pudo cargar el paquete de KiCad instalado: {why}
 gpui.c.kicad.full.screen	Full screen	全画面	Pantalla completa
 gpui.c.kicad.exit.full.screen	Exit full screen	全画面を終了	Salir de pantalla completa
 gpui.c.kicad.the.editor.takes.the.whole	The editor takes the whole window; only this row stays	エディタがウィンドウ全体を使います。この行だけが残ります	El editor ocupa toda la ventana; solo queda esta fila
@@ -3224,6 +3248,13 @@ gpui.the.hub.could.not.save	The hub could not save this pairing. Try again.	ハ�
 gpui.the.hub.could.not.be	The hub could not be reached. Check the address and that this machine has a route to it.	ハブに接続できませんでした。アドレスと、このマシンからハブへの経路を確認してください。	No se pudo alcanzar el hub. Comprueba la dirección y que esta máquina tenga ruta hasta él.
 gpui.pair.pairing.with	Pairing with {origin}…	{origin} とペアリング中…	Vinculando con {origin}…
 gpui.this.pairing.could.not.be	This pairing could not be saved here.	このペアリングをここに保存できませんでした。	Esta vinculación no se pudo guardar aquí.
+gpui.close.ask	Save changes before closing?	閉じる前に変更を保存しますか？	¿Guardar los cambios antes de cerrar?
+gpui.close.unsaved	Not everything was saved	一部を保存できませんでした	No se pudo guardar todo
+gpui.close.saveall	Save all	すべて保存	Guardar todo
+gpui.close.discard	Discard	破棄	Descartar
+gpui.close.noanswer	The KiCad editor does not answer.	KiCad エディターが応答しません。	El editor de KiCad no responde.
+gpui.close.otherhub	Restart Backplane to use the other hub.	別のハブを使うには Backplane を再起動してください。	Reinicia Backplane para usar el otro hub.
+gpui.close.paired	Paired. Restart Backplane to use it.	ペアリングしました。使うには Backplane を再起動してください。	Vinculado. Reinicia Backplane para usarlo.
 gpui.could.not.restart	Could not restart: {why}	再起動できませんでした: {why}	No se pudo reiniciar: {why}
 gpui.pair.with.this.hub	Pair with this hub?	このハブとペアリングしますか？	¿Vincular con este hub?
 gpui.a.link.opened.this.pair	A link opened this. Pair only with a hub you know.	リンクから開かれました。知っているハブとだけペアリングしてください。	Un enlace abrió esto. Vincula solo con un hub que conozcas.
@@ -4049,6 +4080,7 @@ gpui.f.name.muse	Muse Code	Muse Code	Muse Code
 gpui.f.name.opencode	OpenCode	OpenCode	OpenCode
 gpui.f.name.pi	Pi	Pi	Pi
 gpui.f.name.omp	Oh My Pi	Oh My Pi	Oh My Pi
+gpui.f.name.deepseek	DeepSeek	DeepSeek	DeepSeek
 gpui.f.name.fedora	Fedora	Fedora	Fedora
 gpui.f.name.arch	Arch	Arch	Arch
 gpui.f.name.homebrew	Homebrew	Homebrew	Homebrew
@@ -4147,7 +4179,6 @@ android.photo.bad	That photo could not be read.	その写真を読み込めま�
 android.camera.failed	The camera did not start.	カメラを起動できませんでした。	La cámara no inició.
 android.camera.off	Camera access is off for Backplane. Turn it on in Settings, or choose a photo instead.	Backplane のカメラへのアクセスがオフです。設定でオンにするか、写真を選んでください。	El acceso a la cámara está desactivado para Backplane. Actívalo en Ajustes o elige una foto en su lugar.
 android.message.gone	That message is no longer in this thread.	そのメッセージはもうこのスレッドにありません。	Ese mensaje ya no está en este hilo.
-android.load.earlier	load earlier	以前のメッセージを読み込む	cargar anteriores
 android.thread.empty	Start a conversation.	会話を始めましょう。	Inicia una conversación.
 android.composer.hint	Ask anything: @bot, >thread, ~machine, %project, #room, &model, $skill, /btw	何でも聞いてください: @bot, >thread, ~machine, %project, #room, &model, $skill, /btw	Pregunta lo que sea: @bot, >hilo, ~máquina, %proyecto, #sala, &modelo, $skill, /btw
 android.pictures.old	This hub does not take pictures yet (update it).	このハブはまだ画像を受け付けません（アップデートしてください）。	Este hub aún no acepta imágenes (actualízalo).
@@ -5822,6 +5853,8 @@ gpui.panestate.empty.mech	No mechanical parts in this project yet	このプロ�
 gpui.panestate.next.mech	Ask an agent to model one, or add a STEP file to mech/.	エージェントにモデル作成を依頼するか、mech/ に STEP ファイルを追加してください。	Pide a un agente que modele una, o añade un archivo STEP en mech/.
 gpui.panestate.loading.split	Loading the views…	ビューを読み込み中…	Cargando las vistas…
 gpui.panestate.retrying	Trying again…	再試行中…	Reintentando…
+gpui.hub.text.long	This text is too long to send. Save it as a file and attach that instead.	このテキストは長すぎて送信できません。ファイルに保存して添付してください。	Este texto es demasiado largo para enviarlo. Guárdalo como archivo y adjúntalo.
+gpui.hub.request.large	This is too large to send to the hub.	大きすぎるため、ハブに送信できません。	Esto es demasiado grande para enviarlo al hub.
 gpui.hub.view.notready	Not ready yet. Try again.	まだ準備ができていません。もう一度お試しください。	Aún no está listo. Inténtalo de nuevo.
 gpui.hub.view.staleconn	The connection to the hub went stale.	ハブへの接続が古くなりました。	La conexión con el hub caducó.
 gpui.hub.view.unavailable	That view isn't available here.	そのビューはここでは利用できません。	Esa vista no está disponible aquí.
@@ -5882,6 +5915,12 @@ web.clone.no.folders	No folders here	フォルダがありません	No hay carpe
 gpui.c.kicad.opening	Opening the {editor}: {job}… {secs} s	{editor}を開いています: {job}… {secs} 秒	Abriendo el {editor}: {job}… {secs} s
 gpui.c.kicad.openingbare	Opening the {editor}… {secs} s	{editor}を開いています… {secs} 秒	Abriendo el {editor}… {secs} s
 gpui.c.kicad.openfailed	The {editor} did not open	{editor}が開きませんでした	El {editor} no se abrió
+mirror.fetch	Getting the files from the other machine: {done} of {of}	もう一方のマシンからファイルを取得しています: {done} / {of}	Trayendo los archivos de la otra máquina: {done} de {of}
+mirror.short	{here} of {of} files here	{of}個中{here}個のファイルがここにあります	{here} de {of} archivos aquí
+mirror.short.unknown	The first {here} files are here	最初の{here}個のファイルがここにあります	Aquí están los primeros {here} archivos
+mirror.short.tip	This project has more files than are copied to this computer. Boards, schematics and parts come first. The other files are not gone: they are on the other machine.	このプロジェクトには、このコンピューターにコピーされる数より多くのファイルがあります。基板、回路図、部品を優先します。残りのファイルは失われておらず、もう一方のマシンにあります。	Este proyecto tiene más archivos de los que se copian a este equipo. Las placas, los esquemas y las piezas van primero. Los demás archivos no se han perdido: están en la otra máquina.
+mirror.empty	The folder is empty on the other machine	もう一方のマシンのフォルダーは空です	La carpeta está vacía en la otra máquina
+mirror.empty.tip	This project's folder has no files on the other machine. Perhaps a drive is missing there. The files here stay as they are.	このプロジェクトのフォルダーには、もう一方のマシンにファイルがありません。ドライブが接続されていない可能性があります。ここにあるファイルはそのまま残ります。	La carpeta de este proyecto no tiene archivos en la otra máquina. Quizá falte una unidad allí. Los archivos de aquí se quedan como están.
 viewer.tile.rail.add	Shift-click or middle-click to add beside the focused tile.	Shift＋クリックまたは中央クリックで、選択中のタイルの隣に追加します。	Mayús+clic o clic central para añadir junto al panel activo.
 viewer.tile.add	Add beside	隣に追加	Añadir al lado
 viewer.tile.maximize	Maximize tile	タイルを最大化	Maximizar panel
@@ -5920,6 +5959,8 @@ web.chat.answered	Answered: {answer}	回答済み: {answer}	Respondido: {answer}
 web.chat.review.mode	Review mode	レビューモード	Modo de revisión
 web.composer.attach	Attach file	ファイルを添付	Adjuntar archivo
 web.composer.voice	Voice dictation	音声入力	Dictado por voz
+web.voice.limit	Dictation stops after 2 minutes. What you said after that was not heard.	音声入力は2分で止まります。それ以降の発言は聞き取られていません。	El dictado se detiene a los 2 minutos. Lo que dijiste después no se escuchó.
+web.voice.tail	The end of what you said did not reach the hub.	発言の最後の部分がハブに届きませんでした。	El final de lo que dijiste no llegó al hub.
 web.composer.unsupported	Unsupported image type: {type}	未対応の画像形式です: {type}	Tipo de imagen no compatible: {type}
 web.composer.maximages	At most {max} images per message.	1 件のメッセージに添付できる画像は最大 {max} 枚です。	Como máximo {max} imágenes por mensaje.
 web.logout.failed	Could not confirm sign-out. Try again.	サインアウトを確認できませんでした。もう一度お試しください。	No se pudo confirmar el cierre de sesión. Inténtalo de nuevo.
@@ -6368,6 +6409,8 @@ push.mail.snoozed	SNOOZED	スヌーズ中	POSPUESTO
 push.mail.none	No matching mail.	該当するメールはありません。	Ningún correo coincide.
 push.mail.open	Open	開く	Abrir
 push.mail.done	Done	完了	Hecho
+thread.older.failed	Could not load earlier messages	以前のメッセージを読み込めませんでした	No se pudieron cargar los mensajes anteriores
+thread.older.loading	Loading earlier…	以前のメッセージを読み込み中…	Cargando anteriores…
 skill.pill.kind	skill	スキル	skill
 skill.pill.missing	No such skill here	ここにそのスキルはありません	Aquí no hay ninguna skill con ese nombre
 skill.pill.file	The agent reads this skill from its file	エージェントはこのスキルをファイルから読みます	El agente lee esta skill desde su archivo
@@ -7096,6 +7139,8 @@ sexcrandr.exposure	Exposure	露出	Exposición
 sexcrandr.aperture	Aperture	絞り	Apertura
 sexcrandr.mat	Cutting mat	カッティングマット	Base de corte
 sexcrandr.dof	Depth of field	被写界深度	Profundidad de campo
+sexcrandr.components	Components	部品	Componentes
+sexcrandr.silk	Silkscreen	シルク印刷	Serigrafía
 sexcrandr.shot.closeup	Close-up	接写	Primer plano
 sexcrandr.shot.corner	Corner	コーナー	Esquina
 sexcrandr.shot.edge	Edge	端面	Borde
@@ -7113,6 +7158,7 @@ sexcrandr.geometry	Exporting PCB outline & 3D board geometry...	基板の外形�
 sexcrandr.parts	Exporting 3D components & procedural fallbacks...	3D 部品と代替モデルをエクスポートしています…	Exportando componentes 3D y modelos alternativos…
 sexcrandr.maps	Synthesizing PBR soldermask, copper & silkscreen maps...	ソルダーレジスト、銅箔、シルクの PBR マップを生成しています…	Generando mapas PBR de máscara de soldadura, cobre y serigrafía…
 sexcrandr.solder	Generating reflowed solder fillets...	リフローはんだのフィレットを生成しています…	Generando filetes de soldadura por refusión…
+sexcrandr.standins	No 3D model, drawn as simple shapes ({n}): {parts}	3Dモデルがないため簡易形状で表示（{n}）: {parts}	Sin modelo 3D, dibujados como formas simples ({n}): {parts}
 sexcrandr.launch	Launching SexyRendr studio window...	SexyRendr のスタジオウィンドウを開いています…	Abriendo la ventana del estudio de SexyRendr…
 sexcrandr.opened	Opened in SexyRendr	SexyRendr で開きました	Se abrió en SexyRendr
 sexcrandr.phone.title	SexyRendr	SexyRendr	SexyRendr
@@ -7291,6 +7337,35 @@ settings.row.local.handler	A local handler needs the same path on this computer.
 settings.row.managed.app	Managed in the desktop or phone app.	デスクトップまたはスマートフォンのアプリで管理します。	Se gestiona en la app de escritorio o del teléfono.
 settings.row.fleet.scope	Backplane and agent CLIs, on this computer and paired machines.	このコンピューターとペアリング済みマシンのBackplaneとエージェントCLI。	Backplane y las CLI de agentes, en este equipo y en los emparejados.
 web.media.copy.unsupported	This browser cannot copy this file type.	このブラウザではこの種類のファイルをコピーできません。	Este navegador no puede copiar este tipo de archivo.
+thread.fetch.late	Fetching {base} took more than 2 s, so this thread starts from the copy fetched {age} ago.	{base} の取得に2秒以上かかったため、このスレッドは{age}前に取得した内容から始めます。	Obtener {base} tardó más de 2 s, así que este hilo empieza con la copia obtenida hace {age}.
+thread.fetch.late.undated	Fetching {base} took more than 2 s, so this thread starts from the last fetched copy.	{base} の取得に2秒以上かかったため、このスレッドは最後に取得した内容から始めます。	Obtener {base} tardó más de 2 s, así que este hilo empieza con la última copia obtenida.
+review.parts.silent	Parts not checked: the service did not answer, {n} of {of} lines. This matters only if the fab places the parts.	部品は未確認です：部品サービスが応答しませんでした（{of}行中{n}行）。製造元が部品を実装する場合にだけ関係します。	Piezas sin comprobar: el servicio no respondió, {n} de {of} líneas. Solo importa si el fabricante monta las piezas.
+review.parts.busy	Parts not checked: the service is busy, {n} of {of} lines. This matters only if the fab places the parts.	部品は未確認です：部品サービスが混み合っています（{of}行中{n}行）。製造元が部品を実装する場合にだけ関係します。	Piezas sin comprobar: el servicio está ocupado, {n} de {of} líneas. Solo importa si el fabricante monta las piezas.
+review.parts.refused	Parts not checked: the service refused, {n} of {of} lines. This matters only if the fab places the parts.	部品は未確認です：部品サービスに拒否されました（{of}行中{n}行）。製造元が部品を実装する場合にだけ関係します。	Piezas sin comprobar: el servicio rechazó la consulta, {n} de {of} líneas. Solo importa si el fabricante monta las piezas.
+review.parts.late	Parts not checked: the service did not answer in time, {n} of {of} lines. This matters only if the fab places the parts.	部品は未確認です：部品サービスの応答が間に合いませんでした（{of}行中{n}行）。製造元が部品を実装する場合にだけ関係します。	Piezas sin comprobar: el servicio no respondió a tiempo, {n} de {of} líneas. Solo importa si el fabricante monta las piezas.
+android.hub.err.agents.late	The agents are still starting: try again in a moment.	エージェントはまだ起動中です。少し待ってからもう一度お試しください。	Los agentes todavía se están iniciando: inténtalo de nuevo en un momento.
+android.hub.err.agents.down	The agents are not running: restart the hub.	エージェントが動作していません。ハブを再起動してください。	Los agentes no están en marcha: reinicia el hub.
+android.hub.guard.late	The agents are still starting.	エージェントはまだ起動中です。	Los agentes todavía se están iniciando.
+viewer.reload.page	This part of the page did not load. Reload the page to use it.	ページのこの部分を読み込めませんでした。使うにはページを再読み込みしてください。	Esta parte de la página no se cargó. Vuelve a cargar la página para usarla.
+hub.halt.cause.full	the memory all agents share was full	すべてのエージェントで共有するメモリがいっぱいでした	la memoria que comparten todos los agentes estaba llena
+hub.halt.next	Next	次	Siguiente
+hub.halt.next.itself	goes on by itself once there is room	空きができると自動で続行します	sigue por sí solo cuando haya espacio
+hub.halt.resumed.itself	Resumed by itself	自動で再開しました	Reanudado por sí solo
+settings.memory.resume	Resume after a memory stop	メモリ不足で停止したら再開	Reanudar tras una parada por memoria
+settings.memory.resume.note	When the memory all agents share was full, a stopped thread goes on by itself once there is room. This uses your agent allowance.	すべてのエージェントで共有するメモリがいっぱいで停止したスレッドは、空きができると自動で続行します。エージェントの利用枠を消費します。	Si la memoria que comparten todos los agentes estaba llena, el hilo detenido sigue por sí solo cuando haya espacio. Esto consume tu cuota de agentes.
+gpui.c.solid.large.lettering	This board is very large: its lettering is left out in 3D	この基板は非常に大きいため、3Dでは文字を省いています	Esta placa es muy grande: en 3D se omiten sus textos
+gpui.c.solid.large.silkscreen	This board is very large: its silkscreen is left out in 3D	この基板は非常に大きいため、3Dではシルクスクリーンを省いています	Esta placa es muy grande: en 3D se omite su serigrafía
+signin.checking	The sign-in went through. The account is being checked now; on a slow computer this can take a minute.	サインインは完了しました。いまアカウントを確認しています。遅いコンピューターでは1分ほどかかることがあります。	El inicio de sesión se completó. Ahora se está comprobando la cuenta; en un equipo lento puede tardar un minuto.
+signin.noanswer	The last check got no answer. The sign-in is kept as it was.	前回の確認では応答がありませんでした。サインインはそのまま保持されています。	La última comprobación no obtuvo respuesta. El inicio de sesión se conserva como estaba.
+accounts.default.outdated	New threads do not start on this account: it was signed in again since.	このアカウントは後からサインインし直されたため、新しいスレッドはこのアカウントでは開始されません。	Los hilos nuevos no empiezan en esta cuenta: se ha vuelto a iniciar sesión en ella desde entonces.
+gpui.attach.going	Uploading…	アップロード中…	Subiendo…
+accounts.bar.resets	{pct}% used · resets {when}	{pct}%使用 · {when}にリセット	{pct}% usado · reinicio {when}
+accounts.bar.last	{pct}% used (last reading)	{pct}%使用（前回の値）	{pct}% usado (última lectura)
+accounts.bar.resets.last	{pct}% used · resets {when} (last reading)	{pct}%使用 · {when}にリセット（前回の値）	{pct}% usado · reinicio {when} (última lectura)
+accounts.google.add	Add Google account	Googleアカウントを追加	Añadir cuenta de Google
+accounts.google.note	Bots use only the accounts allowed them here. Sending mail and changing the calendar always ask you first.	ボットが使うのは、ここで許可されたアカウントだけです。メールの送信とカレンダーの変更は、必ず先に確認を求めます。	Los bots solo usan las cuentas que se les permiten aquí. Antes de enviar correo o cambiar el calendario, siempre te piden permiso.
+project.folder.silent	This project's folder does not answer: {folder}. Is its drive connected?	このプロジェクトのフォルダーが応答しません: {folder}。ドライブは接続されていますか？	La carpeta de este proyecto no responde: {folder}. ¿Está conectada su unidad?
+project.folder.waiting	Waiting for the project's folder…	プロジェクトのフォルダーの応答を待っています…	Esperando la carpeta del proyecto…
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -7553,6 +7628,9 @@ web.media.copy.unsupported	This browser cannot copy this file type.	このブラ
 
     /// sidebar.wakes = wakes in {t}
     static func sidebar_wakes(t: String) -> String { f("sidebar.wakes", ["t": t]) }
+
+    /// settings.kicad.blood.back = Go back to {version}
+    static func settings_kicad_blood_back(version: String) -> String { f("settings.kicad.blood.back", ["version": version]) }
 
     /// settings.settle.note = Workers settle after {minutes} idle {plural, select, one {minute} other {minutes}} once completed, with no work or interaction pending and their report delivered. Unread personal replies stay visible. History is kept. 0 disables the timer.
     static func settings_settle_note(minutes: String, plural: String) -> String { f("settings.settle.note", ["minutes": minutes, "plural": plural]) }
@@ -8607,6 +8685,36 @@ web.media.copy.unsupported	This browser cannot copy this file type.	このブラ
     /// bots.delete.removes = This removes {name}'s threads, its routines and its home folder.
     static func bots_delete_removes(name: String) -> String { f("bots.delete.removes", ["name": name]) }
 
+    /// gpui.usage.runs.out = Runs out {when}, {span} before the reset
+    static func gpui_usage_runs_out(when: String, span: String) -> String { f("gpui.usage.runs.out", ["when": when, "span": span]) }
+
+    /// gpui.usage.pace = On pace for {pct}% at the reset
+    static func gpui_usage_pace(pct: String) -> String { f("gpui.usage.pace", ["pct": pct]) }
+
+    /// gpui.usage.out.until = Out until {when}
+    static func gpui_usage_out_until(when: String) -> String { f("gpui.usage.out.until", ["when": when]) }
+
+    /// gpui.usage.resets.in = resets in {span}
+    static func gpui_usage_resets_in(span: String) -> String { f("gpui.usage.resets.in", ["span": span]) }
+
+    /// gpui.usage.per.hour = +{n}%/h
+    static func gpui_usage_per_hour(n: String) -> String { f("gpui.usage.per.hour", ["n": n]) }
+
+    /// gpui.usage.per.day = +{n}%/day
+    static func gpui_usage_per_day(n: String) -> String { f("gpui.usage.per.day", ["n": n]) }
+
+    /// gpui.usage.hour = {d} in an hour
+    static func gpui_usage_hour(d: String) -> String { f("gpui.usage.hour", ["d": d]) }
+
+    /// gpui.usage.day = {d} in a day
+    static func gpui_usage_day(d: String) -> String { f("gpui.usage.day", ["d": d]) }
+
+    /// gpui.usage.turns = {n, plural, one {# turn} other {# turns}}
+    static func gpui_usage_turns(n: Int) -> String { f("gpui.usage.turns", ["n": String(n)]) }
+
+    /// web.usage.used = {pct}% used
+    static func web_usage_used(pct: String) -> String { f("web.usage.used", ["pct": pct]) }
+
     /// gpui.b.replying.to = ↩ Replying to: {line}
     static func gpui_b_replying_to(line: String) -> String { f("gpui.b.replying.to", ["line": line]) }
 
@@ -8897,6 +9005,12 @@ web.media.copy.unsupported	This browser cannot copy this file type.	このブラ
 
     /// gpui.kicad.update.missing.admin = KiCad isn't installed. Backplane KiCad {version} ({size}) goes into {folder}.
     static func gpui_kicad_update_missing_admin(version: String, size: String, folder: String) -> String { f("gpui.kicad.update.missing.admin", ["version": version, "size": size, "folder": folder]) }
+
+    /// gpui.c.kicad.package.other = The installed KiCad package ({version}) is not the one this Backplane needs. Update KiCad above. If no update is offered, update Backplane.
+    static func gpui_c_kicad_package_other(version: String) -> String { f("gpui.c.kicad.package.other", ["version": version]) }
+
+    /// gpui.c.kicad.package.broken = The installed KiCad package could not be loaded: {why}
+    static func gpui_c_kicad_package_broken(why: String) -> String { f("gpui.c.kicad.package.broken", ["why": why]) }
 
     /// gpui.c.kicad.closing.ask = KiCad is waiting for an answer before it closes: "{title}". Its window may be behind another one.
     static func gpui_c_kicad_closing_ask(title: String) -> String { f("gpui.c.kicad.closing.ask", ["title": title]) }
@@ -10860,6 +10974,15 @@ web.media.copy.unsupported	This browser cannot copy this file type.	このブラ
     /// gpui.c.kicad.openfailed = The {editor} did not open
     static func gpui_c_kicad_openfailed(editor: String) -> String { f("gpui.c.kicad.openfailed", ["editor": editor]) }
 
+    /// mirror.fetch = Getting the files from the other machine: {done} of {of}
+    static func mirror_fetch(done: String, of: String) -> String { f("mirror.fetch", ["done": done, "of": of]) }
+
+    /// mirror.short = {here} of {of} files here
+    static func mirror_short(here: String, of: String) -> String { f("mirror.short", ["here": here, "of": of]) }
+
+    /// mirror.short.unknown = The first {here} files are here
+    static func mirror_short_unknown(here: String) -> String { f("mirror.short.unknown", ["here": here]) }
+
     /// web.pair.approve.in = Approve on desktop or paired phone · expires in {time}
     static func web_pair_approve_in(time: String) -> String { f("web.pair.approve.in", ["time": time]) }
 
@@ -11289,6 +11412,9 @@ web.media.copy.unsupported	This browser cannot copy this file type.	このブラ
     /// sexcrandr.step = Step {step} of {total} · {seconds}s
     static func sexcrandr_step(step: String, total: String, seconds: String) -> String { f("sexcrandr.step", ["step": step, "total": total, "seconds": seconds]) }
 
+    /// sexcrandr.standins = No 3D model, drawn as simple shapes ({n}): {parts}
+    static func sexcrandr_standins(n: String, parts: String) -> String { f("sexcrandr.standins", ["n": n, "parts": parts]) }
+
     /// settings.row.every.agent.gets.these.from.its2 = {what}. Every agent gets these from its next turn.
     static func settings_row_every_agent_gets_these_from_its2(what: String) -> String { f("settings.row.every.agent.gets.these.from.its2", ["what": what]) }
 
@@ -11363,4 +11489,34 @@ web.media.copy.unsupported	This browser cannot copy this file type.	このブラ
 
     /// settings.row.last.seen = Last seen {day}
     static func settings_row_last_seen(day: String) -> String { f("settings.row.last.seen", ["day": day]) }
+
+    /// thread.fetch.late = Fetching {base} took more than 2 s, so this thread starts from the copy fetched {age} ago.
+    static func thread_fetch_late(base: String, age: String) -> String { f("thread.fetch.late", ["base": base, "age": age]) }
+
+    /// thread.fetch.late.undated = Fetching {base} took more than 2 s, so this thread starts from the last fetched copy.
+    static func thread_fetch_late_undated(base: String) -> String { f("thread.fetch.late.undated", ["base": base]) }
+
+    /// review.parts.silent = Parts not checked: the service did not answer, {n} of {of} lines. This matters only if the fab places the parts.
+    static func review_parts_silent(n: String, of: String) -> String { f("review.parts.silent", ["n": n, "of": of]) }
+
+    /// review.parts.busy = Parts not checked: the service is busy, {n} of {of} lines. This matters only if the fab places the parts.
+    static func review_parts_busy(n: String, of: String) -> String { f("review.parts.busy", ["n": n, "of": of]) }
+
+    /// review.parts.refused = Parts not checked: the service refused, {n} of {of} lines. This matters only if the fab places the parts.
+    static func review_parts_refused(n: String, of: String) -> String { f("review.parts.refused", ["n": n, "of": of]) }
+
+    /// review.parts.late = Parts not checked: the service did not answer in time, {n} of {of} lines. This matters only if the fab places the parts.
+    static func review_parts_late(n: String, of: String) -> String { f("review.parts.late", ["n": n, "of": of]) }
+
+    /// accounts.bar.resets = {pct}% used · resets {when}
+    static func accounts_bar_resets(pct: String, when: String) -> String { f("accounts.bar.resets", ["pct": pct, "when": when]) }
+
+    /// accounts.bar.last = {pct}% used (last reading)
+    static func accounts_bar_last(pct: String) -> String { f("accounts.bar.last", ["pct": pct]) }
+
+    /// accounts.bar.resets.last = {pct}% used · resets {when} (last reading)
+    static func accounts_bar_resets_last(pct: String, when: String) -> String { f("accounts.bar.resets.last", ["pct": pct, "when": when]) }
+
+    /// project.folder.silent = This project's folder does not answer: {folder}. Is its drive connected?
+    static func project_folder_silent(folder: String) -> String { f("project.folder.silent", ["folder": folder]) }
 }

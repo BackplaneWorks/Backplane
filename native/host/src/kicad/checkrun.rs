@@ -4,7 +4,8 @@
 //! by RPC (the list):
 //! - `kicad.checks.watch {project}`: the project's checks are kept live while some client asks at least every WATCH_MS; answers the summary.
 //! - `kicad.checks.run {project, source?: "drc"|"erc", full?}`: run now (the Run button); `full` with the library checks too, which
-//!   the background runs leave out (findings::library_rule), under the same memory guard with its own measured peak.
+//!   the background runs leave out (findings::library_rule), under the same memory guard with its own measured peak. A run asked for
+//!   does not wait for a kicad-cli this hub did not start; a background run does (findings::machine_guard).
 //! - `kicad.checks.list {project, source?, severity?, rule?, q?, offset?, limit?, rows?}`: {summary, total, findings: [...]}, errors first
 //!   (`rows`: the panel's small rows, findings::row_json).
 //! - The management panel "Checks" (kicad/mgmt.rs): info `mgmt.checks.<digest>`, the summary with `badge`, `total` and `groups`.
@@ -283,6 +284,8 @@ struct Src {
     peak_mb: u64,
     /// a full run (the library checks too) was asked for; the last result was one; its measured peak
     full_next: bool,
+    /// the run asked for is to be of the saved files: kicad-cli, also with an editor open that checks itself (the design review's)
+    saved_next: bool,
     full: bool,
     peak_full_mb: u64,
     /// the machine the last result came from ("" this one)
@@ -305,13 +308,26 @@ struct Proj { files: project::Files, drc: Src, erc: Src, asked: u64, loaded: boo
 /// Whether this runtime's DRC can be trusted on this board (review/stockdrc.rs): looked at again when the DRC result's revision changes.
 #[derive(Default)]
 struct Guard { rev: String, unguarded: bool }
+impl Src {
+    /// The revision on disk was looked at: whether it is another than the one seen before.
+    fn saw(&mut self, rev: &str, now: u64) -> bool {
+        if self.sched.disk_rev == rev { return false }
+        if !self.sched.disk_rev.is_empty() { self.sched.changed_at = now }
+        self.sched.disk_rev = rev.into(); true
+    }
+}
 impl Proj {
-    fn request_run(&mut self, source: &str, full: bool) {
+    /// `saved` (the review's): only what is missing. A check that is of the saved files, or running on them now, is not asked for again: a
+    /// long DRC would start over as it ended, and its result be waited for in vain.
+    fn request_run(&mut self, source: &str, full: bool, saved: bool) {
         for s in SOURCES {
             if (source.is_empty() || source == s) && self.has(s) {
                 let x = self.src(s);
+                let going = x.sched.running_since > 0 && !x.sched.running_editor && x.sched.running_rev == x.sched.disk_rev;
+                if saved && (going || (state_word(x) == "fresh" && !(x.in_editor && x.unsaved))) { continue }
                 x.sched.demand = true;
                 x.full_next = full;
+                x.saved_next |= saved;
             }
         }
     }
@@ -421,7 +437,7 @@ fn sheet_files(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
         if out.len() > 256 { return }
     }
 }
-fn stamps(paths: &[PathBuf]) -> String {
+pub(crate) fn stamps(paths: &[PathBuf]) -> String {
     let mut v: Vec<String> = paths.iter().map(|p| { let s = p.to_string_lossy(); format!("{s}={:?}", super::watch::stamp(&s)) }).collect();
     v.sort();
     format!("{:016x}", v.join("\n").bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3)))
@@ -436,6 +452,26 @@ fn disk_revs(f: &project::Files) -> (String, String) {
     let mut d = sch; d.push(pro.clone());
     if !f.pcb.is_empty() { d.push(PathBuf::from(&f.pcb)); d.push(Path::new(&f.pcb).with_extension("kicad_dru")) }
     (if f.sch.is_empty() { String::new() } else { stamps(&e) }, if f.pcb.is_empty() { String::new() } else { stamps(&d) })
+}
+
+/// (ERC's, DRC's) revision on disk now of the project `pro`, as `kicad.checks.watch` gives a run's `rev`.
+pub(crate) fn revs_now(pro: &str) -> (String, String) { super::xprobe::files_of(pro).map(|f| disk_revs(&f)).unwrap_or_default() }
+/// `kicad.checks.watch` after a look at the files themselves. The loop sees a save only on its next round, seconds later; until then (and
+/// before its first round) the plain summary calls the run of the older files "fresh". For who must know: the design review.
+pub async fn watch_now(hub: &Arc<Hub>, pro: &str) -> Result<Value, String> {
+    let pro = named(hub, &json!({"project": pro})).await?;
+    let files = with(&pro, |p| p.files.clone()).unwrap_or_default();
+    let (erc_rev, drc_rev) = tokio::task::spawn_blocking(move || disk_revs(&files)).await.map_err(|_| "the design's files could not be read".to_string())?;
+    let (v, changed) = {
+        let mut m = state().lock().unwrap();
+        let Some(p) = m.get_mut(&pro) else { return Ok(Value::Null) };
+        let now = now_ms(); let mut changed = false;
+        for (s, rev) in [("erc", &erc_rev), ("drc", &drc_rev)] { if p.has(s) { changed |= p.src(s).saw(rev, now) } }
+        if changed { p.republish = true }
+        (summary(&pro, p, now), changed)
+    };
+    if changed { wake() }
+    Ok(v)
 }
 
 // Cache --------------------------------------------------------------------------------------------------------------------------
@@ -483,10 +519,10 @@ fn src_json(p: &Proj, s: &str, now: u64) -> Value {
     let running = x.sched.running_since > 0;
     let reason = if st == "deferred" { x.deferred.trim_start_matches("deferred: ").to_string() } else { x.reason.clone() };
     let fraction = if !running || !x.behind.is_empty() { -1.0 } else { super::edchecks::fraction(&x.progress).filter(|f| *f >= 0.0).unwrap_or_else(|| fd::fraction(now.saturating_sub(x.sched.running_since), x.took)) };
-    json!({"state": st, "reason": reason, "running": running, "fraction": fraction, "in_editor": x.in_editor, "unsaved": x.in_editor && x.unsaved, "behind": x.behind,
+    json!({"state": st, "reason": reason, "running": running, "asked": x.sched.demand, "fraction": fraction, "in_editor": x.in_editor, "unsaved": x.in_editor && x.unsaved, "behind": x.behind,
         "counts": counts.to_json(), "untrusted": s == "drc" && untrusted(p) > 0, "at": x.at, "took_ms": x.took, "rev": x.sched.ran_rev, "has_result": x.had, "peak_mb": x.peak_mb, "full": x.full, "full_next": x.full_next, "ran_on": x.ran_on, "note": if x.in_editor { super::edchecks::NOTE } else if x.full { "" } else { fd::LIBRARY_NOTE }})
 }
-/// none (no result yet), running, deferred (a run waits for memory or another heavy KiCad job), fresh (the result is of the design on
+/// none (no result yet), running, deferred (a run waits for memory, a heavy job in KiCad or, when nobody asked for it, another kicad-cli), fresh (the result is of the design on
 /// disk), stale (the design changed since), failed.
 fn state_word(x: &Src) -> &'static str {
     if x.sched.running_since > 0 { "running" } else if !x.deferred.is_empty() { "deferred" } else if x.state == "failed" { "failed" } else if !x.had { "none" } else if x.editor_stale || (x.sched.ran_rev != x.sched.disk_rev && !x.sched.disk_rev.is_empty()) { "stale" } else { "fresh" }
@@ -583,11 +619,11 @@ pub fn info_key(pro: &str) -> String { format!("kicad.checks.{}", ks::digest(pro
 // The loop -----------------------------------------------------------------------------------------------------------------------
 
 /// Whether an agent's turn holds the lock of one of the project's documents, since when (ms; 0 none).
-async fn agent_since(hub: &Arc<Hub>, f: &project::Files, held: &mut HashMap<String, u64>, pro: &str) -> u64 {
+/// `locks`: the names of the locks of the project's board and schematic.
+async fn agent_since(hub: &Arc<Hub>, locks: &[String], held: &mut HashMap<String, u64>, pro: &str) -> u64 {
     let mut any = false;
-    for d in [&f.pcb, &f.sch] {
-        if d.is_empty() { continue }
-        let l = crate::agents::lockrec::Lock::read(&hub.setting(&format!("lock.{}", super::canonical::doc_lock(d))).await.unwrap_or_default());
+    for d in locks {
+        let l = crate::agents::lockrec::Lock::read(&hub.setting(&format!("lock.{d}")).await.unwrap_or_default());
         if l.holder.is_some() { any = true }
     }
     if !any { held.remove(pro); return 0 }
@@ -599,9 +635,12 @@ static HELD: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
 async fn tick(hub: &Arc<Hub>) -> u64 {
     let now = now_ms();
     let pros: Vec<(String, project::Files)> = {
+        // (who has a KiCad open is asked before the lock every project's checks share)
+        let all: Vec<String> = state().lock().unwrap().keys().cloned().collect();
+        let open: std::collections::HashSet<String> = all.into_iter().filter(|k| embed::gui_route(k).is_some()).collect();
         let mut m = state().lock().unwrap();
         // live while a client asked lately, its panel is open, its KiCad is open, or a run goes
-        m.retain(|k, p| now.saturating_sub(p.asked) < WATCH_MS || super::mgmt::is_open(k, "checks") || embed::gui_route(k).is_some() || p.drc.sched.running_since > 0 || p.erc.sched.running_since > 0);
+        m.retain(|k, p| now.saturating_sub(p.asked) < WATCH_MS || super::mgmt::is_open(k, "checks") || open.contains(k) || p.drc.sched.running_since > 0 || p.erc.sched.running_since > 0);
         m.iter().map(|(k, p)| (k.clone(), p.files.clone())).collect()
     };
     if pros.is_empty() { return 60_000 }
@@ -618,17 +657,24 @@ async fn tick(hub: &Arc<Hub>) -> u64 {
         fs.extend(gerber_findings(&set, &places, older));
         let _ = set_findings(hub, &board, "gerbers", fs, json!({"label": "Gerbers vs board"})).await;
     }
-    let (free, heavy, busy) = tokio::task::spawn_blocking(|| (free_mb(), heavy_job(), busy_now())).await.unwrap_or_default();
+    let (free, heavy, other_cli, busy) = tokio::task::spawn_blocking(|| (free_mb(), heavy_job(), other_cli(), busy_now())).await.unwrap_or_default();
     let remote = remote_ready(hub).await;
     for (pro, files) in pros {
+        // Its folder is asked first: while one does not answer, the other projects' checks go on. All that looks at its files is done here, on a thread that
+        // may wait, and before the lock every project's checks share.
         let f2 = files.clone();
-        let (erc_rev, drc_rev) = tokio::task::spawn_blocking(move || disk_revs(&f2)).await.unwrap_or_default();
-        let agent = { let mut held = HELD.get_or_init(Default::default).lock().unwrap().clone(); let a = agent_since(hub, &files, &mut held, &pro).await; *HELD.get().unwrap().lock().unwrap() = held; a };
+        let looked = crate::files::reach::apart(super::canonical::folder_of(&pro), move || async move {
+            let locks: Vec<String> = [&f2.pcb, &f2.sch].into_iter().filter(|d| !d.is_empty()).map(|d| super::canonical::doc_lock(d)).collect();
+            (locks, disk_revs(&f2), doc_bytes(&f2, "drc"), doc_bytes(&f2, "erc"))
+        }).await;
+        let Ok((locks, (erc_rev, drc_rev), drc_bytes, erc_bytes)) = looked else { continue };
+        let bytes = |s: &str| if s == "drc" { drc_bytes } else { erc_bytes };
+        let agent = { let mut held = HELD.get_or_init(Default::default).lock().unwrap().clone(); let a = agent_since(hub, &locks, &mut held, &pro).await; *HELD.get().unwrap().lock().unwrap() = held; a };
         let person = PERSON.get_or_init(Default::default).lock().unwrap().get(&pro).copied().unwrap_or(0);
         // Avoid even probing KiCad for background work. If a request arrives during
         // this tick its wake will let us probe on the next one.
         let requested = with(&pro, |p| p.erc.sched.demand || p.drc.sched.demand).unwrap_or(false);
-        let ready = requested && super::edchecks::ready(hub, &pro).await.is_some();
+        let ready = requested && super::edchecks::ready(&pro).await.is_some();
         let others_busy = ready && embed::gui_route(&pro).is_some_and(|r| embed::others_busy(&r.sock, OTHERS_QUIET_MS));
         let mut acts = vec![]; let mut changed;
         {
@@ -639,17 +685,17 @@ async fn tick(hub: &Arc<Hub>) -> u64 {
                 if !p.has(s) { continue }
                 let rev = if s == "drc" { &drc_rev } else { &erc_rev };
                 let x = p.src(s);
-                if x.sched.disk_rev != *rev { if !x.sched.disk_rev.is_empty() { x.sched.changed_at = now } x.sched.disk_rev = rev.clone(); changed = true }
-                x.sched.agent_since = agent; x.sched.person_at = person; x.sched.free_mb = free; x.sched.heavy = heavy.clone();
+                if x.saw(rev, now) { changed = true }
+                x.sched.agent_since = agent; x.sched.person_at = person; x.sched.free_mb = free; x.sched.heavy = heavy.clone(); x.sched.other_cli = other_cli;
                 if x.sched.demand && !requested { continue }
-                let next = fd::next_ignoring_machine(now, &x.sched, ready);
+                let next = fd::next_ignoring_machine(now, &x.sched, ready && !x.saved_next);
                 let in_editor = next == Do::RunEditor;
-                x.sched.need_mb = if in_editor { 0 } else if x.full_next { fd::need_full_mb(s, doc_bytes(&files, s), x.peak_full_mb) } else { fd::need_mb(s, doc_bytes(&files, s), x.peak_mb) };
+                x.sched.need_mb = if in_editor { 0 } else if x.full_next { fd::need_full_mb(s, bytes(s), x.peak_full_mb) } else { fd::need_mb(s, bytes(s), x.peak_mb) };
                 let was = std::mem::take(&mut x.deferred);
                 // where a run that may go runs: here, on the person's other machine set up for checks, or not yet
                 let start = |x: &mut Src, host: Option<Remote>, acts: &mut Vec<_>| {
                     if host.is_none() { RUNNING.lock().unwrap().push((format!("{pro}|{s}"), x.sched.need_mb)); }
-                    x.sched.demand = false; x.sched.running_editor = in_editor;
+                    x.sched.demand = false; x.saved_next = false; x.sched.running_editor = in_editor;
                     let full = std::mem::take(&mut x.full_next); x.sched.running_since = now; x.sched.running_rev = rev.clone();
                     let c = Arc::new(tokio::sync::Notify::new()); x.cancel = Some(c.clone()); acts.push((s, rev.clone(), c, full, host, in_editor));
                 };
@@ -717,7 +763,7 @@ async fn run(hub: &Arc<Hub>, pro: &str, f: &project::Files, s: &'static str, rev
 /// One run in the open editor (kicad/edchecks.rs): its outcome and whether it is of unsaved edits; None to run kicad-cli instead
 /// (no editor that checks itself, or it could not take the run now).
 async fn run_editor(hub: &Arc<Hub>, pro: &str, f: &project::Files, s: &str, cancel: &tokio::sync::Notify, full: bool) -> Option<(Outcome, bool)> {
-    let route = super::edchecks::ready(hub, pro).await?;
+    let route = super::edchecks::ready(pro).await?;
     // ERC in KiCad only where its schematic editor is open: without one, RunChecks{FK_SCH} answers AS_UNHANDLED (lane B, bp.13 batch 4),
     // so kicad-cli runs it on the saved files; asked here, with no round trip.
     // DRC too before batch 6: its parity test opened a schematic editor inside the check, which asked to be shown, and a message box
@@ -811,16 +857,169 @@ pub async fn report_of(hub: &Arc<Hub>, path: &str) -> Option<Value> {
     let text = std::fs::read_to_string(&out).ok(); let _ = std::fs::remove_file(&out);
     done.ok().flatten()?; serde_json::from_str(&text?).ok()
 }
+/// The last checks `kicad_edit` ran after its saves: (document, the revision of everything they read, when, the report). An edit that
+/// follows one starts from it (`report_of_cached`) instead of running the same check on the same files again.
+static KEPT: Mutex<Vec<(String, String, std::time::Instant, Value)>> = Mutex::new(vec![]);
+const KEPT_MOST: usize = 4;
+/// What cannot be seen in a file (a font installed meanwhile) is not carried on for long.
+const KEPT_FOR: Duration = Duration::from_secs(600);
+/// The revision of every file a check of `path` reads (traced: every file a real kicad-cli DRC and ERC opened or looked for): KiCad's files
+/// beside the project (project, board, rules, drawing sheets, tables, `.kicad_prl`, `.kicad_plan`, `.backplane.json`), the sheets below it,
+/// the libraries, KiCad's own settings and KiCad itself. None when that cannot be told: such a check is not kept. `followed` has the rest.
+fn check_rev(path: &str, cli: &str, root: &str, version: &str, config: Option<&Path>) -> Option<String> {
+    let pro = ipc::pro_of(path); if pro.is_empty() { return None }
+    let dir = Path::new(&pro).parent()?;
+    if !Path::new(&pro).with_extension("kicad_sch").exists() && Path::new(&pro).with_extension("sch").exists() { return None } // KiCad then reads the old-format schematic and its sheets
+    let mut files = vec![]; sheet_files(dir, 3, &mut files); if files.len() > 256 { return None }
+    for f in files.clone() { files.push(PathBuf::from(format!("{}.backplane.json", f.to_string_lossy()))) }
+    for e in std::fs::read_dir(dir).ok()?.flatten() { let n = e.file_name().to_string_lossy().into_owned(); if !n.starts_with('~') && (n.contains(".kicad_") || n.ends_with("-lib-table")) { files.push(e.path()) } }
+    let settings: Value = serde_json::from_slice(&std::fs::read(&pro).ok()?).ok()?;
+    for part in ["pcbnew", "schematic"] { match settings[part]["page_layout_descr_file"].as_str().unwrap_or("") { "" => {} s if s.contains(['/', '\\', '$']) => return None, s => files.push(PathBuf::from(s)) } } // KiCad looks in its own folder first, then in the project's
+    files.extend([PathBuf::from(path), PathBuf::from(cli)]);
+    files.extend(super::klib::LibIndex::check_inputs(dir, root, version, config)?);
+    for e in std::fs::read_dir(config?.join(super::libtables::settings_version(version)?)).into_iter().flatten().flatten() { if e.file_type().is_ok_and(|t| !t.is_dir()) { files.push(e.path()) } }
+    let mut v: Vec<String> = files.iter().map(|p| { let s = p.to_string_lossy(); format!("{s}={}", super::watch::file_stamp(&s).rev) }).collect();
+    v.sort(); v.dedup();
+    Some(ks::digest(&format!("{version}\n{}", v.join("\n"))))
+}
+/// What makes a check read more than `check_rev` looks at: simulation models (ERC opens them, and what they include), fonts, the clock,
+/// the git repository.
+const UNFOLLOWED: [&str; 6] = ["\"Sim.Library\"", "\"Spice_Lib_File\"", "(face ", "@{", "${CURRENT_", "${VCS"];
+/// Whether `check_rev` looks at all a check of `path` reads: no `UNFOLLOWED` in the design, and no sheet outside the project's folders.
+fn followed(path: &str) -> bool {
+    let Some(dir) = Path::new(&ipc::pro_of(path)).parent().map(Path::to_path_buf) else { return false };
+    let mut files = vec![]; sheet_files(&dir, 3, &mut files);
+    let plain = |f: &Path| std::fs::read_to_string(f).ok().filter(|t| !UNFOLLOWED.iter().any(|u| t.contains(u)));
+    let Ok(rd) = std::fs::read_dir(&dir) else { return false };
+    if !rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| ["kicad_pro", "kicad_dru", "kicad_wks"].iter().any(|k| x == *k))).chain([PathBuf::from(path)]).all(|p| plain(&p).is_some()) { return false }
+    files.iter().all(|f| plain(f).is_some_and(|t| t.split("\"Sheetfile\" \"").skip(1).all(|r| { let name = r.split('"').next().unwrap_or("");
+        f.parent().and_then(|d| crate::plat::fs::canonicalize(&d.join(name)).ok()).is_some_and(|p| files.iter().any(|x| crate::plat::fs::canonicalize(x).is_ok_and(|x| x == p))) })))
+}
+async fn rev_of(hub: &Arc<Hub>, path: &str) -> Option<String> {
+    if std::env::var("BACKPLANE_KEPT_CHECKS").is_ok_and(|v| v == "0") { return None } // off: a check before every edit, as before
+    let rt = ipc::runtime(hub).await; let (p, target) = (path.to_string(), rt);
+    tokio::task::spawn_blocking(move || check_rev(&p, &target.cli, &target.root, &target.version, super::libtables::config_root().as_deref())).await.ok().flatten()
+}
+fn kept(path: &str, rev: &str) -> Option<Value> { KEPT.lock().unwrap().iter().find(|(p, r, at, _)| p == path && r == rev && at.elapsed() < KEPT_FOR).map(|(.., v)| v.clone()) }
+fn keep(path: &str, rev: String, report: Value) { let mut k = KEPT.lock().unwrap(); k.retain(|(p, ..)| p != path); if k.len() >= KEPT_MOST { k.remove(0); } k.push((path.into(), rev, std::time::Instant::now(), report)); }
+/// `kicad_edit`'s check after its save: always run, and kept for the next edit's "before" when no file it reads changed meanwhile.
+pub async fn report_after(hub: &Arc<Hub>, path: &str) -> Option<Value> {
+    let rev = rev_of(hub, path).await;
+    let report = report_of(hub, path).await?;
+    if let Some(rev) = rev { if rev_of(hub, path).await.as_ref() == Some(&rev) {
+        let p = path.to_string();
+        if tokio::task::spawn_blocking(move || followed(&p)).await.unwrap_or(false) { keep(path, rev, report.clone()) }
+    } }
+    Some(report)
+}
 /// KiCad's check of one saved document, reusing the background check's finished report when its revision matches the files on disk
-/// right now (`cached_report`), otherwise running kicad-cli (`report_of`). Used for `kicad_edit`'s "before" check; the "after" check
-/// always calls `report_of` directly.
+/// right now (`cached_report`), else the last edit's own check of these files (`report_after`), otherwise running kicad-cli
+/// (`report_of`). Used for `kicad_edit`'s "before" check.
 pub async fn report_of_cached(hub: &Arc<Hub>, path: &str) -> Option<Value> {
     let p = path.to_string();
     if let Ok(Some(v)) = tokio::task::spawn_blocking(move || cached_report(&p)).await { return Some(v) }
+    if KEPT.lock().unwrap().iter().any(|(p, ..)| p == path) { if let Some(v) = rev_of(hub, path).await.and_then(|r| kept(path, &r)) { return Some(v) } }
     report_of(hub, path).await
 }
 /// The root schematic of the project `path` belongs to (a sub-sheet is checked and netlisted through its root).
-fn root_sch(path: &str) -> String { let pro = ipc::pro_of(path); let root = format!("{}.kicad_sch", pro.trim_end_matches(".kicad_pro")); if !pro.is_empty() && Path::new(&root).exists() { root } else { path.to_string() } }
+pub(super) fn root_sch(path: &str) -> String { let pro = ipc::pro_of(path); let root = format!("{}.kicad_sch", pro.trim_end_matches(".kicad_pro")); if !pro.is_empty() && Path::new(&root).exists() { root } else { path.to_string() } }
+
+/// A path as kicad-cli is given it. Windows: forward slashes and no `\\?\` lead, because a netlist exported from a path with
+/// backslashes only can lose every child sheet and still exit 0. Elsewhere a backslash is part of a name, so the path stays as it is.
+fn cli_path(path: &str) -> String { cli_path_in(path, cfg!(windows)) }
+fn cli_path_in(path: &str, windows: bool) -> String { if windows { super::sch_tool::norm(path) } else { path.to_string() } }
+/// Whether a file's bytes are one whole schematic: `(kicad_sch ...)` with every bracket closed (brackets inside quotes do not count).
+fn whole_schematic(b: &[u8]) -> bool { b.trim_ascii_start().starts_with(b"(kicad_sch") && super::sexpr::forms(b).is_some() }
+/// What a schematic's netlist must hold: a row for each use of a sheet, and the references placed for the board.
+#[derive(Debug, Default, PartialEq)]
+struct Drawn { sheets: usize, refs: std::collections::BTreeSet<String> }
+/// One sheet file, as `drawn` needs it.
+#[derive(Default)]
+struct SheetFile { uuid: String, subs: Vec<(String, PathBuf, bool)>, parts: Vec<(bool, Vec<(String, String)>)> }
+/// The whole hierarchy under `root`, or which sheet file is missing or damaged. KiCad's netlist export leaves out a sheet it cannot
+/// load and exits 0 with no message, and an import of that netlist would take the sheet's parts for deleted ones. A child's name is
+/// read as KiCad reads it: from the folder of the sheet naming it, with either slash, and with no variables.
+fn drawn(root: &str) -> Result<Drawn, String> {
+    let key = |f: &Path| crate::plat::fs::canonicalize(f).unwrap_or_else(|_| f.to_path_buf());
+    let mut files = HashMap::<PathBuf, SheetFile>::new();
+    let mut todo = vec![(PathBuf::from(root), String::new())];
+    while let Some((file, from)) = todo.pop() {
+        // one file under two spellings (`a.kicad_sch`, `../sub/a.kicad_sch`) is read once
+        if files.contains_key(&key(&file)) { continue }
+        let bad = |why: String| {
+            let named = if from.is_empty() { String::new() } else { format!(" (named by {from})") };
+            Err(format!("the schematic is incomplete: sheet file {}{named} {why}. The netlist could lack that sheet's parts and nets, so it was not exported. Restore the file, or correct or delete the sheet that names it, then try again", file.display()))
+        };
+        let bytes = match std::fs::read(&file) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return bad("is missing".into()),
+            Err(e) => return bad(format!("cannot be read ({e})")),
+        };
+        if !whole_schematic(&bytes) { return bad("is damaged or is not a KiCad schematic".into()) }
+        let x = super::sexpr::parse(&bytes);
+        let dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
+        let mut f = SheetFile { uuid: x.attr("uuid").into(), ..Default::default() };
+        for s in x.all("sheet") {
+            let name = super::schematic::sheet_prop(s, "Sheetfile", "Sheet file");
+            if name.is_empty() { continue }
+            let child = dir.join(name.replace('\\', "/"));
+            f.subs.push((s.attr("uuid").into(), key(&child), s.attr("on_board") != "no"));
+            todo.push((child, file.display().to_string()));
+        }
+        // a rule area can keep the parts it touches off the board: which ones is KiCad's to say, so none of this sheet's are asked for
+        let area = x.all("rule_area").any(|a| a.attr("on_board") == "no");
+        for s in x.all("symbol") {
+            let uses = s.get("instances").all("project").flat_map(|p| p.all("path")).map(|p| (p.arg(0).to_string(), p.attr("reference").to_string())).collect();
+            f.parts.push((!area && s.attr("on_board") != "no", uses));
+        }
+        files.insert(key(&file), f);
+    }
+    // each use of each sheet; a sheet inside itself, or more uses than any design has, is left to KiCad
+    let (mut out, mut off) = (Drawn::default(), std::collections::BTreeSet::new());
+    let top = key(Path::new(root));
+    let mut uses = vec![(vec![top.clone()], format!("/{}", files[&top].uuid), true)];
+    while let Some((line, path, on)) = uses.pop() {
+        out.sheets += 1;
+        if out.sheets > 5000 { return Ok(Drawn::default()) }
+        let f = &files[&line[line.len() - 1]];
+        for (placed, refs) in &f.parts {
+            // `#PWR01`: a power symbol or flag, never in a netlist
+            let Some((_, r)) = refs.iter().find(|(p, r)| *p == path && !r.is_empty() && !r.starts_with('#')) else { continue };
+            if on && *placed { out.refs.insert(r.clone()); } else { off.insert(r.clone()); }
+        }
+        for (id, child, placed) in &f.subs {
+            if line.contains(child) { return Ok(Drawn::default()) }
+            let mut line = line.clone(); line.push(child.clone());
+            uses.push((line, format!("{path}/{id}"), on && *placed));
+        }
+    }
+    out.refs.retain(|r| !off.contains(r));
+    Ok(out)
+}
+/// Why an exported netlist is not its schematic's, None when it holds all of `want`.
+fn netlist_lacks(net: &[u8], want: &Drawn) -> Option<String> {
+    let x = super::sexpr::parse(net);
+    let sheets = x.get("design").all("sheet").count();
+    if sheets < want.sheets { return Some(format!("it has {sheets} of the schematic's {} sheets", want.sheets)) }
+    let has: std::collections::HashSet<&str> = x.get("components").all("comp").map(|c| c.attr("ref")).collect();
+    let lost: Vec<&str> = want.refs.iter().map(String::as_str).filter(|r| !has.contains(r)).collect();
+    if !lost.is_empty() {
+        let more = if lost.len() > 8 { format!(" and {} more", lost.len() - 8) } else { String::new() };
+        return Some(format!("it lacks parts the schematic has: {}{more}", lost[..lost.len().min(8)].join(", ")))
+    }
+    (!netlist_has_its_nets(&x)).then(|| "it has parts but no nets".into())
+}
+/// An exported netlist with parts that have pins has nets too: KiCad gives every unconnected pin one. Parts without pins (mounting
+/// holes, logos) may stand alone. A part whose library part is not listed counts as one with pins.
+fn netlist_has_its_nets(x: &super::sexpr::Sx) -> bool {
+    if x.all("nets").any(|n| n.all("net").next().is_some()) { return true }
+    let mut without_pins = std::collections::HashSet::new();
+    for p in x.all("libparts").flat_map(|l| l.all("libpart")) {
+        if p.all("pins").any(|p| p.all("pin").next().is_some()) { return false }
+        without_pins.insert((p.attr("lib"), p.attr("part")));
+    }
+    x.all("components").flat_map(|c| c.all("comp")).all(|c| { let l = c.get("libsource"); without_pins.contains(&(l.attr("lib"), l.attr("part"))) })
+}
 
 /// The background check's finished findings for this document, as kicad-cli's JSON would carry them (`"lib": false` when the run kept
 /// no library rules, as the background's do not), when the last run is of the exact files on disk right now: fresh (its revision
@@ -860,7 +1059,7 @@ pub async fn netlist_of(hub: &Arc<Hub>, path: &str) -> Option<Value> {
     let rt = ipc::runtime(hub).await; if rt.cli.is_empty() { return None }
     let dir = cache_dir(hub); let _ = std::fs::create_dir_all(&dir);
     let out = dir.join(format!("edit-{}-{}.xml", std::process::id(), ks::digest(&format!("{path}{:?}", std::time::Instant::now()))));
-    let argv: Vec<String> = [rt.cli.as_str(), "sch", "export", "netlist", "--format", "kicadxml", "-o", &out.to_string_lossy(), &root_sch(path)].iter().map(|s| s.to_string()).collect();
+    let argv: Vec<String> = [rt.cli.as_str(), "sch", "export", "netlist", "--format", "kicadxml", "-o", &cli_path(&out.to_string_lossy()), &cli_path(&root_sch(path))].iter().map(|s| s.to_string()).collect();
     let mut cmd = low_priority(&argv);
     cmd.kill_on_drop(true).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     let done = tokio::time::timeout(Duration::from_secs(90), async { cmd.spawn().ok()?.wait().await.ok() }).await;
@@ -872,12 +1071,14 @@ pub async fn netlist_of(hub: &Arc<Hub>, path: &str) -> Option<Value> {
 pub async fn export_netlist(hub: &Arc<Hub>, sch_path: &str) -> Result<String, String> {
     let rt = ipc::runtime(hub).await;
     if rt.cli.is_empty() { return Err("kicad-cli is not available to export a netlist from the schematic".into()) }
-    let src = root_sch(sch_path);
+    let src = cli_path(&root_sch(sch_path));
     if !Path::new(&src).is_file() { return Err(format!("schematic not found: {src}")) }
+    let root = src.clone();
+    let want = tokio::task::spawn_blocking(move || drawn(&root)).await.map_err(|e| e.to_string())??;
     let dir = cache_dir(hub);
     let _ = std::fs::create_dir_all(&dir);
     let out = dir.join(format!("import-{}-{}.net", std::process::id(), ks::digest(&format!("{src}{:?}", std::time::Instant::now()))));
-    let argv: Vec<String> = [rt.cli.as_str(), "sch", "export", "netlist", "--format", "kicadsexpr", "-o", &out.to_string_lossy(), &src].iter().map(|s| s.to_string()).collect();
+    let argv: Vec<String> = [rt.cli.as_str(), "sch", "export", "netlist", "--format", "kicadsexpr", "-o", &cli_path(&out.to_string_lossy()), &src].iter().map(|s| s.to_string()).collect();
     let mut cmd = low_priority(&argv);
     cmd.kill_on_drop(true).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     let output = tokio::time::timeout(Duration::from_secs(90), cmd.output()).await
@@ -887,6 +1088,12 @@ pub async fn export_netlist(hub: &Arc<Hub>, sch_path: &str) -> Result<String, St
         let _ = std::fs::remove_file(&out);
         let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(format!("kicad-cli sch export netlist failed: {}", if err.is_empty() { output.status.to_string() } else { err }));
+    }
+    let made = out.clone();
+    let lacks = tokio::task::spawn_blocking(move || std::fs::read(&made).map_or_else(|e| Some(format!("it cannot be read ({e})")), |b| netlist_lacks(&b, &want))).await.unwrap_or_else(|e| Some(e.to_string()));
+    if let Some(why) = lacks {
+        let _ = std::fs::remove_file(&out);
+        return Err(format!("the netlist kicad-cli exported from {src} is incomplete, so it was not used: {why}"));
     }
     Ok(out.to_string_lossy().into_owned())
 }
@@ -920,11 +1127,13 @@ fn lib_free_config(hub: &Hub, version: &str) -> PathBuf {
 pub(crate) fn low_priority(argv: &[String]) -> tokio::process::Command {
     #[cfg(unix)] let mut c = {
         // only where the hub's probe found scopes usable (memscope.rs), with only the properties this systemd takes
-        let scope = cfg!(target_os = "linux") && std::env::var_os("BACKPLANE_CHECKS_NO_SCOPE").is_none() && !NO_SCOPE.load(std::sync::atomic::Ordering::Relaxed) && crate::memscope::usable() && on_path("systemd-run")
+        let sr = crate::scopeprobe::program();
+        let scope = cfg!(target_os = "linux") && std::env::var_os("BACKPLANE_CHECKS_NO_SCOPE").is_none() && !NO_SCOPE.load(std::sync::atomic::Ordering::Relaxed) && crate::memscope::usable() && (Path::new(&sr).is_file() || on_path(&sr))
             && std::env::var_os("XDG_RUNTIME_DIR").map_or(false, |d| Path::new(&d).join("bus").exists());
-        let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, if scope { "systemd-run" } else { "nice" });
+        let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, if scope { sr.as_str() } else { "nice" });
         if scope {
-            c.args(["--user", "--scope", "-q", "--collect", "--slice=bpkicad.slice"]);
+            c.args(crate::scopeprobe::scope_base_args(crate::memscope::no_expand()));
+            c.arg("--slice=bpkicad.slice");
             for p in ["MemoryMax=50%", "ManagedOOMPreference=none"] { if crate::memscope::takes(p) { c.args(["-p", p]); } }
             c.args(["--", "nice"]);
         }
@@ -1078,18 +1287,20 @@ fn rss_peak_mb(pid: u32) -> u64 {
     if pid == 0 { return 0 }
     std::fs::read_to_string(format!("/proc/{pid}/status")).ok().and_then(|t| t.lines().find(|l| l.starts_with("VmHWM:"))?.split_whitespace().nth(1)?.parse::<u64>().ok()).map_or(0, |kb| kb / 1024)
 }
-/// Another heavy KiCad job on this machine, in words ("" none): a long job in an open KiCad (a DRC, a zone fill, a load), or a
-/// kicad-cli this hub did not start (an agent's export, a release's checks). Linux reads /proc; elsewhere only the open KiCad's jobs.
+/// A long job in an open KiCad (a DRC, a zone fill, a load), in words ("" none).
 fn heavy_job() -> String {
-    if let Some(t) = super::progress::running().into_iter().next() { return if t.is_empty() { "a job in KiCad".into() } else { format!("{t} in KiCad") } }
+    super::progress::running().into_iter().next().map_or(String::new(), |t| if t.is_empty() { "a job in KiCad".into() } else { format!("{t} in KiCad") })
+}
+/// A test says whether one runs (1 yes, 2 no), whatever else is on the computer; 0: looked for.
+#[cfg(test)] pub static PRETEND_OTHER_CLI: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// Whether a kicad-cli runs on this machine that is not one of these checks (an agent's export, a release's checks, anybody's). Linux
+/// reads /proc; elsewhere it is not known.
+fn other_cli() -> bool {
+    #[cfg(test)] match PRETEND_OTHER_CLI.load(std::sync::atomic::Ordering::SeqCst) { 0 => {} n => return n == 1 }
     let mine: Vec<u32> = OURS.get_or_init(Default::default).lock().unwrap().clone();
-    let Ok(rd) = std::fs::read_dir("/proc") else { return String::new() };
-    for e in rd.flatten() {
-        let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
-        if mine.contains(&pid) { continue }
-        if std::fs::read_to_string(format!("/proc/{pid}/comm")).map_or(false, |c| c.trim() == "kicad-cli") { return "another kicad-cli".into() }
-    }
-    String::new()
+    let Ok(rd) = std::fs::read_dir("/proc") else { return false };
+    rd.flatten().filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
+        .any(|pid| !mine.contains(&pid) && std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| c.trim() == "kicad-cli"))
 }
 /// systemd would not make a scope here once: every run after goes without one.
 static NO_SCOPE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1122,8 +1333,7 @@ async fn finish(hub: &Arc<Hub>, pro: &str, s: &str, rev: &str, o: Outcome, took:
 async fn formal_after_drc(hub: &Arc<Hub>, pro: &str) {
     let Some(pcb) = with(pro, |p| p.files.pcb.clone()).filter(|p| !p.is_empty()) else { return };
     let path = std::path::PathBuf::from(pcb);
-    if !super::formal::rules_path(&path).is_file() { return }
-    let fs = tokio::task::spawn_blocking(move || super::formal::check_file(&path)).await.unwrap_or_default();
+    let Some(fs) = tokio::task::spawn_blocking(move || super::formal::rules_path(&path).is_file().then(|| super::formal::check_file(&path))).await.unwrap_or_default() else { return };
     let _ = set_findings(hub, pro, super::formal::SOURCE, fs.iter().map(formal_finding).collect(), json!({"label": "Proved invariants"})).await;
 }
 /// A proved check's finding in the list's form: its invariant as the rule, its place as the anchor.
@@ -1140,7 +1350,10 @@ pub fn formal_finding(f: &super::checks::Finding) -> Finding {
 async fn named(hub: &Arc<Hub>, p: &Value) -> Result<String, String> {
     let raw = p["project"].as_str().or_else(|| p["path"].as_str()).unwrap_or("");
     if !crate::plat::fs::is_abs(raw) { return Err("project must be an absolute path (.kicad_pro, .kicad_pcb, .kicad_sch, or project folder)".into()) }
-    let files = super::xprobe::files_of(raw).ok_or_else(|| format!("no KiCad project (.kicad_pro) found for {raw}"))?;
+    // (looked for apart, files/reach.rs: a request asks this, on a hub worker)
+    let at = raw.to_string();
+    let files = crate::files::reach::apart(super::canonical::folder_of(raw), move || async move { super::xprobe::files_of(&at) }).await.map_err(|s| s.to_string())?
+        .ok_or_else(|| format!("no KiCad project (.kicad_pro) found for {raw}"))?;
     let root = Path::new(&files.pro).parent().map(|d| d.to_string_lossy().to_string()).unwrap_or_default();
     if !super::known_root(hub, &root, "").await { return Err(format!("{} is not in a project this hub knows", files.pro)) }
     let pro = files.pro.clone();
@@ -1172,7 +1385,7 @@ pub async fn request(hub: &Arc<Hub>, method: &str, p: &Value) -> Result<Value, S
     match method {
         "kicad.checks.watch" => Ok(with(&pro, |x| summary(&pro, x, now_ms())).unwrap_or(Value::Null)),
         "kicad.checks.run" => {
-            if let Some(x) = state().lock().unwrap().get_mut(&pro) { x.request_run(src, p["full"] == true) }
+            if let Some(x) = state().lock().unwrap().get_mut(&pro) { x.request_run(src, p["full"] == true, p["saved"] == true) }
             wake();
             Ok(json!({"project": pro, "queued": true}))
         }
@@ -1200,7 +1413,7 @@ pub async fn request(hub: &Arc<Hub>, method: &str, p: &Value) -> Result<Value, S
             let f = find(&pro, p["id"].as_str().unwrap_or("")).ok_or("no such finding (the checks ran again: list them anew)")?;
             mark("found");
             // an editor that selects by item and place (bp.13 embed-checks): the exact items (a track, a via, a zone), the box round them
-            let route = super::edchecks::ready(hub, &pro).await;
+            let route = super::edchecks::ready(&pro).await;
             mark("ready");
             if let Some(route) = route {
                 // the sheets' names only when the editor has not given the sheet's path already (a big schematic is slow to read)
@@ -1268,9 +1481,65 @@ impl RpcHandler for ChecksRpc {
     }
 }
 
+/// A test's stand-in for DRC run in the open KiCad on unsaved edits: one finding, `title`.
+#[cfg(test)]
+pub(crate) fn pretend_unsaved_drc(pro: &str, title: &str) {
+    let mut m = state().lock().unwrap(); let x = &mut m.get_mut(pro).expect("the project is live").drc;
+    x.findings = vec![Finding { id: "u".into(), source: "drc".into(), severity: "warning".into(), title: title.into(), ..Default::default() }];
+    x.in_editor = true; x.unsaved = true;
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn a_windows_path_reaches_kicad_cli_with_forward_slashes() {
+        for (p, want) in [(r"C:\p\main.kicad_sch", "C:/p/main.kicad_sch"), (r"C:\p/main.kicad_sch", "C:/p/main.kicad_sch"), (r"\\?\C:\p\main.kicad_sch", "C:/p/main.kicad_sch"), ("C:/p/main.kicad_sch", "C:/p/main.kicad_sch")] {
+            assert_eq!(cli_path_in(p, true), want);
+        }
+        assert_eq!(cli_path_in(r"/p/a\b.kicad_sch", false), r"/p/a\b.kicad_sch");
+    }
+    #[test] fn a_netlist_is_exported_only_from_a_whole_hierarchy() {
+        let d = crate::plat::tmp::dir("checkrun-sheets"); let at = |f: &str| d.join(f);
+        let sheet = |key: &str, f: &str| format!("(kicad_sch (title \"a ) b\") (sheet (property \"Sheetname\" \"S\") (property \"{key}\" \"{f}\")))");
+        std::fs::create_dir(at("sub")).unwrap();
+        // the root names sub/a (as Windows writes it), which names b beside itself with the old key; b names a again
+        std::fs::write(at("r.kicad_sch"), sheet("Sheetfile", r"sub\\a.kicad_sch")).unwrap();
+        std::fs::write(at("sub/a.kicad_sch"), sheet("Sheet file", "b.kicad_sch")).unwrap();
+        std::fs::write(at("sub/b.kicad_sch"), sheet("Sheetfile", "../sub/a.kicad_sch")).unwrap();
+        let root = at("r.kicad_sch").to_string_lossy().into_owned();
+        assert_eq!(drawn(&root), Ok(Drawn::default()), "a sheet inside itself is left to KiCad");
+        let says = |file: &str, by: &str, why: &str| { let e = drawn(&root).unwrap_err(); assert!(e.contains(file) && e.contains(by) && e.contains(why), "{e}") };
+        // two levels down: damaged in each way KiCad drops without a word, then missing
+        for text in ["", "hello", "(kicad_sch (sheet"] { std::fs::write(at("sub/b.kicad_sch"), text).unwrap(); says("b.kicad_sch", "a.kicad_sch", "damaged") }
+        std::fs::remove_file(at("sub/b.kicad_sch")).unwrap(); says("b.kicad_sch", "a.kicad_sch", "is missing");
+        std::fs::remove_file(at("sub/a.kicad_sch")).unwrap(); says("a.kicad_sch", "r.kicad_sch", "is missing");
+    }
+    #[test] fn a_netlist_without_its_schematics_sheets_or_parts_is_not_used() {
+        let d = crate::plat::tmp::dir("checkrun-drawn"); let at = |f: &str| d.join(f);
+        let part = |r: &str, more: &str, paths: &[&str]| format!("(symbol {more} (instances (project \"p\" {})))", paths.iter().enumerate().map(|(i, p)| format!("(path \"{p}\" (reference \"{r}{}\") (unit 1))", i + 1)).collect::<String>());
+        let sheet = |id: &str, more: &str| format!("(sheet {more} (uuid \"{id}\") (property \"Sheetfile\" \"c.kicad_sch\"))");
+        // the child is used three times, once kept off the board; the root has a fiducial, a power symbol, a part kept off the board
+        // and one of another project's
+        std::fs::write(at("r.kicad_sch"), format!("(kicad_sch (uuid \"r\") {} {} {} {} {} {} {})", part("FID", "", &["/r"]), part("#PWR", "", &["/r"]), part("X", "(on_board no)", &["/r"]), part("Z", "", &["/other"]), sheet("a", ""), sheet("b", ""), sheet("c", "(on_board no)"))).unwrap();
+        std::fs::write(at("c.kicad_sch"), format!("(kicad_sch (uuid \"q\") {})", part("R", "", &["/r/a", "/r/b", "/r/c"]))).unwrap();
+        let want = drawn(&at("r.kicad_sch").to_string_lossy()).unwrap();
+        assert_eq!(want, Drawn { sheets: 4, refs: ["FID1", "R1", "R2"].map(String::from).into() });
+        let net = |sheets: usize, refs: &[&str]| format!("(export (design {}) (components {}) (libparts) (nets (net (code \"1\"))))", "(sheet (name \"/\"))".repeat(sheets), refs.iter().map(|r| format!("(comp (ref \"{r}\"))")).collect::<String>());
+        assert_eq!(netlist_lacks(net(4, &["FID1", "R1", "R2"]).as_bytes(), &want), None);
+        // what a backslash path gave on Windows: the root's fiducials and holes, no pins, no nets, one sheet
+        assert_eq!(netlist_lacks(b"(export (design (sheet (name \"/\"))) (components (comp (ref \"FID1\") (libsource (lib \"M\") (part \"F\")))) (libparts (libpart (lib \"M\") (part \"F\") (pins))) (nets))", &want).unwrap(), "it has 1 of the schematic's 4 sheets");
+        assert_eq!(netlist_lacks(net(4, &["FID1", "R1"]).as_bytes(), &want).unwrap(), "it lacks parts the schematic has: R2");
+        // a rule area that keeps parts off the board: only the sheets are compared
+        std::fs::write(at("c.kicad_sch"), format!("(kicad_sch (uuid \"q\") (rule_area (on_board no)) {})", part("R", "", &["/r/a", "/r/b", "/r/c"]))).unwrap();
+        assert_eq!(drawn(&at("r.kicad_sch").to_string_lossy()).unwrap(), Drawn { sheets: 4, refs: ["FID1"].map(String::from).into() });
+    }
+    #[test] fn a_netlist_with_pins_but_no_nets_is_not_used() {
+        let net = |comps: &str, parts: &str, nets: &str| format!("(export (version \"E\") (components {comps}) (libparts {parts}) (nets {nets}))");
+        let comp = "(comp (ref \"R1\") (libsource (lib \"D\") (part \"R\")))";
+        let (pins, none) = ("(libpart (lib \"D\") (part \"R\") (pins (pin (num \"1\"))))", "(libpart (lib \"D\") (part \"R\"))");
+        for (c, p, n, ok) in [(comp, pins, "(net (code \"1\") (name \"A\"))", true), (comp, pins, "", false), (comp, "", "", false), (comp, none, "", true), ("", "", "", true)] {
+            assert_eq!(netlist_lacks(net(c, p, n).as_bytes(), &Drawn::default()).is_none(), ok, "{c} {p} {n}");
+        }
+    }
     #[test] fn human_edits_only_age_editor_results_until_run_is_requested() {
         let pro = "/checkrun-test/edits/a.kicad_pro";
         let mut p = Proj::default();
@@ -1299,16 +1568,19 @@ mod tests {
             sched.person_at = person;
             assert_eq!(fd::next_ignoring_machine(person + 60_000, sched, true), Do::Nothing);
         }
-        p.request_run("drc", true);
+        p.request_run("drc", true, false);
         assert_eq!(fd::next_ignoring_machine(person, &p.drc.sched, true), Do::RunEditor);
         assert!(p.drc.full_next);
         assert_eq!(fd::next_ignoring_machine(person, &p.erc.sched, true), Do::Nothing);
-        p.request_run("", false);
+        p.request_run("", false, false);
         for s in SOURCES {
             let sched = &p.src(s).sched;
             assert_eq!(fd::next_ignoring_machine(person, sched, true), Do::RunEditor);
             assert_eq!(fd::next_ignoring_machine(person, sched, false), Do::Run);
         }
+        assert!(!p.drc.saved_next && !p.erc.saved_next);
+        p.request_run("", false, true); p.request_run("", false, false);
+        assert!(p.drc.saved_next && p.erc.saved_next, "a press of Run beside it does not take the review's run back into KiCad");
     }
     #[test] fn an_unguarded_clean_drc_is_not_shown_clean() {
         use crate::review::stockdrc as sd;
@@ -1369,4 +1641,59 @@ mod tests {
         assert!(fs_open.iter().any(|f| f.rule == "gerber_iso_open" && f.severity == "error" && f.title.contains("GND") && f.detail.contains("nm")), "{fs_open:?}");
     }
 
+    /// Six edits in a row: each starts from the check the one before ended with, until any file that check read is another one.
+    #[cfg(unix)] #[tokio::test(flavor = "multi_thread")] async fn an_edits_check_is_the_next_edits_before_until_a_file_it_read_changes() {
+        let d = crate::plat::tmp::dir("checkrun-kept"); let (p, home) = (d.join("p"), d.join("hub"));
+        for f in ["sheets", "own.pretty"] { std::fs::create_dir_all(p.join(f)).unwrap() } std::fs::create_dir_all(&home).unwrap();
+        let table = |n: &str| format!("({n} (version 7) (lib (name \"own\")(type \"KiCad\")(uri \"${{KIPRJMOD}}/own.{}\")(options \"\")(descr \"\")))", if n == "fp_lib_table" { "pretty" } else { "kicad_sym" });
+        for (f, t) in [("a.kicad_pro", "{}".to_string()), ("a.kicad_pcb", "(kicad_pcb)".into()), ("a.kicad_sch", "(kicad_sch (sheet (property \"Sheetfile\" \"sheets/io.kicad_sch\")))".into()), ("sheets/io.kicad_sch", "(kicad_sch)".into()),
+            ("fp-lib-table", table("fp_lib_table")), ("sym-lib-table", table("sym_lib_table")), ("own.pretty/R.kicad_mod", "(footprint)".into()), ("own.kicad_sym", "(kicad_symbol_lib)".into())] { std::fs::write(p.join(f), t).unwrap() }
+        let (cli, log) = (d.join("kicad/bin/kicad-cli"), d.join("runs.log")); std::fs::create_dir_all(d.join("kicad/bin")).unwrap();
+        // A synthetic version so rev_of never reads the host user's live ~/.config/kicad/10.99 tables against this stub runtime.
+        std::fs::write(d.join("kicad/manifest.json"), "{\"version\":\"99.99.0-test\"}").unwrap();
+        let script = |mark: &str| format!("#!/bin/sh\n# {mark}\n[ \"$1\" = --version ] && {{ echo 10.0.9; exit 0; }}\nn=$(($(wc -l < '{log}') + 1)); echo \"$2\" >> '{log}'\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && echo \"{{\\\"n\\\": $n}}\" > \"$2\"; shift; done\n", log = log.display());
+        std::fs::write(&log, "").unwrap(); crate::plat::tmp::exe(&cli, script("a"));
+        let cfg = crate::hub::Cfg { home, version: "0.0.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        hub.commit(&json!({"$":"SettingSet","key":"kicad.path","value":cli.to_string_lossy(),"at":1})).await.unwrap();
+        let runs = || std::fs::read_to_string(&log).unwrap().lines().count();
+        for doc in ["a.kicad_pcb", "a.kicad_sch"] {
+            let doc = p.join(doc); let doc = doc.to_string_lossy(); let start = runs();
+            for n in 0..6 {
+                let before = report_of_cached(&hub, &doc).await.unwrap();
+                assert_eq!(before["n"], start + 1 + n, "the report before edit {n} is the one after the edit before it");
+                std::fs::write(&*doc, format!("{} ", std::fs::read_to_string(&*doc).unwrap())).unwrap(); // the edit, saved
+                report_after(&hub, &doc).await.unwrap();
+            }
+            assert_eq!(runs() - start, 7, "one check an edit, and one before the first");
+        }
+        let doc = p.join("a.kicad_pcb"); let doc = doc.to_string_lossy();
+        for (f, t) in [("a.kicad_pcb", "(kicad_pcb (x))"), ("a.kicad_sch", "(kicad_sch (x))"), ("sheets/io.kicad_sch", "(kicad_sch (x))"), ("new.kicad_sch", "(kicad_sch)"), ("a.kicad_pro", "{\"x\":1}"), ("a.kicad_dru", "(version 1)"), ("page.kicad_wks", "(kicad_wks)"),
+            ("a.kicad_prl", "{}"), ("a.kicad_plan", "{}"), ("a.kicad_pcb.backplane.json", "{}"), ("a.kicad_sch.backplane.json", "{}"), ("sheets/io.kicad_sch.backplane.json", "{}"), ("design-block-lib-table", "(design_block_lib_table)"),
+            ("own.pretty/R.kicad_mod", "(footprint (x))"), ("own.pretty/new.kicad_mod", "(footprint)"), ("own.kicad_sym", "(kicad_symbol_lib (x))"), ("fp-lib-table", "(fp_lib_table (version 7))"), ("sym-lib-table", "(sym_lib_table (version 7))"), ("../kicad/bin/kicad-cli", &script("b"))] {
+            report_after(&hub, &doc).await.unwrap(); let n = runs();
+            report_of_cached(&hub, &doc).await.unwrap(); assert_eq!(runs(), n, "nothing changed");
+            std::fs::write(p.join(f), t).unwrap();
+            report_of_cached(&hub, &doc).await.unwrap(); assert_eq!(runs(), n + 1, "{f} changed");
+        }
+        // KiCad's own settings files, each made and then changed
+        let (cfg, at) = (d.join("cfg"), |cfg: &Path| check_rev(&doc, &cli.to_string_lossy(), "", "10.0.9", Some(cfg)).unwrap()); std::fs::create_dir_all(cfg.join("10.0")).unwrap();
+        for f in ["kicad_common.json", "pcbnew.json", "eeschema.json", "kicad_advanced", "fp-lib-table", "sym-lib-table"] { for t in ["", "(x)"] { let old = at(&cfg); std::fs::write(cfg.join("10.0").join(f), t).unwrap(); assert_ne!(at(&cfg), old, "{f}"); } }
+        // what this cannot follow is never kept: a library in a place only KiCad knows, a sheet outside the project's folders, a drawing
+        // sheet elsewhere, and what reads more than the design's own files
+        for (f, t) in [("fp-lib-table", "(fp_lib_table (lib (name \"x\")(type \"KiCad\")(uri \"${SOMEWHERE}/x.pretty\")))"), ("a.kicad_sch", "(kicad_sch (property \"Sheetfile\" \"../out.kicad_sch\"))"),
+            ("a.kicad_pro", "{\"pcbnew\":{\"page_layout_descr_file\":\"../page.kicad_wks\"}}"), ("a.kicad_pro", "{\"text_variables\":{\"D\":\"${CURRENT_DATE}\"}}"), ("page.kicad_wks", "(kicad_wks (tbtext \"${CURRENT_TIME_LOCALE}\"))"),
+            ("sheets/io.kicad_sch", "(kicad_sch (property \"Sim.Library\" \"m.lib\"))"), ("a.kicad_sch", "(kicad_sch (property \"Spice_Lib_File\" \"m.lib\"))"), ("a.kicad_pcb", "(kicad_pcb (font (face \"Arial\")))"),
+            ("a.kicad_pcb", "(kicad_pcb (gr_text \"${VCSHASH}\"))"), ("a.kicad_pcb", "(kicad_pcb (gr_text \"@{vcsidentifier()}\"))")] {
+            std::fs::write(d.join("out.kicad_sch"), "(kicad_sch)").unwrap(); let old = std::fs::read(p.join(f)).unwrap();
+            std::fs::write(p.join(f), t).unwrap(); report_after(&hub, &doc).await.unwrap(); let n = runs();
+            report_of_cached(&hub, &doc).await.unwrap(); assert_eq!(runs(), n + 1, "{f} is not followed"); std::fs::write(p.join(f), old).unwrap();
+        }
+        std::fs::remove_file(d.join("kicad/manifest.json")).unwrap(); // a KiCad of unknown version: its settings folder is not known
+        report_after(&hub, &doc).await.unwrap(); let n = runs(); report_of_cached(&hub, &doc).await.unwrap(); assert_eq!(runs(), n + 1);
+        // no schematic is fine, an old-format one in its place is not followed
+        std::fs::remove_file(p.join("a.kicad_sch")).unwrap(); at(&cfg); std::fs::write(p.join("a.sch"), "").unwrap();
+        assert!(check_rev(&doc, &cli.to_string_lossy(), "", "10.0.9", Some(&cfg)).is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

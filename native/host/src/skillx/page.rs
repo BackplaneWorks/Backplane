@@ -209,7 +209,7 @@ fn custom_card_rows(v: &mut Vec<Value>, x: &Value, info: &Value, ui: &Ui) {
     }
 
     let mut provs = vec![btn("all", "skill-scope", &format!("{id}|prov|"), sk.providers.is_empty())];
-    for p in ["claude", "codex", "antigravity", "grok", "opencode", "muse", "pi", "omp"] {
+    for p in ["claude", "codex", "antigravity", "grok", "opencode", "muse", "pi", "omp", "deepseek"] {
         provs.push(btn(p, "skill-scope", &format!("{id}|prov|{p}"), sk.providers.iter().any(|x| x == p)));
     }
     v.push(row("Agents", "Which providers get it.", provs));

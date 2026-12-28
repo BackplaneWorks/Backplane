@@ -17,12 +17,7 @@ pub struct Comment { pub id: String, pub anchor: Anchor, pub text: String, pub b
 #[derive(Clone, Debug, PartialEq)]
 pub enum Op { Add(Comment), Resolve(String, String), Reopen(String, String), Edit(String, String), Drop(String), Send(Vec<String>) }
 pub const CODE: &str = "code";
-#[derive(Clone, Debug, PartialEq)]
-pub struct Pin { pub id: String, pub x: f32, pub y: f32, pub layer: String, pub item: String, pub resolved: bool, pub count: usize }
 pub const TONE: &str = "review";
-
-/// Review.new_id
-pub fn new_id(th: &str, n: u64) -> String { format!("rv:{th}:{n}") }
 
 // Encoding
 fn anchor_json(a: &Anchor) -> J {
@@ -41,7 +36,6 @@ pub fn op_add_held(id: &str, a: &Anchor, text: &str, by: &str, parent: &str) -> 
 pub fn op_send(ids: &[String], by: &str) -> String { J::obj(&[("ids", J::Arr(ids.iter().map(J::str).collect())), ("by", J::str(by))]).show() }
 /// Review.op.resolve, Review.op.reopen
 pub fn op_resolve(id: &str, by: &str) -> String { J::obj(&[("id", J::str(id)), ("by", J::str(by))]).show() }
-pub fn op_reopen(id: &str, by: &str) -> String { op_resolve(id, by) }
 pub fn op_edit(id: &str, text: &str) -> String { J::obj(&[("id", J::str(id)), ("text", J::str(text))]).show() }
 pub fn op_drop(id: &str) -> String { J::obj(&[("id", J::str(id))]).show() }
 
@@ -90,7 +84,6 @@ fn step(cs: &mut Vec<Comment>, o: &Op) {
 pub fn fold(ops: &[Op]) -> Vec<Comment> { let mut cs = vec![]; for o in ops { step(&mut cs, o) } cs }
 
 // Queries
-pub fn roots(cs: &[Comment]) -> Vec<&Comment> { cs.iter().filter(|c| c.root()).collect() }
 pub fn open(cs: &[Comment]) -> Vec<&Comment> { cs.iter().filter(|c| c.root() && !c.resolved).collect() }
 /// The held roots (a review being written, not sent): the agent has not been given these
 pub fn held(cs: &[Comment]) -> Vec<&Comment> { cs.iter().filter(|c| c.root() && c.held && !c.resolved).collect() }
@@ -104,14 +97,6 @@ pub fn code_place(a: &Anchor) -> String {
 pub fn resolved(cs: &[Comment]) -> Vec<&Comment> { cs.iter().filter(|c| c.root() && c.resolved).collect() }
 pub fn count_open(cs: &[Comment]) -> usize { open(cs).len() }
 pub fn replies<'a>(cs: &'a [Comment], id: &str) -> Vec<&'a Comment> { cs.iter().filter(|c| c.parent == id).collect() }
-/// Rv.pin
-pub fn pin(all: &[Comment], c: &Comment) -> Pin { Pin { id: c.id.clone(), x: c.anchor.x, y: c.anchor.y, layer: c.anchor.layer.clone(), item: c.anchor.item.clone(), resolved: c.resolved, count: replies(all, &c.id).len() } }
-/// Review.pins: the roots on `rel`, for one layer ("" for all; a pin with no layer shows on every layer)
-pub fn pins(cs: &[Comment], rel: &str, layer: &str) -> Vec<Pin> {
-    cs.iter().filter(|c| c.root() && c.anchor.file == rel && (layer.is_empty() || c.anchor.layer.is_empty() || c.anchor.layer == layer)).map(|c| pin(cs, c)).collect()
-}
-/// Review.moved: the item under the pin is among the keys Hist.mark marked
-pub fn moved(c: &Comment, changed: &[&str]) -> bool { !c.anchor.item.is_empty() && changed.contains(&c.anchor.item.as_str()) }
 
 // Text
 /// Rv.mm
@@ -167,27 +152,6 @@ pub fn packet(cs: &[Comment], ids: &[String]) -> String {
     }
     o
 }
-/// Rv.md.part: grouped by file in order of first appearance
-fn md_part(all: &[Comment], rs: &[&Comment]) -> String {
-    let mut seen: Vec<&str> = vec![];
-    for c in rs { if !seen.contains(&c.anchor.file.as_str()) { seen.push(&c.anchor.file) } }
-    let mut o = String::new();
-    for f in seen { for c in rs.iter().filter(|c| c.root() && c.anchor.file == f) { o.push_str(&format!("- **{}** {} — {}{}\n{}", if is_code(c) { code_place(&c.anchor) } else { c.anchor.file.clone() }, place(c), c.text, by_note(c), rep_lines(&replies(all, &c.id), "  - "))) } }
-    o
-}
-/// Review.md: the open comments, then "Resolved" and the rest
-pub fn md(cs: &[Comment]) -> String {
-    let (os, rs) = (open(cs), resolved(cs));
-    let tail = if rs.is_empty() { String::new() } else { format!("\nResolved\n\n{}", md_part(cs, &rs)) };
-    md_part(cs, &os) + &tail
-}
-/// Review.issue: a comment's issue title (first line, cut at 72 characters) and body
-pub fn issue(all: &[Comment], c: &Comment) -> (String, String) {
-    let line = c.text.split('\n').next().unwrap_or("");
-    let title = if bj::len(line) > 72 { format!("{}...", bj::take(line, 72)) } else { line.to_string() };
-    let commit = if c.anchor.commit.is_empty() { String::new() } else { format!(" @ {}", c.anchor.commit) };
-    (title, format!("{}\n\n{} {}{}\n{}", c.text, c.anchor.file, place(c), commit, rep_lines(&replies(all, &c.id), "- ")))
-}
 
 // Requests
 /// Review.op.summary: what a request records
@@ -197,7 +161,7 @@ pub fn op_summary(op: &str, aid: &str, p: &J, by: &str) -> String {
         "add" if p.get_bool("held", false) && p.get_str("parent", "").is_empty() && p.get_str("kind", "") == CODE => op_add_held(aid, &code_capped(anchor_read(p)), text, by, ""),
         "add" => op_add(aid, &code_capped(anchor_read(p)), text, by, p.get_str("parent", "")),
         "send" => op_send(&p.get_obj("ids").elems().iter().filter_map(|j| match j { J::Str(s) => Some(s.clone()), _ => None }).collect::<Vec<_>>(), by),
-        "resolve" => op_resolve(id, by), "reopen" => op_reopen(id, by), "edit" => op_edit(id, text), _ => op_drop(id),
+        "resolve" => op_resolve(id, by), "reopen" => op_resolve(id, by), "edit" => op_edit(id, text), _ => op_drop(id),
     }
 }
 /// What a code comment keeps of the diff it was written on: at most SNIP_LINES lines of SNIP_COLS characters (the log holds it for ever)
@@ -282,11 +246,6 @@ mod tests {
         let show: Vec<String> = cs.iter().map(|c| format!("{}:{}:{}", c.id, c.text, if c.resolved { "r" } else { "o" })).collect();
         assert_eq!(show, ["c1:Trace too thin for 2A:o", "c2:Add a pull-up:r", "c1r:Widened to 0.4:o"]);
         assert_eq!(prompt(&cs), "<review_comments>\nOpen comments on the design (id, file, place, text). Answer or fix them, then reply or resolve with review_comment.\n- c1 hw/main.kicad_pcb (10.5, 20.25 mm, F.Cu): Trace too thin for 2A _(person)_\n    reply: Widened to 0.4 _(claude)_\n</review_comments>");
-        assert_eq!(md(&cs), "- **hw/main.kicad_pcb** (10.5, 20.25 mm, F.Cu) — Trace too thin for 2A _(person)_\n  - Widened to 0.4 _(claude)_\n\nResolved\n\n- **hw/power.kicad_sch** (50, 25.5 mm) — Add a pull-up _(claude)_\n");
-    }
-    #[test] fn a_pin_on_no_layer_shows_on_every_layer() {
-        let mut a = mk("a", ""); a.anchor.layer = String::new(); let b = mk("b", "");
-        let cs = fold(&[Op::Add(a), Op::Add(b)]); assert_eq!(pins(&cs, "f", "B.Cu").iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["a"]); assert_eq!(pins(&cs, "f", "F.Cu").len(), 2); assert_eq!(pins(&cs, "g", "").len(), 0);
     }
     fn code(id: &str, file: &str, side: &str, l0: u64, l1: u64, text: &str, held: bool) -> Op {
         let p = bj::parse(&format!(r#"{{"kind":"code","file":"{file}","side":"{side}","l0":{l0},"l1":{l1},"hunk":"@@ -1,3 +1,4 @@ fn main()","snip":" a\n-b\n+c","text":"{text}","held":{held}}}"#)).unwrap();

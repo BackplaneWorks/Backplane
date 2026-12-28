@@ -33,7 +33,8 @@ sed -e "s#@SHOTS@#$SH/$N#g" -e "s#@UP@#$R/up/dropped.txt#g" $ME/test/files/files
 export LC_ALL=C
 # FILES_XINPUT=1: the client only opens the Files tab; real X input (files-xinput.sh) does the rest
 XIN=; [ -n "${FILES_XINPUT:-}" ] && XIN="sleep 8; DISPLAY=$DISP R=$R SH=$SH N=$N sh $ME/test/files/files-xinput.sh; kill \$(cat $R/client.pid)"
-systemd-run --user --scope -q -- nice -n 19 sh -c '
+SD_NOEXP=; [ "$(systemd-run --version 2>/dev/null | awk 'NR==1{print $2}' | tr -dc '0-9')" -ge 254 ] 2>/dev/null && SD_NOEXP=--expand-environment=no
+systemd-run --user --scope $SD_NOEXP -q -- nice -n 19 sh -c '
 set -eu
 cleanup() { for f in client i3 xvfb hub; do [ -f '$R'/$f.pid ] && kill $(cat '$R'/$f.pid) 2>/dev/null || true; done; sleep 1; }
 trap cleanup EXIT INT TERM

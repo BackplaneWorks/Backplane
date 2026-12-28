@@ -78,9 +78,6 @@ pub async fn modified(route: &super::embed::GuiRoute, document: &Value) -> Optio
 }
 /// Whether KiCad says a save wrote nothing (bp.12.3 / batch 7: AS_OK, its status message "not modified: ..."); older runtimes always write.
 pub fn wrote_nothing(reply: &Value) -> bool { reply["message"]["_status"].as_str().is_some_and(|s| s.starts_with("not modified")) }
-/// A board's or schematic's save refused by the Symbol Editor (an upstream KiCad bug: its SaveDocument handler answers before checking the
-/// document is its own, so with a new, unsaved symbol open it refuses every save: fork fix 93d03b6527, bp.12.4 / batch 7): said in words the
-/// person can act on, else the error as it is.
 /// A board's or schematic's save refused because KiCad's Symbol Editor is open (upstream KiCad keeps its API handlers in pointer order and
 /// the Symbol Editor's SaveDocument refuses before checking the document is its own: an open Symbol Editor with no library symbol loaded,
 /// even an empty one, refuses everyone's saves; fork fix 93d03b6527, bp.12.4). Keyed on the document, not the runtime: a fixed runtime never

@@ -52,6 +52,22 @@ TYPE_NCOMP = {
 }
 
 
+def _cross(a, b):
+    """np.cross for rows of three, without its axis handling. Parts have many tiny faces."""
+    out = np.empty(a.shape, np.result_type(a, b))
+    a0, a1, a2 = a[:, 0], a[:, 1], a[:, 2]
+    b0, b1, b2 = b[:, 0], b[:, 1], b[:, 2]
+    out[:, 0] = a1 * b2 - a2 * b1
+    out[:, 1] = a2 * b0 - a0 * b2
+    out[:, 2] = a0 * b1 - a1 * b0
+    return out
+
+
+def _lengths(a):
+    """np.linalg.norm(a, axis=1) for rows of floats."""
+    return np.sqrt(np.add.reduce(a * a, axis=1))
+
+
 def read_glb(path: Path) -> tuple[dict[str, Any], bytes]:
     data = path.read_bytes()
     magic, version, _ = struct.unpack_from("<4sII", data, 0)
@@ -214,14 +230,18 @@ def split_board_glb(
             y_min = min(y_min, float(pos[:, 1].min()))
             y_max = max(y_max, float(pos[:, 1].max()))
 
-            # Classify primitive by average Y normal (glTF is Y-up: +Y = top face, -Y = bottom face)
-            avg_ny = float(nrm[:, 1].mean())
-            if avg_ny > 0.7:
-                buckets["board_top"].append((pos, nrm, idx))
-            elif avg_ny < -0.7:
-                buckets["board_bot"].append((pos, nrm, idx))
-            else:
-                buckets["board_edge"].append((pos, nrm, idx))
+            # glTF is Y-up: +Y = top face, -Y = bottom face. KiCad writes a primitive
+            # per face, Blood the whole board as one, so sort the triangles.
+            tris = idx.reshape(-1, 3)
+            ny = nrm[tris, 1].mean(axis=1)
+            sides = np.where(ny > 0.7, 0, np.where(ny < -0.7, 1, 2))
+            for side, bucket in enumerate(buckets.values()):
+                part = tris[sides == side]
+                if len(part) == len(tris):
+                    bucket.append((pos, nrm, idx))
+                elif len(part):
+                    used, local = np.unique(part, return_inverse=True)
+                    bucket.append((pos[used], nrm[used], local.reshape(-1).astype(np.uint32)))
 
     if not any(buckets.values()):
         write_glb(
@@ -398,6 +418,25 @@ def _node_transform(node: dict[str, Any]) -> np.ndarray:
     return transform
 
 
+def _unit(n):
+    lengths = _lengths(n)[:, None]
+    return np.where(lengths > 1.0e-14, n / np.maximum(lengths, 1.0e-14), [0, 1, 0])
+
+
+def _project_faces(faces, axes, finish):
+    """_project for many (p, local, n, idx) of one part and finish at once.
+
+    Each face keeps its own vertices, so the result is the faces' own results
+    one after the other. Not for "can", which fits its repeats to each face.
+    """
+    p, local, n, _ = (faces[0] if len(faces) == 1 else map(np.concatenate, zip(*faces)))
+    offsets = np.cumsum([0] + [len(f[0]) for f in faces[:-1]])
+    idx = np.concatenate([f[3].astype(np.int64) + o for f, o in zip(faces, offsets)])
+    n = _unit(n)
+    src, uv, t, ix = _project(local, axes, n, idx, finish)
+    return p[src], n[src], uv, t, ix
+
+
 def _project(local, axes, n, idx, finish):
     """Box unwrap in part space, splitting shared vertices only at chart seams.
 
@@ -405,7 +444,7 @@ def _project(local, axes, n, idx, finish):
     Use the geometric face normal for chart choice even on smoothed bevels.
     """
     a, b, c = idx.reshape(-1, 3).T
-    face = np.cross(local[b] - local[a], local[c] - local[a])
+    face = _cross(local[b] - local[a], local[c] - local[a])
     plane = np.argmax(abs(face), axis=1)
     # Chart U is the brush direction. On the end face, continue round the corner.
     table = [[2, 1], [0, 2], [0, 1]]
@@ -436,11 +475,11 @@ def _project(local, axes, n, idx, finish):
         )
     normal = n[src]
     # Tangent follows constant V. Handedness also handles mirrored instances.
-    t = np.cross(v, normal)
-    bad = np.linalg.norm(t, axis=1) < 1.0e-7
-    t[bad] = np.cross(u[bad], normal[bad])
+    t = _cross(v, normal)
+    bad = _lengths(t) < 1.0e-7
+    t[bad] = _cross(u[bad], normal[bad])
     sign = np.where(np.sum(t * u, axis=1) < 0, -1.0, 1.0)[:, None]
-    t *= sign / np.linalg.norm(t, axis=1, keepdims=True)
+    t *= sign / _lengths(t)[:, None]
     return src, uv, np.hstack((t, sign)), indices.ravel().astype(np.uint32)
 
 
@@ -647,10 +686,10 @@ def _roll_quad_edges(parts, normals, faces, axes, origin):
     edge = np.roll(q, -1, axis=1) - q
     length = np.linalg.norm(edge, axis=2)
     direction = edge / np.maximum(length[..., None], 1e-12)
-    normal = np.cross(direction[:, 0], direction[:, 1])
+    normal = _cross(direction[:, 0], direction[:, 1])
     valid = (
         (length.min(1) > 1e-5)
-        & (np.linalg.norm(normal, axis=1) > 0.99999)
+        & (_lengths(normal) > 0.99999)
         & (abs(edge[:, 0] + edge[:, 2]).max(1) < 1e-8)
     )
     # Pair reversed, coincident edges at sub-micron precision, never across materials.
@@ -807,8 +846,8 @@ def _resolve_coplanar_zfighting(parts, keys):
             continue
         tris = idx.reshape(-1, 3)
         tp = p[tris]
-        cross = np.cross(tp[:, 1] - tp[:, 0], tp[:, 2] - tp[:, 0])
-        dbl_area = np.linalg.norm(cross, axis=1)
+        cross = _cross(tp[:, 1] - tp[:, 0], tp[:, 2] - tp[:, 0])
+        dbl_area = _lengths(cross)
         valid = dbl_area > 1e-12
         if not np.any(valid):
             continue
@@ -821,8 +860,7 @@ def _resolve_coplanar_zfighting(parts, keys):
         q_n = np.rint(fn * 50.0).astype(np.int64)
         q_d = np.rint(d_v * 1.0e5).astype(np.int64)
         buckets: dict[tuple[int, int, int, int], list[int]] = {}
-        for t_i in range(len(tp)):
-            bk = (int(q_n[t_i, 0]), int(q_n[t_i, 1]), int(q_n[t_i, 2]), int(q_d[t_i]))
+        for t_i, bk in enumerate(zip(*q_n.T.tolist(), q_d.tolist())):
             buckets.setdefault(bk, []).append(t_i)
 
         key = keys[i]
@@ -855,10 +893,8 @@ def _resolve_coplanar_zfighting(parts, keys):
         ia, ka, ta, na, da, mna, mxa, area_a = patches[a]
         lo = bisect.bisect_left(offsets, da - 3.01e-6)
         hi = bisect.bisect_right(offsets, da + 3.01e-6)
-        for b in sorted(i for i in ordered[lo:hi] if i > a):
+        for b in sorted(i for i in ordered[lo:hi] if i > a and patches[i][1] != ka and patches[i][0] != ia):
             ib, kb, tb, nb, db, mnb, mxb, area_b = patches[b]
-            if ia == ib or ka == kb:
-                continue
             if float(na @ nb) < 0.995:
                 continue
             if abs(da - db) > 3.0e-6:
@@ -971,7 +1007,7 @@ def upgrade_components_glb(
                     n = _read_accessor(gltf, blob, attrs["NORMAL"]) @ normal_matrix
                 else:
                     a, b, c = idx.reshape(-1, 3).T
-                    face = np.cross(p[b] - p[a], p[c] - p[a])
+                    face = _cross(p[b] - p[a], p[c] - p[a])
                     n = np.zeros_like(p)
                     for vertices in (a, b, c):
                         np.add.at(n, vertices, face)
@@ -1035,12 +1071,11 @@ def upgrade_components_glb(
             resolved_info.append((mat, pbr, alpha, base_map, uv_set, source, inferred, key))
 
         parts = _resolve_coplanar_zfighting(parts, [info[7] for info in resolved_info])
+        plain = {}
 
         for i, (prim, p, idx, local) in enumerate(parts):
             attrs = prim["attributes"]
             n = normals[i]
-            lengths = np.linalg.norm(n, axis=1, keepdims=True)
-            n = np.where(lengths > 1.0e-14, n / np.maximum(lengths, 1.0e-14), [0, 1, 0])
             mat, pbr, alpha, base_map, uv_set, source, inferred, key = resolved_info[i]
             if marking:
                 if procedural and source == "laser":
@@ -1077,8 +1112,8 @@ def upgrade_components_glb(
             if family == "can" and key == "aluminium" and len(idx) >= 3:
                 tris = idx.reshape(-1, 3)
                 a, b, c = tris.T
-                face_n = np.cross(local[b] - local[a], local[c] - local[a])
-                face_len = np.linalg.norm(face_n, axis=1)
+                face_n = _cross(local[b] - local[a], local[c] - local[a])
+                face_len = _lengths(face_n)
                 face_ny = np.where(
                     face_len > 1.0e-14,
                     face_n[:, 1] / np.maximum(face_len, 1.0e-14),
@@ -1096,13 +1131,7 @@ def upgrade_components_glb(
                     sub_splits = [("aluminium_top", idx)]
             for split_key, split_idx in sub_splits:
                 f = finishes.LIBRARY[split_key]
-                src, uv, t, ix = _project(local, axes, n, split_idx, f)
-                authored = None
-                if base_map and uv_set in attrs:
-                    authored = prim["material"]
-                    uv = _read_accessor(gltf, blob, attrs[uv_set])[src]
-                    if np.issubdtype(uv.dtype, np.integer):
-                        uv = uv / np.iinfo(uv.dtype).max
+                authored = prim["material"] if base_map and uv_set in attrs else None
                 batch = (
                     split_key,
                     rgb if f.tint else None,
@@ -1112,7 +1141,19 @@ def upgrade_components_glb(
                     tint if split_key in ("mlcc_tan", "mlcc_grey") else 0,
                     authored,
                 )
-                groups.setdefault(batch, []).append((p[src], n[src], uv, t, ix))
+                chunks = groups.setdefault(batch, [])
+                if authored is None and f.direction != "can":
+                    plain.setdefault(batch, []).append((p, local, n, split_idx))
+                    continue
+                unit = _unit(n)
+                src, uv, t, ix = _project(local, axes, unit, split_idx, f)
+                if authored is not None:
+                    uv = _read_accessor(gltf, blob, attrs[uv_set])[src]
+                    if np.issubdtype(uv.dtype, np.integer):
+                        uv = uv / np.iinfo(uv.dtype).max
+                chunks.append((p[src], unit[src], uv, t, ix))
+        for batch, faces in plain.items():
+            groups[batch].append(_project_faces(faces, axes, finishes.LIBRARY[batch[0]]))
 
         if marking and surfaces:
             decals.add(part, marking, surfaces, keys, has_pin=has_pin)

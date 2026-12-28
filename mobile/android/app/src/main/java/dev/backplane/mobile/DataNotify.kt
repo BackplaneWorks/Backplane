@@ -85,6 +85,12 @@ data class PushTestOutcome(
 
 /** Pure model/helpers for Settings → Notifications (Android). */
 object PushNotifyLogic {
+    /** The hub's rows this page has no control of its own for: sounds, quiet hours (on or off, the two times) and urgent asks. */
+    fun others(rows: List<JSONObject>): List<JSONObject> = rows.filter { r ->
+        val b = r.optJSONArray("buttons")
+        b != null && (0 until b.length()).mapNotNull { b.optJSONObject(it) }.any { other(it.optString("action"), it.optString("value")) }
+    }
+    fun other(action: String, value: String) = action == "notify-quiet" || action == "setting" && value.substringBefore('=') in setOf("notify.sound", "notify.quiet.urgent")
     val categories: List<PushCategoryDef> = listOf(
         PushCategoryDef("notify.needs", { Msg.push_ui_cat_needs_title }, true),
         PushCategoryDef("notify.mailroom", { Msg.push_ui_cat_mailroom_title }, true),
@@ -305,10 +311,11 @@ object DataNotify {
         }
     }
 
-    suspend fun act(action: String, value: String, fields: Map<String, String> = emptyMap()) {
+    /** False when the hub refused it. */
+    suspend fun act(action: String, value: String, fields: Map<String, String> = emptyMap()): Boolean {
         if (action == "notify-sound-test") {
             DataClient.playTestSound()
-            return
+            return true
         }
         val refused = try {
             DataClient.call("notify.page.act", JSONObject().put("action", action).put("value", value).put("fields", JSONObject(fields as Map<*, *>)))
@@ -319,6 +326,7 @@ object DataNotify {
         } catch (e: Exception) { e.message ?: "" }
         load()
         if (refused.isNotEmpty()) error = refused
+        return refused.isEmpty()
     }
 
     suspend fun sendTest(force: Boolean = true) {
@@ -337,6 +345,9 @@ object DataNotify {
     }
 }
 
+/** The two times of the quiet hours: once the hub has them its own are shown, so a later Save never sends old ones. */
+private const val QUIET_BOXES = "qfrom qto"
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun NotifySettings(highlighted: Boolean = false) {
@@ -344,7 +355,7 @@ internal fun NotifySettings(highlighted: Boolean = false) {
     LaunchedEffect(DataClient.conn) { if (DataClient.conn == DataClient.Conn.ONLINE) DataNotify.load() }
     val snap = DataNotify.status
     if (snap == null) {
-        PageRows("", "notify", DataNotify.rows, DataNotify.error, highlighted = highlighted) { action, value, sent -> DataNotify.act(action, value, sent); null }
+        PageRows("", "notify", DataNotify.rows, DataNotify.error, highlighted = highlighted) { action, value, sent -> if (DataNotify.act(action, value, sent) && action == "notify-quiet") QUIET_BOXES else null }
         return
     }
 
@@ -419,6 +430,11 @@ internal fun NotifySettings(highlighted: Boolean = false) {
                 .padding(8.dp),
         ) {
             DMono(holding, dcs.onSurfaceVariant, size = 11, lines = 4)
+        }
+
+        // the hub's rows this page has no control of its own for: sounds, quiet hours and urgent asks
+        PageRows("", "notify", PushNotifyLogic.others(DataNotify.rows), DataNotify.error, highlighted = highlighted) { action, value, sent ->
+            if (DataNotify.act(action, value, sent) && action == "notify-quiet") QUIET_BOXES else null
         }
 
         DLine()

@@ -104,3 +104,35 @@ pub fn file(tag: &str, name: &str) -> TempFile {
     let path = d.join(name);
     TempFile { _dir: d, path }
 }
+
+/// Write the program `p` for a test to run: executable, and open for writing in no process when this returns. A child another test forked meanwhile
+/// holds the file open until its exec, and running the program then fails ("Text file busy"). Linux gives a read lease only on a file nobody writes;
+/// elsewhere another process writes it, so no child of this one can hold it. Every test that runs a program it wrote uses this.
+pub fn exe(p: impl AsRef<Path>, body: impl AsRef<[u8]>) {
+    let p = p.as_ref();
+    #[cfg(all(unix, not(target_os = "linux")))]
+    exe_by_child(p, body.as_ref());
+    #[cfg(windows)]
+    fs::write(p, body).unwrap();
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::{fd::AsRawFd, unix::fs::PermissionsExt};
+        fs::write(p, body).unwrap();
+        fs::set_permissions(p, fs::Permissions::from_mode(0o755)).unwrap();
+        let f = fs::File::open(p).unwrap();
+        for _ in 0..12_000 {
+            let set = |how: i32| unsafe { libc::fcntl(f.as_raw_fd(), libc::F_SETLEASE, how) };
+            if set(libc::F_RDLCK as i32) == 0 { set(libc::F_UNLCK as i32); return }
+            if std::io::Error::last_os_error().raw_os_error() != Some(libc::EAGAIN) { return }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+}
+/// The program `p` written by a process of its own: this one never has it open for writing.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn exe_by_child(p: &Path, body: &[u8]) {
+    use std::{io::Write, process::{Command, Stdio}};
+    let mut c = Command::new("/bin/sh").args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"]).arg(p).stdin(Stdio::piped()).spawn().unwrap(); // i18n-ok: a shell command, in tests only
+    c.stdin.take().unwrap().write_all(body).unwrap();
+    assert!(c.wait().unwrap().success(), "{} was not written", p.display()); // i18n-ok: in tests only
+}

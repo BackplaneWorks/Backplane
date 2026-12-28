@@ -65,7 +65,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalUriHandler
@@ -117,6 +116,14 @@ data class DSecAction(val label: String, val action: String, val value: String, 
     }
 }
 
+/** A folder of a project (the hub's `folders` of a project row): a thread filed in one is in the folder's `threads`, not in the project's. */
+data class DSecFolder(val id: String, val title: String, val count: Int, val open: Boolean, val threads: List<DSecRow>) {
+    companion object {
+        fun list(a: JSONArray?): List<DSecFolder> = (0 until (a?.length() ?: 0)).mapNotNull { a!!.optJSONObject(it) }
+            .map { o -> DSecFolder(o.optString("id"), o.optString("title"), o.optInt("count"), o.optBoolean("open"), DSecRow.list(o.optJSONArray("threads"))) }
+    }
+}
+
 /** A row of a section: a thread, a project (its `key` set) with its visible threads under it, or an agenda item (reminder/task). */
 data class DSecRow(val id: String, val title: String, val word: String, val say: String, val want: String, val ago: String, val mark: DMark?, val project: String,
     val off: Boolean, val nav: String, val pinned: Boolean, val key: String, val running: Int, val threads: List<DSecRow>, val css: String, val dots: List<Pair<Boolean, Boolean>>, val kind: String = "", val hide: String = "", val icon: String = "", val menu: List<DMenuItem> = emptyList(),
@@ -144,7 +151,13 @@ data class DSecRow(val id: String, val title: String, val word: String, val say:
     val age: String = "", val waitTag: String = "", val waitWhen: String = "", val waitOver: Boolean = false,
     val settleReady: Boolean = false, val settleAction: String = "",
     /** the hub's status glyph (present/sections.rs `glyph`: asks, works, finished, failed, waits), what a finished row did (`tip`), Focus row `projectKey`, and whether it is a project-free chat */
-    val glyph: String = "", val tip: String = "", val projectKey: String = "", val chat: Boolean = false) {
+    val glyph: String = "", val tip: String = "", val projectKey: String = "", val chat: Boolean = false,
+    /** the project's folders, between its threads and Done */
+    val folders: List<DSecFolder> = emptyList(),
+    /** a settled thread in a folder: it stays there, dimmed */
+    val faded: Boolean = false) {
+    /** none under a folded project (the hub sends none then) */
+    val shownFolders: List<DSecFolder> get() = if (folded) emptyList() else folders
     companion object {
         fun of(o: JSONObject): DSecRow = DSecRow(o.optString("id"), o.optString("title"), o.optString("word"), o.optString("say"), o.optString("want"), o.optString("ago"),
             parseMark(o.optJSONObject("mark")), o.optString("project"), o.optBoolean("off"), o.optString("nav"), o.optBoolean("pinned"), o.optString("key"), o.optInt("running"),
@@ -157,7 +170,8 @@ data class DSecRow(val id: String, val title: String, val word: String, val say:
             o.optInt("members"), o.optInt("working"), o.optString("when"), o.optString("status"),
             o.optBoolean("unread"), o.optString("page"), DSecAction.list(o.optJSONArray("actions")),
             o.optString("age"), o.optString("waitTag"), o.optString("waitWhen"), o.optBoolean("waitOver"),
-            o.optBoolean("settleReady"), o.optString("settleAction"), o.optString("glyph"), o.optString("tip"), o.optString("projectKey"), o.optBoolean("chat"))
+            o.optBoolean("settleReady"), o.optString("settleAction"), o.optString("glyph"), o.optString("tip"), o.optString("projectKey"), o.optBoolean("chat"),
+            DSecFolder.list(o.optJSONArray("folders")), o.optBoolean("faded"))
         fun list(a: JSONArray?): List<DSecRow> = (0 until (a?.length() ?: 0)).map { of(a!!.getJSONObject(it)) }
     }
     /** a chevron on the row: something is under it, or it is folded (an older hub sends no fold) */
@@ -404,9 +418,22 @@ data class DMenuItem(val id: String, val label: String, val action: String, val 
         /** A chat's Move to project… (`id` "move") or thread's Move to machine… (`id` "move_machine"): its `sub` sends `sidebar.act`. */
         const val MOVE_PROJECT = "row-move-project"
         const val MOVE_MACHINE = "row-move-machine"
-        fun isMove(m: DMenuItem) = (m.id == "move" || m.id == "move_machine") && m.sub.isNotEmpty()
-        /** A thread row's menu: the hub's items that have words; Move to project… / Move to machine… only while there is a target. */
-        fun thread(menu: List<DMenuItem>): List<DMenuItem> = menu.filter { it.label.isNotEmpty() && ((it.id != "move" && it.id != "move_machine") || it.sub.isNotEmpty()) }
+        /** Move to folder… (`id` "file"): its `sub` is the project's folders (each a `thread-file`), then New folder… ([NEW_FOLDER]), which asks its name here. */
+        private val lists = setOf("move", "move_machine", "file")
+        fun isMove(m: DMenuItem) = m.id in lists && m.sub.isNotEmpty()
+        /** A thread row's menu: the hub's items that have words; Move to project… / machine… / folder… only while there is a target. */
+        fun thread(menu: List<DMenuItem>): List<DMenuItem> = menu.filter { it.label.isNotEmpty() && (it.id !in lists || it.sub.isNotEmpty()) }
+        const val THREAD_FILE = "thread-file"
+        const val FOLDER_NEW = "folder-new"
+        const val NEW_FOLDER = "new-folder"
+        /** Remove from folder: a `sidebar.act` like the folders of the list, not a `thread.act`. */
+        fun isUnfile(m: DMenuItem) = m.id == "unfile" && m.action == THREAD_FILE && m.value.isNotEmpty()
+        /** What `sidebar.act` `folder-new` takes: New folder…'s value is "<project>" or "<project>\u001f<thread>", and the name goes between. Null without a name. */
+        fun folderNamed(value: String, name: String): String? {
+            val n = name.replace("\u001f", "").trim(); val project = value.substringBefore('\u001f'); val thread = value.substringAfter('\u001f', "")
+            if (n.isEmpty() || project.isEmpty()) return null
+            return listOf(project, n, thread).filter { it.isNotEmpty() }.joinToString("\u001f")
+        }
         /** What a phone's long press lists: the hub's menu without Open folder (the folder is on the hub's machine) and New swarm when swarms are off. */
         fun phone(menu: List<DMenuItem>, swarms: Boolean): List<DMenuItem> = menu.filter { it.id != "open" && (swarms || it.id != "swarm") && it.label.isNotEmpty() }
     }
@@ -777,8 +804,8 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                         DropdownMenuItem(text = { Text(Msg.tools_snooze, fontFamily = BpUi) }, onClick = { menu = false; snoozeSheet = true }, modifier = Modifier.testTag("home.section.snooze.${r.id}"))
                     }
                     if (r.hide.isNotEmpty()) DropdownMenuItem(text = { Text(Msg.common_hide, fontFamily = BpUi) }, onClick = { menu = false; DataClient.sidebarAct("thread-hide", r.hide) }, modifier = Modifier.testTag("home.section.hide.${r.id}"))
-                    // a chat in no project: Move to project… opens the hub's list of projects (`sub`); every other item is a thread.act
-                    acts.forEach { m -> DropdownMenuItem(text = { Text(streamed(Tr.t(m.label)), fontFamily = BpUi) }, onClick = { menu = false; if (DMenuItem.isMove(m)) moveSheet = m else DataClient.sectionThreadAct(r.id, m.id) }, modifier = Modifier.testTag("home.section.${m.id}.${r.id}")) }
+                    // Move to project… / machine… / folder… opens the hub's list (`sub`); Remove from folder is a `sidebar.act`, every other item a thread.act
+                    acts.forEach { m -> DropdownMenuItem(text = { Text(streamed(Tr.t(m.label)), fontFamily = BpUi) }, onClick = { menu = false; if (DMenuItem.isMove(m)) moveSheet = m else if (DMenuItem.isUnfile(m)) DataClient.rowAct(m.action, m.value) else DataClient.sectionThreadAct(r.id, m.id) }, modifier = Modifier.testTag("home.section.${m.id}.${r.id}")) }
                 }
             }
             if (need != null) SwarmNeedLine(r, need, indent, { open(r.nav) }, openThread)
@@ -846,8 +873,11 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
     }
 
     moveSheet?.let { m ->
-        ActionSheet(Tr.t(m.label), m.sub, { it.label }, close = { moveSheet = null }) { g ->
-            DataClient.sidebarAct(g.action.ifEmpty { DMenuItem.MOVE_PROJECT }, g.value)
+        ActionSheet(Tr.t(m.label), m.sub, { it.label }, display = { if (it.id == DMenuItem.NEW_FOLDER) Tr.t(it.label) else it.label }, close = { moveSheet = null }) { g ->
+            when {
+                g.id == DMenuItem.NEW_FOLDER -> DataClient.folderAsk = g.value
+                else -> DataClient.rowAct(g.action.ifEmpty { DMenuItem.MOVE_PROJECT }, g.value)
+            }
         }
     }
 
@@ -1158,6 +1188,23 @@ fun LazyListScope.benchItems(bench: List<DSection>, open: (String) -> Unit, page
             item("sp:${s.id}:${p.key}") { SectionProject(p, s.id == "quiet" || s.id == "archived" || (p.off && p.key.isNotEmpty()), { page(p) }, { menu(p) }) }
             if (Swarms.on() && !p.folded) items(SwarmUi.live(Swarms.all, p.id).filter { it.id !in asking }, key = { "ss:${s.id}:${it.id}" }) { x -> SwarmRow(x) { openSwarm(x.id) } }
             items(p.threads, key = { "st:${s.id}:${it.id}" }) { t -> SectionThread(t, indent = 28, open = open) }
+            for (f in p.shownFolders) {
+                // open or shut for every device, as a project's own fold
+                item("sf-tog:${s.id}:${f.id}") {
+                    Row(
+                        Modifier.fillMaxWidth().clickable { DataClient.rowAct("folder-fold", f.id) }.heightIn(min = 40.dp).padding(start = 28.dp, end = 12.dp).testTag("home.section.folder.${f.id}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(if (f.open) Icons.Default.ExpandMore else Icons.Default.ChevronRight, null, tint = dfaint, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Icon(Icons.Outlined.GlyphFolder, null, tint = dcs.onSurfaceVariant, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(6.dp))
+                        DText(f.title, dcs.onSurfaceVariant, 13, Modifier.weight(1f, fill = false), lines = 1)
+                        if (f.count > 0) { Spacer(Modifier.width(6.dp)); DMono("${f.count}", dfaint, 11) }
+                    }
+                }
+                items(f.threads, key = { "sf:${s.id}:${f.id}:${it.id}" }) { t -> SectionThread(t, indent = 40, faded = t.faded, open = open) }
+            }
             if (!p.folded && (p.doneCount > 0 || p.doneOpen) && p.doneToggle.isNotEmpty()) {
                 item("sd-tog:${s.id}:${p.key}") {
                     Row(
@@ -1175,13 +1222,6 @@ fun LazyListScope.benchItems(bench: List<DSection>, open: (String) -> Unit, page
             }
         }
     }
-}
-
-/** Legacy single-list sections helper kept for empty-projects fallback. */
-fun LazyListScope.sectionItems(open: (String) -> Unit, page: (DSecRow) -> Unit, menu: (DSecRow) -> Unit, rename: (DSection) -> Unit, openSwarm: (String) -> Unit = {}) {
-    val part = partitionSections(DataClient.sections)
-    inboxItems(part.inbox, open, openSwarm)
-    benchItems(part.bench, open, page, menu, rename, openSwarm)
 }
 
 private const val PIN = "project-pin"
@@ -1217,6 +1257,7 @@ fun SectionProjectMenu(p: DSecRow, newSwarm: (String) -> Unit = {}, close: () ->
             "resume" -> DataClient.sidebarAct(it.action.ifEmpty { PROJECT_WAIT }, it.value)
             "archive", "quiet" -> DataClient.sidebarAct(ARCHIVE, it.value) // Make quiet / Back to Active (an older hub: Archive)
             "rename", "badge", "move", "remove", "wait", WAIT_MORE -> step = it.id
+            DMenuItem.NEW_FOLDER -> DataClient.folderAsk = it.value
             else -> {}
         }
     } }) { shown = false }
@@ -1238,6 +1279,15 @@ fun SectionProjectMenu(p: DSecRow, newSwarm: (String) -> Unit = {}, close: () ->
                 if (g.id == NEW_GROUP) step = NEW_GROUP else DataClient.sidebarAct(MOVE, g.value)
             }
             else LaunchedEffect(Unit) { done() } }
+    }
+}
+/** New folder…: its name, then the hub makes it, with the thread in it when the press was a thread's. Asked once for the whole app: the row that
+ *  was pressed may move or leave the list meanwhile. */
+@Composable
+internal fun NewFolderAsk() {
+    val value = DataClient.folderAsk
+    if (value.isNotEmpty()) TextPrompt(Msg.gpui_sections_folder_new, "", Msg.common_create, { DataClient.folderAsk = "" }) { name ->
+        DMenuItem.folderNamed(value, name)?.let { DataClient.rowAct(DMenuItem.FOLDER_NEW, it) }
     }
 }
 /** A folded note of a project's page (README, Goal & notes): the head as a section's, the text in the app's Markdown when opened; `load` runs then. */

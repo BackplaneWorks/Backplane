@@ -157,9 +157,8 @@ pub fn paths(v: Option<&Value>) -> Vec<String> {
 pub struct Msg { pub from: String, pub to: String, pub cc: String, pub bcc: String, pub subject: String, pub html: bool, pub body: String, pub irt: String, pub refs: String, pub thread: String, pub inreply: String, pub paths: Vec<String> }
 /// The original a reply answers
 #[derive(Debug, Clone, Default)]
-#[allow(dead_code)] // id: kept as 0.14's Gorig has it
-pub struct Orig { pub id: String, pub thread: String, pub msgid: String, pub refs: String, pub subject: String, pub from: String, pub replyto: String }
-pub fn orig(m: &Value) -> Orig { let p = &m["payload"]; Orig { id: m["id"].as_str().unwrap_or("").into(), thread: m["threadId"].as_str().unwrap_or("").into(), msgid: hdr(p, "message-id").trim().into(), refs: hdr(p, "references").trim().into(), subject: hdr(p, "subject"), from: hdr(p, "from"), replyto: hdr(p, "reply-to") } }
+pub struct Orig { pub thread: String, pub msgid: String, pub refs: String, pub subject: String, pub from: String, pub replyto: String }
+pub fn orig(m: &Value) -> Orig { let p = &m["payload"]; Orig { thread: m["threadId"].as_str().unwrap_or("").into(), msgid: hdr(p, "message-id").trim().into(), refs: hdr(p, "references").trim().into(), subject: hdr(p, "subject"), from: hdr(p, "from"), replyto: hdr(p, "reply-to") } }
 pub fn orig_thread(j: &Value) -> Orig { orig(j["messages"].as_array().and_then(|a| a.last()).unwrap_or(j)) }
 /// Gmail.reply_subject: the one given, else "Re: " the original's (not twice)
 pub fn reply_subject(given: &str, orig: &str) -> String { if !given.trim().is_empty() { given.into() } else { let o = orig.trim(); if o.to_lowercase().starts_with("re:") { o.into() } else { format!("Re: {o}") } } }

@@ -94,7 +94,6 @@ while :; do
   [ "$el" -ge "$next" ] && { stall "stall-$((next / 1000))s"; next=$((next + 15000)); }
   sleep 0.25
 done
-R=$(last_kicad_report "$OUT/client.log" ready)
 # from the client's own Edit (its "edit" mark, just before the click) to its "ready" mark (the board painted)
 MS=$(python3 - "$OUT/client.log" <<'PY'
 import json, sys

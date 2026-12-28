@@ -384,7 +384,7 @@ export const SETTINGS_PAGES: readonly SettingsPageMeta[] = [
   },
   {
     id: "labs", group: "system", title: "Labs", icon: "flask-conical",
-    keywords: ["beta", "kicad code mode", "experimental", "scripts", "labs", "features", "hub"],
+    keywords: ["beta", "kicad blood", "kicad code mode", "experimental", "scripts", "labs", "features", "hub"],
   },
   {
     id: "about",
@@ -724,4 +724,51 @@ export function machinesView(home: MachinesHome | null, hub: string, tr: Machine
       : null,
     footnote: tr("web.machines.footnote", "This browser has read-only access to machine setup. Manage its access in Settings → Devices on the desktop or phone."),
   };
+}
+
+export interface BloodOffer {
+  active?: boolean;
+  running?: boolean;
+  label: string;
+  note: string;
+  buttons: { action: string; label: string; value: string }[];
+  confirmation?: { note: string; buttons: { action: string; value: string }[] };
+}
+
+/** Only the confirmation row names a version. Never infer one from the title or a previous offer. */
+export function bloodAction(view: BloodOffer) {
+  const [button] = view.buttons;
+  if (button?.action === "setting") {
+    if (button.value === "kicad.engine=auto" || button.value === "kicad.engine=legacy") {
+      return { label: button.label, engine: button.value.split("=")[1] };
+    }
+  }
+  if (button?.action !== "kicad-blood-ask") return;
+  const version = view.confirmation?.buttons.find(b => b.action === "kicad-blood-install")?.value;
+  if (version?.trim() && view.confirmation?.note.trim()) {
+    return { label: button.label, version, note: view.confirmation.note };
+  }
+}
+
+export interface BloodTransition {
+  previous: BloodOffer;
+  active: boolean;
+  since: number;
+}
+
+/** Runtime discovery can temporarily omit the row or return the previous engine.
+ * A running download has its own progress. Bound only the wait for discovery. */
+export function bloodRefresh(next: BloodOffer | null | undefined, pending: BloodTransition | undefined, now: number) {
+  if (next?.running) {
+    return { view: next, pending: { previous: next, active: true, since: now }, delay: 1500 };
+  }
+  if (pending && now - pending.since < 60_000) {
+    const retry = next?.buttons[0]?.action === "kicad-blood-ask" && next.note !== pending.previous.note;
+    // "Switching to ...": no button and not active, the regular KiCad is still being found.
+    const switching = !!next && !next.active && !next.buttons.length;
+    if (!retry && (!next || switching || !!next.active !== pending.active)) {
+      return { view: switching ? next : pending.previous, pending, delay: now - pending.since < 5000 ? 400 : 1500 };
+    }
+  }
+  return { view: next, pending: undefined, delay: 0 };
 }

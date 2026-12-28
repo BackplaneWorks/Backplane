@@ -20,7 +20,7 @@ def find_kicad_cli() -> str:
             raise FileNotFoundError(f"BACKPLANE_KICAD_CLI is not executable: {override}")
         return path
     standard = cli_tools.kicad_cli_path()
-    if shutil.which(standard):
+    if standard and shutil.which(standard):
         return standard
     root = Path.home() / ".local/share/backplane"
     current = root / "CURRENT"
@@ -34,7 +34,7 @@ def find_kicad_cli() -> str:
             path = base / folder / "kicad-cli"
             if path.is_file() and os.access(path, os.X_OK):
                 return str(path)
-    return standard
+    raise FileNotFoundError("kicad-cli not found (install KiCad or set BACKPLANE_KICAD_CLI)")
 
 
 def extract_layers_metadata(ast: list[Any]) -> list[str]:

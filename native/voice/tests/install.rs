@@ -29,12 +29,6 @@ fn tgz(files: &[(&str, &[u8])]) -> Vec<u8> {
     e.finish().unwrap()
 }
 
-fn tbz(files: &[(&str, &[u8])]) -> Vec<u8> {
-    let mut e = bzip2::write::BzEncoder::new(vec![], bzip2::Compression::fast());
-    e.write_all(&tar_of(files)).unwrap();
-    e.finish().unwrap()
-}
-
 fn sha256(b: &[u8]) -> String {
     Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect()
 }
@@ -44,31 +38,21 @@ fn sha512(b: &[u8]) -> String {
 }
 
 const DIR: &str = "model-dir";
-const MODEL_FILES: [(&str, &[u8]); 4] = [("encoder.int8.onnx", b"e"), ("decoder.int8.onnx", b"d"), ("joiner.int8.onnx", b"j"), ("tokens.txt", b"t")];
+const MODEL_FILES: [(&str, &[u8]); 4] = [("encoder.int8.onnx", b"encoder"), ("decoder.int8.onnx", b"d"), ("joiner.int8.onnx", b"j"), ("tokens.txt", b"t")];
 
 struct Rig {
     files: Files,
     pins: Pins,
 }
 
-/// A runtime, a model with test_wavs, a VAD; the model comes by a redirect
-/// as GitHub's do.
+/// A runtime, a model file by file (`/hf-bad/`: its last file is another one), a VAD; the model comes by a redirect
+/// as Hugging Face's do.
 fn rig() -> Rig {
     let (c, o) = (format!("package/{}", c_library()), format!("package/{}", onnx_library()));
     let rt = tgz(&[(c.as_str(), b"lib".as_slice()), (o.as_str(), b"onnx"), ("package/sherpa-onnx.node", b"addon")]);
-    let model = tbz(&[
-        ("model-dir/encoder.int8.onnx", b"e".as_slice()),
-        ("model-dir/decoder.int8.onnx", b"d"),
-        ("model-dir/joiner.int8.onnx", b"j"),
-        ("model-dir/tokens.txt", b"t"),
-        ("model-dir/test_wavs/0.wav", b"w"),
-    ]);
-    // the same files packed again another way (upstream's repack), one tampered with, and the files one by one (the second source)
-    let repack = tbz(&[("model-dir/README.md", b"new notes".as_slice()), ("model-dir/tokens.txt", b"t"), ("model-dir/joiner.int8.onnx", b"j"), ("model-dir/decoder.int8.onnx", b"d"), ("model-dir/encoder.int8.onnx", b"e")]);
-    let tampered = tbz(&[("model-dir/encoder.int8.onnx", b"E".as_slice()), ("model-dir/decoder.int8.onnx", b"d"), ("model-dir/joiner.int8.onnx", b"j"), ("model-dir/tokens.txt", b"t")]);
     let vad = b"silero".to_vec();
-    let mut files = HashMap::from([("/rt.tgz".to_string(), rt.clone()), ("/m.tar.bz2".to_string(), model.clone()), ("/vad.onnx".to_string(), vad.clone()), ("/repack.tar.bz2".to_string(), repack), ("/tampered.tar.bz2".to_string(), tampered)]);
-    for (n, b) in MODEL_FILES { files.insert(format!("/hf/{n}"), b.to_vec()); files.insert(format!("/hf-bad/{n}"), if n == "tokens.txt" { b"T".to_vec() } else { b.to_vec() }); }
+    let mut files = HashMap::from([("/rt.tgz".to_string(), rt.clone()), ("/vad.onnx".to_string(), vad.clone())]);
+    for (n, b) in MODEL_FILES { files.insert(format!("/hf/{n}"), b.to_vec()); files.insert(format!("/hf-bad/{n}"), if n == "tokens.txt" { b"T".to_vec() } else { b.to_vec() }); files.insert(format!("/hf-long/{n}"), if n == "tokens.txt" { b"tt".to_vec() } else { b.to_vec() }); }
     let f = Files::start(files);
     let pins = Pins {
         runtimes: vec![(plat(), Pin { url: format!("{}/rt.tgz", f.base), size: None, sha256: None, sha512: Some(sha512(&rt)) })],
@@ -76,9 +60,8 @@ fn rig() -> Rig {
             id: "m".into(),
             label: "The Model".into(),
             dir: DIR.into(),
-            size: model.len() as u64,
-            pin: Pin { url: format!("{}/redirect/m.tar.bz2", f.base), size: Some(model.len() as u64), sha256: Some(sha256(&model)), sha512: None },
-            mirror: None,
+            size: MODEL_FILES.iter().map(|f| f.1.len() as u64).sum(),
+            from: format!("{}/redirect/hf/", f.base),
             files: MODEL_FILES.iter().map(|(n, b)| (n.to_string(), b.len() as u64, sha256(b))).collect(),
         }],
         vad: Pin { url: format!("{}/vad.onnx", f.base), size: Some(vad.len() as u64), sha256: Some(sha256(&vad)), sha512: None },
@@ -108,7 +91,6 @@ fn installs_every_piece_then_writes_ready() {
     assert!(runtime_dir(t.path()).join(onnx_library()).exists());
     assert_eq!(std::fs::read(vad_path(t.path())).unwrap(), b"silero");
     assert!(t.path().join(DIR).join("encoder.int8.onnx").exists());
-    assert!(!t.path().join(DIR).join("test_wavs").exists());
     assert_eq!(std::fs::read_to_string(t.path().join("ready-m")).unwrap(), "ok");
     assert!(no_stage(t.path()));
     let whats: Vec<(&str, &str)> = seen.iter().map(|s| (s.0.as_str(), s.3.as_str())).collect();
@@ -116,75 +98,59 @@ fn installs_every_piece_then_writes_ready() {
     assert!(whats.contains(&("speech runtime", "download")));
     assert!(whats.contains(&("speech runtime", "unpack")));
     assert!(whats.contains(&("The Model", "download")));
-    assert_eq!(*whats.last().unwrap(), ("The Model", "unpack"));
+    // the model's progress is one download of all its files
+    let of: Vec<_> = seen.iter().filter(|s| s.0 == "The Model").collect();
+    assert!(of.iter().all(|s| s.3 == "download" && s.2 == 10) && of.windows(2).all(|w| w[0].1 <= w[1].1) && of.last().unwrap().1 == 10, "{of:?}");
     // a download's last word is all of it
     let last = seen.iter().filter(|s| s.0 == "voice activity model").next_back().unwrap();
     assert_eq!((last.1, last.2), (6, 6));
 }
 
-#[test]
-fn a_wrong_checksum_leaves_nothing_in_place() {
-    let mut r = rig();
-    r.pins.models[0].pin.sha256 = Some("0".repeat(64));
-    let t = tempfile::tempdir().unwrap();
-    assert_eq!(run(t.path(), &r.pins).0.unwrap_err(), "The Model: checksum mismatch");
-    assert!(!t.path().join(DIR).exists());
-    assert!(!t.path().join("ready-m").exists());
-    assert!(no_stage(t.path()));
+fn nothing_is_left(dir: &Path) {
+    assert!(!dir.join(DIR).exists());
+    assert!(!dir.join("ready-m").exists());
+    assert!(no_stage(dir));
+}
 
+#[test]
+fn a_wrong_checksum_says_which_file_and_leaves_nothing_in_place() {
+    // the last of the four is another file of the same size, then one of another size, then one that is not there
+    for (from, last, why) in [("hf-bad", "tokens.txt", "The Model: checksum mismatch (tokens.txt)"), ("hf-long", "tokens.txt", "The Model: 2 bytes, expected 1 (tokens.txt)"), ("hf", "gone.txt", "The Model: HTTP 404 (gone.txt)")] {
+        let mut r = rig();
+        r.pins.models[0].from = format!("{}/redirect/{from}/", r.files.base);
+        r.pins.models[0].files[3].0 = last.into();
+        let t = tempfile::tempdir().unwrap();
+        assert_eq!(run(t.path(), &r.pins).0.unwrap_err(), why);
+        nothing_is_left(t.path());
+    }
     let mut r = rig();
     r.pins.runtimes[0].1.sha512 = Some("AAAA".into());
     let t = tempfile::tempdir().unwrap();
     assert_eq!(run(t.path(), &r.pins).0.unwrap_err(), "speech runtime: checksum mismatch");
     assert!(!runtime_dir(t.path()).exists());
+    nothing_is_left(t.path());
 }
 
-/// The archive as upstream may repack it: no archive checksum to match, the pinned files decide.
-fn unpinned(r: &mut Rig, archive: &str) {
-    r.pins.models[0].pin = Pin { url: format!("{}/redirect/{archive}", r.files.base), size: None, sha256: None, sha512: None };
-}
-
+/// The connection drops halfway through the encoder, twice: it starts anew, and what is installed is whole. Dropped every time: an error, nothing in place.
 #[test]
-fn a_tampered_file_is_refused_and_nothing_is_left_in_place() {
-    let mut r = rig();
-    unpinned(&mut r, "tampered.tar.bz2");
-    let t = tempfile::tempdir().unwrap();
-    assert_eq!(run(t.path(), &r.pins).0.unwrap_err(), "The Model: encoder.int8.onnx does not match its pin");
-    assert!(!t.path().join(DIR).exists());
-    assert!(!t.path().join("ready-m").exists());
-    assert!(no_stage(t.path()));
-    // a file missing from the archive is refused the same way
-    let mut r = rig();
-    r.pins.models[0].files.push(("extra.onnx".into(), 1, sha256(b"x")));
-    let t = tempfile::tempdir().unwrap();
-    assert_eq!(run(t.path(), &r.pins).0.unwrap_err(), "The Model: extra.onnx is not in the archive");
-}
-
-#[test]
-fn the_second_source_is_used_when_the_archive_fails_or_does_not_match() {
-    for archive in ["gone.tar.bz2", "tampered.tar.bz2"] {
+fn a_cut_download_starts_anew() {
+    std::env::set_var("BACKPLANE_VOICE_RETRY_MS", "1");
+    for (cuts, whole) in [(4, true), (99, false)] {
         let mut r = rig();
-        unpinned(&mut r, archive);
-        r.pins.models[0].mirror = Some(format!("{}/redirect/hf/", r.files.base));
+        // the VAD and the runtime are the first two asks
+        r.pins.models[0].from = format!("{}/cut/{cuts}/hf/", r.files.base);
         let t = tempfile::tempdir().unwrap();
-        let (ok, seen) = run(t.path(), &r.pins);
-        ok.unwrap_or_else(|e| panic!("{archive}: {e}"));
-        for (n, b) in MODEL_FILES { assert_eq!(std::fs::read(t.path().join(DIR).join(n)).unwrap(), b, "{archive}: {n}"); }
-        assert_eq!(std::fs::read_to_string(t.path().join("ready-m")).unwrap(), "ok");
-        assert!(no_stage(t.path()));
-        // its progress is one download of all the files
-        let last = seen.iter().filter(|s| s.0 == "The Model" && s.3 == "download").next_back().unwrap();
-        assert_eq!((last.1, last.2), (4, 4), "{archive}");
+        let (ok, _) = run(t.path(), &r.pins);
+        assert_eq!(ok.is_ok(), whole, "{ok:?}");
+        if whole {
+            all_hash_checked(t.path(), &r);
+            assert_eq!(r.files.hits.load(Ordering::SeqCst), 2 + 2 + 4, "two cut, then each of the four once");
+        } else {
+            assert!(ok.unwrap_err().ends_with("(encoder.int8.onnx)"));
+            assert_eq!(r.files.hits.load(Ordering::SeqCst), 2 + 4, "four tries, then no more");
+            nothing_is_left(t.path());
+        }
     }
-    // both sources wrong: a hard failure that names both, nothing in place
-    let mut r = rig();
-    unpinned(&mut r, "tampered.tar.bz2");
-    r.pins.models[0].mirror = Some(format!("{}/hf-bad/", r.files.base));
-    let t = tempfile::tempdir().unwrap();
-    assert_eq!(run(t.path(), &r.pins).0.unwrap_err(), "The Model: encoder.int8.onnx does not match its pin; second source: The Model: checksum mismatch (tokens.txt)");
-    assert!(!t.path().join(DIR).exists());
-    assert!(!t.path().join("ready-m").exists());
-    assert!(no_stage(t.path()));
 }
 
 /// Every file an install leaves is there, not empty, and the hash its pin or the runtime's manifest gives.

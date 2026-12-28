@@ -4,10 +4,14 @@
 #[path = "../../json_budget.rs"] mod json_budget;
 mod retained;
 #[macro_use] mod devprof_macros; #[cfg(feature = "dev-profile")] mod devprof; #[cfg(test)] mod devprof_gate_tests;
-mod agents; mod memscope; mod scopeprobe; mod api; mod enterprise; mod fab; mod plan; mod review; mod google; mod import014; mod auth; mod bots; mod cbor; mod commands; mod data; use bp_plat::copy; mod delta; mod files; mod guard; mod hub; use bp_md as md; mod mcpx; mod skillx; mod machine_label; mod mirror; mod model; mod mouse; mod net; use bp_plat::plat; mod present;
-mod presenter; use bp_plat::proc; mod restarting; mod push; mod session; mod settings; mod shelf; mod sidebar; mod signal; mod solidcraft; mod stamp; mod state; #[path = "state/host.rs"] mod statehost; mod status_api; mod ckpt; mod ckptrun; #[cfg(test)] mod fold_inputs; /* the build scripts it runs are the Linux and macOS build machines' (dev-build.sh), not the Windows hub's */ #[cfg(all(test, unix))] mod oneshot_script_tests; #[cfg(all(test, unix))] mod codex_apikey_tests; mod startup; mod store; mod term; mod tray; mod update; mod voice; mod wire; mod window;
+mod agents; mod memscope; #[cfg(target_os = "linux")] mod memwatch; mod scopeprobe; mod api; mod enterprise; mod fab; mod plan; mod review; mod google; mod import014; mod auth; mod bots; mod cbor; mod commands; mod data; use bp_plat::copy; mod delta; mod files; mod guard; mod hub; use bp_md as md; mod mcpx; mod skillx; mod machine_label; mod lockorder; mod mirror; mod model; mod mouse; mod net; mod paras; use bp_plat::plat; mod present;
+mod presenter; use bp_plat::proc; mod restarting; mod push; mod session; mod settings; mod shelf; mod sidebar; mod signal; mod solidcraft; mod stamp; mod state; #[path = "state/host.rs"] mod statehost; mod status_api; mod ckpt; mod ckptrun; mod prefold; #[cfg(test)] mod fold_inputs; #[cfg(test)] mod fold_golden; /* the build scripts it runs are the Linux and macOS build machines' (dev-build.sh), not the Windows hub's */ #[cfg(all(test, unix))] mod oneshot_script_tests; #[cfg(all(test, unix))] mod codex_apikey_tests; mod startup; mod store; mod stuck; mod term; mod tray; mod update; mod voice; mod wire; mod window;
 
 #[cfg(test)] #[path = "../../winres.rs"] mod winres; #[cfg(test)] mod winres_tests; #[cfg(test)] mod web_dist_tests;
+/// The test program never runs `main`: a shell's soft limit of 1,024 open files (256 on macOS) failed a dozen unrelated tests a run. Raised as the hub does it, before any test.
+#[cfg(all(test, unix))] #[used]
+#[cfg_attr(target_os = "macos", link_section = "__DATA,__mod_init_func")] #[cfg_attr(not(target_os = "macos"), link_section = ".init_array")]
+static TESTS_RAISE_NOFILE: extern "C" fn() = { extern "C" fn raise() { plat::hub::raise_nofile() } raise };
 
 use anyhow::{Context, Result};
 use auth::Req;
@@ -131,6 +135,8 @@ fn tune_allocator() {}
 fn main() {
     tune_allocator();
     let inherited = plat::hub::reset_inherited_signals();
+    // before the runtime: what it restricts itself to must hold for every thread it makes
+    if std::env::args().nth(1).as_deref() == Some(prefold::FLAG) { let a: Vec<String> = std::env::args().skip(2).collect(); std::process::exit(prefold::main(&a)) }
     // Cap Tokio worker threads: the hub is I/O-bound, and spawning 32+ worker threads on high-core boxes
     // wastes thread stacks and allocator caches with no throughput gain.
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 8));
@@ -139,19 +145,37 @@ fn main() {
     {
         if tray::cli_wants_tray(&raw_args) && tray::macos::has_gui_session() {
             tray::macos::run_main_thread(move || {
-                tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(workers)
-                    .enable_all()
-                    .build()
-                    .expect("the hub's runtime")
-                    .block_on(hub_main(inherited));
+                hub_runtime(workers, handoff_wanted()).block_on(hub_main(inherited));
                 tray::macos::shutdown_appkit();
             });
             return;
         }
     }
     let _ = raw_args;
-    tokio::runtime::Builder::new_multi_thread().worker_threads(workers).enable_all().build().expect("the hub's runtime").block_on(hub_main(inherited))
+    hub_runtime(workers, handoff_wanted()).block_on(hub_main(inherited))
+}
+
+/// The way back without a new build: `BACKPLANE_DRIVER_HANDOFF=off` leaves the handoff out (`hub_runtime`). Read once, at start.
+fn handoff_wanted() -> bool { static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *ON.get_or_init(|| handoff_from(std::env::var("BACKPLANE_DRIVER_HANDOFF").ok().as_deref())) }
+fn handoff_from(v: Option<&str>) -> bool { v.map(str::trim) != Some("off") }
+/// The start line in the log. release.yml looks for "driver handoff compiled in" in the program: only a build with the flag has those words, on or off.
+#[cfg(tokio_unstable)]
+fn handoff_line(on: bool) -> &'static str { if on { "driver handoff compiled in: on" } else { "driver handoff compiled in: off (BACKPLANE_DRIVER_HANDOFF)" } }
+#[cfg(not(tokio_unstable))]
+fn handoff_line(_: bool) -> &'static str { "no driver handoff: built without --cfg tokio_unstable" }
+
+/// The hub's runtime. One worker at a time watches the sockets and timers. By default it keeps that watch while it runs the task it woke for, so one
+/// blocking call froze every client for as long as it took, with the other workers idle. Eager handoff wakes another worker to take the watch first.
+/// The switch is unstable tokio (`--cfg tokio_unstable`, set in `.cargo/config.toml`); without the flag, or without `handoff`, this is tokio's default.
+/// A tokio that no longer has the call fails to compile here: drop the call, and the hub is as it was before it.
+fn hub_runtime(workers: usize, handoff: bool) -> tokio::runtime::Runtime {
+    let mut b = tokio::runtime::Builder::new_multi_thread();
+    b.worker_threads(workers).enable_all();
+    #[cfg(tokio_unstable)]
+    if handoff { b.enable_eager_driver_handoff(); }
+    #[cfg(not(tokio_unstable))]
+    let _ = handoff;
+    b.build().expect("the hub's runtime")
 }
 
 async fn hub_main(inherited: Option<String>) {
@@ -222,7 +246,6 @@ fn ensure_hub_home_dir(home: &std::path::Path) -> std::io::Result<()> {
 
 async fn run(a: Args) -> Result<()> {
     startup::begin();
-    let _ = rejected; // reserved for the handshake callback once the query rules grow
     // the safety gate, before the home is touched: a home that looks like a copy of a real hub's data needs BACKPLANE_COPY=1
     if let Err(why) = copy::gate(&a.home, copy::on()) { eprintln!("{why}"); std::process::exit(guard::EXIT_REFUSED); }
     if let Err(why) = copy::side_by_side_gate(copy::on(), copy::side_by_side_requested()) { eprintln!("{why}"); std::process::exit(guard::EXIT_REFUSED); }
@@ -230,6 +253,7 @@ async fn run(a: Args) -> Result<()> {
     ensure_hub_home_dir(&a.home)?;
     plat::set_hub_home(&a.home);
     guard::begin(&a.home);
+    eprintln!("backplane-hub: {}", handoff_line(handoff_wanted()));
     if guard::safe() { eprintln!("backplane-hub: SAFE MODE: agents, routines, bots and the policies do nothing by themselves"); }
     let _lock = take_lock(&a.home, a.port)?;
     copy::mark(&a.home);
@@ -293,37 +317,21 @@ async fn run(a: Args) -> Result<()> {
     // Start Enterprise before agents::Agents::start so disk-cached policy is loaded
     // synchronously and initial /v1/policy sync begins before agent recovery resumes turns.
     let _enterprise = enterprise::start(&hub); // Backplane Cloud / Enterprise sign-in, settings sync, /oauth/enterprise
-    let agents = { let h = hub.clone(); guard::step("agents", guard::step_budget(), async move { agents::Agents::start(h).await }).await };
-    let agents = match agents { Some(Ok(a)) => Some(a), Some(Err(e)) => { guard::degraded("agents", &format!("{e:#}")); None } None => None };
+    let (agents, late) = match { let h = hub.clone(); guard::step_or_late("agents", guard::step_budget(), async move { agents::Agents::start(h).await }).await } {
+        guard::Step::Done(Ok(a)) => (Some(a), None),
+        guard::Step::Done(Err(e)) => { guard::degraded("agents", &format!("{e:#}")); (None, None) }
+        guard::Step::Failed => (None, None),
+        guard::Step::Late(l) => (None, Some(l)),
+    };
     hub.register_rpc(std::sync::Arc::new(agents::blender::runtime::Rpc));
-    if agents.is_none() { fab::start(&hub, None) }
-    if let Some(ag) = &agents {
-        restarting::register_agents(ag);
-        settings::order::resume(ag.clone()); // Od.resume: follow every order not yet delivered (a copy follows none)
-        files::tools::register(&hub, ag);
-        files::share::register(&hub, ag);
-        // SolidCraft's MCP tools for agents, through the harness (agents/solidcad.rs): the managed program, bridged to the pane's SolidCraft when one runs
-        agents::solidcad::register(&hub, ag, agents::solidcad::Seam { cli: Box::new(solidcraft::runtime::cli_path), control: Box::new(|root| solidcraft::embed::control(root).map(|c| (c.port, c.token))) });
-        fab::start(&hub, Some(ag)); // fab profiles: fab.profile and the agents' fab_profile
-        review::start(&hub, Some(ag)); // the design review: design_review, its runs on save
-        plan::start(&hub, Some(ag)); // the routing floorplanner: plan_* tools, plan.approve (the person's)
-        files::kicad::bomedit::set_agents(ag); // the BOM panel's edits hold the schematic's named lock
-        let _mcp = mcpx::svc::start(&hub, ag, std::path::PathBuf::from(&ag.host.user_home)); // Settings > MCP: the servers every agent gets, the mcp_ tools, mcp.page
-        let _skills = skillx::svc::start(&hub, ag, std::path::PathBuf::from(&ag.host.user_home)); // Settings > Skills: custom skills registry, skill_ tools, skill.page
-        let a2 = ag.clone(); guard::watch("agents", move || { let a = a2.clone(); Box::pin(async move { drop(a.world().await); }) });
-        let a3 = ag.clone(); guard::watch("work_lock", move || { let a = a3.clone(); Box::pin(async move { drop(a.work_lock.lock().await); }) });
-    }
+    fab::start(&hub); // fab profiles: fab.profile
+    if let Some(ag) = &agents { agents_up(&hub, ag) }
     startup::mark("agents started");
-    let bots = match &agents { Some(ag) => { let (h, ag) = (hub.clone(), ag.clone()); guard::step("bots", guard::step_budget(), async move { bots::start(h, ag).await }).await } None => None };
-    if let Some(b) = &bots {
-        let b2 = b.clone(); guard::watch("bots", move || { let b = b2.clone(); Box::pin(async move { drop(b.world().await); }) });
-    }
+    let bots = match &agents { Some(ag) => bots_up(&hub, ag).await, None => None };
     { let h = hub.clone(); guard::watch("model", move || { let h = h.clone(); Box::pin(async move { drop(h.model().await); }) }); }
     { let h = hub.clone(); guard::watch("writer", move || { let h = h.clone(); Box::pin(async move { let _ = h.ping_writer().await; }) }); }
     startup::mark("bots started");
-    let _google = agents.as_ref().map(|ag| google::start(&hub, ag, bots.clone())); // Gmail and Calendar for bots: the sign-in, the tools, /oauth/google
     let _voice = voice::session::start(&hub); // bots.voice and /voice/in, before settings::start (which then leaves bots.voice alone)
-    let _push = bots.as_ref().map(|b| push::start(&hub, b.clone())); // phone push: the uberbot's gate (none without bots)
     guard::step_now("settings-start", || settings::start(hub.clone(), agents));
     settings::models_probe::start(hub.clone()); // the agents' models: last time's at once, the CLIs asked after the window is up
     agents::prices::start(hub.clone()); // the models' API rates for agents that report no cost: OpenRouter's list as kept, read again once a day
@@ -339,6 +347,20 @@ async fn run(a: Args) -> Result<()> {
     if let Some(b) = &bots { let p = _policies.clone(); b.set_star(std::sync::Arc::new(move |msg: &str, now: u64| p.star_prompt(msg, now))); } // the star nudge counts a person's bots.say / bots.post
     let (events, torn) = (hub.store.len(), hub.store.torn_bytes);
     eprintln!("presenter: {}; events: {}; torn tail bytes: {}", hub.presenter.name(), events, torn);
+    // the agents' start ran out of time and is still going: the hub serves meanwhile, and what hangs on the agents follows when they are there, as above
+    if let Some(l) = late {
+        let (h, p) = (hub.clone(), _policies.clone());
+        l.end(move |r| async move {
+            let ag = match r { Ok(a) => a, Err(e) => { guard::degraded("agents", &format!("{e:#}")); return false } };
+            agents_up(&h, &ag);
+            settings::with_agents(&h, &ag);
+            if let Some(b) = bots_up(&h, &ag).await {
+                b.set_star(std::sync::Arc::new(move |msg: &str, now: u64| p.star_prompt(msg, now)));
+                if events > 0 { b.restarted(guard::carry_wait().max(guard::WAKE_HOLD_S), guard::last_why(&h.cfg.home)); }
+            }
+            true
+        });
+    }
     let _ = serving.set(hub.clone());
     tray::start(hub.clone());
     #[cfg(all(test, unix))]
@@ -346,7 +368,9 @@ async fn run(a: Args) -> Result<()> {
     guard::ready();
     ckpt::trim_heap();
     startup::mark("serving");
+    prefold::check_taken(&hub.cfg.home);
     // Periodically return freed heap pages to the OS after post-startup background tasks (feed, probes, checkpoints).
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
     tokio::spawn(async {
         for delay in [2, 6, 15] {
             tokio::time::sleep(Duration::from_secs(delay)).await;
@@ -361,6 +385,34 @@ async fn run(a: Args) -> Result<()> {
     if events > 0 { if let Some(b) = &bots { b.restarted(guard::carry_wait().max(guard::WAKE_HOLD_S), guard::last_why(&hub.cfg.home)); } }
     std::future::pending::<()>().await;
     Ok(())
+}
+
+/// What the hub's parts give the agents, and take from them, once `Agents::start` is through: in the start, or after it when that start was late.
+fn agents_up(hub: &std::sync::Arc<Hub>, ag: &std::sync::Arc<agents::Agents>) {
+    restarting::register_agents(ag);
+    settings::order::resume(ag.clone()); // Od.resume: follow every order not yet delivered (a copy follows none)
+    files::tools::register(hub, ag);
+    files::share::register(hub, ag);
+    // SolidCraft's MCP tools for agents, through the harness (agents/solidcad.rs): the managed program, bridged to the pane's SolidCraft when one runs
+    agents::solidcad::register(hub, ag, agents::solidcad::Seam { cli: Box::new(solidcraft::runtime::cli_path), control: Box::new(|root| solidcraft::embed::control(root).map(|c| (c.port, c.token))) });
+    fab::tools(hub, ag); // the agents' fab_profile
+    review::start(hub, Some(ag)); // the design review: design_review, its runs on save
+    plan::start(hub, Some(ag)); // the routing floorplanner: plan_* tools, plan.approve (the person's)
+    files::kicad::bomedit::set_agents(ag); // the BOM panel's edits hold the schematic's named lock
+    let _mcp = mcpx::svc::start(hub, ag, std::path::PathBuf::from(&ag.host.user_home)); // Settings > MCP: the servers every agent gets, the mcp_ tools, mcp.page
+    let _skills = skillx::svc::start(hub, ag, std::path::PathBuf::from(&ag.host.user_home)); // Settings > Skills: custom skills registry, skill_ tools, skill.page
+    let a2 = ag.clone(); guard::watch("agents", move || { let a = a2.clone(); Box::pin(async move { drop(a.world().await); }) });
+    let a3 = ag.clone(); guard::watch("work_lock", move || { let a = a3.clone(); Box::pin(async move { drop(a.work_lock.lock().await); }) });
+}
+/// The bots, and what needs both them and the agents.
+async fn bots_up(hub: &std::sync::Arc<Hub>, ag: &std::sync::Arc<agents::Agents>) -> Option<std::sync::Arc<bots::Bots>> {
+    let bots = { let (h, ag) = (hub.clone(), ag.clone()); guard::step("bots", guard::step_budget(), async move { bots::start(h, ag).await }).await };
+    if let Some(b) = &bots {
+        let b2 = b.clone(); guard::watch("bots", move || { let b = b2.clone(); Box::pin(async move { drop(b.world_read().await); }) });
+        push::start(hub, b.clone()); // phone push: the uberbot's gate (none without bots)
+    }
+    google::start(hub, ag, bots.clone()); // Gmail and Calendar for bots: the sign-in, the tools, /oauth/google
+    bots
 }
 
 #[cfg(test)]
@@ -382,6 +434,50 @@ mod tests {
         assert_eq!(f(false, true, true), (false, false), "a copy: no `tailscale serve` either");
     }
     
+}
+
+#[cfg(test)]
+mod runtime_tests {
+    use std::io::{Read, Write};
+    use std::sync::{atomic::{AtomicU32, Ordering::SeqCst}, mpsc, Arc};
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test] fn this_build_has_the_driver_handoff() {
+        assert!(cfg!(tokio_unstable), "built without `--cfg tokio_unstable`, which native/host/.cargo/config.toml sets. Cargo reads that file only when it runs in native/host \
+            (not for `--manifest-path native/host/Cargo.toml` from another folder: cd there), and a RUSTFLAGS in the environment replaces it (add the flag to it)");
+    }
+    #[test] fn only_off_leaves_the_handoff_out() {
+        for v in [None, Some(""), Some("on"), Some("1")] { assert!(super::handoff_from(v), "{v:?}") }
+        for v in ["off", " off\n"] { assert!(!super::handoff_from(Some(v)), "{v:?}") }
+    }
+
+    /// One worker is blocked by the task its timer woke. A timer and a socket of the same runtime must be served before that block ends: the blocked
+    /// task itself looks, so the measure is the block and not a clock. Most rounds of five, for a machine too busy to run a thread for 300 ms.
+    #[test] fn a_blocked_worker_leaves_sockets_and_timers_running() {
+        let rt = super::hub_runtime(2, true);
+        let l = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let mut c = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        rt.spawn(async move { let (mut s, _) = l.accept().await.unwrap(); let mut b = [0u8; 1]; while s.read_exact(&mut b).await.is_ok() { s.write_all(&b).await.unwrap(); } });
+        c.write_all(b"x").unwrap(); c.read_exact(&mut [0u8; 1]).unwrap();
+        let (mut timers, mut sockets) = (0, 0);
+        for _ in 0..5 {
+            std::thread::sleep(Duration::from_millis(50)); // every worker asleep again
+            let (timer, socket) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
+            let (blocked, on_block) = mpsc::channel(); let (over, on_over) = mpsc::channel();
+            let t = timer.clone(); rt.spawn(async move { tokio::time::sleep(Duration::from_millis(120)).await; t.store(1, SeqCst) });
+            let (t, s) = (timer.clone(), socket.clone());
+            rt.spawn(async move {
+                tokio::time::sleep(Duration::from_millis(40)).await;
+                blocked.send(()).unwrap(); std::thread::sleep(Duration::from_millis(300));
+                over.send((t.load(SeqCst), s.load(SeqCst))).unwrap();
+            });
+            on_block.recv().unwrap();
+            c.write_all(b"x").unwrap(); c.read_exact(&mut [0u8; 1]).unwrap(); socket.store(1, SeqCst);
+            let (t, s) = on_over.recv().unwrap(); timers += t; sockets += s;
+        }
+        assert!(timers >= 3 && sockets >= 3, "during a 300 ms block, of 5 rounds a timer was served in {timers} and a socket in {sockets}");
+    }
 }
 
 #[cfg(test)]

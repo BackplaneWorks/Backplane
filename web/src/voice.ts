@@ -7,6 +7,7 @@
 // - Uploads 16 kHz mono Int16 (s16le) ~200 ms chunks to `POST /voice/in` with same-origin cookie
 //   auth and `X-Voice-Session` / `X-Voice-End` headers (never placing the capability in a URL).
 import type { HubClient } from "./ws";
+import { t } from "./i18n";
 
 const TARGET_RATE = 16000;
 const CHUNK_SAMPLES = 3200; // 200 ms at 16 kHz
@@ -256,6 +257,8 @@ export class VoiceController {
     } else if (ev === "view") {
       const view = frame.view as { on?: boolean } | undefined;
       if (view && view.on === false && (this.active || this.starting)) {
+        // The hub ended it itself: what was on its way then is no loss to tell of.
+        if (this.active) this.abortedGen = Math.max(this.abortedGen, this.activeGen);
         void this.stop();
       }
     }
@@ -298,18 +301,28 @@ export class VoiceController {
           headers,
           body: body as BodyInit,
         });
-        if (!res.ok && !end && gen === this.sessionGen && this.active) {
-          this.failUpload(`Voice upload failed (${res.status}).`);
-        }
+        if (!res.ok) this.uploadFailed(gen, res.status);
       } catch {
-        if (!end && gen === this.sessionGen && this.active) {
-          this.failUpload("Voice upload failed.");
-        }
+        this.uploadFailed(gen, 0);
       }
     });
   }
 
+  /** A piece did not arrive (`status` 0: no answer). The pieces after it are not sent: they would leave a hole. */
+  private uploadFailed(gen: number, status: number): void {
+    if (gen <= this.abortedGen) return;
+    const recording = gen === this.sessionGen && this.active;
+    // The hub takes 120 s of one dictation (BROWSER_AUDIO_BYTES in native/host/src/voice/session.rs).
+    const msg = status === 413 ? t("web.voice.limit", "Dictation stops after 2 minutes. What you said after that was not heard.")
+      : !recording ? t("web.voice.tail", "The end of what you said did not reach the hub.")
+        : status ? `Voice upload failed (${status}).` : "Voice upload failed.";
+    if (recording) return this.failUpload(msg);
+    this.abortedGen = Math.max(this.abortedGen, gen); // stopped already: stop() tells the hub once the queue is through
+    this.cb.showError(msg);
+  }
+
   private failUpload(msg: string): void {
+    const tid = this.threadId;
     this.abortedGen = Math.max(this.abortedGen, this.sessionGen);
     this.sessionGen++;
     this.active = false;
@@ -320,6 +333,10 @@ export class VoiceController {
     this.cb.setRecording(false);
     this.cb.setLevel(0);
     this.cb.showError(msg);
+    // Else the hub goes on waiting for sound, and the next dictation is refused as "already listening".
+    if (tid && this.hub.getState() === "connected") {
+      this.stopDrain = this.stopDrain.then(() => this.hub.rpc("voice.stop", { thread: tid })).then(() => {}, () => {});
+    }
   }
 
   private cleanupAudio(): void {

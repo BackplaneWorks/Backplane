@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 
 /// A member's or a post's colour, as the hub gives it ("#rrggbb").
 private func dSwarmColor(_ css: String) -> Color { Color(css: css) ?? BackplaneDesign.faint }
-/// A member's state as a dot: the thread's own colours (dStateColor), a waiting member like an asking thread.
+/// A member's state as a dot: the thread's own colours, a waiting member like an asking thread.
 private func dMemberDot(_ state: String) -> Color {
     switch state { case "working": BackplaneDesign.ok; case "waiting", "failed": BackplaneDesign.bad; case "reconnecting", "offline", "connecting": BackplaneDesign.warn; default: BackplaneDesign.faint }
 }
@@ -57,8 +57,6 @@ struct DataSwarmView: View {
     @State private var stopping = false
     @State private var adding = false
     @State private var removing: DSwarmMember?
-    @State private var atEnd = true
-    @State private var userScrolling = false
     private var state: String { board.room.state.isEmpty ? "active" : board.room.state }
     private var projectRoute: DProjectRoute? {
         guard !board.room.project.isEmpty else { return nil }
@@ -166,25 +164,16 @@ struct DataSwarmView: View {
     }
 
     private var feed: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
+        ChatFeed(items: board.posts, tag: "swarm") {
                 LazyVStack(alignment: .leading, spacing: 8) {
                     if !loaded { DLoading(text: Tr.t(client.conn == .online ? "Loading the thread…" : "Connecting to the hub…")) }
                     ForEach(board.posts) { p in DataSwarmPost(post: p, claims: board.claims, authorOff: Swarm.off(p, board.members), hubHasCopy: client.has("copy"), allowRelativePaths: !board.room.project.isEmpty, project: board.room.project).id(p.id) }
                 }.padding(.horizontal, 12).padding(.vertical, 10)
-            }
-            .modifier(DStick(atEnd: $atEnd, userScrolling: $userScrolling, initialAnchorBottom: true))
-            .onChange(of: board.posts.last?.id) { _, id in
-                if let id, ThreadScrollLogic.shouldAutoScrollToBottom(atEnd: atEnd, userScrolling: userScrolling, restoringAnchor: false) {
-                    var tx = Transaction(); tx.disablesAnimations = true
-                    withTransaction(tx) { proxy.scrollTo(id, anchor: .bottom) }
-                }
-            }
-        }
+        }.id(route.id)
     }
 
     private var composer: some View {
-        RoomComposer(hint: Tr.k("ios.swarm.post"), tag: "swarm") { text, images in
+        RoomComposer(client: client, room: route.id, hint: Tr.k("ios.swarm.post"), tag: "swarm") { text, images in
             try await client.swarmPost(route.id, text, images: images)
             await read()
         }.id(route.id)
@@ -511,10 +500,13 @@ struct DataSwarmAddSheet: View {
 
 /// Both kinds of room use the thread photo preparation and preview controls.
 struct RoomComposer: View {
+    let client: DataClient
+    let room: String
     let hint: String
     let tag: String
     let send: (String, [Data]) async throws -> Void
     @State private var draft = ""
+    @State private var box = "" // the words are on disk as they are typed, as a thread's draft
     @State private var pending: [Data] = []
     @State private var picked: [PhotosPickerItem] = []
     @State private var library = false
@@ -546,12 +538,14 @@ struct RoomComposer: View {
                 .disabled(pending.count >= 4).accessibilityLabel(Tr.t("Attach pictures")).accessibilityIdentifier("data.\(tag).attach")
                 TextField(hint, text: $draft, axis: .vertical).dmono(13).lineLimit(1...6).padding(10).dbox(BackplaneDesign.accent)
                     .accessibilityIdentifier("data.\(tag).composer")
+                    .onAppear { if box.isEmpty { box = client.box("room/" + room); draft = client.drafts[box] ?? "" } }
+                    .onChange(of: draft) { _, t in client.putDraft(box, t) }
                 Button(Tr.t("Post")) { post() }.buttonStyle(DButton(primary: true))
                     .disabled(!Swarm.canPost(draft, images: pending.count))
                     .accessibilityIdentifier(tag == "room" ? "data.room.post" : "data.swarm.send")
             }
         }
-        .padding(12).background(BackplaneDesign.panel).disabled(busy)
+        .padding(12).chatSurface(BackplaneDesign.panel).disabled(busy)
         .fullScreenCover(isPresented: $drawing) { DataPadView { add([$0]) } }
         .fullScreenCover(isPresented: $camera) { DCamera { data in camera = false; if let data { add([data]) } }.ignoresSafeArea() }
         .fileImporter(isPresented: $choosing, allowedContentTypes: [.image]) { result in
@@ -597,6 +591,7 @@ struct RoomComposer: View {
         Task {
             do {
                 try await send(draft.trimmingCharacters(in: .whitespacesAndNewlines), pending)
+                client.boxSent(box, draft)
                 draft = ""
                 pending = []
             } catch { notice = error.localizedDescription }

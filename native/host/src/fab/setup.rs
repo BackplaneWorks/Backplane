@@ -47,6 +47,7 @@ pub async fn apply(hub: &Arc<Hub>, root: &Path, key: &str) -> Result<Value, Stri
         let f = crate::files::kicad::project::read(&r.to_string_lossy()); Ok((s, f.pcb, f.pro))
     }).await.map_err(|_| "failed".to_string())??;
     let mm = sug["fab"].as_f64().ok_or("the suggestion has no value")?;
+    crate::files::kicad::embed::known_name(&pro).await?;
     let route = crate::files::kicad::embed::gui_route(&pro); let gui = route.is_some();
     if !gui {
         let name = crate::files::kicad::canonical::doc_lock(&pcb);

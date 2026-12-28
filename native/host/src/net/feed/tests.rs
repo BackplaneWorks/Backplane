@@ -1,15 +1,46 @@
 use super::*;
 use crate::{hub::Cfg, presenter::Canned};
 
-fn ev(j: Value) -> Value { j }
-fn created(id: &str, project: &str, at: u64) -> Value { ev(json!({"$":"ThreadCreated","id":id,"project":project,"title":"T","env":"","branch":"","worktree":"","provider":"claude","model":"","at":at})) }
-fn msg(th: &str, n: u64) -> Value { ev(json!({"$":"MessagePosted","thread":th,"msg":format!("m{n}"),"role":"user","text":"hi","at":n})) }
+fn created(id: &str, project: &str, at: u64) -> Value { json!({"$":"ThreadCreated","id":id,"project":project,"title":"T","env":"","branch":"","worktree":"","provider":"claude","model":"","at":at}) }
+fn msg(th: &str, n: u64) -> Value { json!({"$":"MessagePosted","thread":th,"msg":format!("m{n}"),"role":"user","text":"hi","at":n}) }
 
 #[test] fn far_a_mirrored_thread_is_never_re_exported() {
     let mut ix = Index::default();
     ix.fold(1, &created("p9~t", "", 1)); ix.fold(2, &msg("p9~t", 2));
     assert!(ix.shared_after(0).is_empty(), "ids with a ~ are mirrors");
 }
+#[test]
+fn far_checkboxes_follow_the_owning_ask_only() {
+    let mut ix = Index::default();
+    let opened = |id: &str, thread: &str| json!({"$":"AskOpened","id":id,"thread":thread,
+        "kind":"input","tool":"ask_user","detail":"Which items?","options":"","at":2});
+    let setting = |key: &str, value: &str| json!({"$":"SettingSet","key":key,"value":value,"at":3});
+    let rows = [
+        created("t", "p", 1), opened("q1", "t"),
+        created("peer~t", "peer~p", 1), opened("q2", "peer~t"),
+        setting("ask.sel.q2", "1"), setting("ask.sel.missing", "2"),
+        setting("ask.sel.q1", "text"), setting("other.q1", "3"),
+        setting("ask.sel.q1", "0,6"), setting("ask.sel.q1", ""),
+    ];
+    for (i, row) in rows.iter().enumerate() { ix.fold(i as u32 + 1, row); }
+    assert_eq!(ix.shared_after(0), &[1, 2, 9, 10]);
+    assert_eq!(ix.last("p"), 10);
+    let rename = |e: &Value| far::change("link", e, &|text, _| text.to_owned());
+    assert!(rename(&rows[6]).is_none() && rename(&rows[7]).is_none());
+    let mirrors = crate::mirror::Mirrors::default();
+    for n in ix.shared_after(0) {
+        let change = rename(&rows[*n as usize - 1]).unwrap();
+        mirrors.fold("link", &[change]);
+        if *n >= 9 {
+            mirrors.with_thread("link~t", |st| {
+                assert_eq!(st.settings.get("ask.sel.link~q1").map(String::as_str),
+                    if *n == 9 { Some("0,6") } else { None });
+                assert!(!st.settings.contains_key("ask.sel.q1"));
+            }).unwrap();
+        }
+    }
+}
+
 #[test] fn far_epoch_is_the_signature_of_the_first_line_and_the_view() {
     // Far.history: SG.Sign.header("00", 0, first ++ "|view:4")
     let first = r#"{"$":"ProjectCreated","id":"p","title":"t","root":"/","at":1}"#;
@@ -87,5 +118,46 @@ async fn hub(tag: &str) -> (Arc<Hub>, crate::plat::tmp::TempDir) {
     // and the next pull carries it too
     let next = f.answer_at(&hub, top + 1, top, &epoch(&hub), json!([])).await.unwrap();
     assert_eq!(next["items"].as_array().unwrap().iter().map(|i| i["n"].as_u64().unwrap()).collect::<Vec<_>>(), vec![top + 1]);
+    let _ = std::fs::remove_dir_all(h);
+}
+
+#[tokio::test]
+async fn feed_advance_checkpoint_off_lock_parity_and_no_lock_hold() {
+    let (hub, h) = hub("ckpt_offlock").await;
+    hub.commit_many(&[
+        json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/p","at":1}),
+        created("t1", "p1", 2),
+        msg("t1", 3),
+    ]).await.unwrap();
+    let f = Feed::new();
+    f.start(&hub).await;
+    let path = crate::ckpt::dir(hub.store.path()).join("feed.json");
+    // Seed initial checkpoint on disk.
+    let init_snap = {
+        let g = f.st.lock().unwrap();
+        (g.0.applied as usize, g.0.clone())
+    };
+    crate::ckpt::save_json(&path, &hub.store, init_snap.0, crate::ckpt::stamps::FEED, &init_snap.1);
+    // Append additional events past the initial checkpoint.
+    for i in 0..10u64 {
+        hub.commit(&msg("t1", 10 + i)).await.unwrap();
+    }
+    let target = hub.store.len();
+    // Hold `f.st.lock()` across `Index::advance_checkpoint` to prove it never touches the live mutex.
+    let _held = f.st.lock().unwrap();
+    assert!(Index::advance_checkpoint(&path, &hub.store, target), "off-lock advance_checkpoint must succeed");
+    drop(_held);
+    let loaded: Index = crate::ckpt::load_json(&path, &hub.store, crate::ckpt::stamps::FEED, |i: &Index| i.applied as usize)
+        .expect("advanced feed.json must load cleanly");
+    let mut expected = Index::default();
+    for (i, l) in hub.store.range(0, target).unwrap().iter().enumerate() {
+        if let Ok(e) = serde_json::from_str::<Value>(l) { expected.fold((i + 1) as u32, &e); }
+    }
+    expected.applied = target as u32;
+    expected.built = true;
+    assert_eq!(loaded.applied as usize, target);
+    assert!(loaded.built);
+    assert_eq!(loaded.last("p1"), expected.last("p1"));
+    assert_eq!(loaded.shared_after(0), expected.shared_after(0));
     let _ = std::fs::remove_dir_all(h);
 }

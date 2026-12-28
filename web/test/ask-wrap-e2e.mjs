@@ -70,6 +70,17 @@ try {
     ], false, null, null);
     chat.setNoProvider({ head: "No provider", text: token, button: "Accounts" });
   });
+  // The chat draws the rows near the view, and again once their heights are known: what is measured is the end of that, not a step of it.
+  const settled = () => page.locator("#chat").evaluate(async (pane) => {
+    const scroll = pane.querySelector(".bp-timeline-scroll");
+    const now = () => [scroll.scrollTop, scroll.scrollHeight, scroll.clientHeight, scroll.clientWidth, scroll.querySelectorAll("*").length].join();
+    for (let same = 0, frames = 0, last = ""; same < 5; frames++) {
+      if (frames > 600) throw Error("the chat never came to rest: " + last);
+      await new Promise(requestAnimationFrame);
+      same = now() === last ? same + 1 : 0;
+      last = now();
+    }
+  });
   // A split chat stays narrow even when the window is wide.
   await page.setViewportSize({ width: 1320, height: 900 });
   for (const width of [240, 350, 930]) {
@@ -94,8 +105,10 @@ try {
     assert.deepEqual(report, { fits: true, leaks: 0, single: 3, wrapped: width < 560 ? "wrap" : "nowrap" }, `report at ${width}`);
   }
   for (const width of [930, 280, 420]) {
-    await page.setViewportSize({ width, height: 900 });
+    // high enough that every row is near the view, so every row is drawn and checked
+    await page.setViewportSize({ width, height: 6000 });
     await page.locator("#chat").evaluate((el, w) => { el.style.width = w + "px"; }, width);
+    await settled();
     // Check both edges of each painted text fragment. scrollWidth alone misses
     // overflow to the left of a right-aligned flex row.
     const bounds = await page.evaluate(() => {
@@ -124,9 +137,11 @@ try {
       return { cards: cards.length, wrapped: wrapped.length, actions: document.querySelectorAll(".bp-entry-user .bp-entry-act").length, leaks };
     });
     assert.deepEqual(bounds, { cards: 7, wrapped: 2, actions: 8, leaks: [] }, `text bounds at ${width}`);
+    await page.setViewportSize({ width, height: 900 });
+    await settled();
+    await page.locator("#chat .bp-timeline-scroll").evaluate((scroll) => { scroll.scrollTop = scroll.scrollHeight; });
+    await settled();
     const dock = await page.locator("#chat").evaluate((pane) => {
-      const scroll = pane.querySelector(".bp-timeline-scroll");
-      scroll.scrollTop = scroll.scrollHeight;
       const composer = pane.querySelector(".bp-composer").getBoundingClientRect();
       const card = pane.querySelector(".bp-ask-card").getBoundingClientRect();
       const send = pane.querySelector('[data-testid="composer-send"]').getBoundingClientRect();
@@ -154,6 +169,39 @@ try {
     });
     assert.deepEqual(result, { overflow: [], wrapped: 5 }, `chat width ${width}`);
   }
+
+  // Hit the indicator, row padding and description in a narrow scrolling chat.
+  await page.reload();
+  await page.addStyleTag({ path: resolve(root, "web/dist/assets/style.css") });
+  await page.setViewportSize({ width: 310, height: 380 });
+  await page.evaluate(async () => {
+    const { ChatView } = await import("/chat.js");
+    const pane = document.querySelector("#chat");
+    pane.className = "bp-center";
+    pane.style.height = "100vh";
+    window.answers = [];
+    const chat = new ChatView(pane, { onAnswerAsk: (...args) => window.answers.push(args) });
+    const ask = {
+      id: "multi", kind: "input", state: "open", question: "Which items?", multi: true, allowOther: true,
+      options: Array.from("ABCDEFG", label => ({ id: label, label, description: "Include in the review" })),
+    };
+    chat.setThread({ id: "t" }, [{ id: "q", kind: "ask", ask }], false, null, null);
+  });
+  const card = page.getByTestId("ask-multi");
+  const options = card.locator(".bp-ask-opt-btn");
+  const first = options.first();
+  const mark = first.locator(".bp-ask-opt-label");
+  await mark.click({ position: { x: 5, y: 8 } });
+  assert.equal(await first.getAttribute("aria-pressed"), "true");
+  assert.equal(await mark.textContent(), "✓ A");
+  await first.click({ position: { x: 5, y: 8 } });
+  assert.equal(await mark.textContent(), "○ A");
+  await options.last().locator(".bp-ask-opt-desc").click();
+  await mark.click({ position: { x: 5, y: 8 } });
+  await card.locator("input").fill("  extra  ");
+  assert.deepEqual(await page.evaluate(() => window.answers), []);
+  await card.locator(".bp-ask-other button.primary").click();
+  assert.deepEqual(await page.evaluate(() => window.answers), [["multi", "A, G, extra"]]);
 } finally {
   await browser.close();
 }

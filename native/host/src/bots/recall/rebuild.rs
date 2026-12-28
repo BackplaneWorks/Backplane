@@ -1,21 +1,47 @@
 //! Rebuild an existing V1 history without a burst of provider requests. Only
 //! messages from the archive-aware V2 index enter the new tree. Partial writes
 //! are resumable. Subsequent turns use the configured one-shot writer.
-use super::{compact, now_s, tree, Kept, Leaf, Part, Reader, Recall, Store, BATCH};
+use super::{compact, now_s, tree, Kept, Leaf, LeafTexts, NotedLens, NotedTexts, Part, Reader, Recall, Store, BATCH};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::{Arc, OnceLock}};
+
+/// A validated tree and its immutable index. Keep both out of the checkpoint.
+#[derive(Default)]
+pub(super) struct Snapshot {
+    tree: Kept,
+    lines: OnceLock<Vec<usize>>,
+    written: OnceLock<usize>,
+}
+impl std::ops::Deref for Snapshot {
+    type Target = Kept;
+    fn deref(&self) -> &Kept { &self.tree }
+}
+impl Snapshot {
+    pub(super) fn all_lines(&self) -> &[usize] { self.lines.get_or_init(|| self.tree.all_lines()) }
+    pub(super) fn written(&self) -> usize { *self.written.get_or_init(|| self.tree.written()) }
+}
 
 #[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Audit {
     pub(super) through: usize,
     pub(super) bad: HashSet<Part>,
+    #[serde(skip)]
+    cached: Option<Arc<Snapshot>>,
 }
 
 impl Audit {
     // Check every referenced event once after restart, then just new pointers.
     // An invalid child invalidates all ancestors, even if their wording looks OK.
-    fn update(&mut self, store: &Store, kept: &Kept, leaves: &[Leaf]) {
-        let r = Reader::new(store, kept, leaves);
+    fn update(
+        &mut self,
+        store: &Store,
+        kept: &Kept,
+        leaves: &[Leaf],
+        noted_lens: &NotedLens,
+        noted_texts: &NotedTexts,
+        leaf_texts: &LeafTexts,
+    ) {
+        let r = Reader::with_caches(store, kept, leaves, noted_lens, Some(noted_texts), Some(leaf_texts));
         let mut changed = Vec::new();
         for (level, row) in kept.nodes.iter().enumerate() {
             for (i, ptr) in row.iter().enumerate() {
@@ -82,24 +108,55 @@ impl Audit {
 }
 
 impl Reader<'_> {
-    fn preload_messages(&self, parts: &[Part]) {
-        for chunk in parts.chunks(256) {
-            let idxs: Vec<_> = chunk
-                .iter()
-                .filter_map(|p| self.leaves.get(p.1 as usize).map(|l| l.seq as usize - 1))
-                .collect();
+    pub(super) fn preload_messages(&self, parts: &[Part]) {
+        let q = self.store.quarantine_count();
+        let mut msg_lines: Vec<usize> = Vec::new();
+        {
+            let mut pm = self.parsed_msgs.borrow_mut();
+            let mut shared_leaf = self.leaf_texts.map(|lt| lt.lock().unwrap());
+            for p in parts {
+                if let Some(l) = self.leaves.get(p.1 as usize) {
+                    let line = l.seq as usize;
+                    if line > 0 && !pm.contains_key(&line) {
+                        if let Some(hit) = shared_leaf.as_mut().and_then(|c| c.get(q, line)) {
+                            pm.insert(line, hit);
+                        } else {
+                            msg_lines.push(line);
+                        }
+                    }
+                }
+            }
+        }
+        if msg_lines.is_empty() {
+            return;
+        }
+        msg_lines.sort_unstable();
+        msg_lines.dedup();
+        let mut newly_leaves: Vec<(usize, std::sync::Arc<(u8, String, u64)>)> = Vec::with_capacity(msg_lines.len());
+        for chunk in msg_lines.chunks(256) {
+            let idxs: Vec<_> = chunk.iter().map(|&line| line - 1).collect();
             if let Ok(lines) = self.store.get_many(&idxs) {
                 let mut pm = self.parsed_msgs.borrow_mut();
-                for (idx, line) in idxs.into_iter().zip(lines) {
-                    if let Some(parsed) = super::message_of(&line) {
-                        pm.insert(idx + 1, std::sync::Arc::new(parsed));
+                for (&line, raw) in chunk.iter().zip(lines) {
+                    if let Some(parsed) = super::message_of(&raw) {
+                        let arc = std::sync::Arc::new(parsed);
+                        pm.insert(line, std::sync::Arc::clone(&arc));
+                        newly_leaves.push((line, arc));
                     }
+                }
+            }
+        }
+        if !newly_leaves.is_empty() {
+            if let Some(shared) = self.leaf_texts {
+                let mut c = shared.lock().unwrap();
+                for (line, msg) in newly_leaves {
+                    c.put(q, line, msg);
                 }
             }
         }
     }
 
-    fn historical(&mut self, th: &str) -> Vec<Value> {
+    pub(super) fn historical(&mut self, th: &str) -> Vec<Value> {
         let count = self.leaves.len() as u64;
         let mut events = vec![];
         let now = now_s();
@@ -129,7 +186,7 @@ impl Reader<'_> {
                 self.draft.insert(p, line);
             }
             for nodes in level.chunks(BATCH) {
-                events.push(json!({"$":"RecallNotedV2","thread":th,"nodes":nodes,"at":now}));
+                events.push(json!({"$":"RecallNotedV2","filter":2,"thread":th,"nodes":nodes,"at":now}));
             }
         }
         events
@@ -137,36 +194,54 @@ impl Reader<'_> {
 }
 
 impl Recall {
-    pub(super) async fn kept(&self, th: &str, leaves: &[Leaf]) -> Kept {
-        let Some(b) = self.bots.upgrade() else {
-            return Kept::default();
-        };
-        let Some(mut kept) = b.world_read().await.recall_v2.get(th).cloned() else {
-            return Kept::default();
-        };
+    pub(super) async fn kept(&self, th: &str, leaves: &[Leaf]) -> Arc<Snapshot> {
+        let Some(b) = self.bots.upgrade() else { return Default::default() };
         let mut guard = self.audit.lock().await;
         let audit = guard.entry(th.to_owned()).or_default();
+        let mut kept = {
+            let world = b.world_read().await;
+            let Some(tree) = world.recall_v2.get(th) else {
+                *audit = Audit::default();
+                return Default::default();
+            };
+            if let Some(hit) = &audit.cached {
+                if hit.revision == tree.revision && hit.parts == tree.parts
+                    && super::tree::end(&hit.parts) <= leaves.len() as u64 {
+                    return hit.clone();
+                }
+            }
+            tree.clone()
+        };
+        audit.cached = None;
         if audit.through != kept.revision {
             let mut next = if audit.through > kept.revision {
                 Audit::default()
             } else {
                 audit.clone()
             };
-            let (store, rows) = (self.hub.store.clone(), leaves.to_vec());
+            let (store, rows, noted_lens, noted_texts, leaf_texts) = (
+                self.hub.store.clone(),
+                leaves.to_vec(),
+                self.noted_lens.clone(),
+                self.noted_texts.clone(),
+                self.leaf_texts.clone(),
+            );
             let Ok((checked, updated)) = tokio::task::spawn_blocking(move || {
-                next.update(&store, &kept, &rows);
+                next.update(&store, &kept, &rows, &noted_lens, &noted_texts, &leaf_texts);
                 (kept, next)
             })
             .await
             else {
-                return Kept::default();
+                return Default::default();
             };
             kept = checked;
             *audit = updated;
             self.mark_ckpt_dirty();
         }
         audit.mask(&mut kept, leaves.len());
-        kept
+        let snapshot = Arc::new(Snapshot { tree: kept, ..Default::default() });
+        audit.cached = Some(snapshot.clone());
+        snapshot
     }
 
     pub(super) async fn migrate(&self, th: &str) {
@@ -182,9 +257,15 @@ impl Recall {
             return;
         }
         let kept = self.kept(th, &leaves).await;
-        let (store, id) = (self.hub.store.clone(), th.to_string());
+        let (store, id, noted_lens, noted_texts, leaf_texts) = (
+            self.hub.store.clone(),
+            th.to_string(),
+            self.noted_lens.clone(),
+            self.noted_texts.clone(),
+            self.leaf_texts.clone(),
+        );
         let Ok(events) = tokio::task::spawn_blocking(move || {
-            Reader::new(&store, &kept, &leaves).historical(&id)
+            Reader::with_caches(&store, &kept, &leaves, &noted_lens, Some(&noted_texts), Some(&leaf_texts)).historical(&id)
         })
         .await
         else {

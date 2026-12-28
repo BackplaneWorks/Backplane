@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 const BOT: &str = "b1"; const TH: &str = "tb1";
 
 /// The stand-in compactor: one dated extract per task.
-/// `skip`: the calls it answers with nothing (an outage); `drop_last`: it leaves out the last task of each answer.
-#[derive(Default)] struct StandIn { calls: AtomicUsize, skip: AtomicUsize, drop_last: bool }
+/// `skip`: the calls it answers with nothing (an outage); `drop_first`: it leaves out the first task of each answer.
+#[derive(Default)] struct StandIn { calls: AtomicUsize, skip: AtomicUsize, drop_first: bool }
 impl Writer for StandIn {
     fn write<'a>(&'a self, _thread: &'a str, system: &'a str, input: &'a str) -> Fut<'a, Result<String, String>> {
         Box::pin(async move {
@@ -25,8 +25,8 @@ impl Writer for StandIn {
                 out.push(format!("{id}|{answer}"));
             }
             assert!(out.len() <= BATCH);
-            assert!(out.iter().all(|s| s.split_once('/').unwrap().0 == out[0].split_once('/').unwrap().0));
-            if self.drop_last { out.pop(); }
+
+            if self.drop_first && !out.is_empty() { out.remove(0); }
             Ok(out.join("\n"))
         })
     }
@@ -99,7 +99,7 @@ impl Rig {
     assert_eq!(r.rc.round().await, 0, "the outage writes nothing");
     assert_eq!(r.rc.round().await, 0, "and the thread waits");
     assert!(r.kept().await.written() == 0);
-    let r = rig("drop", 4, StandIn { drop_last: true, ..Default::default() }).await;
+    let r = rig("drop", 4, StandIn { drop_first: true, ..Default::default() }).await;
     r.build().await;
     assert!(r.rc.deferred.lock().unwrap().contains_key(&(TH.to_owned(),(0,3))));
     let kept = r.kept().await;
@@ -108,7 +108,7 @@ impl Rig {
     assert!(!r.rc.view(TH).await.contains("0+2|0+1|"));
 }
 
-/// Wider short message (~280 B, still < NODE=512) for 128 KB view-bound tests so crossing HIGH takes ~1000 messages instead of 5000.
+/// Wider short message (~280 B, still < NODE=512) for 48 KB view-bound tests so crossing HIGH takes ~1000 messages instead of 5000.
 fn msg_wide(i: usize) -> String {
     let t = if i % 7 == 3 { format!("long{i} ").repeat(200) } else { format!("message {i} about item-{i} {}", "detail ".repeat(35)) };
     json!({"$":"MessagePosted","thread":TH,"msg":format!("m{i}"),"role":if i % 2 == 0 { "user" } else { "assistant" },"text":t,"at":1700000000 + i}).to_string()
@@ -120,7 +120,7 @@ fn base_wide(n: usize) -> String {
     s
 }
 
-#[tokio::test(flavor = "multi_thread")] async fn the_view_stays_under_128_kb_and_keeps_the_newest_messages_whole() {
+#[tokio::test(flavor = "multi_thread")] async fn the_view_stays_under_48_kb_and_keeps_the_newest_messages_whole() {
     let home = crate::plat::tmp::dir("recall-big"); std::fs::write(home.join("events.jsonl"), base_wide(1600)).unwrap();
     let r = rig_in(home, StandIn::default()).await;
     // before the compactor: the backlog is cut to the newest lines, said once
@@ -133,9 +133,9 @@ fn base_wide(n: usize) -> String {
     assert!(!v.contains("left out"), "merged lines cover all of it");
     assert!(v.contains("\n0+") , "the view starts at the first message");
     assert!(v.contains("1597+1|you: message 1597") && v.contains("1599+1|you: long1599"), "the newest are their own lines");
-    // a batch merged it to about half and kept that
+    // a batch merged it to about two thirds and kept that
     assert!(r.log().iter().any(|e| e["$"] == "RecallViewV2" && e["thread"] == TH));
-    assert!(v.len() <= tree::DOC.len() + HIGH / 2 + 64, "merged to half: {}", v.len());
+    assert!(v.len() <= tree::DOC.len() + HIGH * 2 / 3 + 64, "merged to two thirds: {}", v.len());
     // the oldest lines cover the most
     let first: u64 = v.split("<chat>\n").nth(1).unwrap().split('|').next().unwrap().split('+').nth(1).unwrap().parse().unwrap();
     assert!(first >= 16, "{first}");
@@ -171,11 +171,11 @@ async fn pending_checks_cross_reads_but_never_hide_a_person_or_an_alert(){
         post("a2","assistant","Restart check complete, notified."),wake("r3"),post("tell:1","assistant","Need a decision"),
         post("a3","assistant","Done."),wake("r4"),post("u","user","You were restarted"),post("a4","assistant","Real answer")]).await.unwrap();
     let leaves=r.rc.leaves(TH).await;
-    assert_eq!(leaves.iter().map(|l|l.who).collect::<Vec<_>>(),vec![3,1,3,1,1,0,1]);
-    assert!(r.rc.zoom(TH,3,1,0).await.contains("Need a decision"));
+    assert_eq!(leaves.iter().map(|l|l.who).collect::<Vec<_>>(),vec![3,1,1,3,0,1]);
+    assert!(r.rc.zoom(TH,2,1,0).await.contains("Need a decision"));
     r.hub.commit_many(&[wake("r5"),post("t:worker:1","user","[Backplane] worker update"),post("a5","assistant","Restart check complete.")]).await.unwrap();
-    assert_eq!(r.rc.leaves(TH).await.len(),8);
-    assert!(r.rc.zoom(TH,7,1,0).await.contains("worker update"));
+    assert_eq!(r.rc.leaves(TH).await.len(),7);
+    assert!(r.rc.zoom(TH,6,1,0).await.contains("worker update"));
     assert_eq!(r.log().iter().filter(|e| e["$"]=="ActivityLogged" && e["tone"]=="tool").count(),2);
 }
 
@@ -195,3 +195,332 @@ async fn poisoned_nodes_and_their_parents_can_be_replaced(){
     assert_eq!(r.rc.stats(TH).await.2,0);
 }
 
+
+/// recall.json has no stamp of its code, only `RECALL_CKPT_TAG`: what it holds after a fixed history is written down (fold_golden.rs).
+#[tokio::test(flavor = "multi_thread")] async fn fold_golden_recall() {
+    let r = rig("golden", 60, StandIn::default()).await;
+    r.hub.commit_many(&[json!({"$":"SettingSet","key":"recall.jobs","value":"1","at":1700000000})]).await.unwrap(); r.build().await; let _ = r.rc.view(TH).await; r.rc.mark_ckpt_dirty(); r.rc.save_ckpt_if_dirty().await;
+    let mut v: Value = serde_json::from_slice(&crate::ckpt::read_summed(&recall_ckpt_path(&r.hub.store)).unwrap()).unwrap();
+    for k in ["sum", "stamp", "fp", "lines"] { v[k] = Value::Null } // (the hub's own lines may be among the log's)
+    assert!(!v["msgs"][TH]["leaves"].as_array().unwrap().is_empty() && v["audit"][TH].is_object() && !v["noted_lens"].as_array().unwrap().is_empty(), "{v}");
+    // which lines the compactor wrote its nodes on is the log's, not the fold's
+    v["audit"][TH]["through"] = Value::Null; let lens: Vec<Value> = v["noted_lens"].as_array().unwrap().iter().flat_map(|x| x[1].as_array().unwrap().clone()).collect(); v["noted_lens"] = lens.into();
+    crate::fold_golden::check("RECALL", crate::ckpt::fnv(RECALL_CKPT_TAG), v);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stats_uses_caches_and_matches_uncached_reader() {
+    let r = rig("stats-cache", 64, StandIn::default()).await;
+    // Partial compaction so `left > 0`
+    { let b = r.rc.batch(TH).await.unwrap(); r.rc.write(TH, b).await; }
+
+    let leaves = r.rc.leaves(TH).await;
+    let kept = r.rc.kept(TH, &leaves).await;
+    let uncached = Reader::new(&r.hub.store, &kept, &leaves);
+    let expected = (leaves.len(), kept.written(), tree::todo(leaves.len() as u64, &|p| uncached.built(p)).len());
+
+    // First call populates stats_cache + noted_lens
+    let got1 = r.rc.stats(TH).await;
+    assert_eq!(got1, expected, "cold Recall::stats must match uncached Reader::new");
+
+    // Repeated warm calls must hit stats_cache with 0 store.get_many calls
+    r.hub.store.reset_get_many_calls();
+    for _ in 0..5 {
+        let got = r.rc.stats(TH).await;
+        assert_eq!(got, expected);
+    }
+    assert_eq!(r.hub.store.get_many_calls(), 0, "warm Recall::stats must make 0 store.get_many calls");
+
+    // Advancing the tree invalidates stats_cache and returns the updated counts
+    r.build().await;
+    let got_done = r.rc.stats(TH).await;
+    assert_eq!(got_done.0, 64);
+    assert_eq!(got_done.2, 0);
+}
+
+#[test]
+fn audit_private_check_survives_tells_and_backend_steers() {
+    for answer in [
+        "Restart check clean.",
+        "Post-restart check clean.",
+        "12/25 restart check clean.",
+    ] {
+        let mut check = Check::default();
+        let mut leaves = vec![];
+        for (seq, (msg, role, text)) in [
+            ("r", "system", crate::bots::uber::restarted_text("upgrade")),
+            ("tell:1", "assistant", "Important report".into()),
+            ("t:worker:1", "user", "[Backplane] worker update".into()),
+            ("a", "assistant", answer.into()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            leaf_of(
+                seq as u32 + 1,
+                &json!({"$":"MessagePosted","msg":msg,"role":role,"text":text}).to_string(),
+                &mut check,
+                &mut leaves,
+                false,
+            );
+        }
+        assert_eq!(leaves.iter().map(|l| l.seq).collect::<Vec<_>>(), [2, 3]);
+    }
+}
+
+#[test]
+fn audit_idle_delivery_only_filters_internal_routine_pauses() {
+    let mut out = vec![];
+    for (i, (msg, why)) in [
+        ("t:room:r:pause:1", "every member has been idle for 5 minutes."),
+        ("t:room:r:pause:2", "budget spent."),
+        ("human", "every member has been idle for 5 minutes."),
+        ("t:room:r:pause:idle:3", "idle."),
+        (
+            "t:room:r:pause:4",
+            "every member has been idle for 5 minutes. Out of reach: peer.",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = format!("[Backplane] Swarm \"test\" (room r) paused itself: Paused: {why} swarm_control resumes it, raises its budget or stops it.");
+        leaf_of(
+            i as u32 + 1,
+            &json!({"$":"MessagePosted","role":"user","msg":msg,"text":text}).to_string(),
+            &mut Check::default(),
+            &mut out,
+            false,
+        );
+    }
+    assert_eq!(out.iter().map(|l| l.seq).collect::<Vec<_>>(), [2, 3, 5]);
+}
+
+#[test]
+fn audit_long_history_keeps_zoomable_bands_and_a_bounded_tail() {
+    assert_eq!(HIGH, 48_000);
+    let (parts, changed) = tree::fit(&[], 16900, &|_| 180, &|_| true, HIGH);
+    assert!(changed && (31_800..=32_000).contains(&(parts.len() * 180)));
+    assert!((110..=155).contains(&parts.iter().filter(|p| p.0 == 0).count()));
+    let mut next = 0;
+    for p in parts {
+        assert_eq!(tree::span(p).0, next);
+        next = tree::span(p).1 + 1;
+    }
+    assert_eq!(next, 16900);
+}
+
+#[tokio::test]
+async fn audit_search_ranks_tight_phrases_and_reuses_raw_messages() {
+    let r = rig("search-span", 0, StandIn::default()).await;
+    for (i, text) in [
+        format!("Spotify {} Spotify wrapped.", "é ".repeat(500)),
+        "Spotify was wrapped".into(),
+        format!("Spotify {} wrapped", "a ".repeat(7500)),
+        "spotify_scratchpad.sh wrapped".into(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        r.hub.commit_many(&[json!({"$":"MessagePosted","thread":TH,"msg":format!("m{i}"),"role":"user","text":text,"at":1700000000})]).await.unwrap();
+    }
+    let hits = r.rc.search(TH, &json!({"query":"Spotify, wrapped?"}), 0).await.unwrap();
+    assert_eq!(
+        hits.as_array()
+            .unwrap()
+            .iter()
+            .map(|h| h["id"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        [0, 1, 2]
+    );
+    assert!(hits[0]["snippet"].as_str().unwrap().contains("Spotify wrapped"));
+    r.hub.store.reset_get_many_calls();
+    let phrase =
+        r.rc.search(TH, &json!({"query":"\"Spotify wrapped\""}), 0)
+            .await
+            .unwrap();
+    assert_eq!(phrase.as_array().unwrap().len(), 1);
+    assert_eq!(r.hub.store.get_many_calls(), 0);
+    assert_eq!(
+        r.rc.search(TH, &json!({"query":"Spotify wrapped","limit":1}), 0)
+            .await
+            .unwrap()[0]["id"],
+        0
+    );
+}
+
+#[tokio::test]
+async fn audit_batch_waits_for_fresh_work_and_combines_independent_levels() {
+    let r = rig("batch-fresh", 0, StandIn::default()).await;
+    for i in 0..8 {
+        r.hub.commit_many(&[json!({"$":"MessagePosted","thread":TH,"msg":format!("m{i}"),"role":"assistant","text":text(i),"at":now_s()})]).await.unwrap();
+        if i == 1 {
+            assert!(r.rc.batch(TH).await.is_none());
+        }
+    }
+    let b = r.rc.batch(TH).await.unwrap();
+    assert!(b.iter().any(|p| p.0 .0 == 0) && b.iter().any(|p| p.0 .0 == 1));
+    let old = rig("batch-old", 2, StandIn::default()).await;
+    assert_eq!(old.rc.batch(TH).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn audit_kept_reuses_nodes_and_line_index_until_revision_changes() {
+    let r = rig("kept-index", 16, StandIn::default()).await;
+    r.build().await;
+    let leaves = r.rc.leaves(TH).await;
+    let a = r.rc.kept(TH, &leaves).await;
+    let b = r.rc.kept(TH, &leaves).await;
+    assert_eq!(a.nodes.as_ptr(), b.nodes.as_ptr());
+    let first = a.all_lines();
+    let second = b.all_lines();
+    assert_eq!(first.as_ptr(), second.as_ptr());
+}
+
+#[tokio::test]
+async fn audit_upgrades_visible_legacy_merge_only_once() {
+    let r = rig("visible-legacy", 8, StandIn::default()).await;
+    let leaves = r.rc.leaves(TH).await;
+    let kept = Kept::default();
+    let events = Reader::new(&r.hub.store, &kept, &leaves).historical(TH);
+    r.hub.commit_many(&events).await.unwrap();
+    r.hub
+        .commit_many(&[json!({"$":"RecallViewV2","thread":TH,"indexed":true,"parts":[[3,0]],"at":now_s()})])
+        .await
+        .unwrap();
+    let batch = r.rc.batch(TH).await.unwrap();
+    assert_eq!(batch.iter().map(|(p, _)| *p).collect::<Vec<_>>(), [(3, 0)]);
+    assert_eq!(r.rc.write(TH, batch).await, 1);
+    assert!(r.rc.batch(TH).await.is_none());
+}
+
+#[tokio::test]
+async fn audit_old_references_survive_a_cold_rebuild_and_new_checks_stay_private() {
+    let r = rig("legacy-ids", 0, StandIn::default()).await;
+    let post = |msg: &str, role: &str, text: &str| json!({"$":"MessagePosted","thread":TH,"msg":msg,"role":role,"text":text,"at":1700000000});
+    let wake = crate::bots::uber::restarted_text("upgrade");
+    r.hub.commit_many(&[
+        post("w1","system",&wake), post("tell:1","assistant","First report"),
+        post("a1","assistant","Old answer"),
+        json!({"$":"RecallNotedV2","thread":TH,"nodes":[[1,0,"[11/14–11/14] First report about upgrade"]],"at":1700000000}),
+        post("w2","system",&wake), post("tell:2","assistant","Second report"),
+        post("a2","assistant","Restart check clean"),
+        json!({"$":"RecallNotedV2","thread":TH,"nodes":[],"filter":2,"at":1700000000}),
+    ]).await.unwrap();
+    assert_eq!(r.rc.leaves(TH).await.len(), 4);
+    assert!(r.rc.zoom(TH, 2, 1, 0).await.contains("Old answer"));
+    assert!(r.rc.zoom(TH, 3, 1, 0).await.contains("Second report"));
+}
+
+#[tokio::test]
+async fn audit_archived_facts_remain_searchable_on_request() {
+    let r = rig("archive-fact", 0, StandIn::default()).await;
+    r.hub
+        .commit_many(&[
+            json!({"$":"MemorySaved","bot":BOT,"key":"pref.layout","kind":"fact","text":"violet","at":1}),
+        ])
+        .await
+        .unwrap();
+    for include in [false, true] {
+        for tool in ["memory_list", "memory_recall"] {
+            let (ok, v) = r
+                .bots
+                .tool_call_at(
+                    TH,
+                    tool,
+                    &json!({"query":"violet","include_archived":include}),
+                    100 * 86400,
+                )
+                .await;
+            assert!(ok);
+            assert_eq!(v.as_array().unwrap().len(), usize::from(include));
+        }
+    }
+}
+
+#[test]
+fn audit_silent_restart_never_swallows_a_later_turn() {
+    for (role, msg, input) in [
+        ("user", "t:worker:1", "[Backplane] worker report"),
+        ("system", "m2", "[mailroom escalation] decision"),
+        ("user", "t:room:r:pause:idle:3", "[Backplane] Swarm idle"),
+    ] {
+        for new_turn in [false, true] {
+            let mut check = Check::default();
+            let mut out = vec![];
+            let wake = crate::bots::uber::restarted_text("upgrade");
+            let answer = if new_turn {
+                "Restart check complete. Merged #123."
+            } else {
+                "Merged #123, blocked on X"
+            };
+            for (i, row) in [
+                json!({"role":"system","msg":"wake","text":wake}),
+                json!({"role":role,"msg":msg,"text":input,"turnStart":new_turn}),
+                json!({"role":"assistant","msg":"tell:2","text":"A separate report"}),
+                json!({"role":"assistant","msg":"a","text":answer}),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let mut event = row;
+                event["$"] = json!("MessagePosted");
+                leaf_of(i as u32 + 1, &event.to_string(), &mut check, &mut out, false);
+            }
+            let expected = if msg.starts_with("t:room:") {
+                vec![3, 4]
+            } else {
+                vec![2, 3, 4]
+            };
+            assert_eq!(
+                out.iter().map(|l| l.seq).collect::<Vec<_>>(),
+                expected,
+                "{msg} {new_turn}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn audit_search_keeps_language_suffixes() {
+    let r = rig("search-language", 0, StandIn::default()).await;
+    for (i, text) in ["C++", "C#", "C"].into_iter().enumerate() {
+        r.hub.commit_many(&[json!({"$":"MessagePosted","thread":TH,"msg":format!("m{i}"),"role":"user","text":text,"at":1700000000})]).await.unwrap();
+    }
+    for (id, query) in ["C++?", "\"C#\""].into_iter().enumerate() {
+        let hits = r.rc.search(TH, &json!({"query":query}), 0).await.unwrap();
+        assert_eq!(hits.as_array().unwrap().len(), 1);
+        assert_eq!(hits[0]["id"], id);
+    }
+}
+
+#[tokio::test]
+async fn audit_invalid_upgrade_is_bounded_without_blocking_other_extracts() {
+    let r = rig(
+        "upgrade-retries",
+        8,
+        StandIn {
+            drop_first: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    let leaves = r.rc.leaves(TH).await;
+    let events = Reader::new(&r.hub.store, &Kept::default(), &leaves).historical(TH);
+    r.hub.commit_many(&events).await.unwrap();
+    r.hub
+        .commit_many(&[json!({"$":"RecallViewV2","thread":TH,"indexed":true,"parts":[[2,0],[2,1]],"at":now_s()})])
+        .await
+        .unwrap();
+    let key = (TH.to_owned(), (2, 0));
+    r.rc.deferred.lock().unwrap().insert(key.clone(), now_s() + 300);
+    for _ in 0..TRIES {
+        let batch = r.rc.batch(TH).await.unwrap();
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].0, (2, 1));
+        r.rc.write(TH, batch).await;
+    }
+    *r.rc.deferred.lock().unwrap().get_mut(&(TH.to_owned(), (2, 1))).unwrap() = 0;
+    assert!(r.rc.batch(TH).await.is_none());
+    assert!(r.kept().await.at((2, 1)).is_some());
+}

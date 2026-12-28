@@ -12,10 +12,23 @@ pub struct Requests<S> {
     socket: S,
     greeted: bool,
     z: Option<uplink::Encoder>,
+    unsendable: std::collections::VecDeque<u64>,
 }
+/// The hub's limit for one request (`cbor::MAX_FRAME`, and its socket's). A larger one ends the connection there, and a request made again on
+/// every connection ended them all: 1 MB of text in the box kept the window off its hub for as long as it stayed.
+pub const REQUEST_MAX: usize = 512 << 10;
+/// The longest text a message may have: a request of it, with the rest of what a request carries.
+pub const TEXT_MAX: usize = REQUEST_MAX - (32 << 10);
+/// The longest draft the hub is told of: its request carries it twice (the action's value and the session's).
+pub const DRAFT_MAX: usize = 200 << 10;
 impl<S> Requests<S> {
-    pub fn new(socket: S) -> Self { Self { socket, greeted: false, z: None } }
+    pub fn new(socket: S) -> Self { Self { socket, greeted: false, z: None, unsendable: Default::default() } }
     pub fn extended(&self) -> bool { self.z.is_some() }
+    /// The answer to a request that was too large to send, as the hub would have refused it: whoever asked hears of it the way of any refusal.
+    pub fn refusal(&mut self) -> Option<Value> {
+        let id = self.unsendable.pop_front()?;
+        Some(serde_json::json!({"t":"reply","id":id,"ok":false,"error":{"code":"TOO_LARGE","message":crate::i18n::t("gpui.hub.request.large")}})) // i18n-ok: the hub's error code
+    }
 
     /// Return true only once, even on a legacy socket. A duplicate greeting
     /// must not reset the request sequence or the reply inflater.
@@ -31,6 +44,12 @@ impl<S> Requests<S> where S: futures_util::Sink<tokio_tungstenite::tungstenite::
     pub async fn send(&mut self, mut m:tokio_tungstenite::tungstenite::Message) -> Result<()> {
         use futures_util::SinkExt;
         use tokio_tungstenite::tungstenite::Message;
+        if let Some(b) = match &m { Message::Binary(b) if b.len() > REQUEST_MAX => Some(b), _ => None } {
+            let v = decode(b)?;
+            eprintln!("GPUI_LOG {}", serde_json::json!({"request_too_large": v["m"], "bytes": b.len()}));
+            self.unsendable.extend(v["id"].as_u64());
+            return Ok(());
+        }
         if let (Some(z), Message::Binary(b)) = (&mut self.z, &m) {
             /* i18n-ok: connection errors, logged */ m=Message::Binary(z.frame(b).ok_or_else(||anyhow::anyhow!("view uplink compression failed"))?.into());
         }

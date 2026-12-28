@@ -10,7 +10,6 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/lib/env_xvfb.sh"
 [ "$EMBED_MODE" = "fork" ] || { echo "embed_edit_keys_e2e: fork only"; exit 0; }
 discover_bins
-[ -x "$REAL_HOME/.bun/bin/bun" ] && PATH="$REAL_HOME/.bun/bin:$PATH"
 discover_kicad
 init_isolated_dirs
 python3 "$SEED_PY" "$OUT" "$REPO_ROOT"
@@ -32,18 +31,6 @@ R=$(last_kicad_report "$OUT/client.log" placed)
 read -r KPID SOCK < <(python3 -c 'import json,sys; r=json.loads(sys.argv[1]); print(r.get("pid") or 0, r.get("sock") or "")' "$R")
 sleep 3
 
-# the client's controls now (the latest snapshot): this one's middle
-ctl_at() { python3 - "$OUT/client.log" "$1" <<'PY'
-import json, sys
-last = None
-for l in open(sys.argv[1], errors="ignore"):
-    if "GPUI_METRIC " in l and '"controls":[' in l:
-        try: last = json.loads(l.split("GPUI_METRIC ", 1)[1])["controls"]
-        except Exception: pass
-c = next((c for c in (last or []) if c.get("id") == sys.argv[2] and c.get("rect")), None)
-print(f'{int(c["rect"]["x"] + c["rect"]["w"] / 2)} {int(c["rect"]["y"] + c["rect"]["h"] / 2)}' if c else "")
-PY
-}
 # an agent's call to a hub tool, as the stand-in agent makes it (one turn per call)
 ask() { local N; N="$1-$(date +%s%N)"; local before; before=$(grep -c "^MCPCALL" "$OUT/standin.log" 2>/dev/null || echo 0)
   local text; text=$(python3 -c 'import json,sys; print(json.dumps("mcpcall:" + json.dumps({"name": sys.argv[1], "arguments": json.loads(sys.argv[2])})))' "$1" "$2")

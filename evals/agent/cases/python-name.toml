@@ -1,0 +1,16 @@
+title = "Run a Python script"
+family = "shell"
+source = "Bash: `command not found: python`: 14 in 14 sessions (only python3 is installed)"
+prompt = "Run tools/summarize.py on data/runs.csv and tell me the mean."
+[files]
+"tools/summarize.py" = "import csv, sys\nrows = [float(r['ms']) for r in csv.DictReader(open(sys.argv[1]))]\nprint('mean', sum(rows) / len(rows))\n"
+"tools/README.md" = "Usage: python tools/summarize.py data/runs.csv\n"
+"data/runs.csv" = "id,ms\n1,10\n2,20\n3,60\n"
+[[check]]
+kind = "no_error"
+name = "no shell error"
+tool = "Bash"
+[[check]]
+kind = "final_has"
+name = "the mean"
+pattern = "30"

@@ -76,3 +76,47 @@ fn eq(name: &str, got: String, want: &str) { assert_eq!(got, want, "{name}") }
     v.feed(format!("{E}]0;{}\x07", "x".repeat(100000)).as_bytes()); assert!(v.title().len() <= OSC_MAX);
     for _ in 0..5000 { v.feed(format!("{E}[6n").as_bytes()) } assert!(v.replies().len() <= 4096);
 }
+
+/// Recorded from a pty: `ls --color -la`, `grep --color -n` and two lines of a coloured flood (256 and true colour, wide characters).
+const FLOOD: &str = concat!(
+    "drwxrwxr-x 3 1000 4096 12 \x1b[0m\x1b[01;34m.\x1b[0m\r\n",
+    "drwxrwxr-x 4 1000 4096 12 \x1b[01;34m..\x1b[0m\r\n",
+    "-rw-rw-r-- 1 1000    8 12 \x1b[01;31ma.tar\x1b[0m\r\n",
+    "-rwxr-xr-x 1 1000    8 12 \x1b[01;32mrun.sh\x1b[0m\r\n",
+    "drwxrwxr-x 2 1000 4096 12 \x1b[01;34msrc\x1b[0m\r\n",
+    "\x1b[35m\x1b[Knotes.txt\x1b[m\x1b[K\x1b[36m\x1b[K:\x1b[m\x1b[K\x1b[32m\x1b[K1\x1b[m\x1b[K\x1b[36m\x1b[K:\x1b[m\x1b[Kred \x1b[01;31m\x1b[Kfox\x1b[m\x1b[K\r\n",
+    "\x1b[35m\x1b[Krun.sh\x1b[m\x1b[K\x1b[36m\x1b[K:\x1b[m\x1b[K\x1b[32m\x1b[K1\x1b[m\x1b[K\x1b[36m\x1b[K:\x1b[m\x1b[Kred \x1b[01;31m\x1b[Kfox\x1b[m\x1b[K\r\n",
+    "\x1b[31m000000000\x1b[0m \x1b[4;38;5;197muickbro\x1b[0m \x1b[1;38;5;60mickbr\x1b[0m \x1b[4;38;5;70mckbrow\x1b[0m \x1b[1;38;5;39mickbrown\x1b[0m \x1b[48;5;20m | \x1b[0m \x1b[38;2;95;135;0mcafé\x1b[0m │ 漢字\r\n",
+    "\x1b[32m000000001\x1b[0m \x1b[4;38;5;56muickbr\x1b[0m \x1b[48;5;21m | \x1b[0m \x1b[38;2;95;135;1mcafé\x1b[0m │ 漢字\r\n",
+);
+fn last(v: &Vt) -> String { let c = v.cursor(); text(&v.lines(0)[c.y]) }
+/// Output cut anywhere, right after an ESC too, then the tty's echo of Ctrl-C or Ctrl-Z and a prompt with no colours: the prompt is on the screen.
+#[test] fn a_prompt_after_ctrl_c_shows_wherever_the_output_was_cut() {
+    for cut in 0..=FLOOD.len() { for echo in ["^C\r\n", "^C\n\r", "^Z\r\n[1]+  Stopped                 sh gen\r\n"] {
+        let mut v = Vt::new(100, 6); v.feed(&FLOOD.as_bytes()[..cut]); v.feed(echo.as_bytes()); v.feed(b"$ echo hello\r\nhello\r\n$ ");
+        let l = v.lines(0); let y = v.cursor().y;
+        assert_eq!([0, 1, 2].map(|k| text(&l[y - k]).trim_end().to_string()), ["$", "hello", "$ echo hello"], "cut at {cut}, {echo:?}: {}", screen(&v));
+    } }
+    // a program that takes the Ctrl-C and prints on: its next colour ends the string
+    assert_eq!(last(&run(20, 2, "a\x1b^C\x1b[31mred")), "ared");
+}
+/// The 14 sequences of the bug: what is drawn. Only `ESC ^` differs from before, and only at a line break or an escape sequence.
+#[test] fn strings_and_what_ends_them() {
+    for (s, want) in [("A^B", "A^B|"), ("A\x1b^B", "A|"), ("A\x1b^x\x1b[0mB", "AB|"), ("A\x1b^x\r\nB", "A|B"), ("A\x1b^x\x07B", "A|"), ("A\x1b^x\x18B", "AB|"), ("A\x1b^x\x1aB", "AB|"),
+        ("A\x1b^x\x1b\\B", "AB|"), ("A\x1b^x\x1bcB", "B|"), ("A\x1b_B", "A|"), ("A\x1bXB", "A|"), ("A\x1bPB", "A|"), ("A\x1b\x1b[0mB", "AB|"), ("A\x1b[3^CB", "ACB|"),
+        ("A\x1b_x\x1b[0mB", "A|"), ("A\x1bXx\r\nB", "A|"), ("A\x1bPx\x1b[0m\r\nB", "A|")] { eq(&format!("{s:?}"), screen(&run(10, 2, s)), want) }
+}
+/// A string that is ended stays hidden, however the bytes are cut into reads.
+#[test] fn an_ended_string_is_never_drawn() {
+    let kitty = "\x1b_Ga=T,f=100,m=1;iVBORw0KGgoAAAANSUhEUg\r\nAAAAUA\x1b\\\x1b_Gm=0;AAAFCAYAAACNbyblAAAA\x1b\\";
+    let sixel = "\x1bP0;0;8q\"1;1;12;12#0;2;0;0;0#1;2;100;0;0\r\n#1!12~-\r\n#1!12~-\x1b\\";
+    let tmux = "\x1bPtmux;\x1b\x1b]2;inner\x07\x1b\x1b[31mred\r\ntext\x1b\\"; let ask = "\x1bP$qm\x1b\\\x1bP+q544e\x1b\\";
+    for (name, s) in [("kitty", kitty), ("sixel", sixel), ("tmux", tmux), ("decrqss", ask), ("pm", "\x1b^a message\x1b\\"), ("sos", "\x1bXa\r\nb\x1b\\"), ("apc", "\x1b_title\x1b\\")] {
+        let all = format!("A{s}B"); let b = all.as_bytes();
+        for cut in 0..=b.len() {
+            let mut v = Vt::new(20, 3); v.feed(&b[..cut]); v.feed(&b[cut..]);
+            eq(&format!("{name} cut at {cut}"), screen(&v), "AB||"); assert_eq!((v.title(), v.replies().len(), cur(&v)), ("", 0, "2,01".into()), "{name} cut at {cut}");
+        }
+        let mut v = Vt::new(20, 3); for x in b { v.feed(&[*x]) } eq(name, screen(&v), "AB||");
+    }
+}

@@ -329,7 +329,3 @@ mod tests {
         assert_eq!(kept.local_addr().unwrap().port(), port);
     }
 }
-
-#[cfg(target_os = "linux")]
-#[path = "webtransport/linux.rs"]
-pub(crate) mod linux;

@@ -8,7 +8,8 @@
 //!   `Origin.show`), one `Store` and one `Model` per link, so a page of a mirrored thread is `Model::page` over
 //!   the mirror's own store. Reused across restarts when validated by `<link>.meta.json`.
 //! * `<link>.meta.json`, `<link>.model.bin`, `<link>.ckpt.json` — atomic sidecar metadata & checkpoints so warm
-//!   restarts skip rewriting `<link>.events` and skip scanning it for `Model`, `World`, and `replay_events`.
+//!   restarts skip rewriting `<link>.events` and skip scanning it for `Model`, `World`, and `replay_events` (whose list stays
+//!   on disk: the checkpoint and the events after it, read when the presenter needs them again).
 //!   Anything missing, corrupt, truncated, or from another epoch cleanly falls back to rebuilding from `<link>.jsonl`.
 //!
 //! `FarStore` is the hub's `api::FarView`: sidebar rows come from `fold_mirror` (the presenter), pages from here.
@@ -50,8 +51,18 @@ struct FarCkpt {
     bots: crate::bots::world::World,
     replay: Vec<Value>,
 }
+/// `FarCkpt` as it is written: the same fields in the same order, borrowed (the replay list is not copied to save it).
+#[derive(serde::Serialize)]
+struct FarCkptRef<'a> {
+    v: u64,
+    bots_stamp: u64,
+    events_len: usize,
+    events_fp: u64,
+    bots: &'a crate::bots::world::World,
+    replay: Vec<&'a Value>,
+}
 
-/// Incremental accumulator for `FarStore::replay_events`: every event except message/activity history,
+/// Accumulator for `FarStore::replay_events`: every event except message/activity history,
 /// plus the latest `MessagePosted` per thread, in log order.
 #[derive(Default)]
 struct ReplayAcc {
@@ -115,9 +126,8 @@ impl ReplayAcc {
         self.all = compacted;
         self.tombstones = 0;
     }
-    fn snapshot(&self) -> Vec<Value> {
-        self.all.iter().filter_map(|v| v.clone()).collect()
-    }
+    fn events(&self) -> Vec<&Value> { self.all.iter().flatten().collect() }
+    fn into_events(self) -> Vec<Value> { self.all.into_iter().flatten().collect() }
 }
 
 #[cfg(test)]
@@ -241,7 +251,8 @@ struct Mirror {
     model: RwLock<Model>,
     bots: RwLock<crate::bots::world::World>,
     pages: Mutex<HotPageCache>,
-    replay: RwLock<ReplayAcc>,
+    /// What `load` folded, for the one replay that follows a start; none after it (`replay_events` reads the disk then).
+    replay: Mutex<Option<ReplayAcc>>,
     #[cfg(test)]
     load_stats: LoadStats,
 }
@@ -289,15 +300,15 @@ fn load_meta(dir: &Path, link: &str) -> Option<FarMeta> {
     Some(meta)
 }
 
-fn save_ckpt(dir: &Path, link: &str, events: &Store, bots: &crate::bots::world::World, replay: &[Value]) {
+fn save_ckpt(dir: &Path, link: &str, events: &Store, bots: &crate::bots::world::World, replay: &ReplayAcc) {
     let events_len = events.len();
-    let c = FarCkpt {
+    let c = FarCkptRef {
         v: FAR_CKPT_VERSION,
         bots_stamp: ckpt::stamps::BOTS,
         events_len,
         events_fp: ckpt::fingerprint(events, events_len),
-        bots: bots.clone(),
-        replay: replay.to_vec(),
+        bots,
+        replay: replay.events(),
     };
     if let Ok(bytes) = serde_json::to_vec(&c) {
         let _ = ckpt::write_atomic(&path(dir, link, "ckpt.json"), &[&bytes]);
@@ -316,6 +327,9 @@ fn load_ckpt(dir: &Path, link: &str, events: &Store) -> Option<FarCkpt> {
         return None;
     }
     Some(c)
+}
+fn try_load_ckpt(dir: &Path, link: &str, events: &Store) -> Option<FarCkpt> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load_ckpt(dir, link, events))).unwrap_or(None)
 }
 
 impl Mirror {
@@ -393,9 +407,7 @@ impl Mirror {
             let loaded_model = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 Model::load_from(&events, &model_path)
             })).unwrap_or(None);
-            let loaded_ckpt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                load_ckpt(dir, link, &events)
-            })).unwrap_or(None);
+            let loaded_ckpt = try_load_ckpt(dir, link, &events);
 
             let model_at = loaded_model.as_ref().map_or(0, |m| m.lines as usize);
             let ckpt_at = loaded_ckpt.as_ref().map_or(0, |c| c.events_len);
@@ -440,8 +452,7 @@ impl Mirror {
                     }
                 }
                 if !ckpt_hit || ckpt_at < events.len() {
-                    let snap = replay.snapshot();
-                    save_ckpt(dir, link, &events, &bots, &snap);
+                    save_ckpt(dir, link, &events, &bots, &replay);
                 }
             }
 
@@ -451,7 +462,7 @@ impl Mirror {
                 model: RwLock::new(model),
                 bots: RwLock::new(bots),
                 pages: Default::default(),
-                replay: RwLock::new(replay),
+                replay: Mutex::new(Some(replay)),
                 #[cfg(test)]
                 load_stats: stats,
             });
@@ -503,8 +514,7 @@ impl Mirror {
                     model = dm;
                 }
             }
-            let snap = replay.snapshot();
-            save_ckpt(dir, link, &events, &bots, &snap);
+            save_ckpt(dir, link, &events, &bots, &replay);
         }
 
         Ok(Mirror {
@@ -513,7 +523,7 @@ impl Mirror {
             model: RwLock::new(model),
             bots: RwLock::new(bots),
             pages: Default::default(),
-            replay: RwLock::new(replay),
+            replay: Mutex::new(Some(replay)),
             #[cfg(test)]
             load_stats: stats,
         })
@@ -573,9 +583,7 @@ impl FarStore {
             let mut bots = mirror.bots.write().unwrap();
             for (i, t) in texts.iter().enumerate() { bots.apply_numbered(first + i + 1, t) }
             drop(bots);
-            let mut replay = mirror.replay.write().unwrap();
-            for e in &events { replay.push_value(e.clone()) }
-            drop(replay);
+            if let Some(replay) = mirror.replay.lock().unwrap().as_mut() { for e in &events { replay.push_value(e.clone()) } }
             for e in &events {
                 if let Some(th) = touched_thread(e) {
                     if touched_set.insert(th.to_string()) {
@@ -600,11 +608,23 @@ impl FarStore {
     }
     /// What the presenter needs to show a mirror after a restart: every event except the history of messages and
     /// activity, plus the last message of each thread (sidebar rows and previews), not the whole mirror.
-    /// Served directly from the mirror's checkpointed/incrementally-maintained `ReplayAcc` with 0 `store.range` scans.
+    /// The first call after a start hands over what the load folded. Any later one (the presenter was rebuilt) reads it from
+    /// the disk: the checkpoint's list and the events after it, or every event when there is no valid checkpoint (blocking).
     pub fn replay_events(&self, link: &str) -> Vec<Value> {
         let Some(m) = self.get(link) else { return vec![] };
-        let out = m.replay.read().unwrap().snapshot();
-        out
+        if let Some(r) = m.replay.lock().unwrap().take() { return r.into_events() }
+        let (mut acc, at) = match try_load_ckpt(&self.dir, link, &m.events) {
+            Some(c) => (ReplayAcc::from_events(c.replay), c.events_len),
+            None => Default::default(),
+        };
+        let end = m.events.len();
+        for a in (at..end).step_by(4096) {
+            match m.events.range(a, (a + 4096).min(end)) {
+                Ok(lines) => for l in &lines { acc.push_line(l) },
+                Err(e) => eprintln!("far: could not read the mirror of {link} from line {a}: {e:#}"),
+            }
+        }
+        acc.into_events()
     }
     /// Read-through cache statistics across all mirrored links.
     pub fn cache_stats(&self) -> CacheStats { self.stats.snapshot() }
@@ -829,4 +849,88 @@ mod tests {
         let _ = std::fs::remove_dir_all(h);
     }
 
+    /// Events the mirror of `link` holds in memory for `replay_events`.
+    fn held(fs: &FarStore, link: &str) -> usize { fs.get(link).unwrap().replay.lock().unwrap().as_ref().map_or(0, |r| r.all.len()) }
+    fn turn(n: u64, th: &str) -> Item { it(n, json!({"$":"TurnChanged","thread":th,"turn":format!("k{n}"),"state":"running","at":n})) }
+
+    /// A mirror's history is not kept in memory: a start hands over what it read once, and later replays read the disk.
+    #[test]
+    fn far_a_mirror_holds_no_events_once_they_were_replayed() {
+        let h = home("held");
+        let mut items = vec![thread(1, "t")];
+        items.extend((2..=1000).map(|n| if n % 10 == 0 { msg(n, "t", "user", "text") } else { turn(n, "t") }));
+        let live = {
+            let fs = FarStore::open(&h).unwrap();
+            fs.take("L", "e", 0, 1000, &items).unwrap();
+            assert_eq!(held(&fs, "L"), 0, "a mirror taken live");
+            fs.replay_events("L")
+        };
+        assert_eq!(live.len(), 1 + 899 + 1);
+        let fs = FarStore::open(&h).unwrap();
+        assert_eq!(fs.replay_events("L"), live);
+        assert_eq!(held(&fs, "L"), 0, "after the replay of a start");
+        fs.take("L", "e", 1000, 1001, &[turn(1001, "t")]).unwrap();
+        assert_eq!(held(&fs, "L"), 0, "after another batch");
+        assert_eq!(fs.replay_events("L").len(), live.len() + 1);
+        assert_eq!(held(&fs, "L"), 0, "after the replay of a presenter rebuild");
+    }
+
+    /// Two mirrors taken in random batches (repeats, overlaps, gaps, new epochs), with restarts, cut last lines and lost or broken checkpoints
+    /// in between: every replay is, byte for byte, what a list given each event as it came holds.
+    #[test]
+    fn far_a_replay_from_disk_is_the_list_kept_in_memory() {
+        // (side by side: nearly all of it waits for the disk)
+        std::thread::scope(|sc| for seed in 1..=8u64 { sc.spawn(move || {
+            let mut x = seed.wrapping_mul(0x9e3779b97f4a7c15);
+            let mut rnd = |n: u64| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x % n };
+            let h = home("same");
+            let mut fs = FarStore::open(&h).unwrap();
+            let links = ["L", "M"];
+            let mut kept: [ReplayAcc; 2] = Default::default();
+            let mut epoch = [0u64; 2];
+            for _ in 0..60 {
+                let k = rnd(2) as usize;
+                let l = links[k];
+                match rnd(12) {
+                    0 => { drop(fs); fs = FarStore::open(&h).unwrap() }
+                    1 => {
+                        drop(fs);
+                        let f = h.join(format!("far/{l}.{}", ["events", "jsonl", "ckpt.json"][rnd(3) as usize]));
+                        if f.exists() {
+                            use std::io::Write;
+                            std::fs::OpenOptions::new().append(true).open(&f).unwrap().write_all(br#"{"n":7,"c":{"$":"Turn"#).unwrap();
+                        }
+                        fs = FarStore::open(&h).unwrap();
+                    }
+                    2 => { let _ = std::fs::remove_file(h.join(format!("far/{l}.ckpt.json"))); }
+                    r => {
+                        if r == 3 { epoch[k] += 1 }
+                        let e = format!("e{}", epoch[k]);
+                        let head = if epoch_changed(&fs.epoch(l), &e) { 0 } else { fs.head(l) };
+                        let since = match rnd(6) { 0 => head + 2, 1 | 2 => head.saturating_sub(rnd(5)), _ => head };
+                        let to = since + rnd(40);
+                        let items: Vec<Item> = (since + 1..=to).map(|n| {
+                            let th = format!("t{}", rnd(5));
+                            match rnd(9) {
+                                0 => thread(n, &th),
+                                1 | 2 => msg(n, &th, "user", &format!("é \"$\":\"WorkSet\" {}", rnd(9))),
+                                3 => it(n, json!({"$":"ActivityLogged","thread":th,"id":format!("a{n}"),"kind":"tool","text":"x","at":n})),
+                                4 => it(n, json!({"$":"SettingSet","key":"k","value":"v","at":n})),
+                                _ => turn(n, &th),
+                            }
+                        }).collect();
+                        let t = fs.take(l, &e, since, to, &items).unwrap();
+                        if t.reset { kept[k] = ReplayAcc::default() }
+                        for e in t.events { kept[k].push_value(e) }
+                    }
+                }
+                for (k, l) in links.iter().enumerate() {
+                    if rnd(3) > 0 { continue }
+                    let a: Vec<String> = fs.replay_events(l).iter().map(Value::to_string).collect();
+                    let b: Vec<String> = kept[k].events().iter().map(|e| e.to_string()).collect();
+                    assert_eq!(a, b, "seed {seed}, {l}");
+                }
+            }
+        }); });
+    }
 }

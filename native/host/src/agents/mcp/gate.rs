@@ -47,7 +47,7 @@ fn pilot_args(name: &str, args: &Value) -> bool {
         return false;
     };
     match name {
-        "thread_list" => obj.is_empty(),
+        "thread_list" => obj.iter().all(|(k, v)| match k.as_str() { "limit" => v.as_u64().is_some_and(|n| (1..=40).contains(&n)), "offset" => v.is_u64(), "query" | "turn" => v.is_string(), "settled" => v.is_boolean(), _ => false }),
         "thread_read" => {
             obj.keys()
                 .all(|k| matches!(k.as_str(), "threadId" | "limit"))
@@ -127,8 +127,9 @@ impl Caller<'_> {
             return Err(Denial::new("not a local pilot read"));
         }
         let ag = self.ag;
+        let is_running = !strict || ag.world().await.running(self.thread);
         if strict
-            && (!ag.world().await.running(self.thread)
+            && (!is_running
                 || if kicad {
                     !super::kicad_code::enabled(ag).await
                 } else {
@@ -204,7 +205,7 @@ impl Caller<'_> {
     // from this function into the mutating or forwarding dispatchers.
     pub async fn read(&self, name: &str, args: &Value) -> (bool, Value) {
         match name {
-            "thread_list" => self.ag.tool_list(self.thread).await,
+            "thread_list" => self.ag.tool_list(self.thread, args).await,
             "thread_read" => self.ag.tool_read(self.thread, args).await,
             "files_list" | "files_read" => {
                 let tools = self.ag.tool_sets();
@@ -223,7 +224,7 @@ impl Caller<'_> {
         mut args: Value,
         budget: &mut Budget,
     ) -> Result<Value, &'static str> {
-        let (catalog, _, _) = self.server.catalog(self.ag, self.thread).await;
+        let (catalog, _, _) = self.server.catalog(self.ag, self.thread, crate::files::reach::SOON).await;
         if let Err(d) = self
             .authorize(name, &mut args, &catalog, Some(budget))
             .await

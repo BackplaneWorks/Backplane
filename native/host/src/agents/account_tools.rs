@@ -1,12 +1,11 @@
 //! Accounts for agents and bots: `account_list` (each account with what it has left) and the `account` argument of thread_launch, delegate_task and thread_update, by id, email or label.
 //! The person's own choice stands: a thread they pinned (settings/accounts.rs `pinned_to`) is moved only when their own latest message names the account. An agent cannot write that
 //! message for them: what it sends to a thread carries a `MessageFrom` that says so. Who chose is kept beside the binding and said on the timeline.
-use super::{lines::s, now_s, Agents};
+use super::{lines::s, mcp::fail, now_s, Agents};
 use crate::settings::{accounts as ac, fallback as fb};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-fn fail(m: &str) -> (bool, Value) { (false, json!({"error":m})) }
 /// An account named for a new thread: the provider it is of, the binding, and what the timeline calls it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Chosen { pub provider: String, pub id: String, pub epoch: u64, pub label: String }

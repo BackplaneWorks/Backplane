@@ -196,8 +196,8 @@ pub fn bom(lines: &[Value], boards: u64) -> (Vec<Finding>, Vec<String>) {
 
 // ---- (d) the fab outputs ----
 
-/// One set of outputs in mfg/: its folder and files (names and texts of the drill files).
-pub struct Outputs { pub dir: String, pub files: Vec<String>, pub drills: Vec<(String, String)> }
+/// One set of outputs in mfg/: its folder, files, the board layers its Gerbers say they are, and the drill files' names and texts.
+pub struct Outputs { pub dir: String, pub files: Vec<String>, pub layers: Vec<String>, pub drills: Vec<(String, String)> }
 /// A layer's Gerber in a set: KiCad's names ("-F_Cu.gtl", "-In1_Cu.g1", "-Edge_Cuts.gm1") or Protel extensions.
 fn has_layer(files: &[String], kicad: &str, protel: &str) -> bool {
     files.iter().any(|f| { let l = f.to_ascii_lowercase(); l.contains(&format!("-{}", kicad.to_ascii_lowercase())) || l.ends_with(&format!(".{protel}")) })
@@ -211,11 +211,13 @@ pub fn outputs(o: Option<&Outputs>, copper: usize, sel: &[Sel]) -> Vec<Finding> 
     };
     let a = || vec![file_anchor(&o.dir)];
     let mut missing: Vec<String> = vec![];
+    // (a renamed layer is known by its Gerber's own words, not by the file's name)
+    let has = |k: &str| o.layers.contains(&k.replace('_', "."));
     for i in 0..copper {
         let (k, p) = if i == 0 { ("F_Cu".to_string(), "gtl".to_string()) } else if i + 1 == copper { ("B_Cu".to_string(), "gbl".to_string()) } else { (format!("In{i}_Cu"), format!("g{i}")) };
-        if !has_layer(&o.files, &k, &p) { missing.push(k.replace('_', ".")) }
+        if !has(&k) && !has_layer(&o.files, &k, &p) { missing.push(k.replace('_', ".")) }
     }
-    for (k, p) in [("Edge_Cuts", "gm1"), ("F_Mask", "gts"), ("B_Mask", "gbs")] { if !has_layer(&o.files, k, p) && !(k == "Edge_Cuts" && has_layer(&o.files, "Edge_Cuts", "gko")) { missing.push(k.replace('_', ".")) } }
+    for (k, p) in [("Edge_Cuts", "gm1"), ("F_Mask", "gts"), ("B_Mask", "gbs")] { if !has(k) && !has_layer(&o.files, k, p) && !(k == "Edge_Cuts" && has_layer(&o.files, "Edge_Cuts", "gko")) { missing.push(k.replace('_', ".")) } }
     if !missing.is_empty() { v.push(finding("outputs", "error", "outputs_layers", format!("The outputs in {} miss {}", o.dir, missing.join(", ")), format!("The board has {copper} copper layers."), a(), "Export every copper layer, the outline (Edge.Cuts), both masks and silkscreens again")) }
     if o.drills.is_empty() { v.push(finding("outputs", "error", "outputs_drill", format!("No drill file in {}", o.dir), String::new(), a(), "Export the drill files (kicad-cli pcb export drill)")) }
     // the smallest tool in the drill files against the fab's smallest hole (laser microvia files against the microvia minimum)
@@ -228,30 +230,6 @@ pub fn outputs(o: Option<&Outputs>, copper: usize, sel: &[Sel]) -> Vec<Finding> 
         if let Some(l) = lim { if min < l - 1e-9 { v.push(finding("outputs", "error", "outputs_drill_size", format!("{name} drills {}, under the fab's smallest {}", mm(min), mm(l)), String::new(), vec![file_anchor(&format!("{}/{name}", o.dir))], "Enlarge those holes on the board and export again")) } }
     }
     v
-}
-/// Whether two Gerbers were written with the same coordinate format (else their drawings cannot be compared line by line).
-pub fn same_format(a: &str, b: &str) -> bool { let fs = |t: &str| t.lines().find(|l| l.starts_with("%FS")).map(str::to_string); fs(a) == fs(b) && fs(a).is_some() }
-/// A Gerber's layer from its name ("Hubble_DK-F_Cu.gtl" and "x-F_Cu.gbr" are both "F_Cu").
-pub fn layer_key(n: &str) -> String { let t = n.rsplit_once('-').map_or(n, |(_, t)| t); t.rsplit_once('.').map_or(t, |(a, _)| a).to_string() }
-/// The KiCad that wrote a Gerber (its X2 GenerationSoftware line).
-pub fn writer(t: &str) -> String { t.lines().find(|l| l.contains("GenerationSoftware")).unwrap_or("").to_string() }
-fn coords(t: &str) -> Vec<String> {
-    let mut v: Vec<String> = t.split('*').map(str::trim).filter(|s| s.starts_with('X') && (s.ends_with("D01") || s.ends_with("D02") || s.ends_with("D03"))).map(str::to_string).collect(); v.sort(); v
-}
-/// An output set re-exported from the board now, against the set in mfg/, layer by layer: written by the same KiCad, the whole drawing is
-/// compared (dates left out); by another KiCad (its apertures and fills are its own), only the outline's points. Answers the layers that
-/// differ and how many were compared.
-pub fn stale_layers(exported: &[(String, String)], kept: &[(String, String)]) -> (Vec<String>, usize) {
-    let norm = |t: &str| t.lines().filter(|l| !l.contains("CreationDate") && !l.starts_with("G04") && !l.contains("GenerationSoftware") && !l.starts_with(';')).collect::<Vec<_>>().join("\n");
-    let (mut stale, mut n) = (vec![], 0);
-    for (name, t) in exported {
-        let key = layer_key(name);
-        let Some((_, k)) = kept.iter().find(|(m, _)| layer_key(m) == key) else { continue };
-        if !same_format(t, k) { continue }
-        if writer(t) == writer(k) { n += 1; if norm(t) != norm(k) { stale.push(key) } }
-        else if key == "Edge_Cuts" { n += 1; if coords(t) != coords(k) { stale.push(key) } }
-    }
-    (stale, n)
 }
 
 // ---- (e) assembly ----

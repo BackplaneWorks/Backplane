@@ -439,12 +439,8 @@ fn get(home: &Path, url: &str) -> (String, String) {
     (code, body)
 }
 pub fn today() -> String {
-    let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) / 86400;
-    // civil from days (Howard Hinnant)
-    let z = d as i64 + 719468; let era = z.div_euclid(146097); let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365; let y = yoe + era * 400; let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153; let dd = doy - (153 * mp + 2) / 5 + 1; let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    format!("{:04}-{:02}-{:02}", if m <= 2 { y + 1 } else { y }, m, dd)
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    crate::state::fam::day_of(secs)
 }
 /// Whether this hub may reach the fab's pages: never on a copy or a test hub (stand-in agents), nor with BACKPLANE_FAB_OFFLINE=1.
 pub fn may_fetch() -> bool { !crate::copy::on() && std::env::var_os("BACKPLANE_AGENTS").is_none() && std::env::var("BACKPLANE_FAB_OFFLINE").map_or(true, |v| v != "1") }

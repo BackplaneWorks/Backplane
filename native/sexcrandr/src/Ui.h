@@ -41,6 +41,8 @@ class Ui {
     };
     void pushDebugMessage(const std::string& text, uint32_t color = 0, float durationSec = 4.5f,
                           const std::string& key = {});
+    // Whether a timed message is fading out or due to go, so the next frame differs.
+    bool fading() const;
 
     const Component* selected = nullptr;
     const Component* hovered = nullptr;

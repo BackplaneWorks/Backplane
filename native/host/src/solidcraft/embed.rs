@@ -1742,7 +1742,8 @@ pub async fn unsaved_docs(root: &str) -> Vec<String> {
     unsaved_docs_checked(root).await.unwrap_or_default()
 }
 /// Update the sync status on a remote session and publish it to clients.
-pub async fn set_sync_state(hub: &Arc<Hub>, root: &str, sync: Value) {
+pub async fn set_sync_state(hub: &Arc<Hub>, root: &str, mut sync: Value) {
+    if sync["state"] == "synced" { crate::files::mirrorlist::Short::tell(super::remote::short(root), &mut sync) }
     let changed = with(root, |s| {
         if s.sync == sync { false } else { s.sync = sync; true }
     });
@@ -1872,7 +1873,7 @@ async fn resolve_target_root(hub: &Arc<Hub>, p: &Value) -> Result<(String, Optio
             let m = hub.model().await;
             m.projects.get(rem).is_some_and(|p| !p.removed)
                 || m.threads.values().any(|t| !t.deleted && t.project == rem)
-                || crate::net::peerws::connected(&hub.cfg.home, link)
+                || crate::net::peerws::open(&hub.cfg.home, link)
                 || super::remote::cache_dir(&hub.cfg.home, link, proj_id).is_dir()
         };
         if !known {
@@ -1981,7 +1982,20 @@ impl RpcHandler for EmbedRpc {
                             x.reason.clear();
                         });
                         publish(hub, &root).await;
-                        match super::remote::sync_pull(hub, link, proj_id, super::remote::PullMode::Merge).await {
+                        let telling = {
+                            let (hub, root) = (hub.clone(), root.clone());
+                            crate::files::mirrorfetch::tell(super::remote::cache_dir(&hub.cfg.home, link, proj_id), move |far| {
+                                let (hub, root) = (hub.clone(), root.clone());
+                                async move {
+                                    let Some((done, total)) = far else { return };
+                                    let still = with(&root, |x| { let still = x.state == "starting" && x.sync["state"] == "syncing"; if still { x.sync = json!({"state": "syncing", "done": done, "total": total}); } still });
+                                    if still { publish(&hub, &root).await; }
+                                }
+                            })
+                        };
+                        let pulled = super::remote::sync_pull(hub, link, proj_id, super::remote::PullMode::Merge).await;
+                        drop(telling);
+                        match pulled {
                             Ok(sync_res) => {
                                 let conflicts = sync_res["conflicts"].as_array().map_or(0, Vec::len);
                                 let sync_val = if conflicts > 0 {
@@ -2349,7 +2363,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_session_from_attach_to_close() {
-        use std::os::unix::fs::PermissionsExt;
         let base = crate::plat::tmp::short_dir("sc-e");
         let (home, proj, bin) = (base.join("home"), base.join("proj"), base.join("bin"));
         for d in [&home, &proj.join("mech"), &bin] { std::fs::create_dir_all(d).unwrap(); }
@@ -2374,8 +2387,7 @@ mod tests {
         assert!(r["ok"] == false && r["error"].as_str().unwrap().contains("does not exist"), "{r}");
         // the stand-in program
         let noted = base.join("noted");
-        std::fs::write(bin.join("solidcraft"), format!("#!/bin/sh\necho \"$@\" > '{n}.tmp'\necho \"$SOLIDCRAFT_CONTROL_TOKEN $DISPLAY [$WAYLAND_DISPLAY] $SOLIDCRAFT_CONTROL_DIR $SOLIDCRAFT_SETTINGS_DIR $XDG_DATA_HOME $SOLIDCRAFT_NO_TELEMETRY $SOLIDCRAFT_UPDATE_CHECK\" >> '{n}.tmp'\nmv '{n}.tmp' '{n}'\nexec sleep 300\n", n = noted.display())).unwrap();
-        std::fs::set_permissions(bin.join("solidcraft"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::plat::tmp::exe(&bin.join("solidcraft"), format!("#!/bin/sh\necho \"$@\" > '{n}.tmp'\necho \"$SOLIDCRAFT_CONTROL_TOKEN $DISPLAY [$WAYLAND_DISPLAY] $SOLIDCRAFT_CONTROL_DIR $SOLIDCRAFT_SETTINGS_DIR $XDG_DATA_HOME $SOLIDCRAFT_NO_TELEMETRY $SOLIDCRAFT_UPDATE_CHECK\" >> '{n}.tmp'\nmv '{n}.tmp' '{n}'\nexec sleep 300\n", n = noted.display()));
         runtime::test_over().lock().unwrap().insert(home.clone(), bin.clone());
         let r = hub.request(&mut conn, &json!({"id": 5, "m": "editor.solidcraft.attach", "p": {"project": root, "file": "mech/a.step", "container": 9, "toplevel": 8, "display": ":99"}})).await.into_iter().find(|f| f["t"] == "reply").unwrap();
         assert_eq!((r["state"].as_str(), r["gen"].as_u64(), r["container"].as_u64(), r["runtime"]["installed"].as_bool()), (Some("starting"), Some(1), Some(9), Some(true)), "{r}");
@@ -2451,7 +2463,7 @@ mod tests {
         assert!(!crate::plat::proc::alive(pid) && control(&root).is_none());
         let r = hub.request(&mut conn, &json!({"id": 11, "m": "editor.solidcraft.bring_back", "p": {"project": root, "container": 1, "toplevel": 1}})).await.into_iter().find(|f| f["t"] == "reply").unwrap(); assert_eq!(r["ok"], false);
         // a program that dies at once: failed, with what it said
-        std::fs::write(bin.join("solidcraft"), "#!/bin/sh\necho 'error: no GPU adapter' >&2\nexit 7\n").unwrap();
+        crate::plat::tmp::exe(bin.join("solidcraft"), "#!/bin/sh\necho 'error: no GPU adapter' >&2\nexit 7\n");
         let r = hub.request(&mut conn, &json!({"id": 12, "m": "editor.solidcraft.attach", "p": {"project": root, "file": "mech/a.step"}})).await.into_iter().find(|f| f["t"] == "reply").unwrap(); assert_eq!(r["gen"], 2, "{r}");
         for _ in 0..200 { if info(&hub)["state"] == "failed" { break } tokio::time::sleep(Duration::from_millis(25)).await; }
         let i = info(&hub); assert!(i["state"] == "failed" && i["reason"].as_str().unwrap().contains("code 7") && i["reason"].as_str().unwrap().contains("no GPU adapter"), "{i}");
@@ -2483,7 +2495,6 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn remote_attach_syncs_mirror_spawns_solidcraft_and_closes_cleanly() {
         use crate::net::{farstore::FarStore, farsync::FarSync, peering::tests::{know, link_by_code, node_extra}, peerws, rpc::Router};
-        use std::os::unix::fs::PermissionsExt;
 
         let owner = node_extra("sc-emb-owner", false, false, None).await;
         let viewer = node_extra("sc-emb-viewer", false, false, None).await;
@@ -2528,8 +2539,7 @@ mod tests {
         let bin = viewer.home.join("standin-bin");
         std::fs::create_dir_all(&bin).unwrap();
         let noted = viewer.home.join("noted");
-        std::fs::write(bin.join("solidcraft"), format!("#!/bin/sh\necho \"$@\" > '{n}'\nexec sleep 300\n", n = noted.display())).unwrap();
-        std::fs::set_permissions(bin.join("solidcraft"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::plat::tmp::exe(&bin.join("solidcraft"), format!("#!/bin/sh\necho \"$@\" > '{n}'\nexec sleep 300\n", n = noted.display()));
         runtime::test_over().lock().unwrap().insert(viewer.home.clone(), bin.clone());
 
         let (mut vconn, _) = viewer.hub.connect(true);

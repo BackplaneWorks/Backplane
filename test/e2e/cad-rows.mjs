@@ -1,12 +1,11 @@
 // C02 (KiCad) from the hub: bun test/e2e/cad-rows.mjs HUB_BIN OUTDIR [port]. A fixture hub with the ecc83 board; Settings > CAD's kicad.path is set; the hub then runs kicad-cli
 // itself for review.checks (ERC + DRC) and review.release (exports). Prints {id,check,ok,evidence} lines. KICAD_CLI (default /usr/bin/kicad-cli) is the path to set.
-import {writeFileSync,existsSync,readdirSync,readFileSync} from 'node:fs';
+import {writeFileSync,readdirSync} from 'node:fs';
 import {startFixtureHub} from './lib/hubfx.mjs';
-import {client,sleep} from '../perf/lib.mjs';
+import {sleep} from '../perf/lib.mjs';
 const [bin,out,port0]=process.argv.slice(2);process.env.NO_SCOPE='1';Object.assign(process.env,{GIT_AUTHOR_NAME:'e2e',GIT_AUTHOR_EMAIL:'e2e@x',GIT_COMMITTER_NAME:'e2e',GIT_COMMITTER_EMAIL:'e2e@x'}); // a release tags: git wants an identity
 const cli=process.env.KICAD_CLI||'/usr/bin/kicad-cli';const res=[];const rec=(id,check,ok,evidence)=>{const o={id,check,ok,evidence};res.push(o);console.log(JSON.stringify(o))};
 const fx=await startFixtureHub({bin,root:out,port:Number(port0||3860),threads:1,seedTurns:false});
-import('node:child_process').then(()=>{});
 const {execSync}=await import('node:child_process');execSync(`git add -A && git -c user.name=e2e -c user.email=e2e@x commit -qm fixture`,{cwd:fx.state.root+'/proj'});
 const c=fx.client;const th=fx.state.threads[0];
 const s=await c.rpc('setting.set',{key:'kicad.path',value:cli},10000);rec('C02','Settings > CAD kicad.path accepted',s?.o?.ok===true,`setting.set kicad.path=${cli} -> ${JSON.stringify(s?.o).slice(0,100)}`);

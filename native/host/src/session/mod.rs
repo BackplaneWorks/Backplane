@@ -21,6 +21,7 @@ pub mod thread_actions;
 pub mod pages;
 pub mod event_type;
 pub use event_type::event_type;
+#[cfg(test)] pub use actor::ViewActor;
 pub use actor::{target_thread, begin_watch, finish_watch, forget, is_job, record_answer, record_read, record_read_bound, record_reply, record_reply_bound, record_reply_bound_m, replied, replied_late, take_reads};
 /// Registers this lane's handlers: `thread.search`, `thread.find`, `composer.popup` (sub-ms sigil/slash completion), and message delete, and starts their index (index.rs).
 pub fn start(hub: &Arc<Hub>) {
@@ -700,7 +701,7 @@ fn design_desktop(local: bool, client: &Value, id: u64) -> Option<u64> {
 
 const HUB_OWNED_KEYS: &[&str] = &[
     "designDesktop", "window", "page", "reads", "local", "wants", "botPage", "roomPage",
-    "subLog", "subView", "liveText", "incoming", "memory", "noOverlay",
+    "subLog", "subView", "liveText", "liveParas", "incoming", "memory", "noOverlay",
 ];
 
 fn strip_hub_owned(params: &mut Value) {
@@ -725,10 +726,10 @@ fn clone_view_params(p: &Value) -> Value {
 }
 
 /// PRESENTER_UNAVAILABLE is retryable on the wire: a target the Rust presenter has not ported (the helper is not running) or a helper that is restarting answers "not yet", never "no"
-/// (Hub::error has retryable:false for every code).
+/// (Hub::error has retryable:false for every code). `kind` says this hub keeps the two apart: a thread that is gone is STALE_VIEW, never this.
 /// A refused typed field's name for the log (` field "title"`), never its text: which box the window types into that nothing takes.
 fn field_of(params: &Value) -> String { if params["action"] != "bfield" { return String::new() } params["value"].as_str().and_then(|v| v.split_once('\u{1f}')).map(|(n, _)| format!(" field {:?}", n.chars().take(60).collect::<String>())).unwrap_or_default() }
-fn unavailable(id: &Value) -> Value { json!({"t":"reply","id":id,"ok":false,"error":{"code":"PRESENTER_UNAVAILABLE","retryable":true,"compatibilityRequired":false}}) }
+fn unavailable(id: &Value) -> Value { json!({"t":"reply","id":id,"ok":false,"error":{"code":"PRESENTER_UNAVAILABLE","retryable":true,"kind":"later","compatibilityRequired":false}}) }
 
 /// The error a policy reply stands for: `refused` (page action not offered / token not held) is INVALID_REQUEST, `stale` (the target does not exist) STALE_VIEW.
 fn policy_error(pol: &Value) -> Option<&'static str> {
@@ -907,7 +908,19 @@ impl Hub {
             Some("room") => Some(crate::present::swarmform::viewer_thread(&params["roomPage"])).filter(|t| !t.is_empty()), _ => None };
         // infinite context (bots/recall/progress.rs): how far the shown thread's memory is written, for its context chip
         if let (Some(th), Some(o)) = (shown.as_deref(), params.as_object_mut()) { if let Some(m) = crate::bots::recall::progress::shown(&self.cfg.home, th) { o.insert("memory".into(), m); } }
-        let (window, page_json_arc, sub_log_ready) = match { prof!("view.window_for"); self.window_for(p, before, shown.as_deref()).await } {
+        // the finished paragraphs of the reply being written (paras.rs), for a view that asks, over the newest page of the thread's own timeline
+        let paras_of = shown.as_deref().filter(|_| p["paragraphs"] == json!(1) && before == 0 && p["session"]["sub"].as_str().unwrap_or("").is_empty());
+        self.paras.watch(c.client, paras_of);
+        let mut paras = paras_of.map(|t| self.paras.shown(t)).unwrap_or_default();
+        let mut out = { prof!("view.window_for"); self.window_for(p, before, shown.as_deref()).await };
+        // read before the page and after it: one gone meanwhile became a message, and the page is read again to have it
+        for _ in 0..3 {
+            let Some(t) = paras_of.filter(|_| !paras.is_empty()) else { break };
+            let had = std::mem::replace(&mut paras, self.paras.shown(t));
+            if had.iter().all(|(id, _)| paras.iter().any(|(x, _)| x == id)) { break }
+            out = self.window_for(p, before, shown.as_deref()).await;
+        }
+        let (window, page_json_arc, sub_log_ready) = match out {
             Some(out) => (Some(out.window), Some((out.page_source, out.bb, out.fp_bb, out.rows_fp, out.page_size, out.fold_boundary)), out.sub_log_ready),
             None => (None, None, None),
         };
@@ -944,16 +957,27 @@ impl Hub {
         // the person's messages the hub took and the thread's agent has not logged yet, on the newest page only (present/thread.rs)
         if let (Some(th), true, 0) = (shown.as_deref(), has_page, before) { let inc = self.incoming(th); if !inc.is_empty() { if let Some(o) = params.as_object_mut() {
             o.insert("incoming".into(), Value::Array(inc.into_iter().map(|(id, text, at)| json!({"id": id, "text": text, "at": at})).collect())); } } }
+        if let (true, Some(o)) = (has_page && !paras.is_empty(), params.as_object_mut()) { o.insert("liveParas".into(), paras.iter().map(|(id, text)| json!({"id": id, "text": text})).collect()); }
         // the thread's subagent log, for the Subagents panel's rows and their drill-down (present/panels.rs `subs_at`)
         let has_sub_log = sub_log_ready.is_some();
-        if let (Some(_th), true) = (shown.as_deref(), has_page) {
-            let log = match sub_log_ready {
-                Some(SubLogSnap::Ready(v)) => (*v).clone(),
-                Some(SubLogSnap::Hydrate { thread, count, snap }) => (*self.hydrate_sub_log(thread, count, snap).await).clone(),
-                None => Value::Null,
+        let cached_sub_log_for_presenter: Option<std::sync::Arc<Value>> = if let (Some(_th), true) = (shown.as_deref(), has_page) {
+            let log_arc: Option<std::sync::Arc<Value>> = match sub_log_ready {
+                Some(SubLogSnap::Ready(v)) => Some(v),
+                Some(SubLogSnap::Hydrate { thread, count, snap }) => Some(self.hydrate_sub_log(thread, count, snap).await),
+                None => None,
             };
-            if let Some(o) = params.as_object_mut() { o.insert("subLog".into(), log); }
-        }
+            if self.presenter.wants_log() {
+                let log = log_arc.as_deref().cloned().unwrap_or(Value::Null);
+                if let Some(o) = params.as_object_mut() { o.insert("subLog".into(), log); }
+                None
+            } else {
+                // Bind `subLog` zero-copy via `CachedSubLogGuard` on the presenter thread: zero deep clone
+                // on every `rpc.view.update`.
+                log_arc
+            }
+        } else {
+            None
+        };
         // the subagent this window has open over the thread (its session's `sub`: the call that started it), its own timeline in place of the thread's
         if let (Some(th), true) = (shown.as_deref(), has_page) { if let Some(k) = p["session"]["sub"].as_str().filter(|k| !k.is_empty() && k.len() <= 256) {
             let v = if has_sub_log { self.sub_view_for(th, k).await } else { Value::Null };
@@ -961,7 +985,7 @@ impl Hub {
         if let (Some(o), true) = (params.as_object_mut(), p.get("session").map_or(false, Value::is_object)) { o.insert("session".into(), actor::input(c.client, &view_id, p)); }
         { let reads = actor::take_reads(c.client, &view_id, &p["target"]); if let Some(o) = params.as_object_mut() { o.remove("reads"); if !reads.is_empty() { o.insert("reads".into(), Value::Array(reads)); } } }   // only the hub says what it read
         // Hub.autosettle.read_view: mark the opened thread read before building the view so the reply itself reflects the read state immediately.
-        let mut rev = rev;
+        // Its write follows and nobody waits for it (`Policy::read_now`): `rev` is the log's without it, and the window hears of it as of any other line.
         if m == "view.open" {
             let th = match p["target"]["kind"].as_str() { Some("thread") => p["target"]["id"].as_str().map(str::to_string), Some("bot") => bot.as_ref().map(|(_, t)| t.clone()), _ => None };
             if let (Some(th_id), Some(pol)) = (th.as_deref().filter(|t| !t.is_empty()), crate::statehost::policies()) {
@@ -969,11 +993,8 @@ impl Hub {
                     crate::agents::skills::warm_popup_index(cwd);
                 }
             }
-            if let (Some(th), Some(pol)) = (th.filter(|t| !t.is_empty() && acknowledges(m, self.far().map_or(false, |f| f.has(t)))), crate::statehost::policies()) {
-                let evs = pol.read(&th, now_ms() / 1000).await;
-                if !evs.is_empty() && self.commit_many(&evs).await.is_ok() {
-                    rev = self.revision().await;
-                }
+            if let (Some(th), Some(pol)) = (th.filter(|t| !t.is_empty() && acknowledges(m, self.far().map_or(false, |f| f.has(t)))), crate::statehost::policy_for(self)) {
+                pol.read_now(&th, now_ms() / 1000, |evs| self.commit_later(evs));
             }
         }
         actor::set_local(&mut params, actor::local_in(c.client, &view_id, m, &p["target"]));
@@ -982,8 +1003,10 @@ impl Hub {
         let presented = { let pr = self.presenter.clone(); let rt = tokio::runtime::Handle::current();
             match tokio::task::spawn_blocking(prof_carry!(move || {
                 let _page_guard = crate::present::thread::CachedPageGuard::set_source(cached_page_for_presenter);
+                let _sub_log_guard = crate::present::thread::CachedSubLogGuard::set(cached_sub_log_for_presenter);
                 let mut originals = crate::retained::Originals::default();
                 let res = originals.run(|| { prof!("present.view"); rt.block_on(pr.view_presented(&params)) });
+                drop(_sub_log_guard);
                 drop(_page_guard);
                 // Drop `params` (which holds `session` + `subLog`) off the RPC critical path.
                 #[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
@@ -1002,6 +1025,13 @@ impl Hub {
                 let err_action = p["action"].as_str().unwrap_or("");
                 let err_field = field_of(p);
                 eprintln!("view unavailable: target {err_kind} action {err_action:?}{err_field}: {e:#}");
+                // (a window asks again every few seconds: said once in 30 s)
+                static SAID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let (th, now) = (p["target"]["id"].as_str().unwrap_or(""), crate::hub::now_ms());
+                if err_kind == "thread" && th.contains('~') && now.saturating_sub(SAID.load(std::sync::atomic::Ordering::Relaxed)) >= 30_000 {
+                    SAID.store(now, std::sync::atomic::Ordering::Relaxed);
+                    if let Some(line) = self.mirrors().lacks(th, self.far().is_some_and(|f| f.has(th))) { eprintln!("{line}"); }
+                }
                 return vec![unavailable(&id)];
             }
         }; // (content-free: kind, action and the presenter's reason)
@@ -2090,53 +2120,6 @@ mod nohelper_tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    #[tokio::test]
-    #[ignore]
-    async fn bench_sub_log_incremental_vs_full_600_rows() {
-        let home = crate::plat::tmp::dir("sub-log-bench");
-        let sub_key = crate::agents::bg::log("t1");
-        let mut lines = String::new();
-        lines.push_str("{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"P\",\"root\":\"/tmp\",\"at\":1}\n");
-        lines.push_str("{\"$\":\"ThreadCreated\",\"id\":\"t1\",\"project\":\"p1\",\"title\":\"T1\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"claude\",\"model\":\"\",\"at\":1}\n");
-        for i in 0..600u64 {
-            lines.push_str(&format!(
-                "{{\"$\":\"ActivityLogged\",\"thread\":\"{sub_key}\",\"act\":\"s{i}\",\"tone\":\"c1\",\"kind\":\"Bash\",\"summary\":\"cargo test --offline module_{i} -- --nocapture\",\"at\":{}}}\n",
-                100 + i
-            ));
-        }
-        std::fs::write(home.join("events.jsonl"), lines).unwrap();
-        let cfg = crate::hub::Cfg { home: home.to_path_buf(), version: "0.1.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
-        let h = Hub::start(cfg, std::sync::Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
-
-        // Warm cache at 600 rows.
-        let _ = h.sub_log_for("t1").await;
-
-        let iters = 50u64;
-        // Measure full 600-row hydration (old behavior) on each +1 append.
-        let mut full_ns = 0u128;
-        let mut inc_ns = 0u128;
-        for i in 0..iters {
-            h.commit(&json!({"$":"ActivityLogged","thread":sub_key,"act":format!("inc{i}"),"tone":"c1","kind":"Read","summary":format!("src/file_{i}.rs"),"at":800 + i})).await.unwrap();
-            let snap = { h.model().await.tail_ents_snap(&sub_key, crate::present::panels::SUB_WINDOW) };
-            let t0 = std::time::Instant::now();
-            let ents = snap.resolve();
-            let rows: Vec<(String, String, String, u64)> = crate::model::Model::hydrate_tail(&h.store, &ents).into_iter().map(|r| (r.role, r.akind, r.text, r.at)).collect();
-            let v_full = crate::present::panels::sub_log(&rows);
-            full_ns += t0.elapsed().as_nanos();
-
-            let t1 = std::time::Instant::now();
-            let v_inc = h.sub_log_for("t1").await;
-            inc_ns += t1.elapsed().as_nanos();
-            assert_eq!(v_inc["calls"], v_full);
-        }
-        let full_ms = full_ns as f64 / 1e6 / iters as f64;
-        let inc_ms = inc_ns as f64 / 1e6 / iters as f64;
-        eprintln!(
-            "SUB_LOG_HYDRATE_BENCH (600-row window, +1 append, {iters} iters): full={full_ms:.3}ms | incremental={inc_ms:.3}ms | speedup={:.1}x",
-            full_ms / inc_ms.max(0.0001)
-        );
-        let _ = std::fs::remove_dir_all(&home);
-    }
 }
 
 #[cfg(test)]

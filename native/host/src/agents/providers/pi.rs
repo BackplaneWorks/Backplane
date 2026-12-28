@@ -53,7 +53,9 @@ pub const APPROVAL_TITLE: &str = "backplane:approval";
 pub const EXT: &str = include_str!("pi_ext.js");
 
 /// Written whole and moved into place (turns of several threads may start at once): PiRun.write.
+/// Refuses a folder of an empty home (`"".join("pi")`): that is the current folder, whichever it is.
 pub fn write_atomic(dir: &std::path::Path, name: &str, text: &str) -> std::io::Result<()> {
+    if dir.parent().is_none_or(|p| p.as_os_str().is_empty()) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "no home to write to")) }
     use std::sync::atomic::{AtomicU64, Ordering};
     static N: AtomicU64 = AtomicU64::new(0);
     std::fs::create_dir_all(dir)?;
@@ -149,7 +151,7 @@ pub fn what(args: &Value) -> String {
 }
 /// Pi.label: a call's line: a shell's is its command; Backplane's own tools by name; others their name and what they work on.
 pub fn label(name: &str, args: &Value) -> String {
-    if name == "bash" { or(gs(args, "command", ""), "bash").to_string() }
+    if super::acp::is_shell_name(name) { super::acp::extract_command(args, true).unwrap_or_else(|| name.to_string()) }
     else if name.starts_with("mcp__backplane__") { format!("backplane {}", dl::drop(name, 16)) }
     else { let w = what(args); if w.is_empty() { name.to_string() } else { format!("{name} {w}") } }
 }
@@ -321,6 +323,7 @@ mod tests {
         assert_eq!(d.env(&a), vec![("BACKPLANE_PI_MCP".to_string(), a.mcp_url.clone()), ("BACKPLANE_PI_PCBPARTS".into(), a.pcbparts_url.clone()), ("BACKPLANE_PI_MODE".into(), "ask".into())]);
         a.model = "default".into(); a.effort = "".into(); a.session = "sess-1".into();
         assert_eq!(d.argv(&a)[3], "sess-1"); assert_eq!(d.argv(&a).len(), 8);
+        a.home = String::new(); assert_eq!(d.argv(&a)[7], "P", "no home: the instructions themselves"); assert!(!std::path::Path::new("pi").exists(), "and nothing in the current folder");
     }
 
     #[test] fn a_turn_streams_a_reply_and_ends() {
@@ -374,5 +377,10 @@ mod tests {
         let mut d = PiDriver::new(); d.start(&ti("full-access"));
         let r = feed(&mut d, &[o]);
         assert!(r[0].asks().is_empty()); assert_eq!(r[0].send, vec![r#"{"type":"extension_ui_response","id":"u1","confirmed":true}"#]);
+    }
+    #[test] fn shell_alias_labels_extract_command() {
+        assert_eq!(label("shell_execute", &json!({"command":"cargo test"})), "cargo test");
+        assert_eq!(label("execute", &json!({"cmd":"ls -la"})), "ls -la");
+        assert_eq!(label("shell", &json!({"argv":["bash","-c","echo ok"]})), "echo ok");
     }
 }

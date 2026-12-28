@@ -77,7 +77,8 @@ pub fn about() -> Value {
         "antigravity":{"cli":"","labels":{"default":"Antigravity's own default"}},
         "opencode":{"cli":"","version":"","labels":{"default":"opencode's configured default"},"error":""},
         "pi":{"cli":"","labels":{"default":"Pi's configured default"},"efforts":{"default":["off","minimal","low","medium","high"]}},
-        "omp":{"cli":"","labels":{"default":"Oh My Pi's configured default"},"efforts":{"default":["off","auto","minimal","low","medium","high"]}}
+        "omp":{"cli":"","labels":{"default":"Oh My Pi's configured default"},"efforts":{"default":["off","auto","minimal","low","medium","high"]}},
+        "deepseek":crate::agents::providers::deepseek::about("", None)
     })
 }
 
@@ -103,7 +104,7 @@ pub fn sanitize_model_now(provider: &str, model: &str) -> String {
 }
 /// The info for a machine whose CLIs have not been asked: Claude's aliases and nothing else.
 pub fn builtin() -> String {
-    json!({"claude":["fable","opus","sonnet","haiku"],"codex":[],"grok":[],"muse":[],"antigravity":[],"opencode":[],"pi":[],"omp":[],
+    json!({"claude":["fable","opus","sonnet","haiku"],"codex":[],"grok":[],"muse":[],"antigravity":[],"opencode":[],"pi":[],"omp":[],"deepseek":[],
         "agy":{"pin":AGY_PIN,"have":"","old":"","plat":true,"accts":[],"signed":[]},"about":about()}).to_string()
 }
 
@@ -208,7 +209,7 @@ mod picker_tests {
         let row = |a: &str| p["providers"].as_array().unwrap().iter().find(|r| r["label"] == a).unwrap().clone();
         assert_eq!((row("codex")["ok"].clone(), row("codex")["on"].clone(), row("codex")["note"].clone()), (json!(true), json!(true), json!("Codex CLI")));
         assert_eq!((row("claude")["ok"].clone(), row("claude")["on"].clone(), row("claude")["note"].clone()), (json!(false), json!(false), json!("not installed")));
-        for a in ["grok", "muse", "antigravity", "opencode", "pi", "omp"] { assert_eq!(row(a)["ok"], false, "{a}") }
+        for a in ["grok", "muse", "antigravity", "opencode", "pi", "omp", "deepseek"] { assert_eq!(row(a)["ok"], false, "{a}") }
         assert_eq!(p["models"].as_array().unwrap().iter().map(|m| m["value"].as_str().unwrap()).collect::<Vec<_>>(), ["", "gpt-6.1-sol"]);
         let agents = picker_agents(Some(&info));
         assert_eq!(agents["codex"]["ok"], true); assert_eq!(agents["codex"]["models"].as_array().unwrap().len(), 2); assert_eq!(agents["claude"]["ok"], false);

@@ -45,12 +45,6 @@ pub fn word_at(text: &str, off: usize) -> Range<usize> {
     last
 }
 
-/// Triple click selects the whole block; a position past the end of text is the end of its block.
-pub fn block_range(texts: &[Text], block: usize) -> Option<Selection> {
-    let t = texts.get(block)?;
-    Some(Selection { anchor: Pos { block, off: 0 }, head: Pos { block, off: t.text.len() } })
-}
-
 /// Triple click in a block holding newlines (a code block, a file's text): the logical line at `pos`, its newline not included; a
 /// position past the end is the last line, an empty line an empty range there. A block without a newline: the whole block.
 pub fn line_range(texts: &[Text], pos: Pos) -> Option<Selection> {

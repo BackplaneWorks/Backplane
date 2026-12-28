@@ -2,7 +2,7 @@
 //! engine Settings, Voice chooses, then given to the ring's bot (Pebble) as the person's own words. One note is heard at a time (the local engine
 //! loads its model for each), the app's retries of one recording are one note, and a note the hub stopped on (a restart, a crash) is taken up again
 //! at the next start. `ring.*` lists, finds, hears again and sends again; `/ring/audio/<id>?k=` plays one recording to whoever has its link.
-use super::rpc::{now_s, Bots};
+use super::{far::gs, rpc::{now_s, Bots}};
 use crate::api::{Caller, Fut, HttpHandler, HttpReply, RpcHandler};
 use crate::auth::Req;
 use crate::hub::Hub;
@@ -34,7 +34,6 @@ static TEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0)
 async fn home_of(hub: &Hub) -> Value { hub.setting("ring.home").await.and_then(|t| serde_json::from_str::<Value>(&t).ok()).filter(|v| v["url"].as_str().map_or(false, |u| !u.is_empty())).unwrap_or(Value::Null) }
 fn claim(id: &str) -> bool { BUSY.lock().unwrap().get_or_insert_with(HashSet::new).insert(id.to_string()) }
 fn release(id: &str) { if let Some(s) = BUSY.lock().unwrap().as_mut() { s.remove(id); } }
-fn gs<'a>(p: &'a Value, k: &str) -> &'a str { p.get(k).and_then(Value::as_str).unwrap_or("") }
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> { tokio::task::spawn_blocking(f).await.ok() }
 
 /// Where phones and browsers reach this hub: BACKPLANE_HOOK_URL, else (when tailnet is enabled) the HTTPS address `tailscale serve` gives its port, else the address it listens on.

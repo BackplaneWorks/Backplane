@@ -207,7 +207,7 @@ fn push_json(
 }
 
 pub fn parse_json_tree(text: &str, collapsed: &HashSet<String>) -> Result<Vec<JsonRow>, String> {
-    let val: Value = serde_json::from_str(text).map_err(|e| format!("Invalid JSON: {e}"))?; // i18n-ok: parser error
+    let val: Value = serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(text)).map_err(|e| format!("Invalid JSON: {e}"))?; // i18n-ok: parser error
     let mut rows = Vec::new();
     push_json(&val, "root".into(), 0, "root".into(), collapsed, &mut rows);
     Ok(rows)
@@ -720,6 +720,14 @@ mod tests {
     use super::*;
     use core::prelude::v1::test;
     use std::io::Write;
+
+    #[test]
+    fn json_after_a_byte_order_mark_is_a_tree() {
+        let rows = parse_json_tree("\u{feff}{\r\n  \"a\": 1\r\n}", &HashSet::new()).unwrap();
+        assert_eq!(rows.iter().map(|r| (r.key.as_str(), r.value.as_str())).nth(1), Some(("a", "1")));
+        assert!(parse_json_tree("\u{feff}\u{feff}{\"a\":1}", &HashSet::new()).is_err());
+        assert!(parse_json_tree("{\n  \"a\": 1,\n}", &HashSet::new()).unwrap_err().contains("line 3"));
+    }
 
     #[test]
     fn tar_and_tgz_archives_parse_entries() {

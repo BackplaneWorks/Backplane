@@ -140,14 +140,14 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
     { let a = act.clone(); sw = sw.child(chip(cx, light, format!("cat-own-{name_f}"), w("own"), color.is_empty(), move |this, cx| send(this, &a, "color\u{1f}".into(), cx))); }
     for (i, p) in raw["presets"].as_array().into_iter().flatten().enumerate() {
         let (hex, pname) = (string(p, "color"), string(p, "name")); let on = hex.eq_ignore_ascii_case(&color);
-        let Some(col) = super::cards::hex(&hex) else { continue };
+        let Some(col) = super::badge::parse_css(&hex) else { continue };
         let a = act.clone(); let v = format!("color\u{1f}{hex}");
         sw = sw.child(div().id(SharedString::from(format!("cat-color-{name_f}-{i}"))).size(px(22.)).bg(col).cursor_pointer().border_2().border_color(if on { c("text") } else { c("line") })
             .tooltip(crate::keys::tip(&trs(&pname), "", light))
             .on_click(cx.listener(move |this, _, _, cx| send(this, &a, v.clone(), cx))));
     }
     let custom_on = !color.is_empty() && !raw["presets"].as_array().into_iter().flatten().any(|p| string(p, "color").eq_ignore_ascii_case(&color));
-    if custom_on { if let Some(col) = super::cards::hex(&color) { sw = sw.child(div().size(px(22.)).bg(col).border_2().border_color(c("text"))); } }
+    if custom_on { if let Some(col) = super::badge::parse_css(&color) { sw = sw.child(div().size(px(22.)).bg(col).border_2().border_color(c("text"))); } }
     sw = sw.child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).ml_2().child(w("custom"))).children(field(fields, light, &custom_f, 92.));
     { let (a, cf) = (act.clone(), custom_f.clone()); sw = sw.child(chip(cx, light, format!("cat-custom-{name_f}"), w("use"), false, move |this, cx| {
         let t = text_of(this, &cf, cx);

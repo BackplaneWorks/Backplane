@@ -2,15 +2,16 @@
 //! renamed to `<link>~<id>`). It is NOT the policy state: autosettle, turn-end, star and the rest read only `statehost::policies()`, so
 //! they never act on another machine's threads, and nothing here reaches the log. Fed beside `Hub::fold_mirror` (start replay, pushes,
 //! pulls) and given again after a rebuild (`Hub::forget_mirror`), exactly as the mirrors are. Lean, so a mirror is folded, not kept.
+use crate::lockorder::{held, Held, Lock};
 use crate::state::State;
 use serde_json::Value;
-use std::{collections::HashMap, sync::{Arc, OnceLock, RwLock}};
+use std::{collections::HashMap, sync::{Arc, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard}};
 
 /// The links whose rows are shown: `(link id, machine name)` in display order. The net lane answers: verified, sync not off.
 pub type Names = Arc<dyn Fn() -> Vec<(String, String)> + Send + Sync>;
 
 #[derive(Default)]
-pub struct Mirrors { st: RwLock<HashMap<String, State>>, names: OnceLock<Names>, origins: RwLock<HashMap<String, String>>,
+pub struct Mirrors { st: RwLock<States>, names: OnceLock<Names>, origins: RwLock<HashMap<String, String>>,
     /// Serialize publication with machine_list replies that may still be in flight.
     registry_versions: std::sync::Mutex<HashMap<String, u64>>,
     /// a mirrored project's folder inside its repository (`repo_rel_of_root` on its machine, read from the key it sends), by `<link>~<id>`
@@ -23,15 +24,23 @@ pub struct Mirrors { st: RwLock<HashMap<String, State>>, names: OnceLock<Names>,
     models: RwLock<HashMap<String, String>>,
     /// moves when what the merged rows are made of moves (an origin learned, a machine away or back): `publish` redraws the clients then
     gen: std::sync::atomic::AtomicU64,
-    /// moves whenever any mirrored `State` is mutated (`fold`, `forget`, `clear`)
+    /// moves whenever any mirrored `State` is mutated (`fold`, `replace`, `forget`, `keep`)
     st_gen: std::sync::atomic::AtomicU64,
-    /// moves only when mirror state read by `view.enrich` / `view_bots_meta` changes (`here`, `away`, `forget`/`clear`, or mirrored `BotSet`/`BotDeleted`)
+    /// moves only when mirror state read by `view.enrich` / `view_bots_meta` changes (`here`, `away`, `replace`/`forget`/`keep`, or mirrored `BotSet`/`BotDeleted`)
     enrich_gen: std::sync::atomic::AtomicU64,
     published: std::sync::atomic::AtomicU64,
+    /// the links being asked for their origins now (`ask`): since when, and what closes when that is over
+    asking: std::sync::Mutex<HashMap<String, Asking>>,
     /// the machines' labels as last made (`labels`)
     labels: RwLock<Option<Labels>> }
 
+type States = HashMap<String, State>;
 impl Mirrors {
+    /// `st`, only ever through these two: taken before this hub's own state, never inside it (lockorder.rs).
+    #[track_caller]
+    fn read(&self) -> Held<RwLockReadGuard<'_, States>> { held(Lock::Mirrors, self, || self.st.read().unwrap()) }
+    #[track_caller]
+    fn write(&self) -> Held<RwLockWriteGuard<'_, States>> { held(Lock::Mirrors, self, || self.st.write().unwrap()) }
     pub fn set_names(&self, n: Names) { let _ = self.names.set(n); }
     /// This machine's name as the linked machines know it (`botnet::name`), for the sidebar's machine switcher.
     pub fn set_here(&self, name: &str) {
@@ -45,16 +54,17 @@ impl Mirrors {
     pub fn here(&self) -> String { self.here.read().unwrap().clone() }
     /// Monotonic generation bumped when origins, rels, away status, or `here` changes.
     pub fn generation(&self) -> u64 { self.gen.load(std::sync::atomic::Ordering::Relaxed) }
-    /// Monotonic generation bumped whenever any mirrored `State` changes (`fold`, `forget`, `clear`).
+    /// Monotonic generation bumped whenever any mirrored `State` changes (`fold`, `replace`, `forget`, `keep`).
     pub fn state_gen(&self) -> u64 { self.st_gen.load(std::sync::atomic::Ordering::Relaxed) }
     /// Narrower generation bumped only when `here`, `away`, mirror link membership, or mirrored bots change (used by `ENRICH_CACHE` and `VIEW_BOTS_META_CACHE`).
     pub fn enrich_generation(&self) -> u64 { self.enrich_gen.load(std::sync::atomic::Ordering::Relaxed) }
     /// Fold renamed events of one link.
+    #[track_caller]
     pub fn fold(&self, link: &str, events: &[Value]) {
         if events.is_empty() { return }
         let mut bot_changed = false;
         {
-            let mut g = self.st.write().unwrap();
+            let mut g = self.write();
             let st = g.entry(link.to_string()).or_insert_with(|| { let mut s = State::new(); s.lean = true; s });
             for e in events {
                 if matches!(e["$"].as_str(), Some("BotSet" | "BotDeleted" | "UberSet")) {
@@ -68,22 +78,51 @@ impl Mirrors {
             self.enrich_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     }
+    /// A link's whole mirror (a start, a replay): folded beside the shown one and put in its place at the end, so a view waits only for the
+    /// exchange. The caller holds the hub's mirror gate from before it read `events`: no other fold or forget of the link falls in between.
+    #[track_caller]
+    pub fn replace(&self, link: &str, events: &[Value]) {
+        let new = (!events.is_empty()).then(|| { let mut s = State::new(); s.lean = true; for e in events { s.apply(e); } s });
+        #[cfg(test)] at(&format!("replace {link}"));
+        let old = { let mut g = self.write(); match new { Some(s) => g.insert(link.to_string(), s), None => g.remove(link) } };
+        self.st_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.enrich_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        drop(old); // (a large one takes a while: not under the lock)
+    }
     /// Whether the mirror of `link` holds that machine's bot `bot` (its own id there), live.
-    pub fn has_bot(&self, link: &str, bot: &str) -> bool { self.st.read().unwrap().get(link).map_or(false, |s| s.bots_nav.contains_key(&format!("{link}~{bot}")) || s.bots_nav.contains_key(bot)) }
+    #[track_caller]
+    pub fn has_bot(&self, link: &str, bot: &str) -> bool { self.read().get(link).map_or(false, |s| s.bots_nav.contains_key(&format!("{link}~{bot}")) || s.bots_nav.contains_key(bot)) }
     /// Whether a mirror holds this thread (`<link>~<id>`), live.
-    pub fn has_thread(&self, id: &str) -> bool { self.st.read().unwrap().values().any(|s| s.threads.get(id).map_or(false, |t| !t.deleted)) }
+    #[track_caller]
+    pub fn has_thread(&self, id: &str) -> bool { self.read().values().any(|s| s.threads.get(id).map_or(false, |t| !t.deleted)) }
     /// Run `f` on the mirrored state holding live thread `id` (`<link>~<id>`), if any.
+    #[track_caller]
     pub fn with_thread<R>(&self, id: &str, f: impl FnOnce(&State) -> R) -> Option<R> {
-        let g = self.st.read().unwrap();
+        let g = self.read();
         g.values().find(|s| s.threads.get(id).map_or(false, |t| !t.deleted)).map(f)
     }
     /// Read one paired machine by link, independent of renames and duplicate display names.
+    #[track_caller]
     pub fn with_link<R>(&self, link: &str, f: impl FnOnce(&State) -> R) -> Option<R> {
-        self.st.read().unwrap().get(link).map(f)
+        self.read().get(link).map(f)
+    }
+    /// Which copy lacks `<link>~<id>`, for the log when a view of it is refused: counts and the link's first letters, no name and no title. (A thread was
+    /// listed and yet refused as unknown, Dec 2026, and nothing said why.) `stored`: the files here have it. None: a thread of this machine. Takes the
+    /// mirrors' lock, so never from inside `shown`.
+    #[track_caller]
+    pub fn lacks(&self, thread: &str, stored: bool) -> Option<String> {
+        let (link, _) = thread.split_once('~')?;
+        let listed = self.names().iter().any(|(l, _)| l == link);
+        let mirror = self.with_link(link, |s| (s.threads.len(), s.threads.contains_key(thread), s.seq));
+        // (a row of a machine that is off carries its name, not a link)
+        let who = if listed || mirror.is_some() || stored { link.chars().take(6).collect::<String>() } else { "no link known here".into() };
+        let mirror = mirror.map_or("none".to_string(), |(n, has, seq)| format!("{n} threads, this one {}, at {seq}", if has { "among them" } else { "missing" }));
+        Some(format!("far: a thread was refused ({who}): link listed {listed}, mirror {mirror}, in the files {stored}, lists at {}, mirrors at {}", self.generation(), self.state_gen()))
     }
     /// A link's history was replaced.
+    #[track_caller]
     pub fn forget(&self, link: &str) {
-        if self.st.write().unwrap().remove(link).is_some() {
+        if self.write().remove(link).is_some() {
             self.st_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             self.enrich_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
@@ -106,30 +145,40 @@ impl Mirrors {
     pub fn forget_models(&self, link: &str) {
         if self.models.write().unwrap().remove(link).is_some() { self.bump(); }
     }
-    /// Every mirror is given again after a rebuild.
-    pub fn clear(&self) {
-        let mut g = self.st.write().unwrap();
-        if !g.is_empty() {
-            g.clear();
-            drop(g);
-            self.st_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            self.enrich_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    /// Only these links still have a mirror (a replay gives each of them again, and the shown ones stay until then).
+    #[track_caller]
+    pub fn keep(&self, links: &[String]) {
+        let mut gone = Vec::new();
+        {
+            let mut g = self.write();
+            let names: Vec<String> = g.keys().filter(|l| !links.contains(l)).cloned().collect();
+            for l in &names { gone.extend(g.remove(l)); }
         }
+        if gone.is_empty() { return }
+        self.st_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.enrich_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        drop(gone); // (not under the lock)
     }
     /// `(link, thread count, project count)` of what is folded, for tests and diagnostics.
+    #[track_caller]
     pub fn counts(&self) -> Vec<(String, usize, usize)> {
-        let mut v: Vec<_> = self.st.read().unwrap().iter().map(|(l, s)| (l.clone(), s.threads.len(), s.projects.len())).collect(); v.sort(); v
+        let mut v: Vec<_> = self.read().iter().map(|(l, s)| (l.clone(), s.threads.len(), s.projects.len())).collect(); v.sort(); v
     }
     /// The shown links with their machine's name, in display order (none before the net lane says).
     pub fn names(&self) -> Vec<(String, String)> { self.names.get().map(|n| n()).unwrap_or_default() }
-    /// The shown machines' states, in `names` order: `f(&[(machine, state)])`. A link with no name callback yet (or not in it) is not shown.
+    /// The shown machines' states, in `names` order: `f(&[(machine, state)])`. What needs this hub's state too reads it inside `f`, not around this. A link with no name callback yet (or not in it) is not shown.
+    #[track_caller]
     pub fn shown<R>(&self, f: impl FnOnce(&[(String, &State)]) -> R) -> R {
         let names = self.names.get().map(|n| n()).unwrap_or_default();
-        let g = self.st.read().unwrap();
+        let g = self.read();
         let v: Vec<(String, &State)> = names.iter().filter_map(|(l, n)| g.get(l).map(|s| (n.clone(), s))).collect();
         f(&v)
     }
 }
+
+/// Tests: what runs at a named point (`replace <link>`: folded, not yet shown; `sections <hub home>`: a list is built, not yet kept).
+#[cfg(test)] pub(crate) static AT: std::sync::Mutex<Vec<(String, Arc<dyn Fn() + Send + Sync>)>> = std::sync::Mutex::new(Vec::new());
+#[cfg(test)] pub(crate) fn at(point: &str) { let f = AT.lock().unwrap().iter().find(|(p, _)| p == point).map(|x| x.1.clone()); if let Some(f) = f { f() } }
 
 /// A far project's origin while its machine has not said it yet (`Mirrors::origin`).
 pub const UNKNOWN: &str = "?";
@@ -211,11 +260,13 @@ impl Drop for NonblockingRootsGuard {
 pub fn roots_cache_gen() -> u64 { ROOTS_CACHE_GEN.load(std::sync::atomic::Ordering::Relaxed) }
 
 fn compute_repo_rel(root: &str) -> String {
+    #[cfg(test)] crate::files::reach::tests::held_in(root);
     let p = std::path::Path::new(root);
     repo_of(p).and_then(|(top, _)| p.strip_prefix(&top).ok().map(|rel| rel.components().filter_map(|c| match c { std::path::Component::Normal(n) => Some(n.to_string_lossy().to_string()), _ => None }).collect::<Vec<_>>().join("/"))).unwrap_or_default()
 }
 
 fn compute_origin(root: &str) -> String {
+    #[cfg(test)] crate::files::reach::tests::held_in(root);
     config_of(std::path::Path::new(root)).and_then(|p| std::fs::read_to_string(p).ok()).map(|t| normalize_origin(&origin_in_config(&t))).unwrap_or_default()
 }
 
@@ -224,6 +275,7 @@ pub fn repo_rel_of_root(root: &str) -> String {
     let c = REPO_REL_CACHE.get_or_init(Default::default);
     if let Some((_, r)) = c.read().unwrap().get(root) { return r.clone() }
     if NONBLOCKING_ROOTS.with(|nb| nb.get()) { return String::new() }
+    if crate::files::reach::ask_here(root, crate::files::reach::GLANCE).is_err() { return String::new() } // (as in `origin_of_root`)
     let r = compute_repo_rel(root);
     let changed = {
         let mut w = c.write().unwrap();
@@ -517,6 +569,8 @@ pub fn origin_of_root(root: &str) -> String {
     let c = ORIGIN_CACHE.get_or_init(Default::default);
     if let Some((_, o)) = c.read().unwrap().get(root) { return o.clone() }
     if NONBLOCKING_ROOTS.with(|nb| nb.get()) { return String::new() }
+    // a folder that does not answer is not waited for and nothing is kept of it: asked again the next time
+    if crate::files::reach::ask_here(root, crate::files::reach::GLANCE).is_err() { return String::new() }
     let o = compute_origin(root);
     let changed = {
         let mut w = c.write().unwrap();
@@ -704,6 +758,36 @@ pub async fn ask_origins(hub: &crate::hub::Hub, link: &str) {
         }
     }
 }
+/// One question under way (`ask`): when it was asked; the channel closes when it is over.
+type Asking = (tokio::time::Instant, tokio::sync::watch::Receiver<()>);
+/// How long a list about to be drawn waits for machines whose origins are not known yet: all of them together, each from when it was asked.
+const LIST_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+/// `ask_origins` on a task of its own, one per link at a time: whoever asks meanwhile shares it. A caller that stops waiting does not end it, so a
+/// machine that never answers is marked away after its 15 s, and one that answers late is still heard.
+fn ask(hub: &Arc<crate::hub::Hub>, link: &str) -> Asking {
+    let mut g = hub.mirrors().asking.lock().unwrap();
+    if let Some(a) = g.get(link) { return a.clone() }
+    let (over, rx) = tokio::sync::watch::channel(());
+    let a = (tokio::time::Instant::now(), rx);
+    g.insert(link.to_string(), a.clone());
+    drop(g);
+    struct Over(Arc<crate::hub::Hub>, String, #[allow(dead_code)] tokio::sync::watch::Sender<()>);
+    impl Drop for Over { fn drop(&mut self) { self.0.mirrors().asking.lock().unwrap().remove(&self.1); } } // (then the channel closes)
+    let o = Over(hub.clone(), link.to_string(), over);
+    tokio::spawn(async move { ask_origins(&o.0, &o.1).await; o.0.mirrors().publish(&o.0).await; });
+    a
+}
+/// Ask all these links at once and wait until every one has answered or was given up on.
+async fn ask_all(hub: &Arc<crate::hub::Hub>, links: impl Iterator<Item = String>) {
+    let asked: Vec<Asking> = links.map(|l| ask(hub, &l)).collect();
+    for (_, mut over) in asked { while over.changed().await.is_ok() {} }
+}
+/// Before a list is drawn: the links not known yet are asked at once, and waited for at most `LIST_WAIT` from when each was asked. A list drawn again
+/// while a silent machine's question is still open does not wait for it a second time.
+pub async fn ask_unknown(hub: &Arc<crate::hub::Hub>) {
+    let asked: Vec<Asking> = unknown_links(hub).iter().map(|l| ask(hub, l)).collect();
+    for (at, mut over) in asked { let _ = tokio::time::timeout_at(at + LIST_WAIT, async { while over.changed().await.is_ok() {} }).await; }
+}
 /// The shown links whose origins are not known yet (a link just made), and not away: what a list about to be drawn asks for first.
 pub fn unknown_links(hub: &crate::hub::Hub) -> Vec<String> {
     let m = hub.mirrors(); let k = m.known.read().unwrap(); let a = m.away.read().unwrap();
@@ -756,7 +840,8 @@ pub fn watch_origins(hub: Arc<crate::hub::Hub>) {
     tokio::spawn(async move {
         hub.mirrors().set_here(&crate::net::botnet::name().await);
         loop {
-            for (link, _, _) in hub.far_machines() { ask_origins(&hub, &link).await; }
+            // (all at once: a machine that does not answer never keeps the others' projects apart)
+            ask_all(&hub, hub.far_machines().into_iter().map(|x| x.0)).await;
             // the registry on the home: this hub's rows go there, the merged list comes back (net/registry.rs)
             let _ = tokio::time::timeout(std::time::Duration::from_secs(30), crate::net::registry::tick(&hub, &hub.mirrors().here())).await;
             hub.mirrors().publish(&hub).await;
@@ -798,6 +883,16 @@ mod origin_tests {
         m.set_names(Arc::new(|| vec![("L".to_string(), "framework-1".to_string())]));
         assert_eq!(m.mark("framework-1"), serde_json::json!({"name":"framework-1","short":"framework-1","away":false,"label":"on framework-1","runs":"runs on framework-1"}));
         m.set_away("L", true); assert_eq!(m.mark("framework-1")["away"], true); m.set_away("L", false); assert_eq!(m.mark("framework-1")["away"], false);
+    }
+    #[test] fn a_refused_far_thread_says_which_copy_lacks_it() {
+        let m = Mirrors::default();
+        m.set_names(Arc::new(|| vec![("p0123456789".into(), "desk".into())]));
+        assert_eq!(m.lacks("t1", false), None);
+        let said = |t: &str, stored| m.lacks(t, stored).unwrap();
+        assert!(said("p0123456789~t1", true).contains("(p01234): link listed true, mirror none, in the files true"));
+        m.fold("p0123456789", &[serde_json::json!({"$":"ThreadCreated","id":"p0123456789~t1","project":"p0123456789~p","title":"secret","provider":"claude","model":"","at":1})]);
+        assert!(said("p0123456789~t1", true).contains("mirror 1 threads, this one among them")); assert!(said("p0123456789~t2", false).contains("this one missing"));
+        let off = said("laptop~t1", false); assert!(off.contains("no link known here") && !off.contains("laptop"), "{off}");
     }
     #[test] fn every_machine_shown_has_its_own_label_wherever_it_is_marked() {
         let m = Mirrors::default(); m.set_here("desktop");

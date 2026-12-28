@@ -54,6 +54,12 @@ jobs:
             cargo build --locked --bin bp-sh
             cp target/debug/bp-sh.exe "$RUNNER_TEMP/hub-archive/bp-sh.exe"
           fi
+          # Match dev-build.sh: avoid two concurrent rustc processes for src/main.rs
+          # (unit tests and the executable needed by integration tests) on small Macs.
+          # Cargo reuses the test binary below. The archive still covers the full workspace.
+          if [ "$RUNNER_OS" = macOS ]; then
+            cargo test --locked --workspace --no-run --bin backplane-hub
+          fi
           cargo nextest archive --locked --workspace --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -99,6 +105,12 @@ jobs:
           fi
           # ${more[@]+...}: macOS's bash 3.2 calls an empty array unset
           cargo-nextest nextest run --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst" --workspace-remap . --extract-to . --extract-overwrite --no-fail-fast --partition "hash:$SHARD" ${more[@]+"${more[@]}"}
+      - name: the tests left the source tree as it was
+        working-directory: native/host
+        shell: bash
+        run: |
+          left=$(git status --porcelain --untracked-files=all -- .)
+          [ -z "$left" ] || { echo "::error::a test wrote into the source tree"; echo "$left"; exit 1; }
   local:
     if: inputs.runner != ''
     name: hub ${{ inputs.os }} (our machine)
@@ -127,3 +139,9 @@ jobs:
           fi
           # ${more[@]+...}: macOS's bash 3.2 calls an empty array unset
           ${BP_HEAVY:-} cargo nextest run --locked --workspace --no-fail-fast ${more[@]+"${more[@]}"}
+      - name: the tests left the source tree as it was
+        working-directory: native/host
+        shell: bash
+        run: |
+          left=$(git status --porcelain --untracked-files=all -- .)
+          [ -z "$left" ] || { echo "::error::a test wrote into the source tree"; echo "$left"; exit 1; }

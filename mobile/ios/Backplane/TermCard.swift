@@ -12,6 +12,4 @@ enum TermCard {
     }
     /// A command that ended (`done N`) leaves its shell open, so it can still be stopped; `exited N`, `stopped` and `failed to start` are over.
     static func live(_ state: String) -> Bool { state == "running" || state.hasPrefix("done") }
-    /// The header's word: the hub's own words, with "failed to start" kept short.
-    static func word(_ state: String) -> String { state.isEmpty ? "" : state }
 }

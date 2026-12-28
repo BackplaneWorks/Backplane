@@ -197,3 +197,71 @@ fn hub_mirror_gone(hub: &Arc<Hub>, link: &str) -> bool { hub.mirrors().counts().
     let mut g = gone_links(&fs.store, &b.p); g.sort(); let mut want = vec![link.clone(), "pdeadbeefdeadbeef".to_string()]; want.sort();
     assert_eq!(g, want);
 }
+
+// ---- a whole mirror given again (a start, a replay): folded beside the shown one, then put in its place ----
+/// Holds `Mirrors::replace` of `link` where the new State is folded and not yet shown: (tells that it got there, lets it go on once).
+fn hold_replace(link: &str) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    let ((there, is_there), (go, may_go)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
+    let (there, may_go) = (Mutex::new(there), Mutex::new(may_go));
+    crate::mirror::AT.lock().unwrap().push((format!("replace {link}"), Arc::new(move || { let _ = there.lock().unwrap().send(()); let _ = may_go.lock().unwrap().recv(); })));
+    (is_there, go)
+}
+async fn held(is_there: std::sync::mpsc::Receiver<()>) { tokio::task::spawn_blocking(move || is_there.recv_timeout(std::time::Duration::from_secs(20)).expect("the replay folds the mirror")).await.unwrap() }
+fn titled(n: u64, id: &str, title: &str) -> Item { Item { n, c: json!({"$":"ThreadRenamed","id":id,"title":title,"at":n}) } }
+fn mirrored(hub: &Arc<Hub>, link: &str) -> Value { hub.mirrors().with_link(link, |s| serde_json::to_value(s).unwrap()).unwrap_or_default() }
+async fn with_a_mirror(tag: &str, link: &str) -> (Arc<Hub>, Arc<FarSync>, crate::plat::tmp::TempDir, Node) {
+    let (hub, _, _, h) = spy_hub(tag, false).await;
+    let b = node(&format!("n{tag}"), false).await;
+    let store = FarStore::open(&h).unwrap(); hub.set_mirror_feed(Arc::new(Refeed(store.clone()))); hub.set_far(store.clone());
+    let fs = FarSync::new(store, b.p.clone());
+    fs.take(&hub, link, "e", 0, 2, vec![thread_item(1, "t"), titled(2, "t", "first")]).await.unwrap();
+    (hub, fs, h, b)
+}
+/// Events that arrive while the mirror is folded again: in the State afterwards, once and in order, as when they come after it.
+#[tokio::test] async fn far_an_event_during_a_replay_is_kept_once_and_in_order() {
+    let late = || vec![titled(3, "t", "second"), thread_item(4, "u"), titled(5, "t", "third")];
+    let (hub, fs, _h, _b) = with_a_mirror("late-a", "Llatea").await;
+    hub.resync_presenter().await;
+    fs.take(&hub, "Llatea", "e", 2, 5, late()).await.unwrap();
+    let want = mirrored(&hub, "Llatea").to_string().replace("Llatea", "Llateb");
+    let (hub, fs, _h, _b) = with_a_mirror("late-b", "Llateb").await;
+    let (is_there, go) = hold_replace("Llateb");
+    let replay = { let hub = hub.clone(); tokio::spawn(async move { hub.resync_presenter().await }) };
+    held(is_there).await;
+    assert_eq!(mirrored(&hub, "Llateb")["threads"]["Llateb~t"]["title"], "first", "the mirror shown before stays, and answers, until the new one is there");
+    let take = { let (hub, fs) = (hub.clone(), fs.clone()); tokio::spawn(async move { fs.take(&hub, "Llateb", "e", 2, 5, late()).await.unwrap() }) };
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    go.send(()).unwrap(); replay.await.unwrap(); take.await.unwrap();
+    let got = mirrored(&hub, "Llateb");
+    assert_eq!(got["threads"]["Llateb~t"]["title"], "third"); assert!(got["threads"]["Llateb~u"].is_object());
+    assert_eq!(got, serde_json::from_str::<Value>(&want).unwrap());
+}
+/// The link is removed, or its history replaced, while its mirror is folded again: the late result does not bring the old rows back.
+#[tokio::test] async fn far_a_link_removed_or_replaced_during_a_replay_does_not_come_back() {
+    for (link, removed) in [("Lgone", true), ("Lother", false)] {
+        let (hub, fs, _h, _b) = with_a_mirror(link, link).await;
+        let (is_there, go) = hold_replace(link);
+        let replay = { let hub = hub.clone(); tokio::spawn(async move { hub.resync_presenter().await }) };
+        held(is_there).await;
+        let change = { let (hub, fs) = (hub.clone(), fs.clone()); tokio::spawn(async move {
+            if removed { forget_link(&hub, link, "").await } else { fs.take(&hub, link, "other", 0, 1, vec![thread_item(1, "u")]).await.unwrap(); }
+        }) };
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        drop(go); replay.await.unwrap(); change.await.unwrap(); // (from here on nothing is held)
+        if removed { assert!(hub_mirror_gone(&hub, link)) }
+        else { let m = mirrored(&hub, link); assert!(m["threads"][format!("{link}~u")].is_object() && m["threads"][format!("{link}~t")].is_null(), "{m}") }
+    }
+}
+/// A view drawn while the mirror is folded again is told to draw again once the new one is shown.
+#[tokio::test] async fn far_a_view_drawn_before_the_new_mirror_is_drawn_again() {
+    let (hub, _fs, _h, _b) = with_a_mirror("redraw", "Lredraw").await;
+    let (is_there, go) = hold_replace("Lredraw");
+    let replay = { let hub = hub.clone(); tokio::spawn(async move { hub.resync_presenter().await }) };
+    held(is_there).await;
+    let mut told = hub.changed.subscribe(); let before = hub.mirrors().state_gen();
+    go.send(()).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop { let _ = told.recv().await; if hub.mirrors().state_gen() > before { break } } // (told after the exchange, not only before it)
+    }).await.expect("the views are told");
+    replay.await.unwrap();
+}

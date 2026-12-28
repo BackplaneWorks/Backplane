@@ -894,7 +894,7 @@ mod tests {
     static REL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
-    fn nonblocking_rel_guard_cold_miss_and_bench() {
+    fn nonblocking_rel_guard_cold_miss() {
         let _lock = REL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_rel_cache_for_test();
         let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
@@ -910,24 +910,20 @@ mod tests {
         let root_str = dir.to_string_lossy().to_string();
         let roots = [root_str.as_str()];
 
-        // Measure synchronous cold walk baseline
-        let t_sync = std::time::Instant::now();
+        // a cold walk on this thread finds it
         assert!(rel_exists_in_roots_cached(&roots, "amp.kicad_pcb"));
-        let sync_us = t_sync.elapsed().as_micros() as f64;
 
-        // Clear cache and measure NonblockingRelGuard cold miss
+        // with the guard a cold miss answers at once and the walk runs behind
         clear_rel_cache_for_test();
         let v0 = rel_cache_version();
         let fired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let fired2 = std::sync::Arc::clone(&fired);
-        let t_nb = std::time::Instant::now();
         let cold = {
             let _g = NonblockingRelGuard::enter_with(std::sync::Arc::new(move || {
                 fired2.store(true, std::sync::atomic::Ordering::SeqCst);
             }));
             rel_exists_in_roots_cached(&roots, "amp.kicad_pcb")
         };
-        let nb_us = t_nb.elapsed().as_micros() as f64;
         assert!(!cold, "cold miss under NonblockingRelGuard must return false immediately");
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
@@ -937,11 +933,6 @@ mod tests {
         }
         assert!(rel_cache_version() > v0, "finding file in background must bump rel_cache_version");
         assert!(rel_exists_in_roots_cached(&roots, "amp.kicad_pcb"));
-
-        eprintln!(
-            "PERF_REL_COLD_MISS (25 subdirs + nested kicad_pcb): sync_walk={sync_us:.1}us -> nonblocking_miss={nb_us:.1}us ({:.1}x)",
-            sync_us / nb_us.max(0.1)
-        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

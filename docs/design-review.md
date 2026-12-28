@@ -12,8 +12,10 @@ the tool's answer: "must change", "should", "note".
 
 ## Sources (`review/checks.rs`)
 
-- `drc`, `erc`: E's runs (kicad/checkrun.rs). A full or order review asks for them fresh and waits (5 minutes at most); what is not
-  fresh then is listed as not checked.
+- `drc`, `erc`: E's runs (kicad/checkrun.rs). A full or order review asks for them fresh and waits (5 minutes at most). They are of the
+  saved files: a check KiCad ran on unsaved edits does not count, and the review's own run is always kicad-cli's (the open document is not
+  touched). What did not run is listed as not checked, with why, and in `not_run`. Fresh is asked of the files themselves (`checkrun::watch_now`): the check loop sees a save seconds
+  later, and until then its last result is of the design before it.
 - `fab`: the DRC rules' fab section missing or stale (fix: `fab_profile {action: "drc"}`); the person's rules that allow less than the
   fab (a conflict) or only what costs more (a note); board setup minimums under the fab's (notes: the person applies them from the Fab
   panel); the fab file's options against the fab (layer count, thickness and finish it offers, layers and thickness against the board);
@@ -21,12 +23,23 @@ the tool's answer: "must change", "should", "note".
   costs-more limits and the recommendation (tracks 0.127 mm, vias 0.3/0.45 mm).
 - `bom`: the BOM the hub publishes (`mgmt.bom.<digest>`, lane D's): an MPN on every placed line; with D's stock, lifecycle and library
   fields, out of stock or short at the order's quantity (must change), NRND (should), EOL (must change), extended parts (note). Lines not
-  checked yet are listed, never guessed; the parts service is never asked from here.
+  checked yet are listed, never guessed; the parts service is never asked from here. The lookups start with the
+  review and its other checks run meanwhile: it waits for them up to 20 s from its start (longer only while those checks still run), less
+  when lookups are paused by a rate limit, two calls in a row failed, or nothing at all was heard for 8 s. They go on behind it, and what
+  comes later is there for the next review; one within a minute also has the time the early stop left. The hub log says how many lines stayed without an answer.
+  So does the review, beside its verdict ("Parts not checked: the service did not answer, 11 of 11 lines. This matters only if the fab places
+  the parts."; also: is busy, refused, did not answer in time): in `parts` {open, of, why} of the run, in the Fab panel, over the Checks list, `review.md`, the
+  tool's answer (`parts_not_checked`), and once in a buy thread when its gate passes. Rigid boards only, not one whose fab file says it comes
+  bare, and nothing when the person turned the parts search off. It is no finding: verdict, counts, `not_run` and the order stay as they are.
+  A kept order review with such lines is recorded again by asking for the parts alone; DRC, ERC and the rest of it stand.
 - `outputs`: the newest Gerber set in `mfg/`: every copper layer of the board, the outline, both masks, the drill files, and their smallest
   tools against the fab's smallest hole (laser files against the microvia minimum). A full or order review also exports the saved board
-  again (kicad-cli, the board's own plot settings, into the hub's cache) and compares it with the set, layer by layer: written by the same
-  KiCad, the whole drawing (dates left out); by another KiCad, whose apertures and zone fills are its own, only the outline's points, and
-  the run says so (Hubble_DK's outputs, made by bp.4: the outline compared, 1.3 s).
+  again and compares it with the set (review/fresh.rs): copper, masks and outline layer by layer (dates left out; a layer is known by its
+  Gerber's own words, so a renamed one counts too), and the holes by place, size and plating, whatever the drill files' units and however
+  they are split. The export is made the way the Buy it skill makes it; only when that does not match whole, once more with the board's
+  own plot settings, always as Gerber. Differences count against the closer of the two. A set made by another KiCad (only the outline and
+  the holes are compared), with other options or from another origin is not called out of date: before an order a finding says that its age
+  is not known (should, as for an outdated set), in a full review a line does.
 - `assembly` (assembled rigid boards): parts on both sides (a note: the standard service), fiducials then, the placement file in the
   outputs against the board (parts missing, parts on the other side).
 - `mech`: fab files of 3D-printed, CNC and sheet metal parts: their own DFM results (a SendCutSend part's failed rules with their sources).
@@ -52,17 +65,29 @@ Kept apart from the deterministic ones, never mixed in silently: a part's symbol
 ## A run (`review/mod.rs`)
 
 `design_review {scope}` (every thread's tool): `full` (default) or `order` (DRC and ERC fresh) or `save` (file checks only). It keeps the run
-in `.backplane/design-review.json` (`{at, scope, fingerprint, rev, took_ms, counts, by_source, skipped, verdict, findings}`), writes
+in `.backplane/design-review.json` (`{at, scope, fingerprint, rev, took_ms, counts, by_source, skipped, not_run, verdict, findings}`), writes
 `.backplane/review.md` and publishes it as info `review.<digest>` (findings cut at 300). On a copy hub nothing is written.
 
-`order_review {action: "record"}` rests on it: the run for the design as it is now (the order fingerprint), else a run of scope `order`
-first; its must-changes lead the issues and make the verdict "issues" whatever the agent says; `review.md` is the run's findings with the
-agent's notes. The Buy gate is unchanged: a review older than the design is stale and asks again.
+The findings, the fingerprint and `rev` (the files DRC and ERC ran on; null for one that was not fresh) are of the same files. When the
+design is saved while the review runs, it runs once more; saved again during that, the result is kept with an empty fingerprint and says so
+first in `skipped`, and nothing takes it for the design's review.
+
+`order_review {action: "record"}` rests on it: the run for the design as it is now (the order fingerprint, and `rev` against the files on
+disk), else a run of scope `order` first; the record carries that run's fingerprint, so a save since then leaves it stale (the answer says
+`current: false`); its must-changes lead the issues and make the verdict "issues" whatever the agent says; `review.md` is the run's findings with the
+agent's notes. A DRC or ERC that did not run (`not_run`: failed, put off, not started or not
+ended in 5 minutes) leads the issues ("DRC did not run on the saved board: <why>"), so the gate asks the person. Such a run is never
+answered from again: the next `record` runs what is missing (a DRC still running is waited for, not started over). A project with no board
+has no DRC to run, one with no schematic no ERC. The Buy gate is unchanged: a review older than the design or the rules it was checked against is stale and
+asks again. So does a record of an older hub, which did not note the rules (`docs/order.md`, Manufacturing reviews). `rev` is made of file
+times: it decides whether a kept run is used again, never whether a record is current (a fresh checkout has new times).
 
 ## When (`review/policy.rs`)
 
 On demand (the tool); before an order (`order_review record`); on save, scope `save`, for a project shown in the last 30 minutes, after
-1.5 s of quiet, one run at a time, not with under 400 MB free.
+1.5 s of quiet, one run at a time, not with under 400 MB free. A save is a change of the board, of any sheet the root sheet reaches (64 at
+most), of the custom rules, of the rules in the `.kicad_pro` or of a fab file; a look costs file times, and only a new or changed sheet or
+project file is read.
 
 ## Phones
 
@@ -97,6 +122,9 @@ and advertises the capability `drc-zone-guard`. Source `stockdrc` ("Stock DRC (s
   should. After a forced export, only a short stays a must-change; anything else becomes a should naming what was dropped. When
   stock ran and added nothing, the warning drops to a note: "Second opinion (stock KiCad 10.0.x DRC on the exported project): no
   additional violations". Stock staying quiet is said as that, never as the board being clean. The copy is removed after the run.
+- The stock report is kept in the hub's cache (review/kept.rs) and read again while everything it depends on is the same: the three
+  files, both KiCad programs, KiCad's path variables, language and footprint tables. Only a run that ended well is kept. A board that
+  draws text with system fonts is checked anew each time.
 - With `drc-zone-guard` present the warning and the note go; the stock cross-check still runs when stock is installed.
 
 Measured: Hubble_DK copy, bp.13 test build against stock 10.0.7, 534 vs 564 violations, no extras (the export dropped the custom

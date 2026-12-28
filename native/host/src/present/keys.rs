@@ -20,8 +20,8 @@ pub fn settled(st: &State, id: &str) -> bool {
     match t.override_ { Override::ForcedSettled => true, Override::None => t.settled_at > t.unsettled_at, Override::ForcedActive => false }
 }
 
-/// Mob.head.loc: the turn's own button, pin, settle, archive, fork, and "back" for a forked thread (English)
-pub fn tools(turn: Turn, pinned: bool, settled: bool, archived: bool, forked: bool) -> Vec<Value> {
+/// Mob.head.loc: the turn's own button, pin, settle, fork, and "back" for a forked thread (English)
+pub fn tools(turn: Turn, pinned: bool, settled: bool, forked: bool) -> Vec<Value> {
     let mut v = Vec::new();
     match turn {
         Turn::Running => v.push(tool("stop", "Stop", "Stop the running turn · Ctrl+.", "interrupt", "", false, true)),
@@ -30,7 +30,6 @@ pub fn tools(turn: Turn, pinned: bool, settled: bool, archived: bool, forked: bo
     }
     v.push(if pinned { tool("pin", "Pinned", "Unpin: it leaves the sidebar when it is done", "unpin", "", true, false) } else { tool("pin", "Pin", "Keep it under its project in the sidebar. It never settles by itself", "pin", "", false, false) });
     v.push(if settled { tool("circle-check", "Settled", "Bring it back to the active threads", "unsettle", "", true, false) } else { tool("circle-check", "Settle", "Done for now: it leaves the active threads", "settle", "", false, false) });
-    let _ = archived; // Archive is Settle now (state/mod.rs): no tool of its own
     v.push(tool("git-fork", "Fork thread", "A new thread that goes on from here", "fork", "", false, false));
     if forked { v.push(tool("undo", "Back to the original", "Go back to the thread this one forked from", "back", "", false, false)) }
     v
@@ -82,7 +81,7 @@ pub fn is_valid_effort(e: &str) -> bool {
 }
 /// Fallback effort levels per provider when a CLI has not reported per-model efforts (`about.<provider>.efforts`).
 pub fn levels(provider: &str) -> &'static [&'static str] {
-    match provider { "claude" => &["low", "medium", "high", "xhigh", "max"], "codex" => &["low", "medium", "high", "xhigh", "max", "ultra", "persistent"], "grok" => &["low", "medium", "high"],
+    match provider { "claude" => &["low", "medium", "high", "xhigh", "max"], "codex" => &["low", "medium", "high", "xhigh", "max", "ultra", "persistent"], "grok" => &["low", "medium", "high"], "deepseek" => &["off", "low", "high", "max"],
         "muse" => &["minimal", "low", "medium", "high", "xhigh", "max"], "pi" => &["off", "minimal", "low", "medium", "high", "xhigh", "max"],
         "omp" => &["off", "auto", "minimal", "low", "medium", "high", "xhigh", "max"],
         "antigravity" => &["minimal", "low", "medium", "high", "xhigh", "max"], _ => &[] } // antigravity: each model shows only the variants agy has (about.efforts)
@@ -498,7 +497,26 @@ impl ComboCache {
         };
         let effort = get(&format!("effort.{id}"));
         let want = get(&format!("speed.{id}"));
-        let speed = if want.is_empty() { "" } else { crate::agents::speed::effective(&self.info, &t.provider, &model, want) };
+        let speed = if want.is_empty() {
+            ""
+        } else {
+            let cat_opt = if matches!(t.provider.as_str(), "claude" | "codex") && !bound.is_empty() {
+                self.profiles
+                    .get(&bound)
+                    .filter(|p| p["provider"] == t.provider)
+                    .and_then(|p| p["catalog"].as_array())
+                    .filter(|cat| cat.iter().any(|c| c["id"].as_str().map_or(false, |i| !i.is_empty() && i != "default")))
+            } else {
+                None
+            };
+            match cat_opt {
+                Some(cat) => {
+                    let overlaid = with_catalog(&self.info, &t.provider, cat);
+                    crate::agents::speed::effective(&overlaid, &t.provider, &model, want)
+                }
+                None => crate::agents::speed::effective(&self.info, &t.provider, &model, want),
+            }
+        };
         combo(&snap, &t.provider, &model, effort, speed, (&acct.0, &acct.1, acct.2), &self.zone, self.now_s)
     }
 }
@@ -636,7 +654,17 @@ fn combo_of_with_info(st: &State, id: &str, now_s: u64, info: Option<&Value>, pr
     let acct = account_of_with_inv(st, id, &t.provider, snap, inv);
     let effort = st.settings.get(&format!("effort.{id}")).map(String::as_str).unwrap_or("");
     let want = st.settings.get(&format!("speed.{id}")).map(String::as_str).unwrap_or("");
-    let speed = if want.is_empty() { "" } else { match info_ref { Some(i) => crate::agents::speed::effective(i, &t.provider, &model, want), None => "" } };
+    let speed = if want.is_empty() {
+        ""
+    } else {
+        match info_ref {
+            Some(i) => {
+                let effective_info = info_for_thread_cow(st, id, i, inv);
+                crate::agents::speed::effective(&effective_info, &t.provider, &model, want)
+            }
+            None => "",
+        }
+    };
     let owned_zone;
     let zone = match pre_zone {
         Some(z) => z,
@@ -709,22 +737,47 @@ fn info_with_catalog_cached(models_id: u64, inv_id: u64, info: &Value, provider:
     Some(overlaid)
 }
 
+/// Zero-copy `Cow` overlay of a saved account profile's catalog onto `info` given its profile id (`""` = CLI's own login)
+/// and `accounts.inventory`. Shared by presentation and agent launch (`agents/mod.rs`) so Fast-mode resolution always agrees.
+pub fn info_for_profile<'a>(provider: &str, profile_id: &str, inventory: &str, info: &'a Value) -> std::borrow::Cow<'a, Value> {
+    if profile_id.is_empty() || !matches!(provider, "claude" | "codex") { return std::borrow::Cow::Borrowed(info) }
+    let Some(inv) = accounts_inventory_cached(inventory) else { return std::borrow::Cow::Borrowed(info) };
+    let Some(cat) = inv["profiles"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|p| p["id"].as_str() == Some(profile_id) && p["provider"] == provider))
+        .and_then(|p| p["catalog"].as_array())
+    else {
+        return std::borrow::Cow::Borrowed(info);
+    };
+    if !cat.iter().any(|c| c["id"].as_str().map_or(false, |i| !i.is_empty() && i != "default")) {
+        return std::borrow::Cow::Borrowed(info);
+    }
+    std::borrow::Cow::Owned(with_catalog(info, provider, cat))
+}
+
+/// Zero-copy `Cow` overlay for an existing thread's bound account (`account.thread.<id>.<provider>`).
+/// Respects frozen empty bindings (`{"id":"","epoch":0}`) and legacy unbound threads (`""`): both stay on the CLI's own login,
+/// matching `settings/accounts.rs` and `agents/mod.rs`.
+pub fn info_for_binding<'a>(provider: &str, thread_bind: &str, inventory: &str, info: &'a Value) -> std::borrow::Cow<'a, Value> {
+    let bound = parse_bound_id(thread_bind);
+    info_for_profile(provider, bound.as_ref(), inventory, info)
+}
+
 /// Zero-copy `Cow` variant of `info_for_thread`: borrows `info` directly when no saved-account catalog override applies.
 fn info_for_thread_cow<'a>(st: &State, id: &str, info: &'a Value, inv: Option<&Value>) -> std::borrow::Cow<'a, Value> {
     let Some(t) = st.threads.get(id) else { return std::borrow::Cow::Borrowed(info) };
     let provider = t.provider.as_str();
     if !matches!(provider, "claude" | "codex") { return std::borrow::Cow::Borrowed(info) }
     let get = |k: &str| st.settings.get(k).map(String::as_str).unwrap_or("");
-    let bind = |k: String| serde_json::from_str::<Value>(get(&k)).ok().and_then(|b| b["id"].as_str().map(str::to_string)).filter(|b| !b.is_empty());
-    let Some(bound) = bind(format!("account.thread.{id}.{provider}")).or_else(|| bind(format!("account.default.{provider}"))) else { return std::borrow::Cow::Borrowed(info) };
-    let owned_inv;
-    let inv_ref = match inv {
-        Some(v) => Some(v),
-        None => { owned_inv = accounts_inventory_cached(get("accounts.inventory")); owned_inv.as_deref() }
-    };
-    let Some(cat) = inv_ref
+    let tb = get(&format!("account.thread.{id}.{provider}"));
+    if inv.is_none() {
+        return info_for_binding(provider, tb, get("accounts.inventory"), info);
+    }
+    let bound = parse_bound_id(tb);
+    if bound.is_empty() { return std::borrow::Cow::Borrowed(info) }
+    let Some(cat) = inv
         .and_then(|v| v["profiles"].as_array())
-        .and_then(|arr| arr.iter().find(|p| p["id"].as_str() == Some(bound.as_str()) && p["provider"] == provider))
+        .and_then(|arr| arr.iter().find(|p| p["id"].as_str() == Some(bound.as_ref()) && p["provider"] == provider))
         .and_then(|p| p["catalog"].as_array())
     else {
         return std::borrow::Cow::Borrowed(info);
@@ -746,6 +799,10 @@ pub fn with_catalog(info: &Value, provider: &str, cat: &[Value]) -> Value {
     let (mut labels, mut efforts) = (serde_json::Map::new(), serde_json::Map::new());
     for (k, v) in out["about"][provider]["labels"].as_object().into_iter().flatten() { if k == "default" { labels.insert(k.clone(), v.clone()); } }
     for (k, v) in out["about"][provider]["efforts"].as_object().into_iter().flatten() { if k == "default" { efforts.insert(k.clone(), v.clone()); } }
+    if let Some(d) = cat.iter().find(|c| c["id"].as_str() == Some("default")) {
+        if let Some(l) = d["label"].as_str().filter(|l| !l.is_empty() && *l != "default") { labels.insert("default".into(), json!(l)); }
+        if let Some(e) = d.get("efforts").and_then(Value::as_array) { efforts.insert("default".into(), json!(e)); }
+    }
     for c in rows {
         let id = c["id"].as_str().unwrap_or("");
         labels.insert(id.into(), json!(c["label"].as_str().filter(|l| !l.is_empty()).unwrap_or(id)));
@@ -757,7 +814,7 @@ pub fn with_catalog(info: &Value, provider: &str, cat: &[Value]) -> Value {
     out
 }
 /// The agents the picker offers, in its order, with what each is (dim beside its name: 0.14's ModelPick.product).
-pub const AGENTS: &[(&str, &str)] = &[("claude", "Claude Code"), ("codex", "Codex CLI"), ("grok", "Grok CLI"), ("muse", "Muse Code"), ("antigravity", "Google"), ("opencode", "OpenCode"), ("pi", "Pi"), ("omp", "Oh My Pi")];
+pub const AGENTS: &[(&str, &str)] = &[("claude", "Claude Code"), ("codex", "Codex CLI"), ("grok", "Grok CLI"), ("muse", "Muse Code"), ("antigravity", "Google"), ("opencode", "OpenCode"), ("pi", "Pi"), ("omp", "Oh My Pi"), ("deepseek", "DeepSeek Harness")];
 /// Effort.chips.about: the levels `model` of `provider` takes, its default ("") first: every valid level its CLI reports for that model
 /// (or for `"default"` when the model has no entry of its own), falling back to `levels(provider)` when the CLI did not report any;
 /// none when the model explicitly lists `[]` or the provider takes no effort.
@@ -1045,6 +1102,10 @@ struct UsageCacheEntry {
     chip_tv_sum: String,
     self_mix: String,
     kid_mix: String,
+    lane_accts: [String; 3],
+    quota_left: Option<u64>,
+    quota_window: String,
+    quota_reset: String,
     ago_meta: UsageAgoPatchMeta,
     valid_from: u64,
     valid_until: u64,
@@ -1223,12 +1284,67 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
     let usage_kids_rev = st.usage_kids_rev(id);
     let running = t.turn == crate::state::Turn::Running;
     let day_num = now / 86_400;
+    let try_hit_entry = |hit: &mut UsageCacheEntry| -> Option<(Value, String)> {
+        if hit.usage_thread_rev == usage_thread_rev {
+            if now >= hit.valid_from && now < hit.valid_until {
+                return Some((hit.usage.clone(), hit.chip.clone()));
+            }
+            // Fast in-place `ago`-only patch when only relative timestamps crossed a minute/hour/day
+            // boundary while UTC day and quota window resets are unchanged.
+            if now > 0 && hit.built_now_gt_zero && day_num == hit.day_num && now < hit.next_quota_reset {
+                hit.ago_meta.patch_in_place(&mut hit.usage, now);
+                hit.valid_from = now;
+                hit.valid_until = hit.ago_meta.compute_valid_until(now).min(hit.next_quota_reset.max(now.saturating_add(1)));
+                return Some((hit.usage.clone(), hit.chip.clone()));
+            }
+        } else if running
+            && now > 0
+            && hit.was_running
+            && hit.built_now_gt_zero
+            && hit.day_num == day_num
+            && now < hit.next_quota_reset
+            && hit.usage_nonlive_thread_rev == usage_nonlive_thread_rev
+            && hit.usage_kids_global_rev == usage_kids_global_rev
+            && hit.usage_kids_rev == usage_kids_rev
+        {
+            // O(1) in-place `turn.live.<id>` streaming patch for BOTH normal threads and bot
+            // threads: reads only `turn.live.<id>` (1 BTreeMap lookup instead of 15) and skips
+            // rebuilding `modelRoles`, `totals`, `sparkBars`, `feeds`/`mems`, `binding_quota_window`,
+            // `efficiency`, and `insights`.
+            let lv = live(st, id);
+            if let Some(turns) = hit.usage.get_mut("turns").and_then(Value::as_array_mut) {
+                let has_live = turns.first().and_then(|v| v.get("live")).and_then(Value::as_bool) == Some(true);
+                match (has_live, ts::live_turn_json(&lv)) {
+                    (true, Some(lt)) => turns[0] = lt,
+                    (false, Some(lt)) => turns.insert(0, lt),
+                    (true, None) => { turns.remove(0); }
+                    (false, None) => {}
+                }
+            }
+            if now < hit.valid_from || now >= hit.valid_until {
+                hit.ago_meta.patch_in_place(&mut hit.usage, now);
+                hit.valid_from = now;
+                hit.valid_until = hit.ago_meta.compute_valid_until(now).min(hit.next_quota_reset.max(now.saturating_add(1)));
+            }
+            let chip = if hit.kid_mix.is_empty() {
+                ts::chip_with_prices_mixes(&hit.usage_s, &hit.chip_tv_sum, &lv, &[hit.self_mix.as_str()], Some(&crate::agents::prices::estimate))
+            } else if hit.self_mix.is_empty() {
+                ts::chip_with_prices_mixes(&hit.usage_s, &hit.chip_tv_sum, &lv, &[hit.kid_mix.as_str()], Some(&crate::agents::prices::estimate))
+            } else {
+                ts::chip_with_prices_mixes(&hit.usage_s, &hit.chip_tv_sum, &lv, &[hit.self_mix.as_str(), hit.kid_mix.as_str()], Some(&crate::agents::prices::estimate))
+            };
+            hit.usage_thread_rev = usage_thread_rev;
+            hit.chip = chip;
+            return Some((hit.usage.clone(), hit.chip.clone()));
+        }
+        None
+    };
+    let mut acct_check_snap: Option<([String; 3], Option<u64>, String, String)> = None;
     if let Ok(mut cache) = USAGE_CACHE.lock() {
         if let Some(pos) = cache.iter().position(|e| {
             e.st_ptr == st_ptr
                 && e.state_id == state_id
                 && e.usage_global_rev == usage_global_rev
-                && e.usage_acct_rev == usage_acct_rev
                 && e.id == id
         }) {
             let last = cache.len() - 1;
@@ -1237,57 +1353,26 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
                 cache.push(e);
             }
             let hit = cache.last_mut().unwrap();
-            if hit.usage_thread_rev == usage_thread_rev {
-                if now >= hit.valid_from && now < hit.valid_until {
-                    return (hit.usage.clone(), hit.chip.clone());
+            if hit.usage_acct_rev == usage_acct_rev {
+                if let Some(res) = try_hit_entry(hit) {
+                    return res;
                 }
-                // Fast in-place `ago`-only patch when only relative timestamps crossed a minute/hour/day
-                // boundary while UTC day and quota window resets are unchanged.
-                if now > 0 && hit.built_now_gt_zero && day_num == hit.day_num && now < hit.next_quota_reset {
-                    hit.ago_meta.patch_in_place(&mut hit.usage, now);
-                    hit.valid_from = now;
-                    hit.valid_until = hit.ago_meta.compute_valid_until(now);
-                    return (hit.usage.clone(), hit.chip.clone());
-                }
-            } else if running
-                && now > 0
-                && hit.was_running
-                && hit.built_now_gt_zero
-                && hit.day_num == day_num
-                && now < hit.next_quota_reset
-                && hit.usage_nonlive_thread_rev == usage_nonlive_thread_rev
-                && hit.usage_kids_global_rev == usage_kids_global_rev
-                && hit.usage_kids_rev == usage_kids_rev
+            } else if hit.day_num == day_num
+                && ((hit.usage_thread_rev == usage_thread_rev && ((now >= hit.valid_from && now < hit.valid_until) || (now > 0 && hit.built_now_gt_zero)))
+                    || (running
+                        && now > 0
+                        && hit.was_running
+                        && hit.built_now_gt_zero
+                        && hit.usage_nonlive_thread_rev == usage_nonlive_thread_rev
+                        && hit.usage_kids_global_rev == usage_kids_global_rev
+                        && hit.usage_kids_rev == usage_kids_rev))
             {
-                // O(1) in-place `turn.live.<id>` streaming patch for BOTH normal threads and bot
-                // threads: reads only `turn.live.<id>` (1 BTreeMap lookup instead of 15) and skips
-                // rebuilding `modelRoles`, `totals`, `sparkBars`, `feeds`/`mems`, `binding_quota_window`,
-                // `efficiency`, and `insights`.
-                let lv = live(st, id);
-                if let Some(turns) = hit.usage.get_mut("turns").and_then(Value::as_array_mut) {
-                    let has_live = turns.first().and_then(|v| v.get("live")).and_then(Value::as_bool) == Some(true);
-                    match (has_live, ts::live_turn_json(&lv)) {
-                        (true, Some(lt)) => turns[0] = lt,
-                        (false, Some(lt)) => turns.insert(0, lt),
-                        (true, None) => { turns.remove(0); }
-                        (false, None) => {}
-                    }
-                }
-                if now < hit.valid_from || now >= hit.valid_until {
-                    hit.ago_meta.patch_in_place(&mut hit.usage, now);
-                    hit.valid_from = now;
-                    hit.valid_until = hit.ago_meta.compute_valid_until(now);
-                }
-                let chip = if hit.kid_mix.is_empty() {
-                    ts::chip_with_prices_mixes(&hit.usage_s, &hit.chip_tv_sum, &lv, &[hit.self_mix.as_str()], Some(&crate::agents::prices::estimate))
-                } else if hit.self_mix.is_empty() {
-                    ts::chip_with_prices_mixes(&hit.usage_s, &hit.chip_tv_sum, &lv, &[hit.kid_mix.as_str()], Some(&crate::agents::prices::estimate))
-                } else {
-                    ts::chip_with_prices_mixes(&hit.usage_s, &hit.chip_tv_sum, &lv, &[hit.self_mix.as_str(), hit.kid_mix.as_str()], Some(&crate::agents::prices::estimate))
-                };
-                hit.usage_thread_rev = usage_thread_rev;
-                hit.chip = chip;
-                return (hit.usage.clone(), hit.chip.clone());
+                acct_check_snap = Some((
+                    hit.lane_accts.clone(),
+                    hit.quota_left,
+                    hit.quota_window.clone(),
+                    hit.quota_reset.clone(),
+                ));
             }
         }
     }
@@ -1308,6 +1393,52 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
         tok_owned = format!("tok.{tok_ep}{tok_rc}.");
         tok_owned.as_str()
     };
+    // When only `usage_acct_rev` changed (e.g. periodic `accounts.inventory` refresh every ~33s),
+    // verify whether the display-relevant account names and binding quota window actually changed;
+    // when unchanged, re-validate the cached entry in O(1) without rebuilding `tokstats::usage`.
+    let mut precomputed_inv: Option<Option<Arc<Value>>> = None;
+    let mut precomputed_quota: Option<(Option<u64>, String, String, u64)> = None;
+    if let Some((old_lane_accts, old_qleft, old_qwin, old_qreset)) = acct_check_snap {
+        let inv_parsed = accounts_inventory_cached(get_s("accounts.inventory"));
+        let new_lane_accts = if let Some(b) = bot_id {
+            let mut accts = [String::new(), String::new(), String::new()];
+            for (idx, l) in ["runs", "routines", "office"].iter().enumerate() {
+                kbuf.clear();
+                kbuf.push_str(tok);
+                kbuf.push_str("bl.");
+                kbuf.push_str(b);
+                kbuf.push('|');
+                kbuf.push_str(l);
+                let v = st.settings.get(kbuf.as_str()).map(String::as_str).unwrap_or("");
+                let mut it = v.split('|').skip(2);
+                let (pv, acct) = (it.next().unwrap_or(""), it.next().unwrap_or(""));
+                accts[idx] = account_name_with_inv(st, pv, acct, inv_parsed.as_deref());
+            }
+            accts
+        } else {
+            [String::new(), String::new(), String::new()]
+        };
+        let (ql, qw, qr, nqr) = binding_quota_window_with_inv(st, id, &t.provider, &t.model, now, &mut kbuf, inv_parsed.as_deref());
+        if new_lane_accts == old_lane_accts && ql == old_qleft && qw == old_qwin && qr == old_qreset {
+            if let Ok(mut cache) = USAGE_CACHE.lock() {
+                if let Some(hit) = cache.iter_mut().find(|e| {
+                    e.st_ptr == st_ptr
+                        && e.state_id == state_id
+                        && e.usage_global_rev == usage_global_rev
+                        && e.id == id
+                }) {
+                    hit.usage_acct_rev = usage_acct_rev;
+                    hit.next_quota_reset = nqr;
+                    hit.valid_until = hit.valid_until.min(nqr.max(now.saturating_add(1)));
+                    if let Some(res) = try_hit_entry(hit) {
+                        return res;
+                    }
+                }
+            }
+        }
+        precomputed_inv = Some(inv_parsed);
+        precomputed_quota = Some((ql, qw, qr, nqr));
+    }
     let lv = live(st, id);
     let sess_ref = st.ext.sess.get(id);
     let sess_began = sess_ref.map_or(0, |s| s.began);
@@ -1334,12 +1465,13 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
     let effort_s = get_p(&mut kbuf, "effort.", id);
     let budget_on = crate::agents::budget::enabled(get_s(crate::agents::budget::ENABLED_KEY));
     let budget_thread_s = if budget_on {
-        get_p(&mut kbuf, "budget.thread.", id)
+        get_p(&mut kbuf, crate::agents::budget::THREAD_PRE, id)
     } else {
         ""
     };
 
     let mut bot_inv_parsed: Option<Arc<Value>> = None;
+    let mut lane_accts: [String; 3] = [String::new(), String::new(), String::new()];
     let bot = bot_id.map(|b| {
         let uber = get_s("uber.bot") == b;
         let pre = format!("{b}\u{1f}");
@@ -1349,11 +1481,13 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
             .map(|(_, m)| (m.0.clone(), m.1 as u64))
             .collect();
         let waiting = st.queue.get(id).into_iter().flatten().filter(|(m, _)| m.starts_with("handoff:")).map(|(m, x)| (crate::state::fam::ext::handoff_why(m).to_string(), x.clone())).collect();
-        let inv_parsed = accounts_inventory_cached(get_s("accounts.inventory"));
-        let lanes = ["runs", "routines", "office"].iter().map(|l| {
+        let inv_parsed = precomputed_inv.take().unwrap_or_else(|| accounts_inventory_cached(get_s("accounts.inventory")));
+        let lanes = ["runs", "routines", "office"].iter().enumerate().map(|(idx, l)| {
             let v = st.settings.get(&format!("{tok}bl.{b}|{l}")).map(String::as_str).unwrap_or("").to_string();
             let mut it = v.split('|').skip(2); let (pv, acct) = (it.next().unwrap_or(""), it.next().unwrap_or(""));
-            (l.to_string(), v.clone(), account_name_with_inv(st, pv, acct, inv_parsed.as_deref()))
+            let aname = account_name_with_inv(st, pv, acct, inv_parsed.as_deref());
+            lane_accts[idx] = aname.clone();
+            (l.to_string(), v.clone(), aname)
         }).collect();
         bot_inv_parsed = inv_parsed;
         let role_mix = ["runs", "routines", "office"].iter()
@@ -1378,7 +1512,9 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
         ts::chip_with_prices_mixes(usage_s, &chip_tv_sum, &lv, &[self_mix, &kid_mix], Some(&crate::agents::prices::estimate))
     };
     let day = crate::state::fam::day_of(now);
-    let (quota_left, quota_window, quota_reset, next_quota_reset) = binding_quota_window_with_inv(st, id, &t.provider, &t.model, now, &mut kbuf, bot_inv_parsed.as_deref());
+    let (quota_left, quota_window, quota_reset, next_quota_reset) = precomputed_quota.unwrap_or_else(|| {
+        binding_quota_window_with_inv(st, id, &t.provider, &t.model, now, &mut kbuf, bot_inv_parsed.as_deref())
+    });
     let quota_stop_on = crate::agents::quota::parse_pct(get_s(crate::agents::quota::FIVE_HOUR_KEY)).ok().flatten().is_some()
         || crate::agents::quota::parse_pct(get_s(crate::agents::quota::WEEKLY_KEY)).ok().flatten().is_some();
     let x = ts::In { provider: &t.provider, model: &t.model, usage: usage_s, last: last_s, tv: self_tv, speed: speed_s, tier: tier_s,
@@ -1467,6 +1603,10 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
             chip_tv_sum,
             self_mix: self_mix.to_string(),
             kid_mix,
+            lane_accts,
+            quota_left,
+            quota_window,
+            quota_reset,
             ago_meta,
             valid_from: now,
             valid_until,
@@ -1693,7 +1833,7 @@ pub fn keys_with_defer(
     // a bot's chat (its page): Stop and Retry only, and no Snooze or Delete in its menu; Pin, Settle, Archive, Fork are a project thread's
     let bot = st.bot_threads_has(id);
     let is_chat = t.project == crate::sidebar::CHATS;
-    let mut tl = tools(t.turn, t.pinned, settled(st, id), t.archived, forked);
+    let mut tl = tools(t.turn, t.pinned, settled(st, id), forked);
     let mut mn = menu(id, now_s < until);
     if bot { tl.retain(|x| matches!(x["action"].as_str(), Some("interrupt" | "retry"))); mn.retain(|x| !matches!(x["action"].as_str(), Some("snooze" | "row-delete"))); }
     if is_chat {
@@ -1727,28 +1867,13 @@ pub fn keys_with_defer(
         profiles_arr.and_then(|arr| arr.iter().find(|p| p["id"].as_str() == Some(thread_bound.as_str())))
     };
     let (mine_arc, catalog_inv_id, catalog_bound): (Option<Arc<Value>>, u64, String) = if let Some(info) = models.as_deref() {
-        if matches!(provider, "claude" | "codex") {
-            if !thread_bound.is_empty() {
-                match thread_profile
-                    .filter(|p| p["provider"] == provider)
-                    .and_then(|pr| info_with_catalog_cached(agents_id, inv_id, info, provider, &thread_bound, pr))
-                {
-                    Some(arc) => (Some(arc), inv_id, thread_bound.clone()),
-                    None => (None, 0, String::new()),
-                }
-            } else {
-                let dflt_b = parse_bound_id(get_k(&mut kbuf, "account.default.", provider));
-                if dflt_b.is_empty() {
-                    (None, 0, String::new())
-                } else {
-                    match profiles_arr
-                        .and_then(|arr| arr.iter().find(|p| p["id"].as_str() == Some(dflt_b.as_ref()) && p["provider"] == provider))
-                        .and_then(|pr| info_with_catalog_cached(agents_id, inv_id, info, provider, dflt_b.as_ref(), pr))
-                    {
-                        Some(arc) => (Some(arc), inv_id, dflt_b.into_owned()),
-                        None => (None, 0, String::new()),
-                    }
-                }
+        if matches!(provider, "claude" | "codex") && !thread_bound.is_empty() {
+            match thread_profile
+                .filter(|p| p["provider"] == provider)
+                .and_then(|pr| info_with_catalog_cached(agents_id, inv_id, info, provider, &thread_bound, pr))
+            {
+                Some(arc) => (Some(arc), inv_id, thread_bound.clone()),
+                None => (None, 0, String::new()),
             }
         } else {
             (None, 0, String::new())
@@ -1804,7 +1929,7 @@ pub fn keys_with_defer(
         let name = if label.is_empty() { short(email) } else if label.contains('@') { short(label) } else { label.to_string() };
         (if name.is_empty() { "account".into() } else { name }, email.to_string(), true)
     };
-    let speed = if speed_want.is_empty() { "" } else { match models_obj { Some(i) => crate::agents::speed::effective(i, provider, &combo_model, &speed_want), None => "" } };
+    let speed = if speed_want.is_empty() { "" } else { match mine_ref { Some(i) => crate::agents::speed::effective(i, provider, &combo_model, &speed_want), None => "" } };
     let owned_zone;
     let zone_ref = match zone {
         Some(z) => z,
@@ -1926,7 +2051,25 @@ mod tests {
     }
 
     #[test]
-    fn perf_usage_and_chip_12k_realistic_ago_live_hit() {
+    fn the_usage_sheet_shows_the_limit_the_thread_was_given() {
+        use crate::agents::budget;
+        let mut st = State::new();
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/home/user/p1","at":1}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T","at":2}));
+        // set as `thread.budget` sets it, and read again each time: the sheet's cache has to follow
+        for (key, value, limit, default) in [
+            (budget::DEFAULT_KEY.to_string(), "5", "$5", true),
+            (budget::thread_key("t1"), "10", "$10", false),
+            (budget::thread_key("t1"), "off", "Unlimited", false),
+            (budget::thread_key("t1"), "", "$5", true),
+        ] {
+            st.apply(&json!({"$":"SettingSet","key":key,"value":value,"at":3}));
+            let b = usage(&st, "t1", 10)["budget"].clone();
+            assert_eq!((b["limit"].as_str(), b["isDefault"].as_bool()), (Some(limit), Some(default)), "{key}={value}: {b}");
+        }
+    }
+    #[test]
+    fn usage_and_chip_patches_match_a_full_build() {
         let now: u64 = 1_794_175_600;
         let mut st = State::new();
         st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/home/user/p1","at":1}));
@@ -1998,50 +2141,6 @@ mod tests {
             assert_eq!(got, want, "boundary parity mismatch at ts={ts}");
             let _ = usage_and_chip(&st, "lead", now);
         }
-
-        // 4. Microbenchmarks (12k threads, 247k settings, 67 children, 30-turn ring)
-        let iters = 200u32;
-        let t_miss = std::time::Instant::now();
-        for i in 0..iters {
-            USAGE_CACHE.lock().unwrap().clear();
-            std::hint::black_box(usage_and_chip(&st, "lead", now + u64::from(i % 120)));
-        }
-        let miss_us = t_miss.elapsed().as_micros() as f64 / f64::from(iters);
-
-        // Ago-only ticks (every call crosses an ago boundary -> patches in place)
-        USAGE_CACHE.lock().unwrap().clear();
-        let _ = usage_and_chip(&st, "lead", now);
-        let t_ago = std::time::Instant::now();
-        for i in 0..iters {
-            std::hint::black_box(usage_and_chip(&st, "lead", now + u64::from((i % 2) * 65 + 1)));
-        }
-        let ago_us = t_ago.elapsed().as_micros() as f64 / f64::from(iters);
-
-        // turn.live streaming ticks
-        USAGE_CACHE.lock().unwrap().clear();
-        let _ = usage_and_chip(&st, "lead", now);
-        let t_live = std::time::Instant::now();
-        for i in 0..iters {
-            st.apply(&json!({"$":"SettingSet","key":"turn.live.lead","value":format!("{}/12000/500/200/15000000", 500 + i),"at":now + 1}));
-            std::hint::black_box(usage_and_chip(&st, "lead", now + 1));
-        }
-        let live_us = t_live.elapsed().as_micros() as f64 / f64::from(iters);
-
-        // Pure cache hit
-        let _ = usage_and_chip(&st, "lead", now + 1);
-        let t_hit = std::time::Instant::now();
-        for _ in 0..iters {
-            std::hint::black_box(usage_and_chip(&st, "lead", now + 1));
-        }
-        let hit_us = t_hit.elapsed().as_micros() as f64 / f64::from(iters);
-
-        eprintln!(
-            "PERF_USAGE_12K (12k threads, {} settings, 67 kids, 30-turn ring): full_miss={miss_us:.1}us | ago_patch={ago_us:.1}us ({:.1}x) | live_patch={live_us:.1}us ({:.1}x) | hit={hit_us:.1}us ({:.1}x)",
-            st.settings.len(),
-            miss_us / ago_us.max(0.1),
-            miss_us / live_us.max(0.1),
-            miss_us / hit_us.max(0.1),
-        );
     }
 
     #[test]
@@ -2092,6 +2191,133 @@ mod tests {
         st.apply(&json!({"$":"MemorySaved","bot":"b1","key":"k2","kind":"user","text":"likes rust","at":now + 80}));
         assert_ne!(st.usage_nonlive_thread_rev("tbub"), nl_bot);
         check_parity(&st, "tbub", now + 80);
+    }
+
+    #[test]
+    fn with_catalog_overlays_named_account_versioned_labels_and_default() {
+        let base = json!({
+            "claude": ["opus", "sonnet"],
+            "about": {
+                "claude": {
+                    "cli": "2.1.357",
+                    "labels": {"default": "Claude Code's own default", "opus": "Opus 5.5 \u{b7} claude-opus-5-5"},
+                    "efforts": {"default": ["low", "high"]}
+                }
+            }
+        });
+        let cat = vec![
+            json!({"id": "default", "label": "Default (recommended) \u{b7} claude-opus-5-6", "efforts": ["low", "medium", "high", "max"]}),
+            json!({"id": "opus", "label": "Opus 5.6 \u{b7} claude-opus-5-6", "efforts": ["low", "medium", "high", "max"]}),
+            json!({"id": "haiku", "label": "Haiku 4.5 \u{b7} claude-haiku-4-5-20251001", "efforts": []}),
+        ];
+        let overlaid = with_catalog(&base, "claude", &cat);
+        assert_eq!(overlaid["about"]["claude"]["labels"]["default"], "Default (recommended) \u{b7} claude-opus-5-6");
+        assert_eq!(overlaid["about"]["claude"]["labels"]["opus"], "Opus 5.6 \u{b7} claude-opus-5-6");
+        assert_eq!(overlaid["about"]["claude"]["labels"]["haiku"], "Haiku 4.5 \u{b7} claude-haiku-4-5-20251001");
+        assert_eq!(crate::agents::speed::takes(&overlaid, "claude", "opus"), ["fast"]);
+        assert_eq!(crate::agents::speed::takes(&overlaid, "claude", ""), ["fast"]);
+        assert!(crate::agents::speed::takes(&overlaid, "claude", "haiku").is_empty());
+
+        // Legacy catalog with bare {"id":"default"} preserves existing default label and efforts
+        let legacy = vec![json!({"id": "default"}), json!({"id": "opus", "label": "Opus 5.6 \u{b7} claude-opus-5-6", "efforts": ["high"]})];
+        let kept = with_catalog(&base, "claude", &legacy);
+        assert_eq!(kept["about"]["claude"]["labels"]["default"], "Claude Code's own default");
+        assert_eq!(kept["about"]["claude"]["efforts"]["default"], json!(["low", "high"]));
+
+        // Explicit empty default efforts `[]` means "no effort supported" and must NOT inherit global efforts
+        let no_eff = vec![json!({"id": "default", "label": "Default \u{b7} claude-haiku-4-5-20251001", "efforts": []}), json!({"id": "haiku", "label": "Haiku 4.5 \u{b7} claude-haiku-4-5-20251001", "efforts": []})];
+        let cleared = with_catalog(&base, "claude", &no_eff);
+        assert_eq!(cleared["about"]["claude"]["efforts"]["default"], json!([]));
+        assert!(model_efforts(Some(&cleared), "claude", "").is_empty());
+
+        // Account-aware speed resolution via info_for_binding matches picker even when global default is non-Fast,
+        // while frozen empty bindings ({"id":"","epoch":0}) and legacy unbound threads stay on the CLI's own login.
+        let global_sonnet = json!({
+            "claude": ["sonnet", "opus"],
+            "about": {"claude": {"cli": "2.1.357", "labels": {"default": "Default (recommended) \u{b7} claude-sonnet-5", "sonnet": "Sonnet 5 \u{b7} claude-sonnet-5", "opus": "Opus 5.6 \u{b7} claude-opus-5-6"}}}
+        });
+        let inv = json!({"profiles": [{"id": "acc-1", "provider": "claude", "catalog": cat}]}).to_string();
+        let acct_info = info_for_binding("claude", r#"{"id":"acc-1","epoch":1}"#, &inv, &global_sonnet);
+        assert!(crate::agents::speed::effective(&global_sonnet, "claude", "", "fast").is_empty());
+        assert_eq!(crate::agents::speed::effective(&acct_info, "claude", "", "fast"), "fast");
+        let frozen_cli = info_for_binding("claude", r#"{"id":"","epoch":0}"#, &inv, &global_sonnet);
+        assert!(crate::agents::speed::effective(&frozen_cli, "claude", "", "fast").is_empty());
+        let legacy_cli = info_for_binding("claude", "", &inv, &global_sonnet);
+        assert!(crate::agents::speed::effective(&legacy_cli, "claude", "", "fast").is_empty());
+    }
+
+    #[test]
+    fn usage_and_chip_acct_rev_fast_path_parity() {
+        USAGE_CACHE.lock().unwrap().clear();
+        let now = 1_800_000_000u64;
+        let mut st = State::default();
+        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t_bot","project":"","title":"Uberbot","env":"local","branch":"","worktree":"","provider":"claude","model":"claude-opus-5-5","at":now - 1000})));
+        assert!(st.apply(&json!({"$":"BotSet","id":"b_ub","name":"Ada","thread":"t_bot","look":0,"persona":"","at":now - 1000})));
+        assert!(st.apply(&json!({"$":"SettingSet","key":"uber.bot","value":"b_ub","at":now - 1000})));
+        assert!(st.apply(&json!({"$":"SettingSet","key":"account.thread.t_bot.claude","value":"{\"id\":\"acc-1\",\"epoch\":1}","at":now - 900})));
+        let day = crate::state::fam::day_of(now);
+        assert!(st.apply(&json!({"$":"SettingSet","key":"tok.t.t_bot","value":"5/10000/50000/2000/3000/0/120000000/5/5","at":now - 500})));
+        assert!(st.apply(&json!({"$":"SettingSet","key":"tok.bl.b_ub|runs","value":format!("{day}|2/4000/10000/0/1000/0/50000000/2/2|claude|acc-1"),"at":now - 500})));
+        let inv1 = json!({
+            "checked_at": now - 60,
+            "profiles": [{
+                "id": "acc-1",
+                "provider": "claude",
+                "label": "alex@example.com",
+                "allowance": {
+                    "provider": "claude",
+                    "windows": [{"scope": "five_hour", "used_percent": 20.0, "resets_at": now + 3600}]
+                }
+            }]
+        }).to_string();
+        assert!(st.apply(&json!({"$":"SettingSet","key":"accounts.inventory","value":inv1,"at":now - 60})));
+
+        // Warm cache
+        let (u1, c1) = usage_and_chip(&st, "t_bot", now);
+        assert_eq!(u1["lanes"][0]["account"], "alex");
+
+        // 1. Periodic accounts.inventory refresh with unchanged display fields (only checked_at bumped)
+        let inv2 = json!({
+            "checked_at": now - 10,
+            "profiles": [{
+                "id": "acc-1",
+                "provider": "claude",
+                "label": "alex@example.com",
+                "allowance": {
+                    "provider": "claude",
+                    "windows": [{"scope": "five_hour", "used_percent": 20.0, "resets_at": now + 3600}]
+                }
+            }]
+        }).to_string();
+        assert!(st.apply(&json!({"$":"SettingSet","key":"accounts.inventory","value":inv2,"at":now - 10})));
+        let (u_fast, c_fast) = usage_and_chip(&st, "t_bot", now);
+        USAGE_CACHE.lock().unwrap().clear();
+        let (u_ref, c_ref) = usage_and_chip(&st, "t_bot", now);
+        assert_eq!(u_fast, u_ref, "unchanged-display accounts.inventory fast path must match full rebuild");
+        assert_eq!(c_fast, c_ref);
+        assert_eq!(u_fast, u1);
+        assert_eq!(c_fast, c1);
+
+        // 2. accounts.inventory changes lane account label -> MUST rebuild and reflect new label
+        let inv3 = json!({
+            "checked_at": now,
+            "profiles": [{
+                "id": "acc-1",
+                "provider": "claude",
+                "label": "sam@example.com",
+                "allowance": {
+                    "provider": "claude",
+                    "windows": [{"scope": "five_hour", "used_percent": 85.0, "resets_at": now + 3600}]
+                }
+            }]
+        }).to_string();
+        assert!(st.apply(&json!({"$":"SettingSet","key":"accounts.inventory","value":inv3,"at":now})));
+        let (u_changed, c_changed) = usage_and_chip(&st, "t_bot", now);
+        assert_eq!(u_changed["lanes"][0]["account"], "sam");
+        USAGE_CACHE.lock().unwrap().clear();
+        let (u_changed_ref, c_changed_ref) = usage_and_chip(&st, "t_bot", now);
+        assert_eq!(u_changed, u_changed_ref, "changed-display accounts.inventory must match full rebuild");
+        assert_eq!(c_changed, c_changed_ref);
     }
 }
 

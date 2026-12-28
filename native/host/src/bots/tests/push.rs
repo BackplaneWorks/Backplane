@@ -88,7 +88,7 @@ async fn order(s: &S, how: &str, bot: &str) { s.hub.commit(&json!({"$":"PushOrde
     fn walk(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) { for e in std::fs::read_dir(d).unwrap().flatten() { let p = e.path(); if p.is_dir() { walk(&p, out) } else if p.extension().map_or(false, |x| x == "rs") { out.push(p) } } }
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"); let mut files = vec![]; walk(&root, &mut files);
     // import014: the hub's own one notice that a 0.14 import ended (Source::import_done, admitted only as how "import" with no bot)
-    let allowed = ["push/mod.rs", "bots/tools.rs", "bots/routines.rs", "bots/mail/escalate.rs", "state/mod.rs", "bots/tests/push.rs", "import014/mod.rs", "import014/tests.rs", "net/alwayson/mod.rs"];
+    let allowed = ["push/mod.rs", "bots/tools.rs", "bots/routines.rs", "bots/mail/escalate.rs", "state/mod.rs", "bots/tests/push.rs", "import014/mod.rs", "import014/tests.rs", "net/alwayson/mod.rs", "fold_golden.rs" /* tests only: a generated log */];
     for f in files {
         let rel = f.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
         if allowed.contains(&rel.as_str()) { continue }
@@ -128,6 +128,23 @@ fn quiet_window_around(m: u64) -> String {
     let a = s.fake.wait(1).await; assert_eq!(a[0]["aps"]["alert"]["body"], "This one passes");
     set(&s.hub, push::QUIET, "off").await;
     assert_eq!(s.fake.wait(2).await.len(), 2, "quiet off lets the held one go");
+}
+
+#[tokio::test] async fn urgent_bypass_keeps_done_quiet_and_delivers_it_without_through() {
+    let s = setup("quiet-done").await;
+    person(&s, 0).await;
+    set(&s.hub, push::QUIET, &quiet_around_now(&s).await).await;
+    set(&s.hub, push::QUIET_URGENT, "on").await;
+    settle(&s).await;
+    let r = notify(&s, "done", "Build finished", now_s()).await;
+    assert!(r.0, "{r:?}");
+    until(&s.hub, |l| l.iter().any(|e| e["key"] == push::BOOK && e["value"].as_str()
+        .and_then(|v| serde_json::from_str::<Book>(v).ok())
+        .is_some_and(|b| b.held.len() == 1 && b.held[0].reason == "done"))).await;
+    assert!(s.fake.alerts().is_empty());
+    set(&s.hub, push::QUIET, "off").await;
+    until(&s.hub, |l| l.iter().any(|e| e["$"] == "PushSent" && e["kind"] == "done" && e["through"] == false)).await;
+    assert_eq!(s.fake.alerts().len(), 1);
 }
 
 #[tokio::test] async fn a_dead_token_is_retired() {
@@ -332,6 +349,40 @@ async fn asked(s: &S, id: &str, tool: &str, detail: &str) {
     s.hub.commit(&json!({"$":"AskOpened","id":id,"thread":"tw","kind":"approval","tool":tool,"detail":detail,"options":"","at":now_s()})).await.unwrap();
     push::alert(&s.hub, "tw", "ask", id, &format!("Needs you: {detail}"), id, now_s()).await;
 }
+/// The push list is written when it differs from the stored one: not after a press that changes nothing in it, and again after a write that failed.
+#[tokio::test] async fn the_book_is_written_only_when_it_differs_from_the_stored_one() {
+    let s = setup("book-same").await;
+    let press = |value: &'static str| { let hub = s.hub.hub.clone(); async move { assert_eq!(call(&hub, "notify.page.act", json!({"action": "notify-quiet", "value": value, "fields": {}})).await["ok"], true, "{value}") } };
+    let books = || log(&s.hub).iter().filter(|e| e["key"] == push::BOOK).count();
+    press("on").await; settle(&s).await; let n = books();
+    for v in ["off", "on", "off", "on"] { press(v).await; settle(&s).await }
+    assert_eq!(books(), n, "nothing in it changed");
+    // a message held for the quiet hours goes out while the disk refuses every write: the stored list still has it, and the next press puts that right
+    let held = || async { s.hub.setting(push::BOOK).await.and_then(|v| serde_json::from_str::<Book>(&v).ok()).map_or(0, |b| b.held.len()) };
+    person(&s, 0).await; set(&s.hub, push::QUIET, &quiet_around_now(&s).await).await; settle(&s).await;
+    let r = notify(&s, "done", "Build finished", now_s()).await; assert!(r.0, "{r:?}"); settle(&s).await; assert_eq!(held().await, 1);
+    s.hub.fail_writes.store(true, std::sync::atomic::Ordering::Relaxed); s.push.flush_now(); s.push.drained().await;
+    assert_eq!((s.fake.alerts().len(), held().await), (1, 1), "sent, and the write failed");
+    s.hub.fail_writes.store(false, std::sync::atomic::Ordering::Relaxed); set(&s.hub, push::QUIET_URGENT, "on").await; settle(&s).await;
+    assert_eq!(held().await, 0, "written at the next press");
+}
+/// Settings, Notifications: "Phone delay while active", in the very words the window and the phone apps send (an installed app keeps sending them), and what stays refused.
+#[tokio::test] async fn the_phone_delay_is_kept_as_the_clients_send_it() {
+    let s = setup("desk-delay").await;
+    let press = |action: &'static str, value: &'static str| { let hub = s.hub.hub.clone(); async move { call(&hub, "notify.page.act", json!({"action": action, "value": value, "fields": {}})).await } };
+    // (the presets the clients offer, then "off", a hand-written one and the most there is)
+    for (sent, kept) in [("30", "30"), ("60", "60"), ("120", "120"), ("300", "300"), ("0", "0"), ("off", "0"), ("45", "45"), ("3600", "3600")] {
+        let value: &'static str = Box::leak(format!("notify.desk.timeout.s={sent}").into_boxed_str());
+        let r = press("setting", value).await; assert_eq!(r["ok"], true, "{value}: {r}");
+        assert_eq!(s.hub.setting(push::DESK_TIMEOUT).await.as_deref(), Some(kept), "{value}");
+        assert_eq!(call(&s.hub, "push.status", json!({})).await["result"]["timeout_s"], kept.parse::<u64>().unwrap(), "{value}: what the page then shows");
+    }
+    for value in ["notify.desk.timeout.s=3601", "notify.desk.timeout.s=-1", "notify.desk.timeout.s=on", "notify.quiet=on", "agent.provider=on", "notify.needs=60"] {
+        assert_eq!(press("setting", value).await["ok"], false, "{value}");
+    }
+    assert_eq!(s.hub.setting(push::DESK_TIMEOUT).await.as_deref(), Some("3600"), "a refused one changes nothing");
+    assert_eq!(press("notify-desk-timeout", "120").await["ok"], true); assert_eq!(s.hub.setting(push::DESK_TIMEOUT).await.as_deref(), Some("120"));
+}
 #[tokio::test] async fn a_glance_says_what_waits_and_streamer_mode_hides_it_before_it_leaves_the_hub() {
     let s = setup("glance").await; placed(&s).await;
     s.hub.commit(&json!({"$":"TurnChanged","thread":"tw","turn":"r1","state":"running","at":now_s()})).await.unwrap();
@@ -345,6 +396,36 @@ async fn asked(s: &S, id: &str, tool: &str, detail: &str) {
     let t = glance(&s.hub).await.to_string();
     for hidden in ["Worker", "cargo test", "secret-plans"] { assert!(!t.contains(hidden), "{hidden} in {t}") }
     assert!(t.contains("\"a1\""), "the request is still counted and opens in the app");
+}
+/// An account of `n` threads put straight into the model: ties in activity, archived, deleted, never active and running ones, and the newest ones private.
+async fn account(s: &S, n: usize, private: usize) {
+    let mut m = s.hub.model.write().await;
+    for i in 0..n {
+        let id = if i < private { format!("mailcoord-x-{i}") } else { format!("g{i}") };
+        m.threads.insert(id, crate::model::ThreadMeta { project: format!("p{}", i % 7), title: format!("## **Thread** [{i}](https://example.com/{i}) `x`"), turn: if i % 997 == 500 { "running" } else { "completed" }.into(),
+            activity: if i % 53 == 52 { 0 } else { 5_000_000_000 - (i / 3) as u64 }, archived: i % 11 == 10, deleted: i % 13 == 12, ..Default::default() });
+    }
+}
+#[tokio::test] async fn a_glance_cleans_only_the_titles_it_shows_and_a_hidden_thread_gives_its_place_to_the_next() {
+    let s = setup("glance-titles").await;
+    for (n, private) in [(1_000, 0), (1_000, 20), (14_000, 20)] {
+        { let mut m = s.hub.model.write().await; m.threads.retain(|id, _| !id.starts_with('g') && !id.starts_with("mailcoord-x-")); }
+        account(&s, n, private).await;
+        push::CLEANED.with(|c| c.set(0));
+        let g = glance(&s.hub).await;
+        let cleaned = push::CLEANED.with(|c| c.get());
+        assert!(cleaned < 60, "{n} threads: {cleaned} titles cleaned to show {} running and {} recent", g["threads"].as_array().unwrap().len(), g["recent"].as_array().unwrap().len());
+        // what is shown, worked out the plain way: every thread, newest first, then by id
+        let mut want: Vec<(u64, String, String)> = s.hub.model.read().await.threads.iter()
+            .filter(|(id, t)| !t.deleted && !t.archived && t.turn != "running" && t.activity > 0 && !id.starts_with("mailcoord-"))
+            .map(|(id, t)| (t.activity, id.clone(), t.title.clone())).collect();
+        want.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        let want: Vec<Value> = want.iter().take(8).map(|(at, id, title)| json!([id, push::plain(title, 72), at])).collect();
+        let got: Vec<Value> = g["recent"].as_array().unwrap().iter().map(|r| json!([r["thread"], r["title"], r["at"]])).collect();
+        assert_eq!(got, want, "{n} threads, the newest {private} private");
+        assert!(got.iter().all(|r| r[1].as_str().unwrap().starts_with("Thread ")), "cleaned: {got:?}");
+        assert!(g["threads"].as_array().unwrap().iter().all(|r| r["title"].as_str().unwrap().starts_with("Thread ")), "{}", g["threads"]);
+    }
 }
 #[tokio::test] async fn a_focus_that_hides_names_redacts_that_phone_and_no_other() {
     let s = setup("focus").await; device(&s.hub, "tok2").await;

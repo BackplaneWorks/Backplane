@@ -28,7 +28,6 @@ HUB=$ROOT/native/host/target/fast/backplane-hub; GUI=$ROOT/native/gpui/target/fa
 if [ $BUILD = 1 ]; then
   echo "== build $SHORT"; GPUI_DEV_DIR=$OUT/dev NO_SCCACHE=1 scripts/dev-build.sh --no-cut > "$OUT/build.log" 2>&1 || { echo "build failed: $OUT/build.log"; tail -5 "$OUT/build.log"; exit 2; }
 fi
-PRE=()   # steps that ran before the rows, for the summary
 if [ -n "$ARCHIVE" ]; then
   echo "== install $(basename "$ARCHIVE")"
   PFX=$OUT/prefix; GH=$OUT/guardhome; UH=$OUT/userhome; GP=${ARCHIVE_PORT:-3995}; rm -rf "$PFX" "$GH" "$UH"; mkdir -p "$UH"

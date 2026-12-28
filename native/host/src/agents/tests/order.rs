@@ -23,8 +23,12 @@ async fn cwd(ag: &Arc<Agents>) -> std::path::PathBuf { std::path::PathBuf::from(
     assert!(said["design_review"]["counts"].is_object(), "the record rests on Backplane's own design review: {said}");
     assert!(std::fs::read_to_string(dir.join(".backplane/review.md")).unwrap().contains("one thing"), "review.md is the run's findings with the reviewer's notes");
     let rec: Value = serde_json::from_str(&std::fs::read_to_string(dir.join(".backplane/review.json")).unwrap()).unwrap();
-    assert_eq!(rec["verdict"], "issues"); assert_eq!(rec["issues"], json!(["Shade: walls 0.6 mm, need 0.8"])); assert_eq!(rec["fingerprint"].as_str().unwrap().len(), 32);
+    assert_eq!(rec["verdict"], "issues"); assert_eq!(rec["issues"], json!(["Shade: walls 0.6 mm, need 0.8"])); assert_eq!(rec["fingerprint"], crate::settings::order::fingerprint(&dir));
     let (_, t) = call(&r.ag, "order_review", json!({"action":"check"})).await; let s: Value = serde_json::from_str(&t).unwrap(); assert_eq!((s["state"].clone(), s["verdict"].clone()), (json!("current"), json!("issues")));
+    std::fs::write(dir.join("a.kicad_dru"), "(version 1)").unwrap(); // the board is as it was: the rules it is checked against are not
+    let (_, t) = call(&r.ag, "order_review", json!({"action":"check"})).await; assert_eq!(serde_json::from_str::<Value>(&t).unwrap()["state"], "stale", "{t}");
+    std::fs::remove_file(dir.join("a.kicad_dru")).unwrap();
+    let (_, t) = call(&r.ag, "order_review", json!({"action":"check"})).await; assert_eq!(serde_json::from_str::<Value>(&t).unwrap()["state"], "current", "{t}");
     std::fs::write(dir.join("a.kicad_pcb"), "(kicad_pcb changed)").unwrap();
     let (_, t) = call(&r.ag, "order_review", json!({"action":"check"})).await; assert_eq!(serde_json::from_str::<Value>(&t).unwrap()["state"], "stale");
     r.ag.shutdown();
@@ -60,6 +64,10 @@ async fn cwd(ag: &Arc<Agents>) -> std::path::PathBuf { std::path::PathBuf::from(
     call(&r.ag, "order_review", json!({"action":"record","verdict":"ok","summary":"fine"})).await;
     let from = len(&r.hub).await; let (_, t) = call(&r.ag, "order_review", json!({"action":"gate"})).await; assert!(t.contains("go on with the order"), "{t}");
     tokio::time::sleep(Duration::from_millis(200)).await; assert!(!log_from(&r.hub, from).await.iter().any(|e| is(e, "AskOpened")));
+    // passed, but recorded by a hub that did not note the rules: asked again, and the person reads why
+    std::fs::write(dir.join(".backplane/review.json"), json!({"fingerprint":crate::settings::order::design_print(&dir),"verdict":"ok","summary":"fine","issues":[],"at":1}).to_string()).unwrap();
+    let from = len(&r.hub).await; let (_, t) = call(&r.ag, "order_review", json!({"action":"gate"})).await; assert!(t.contains("no current manufacturing review"), "{t}");
+    let ev = opened(r.hub.clone(), from).await; assert!(ev.iter().any(|e| is(e, "AskOpened") && e["detail"].as_str().unwrap().contains("made by an earlier Backplane") && e["options"] == "Review for manufacturing\nOrder without a review"), "{ev:?}");
     r.ag.shutdown();
 }
 
@@ -275,5 +283,257 @@ async fn quoted_rig(name: &str, pilot: bool) -> (super::lost::Rig, Shared) {
     assert!(t.contains("unknown option for pcb: via_fill") && t.contains("Required_impedance_control.xlsx"), "{t}");
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert!(!log_from(&r.hub, from).await.iter().any(|e| is(e, "AskOpened")), "no approval card opened for invalid manifest");
+    r.ag.shutdown();
+}
+
+// ---- a review is of the files on disk now ----
+
+/// A stand-in kicad-cli. Each run is a line in `$BP_REVIEW_DIR/runs`. DRC and ERC report one violation: the `VER_..` word of the file they
+/// read, an error when it says bad, so a result says which version of the design it is of. The n-th Gerber export (a step after the DRC)
+/// waits while `$BP_REVIEW_DIR/hold-n` is there; the DRC fails while `$BP_REVIEW_DIR/fail` is,
+/// and does not end while `$BP_REVIEW_DIR/long` is; the ERC fails while `$BP_REVIEW_DIR/fail-erc` is.
+const REVIEW_CLI: &str = r#"#!/bin/sh
+out=; prev=; last=; for a in "$@"; do [ "$prev" = -o ] && out=$a; prev=$a; last=$a; done
+for a in "$@"; do case "$a" in *.kicad_pcb|*.kicad_sch) last=$a;; esac; done
+echo "$1 $2" >> "$BP_REVIEW_DIR/runs"
+v=$(sed -n 's/.*\(VER_[a-z0-9]*\).*/\1/p' "$last" 2>/dev/null | head -n 1)
+sev=warning; case "$v" in *bad*) sev=error;; esac
+one="[{\"type\":\"clearance\",\"severity\":\"$sev\",\"description\":\"$v\",\"items\":[]}]"
+case "$1 $2" in
+'pcb drc') [ "$v" = VER_two ] && : > "$BP_REVIEW_DIR/begun"; [ -e "$BP_REVIEW_DIR/fail" ] && { echo 'the board could not be loaded' >&2; exit 3; }; while [ -e "$BP_REVIEW_DIR/long" ]; do sleep 0.05; done; echo "{\"violations\":$one,\"unconnected_items\":[],\"schematic_parity\":[]}" > "$out";;
+'sch erc') [ -e "$BP_REVIEW_DIR/fail-erc" ] && exit 3; echo "{\"sheets\":[{\"path\":\"/\",\"violations\":$one}]}" > "$out";;
+'pcb export') n=$(grep -c 'pcb export' "$BP_REVIEW_DIR/runs"); while [ -e "$BP_REVIEW_DIR/hold-$n" ]; do sleep 0.05; done; echo 'G04*' > "$out/a-F_Cu.gtl";;
+*) exit 1;;
+esac
+"#;
+/// A parts service of the tests' own: it takes one part (its price steps known), writes each tool call to `parts`, and "parts" answers no
+/// tool call before the DRC of the board as saved last has begun; "silent" takes every request and never answers.
+fn parts_service(case: &str, d: &std::path::Path) -> Option<String> {
+    use std::io::{BufRead, Read, Write};
+    let silent = match case { "parts" => false, "silent" => true, _ => return None };
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let url = format!("http://{}/mcp", l.local_addr().unwrap()); let d = d.to_path_buf();
+    std::thread::spawn(move || for c in l.incoming().flatten() { let d = d.clone(); std::thread::spawn(move || {
+        let mut c = std::io::BufReader::new(c); let mut n = 0;
+        loop { let mut h = String::new(); if c.read_line(&mut h).unwrap_or(0) == 0 { return } if h.trim().is_empty() { break }
+            if let Some((k, v)) = h.split_once(':') { if k.eq_ignore_ascii_case("content-length") { n = v.trim().parse().unwrap() } } }
+        let mut b = vec![0; n]; if c.read_exact(&mut b).is_err() { return }
+        let q: Value = serde_json::from_slice(&b).unwrap(); let tool = q["params"]["name"].as_str().unwrap_or("").to_string();
+        { let mut f = std::fs::OpenOptions::new().create(true).append(true).open(d.join("parts")).unwrap(); writeln!(f, "{}", if tool.is_empty() { q["method"].as_str().unwrap() } else { &tool }).unwrap(); }
+        if silent { std::thread::sleep(Duration::from_secs(60)); return }
+        if tool == "jlc_get_part" { let end = Instant::now() + Duration::from_secs(60);
+            while !d.join("begun").exists() && Instant::now() < end { std::thread::sleep(Duration::from_millis(20)) } }
+        let part = json!({"lcsc":"C1","model":"LDO-1","stock":3,"library_type":"basic","prices":[{"qty":"1+","price":1.0},{"qty":"10+","price":0.5}]});
+        let body = match q["id"].as_u64() { None => String::new(), Some(id) => json!({"jsonrpc":"2.0","id":id,"result":if tool == "jlc_get_part" { json!({"structuredContent":{"mpn":"LDO-1","total":1,"results":[part]}}) } else { json!({"structuredContent":{}}) }}).to_string() };
+        let _ = c.get_mut().write_all(format!("HTTP/1.1 {} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", if body.is_empty() { 202 } else { 200 }, body.len()).as_bytes());
+    }); });
+    Some(url)
+}
+/// One case in a process of its own: the check loop and what it knows are the process's, and so is the environment.
+fn review_case(case: &str) {
+    let d = dir(&format!("or-files-{case}")); let cli = d.join("review-cli"); // not "kicad-cli": the check loop puts a check off while it sees one that is not its own, of the tests beside this too
+    crate::plat::tmp::exe(&cli, REVIEW_CLI);
+    let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, std::env::current_exe().unwrap());
+    c.args(["agents::tests::order::review_probe", "--exact", "--nocapture", "--test-threads=1"]).env("BP_REVIEW_PROBE", case).env("BP_REVIEW_DIR", &*d)
+        .env("BACKPLANE_KICAD_CLI", &cli).env("BACKPLANE_STOCK_KICAD_CLI", d.join("none")).env("BACKPLANE_PCBPARTS_URL", parts_service(case, &d).unwrap_or("http://127.0.0.1:9/mcp".into())).env("BACKPLANE_PARTS_GAP_MS", "0")
+        .env("BACKPLANE_CHECKS_FREE_MB", if case == "memory" { "100" } else { "64000" }).env("BACKPLANE_REVIEW_WAIT_SECS", if ["never", "memory", "long"].contains(&case) { "4" } else { "300" }).env("BACKPLANE_CHECKS_NO_SCOPE", "1");
+    let o = c.output().unwrap(); let out = String::from_utf8_lossy(&o.stdout);
+    assert!(o.status.success() && out.contains("review_probe ... ok"), "{out}{}", String::from_utf8_lossy(&o.stderr));
+}
+#[cfg(unix)] #[test] fn a_review_right_after_a_save_is_of_the_saved_files() { review_case("after") }
+#[cfg(unix)] #[test] fn a_review_right_after_a_save_reads_the_saved_bom() { review_case("bom") }
+#[cfg(unix)] #[test] fn a_save_during_a_review_runs_it_again() { review_case("during") }
+#[cfg(unix)] #[test] fn an_order_review_right_after_a_save_finds_what_the_save_broke() { review_case("order") }
+#[cfg(unix)] #[test] fn a_review_after_two_saves_in_a_row_is_of_the_last() { review_case("two") }
+#[cfg(unix)] #[test] fn a_design_saved_in_every_pass_leaves_no_current_review() { review_case("always") }
+#[cfg(unix)] #[test] fn an_unchanged_design_is_answered_from_the_kept_result() { review_case("same") }
+#[cfg(unix)] #[test] fn a_record_is_held_against_the_rules_not_the_files_times() { review_case("times") }
+#[cfg(unix)] #[test] fn an_older_hubs_wrongly_filed_review_is_not_current() { review_case("old") }
+#[cfg(unix)] #[test] fn an_order_does_not_pass_on_a_drc_that_failed() { review_case("fails") }
+#[cfg(unix)] #[test] fn an_order_does_not_pass_on_a_drc_that_never_started() { review_case("never") }
+#[cfg(unix)] #[test] fn an_order_does_not_pass_on_a_drc_put_off_for_memory() { review_case("memory") }
+#[cfg(unix)] #[test] fn an_order_takes_a_long_drc_once_it_has_ended() { review_case("long") }
+#[cfg(unix)] #[test] fn a_review_does_not_wait_for_another_kicad_cli_and_a_background_check_does() { review_case("other") }
+#[cfg(unix)] #[test] fn an_order_does_not_run_a_good_drc_again_for_a_failed_erc() { review_case("erc") }
+#[cfg(unix)] #[test] fn a_review_does_not_take_a_drc_of_unsaved_edits() { review_case("unsaved") }
+#[cfg(unix)] #[test] fn a_review_asks_for_the_parts_while_its_checks_run_and_two_ask_once() { review_case("parts") }
+#[cfg(unix)] #[test] fn a_review_does_not_wait_long_for_a_silent_parts_service() { review_case("silent") }
+#[cfg(unix)] #[test] fn a_project_without_a_board_is_ordered_without_a_drc() { review_case("noboard") }
+
+#[tokio::test(flavor = "multi_thread")] async fn review_probe() {
+    let Ok(case) = std::env::var("BP_REVIEW_PROBE") else { return };
+    let tmp = std::path::PathBuf::from(std::env::var("BP_REVIEW_DIR").unwrap());
+    let r = rig("or-files", "result", SESSION_OK).await; let d = cwd(&r.ag).await;
+    set(&r.hub, &format!("buy.{T1}"), "t0").await; // the gate is a buy thread's
+    r.ag.add_tools(std::sync::Arc::new(crate::review::Tools(r.hub.clone())));
+    // a kicad-cli of somebody else's on this computer holds back the check loop's own runs: only "long" is to pass beside a real one
+    if case != "long" { crate::files::kicad::checkrun::PRETEND_OTHER_CLI.store(2, std::sync::atomic::Ordering::SeqCst) }
+    if case != "never" { crate::files::kicad::checkrun::start(&r.hub) }
+    let save = |v: &str| std::fs::write(d.join("a.kicad_pcb"), format!("(kicad_pcb (title VER_{v}))")).unwrap();
+    std::fs::write(d.join("a.kicad_pro"), "{}").unwrap(); std::fs::write(d.join("a.kicad_sch"), "(kicad_sch (title VER_sch))").unwrap(); if case != "noboard" { save("one") }
+    // a Gerber set, so the review exports one to compare (its own missing layers are must-changes: only where the verdict is not looked at)
+    if ["during", "always"].contains(&case.as_str()) { std::fs::create_dir_all(d.join("mfg/g")).unwrap(); std::fs::write(d.join("mfg/g/a-F_Cu.gtl"), "G04*").unwrap() }
+    let runs = |k: &str| std::fs::read_to_string(tmp.join("runs")).unwrap_or_default().lines().filter(|l| k.is_empty() || *l == k).count();
+    let hold = |n: usize| tmp.join(format!("hold-{n}"));
+    let read = |f: &str| -> Value { serde_json::from_str(&std::fs::read_to_string(d.join(".backplane").join(f)).unwrap()).unwrap() };
+    let fp = || crate::settings::order::fingerprint(&d);
+    let drc = |v: &Value| v["findings"].as_array().unwrap().iter().filter(|f| f["source"] == "drc").map(|f| f["title"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let review = |scope: &'static str| { let ag = r.ag.clone(); async move { let (ok, t) = call(&ag, "design_review", json!({"scope": scope})).await; assert!(ok, "{t}"); } };
+    let record = || { let ag = r.ag.clone(); async move { let (ok, t) = call(&ag, "order_review", json!({"action":"record","verdict":"ok","summary":"fine"})).await; assert!(ok, "{t}"); serde_json::from_str::<Value>(&t).unwrap() } };
+    let check = || { let ag = r.ag.clone(); async move { let (ok, t) = call(&ag, "order_review", json!({"action":"check"})).await; assert!(ok, "{t}"); serde_json::from_str::<Value>(&t).unwrap() } };
+    // the check loop has started this many of them by itself
+    let started = |drc: usize, erc: usize| { let tmp = tmp.clone(); async move { let end = Instant::now() + Duration::from_secs(120);
+        loop { let t = std::fs::read_to_string(tmp.join("runs")).unwrap_or_default(); let of = |k: &str| t.lines().filter(|l| *l == k).count();
+            if of("pcb drc") >= drc && of("sch erc") >= erc { return } assert!(Instant::now() < end, "not started: {t}"); tokio::time::sleep(Duration::from_millis(50)).await } } };
+    let exports = |n: usize| { let tmp = tmp.clone(); async move { let end = Instant::now() + Duration::from_secs(60);
+        while std::fs::read_to_string(tmp.join("runs")).unwrap_or_default().lines().filter(|l| *l == "pcb export").count() < n { assert!(Instant::now() < end, "no export {n}"); tokio::time::sleep(Duration::from_millis(20)).await } } };
+    let gate = || { let ag = r.ag.clone(); async move { call(&ag, "order_review", json!({"action":"gate"})).await.1 } };
+    if !["never", "memory", "noboard"].contains(&case.as_str()) { review("full").await; assert_eq!(drc(&read("design-review.json")), ["VER_one"]) }
+    match case.as_str() {
+        "after" => {
+            save("two"); review("full").await;
+            let v = read("design-review.json"); assert_eq!(v["fingerprint"], fp()); assert_eq!(drc(&v), ["VER_two"], "the DRC filed under this design is of this design");
+        }
+        "bom" => {
+            crate::files::kicad::bompanel::start(&r.hub);
+            let bom = |v: &Value| v["findings"].as_array().unwrap().iter().filter(|f| f["rule"] == "bom_no_mpn").count();
+            assert_eq!(bom(&read("design-review.json")), 0);
+            std::fs::write(d.join("a.kicad_sch"), "(kicad_sch (title VER_sch)\n\t(symbol\n\t\t(lib_id \"lib:LDO\")\n\t\t(at 10 10 0)\n\t\t(unit 1)\n\t\t(in_bom yes)\n\t\t(on_board yes)\n\t\t(property \"Reference\" \"U1\")\n\t\t(property \"Value\" \"LDO\")\n\t)\n)\n").unwrap();
+            review("full").await; assert_eq!(bom(&read("design-review.json")), 1, "the part the save added has no MPN");
+        }
+        "parts" | "silent" => {
+            crate::files::kicad::bompanel::start(&r.hub); crate::files::kicad::parts::start(&r.hub);
+            std::fs::write(d.join("a.kicad_sch"), "(kicad_sch (title VER_sch)\n\t(symbol\n\t\t(lib_id \"lib:LDO\")\n\t\t(at 10 10 0)\n\t\t(unit 1)\n\t\t(in_bom yes)\n\t\t(on_board yes)\n\t\t(property \"Reference\" \"U1\")\n\t\t(property \"Value\" \"LDO\")\n\t\t(property \"MPN\" \"LDO-1\")\n\t)\n)\n").unwrap(); save("two");
+            let t = Instant::now(); tokio::join!(review("full"), review("order")); let took = t.elapsed();
+            let v = read("design-review.json"); assert_eq!(drc(&v), ["VER_two"]);
+            let pending = v["skipped"].as_array().unwrap().iter().any(|s| s == "BOM stock: lookup pending for U1");
+            let asked = std::fs::read_to_string(tmp.join("parts")).unwrap(); let n = |k: &str| asked.lines().filter(|l| *l == k).count();
+            if case == "silent" { assert!(pending, "{}", v["skipped"]); assert!(took < Duration::from_secs(20), "{took:?}"); assert_eq!(n("jlc_get_part"), 0);
+                // an order goes on as with any passed review, told once of the parts
+                const LINE: &str = "Parts not checked: the service did not answer, 1 of 1 lines. This matters only if the fab places the parts.";
+                let v = { review("order").await; read("design-review.json") }; assert_eq!((&v["verdict"], &v["not_run"], &v["parts"]), (&json!("ok"), &json!([]), &json!({"open": 1, "of": 1, "why": "silent"})), "{v}");
+                let (drcs, all) = (runs("pcb drc"), runs("")); let from = len(&r.hub).await;
+                let out = record().await; assert_eq!(out["verdict"], "ok", "{out}"); assert_eq!((runs("pcb drc"), runs("")), (drcs, all), "only the parts were asked for again"); assert_eq!(check().await["state"], "current");
+                assert!(std::fs::read_to_string(d.join(".backplane/review.md")).unwrap().contains(LINE));
+                let told = || async { log_from(&r.hub, from).await.iter().filter(|e| is(e, "ActivityLogged") && e["summary"] == LINE).count() };
+                assert_eq!(told().await, 0); for _ in 0..2 { assert!(gate().await.contains("current and passed")); assert_eq!(told().await, 1) }
+                assert!(!log_from(&r.hub, from).await.iter().any(|e| is(e, "AskOpened")), "nothing is asked");
+                // recorded again with nothing new: the thread was told
+                record().await; gate().await; assert_eq!(told().await, 1);
+            }
+            // the service answered only once the DRC had begun: a review that waited for it first had none of its answer
+            else { assert!(!pending, "{}", v["skipped"]); assert!(v["findings"].as_array().unwrap().iter().any(|f| f["rule"] == "bom_stock_low"), "3 in stock: {}", v["findings"]); assert_eq!(n("jlc_get_part"), 1, "{asked}") }
+        }
+        "during" => {
+            let n = runs("pcb export"); std::fs::write(hold(n + 1), "").unwrap();
+            let t = tokio::spawn(review("full")); exports(n + 1).await; save("two"); std::fs::remove_file(hold(n + 1)).unwrap(); t.await.unwrap();
+            let v = read("design-review.json"); assert_eq!(v["fingerprint"], fp()); assert_eq!(drc(&v), ["VER_two"], "the DRC filed under this design is of this design");
+            assert_eq!(runs("pcb export"), n + 2, "run again once");
+        }
+        "order" => {
+            assert_eq!(record().await["verdict"], "ok");
+            save("bad"); let out = record().await;
+            assert_eq!(out["verdict"], "issues", "{out}"); let rec = read("review.json"); assert_eq!(rec["issues"], json!(["VER_bad"])); assert_eq!(rec["fingerprint"], fp());
+            let (_, t) = call(&r.ag, "order_review", json!({"action":"gate"})).await; assert!(t.contains("found issues"), "{t}");
+        }
+        "two" => {
+            save("two"); save("three"); review("full").await;
+            let v = read("design-review.json"); assert_eq!(v["fingerprint"], fp()); assert_eq!(drc(&v), ["VER_three"]);
+        }
+        "always" => {
+            let n = runs("pcb export"); for i in [1, 2] { std::fs::write(hold(n + i), "").unwrap() }
+            let t = tokio::spawn(record());
+            for (i, v) in [(1, "two"), (2, "bad")] { exports(n + i).await; save(v); std::fs::remove_file(hold(n + i)).unwrap() }
+            let out = t.await.unwrap(); assert_eq!(out["current"], false, "{out}"); assert_eq!(runs("pcb export"), n + 2, "twice, not for ever");
+            let v = read("design-review.json"); assert_eq!(v["fingerprint"], ""); assert!(v["skipped"][0].as_str().unwrap().starts_with("The design was saved while the review ran"), "{}", v["skipped"]);
+            assert_eq!(check().await["state"], "none"); let (_, t) = call(&r.ag, "order_review", json!({"action":"gate"})).await; assert!(t.contains("no current manufacturing review"), "{t}");
+        }
+        "times" => {
+            // a fresh checkout, and a KiCad that wrote the project file for its window settings: other times, the same rules
+            assert_eq!(record().await["verdict"], "ok");
+            for f in ["a.kicad_pcb", "a.kicad_sch"] { let p = d.join(f); let b = std::fs::read(&p).unwrap(); std::fs::remove_file(&p).unwrap(); std::fs::write(&p, b).unwrap() }
+            std::fs::write(d.join("a.kicad_pro"), r#"{"board":{"viewports":[{"name":"v"}]}}"#).unwrap();
+            assert_eq!(check().await["state"], "current");
+            std::fs::write(d.join("a.kicad_pro"), r#"{"board":{"design_settings":{"rules":{"min_clearance":0.1}}}}"#).unwrap();
+            assert_eq!(check().await["state"], "stale");
+        }
+        "same" => {
+            let (n, m) = (runs("pcb drc"), runs("sch erc"));
+            review("full").await; review("order").await; assert_eq!((runs("pcb drc"), runs("sch erc")), (n, m), "a kept DRC and ERC are not run again");
+            let all = runs(""); let at = read("design-review.json");
+            assert_eq!(record().await["verdict"], "ok"); assert_eq!(record().await["verdict"], "ok");
+            assert_eq!(runs(""), all, "the kept order review answers with no run at all"); assert_eq!(read("design-review.json"), at); assert_eq!(check().await["state"], "current");
+        }
+        "old" => {
+            record().await;
+            // what an older hub left: a record and a kept run under a fingerprint without the rules, whichever version its DRC was of
+            let older = || { let mut rec = read("review.json"); rec["fingerprint"] = json!(crate::settings::order::design_print(&d)); rec.as_object_mut().unwrap().remove("rev"); std::fs::write(d.join(".backplane/review.json"), rec.to_string()).unwrap() };
+            older(); let said = check().await; assert_eq!(said["state"], "stale", "it cannot tell whether the rules changed"); assert!(said["why"].as_str().unwrap().contains("earlier Backplane"), "{said}");
+            save("bad"); let mut v = read("design-review.json"); v["fingerprint"] = json!(crate::settings::order::design_print(&d)); std::fs::write(d.join(".backplane/design-review.json"), v.to_string()).unwrap(); older();
+            let said = check().await; assert_eq!((said["state"].clone(), said["verdict"].clone()), (json!("stale"), json!("ok")));
+            assert_eq!(record().await["verdict"], "issues", "it is not taken for this design's review");
+        }
+        "fails" => {
+            std::fs::write(tmp.join("fail"), "").unwrap(); save("two"); let from = len(&r.hub).await;
+            let out = record().await; let why = "DRC did not run on the saved board: kicad-cli drc failed (exit 3): the board could not be loaded";
+            assert_eq!(out["verdict"], "issues", "{out}"); assert_eq!(read("review.json")["issues"], json!([why]));
+            assert!(gate().await.contains("found issues")); let ev = until(&r.hub, from, 20, |ev| ev.iter().any(|e| is(e, "AskOpened"))).await;
+            assert!(ev.iter().any(|e| is(e, "MessagePosted") && e["text"].as_str().unwrap().contains(why)), "the person is told: {ev:?}");
+            assert!(ev.iter().any(|e| is(e, "AskOpened") && e["options"] == "Fix them first\nOrder anyway"), "{ev:?}");
+            // recorded again with the cause still there: one more try, and the person is asked again
+            let n = runs("pcb drc"); assert_eq!(record().await["verdict"], "issues"); assert_eq!(runs("pcb drc"), n + 1, "tried once more, once");
+            // and with it gone: the same files pass, with nothing saved and no review asked for
+            std::fs::remove_file(tmp.join("fail")).unwrap(); assert_eq!(record().await["verdict"], "ok"); assert_eq!(runs("pcb drc"), n + 2);
+            assert_eq!(read("review.json")["issues"], json!([])); assert!(gate().await.contains("current and passed"));
+            assert_eq!(record().await["verdict"], "ok"); assert_eq!(runs("pcb drc"), n + 2, "a run in which all ran is kept");
+        }
+        "never" | "memory" => {
+            let out = record().await; assert_eq!(out["verdict"], "issues", "{out}"); let is = read("review.json")["issues"].clone();
+            let why = if case == "never" { "it had not started after 4 seconds" } else { "it was put off for 4 seconds (" };
+            assert!(is[0].as_str().unwrap().starts_with(&format!("DRC did not run on the saved board: {why}")), "{is}");
+            assert!(is[1].as_str().unwrap().starts_with(&format!("ERC did not run on the saved schematic: {why}")), "{is}");
+            assert!(gate().await.contains("found issues"));
+            // recorded again with the cause still there: a round of waiting (4 s here), not one after the other ("fails" counts the tries)
+            let t = Instant::now(); assert_eq!(record().await["verdict"], "issues"); assert!(t.elapsed() < Duration::from_secs(20), "{:?}", t.elapsed());
+            if case == "never" { // and with it gone
+                crate::files::kicad::checkrun::start(&r.hub); started(1, 1).await; assert_eq!(record().await["verdict"], "ok"); assert_eq!(drc(&read("design-review.json")), ["VER_one"]); assert!(gate().await.contains("current and passed"));
+            }
+        }
+        "long" => {
+            let n = runs("pcb drc"); std::fs::write(tmp.join("long"), "").unwrap(); save("two");
+            // asked for, as a review asks: the check loop's own would wait for a kicad-cli of somebody else's
+            let pro = json!({"project": d.join("a.kicad_pro"), "saved": true}); { use crate::files::kicad::checkrun as cr; cr::watch_now(&r.hub, pro["project"].as_str().unwrap()).await.unwrap(); cr::request(&r.hub, "kicad.checks.run", &pro).await.unwrap(); }
+            started(n + 1, 0).await;
+            assert_eq!(record().await["verdict"], "issues"); assert_eq!(read("review.json")["issues"], json!(["DRC did not run on the saved board: it had not ended after 4 seconds"]));
+            // recorded again while that DRC still runs: its result is taken when it ends, no other is started
+            let t = tokio::spawn(record()); tokio::time::sleep(Duration::from_millis(500)).await; std::fs::remove_file(tmp.join("long")).unwrap();
+            assert_eq!(t.await.unwrap()["verdict"], "ok"); assert_eq!(drc(&read("design-review.json")), ["VER_two"]); assert_eq!(runs("pcb drc"), n + 1);
+        }
+        "other" => {
+            use crate::files::kicad::checkrun as cr; let pro = d.join("a.kicad_pro").to_string_lossy().into_owned();
+            cr::PRETEND_OTHER_CLI.store(1, std::sync::atomic::Ordering::SeqCst);
+            // after a save the check loop's own run is put off, and stays so
+            let n = runs("pcb drc"); save("two"); let end = Instant::now() + Duration::from_secs(60);
+            loop { let s = cr::watch_now(&r.hub, &pro).await.unwrap(); if s["drc"]["state"] == "deferred" { assert_eq!(s["drc"]["reason"], "another kicad-cli is running"); break }
+                assert!(Instant::now() < end && runs("pcb drc") == n, "a background check does not wait: {s}"); tokio::time::sleep(Duration::from_millis(100)).await }
+            tokio::time::sleep(Duration::from_millis(crate::files::kicad::findings::DEFER_MS + 1000)).await; assert_eq!(runs("pcb drc"), n, "it still waits at the next look");
+            // the review asks for one: it runs beside it
+            review("full").await; assert_eq!(drc(&read("design-review.json")), ["VER_two"]); assert_eq!(runs("pcb drc"), n + 1);
+            assert_eq!(record().await["verdict"], "ok"); assert!(gate().await.contains("current and passed"));
+            // the other one gone, the background check runs again by itself
+            cr::PRETEND_OTHER_CLI.store(2, std::sync::atomic::Ordering::SeqCst); save("three"); started(n + 2, 0).await;
+        }
+        "erc" => {
+            std::fs::write(tmp.join("fail-erc"), "").unwrap(); std::fs::write(d.join("a.kicad_sch"), "(kicad_sch (title VER_sch2))").unwrap();
+            assert_eq!(record().await["verdict"], "issues"); let is = read("review.json")["issues"].clone(); assert_eq!(is.as_array().unwrap().len(), 1, "{is}");
+            assert!(is[0].as_str().unwrap().starts_with("ERC did not run on the saved schematic: "), "{is}"); let n = runs("pcb drc");
+            std::fs::remove_file(tmp.join("fail-erc")).unwrap(); assert_eq!(record().await["verdict"], "ok"); assert_eq!(runs("pcb drc"), n, "the DRC was good");
+        }
+        "unsaved" => {
+            crate::files::kicad::checkrun::pretend_unsaved_drc(&d.join("a.kicad_pro").to_string_lossy(), "VER_unsaved"); let n = runs("pcb drc");
+            assert_eq!(record().await["verdict"], "ok"); assert_eq!(drc(&read("design-review.json")), ["VER_one"], "of the saved board"); assert_eq!(runs("pcb drc"), n + 1);
+        }
+        "noboard" => { let out = record().await; assert_eq!(out["verdict"], "ok", "{out}"); assert_eq!((runs("pcb drc"), runs("sch erc")), (0, 1)); assert_eq!(read("design-review.json")["not_run"], json!([])) }
+        _ => panic!("{case}"),
+    }
     r.ag.shutdown();
 }

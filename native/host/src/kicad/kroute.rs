@@ -27,6 +27,11 @@ fn seg_near(p: P, a: P, b: P) -> P {
     let t = if l2 == 0.0 { 0.0 } else { (((p.0 - a.0) * d.0 + (p.1 - a.1) * d.1) / l2).clamp(0.0, 1.0) };
     P(a.0 + t * d.0, a.1 + t * d.1)
 }
+/// How far a point is from a turned, rounded rectangle: its half sizes and corner radius, and the sine and cosine of its angle.
+fn rect_dist(p: P, c: P, (hx, hy, r): (f64, f64, f64), (s, co): (f64, f64)) -> f64 {
+    let d = p.sub(c); let (lx, ly) = (d.0 * co - d.1 * s, d.0 * s + d.1 * co);
+    ((lx.abs() - (hx - r)).max(0.0).hypot((ly.abs() - (hy - r)).max(0.0)) - r).max(0.0)
+}
 fn crosses(a: P, b: P, p: P) -> bool {
     (a.1 > p.1) != (b.1 > p.1) && p.0 < (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1) + a.0
 }
@@ -59,9 +64,7 @@ impl Shape {
             Shape::Circle(c, r) => (p.dist(*c) - r).max(0.0),
             Shape::Arc(arc, r) => (p.dist(arc.nearest(p)) - r).max(0.0),
             Shape::Capsule(a, b, r) => (seg_dist(p, *a, *b) - r).max(0.0),
-            Shape::Rect(c, hx, hy, deg, r) => { let (s, co) = deg.to_radians().sin_cos(); let d = p.sub(*c);
-                let (lx, ly) = (d.0 * co - d.1 * s, d.0 * s + d.1 * co);
-                ((lx.abs() - (hx - r)).max(0.0).hypot((ly.abs() - (hy - r)).max(0.0)) - r).max(0.0) }
+            Shape::Rect(c, hx, hy, deg, r) => rect_dist(p, *c, (*hx, *hy, *r), deg.to_radians().sin_cos()),
             Shape::PadStack(_) => self.dist_on(p, u64::MAX),
             Shape::Zone(zone) => zone.dist(p),
             Shape::Poly(v) | Shape::PadPoly(_, v) => if inside(v, p) { 0.0 } else { (0..v.len()).map(|i| seg_dist(p, v[i], v[(i + 1) % v.len()])).fold(f64::MAX, f64::min) },
@@ -674,6 +677,15 @@ impl Grid {
         let f = |v: f64, o: f64, n: usize| (((v - o) / self.g).floor().max(0.0) as usize).min(n - 1);
         (f(bb.0 - pad, self.x0, self.nx), f(bb.1 - pad, self.y0, self.ny), f(bb.2 + pad + self.g, self.x0, self.nx), f(bb.3 + pad + self.g, self.y0, self.ny))
     }
+    /// Add `bits(p)` to every cell of the box that does not hold all of `full` yet. Bits are only ever added, so a cell that holds every
+    /// bit the shape can set is left unmeasured: on a crowded board that is most of them.
+    fn stamp(&mut self, layer: usize, (x0, y0, x1, y1): (usize, usize, usize, usize), full: u8, bits: impl Fn(P) -> u8) {
+        for y in y0..=y1 { for x in x0..=x1 {
+            let c = y * self.nx + x; let lc = layer * self.nx * self.ny + c;
+            if self.block[lc] & full != full { #[cfg(test)] MEASURED.set(MEASURED.get() + 1); self.block[lc] |= bits(self.at(c)) }
+        } }
+    }
+
     /// Even-odd scan across the outer ring and cutouts. Build crossings per row so a
     /// detailed refill is not walked in full at every grid point (or every row).
     fn paint(&mut self, rings: &[Vec<P>], layer: usize, mask: u8) {
@@ -714,19 +726,26 @@ impl Grid {
         if x1 < self.x0 - pad || y1 < self.y0 - pad || x0 > end.0 + pad || y0 > end.1 + pad { return }
         let mask = if mask & TRACK != 0 { mask | ZONE_TRACK } else { mask };
         self.paint(&poly.rings, layer, mask);
-        let offset = layer * self.nx * self.ny;
+        let full = mask & (TRACK | ZONE_TRACK | VIA | UVIA);
+        let bits = |[t, v, u]: [bool; 3]| full & ((if t { TRACK | ZONE_TRACK } else { 0 }) | (if v { VIA } else { 0 }) | (if u { UVIA } else { 0 }));
+        let limits = [track, via, micro].map(|r| (r + margin).powi(2));
         for ring in &poly.rings {
             for (&a, &z) in ring.iter().zip(ring.iter().cycle().skip(1)) {
                 let bb = Shape::Capsule(a, z, 0.0).bbox();
                 if bb.2 < self.x0 - pad || bb.3 < self.y0 - pad || bb.0 > end.0 + pad || bb.1 > end.1 + pad { continue }
                 let (x0, y0, x1, y1) = self.cells(bb, pad);
-                for y in y0..=y1 { for x in x0..=x1 {
-                    let c = y * self.nx + x;
-                    let d = seg_dist(self.at(c), a, z) - margin;
-                    if d < track { self.block[offset + c] |= mask & (TRACK | ZONE_TRACK) }
-                    if d < via { self.block[offset + c] |= mask & VIA }
-                    if d < micro { self.block[offset + c] |= mask & UVIA }
-                } }
+                let (dx, dy) = (z.0 - a.0, z.1 - a.1); let half = pad * dx.hypot(dy) / dy.abs() + self.g;
+                for y in y0..=y1 {
+                    // the part of the row within reach of the edge's line: the box of a long diagonal edge is mostly empty
+                    let (mut from, mut to) = (x0, x1);
+                    if half.is_finite() { let mid = a.0 + (self.y0 + y as f64 * self.g - a.1) * dx / dy - self.x0;
+                        from = from.max(((mid - half) / self.g).max(0.0) as usize); to = to.min(((mid + half) / self.g).max(0.0) as usize + 1) }
+                    if from > to { continue }
+                    self.stamp(layer, (from, y, to, y), full, |p| { let q = p.sub(seg_near(p, a, z)); let d2 = q.0 * q.0 + q.1 * q.1;
+                        // Squares settle all but a cell within a billionth of a limit: that one is measured in full, so the rounding decides.
+                        let (inner, outer) = (limits.map(|l| d2 < l * (1.0 - 1e-9)), limits.map(|l| d2 < l * (1.0 + 1e-9)));
+                        if inner == outer { bits(inner) } else { let d = q.len() - margin; bits([d < track, d < via, d < micro]) } });
+                }
             }
         }
     }
@@ -736,6 +755,20 @@ impl Grid {
         let y = ((p.1 - self.y0) / self.g).round().clamp(0.0, (self.ny - 1) as f64) as usize;
         self.block[(layer * self.ny + y) * self.nx + x] & ZONE_TRACK == 0
     }
+}
+/// Tests: how many cells were measured against a shape
+#[cfg(test)] thread_local! { static MEASURED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) } }
+/// Tests: (search with no estimate at all, then every search's steps and the cost of the way it found)
+#[cfg(test)] thread_local! { static SEARCHED: std::cell::RefCell<(bool, Vec<(usize, Option<f32>)>)> = const { std::cell::RefCell::new((false, vec![])) } }
+/// The cheapest way found to each state so far, f32::MAX for none. Kept with the bits of f32::MAX turned round, so that "none" is all
+/// zeros: the memory comes zeroed, and the part of a window the search never reaches is never written, nor even mapped.
+struct Costs(Vec<u32>);
+impl Costs {
+    fn new(states: usize) -> Self { Costs(vec![0; states]) }
+    fn get(&self, s: usize) -> f32 { f32::from_bits(self.0[s] ^ f32::MAX.to_bits()) }
+    fn set(&mut self, s: usize, cost: f32) { self.0[s] = cost.to_bits() ^ f32::MAX.to_bits() }
+    /// Was any of this cell's eight directions reached?
+    fn reached(&self, cell: usize) -> bool { (cell * 8..cell * 8 + 8).any(|s| self.get(s) < f32::MAX) }
 }
 #[derive(PartialEq)] struct Node(f32, u32);
 impl Eq for Node {}
@@ -754,12 +787,88 @@ pub fn windows(bb: (f64, f64, f64, f64), ob: Option<(f64, f64, f64, f64)>) -> Ve
     out
 }
 
+/// At least how much a way from each grid cell to the nearest target cell costs (`target`: is this item of the net one?), whatever the
+/// layer: the eight-way distance over an empty grid. No step costs less than its length and a via only adds, so it is never more than the
+/// true cost and the way found stays a cheapest one. Two passes over the grid, however many pads the net has. Whole ten-thousandths of
+/// a cell (a diagonal step is 1.4142, as in the search), so nothing is lost to rounding on the way. No target on the grid: 0 everywhere.
+fn to_go(gr: &Grid, target: impl Fn(u32) -> bool) -> Vec<f32> {
+    const FAR: u32 = u32::MAX / 2; let (nx, ny) = (gr.nx, gr.ny); let n = nx * ny;
+    let mut d = vec![FAR; n];
+    for (lc, id) in gr.own.iter().enumerate() { if *id != 0 && target(*id) { d[lc % n] = 0 } }
+    for y in 0..ny { for x in 0..nx { let c = y * nx + x; let mut m = d[c];
+        if x > 0 { m = m.min(d[c - 1] + 10_000) }
+        if y > 0 { m = m.min(d[c - nx] + 10_000); if x > 0 { m = m.min(d[c - nx - 1] + 14_142) } if x + 1 < nx { m = m.min(d[c - nx + 1] + 14_142) } }
+        d[c] = m } }
+    for y in (0..ny).rev() { for x in (0..nx).rev() { let c = y * nx + x; let mut m = d[c];
+        if x + 1 < nx { m = m.min(d[c + 1] + 10_000) }
+        if y + 1 < ny { m = m.min(d[c + nx] + 10_000); if x > 0 { m = m.min(d[c + nx - 1] + 14_142) } if x + 1 < nx { m = m.min(d[c + nx + 1] + 14_142) } }
+        d[c] = m } }
+    d.into_iter().map(|v| if v >= FAR { 0.0 } else { (v as f64 * gr.g / 10_000.0) as f32 }).collect()
+}
+
+/// Steps after which a search asks [`flood`] whether there is a way at all: an easy net is done before that and pays nothing.
+const FLOOD_AFTER: usize = 200_000;
+/// [`FLOOD_AFTER`], or never with `BACKPLANE_ROUTE_FLOOD=0`: a search without a way then runs until its queue or its step budget is empty.
+fn flood_after() -> usize {
+    #[cfg(test)] if let Some(n) = ASK_AFTER.get() { return n }
+    static AFTER: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *AFTER.get_or_init(|| if std::env::var("BACKPLANE_ROUTE_FLOOD").is_ok_and(|v| v == "0") { usize::MAX } else { FLOOD_AFTER })
+}
+#[cfg(test)] thread_local! { static ASK_AFTER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) }; static SHUT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+/// A set of grid cells, one bit each.
+struct Cells(Vec<u64>);
+impl Cells {
+    fn new(n: usize) -> Self { Cells(vec![0; n.div_ceil(64)]) }
+    fn has(&self, i: usize) -> bool { self.0[i / 64] >> (i % 64) & 1 != 0 }
+    /// Put in; true when it was not in yet.
+    fn add(&mut self, i: usize) -> bool { let (w, b) = (&mut self.0[i / 64], 1u64 << (i % 64)); let new = *w & b == 0; *w |= b; new }
+}
+/// Every cell a way from `starts` can come to, when none of them is a target: there is no way then. None: a target can be reached, or `stop`
+/// said the time is up. It makes every move the search makes (`hops`: the layers a via leads to from this cell and layer) and does not hold
+/// it to the search's rule on sharp turns, so it never misses a way the search would find. One visit a cell where the search has eight states.
+fn flood(gr: &Grid, starts: impl Iterator<Item = usize>, tracks: impl Fn(usize) -> bool, hops: impl Fn(usize, usize, &mut dyn FnMut(usize)), target: impl Fn(usize) -> bool, stop: impl Fn() -> bool) -> Option<Cells> {
+    let n = gr.nx * gr.ny; let mut seen = Cells::new(n * gr.nl); let mut todo: Vec<u32> = vec![];
+    for lc in starts { if seen.add(lc) { todo.push(lc as u32) } }
+    let mut visits = 0usize;
+    while let Some(lc) = todo.pop() {
+        let lc = lc as usize; let (l, c) = (lc / n, lc % n);
+        if target(lc) { return None }
+        visits += 1; if visits & 65_535 == 0 && stop() { return None }
+        if tracks(l) {
+            let (x, y) = (c % gr.nx, c / gr.nx);
+            for cy in y.saturating_sub(1)..=(y + 1).min(gr.ny - 1) { for cx in x.saturating_sub(1)..=(x + 1).min(gr.nx - 1) {
+                let to = l * n + cy * gr.nx + cx; if gr.block[to] & TRACK == 0 && seen.add(to) { todo.push(to as u32) } } }
+        }
+        hops(l, c, &mut |l2| { let to = l2 * n + c; if gr.block[to] & TRACK == 0 && seen.add(to) { todo.push(to as u32) } });
+    }
+    Some(seen)
+}
+
+/// The items a point can be too near to, by where it is: each square of the box `bb` lists the items whose own box comes within their reach of
+/// it (how near a point may matter to them). An item not listed for a point is further from it than its reach, so it need not be measured.
+struct Near { x0: f64, y0: f64, side: f64, nx: usize, ny: usize, lists: Vec<Vec<u32>> }
+impl Near {
+    fn new(bb: (f64, f64, f64, f64), items: impl Iterator<Item = ((f64, f64, f64, f64), f64)>) -> Self {
+        let (w, h) = ((bb.2 - bb.0).max(0.0), (bb.3 - bb.1).max(0.0)); let side = (w * h / 40_000.0).sqrt().max(w.max(h) / 1_000.0).max(0.25);
+        let (nx, ny) = ((w / side) as usize + 1, (h / side) as usize + 1);
+        let mut near = Near { x0: bb.0, y0: bb.1, side, nx, ny, lists: vec![vec![]; nx * ny] };
+        for (i, (ib, reach)) in items.enumerate() { let m = reach + 0.001; // (over what rounding can do)
+            if ib.2 + m < bb.0 || ib.0 - m > bb.2 || ib.3 + m < bb.1 || ib.1 - m > bb.3 { continue }
+            let ((x0, y0), (x1, y1)) = (near.square(P(ib.0 - m, ib.1 - m)), near.square(P(ib.2 + m, ib.3 + m)));
+            for y in y0..=y1 { for x in x0..=x1 { near.lists[y * nx + x].push(i as u32) } } }
+        near
+    }
+    fn square(&self, p: P) -> (usize, usize) { ((((p.0 - self.x0) / self.side).max(0.0) as usize).min(self.nx - 1), (((p.1 - self.y0) / self.side).max(0.0) as usize).min(self.ny - 1)) }
+    fn at(&self, p: P) -> &[u32] { let (x, y) = self.square(p); &self.lists[y * self.nx + x] }
+}
+
 fn find(u: &mut Vec<usize>, mut i: usize) -> usize { while u[i] != i { u[i] = u[u[i]]; i = u[i] } i }
 
 /// Connect everything of `net` that is not connected yet, with tracks `o.width` wide that keep the clearance of the net's class (and
 /// of each neighbour's) to all other copper, holes and the board's edge. What was routed joins the board (the next net sees it).
 /// Err names what is still apart when no way was found; the copper routed before that stays in `Routed` of the error's first field.
 pub fn route_net(b: &mut Board, net: &str, o: &Opts) -> Result<Routed, (Routed, String)> {
+    prof!("kicad.route.net");
     let mut out = Routed::default();
     for _ in 0..64 {
         if o.deadline.map_or(false, |d| std::time::Instant::now() >= d) { return Err((out, "the time budget ran out".into())) }
@@ -810,6 +919,8 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
     let micro = |s: &&Span| s.ty == "VT_MICRO";
     let viar = spans.iter().filter(|s| !micro(s)).map(|s| s.size / 2.0).fold(0.0, f64::max); let drillr = spans.iter().filter(|s| !micro(s)).map(|s| s.drill / 2.0).fold(0.0, f64::max);
     let uviar = spans.iter().filter(micro).map(|s| s.size / 2.0).fold(0.0, f64::max);
+    // the bits this search reads: without a via of a kind, its cells need no measuring
+    let used = TRACK | (if spans.len() > spans.iter().filter(micro).count() { VIA } else { 0 }) | (if has_micro { UVIA } else { 0 });
     let udrillr = spans.iter().filter(micro).map(|s| s.drill / 2.0).fold(0.0, f64::max);
     // the board's own conventions: a layer it hardly routes on costs a quarter more, a drilled via on a board of laser micro vias costs by how
     // rare its kind is there
@@ -828,6 +939,7 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
     let ob = b.items.iter().filter(|i| i.kind == Kind::Edge).map(|i| i.shape.bbox()).reduce(|m, x| (m.0.min(x.0), m.1.min(x.1), m.2.max(x.2), m.3.max(x.3)));
     for win in windows(bb, ob) {
         if timed_out || out_of(o.deadline) { timed_out = true; break }
+        prof!("kicad.route.window");
         let (w, h) = (win.2 - win.0, win.3 - win.1);
         // a cell is a quarter of the track or finer; the whole search stays under 40 million states
         let mut g = (o.width / 8.0).clamp(0.0125, 0.025); // All layers have storage, even when the request restricts the tracks to one.
@@ -859,7 +971,7 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
                 continue
             }
             if let Shape::Zone(poly) = &it.shape {
-                let mask = if it.kind == Kind::KeepVias { VIA | UVIA } else { TRACK };
+                let mask = used & if it.kind == Kind::KeepVias { VIA | UVIA } else { TRACK };
                 for l in 0..nl {
                     if it.layers & (1 << l) != 0 {
                         gr.protect(poly, l, mask, o.width / 2.0, viar.max(drillr + b.hole_clearance), uviar);
@@ -878,10 +990,13 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
             let it_u = if own_hole && it.kind == Kind::LaserHole { 0. }
                 else if it.kind == Kind::Hole { (if own_hole { 0. } else { uviar + c0 }).max(udrillr + drill_gap) + eps }
                 else { uviar + c0 + eps };
-            let (cx0, cy0, cx1, cy1) = gr.cells(ib, (it_t + ROOM).max(it_v).max(it_u));
+            // (NEAR says nothing in a cell a track may not enter, so a cell with the other bits is done)
+            let full = used & ((if kt { TRACK } else { 0 }) | (if kv { VIA | UVIA } else { 0 })); let near = matches!(it.kind, Kind::Pad | Kind::Track | Kind::Via);
+            let bits = |d: f64| (if kt && d < it_t { TRACK } else if kt && near && d < it_t + ROOM { NEAR } else { 0 }) | full & ((if d < it_v { VIA } else { 0 }) | (if d < it_u { UVIA } else { 0 }));
+            let cells = gr.cells(ib, (it_t + ROOM).max(it_v).max(it_u));
             for l in 0..nl { if it.layers & 1 << l == 0 { continue }
-                for cy in cy0..=cy1 { for cx in cx0..=cx1 { let c = cy * gr.nx + cx; let d = it.shape.dist_on(gr.at(c), 1 << l);
-                    if kt && d < it_t { gr.block[l * n + c] |= TRACK } else if kt && d < it_t + ROOM && matches!(it.kind, Kind::Pad | Kind::Track | Kind::Via) { gr.block[l * n + c] |= NEAR } if kv && d < it_v { gr.block[l * n + c] |= VIA } if kv && d < it_u { gr.block[l * n + c] |= UVIA } } } }
+                if let Shape::Rect(c, hx, hy, deg, r) = &it.shape { let turn = deg.to_radians().sin_cos(); gr.stamp(l, cells, full, |p| bits(rect_dist(p, *c, (*hx, *hy, *r), turn))) }
+                else { gr.stamp(l, cells, full, |p| bits(it.shape.dist_on(p, 1 << l))) } }
         }
         for pour in &b.pours {
             if pour.net == net {
@@ -912,7 +1027,7 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
             // KiCad's filler clears both the annulus and the drill on a
             // foreign net, including when the drill belongs to a microvia.
             let via_gap = |copper: f64, drill: f64| (copper + gap).max(drill + b.hole_clearance);
-            gr.protect(&pour.poly, pour.layer, TRACK | VIA | UVIA, o.width / 2.0 + gap,
+            gr.protect(&pour.poly, pour.layer, used, o.width / 2.0 + gap,
                 via_gap(viar, drillr), via_gap(uviar, udrillr));
         }
         // under a part with eight pads or more (an IC): a drilled via there costs more (kept on the first layer's cells: a drilled via is in every layer)
@@ -924,21 +1039,36 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
         let src = roots[0]; if roots.iter().all(|r| *r == src) { return Ok(None) }
         let other = (0..own.len()).find(|i| roots[*i] != src).unwrap();
         let what = format!("{} and {}", name(&b.items[own[0]], &b.layers), name(&b.items[own[other]], &b.layers));
-        // the target's box, for the search's estimate
+        // the box round every target, for what a failed search says
         let tb = (0..own.len()).filter(|i| roots[*i] != src).map(|i| b.items[own[i]].shape.bbox()).fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |m, x| (m.0.min(x.0), m.1.min(x.1), m.2.max(x.2), m.3.max(x.3)));
         let est = |p: P| { let (dx, dy) = ((tb.0 - p.0).max(p.0 - tb.2).max(0.0), (tb.1 - p.1).max(p.1 - tb.3).max(0.0)); (dx.max(dy) + 0.4142 * dx.min(dy)) as f32 };
-        let states = n * nl * 8; let mut cost = vec![f32::MAX; states]; let mut from = vec![u32::MAX; states]; let mut how = vec![0u8; states]; let mut heap = BinaryHeap::new();
+        // the search's own estimate: a box round several pads says 0 everywhere between them, and the search would flood it
+        let to_go = to_go(&gr, |id| roots[id as usize - 1] != src);
+        #[cfg(test)] let to_go = if SEARCHED.with_borrow(|t| t.0) { vec![0.0; n] } else { to_go };
+        prof!("kicad.route.search");
+        let states = n * nl * 8; let mut cost = Costs::new(states); let mut from = vec![0u32; states]; /* the state before, plus one; 0: none */ let mut how = vec![0u8; states]; let mut heap = BinaryHeap::new();
         // start: every free cell of the source group, as a move in no direction yet (kept as all eight directions at once)
         for l in 0..nl { if route & 1 << l == 0 { continue } for c in 0..n { let id = gr.own[l * n + c]; if id != 0 && roots[id as usize - 1] == src && gr.block[l * n + c] & TRACK == 0 {
-            for d in 0..8 { let s = (l * n + c) * 8 + d; cost[s] = 0.0; heap.push(Node(est(gr.at(c)), s as u32)) } } } }
+            for d in 0..8 { let s = (l * n + c) * 8 + d; cost.set(s, 0.0); heap.push(Node(to_go[c], s as u32)) } } } }
         let no_start = heap.is_empty();
+        let ask = flood_after(); let mut shut: Option<Cells> = None; // the cells the source can come to, when the flood found no way out of them
         let (mut goal, mut pops, mut gave_up) = (None, 0usize, false); let steps = o.steps.unwrap_or_else(|| step_budget(n * route.count_ones() as usize));
         while let Some(Node(f, s)) = heap.pop() {
-            let s = s as usize; let (lc, d) = (s / 8, s % 8); let (l, c) = (lc / n, lc % n); let gc = cost[s];
-            if f > gc + est(gr.at(c)) + 1e-3 { continue }
+            let s = s as usize; let (lc, d) = (s / 8, s % 8); let (l, c) = (lc / n, lc % n); let gc = cost.get(s);
+            if f > gc + to_go[c] + 1e-3 { continue }
             let id = gr.own[lc]; if id != 0 && roots[id as usize - 1] != src { goal = Some(s); break }
             pops += 1; if pops > steps || heap.len() >= HEAP_MAX { gave_up = true; break }
             if pops & 4095 == 0 && out_of(o.deadline) { timed_out = true; break }
+            if pops == ask {
+                prof!("kicad.route.flood");
+                let source = (0..nl).filter(|l| route & 1 << l != 0).flat_map(|l| l * n..(l + 1) * n).filter(|lc| { let id = gr.own[*lc]; id != 0 && roots[id as usize - 1] == src && gr.block[*lc] & TRACK == 0 });
+                let hops = |l: usize, c: usize, go: &mut dyn FnMut(usize)| for (si, sp) in spans.iter().enumerate().take(250) { if landings[si] & (1 << l) == 0 { continue }
+                    if (sp.from..=sp.to).any(|k| gr.block[k * n + c] & (if sp.ty == "VT_MICRO" { UVIA } else { VIA | OWNPAD }) != 0) { continue }
+                    for l2 in sp.from..=sp.to { if l2 != l && route & landings[si] & (1 << l2) != 0 { go(l2) } } };
+                shut = flood(&gr, source, |l| track_blocked & (1u64 << l) == 0, hops, |lc| { let id = gr.own[lc]; id != 0 && roots[id as usize - 1] != src }, || out_of(o.deadline));
+                #[cfg(test)] SHUT.set(SHUT.get() + shut.is_some() as usize);
+                if shut.is_some() { break }
+            }
             let (cx, cy) = ((c % gr.nx) as i32, (c / gr.nx) as i32);
             if track_blocked & (1u64 << l) == 0 {
                 for (nd, (dx, dy)) in DIRS.iter().enumerate() {
@@ -948,20 +1078,21 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
                     let c2 = y as usize * gr.nx + x as usize; if gr.block[l * n + c2] & TRACK != 0 { continue }
                     let fl = gr.block[l * n + c2]; let stepc = if dx * dy != 0 { 1.4142 * g } else { g } as f32 * lm[l] * if fl & POUR != 0 { 3.0 } else { 1.0 } * if fl & NEAR != 0 { 1.08 } else { 1.0 };
                     let nc = gc + stepc + if gc > 0.0 { [0.0, 0.08, 0.35][turn as usize] } else { 0.0 }; let s2 = (l * n + c2) * 8 + nd;
-                    if nc < cost[s2] { cost[s2] = nc; from[s2] = s as u32; how[s2] = 0; heap.push(Node(nc + est(gr.at(c2)), s2 as u32)) }
+                    if nc < cost.get(s2) { cost.set(s2, nc); from[s2] = s as u32 + 1; how[s2] = 0; heap.push(Node(nc + to_go[c2], s2 as u32)) }
                 }
             }
             for (si, sp) in spans.iter().enumerate().take(250) { if landings[si] & (1 << l) == 0 { continue }
                 if (sp.from..=sp.to).any(|k| gr.block[k * n + c] & (if sp.ty == "VT_MICRO" { UVIA } else { VIA | OWNPAD }) != 0) { continue }
                 for l2 in sp.from..=sp.to { if l2 == l || route & landings[si] & (1 << l2) == 0 || gr.block[l2 * n + c] & TRACK != 0 { continue }
                     // a via costs its detour's worth, more the more layers it drills through
-                    let nc = gc + 1.0 + 0.4 * (sp.to - sp.from) as f32 + rare[si] + if sp.ty != "VT_MICRO" && gr.block[c] & COURT != 0 { 3.0 } else { 0.0 }; for nd in 0..8 { let s2 = (l2 * n + c) * 8 + nd; if nc < cost[s2] { cost[s2] = nc; from[s2] = s as u32; how[s2] = si as u8 + 1; heap.push(Node(nc + est(gr.at(c)), s2 as u32)) } } } }
+                    let nc = gc + 1.0 + 0.4 * (sp.to - sp.from) as f32 + rare[si] + if sp.ty != "VT_MICRO" && gr.block[c] & COURT != 0 { 3.0 } else { 0.0 }; for nd in 0..8 { let s2 = (l2 * n + c) * 8 + nd; if nc < cost.get(s2) { cost.set(s2, nc); from[s2] = s as u32 + 1; how[s2] = si as u8 + 1; heap.push(Node(nc + to_go[c], s2 as u32)) } } } }
         }
+        #[cfg(test)] SEARCHED.with_borrow_mut(|t| t.1.push((pops, goal.map(|s| cost.get(s)))));
         let Some(goal) = goal else {
             // Diagnose only a failed search. No obstacle maps or per-node logging in A*.
             if timed_out || out_of(o.deadline) { timed_out = true; break }
             if coarse && (no_start || (gave && !gave_up)) { continue }
-            *diagnostics = diagnostics::failure(b, net, o, &gr, &cost, &own, &roots, est,
+            *diagnostics = diagnostics::failure(b, net, o, &gr, |lc| shut.as_ref().map_or_else(|| cost.reached(lc), |s| s.has(lc)), &own, &roots, est,
                 route, no_start, !gave_up);
             if no_start { last = format!("{what}: the net's copper there has no room for a {} mm track at {clr} mm clearance", o.width); }
             else if gave_up { gave = true; last = format!("{what}: the search gave up after {pops} steps over a {w:.1} x {h:.1} mm window ({g:.3} mm grid): not proven unroutable (a way may need more layers or vias)") }
@@ -969,7 +1100,7 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
             else { last = format!("{what}: no way for a {} mm track at {clr} mm clearance{}", o.width, if spans.is_empty() { " without vias" } else { "" }) }; continue };
         // the way back, as (point, layer)
         let mut path: Vec<(P, usize)> = vec![]; let mut via_at: HashMap<usize, usize> = HashMap::new(); let mut s = goal;
-        loop { let lc = s / 8; path.push((gr.at(lc % n), lc / n)); if how[s] != 0 { via_at.insert(path.len() - 1, how[s] as usize - 1); } if from[s] == u32::MAX { break } s = from[s] as usize }
+        loop { let lc = s / 8; path.push((gr.at(lc % n), lc / n)); if how[s] != 0 { via_at.insert(path.len() - 1, how[s] as usize - 1); } if from[s] == 0 { break } s = from[s] as usize - 1 }
         // (indices counted from the goal: turned round with the path)
         let last = path.len() - 1; let via_at: HashMap<usize, usize> = via_at.into_iter().map(|(k, v)| (last - k, v)).collect();
         path.reverse();
@@ -993,20 +1124,26 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
         // and a little over it, and no corner is made sharper than a right angle
         let pb = pts.iter().fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |m, (p, _)| (m.0.min(p.0), m.1.min(p.1), m.2.max(p.0), m.3.max(p.1)));
         let by: Vec<&Item> = b.items.iter().filter(|it| it.net != net && it.kind != Kind::KeepVias && !matches!(it.shape, Shape::Zone(_)) && { let ib = it.shape.bbox(); ib.0 < pb.2 + cull && ib.2 > pb.0 - cull && ib.1 < pb.3 + cull && ib.3 > pb.1 - cull }).collect();
+        const ROOMS: [f64; 2] = [0.02, 0.003];
+        // each item's clearance (none to a keepout), and the few items near each point: a long way asks for millions of points
+        let gaps: Vec<Option<f64>> = by.iter().map(|it| (!matches!(it.kind, Kind::KeepTracks)).then(|| b.clr(clr, it))).collect();
+        let near = Near::new(pb, by.iter().zip(&gaps).map(|(it, c)| (it.shape.bbox(), o.width / 2.0 + c.map_or(0.0, |c| c + ROOMS[0]))));
         let free = |a: P, z: P, l: usize, extra: f64| { let k = (a.dist(z) / (g / 2.0)).ceil().max(1.0) as usize;
             (0..=k).all(|i| { let p = P(a.0 + (z.0 - a.0) * i as f64 / k as f64, a.1 + (z.1 - a.1) * i as f64 / k as f64);
-                gr.clear_of_zones(p, l) && by.iter().all(|it| it.layers & 1 << l == 0 || it.shape.dist_on(p, 1 << l) >= o.width / 2.0 + if matches!(it.kind, Kind::KeepTracks) { 0.0 } else { b.clr(clr, it) + extra } - 1e-6) }) };
+                gr.clear_of_zones(p, l) && near.at(p).iter().all(|i| { let it = by[*i as usize]; it.layers & 1 << l == 0 || it.shape.dist_on(p, 1 << l) >= o.width / 2.0 + gaps[*i as usize].map_or(0.0, |c| c + extra) - 1e-6 }) }) };
         let dirv = |p: P, q: P| { let d = q.sub(p); let n = d.len().max(1e-12); P(d.0 / n, d.1 / n) };
         let turn_ok = |u: Option<P>, v: P| u.map_or(true, |u| u.0 * v.0 + u.1 * v.1 >= -1e-6);
         let ways = |a: P, z: P| -> Vec<Vec<P>> { let (dx, dy) = (z.0 - a.0, z.1 - a.1);
             if dx.abs() < 1e-9 || dy.abs() < 1e-9 || (dx.abs() - dy.abs()).abs() < 1e-9 { return vec![vec![z]] }
             let m = dx.abs().min(dy.abs()); let d = P(dx.signum() * m, dy.signum() * m); vec![vec![P(a.0 + d.0, a.1 + d.1), z], vec![P(z.0 - d.0, z.1 - d.1), z]] };
-        for (l, v) in runs.iter_mut() { for _pass in 0..3 { if v.len() < 3 { break } let before = v.len();
+        // (a long way among much copper takes this many seconds: it keeps to the time budget too, and a way not finished by then is not laid)
+        'tight: for (l, v) in runs.iter_mut() { for _pass in 0..3 { if v.len() < 3 { break } let before = v.len();
             let mut out: Vec<P> = vec![v[0]]; let mut i = 0;
             while i + 1 < v.len() {
                 let prev = (out.len() >= 2).then(|| dirv(out[out.len() - 2], out[out.len() - 1])); let mut took = None;
                 // (first with a little room over the clearance; where the way itself has none, at the clearance)
-                'far: for extra in [0.02, 0.003] { let stride = ((v.len() - i) / 80).max(1); for j in (i + 2..v.len()).rev().step_by(stride) {
+                'far: for extra in ROOMS { let stride = ((v.len() - i) / 80).max(1); for j in (i + 2..v.len()).rev().step_by(stride) {
+                    if out_of(o.deadline) { timed_out = true; break 'tight }
                     let after = (j + 1 < v.len()).then(|| dirv(v[j], v[j + 1]));
                     for w in ways(v[i], v[j]) { let mut a = v[i]; let mut u = prev; let mut ok = true;
                         for q in &w { if a.dist(*q) < 1e-9 { continue } let d = dirv(a, *q); if !turn_ok(u, d) || !free(a, *q, *l, extra) { ok = false; break } u = Some(d); a = *q }
@@ -1014,6 +1151,7 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
                 match took { Some((j, w)) => { out.extend(w); i = j } None => { out.push(v[i + 1]); i += 1 } }
             }
             out.dedup_by(|a, z| a.dist(*z) < 1e-9); *v = out; if v.len() >= before { break } } }
+        if timed_out { break }
         let mut r = Routed::default();
         for (k, (l, v)) in runs.iter().enumerate() {
             if k > 0 { r.vias.push((v[0], spans[hops[k - 1]].clone())) }
@@ -1938,6 +2076,26 @@ mod tests {
         assert_eq!(at(26), TRACK | VIA | UVIA);
     }
 
+    /// The grid is the one that measuring every cell against every edge gives, bit for bit, for far fewer measurements.
+    #[test] fn a_pour_is_drawn_without_measuring_a_blocked_cell_again() {
+        let (mut measured, mut plain) = (0, 0);
+        for seed in 1..=24u64 { let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15); let mut r = move || { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x >> 11) as f64 / (1u64 << 53) as f64 };
+            // a ragged outline of short edges with a hole, one long diagonal cut, and corners exactly on the grid's lines
+            let ring = |n: usize, rad: f64, r: &mut dyn FnMut() -> f64| (0..n).map(|i| { let a = i as f64 / n as f64 * std::f64::consts::TAU; let d = rad * (0.8 + 0.2 * r());
+                let (x, y) = (3.0 + d * a.cos(), 2.0 + d * a.sin()); if i % 3 == 0 { P((x / 0.05).round() * 0.05, (y / 0.05).round() * 0.05) } else { P(x, y) } }).collect::<Vec<_>>();
+            let rings = vec![ring(if seed % 4 == 0 { 3 } else { 90 }, 1.0 + 3.0 * r(), &mut r), ring(24, 0.6, &mut r)];
+            let poly = ZonePolygon::new(rings.clone(), if seed % 2 == 0 { 0.004 } else { 0.0 }, vec![]);
+            let (track, via, micro) = (0.1 + 0.3 * r(), 0.3 + 0.3 * r(), 0.1 + 0.2 * r()); let mask = if seed % 5 == 0 { TRACK | VIA } else { TRACK | VIA | UVIA };
+            let new = || Grid { x0: 0.0, y0: 0.0, g: 0.05, nx: 121, ny: 81, nl: 2, block: vec![0; 121 * 81 * 2], own: vec![] };
+            let (mut gr, mut all) = (new(), new()); MEASURED.set(0); gr.protect(&poly, 1, mask, track, via, micro); measured += MEASURED.get();
+            all.paint(&rings, 1, mask | ZONE_TRACK); let margin = all.g + poly.margin; let pad = track.max(via).max(micro) + margin;
+            for ring in &rings { for i in 0..ring.len() { let (a, z) = (ring[i], ring[(i + 1) % ring.len()]); let (x0, y0, x1, y1) = all.cells(Shape::Capsule(a, z, 0.0).bbox(), pad);
+                for y in y0..=y1 { for x in x0..=x1 { plain += 1; let c = y * all.nx + x; let d = seg_dist(all.at(c), a, z) - margin;
+                    all.block[121 * 81 + c] |= mask & ((if d < track { TRACK } else { 0 }) | (if d < via { VIA } else { 0 }) | (if d < micro { UVIA } else { 0 })) | if d < track { ZONE_TRACK } else { 0 } } } } }
+            assert!(gr.block == all.block, "board {seed}: another grid") }
+        assert!(measured * 4 < plain, "{measured} measured, {plain} cells round the edges");
+    }
+
     #[test] fn footprint_rule_area_respects_independent_track_and_via_flags() {
         use serde_json::json;
         let zone = zone_fixture(json!({"keepout": {"vias": true}, "layers": ["F.Cu","In2.Cu"],
@@ -1977,6 +2135,73 @@ mod tests {
         assert!(d["frontier"]["at"][0].as_f64().unwrap() < 2.);
         assert!(e.contains("R1.1 and R2.1") && e.contains("without vias"), "{e}");
     }
+    /// What each search for `A`'s first connection took (steps, the found way's cost), without an estimate or with it.
+    fn searched(b: &Board, o: &Opts, blind: bool) -> (bool, Vec<(usize, Option<f32>)>) {
+        SEARCHED.set((blind, vec![])); let ok = step(b, "A", o, &mut Value::Null).is_ok(); (ok, SEARCHED.take().1)
+    }
+    /// The estimate is the distance to the nearest target cell: exact over an empty grid, so never more than a way costs.
+    #[test] fn the_estimate_is_the_distance_to_the_nearest_target() {
+        let (nx, ny, g) = (37, 23, 0.025); let mut gr = Grid { x0: 0.0, y0: 0.0, g, nx, ny, nl: 2, block: vec![], own: vec![0; nx * ny * 2] };
+        assert!(to_go(&gr, |_| true).iter().all(|d| *d == 0.0), "no target on the grid: no estimate");
+        let at = [(3usize, 4usize, 0usize), (30, 20, 1), (18, 2, 1), (36, 0, 0)]; for (x, y, l) in at { gr.own[l * nx * ny + y * nx + x] = 2 }
+        gr.own[10 * nx + 10] = 1; // the net's own side: not a target
+        let d = to_go(&gr, |id| id == 2);
+        for y in 0..ny { for x in 0..nx {
+            let near = at.iter().map(|t| { let (a, b) = (x.abs_diff(t.0) as f64, y.abs_diff(t.1) as f64); (a.max(b) + 0.4142 * a.min(b)) * g }).fold(f64::MAX, f64::min);
+            assert!((d[y * nx + x] as f64 - near).abs() < 1e-6, "{x},{y}: {} not {near}", d[y * nx + x]) } }
+    }
+    /// The way found costs the same as one searched with no estimate, on boards with pads, tracks, holes in the way, a plane and vias.
+    #[test] fn the_estimate_never_changes_what_a_way_costs() {
+        let mut found = 0;
+        for seed in 1..=14u64 { let (b, o) = some_board(seed);
+            let (blind, sees) = (searched(&b, &o, true), searched(&b, &o, false));
+            assert_eq!(blind.0, sees.0, "board {seed}"); assert_eq!(blind.1.len(), sees.1.len(), "board {seed}: as many windows");
+            for (p, q) in blind.1.iter().zip(&sees.1) { match (p.1, q.1) {
+                (Some(c), Some(d)) => { found += 1; assert!((c - d).abs() < 1e-3, "board {seed}: {d} not {c}"); assert!(q.0 <= p.0, "board {seed}: {} steps, {} blind", q.0, p.0) }
+                (c, d) => assert_eq!(c, d, "board {seed}") } } }
+        assert!(found >= 8, "{found} ways found");
+    }
+    /// Pads, tracks and holes strewn about, two layers or four, the net `A` in several pieces.
+    fn some_board(seed: u64) -> (Board, Opts) { let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15); let mut r = move || { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x >> 11) as f64 / (1u64 << 53) as f64 };
+        let four = seed % 3 == 0; let nl = if four { 4 } else { 2 }; let mut items = vec![];
+        for k in 0..14 { let c = P(4.0 * r(), 3.0 * r()); let mut p = pad(&format!("R{k}"), "1", if k < 5 { "A" } else { "B" }, c, 0.1 + 0.25 * r(), 0.1 + 0.25 * r(), (r() * 4.0).floor() * 45.0);
+            if r() < 0.3 { p.layers = (1 << nl) - 1; p.smd = false } else if r() < 0.4 { p.layers = 1 << (nl - 1) } items.push(p) }
+        for _ in 0..6 { let c = P(4.0 * r(), 3.0 * r()); items.push(Item { shape: Shape::Capsule(c, P(c.0 + 1.5 * r(), c.1 + 1.5 * r()), 0.1), layers: 1 << (r() * nl as f64) as usize, net: if r() < 0.3 { "A" } else { "B" }.into(), kind: Kind::Track, of: Default::default(), smd: false }) }
+        let mut b = board(items); if four { b.layers = ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"].map(String::from).to_vec(); b.spans[0].to = 3; b.planes = 2 }
+        (b, Opts { planes: seed % 2 == 0, ..opts() })
+    }
+    /// Four tracks of `B` round `c`, on `layers`.
+    fn walled(c: P, r: f64, layers: u64) -> impl Iterator<Item = Item> {
+        let q = [P(c.0 - r, c.1 - r), P(c.0 + r, c.1 - r), P(c.0 + r, c.1 + r), P(c.0 - r, c.1 + r)];
+        (0..4).map(move |i| Item { shape: Shape::Capsule(q[i], q[(i + 1) % 4], 0.1), layers, net: "B".into(), kind: Kind::Track, of: Default::default(), smd: false })
+    }
+    /// The question whether there is a way at all, asked at a search's first step, changes nothing that is found, nor what a net without a
+    /// way is told; it is answered with "none" only where the whole search finds none.
+    #[test] fn asking_first_whether_there_is_a_way_changes_no_answer() {
+        SHUT.set(0); let mut ways = 0;
+        for seed in 1..=60u64 { let (mut b, o) = some_board(seed); if seed % 2 == 0 { let c = b.items[0].shape.pad_center(); let all = (1 << b.layers.len()) - 1; b.items.extend(walled(c, 0.9, all)) } let o = Opts { vias: seed % 4 != 1, ..o };
+            let run = |after: usize| { ASK_AFTER.set(Some(after)); let mut d = Value::Null; let r = step(&b, "A", &o, &mut d); ASK_AFTER.set(None); (r, d) };
+            let (whole, asked) = (run(usize::MAX), run(1)); ways += matches!(whole.0, Ok(Some(_))) as usize;
+            assert_eq!(whole, asked, "board {seed}") }
+        assert!(SHUT.get() >= 10 && ways >= 20, "{} searches without a way, {ways} boards with one", SHUT.get());
+    }
+    /// A pad walled in: from the other side the search would fill all of the window's states before it says so (over a million steps here).
+    #[test] fn a_net_without_a_way_is_told_so_after_few_steps() {
+        let mut items = vec![pad("R1", "1", "A", P(0.0, 0.0), 0.2, 0.2, 0.0), pad("R2", "1", "A", P(8.0, 0.0), 0.2, 0.2, 0.0)];
+        items.extend(walled(P(8.0, 0.0), 1.0, 3)); let b = board(items);
+        let run = |after: Option<usize>| { ASK_AFTER.set(after); SEARCHED.set((false, vec![])); let mut d = Value::Null; let r = step(&b, "A", &opts(), &mut d); ASK_AFTER.set(None); (r, d, SEARCHED.take().1) };
+        let (whole, asked) = (run(Some(usize::MAX)), run(None));
+        assert!(whole.0.as_ref().unwrap_err().contains("no way"), "{:?}", whole.0); assert_eq!((&whole.0, &whole.1), (&asked.0, &asked.1));
+        assert!(whole.2.iter().any(|s| s.0 > 1_000_000), "{:?}", whole.2); assert!(asked.2.iter().all(|s| s.0 <= FLOOD_AFTER), "{:?}", asked.2);
+    }
+    /// A net's search heads for its nearest pad. (An estimate to the one box round all the other pads was 0 between them, and
+    /// the search flooded the whole net: here 2.8 million steps.)
+    #[test] fn a_net_of_many_pads_does_not_flood_the_space_between_them() {
+        let pads: Vec<Item> = [(0.0, 0.0), (8.0, 0.0), (-8.0, 1.0), (1.0, 7.0), (0.5, -7.0), (7.0, 6.0), (-7.0, -6.0)].iter().enumerate()
+            .map(|(i, p)| pad(&format!("R{i}"), "1", "A", P(p.0, p.1), 0.2, 0.2, 0.0)).collect();
+        let (ok, s) = searched(&board(pads), &opts(), false);
+        assert!(ok && s.len() == 1 && s[0].1.is_some(), "{s:?}"); assert!(s[0].0 < 60_000, "{} steps", s[0].0);
+    }
     /// A detour wider than 5 mm round the net is found in the wide window, which the board's outline bounds.
     #[test] fn a_long_detour_inside_the_outline() {
         let wall = Item { shape: Shape::Capsule(P(2.0, -7.0), P(2.0, 7.0), 0.1), layers: 1, net: "B".into(), kind: Kind::Track, of: Default::default(), smd: false };
@@ -1996,6 +2221,21 @@ mod tests {
         assert_eq!(windows(bb, Some((-100.0, -100.0, 100.0, 100.0)))[2], (-15.0, -15.0, 19.0, 15.0));
         assert_eq!(windows(bb, Some((-2.0, -2.0, 6.0, 2.0))).len(), 2, "an outline inside the 5 mm window: no wide try");
         assert_eq!(windows((0.0, 0.0, 60.0, 10.0), Some((-100.0, -100.0, 100.0, 100.0)))[2], (-30.0, -30.0, 90.0, 40.0));
+    }
+    /// Straightening measures only the items listed for a point: every item within its reach of the point is listed (so no answer changes),
+    /// for each kind of shape and at the box's own edges too, and most others are not.
+    #[test] fn the_items_near_a_point_miss_none_within_reach() {
+        let mut x = 0x9E37_79B9_7F4A_7C15u64; let mut r = move || { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x >> 11) as f64 / (1u64 << 53) as f64 };
+        for (w, h) in [(60.0, 40.0), (30.0, 0.0), (0.0, 0.0), (0.4, 90.0)] {
+            let bb = (-5.0, 3.0, -5.0 + w, 3.0 + h);
+            let items: Vec<(Shape, f64)> = (0..300).map(|k| { let c = P(bb.0 - 2.0 + (w + 4.0) * r(), bb.1 - 2.0 + (h + 4.0) * r()); let q = P(c.0 + 6.0 * r() - 3.0, c.1 + 6.0 * r() - 3.0);
+                (match k % 4 { 0 => Shape::Circle(c, 0.5 * r()), 1 => Shape::Capsule(c, q, 0.2 * r()), 2 => Shape::Rect(c, r(), 0.5 * r(), 360.0 * r(), 0.0), _ => Shape::Poly(vec![c, q, P(q.0, c.1)]) }, 0.1 + 0.5 * r()) }).collect();
+            let near = Near::new(bb, items.iter().map(|(s, m)| (s.bbox(), *m))); let (mut listed, mut within) = (0, 0);
+            for k in 0..2_000 { let (u, v) = match k % 10 { 0 => (0.0, r()), 1 => (1.0, r()), 2 => (r(), 0.0), 3 => (r(), 1.0), _ => (r(), r()) }; let p = P(bb.0 + w * u, bb.1 + h * v);
+                let list = near.at(p); listed += list.len();
+                for (i, (s, reach)) in items.iter().enumerate() { if s.dist(p) < *reach { within += 1; assert!(list.contains(&(i as u32)), "{p:?} is within {reach} of {s:?}") } } }
+            assert!(within > 200, "{within}"); if w * h > 1_000.0 { assert!(listed < 2_000 * 300 / 10, "{listed} listed") }
+        }
     }
     /// Route.budget: a deadline in the past stops the router at once with its word, one far off changes nothing, and a budget cut
     /// mid-net keeps the copper the earlier connections routed (Err's first field, which kicad_edit commits).

@@ -296,7 +296,6 @@ def actor_after(docfile, n0):
 
 REAL = {"pcb": {"footprint": 1, "shape": 3, "text": 7, "track": 11, "via": 12, "arc": 13, "zone": 16},
         "sch": {"junction": 19, "no_connect": 20, "line": 23, "text": 27, "label": 30, "global_label": 31, "hier_label": 32, "symbol": 35}}
-MARKER = {"pcb": 14, "sch": 18}
 
 
 def count(kot):
@@ -521,7 +520,6 @@ def props_typing(docfile):
     n = seq(); rc = ipc("run-checks", SOCK, "pcb").stdout.strip()
     xraw("type", "AB")   # at once: RunChecks answers when the check has started
     during = not any(e.get("type") == "ET_CHECKS_DONE" for e in evs() if int(e.get("seq", 0)) > n)
-    running = during
     print(f"INFO props_typing: RunChecks {rc[:100]}; A,B typed {'before' if during else 'after'} the check reported", flush=True)
     snap("props-2-typed-AB")
     checks_idle(n, 60); time.sleep(0.5)

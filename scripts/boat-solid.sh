@@ -18,7 +18,6 @@ run() { # name spec [env]
   env DISPLAY=:61 "$@" timeout 170 $BIN --url http://127.0.0.1:1 --token-file /dev/null --solid-demo $spec --exit-after 150 > $V/$n.log 2>&1
   say "$n ($spec $*): $(grep -m1 '"event":"solid_demo"' $V/$n.log | cut -c12-700)"
 }
-grep -m1 '"event":"gpu"' /dev/null
 run drop-100k "100000,400"
 run drop-800k "800000,60"
 kill $IP $XP 2>/dev/null; wait $IP $XP 2>/dev/null

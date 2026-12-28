@@ -5,8 +5,11 @@ pub mod explore;
 pub mod export10;
 pub mod attach;
 pub mod attach_http;
+pub mod waiting;
 pub(crate) mod room_images;
 pub mod blob;
+pub mod blobsmall;
+mod jpegenc;
 pub mod fm;
 mod editor;
 pub mod imgroutes;
@@ -15,13 +18,24 @@ pub mod ops;
 pub mod watch_dir;
 pub mod tools;
 pub mod git;
+pub mod reach;
+mod idxmemo;
+mod oldindex;
+mod swap;
 
 pub mod stepcap;
 pub mod hunks;
 pub mod codeview;
 pub mod snapshot;
+pub mod mirrorfetch;
+pub mod mirrorpush;
+pub mod mirrorlist;
 pub mod syncsafe;
 pub mod reviewask;
+mod mech_list;
+mod filelist;
+#[allow(dead_code)] // the desktop calls more of it
+mod find_score;
 pub mod misc;
 pub mod rv;
 pub mod serve;
@@ -39,6 +53,7 @@ use std::{path::PathBuf, sync::Arc};
 
 pub fn start(hub: Arc<Hub>) {
     watch_dir::start(hub.clone());
+    oldindex::start(&hub);
     hub.register_http(Arc::new(Img));
     hub.register_http(Arc::new(webimg::WebImg));
     hub.register_http(Arc::new(blob::BlobHttp));
@@ -66,7 +81,9 @@ pub async fn root_of(hub: &Arc<Hub>, id: &str) -> Option<PathBuf> {
 /// files, so a folder opened in place, a rename or a download read there missed what the tab lists (`mech/` showed no rows).
 pub async fn pane_root(hub: &Arc<Hub>, id: &str) -> Option<PathBuf> {
     let root = root_of(hub, id).await?;
-    Some(PathBuf::from(crate::files::kicad::canonical::design_root(&root.to_string_lossy())))
+    // a folder that does not answer stays the thread's own here: who asks it next (reach.rs) says so
+    let r = root.to_string_lossy().into_owned(); if reach::ask(&r).await.is_err() { return Some(root) }
+    Some(PathBuf::from(reach::blocking(move || crate::files::kicad::canonical::design_root(&r)).await))
 }
 
 /// The rail's Diff badge (present/rail.rs): how many files each thread's diff holds, as the hub's info `rail.diff` (a JSON object of
@@ -89,10 +106,13 @@ pub async fn rail_diff_set(hub: &Arc<Hub>, thread: &str, n: usize) {
 /// A turn ended and its checkpoint is made (agents/mod.rs): count the files between the thread's first checkpoint and that one. It reads
 /// refs only; the work tree is never snapshotted here, so the next turn's start and its checkpoint wait on nothing.
 pub async fn rail_diff_count(hub: &Arc<Hub>, thread: &str, cwd: &str) {
-    if cwd.is_empty() || !git::is_repo(cwd).await { return }
-    let n = git::checkpoint_count(cwd, thread).await;
-    if n < 2 { return }
-    let diff = git::checkpoint_diff(cwd, thread, 0, n - 1).await;
+    if cwd.is_empty() { return }
+    let (c, t) = (cwd.to_string(), thread.to_string());
+    let Ok(Some(diff)) = reach::apart(cwd, move || async move {
+        if !git::is_repo(&c).await.unwrap_or(false) { return None }
+        let n = git::checkpoint_count(&c, &t).await;
+        if n < 2 { None } else { Some(git::checkpoint_diff(&c, &t, 0, n - 1).await) }
+    }).await else { return };
     if !git::failed(&diff) { rail_diff_set(hub, thread, diff_files(&diff)).await; }
 }
 
@@ -109,15 +129,12 @@ impl HttpHandler for Img {
                 Some(rest) => format!("{}/{rest}", crate::plat::dirs::home_or_empty()),
                 None => path.clone(),
             };
-            let (ct, range) = (fm::ctype(&path), req.header("range").to_string());
-            tokio::task::spawn_blocking(move || serve::send(&real, ct, &range)).await.unwrap_or_else(|_| HttpReply::text("500 Internal Server Error", "cannot read preview"))
+            let (ct, range, held) = (fm::ctype(&path), req.header("range").to_string(), req.header("if-none-match").to_string());
+            tokio::task::spawn_blocking(move || serve::unless_held(serve::send(&real, ct, &range), &held)).await.unwrap_or_else(|_| HttpReply::text("500 Internal Server Error", "cannot read preview"))
         })
     }
 }
 
-/// /files/get and /files/zip (the web's downloads) and /view/* (a window on another machine): no native client calls them, so the Rust hub
-/// serves none; it still keeps the boundary: a path outside the project is 400, a thread with no folder is 404 "no such thread" (FilesHttp.safe,
-/// FilesHttp.root), and only then 501.
 struct Downloads;
 impl HttpHandler for Downloads {
     fn routes(&self) -> &'static [&'static str] { &["/files/get", "/files/zip", "/view/get", "/view/ver", "/view/git"] }
@@ -131,10 +148,11 @@ impl HttpHandler for Downloads {
             };
             let thread = fm::from_uri(&req.param("thread"));
             if req.route().starts_with("/files/") && !fm::files_safe(&fm::from_uri(&req.param("path"))) { return err("400 Bad Request", "that path is not in this project") }
-            if root_of(hub, &thread).await.is_none() {
+            let Some(root) = root_of(hub, &thread).await else {
                 // /view/*: Hub.bot.view's refusal; /files/*: FilesHttp.root
                 return if req.route().starts_with("/view/") { err("403 Forbidden", "not a thread of this machine, or not a file the viewers read") } else { err("404 Not Found", "no such thread") };
-            }
+            };
+            if let Err(s) = reach::ask(&root.to_string_lossy()).await { return err("504 Gateway Timeout", &s.to_string()) }
             if req.route() == "/files/get" && req.param("inline") == "1" {
                 // the explorer's viewers: a PDF, picture or video in place, with ranges (serve::send keeps the sandbox CSP on every reply)
                 let (root, rel, range) = (pane_root(hub, &thread).await.unwrap(), fm::from_uri(&req.param("path")), req.header("range").to_string());
@@ -197,6 +215,7 @@ async fn files_dir(hub: &Arc<Hub>, id: &Value, p: &Value) -> Value {
     // Hub.dir.k: a path that fails Fm.files.safe is refused first, then a thread with no folder (Hub.folder.job)
     if !fm::files_safe(rel) { return json!({"t":"reply","id":id,"ok":false,"error":"that folder is not in this project"}) }
     let Some(root) = pane_root(hub, thread).await else { return threadpath::refusal(id) };
+    if let Err(s) = reach::ask(&root.to_string_lossy()).await { let mut r = s.reply(id, thread); r["result"]["fmEntries"] = json!(""); r["result"]["fmError"] = json!(s.to_string()); r["result"]["fmDir"] = json!(rel); return r }
     let (r, rel_o) = (root.clone(), rel.to_string());
     let listed = tokio::task::spawn_blocking(move || dir::list(&r, &rel_o)).await.unwrap_or(Err(dir::UNAVAILABLE));
     match listed {
@@ -217,15 +236,18 @@ impl RpcHandler for GitRpc {
             // Hub.git -> Hub.folder.job: with no resolved folder nothing is scheduled (law thread_folder_refuses_job)
             let Some(cwd_p) = root_of(hub, &thread).await else { return vec![threadpath::refusal(id)] };
             let cwd = cwd_p.to_string_lossy().into_owned();
+            // a folder that does not answer is said so, before anything asks it: never "not a repository", never nothing
+            if let Err(s) = reach::ask(&cwd).await { let mut r = s.reply(id, &thread); if method == "git.diff" { r["result"]["diff"] = json!(format!("error: {s}")); } return vec![r] }
             if method == "history.refs" {
-                let dcwd = kicad::canonical::design_root(&cwd);
-                let out = git::refs(&dcwd, &thread).await;
+                let (c, t) = (cwd.clone(), thread.clone());
+                let out = match reach::apart(&cwd, move || async move { let dcwd = kicad::canonical::design_root(&c); git::refs(&dcwd, &t).await }).await.and_then(|r| r) { Ok(o) => o, Err(s) => return vec![s.reply(id, &thread)] };
                 let ls: Vec<&str> = out.split('\n').collect(); let at = |i: usize| ls.get(i).copied().unwrap_or("");
                 let f = kicad::canonical::for_cwd(&cwd); // history names main's canonical board, never the worktree twin
                 return vec![reply(true, json!({"thread":thread,"git":at(0),"top":at(1),"refs":ls.iter().skip(2).copied().collect::<Vec<_>>().join("\n"),"pcb":f.pcb,"sch":f.sch}))];
             }
             let init = method == "git.act" && s("action") == "init";
-            if !init && !git::is_repo(&cwd).await {
+            let repo = if init { true } else { match git::is_repo(&cwd).await { Ok(r) => r, Err(s) => return vec![s.reply(id, &thread)] } };
+            if !repo {
                 return vec![if method == "git.diff" { reply(true, json!({"diff":"","thread":thread,"nogit":cwd})) }
                     else if method == "git.review" { reply(true, json!({"review":no_repo_page(&cwd),"thread":thread,"nogit":cwd})) } else { reply(false, json!({"text":format!("not a git repository: {cwd}")})) }];
             }
@@ -236,18 +258,19 @@ impl RpcHandler for GitRpc {
                 // the page needs must not be in it.
                 "git.review" => Box::pin(review_reply(hub, id, &thread, &cwd, scope, ctx)).await,
                 "git.hunk" => Box::pin(hunk_reply(hub, id, p, &thread, &cwd, scope, ctx)).await,
-                "git.status" => vec![reply(true, json!({"status":git::status(&cwd).await,"thread":thread}))],
+                "git.status" => { let c = cwd.clone(); vec![match reach::apart(&cwd, move || async move { git::status(&c).await }).await { Ok(t) => reply(true, json!({"status":t,"thread":thread})), Err(s) => s.reply(id, &thread) }] }
                 "git.diff" => {
                     // on a task of its own, as the page is (code_page_apart): a phone's `viewer.diff` reaches here as deep as its `viewer.review` does
                     let (c2, t2, a2, b2) = (cwd.clone(), thread.clone(), raw("from", "0"), raw("to", "-1"));
-                    let r = tokio::spawn(async move { git::diff(&c2, &t2, &a2, &b2).await }).await.unwrap_or_else(|e| format!("error: {e}"));
+                    let r = reach::apart(&cwd, move || async move { git::diff(&c2, &t2, &a2, &b2).await }).await.unwrap_or_else(|s| format!("error: {s}"));
                     if !git::failed(&r) && raw("from", "0") == "0" && raw("to", "-1") == "-1" { rail_diff_set(hub, &thread, diff_files(&r)).await; }
                     vec![reply(!git::failed(&r), json!({"diff":r,"thread":thread}))] }
                 "git.act" => { // GitJob 5n / AgentJob: no message means the thread's title (the model-written message is the agents stream's)
                     let action = if p.get("action").is_some() { s("action") } else { "commit".into() };
                     let title = { let m = hub.model().await; m.threads.get(&thread).map(|t| t.title.clone()).unwrap_or_default() };
                     let message = match p.get("message").and_then(Value::as_str) { Some(m) if !m.is_empty() => m.to_string(), _ => if action == "init" { "start".into() } else if title.is_empty() { "Backplane: changes from this thread".into() } else { title } };
-                    let r = git::act(&cwd, &action, &message, "", "").await;
+                    let (c, a) = (cwd.clone(), action.clone());
+                    let r = reach::apart(&cwd, move || async move { git::act(&c, &a, &message, "", "").await }).await.unwrap_or_else(|s| format!("error: {s}"));
                     note(hub, &thread, if git::failed(&r) { "error" } else { "info" }, &format!("{action}{}", if r.is_empty() { String::new() } else { format!(": {}", r.trim()) })).await;
                     // GitJob.text.pr: a pull request just opened gets its parts change, after the answer's note
                     if !git::failed(&r) && git::last_line(&r).starts_with("pr: http") {
@@ -258,7 +281,8 @@ impl RpcHandler for GitRpc {
                 }
                 _ => { // git.revert
                     let n: u64 = raw("turn", "0").parse().unwrap_or(0);
-                    let r = git::checkpoint_revert(&cwd, &thread, n).await;
+                    let (c, t) = (cwd.clone(), thread.clone());
+                    let r = reach::apart(&cwd, move || async move { git::checkpoint_revert(&c, &t, n).await }).await.unwrap_or_else(|s| format!("error: {s}"));
                     let what = format!("reverted to turn {n}");
                     note(hub, &thread, if git::failed(&r) { "error" } else { "info" }, &format!("{what}{}", if r.is_empty() { String::new() } else { format!(": {}", r.trim()) })).await;
                     vec![reply(!git::failed(&r), json!({"text":r,"thread":thread}))]
@@ -267,8 +291,16 @@ impl RpcHandler for GitRpc {
         })
     }
 }
-/// A thread's review comments, folded from its review acts in the log's tail (as data/ext.rs `review.list` reads them).
-pub fn thread_comments(hub: &Arc<Hub>, th: &str) -> Vec<kicad::review::Comment> {
+/// A thread's review comments, all of them, from the agents' world (agents/world.rs `reviews`): for `review.list`, the Diff page and a review being sent.
+/// Waits for the world, so never called with it held.
+pub async fn thread_comments(hub: &Arc<Hub>, th: &str) -> Vec<kicad::review::Comment> {
+    if let Some(ag) = hub.agents.get().and_then(std::sync::Weak::upgrade) { return ag.review_list(th).await }
+    // a hub whose agents did not start (safe mode, a step that failed): the log's tail, off the async workers
+    let (h, t) = (hub.clone(), th.to_string());
+    tokio::task::spawn_blocking(move || tail_comments(&h, &t)).await.unwrap_or_default()
+}
+/// The comments folded from the review acts in the last 300,000 lines of the log.
+pub(crate) fn tail_comments(hub: &Arc<Hub>, th: &str) -> Vec<kicad::review::Comment> {
     use kicad::review as rv;
     let n = hub.store.len(); let from = n.saturating_sub(300_000);
     let Ok(lines) = hub.store.range(from, n) else { return vec![] };
@@ -295,7 +327,7 @@ async fn hunk_reply(hub: &Arc<Hub>, id: &Value, p: &Value, thread: &str, cwd: &s
     let action = s("action");
     // on a task of its own, as the page is (code_page_apart)
     let (c2, t2, a2, f2, h2) = (cwd.to_string(), thread.to_string(), action.clone(), s("file"), s("hunk"));
-    let done = tokio::spawn(async move { hunks::act(&c2, &t2, scope, &a2, ctx, &hunks::Target { path: &f2, hunk: &h2, lines }).await }).await.unwrap_or_else(|e| Err(e.to_string()));
+    let done = reach::apart(cwd, move || async move { hunks::act(&c2, &t2, scope, &a2, ctx, &hunks::Target { path: &f2, hunk: &h2, lines }).await }).await.unwrap_or_else(|s| Err(s.into()));
     // a Discard is said in the thread (it changed the files the agent works on); staging is the person's own bookkeeping
     if let Ok(what) = &done { if matches!(action.as_str(), "discard" | "undo") { note(hub, thread, "info", what).await } }
     let page = code_page_apart(hub, thread, cwd, scope, ctx).await.unwrap_or(Value::Null);
@@ -306,16 +338,12 @@ async fn hunk_reply(hub: &Arc<Hub>, id: &Value, p: &Value, thread: &str, cwd: &s
 /// (the abort the browser's Diff page showed as "Connection closed"). A task starts from the top of a stack.
 pub async fn code_page_apart(hub: &Arc<Hub>, thread: &str, cwd: &str, scope: hunks::Scope, ctx: u64) -> Result<Value, String> {
     let (hub, thread, cwd) = (hub.clone(), thread.to_string(), cwd.to_string());
-    tokio::spawn(async move { code_page(&hub, &thread, &cwd, scope, ctx).await }).await.unwrap_or_else(|e| Err(e.to_string()))
+    let dir = cwd.clone(); reach::apart(&dir, move || async move { code_page(&hub, &thread, &cwd, scope, ctx).await }).await.unwrap_or_else(|s| Err(s.into()))
 }
 pub async fn code_page(hub: &Arc<Hub>, thread: &str, cwd: &str, scope: hunks::Scope, ctx: u64) -> Result<Value, String> {
-    let text = hunks::scope_text(cwd, thread, scope, ctx).await;
-    if git::failed(&text) { return Err(text) }
-    // since the thread began: which of its changes the index holds already (not worth a second diff past a few megabytes of it)
-    let index = if scope == hunks::Scope::Thread && text.contains("diff --git ") { hunks::base_to_index(cwd, thread, ctx, None).await.ok().filter(|b| b.len() < 4 << 20) } else { None };
-    let comments = thread_comments(hub, thread);
+    let (text, index, counts) = hunks::page_text(cwd, thread, scope, ctx).await?;
+    let comments = thread_comments(hub, thread).await;
     let undo = hunks::undo_label(thread);
-    let counts = hunks::scope_counts(cwd).await;
     // Reading and colouring a large diff is work for a thread of its own: off the workers that serve every connection, and on a stack that is its own
     // (the request can come in many futures deep: a browser's `viewer.review` is asked from inside the data connection's own handler).
     tokio::task::spawn_blocking(move || {
@@ -331,6 +359,7 @@ pub async fn note(hub: &Arc<Hub>, thread: &str, tone: &str, summary: &str) {
     let _ = hub.commit(&json!({"$":"ActivityLogged","thread":thread,"act":format!("g{at}-{seq}"),"tone":tone,"kind":"git","summary":summary,"at":at})).await;
 }
 
+#[cfg(test)] mod git_once_tests;
 /// PR #960 on the real handlers (8aa5a45900): every folder route, asked about a thread or project home that does not resolve, answers the one refusal and
 /// schedules nothing; the same routes still work for a thread that does. The handlers are the registered ones, the hub is a real `Hub` on a temp home.
 #[cfg(test)]
@@ -338,6 +367,24 @@ mod boundary_tests {
 
     use super::*;
     use crate::{hub::Cfg, presenter::Canned};
+    /// A folder that does not answer is said so by every request about it, with the words and the code, and none calls it "not a repository" or empty.
+    #[tokio::test] async fn a_silent_folder_is_an_answer_of_its_own() {
+        let (hub, proj) = world().await; let root = proj.to_string_lossy().into_owned();
+        assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(&root).status().unwrap().success());
+        let ask = |m: &'static str| { let hub = hub.clone(); async move { let who = Caller { gen: "g".into(), client: 1 };
+            (m, hub.rpc_for(m).unwrap().call(&hub, &who, &json!(7), m, &json!({"thread":"ok","path":if m == "files.video" { "a.mp4" } else { "" },"ref":"HEAD","action":"commit","message":"x"})).await.remove(0)) } };
+        const ALL: [&str; 23] = ["review.bom", "review.checks", "review.tick", "review.released", "files.op", "files.read", "files.tree", "files.video", "files.reveal", "boards.list", "mech.list", "file.open", "git.status", "git.diff", "git.review", "git.act", "git.revert", "git.hunk", "history.refs", "history.resolve", "files.git", "files.list", "files.dir"];
+        for m in ALL { let r = ask(m).await.1; assert_ne!(r["code"], reach::CODE, "{m}"); }
+        let quiet = reach::tests::silence(&root); let words = reach::Silent(root.clone()).to_string();
+        for round in 0..2 { let t = std::time::Instant::now(); let all: Vec<_> = ALL.iter().map(|m| tokio::spawn(ask(m))).collect();
+            for a in all { let (m, r) = a.await.unwrap(); let text = r.to_string();
+                assert!(r["ok"] == false && r["code"] == reach::CODE && r["errorCode"] == reach::CODE && r["error"] == words.as_str() && r["result"]["text"] == words.as_str() && r["result"]["thread"] == "ok", "{m}: {text}");
+                assert!(!["not a git", "nogit", "\"files\"", "\"refs\"", "badges"].iter().any(|w| text.contains(w)), "{m}: {text}"); }
+            if round == 1 { assert!(t.elapsed() < reach::tests::WAIT, "at once: {:?}", t.elapsed()) } }
+        let phone = crate::data::ext::design_of(&hub, "ok").await.unwrap_err(); assert_eq!((phone["message"].as_str(), phone["errorCode"].as_str()), (Some(words.as_str()), Some(reach::CODE)), "the phone's and the web's line");
+        drop(quiet); while reach::ask(&root).await.is_err() { tokio::time::sleep(std::time::Duration::from_millis(5)).await }
+        assert_eq!(ask("git.status").await.1["ok"], true, "and again once it is back");
+    }
     /// a folder per call: tests of this module run side by side, and one sharing a folder wipes the other's files
     fn tmp(n: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("boundary-{n}")) }
     async fn world() -> (crate::hub::TestHub, crate::plat::tmp::TempDir) {
@@ -419,7 +466,10 @@ mod boundary_tests {
         let m = rows.iter().find(|r| r["label"] == "m.txt").unwrap(); assert_eq!((m["value"].as_str(), m["action"].as_str(), m["kind"].as_str()), (Some("sub/m.txt"), Some("fm-open"), Some("text")), "{t}");
         assert_eq!(call("files.tree", json!({"thread":"ok","path":"../x"})).await["ok"], false);
         let f = call("files.tree", json!({"thread":"ok","find":true})).await; let found = f["result"]["rows"].as_array().unwrap();
-        let n = found.iter().find(|r| r["value"] == "sub/new.rs").unwrap_or_else(|| panic!("{f}")); assert_eq!((n["label"].as_str(), n["detail"].as_str()), (Some("new.rs"), Some("sub")));
+        let n = found.iter().find(|r| r["value"] == "sub/new.rs").unwrap_or_else(|| panic!("{f}")); assert_eq!((n["label"].as_str(), n["detail"].as_str()), (Some("new.rs"), Some("sub"))); assert!(f["result"]["more"].is_null() && f["result"]["q"].is_null(), "{f}");
+        // with a text: the hub's best matches among every file, and the text back (filelist.rs)
+        let f = call("files.tree", json!({"thread":"ok","find":true,"q":"nwrs"})).await; let found = f["result"]["rows"].as_array().unwrap();
+        assert_eq!((found.len(), found[0]["value"].as_str(), f["result"]["q"].as_str()), (1, Some("sub/new.rs"), Some("nwrs")), "{f}");
         // a committed secret's text never comes back as the Diff's `head`; an ordinary file's does
         std::fs::write(proj.join("tls.key"), "SECRET").unwrap(); std::fs::write(proj.join("plain.rs"), "fn a() {}\n").unwrap();
         let cwd = proj.to_string_lossy().into_owned();
@@ -443,6 +493,36 @@ mod boundary_tests {
         assert_eq!(call("files.reveal", json!({"thread":"ok","path":"../x"})).await["ok"], false);
         assert_eq!(call("files.reveal", json!({"thread":"l1~t","path":"a.txt"})).await["ok"], false, "a linked machine's file is never revealed here");
         assert_eq!(call("files.op", json!({"thread":"ok","op":"delete","path":"sub"})).await["ok"], true); assert!(!proj.join("sub").exists());
+    }
+    /// A comment written into a review and not sent, with 300,000 newer log lines after it: the Diff page still shows it and Send still hands it to the
+    /// agent, with one written since; neither reads the log for it (both read its last 300,000 lines, so the old comment was left out of what was sent).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_held_comment_older_than_the_logs_tail_is_shown_and_sent() {
+        struct Turn(std::sync::Mutex<Vec<String>>);
+        impl RpcHandler for Turn { fn methods(&self) -> &'static [&'static str] { &["turn.start"] }
+            fn call<'a>(&'a self, _: &'a Arc<Hub>, _: &'a Caller, id: &'a Value, _: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> { self.0.lock().unwrap().push(p["text"].as_str().unwrap().into()); Box::pin(async move { vec![json!({"t":"reply","id":id,"ok":true})] }) } }
+        let (home, proj, bin) = (tmp("held-home"), tmp("held-proj"), tmp("held-bin"));
+        for a in [&["init", "-q"][..], &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "a"][..]] { assert_eq!(git::plain(&proj.to_string_lossy(), "git", a).await.code, 0); }
+        std::fs::write(proj.join("a.txt"), "x\n").unwrap();
+        let held = |id: &str, text: &str| json!({"$":"ActivityLogged","thread":"ok","act":id,"tone":"review","kind":"add","at":3,"summary":json!({"id":id,"a":{"file":"a.txt","kind":"code","side":"new","l0":1,"l1":1},"text":text,"by":"person","parent":"","held":true}).to_string()});
+        let mut log = [json!({"$":"ProjectCreated","id":"p1","title":"P","root":proj.to_string_lossy(),"at":1}), json!({"$":"ThreadCreated","id":"ok","project":"p1","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}), held("old", "the old one")].map(|e| e.to_string() + "\n").concat();
+        log += &"{\"$\":\"X\"}\n".repeat(300_000);
+        log += &(held("new", "the new one").to_string() + "\n");
+        std::fs::write(home.join("events.jsonl"), log).unwrap();
+        let cfg = Cfg { home: home.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = crate::hub::TestHub { hub: Hub::start(cfg, Arc::new(Canned { reply: json!({}) })).await.unwrap(), _tmp: home };
+        start(hub.hub.clone());
+        let _ag = crate::agents::Agents::start_with(hub.hub.clone(), crate::agents::proc::Cli::standin(&bin)).await.unwrap();
+        let turn = Arc::new(Turn(Default::default())); hub.register_rpc(turn.clone());
+        let call = |m: &'static str, p: Value| { let hub = hub.hub.clone(); async move { hub.rpc_for(m).unwrap().call(&hub, &Caller { gen: "g".into(), client: 1 }, &json!(5), m, &p).await.remove(0) } };
+        let r0 = hub.store.range_lines();
+        let page = call("git.review", json!({"thread":"ok","scope":"unstaged"})).await; let shown = page["result"]["review"].to_string();
+        let r = call("review.code", json!({"thread":"ok","op":"send"})).await;
+        let read = hub.store.range_lines() - r0;
+        assert_eq!((r["ok"].clone(), r["result"]["sent"].clone()), (json!(true), json!(["old", "new"])), "{r}");
+        let said = turn.0.lock().unwrap().join("\n"); assert!(said.contains("the old one") && said.contains("the new one"), "{said}");
+        assert!(shown.contains("the old one") && shown.contains("the new one"), "{shown}");
+        assert!(read < 100_000, "a page and a send read {read} log lines");
+        assert_eq!(call("review.code", json!({"thread":"ok","op":"send"})).await["ok"], false, "sent once: nothing waits now");
     }
     /// A copy writes nothing into a project folder: mech.render (renders/), review.tick (.backplane/checklist.md) and both intent writers
     /// (fab.intent, the project home's intent op) are refused, and the folder is byte for byte what it was. Run in a child with BACKPLANE_COPY=1 (copy::on reads it once).
@@ -492,6 +572,7 @@ async fn files_op(hub: &Arc<Hub>, id: &Value, method: &str, p: &Value) -> Value 
     let Some(root) = pane_root(hub, thread).await else { return threadpath::refusal(id) };
     // a hub on a copied log writes nothing; the editor's `load` is a read and stays
     if method == "files.op" && crate::copy::on() && p.get("op").and_then(Value::as_str) != Some("load") { let e = crate::copy::HOME_ONLY; return json!({"t":"reply","id":id,"ok":false,"error":e,"result":{"text":e,"thread":thread}}) }
+    if let Err(s) = reach::ask(&root.to_string_lossy()).await { return s.reply(id, thread) }
     let (p2, m) = (p.clone(), method.to_string());
     let r = tokio::task::spawn_blocking(move || if m == "files.read" {
         let rel = p2.get("path").and_then(Value::as_str).unwrap_or("");
@@ -507,12 +588,19 @@ async fn files_op(hub: &Arc<Hub>, id: &Value, method: &str, p: &Value) -> Value 
 /// repository answers no badges.
 async fn files_git(hub: &Arc<Hub>, id: &Value, p: &Value) -> Value {
     let thread = p.get("thread").and_then(Value::as_str).unwrap_or("");
+    let Some(root) = root_of(hub, thread).await else { return threadpath::refusal(id) };
+    let (h, i, q) = (hub.clone(), id.clone(), p.clone());
+    reach::apart(&root.to_string_lossy(), move || async move { files_git_now(&h, &i, &q).await }).await.unwrap_or_else(|s| s.reply(id, thread))
+}
+async fn files_git_now(hub: &Arc<Hub>, id: &Value, p: &Value) -> Value {
+    let thread = p.get("thread").and_then(Value::as_str).unwrap_or("");
     let Some(root) = pane_root(hub, thread).await else { return threadpath::refusal(id) };
     let cwd = root.to_string_lossy().into_owned();
     // what the folder is called (the GPUI trail's first crumb, present/viewer.rs files_root_crumb): the web's header says the same
     let title = hub.model().await.threads.get(thread).map(|t| t.title.clone()).unwrap_or_default();
     let scope = crate::present::viewer::files_root_crumb(&cwd, &title);
-    if !git::is_repo(&cwd).await { return json!({"t":"reply","id":id,"ok":true,"result":{"badges":{},"repo":false,"root":cwd,"head":null,"thread":thread,"scope":scope}}) }
+    let repo = match git::is_repo(&cwd).await { Ok(r) => r, Err(s) => return s.reply(id, thread) };
+    if !repo { return json!({"t":"reply","id":id,"ok":true,"result":{"badges":{},"repo":false,"root":cwd,"head":null,"thread":thread,"scope":scope}}) }
     let r = git::run_ro_env(&cwd, &["-c", "core.quotepath=false", "status", "--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=normal"], &[("GIT_OPTIONAL_LOCKS", "0")]).await;
     if r.code != 0 { return json!({"t":"reply","id":id,"ok":false,"error":r.out.trim(),"result":{"text":r.out.trim(),"thread":thread}}) }
     // `path`: the editor's Diff also wants the file as the last commit has it (`head`, null for a file git does not hold)
@@ -527,16 +615,19 @@ async fn files_git(hub: &Arc<Hub>, id: &Value, p: &Value) -> Value {
 
 /// `files.tree {thread, path}` -> `{path, rows}`: a folder's rows exactly as the Files listing has them (present/viewer.rs `rows_of`: kind,
 /// open action, size, download), for a folder the desktop's tree expands in place. `{thread, find: true}` -> `{find, rows}`: every project
-/// file (files.list: git's view, else a bounded walk; 3000 at most) as a row with its folder, for the filter's search of the whole project.
+/// file (files.list: git's view, else a bounded walk; the first 3,000, and `more` when there are more) as a row with its folder, for the
+/// filter's search of the whole project; with `q`, the best matches among all files instead.
 /// A reply only: the Files page on show stays where it is (files.dir's reply moves it).
 async fn files_tree(hub: &Arc<Hub>, who: &Caller, id: &Value, p: &Value) -> Value {
     let (thread, rel) = (p.get("thread").and_then(Value::as_str).unwrap_or(""), p.get("path").and_then(Value::as_str).unwrap_or(""));
     if p.get("find") == Some(&Value::Bool(true)) {
         let Some(h) = hub.rpc_for("files.list") else { return json!({"t":"reply","id":id,"ok":false,"error":"no file list"}) };
-        let mut r = h.call(hub, who, id, "files.list", &json!({"thread": thread, "pane": true})).await.remove(0);
+        let mut r = h.call(hub, who, id, "files.list", &json!({"thread": thread, "pane": true, "q": p["q"]})).await.remove(0);
         if r["ok"] != true { return r }
         let rows: Vec<Value> = r["result"]["files"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|f| fm::files_safe(f)).map(|f| crate::present::viewer::found_row(thread, f)).collect();
-        r["result"] = json!({"find": true, "rows": rows, "thread": thread});
+        let mut out = json!({"find": true, "rows": rows, "thread": thread});
+        for k in ["more", "q"] { if !r["result"][k].is_null() { out[k] = r["result"][k].take(); } }
+        r["result"] = out;
         return r
     }
     // every refusal names the folder asked for (`result.path`): the client closes it and says why, never a folder left open with no rows
@@ -559,6 +650,7 @@ async fn files_tree(hub: &Arc<Hub>, who: &Caller, id: &Value, p: &Value) -> Valu
         return json!({"t":"reply","id":id,"ok":false,"error":"that machine has not answered","result":{"text":"that machine has not answered","path":rel,"thread":thread}})
     }
     let Some(root) = pane_root(hub, thread).await else { return no(threadpath::NO_FOLDER) };
+    if let Err(s) = reach::ask(&root.to_string_lossy()).await { let mut r = s.reply(id, thread); r["result"]["path"] = json!(rel); return r }
     let (r, rel_o) = (root.clone(), rel.to_string());
     match tokio::task::spawn_blocking(move || dir::list(&r, &rel_o)).await.unwrap_or(Err(dir::UNAVAILABLE)) {
         Ok(text) => json!({"t":"reply","id":id,"ok":true,"result":{"path":rel,"rows":crate::present::viewer::rows_of(&text, thread, rel),"thread":thread}}),
@@ -578,6 +670,7 @@ async fn files_video(hub: &Arc<Hub>, id: &Value, p: &Value) -> Value {
     if crate::net::far::is(thread) { return no("that video is on another machine: download it to play it here") }
     if !fm::files_safe(rel) || rel.is_empty() || ops::read_forbidden(rel) { return no("that path is not in this project") }
     let Some(root) = pane_root(hub, thread).await else { return threadpath::refusal(id) };
+    if let Err(s) = reach::ask(&root.to_string_lossy()).await { let mut r = s.reply(id, thread); r["result"]["path"] = json!(rel); return r }
     let Some(abs) = fm::contained(&root, &fm::parent(rel)).map(|d| d.join(fm::last(rel))) else { return no(dir::UNAVAILABLE) };
     let cache = hub.cfg.home.join("video");
     let Ok(_turn) = VIDEO.acquire().await else { return no("busy") };
@@ -601,6 +694,7 @@ async fn files_reveal(hub: &Arc<Hub>, id: &Value, p: &Value) -> Value {
         let name = tokio::task::spawn_blocking(editor::selected_name).await.ok().flatten();
         return json!({"t":"reply","id":id,"ok":true,"result":{"editor":name}});
     }
+    if let Err(s) = reach::ask(&root.to_string_lossy()).await { return s.reply(id, thread) }
     let resolve_only = p["how"] == "editor-uri" || p["how"] == "editor-uri-link";
     let editor = resolve_only || p["how"] == "editor" || p["how"] == "editor-link";
     let refuse = |msg: &str| json!({"t":"reply","id":id,"ok":false,"error":msg});

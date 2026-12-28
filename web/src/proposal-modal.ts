@@ -208,10 +208,6 @@ export class ProposalModalController {
     return true;
   }
 
-  public destroy(): void {
-    this.unmount();
-  }
-
   private unmount(): void {
     this.state.clearRefused();
     if (this.root) {

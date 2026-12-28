@@ -172,7 +172,11 @@ pub fn at_launch(eligible_install: bool, is_remote: bool, hub_key: &str) {
             sole = f.as_ref().map_or(false, |f| f.try_lock().is_ok());
         }
     }
-    if off() { return hold(f, p) }
+    if off() {
+        // switched off: what fetches still, ends, and no part of a build is kept (`keep` sees the same environment)
+        if p.join("builds/.part").exists() { let _ = keep(&h); }
+        return hold(f, p)
+    }
     let eff_ch = effective_channel(p);
     let nonce = format!("{}-{}", std::process::id(), appkeep::now());
     match appkeep::decide_and_begin(p, &h.me, eff_ch.as_str(), sole, std::process::id(), &nonce) {
@@ -242,6 +246,8 @@ pub fn opened() -> bool {
 pub fn request_check() -> bool {
     if CHECK_IN_FLIGHT.swap(true, Ordering::SeqCst) {
         CHECK_AGAIN.store(true, Ordering::SeqCst);
+        // a download for another channel ends now, and so does the pause before a stopped one goes on
+        if let Some(h) = here() { appkeep::want(&h.prefix, &effective_channel(&h.prefix)); }
         return false;
     }
     true
@@ -268,6 +274,9 @@ pub fn mark_helper_failed() {
 /// None where this app does not look after its build, or the build has no guard.
 pub fn check() -> Option<Child> {
     let h = here()?; if off() { return None }
+    keep(&h)
+}
+fn keep(h: &Here) -> Option<Child> {
     let g = appkeep::guard_of(&h.prefix, &h.me); if !g.is_file() { return None }
     let d = appkeep::dir(&h.prefix); let _ = std::fs::create_dir_all(&d);
     let log = std::fs::OpenOptions::new().create(true).append(true).open(d.join("keep.log")).ok();
@@ -374,7 +383,8 @@ pub fn can_restart_now() -> bool {
 }
 /// Restart to update: requires no other open windows of this prefix (`WouldBlock` otherwise). On Unix, replaces this process via `exec` (preserving
 /// macOS `Backplane.app` bundle identity); on Windows, spawns CURRENT's app with `AFTER=<pid>` so the caller can exit immediately.
-pub fn restart() -> std::io::Result<()> {
+/// `leaving`: what is said only by a window that really goes; called with nothing left that is known to stand in the way (after `exec` nothing runs).
+pub fn restart(leaving: impl FnOnce()) -> std::io::Result<()> {
     let prefix = here()
         .map(|h| h.prefix)
         .or_else(|| std::env::current_exe().ok().and_then(|me| crate::launch::guarded_install(&me)).map(|(_, p)| p))
@@ -397,6 +407,7 @@ pub fn restart() -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
+        leaving();
         let e = c.exec();
         if let Some(f) = HELD.get() { let _ = f.lock_shared(); }
         Err(e)
@@ -406,7 +417,7 @@ pub fn restart() -> std::io::Result<()> {
         c.env(AFTER, std::process::id().to_string());
         crate::launch::detached(&mut c);
         match c.spawn() {
-            Ok(_) => Ok(()),
+            Ok(_) => { leaving(); Ok(()) }
             Err(e) => {
                 if let Some(f) = HELD.get() { let _ = f.lock_shared(); }
                 Err(e)

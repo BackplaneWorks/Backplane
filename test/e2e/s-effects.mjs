@@ -1,7 +1,7 @@
 // Settings effects (S01-S14): for each control, one observable change in the hub's behaviour, on a temp home with stand-in agents.
 //   bun test/e2e/s-effects.mjs HUB_BIN OUTDIR [port]   (NO_SCOPE=1 PERF_REPO=<repo root>)
 // A line per probe: {id, control, ok, evidence}. `ok:false` is a control that saves but does nothing observable here: fix it or report it.
-import {mkdirSync,rmSync,writeFileSync,chmodSync,readFileSync,existsSync} from 'node:fs';
+import {mkdirSync,rmSync,writeFileSync,chmodSync,readFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {argvStandins,argvs,argOf,sock,idof,setting,waitFor,sleep,startHub,stopHub,client} from './lib/hubrows.mjs';
 const [bin,out,port0]=process.argv.slice(2);const port=Number(port0||3870);process.env.NO_SCOPE='1';
@@ -53,7 +53,6 @@ await set('order.enabled','on');
 // ---- the view, for the rest: a fresh view socket reads what the hub now shows
 const {viewClient}=await import('../perf/view.mjs');
 const viewOf=async(open)=>{const v=await viewClient(hub,{mobile:true,delta:false,native:true});await v.open();const r=await open(v);v.close();return r};
-const shown=async()=>viewOf(async v=>v.last?.result?.shown);
 // ---- S01 appearance: the theme the clients are told, the thread list the sidebar offers
 {const read=async()=>viewOf(async v=>{const r=await v.req('view.open');const res=r?.x?.result||{};return {theme:res.shown?.theme,list:JSON.stringify(res.shown?.sidebarPages||res.shown?.active||'').length,all:JSON.stringify(res.shown).length}});
  await set('ui.theme','dark');const d=await read();await set('ui.theme','light');const l=await read();

@@ -109,7 +109,7 @@ export function machineSession(link: string, result: { on?: unknown; key?: unkno
 /** Older hubs accept unknown fields on term.new. The separate remote method and destination
  * check keep a refused, absent or misrouted remote transport from opening a thread shell. */
 export async function startMachineSession(link: string, supported: boolean, cols: number, rows: number,
-  rpc: (method: string, params: Record<string, unknown>) => Promise<{on?: unknown; key?: unknown}>) {
+  rpc: (method: "machine.term.new", params: Record<string, unknown>) => Promise<{on?: unknown; key?: unknown}>) {
   if (!supported || !link.trim() || link.includes("~")) throw Error("Remote terminal unavailable");
   const result = await rpc("machine.term.new", {on: link, cols, rows});
   const key = machineSession(link, result);

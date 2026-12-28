@@ -148,6 +148,13 @@ fn matches(nodes: &[Node], text: &str, hash: Hash, caps: &mut Caps, k: &mut dyn 
     }
 }
 fn has_hash(nodes: &[Node]) -> bool { nodes.iter().any(|n| match n { Node::Hash => true, Node::Plural(_, bs) => bs.iter().any(|(_, b)| has_hash(b)), Node::Select(_, bs) => bs.iter().any(|(_, b)| has_hash(b)), _ => false }) }
+/// Whether `text` has the fixed parts of `nodes`, in their order: `matches` holds for no text that has not, and takes far longer to say so.
+fn has_fixed(nodes: &[Node], text: &str) -> bool {
+    let mut rest = text;
+    if let Some(Node::Text(t)) = nodes.first() { if !text.starts_with(t.as_str()) { return false } }
+    if let Some(Node::Text(t)) = nodes.last() { if !text.ends_with(t.as_str()) { return false } }
+    nodes.iter().all(|n| match n { Node::Text(t) => rest.split_once(t.as_str()).map(|(_, r)| rest = r).is_some(), _ => true })
+}
 /// The digit run (commas allowed) at the start of `text`, with every shorter prefix too: (value, rest).
 fn number_prefix(text: &str) -> impl Iterator<Item = (u64, &str)> {
     let len = text.char_indices().take_while(|(_, c)| c.is_ascii_digit() || *c == ',').last().map_or(0, |(i, _)| i + 1);
@@ -208,10 +215,12 @@ impl Catalog {
         };
         let mut s = String::new(); render(nodes, args, None, &mut s); Some(s)
     }
+    /// The templates `text` may be a rendering of, in their order.
+    fn likely<'a>(&'a self, text: &'a str) -> impl Iterator<Item = &'a String> { self.templates.iter().map(|(k, _)| k).filter(move |k| has_fixed(&self.en[*k], text)) }
     /// The key of the message that says exactly this in English, with the arguments it captured.
     pub fn find(&self, text: &str) -> Option<(String, Caps)> {
         if let Some(k) = self.exact.get(text) { return Some((k.clone(), Vec::new())) }
-        for (k, _) in &self.templates {
+        for k in self.likely(text) {
             let mut caps = Caps::new();
             if matches(&self.en[k], text, None, &mut caps, &mut |rest, _| rest.is_empty()) { return Some((k.clone(), caps)) }
         }
@@ -220,7 +229,7 @@ impl Catalog {
     /// `find`, but a message whose key starts with `prefix` wins when several say the same English (a screen knows which of them it means).
     pub fn find_pref(&self, text: &str, prefix: &str) -> Option<(String, Caps)> {
         if let Some(k) = self.exact.get(text) { return Some((k.clone(), Vec::new())) }
-        for (k, _) in self.templates.iter().filter(|(k, _)| k.starts_with(prefix)) {
+        for (k, _) in self.templates.iter().filter(|(k, _)| k.starts_with(prefix) && has_fixed(&self.en[k], text)) {
             let mut caps = Caps::new();
             if matches(&self.en[k], text, None, &mut caps, &mut |rest, _| rest.is_empty()) { return Some((k.clone(), caps)) }
         }
@@ -265,7 +274,6 @@ fn cache() -> &'static Mutex<HashMap<String, String>> { static C: OnceLock<Mutex
 
 /// The device's choice: "auto", "en", "ja" or "es" (anything else is "auto"). Clears what was translated.
 pub fn set_choice(v: &str) { CHOICE.store(match v { "en" => EN, "ja" => JA, "es" => ES, _ => AUTO }, Ordering::Relaxed); if let Ok(mut c) = cache().lock() { c.clear(); } }
-pub fn choice() -> &'static str { match current() { EN => "en", JA => "ja", ES => "es", _ => "auto" } }
 /// The language currently in force: the choice, and for Automatic the system's language.
 pub fn active_lang() -> Lang { match current() { JA => Lang::Ja, ES => Lang::Es, EN => Lang::En, _ => system_lang() } }
 /// Whether the interface is in Japanese now.
@@ -278,7 +286,6 @@ pub fn system_lang() -> Lang {
     static S: OnceLock<Lang> = OnceLock::new();
     *S.get_or_init(|| { let s = system_language(); if language_is_ja(&s) { Lang::Ja } else if language_is_es(&s) { Lang::Es } else { Lang::En } })
 }
-pub fn system_is_ja() -> bool { system_lang() == Lang::Ja }
 pub fn language_is_ja(tag: &str) -> bool { let t = tag.trim().to_ascii_lowercase(); t == "ja" || t.starts_with("ja_") || t.starts_with("ja-") || t.starts_with("ja.") || t.starts_with("ja@") }
 pub fn language_is_es(tag: &str) -> bool { let t = tag.trim().to_ascii_lowercase(); t == "es" || t.starts_with("es_") || t.starts_with("es-") || t.starts_with("es.") || t.starts_with("es@") }
 fn system_language() -> String {
@@ -358,6 +365,40 @@ mod tests {
         assert_eq!(c.japanese("New thread").as_deref(), Some("新しいスレッド")); assert!(c.japanese("Delete my plan?").unwrap().contains("my plan"));
         assert_eq!(c.japanese("2 threads").as_deref(), Some("スレッド2件"));
     }
+    #[test] fn a_thread_that_did_not_wait_for_the_fetch_says_so_in_each_language() {
+        let c = cat(); let (dated, undated) = ("Fetching origin/main took more than 2 s, so this thread starts from the copy fetched 3 h ago.", "Fetching origin/main took more than 2 s, so this thread starts from the last fetched copy.");
+        for (l, a, b) in [(Lang::Ja, "origin/main の取得に2秒以上かかったため、このスレッドは3 h前に取得した内容から始めます。", "origin/main の取得に2秒以上かかったため、このスレッドは最後に取得した内容から始めます。"),
+            (Lang::Es, "Obtener origin/main tardó más de 2 s, así que este hilo empieza con la copia obtenida hace 3 h.", "Obtener origin/main tardó más de 2 s, así que este hilo empieza con la última copia obtenida.")] {
+            assert_eq!((c.translate_to(dated, l).as_deref(), c.translate_to(undated, l).as_deref()), (Some(a), Some(b)));
+        }
+    }
+    #[test] fn parts_a_review_could_not_check_are_said_in_each_language() {
+        let c = cat();
+        for (why, ja, es) in [("the service did not answer", "部品サービスが応答しませんでした", "el servicio no respondió"), ("the service is busy", "部品サービスが混み合っています", "el servicio está ocupado"),
+            ("the service refused", "部品サービスに拒否されました", "el servicio rechazó la consulta"), ("the service did not answer in time", "部品サービスの応答が間に合いませんでした", "el servicio no respondió a tiempo")] {
+            let line = format!("Parts not checked: {why}, 11 of 12 lines. This matters only if the fab places the parts.");
+            assert_eq!(c.translate_to(&line, Lang::Ja).as_deref(), Some(format!("部品は未確認です：{ja}（12行中11行）。製造元が部品を実装する場合にだけ関係します。").as_str()));
+            assert_eq!(c.translate_to(&line, Lang::Es).as_deref(), Some(format!("Piezas sin comprobar: {es}, 11 de 12 líneas. Solo importa si el fabricante monta las piezas.").as_str()));
+        }
+    }
+    /// The Accounts page's words made by the hub: a limit's bar in its three forms with more than a share, and the Google card's paragraph and button.
+    #[test] fn the_accounts_page_words_from_the_hub_have_a_message_in_each_language() {
+        let c = cat();
+        for (en, ja, es) in [
+            ("34% used · resets Dec 30 06:07", "34%使用 · Dec 30 06:07にリセット", "34% usado · reinicio Dec 30 06:07"),
+            ("34% used (last reading)", "34%使用（前回の値）", "34% usado (última lectura)"),
+            ("34% used · resets 21:24 (last reading)", "34%使用 · 21:24にリセット（前回の値）", "34% usado · reinicio 21:24 (última lectura)"),
+            ("Add Google account", "Googleアカウントを追加", "Añadir cuenta de Google"),
+            ("Bots use only the accounts allowed them here. Sending mail and changing the calendar always ask you first.", "ボットが使うのは、ここで許可されたアカウントだけです。メールの送信とカレンダーの変更は、必ず先に確認を求めます。",
+                "Los bots solo usan las cuentas que se les permiten aquí. Antes de enviar correo o cambiar el calendario, siempre te piden permiso."),
+        ] { assert_eq!((c.translate_to(en, Lang::Ja).as_deref(), c.translate_to(en, Lang::Es).as_deref()), (Some(ja), Some(es)), "{en}"); }
+    }
+    /// The hub's words for a project's folder that does not answer, as Diff, the history's bar and Files show them.
+    #[test] fn a_folder_that_does_not_answer_is_said_in_each_language() {
+        let c = cat(); let said = "This project's folder does not answer: /mnt/usb/a. b. Is its drive connected?";
+        assert_eq!(c.translate_to(said, Lang::Ja).as_deref(), Some("このプロジェクトのフォルダーが応答しません: /mnt/usb/a. b。ドライブは接続されていますか？"));
+        assert_eq!(c.translate_to(said, Lang::Es).as_deref(), Some("La carpeta de este proyecto no responde: /mnt/usb/a. b. ¿Está conectada su unidad?"));
+    }
     /// The release check: every English message has a Japanese and Spanish one with the same arguments, and no translation is left over.
     #[test] fn every_key_has_a_japanese_and_spanish_entry_and_the_same_arguments() {
         let en = entries(EN_MSG);
@@ -375,6 +416,56 @@ mod tests {
             for (k, _) in &cat { if !enm.contains_key(k) { bad.push(format!("{k}: {lang} without English")); } }
         }
         assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+    /// `find` without the quick look at the fixed parts.
+    fn find_all(c: &Catalog, text: &str, prefix: &str) -> Option<(String, Caps)> {
+        if let Some(k) = c.exact.get(text) { return Some((k.clone(), Vec::new())) }
+        c.templates.iter().filter(|(k, _)| k.starts_with(prefix)).find_map(|(k, _)| { let mut caps = Caps::new(); matches(&c.en[k], text, None, &mut caps, &mut |rest, _| rest.is_empty()).then(|| (k.clone(), caps)) })
+    }
+    /// The arguments of a message, every one with a value made of `n`; a select takes its `n`th branch.
+    fn values<'a>(nodes: &'a [Node], n: usize, out: &mut Vec<(&'a str, Arg)>) {
+        for x in nodes { match x {
+            Node::Arg(a, true) => out.push((a, Arg::Num([0, 1, 2, 1234567][n % 4]))),
+            Node::Arg(a, false) => out.push((a, Arg::Str(["main.rs", "the reset pin, 3", "日本 é", "1,234 of 5: a…"][n % 4].into()))),
+            Node::Plural(a, bs) => { out.push((a, Arg::Num([0, 1, 2, 37][n % 4]))); for (_, b) in bs { values(b, n, out) } }
+            Node::Select(a, bs) => { out.push((a, Arg::Str(bs[n % bs.len()].0.clone()))); for (_, b) in bs { values(b, n, out) } }
+            _ => {}
+        } }
+    }
+    #[test] fn a_quick_look_at_the_fixed_parts_changes_no_answer() {
+        let c = cat(); let next = std::sync::atomic::AtomicUsize::new(0);
+        let count = std::sync::atomic::AtomicUsize::new(0); let found = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|s| for _ in 0..8 { s.spawn(|| loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some((k, _)) = c.templates.get(i) else { break };
+            let mut texts = Vec::new();
+            for n in 0..4 { let mut args = Vec::new(); values(&c.en[k], n, &mut args); let mut t = String::new(); render(&c.en[k], &args, None, &mut t); texts.push(t); }
+            // and near misses: a letter less at each end, one changed in the middle, the halves the other way round, words before and after
+            let t: Vec<char> = texts[i % 4].chars().collect();
+            if t.len() > 2 {
+                let str = |c: &[char]| c.iter().collect::<String>(); let half = t.len() / 2;
+                let mut changed = t.clone(); changed[half] = '~';
+                texts.extend([str(&t[1..]), str(&t[..t.len() - 1]), str(&changed), str(&t[half..]) + &str(&t[..half]), format!("So {}", str(&t)), format!("{} so.", str(&t))]);
+            }
+            for t in &texts {
+                let want = find_all(&c, t, "");
+                assert_eq!(c.find(t), want, "{t:?}");
+                assert_eq!(c.find_pref(t, "gpui."), find_all(&c, t, "gpui.").or_else(|| want.clone()), "{t:?}");
+                count.fetch_add(1, Ordering::Relaxed); if want.is_some() { found.fetch_add(1, Ordering::Relaxed); }
+            }
+        }); });
+        let (count, found) = (count.into_inner(), found.into_inner());
+        println!("{count} texts, {found} found");
+        assert!(count > 9 * c.templates.len() && found >= 4 * c.templates.len() && found < count);
+    }
+    #[test] fn few_templates_are_tried_on_a_text() {
+        let c = cat();
+        let long: String = "Error: could not read the file src/main.rs, line 12 (it is not there); tried again in 3 s. ".chars().cycle().take(1600).collect();
+        for t in ["Fix the reset pin on the board", "Reading src/screens/timeline.rs", &long] {
+            let n = c.likely(t).count();
+            println!("{n} of {} templates for {} bytes", c.templates.len(), t.len());
+            assert!(n * 5 <= c.templates.len(), "{n} templates tried on {:?}", &t[..30]);
+        }
     }
     fn names(nodes: &[Node]) -> std::collections::BTreeSet<String> {
         let mut s = std::collections::BTreeSet::new();

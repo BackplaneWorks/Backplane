@@ -3,7 +3,7 @@
 //! without the second it takes to build the recognizer. One process, one
 //! recognizer, decodes one at a time.
 //!
-//! On the socket, a client writes `bpv1 <model>\n` and reads `ok\n` (or
+//! On the socket (a named pipe on Windows, wire.rs), a client writes `bpv1 <model>\n` and reads `ok\n` (or
 //! `no <why>\n`); then each decode is a frame: the sample count (u32 LE) and
 //! the samples (f32 LE), answered by the length (u32 LE) and sherpa-onnx's
 //! JSON. The server ends when its stdin ends (the hub that started it went
@@ -11,7 +11,6 @@
 
 use crate::args::Args;
 use crate::local::{self, Word};
-#[cfg_attr(not(unix), allow(unused_imports))]
 use crate::out::{fail, log};
 use crate::session::Decoder;
 use crate::sherpa::{Api, Recognizer};
@@ -19,16 +18,12 @@ use std::path::Path;
 use std::sync::Arc;
 
 pub const THREADS: i32 = 4;
-#[cfg(unix)]
 const HELLO: &str = "bpv1";
 /// 20 s is the longest segment; a frame well over that is not ours.
-#[cfg(unix)]
 const MAX_SAMPLES: u32 = 16000 * 120;
 /// A frame whose count has this bit is an end-of-turn question (turn.rs), not a decode.
-#[cfg(unix)]
 const TURN_BIT: u32 = 1 << 31;
 /// A frame whose count has this bit asks for a speaker embedding (`{"emb": [...]}`).
-#[cfg(unix)]
 const VOICE_BIT: u32 = 1 << 30;
 
 /// Gives freed heap back to the system: building the recognizer leaves about
@@ -55,13 +50,11 @@ pub fn rss_kb() -> u64 {
 /// or one built here (no server, or it went away mid-session).
 pub enum Rec {
     Here(Recognizer),
-    #[cfg(unix)]
     There(Remote),
 }
 
 impl Decoder for Rec {
     fn decode(&mut self, samples: &[f32]) -> Vec<Word> {
-        #[cfg(unix)]
         if let Rec::There(c) = self {
             match c.decode_json(samples) {
                 Ok(j) => return words(&j),
@@ -79,19 +72,16 @@ impl Decoder for Rec {
         }
         match self {
             Rec::Here(r) => r.decode(samples),
-            #[cfg(unix)]
             Rec::There(_) => vec![],
         }
     }
     fn voice(&mut self, samples: &[f32]) -> Option<Vec<f32>> {
-        #[cfg(unix)]
         if let Rec::There(c) = self {
             if let Ok(j) = c.voice_json(samples) { return serde_json::from_str::<serde_json::Value>(&j).ok().and_then(|v| v["emb"].as_array().map(|a| a.iter().filter_map(|x| x.as_f64().map(|f| f as f32)).collect())).filter(|v: &Vec<f32>| !v.is_empty()) }
         }
         local_voice(samples)
     }
     fn turn(&mut self, audio: &[f32]) -> Option<f32> {
-        #[cfg(unix)]
         if let Rec::There(c) = self {
             if let Ok(j) = c.turn_json(audio) { return serde_json::from_str::<serde_json::Value>(&j).ok().and_then(|v| v["p"].as_f64()).map(|p| p as f32) }
         }
@@ -99,7 +89,6 @@ impl Decoder for Rec {
     }
 }
 
-#[cfg(unix)]
 fn words(j: &str) -> Vec<Word> {
     match serde_json::from_str(j) {
         Ok(v) => local::words_of(&v),
@@ -141,7 +130,6 @@ fn local_turn(audio: &[f32]) -> Option<f32> {
 /// The recognizer for model ID: the server's at SERVER when it answers for
 /// that model, else built here. True when it is the server's.
 pub fn recognizer(api: &Arc<Api>, dir: &Path, id: &str, server: &str) -> Result<(Rec, bool), String> {
-    #[cfg(unix)]
     if !server.is_empty() {
         match Remote::connect(api, dir, id, server) {
             Ok(r) => return Ok((Rec::There(r), true)),
@@ -152,23 +140,21 @@ pub fn recognizer(api: &Arc<Api>, dir: &Path, id: &str, server: &str) -> Result<
     Ok((Rec::Here(Recognizer::create(api, dir, id, THREADS)?), false))
 }
 
-#[cfg(unix)]
-pub use unix::*;
+pub use kept::*;
 
-#[cfg(unix)]
-mod unix {
+mod kept {
     use super::*;
     use crate::out::emit;
     use serde_json::json;
     use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
-    use std::os::unix::net::{UnixListener, UnixStream};
+    use crate::wire::{self, Listener, Stream};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use std::sync::{Condvar, Mutex};
     use std::time::{Duration, Instant};
 
     pub struct Remote {
-        s: UnixStream,
+        s: Stream,
         pub(super) api: Arc<Api>,
         pub(super) dir: PathBuf,
         pub(super) model: String,
@@ -180,7 +166,7 @@ mod unix {
             // costs 0 ms on the warm path and avoids spurious fallback under CPU load.
             let deadline = Instant::now() + Duration::from_millis(1500);
             let mut s = loop {
-                match UnixStream::connect(path) {
+                match wire::connect(path) {
                     Ok(s) => break s,
                     Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) && Instant::now() < deadline => {
                         std::thread::sleep(Duration::from_millis(15));
@@ -261,7 +247,7 @@ mod unix {
         }
     }
 
-    fn client(mut s: UnixStream, st: &'static Shared) {
+    fn client(mut s: Stream, st: &'static Shared) {
         st.active.fetch_add(1, Ordering::SeqCst);
         st.touch();
         let _guard = ActiveGuard(st);
@@ -276,12 +262,14 @@ mod unix {
         let want = hello.trim().strip_prefix(HELLO).map(str::trim);
         if want != Some(st.model.as_str()) {
             let _ = s.write_all(format!("no this server has {}\n", st.model).as_bytes());
+            wire::last(&s);
             return;
         }
         let (rec, api) = match st.wait_ready() {
             Ok(pair) => pair,
             Err(e) => {
                 let _ = s.write_all(format!("no {e}\n").as_bytes());
+                wire::last(&s);
                 return;
             }
         };
@@ -353,12 +341,7 @@ mod unix {
         if let Some(why) = local::ready(&dir, &a.model) {
             fail(&why);
         }
-        let _ = std::fs::remove_file(&a.socket);
-        let l = UnixListener::bind(&a.socket).unwrap_or_else(|e| fail(&format!("cannot listen on {} ({e})", a.socket)));
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&a.socket, std::fs::Permissions::from_mode(0o600));
-        }
+        let mut l = Listener::bind(&a.socket).unwrap_or_else(|e| fail(&format!("cannot listen on {} ({e})", a.socket)));
         emit(json!({"event": "listening", "model": a.model}));
         let sock = a.socket.clone();
         std::thread::spawn(move || {
@@ -367,7 +350,7 @@ mod unix {
             while i.read_line(&mut line).is_ok_and(|n| n > 0) && line.trim() != "stop" {
                 line.clear();
             }
-            let _ = std::fs::remove_file(&sock);
+            wire::gone(&sock);
             crate::out::end()
         });
         let st: &'static Shared = Box::leak(Box::new(Shared {
@@ -393,6 +376,7 @@ mod unix {
             });
             match loaded {
                 Ok((rec, api)) => {
+                    let quiet = rec.lock().map_or(0, |r| r.quiet);
                     let ms = t0.elapsed().as_millis() as u64;
                     let has_turn = local::turn_ok(&st.dir);
                     {
@@ -401,7 +385,7 @@ mod unix {
                         st.touch();
                         st.load.1.notify_all();
                     }
-                    emit(json!({"event": "loaded", "ms": ms, "rss_kb": rss_kb(), "model": st.model, "turn": has_turn}));
+                    emit(json!({"event": "loaded", "ms": ms, "rss_kb": rss_kb(), "model": st.model, "turn": has_turn, "quiet": quiet}));
                 }
                 Err(e) => {
                     {
@@ -411,7 +395,7 @@ mod unix {
                     }
                     // Give waiting clients a moment to receive the error reply before exiting.
                     std::thread::sleep(Duration::from_millis(50));
-                    let _ = std::fs::remove_file(&sock_fail);
+                    wire::gone(&sock_fail);
                     fail(&e);
                 }
             }
@@ -429,23 +413,22 @@ mod unix {
                 let now = st.started.elapsed().as_millis() as u64;
                 let last = st.last_ms.load(Ordering::SeqCst);
                 if now.saturating_sub(last) >= idle_secs * 1000 {
-                    let _ = std::fs::remove_file(&sock_idle);
+                    wire::gone(&sock_idle);
                     emit(json!({"event": "idle_exit", "idle_secs": idle_secs, "rss_kb": rss_kb()}));
                     crate::out::end();
                 }
             });
         }
-        for s in l.incoming().flatten() {
-            std::thread::spawn(move || {
-                client(s, st);
-                trim();
-            });
+        loop {
+            match l.accept() {
+                Ok(s) => {
+                    std::thread::spawn(move || {
+                        client(s, st);
+                        trim();
+                    });
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(5)), // a client that came and went
+            }
         }
-        fail("the socket closed")
     }
-}
-
-#[cfg(not(unix))]
-pub fn serve(_: Args) -> ! {
-    fail("serve is for Linux and macOS")
 }

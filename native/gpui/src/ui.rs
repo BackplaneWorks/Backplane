@@ -1,5 +1,5 @@
 //! The window: layout and colours follow the web client (src/web/style.css tokens).
-use crate::screens::siderow::PillEl;
+use crate::screens::siderow::pill_el;
 use crate::script::{Ctl, CtlEntry};
 use crate::{art, hub::Command, string, theme, Backplane, Send};
 use crate::i18n::{tf, trs};
@@ -293,7 +293,6 @@ fn inline_text(node: &Value, out: &mut String) {
     for k in node["kids"].as_array().into_iter().flatten() { inline_text(k, out); }
 }
 
-pub(crate) fn block(node: &Value, light: bool, depth: usize) -> AnyElement { block_in(node, light, depth, None) }
 /// A hub block (an ask card's body); with `reg` its words are selectable text in the scope the caller opened, without it plain text.
 pub(crate) fn block_in(node: &Value, light: bool, depth: usize, reg: Option<&crate::screens::timeline::Reg>) -> AnyElement {
     let c = |name: &str| theme::color(light, name);
@@ -322,10 +321,6 @@ pub(crate) fn block_in(node: &Value, light: bool, depth: usize, reg: Option<&cra
 }
 
 /// The hub's project-home cards: generic nodes {tag, className, label, action, payload, kids|text}.
-fn node_text(n: &Value, out: &mut String) {
-    if let Some(t) = n["text"].as_str() { out.push_str(t); }
-    for k in n["kids"].as_array().into_iter().flatten() { node_text(k, out); }
-}
 fn node_el(cx: &mut Context<Backplane>, n: &Value, light: bool, depth: usize, path: &str, ctl: &mut Vec<CtlEntry>) -> AnyElement {
     let c = |name: &str| theme::color(light, name);
     if let Some(t) = n["text"].as_str() { return div().child(trs(t)).into_any_element(); }
@@ -339,17 +334,17 @@ fn node_el(cx: &mut Context<Backplane>, n: &Value, light: bool, depth: usize, pa
         "svg" | "path" | "img" => div().into_any_element(),
         "button" => {
             let (action, payload) = (string(n, "action"), string(n, "payload"));
-            let mut label = String::new(); node_text(n, &mut label);
+            let mut label = String::new(); inline_text(n, &mut label);
             if label.is_empty() { label = string(n, "label"); }
             if !action.is_empty() && !label.is_empty() { ctl.push(CtlEntry { id: format!("node:{path}"), label: label.clone(), ctl: Ctl::Node(action.clone(), payload.clone()) }); }
             if action.is_empty() || label.is_empty() { return div().flex().gap_1().children(kids(cx, ctl)).into_any_element(); }
             with_rect(div().id(SharedString::from(format!("n{path}"))), || format!("node:{path}")).px_2().py_1().border_1().border_color(c("line")).bg(c("raise")).text_size(crate::scale::tpx(12.)).cursor_pointer().hover(|s| s.bg(c("panel")))
                 .on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(Command::Action(action.clone(), payload.clone())); cx.notify(); })).child(trs(&label)).into_any_element()
         }
-        "h1" => { let mut t = String::new(); node_text(n, &mut t); div().text_size(crate::scale::tpx(22.)).font_weight(FontWeight::BOLD).child(trs(&t)).into_any_element() }
-        "h2" | "h3" => { let mut t = String::new(); node_text(n, &mut t); div().font_weight(FontWeight::BOLD).text_size(crate::scale::tpx(13.)).child(trs(&t)).into_any_element() }
+        "h1" => { let mut t = String::new(); inline_text(n, &mut t); div().text_size(crate::scale::tpx(22.)).font_weight(FontWeight::BOLD).child(trs(&t)).into_any_element() }
+        "h2" | "h3" => { let mut t = String::new(); inline_text(n, &mut t); div().font_weight(FontWeight::BOLD).text_size(crate::scale::tpx(13.)).child(trs(&t)).into_any_element() }
         "span" | "p" | "a" | "label" | "code" => {
-            let mut t = String::new(); node_text(n, &mut t);
+            let mut t = String::new(); inline_text(n, &mut t);
             let mut d = flex_label().child(if tag == "code" { t } else { trs(&t) });
             if class.contains("eyebrow") || class.contains("faint") || class.contains("dim") { d = d.text_size(crate::scale::tpx(11.)).text_color(c("faint")); }
             if class.contains("error") { d = d.text_color(c("bad")); }
@@ -371,8 +366,21 @@ pub(crate) fn ic(light: bool, name: &'static str, size: f32, tok: &str) -> AnyEl
 /// An activity line that is said whole (wrapped) instead of cut at the pane's width: an error, a restart, and a warning, which
 /// is something the person has to read to the end to act on ("Design files not committed to main: …" was cut after "Author i").
 fn act_whole(tone: &str) -> bool { tone.contains("error") || tone.contains("restart") || tone.contains("warn") }
+/// An activity row's words as drawn: all of them in an opened run and for an error, a warning or a restart, else its first line.
+fn act_line(e: &Value, text: &str) -> String {
+    if run_row(e) { return text.to_owned() }
+    if act_whole(&string(e, "tone")) { return crate::i18n::trs(text) }
+    let mut l = text.lines().next().unwrap_or("").to_string(); if text.trim_end().contains('\n') { l.push_str(" …"); } l
+}
 /// An activity row that is likely drawn cut (more than one line, or long): its whole text is its tooltip.
 fn act_cut(text: &str) -> bool { text.chars().nth(80).is_some() || text.trim_end().contains('\n') }
+/// Single-line preview for a live (`now`) tool call row: first non-empty line, with `" …"` when additional lines follow.
+fn live_act_line(text: &str) -> String {
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let mut first = lines.next().unwrap_or("").to_string();
+    if lines.next().is_some() { first.push_str(" …"); }
+    first
+}
 /// Whether the activity row `e` is one of a run of tool calls the person opened (the hub marks each with its run's id, present/thread.rs `act`): it
 /// shows the whole of its text. The call that runs now (`now`) and a subagent's row keep their one line.
 fn run_row(e: &Value) -> bool { e["run"].as_str().is_some_and(|r| !r.is_empty()) && e["now"] != true && string(e, "sub").is_empty() }
@@ -500,7 +508,7 @@ fn msg_tools(cx: &mut Context<Backplane>, light: bool, id: &str, text: &str, del
         /* i18n-ok: drawn through trs */ .child(trs(if done { "Copied" } else { "Copy" }))
         .relative().child(crate::art::probe_rect(format!("msgcopy:{rid}"))).on_click(move |_, window, cx| { cx.stop_propagation(); crate::screens::copyable::copy(&cid, &copy, window, cx) });
     /* i18n-ok: drawn through trs in btn */ message_actions().child(copy_btn)
-        /* i18n-ok: drawn through trs in btn */ .child(btn("reply", "Reply").on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(Command::Action("reply".into(), format!("{rid}\u{1f}{reply}"))); cx.notify(); })))
+        /* i18n-ok: drawn through trs in btn */ .child(btn("reply", "Reply").on_click(cx.listener(move |this, _, _, cx| { this.screens.attacher.replied.clear(); let _ = this.tx.try_send(Command::Action("reply".into(), format!("{rid}\u{1f}{reply}"))); cx.notify(); })))
         .children(del)
 }
 
@@ -630,7 +638,7 @@ impl Backplane {
                                 .child(div().flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(ago)))
                             // its state: the status word in its tone (Approve, Failed, Unread, Done), then its project as a link to the project page
                             .child(div().flex().items_center().gap(px(6.)).min_w_0().overflow_hidden().whitespace_nowrap().text_size(crate::scale::tpx(11.)).line_height(crate::scale::tpx(16.)).text_color(c("faint"))
-                                .children(pill.clone_el())
+                                .children(pill_el(&pill))
                                 .children((pill.is_some() && has_proj).then(|| crate::screens::siderow::sep(light)))
                                 .children(has_proj.then(|| {
                                     let proj_id = string(t, "projectId");
@@ -659,7 +667,7 @@ impl Backplane {
                         else { crate::screens::siderow::always_drawn(t).map(|a| crate::screens::siderow::actions_of(cx, light, t, g.clone(), &[a]).flex_shrink_0()).into_iter().collect() } }))
                     .children(crate::screens::badge::machine_mark(light, &t["mark"], false, &id)) // (another machine's thread: its name, dim; none for this machine's)
                     // under its project: the label before its age (both give their place to the hover actions under the pointer)
-                    .children((labelled && !inbox).then(|| pill.clone_el()).flatten().map(|p| { let g = pin_group.clone(); div().flex_shrink_0().group_hover(g, |s| s.invisible()).child(p) }))
+                    .children((labelled && !inbox).then(|| pill_el(&pill)).flatten().map(|p| { let g = pin_group.clone(); div().flex_shrink_0().group_hover(g, |s| s.invisible()).child(p) }))
                     // (no room for all three in a narrow sidebar: the title keeps the age's place beside a machine's name)
                     .children((!inbox && (t["mark"].is_null() || !string(t, "want").is_empty() || !crate::screens::machines::narrow(self.local.sidebar_px, crate::scale::s()))).then(|| { let g = pin_group.clone(); let want = if labelled { String::new() } else { string(t, "want") }; // a red row says what it wants where its age goes (0.14 Side.want, r01); the label says it now
                         if want.is_empty() { div().group_hover(g, |s| s.invisible()).text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(if kids > 0 && !under && string(t, "agents").is_empty() { format!("{kids}") } else { trs(&string(t, "ago")) }) }
@@ -684,12 +692,42 @@ impl Backplane {
         let doc = crate::screens::timeline::Doc { imgs: &self.screens.images, target: self.screens.attacher.target.as_ref() };
         let mut ctl = Vec::new();
         let el = match pr::item(ix, n) {
-            Item::Head => div().flex().flex_col().gap_3().pb_3().children(pr::page(cx, &reg, light, &self.data, home, &pid, &mut ctl, &doc, Part::Head,&self.local)).into_any_element(),
+            Item::Head => div().flex().flex_col().gap_3().pb_3().children(pr::page(cx, light, &self.data, home, &pid, &mut ctl, Part::Head,&self.local)).into_any_element(),
             Item::Block(i) => pr::readme_block(cx, &reg, light, home, i, &doc),
-            Item::Tail => div().flex().flex_col().gap_3().children(pr::page(cx, &reg, light, &self.data, home, &pid, &mut ctl, &doc, Part::Tail,&self.local)).into_any_element(),
+            Item::Tail => div().flex().flex_col().gap_3().children(pr::page(cx, light, &self.data, home, &pid, &mut ctl, Part::Tail,&self.local)).into_any_element(),
         };
         // the page's column: 930 at most, centred (`min_w_0` avoids a Taffy MinContent auto-min-width pass that can poison max_w card height caches)
         div().w_full().flex().justify_center().child(div().w_full().min_w_0().max_w(px(930.)).px_4().when(ix == 0, |d| d.pt_4()).when(matches!(pr::item(ix, n), Item::Tail), |d| d.pb_4()).child(el)).into_any_element()
+    }
+    /// The texts row `i` of what is open (a thread, a swarm's board, a room) puts in the registry when it is drawn, in that order, without drawing it: a
+    /// copy says the same of a row wherever the list stands. The arms are `timeline_row`'s and `swarm_row`'s, in their order; a row that shows no
+    /// text of its own to select (a fold's head, a running call, a card with buttons) has none.
+    pub(crate) fn row_shown(&self, i: usize) -> Vec<crate::screens::select::Text> {
+        use crate::screens::{md, select::Text, timeline::{row_blocks, shown_line, shown_texts}};
+        let Some(e) = self.active_rows().get(i) else { return vec![] };
+        let (id, text) = (string(e, "id"), e["text"].as_str().unwrap_or_default());
+        let words = || vec![Text::new(text, 0)];
+        let of = |key: &str| row_blocks(e).map(|b| shown_texts(&b, key));
+        match self.data["bot"]["kind"].as_str() {
+            Some("room") if self.data["bot"]["swarm"].is_object() => return if e["guard"] == true { words() } else { of(&id).unwrap_or_else(|| shown_texts(&md::plain_fallback(text), &id)) },
+            Some("room" | "remote") => return of(&id).unwrap_or_else(|| shown_texts(&md::plain_fallback_scoped(text, false), &id)),
+            _ => {}
+        }
+        match e["kind"].as_str().unwrap_or("") {
+            "user" => words(),
+            "fold" | "term" | "handoff" | "halt" | "step" => vec![],
+            "assistant" if id.starts_with("@live:") || id.starts_with("@working:") => vec![],
+            "assistant" if e["push"].is_object() => crate::screens::mailpush::shown(e, &id),
+            "assistant" => {
+                let mut out = of(&id).unwrap_or_else(words);
+                let stamp = string(e, "stamp"); if !stamp.is_empty() { out.push(shown_line(crate::i18n::trs(&stamp), "")); }
+                out
+            }
+            "incoming" => of(&id).unwrap_or_else(words),
+            _ if !string(e, "sub").is_empty() || text.is_empty() || e["now"] == true => vec![],
+            _ if e["folds"] == true => if e["open"] == true { of(&id).unwrap_or_else(words) } else { vec![] },
+            _ => of(&format!("act-{id}")).unwrap_or_else(|| vec![shown_line(act_line(e, text), if act_whole(&string(e, "tone")) || run_row(e) { "" } else { text })]), // i18n-ok: a row's key
+        }
     }
     pub(crate) fn timeline_row(&mut self, ei: usize, cx: &mut Context<Self>) -> AnyElement {
         prof!("ui.timeline.row");
@@ -812,7 +850,7 @@ impl Backplane {
                         // a click opens and shuts it, and the keyboard too: Tab to it, Enter or Space (screens/thought.rs)
                         .map(|d| crate::screens::thought::keyed(d, &id, value, light, cx))).into_any_element()
             }
-            // the agent still working: a blue square that breathes beside the word in its own isolated view so the 83 ms pulse never rebuilds the timeline
+            // the agent still working: a blue square that breathes beside the word in its own view (screens/timeline.rs `WorkingPulse`)
             "assistant" if id.starts_with("@live:") || id.starts_with("@working:") => {
                 let started = self.started;
                 let pulse = self.screens.working_pulse.get_or_insert_with(|| cx.new(|_| crate::screens::timeline::WorkingPulse::new(started, light))).clone();
@@ -837,7 +875,9 @@ impl Backplane {
                     col = col.children(crate::screens::timeline::attachments(cx, light, &Value::Array(files), &id, &self.screens.media_copy, self.screens.attacher.target.as_ref(), &self.screens.images));
                 }
                 if let Some(im) = crate::screens::timeline::images(cx, light, &e["images"], &id, self.screens.attacher.target.as_ref(), &self.screens.images) { col = col.child(im); }
-                let del = crate::screens::msgdel::deletable(&self.selected, kind, &id, false, false).then(|| delete_tool(cx, light, &self.screens.delete_ask, crate::screens::msgdel::Target::Message { thread: self.selected.clone(), id: id.clone() }, SharedString::from(format!("msg-{id}"))));
+                // a reply still being written: its row under the text is laid out and not drawn, so nothing moves when the message comes
+                let partial = e["partial"] == true;
+                let del = (partial || crate::screens::msgdel::deletable(&self.selected, kind, &id, false, false)).then(|| delete_tool(cx, light, &self.screens.delete_ask, crate::screens::msgdel::Target::Message { thread: self.selected.clone(), id: id.clone() }, SharedString::from(format!("msg-{id}"))));
                 let tools = msg_tools(cx, light, &id, text, del);
                 // s04: a reply inside a turn has no stamp of its own; its time (`hover`) shows while the pointer is on it
                 let hover = string(e, "hover"); let group = SharedString::from(format!("msg-{id}"));
@@ -846,7 +886,7 @@ impl Backplane {
                 // (the stamp, "Finished 03:55 · 46s", is selectable as the reply above it is)
                 let foot = if stamp.is_empty() && !hover.is_empty() { foot.child(tools).child(flex_label().invisible().group_hover(group.clone(), |s| s.visible()).child(crate::i18n::trs(&hover))) }
                     else { foot.child(if stamp.is_empty() { div().into_any_element() } else { flex_label().child(crate::screens::timeline::line_text(&reg, light, crate::i18n::trs(&stamp), "")).into_any_element() }).child(tools) };
-                col.group(group).child(foot).into_any_element()
+                col.group(group).child(if partial { foot.invisible() } else { foot }).into_any_element()
             }
             "incoming" => {
                 let cat = string(e, "category");
@@ -905,8 +945,15 @@ impl Backplane {
                     .child(div().flex_shrink_0().text_color(c("accent")).child(trs("Open"))).child(ic(light, "chevron-right", 12., "accent")).into_any_element()
             }
             // s03: the call that runs now, in an open fold of the running turn: its name in the accent with the live mark beside it
-            _ if !text.is_empty() && e["now"] == true => div().id(SharedString::from(format!("e-{id}"))).flex().items_center().gap_2().py_1().font(art::mono_font()).text_size(crate::scale::tpx(12.)).text_color(c("text"))
-                .child(div().size(px(6.)).flex_shrink_0().bg(c("accent"))).child(activity_label().text_color(c("accent")).child(string(e, "label"))).child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text.lines().next().unwrap_or("").to_string())).into_any_element(),
+            _ if !text.is_empty() && e["now"] == true => {
+                let line = live_act_line(text);
+                let tip = act_cut(text).then(|| text.chars().take(2000).collect::<String>());
+                div().id(SharedString::from(format!("e-{id}"))).w_full().flex().items_center().gap_2().py_1().font(art::mono_font()).text_size(crate::scale::tpx(12.)).text_color(c("text"))
+                    .child(div().size(px(6.)).flex_shrink_0().bg(c("accent")))
+                    .child(activity_label().text_color(c("accent")).child(string(e, "label")))
+                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(line))
+                    .when_some(tip, |d, t| d.tooltip(crate::keys::tip_raw(&t, "", light))).into_any_element()
+            }
             // a thought (#1325): folded to its first line, opened by a click or Enter on it (screens/thought.rs), as a run of tool calls is
             _ if e["folds"] == true && !text.is_empty() => {
                 let body = match (e["open"] == true).then(|| self.screens.parsed.row(&id, text, e)).flatten() { Some(parsed) => { crate::screens::timeline::chat_blocks(cx, &reg, light, &parsed, &id, &self.screens.images, self.screens.attacher.target.as_ref()) }
@@ -924,7 +971,7 @@ impl Backplane {
                         div().flex_1().min_w_0().flex().flex_col().gap_1().when(tone.contains("error") && !tone.contains("restart"), |d| d.text_color(c("bad"))).children(crate::screens::timeline::chat_blocks(cx, &reg, light, &parsed, &format!("act-{id}"), &self.screens.images, self.screens.attacher.target.as_ref()))
                     }
                     _ => {
-                        let line = if in_run { text.to_owned() } else if whole { crate::i18n::trs(text) } else { let mut l = text.lines().next().unwrap_or("").to_string(); if text.trim_end().contains('\n') { l.push_str(" …"); } l };
+                        let line = act_line(e, text);
                         // selectable as a message is; drawn cut to one line, a copy that runs to its end gives all of it (`line_text`)
                         let line = crate::screens::timeline::line_text(&reg, light, line, if whole { "" } else { text });
                         div().flex_1().min_w_0().when(!whole, |d| d.overflow_hidden().whitespace_nowrap().text_ellipsis()).when(tone.contains("error") && !tone.contains("restart"), |d| d.text_color(c("bad"))).child(line)
@@ -989,18 +1036,29 @@ impl Backplane {
             .into_any_element()
     }
     /// The Focus pane body, cached independently from Crew animations and Projects.
-    pub(crate) fn sidebar_focus_part(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn sidebar_focus_part(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         prof!("ui.focus");
         let light = self.light();
         let searching = !crate::screens::projects::query(&self.data).is_empty();
         let sectioned = crate::screens::sections::on(&self.data);
         let mut ctl: Vec<CtlEntry> = Vec::new();
-        let mut focus_rows: Vec<AnyElement> = Vec::new();
-        if sectioned { self.section_rows(cx, light, "focus", searching, &mut focus_rows, &mut ctl); }
-        self.screens.parts.focus_ctl = ctl;
         let scroll = self.pane_scroll("focus");
+        // only the rows in view and a few more are built (screens/rows_in_view.rs): first how high all are together, then the ones for this place
+        use crate::screens::rows_in_view::{self, Rows};
+        let mut all = Rows::height_only();
+        if sectioned { self.section_rows(cx, light, "focus", searching, &mut all, &mut ctl); }
+        let total = all.height();
+        // the control inventory names every row, also those out of view; it is read only by a script run and the check runs (`all_controls`)
+        if sectioned && (self.script_total > 0 || crate::art::rects_on()) { ctl.clear(); self.section_rows(cx, light, "focus", searching, &mut Rows::all(), &mut ctl); }
+        self.screens.parts.focus_ctl = std::mem::take(&mut ctl);
+        // (not laid out yet: as high as the window)
+        let pane = match f32::from(scroll.bounds().size.height) { h if h > 0. => h, _ => f32::from(window.viewport_size().height) };
+        let mut focus_rows = Rows::in_view(-f32::from(scroll.offset().y), pane, total);
+        if sectioned { self.section_rows(cx, light, "focus", searching, &mut focus_rows, &mut ctl); }
+        let (built, focus_rows) = (focus_rows.built(), focus_rows.done());
         div().size_full().relative().flex().flex_col()
             .child(div().id("sidebar-list-focus").flex_1().min_h_0().overflow_y_scroll().track_scroll(&scroll).pb_2().children(focus_rows))
+            .children(built.map(|b| rows_in_view::check(scroll.clone(), b, total)))
             .child(crate::screens::scrollbar::bar("sidebar-focus", crate::screens::scrollbar::Src::Handle(scroll), light))
             .into_any_element()
     }
@@ -1013,8 +1071,9 @@ impl Backplane {
         let new_here = crate::keys::new_target(&self.data, &self.selected, self.project_page.as_deref());
         let sectioned = crate::screens::sections::on(&self.data);
         let mut ctl: Vec<CtlEntry> = Vec::new();
-        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut rows = crate::screens::rows_in_view::Rows::all();
         if sectioned { self.section_rows(cx, light, "projects", searching, &mut rows, &mut ctl); }
+        let mut rows = rows.done();
         // the Search field's words match no name: one dim line in place of the list
         rows.extend(crate::screens::projects::nomatch(light, &self.data));
         // what follows is the Projects pane's too (an older hub's lists, the chats with no project)
@@ -1325,6 +1384,7 @@ impl Backplane {
         // the Backplane KiCad update at Edit: a row of its own above the pane (screens/kicad_update.rs), only while an editor is up
         let update = if self.screens.kicad.is_some() { crate::screens::kicad_update::view(self, cx) } else { None };
         self.screens.plots[0].loading.begin_frame(self.data["thread"]["id"].as_str().unwrap_or(""));
+        crate::screens::diffview::room(window.viewport_size().height, window.scale_factor());
         let review_panel = crate::screens::mgmt::review_panel(self, window, cx);
         let el = if docked {
             crate::screens::tiles::page(self, window, cx, light, review_panel)
@@ -1349,7 +1409,7 @@ impl Backplane {
                 .on_click(cx.listener(|this, _, _, cx| { this.screens.streamer.revealed = None; cx.notify(); })))
                 .child(div().flex_1().min_h_0().child(el)).into_any_element()
         } else { el };
-        { let rows = self.active_rows(); reg.borrow_mut().resolve_by(|id| rows.iter().position(|e| e["id"].as_str() == Some(id))); }
+        { let rows = self.active_rows(); reg.borrow_mut().resolve_by(|id| crate::screens::timeline::row_at(rows, id)); }
         // full screen: the editor alone, without the management panels' strip under it
         let el = if self.screens.shell.on { crate::screens::shell::stage(self, el, cx) }
             else if crate::screens::viewer::KICAD_SCREEN.load(std::sync::atomic::Ordering::Relaxed) { el }
@@ -1389,15 +1449,9 @@ impl Backplane {
             // after the list has drawn its rows: put them in reading order, and see whether history is wanted
             .child(canvas({ let (me, reg) = (cx.entity().downgrade(), self.screens.reg.clone()); move |_, window, cx| {
                 let Some(this) = me.upgrade() else { return };
-                { let rows = &this.read(cx).data["thread"]["entries"]; reg.borrow_mut().resolve_by(|id| rows.as_array().and_then(|r| r.iter().position(|e| e["id"].as_str() == Some(id)))); }
-                let needs_poll = { let r = this.read(cx); !r.screens.img_poll && r.screens.images.loading() };
-                if needs_poll { window.refresh(); }
+                { let rows = &this.read(cx).data["thread"]["entries"]; reg.borrow_mut().resolve_by(|id| crate::screens::timeline::row_at(rows.as_array().map_or(&[], Vec::as_slice), id)); }
+                crate::screens::timeline::poll_after_frame(&this, window, cx);
                 cx.defer(move |cx| this.update(cx, |this, cx| this.history_want(cx)));
-            } }, |_, _, _, _| {}).absolute().size_0())
-            // far up a long thread: "Latest" goes back to the end (0.14 had the page's scrollbar); it shows and goes as the list is read
-            .child(canvas({ let me = cx.entity().downgrade(); move |_, _, cx| {
-                let Some(this) = me.upgrade() else { return };
-                if this.read(cx).note_far() { cx.defer(move |cx| this.update(cx, |_, cx| cx.notify())); }
             } }, |_, _, _, _| {}).absolute().size_0())
             .when(!no_rows && self.screens.paging_error.is_some(), |d| d.child(div().absolute().top_2().left_0().right_0().flex().justify_center()
                 .child(div().id("older-retry").min_w_0().flex().items_center().gap_2().px_3().py_1().border_1().border_color(c("line")).bg(c("raise"))
@@ -1409,9 +1463,8 @@ impl Backplane {
             .when(!no_rows && self.screens.paging_error.is_none() && self.screens.paging.is_some_and(|t| t.elapsed().as_millis() >= crate::screens::history::SLOW_PAGING_MS as u128), |d| d.child(div().absolute().top_2().left_0().right_0().flex().justify_center()
                 .child(div().id("older-loading").px_3().py_1().border_1().border_color(c("line")).bg(c("raise"))
                     .text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs("Loading earlier…")))))
-            .when(!no_rows && self.far_from_end(), |d| d.child(div().id("to-latest").absolute().bottom_2().right_5().flex().items_center().gap_1().px_3().py_1().border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().hover(|s| s.bg(c("panel")))
-                .text_size(crate::scale::tpx(11.)).text_color(c("text")).tooltip(crate::keys::tip("Go to the newest message", "", light)).child(ic(light, "chevron-down", 13., "dim")).child(trs("Latest"))
-                .on_click(cx.listener(|this, _, _, cx| { this.timeline_to_end(); cx.notify(); }))))
+            .child(self.screens.thread_feed.footer(cx, light, "to-latest", self.selected.clone(),
+        thread["entries"].as_array().map(Vec::as_slice).unwrap_or_default(), Some(self.timeline.clone())))
             .into_any_element()
     }
 }
@@ -1447,7 +1500,7 @@ impl Render for Backplane {
             self.screens.root_focus.focus(window);
         }
         let mut focused_backplane = false;
-        if self.want_focus && self.screens.pad.is_none() { self.want_focus = false; self.input.focus_handle(cx).focus(window); focused_backplane = true; }
+        if self.want_focus && self.screens.pad.is_none() { self.want_focus = false; self.shown_focus(cx).focus(window); focused_backplane = true; }
         if std::mem::take(&mut self.screens.acct.script_menu) { self.combo_account(window, cx); }
         if self.models_pending { self.models_pending = false; self.picker_toggle(window, cx); }
         // Self-heal stale picker/account menu state (thread closed, switched to a project page or loading thread, or switched to a provider
@@ -1521,6 +1574,8 @@ impl Render for Backplane {
             self.screens.proposal_was_open = proposal_open;
             if proposal_open { window.focus(&self.screens.proposal_focus); focused_backplane = true; } else { self.want_focus = true; }
         }
+        // whoever gave the message box the keys: not while something else is drawn over it (screens/shown.rs)
+        if self.screens.pad.is_none() && self.keys_go() != crate::screens::shown::Keys::Message && self.input.focus_handle(cx).is_focused(window) { self.shown_focus(cx).focus(window); focused_backplane = true; }
         if focused_backplane { self.solidcraft_reclaim_to(window, cx); }
         self.term_layout(window, cx);
         self.frame_marks(window, cx);
@@ -1536,9 +1591,8 @@ impl Render for Backplane {
         if !crate::screens::viewer::is_open(&self.data["thread"]) { self.screens.reg.borrow_mut().begin_outside(); }
         // the asks' cards are the window's own: they draw again below (or are gone)
         self.screens.reg.borrow_mut().begin_asks();
-        if self.screens.images.frame() {
-            self.screens.images.release(window, cx);
-        }
+        self.screens.images.set_scale(window.scale_factor());
+        self.screens.images.frame();
         if self.input.read(cx).light != light { self.input.update(cx, |i, _| i.light = light); for i in self.screens.ask_inputs.values() { i.update(cx, |i, _| i.light = light); } if let Some(i) = self.screens.order_notes.input.clone() { i.update(cx, |i, _| i.light = light); } }
         // the page's Terminal press chose its thread (Backplane::page_act): the terminal opens on it now that the window is here
         if std::mem::take(&mut self.screens.projects.term_want) && !self.screens.term.open { self.term_toggle(window, cx); }
@@ -1652,12 +1706,11 @@ impl Render for Backplane {
         let bot_room = !has_swarm && matches!(self.data["bot"]["kind"].as_str(), Some("room" | "remote"));
         // the project home or a non-swarm room/remote page replaces the rows' part: what it drew last is not on screen (its controls, its text for selection)
         if has_home || bot_room { self.screens.parts.rows_ctl.clear(); self.screens.reg.borrow_mut().begin_rows(); }
-        if bot_room { self.screens.reg.borrow_mut().app = Some(cx.entity().downgrade()); }
+        if bot_room { self.screens.reg.borrow_mut().app = Some(cx.entity().downgrade()); crate::screens::bots::sync_list(&mut self.screens, &self.data["bot"]); }
         // a project's page: a list, so only what is on screen is laid out and painted (Hubble_DK's README drawn whole: 135 ms a frame,
         // every hover); its controls are all listed for the drivers, drawn or not
         let page_list = if let (false, Some(p)) = (home.is_object(), page.as_ref()) {
-            let doc = crate::screens::timeline::Doc { imgs: &self.screens.images, target: self.screens.attacher.target.as_ref() };
-            for part in [crate::screens::projects::Part::Head, crate::screens::projects::Part::Tail] { let _ = crate::screens::projects::page(cx, &self.screens.reg.clone(), light, &self.data, &self.screens.projects.home, p, &mut ctl, &doc, part,&self.local); }
+            for part in [crate::screens::projects::Part::Head, crate::screens::projects::Part::Tail] { let _ = crate::screens::projects::page(cx, light, &self.data, &self.screens.projects.home, p, &mut ctl, part,&self.local); }
             let n = if self.screens.projects.home.pid == *p { self.screens.projects.home.readme.len() } else { 0 };
             let want = crate::screens::projects::items(n);
             let st = &self.screens.home_list;
@@ -2027,7 +2080,9 @@ impl Render for Backplane {
             /* i18n-ok: registered controls the e2e drivers press */ ctl.push(CtlEntry { id: "ui:Attach".into(), label: "Attach".into(), ctl: Ctl::PickFiles });
             /* i18n-ok: registered controls the e2e drivers press */ if !side_shown { ctl.push(CtlEntry { id: "ui:Unfold sidebar".into(), label: "Unfold sidebar".into(), ctl: Ctl::ToggleSidebar }); }
         }
-        let connected = self.status == "Connected";
+        // a link lost this moment is most often back before a word could be read: the foot and the line over the box wait a little (reconnect.rs)
+        let quiet = crate::reconnect::quiet(self.lost, std::time::Instant::now());
+        let connected = quiet || self.status == "Connected";
         if !self.screens.img_poll && self.screens.images.loading() { self.screens.img_poll = true; crate::screens::timeline::poll(window, cx); }
 
         // a key typed in Backplane (any window of the app, before its bindings and actions: Enter, Backspace, Ctrl+V in the composer are
@@ -2192,7 +2247,7 @@ impl Render for Backplane {
                     .child(div().flex_1().min_h_0().child(sidebar_el))
                     // this app beside its hub: a newer build waiting (Restart to update), or the two versions apart (selfupdate.rs)
                     .children(crate::selfupdate::notice(cx, light))
-                    .when(!shell, |d| d.child(div().px_3().py_1().border_t_1().border_color(c("line")).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(if waiting { crate::i18n::t("gpui.startup.hub") } else { trs(&self.status) })))
+                    .when(!shell, |d| d.child(div().px_3().py_1().border_t_1().border_color(c("line")).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(if waiting { crate::i18n::t("gpui.startup.hub") } else if quiet { trs("Connected") } else { trs(&self.status) })))
                     // held Ctrl: the short legend over the sidebar's foot (0.14's keys-legend)
                     .when(self.screens.held == crate::keys::Held::Threads, |d| d.child(crate::screens::hints::legend(cx, light, &self.local))))
                 // the open sidebar's right edge: drag to resize, double click for the default (screens/viewer.rs side_handle); no width of its own
@@ -2225,8 +2280,9 @@ impl Render for Backplane {
                         // the viewer out in its own window: Focus viewer and Dock back over the thread's top right, taking no room from the top bar (screens/detach.rs)
                         .children(viewer_pill.map(|p| div().absolute().top(px(8.)).right(px(12.)).child(p)))))
                     // (in the composer's column: their left edge is the box's)
-                    .when(!self.error.is_empty() && (!loading || self.error != crate::hub::disconnected_text()), |d| d.child(error_notice(cx, light, &self.error)))
+                    .when(!self.error.is_empty() && (!(loading || quiet) || self.error != crate::hub::disconnected_text()), |d| d.child(error_notice(cx, light, &self.error)))
                     .when(!self.note.is_empty(), |d| d.child(div().flex().justify_center().child(div().w_full().max_w(px(930.)).px_4().py_2().text_color(c("dim")).child(crate::i18n::trs(&self.note)))))
+                    .when(self.screens.folder_waits.on(&self.selected, self.project_page.as_deref().unwrap_or("")), |d| d.child(div().flex().justify_center().child(div().w_full().max_w(px(930.)).px_4().py_2().text_color(c("dim")).child(crate::i18n::t("project.folder.waiting")))))
                     .children(editor_notice.map(|notice| div().flex_none().flex().justify_center().px_3().py_1().child(notice)))
                     .child(composer_dock(chrome && thread["asks"].as_array().is_some_and(|a| !a.is_empty())).child(art::probe("composer")).children(crate::perf::mark("composer")).border_color(c("rule")).child(composer_column()
                         .when(show_popup, |d| d.child(div().relative().border_1().border_color(c("line")).bg(c("panel")).child(popup).children(popup_bar)))
@@ -2306,14 +2362,14 @@ impl Render for Backplane {
                                     .tooltip(crate::keys::tip("Stop the running turn", &crate::keys::hint(&self.local, "stop"), light))
                                     .child(ic(light, "stop", 12., "bad"))
                                     .child(crate::i18n::trs("Stop"))
-                                    .on_click(cx.listener(|this, _, _, cx| { let _ = this.tx.try_send(Command::Action("interrupt".into(), String::new())); cx.notify(); }))
+                                    .on_click(cx.listener(|this, _, _, cx| { let _ = this.tx.try_send(Command::Action("interrupt".into(), crate::screens::sidebox::stop_thread(&this.data, &this.selected))); cx.notify(); }))
                             }))
                             .when(shell_tight.is_some(), |d| d.child(div().flex_1()))
                             .child({ let (lbl, bg) = crate::screens::planmode::send_button(box_thread, crate::screens::voice::flashing(&self.screens.voice));
                                 crate::screens::bar::fit(with_rect(div().id("send"), || "send".to_string())).flex_shrink_0().when(shell, |d| theme::heads(d.rounded(theme::round(3.)).font_weight(FontWeight::BOLD))).px_4().py_1().bg(c(bg)).text_color(c("on-accent")).cursor_pointer().child(crate::i18n::trs(&lbl)).on_click(cx.listener(|this, _, window, cx| this.send(&Send, window, cx))) }))))
                     .when(has_swarm && shows_bot_overlay(has_home), |d| d.child(self.screens.parts.el(Backplane::swarm_part, StyleRefinement::default().absolute().inset_0(), cx)))
-                    .children(shows_bot_overlay(has_home).then(|| { let reg = self.screens.reg.clone(); crate::screens::bots::page(cx, light, &self.screens.fields, &self.data["bot"], self.screens.browser.as_ref().map(|(_, b)| b), &reg, &mut self.screens.parsed, &self.screens.images, &self.screens.attacher, &self.screens.delete_ask.clone()) }).flatten())
-                    .children(crate::screens::tools::questions(cx, light, &self.screens.fields, &self.data, side_shown))
+                    .children(shows_bot_overlay(has_home).then(|| { let reg = self.screens.reg.clone(); crate::screens::bots::page(cx, &mut self.screens.room_feed, &self.screens.room_list, light, &self.screens.fields, &self.data["bot"], self.screens.browser.as_ref().map(|(_, b)| b), &reg, &self.screens.images, &self.screens.attacher) }).flatten())
+                    .children(crate::screens::siderow::bar(cx, light, &self.screens.fields, &self.data, side_shown))
                     .children(crate::screens::projects::view(cx, light, &self.screens.projects, &self.data))
                     .children(crate::screens::bots::forms(cx, light, &self.screens.fields, &self.data))
                     .children(crate::screens::swarm::form(cx, light, &self.screens.fields, &self.data))
@@ -2407,17 +2463,15 @@ impl Render for Backplane {
             let bot = &self.data["bot"];
             if has_swarm {
                 let rows = self.active_rows();
-                self.screens.reg.borrow_mut().resolve_by(|id| rows.iter().position(|e| e["id"].as_str() == Some(id)));
+                self.screens.reg.borrow_mut().resolve_by(|id| crate::screens::timeline::row_at(rows, id));
             } else if matches!(bot["kind"].as_str(), Some("room" | "remote")) {
-                let posts = bot["posts"].as_array();
-                self.screens.reg.borrow_mut().resolve_by(|id| {
-                    posts.and_then(|ps| ps.iter().enumerate().position(|(i, _)| id == format!("talk-{i}")))
-                });
+                let rows = self.active_rows();
+                self.screens.reg.borrow_mut().resolve_by(|id| crate::screens::timeline::row_at(rows, id));
             } else if page_list {
                 self.screens.reg.borrow_mut().resolve_by(|id| id.strip_prefix("home-readme-").and_then(|s| s.parse::<usize>().ok()).map(|i| i + 1));
             } else {
                 let rows = &self.data["thread"]["entries"];
-                self.screens.reg.borrow_mut().resolve_by(|id| rows.as_array().and_then(|r| r.iter().position(|e| e["id"].as_str() == Some(id))));
+                self.screens.reg.borrow_mut().resolve_by(|id| crate::screens::timeline::row_at(rows.as_array().map_or(&[], Vec::as_slice), id));
             }
         }
         if crate::perf::hooked() { crate::perf::built(); }
@@ -2807,9 +2861,11 @@ impl Backplane {
 /// Must match `render()`'s `has_home` check: `data["projectHome"]` is the project home screen, whereas `data["home"]` is
 /// the hub's home-machine status object (which is always present on a running hub).
 pub(crate) fn thread_chrome_active_for(data: &Value, project_page: Option<&str>) -> bool {
-    let has_home = data["projectHome"].is_object()
-        || project_page.is_some_and(|p| crate::screens::projects::find(data, p).is_some());
-    thread_chrome_on(has_home, !string(&data["thread"], "id").is_empty())
+    thread_chrome_on(has_home(data, project_page), !string(&data["thread"], "id").is_empty())
+}
+/// Whether a project's page is drawn, over a thread, a room or a bot.
+pub(crate) fn has_home(data: &Value, project_page: Option<&str>) -> bool {
+    data["projectHome"].is_object() || project_page.is_some_and(|p| crate::screens::projects::find(data, p).is_some())
 }
 
 /// Whether the bot/swarm page and bar may cover the main column (suppressed while a project page is open).
@@ -3385,4 +3441,13 @@ mod text_bounds {
         } }
     }
 
+    #[test]
+    fn live_shell_activity_preview_and_cut_detection() {
+        assert_eq!(super::live_act_line("cargo test --offline"), "cargo test --offline");
+        assert_eq!(super::live_act_line("\n  kicad-cli sch erc ldo.kicad_sch\n  echo ok"), "kicad-cli sch erc ldo.kicad_sch …");
+        assert_eq!(super::live_act_line("   \n  "), "");
+        assert!(!super::act_cut("ls -la"));
+        assert!(super::act_cut("line1\nline2"));
+        assert!(super::act_cut(&"a".repeat(81)));
+    }
 }

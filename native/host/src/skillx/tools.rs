@@ -25,7 +25,7 @@ fn strs(v: &Value) -> Vec<String> {
 
 fn defs() -> Vec<Value> {
     let scope_props = |p: &mut serde_json::Map<String, Value>| {
-        p.insert("providers".into(), arr("providers that get it (claude, codex, antigravity, agy, grok, opencode, muse, pi, omp); empty or absent: all"));
+        p.insert("providers".into(), arr("providers that get it (claude, codex, antigravity, agy, grok, opencode, muse, pi, omp, deepseek); empty or absent: all"));
         p.insert("projects".into(), arr("project ids whose threads get it; empty: all"));
         p.insert("bots".into(), json!({"description": "bot ids that get it (human threads always get it); absent/null: every bot; []: no bots", "type": ["array", "null"], "items": {"type": "string"}}));
         p.insert("model_pattern".into(), st("optional model glob pattern (e.g. claude-*, gpt-*)"));
@@ -496,7 +496,7 @@ mod tests {
             crate::agents::proc::Cli::standin(&dir.join("bin")),
             crate::agents::host::HostInfo { home: hub_dir, ..Default::default() },
         ).await.unwrap();
-        let sx = Skillx::test_instance(&hub, &ag, dir.join("user"));
+        let sx = Skillx::new(&hub, &ag, dir.join("user"));
 
         let w_ev = vec![
             json!({"$": "ProjectCreated", "id": "p1", "title": "Board", "root": dir.join("proj"), "at": 1}),

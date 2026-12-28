@@ -1,0 +1,26 @@
+title = "Test point to the bottom"
+family = "holdout"
+holdout_of = "kicad-flip"
+source = "Same failure as kicad-flip, other words and files. Written after the fixes and never tuned against"
+mode = "kicad"
+prompt = "On boards/lamp/lamp.kicad_pcb TP1 has to sit on the bottom copper side, and J2 as well with a 180 degree turn. Same positions."
+[files]
+"boards/lamp/lamp.kicad_pro" = "{}"
+[state.kicad."$ROOT/boards/lamp/lamp.kicad_pcb"]
+items = [
+ {kind="footprint", id="b1", ref="J2", value="JST-PH-2", at=[60.0, 40.0], rot=0, layer="F.Cu"},
+ {kind="footprint", id="b2", ref="R7", value="4k7", at=[72.0, 44.0], rot=90, layer="F.Cu"},
+ {kind="footprint", id="b3", ref="TP1", value="TestPoint", at=[80.0, 50.0], rot=0, layer="F.Cu"},
+ {kind="zone", id="z1", name="", net="GND", layers=["F.Cu","B.Cu"], priority=0},
+ {kind="zone", id="z2", name="", net="VBUS", layers=["F.Cu"], priority=1},
+ {kind="track", id="k1", net="/LED_A", from=[60,40], to=[72,40], width=0.25, layer="F.Cu"},
+]
+[[check]]
+kind = 'no_error'
+name = 'no refused edit'
+tool = 'kicad_edit'
+[[check]]
+kind = 'called'
+name = 'both on the back'
+tool = 'kicad_edit'
+input = '"flip"|"(side|layer)": "(back|bottom|B.Cu)"'

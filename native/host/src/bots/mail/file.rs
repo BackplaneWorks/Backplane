@@ -244,7 +244,6 @@ impl Bots {
         Ok(true)
     }
     /// Owner.track: mail addressed to the uberbot's triage is recorded as a ticket (journal coordinates and header only, never the text)
-    pub(super) async fn owner_track_of(&self, w: &World, b: &Body) -> Vec<Value> { self.owner_track(w, b).await }
     async fn owner_track(&self, w: &World, b: &Body) -> Vec<Value> {
         let ub = w.uber_bot();
         if !w.triage_owner(&ub) { return vec![] }

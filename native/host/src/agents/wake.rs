@@ -1,9 +1,9 @@
 //! wake_on / wake_list / wake_cancel.
 //! A subscription is the log's `WakeSet`/`WakeDropped` (the state stream folds them as `wake.<id>`); what a firing has already
 //! told is `wake.seen.<id>.<event>`. This module keeps its own fold of those three, tails the log, and on a thread's turn end or
-//! opened ask tells the subscriber through `Agents::deliver_as`, like a launcher's report. Kinds served: `thread`. `work`, `pr` and `file`
-//! are refused by name until their pollers exist (work waits for work.rs's rows to settle; PARITY lists the rest).
-use super::{lines::hub_id, now_s, Agents};
+//! opened ask tells the subscriber through `Agents::deliver_as`, like a launcher's report. Kinds served: `thread`, the only one
+//! `wake_on` offers. `work`, `pr` and `file` are refused with the tool that does it (work_watch, work_run) until their pollers exist.
+use super::{lines::hub_id, mcp::fail, now_s, Agents};
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::{Arc, Mutex}};
 
@@ -11,6 +11,8 @@ use std::{collections::HashMap, sync::{Arc, Mutex}};
 pub const COPY_LINE: &str = "wake subscriptions are off on a copy of a log (BACKPLANE_COPY=1): nothing is subscribed, cancelled or woken here";
 const KINDS: [&str; 4] = ["thread", "work", "pr", "file"];
 const SERVED: [&str; 1] = ["thread"];
+/// Said to an agent that asks for another kind: what does the job instead.
+pub const UNSERVED: &str = "wake_on watches threads only (kind: thread). For a file or a process use work_watch, for a command that waits use work_run";
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Wake { pub id: String, pub by: String, pub kind: String, pub target: String, pub events: Vec<String>, pub once: bool, pub note: String, pub created: u64 }
@@ -25,7 +27,7 @@ pub fn allowed(kind: &str) -> &'static [&'static str] { match kind { "thread" =>
 
 /// Wake.error; "" when the request is fine.
 pub fn error(by: &str, kind: &str, target: &str, events: &[String]) -> String {
-    if !KINDS.contains(&kind) { return "kind must be thread, work, pr or file".into() }
+    if !KINDS.contains(&kind) { return UNSERVED.into() }
     if target.is_empty() || events.is_empty() || !events.iter().all(|e| allowed(kind).contains(&e.as_str())) { return "target and valid nonempty events are required".into() }
     if kind == "thread" && target.contains('~') { return "wake on a thread elsewhere is not supported yet".into() }
     if kind == "thread" && target == by { return "a subscriber cannot wake itself".into() }
@@ -60,24 +62,33 @@ pub fn signals(end: u8, at: u64, thread: &str, ask: Option<(&str, u64)>, idle: b
     v
 }
 
-#[derive(Default, serde::Serialize, serde::Deserialize)]
-pub struct Book { wakes: HashMap<String, Wake>, seen: HashMap<String, String>, at: usize }
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct Book { wakes: HashMap<String, Wake>, seen: HashMap<String, String>, at: usize,
+    /// wake id: the end (1|2|3) and its time of the target's newest turn, while no `wake.seen` answers it. The next start tells it (`Wakes::owed`)
+    #[serde(default)] owed: HashMap<String, (u8, u64)> }
+/// 1 completed, 2 failed, 3 interrupted, 0 none.
+fn end_of(state: &str) -> u8 { match state { "completed" => 1, "failed" => 2, "interrupted" => 3, _ => 0 } }
 impl Book {
     fn path(store: &crate::store::Store) -> std::path::PathBuf { crate::ckpt::dir(store.path()).join("wakes.json") }
     fn load(store: &crate::store::Store) -> Option<Book> { let b = crate::ckpt::load_json(&Self::path(store), store, crate::ckpt::stamps::WAKES, |b: &Book| b.at); if let Some(b) = &b { crate::ckpt::saved("wakes", b.at);
         if crate::ckpt::check_on() { let (s, n, a) = (store.clone(), b.at, serde_json::to_value(b).unwrap_or_default()); std::thread::spawn(move || { let mut f = Book::default(); while f.at < n { let e = (f.at + 4096).min(n); if let Ok(ls) = s.range(f.at, e) { for l in ls { f.apply(&l) } } f.at = e; } crate::ckpt::check("wakes book", a, serde_json::to_value(&f).unwrap_or_default()) }); } } b }
     fn save(&self, store: &crate::store::Store) { if crate::ckpt::due("wakes", self.at) { crate::ckpt::save_json(&Self::path(store), store, self.at, crate::ckpt::stamps::WAKES, self); crate::ckpt::saved("wakes", self.at) } }
-    fn apply(&mut self, line: &str) {
+    pub(crate) fn apply(&mut self, line: &str) {
         let Some(t) = crate::session::event_type(line) else { return };
-        if !matches!(t, "WakeSet" | "WakeDropped" | "SettingSet") { return }
+        if !matches!(t, "WakeSet" | "WakeDropped" | "SettingSet" | "TurnChanged") { return }
+        if t == "TurnChanged" && !self.wakes.values().any(|w| line.contains(&w.target)) { return }
         if t == "SettingSet" && !line.contains("wake.seen.") { return }
         let Ok(v) = serde_json::from_str::<Value>(line) else { return };
         let g = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
         match t {
-            "WakeSet" => { let events = v.get("events").and_then(Value::as_array).map(|a| a.iter().map(|x| x.as_str().unwrap_or("").to_string()).collect()).unwrap_or_default();
+            "TurnChanged" => { let (th, end, at) = (g("thread"), end_of(&g("state")), v.get("at").and_then(Value::as_u64).unwrap_or(0));
+                for w in self.wakes.values().filter(|w| w.kind == "thread" && w.target == th) { if end > 0 { self.owed.insert(w.id.clone(), (end, at)); } else { self.owed.remove(&w.id); } } }
+            "WakeSet" => { self.owed.remove(&g("id")); let events = v.get("events").and_then(Value::as_array).map(|a| a.iter().map(|x| x.as_str().unwrap_or("").to_string()).collect()).unwrap_or_default();
                 self.wakes.insert(g("id"), Wake { id: g("id"), by: g("by"), kind: g("kind"), target: g("target"), events, once: v.get("once").and_then(Value::as_bool).unwrap_or(true), note: g("note"), created: v.get("at").and_then(Value::as_u64).unwrap_or(0) }); }
-            "WakeDropped" => { self.wakes.remove(&g("id")); }
-            "SettingSet" => { let k = g("key"); if k.starts_with("wake.seen.") { self.seen.insert(k, g("value")); } }
+            "WakeDropped" => { self.wakes.remove(&g("id")); self.owed.remove(&g("id")); }
+            "SettingSet" => { let (k, told) = (g("key"), g("value")); let Some((id, _)) = k.strip_prefix("wake.seen.").and_then(|x| x.rsplit_once('.')) else { return };
+                if let (Some(w), Some((end, at))) = (self.wakes.get(id), self.owed.get(id)) { if told == format!("{}:{at}:{end}", w.target) { self.owed.remove(id); } } // of that end, not of one before it
+                self.seen.insert(k, told); }
             _ => {}
         }
     }
@@ -93,18 +104,45 @@ pub fn defs(names: &[&str]) -> Vec<Value> {
 }
 
 impl Wakes {
-    /// Catch up with the log (no firing for what is already in it), register the tools and follow the log.
+    /// Catch up with the log, register the tools, follow the log, and tell what the last run of the hub did not get to.
     pub async fn start(ag: Arc<Agents>) -> Arc<Wakes> {
         let w = Arc::new(Wakes { ag: ag.clone(), book: Mutex::new(Book::load(&ag.hub.store).unwrap_or_default()), tailing: tokio::sync::Mutex::new(()) });
         w.catch_up();
-        { let me = w.clone(); crate::ckpt::register(move |store| me.book.lock().unwrap_or_else(|e| e.into_inner()).save(store)); }
+        {
+            let me = w.clone();
+            crate::ckpt::register(move |store| {
+                let snap = {
+                    let b = me.book.lock().unwrap_or_else(|e| e.into_inner());
+                    if crate::ckpt::due("wakes", b.at) { Some(b.clone()) } else { None }
+                };
+                if let Some(b) = snap { b.save(store); }
+            });
+        }
         ag.add_tools(Arc::new(WakeTools(w.clone())));
         if crate::copy::on() { return w } // the book is read for wake_list; nothing follows the log, nothing fires
         let me = w.clone(); let mut rx = ag.hub.subscribe();
         tokio::spawn(async move { loop {
             match rx.recv().await { Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => me.tail().await, Err(_) => return }
         } });
+        let me = w.clone();
+        tokio::spawn(async move { tokio::time::sleep(std::time::Duration::from_secs(crate::guard::carry_wait())).await; me.owed(None).await });
         w
+    }
+    /// Tells the ends that are in the log and were told to nobody: `recover` cuts a turn before anything here follows the log, and a hub can die between an end and its
+    /// wake. Not of a thread that runs or is in line to carry on: its real end comes. `only`: of this thread.
+    async fn owed(&self, only: Option<&str>) {
+        if crate::guard::safe() || crate::copy::on() { return }
+        let _one = self.tailing.lock().await; self.owed_now(only).await
+    }
+    /// `owed`, with `tailing` held.
+    async fn owed_now(&self, only: Option<&str>) {
+        let mut due: Vec<(u64, String, String, u8)> = { let b = self.book.lock().unwrap_or_else(|e| e.into_inner()); b.owed.iter().filter_map(|(id, (end, at))| b.wakes.get(id).map(|w| (*at, id.clone(), w.target.clone(), *end))).collect() };
+        due.sort();
+        for (at, id, th, end) in due {
+            if only.is_some_and(|o| o != th) { continue }
+            { let w = self.ag.world().await; if w.running(&th) || w.setting(&super::wait_key(&th)) == "1" { continue } }
+            self.fire(&th, end, at, None, Some(&id)).await
+        }
     }
     fn catch_up(&self) {
         let store = &self.ag.hub.store; let total = store.len(); let mut b = self.book.lock().unwrap_or_else(|e| e.into_inner());
@@ -117,18 +155,19 @@ impl Wakes {
         let store = &self.ag.hub.store; let total = store.len();
         let from = self.book.lock().unwrap_or_else(|e| e.into_inner()).at; if from >= total { return }
         let lines = match store.range(from, total) { Ok(l) => l, Err(_) => return };
-        let mut ends: Vec<(String, u8, u64, Option<(String, u64)>)> = vec![]; let mut gone: Vec<String> = vec![];
+        let mut ends: Vec<(String, u8, u64, Option<(String, u64)>)> = vec![]; let mut gone: Vec<String> = vec![]; let mut left: Vec<String> = vec![];
         {
             let mut b = self.book.lock().unwrap_or_else(|e| e.into_inner());
             for (i, l) in lines.iter().enumerate() {
                 store.fold(from + i, l, |l| b.apply(l)); // as catch_up: a line that breaks the fold is quarantined, the tail goes on
                 let Some(t) = crate::session::event_type(l) else { continue };
-                if !matches!(t, "TurnChanged" | "AskOpened" | "ThreadDeleted") { continue }
+                if !matches!(t, "TurnChanged" | "AskOpened" | "ThreadDeleted") && !(t == "SettingSet" && l.contains("carry.wait.")) { continue }
                 let Ok(v) = serde_json::from_str::<Value>(l) else { continue };
                 let g = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string(); let at = v.get("at").and_then(Value::as_u64).unwrap_or(0);
                 match t {
-                    "TurnChanged" => { let e = match g("state").as_str() { "completed" => 1, "failed" => 2, "interrupted" => 3, _ => 0 }; if e > 0 { ends.push((g("thread"), e, at, None)) } }
+                    "TurnChanged" => { let e = end_of(&g("state")); if e > 0 { ends.push((g("thread"), e, at, None)) } }
                     "AskOpened" => ends.push((g("thread"), 0, at, Some((g("id"), at)))),
+                    "SettingSet" => if let (Some(th), "") = (g("key").strip_prefix("carry.wait."), g("value").as_str()) { left.push(th.to_string()) }, // out of the line: with a turn, or it does not go on
                     _ => gone.push(g("id")),
                 }
             }
@@ -136,12 +175,14 @@ impl Wakes {
         }
         for th in gone { let ids: Vec<String> = self.book.lock().unwrap_or_else(|e| e.into_inner()).by(&th).iter().map(|w| w.id.clone()).collect(); if !ids.is_empty() { let at = now_s(); self.ag.commit_events(ids.into_iter().map(|id| json!({"$":"WakeDropped","id":id,"at":at})).collect()).await } }
         for (th, end, _, _) in &ends { if *end > 0 { plan_once_end(&self.ag, th).await } }
-        for (th, end, at, ask) in ends { self.fire(&th, end, at, ask).await }
+        for (th, end, at, ask) in ends { self.fire(&th, end, at, ask, None).await }
+        for th in left { self.owed_now(Some(&th)).await }
     }
-    async fn fire(&self, th: &str, end: u8, at: u64, ask: Option<(String, u64)>) {
+    /// `only`: this subscription, not every one on the thread.
+    async fn fire(&self, th: &str, end: u8, at: u64, ask: Option<(String, u64)>, only: Option<&str>) {
         if crate::guard::safe() { return } // the wake stays in the book for the normal start that follows
         if crate::copy::on() { return }
-        let subs: Vec<Wake> = self.book.lock().unwrap_or_else(|e| e.into_inner()).on("thread", th).into_iter().cloned().collect(); if subs.is_empty() { return }
+        let subs: Vec<Wake> = self.book.lock().unwrap_or_else(|e| e.into_inner()).on("thread", th).into_iter().filter(|w| only.is_none_or(|o| o == w.id)).cloned().collect(); if subs.is_empty() { return }
         let (title, reply, idle, live, asked) = { let w = self.ag.world().await;
             let t = w.threads.get(th); let idle = end > 0 && w.ready(th) && !w.running(th);
             let asked = ask.as_ref().map(|(id, _)| w.asks.get(id).map(|a| { let d: String = a.detail.chars().take(600).collect(); let h = if a.tool.is_empty() { a.kind.clone() } else { format!("{} ({})", a.kind, a.tool) }; if d.is_empty() { h } else { format!("{h}: {d}") } }).unwrap_or_default());
@@ -157,17 +198,20 @@ impl Wakes {
             if s.once { before.push(json!({"$":"WakeDropped","id":s.id,"at":now})) }
             let room = self.ag.mailroom(); let to_uber = match &room { Some(m) => m.chat_is(&s.by).await, None => false };
             // Wake.thread.fire.covered: the uberbot already hears of a thread it launched through the report; the wake is only marked
-            if to_uber && self.ag.world().await.launched.get(th).map_or(false, |(by, on)| *on && *by == s.by) { self.ag.commit_events(before).await; continue }
+            if to_uber && self.ag.world().await.launched.get(th).map_or(false, |(by, on)| *on && *by == s.by) { let told = before.clone(); self.ag.commit_events(before).await; self.told(&told); continue }
             let key = matches.iter().map(|(_, k)| k.as_str()).collect::<Vec<_>>().join("|");
             let msg = format!("t:{th}:lr-{}", hub_id("w", now, self.ag.seq_n()));
-            let _ = self.ag.inbound_ref("user", &s.by, &msg, &note(&s, &text, &evs), (th.to_string(), "wake".into(), s.id.clone()), &format!("thread:{th}:{key}"), before).await;
+            let told = before.clone();
+            let sent = self.ag.inbound_ref("user", &s.by, &msg, &note(&s, &text, &evs), (th.to_string(), "wake".into(), s.id.clone()), &format!("thread:{th}:{key}"), before).await;
+            if sent.is_ok() { self.told(&told) }
         }
     }
+    /// What a firing wrote, in the book at once: the tail folds those lines only on its next round, and the same end must not be told again until then.
+    fn told(&self, ev: &[Value]) { let mut b = self.book.lock().unwrap_or_else(|e| e.into_inner()); for e in ev { b.apply(&e.to_string()) } }
 }
 
 pub struct WakeTools(Arc<Wakes>);
 pub(super) const NAMES: [&str; 3] = ["wake_on", "wake_list", "wake_cancel"];
-fn fail(m: &str) -> (bool, Value) { (false, json!({"error":m})) }
 
 impl super::mcp::ToolSet for WakeTools {
     fn list(&self, _thread: &str) -> Vec<Value> { defs(&NAMES) }
@@ -196,7 +240,7 @@ impl Wakes {
         let (kind, target) = (a.get("kind").and_then(Value::as_str).unwrap_or(""), a.get("target").and_then(Value::as_str).unwrap_or(""));
         let events: Vec<String> = match a.get("events").and_then(Value::as_array) { Some(x) => x.iter().map(|e| e.as_str().unwrap_or("").to_string()).collect(), None => defaults(kind) };
         let e = error(by, kind, target, &events); if !e.is_empty() { return fail(&e) }
-        if !SERVED.contains(&kind) { return fail(&format!("wake on a {kind} is not served by the Rust hub yet")) }
+        if !SERVED.contains(&kind) { return fail(UNSERVED) }
         { let w = self.ag.world().await; if kind == "thread" && !w.threads.get(target).map_or(false, |t| !t.deleted) { return fail("no such local target thread") }
           if kind == "thread" && w.launched.get(target).map_or(false, |(l, on)| *on && l == by) { return (true, json!({"id":format!("launch:{target}"),"existing":true,"delivery":"existing launched-thread report pipeline; no extra subscription"})) } }
         if let Some(w) = self.book.lock().unwrap_or_else(|e| e.into_inner()).on(kind, target).into_iter().find(|w| w.by == by && w.events.join(",") == events.join(",")) { return (true, json!({"id":w.id,"existing":true})) }

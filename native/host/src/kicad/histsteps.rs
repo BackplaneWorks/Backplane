@@ -789,8 +789,11 @@ pub async fn steps(hub: &Arc<Hub>, thread: &str, kind: &str, file: &str) -> Valu
 async fn steps_now(hub: &Arc<Hub>, thread: &str, kind: &str, file: &str, until: Instant) -> Value {
     let Some(cwd) = crate::files::root_of(hub, thread).await else { return json!({"thread": thread, "steps": [], "live": "Live", "note": ""}) };
     // Worktree threads keep design files in the main checkout (canonical::design_root); read repo dirs and project board/sch there.
-    let cwd = super::canonical::design_root(&cwd.to_string_lossy());
-    let out = tokio::time::timeout(GIT_LIMIT, fgit::repo_dirs(&cwd)).await.unwrap_or_default(); let mut ls = out.split('\n');
+    use crate::files::reach;
+    // a folder that does not answer has no steps to show, and the bar says why
+    let silent = |s: reach::Silent| json!({"thread": thread, "steps": [], "live": "Live", "note": s.to_string(), "code": reach::CODE});
+    let cwd = match reach::design_root(&cwd.to_string_lossy()).await { Ok(c) => c, Err(s) => return silent(s) };
+    let out = match tokio::time::timeout(GIT_LIMIT, fgit::repo_dirs(&cwd)).await { Ok(Err(s)) => return silent(s), Ok(Ok(o)) => o, Err(_) => String::new() }; let mut ls = out.split('\n');
     let (gd, top) = (norm_win_sep(cfg!(windows), ls.next().unwrap_or("").trim()), norm_win_sep(cfg!(windows), ls.next().unwrap_or("").trim()));
     let k = kind_no(kind);
     let snap = { hub.model().await.own_ents_snap(thread) };

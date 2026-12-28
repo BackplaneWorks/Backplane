@@ -72,6 +72,24 @@ fn btn(cx: &mut Context<Backplane>, light: bool, id: String, label: &str, on: im
         .bg(c("raise")).hover(|s| s.bg(c("line"))).child(trs(label)).on_click(cx.listener(move |this, _, _, cx| { on(this, cx); cx.notify(); })).into_any_element()
 }
 
+/// The hub's line about parts it could not check (host review/mod.rs `parts_line`), whole however narrow the panel; None when it has none.
+pub fn parts_row(line: &str, light: bool, rect: &'static str) -> Option<gpui::Stateful<Div>> {
+    let c = |n: &str| theme::color(light, n);
+    (!line.is_empty()).then(|| crate::ui::with_rect(div().id(rect), move || rect.into()).flex_shrink_0().px_2().py_1().border_b_1().border_color(c("line")).text_size(crate::scale::tpx(12.)).text_color(c("text")).child(trs(line)))
+}
+
+/// The DRC rules' line: its words in a block of their own that wraps, the button in a row under them. Both are rows of the list itself: beside
+/// a button the words were painted on one line and behind it, and a row inside the words' block had its button at the left.
+fn drc_rows(words: &str, button: Option<AnyElement>, light: bool) -> Vec<Div> {
+    let c = |n: &str| theme::color(light, n);
+    let last = |d: Div| d.pb_1().border_b_1().border_color(c("line"));
+    let words = div().flex_shrink_0().px_2().pt_1().text_color(c(if button.is_some() { "warn" } else { "dim" })).child(words.to_string());
+    match button {
+        Some(b) => vec![words, last(div().flex_shrink_0().flex().items_center().px_2().pt_1().child(div().flex_1().min_w_0()).child(b))],
+        None => vec![last(words)],
+    }
+}
+
 pub fn body(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backplane>) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     if d.is_null() { return div().p_3().text_size(crate::scale::tpx(12.)).text_color(c("faint")).child(trs("Reading the fab's profile…")).into_any_element() }
@@ -97,12 +115,12 @@ pub fn body(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
     if !running { row = row.child(btn(cx, light, "mgmt:fab:review".into(), "Review", |a, cx| press(a, "review", "", cx))) } // i18n-ok: English the draw passes through trs
     if !s(rv, "judge").is_empty() { row = row.child(btn(cx, light, "mgmt:fab:judge".into(), "Datasheets", |a, cx| judge(a, cx))) } // i18n-ok: English the draw passes through trs
     list = list.child(row);
+    // the BOM lines the parts service left open: under the verdict and never cut short, and no colour of a fault
+    if !running { list = list.children(parts_row(s(rv, "parts_line"), light, "mgmt:fab:parts")) }
     // the DRC rules
     let (words, button) = drc_words(s(&d["drc"], "state"));
-    let mut drc = div().flex_shrink_0().flex().items_center().gap_2().px_2().h(crate::scale::tpx(28.)).border_b_1().border_color(c("line"))
-        .child(div().flex_1().min_w_0().text_color(c(if button.is_some() { "warn" } else { "dim" })).child(trs(words)));
-    if let Some(b) = button { drc = drc.child(btn(cx, light, "mgmt:fab:drc".into(), b, |a, cx| press(a, "drc", "", cx))) }
-    list = list.child(drc);
+    let button = button.map(|b| btn(cx, light, "mgmt:fab:drc".into(), b, |a, cx| press(a, "drc", "", cx)));
+    list = list.children(drc_rows(&trs(words), button, light));
     // what needs the person: conflicts, board setup suggestions, changes
     for x in d["conflicts"].as_array().into_iter().flatten() { list = list.child(div().flex_shrink_0().px_2().py_1().border_b_1().border_color(c("line")).text_color(c("bad")).child(x.as_str().unwrap_or("").to_string())) }
     for x in d["suggestions"].as_array().cloned().unwrap_or_default() {
@@ -148,3 +166,62 @@ pub fn body(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
     div().size_full().flex().flex_col().child(top).child(list).into_any_element()
 }
 
+#[cfg(test)]
+mod tests {
+    #[cfg(target_os = "linux")]
+    use super::*;
+    #[cfg(target_os = "linux")]
+    use core::prelude::v1::test;
+    #[cfg(target_os = "linux")]
+    #[test] fn the_drc_lines_words_wrap_above_the_button() {
+        let o = crate::screens::size_matrix::child("screens::mgmt_fab::tests::the_drc_line_in_a_window", &crate::tmp::dir("fab-drc-line")).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    #[cfg(target_os = "linux")]
+    #[test] #[ignore = "opens a window: the_drc_lines_words_wrap_above_the_button runs it in a home of its own"]
+    fn the_drc_line_in_a_window() {
+        type Rows = fn(&str, AnyElement) -> Vec<Div>;
+        /// The panel and its list as `body` nests them.
+        struct Panel(&'static str, f32, Rows);
+        impl Render for Panel {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let button = div().flex_shrink_0().h(crate::scale::tpx(22.)).px_2().flex().items_center().child("Write").into_any_element();
+                let list = div().id("fab-rows").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().text_size(crate::scale::tpx(12.)).children((self.2)(self.0, button));
+                div().w(px(self.1)).h(px(500.)).font_family(crate::art::MONO).child(div().size_full().flex().flex_col().child(list))
+            }
+        }
+        fn rows(words: &str, button: AnyElement) -> Vec<Div> { drc_rows(words, Some(button), false) }
+        /// The words beside the button, as they were drawn on one line and behind it: the check below must see that.
+        fn beside(words: &str, button: AnyElement) -> Vec<Div> {
+            vec![div().flex_shrink_0().flex().items_center().gap_2().px_2().py_0p5().min_h(crate::scale::tpx(28.)).border_b_1().child(div().flex_1().min_w_0().child(words.to_string())).child(button)]
+        }
+        gpui::enable_headless_windows();
+        Application::headless().run(|cx| {
+            crate::art::load_fonts(cx); gpui::audit::enable();
+            // where the words and the button's label are painted: [x, y, w, h]
+            let mut painted = |words: &'static str, width: f32, rows: Rows| {
+                let w: AnyWindowHandle = cx.open_window(Default::default(), |_, cx| cx.new(|_| Panel(words, width, rows))).unwrap().into();
+                w.update(cx, |_, w, cx| w.draw(cx).clear()).unwrap();
+                let frame: Value = serde_json::from_str(&gpui::audit::take()).unwrap();
+                w.update(cx, |_, w, _| w.remove_window()).unwrap();
+                let of = |button: bool| -> [f64; 4] { serde_json::from_value(frame["recs"].as_array().unwrap().iter().find(|r| r["k"] == "t" && (r["s"] == "Write") == button).expect("painted")["b"].clone()).unwrap() };
+                (of(false), of(true))
+            };
+            // a sentence, and one long word without a space
+            for words in ["Los límites del fabricante no están en las reglas DRC", "Leiterplattenherstellergrenzwertübernahmebestätigungsschaltfläche"] {
+                let line = painted(words, 1000., rows).0[3];
+                for width in [160., 344.] {
+                    let mut wrong = |rows: Rows| {
+                        let (text, button) = painted(words, width as f32, rows);
+                        let right = button[0] + button[2];
+                        [(text[3] < line * 1.5, "one line"), (text[0] + text[2] > width, "past the row"), (button[1] < text[1] + text[3], "the button over the words"), (right > width || right < width - 20., "the button not at the right")]
+                            .iter().filter(|x| x.0).map(|x| format!("{words} at {width}: {}, words {text:?}, button {button:?}, a line is {line}", x.1)).collect::<Vec<_>>()
+                    };
+                    let found = wrong(rows); assert!(found.is_empty(), "{found:#?}");
+                    assert!(!wrong(beside).is_empty(), "the check does not see the words beside the button at {width}");
+                }
+            }
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
+}

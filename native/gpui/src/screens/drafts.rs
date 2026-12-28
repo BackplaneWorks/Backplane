@@ -1,5 +1,5 @@
 //! Drafts per thread survive a restart: one small JSON file (0600; drafts can hold pasted secrets) beside the
-//! token. Pure load/save plus one background writer that debounces keystrokes and flushes on request.
+//! token, and a second one for the long texts that go over its limits. Pure load/save plus one background writer that debounces keystrokes and flushes on request.
 use super::attach::raw_id;
 use std::{collections::HashMap, path::{Path, PathBuf}, sync::mpsc, time::Duration};
 
@@ -7,13 +7,34 @@ pub const MAX_BYTES: usize = 256 * 1024;
 const MAX_ONE: usize = 64 * 1024;
 const MAX_FILE: u64 = 2 * MAX_BYTES as u64;
 const DEBOUNCE: Duration = Duration::from_millis(400);
-
-/// Bounded: a file over the limit, or a draft over one limit, is ignored rather than loaded.
-pub fn load(path: &Path) -> HashMap<String, String> {
-    if std::fs::metadata(path).map_or(true, |m| m.len() > MAX_FILE) { return HashMap::new(); }
-    let m: HashMap<String, String> = std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    normalize(m.into_iter().filter(|(k, v)| !k.is_empty() && v.len() <= MAX_ONE).collect())
+/// The long texts (over MAX_ONE, or past MAX_BYTES) have a file of their own: an older window throws a drafts file over MAX_FILE away whole, and
+/// it knows nothing of this one. They were kept nowhere, and a restart lost them.
+const MAX_LONG: usize = 16 << 20;
+fn long_path(path: &Path) -> PathBuf { path.with_extension("long.json") }
+type Drafts = HashMap<String, String>;
+fn read(path: &Path, max: usize) -> Drafts {
+    if std::fs::metadata(path).map_or(true, |m| m.len() > max as u64) { return HashMap::new(); }
+    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
+
+/// Written into the short file at each save under the empty name, which every older window drops: a short file without it was last written by one.
+const MARK: &str = "1";
+/// The short texts, the long ones, and whether the files need putting in order before a save. Bounded: a file over the limit, or a draft over one
+/// limit, is ignored rather than loaded. A thread in both: an older window, which cannot see the long text, had a new one typed there, and both
+/// are the person's: the short one, an empty line, the long one. With the mark a crash between our own writes left it, and the short one counts.
+fn files(path: &Path) -> (Drafts, Drafts, bool) {
+    let mut short = read(path, MAX_FILE as usize); let older = !short.is_empty() && short.remove("").is_none();
+    short.retain(|k, v| !k.is_empty() && v.len() <= MAX_ONE); let mut short = normalize(short);
+    let mut long = read(&long_path(path), 2 * MAX_LONG); long.retain(|k, _| !k.is_empty());
+    if older { for (k, t) in long.iter_mut() { if let Some(v) = short.remove(k) {
+        // (joined already, by a save that did not get to the short file)
+        if *t != v && !t.strip_prefix(v.as_str()).is_some_and(|r| r.starts_with("\n\n")) { *t = format!("{v}\n\n{t}"); }
+    } } }
+    let n = long.len(); long.retain(|k, _| !short.contains_key(k));
+    let untidy = older || long.len() != n;
+    (short, long, untidy)
+}
+pub fn load(path: &Path) -> HashMap<String, String> { let (short, mut m, _) = files(path); m.extend(short); normalize(m) }
 
 /// Drafts saved before the client always used the thread's own id carry `<hub>|<id>` keys as well: strip them. When both forms hold a draft the
 /// longer is kept (a draft being typed grows; the file has no times to say which was last), ties go to the plain key.
@@ -40,6 +61,32 @@ pub fn switch(map: &mut HashMap<String, String>, old: &str, new: &str, current: 
     map.get(raw_id(new)).cloned().unwrap_or_default()
 }
 
+/// The list's own words, typed with no thread open: kept under this name over a change of hub. No thread's id has a colon (a room's words are under
+/// `room:<id>`), and a window that does not know it keeps the text as it keeps any thread's.
+pub const LIST: &str = "list:";
+/// More words for the list: before the ones it has already, an empty line between (as `files` joins two texts). What to write under `LIST`, None for blank ones.
+pub fn list_words(map: &HashMap<String, String>, words: &str) -> Option<String> {
+    if words.trim().is_empty() { return None }
+    Some(match map.get(LIST).filter(|had| !had.trim().is_empty()) { Some(had) => format!("{words}\n\n{had}"), None => words.to_string() })
+}
+
+/// The list after a refused thread: whose words the box still holds, and how they were left there (without the marks of the thread's pictures).
+pub struct RefusedList { pub thread: String, left: String, /** the thread's saved draft from before an edit on the list took its place */ original: Option<String> }
+impl RefusedList {
+    pub fn new(thread: &str, left: &str) -> Self { Self { thread: raw_id(thread).to_string(), left: left.to_string(), original: None } }
+    /// An emptied box is no edit: Send empties it too.
+    pub fn edited(&self, text: &str) -> bool { !text.trim().is_empty() && text != self.left }
+    /// Puts the edited text in `map` as the thread's draft, or its original back once the box holds no edit. The draft to write, None when nothing changed.
+    pub fn keep(&mut self, map: &mut HashMap<String, String>, text: &str) -> Option<String> {
+        let now = map.get(&self.thread).cloned().unwrap_or_default();
+        let next = if self.edited(text) { text.to_string() } else { self.original.take()? };
+        if self.edited(text) && self.original.is_none() { self.original = Some(now.clone()); }
+        if next == now { return None }
+        if next.is_empty() { map.remove(&self.thread); } else { map.insert(self.thread.clone(), next.clone()); }
+        Some(next)
+    }
+}
+
 /// A hub picture named `selected` as the active thread (startup, or a hub-driven switch such as opening a bot):
 /// returns `Some(next_box_text)` when the composer box must be updated, or `None` when it stays as is.
 pub fn on_picture(map: &mut HashMap<String, String>, prev: &str, selected: &str, box_now: &str, page_open: bool) -> Option<String> {
@@ -62,24 +109,48 @@ pub fn kept(drafts: &HashMap<String, String>) -> Vec<(&String, &String)> {
     all.into_iter().filter(|(_, v)| if total + v.len() <= MAX_BYTES { total += v.len(); true } else { false }).collect()
 }
 
-/// Write through a temp file (mode 0600) so a crash never leaves half a file.
+/// The texts `kept` leaves out, in key order while their total stays within MAX_LONG.
+fn long(drafts: &Drafts) -> Vec<(&String, &String)> {
+    let short: std::collections::HashSet<&String> = kept(drafts).into_iter().map(|(k, _)| k).collect();
+    let mut all: Vec<_> = drafts.iter().filter(|(k, v)| !k.is_empty() && !v.trim().is_empty() && !short.contains(k)).collect();
+    all.sort();
+    let mut total = 0usize;
+    all.into_iter().filter(|(_, v)| if total + v.len() <= MAX_LONG { total += v.len(); true } else { false }).collect()
+}
+
+/// Both files, so that a crash after any of the writes leaves every thread its text from before or the new one, whole: first the long file with
+/// its old texts still in it, then the short one, then the long one without what is no longer long. A write that fails ends it there.
 pub fn save(path: &Path, drafts: &HashMap<String, String>) {
-    let map: HashMap<_, _> = kept(drafts).into_iter().collect();
-    let Ok(text) = serde_json::to_string(&map) else { return };
+    let (kept, long, lp) = (kept(drafts), long(drafts), long_path(path));
+    let mark = (String::new(), MARK.to_string()); let marked = [(&mark.0, &mark.1)];
+    let (short, mut now, untidy) = files(path);
+    if untidy && !(write(&lp, &now) && write(path, short.iter().chain(marked))) { return; }
+    if long.iter().any(|(k, v)| now.get(*k) != Some(*v)) {
+        for (k, v) in &long { now.insert((*k).clone(), (*v).clone()); }
+        if !write(&lp, &now) { return; }
+    }
+    if !write(path, kept.into_iter().chain(marked)) { return; }
+    if long.is_empty() { let _ = std::fs::remove_file(&lp); } else if long.len() != now.len() { write(&lp, long); }
+}
+
+/// Write through a temp file (mode 0600) so a crash never leaves half a file.
+fn write<'a>(path: &Path, drafts: impl IntoIterator<Item = (&'a String, &'a String)>) -> bool {
+    let map: HashMap<_, _> = drafts.into_iter().collect();
+    let Ok(text) = serde_json::to_string(&map) else { return false };
     let tmp = path.with_extension("tmp");
     let ok = {
         use std::io::Write;
         let mut o = std::fs::OpenOptions::new(); o.write(true).create(true).truncate(true);
         #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; o.mode(0o600); }
-        o.open(&tmp).and_then(|mut f| f.write_all(text.as_bytes())).is_ok() && crate::plat::make_private(&tmp).is_ok()
+        o.open(&tmp).and_then(|mut f| { f.write_all(text.as_bytes())?; f.sync_all() }).is_ok() && crate::plat::make_private(&tmp).is_ok()
     };
-    if ok { let _ = std::fs::rename(tmp, path); }
+    ok && std::fs::rename(tmp, path).is_ok()
 }
 
 enum Msg { Set(String, String), Flush(mpsc::Sender<()>), Retarget(PathBuf, HashMap<String, String>, mpsc::Sender<()>) }
 
 /// One background writer: `set` is cheap, the file is written after DEBOUNCE of quiet, `flush` writes now.
-pub struct Writer { tx: mpsc::Sender<Msg> }
+pub struct Writer { tx: mpsc::Sender<Msg>, /** the room whose words the post box holds now (shown.rs): what they are kept under */ pub post_of: String }
 impl Writer {
     pub fn start(mut path: PathBuf, initial: HashMap<String, String>) -> Self {
         let (tx, rx) = mpsc::channel::<Msg>();
@@ -99,7 +170,7 @@ impl Writer {
                 }
             }
         });
-        Self { tx }
+        Self { tx, post_of: String::new() }
     }
     pub fn set(&self, thread: &str, text: &str) { let _ = self.tx.send(Msg::Set(thread.to_string(), text.to_string())); }
     /// Write what is pending now, without waiting.
@@ -125,6 +196,210 @@ mod tests {
     }
     use super::*;
     fn dir(n: &str) -> crate::tmp::TempDir { crate::tmp::dir(&format!("gpui-drafts-{n}")) }
+    #[cfg(target_os = "linux")]
+    #[test] fn on_the_list_after_a_refused_thread_nothing_is_selected_and_the_words_stay() {
+        let home = dir("list-home");
+        let o = crate::screens::size_matrix::child("screens::drafts::tests::to_the_list_in_a_window", &home)
+            .env("BACKPLANE_GPUI_LOCAL", home.join("picker/local.json")).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    #[cfg(target_os = "linux")]
+    #[test] #[ignore = "opens a window: on_the_list_after_a_refused_thread_nothing_is_selected_and_the_words_stay runs it in a home of its own"]
+    fn to_the_list_in_a_window() {
+        use gpui::AppContext as _;
+        use crate::{hub::Event, hubs, screens::hubpick};
+        gpui::enable_headless_windows();
+        let source = dir("list");
+        let token = source.join("token");
+        std::fs::write(&token, "standin").unwrap();
+        let mut local = hubs::Hub::local();
+        local.origin = "http://127.0.0.1:3891".into();
+        local.token_file = token.to_string_lossy().into_owned();
+        let picker = crate::pairing::dir().unwrap();
+        assert_eq!(picker, PathBuf::from(std::env::var_os("BACKPLANE_HOME").unwrap()).join("picker"));
+        hubs::save_list(&picker, &[local]).unwrap();
+        let remote = "http://127.0.0.1:3892";
+        let key = hubs::Hub::remote(remote).key;
+        hubs::add_in(&picker, remote, "standin", false).unwrap();
+        gpui::Application::headless().with_assets(crate::art::Assets).run(move |cx| {
+            crate::art::load_fonts(cx);
+            let window = cx.open_window(Default::default(), move |w, cx| cx.new(|cx| { let mut a = crate::screens::text_bounds::test_app(w, cx, token); (a.pair, a.usable) = (None, true); a })).unwrap();
+            window.update(cx, |a, _, cx| {
+                a.input.update(cx, |i, cx| i.set("already typing".into(), cx)); // i18n-ok: test
+                let shown = serde_json::json!({"shown": {"thread": {"id": "t1", "entries": [], "attaching": [{"path": "/a.png", "image": true}]}}});
+                a.receive(Event::Picture(shown.clone(), Default::default()), cx);
+                assert_eq!(a.input.read(cx).content.to_string(), "already typing"); // i18n-ok: test
+                a.input.update(cx, |i, cx| i.set("see [Image 1] here".into(), cx)); // i18n-ok: test
+                a.to_list("t2", cx); assert_eq!(a.selected, "t1", "another thread was pressed meanwhile");
+                assert_eq!(a.input.read(cx).content.to_string(), "see [Image 1] here"); // i18n-ok: test
+                a.to_list("t1", cx); assert_eq!(a.selected, "");
+                assert_eq!(a.input.read(cx).content.to_string(), "see here", "the thread's picture is not the next chat's"); // i18n-ok: test
+                // A link opens by hub picture, without a sidebar selection.
+                a.drafts.insert("t2".into(), "other draft".into()); // i18n-ok: test
+                for (id, expected) in [("t2", "other draft"), ("t3", "")] { // i18n-ok: test
+                    let shown = serde_json::json!({"shown": {"thread": {"id": id, "entries": []}}});
+                    a.receive(crate::hub::Event::Picture(shown, Default::default()), cx);
+                    assert_eq!(a.selected, id);
+                    assert_eq!(a.input.read(cx).content.to_string(), expected);
+                    if id == "t2" { a.to_list("t2", cx); }
+                }
+                assert_eq!(a.drafts["t1"], "see [Image 1] here"); // i18n-ok: test
+                assert_eq!(a.drafts["t2"], "other draft"); // i18n-ok: test
+
+                // The picker switches before Using arrives. Leave a real marked draft on disk.
+                let picture = |id: &str| Event::Picture(serde_json::json!({"shown": {"thread": {"id": id, "entries": []}}}), Default::default());
+                // Exercise the picker and cache, with the socket worker replaced by a sink.
+                let (tx, _commands) = tokio::sync::mpsc::channel(64);
+                a.tx = tx;
+                a.receive(Event::Picture(shown, Default::default()), cx);
+                a.to_list("t1", cx);
+                assert_eq!(a.input.read(cx).content.to_string(), "see here"); // i18n-ok: test
+                a.screens.pending_draft = Some(("old".into(), 3)); // i18n-ok: test
+                hubpick::act(a, hubpick::Act::Use(key.clone()), cx);
+                assert_eq!(a.hubs[0].key, key);
+                assert!(a.input.read(cx).content.is_empty(), "carried text crossed hubs");
+                assert!(a.screens.pending_draft.is_none());
+                assert_eq!(load(&source.join("gpui-drafts.json"))["t1"], "see [Image 1] here"); // i18n-ok: test
+                assert!(!a.drafts.contains_key("t1"));
+                a.input.update(cx, |i, cx| i.set("fresh".into(), cx)); // i18n-ok: test
+                a.receive(Event::Using(None), cx);
+                a.receive(picture("new"), cx);
+                assert_eq!(a.input.read(cx).content.to_string(), "fresh"); // i18n-ok: test
+
+                // Return through the cached screen, taken on the list before its own picture came. The untouched box restores this hub's draft.
+                a.to_list("new", cx);
+                hubpick::act(a, hubpick::Act::Use(hubs::LOCAL.into()), cx);
+                assert!(a.data.is_object() && a.data["thread"]["id"].is_null() && a.selected.is_empty(), "the refused thread came back with the cached list");
+                assert!(a.input.read(cx).content.is_empty());
+                a.receive(Event::Using(None), cx);
+                a.receive(picture("t2"), cx);
+                assert_eq!(a.input.read(cx).content.to_string(), "other draft"); // i18n-ok: test
+
+                // Failover and return as the worker tells them: the other hub's address and token file, no picker action before.
+                let (here, there) = (source.join("gpui-drafts.json"), crate::screens::place::beside_credential(&hubs::credential_saved(&key).unwrap(), "gpui-drafts.json"));
+                let failover = |a: &mut crate::Backplane, cx: &mut gpui::Context<crate::Backplane>| a.receive(Event::Moved(Some(key.clone()), crate::pairing::ws_of(remote), hubs::credential_saved(&key).unwrap(), true), cx);
+                let back = |a: &mut crate::Backplane, cx: &mut gpui::Context<crate::Backplane>| a.receive(Event::Moved(None, crate::pairing::ws_of("http://127.0.0.1:3891"), source.join("token"), false), cx);
+                a.to_list("t2", cx);
+                failover(a, cx);
+                assert!(a.input.read(cx).content.is_empty());
+                a.receive(picture("blank"), cx);
+                assert!(a.input.read(cx).content.is_empty());
+                a.input.update(cx, |i, cx| i.set("away".into(), cx)); // i18n-ok: test
+                a.to_list("blank", cx);
+                back(a, cx);
+                assert!(a.input.read(cx).content.is_empty());
+                assert_eq!((&load(&here)["t2"][..], &load(&there)["blank"][..]), ("other draft", "away")); // i18n-ok: test
+                assert!(!load(&here).contains_key("blank") && !load(&there).contains_key("t2"));
+                a.input.update(cx, |i, cx| i.set("back".into(), cx)); // i18n-ok: test
+                a.receive(picture("t2"), cx);
+                assert_eq!(a.input.read(cx).content.to_string(), "back"); // i18n-ok: test
+
+                // The person edits the words on the list, then leaves it each way there is. Every way is tried before the test fails.
+                let (marked, left, edited) = ("see [Image 1] here", "see here", "see here, and more"); // i18n-ok: test
+                let refuse = |a: &mut crate::Backplane, id: &str, text: &str, cx: &mut gpui::Context<crate::Backplane>| {
+                    let shown = serde_json::json!({"shown": {"thread": {"id": id, "entries": [], "attaching": [{"path": "/a.png", "image": true}]}}});
+                    a.receive(Event::Picture(shown, Default::default()), cx);
+                    a.input.update(cx, |i, cx| i.set(marked.into(), cx));
+                    a.to_list(id, cx);
+                    assert!(a.selected.is_empty());
+                    assert_eq!(a.input.read(cx).content.to_string(), left);
+                    a.input.update(cx, |i, cx| i.set(text.into(), cx));
+                };
+                let field = |a: &crate::Backplane, cx: &gpui::Context<crate::Backplane>| a.input.read(cx).content.to_string();
+                let file = source.join("gpui-drafts.json");
+                let kept = |a: &crate::Backplane, id: &str, text: &str| {
+                    a.screens.drafts.flush();
+                    a.drafts.get(id).is_some_and(|d| d == text) && load(&file).get(id).is_some_and(|d| d == text)
+                };
+                // Over a hub change the edited words are the list's, on the hub they were typed on, and the refused thread has its original again.
+                let list = |a: &mut crate::Backplane, cx: &mut gpui::Context<crate::Backplane>| a.receive(Event::Picture(serde_json::json!({"shown": {"projects": []}}), Default::default()), cx);
+                let passed = |a: &crate::Backplane, id: &str, words: &str, on: &Path, other: &Path| {
+                    a.screens.drafts.flush();
+                    let (on, other) = (load(on), load(other));
+                    assert!(!other.contains_key(id) && !other.values().any(|t| t.contains(words)), "edited list text in the other hub's file");
+                    on.get(LIST).is_some_and(|t| t == words) && on.get(id).is_some_and(|t| t == marked)
+                };
+                let returned = |a: &mut crate::Backplane, words: &str, on: &Path, cx: &mut gpui::Context<crate::Backplane>| {
+                    list(a, cx); a.screens.drafts.flush();
+                    field(a, cx) == words && !a.drafts.contains_key(LIST) && !load(on).contains_key(LIST)
+                };
+                let (before_over, before_back, before_pick) = ("see here, before the failover", "see here, before the return", "see here, before the picker"); // i18n-ok: test
+                let mut lost = Vec::new();
+
+                refuse(a, "e-failover", before_over, cx);
+                failover(a, cx);
+                // also once threads of the other hub are on show
+                a.receive(picture("next"), cx); a.receive(picture("after"), cx);
+                if !passed(a, "e-failover", before_over, &here, &there) { lost.push("failover"); } // i18n-ok: test
+                refuse(a, "e-return", before_back, cx);
+                back(a, cx);
+                if !passed(a, "e-return", before_back, &there, &here) { lost.push("return"); } // i18n-ok: test
+                if !returned(a, before_over, &here, cx) { lost.push("failover, back in the box"); } // i18n-ok: test
+
+                a.drafts.insert("own".into(), "own draft".into()); // i18n-ok: test
+                for (id, to, own, way) in [("e-link", "own", "own draft", "link"), ("e-link-blank", "none", "", "link to a blank thread")] { // i18n-ok: test
+                    refuse(a, id, edited, cx);
+                    a.receive(picture(to), cx);
+                    assert_eq!((a.selected.as_str(), field(a, cx).as_str()), (to, own));
+                    if !kept(a, id, edited) { lost.push(way); }
+                }
+                for (id, to, own, way) in [("e-row", "own", "own draft", "sidebar"), ("e-row-blank", "none", "", "sidebar to a blank thread")] { // i18n-ok: test
+                    refuse(a, id, edited, cx);
+                    a.select_id(to.into(), cx);
+                    assert_eq!((a.selected.as_str(), field(a, cx).as_str()), (to, own));
+                    if !kept(a, id, edited) { lost.push(way); }
+                }
+
+                refuse(a, "e-picker", before_pick, cx);
+                hubpick::act(a, hubpick::Act::Use(key.clone()), cx);
+                a.receive(Event::Using(None), cx);
+                if !passed(a, "e-picker", before_pick, &here, &there) { lost.push("picker"); } // i18n-ok: test
+                if !returned(a, before_back, &there, cx) { lost.push("return, back in the box"); } // i18n-ok: test
+                hubpick::act(a, hubpick::Act::Use(hubs::LOCAL.into()), cx);
+                a.receive(Event::Using(None), cx);
+                if !returned(a, before_pick, &here, cx) { lost.push("picker, back in the box"); } // i18n-ok: test
+
+                refuse(a, "e-page", edited, cx);
+                a.open_project("p1".into(), cx);
+                assert!(field(a, cx).is_empty(), "the page's box is its own");
+                if !kept(a, "e-page", edited) { lost.push("project page"); } // i18n-ok: test
+                a.project_page = None;
+
+                // Typed and still there: on disk, as in a thread, for a window that is closed now.
+                refuse(a, "e-quit", edited, cx);
+                a.draft_changed(edited);
+                if !kept(a, "e-quit", edited) { lost.push("closing the window"); } // i18n-ok: test
+                // Typed back to what was left, or emptied (as Send does): the saved original counts again, with its mark.
+                a.draft_changed(left);
+                assert!(kept(a, "e-quit", marked));
+                a.draft_changed(edited);
+                a.input.update(cx, |i, cx| i.set(String::new(), cx));
+                a.select_id("own".into(), cx);
+                assert!(kept(a, "e-quit", marked));
+                assert_eq!(field(a, cx), "own draft"); // i18n-ok: test
+
+                // Not touched: the original stays under its thread, by a link and by the sidebar.
+                refuse(a, "u-link", left, cx);
+                a.receive(picture("none"), cx);
+                assert!(field(a, cx).is_empty() && kept(a, "u-link", marked));
+                refuse(a, "u-row", left, cx);
+                a.select_id("own".into(), cx);
+                assert!(field(a, cx) == "own draft" && kept(a, "u-row", marked)); // i18n-ok: test
+
+                // The refused thread left an empty box, and words of the list wait: they come into it, and are not the thread's.
+                a.receive(picture("u-blank"), cx);
+                a.input.update(cx, |i, cx| i.set(String::new(), cx));
+                a.to_list("u-blank", cx);
+                a.drafts.insert(LIST.into(), "of the list".into()); // i18n-ok: test
+                list(a, cx);
+                assert_eq!(field(a, cx), "of the list"); // i18n-ok: test
+                a.receive(picture("none"), cx);
+                if a.drafts.contains_key("u-blank") { lost.push("the list's words under the refused thread"); } // i18n-ok: test
+                assert!(lost.is_empty(), "edited list text, wrong: {}", lost.join(", "));
+            }).unwrap();
+            std::process::exit(0);
+        });
+    }
     #[test] fn drafts_round_trip_and_blank_ones_are_dropped() {
         let d = dir("rt"); let f = d.join("drafts.json");
         let mut m = HashMap::new(); m.insert("t1".to_string(), "line one\nline two 😀".to_string()); m.insert("t2".into(), "  \n".into()); m.insert("".into(), "x".into());
@@ -150,12 +425,63 @@ mod tests {
         assert_eq!(n["t1"], "typed under the hub id"); assert_eq!(n["t2"], "plain"); assert_eq!(n["t3"], "the longer one is kept"); assert!(n.keys().all(|k| !k.contains('|')));
         let mut tie = HashMap::new(); tie.insert("h|x".to_string(), "aaaa".to_string()); tie.insert("x".to_string(), "bbbb".to_string()); assert_eq!(normalize(tie)["x"], "bbbb", "a tie goes to the plain key");
     }
+    #[test] fn the_lists_words_are_kept_like_a_threads_and_never_dropped() {
+        assert_eq!(raw_id(LIST), LIST);
+        let d = dir("words"); let f = d.join("drafts.json"); let mut m = HashMap::from([("t1".to_string(), "a thread's".to_string())]);
+        assert_eq!(list_words(&m, " \n"), None);
+        for (words, all) in [("one", "one"), ("two", "two\n\none"), ("two", "two\n\ntwo\n\none")] { // i18n-ok: test
+            let kept = list_words(&m, words).unwrap(); assert_eq!(kept, all); m.insert(LIST.into(), kept);
+        }
+        save(&f, &m); assert_eq!(load(&f), m);
+        // a window that does not know the name loads it, types in a thread and writes both, without the mark
+        let mut old = load(&f); old.insert("t1".into(), "more".into()); write(&f, &old); assert_eq!(load(&f), old); // i18n-ok: test
+        // a text too long for the short file as well
+        m.insert(LIST.into(), "g".repeat(MAX_ONE + 1)); save(&f, &m); assert_eq!(load(&f), m);
+    }
     #[test] fn one_huge_draft_does_not_drop_the_others() {
         let mut m = HashMap::new(); m.insert("a".to_string(), "x".repeat(MAX_ONE + 1)); m.insert("b".into(), "ok".into()); m.insert("c".into(), "y".repeat(MAX_ONE));
         for i in 0..6 { m.insert(format!("d{i}"), "z".repeat(MAX_ONE)); }
         let k = kept(&m);
         assert!(k.iter().all(|(_, v)| v.len() <= MAX_ONE)); assert!(k.iter().any(|(k, _)| *k == "b"));
         assert!(k.iter().map(|(_, v)| v.len()).sum::<usize>() <= MAX_BYTES);
+    }
+    #[test] fn a_long_text_comes_back_after_a_restart_and_an_older_windows_file_stays_small() {
+        let d = dir("long"); let f = d.join("k.gpui-drafts.json"); let text = "a pasted log\n".repeat(80_000);
+        let mut m = HashMap::new(); m.insert("t1".to_string(), text.clone()); m.insert("t2".into(), "short".into());
+        save(&f, &m); let back = load(&f);
+        assert!(back["t1"] == text && back["t2"] == "short");
+        assert!(std::fs::metadata(&f).unwrap().len() < 100, "what an older window reads");
+        #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; assert_eq!(std::fs::metadata(long_path(&f)).unwrap().permissions().mode() & 0o777, 0o600); }
+        // cut down to a line, then sent: nothing of the long text is left
+        m.insert("t1".into(), "a line".into()); save(&f, &m); assert_eq!(load(&f)["t1"], "a line"); assert!(!long_path(&f).exists());
+        m.remove("t1"); save(&f, &m); assert!(!load(&f).contains_key("t1"));
+    }
+    #[test] fn a_text_moving_between_the_files_is_never_in_none() {
+        let d = dir("move"); let f = d.join("drafts.json"); let t = |s: &str| HashMap::from([("t1".to_string(), s.to_string())]);
+        // a kill in the middle of a write leaves half a temp file beside the good ones
+        save(&f, &t(&"g".repeat(MAX_ONE + 1))); std::fs::write(long_path(&f).with_extension("tmp"), "{\"t1\":\"gg").unwrap(); std::fs::write(f.with_extension("tmp"), "{").unwrap();
+        assert_eq!(load(&f)["t1"], "g".repeat(MAX_ONE + 1));
+        // as a kill between our two writes leaves them (the short file has the mark): the text in both, the short one is taken, nothing is joined
+        save(&f, &t(&"x".repeat(MAX_ONE + 1))); assert_eq!(load(&f)["t1"].len(), MAX_ONE + 1);
+        write(&f, &HashMap::from([("t1".to_string(), "cut".to_string()), (String::new(), MARK.to_string())])); assert_eq!(load(&f)["t1"], "cut");
+        // the long text a kill left behind does not come back when the thread's text is sent
+        save(&f, &HashMap::new()); assert!(load(&f).is_empty() && !long_path(&f).exists());
+    }
+    #[test] fn a_short_text_an_older_window_wrote_is_put_before_the_long_one() {
+        let d = dir("older"); let f = d.join("drafts.json"); let long = "g".repeat(MAX_ONE + 1);
+        let pair = |a: &str, b: &str| HashMap::from([("t1".to_string(), a.to_string()), ("t2".to_string(), b.to_string())]);
+        save(&f, &pair(&long, "short")); assert_eq!(load(&f), pair(&long, "short"));
+        // what an older window leaves: its own texts and no mark
+        write(&f, &pair("typed later", "short 2")); let both = format!("typed later\n\n{long}");
+        assert_eq!(load(&f), pair(&both, "short 2")); assert_eq!(load(&f), pair(&both, "short 2"), "reading changes nothing");
+        // a kill after the long file was put in order and before the short one was: not joined twice
+        write(&long_path(&f), &HashMap::from([("t1".to_string(), both.clone())])); assert_eq!(load(&f), pair(&both, "short 2"));
+        save(&f, &pair(&both, "short 3")); assert_eq!(load(&f), pair(&both, "short 3"));
+        // the same once more, and the older window's text for a thread with no long one is just that thread's
+        write(&f, &pair("again", "short 4")); assert_eq!(load(&f), pair(&format!("again\n\n{both}"), "short 4"));
+        // drafts from before this version, and one of them grows: a kill after the long file leaves the text from before, not both
+        let g = d.join("old.json"); write(&g, &pair("before", "x")); save(&g, &pair("before", "y"));
+        write(&long_path(&g), &HashMap::from([("t1".to_string(), long.clone())])); assert_eq!(load(&g), pair("before", "y"));
     }
     #[test] fn the_file_is_private_and_load_is_bounded() {
         let d = dir("perm"); let f = d.join("drafts.json");

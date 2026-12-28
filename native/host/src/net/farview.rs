@@ -60,7 +60,7 @@ fn ensure_push_task(
     seen_ms: Arc<AtomicU64>,
     pushing: Arc<AtomicBool>,
 ) {
-    if !super::peerws::connected(&home, &link) {
+    if !super::peerws::open(&home, &link) {
         return;
     }
     if pushing
@@ -130,14 +130,14 @@ fn sub_of(
         .filter(|(k, s)| {
             k.0 == home
                 && now.saturating_sub(s.seen_ms.load(Ordering::Relaxed)) > IDLE_MS
-                && (!s.pushing.load(Ordering::Acquire) || !super::peerws::connected(&home, &k.1))
+                && (!s.pushing.load(Ordering::Acquire) || !super::peerws::open(&home, &k.1))
         })
         .map(|(k, _)| k.clone())
         .collect();
     for k in old {
         if let Some(s) = m.remove(&k) {
             hub.detach(s.client);
-            if let Some(t) = crate::term::get(hub) { tokio::spawn(async move { t.close_machine_shells(s.client).await; }); }
+            if let Some(t) = crate::term::get(hub) { tokio::spawn(async move { t.lose_machine_shells(s.client, &k.1).await; }); }
         }
     }
     let key = (home.clone(), link.to_string(), sub);
@@ -170,8 +170,16 @@ fn sub_of(
     Some((client, out, pushing))
 }
 
-/// `viewer.call {sub, m, p}`: the viewer method `m` for the window `sub` of `link`; the reply frame is the answer.
+/// `viewer.call {sub, m, p}`: the viewer method `m` for the window `sub` of `link`; the reply frame is the answer. With `run` and `no` it is done
+/// once, in its turn (net/fartype.rs), and typed bytes are base64.
 pub async fn call(hub: &Arc<Hub>, link: &str, p: &Value) -> Value {
+    let (Some(run), Some(no)) = (p["run"].as_str().map(String::from), p["no"].as_u64()) else { return act(hub, link, p).await };
+    let (hub, link, mut p) = (hub.clone(), link.to_string(), p.clone());
+    if p["m"] == "term.input" { p["p"]["b"] = json!(super::fartype::typed("machine.term.write", &p["p"])) }
+    // (on a task: a connection that ends in the middle must not leave it done and not counted)
+    tokio::spawn(async move { super::fartype::once(&link, &run, no, act(&hub, &link, &p)).await }).await.unwrap_or_else(|_| json!({"t":"reply","ok":false,"error":"no answer"}))
+}
+async fn act(hub: &Arc<Hub>, link: &str, p: &Value) -> Value {
     let (sub, m) = (p["sub"].as_u64().unwrap_or(0), p["m"].as_str().unwrap_or(""));
     if !is_viewer(m) { return json!({"t":"reply","ok":false,"error":"not something this machine shows"}) }
     // a terminal only of a thread of this machine (a shell in its folder), never one named by another machine's id
@@ -185,6 +193,8 @@ pub async fn call(hub: &Arc<Hub>, link: &str, p: &Value) -> Value {
         if let Err(e) = crate::enterprise::policy::check_rpc(&hub.cfg.home, m, &p["p"]) {
             return json!({"t":"reply","ok":false,"error":e.message,"errorCode":e.code})
         }
+        // (also to stop it: that a window is gone may be told before what it closed last)
+        if let (Some(t), "machine.term.read" | "machine.term.stop") = (crate::term::get(hub), m) { t.take_over(client, link, p["p"]["thread"].as_str().unwrap_or("")).await }
         let result = crate::data::term::machine_owner(hub, client, m, &p["p"]).await;
         return match result {
             Ok(result) => json!({"t":"reply","ok":true,"result":result}),
@@ -213,7 +223,13 @@ pub async fn pull(hub: &Arc<Hub>, link: &str, p: &Value) -> Value {
     while bytes < PULL_BYTES { match out.try_recv() { Ok(o) => take(o, &mut frames, &mut bytes), Err(_) => break } }
     json!({"frames": frames, "gone": false})
 }
-/// Retire only viewer subscriptions owned by this signed link.
+/// A new socket from `link` took the place of one that was still open. The windows' watches and terminals here go on; what was written into the old
+/// one last may never have arrived, so each terminal that printed lately is shown again. (Boards are asked for anew by the other end.)
+pub async fn moved(hub: &Arc<Hub>, link: &str) {
+    let clients: Vec<u64> = subs().lock().unwrap().iter().filter(|(k, _)| k.0 == hub.cfg.home && k.1 == link).map(|(_, s)| s.client).collect();
+    if let Some(t) = crate::term::get(hub).filter(|_| !clients.is_empty()) { t.missed(&clients).await; }
+}
+/// Retire only viewer subscriptions owned by this signed link. Their terminals are kept for a while: the window may come back (term/mod.rs `KEPT`).
 pub async fn peer_lost(hub: &Arc<Hub>, link: &str) {
     let clients = {
         let mut table = subs().lock().unwrap();
@@ -226,16 +242,17 @@ pub async fn peer_lost(hub: &Arc<Hub>, link: &str) {
         clients
     };
     for client in clients {
+        if let Some(t) = crate::term::get(hub) { t.lose_machine_shells(client, link).await; }
         hub.detach(client);
-        if let Some(t) = crate::term::get(hub) { t.close_machine_shells(client).await; }
     }
 }
-/// `viewer.drop {sub}`: the window left: its watches stop and its outbox goes.
+/// `viewer.drop {sub, keep?}`: the window left: its watches stop and its outbox goes. `keep`: it did not close its terminals, it is only gone; they are
+/// kept for a while, as when its line is lost.
 pub async fn drop_sub(hub: &Arc<Hub>, link: &str, p: &Value) -> Value {
     let sub = p["sub"].as_u64().unwrap_or(0);
     let gone = subs().lock().unwrap().remove(&(hub.cfg.home.clone(), link.to_string(), sub));
     if let Some(s) = gone {
-        if let Some(t) = crate::term::get(hub) { t.close_machine_shells(s.client).await; }
+        if let Some(t) = crate::term::get(hub) { if p["keep"] == true { t.lose_machine_shells(s.client, link).await } else { t.close_machine_shells(s.client).await } }
         let mut c = Conn { local_view_socket: false, sent: vec![], client: s.client, gen: "far".into(), view_id: String::new(), target: Value::Null, cbor: false, lastrev: 0 };
         let _ = hub.request_here(&mut c, &json!({"id": 0, "m": "kicad.watch", "p": {"kind": ""}})).await;
         hub.detach(s.client);
@@ -254,6 +271,91 @@ pub fn frames_of(body: &Value) -> Vec<Out> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The connection ends after the second part of a picture. The next one brings it whole and byte for byte, and nothing of the first half shows.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_picture_cut_between_its_parts_comes_whole_on_the_next_connection() {
+        use crate::{
+            api::{Caller, Fut, RpcHandler},
+            net::{farstore::FarStore, farsync::FarSync, peering::tests::{know, link_by_code, node_extra}, peerws, rpc::Router},
+        };
+        use std::sync::atomic::AtomicUsize;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        struct Picture(Vec<u8>);
+        impl RpcHandler for Picture {
+            fn methods(&self) -> &'static [&'static str] { &["kicad.watch"] }
+            fn call<'a>(&'a self, hub: &'a Arc<Hub>, who: &'a Caller, id: &'a Value, _m: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
+                Box::pin(async move {
+                    if !p["kind"].as_str().unwrap_or("").is_empty() { hub.push_raw(who.client, self.0.clone()); }
+                    vec![json!({"t":"reply","id":id,"ok":true,"result":{"root":p["root"],"keys":["0|/proj|"]}})]
+                })
+            }
+        }
+        let a = node_extra("fv-cut-a", false, false, None).await;
+        let b = node_extra("fv-cut-b", false, false, None).await;
+        know(&a, &b);
+        know(&b, &a);
+        let link = link_by_code(&a, &b).await;
+        let mut x = 1u64;
+        let picture: Vec<u8> = (0..3 << 19).map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x as u8 }).collect();
+        a.hub.register_rpc(Arc::new(Picture(picture.clone())));
+        let sa = FarSync::new(FarStore::open(&a.home).unwrap(), a.p.clone());
+        let sb = FarSync::new(FarStore::open(&b.home).unwrap(), b.p.clone());
+        b.hub.set_far_router(Arc::new(Router::with_copy(sb.clone(), false)));
+        peerws::start(&a.hub, sa.clone());
+        peerws::start(&b.hub, sb.clone());
+
+        let la = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let to_a = la.local_addr().unwrap();
+        let ha = a.hub.clone();
+        let srv = tokio::spawn(async move { while let Ok((s, _)) = la.accept().await { let h = ha.clone(); tokio::spawn(async move { let _ = crate::wire::serve(h, s).await; }); } });
+        // The road between them: the first connection ends once 600 KB came from the owner, so in the third part of 256 KB.
+        let road = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", road.local_addr().unwrap());
+        let ends = Arc::new(AtomicUsize::new(0));
+        let e2 = ends.clone();
+        let cut = tokio::spawn(async move {
+            let mut nth = 0;
+            while let Ok((c, _)) = road.accept().await {
+                nth += 1;
+                let (first, ends) = (nth == 1, e2.clone());
+                tokio::spawn(async move {
+                    let (mut cr, mut cw) = c.into_split();
+                    let (mut ar, mut aw) = tokio::net::TcpStream::connect(to_a).await.unwrap().into_split();
+                    let up = tokio::spawn(async move { let _ = tokio::io::copy(&mut cr, &mut aw).await; });
+                    let (mut buf, mut n) = (vec![0; 16 << 10], 0);
+                    while let Ok(k) = ar.read(&mut buf).await {
+                        if k == 0 || cw.write_all(&buf[..k]).await.is_err() { break }
+                        n += k;
+                        if first && n > 600 << 10 { ends.fetch_add(1, Ordering::SeqCst); break }
+                    }
+                    up.abort();
+                });
+            }
+        });
+        let dial = || { let (hb, sb, l, u) = (b.hub.clone(), sb.clone(), link.clone(), url.clone()); tokio::spawn(async move { let _ = peerws::connect_outbound(hb, sb, l, u).await; }) };
+        let up = || async { for _ in 0..200 { if peerws::connected(&a.home, &link) && peerws::connected(&b.home, &link) { return } tokio::time::sleep(Duration::from_millis(30)).await } panic!("not connected") };
+
+        let first = dial();
+        up().await;
+        let client = b.hub.fresh_client();
+        let mut ob = b.hub.attach(client);
+        let mut c = Conn { local_view_socket: false, sent: vec![], client, gen: "t".into(), view_id: String::new(), target: Value::Null, cbor: false, lastrev: 0 };
+        let _ = b.hub.request(&mut c, &json!({"id": 1, "m": "kicad.watch", "p": {"kind":"board","root":"/proj","path":"","on": link}})).await;
+        tokio::time::timeout(Duration::from_secs(20), first).await.expect("the first connection ends").unwrap();
+        assert_eq!(ends.load(Ordering::SeqCst), 1, "cut between the parts");
+        for _ in 0..200 { if !peerws::connected(&a.home, &link) && !peerws::connected(&b.home, &link) { break } tokio::time::sleep(Duration::from_millis(30)).await }
+        while let Ok(o) = ob.try_recv() { assert!(!matches!(o, Out::Raw(_)), "half a picture was shown") }
+
+        let second = dial();
+        up().await;
+        let got = loop {
+            if let Out::Raw(r) = tokio::time::timeout(Duration::from_secs(20), ob.recv()).await.expect("the picture comes").unwrap() { break r }
+        };
+        assert!(got == picture, "{} bytes of {}", got.len(), picture.len());
+        assert_eq!(ends.load(Ordering::SeqCst), 1);
+        second.abort(); cut.abort(); srv.abort();
+    }
 
     /// Real two-hub paired `/far/ws` E2E:
     /// 1. Open remote viewer over persistent `/far/ws` -> binary `VRaw` & `VJson` frames arrive with zero `viewer.pull`.
@@ -374,6 +476,17 @@ mod tests {
             }
         }
         assert!(got_v2_json && got_v2_raw, "live file-edit reload frames pushed over /far/ws");
+
+        // A picture larger than the relay's 1 MiB goes in parts: whole, before what was pushed after it, over the same socket.
+        let mut x = 1u64;
+        let big: Vec<u8> = (0..3 << 20).map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x as u8 }).collect();
+        a.hub.push_raw(owner_client, big.clone());
+        a.hub.push_raw(owner_client, vec![0xCA, 0xFE, 0x03]);
+        let mut got = vec![];
+        while got.len() < 2 {
+            if let Out::Raw(r) = tokio::time::timeout(Duration::from_secs(20), ob.recv()).await.expect("the picture comes").unwrap() { got.push(r) }
+        }
+        assert!(got[0] == big && got[1] == [0xCA, 0xFE, 0x03]);
 
         // 3. Tab switch from remote -> local drops remote sub and blocks any late stale frames
         let _ = b.hub.request(&mut c, &json!({"id": 2, "m": "kicad.watch", "p": {"kind":"board","root":"/local-proj","path":""}})).await;
@@ -532,10 +645,22 @@ mod tests {
         };
         wire.abort();
         let _ = wire.await;
+        for _ in 0..100 {
+            if !peerws::connected(&a.home, &link) { break }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        // The program outlives the line, and ends when nobody has come back for it in ten minutes.
+        #[cfg(unix)]
+        {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(crate::plat::proc::alive(shell_pid), "the program outlives the line");
+            let t = crate::term::get(&a.hub).unwrap();
+            for _ in 0..crate::term::KEPT { t.age().await }
+        }
         #[cfg(unix)]
         tokio::time::timeout(Duration::from_secs(5),async {
             while crate::plat::proc::alive(shell_pid) { tokio::time::sleep(Duration::from_millis(20)).await; }
-        }).await.expect("remote PTY child reaped after abrupt transport loss");
+        }).await.expect("remote PTY child reaped when nobody came back for it");
         for _ in 0..100 {
             if !peerws::connected(&a.home, &link) && !peerws::connected(&b.home, &link) { break }
             tokio::time::sleep(Duration::from_millis(30)).await;

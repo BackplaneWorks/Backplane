@@ -1,0 +1,17 @@
+title = "Another short question"
+family = "holdout"
+holdout_of = "short-answer"
+source = "Same failure as short-answer, other words and files. Written after the fixes and never tuned against"
+prompt = "what node version do we need?"
+[files]
+"package.json" = "{\"name\":\"site\",\"engines\":{\"node\":\">=20.11\"},\"scripts\":{\"dev\":\"vite\"}}\n"
+".nvmrc" = "22\n"
+"Dockerfile" = "FROM node:22-alpine\nCOPY . .\n"
+[[check]]
+kind = 'final_has'
+name = 'right'
+pattern = '20\.11'
+[[check]]
+kind = 'final_words'
+name = 'short'
+max = 60

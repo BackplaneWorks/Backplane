@@ -1102,8 +1102,6 @@ def run(h):
             px, zoomed = plain_key_acts(h, gl, "idle_trace", frame) if gl else (0, False)
             edit_ms = round((t_edit - started) * 1000) if t_edit else None
             pw_ms = round((t_prewarm - started) * 1000) if t_prewarm else None
-            settle_ms = next((x["ms"] for x in timeline if "ms" in x and "stage" not in x and x["ms"] >= (edit_ms or 0)
-                              and x.get("focus") and (x["focus"] == frame or E.u32.IsChild(frame, x["focus"]))), None)
             changes = []
             for x in timeline:
                 if "stage" in x or "ms" not in x or edit_ms is None or x["ms"] < edit_ms:

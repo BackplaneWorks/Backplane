@@ -4,7 +4,8 @@ use super::*;
 use serde_json::json;
 
 fn tool(ag: &Arc<Agents>, name: &str) -> Arc<dyn mcp::ToolSet> { ag.tool_sets().into_iter().find(|s| s.owns(name)).expect("a tool set serves it") }
-fn reports(ev: &[Value], to: &str) -> Vec<String> { ev.iter().filter(|e| is(e, "MessagePosted") && e["thread"] == to && e["msg"].as_str().map_or(false, |m| m.contains(":lr-"))).map(|e| e["text"].as_str().unwrap_or("").to_string()).collect() }
+/// The reports posted to `to`; not its own answer to one, whose id starts with the report's (cut short, and posted, when the next report comes mid-turn).
+fn reports(ev: &[Value], to: &str) -> Vec<String> { ev.iter().filter(|e| is(e, "MessagePosted") && e["thread"] == to && e["role"] != "assistant" && e["msg"].as_str().map_or(false, |m| m.contains(":lr-"))).map(|e| e["text"].as_str().unwrap_or("").to_string()).collect() }
 
 #[tokio::test(flavor = "multi_thread")] async fn launch_send_read_and_the_reports_come_back() {
     let (hub, ag, _sd) = codex_start("ce1").await; let from = len(&hub).await;
@@ -17,7 +18,7 @@ fn reports(ev: &[Value], to: &str) -> Vec<String> { ev.iter().filter(|e| is(e, "
     let (ok, r) = ag.tool_read(T1, &json!({"threadId":child})).await; assert!(ok, "{r}");
     let texts: Vec<String> = r["entries"].as_array().unwrap().iter().filter_map(|e| e["text"].as_str().map(String::from)).collect();
     assert!(texts.iter().any(|t| t.trim() == "re: first job") && texts.iter().any(|t| t.trim() == "re: second job"), "{texts:?}");
-    let (ok, r) = ag.tool_list(T1).await; assert!(ok && r.to_string().contains(&child), "{r}"); ag.shutdown();
+    let (ok, r) = ag.tool_list(T1, &json!({})).await; assert!(ok && r.to_string().contains(&child), "{r}"); ag.shutdown();
 }
 
 // ---- a hub on a copy of a log: BACKPLANE_COPY=1 is read once per process, so the probe runs in a child ----

@@ -1,12 +1,17 @@
+import { ChatFeed } from "./chat-feed";
+import { pathIcon } from "./dom";
 import { mediaCopyButton } from "./media-copy";
+import { originalPicture, showSmallPicture } from "./small-picture";
 import { editorButton } from "./editor";
 // Thread timeline matching GPUI native-chat.png:
 // Bottom-anchored conversation, right-aligned user bubble with Copy · Reply · time,
 // left-aligned plain assistant reply with Finished time · Copy · Reply,
 // hidden routine git/system notes, load-on-scroll pagination, asks, #1309 review bar, #1311 unanswered notice.
+import { Pictures } from "./picture-again";
 import { ImageUrlCache } from "./snapshot-cache";
 import { getLocale, t, trs } from "./i18n";
 import { renderMarkdown, type MarkdownFileLink } from "./md";
+import { LiveParas, type ParaRow, type ParasPush } from "./live-paras";
 import { parseProposal, ProposalModalController } from "./proposal-modal";
 import type { NoProviderNotice } from "./provider-notice";
 import { CHATS, makeProjectBadge, type ThreadItem } from "./sidebar";
@@ -156,8 +161,10 @@ export interface EntryItem {
   folds?: boolean;
   at: number;
   clientId?: string;
-  localState?: "sending" | "queued" | "failed";
+  localState?: "uploading" | "sending" | "queued" | "failed";
   localWhy?: string;
+  /** "uploading": how far it is. */
+  localNote?: string;
   live?: boolean;
   queued?: boolean;
   agentOnly?: boolean;
@@ -231,24 +238,7 @@ export interface ChatCallbacks {
   hasProjects?: () => boolean;
 }
 
-const SVG_NS = "http://www.w3.org/2000/svg";
-
-function makeTinyIcon(paths: string[]): SVGSVGElement {
-  const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("width", "12");
-  svg.setAttribute("height", "12");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.8");
-  svg.setAttribute("aria-hidden", "true");
-  for (const d of paths) {
-    const p = document.createElementNS(SVG_NS, "path");
-    p.setAttribute("d", d);
-    svg.appendChild(p);
-  }
-  return svg;
-}
+const makeTinyIcon = (paths: string[]) => pathIcon(paths, 12);
 
 function toMs(ts: number): number {
   return ts < 10_000_000_000 ? ts * 1000 : ts;
@@ -445,7 +435,7 @@ export interface VirtualWindow {
 export const VIRTUAL_OVERSCAN_PX = 800;
 export const VIRTUAL_FALLBACK_WINDOW = 60;
 export const WEB_PREFETCH_RUNWAY_PX = 1600;
-export const WEB_LATEST_FAR_PX = 600;
+export { shouldShowLatestPill, WEB_LATEST_FAR_PX } from "./chat-feed";
 export const WEB_SLOW_OLDER_MS = 250;
 const ROW_CACHE_MAX = 256;
 
@@ -460,11 +450,6 @@ export function shouldPrefetchOlder(
   if (!hasMore || loadingOlder || hasError) return false;
   const runway = Math.max(WEB_PREFETCH_RUNWAY_PX, viewportHeight * 2);
   return scrollTop < runway;
-}
-
-/** Pure decision for showing the floating jump-to-latest pill. */
-export function shouldShowLatestPill(scrollHeight: number, scrollTop: number, clientHeight: number): boolean {
-  return clientHeight > 0 && (scrollHeight - scrollTop - clientHeight) > WEB_LATEST_FAR_PX;
 }
 
 /** Fenwick tree of row heights including the flex gap. Rebuild on edits,
@@ -635,12 +620,12 @@ export class ChatView {
   private listEl: HTMLElement;
   private taskHost: HTMLElement;
   private grantNoticeHost: HTMLElement;
+  private live = new LiveParas((text) => renderMarkdown(text, { onEditor: this.cb.onEditor, onOpenLink: this.cb.onOpenLink, allowRelativePaths: this.allowsRelativePaths() }));
   private grantNotice: { threadId: string; text: string; stale?: boolean } | null = null;
   private topSpacerEl: HTMLElement;
   private bottomSpacerEl: HTMLElement;
   private olderStatusEl: HTMLElement;
-  private latestAnchorEl: HTMLElement;
-  private latestBtn: HTMLButtonElement;
+  private feed: ChatFeed;
   private cb: ChatCallbacks;
   private thread: ThreadItem | null = null;
   private entries: EntryItem[] = [];
@@ -668,8 +653,8 @@ export class ChatView {
   private unanswered: UnansweredNotice | null = null;
   private noProvider: NoProviderNotice | null = null;
   private btwNote: { q: string; a: string } | null = null;
-  private imageCache = new ImageUrlCache();
-  private pinnedToBottom = true;
+  private pictures = new Pictures(new ImageUrlCache(), showSmallPicture);
+
   private openFolds = new Set<string>();
   private planExpanded = new Set<string>();
   private expandedPush = new Set<string>();
@@ -701,24 +686,11 @@ export class ChatView {
     this.olderStatusEl.setAttribute("data-testid", "older-status");
     this.olderStatusEl.setAttribute("aria-live", "polite");
 
-    // Dedicated non-overlapping bottom strip for the jump-to-latest pill (never covers message text).
-    this.latestAnchorEl = document.createElement("div");
-    this.latestAnchorEl.className = "bp-to-latest-bar bp-hidden";
-    this.latestBtn = document.createElement("button");
-    this.latestBtn.type = "button";
-    this.latestBtn.className = "bp-to-latest";
-    this.latestBtn.setAttribute("data-testid", "to-latest-btn");
-    this.latestBtn.textContent = `↓ ${t("web.chat.latest", "Latest")}`;
-    this.latestBtn.addEventListener("click", () => {
-      this.scrollToBottom();
-      this.updateLatestPill();
-    });
-    this.latestAnchorEl.appendChild(this.latestBtn);
+    this.feed = new ChatFeed(this.scrollEl, () => this.reconcileWindow(true));
 
     // Proactive runway prefetch on scroll-up, coalesced 1/frame virtual-window reconciliation,
     // and stick-to-bottom + jump-to-latest pill tracking.
     this.scrollEl.addEventListener("scroll", () => {
-      this.pinnedToBottom = this.isNearBottom();
       this.updateLatestPill();
       this.prefetchChainCount = 0;
       this.maybeTriggerOlderPrefetch();
@@ -731,7 +703,7 @@ export class ChatView {
       const ro = new ResizeObserver(() => {
         const h = this.scrollEl.clientHeight;
         if (lastHeight > 0 && h !== lastHeight) {
-          if (this.pinnedToBottom) {
+          if (this.feed.pinned) {
             this.reconcileWindow(true);
           } else {
             this.scheduleScrollReconcile();
@@ -748,7 +720,7 @@ export class ChatView {
     // (or preserve the current viewport anchor if scrolled up).
     this.listEl.addEventListener("load", () => {
       if (this.rowObserver) return;
-      if (this.pinnedToBottom) {
+      if (this.feed.pinned) {
         this.scrollToBottom();
       } else {
         this.scheduleScrollReconcile();
@@ -772,8 +744,8 @@ export class ChatView {
     this.grantNoticeHost = document.createElement("div");
     this.grantNoticeHost.className = "bp-chat-grant-notice";
     attachTimelineCopyHandler(this.scrollEl);
-    this.scrollEl.append(this.olderStatusEl, this.listEl, this.taskHost, this.grantNoticeHost);
-    container.append(this.bannerEl, this.pushBannerEl, this.scrollEl, this.latestAnchorEl);
+    this.scrollEl.append(this.olderStatusEl, this.listEl, this.live.el, this.taskHost, this.grantNoticeHost);
+    container.append(this.bannerEl, this.pushBannerEl, this.scrollEl, this.feed.bar);
   }
 
   private renderGrantNotice(): void {
@@ -817,7 +789,7 @@ export class ChatView {
     actions.appendChild(dismissBtn);
     bar.append(msg, actions);
     this.grantNoticeHost.appendChild(bar);
-    if (this.pinnedToBottom) this.scrollToBottom();
+    if (this.feed.pinned) this.scrollToBottom();
   }
 
   /** Show the calm stale-approval notice when an approval card was already decided elsewhere. */
@@ -909,13 +881,7 @@ export class ChatView {
   }
 
   private updateLatestPill(): void {
-    const show = this.entries.length > 0 && shouldShowLatestPill(
-      this.scrollEl.scrollHeight,
-      this.scrollEl.scrollTop,
-      this.scrollEl.clientHeight,
-    );
-    this.latestAnchorEl.classList.toggle("bp-hidden", !show);
-    this.latestBtn.classList.toggle("bp-hidden", !show);
+    this.feed.update(this.entries);
   }
 
   private startOlderPrefetch(): void {
@@ -1043,8 +1009,8 @@ export class ChatView {
       if (row.bottom <= top) drift += delta;
     }
     if (!changed || !this.scrollEl.clientHeight) return;
-    if (!this.pinnedToBottom && drift) this.scrollEl.scrollTop = top + drift;
-    this.reconcileWindow(this.pinnedToBottom);
+    if (!this.feed.pinned && drift) this.scrollEl.scrollTop = top + drift;
+    this.reconcileWindow(this.feed.pinned);
   }
 
   private scheduleScrollReconcile(): void {
@@ -1093,7 +1059,19 @@ export class ChatView {
     return this.proposalModal.setError(askId, msg);
   }
 
+  /** The paragraphs of a reply being written, as an open or a subscription answers them; none when the socket closes. */
+  public setParas(rows: ParaRow[]): void { this.changeLive(() => this.live.set(rows)); }
+  public applyParas(push: ParasPush): void { this.changeLive(() => this.live.apply(push)); }
+  /** A reader at the end stays there; one who scrolled up does not move (the rows stand under everything else). */
+  private changeLive(change: () => void): void {
+    const follow = this.isNearBottom();
+    change();
+    if (follow) this.scrollToBottom();
+    this.updateLatestPill();
+  }
+
   public setLoading(thread: ThreadItem | null): void {
+    this.live.set([]);
     this.thread = thread;
     this.entries = [];
     this.hasMore = false;
@@ -1109,8 +1087,7 @@ export class ChatView {
     this.proposalModal.sync([]);
     this.renderBanners();
     this.renderOlderStatus();
-    this.latestAnchorEl.classList.add("bp-hidden");
-    this.latestBtn.classList.add("bp-hidden");
+    this.feed.reset();
     const el = document.createElement("div");
     el.className = "bp-empty-state";
     el.textContent = t("web.chat.loading", "Loading messages…");
@@ -1118,6 +1095,7 @@ export class ChatView {
   }
 
   public setError(thread: ThreadItem | null, message: string, onRetry: () => void): void {
+    this.live.set([]);
     this.thread = thread;
     this.entries = [];
     this.hasMore = false;
@@ -1133,8 +1111,7 @@ export class ChatView {
     this.proposalModal.sync([]);
     this.renderBanners();
     this.renderOlderStatus();
-    this.latestAnchorEl.classList.add("bp-hidden");
-    this.latestBtn.classList.add("bp-hidden");
+    this.feed.reset();
     const box = document.createElement("div");
     box.className = "bp-empty-state";
     const msg = document.createElement("div");
@@ -1152,9 +1129,14 @@ export class ChatView {
     return this.entries.slice();
   }
 
+  /** A new connection to the hub is up: pictures that failed are asked for again. */
+  public connected(): void {
+    this.pictures.connected();
+  }
+
   public refreshLocale(): void {
     const savedScroll = this.scrollEl.scrollTop;
-    this.latestBtn.textContent = `↓ ${t("web.chat.latest", "Latest")}`;
+    this.feed.localize();
     this.renderOlderStatus();
     this.renderBanners();
     for (const c of this.rowCache.values()) c.dispose?.();
@@ -1178,6 +1160,8 @@ export class ChatView {
       this.renderGrantNotice();
     }
     if (switching) {
+      this.feed.reset();
+      this.live.set([]);
       this.resetRowCaches();
       this.openFolds.clear();
       this.planExpanded.clear();
@@ -1192,7 +1176,7 @@ export class ChatView {
     this.unanswered = unanswered;
     this.btwNote = null;
     this.renderBanners();
-    this.renderEntries(true);
+    this.renderEntries(this.feed.pinned);
   }
 
   public updateThreadMeta(thread: ThreadItem): void {
@@ -1283,7 +1267,19 @@ export class ChatView {
     this.renderOlderStatus();
   }
 
-  public upsertEntry(entry: EntryItem): void {
+  /** `still`: the paragraphs that show beside this message (the push's `paras`); the others are in it, and go in the same step. */
+  public upsertEntry(entry: EntryItem, still?: string[]): void {
+    if (!still || this.live.empty) { this.putEntry(entry); return; }
+    const follow = this.isNearBottom();
+    this.putEntry(entry);
+    const top = this.scrollEl.scrollTop;
+    this.live.keep(still);
+    if (follow) this.scrollToBottom();
+    else this.scrollEl.scrollTop = top;
+    this.updateLatestPill();
+  }
+
+  private putEntry(entry: EntryItem): void {
     if (isHiddenEntry(entry)) return;
     let idx = this.entryIndices.get(entry.id) ?? -1;
     const tail = this.displayRows[this.displayRows.length - 1];
@@ -1334,11 +1330,25 @@ export class ChatView {
   /** Replace all local outbox entries (`local-*`) while preserving real hub entries and scroll position. */
   public syncLocalEntries(locals: EntryItem[], scrollToBottom = false): void {
     const atBottom = scrollToBottom || this.isNearBottom();
-    const real = this.entries.filter((e) => !e.id.startsWith("local-") || e.attachments?.length);
+    const real = this.entries.filter((e) => !e.id.startsWith("local-"));
     const localIds = new Set(locals.map((l) => l.id));
     const kept = real.filter((e) => !localIds.has(e.id));
     this.entries = [...kept, ...locals];
     this.renderEntries(atBottom);
+  }
+
+  /** A message still on its way: how far it is, without drawing its pictures again. */
+  public setLocalNote(entryId: string, note: string): void {
+    const entry = this.entries.find((e) => e.id === entryId);
+    if (!entry || entry.localState !== "uploading") return;
+    entry.localNote = note;
+    const el = this.rowCache.get(entryId)?.el.querySelector<HTMLElement>(".bp-entry-time");
+    if (el) el.textContent = note;
+  }
+
+  /** The address of a picture this page sent itself, so it is not brought back from the hub. */
+  public ownPicture(id: string, url: string): void {
+    this.pictures.own("attachment:" + id, url);
   }
 
   /** Scroll to a message (a reply's quote) and flash it; false when it is not loaded. */
@@ -1394,23 +1404,15 @@ export class ChatView {
     const next = this.entries.filter((e) => e.id !== entryId);
     if (next.length !== this.entries.length) {
       this.entries = next;
+      this.rowCache.get(entryId)?.dispose?.();
       this.rowCache.delete(entryId);
       this.rowHeights.delete(entryId);
       this.renderEntries(false);
     }
   }
 
-  private isNearBottom(): boolean {
-    const el = this.scrollEl;
-    // ScrollTop is fractional on high-DPI displays. Leave only a rounding
-    // allowance so the first upward wheel tick detaches a streaming reply.
-    return el.scrollHeight - el.scrollTop - el.clientHeight <= 2;
-  }
-
-  private scrollToBottom(): void {
-    this.pinnedToBottom = true;
-    this.scrollEl.scrollTop = this.scrollEl.scrollHeight;
-  }
+  private isNearBottom(): boolean { return this.feed.near(); }
+  private scrollToBottom(): void { this.feed.end(); }
 
   private renderBanners(): void {
     const frag = document.createDocumentFragment();
@@ -1607,7 +1609,7 @@ export class ChatView {
         retryBtn.addEventListener("click", () => this.cb.onRetryLocal?.(cid));
         localActs.push(retryBtn);
       }
-      if ((localState === "failed" || localState === "queued") && cid) {
+      if (localState !== "sending" && cid) {
         const editBtn = document.createElement("button");
         editBtn.type = "button";
         editBtn.className = "bp-entry-act";
@@ -1629,9 +1631,9 @@ export class ChatView {
           : t("send.failed", "Not sent");
       } else if (localState === "queued") {
         timeEl.classList.add("is-queued");
-        timeEl.textContent = t("send.queued.retrying", "Queued — retrying");
+        timeEl.textContent = entry.localWhy || t("send.queued.retrying", "Queued — retrying");
       } else {
-        timeEl.textContent = t("native.thread.sending", "Sending…");
+        timeEl.textContent = entry.localNote || t("native.thread.sending", "Sending…");
       }
       foot.append(...localActs, timeEl);
     } else if (isUser) {
@@ -1828,8 +1830,7 @@ export class ChatView {
     this.renderOlderStatus();
     if (!this.thread) {
       this.resetRowCaches();
-      this.latestAnchorEl.classList.add("bp-hidden");
-      this.latestBtn.classList.add("bp-hidden");
+      this.feed.reset();
       this.listEl.replaceChildren(this.buildNoThreadEmpty());
       return;
     }
@@ -2562,7 +2563,7 @@ export class ChatView {
           onOpenRef: this.cb.onOpenRef,
         }));
       } else {
-        body.appendChild(renderMarkdown(entry.text || "", { onEditor: this.cb.onEditor, onOpenLink: this.cb.onOpenLink, files: entry.files, allowRelativePaths: this.allowsRelativePaths() }));
+        body.appendChild(renderMarkdown(entry.kind === "note" && entry.tone === "warn" ? trs(entry.text || "") : entry.text || "", { onEditor: this.cb.onEditor, onOpenLink: this.cb.onOpenLink, files: entry.files, allowRelativePaths: this.allowsRelativePaths() }));
       }
       row.appendChild(body);
     }
@@ -2590,15 +2591,11 @@ export class ChatView {
           img.decoding = "async";
           if (a.previewUrl) img.src = a.previewUrl;
           else if (a.id && this.cb.hub) {
-            const key = "attachment:" + a.id;
-            const cached = this.imageCache.get(key);
-            if (cached) img.src = cached;
-            else void this.cb.hub.rpc<{ blob?: string; mime?: string; data?: string }>("attachment.get", {
-              id: a.id, metaOnly: this.cb.hub.hasFeature("blobs"),
-            }).then(({ blob, mime, data }) => {
-              const url = blob?.startsWith("/blob/") ? blob : mime && data ? `data:${mime};base64,${data}` : "";
-              if (url) { this.imageCache.set(key, url); img.src = url; }
-            }).catch(() => { /* keep the file name */ });
+            const hub = this.cb.hub, id = a.id;
+            this.pictures.show(img, "attachment:" + id, async () => {
+              const { blob, mime, data } = await hub.rpc<{ blob?: string; mime?: string; data?: string }>("attachment.get", { id, metaOnly: hub.hasFeature("blobs") });
+              return blob?.startsWith("/blob/") ? blob : mime && data ? `data:${mime};base64,${data}` : "";
+            });
           }
           img.alt = a.name || "attachment";
           if (a.path && openPath) this.makeImageOpenable(img, a.path, openPath);
@@ -2607,7 +2604,7 @@ export class ChatView {
           const badge = document.createElement("span");
           badge.className = "bp-image-number";
           badge.textContent = String(++number);
-          frame.append(img, badge, mediaCopyButton("bp-tool-pill", () => img.src, img.alt, true));
+          frame.append(img, badge, mediaCopyButton("bp-tool-pill", () => originalPicture(img), img.alt, true));
           atts.appendChild(frame);
         } else if (a.path || a.name) {
           const pill = document.createElement("span");
@@ -2656,28 +2653,20 @@ export class ChatView {
         img.decoding = "async";
         img.alt = p;
         if (openPath) this.makeImageOpenable(img, p, openPath);
-        const cacheKey = `${entry.id}|${p}`;
-        const cached = this.imageCache.get(cacheKey);
-        if (cached) img.src = cached;
-        else {
-          void this.cb.onLoadImage(entry.id, p).then((res) => {
-            if (!res) return;
-            const url = res.url ?? (res.mime && res.data ? `data:${res.mime};base64,${res.data}` : "");
-            if (!url) return;
-            this.imageCache.set(cacheKey, url);
-            img.src = url;
-          });
-        }
+        this.pictures.show(img, `${entry.id}|${p}`, async () => {
+          const res = await this.cb.onLoadImage(entry.id, p);
+          return res?.url ?? (res?.mime && res.data ? `data:${res.mime};base64,${res.data}` : "");
+        });
         const frame = document.createElement("div");
         frame.className = "bp-entry-picture";
-        frame.append(img, mediaCopyButton("bp-tool-pill", () => img.src, p, true));
+        frame.append(img, mediaCopyButton("bp-tool-pill", () => originalPicture(img), p, true));
         imgs.appendChild(frame);
       }
       row.appendChild(imgs);
     }
 
     row.appendChild(this.makeEntryActions(entry, entry.kind === "user", prevUserAt));
-    return { fp, el: row };
+    return { fp, el: row, dispose: () => this.pictures.release(row) };
   }
 
   /** A picture in the timeline opens in the right viewer on a press (Enter or Space from the keyboard). */

@@ -236,7 +236,6 @@ pub fn stackups<'a>(p: &'a Profile, o: &Opts) -> Vec<&'a Stackup> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Change { pub at: String, pub key: String, pub cost: String, pub when: When, pub from: Option<Value>, pub to: Option<Value> }
 impl Change {
-    pub fn json(&self) -> Value { json!({"at": self.at, "key": self.key, "cost": self.cost, "when": self.when, "from": self.from, "to": self.to}) }
     pub fn line(&self) -> String {
         let s = |v: &Option<Value>| v.as_ref().map_or("none".into(), |v| v.to_string());
         let w = if self.when == When::default() { String::new() } else { format!(" {}", self.when.sig()) };

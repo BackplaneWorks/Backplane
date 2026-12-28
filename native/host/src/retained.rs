@@ -493,6 +493,14 @@ impl DeferredPack {
         self.packed.get().expect("packed set before live cleared").get()
     }
 
+    #[inline]
+    fn try_get_hot(&self) -> Option<PackedRef<'_>> {
+        if let Some(arc) = self.live.lock().unwrap_or_else(|e| e.into_inner()).as_ref().cloned() {
+            return Some(PackedRef::Shared(arc));
+        }
+        self.packed.get().and_then(Packed::try_get_hot)
+    }
+
     fn get_hot(&self) -> PackedRef<'_> {
         if let Some(arc) = self.live.lock().unwrap_or_else(|e| e.into_inner()).as_ref().cloned() {
             return PackedRef::Shared(arc);
@@ -531,7 +539,7 @@ impl From<serde_json::Value> for Packed {
     }
 }
 
-fn quick_est_bytes(value: &serde_json::Value) -> usize {
+pub(crate) fn quick_est_bytes(value: &serde_json::Value) -> usize {
     match value {
         serde_json::Value::Array(a) => (a.len().saturating_mul(16)).clamp(256, 64 << 10),
         serde_json::Value::Object(m) => (m.len().saturating_mul(32)).clamp(256, 32 << 10),
@@ -777,6 +785,17 @@ impl Packed {
                     .or_else(|| hot_packed_get(data).map(Arc::unwrap_or_clone))
                     .unwrap_or_else(|| with_buffers(|buf| buf.decode(data, *size)))),
             Self::Pending(d) => d.get(),
+        }
+    }
+
+    /// Borrow from `Small`, live `Pending`, or `HOT_PACKED` without ever decompressing.
+    /// Returns `None` if this entry is cold (`Deflated` and not in `HOT_PACKED`).
+    #[inline]
+    pub fn try_get_hot(&self) -> Option<PackedRef<'_>> {
+        match self {
+            Self::Small(v) => Some(PackedRef::Borrowed(v)),
+            Self::Deflated(data, _, _, _) => hot_packed_get(data).map(PackedRef::Shared),
+            Self::Pending(d) => d.try_get_hot(),
         }
     }
 

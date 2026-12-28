@@ -50,7 +50,7 @@ pub struct VLine { pub runs: Vec<VRun> }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct VCur { pub x: usize, pub y: usize, pub visible: bool }
 
-enum Par { G, U { cp: u32, owe: u8 }, E, I(u8), C { pv: u8, ps: Vec<u32>, cur: u32, inter: u8 }, O { acc: Vec<u8>, esc: bool }, S { esc: bool } }
+enum Par { G, U { cp: u32, owe: u8 }, E, I(u8), C { pv: u8, ps: Vec<u32>, cur: u32, inter: u8 }, O { acc: Vec<u8>, esc: bool }, S { esc: bool, pm: bool } }
 
 pub struct Vt {
     cols: usize, rows: usize, top: usize, bot: usize,
@@ -240,6 +240,40 @@ impl Vt {
     }
     fn ctl(&mut self, b: u8) { match b { 8 => self.goto(self.cur.x.saturating_sub(1), self.cur.y), 9 => self.tab(1), 10 | 11 | 12 => self.nl(), 13 => self.cr(), _ => {} } }
 
+    /// The style the next character gets, as one colour code that starts from none (empty: nothing is set). It has all of a pen: both colours, bold, dim, underline, inverse, hidden.
+    pub fn style(&self) -> Vec<u8> {
+        let p = self.cur.pen; if p == PEN0 { return vec![] }
+        let mut s = String::from("\x1b[0");
+        for (a, n) in [(A_BOLD, 1), (A_DIM, 2), (A_UL, 4), (A_INV, 7), (A_HID, 8)] { if p.at & a != 0 { s += &format!(";{n}") } }
+        // the first sixteen in their short form, as programs send them: xterm.js draws those, and not `38;5;n`, brighter when bold
+        for (c, at) in [(p.fg, 30), (p.bg, 40)] {
+            s += &match c { DEF => continue, 0..=7 => format!(";{}", at + c), 8..=15 => format!(";{}", at + 60 + c - 8), c if c < DEF => format!(";{};5;{c}", at + 8), c => format!(";{};2;{};{};{}", at + 8, (c >> 16) & 255, (c >> 8) & 255, c & 255) }
+        }
+        s += "m"; s.into_bytes()
+    }
+
+    /// The sequence or character that has begun and not ended, as bytes that bring a parser at rest to the same place (empty: it is at rest).
+    pub fn pending(&self) -> Vec<u8> {
+        let c = |lead: u32, cp: u32, more: u32| -> Vec<u8> { std::iter::once((lead | cp >> (6 * more)) as u8).chain((0..more).rev().map(|i| (0x80 | cp >> (6 * i) & 63) as u8)).collect() };
+        match &self.par {
+            Par::G => vec![],
+            // the lead byte's kind: how much is owed, and the value so far (a shorter form could not have it)
+            Par::U { cp, owe } => match (owe, *cp) { (1, v) if v < 0x20 => c(0xC0, v, 0), (1, v) if v < 0x400 => c(0xE0, v, 1), (1, v) => c(0xF0, v, 2), (2, v) if v < 0x10 => c(0xE0, v, 0), (2, v) => c(0xF0, v, 1), (_, v) => c(0xF0, v, 0) },
+            Par::E => vec![27],
+            Par::I(i) => vec![27, *i],
+            Par::C { pv, ps, cur, inter } => {
+                let mut b = b"\x1b[".to_vec(); if *pv != 0 { b.push(*pv) }
+                for p in ps { b.extend(format!("{p};").into_bytes()) }
+                if *cur != 0 { b.extend(cur.to_string().into_bytes()) }
+                if *inter != 0 { b.push(*inter) }
+                b
+            }
+            Par::O { acc, esc } => { let mut b = b"\x1b]".to_vec(); b.extend(acc); if *esc { b.push(27) } b }
+            // which string it is matters for a PM only: that one ends at a line break too
+            Par::S { esc, pm } => { let mut b = vec![27, if *pm { b'^' } else { b'_' }]; if *esc { b.push(27) } b }
+        }
+    }
+
     /// Feed bytes, any chunking.
     pub fn feed(&mut self, bytes: &[u8]) { for &b in bytes { self.byte(b) } }
     fn byte(&mut self, b: u8) {
@@ -270,7 +304,15 @@ impl Vt {
                 if esc { if b == b'\\' { self.osc(&acc) } else { self.after_esc(b) } }
                 else { match b { 7 => self.osc(&acc), 27 => self.par = Par::O { acc, esc: true }, 24 | 26 => {} _ => { if acc.len() < OSC_MAX { acc.push(b) } self.par = Par::O { acc, esc: false } } } }
             }
-            Par::S { esc } => match (esc, b) { (true, b'\\') | (_, 24) | (_, 26) => {} (_, 27) => self.par = Par::S { esc: true }, _ => self.par = Par::S { esc: false } },
+            // DCS, SOS, APC and PM: nothing of them is drawn, up to `ESC \`. A PM (`ESC ^`) is mostly none: output cut right after an ESC, then the tty's own
+            // echo of Ctrl-C or Ctrl-Z (`^C`), would hide the prompt and all that follows. So a PM ends at a line break or another escape sequence too, which then
+            // do their work. The others hold data that may have either (a tmux passthrough, sixel lines), and no echo starts one.
+            Par::S { esc, pm } => match (esc, b) {
+                (true, b'\\') | (_, 24) | (_, 26) => {}
+                (true, _) if pm => self.after_esc(b),
+                (false, b'\r' | b'\n') if pm => self.ctl(b),
+                _ => self.par = Par::S { esc: b == 27, pm },
+            },
         }
     }
     fn c0(&mut self, b: u8, stay: Par) { match b { 27 => self.par = Par::E, 24 | 26 => {} _ => { self.par = stay; self.ctl(b) } } }
@@ -292,7 +334,7 @@ impl Vt {
             0x20..=0x2f => self.par = Par::I(b),
             b'[' => self.par = Par::C { pv: 0, ps: vec![], cur: 0, inter: 0 },
             b']' => self.par = Par::O { acc: vec![], esc: false },
-            b'P' | b'X' | b'^' | b'_' => self.par = Par::S { esc: false },
+            b'P' | b'X' | b'^' | b'_' => self.par = Par::S { esc: false, pm: b == b'^' },
             0x30..=0x7e => self.esc(0, b),
             _ => {}
         }

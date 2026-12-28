@@ -71,6 +71,11 @@ pub fn snap(v: &Vt) -> Vec<u8> {
     s.into_bytes()
 }
 
+/// The snapshot for a client that gets the output after it too: `snap`, then the colours and style in force, then (last) the sequence or character the
+/// output has just begun. Without these the client draws what follows in the default colour, and prints the rest of the sequence (`36mz` where a colour was
+/// set). Every client's emulator takes these bytes as it takes the program's. Not for the file on disk: nothing comes after that one, and it ends in a reset.
+pub fn live(v: &Vt) -> Vec<u8> { let mut b = snap(v); b.extend(v.style()); b.extend(v.pending()); b }
+
 /// Emb.script: the command runs in the user's shell, then a mark the screen ignores (OSC 7799) and an interactive shell in its place.
 pub fn script(cmd: &str, shell: &str) -> String { format!("{cmd}\nprintf '\\033]7799;done %s\\007' \"$?\"\nexec '{shell}' -l") }
 /// Emb.done: the status a mark among `bs` carries ("" when there is none).
@@ -86,8 +91,6 @@ pub fn report(id: &str, title: &str, state: &str, text: &str) -> String { format
 /// Emb.note: the terminals that changed since the agent last read them ("" when none did).
 pub fn note(rs: &[String]) -> String { if rs.is_empty() { String::new() } else { format!("\n\n<terminals>\nWhat the terminals you opened in this chat show now (the person may have used them since):\n{}</terminals>", rs.concat()) } }
 
-/// Emb.live: pinned, or until the person sends a message after it was opened (or last restarted), or for 30 minutes.
-pub fn live(pinned: bool, touched: u64, last_user: u64, now: u64) -> bool { pinned || (last_user <= touched && now < touched + IDLE) }
 /// Et.stays: what a stopped program prints, and its end, are no news to an agent that has seen it.
 pub fn stays(seen: bool, state: &str) -> bool { seen && state == "stopped" }
 

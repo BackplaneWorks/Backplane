@@ -6,6 +6,7 @@ mod cloud; mod http; mod keep; mod pair; mod plan; mod run; mod store; mod sys;
 // The hub's updater, compiled in by path (as scopeprobe is), for `backplane builds keep`: the same trust rules, not a copy of them. run.rs reaches
 // rel.rs as `super::rel`, so both sit at the top here.
 #[allow(dead_code)] #[path = "../../host/src/update/rel.rs"] mod rel;
+use appkeep::pid_alive as alive; // for the updater's part.rs
 #[allow(dead_code)] #[path = "../../host/src/update/run.rs"] mod upd_run;
 /// What the hub's updater asks of its `plat` (run.rs: file modes and links; its tests: temp folders).
 #[allow(unused_imports)] mod plat {
@@ -83,8 +84,9 @@ fn start_guard(d: &Dir, safe: bool) -> Result<(), String> {
     if !extra.is_empty() { args.push("--".into()); args.extend(extra); }
     // a scope of its own (not the guard's), with no memory cap: `--mem` is accepted and ignored
     // only where a user systemd makes one (scopeprobe.rs: not in a container, WSL, or without a user manager; never with BACKPLANE_NO_SCOPE)
-    let mut c = if scopeprobe::probe(&|p| Command::new(p), &[], &[]).ok {
-        let mut c = Command::new(scopeprobe::program()); c.args(["--user", "--scope", "-q", "--"]).arg(&me); c
+    let s = scopeprobe::probe(&|p| Command::new(p), &[], &[]);
+    let mut c = if s.ok {
+        let mut c = Command::new(scopeprobe::program()); c.args(["--user", "--scope", "-q"]); if s.no_expand { c.arg("--expand-environment=no"); } c.arg("--").arg(&me); c
     } else { Command::new(&me) };
     c.args(&args).env_remove("BACKPLANE_AGENT_OWNER").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     for (k, v) in l["env"].as_object().into_iter().flatten() { if let Some(v) = v.as_str() { c.env(k, v); } }

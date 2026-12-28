@@ -120,36 +120,99 @@ final class VoiceModel {
     private(set) var always = false
     private(set) var alwaysWanted = false
     private(set) var alwaysPaused = ""
+    /// It listens again once the hub is done with the session before.
+    private(set) var alwaysWaits = false
+    @ObservationIgnored private var restart: Task<Void, Never>?
+    @ObservationIgnored private var session = HubSession()
     @ObservationIgnored private var openThread = ""
     @ObservationIgnored private var resumeAlways = false
     /// Threads whose dictation ends in a send (hold-to-talk let go).
     @ObservationIgnored private var sendsOnEnd: Set<String> = []
     func sendOnEnd(_ thread: String) { sendsOnEnd.insert(thread) }
+    /// The thread whose mic button is held to talk; nil once the connection is lost, so letting go does not start another recording.
+    @ObservationIgnored var holding: String?
+    @ObservationIgnored private var late = LateStop()
     @ObservationIgnored weak var client: DataClient?
 
-    init() { recorder.onGone = { [weak self] in self?.recorderGone() } }
+    /// Threads whose last dictation did not all reach the hub: the strip says so until it is closed or dictation starts again.
+    private var lost: Set<String> = []
+    /// The thread whose last words are still on their way, the microphone off.
+    private(set) var finishing: String?
+
+    init() {
+        recorder.onOff = { [weak self] in self?.micWentOff() }
+        recorder.onDone = { [weak self] thread, n, over in self?.uploaded(thread, n, over) }
+    }
+    /// The recorder ended: until its upload is over the strip says so.
+    private func micWentOff() { finishing = recorder.sending ? recorder.thread : nil; if active == recorder.thread { active = nil } }
+    /// A recording's upload is over: `n` bytes never arrived; `over`: because the hub had ended the session.
+    private func uploaded(_ thread: String, _ n: Int, _ over: Bool) {
+        if n > 0 { lost.insert(thread); sendsOnEnd.remove(thread) } // a message held to talk stays in the draft
+        if finishing == thread { finishing = nil }
+        if !recorder.active, active == thread { active = nil }
+        // always on: the hub starts it again a second after a session's end (`audio`); if not, and it is not paused, it was switched off elsewhere
+        if over, always { Task { try? await Task.sleep(for: .seconds(3)); if always, !alwaysWaits, !recorder.active, alwaysPaused.isEmpty { always = false } } }
+        if views[thread]?.on != true { sendHeld(thread) }
+    }
+    /// Hold-to-talk let go: the session ended with its last words written and all the sound arrived; the draft goes, with the undo window.
+    private func sendHeld(_ thread: String) {
+        guard finishing != thread, sendsOnEnd.remove(thread) != nil else { return }
+        var v = meta[thread] ?? [:]; v["via"] = "hold"; command(thread, cmd: "send", cut: 0, o: ["voice": v])
+    }
+    /// Always-on's stop: the last request goes when the hub has it (a second at most). A session that ends before the hub knows of the stop is started
+    /// again by the hub, beside the phone's next one.
+    private func tellAlwaysStop() async {
+        guard let client else { return }
+        let told = Flag(); Task { _ = try? await client.call("voice.stop", [:], as: DEmpty.self); told.on = true }
+        for _ in 0..<100 where !told.on { try? await Task.sleep(for: .milliseconds(10)) }
+    }
+    @MainActor private final class Flag { var on = false }
+    /// The hub hears of a stop (nil: always on).
+    private func tellStop(_ thread: String?) { guard let client else { return }; Task { _ = try? await client.call("voice.stop", thread.map { ["thread": $0] } ?? [:], as: DEmpty.self) } }
+    /// The microphone off, the hub knowing it; what was heard still goes.
+    private func micStopped() { recorder.stop(knows: true); micWentOff() }
+    /// A recording runs, or its last words are still on their way.
+    var dictating: Bool { recorder.active || recorder.sending }
+    /// The connection to the hub is gone, and the session with it (the hub ends it when its client goes).
+    func down() {
+        session.gone(); noWait(); always = false
+        let thread = recorder.thread
+        guard recorder.active || recorder.sending else { return }
+        // always on: nobody may have spoken, and a line that goes for a moment is no news
+        if !recorder.always { lost.insert(thread) }
+        late.off(thread, now: ProcessInfo.processInfo.systemUptime); if holding == thread { holding = nil }
+        recorder.drop(); micWentOff(); sendsOnEnd.remove(thread)
+        views[thread]?.on = false; marks[thread] = nil; cuts[thread] = nil; seqs[thread] = nil; level = 0
+    }
 
     func shown(_ thread: String) -> DVoiceView? {
         var v = views[thread] ?? DVoiceView()
         if v.note.isEmpty, let n = local[thread] { v.note = n; v.bad = true }
+        if v.note.isEmpty, lost.contains(thread) { v.note = Tr.voice_error(error: Tr.t("the upload did not arrive whole")); v.bad = true }
         if active == thread { v.on = true }
+        if finishing == thread { v.on = true; v.status = "Finishing…" }
         if pending?.thread == thread || countdown?.thread == thread || (said?.thread == thread && said!.until > Date()) { return v }
         return v.showing ? v : nil
     }
     func listening(_ thread: String) -> Bool { active == thread || views[thread]?.on == true }
 
     // MARK: the press
-    func press(_ thread: String, draft: String, caret: Int) {
+    /// False: the press was the stop of a recording that a lost connection had just ended.
+    @discardableResult func press(_ thread: String, draft: String, caret: Int) -> Bool {
+        if !listening(thread), late.takes(thread, now: ProcessInfo.processInfo.systemUptime) { return false }
+        toggle(thread, draft: draft, caret: caret); return true
+    }
+    private func toggle(_ thread: String, draft: String, caret: Int) {
         guard let client else { return }
-        local[thread] = nil
+        if finishing == thread { return } // its last words are still on their way
+        local[thread] = nil; lost.remove(thread)
         if listening(thread) {
-            recorder.stop(); let was = active == thread; if was { active = nil }
-            Task { _ = try? await client.call("voice.stop", ["thread": thread], as: DEmpty.self) }
+            if active == thread, recorder.stop() { micWentOff() } else { tellStop(thread) }
             return
         }
         guard active == nil, let link = client.link else { return }
         Task {
-            switch await recorder.begin(link: link) {
+            switch await recorder.begin(link: link, thread: thread, always: false, tell: { [weak self] in self?.tellStop(thread) }) {
             case .refused: local[thread] = "Microphone access is off for Backplane. Turn it on in Settings, then press the mic again."; return
             case .failed: local[thread] = "The microphone could not start."; return
             case .ok: break
@@ -157,18 +220,21 @@ final class VoiceModel {
             active = thread
             marks[thread] = caret; cuts[thread] = nil; seqs[thread] = nil
             do {
+                let until = Date().addingTimeInterval(6) // it records already; a start beside the old session is refused
+                while await askOld(), Date() < until { try? await Task.sleep(for: .milliseconds(300)) }
                 let r: DVoiceStart = try await client.call("voice.start", ["thread": thread, "draft": draft, "caret": caret])
-                if r.path.isEmpty { recorder.gone(); if active == thread { active = nil } } else { recorder.address(path: r.path) }
+                if r.path.isEmpty { recorder.gone(); if active == thread { active = nil } }
+                // a recording begun while the line was away is dropped as the app dials again: the hub must not go on listening to nobody
+                else if !recorder.address(path: r.path) { tellStop(thread) }
             } catch {
                 recorder.gone(); if active == thread { active = nil }
                 local[thread] = error.localizedDescription
             }
         }
     }
-    private func recorderGone() { active = nil }
 
     func act(_ thread: String, _ b: DVoiceButton, value: String? = nil, draft: String) {
-        if b.action == "voice-err" { local[thread] = nil }
+        if b.action == "voice-err" { local[thread] = nil; lost.remove(thread) }
         guard let client else { return }
         Task { _ = try? await client.call("voice.act", ["thread": thread, "action": b.action, "value": value ?? b.value, "draft": draft], as: DEmpty.self) }
     }
@@ -193,7 +259,8 @@ final class VoiceModel {
     func resync() async {
         guard let client else { return }
         for t in Set(views.filter { $0.value.on }.keys).union(active.map { [$0] } ?? []) {
-            if let r: DVoiceViewReply = try? await client.call("voice.view", ["thread": t]) { frame(["ev": "view", "thread": t, "view": r.view]) }
+            // an answer from before the hub had heard of a recording that began meanwhile does not end that (its own frame or a refused upload does)
+            if let r: DVoiceViewReply = try? await client.call("voice.view", ["thread": t]), r.view["on"] as? Bool == true || !recorder.active || recorder.thread != t { frame(["ev": "view", "thread": t, "view": r.view, "asked": true]) }
         }
     }
 
@@ -206,11 +273,12 @@ final class VoiceModel {
         case "view":
             guard let v = o["view"] as? [String: Any] else { return }
             let view = DVoiceView(v)
+            // the session a lost connection left behind: its end is told to nobody, and the mic button would stop it for ever instead of starting
+            if o["asked"] != nil { session.asked(thread, on: view.on); if session.ask == thread { return } }
             if let a = v["always"] as? [String: Any], a["on"] as? Bool == true { alwaysPaused = a["paused"] as? String ?? "" }
-            views[thread] = view
-            if !view.on { marks[thread] = nil; cuts[thread] = nil; seqs[thread] = nil; if countdown?.thread == thread { countdown = nil }; level = 0; if active == thread { recorder.gone(); active = nil } }
-            // hold-to-talk let go: the session ended with its last words written; the draft goes, with the undo window
-            if !view.on && sendsOnEnd.remove(thread) != nil { var v = meta[thread] ?? [:]; v["via"] = "hold"; command(thread, cmd: "send", cut: 0, o: ["voice": v]) }
+            views[thread] = view; if o["asked"] == nil { session.view(thread, on: view.on) }
+            if !view.on { marks[thread] = nil; cuts[thread] = nil; seqs[thread] = nil; if countdown?.thread == thread { countdown = nil }; level = 0; if recorder.thread == thread { recorder.gone(); if active == thread { active = nil } } }
+            if !view.on { sendHeld(thread) }
         case "level": level = max(0, min(100, n("v")))
         case "edit":
             if let c = o["cut"] as? Int, c < (cuts[thread] ?? 0) { return } // made before this phone's send: it belongs to nothing now
@@ -229,11 +297,16 @@ final class VoiceModel {
         case "command": countdown = nil; command(thread, cmd: o["cmd"] as? String ?? "", cut: n("cut"), o: o)
         case "always":
             alwaysWanted = o["want"] as? Bool ?? false
-            if alwaysWanted, o["running"] as? Bool != true, !always { alwaysStart() } else if !alwaysWanted { always = false; alwaysPaused = "" }
+            if alwaysWanted, o["running"] as? Bool != true, !always { alwaysStart() } else if !alwaysWanted { noWait(); if always { micStopped() }; always = false; alwaysPaused = "" }
+        case "stop": // stopped, but not here (another window, Settings)
+            if recorder.active, always || recorder.thread == thread { always = false; micStopped() }
         case "audio":
             // always on started again by the hub: the microphone goes on into the new session
             if always, let path = o["path"] as? String, !path.isEmpty, let link = client.link {
-                Task { if !recorder.active { _ = await recorder.begin(link: link) }; active = thread; recorder.address(path: path) }
+                Task {
+                    if !recorder.address(path: path) { recorder.gone(); _ = await recorder.begin(link: link, thread: thread, always: true, tell: { [weak self] in await self?.tellAlwaysStop() }); recorder.address(path: path) }
+                    active = thread
+                }
             }
         case "countdown": countdown = n("ms") > 0 ? (thread, Date().addingTimeInterval(Double(n("ms")) / 1000)) : nil
         case "meta": meta[thread] = o["voice"] as? [String: Any]
@@ -244,18 +317,49 @@ final class VoiceModel {
 
     // MARK: always on
     /// The app connected: the hub says whether always-on is wanted (its `always` frame starts it).
-    func connected() { guard let client, client.has("voice") else { return }; Task { _ = try? await client.call("voice.always", [:], as: DEmpty.self) } }
+    func connected() {
+        guard let client, client.has("voice") else { return }
+        Task {
+            if let path = recorder.takeOld(), let link = client.link {
+                await HubSession.endOld(post: { await VoiceRecorder.there(link, path, $0) }, stop: { if session.ask != nil { _ = try? await client.call("voice.stop", [:], as: DEmpty.self) } })
+            }
+            _ = try? await client.call("voice.always", [:], as: DEmpty.self)
+        }
+    }
     /// The thread the person has open ("" none): the next message goes there (Bub's chat when none).
     func open(_ thread: String) {
         guard openThread != thread else { return }; openThread = thread
         if always, let client { Task { _ = try? await client.call("voice.act", ["thread": "", "action": "voice-target", "value": thread, "draft": ""], as: DEmpty.self) } }
     }
     func alwaysStart() {
-        guard let client, let link = client.link, active == nil else { return }
+        guard client?.link != nil, active == nil, !alwaysWaits else { return }
         always = true; alwaysPaused = ""
+        if session.free(sending: recorder.sending) { alwaysBegin(); return }
+        alwaysWaits = true
+        restart = Task {
+            let until = Date().addingTimeInterval(40) // after a stop the hub waits up to 15 s for the last sound, and up to 20 s for its words
+            while !session.free(sending: recorder.sending), Date() < until {
+                _ = await askOld()
+                if Task.isCancelled { return }
+                if !session.free(sending: recorder.sending) { try? await Task.sleep(for: .milliseconds(session.ask == nil ? 50 : 300)) }
+                if Task.isCancelled { return }
+            }
+            alwaysWaits = false
+            if recorder.active { always = false } else if always { alwaysBegin() }
+        }
+    }
+    /// Is the session that a lost connection left behind still on?
+    private func askOld() async -> Bool {
+        guard let t = session.ask else { return false }
+        if let r: DVoiceViewReply = try? await client?.call("voice.view", ["thread": t]) { session.asked(t, on: r.view["on"] as? Bool ?? false) }
+        return session.ask != nil
+    }
+    private func noWait() { restart?.cancel(); alwaysWaits = false }
+    private func alwaysBegin() {
+        guard let client, let link = client.link else { return }
         let thread = openThread
         Task {
-            guard await recorder.begin(link: link) == .ok else { always = false; return }
+            guard await recorder.begin(link: link, thread: thread, always: true, tell: { [weak self] in await self?.tellAlwaysStop() }) == .ok else { always = false; return }
             active = thread; marks[thread] = 0
             if let r: DVoiceStart = try? await client.call("voice.start", ["thread": thread, "draft": "", "caret": 0, "always": true]), !r.path.isEmpty { recorder.address(path: r.path) }
             else { recorder.gone(); active = nil; always = false }
@@ -263,8 +367,8 @@ final class VoiceModel {
     }
     /// The pill: stop listening (always-on is muted until pressed again), or listen.
     func alwaysToggle() {
-        guard let client else { return }
-        if always { always = false; recorder.stop(); active = nil; Task { _ = try? await client.call("voice.stop", [:], as: DEmpty.self) } } else { alwaysStart() }
+        if alwaysWaits { noWait(); always = false; return } // the stop before it is told already, or goes with the last words
+        if always { always = false; if recorder.stop() { micWentOff() } else { active = nil; tellStop(nil) } } else { alwaysStart() }
     }
     /// The app went to the background (it stops listening) or came back (it listens again if it was).
     func background(_ away: Bool) { if away { resumeAlways = always; if always { alwaysToggle() } } else if resumeAlways { resumeAlways = false; alwaysStart() } }
@@ -284,7 +388,7 @@ final class VoiceModel {
     /// Undo on the bubble of a message just sent by voice: the hub takes it back (out of the queue, or its turn stopped) and its words return to the draft.
     func unsend() {
         guard let client, let r = recent else { return }
-        recent = nil
+        recent = nil; client.takeBack(r.thread, r.cid)
         Task { _ = try? await client.call("voice.act", ["thread": r.thread, "action": "voice-undo", "value": r.cid, "draft": ""], as: DEmpty.self) }
         Task { _ = try? await client.call("voice.act", ["thread": r.thread, "action": "voice-undid", "value": "send", "draft": ""], as: DEmpty.self) }
         if !r.text.isEmpty {
@@ -340,13 +444,9 @@ final class VoiceModel {
         Task { @MainActor [weak self] in try? await Task.sleep(nanoseconds: 3_000_000_000); self?.deliver(id) }
     }
     func deliver(_ id: Int) {
-        guard let client, let p = pending, p.id == id else { return }
+        guard client != nil, let p = pending, p.id == id else { return }
         pending = nil
-        if p.cmd == "send" {
-            let (images, files) = client.takePendingAttachments(p.thread)
-            client.send(p.thread, p.text, images: images, reply: client.replying[p.thread], files: files)
-        }
-        said = (p.thread, p.cmd == "send" ? "Sent by voice" : "Draft cleared by voice", Date().addingTimeInterval(2))
+        said = (p.thread, "Draft cleared by voice", Date().addingTimeInterval(2))
     }
     /// Keep talking: no end-of-turn send for this pause.
     func hold() {
@@ -372,12 +472,15 @@ final class VoiceModel {
         guard let client, let r: DVoicePage = try? await client.call("voice.page") else { return }
         setRows(r.rows)
     }
-    /// A press on a row's button; `fields` are the texts typed in the page. Returns the hub's error for the row, if any.
-    func pageAct(action: String, value: String, fields: [String: String]) async -> String {
+    /// A press on a row's button; `typed`: the boxes the person changed. The OpenAI key goes as voice.key, the TypeSafe key as secret.set. Returns the hub's error for the row, if any.
+    func pageAct(action: String, value: String, typed: [String: String]) async -> String {
         guard let client else { return "" }
         do {
-            if action == "secret-save" { _ = try await client.call("voice.key", ["key": fields["kval"] ?? ""], as: DEmpty.self) }
-            else { _ = try await client.call("voice.page.act", ["action": action, "value": action == "voice-term" ? (fields["vterm"] ?? "") : action == "voice-phrases" ? (fields["vphrase"] ?? "") : value], as: DEmpty.self) }
+            if let sent = VoiceEdit.sends(action, value, typed: typed) {
+                if action != "secret-save" { _ = try await client.call("voice.page.act", ["action": action, "value": sent], as: DEmpty.self) }
+                else if VoiceEdit.box(action, value) == "kval" { _ = try await client.call("voice.key", ["key": sent], as: DEmpty.self) }
+                else if let q = mcpVaultSave(packed: value, value: sent) { _ = try await client.call("secret.set", q, as: DEmpty.self) }
+            }
             await loadPage()
             return ""
         } catch { await loadPage(); return error.localizedDescription }
@@ -518,9 +621,10 @@ struct DataVoiceSection: View {
             empty: Tr.t("Not connected"),
             autoOpenAdv: highlightRow == "voice-adv",
             advAnchorId: "voice-adv",
-            highlighted: highlightRow == "dictation"
-        ) { _, b, fields in
-            await client.voice.pageAct(action: b.action, value: b.value, fields: fields)
+            highlighted: highlightRow == "dictation",
+            spent: VoiceEdit.box
+        ) { _, b, typed in
+            await client.voice.pageAct(action: b.action, value: b.value, typed: typed)
         }
         .task(id: client.conn) { if client.conn == .online { await client.voice.loadPage() } }
     }
@@ -541,8 +645,7 @@ enum DPageLocal {
         case "copy", "copy-text": UIPasteboard.general.string = value
         case "share-text":
             let vc = UIActivityViewController(activityItems: [value], applicationActivities: nil)
-            let top = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController }.first
-            var at = top; while let p = at?.presentedViewController { at = p }
+            let at = DDownloads.topVC()
             vc.popoverPresentationController?.sourceView = at?.view
             at?.present(vc, animated: true)
         default: if let u = webURL(value) { UIApplication.shared.open(u) }
@@ -559,6 +662,9 @@ struct DPageRows: View {
     var autoOpenAdv = false
     var advAnchorId: String? = nil
     var highlighted = false
+    /// The box a press (action, value) sends. With it `act` gets the boxes the person changed, not the hub's text of the others, and only that box is emptied
+    /// when the hub took it.
+    var spent: ((String, String) -> String?)? = nil
     let act: (DVoiceRow, (label: String, action: String, value: String, on: Bool), [String: String]) async -> String
     @State private var typed: [String: String] = [:]
     @State private var errors: [Int: String] = [:]
@@ -627,19 +733,19 @@ struct DPageRows: View {
                      pendingLabel: { inFlight.labelFor(action: $0, value: $1) },
                      text: { binding($0) }, press: { press(r, $0) })
     }
-    private func binding(_ f: DVoiceField) -> Binding<String> { Binding(get: { typed[f.name] ?? f.value }, set: { typed[f.name] = $0 }) }
+    private func binding(_ f: DVoiceField) -> Binding<String> { Binding(get: { typed[f.name] ?? f.value }, set: { if typed[f.name] != nil || $0 != f.value { typed[f.name] = $0 } }) }
     private func press(_ r: DVoiceRow, _ b: (label: String, action: String, value: String, on: Bool)) {
         if DPageLocal.run(b.action, b.value) { told[r.id] = DPageLocal.copied(b.action) ? Tr.t("Copied") : nil; return }
         guard inFlight.start(action: b.action, value: b.value) else { return }
         var fields: [String: String] = [:]
-        for f in r.fields { fields[f.name] = typed[f.name] ?? f.value }
+        for f in r.fields { fields[f.name] = typed[f.name] ?? (spent == nil ? f.value : nil) }
         Task {
             defer { inFlight.finish(action: b.action, value: b.value) }
             let err = await act(r, b, fields)
             errors[r.id] = err.isEmpty ? nil : err
             // a refusal under a folded row opens the fold, where the person is looking
             if !err.isEmpty, r.adv { advOpen = true }
-            if err.isEmpty { for f in r.fields { typed[f.name] = nil } }
+            if err.isEmpty { for f in r.fields where spent == nil || spent?(b.action, b.value) == f.name { typed[f.name] = nil } }
         }
     }
 }

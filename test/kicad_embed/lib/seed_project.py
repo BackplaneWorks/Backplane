@@ -127,12 +127,6 @@ def main() -> None:
         '(fp_lib_table\n  (version 7)\n  (lib (name "proj_fps")(type "KiCad")(uri "${KIPRJMOD}/proj_fps.pretty")(options "")(descr ""))\n)\n',
     )
 
-    # Hierarchical schematic copy in a separate subfolder for hierarchy checks
-    hier_src = os.path.join(fixtures, "complex_hierarchy.kicad_sch")
-    if os.path.isfile(hier_src):
-        shutil.copy2(hier_src, os.path.join(proj, "extra", "complex_hierarchy.kicad_sch") if False else os.path.join(proj, "complex_hierarchy_ref.txt"))
-        os.remove(os.path.join(proj, "complex_hierarchy_ref.txt"))
-
     # KEMBED_PROJ_SRC=<a real project folder>: a copy of it instead of the fixture (its own .backplane.json names the board; never the original)
     src = os.environ.get("KEMBED_PROJ_SRC", "")
     if src:

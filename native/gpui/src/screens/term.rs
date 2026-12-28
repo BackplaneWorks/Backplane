@@ -31,7 +31,36 @@ const HEAD: f32 = 28.;
 
 /// A screen this client holds: the panel's shells and the chat terminals' cards share them (a popped-out card is the same screen).
 /// `state` is the hub's word for it (running, done N, exited N, stopped; "" before the hub said), `focus` a card's keyboard.
-struct Screen { vt: Vt, pid: i32, used: u64, state: String, focus: Option<FocusHandle>, open: bool, home: (u16, u16), title: String, scroll: usize }
+struct Screen { vt: Vt, pid: i32, used: u64, state: String, focus: Option<FocusHandle>, open: bool, home: (u16, u16), title: String, wheel: Wheel }
+/// What the wheel did to a terminal: `scroll` rows back into the scrollback (0: the live screen), and the part of a line not moved yet.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Wheel { pub scroll: usize, rest: f32 }
+impl Wheel {
+    /// The wheel turned by `lines` (up is positive; a touchpad sends parts of a line), which are `times` as many in the scrollback. A full-screen program that takes keys (`keys`: it runs,
+    /// and its machine is there) gets a press of Up or Down for each line, a screenful at most, as other terminals do: the scrollback is the
+    /// shell's, not the program's. Else the scrollback moves. Answers whether it moved, and the bytes for the program.
+    pub fn turn(&mut self, vt: &Vt, keys: bool, (lines, times): (f32, f32)) -> (bool, Vec<u8>) {
+        let program = vt.alt() && keys;
+        let lines = if program { lines } else { lines * times };
+        if self.rest * lines < 0. { self.rest = 0. }
+        self.rest += lines;
+        // ten tenths are a line, though they add up to a little less
+        let n = (self.rest + 0.001f32.copysign(self.rest)).trunc();
+        self.rest -= n;
+        if program {
+            let moved = self.scroll > 0; self.scroll = 0;
+            let presses = (n.abs() as usize).min(vt.rows());
+            return (moved, vt.key(keysym(if n > 0. { "up" } else { "down" }).unwrap_or(0), 0, 0).repeat(presses))
+        }
+        let (was, end) = (self.scroll, vt.history());
+        self.scroll = (was as i64 + n as i64).clamp(0, end as i64) as usize;
+        if self.scroll == if lines > 0. { end } else { 0 } { self.rest = 0. }
+        (self.scroll != was, vec![])
+    }
+}
+/// An event's lines, and how many times as far the scrollback goes: a wheel's lines are the system's already (3 a step on Linux), and three times
+/// that is what the scrollback has always moved.
+fn wheel_lines(e: &ScrollWheelEvent) -> (f32, f32) { match e.delta { ScrollDelta::Pixels(p) => (f32::from(p.y) / LINE_PX, 1.), ScrollDelta::Lines(l) => (l.y, 3.) } }
 /// A selection by the mouse: (absolute row, column) at each end; rows count from the top of the scrollback.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Sel { pub a: (usize, usize), pub b: (usize, usize) }
@@ -62,6 +91,8 @@ struct SigninConn {
 
 pub struct Term {
     remote: Option<String>,
+    /// the hub that stood in for the chosen one when that terminal was opened (`Offers::on_home`): only through the same hub is it reached
+    remote_via: Option<String>,
     remote_status: String,
     remote_name: String,
     remote_ready: bool,
@@ -85,8 +116,7 @@ pub struct Term {
     dragging: bool,
     /// What the drag extends by, and what the double or triple click selected (the drag keeps it; the bare cell on a blank).
     unit: Unit, origin: Option<Sel>,
-    /// Rows scrolled back into the scrollback (0: the live screen).
-    pub scroll: usize,
+    pub wheel: Wheel,
     tick: u64,
     /// The harness's `keys` step, typed on the next frame.
     pub script: Option<String>,
@@ -164,9 +194,7 @@ pub fn grid_size(w: f32, h: f32, cw: f32, lh: f32) -> (u16, u16) {
     let f = |a: f32, b: f32, max: usize| ((a / b.max(1.)).floor().max(1.) as usize).min(max) as u16;
     (f(w, cw, vt::MAX_COLS), f(h, lh, vt::MAX_ROWS))
 }
-/// The panel's place and size in a window of `vw` x `vh`: (x, y, w, h).
-pub fn panel(vw: f32, vh: f32) -> (f32, f32, f32, f32) { panel_in(vw, vh, 0., 0.) }
-/// The same between the sidebar (`left` wide) and the rail (`right`): centred on the thread's column, never over the sidebar (it hung 63 px over it).
+/// The panel's place and size, (x, y, w, h), in a window of `vw` x `vh` between the sidebar (`left` wide) and the rail (`right`): centred on the thread's column, never over the sidebar (it hung 63 px over it).
 pub fn panel_in(vw: f32, vh: f32, left: f32, right: f32) -> (f32, f32, f32, f32) {
     let area = (vw - left - right).max(320.);
     let w = (area - 160.).min(1000.).max(320.).min(area); let h = (vh * 0.48).min(460.).max(180.);
@@ -191,12 +219,27 @@ fn row_text(vt: &Vt, abs: usize) -> String {
     let start = abs.min(hist);
     vt.lines(hist - start).get(abs - start).map(|l| l.runs.iter().map(|r| r.text.as_str()).collect()).unwrap_or_default()
 }
+/// The texts of `rows` (absolute), each as `row_text` has it. The emulator builds a whole screen at a time: each is asked for once.
+fn row_texts(vt: &Vt, rows: std::ops::Range<usize>) -> Vec<String> { row_texts_from(vt.history(), vt.rows(), rows, |scroll| vt.lines(scroll)) }
+fn row_texts_from(hist: usize, high: usize, rows: std::ops::Range<usize>, mut screen: impl FnMut(usize) -> Vec<vt::VLine>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(rows.len());
+    let written = rows.end.min(hist + high);
+    while rows.start + out.len() < written {
+        let abs = rows.start + out.len();
+        let start = abs.min(hist);
+        let lines = screen(hist - start);
+        let Some(seen) = lines.get(abs - start..).filter(|l| !l.is_empty()) else { break };
+        out.extend(seen.iter().take(written - abs).map(|l| l.runs.iter().map(|r| r.text.as_str()).collect::<String>()));
+    }
+    out.resize(rows.len(), String::new());
+    out
+}
 /// What a selection covers, rows joined by newlines (trailing blanks are not part of a row).
 pub fn selected_text(vt: &Vt, s: &Sel) -> String {
     let ((r0, c0), (r1, c1)) = s.span();
     let mut out = vec![];
-    for r in r0..=r1 {
-        let t: Vec<char> = row_text(vt, r).chars().collect();
+    for (r, t) in (r0..=r1).zip(row_texts(vt, r0..r1 + 1)) {
+        let t: Vec<char> = t.chars().collect();
         let (from, to) = (if r == r0 { c0 } else { 0 }, if r == r1 { c1 + 1 } else { usize::MAX });
         out.push(t.iter().skip(from).take(to.saturating_sub(from)).collect::<String>().trim_end().to_string());
     }
@@ -227,7 +270,7 @@ pub struct CardView<'a> { pub vt: &'a Vt, pub state: &'a str, pub focus: Option<
 /// All text currently in a terminal screen (scrollback + active rows), trailing blank lines stripped.
 pub fn card_text(vt: &Vt) -> String {
     let total = vt.history() + vt.rows();
-    let mut lines: Vec<String> = (0..total).map(|r| row_text(vt, r).trim_end().to_string()).collect();
+    let mut lines: Vec<String> = row_texts(vt, 0..total).iter().map(|t| t.trim_end().to_string()).collect();
     while lines.last().is_some_and(|l| l.is_empty()) { lines.pop(); }
     lines.join("\n")
 }
@@ -269,9 +312,11 @@ fn masked_runs(runs: &[vt::VRun], masked: &str) -> Vec<vt::VRun> {
 }
 
 impl Term {
+    /// `on_home`: the hub that stands in for the chosen one now.
+    fn reached(&self, on_home: Option<&str>) -> bool { self.remote.is_some() && self.remote_via.as_deref() == on_home }
     pub fn new(focus: FocusHandle) -> Term { Term { focus: Some(focus), ..Term::new_detached() } }
     pub fn new_detached() -> Term {
-        Term { remote: None, remote_name: String::new(), remote_ready: false, remote_status: String::new(), remote_tag: MACHINE_TAG, pending: HashMap::new(), signin_conns: HashMap::new(), signin_pending: HashMap::new(), open: false, place: None, key: String::new(), screens: HashMap::new(), focus: None, size: (100, 24), cell: (8., LINE_PX), grid: Rc::new(Cell::new(Bounds::default())), sel: None, dragging: false, unit: Unit::Cell, origin: None, scroll: 0, tick: 0, script: None, focus_card: None, card_focused: None, focus_panel: false, prefill: None }
+        Term { remote: None, remote_via: None, remote_name: String::new(), remote_ready: false, remote_status: String::new(), remote_tag: MACHINE_TAG, pending: HashMap::new(), signin_conns: HashMap::new(), signin_pending: HashMap::new(), open: false, place: None, key: String::new(), screens: HashMap::new(), focus: None, size: (100, 24), cell: (8., LINE_PX), grid: Rc::new(Cell::new(Bounds::default())), sel: None, dragging: false, unit: Unit::Cell, origin: None, wheel: Wheel::default(), tick: 0, script: None, focus_card: None, card_focused: None, focus_panel: false, prefill: None }
     }
     pub fn is_remote(&self) -> bool { self.remote.is_some() }
     pub fn focused(&self, window: &Window) -> bool { self.focus.as_ref().is_some_and(|f| f.is_focused(window)) }
@@ -285,7 +330,7 @@ impl Term {
             let Some(old) = self.screens.iter().filter(|(k, _)| *k != &self.key && !self.signin_conns.contains_key(*k)).min_by_key(|(_, s)| s.used).map(|(k, _)| k.clone()) else { break };
             self.screens.remove(&old);
         }
-        self.screens.insert(key.into(), Screen { vt: Vt::new(self.size.0 as usize, self.size.1 as usize), pid: 0, used: tick, state: String::new(), focus: None, open: false, home: (0, 0), title: String::new(), scroll: 0 });
+        self.screens.insert(key.into(), Screen { vt: Vt::new(self.size.0 as usize, self.size.1 as usize), pid: 0, used: tick, state: String::new(), focus: None, open: false, home: (0, 0), title: String::new(), wheel: Wheel::default() });
         true
     }
     /// A card's screen: made at the entry's size when this client holds none (True: ask the hub for a snapshot). Its keyboard is made once.
@@ -297,14 +342,25 @@ impl Term {
         if s.focus.is_none() { s.focus = Some(focus()) }
         fresh
     }
-    pub fn card(&self, key: &str) -> Option<CardView<'_>> { self.screens.get(key).map(|s| CardView { vt: &s.vt, state: &s.state, focus: s.focus.as_ref(), open: s.open, home: s.home, scroll: s.scroll.min(s.vt.history()) }) }
-    pub fn card_toggle(&mut self, key: &str) { if let Some(s) = self.screens.get_mut(key) { s.open = !s.open; if !s.open { s.scroll = 0; } } }
-    pub fn card_scroll(&mut self, key: &str, delta: i64) -> bool {
-        let Some(s) = self.screens.get_mut(key) else { return false };
-        let next = (s.scroll as i64 + delta).clamp(0, s.vt.history() as i64) as usize;
-        if next == s.scroll { return false }
-        s.scroll = next;
-        true
+    pub fn card(&self, key: &str) -> Option<CardView<'_>> { self.screens.get(key).map(|s| CardView { vt: &s.vt, state: &s.state, focus: s.focus.as_ref(), open: s.open, home: s.home, scroll: s.wheel.scroll.min(s.vt.history()) }) }
+    pub fn card_toggle(&mut self, key: &str) { if let Some(s) = self.screens.get_mut(key) { s.open = !s.open; if !s.open { s.wheel = Wheel::default(); } } }
+    /// The wheel over the terminal on show: whether its history moved, and the keys for its program.
+    pub fn turn(&mut self, lines: (f32, f32)) -> (bool, Vec<u8>) {
+        let Some(s) = self.screens.get(&self.key) else { return (false, vec![]) };
+        self.wheel.turn(&s.vt, live(&s.state) && (self.remote.is_none() || self.remote_ready), lines)
+    }
+    /// The wheel over an expanded card. A full-screen program gets keys only when the card has the keyboard: a person scrolling the thread past
+    /// it means the thread, and its screen stays as it is.
+    pub fn card_turn(&mut self, key: &str, lines: (f32, f32)) -> (bool, Vec<u8>) {
+        let focused = self.card_focused.as_deref() == Some(key);
+        let Some(s) = self.screens.get_mut(key) else { return (false, vec![]) };
+        let keys = live(&s.state);
+        if keys && s.vt.alt() && !focused { return (std::mem::take(&mut s.wheel).scroll > 0, vec![]) }
+        s.wheel.turn(&s.vt, keys, lines)
+    }
+    /// Whether the wheel over this card is its program's, and the thread's under it stays where it is.
+    pub fn card_holds_wheel(&self, key: &str) -> bool {
+        self.card_focused.as_deref() == Some(key) && self.screens.get(key).is_some_and(|s| s.open && s.vt.alt() && live(&s.state))
     }
     pub fn card_focus(&self, key: &str) -> Option<FocusHandle> { self.screens.get(key).and_then(|s| s.focus.clone()) }
     fn card_keys(&self) -> impl Iterator<Item = (&String, &FocusHandle)> { self.screens.iter().filter_map(|(k, s)| s.focus.as_ref().map(|f| (k, f))) }
@@ -324,7 +380,7 @@ impl Term {
         let replies = s.vt.replies().to_vec(); s.vt.drain();
         let off = (s.vt.cols(), s.vt.rows()) != (cols, rows);
         if key == self.key {
-            if self.scroll > 0 { self.scroll = self.scroll.min(s.vt.history()); }
+            if self.wheel.scroll > 0 { self.wheel.scroll = self.wheel.scroll.min(s.vt.history()); }
             (if self.open { replies } else { vec![] }, off)
         } else if self.signin_conns.contains_key(key) {
             (replies, false)
@@ -369,7 +425,7 @@ impl Term {
         let (x, y) = (f32::from(p.x - b.origin.x).max(0.), f32::from(p.y - b.origin.y).max(0.));
         let col = ((x / self.cell.0) as usize).min(vt.cols().saturating_sub(1));
         let row = ((y / self.cell.1) as usize).min(vt.rows().saturating_sub(1));
-        Some((vt.history() - self.scroll.min(vt.history()) + row, col))
+        Some((vt.history() - self.wheel.scroll.min(vt.history()) + row, col))
     }
 }
 
@@ -385,7 +441,7 @@ impl Backplane {
         t.open = true;
         t.key.clear();
         t.sel = None;
-        t.scroll = 0;
+        t.wheel = Wheel::default();
         t.prefill = None;
         t.focus_panel = true;
         t.remote_tag += 1;
@@ -395,11 +451,20 @@ impl Backplane {
             .and_then(|b| b["machineName"].as_str())
             .or_else(|| rows().find(|r| r["machine"] == link).and_then(|r| r["label"].as_str())).unwrap_or(link).to_owned();
         t.remote = Some(link.to_owned());
+        t.remote_via = self.screens.offers.on_home.clone();
         t.remote_ready = false;
         t.remote_status = trs("Connecting…");
         self.remote_request(cx);
     }
+    /// Whether the window's connection is to the hub its terminal on another machine was opened through. While the home hub stands in, nothing about that
+    /// terminal is said to it: it knows no such one. Back on its own hub the window asks for it again (`term_rejoin`).
+    fn remote_here(&self) -> bool { self.screens.term.reached(self.screens.offers.on_home.as_deref()) }
     fn remote_request(&mut self, cx: &mut Context<Self>) {
+        if !self.remote_here() {
+            let t = &mut self.screens.term;
+            if t.remote.is_some() { t.remote_status = tf("machines.setup.ui.disconnected", &[("reason", crate::i18n::t("remote.away").into())]); cx.notify(); }
+            return
+        }
         let t = &mut self.screens.term;
         let Some(link) = t.remote.clone() else { return };
         if t.pending.contains_key(&t.remote_tag) { return }
@@ -410,7 +475,7 @@ impl Backplane {
             t.screens.remove(&t.key);
             t.key.clear();
             t.sel = None;
-            t.scroll = 0;
+            t.wheel = Wheel::default();
         }
         let (method, params) = if t.key.is_empty() {
             ("machine.term.new", json!({"on":link,"cols":t.size.0,"rows":t.size.1}))
@@ -499,19 +564,34 @@ impl Backplane {
         if key.is_empty() { self.error = trs("Open a thread first: the terminal works in its folder."); cx.notify(); return }
         self.kicad_lend(cx);
         self.solidcraft_lend(cx);
-        let t = &mut self.screens.term; t.open = true; t.key = key.clone(); t.sel = None; t.scroll = 0;
+        let t = &mut self.screens.term; t.open = true; t.key = key.clone(); t.sel = None; t.wheel = Wheel::default();
         let fresh = t.ensure(&key); let (c, r) = t.size;
         self.term_rpc("term.open", json!({"thread": key, "cols": c, "rows": r}));
         if fresh { self.term_rpc("term.snap", json!({"key": key})); }
         self.screens.term.take_keys(window); self.ui_epoch += 1; cx.notify();
     }
+    /// The window closes: its terminal on another machine is stopped there, which would else keep it for minutes as if the window came back. What is
+    /// given back waits until the hub was told, `BYE` at most; with no such terminal open there is nothing to wait for.
+    pub(crate) fn remote_leave(&self) -> impl FnOnce() + use<> {
+        const BYE: std::time::Duration = std::time::Duration::from_millis(50);
+        let t = &self.screens.term; let mut told = None;
+        if self.remote_here() && !t.key.is_empty() {
+            let key = t.key.clone(); let (tx, rx) = std::sync::mpsc::channel();
+            self.term_rpc("machine.term.stop", json!({"thread":key}));
+            if self.tx.try_send(Command::Bye(tx)).is_ok() { told = Some(rx) }
+        }
+        move || if let Some(rx) = told { let _ = rx.recv_timeout(BYE); }
+    }
+    /// The terminal on another machine is put away and its program stopped; a terminal of this hub stays as it is.
+    pub(crate) fn remote_hide(&mut self, cx: &mut Context<Self>) { if self.screens.term.remote.is_some() { self.term_hide(cx); } }
     /// Put the terminal away; the shell runs on, and the message box has the keyboard.
     pub(crate) fn term_hide(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.screens.term.open { return false }
+        let here = self.remote_here();
         if self.screens.term.remote.take().is_some() {
             let key = std::mem::take(&mut self.screens.term.key);
             self.screens.term.screens.remove(&key);
-            if !key.is_empty() { self.term_rpc("machine.term.stop",json!({"thread":key})); }
+            if here && !key.is_empty() { self.term_rpc("machine.term.stop",json!({"thread":key})); }
         }
         let t = &mut self.screens.term; t.open = false; t.dragging = false;
         // a chat terminal popped out goes back to its card's size
@@ -522,7 +602,7 @@ impl Backplane {
     pub(crate) fn term_quiet(&mut self, on: bool, cx: &mut Context<Self>) {
         if !on { self.screens.term.open = false; self.screens.term.dragging = false; return }
         let key = self.term_chat(); if key.is_empty() { return }
-        let t = &mut self.screens.term; t.open = true; t.key = key.clone(); t.sel = None; t.scroll = 0;
+        let t = &mut self.screens.term; t.open = true; t.key = key.clone(); t.sel = None; t.wheel = Wheel::default();
         let fresh = t.ensure(&key); let (c, r) = t.size;
         self.term_rpc("term.open", json!({"thread": key, "cols": c, "rows": r}));
         if fresh { self.term_rpc("term.snap", json!({"key": key})); }
@@ -625,7 +705,7 @@ impl Backplane {
     /// The card in the floating panel: the same session, at the panel's size, with the keyboard (put away, it goes back to the card's size).
     pub(crate) fn card_pop(&mut self, key: &str, window: Option<&mut Window>, cx: &mut Context<Self>) {
         if self.screens.term.remote.is_some() { self.term_hide(cx); }
-        let t = &mut self.screens.term; t.open = true; t.key = key.to_string(); t.sel = None; t.scroll = 0; t.ensure(key);
+        let t = &mut self.screens.term; t.open = true; t.key = key.to_string(); t.sel = None; t.wheel = Wheel::default(); t.ensure(key);
         let (c, r) = t.size; t.resize(c, r);
         self.term_rpc("term.resize", json!({"thread": key, "cols": c, "rows": r}));
         match window { Some(w) => self.screens.term.take_keys(w), None => self.screens.term.focus_panel = true }
@@ -711,7 +791,7 @@ impl Backplane {
         let Some(vt) = self.screens.term.vt() else { return };
         let bytes = bytes_for(&e.keystroke, vt);
         if bytes.is_empty() { return }
-        let t = &mut self.screens.term; t.scroll = 0; t.sel = None;
+        let t = &mut self.screens.term; t.wheel = Wheel::default(); t.sel = None;
         self.term_send(bytes); cx.stop_propagation(); cx.notify();
     }
     fn term_copy(&mut self, cx: &mut Context<Self>) {
@@ -744,14 +824,12 @@ impl Backplane {
     /// Text pasted into the shell (as a paste, bracketed when the program asked for it).
     fn term_paste_text(&mut self, text: &str, cx: &mut Context<Self>) {
         let Some(vt) = self.screens.term.vt() else { return };
-        let bytes = vt.paste(text); self.screens.term.scroll = 0; self.term_send(bytes); cx.notify();
+        let bytes = vt.paste(text); self.screens.term.wheel = Wheel::default(); self.term_send(bytes); cx.notify();
     }
     fn term_wheel(&mut self, e: &ScrollWheelEvent, cx: &mut Context<Self>) {
-        let t = &mut self.screens.term; let Some(hist) = t.vt().map(|v| v.history()) else { return };
-        let lines = match e.delta { ScrollDelta::Pixels(p) => f32::from(p.y) / LINE_PX, ScrollDelta::Lines(l) => l.y * 3. };
-        let n = lines.round() as i64;
-        if n == 0 { return }
-        t.scroll = (t.scroll as i64 + n).clamp(0, hist as i64) as usize; cx.notify();
+        let (moved, keys) = self.screens.term.turn(wheel_lines(e));
+        if !keys.is_empty() { self.screens.term.sel = None; self.term_send(keys); cx.notify(); }
+        if moved { cx.notify(); }
     }
     /// Copy an inline terminal card's screen and scrollback text to the clipboard.
     fn card_copy(&mut self, key: &str, cx: &mut Context<Self>) {
@@ -759,12 +837,11 @@ impl Backplane {
         let text = card_text(cv.vt);
         if !text.is_empty() { cx.write_to_clipboard(ClipboardItem::new_string(text)); }
     }
-    /// Scroll an expanded inline terminal card through its scrollback history.
+    /// The wheel over an expanded inline terminal card: the panel's rules.
     fn card_wheel(&mut self, key: &str, e: &ScrollWheelEvent, cx: &mut Context<Self>) {
-        let lines = match e.delta { ScrollDelta::Pixels(p) => f32::from(p.y) / LINE_PX, ScrollDelta::Lines(l) => l.y * 3. };
-        let n = lines.round() as i64;
-        if n == 0 { return }
-        if self.screens.term.card_scroll(key, n) { cx.notify(); }
+        let (moved, keys) = self.screens.term.card_turn(key, wheel_lines(e));
+        self.card_input(key, keys);
+        if moved { cx.notify(); }
     }
 }
 
@@ -787,6 +864,7 @@ impl Backplane {
         }
         let focused = self.screens.term.card_focused.as_deref() == Some(key.as_str());
         let popped = self.screens.term.open && self.screens.term.key == key;
+        let holds = self.screens.term.card_holds_wheel(&key);
         let cw = self.screens.term.cell.0;
         let Some(cv) = self.screens.term.card(&key) else { return div().into_any_element() };
         let (top, n) = card_window(cv.vt, cv.open);
@@ -825,6 +903,8 @@ impl Backplane {
         let mut card = div().id(SharedString::from(format!("term-card-{id}"))).flex().flex_col().max_w_full().bg(rgb(vt::DEFAULT_BG)).border_1()
             .border_color(if focused { c("accent") } else { c("line") }).child(head).child(div().p(px(6.)).child(body))
             .when(open, |d| d.on_scroll_wheel(cx.listener(move |this, ev: &ScrollWheelEvent, _, cx| { this.card_wheel(&kw, ev, cx); })))
+            // the thread's list has the wheel before its rows do
+            .when(holds, |d| d.occlude())
             .when(!running, |d| d.opacity(0.85));
         if let Some(f) = focus {
             card = card.track_focus(&f).key_context("Terminal")
@@ -1069,7 +1149,7 @@ pub fn view(cx: &mut Context<Backplane>, window: &mut Window, light: bool, l: &c
     let focused = t.focused(window);
     let focus = t.focus.clone()?; let grid = t.grid.clone();
     let (lines, cursor, rows_on, hist, scroll, sel, name) = match t.vt() {
-        Some(vt) => (vt.lines(t.scroll), vt.cursor(), vt.rows(), vt.history(), t.scroll.min(vt.history()), t.sel, vt.title().to_string()),
+        Some(vt) => (vt.lines(t.wheel.scroll), vt.cursor(), vt.rows(), vt.history(), t.wheel.scroll.min(vt.history()), t.sel, vt.title().to_string()),
         None => (vec![], vt::VCur { x: 0, y: 0, visible: false }, 0, 0, 0, None, String::new()),
     };
     let fg = |x: u32| rgb(x);
@@ -1158,7 +1238,7 @@ pub fn docked_view(cx: &mut Context<Backplane>, window: &mut Window, light: bool
     let Some(focus) = t.focus.clone() else { return div().size_full().into_any_element() };
     let grid = t.grid.clone();
     let (lines, cursor, rows_on, hist, scroll, sel, name) = match t.vt() {
-        Some(vt) => (vt.lines(t.scroll), vt.cursor(), vt.rows(), vt.history(), t.scroll.min(vt.history()), t.sel, vt.title().to_string()),
+        Some(vt) => (vt.lines(t.wheel.scroll), vt.cursor(), vt.rows(), vt.history(), t.wheel.scroll.min(vt.history()), t.sel, vt.title().to_string()),
         None => (vec![], vt::VCur { x: 0, y: 0, visible: false }, 0, 0, 0, None, String::new()),
     };
     let fg = |x: u32| rgb(x);
@@ -1231,6 +1311,11 @@ mod tests {
         assert_eq!(rows[1].text, "••!");
         assert_eq!(rows[1].fg, 2);
     }
+    #[test] fn a_terminal_on_another_machine_is_spoken_of_only_to_the_hub_it_was_opened_through() {
+        let mut t = Term::new_detached(); assert!(!t.reached(None), "none is open");
+        t.remote = Some("p".into()); assert!(t.reached(None)); assert!(!t.reached(Some("home:1")), "the home hub stands in"); // i18n-ok: test
+        t.remote_via = Some("home:1".into()); assert!(t.reached(Some("home:1")) && !t.reached(None)); // i18n-ok: test
+    }
     #[test] fn remote_identity_is_required() {
         for r in [json!({"ok":false}),json!({"ok":true,"key":"local"}),json!({"ok":true,"on":"desk","key":"other~rterm:12"}),json!({"ok":true,"on":"other","key":"desk~rterm:12"})] { assert_eq!(remote_key("desk",&r), None); }
         assert_eq!(remote_key("desk",&json!({"ok":true,"on":"desk","key":"desk~rterm:12"})),Some("desk~rterm:12"));
@@ -1256,6 +1341,48 @@ mod tests {
     #[test] fn arrows_follow_application_cursor_mode() {
         let mut vt = Vt::new(80, 24); vt.feed(b"\x1b[?1h");
         assert_eq!(bytes_for(&ks("up"), &vt), b"\x1bOA");
+    }
+    #[test] fn the_wheel_moves_the_history_by_whole_lines_and_keeps_the_rest() {
+        let mut vt = Vt::new(80, 4); for i in 0..40 { vt.feed(format!("line {i}\r\n").as_bytes()); }
+        let end = vt.history();
+        let turned = |vt: &Vt, turns: &[f32]| { let mut w = Wheel::default(); for t in turns { assert!(w.turn(vt, true, (*t, 1.)).1.is_empty(), "the shell gets no keys"); } w.scroll };
+        assert_eq!(Wheel::default().turn(&vt, true, (3., 3.)), (true, vec![])); let mut w = Wheel::default(); w.turn(&vt, true, (3., 3.)); assert_eq!(w.scroll, 9, "a mouse wheel's step on Linux: gpui's 3 lines, three times"); assert_eq!(turned(&vt, &[9., 9., -9.]), 9);
+        assert_eq!(turned(&vt, &[0.2; 20]), 4, "a slow touchpad"); assert_eq!(turned(&vt, &[1.4; 20]), 28);
+        assert_eq!(turned(&vt, &[3., 0.9, -0.2, -0.9]), 2, "another direction starts anew");
+        assert_eq!(turned(&vt, &[-0.9, 0.2, 0.9]), 1, "nothing is owed at the live screen");
+        assert_eq!(turned(&vt, &[1000., 0.9, -1.]), end - 1, "nor at the top");
+    }
+    #[test] fn the_wheel_is_arrow_keys_in_a_full_screen_program() {
+        let mut vt = Vt::new(80, 4); for i in 0..40 { vt.feed(format!("line {i}\r\n").as_bytes()); }
+        let mut w = Wheel::default(); w.turn(&vt, true, (3., 3.));
+        vt.feed(b"\x1b[?1049h");
+        assert_eq!(w.turn(&vt, true, (3., 3.)), (true, b"\x1b[A".repeat(3)), "back to the program's screen, and only the system's 3 lines"); assert_eq!(w.scroll, 0);
+        vt.feed(b"\x1b[?1h"); assert_eq!(w.turn(&vt, true, (-2., 3.)), (false, b"\x1bOB".repeat(2)), "application keys");
+        let keys: Vec<u8> = (0..20).flat_map(|_| w.turn(&vt, true, (-0.2, 3.)).1).collect(); assert_eq!(keys, b"\x1bOB".repeat(4));
+        assert_eq!(w.turn(&vt, true, (500., 3.)).1.len(), 4 * 3, "a screenful at most");
+        assert_eq!(w.turn(&vt, false, (3., 3.)), (true, vec![]), "a program that takes no keys gets none");
+        vt.feed(b"\x1b[?1049l"); assert_eq!(Wheel::default().turn(&vt, true, (3., 3.)), (true, vec![]), "the program ended: the history again");
+    }
+    #[test] fn the_wheel_sends_keys_only_to_a_program_that_runs_on_a_machine_that_is_there() {
+        let mut t = Term { size: (20, 4), ..Term::new_detached() };
+        t.ensure("t1"); t.key = "t1".into(); t.open = true;
+        t.frame("t1", Some(9), b"\x1b[?1049h", None, None);
+        assert_eq!(t.turn((1., 3.)).1, b"\x1b[A"); t.card_focused = Some("t1".into()); assert_eq!(t.card_turn("t1", (1., 3.)).1, b"\x1b[A", "a card by the same rule");
+        (t.remote, t.remote_ready) = (Some("desk".into()), false); assert_eq!(t.turn((1., 3.)).1, b"", "the machine is away");
+        t.remote_ready = true; assert_eq!(t.turn((1., 3.)).1, b"\x1b[A");
+        t.frame("t1", None, b"", None, Some("exited 0")); assert_eq!((t.turn((1., 3.)).1, t.card_turn("t1", (1., 3.)).1), (vec![], vec![]), "it ended");
+    }
+    #[test] fn the_wheel_past_a_card_without_the_keyboard_is_the_threads() {
+        let mut t = Term { size: (20, 4), ..Term::new_detached() };
+        t.ensure("c"); t.card_toggle("c");
+        t.frame("c", Some(9), &b"line\r\n".repeat(20), None, None);
+        assert_eq!(t.card_turn("c", (1., 3.)), (true, vec![]), "a shell's history, as before"); assert_eq!(t.card("c").unwrap().scroll, 3); assert!(!t.card_holds_wheel("c"));
+        t.frame("c", Some(9), b"\x1b[?1049h", None, None);
+        assert_eq!(t.card_turn("c", (1., 3.)), (true, vec![]), "the program's screen again"); assert_eq!(t.card("c").unwrap().scroll, 0);
+        assert_eq!(t.card_turn("c", (5., 3.)), (false, vec![]), "no keys, no history over it"); assert!(!t.card_holds_wheel("c"), "the thread scrolls");
+        t.card_focused = Some("other".into()); assert_eq!(t.card_turn("c", (5., 3.)), (false, vec![]));
+        t.card_focused = Some("c".into()); assert_eq!(t.card_turn("c", (2., 3.)), (false, b"\x1b[A".repeat(2))); assert!(t.card_holds_wheel("c"));
+        t.frame("c", Some(9), b"\x1b[?1049l", None, None); assert!(!t.card_holds_wheel("c"), "it ended");
     }
     #[test] fn frames_draw_only_screens_it_holds_and_a_new_shell_starts_blank() {
         let mut t = Term { size: (20, 4), ..Term::new_detached() };
@@ -1292,5 +1419,49 @@ mod tests {
         assert_eq!(selected_text(&vt, &Sel { a: (2, 1), b: (0, 4) }), "two\nthree\nfo", "either direction, trailing blanks dropped");
         let mut vt = Vt::new(10, 2); vt.feed(b"a\r\nb\r\nc\r\nd"); assert_eq!(vt.history(), 2);
         assert_eq!(selected_text(&vt, &Sel { a: (0, 0), b: (3, 0) }), "a\nb\nc\nd", "rows in the scrollback too");
+    }
+    /// Screens of every kind of text, in a scrollback that is empty, short and at its limit: a copy is what it was row by row.
+    #[test] fn a_copy_is_the_text_of_its_rows_and_builds_each_screen_once() {
+        let by_row = |vt: &Vt, s: &Sel| {
+            let ((r0, c0), (r1, c1)) = s.span();
+            (r0..=r1).map(|r| {
+                let (from, to) = (if r == r0 { c0 } else { 0 }, if r == r1 { c1 + 1 } else { usize::MAX });
+                row_text(vt, r).chars().skip(from).take(to.saturating_sub(from)).collect::<String>().trim_end().to_string()
+            }).collect::<Vec<_>>().join("\n")
+        };
+        for (cols, rows, lines) in [(20, 3, 0), (20, 3, 2), (20, 6, 9), (33, 7, 60), (80, 24, 500), (30, 5, 2600)] {
+            let mut vt = Vt::new(cols, rows);
+            for i in 0..lines {
+                vt.feed(match i % 7 {
+                    0 => format!("line {i} that is longer than the screen is wide, so it wraps once or more\r\n"),
+                    1 => format!("日本語 {i} 漢字の行です。もう一つ広い文字の長い行\r\n"),
+                    2 => format!("  {i} blanks after   \t   \r\n"),
+                    3 => "\r\n".into(),
+                    4 => format!("\x1b[31mred {i}\x1b[0m plain \x1b[1;44mbold\x1b[0m    \r\n"),
+                    5 => format!("e\u{301} 👩‍🔧 {i} \u{a0}\r\n"),
+                    _ => format!("{i}\r\n"),
+                }.as_bytes());
+            }
+            vt.feed(b"$ last");
+            let (hist, high) = (vt.history(), vt.rows());
+            let all = hist + high;
+            if lines == 2600 { let before = hist; vt.feed(b"\r\nmore\r\nmore"); assert_eq!(vt.history(), before, "the scrollback is at its limit") }
+            let whole: Vec<String> = (0..all + 3).map(|r| row_text(&vt, r)).collect();
+            assert_eq!(row_texts(&vt, 0..all + 3), whole);
+            let mut card: Vec<&str> = whole.iter().map(|t| t.trim_end()).collect();
+            while card.last().is_some_and(|l| l.is_empty()) { card.pop(); }
+            assert_eq!(card_text(&vt), card.join("\n"));
+            for (from, to) in [(0, 0), (0, all - 1), (all - 1, all - 1), (hist.saturating_sub(1), hist), (all / 3, all / 2), (hist.saturating_sub(high), hist), (all - 1, all + 2), (all + 1, all + 2)] {
+                for (c0, c1) in [(0, 0), (3, 1), (1, cols as usize - 1), (cols as usize - 1, 4)] {
+                    let s = Sel { a: (from, c0), b: (to, c1) };
+                    assert_eq!(selected_text(&vt, &s), by_row(&vt, &s), "{cols}x{rows}, {s:?}");
+                    let up = Sel { a: s.b, b: s.a };
+                    assert_eq!(selected_text(&vt, &up), by_row(&vt, &up), "{cols}x{rows}, {up:?}");
+                }
+            }
+            let mut built = 0;
+            row_texts_from(hist, high, 0..all, |scroll| { built += 1; vt.lines(scroll) });
+            assert_eq!(built, all.div_ceil(high), "screens built for {all} rows, {high} at a time");
+        }
     }
 }

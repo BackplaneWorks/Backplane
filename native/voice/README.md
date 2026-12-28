@@ -112,7 +112,8 @@ one. 90 s limit.
 
 `serve` loads the model once (`malloc_trim` after, then a decode of silence so
 the first real one is not the slow one), listens on the Unix socket SOCK
-(0600) and prints `{"event":"loaded","ms":…,"rss_kb":…,"model":…}`; it ends,
+(0600; on Windows a named pipe, below) and prints
+`{"event":"loaded","ms":…,"rss_kb":…,"model":…,"quiet":3}`; it ends,
 removing the socket, when its stdin ends or a line `stop` comes. `live` and
 `file` with `--engine local --server SOCK` decode through it instead of
 building a recognizer (their `loaded` says `"resident":true`); when nothing
@@ -121,7 +122,19 @@ without the flag, and a server lost mid-session is replaced the same way. One
 server serves many clients, one decode at a time. On the socket: `bpv1
 <model>\n`, answered `ok\n` (or `no …\n`); then frames of a u32 LE sample
 count and f32 LE samples, each answered by a u32 LE length and sherpa-onnx's
-JSON. Unix only.
+JSON.
+
+On Windows SOCK is a named pipe (`\\.\pipe\NAME`, `src/wire.rs`): only this user may open it, not from another machine, `serve` ends when
+the name is taken already, and a client goes only to a pipe whose server runs as the same user. The hub gives every
+server a new random name.
+
+The recognizer's threads spin for 50 µs between pieces of work and then sleep, instead of spinning on (`src/spin.rs`): the same
+words for less processor time. sherpa-onnx has no setting for it, so the helper meets its calls that make a session in
+onnxruntime's function table and puts `session.intra_op.spin_duration_us` = 50 in. `quiet` in `loaded` counts the sessions
+that have it (the recognizer's three). Only the onnxruntime in the pinned runtime is touched; when it cannot be done,
+`quiet` is 0, stderr says why once, and everything goes on as before.
+`BACKPLANE_VOICE_SPIN=1` in the helper's environment leaves onnxruntime alone (`quiet` 0). **Moving to another sherpa-onnx version means
+checking the entries' indices and `VERSION` there too.**
 
 ### The end-of-turn model, and local-turn
 
@@ -173,7 +186,7 @@ NDJSON on stdout, one object a line, written at once; diagnostics on stderr.
 {"event":"stopping"}                        live: a stop began
 {"event":"error","error":"<one line>"}      no key, 401, no recorder, network, server errors
 {"event":"local","platform":"linux-x64","supported":true,"runtime":true,"vad":true,"vadBundled":true,
- "models":[{"id":"parakeet-v2","label":"...","size":482440461,"installed":true}],"bytes":0}
+ "models":[{"id":"parakeet-v2","label":"...","size":661288526,"installed":true}],"bytes":0}
                                             local-status, local-remove, local-install's last word
 {"event":"progress","what":"<piece>","done":0,"total":0,"phase":"download|unpack"}
 {"event":"end"}                             always last; exit 0, or 1 after any error
@@ -201,10 +214,12 @@ checked, it is unpacked in-process and renamed into place.
 - The VAD ships in every release archive beside the helper (`vad/`, its
   licence and provenance in `vad/README.md`). An install copies that copy in
   when it matches the pin, and downloads it only when it is missing (dev builds).
-- A model's archive is not pinned: upstream repacks it (2026-11-07, the same
-  files in new archives). Its four files are, by size and sha256, checked after
-  unpacking. When the archive fails or its files do not match, the same files
-  come one by one from Hugging Face (`mirror`), each checked against the same pins.
+- A model is four files, each pinned by size and sha256, fetched one by one from
+  one commit of the publisher's Hugging Face repository (`Model::from`); so are the
+  end-of-turn and the speaker model. **Never from a branch or a release archive:**
+  the publisher replaces those (2026-12-24 `main`, a day later the archives:
+  another encoder in both models), and then no fresh install matches its pins.
+  A test refuses such an address. New pins mean a new commit id.
 - A 5xx or a dropped connection is tried again: four tries, 2, 6 and 18 s apart
   (`BACKPLANE_VOICE_RETRY_MS` for tests). A 4xx or a checksum is final.
 

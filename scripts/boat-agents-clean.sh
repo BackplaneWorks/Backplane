@@ -6,6 +6,10 @@
 # is in the home too; each said on stderr. Everything else is left alone and named in one warning line: Boat installs its own agent server's
 # CLIs on every box (/opt/ascii-agent; /usr/local/bin/{claude,codex} into /usr/local/lib/node_modules, and the opencode, pi and cursor-agent
 # shims marked "ascii-harness-shim"), and they are not ours to touch. Exit 1 when a home one could not be removed: the job then does not run.
+# It deletes in the home folder, so it runs on a box only: the caller says so (BP_BOX_CLEAN=1, set by those two alone) and the machine has what only a
+# Boat box has. (Dec 26: `bash scripts/boat* status` ran it on a person's desktop, and it removed their claude, agy, muse, grok and pi.)
+if [ $# != 0 ] || [ "${BP_BOX_CLEAN:-}" != 1 ] || ! { [ -d /opt/ascii-agent ] || [ -d /var/lib/ascii-lazy ]; }; then
+  echo "boat-agents-clean.sh: refused, nothing touched: it deletes agent CLIs from the home folder and is only for a Boat build box, started by scripts/lib-boat.sh or scripts/boat-pool.sh clean-agents, without arguments" >&2; exit 1; fi
 names="claude codex opencode gemini grok pi omp agy antigravity muse cursor-agent amp aider"
 pkgs="@anthropic-ai/claude-code @openai/codex opencode-ai @google/gemini-cli @earendil-works/pi-coding-agent @sourcegraph/amp @vibe-kit/grok-cli"
 home=$(cd -P "$HOME" 2>/dev/null && pwd) || { echo "boat: no home folder" >&2; exit 1; }

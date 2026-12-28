@@ -49,17 +49,6 @@ private fun linkText(url: String): String? {
     return null
 }
 
-/** A file of the hub's machine a tapped path names, when this phone downloads it rather than asking link.resolve: a share (`/s/<token>/<name>`), or a
- *  file a reply of [thread] lists (feature `fileLinks`) that Backplane's viewers do not draw. */
-fun DataClient.download(path: String, thread: String): Boolean {
-    val c = MdLinks.ctx ?: return false
-    FileFetch.shareRoute(path)?.let { Downloads.share(c, it); return true }
-    if (!has("fileLinks")) return false
-    val f = FileFetch.find(path, entries[thread].orEmpty().flatMap { it.files }) ?: return false
-    if (f.open == "view") return false
-    Downloads.file(c, f, thread); return true
-}
-
 fun DataClient.openLink(url: String, thread: String, project: String = "", basePath: String = "") {
     val text = linkText(url) ?: return
     val tappedPath = pathOf(url)

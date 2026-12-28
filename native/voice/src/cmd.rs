@@ -307,19 +307,17 @@ fn say_local(dir: &Path) {
 
 pub fn local_cmd(a: Args) -> ! {
     let dir = PathBuf::from(&a.local_dir);
+    let mut progress = |what: &str, done: u64, total: u64, phase: &str| emit(json!({"event": "progress", "what": what, "done": done, "total": total, "phase": phase}));
     match a.cmd.as_str() {
         "local-status" => {}
         "local-remove" => local::remove(&dir, &a.model),
         "local-speaker" => {
-            let mut progress = |what: &str, done: u64, total: u64, phase: &str| emit(json!({"event": "progress", "what": what, "done": done, "total": total, "phase": phase}));
             if let Err(e) = local::install_speaker(&dir, &mut progress) { error(&e) }
         }
         "local-turn" => {
-            let mut progress = |what: &str, done: u64, total: u64, phase: &str| emit(json!({"event": "progress", "what": what, "done": done, "total": total, "phase": phase}));
             if let Err(e) = local::install_turn(&dir, &mut progress) { error(&e) }
         }
         _ => {
-            let mut progress = |what: &str, done: u64, total: u64, phase: &str| emit(json!({"event": "progress", "what": what, "done": done, "total": total, "phase": phase}));
             match local::install(&dir, &a.model, &Pins::pinned(), &mut progress) {
                 Err(e) => error(&e),
                 // the end-of-turn model comes along; without it dictation still works, so a failure is said and not an error

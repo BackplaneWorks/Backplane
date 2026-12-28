@@ -1,5 +1,5 @@
 use ash::vk;
-use std::{str, time::Duration};
+use std::{mem, str, time::Duration};
 
 impl super::CrashHandler {
     fn add_marker(&mut self, marker: &str) -> u32 {
@@ -422,6 +422,11 @@ impl super::CommandEncoder {
             device: &self.device,
             update_data: &mut self.update_data,
         }
+    }
+
+    /// Backplane (PATCH.md): whether a picture submitted since the last call was not presented, because the surface is out of date.
+    pub fn take_present_out_of_date(&mut self) -> bool {
+        mem::take(&mut self.present_out_of_date)
     }
 
     pub(super) fn check_gpu_crash<T>(&self, ret: Result<T, vk::Result>) -> Option<T> {

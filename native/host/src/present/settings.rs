@@ -40,7 +40,7 @@ const AKA: &[(&str, &[&str])] = &[
     ("voice", &["Ring", "Ring & recordings", "Pebble", "Dictation", "Microphone", "Mic", "Audio", "Speech", "Transcribe"]),
     ("machines", &["Devices", "Web UI", "Phone", "Pair a phone", "QR code", "Browser access", "Paired devices", "Shared files", "Web address", "Proxy", "LAN", "Network", "Tailscale", "Home"]),
     ("editors", &["CAD", "Hardware", "KiCad", "FreeCAD", "SolidCraft", "Mech", "3D", "Viewer", "PCB", "Schematic", "Board", "EDA"]),
-    ("labs", &["KiCad Code Mode", "Beta", "Experimental", "Scripts"]),
+    ("labs", &["KiCad Code Mode", "KiCad Blood", "Blood", "Experimental", "Beta", "Scripts"]),
     ("about", &["About and updates", "Updates", "Version", "Licences", "Privacy", "Telemetry", "Anonymous usage", "Setup", "Developer", "Import from 0.14", "First run", "Network", "Tailscale", "Proxy", "VPN", "Offline", "Firewall"]),
 ];
 fn aka(id: &str) -> String { AKA.iter().find(|(p, _)| *p == id).map_or(String::new(), |(_, a)| a.join("\n")) }
@@ -89,6 +89,27 @@ fn field(name: &str, hint: &str, value: &str) -> Value { json!({"name": name, "h
 /// A field for a short value (a time, a code): `w` is about how many characters it holds. The desktop draws a row whose fields all say it on one
 /// line, each box that wide, its buttons after them (a row with one long box keeps that box above, the short one beside the buttons); the phones ignore it.
 pub fn field_w(name: &str, hint: &str, value: &str, chars: u32) -> Value { let mut f = field(name, hint, value); f["w"] = json!(chars); f }
+/// The boxes of the Settings pages whose text comes to the hub as it is typed (`bfield`), each under `@f.<name>`. A box that is not here is refused at every key, and its Save
+/// saves nothing: `every_box_settings_draws_is_taken` holds the pages against it. The masked boxes (`vault`) are never here: their text goes straight to the vault.
+pub const BOXES: &[&str] = &["whurl", "whsec", "tzname", "kpath", "fpath", "scpath", "tsci", "kname", "vterm", "vphrase", "vjevmodel", "valwign", "ringq", "rtext", "btitle",
+    "maddr", "mcode", "fcode", "rfrom", "rname", "qfrom", "qto", "sbxrw", "sbxro", "aonaddr", "aoncode", "bstart", "tbudget", "q5h", "qwk",
+    "mpaste", "mname", "mcmd", "menv", "mcwd", "murl", "mhdr", "mgarg", "mclientid", "mscopes", // the MCP forms (mcpx/page.rs `FIELDS`)
+    "skname", "skdesc", "skbody", "skpath", "skgit", "skref", "sksub"]; // the skill forms (skillx/page.rs `FIELDS`)
+/// The boxes a new connection does not take back: each can hold a secret or an address with one in it (a webhook's or an MCP server's URL, a repository's), and the hub that
+/// answers after a lost connection can be another one (the home hub).
+const NOT_KEPT: &[&str] = &["whurl", "whsec", "mcode", "fcode", "aoncode", "mpaste", "mcmd", "menv", "murl", "mhdr", "mgarg", "mclientid", "skgit"];
+/// What a window tells a new connection of the Settings page it stands on, as far as the hub takes it: the page (one there is) and what was typed in its boxes.
+/// Nothing while Settings is shut. A text over its bound is left out whole.
+pub fn kept_after_reconnect(session: &Value) -> Vec<(String, Value)> {
+    let d = &session["drafts"];
+    if !is_open(session) || page(session).is_empty() { return vec![] }
+    let mut v = vec![("@settings.page".to_string(), json!(page(session)))];
+    for n in BOXES.iter().filter(|n| !NOT_KEPT.contains(n)) {
+        let k = format!("@f.{n}"); let most = if *n == "skbody" { 65536 } else { 4096 };
+        if let Some(t) = d[k.as_str()].as_str().filter(|t| t.len() <= most) { let t = json!(t); v.push((k, t)); }
+    }
+    v
+}
 /// A paragraph that opens a group of rows (what they are about), not a setting: the clients draw it as a heading with its words under it.
 fn intro(label: &str, note: &str) -> Value { let mut r = row(label, note, vec![]); r["intro"] = json!(true); r }
 /// Mob.set.chips: one button per value, `setting key=value`, lit when it is the current one; the label is the value as VLabel.choice says it ("" is "default",
@@ -185,6 +206,7 @@ fn threads_core(st: &State) -> Vec<Value> {
         row("Group projects", "", chips(&["on", "off"], onoff(crate::present::sections::groups_on(st)), crate::present::sections::GROUPS)),
         row("Show tray icon", "", chips(&["on", "off"], onoff(set(st, "tray.enabled", "on") != "off"), "tray.enabled")),
         row("Continue after a restart", "", chips(&["on", "off"], onoff(set(st, "restart.continue", "on") != "off"), "restart.continue")),
+        row("Resume after a memory stop", "When the memory all agents share was full, a stopped thread goes on by itself once there is room. This uses your agent allowance.", chips(&["on", "off"], onoff(set(st, crate::agents::halt_wait::KEY, "off") == "on"), crate::agents::halt_wait::KEY)),
     ]
 }
 
@@ -422,7 +444,7 @@ fn sandbox(st: &State, session: &Value, info: &Value) -> Vec<Value> {
     view::rows(&get, &view::Page { caps: caps.as_ref(), projects: &projects, home: &home, draft: &typed })
 }
 
-const PROVIDERS: &[&str] = &["claude", "codex", "grok", "muse", "antigravity", "opencode", "pi", "omp"];
+const PROVIDERS: &[&str] = &["claude", "codex", "grok", "muse", "antigravity", "opencode", "pi", "omp", "deepseek"];
 /// Collect all model ids for `prov` (default sentinel first, deduplicated, no artificial truncation cap),
 /// keeping `current` in the list when `keep_current` is true.
 fn model_ids<'a>(models: &'a Value, prov: &str, default_val: &'a str, current: &'a str, keep_current: bool) -> Vec<&'a str> {
@@ -1110,7 +1132,7 @@ pub fn tsci_status(status: &str, info: &Value) -> String {
 /// Settings > CAD's Install KiCad row (0.14's `kicad-install`), only while no KiCad is found: what it would install and from where, the consent
 /// step (Install, Cancel), its progress and its failure, from info `kicad.install` (kicad/install.rs). None while KiCad is found or still looked for.
 pub fn install_row(session: &Value, info: &Value, pkg: Option<&crate::files::kicad::install::Package>) -> Option<Value> {
-    use crate::files::kicad::install::FROM;
+    use crate::files::kicad::install::from_for;
     let i = |k: &str| info[k].as_str().unwrap_or("");
     if i("kicad.status") == "checking" { return None }
     let st: Value = serde_json::from_str(i("kicad.install")).unwrap_or_default();
@@ -1119,35 +1141,97 @@ pub fn install_row(session: &Value, info: &Value, pkg: Option<&crate::files::kic
     // (install::decide's Offer). It was offered nowhere after setup: a person with the system's KiCad pressed Open in KiCad, got KiCad's own
     // windows, and Settings said only "version 10.0.7" with nothing to press
     let beside = !i("kicad.cli").is_empty() && matches!(i("kicad.status"), "stock" | "old" | "broken");
+    let installed_ver = { let pv = i("kicad.package_version"); if !pv.is_empty() { pv } else { i("kicad.version") } };
     // a Backplane KiCad found: the row only while it is an older build of the published one (the update), or while that update runs
     if !i("kicad.cli").is_empty() && !beside {
-        let Some(p) = pkg.filter(|p| i("kicad.status") == "ok" && crate::files::kicad::install::older(i("kicad.version"), p)) else { return None };
+        let Some(p) = pkg.filter(|p| i("kicad.status") == "ok"
+            && !(crate::files::kicad::install::is_blood_package(p) && !crate::files::kicad::install::is_blood_version(installed_ver))
+            && crate::files::kicad::install::older(installed_ver, p)) else { return None };
+        let from = from_for(p);
         return Some(match state {
             "running" => running_row(&format!("Updating to Backplane KiCad {}", p.version), &st, p.version, note),
             // what the update adds over this runtime, not a fixed sentence (bp.12.1 to bp.12.2 brings the plan view's keys, not the editor)
-            _ if draft(session, "@kinstall") == "ask" => row("Update Backplane KiCad?", &format!("Downloads Backplane KiCad {} ({}) from {FROM} and puts it beside {}, which stays.{}", p.version, crate::files::kicad::install::size_words(p), i("kicad.version"),
-                crate::files::kicad::install::update_reason(&i("kicad.caps").split(',').filter(|c| !c.is_empty()).collect::<Vec<_>>(), i("kicad.version")).map_or(String::new(), |w| format!(" {w}"))),
-                vec![btn("Update", "kicad-install", "", true), btn("Cancel", "kicad-install-cancel", "", false)]),
+            _ if draft(session, "@kinstall") == "ask" => row("Update Backplane KiCad?", &format!("Downloads Backplane KiCad {} ({}) from {from} and puts it beside {installed_ver}, which stays.{}", p.version, crate::files::kicad::install::size_words(p),
+                crate::files::kicad::install::update_reason(&i("kicad.caps").split(',').filter(|c| !c.is_empty()).collect::<Vec<_>>(), installed_ver).map_or(String::new(), |w| format!(" {w}"))),
+                vec![btn("Update", "kicad-install", p.version, true), btn("Cancel", "kicad-install-cancel", "", false)]),
             "failed" => row("Update Backplane KiCad", &format!("{note}."), vec![btn("Try again", "kicad-install-ask", "", true)]),
             _ => { let have: Vec<&str> = i("kicad.caps").split(',').filter(|c| !c.is_empty()).collect();
-                let why = crate::files::kicad::install::update_reason(&have, i("kicad.version")).map_or(String::new(), |w| format!(" {w}"));
-                row("Update Backplane KiCad", &format!("Backplane KiCad {} is out; this computer has {}.{why}", p.version, i("kicad.version")), vec![btn("Update KiCad", "kicad-install-ask", "", true)]) }
+                let why = crate::files::kicad::install::update_reason(&have, installed_ver).map_or(String::new(), |w| format!(" {w}"));
+                row("Update Backplane KiCad", &format!("Backplane KiCad {} is out; this computer has {installed_ver}.{why}", p.version), vec![btn("Update KiCad", "kicad-install-ask", "", true)]) }
         });
     }
     // nothing is published for this computer: the KiCad it has stays, with nothing to say
     if beside && pkg.is_none() { return None }
     let Some(p) = pkg else { return Some(row("Install KiCad", &format!("{}. Install KiCad from kicad.org, then set its path above.", crate::files::kicad::install::none_here()), vec![])) };
+    let from = from_for(p);
     let home = i("home"); let into = if home.is_empty() { "Backplane's own folder".to_string() } else { format!("{home}/kicad") };
     Some(match state {
         "running" => running_row(&format!("Installing Backplane KiCad {}", p.version), &st, p.version, note),
-        _ if draft(session, "@kinstall") == "ask" => row("Install Backplane KiCad?", &format!("Downloads Backplane KiCad {} ({}) from {FROM}, checks its checksum and unpacks it into {into}. It needs no administrator password and changes nothing else on this computer.", p.version, crate::files::kicad::install::size_words(p)),
-            vec![btn("Install", "kicad-install", "", true), btn("Cancel", "kicad-install-cancel", "", false)]),
+        _ if draft(session, "@kinstall") == "ask" => row("Install Backplane KiCad?", &format!("Downloads Backplane KiCad {} ({}) from {from}, checks its checksum and unpacks it into {into}. It needs no administrator password and changes nothing else on this computer.", p.version, crate::files::kicad::install::size_words(p)),
+            vec![btn("Install", "kicad-install", p.version, true), btn("Cancel", "kicad-install-cancel", "", false)]),
         "failed" => row("Install KiCad", &format!("{note}."), vec![btn("Try again", "kicad-install-ask", "", true)]),
         // why, in what the person sees with the KiCad they have: its own windows, and no agent in it
-        _ if i("kicad.status") == "stock" => row("Install Backplane KiCad", &format!("This computer's KiCad is stock KiCad{}. It can open in windows of its own, and agents cannot edit in it. Backplane KiCad {}, from {FROM}, goes beside it and opens inside Backplane.", if i("kicad.version").is_empty() { String::new() } else { format!(" {}", i("kicad.version")) }, p.version),
+        _ if i("kicad.status") == "stock" => row("Install Backplane KiCad", &format!("This computer's KiCad is stock KiCad{}. It can open in windows of its own, and agents cannot edit in it. Backplane KiCad {}, from {from}, goes beside it and opens inside Backplane.", if i("kicad.version").is_empty() { String::new() } else { format!(" {}", i("kicad.version")) }, p.version),
             vec![btn("Install Backplane KiCad", "kicad-install-ask", "", true)]),
-        _ => row("Install KiCad", &format!("Backplane KiCad {} for this computer, from {FROM}. Agents edit boards with it, and it runs the checks and exports.", p.version), vec![btn("Install KiCad", "kicad-install-ask", "", true)]),
+        _ => row("Install KiCad", &format!("Backplane KiCad {} for this computer, from {from}. Agents edit boards with it, and it runs the checks and exports.", p.version), vec![btn("Install KiCad", "kicad-install-ask", "", true)]),
     })
+}
+
+/// Settings > Labs' experimental opt-in row for KiCad Blood (18.0+) beside regular Backplane KiCad (17.x):
+/// - When on KiCad Blood and a regular install is on disk: shows `"Go back to <version>"` (`kicad.engine=legacy`).
+/// - When on regular KiCad and KiCad Blood is already on disk: shows `"Use KiCad Blood"` (`kicad.engine=auto`), even when `offer_blood` is false.
+/// - When on regular KiCad and KiCad Blood is not on disk: shown only when `offer_blood` is true, labeled Experimental with caveats (`BLOOD_LOSSES`).
+pub fn blood_try_row(
+    st: &State,
+    session: &Value,
+    info: &Value,
+    blood: Option<&crate::files::kicad::install::Package>,
+    legacy_ver: Option<&str>,
+    blood_ver: Option<&str>,
+    offer_blood: bool,
+) -> Option<Value> {
+    use crate::files::kicad::install::{self, BLOOD_FROM, BLOOD_LOSSES};
+    let i = |k: &str| info[k].as_str().unwrap_or("");
+    if i("kicad.status") != "ok" || i("kicad.cli").is_empty() { return None }
+    // When a custom kicad.path or BACKPLANE_KICAD_CLI override is set, it overrides auto/legacy engine selection, so switching would do nothing.
+    if i("kicad.source") == "setting" || !set(st, "kicad.path", "").trim().is_empty()
+        || (!cfg!(test) && std::env::var_os("BACKPLANE_KICAD_CLI").is_some_and(|v| !v.is_empty())) { return None }
+    let installed_ver = { let pv = i("kicad.package_version"); if !pv.is_empty() { pv } else { i("kicad.version") } };
+    let cli_name = std::path::Path::new(i("kicad.cli")).file_name().and_then(|s| s.to_str()).unwrap_or("");
+    let on_blood = install::is_blood_version(installed_ver) || cli_name == "blood-kicad-cli" || cli_name == "blood-kicad-cli.exe";
+    let mark_exp = |mut r: Value| { r["beta"] = json!(true); r };
+    if on_blood {
+        if set(st, "kicad.engine", "auto") == "legacy" {
+            // just pressed Go back: the regular one is about to be found. Regular KiCad gone from disk since: the way back to this one.
+            if let Some(ver) = legacy_ver.filter(|v| !v.is_empty()) {
+                return Some(mark_exp(row("KiCad Blood (Experimental)", &format!("Switching to Backplane KiCad {ver}…"), vec![])));
+            }
+            return Some(mark_exp(row("KiCad Blood (Experimental)", &format!("Your regular KiCad is no longer on this computer. KiCad Blood {installed_ver} is, and designs open for editing again once you use it."),
+                vec![btn("Use KiCad Blood", "setting", "kicad.engine=auto", false)])));
+        }
+        return Some(match legacy_ver.filter(|v| !v.is_empty()) {
+            Some(ver) => mark_exp(row("KiCad Blood (Experimental)", &format!("Using experimental KiCad Blood {installed_ver}. Backplane KiCad {ver} is still on disk."),
+                vec![btn(&format!("Go back to {ver}"), "setting", "kicad.engine=legacy", false)])),
+            None => mark_exp(row("KiCad Blood (Experimental)", &format!("Using experimental KiCad Blood {installed_ver}."), vec![])),
+        });
+    }
+    if let Some(bv) = blood_ver.filter(|v| !v.is_empty()) {
+        return Some(mark_exp(row("KiCad Blood (Experimental)", &format!("An experimental version of KiCad ({bv}), installed beside your regular one. You can switch back at any time. {BLOOD_LOSSES}"),
+            vec![btn("Use KiCad Blood", "setting", "kicad.engine=auto", false)])));
+    }
+    if !offer_blood { return None }
+    let bp = blood?;
+    let ist: Value = serde_json::from_str(i("kicad.install")).unwrap_or_default();
+    let (state, st_ver, note) = (ist["state"].as_str().unwrap_or(""), ist["version"].as_str().unwrap_or(""), ist["note"].as_str().unwrap_or(""));
+    let size = install::size_words(bp);
+    Some(mark_exp(match state {
+        // its label says Experimental: no Beta badge beside it
+        "running" if st_ver == bp.version => return Some(running_row(&format!("Installing KiCad Blood (Experimental) {}", bp.version), &ist, bp.version, note)),
+        _ if draft(session, "@kblood") == "ask" => row("Install KiCad Blood (Experimental)?", &format!("Downloads experimental KiCad Blood {} ({size}) from {BLOOD_FROM} and puts it beside {installed_ver}, which stays. You can switch back at any time. {BLOOD_LOSSES}", bp.version),
+            vec![btn("Install", "kicad-blood-install", bp.version, true), btn("Cancel", "kicad-blood-cancel", "", false)]),
+        "failed" if st_ver == bp.version => row("KiCad Blood (Experimental)", &format!("{note}."), vec![btn("Try again", "kicad-blood-ask", "", true)]),
+        _ => row("KiCad Blood (Experimental)", &format!("An experimental version of KiCad ({}, {size}), installed beside your regular one. You can switch back at any time. {BLOOD_LOSSES}", bp.version), vec![btn("Install", "kicad-blood-ask", "", false)]),
+    }))
 }
 
 /// What a press on Install FreeCAD would do on this computer (settings/tools_install.rs `plan`): FreeCAD's own release on Linux and macOS,
@@ -1251,8 +1335,13 @@ fn running_row(label: &str, st: &Value, version: &str, note: &str) -> Value {
 fn cad(st: &State, session: &Value, info: &Value) -> Vec<Value> { cad_with(st, session, info, crate::files::kicad::install::package(), freecad_plan(st)) }
 fn cad_with(st: &State, session: &Value, info: &Value, pkg: Option<&crate::files::kicad::install::Package>, fc_here: Option<crate::settings::tools_install::Plan>) -> Vec<Value> {
     let i = |k: &str| info[k].as_str().unwrap_or("");
+    let installed_ver = { let pv = i("kicad.package_version"); if !pv.is_empty() { pv } else { i("kicad.version") } };
+    let cli_name = std::path::Path::new(i("kicad.cli")).file_name().and_then(|s| s.to_str()).unwrap_or("");
+    let on_blood = crate::files::kicad::install::is_blood_version(installed_ver) || cli_name == "blood-kicad-cli" || cli_name == "blood-kicad-cli.exe";
     let kicad = match (i("kicad.status"), i("kicad.version"), i("kicad.cli")) {
         ("stock", v, c) if !c.is_empty() => if v.is_empty() { "Stock KiCad".to_string() } else { format!("Stock KiCad {v}") },
+        (_, _, c) if !c.is_empty() && on_blood => format!("KiCad Blood {installed_ver} (Experimental){}",
+            if i("kicad.library").is_empty() { String::new() } else { format!(" · library {}", i("kicad.library").split(' ').next().unwrap_or("")) }),
         (_, v, c) if !c.is_empty() => format!("{}{}", if v.is_empty() { "Found".to_string() } else { format!("Version {v}") },
             if i("kicad.library").is_empty() { String::new() } else { format!(" · library {}", i("kicad.library").split(' ').next().unwrap_or("")) }),
         ("checking", _, _) => "Checking…".to_string(),
@@ -1268,6 +1357,14 @@ fn cad_with(st: &State, session: &Value, info: &Value, pkg: Option<&crate::files
     let fpath = if session["drafts"]["@f.fpath"].is_string() { draft(session, "@f.fpath") } else { set(st, "freecad.path", "") };
     let mut v = vec![row_f("KiCad", &kicad, vec![field("kpath", "Path to kicad-cli", path)], vec![btn("Set", "kicad-path", "", false)])];
     v.extend(install_row(session, info, pkg));
+    // Install/opt-in for experimental KiCad Blood lives under Settings > Labs; when already running Blood with a regular KiCad on disk, keep the quick rollback escape hatch here too.
+    if on_blood {
+        let legacy_ver = Some(i("home")).filter(|h| !h.is_empty()).and_then(|h| crate::files::kicad::install::legacy_on_disk(std::path::Path::new(h)));
+        if legacy_ver.is_some() {
+            let blood_ver = Some(i("home")).filter(|h| !h.is_empty()).and_then(|h| crate::files::kicad::install::blood_on_disk(std::path::Path::new(h)));
+            v.extend(blood_try_row(st, session, info, crate::files::kicad::install::blood_package(), legacy_ver.as_deref(), blood_ver.as_deref(), false));
+        }
+    }
     v.push(row_f("FreeCAD", &free, vec![field("fpath", "Path to freecadcmd", fpath)], vec![btn("Set", "freecad-path", "", false)]));
     v.extend(freecad_install_row(session, info, fc_here));
     v.extend(solidcraft_rows(st, session, info));
@@ -1319,8 +1416,7 @@ fn cad_with(st: &State, session: &Value, info: &Value, pkg: Option<&crate::files
 }
 
 /// The API keys the hub keeps by name (never a value): a list with Forget (asks once), and a form: a name and the key, saved straight to the hub (the key is a vault field, never an action).
-fn keys(st: &State, session: &Value, info: &Value) -> Vec<Value> {
-    let _ = st;
+fn keys(session: &Value, info: &Value) -> Vec<Value> {
     let home = info["home"].as_str().unwrap_or("");
     let text = if home.is_empty() { String::new() } else { crate::settings::keys::names_kept(std::path::Path::new(home)) };
     let names: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
@@ -1399,7 +1495,8 @@ fn voice(st: &State, session: &Value, info: &Value) -> Vec<Value> {
     let p: crate::voice::page::Prefs = st.settings_prefix("voice.").filter(|(_, v)| !v.is_empty()).map(|(k, v)| (k.clone(), v.clone())).collect();
     let mut rows = crate::voice::page::rows(&p, info, draft(session, "@f.vterm"), draft(session, "@key.err"));
     for r in rows.iter_mut().filter(|r| r["label"] == "Send by voice") { r["fields"][0]["value"] = json!(draft(session, "@f.vphrase")); }
-    for r in rows.iter_mut().filter(|r| r["label"] == "End of turn: Jev (TypeSafe)") { let d = draft(session, "@f.vjevmodel"); if !d.is_empty() { r["fields"][1]["value"] = json!(d); } }
+    for r in rows.iter_mut().filter(|r| r["label"] == "End of turn: Jev (TypeSafe)") { if session["drafts"]["@f.vjevmodel"].is_string() { r["fields"][1]["value"] = json!(draft(session, "@f.vjevmodel")); } }
+    for r in rows.iter_mut().filter(|r| r["label"] == "Pause while") { r["fields"][0]["value"] = json!(draft(session, "@f.valwign")); }
     rows
 }
 
@@ -1901,7 +1998,7 @@ fn rows_of(st: &State, session: &Value, info: &Value, p: &str) -> Vec<Value> {
             r.extend(limits_rows(st, session));
             r.push(head("Usage"));
             r.extend(usage(st));
-            r.extend(keys(st, session, info));
+            r.extend(keys(session, info));
             r.push(head("Hardware ordering"));
             r.extend(ordering(st));
             let chain = crate::settings::fallback::chain_of(st.settings.get("fallback.chain").map(String::as_str));
@@ -1957,6 +2054,7 @@ fn rows_of(st: &State, session: &Value, info: &Value, p: &str) -> Vec<Value> {
         "editors" => paths_folded(empty_says(cad(st, session, info))),
         "labs" => {
             use crate::agents::mcp::{kicad_code::SETTING, pilot::SUPPORTED};
+            let mut rows = vec![];
             let mut r = if SUPPORTED {
                 row("KiCad Code Mode", "Agents read and edit KiCad designs in sandboxed JavaScript. Start a new thread to use it.",
                     chips(&["off", "on"], onoff(set(st, SETTING, "off") == "on"), SETTING))
@@ -1964,7 +2062,12 @@ fn rows_of(st: &State, session: &Value, info: &Value, p: &str) -> Vec<Value> {
                 row("KiCad Code Mode", "Needs a Linux hub with sandbox support.", vec![])
             };
             r["beta"] = json!(true);
-            vec![r]
+            rows.push(r);
+            let home = info["home"].as_str().unwrap_or("");
+            let legacy_ver = Some(home).filter(|h| !h.is_empty()).and_then(|h| crate::files::kicad::install::legacy_on_disk(std::path::Path::new(h)));
+            let blood_ver = Some(home).filter(|h| !h.is_empty()).and_then(|h| crate::files::kicad::install::blood_on_disk(std::path::Path::new(h)));
+            rows.extend(blood_try_row(st, session, info, crate::files::kicad::install::blood_package(), legacy_ver.as_deref(), blood_ver.as_deref(), crate::files::kicad::install::OFFER_BLOOD));
+            rows
         }
         "about" => {
             let mut r = updates(st, info);
@@ -2078,8 +2181,7 @@ pub fn view(st: &State, session: &Value, info: &Value) -> Value {
 }
 
 // ---- actions ----
-fn send(session: &Value, hub: &str, m: &str, p: Value, extra: &mut Vec<Value>, rid: &mut u64) {
-    let _ = session;
+fn send(hub: &str, m: &str, p: Value, extra: &mut Vec<Value>, rid: &mut u64) {
     extra.push(json!({"type": "send", "hub": hub, "text": json!({"id": *rid, "m": m, "p": p}).to_string()}));
     *rid += 1;
 }
@@ -2096,10 +2198,10 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
             let value = canon(value);
             let p = if PAGES.iter().any(|(id, _)| *id == value) { value } else { "" };
             // opening a page (Notifications holds the webhook) fills its fields from the saved settings (Settings.seed): the drafts are dropped so the saved values show
-            if p == "voice" { send(session, hub, "bots.voice", json!({"op": "status"}), &mut cmds, &mut rid); } // what is downloaded, the key's mask and the microphones are read afresh
-            if p == "voice" { send(session, hub, "ring.search", json!({}), &mut cmds, &mut rid); } // the list and the setup as they stand now, the search kept
-            if p == "machines" { send(session, hub, "machines.page.act", json!({"action": "machine-steps-refresh", "value": "", "fields": {}}), &mut cmds, &mut rid); } // each linked machine is asked what agents it has
-            let mut patch = json!({"drafts": {"@settings.page": p, "@f.whurl": Value::Null, "@f.qfrom": Value::Null, "@f.qto": Value::Null, "@quiet.err": "", "@f.whsec": Value::Null, "@hook.err": "", "@f.tzname": "", "@tz.err": "", "@f.kpath": Value::Null, "@f.fpath": Value::Null, "@kinstall": "", "@f.kname": "", "@keys.rm": "", "@key.err": ""}});
+            if p == "voice" { send(hub, "bots.voice", json!({"op": "status"}), &mut cmds, &mut rid); } // what is downloaded, the key's mask and the microphones are read afresh
+            if p == "voice" { send(hub, "ring.search", json!({}), &mut cmds, &mut rid); } // the list and the setup as they stand now, the search kept
+            if p == "machines" { send(hub, "machines.page.act", json!({"action": "machine-steps-refresh", "value": "", "fields": {}}), &mut cmds, &mut rid); } // each linked machine is asked what agents it has
+            let mut patch = json!({"drafts": {"@settings.page": p, "@f.whurl": Value::Null, "@f.qfrom": Value::Null, "@f.qto": Value::Null, "@quiet.err": "", "@f.whsec": Value::Null, "@hook.err": "", "@f.tzname": "", "@tz.err": "", "@f.kpath": Value::Null, "@f.fpath": Value::Null, "@f.scpath": Value::Null, "@f.tsci": Value::Null, "@f.vjevmodel": Value::Null, "@kinstall": "", "@f.kname": "", "@keys.rm": "", "@key.err": ""}});
             // a page asked for while Settings is shut (the KiCad pane's Install Backplane KiCad): Settings opens on it in this one action. A
             // flag sent just before it carries the same session, so this one's answer would overwrite its opening and leave Settings shut
             if !p.is_empty() && !is_open(session) {
@@ -2108,17 +2210,17 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
             }
             patch
         }
-        "dev-star" => { send(session, hub, "star.replay", json!({}), &mut cmds, &mut rid); json!({"open": {"settings": false}}) }
-        "agent-update" => { send(session, hub, "onboard.install", json!({"tool": format!("update:{value}")}), &mut cmds, &mut rid); json!({}) }
-        "update-check" => { send(session, hub, "update.check", json!({}), &mut cmds, &mut rid); json!({}) }
-        "update-now" => { send(session, hub, "update.now", json!({}), &mut cmds, &mut rid); json!({}) }
+        "dev-star" => { send(hub, "star.replay", json!({}), &mut cmds, &mut rid); json!({"open": {"settings": false}}) }
+        "agent-update" => { send(hub, "onboard.install", json!({"tool": format!("update:{value}")}), &mut cmds, &mut rid); json!({}) }
+        "update-check" => { send(hub, "update.check", json!({}), &mut cmds, &mut rid); json!({}) }
+        "update-now" => { send(hub, "update.now", json!({}), &mut cmds, &mut rid); json!({}) }
         "fleet-update-start" => {
             let params = if value.is_empty() { json!({}) } else { json!({"machines": [value]}) };
-            send(session, hub, "fleet.update.start", params, &mut cmds, &mut rid);
+            send(hub, "fleet.update.start", params, &mut cmds, &mut rid);
             json!({})
         }
-        "fleet-update-cancel" => { send(session, hub, "fleet.update.cancel", json!({}), &mut cmds, &mut rid); json!({}) }
-        "fleet-update-retry-failed" => { send(session, hub, "fleet.update.start", json!({"retryFailed": true}), &mut cmds, &mut rid); json!({}) }
+        "fleet-update-cancel" => { send(hub, "fleet.update.cancel", json!({}), &mut cmds, &mut rid); json!({}) }
+        "fleet-update-retry-failed" => { send(hub, "fleet.update.start", json!({"retryFailed": true}), &mut cmds, &mut rid); json!({}) }
         "fleet-update-retry" => {
             let params = match value.split_once('\u{1f}') {
                 Some((m, prov)) if !prov.is_empty() => json!({"machines": [m], "providers": [prov]}),
@@ -2126,29 +2228,29 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
                 _ if !value.is_empty() => json!({"machines": [value]}),
                 _ => json!({}),
             };
-            send(session, hub, "fleet.update.start", params, &mut cmds, &mut rid);
+            send(hub, "fleet.update.start", params, &mut cmds, &mut rid);
             json!({})
         }
         "rule-add" | "board-add" => {
             let (f, m, body) = if action == "rule-add" { ("@f.rtext", "rules.set", "rule") } else { ("@f.btitle", "board.set", "item") };
             let text = draft(session, f).trim().to_string(); if text.is_empty() { return Some(Out { patch: json!({}), cmds }) }
             let key = if body == "rule" { "text" } else { "title" };
-            send(session, hub, m, json!({body: {key: text}}), &mut cmds, &mut rid); json!({"drafts": {f: ""}})
+            send(hub, m, json!({body: {key: text}}), &mut cmds, &mut rid); json!({"drafts": {f: ""}})
         }
-        "rule-on" => { let (id, on) = value.split_once('=')?; send(session, hub, "rules.set", json!({"rule": {"id": id, "on": on == "true"}}), &mut cmds, &mut rid); json!({}) }
-        "rule-drop" => { send(session, hub, "rules.drop", json!({"id": value}), &mut cmds, &mut rid); json!({}) }
-        "board-done" => { send(session, hub, "board.set", json!({"item": {"id": value, "status": "done"}}), &mut cmds, &mut rid); json!({}) }
-        "board-drop" => { send(session, hub, "board.drop", json!({"id": value}), &mut cmds, &mut rid); json!({}) }
+        "rule-on" => { let (id, on) = value.split_once('=')?; send(hub, "rules.set", json!({"rule": {"id": id, "on": on == "true"}}), &mut cmds, &mut rid); json!({}) }
+        "rule-drop" => { send(hub, "rules.drop", json!({"id": value}), &mut cmds, &mut rid); json!({}) }
+        "board-done" => { send(hub, "board.set", json!({"item": {"id": value, "status": "done"}}), &mut cmds, &mut rid); json!({}) }
+        "board-drop" => { send(hub, "board.drop", json!({"id": value}), &mut cmds, &mut rid); json!({}) }
         // Devices: an invitation made here (the registry is the hub's own, the same one /auth/invitations uses), a device or a link revoked
         "device-machine-allow" | "device-machine-deny" | "device-web-setup" | "device-web-access" | "device-web-approve" | "device-web-deny" | "device-tailscale-fix" => {
-            send(session, hub, "devices.page.act", json!({"action":action,"value":value}), &mut cmds, &mut rid);
+            send(hub, "devices.page.act", json!({"action":action,"value":value}), &mut cmds, &mut rid);
             json!({})
         }
         "device-invite" | "device-revoke" | "device-uninvite" | "device-share-revoke" | "device-addr" | "device-lan-on" | "device-lan-off" => return device_act(action, value).map(|patch| Out { patch, cmds }),
         "kicad-path" => {
             if !session["drafts"]["@f.kpath"].is_string() { return Some(Out { patch: json!({}), cmds }) }
             let raw = draft(session, "@f.kpath").trim().to_string();
-            send(session, hub, "setting.set", json!({"key": "kicad.path", "value": raw}), &mut cmds, &mut rid);
+            send(hub, "setting.set", json!({"key": "kicad.path", "value": raw}), &mut cmds, &mut rid);
             json!({"drafts": {"@f.kpath": raw}})
         }
         // Install KiCad: the first press asks (what, from where, into where); Install is the consent the hub needs; Cancel sends nothing
@@ -2156,7 +2258,15 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
         "kicad-install-cancel" => json!({"drafts": {"@kinstall": ""}}),
         "kicad-install" => {
             if draft(session, "@kinstall") != "ask" { return Some(Out { patch: json!({"drafts": {"@kinstall": "ask"}}), cmds }) }
-            send(session, hub, "kicad.install", json!({"consent": true}), &mut cmds, &mut rid); json!({"drafts": {"@kinstall": ""}})
+            let p = if value.trim().is_empty() { json!({"consent": true}) } else { json!({"consent": true, "version": value.trim()}) };
+            send(hub, "kicad.install", p, &mut cmds, &mut rid); json!({"drafts": {"@kinstall": ""}})
+        }
+        "kicad-blood-ask" => json!({"drafts": {"@kblood": "ask"}}),
+        "kicad-blood-cancel" => json!({"drafts": {"@kblood": ""}}),
+        "kicad-blood-install" => {
+            if draft(session, "@kblood") != "ask" { return Some(Out { patch: json!({"drafts": {"@kblood": "ask"}}), cmds }) }
+            let p = if value.trim().is_empty() { json!({"consent": true}) } else { json!({"consent": true, "version": value.trim()}) };
+            send(hub, "kicad.install", p, &mut cmds, &mut rid); json!({"drafts": {"@kblood": ""}})
         }
         // Install SolidCraft: asks first, as KiCad's does; the folder of one the person has, and the programs looked for again
         "blender-ask" => json!({"drafts":{"@blender":"ask"}}),
@@ -2168,67 +2278,79 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
                 "blender-select" => json!({"action":"select","runtime":value}),
                 _ => json!({"action":"status"}),
             };
-            send(session,hub,"blender.runtime",p,&mut cmds,&mut rid);
+            send(hub,"blender.runtime",p,&mut cmds,&mut rid);
             json!({"drafts":{"@blender":""}})
         }
         "solidcraft-install-ask" => json!({"drafts": {"@scinstall": "ask"}}),
         "solidcraft-install-cancel" => json!({"drafts": {"@scinstall": ""}}),
         "solidcraft-install" => {
             if draft(session, "@scinstall") != "ask" { return Some(Out { patch: json!({"drafts": {"@scinstall": "ask"}}), cmds }) }
-            send(session, hub, "editor.solidcraft.install", json!({"consent": true}), &mut cmds, &mut rid); json!({"drafts": {"@scinstall": ""}})
+            send(hub, "editor.solidcraft.install", json!({"consent": true}), &mut cmds, &mut rid); json!({"drafts": {"@scinstall": ""}})
         }
         "solidcraft-path" => {
             if !session["drafts"]["@f.scpath"].is_string() { return Some(Out { patch: json!({}), cmds }) }
             let raw = draft(session, "@f.scpath").trim().to_string();
-            send(session, hub, "setting.set", json!({"key": "solidcraft.path", "value": raw}), &mut cmds, &mut rid);
-            send(session, hub, "editor.solidcraft.runtime", json!({}), &mut cmds, &mut rid);
+            send(hub, "setting.set", json!({"key": "solidcraft.path", "value": raw}), &mut cmds, &mut rid);
+            send(hub, "editor.solidcraft.runtime", json!({}), &mut cmds, &mut rid);
             json!({"drafts": {"@f.scpath": raw}})
         }
         "freecad-install-ask" => json!({"drafts": {"@finstall": "ask"}}),
         "freecad-install-cancel" => json!({"drafts": {"@finstall": ""}}),
         "freecad-install" => {
             if draft(session, "@finstall") != "ask" { return Some(Out { patch: json!({"drafts": {"@finstall": "ask"}}), cmds }) }
-            send(session, hub, "onboard.install", json!({"tool": "freecad"}), &mut cmds, &mut rid); json!({"drafts": {"@finstall": ""}})
+            send(hub, "onboard.install", json!({"tool": "freecad"}), &mut cmds, &mut rid); json!({"drafts": {"@finstall": ""}})
         }
         "tscircuit-path" => {
             let raw = session["drafts"]["@f.tsci"].as_str()?.trim();
-            send(session, hub, "setting.set", json!({"key":"tscircuit.path", "value":raw}), &mut cmds, &mut rid);
+            send(hub, "setting.set", json!({"key":"tscircuit.path", "value":raw}), &mut cmds, &mut rid);
             json!({"drafts":{"@f.tsci":raw}})
         }
         "freecad-path" => {
             if !session["drafts"]["@f.fpath"].is_string() { return Some(Out { patch: json!({}), cmds }) }
             let raw = draft(session, "@f.fpath").trim().to_string();
-            send(session, hub, "setting.set", json!({"key": "freecad.path", "value": raw}), &mut cmds, &mut rid);
+            send(hub, "setting.set", json!({"key": "freecad.path", "value": raw}), &mut cmds, &mut rid);
             json!({"drafts": {"@f.fpath": raw}})
         }
         // an API key forgotten: the first press asks, the same again forgets it (ApiKeys.del)
         "key-del" => {
             if value.is_empty() { return None }
-            if draft(session, "@keys.rm") == value { send(session, hub, "bots.voice", json!({"op": "api-del", "name": value}), &mut cmds, &mut rid); json!({"drafts": {"@keys.rm": ""}}) }
+            if draft(session, "@keys.rm") == value { send(hub, "bots.voice", json!({"op": "api-del", "name": value}), &mut cmds, &mut rid); json!({"drafts": {"@keys.rm": ""}}) }
             else { json!({"drafts": {"@keys.rm": value}}) }
         }
         // the client's own answers to the key it saved straight to the hub
-        "voice-op" => { send(session, hub, "bots.voice", json!({"op": "page-act", "action": "voice-op", "value": value}), &mut cmds, &mut rid); json!({}) }
+        "voice-op" => { send(hub, "bots.voice", json!({"op": "page-act", "action": "voice-op", "value": value}), &mut cmds, &mut rid); json!({}) }
         // Ring: setup, hear again, send again and a search go to the hub (voice/ringpage.rs `request`); Show all empties the field
         "ring-op" | "ring-search" => {
             let (m, p) = crate::voice::ringpage::request(action, value, draft(session, "@f.ringq"))?;
-            send(session, hub, m, p, &mut cmds, &mut rid);
+            send(hub, m, p, &mut cmds, &mut rid);
             if action == "ring-search" && value == "clear" { json!({"drafts": {"@f.ringq": ""}}) } else { json!({}) }
         }
-        "voice-always-ignore" => { send(session, hub, "bots.voice", json!({"op": "page-act", "action": "voice-always-ignore", "value": draft(session, "@f.valwign")}), &mut cmds, &mut rid); json!({"drafts": {"@f.valwign": ""}}) }
-        "voice-jev-model" => { send(session, hub, "setting.set", json!({"key": crate::voice::eot::MODEL, "value": draft(session, "@f.vjevmodel").trim()}), &mut cmds, &mut rid); json!({"drafts": {"@f.vjevmodel": ""}}) }
-        "voice-phrases" => { let (k, v) = crate::voice::page::phrases_setting(draft(session, "@f.vphrase")); send(session, hub, "setting.set", json!({"key": k, "value": v}), &mut cmds, &mut rid); json!({"drafts": {"@f.vphrase": ""}}) }
-        "voice-term" => { for (k, v) in crate::voice::page::term_settings(draft(session, "@f.vterm")) { send(session, hub, "setting.set", json!({"key": k, "value": v}), &mut cmds, &mut rid); } json!({"drafts": {"@f.vterm": ""}}) }
+        // Save with nothing typed in the box changes nothing: the box of the phrases and of the apps does not show what is set, so an empty one is not a wish to clear it
+        "voice-always-ignore" => {
+            if !session["drafts"]["@f.valwign"].is_string() { return Some(Out { patch: json!({}), cmds }) }
+            send(hub, "bots.voice", json!({"op": "page-act", "action": "voice-always-ignore", "value": draft(session, "@f.valwign")}), &mut cmds, &mut rid); json!({"drafts": {"@f.valwign": Value::Null}})
+        }
+        "voice-jev-model" => {
+            if !session["drafts"]["@f.vjevmodel"].is_string() { return Some(Out { patch: json!({}), cmds }) }
+            send(hub, "setting.set", json!({"key": crate::voice::eot::MODEL, "value": draft(session, "@f.vjevmodel").trim()}), &mut cmds, &mut rid); json!({"drafts": {"@f.vjevmodel": Value::Null}})
+        }
+        // (the phrases have a Default button beside them, so an emptied box asks for nothing either)
+        "voice-phrases" => {
+            let (k, v) = crate::voice::page::phrases_setting(draft(session, "@f.vphrase"));
+            if v.is_empty() { return Some(Out { patch: json!({}), cmds }) }
+            send(hub, "setting.set", json!({"key": k, "value": v}), &mut cmds, &mut rid); json!({"drafts": {"@f.vphrase": Value::Null}})
+        }
+        "voice-term" => { for (k, v) in crate::voice::page::term_settings(draft(session, "@f.vterm")) { send(hub, "setting.set", json!({"key": k, "value": v}), &mut cmds, &mut rid); } json!({"drafts": {"@f.vterm": ""}}) }
         // Machines: every press goes to the hub as machines.page.act, with the fields as typed
         a if a.starts_with("machine-") => {
             let fields = json!({"maddr": draft(session, "@f.maddr"), "mcode": draft(session, "@f.mcode"), "fcode": draft(session, "@f.fcode"), "rfrom": draft(session, "@f.rfrom"), "rname": draft(session, "@f.rname")});
-            send(session, hub, "machines.page.act", json!({"action": a, "value": value, "fields": fields}), &mut cmds, &mut rid);
+            send(hub, "machines.page.act", json!({"action": a, "value": value, "fields": fields}), &mut cmds, &mut rid);
             if a == "machine-pair" { json!({"drafts": {"@f.maddr": "", "@f.mcode": "", "@f.fcode": ""}}) } else if a == "machine-rename" { json!({"drafts": {"@f.rfrom": "", "@f.rname": ""}}) } else { json!({}) }
         }
         // the always-on machine (net/alwayson): every press goes to the hub as alwayson.act, with its two fields as typed
         a if a.starts_with("alwayson-") => {
             let fields = json!({"addr": draft(session, "@f.aonaddr"), "code": draft(session, "@f.aoncode")});
-            send(session, hub, "alwayson.act", json!({"action": a, "value": value, "fields": fields}), &mut cmds, &mut rid);
+            send(hub, "alwayson.act", json!({"action": a, "value": value, "fields": fields}), &mut cmds, &mut rid);
             if a == "alwayson-other-pair" { json!({"drafts": {"@f.aonaddr": "", "@f.aoncode": ""}}) } else { json!({}) }
         }
         a if a.starts_with("enterprise-") => {
@@ -2237,7 +2359,7 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
                 "ent_org": draft(session, "@f.ent_org"),
                 "ent_token": draft(session, "@f.ent_token"),
             });
-            send(session, hub, "enterprise.act", json!({"action": a, "value": value, "fields": fields}), &mut cmds, &mut rid);
+            send(hub, "enterprise.act", json!({"action": a, "value": value, "fields": fields}), &mut cmds, &mut rid);
             if !draft(session, "@f.ent_token").is_empty() || a == "enterprise-token" {
                 json!({"drafts": {"@f.ent_token": ""}})
             } else {
@@ -2248,13 +2370,13 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
         a if a.starts_with("mcp-") => {
             let get = mcp_get(session); let ui = crate::mcpx::page::Ui { get: &get };
             if let Some(p) = crate::mcpx::page::step(&ui, a, value) {
-                if a == "mcp-view" && value == "import" { send(session, hub, "mcp.page.act", json!({"action": "mcp-scan", "value": "", "desktop": true}), &mut cmds, &mut rid); }
+                if a == "mcp-view" && value == "import" { send(hub, "mcp.page.act", json!({"action": "mcp-scan", "value": "", "desktop": true}), &mut cmds, &mut rid); }
                 mcp_patch(p)
             } else {
                 let (mut uiv, mut fields) = (serde_json::Map::new(), serde_json::Map::new());
                 for k in crate::mcpx::page::UI_KEYS { if let Some(v) = get(k) { uiv.insert(k.into(), json!(v)); } }
                 for k in crate::mcpx::page::FIELDS { if let Some(v) = get(k) { fields.insert(k.into(), json!(v)); } }
-                send(session, hub, "mcp.page.act", json!({"action": a, "value": value, "ui": uiv, "fields": fields, "desktop": true}), &mut cmds, &mut rid);
+                send(hub, "mcp.page.act", json!({"action": a, "value": value, "ui": uiv, "fields": fields, "desktop": true}), &mut cmds, &mut rid);
                 // where the page goes when the hub takes it (a refusal is said at the top of the page): back to the list, or the server's card
                 let to = match a { "mcp-add" | "mcp-import" | "mcp-gallery" | "mcp-dup" => Some(String::new()), "mcp-remove" => Some(String::new()), "mcp-save" => Some(format!("open:{value}")), _ => None };
                 match to { Some(v) => { let mut p = serde_json::Map::new(); p.insert("view".into(), json!(v)); p.insert("rm".into(), json!("")); p.insert("skip".into(), json!("")); p.insert("imp".into(), json!(""));
@@ -2270,7 +2392,7 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
                 let (mut uiv, mut fields) = (serde_json::Map::new(), serde_json::Map::new());
                 for k in crate::skillx::page::UI_KEYS { if let Some(v) = get(k) { uiv.insert(k.into(), json!(v)); } }
                 for k in crate::skillx::page::FIELDS { if let Some(v) = get(k) { fields.insert(k.into(), json!(v)); } }
-                send(session, hub, "skill.page.act", json!({"action": a, "value": value, "ui": uiv, "fields": fields, "desktop": true}), &mut cmds, &mut rid);
+                send(hub, "skill.page.act", json!({"action": a, "value": value, "ui": uiv, "fields": fields, "desktop": true}), &mut cmds, &mut rid);
                 let to = match a {
                     "skill-add" | "skill-remove" => Some(String::new()),
                     "skill-save" => Some(format!("open:{value}")),
@@ -2292,7 +2414,7 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
         // goes empty, which the hub reads as the saved end). Save keeps what it sent in `@quiet.err`: the page says whether the hub can take it.
         a if a.starts_with("notify-") => {
             let fields = json!({"qfrom": draft(session, "@f.qfrom"), "qto": draft(session, "@f.qto")});
-            send(session, hub, "notify.page.act", json!({"action": a, "value": value, "fields": fields}), &mut cmds, &mut rid);
+            send(hub, "notify.page.act", json!({"action": a, "value": value, "fields": fields}), &mut cmds, &mut rid);
             if a == "notify-quiet" && value != "save" { json!({"drafts": {"@f.qfrom": Value::Null, "@f.qto": Value::Null, "@quiet.err": ""}}) } else if a == "notify-quiet" {
                 json!({"drafts": {"@quiet.err": format!("{}\u{1f}{}", draft(session, "@f.qfrom"), draft(session, "@f.qto"))}}) } else { json!({}) }
         }
@@ -2301,7 +2423,7 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
         "key-err" => json!({"drafts": {"@key.err": value}}),
         "bfield" => {
             let (name, text) = value.split_once('\u{1f}')?;
-            if !matches!(name, "whurl" | "whsec" | "tzname" | "kpath" | "fpath" | "kname" | "vterm" | "rtext" | "btitle" | "maddr" | "mcode" | "fcode" | "rfrom" | "rname" | "qfrom" | "qto" | "sbxrw" | "sbxro" | "aonaddr" | "aoncode" | "mpaste" | "mname" | "mcmd" | "menv" | "mcwd" | "murl" | "mhdr" | "mgarg" | "skname" | "skdesc" | "skbody" | "skpath" | "skgit" | "skref" | "sksub" | "bstart" | "tbudget" | "q5h" | "qwk") { return None }
+            if !BOXES.contains(&name) { return None }
             json!({"drafts": {format!("@f.{name}"): text}})
         }
         // Sandbox: a folder added or removed, the machine checked again; the hub checks the folder and says why it refuses one (agents/sandbox/rpc.rs)
@@ -2310,27 +2432,27 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
             let fields = if field.is_empty() { json!({}) } else { json!({field: draft(session, &format!("@f.{field}"))}) };
             // a thread's sheet allowing a folder says whose project it is for: `<project>\u{1f}<folder>`
             let (project, value) = if a == "sandbox-allow" { value.split_once('\u{1f}').unwrap_or(("", value)) } else { ("", value) };
-            send(session, hub, "sandbox.page.act", json!({"action": a, "value": value, "project": project, "fields": fields}), &mut cmds, &mut rid);
+            send(hub, "sandbox.page.act", json!({"action": a, "value": value, "project": project, "fields": fields}), &mut cmds, &mut rid);
             if field.is_empty() { json!({}) } else { json!({"drafts": {format!("@f.{field}"): ""}}) }
         }
-        "telemetry-on" => { send(session, hub, "telemetry.choice", json!({"value": "on", "expected": value, "decision": "", "popup": false}), &mut cmds, &mut rid); json!({}) }
+        "telemetry-on" => { send(hub, "telemetry.choice", json!({"value": "on", "expected": value, "decision": "", "popup": false}), &mut cmds, &mut rid); json!({}) }
         "setting" => {
             let (k, v) = value.split_once('=')?;
             if k.is_empty() { return None }
-            send(session, hub, "setting.set", json!({"key": k, "value": v}), &mut cmds, &mut rid);
+            send(hub, "setting.set", json!({"key": k, "value": v}), &mut cmds, &mut rid);
             json!({})
         }
         "hook-url" => {
             let raw = if session["drafts"]["@f.whurl"].is_string() { draft(session, "@f.whurl").trim().to_string() } else { return Some(Out { patch: json!({}), cmds }) };
             if raw.is_empty() || url_ok(&raw) {
-                send(session, hub, "setting.set", json!({"key": "push.webhook.url", "value": raw}), &mut cmds, &mut rid);
+                send(hub, "setting.set", json!({"key": "push.webhook.url", "value": raw}), &mut cmds, &mut rid);
                 json!({"drafts": {"@hook.err": "", "@f.whurl": raw}})
             } else { json!({"drafts": {"@hook.err": "bad"}}) }
         }
         "hook-secret" => {
             if !session["drafts"]["@f.whsec"].is_string() { return Some(Out { patch: json!({}), cmds }) }
             let raw = draft(session, "@f.whsec").trim().to_string();
-            send(session, hub, "setting.set", json!({"key": "push.webhook.secret", "value": raw}), &mut cmds, &mut rid);
+            send(hub, "setting.set", json!({"key": "push.webhook.secret", "value": raw}), &mut cmds, &mut rid);
             json!({"drafts": {"@f.whsec": raw}})
         }
         // Settings › Browser › Start page (settings/browser_start.rs): Save reads the typed address, Reset and Blank need none
@@ -2339,7 +2461,7 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
             // Save with nothing typed sends nothing (the field shows the stored address)
             if value == "save" && !session["drafts"]["@f.bstart"].is_string() { return Some(Out { patch: json!({}), cmds }) }
             match b::act(value, draft(session, "@f.bstart")) {
-                Ok(v) => { send(session, hub, "setting.set", json!({"key": b::KEY, "value": v}), &mut cmds, &mut rid); json!({"drafts": {"@bstart.err": "", "@f.bstart": Value::Null}}) }
+                Ok(v) => { send(hub, "setting.set", json!({"key": b::KEY, "value": v}), &mut cmds, &mut rid); json!({"drafts": {"@bstart.err": "", "@f.bstart": Value::Null}}) }
                 Err(e) => json!({"drafts": {"@bstart.err": e}}),
             }
         }
@@ -2348,7 +2470,7 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
             use crate::agents::budget;
             if value == "save" && !session["drafts"]["@f.tbudget"].is_string() { return Some(Out { patch: json!({}), cmds }) }
             match budget::settings_act(value, draft(session, "@f.tbudget")) {
-                Ok(v) => { send(session, hub, "setting.set", json!({"key": budget::DEFAULT_KEY, "value": v}), &mut cmds, &mut rid); json!({"drafts": {"@tbudget.err": "", "@f.tbudget": Value::Null}}) }
+                Ok(v) => { send(hub, "setting.set", json!({"key": budget::DEFAULT_KEY, "value": v}), &mut cmds, &mut rid); json!({"drafts": {"@tbudget.err": "", "@f.tbudget": Value::Null}}) }
                 Err(e) => json!({"drafts": {"@tbudget.err": e}}),
             }
         }
@@ -2362,7 +2484,7 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
             };
             if value == "save" && !session["drafts"][fld].is_string() { return Some(Out { patch: json!({}), cmds }) }
             match quota::settings_act(value, draft(session, fld)) {
-                Ok(v) => { send(session, hub, "setting.set", json!({"key": key, "value": v}), &mut cmds, &mut rid); json!({"drafts": {err_k: "", fld: Value::Null}}) }
+                Ok(v) => { send(hub, "setting.set", json!({"key": key, "value": v}), &mut cmds, &mut rid); json!({"drafts": {err_k: "", fld: Value::Null}}) }
                 Err(e) => json!({"drafts": {err_k: e}}),
             }
         }
@@ -2370,7 +2492,7 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
         a if a == crate::agents::quota::PRESET_ACTION => {
             let Some(entries) = crate::agents::quota::preset_entries(value) else { return None };
             for (k, v) in entries {
-                send(session, hub, "setting.set", json!({"key": k, "value": v}), &mut cmds, &mut rid);
+                send(hub, "setting.set", json!({"key": k, "value": v}), &mut cmds, &mut rid);
             }
             json!({"drafts": {
                 "@tbudget.err": "", "@f.tbudget": Value::Null,
@@ -2381,9 +2503,9 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
         "tz-set" => {
             let z = if !value.trim().is_empty() { value.trim().to_string() } else { draft(session, "@f.tzname").trim().to_string() };
             if !zone_ok(&z) { json!({"drafts": {"@tz.err": "bad"}}) }
-            else { send(session, hub, "zone.set", json!({"zone": z}), &mut cmds, &mut rid); json!({"drafts": {"@tz.err": "", "@f.tzname": ""}}) }
+            else { send(hub, "zone.set", json!({"zone": z}), &mut cmds, &mut rid); json!({"drafts": {"@tz.err": "", "@f.tzname": ""}}) }
         }
-        "tz-auto" => { send(session, hub, "zone.set", json!({"zone": "auto"}), &mut cmds, &mut rid); json!({"drafts": {"@tz.err": "", "@f.tzname": ""}}) }
+        "tz-auto" => { send(hub, "zone.set", json!({"zone": "auto"}), &mut cmds, &mut rid); json!({"drafts": {"@tz.err": "", "@f.tzname": ""}}) }
         _ => return None,
     };
     let mut patch = patch;
@@ -2542,6 +2664,82 @@ mod tests {
         let o = act("h", &json!({"rid": 4, "drafts": {}}), "kicad-install", "").unwrap(); assert!(o.cmds.is_empty(), "no consent without the ask");
         let o = act("h", &json!({"rid": 4, "drafts": {"@kinstall": "ask"}}), "kicad-install", "").unwrap();
         assert_eq!(o.cmds[0]["text"].as_str().unwrap(), r#"{"id":4,"m":"kicad.install","p":{"consent":true}}"#); assert_eq!(o.patch["drafts"]["@kinstall"], "");
+        let o = act("h", &json!({"rid": 4, "drafts": {"@kinstall": "ask"}}), "kicad-install", "10.99.0-bp.17.3").unwrap();
+        assert_eq!(o.cmds[0]["text"].as_str().unwrap(), r#"{"id":4,"m":"kicad.install","p":{"consent":true,"version":"10.99.0-bp.17.3"}}"#);
+        // Experimental KiCad Blood row (Settings > Labs): hidden when OFFER_BLOOD=false and not on disk; shown when OFFER_BLOOD=true;
+        // "Go back to <version>" on 18.0; "Use KiCad Blood" when 18.0 is on disk under legacy (even when OFFER_BLOOD=false).
+        let s0 = st(&[]);
+        let info17 = json!({"kicad.status": "ok", "kicad.cli": "/h/kicad/10.99.0-bp.17.3/bin/kicad-cli", "kicad.version": "10.99.0-bp.17.3", "kicad.package_version": "10.99.0-bp.17.3"});
+        assert!(install_row(&json!({}), &info17, Some(&crate::files::kicad::install::LINUX)).is_none());
+        assert!(blood_try_row(&s0, &json!({}), &info17, Some(&crate::files::kicad::install::LINUX_BLOOD), Some("10.99.0-bp.17.3"), None, false).is_none(), "Blood row hidden when OFFER_BLOOD=false");
+        let row_blood = blood_try_row(&s0, &json!({}), &info17, Some(&crate::files::kicad::install::LINUX_BLOOD), Some("10.99.0-bp.17.3"), None, true).expect("blood row on 17.3");
+        assert_eq!(row_blood["label"], "KiCad Blood (Experimental)");
+        assert_eq!(row_blood["beta"], true);
+        assert!(row_blood["note"].as_str().unwrap().contains("experimental"));
+        assert!(row_blood["note"].as_str().unwrap().contains("ODB++"));
+        let ask_blood = blood_try_row(&s0, &json!({"drafts": {"@kblood": "ask"}}), &info17, Some(&crate::files::kicad::install::LINUX_BLOOD), Some("10.99.0-bp.17.3"), None, true).unwrap();
+        assert_eq!(ask_blood["label"], "Install KiCad Blood (Experimental)?");
+        assert!(ask_blood["note"].as_str().unwrap().contains(crate::files::kicad::install::BLOOD_FROM));
+        assert_eq!(ask_blood["buttons"][0]["value"], "10.99.0-bp.18.0");
+        let o = act("h", &json!({"rid": 4, "drafts": {"@kblood": "ask"}}), "kicad-blood-install", "10.99.0-bp.18.0").unwrap();
+        assert_eq!(o.cmds[0]["text"].as_str().unwrap(), r#"{"id":4,"m":"kicad.install","p":{"consent":true,"version":"10.99.0-bp.18.0"}}"#);
+        // On 17.3: Editors does NOT duplicate the Blood install row; Labs shows it when OFFER_BLOOD=true (or when 18.0 is on disk).
+        let labs_rows = view(&s0, &json!({"drafts": {"@settings.page": "labs"}}), &info17)["rows"].as_array().unwrap().clone();
+        assert_eq!(labs_rows.iter().any(|r| r["label"] == "KiCad Blood (Experimental)"), crate::files::kicad::install::OFFER_BLOOD);
+        let editors_rows = view(&s0, &json!({"drafts": {"@settings.page": "editors"}}), &info17)["rows"].as_array().unwrap().clone();
+        assert!(!editors_rows.iter().any(|r| r["label"] == "KiCad Blood (Experimental)"), "Editors must not duplicate Blood install row on 17.x");
+        // Blood-to-Blood update in install_row also cites BLOOD_FROM
+        let b18_1 = crate::files::kicad::install::Package { version: "10.99.0-bp.18.1", release: "backplane-kicad-v10.99.0-bp.18.1", asset: "backplane-kicad-linux-x86_64-10.99.0-bp.18.1.tar.gz", ..crate::files::kicad::install::LINUX_BLOOD };
+        let info18 = json!({"kicad.status": "ok", "kicad.cli": "/h/kicad/10.99.0-bp.18.0/bin/blood-kicad-cli", "kicad.version": "10.99.0-bp.17.4", "kicad.package_version": "10.99.0-bp.18.0"});
+        let upd18 = install_row(&json!({"drafts": {"@kinstall": "ask"}}), &info18, Some(&b18_1)).expect("18.0 -> 18.1 update");
+        assert!(upd18["note"].as_str().unwrap().contains(crate::files::kicad::install::BLOOD_FROM));
+        assert!(install_row(&json!({}), &info18, Some(&crate::files::kicad::install::LINUX_BLOOD)).is_none(), "18.0 installed must not say 18.0 is out");
+        // On 18.0: Editors cleanly reports active KiCad Blood version as Experimental.
+        let editors18 = view(&s0, &json!({"drafts": {"@settings.page": "editors"}}), &info18)["rows"].as_array().unwrap().clone();
+        assert!(editors18.iter().find(|r| r["label"] == "KiCad").unwrap()["note"].as_str().unwrap().contains("KiCad Blood 10.99.0-bp.18.0 (Experimental)"));
+        let solo_blood = blood_try_row(&s0, &json!({}), &info18, Some(&crate::files::kicad::install::LINUX_BLOOD), None, Some("10.99.0-bp.18.0"), false).expect("Labs still names active KiCad Blood even with no regular KiCad on disk");
+        assert_eq!(solo_blood["label"], "KiCad Blood (Experimental)");
+        assert!(solo_blood["buttons"].as_array().unwrap().is_empty());
+        let back_row = blood_try_row(&s0, &json!({}), &info18, Some(&crate::files::kicad::install::LINUX_BLOOD), Some("10.99.0-bp.17.4"), Some("10.99.0-bp.18.0"), false).expect("go-back row on Blood even with OFFER_BLOOD=false");
+        assert_eq!(back_row["label"], "KiCad Blood (Experimental)");
+        assert_eq!(back_row["buttons"][0]["label"], "Go back to 10.99.0-bp.17.4");
+        assert_eq!(back_row["buttons"][0]["action"], "setting");
+        assert_eq!(back_row["buttons"][0]["value"], "kicad.engine=legacy");
+        let s_leg = st(&[("kicad.engine", "legacy")]);
+        let mut info_run = info17.clone(); info_run["kicad.install"] = json!(json!({"state": "running", "version": crate::files::kicad::install::LINUX_BLOOD.version}).to_string());
+        let run_row = blood_try_row(&s0, &json!({}), &info_run, Some(&crate::files::kicad::install::LINUX_BLOOD), Some("10.99.0-bp.17.3"), None, true).expect("the download in Labs");
+        assert_eq!(run_row["label"], format!("Installing KiCad Blood (Experimental) {}", crate::files::kicad::install::LINUX_BLOOD.version));
+        assert!(run_row["beta"].is_null(), "said as Experimental, not Beta");
+        // After Go back: running 17.3 with 18.0 still on disk -> "Use KiCad Blood" switches engine back to auto without re-downloading, even with OFFER_BLOOD=false
+        let fwd_row = blood_try_row(&s_leg, &json!({}), &info17, Some(&crate::files::kicad::install::LINUX_BLOOD), Some("10.99.0-bp.17.3"), Some("10.99.0-bp.18.0"), false).expect("use-new row on legacy with 18.0 on disk");
+        assert_eq!(fwd_row["label"], "KiCad Blood (Experimental)");
+        assert_eq!(fwd_row["buttons"][0]["label"], "Use KiCad Blood");
+        assert_eq!(fwd_row["buttons"][0]["action"], "setting");
+        assert_eq!(fwd_row["buttons"][0]["value"], "kicad.engine=auto");
+        // Go back, then the regular KiCad is removed: Labs still has the way to KiCad Blood
+        let gone_row = blood_try_row(&s_leg, &json!({}), &info18, Some(&crate::files::kicad::install::LINUX_BLOOD), None, Some("10.99.0-bp.18.0"), false).expect("a way back to KiCad Blood when no regular KiCad is left");
+        assert_eq!(gone_row["buttons"][0]["value"], "kicad.engine=auto");
+        let going = blood_try_row(&s_leg, &json!({}), &info18, Some(&crate::files::kicad::install::LINUX_BLOOD), Some("10.99.0-bp.17.4"), Some("10.99.0-bp.18.0"), false).expect("the row stays while Go back takes effect");
+        assert_eq!(going["note"], "Switching to Backplane KiCad 10.99.0-bp.17.4…");
+        assert!(going["buttons"].as_array().unwrap().is_empty(), "nothing to press until the regular KiCad is found");
+        // Verify the settings action itself emits setting.set for both Go back and Use KiCad Blood
+        let o_back = act("h", &json!({"rid": 5, "drafts": {}}), "setting", "kicad.engine=legacy").unwrap();
+        assert_eq!(o_back.cmds[0]["text"].as_str().unwrap(), r#"{"id":5,"m":"setting.set","p":{"key":"kicad.engine","value":"legacy"}}"#);
+        let o_fwd = act("h", &json!({"rid": 6, "drafts": {}}), "setting", "kicad.engine=auto").unwrap();
+        assert_eq!(o_fwd.cmds[0]["text"].as_str().unwrap(), r#"{"id":6,"m":"setting.set","p":{"key":"kicad.engine","value":"auto"}}"#);
+        // Legacy with 17.4 active and 18.0 on disk: no update strip in the pane under either default, no install_row, only "Use KiCad Blood"
+        let info174 = json!({"kicad.status": "ok", "kicad.cli": "/h/kicad/10.99.0-bp.17.4/bin/kicad-cli", "kicad.version": "10.99.0-bp.17.4", "kicad.package_version": "10.99.0-bp.17.4"});
+        assert!(crate::files::kicad::install::update_offer_os(Some(&crate::files::kicad::install::LINUX), "ok", "10.99.0-bp.17.4", &[], "linux").is_none());
+        assert!(crate::files::kicad::install::update_offer_os(Some(&crate::files::kicad::install::LINUX_BLOOD), "ok", "10.99.0-bp.17.4", &[], "linux").is_none());
+        assert!(install_row(&json!({}), &info174, Some(&crate::files::kicad::install::LINUX)).is_none());
+        assert!(install_row(&json!({}), &info174, Some(&crate::files::kicad::install::LINUX_BLOOD)).is_none());
+        let leg174_row = blood_try_row(&s_leg, &json!({}), &info174, Some(&crate::files::kicad::install::LINUX_BLOOD), Some("10.99.0-bp.17.4"), Some("10.99.0-bp.18.0"), false).expect("Use KiCad Blood on legacy 17.4");
+        assert_eq!(leg174_row["buttons"][0]["label"], "Use KiCad Blood");
+        // Custom kicad.path overrides kicad.engine=auto, so hide the row rather than showing a button that does nothing
+        let s_custom = st(&[("kicad.path", "/opt/my-kicad/bin/kicad-cli")]);
+        assert!(blood_try_row(&s_custom, &json!({}), &info17, Some(&crate::files::kicad::install::LINUX_BLOOD), Some("10.99.0-bp.17.3"), Some("10.99.0-bp.18.0"), true).is_none());
+        let info_custom = json!({"kicad.status": "ok", "kicad.source": "setting", "kicad.cli": "/opt/my-kicad/bin/kicad-cli", "kicad.version": "10.99.0-bp.17.3", "kicad.package_version": "10.99.0-bp.17.3"});
+        assert!(blood_try_row(&s0, &json!({}), &info_custom, Some(&crate::files::kicad::install::LINUX_BLOOD), Some("10.99.0-bp.17.3"), Some("10.99.0-bp.18.0"), true).is_none());
     }
     #[test] fn usage_adds_the_thread_totals_per_provider() {
         let mut s = st(&[("tok.t.a", "2/100/50/0/30/0/2000000000/2/2"), ("tok.t.b", "1/10/0/0/5/0/0/0/1"), ("tok.t.c", "3/1/1/1/1/0/0/0/3")]);
@@ -2602,6 +2800,64 @@ mod tests {
         assert!(opts.iter().any(|o| o["value"] == "America/New_York" && o["label"].as_str().unwrap().starts_with("America/New_York (UTC-")));
     }
 
+    /// The desktop draws Settings from the hub's small copy of the state, which keeps only the settings named in state/policy.rs. A page that reads one the copy does not have draws it as
+    /// unset, whatever is stored, and its switch can only be pressed one way. So every key the pages read, and every key their buttons set, is kept in full, also what shows only after
+    /// a press (the values of a fresh hub's buttons are set in turn), or stands here with why not.
+    #[test] fn every_setting_a_page_reads_is_in_the_copy_it_is_drawn_from() {
+        use crate::state::{fam::policy::lean_keeps_full, noted};
+        const NOT_KEPT: &[(&str, &str)] = &[("voice.*", "the Voice page looks its settings up by name, and each name is held here"),
+            ("telemetry.choice.receipts", "read with the rest of the telemetry state, shown on no page and not in its token: the last 16 decisions, by which the hub knows a repeat")];
+        let state = |k: &str, v: &str| {
+            let mut s = State::new();
+            s.apply(&json!({"$": "ProjectCreated", "id": "p1", "title": "P", "root": "/r", "at": 1}));
+            s.apply(&json!({"$": "ThreadCreated", "id": "t1", "project": "p1", "title": "T", "env": "local", "branch": "", "worktree": "", "provider": "claude", "model": "", "at": 1}));
+            if !k.is_empty() { s.apply(&json!({"$": "SettingSet", "key": k, "value": v, "at": 2})); } s
+        };
+        let (mut seen, mut presses): (std::collections::BTreeMap<String, String>, Vec<(&'static str, String, String)>) = Default::default();
+        let mut draw = |page: &'static str, k: &str, v: &str| -> Vec<(&'static str, String, String)> {
+            let s = state(k, v); let (view, read) = noted::during(|| view(&s, &json!({"sel": "t1", "drafts": {"@settings.page": page}}), &json!({})));
+            for r in read { seen.entry(r).or_insert_with(|| page.to_string()); }
+            let mut found = vec![];
+            for b in view["rows"].as_array().unwrap().iter().flat_map(|r| r["buttons"].as_array().into_iter().flatten()).filter(|b| b["action"] == "setting") {
+                let (k, v) = super::s(b, "value").split_once('=').unwrap_or((super::s(b, "value"), ""));
+                seen.entry(k.to_string()).or_insert_with(|| page.to_string()); if !v.is_empty() { found.push((page, k.to_string(), v.to_string())); }
+            }
+            found
+        };
+        draw("", "", ""); for (id, _) in PAGES { presses.extend(draw(id, "", "")); }
+        // Only the presses of a fresh hub's pages are followed, one step, and a few values of each key: a button's value can be made from what is set (a mouse input's holds the whole
+        // scheme), so following the presses of a changed page would never come to an end.
+        let mut tried: std::collections::BTreeMap<(&'static str, String), std::collections::BTreeSet<String>> = Default::default();
+        for (page, k, v) in presses { let t = tried.entry((page, k)).or_default(); if t.len() < 8 { t.insert(v); } }
+        let n: usize = tried.values().map(|v| v.len()).sum(); assert!(n < 1000, "{n} presses to follow: too many for this test, look for a key made anew on every page");
+        for ((page, k), values) in &tried { for v in values { draw(*page, k, v); } }
+        for k in ["voice.always.pause.lock", "voice.eot.learned", "voice.cmd.send", "solidcraft.path", "ui.theme"] { assert!(seen.contains_key(k), "{k}: a page reads or sets it"); }
+        let kept = |k: &str| lean_keeps_full(&k.replace('*', "x"));
+        let missing: Vec<String> = seen.iter().filter(|(k, _)| !kept(k) && !NOT_KEPT.iter().any(|(n, _)| n == k)).map(|(k, page)| format!("{k} ({})", if page.is_empty() { "the list of pages" } else { page })).collect();
+        assert!(missing.is_empty(), "Settings reads these, and the copy the desktop draws it from does not have them: each looks unset there whatever is stored. Name them in state/policy.rs `lean_keeps`:\n{}", missing.join("\n"));
+        for (n, _) in NOT_KEPT { assert!(seen.contains_key(*n) && !kept(n), "{n}: no longer read, or kept: take it off the list"); }
+    }
+    /// What is stored shows on the page: each setting alone, drawn from the lean copy, reads as it does from the whole state, and not as on a fresh hub.
+    #[test] fn the_voice_page_and_solidcrafts_folder_show_what_is_stored() {
+        let rows = |lean: bool, page: &str, kv: &[(&str, &str)]| { let mut s = State::new(); s.lean = lean; for (k, v) in kv { s.apply(&json!({"$": "SettingSet", "key": k, "value": v, "at": 1})); } page_rows(&s, page, json!({})) };
+        const ON: (&str, &str) = ("voice.always", "on"); // (what is under it shows only then)
+        for (page, k, v) in [("voice", "voice.always.words", "2"), ("voice", "voice.always.ms", "400"), ("voice", "voice.always.speaker", "on"), ("voice", "voice.always.pause.call", "off"),
+            ("voice", "voice.always.pause.lock", "off"), ("voice", "voice.always.pause.away", "on"), ("voice", "voice.always.target", "bub"), ("voice", "voice.always.ignore", "OBS, Zoom"),
+            ("voice", "voice.eot", "off"), ("voice", "voice.eot.jev", "on"), ("voice", "voice.eot.model", "jev-9"), ("voice", "voice.eot.threshold", "0.5"), ("voice", "voice.eot.learned", "0.05\t3\t1"),
+            ("voice", "voice.cmd.send", "over now"), ("voice", "voice.cmd.send", "-"), ("voice", "voice.cmd.scratch", "on"), ("voice", "voice.cmd.newline", "on"), ("voice", "voice.cmd.cancel", "on"),
+            ("voice", "voice.cmd.auto", "5"), ("editors", "solidcraft.path", "/opt/sc")] {
+            let (whole, lean) = (rows(false, page, &[ON, (k, v)]), rows(true, page, &[ON, (k, v)]));
+            assert_eq!(lean, whole, "{k}={v}"); assert_ne!(lean, rows(true, page, &[ON]), "{k}={v} shows");
+        }
+        for (k, v) in [("tray.enabled", "off"), ("task.effort.default", "high"), ("viewer.designMode", "kicad")] {
+            let mut shows = 0; for (page, _) in PAGES { let lean = rows(true, page, &[(k, v)]); assert_eq!(lean, rows(false, page, &[(k, v)]), "{k}={v} on {page}"); if lean != rows(true, page, &[]) { shows += 1; } }
+            assert!(shows > 0, "{k}={v} shows on a page");
+        }
+        let lit = |kv: &[(&str, &str)], label: &str| by(&rows(true, "voice", kv), label)["buttons"].as_array().unwrap().iter().filter(|b| b["on"] == true).map(|b| s(b, "label").to_string()).collect::<Vec<_>>();
+        assert_eq!((lit(&[], "Always on"), lit(&[ON], "Always on"), lit(&[ON, ("voice.always", "")], "Always on")), (vec!["Off".to_string()], vec!["On".to_string()], vec!["Off".to_string()]));
+        assert_eq!((lit(&[], "Send when I'm done"), lit(&[("voice.eot", "off")], "Send when I'm done"), lit(&[("voice.eot", "off"), ("voice.eot", "")], "Send when I'm done")), (vec!["On".to_string()], vec!["Off".to_string()], vec!["On".to_string()]));
+    }
+
     /// Every setting, action and field Settings had before its pages were regrouped (night n1128), frozen: a fresh hub's pages must still reach each one.
     const INVENTORY: &[&str] = &["board-add", "browser-start", "dev-star", "device-invite", "device-web-access", "freecad-install-ask", "freecad-path", "tscircuit-path", "hook-secret", "hook-url",
         "kicad-install-ask", "kicad-path", "machine-code", "machine-pair", "notify-quiet", "ob-replay", "open-url", "ring-op", "ring-search", "rule-add", "secret-save",
@@ -2639,6 +2895,64 @@ mod tests {
         for k in INVENTORY { assert!(keys.iter().any(|(x, _)| x == k), "{k}: {lost}"); }
         for f in FIELDS { assert!(keys.iter().any(|(x, _)| *x == format!("field:{f}")), "field {f}: {lost}"); }
         for old in OLD_PAGES { assert!(PAGES.iter().any(|(id, _)| *id == canon(old)), "the old page id {old} opens no page: {lost}"); }
+    }
+    /// Every box a Settings page draws takes what is typed in it; the masked ones go to the vault and never come this way.
+    #[test] fn every_box_settings_draws_is_taken() {
+        // always on, so its rows are there; the forms that open on a press are held by their own lists
+        let (st, none) = (st(&[(crate::voice::always::ON, "on")]), json!({}));
+        let mut seen = vec![];
+        for (id, _) in PAGES {
+            for r in rows_of(&st, &none, &none, id) {
+                for f in r["fields"].as_array().into_iter().flatten().filter(|f| f["vault"] != true) { seen.push((s(f, "name").to_string(), id.to_string())); }
+            }
+        }
+        for n in crate::mcpx::page::FIELDS.iter().chain(crate::skillx::page::FIELDS.iter()) { seen.push((n.to_string(), "agents".into())); }
+        for n in ["vphrase", "ringq", "valwign", "vjevmodel", "scpath", "tsci"] { assert!(seen.iter().any(|(x, _)| x == n), "{n} is drawn"); }
+        // setup's own boxes (its rows are under About) are taken by onboard.rs
+        for (n, page) in seen.iter().filter(|(n, _)| !n.starts_with("ob")) {
+            let out = act("h", &json!({"rid": 1, "drafts": {}}), "bfield", &format!("{n}\u{1f}typed")).unwrap_or_else(|| panic!("the box {n} on {page} refuses what is typed: add it to BOXES"));
+            assert_eq!(out.patch["drafts"][format!("@f.{n}")], "typed");
+        }
+        for n in ["kval", "sval", "tskey", "nosuch"] { assert!(act("h", &json!({"rid": 1, "drafts": {}}), "bfield", &format!("{n}\u{1f}x")).is_none(), "{n}") }
+    }
+    /// The window finds a masked box by the Save in its row (gpui screens/settings.rs `own_box`): a row with such a box has one Save, a row with a
+    /// Save has one such box, and no two rows of a page share a box or a Save. A box that breaks this could store another box's text.
+    #[test] fn every_masked_box_stands_beside_one_save_of_its_own() {
+        let (st, none) = (State::default(), json!({}));
+        let mut pages: Vec<(String, Vec<Value>)> = PAGES.iter().map(|(id, _)| (id.to_string(), rows_of(&st, &none, &none, id))).collect();
+        use crate::net::alwayson::rows as aon;
+        pages.push(("hosting account".into(), aon::account_rows(&json!({}))));
+        pages.push(("Cloud VM".into(), aon::make_rows(&json!({"network": "tailnet"}))));
+        let srv = json!({"server": {"id": "a", "name": "a", "transport": "stdio", "command": "x", "enabled": true}, "secrets": [{"key": "ONE", "name": "mcp-a-one", "set": false}, {"key": "TWO", "name": "mcp-a-two", "set": false}]});
+        let open = |k: &str| (k == "view").then(|| "open:a".to_string());
+        pages.push(("MCP server".into(), crate::mcpx::page::rows(&json!({"servers": [srv]}), &crate::mcpx::page::Ui { get: &open }, 0)));
+        let mut seen = vec![];
+        for (page, rows) in &pages {
+            let (mut boxes, mut saves) = (vec![], vec![]);
+            for r in rows {
+                let b: Vec<&str> = r["fields"].as_array().into_iter().flatten().filter(|f| f["secret"] == true && f["vault"] == true).map(|f| s(f, "name")).collect();
+                let v: Vec<&str> = r["buttons"].as_array().into_iter().flatten().filter(|b| b["action"] == "secret-save").map(|b| s(b, "value")).collect();
+                assert_eq!(b.len(), v.len(), "{page}, {}: a masked box and its Save stand in one row", s(r, "label"));
+                assert!(b.len() < 2, "{page}, {}: one masked box in a row", s(r, "label"));
+                boxes.extend(b); saves.extend(v);
+            }
+            for l in [&boxes, &saves] { let mut u = l.clone(); u.sort(); u.dedup(); assert_eq!(u.len(), l.len(), "{page}: two rows share a box or a Save: {l:?}"); }
+            seen.extend(boxes.into_iter().map(str::to_string));
+        }
+        for n in ["kval", "tskey", "sval", "msec.mcp-a-one", "msec.mcp-a-two"] { assert!(seen.iter().any(|x| x == n), "{n} is drawn: {seen:?}"); }
+    }
+    /// The boxes of the Voice page: what is typed is what is saved, and Save with nothing typed leaves the setting as it is.
+    #[test] fn a_save_with_nothing_typed_changes_no_voice_setting() {
+        for (action, field, typed, sent) in [("voice-phrases", "vphrase", "over now, done here", r#""value":"over now, done here""#), ("voice-jev-model", "vjevmodel", " jev-2 ", r#""value":"jev-2""#),
+            ("voice-always-ignore", "valwign", "Zoom, OBS", r#""value":"Zoom, OBS""#)] {
+            let none = act("h", &json!({"rid": 1, "drafts": {}}), action, "").unwrap(); assert!(none.cmds.is_empty(), "{action}: nothing typed");
+            let mut session = json!({"rid": 1, "drafts": {}});
+            let took = act("h", &session, "bfield", &format!("{field}\u{1f}{typed}")).unwrap(); crate::session::patch::merge(&mut session, &took.patch);
+            let out = act("h", &session, action, "").unwrap(); let text = out.cmds[0]["text"].as_str().unwrap(); assert!(text.contains(sent), "{action}: {text}");
+            crate::session::patch::merge(&mut session, &out.patch);
+            assert!(act("h", &session, action, "").unwrap().cmds.is_empty(), "{action}: Save again, nothing typed since");
+        }
+        let emptied = act("h", &json!({"rid": 1, "drafts": {"@f.vphrase": " , "}}), "voice-phrases", "").unwrap(); assert!(emptied.cmds.is_empty(), "no phrase in the box");
     }
     #[test] fn quiet_hours_save_with_one_box_edited() {
         // a box sent empty (the one the person did not touch) is the saved end, else the default's; both empty change nothing

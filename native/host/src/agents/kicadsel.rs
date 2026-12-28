@@ -15,8 +15,6 @@ pub const GUI_PROGRAMS: &[&str] = &["kicad", "pcbnew", "eeschema", "gerbview", "
 pub const GUI_REFUSAL: &str = "Backplane: agents do not open KiCad windows. Show a design with viewer_show, edit it with kicad_edit or kicad_ipc (the KiCad inside Backplane), or use kicad-cli.";
 /// The file a refusing shim appends its caller to (parent pid, image, command line); the hub moves it into its log (drain_refusals).
 pub const REFUSALS: &str = "refused.log";
-/// A GUI program's shim: its caller written to `log`, the one line, exit 1, nothing started.
-pub fn gui_shim_text(program: &str, log: &Path) -> String { if cfg!(windows) { cmd_gui_text(program, log) } else { sh_gui_text(program, &log.to_string_lossy()) } }
 fn cmd_gui_text(program: &str, log: &Path) -> String {
     let l = log.to_string_lossy();
     format!("@echo off\r\nrem Backplane: {program} is not for agents\r\npowershell -NoProfile -NonInteractive -Command \"$s=Get-CimInstance Win32_Process -Filter ('ProcessId='+$PID); $c=Get-CimInstance Win32_Process -Filter ('ProcessId='+$s.ParentProcessId); $p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$c.ParentProcessId); Add-Content -LiteralPath '{l}' -Value ('caller '+$p.ProcessId+' '+$p.Name+': '+$p.CommandLine+' :: {program} '+$c.CommandLine)\" >nul 2>&1\r\necho {GUI_REFUSAL} 1>&2\r\nexit /b 1\r\n")
@@ -71,8 +69,6 @@ pub fn version_of(cli: &str) -> Option<String> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-/// One shim's text: exec the selected program with the agent's arguments.
-pub fn shim_text(target: &Path) -> String { if cfg!(windows) { cmd_exec_text(target) } else { sh_exec_text(&target.to_string_lossy()) } }
 fn cmd_exec_text(target: &Path) -> String { format!("@echo off\r\nrem Backplane: the KiCad this hub has selected (rewritten at each turn)\r\n\"{}\" %*\r\n", target.to_string_lossy()) }
 /// The POSIX sh exec shim: `exec`, so the program's exit code, stdin, stdout and stderr are the caller's; LF line endings only.
 fn sh_exec_text(target: &str) -> String { format!("#!/bin/sh\n# Backplane: the KiCad this hub has selected (rewritten at each turn)\nexec {} \"$@\"\n", sh_quote(target)) }
@@ -91,7 +87,7 @@ fn is_ours(f: &Path) -> bool {
     String::from_utf8_lossy(&b[..n]).lines().nth(1).is_some_and(|l| l.starts_with("rem Backplane:") || l.starts_with("# Backplane:"))
 }
 /// Remove every shim of ours in `dir` (a program's name, or a file with our mark) that is not in `keep` (a program the install lost, one that left GUI_PROGRAMS, the sh shim of a
-/// `.cmd` that goes): `refused.log` and files being written (`.name.pid`) are left.
+/// `.cmd` that goes): `refused.log` and files being written (`.name.pid.n`) are left.
 fn sweep(dir: &Path, keep: &[String]) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.flatten() {
@@ -104,21 +100,28 @@ fn sweep(dir: &Path, keep: &[String]) {
 
 /// Write `dir`'s shims for the selected `cli`: one per program in PROGRAMS that the install has beside it, a refusal per GUI program, and
 /// any other shim of ours removed. Each is replaced whole (written aside, then renamed) and only when its text changes, so a turn running
-/// one never reads half of it.
+/// one never reads half of it. One at a time (`WRITING`): turns start together, and two that wrote the same shims at once shared the file written
+/// aside, so one renamed it while the other still wrote it, and the other then found it gone and its turn ran without shims.
 pub fn write_shims(dir: &Path, cli: &Path) -> std::io::Result<()> { write_shims_for(dir, cli, cfg!(windows)) }
+/// Held while a shims' folder is changed.
+fn writing() -> std::sync::MutexGuard<'static, ()> { static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(()); WRITING.lock().unwrap_or_else(|e| e.into_inner()) }
 fn write_shims_for(dir: &Path, cli: &Path, windows: bool) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
+    let _one = writing(); std::fs::create_dir_all(dir)?;
     let wants = PROGRAMS.iter().map(|p| (*p, Some(cli.to_path_buf()))).chain(GUI_PROGRAMS.iter().map(|p| (*p, None)));
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0); // each file written aside has a name of its own
     let mut keep = vec![];
     for (p, target) in wants {
         if target.as_ref().is_some_and(|t| !t.is_file()) { continue }
         for (name, text) in shim_files(p, target.as_deref(), &dir.join(REFUSALS), windows) {
             let at = dir.join(&name); keep.push(name.clone());
             if std::fs::read_to_string(&at).map_or(false, |t| t == text) { continue }
-            let tmp = dir.join(format!(".{name}.{}", std::process::id()));
-            std::fs::write(&tmp, &text)?;
-            #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?; }
-            std::fs::rename(&tmp, &at)?;
+            let tmp = dir.join(format!(".{name}.{}.{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+            let put = || -> std::io::Result<()> {
+                std::fs::write(&tmp, &text)?;
+                #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?; }
+                std::fs::rename(&tmp, &at)
+            };
+            put().inspect_err(|_| { let _ = std::fs::remove_file(&tmp); })?;
         }
     }
     sweep(dir, &keep);
@@ -136,10 +139,11 @@ pub fn select(env: &Env, shims: &Path, version_of: impl FnOnce(&str) -> Option<S
     let kicad = kicad_of(env, version_of);
     if env.cli.is_empty() {
         if let Some(m) = SHIM_CACHE.get() { m.lock().unwrap().remove(shims); }
-        sweep(shims, &[]);
+        { let _one = writing(); sweep(shims, &[]); }
         return Selected { kicad, env: vec![] }
     }
     let mut e = vec![("BACKPLANE_KICAD_CLI".to_string(), env.cli.clone())];
+    e.extend(crate::files::kicad::blood::model_env(&env.cli));
     let stamp = crate::plat::fs::change_stamp(shims);
     let cache = SHIM_CACHE.get_or_init(Default::default);
     let hit = stamp != 0 && cache.lock().unwrap().get(shims).is_some_and(|(c, s)| *c == env.cli && *s == stamp);
@@ -181,8 +185,7 @@ mod tests {
         let root = parent.join(version); std::fs::create_dir_all(root.join("bin")).unwrap();
         std::fs::write(root.join("manifest.json"), format!(r#"{{"version":"{version}","apiVersion":2,"sourceCommit":"c0ffee-{version}","capabilities":["api-server"]}}"#)).unwrap();
         let cli = root.join("bin/kicad-cli");
-        std::fs::write(&cli, format!("#!/bin/sh\necho \"{version} $*\"\n")).unwrap();
-        #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap(); }
+        crate::plat::tmp::exe(&cli, format!("#!/bin/sh\necho \"{version} $*\"\n"));
         std::fs::write(root.join("bin/pcbnew"), "#!/bin/sh\n").unwrap();
         cli
     }
@@ -220,15 +223,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// Two turns that start together while the shims are out of date (the selected KiCad changed): each gets the shims, and finds every one whole.
+    #[cfg(unix)]
+    #[test] fn two_turns_that_start_together_both_get_whole_shims() {
+        let d = tmp("together"); let shims = d.join("shims"); let clis = [runtime(&d, "10.99.0-bp.8"), runtime(&d, "10.99.0-bp.9")]; let at = std::sync::Barrier::new(2);
+        let turn = || { let mut bad = vec![]; for i in 0..300 {
+            let cli = &clis[i % 2]; let env = Env { cli: cli.to_string_lossy().into(), version: "10.99.0-bp.9".into(), status: "ok".into(), ..Default::default() };
+            at.wait(); let s = select(&env, &shims, |_| None);
+            if !s.env.iter().any(|(k, _)| k == SHIMS_KEY) { bad.push(format!("round {i}: a turn without shims")) }
+            for (p, t) in PROGRAMS.iter().map(|p| (p, Some(cli.as_path()))).chain(GUI_PROGRAMS.iter().map(|p| (p, None))) {
+                let want = &shim_files(p, t, &shims.join(REFUSALS), false)[0].1; let got = std::fs::read_to_string(shims.join(p)).unwrap_or_default();
+                if got != *want { bad.push(format!("round {i}: {p} has {} of {} bytes", got.len(), want.len())) }
+            }
+            at.wait(); // the next KiCad only when both turns are done with this one
+        } bad };
+        let bad = std::thread::scope(|s| { let (a, b) = (s.spawn(turn), s.spawn(turn)); [a.join().unwrap(), b.join().unwrap()].concat() });
+        assert!(bad.is_empty(), "{} faults in 300 rounds, the first: {:?}", bad.len(), &bad[..bad.len().min(5)]);
+        let left: Vec<_> = std::fs::read_dir(&shims).unwrap().flatten().map(|e| e.file_name()).filter(|n| n.to_string_lossy().starts_with('.')).collect(); assert!(left.is_empty(), "{left:?}");
+    }
+
     /// Every GUI program's shim refuses with the one line and exit 1, on every platform: an agent never opens a KiCad window
     #[cfg(unix)]
     #[test] fn every_kicad_gui_shim_refuses_and_starts_nothing() {
         let d = crate::plat::tmp::dir("gui-shims"); let bin = d.join("bin"); std::fs::create_dir_all(&bin).unwrap();
-        let cli = bin.join("kicad-cli"); std::fs::write(&cli, "#!/bin/sh\necho cli\n").unwrap();
-        { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap(); }
+        let cli = bin.join("kicad-cli"); crate::plat::tmp::exe(&cli, "#!/bin/sh\necho cli\n");
         // a real GUI program beside it, which must never run
-        let marker = d.join("ran"); let gui = bin.join("pcbnew"); std::fs::write(&gui, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
-        { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&gui, std::fs::Permissions::from_mode(0o755)).unwrap(); }
+        let marker = d.join("ran"); let gui = bin.join("pcbnew"); crate::plat::tmp::exe(&gui, format!("#!/bin/sh\ntouch '{}'\n", marker.display()));
         let shims = d.join("shims"); write_shims(&shims, &cli).unwrap();
         for p in GUI_PROGRAMS {
             let o = crate::proc::std_cmd(crate::proc::Kind::Local, shims.join(p)).arg("/x/a.kicad_pro").output().unwrap();
@@ -246,7 +266,7 @@ mod tests {
     // #1167: on Windows each `.cmd` gets an extensionless POSIX sh shim beside it for Git Bash / MSYS2. Its text is built the same on every
     // platform (write_shims_for(.., windows: true)), so these run under Linux's /bin/sh; bp-win's live check runs them in Git Bash.
     #[cfg(unix)]
-    fn exe(at: &Path, body: &str) { std::fs::write(at, body).unwrap(); use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755)).unwrap(); }
+    fn exe(at: &Path, body: &str) { crate::plat::tmp::exe(at, body); }
     #[cfg(unix)]
     fn sh(shim: &Path, args: &[&str], stdin: &str) -> std::process::Output {
         use std::io::Write;

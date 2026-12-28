@@ -34,9 +34,6 @@ fn safe(id: &str) -> bool { !id.is_empty() && !id.starts_with('@') }
 fn s<'a>(v: &'a Value, k: &str) -> &'a str { v[k].as_str().unwrap_or("") }
 fn draft_of<'a>(session: &'a Value, key: &str) -> &'a str { session["drafts"][key].as_str().unwrap_or("") }
 
-/// A word typed with a sigil or `/` is a popup in play: the helper's Refs.want / Skills.want decide what that asks for.
-#[allow(dead_code)] fn popup_word(text: &str) -> bool { matches!(super::slash::token(text).chars().next(), Some('/' | '$' | '@' | '>' | '%' | '#')) }
-
 /// Ui.act "draft": the selected thread's draft set, the host asked to keep it (Draft.keep).
 pub fn draft(hub: &str, session: &Value, value: &str) -> Option<ActOut> {
     let sel = s(session, "sel");
@@ -333,7 +330,7 @@ pub static UNSENT: std::sync::OnceLock<fn(&str) -> Vec<Value>> = std::sync::Once
 pub fn unsent_rows(thread: &str) -> Vec<Value> { UNSENT.get().map(|f| f(thread)).unwrap_or_default() }
 
 pub trait Facts { fn bot_thread(&self, thread: &str) -> bool; /// the bot whose thread this is
-    fn bot_of(&self, _thread: &str) -> Option<String> { None } fn account_params(&self, thread: &str) -> bool; /// the thread's named account binding, as its setting text (Accounts.owner); None when it has none (Accounts.named)
+    fn bot_of(&self, _thread: &str) -> Option<String> { None } /// the thread's named account binding, as its setting text (Accounts.owner); None when it has none (Accounts.named)
     fn account_binding(&self, _thread: &str) -> Option<String> { None }
     /// the thread's provider ("claude" when unknown)
     fn provider_of(&self, _thread: &str) -> String { "claude".into() }
@@ -489,7 +486,7 @@ mod tests {    #[test] fn a_reply_is_a_counted_block_the_clients_take_apart() {
         assert!(o.cmds[1]["text"].as_str().unwrap().contains(r"<in_reply_to msg=m7 chars=8>\nhi there\n</in_reply_to>\n\nok"), "{:?}", o.cmds[1]);
         assert_eq!(o.session_patch["drafts"]["@reply:t1"], "");
         let p = |a: &str, v: &str| json!({"session": s, "action": a, "value": v, "hub": "h"});
-        struct Plain; impl Facts for Plain { fn bot_thread(&self, _: &str) -> bool { false } fn account_params(&self, _: &str) -> bool { false } }
+        struct Plain; impl Facts for Plain { fn bot_thread(&self, _: &str) -> bool { false } }
         let r = act(&p("reply", "m9\u{1f}first\nsecond"), &Plain).unwrap();
         assert_eq!((r.session_patch["drafts"]["@reply:t1"].as_str(), r.session_patch["drafts"]["@reply.q:t1"].as_str()), (Some("m9"), Some("first")));
         assert_eq!(act(&p("reply-drop", ""), &Plain).unwrap().session_patch["drafts"]["@reply.full:t1"], "");

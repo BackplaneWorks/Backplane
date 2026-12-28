@@ -5,7 +5,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CoroutineScope
-import org.json.JSONArray
 import org.json.JSONObject
 
 /** Settings > MCP servers (feature `mcpsettings`): the hub's rows (native/host/src/mcpx/page.rs). The page keeps the `ui` the hub hands back and what the
@@ -29,7 +28,7 @@ object DataMcp {
         val n = ++asked
         try {
             val r = DataClient.call("mcp.page", JSONObject().put("ui", uiJson()).put("fields", form.sent()))
-            if (n == asked) rows = McpPage.objs(r.optJSONArray("rows"))
+            if (n == asked) rows = jsonObjects(r.optJSONArray("rows"))
         } catch (e: kotlinx.coroutines.CancellationException) { throw e   // a newer keystroke took over: not a failure
         } catch (e: Exception) { if (n == asked) error = e.message ?: "" }
     }
@@ -47,7 +46,7 @@ object DataMcp {
             ui = McpPage.merge(r.optJSONObject("ui"))
             error = ""
             val cleared = form.after(action, value)
-            if (n == asked) rows = McpPage.objs(r.optJSONArray("rows"))
+            if (n == asked) rows = jsonObjects(r.optJSONArray("rows"))
             val authUrl = r.optString("open_url")
             if (authUrl.isNotEmpty() && PageRow.webUrl(authUrl)) {
                 onOpenAuthUrl?.invoke(authUrl)
@@ -96,7 +95,6 @@ class McpForm {
     fun clearAll() { plain.clear(); sealed.clear() }
     /** `fields` as sent: only what was typed (an Edit form shows the server's values until a field is changed), never a vault field. */
     fun sent(): JSONObject = JSONObject().also { o -> plain.forEach { (k, v) -> o.put(k, v) } }
-    fun sentMap(): Map<String, String> = plain.toMap()
     /** After a press that worked: what it empties (McpPage.clears). True when anything was emptied. */
     fun after(action: String, value: String): Boolean {
         val c = McpPage.clears(action, value)
@@ -133,8 +131,6 @@ object McpPage {
         return m
     }
 
-    fun objs(a: JSONArray?): List<JSONObject> = if (a == null) emptyList() else (0 until a.length()).mapNotNull { a.optJSONObject(it) }
-
     /** A row's kind when this app draws it, else "" (a plain row, PageRows' look). */
     fun kind(r: JSONObject): String = r.optString("kind").takeIf { it in KINDS } ?: ""
     fun inside(r: JSONObject) = r.optBoolean("in")
@@ -154,7 +150,7 @@ object McpPage {
     /** A card's buttons drawn beside it: not those its switch or its tap already are (an older client's stand-ins). */
     fun cardButtons(r: JSONObject): List<JSONObject> {
         val t = r.optJSONObject("toggle")?.optString("action").orEmpty(); val p = r.optJSONObject("press")?.optString("action").orEmpty()
-        return objs(r.optJSONArray("buttons")).filter { b -> val a = b.optString("action"); a.isNotEmpty() && a != t && a != p }
+        return jsonObjects(r.optJSONArray("buttons")).filter { b -> val a = b.optString("action"); a.isNotEmpty() && a != t && a != p }
     }
 
     /** The head's main button (`primary`), or -1. */

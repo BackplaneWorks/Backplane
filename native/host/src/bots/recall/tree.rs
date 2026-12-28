@@ -16,7 +16,7 @@ pub const MERGED: usize = 768;
 /// one-message summary, with the original text still a single zoom away.
 pub fn leaf_limit(who: u8) -> usize { if who == 0 { NODE } else { 240 } }
 /// Maximum bytes of conversation lines in a view.
-pub const HIGH: usize = 128_000;
+pub const HIGH: usize = 48_000;
 /// What a line not written yet says (a merge whose halves the compactor has not reached).
 pub const WAIT: &str = "(not summarized yet: zoom it)";
 
@@ -82,11 +82,11 @@ impl Ord for Pair { fn cmp(&self, o: &Self) -> Ordering { self.d.partial_cmp(&o.
 /// lines and their bytes.
 pub fn merge(parts: &[Part], size: &dyn Fn(Part) -> usize, built: &dyn Fn(Part) -> bool, high: usize) -> (Vec<Part>, usize) {
     let t = end(parts);
-    // Long histories reserve 1/4 for append-only growth. Keep most of the
+    // Long histories reserve 1/3 for append-only growth. Keep most of the
     // remaining bytes in recent individual messages, with a small band per
     // older level. Avoid collapsing the verbatim window at every checkpoint.
-    let long = t >= 2048;
-    let low = if long { high * 3 / 4 } else { high / 2 };
+    let long = t >= 512;
+    let low = if long { high * 2 / 3 } else { high / 2 };
     let len = parts.len();
     let mut view: Vec<Option<Part>> = parts.iter().copied().map(Some).collect();
     let mut next: Vec<usize> = (1..=len).collect();
@@ -97,10 +97,10 @@ pub fn merge(parts: &[Part], size: &dyn Fn(Part) -> usize, built: &dyn Fn(Part) 
         let (Some(a), Some(Some(b))) = (view[k], view.get(next[k])) else { return };
         if a.1 % 2 != 0 || b.0 != a.0 || b.1 != a.1 + 1 || !built(parent(a)) { return }
         // Charge the same initial age to every pair in a long history,
-        // then scale by span. This gives the tail ~100 times as many lines
+        // then scale by span. This gives the tail ~25 times as many lines
         // as an older level, while retaining detail across all older levels.
         let width = (1u64 << a.0) as f64;
-        let d = if long { (t - span(*b).1) as f64 / (99.0 + width) }
+        let d = if long { (t - span(*b).1) as f64 / (24.0 + width) }
             else { (t + 1) as f64 / width - a.1 as f64 };
         heap.push(Pair { d, k, a, b: *b });
     };

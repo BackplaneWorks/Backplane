@@ -1,7 +1,7 @@
 //! Backplane's own skills (deploy/skills), compiled into the hub and written into each hub home at start, as
 //! `<home>/bundled`: a Claude plugin (`.claude-plugin/plugin.json`, `skills/<name>/...`) that Claude loads with
-//! `--plugin-dir` like KiStack, that the `$` popup lists under Backplane, and that every provider's prompt names
-//! (`prompt::bundled_skills`), so Codex and the rest read its SKILL.md too. Nothing is fetched: a skill that needs
+//! `--plugin-dir` like KiStack, that the `$` popup lists under Backplane, and that every provider's prompt names,
+//! so Codex and the rest read its SKILL.md too. Nothing is fetched: a skill that needs
 //! live data fetches it itself when it runs (sendcutsend's scripts/scs.py). A file of an older build that this one
 //! no longer ships is removed; files are rewritten only when they differ.
 use std::path::{Path, PathBuf};

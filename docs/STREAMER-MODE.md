@@ -28,7 +28,7 @@ thread, the Browser tab's page, the 3D and board views) and the embedded KiCad's
 
 | Platform | Seen | Not seen |
 |---|---|---|
-| Linux | a portal screen cast (a running PipeWire `Video/Source` with no device: GNOME, KDE, wlroots), by `pw-dump` every 4 s; on by default | X11 capture (OBS's XSHM Screen Capture, ffmpeg x11grab): use the recording-app check |
+| Linux | a portal screen cast (a running PipeWire `Video/Source` with no device: GNOME, KDE, wlroots), by `pw-dump` when its monitor names a video source, every 4 s during a cast or without a monitor, and once a minute; on by default | X11 capture (OBS's XSHM Screen Capture, ffmpeg x11grab): use the recording-app check |
 | all | opt-in: a known recording app running (OBS, SimpleScreenRecorder, Kazam, vokoscreen, Peek, Kooha, GPU Screen Recorder, wf-recorder, ffmpeg grabbing; Loom, ScreenFlow, CleanShot, Kap, Ecamm; Streamlabs, XSplit, Bandicam, Camtasia) | whether it is recording now |
 | macOS, Windows | only the recording-app check | the OS tells no app that the screen is captured |
 

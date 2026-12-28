@@ -453,7 +453,6 @@ object ViewerRail {
         ViewerRailTab(id = id, tab = tab, label = tab, group = group, disabled = false, on = false)
     }
 
-    fun tabForId(id: String): String? = idToTab[id]
 
     fun idForTab(tab: String): String = tabToId[tab] ?: tab.lowercase()
 

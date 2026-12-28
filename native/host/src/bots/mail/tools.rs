@@ -2,13 +2,12 @@
 //! back office and (with the mailroom on) any thread may call. What a thread lists follows what it is (`lists`); every call checks again on the state it runs on. Bodies stay in the journal.
 //! Not served: `mail` to a room (it is `Bots.mail.room`: the net lane's rooms are not all here), `Bots.call.private`'s relay of notify_person is `notify_relay` below.
 use super::{escalate::{disposition_key, disposition_pending}, requests, route::{Ctx, RouteOut, Step}, Origin};
-use crate::{agents::mcp::ToolSet, api::Fut, bots::{clock::when_parse, rpc::{now_s, Bots}, sched_text::person_rule, world::World}};
+use crate::{agents::mcp::{always_load, ToolSet}, api::Fut, bots::{clock::when_parse, far::gs, rpc::{now_s, Bots}, sched_text::person_rule, world::World}};
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc};
 
 type Res = (bool, Value);
 fn fail(m: &str) -> Res { (false, json!({"error":m})) }
-fn gs<'a>(a: &'a Value, k: &str) -> &'a str { a.get(k).and_then(Value::as_str).unwrap_or("") }
 
 const MAIL: [&str; 7] = ["mail", "mail_list", "mail_read", "mail_search", "mail_tag", "mail_snooze", "mail_done"];
 pub(crate) const OWN: [&str; 13] = ["mail", "mail_list", "mail_read", "mail_search", "mail_tag", "mail_snooze", "mail_done", "decide", "escalate", "charter_set", "mail_dispose", "mail_context", "tell_person"];
@@ -26,11 +25,11 @@ pub fn tool(name: &str) -> Value {
         "mail_snooze" => def(name, "Snooze a conversation until a time; the minute tick reopens it unread.", json!({"conv":p("string","Conversation id."),"until":p("number","Unix time in seconds."),"in":p("string","Relative time, e.g. 20m or 2h.")}), &["conv"]),
         "mail_done" => def(name, "Mark a conversation done.", json!({"conv":p("string","Conversation id.")}), &["conv"]),
         "decide" => def(name, "Record a decision and its reason in this run's conversation.", json!({"text":p("string","The decision."),"reason":p("string","Why.")}), &["text", "reason"]),
-        "escalate" => def(name, "Privately ask the owning coordinator about a decision, blocker, meaningful completion or uncertain result. Coordinator triage routes even person requests through the owner, never directly alerts. Supply exact input in a coordinator run. key correlates the same exact event/version across reports, rooms and wakes; use a new key for a new result.", json!({"to":p("string","bot or person."),"text":p("string","Contextual assessment and actionable source links."),"input":p("string","Exact current input ID; required for coordinator triage."),"key":p("string","Stable exact event/version, e.g. source ask ID, thread turn ID or artifact commit; not a broad topic.")}), &["to", "text"]),
+        "escalate" => def(name, "Privately ask the owning coordinator about a decision, blocker, meaningful completion or uncertain result. Coordinator triage routes even person requests through the owner, never directly alerts. Supply exact input in a coordinator run; that also settles the input, so no mail_dispose after it. key correlates the same exact event/version across reports, rooms and wakes; use a new key for a new result.", json!({"to":p("string","bot or person."),"text":p("string","Contextual assessment and actionable source links."),"input":p("string","Exact current input ID; required for coordinator triage."),"key":p("string","Stable exact event/version, e.g. source ask ID, thread turn ID or artifact commit; not a broad topic.")}), &["to", "text"]),
         "charter_set" => def(name, "Front of house only: replace your mailroom charter.", json!({"text":p("string","The full charter."),"reason":p("string","Why it changed.")}), &["text", "reason"]),
-        "mail_dispose" => def(name, "Live Mailroom run only: durably handle ONE exact current notice. done/defer acknowledge a routine status or known hold without completing work or granting permission. reply files FYI to that input's existing local sender, without starting an agent. Pending/unknown replies are never automatically resent. Substantive decisions/escalations and external/product actions retain their existing review.", json!({"input":p("string","Exact current actionable input ID from the run brief or incoming mail heading."),"mode":p("string","done, defer, or reply. This does not mark the conversation or objective complete."),"reason":p("string","Why this notice needs no new action, is already handled, or remains deferred. Required, up to 2000 characters."),"text":p("string","For reply only: internal FYI text, up to 4000 characters. Target and conversation are fixed by the current input.")}), &["input", "mode", "reason"]),
+        "mail_dispose" => def(name, "Live Mailroom run only: durably handle ONE exact current notice. Takes exactly {input, mode, reason}, and text with reply; no other key (there is no status, action or disposition). mode done/defer acknowledges a routine status or known hold without completing work or granting permission. reply files FYI to that input's existing local sender, without starting an agent. An input you escalated is already settled: do not dispose of it too. Pending/unknown replies are never automatically resent. Substantive decisions/escalations and external/product actions retain their existing review.", json!({"input":p("string","Exact current actionable input ID from the run brief or incoming mail heading."),"mode":p("string","done, defer, or reply. This does not mark the conversation or objective complete."),"reason":p("string","Why this notice needs no new action, is already handled, or remains deferred. Required, up to 2000 characters."),"text":p("string","For reply only: internal FYI text, up to 4000 characters. Target and conversation are fixed by the current input.")}), &["input", "mode", "reason"]),
         "mail_context" => def(name, "Read your coordinator's full stored conversation history, including older context beyond the brief. Owner identity is fixed by this live run; no target argument is accepted. With query, search text; before pages older rows by seq; use next from the result. Read-only; never acknowledges mail or answers approvals.", json!({"query":p("string","Text to find, or empty for recent history."),"before":p("integer","Read rows before this seq; zero means newest.")}), &[]),
-        "tell_person" => def(name, "The ONLY explicit publication from a private coordinator turn into its original user conversation, and only for what is material: kind landed (merged to main), release (a build or release the person can try now), completed (a finished non-PR deliverable such as a local firmware build, CAD/PDF render, hardware BOM, or local analysis/task, or a finished user-requested thread with no PR/commit/release ref — never intermediate progress turns of recurring software leads), or needs_you (a decision, approval or blocker only the person can resolve). Every tell needs ref, which the hub verifies before anything is told: the pull request merged to main in the last two days (owner/repo#N) or a commit on main (commit:owner/repo@sha) for landed, the published release (release:owner/repo@tag) for release, the finished thread (thread:<id>, local or <link>~<id>) for completed, the ask open in the hub (ask:<id>) for needs_you; the text must name PR/commit/release refs. Without a verified ref nothing is told. The hub also refuses no-change status (nothing landed, nothing for you, nothing to try, unchanged, still waiting or testing, in review, queued, next in line, rebased, corrections), so end silently instead. Write like a crisp push notification: punchy 1-line headline + at most 2 short detail lines. Material tells push out immediately (rapid cards fold live on screen); needs_you pushes at once. All ordinary final/commentary text stays private; empty output is successful. Once per owner/event key, with provenance and a told ledger receipt. Never grants approval or completes source work. Target is authenticated owner, never caller supplied.", json!({"text":p("string","Your crisp push-notification message (line 1: punchy headline; lines 2-3: concise details, checks and Next action, with actionable source links). Any file references must be full absolute paths under their project folder, never bare relative paths."),"key":p("string","Stable exact event/version key; repeated calls do not post twice."),"kind":p("string","landed, release, completed or needs_you."),"ref":p("string","What it is about, verified by the hub: owner/repo#N (merged pull request), commit:owner/repo@sha, release:owner/repo@tag, thread:<completed thread id>, or ask:<open ask id>.")}), &["text", "key", "kind", "ref"]),
+        "tell_person" => def(name, "The ONLY explicit publication from a private coordinator turn into its original user conversation, and only for what is material: kind landed (merged to main), release (a build or release the person can try now), completed (a finished non-PR deliverable such as a local firmware build, CAD/PDF render, hardware BOM, or local analysis/task, or a finished user-requested thread with no PR/commit/release ref — never intermediate progress turns of recurring software leads), or needs_you (a decision, approval or blocker only the person can resolve). Every tell needs ref, which the hub verifies before anything is told: the pull request merged to main in the last two days (owner/repo#N) or a commit on main (commit:owner/repo@sha) for landed, the published release (release:owner/repo@tag) for release, the finished thread (thread:<id>, local or <link>~<id>) for completed, the ask open in the hub (ask:<id>) for needs_you; the text must name PR/commit/release refs. Without a verified ref nothing is told. The hub also refuses no-change status (nothing landed, nothing for you, nothing to try, unchanged, still waiting or testing, in review, queued, next in line, rebased, corrections), so end silently instead. Write like a crisp push notification: punchy 1-line headline + at most 2 short detail lines. Material tells are collected and go out together as one paced message (the reply's sends_at says when); needs_you goes at once. All ordinary final/commentary text stays private; empty output is successful. Once per owner/event key, with provenance and a told ledger receipt. Never grants approval or completes source work. Target is authenticated owner, never caller supplied.", json!({"text":p("string","Your crisp push-notification message (line 1: punchy headline; lines 2-3: concise details, checks and Next action, with actionable source links). Any file references must be full absolute paths under their project folder, never bare relative paths."),"key":p("string","Stable exact event/version key; repeated calls do not post twice."),"kind":p("string","landed, release, completed or needs_you."),"ref":p("string","What it is about, verified by the hub: owner/repo#N (merged pull request), commit:owner/repo@sha, release:owner/repo@tag, thread:<completed thread id>, or ask:<open ask id>.")}), &["text", "key", "kind", "ref"]),
         _ => Value::Null,
     }
 }
@@ -42,7 +41,7 @@ pub fn lists(w: &World) -> HashMap<String, Vec<&'static str>> {
     let on = w.setting("mail.on", "off") == "on";
     let mut m: HashMap<String, Vec<&'static str>> = HashMap::new();
     if on { m.insert("*".into(), MAIL.iter().copied().chain(["decide", "escalate", "charter_set"]).collect()); }
-    let mut threads: Vec<String> = w.mail.runs.values().filter(|r| r.live).map(|r| r.thread.clone()).collect();
+    let mut threads: Vec<String> = w.mail.live_runs().map(|r| r.thread.clone()).collect();
     let tt = w.triage_thread(); if !tt.is_empty() { threads.push(tt) }
     for t in threads {
         let run = w.run_of(&t).filter(|r| r.live).is_some(); let private = w.private_is(&t);
@@ -60,7 +59,10 @@ pub struct MailTools(pub Arc<Bots>);
 impl ToolSet for MailTools {
     fn list(&self, thread: &str) -> Vec<Value> {
         let l = self.0.mail_lists.read().unwrap();
-        l.get(thread).or_else(|| l.get("*")).map_or_else(Vec::new, |v| v.iter().map(|n| tool(n)).collect())
+        let mut v: Vec<Value> = l.get(thread).or_else(|| l.get("*")).map_or_else(Vec::new, |v| v.iter().map(|n| tool(n)).collect());
+        // only a live mail run lists `mail_dispose`, and nearly every one ends in one of these three: loaded up front, it has no request that only searches for them
+        if v.iter().any(|t| t["name"] == "mail_dispose") { for n in ["mail_dispose", "decide", "escalate"] { always_load(&mut v, n) } }
+        v
     }
     fn owns(&self, name: &str) -> bool { OWN.contains(&name) }
     fn call<'a>(&'a self, thread: &'a str, name: &'a str, a: &'a Value) -> Fut<'a, Res> { Box::pin(async move { self.0.mail_tool(thread, name, a).await }) }
@@ -92,6 +94,13 @@ fn target(w: &World, to: &str) -> String { let id = |p: &str| to.strip_prefix(p)
 fn dispose(c: &mut Ctx, thread: &str, a: &Value) -> (Res, Step) {
     let Some(r) = c.w.run_of(thread).cloned() else { return (fail("mail_dispose is only available in a live mailroom run"), Step::none()) };
     let input = gs(a, "input"); let owner = c.triage_owner(&r.bot); let done = !c.setting(&disposition_key(&r.thread, input), "").is_empty();
+    // an escalation settles its input: disposing of it too is what agents did most (92 refusals), and nothing is left to do
+    if owner && !done && dispose_args(a) && c.disposition_live(&r) && !c.setting(&Ctx::triage_key(&r.bot, input), "").is_empty() { return ((true, answer(&r, input, "already settled by your escalation; nothing more to file")), Step::none()) }
+    // the right input with a wrong key or mode: say which, the call is one edit away
+    if c.disposition_valid(&r, input) && !dispose_args(a) {
+        let got = a.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>().join(", ")).unwrap_or_default();
+        return ((false, json!({"error":format!("mail_dispose takes input, mode (done, defer or reply), reason, and text with reply; you sent {got}. Nothing was handled: send it again with those keys."),"current_input":input,"bound_input":r.mail})), Step::none())
+    }
     let valid = (c.disposition_valid(&r, input) || (owner && c.disposition_live(&r) && done)) && dispose_args(a) && !(owner && c.ask_mail(&r.conv, input));
     if !valid { return ((false, json!({"error":"mail_dispose requires a live mailroom run, exact current input, done/defer/reply, and reason; no other fields are allowed. Nothing was handled. Use current_input only; newer arrivals belong to separate runs.","current_input":c.disposition_current(&r),"bound_input":r.mail})), Step::none()) }
     if done { return ((true, answer(&r, input, "already handled")), Step::none()) }
@@ -115,7 +124,8 @@ fn run_call(c: &mut Ctx, thread: &str, name: &str, a: &Value) -> (Res, Step) {
     let (to, owner) = (gs(a, "to"), c.triage_owner(&r.bot)); let input = gs(a, "input");
     if !(["bot", "person"].contains(&to) && (!owner || (!input.is_empty() && input == c.disposition_current(&r)))) { return (fail("to must be bot or person; coordinator triage must supply the exact current input ID"), Step::none()) }
     let key = gs(a, "key"); let st = c.run_escalate_topic(owner && !key.is_empty(), &r.bot, &r.conv, if to.is_empty() { "bot" } else { to }, gs(a, "text"), key);
-    ((true, json!({"ok":true})), st)
+    let mut said = json!({"ok":true}); if owner { said["note"] = json!("This input is settled by the escalation. Do not call mail_dispose for it.") }
+    ((true, said), st)
 }
 
 impl Bots {
@@ -151,7 +161,7 @@ impl Bots {
                 r
             }
             "tell_person" => {
-                // Gate.tell: only material tells, collected into one message at most every 30 minutes (needs_you at once)
+                // Gate.tell: only material tells, collected into one paced message (gate.rs `spacing`; needs_you at once)
                 // Gate.verify: the ref is checked by the hub (GitHub, its asks) before the gate; a tell without one is refused in the gate
                 let proof: super::gate::Proof = match gs(a, "ref").trim() { "" => None, s => match super::gate::Ref::parse(s) {
                     Ok(r) => {
@@ -180,7 +190,7 @@ impl Bots {
                             ((true, json!({"ok":true,"told":if sent { "now" } else if at == 0 { "already" } else { "batched" },"sends_at":at,"scope":"Explicit publication to this private coordinator's original conversation only; no approval or source work changed"})), st) }
                     }
                 }).await; self.perform(outs).await;
-                if due > now_s() { self.done_timer(due) }
+                if due > 0 { self.done_tick().await; self.arm_done_timer().await }
                 r
             }
             "decide" | "escalate" | "charter_set" => {
@@ -263,9 +273,27 @@ impl Bots {
     }
     /// Context.read: the owner's whole conversation, a page at a time; no other thread can be named
     async fn mail_context(&self, caller: &str, a: &Value) -> Res {
-        let owner = { let w = self.world_read().await; let live = |t: &str| t == "running";
-            let m = self.hub.model().await; let turn = m.threads.get(caller).map(|t| t.turn.clone()).unwrap_or_default(); drop(m);
-            if w.private_is(caller) && live(&turn) { w.triage_thread() } else { match w.mail.run_of(caller) { Some(r) if r.live && live(&turn) && w.run_of(caller).is_some() => w.bot(&r.bot).map(|b| b.thread.clone()).unwrap_or_default(), _ => String::new() } } };
+        // Read `caller`'s turn state from `model.read()` and drop it BEFORE acquiring `bots.world`
+        // so we never nest `model.read()` inside `bots.world` (lock-order inversion).
+        let live = {
+            let m = self.hub.model().await;
+            m.threads.get(caller).is_some_and(|t| t.turn == "running")
+        };
+        let owner = if !live {
+            String::new()
+        } else {
+            let w = self.world_read().await;
+            if w.private_is(caller) {
+                w.triage_thread()
+            } else {
+                match w.mail.run_of(caller) {
+                    Some(r) if r.live && w.run_of(caller).is_some() => {
+                        w.bot(&r.bot).map(|b| b.thread.clone()).unwrap_or_default()
+                    }
+                    _ => String::new(),
+                }
+            }
+        };
         let shape = a.as_object().map_or(a.is_null(), |o| o.iter().all(|(k, v)| (k == "query" && v.is_string()) || (k == "before" && v.is_number())));
         if owner.is_empty() || !shape { return (true, json!({"error":"mail_context requires a live owner-scoped mailroom run and only query/before arguments"})) }
         let q: String = gs(a, "query").chars().take(200).collect::<String>().to_lowercase(); let before = a.get("before").and_then(Value::as_u64).unwrap_or(0);
@@ -678,78 +706,6 @@ mod context_tests {
         let ents2 = model.own_ents_snap("owner").read();
         assert!(context_rows(&store, &cache, "owner", &ents2, "spaced needle").unwrap().is_empty());
 
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    #[ignore]
-    fn bench_mail_context_50k_zstd() {
-        let dir = crate::plat::tmp::dir("bench-mail-context-50k");
-        let path = dir.join("events.jsonl");
-        let mut log = String::with_capacity(16 * 1024 * 1024);
-        let act_pad = "tool output payload ".repeat(12);
-        let msg_pad = "coordinator discussion body ".repeat(10);
-        for i in 0..50_000usize {
-            let row = if i % 10 == 0 {
-                json!({"$":"MessagePosted","thread":"owner","msg":format!("m{i}"),"role":"assistant","text":format!("msg {i} {msg_pad}"),"at":i})
-            } else {
-                json!({"$":"ActivityLogged","thread":"owner","act":format!("a{i}"),"tone":"tool","kind":"tool","summary":format!("act {i} {act_pad}"),"at":i})
-            };
-            log.push_str(&row.to_string());
-            log.push('\n');
-        }
-        std::fs::write(&path, &log).unwrap();
-        let store = Store::open(&path).unwrap();
-        // Compact into zstd archive segments like live production.
-        let cfg = crate::store::CompactConfig {
-            trigger_bytes: 1,
-            hot_target_bytes: 64 * 1024,
-            segment_bytes: 2 * 1024 * 1024,
-            frame_bytes: 256 * 1024,
-            min_archive_bytes: 64 * 1024,
-        };
-        let rep = store.compact(&cfg).unwrap();
-        assert!(rep.compacted, "bench fixture must be zstd-compacted");
-        let model = Model::build(&store).unwrap();
-        let ents = model.own_ents_snap("owner").read();
-
-        // Baseline: old 512-entry `hydrate_rows` loop (unmatched deep scan).
-        store.reset_get_many_calls();
-        let t0 = std::time::Instant::now();
-        let mut old_hits = 0usize;
-        for chunk in ents.chunks(512).rev() {
-            for r in crate::model::hydrate_rows(&store, chunk, true).unwrap() {
-                if r.kind == "msg" && r.thread == "owner" && r.text.to_lowercase().contains("no-such-term") {
-                    old_hits += 1;
-                }
-            }
-        }
-        let old_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        let old_calls = store.get_many_calls();
-        assert_eq!(old_hits, 0);
-
-        // New: batched pre-filtered `context_rows` (cold).
-        let store2 = Store::open(&path).unwrap();
-        let cache = std::sync::Mutex::new(ContextCache::default());
-        store2.reset_get_many_calls();
-        let t1 = std::time::Instant::now();
-        let res = context_rows(&store2, &cache, "owner", &ents, "no-such-term").unwrap();
-        let new_cold_ms = t1.elapsed().as_secs_f64() * 1000.0;
-        let new_cold_calls = store2.get_many_calls();
-        assert!(res.is_empty());
-
-        // New: warm cache repeat.
-        store2.reset_get_many_calls();
-        let t2 = std::time::Instant::now();
-        let res2 = context_rows(&store2, &cache, "owner", &ents, "no-such-term").unwrap();
-        let new_warm_ms = t2.elapsed().as_secs_f64() * 1000.0;
-        let new_warm_calls = store2.get_many_calls();
-        assert!(res2.is_empty());
-
-        eprintln!(
-            "BENCH mail_context 50k zstd ({} segs, {} archived): OLD={:.2}ms ({} get_many) | NEW_COLD={:.2}ms ({} get_many, {:.2}x) | NEW_WARM={:.2}ms ({} get_many)",
-            rep.segments_written, rep.lines_archived, old_ms, old_calls, new_cold_ms, new_cold_calls, old_ms / new_cold_ms, new_warm_ms, new_warm_calls
-        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

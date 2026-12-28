@@ -137,6 +137,7 @@ pub fn is_document(p: &str) -> bool { p.ends_with(".kicad_pcb") || p.ends_with("
 /// Hardware: a project with KiCad files (a `.kicad_pro` up to four folders down, or a board or
 /// schematic in its root). Such a project's threads work in the main checkout.
 pub fn hardware(root: &str) -> bool {
+    #[cfg(test)] crate::files::reach::tests::held_in(root);
     !project::found(std::path::Path::new(root)).is_empty() || !project::altium_found(std::path::Path::new(root)).is_empty()
         || std::fs::read_dir(root).map(|d| d.flatten().any(|e| { let n = e.file_name().to_string_lossy().into_owned(); n.ends_with(".kicad_pcb") || n.ends_with(".kicad_sch") || is_document(&n) })).unwrap_or(false)
 }
@@ -164,6 +165,23 @@ pub fn hardware_cached(root: &str) -> bool {
             return v;
         }
     }
+    if crate::present::sections::is_nonblocking_hw() {
+        let inf = HW_INFLIGHT.get_or_init(Default::default);
+        if inf.lock().unwrap_or_else(|e| e.into_inner()).insert(root.to_string()) {
+            let r = root.to_string();
+            let work = move || {
+                let fresh = hardware(&r);
+                HW.get_or_init(Default::default).write().unwrap_or_else(|e| e.into_inner()).insert(r.clone(), (std::time::Instant::now(), fresh));
+                HW_INFLIGHT.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).remove(&r);
+            };
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn_blocking(work);
+            } else {
+                std::thread::spawn(work);
+            }
+        }
+        return false;
+    }
     let v = hardware(root);
     m.write().unwrap_or_else(|e| e.into_inner()).insert(root.to_string(), (std::time::Instant::now(), v));
     v
@@ -171,6 +189,7 @@ pub fn hardware_cached(root: &str) -> bool {
 /// Where a thread's design is shown and opened: the main checkout for a hardware project, even
 /// when `root` is the thread's code worktree; any other folder as it is.
 pub fn design_root(root: &str) -> String {
+    #[cfg(test)] crate::files::reach::tests::held(root);
     let m = main_of(root);
     if m != root && hardware_cached(&m) { m } else { root.to_string() }
 }
@@ -202,6 +221,60 @@ pub fn same_file(p: &str) -> String {
         resolved.unwrap_or_else(|| p.to_string())
     };
     if cfg!(windows) { windows_key(&real) } else { real }
+}
+/// The folder a design's file is in, as its name says it; anything else is taken for a folder itself. No look at the disk.
+pub fn folder_of(p: &str) -> &str {
+    if [".kicad_pro", ".kicad_pcb", ".kicad_sch"].iter().any(|x| p.ends_with(x)) { std::path::Path::new(p).parent().and_then(|d| d.to_str()).unwrap_or(p) } else { p }
+}
+/// The names `name_of` and `exact_name` found, by the path asked.
+#[derive(Default)]
+struct Name { real: Option<String>, at: Option<std::time::Instant>, asking: Option<std::time::Instant> }
+type Names = std::collections::HashMap<String, Name>;
+static NAMES: std::sync::Mutex<Option<Names>> = std::sync::Mutex::new(None);
+static NAMED: std::sync::Condvar = std::sync::Condvar::new();
+fn names() -> std::sync::MutexGuard<'static, Option<Names>> { NAMES.lock().unwrap_or_else(|e| e.into_inner()) }
+/// How long a name counts as today's.
+const NAME_FRESH: std::time::Duration = std::time::Duration::from_secs(2);
+/// `same_file` for looking something up under a file's name (an open KiCad, its unsaved state): asked every second for each open board, often by a hub worker, so it
+/// waits a quarter of a second at most. A name older than two seconds is looked for anew on a thread of its own, one look at a time for a path, and waited for from
+/// that look's beginning: where the disk answers this is `same_file`, and while a drive is away it costs that wait once. Past it the last name found is the
+/// answer, or the path itself where none ever was: whoever goes on to write calls `exact_name` first (embed.rs `known_name`).
+/// A lock's name is `same_file` itself: two writers must never have two names.
+pub fn name_of(p: &str) -> String {
+    let mut all = names();
+    let now = std::time::Instant::now();
+    let m = all.get_or_insert_with(Default::default);
+    if m.len() > 4096 && !m.contains_key(p) { m.retain(|_, n| n.asking.is_some() || n.at.is_some_and(|t| now.duration_since(t).as_secs() < 3600)) }
+    let n = m.entry(p.to_string()).or_default();
+    if n.asking.is_none() && n.at.is_none_or(|t| now.duration_since(t) > NAME_FRESH) {
+        n.asking = Some(now);
+        drop(all); // (a thread that cannot start drops `end`, which takes the lock)
+        let mut end = Asked(p.to_string(), None);
+        let _ = std::thread::Builder::new().name("file-name".into()).stack_size(256 << 10).spawn(move || end.1 = Some(looked(&end.0)));
+        all = names();
+    }
+    loop {
+        let Some(n) = all.as_ref().and_then(|m| m.get(p)) else { return p.to_string() };
+        let left = n.asking.and_then(|t| crate::files::reach::GLANCE.checked_sub(t.elapsed())).filter(|d| !d.is_zero());
+        let Some(left) = left else { return n.real.clone().unwrap_or_else(|| p.to_string()) };
+        all = NAMED.wait_timeout(all, left).unwrap_or_else(|e| e.into_inner()).0;
+    }
+}
+/// The name of `p` as the disk has it now, however long that takes, and from now on what `name_of` falls back on: on a thread that may wait.
+pub fn exact_name(p: &str) -> String {
+    let real = looked(p);
+    let mut all = names(); let n = all.get_or_insert_with(Default::default).entry(p.to_string()).or_default();
+    n.real = Some(real.clone()); n.at = Some(std::time::Instant::now());
+    real
+}
+fn looked(p: &str) -> String { #[cfg(test)] crate::files::reach::tests::held_in(p); same_file(p) }
+/// The end of `name_of`'s look, however it ends.
+struct Asked(String, Option<String>);
+impl Drop for Asked {
+    fn drop(&mut self) {
+        if let Some(n) = names().get_or_insert_with(Default::default).get_mut(&self.0) { n.asking = None; n.at = Some(std::time::Instant::now()); if self.1.is_some() { n.real = self.1.take() } }
+        NAMED.notify_all();
+    }
 }
 /// Windows: the spelling every comparison of one document shares. canonicalize answers `\\?\C:\...` (and `\\?\UNC\srv\...`) with the folders' real names, while a
 /// path as KiCad, a tool or the registry gave it has `\` or `/`, an 8.3 name, a drive letter in either case, and git's top-level has `/`: `C:/Users/me/p`.
@@ -469,7 +542,7 @@ pub async fn commit_design(root: &str, body: &str, skip: &[String], push: bool, 
     let r = git::run_ro(root, &["rev-parse", "--show-toplevel"]).await;
     if r.code != 0 { return Err("the project is not in a git repository".into()) }
     let top = r.out.trim().to_string();
-    let _l = crate::files::snapshot::repo_lock(&top).await; // one hub git write at a time on a repository: the turn snapshots (#1163) use the same index
+    let one = crate::files::snapshot::repo_lock(&top).await; // one hub git write at a time on a repository: the turn snapshots (#1163) use the same index
     let r = git::run_ro(&top, &["symbolic-ref", "--short", "-q", "HEAD"]).await;
     // a detached HEAD: never committed onto (as before); kept off the branch, the change is recorded on refs/backplane/design/detached
     if (r.code != 0 || r.out.trim().is_empty()) && !off_branch { return Err("the main checkout is not on a branch".into()) }
@@ -583,6 +656,7 @@ pub async fn commit_design(root: &str, body: &str, skip: &[String], push: bool, 
             return Err(commit_refused(&r.out));
         }
         let commit = git::run_ro(&top, &["rev-parse", "--short", "HEAD"]).await.out.trim().to_string();
+        drop(one); // no commit or snapshot waits for the network
         let pushed = if push { push_upstream(&top, &branch).await } else { String::new() };
         Ok(Recorded { commit, files, pushed, new_boards, reference: String::new() })
     }).await
@@ -597,6 +671,7 @@ pub async fn push_upstream(top: &str, branch: &str) -> String {
     let up = upstream(top, branch).await;
     if up.is_empty() { return up }
     let (remote, rb) = up.split_once('/').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or_default();
+    let _one = match crate::files::git::push_lock(top).await { Ok(l) => l, Err(s) => return format!("not pushed: {s}") };
     let p = crate::files::git::push(top, &["push", "-q", &remote, &format!("{branch}:{rb}")]).await;
     if p.code == 0 { up } else { format!("not pushed: {}", p.out.trim().lines().last().unwrap_or("")) }
 }
@@ -647,7 +722,9 @@ fn capture_unpushed_watch(top: &str, branch: Option<&str>, up: Option<&str>) -> 
 
 /// The commits on the main checkout's branch that its upstream lacks, and that upstream: None when there is no upstream (nothing to push to).
 /// Cached briefly (5s TTL) with `.git` ref/metadata validation so `fab.look` avoids spawning 3 git subprocesses per call while staying fresh on commits/pushes.
-pub async fn unpushed(root: &str) -> Option<(u64, String)> {
+/// Its files are read on a thread that may wait; a folder that does not answer has no count.
+pub async fn unpushed(root: &str) -> Option<(u64, String)> { let r = root.to_string(); crate::files::reach::apart(root, move || async move { unpushed_of(&r).await }).await.ok().flatten() }
+async fn unpushed_of(root: &str) -> Option<(u64, String)> {
     let cached = {
         let cache = UNPUSHED_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         cache.get(root).filter(|e| e.at.elapsed() < UNPUSHED_TTL).map(|e| (e.value.clone(), e.ref_files.clone(), e.meta_files.clone()))
@@ -703,9 +780,8 @@ pub async fn strip_design(wt: &str) -> Result<usize, String> {
     let r = git::run_ro(wt, &["ls-files", "-z"]).await;
     if r.code != 0 { return Err(format!("git ls-files: {}", r.out.trim())) }
     let ds: Vec<&str> = r.out.split('\0').filter(|p| !p.is_empty() && is_design(p)).collect();
-    for chunk in ds.chunks(200) {
-        let mut a = vec!["update-index", "--skip-worktree", "--"]; a.extend(chunk);
-        let r = git::run(wt, &a).await; if r.code != 0 { return Err(format!("git update-index: {}", r.out.trim())) }
+    if !ds.is_empty() {
+        let r = git::run_env_in(wt, &git::SKIP_WORKTREE, &[], &git::nul_list(&ds)).await; if r.code != 0 { return Err(format!("git update-index: {}", r.out.trim())) }
     }
     for p in &ds { let _ = std::fs::remove_file(format!("{wt}/{p}")); }
     for p in &ds { let mut d = std::path::Path::new(wt).join(p); while d.pop() && d != std::path::Path::new(wt) { if std::fs::remove_dir(&d).is_err() { break } } }
@@ -819,6 +895,30 @@ mod tests {
         std::fs::write(r.join(".git/info/exclude"), "/.backplane/\n").unwrap();
         git(&main, &["add", "-A"]); git(&main, &["commit", "-qm", "base"]);
         (r, main)
+    }
+
+    #[tokio::test] async fn design_files_leave_a_worktree_in_one_git_whatever_their_names_or_not_at_all() {
+        use crate::files::git::started;
+        let (r, main) = mixed("strip");
+        for i in 0..450 { touch(r.join(format!("lib.pretty/fp {i}.kicad_mod")), "(fp)") }
+        for n in ["-dash.kicad_pcb", "--stdin.step", "ünï.kicad_sch"] { touch(r.join(n), "x") }
+        #[cfg(not(windows))] for n in ["new\nline.kicad_pcb", "\"quoted\".step", "tab\t.step", "back\\slash.step", ":(top)x.step", "*.step"] { touch(r.join(n), "x") }
+        git(&main, &["add", "-A"]); git(&main, &["commit", "-qm", "names"]);
+        let wt = format!("{main}/.backplane/worktrees/lane"); git(&main, &["worktree", "add", "-q", "-b", "backplane/lane", &wt]);
+        let tagged = || git(&wt, &["ls-files", "-t", "-z"]); let before = tagged();
+        // someone else holds the index: an error that says so, nothing marked, every file still there
+        let lock = format!("{main}/.git/worktrees/lane/index.lock"); std::fs::write(&lock, "").unwrap();
+        let e = strip_design(&wt).await.unwrap_err(); assert!(e.starts_with("git update-index: ") && e.contains("index.lock"), "{e}");
+        assert_eq!(tagged(), before); assert!(std::path::Path::new(&format!("{wt}/-dash.kicad_pcb")).exists()); std::fs::remove_file(&lock).unwrap();
+        let n0 = started(&wt).len(); let n = strip_design(&wt).await.unwrap();
+        assert_eq!(started(&wt)[n0..].iter().filter(|a| a[0] == "update-index").count(), 1, "one git for {n} files");
+        let want: String = before.split('\0').filter(|e| !e.is_empty()).map(|e| if is_design(&e[2..]) { format!("S {}\0", &e[2..]) } else { format!("{e}\0") }).collect();
+        assert_eq!(tagged(), want); assert_eq!(n, want.matches("S ").count());
+        assert!(!std::path::Path::new(&format!("{wt}/lib.pretty")).exists()); assert_eq!(git(&wt, &["status", "--porcelain"]), "");
+        // a path that is not in the index, in the middle: none is marked
+        let two = format!("{main}/.backplane/worktrees/two"); git(&main, &["worktree", "add", "-q", "-b", "two", &two]);
+        let r = crate::files::git::run_env_in(&two, &crate::files::git::SKIP_WORKTREE, &[], &crate::files::git::nul_list(&["ünï.kicad_sch", "gone.step", "-dash.kicad_pcb"])).await;
+        assert!(r.code != 0 && r.out.contains("gone.step"), "{}", r.out); assert_eq!(git(&two, &["ls-files", "-t", "-z"]), before);
     }
 
     #[tokio::test] async fn a_mixed_repo_keeps_the_board_on_main_and_the_firmware_in_the_worktree() {

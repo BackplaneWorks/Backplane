@@ -179,6 +179,15 @@ enum Copyable {
     }
 }
 
+/// Where Run in terminal goes. A value and not a closure: a closure never equals the one before it, so a screen that sets one in its environment
+/// had every message on it drawn again each time the screen itself was. Equal only for the same client, chat and title.
+struct RunIn<Client: AnyObject>: Equatable {
+    let client: Client
+    let chat: String
+    let title: String
+    static func == (a: Self, b: Self) -> Bool { a.client === b.client && a.chat == b.chat && a.title == b.title }
+}
+
 enum ChatTerm {
     /// The chat whose shell the terminal is (term.rs term_key_of): a thread (a project's, a bot's chat, the uberbot's) by its id, a room by
     /// `room:<id>`. A room of a linked machine has no shell here: "".

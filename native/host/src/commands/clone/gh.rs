@@ -136,8 +136,7 @@ pub fn state_hint(state: &str) -> &'static str {
 #[derive(Clone, Default)]
 struct SignIn { state: &'static str, code: String, url: String, error: String, pid: u32, /** each start's number: a finished older one changes nothing */ attempt: u64 }
 static SIGNIN: Mutex<SignIn> = Mutex::new(SignIn { state: "", code: String::new(), url: String::new(), error: String::new(), pid: 0, attempt: 0 });
-fn signin_json() -> Value { let s = SIGNIN.lock().unwrap().clone(); json!({"state": s.state, "code": s.code, "url": s.url, "error": s.error}) }
-pub fn signin_now() -> Value { signin_json() }
+pub(super) fn signin_json() -> Value { let s = SIGNIN.lock().unwrap().clone(); json!({"state": s.state, "code": s.code, "url": s.url, "error": s.error}) }
 fn told() { if let Some(h) = super::hub() { h.bump_views(); let _ = h.frames.send(json!({"t": "clone.signin", "signin": signin_json()})); } }
 /// The one-time code and the address in what `gh auth login --web` says.
 pub fn device_code(text: &str) -> (String, String) {

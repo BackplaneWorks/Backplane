@@ -6,7 +6,7 @@
 //! app binary check in scratch, one rename into `builds/<tag>/`. It then writes `app-update/next`, and nothing else: the next launch of the app
 //! tries it (`appkeep::start`) and only a window that presented moves `CURRENT`. It never touches a running build and never starts or stops a hub.
 //! The feed comes only from the environment (`BACKPLANE_UPDATE_FEED`), and `BACKPLANE_NO_UPDATE=1` turns it off, as for the hub.
-use crate::{appkeep, rel, upd_run as run};
+use crate::{appkeep, rel, upd_run::{self as run, part}};
 use serde_json::json;
 use std::{fs, path::{Path, PathBuf}, process::Command};
 
@@ -25,6 +25,11 @@ fn curl(url: &str, out: &Path, max: u64) -> Result<(), String> {
     c.args(run::curl_args(https, max, "backplane-guard")).arg("-o").arg(out).arg("--").arg(url);
     let o = c.output().map_err(|e| format!("curl: {e}"))?;
     if o.status.success() { Ok(()) } else { Err(format!("could not reach the release feed (curl {})", o.status.code().unwrap_or(-1))) }
+}
+/// The hub's `svc::curl_part`: goes on from the part of the archive that is there.
+fn curl_part(url: &str, out: &Path, size: u64, stop: &(dyn Fn() -> bool + Sync)) -> Result<(), String> {
+    let https = run::curl_url_ok(url, &feed())?;
+    part::fetch(&|a| { let mut c = quiet("curl"); c.args(a); c }, https, "backplane-guard", url, out, size, &|| out.parent().and_then(crate::sys::free_bytes), stop)
 }
 /// The hub's `svc::tar`: listed and checked (`run::members_ok`) before anything is written, then unpacked owning nothing. A zip (Windows) goes
 /// through Windows' own tar.exe, which reads zip; Git's GNU tar, often first on PATH there, does not.
@@ -137,9 +142,11 @@ pub fn keep(a: &[String]) -> i32 {
     let (p, d) = (&o.prefix, appkeep::dir(&o.prefix));
     if fs::create_dir_all(&d).is_err() { eprintln!("cannot make {}", d.display()); return 1 }
     // one at a time; if another check is running on a different channel (e.g. a second window or channel change), wait and re-check
+    // the one that runs on another channel ends within a second (`look`'s `stop`)
+    appkeep::want(p, if off() { "off" } else { &o.channel });
     let Ok(lock) = fs::OpenOptions::new().create(true).truncate(false).write(true).open(d.join("lock")) else { return 1 };
     if lock.try_lock().is_err() {
-        if appkeep::status(p)["channel"].as_str() != Some(o.channel.as_str()) {
+        if off() || appkeep::status(p)["channel"].as_str() != Some(o.channel.as_str()) {
             if lock.lock().is_err() { return 1 }
         } else {
             eprintln!("keep: a check already runs");
@@ -147,14 +154,36 @@ pub fn keep(a: &[String]) -> i32 {
         }
     }
     let ch = o.channel.clone();
-    if off() { appkeep::set_status(p, |s| { s["state"] = json!("off"); s["channel"] = json!(ch); }); return 0 }
+    if off() { if !appkeep::guard_runs(p) { part::forget(p) } appkeep::set_status(p, |s| { s["state"] = json!("off"); s["channel"] = json!(ch); }); return 0 }
+    // a look that brought a piece of the archive is followed by another soon, with the feed, the channel and `BAD` read again
+    let code = loop {
+        let before = part::held(p); let code = one(&o, &d);
+        if code == 1 && part::held(p) >= before + part::GAIN && rest(&o) { continue }
+        break code
+    };
+    prune(p, &o.running);
+    code
+}
+/// Whether this device's app still wants what this look is for (`appkeep::want`).
+fn mine(o: &Args) -> bool { let w = appkeep::wanted(&o.prefix); w.is_empty() || w == o.channel }
+/// The pause before a download that stopped goes on; a person who asks meanwhile ends it. False: another channel is wanted, or none.
+fn rest(o: &Args) -> bool {
+    let at = || fs::metadata(appkeep::dir(&o.prefix).join("want")).and_then(|m| m.modified()).ok();
+    let asked = at(); let end = std::time::Instant::now() + std::time::Duration::from_secs(part::SOON);
+    while std::time::Instant::now() < end && at() == asked { std::thread::sleep(std::time::Duration::from_secs(1)); }
+    mine(o)
+}
+/// One look, its outcome in the status.
+fn one(o: &Args, d: &Path) -> i32 {
+    let p = &o.prefix; let ch = o.channel.clone();
     if appkeep::guard_runs(p) { appkeep::set_status(p, |s| { s["state"] = json!("guard"); s["channel"] = json!(ch); }); return 0 }
     appkeep::set_status(p, |s| { s["state"] = json!("checking"); s["channel"] = json!(ch); s["note"] = json!(""); });
     let scratch = d.join("scratch"); let _ = fs::remove_dir_all(&scratch);
-    let r = look(&o, &scratch);
+    let r = look(o, &scratch);
     let _ = fs::remove_dir_all(&scratch);
     let at = appkeep::now();
-    let code = match r {
+    match r {
+        Err(e) if e == part::STOPPED => { appkeep::set_status(p, |s| { s["state"] = json!("idle"); s["available"] = json!(""); }); 0 }
         Ok(Some(tag)) => { appkeep::set_status(p, |s| { s["state"] = json!("ready"); s["available"] = json!(tag); s["checked"] = json!(at); s["said"] = json!(null); }); 0 }
         Ok(None) => { appkeep::set_status(p, |s| { s["state"] = json!("idle"); s["available"] = json!(""); s["checked"] = json!(at); }); 0 }
         Err(e) => {
@@ -168,9 +197,7 @@ pub fn keep(a: &[String]) -> i32 {
             });
             1
         }
-    };
-    prune(p, &o.running);
-    code
+    }
 }
 
 /// Clear ineligible old-channel pointers before hitting the feed, then find and stage.
@@ -184,10 +211,11 @@ fn look(o: &Args, scratch: &Path) -> Result<Option<String>, String> {
     let list = scratch.join("releases.json"); curl(&feed(), &list, 8 << 20)?;
     let l = run::listing(&fs::read(&list).map_err(|e| e.to_string())?)?;
     let Some(f) = run::find(&run::Ask { current: &floor_tag, channel: &o.channel, target, keys: &rel::keys(), bad: &bad }, &l, scratch, &curl)? else {
+        part::forget(p);
         return Ok(waiting);
     };
     let t = f.tag.clone(); appkeep::set_status(p, |s| { s["state"] = json!("downloading"); s["available"] = json!(t); });
-    run::stage_with_commit(&f, p, &curl, &tar, &app_present_in, &|_| appkeep::commit_next_unlocked(p, &f.tag))?;
+    run::stage_with_commit(&f, p, &|u, o2, n| curl_part(u, o2, n, &|| !mine(o)), &tar, &app_present_in, &|_| appkeep::commit_next_unlocked(p, &f.tag))?;
     Ok(Some(f.tag))
 }
 

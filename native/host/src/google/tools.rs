@@ -110,7 +110,7 @@ impl Google {
         };
         match r { Ok(t) => ok(t), Err(e) => err(&e) }
     }
-    async fn in_run(&self, thread: &str) -> bool { match &self.bots { Some(b) => b.world().await.run_of(thread).is_some(), None => false } }
+    async fn in_run(&self, thread: &str) -> bool { match &self.bots { Some(b) => b.world_read().await.run_of(thread).is_some(), None => false } }
 
     /// A request as the account, refreshed once when the token kept was refused.
     async fn api(&self, a: &Acct, mk: impl Fn(&str) -> net::Req<'static>) -> Result<net::Resp, String> {

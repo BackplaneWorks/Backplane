@@ -141,14 +141,6 @@ export class SolidCraftWebEmbed {
     this.iframe.contentWindow.postMessage(msg, window.location.origin);
   }
 
-  open(threadId: string, relPath: string): void {
-    if (this.destroyed) return;
-    if (threadId === this.threadId && relPath === this.relPath) return;
-    this.threadId = threadId;
-    this.relPath = relPath;
-    this.post({ type: "bp:solidcraft:open", thread: threadId, path: relPath });
-  }
-
   save(): void {
     this.post({ type: "bp:solidcraft:save" });
   }

@@ -45,13 +45,16 @@ const stdio = (server) => {
 
 const connect = async (pi, server, url, config = null) => {
   if (config?.type === 'sse') return;
-  const pipe = config?.command ? stdio(config) : null;
+  let pipe = null;
   let session = '', n = 0;
   const post = (body, signal) => {
     const headers = { ...Object.fromEntries((config?.headers || []).map(({ name, value }) => [name, value])), 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
     if (session) headers['mcp-session-id'] = session;
     return fetch(url, { method: 'POST', headers, signal, body: JSON.stringify(body) });
   };
+  // Oh My Pi waits for this whole extension: a project's server that never answers must not keep a turn from starting. As long as a
+  // stdio server has for a request, at the start only: a tool call may take its time.
+  const limit = () => config ? AbortSignal.timeout(30_000) : undefined;
   const call = async (method, params, signal) => {
     const request = { jsonrpc: '2.0', id: ++n, method, params };
     if (pipe) {
@@ -59,7 +62,7 @@ const connect = async (pi, server, url, config = null) => {
       if (reply.error) throw new Error(reply.error.message || server + ' MCP error');
       return reply.result || {};
     }
-    const r = await post(request, signal);
+    const r = await post(request, method === 'tools/call' ? signal : limit());
     session = r.headers.get('mcp-session-id') || session;
     const text = (await r.text()).trim();
     const body = text.startsWith('{') ? text : (text.split('\n').filter(l => l.startsWith('data:')).map(l => l.slice(5)).pop() || '{}');
@@ -69,16 +72,17 @@ const connect = async (pi, server, url, config = null) => {
   };
   let tools = [];
   try {
+    if (config?.command) pipe = stdio(config); // in here: nobody waits for this one yet, so it must not reject
     await call('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'backplane-omp', version: '1' } });
     const ready = { jsonrpc: '2.0', method: 'notifications/initialized' };
-    if (pipe) await pipe(ready); else await post(ready).then(r => r.text()).catch(() => {});
+    if (pipe) await pipe(ready); else await post(ready, limit()).then(r => r.text()).catch(() => {});
     tools = (await call('tools/list', {})).tools || [];
   } catch (e) {
     const who = server === 'backplane' ? 'Backplane tools' : 'The ' + server + ' tools';
     pi.on('session_start', (_e, ctx) => ctx.ui.notify(who + ' are not available: ' + String(e && e.message || e), 'warning'));
     return;
   }
-  for (const t of tools) {
+  return () => { for (const t of tools) {
     pi.registerTool({
       name: 'mcp__' + server + '__' + t.name, label: server + '/' + t.name,
       description: t.description || (server + ': ' + t.name),
@@ -89,7 +93,7 @@ const connect = async (pi, server, url, config = null) => {
         return { content: Array.isArray(r.content) ? r.content : [{ type: 'text', text: JSON.stringify(r) }], isError: !!r.isError };
       },
     });
-  }
+  } };
 };
 export default async function (pi) {
   const url = process.env.BACKPLANE_OMP_MCP || '';
@@ -97,6 +101,9 @@ export default async function (pi) {
   const parts = process.env.BACKPLANE_OMP_PCBPARTS || '';
   const servers = JSON.parse(process.env.BACKPLANE_OMP_SERVERS || '[]');
   delete process.env.BACKPLANE_OMP_SERVERS;
-  await Promise.all([connect(pi, 'backplane', url), parts ? connect(pi, 'pcbparts', parts) : null,
-    ...servers.map(server => connect(pi, server.name, server.url, server))]);
+  // All are asked at the same time and registered in one order, whoever answers first, so that the request's front, and with it the
+  // prompt cache, stays the same. Each as soon as those before it are in: a silent server holds back only those after it.
+  const all = [connect(pi, 'backplane', url), parts ? connect(pi, 'pcbparts', parts) : null,
+    ...servers.map(server => connect(pi, server.name, server.url, server))];
+  for (const p of all) (await p)?.();
 }

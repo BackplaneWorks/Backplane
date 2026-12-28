@@ -72,7 +72,7 @@ async fn until<T>(f: impl Fn() -> Option<T>) -> T { for _ in 0..200 { if let Som
 fn text(r: &(bool, Value)) -> String { r.1.as_str().unwrap_or("").to_string() }
 fn req(target: &str, host: &str) -> crate::auth::Req { crate::auth::Req { method: "GET".into(), target: target.into(), headers: vec![("Host".into(), host.into()), ("Sec-Fetch-Mode".into(), "navigate".into()), ("Sec-Fetch-Dest".into(), "document".into()), ("Sec-Fetch-Site".into(), "cross-site".into())], body: vec![], peer: Some("127.0.0.1:5555".parse().unwrap()), trusted: true } }
 
-struct Rig { hub: Arc<Hub>, ag: Arc<Agents>, g: Arc<Google>, mock: Arc<Mock>, bot: String, thread: String, _dirs: (crate::plat::tmp::TempDir, crate::plat::tmp::TempDir), _lock: std::sync::MutexGuard<'static, ()> }
+struct Rig { hub: Arc<Hub>, ag: Arc<Agents>, g: Arc<Google>, mock: Arc<Mock>, bot: String, thread: String, _dirs: (crate::plat::tmp::TempDir, crate::plat::tmp::TempDir), _lock: crate::settings::vault::TestVault }
 async fn rig(tag: &str) -> Rig {
     let lock = crate::settings::vault::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     std::env::set_var("BACKPLANE_VAULT_KEYRING", "file");

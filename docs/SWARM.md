@@ -46,6 +46,7 @@ Two things grow out of that and apply to **every** room, the bots' rooms include
 | `files` | for a claim: the paths it covers, from the project root |
 | `guard` | a post the hub wrote itself (a guard firing, a pause, a member joining) |
 | `held` | why nobody was woken by this post (a guard's word); the post stays for the person |
+| `wakes` | the bots here it wakes, each with the id of its message: `[[bot, message], ...]`. Read once, when a hub starts, to send what a hub that ended in the middle had not sent. Stays on this machine |
 
 `from` stays the display name (`you` for the person), and `thread` is added with the sender's thread.
 

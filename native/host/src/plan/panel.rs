@@ -11,7 +11,10 @@ pub struct PlanPanel;
 impl mgmt::Panel for PlanPanel {
     fn id(&self) -> &'static str { "plan" }
     fn label(&self) -> &'static str { "Plan" }
-    fn watch(&self, hub: &Arc<Hub>, project: &str) { let (h, p) = (hub.clone(), project.to_string()); tokio::spawn(async move { publish(&h, &p).await; }); }
+    fn watch(&self, hub: &Arc<Hub>, project: &str) { let (h, p) = (hub.clone(), project.to_string()); tokio::spawn(async move {
+        let dir = crate::files::kicad::canonical::folder_of(&p).to_string();
+        let _ = crate::files::reach::apart(&dir, move || async move { publish(&h, &p).await }).await; // (it reads the board: not on a hub worker)
+    }); }
 }
 fn st<'a>(v: &'a Value, k: &str) -> &'a str { v[k].as_str().unwrap_or("") }
 
@@ -579,10 +582,6 @@ pub fn data_with_board(plan: &Value, asks: &[Value], live: bool, pcb: Option<&st
 /// What the viewers draw over the board (bands and regions, the floorplanner's look per state): corridors as bands along their
 /// path at their width, plane regions as their outline; millimetres, board coordinates. At most `MAX_POINTS` points in all (the info's bound).
 pub const MAX_POINTS: usize = 3000;
-pub fn draw(plan: &Value, rows: &[(String, Value)]) -> Value {
-    draw_enriched(plan, rows, &std::collections::HashMap::new())
-}
-
 fn take_pts(left: &mut usize, pts: &Value) -> Option<Value> {
     let n = pts.as_array().map_or(0, Vec::len);
     if n == 0 || n > *left { return None }
@@ -821,6 +820,15 @@ pub fn apply_in_flight(d: &mut Value, pcb: &str) {
     }
 }
 
+/// The panel over a KiCad that has no routing plans (`why`): no step that could only fail is offered. A plan saved before stays readable.
+fn without_plans(d: &mut Value, why: &str) {
+    if d["empty"] != true && d["seed"] != true { d["keys_note"] = json!(why) }
+    let g = &mut d["guide"];
+    for k in ["primary_action", "primary_label", "primary_hint", "mode_note"] { g[k] = json!("") }
+    g["stage"] = json!(0); g["phase"] = json!("off"); g["actor"] = json!("you");
+    g["headline"] = json!("Routing plans aren't available with this KiCad"); g["detail"] = json!(why);
+}
+
 /// Publish the panel for a project (its .kicad_pro): the open KiCad's plan, else the saved one.
 pub async fn publish(hub: &Arc<Hub>, pro: &str) {
     let pcb = pcb_of(pro); if pcb.is_empty() { return }
@@ -831,6 +839,7 @@ pub async fn publish(hub: &Arc<Hub>, pro: &str) {
     d["paused"] = json!(super::is_paused(&pcb));
     apply_in_flight(&mut d, &pcb);
     d["guide"] = build_guide(&d);
+    if let Some(why) = super::lacking(hub).await { without_plans(&mut d, &why) }
     let top = project_top(pro);
     d["elsewhere"] = json!(elsewhere(&super::events::asking_boards(), &pcb, &top));
     if d["empty"] == true && !d["elsewhere"].as_array().map_or(true, Vec::is_empty) { d["badge"] = json!({"n": d["elsewhere"].as_array().map_or(0, Vec::len), "tone": "warn"}) }
@@ -902,3 +911,14 @@ pub const PLAN_SELECT: &str = "plan-select";
 /// KiCad's API name of a board layer ("B.Cu" -> "BL_B_Cu", "In1.Cu" -> "BL_In1_Cu").
 pub fn board_layer(name: &str) -> String { format!("BL_{}", name.replace('.', "_")) }
 
+#[cfg(test)]
+#[test]
+fn a_kicad_without_plans_is_offered_no_step_that_could_only_fail() {
+    for mut d in [json!({"empty": true, "on": true}), json!({"empty": true, "on": false}), json!({"seed": true, "total": 3, "on": true})] {
+        d["guide"] = build_guide(&d); assert_ne!(d["guide"]["primary_action"], "");
+        without_plans(&mut d, "why not");
+        assert!(d["guide"]["primary_action"] == "" && d["guide"]["detail"] == "why not" && d["keys_note"].is_null(), "{d}");
+    }
+    let mut saved = json!({"total": 1, "guide": {}});
+    without_plans(&mut saved, "why not"); assert_eq!(saved["keys_note"], "why not");
+}

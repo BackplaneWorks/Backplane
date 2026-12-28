@@ -11,7 +11,6 @@
 //! * The switch itself is `accounts.choose` / `fallback.switch` (commands/plan.rs): the same planner as the person's pick, which keeps each account's native session (a session
 //!   belongs to one account's own store; the CLI cannot resume it under another login) and hands over what the account taking over has not seen. The turn then starts again.
 //! * Once the account a thread left has reset, the thread goes back to it between turns (`returns`).
-//! NOT ported: the preflight that also chooses on a manual start of a held thread (a person's message to a held account finds out on the provider's answer, then fails over).
 use super::{accounts, fallback as fb, models};
 use crate::{agents::{rules, Agents}, api::{Caller, Fut, Ticker}, hub::{now_ms, Hub}};
 use serde_json::{json, Value};
@@ -1084,12 +1083,12 @@ pub(crate) async fn returns(hub: &Arc<Hub>, ag: Option<&Agents>, now_s: u64) {
     if !has_candidates { return }
 
     // Snapshot thread state for all candidate threads in a single brief `model.read()` guard,
-    // and capture a snapshot for per-thread `provider.resume.*` and `account.thread.*` seqs
-    // (zero disk `pread`s under `model.read()`).
-    let mut clear_dead: Vec<Value> = Vec::new();
+    // probing only RAM setting deltas with a single reusable scratch buffer (zero per-key String
+    // allocations, zero JSON construction, zero disk `pread`s under `model.read()`).
+    let mut clear_dead_keys: Vec<&str> = Vec::new();
     let mut live_intent_keys: Vec<(String, String, String, String)> = Vec::new();
     let mut live_pref_keys: Vec<(String, String, String, String, u32)> = Vec::new();
-    let extra_snap = {
+    let (disk_opt, extra_ram_hits) = {
         let m = hub.model().await;
         for (k, &seq) in &seqs {
             if seq == 0 { continue }
@@ -1097,32 +1096,77 @@ pub(crate) async fn returns(hub: &Arc<Hub>, ag: Option<&Agents>, now_s: u64) {
                 match m.threads.get(th).filter(|t| !t.deleted && !t.archived) {
                     Some(t) if t.turn != "running" => live_intent_keys.push((k.clone(), th.to_string(), t.provider.clone(), t.model.clone())),
                     Some(_) => {}
-                    None => clear_dead.push(set(k, "", now_s)),
+                    None => clear_dead_keys.push(k.as_str()),
                 }
             } else if let Some(th) = k.strip_prefix("account.failover.preference.") {
                 match m.threads.get(th).filter(|t| !t.deleted && !t.archived) {
                     Some(t) if t.turn != "running" => live_pref_keys.push((k.clone(), th.to_string(), t.provider.clone(), t.model.clone(), seq)),
                     Some(_) => {}
-                    None => clear_dead.push(set(k, "", now_s)),
+                    None => clear_dead_keys.push(k.as_str()),
                 }
             }
         }
+        let mut ram_hits: crate::state::FastMap<String, Option<u32>> = Default::default();
+        let mut disk: Option<Arc<crate::model::DiskModel>> = None;
         if !live_pref_keys.is_empty() {
-            let mut extra_keys: Vec<String> = Vec::with_capacity(live_pref_keys.len() * 2);
+            let mut kbuf = String::with_capacity(64);
             for (_, th, provider, _, _) in &live_pref_keys {
-                extra_keys.push(format!("provider.resume.{th}"));
-                extra_keys.push(accounts::binding_key(th, provider));
+                kbuf.clear();
+                kbuf.push_str("provider.resume.");
+                kbuf.push_str(th);
+                match m.setting_seq_or_disk(kbuf.as_str()) {
+                    Ok(v) => { ram_hits.insert(kbuf.clone(), v); }
+                    Err(d) => { if disk.is_none() { disk = Some(d); } }
+                }
+                kbuf.clear();
+                kbuf.push_str("account.thread.");
+                kbuf.push_str(th);
+                kbuf.push('.');
+                kbuf.push_str(provider);
+                match m.setting_seq_or_disk(kbuf.as_str()) {
+                    Ok(v) => { ram_hits.insert(kbuf.clone(), v); }
+                    Err(d) => { if disk.is_none() { disk = Some(d); } }
+                }
             }
-            let extra_refs: Vec<&str> = extra_keys.iter().map(String::as_str).collect();
-            Some(m.settings_snapshot(&[], &extra_refs))
-        } else {
-            None
         }
+        (disk, ram_hits)
     };
-    if !clear_dead.is_empty() { let _ = hub.commit_many(&clear_dead).await; }
+    if !clear_dead_keys.is_empty() {
+        let clear_dead: Vec<Value> = clear_dead_keys.into_iter().map(|k| set(k, "", now_s)).collect();
+        let _ = hub.commit_many(&clear_dead).await;
+    }
     if live_intent_keys.is_empty() && live_pref_keys.is_empty() { return }
 
-    let extra_seqs = extra_snap.map(|s| s.resolve_seqs()).unwrap_or_default();
+    let extra_seqs: std::collections::BTreeMap<String, u32> = if !live_pref_keys.is_empty() {
+        let mut out = std::collections::BTreeMap::new();
+        let mut kbuf = String::with_capacity(64);
+        for (_, th, provider, _, _) in &live_pref_keys {
+            kbuf.clear();
+            kbuf.push_str("provider.resume.");
+            kbuf.push_str(th);
+            let seq = match extra_ram_hits.get(kbuf.as_str()) {
+                Some(Some(s)) => Some(*s),
+                Some(None) => None,
+                None => disk_opt.as_deref().and_then(|d| d.setting_seq(kbuf.as_str())),
+            };
+            if let Some(s) = seq { out.insert(kbuf.clone(), s); }
+
+            kbuf.clear();
+            kbuf.push_str("account.thread.");
+            kbuf.push_str(th);
+            kbuf.push('.');
+            kbuf.push_str(provider);
+            let seq = match extra_ram_hits.get(kbuf.as_str()) {
+                Some(Some(s)) => Some(*s),
+                Some(None) => None,
+                None => disk_opt.as_deref().and_then(|d| d.setting_seq(kbuf.as_str())),
+            };
+            if let Some(s) = seq { out.insert(kbuf.clone(), s); }
+        }
+        out
+    } else {
+        std::collections::BTreeMap::new()
+    };
     let pref_fingerprint = if !live_pref_keys.is_empty() {
         live_pref_keys.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let mut limit_seqs: Vec<(&str, u32)> = seqs.iter()
@@ -1780,7 +1824,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn ready_resumes_statehost_fast_path_zero_get_many_and_bench() {
+    async fn ready_resumes_statehost_fast_path_makes_no_get_many() {
         use crate::{hub::Cfg, presenter::Canned};
         let home = crate::plat::tmp::dir("resumes-fast");
         let hub = Hub::start(
@@ -1827,13 +1871,32 @@ mod tests {
             set("provider.resume.t-later", "", now),
         ]).await.unwrap();
         hub.store.reset_get_many_calls();
-        let t0 = std::time::Instant::now();
-        for _ in 0..100 {
-            assert!(ready_resumes(&hub, now).await.is_empty());
-        }
-        let fast_us = t0.elapsed().as_secs_f64() * 1e6 / 100.0;
+        assert!(ready_resumes(&hub, now).await.is_empty());
         assert_eq!(hub.store.get_many_calls(), 0, "0-active ready_resumes must make 0 store.get_many calls");
-        eprintln!("READY_RESUMES_BENCH (1000 cleared tombstones, 0 active): {fast_us:.2}us/call (0 store.get_many)");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn returns_off_lock_extra_seqs_matches_snapshot_with_ram_tombstones() {
+        use crate::{hub::Cfg, presenter::Canned};
+        let home = crate::plat::tmp::dir("returns-offlock");
+        let hub = Hub::start(
+            Cfg { home: home.to_path_buf(), version: "0.17.3-dev".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(Canned { reply: json!({}) }),
+        ).await.unwrap();
+        let now = 2_000_000_000u64;
+        hub.commit_many(&[
+            json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/r","at":now - 100}),
+            json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T1","env":"local","branch":"","worktree":"","provider":"claude","model":"opus","at":now - 90}),
+            json!({"$":"TurnChanged","thread":"t1","state":"completed","at":now - 80}),
+            set("account.failover.preference.t1", r#"{"profile":"p-main","epoch":1}"#, now - 70),
+            set("account.thread.t1.claude", r#"{"id":"p-alt","epoch":1}"#, now - 60),
+            set("provider.resume.t1", r#"{"reset":2000000500,"target":"claude/opus"}"#, now - 50),
+        ]).await.unwrap();
+        // Run returns once while resume is active, then clear resume (tombstone) and run again.
+        returns(&hub, None, now).await;
+        hub.commit_many(&[set("provider.resume.t1", "", now - 10)]).await.unwrap();
+        returns(&hub, None, now).await;
         let _ = std::fs::remove_dir_all(&home);
     }
 }

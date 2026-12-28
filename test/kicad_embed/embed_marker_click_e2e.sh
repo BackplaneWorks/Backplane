@@ -21,7 +21,6 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 BOARD=${MARKER_BOARD:-$REAL_HOME/Documents/Nordic/Hubble_DK}
 [ -d "$BOARD" ] || { echo "SKIP embed_marker_click_e2e: no board at $BOARD (MARKER_BOARD)"; exit 0; }
 discover_bins
-[ -x "$REAL_HOME/.bun/bin/bun" ] && PATH="$REAL_HOME/.bun/bin:$PATH"
 discover_kicad
 init_isolated_dirs
 require_numpy

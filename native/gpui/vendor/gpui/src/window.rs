@@ -55,6 +55,7 @@ use uuid::Uuid;
 
 mod prompts;
 
+use crate::present::{InputRate, PresentRetry};
 use crate::util::atomic_incr_if_not_zero;
 pub use prompts::*;
 
@@ -866,11 +867,15 @@ pub struct Window {
     active: Rc<Cell<bool>>,
     hovered: Rc<Cell<bool>>,
     pub(crate) needs_present: Rc<Cell<bool>>,
+    present_retry: Rc<RefCell<PresentRetry>>,
+    input_rate: Rc<RefCell<InputRate>>,
     pub(crate) last_input_timestamp: Rc<Cell<Instant>>,
     pub(crate) refreshing: bool,
     pub(crate) activation_observers: SubscriberSet<(), AnyObserver>,
+    pub(crate) hidden_observers: SubscriberSet<(), AnyObserver>,
     pub(crate) focus: Option<FocusId>,
     focus_enabled: bool,
+    passive_focus: Vec<WeakFocusHandle>,
     pending_input: Option<PendingInput>,
     pending_modifier: ModifierState,
     pub(crate) pending_input_observers: SubscriberSet<(), AnyObserver>,
@@ -994,6 +999,8 @@ impl Window {
         let active = Rc::new(Cell::new(platform_window.is_active()));
         let hovered = Rc::new(Cell::new(platform_window.is_hovered()));
         let needs_present = Rc::new(Cell::new(false));
+        let present_retry = Rc::new(RefCell::new(PresentRetry::default()));
+        let input_rate = Rc::new(RefCell::new(InputRate::default()));
         let next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>> = Default::default();
         let last_input_timestamp = Rc::new(Cell::new(Instant::now()));
 
@@ -1024,6 +1031,7 @@ impl Window {
             let invalidator = invalidator.clone();
             let active = active.clone();
             let needs_present = needs_present.clone();
+            let present_retry = present_retry.clone();
             let next_frame_callbacks = next_frame_callbacks.clone();
             let last_input_timestamp = last_input_timestamp.clone();
             move |request_frame_options| {
@@ -1040,10 +1048,13 @@ impl Window {
 
                 // Keep presenting the current scene for 1 extra second since the
                 // last input to prevent the display from underclocking the refresh rate.
-                let needs_present = request_frame_options.require_presentation
-                    || needs_present.get()
-                    || (active.get()
-                        && last_input_timestamp.get().elapsed() < Duration::from_secs(1));
+                // Backplane: not where that is no use (`PlatformWindow::repeats_presents`), and not on Linux,
+                // where each extra present can block the event loop for a full frame.
+                let must_present = request_frame_options.require_presentation
+                    || (needs_present.get() && present_retry.borrow_mut().due());
+                let keep_refresh_rate = !cfg!(target_os = "linux")
+                    && active.get()
+                    && last_input_timestamp.get().elapsed() < Duration::from_secs(1);
 
                 if invalidator.is_dirty() || request_frame_options.force_render {
                     measure("frame duration", || {
@@ -1057,14 +1068,27 @@ impl Window {
                             })
                             .log_err();
                     })
-                } else if needs_present {
+                } else if must_present || keep_refresh_rate {
                     handle
-                        .update(&mut cx, |_, window, _| window.present())
+                        .update(&mut cx, |_, window, cx| {
+                            let fast = || window.input_rate.borrow().is_fast(Instant::now());
+                            if must_present || window.platform_window.repeats_presents().now(fast) {
+                                // The initial draw during open_window may already be
+                                // current, with callbacks waiting for its first present.
+                                window.present();
+                                window.run_after_present(cx);
+                            }
+                        })
                         .log_err();
                 }
 
                 handle
                     .update(&mut cx, |_, window, _| {
+                        // Backplane: a lost picture is presented again, also when nothing changes any more.
+                        if window.platform_window.take_lost_picture() {
+                            window.needs_present.set(true);
+                            window.present_retry.borrow_mut().lost();
+                        }
                         window.complete_frame();
                     })
                     .log_err();
@@ -1124,6 +1148,26 @@ impl Window {
                         window.refresh();
                     })
                     .log_err();
+            }
+        }));
+        // Backplane patch: told in a turn of its own, as the platform may be in the middle of something
+        platform_window.on_hidden_status_change(Box::new({
+            let cx = cx.to_async();
+            move || {
+                let mut cx = cx.clone();
+                cx.foreground_executor()
+                    .clone()
+                    .spawn(async move {
+                        handle
+                            .update(&mut cx, |_, window, cx| {
+                                window
+                                    .hidden_observers
+                                    .clone()
+                                    .retain(&(), |callback| callback(window, cx));
+                            })
+                            .ok();
+                    })
+                    .detach();
             }
         }));
         platform_window.on_input({
@@ -1252,11 +1296,15 @@ impl Window {
             active,
             hovered,
             needs_present,
+            present_retry,
+            input_rate,
             last_input_timestamp,
             refreshing: false,
             activation_observers: SubscriberSet::new(),
+            hidden_observers: SubscriberSet::new(),
             focus: None,
             focus_enabled: true,
+            passive_focus: Vec::new(),
             pending_input: None,
             pending_modifier: ModifierState::default(),
             pending_input_observers: SubscriberSet::new(),
@@ -1395,12 +1443,26 @@ impl Window {
             .and_then(|id| FocusHandle::for_id(id, &cx.focus_handles))
     }
 
+    /// An embedded editor may finish opening during layout. Ignore its
+    /// automatic focus requests during drawing, while keeping all input
+    /// handlers and deliberate host focus requests functional.
+    pub fn passive_during_draw(&mut self, handle: &FocusHandle, passive: bool) {
+        self.passive_focus.retain(|h| h.id != handle.id && h.upgrade().is_some());
+        if passive {
+            self.passive_focus.push(handle.downgrade());
+        }
+    }
+
     /// Move focus to the element associated with the given [`FocusHandle`].
     pub fn focus(&mut self, handle: &FocusHandle) {
         if !self.focus_enabled || self.focus == Some(handle.id) {
             return;
         }
 
+        if !self.passive_focus.is_empty() && !self.invalidator.not_drawing()
+            && self.passive_focus.iter().any(|h| h.id == handle.id) {
+            return;
+        }
         self.focus = Some(handle.id);
         self.clear_pending_keystrokes();
         self.refresh();
@@ -1684,6 +1746,18 @@ impl Window {
         Some((mine, over))
     }
 
+    /// Bounds in logical window pixels of rendered hitboxes requesting this cursor.
+    /// Used by Backplane's script runner to locate a canvas without moving the mouse.
+    pub fn cursor_hitboxes(&self, style: CursorStyle) -> Vec<Bounds<Pixels>> {
+        let frame = &self.rendered_frame;
+        frame.cursor_styles.iter()
+            .filter(|request| request.style == style)
+            .filter_map(|request| request.hitbox_id)
+            .filter_map(|id| frame.hitboxes.iter().find(|hit| hit.id == id))
+            .map(|hit| hit.bounds)
+            .collect()
+    }
+
     /// Schedule a frame to be drawn on the next animation frame.
     ///
     /// This is useful for elements that need to animate continuously, such as a video player or an animated GIF.
@@ -1714,7 +1788,8 @@ impl Window {
         })
     }
 
-    fn bounds_changed(&mut self, cx: &mut App) {
+    /// The platform window has another size or scale (Backplane: `pub` for the client's tests, whose windows no platform moves).
+    pub fn bounds_changed(&mut self, cx: &mut App) {
         self.scale_factor = self.platform_window.scale_factor();
         self.viewport_size = self.platform_window.content_size();
         self.display_id = self.platform_window.display().map(|display| display.id());
@@ -1762,6 +1837,12 @@ impl Window {
     /// Returns whether this window is focused by the operating system (receiving key events).
     pub fn is_window_active(&self) -> bool {
         self.active.get()
+    }
+
+    /// Whether the system says that no pixel of this window is on a screen (Backplane patch, PATCH.md): X11, macOS, and on Windows only
+    /// when it is minimised. False where the system does not say so.
+    pub fn is_hidden(&self) -> bool {
+        self.platform_window.is_hidden()
     }
 
     /// Returns whether this window is considered to be the window
@@ -2026,6 +2107,7 @@ impl Window {
         self.refreshing = false;
         self.invalidator.set_phase(DrawPhase::None);
         self.needs_present.set(true);
+        self.present_retry.take();
 
         // Backplane patch: the frame-drawn listeners (a listener answering false is dropped; one added meanwhile is kept)
         let mut listeners = mem::take(&mut *self.frame_drawn_listeners.borrow_mut());
@@ -2955,16 +3037,46 @@ impl Window {
         offset: Point<Pixels>,
         color: impl Into<Background>,
     ) {
+        self.paint_path_zoomed(path, offset, 1.0, color);
+    }
+
+    /// Paint cached logical coordinates as position * zoom + offset.
+    /// Window clipping stays in logical screen space regardless of zoom.
+    pub fn paint_path_zoomed(
+        &mut self,
+        path: &Path<Pixels>,
+        offset: Point<Pixels>,
+        zoom: f32,
+        color: impl Into<Background>,
+    ) {
+        if !zoom.is_finite() || zoom <= 0.0 {
+            return;
+        }
         self.invalidator.debug_assert_paint();
 
         let scale_factor = self.scale_factor();
         let content_mask = self.content_mask();
         let opacity = self.element_opacity();
         let color: Background = color.into();
-        let mut scaled = path.scale_moved(offset, scale_factor);
+        let mut scaled = path.scale_moved(offset.map(|v| v * zoom.recip()), scale_factor * zoom);
         scaled.content_mask = content_mask.scale(scale_factor);
         scaled.color = color.opacity(opacity);
         self.next_frame.scene.insert_path(scaled);
+    }
+
+    /// Backplane (PATCH.md): how many path vertices the renderer keeps between frames at most, 0 when it keeps none.
+    pub const KEPT_VERTICES: usize = if cfg!(any(target_os = "linux", target_os = "macos", target_os = "windows")) { 1 << 25 } else { 0 };
+
+    /// Backplane (PATCH.md): send the vertices of a path that a later frame paints, so that frame has nothing to send.
+    /// Paints nothing, and does nothing where no vertices are kept.
+    pub fn send_path_ahead(&mut self, path: &Path<Pixels>) {
+        self.invalidator.debug_assert_paint();
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        if path.vertex_count() > 0 {
+            self.next_frame.scene.ahead.push(path.vertices.clone());
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        let _ = path;
     }
 
     /// Paint an underline into the scene for the next frame at the current z-index.
@@ -3393,6 +3505,13 @@ impl Window {
         bounds
     }
 
+    /// Backplane: the height of a laid out node in device pixels, before the layout rounds it (`layout_bounds` answers the rounded one, which
+    /// is a pixel more or less by where the node stands). Only during `prepaint`.
+    pub fn unrounded_height(&self, layout_id: LayoutId) -> f32 {
+        self.invalidator.debug_assert_prepaint();
+        self.layout_engine.as_ref().unwrap().unrounded_height(layout_id)
+    }
+
     /// This method should be called during `prepaint`. You can use
     /// the returned [Hitbox] during `paint` or in an event handler
     /// to determine whether the inserted hitbox was the topmost.
@@ -3772,6 +3891,11 @@ impl Window {
             self.dispatch_mouse_event(any_mouse_event, cx);
         } else if let Some(any_key_event) = event.keyboard_event() {
             self.dispatch_key_event(any_key_event, cx);
+        }
+
+        // Backplane: only an input that changed the window counts towards a fast input
+        if self.invalidator.is_dirty() {
+            self.input_rate.borrow_mut().input(Instant::now());
         }
 
         DispatchEventResult {

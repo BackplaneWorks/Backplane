@@ -153,11 +153,9 @@ def main():
         # menus keep their English labels as ids (tags, the danger colour) and draw them through Tr.t: each must be a catalog message
         routed = [(m.end() - 1, span(src, m.end() - 1)) for m in re.finditer(r"\bActionSheet\s*\(", src)]
         routed += [(m.start(), src.find("\n}", m.start())) for m in re.finditer(r"\bfun threadActions\b", src)]
-        menu_lits = set()
         for a, b in routed:
             for m in LIT.finditer(src, a, b):
                 if not words(m.group(1)) or re.fullmatch(r"[a-z0-9]+(?:\.[a-z0-9_${}.]+)+|[a-z]+", m.group(1)): continue
-                menu_lits.add(m.start())
                 if m.group(1) not in english: bad.append(f"{f.name}:{src.count(chr(10), 0, m.start()) + 1}: menu label \"{m.group(1)}\" is drawn through Tr.t but is no English catalog message")
         for line, lit in sorted(hits_in(f.name, src)):
             if lit in allow: used_allow.add(lit); continue

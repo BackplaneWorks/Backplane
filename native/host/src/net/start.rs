@@ -66,10 +66,8 @@ pub fn revoke(op: &str, id: &str) {
     if let Some((hub, ar)) = HUB.get().and_then(std::sync::Weak::upgrade).and_then(|h| h.auth_route().map(|a| (h, a))) { settle_revoke(&hub, ar.as_ref(), op, &j) }
 }
 
-pub fn start(hub: &Arc<Hub>, host: &str, port: u16) -> Arc<AuthRoutes> { start_with(hub, host, port, false) }
 /// `tailnet`: this hub uses Tailscale (started without --no-tailscale): it names itself by its MagicDNS name and pairs with
 /// every machine of the owner's it finds, not only those BACKPLANE_PEERS names.
-pub fn start_with(hub: &Arc<Hub>, host: &str, port: u16, tailnet: bool) -> Arc<AuthRoutes> { start_full(hub, host, port, tailnet, false) }
 /// `https`: `--tailscale-https`, the hub is also put behind `tailscale serve` on HTTPS and pairing links name that address.
 pub fn start_full(hub: &Arc<Hub>, host: &str, port: u16, tailnet: bool, https: bool) -> Arc<AuthRoutes> {
     hub.set_tailnet(tailnet);

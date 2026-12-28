@@ -193,6 +193,7 @@ if(APPLE)
         "-framework UniformTypeIdentifiers"
     )
     set_target_properties(sexcrandr_wgpu PROPERTIES
+        INSTALL_RPATH "@loader_path/sexcrandr-lib"
         BUILD_RPATH "@loader_path/sexcrandr-lib;@loader_path;${WGPU_ROOT}/lib;${OIDN_ROOT}/lib"
     )
 elseif(WIN32)

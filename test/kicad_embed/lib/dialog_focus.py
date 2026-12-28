@@ -38,8 +38,6 @@ def inside(f, w):
 def win_image(name, w):
     """Window w's own picture (works where the root window has none: mutter's rootless Xwayland)."""
     p = os.path.join(OUT, f"{name}.png"); subprocess.run(["import", "-window", str(w), p], capture_output=True); return p
-def crop(name, x, y, w, h):
-    p = os.path.join(OUT, f"{name}.png"); subprocess.run(["import", "-window", "root", "-crop", f"{w}x{h}+{x}+{y}", p], capture_output=True); return p
 def changed(a, b):
     from PIL import Image, ImageChops
     return ImageChops.difference(Image.open(a).convert("RGB"), Image.open(b).convert("RGB")).convert("L").point(lambda v: 255 if v > 24 else 0).histogram()[255]

@@ -1,16 +1,16 @@
 #!/bin/bash
 # cargo-q ARGS...: `cargo ARGS...` queued behind the machine-wide build slots (scripts/lib-buildslot.sh), through the shared compiler cache, with -j sized from free memory.
 #   scripts/cargo-q test --offline          from native/host or native/gpui, in your own worktree, instead of bare cargo
-# Every lane runs its tests and builds this way, so a few heavy builds run at once; when every slot is taken it queues locally, and a test/build/check/clippy/doc goes to a Boat box when main has a reserved slot, after a long wait or with memory low (scripts/lib-boat.sh, BP_NO_BOAT=1 forces local); the queue is said on stderr. An explicit -j/--jobs is kept.
+# Every lane runs its tests and builds this way, so a few heavy builds run at once; when every slot is taken it queues locally, and a test/build/check/clippy/doc goes to a Boat box when main has a reserved slot, after 15 s in the queue or with memory low (scripts/lib-boat.sh, BP_NO_BOAT=1 forces local); the queue is said on stderr. An explicit -j/--jobs is kept.
 HERE=$(cd "$(dirname "$0")" && pwd); . "$HERE/lib-buildslot.sh"
 # a Windows-target command on a Boat box (scripts/windows-check.sh's, offloaded): the box's own llvm-mingw and target (scripts/lib-winmingw.sh)
 case " $* " in *" --target x86_64-pc-windows-gnu "*|*" --target=x86_64-pc-windows-gnu "*) [ -z "${BP_ON_BOAT:-}" ] || { . "$HERE/lib-winmingw.sh"; win_mingw_env || exit 2; };; esac
 if [ -z "${BQ_HELD:-}" ]; then export BQ_HELD=1; waiting() { echo "cargo-q: queued behind ${1:-other} local builds (building locally when one ends)" >&2; }
-  # every slot taken: a build or test that gives the same result anywhere may run on a Boat box, but when main has a reserved slot, after a long wait or with memory low (lib-buildslot.sh bq_offload_now; BP_NO_BOAT=1 forces local)
-  bo_cargo_ok "$@" && bo_ready && export BQ_OFFLOAD=1
-  # no local slot at all (BUILD_SLOTS=0: the gate) and this command cannot go to a Boat box (--no-run, --target-dir, ... or Boat down): it would
+  # every slot taken: a build or test that gives the same result anywhere may run on a Boat box, but when main has a reserved slot, after 15 s in the queue or with memory low (lib-buildslot.sh bq_offload_now; BP_NO_BOAT=1 forces local)
+  bo_cargo_ok "$@" && bq_boat && export BQ_OFFLOAD=1
+  # no local slot at all (BUILD_SLOTS=0: the gate) and this command cannot go to a Boat box (--no-run, --target-dir, ... or Boat off): it would
   # wait forever; say so instead
-  [ "$(bq_slots)" != 0 ] || [ -n "${BQ_OFFLOAD:-}" ] || [ -n "${BQ_MAIN:-}" ] || { echo "cargo-q: BUILD_SLOTS=0 and this command cannot run on a Boat box ($(bo_ready && echo "its arguments: --no-run, --target-dir, --config, a path outside the worktree" || echo "Boat is down or off")): not waiting forever" >&2; exit 2; }
+  [ "$(bq_slots)" != 0 ] || [ -n "${BQ_OFFLOAD:-}" ] || [ -n "${BQ_MAIN:-}" ] || { echo "cargo-q: BUILD_SLOTS=0 and this command cannot run on a Boat box ($(bo_able && echo "its arguments: --no-run, --target-dir, --config, a path outside the worktree" || echo "Boat is off, or boat, rsync or flock is missing")): not waiting forever" >&2; exit 2; }
   bq_run waiting "$0" "$@"; exit $?; fi
 # started by bq_run under a Boat lease: run there, with the same exit code and the same artifacts in the same places
 if [ -n "${BP_BOAT_IDX:-}" ]; then bo_cargo "$@"; rc=$?; [ "$rc" = 98 ] && exit 98; exit "$rc"; fi
@@ -46,32 +46,93 @@ trap 'stop 130' INT; trap 'stop 143' TERM HUP; trap 'stop 1' EXIT
 run_cargo() {
   local status
   ( trap - INT; [ -z "$t" ] || export TMPDIR=$t; exec nice -n 10 cargo "$@" <&0 9>&- ) & pid=$!
-  wait "$pid"; status=$?; pid=; return "$status"
+  local w=; [ -z "$is_test" ] || [ -z "${BQ_JOB_FILE:-}" ] || { bq_tests_run "$pid" > /dev/null 2>&1 < /dev/null 9>&- & w=$!; }
+  wait "$pid"; status=$?; pid=; [ -z "$w" ] || { kill "$w" 2>/dev/null; wait "$w" 2>/dev/null; }; return "$status"
 }
+# oom_counts: the kernel's OOM kills so far, "CGROUP MACHINE" (this job's cgroup v2 memory.events, and /proc/vmstat: every job on the machine)
+oom_counts() { local g c m; g=$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null | head -1)
+  c=$(awk '$1 == "oom_kill" {print $2}' "/sys/fs/cgroup$g/memory.events" 2>/dev/null); m=$(awk '$1 == "oom_kill" {print $2}' /proc/vmstat 2>/dev/null); echo "${c:-0} ${m:-0}"; }
+# compiler_killed LOG "CGROUP MACHINE": cargo's log says rustc ended by SIGKILL (no diagnostic of its own: the kernel or a supervisor stopped it).
+# Says so in one line, with what the kernel counted since the counts given: its own cgroup's OOM kill (confirmed), the machine's (likely), or
+# neither (possible). 1 when the log holds no killed compiler (an ordinary compile error stays what it is).
+compiler_killed() { local log=$1 was=($2) now why total
+  grep -q -E "process didn't exit successfully: .*rustc.*\(signal: 9, SIGKILL" "$log" 2>/dev/null || return 1
+  now=($(oom_counts)); total=$(awk '/^MemTotal:/ {print int($2 / 1048576 + 0.5)}' /proc/meminfo 2>/dev/null)
+  if [ "${now[0]:-0}" -gt "${was[0]:-0}" ]; then why="out of memory (the kernel's OOM killer, in this job's cgroup)"
+  elif [ "${now[1]:-0}" -gt "${was[1]:-0}" ]; then why="likely out of memory (the kernel's OOM killer ran on this machine during the compile)"
+  else why="possibly out of memory (no OOM kill counted)"; fi
+  echo "cargo-q: the compiler was killed (SIGKILL), $why, on ${BP_ON_BOAT:+a Boat box with }${total:-?} GiB: this is not a result for the change (no compiler error, no test ran)" >&2; }
 # The hub's integration tests require the normal executable too. Two rustc
 # processes for main.rs at once can exhaust a 16 GiB worker or the shared
 # desktop slice. For a plain suite, build the harness first, as dev-build
 # does. Cargo reuses it in the full invocation, which runs every test once.
+# On a small Boat box a run with a filter or `--bin backplane-hub` builds it first
+# too, at the normal -j (a compile with nothing to reuse takes 230-270 s that way,
+# 400-550 s at -j 1). When the compiler was killed there, the harness is compiled
+# once more at -j 1 and without its old incremental state: on the state another tree
+# had left, the harness needed over 14.5 GB and was killed 2 times of 2, with none
+# 12.5 GB (Dec 26). The second try writes a new state for the next run on the box.
+# drop_state LOG SINCE: remove the incremental state the killed hub compile was using, and no other: the crate folder that holds a session
+# begun after the file SINCE and never finished (a killed rustc leaves its s-*-working). With cargo's locks on that target folder held. 1: nothing removed.
+drop_state() { local inc top f d=
+  inc=$(sed -n '/--crate-name backplane_hub .*(signal: 9, SIGKILL/s/.* -C incremental=\([^ ]*\).*/\1/p' "$1" | tail -n 1)
+  top=$(cd "${CARGO_TARGET_DIR:-target}" 2>/dev/null && pwd -P) || return 1
+  [ -n "$inc" ] && inc=$(cd "$inc" 2>/dev/null && pwd -P) || return 1
+  case "$inc" in "$top"/*/incremental) ;; *) return 1;; esac
+  for f in "$inc"/backplane_hub-*/s-*-working; do [ -d "$f" ] && [ "$f" -nt "$2" ] && d=${f%/*}; done
+  [ -n "$d" ] && [ ! -L "$d" ] || return 1
+  ( for f in "${inc%/*}"/.cargo*lock; do [ -e "$f" ] || continue; exec {l}<"$f" && flock -n "$l" || exit 1; done
+    rm -rf --one-file-system "$d" 2>/dev/null; [ ! -e "$d" ] ); }
 rc=0
 if [ "$1" = test ] && [[ "$PWD" = */native/host ]] && [ "${#j[@]}" -gt 0 ]; then
-  plain=1; flags=()
+  small=; [ -n "${BP_ON_BOAT:-}" ] && [ "$(bq_mem_gb)" -lt 20 ] && small=1
+  # plain: nothing but the lock flags. hub: this run builds the harness, and flags holds all that decides how; an argument not known here leaves the run as it is.
+  plain=1; hub=1; picked=; others=; flags=(); want=
   for a in "${@:2}"; do
+    case "$want" in
+      flag) flags+=("$a"); want=; continue;;
+      bin) if [ "$a" = backplane-hub ]; then picked=1; else others=1; fi; want=; continue;;
+      other) want=; continue;;
+    esac
     case "$a" in
       --) break;;
-      --locked|--offline|--frozen) flags+=("$a");;
-      *) plain=0; break;;
+      --locked|--offline|--frozen) flags+=("$a"); continue;;
+    esac
+    plain=0
+    case "$a" in
+      --release|--all-features|--no-default-features|--features=*|--profile=*|--target=*) flags+=("$a");;
+      --features|-F|--profile|--target) flags+=("$a"); want=flag;;
+      --bin) want=bin;;
+      --bin=backplane-hub|--bins|--tests|--all-targets) picked=1;;
+      --test|--example|--bench) others=1; want=other;;
+      --bin=*|--lib|--doc|--test=*|--example=*|--examples|--bench=*|--benches) others=1;;
+      --no-fail-fast|-q|--quiet|-v|-vv|--verbose) ;;
+      -*) hub=0; break;;
     esac
   done
-  if [ "$plain" = 1 ]; then
+  [ -n "$picked" ] || [ -z "$others" ] || hub=0
+  if [ "$plain" = 1 ] || { [ -n "$small" ] && [ "$hub" = 1 ]; }; then
     # Rustc also uses the jobserver for parallel code generation. A single
     # hub harness at -j3 still exhausted a 16 GiB worker. Serialize its
     # codegen there. Keep the normal job budget for the rest of the suite.
-    harness_jobs=${j[1]}
-    if [ -n "${BP_ON_BOAT:-}" ] && [ "$(bq_mem_gb)" -lt 20 ]; then harness_jobs=1; fi
+    harness_jobs=${j[1]}; again=
+    if [ -n "$small" ]; then again=1; [ "$plain" != 1 ] || harness_jobs=1; fi
     echo "cargo-q: compiling the hub harness before the integration executable (-j $harness_jobs)" >&2
-    run_cargo test -j "$harness_jobs" "${flags[@]}" --no-run --bin backplane-hub > "$t/harness.log" 2>&1 || {
-      rc=$?; cat "$t/harness.log" >&2
-    }
+    while :; do
+      oom0=$(oom_counts); rc=0; : > "$t/harness.start"
+      run_cargo test -j "$harness_jobs" "${flags[@]}" --no-run --bin backplane-hub > "$t/harness.log" 2>&1 || rc=$?
+      [ "$rc" != 0 ] || break
+      killed=; [ "$rc" = 101 ] && killed=$(compiler_killed "$t/harness.log" "$oom0" 2>&1)
+      if [ -n "$killed" ] && [ -n "$again" ]; then again=; harness_jobs=1
+        if drop_state "$t/harness.log" "$t/harness.start"; then why="its old incremental state is removed"
+        else export CARGO_INCREMENTAL=0; why="no old incremental state could be removed, so none is used"; fi   # for the whole run: the suite must not build it again with one
+        echo "$killed; $why, compiling it once more here at -j 1" >&2; continue; fi
+      cat "$t/harness.log" >&2
+      # The compiler was killed, it did not reject the code: on a Boat box that is exit 95 (this box could not hold this job; scripts/lib-boat.sh
+      # may run it on another), never a pass and never the change's own failure (101). Here on the desktop the line is said and the code kept.
+      if [ -n "$killed" ]; then echo "$killed" >&2; [ -z "${BP_ON_BOAT:-}" ] || rc=95; fi
+      break
+    done
   fi
 fi
 [ "$rc" != 0 ] || run_cargo "${@:1:n}" "${j[@]}" "${@:n+1}" || rc=$?

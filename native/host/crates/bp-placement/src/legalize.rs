@@ -5,6 +5,7 @@
 //! as the fallback for shapes the candidates cannot describe.
 use super::*;
 use quality::Quality;
+use std::{cmp::Ordering, collections::BinaryHeap, ops::Range};
 
 const EPS: f64 = 1e-6;
 /// Candidates this much farther than the nearest free one still compete on cost.
@@ -52,14 +53,14 @@ pub(crate) fn legalize(
         })
         .collect();
     let mut done: Vec<bool> = waiting.iter().map(|w| !w).collect();
-    let mut sites = vec![];
+    let mut walk = Walk::default();
     let mut near = vec![];
     for &i in order {
         let c = Ctx {
             placed: &placed,
             done: &done,
         };
-        let u = site(b, x, i, q, &c, &mut sites, &mut near).ok_or(i)?;
+        let u = site(b, x, i, q, &c, &mut walk, &mut near).ok_or(i)?;
         x[i] = u;
         done[i] = true;
         placed.push(Placed {
@@ -72,6 +73,8 @@ pub(crate) fn legalize(
 }
 
 fn free(b: &Board, x: &[Pose], i: usize, u: Pose, near: &[usize], c: &Ctx) -> bool {
+    #[cfg(test)]
+    tests::TESTED.with(|n| n.set(n.get() + 1));
     let placed = c.placed;
     let mine = hull(b, i, u).grow(b.clearance);
     near.iter().all(|&k| {
@@ -100,13 +103,133 @@ fn cost(b: &Board, x: &mut [Pose], i: usize, u: Pose, q: &Quality, moved: f64) -
     cost
 }
 
+/// A candidate site, or a whole column of them that is not opened yet. Nearest
+/// first, then by quarter turn, x and y. A column sorts by the least distance
+/// its sites can have, and before a site at that distance.
+struct Site {
+    d: f64,
+    u: Pose,
+    column: Option<(usize, usize)>,
+}
+impl Ord for Site {
+    // Reversed: `BinaryHeap` pops the greatest.
+    fn cmp(&self, o: &Self) -> Ordering {
+        o.d.total_cmp(&self.d)
+            .then(self.column.is_some().cmp(&o.column.is_some()))
+            .then(o.u.q.cmp(&self.u.q))
+            .then(o.u.xy.0.total_cmp(&self.u.xy.0))
+            .then(o.u.xy.1.total_cmp(&self.u.xy.1))
+    }
+}
+impl PartialOrd for Site {
+    fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl PartialEq for Site {
+    fn eq(&self, o: &Self) -> bool {
+        self.cmp(o).is_eq()
+    }
+}
+impl Eq for Site {}
+
+/// The grid of candidate sites for one quarter turn, and the parts of it that
+/// a neighbour's box covers.
+struct Grid {
+    u: Pose,
+    xs: Vec<f64>,
+    ys: Vec<f64>,
+    covers: Vec<(Range<usize>, Range<usize>)>,
+}
+impl Grid {
+    /// Cover the sites where the box `r` (as placed at the origin's pose `u`,
+    /// grown by `clearance`) hits `o`. `Rect::hits` tests each axis on its own
+    /// and each test is monotonic in the part's position, so the sites it
+    /// refuses are exactly one range of `xs` by one range of `ys`.
+    fn cover(&mut self, r: Rect, clearance: f64, o: Rect) {
+        let u = self.u;
+        let depth = |xy: P| {
+            let r = r.placed(Pose { xy, ..u }).grow(clearance);
+            (r.1 - o.0, o.1 - r.0)
+        };
+        let range = |v: &[f64], depth: &dyn Fn(f64) -> (f64, f64)| {
+            v.partition_point(|&t| depth(t).0 <= 1e-8)..v.partition_point(|&t| depth(t).1 > 1e-8)
+        };
+        let x = range(&self.xs, &|t| {
+            let (a, b) = depth(P(t, 0.));
+            (a.0, b.0)
+        });
+        let y = range(&self.ys, &|t| {
+            let (a, b) = depth(P(0., t));
+            (a.1, b.1)
+        });
+        if !x.is_empty() && !y.is_empty() {
+            self.covers.push((x, y))
+        }
+    }
+}
+
+/// Uncovered candidate sites in order of distance, made only as far out as
+/// they are asked for.
+#[derive(Default)]
+struct Walk {
+    grids: Vec<Grid>,
+    heap: BinaryHeap<Site>,
+}
+impl Walk {
+    fn clear(&mut self) {
+        self.grids.clear();
+        self.heap.clear();
+    }
+    fn add(&mut self, mut g: Grid, from: P) {
+        g.covers.sort_unstable_by_key(|c| c.1.start);
+        for (k, &px) in g.xs.iter().enumerate() {
+            let xy = P(px, from.1);
+            self.heap.push(Site {
+                d: xy.dist(from),
+                u: Pose { xy, ..g.u },
+                column: Some((self.grids.len(), k)),
+            })
+        }
+        self.grids.push(g)
+    }
+    /// The next site whose distance from `from` is in `tried..=radius`.
+    fn next(&mut self, from: P, tried: f64, radius: f64) -> Option<(f64, Pose)> {
+        loop {
+            let s = self.heap.pop().filter(|s| s.d <= radius)?;
+            let Some((grid, k)) = s.column else {
+                return Some((s.d, s.u));
+            };
+            let g = &self.grids[grid];
+            // The gaps between the covers of this column, which start in order.
+            let end = g.ys.len();
+            let covers = g.covers.iter().filter(|c| c.0.contains(&k));
+            let mut at = 0;
+            for y in covers.map(|c| c.1.clone()).chain([end..end]) {
+                for &py in g.ys.get(at..y.start).unwrap_or_default() {
+                    let xy = P(g.xs[k], py);
+                    let d = xy.dist(from);
+                    if d <= radius && d >= tried {
+                        self.heap.push(Site {
+                            d,
+                            u: Pose { xy, ..g.u },
+                            column: None,
+                        })
+                    }
+                }
+                at = at.max(y.end)
+            }
+        }
+    }
+}
+
 fn site(
     b: &Board,
     x: &mut [Pose],
     i: usize,
     q: &Quality,
     ctx: &Ctx,
-    sites: &mut Vec<(f64, Pose)>,
+    walk: &mut Walk,
     near: &mut Vec<usize>,
 ) -> Option<Pose> {
     let placed = ctx.placed;
@@ -151,7 +274,7 @@ fn site(
         let window = Rect(old.xy, old.xy).grow(radius + reach + c);
         near.clear();
         near.extend((0..placed.len()).filter(|&k| window.hits(placed[k].hull)));
-        sites.clear();
+        walk.clear();
         for &u in &turns {
             let r = b.parts[i].rect.placed(Pose {
                 xy: P::default(),
@@ -191,29 +314,39 @@ fn site(
             }
             xs.retain(|v| (v - old.xy.0).abs() <= radius);
             ys.retain(|v| (v - old.xy.1).abs() <= radius);
-            for &px in &xs {
-                for &py in &ys {
-                    let d = P(px, py).dist(old.xy);
-                    if d <= radius && d >= tried {
-                        sites.push((d, Pose { xy: P(px, py), ..u }))
+            for v in [&mut xs, &mut ys] {
+                v.sort_by(f64::total_cmp);
+                v.dedup()
+            }
+            let mut g = Grid {
+                u,
+                xs,
+                ys,
+                covers: vec![],
+            };
+            let rect = b.parts[i].rect;
+            for &k in near.iter() {
+                let (o, v) = (&b.parts[placed[k].part], x[placed[k].part]);
+                if b.mask_at(placed[k].part, v) & mask != 0 {
+                    g.cover(rect, b.clearance, o.rect.placed(v))
+                }
+                for k in &o.keepouts {
+                    if geometry::layers(k.mask, v.flip) & mask != 0 {
+                        g.cover(rect, b.clearance, k.r.placed(v))
                     }
                 }
             }
+            for k in &b.obstacles {
+                if k.mask & mask != 0 && window.hits(k.r) {
+                    g.cover(rect, b.clearance, k.r)
+                }
+            }
+            walk.add(g, old.xy);
         }
-        sites.sort_by(|u, v| {
-            u.0.total_cmp(&v.0)
-                .then(u.1.q.cmp(&v.1.q))
-                .then(u.1.xy.0.total_cmp(&v.1.xy.0))
-                .then(u.1.xy.1.total_cmp(&v.1.xy.1))
-        });
         let mut best: Option<(f64, Pose)> = None;
         let mut limit = f64::INFINITY;
-        for k in 0..sites.len() {
-            let (d, u) = sites[k];
-            if d > limit {
-                break;
-            }
-            if k > 0 && sites[k - 1].1 == u || !free(b, x, i, u, near, ctx) {
+        while let Some((d, u)) = walk.next(old.xy, tried, radius.min(limit)) {
+            if !free(b, x, i, u, near, ctx) {
                 continue;
             }
             if limit.is_infinite() {
@@ -349,10 +482,19 @@ pub(crate) fn tidy(
 }
 
 #[cfg(test)]
+#[path = "legalize_reference.rs"]
+mod reference;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::quality::tests::{board, Rng};
     use serde_json::json;
+
+    thread_local! {
+        /// Sites given to `free`: the unit of work of the contact search.
+        pub(super) static TESTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
 
     fn conflicts(b: &Board, x: &[Pose]) -> usize {
         b.score(x)["movable_conflicts"].as_u64().unwrap() as usize
@@ -401,6 +543,153 @@ mod tests {
             legalize(&b, &mut x, &order, q).unwrap();
             assert_eq!(conflicts(&b, &x), 0);
         }
+    }
+    /// A board to compare the searches on: `n` parts of mixed sizes on a
+    /// `side` mm board, with everything that can refuse a site.
+    fn varied(rng: &mut Rng, n: usize, side: f64) -> Board {
+        let pick = |rng: &mut Rng, p: f64| rng.draw() < p;
+        let mut s = if pick(rng, 0.2) {
+            let r = side / 2.;
+            format!("(kicad_pcb (gr_circle (center {r} {r})(end {side} {r})(layer \"Edge.Cuts\"))\n")
+        } else {
+            format!("(kicad_pcb (gr_rect (start 0 0)(end {side} {side})(layer \"Edge.Cuts\"))\n")
+        };
+        let (back, holes, rules) = (pick(rng, 0.5), pick(rng, 0.4), pick(rng, 0.4));
+        let clearance = [0., 0.05, 0.15, 0.2][(rng.draw() * 4.) as usize];
+        let mut spec = json!({"clearance": clearance,
+            "allow_flip": pick(rng, 0.5), "fixed": [], "keepouts": [], "side_keepouts": [], "hard_near": [],
+            "lock_orientation": [], "lock_position": [], "allowed_area": {}});
+        let add = |spec: &mut serde_json::Value, key: &str, v: serde_json::Value| {
+            spec[key].as_array_mut().unwrap().push(v)
+        };
+        // Half the boards sit on a coarse grid, which makes many exact ties.
+        let coarse = pick(rng, 0.5);
+        for k in 0..n {
+            let (mut w, mut h) = (0.4 + 1.2 * rng.draw(), 0.3 + 0.6 * rng.draw());
+            if pick(rng, 0.05) {
+                (w, h) = (w * 2., h * 3.)
+            }
+            let (mut x, mut y) = (side * rng.draw(), side * rng.draw());
+            if coarse {
+                [w, h, x, y] = [w, h, x, y].map(|v| (v * 2.).round().max(1.) / 2.)
+            }
+            // Off-centre bodies: an edge is not symmetric about the origin.
+            let off = if pick(rng, 0.3) { 0.35 * w } else { 0. };
+            let angle = [0., 0., 0., 90., 180., 270., 45., 17.][(rng.draw() * 8.) as usize];
+            let side = if back && pick(rng, 0.4) { "B" } else { "F" };
+            let pad = if holes && pick(rng, 0.3) {
+                "thru_hole"
+            } else {
+                "smd"
+            };
+            s += &format!(
+                "(footprint \"p\" (layer \"{side}.Cu\")(at {x} {y} {angle})(property \"Reference\" \"P{k}\")\n (fp_rect (start {} {})(end {} {})(layer \"{side}.CrtYd\"))\n (pad \"1\" {pad} rect (at 0 0)(size 0.2 0.2)(net \"N{}\")))\n",
+                off - w, -h, off + w, h, k / 3
+            );
+            let name = format!("P{k}");
+            if pick(rng, 0.1) {
+                add(&mut spec, "fixed", name.clone().into())
+            } else if rules && pick(rng, 0.05) {
+                add(&mut spec, "lock_position", name.clone().into())
+            } else if pick(rng, 0.1) {
+                add(&mut spec, "lock_orientation", name.clone().into())
+            } else if rules && pick(rng, 0.05) {
+                spec["allowed_area"][&name] = json!([[0, 0], [side_of(n), 1], [2, side_of(n)]])
+            }
+            if rules && k % 3 == 1 && pick(rng, 0.1) {
+                let near = json!([format!("{name}.1"), format!("P{}.1", k - 1), 4.]);
+                add(&mut spec, "hard_near", near)
+            }
+        }
+        s += ")";
+        for _ in 0..(rng.draw() * 4.) as usize {
+            let (x, y) = (side * rng.draw(), side * rng.draw());
+            let r = json!([[x, y], [x + 1. + 3. * rng.draw(), y + 1. + 3. * rng.draw()]]);
+            if pick(rng, 0.5) {
+                add(&mut spec, "keepouts", r)
+            } else {
+                add(&mut spec, "side_keepouts", json!({"rect": r, "side": "B"}))
+            }
+        }
+        if pick(rng, 0.3) {
+            spec["grid"] = 0.25.into()
+        }
+        read(s.as_bytes(), serde_json::from_value(spec).unwrap()).unwrap()
+    }
+    /// A length that makes a triangular allowed area large enough for some
+    /// parts and too small for others.
+    fn side_of(n: usize) -> f64 {
+        6. + n as f64 / 4.
+    }
+    type Run = fn(&Board, &mut [Pose], &[usize], &Quality) -> Result<(), usize>;
+    fn tested(
+        run: Run,
+        b: &Board,
+        x: &[Pose],
+        order: &[usize],
+    ) -> (Result<(), usize>, Vec<[u64; 4]>, usize) {
+        let mut x = x.to_vec();
+        TESTED.with(|n| n.set(0));
+        let r = run(b, &mut x, order, b.quality());
+        let bits = |u: &Pose| [u.xy.0.to_bits(), u.xy.1.to_bits(), u.q as u64, u.flip as u64];
+        (r, x.iter().map(bits).collect(), TESTED.with(|n| n.get()))
+    }
+    #[test]
+    fn every_site_is_the_one_the_full_search_takes() {
+        let mut rng = Rng(0x2545f4914f6cdd1d);
+        let (mut ok, mut stuck) = (0, 0);
+        for case in 0..CASES {
+            let n = 3 + (rng.draw() * 40.) as usize;
+            // From roomy boards to ones the parts cannot all fit on.
+            let side = (n as f64).sqrt() * (1.2 + 4. * rng.draw());
+            let b = varied(&mut rng, n, side.max(4.));
+            let mut x = b.original();
+            let pile = rng.draw() < 0.3;
+            for i in 0..n {
+                if b.position_locked(i) {
+                    continue;
+                }
+                x[i].q = (rng.draw() * 4.) as u8;
+                x[i].flip = b.allowed_sides[i] == 3 && rng.draw() < 0.5;
+                if pile {
+                    x[i].xy = P(side / 2., side / 2.) + P(rng.draw(), rng.draw()) * 0.5
+                }
+            }
+            let mut order: Vec<_> = (0..n).filter(|&i| !b.parts[i].fixed).collect();
+            let turn = (rng.draw() * order.len() as f64) as usize;
+            order.rotate_left(turn);
+            let old = tested(reference::legalize, &b, &x, &order);
+            let new = tested(legalize, &b, &x, &order);
+            assert_eq!((old.0, &old.1), (new.0, &new.1), "case {case}");
+            assert!(new.2 <= old.2, "case {case}: {} > {}", new.2, old.2);
+            if old.0.is_ok() {
+                ok += 1
+            } else {
+                stuck += 1
+            }
+        }
+        // Both outcomes are common, or the comparison proves little.
+        assert!(ok * 5 > CASES && stuck * 5 > CASES, "{ok} ok, {stuck} stuck");
+    }
+    const CASES: usize = 300;
+    #[test]
+    fn covered_sites_are_not_tested() {
+        // 120 equal parts in one pile: nearly every contact site is covered.
+        let mut s = String::from(
+            "(kicad_pcb (gr_rect (start 0 0)(end 40 40)(layer \"Edge.Cuts\"))\n",
+        );
+        for k in 0..120 {
+            let (x, y) = (20. + 0.01 * (k % 11) as f64, 20. + 0.013 * (k % 7) as f64);
+            s += &format!("(footprint \"p\" (layer \"F.Cu\")(at {x} {y})(property \"Reference\" \"P{k}\")\n (pad \"1\" smd rect (at 0 0)(size 1.6 0.8)(net \"\")))\n");
+        }
+        s += ")";
+        let spec = serde_json::from_value(json!({"clearance": 0.15})).unwrap();
+        let b = read(s.as_bytes(), spec).unwrap();
+        let order: Vec<_> = (0..120).collect();
+        let old = tested(reference::legalize, &b, &b.original(), &order);
+        let new = tested(legalize, &b, &b.original(), &order);
+        assert_eq!((old.0, old.1), (new.0, new.1));
+        assert!(new.2 * 20 < old.2, "{} of {} sites tested", new.2, old.2);
     }
     #[test]
     fn reports_the_part_without_a_site() {

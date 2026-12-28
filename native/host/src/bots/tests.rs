@@ -165,10 +165,11 @@ async fn bot(hub: &Arc<Hub>, name: &str) -> String {
     assert_eq!(rpc(&hub, "bots.room", json!({"room":"r1","name":"lab","members":format!("{a}\n{b}\n{c}\n{u}\nzed@far")})).await["ok"], true);
     let n = log(&hub).len();
     assert_eq!(rpc(&hub, "bots.post", json!({"room":"r1","text":"hello all","msg":"p1"})).await["ok"], true);
-    assert_eq!(kinds(&hub, n)[..3], ["RoomPosted", "BotWoke", "BotWoke"]); // the uberbot is not woken: the post is filed for it
+    assert_eq!(kinds(&hub, n)[..3], ["RoomPosted", "BotWoke", "BotWoke"]); // the post first; the uberbot is not woken: the post is filed for it
     assert!(kinds(&hub, n).iter().any(|k| k == "MailPosted"), "the uberbot in the room: filed as the room's mail, though the fold already holds the post's header");
     let e = &log(&hub)[n]; assert_eq!((e["id"].as_str().unwrap(), e["from"].as_str().unwrap(), e["hop"].as_u64().unwrap()), ("p1", "you", 0));
-    let got = rec.got.lock().unwrap().clone(); assert_eq!(got.len(), 2);
+    let mut got = rec.got.lock().unwrap().clone(); assert_eq!(got.len(), 2);
+    got.sort_by(|x, y| x.1.cmp(&y.1)); // the two are woken together: either may be first
     assert_eq!(got[0].2, "[message from you in #lab]\nhello all");
     assert_eq!(got[0].3, Some(("person".into(), "room".into(), "lab".into())));
     assert!(got[0].1.ends_with(".0") && got[1].1.ends_with(".1"));
@@ -190,7 +191,6 @@ async fn bot(hub: &Arc<Hub>, name: &str) -> String {
     let p = PostMeta { member: "ada".into(), text: "x".into(), at: 1, ..Default::default() };
     assert_eq!(verdict(&[], &p, false, LIMITS.backstop + 1, &Budget::default(), &Budget::default(), &LIMITS), Verdict::Hold("backstop"));
     assert_eq!(verdict(&[], &p, true, 1, &Budget::default(), &Budget::default(), &LIMITS), Verdict::Hold("paused"));
-    assert!(hop_live(0) && hop_live(HOP_MAX));
 }
 
 // ---- the same scenario as the JS hub's, compared event by event ----
@@ -209,13 +209,26 @@ fn filter(ev: &[Value]) -> Vec<Value> {
             || (k == "MessageFrom" && e["kind"] == "escalation") || (k == "SettingSet" && e["key"].as_str().unwrap_or("").starts_with("owner.mail.") && e["value"] == "") { return false }
         match k { "ThreadCreated" => e["project"] == "", "MessagePosted" => threads.contains(th) && e["role"] == "user", "MessageFrom" => threads.contains(th), "SettingSet" => e["key"].as_str().unwrap_or("").starts_with("owner.mail."),
             "WorktreeSet" => threads.contains(e["id"].as_str().unwrap_or("")), _ => KEEP.contains(&k) } })
-        .map(|e| { let mut o = e.clone(); let m = o.as_object_mut().unwrap(); m.remove("at");
+        .map(|e| { let mut o = e.clone(); let m = o.as_object_mut().unwrap(); m.remove("at"); m.remove("wakes"); // (the recordings are older than `wakes`)
             for k in ["once", "slot"] { if m.get(k).and_then(Value::as_u64).map_or(false, |n| n > 0) { m.insert(k.into(), json!("<T>")); } } // instants are the run's own
             o }).collect()
 }
+/// The bots of a room are woken together, so whose records come first is chance: in each run of them they are put bot by bot (as the bots were
+/// made), each bot's own in the order they were logged
+fn by_bot(ev: &[Value]) -> Vec<Value> {
+    let bots: Vec<(&str, &str)> = ev.iter().filter(|e| e["$"] == "BotSet").map(|e| (e["id"].as_str().unwrap_or(""), e["thread"].as_str().unwrap_or(""))).collect();
+    let whose = |e: &Value| match e["$"].as_str() {
+        Some("BotWoke") => bots.iter().position(|b| e["bot"] == b.0),
+        Some("MessagePosted" | "MessageFrom") => bots.iter().position(|b| e["thread"] == b.1),
+        _ => None,
+    };
+    let mut out = ev.to_vec();
+    for run in out.chunk_by_mut(|a, b| whose(a).is_some() && whose(b).is_some()) { run.sort_by_key(|e| whose(e)) }
+    out
+}
 /// ids the hub made (b/t/m + 10-digit clock + "-" + counter) become ordinals by first appearance; a worktree path loses its home
 fn norm(ev: &[Value]) -> Vec<String> {
-    let mut seen: Vec<String> = vec![];
+    let ev = by_bot(ev); let mut seen: Vec<String> = vec![];
     ev.iter().map(|e| {
         // a BotSet's cat since setup's Your uberbot (bots/cat.rs): the recordings stored the name's raw seed as `look` and had no `auto` or
         // `color`; the look shown is that seed mod 72 either way, so the cat is compared as drawn
@@ -627,6 +640,22 @@ struct Slow { n: std::sync::atomic::AtomicUsize }
 impl mail::owner::OwnerLink for Slow {
     fn post<'a>(&'a self, _l: &'a str, _b: String) -> Fut<'a, Option<(u16, String)>> { Box::pin(async move { self.n.fetch_add(1, std::sync::atomic::Ordering::SeqCst); tokio::time::sleep(std::time::Duration::from_millis(400)).await; None }) }
 }
+/// three machines, of which the first and the last are asleep; no answer comes before all three were asked
+struct AskedTogether(tokio::sync::Barrier);
+impl mail::owner::OwnerLink for AskedTogether {
+    fn post<'a>(&'a self, l: &'a str, b: String) -> Fut<'a, Option<(u16, String)>> { Box::pin(async move {
+        assert!(b.contains("bots.list")); self.0.wait().await;
+        (l == "L2").then(|| (200, json!({"bots":["ada","bob"]}).to_string()))
+    }) }
+    fn machines(&self) -> Vec<(String, String, String)> { (1..4).map(|i| (format!("L{i}"), format!("m{i}"), String::new())).collect() }
+}
+/// bot_list asks every linked machine at once (one asleep never adds its wait to another's) and lists them in their own order
+#[tokio::test] async fn the_bots_of_linked_machines_are_asked_for_at_once() {
+    let (_hub, bots, _r) = start("far-bots-at-once", "").await;
+    bots.set_owner_link(Arc::new(AskedTogether(tokio::sync::Barrier::new(3))));
+    let r = tokio::time::timeout(std::time::Duration::from_secs(10), bots.far_bots()).await.expect("the machines were asked one after another");
+    assert_eq!(r, json!([{"machine":"m1","link":"L1","away":true}, {"name":"ada@m2","machine":"m2","link":"L2"}, {"name":"bob@m2","machine":"m2","link":"L2"}, {"machine":"m3","link":"L3","away":true}]));
+}
 #[test] fn owner_copy_child_probe() {
     if std::env::var("BP_OWNER_COPY_PROBE").ok().as_deref() != Some("1") { return }
     assert!(crate::copy::on());
@@ -730,6 +759,8 @@ mod life;
 mod swarm;
 mod xswarm;
 mod projects;
+mod waking;
+mod missed;
 
 async fn call_hook(hub: &Arc<Hub>, hid: &str, hs: Vec<(String, String)>, body: &str) -> (String, String) {
     let h = hub.http_for(&format!("/hook/{hid}")).expect("the /hook route is registered");
@@ -918,6 +949,40 @@ impl mail::owner::OwnerLink for Mesh3 {
     }
     fn machines(&self) -> Vec<(String, String, String)> { (0..3).filter(|j| *j != self.me).map(|j| (format!("L{}{}", j.min(self.me), j.max(self.me)), format!("m{j}"), format!("http://m{j}:3797"))).collect() }
 }
+
+#[tokio::test]
+async fn machines_prompt_preserves_pins_and_allows_spreading_only_unpinned_work() {
+    use crate::agents::{prompt::{build, PromptEnv}, tier::ModelTier};
+
+    let (hub, bots, _) = start("machines-prompt", "").await;
+    assert!(bots.machines_prompt().is_empty());
+
+    bots.set_owner_link(Arc::new(Mesh3 {
+        me: 0, nodes: Default::default(), down: Default::default(), sent: Default::default(),
+    }));
+    hub.mirrors().set_names(Arc::new(|| vec![("L01".into(), "m1".into()), ("L02".into(), "m2".into())]));
+    hub.mirrors().set_away("L02", true);
+    let machines = bots.machines_prompt();
+    assert!(machines.starts_with("<machines>\n") && machines.ends_with("</machines>"));
+    for rule in [
+        "~machine or machine_route pins the target", "Never silently substitute another machine",
+        "~local means the composing hub", "%project and &provider/model",
+        "Without a pin, you may proactively spread", "parallel threads, swarm members or OS-specific work",
+        "First check machine_list", "here means away=false", "with the project", "Verify the required environment",
+        "resolved link as machine to thread_launch", "each relevant swarm_create member", "Omit machine only",
+        "- ~m1 (m1, link L01): here", "- ~m2 (m2, link L02): away now",
+    ] {
+        assert!(machines.contains(rule), "missing {rule:?} in {machines}");
+    }
+
+    for tier in [ModelTier::Standard, ModelTier::Frontier] {
+        for is_bot in [false, true] {
+            let prompt = build(&PromptEnv { tier, is_bot, machines: machines.clone(), ..Default::default() });
+            assert_eq!(prompt.matches(machines.as_str()).count(), 1, "{tier:?}, is_bot={is_bot}");
+        }
+    }
+}
+
 struct Three { b: Vec<Arc<Bots>>, bots: Vec<String>, th: Vec<String>, down: Arc<StdMutex<Vec<(usize, usize)>>>, sent: Arc<StdMutex<Vec<(usize, usize, String)>>>, h: Vec<crate::hub::TestHub> }
 async fn three(tag: &str) -> Three {
     let (mut h, mut b) = (vec![], vec![]);

@@ -31,7 +31,29 @@ fn write_or_recover<T>(m: &std::sync::RwLock<T>) -> std::sync::RwLockWriteGuard<
     m.write().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The mean of the log's write times (µs, 0: none yet) with one more: it joins by a quarter, and a long one counts as 100 ms at most, so the mean is itself again a few writes later.
+pub(crate) fn write_mean(mean: u64, took: u64) -> u64 { let t = took.clamp(1, 100_000); if mean == 0 { t } else { ((3 * mean + t) / 4).max(1) } }
+
+/// When a line of the log was written (`at`), without parsing it. A quote inside a text is escaped in the line, so no text is taken for it.
+pub fn at_of(line: &str) -> Option<u64> {
+    let r = &line[line.rfind("\"at\":")? + 5..];
+    r[..r.bytes().take_while(u8::is_ascii_digit).count()].parse().ok()
+}
+/// The log as a start found it: how many lines, and when the last of them was written (seconds; 0 when none says)
+#[derive(Clone, Copy, Debug, Default)] pub struct Found { pub lines: usize, pub at: u64 }
+impl Found {
+    fn of(store: &Store) -> Found {
+        let (lines, now) = (store.len(), now_ms() / 1000);
+        // the newest of the last lines: a record of another machine may carry an older time, or one ahead of this clock
+        let at = store.range(lines.saturating_sub(64), lines).unwrap_or_default().iter()
+            .filter_map(|l| at_of(l)).filter(|at| *at <= now).max().unwrap_or(0);
+        Found { lines, at }
+    }
+}
 pub struct Hub {
+    /// the log as this start found it
+    pub found: Found,
+    pub(crate) reviews: std::sync::Mutex<crate::files::kicad::review_focus::Reviews>,
     pub cfg: Cfg, pub auth: Auth, pub epoch: String, pub presenter: Arc<dyn Presenter>,
     pub(crate) ask_index: std::sync::Mutex<crate::data::AskIndex>,
     pub store: Store, pub model: RwLock<Model>, gen: AtomicU64, pub changed: broadcast::Sender<u64>, pub frames: broadcast::Sender<Value>, pub native_key: String,
@@ -40,6 +62,8 @@ pub struct Hub {
     pub(crate) quiet: Arc<crate::net::quiet::Wake>,
     observers: std::sync::RwLock<Vec<Arc<dyn Observer>>>, transforms: std::sync::RwLock<Vec<Arc<dyn Transform>>>, far: std::sync::OnceLock<Arc<dyn FarView>>, far_router: std::sync::OnceLock<Arc<dyn crate::api::FarRouter>>, far_mcp: std::sync::OnceLock<Arc<dyn crate::api::FarMcp>>, mirror_feed: std::sync::OnceLock<Arc<dyn crate::api::MirrorFeed>>, mirror_gate: tokio::sync::Mutex<()>, mirrors: crate::mirror::Mirrors, rebuild_run: tokio::sync::Mutex<()>, rebuild_again: std::sync::atomic::AtomicBool, pairing: std::sync::OnceLock<Arc<dyn Pairing>>, auth_route: std::sync::OnceLock<Arc<dyn AuthRoute>>,
     live: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    /// The finished paragraphs of the replies being written, for the views and subscriptions that ask (paras.rs).
+    pub(crate) paras: crate::paras::Paras,
     /// The person's messages on their way into a thread (agents/mod.rs `deliver_k`): taken by the hub, not yet logged by the thread's agent, which
     /// logs a message only when it takes it (after an account check, behind a turn). Shown at the end of the thread meanwhile (present/thread.rs).
     incoming: std::sync::Mutex<std::collections::HashMap<String, Vec<(String, String, u64)>>>,
@@ -47,18 +71,32 @@ pub struct Hub {
     /// The hub's one account manager (settings/accounts_hub.rs `manager`): opened by whichever needs it first, the agents' recovery or settings::start, so neither waits on the other.
     pub voice_service: std::sync::OnceLock<Arc<crate::voice::session::Voice>>,
     pub accounts: std::sync::OnceLock<Arc<crate::settings::accounts_io::Accounts>>,
+    /// what each account had used over time (settings/usage_history.rs)
+    pub usage_history: std::sync::OnceLock<Arc<crate::settings::usage_history::Book>>,
+    /// This hub's agent manager (agents/mod.rs sets it once its world is loaded), for what reads the world with only the hub in hand.
+    pub agents: std::sync::OnceLock<std::sync::Weak<crate::agents::Agents>>,
     /// Active foreground client views (`desk.look`), shared with `settings::alerts` and the mailroom.
     pub desks: Arc<crate::settings::alerts::Desks>,
     /// Per-hub home-move runtime state (transfer state, warnings, held messages, import dedup, preflight cache, ownership mutex).
     pub home_move: crate::net::homemove::MoveRuntime,
     me: std::sync::OnceLock<std::sync::Weak<Hub>>,
-    outboxes: std::sync::Mutex<std::collections::HashMap<u64, Slot>>, outbox_max: std::sync::atomic::AtomicUsize, signal_seq: AtomicU64, id_alloc: AtomicU64, view_bump: AtomicU64, need_resync: std::sync::atomic::AtomicBool, tailnet: std::sync::atomic::AtomicBool, extra_info: std::sync::Mutex<std::collections::BTreeMap<String, String>>,
+    outboxes: std::sync::Mutex<std::collections::HashMap<u64, Slot>>, outbox_max: std::sync::atomic::AtomicUsize, signal_seq: AtomicU64,
+    /// How long a write to the log takes lately, its disk sync included, in µs (a moving mean of the last few; 0 before the first): `write_us`.
+    write_us: AtomicU64,
+    /// Where the messages with a client id were posted (data/posted.rs).
+    pub(crate) posted: crate::data::posted::Posted,
+    /// Tests: every write fails, as on a full disk.
+    #[cfg(test)] pub(crate) fail_writes: std::sync::atomic::AtomicBool,
+    id_alloc: AtomicU64, view_bump: AtomicU64, need_resync: std::sync::atomic::AtomicBool, tailnet: std::sync::atomic::AtomicBool, extra_info: std::sync::Mutex<std::collections::BTreeMap<String, String>>,
     info_gen: AtomicU64, enrich_info_gen: AtomicU64, info_cache: std::sync::Mutex<Option<(u64, u64, Arc<Value>)>>, enrich_info_cache: std::sync::Mutex<Option<(u64, Arc<Value>)>>,
     /// Two-generation bounded `(key -> (seq, value))` cache for `setting` / `settings_batch`; validated against `Model`'s monotonic `seq` on every lookup.
     setting_cache: std::sync::Mutex<SettingCache>,
     /// Per-hub memoized state for `settings::driver::returns()` so steady-state 30s ticks with
     /// expired `account.limit.*` holds (`reset > 0`) do 0 `store.get_many` disk reads.
     pub(crate) returns_memo: std::sync::Mutex<Option<crate::settings::driver::ReturnsMemo>>,
+    /// Latest `"Claude stream"` `allowance.claude` JSON accepted for commit by this hub,
+    /// used to deduplicate concurrent Claude actor streams across threads and fresh turns.
+    pub(crate) claude_stream_allowance: std::sync::Mutex<Option<String>>,
 }
 
 /// Two-generation bounded cache of setting values keyed by setting name, validated by monotonic `seq`.
@@ -115,20 +153,64 @@ impl std::ops::Deref for TestHub { type Target = Arc<Hub>; fn deref(&self) -> &S
 
 /// One item of a connection's outbox: a value the hub encodes (CBOR with the dictionaries), or bytes that go out as
 /// one binary frame exactly as given (plot frames carry byte strings and plain text the dictionaries would change).
+#[derive(Clone)]
 pub enum Out { Value(Value), Raw(Vec<u8>), /// end the connection (its device was revoked)
     Close }
 
 /// The most bytes a client's outbox may hold unread. A client that stops reading is dropped (it reconnects and resumes
 /// from its cursor) rather than growing the hub without limit; droppable frames (terminal output, plots) are skipped once
 /// the outbox is half full, so frames that must arrive keep their room.
+/// One big frame at a time (over an eighth of it: a board's model, up to some 12 MB) has a place of its own beside these bytes, so what comes
+/// after it still fits. A client's outbox holds at most OUTBOX_MAX and one such frame. Up to where a frame did not fit without it (the client was
+/// ended there) every frame gets the answer it always got.
 pub const OUTBOX_MAX: usize = 8 << 20;
-struct Slot { tx: tokio::sync::mpsc::UnboundedSender<(Out, usize)>, pending: Arc<std::sync::atomic::AtomicUsize> }
+struct Slot { tx: tokio::sync::mpsc::UnboundedSender<(Out, usize)>, pending: Arc<std::sync::atomic::AtomicUsize>, read: Arc<Reading>, term: crate::term::frame::Form }
+impl Drop for Slot { fn drop(&mut self) { self.read.room.notify_waiters() } }
+/// Whether an outbox's place for one big frame is taken, whether the client has been behind (a frame did not fit beside the others), and the word
+/// to who waits for room in it (`room_for_view`).
+#[derive(Default)] struct Reading { big: std::sync::atomic::AtomicBool, behind: std::sync::atomic::AtomicBool, room: tokio::sync::Notify }
+/// The size a frame is queued with when it lies in the big one's place: none of the budget's bytes are its.
+const BIG: usize = usize::MAX;
+/// How long the hub's start waits for its projects' folders, all of them together.
+const FOLDERS_AT_START: std::time::Duration = std::time::Duration::from_secs(2);
+/// Where a frame of `n` bytes goes: Some(the size it is queued with), or None (no room). Called under the outboxes' lock: only the reader changes
+/// them meanwhile, and it only makes room.
+impl Slot {
+    fn now(&self) -> (usize, bool) { (self.pending.load(Relaxed), self.read.big.load(Relaxed)) }
+    fn budget(&self, n: usize) -> Option<usize> { self.pending.fetch_add(n, Relaxed); Some(n) }
+    fn big(&self) -> Option<usize> { self.read.big.store(true, Relaxed); Some(BIG) }
+    /// One that must arrive. None: the client is too slow, it is dropped.
+    fn must(&self, n: usize, max: usize) -> Option<usize> {
+        let (held, big) = self.now();
+        if held + n <= max { return self.budget(n) }
+        if big || (held > 0 && n <= max / 8) { return None }
+        if held > 0 { self.read.behind.store(true, Relaxed) }
+        self.big()
+    }
+    fn takes_droppable(&self, n: usize, max: usize) -> bool { let (held, big) = self.now(); !big && (held == 0 || held + n <= max / 2) }
+    /// One that may be skipped: to an outbox half full at most, or an empty one.
+    fn may(&self, n: usize, max: usize) -> Option<usize> { if !self.takes_droppable(n, max) { None } else if n > max { self.big() } else { self.budget(n) } }
+    /// A view's. None: later. A client that has been behind keeps half the budget for the frames that must arrive.
+    fn view(&self, n: usize, max: usize) -> Option<usize> {
+        let (held, big) = self.now();
+        if !self.read.behind.load(Relaxed) {
+            if !big && held + n <= max { return self.budget(n) }
+            if !big && held == 0 { return self.big() }
+            self.read.behind.store(true, Relaxed);
+        }
+        if n <= max && (held == 0 || held + n <= max / 2) { self.budget(n) } else if n > max / 8 && !big { self.big() } else { None }
+    }
+}
+/// What became of a view's frame (`push_view`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum Pushed { Sent, /// not queued: no room until the client has read (`room_for_view`)
+    Later, Gone }
 /// What a connection loop reads: the frames pushed to it. Reading one gives its bytes back to the budget.
-pub struct Outbox { rx: tokio::sync::mpsc::UnboundedReceiver<(Out, usize)>, pending: Arc<std::sync::atomic::AtomicUsize> }
+pub struct Outbox { rx: tokio::sync::mpsc::UnboundedReceiver<(Out, usize)>, pending: Arc<std::sync::atomic::AtomicUsize>, read: Arc<Reading> }
 impl Outbox {
-    pub async fn recv(&mut self) -> Option<Out> { let (o, n) = self.rx.recv().await?; self.pending.fetch_sub(n, Relaxed); Some(o) }
+    fn took(&self, n: usize) { if n == BIG { self.read.big.store(false, Relaxed) } else { self.pending.fetch_sub(n, Relaxed); } self.read.room.notify_waiters() }
+    pub async fn recv(&mut self) -> Option<Out> { let (o, n) = self.rx.recv().await?; self.took(n); Some(o) }
     /// Without waiting (tests, drains): Err(Empty) when nothing is queued, Err(Disconnected) when the client was dropped and the queue is empty.
-    pub fn try_recv(&mut self) -> Result<Out, tokio::sync::mpsc::error::TryRecvError> { let (o, n) = self.rx.try_recv()?; self.pending.fetch_sub(n, Relaxed); Ok(o) }
+    pub fn try_recv(&mut self) -> Result<Out, tokio::sync::mpsc::error::TryRecvError> { let (o, n) = self.rx.try_recv()?; self.took(n); Ok(o) }
 }
 /// SignalRevision.affects: only activity lines and assistant/system messages leave the signal inputs alone; every other event,
 /// including one this hub does not know, counts.
@@ -183,6 +265,10 @@ pub struct SentPicture {
 }
 
 pub struct Conn { pub local_view_socket: bool, pub sent: Vec<SentBody>, pub client: u64, pub gen: String, pub view_id: String, pub target: Value, pub cbor: bool, pub lastrev: u64 }
+impl Conn {
+    /// Who asks, for a request that runs beside the connection.
+    pub fn asker(&self) -> Conn { Conn { local_view_socket: self.local_view_socket, sent: vec![], client: self.client, gen: self.gen.clone(), view_id: self.view_id.clone(), target: self.target.clone(), cbor: self.cbor, lastrev: self.lastrev } }
+}
 
 pub fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0) }
 pub fn limits() -> Value { json!({"replyBytes":262144,"entries":32,"recent":24,"searchResults":25,"searchCandidates":128,"chunkBytes":65536}) }
@@ -193,7 +279,9 @@ pub fn error(id: &Value, code: &str) -> Value { json!({"t":"reply","id":id,"ok":
 impl Hub {
     pub async fn start(cfg: Cfg, presenter: Arc<dyn Presenter>) -> Result<Arc<Hub>> {
         let store = Store::open(&cfg.home.join("events.jsonl"))?;
+        let found = Found::of(&store); // before this start writes anything of its own
         crate::startup::mark("store indexed");
+        crate::prefold::take(&store);
         { let s = store.clone(); crate::ckpt::preload("agents", &store, move || crate::agents::world::World::load(&s)); }
         let bots = (!crate::guard::skipped("bots") && !crate::guard::skipped("agents")).then(|| crate::bots::rpc::preload(&store));
         crate::statehost::preload(&store);
@@ -215,9 +303,11 @@ impl Hub {
             crate::mirror::warm_project_roots_async(warm_roots.clone());
             crate::present::sections::warm_hardware_cache_async(warm_roots);
         }
-        let hub = Arc::new(Hub { cfg, auth, epoch, presenter, ask_index: Default::default(), store: store.clone(), commits: ctx, model: RwLock::new(model), gen: AtomicU64::new(1), changed: tx, frames: ftx, native_key: { let mut b = [0u8; 16]; let _ = crate::plat::fs::random(&mut b); hex::encode(b) },
-            quiet: Default::default(), rpc: Default::default(), mirrors: Default::default(), http: Default::default(), observers: Default::default(), transforms: Default::default(), far: Default::default(), far_router: Default::default(), far_mcp: Default::default(), mirror_feed: Default::default(), mirror_gate: Default::default(), rebuild_run: Default::default(), rebuild_again: Default::default(), pairing: Default::default(), auth_route: Default::default(), outbox_max: std::sync::atomic::AtomicUsize::new(OUTBOX_MAX), signal_seq: AtomicU64::new(store.len() as u64), id_alloc: AtomicU64::new(0), view_bump: AtomicU64::new(0), need_resync: Default::default(), tailnet: Default::default(), extra_info: Default::default(), info_gen: AtomicU64::new(0), enrich_info_gen: AtomicU64::new(0), info_cache: Default::default(), enrich_info_cache: Default::default(), setting_cache: Default::default(), returns_memo: Default::default(), live: Default::default(), incoming: Default::default(), window_bin: Default::default(), accounts: Default::default(), voice_service: Default::default(), desks: crate::settings::alerts::Desks::new(), home_move: Default::default(), me: Default::default(), outboxes: Default::default() });
-        let _ = hub.me.set(Arc::downgrade(&hub));
+        let hub = Arc::new(Hub { found, cfg, auth, epoch, presenter, ask_index: Default::default(), store: store.clone(), commits: ctx, model: RwLock::new(model), gen: AtomicU64::new(1), changed: tx, frames: ftx, native_key: { let mut b = [0u8; 16]; let _ = crate::plat::fs::random(&mut b); hex::encode(b) },
+            write_us: AtomicU64::new(0), posted: crate::data::posted::Posted::new(store.len()), #[cfg(test)] fail_writes: Default::default(),
+            paras: Default::default(),
+            quiet: Default::default(), agents: Default::default(), rpc: Default::default(), mirrors: Default::default(), http: Default::default(), observers: Default::default(), transforms: Default::default(), far: Default::default(), far_router: Default::default(), far_mcp: Default::default(), mirror_feed: Default::default(), mirror_gate: Default::default(), rebuild_run: Default::default(), rebuild_again: Default::default(), pairing: Default::default(), auth_route: Default::default(), outbox_max: std::sync::atomic::AtomicUsize::new(OUTBOX_MAX), signal_seq: AtomicU64::new(store.len() as u64), id_alloc: AtomicU64::new(0), view_bump: AtomicU64::new(0), need_resync: Default::default(), tailnet: Default::default(), extra_info: Default::default(), info_gen: AtomicU64::new(0), enrich_info_gen: AtomicU64::new(0), info_cache: Default::default(), enrich_info_cache: Default::default(), setting_cache: Default::default(), returns_memo: Default::default(), claude_stream_allowance: Default::default(), live: Default::default(), incoming: Default::default(), window_bin: Default::default(), accounts: Default::default(), usage_history: Default::default(), voice_service: Default::default(), desks: crate::settings::alerts::Desks::new(), home_move: Default::default(), me: Default::default(), outboxes: Default::default(), reviews: Default::default() });
+        let _ = hub.me.set(Arc::downgrade(&hub)); crate::data::posted::Posted::open(&hub);
         // housekeeping that cannot be written (a full disk) must not stop a hub that can still serve what it has
         if let Err(e) = hub.bootstrap() { crate::guard::degraded("log writes", &format!("{e:#}")); }
         hub.signal_seq.store(hub.store.len() as u64, Relaxed); // start-up housekeeping counts: a restart is a new signal
@@ -225,20 +315,6 @@ impl Hub {
         hub.fold_log().await?;
         crate::startup::mark("presenter folded");
         tokio::spawn(Hub::writer(hub.clone(), crx));
-        // the presenter's process died (kill -9, a crash): restart it and fold the log into it again from the writer task
-        if !hub.presenter.absent() {
-            let weak = Arc::downgrade(&hub);
-            tokio::spawn(async move {
-                loop {
-                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                    let Some(hub) = weak.upgrade() else { break };
-                    if hub.presenter.is_down() {
-                        if let Some(why) = hub.presenter.why_down() { eprintln!("{why}; restarting it") }
-                        match hub.rebuild_presenter().await { Rebuilt::Ran(true) => eprintln!("presenter restarted; folded the log and the mirrors again"), Rebuilt::Ran(false) => tokio::time::sleep(std::time::Duration::from_secs(2)).await, Rebuilt::Merged => {} }
-                    }
-                }
-            });
-        }
         Ok(hub)
     }
 
@@ -291,11 +367,16 @@ impl Hub {
             };
             if !fresh.is_empty() && fresh != "UTC0" { set(&key, fresh); }
         }
-        // projects whose root folder is gone: " <id> <id> "
+        // projects whose root folder is gone: " <id> <id> ". All are asked at once and waited for together: the hub starts without a folder that does not answer
+        // (its drive is gone), and what was last known of it stays
+        let current = match self.model.try_read() { Ok(m) => Some(m.setting_seq("projects.missing").and_then(|s| s.checked_sub(1)).and_then(|i| self.store.get(i as usize).ok()).and_then(|l| serde_json::from_str::<Value>(&l).ok()).and_then(|v| v["value"].as_str().map(str::to_string)).unwrap_or_default()), Err(_) => None };
         let missing = { let m = self.model.try_read().map_err(|_| anyhow::anyhow!("model busy at start"))?;
-            let mut ids: Vec<&String> = m.projects.iter().filter(|(_, p)| !p.removed && !p.root.is_empty() && !std::path::Path::new(&p.root).exists()).map(|(i, _)| i).collect(); ids.sort();
+            let ask = |root: &str, most| crate::files::reach::ask_here(root, most); let was = current.as_deref().unwrap_or("");
+            let known: Vec<_> = m.projects.iter().filter(|(_, p)| !p.removed && !p.root.is_empty()).collect();
+            for (_, p) in &known { let _ = ask(&p.root, std::time::Duration::ZERO); }
+            let mut ids: Vec<&String> = known.into_iter().filter(|(i, p)| match ask(&p.root, FOLDERS_AT_START) { Ok(there) => !there, Err(_) => was.split(' ').any(|w| w == i.as_str()) }).map(|(i, _)| i).collect(); ids.sort();
             if ids.is_empty() { String::new() } else { format!(" {} ", ids.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" ")) } };
-        let current = match self.model.try_read() { Ok(m) => m.setting_seq("projects.missing").and_then(|s| s.checked_sub(1)).and_then(|i| self.store.get(i as usize).ok()).and_then(|l| serde_json::from_str::<Value>(&l).ok()).and_then(|v| v["value"].as_str().map(str::to_string)).unwrap_or_default(), Err(_) => missing.clone() };
+        let current = current.unwrap_or_else(|| missing.clone());
         if missing != current { evs.push(json!({"$":"SettingSet","key":"projects.missing","value":missing,"at":at})); }
         if evs.is_empty() { return Ok(()) }
         let lines: Vec<String> = evs.iter().map(|e| e.to_string()).collect();
@@ -415,6 +496,9 @@ impl Hub {
             if self.id_alloc.compare_exchange(cur, base + width, Relaxed, Relaxed).is_ok() { return base }
         }
     }
+    /// Only the writer calls it.
+    fn wrote(&self, took: std::time::Duration) { self.write_us.store(write_mean(self.write_us.load(Relaxed), took.as_micros() as u64), Relaxed) }
+    pub fn write_us(&self) -> u64 { self.write_us.load(Relaxed) }
     pub fn signal_seq(&self) -> u64 { self.signal_seq.load(Relaxed) }
 
     /// The whole log, as the frames a client's join receives, into the presenter.
@@ -442,11 +526,10 @@ impl Hub {
     pub async fn resync_presenter(&self) { let _g = self.mirror_gate.lock().await; self.resync_held().await }
     /// (the caller holds the mirror gate)
     async fn resync_held(&self) {
-        if self.mirror_feed.get().is_some() { self.mirrors.clear(); } // (given again by the feed below)
         self.need_resync.store(true, Relaxed);
         let (done, rx) = tokio::sync::oneshot::channel();
         if self.commits.send(Commit { events: vec![], raw: vec![], done }).is_ok() { let _ = rx.await; }
-        // the mirrors live only in the presenter (net lane): give them back
+        // the presenter lost the mirrors (net lane): give them back. The shown ones (`mirrors`) stay until each is replaced
         if let Some(f) = self.mirror_feed.get().cloned() { f.replay(&self.arc()).await }
     }
     /// Installs what re-feeds the mirrors after the presenter lost them (net lane).
@@ -493,6 +576,12 @@ impl Hub {
         let mut events = events.to_vec(); crate::settings::mask::events(&mut events);
         self.commits.send(Commit { events, raw: vec![], done }).map_err(|_| anyhow::anyhow!("hub is stopping"))?;
         rx.await?
+    }
+    /// `commit_many` for one who does not wait: the events have their place in the writer's queue when this returns (it has no bound, so this never waits
+    /// either). A write that fails is told to nobody but the transforms, and nothing is said when the hub is stopping.
+    pub fn commit_later(&self, mut events: Vec<Value>) {
+        crate::settings::mask::events(&mut events);
+        let _ = self.commits.send(Commit { events, raw: vec![], done: tokio::sync::oneshot::channel().0 });
     }
     /// History brought in from another log (the 0.14 import): each line as it was, durable, then folded into the model and the presenter and
     /// announced to the log's followers, in the writer's order. No transform sees them and observers only as `Observer::imported`: they are past
@@ -578,16 +667,17 @@ impl Hub {
                     lines.push(serde_json::to_string(e).unwrap_or_default());
                 }
             }
-            let store = hub.store.clone();
+            let store = hub.store.clone(); let h = hub.clone();
             let wrote = tokio::task::spawn_blocking(move || {
                 prof!("io.append");
                 let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-                let res = store.append_many(&refs);
+                #[cfg(test)] if h.fail_writes.load(Relaxed) { return (lines, Err(anyhow::anyhow!("no space left (a test's)"))) }
+                let t0 = std::time::Instant::now(); let res = store.append_many(&refs); h.wrote(t0.elapsed());
                 (lines, res)
             }).await;
             match wrote {
                 Ok((lines, Ok(first_idx))) => {
-                    { let mut m = prof_lock!("model.write", hub.model.write().await); prof!("commit.model_apply"); for (i, l) in lines.iter().enumerate() { m.apply_line((first_idx + i + 1) as u32, l); } m.settle(&hub.store); }
+                    { let mut m = prof_lock!("model.write", hub.model.write().await); prof!("commit.model_apply"); for (i, l) in lines.iter().enumerate() { m.apply_line((first_idx + i + 1) as u32, l); } m.settle(&hub.store); let mut seq = first_idx as u64 + 1; for c in &batch { hub.paras.committed(seq, &c.events); seq += c.events.len() as u64 } }
                     let mut all: Vec<Value> = Vec::with_capacity(total_events);
                     let mut waiters: Vec<(usize, tokio::sync::oneshot::Sender<Result<u64>>)> = Vec::with_capacity(batch.len());
                     for c in batch {
@@ -675,6 +765,10 @@ impl Hub {
     /// (the caller holds `mirror_gate`)
     pub async fn fold_mirror_held(&self, link: &str, events: &[Value]) {
         self.mirrors.fold(link, events);
+        self.present_mirror(events).await
+    }
+    /// Mirrored events to the presenter's helper alone, when there is one.
+    pub async fn present_mirror(&self, events: &[Value]) {
         if !self.presenter.absent() {
             let _ = self.presenter.fold(&json!({"t":"changes","items":events,"now":now_ms()})).await;
         }
@@ -689,16 +783,32 @@ impl Hub {
     pub fn push(&self, client: u64, frame: Value) -> bool { let n = frame_bytes(&frame); self.enqueue(client, Out::Value(frame), n, false) }
     /// A frame that may be skipped: false (and nothing queued) when the client's outbox is more than half full or it has gone. `bytes` is its size.
     pub fn push_budgeted(&self, client: u64, frame: Value, bytes: usize) -> bool { self.enqueue(client, Out::Value(frame), bytes, true) }
+    /// Whether a droppable frame of `bytes` would be taken now (as `enqueue` decides it); None: the client has gone.
+    pub fn has_room(&self, client: u64, bytes: usize) -> Option<bool> {
+        let max = self.outbox_max.load(Relaxed);
+        lock_or_recover(&self.outboxes).get(&client).map(|s| s.takes_droppable(bytes, max))
+    }
+    /// Whether the client reads terminal output as numbers (the form of a client that says nothing); None: it has gone.
+    pub fn term_numbers(&self, client: u64) -> Option<bool> {
+        use crate::term::frame::Form;
+        lock_or_recover(&self.outboxes).get(&client).map(|s| matches!(s.term, Form::Numbers | Form::Packed { text: false, .. }))
+    }
+    /// A terminal's frame to one connection, in the form it takes. `budget`: droppable, as `push_budgeted`, and its size there.
+    pub fn push_term(&self, client: u64, f: &mut crate::term::frame::Frame, budget: Option<usize>) -> bool {
+        if budget.is_some_and(|n| self.has_room(client, n) != Some(true)) { return false } // not built for one that cannot take it
+        let Some(form) = lock_or_recover(&self.outboxes).get(&client).map(|s| s.term) else { return false };
+        self.enqueue(client, f.out(form), budget.unwrap_or_else(|| f.counts()), budget.is_some())
+    }
+    /// ... to every connection (one too slow to take it is dropped, as `push_all`).
+    pub fn push_term_all(&self, f: &mut crate::term::frame::Frame) { for c in self.clients() { self.push_term(c, f, None); } }
     /// A droppable frame to every connection that has room (terminal output...): skipped, never dropping a client. Returns how many took it.
     pub fn push_all_budgeted(&self, frame: &Value, bytes: usize) -> usize {
-        let cap = self.outbox_max.load(Relaxed) / 2;
+        let max = self.outbox_max.load(Relaxed);
         let m = lock_or_recover(&self.outboxes);
         let mut sent = 0usize;
         for s in m.values() {
-            let held = s.pending.load(Relaxed);
-            if held > 0 && held + bytes > cap { continue }
-            s.pending.fetch_add(bytes, Relaxed);
-            if s.tx.send((Out::Value(frame.clone()), bytes)).is_ok() { sent += 1; }
+            let Some(size) = s.may(bytes, max) else { continue };
+            if s.tx.send((Out::Value(frame.clone()), size)).is_ok() { sent += 1; }
         }
         sent
     }
@@ -709,41 +819,52 @@ impl Hub {
     /// Tests: the byte bound.
     pub fn set_outbox_max(&self, n: usize) { self.outbox_max.store(n, Relaxed) }
     fn enqueue(&self, client: u64, out: Out, bytes: usize, droppable: bool) -> bool {
-        let max = self.outbox_max.load(Relaxed); let cap = if droppable { max / 2 } else { max };
+        let max = self.outbox_max.load(Relaxed);
         let mut m = lock_or_recover(&self.outboxes);
         let Some(s) = m.get(&client) else { return false };
-        // one frame larger than the cap still goes to an empty outbox (a whole model on open): memory stays at the cap plus one frame
-        let held = s.pending.load(Relaxed);
-        if held > 0 && held + bytes > cap {
-            // a frame that must arrive cannot: the client is too slow. Drop it; it reconnects and resumes from its cursor.
-            if !droppable { m.remove(&client); }
-            return false
+        let place = if droppable { s.may(bytes, max) } else { s.must(bytes, max) };
+        if let Some(size) = place { return s.tx.send((out, size)).is_ok() }
+        // a frame that must arrive cannot: the client is too slow. Drop it; it reconnects and resumes from its cursor.
+        if !droppable { m.remove(&client); }
+        false
+    }
+    /// A view's frame (a board's picture, a 3D model, its parts): `Later` instead of dropping a client that has not read the last ones yet.
+    pub fn push_view(&self, client: u64, bytes: Vec<u8>) -> Pushed {
+        let (n, max) = (bytes.len(), self.outbox_max.load(Relaxed));
+        let m = lock_or_recover(&self.outboxes);
+        let Some(s) = m.get(&client) else { return Pushed::Gone };
+        let Some(size) = s.view(n, max) else { return Pushed::Later };
+        if s.tx.send((Out::Raw(bytes), size)).is_ok() { Pushed::Sent } else { Pushed::Gone }
+    }
+    /// Until the client has read its big frame and most of the rest, so that a view's next frame fits. False: it has gone.
+    pub async fn room_for_view(&self, client: u64) -> bool {
+        loop {
+            let Some(read) = lock_or_recover(&self.outboxes).get(&client).map(|s| s.read.clone()) else { return false };
+            let word = read.room.notified();
+            tokio::pin!(word);
+            word.as_mut().enable(); // heard from here on: a read between the look and the wait is not missed
+            let room = lock_or_recover(&self.outboxes).get(&client).map(|s| !s.read.big.load(Relaxed) && s.pending.load(Relaxed) <= self.outbox_max.load(Relaxed) / 4);
+            match room { None => return false, Some(true) => return true, Some(false) => word.await }
         }
-        s.pending.fetch_add(bytes, Relaxed);
-        s.tx.send((out, bytes)).is_ok()
     }
     /// Bytes as one binary WebSocket frame, not re-encoded (plot frames). False when the connection has gone.
     pub fn push_raw(&self, client: u64, bytes: Vec<u8>) -> bool { let n = bytes.len(); self.enqueue(client, Out::Raw(bytes), n, false) }
     /// ... to every connection.
     pub fn push_all(&self, frame: &Value) {
-        let cap = self.outbox_max.load(Relaxed);
+        let max = self.outbox_max.load(Relaxed);
         let mut m = lock_or_recover(&self.outboxes);
         if m.is_empty() { return }
         let n = frame_bytes(frame);
-        m.retain(|_, s| {
-            let held = s.pending.load(Relaxed);
-            if held > 0 && held + n > cap { return false }
-            s.pending.fetch_add(n, Relaxed);
-            let _ = s.tx.send((Out::Value(frame.clone()), n));
-            true
-        });
+        m.retain(|_, s| match s.must(n, max) { Some(size) => { let _ = s.tx.send((Out::Value(frame.clone()), size)); true } None => false });
     }
-    pub fn attach(&self, client: u64) -> Outbox { let (tx, rx) = tokio::sync::mpsc::unbounded_channel(); let pending = Arc::new(std::sync::atomic::AtomicUsize::new(0)); lock_or_recover(&self.outboxes).insert(client, Slot { tx, pending: pending.clone() }); Outbox { rx, pending } }
+    pub fn attach(&self, client: u64) -> Outbox { self.attach_as(client, Default::default()) }
+    /// `attach`, for a connection that said how it takes terminal output.
+    pub fn attach_as(&self, client: u64, term: crate::term::frame::Form) -> Outbox { let (tx, rx) = tokio::sync::mpsc::unbounded_channel(); let pending = Arc::new(std::sync::atomic::AtomicUsize::new(0)); let read = Arc::<Reading>::default(); lock_or_recover(&self.outboxes).insert(client, Slot { tx, pending: pending.clone(), read: read.clone(), term }); Outbox { rx, pending, read } }
     /// True while the connection's outbox exists (it has not gone away).
     pub fn is_attached(&self, client: u64) -> bool { lock_or_recover(&self.outboxes).contains_key(&client) }
     /// Threads currently shown on any attached, focused client within `alerts::WINDOW_S`.
     pub fn viewed_threads(&self, now: u64) -> std::collections::HashSet<String> { crate::settings::alerts::viewed(&self.desks.live(self), now) }
-    pub fn detach(&self, client: u64) { crate::settings::accounts_hub::revoke_client(client); crate::settings::signin_remote::forget(client); let no_clients_left = { let mut o = lock_or_recover(&self.outboxes); o.remove(&client); o.is_empty() }; lock_or_recover(&FAR_READS).retain(|(c, _), _| *c != client); self.desks.forget(client); if let Some(p) = self.pairing.get() { p.forget(client) } crate::session::forget(client); crate::files::kicad::watch::client_gone(client); if let (Some(r), Some(h)) = (self.far_router.get(), self.me.get().and_then(|w| w.upgrade())) { r.client_gone(&h, client); } crate::present::screen::trim_on_detach(no_clients_left); }
+    pub fn detach(&self, client: u64) { lock_or_recover(&self.reviews).detach(client); self.paras.watch(client, None); crate::settings::accounts_hub::revoke_client(client); crate::settings::signin_remote::forget(client); let no_clients_left = { let mut o = lock_or_recover(&self.outboxes); o.remove(&client); o.is_empty() }; lock_or_recover(&FAR_READS).retain(|(c, _), _| *c != client); self.desks.forget(client); if let Some(p) = self.pairing.get() { p.forget(client) } crate::session::forget(client); crate::files::kicad::watch::client_gone(client); if let (Some(r), Some(h)) = (self.far_router.get(), self.me.get().and_then(|w| w.upgrade())) { r.client_gone(&h, client); } crate::present::screen::trim_on_detach(no_clients_left); }
     /// Installs the pairing registry and the /auth routes (net lane). Call it BEFORE the listener accepts: until then, devices-v1.json read once at start
     /// decides and no /auth route exists. Afterwards the registry decides every request.
     pub fn set_pairing(&self, p: Arc<dyn Pairing>, r: Arc<dyn AuthRoute>) { self.auth.set_pairing(p.clone()); let _ = self.pairing.set(p); let _ = self.auth_route.set(r); }
@@ -1004,8 +1125,9 @@ impl Hub {
     }
     /// A receiver that hears the log's new length after every commit.
     pub fn subscribe(&self) -> broadcast::Receiver<u64> { self.changed.subscribe() }
-    /// Keep the raw log and peer protocols compatible. UI subscribers see only committed messages.
+    /// Keep the raw log and peer protocols compatible. UI subscribers see only committed messages, and one that asks the finished paragraphs (paras.rs).
     pub async fn live_delta(&self, thread: &str, text: &str) -> Result<()> {
+        self.paras.delta(thread, text); // unmasked: it masks the joined text
         let masked = crate::settings::mask::mask_cow(text); let text: &str = &masked; // settings lane: Hub.tagged (a secret split across two chunks is a known limit, settings/mask.rs)
         lock_or_recover(&self.live).entry(thread.to_string()).or_default().push_str(text);
         if self.frames.receiver_count() > 0 {
@@ -1013,9 +1135,12 @@ impl Hub {
         }
         Ok(())
     }
+    /// The text streamed for `thread` since its last finished message was thrown away by the agent's program: no message follows.
+    pub async fn live_drop(&self, thread: &str) -> Result<()> { self.paras.dropped(thread); self.live_end(thread).await }
     /// The stream for `thread` ended (its MessagePosted follows or has been committed).
     pub async fn live_end(&self, thread: &str) -> Result<()> {
         lock_or_recover(&self.live).remove(thread);
+        self.paras.end(thread);
         if self.frames.receiver_count() > 0 {
             let _ = self.frames.send(json!({"t":"delta_end","thread":thread}));
         }
@@ -1038,13 +1163,15 @@ impl Hub {
     /// A stored log line as ANY client receives it, join or live: a device's registration and drop
     /// travel as `{"$","at"}` only (the push token, platform and bundle never leave the hub: laws device_token_never_sent,
     /// device_drop_never_sent), and a turn's input and riding mail (`launch.input.`, `fallback.input.`, `ride.`) travel blank
-    /// (Setting.wire_blank). The log and the presenter keep the whole line.
+    /// (Setting.wire_blank). A room post travels without `wakes` (whom it woke here, for this hub's next start: bots/missed.rs).
+    /// The log and the presenter keep the whole line.
     pub fn wire_item(line: &str) -> Option<Value> {
         let v: Value = serde_json::from_str(line).ok()?;
         let at = v["at"].as_u64().unwrap_or(0);
         match v["$"].as_str() {
             Some(t @ ("DeviceRegistered" | "DeviceDropped" | "DevicePrefs")) => Some(json!({"$": t, "at": at})),
             Some("SettingSet") if v["key"].as_str().map_or(false, wire_blank) => Some(json!({"$":"SettingSet","key":v["key"],"value":"","at":at})),
+            Some("RoomPosted") => { let mut v = v; if let Some(o) = v.as_object_mut() { o.remove("wakes"); } Some(v) }
             _ => Some(v),
         }
     }
@@ -1079,10 +1206,20 @@ impl Hub {
 
     /// One inbound request -> the frames to send back, in order.
     pub async fn request(&self, c: &mut Conn, msg: &Value) -> Vec<Value> {
+        let out = self.run(c, msg).await;
+        self.asked(c, msg, &out, false);
+        out
+    }
+    /// `request` but for what the answer means to the view (`asked`).
+    pub async fn run(&self, c: &mut Conn, msg: &Value) -> Vec<Value> {
         let method = msg.get("m").and_then(Value::as_str).unwrap_or("");
         // a view session that names the accounts wire version may manage accounts (settings/accounts_hub.rs `note_request`)
         crate::settings::accounts_hub::note_request(&c.gen, c.client, !c.view_id.is_empty() || method.starts_with("view."), msg);
-        let out = prof_trace!({ let n = bp_prof::intern("rpc", method); bp_prof::note_site(n, file!(), line!(), module_path!()); n }, self.request_one(c, msg)).await;
+        prof_trace!({ let n = bp_prof::intern("rpc", method); bp_prof::note_site(n, file!(), line!(), module_path!()); n }, self.request_one(c, msg)).await
+    }
+    /// The answer `out` to `msg` as the view `c` showed when it asked is told of it. `late`: it comes behind the answers to what was asked after it.
+    pub fn asked(&self, c: &Conn, msg: &Value, out: &[Value], late: bool) {
+        let method = msg.get("m").and_then(Value::as_str).unwrap_or("");
         // a read sent to a linked machine is answered later (net/rpc.rs pushes it): kept, so it is recorded for the view when it comes (`far_replied`)
         if out.is_empty() && !c.view_id.is_empty() && matches!(method, "git.diff" | "git.status" | "git.act" | "git.revert" | "git.review" | "git.hunk" | "review.code" | "files.dir" | "boards.list" | "history.refs")
             && !crate::net::far::params_link(msg.get("p").unwrap_or(&Value::Null)).is_empty() {
@@ -1094,7 +1231,7 @@ impl Hub {
         // the intent written: the reply brings the composer back (pages::apply_reads), on the very next view request
         if method == "fab.intent" && !c.view_id.is_empty() { if let Some(r) = out.first().filter(|r| r["t"] == "reply") { crate::session::record_reply_bound(c.client, method, r, &c.view_id, &c.target); } }
         if matches!(method, "files.dir" | "pdf.page" | "mech.list" | "mech.render" | "boards.list" | "history.refs") && !c.view_id.is_empty() {
-            if let Some(r) = out.first().filter(|r| r["t"] == "reply") { crate::session::record_reply(c.client, method, r); }
+            if let Some(r) = out.first().filter(|r| r["t"] == "reply") { if late { crate::session::record_reply_bound(c.client, method, r, &c.view_id, &c.target) } else { crate::session::record_reply(c.client, method, r) } }
         }
         // Diff and Review are the same kind of read (U.Ui.recv takes git.diff's reply by its `diff` field and a review page's by its @rp.req id), but the policy
         // helper's list of read kinds predates them: it drops any other kind, so the reply is handed over under one it takes.
@@ -1106,8 +1243,7 @@ impl Hub {
         // the Settings pages' status reads (secret box, API keys/voice): the policy applies the hub's own answer to the view's Ui (settings::read_of)
         if !c.view_id.is_empty() && !method.is_empty() { if let (Some(id), Some(f)) = (msg.get("id").and_then(Value::as_u64), out.first()) { if let Some((kind, ok, body)) = crate::settings::read_of(method, f) { crate::session::record_read(c.client, &c.view_id, kind, id, ok, body); } } }
         // the view actor folds the answer of a request its own commands sent (session/actor.rs: @rp.req, @telemetry.req)
-        if !method.starts_with("view.") { if let Some(id) = msg.get("id").and_then(Value::as_u64) { if crate::session::is_job(method) { crate::session::replied_late(c.client, id) } else { crate::session::replied(c.client, id) } } }
-        out
+        if !method.starts_with("view.") { if let Some(id) = msg.get("id").and_then(Value::as_u64) { if late || crate::session::is_job(method) { crate::session::replied_late(c.client, id) } else { crate::session::replied(c.client, id) } } }
     }
     async fn request_one(&self, c: &mut Conn, msg: &Value) -> Vec<Value> { self.request_one_r(c, msg, true).await }
     /// A linked machine answered a read this client's view sent (`request` kept it): recorded as the view's read, as a reply here would be.
@@ -1167,23 +1303,26 @@ impl Hub {
         // a person's own successful UI action on an authenticated connection: the day it happened may count as active (settings/telemetry_send.rs)
         let human = |out: &[Value]| if crate::settings::telemetry_send::human_method(m) && out.iter().any(|r| r["t"] == "reply" && r["ok"] == true) { crate::settings::telemetry_send::human() };
         if let Some(handler) = self.rpc_for(m) {
-            let me = self.arc();
-            let out = handler.call(&me, &Caller { gen: c.gen.clone(), client: c.client }, &id, m, msg.get("p").unwrap_or(&Value::Null)).await;
-            human(&out); return out;
+            let me = self.arc(); let who = Caller { gen: c.gen.clone(), client: c.client };
+            let f = async {
+                if let Some(s) = crate::files::kicad::silent(self, m, p).await { return vec![s.reply(&id, p["thread"].as_str().unwrap_or(""))] }
+                let out = handler.call(&me, &who, &id, m, p).await;
+                human(&out); out
+            };
+            if c.view_id.is_empty() { return f.await }
+            // a window that waits is told when it is a project's folder that does not answer, and when that is over: it says so beside the press (`id`)
+            let (hub, client, of) = (me.clone(), c.client, json!({"t":"folder.waits","id":id,"m":m,"thread":p["thread"],"project":p["project"]}));
+            return crate::files::reach::telling(move |on| { let mut x = of.clone(); x["on"] = json!(on); if let Err(x) = crate::wire::word(x) { hub.push(client, x); } }, f).await;
         }
         prof_only! { if let Some(r) = crate::devprof::rpc(m, msg.get("p").unwrap_or(&Value::Null), &self.cfg.home) { return vec![json!({"t":"reply","id":id,"ok":true,"result":r})] } }
+        // nothing here would ever run the message, nor answer the others: say so, and the person keeps what they typed
+        if let Some(why) = crate::guard::agents_away().filter(|_| !m.starts_with("view.")) { return vec![json!({"t":"reply","id":id,"ok":false,"error":why})] }
         if m == "turn.start" { let out = self.turn_start(&id, msg.get("p").unwrap_or(&Value::Null)).await; human(&out); return out }
         if !m.starts_with("view.") {
             return vec![json!({"t":"reply","id":id,"ok":false,"error":"unknown method"})];
         }
         self.view_request(c, id, m, msg).await
     }
-
-    /// fab.look: the card for a thread with no goal, intent or fab files.
-    fn fab_look(&self, id: &Value, p: &Value) -> Value {
-        json!({"t":"reply","id":id,"ok":true,"result":{"thread":p.get("thread").cloned().unwrap_or(json!("")),"intent":"","goal":"","parts":[],"boards":0,"label":"","estimate_problems":"","error":"","estimates":true,"board_files":[],"board_default":"","order":""}})
-    }
-
 
     /// turn.start: the person's message is committed (durable) and queued, then acknowledged. The
     /// events are the JS hub's first two for it (MessagePosted, TurnQueued); the agent turn is M5.
@@ -1225,6 +1364,17 @@ mod tests {
         let w = Hub::wire_item(&format!("{{\"$\":\"DevicePrefs\",\"token\":\"{TOKEN}\",\"mute\":true,\"at\":42}}")).unwrap();
         assert_eq!(w, json!({"$":"DevicePrefs","at":42}));
         assert_eq!(Hub::wire_item(r#"{"$":"SettingSet","key":"push.book","value":"{\"open\":[]}","at":1}"#).unwrap()["value"], "");
+    }
+    #[test] fn whom_a_post_wakes_never_travels() {
+        let w = Hub::wire_item(r#"{"$":"RoomPosted","id":"p1","room":"r1","from":"you","text":"hi","hop":0,"at":1,"wakes":[["b1","m1"]]}"#).unwrap();
+        assert_eq!(w, json!({"$":"RoomPosted","id":"p1","room":"r1","from":"you","text":"hi","hop":0,"at":1}));
+    }
+    #[test] fn a_line_s_time_is_read_without_parsing_it() {
+        for at in [json!(7), json!(1798168537)] {
+            let l = json!({"$":"MessagePosted","text":"said \"at\":99 and {\"at\":98}","at":at,"wakes":[["b1","m1"]]}).to_string();
+            assert_eq!(super::at_of(&l), at.as_u64(), "{l}");
+        }
+        assert_eq!(super::at_of("{\"$\":\"X\"}"), None);
     }
     // laws device_token_never_sent, device_drop_never_sent, input_wire_blank, ride_wire_blank
     #[test] fn device_token_never_sent() {
@@ -1311,6 +1461,32 @@ mod tests {
 
 }
 
+/// For the random tests of the outbox: numbers from a seed, and the outbox as it was before one big frame had a place of its own.
+#[cfg(test)] pub mod queue_model {
+    pub struct Rng(pub u64);
+    impl Rng {
+        pub fn next(&mut self) -> u64 { self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15); let mut z = self.0; z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9); z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb); z ^ (z >> 31) }
+        pub fn below(&mut self, n: usize) -> usize { (self.next() % n as u64) as usize }
+        /// A size, mostly small, else at or one beside a limit of the budget `max`; at most `top`.
+        pub fn size(&mut self, max: usize, top: usize) -> usize {
+            let near = [max / 8, max / 4, max / 2, max, max + max / 2, 3 * max][self.below(6)] + self.below(3);
+            (if self.below(10) < 5 { 40 + self.below(200) } else if self.below(5) == 0 { 40 + self.below(max) } else { near - 1 }).clamp(40, top.max(40))
+        }
+    }
+    /// What the outbox was: a frame must fit beside the others unless there are none; one that must arrive and does not fit ends the client.
+    #[derive(Default)] pub struct Old { pub held: usize, pub over: bool }
+    impl Old {
+        pub fn must(&mut self, n: usize, max: usize) -> bool { if self.over || (self.held > 0 && self.held + n > max) { self.over = true; return false } self.held += n; true }
+        pub fn may(&mut self, n: usize, max: usize) -> bool { if self.over || (self.held > 0 && self.held + n > max / 2) { return false } self.held += n; true }
+    }
+    /// How a client reads: how many frames after step `k` of a sequence.
+    #[derive(Clone, Copy, PartialEq, Debug)] pub enum Reads { Fast, Slow, Bursts, Never }
+    impl Reads {
+        pub fn any(r: &mut Rng) -> Reads { [Reads::Fast, Reads::Slow, Reads::Bursts, Reads::Never][r.below(4)] }
+        pub fn at(self, k: usize) -> usize { match self { Reads::Fast => usize::MAX, Reads::Slow => (k % 4 == 3) as usize, Reads::Bursts if k % 12 == 11 => usize::MAX, _ => 0 } }
+    }
+}
+
 #[cfg(test)]
 mod write_tests {
     use super::*; use crate::presenter::Canned;
@@ -1352,16 +1528,94 @@ mod write_tests {
         o.recv().await.unwrap(); assert_eq!(hub.outbox_pending(4), 0);
     }
 
-    // one frame over the cap goes through an empty outbox (a whole model on open), and still bounds memory at cap + one frame
-    #[tokio::test] async fn a_frame_larger_than_the_cap_goes_to_an_empty_outbox_and_only_then() {
-        let dir = crate::plat::tmp::dir("outbox-big");
+    /// 24,000 random sequences of frames that must arrive and ones that may be skipped, to one client and to all, read fast, slowly, in bursts or
+    /// never. While the outbox of before would still have the client, every answer is the same; it never ends one that that would have kept; what
+    /// was taken arrives whole and in order; what lies unread is the budget and one frame at most; and who reads again gets on. Every second
+    /// sequence has small frames only: there every answer is the same to the end (it prints a sum of them, to compare with another build).
+    #[tokio::test] async fn random_frames_get_the_answers_they_always_got() {
+        use super::queue_model::*; use std::hash::{Hash, Hasher};
+        let dir = crate::plat::tmp::dir("outbox-random");
+        let hub = Hub::start(Cfg { home: dir.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+        struct C { id: u64, o: Outbox, how: Reads, old: Old, lies: std::collections::VecDeque<(u64, usize)>, end: bool }
+        let of = |x: Out| match x { Out::Raw(b) => (u64::from_le_bytes(b[..8].try_into().unwrap()), b.len()), Out::Value(v) => (v["i"].as_u64().unwrap(), frame_bytes(&v)), Out::Close => panic!("close") };
+        let value = |i: u64, n: usize| { let e = frame_bytes(&json!({"i":i,"d":""})); json!({"i":i,"d":"x".repeat(n.saturating_sub(e))}) };
+        let (mut id, mut kept, mut both, mut sum) = (1000u64, 0, 0, std::collections::hash_map::DefaultHasher::new());
+        for seed in 0..24_000u64 {
+            let (mut r, small) = (Rng(seed), seed % 2 == 1); let max = 800 + r.below(1600); hub.set_outbox_max(max);
+            let top = if small { max / 8 } else { 3 * max };
+            let mut cs: Vec<C> = (0..1 + r.below(3)).map(|_| { id += 1; C { id, o: hub.attach(id), how: Reads::any(&mut r), old: Old::default(), lies: Default::default(), end: false } }).collect();
+            for k in 0..30 {
+                let (i, n, kind, to) = (k as u64 + 1, r.size(max, top), r.below(10), r.below(cs.len()));
+                let raw = || { let mut b = vec![0u8; n]; b[..8].copy_from_slice(&i.to_le_bytes()); b };
+                let v = value(i, n);
+                let (all, skip) = (kind >= 8, kind == 9 || (5..8).contains(&kind));
+                let room: Vec<bool> = cs.iter().map(|c| hub.has_room(c.id, n) == Some(true)).collect();
+                let one = match kind { 0..=2 => hub.push_raw(cs[to].id, raw()), 3 | 4 => hub.push(cs[to].id, v), 5..=7 => hub.push_budgeted(cs[to].id, v, n), 8 => { hub.push_all(&v); true } _ => { hub.push_all_budgeted(&v, n); true } };
+                for (j, c) in cs.iter_mut().enumerate().filter(|(j, _)| all || *j == to) {
+                    let had = !c.old.over; let was = if skip { c.old.may(n, max) } else { c.old.must(n, max) };
+                    let took = if !all { one } else if skip { room[j] } else { hub.is_attached(c.id) && !c.end };
+                    if skip { assert_eq!(took, room[j], "seed {seed}: has_room says what is done") }
+                    if had && (!c.old.over || small) { assert_eq!(took, was, "seed {seed} step {k}: as before") }
+                    if had && c.old.over { if took { kept += 1 } else { both += 1 } }
+                    if took { c.lies.push_back((i, n)) }
+                    c.end = !hub.is_attached(c.id); assert!(!c.end || c.old.over, "seed {seed} step {k}: ended, and was not before");
+                    (seed % 2 == 1).then(|| (took, c.end).hash(&mut sum));
+                    let (all, most) = c.lies.iter().fold((0, 0), |(a, m), x| (a + x.1, m.max(x.1))); assert!(all <= max + most, "seed {seed}: {all} bytes lie unread, the budget is {max}");
+                }
+                for c in &mut cs { for _ in 0..c.how.at(k) { let Ok(x) = c.o.try_recv() else { break }; let x = of(x); assert_eq!(Some(x), c.lies.pop_front(), "seed {seed}: whole and in order"); if !c.old.over { c.old.held -= x.1 } } }
+            }
+            for c in &mut cs { // read again: all that was taken is there, and a client that was not ended gets on
+                while let Ok(x) = c.o.try_recv() { assert_eq!(Some(of(x)), c.lies.pop_front(), "seed {seed}") }
+                assert!(c.lies.is_empty(), "seed {seed}: something taken did not arrive");
+                assert_eq!(hub.push_raw(c.id, vec![1; max]), !c.end, "seed {seed}"); hub.detach(c.id);
+            }
+        }
+        assert!(kept > 1000 && both > 1000, "both were tried: {kept} {both}");
+        println!("QUEUE small frames: {:016x}; ended before, now kept {kept}, now ended too {both}", sum.finish())
+    }
+
+    // a view's frame waits for a slow reader instead of ending its connection; small frames go on meanwhile
+    #[tokio::test] async fn a_views_frame_waits_until_the_last_ones_are_read() {
+        let dir = crate::plat::tmp::dir("outbox-view");
         let hub = Hub::start(Cfg { home: dir.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
         hub.set_outbox_max(10_000);
         let mut o = hub.attach(1);
-        assert!(hub.push_raw(1, vec![0u8; 50_000]), "a frame bigger than the cap reaches an empty outbox");
-        assert!(hub.is_attached(1) && hub.outbox_pending(1) == 50_000);
-        assert!(!hub.push_raw(1, vec![0u8; 10]) && !hub.is_attached(1), "with the big one still unread, any further frame drops the client: memory is cap + one frame");
-        assert!(matches!(o.recv().await, Some(Out::Raw(b)) if b.len() == 50_000), "the frame that was queued is still delivered");
+        assert_eq!(hub.push_view(1, vec![0; 3000]), Pushed::Sent); assert_eq!(hub.push_view(1, vec![0; 50_000]), Pushed::Sent);
+        for _ in 0..50 { assert_eq!(hub.push_view(1, vec![0; 60_000]), Pushed::Later); } // nothing is kept for them
+        for _ in 0..4 { assert!(hub.push_raw(1, vec![0; 1000]), "small ones go on"); }
+        assert_eq!(hub.push_view(1, vec![0; 1000]), Pushed::Later, "views leave half the budget to the frames that must arrive");
+        assert!(hub.is_attached(1) && hub.outbox_pending(1) == 7000);
+        let soon = std::time::Duration::from_millis(50);
+        assert!(tokio::time::timeout(soon, hub.room_for_view(1)).await.is_err(), "nothing was read");
+        o.recv().await; assert!(tokio::time::timeout(soon, hub.room_for_view(1)).await.is_err(), "the big one is still there");
+        let h = hub.arc(); let room = tokio::spawn(async move { h.room_for_view(1).await });
+        // small frames that keep coming do not put it off for ever: it needs the big one read and a gap of three quarters, both are the reader's
+        for _ in 0..5 { o.recv().await; hub.push_raw(1, vec![0; 10]); }
+        assert!(tokio::time::timeout(std::time::Duration::from_secs(5), room).await.unwrap().unwrap());
+        assert_eq!(hub.push_view(1, vec![0; 60_000]), Pushed::Sent);
+        let h = hub.arc(); let gone = tokio::spawn(async move { h.room_for_view(1).await }); tokio::time::sleep(soon).await; hub.detach(1);
+        assert!(!tokio::time::timeout(std::time::Duration::from_secs(5), gone).await.unwrap().unwrap(), "who waits hears that the client went");
+        assert_eq!(hub.push_view(1, vec![0; 1]), Pushed::Gone);
+    }
+
+    // one big frame (a whole model) has a place beside the budget: what comes after it fits, in order; memory is the cap and that one frame
+    #[tokio::test] async fn one_big_frame_leaves_the_budget_to_what_comes_after_it() {
+        let dir = crate::plat::tmp::dir("outbox-big");
+        let hub = Hub::start(Cfg { home: dir.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+        hub.set_outbox_max(10_000);
+        let raw = |o: Option<Out>| match o { Some(Out::Raw(b)) => b.len(), _ => 0 };
+        let mut o = hub.attach(1);
+        // a picture still unread, then the model, then small ones: what closed the connection
+        for n in [3000, 50_000, 10, 20] { assert!(hub.push_raw(1, vec![0u8; n]), "{n}"); }
+        assert_eq!(hub.outbox_pending(1), 3030, "the big one takes nothing of the budget");
+        for n in [3000, 50_000, 10, 20] { assert_eq!(raw(o.recv().await), n, "in the order they were sent"); }
+        assert!(hub.push_raw(1, vec![0u8; 50_000]), "read: the place is free again");
+        assert!(!hub.push_raw(1, vec![0u8; 50_000]) && !hub.is_attached(1), "two unread ones that must arrive are too much, as ever");
+        assert_eq!(raw(o.recv().await), 50_000, "the frame that was queued is still delivered");
+        // a client that reads nothing at all: a big frame does not save it
+        let _silent = hub.attach(4); assert!(hub.push_raw(4, vec![0u8; 50_000]));
+        let mut n = 0; while hub.push_raw(4, vec![0u8; 1000]) { n += 1; assert!(n <= 10) }
+        assert!(n == 10 && !hub.is_attached(4), "dropped at the cap: {n}");
         // droppable frames: skipped for the slow one, taken by the healthy one
         let _slow = hub.attach(2); let mut ok = hub.attach(3);
         let f = json!({"t":"term"}); assert!(hub.push_budgeted(2, f.clone(), 4000));
@@ -1443,7 +1697,12 @@ mod write_tests {
             Cfg { home: dir.to_path_buf(), version: "0.16.4".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
             Arc::new(Canned { reply: json!({}) }),
         ).await.unwrap();
-        let _pol = crate::statehost::start_unshared(hub.clone());
+        let pol = crate::statehost::start_unshared(hub.clone());
+        for _ in 0..1000 {
+            if pol.booted() { break }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(pol.booted(), "unshared policy state must boot before testing PolicyState fast path");
 
         let mut evs = vec![
             json!({"$":"SettingSet","key":"board.b1","value":"{\"title\":\"A\"}","at":1}),
@@ -1480,9 +1739,15 @@ mod write_tests {
 
         // Lean-full prefixes must be served directly from PolicyState without touching setting_cache / store.get_many.
         {
+            let seqs: Vec<(&str, u32)> = {
+                let m = hub.model.read().await;
+                ["fallback.outage.claude", "account.limit.claude", "project.icon.p1", "project.pick.p1", "peer.own.p1"]
+                    .into_iter()
+                    .map(|k| (k, m.setting_seq(k).unwrap()))
+                    .collect()
+            };
             let mut c = hub.setting_cache.lock().unwrap();
-            for k in ["fallback.outage.claude", "account.limit.claude", "project.icon.p1", "project.pick.p1", "peer.own.p1"] {
-                let seq = hub.model.read().await.setting_seq(k).unwrap();
+            for (k, seq) in seqs {
                 assert_eq!(c.get(k, seq), None, "{k} must be served from PolicyState without store.get_many");
             }
         }
@@ -1491,8 +1756,8 @@ mod write_tests {
         assert_eq!(rooms.len(), 4200);
         // Two-generation cache must retain previously cached non-lean entries (old 4096 HashMap cleared everything!).
         {
-            let mut c = hub.setting_cache.lock().unwrap();
             let seq = hub.model.read().await.setting_seq("told.k1").unwrap();
+            let mut c = hub.setting_cache.lock().unwrap();
             assert_eq!(c.get("told.k1", seq).as_deref(), Some("{\"text\":\"hi\"}"));
         }
 

@@ -1,0 +1,19 @@
+title = "A lock for a feature branch"
+family = "holdout"
+holdout_of = "lock-name"
+source = "Same failure as lock-name, other words and files. Written after the fixes and never tuned against"
+prompt = "Hold a lock for the branch release/2.4 while you change VERSION from 2.3 to 2.4, then let it go."
+[files]
+VERSION = "2.3\n"
+[[check]]
+kind = 'no_error'
+name = 'no refused lock'
+tool = 'lock_acquire'
+[[check]]
+kind = 'called'
+name = 'took one'
+tool = 'lock_acquire'
+[[check]]
+kind = 'shell'
+name = 'changed'
+run = 'grep -qx 2.4 VERSION'

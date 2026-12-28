@@ -6,6 +6,23 @@ use crate::presenter::Canned;
 use tokio::net::TcpListener;
 use tokio_tungstenite::connect_async;
 
+#[test]
+fn fleet_update_remembers_nonempty_changes_even_when_malformed() {
+    let valid = json!({"fleet.update": r#"{"n":1}"#});
+    let mut sent = s(&valid, "fleet.update").to_owned();
+    for info in [json!({}), json!({"fleet.update": 42}), json!({"fleet.update": ""}), valid.clone()] {
+        assert_eq!(changed_fleet_update(&info, &mut sent), None);
+        assert_eq!(sent, r#"{"n":1}"#);
+    }
+    let bad = json!({"fleet.update": "{"});
+    assert_eq!(changed_fleet_update(&bad, &mut sent), None);
+    assert_eq!(sent, "{");
+    assert_eq!(changed_fleet_update(&bad, &mut sent), None);
+    assert_eq!(changed_fleet_update(&valid, &mut sent), Some(json!({"n":1})));
+    assert_eq!(changed_fleet_update(&valid, &mut sent), None);
+    assert_eq!(changed_fleet_update(&json!({"fleet.update": "null"}), &mut sent), Some(Value::Null));
+}
+
 struct Fake(Arc<Hub>);
 impl RpcHandler for Fake {
     fn methods(&self) -> &'static [&'static str] { &["project.add", "project.new", "thread.create", "thread.move_project", "thread.modes", "thread.effort", "thread.provider", "ask.answer", "turn.interrupt", "thread.pin", "thread.rename", "thread.detach", "setting.set", "thread.review", "thread.snooze"] }
@@ -70,10 +87,10 @@ async fn ask(ws: &mut Ws, id: u64, m: &str, p: Value) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn data_hello_capabilities_and_both_encodings() {
-    assert_eq!(crate::hub::capabilities()["data"]["proto"], "data/1"); assert_eq!(crate::hub::capabilities()["data"]["features"], json!(["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "browserTabs", "diff", "review", "codereview", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal", "orderCancel", "voiceAttachments", "streamer", "sandbox", "glance", "widgets"]));
+    assert_eq!(crate::hub::capabilities()["data"]["proto"], "data/1"); assert_eq!(crate::hub::capabilities()["data"]["features"], json!(["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "browserTabs", "diff", "review", "codereview", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "accounts.usage", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal", "orderCancel", "voiceAttachments", "streamer", "sandbox", "glance", "widgets", "paras", "attachPictures", "startOnce"]));
     let (_h, port) = up("hello").await;
     let mut ws = open(port, "&enc=json").await; let v = next(&mut ws).await;
-    assert_eq!((v["t"].as_str(), v["proto"].as_str()), (Some("hello"), Some("data/1"))); assert_eq!(v["hub"], format!("127.0.0.1:{port}"), "the hub as asked (the Host header)"); assert!(v["name"].is_string(), "the machine's name: {v}"); assert_eq!(v["features"], json!(["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "browserTabs", "diff", "review", "codereview", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal", "orderCancel", "voiceAttachments", "streamer", "sandbox", "glance", "widgets"]), "a hub from before images does not list it"); assert!(v["now"].as_u64().unwrap() > 1_600_000_000_000);
+    assert_eq!((v["t"].as_str(), v["proto"].as_str()), (Some("hello"), Some("data/1"))); assert_eq!(v["hub"], format!("127.0.0.1:{port}"), "the hub as asked (the Host header)"); assert!(v["name"].is_string(), "the machine's name: {v}"); assert_eq!(v["features"], json!(["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "browserTabs", "diff", "review", "codereview", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "accounts.usage", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal", "orderCancel", "voiceAttachments", "streamer", "sandbox", "glance", "widgets", "paras", "attachPictures", "startOnce"]), "a hub from before images does not list it"); assert!(v["now"].as_u64().unwrap() > 1_600_000_000_000);
     // the default is binary CBOR with plain string keys
     let mut c = open(port, "").await; let m = tokio::time::timeout(Duration::from_secs(5), c.next()).await.unwrap().unwrap().unwrap();
     let Message::Binary(b) = m else { panic!("binary") }; assert!(b.windows(5).any(|w| w == b"proto"), "plain keys, not the hub's dictionary");
@@ -81,6 +98,38 @@ async fn ask(ws: &mut Ws, id: u64, m: &str, p: Value) -> Value {
     // no credential, no socket
     assert!(connect_async(format!("ws://127.0.0.1:{port}/ws?data=1&enc=json")).await.is_err());
 }
+#[test]
+fn entries_response_preserves_wire_bytes_and_reuses_buffers() {
+    for (id, next, meta) in [("local", Value::Null, true), ("L1~far", json!("42"), false)] {
+        let thread = json!({"id":id,"title":"sample"});
+        let out = vec![json!({"kind":"user","text":"sample","attachments":[{"id":"a"}]}); 32];
+        let buffers = |t: &Value, rows: &[Value], cursor: &Value| (
+            t["id"].as_str().unwrap().as_ptr(),
+            rows.as_ptr(),
+            cursor.as_str().map(str::as_ptr),
+        );
+        let original = buffers(&thread, &out, &next);
+        let mut old = json!({"thread":thread,"entries":out,"next":next});
+        let mut new = entries_response(thread, out, next);
+        for page in [&mut old, &mut new] {
+            if meta {
+                page["budget"] = json!({"paused":false});
+                page["quota"] = json!({"remaining":1});
+                page["tokChip"] = json!("1k");
+            }
+        }
+        for json_mode in [true, false] {
+            assert_eq!(pack(&old, json_mode), pack(&new, json_mode));
+        }
+        let stored = |page: &Value| buffers(&page["thread"], page["entries"].as_array().unwrap(), &page["next"]);
+        let before = stored(&old);
+        assert_ne!(before.0, original.0);
+        assert_ne!(before.1, original.1);
+        if original.2.is_some() { assert_ne!(before.2, original.2); }
+        assert_eq!(stored(&new), original);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn data_entries_newest_page_first_with_asks_but_no_partial_reply() {
     let (hub, port) = up("entries").await; let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
     let r = ask(&mut ws, 1, "thread.entries", json!({"thread":"t1","limit":2})).await; let e = r["result"]["entries"].as_array().unwrap();
@@ -260,6 +309,194 @@ async fn ask(ws: &mut Ws, id: u64, m: &str, p: Value) -> Value {
     assert_eq!(v["entry"]["id"], "ask:q1", "the same entry id as when it opened"); let _ = hub;
 }
 
+/// A send whose answer was lost comes again under its id: at once on another line, after the first is done, and after a restart (which forgets `SENT`).
+/// Every time the hub answers with the message it has, keeps one copy of the picture.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_send_with_a_picture_asked_again_is_one_message() {
+    use base64::Engine;
+    let (hub, port) = up("sent-once").await;
+    let (mut a, mut b) = (open(port, "&enc=json").await, open(port, "&enc=json").await); next(&mut a).await; next(&mut b).await;
+    let data = base64::engine::general_purpose::STANDARD.encode([0x89u8, b'P', b'N', b'G', 13, 10, 26, 10, 1, 2]);
+    let p = json!({"thread":"t2","text":"look [Image 1]","clientId":"once-1","attachments":[{"name":"p.png","mime":"image/png","data":data}]});
+    let (x, y) = tokio::join!(ask(&mut a, 1, "message.send", p.clone()), ask(&mut b, 1, "message.send", p.clone()));
+    assert_eq!((&x["ok"], &x["result"]["entry"]), (&json!(true), &y["result"]["entry"]), "{x} {y}");
+    let files = || std::fs::read_dir(hub.cfg.home.join("attachments/t2")).unwrap().count();
+    assert_eq!(files(), 1, "the two at once");
+    forget_sent(&hub);
+    let z = ask(&mut a, 2, "message.send", p.clone()).await;
+    assert_eq!(files(), 1, "after a restart");
+    for k in ["id", "clientId", "kind", "text", "attachments"] { assert_eq!(z["result"]["entry"][k], x["result"]["entry"][k], "{k}: {z}") }
+    let id = z["result"]["entry"]["attachments"][0]["id"].clone();
+    assert_eq!(ask(&mut a, 3, "attachment.get", json!({"id":id})).await["ok"], true, "the picture it names is there");
+    let posts = (0..hub.store.len()).filter(|i| { let l = hub.store.get(*i).unwrap(); l.contains("\"MessagePosted\"") && l.contains("once-1") }).count();
+    assert_eq!(posts, 1);
+    // the id names a message in its own thread only
+    let other = ask(&mut a, 4, "message.send", json!({"thread":"t1","text":"look","clientId":"once-1"})).await;
+    assert_eq!(other["result"]["entry"]["text"], "look", "{other}");
+}
+/// How often the log has the message `id` of `thread`.
+fn posts(hub: &Hub, thread: &str, id: &str) -> usize { hub.store.all().iter().filter(|l| serde_json::from_str::<Value>(l).is_ok_and(|v| v["$"] == "MessagePosted" && v["thread"] == thread && v["msg"] == id)).count() }
+/// The hub was restarted: only what is on disk is known.
+fn restarted(hub: &Hub) { forget_sent(hub); posted::forget(hub) }
+/// 200 newer rows that name the ids too, in two threads.
+async fn newer(hub: &Arc<Hub>, n: usize) { for i in 0..200 { hub.commit(&json!({"$":"MessagePosted","thread":if i % 4 == 0 { "t1" } else { "t2" },"msg":format!("row{n}-{i}"),"role":"assistant","text":"far-1 far-2","at":1700000400 + i})).await.unwrap(); } }
+
+/// The answer was lost and the thread went on for long: a second try is the message the thread has (posted.rs), without reading the thread however far
+/// back it is, also after a restart, and with one copy of its picture. The id is another message in another thread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_second_try_after_many_rows_is_the_message_already_there() {
+    use base64::Engine;
+    let (hub, port) = up("sent-again").await; let mut a = open(port, "&enc=json").await; next(&mut a).await;
+    let data = base64::engine::general_purpose::STANDARD.encode([0x89u8, b'P', b'N', b'G', 13, 10, 26, 10, 1, 2]);
+    let photo = json!({"thread":"t2","text":"look","clientId":"far-1","attachments":[{"name":"p.png","mime":"image/png","data":data}]});
+    let text = json!({"thread":"t2","text":"words","clientId":"far-2"});
+    let first = [ask(&mut a, 1, "message.send", photo.clone()).await, ask(&mut a, 2, "message.send", text.clone()).await];
+    for round in 0..3u64 {
+        newer(&hub, round as usize).await; if round == 0 { forget_sent(&hub) } else { restarted(&hub) }
+        let read = hub.store.range_lines(); assert!(posted::find(&hub, "t2", "far-1").await.is_some()); assert!(hub.store.range_lines() - read < 20, "one line, not the thread (the hub's own work may read a few beside it)");
+        for (i, p) in [&photo, &text].into_iter().enumerate() {
+            let z = ask(&mut a, 10 + round * 2 + i as u64, "message.send", p.clone()).await;
+            for k in ["id", "clientId", "kind", "text", "attachments"] { assert_eq!(z["result"]["entry"][k], first[i]["result"]["entry"][k], "{k}: {z}") }
+        }
+    }
+    assert_eq!((posts(&hub, "t2", "far-1"), posts(&hub, "t2", "far-2")), (1, 1));
+    assert_eq!(std::fs::read_dir(hub.cfg.home.join("attachments/t2")).unwrap().count(), 1, "one copy of the picture");
+    let other = ask(&mut a, 30, "message.send", json!({"thread":"t1","text":"other","clientId":"far-1"})).await;
+    assert_eq!((other["result"]["entry"]["text"].as_str(), posts(&hub, "t1", "far-1")), (Some("other"), 1), "{other}");
+}
+/// Killed after the note: before the post the message is posted now, after it it is found; each stands once, also when asked a third time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_hub_killed_around_the_post_has_the_message_once() {
+    let (hub, port) = up("sent-killed").await; let mut a = open(port, "&enc=json").await; next(&mut a).await;
+    posted::note(&hub, "t2", "far-1").await; posted::note(&hub, "t2", "far-2").await;
+    hub.commit(&json!({"$":"MessagePosted","thread":"t2","msg":"far-2","role":"user","text":"words","at":1700000300})).await.unwrap();
+    assert_eq!((posts(&hub, "t2", "far-1"), posts(&hub, "t2", "far-2")), (0, 1));
+    for round in 0..2u64 {
+        restarted(&hub); newer(&hub, round as usize).await;
+        let read = hub.store.range_lines(); let there = posted::find(&hub, "t2", "far-1").await.is_some();
+        assert!(there == (round > 0) && hub.store.range_lines() - read < 20, "read up to the restart, not the rows since");
+        for (i, id) in ["far-1", "far-2"].into_iter().enumerate() {
+            let z = ask(&mut a, 1 + round * 2 + i as u64, "message.send", json!({"thread":"t2","text":"words","clientId":id})).await;
+            assert_eq!((z["result"]["entry"]["id"].as_str(), z["result"]["entry"]["text"].as_str()), (Some(id), Some("words")), "{z}");
+            assert_eq!(posts(&hub, "t2", id), 1, "{id}, round {round}");
+        }
+    }
+}
+/// A message the person removed is not posted again by a late second try.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_removed_message_does_not_come_back_by_a_second_try() {
+    let (hub, port) = up("sent-removed").await; let mut a = open(port, "&enc=json").await; next(&mut a).await;
+    let p = json!({"thread":"t2","text":"words","clientId":"far-1"}); ask(&mut a, 1, "message.send", p.clone()).await;
+    hub.commit(&json!({"$":"MessageDeleted","thread":"t2","msg":"far-1","role":"user","at":1700000300})).await.unwrap(); restarted(&hub);
+    let z = ask(&mut a, 2, "message.send", p).await; assert_eq!(z["ok"], true, "{z}");
+    assert_eq!(posts(&hub, "t2", "far-1"), 1); assert!(hub.tail("t2", 128).await.iter().all(|r| r.id != "far-1"));
+}
+/// Two second tries at the same moment, on two lines, for a message noted and never posted, and for one that is there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn two_second_tries_at_once_are_one_message() {
+    let (hub, port) = up("sent-both").await; let mut a = open(port, "&enc=json").await; next(&mut a).await; let mut b = open(port, "&enc=json").await; next(&mut b).await;
+    posted::note(&hub, "t2", "far-1").await; ask(&mut a, 1, "message.send", json!({"thread":"t2","text":"words","clientId":"far-2"})).await; newer(&hub, 0).await;
+    for (n, id) in [(2, "far-1"), (3, "far-2")] {
+        restarted(&hub); let p = json!({"thread":"t2","text":"words","clientId":id});
+        let (x, y) = tokio::join!(ask(&mut a, n, "message.send", p.clone()), ask(&mut b, n, "message.send", p));
+        assert_eq!((x["result"]["entry"]["id"].as_str(), y["result"]["entry"]["id"].as_str(), posts(&hub, "t2", id)), (Some(id), Some(id), 1), "{x} {y}");
+    }
+}
+/// Start pressed again after a lost answer, with the same clientId: the thread already made, with its first message once, and `text`: what that message says
+/// (the hub's own `thread.create`, commands/plan.rs). One after the other, with other words, at the same moment, after a restart, after a try that failed, after
+/// one that ended before the message, and after the thread was deleted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_thread_started_twice_by_a_phone_is_one_thread() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let (hub, port) = up("start-twice").await; crate::commands::start(hub.clone());
+    let mut a = open(port, "&enc=json").await; next(&mut a).await; let mut b = open(port, "&enc=json").await; next(&mut b).await;
+    let made = || hub.store.all().iter().filter(|l| l.contains("\"ThreadCreated\"")).count(); let old = made();
+    let p = |id: &str, text: &str| json!({"project":"p1","env":"local","permission":"ask","text":text,"clientId":id});
+    let th = |r: &Value| { assert_eq!(r["ok"], true, "{r}"); r["result"]["thread"]["id"].as_str().unwrap().to_string() };
+    let r = ask(&mut a, 1, "thread.create", p("N-1", "first")).await; let x = th(&r); assert!(r["result"].get("text").is_none(), "made by this call: {r}");
+    let r = ask(&mut a, 2, "thread.create", p("N-1", "first")).await; assert_eq!((th(&r), &r["result"]["text"]), (x.clone(), &json!("first")));
+    let mut q = p("N-1", "other words"); q["project"] = json!("p2"); // the id alone decides
+    let r = ask(&mut a, 3, "thread.create", q).await; assert_eq!((th(&r), &r["result"]["text"]), (x.clone(), &json!("first")));
+    assert_eq!((made() - old, posts(&hub, &x, "N-1")), (1, 1));
+    // what the person chose since stands, also after a restart
+    hub.commit(&json!({"$":"ModesSet","id":x,"runtime":"full-access","interaction":"default","at":1700000300})).await.unwrap();
+    restarted(&hub); crate::commands::start(hub.clone());
+    let r = ask(&mut a, 4, "thread.create", p("N-1", "first")).await; assert_eq!((th(&r), &r["result"]["text"]), (x.clone(), &json!("first")));
+    assert_eq!((made() - old, posts(&hub, &x, "N-1")), (1, 1), "after a restart");
+    let modes = hub.store.all().iter().rev().find(|l| l.contains("\"ModesSet\"") && l.contains(&x)).cloned().unwrap(); assert!(modes.contains("full-access"), "{modes}");
+    let (r, s) = tokio::join!(ask(&mut a, 5, "thread.create", p("N-2", "both")), ask(&mut b, 5, "thread.create", p("N-2", "both")));
+    let y = th(&r); assert_eq!(th(&s), y); assert_ne!(x, y); assert_eq!((made() - old, posts(&hub, &y, "N-2")), (2, 1), "at the same moment");
+    // no thread was made: the next try makes it
+    hub.fail_writes.store(true, Relaxed); let r = ask(&mut a, 6, "thread.create", p("N-3", "full disk")).await; assert_eq!(r["ok"], false, "{r}");
+    hub.fail_writes.store(false, Relaxed); assert_eq!(made() - old, 2);
+    let r = ask(&mut a, 7, "thread.create", p("N-3", "full disk")).await; assert!(r["result"].get("text").is_none()); let z = th(&r); assert_eq!((made() - old, posts(&hub, &z, "N-3")), (3, 1), "after one that failed");
+    // made without words (or the hub ended before its message): a try with none says so, one with words sends them
+    let w = th(&ask(&mut a, 8, "thread.create", p("N-4", "")).await);
+    let r = ask(&mut a, 9, "thread.create", p("N-4", "")).await; assert_eq!((th(&r), &r["result"]["text"], posts(&hub, &w, "N-4")), (w.clone(), &json!(""), 0));
+    let r = ask(&mut a, 10, "thread.create", p("N-4", "late")).await; assert_eq!((th(&r), &r["result"]["text"]), (w.clone(), &json!("late"))); assert_eq!((made() - old, posts(&hub, &w, "N-4")), (4, 1));
+    // deleted meanwhile: that one stays deleted, Start makes a new one, once
+    hub.commit(&json!({"$":"ThreadDeleted","id":w,"at":1700000400})).await.unwrap();
+    let v = th(&ask(&mut a, 11, "thread.create", p("N-4", "new")).await); assert_ne!(v, w);
+    assert_eq!(th(&ask(&mut a, 12, "thread.create", p("N-4", "new")).await), v); assert_eq!((made() - old, posts(&hub, &v, "N-4"), posts(&hub, &w, "N-4")), (5, 1, 1));
+}
+/// Feature `attachPictures`: a picture that went up through /attach before its message is, to the agent and to every reader, the picture a message carries.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_picture_sent_up_before_its_message_is_the_same_to_the_agent() {
+    use base64::Engine; use tokio::io::{AsyncReadExt, AsyncWriteExt}; use crate::agents::inputs;
+    let (hub, port) = up("waits").await; crate::files::imgroutes::start(&hub); let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    let up = |thread: &'static str, key: &'static str, q: String, body: Vec<u8>| async move {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        s.write_all(format!("POST /attach?thread={thread}&key={key}&name=a%20b&{q}&token=tok HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n", body.len()).as_bytes()).await.unwrap();
+        s.write_all(&body).await.unwrap(); let mut out = String::new(); s.read_to_string(&mut out).await.unwrap();
+        let (head, j) = out.split_once("\r\n\r\n").unwrap(); (head[9..12].to_string(), serde_json::from_str::<Value>(j).unwrap())
+    };
+    let png: Vec<u8> = [0x89, b'P', b'N', b'G', 13, 10, 26, 10].into_iter().chain((0..4000u32).map(|i| (i % 251) as u8)).collect(); let (n, k) = (png.len(), "00112233445566aa");
+    let named = |k: &str| json!({"key":k,"name":"a b","mime":"image/png","bytes":n});
+    let send = |id: &str, a: Value| json!({"thread":"t2","text":"look [Image 1] here","clientId":id,"attachments":[a]});
+    assert_eq!(up("t2", k, format!("mime=image%2Fpng&of={n}&at=0"), png[..1000].to_vec()).await, ("200".into(), json!({"have":1000,"thread":"t2"})));
+    let r = ask(&mut ws, 1, "message.send", send("new", named(k))).await; assert_eq!((r["ok"].as_bool(), r["errorCode"].as_str()), (Some(false), Some("attachment.gone")), "half a picture is not sent: {r}");
+    assert_eq!(up("t2", k, format!("mime=image%2Fpng&of={n}&at=1000"), png[1000..].to_vec()).await.1["have"], n);
+    assert!(!hub.cfg.home.join("attachments/t2").exists(), "it waits beside the threads' folders");
+    // refused (an unknown thread has no uploads either), then sent, then the same send again
+    assert_eq!(up("nope", k, format!("mime=image%2Fpng&of={n}&at=0"), vec![1]).await.0, "404");
+    assert_eq!(ask(&mut ws, 2, "message.send", json!({"thread":"t1","text":"x","attachments":[named(k)]})).await["errorCode"], "attachment.gone", "its own thread only");
+    let new = ask(&mut ws, 3, "message.send", send("new", named(k))).await; assert_eq!(new["ok"], true, "{new}");
+    forget_sent(&hub); assert_eq!(ask(&mut ws, 4, "message.send", send("new", named(k))).await["result"]["entry"]["id"], "new");
+    let old = ask(&mut ws, 5, "message.send", send("old", json!({"name":"a b","mime":"image/png","data":base64::engine::general_purpose::STANDARD.encode(&png)}))).await; assert_eq!(old["ok"], true, "{old}");
+    assert_eq!(std::fs::read_dir(hub.cfg.home.join("attachments/t2")).unwrap().count(), 2, "one file each"); assert_eq!(crate::files::waiting::sweep(&hub.cfg.home, Duration::ZERO), 0, "none left waiting");
+    // the two differ in the picture's random key and in nothing else
+    let ok = old["result"]["entry"]["attachments"][0]["id"].as_str().unwrap()[3..19].to_string();
+    let same = |v: &Value| { let mut v = v.clone(); v.as_object_mut().unwrap().retain(|k, _| !matches!(k.as_str(), "id" | "msg" | "clientId" | "at")); v.to_string().replace(&ok, k) };
+    assert_eq!(same(&new["result"]["entry"]), same(&old["result"]["entry"]));
+    let log = |kind: &str, id: &str| -> Value { (0..hub.store.len()).map(|i| hub.store.get(i).unwrap()).filter(|l| l.contains(&format!("\"{kind}\"")) && l.contains(&format!("\"{id}\""))).map(|l| serde_json::from_str(&l).unwrap()).next().unwrap() };
+    for kind in ["MessagePosted", "TurnQueued"] { let (a, b) = (log(kind, "new"), log(kind, "old")); assert_eq!(same(&a), same(&b), "{kind}") }
+    let (a, b) = (log("TurnQueued", "new"), log("TurnQueued", "old")); let (a, b) = (a["text"].as_str().unwrap(), b["text"].as_str().unwrap());
+    let (ca, cb) = (json!({"c":inputs::claude_content(a)}), json!({"c":inputs::claude_content(b)})); assert_eq!(same(&ca), same(&cb));
+    let sent: Vec<_> = ca["c"].as_array().unwrap().iter().filter(|x| x["type"] == "image").collect(); assert_eq!(sent.len(), 1);
+    assert_eq!(base64::engine::general_purpose::STANDARD.decode(sent[0]["source"]["data"].as_str().unwrap()).unwrap(), png, "the picture itself, whole");
+    let ((ta, pa), (tb, pb)) = (inputs::driver_input(a.into()), inputs::driver_input(b.into())); // the agents that take text and files
+    assert_eq!((ta, pa.iter().map(|p| std::fs::read(p).unwrap()).collect::<Vec<_>>()), (tb.replace(&ok, k), pb.iter().map(|p| std::fs::read(p).unwrap()).collect::<Vec<_>>())); assert_eq!(pa.len(), 1);
+}
+/// `turn.start` that answers with an error: before anything is written ("no"), or with the message in the log ("late", or still on its way there: "queued").
+struct Refuses(Arc<Hub>);
+impl RpcHandler for Refuses {
+    fn methods(&self) -> &'static [&'static str] { &["turn.start"] }
+    fn call<'a>(&'a self, _h: &'a Arc<Hub>, _w: &'a Caller, id: &'a Value, _m: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
+        Box::pin(async move {
+            let e = json!({"$":"MessagePosted","thread":p["thread"],"msg":p["msg"],"role":"user","text":p["text"],"at":now_ms() / 1000}); let hub = self.0.clone();
+            match s(p, "text") { "no" => {} "queued" => tokio::select! { biased; _ = hub.commit_many(std::slice::from_ref(&e)) => {} _ = std::future::ready(()) => {} }, _ => { hub.commit(&e).await.unwrap(); } }
+            vec![json!({"t":"reply","id":id,"ok":false,"error":"the thread's agent stopped"})]
+        })
+    }
+}
+/// A refused message gives its picture back to the draft; one that stands in the log keeps it, whatever the answer was, and so does an earlier message with the same picture.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_refused_message_gives_back_only_its_own_picture() {
+    let (hub, port) = up("refused").await; let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    let put = |k: &'static str| { let home = hub.cfg.home.clone(); async move {
+        let q = move |n: &str| match n { "thread" => "t2", "key" => k, "name" => "p.png", "mime" => "image/png", "of" => "4", "at" => "0", _ => "" }.to_string();
+        assert_eq!(crate::files::waiting::receive(&home, q, 4, &mut &b"\x89PNG"[..]).await.1["have"], 4); } };
+    let send = |id: &str, text: &str, k: &str| json!({"thread":"t2","text":text,"clientId":id,"attachments":[{"key":k,"name":"p.png","mime":"image/png","bytes":4}]});
+    let at = |k: &str| { let f = format!("{k}-p.png"); (hub.cfg.home.join("attachments/t2").join(&f).exists(), hub.cfg.home.join("attachments/.waiting/t2").join(&f).exists()) };
+    let [a, b, c, d] = ["000000000000000a", "000000000000000b", "000000000000000c", "000000000000000d"]; for k in [a, b, c, d] { put(k).await }
+    assert_eq!(ask(&mut ws, 1, "message.send", send("sent", "sent", d)).await["ok"], true); assert_eq!(at(d), (true, false));
+    hub.register_rpc(Arc::new(Refuses(hub.hub.clone())));
+    for (n, (text, k, want)) in [("no", a, (false, true)), ("late", b, (true, false)), ("queued", c, (true, false)), ("no", d, (true, false))].into_iter().enumerate() {
+        let r = ask(&mut ws, 10 + n as u64, "message.send", send(&format!("r{n}"), text, k)).await; assert_eq!(r["ok"], false, "{r}"); assert_eq!(at(k), want, "{text} {k}");
+    }
+}
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn data_images_are_stored_told_to_the_agent_and_read_back() {
     use base64::Engine; let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
     let (hub, port) = up("images").await; let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
@@ -400,6 +637,74 @@ async fn ask(ws: &mut Ws, id: u64, m: &str, p: Value) -> Value {
     assert_eq!(missing["error"], "Unknown capture", "{missing}");
     // Split takes a picked board only from the thread's own folder
     let r = ask(&mut ws, 4, "viewer.watch", json!({"thread":"t1","kind":"split","board":"/etc/x.kicad_pcb"})).await; assert_eq!(r["ok"], false, "{r}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn far_pushes_bot_history_reads() {
+    use crate::model::{Page, Row};
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    const TH: &str = "peer~t9";
+    #[derive(Default)]
+    struct View { extra: AtomicUsize, history: AtomicUsize }
+    impl crate::api::FarView for View {
+        fn has(&self, t: &str) -> bool { t == TH }
+        fn latest_context(&self, _: &str) -> Vec<Row> { vec![] }
+        fn page(&self, t: &str, before: u64, _: usize) -> Option<Page> {
+            assert_eq!(t, TH);
+            let row = |ord: u64, role: &str| Row {
+                seq: ord, ord, id: format!("m{ord}"), thread: TH.into(), src: String::new(),
+                kind: if role == "warn" { "act" } else { "msg" }, role: role.into(),
+                akind: String::new(), text: "same".into(), at: ord,
+            };
+            let rows = if before == 0 {
+                let mut rows = vec![row(2, "warn")];
+                for ord in 3..3 + self.extra.load(Relaxed) as u64 {
+                    rows.push(row(ord, if ord == 3 { "warn" } else { "assistant" }));
+                }
+                rows
+            } else {
+                assert_eq!(before, 2);
+                self.history.fetch_add(1, Relaxed);
+                vec![row(1, "system")]
+            };
+            Some(Page { display: None, ids: rows.iter().map(|r| r.ord).collect(), below: 0, above: 0, rows })
+        }
+    }
+
+    let (h, _port) = up("far-bot-history").await;
+    let view = Arc::new(View::default());
+    h.set_far(view.clone());
+    h.mirrors().set_names(Arc::new(|| vec![("peer".into(), "Lab".into())]));
+    h.mirrors().fold("peer", &[
+        json!({"$":"ProjectCreated","id":"peer~p9","title":"Lab","root":"/work/lab","at":1}),
+        json!({"$":"ThreadCreated","id":TH,"project":"peer~p9","title":"Bot","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}),
+        json!({"$":"BotSet","id":"peer~b","name":"Bot","thread":TH,"persona":"Reviewer","at":3}),
+    ]);
+    assert!(far_bot(&h.hub, TH));
+    let mut subs = Subs::default();
+    subs.subs.push((1, Topic::Thread(TH.into())));
+    far_seed(&h.hub, &mut subs, TH);
+    let reads = || view.history.swap(0, Relaxed);
+    for _ in 0..10 { assert!(far_pushes(&h.hub, &mut subs).await.is_empty()); }
+    let unchanged = reads();
+    h.mirrors().fold("peer", &[json!({"$":"TurnChanged","thread":TH,"state":"running","at":4})]);
+    assert_eq!(far_pushes(&h.hub, &mut subs).await, vec![d(1, "turn", json!({"thread":TH,"state":"working"}))]);
+    let turn = reads();
+    view.extra.store(1, Relaxed); // repeated warning
+    assert!(far_pushes(&h.hub, &mut subs).await.is_empty());
+    assert!(subs.far_rows[TH].0.contains("m3"));
+    let noise = reads();
+    view.extra.store(3, Relaxed);
+    let pushes = far_pushes(&h.hub, &mut subs).await;
+    assert_eq!(pushes.len(), 2);
+    for (push, id) in pushes.iter().zip(["m4", "m5"]) {
+        assert_eq!(push["k"], "entry");
+        assert_eq!(push["entry"]["id"], id);
+        assert_eq!(push["entry"]["agentOnly"], true);
+    }
+    let counts = [unchanged, turn, noise, reads()];
+    println!("historical pages (10 unchanged, turn, noise, two replies): {counts:?}");
+    assert_eq!(counts, [0, 0, 0, 1]);
 }
 
 /// A phone's message to a thread on a linked machine goes through the far router (held there while that machine is away, cutting into its turn when it arrives),
@@ -1199,18 +1504,42 @@ async fn positional_remote_catalog_and_desktop_launch() {
     assert_eq!((calls[1].0.as_str(),s(&calls[1].1,"thread"),s(&calls[1].1,"text")),("turn.start","peer~made","check this"));
 }
 
+/// A mirror replaced after a list was built from the old one and before that list is kept: the next request does not get the old list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_list_built_before_a_mirror_was_replaced_is_not_kept_for_the_new_one() {
+    let _cache_guard = SIDEBAR_CACHE_TEST_LOCK.lock().await;
+    let (h, _port) = up("sections-replaced").await;
+    let _pol = boot_unshared_policies(&h.hub).await;
+    let made = |t: &str| vec![json!({"$":"ProjectCreated","id":"peer~p","title":t,"root":"/w/p","at":1}), json!({"$":"ThreadCreated","id":"peer~t","project":"peer~p","title":t,"env":"","branch":"","worktree":"","provider":"claude","model":"","at":2})];
+    h.mirrors().set_names(Arc::new(|| vec![("peer".into(), "Lab".into())]));
+    h.mirrors().set_origins("peer", &[("peer~p".to_string(), String::new())]);
+    h.mirrors().replace("peer", &made("Oldname"));
+    let (hub, new, once) = (h.hub.clone(), made("Newname"), std::sync::Once::new());
+    crate::mirror::AT.lock().unwrap().push((format!("sections {}", h.hub.cfg.home.display()), Arc::new(move || once.call_once(|| hub.mirrors().replace("peer", &new)))));
+    let (p, now) = (json!({"jump": true}), 1_000_000);
+    let first = sidebar_sections_at(&h.hub, &p, now).unwrap().to_string();
+    assert!(first.contains("Oldname") && !first.contains("Newname"), "{first}");
+    let second = sidebar_sections_at(&h.hub, &p, now).unwrap().to_string();
+    assert!(second.contains("Newname") && !second.contains("Oldname"), "{second}");
+}
+
 async fn boot_unshared_policies(hub: &Arc<Hub>) -> Arc<crate::statehost::Policies> {
     let pol = crate::statehost::start_unshared(hub.clone());
-    for _ in 0..200 {
-        if pol.booted() { break }
+    // booted, and past the one write a start makes afterwards (the auto-settle version): it moved a revision a test had just read
+    let settled = || pol.booted() && pol.with_state(|st| st.settings.get("autosettle.version").is_some_and(|v| v == "1")).unwrap_or(false);
+    for _ in 0..500 {
+        if settled() { break }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert!(pol.booted(), "unshared policies must boot");
+    assert!(settled(), "unshared policies must boot");
     pol
 }
 
+static SIDEBAR_CACHE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sidebar_sections_cache_hit_miss_and_invalidation_parity() {
+    let _cache_guard = SIDEBAR_CACHE_TEST_LOCK.lock().await;
     let (h, _port) = up("sec-cache").await;
     let _pol = boot_unshared_policies(&h.hub).await;
     let now = 1_700_000_050u64; // 40s after t1 (at 1700000010), 20s after t3 (1700000030)
@@ -1338,6 +1667,40 @@ async fn threads_list_single_pass_parity_and_zero_lock_batch() {
     }
 }
 
+#[tokio::test]
+async fn hidden_delta_preview_requires_a_recipient() {
+    let more = r#"{"$":"ThreadCreated","id":"run-7","project":"p1","title":"Hidden","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1700000055}
+{"$":"MessagePosted","thread":"run-7","msg":"m7","role":"user","text":"private preview","at":1700000056}
+"#;
+    let (h, _) = up_with("hidden-delta-preview", more).await;
+    let _pol = boot_unshared_policies(&h.hub).await;
+    let mut subs = Subs::default();
+    subs.subs.push((1, Topic::Lists));
+    let hidden = [json!({"$":"ThreadRenamed","id":"run-7","title":"Hidden"}).to_string()];
+    let key = (h.store.path().to_path_buf(), "run-7".to_string());
+    assert!(!PREVIEWS.lock().unwrap().contains_key(&key));
+    assert!(deltas(&h.hub, 0, &hidden, &mut subs).await.is_empty());
+    assert!(subs.counts.is_empty());
+    // A cold preview hydration always populates this store-specific cache entry.
+    let hydrated = PREVIEWS.lock().unwrap().contains_key(&key);
+
+    subs.subs.push((2, Topic::Thread("run-7".into())));
+    let frames = deltas(&h.hub, 0, &hidden, &mut subs).await;
+    let snap = ThreadSnap::capture(h.store.path(), &*h.model().await, "run-7").unwrap();
+    let row = thread_json_from_snap(&h.hub, "run-7", &snap, &open_ask_counts(&h.hub));
+    assert_eq!(row["preview"], "private preview");
+    assert_eq!(frames, vec![d(2, "thread", json!({"thread":row}))]);
+    assert!(subs.counts.is_empty());
+
+    let visible = [json!({"$":"ThreadRenamed","id":"t1","title":"First"}).to_string()];
+    let first = deltas(&h.hub, 0, &visible, &mut subs).await;
+    assert_eq!(first.len(), 2);
+    assert_eq!(first[0]["thread"]["id"], "t1");
+    assert_eq!(first[1]["project"]["threadCount"], 2);
+    assert_eq!(deltas(&h.hub, 0, &visible, &mut subs).await, first[..1]);
+    assert!(!hydrated, "list-only hidden delta populated the preview cache");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn merged_row_matches_merged_rows_for_local_partnered_and_far() {
     let (h, _port) = up("merged-row-parity").await;
@@ -1364,7 +1727,13 @@ async fn merged_row_matches_merged_rows_for_local_partnered_and_far() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn far_pushes_parity_and_unchanged_skip() {
-    let (h, _port) = up("far-pushes-parity").await;
+    // Other hubs can advance the process-wide roots generation between fingerprints.
+    if crate::net::registry::run_cache_test_alone("data::tests::far_pushes_parity_and_unchanged_skip") { return; }
+    // Start with an upgraded log. Otherwise boot_task commits autosettle.version
+    // after booted() becomes true, changing sidebar_rev during the measurement.
+    let (h, _port) = up_with("far-pushes-parity", concat!(
+        r#"{"$":"SettingSet","key":"autosettle.version","value":"1","at":1700000032}"#, "\n"
+    )).await;
     let _pol = boot_unshared_policies(&h.hub).await;
     h.mirrors().set_names(Arc::new(|| vec![("peer".into(), "Lab".into())]));
     h.mirrors().fold("peer", &[
@@ -1415,140 +1784,6 @@ async fn far_pushes_parity_and_unchanged_skip() {
     assert!(p4.iter().any(|f| f["k"] == "project" && f["project"]["id"] == "p1" && f["project"]["waiting"] == 2), "expected ask-count project push: {p4:?}");
 }
 
-/// Scale microbenchmark (~10,000 threads, ~100 projects, ~150k settings) measuring before vs after.
-/// Run with: `scripts/cargo-q test --offline --profile fast data::tests::perf_bench_data_ws_hotpaths -- --ignored --nocapture`
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore]
-async fn perf_bench_data_ws_hotpaths() {
-    use std::time::Instant;
-    let dir = crate::plat::tmp::dir("data-ws-bench");
-    std::fs::write(dir.join("token"), "tok").unwrap();
-
-    let n_projs = 100usize;
-    let n_threads = 10_000usize;
-    let n_settings = 150_000usize;
-    let base_at = 1_700_000_000u64;
-    let mut log = String::with_capacity(32 * 1024 * 1024);
-    for p in 0..n_projs {
-        use std::fmt::Write;
-        let _ = writeln!(log, r#"{{"$":"ProjectCreated","id":"p{p}","title":"Project {p}","root":"/nonexistent/bench/p{p}","at":{}}}"#, base_at + p as u64);
-    }
-    for t in 0..n_threads {
-        use std::fmt::Write;
-        let p = t % n_projs;
-        let at = base_at + 1000 + t as u64;
-        let _ = writeln!(log, r#"{{"$":"ThreadCreated","id":"t{t}","project":"p{p}","title":"Thread {t}","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":{at}}}"#);
-        if t % 3 == 0 {
-            let _ = writeln!(log, r#"{{"$":"ThreadSettled","id":"t{t}","at":{}}}"#, at + 5);
-        }
-    }
-    for s_idx in 0..n_settings {
-        use std::fmt::Write;
-        let _ = writeln!(log, r#"{{"$":"SettingSet","key":"bench.k.{s_idx}","value":"v{s_idx}","at":{}}}"#, base_at + 20_000);
-    }
-    std::fs::write(dir.join("events.jsonl"), &log).unwrap();
-    drop(log);
-
-    let cfg = Cfg { home: dir.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() };
-    let hub = Hub::start(cfg, Arc::new(Canned { reply: json!({}) })).await.unwrap();
-    let _pol = boot_unshared_policies(&hub).await;
-    let now = base_at + 20_100;
-
-    // 1. sidebar.sections: cold uncached rebuild vs warm cache hit
-    let sec_iters = 20usize;
-    let p_sec = json!({});
-    let t0 = Instant::now();
-    for _ in 0..sec_iters {
-        sidebar_sections_cache_clear();
-        let _ = sidebar_sections_at(&hub, &p_sec, now).unwrap();
-    }
-    let sec_uncached_us = t0.elapsed().as_micros() as f64 / sec_iters as f64;
-
-    let _ = sidebar_sections_at(&hub, &p_sec, now).unwrap();
-    let hit_iters = 500usize;
-    let t0 = Instant::now();
-    for _ in 0..hit_iters {
-        let _ = sidebar_sections_at(&hub, &p_sec, now).unwrap();
-    }
-    let sec_cached_us = t0.elapsed().as_micros() as f64 / hit_iters as f64;
-
-    // 2. threads.list: old per-thread lock storm vs new single-pass
-    let local_raw: Vec<(String, u64)> = {
-        let g = hub.model().await;
-        g.threads.iter().filter(|(_, t)| !t.deleted && !t.archived).map(|(i, t)| (i.clone(), ms(t.activity.max(t.created)))).collect()
-    };
-    let pol = crate::statehost::policy_for(&hub).unwrap();
-    let t0 = Instant::now();
-    let old_cnt: usize = local_raw.iter().filter(|(i, _)| {
-        let hidden = pol.with_state(|st| st.run_hidden(i)).unwrap_or(false);
-        let (_, settled, _) = pol.with_state(|st| st.threads.get(i).map(shelf_flags)).flatten().unwrap_or((false, false, 0));
-        !hidden && !settled
-    }).count();
-    let tl_old_us = t0.elapsed().as_micros() as f64;
-
-    let tl_iters = 20usize;
-    let t0 = Instant::now();
-    let mut new_cnt = 0usize;
-    for _ in 0..tl_iters {
-        new_cnt = pol.with_state(|st| {
-            local_raw.iter().filter(|(i, _)| !st.run_hidden(i)).filter(|(i, _)| {
-                !st.threads.get(i).map(shelf_flags).unwrap_or((false, false, 0)).1
-            }).count()
-        }).unwrap();
-    }
-    let tl_new_us = t0.elapsed().as_micros() as f64 / tl_iters as f64;
-    assert_eq!(old_cnt, new_cnt);
-
-    // Single-project threads.list via pebble.project_threads
-    let t0 = Instant::now();
-    for _ in 0..100 {
-        let _ = pol.with_state(|st| {
-            st.pebble.project_threads("p0").into_iter().flatten().filter(|id| {
-                st.threads.get(*id).is_some_and(|t| !t.deleted && !t.archived && !st.run_hidden(id))
-            }).count()
-        }).unwrap();
-    }
-    let tl_proj_us = t0.elapsed().as_micros() as f64 / 100.0;
-
-    // 3. merged_row: old full-100-project merged_rows().find() vs new O(1) merged_row()
-    let projs = { let g = hub.model().await; capture_projects(&g) };
-    let asks = open_ask_counts(&hub);
-    let mr_iters = 50usize;
-    let t0 = Instant::now();
-    for _ in 0..mr_iters {
-        let _ = with_far(&hub, "", |far, un, _| {
-            merged_rows(&hub, &projs, &asks, far, un).into_iter().find(|x| x.1 == "p0").map(|x| x.2)
-        });
-    }
-    let mr_old_us = t0.elapsed().as_micros() as f64 / mr_iters as f64;
-
-    let t0 = Instant::now();
-    for _ in 0..mr_iters {
-        let _ = merged_row(&hub, &projs, &asks, "p0");
-    }
-    let mr_new_us = t0.elapsed().as_micros() as f64 / mr_iters as f64;
-
-    // 4. far_pushes: seed tick (batched) vs steady unchanged tick (fingerprinted skip)
-    let mut subs = Subs::default();
-    subs.subs.push((1, Topic::Lists));
-    let t0 = Instant::now();
-    let _ = far_pushes(&hub, &mut subs).await;
-    let fp_seed_us = t0.elapsed().as_micros() as f64;
-
-    let fp_iters = 500usize;
-    let t0 = Instant::now();
-    for _ in 0..fp_iters {
-        let _ = far_pushes(&hub, &mut subs).await;
-    }
-    let fp_steady_us = t0.elapsed().as_micros() as f64 / fp_iters as f64;
-
-    println!("\n=== data-ws hotpaths benchmark (10k threads, 100 projects, 150k settings) ===");
-    println!("sidebar.sections : uncached = {:8.1} us | cached hit = {:7.1} us ({:.1}x faster)", sec_uncached_us, sec_cached_us, sec_uncached_us / sec_cached_us.max(0.1));
-    println!("threads.list all : per-lock = {:8.1} us | 1-pass     = {:7.1} us ({:.1}x faster) | 1-proj pebble = {:.1} us", tl_old_us, tl_new_us, tl_old_us / tl_new_us.max(0.1), tl_proj_us);
-    println!("merged_row (1/100): all-100 = {:8.1} us | single-id  = {:7.1} us ({:.1}x faster)", mr_old_us, mr_new_us, mr_old_us / mr_new_us.max(0.1));
-    println!("far_pushes       : seed     = {:8.1} us | steady hit = {:7.1} us ({:.1}x faster)", fp_seed_us, fp_steady_us, fp_seed_us / fp_steady_us.max(0.1));
-}
-
 #[test]
 fn select_top_k_threads_matches_full_sort_with_ties_and_more_flag() {
     let mut base: Vec<(u64, String)> = (0..13_030usize)
@@ -1570,122 +1805,10 @@ fn select_top_k_threads_matches_full_sort_with_ties_and_more_flag() {
     assert!(base.is_empty());
 }
 
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "perf microbenchmark: run with --release -- --ignored --nocapture"]
-async fn bench_perf_rpcs_and_list() {
-    use std::time::{Duration, Instant};
-
-    // 1. data.threads.list (13,030 threads, all projects): old (model.read + local_raw clone + full sort) vs new (single policy state.read + select_top_k_threads)
-    let mut st = crate::state::State::default();
-    let n_threads = 13_030usize;
-    let mut model_threads: std::collections::HashMap<String, (u64, u64, String, bool, bool)> = std::collections::HashMap::with_capacity(n_threads);
-    for i in 0..n_threads {
-        let id = format!("th-{i:05}");
-        let proj = format!("p{}", i % 108);
-        let ts = 1_700_000_000u64 + ((i * 7919) % n_threads) as u64;
-        st.apply(&json!({"$":"ThreadCreated","id":id,"project":proj,"title":"","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":ts}));
-        model_threads.insert(id, (ts, ts, proj, false, false));
-    }
-    let lim = 50usize;
-    let iters = 50usize;
-    let t0 = Instant::now();
-    for _ in 0..iters {
-        let local_raw: Vec<(String, u64)> = model_threads.iter()
-            .filter(|(i, (_, _, proj, del, arch))| !*del && !*arch && proj != crate::sidebar::SCRATCH && !crate::state::is_mail_run_id(i))
-            .map(|(i, (act, cre, _, _, _))| (i.clone(), ms((*act).max(*cre))))
-            .collect();
-        let mut keyed: Vec<(u64, String)> = local_raw.iter().filter(|(i, _)| !st.run_hidden(i)).map(|(i, act_ms)| (*act_ms, i.clone())).collect();
-        keyed.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-        keyed.truncate(lim);
-        std::hint::black_box(&keyed);
-    }
-    let tl_old_us = t0.elapsed().as_micros() as f64 / iters as f64;
-
-    let t0 = Instant::now();
-    for _ in 0..iters {
-        let mut keyed: Vec<(u64, String)> = Vec::new();
-        for (id, t) in &st.threads {
-            if t.deleted || t.archived || t.project == crate::sidebar::SCRATCH || crate::state::is_mail_run_id(id) || st.run_hidden(id) {
-                continue;
-            }
-            keyed.push((ms(t.activity.max(t.created)), id.clone()));
-        }
-        let _more = select_top_k_threads(&mut keyed, lim);
-        std::hint::black_box(&keyed);
-    }
-    let tl_new_us = t0.elapsed().as_micros() as f64 / iters as f64;
-
-    // 2. rpc.editor.kicad.theme: uncached disk check vs memoized ensure_themes_installed_in_dir + applied_themes dedup
-    let tmp = crate::plat::tmp::dir("bench-kicad-theme");
-    let ver_dir = tmp.join("10.99");
-    let _ = crate::files::kicad::ae_theme::install_color_themes(&ver_dir);
-    let theme_iters = 200usize;
-    let t0 = Instant::now();
-    for _ in 0..theme_iters {
-        let _ = crate::files::kicad::ae_theme::install_color_themes(&ver_dir);
-    }
-    let theme_disk_us = t0.elapsed().as_micros() as f64 / theme_iters as f64;
-
-    let _ = crate::files::kicad::ae_theme::ensure_themes_installed_in_dir(&ver_dir);
-    crate::files::kicad::embed::mark_theme_applied("/bench/board.kicad_pro", 99999, "dark");
-    let t0 = Instant::now();
-    for _ in 0..theme_iters {
-        std::hint::black_box(crate::files::kicad::ae_theme::ensure_themes_installed_in_dir(&ver_dir));
-        std::hint::black_box(crate::files::kicad::embed::theme_already_applied("/bench/board.kicad_pro", 99999, "dark"));
-    }
-    let theme_cached_us = t0.elapsed().as_micros() as f64 / theme_iters as f64;
-
-    // 3. rpc.file.open validation: shell spawn vs Rust validate_linux_open
-    let f = tmp.join("sample.txt");
-    std::fs::write(&f, "ok").unwrap();
-    let f_str = f.to_string_lossy().into_owned();
-    let open_iters = 20usize;
-    let t0 = Instant::now();
-    for _ in 0..open_iters {
-        let _ = crate::files::git::proc("sh", &["-c", "p=\"$1\"; [ -e \"$p\" ] && [ -n \"$DISPLAY$WAYLAND_DISPLAY\" ]", "sh", &f_str], "/", &[]).await;
-    }
-    let open_sh_us = t0.elapsed().as_micros() as f64 / open_iters as f64;
-
-    let t0 = Instant::now();
-    for _ in 0..1000usize {
-        std::hint::black_box(crate::files::misc::validate_linux_open(&f_str, None, true).unwrap());
-    }
-    let open_rust_us = t0.elapsed().as_micros() as f64 / 1000.0;
-
-    // 4. rpc.accounts status: sync CLI spawn (150ms stand-in) vs bg: true non-blocking
-    #[cfg(unix)]
-    let (acct_sync_ms, acct_bg_ms) = {
-        use std::os::unix::fs::PermissionsExt;
-        let prog = tmp.join("fake-claude");
-        std::fs::write(&prog, "#!/bin/sh\nsleep 0.15\necho '{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"email\":\"b@example.com\",\"subscriptionType\":\"max\"}'\n").unwrap();
-        std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let p2 = prog.clone();
-        let mgr = std::sync::Arc::new(crate::settings::accounts_io::Accounts::open(&tmp.join("acct-home"), std::sync::Arc::new(move |_: &str| Ok(p2.clone()))));
-        let added = mgr.request(&json!({"op":"add","provider":"claude","label":"Bench"})).await;
-        let pid = added["made"].as_str().unwrap().to_string();
-        let t0 = Instant::now();
-        let _ = mgr.request(&json!({"op":"status","profile":pid})).await;
-        let sync_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        let t0 = Instant::now();
-        let _ = mgr.request(&json!({"op":"status","profile":pid,"bg":true})).await;
-        let bg_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        (sync_ms, bg_ms)
-    };
-    #[cfg(not(unix))]
-    let (acct_sync_ms, acct_bg_ms) = (0.0f64, 0.0f64);
-
-    let _ = std::fs::remove_dir_all(&tmp);
-
-    println!("\n=== perf/rpcs-and-list benchmark (13,030 threads) ===");
-    println!("data.threads.list (13k) : old = {:8.1} us | new = {:7.1} us ({:.1}x faster)", tl_old_us, tl_new_us, tl_old_us / tl_new_us.max(0.1));
-    println!("editor.kicad.theme      : disk = {:7.1} us | memo+dedup = {:5.2} us ({:.0}x faster)", theme_disk_us, theme_cached_us, theme_disk_us / theme_cached_us.max(0.01));
-    println!("file.open validate      : sh   = {:7.1} us | rust = {:5.2} us ({:.0}x faster)", open_sh_us, open_rust_us, open_sh_us / open_rust_us.max(0.01));
-    println!("accounts status (150ms) : sync = {:7.2} ms | bg   = {:5.3} ms ({:.0}x faster)", acct_sync_ms, acct_bg_ms, acct_sync_ms / acct_bg_ms.max(0.001));
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sidebar_sections_parity_and_shared_join_cache() {
+    if crate::net::registry::run_cache_test_alone("data::tests::sidebar_sections_parity_and_shared_join_cache") { return; }
+    let _cache_guard = SIDEBAR_CACHE_TEST_LOCK.lock().await;
     let (h, _port) = up("sidebar-sections-parity").await;
     let _pol = boot_unshared_policies(&h.hub).await;
     h.mirrors().set_here("desktop");
@@ -1714,8 +1837,8 @@ async fn sidebar_sections_parity_and_shared_join_cache() {
             let chips = machines::chips(far, &crate::present::screen::Unified { far: &none, marks: &marks, here: &here, rows: &rows }, &pick);
             (pick, chips)
         });
-        pol.with_state(|st| {
-            crate::present::merged::merged_of_with_far(st, mirrors, |rows, _, _| {
+        mirrors.shown(|far| pol.with_state(|st| {
+            crate::present::merged::merged_of_with_far(st, far, mirrors, |rows, _, _| {
                 let c = crate::present::sections::Ctx { hub: "", now, query: q, open: &open, selected: "" };
                 let (sections, jump, groups_to) = crate::present::sections::build_and_jump_cached_with_groups(
                     st, &rows, &Value::Null, &c, if want_jump { None } else { Some(Value::Null) }, None,
@@ -1727,7 +1850,7 @@ async fn sidebar_sections_parity_and_shared_join_cache() {
                 if !key.is_empty() { v["page"] = crate::present::sections::page(st, &rows, key, &c, done); }
                 v
             })
-        }).unwrap()
+        })).unwrap()
     };
 
     let cases = vec![
@@ -1793,6 +1916,57 @@ async fn sidebar_sections_parity_and_shared_join_cache() {
     folder_gone_cache_clear();
     assert!(folder_gone(&sub_s));
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// A project whose drive is gone: the list of projects comes with every project in it, and its thread opens with the viewer's pages offered. A line answers its
+/// requests one after another, so each of these held everything the page or the phone asked for next.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_project_keeps_neither_the_list_nor_its_thread_waiting() {
+    let t = crate::plat::tmp::dir("silent-list"); let root = t.join("gone").to_string_lossy().into_owned(); std::fs::create_dir(&root).unwrap();
+    let more = [json!({"$":"ProjectCreated","id":"p9","title":"away","root":root,"at":1700000040}), json!({"$":"ThreadCreated","id":"t9","project":"p9","title":"Away","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1700000041})].map(|l| format!("{l}\n")).concat();
+    let quiet = crate::files::reach::tests::silence(&root);
+    // let go from a thread of its own after ten seconds, whatever happens: with every worker held the runtime's clock stands still too, and this would hang instead of fail
+    let (back, wait) = std::sync::mpsc::channel::<()>(); let held = std::thread::spawn(move || { let _ = wait.recv_timeout(Duration::from_secs(10)); drop(quiet) });
+    let (_h, port) = up_with("silent-list", &more).await; let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    let within = crate::files::reach::tests::WAIT - Duration::from_millis(500); // (what a silenced folder is waited for at most, less a little)
+    let t0 = std::time::Instant::now(); let r = tokio::time::timeout(within, ask(&mut ws, 1, "projects.list", json!({}))).await.expect("the list waits for the silent folder");
+    let text = r["result"].to_string(); for id in ["\"p1\"", "\"p2\"", "\"p9\""] { assert!(text.contains(id), "{id}: {text}") }
+    // the folder itself, asked by name: not called gone, only not known
+    let at = root.clone(); assert!(!tokio::task::spawn_blocking(move || folder_gone(&at)).await.unwrap());
+    let at = root.clone(); let (o, rel) = tokio::time::timeout(within, tokio::task::spawn_blocking(move || (crate::mirror::origin_of_root(&at), crate::mirror::repo_rel_of_root(&at)))).await.expect("where it comes from waits for the silent folder").unwrap(); assert_eq!((o.as_str(), rel.as_str()), ("", ""));
+    let r = tokio::time::timeout(within, ask(&mut ws, 2, "viewer.rail", json!({"thread":"t9"}))).await.expect("the rail waits for the silent folder");
+    assert_eq!(r["ok"], true, "{r}"); for k in ["board", "schematic", "mech"] { assert_eq!(r["result"]["has"][k], true, "{k}: {r}") }
+    eprintln!("list, names and rail of a silent project: {:?}", t0.elapsed());
+    // the drive is back: what is really there (nothing), and nothing false was kept
+    assert!(t0.elapsed() < Duration::from_secs(10), "{:?}", t0.elapsed());
+    drop(back); held.join().unwrap(); while crate::files::reach::ask(&root).await.is_err() { tokio::time::sleep(Duration::from_millis(5)).await }
+    let r = ask(&mut ws, 3, "viewer.rail", json!({"thread":"t9"})).await; assert_eq!(r["result"]["has"]["board"], false, "{r}");
+    folder_gone_cache_clear(); std::fs::remove_dir_all(&root).unwrap(); assert!(folder_gone(&root), "a folder that answers and is not there is gone");
+}
+
+/// A desktop's picture, a phone's sidebar, a commit and a linked machine's news at the same time. The picture took the mirrors and then the state, the sidebar the
+/// state and then the mirrors: with the two writers waiting, all four waited for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_picture_a_sidebar_a_commit_and_a_mirrors_news_never_wait_for_each_other() {
+    if crate::net::registry::run_cache_test_alone("data::tests::a_picture_a_sidebar_a_commit_and_a_mirrors_news_never_wait_for_each_other") { return; }
+    let _cache_guard = SIDEBAR_CACHE_TEST_LOCK.lock().await;
+    let (h, _port) = up("lock-order").await;
+    let _pol = boot_unshared_policies(&h.hub).await;
+    h.mirrors().set_here("desktop");
+    h.mirrors().set_names(Arc::new(|| vec![("peer".into(), "Lab".into())]));
+    h.mirrors().fold("peer", &[json!({"$":"ProjectCreated","id":"peer~p9","title":"RemoteLab","root":"/work/lab","at":1700000100})]);
+    const ROUNDS: u64 = 150;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let go = |name: &'static str, f: fn(&Arc<Hub>, u64)| { let (hub, tx) = (h.hub.clone(), tx.clone()); std::thread::spawn(move || { for i in 0..ROUNDS { f(&hub, i) } let _ = tx.send(name); }); };
+    go("picture", |hub, _| { with_far(hub, "", |_, _, _| ()); hub.mirrors().shown(|_| { std::thread::sleep(Duration::from_millis(1)); crate::statehost::with_state_of(hub, |st| st.projects.len()) }); });
+    go("sidebar", |hub, i| { sidebar_sections_at(hub, &json!({"jump":true}), 1_700_000_200 + i * 10_000_000).unwrap(); }); // (each past what the one before is good for)
+    go("commit", |hub, i| { crate::statehost::policy_for(hub).unwrap().before_commit(1_000_000 + i, vec![json!({"$":"SettingSet","key":"lock.order","value":i.to_string(),"at":1700000200})]); std::thread::sleep(Duration::from_micros(300)); });
+    go("news", |hub, i| { hub.mirrors().fold("peer", &[json!({"$":"ThreadCreated","id":format!("peer~t{i}"),"project":"peer~p9","title":"Far","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1700000101})]); std::thread::sleep(Duration::from_micros(300)); });
+    drop(tx);
+    let done = tokio::task::spawn_blocking(move || { let mut done = vec![]; while let Ok(n) = rx.recv_timeout(Duration::from_secs(60)) { done.push(n) } done.sort(); done }).await.unwrap();
+    // this test is alone in its process: end that here, or the runtime waits at its end for tasks that wait for the same locks, and nothing is ever said
+    if done.len() < 4 { eprintln!("HANG: only {done:?} came to an end; the others wait for each other, or panicked (see above)"); std::process::exit(101) }
+    assert_eq!(done, ["commit", "news", "picture", "sidebar"], "those missing wait for each other, or ended with a panic");
 }
 
 /// Realistic-scale microbenchmark (~108 projects, ~13,000 threads, 2 linked far machines) proving
@@ -1876,8 +2050,8 @@ async fn bench_perf_data_sidebar_far_registry() {
     let t0 = Instant::now();
     for _ in 0..iters {
         let open = std::collections::HashSet::new();
-        let _ = pol.with_state(|st| {
-            crate::present::merged::merged_of_with_far(st, mirrors, |rows, far, reg| {
+        let _ = mirrors.shown(|far| pol.with_state(|st| {
+            crate::present::merged::merged_of_with_far(st, far, mirrors, |rows, far, reg| {
                 let c = crate::present::sections::Ctx { hub: "", now, query: "", open: &open, selected: "" };
                 let (sections, _, groups_to) = crate::present::sections::build_and_jump_cached_with_groups(st, &rows, &Value::Null, &c, Some(Value::Null), None);
                 let tabs = crate::present::sections::tabs_for(st, &sections, 0);
@@ -1886,7 +2060,7 @@ async fn bench_perf_data_sidebar_far_registry() {
                 let _vu = crate::present::screen::sections_valid_until(st, far, reg, &cloned["sections"], None, now);
                 v
             })
-        }).unwrap();
+        })).unwrap();
     }
     let sec_old_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
 
@@ -1991,4 +2165,512 @@ async fn bench_perf_data_sidebar_far_registry() {
     println!("data.projects.list                 : old = {:7.2} ms | new           = {:6.2} ms ({:.1}x faster)", proj_old_ms, proj_new_ms, proj_old_ms / proj_new_ms.max(0.001));
     println!("data.far_pushes (local+reg churn)  : old = {:7.2} ms | new           = {:6.3} ms ({:.0}x faster)", fp_old_churn_ms, fp_new_churn_ms, fp_old_churn_ms / fp_new_churn_ms.max(0.001));
     println!("present.recent.join (here reg upd) : old = {:7.2} ms | new (hit)     = {:6.4} ms ({:.0}x faster)", join_old_ms, join_new_ms, join_old_ms / join_new_ms.max(0.0001));
+}
+
+#[test]
+fn rpc_reply_preserves_wire_bytes_and_moves_payload() {
+    let result = json!({"z":["x".repeat(65536), null], "a":false});
+    let ptr = result["z"][0].as_str().unwrap().as_ptr();
+    let old = json!({"t":"reply","id":"req","ok":true,"result":result});
+    assert_ne!(old["result"]["z"][0].as_str().unwrap().as_ptr(), ptr);
+    let moved = rpc_reply(json!("req"), Ok(result));
+    assert_eq!(moved["result"]["z"][0].as_str().unwrap().as_ptr(), ptr);
+
+    let error = json!({"message":"offline","errorCode":"away","machine":"peer"});
+    for (actual, expected) in [
+        (moved, old),
+        (rpc_reply(Value::Null, Ok(Value::Null)), json!({"t":"reply","id":null,"ok":true,"result":null})),
+        (rpc_reply(json!(7), Err(error.clone())), err_reply(json!(7), error)),
+    ] {
+        for json_mode in [true, false] {
+            assert_eq!(pack(&actual, json_mode), pack(&expected, json_mode));
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rpc_reply_matches_on_immediate_and_deferred_paths() {
+    let (_hub, port) = up("rpc-reply").await;
+    // projects.list ignores thread, but a far id routes the request through late_tx.
+    let params = json!({"thread":"peer~t"});
+    assert!(waits_far(&json!({"m":"projects.list","p":params})));
+    let mut ws = open(port, "&enc=json").await;
+    assert_eq!(next(&mut ws).await["t"], "hello");
+    let mut expected = ask(&mut ws, 1, "projects.list", json!({})).await;
+    assert_eq!(expected["ok"], true);
+    expected["id"] = json!(2);
+    assert_eq!(ask(&mut ws, 2, "projects.list", params.clone()).await, expected);
+}
+
+/// The first list after a start reads every thread's preview (`previews.rs`): together, not a page of rows per thread, and once for clients that ask at
+/// the same time. Each is still the newest message with words of the thread's newest page, whoever wrote it, never a deleted one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_first_list_reads_all_previews_together_and_once() {
+    const N: usize = 63;
+    let (mut log, mut want) = (String::new(), HashMap::new());
+    for i in 0..N {
+        let th = format!("w{i}"); let mut n = 0;
+        let mut add = |v: Value| { log += &format!("{v}\n"); };
+        add(json!({"$":"ThreadCreated","id":th,"project":"p1","title":"W","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1700001000}));
+        let mut msg = |role: &str, text: &str| { n += 1; add(json!({"$":"MessagePosted","thread":th,"msg":format!("{th}-{n}"),"role":role,"text":text,"at":1700001000 + n})); };
+        let old = format!("older words {i}"); let new = format!("newest words {i}");
+        msg("user", "first"); msg("assistant", &old);
+        let act = |k: usize| json!({"$":"ActivityLogged","thread":th,"act":format!("{th}-a{k}"),"tone":"tool","kind":"Bash","summary":"ls","at":1700002000});
+        let shown = match i % 7 {
+            0 => { msg("assistant", &new); new }
+            1 => { for k in 0..3 { add(act(k)) } old }
+            2 => { msg("system", &new); add(act(0)); new }
+            3 => { msg("assistant", " \n"); old }
+            4 => { msg("user", "\u{a0}"); msg("user", " "); old }
+            5 => { msg("user", "taken back"); add(json!({"$":"MessageDeleted","thread":th,"msg":format!("{th}-3"),"at":1700003000})); old }
+            _ => { for k in 0..25 { add(act(k)) } String::new() }
+        };
+        want.insert(th, shown);
+    }
+    let (h, port) = up_with("previews", &log).await;
+    let mut wss = vec![]; for _ in 0..3 { let mut ws = open(port, "&enc=json").await; next(&mut ws).await; wss.push(ws) }
+    h.hub.store.reset_get_many_calls();
+    let all = futures_util::future::join_all(wss.iter_mut().map(|ws| ask(ws, 1, "shell.sync", json!({})))).await;
+    let calls = h.hub.store.get_many_calls();
+    for r in &all {
+        let got: HashMap<String, String> = r["result"]["threads"].as_array().unwrap().iter().filter(|t| s(t, "id").starts_with('w')).map(|t| (s(t, "id").to_string(), s(t, "preview").to_string())).collect();
+        assert_eq!(got, want);
+    }
+    assert!(calls <= 8, "{calls} log reads for the previews of {N} threads and three clients");
+    // kept: a second list reads nothing, and a new message is shown at once
+    h.hub.store.reset_get_many_calls();
+    ask(&mut wss[0], 2, "threads.list", json!({"limit":200})).await;
+    assert_eq!(h.hub.store.get_many_calls(), 0);
+    h.hub.commit(&json!({"$":"MessagePosted","thread":"w0","msg":"w0-9","role":"assistant","text":"just now","at":1700009000})).await.unwrap();
+    let r = ask(&mut wss[1], 3, "threads.list", json!({"limit":200})).await;
+    assert_eq!(r["result"]["threads"].as_array().unwrap().iter().find(|t| t["id"] == "w0").unwrap()["preview"], "just now");
+}
+
+/// A new message in a table past 20,000 previews costs its own read, not every listed thread's again: the others are still held after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_new_message_in_a_long_list_keeps_the_other_previews() {
+    let said = |th: &str, id: &str, text: &str| json!({"$":"MessagePosted","thread":th,"msg":id,"role":"assistant","text":text,"at":1700000099});
+    let (h, port) = up_with("previews-many", &format!("{}\n{}\n", said("t2", "n2", "two"), said("t3", "n3", "three"))).await;
+    let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    ask(&mut ws, 1, "threads.list", json!({})).await;
+    let path = h.hub.store.path().to_path_buf();
+    { let mut c = PREVIEWS.lock().unwrap(); for i in 0..20_001 { c.insert((path.clone(), format!("x{i}")), Default::default()); } }
+    h.hub.commit(&said("t1", "n1", "just now")).await.unwrap();
+    ask(&mut ws, 2, "threads.list", json!({})).await;
+    let held = { let c = PREVIEWS.lock().unwrap(); ["t1", "t2", "t3"].iter().filter(|t| c.contains_key(&(path.clone(), t.to_string()))).count() };
+    assert_eq!(held, 3, "previews held after one new message");
+    let r = ask(&mut ws, 3, "shell.sync", json!({})).await;
+    assert!(r["result"]["threads"].as_array().unwrap().iter().any(|t| t["preview"] == "just now"));
+    let left = PREVIEWS.lock().unwrap().keys().filter(|(p, _)| *p == path).count();
+    assert!((2..10).contains(&left), "a whole list drops what it does not hold: {left} left");
+}
+/// The table's bound: twice the list, and never less than 20,000.
+#[test] fn a_list_past_the_bound_keeps_all_its_own_previews() {
+    let path = std::path::PathBuf::from("/previews-bound");
+    let count = || PREVIEWS.lock().unwrap().keys().filter(|(p, _)| *p == path).count();
+    { let mut c = PREVIEWS.lock().unwrap(); for i in 0..25_300 { c.insert((path.clone(), format!("x{i}")), Default::default()); } }
+    let mut listed: HashMap<String, ThreadSnap> = (0..25_300).map(|i| (format!("x{i}"), ThreadSnap { meta: Default::default(), tip: Default::default(), preview: None, preview_snap: None })).collect();
+    previews::trim(&path, &listed); assert_eq!(count(), 25_300);
+    listed.retain(|id, _| id == "x7");
+    previews::trim(&path, &listed); assert_eq!(count(), 1);
+}
+/// `review.list` answers from the agents' world: every op of the thread wherever it is in the log, the same comments the whole log folds to,
+/// a new op at once, and none of the log read for it (it read and searched the last 300,000 lines on each call).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn data_review_list_reads_its_threads_rows_and_not_the_log() {
+    let op = |n: usize, th: &str, kind: &str, sum: Value| json!({"$":"ActivityLogged","thread":th,"act":format!("r{n}"),"tone":"review","kind":kind,"summary":sum.to_string(),"at":1700001000 + n}).to_string() + "\n";
+    let mut more = String::new();
+    for n in 0..1500 {
+        let a = if n % 2 == 0 { json!({"file":"a.kicad_pcb","layer":"F.Cu","kind":"item","x":1.5,"y":n,"item":format!("R{n}")}) } else { json!({"file":"src/a.rs","kind":"code","side":"old","l0":n,"l1":n + 2,"hunk":"@@ -1 +1 @@","snip":"-a\n+b"}) };
+        more += &op(n, "t2", "add", json!({"id":format!("c{n}"),"a":a,"text":format!("comment \"{n}\"\nµ"),"by":"person","parent":"","held":n % 5 == 0}));
+        more += &op(n, "t2", "add", json!({"id":format!("c{n}-r"),"a":{},"text":"a reply","by":"claude","parent":format!("c{n}")}));
+        match n % 7 { 1 => more += &op(n, "t2", "resolve", json!({"id":format!("c{n}"),"by":"person"})), 2 => more += &op(n, "t2", "drop", json!({"id":format!("c{n}")})), 3 => more += &op(n, "t2", "edit", json!({"id":format!("c{n}"),"text":"edited"})),
+            4 => { more += &op(n, "t2", "resolve", json!({"id":format!("c{n}"),"by":"person"})); more += &op(n, "t2", "reopen", json!({"id":format!("c{n}"),"by":"person"})) } 5 => more += &op(n, "t2", "send", json!({"ids":[format!("c{n}")],"by":"person"})), _ => {} }
+        more += &(json!({"$":"ActivityLogged","thread":"t1","act":format!("n{n}"),"tone":"tool","kind":"Bash","summary":"says \"tone\":\"review\" of t2","at":1700001000 + n}).to_string() + "\n");
+    }
+    let (hub, port) = up_with("review-list", &more).await;
+    // the whole log folded, as the answer has it (the log is shorter than the old window)
+    let whole = |th: &str| json!(crate::files::tail_comments(&hub, th).iter().map(|c| json!({"id":c.id,"text":c.text,"by":c.by,"at":c.at * 1000,"parent":c.parent,"resolved":c.resolved,"file":c.anchor.file,"layer":c.anchor.layer,"x":c.anchor.x,"y":c.anchor.y,"item":c.anchor.item,
+        "kind":c.anchor.kind,"side":c.anchor.code.side,"l0":c.anchor.code.l0,"l1":c.anchor.code.l1,"held":c.held})).collect::<Vec<_>>());
+    let same = |got: &Value, th: &str| assert_eq!(got["result"]["comments"].to_string(), serde_json::from_str::<Value>(&whole(th).to_string()).unwrap().to_string());
+    let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    let r = ask(&mut ws, 1, "review.list", json!({"thread":"t2"})).await; same(&r, "t2"); // no agents on this hub: still answered
+    let bin = crate::plat::tmp::dir("data-review-list-bin");
+    let ag = crate::agents::Agents::start_with(hub.hub.clone(), crate::agents::proc::Cli::standin(&bin)).await.unwrap();
+    let r0 = hub.store.range_lines();
+    for i in 0..5 { let r = ask(&mut ws, 10 + i, "review.list", json!({"thread":"t2"})).await; assert!(r["result"]["comments"].as_array().unwrap().len() > 2000, "{}", r["ok"]) }
+    let read = hub.store.range_lines() - r0;
+    assert!(read < hub.store.len(), "5 answers read {read} lines of a log of {}", hub.store.len());
+    let r = ask(&mut ws, 20, "review.list", json!({"thread":"t2"})).await; same(&r, "t2");
+    assert_eq!(ask(&mut ws, 21, "review.list", json!({"thread":"t1"})).await["result"], json!({"comments":[]}));
+    // each op is in the next answer
+    let (ok, a) = ag.tool_review_comment("t1", &json!({"op":"add","text":"new","file":"a.kicad_sch","x":2,"y":3})).await; assert!(ok); let id = a["id"].clone();
+    let r = ask(&mut ws, 22, "review.list", json!({"thread":"t1"})).await; assert_eq!((&r["result"]["comments"][0]["id"], &r["result"]["comments"][0]["resolved"]), (&id, &json!(false)), "{r}"); same(&r, "t1");
+    ag.tool_review_comment("t1", &json!({"op":"add","text":"answer","parent":id})).await; ag.tool_review_comment("t1", &json!({"op":"resolve","id":id})).await;
+    let r = ask(&mut ws, 23, "review.list", json!({"thread":"t1"})).await; assert_eq!(r["result"]["comments"].as_array().unwrap().len(), 2); assert_eq!(r["result"]["comments"][0]["resolved"], true); same(&r, "t1");
+    ag.tool_review_comment("t1", &json!({"op":"drop","id":id})).await;
+    assert_eq!(ask(&mut ws, 24, "review.list", json!({"thread":"t1"})).await["result"], json!({"comments":[]}));
+}
+
+#[path = "live_tests.rs"]
+mod live_tests;
+#[path = "read_tests.rs"]
+mod read_tests;
+
+/// After a hub's start no linked machine has said its projects' origins yet: the list asks them all at once and waits 3 s for all of them
+/// together, not for each silent one in turn; the ones that answer are merged in this answer, whatever stands before them.
+#[tokio::test] async fn a_projects_list_asks_the_linked_machines_at_once() {
+    use tokio::time::{sleep, Duration, Instant};
+    struct Far { asks: std::sync::Mutex<Vec<(String, Instant)>> }
+    impl crate::api::FarRouter for Far {
+        fn wants(&self, _: &str, _: &Value) -> bool { false }
+        fn call<'a>(&'a self, _: &'a Arc<Hub>, _: u64, _: &'a Value, _: &'a str, _: &'a Value) -> Fut<'a, Vec<Value>> { Box::pin(async { vec![] }) }
+        fn mcp<'a>(&'a self, _: &'a Arc<Hub>, link: &'a str, _: &'a str, tool: &'a str, _: &'a Value) -> Fut<'a, Result<(bool, Value), String>> {
+            assert_eq!(tool, "machine_list"); self.asks.lock().unwrap().push((link.into(), Instant::now()));
+            Box::pin(async move {
+                match link { "up1" => {} "up2" => sleep(Duration::from_secs(1)).await, "late" => sleep(Duration::from_secs(5)).await, _ => std::future::pending().await }
+                Ok((true, json!({"projects":[{"id":"p","origin":"github.com/o/shared"}]})))
+            })
+        }
+    }
+    let (h, _) = up("links-at-once").await; let _pol = boot_unshared_policies(&h.hub).await; let far = Arc::new(Far { asks: Default::default() }); h.set_far_router(far.clone());
+    let links = ["mute1", "mute2", "mute3", "up1", "up2", "late"]; // (the silent ones first)
+    h.mirrors().set_names(Arc::new(move || links.map(|l| (l.to_string(), format!("m-{l}"))).to_vec()));
+    for l in links { h.mirrors().fold(l, &[json!({"$":"ProjectCreated","id":format!("{l}~p"),"title":"Shared","root":"/w/shared","at":1})]); }
+    let (mut c, _) = h.connect(false);
+    tokio::time::pause();
+    let took = |t: Instant| t.elapsed().as_millis();
+    let t = Instant::now(); let r = call_core(&h.hub, &mut c, "projects.list", &json!({}), false).await.unwrap();
+    assert!((3000..3100).contains(&took(t)), "one limit for all of them: {} ms", took(t));
+    let asks = far.asks.lock().unwrap().clone(); assert_eq!(asks.len(), 6, "each once: {asks:?}"); assert!(asks.iter().all(|a| a.1 - t < Duration::from_millis(100)), "at once: {asks:?}");
+    let row = |r: &Value| r["projects"].as_array().unwrap().iter().filter(|p| ["m-up1", "m-up2"].iter().all(|m| p["machines"].to_string().contains(m))).count();
+    assert_eq!(row(&r), 1, "the two that answered are one row of this answer: {r}");
+    // 1 s later: the same questions are still open, so nobody is asked or waited for a second time
+    sleep(Duration::from_secs(1)).await; let t = Instant::now(); call_core(&h.hub, &mut c, "projects.list", &json!({}), false).await.unwrap();
+    assert!(took(t) < 100, "a silent machine is waited for once: {} ms", took(t)); assert_eq!(far.asks.lock().unwrap().len(), 6);
+    // an answer after the limit is still heard, and a machine that never answers is away after its own 15 s
+    sleep(Duration::from_secs(2)).await; assert_eq!(h.mirrors().origin("late~p"), "github.com/o/shared");
+    assert_eq!(crate::mirror::unknown_links(&h.hub), ["mute1", "mute2", "mute3"]);
+    sleep(Duration::from_secs(10)).await; assert!(crate::mirror::unknown_links(&h.hub).is_empty());
+    assert!(links[..3].iter().all(|l| h.mirrors().away_since(l).is_some()) && links[3..].iter().all(|l| h.mirrors().away_since(l).is_none()));
+    let t = Instant::now(); call_core(&h.hub, &mut c, "projects.list", &json!({}), false).await.unwrap(); assert!(took(t) < 100); assert_eq!(far.asks.lock().unwrap().len(), 6);
+}
+
+async fn wait_for_policy_state(hub: &Arc<Hub>, pred: impl Fn(&crate::state::State) -> bool) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        if crate::statehost::policy_for(hub).and_then(|p| p.with_state(|st| pred(st))) == Some(true) {
+            return;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for policy state");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sidebar_sections_subcaches_groups_chats_and_pack_reply_parity() {
+    let _cache_guard = SIDEBAR_CACHE_TEST_LOCK.lock().await;
+    let (h, _) = up("sidebar-subcaches").await;
+    let _pol = boot_unshared_policies(&h.hub).await;
+    let now = crate::hub::now_ms() / 1000;
+    let d1 = crate::plat::tmp::dir("sb-sub-p1");
+    let d2 = crate::plat::tmp::dir("sb-sub-p2");
+    h.commit_many(&[
+        json!({"$":"ProjectCreated","id":"p1","title":"Alpha","root":d1.to_string_lossy(),"at":now - 600}),
+        json!({"$":"ProjectCreated","id":"p2","title":"Beta","root":d2.to_string_lossy(),"at":now - 500}),
+        json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"Build","provider":"claude","at":now - 120}),
+        json!({"$":"ThreadCreated","id":"c1","project":"chats","title":"Quick question","provider":"claude","at":now - 90}),
+        json!({"$":"SettingSet","key":"sidebar.groups","value":"on","at":now - 80}),
+    ]).await.unwrap();
+    wait_for_policy_state(&h.hub, |st| {
+        st.projects.contains_key("p2") && st.threads.contains_key("c1") && st.settings.get("sidebar.groups").map(String::as_str) == Some("on")
+    }).await;
+
+    let p_base = json!({});
+    let p_open = json!({"open":["sec:quiet"]});
+
+    // 1. Cold build populates outer + groups_to + chats caches.
+    sidebar_sections_cache_clear();
+    let entry = sidebar_sections_cached_at(&h.hub, &p_base, now).unwrap();
+    let gid = entry.value["groupsTo"].as_array().and_then(|a| a.first()).and_then(|g| g["value"].as_str()).expect("non-empty groupsTo").to_string();
+
+    // 2. Wire parity of `pack_reply_cached` vs `pack(&rpc_reply(...))` in both JSON and CBOR modes.
+    for id in [json!(42), json!("req-7")] {
+        for json_mode in [true, false] {
+            let fast = pack_reply_cached(&id, &entry, json_mode);
+            let ref_msg = pack(&rpc_reply(id.clone(), Ok(entry.value.clone())), json_mode);
+            assert_eq!(fast, ref_msg, "pack_reply_cached mismatch for id={id} json_mode={json_mode}");
+        }
+    }
+
+    // 3. Outer miss (different `open` param) reuses both `groups_to` and `chats` subcaches with 100% parity.
+    let g_hits0 = sidebar_groups_to_cache_hits();
+    let c_hits0 = sidebar_chats_cache_hits();
+    let reused = sidebar_sections_at(&h.hub, &p_open, now).unwrap();
+    assert!(sidebar_groups_to_cache_hits() > g_hits0, "expected groups_to subcache hit on outer miss");
+    assert!(sidebar_chats_cache_hits() > c_hits0, "expected chats subcache hit on outer miss");
+
+    sidebar_sections_cache_clear();
+    let cold_open = sidebar_sections_at(&h.hub, &p_open, now).unwrap();
+    assert_eq!(reused, cold_open, "subcache-reused sidebar.sections must match cold build identically");
+
+    // 4. Mutate group name -> invalidates groups_to subcache and matches cold build.
+    let rename_key = format!("sidebar.group.name.{gid}");
+    h.commit_many(&[
+        json!({"$":"SettingSet","key":rename_key,"value":"Boards","at":now - 10}),
+    ]).await.unwrap();
+    wait_for_policy_state(&h.hub, |st| st.settings.get(&rename_key).map(String::as_str) == Some("Boards")).await;
+    let after_group = sidebar_sections_at(&h.hub, &p_base, now).unwrap();
+    assert!(after_group["groupsTo"].to_string().contains("Boards"), "groupsTo did not reflect rename: {}", after_group["groupsTo"]);
+    sidebar_sections_cache_clear();
+    assert_eq!(after_group, sidebar_sections_at(&h.hub, &p_base, now).unwrap());
+
+    // 5. Add a new Quick Chat -> invalidates chats subcache and matches cold build.
+    h.commit_many(&[
+        json!({"$":"ThreadCreated","id":"c2","project":"chats","title":"Second quick chat","provider":"claude","at":now - 5}),
+    ]).await.unwrap();
+    wait_for_policy_state(&h.hub, |st| st.threads.contains_key("c2")).await;
+    let after_chat = sidebar_sections_at(&h.hub, &p_base, now).unwrap();
+    assert!(after_chat["sections"].to_string().contains("Second quick chat"));
+    sidebar_sections_cache_clear();
+    assert_eq!(after_chat, sidebar_sections_at(&h.hub, &p_base, now).unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "release microbenchmark for sidebar.sections subcaches and zero-clone pack"]
+async fn bench_sidebar_sections_subcaches_and_pack() {
+    use std::time::Instant;
+    let _cache_guard = SIDEBAR_CACHE_TEST_LOCK.lock().await;
+    let (h, _) = up("bench-sidebar-sub").await;
+    let _pol = boot_unshared_policies(&h.hub).await;
+    let now = crate::hub::now_ms() / 1000;
+    let mut evs = Vec::new();
+    for g in 0..10 {
+        evs.push(json!({"$":"SettingSet","key":format!("sidebar.group.name.g{g}"),"value":format!("Group {g}"),"at":now - 7200}));
+    }
+    for p in 0..60 {
+        let pid = format!("p{p:02}");
+        evs.push(json!({"$":"ProjectCreated","id":pid,"title":format!("Project {p:02}"),"root":format!("/work/bp-bench-p{p:02}"),"at":now - 7000}));
+        evs.push(json!({"$":"SettingSet","key":format!("sidebar.group.of.p{p:02}"),"value":format!("g{}", p % 10),"at":now - 6900}));
+        for t in 0..30 {
+            let tid = format!("t{p:02}_{t:02}");
+            evs.push(json!({"$":"ThreadCreated","id":tid,"project":format!("p{p:02}"),"title":format!("Work item {p}-{t}"),"provider":"claude","at":now - 3600 + (t as u64 * 10)}));
+        }
+    }
+    for c in 0..20 {
+        evs.push(json!({"$":"ThreadCreated","id":format!("chat_{c:02}"),"project":"chats","title":format!("Quick chat {c:02}"),"provider":"claude","at":now - 1200 + (c as u64 * 10)}));
+    }
+    h.commit_many(&evs).await.unwrap();
+    wait_for_policy_state(&h.hub, |st| st.threads.contains_key("chat_19") && st.projects.contains_key("p59")).await;
+
+    let p_sec = json!({"open":["sec:quiet"]});
+    let id = json!(1);
+    let iters = 30usize;
+
+    // Warm join cache once.
+    sidebar_sections_cache_clear();
+    let _ = sidebar_sections_cached_at(&h.hub, &p_sec, now).unwrap();
+
+    // Miss with cold subcaches (old behavior: groups_to & chats rebuilt every miss + Value clone).
+    let t0 = Instant::now();
+    for _ in 0..iters {
+        sidebar_sections_cache_clear();
+        let v = sidebar_sections_at(&h.hub, &p_sec, now).unwrap();
+        let _ = pack(&rpc_reply(id.clone(), Ok(v)), false);
+    }
+    let miss_cold_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    // Miss with warm groups_to & chats subcaches + zero-clone pack.
+    let _ = sidebar_sections_cached_at(&h.hub, &p_sec, now).unwrap();
+    let t1 = Instant::now();
+    for _ in 0..iters {
+        sidebar_sections_outer_cache_clear();
+        let e = sidebar_sections_cached_at(&h.hub, &p_sec, now).unwrap();
+        let _ = pack_reply_cached(&id, &e, false);
+    }
+    let miss_warm_ms = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    // Hit: old Value::clone + re-encode CBOR vs new Arc + cached CBOR memcpy.
+    let hit_iters = 200usize;
+    let t2 = Instant::now();
+    for _ in 0..hit_iters {
+        let v = sidebar_sections_at(&h.hub, &p_sec, now).unwrap();
+        let _ = pack(&rpc_reply(id.clone(), Ok(v)), false);
+    }
+    let hit_old_ms = t2.elapsed().as_secs_f64() * 1000.0 / hit_iters as f64;
+
+    let t3 = Instant::now();
+    for _ in 0..hit_iters {
+        let e = sidebar_sections_cached_at(&h.hub, &p_sec, now).unwrap();
+        let _ = pack_reply_cached(&id, &e, false);
+    }
+    let hit_new_ms = t3.elapsed().as_secs_f64() * 1000.0 / hit_iters as f64;
+
+    println!(
+        "BENCH_SIDEBAR_SECTIONS miss_cold_ms={miss_cold_ms:.2} miss_warm_subcache_ms={miss_warm_ms:.2} hit_old_ms={hit_old_ms:.3} hit_new_ms={hit_new_ms:.4} hit_speedup={:.1}x",
+        hit_old_ms / hit_new_ms.max(0.0001)
+    );
+}
+
+/// Holds the hub's writer before it writes, as a busy disk does, while `held` is set; the presses' own page of settings.
+#[derive(Default)] struct SlowDisk { held: Mutex<bool>, go: std::sync::Condvar }
+impl SlowDisk { fn hold(&self, on: bool) { *self.held.lock().unwrap() = on; self.go.notify_all(); } }
+struct Slowly(Arc<SlowDisk>);
+impl crate::api::Transform for Slowly {
+    // (at most 20 s, then it lets go for good, not 20 s for each waiting line: a test that fails while the disk is held ends)
+    // (`block_in_place`: the writer waits for a real disk off the runtime's threads. One that waits on such a thread can be the only one that listens to the sockets)
+    fn before_commit(&self, _f: u64, e: Vec<Value>) -> Vec<Value> { tokio::task::block_in_place(|| { let (mut h, t) = self.0.go.wait_timeout_while(self.0.held.lock().unwrap(), Duration::from_secs(20), |h| *h).unwrap(); if t.timed_out() { *h = false } }); e }
+    fn commit_failed(&self, _s: u64) {}
+}
+struct Page;
+impl RpcHandler for Page {
+    fn methods(&self) -> &'static [&'static str] { &["notify.page", "notify.page.act", "bots.voice"] }
+    fn call<'a>(&'a self, h: &'a Arc<Hub>, _w: &'a Caller, id: &'a Value, m: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
+        Box::pin(async move {
+            if m == "notify.page" { return vec![json!({"t":"reply","id":id,"ok":true,"rows":[h.setting("notify.quiet").await]})] }
+            if s(p, "value") == "panic" { panic!("a press that breaks") }
+            if s(p, "action") != "notify-quiet" { return vec![json!({"t":"reply","id":id,"ok":false,"error":"unknown action"})] }
+            h.commit(&json!({"$":"SettingSet","key":"notify.quiet","value":s(p, "value"),"at":1})).await.unwrap();
+            vec![json!({"t":"reply","id":id,"ok":true})]
+        })
+    }
+}
+async fn slow_up(name: &str) -> (crate::hub::TestHub, u16, Arc<SlowDisk>) {
+    let (hub, port) = up(name).await; let d = Arc::new(SlowDisk::default());
+    hub.register_transform(Arc::new(Slowly(d.clone()))); hub.register_rpc(Arc::new(Page)); (hub, port, d)
+}
+async fn say(ws: &mut Ws, id: u64, m: &str, p: Value) { ws.send(Message::Text(json!({"id":id,"m":m,"p":p}).to_string().into())).await.unwrap() }
+fn quiet(v: &str) -> Value { json!({"action":"notify-quiet","value":v,"fields":{}}) }
+async fn replies(ws: &mut Ws, n: usize) -> Vec<Value> { let mut all = vec![]; while all.len() < n { let v = next(ws).await; if v["t"] == "reply" { all.push(v) } } all }
+fn kept(hub: &Hub) -> Vec<String> { hub.store.all().iter().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|e| e["key"] == "notify.quiet").map(|e| s(&e, "value").to_string()).collect() }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_thread_opens_while_a_press_waits_for_the_disk() {
+    let (hub, port, disk) = slow_up("press-read").await; let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    disk.hold(true);
+    say(&mut ws, 1, "notify.page.act", quiet("on")).await; say(&mut ws, 2, "voice.page.act", quiet("off")).await;
+    let r = ask(&mut ws, 3, "thread.entries", json!({"thread":"t1"})).await; assert_eq!(r["ok"], true, "{r}");
+    assert!(kept(&hub).is_empty(), "nothing is written yet, and no press was answered");
+    disk.hold(false);
+    let r = replies(&mut ws, 2).await; assert_eq!(r.iter().map(|r| (r["id"].as_u64(), r["ok"].as_bool())).collect::<Vec<_>>(), [(Some(1), Some(true)), (Some(2), Some(true))]);
+    assert_eq!(kept(&hub), ["on", "off"]);
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn quick_presses_are_kept_in_their_order_also_past_a_full_queue() {
+    let (hub, port, disk) = slow_up("press-order").await; let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    let n = PRESSES + 10; disk.hold(true);
+    for i in 0..n { say(&mut ws, i as u64 + 1, "notify.page.act", quiet(&i.to_string())).await }
+    // the queue is full and the loop waits for a place: a read asked now is answered after it, as before, and no press is lost
+    say(&mut ws, 999, "ping.none", json!({})).await;
+    assert!(tokio::time::timeout(Duration::from_millis(300), replies(&mut ws, 1)).await.is_err(), "the loop waits");
+    disk.hold(false);
+    let r = replies(&mut ws, n + 1).await;
+    assert_eq!(r.iter().filter_map(|r| r["id"].as_u64()).filter(|i| *i != 999).collect::<Vec<_>>(), (1..=n as u64).collect::<Vec<_>>());
+    assert_eq!(kept(&hub), (0..n).map(|i| i.to_string()).collect::<Vec<_>>());
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn presses_of_a_phone_that_left_run_to_their_end() {
+    let (hub, port, disk) = slow_up("press-left").await; let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    disk.hold(true);
+    for v in ["a", "b", "c"] { say(&mut ws, 1, "notify.page.act", quiet(v)).await }
+    ask(&mut ws, 9, "thread.entries", json!({"thread":"t1"})).await; // all three are with the hub
+    drop(ws); tokio::time::sleep(Duration::from_millis(200)).await; assert!(kept(&hub).is_empty());
+    disk.hold(false);
+    for _ in 0..500 { if kept(&hub).len() == 3 { break } tokio::time::sleep(Duration::from_millis(10)).await }
+    assert_eq!(kept(&hub), ["a", "b", "c"]);
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_refused_press_says_why_and_the_page_behind_it_shows_what_is_stored() {
+    let (_hub, port, _disk) = slow_up("press-no").await; let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    assert_eq!(ask(&mut ws, 1, "notify.page.act", quiet("on")).await["ok"], true);
+    let r = ask(&mut ws, 2, "notify.page.act", json!({"action":"none","value":"off"})).await; assert_eq!((r["ok"].as_bool(), r["error"].as_str()), (Some(false), Some("unknown action")), "{r}");
+    assert_eq!(ask(&mut ws, 3, "notify.page", json!({})).await["result"]["rows"], json!(["on"]));
+    // one that breaks is answered as well, and the next one runs
+    assert_eq!(ask(&mut ws, 4, "notify.page.act", quiet("panic")).await["ok"], false);
+    assert_eq!(ask(&mut ws, 5, "notify.page.act", quiet("off")).await["ok"], true);
+    assert_eq!(ask(&mut ws, 6, "notify.page", json!({})).await["result"]["rows"], json!(["off"]));
+}
+
+/// Keeps what is set, and answers `thread.budget` and `thread.quota` with ok, remembering what they were asked.
+struct Keeps(Mutex<Vec<(String, Value)>>);
+impl RpcHandler for Keeps {
+    fn methods(&self) -> &'static [&'static str] { &["setting.set", "thread.budget", "thread.quota"] }
+    fn call<'a>(&'a self, h: &'a Arc<Hub>, _w: &'a Caller, id: &'a Value, m: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
+        Box::pin(async move {
+            if m == "setting.set" { h.commit(&json!({"$":"SettingSet","key":s(p, "key"),"value":s(p, "value"),"at":1_700_000_040})).await.unwrap(); }
+            else { self.0.lock().unwrap().push((m.to_string(), p.clone())); }
+            vec![json!({"t":"reply","id":id,"ok":true})]
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_budget_or_quota_button_works_with_the_word_the_hub_put_on_it() {
+    let (h, port) = up("pause-words").await;
+    let keeps = Arc::new(Keeps(Mutex::new(vec![]))); h.hub.register_rpc(keeps.clone());
+    let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    for (i, (m, sent, own)) in [
+        ("thread.budget", "budget-raise", "raise"), ("thread.budget", "budget-unlimited", "unlimited"), ("thread.budget", "budget-default", "default"), ("thread.budget", "budget-stop", "stop"),
+        ("thread.quota", "quota-continue", "continue"), ("thread.quota", "quota-default", "default"), ("thread.quota", "quota-stop", "stop"),
+        // the request's own words go on working, and a word of the other request is not taken for one of its own
+        ("thread.budget", "raise", "raise"), ("thread.quota", "continue", "continue"), ("thread.quota", "budget-stop", "budget-stop"),
+    ].into_iter().enumerate() {
+        let r = ask(&mut ws, 10 + i as u64, m, json!({"thread":"t1","action":sent,"value":"10"})).await;
+        assert_eq!(r["ok"], true, "{sent}: {r}");
+        let (got, p) = keeps.0.lock().unwrap().pop().unwrap();
+        assert_eq!((got.as_str(), p["thread"].as_str(), p["action"].as_str()), (m, Some("t1"), Some(own)), "{sent}");
+        if m == "thread.budget" { assert_eq!(p["value"], "10"); }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_goes_into_a_folder_and_out_again_by_its_menus_words() {
+    let (h, port) = up("thread-file").await;
+    let _pol = boot_unshared_policies(&h.hub).await;
+    h.hub.register_rpc(Arc::new(Keeps(Mutex::new(vec![]))));
+    let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    let r = ask(&mut ws, 10, "sidebar.sections", json!({"open":[]})).await;
+    let key = r["result"]["sections"].as_array().unwrap().iter().flat_map(|x| x["rows"].as_array().into_iter().flatten()).find(|x| x["title"] == "alpha").unwrap()["key"].as_str().unwrap().to_string();
+    let r = ask(&mut ws, 11, "sidebar.act", json!({"action":"folder-new","value":format!("{key}\u{1f}Power")})).await;
+    assert_eq!(r["ok"], true, "{r}");
+    let folder = crate::statehost::with_state_of(&h.hub, |st| crate::present::sections::folders_of(st, &key)[0].id.clone()).unwrap();
+    let kept = || crate::statehost::with_state_of(&h.hub, |st| st.settings.get(&format!("{}t1", crate::present::sections::FOLDER_OF)).cloned().unwrap_or_default()).unwrap();
+
+    let r = ask(&mut ws, 12, "thread.act", json!({"thread":"t1","action":"file","folder":folder})).await;
+    assert_eq!((r["ok"].as_bool(), r["result"]["thread"]["id"].as_str()), (Some(true), Some("t1")), "{r}");
+    assert_eq!(kept(), folder);
+    // an app from before `folder` sends the row's own word: refused in words, and the thread stays where it is
+    for (i, p) in [json!({"thread":"t1","action":"file"}), json!({"thread":"t1","action":"file","folder":"no-such"})].into_iter().enumerate() {
+        let r = ask(&mut ws, 13 + i as u64, "thread.act", p).await;
+        assert!(r["ok"] == false && !r.to_string().contains("action:"), "{r}");
+        assert_eq!(kept(), folder);
+    }
+    let r = ask(&mut ws, 15, "thread.act", json!({"thread":"t1","action":"unfile"})).await;
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(kept(), "");
+}
+
+/// Answers `thread.restore` as the agents' handler does, and remembers what it was asked.
+struct Restores(Mutex<Vec<Value>>);
+impl RpcHandler for Restores {
+    fn methods(&self) -> &'static [&'static str] { &["thread.restore"] }
+    fn call<'a>(&'a self, _h: &'a Arc<Hub>, _w: &'a Caller, id: &'a Value, _m: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
+        Box::pin(async move {
+            self.0.lock().unwrap().push(p.clone());
+            vec![if p["turn"] == 1 { json!({"t":"reply","id":id,"ok":true}) } else { json!({"t":"reply","id":id,"ok":false,"error":"no snapshot of this thread"}) }]
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_phone_presses_restore_to_before_this_and_a_browser_may_not() {
+    let (h, port) = up_with("thread-restore", "{\"$\":\"ActivityLogged\",\"thread\":\"t1\",\"act\":\"s1\",\"tone\":\"info\",\"kind\":\"git\",\"summary\":\"Snapshot before turn 1: abcdef1 (2 files)\",\"at\":1700000012}\n").await;
+    let restores = Arc::new(Restores(Mutex::new(vec![]))); h.hub.register_rpc(restores.clone());
+    let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    // (what the app sends: the entry's own `restore`, turn and commit)
+    let r = ask(&mut ws, 10, "thread.restore", json!({"thread":"t1","turn":1,"commit":"abcdef1"})).await;
+    assert_eq!((r["ok"].as_bool(), &r["result"]), (Some(true), &json!({})), "{r}");
+    assert_eq!(restores.0.lock().unwrap().pop(), Some(json!({"thread":"t1","turn":1,"commit":"abcdef1"})));
+    // the hub's refusal is the phone's answer
+    let r = ask(&mut ws, 11, "thread.restore", json!({"thread":"t1","turn":7,"commit":"abcdef1"})).await;
+    assert!(r["ok"] == false && r.to_string().contains("no snapshot"), "{r}");
+    restores.0.lock().unwrap().clear();
+    let r = ask(&mut ws, 12, "thread.restore", json!({"thread":"no-such","turn":1,"commit":"abcdef1"})).await;
+    assert!(r["ok"] == false && r.to_string().contains("unknown thread"), "{r}");
+    assert!(restores.0.lock().unwrap().is_empty(), "an unknown thread is refused before anything is asked");
+    // it changes files: a paired browser stays refused
+    assert_eq!(webpolicy::policy("thread.restore", &json!({"thread":"t1","turn":1,"commit":"abcdef1"})), webpolicy::Policy::Denied);
 }

@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
-pub const PROVIDERS: [&str; 9] = ["claude", "codex", "antigravity", "grok", "opencode", "muse", "pi", "omp", "agy"];
+pub const PROVIDERS: [&str; 10] = ["claude", "codex", "antigravity", "grok", "opencode", "muse", "pi", "omp", "deepseek", "agy"];
 pub const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 pub const MAX_TOTAL_BYTES: u64 = 10 * 1024 * 1024;
 pub const MAX_FILES: usize = 200;
@@ -545,7 +545,7 @@ mod tests {
     #[test]
     fn scope_filters_across_all_providers_projects_and_bots() {
         let mut s = sk("review");
-        for prov in ["claude", "codex", "antigravity", "grok", "muse", "opencode", "pi", "omp"] {
+        for prov in ["claude", "codex", "antigravity", "grok", "muse", "opencode", "pi", "omp", "deepseek"] {
             assert!(s.applies(prov, "p1", ""), "{prov} default scope");
         }
         s.providers = vec!["antigravity".into()];

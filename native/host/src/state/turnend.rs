@@ -82,18 +82,26 @@ pub fn told_prune(st: &State, now: u64) -> Vec<Value> {
 
 pub const INPUT_MAX: usize = 200;
 /// Input.prune: the removals of the turn inputs (launch.input.<t>, then fallback.input.<t>, each in key order) of threads at rest (not running,
-/// nothing queued), at most 200 a tick. Reads only the keys.
+/// nothing queued), at most 200 a tick. Reads only the keys via `PebbleIndex` (zero BTreeMap scans when empty).
 pub fn input_prune(st: &State, now: u64) -> Vec<Value> {
-    let mut out = vec![];
-    for pre in ["launch.input.", "fallback.input."] {
-        let ks: Vec<&String> = st.settings_prefix(pre).map(|(k, _)| k).collect();
-        for k in ks {
-            let th = &k[pre.len()..];
-            let busy = st.threads.get(th).map_or(false, |t| t.turn == Turn::Running || t.pending > 0);
-            if !busy { out.push(json!({"$": "SettingSet", "key": k, "value": "", "at": now})); }
+    if !st.pebble.has_any_turn_inputs() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for th in st.pebble.launch_input_threads() {
+        if out.len() >= INPUT_MAX { return out; }
+        let busy = st.threads.get(th).map_or(false, |t| t.turn == Turn::Running || t.pending > 0);
+        if !busy {
+            out.push(json!({"$": "SettingSet", "key": format!("launch.input.{th}"), "value": "", "at": now}));
         }
     }
-    out.truncate(INPUT_MAX);
+    for th in st.pebble.fallback_input_threads() {
+        if out.len() >= INPUT_MAX { return out; }
+        let busy = st.threads.get(th).map_or(false, |t| t.turn == Turn::Running || t.pending > 0);
+        if !busy {
+            out.push(json!({"$": "SettingSet", "key": format!("fallback.input.{th}"), "value": "", "at": now}));
+        }
+    }
     out
 }
 

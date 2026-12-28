@@ -21,3 +21,44 @@ impl Agents {
     /// The view a fresh turn of `thread` starts with ("" for none).
     pub async fn recall_view(&self, thread: &str) -> String { match self.recall() { Some(r) => r.view(thread).await, None => String::new() } }
 }
+
+impl Agents {
+    pub(super) async fn dynamic_context(&self, th: &str) -> (String, String) {
+        let machines = crate::bots::api::of(&self.hub)
+            .map(|b| b.machines_prompt())
+            .unwrap_or_default();
+        let tasks = match crate::term::driver::get(&self.hub) {
+            Some(driver) => {
+                driver
+                    .task_block(&crate::term::driver::browser_owner(&self.hub, th))
+                    .await
+            }
+            None => String::new(),
+        };
+        (machines, tasks)
+    }
+
+    pub(super) async fn recall_turn(&self, th: &str, text: &str) -> String {
+        let (machines, tasks) = self.dynamic_context(th).await;
+        compose(&self.recall_view(th).await, &machines, &tasks, text)
+    }
+}
+
+fn compose(view: &str, machines: &str, tasks: &str, text: &str) -> String {
+    [view, machines, tasks, text]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+#[test]
+fn audit_dynamic_blocks_follow_chat_without_losing_normal_context() {
+    let chat = "<chat>stable</chat>";
+    assert_eq!(
+        compose(chat, "online", "task", "ask"),
+        "<chat>stable</chat>\n\nonline\n\ntask\n\nask"
+    );
+    assert_eq!(compose("", "away", "task", "ask"), "away\n\ntask\n\nask");
+    assert_eq!(compose(chat, "", "", "ask"), "<chat>stable</chat>\n\nask");
+}

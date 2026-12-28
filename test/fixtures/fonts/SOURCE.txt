@@ -1,0 +1,5 @@
+Small subsets of Noto fonts for native/gpui/src/shape_plans.rs: Hebrew, Arabic, Devanagari, italic Latin, a few colour emoji.
+Source: https://github.com/notofonts (Noto Sans Hebrew 3.000, Noto Naskh Arabic 2.004, Noto Sans Devanagari 2.001, Noto Sans Italic 2.004) and
+https://github.com/googlefonts/noto-emoji (Noto Color Emoji 2.051), (c) Google
+Licence: SIL Open Font License 1.1 (assets/fonts/noto-sans-cjk-jp/OFL.txt has its text), no reserved font name
+Subset with pyftsubset, layout features kept, hinting dropped, family names unchanged.

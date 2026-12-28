@@ -41,5 +41,22 @@ check(machMenu.map(\.id) == ["pin", "move_machine"], "thread menu preserves move
 check(machMenu[1].isMove && !machMenu[0].isMove && machMenu[1].sub[0].action == DMenuItem.moveMachine && machMenu[1].sub[0].value == "t1\u{1f}laptop-b", "Move to machine lists paired targets", machMenu[1].sub)
 check(DMenuItem.thread([DMenuItem(id: "move_machine", label: "Move to machine…")]).isEmpty, "no paired machine target: item omitted")
 
+// Move to folder…: the project's folders, then New folder… (its name is asked on the phone); Remove from folder
+let folderJson = """
+[{"id":"pin","label":"Pin","action":"row-pin","value":"h|t1"},
+ {"id":"file","label":"Move to folder…","action":"","value":"","sub":[{"id":"folder","label":"Bring-up","action":"thread-file","value":"h|t1\\u001ff1"},{"id":"new-folder","label":"New folder…","action":"folder-new-start","value":"k1\\u001ft1"}]},
+ {"id":"unfile","label":"Remove from folder","action":"thread-file","value":"h|t1\\u001f"}]
+"""
+let folderMenu = DMenuItem.thread(try! JSONDecoder().decode([DMenuItem].self, from: Data(folderJson.utf8)))
+check(folderMenu.map(\.id) == ["pin", "file", "unfile"] && folderMenu[1].isMove, "Move to folder… lists its folders", folderMenu.map(\.id))
+check(folderMenu[1].sub[0].action == DMenuItem.threadFile && folderMenu[1].sub[0].value == "h|t1\u{1f}f1" && !folderMenu[1].sub[0].isNewFolder, "a folder sends thread-file", folderMenu[1].sub[0])
+check(folderMenu[2].isUnfile && folderMenu[2].value == "h|t1\u{1f}" && !folderMenu[0].isUnfile, "Remove from folder sends thread-file with no folder", folderMenu[2])
+let newFolder = folderMenu[1].sub[1]
+check(newFolder.isNewFolder && newFolder.folderNamed("  Rev B ") == "k1\u{1f}Rev B\u{1f}t1", "New folder…: project, name, thread", newFolder.folderNamed("  Rev B ") ?? "nil")
+check(DMenuItem(id: "new-folder", label: "New folder…", value: "k1").folderNamed("Rev\u{1f}B") == "k1\u{1f}RevB", "a project's New folder… has no thread, and a name cannot add one")
+check(DMenuItem.phone([DMenuItem(id: "new-folder", label: "New folder…", value: "k1")], swarms: false).first?.folderNamed("Rev B") == "k1\u{1f}Rev B", "a project's long press has New folder…")
+check(newFolder.folderNamed("  ") == nil, "no name, no folder")
+check(DMenuItem.thread([DMenuItem(id: "file", label: "Move to folder…")]).isEmpty, "no folder list: no item")
+
 print("section-menu: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

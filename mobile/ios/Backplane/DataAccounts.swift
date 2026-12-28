@@ -15,14 +15,16 @@ struct DPerson: Decodable, Identifiable { var key: String; var title: String; va
 struct DLogin: Decodable, Identifiable {
     var provider: String; var title: String; var kind: String; var profile: String; var plan: String; var state: String; var line: String; var tone: String
     var hold: String; var out: Bool; var `default`: Bool; var bars: [DAccBar]; var note: String; var also: [String]; var label: String
+    /// whose lines its bars are on the usage charts, with each bar's `window`; an older hub sends neither
+    var hist: String?
     var id: String { provider + "/" + kind + "/" + profile }
 }
 /// A limit window as the hub draws it: `used` 0...100, `text` its words, `tone` ok | warn | bad | dim.
-struct DAccBar: Decodable, Hashable { var name: String; var used: Double; var text: String; var tone: String }
+struct DAccBar: Decodable, Hashable { var name: String; var used: Double; var text: String; var tone: String; var window: String? = nil }
 struct DAccProvider: Decodable, Identifiable { var provider: String; var title: String; var add: String; var accounts: [DAccRow]; var id: String { provider } }
 struct DAccRow: Decodable, Identifiable { var id: String; var provider: String; var label: String; var email: String; var state: String; var line: String; var tone: String; var limits: String; var hold: String
     /// a bar a window, held (`out`), and whether it has a page (`open`); an older hub sends none of them
-    var bars: [DAccBar]?; var out: Bool?; var open: Bool? }
+    var bars: [DAccBar]?; var out: Bool?; var open: Bool?; var hist: String? }
 struct DAccReply: Decodable { var account: DAccount }
 struct DAccount: Decodable {
     var id: String; var provider: String; var title: String; var label: String; var email: String; var plan: String; var state: String; var line: String; var tone: String
@@ -45,6 +47,7 @@ struct DataAccountsView: View {
     @State private var opened: DAccountRoute?
     @State private var showUsageError = false
     @State private var expandedErrors: Set<String> = []
+    @State private var usage = UsageState()
 
     private func isUsageError(_ text: String) -> Bool {
         let lower = text.lowercased()
@@ -101,6 +104,7 @@ struct DataAccountsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                if page != nil { UsageChartCard(usage: usage) }
                 if let p = page, let people = p.people {
                     ForEach(people) { person($0) }
                     let googleAccounts = p.providers.filter { $0.provider == "google" && !$0.accounts.isEmpty }
@@ -139,6 +143,7 @@ struct DataAccountsView: View {
         .dataBar(Tr.t(SettingsSectionId.accounts.pageHeader))
         .refreshable { await load() }
         .task(id: client.conn) { await load() }
+        .task(id: [String(describing: client.conn), usage.frame]) { await usage.follow(client) }
         .navigationDestination(item: $opened) { r in DataAccountView(client: client, route: r, moved: { opened = DAccountRoute(id: $0) }).id(r.id) }
         .onChange(of: opened) { _, o in if o == nil { Task { await load() } } }
         .alert(Tr.t(adding.map { $0.add } ?? ""), isPresented: Binding(get: { adding != nil }, set: { if !$0 { adding = nil } })) {
@@ -181,15 +186,15 @@ struct DataAccountsView: View {
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 if ProviderMarks.spec(l.provider) != nil { ProviderMark(provider: l.provider, size: 13) }
-                Text(what).dui(13).foregroundStyle(BackplaneDesign.dim).lineLimit(1)
-                if l.default { Text(Tr.t("Used for new threads")).dui(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1).fixedSize().padding(.horizontal, 6).padding(.vertical, 2).background(BackplaneDesign.raised, in: Capsule()) }
+                Text(what).dui(13).foregroundStyle(BackplaneDesign.dim).lineLimit(2)
                 Spacer(minLength: 4)
                 if !l.out && !hasErr { Text(Tr.t(l.line)).dui(12).foregroundStyle(dTone(l.tone)).lineLimit(1).fixedSize() }
                 if chevron { Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(BackplaneDesign.faint) }
             }
+            if l.default { Text(Tr.t("Used for new threads")).dui(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1).padding(.horizontal, 6).padding(.vertical, 2).background(BackplaneDesign.raised, in: Capsule()) }
             // out: the hold on a line of its own (its end time is the point), the state word beside it
             if l.out { Text("\(Tr.t(l.hold)) · \(Tr.t(l.line))").dui(12).foregroundStyle(BackplaneDesign.bad).fixedSize(horizontal: false, vertical: true) }
-            ForEach(l.bars, id: \.self) { DUsageBar(bar: $0) }
+            ForEach(l.bars, id: \.self) { bar($0, l.hist) }
             if hasErr {
                 Button {
                     if errOpen { expandedErrors.remove(l.id) } else { expandedErrors.insert(l.id) }
@@ -205,6 +210,12 @@ struct DataAccountsView: View {
             }
             if !l.also.isEmpty { Text(Tr.ios_acct_also(names: l.also.joined(separator: ", "))).dui(12).foregroundStyle(BackplaneDesign.faint) }
         }.contentShape(Rectangle())
+    }
+    /// A limit window: its line in the usage charts, or a bar filled to its share when the hub draws none.
+    private func bar(_ b: DAccBar, _ hist: String?) -> some View {
+        var line: (UGroup, USeries)?
+        if let hist, !hist.isEmpty, let w = b.window, !w.isEmpty { line = usage.chart?.line("\(hist)/\(w)").flatMap { $0.1.segs.isEmpty ? nil : $0 } }
+        return DUsageBar(bar: b, line: line)
     }
     private func row(_ a: DAccRow, chevron: Bool = true) -> some View {
         let rawErr = isUsageError(a.limits) ? a.limits : (isUsageError(a.line) ? a.line : "")
@@ -232,7 +243,7 @@ struct DataAccountsView: View {
                     }
                 }.buttonStyle(.plain)
             }
-            if let bars = a.bars, !bars.isEmpty { ForEach(bars, id: \.self) { DUsageBar(bar: $0) }.padding(.top, 2) }
+            if let bars = a.bars, !bars.isEmpty { ForEach(bars, id: \.self) { bar($0, a.hist) }.padding(.top, 2) }
             else if !a.limits.isEmpty && rawErr.isEmpty { Text(Tr.t(a.limits)).dui(13).foregroundStyle(BackplaneDesign.faint).lineLimit(2) }
             if errOpen && !rawErr.isEmpty { Text(rawErr).dmono(12).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true) }
             if !a.hold.isEmpty { Text(Tr.t(a.hold)).dui(12).foregroundStyle(a.out == true ? BackplaneDesign.bad : BackplaneDesign.warn) }

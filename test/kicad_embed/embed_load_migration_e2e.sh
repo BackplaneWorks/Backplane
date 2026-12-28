@@ -23,7 +23,6 @@ counts() { python3 -c 'import sys; t=open(sys.argv[1],errors="ignore").read(); p
 read -r W0 S0 T0 < <(counts "$PCB"); H0=$(sha256sum "$PCB" | cut -c1-16)
 echo "INFO board before: $W0 .wrl, $S0 .step, $T0 teardrop entries ($H0)"
 start_xvfb_and_wm; start_hub
-SCH=${PRO%.kicad_pro}.kicad_sch
 schs() { for f in "$(dirname "$PRO")"/*.kicad_sch; do sha256sum "$f" | cut -c1-12; done | tr '\n' ' '; }
 SH0=$(schs)
 cat > "$OUT/script.json" <<'JSON'
@@ -35,18 +34,6 @@ CP=$!; track_pid "$CP"
 for _ in $(seq 1200); do grep -q 'kicad embed: start +[0-9]*ms ready' "$OUT/hub.log" 2>/dev/null && break; sleep 0.1; done
 sleep 4
 echo "INFO KiCad: $(grep -o 'kicad embed: running [^ ]*' "$OUT/hub.log" | tail -1)"
-# an agent's save takes the document's named lock first (one writer), as the hub tells agents to
-asksave() { local out name; out=$(ask kicad_ipc "$1")
-  name=$(echo "$out" | grep -o 'lock_acquire kicad-[A-Za-z0-9_-]*' | head -1 | cut -d' ' -f2 || true)
-  if [ -n "$name" ]; then ask lock_acquire "{\"name\":\"$name\"}" >/dev/null; out=$(ask kicad_ipc "$1"); fi
-  echo "$out"; }
-ask() {
-  local N; N="$1-$(date +%s%N)"; local before; before=$(grep -c "^MCPCALL" "$OUT/standin.log" 2>/dev/null || echo 0)
-  local text; text=$(python3 -c 'import json,sys; print(json.dumps("mcpcall:" + json.dumps({"name": sys.argv[1], "arguments": json.loads(sys.argv[2])})))' "$1" "$2")
-  hub_rpc "[{\"method\":\"turn.start\",\"params\":{\"thread\":\"t1\",\"text\":$text,\"msg\":\"mmig$N\"}}]" >>"$OUT/rpc.log" 2>&1 || true
-  for _ in $(seq 240); do [ "$(grep -c "^MCPCALL" "$OUT/standin.log" 2>/dev/null || echo 0)" -gt "$before" ] && break; sleep 0.25; done
-  sleep 1.5; grep "^MCPCALL $1 " "$OUT/standin.log" | tail -1 || true
-}
 # (2) the Board Setup press
 AP=$(hub_rpc "[{\"method\":\"fab.profile\",\"params\":{\"pro\":\"$PRO\",\"action\":\"apply\",\"key\":\"min_clearance\"}}]" 2>&1 | grep -a '^{"m":"fab.profile"' | head -1)
 echo "INFO Board Setup press: $(echo "$AP" | cut -c1-500)"

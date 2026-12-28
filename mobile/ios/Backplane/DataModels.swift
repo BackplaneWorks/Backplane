@@ -480,7 +480,7 @@ struct DEntriesPage: Decodable { var thread: DThread?; var entries: [DEntry]; va
     enum CodingKeys: String, CodingKey { case thread, entries, next }
     init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); thread = try? c.decode(DThread.self, forKey: .thread); entries = (try? c.decode([DEntry].self, forKey: .entries)) ?? []; next = try? c.decode(String.self, forKey: .next) } }
 struct DProjectReply: Decodable { var project: DProject }
-struct DThreadReply: Decodable { var thread: DThread }
+struct DThreadReply: Decodable { var thread: DThread; var text: String? }
 struct DEntryReply: Decodable { var entry: DEntry }
 struct DDirs: Decodable { var path: String; var parent: String; var dirs: [String]
     enum CodingKeys: String, CodingKey { case path, parent, dirs }
@@ -685,6 +685,8 @@ struct DReviewReply: Decodable { var review: DReviewBar? }
 struct DNewThreadChoice: Equatable {
     var provider: String?; var model: String?; var effort: String?; var runtime: String?; var speed: String?
     var params: [String: Any] { var p: [String: Any] = [:]; if let provider { p["provider"] = provider }; if let model { p["model"] = model }; if let effort { p["effort"] = effort }; if let runtime { p["runtime"] = runtime }; if let speed { p["speed"] = speed }; return p }
+    init() {}
+    init(kept p: [String: String]) { provider = p["provider"]; model = p["model"]; effort = p["effort"]; runtime = p["runtime"]; speed = p["speed"] }
     mutating func set(_ action: String, _ value: String) {
         switch action {
         case "provider": provider = value; model = ""; effort = ""; speed = ""
@@ -1004,7 +1006,10 @@ struct DThreadOpenReply: Decodable {
     let seq: UInt64?
     let epoch: String?
     let unchanged: Bool
-    enum CodingKeys: String, CodingKey { case sub, thread, ids, entries, next, work, queue, h, seq, epoch, unchanged }
+    /// the paragraphs of a reply still being written (feature `paras`)
+    struct Para: Decodable { let id, text: String }
+    let paras: [Para]
+    enum CodingKeys: String, CodingKey { case sub, thread, ids, entries, next, work, queue, h, seq, epoch, unchanged, paras }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         sub = (try? c.decode(Int.self, forKey: .sub)) ?? 0
@@ -1019,6 +1024,7 @@ struct DThreadOpenReply: Decodable {
         seq = try? c.decode(UInt64.self, forKey: .seq)
         epoch = try? c.decode(String.self, forKey: .epoch)
         unchanged = (try? c.decode(Bool.self, forKey: .unchanged)) ?? false
+        paras = (try? c.decode([Para].self, forKey: .paras)) ?? []
     }
 }
 /// A long result shows three lines until tapped (the desktop's subview.rs `result_lines`).

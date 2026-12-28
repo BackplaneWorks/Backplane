@@ -50,7 +50,7 @@ fn launch_answer(out: &Path) -> String { tool_answer(out, "thread_launch") }
 /// A tool's answer in the stand-in's log (its `TOOL` line), with what curl said (its `CURL` line: exit code, HTTP status, whether the MCP config file was still there) when it is no answer
 fn tool_answer(out: &Path, tool: &str) -> String { let s = std::fs::read_to_string(out).unwrap_or_default(); let t = s.lines().find(|l| l.starts_with(&format!("TOOL {tool} "))).unwrap_or("no call was logged").to_string(); if t.contains("\"isError\":false") { t } else { format!("{t}\n{}", s.lines().filter(|l| l.starts_with(&format!("CURL {tool} "))).collect::<Vec<_>>().join("\n")) } }
 fn said(l: &[Value], th: &str, text: &str) -> bool { l.iter().any(|e| e["$"] == "MessagePosted" && e["thread"] == th && e["role"] == "assistant" && e["text"] == text) }
-fn write_agent(d: &Path, out: &Path) { use crate::plat::fs::PermissionsExt; let p = d.join("claude"); std::fs::write(&p, AGENT.replace("@LOG@", &crate::plat::fs::script_path(out)).replace("@HOLD@", &crate::plat::fs::script_path(&out.with_file_name("hold"))).replace("@GATE@", &crate::plat::fs::script_path(&out.with_file_name("gate")))).unwrap(); std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap(); }
+fn write_agent(d: &Path, out: &Path) { let p = d.join("claude"); crate::plat::tmp::exe(&p, AGENT.replace("@LOG@", &crate::plat::fs::script_path(out)).replace("@HOLD@", &crate::plat::fs::script_path(&out.with_file_name("hold"))).replace("@GATE@", &crate::plat::fs::script_path(&out.with_file_name("gate")))); }
 
 #[tokio::test(flavor = "multi_thread")] async fn the_uberbot_answers_remembers_and_wakes_for_a_routine_with_a_stand_in_agent() {
     std::env::set_var("TZ", "Etc/UTC");

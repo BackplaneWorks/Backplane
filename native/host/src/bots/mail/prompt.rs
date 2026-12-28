@@ -10,7 +10,7 @@ fn identity_from(settings: &crate::ckpt::DiskMap, is_uber: bool, b: &Bot, home: 
     let persona = if b.persona.is_empty() { String::new() } else { format!("{}{}{}", T::PERSONA[0], b.persona, T::PERSONA[1]) };
     let focus_on = is_uber && settings.get(crate::bots::focus::SETTING_ENABLED).as_deref() == Some("on");
     let routing = if is_uber {
-        "\nA person's ~machine assigns execution. Follow machine_route in <references> for thread_launch and each relevant swarm_create member. Use the link in machine_route, omit machine only if local=true, resolve %project on that target and honor &provider/model there. If the target is unclear or offline, clarify or report the blocker. Never silently switch machines.\n"
+        "\nHonor ~machine and machine_route in <references>. Never silently switch machines. Clarify ambiguous targets or report blockers. For unpinned work, use machine_list to find suitable online peers and spread work when helpful.\n"
     } else { "" };
     if tier.is_frontier() {
         let k = T::WORK_FRONTIER;
@@ -84,7 +84,7 @@ impl Bots {
         who()
     }
 
-    pub(super) async fn turn_context(&self, thread: &str, text: &str, now: u64) -> String {
+    pub(crate) async fn turn_context(&self, thread: &str, text: &str, now: u64) -> String {
         let (mems, chat, private, settings, owner, owner_thread, projects) = {
             let w = self.world_read().await;
             let Some(bot) = w.run_bot(thread) else { return String::new() };
@@ -116,11 +116,10 @@ impl Bots {
             let audit = triage_audit_from_settings(&settings, &owner);
             if private {
                 let snap = self.hub.model().await.thread_ents_snap(&owner_thread, 0);
-                let recent = crate::model::Model::hydrate_page(&self.hub.store, snap.resolve().page_picks(0,32))
-                    .map(|p| p.rows.into_iter().filter(|r| r.kind == "msg" && r.thread == owner_thread).map(|r| r.text).collect::<Vec<_>>()).unwrap_or_default();
-                context = triage_context_from(&owner_thread, &recent, &audit) + &pref_block(&refs);
+                let recent = super::run::hydrate_recent_messages_async(self.hub.store.clone(), owner_thread.clone(), snap).await;
+                context = triage_context_from(&owner_thread, &recent, &audit) + &pref_block(&refs, now);
             } else if !audit.trim().is_empty() {
-                context = format!("{}{}{}", T::ASSESS[0], audit.chars().take(8000).collect::<String>(), T::ASSESS[1]);
+                context = format!("{}{}{}", T::ASSESS[0], audit, T::ASSESS[1]);
             }
         }
         [memory, index, context].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n")

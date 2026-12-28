@@ -1,10 +1,9 @@
-//! Browser tab: the hub's newest browser frame for a bot (GET /bots/<id>/screen.jpg, the JPEG the helper wrote). A poller thread exists only while the
-//! page does (dropped with it); it fetches every 700 ms, decodes only when the bytes changed, and the page redraws only then, so an idle page
-//! (an unchanged frame) costs no repaint.
+//! Browser tab: the hub's newest browser frame for a bot (GET /bots/<id>/screen.jpg, the JPEG the helper wrote), fetched by browser_shots.rs only while the
+//! page exists and is shown. A picture is decoded only when its bytes changed, and the page redraws only then, so an idle page costs no repaint.
 use gpui::{prelude::*, *};
-use super::chrome;
-use crate::{art, i18n::trs, theme};
-use std::{sync::{atomic::{AtomicBool, Ordering}, Arc}, time::{Duration, Instant}};
+use super::{browser_shots::{spawn_poller, Asks}, browser_sight::{Sight, HIDDEN}, chrome};
+use crate::{i18n::trs, theme};
+use std::{cell::Cell, rc::Rc, sync::{atomic::{AtomicBool, Ordering}, Arc}, time::{Duration, Instant}};
 
 pub const POLL_MS: u64 = 700;
 pub const MIN_SHOT_GAP_MS: u64 = 66;
@@ -37,7 +36,6 @@ pub fn decode_jpeg(bytes: &[u8]) -> Option<Arc<RenderImage>> {
     for p in rgba.pixels_mut() { p.0.swap(0, 2); } // gpui's image container holds BGRA
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(rgba)])))
 }
-fn fnv(bytes: &[u8]) -> u64 { bytes.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3)) }
 
 #[cfg_attr(not(feature = "cef"), allow(dead_code))]
 pub(crate) fn async_engine_init(windows: bool, external_pump: bool, engine_ready: bool) -> bool { windows && !external_pump && !engine_ready }
@@ -62,62 +60,13 @@ fn starting_script_reply(op: &str, status: &str, banner: &str) -> serde_json::Va
 
 /// Whether a `404` on `/bots/<owner>/screen.jpg` should ask the hub to open the browser page:
 /// immediately on the first poll or right after a hub disconnect/error, otherwise at most once every 5 s.
-fn should_request_open(disconnected: bool, opened: Option<Instant>, now: Instant) -> bool {
+pub(super) fn should_request_open(disconnected: bool, opened: Option<Instant>, now: Instant) -> bool {
     disconnected || opened.map_or(true, |t| now.saturating_duration_since(t) > Duration::from_secs(5))
 }
 
-fn spawn_poller(base: String, owner: String, token: String, hub_open: tokio::sync::mpsc::Sender<crate::hub::Command>, flag: Arc<AtomicBool>, vis: Arc<AtomicBool>, wake_rx: std::sync::mpsc::Receiver<()>, tx: async_channel::Sender<Result<Option<Arc<RenderImage>>, String>>) {
-    std::thread::Builder::new().name("browser-frames".into()).spawn(move || {
-        let url = format!("{}/bots/{}/screen.jpg", base.trim_end_matches('/'), crate::screens::attach::enc(&owner));
-        let (mut last, mut failing, mut disconnected) = (0u64, false, false); let mut opened: Option<std::time::Instant> = None;
-        let min_gap = Duration::from_millis(MIN_SHOT_GAP_MS);
-        while !flag.load(Ordering::Relaxed) {
-            if !vis.load(Ordering::Relaxed) { let _ = wake_rx.recv_timeout(Duration::from_millis(POLL_MS)); continue } // another tab is shown: no requests
-            let fetch_at = Instant::now();
-            let out = match get_bytes(&url, &token, Duration::from_secs(6), MAX_JPEG) {
-                Ok((200, body)) => {
-                    disconnected = false;
-                    if fnv(&body) == last { if failing { failing = false; Some(Ok(None)) } else { None } } // the same frame: nothing to draw (but a recovery clears the status)
-                    /* i18n-ok: the status is kept in English (the e2e report reads it) and drawn through trs */ else { last = fnv(&body); failing = false; Some(decode_jpeg(&body).map(Some).ok_or_else(|| "frame is not a JPEG".to_string())) }
-                }
-                Ok((404, _)) => {
-                    // no page exists for this owner yet: ask the hub to open one (at most every 5 s, or immediately after a hub reconnect), its first frame follows
-                    let now = std::time::Instant::now();
-                    if should_request_open(disconnected, opened, now) {
-                        disconnected = false;
-                        opened = Some(now);
-                        let _ = hub_open.try_send(crate::hub::Command::Rpc("bots.browser".into(), crate::screens::settings::Secret(serde_json::json!({"bot": owner, "op": "open"})), "browser"));
-                    }
-                    /* i18n-ok: compared below, drawn through trs */ Some(Err("Opening the browser…".into()))
-                }
-                /* i18n-ok: drawn through trs */ Ok((502 | 503 | 504, _)) => { disconnected = true; Some(Err("Remote hub offline — reconnecting… Controls paused.".into())) }
-                /* i18n-ok: drawn through trs */ Ok((c, _)) => { disconnected = true; Some(Err(format!("hub answered {c}"))) }
-                /* i18n-ok: drawn through trs */ Err(e) => { disconnected = true; Some(Err(format!("hub unreachable: {e}"))) }
-            };
-            if matches!(out, Some(Err(_))) { failing = true; }
-            if let Some(msg) = out { if tx.try_send(msg).is_err() && tx.is_closed() { return } }
-            if wake_rx.recv_timeout(Duration::from_millis(POLL_MS)).is_ok() {
-                while wake_rx.try_recv().is_ok() {}
-                if flag.load(Ordering::Relaxed) { break }
-                if let Some(rem) = min_gap.checked_sub(fetch_at.elapsed()) { std::thread::sleep(rem); }
-            }
-        }
-    }).ok();
-}
-
-pub struct BrowserPage { pub tools: Entity<super::browser_tools::BrowserTools>, pub header_owner: Option<WeakEntity<crate::Backplane>>, #[cfg(feature = "cef")] pub cef: Option<Entity<super::cef_page::CefPage>>, cef_starting: bool, #[cfg(feature = "cef")] cef_hub: tokio::sync::mpsc::Sender<crate::hub::Command>, #[cfg(feature = "cef")] cef_owner: String, #[cfg(feature = "cef")] cef_start_url: Option<String>, #[cfg(feature = "cef")] cef_tx: Option<async_channel::Sender<Result<Option<Arc<RenderImage>>, String>>>, #[cfg(feature = "cef")] poller_rx: Option<std::sync::mpsc::Receiver<()>>, pub(super) bar: Bar, banner: String, pub light: bool, open_error: Option<String>, opening_since: Instant, image: Option<Arc<RenderImage>>, retired: Vec<Arc<RenderImage>>, pub status: String, stop: Arc<AtomicBool>, visible: Arc<AtomicBool>, wake: std::sync::mpsc::SyncSender<()>, hub_at: (String, String) }
-/// One GET with a bearer token over the client's own stream (plain or TLS, as the hub's address says): (status, body), the body at most `max` bytes.
-pub fn get_bytes(url: &str, token: &str, timeout: Duration, max: u64) -> Result<(u16, Vec<u8>), String> {
-    // the address is the scheme and authority only: with the path in, `host_port` sees no port and dials "host:port/bots/x/screen.jpg:80" ("failed to lookup address information")
-    let authority = url.split_once("://").map_or(("", url), |(sc, r)| (sc, r.split('/').next().unwrap_or(r)));
-    let (addr, tls) = crate::pairing::host_port(&format!("{}://{}", authority.0, authority.1));
-    let path = url.split_once("://").map_or(url, |(_, r)| r).split_once('/').map_or("/".to_string(), |(_, p)| format!("/{p}"));
-    let mut s = crate::pairing::open(&addr, tls).map_err(|e| e.to_string())?; s.set_timeouts(timeout).map_err(|e| e.to_string())?;
-    /* i18n-ok: an HTTP request */ std::io::Write::write_all(&mut s, format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n").as_bytes()).map_err(|e| e.to_string())?;
-    let mut raw = Vec::new();
-    let _ = std::io::Read::read_to_end(&mut std::io::Read::take(&mut s, max + 8192), &mut raw); // (a TLS close without notice after the body is still a body)
-    parse_response(&raw)
-}
+pub struct BrowserPage { pub tools: Entity<super::browser_tools::BrowserTools>, pub header_owner: Option<WeakEntity<crate::Backplane>>, #[cfg(feature = "cef")] pub cef: Option<Entity<super::cef_page::CefPage>>, cef_starting: bool, #[cfg(feature = "cef")] cef_hub: tokio::sync::mpsc::Sender<crate::hub::Command>, #[cfg(feature = "cef")] cef_owner: String, #[cfg(feature = "cef")] cef_start_url: Option<String>, #[cfg(feature = "cef")] cef_tx: Option<async_channel::Sender<super::browser_shots::Msg>>, #[cfg(feature = "cef")] poller_rx: Option<std::sync::mpsc::Receiver<()>>, pub(super) bar: Bar, banner: String, pub light: bool, open_error: Option<String>, opening_since: Instant, image: Option<Arc<RenderImage>>, retired: Vec<Arc<RenderImage>>, pub status: String, stop: Arc<AtomicBool>, visible: Arc<AtomicBool>, asks: Arc<Asks>, wake: std::sync::mpsc::SyncSender<()>, hub_at: (String, String), sight: Sight, /// the window is said to be hidden (for the mouse, without a look at the page)
+    hidden: Rc<Cell<bool>>, /// the window that the page listens to
+    seen_in: Option<(WindowId, [Subscription; 3])> }
 /// (status, body) of a whole HTTP/1.1 response, de-chunked when it says so.
 pub fn parse_response(raw: &[u8]) -> Result<(u16, Vec<u8>), String> {
     /* i18n-ok: a protocol diagnostic */ let at = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or("no answer")?;
@@ -141,9 +90,9 @@ impl BrowserPage {
         cx.observe(&tools, |_,_,cx| cx.notify()).detach();
         let hub_tx = hub.clone(); let owner_bar = owner.clone(); let hub_at = (base.clone(), token.clone());
         let remote = is_remote_browser(&base, &owner);
-        let stop = Arc::new(AtomicBool::new(false)); let visible = Arc::new(AtomicBool::new(false)); let vis = visible.clone(); // fetches only after set_visible(true)
+        let stop = Arc::new(AtomicBool::new(false)); let visible = Arc::new(AtomicBool::new(false)); let vis = visible.clone(); let asks: Arc<Asks> = Arc::default(); // fetches only after set_visible(true)
         let (wake, wake_rx) = std::sync::mpsc::sync_channel::<()>(1);
-        let (tx, rx) = async_channel::bounded::<Result<Option<Arc<RenderImage>>, String>>(2); // Ok(None): a good fetch of the frame already shown
+        let (tx, rx) = async_channel::bounded::<super::browser_shots::Msg>(2); // Ok(None): a good fetch of the frame already shown
         // with the `cef` feature and a usable runtime on a local hub, the page is embedded Chromium (cef_page.rs);
         // for a remote hub or far thread, drive the hub's own browser directly so agent and user share the same tabs and session
         #[cfg(feature = "cef")]
@@ -176,7 +125,7 @@ impl BrowserPage {
                                 let header_owner = this.header_owner.clone();
                                 let light = this.light;
                                 let start = this.cef_start_url.clone();
-                                let vis_now = this.visible.load(Ordering::Relaxed);
+                                let vis_now = this.sight.tab_shown();
                                 page.update(cx, |p, cx| {
                                     p.header_owner = header_owner;
                                     if p.light != light { p.light = light; }
@@ -195,7 +144,7 @@ impl BrowserPage {
                                 this.status = note;
                                 this.opening_since = Instant::now();
                                 if let (Some(tx), Some(wrx)) = (this.cef_tx.take(), this.poller_rx.take()) {
-                                    spawn_poller(this.hub_at.0.clone(), this.cef_owner.clone(), this.hub_at.1.clone(), this.cef_hub.clone(), this.stop.clone(), this.visible.clone(), wrx, tx);
+                                    spawn_poller(this.hub_at.0.clone(), this.cef_owner.clone(), this.hub_at.1.clone(), this.cef_hub.clone(), this.stop.clone(), this.visible.clone(), wrx, this.asks.clone(), tx);
                                 }
                             }
                         }
@@ -221,18 +170,18 @@ impl BrowserPage {
         let _ = remote;
         #[cfg(feature = "cef")]
         let (cef_tx, poller_rx) = if use_poller {
-            spawn_poller(base, owner.clone(), token, hub_tx.clone(), stop.clone(), vis, wake_rx, tx);
+            spawn_poller(base, owner.clone(), token, hub_tx.clone(), stop.clone(), vis, wake_rx, asks.clone(), tx);
             (None, None)
         } else {
             (Some(tx), Some(wake_rx))
         };
         #[cfg(not(feature = "cef"))]
-        if use_poller { spawn_poller(base, owner.clone(), token, hub_tx.clone(), stop.clone(), vis, wake_rx, tx); }
+        if use_poller { spawn_poller(base, owner.clone(), token, hub_tx.clone(), stop.clone(), vis, wake_rx, asks.clone(), tx); }
         cx.spawn(async move |weak, cx| {
             while let Ok(msg) = rx.recv().await {
                 if weak.update(cx, |this, cx| {
                     match msg {
-                        Ok(Some(i)) => { if let Some(old) = this.image.replace(i) { this.retired.push(old); } this.status.clear(); this.open_error = None; this.bar.offline = false; }
+                        Ok(Some((i, ticket))) => { this.bar.ticket = ticket; if let Some(old) = this.image.replace(i) { this.retired.push(old); } this.status.clear(); this.open_error = None; this.bar.offline = false; }
                         Ok(None) => { this.status.clear(); this.open_error = None; this.bar.offline = false; }
                         Err(e) => { this.bar.offline = this.image.is_some(); this.status = e; }
                     }
@@ -251,7 +200,7 @@ impl BrowserPage {
         #[cfg(not(feature = "cef"))]
         let banner = String::new();
         /* i18n-ok: the status is drawn through trs */ let status = if !cef_note2.is_empty() { cef_note2 } else { "Waiting for the first frame".to_string() };
-        BrowserPage { tools, header_owner: None, #[cfg(feature = "cef")] cef, cef_starting, #[cfg(feature = "cef")] cef_hub: hub, #[cfg(feature = "cef")] cef_owner: owner, #[cfg(feature = "cef")] cef_start_url: None, #[cfg(feature = "cef")] cef_tx, #[cfg(feature = "cef")] poller_rx, bar: Bar::new(cx, hub_tx, owner_bar, wake.clone()), banner, light: false, open_error: None, opening_since: Instant::now(), image: None, retired: Vec::new(), status, stop, visible, wake, hub_at }
+        BrowserPage { tools, header_owner: None, #[cfg(feature = "cef")] cef, cef_starting, #[cfg(feature = "cef")] cef_hub: hub, #[cfg(feature = "cef")] cef_owner: owner, #[cfg(feature = "cef")] cef_start_url: None, #[cfg(feature = "cef")] cef_tx, #[cfg(feature = "cef")] poller_rx, bar: Bar::new(cx, hub_tx, owner_bar, wake.clone(), asks.clone()), sight: Sight::new(visible.clone(), asks.clone(), wake.clone()), hidden: Rc::default(), seen_in: None, banner, light: false, open_error: None, opening_since: Instant::now(), image: None, retired: Vec::new(), status, stop, visible, asks, wake, hub_at }
     }
     pub fn take_download(&mut self, event: &serde_json::Value, cx: &mut Context<Self>) {
         self.tools.update(cx, |t,cx|t.receive(&self.hub_at.0,&self.hub_at.1,event,cx));
@@ -292,7 +241,7 @@ impl BrowserPage {
             self.opening_since = Instant::now();
             /* i18n-ok: drawn through trs */ self.status = "Waiting for the first frame".to_string();
             if let (Some(tx), Some(wrx)) = (self.cef_tx.take(), self.poller_rx.take()) {
-                spawn_poller(self.hub_at.0.clone(), self.cef_owner.clone(), self.hub_at.1.clone(), self.cef_hub.clone(), self.stop.clone(), self.visible.clone(), wrx, tx);
+                spawn_poller(self.hub_at.0.clone(), self.cef_owner.clone(), self.hub_at.1.clone(), self.cef_hub.clone(), self.stop.clone(), self.visible.clone(), wrx, self.asks.clone(), tx);
                 let _ = self.wake.try_send(());
             }
             cx.notify();
@@ -319,8 +268,38 @@ impl BrowserPage {
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         #[cfg(feature = "cef")]
         if let Some(c) = &self.cef { let v = visible; c.update(cx, |p, _| p.set_visible(v)); }
-        let was = self.visible.swap(visible, Ordering::Relaxed);
-        if visible && !was { let _ = self.wake.try_send(()); }
+        self.sight.tab(visible);
+    }
+    /// Listen to the window the page is drawn in (it may be popped out into another): whether it is hidden, and all that shows that it is seen or used.
+    fn watch_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = window.window_handle().window_id();
+        if self.seen_in.as_ref().is_some_and(|s| s.0 == id) { return }
+        self.seen(); // the one before says nothing about this one
+        let hidden = cx.observe_window_hidden(window, |this, window, cx| this.told(window.is_hidden(), cx));
+        let active = cx.observe_window_activation(window, |this, window, _| if window.is_window_active() { this.seen() });
+        let key = cx.observe_keystrokes(move |this, _, window, _| if window.window_handle().window_id() == id { this.seen() });
+        self.seen_in = Some((id, [hidden, active, key]));
+        if window.is_hidden() { self.told(true, cx); }
+    }
+    fn told(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        self.hidden.set(hidden);
+        if self.sight.told(hidden, Instant::now()) {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(HIDDEN).await;
+                this.update(cx, |this, _| this.sight.due(Instant::now())).ok();
+            }).detach();
+        }
+    }
+    fn seen(&mut self) { if self.hidden.replace(false) { self.sight.seen(); } }
+    /// The mouse anywhere in the window: moved, pressed or its wheel turned.
+    fn mouse_seen(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (hidden, page) = (self.hidden.clone(), cx.entity().downgrade());
+        canvas(|_, _, _| (), move |_, _, window, _| {
+            fn on<E: MouseEvent>(window: &mut Window, hidden: Rc<Cell<bool>>, page: WeakEntity<BrowserPage>) {
+                window.on_mouse_event(move |_: &E, phase, _, cx| if hidden.get() && phase == DispatchPhase::Capture { page.update(cx, |p, _| p.seen()).ok(); });
+            }
+            on::<MouseMoveEvent>(window, hidden.clone(), page.clone()); on::<MouseDownEvent>(window, hidden.clone(), page.clone()); on::<ScrollWheelEvent>(window, hidden, page);
+        }).absolute().size_0()
     }
     /// Scripted input for the e2e (`{"browser":{"op":...}}` steps), the same for both pages: what the toolbar, the page's mouse, wheel and keys send.
     /// ops: report, goto {url}, back, forward, reload, type {text}, press {key}, scroll {dy}, click {x,y} (thousandths of the page), new_tab, close_tab {index}.
@@ -362,7 +341,7 @@ impl BrowserPage {
     }
     pub fn release(&mut self, window: &mut Window) { for i in self.retired.drain(..).chain(self.image.take()) { let _ = window.drop_image(i); } }
 }
-impl Drop for BrowserPage { fn drop(&mut self) { self.stop.store(true, Ordering::Relaxed); let _ = self.wake.try_send(()); } }
+impl Drop for BrowserPage { fn drop(&mut self) { self.stop.store(true, Ordering::SeqCst); self.asks.end(); let _ = self.wake.try_send(()); } }
 /// What the empty tab says: what is wrong and what to do about it, never an endless "Opening…".
 fn open_message(error: &Option<String>, waited: Duration) -> Option<(String, String)> {
     if let Some(e) = error {
@@ -392,6 +371,7 @@ impl Render for BrowserPage {
         for old in self.retired.drain(..) { let _ = window.drop_image(old); } // a painted RenderImage stays in the atlas until it is dropped
         #[cfg(feature = "cef")]
         if let Some(c) = &self.cef { return page_nav(div().id("browser-page").size_full(), cx).child(c.clone()).into_any_element(); }
+        self.watch_window(window, cx);
         let c = |n: &str| theme::color(self.light, n);
         let status = self.status.clone();
         if self.cef_starting {
@@ -432,7 +412,7 @@ impl Render for BrowserPage {
                     .child(crate::art::icon("x", 13., c("text")))
                     .on_click(cx.listener(|this, _, _, cx| { this.banner.clear(); cx.notify(); })))
         });
-        page_nav(div().id("browser-page").relative().size_full(), cx).child(bar).children(banner)
+        page_nav(div().id("browser-page").relative().size_full(), cx).child(self.mouse_seen(cx)).child(bar).children(banner)
             .when(opening, |d| d.child(div().absolute().top(crate::scale::tpx(30.)).left_0().w_full().h(px(2.)).bg(c("accent"))))
             .into_any_element()
     }
@@ -458,21 +438,23 @@ pub fn page_shortcut(key: &str, shift: bool) -> Option<serde_json::Value> {
 /// The normal browser chrome over the hub's frames: back, forward, reload, an address field, tabs (select, close, new) and the person's mouse, wheel and keys on the page.
 /// Everything goes to the hub as `bots.browser` (the toolbar commands and the person's input; the first one takes the page over from the agent, and "Hand back"
 /// returns it), the tabs come back as the helper's `tabs` event (info `browser.tabs.<owner>`).
-pub struct Bar { pub(super) hub: tokio::sync::mpsc::Sender<crate::hub::Command>, pub(super) owner: String, wake: std::sync::mpsc::SyncSender<()>, tabs: Vec<(String, String, String, bool)>, pub(super) url: String, text: String, edit: bool, taken: bool, offline: bool, fresh: bool,
+pub struct Bar { pub(super) hub: tokio::sync::mpsc::Sender<crate::hub::Command>, pub(super) owner: String, wake: std::sync::mpsc::SyncSender<()>, asks: Arc<Asks>, /// of the picture that the next frame draws (browser_shots.rs)
+    ticket: u64, tabs: Vec<(String, String, String, bool)>, pub(super) url: String, text: String, edit: bool, taken: bool, offline: bool, fresh: bool,
     pub(super) context:super::frame_menu::ContextState, dragging: bool, last_drag: (u32, u32), last_drag_at: Option<Instant>,
     focus: FocusHandle, bar_focus: FocusHandle, bounds: Arc<std::sync::Mutex<Option<Bounds<Pixels>>>>, image: (f32, f32), sent_view: (u32, u32, u16), sent_at: Option<Instant> }
 impl Bar {
-    fn new(cx: &mut Context<BrowserPage>, hub: tokio::sync::mpsc::Sender<crate::hub::Command>, owner: String, wake: std::sync::mpsc::SyncSender<()>) -> Self {
-        Bar { context:Default::default(), hub, owner, wake, tabs: Vec::new(), url: String::new(), text: String::new(), edit: false, taken: false, offline: false, fresh: false, dragging: false, last_drag: (0, 0), last_drag_at: None, focus: cx.focus_handle(), bar_focus: cx.focus_handle(), bounds: Arc::default(), image: (1.0, 1.0), sent_view: (0, 0, 0), sent_at: None }
+    fn new(cx: &mut Context<BrowserPage>, hub: tokio::sync::mpsc::Sender<crate::hub::Command>, owner: String, wake: std::sync::mpsc::SyncSender<()>, asks: Arc<Asks>) -> Self {
+        Bar { context:Default::default(), hub, owner, wake, asks, ticket: 0, tabs: Vec::new(), url: String::new(), text: String::new(), edit: false, taken: false, offline: false, fresh: false, dragging: false, last_drag: (0, 0), last_drag_at: None, focus: cx.focus_handle(), bar_focus: cx.focus_handle(), bounds: Arc::default(), image: (1.0, 1.0), sent_view: (0, 0, 0), sent_at: None }
     }
     fn rpc(&self, p: serde_json::Value) { self.rpc_tag(p, "browser"); }
     fn rpc_tag(&self, p: serde_json::Value, tag: &'static str) { let _ = self.hub.try_send(crate::hub::Command::Rpc("bots.browser".into(), crate::screens::settings::Secret(p), tag)); let _ = self.wake.try_send(()); }
     pub(super) fn toolbar(&mut self, command: &str, extra: serde_json::Value) {
         if self.offline { return }
+        self.asks.act();
         let mut p = serde_json::json!({"bot": self.owner, "op": "toolbar", "command": command}); if let (Some(o), Some(e)) = (p.as_object_mut(), extra.as_object()) { for (k, v) in e { o.insert(k.clone(), v.clone()); } }
         self.taken = true; self.rpc(p);
     }
-    pub(super) fn input(&mut self, p: serde_json::Value) { if self.offline { return } if !self.taken { self.taken = true; self.rpc(serde_json::json!({"bot": self.owner, "op": "takeover"})); } let mut p = p; p["bot"] = self.owner.clone().into(); self.rpc(p); }
+    pub(super) fn input(&mut self, p: serde_json::Value) { if self.offline { return } self.asks.act(); if !self.taken { self.taken = true; self.rpc(serde_json::json!({"bot": self.owner, "op": "takeover"})); } let mut p = p; p["bot"] = self.owner.clone().into(); self.rpc(p); }
     pub fn set_tabs(&mut self, text: &str) {
         eprintln!("GPUI_LOG {{\"browser_tabs\":{}}}", serde_json::Value::String(text.chars().take(600).collect()));
         let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else { self.tabs.clear(); return };
@@ -509,7 +491,8 @@ impl Bar {
         if k.key=="escape" && self.context.close() { cx.notify();cx.stop_propagation();return }
         if self.bar_focus.is_focused(window) {
             // the address is selected when the field is entered: the first thing typed replaces it
-            if self.fresh && !matches!(k.key.as_str(), "enter" | "escape" | "left" | "right" | "tab") && !(m.control && k.key != "v" && k.key != "a") { self.text.clear(); self.fresh = false; }
+            if (m.control || m.platform) && k.key == "l" { self.act(chrome::Act::FocusBar, window); cx.notify(); cx.stop_propagation(); return }
+            if self.fresh && !matches!(k.key.as_str(), "enter" | "escape" | "left" | "right" | "tab" | "home" | "end" | "pageup" | "pagedown") && !(m.control && k.key != "v" && k.key != "a") { self.text.clear(); self.fresh = false; }
             match k.key.as_str() {
                 "enter" => self.go(), "escape" => { self.edit = false; self.text = self.url.clone(); window.focus(&self.focus); }
                 "backspace" => { self.text.pop(); self.edit = true; }
@@ -519,7 +502,10 @@ impl Bar {
             }
             cx.stop_propagation(); return;
         }
-        if (m.control || m.platform) && k.key == "l" { window.focus(&self.bar_focus); self.edit = true; cx.stop_propagation(); return }
+        if (m.control || m.platform) && k.key == "l" { self.act(chrome::Act::FocusBar, window); cx.notify(); cx.stop_propagation(); return }
+        if m.alt && !m.control && !m.platform && !m.shift && matches!(k.key.as_str(), "left" | "right") {   // the page's own Back and Forward, as in any browser
+            self.act(if k.key == "left" { chrome::Act::Back } else { chrome::Act::Forward }, window); cx.stop_propagation(); return
+        }
         if (m.control || m.platform) && !m.alt {
             if k.key == "v" {
                 if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()).filter(|t| !t.is_empty()) {
@@ -558,7 +544,7 @@ impl Bar {
             }
         }
         let c = |n: &str| theme::color(light, n);
-        let focused = self.bar_focus.is_focused(window); let bounds = self.bounds.clone();
+        let focused = self.bar_focus.is_focused(window); let bounds = self.bounds.clone(); let (asks, ticket) = (self.asks.clone(), self.ticket);
         let tabs: Vec<chrome::TabView> = self.tabs.iter().map(|(id, title, url, on)| chrome::TabView { id: id.clone(), title: title.clone(), url: url.clone(), active: *on }).collect();
         let value = if focused && self.edit { self.text.clone() } else { self.url.clone() };
         let (header, strip) = chrome::render(tools, owner, &tabs, chrome::NavIn { light, value, focused, taken: self.taken && !self.offline, have: !self.tabs.is_empty() && !self.offline, loading: false, can_back: !self.offline, can_forward: !self.offline, bar_focus: &self.bar_focus }, window, cx,
@@ -568,8 +554,11 @@ impl Bar {
                 .child(div().flex_1().flex().items_center().justify_center().text_color(c("dim"))
                     .child(crate::i18n::t("gpui.streamer.cover"))).into_any_element();
         }
-        let view = div().id("browser-frame").flex_1().relative().overflow_hidden().track_focus(&self.focus).key_context("BrowserView")
-            .child(canvas(move |b, _, _| { *bounds.lock().unwrap() = Some(b); b }, |_, _, _, _| {}).absolute().size_full())
+        let view = div().id("browser-frame").flex_1().relative().overflow_hidden().track_focus(&self.focus)
+            .child(canvas(move |b, _, _| { *bounds.lock().unwrap() = Some(b); b }, move |_, _, _, cx| {
+                // told when this draw is over and on the screen, not in the middle of it
+                if asks.undrawn(ticket) { cx.spawn(async move |_| asks.drawn(ticket)).detach(); }
+            }).absolute().size_full())
             .child(content)
             .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, w, cx| {
                 w.focus(&this.bar.focus); this.bar.edit = false;
@@ -609,13 +598,159 @@ impl Bar {
                 this.bar.input(serde_json::json!({"op": "mouse", "type": "up", "x": x, "y": y}));
             }))
             .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, _| { let dy = match e.delta { ScrollDelta::Pixels(p) => -f32::from(p.y), ScrollDelta::Lines(l) => -l.y * 40.0 }; let dx = match e.delta { ScrollDelta::Pixels(p) => -f32::from(p.x), ScrollDelta::Lines(l) => -l.x * 40.0 }; this.bar.input(serde_json::json!({"op": "scroll", "dx": dx, "dy": dy})); }))
-            .key_context("Viewer").on_key_down(cx.listener(|this, e, w, cx| this.bar.key(e, w, cx)));
+            .key_context("BrowserView Viewer").on_key_down(cx.listener(|this, e, w, cx| this.bar.key(e, w, cx)));
         div().size_full().flex().flex_col().bg(c("bg")).child(header).child(strip).child(tools.clone()).child(crate::screens::viewer::main_body(view)).children(self.context.render(light,window,cx)).into_any_element()
     }
 }
 
 #[cfg(test)]
 mod tests {
+    /// A page between the window's own keys and a message box: what the box gets is what a person's typing lost.
+    #[cfg(target_os = "linux")]
+    struct Desk { page: gpui::Entity<super::BrowserPage>, focus: gpui::FocusHandle, typed: String, did: Vec<&'static str>, app: gpui::Entity<crate::Backplane> }
+    #[cfg(target_os = "linux")]
+    impl gpui::Render for Desk {
+        fn render(&mut self, _: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+            use gpui::{InteractiveElement as _, ParentElement as _, Styled as _};
+            use {crate::keys::*, crate::{FindInThreadKey, SelectAllKey}};
+            let mut el = gpui::div().size_full().flex().flex_col().key_context("Backplane").child(self.page.clone());
+            macro_rules! did { ($($a:ident),*) => { $( el = el.on_action(cx.listener(|this, _: &$a, _, _| this.did.push(stringify!($a)))); )* } }
+            el = el.on_action(cx.listener(|this, e: &crate::ClosePopup, w, cx| this.app.update(cx, |a, cx| a.close_popup(e, w, cx))));   // Esc: the app's real handler
+            did!(FindInThreadKey, TextBigger, TextSmaller, TextReset, CycleLayers, RenameThread, GoBack, GoForward, TimelinePageUp, TimelinePageDown);
+            el
+                .on_action(cx.listener(|this, _: &FocusComposer, w, cx| if w.context_stack().iter().any(|k| k.contains("Viewer")) { cx.propagate() } else { w.focus(&this.focus) }))
+                .on_action(cx.listener(|this, _: &SelectAllKey, w, _| w.focus(&this.focus)))
+                .child(gpui::div().h(gpui::px(40.)).track_focus(&self.focus).key_context("Composer").on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, _, _| this.typed.push_str(&e.keystroke.key))))
+        }
+    }
+    #[cfg(target_os = "linux")]
+    #[test] fn the_address_field_and_the_page_keep_what_is_typed() {
+        let tmp = crate::tmp::dir("browser-keys-home");
+        let o = crate::screens::size_matrix::child("viewers::browser::tests::typing_in_a_window", &tmp).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "opens a window: the_address_field_and_the_page_keep_what_is_typed runs it in a home of its own"]
+    fn typing_in_a_window() {
+        use gpui::AppContext as _;
+        // a hang fails, it does not hold the machine that runs the tests
+        std::thread::spawn(|| { std::thread::sleep(std::time::Duration::from_secs(60)); eprintln!("still running after 60 s"); std::process::exit(1) });
+        gpui::enable_headless_windows();
+        gpui::Application::headless().with_assets(crate::art::Assets).run(|cx| {
+            crate::art::load_fonts(cx);
+            crate::keys::bind_all(cx, &Default::default());
+            let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+            let token = std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join("token"); std::fs::write(&token, "tok").unwrap();
+            let window = cx.open_window(Default::default(), |w, cx| cx.new(|cx| {
+                // a hub on another machine: its pictures, never the engine
+                let page = cx.new(|cx| super::BrowserPage::new(cx, "http://192.0.2.1:9".into(), "t1".into(), "tok".into(), tx));
+                let app = cx.new(|cx| { let mut a = crate::screens::text_bounds::test_app(w, cx, token); a.pair = None; a.usable = true; a });
+                Desk { page, focus: cx.focus_handle(), typed: String::new(), did: vec![], app }
+            })).unwrap();
+            let any: gpui::AnyWindowHandle = window.into();
+            let page = window.update(cx, |d, _, _| d.page.clone()).unwrap();
+            let mut sent = |cx: &mut gpui::App, bar: bool, keys: &[&str]| -> Vec<serde_json::Value> {
+                any.update(cx, |_, w, cx| {
+                    w.draw(cx).clear();
+                    let at = { let b = &page.read(cx).bar; if bar { b.bar_focus.clone() } else { b.focus.clone() } };
+                    w.focus(&at);
+                    for k in keys { w.draw(cx).clear(); w.dispatch_keystroke(gpui::Keystroke::parse(k).unwrap(), cx); }
+                }).unwrap();
+                let mut out = vec![];
+                while let Ok(c) = rx.try_recv() { if let crate::hub::Command::Rpc(m, p, _) = c { if m == "bots.browser" && p.0["op"] != "viewport" { out.push(p.0); } } }
+                out
+            };
+            let got = sent(cx, true, &["ctrl-a", "a", "b", "/", "c", "d", "enter"]);
+            assert_eq!(got.last().map(|p| p["url"].clone()), Some("https://www.google.com/search?q=ab/cd".into()), "{got:?}");
+            let got = sent(cx, false, &["ctrl-a", "/", "home", "pagedown"]);
+            let got: Vec<_> = got.iter().filter(|p| p["op"] != "takeover").map(|p| p["key"].as_str().or(p["text"].as_str()).unwrap_or("").to_string()).collect();
+            assert_eq!(got, ["ControlOrMeta+a", "/", "Home", "PageDown"], "the page's own keys");
+            assert_eq!(window.read(cx).unwrap().typed, "", "nothing reaches the message box");
+            // every key that a browser or the app could want, with the keyboard on the page and in the address field: who gets it (none is dead that did something before)
+            let mut who = |cx: &mut gpui::App, bar: bool, key: &str| -> String {
+                window.update(cx, |d, _, cx| { d.did.clear(); d.page.update(cx, |p, _| { p.bar.url = "http://u/".into(); p.bar.text = "old".into(); p.bar.edit = true; p.bar.fresh = false; }); }).unwrap();
+                let got = sent(cx, bar, &[key]);
+                window.update(cx, |d, w, cx| {
+                    assert_eq!(d.typed, "", "{key} in the message box");
+                    if let [a] = d.did[..] { assert!(got.is_empty(), "{key} twice: {got:?}"); return format!("app {a}") }
+                    let b = &d.page.read(cx).bar;
+                    if let Some(p) = got.last() { return format!("page {}", ["command", "key", "text"].iter().find_map(|k| p[*k].as_str()).unwrap_or("?")) }
+                    if b.bar_focus.is_focused(w) { format!("field {}{}", b.text, if b.fresh { " selected" } else { "" }) } else if bar && b.focus.is_focused(w) { "to the page".into() } else { "nothing".into() }
+                }).unwrap()
+            };
+            for (key, page, field) in [
+                ("/", "page /", "field old/"), ("ctrl-a", "page ControlOrMeta+a", "field "), ("ctrl-l", "field http://u/ selected", "field http://u/ selected"), ("escape", "page Escape", "to the page"),
+                ("home", "page Home", "field old"), ("end", "page End", "field old"), ("pageup", "page PageUp", "field old"), ("pagedown", "page PageDown", "field old"),
+                ("alt-left", "page back", "app GoBack"), ("alt-right", "page forward", "app GoForward"),
+                ("ctrl-=", "app TextBigger", "app TextBigger"), ("ctrl-+", "app TextBigger", "app TextBigger"), ("ctrl--", "app TextSmaller", "app TextSmaller"), ("ctrl-0", "app TextReset", "app TextReset"),
+                ("ctrl-f", "app FindInThreadKey", "app FindInThreadKey"), ("ctrl-h", "app CycleLayers", "app CycleLayers"), ("f2", "app RenameThread", "app RenameThread"),
+            ] { assert_eq!((who(cx, false, key).as_str(), who(cx, true, key).as_str()), (page, field), "{key}"); }
+            crate::quit_later(cx);   // a quit before the loop runs is forgotten, and the test never ends
+        });
+    }
+    #[cfg(target_os = "linux")]
+    #[test] fn an_announced_picture_draws_only_its_own_pane_and_only_once_it_is_here() {
+        let tmp = crate::tmp::dir("browser-quiet-home");
+        let o = crate::screens::size_matrix::child("viewers::browser::tests::announcements_in_a_window", &tmp).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "opens a window: an_announced_picture_draws_only_its_own_pane_and_only_once_it_is_here runs it in a home of its own"]
+    fn announcements_in_a_window() {
+        use gpui::AppContext as _;
+        use std::{cell::Cell, io::{Read, Write}, rc::Rc, sync::{atomic::{AtomicU32, Ordering::SeqCst}, Arc}, time::Duration};
+        std::thread::spawn(|| { std::thread::sleep(Duration::from_secs(60)); eprintln!("still running after 60 s"); std::process::exit(1) });
+        // the hub's newest picture, told apart by its width
+        let wide = Arc::new(AtomicU32::new(40)); let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let at = l.local_addr().unwrap().to_string();
+        let w = wide.clone(); std::thread::spawn(move || for s in l.incoming() {
+            let mut s = s.unwrap(); let mut b = [0u8; 2048]; let _ = s.read(&mut b); let n = w.load(SeqCst); let mut jpg = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new(&mut jpg).encode(&vec![90u8; n as usize * 30 * 3], n, 30, image::ExtendedColorType::Rgb8).unwrap();
+            let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", jpg.len()); let _ = s.write_all(&jpg);
+        });
+        gpui::enable_headless_windows();
+        gpui::Application::headless().with_assets(crate::art::Assets).run(move |cx| {
+            crate::art::load_fonts(cx);
+            let token = std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join("token"); std::fs::write(&token, "tok").unwrap();
+            // a thread of a linked machine: the hub's pictures, never the engine
+            let show = |a: &mut crate::Backplane, open: &str, cx: &mut gpui::Context<crate::Backplane>| a.receive(crate::hub::Event::Picture(serde_json::json!({"shown": {"thread": {"id": "m~t1", "viewer": {"open": open}}}}), Default::default()), cx);
+            let window = cx.open_window(Default::default(), |w, cx| cx.new(|cx| {
+                let mut a = crate::screens::text_bounds::test_app(w, cx, token); (a.pair, a.usable) = (None, true);
+                a.screens.attacher.target = Some(crate::screens::attach::Target { addr: at, token: "tok".into(), tls: false });
+                show(&mut a, "", cx); a
+            })).unwrap();
+            cx.spawn(async move |cx| {
+                let any: gpui::AnyWindowHandle = window.into();
+                let draw = |cx: &mut gpui::AsyncApp| any.update(cx, |_, w, cx| w.draw(cx).clear()).unwrap();
+                let rest = async |cx: &mut gpui::AsyncApp, n: usize| for _ in 0..n { cx.background_executor().timer(Duration::from_millis(20)).await; draw(cx); };
+                let (root, pane) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+                let r = root.clone(); window.update(cx, |_, _, cx| cx.observe_self(move |_, _| r.set(r.get() + 1)).detach()).unwrap();
+                // how often the window and the pane ask to be drawn for `n` announcements of `owner`'s page; nothing else runs in between
+                let told = |cx: &mut gpui::AsyncApp, owner: &str, n: u64| { let was = (root.get(), pane.get());
+                    for i in 0..n { window.update(cx, |a, _, cx| a.receive(crate::hub::Event::BrowserShot(owner.into(), i), cx)).unwrap(); } (root.get() - was.0, pane.get() - was.1) };
+                rest(cx, 10).await;
+                assert!(window.update(cx, |a, _, _| a.screens.browser.is_none()).unwrap());
+                assert_eq!((told(cx, "m~t1", 30), told(cx, "m~t2", 30)), ((0, 0), (0, 0)), "no browser pane: an announcement draws nothing");
+                window.update(cx, |a, _, cx| show(a, "browser", cx)).unwrap(); draw(cx);
+                let page = window.update(cx, |a, _, _| a.screens.browser.clone()).unwrap().expect("the pane is open").1;
+                let p = pane.clone(); cx.update(|cx| cx.observe(&page, move |_, _| p.set(p.get() + 1)).detach()).unwrap();
+                let shown = |cx: &mut gpui::AsyncApp| page.read_with(cx, |p, _| p.image.as_ref().map_or(0, |i| i.size(0).width.0)).unwrap();
+                for _ in 0..250 { if shown(cx) == 40 { break } rest(cx, 1).await; } assert_eq!(shown(cx), 40, "the first picture comes");
+                rest(cx, 40).await;
+                assert_eq!(told(cx, "m~t2", 30), (0, 0), "another thread's page draws nothing here");
+                // this thread's: the announcement draws nothing, each picture draws its pane once, and the last one stays
+                for n in 41..46u32 {
+                    wide.store(n, SeqCst); let before = pane.get();
+                    assert_eq!(told(cx, "m~t1", 1), (0, 0), "the announcement itself");
+                    for _ in 0..250 { if shown(cx) == n as i32 { break } rest(cx, 1).await; } assert_eq!(shown(cx), n as i32, "the announced picture comes");
+                    assert_eq!(pane.get() - before, 1, "and draws its pane once");
+                }
+                rest(cx, 50).await; assert_eq!(shown(cx), 45);
+                let _ = cx.update(|cx| cx.quit());
+            }).detach();
+        });
+    }
     /// A person's download fetched from the hub lands in the folder under its name, then under a name not taken; a refusal is said.
     #[test] fn a_download_from_the_hub_lands_under_a_name_not_taken() {
         use std::io::{Read, Write};

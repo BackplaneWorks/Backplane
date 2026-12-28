@@ -17,7 +17,6 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 [ "${3:-}" != "" ] && OUT=$(mkdir -p "$3" && cd "$3" && pwd)
 
 discover_bins
-[ -x "$REAL_HOME/.bun/bin/bun" ] && PATH="$REAL_HOME/.bun/bin:$PATH"
 [ "$EMBED_MODE" != "spike" ] && discover_kicad
 init_isolated_dirs
 python3 "$SEED_PY" "$OUT" "$REPO_ROOT"
@@ -69,7 +68,6 @@ for i, line in enumerate(open(log, encoding="utf-8", errors="replace")):
 print(json.dumps(found))
 PY
 }
-lines() { wc -l <"$OUT/client.log"; }
 # the hub's info under a key prefix, as the JSON value it holds ("{}" for none); the raw answers are kept in rpc.log
 mgmt_info() { hub_rpc "[{\"method\":\"mgmt.watch\",\"params\":{\"project\":\"$PRO\"}}]" >"$OUT/rpc.out" 2>&1 || true; cat "$OUT/rpc.out" >>"$OUT/rpc.log"
   python3 - "$OUT/rpc.out" "$1" <<'PY'
@@ -120,7 +118,7 @@ track_pid "$CP"
 wait_for_log "$OUT/client.log" '"name":"board","event":"mark"' 120 || { echo "FAIL the Board page never came up"; tail -n 30 "$OUT/client.log"; exit 1; }
 check "The strip under the Board viewer has a BOM tab" "$(has_ctl mgmt:bom)" "$(last_ev controls | head -c 400)"
 wait_for_log "$OUT/client.log" '"name":"bom_open","event":"mark"' 60 || true
-L1=$(lines)
+L1=$(wc -l <"$OUT/client.log")
 sleep 0.5; shot "m1_bom_open"
 ST=$(mgmt_info state)
 check "The hub's state has the BOM panel open ($ST)" "$(python3 -c 'import json,sys; v=json.loads(sys.argv[1]); print(int(v.get("open")=="bom" and v.get("side")=="right"))' "$ST" 2>/dev/null || echo 0)"

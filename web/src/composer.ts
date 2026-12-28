@@ -1,5 +1,8 @@
+import { pathIcon } from "./dom";
 import { mediaCopyButton } from "./media-copy";
-import { preparePostImage } from "./image-upload";
+import { preparePicture } from "./image-upload";
+import { pictureKey, type PictureUpload } from "./picture-uploads";
+import { sameParts } from "./sent-once";
 import {matchesKey} from "./keybinds";
 import { discardImages, insertImage } from "./image-tokens";
 // Composer matching GPUI native-chat.png:
@@ -28,8 +31,7 @@ import {
   type UsageCombo,
   type UsagePayload,
 } from "./usage-popover";
-// @ts-ignore virtual module injected by web/build.ts
-import { PROVIDER_MARKS } from "virtual:provider-marks";
+import { makeProviderMarkSvg, providerBadge } from "./provider-mark";
 
 /** Local time until the hub-selected allowance window resets, rounded up to the minute. */
 export function chipResetTime(at: number, now: number): string {
@@ -67,19 +69,36 @@ const PICK_KINDS: Record<string, string> = { "@": "bot", ">": "thread", "%": "pr
 export interface PendingAttachment {
   name: string;
   mime: string;
-  data: string; // raw base64 (empty for streamed video files)
+  data: string; // raw base64 of a picture an older hub gets inside the message; made when it is sent
   previewUrl: string;
   bytes?: number;
   failed?: boolean;
   file?: File;
+  /** A picture's own: it goes up and is sent under this key. */
+  key?: string;
+  /** What the hub gets, once `ready`; no blob then = it could not be read. */
+  blob?: Blob;
+  ready?: Promise<void>;
+  up?: PictureUpload;
+}
+
+export function holdsParts(list: readonly PendingAttachment[], parts: ReadonlyArray<string | File> | null): boolean {
+  return sameParts([...list.filter((a) => !a.file).map((a) => a.key ?? a.data), ...list.flatMap((a) => a.file ?? [])], parts ?? []);
+}
+
+/** Over what the hub takes in one message, as base64. */
+export function tooMuch(pictures: readonly PendingAttachment[]): boolean {
+  return pictures.reduce((sum, a) => sum + (a.blob ? a.blob.size * 4 / 3 : a.data.length), 0) > 36 << 20;
 }
 
 export interface ComposerCallbacks {
   onSend: (
     text: string,
-    attachments: Array<{ name: string; mime: string; data: string }>,
+    attachments: PendingAttachment[],
     videos?: Array<{ name: string; mime: string; file: File; previewUrl: string }>,
   ) => void;
+  /** A picture is in the box, or was taken out of it. */
+  onPicture?: (picture: PendingAttachment, here: boolean) => void;
   onRunCommand: (text: string) => void;
   onInterrupt: () => void;
   onComplete?: (text: string, caret: number) => Promise<Completion>;
@@ -109,22 +128,7 @@ function isAllowedVideo(file: File): boolean {
   return isAllowedVideoFile(file);
 }
 
-function makeComposerIcon(paths: string[]): SVGSVGElement {
-  const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("width", "15");
-  svg.setAttribute("height", "15");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.8");
-  svg.setAttribute("aria-hidden", "true");
-  for (const d of paths) {
-    const p = document.createElementNS(SVG_NS, "path");
-    p.setAttribute("d", d);
-    svg.appendChild(p);
-  }
-  return svg;
-}
+const makeComposerIcon = (paths: string[]) => pathIcon(paths, 15);
 
 function makePlanDocIcon(): SVGSVGElement {
   return makeComposerIcon([
@@ -156,34 +160,6 @@ function makeStarIcon(filled: boolean): SVGSVGElement {
   return svg;
 }
 
-function providerBadge(provider?: string): { mark?: string; glyph: string; color: string; title: string } {
-  const p = (provider || "").toLowerCase();
-  if (p.includes("claude") || p.includes("anthropic")) return { mark: "claude", glyph: "A", color: "#d97757", title: "Claude" };
-  if (p.includes("codex") || p.includes("openai")) return { mark: "codex", glyph: "O", color: "#10a37f", title: "Codex" };
-  if (p.includes("gemini") || p.includes("antigravity") || p === "agy") return { mark: "antigravity", glyph: "G", color: "#4285f4", title: "Antigravity" };
-  if (p.includes("grok")) return { mark: "grok", glyph: "X", color: "#6b7280", title: "Grok" };
-  if (p.includes("muse")) return { mark: "muse", glyph: "M", color: "#8b5cf6", title: "Muse" };
-  if (p.includes("opencode")) return { mark: "opencode", glyph: "C", color: "#2563eb", title: "OpenCode" };
-  if (p.includes("omp") || p.includes("oh-my-pi")) return { mark: "omp", glyph: "Ω", color: "#c026d3", title: "Oh My Pi" };
-  if (p === "pi" || p.startsWith("pi/") || p.startsWith("@pi")) return { mark: "pi", glyph: "π", color: "#db2777", title: "Pi" };
-  return { glyph: "●", color: "var(--accent)", title: provider || "Model" };
-}
-
-function makeProviderMarkSvg(mark: string): SVGSVGElement | null {
-  const info = PROVIDER_MARKS[mark];
-  if (!info || !info.d) return null;
-  const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("viewBox", info.viewBox || "0 0 24 24");
-  svg.setAttribute("width", "14");
-  svg.setAttribute("height", "14");
-  svg.setAttribute("fill", "currentColor");
-  svg.setAttribute("aria-hidden", "true");
-  const path = document.createElementNS(SVG_NS, "path");
-  path.setAttribute("d", info.d);
-  svg.appendChild(path);
-  return svg;
-}
-
 export class ComposerView {
   private position?: Completion;
   private signature = document.createElement("div");
@@ -203,7 +179,6 @@ export class ComposerView {
   private modelChip = "default";
   private resetAt = 0;
   private resetTimer?: number;
-  private ctxEl: HTMLElement;
   private modelPickerEl: HTMLElement;
   private modelSearchInput: HTMLInputElement;
   private modelPickerBodyEl: HTMLElement;
@@ -239,6 +214,7 @@ export class ComposerView {
   private popupIdx = 0;
   private enabled = false;
   private attachments: PendingAttachment[] = [];
+  private readonly bars = new WeakMap<PendingAttachment, HTMLElement>();
   private planMode: PlanModeInfo | null = null;
 
   constructor(container: HTMLElement, cb: ComposerCallbacks) {
@@ -309,13 +285,10 @@ export class ComposerView {
     this.modelTextEl = document.createElement("span");
     this.modelTextEl.className = "bp-model-text";
     this.modelTextEl.textContent = "default";
-    this.ctxEl = document.createElement("span");
-    this.ctxEl.className = "bp-ctx-pct bp-hidden";
-    this.ctxEl.setAttribute("data-testid", "composer-ctx");
     const modelChevron = document.createElement("span");
     modelChevron.className = "bp-model-caret";
     modelChevron.textContent = "▾";
-    modelWrap.append(this.providerMarkEl, this.modelTextEl, this.ctxEl, modelChevron);
+    modelWrap.append(this.providerMarkEl, this.modelTextEl, modelChevron);
     modelWrap.addEventListener("click", () => { void this.toggleModelPicker(); });
 
     this.modelPickerEl = document.createElement("div");
@@ -608,8 +581,6 @@ export class ComposerView {
     }
     // Context percentage lives on the dedicated clickable usage chip (usageBtn),
     // never inside the model picker button, so clicking it opens the usage popover.
-    this.ctxEl.textContent = "";
-    this.ctxEl.classList.add("bp-hidden");
     if (typeof ctxPct === "number" && Number.isFinite(ctxPct) && ctxPct >= 0) {
       if (!this.usageBtn.textContent || this.usageBtn.dataset.fromPct === "1") {
         this.usageBtn.dataset.fromPct = "1";
@@ -1285,6 +1256,11 @@ export class ComposerView {
     this.errorEl.classList.remove("bp-hidden");
   }
 
+  /** Whether the box still holds exactly this message. `parts` null: only the words are known, and no picture is in the box. */
+  public holds(text: string, parts: ReadonlyArray<string | File> | null): boolean {
+    return this.textarea.value.trim() === text && holdsParts(this.attachments, parts);
+  }
+
   public clearError(): void {
     this.errorEl.replaceChildren();
     this.errorEl.classList.add("bp-hidden");
@@ -1444,6 +1420,7 @@ export class ComposerView {
     this.attachments = this.attachments.filter((a) => {
       if (a.file || !removed.has(++count)) return true;
       if (a.previewUrl.startsWith("blob:")) URL.revokeObjectURL(a.previewUrl);
+      this.cb.onPicture?.(a, false);
       return false;
     });
     this.writeEdit(discardImages(this.getDraft(), this.getCaret(), count, removed));
@@ -1500,18 +1477,19 @@ export class ComposerView {
       // finish after another paste, a removal or even a thread switch.
       const n = this.attachments.filter((a) => !a.file).length + 1;
       const image: PendingAttachment = {
-        name: file.name || `image-${n}.png`, mime: file.type, bytes: file.size, data: "", previewUrl: URL.createObjectURL(file),
+        name: file.name || `image-${n}.png`, mime: file.type, bytes: file.size, data: "", previewUrl: URL.createObjectURL(file), key: pictureKey(),
       };
       this.attachments.push(image);
       this.writeEdit(insertImage(this.getDraft(), this.getCaret(), n));
-      void this.prepareImage(image, file);
+      image.ready = this.prepareImage(image, file);
+      this.cb.onPicture?.(image, true);
     }
     this.renderAttachments();
   }
 
   private async prepareImage(image: PendingAttachment, file: File): Promise<void> {
     try {
-      await preparePostImage(image, file);
+      image.blob = await preparePicture(image, file);
     } catch {
       image.failed = true;
       if (this.attachments.includes(image)) {
@@ -1519,6 +1497,14 @@ export class ComposerView {
         this.showError("Could not read this picture. Try pasting a PNG.");
       }
     }
+  }
+
+  /** How far a picture is on its way to the hub; nothing once it is there. */
+  public showProgress(a: PendingAttachment): void {
+    const bar = this.bars.get(a);
+    if (!bar) return;
+    bar.hidden = a.up?.state !== "up";
+    if (a.up) bar.style.width = `${Math.round(100 * a.up.sent / a.up.blob.size)}%`;
   }
 
   private renderAttachments(): void {
@@ -1617,7 +1603,11 @@ export class ComposerView {
         };
         img.addEventListener("load", describe);
         if (img.naturalWidth) describe();
-        preview.append(img, badge, info);
+        const bar = document.createElement("span");
+        bar.className = "bp-attach-progress";
+        this.bars.set(att, bar);
+        this.showProgress(att);
+        preview.append(img, badge, info, bar);
         preview.onclick = () => {
           const dialog = document.createElement("dialog");
           dialog.className = "bp-image-dialog";
@@ -1739,18 +1729,15 @@ export class ComposerView {
       }
     }
 
-    if (this.attachments.some((a) => !a.file && !a.data)) {
-      this.showError("Wait for pictures to load or remove unreadable images.");
+    if (this.attachments.some((a) => a.failed)) {
+      this.showError("Remove the unreadable image before sending.");
       return;
     }
-    if (this.attachments.reduce((sum, a) => sum + a.data.length, 0) > 36 << 20) {
+    const outAtts = this.attachments.filter((a) => !a.file);
+    if (tooMuch(outAtts)) {
       this.showError("Send these images in smaller groups.");
       return;
     }
-    for (const a of this.attachments) {
-      if (!a.file && a.previewUrl.startsWith("blob:")) URL.revokeObjectURL(a.previewUrl);
-    }
-    const outAtts = this.attachments.filter((a) => !a.file).map(({ name, mime, data }) => ({ name, mime, data }));
     const outVideos = this.attachments
       .filter((a): a is PendingAttachment & { file: File } => Boolean(a.file))
       .map(({ name, mime, file, previewUrl }) => ({ name, mime, file, previewUrl }));

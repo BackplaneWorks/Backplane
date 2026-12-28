@@ -81,6 +81,10 @@ describe("ChatView virtualization, keyed reuse, and lazy images", () => {
         list.push(fn);
         this.__listeners.set(type, list);
       };
+      if (!("childElementCount" in proto)) Object.defineProperty(proto, "childElementCount", { get() { return this.childNodes.filter((c: any) => c.nodeType === 1).length; } });
+      proto.contains ??= function (node: any): boolean {
+        return node === this || this.childNodes.some((c: any) => c === node || c.contains?.(node));
+      };
       proto.dispatchEvent = function (ev: { type: string }) {
         const list = this.__listeners?.get(ev.type) ?? [];
         for (const fn of list) fn(ev);
@@ -222,6 +226,26 @@ describe("ChatView virtualization, keyed reuse, and lazy images", () => {
     expect(chat.getVirtualStats().mountedRows).toBeLessThan(40);
   });
 
+  test("sent and reply pictures whose ask failed are asked for again on the next connection, not after the thread is closed", async () => {
+    const asked: string[] = [];
+    const { chat } = mountChat(async (_, path) => { asked.push(path); return null; });
+    (chat as any).cb.hub = { hasFeature: () => true, rpc: async (_: string, p: { id: string }) => { asked.push(p.id); throw new Error("Not connected to hub"); } };
+    const entries: EntryItem[] = [
+      { id: "u", kind: "user", text: "Look", at: 1, attachments: [{ id: "sent.png", name: "sent.png", mime: "image/png" }] },
+      { id: "a", kind: "assistant", text: "Done", at: 2, images: ["/p/reply.png"] },
+    ];
+    const settle = () => new Promise((r) => setTimeout(r, 0));
+    chat.setThread({ id: "t1" } as any, entries, false, null, null);
+    await settle();
+    expect(asked.sort()).toEqual(["/p/reply.png", "sent.png"]);
+    chat.connected();
+    await settle();
+    expect(asked.sort()).toEqual(["/p/reply.png", "/p/reply.png", "sent.png", "sent.png"]);
+    chat.setThread(null, [], false, null, null);
+    chat.connected();
+    expect(asked.length).toBe(4);
+  });
+
   test("opening and updating a running thread hides provisional replies until the posted entry", () => {
     const { chat } = mountChat();
     const thread = { id: "t1", project: "p1", title: "Test", state: "working", updatedAt: 1 };
@@ -234,6 +258,27 @@ describe("ChatView virtualization, keyed reuse, and lazy images", () => {
     chat.upsertEntry(posted);
     chat.upsertEntry(posted);
     expect(chat.getEntries()).toEqual([tool, posted]);
+  });
+
+  test("refresh keeps a detached reader in place, reaching the end or switching clears unread", () => {
+    const { chat, container, scrollEl } = mountChat();
+    const thread = { id: "t1" } as any;
+    chat.setThread(thread, makeEntries(100), false, null, null);
+    const button = container.childNodes.find((e: any) => e.className.includes("bp-to-latest-bar")).childNodes[0];
+    scrollEl.scrollTop = 1100;
+    scrollEl.dispatchEvent({ type: "scroll" });
+    chat.setThread(thread, [...makeEntries(15, "history"), ...makeEntries(103)], false, null, null);
+    expect(button.getAttribute("aria-label")).toContain("3");
+    expect(scrollEl.scrollTop).toBe(1100);
+    expect(button.classList.contains("bp-unread")).toBe(true);
+    scrollEl.scrollTop = scrollEl.scrollHeight - scrollEl.clientHeight;
+    scrollEl.dispatchEvent({ type: "scroll" });
+    expect(button.classList.contains("bp-unread")).toBe(false);
+    scrollEl.scrollTop = 1100;
+    scrollEl.dispatchEvent({ type: "scroll" });
+    chat.setThread({ id: "t2" } as any, makeEntries(100, "new"), false, null, null);
+    expect(button.classList.contains("bp-hidden")).toBe(true);
+    expect(scrollEl.scrollTop).toBe(scrollEl.scrollHeight);
   });
 
   test("buttonless infinite scroll: no load-older-btn, proactive runway prefetch, error retry, and scroll stability on new replies", () => {
@@ -264,9 +309,11 @@ describe("ChatView virtualization, keyed reuse, and lazy images", () => {
     const latestBtn = latestAnchor.childNodes[0] as any;
     expect(latestBtn.classList.contains("bp-hidden")).toBe(false);
 
+    expect(latestBtn.classList.contains("bp-unread")).toBe(false);
     // A completed reply while scrolled up leaves the viewport in place.
     chat.upsertEntry({ id: "a1", kind: "assistant", text: "Complete reply", at: 1700009001000 });
     expect(scrollEl.scrollTop).toBe(4000);
+    expect(latestBtn.classList.contains("bp-unread")).toBe(true);
 
     // Scroll into runway (< 1600px) -> auto-prefetches once without clicking any button
     scrollEl.scrollTop = 900;
@@ -294,6 +341,7 @@ describe("ChatView virtualization, keyed reuse, and lazy images", () => {
     latestBtn.dispatchEvent({ type: "click" });
     expect(scrollEl.scrollTop).toBe(scrollEl.scrollHeight);
     expect(latestBtn.classList.contains("bp-hidden")).toBe(true);
+    expect(latestBtn.classList.contains("bp-unread")).toBe(false);
   });
 
   test("0-px anchor preservation across variable-height prepends and 2,000-row scroll perf", () => {

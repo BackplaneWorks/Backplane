@@ -74,19 +74,26 @@ extension DataClient {
     }
     /// A viewer (tab, file, thread) opens: the last one's plots go at once and late ones for it are dropped (PlotStore.begin/shown);
     /// a 3D view shows its own cached model once the hub names that model's file among the view's.
-    func watch(_ thread: String, kind: String, path: String = "", board: String = "", tree: String = "") async throws {
+    /// `whole`: every piece of the 2D plots comes, none is named as held.
+    func watch(_ thread: String, kind: String, path: String = "", board: String = "", tree: String = "", whole: Bool = false) async throws {
         var p: [String: Any] = ["thread": thread, "kind": kind]; if !path.isEmpty { p["path"] = path }; if !board.isEmpty { p["board"] = board }; if !tree.isEmpty { p["tree"] = tree }
         if kind == "schematic" { p["sheets"] = true }
         let slot = kind.hasPrefix("3d") ? [hubName, thread, kind, path].joined(separator: "|") : ""
         // (a stop changes nothing here: it may come after the next viewer has begun, and that one drops the last one's plots itself)
         var serial = 0
         if !kind.isEmpty { let b = plots.begin(slot); serial = b.serial; if !b.kept.isEmpty { p["kept"] = b.kept } }
-        if has("keptChunks") && (kind == "board" || kind == "schematic" || kind == "gerbers" || kind == "split") {
-            p["keptChunks"] = plots.keptChunkHashes()
+        if !kind.isEmpty { plots.watchWhole = nil }
+        let pages = PlotStore.pages(kind: kind, project: threads.first { $0.id == thread }?.project ?? thread, path: path, board: board)
+        if has("keptChunks") && !whole && PlotStore.shows2D(kind: kind, path: path) {
+            let names = plots.keptChunkHashes(pages); p["keptChunks"] = names
+            if !names.isEmpty { plots.watchWhole = { [weak self] in Task { try? await self?.watch(thread, kind: kind, path: path, board: board, tree: tree, whole: true) } } }
         }
         do {
             let r: DWatch = try await call("viewer.watch", p)
-            if !kind.isEmpty { plots.shown(r.keys.isEmpty ? PlotStore.keys(kind: kind, root: r.root, path: path) : r.keys, of: serial) }
+            if !kind.isEmpty {
+                let keys = r.keys.isEmpty ? PlotStore.keys(kind: kind, root: r.root, path: path) : r.keys
+                plots.opened(pages, keys); plots.shown(keys, of: serial)
+            }
         } catch { if !kind.isEmpty { plots.failed(of: serial) }; throw error }
     }
     func layers(_ kind: String, present: UInt32, own: UInt32, focus: String, action: String = "", value: String = "") async -> DLayers? {
@@ -143,7 +150,7 @@ private func plainViewer(open: String, source: String, picked: String, off: UInt
     let bg = AeTheme.background(light: light, open: open)
     let look = AeTheme.look(light: light, open: open).map(String.init).joined(separator: ",")
     let j = """
-    {"open":\(q(open)),"key":"","layers":\(q(source)),"choices":[],"bg":\(bg),"look":[\(look)],"fade":220,"margin":0.9,"zmin":0.5,"zmax":0.5,"tap":14,"top":[],"bottom":[],"slab":2060099,"fov":35,
+    {"open":\(q(open)),"key":"","layers":\(q(source)),"bg":\(bg),"look":[\(look)],"fade":220,"margin":0.9,"zmin":0.5,"zmax":0.5,"tap":14,"top":[],"bottom":[],"slab":2060099,"fov":35,
      "picked":\(q(picked)),"off":\(off),"dim":\(dim),"lift":\(lift)}
     """
     return try? JSONDecoder().decode(Viewer.self, from: Data(j.utf8))
@@ -1163,7 +1170,7 @@ struct DataMechSolid: View {
             if !say.isEmpty { Text(Tr.t(say)).font(.system(.footnote, design: .monospaced)).foregroundStyle(.secondary).padding(24) }
             else if mesh?.mesh == nil || mesh?.decoding == true { DLoading(text: Tr.t("Loading 3D model…")) }
         }
-        .task(id: path) { error = ""; do { try await client.watch(thread.id, kind: "3d", path: path) } catch { self.error = error.localizedDescription } }
+        .task(id: path + "|\(client.conn == .online)") { error = ""; do { try await client.watch(thread.id, kind: "3d", path: path) } catch { self.error = error.localizedDescription } }
     }
 }
 
@@ -2573,7 +2580,8 @@ struct DataSplitTab: View {
             }
             if geo.size.width > geo.size.height { HStack(spacing: 0) { panes } } else { VStack(spacing: 0) { panes } }
         }
-        .task(id: root + "|" + bp) { if !root.isEmpty { try? await client.watch(thread.id, kind: "split", board: bp) } }
+        // asked again once the line is back: the hub forgets what a connection watched when it closes
+        .task(id: root + "|" + bp + "|\(client.conn == .online)") { if !root.isEmpty { try? await client.watch(thread.id, kind: "split", board: bp) } }
         .accessibilityIdentifier("data.split")
     }
     @ViewBuilder private func pane(_ label: String, _ id: String, _ frame: PlotFrame?, _ mesh: MeshFrame?, _ open: String, _ none: String) -> some View {

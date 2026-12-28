@@ -23,7 +23,8 @@ ev=[{"$":"ProjectCreated","id":"p1","title":"Backplane (scratch)","root":R+"/pro
 open(R+"/home/events.jsonl","w").write("".join(json.dumps(e,separators=(",",":"))+"\n" for e in ev))
 PY
 export LC_ALL=C
-systemd-run --user --scope -q -- nice -n 19 sh -c '
+SD_NOEXP=; [ "$(systemd-run --version 2>/dev/null | awk 'NR==1{print $2}' | tr -dc '0-9')" -ge 254 ] 2>/dev/null && SD_NOEXP=--expand-environment=no
+systemd-run --user --scope $SD_NOEXP -q -- nice -n 19 sh -c '
 set -eu
 cleanup() { for f in client i3 xvfb hub; do [ -f '$R'/$f.pid ] && kill $(cat '$R'/$f.pid) 2>/dev/null || true; done; sleep 1; }
 trap cleanup EXIT INT TERM

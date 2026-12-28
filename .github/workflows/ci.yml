@@ -97,7 +97,8 @@ jobs:
       - name: GitHub Actions pinned to commit SHAs
         run: sh test/ci/check_action_pins_test.sh && sh scripts/check-action-pins.sh
       - name: Workflow hygiene, CI security guardrails, and the runner guards (sh and PowerShell)
-        run: bash test/ci/check_workflows_test.sh && bash test/ci/check_workflows_mutation_test.sh
+        # The mutation suite checks the real workflows and both runner guards first.
+        run: bash test/ci/check_workflows_mutation_test.sh
       - name: The CI plan, the runner setup scripts, the TestFlight upload, the nightly's tag ruleset check
         run: bash test/ci/ci_plan_test.sh && bash test/ci/runner_setup_test.sh && bash test/ci/testflight_test.sh && bash test/ci/check_tag_ruleset_test.sh
       - name: actionlint and shellcheck on the CI, TestFlight and nightly workflows
