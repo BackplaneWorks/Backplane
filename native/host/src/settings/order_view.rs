@@ -334,13 +334,44 @@ fn color_words(c: &str) -> String {
 }
 /// What a positions file's sides say: "Top side", "Bottom side", "Both sides", or "" when it says neither.
 pub fn sides_words(top: bool, bottom: bool) -> &'static str { match (top, bottom) { (true, true) => "Both sides", (true, false) => "Top side", (false, true) => "Bottom side", _ => "" } }
+/// The names a parts list or placement file gives the column of references, and a placement file its side: the Buy it skill's and KiCad's own.
+pub const REF_COLS: [&str; 7] = ["designator", "designators", "reference", "references", "refs", "ref", "refdes"];
+pub const SIDE_COLS: [&str; 2] = ["layer", "side"];
+/// A CSV text's rows: quoted fields with commas, line breaks and doubled quotes in them; a byte order mark and empty lines left out. None
+/// when a quote is never closed.
+pub fn csv_rows(text: &str) -> Option<Vec<Vec<String>>> {
+    let (mut rows, mut row, mut cell, mut quoted) = (vec![], vec![], String::new(), false);
+    let mut it = text.strip_prefix('\u{feff}').unwrap_or(text).chars().peekable();
+    let end = |row: &mut Vec<String>, cell: &mut String, rows: &mut Vec<Vec<String>>| { row.push(std::mem::take(cell)); let r = std::mem::take(row); if r.iter().any(|c| !c.trim().is_empty()) { rows.push(r) } };
+    while let Some(c) = it.next() {
+        match c {
+            '"' if quoted => if it.peek() == Some(&'"') { cell.push('"'); it.next(); } else { quoted = false },
+            _ if quoted => cell.push(c),
+            '"' if cell.trim().is_empty() => { cell.clear(); quoted = true }
+            ',' => row.push(std::mem::take(&mut cell)),
+            '\n' | '\r' => end(&mut row, &mut cell, &mut rows),
+            _ => cell.push(c),
+        }
+    }
+    if quoted { return None }
+    end(&mut row, &mut cell, &mut rows); Some(rows)
+}
+/// The column with one of these names, whatever its case.
+pub fn csv_col(head: &[String], names: &[&str]) -> Option<usize> { head.iter().position(|h| names.iter().any(|n| h.trim().eq_ignore_ascii_case(n))) }
+/// The references in one cell: separated by commas, semicolons or spaces, and a range as KiCad writes it ("R1-R4") each on its own.
+pub fn csv_refs(cell: &str) -> Vec<String> {
+    let cut = |s: &str| { let i = s.trim_end_matches(|c: char| c.is_ascii_digit()).len(); Some((s[..i].to_string(), s[i..].parse::<u32>().ok()?)) };
+    cell.split(|c: char| c.is_whitespace() || c == ',' || c == ';').filter(|s| !s.is_empty()).flat_map(|s| {
+        let range = s.split_once('-').and_then(|(a, b)| { let ((p, x), (q, y)) = (cut(a)?, cut(b)?); (!p.is_empty() && p == q && x < y && y - x < 10_000).then(|| (x..=y).map(|n| format!("{p}{n}")).collect::<Vec<_>>()) });
+        range.unwrap_or_else(|| vec![s.to_string()])
+    }).collect()
+}
 /// The sides a positions CSV places parts on (its Layer or Side column: top/bottom, F.Cu/B.Cu).
 pub fn sides_in_csv(text: &str) -> &'static str {
-    let mut lines = text.lines(); let Some(head) = lines.next() else { return "" };
-    let cols: Vec<String> = head.split(',').map(|c| c.trim().trim_matches('"').to_ascii_lowercase()).collect();
-    let Some(i) = cols.iter().position(|c| c == "layer" || c == "side") else { return "" };
+    let rows = csv_rows(text).unwrap_or_default();
+    let Some(i) = rows.first().and_then(|h| csv_col(h, &SIDE_COLS)) else { return "" };
     let (mut t, mut b) = (false, false);
-    for l in lines { let v = l.split(',').nth(i).unwrap_or("").trim().trim_matches('"').to_ascii_lowercase(); if v.starts_with("top") || v.starts_with("f.") || v == "t" { t = true } else if v.starts_with("bot") || v.starts_with("b.") || v == "b" { b = true } }
+    for l in &rows[1..] { let v = l.get(i).map_or("", String::as_str).trim().to_ascii_lowercase(); if v.starts_with("top") || v.starts_with("f.") || v == "t" { t = true } else if v.starts_with("bot") || v.starts_with("b.") || v == "b" { b = true } }
     sides_words(t, b)
 }
 /// Order.specs: each board of a manifest as the person checks it before paying: layers, thickness, mask colour, surface finish in words,

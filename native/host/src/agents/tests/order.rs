@@ -540,3 +540,65 @@ fn review_case(case: &str) {
     }
     r.ag.shutdown();
 }
+
+// ---- an assembled order names no do-not-populate part ----
+
+/// The project `b` in the thread's folder, its order in mfg/1 naming `pos` in the placement file, and a kicad-cli that answers for `ps`.
+#[cfg(unix)]
+async fn assembled_order(r: &super::lost::Rig, d: &std::path::Path, ps: &[crate::settings::order_placed::tests::P<'_>], pos: &[&str], assemble: u64) {
+    use crate::settings::order_placed::tests as t;
+    t::project(d, "b", ps); let c = d.join(".cli"); std::fs::create_dir_all(&c).unwrap();
+    for (n, a) in [("pos", &["pcb", "export", "pos"][..]), ("pos-x", &["pcb", "export", "pos", "--exclude-dnp"]), ("netlist", &["sch", "export", "netlist"])] { std::fs::write(c.join(n), t::answers(ps, a)).unwrap() }
+    let q = c.display();
+    crate::plat::tmp::exe(c.join("kicad-cli"), &format!("#!/bin/sh\n[ \"$2\" = export ] || {{ echo 10.0.9; exit 0; }}\nf=$3; case \" $* \" in *' --exclude-dnp '*) f=$3-x;; esac\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && o=$2; shift; done\ncat '{q}'/$f > \"$o\"\n"));
+    set(&r.hub, "kicad.path", &c.join("kicad-cli").to_string_lossy()).await;
+    let o = d.join("mfg/1"); std::fs::create_dir_all(o.join("b")).unwrap(); let _ = std::fs::remove_file(o.join("gerbers.zip"));
+    std::fs::write(o.join("b/positions.csv"), format!("Designator,Mid X,Mid Y,Rotation,Layer\n{}", pos.iter().map(|p| format!("{p},1,2,0,top\n")).collect::<String>())).unwrap();
+    std::fs::write(o.join("b/bom.csv"), "Designator,Quantity,Value,Footprint,MPN,Manufacturer\n\"R1,R3\",2,\"10k, 1%\",P,MPN-A,X\n").unwrap();
+    std::fs::write(o.join("manifest.json"), json!({"spec":1,"ship_to":"DE","parts":[{"name":"b","kind":"pcb","qty":5,"assemble":assemble,"files":{"positions":"b/positions.csv","bom":"b/bom.csv"}}],"files":{"b/positions.csv":"h","b/bom.csv":"h"}}).to_string()).unwrap();
+}
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")] async fn an_order_that_places_a_do_not_populate_part_stops_before_the_person_is_asked() {
+    use crate::settings::order_placed::tests::MARKED;
+    let (r, f, d) = buy_rig("or-dnp", 0).await; assembled_order(&r, &d, &MARKED, &["R1", "R2", "R3"], 2).await;
+    let from = len(&r.hub).await; let (ok, t) = call(&r.ag, "order_quote", json!({"dir":"mfg/1"})).await;
+    assert!(!ok && t.contains("b/positions.csv names R2 (row 3), marked do-not-populate") && t.contains("Export this board's files again into a new mfg/ folder"), "{t}");
+    tokio::time::sleep(Duration::from_millis(150)).await; assert!(!log_from(&r.hub, from).await.iter().any(|e| is(e, "AskOpened")), "nobody is asked to send it");
+    // the same board bare, then exported again: both go on to the person
+    assembled_order(&r, &d, &MARKED, &["R1", "R2", "R3"], 0).await; let (ok, t) = call(&r.ag, "order_quote", json!({"dir":"mfg/1"})).await; assert!(ok, "{t}");
+    assembled_order(&r, &d, &MARKED, &["R1", "R3"], 2).await; let from = len(&r.hub).await; let (ok, t) = call(&r.ag, "order_quote", json!({"dir":"mfg/1"})).await; assert!(ok && t.contains("End your turn now"), "{t}");
+    ask_of(&r, from).await; assert!(f.lock().unwrap().hits.is_empty(), "nothing left this machine");
+    r.ag.shutdown();
+}
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")] async fn a_kicad_cli_that_hangs_stops_the_quote_and_the_send_and_leaves_no_wait() {
+    use crate::settings::order_placed::tests::MARKED;
+    let hang = |d: &std::path::Path| { let f = d.join(".cli/kicad-cli"); let t = std::fs::read_to_string(&f).unwrap().replace("\nf=$3;", "\nexec sleep 600\nf=$3;"); assert!(t.contains("sleep 600")); crate::plat::tmp::exe(&f, &t) };
+    let late = |t: &str| t.contains("kicad-cli took longer than 10 s") && t.contains("nothing was sent");
+    let quote = async {
+        let (r, f, d) = buy_rig("or-dnp-hq", 0).await; assembled_order(&r, &d, &MARKED, &["R1", "R3"], 2).await; hang(&d);
+        let from = len(&r.hub).await; let (ok, t) = call(&r.ag, "order_quote", json!({"dir":"mfg/1"})).await; assert!(!ok && late(&t), "{t}");
+        assert!(!log_from(&r.hub, from).await.iter().any(|e| is(e, "AskOpened"))); assert!(f.lock().unwrap().hits.is_empty(), "nothing left this machine"); r.ag.shutdown();
+    };
+    let send = async {
+        let (r, f, d) = buy_rig("or-dnp-hs", 0).await; assembled_order(&r, &d, &MARKED, &["R1", "R3"], 2).await;
+        let from = len(&r.hub).await; let (ok, t) = call(&r.ag, "order_quote", json!({"dir":"mfg/1"})).await; assert!(ok, "{t}"); let ask = ask_of(&r, from).await; hang(&d);
+        let from = len(&r.hub).await; assert_eq!(rpc(&r.hub, "ask.answer", json!({"id":ask["id"],"answer":"accept"})).await["ok"], true);
+        let ev = until(&r.hub, from, 60, |ev| ev.iter().any(|e| is(e, "MessagePosted") && e["role"] == "system")).await;
+        let said = ev.iter().find(|e| is(e, "MessagePosted") && e["role"] == "system").unwrap()["text"].as_str().unwrap(); assert!(late(said), "{said}");
+        assert_eq!(r.hub.setting(&format!("order.wait.{T1}")).await.unwrap_or_default(), "", "the thread waits no more"); assert!(f.lock().unwrap().hits.is_empty(), "nothing left this machine"); r.ag.shutdown();
+    };
+    tokio::join!(quote, send);
+}
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")] async fn a_send_of_an_order_asked_before_the_check_is_held_against_the_design_too() {
+    use crate::settings::order_placed::tests::{MARKED, PLAIN};
+    let (r, f, d) = buy_rig("or-dnp-old", 0).await; assembled_order(&r, &d, &PLAIN, &["R1", "R2", "R3"], 2).await;
+    let from = len(&r.hub).await; let (ok, t) = call(&r.ag, "order_quote", json!({"dir":"mfg/1"})).await; assert!(ok, "no part is marked: {t}"); let ask = ask_of(&r, from).await;
+    assembled_order(&r, &d, &MARKED, &["R1", "R2", "R3"], 2).await; // the very files the person was shown, and a design that marks R2
+    let from = len(&r.hub).await; assert_eq!(rpc(&r.hub, "ask.answer", json!({"id":ask["id"],"answer":"accept"})).await["ok"], true);
+    let ev = until(&r.hub, from, 20, |ev| ev.iter().any(|e| is(e, "MessagePosted") && e["role"] == "system")).await;
+    let said = ev.iter().find(|e| is(e, "MessagePosted") && e["role"] == "system").unwrap()["text"].as_str().unwrap(); assert!(said.contains("nothing was sent: b/positions.csv names R2"), "{said}");
+    assert!(ev.iter().any(|e| is(e, "SettingSet") && e["key"] == format!("order.wait.{T1}") && e["value"] == ""), "the thread waits no more: {ev:?}");
+    assert!(f.lock().unwrap().hits.is_empty(), "nothing left this machine"); r.ag.shutdown();
+}
