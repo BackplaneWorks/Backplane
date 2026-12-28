@@ -1164,14 +1164,19 @@ async function targetId(p: Page): Promise<string> {
   }
   return id;
 }
-// The embedded page an attach of owner `o` means, never one another owner has: the tab with the DevTools target `target`. A desktop from before
-// that names only the address `want`: the newest page showing it, or for `want` null (no page shows it) the owner's own newest page or the only
+// The embedded page an attach of owner `o` means, never one another owner has: the tab with the DevTools target `target`. A desktop that could not
+// learn its tab's target ("") gets the owner's own page at the address `want`, or the only one there that nobody has. One from before targets
+// (undefined) names only the address: the newest page showing it, or for `want` null (no page shows it) the owner's own newest page or the only
 // page nobody has.
-async function attachTarget(pages: Page[], want: string | null, target: string, o: Owner): Promise<Page | undefined> {
+async function attachTarget(pages: Page[], want: string | null, target: string | undefined, o: Owner): Promise<Page | undefined> {
   const mine = [...pages].reverse().filter((q) => (ownerOf.get(q) ?? o).name === o.name);
   if (target) {
     for (const q of mine) if (await targetId(q) === target) return q;
     return undefined;
+  }
+  if (target === "") {
+    const there = mine.filter((q) => q.url() === want);
+    return there.find((q) => ownerOf.has(q)) ?? (there.length === 1 ? there[0] : undefined);
   }
   if (want !== null) return mine.find((q) => q.url() === want);
   const free = mine.filter((q) => !ownerOf.has(q));
@@ -1180,15 +1185,17 @@ async function attachTarget(pages: Page[], want: string | null, target: string, 
 // The address an attach takes over, "" for none: while the client's tab is one it opened by itself (`start`) and the owner has no embedded page
 // yet, the page the agent has here goes on in it. That is where it is going now, else where it is, else the last one the hub heard of
 // (`homeUrl`, term/browser.rs `last`). `seed`: what the client opened the tab with, which may have led elsewhere since. A tab that was attached to
-// the helper before this one (`again`) is where the person and the agent left it: only where the agent is going now moves it.
+// the helper before this one (`again`) is where the person and the agent left it: only a page the agent has here since moves it. A page the desktop
+// opened by itself but could not load is asked for once more, so that the attach fails and the agent keeps its own.
 function handedOver(a: Json, o: Owner, p: Page): string {
   const at = o.active && !o.active.isClosed() ? o.active : null;
   if (at && externalPages.has(at)) return "";
-  if (a.again === true) return o.going && o.going.url !== p.url() ? o.going.url : "";
-  if (a.start !== true) return "";
-  const left = o.going?.url ?? (at && !blankPage(at.url()) ? at.url() : typeof a.homeUrl === "string" ? a.homeUrl : "");
+  if (a.start !== true && a.again !== true) return "";
+  const left = o.going?.url ?? (at && !blankPage(at.url()) ? at.url() : a.again !== true && typeof a.homeUrl === "string" ? a.homeUrl : "");
+  if (at && left && !blankPage(at.url()) && notLoaded(p)) return left;
   return left === a.seed || left === p.url() ? "" : left;
 }
+const notLoaded = (p: Page) => blankPage(p.url()) || p.url().startsWith("chrome-error:");
 async function attachOnce(a: Json, name: string): Promise<Json> {
   const ep = String(a.endpoint ?? "");
   if (!/^http:\/\/(127\.0\.0\.1|localhost):\d+\/?$/.test(ep)) throw new Error("attach needs a loopback http endpoint");
@@ -1202,13 +1209,13 @@ async function attachOnce(a: Json, name: string): Promise<Json> {
     b.on("disconnected", () => { try { rs?.close(); } catch {} external.delete(ep); for (const o of owners.values()) { o.tabs = o.tabs.filter((t) => !externalPages.has(t) || !t.isClosed()); } });
   }
   const urls: string[] = Array.isArray(a.urls) ? a.urls.map(String) : [];
-  const want = urls[Number(a.active) | 0] ?? "", target = typeof a.target === "string" ? a.target : "";
+  const want = urls[Number(a.active) | 0] ?? "", target = typeof a.target === "string" ? a.target : undefined;
   const o = ownerFor(name), at = b;
   const live = () => at.contexts().flatMap((c) => c.pages()).filter((p) => !p.isClosed());
   let p = await attachTarget(live(), want, target, o);
   // the page may not be known here yet, or not have committed the address the client names
   for (let i = 0; !p && i < 25; i++) { await new Promise((done) => setTimeout(done, 100)); p = await attachTarget(live(), want, target, o); }
-  if (!target) p ??= await attachTarget(live(), null, "", o);
+  if (target === undefined) p ??= await attachTarget(live(), null, undefined, o);
   if (!p) throw new Error("the embedded browser has no page yet");
   if (!ownerOf.has(p)) {
     ownerOf.set(p, o); externalPages.add(p); p.setDefaultTimeout(DEFAULT_TIMEOUT);
@@ -1232,6 +1239,8 @@ async function attachOnce(a: Json, name: string): Promise<Json> {
   await p.evaluate(RECORDER_SCRIPT).catch(() => {}); // the page already loaded: install the recorder in it now too
   // a page being made for the agent now would take the owner back when it is ready
   if (o.opening) await o.opening.catch(() => {});
+  // the desktop's own load of the page may not have committed yet
+  if (a.start === true && a.seed && !blankPage(String(a.seed))) for (let i = 0; blankPage(p.url()) && i < 25; i++) await new Promise((done) => setTimeout(done, 100));
   const left = handedOver(a, o, p);
   if (left) {
     // Other requests for this owner wait for it (dispatch): it never overtakes one. When the desktop cannot load the page, the agent keeps the one it has.

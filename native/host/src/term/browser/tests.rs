@@ -229,6 +229,9 @@ mod pages {
         assert_eq!(ops(), ["status ".to_string(), format!("open {PAGE}"), "snapshot ".to_string()]);
         b.line(&tabs("t1", PAGE, false)).await; preview(&hub, "t1", "preview_snapshot", &json!({})).await;
         assert_eq!(ops().len(), 4, "the page is there: nothing is opened for it");
+        // the desktop that held its last tab quit
+        b.line(&json!({"event":"tabs","page":"t1","external":false,"tabs":[]}).to_string()).await; preview(&hub, "t1", "preview_snapshot", &json!({})).await;
+        assert_eq!(ops()[4..], [format!("open {PAGE}"), "snapshot ".to_string()]);
     }
 
     #[tokio::test] async fn parked_pages_are_few_and_a_refused_call_shows_nothing() {

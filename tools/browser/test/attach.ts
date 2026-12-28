@@ -101,9 +101,15 @@ try {
   const lost = await pane("t7", start, { start: true, seed: start });
   check("a page the desktop cannot load stays the agent's", [lost.r.ok, tabs.get("t7").external, await url("t7")], [false, false, `${base}/gone`]);
 
-  const refused = await Promise.all([{}, { target: one.target }].map((more) =>
+  gone = 0;
+  await ask("t8", "open", { url: `${base}/gone` });
+  const direct = await panes.newPage(); await direct.goto(`${base}/gone`).catch(() => {}); // the desktop opened that page itself, and it came to nothing
+  const failed204 = await ask("t8", "attach", { endpoint, urls: [`${base}/gone`], active: 0, target: await targetOf(direct), start: true, seed: `${base}/gone` });
+  check("nor does a page the desktop failed to load itself replace it", [failed204.ok, tabs.get("t8").external, await url("t8")], [false, false, `${base}/gone`]);
+
+  const refused = await Promise.all([{}, { target: "" }, { target: one.target }].map((more) =>
     ask("t6", "attach", { endpoint, urls: [`${base}/account`], active: 0, start: true, seed: start, ...more })));
-  check("another thread's page is never attached", [refused.map((r) => r.ok), await url("t1")], [[false, false], `${base}/account`]);
+  check("another thread's page is never attached", [refused.map((r) => r.ok), await url("t1")], [[false, false, false], `${base}/account`]);
 
   // The helper went away; the desktop's tabs did not. Two threads' tabs show one address, and the first to come back is the older one.
   const same = `${base}/same`;
@@ -114,8 +120,18 @@ try {
   await Promise.all([ask("t1", "attach", { endpoint, urls: [same], active: 0, target: one.target, again: true, homeUrl: `${base}/old` }),
     ask("t4", "attach", { endpoint, urls: [same], active: 0, target: four.target, again: true, homeUrl: `${base}/old` })]);
   check("tabs that come back stay where they were", [one.page.url(), four.page.url()], [same, same]);
+  const unsure = await panes.newPage(); await unsure.goto(`${base}/twice`); const unsure2 = await panes.newPage(); await unsure2.goto(`${base}/twice`);
+  const guess = () => ask("t9", "attach", { endpoint, urls: [`${base}/twice`], active: 0, target: "" });
+  const two2 = (await guess()).ok; await unsure2.close();
+  check("a tab without a name is taken only when there is no other", [two2, (await guess()).ok], [false, true]);
+
   await ask("t1", "navigate", { url: `${base}/first` }); await ask("t4", "navigate", { url: `${base}/fourth` });
   check("and each is its own thread's", [one.page.url(), four.page.url()], [`${base}/first`, `${base}/fourth`]);
+
+  helper.kill(); await helper.exited; tabs.clear(); helper = run(); void hear();
+  await ask("t1", "navigate", { url: `${base}/newer` }); // done before the desktop is back
+  await ask("t1", "attach", { endpoint, urls: [`${base}/first`], active: 0, target: one.target, again: true, homeUrl: `${base}/first` });
+  check("a page the agent went to meanwhile goes on in the desktop's tab", [one.page.url(), await url("t1"), tabs.get("t1").external], [`${base}/newer`, `${base}/newer`, true]);
 } catch (e) { console.log("FAIL", e); failed++; }
 helper.kill(); await helper.exited; await desk.close(); server.stop(true); rmSync(root, { recursive: true, force: true });
 console.log(failed ? `${failed} failed` : "all passed"); process.exit(failed ? 1 : 0);
