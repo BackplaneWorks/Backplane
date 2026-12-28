@@ -764,6 +764,11 @@ fn pane_actions(cx: &mut Context<Backplane>, light: bool, thread: &Value, target
         has_leading = true;
         row = row.child(btn(cx, light, "kicad-open".into(), kicad_open_label(target.map(|t| t.addr.as_str()), thread["mark"]["name"].as_str()), false, kicad_open(viewer)));
     }
+    // the editor's row has no ⋯ of its own (pane_header): the same menu, where the person edits
+    if let Some(tool) = editing.then(|| export10_tool(cx, thread, diff_on)).flatten() {
+        let none = super::pane_header::Controls { tools: vec![], close: Empty.into_any_element() };
+        row = row.child(div().size(crate::scale::tpx(super::head::BTN_H)).flex_none().child(pane_header(light, Identity::corner("kicad"), vec![tool], none))); // i18n-ok: a page's name, not drawn
+    }
     if has_leading && !super::detach::is_detached() {
         row = row.child(toolbar_divider(light).mx(px(2.)));
     }
@@ -873,10 +878,15 @@ fn header_actions(cx: &Context<Backplane>, light: bool, thread: &Value, target: 
         KicadOffer::There => tools.push(command(cx, "kicad-open", kicad_open_label(addr, thread["mark"]["name"].as_str()), false, "kicad-open", shown_key(viewer))),
         _ => {}
     }
-    if !gerbers && !diff_on && !is_altium(viewer) && matches!(open_page, "board" | "schematic") && edit_design(viewer, open_page) && !crate::viewers::kicad_pane::is_far_thread(thread) { // i18n-ok: rail page kinds
-        tools.push(hint(button(cx, "export10", t("export10.menu"), Press::Export10), t("export10.tip"), ""));
-    }
+    tools.extend(export10_tool(cx, thread, diff_on));
     tools
+}
+
+/// "Export project for KiCad 10…", of the design on show: a row of the header's ⋯ menu, in Backplane's own viewer and over the KiCad editor.
+fn export10_tool(cx: &Context<Backplane>, thread: &Value, diff_on: bool) -> Option<Tool> {
+    let viewer = &thread["viewer"]; let page = viewer["open"].as_str().unwrap_or("");
+    (viewer["gerbers"] != true && !diff_on && !is_altium(viewer) && matches!(page, "board" | "schematic") && edit_design(viewer, page) && !crate::viewers::kicad_pane::is_far_thread(thread)) // i18n-ok: rail page kinds
+        .then(|| hint(button(cx, "export10", t("export10.menu"), Press::Export10), t("export10.tip"), ""))
 }
 
 /// The pane's last controls: Pop out (or, in its own window, Dock back: detach.rs) and Close.

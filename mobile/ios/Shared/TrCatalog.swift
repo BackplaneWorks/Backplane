@@ -7165,6 +7165,17 @@ export10.group.drop	Removed	削除	Se elimina
 export10.group.block	Can't be kept	保持できません	No se puede conservar
 export10.group.kept	Kept beside the copy	コピーの横に保存	Se guarda junto a la copia
 export10.group.skip	Not part of this project, left out	このプロジェクトに含まれないため除外	No forma parte de este proyecto, se omite
+export10.why.running	An export of this project is still running. Try again when it is done.	このプロジェクトのエクスポートはまだ実行中です。終わってからもう一度お試しください。	Todavía se está exportando este proyecto. Inténtalo de nuevo cuando termine.
+export10.why.unwritable	Backplane's export folder cannot be written to. Check its permissions and the free disk space.	Backplaneのエクスポート用フォルダーに書き込めません。権限と空き容量を確認してください。	No se puede escribir en la carpeta de exportación de Backplane. Comprueba sus permisos y el espacio libre en disco.
+export10.why.link	Symlinked exports folder refused	エクスポート用フォルダーがシンボリックリンクのため、書き込みませんでした	La carpeta de exportación es un enlace simbólico; no se ha escrito nada
+export10.why.link.base	Symlinked export base refused	このプロジェクトのエクスポート先がシンボリックリンクのため、書き込みませんでした	La carpeta de esta exportación es un enlace simbólico; no se ha escrito nada
+export10.why.link.content	Symlinked export content refused	エクスポート先の中身がシンボリックリンクのため、書き込みませんでした	El contenido de la carpeta de exportación es un enlace simbólico; no se ha escrito nada
+export10.why.unmarked	Unmarked export folder refused	エクスポート先のフォルダーはBackplaneが作ったものではないため、書き込みませんでした	La carpeta de exportación no la creó Backplane; no se ha escrito nada
+export10.why.inside	Export must be outside the project	エクスポート先はプロジェクトの外でなければなりません	La exportación debe quedar fuera del proyecto
+export10.why.report	KiCad did not write a valid compatibility report.	KiCadが有効な互換性レポートを書き出しませんでした。	KiCad no escribió un informe de compatibilidad válido.
+export10.why.timeout	KiCad export timed out after ten minutes. Its export folder stays locked until the command exits.	KiCadのエクスポートが10分でタイムアウトしました。コマンドが終わるまで、エクスポート用フォルダーはロックされたままです。	La exportación de KiCad superó los diez minutos. Su carpeta queda bloqueada hasta que termine el comando.
+export10.why.nowhere	The export did not say where it wrote the copy.	エクスポートがコピーの保存先を返しませんでした。	La exportación no indicó dónde escribió la copia.
+export10.why.runtime	KiCad 10 export needs a healthy Backplane KiCad runtime with export-v10 capability.	KiCad 10へのエクスポートには、export-v10に対応した正常なBackplane用KiCadが必要です。	La exportación para KiCad 10 necesita un KiCad de Backplane en buen estado y compatible con export-v10.
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

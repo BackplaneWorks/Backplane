@@ -128,7 +128,7 @@ async fn project_export(home: &str, pro: &str, cli: &str, anyway: bool, asks: &A
     for flags in [&["--dry-run"][..], &["--dry-run", "--drop-approximations"][..]] {
         let r = command(home, pro, cli, "dry", flags).await;
         report = report_at(home, pro).unwrap_or(J::Null);
-        if r.code != 0 { return result(home, pro, &report, "error", &r.out) }
+        if r.code != 0 { return result(home, pro, &report, "error", r.out.trim()) }
         if !kx::valid(&report) { return result(home, pro, &report, "error", "KiCad did not write a valid compatibility report.") }
         omit = flags.len() > 1;
         if !kx::report(&report).blocked() { break }
@@ -147,7 +147,7 @@ async fn project_export(home: &str, pro: &str, cli: &str, anyway: bool, asks: &A
     if let Asks::Agent(thread) = asks { tell(thread, pro, None) }
     let r = command(home, pro, cli, "export", &kx::flags(anyway, omit)).await;
     let last = report_at(home, pro).unwrap_or(report);
-    if r.code != 0 { return result(home, pro, &last, "error", &r.out) }
+    if r.code != 0 { return result(home, pro, &last, "error", r.out.trim()) }
     let Some(to) = written(&r.out, &kx::paths(home, pro).base) else { return result(home, pro, &last, "error", "The export did not say where it wrote the copy.") };
     put(result(home, pro, &last, "done", &kx::success(&to)), "path", J::Str(to))
 }
@@ -295,6 +295,25 @@ mod tests {
         // what a killed run left never looks like a copy, and is not written into
         std::fs::create_dir(format!("{base}/kicad10-2.part")).unwrap(); crate::plat::tmp::exe(&env.cli, sh);
         let r = export(&env, &home, &pro, true, &person(&seen), &[]).await; assert!(r.get_str("path", "").ends_with("/kicad10-3/"), "{r:?}"); assert!(std::fs::read_dir(format!("{base}/kicad10-2.part")).unwrap().next().is_none());
+    }
+    #[cfg(unix)]
+    #[tokio::test] async fn a_folder_that_cannot_be_written_is_not_called_a_running_export() {
+        use std::os::unix::fs::PermissionsExt;
+        let (home, bin, proj) = (tmp("home9"), tmp("bin9"), tmp("proj9")); let pro = format!("{proj}/b.kicad_pro"); std::fs::write(&pro, "{}").unwrap(); let env = rt(&bin, LOSSY);
+        let seen = export(&env, &home, &pro, false, &person(""), &[]).await.get_obj("report").show();
+        let base = kx::paths(&home, &pro).base; let busy = format!("{base}/.busy");
+        let mode = |m| std::fs::set_permissions(&base, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o500);
+        // root writes anywhere: nothing to see there
+        if std::fs::create_dir(format!("{base}/probe")).is_err() {
+            let r = export(&env, &home, &pro, true, &person(&seen), &[]).await; assert!(r.get_str("text", "").starts_with("Backplane's export folder cannot be written to."), "{r:?}");
+        }
+        mode(0o700);
+        // one that runs is said to; the lock of one that was killed hours ago holds nobody up
+        std::fs::create_dir(&busy).unwrap();
+        let r = export(&env, &home, &pro, true, &person(&seen), &[]).await; assert!(r.get_str("text", "").starts_with("An export of this project is still running."), "{r:?}");
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 3600); std::fs::File::open(&busy).unwrap().set_modified(old).unwrap();
+        let r = export(&env, &home, &pro, true, &person(&seen), &[]).await; assert_eq!(r.get_str("export10", ""), "done", "{r:?}"); assert!(!std::path::Path::new(&busy).exists());
     }
     #[test] fn every_reply_names_its_request() {
         let r = named(vec![json!({"t":"reply","id":4,"ok":false,"error":"x"})], &json!({"ask": 7})); assert_eq!(r[0]["ask"], 7);
