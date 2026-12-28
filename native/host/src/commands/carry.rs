@@ -151,14 +151,16 @@ mod tests {
     fn nothing_left(d: &Path) { assert!(!d.join(".backplane/worktrees/backplane-c").exists()); assert_eq!(git(d, &["worktree", "list"]).lines().count(), 1); assert_eq!(git(d, &["branch", "--list", "backplane/*"]), ""); }
 
     #[tokio::test] async fn what_is_uncommitted_is_in_the_worktree_as_it_was() {
+        // Windows disallows a literal '*'. Keep the bracket glob, leading space, quotes and Unicode there.
+        let odd = if cfg!(windows) { " odd 'näme' [x]" } else { " odd 'näme' [x]*" };
         let d = repo("carry-all"); let r = |p: &str| fs::read_to_string(d.join(".backplane/worktrees/backplane-c").join(p));
         put(&d, "edited", "now"); fs::remove_file(d.join("gone")).unwrap(); fs::remove_file(d.join("mech/old.txt")).unwrap(); fs::remove_dir_all(d.join("turns")).unwrap(); put(&d, "turns", "a file");
-        put(&d, "new/deep/one", "1"); put(&d, " odd 'n\u{e4}me' [x]*", "odd"); put(&d, "staged[1]", "s"); git(&d, &["--literal-pathspecs", "add", "staged[1]"]);
+        put(&d, "new/deep/one", "1"); put(&d, odd, "odd"); put(&d, "staged[1]", "s"); git(&d, &["--literal-pathspecs", "add", "staged[1]"]);
         for p in ["x.STEP", "lib.pretty/a", "sub/mfg/g", "b-backups/z", "a.lck", "q.fab.json", "m.backplane.json", "sub/fp-lib-table"] { put(&d, p, "design") }
         put(&d, ".backplane.json", "no design file"); put(&d, "ignored", "i"); put(&d, ".git/info/exclude", "/ignored\n");
         put(&d, "inner/f", "in a repository of its own"); git(&d.join("inner"), &["init", "-q"]); fs::create_dir(d.join("inner/empty")).unwrap();
         let w = go(&d).await; assert!(w.ends_with("backplane-c"), "{w}");
-        for (p, x) in [("edited", "now"), ("kept", "committed"), ("turns", "a file"), ("new/deep/one", "1"), (" odd 'n\u{e4}me' [x]*", "odd"), ("staged[1]", "s"), (".backplane.json", "no design file"), ("inner/f", "in a repository of its own")] { assert_eq!(r(p).unwrap(), x, "{p}") }
+        for (p, x) in [("edited", "now"), ("kept", "committed"), ("turns", "a file"), ("new/deep/one", "1"), (odd, "odd"), ("staged[1]", "s"), (".backplane.json", "no design file"), ("inner/f", "in a repository of its own")] { assert_eq!(r(p).unwrap(), x, "{p}") }
         for p in ["gone", "ignored", "x.STEP", "lib.pretty/a", "sub/mfg/g", "b-backups/z", "a.lck", "q.fab.json", "m.backplane.json", "sub/fp-lib-table"] { assert!(r(p).is_err(), "{p}") }
         let w = Path::new(&w); assert!(w.join("inner/empty").is_dir() && w.join("inner/.git/HEAD").is_file() && w.join("mech/old.txt").is_file());
         let st = git(w, &["-c", "core.quotepath=false", "status", "--porcelain", "-uall"]); assert!(st.contains(" A staged[1]") && st.contains(" D gone") && st.contains(" M edited"), "{st}");
