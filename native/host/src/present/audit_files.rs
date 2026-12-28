@@ -28,7 +28,10 @@ pub mod kicad { /* the words of the review card (present/thread.rs) */ pub use b
     pub fn read(_: &str) -> Files { Files { pro: String::new(), pcb: String::new(), sch: String::new() } }
     pub fn backends(_: &str) -> Backends { Backends::default() }
     pub fn backend_gen() -> u64 { 0 }
-    pub fn is_altium(_: &Files) -> bool { false } } pub use super::follow_real as follow; pub use super::watch; }
+    pub fn is_altium(_: &Files) -> bool { false } } pub use super::follow_real as follow; pub use super::watch;
+    /// kicad/system.rs walks the project's folder and reads its files, and the audit reads no project folders: a project without a multi-board system.
+    pub mod system { use std::path::Path; pub fn found(_: &Path) -> Vec<String> { vec![] } pub fn systems(_: &Path, _: &[String]) -> Vec<()> { vec![] } pub fn wire(_: &Path, _: &[()]) -> serde_json::Value { serde_json::json!([]) }
+        pub fn openable(_: &Path, _: &[()], _: &str) -> Result<String, &'static str> { Err("That board is not in this project's system any more.") } } }
 #[path="../kicad/follow.rs"] #[allow(dead_code)] pub mod follow_real;
 /// What follow.rs's embedded-KiCad part reaches for (its `super::`): the audit has no KiCad, so no pane holds one and nothing is sent.
 #[allow(dead_code)] pub mod ipc { pub fn pro_of(_: &str) -> String { String::new() } }
