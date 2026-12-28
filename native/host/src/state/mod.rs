@@ -1531,15 +1531,24 @@ impl State {
                 || pb_bool_change.is_some_and(|(tid, _)| self.swarm_of.contains_key(tid));
             if !swarm_only_setting {
                 self.non_swarm_sidebar_rev = self.non_swarm_sidebar_rev.wrapping_add(1);
-                if let Some(tid) = liveness_tid
+                if let Some(id) = summary_tid {
+                    if self.projects.contains_key(id) {
+                        self.bump_proj_sidebar(id);
+                    } else {
+                        self.bump_proj_sidebar_for_thread(id);
+                    }
+                } else if let Some(tid) = liveness_tid
                     .or_else(|| pb_bool_change.map(|(t, _)| t))
                     .or(work_tid)
-                    .or(summary_tid)
                     .or(autosettle_tid)
                     .or(mail_private_th)
                     .or_else(|| k.strip_prefix("launch.").filter(|r| !r.starts_with("input.") && !r.starts_with("n.")))
                     .or_else(|| k.strip_prefix("todos."))
                     .or_else(|| k.strip_prefix("order.state."))
+                    .or_else(|| k.strip_prefix("sidebar.looked.").filter(|r| *r != "since"))
+                    .or_else(|| k.strip_prefix("sidebar.hide."))
+                    .or_else(|| k.strip_prefix("thread.tree."))
+                    .or_else(|| k.strip_prefix("sidebar.folder.of."))
                 {
                     self.bump_proj_sidebar_for_thread(tid);
                 } else if let Some((old_th, new_th)) = secret_sync_threads {
@@ -1569,6 +1578,12 @@ impl State {
                     .or_else(|| k.strip_prefix("project.icon."))
                     .or_else(|| k.strip_prefix("project.color."))
                     .or_else(|| k.strip_prefix("sidebar.visit."))
+                    .or_else(|| k.strip_prefix("sidebar.pin."))
+                    .or_else(|| k.strip_prefix("sidebar.fold."))
+                    .or_else(|| k.strip_prefix("sidebar.wait."))
+                    .or_else(|| k.strip_prefix("sidebar.archived."))
+                    .or_else(|| k.strip_prefix("sidebar.group."))
+                    .or_else(|| k.strip_prefix("sidebar.folder."))
                 {
                     if self.projects.contains_key(pid) {
                         self.bump_proj_sidebar(pid);
@@ -1841,6 +1856,11 @@ impl State {
         } else {
             None
         };
+        let pre_room_swarm_project = if matches!(kind, "RoomSet" | "RoomDeleted") {
+            s(e, "id").and_then(|rid| self.rooms_nav.get(rid).filter(|r| r.swarm()).map(|r| r.project.clone()))
+        } else {
+            None
+        };
         let pre_room_swarm_live = if kind == "RoomSet" {
             s(e, "id").and_then(|rid| self.rooms_nav.get(rid).map(|r| (r.swarm(), r.swarm_live())))
         } else {
@@ -1881,13 +1901,22 @@ impl State {
                         "RoomPosted" => true,
                         "RoomSet" => {
                             let rid = e.get("id").and_then(Value::as_str).unwrap_or("");
-                            self.rooms_nav.get(rid).is_some_and(|r| {
-                                r.swarm()
-                                    && r.swarm_live()
-                                    && pre_room_swarm_live == Some((true, true))
-                                    && pre_room_swarm_threads.as_deref() == Some(r.threads.as_slice())
-                            })
+                            let was_swarm = pre_room_swarm_live.is_some_and(|(s, _)| s);
+                            let post_r = self.rooms_nav.get(rid);
+                            let is_swarm = post_r.is_some_and(|r| r.swarm());
+                            if !was_swarm && !is_swarm {
+                                // Non-swarm RoomSet never affects project sidebars, plan, jump, or projects list.
+                                true
+                            } else {
+                                post_r.is_some_and(|r| {
+                                    r.swarm()
+                                        && r.swarm_live()
+                                        && pre_room_swarm_live == Some((true, true))
+                                        && pre_room_swarm_threads.as_deref() == Some(r.threads.as_slice())
+                                })
+                            }
                         }
+                        "RoomDeleted" => !was_swarm_room,
                         "TurnChanged" | "MessagePosted" | "PendingChanged"
                         | "AskOpened" | "AskClosed"
                         | "TurnQueued" | "QueueTaken" | "QueueRemoved" | "QueueTakenOne" => {
@@ -1965,6 +1994,47 @@ impl State {
                                     }
                                 } else {
                                     self.bump_proj_sidebar_global();
+                                }
+                            }
+                            "ProjectOrdered" => {
+                                if let Some(pid) = e.get("id").and_then(Value::as_str).filter(|p| !p.is_empty()) {
+                                    self.bump_proj_sidebar(pid);
+                                } else {
+                                    self.bump_proj_sidebar_global();
+                                }
+                            }
+                            "RoomSet" | "RoomDeleted" => {
+                                let rid = e.get("id").and_then(Value::as_str).unwrap_or("");
+                                let post_proj = self.rooms_nav.get(rid).filter(|r| r.swarm()).map(|r| r.project.clone());
+                                let post_threads: Vec<String> = self.rooms_nav.get(rid)
+                                    .filter(|r| r.swarm())
+                                    .map(|r| r.threads.clone())
+                                    .unwrap_or_default();
+                                let mut bumped = false;
+                                if let Some(ref p) = pre_room_swarm_project {
+                                    if !p.is_empty() {
+                                        self.bump_proj_sidebar(p);
+                                        bumped = true;
+                                    }
+                                }
+                                if let Some(ref p) = post_proj {
+                                    if !p.is_empty() && pre_room_swarm_project.as_deref() != Some(p.as_str()) {
+                                        self.bump_proj_sidebar(p);
+                                        bumped = true;
+                                    }
+                                }
+                                if let Some(ref ts) = pre_room_swarm_threads {
+                                    for tid in ts {
+                                        self.bump_proj_sidebar_for_thread(tid);
+                                        bumped = true;
+                                    }
+                                }
+                                for tid in &post_threads {
+                                    self.bump_proj_sidebar_for_thread(tid);
+                                    bumped = true;
+                                }
+                                if !bumped {
+                                    self.bump_proj_sidebar_key("");
                                 }
                             }
                             _ => {
@@ -3136,12 +3206,17 @@ mod tests {
         assert!(s.proj_sidebar_rev("p1") > p1_1);
         assert_eq!(s.proj_sidebar_rev("p2"), p2_0);
 
-        // 6. Global settings (`sidebar.attention`, `sidebar.fold.*`) MUST still bump global rev.
+        // 6. Per-project `sidebar.fold.<pid>` bumps only that project; global settings (`sidebar.attention`, `sidebar.group.name.*`) still bump global rev.
         s.apply(&json!({"$":"SettingSet","key":"sidebar.attention","value":"off","at":40}));
         assert!(s.proj_sidebar_global_rev > g0, "sidebar.attention must bump proj_sidebar_global_rev");
         let g1 = s.proj_sidebar_global_rev;
+        let p1_2 = s.proj_sidebar_rev("p1");
         s.apply(&json!({"$":"SettingSet","key":"sidebar.fold.p1","value":"1","at":41}));
-        assert!(s.proj_sidebar_global_rev > g1, "sidebar.fold.* must bump proj_sidebar_global_rev");
+        assert_eq!(s.proj_sidebar_global_rev, g1, "per-project sidebar.fold.<pid> must not bump proj_sidebar_global_rev");
+        assert!(s.proj_sidebar_rev("p1") > p1_2, "sidebar.fold.p1 must bump p1 rev");
+        assert_eq!(s.proj_sidebar_rev("p2"), p2_0, "sidebar.fold.p1 must not bump p2 rev");
+        s.apply(&json!({"$":"SettingSet","key":"sidebar.group.name.g1","value":"Hardware","at":42}));
+        assert!(s.proj_sidebar_global_rev > g1, "sidebar.group.name.* must bump proj_sidebar_global_rev");
     }
 
     #[test]
@@ -3206,5 +3281,113 @@ mod tests {
         assert!(s.settings.contains_key(&format!("mail.private.owner.{run_id}")), "mail.private.owner.* must be kept");
         assert!(!s.settings.contains_key(&format!("liveness.{run_id}")), "liveness for run<ts>-<seq> must be trimmed");
         assert!(!s.settings.contains_key(&format!("autosettle.output.{run_id}")), "autosettle.output for run<ts>-<seq> must be trimmed");
+    }
+
+    #[test]
+    fn p0_1_project_summary_and_scoped_sidebar_events_do_not_wipe_global_rev() {
+        use serde_json::json;
+        let mut s = State::new();
+        s.lean = true;
+        s.apply(&json!({"$":"ProjectCreated","id":"p1","title":"Backplane","root":"/home/user/bp","at":1}));
+        s.apply(&json!({"$":"ProjectCreated","id":"p2","title":"Other","root":"/home/user/other","at":1}));
+        s.apply(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T1","at":2}));
+        s.apply(&json!({"$":"ThreadCreated","id":"t2","project":"p2","title":"T2","at":2}));
+        s.apply(&json!({"$":"ThreadCreated","id":"sw1","project":"p1","title":"Swarm worker","at":2}));
+
+        // 1. `SettingSet summary.<project_id>` (53x/40min in live traces) must bump ONLY p1's rev,
+        // NEVER proj_sidebar_global_rev, plan_rev, jump_rev, or projects_non_swarm_rev.
+        let g0 = s.proj_sidebar_global_rev;
+        let p1_0 = s.proj_sidebar_rev("p1");
+        let p2_0 = s.proj_sidebar_rev("p2");
+        let plan0 = s.plan_rev;
+        let jump0 = s.jump_rev;
+        let pns0 = s.projects_non_swarm_rev;
+        s.apply(&json!({"$":"SettingSet","key":"summary.p1","value":"Working on perf","at":10}));
+        assert_eq!(s.proj_sidebar_global_rev, g0, "summary.<pid> must not bump proj_sidebar_global_rev");
+        assert!(s.proj_sidebar_rev("p1") > p1_0, "summary.<pid> must bump p1 rev");
+        assert_eq!(s.proj_sidebar_rev("p2"), p2_0, "summary.<pid> must not bump p2 rev");
+        assert_eq!(s.plan_rev, plan0, "summary.<pid> must not bump plan_rev");
+        assert_eq!(s.jump_rev, jump0, "summary.<pid> must not bump jump_rev");
+        assert_eq!(s.projects_non_swarm_rev, pns0, "summary.<pid> must not bump projects_non_swarm_rev");
+
+        // 2. Per-thread settings: sidebar.looked.<tid>, sidebar.hide.<tid>, thread.tree.<tid>, sidebar.folder.of.<tid>
+        for (i, (k, v)) in [
+            ("sidebar.looked.t1", "11"),
+            ("sidebar.hide.t1", "12"),
+            ("thread.tree.t1", "1"),
+            ("sidebar.folder.of.t1", "f1"),
+        ].into_iter().enumerate() {
+            let p1_b = s.proj_sidebar_rev("p1");
+            s.apply(&json!({"$":"SettingSet","key":k,"value":v,"at":20 + i as u64}));
+            assert_eq!(s.proj_sidebar_global_rev, g0, "{k} must not bump proj_sidebar_global_rev");
+            assert!(s.proj_sidebar_rev("p1") > p1_b, "{k} must bump p1 rev");
+            assert_eq!(s.proj_sidebar_rev("p2"), p2_0, "{k} must not bump p2 rev");
+        }
+
+        // 3. Per-project settings: sidebar.pin/fold/wait/archived/group/folder.<pid>
+        for (i, (k, v)) in [
+            ("sidebar.pin.p1", "30"),
+            ("sidebar.fold.p1", "31"),
+            ("sidebar.wait.p1", "fab|32|99"),
+            ("sidebar.archived.p1", "33"),
+            ("sidebar.group.p1", "g1"),
+            ("sidebar.folder.p1", "f1"),
+        ].into_iter().enumerate() {
+            let p1_b = s.proj_sidebar_rev("p1");
+            let j_b = s.jump_rev;
+            let pns_b = s.projects_non_swarm_rev;
+            s.apply(&json!({"$":"SettingSet","key":k,"value":v,"at":30 + i as u64}));
+            assert_eq!(s.proj_sidebar_global_rev, g0, "{k} must not bump proj_sidebar_global_rev");
+            assert!(s.proj_sidebar_rev("p1") > p1_b, "{k} must bump p1 rev");
+            assert_eq!(s.proj_sidebar_rev("p2"), p2_0, "{k} must not bump p2 rev");
+            assert_eq!(s.jump_rev, j_b, "{k} must not bump jump_rev");
+            assert_eq!(s.projects_non_swarm_rev, pns_b, "{k} must not bump projects_non_swarm_rev");
+        }
+
+        // 4. Non-swarm RoomSet / RoomDeleted must NOT bump global rev, non_swarm_sidebar_rev,
+        // projects_non_swarm_rev, plan_rev, or jump_rev.
+        let ns0 = s.non_swarm_sidebar_rev;
+        let pns1 = s.projects_non_swarm_rev;
+        let pl1 = s.plan_rev;
+        let j1 = s.jump_rev;
+        s.apply(&json!({"$":"RoomSet","id":"r_plain","name":"General","members":"b1","at":40}));
+        assert_eq!(s.proj_sidebar_global_rev, g0, "non-swarm RoomSet must not bump global rev");
+        assert_eq!(s.non_swarm_sidebar_rev, ns0, "non-swarm RoomSet must not bump non_swarm_sidebar_rev");
+        assert_eq!(s.projects_non_swarm_rev, pns1, "non-swarm RoomSet must not bump projects_non_swarm_rev");
+        assert_eq!(s.plan_rev, pl1, "non-swarm RoomSet must not bump plan_rev");
+        assert_eq!(s.jump_rev, j1, "non-swarm RoomSet must not bump jump_rev");
+
+        s.apply(&json!({"$":"RoomDeleted","id":"r_plain","at":41}));
+        assert_eq!(s.proj_sidebar_global_rev, g0, "non-swarm RoomDeleted must not bump global rev");
+        assert_eq!(s.non_swarm_sidebar_rev, ns0, "non-swarm RoomDeleted must not bump non_swarm_sidebar_rev");
+        assert_eq!(s.projects_non_swarm_rev, pns1, "non-swarm RoomDeleted must not bump projects_non_swarm_rev");
+        assert_eq!(s.plan_rev, pl1, "non-swarm RoomDeleted must not bump plan_rev");
+        assert_eq!(s.jump_rev, j1, "non-swarm RoomDeleted must not bump jump_rev");
+
+        // 5. Single-project swarm RoomSet / RoomDeleted bump ONLY p1, NOT global rev or p2.
+        let p1_sw = s.proj_sidebar_rev("p1");
+        s.apply(&json!({"$":"RoomSet","id":"r_sw","name":"Swarm","kind":"swarm","project":"p1","state":"active","members":"thread:sw1","at":42}));
+        assert_eq!(s.proj_sidebar_global_rev, g0, "single-project swarm RoomSet must not bump global rev");
+        assert!(s.proj_sidebar_rev("p1") > p1_sw, "swarm RoomSet must bump p1 rev");
+        assert_eq!(s.proj_sidebar_rev("p2"), p2_0, "swarm RoomSet must not bump p2 rev");
+        let p1_sw2 = s.proj_sidebar_rev("p1");
+        s.apply(&json!({"$":"RoomDeleted","id":"r_sw","at":43}));
+        assert_eq!(s.proj_sidebar_global_rev, g0, "single-project swarm RoomDeleted must not bump global rev");
+        assert!(s.proj_sidebar_rev("p1") > p1_sw2, "swarm RoomDeleted must bump p1 rev");
+        assert_eq!(s.proj_sidebar_rev("p2"), p2_0, "swarm RoomDeleted must not bump p2 rev");
+
+        // 6. Single-project ProjectOrdered bumps ONLY p1, NOT global rev or p2.
+        let p1_ord = s.proj_sidebar_rev("p1");
+        s.apply(&json!({"$":"ProjectOrdered","id":"p1","key":"a0","at":45}));
+        assert_eq!(s.proj_sidebar_global_rev, g0, "ProjectOrdered must not bump global rev");
+        assert!(s.proj_sidebar_rev("p1") > p1_ord);
+        assert_eq!(s.proj_sidebar_rev("p2"), p2_0);
+
+        // 7. Global keys (`sidebar.looked.since`, `sidebar.group.name.*`) still bump global rev.
+        s.apply(&json!({"$":"SettingSet","key":"sidebar.looked.since","value":"50","at":50}));
+        assert!(s.proj_sidebar_global_rev > g0, "sidebar.looked.since must bump global rev");
+        let g1 = s.proj_sidebar_global_rev;
+        s.apply(&json!({"$":"SettingSet","key":"sidebar.group.name.g1","value":"Hardware","at":51}));
+        assert!(s.proj_sidebar_global_rev > g1, "sidebar.group.name.* must bump global rev");
     }
 }

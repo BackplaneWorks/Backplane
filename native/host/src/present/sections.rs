@@ -3094,15 +3094,59 @@ struct CachedProjFacts {
 }
 
 const PROJ_FACTS_CACHE_MAX: usize = 512;
+const PROJ_FACTS_CACHE_SCOPES: usize = 4;
 
 struct ProjFactsCacheScope {
     key: ProjFactsScopeKey,
     rows: crate::state::FastMap<String, std::sync::Arc<CachedProjFacts>>,
 }
 
-fn proj_facts_cache() -> &'static std::sync::Mutex<Option<ProjFactsCacheScope>> {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<ProjFactsCacheScope>>> = std::sync::OnceLock::new();
-    CACHE.get_or_init(|| std::sync::Mutex::new(None))
+fn proj_facts_cache() -> &'static std::sync::Mutex<Vec<ProjFactsCacheScope>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Vec<ProjFactsCacheScope>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// Compact pre-materialized `jump` row produced on `state.read` so the 600 `serde_json::Map`
+/// allocations can run off `state.read` inside `finish_deferred_pack`.
+pub struct JumpPending {
+    hub: String,
+    items: Vec<JumpItem>,
+}
+
+enum JumpItem {
+    Chat {
+        label: Box<str>,
+        word: &'static str,
+        want: &'static str,
+        id: Box<str>,
+    },
+    Project {
+        label: Box<str>,
+        place: Box<str>,
+        key: Box<str>,
+        pid: Box<str>,
+    },
+    Swarm {
+        label: Box<str>,
+        place: Box<str>,
+        room: Box<str>,
+        word: &'static str,
+        status: &'static str,
+        want: &'static str,
+    },
+    Thread {
+        label: Box<str>,
+        place: Box<str>,
+        word: &'static str,
+        want: &'static str,
+        id: Box<str>,
+        off: bool,
+    },
+}
+
+pub enum JumpOut {
+    Ready(Value),
+    Pending(JumpPending),
 }
 
 /// Optional lazy-hydration source passed by `build_and_jump_cached_with_page_lazy` when
@@ -3289,7 +3333,7 @@ pub(crate) fn clear_proj_row_cache() {
         g.clear();
     }
     if let Ok(mut g) = proj_facts_cache().lock() {
-        *g = None;
+        g.clear();
     }
     if let Ok(mut g) = project_page_cache().lock() {
         g.clear();
@@ -3430,14 +3474,13 @@ pub fn build_and_jump_cached_with_page(
     page_req: Option<(&str, bool)>,
 ) -> (Value, Value, Value, Option<Value>, Option<Value>) {
     let look = look_up_facts(st, &[], rows, None, c, page_req, false);
-    let (s, j, g, ch, pg) = build_and_jump_cached_with_page_inner(st, &[], rows, bub, c, cached_jump, cached_groups_to, cached_chats, page_req, false, None, look);
-    (s, j, g, ch, pg.map(|p| (*p.value).clone()))
+    let (s, j, g, ch, pg) = build_and_jump_cached_with_page_inner(st, &[], rows, bub, c, cached_jump, cached_groups_to, cached_chats, page_req, false, false, None, look);
+    let jv = match j { JumpOut::Ready(v) => v, JumpOut::Pending(p) => p.into_value() };
+    (s, jv, g, ch, pg.map(|p| (*p.value).clone()))
 }
 
-/// Like `build_and_jump_cached_with_page`, returning a shared `CachedPageOut` (stable `base_id`, `Arc<Value>`, `valid_until`)
-/// and skipping `project_usage` on misses because `screen.rs::hydrate_project_page_cached` overwrites `project.usage`.
 #[allow(clippy::too_many_arguments)]
-pub fn build_and_jump_cached_with_page_shared(
+pub fn build_and_jump_cached_with_page_deferred(
     st: &State,
     rows: &[MergedProject],
     bub: &Value,
@@ -3446,9 +3489,10 @@ pub fn build_and_jump_cached_with_page_shared(
     cached_groups_to: Option<Value>,
     cached_chats: Option<Value>,
     page_req: Option<(&str, bool)>,
-) -> (Value, Value, Value, Option<Value>, Option<CachedPageOut>) {
+    defer_jump: bool,
+) -> (Value, JumpOut, Value, Option<Value>, Option<CachedPageOut>) {
     let look = look_up_facts(st, &[], rows, None, c, page_req, true);
-    build_and_jump_cached_with_page_inner(st, &[], rows, bub, c, cached_jump, cached_groups_to, cached_chats, page_req, true, None, look)
+    build_and_jump_cached_with_page_inner(st, &[], rows, bub, c, cached_jump, cached_groups_to, cached_chats, page_req, true, defer_jump, None, look)
 }
 
 /// What one build found in `proj_facts_cache`. The cache is looked into once per build and the hits are copied out: a project whose threads were
@@ -3534,7 +3578,13 @@ fn look_up_facts(
         }
         let page_can_hit_facts = page_cand.is_some();
         if let Ok(mut g) = proj_facts_cache().lock() {
-            if let Some(sc) = g.as_ref().filter(|sc| sc.key == key) {
+            if let Some(pos) = g.iter().position(|sc| sc.key == key) {
+                let last = g.len() - 1;
+                if pos != last {
+                    let sc = g.remove(pos);
+                    g.push(sc);
+                }
+                let sc = g.last().unwrap();
                 for (pi, p) in rows.iter().enumerate() {
                     if (!page_can_hit_facts && page_key.is_some_and(|pk| p.key == pk)) || p.key.is_empty() { continue }
                     let local_only = facts_local_only(p, has_remote_projects);
@@ -3569,7 +3619,17 @@ fn look_up_facts(
                     }
                 }
             } else {
-                *g = Some(ProjFactsCacheScope { key: key.clone(), rows: crate::state::FastMap::default() });
+                if let Some(stale) = g.iter().position(|sc| {
+                    sc.key.st_ptr == key.st_ptr
+                        && sc.key.state_id == key.state_id
+                        && sc.key.every == key.every
+                }) {
+                    g.remove(stale);
+                }
+                while g.len() >= PROJ_FACTS_CACHE_SCOPES {
+                    g.remove(0);
+                }
+                g.push(ProjFactsCacheScope { key: key.clone(), rows: crate::state::FastMap::default() });
             }
         }
     }
@@ -3615,8 +3675,9 @@ pub fn build_and_jump_cached_with_page_lazy_far<'a>(
     cached_chats: Option<Value>,
     page_req: Option<(&str, bool)>,
 ) -> (Value, Value, Value, Option<Value>, Option<Value>) {
-    let (s, j, g, ch, pg) = build_and_jump_cached_with_page_lazy_far_impl(st, far, rows, lazy, bub, c, cached_jump, cached_groups_to, cached_chats, page_req, false);
-    (s, j, g, ch, pg.map(|p| (*p.value).clone()))
+    let (s, j, g, ch, pg) = build_and_jump_cached_with_page_lazy_far_impl(st, far, rows, lazy, bub, c, cached_jump, cached_groups_to, cached_chats, page_req, false, false);
+    let jv = match j { JumpOut::Ready(v) => v, JumpOut::Pending(p) => p.into_value() };
+    (s, jv, g, ch, pg.map(|p| (*p.value).clone()))
 }
 
 /// Like `build_and_jump_cached_with_page_lazy_far`, returning a shared `CachedPageOut` (stable `base_id`, `Arc<Value>`, `valid_until`)
@@ -3634,7 +3695,28 @@ pub fn build_and_jump_cached_with_page_lazy_far_shared<'a>(
     cached_chats: Option<Value>,
     page_req: Option<(&str, bool)>,
 ) -> (Value, Value, Value, Option<Value>, Option<CachedPageOut>) {
-    build_and_jump_cached_with_page_lazy_far_impl(st, far, rows, lazy, bub, c, cached_jump, cached_groups_to, cached_chats, page_req, true)
+    let (s, j, g, ch, pg) = build_and_jump_cached_with_page_lazy_far_impl(st, far, rows, lazy, bub, c, cached_jump, cached_groups_to, cached_chats, page_req, true, false);
+    let jv = match j { JumpOut::Ready(v) => v, JumpOut::Pending(p) => p.into_value() };
+    (s, jv, g, ch, pg)
+}
+
+/// Like `build_and_jump_cached_with_page_lazy_far_shared`, optionally returning `JumpOut::Pending(JumpPending)`
+/// when `defer_jump` is true and `cached_jump` is `None` so 600-item `serde_json::Map` materialization runs off `state.read`.
+#[allow(clippy::too_many_arguments)]
+pub fn build_and_jump_cached_with_page_lazy_far_deferred<'a>(
+    st: &'a State,
+    far: &'a [(String, &'a State)],
+    rows: &mut [MergedProject<'a>],
+    lazy: LazySource<'a>,
+    bub: &Value,
+    c: &Ctx,
+    cached_jump: Option<Value>,
+    cached_groups_to: Option<Value>,
+    cached_chats: Option<Value>,
+    page_req: Option<(&str, bool)>,
+    defer_jump: bool,
+) -> (Value, JumpOut, Value, Option<Value>, Option<CachedPageOut>) {
+    build_and_jump_cached_with_page_lazy_far_impl(st, far, rows, lazy, bub, c, cached_jump, cached_groups_to, cached_chats, page_req, true, defer_jump)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3650,7 +3732,8 @@ fn build_and_jump_cached_with_page_lazy_far_impl<'a>(
     cached_chats: Option<Value>,
     page_req: Option<(&str, bool)>,
     skip_usage: bool,
-) -> (Value, Value, Value, Option<Value>, Option<CachedPageOut>) {
+    defer_jump: bool,
+) -> (Value, JumpOut, Value, Option<Value>, Option<CachedPageOut>) {
     // Hydrate every deferred project without a hit (query, snooze, uncached page_req target, cold or changed entry);
     // the ones with a hit stay empty and are drawn from it.
     let look = look_up_facts(st, far, rows, Some(lazy), c, page_req, skip_usage);
@@ -3661,7 +3744,7 @@ fn build_and_jump_cached_with_page_lazy_far_impl<'a>(
     }
     #[cfg(test)]
     if let Some(f) = AFTER_FACTS_LOOK.with(|h| h.get()) { f() }
-    build_and_jump_cached_with_page_inner(st, far, rows, bub, c, cached_jump, cached_groups_to, cached_chats, page_req, skip_usage, Some(lazy), look)
+    build_and_jump_cached_with_page_inner(st, far, rows, bub, c, cached_jump, cached_groups_to, cached_chats, page_req, skip_usage, defer_jump, Some(lazy), look)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3676,9 +3759,10 @@ fn build_and_jump_cached_with_page_inner<'a>(
     cached_chats: Option<Value>,
     page_req: Option<(&str, bool)>,
     skip_usage: bool,
+    defer_jump: bool,
     lazy: Option<LazySource<'a>>,
     look: FactsLook,
-) -> (Value, Value, Value, Option<Value>, Option<CachedPageOut>) {
+) -> (Value, JumpOut, Value, Option<Value>, Option<CachedPageOut>) {
     let need_jump = cached_jump.is_none();
     let need_groups = cached_groups_to.is_none();
     let (sections, built_groups_to, built_chats, built_page, facts_build, facts_flags, facts_jump_overrides, deferred_facts, swarm_cache) = {
@@ -4372,7 +4456,7 @@ fn build_and_jump_cached_with_page_inner<'a>(
         }
         if !facts_to_store.is_empty() {
             if let Ok(mut g) = proj_facts_cache().lock() {
-                if let Some(sc) = g.as_mut().filter(|sc| sc.key == fscope_key) {
+                if let Some(sc) = g.iter_mut().rev().find(|sc| sc.key == fscope_key) {
                     if sc.rows.len() + facts_to_store.len() > PROJ_FACTS_CACHE_MAX {
                         sc.rows.clear();
                     }
@@ -4439,18 +4523,23 @@ fn build_and_jump_cached_with_page_inner<'a>(
         };
         (sections, built_groups_to, built_chats, built_page, fb, fflags, fj_overrides, df, sc)
     };
-    let jump_val = match cached_jump {
-        Some(j) => j,
+    let jump_out = match cached_jump {
+        Some(j) => JumpOut::Ready(j),
         None => {
             prof!("present.jump");
-            jump_with_inner(st, rows, c, Some((&facts_build, &facts_jump_overrides, Some(&facts_flags))), Some(&deferred_facts), &swarm_cache)
+            let pending = jump_pending_inner(st, rows, c, Some((&facts_build, &facts_jump_overrides, Some(&facts_flags))), Some(&deferred_facts), &swarm_cache);
+            if defer_jump {
+                JumpOut::Pending(pending)
+            } else {
+                JumpOut::Ready(pending.into_value())
+            }
         }
     };
     let groups_to_val = match cached_groups_to {
         Some(g) => g,
         None => built_groups_to.unwrap_or_else(|| move_targets(st, rows)),
     };
-    (sections, jump_val, groups_to_val, built_chats, built_page)
+    (sections, jump_out, groups_to_val, built_chats, built_page)
 }
 
 #[cfg(test)]
@@ -6101,6 +6190,12 @@ fn jump_with<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pre_fact
 fn jump_with_inner<'a, 'b>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pre_facts: Option<(&FactsTable<'a>, &HashMap<usize, Vec<Th<'a>>>, Option<&[ProjFlags]>)>, deferred_facts: Option<&'b DeferredFacts<'a>>, swarm_cache: &'b SwarmCache<'a>) -> Value
 where 'a: 'b
 {
+    jump_pending_inner(st, rows, c, pre_facts, deferred_facts, swarm_cache).into_value()
+}
+
+fn jump_pending_inner<'a, 'b>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pre_facts: Option<(&FactsTable<'a>, &HashMap<usize, Vec<Th<'a>>>, Option<&[ProjFlags]>)>, deferred_facts: Option<&'b DeferredFacts<'a>>, swarm_cache: &'b SwarmCache<'a>) -> JumpPending
+where 'a: 'b
+{
     enum JumpKind<'a, 'b> {
         Chat { id: &'a str, word: &'static str, t: &'a crate::state::Thread },
         Project(&'a MergedProject<'a>),
@@ -6385,49 +6480,6 @@ where 'a: 'b
         cands.truncate(JUMP);
     }
     cands.sort_by(cmp);
-    use std::sync::OnceLock;
-    static JUMP_SWARM_TMPL: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
-    static JUMP_CHAT_TMPL: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
-    static JUMP_PROJ_TMPL: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
-    static JUMP_THREAD_TMPL: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
-    let swarm_tmpl = || {
-        JUMP_SWARM_TMPL.get_or_init(|| {
-            let mut m = serde_json::Map::with_capacity(8);
-            m.insert("kind".into(), Value::String("swarm".into()));
-            m.insert("label".into(), Value::String(String::new()));
-            m.insert("place".into(), Value::String(String::new()));
-            m.insert("action".into(), Value::String("room".into()));
-            m.insert("value".into(), Value::String(String::new()));
-            m.insert("word".into(), Value::String(String::new()));
-            m.insert("status".into(), Value::String(String::new()));
-            m.insert("want".into(), Value::String(String::new()));
-            m
-        }).clone()
-    };
-    let hub_prefix = if c.hub.is_empty() { String::new() } else { format!("{}|", c.hub) };
-    let qid_fast = |id: &str| -> String {
-        if hub_prefix.is_empty() {
-            id.to_string()
-        } else {
-            let mut s = String::with_capacity(hub_prefix.len() + id.len());
-            s.push_str(&hub_prefix);
-            s.push_str(id);
-            s
-        }
-    };
-    let materialize_live_swarm = |p: &MergedProject, x: SwarmRef<'_>| -> Value {
-        let mut m = swarm_tmpl();
-        let mut it = m.values_mut();
-        let _ = it.next(); // kind "swarm"
-        *it.next().unwrap() = Value::String(x.title().to_string());
-        *it.next().unwrap() = Value::String(p.name.as_ref().into());
-        let _ = it.next(); // action "room"
-        *it.next().unwrap() = Value::String(qid_fast(x.room));
-        *it.next().unwrap() = Value::String(x.word().into());
-        *it.next().unwrap() = Value::String(dot_word(x.word()).into());
-        *it.next().unwrap() = Value::String(x.want_str().into());
-        Value::Object(m)
-    };
     let local_approvals: crate::state::FastSet<&str> = if st.ask_data.is_empty() {
         crate::state::FastSet::default()
     } else {
@@ -6471,37 +6523,16 @@ where 'a: 'b
             None => "question",
         }
     };
-    let out: Vec<Value> = cands.into_iter().map(|item| match item.kind {
+    let items: Vec<JumpItem> = cands.into_iter().map(|item| match item.kind {
         JumpKind::Chat { id, word, t } => {
             let mt = MergedThread { machine: Cow::Borrowed(""), id: Cow::Borrowed(id), title: Cow::Borrowed(t.title.as_str()), activity: t.activity, pinned: t.pinned, archived: t.archived, src: Some(st), thread: Some(t), status: Cow::Borrowed("") };
             let wn = want_fast(&mt, word);
-            let mut m = JUMP_CHAT_TMPL.get_or_init(|| {
-                let mut m = serde_json::Map::with_capacity(11);
-                m.insert("kind".into(), Value::String("thread".into()));
-                m.insert("label".into(), Value::String(String::new()));
-                m.insert("place".into(), Value::String(crate::sidebar::CHATS_TITLE.into()));
-                m.insert("chat".into(), Value::Bool(true));
-                m.insert("word".into(), Value::String(String::new()));
-                m.insert("status".into(), Value::String(String::new()));
-                m.insert("state".into(), Value::String(String::new()));
-                m.insert("want".into(), Value::String(String::new()));
-                m.insert("action".into(), Value::String("select".into()));
-                m.insert("value".into(), Value::String(String::new()));
-                m.insert("off".into(), Value::Bool(false));
-                m
-            }).clone();
-            let mut it = m.values_mut();
-            let _ = it.next(); // kind "thread"
-            *it.next().unwrap() = Value::String(item.label.into());
-            let _ = it.next(); // place CHATS_TITLE
-            let _ = it.next(); // chat true
-            *it.next().unwrap() = Value::String(word.into());
-            *it.next().unwrap() = Value::String(dot_word(word).into());
-            *it.next().unwrap() = Value::String(turn_word(word).into());
-            *it.next().unwrap() = Value::String(wn.into());
-            let _ = it.next(); // action "select"
-            *it.next().unwrap() = Value::String(qid_fast(id));
-            Value::Object(m)
+            JumpItem::Chat {
+                label: item.label.into(),
+                word,
+                want: wn,
+                id: id.into(),
+            }
         }
         JumpKind::Project(p) => {
             let mut place = String::new();
@@ -6509,120 +6540,76 @@ where 'a: 'b
                 if i > 0 { place.push_str(" · "); }
                 place.push_str(mk);
             }
-            let mut m = JUMP_PROJ_TMPL.get_or_init(|| {
-                let mut m = serde_json::Map::with_capacity(6);
-                m.insert("kind".into(), Value::String("project".into()));
-                m.insert("label".into(), Value::String(String::new()));
-                m.insert("place".into(), Value::String(String::new()));
-                m.insert("action".into(), Value::String("project-page".into()));
-                m.insert("value".into(), Value::String(String::new()));
-                m.insert("pid".into(), Value::String(String::new()));
-                m
-            }).clone();
-            let mut it = m.values_mut();
-            let _ = it.next(); // kind "project"
-            *it.next().unwrap() = Value::String(p.name.as_ref().into());
-            *it.next().unwrap() = Value::String(place);
-            let _ = it.next(); // action "project-page"
-            *it.next().unwrap() = Value::String(p.key.as_ref().into());
-            *it.next().unwrap() = Value::String(pid_str_of(p).into());
-            Value::Object(m)
+            JumpItem::Project {
+                label: p.name.as_ref().into(),
+                place: place.into_boxed_str(),
+                key: p.key.as_ref().into(),
+                pid: pid_str_of(p).into(),
+            }
         }
-        JumpKind::LiveSwarm { p, entry } => materialize_live_swarm(p, entry),
+        JumpKind::LiveSwarm { p, entry } => JumpItem::Swarm {
+            label: entry.title().into(),
+            place: p.name.as_ref().into(),
+            room: entry.room.as_str().into(),
+            word: entry.word(),
+            status: dot_word(entry.word()),
+            want: entry.want_str(),
+        },
         JumpKind::EndedSwarm { p, room, nav } => {
             let done = nav.state == "done";
             let (word, status) = if done { ("done", "finished") } else { ("idle", "inactive") };
-            let mut m = swarm_tmpl();
-            let mut it = m.values_mut();
-            let _ = it.next(); // kind "swarm"
-            *it.next().unwrap() = Value::String(nav.name.clone());
-            *it.next().unwrap() = Value::String(p.name.as_ref().into());
-            let _ = it.next(); // action "room"
-            *it.next().unwrap() = Value::String(qid_fast(room));
-            *it.next().unwrap() = Value::String(word.into());
-            *it.next().unwrap() = Value::String(status.into());
-            Value::Object(m)
+            JumpItem::Swarm {
+                label: nav.name.as_str().into(),
+                place: p.name.as_ref().into(),
+                room: room.into(),
+                word,
+                status,
+                want: "",
+            }
         }
         JumpKind::Thread { p, t, word } => {
-            let place = match &t.src {
-                Some(_) if t.machine.is_empty() => p.name.to_string(),
+            let place: Box<str> = match &t.src {
+                Some(_) if t.machine.is_empty() => p.name.as_ref().into(),
                 _ => {
                     let sh = mark_short(p, &t.machine);
                     let mut s = String::with_capacity(p.name.len() + 5 + sh.len());
                     s.push_str(&p.name);
                     s.push_str(" · ");
                     s.push_str(&sh);
-                    s
+                    s.into_boxed_str()
                 }
             };
             let wn = want_fast(t, word);
-            let is_off = t.src.is_none();
-            let mut m = JUMP_THREAD_TMPL.get_or_init(|| {
-                let mut m = serde_json::Map::with_capacity(10);
-                m.insert("kind".into(), Value::String("thread".into()));
-                m.insert("label".into(), Value::String(String::new()));
-                m.insert("place".into(), Value::String(String::new()));
-                m.insert("word".into(), Value::String(String::new()));
-                m.insert("status".into(), Value::String(String::new()));
-                m.insert("state".into(), Value::String(String::new()));
-                m.insert("want".into(), Value::String(String::new()));
-                m.insert("action".into(), Value::String("select".into()));
-                m.insert("value".into(), Value::String(String::new()));
-                m.insert("off".into(), Value::Bool(false));
-                m
-            }).clone();
-            let mut it = m.values_mut();
-            let _ = it.next(); // kind "thread"
-            *it.next().unwrap() = Value::String(item.label.into());
-            *it.next().unwrap() = Value::String(place);
-            *it.next().unwrap() = Value::String(word.into());
-            *it.next().unwrap() = Value::String(dot_word(word).into());
-            *it.next().unwrap() = Value::String(turn_word(word).into());
-            if !wn.is_empty() { *it.next().unwrap() = Value::String(wn.into()); } else { let _ = it.next(); }
-            let act_slot = it.next().unwrap();
-            if is_off { *act_slot = Value::String(String::new()); }
-            *it.next().unwrap() = Value::String(qid_fast(&t.id));
-            if is_off { *it.next().unwrap() = Value::Bool(true); }
-            Value::Object(m)
+            JumpItem::Thread {
+                label: item.label.into(),
+                place,
+                word,
+                want: wn,
+                id: t.id.as_ref().into(),
+                off: t.src.is_none(),
+            }
         }
         JumpKind::ThreadOwned { p, t, word } => {
             let wn = want_fast(&t, word);
-            let mut m = JUMP_THREAD_TMPL.get_or_init(|| {
-                let mut m = serde_json::Map::with_capacity(10);
-                m.insert("kind".into(), Value::String("thread".into()));
-                m.insert("label".into(), Value::String(String::new()));
-                m.insert("place".into(), Value::String(String::new()));
-                m.insert("word".into(), Value::String(String::new()));
-                m.insert("status".into(), Value::String(String::new()));
-                m.insert("state".into(), Value::String(String::new()));
-                m.insert("want".into(), Value::String(String::new()));
-                m.insert("action".into(), Value::String("select".into()));
-                m.insert("value".into(), Value::String(String::new()));
-                m.insert("off".into(), Value::Bool(false));
-                m
-            }).clone();
-            let mut it = m.values_mut();
-            let _ = it.next(); // kind "thread"
-            *it.next().unwrap() = Value::String(item.label.into());
-            *it.next().unwrap() = Value::String(p.name.to_string());
-            *it.next().unwrap() = Value::String(word.into());
-            *it.next().unwrap() = Value::String(dot_word(word).into());
-            *it.next().unwrap() = Value::String(turn_word(word).into());
-            if !wn.is_empty() { *it.next().unwrap() = Value::String(wn.into()); } else { let _ = it.next(); }
-            let _ = it.next(); // action "select"
-            *it.next().unwrap() = Value::String(qid_fast(&t.id));
-            Value::Object(m)
+            JumpItem::Thread {
+                label: item.label.into(),
+                place: p.name.as_ref().into(),
+                word,
+                want: wn,
+                id: t.id.as_ref().into(),
+                off: false,
+            }
         }
         JumpKind::LocalCached { p, id, word, machine, off } => {
-            let place = if machine.is_empty() && !off {
-                p.name.to_string()
+            let place: Box<str> = if machine.is_empty() && !off {
+                p.name.as_ref().into()
             } else {
                 let sh = mark_short(p, machine);
                 let mut s = String::with_capacity(p.name.len() + 5 + sh.len());
                 s.push_str(&p.name);
                 s.push_str(" · ");
                 s.push_str(&sh);
-                s
+                s.into_boxed_str()
             };
             let wn = if word != "needs" {
                 match word { "failed" => "failed", "cut" | "interrupted" => "stopped", _ => "" }
@@ -6642,36 +6629,146 @@ where 'a: 'b
             } else {
                 "question"
             };
-            let mut m = JUMP_THREAD_TMPL.get_or_init(|| {
-                let mut m = serde_json::Map::with_capacity(10);
-                m.insert("kind".into(), Value::String("thread".into()));
-                m.insert("label".into(), Value::String(String::new()));
-                m.insert("place".into(), Value::String(String::new()));
-                m.insert("word".into(), Value::String(String::new()));
-                m.insert("status".into(), Value::String(String::new()));
-                m.insert("state".into(), Value::String(String::new()));
-                m.insert("want".into(), Value::String(String::new()));
-                m.insert("action".into(), Value::String("select".into()));
-                m.insert("value".into(), Value::String(String::new()));
-                m.insert("off".into(), Value::Bool(false));
-                m
-            }).clone();
-            let mut it = m.values_mut();
-            let _ = it.next(); // kind "thread"
-            *it.next().unwrap() = Value::String(item.label.into());
-            *it.next().unwrap() = Value::String(place);
-            *it.next().unwrap() = Value::String(word.into());
-            *it.next().unwrap() = Value::String(dot_word(word).into());
-            *it.next().unwrap() = Value::String(turn_word(word).into());
-            if !wn.is_empty() { *it.next().unwrap() = Value::String(wn.into()); } else { let _ = it.next(); }
-            let act_slot = it.next().unwrap();
-            if off { *act_slot = Value::String(String::new()); }
-            *it.next().unwrap() = Value::String(qid_fast(id));
-            if off { *it.next().unwrap() = Value::Bool(true); }
-            Value::Object(m)
+            JumpItem::Thread {
+                label: item.label.into(),
+                place,
+                word,
+                want: wn,
+                id: id.into(),
+                off,
+            }
         }
     }).collect();
-    Value::Array(out)
+    JumpPending { hub: c.hub.to_string(), items }
+}
+
+impl JumpPending {
+    pub fn into_value(self) -> Value {
+        use std::sync::OnceLock;
+        static JUMP_SWARM_TMPL: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
+        static JUMP_CHAT_TMPL: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
+        static JUMP_PROJ_TMPL: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
+        static JUMP_THREAD_TMPL: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
+        let swarm_tmpl = || {
+            JUMP_SWARM_TMPL.get_or_init(|| {
+                let mut m = serde_json::Map::with_capacity(8);
+                m.insert("kind".into(), Value::String("swarm".into()));
+                m.insert("label".into(), Value::String(String::new()));
+                m.insert("place".into(), Value::String(String::new()));
+                m.insert("action".into(), Value::String("room".into()));
+                m.insert("value".into(), Value::String(String::new()));
+                m.insert("word".into(), Value::String(String::new()));
+                m.insert("status".into(), Value::String(String::new()));
+                m.insert("want".into(), Value::String(String::new()));
+                m
+            }).clone()
+        };
+        let hub_prefix = if self.hub.is_empty() { String::new() } else { format!("{}|", self.hub) };
+        let qid_fast = |id: &str| -> String {
+            if hub_prefix.is_empty() {
+                id.to_string()
+            } else {
+                let mut s = String::with_capacity(hub_prefix.len() + id.len());
+                s.push_str(&hub_prefix);
+                s.push_str(id);
+                s
+            }
+        };
+        let out: Vec<Value> = self.items.into_iter().map(|item| match item {
+            JumpItem::Chat { label, word, want, id } => {
+                let mut m = JUMP_CHAT_TMPL.get_or_init(|| {
+                    let mut m = serde_json::Map::with_capacity(11);
+                    m.insert("kind".into(), Value::String("thread".into()));
+                    m.insert("label".into(), Value::String(String::new()));
+                    m.insert("place".into(), Value::String(crate::sidebar::CHATS_TITLE.into()));
+                    m.insert("chat".into(), Value::Bool(true));
+                    m.insert("word".into(), Value::String(String::new()));
+                    m.insert("status".into(), Value::String(String::new()));
+                    m.insert("state".into(), Value::String(String::new()));
+                    m.insert("want".into(), Value::String(String::new()));
+                    m.insert("action".into(), Value::String("select".into()));
+                    m.insert("value".into(), Value::String(String::new()));
+                    m.insert("off".into(), Value::Bool(false));
+                    m
+                }).clone();
+                let mut it = m.values_mut();
+                let _ = it.next(); // kind "thread"
+                *it.next().unwrap() = Value::String(label.into_string());
+                let _ = it.next(); // place CHATS_TITLE
+                let _ = it.next(); // chat true
+                *it.next().unwrap() = Value::String(word.into());
+                *it.next().unwrap() = Value::String(dot_word(word).into());
+                *it.next().unwrap() = Value::String(turn_word(word).into());
+                *it.next().unwrap() = Value::String(want.into());
+                let _ = it.next(); // action "select"
+                *it.next().unwrap() = Value::String(qid_fast(&id));
+                Value::Object(m)
+            }
+            JumpItem::Project { label, place, key, pid } => {
+                let mut m = JUMP_PROJ_TMPL.get_or_init(|| {
+                    let mut m = serde_json::Map::with_capacity(6);
+                    m.insert("kind".into(), Value::String("project".into()));
+                    m.insert("label".into(), Value::String(String::new()));
+                    m.insert("place".into(), Value::String(String::new()));
+                    m.insert("action".into(), Value::String("project-page".into()));
+                    m.insert("value".into(), Value::String(String::new()));
+                    m.insert("pid".into(), Value::String(String::new()));
+                    m
+                }).clone();
+                let mut it = m.values_mut();
+                let _ = it.next(); // kind "project"
+                *it.next().unwrap() = Value::String(label.into_string());
+                *it.next().unwrap() = Value::String(place.into_string());
+                let _ = it.next(); // action "project-page"
+                *it.next().unwrap() = Value::String(key.into_string());
+                *it.next().unwrap() = Value::String(pid.into_string());
+                Value::Object(m)
+            }
+            JumpItem::Swarm { label, place, room, word, status, want } => {
+                let mut m = swarm_tmpl();
+                let mut it = m.values_mut();
+                let _ = it.next(); // kind "swarm"
+                *it.next().unwrap() = Value::String(label.into_string());
+                *it.next().unwrap() = Value::String(place.into_string());
+                let _ = it.next(); // action "room"
+                *it.next().unwrap() = Value::String(qid_fast(&room));
+                *it.next().unwrap() = Value::String(word.into());
+                *it.next().unwrap() = Value::String(status.into());
+                if !want.is_empty() { *it.next().unwrap() = Value::String(want.into()); }
+                Value::Object(m)
+            }
+            JumpItem::Thread { label, place, word, want, id, off } => {
+                let mut m = JUMP_THREAD_TMPL.get_or_init(|| {
+                    let mut m = serde_json::Map::with_capacity(10);
+                    m.insert("kind".into(), Value::String("thread".into()));
+                    m.insert("label".into(), Value::String(String::new()));
+                    m.insert("place".into(), Value::String(String::new()));
+                    m.insert("word".into(), Value::String(String::new()));
+                    m.insert("status".into(), Value::String(String::new()));
+                    m.insert("state".into(), Value::String(String::new()));
+                    m.insert("want".into(), Value::String(String::new()));
+                    m.insert("action".into(), Value::String("select".into()));
+                    m.insert("value".into(), Value::String(String::new()));
+                    m.insert("off".into(), Value::Bool(false));
+                    m
+                }).clone();
+                let mut it = m.values_mut();
+                let _ = it.next(); // kind "thread"
+                *it.next().unwrap() = Value::String(label.into_string());
+                *it.next().unwrap() = Value::String(place.into_string());
+                *it.next().unwrap() = Value::String(word.into());
+                *it.next().unwrap() = Value::String(dot_word(word).into());
+                *it.next().unwrap() = Value::String(turn_word(word).into());
+                if !want.is_empty() { *it.next().unwrap() = Value::String(want.into()); } else { let _ = it.next(); }
+                let act_slot = it.next().unwrap();
+                if off { *act_slot = Value::String(String::new()); }
+                *it.next().unwrap() = Value::String(qid_fast(&id));
+                if off { *it.next().unwrap() = Value::Bool(true); }
+                Value::Object(m)
+            }
+        }).collect();
+        Value::Array(out)
+    }
 }
 
 /// What a sidebar action of the sections does to the session and which settings it writes (`setting.set` sends). None: not one of these.

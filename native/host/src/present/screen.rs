@@ -802,6 +802,45 @@ struct ProjectsCacheKey {
     boat_ready: bool,
 }
 
+impl ProjectsCacheKey {
+    fn matches_base_for_incremental(&self, other: &Self) -> bool {
+        self.st_ptr == other.st_ptr
+            && self.state_id == other.state_id
+            && self.tree_rev == other.tree_rev
+            && self.far == other.far
+            && self.mirrors_gen == other.mirrors_gen
+            && self.registry_fp == other.registry_fp
+            && self.hub == other.hub
+            && self.generation == other.generation
+            && self.epoch == other.epoch
+            && self.target_kind == other.target_kind
+            && self.target_id == other.target_id
+            && self.native_key == other.native_key
+            && self.local_override == other.local_override
+            && self.mode == other.mode
+            && self.query == other.query
+            && self.mpick == other.mpick
+            && self.side_sel == other.side_sel
+            && self.open_bools == other.open_bools
+            && self.look == other.look
+            && self.runon == other.runon
+            && self.boat_ready == other.boat_ready
+    }
+}
+
+#[derive(Clone)]
+struct ProjectsIncrementalMeta {
+    proj_sidebar_global_rev: u64,
+    row_limit: usize,
+    selected_owners: Vec<String>,
+    owner_is_local: Vec<bool>,
+    owner_proj_revs: Vec<u64>,
+    owner_valid_untils: Vec<u64>,
+    off_valid_until: u64,
+    off_count: usize,
+    next_pages: serde_json::Map<String, Value>,
+}
+
 struct ProjectsCacheEntry {
     key: ProjectsCacheKey,
     verified_sidebar_rev: u64,
@@ -812,6 +851,12 @@ struct ProjectsCacheEntry {
     projects_page: Value,
     ns_local: Value,
     view_id: String,
+    meta: Option<ProjectsIncrementalMeta>,
+}
+
+enum ProjectAssembleSlot {
+    Reuse(usize),
+    Built(Value),
 }
 
 enum ProjectsPendingData {
@@ -823,6 +868,11 @@ enum ProjectsPendingData {
         base_hot: Option<Arc<Value>>,
         patches: Vec<(usize, Value)>,
     },
+    Assemble {
+        base: crate::retained::Packed,
+        base_hot: Option<Arc<Value>>,
+        slots: Vec<ProjectAssembleSlot>,
+    },
 }
 
 struct ProjectsCachePending {
@@ -833,6 +883,7 @@ struct ProjectsCachePending {
     valid_until: u64,
     data: ProjectsPendingData,
     projects_page: Value,
+    meta: Option<ProjectsIncrementalMeta>,
 }
 
 const PROJECTS_CACHE_CAP: usize = 3;
@@ -864,6 +915,7 @@ struct DeferredInvBuild {
     jump_cache_key: Option<JumpCacheKey>,
     reused_jump_packed: Option<(crate::retained::Packed, u64)>,
     jump_val: Option<Value>,
+    jump_pending: Option<super::sections::JumpPending>,
     jump_valid_until: u64,
     rooms_shared: Arc<Value>,
     groups_to_val: Value,
@@ -943,10 +995,16 @@ fn finish_deferred_pack(
         let jump_reused = ib.reused_jump_packed.is_some();
         let (jump_packed, jump_vu) = match ib.reused_jump_packed {
             Some((p, vu)) => (p, vu),
-            None => (
-                crate::retained::Packed::from_hot(ib.jump_val.unwrap_or(Value::Null)),
-                ib.jump_valid_until,
-            ),
+            None => {
+                let jval = match ib.jump_pending {
+                    Some(jp) => jp.into_value(),
+                    None => ib.jump_val.unwrap_or(Value::Null),
+                };
+                (
+                    crate::retained::Packed::from_hot(jval),
+                    ib.jump_valid_until,
+                )
+            }
         };
         const GROUPS_EQ_NODE_BUDGET: usize = 1024;
         let groups_shared = match prev_inv_vals.as_ref().map(|e| Arc::clone(&e.groups_to)) {
@@ -1025,6 +1083,28 @@ fn finish_deferred_pack(
                     hot_ref.into_owned()
                 }
             }
+            ProjectsPendingData::Assemble { base, base_hot, slots } => {
+                let hot_ref = match base_hot {
+                    Some(arc) => crate::retained::PackedRef::Shared(arc),
+                    None => base.get_hot(),
+                };
+                if let Some(arr) = hot_ref.as_array() {
+                    let mut out = Vec::with_capacity(slots.len());
+                    for slot in slots {
+                        match slot {
+                            ProjectAssembleSlot::Reuse(idx) => {
+                                if let Some(v) = arr.get(idx) {
+                                    out.push(v.clone());
+                                }
+                            }
+                            ProjectAssembleSlot::Built(v) => out.push(v),
+                        }
+                    }
+                    Value::Array(out)
+                } else {
+                    hot_ref.into_owned()
+                }
+            }
         };
         let packed = crate::retained::Packed::from_hot(projects_val);
         prepacked.push(("projects".to_string(), packed.clone()));
@@ -1038,6 +1118,7 @@ fn finish_deferred_pack(
             projects_page: pp.projects_page,
             ns_local: ns_local.clone(),
             view_id: view_id.clone(),
+            meta: pp.meta,
         });
     } else if let Some(pp) = reused_projects_packed {
         prepacked.push(("projects".to_string(), pp));
@@ -3237,7 +3318,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
             let cm = env.cache?;
             // Snapshot entry handles under `cm.lock()` and release the lock before any
             // `try_get_hot()` / `swarm_rows()` work so concurrent `finish_deferred_pack` calls never contend on `cm`.
-            let (entry_packed, entry_valid_from, entry_base_vu, entry_page, entry_ns_local, entry_view_id) = {
+            let (entry_packed, entry_valid_from, entry_base_vu, entry_page, entry_ns_local, entry_view_id, entry_meta) = {
                 let mut guard = cm.lock().ok()?;
                 let pos = guard.projects.iter().position(|e| {
                     e.key == *pk && now_s >= e.valid_from && now_s < e.base_valid_until
@@ -3262,6 +3343,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                     entry.projects_page.clone(),
                     entry.ns_local.clone(),
                     entry.view_id.clone(),
+                    entry.meta.clone(),
                 )
             };
             // Swarm-only update on local hub (non-swarm local state and all far peers' `sidebar_rev` are
@@ -3331,6 +3413,14 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                     crate::retained::PackedRef::Shared(arc) => Some(Arc::clone(arc)),
                     _ => None,
                 };
+                let mut updated_meta = entry_meta;
+                if let Some(ref mut m) = updated_meta {
+                    for (idx, _) in &patches {
+                        if let Some(vu) = m.owner_valid_untils.get_mut(*idx) {
+                            if new_vu < *vu { *vu = new_vu; }
+                        }
+                    }
+                }
                 let pending = ProjectsCachePending {
                     key: pk.clone(),
                     verified_sidebar_rev: st.sidebar_rev,
@@ -3343,6 +3433,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                         patches,
                     },
                     projects_page: entry_page.clone(),
+                    meta: updated_meta,
                 };
                 return Some(ProjCacheHit::DeferredPatch(pending, entry_page, loc));
             }
@@ -3425,36 +3516,124 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
             s.map_or(0, |s| sidebar::row_key(s, kind, id))
         };
         let link_cands = if un.rows.is_empty() { vec![] } else { link_with_candidates(un.rows) };
-        // Pre-scan sparse `project.{pick,icon,color}.*` prefixes once instead of 3*N 100k-entry BTreeMap lookups.
-        let proj_picks: crate::state::FastMap<&str, &str> = st.settings_prefix("project.pick.")
-            .filter_map(|(k, v)| (!v.is_empty()).then(|| k.strip_prefix("project.pick.").map(|id| (id, v.as_str()))).flatten())
-            .collect();
-        let proj_icons: crate::state::FastMap<&str, &str> = st.settings_prefix("project.icon.")
-            .filter_map(|(k, v)| (!v.is_empty()).then(|| k.strip_prefix("project.icon.").map(|id| (id, v.as_str()))).flatten())
-            .collect();
-        let proj_colors: crate::state::FastMap<&str, &str> = st.settings_prefix("project.color.")
-            .filter_map(|(k, v)| (!v.is_empty()).then(|| k.strip_prefix("project.color.").map(|id| (id, v.as_str()))).flatten())
-            .collect();
         let track_proj_vu = defer_projects_pack && proj_cache_key.is_some();
-        let mut proj_base_vu = u64::MAX;
+        let snooze_vu: u64 = if st.snooze_until.is_empty() {
+            u64::MAX
+        } else {
+            st.snooze_until.values().filter(|&&u| u > now_s).min().copied().unwrap_or(u64::MAX)
+        };
+        // Incremental reuse: when `ProjectsCacheKey` missed only due to `plan_rev` or
+        // `projects_non_swarm_rev` (e.g. a single-project turn end), reuse every unchanged project
+        // from the warm `ProjectsCacheEntry` and only rebuild dirty projects on `state.read`.
+        let incr_base: Option<(crate::retained::Packed, Arc<Value>, ProjectsIncrementalMeta)> = if query.is_empty() && mpick.is_empty() {
+            proj_cache_key.as_ref().and_then(|pk| {
+                let cm = env.cache?;
+                let (packed, meta) = {
+                    let guard = cm.lock().ok()?;
+                    let entry = guard.projects.iter().rev().find(|e| {
+                        e.key.matches_base_for_incremental(pk)
+                            && now_s >= e.valid_from
+                            && e.meta.as_ref().is_some_and(|m| {
+                                m.proj_sidebar_global_rev == st.proj_sidebar_global_rev
+                                    && m.row_limit == row_limit
+                            })
+                    })?;
+                    (entry.projects_packed.clone(), entry.meta.clone()?)
+                };
+                let hot = packed.try_get_hot()?;
+                let arc = match hot {
+                    crate::retained::PackedRef::Shared(arc) => arc,
+                    _ => return None,
+                };
+                let arr = arc.as_array()?;
+                if arr.len() != meta.selected_owners.len() + meta.off_count {
+                    return None;
+                }
+                Some((packed, arc, meta))
+            })
+        } else {
+            None
+        };
+        let old_pos: crate::state::FastMap<&str, usize> = match &incr_base {
+            Some((_, _, meta)) => meta.selected_owners.iter().enumerate().map(|(i, s)| (s.as_str(), i)).collect(),
+            None => Default::default(),
+        };
+        // Lazily pre-scan sparse `project.{pick,icon,color}.*` prefixes only if at least one local project is rebuilt.
+        let mut proj_badges_opt: Option<(
+            crate::state::FastMap<&str, &str>,
+            crate::state::FastMap<&str, &str>,
+            crate::state::FastMap<&str, &str>,
+        )> = None;
+        let mut proj_base_vu = snooze_vu;
         let mut proj_swarm_vu = u64::MAX;
         let mut kbuf = String::with_capacity(48);
-        let mut projects: Vec<Value>=selected.into_iter().filter_map(|owner| {
+        let record_meta = track_proj_vu && query.is_empty() && mpick.is_empty();
+        let mut new_selected_owners: Vec<String> = if record_meta { Vec::with_capacity(selected.len()) } else { Vec::new() };
+        let mut new_owner_is_local: Vec<bool> = if record_meta { Vec::with_capacity(selected.len()) } else { Vec::new() };
+        let mut new_owner_proj_revs: Vec<u64> = if record_meta { Vec::with_capacity(selected.len()) } else { Vec::new() };
+        let mut new_owner_valid_untils: Vec<u64> = if record_meta { Vec::with_capacity(selected.len()) } else { Vec::new() };
+        let use_assemble = defer_projects_pack && incr_base.is_some();
+        let mut assemble_slots: Vec<ProjectAssembleSlot> = if use_assemble { Vec::with_capacity(selected.len() + 8) } else { Vec::new() };
+        let mut projects: Vec<Value> = if use_assemble { Vec::new() } else { Vec::with_capacity(selected.len()) };
+        for owner in selected {
+            let is_local_owner = st.projects.contains_key(owner);
+            let cur_proj_rev = if is_local_owner { st.proj_sidebar_rev(owner) } else { 0 };
+            if let Some((_, ref base_arc, ref meta)) = incr_base {
+                if let Some(&old_idx) = old_pos.get(owner) {
+                    let old_vu = meta.owner_valid_untils[old_idx];
+                    if meta.owner_is_local[old_idx] == is_local_owner
+                        && (!is_local_owner || meta.owner_proj_revs[old_idx] == cur_proj_rev)
+                        && now_s < old_vu
+                    {
+                        if !meta.next_pages.is_empty() {
+                            ns.restore_owner_pages(&meta.next_pages, owner);
+                            if let Some(ps) = partners.get(owner) {
+                                for (_, _, _, fid) in ps {
+                                    ns.restore_owner_pages(&meta.next_pages, fid);
+                                }
+                            }
+                        }
+                        if old_vu < proj_base_vu { proj_base_vu = old_vu; }
+                        if record_meta {
+                            new_selected_owners.push(owner.to_string());
+                            new_owner_is_local.push(is_local_owner);
+                            new_owner_proj_revs.push(cur_proj_rev);
+                            new_owner_valid_untils.push(old_vu);
+                        }
+                        if use_assemble {
+                            assemble_slots.push(ProjectAssembleSlot::Reuse(old_idx));
+                        } else if let Some(v) = base_arc.as_array().and_then(|a| a.get(old_idx)) {
+                            projects.push(v.clone());
+                        }
+                        continue;
+                    }
+                }
+            }
             // the plan (and state) that holds this project: this hub's, else the linked machine's it came from
-            let (pst,pplan,machine)=if st.projects.contains_key(owner) { (st,plan,"") } else { match fplans.iter().find(|(_,f,_)|f.projects.contains_key(owner)) { Some((m,f,fp)) => (*f,fp,*m), None => (st,plan,"") } };
-            let is_local_owner = std::ptr::eq(pst, st);
-            let mut far_sw_vu = u64::MAX;
-            let mut project=pplan.project_with_vu(owner,&mut |kind,ids| {
+            let (pst,pplan,machine)=if is_local_owner { (st,plan,"") } else { match fplans.iter().find(|(_,f,_)|f.projects.contains_key(owner)) { Some((m,f,fp)) => (*f,fp,*m), None => (st,plan,"") } };
+            let mut own_base_vu = snooze_vu.min(pplan.quiet_expiry(owner));
+            let mut own_sw_vu = u64::MAX;
+            let Some(mut project)=pplan.project_with_vu(owner,&mut |kind,ids| {
                 let (mut indices,pager)=ns.slice_ids(ids,kind,owner,row_limit,side_sel);
                 indices.sort_unstable(); // Mob.native.tree_rows filters in tree order.
                 (indices,pager)
             }, if track_proj_vu {
-                if is_local_owner { Some((&mut proj_base_vu, &mut proj_swarm_vu)) } else { Some((&mut proj_base_vu, &mut far_sw_vu)) }
-            } else { None })?;
-            if !is_local_owner && far_sw_vu < proj_base_vu {
-                proj_base_vu = far_sw_vu;
-            }
+                Some((&mut own_base_vu, &mut own_sw_vu))
+            } else { None }) else { continue };
             let (pick, icon_raw, color_raw) = if std::ptr::eq(pst, st) {
+                let (proj_picks, proj_icons, proj_colors) = proj_badges_opt.get_or_insert_with(|| {
+                    (
+                        st.settings_prefix("project.pick.")
+                            .filter_map(|(k, v)| (!v.is_empty()).then(|| k.strip_prefix("project.pick.").map(|id| (id, v.as_str()))).flatten())
+                            .collect(),
+                        st.settings_prefix("project.icon.")
+                            .filter_map(|(k, v)| (!v.is_empty()).then(|| k.strip_prefix("project.icon.").map(|id| (id, v.as_str()))).flatten())
+                            .collect(),
+                        st.settings_prefix("project.color.")
+                            .filter_map(|(k, v)| (!v.is_empty()).then(|| k.strip_prefix("project.color.").map(|id| (id, v.as_str()))).flatten())
+                            .collect(),
+                    )
+                });
                 (
                     proj_picks.get(owner).copied().unwrap_or(""),
                     proj_icons.get(owner).copied().unwrap_or(""),
@@ -3487,8 +3666,10 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                 if !machine.is_empty() { machines.push(json!(machine)); marks.push(un.mark(machine)); project.as_object_mut().unwrap().remove("mark"); }
                 for (m,_,fp,fid) in ps {
                     let mut partner_sw_vu = u64::MAX;
-                    let Some(mut fproj)=fp.project_with_vu(fid,&mut |kind,ids| { let (mut indices,pager)=ns.slice_ids(ids,kind,fid,row_limit,side_sel); indices.sort_unstable(); (indices,pager) }, if track_proj_vu { Some((&mut proj_base_vu, &mut partner_sw_vu)) } else { None }) else { continue };
-                    if partner_sw_vu < proj_base_vu { proj_base_vu = partner_sw_vu; }
+                    let Some(mut fproj)=fp.project_with_vu(fid,&mut |kind,ids| { let (mut indices,pager)=ns.slice_ids(ids,kind,fid,row_limit,side_sel); indices.sort_unstable(); (indices,pager) }, if track_proj_vu { Some((&mut own_base_vu, &mut partner_sw_vu)) } else { None }) else { continue };
+                    let pq_exp = fp.quiet_expiry(fid);
+                    if pq_exp < own_base_vu { own_base_vu = pq_exp; }
+                    if partner_sw_vu < own_base_vu { own_base_vu = partner_sw_vu; }
                     sidebar::label_rows(&mut fproj,&un.mark(m));
                     sidebar::join_project(&mut project,fproj,&row_key);
                     if !machines.contains(&json!(m)) { machines.push(json!(m)); marks.push(un.mark(m)); }
@@ -3499,26 +3680,83 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                 // the machines it is also on, after its name ("also on desktop"); each of their rows keeps its own marker
                 project["also"]=json!(if machine.is_empty() { sidebar::also_label(&marks) } else { sidebar::also_label(&marks).replacen("also on","on",1) }); project["marks"]=json!(marks);
             }
-            merged_fields(&mut project,un.rows.get(owner),hub,opts.now,un.here,&session["drafts"]);
-            if machine.is_empty() { let l=link_with_using(owner,un.rows,&link_cands); if l.as_array().map_or(false,|a|!a.is_empty()) { project["linkWith"]=l; } }
-            Some(project)
-        }).collect();
-        // a project every machine of which is off (known from the registry on the home): its row, dimmed, after the live ones
-        if mode!="active" {
-            for (k,r) in un.rows.iter().filter(|(k,_)|k.starts_with("@off:")) {
-                if track_proj_vu {
-                    if let Some(off_ths) = r.pointer("/off/threads").and_then(Value::as_array) {
-                        for t in off_ths {
-                            if let Some(at) = t.get("activity").and_then(Value::as_u64) {
-                                if at > 0 {
-                                    let nt = ago_next_change(now_s, at);
-                                    if nt > now_s && nt < proj_base_vu { proj_base_vu = nt; }
-                                }
+            let owner_row = un.rows.get(owner);
+            if track_proj_vu {
+                if let Some(off_ths) = owner_row.and_then(|r| r.pointer("/off/threads")).and_then(Value::as_array) {
+                    for t in off_ths {
+                        if let Some(at) = t.get("activity").and_then(Value::as_u64) {
+                            if at > 0 {
+                                let nt = ago_next_change(now_s, at);
+                                if nt > now_s && nt < own_base_vu { own_base_vu = nt; }
                             }
                         }
                     }
                 }
-                if query.is_empty() || fuzzy_hit(text(r,"name"),&query) { projects.push(off_project(k,r,hub,opts.now)); }
+            }
+            merged_fields(&mut project,owner_row,hub,opts.now,un.here,&session["drafts"]);
+            if machine.is_empty() { let l=link_with_using(owner,un.rows,&link_cands); if l.as_array().map_or(false,|a|!a.is_empty()) { project["linkWith"]=l; } }
+            if own_base_vu < proj_base_vu { proj_base_vu = own_base_vu; }
+            if is_local_owner {
+                if own_sw_vu < proj_swarm_vu { proj_swarm_vu = own_sw_vu; }
+            } else if own_sw_vu < proj_base_vu {
+                proj_base_vu = own_sw_vu;
+            }
+            let own_vu = own_base_vu.min(own_sw_vu);
+            if record_meta {
+                new_selected_owners.push(owner.to_string());
+                new_owner_is_local.push(is_local_owner);
+                new_owner_proj_revs.push(cur_proj_rev);
+                new_owner_valid_untils.push(own_vu);
+            }
+            if use_assemble {
+                assemble_slots.push(ProjectAssembleSlot::Built(project));
+            } else {
+                projects.push(project);
+            }
+        }
+        // a project every machine of which is off (known from the registry on the home): its row, dimmed, after the live ones
+        let mut off_vu = u64::MAX;
+        let mut off_count = 0usize;
+        if mode!="active" {
+            let can_reuse_off = incr_base.as_ref().is_some_and(|(_, _, meta)| now_s < meta.off_valid_until);
+            if can_reuse_off {
+                let (_, base_arc, meta) = incr_base.as_ref().unwrap();
+                off_vu = meta.off_valid_until;
+                off_count = meta.off_count;
+                if off_vu < proj_base_vu { proj_base_vu = off_vu; }
+                let off_start = meta.selected_owners.len();
+                for i in 0..off_count {
+                    if use_assemble {
+                        assemble_slots.push(ProjectAssembleSlot::Reuse(off_start + i));
+                    } else if let Some(v) = base_arc.as_array().and_then(|a| a.get(off_start + i)) {
+                        projects.push(v.clone());
+                    }
+                }
+            } else {
+                for (k,r) in un.rows.iter().filter(|(k,_)|k.starts_with("@off:")) {
+                    if track_proj_vu {
+                        if let Some(off_ths) = r.pointer("/off/threads").and_then(Value::as_array) {
+                            for t in off_ths {
+                                if let Some(at) = t.get("activity").and_then(Value::as_u64) {
+                                    if at > 0 {
+                                        let nt = ago_next_change(now_s, at);
+                                        if nt > now_s && nt < off_vu { off_vu = nt; }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if query.is_empty() || fuzzy_hit(text(r,"name"),&query) {
+                        off_count += 1;
+                        let row_v = off_project(k,r,hub,opts.now);
+                        if use_assemble {
+                            assemble_slots.push(ProjectAssembleSlot::Built(row_v));
+                        } else {
+                            projects.push(row_v);
+                        }
+                    }
+                }
+                if off_vu < proj_base_vu { proj_base_vu = off_vu; }
             }
         }
         // the machine switcher filters the merged rows: the rows that machine has a copy of, with that machine's threads only
@@ -3527,14 +3765,35 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
             if let Some(pk) = proj_cache_key {
                 let vu = proj_base_vu.min(proj_swarm_vu);
                 projects_valid_until = Some(vu);
+                let new_meta = record_meta.then(|| ProjectsIncrementalMeta {
+                    proj_sidebar_global_rev: st.proj_sidebar_global_rev,
+                    row_limit,
+                    selected_owners: new_selected_owners,
+                    owner_is_local: new_owner_is_local,
+                    owner_proj_revs: new_owner_proj_revs,
+                    owner_valid_untils: new_owner_valid_untils,
+                    off_valid_until: off_vu,
+                    off_count,
+                    next_pages: ns.next_pages_snapshot(),
+                });
+                let data = if let Some((base_packed, base_arc, _)) = incr_base.filter(|_| use_assemble) {
+                    ProjectsPendingData::Assemble {
+                        base: base_packed,
+                        base_hot: Some(base_arc),
+                        slots: assemble_slots,
+                    }
+                } else {
+                    ProjectsPendingData::Built(Value::Array(projects))
+                };
                 projects_pending = Some(ProjectsCachePending {
                     key: pk,
                     verified_sidebar_rev: st.sidebar_rev,
                     valid_from: now_s,
                     base_valid_until: proj_base_vu,
                     valid_until: vu,
-                    data: ProjectsPendingData::Built(Value::Array(projects)),
+                    data,
                     projects_page: projects_page.clone(),
+                    meta: new_meta,
                 });
                 (Value::Null, projects_page)
             } else {
@@ -3779,8 +4038,9 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
           });
           let ppage_key = text(&session["drafts"], "@ppage");
           let page_req = (!ppage_key.is_empty()).then_some((ppage_key, open.contains("page-done")));
-          let (sections_val, jump_val, groups_to_val, built_chats, built_page) = if let Some((cm, ref def)) = lazy_deferred {
-              super::sections::build_and_jump_cached_with_page_lazy_far_shared(
+          let defer_jump = need_inv_store && zero_clone_inv && inv_key.is_some() && env.cache.is_some() && env.reg_keep.is_some() && cached_jump.is_none() && reused_jump_packed.is_none();
+          let (sections_val, jump_out, groups_to_val, built_chats, built_page) = if let Some((cm, ref def)) = lazy_deferred {
+              super::sections::build_and_jump_cached_with_page_lazy_far_deferred(
                   st,
                   far,
                   &mut owned_rows,
@@ -3791,10 +4051,15 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                   cached_groups_to,
                   cached_chats_val,
                   page_req,
+                  defer_jump,
               )
           } else {
               let rows: &[super::merged::MergedProject<'_>] = pre_merged.unwrap_or(&owned_rows);
-              super::sections::build_and_jump_cached_with_page_shared(st, rows, &bub, &c, cached_jump, cached_groups_to, cached_chats_val, page_req)
+              super::sections::build_and_jump_cached_with_page_deferred(st, rows, &bub, &c, cached_jump, cached_groups_to, cached_chats_val, page_req, defer_jump)
+          };
+          let (jump_val_opt, jump_pending_opt) = match jump_out {
+              super::sections::JumpOut::Ready(v) => (Some(v), None),
+              super::sections::JumpOut::Pending(p) => (None, Some(p)),
           };
           let rows: &[super::merged::MergedProject<'_>] = pre_merged.unwrap_or(&owned_rows);
           if let (Some(ck), Some(bc), Some(cm)) = (chats_key, built_chats, env.cache) {
@@ -3845,7 +4110,8 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                           inv_key: ik,
                           jump_cache_key,
                           reused_jump_packed,
-                          jump_val: if jump_reused { None } else { Some(jump_val) },
+                          jump_val: if jump_reused { None } else { jump_val_opt },
+                          jump_pending: if jump_reused { None } else { jump_pending_opt },
                           jump_valid_until: valid_until,
                           rooms_shared,
                           groups_to_val,
@@ -3855,6 +4121,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                       shown["jump"] = Value::Null;
                       shown["groupsTo"] = Value::Null;
                   } else {
+                      let jump_val = jump_val_opt.unwrap_or_else(|| jump_pending_opt.map(|p| p.into_value()).unwrap_or(Value::Null));
                       let mut jump_opt = Some(jump_val);
                       let (jump_packed, valid_until) = match reused_jump_packed {
                           Some((p, vu)) => (p, vu),
@@ -3908,11 +4175,11 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                       shown["groupsTo"] = groups_to_val;
                   }
               } else {
-                  shown["jump"] = jump_val;
+                  shown["jump"] = jump_val_opt.unwrap_or_else(|| jump_pending_opt.map(|p| p.into_value()).unwrap_or(Value::Null));
                   shown["groupsTo"] = groups_to_val;
               }
           } else {
-              shown["jump"] = jump_val;
+              shown["jump"] = jump_val_opt.unwrap_or_else(|| jump_pending_opt.map(|p| p.into_value()).unwrap_or(Value::Null));
               shown["groupsTo"] = groups_to_val;
           }
           if let Some(page_out) = built_page {
@@ -6253,8 +6520,10 @@ mod selected_thread_tests {
         check_warm_parity(&st, now_s + 5, "t000", json!({"sec:all": true}), true, "ThreadProjectSet warm parity");
 
         // 6. Fold/unfold + attention=on/off + non-deferred mode
+        let p01_r_fold = st.proj_sidebar_rev("p01");
         st.apply(&json!({"$":"SettingSet","key":"sidebar.fold.p01","value":(now_s + 6).to_string(),"at":now_s + 6}));
-        assert!(st.proj_sidebar_global_rev > g0, "fold setting must bump global rev");
+        assert_eq!(st.proj_sidebar_global_rev, g0, "per-project fold setting must not bump global rev");
+        assert!(st.proj_sidebar_rev("p01") > p01_r_fold, "fold setting must bump p01 proj rev");
         check_warm_parity(&st, now_s + 6, "t000", json!({"sec:all": true}), true, "fold p01 warm parity");
         check_warm_parity(&st, now_s + 6, "t000", json!({"sec:all": true}), false, "defer_snap=false parity");
         st.apply(&json!({"$":"SettingSet","key":"sidebar.attention","value":"on","at":now_s + 7}));
@@ -6360,6 +6629,7 @@ mod selected_thread_tests {
                             patches: vec![(0, json!([{"id": "sw1", "word": "running"}]))],
                         },
                         projects_page: json!({"version": 1}),
+                        meta: None,
                     })
                 } else {
                     Some(ProjectsCachePending {
@@ -6370,6 +6640,7 @@ mod selected_thread_tests {
                         valid_until: 200,
                         data: ProjectsPendingData::Built(projects_val.clone()),
                         projects_page: json!({"version": 1}),
+                        meta: None,
                     })
                 };
                 DeferredSidebarPack {
@@ -6388,6 +6659,7 @@ mod selected_thread_tests {
                         jump_cache_key: None,
                         reused_jump_packed: None,
                         jump_val: Some(jump_val.clone()),
+                        jump_pending: None,
                         jump_valid_until: 200,
                         rooms_shared: Arc::clone(&rooms_val),
                         groups_to_val: groups_val.clone(),
@@ -6820,6 +7092,149 @@ mod selected_thread_tests {
             a_onlock + a_pack + a_delta,
             (b_onlock + b_pack + b_delta) / (a_onlock + a_pack + a_delta).max(0.0001),
         );
+    }
+
+    #[test]
+    fn incremental_projects_and_deferred_jump_exact_parity() {
+        let _lock = super::super::sections::proj_row_cache_test_lock();
+        let _plan_lock = crate::sidebar::plan_cache_test_lock();
+        super::super::sections::clear_proj_row_cache();
+        crate::sidebar::clear_plan_caches();
+
+        let now_s: u64 = 1_785_000_000;
+        let mut st = State::new();
+        for pi in 0..20usize {
+            let pid = format!("p{pi:02}");
+            st.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("Proj {pi:02}"),"root":format!("/home/user/p{pi:02}"),"at":now_s - 86_400 * (pi as u64 + 1)}));
+            for ti in 0..10usize {
+                let tid = format!("t_{pi:02}_{ti:02}");
+                let at = now_s - 10_000 - (pi as u64 * 100) - ti as u64;
+                st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Thread {pi}:{ti}"),"at":at}));
+                st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"completed","at":at}));
+                if ti >= 2 {
+                    st.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":at}));
+                }
+            }
+        }
+        // Start a running turn on p00 so we can end it.
+        st.apply(&json!({"$":"TurnChanged","thread":"t_00_00","state":"running","at":now_s - 50}));
+
+        let cache = std::sync::Mutex::new(RecentCache::default());
+        let reg_keep: Arc<Vec<super::super::merged::RegProject>> = Arc::new(vec![]);
+        let mirrors = crate::mirror::Mirrors::default();
+        let empty_far: HashMap<String, String> = HashMap::new();
+        let empty_marks: HashMap<String, Value> = HashMap::new();
+        let empty_rows: HashMap<String, Value> = HashMap::new();
+        let un = Unified { far: &empty_far, marks: &empty_marks, rows: &empty_rows, here: "desk" };
+
+        let make_req = |ts: u64| {
+            json!({
+                "action": "",
+                "value": "",
+                "hub": "h1",
+                "now": ts * 1000,
+                "generation": "1",
+                "epoch": "1",
+                "nativeSidebar": 1,
+                "nativeKey": "00112233445566778899aabbccddeeff",
+                "noOverlay": true,
+                "target": {"kind": "thread", "id": "t_00_00"},
+                "session": {"sel": "t_00_00", "open": {}, "drafts": {}, "rid": 1},
+                "local": {"local.native.sidebar.key": "00112233445566778899aabbccddeeff", "local.native.sidebar.context": "{\"viewId\":\"v1\"}", "local.native.sidebar.pages": "{}"},
+                "page": {"thread": "t_00_00", "rows": [], "before": 0, "hasMore": false},
+                "hubInfo": {"models": "[]", "modelsProbedHere": true},
+                "window": {"contextMessages":[],"messageIds":[],"historyUnits":[],"partial":[],"ids":[],"anchor":{"id":"","offset":0},"older":"","olderNext":"","hasMore":false,"remaining":0,"newer":0,"total":0}
+            })
+        };
+
+        let run_deferred = |st: &State, ts: u64| -> (Value, Value, Value, Value, Value) {
+            let merged = super::super::merged::merged_projects(st, &[], &|_| false, &|_| String::new(), "desk", &[]);
+            let cm = super::super::merged::CachedMerged::from_merged(&merged, st, &[]);
+            let wk = WorldKey::of(st, &[], &mirrors, 0);
+            let req = make_req(ts);
+            let out = recent_unified_with_merged_env_presented(st, &[], &un, None, &req, ViewEnv {
+                cache: Some(&cache),
+                world_key: Some(&wk),
+                cached_merged: Some(&cm),
+                mirrors: Some(&mirrors),
+                reg_keep: Some(&reg_keep),
+                defer_snap: true,
+                ..ViewEnv::default()
+            }).unwrap();
+            let snap = out.snap.as_ref().unwrap();
+            let projects = snap.fields.get("projects").unwrap().into_owned();
+            let inv = snap.inv.as_ref().unwrap();
+            let jump = inv.jump.get_hot().into_owned();
+            let groups_to = (*inv.groups_to).clone();
+            let sections = snap.core.as_ref().unwrap().fields.get("sections").unwrap().into_owned();
+            let local = out.value["local"].clone();
+            (projects, jump, sections, groups_to, local)
+        };
+
+        let run_ref = |st: &State, ts: u64| -> (Value, Value, Value, Value, Value) {
+            let cold_cache = std::sync::Mutex::new(RecentCache::default());
+            let merged = super::super::merged::merged_projects(st, &[], &|_| false, &|_| String::new(), "desk", &[]);
+            let cm = super::super::merged::CachedMerged::from_merged(&merged, st, &[]);
+            let wk = WorldKey::of(st, &[], &mirrors, 0);
+            let req = make_req(ts);
+            let out = recent_unified_with_merged_env_presented(st, &[], &un, None, &req, ViewEnv {
+                cache: Some(&cold_cache),
+                world_key: Some(&wk),
+                cached_merged: Some(&cm),
+                mirrors: Some(&mirrors),
+                reg_keep: Some(&reg_keep),
+                defer_snap: false,
+                ..ViewEnv::default()
+            }).unwrap();
+            let s = &out.value["shown"];
+            (s["projects"].clone(), s["jump"].clone(), s["sections"].clone(), s["groupsTo"].clone(), out.value["local"].clone())
+        };
+
+        // 1. Cold warm
+        let (p0, j0, s0, g0, l0) = run_deferred(&st, now_s);
+        let (rp0, rj0, rs0, rg0, rl0) = run_ref(&st, now_s);
+        assert_eq!(p0, rp0, "cold projects parity");
+        assert_eq!(j0, rj0, "cold jump parity");
+        assert_eq!(s0, rs0, "cold sections parity");
+        assert_eq!(g0, rg0, "cold groupsTo parity");
+        assert_eq!(l0, rl0, "cold local parity");
+
+        // 2. Single-project turn end on p00 -> hits ProjectsPendingData::Assemble AND JumpOut::Pending!
+        let glob0 = st.proj_sidebar_global_rev;
+        st.apply(&json!({"$":"TurnChanged","thread":"t_00_00","state":"completed","at":now_s + 2}));
+        assert_eq!(st.proj_sidebar_global_rev, glob0);
+        let (p1, j1, s1, g1, l1) = run_deferred(&st, now_s + 2);
+        let (rp1, rj1, rs1, rg1, rl1) = run_ref(&st, now_s + 2);
+        assert_eq!(p1, rp1, "incremental single-project turn-end projects parity");
+        assert_eq!(j1, rj1, "deferred JumpPending turn-end parity");
+        assert_eq!(s1, rs1, "single-project turn-end sections parity");
+        assert_eq!(g1, rg1, "single-project turn-end groupsTo parity");
+        assert_eq!(l1, rl1, "single-project turn-end local parity");
+
+        // 3. Another project (p05) gets a new thread (reorders projects + bumps p05 only)
+        st.apply(&json!({"$":"ThreadCreated","id":"t_05_new","project":"p05","title":"Hot thread","at":now_s + 5}));
+        assert_eq!(st.proj_sidebar_global_rev, glob0);
+        let (p2, j2, s2, g2, l2) = run_deferred(&st, now_s + 5);
+        let (rp2, rj2, rs2, rg2, rl2) = run_ref(&st, now_s + 5);
+        assert_eq!(p2, rp2, "incremental reorder projects parity");
+        assert_eq!(j2, rj2, "deferred JumpPending reorder parity");
+        assert_eq!(s2, rs2, "reorder sections parity");
+        assert_eq!(g2, rg2, "reorder groupsTo parity");
+        assert_eq!(l2, rl2, "reorder local parity");
+
+        // 4. `summary.<project_id>` does not wipe global rev and preserves parity
+        st.apply(&json!({"$":"SettingSet","key":"summary.p00","value":"Project summary updated","at":now_s + 6}));
+        assert_eq!(st.proj_sidebar_global_rev, glob0);
+        let (p3, j3, s3, g3, l3) = run_deferred(&st, now_s + 6);
+        let (rp3, rj3, rs3, rg3, rl3) = run_ref(&st, now_s + 6);
+        assert_eq!(p3, rp3, "summary.<pid> projects parity");
+        assert_eq!(j3, rj3, "summary.<pid> jump parity");
+        assert_eq!(s3, rs3, "summary.<pid> sections parity");
+        assert_eq!(g3, rg3, "summary.<pid> groupsTo parity");
+        assert_eq!(l3, rl3, "summary.<pid> local parity");
+
+        super::super::sections::clear_proj_row_cache();
+        crate::sidebar::clear_plan_caches();
     }
 
 }

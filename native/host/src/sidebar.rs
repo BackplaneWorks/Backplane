@@ -815,14 +815,15 @@ struct CachedPlanProj {
 }
 
 const PLAN_PROJ_CACHE_MAX: usize = 512;
+const PLAN_PROJ_CACHE_SCOPES: usize = 4;
 
 struct PlanProjCacheScope {
     key: PlanProjScopeKey,
     projs: crate::state::FastMap<String, CachedPlanProj>,
 }
 
-static PLAN_PROJ_CACHE: std::sync::LazyLock<std::sync::Mutex<Option<PlanProjCacheScope>>> =
-    std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+static PLAN_PROJ_CACHE: std::sync::LazyLock<std::sync::Mutex<Vec<PlanProjCacheScope>>> =
+    std::sync::LazyLock::new(Default::default);
 
 #[cfg(test)]
 static PLAN_PROJ_CACHE_DISABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -859,8 +860,14 @@ const PLAN_CACHE_CAP: usize = 8;
 #[cfg(test)]
 pub(crate) fn clear_plan_caches() {
     if let Ok(mut c) = PLAN_CACHE.lock() { c.clear(); }
-    if let Ok(mut c) = PLAN_PROJ_CACHE.lock() { *c = None; }
+    if let Ok(mut c) = PLAN_PROJ_CACHE.lock() { c.clear(); }
     if let Ok(mut c) = DISPLAY_TREE_CACHE.lock() { c.clear(); }
+}
+
+#[cfg(test)]
+pub(crate) fn plan_cache_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(())).lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// A borrowed sidebar plan: existing ordering, shelves and tree metadata, with no row JSON yet.
@@ -982,15 +989,31 @@ fn plan_inner<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bool, act
         {
             let mut cache_guard = if let Some(ref skey) = proj_scope_key {
                 PLAN_PROJ_CACHE.lock().ok().map(|mut g| {
-                    if !g.as_ref().is_some_and(|sc| sc.key == *skey) {
-                        *g = Some(PlanProjCacheScope { key: skey.clone(), projs: crate::state::FastMap::default() });
+                    if let Some(pos) = g.iter().position(|sc| sc.key == *skey) {
+                        let last = g.len() - 1;
+                        if pos != last {
+                            let sc = g.remove(pos);
+                            g.push(sc);
+                        }
+                    } else {
+                        if let Some(stale) = g.iter().position(|sc| {
+                            sc.key.st_ptr == skey.st_ptr
+                                && sc.key.state_id == skey.state_id
+                                && sc.key.active_only == skey.active_only
+                        }) {
+                            g.remove(stale);
+                        }
+                        while g.len() >= PLAN_PROJ_CACHE_SCOPES {
+                            g.remove(0);
+                        }
+                        g.push(PlanProjCacheScope { key: skey.clone(), projs: crate::state::FastMap::default() });
                     }
                     g
                 })
             } else {
                 None
             };
-            let scope_projs = cache_guard.as_deref_mut().and_then(|g| g.as_ref()).map(|sc| &sc.projs);
+            let scope_projs = cache_guard.as_deref_mut().and_then(|g| g.last()).map(|sc| &sc.projs);
             for (id, p) in &st.projects {
                 if p.removed && id != open_project { continue }
                 // Side.projs.keep: the Scratch project and Quick Chats sentinel are not listed among projects
@@ -1318,7 +1341,7 @@ fn plan_inner<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bool, act
         if !to_cache.is_empty() {
             if let Some(ref skey) = proj_scope_key {
                 if let Ok(mut g) = PLAN_PROJ_CACHE.lock() {
-                    if let Some(sc) = g.as_mut().filter(|sc| sc.key == *skey) {
+                    if let Some(sc) = g.iter_mut().rev().find(|sc| sc.key == *skey) {
                         if sc.projs.len() + to_cache.len() > PLAN_PROJ_CACHE_MAX {
                             sc.projs.clear();
                         }
@@ -1465,6 +1488,12 @@ impl Plan<'_> {
         let (p, _) = self.find(id)?;
         let live = !(p.sh.pinned.is_empty() && p.sh.active.is_empty() && p.sh.snoozed.is_empty());
         Some((if live { 0 } else if p.latest.saturating_add(QUIET_DAYS) > self.o.now { 1 } else { 2 }, std::cmp::Reverse(p.latest)))
+    }
+    /// Next timestamp when `id`'s quiet/older classification could change (or `u64::MAX` if already past `QUIET_DAYS`).
+    pub fn quiet_expiry(&self, id: &str) -> u64 {
+        let Some((p, _)) = self.find(id) else { return u64::MAX };
+        let q_exp = p.latest.saturating_add(QUIET_DAYS);
+        if q_exp > self.o.now { q_exp } else { u64::MAX }
     }
     fn find(&self,id: &str) -> Option<(&PlannedOwned,bool)> {
         self.data.by_id.get(id).map(|&(i, quiet)| (self.data.projects[i].as_ref(), quiet))
@@ -2099,6 +2128,7 @@ mod tests {
 
     #[test]
     fn plan_rev_and_plan_cache_parity_across_swarm_churn_and_modes() {
+        let _guard = plan_cache_test_lock();
         let now = 1_780_000_000u64;
         let mut st = State::new();
         st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"Alpha","root":"/tmp/alpha","at":now - 10_000}));
@@ -2189,6 +2219,7 @@ mod tests {
 
     #[test]
     fn plan_proj_has_kid_fast_active_and_proj_cache_parity() {
+        let _guard = plan_cache_test_lock();
         clear_plan_caches();
         set_plan_proj_cache_disabled(false);
         let mut st = State::new();
@@ -2282,6 +2313,7 @@ mod tests {
     #[test]
     #[ignore]
     fn perf_bench_sidebar_plan_14k_churn() {
+        let _guard = plan_cache_test_lock();
         clear_plan_caches();
         let mut st = State::new();
         let now = 10_000_000u64;
@@ -2347,6 +2379,50 @@ mod tests {
              active_only_with_kids={active_fast_ms:.3}ms\n\
              full_plan_before_proj_cache={full_before_ms:.3}ms full_plan_after_proj_cache={full_after_ms:.3}ms"
         );
+        clear_plan_caches();
+    }
+
+    #[test]
+    fn plan_proj_cache_multi_scope_does_not_thrash_with_far_state() {
+        let _guard = plan_cache_test_lock();
+        let now = 10_000_000u64;
+        let mut local = State::new();
+        let mut far = State::new();
+        for pi in 0..20usize {
+            let pid = format!("p{pi:02}");
+            local.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("Local {pi}"),"root":format!("/l/{pi}"),"at":now - 10_000}));
+            for ti in 0..20usize {
+                let tid = format!("lt_{pi:02}_{ti:02}");
+                local.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":"Work","at":now - 5_000 + ti as u64}));
+            }
+        }
+        for pi in 0..5usize {
+            let pid = format!("fp{pi:02}");
+            far.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("Far {pi}"),"root":format!("/f/{pi}"),"at":now - 10_000}));
+            far.apply(&json!({"$":"ThreadCreated","id":format!("ft_{pi:02}"),"project":pid,"title":"Far work","at":now - 2_000}));
+        }
+        clear_plan_caches();
+        let open = HashSet::new();
+        let o = Opts { hub: "h1", now, selected: "", open: &open, older_open: false, query: "" };
+        let _ = plan_for_mode(&local, &o, false);
+        let _ = plan_for_mode(&far, &o, false);
+        // Both local and far scopes must coexist in PLAN_PROJ_CACHE without evicting each other.
+        {
+            let g = PLAN_PROJ_CACHE.lock().unwrap();
+            assert!(g.len() >= 2, "local and far PLAN_PROJ_CACHE scopes must coexist, got {}", g.len());
+            let local_scope = g.iter().find(|sc| sc.key.state_id == local.state_id.0).expect("local scope preserved");
+            assert_eq!(local_scope.projs.len(), 20, "all 20 local projects must remain cached");
+        }
+        // Single-project change on local keeps parity with uncached plan.
+        local.apply(&json!({"$":"ThreadCreated","id":"lt_new","project":"p00","title":"New","at":now}));
+        let p_cached = plan_for_mode(&local, &o, false);
+        let ids_cached: Vec<String> = p_cached.ids().into_iter().map(str::to_string).collect();
+        set_plan_proj_cache_disabled(true);
+        if let Ok(mut c) = PLAN_CACHE.lock() { c.clear(); }
+        let p_ref = plan_for_mode(&local, &o, false);
+        let ids_ref: Vec<String> = p_ref.ids().into_iter().map(str::to_string).collect();
+        set_plan_proj_cache_disabled(false);
+        assert_eq!(ids_cached, ids_ref);
         clear_plan_caches();
     }
 }
