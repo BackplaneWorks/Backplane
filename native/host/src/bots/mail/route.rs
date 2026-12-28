@@ -314,7 +314,7 @@ impl<'a> Ctx<'a> {
     /// Run.queue.admit: a mail to the owner starts a run at once when nothing is live, held or queued, else it waits its turn
     fn run_queue_admit(&mut self, body: &Body, bot: &str) -> Step {
         let conv = body.mail.conv.clone(); let live = self.live(bot, &conv);
-        if self.setting(&format!("run.bound.{live}"), "") == body.mail.id { return Step::none() }
+        if !live.is_empty() && self.setting(&format!("run.bound.{live}"), "") == body.mail.id { return Step::none() }
         if !self.held(bot, &conv) && live.is_empty() && self.queue(bot, &conv).is_empty() {
             // over the cap the input waits in the queue; the minute tick starts it (Bots::queues_due)
             if let Some(st) = self.run_capped(bot) { let q = self.run_enqueue(body, bot); return st.cat(q) }
