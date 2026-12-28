@@ -2558,6 +2558,7 @@ gpui.c.kicad.missing.row = ここで編集するには上で KiCad をインス�
 gpui.c.kicad.missing.edit = KiCad がインストールされていません。編集を押すとここにインストールできます。
 gpui.c.kicad.nowindows = インストール済みの KiCad パッケージは Backplane の中で動作し、独自のウィンドウはありません。ここで編集するには、設定 > Labs で「KiCad Blood を使う」を押してください。
 gpui.c.kicad.package.other = インストール済みの KiCad パッケージ（{version}）は、この Backplane に必要なものではありません。上で KiCad を更新してください。更新が表示されない場合は、Backplane を更新してください。
+gpui.c.gerbers.unread = 一部のガーバーファイルを開けませんでした: {why}
 gpui.c.kicad.package.broken = インストール済みの KiCad パッケージを読み込めませんでした: {why}
 gpui.c.kicad.full.screen = 全画面
 gpui.c.kicad.exit.full.screen = 全画面を終了
