@@ -140,7 +140,7 @@ async fn project_export(home: &str, pro: &str, cli: &str, anyway: bool, asks: &A
     let consent = anyway && asks.shown(pro).is_some_and(|(seen, open)| seen == now && unsaved.iter().all(|f| open.contains(f)));
     if !consent {
         if let Asks::Agent(thread) = asks { tell(thread, pro, Some((now, unsaved.to_vec()))) }
-        let mut text = if !rep.changes() { "Nothing in this project changes for KiCad 10. Confirm to export the copy." } else { "Review the changes before exporting." }.to_string();
+        let mut text = if !rep.changes() { "Nothing in this project changes for KiCad 10. Confirm to export the copy." } else { "Review the changes before exporting." }.to_string() + " " + kx::CHECKS;
         if !unsaved.is_empty() { text += &format!(" Not saved yet: {}. The copy is made from the files on disk, without those edits: save them first, or tell the person.", unsaved.join(", ")) }
         return put(result(home, pro, &report, "confirm", &text), "unsaved", J::Arr(unsaved.iter().map(|f| J::str(f)).collect()))
     }
@@ -238,7 +238,7 @@ mod tests {
     #[tokio::test] async fn consent_follows_the_report_that_was_shown() {
         let (home, bin, proj) = (tmp("home"), tmp("bin"), tmp("proj")); let pro = format!("{proj}/My Board.kicad_pro"); std::fs::write(&pro, "{}").unwrap();
         let env = rt(&bin, LOSSY);
-        let a = export(&env, &home, &pro, false, &person(""), &[]).await; assert_eq!(a.get_str("export10", ""), "confirm"); assert_eq!(a.get_str("text", ""), "Review the changes before exporting.");
+        let a = export(&env, &home, &pro, false, &person(""), &[]).await; assert_eq!(a.get_str("export10", ""), "confirm"); assert_eq!(a.get_str("text", ""), format!("Review the changes before exporting. {}", kx::CHECKS));
         let seen = a.get_obj("report").show();
         let no = export(&env, &home, &pro, true, &person(r#"{"entries":[]}"#), &[]).await; assert_eq!(no.get_str("export10", ""), "confirm"); // a stale consent is no consent
         let yes = export(&env, &home, &pro, true, &person(&seen), &[]).await; assert_eq!(yes.get_str("export10", ""), "done", "{yes:?}");
