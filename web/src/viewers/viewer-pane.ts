@@ -9,6 +9,7 @@ import type { RailEntry } from "../rail";
 import { decodeCbor, decodePlot2DFrame, isPlotFrame, type BloodFfiScenePayload, type CborValue, type Plot2DFrame, type PlotChunk } from "./cbor";
 import { mountBrowserPane } from "./browser";
 import { mountDiffPane, mountFilesPane, mountReviewPane, type PaneHandle } from "./panes";
+import { mountSystemPane, type BoardSystem } from "./system-pane";
 import { Plot2DViewer, type LayerMasks } from "./plot2d";
 import { kicadDocumentPath } from "./kicad-path";
 import { kicadLabel } from "./kicad-icons";
@@ -91,6 +92,7 @@ export interface RailHas {
   schematic?: boolean;
   mech?: boolean;
   gerbers?: boolean;
+  system?: boolean;
 }
 
 export function pageHasBacking(page: string, has: RailHas): boolean {
@@ -106,6 +108,8 @@ export function pageHasBacking(page: string, has: RailHas): boolean {
       return has.mech !== false;
     case "gerbers":
       return has.gerbers !== false;
+    case "system":
+      return has.system !== false;
     default:
       return true;
   }
@@ -213,6 +217,7 @@ function pageLabel(page: string): string {
     case "gerbers": return t("gpui.gerbers", "Gerbers");
     case "split": return t("gpui.split", "Split");
     case "mech": return t("viewer.mech", "Mech");
+    case "system": return t("gpui.c.system.title", "System");
     case "files": return t("viewer.files", "Files");
     case "diff": return t("viewer.diff", "Diff");
     case "review": return t("viewer.review", "Review");
@@ -227,7 +232,7 @@ function isLayerPage(p: string): boolean {
 }
 
 function isNonPlotPane(p: string): boolean {
-  return p === "files" || p === "diff" || p === "review" || p === "browser" || p === "terminal";
+  return p === "files" || p === "diff" || p === "review" || p === "browser" || p === "terminal" || p === "system";
 }
 
 export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
@@ -1696,6 +1701,20 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
         activePane = mountDiffPane(stage, api, threadId);
       } else if (page === "review") {
         activePane = mountReviewPane(stage, api, threadId);
+      } else if (page === "system") {
+        // read again at each opening: the files may have changed since
+        activePane = mountSystemPane(
+          stage,
+          async () => {
+            const vf = await api.hub.rpc<ViewerFilesReply & { systems?: BoardSystem[] }>("viewer.files", { thread: threadId });
+            return vf?.systems || [];
+          },
+          (rel) => {
+            page = "board";
+            selectedPath = rel;
+            void startWatch(false);
+          }
+        );
       } else if (page === "browser") {
         activePane = mountBrowserPane(stage, api, threadId, header);
       } else if (page === "terminal") {

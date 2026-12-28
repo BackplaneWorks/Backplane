@@ -114,6 +114,7 @@ export interface RailHas {
   schematic?: boolean;
   mech?: boolean;
   gerbers?: boolean;
+  system?: boolean;
 }
 
 export interface ViewerHostApi {
@@ -174,6 +175,7 @@ function hasForKind(has: RailHas | undefined, kind: string): boolean {
   if (kind === "split") return has.board !== false;
   if (kind === "mech") return has.mech !== false;
   if (kind === "gerbers") return has.gerbers !== false;
+  if (kind === "system") return has.system !== false;
   return true;
 }
 
@@ -1709,6 +1711,7 @@ function mountApp(): void {
           const res = await hub.rpc<{ rail?: RailEntry[]; has?: RailHas; host?: string }>("viewer.rail", {
             project: pid,
             page: id,
+            system: true,
             ensure: true,
           });
           if (homeProjectId !== pid) return;
@@ -2611,8 +2614,8 @@ function mountApp(): void {
       const params = isProject
         ? buildProjectRailParams(projectId, activeRailKind, prefer, hasProjectRail)
         : threadId.startsWith("@room:")
-          ? { room: threadId.slice(6), page: activeRailKind }
-          : { thread: threadId, page: activeRailKind };
+          ? { room: threadId.slice(6), page: activeRailKind, system: true }
+          : { thread: threadId, page: activeRailKind, system: true };
       let res: {
         rail?: RailEntry[] | null;
         items?: RailEntry[];
@@ -2624,7 +2627,7 @@ function mountApp(): void {
         res = await hub.rpc("viewer.rail", params);
       } catch (err) {
         if (isProject && hasProjectRail) {
-          res = await hub.rpc("viewer.rail", { thread: `project-home-${projectId}`, page: activeRailKind });
+          res = await hub.rpc("viewer.rail", { thread: `project-home-${projectId}`, page: activeRailKind, system: true });
         } else {
           throw err;
         }
@@ -4291,7 +4294,7 @@ function mountPopoutApp(spec: PopoutSpec): void {
     if (hub.getState() !== "connected" || !hub.hasFeature("rail")) return;
     const gen = ++railGen;
     try {
-      const res = await hub.rpc<{ rail?: RailEntry[] | null; items?: RailEntry[]; has?: RailHas }>("viewer.rail", { thread: curThread, page: curKind });
+      const res = await hub.rpc<{ rail?: RailEntry[] | null; items?: RailEntry[]; has?: RailHas }>("viewer.rail", { thread: curThread, page: curKind, system: true });
       if (gen !== railGen) return;
       railRows = Array.isArray(res.rail) ? res.rail : Array.isArray(res.items) ? res.items : [];
       renderTabs();

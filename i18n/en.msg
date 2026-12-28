@@ -5528,6 +5528,7 @@ hub.view.system.unnamed = That board is not in this project's system any more.
 hub.view.system.missing = That board's file is missing.
 hub.view.system.outside = That board is outside this project's folder. Open its own project to see it.
 hub.view.system.far = A system's boards open on the machine that has them.
+gpui.c.system.desktop = The schematic and the 3D assembly open in the Backplane desktop app.
 gpui.mgmt.bom.stocknote = Stock and prices come from one distributor's catalogue. To check others, add their API keys in Settings › API keys and ask your agent.
 hub.order.pick.more = More parts of the project (optional)
 hub.order.pick.phone = Answer "all", or say what to leave out and any parts to add.

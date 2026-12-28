@@ -1154,7 +1154,9 @@ async fn viewer_files(hub: &Hub, thread: &str, root: &str) -> Value {
     }).await;
     let default = default.as_str();
     let active = histsteps::active_board(hub, thread, root, &list).await;
-    json!({"root":root,"pro":f.pro,"pcb":f.pcb,"sch":f.sch,"cad":eb.active,"edaBackends":eb.available,
+    let r = root.to_string();
+    let systems = crate::files::reach::blocking(move || { use crate::files::kicad::system; let at = std::path::Path::new(&r); system::wire(at, &system::systems(at, &system::found(at))) }).await;
+    json!({"systems":systems,"root":root,"pro":f.pro,"pcb":f.pcb,"sch":f.sch,"cad":eb.active,"edaBackends":eb.available,
         "sexcrandr":true,"boards":machines::board_rows(root, &list, default),"activeBoard":active,"hasGerbers":gerbers})
 }
 
@@ -1170,6 +1172,7 @@ async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: b
                 let list: Vec<String> = r["board_list"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
                 v["boards"] = machines::board_rows(&root, &list, s(&r, "board_default"));
                 v["activeBoard"] = json!(s(&r, "activeBoard"));
+                v["systems"] = if r["systems"].is_array() { r["systems"].clone() } else { json!([]) }; // a hub from before them sends none
                 v["hasGerbers"] = json!(false); Ok(v) }
             "viewer.refs" | "viewer.compare" if machines::is_far(th) => Err(err("That is shown on its own machine only for now.")),
             "mech.list" if machines::is_far(th) => {

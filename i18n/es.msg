@@ -5530,6 +5530,7 @@ hub.view.system.unnamed = Esa placa ya no está en el sistema de este proyecto.
 hub.view.system.missing = Falta el archivo de esa placa.
 hub.view.system.outside = Esa placa está fuera de la carpeta de este proyecto. Abre su propio proyecto para verla.
 hub.view.system.far = Las placas de un sistema se abren en la máquina que las tiene.
+gpui.c.system.desktop = El esquema y el ensamblaje 3D se abren en la aplicación de escritorio de Backplane.
 gpui.mgmt.bom.stocknote = El stock y los precios vienen del catálogo de un solo distribuidor. Para consultar otros, añade sus claves API en Ajustes › Claves API y pídeselo a tu agente.
 hub.order.pick.more = Más piezas del proyecto (opcional)
 hub.order.pick.phone = Responde «all», o di qué dejar fuera y qué piezas añadir.
