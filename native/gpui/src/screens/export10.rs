@@ -117,7 +117,8 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, state: &Export10, focus: &
             body = body.child(say(t(if *blocked { "export10.blocked" } else if *changes { "export10.review" } else { "export10.nothing" }), "text"));
             for (label, lines) in groups {
                 body = body.child(div().px_4().pt_2().font_weight(FontWeight::SEMIBOLD).text_size(crate::scale::tpx(12.)).text_color(c("text")).child(trs(label)));
-                for l in lines.iter().take(MAX_LINES) { body = body.child(div().px_4().py(px(2.)).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(l.clone())); }
+                let ours = label == "Drawn differently by KiCad 10"; // the hub's own words, not kicad-cli's
+                for l in lines.iter().take(MAX_LINES) { body = body.child(div().px_4().py(px(2.)).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(if ours { trs(l) } else { l.clone() })); }
                 if lines.len() > MAX_LINES { body = body.child(div().px_4().py(px(2.)).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(tf("export10.more", &[("n", (lines.len() - MAX_LINES).into())]))); }
             }
             if !*blocked { note = Some(with_rect(div().id("export10-checks"), || "ui:export10-checks".into()).flex_shrink_0().px_4().py_2().border_t_1().border_color(c("line")).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(t("export10.checks"))); }

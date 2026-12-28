@@ -119,6 +119,12 @@ async fn command(home: &str, pro: &str, cli: &str, mode: &str, flags: &[&str]) -
     within(super::git::proc_ro("sh", &a, "/", &[])).await
 }
 fn report_at(home: &str, pro: &str) -> Option<J> { std::fs::read(kx::paths(home, pro).report).ok().and_then(|b| bj::parse(&super::kicad::sexpr::decode(&b))) }
+/// The report with the hatching KiCad 10 does not draw, counted in the project's sheets.
+async fn told_of_hatching(report: J, pro: &str, omit: bool) -> J {
+    let root = format!("{}.kicad_sch", pro.strip_suffix(".kicad_pro").unwrap_or(pro));
+    let n = tokio::task::spawn_blocking(move || { let sheets = super::kicad::bompanel::read_sheets(&root); kx::hatched(&sheets.iter().map(|s| &s.text[..]).collect::<Vec<_>>(), omit) }).await.unwrap_or_default();
+    kx::with_hatched(report, n)
+}
 /// KExport.project
 async fn project_export(home: &str, pro: &str, cli: &str, anyway: bool, asks: &Asks<'_>, unsaved: &[String]) -> J {
     if !(crate::plat::fs::is_abs(pro) && pro.ends_with(".kicad_pro") && pro_outside_on(cfg!(windows), home, pro)) { return result(home, pro, &J::Null, "error", "Export needs an absolute .kicad_pro path outside the managed export folder.") }
@@ -133,6 +139,7 @@ async fn project_export(home: &str, pro: &str, cli: &str, anyway: bool, asks: &A
         omit = flags.len() > 1;
         if !kx::report(&report).blocked() { break }
     }
+    let report = told_of_hatching(report, pro, omit).await;
     let rep = kx::report(&report);
     if rep.blocked() { return result(home, pro, &report, "blocked", "This project cannot be exported for KiCad 10. The report says what KiCad 10 would get wrong.") }
     let now = kx::signature(&report);
@@ -140,13 +147,13 @@ async fn project_export(home: &str, pro: &str, cli: &str, anyway: bool, asks: &A
     let consent = anyway && asks.shown(pro).is_some_and(|(seen, open)| seen == now && unsaved.iter().all(|f| open.contains(f)));
     if !consent {
         if let Asks::Agent(thread) = asks { tell(thread, pro, Some((now, unsaved.to_vec()))) }
-        let mut text = if !rep.changes() { "Nothing in this project changes for KiCad 10. Confirm to export the copy." } else { "Review the changes before exporting." }.to_string() + " " + kx::CHECKS;
+        let mut text = if !rep.changes() && rep.undrawn.is_empty() { "Nothing in this project changes for KiCad 10. Confirm to export the copy." } else { "Review the changes before exporting." }.to_string() + " " + kx::CHECKS;
         if !unsaved.is_empty() { text += &format!(" Not saved yet: {}. The copy is made from the files on disk, without those edits: save them first, or tell the person.", unsaved.join(", ")) }
         return put(result(home, pro, &report, "confirm", &text), "unsaved", J::Arr(unsaved.iter().map(|f| J::str(f)).collect()))
     }
     if let Asks::Agent(thread) = asks { tell(thread, pro, None) }
     let r = command(home, pro, cli, "export", &kx::flags(anyway, omit)).await;
-    let last = report_at(home, pro).unwrap_or(report);
+    let last = match report_at(home, pro) { Some(r) => told_of_hatching(r, pro, omit).await, None => report };
     if r.code != 0 { return result(home, pro, &last, "error", r.out.trim()) }
     let Some(to) = written(&r.out, &kx::paths(home, pro).base) else { return result(home, pro, &last, "error", "The export did not say where it wrote the copy.") };
     put(result(home, pro, &last, "done", &kx::success(&to)), "path", J::Str(to))
