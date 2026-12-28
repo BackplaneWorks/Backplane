@@ -1763,8 +1763,9 @@ impl Render for Backplane {
         let show_popup = !self.screens.popup_shut && skills.is_some_and(|s| !s.is_empty());
         if self.input.read(cx).popup_open != show_popup { self.input.update(cx, |c, _| c.popup_open = show_popup); }
         // the next prompt its agent predicted: ghost text in the empty box, never over a project's page (no thread) or from the thread left a moment ago
-        { let raw = crate::screens::attach::raw_id(box_th); let id = thread["id"].as_str().unwrap_or("");
-          let ghost = if raw.is_empty() || crate::screens::attach::raw_id(id) != raw { None } else { self.screens.suggest.offer(id, thread["suggest"].as_str().unwrap_or("")) };
+        { let raw = crate::screens::attach::raw_id(box_th);
+          let ghost = if raw.is_empty() || crate::screens::attach::raw_id(thread["id"].as_str().unwrap_or("")) != raw { None }
+              else { self.screens.suggest.offer(raw, thread["suggest"].as_str().unwrap_or(""), crate::screens::sidebox::show_stop(thread)).filter(|_| self.status == "Connected") };
           self.input.update(cx, |c, cx| c.set_ghost(ghost, cx)); }
         let (pv, pm, py) = (f32::from(self.screens.popup_scroll.bounds().size.height), f32::from(self.screens.popup_scroll.max_offset().height), -f32::from(self.screens.popup_scroll.offset().y));
         let popup_bar = crate::screens::picker::thumb(pv, pv, pm, py).map(|(top, h)| div().absolute().top(px(top)).right(px(2.)).w(px(6.)).h(px(h)).bg(c("faint")).opacity(0.7));

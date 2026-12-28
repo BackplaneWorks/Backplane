@@ -47,6 +47,7 @@ impl Index {
             "TaskStateSet" | "TaskDelivered" => th(self.tasks.get(s(e, "task")).map(String::as_str).unwrap_or("")),
             // A toggle sends the complete current selection. No history reset
             // is needed for old ticks on questions that have already closed.
+            "SettingSet" if far::suggest_thread(e).is_some() => th(far::suggest_thread(e).unwrap_or("")),
             "SettingSet" => far::selection_ask(e).and_then(|id| self.asks.get(id)).map(|t| th(t)).unwrap_or_default(),
             "AskClosed" => th(self.asks.get(s(e, "id")).map(String::as_str).unwrap_or("")),
             _ => String::new(),

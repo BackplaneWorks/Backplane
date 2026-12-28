@@ -48,9 +48,11 @@ fn thread_json_with_signal(id: &str, st: &State, t: &crate::state::Thread, proje
     let signal = sig.map_or(String::new(), |n| crate::signal::display_name_of_thread(st, n, id, t).to_string());
     let status = if !signal.is_empty() { signal.as_str() } else if waiting > 0 { "waiting" } else if t.turn == Turn::Running { "active" } else if settled { "settled" } else { "" };
     let runtime = st.runtime.get(id).cloned().unwrap_or_default();
-    Some(json!({"id":id,"project":project,"title":t.title,"state":state,"updatedAt":ms(t.activity.max(t.created)),"pinned":pinned,"settled":settled,"settledAt":settled_at,"archived":t.archived,
+    let mut row = json!({"id":id,"project":project,"title":t.title,"state":state,"updatedAt":ms(t.activity.max(t.created)),"pinned":pinned,"settled":settled,"settledAt":settled_at,"archived":t.archived,
         "provider":t.provider,"model":t.model,"effort":"","runtime":runtime,"chip":super::ext::chip(&t.provider, &t.model, ""),"preview":preview,"waiting":waiting,"status":status,
-        "parent":setting(st, &format!("thread.parent.{id}")),"history":false,"mark":mark}))
+        "parent":setting(st, &format!("thread.parent.{id}")),"history":false,"mark":mark});
+    if let Some(p) = crate::present::suggest::shown(st, id) { row["suggest"] = json!(p) }
+    Some(row)
 }
 
 /// One of a linked machine's projects as a row of its own (not one with a project here): counts of what this machine holds, its mark, and where a new thread starts.

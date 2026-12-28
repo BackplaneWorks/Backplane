@@ -463,15 +463,20 @@ struct DThread: Codable, Equatable, Identifiable, NestedThread {
         suggest = c.str(.suggest)
     }
 }
-/// The predicted prompts this phone no longer offers, by thread: put away with ×, or a message was just sent (the hub drops it a moment later).
-/// One is held only while the hub still says those very words.
+/// The predicted prompts this phone no longer offers: `by` thread those put away with × (while the hub still says those very words), and the threads a
+/// message was `sent` to from here (what comes before its turn runs is about the turn before it).
 struct SuggestAway: Equatable {
     private var by: [String: String] = [:]
-    /// What the strip over the box shows of what the hub says; "" for nothing, and while there is a draft.
-    func offer(_ thread: String, _ hub: String, draft: String) -> String { draft.isEmpty && by[thread] != hub ? hub : "" }
-    mutating func put(_ thread: String, _ hub: String) { if !hub.isEmpty { by[thread] = hub } }
-    /// The hub's word now: another prediction (or none) ends the one put away.
-    mutating func heard(_ thread: String, _ hub: String) { if let was = by[thread], was != hub { by[thread] = nil } }
+    private var waits: Set<String> = []
+    /// What the strip over the box shows of what the hub says; "" for nothing, while there is a draft or a turn runs.
+    func offer(_ thread: String, _ hub: String, draft: String, running: Bool = false) -> String { draft.isEmpty && !running && by[thread] != hub && !waits.contains(thread) ? hub : "" }
+    mutating func put(_ thread: String, _ hub: String) { by[thread] = hub }
+    mutating func sent(_ thread: String) { waits.insert(thread) }
+    /// The hub's word now: another prediction (or none) ends the one put away, a running turn the wait after a send.
+    mutating func heard(_ thread: String, _ hub: String, running: Bool) {
+        if let was = by[thread], was != hub { by[thread] = nil }
+        if running { waits.remove(thread) }
+    }
 }
 /// A thread's memory progress, every word the hub's: the bar is `done` of `total`, `state` caught | behind | held.
 struct DMemory: Codable, Equatable, Hashable {

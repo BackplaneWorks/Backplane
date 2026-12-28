@@ -256,7 +256,8 @@ const DEAF: &str = "#!/bin/sh\nsleep 600\n";
 // Claude Code's own prediction (`prompt_suggestion`, after the result) is kept for the thread's empty box until the next turn; it starts no turn, and none is kept with the setting off
 #[tokio::test(flavor = "multi_thread")] async fn claudes_predicted_prompt_is_kept_until_the_next_turn() {
     let sd = dir("suggest-bin");
-    script(&sd, "claude", r#"n=0
+    script(&sd, "claude", r#"#!/bin/sh
+n=0
 while IFS= read -r l; do
   case "$l" in
     *'"type":"user"'*)
@@ -266,7 +267,7 @@ while IFS= read -r l; do
         '{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"s-sug","modelUsage":{"m":{"contextWindow":200000}}}'
       sleep 0.3
       case $n in
-        1) printf '%s\n' '{"type":"prompt_suggestion","suggestion":" run the\\n tests ","uuid":"u1","session_id":"s-sug"}' ;;
+        1) printf '%s\n' '{"type":"prompt_suggestion","suggestion":" run the\n tests ","uuid":"u1","session_id":"s-sug"}' ;;
         2) printf '%s\n' '{"type":"prompt_suggestion","suggestion":"…","uuid":"u2","session_id":"s-sug"}' ;;
         *) printf '%s\n' '{"type":"prompt_suggestion","suggestion":"commit it","uuid":"u3","session_id":"s-sug"}' ;;
       esac ;;

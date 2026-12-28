@@ -1760,22 +1760,25 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
         imeWasUp = imeUp
     }
     val predicted = thread?.suggest ?: ""
-    LaunchedEffect(id, predicted) { DataClient.suggestAway = DataClient.suggestAway.heard(id, predicted) }
-    val suggestion = DataClient.suggestAway.offer(id, predicted, draft)
+    val turnRuns = thread?.state == "working"
+    LaunchedEffect(id, predicted, turnRuns) { DataClient.suggestAway = DataClient.suggestAway.heard(id, predicted, turnRuns) }
+    // (offline, the kept row may be about a turn another device has gone past)
+    val suggestion = if (DataClient.conn == DataClient.Conn.ONLINE) DataClient.suggestAway.offer(id, predicted, draft, turnRuns) else ""
     val commandKeys = Modifier.onPreviewKeyEvent { event ->
         val count = commandMenu?.items?.size ?: 0
-        if (event.type != KeyEventType.KeyDown || hintsDismissed || field.composition != null) false
+        if (event.type != KeyEventType.KeyDown || field.composition != null) false
+        else if (count == 0 && suggestion.isNotEmpty() && event.key == Key.Escape) {
+            DataClient.suggestAway = DataClient.suggestAway.put(id, predicted)
+            true
+        } else if (count == 0 && suggestion.isNotEmpty() && event.key == Key.Tab && !event.isShiftPressed && !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed) {
+            put(suggestion)
+            true
+        } else if (hintsDismissed) false
         else if (event.key == Key.Escape && (commandMenu != null || mentionToken(field) != null)) {
             hintsDismissed = true
             true
-        } else if (count == 0 && suggestion.isNotEmpty() && event.key == Key.Escape) {
-            DataClient.suggestAway = DataClient.suggestAway.put(id, predicted)
-            true
         } else if (event.isShiftPressed) false
-        else if (count == 0 && suggestion.isNotEmpty() && event.key == Key.Tab && !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed) {
-            put(suggestion)
-            true
-        } else if (count == 0 && word != null && event.key == Key.Enter) {
+        else if (count == 0 && word != null && event.key == Key.Enter) {
             runCommand()
             true
         } else if (count == 0) false
@@ -1986,7 +1989,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                         val hasAtt = imgs.isNotEmpty() || files.isNotEmpty()
                         val spoken = if (dictate) DataVoice.dictated(id)?.takeIf { VoiceText.shouldMarkVoice(text, hasAtt, DataClient.has("voiceAttachments")) } else null
                         if (dictate) DataVoice.sent(id)
-                        DataClient.suggestAway = DataClient.suggestAway.put(id, predicted)
+                        DataClient.suggestAway = DataClient.suggestAway.sent(id)
                         DataClient.send(id, text, imgs, voice = spoken, reply = DataClient.replying[id], files = files)
                         stick = true
                     }

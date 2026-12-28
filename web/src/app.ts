@@ -2307,7 +2307,7 @@ function mountApp(): void {
       const extra = th as ThreadItem & { ctxPct?: number; contextPct?: number };
       composer.setModelChip(th.chip || th.model || "default", th.provider, extra.ctxPct ?? extra.contextPct, th.chipResetAt);
       composer.setMemory(th.memory);
-      composer.setSuggestion(th.id, th.suggest);
+      composer.setSuggestion(th.id, th.suggest, th.state === "working");
     } else {
       composer.setModelChip("default");
       composer.setMemory(null);
@@ -3894,6 +3894,7 @@ function mountApp(): void {
         if (p.thread === selectedThreadId) {
           const st = String(p.state ?? "idle");
           composer.setState(true, st === "working");
+          if (st === "working") composer.setSuggestion(selectedThreadId, "", true); // (its row comes a moment later)
           void refreshRail(selectedThreadId, threadGen);
           void refreshQueue(selectedThreadId);
         }

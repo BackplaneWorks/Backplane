@@ -1312,8 +1312,8 @@ export class ComposerView {
   }
 
   /** The next prompt the thread's agent predicted (`thread.suggest`), none for a thread without one. */
-  public setSuggestion(thread: string, text: string | null | undefined): void {
-    this.suggestion.set(thread, text);
+  public setSuggestion(thread: string, text: string | null | undefined, running = false): void {
+    this.suggestion.set(thread, text, running);
     this.autoGrow();
   }
 
@@ -1789,7 +1789,7 @@ export class ComposerView {
       .map(({ name, mime, file, previewUrl }) => ({ name, mime, file, previewUrl }));
     this.attachments = [];
     this.renderAttachments();
-    this.suggestion.putAway();
+    this.suggestion.messageSent();
     this.textarea.value = "";
     this.autoGrow();
     this.cb.onSend(text, outAtts, outVideos);

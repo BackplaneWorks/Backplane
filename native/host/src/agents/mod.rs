@@ -1265,6 +1265,7 @@ struct Actor {
     /// The worktree job that ran when the command being handled was sent (`Cmd::Way`).
     wt_job: Option<crate::commands::worktree::Job>,
     hist_tx: Option<mpsc::Sender<(Option<JobGuard>, HistJob)>>, person: bool, /** the newest turn here is the person's own press (Copy.turns) */ pressed: bool,
+    guess: crate::present::suggest::Guess,
     ag: Arc<Agents>, th: String, cx: Cx, live_proc: Option<Live>,
     lines: Option<proc::Lines>, exit: Option<oneshot::Receiver<Exit>>,
     /// Stopped non-Claude process still exiting on SIGTERM (awaited before `codex_run` spawns a resume so `~/.codex/thread-writer-locks` is released, #2382).
@@ -1480,8 +1481,20 @@ impl ThinkingRun {
     }
 }
 
+/// Whether a Claude started now is asked for a next prompt after each turn (present/suggest.rs): its request counts toward the person's plan, so
+/// only a process the person's own message starts (`pressed`), and none for a delegated task, a swarm member or a mail run. A process keeps its flags
+/// until it ends: a wake-up it runs meanwhile gets a prediction too, and one that a routine started gives none until it starts again.
+async fn suggests(ag: &Agents, th: &str, pressed: bool, prog: &std::path::Path) -> bool {
+    use crate::present::suggest;
+    if !pressed || ag.cli.dir().is_some() || !suggest::on(&ag.hub.setting(suggest::ON).await.unwrap_or_default()) { return false }
+    if ag.world().await.tasks.values().any(|k| k.child == th) { return false }
+    if crate::statehost::policy_of(&ag.hub).and_then(|p| p.with_state(|st| st.run_hidden(th) || st.swarm_of.contains_key(th))).unwrap_or(true) { return false }
+    let prog = prog.to_path_buf();
+    suggest::claude_can(tokio::task::spawn_blocking(move || proc::cli_version(&prog)).await.ok().flatten().as_deref())
+}
+
 impl Actor {
-    fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { tools: Default::default(), early: None, wt_job: None, hist_ends: ag.ends_of(&th), hist_tx: None, person: false, pressed: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, pending_stop: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), given: Default::default(), work_last: false, prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), runtime: String::new(), next_ride: false, driver: None, asked: HashMap::new(), auto: false, arrive: Default::default(), resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, writer_lock_tries: 0, handover: false, limit_seen: None, recall_fresh: false, steering: false, interrupt_deadline: None, mcp_disconnected: false, recent_tools: VecDeque::new(), idle_since: None, thinking: ThinkingRun::default(), sched: lines::Sched::default(), task_stops: vec![] } }
+    fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { tools: Default::default(), early: None, wt_job: None, hist_ends: ag.ends_of(&th), hist_tx: None, person: false, pressed: false, guess: Default::default(), cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, pending_stop: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), given: Default::default(), work_last: false, prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), runtime: String::new(), next_ride: false, driver: None, asked: HashMap::new(), auto: false, arrive: Default::default(), resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, writer_lock_tries: 0, handover: false, limit_seen: None, recall_fresh: false, steering: false, interrupt_deadline: None, mcp_disconnected: false, recent_tools: VecDeque::new(), idle_since: None, thinking: ThinkingRun::default(), sched: lines::Sched::default(), task_stops: vec![] } }
 
     /// Whether this actor has zero active work (no running turn, no open/queued/wake commands, no running or
     /// unnotified background tasks, no in-process scheduled cron/wakeup, no pending driver/MCP asks, no Stop
@@ -2804,17 +2817,6 @@ impl Actor {
         true
     }
 
-    /// Whether this Claude is asked for a next prompt after each turn (present/suggest.rs): its request counts toward the person's plan, so only
-    /// where a person writes. Not a delegated task, a swarm member or a mail run; a thread an agent launched, once the person wrote the message that starts it.
-    async fn suggests(&self, prog: &std::path::Path, plain: bool) -> bool {
-        use crate::present::suggest;
-        if self.person || !plain || self.ag.cli.dir().is_some() || !suggest::on(&self.ag.hub.setting(suggest::ON).await.unwrap_or_default()) { return false }
-        let nobody = { let w = self.ag.world().await; (w.launched.contains_key(&self.th) && !self.pressed) || w.tasks.values().any(|k| k.child == self.th) };
-        if nobody || crate::statehost::policy_of(&self.ag.hub).and_then(|p| p.with_state(|st| st.run_hidden(&self.th) || st.swarm_of.contains_key(&self.th))).unwrap_or(false) { return false }
-        let prog = prog.to_path_buf();
-        suggest::claude_can(tokio::task::spawn_blocking(move || proc::cli_version(&prog)).await.ok().flatten().as_deref())
-    }
-
     async fn spawn(&mut self, t: &world::T, cwd: &str, key_head: &str, key_tail: &str, turn_text: Option<&str>) -> Result<(), String> {
         if self.ag.stopped.load(Relaxed) || !self.ag.hub.cfg.home.exists() { return Err("agents shut down".into()) }
         self.handover = false;
@@ -2844,7 +2846,7 @@ impl Actor {
         let (prompt, mcp, suggest) = tokio::join!(
             async { self.ag.prompt_context_with(&th, cwd, &t.provider, &model, isolated_ctx, turn_text, fresh).await.text() },
             crate::mcpx::svc::launch(&th, "claude", &url, cwd),
-            self.suggests(&prog, acct_args.is_empty()),
+            suggests(&self.ag, &self.th, self.pressed && !self.person && acct_args.is_empty(), &prog),
         );
         if self.ag.stopped.load(Relaxed) || !self.ag.hub.cfg.home.exists() { return Err("agents shut down".into()) }
         let own: Vec<String> = self.ag.host.kistack.iter().chain(self.ag.host.bundled.iter()).map(|k| k.to_string_lossy().into_owned()).collect(); // KiStack's and Backplane's own skills
@@ -3064,7 +3066,9 @@ impl Actor {
         if sandbox::view::active_of(&self.th).is_some() { let mut new = false; for l in &ls { new |= sandbox::view::note_output(&self.th, l, now_s()) } if new { self.ag.hub.bump_views() } }
         if self.codex { return self.codex_batch(ls).await }
         let st = &self.ag.stats; st.lines.fetch_add(ls.len() as u64, Relaxed); st.max_batch_lines.fetch_max(ls.len() as u64, Relaxed);
-        let ls = lines::merge(ls); let pace = lines::streaming(&ls); let at = now_s(); self.heard = Instant::now();
+        let ls = lines::merge(ls); let pace = lines::streaming(&ls); let at = now_s();
+        // (a predicted next prompt alone is no sign of a turn at work: `beat` still ends one that hangs)
+        if !ls.iter().all(|l| l.contains(r#""type":"prompt_suggestion""#)) { self.heard = Instant::now(); }
         let mut events: Vec<Value> = vec![]; let mut clear = false; let mut lost = false; let mut sends: Vec<String> = vec![]; let mut act: Option<crate::settings::driver::Act> = None; let mut dropped = false;
         let mut batch_watchdog_why: Option<&'static str> = None;
         let mut batch_task_prog: Vec<Value> = vec![];
@@ -3124,11 +3128,7 @@ impl Actor {
                 let s = self.prog.line(at, v); self.prog = bg::Prog { at: s.at, pend: s.pend }; if !s.flush.is_empty() { events.extend(self.cx.progress(&s.flush, at)) } continue
             }
             // Claude Code's own guess at the next prompt, said after the turn's result (present/suggest.rs): no part of a turn, so the ledger never sees it
-            if v["type"] == "prompt_suggestion" {
-                if self.cx.running || self.cmds.open("") || !crate::present::suggest::on(&self.ag.hub.setting(crate::present::suggest::ON).await.unwrap_or_default()) { continue }
-                if let Some(text) = crate::present::suggest::clean(v["suggestion"].as_str().unwrap_or("")) { events.push(set(crate::present::suggest::key(&self.th), text, at)) }
-                continue;
-            }
+            if self.guess.line(&v, &self.cx.session) { continue }
             let late = !self.cx.running && self.interrupt_deadline.is_some() && self.cmds.stopped_start(&v); // the stopped turn's own start, read after the Stop
             let verdict = if late { 1 } else { self.cmds.verdict(self.cx.running, &v) }; let text = self.cmds.text(&v); if !late { self.cmds = self.cmds.see(&v) }
             self.sched.see(&v); self.arrive.see(&v, &self.cmds);
@@ -3230,6 +3230,10 @@ impl Actor {
         }
         if dropped { clear = true; self.cx.running = false; if let Some(e) = self.partial(at) { events.push(e) } }
         if clear { self.live_close().await; }
+        // the guess goes after the turn's end, which newer Claudes say after the result (cmds.rs)
+        if !self.cx.running && !self.cmds.open("") { if let Some(text) = self.guess.take() {
+            if crate::present::suggest::on(&self.ag.hub.setting(crate::present::suggest::ON).await.unwrap_or_default()) { events.push(set(crate::present::suggest::key(&self.th), text, at)) }
+        } }
         self.commit(events).await;
         if lost && self.session_lost().await { return }
         if let Some(a) = act { crate::settings::driver::spawn_act(self.ag.clone(), self.th.clone(), a) } // after the commit, from a task of its own

@@ -895,7 +895,6 @@ impl Backplane {
         let replying=self.data["thread"]["replying"].is_object();
         let command=screens::sidebox::is_command(&self.data["thread"]["commands"],&text);
         let th=self.data["thread"]["id"].as_str().unwrap_or("").to_string();
-        self.suggest_spent();
         // a dictated draft (no picture, no command): it goes as a spoken message through the durable outbox, the agent told so
         if !has_att&&!replying&&!text.trim().is_empty()&&self.status=="Connected"&&!command&&self.voice_send_dictated(&text,cx) {
             self.drafts.remove(&self.selected);self.screens.drafts.set(&self.selected,"");self.screens.pending_draft=None;self.screens.popup_fast=None;self.screens.last_caret=0;
