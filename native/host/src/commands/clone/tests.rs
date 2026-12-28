@@ -142,6 +142,9 @@ async fn a_submodule_that_cannot_be_fetched_is_named_and_every_other_one_is_ther
     // (addresses with a token and a password in them)
     let secret = |p: &'static str| (p, format!("http://tokenA:secretB@127.0.0.1:{port}/deny/x.git"), good.clone());
     let token = |p: &'static str| (p, format!("http://tokenC@127.0.0.1:{port}/deny/y.git"), good.clone());
+    // Git config treats backslashes as escapes. A drive path needs a slash before the drive in a file URL.
+    let local = fx.join("good.git").to_string_lossy().replace('\\', "/");
+    let local_url = format!("file:///{}", local.trim_start_matches('/'));
     let cases: Vec<(&str, Vec<(&str, String, String)>, Vec<&str>)> = vec![
         ("none", vec![ok("a"), ok("libs/b"), ("n", at("good"), good.clone())], vec![]),
         ("first", vec![gone("a"), ok("b"), ok("c"), ok("d")], vec!["a"]),
@@ -150,10 +153,12 @@ async fn a_submodule_that_cannot_be_fetched_is_named_and_every_other_one_is_ther
         ("two", vec![secret("a"), ok("b"), ok("c"), token("d"), ok("e")], vec!["a", "d"]),
         ("nested", vec![("a", at("nest"), nest.clone()), ok("b"), ("c", at("good"), NO_COMMIT.into()), ok("d")], vec!["c", "a/in/a"]),
         // (submodules may not come from a folder on this machine: git's own protection, kept)
-        ("local", vec![("a", format!("file://{}", fx.join("good.git").display()), good.clone()), ok("b")], vec!["a"]),
+        ("local", vec![("a", local_url.clone(), good.clone()), ok("b")], vec!["a"]),
     ];
     for (name, subs, bad) in cases {
-        repo(&fx, name, &subs); asked.lock().unwrap().clear();
+        repo(&fx, name, &subs);
+        if name == "local" { assert_eq!(git(&fx.join(name), &["config", "-f", ".gitmodules", "--get", "submodule.a.url"]), local_url); }
+        asked.lock().unwrap().clear();
         let dest = fx.join(format!("out-{name}")); let j = clone_of(&h, at(name), &dest).await;
         assert_eq!((j["state"].as_str(), j["auth"].as_bool(), j["hold"].as_bool()), (Some("done"), Some(false), Some(!bad.is_empty())), "{name}: {j}");
         assert_eq!(std::fs::read_to_string(dest.join("part.txt")).unwrap(), name);
