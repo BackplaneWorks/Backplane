@@ -104,6 +104,8 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, state: &Export10, focus: &
     let mut foot = div().min_h(crate::scale::tpx(52.)).flex_shrink_0().px_4().flex().items_center().justify_end().gap_2().border_t_1().border_color(c("line"));
     // A folder can hold several designs: which one this is, by its file.
     if !state.project.is_empty() { body = body.child(with_rect(div().id("export10-project"), || "ui:export10-project".into()).px_4().pt_3().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(state.project.clone())); }
+    // over the buttons, where a long list does not scroll it away
+    let mut note = None;
     match &state.step {
         Step::Closed => return None,
         Step::Checking => {
@@ -118,6 +120,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, state: &Export10, focus: &
                 for l in lines.iter().take(MAX_LINES) { body = body.child(div().px_4().py(px(2.)).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(l.clone())); }
                 if lines.len() > MAX_LINES { body = body.child(div().px_4().py(px(2.)).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(tf("export10.more", &[("n", (lines.len() - MAX_LINES).into())]))); }
             }
+            if !*blocked { note = Some(with_rect(div().id("export10-checks"), || "ui:export10-checks".into()).flex_shrink_0().px_4().py_2().border_t_1().border_color(c("line")).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(t("export10.checks"))); }
             foot = if *blocked { foot.child(button(cx, light, "export10-close", t("common.close"), true, close)) }
                 else { foot.child(button(cx, light, "export10-cancel", t("common.cancel"), false, close)).child(button(cx, light, "export10-accept", t("mech.kind.export"), true, accept)) };
         }
@@ -138,7 +141,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, state: &Export10, focus: &
     let head = div().min_h(crate::scale::tpx(44.)).flex_shrink_0().px_4().flex().items_center().border_b_1().border_color(c("line"))
         .font_weight(FontWeight::BOLD).text_size(crate::scale::tpx(14.)).child(t("export10.title"));
     let dialog = with_rect(div().id("export10-dialog"), || "ui:export10-dialog".into()).occlude().flex().flex_col().w(px(560.)).max_w_full().max_h(px(640.))
-        .border_1().border_color(c("line")).bg(c("bg")).overflow_hidden().child(head).child(body).child(foot);
+        .border_1().border_color(c("line")).bg(c("bg")).overflow_hidden().child(head).child(body).children(note).child(foot);
     Some(div().id("export10").absolute().inset_0().occlude().track_focus(focus).bg(gpui::hsla(0., 0., 0., 0.55)).flex().items_center().justify_center().p_4().child(dialog).into_any_element())
 }
 
