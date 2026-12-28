@@ -91,7 +91,22 @@ main_fits() ( loop_up mainfits; w="BQ_FIT_MB=24342 BQ_SLICE_DIR=$d/none"; lane b
 old_head() ( loop_up oldhead; hold slot.1 1; main m 4; sleep 1.5; sleep 30 & p=$!; pids+=($p); : > "$d/line.5.$p.$(bq_start "$p")"   # an older worktree's ticket (no weight) sees slot 0 only
   lane a 1 BQ_FIT_MB=24342 BQ_JOB_MB=3000 BQ_SLICE_DIR="$d/none"; o=$(order 2); [ "$o" = "m local,a local," ] && [ -z "$(ended)" ] || fail "an old ticket holds up slot 1: $o ended: $(ended)"
   sleep 3; lane b 0.1 BQ_FIT_MB=24342 BQ_JOB_MB=3000 BQ_SLICE_DIR="$d/none"; sleep 1.5; o=$(order 2); [ "$o" = "m local,a local," ] || fail "an old ticket was passed for a slot it can use: $o" )
-all="first_come newcomer no_block boat_only box_turns bad_job unfair gone main_low main_high main_waits main_idle main_over no_box main_fits old_head"; run=(${*:-$all}); jobs=(); bad=0
+bpt_rm_safe() ( new bptrm; local out="$d/outside" t l err mb d2 ro; mkdir -p "$out"; echo keep > "$out/keep.txt"
+  t=$(BPT_BASE="$d" bpt_new); mkdir -p "$t/ro"; echo x > "$t/ro/f"; chmod 0500 "$t/ro"; ln -s "$out" "$t/link-out"
+  bpt_rm "$t" && [ ! -e "$t" ] && [ "$(cat "$out/keep.txt")" = keep ] || fail "real dir + ro child + inner link"
+  ln -s "$out" "$d/top-link"; ln -s "$d/nonexistent" "$d/broken-link"; echo plain > "$d/plain"
+  for l in "$d/top-link" "$d/broken-link"; do ! err=$(bpt_rm "$l" 2>&1) && case "$err" in *"refusing symlink"*) ;; *) false;; esac || fail "symlink not refused: $l: $err"; done
+  [ "$(cat "$out/keep.txt")" = keep ] || fail "symlink target touched"
+  ! err=$(bpt_rm "$d/plain" 2>&1) && case "$err" in *"refusing non-directory"*) ;; *) false;; esac && [ -f "$d/plain" ] || fail "non-dir not refused: $err"
+  if [ "$(id -u)" != 0 ]; then ro="$d/ro-parent"; mkdir -p "$ro/victim"; echo x > "$ro/victim/a"; chmod 0500 "$ro"
+    ! err=$(bpt_rm "$ro/victim" 2>&1) && case "$err" in *"bpt_rm: failed to remove"*) ;; *) false;; esac && [ -d "$ro/victim" ] || { chmod 0700 "$ro"; fail "failed removal not reported: $err"; }
+    chmod 0700 "$ro"; fi
+  mb="$d/mockbin"; mkdir -p "$mb"
+  printf '#!/bin/bash\ncase "$1" in --help) echo "rm: illegal option -- -" >&2; exit 64;; esac\nprintf "%%s\\n" "$*" > "%s/rm-args"\nexec /bin/rm -rf "${@: -1}"\n' "$d" > "$mb/rm"
+  chmod +x "$mb/rm"; d2="$d/bsd-case"; mkdir -p "$d2"; echo hi > "$d2/f"
+  PATH="$mb:$PATH" bpt_rm "$d2" && [ ! -e "$d2" ] || fail "bsd mock rm failed"
+  case "$(cat "$d/rm-args")" in *"-rf -x -- $d2"*) ;; *) fail "bsd -x not chosen: $(cat "$d/rm-args")";; esac )
+all="first_come newcomer no_block boat_only box_turns bad_job unfair gone main_low main_high main_waits main_idle main_over no_box main_fits old_head bpt_rm_safe"; run=(${*:-$all}); jobs=(); bad=0
 for c in "${run[@]}"; do ( trap 'for p in ${pids[@]+"${pids[@]}"}; do kill "$p" 2>/dev/null || :; done' EXIT; pids=(); $c ) & jobs+=($!); done
 for i in "${!run[@]}"; do if wait "${jobs[$i]}"; then echo "build_queue: ${run[$i]} ok"; else echo "build_queue: ${run[$i]} FAILED"; bad=1; fi; done
 [ "$bad" = 0 ] && echo "build_queue_test: all passed"; exit "$bad"

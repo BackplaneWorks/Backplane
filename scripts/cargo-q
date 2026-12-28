@@ -82,7 +82,7 @@ drop_state() { local inc top f d=
   for f in "$inc"/backplane_hub-*/s-*-working; do [ -d "$f" ] && [ "$f" -nt "$2" ] && d=${f%/*}; done
   [ -n "$d" ] && [ ! -L "$d" ] || return 1
   ( for f in "${inc%/*}"/.cargo*lock; do [ -e "$f" ] || continue; exec {l}<"$f" && flock -n "$l" || exit 1; done
-    rm -rf --one-file-system "$d" 2>/dev/null; [ ! -e "$d" ] ); }
+    bpt_rm "$d" ); }
 rc=0
 if [ "$1" = test ] && [[ "$PWD" = */native/host ]] && [ "${#j[@]}" -gt 0 ]; then
   small=; [ -n "${BP_ON_BOAT:-}" ] && [ "$(bq_mem_gb)" -lt 20 ] && small=1
