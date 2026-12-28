@@ -1,25 +1,19 @@
 // Shared helpers for the perf stream: hub launch in a capped scope, ws client, /proc sampling.
 import {spawn,execFileSync} from 'node:child_process';
 import * as fsm from 'node:fs';
-import {mkdirSync,readFileSync,readdirSync,writeFileSync,chmodSync,existsSync,statSync} from 'node:fs';
+import {mkdirSync,readFileSync,readdirSync,writeFileSync,chmodSync,existsSync} from 'node:fs';
 import {decode,encode} from '../wire.mjs';
 import {standinScript} from '../tools/perf_standin.ts';
 export const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 export const pct=(xs,p)=>{if(!xs.length)return NaN;const s=[...xs].sort((a,b)=>a-b);return s[Math.min(s.length-1,Math.floor(p/100*s.length))]};
 export const f1=x=>Number.isFinite(x)?x.toFixed(1):'-';
 const rd=p=>{try{return readFileSync(p,'utf8')}catch{return ''}};
-export const rssKb=pid=>Number(/VmRSS:\s+(\d+)/.exec(rd(`/proc/${pid}/status`))?.[1]??NaN);
-export const hwmKb=pid=>Number(/VmHWM:\s+(\d+)/.exec(rd(`/proc/${pid}/status`))?.[1]??NaN);
 export const threads=pid=>Number(/Threads:\s+(\d+)/.exec(rd(`/proc/${pid}/status`))?.[1]??NaN);
-export const cpuTicks=pid=>{const s=rd(`/proc/${pid}/stat`);if(!s)return NaN;const f=s.split(') ')[1].split(' ');return Number(f[11])+Number(f[12])};
 export const fds=pid=>{try{return readdirSync(`/proc/${pid}/fd`).length}catch{return NaN}};
 export const sockets=pid=>{try{let n=0;for(const f of readdirSync(`/proc/${pid}/fd`)){try{if(fsm.readlinkSync(`/proc/${pid}/fd/${f}`).startsWith('socket:'))n++}catch{}}return n}catch{return NaN}};
 // descendants of pid (children, recursively)
 export function tree(pid){const kids=new Map();for(const d of readdirSync('/proc')){if(!/^\d+$/.test(d))continue;const s=rd(`/proc/${d}/stat`);if(!s)continue;const pp=Number(s.split(') ')[1].split(' ')[1]);(kids.get(pp)??kids.set(pp,[]).get(pp)).push(Number(d))}
  const out=[];const go=p=>{for(const k of kids.get(p)??[]){out.push(k);go(k)}};go(pid);return out}
-export const treeRssKb=pid=>[pid,...tree(pid)].reduce((a,p)=>a+(rssKb(p)||0),0);
-export const size=p=>{try{return statSync(p).size}catch{return 0}};
-export function dirSizes(home){const o={};for(const f of ['events.jsonl','store.db','store.db-wal','store.db-shm'])o[f]=size(`${home}/${f}`);return o}
 export function makeStandins(dir,env={}){mkdirSync(dir,{recursive:true});writeFileSync(`${dir}/claude`,standinScript);chmodSync(`${dir}/claude`,0o755);
  for(const n of['codex','grok','muse']){writeFileSync(`${dir}/${n}`,'#!/bin/sh\nexit 1\n');chmodSync(`${dir}/${n}`,0o755)}}
 export async function startHub({bin,home,port,standins,host,extraEnv={},extraArgs=[],cap='3700M',log,unsetEnv=[]}){
@@ -68,4 +62,3 @@ export async function client(h,{view=false,onMsg,since,origin}={}){
   ws.send(encode({id:i,m,p}))});
  return c;
 }
-export async function debugPerf(h){return await (await fetch(`${h.url}/debug/perf?token=${encodeURIComponent(h.token)}`)).text()}

@@ -2,24 +2,12 @@
 // the `send` commands of a reply forwarded as product RPCs, view.changed answered with view.update. Temp homes and stand-in agents only.
 // The hub is started as the person's is (--home --port --host 127.0.0.1 --foreground), with NO --policy-bin; start() checks it has no child process.
 import {spawn, execFileSync} from 'node:child_process';
-import {mkdirSync, writeFileSync, rmSync, readFileSync, existsSync, copyFileSync, chmodSync, openSync} from 'node:fs';
+import {mkdirSync, writeFileSync, rmSync, readFileSync, chmodSync, openSync} from 'node:fs';
 import {decode, encode} from '../wire.mjs';
 
 export const sleep = ms => new Promise(r => setTimeout(r, ms));
 const sh = (cwd, ...a) => execFileSync(a[0], a.slice(1), {cwd, stdio: 'pipe'}).toString();
 
-export function makeProject(dir) {
-  rmSync(dir, {recursive: true, force: true}); mkdirSync(dir, {recursive: true});
-  const git = (...a) => sh(dir, 'git', '-c', 'user.name=t', '-c', 'user.email=t@t', ...a);
-  git('init', '-q', '-b', 'main'); git('config', 'user.name', 'Rig'); git('config', 'user.email', 'rig@example.invalid');
-  writeFileSync(dir + '/a.txt', 'one\ntwo\nthree\n'); writeFileSync(dir + '/gone.txt', 'bye\n');
-  const fx = new URL('../files/fixtures/plot/', import.meta.url).pathname;
-  for (const e of ['kicad_pcb', 'kicad_sch', 'kicad_pro']) if (existsSync(fx + 'ecc83-pp.' + e)) copyFileSync(fx + 'ecc83-pp.' + e, dir + '/ecc83-pp.' + e);
-  git('add', '-A'); git('commit', '-q', '-m', 'first');
-  return git;
-}
-// A bare remote, so Commit's push has somewhere to go (the person's threads have one; a temp repo has none)
-export function addRemote(dir, bare) { rmSync(bare, {recursive: true, force: true}); sh('.', 'git', 'init', '-q', '--bare', bare); sh(dir, 'git', 'remote', 'add', 'origin', bare); }
 // The checkpoint a thread's first turn takes (agents/hist.rs checkpoint0): the work tree as it is, under refs/backplane/checkpoints/<b64url thread>/turn/0
 export function checkpoint0(dir, thread) {
   const git = (...a) => sh(dir, 'git', '-c', 'user.name=Backplane', '-c', 'user.email=backplane@localhost', ...a).trim();
@@ -28,9 +16,6 @@ export function checkpoint0(dir, thread) {
   execFileSync('git', ['add', '-A'], {cwd: dir, env}); const tree = execFileSync('git', ['write-tree'], {cwd: dir, env}).toString().trim();
   const sha = git('commit-tree', '-m', 'checkpoint', tree); rmSync(idx, {force: true});
   git('update-ref', 'refs/backplane/checkpoints/' + Buffer.from(thread).toString('base64url') + '/turn/0', sha);
-}
-export function changeProject(dir) {   // real changes: a modified file, a deleted one, an untracked one
-  writeFileSync(dir + '/a.txt', 'one\n2\nthree\nfour\n'); rmSync(dir + '/gone.txt'); writeFileSync(dir + '/new.txt', 'fresh\n');
 }
 
 export async function startHub({bin, rig, port}) {
