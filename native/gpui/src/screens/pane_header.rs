@@ -291,7 +291,7 @@ fn listener_key(entity: WeakEntity<Backplane>, press: Press) -> impl Fn(&KeyDown
     }
 }
 
-fn face(light: bool, tool: &Tool, entity: &WeakEntity<Backplane>, press: &Press, menu: bool, board_width: f32, compact_layers: bool, room: f32) -> AnyElement {
+fn face(light: bool, tool: &Tool, entity: &WeakEntity<Backplane>, press: &Press, menu: bool, board_width: f32, compact_layers: bool) -> AnyElement {
     let c = |name| theme::color(light, name);
     if matches!(press, Press::Edit) && !menu {
         let pending = tool.label == trs("Opening…");
@@ -609,7 +609,7 @@ pub fn pane_header(light: bool, mut identity: Identity, tools: Vec<PaneTool<Tool
                 _ => None,
             };
             let inline = match tool.action.body {
-                ToolBody::Button(ref entity, ref press) => face(light, &tool, entity, press, false, board_width, compact_layers, room),
+                ToolBody::Button(ref entity, ref press) => face(light, &tool, entity, press, false, board_width, compact_layers),
                 ToolBody::Status(el) => el,
             };
             let wrapper = div().child(inline).when(id.ends_with(":add-beside"), |d| with_rect(d, || id.clone()));
