@@ -102,6 +102,7 @@ impl Worker {
         lease
             .try_lock()
             .map_err(|_| anyhow!("Scene busy in another hub"))?;
+        let lease = Lease(lease);
         fs::write(dir.join("bridge.py"), BRIDGE)?;
         fs::write(dir.join("library.json"), LIB)?;
         let mut cmd = tokio_cmd(Kind::Shell, &exe);
@@ -140,7 +141,7 @@ impl Worker {
             selection,
             last: Instant::now(),
             gpu_denoise: false,
-            _lease: Lease(lease),
+            _lease: lease,
         })
     }
     async fn exchange(&mut self, a: &Value) -> Result<Value> {
