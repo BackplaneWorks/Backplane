@@ -1938,6 +1938,26 @@ mod tests {
         super::super::exclusive::release(&lock);
         let _next = tokio::time::timeout(Duration::from_secs(20), turn().lock_owned()).await.expect("free once the script has ended"); assert_eq!(steps(), "3"); assert!(!lock.exists());
     }
+    /// On Windows neither the hub nor Git's sh can look up the other's process: a young lock is waited for, one of over ten minutes is cleared.
+    #[tokio::test] async fn on_windows_the_hub_and_the_script_go_by_the_age_of_each_others_locks() {
+        if !cfg!(windows) { return }
+        use std::time::Duration;
+        let (repo, plain, home) = (tmp("winrepo"), tmp("winplain"), tmp("winhome")); let reg = format!("{home}/history.trusted"); let n = b64url("win-t");
+        let write = |d: &str, t: &str| std::fs::write(format!("{d}/b.kicad_pcb"), t).unwrap();
+        let start = |d: &str| { let (d, reg) = (d.to_string(), reg.clone()); tokio::spawn(async move { step_capture(&d, "win-t", &reg).await }) };
+        let age = |p: &str| std::fs::File::options().write(true).open(p).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(700)).unwrap();
+        // the script's lock, made by the script's own lines, seen by the hub
+        g(&repo, &["init", "-q"]).await; write(&repo, "1"); assert!(step_capture(&repo, "win-t", &reg).await.contains("b.kicad_pcb"));
+        let lock = format!("{repo}/.git/backplane-{n}.steps.lock"); let lines = &STEP[STEP.find("\nborn()").unwrap()..STEP.find("\nold()").unwrap()];
+        let made = sh(&format!("{lines}\nme=\"$$ $(born $$)\"\ntake \"$1\" && cat \"$1\""), &[&lock], "/", &[]).await; assert!(made.out.trim().split(' ').filter(|w| w.parse::<u64>().is_ok()).count() == 2, "{:?}", made.out);
+        write(&repo, "2"); let step = start(&repo); tokio::time::sleep(Duration::from_secs(3)).await; assert!(!step.is_finished() && std::path::Path::new(&lock).exists(), "young: waited for");
+        age(&lock); assert!(step.await.unwrap().contains("b.kicad_pcb"), "old: cleared"); assert!(!std::path::Path::new(&lock).exists());
+        // the hub's lock, seen by the script (no git repository)
+        write(&plain, "1"); assert!(step_capture(&plain, "win-t", &reg).await.contains("b.kicad_pcb"));
+        let lock = format!("{plain}/.backplane/history.git/backplane-{n}.steps.lock"); assert!(super::super::exclusive::take(std::path::Path::new(&lock))); assert!(std::fs::read_to_string(&lock).unwrap().starts_with("win-"));
+        write(&plain, "2"); let step = start(&plain); tokio::time::sleep(Duration::from_secs(5)).await; assert!(!step.is_finished() && std::path::Path::new(&lock).exists(), "young: waited for");
+        age(&lock); assert!(step.await.unwrap().contains("b.kicad_pcb"), "old: cleared"); assert!(!std::path::Path::new(&lock).exists());
+    }
     /// Review of #2310: a tracked but ignored design file that went away and came back is in the step again (the hub does not skip
     /// `add -f` while a tracked file is missing), and a file marked assume-unchanged is checkpointed as it is on disk (its index is
     /// rebuilt, not copied, with the mark).
