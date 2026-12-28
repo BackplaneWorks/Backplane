@@ -389,3 +389,36 @@ async fn an_agent_whose_requests_a_restart_lost_is_told_once() {
     assert_eq!(given(&s3, "nothing was done"), 0); let n = len(&h3).await;
     rpc(&h3, "turn.start", json!({"thread":T1,"text":"go on"})).await; ended(&h3, n, T1).await; assert_eq!(given(&s3, "nothing was done"), 1); a3.shutdown();
 }
+
+/// The person's words end their hold on the thread's browser page at once: a message (not the hub's own retry), an answered question.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_or_an_answer_gives_the_browser_page_back() {
+    let (hub, ag, _sd) = codex_start("page-back").await;
+    crate::term::browser::start(&hub);
+    let br = crate::term::browser::get(&hub).unwrap();
+    let take = json!({"bot":T1,"op":"takeover"});
+    assert_eq!(rpc(&hub, "bots.browser", take.clone()).await["ok"], true);
+    assert_eq!(br.drive_of(T1).await, "takeover");
+    let from = len(&hub).await;
+    assert_eq!(
+        rpc(&hub, "turn.start", json!({"thread":T1,"text":"go on"})).await["ok"],
+        true
+    );
+    assert_eq!(br.drive_of(T1).await, "");
+    let ev = until(&hub, from, 20, |ev| {
+        ev.iter().any(|e| turn_is(e, "completed"))
+    })
+    .await;
+    let said = ev
+        .iter()
+        .filter(|e| is(e, "MessagePosted") && e["role"] == "user")
+        .count();
+    assert_eq!(said, 1, "only the person's own message: {ev:?}");
+
+    let id = receipt(&ag, "ask_user", json!({"question":"Which port?","options":["USB-C","Micro"]})).await;
+    assert_eq!(rpc(&hub, "bots.browser", take).await["ok"], true);
+    assert_eq!(br.drive_of(T1).await, "takeover");
+    ag.answer(&id, "USB-C").await.unwrap();
+    assert_eq!(br.drive_of(T1).await, "");
+    ag.shutdown();
+}

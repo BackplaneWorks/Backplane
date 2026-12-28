@@ -8,14 +8,19 @@
 use super::{browser::Browser, now_s, task::{self, In, Run}, tasks_fold::TaskFold, teach::{self, Teach, TeachBot}};
 use crate::{api::{Caller, Fut, HttpHandler, HttpReply, RpcHandler}, auth::Req, hub::Hub};
 use serde_json::{json, Value};
-use std::{collections::HashMap, path::PathBuf, sync::{Arc, OnceLock}};
-use tokio::sync::{mpsc, oneshot, Mutex};
+use std::{collections::HashMap, path::PathBuf, sync::{Arc, OnceLock}, time::Duration};
+use tokio::{sync::{mpsc, oneshot, Mutex}, time::Instant};
 
 pub const MAX_RUNS: usize = 256;
 pub const MAX_WAITERS: usize = 16;
 pub const KEEP_RUNS: usize = 20;
 pub const INPUT_QUEUE: usize = 64;
 pub const MAX_PAGES: usize = 1024;
+/// How long after the person's last input on a taken-over page the agent drives it again. Long enough to fetch a code or a password from
+/// another program. Clients say `takeover` again at most every 2 s while the person works on the page, so it never ends under their hands.
+pub const HAND_BACK_AFTER: Duration = Duration::from_secs(20);
+/// The most a person's message or answer waits for the page's queued input before it goes on (the release itself still comes).
+const SPOKE_WAIT: Duration = Duration::from_secs(1);
 
 pub(crate) struct RunRec { bot: String, slug: String, pub(crate) state: Run }
 #[derive(Default)]
@@ -25,7 +30,8 @@ type Waiters = std::sync::Mutex<HashMap<String, (String, oneshot::Sender<String>
 enum Input {
     Action { op: String, p: Value },
     Fit(Value),
-    HandBack { wake: bool, done: oneshot::Sender<()> },
+    /// `idle`: only when the person has not touched the page for that long.
+    HandBack { wake: bool, idle: Option<Duration>, done: oneshot::Sender<()> },
 }
 pub type Wake = Arc<dyn Fn(&str, String) + Send + Sync>;
 pub struct Driver {
@@ -40,6 +46,8 @@ pub struct Driver {
     pub(crate) sync_chunks: std::sync::atomic::AtomicUsize,
     pub(crate) waiters: Waiters,
     queues: std::sync::Mutex<HashMap<String, mpsc::Sender<Input>>>,
+    /// When the person last touched each taken-over page. Written under `st`; an entry has one `watch_idle` task, which alone removes it.
+    touched: std::sync::Mutex<HashMap<String, Instant>>,
     wake: std::sync::Mutex<Option<Wake>>,
 }
 
@@ -60,6 +68,7 @@ pub fn start(hub: &Arc<Hub>, br: Arc<Browser>) {
         sync_chunks: std::sync::atomic::AtomicUsize::new(0),
         waiters: Default::default(),
         queues: Default::default(),
+        touched: Default::default(),
         wake: Default::default(),
     });
     DRIVERS.get_or_init(Default::default).lock().unwrap().insert(hub.cfg.home.clone(), d.clone());
@@ -208,6 +217,44 @@ impl Driver {
     }
     async fn set_teach(&self, g: &mut DState, b: TeachBot) -> bool { let okk = g.teach.put(b.clone()); if okk { self.put_drive(&b).await } okk }
 
+    // ---- whose turn it is on a page ----
+    /// The person did something on `bot`'s page: it is theirs (while teaching it already is), and its idle time starts again.
+    /// False: too many pages are taken over.
+    async fn person_drives(self: &Arc<Self>, g: &mut DState, bot: &str) -> bool {
+        let b = g.teach.get(bot);
+        if b.drive.is_empty() && !self.set_teach(g, b.takeover()).await { return false }
+        self.touch(g, bot);
+        true
+    }
+    /// Restart the idle time of a taken-over page. A page being taught, or the agent's, has none.
+    fn touch(self: &Arc<Self>, g: &DState, bot: &str) {
+        if g.teach.get(bot).drive != "takeover" { return }
+        if self.touched.lock().unwrap().insert(bot.into(), Instant::now()).is_none() {
+            let (me, bot) = (self.clone(), bot.to_string());
+            tokio::spawn(async move { me.watch_idle(bot).await });
+        }
+    }
+    fn idle_for(&self, bot: &str, idle: Duration) -> bool { self.touched.lock().unwrap().get(bot).map_or(true, |at| at.elapsed() >= idle) }
+    /// Sleeps until the person has left the page alone for HAND_BACK_AFTER, then hands it back without a message: an idle thread stays idle,
+    /// and a `preview_*` call that waits for the page goes on.
+    async fn watch_idle(self: Arc<Self>, bot: String) {
+        loop {
+            let Some(at) = self.touched.lock().unwrap().get(&bot).copied() else { return };
+            tokio::time::sleep_until(at + HAND_BACK_AFTER).await;
+            if self.idle_for(&bot, HAND_BACK_AFTER) { self.release(&bot, Some(HAND_BACK_AFTER)).await; }
+            let g = self.st.lock().await;
+            if g.teach.get(&bot).drive != "takeover" { self.touched.lock().unwrap().remove(&bot); return }
+        }
+    }
+    /// The person wrote in `thread` or answered its question: its page is the agent's again now, not after the idle time.
+    pub async fn person_spoke(self: &Arc<Self>, thread: &str) {
+        let owner = browser_owner(&self.hub, thread);
+        if self.br.drive_of(&owner).await != "takeover" { return }
+        let me = self.clone();
+        let release = tokio::spawn(async move { me.release(&owner, None).await });
+        let _ = tokio::time::timeout(SPOKE_WAIT, release).await;
+    }
+
     // ---- bots.browser ----
     /// A page owner is a thread the log knows (or, with bots, a live bot): Cef.page.ok.
     async fn known_owner(&self, bot: &str) -> bool { !bot.is_empty() && Self::safe(bot) && (self.hub.model().await.threads.contains_key(bot) || crate::bots::api::chat_thread(&self.hub, bot).await.is_some()) }
@@ -221,7 +268,7 @@ impl Driver {
             // explicit person input: take the page over, send the command, and the helper's own reply goes back when it comes
             let cmd = s(p, "command").to_string();
             if !matches!(cmd.as_str(), "navigate" | "back" | "forward" | "reload" | "tabs") { return Some(Err("unsupported browser toolbar command".into())) }
-            let nb = b.takeover(); if !self.set_teach(&mut g, nb).await { return Some(Err("too many pages are taken over".into())) } drop(g);
+            if !self.person_drives(&mut g, bot).await { return Some(Err("too many pages are taken over".into())) } drop(g);
             let home = if cmd == "tabs" && p.get("new").and_then(Value::as_bool).unwrap_or(false) {
                 self.br.home_url().await
             } else {
@@ -260,10 +307,7 @@ impl Driver {
             }
             // remote clipboard sync: copy or cut the active selection on the remote page and return its text to the local client
             "copy" | "cut" => {
-                if b.drive.is_empty() {
-                    let nb = b.takeover();
-                    if !self.set_teach(&mut g, nb).await { return Some(Err("too many pages are taken over".into())) }
-                }
+                if !self.person_drives(&mut g, bot).await { return Some(Err("too many pages are taken over".into())) }
                 drop(g);
                 if far_call {
                     let line: Value = serde_json::from_str(&self.br.ask(bot, op, &json!({})).await).unwrap_or(Value::Null);
@@ -298,24 +342,27 @@ impl Driver {
                 Some(Ok(Value::Null))
             }
             "context" => {
-                if !self.set_teach(&mut g, b.takeover()).await { return Some(Err("too many pages are taken over".into())) }
+                if !self.person_drives(&mut g, bot).await { return Some(Err("too many pages are taken over".into())) }
                 drop(g);
                 let args = json!({"x":p["x"].as_u64().unwrap_or(0).min(1000),"y":p["y"].as_u64().unwrap_or(0).min(1000),
                     "action":s(p,"action"),"source":s(p,"source")});
                 let line: Value = serde_json::from_str(&self.br.ask(bot,"context",&args).await).unwrap_or_default();
                 Some(if line["ok"]==true { Ok(line["result"].clone()) } else { Err(s(&line,"error").into()) })
             }
-            "takeover" => { let nb = b.takeover(); if !self.set_teach(&mut g, nb).await { return Some(Err("too many pages are taken over".into())) } Some(Ok(Value::Null)) }
+            // also sent again while the person goes on: an embedded page's clicks and keys do not come through here
+            "takeover" => Some(if self.person_drives(&mut g, bot).await { Ok(Value::Null) } else { Err("too many pages are taken over".into()) }),
+            // no client of this version has a button for it: older apps do, and scripts
             "handback" => {
                 if b.drive != "takeover" { return Some(Ok(Value::Null)) }
                 // Wait behind the last keystroke, without holding the driver lock.
                 let (tx, rx) = oneshot::channel();
-                if !self.enqueue(bot, Input::HandBack { wake: true, done: tx }) { return Some(Err("browser input queue full".into())) }
+                if !self.enqueue(bot, Input::HandBack { wake: true, idle: None, done: tx }) { return Some(Err("browser input queue full".into())) }
                 drop(g);
                 Some(rx.await.map(|_| Value::Null).map_err(|_| "browser stopped".into()))
             }
             _ => {
                 if b.drive.is_empty() { return Some(Err("take over the browser first".into())) }
+                self.touch(&g, bot);
                 let queued = self.enqueue(bot, Input::Action { op: op.into(), p: p.clone() });
                 Some(if queued { Ok(Value::Null) } else { Err("browser input queue full".into()) })
             }
@@ -329,7 +376,7 @@ impl Driver {
             let (tx, mut rx) = mpsc::channel::<Input>(INPUT_QUEUE); q.insert(bot.to_string(), tx);
             let (me, bot) = (self.clone(), bot.to_string());
             tokio::spawn(async move {
-                let mut phone = false;
+                let mut phone: Option<Value> = None; // the size a phone gave the page
                 while let Some(i) = rx.recv().await {
                     match i {
                         Input::Action { op, p } => {
@@ -338,17 +385,21 @@ impl Driver {
                         Input::Fit(args) => {
                             if me.br.drive_of(&bot).await == "takeover" {
                                 me.br.ask(&bot, "resize", &args).await;
-                                phone = true;
+                                phone = Some(args);
                             }
                         }
-                        Input::HandBack { wake, done } => {
-                            if phone {
-                                me.br.ask(&bot, "resize", &json!({"restorePhone":true})).await;
-                                phone = false;
-                            }
+                        Input::HandBack { wake, idle, done } => {
+                            let still = |d: &Driver| idle.map_or(true, |i| d.idle_for(&bot, i));
+                            if !still(&me) { let _ = done.send(()); continue }
+                            let fit = phone.take();
+                            if fit.is_some() { me.br.ask(&bot, "resize", &json!({"restorePhone":true})).await; }
                             let mut g = me.st.lock().await;
                             let b = g.teach.get(&bot);
-                            if b.drive == "takeover" {
+                            if !still(&me) {
+                                // the person came back while the page took its own size: theirs again
+                                drop(g);
+                                if let Some(args) = fit { me.br.ask(&bot, "resize", &args).await; phone = Some(args); }
+                            } else if b.drive == "takeover" {
                                 me.set_teach(&mut g, b.handback()).await;
                                 drop(g);
                                 if wake {
@@ -507,7 +558,7 @@ impl Driver {
     }
 
     // ---- recorder events, expiry ----
-    async fn event(&self, o: &Value) {
+    async fn event(self: &Arc<Self>, o: &Value) {
         let page = s(o, "page").to_string();
         match s(o, "event") {
             "record" => {
@@ -522,7 +573,9 @@ impl Driver {
                     if full { self.br.ask(&page, "record", &json!({"on":false})).await; }
                 }
             }
-            "shield-click" => { let mut g = self.st.lock().await; let nb = g.teach.get(&page).takeover(); if !nb.idle() { self.set_teach(&mut g, nb).await; } }
+            "shield-click" => { let mut g = self.st.lock().await; self.person_drives(&mut g, &page).await; }
+            // input in the page itself (a wheel in the embedded browser reaches no client): the person's while they have it, else the agent's own
+            "activity" => { let g = self.st.lock().await; self.touch(&g, &page); }
             _ => {}
         }
     }
@@ -539,18 +592,18 @@ impl Driver {
     pub async fn answered(&self, ask: &str, answer: &str) -> bool {
         let w = self.waiters.lock().unwrap().remove(ask); match w { Some((_, tx)) => { let _ = tx.send(answer.to_string()); true } None => false }
     }
-    /// The person's answer also hands the browser back (TeachBack).
-    async fn back(self: &Arc<Self>, bot: &str) {
-        if self.br.drive_of(bot).await != "takeover" { return }
-        // A paused task resumes from its answer. Never also wake a second agent turn.
+    /// The page goes back to the agent, behind the person's queued input, with no message: whoever waits for it goes on by itself.
+    /// `idle`: only if the person has still not touched it for that long.
+    async fn release(self: &Arc<Self>, bot: &str, idle: Option<Duration>) {
+        if self.st.lock().await.teach.get(bot).drive != "takeover" { return }
         let sender = self.queues.lock().unwrap().get(bot).cloned();
         if let Some(sender) = sender {
             let (done, rx) = oneshot::channel();
-            if sender.send(Input::HandBack { wake: false, done }).await.is_ok() && rx.await.is_ok() { return }
+            if sender.send(Input::HandBack { wake: false, idle, done }).await.is_ok() && rx.await.is_ok() { return }
         }
         let mut g = self.st.lock().await;
         let b = g.teach.get(bot);
-        if b.drive == "takeover" { self.set_teach(&mut g, b.handback()).await; }
+        if b.drive == "takeover" && idle.map_or(true, |i| self.idle_for(bot, i)) { self.set_teach(&mut g, b.handback()).await; }
     }
 
     pub async fn task_block(&self, owner: &str) -> String {
@@ -634,7 +687,7 @@ impl Driver {
         let Ok(answer) = rx.await else { return (false, json!({"error":"Task cancelled"})) };
         if answer.is_empty() || answer == "stop" { crate::agents::mcp::dismissed() }
         { let mut g = self.st.lock().await; if let Some(r) = g.runs.get_mut(run) { r.state = task::step(&r.state, &In::Answer(answer.clone())); } }
-        self.back(bot).await;
+        self.release(bot, None).await; // a paused task goes on from its answer: never also wake a second turn
         (true, Value::String(teach::pause_reply(&answer)))
     }
     async fn end(&self, thread: &str, a: &Value, now: u64) -> (bool, Value) {

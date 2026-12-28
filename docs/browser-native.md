@@ -36,8 +36,12 @@ or a runtime under `$XDG_CACHE_HOME/backplane/cef-runtime/<version>/`. Without
 a usable runtime, Embedded reports the error and Chrome continues to work.
 
 The page initially belongs to the agent. Clicking it consumes that first
-click, takes control, and focuses Chromium. Hand back restores agent control;
-agent preview actions are refused during takeover or teaching. Bot teaching
+click, takes control, and focuses Chromium. There is no button to give it back:
+the hub returns control to the agent after 20 s without input from the person
+(click, key, wheel, address or toolbar), without a message, or at once when they
+send a message or answer a question in that thread. An agent's preview action
+waits up to 45 s for the page and is then refused; during teaching, which only
+the person ends, it is refused at once. Bot teaching
 records native clicks. The window hides its Chromium child under overlays
 and restores it after dismissal. An empty Browser tab creates no page.
 
@@ -47,7 +51,7 @@ embed. Placement is accepted only from the window that supplied the parent.
 
 Validation covers a real app and CEF on a private Xvfb: visible page pixels,
 CDP click/type/snapshot on that page, swallowed takeover click, native typing,
-handback, focus return, palette, resize, per-thread state, popup links, bot
+automatic hand-back, focus return, palette, resize, per-thread state, popup links, bot
 teaching, remote JPEG delivery, no local JPEG decode in CEF mode, and repeated
 engine switching. The window-driven test (`test/tools/cef_window.ts`) went with the native window; helper checks live under
 `tools/browser/test/` and `tools/cef/test/`.

@@ -104,7 +104,7 @@ pub fn taught(name: &str, t: &Task) -> String {
     format!("[taught: {name}] The person just showed you this task in your browser. Learn it from the recording: read it with task_get, improve the description and notes, mark decision points, and save it with task_save. On replay, use task_pause with risky=true for check steps, wait for the specified text for waits, and verify downloads without repeating their initiating click. Steps: {}", t.steps.iter().map(line).collect::<Vec<_>>().join("; "))
 }
 pub fn run_msg(slug: &str, params: &str) -> String { format!("[task: {slug}] Run the task skill {slug} with {params}.") }
-/// The message that wakes the owning thread or bot when the person clicks "Hand back" in the browser.
+/// The message that wakes the owning thread or bot when a client asks for the hand-back itself (`handback`: older apps' button, scripts).
 pub fn handback_msg(tabs_json: Option<&str>) -> String {
     let parsed: J = tabs_json.and_then(|s| serde_json::from_str(s).ok()).unwrap_or(J::Null);
     let active = parsed["tabs"].as_array().and_then(|ts| ts.iter().find(|t| t["active"] == true));

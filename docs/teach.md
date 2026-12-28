@@ -79,7 +79,7 @@ summary}`.
 ## Stuck and take over
 
 ```
-Running -pause(kind,q)-> Waiting(ask) -Take over-> PersonDrives -Hand back-> Running
+Running -pause(kind,q)-> Waiting(ask) -input-> PersonDrives -20 s idle, a message or an answer-> Running
                           |  '-Continue / Confirm-> Running   '-Skip step-> Running(n+1)
                           '-Stop task-> Ended(stopped)          Running -end-> Ended(ok|failed)
 ```
@@ -96,8 +96,10 @@ Requests (client → hub, like `bots.routine`):
   `click {x, y}` and `mouse {type: down|move|up, x, y}` with x, y in
   thousandths of the frame (0..1000, `Task.scale` against the viewport);
   `type {text}`; `press {key}` (Playwright key names); `scroll {dy}`;
-  `navigate {url}`; `back`; `reload`; `takeover` (the person drives); `handback`
-  (the bot drives again). Input other than takeover is refused while the bot
+  `navigate {url}`; `back`; `reload`; `takeover` (the person drives, until 20 s
+  after their last input or their next message or answer; never during a teach);
+  `handback` (the bot drives again and is woken with a message; for scripts and
+  older apps). Input other than takeover is refused while the bot
   drives and no take over or teaching is on.
 - `bots.teach {bot, op}`: `start` (the person drives, recording on),
   `note {text}`, `wait {text}`, `checkpoint {text}`, `edit {step,text}`, `stop` (recording off, the draft kept for review),

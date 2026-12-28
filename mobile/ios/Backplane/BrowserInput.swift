@@ -51,3 +51,18 @@ enum BrowserInput {
     /// Finger travel, in points, under which a touch is a tap (a click), not a drag.
     static let slop = 10.0
 }
+
+/// When the person's next input says `takeover` first: when they do not have the page, and again every `again` ms while they go on, which keeps
+/// the hub from handing it back under them. One that is still on its way is not said twice.
+struct BrowserClaim {
+    static let again = 2000
+    private var said = 0
+    private var asked = false
+    mutating func due(driving: Bool, now: Int) -> Bool {
+        if (driving || asked) && now - said < Self.again { return false }
+        said = now; asked = true
+        return true
+    }
+    /// The hub answered, or it never will.
+    mutating func settled() { asked = false }
+}

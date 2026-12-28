@@ -260,9 +260,9 @@ impl BrowserPage {
         cx.notify();
     }
     pub fn set_taken(&mut self, taken: bool, cx: &mut Context<Self>) {
-        if self.bar.taken != taken { self.bar.taken = taken; cx.notify(); }
+        if self.bar.claim.taken != taken { self.bar.claim.taken = taken; cx.notify(); }
         #[cfg(feature = "cef")]
-        if let Some(c) = &self.cef { c.update(cx, |p, cx| { if p.taken != taken { p.taken = taken; cx.notify(); } }); }
+        if let Some(c) = &self.cef { c.update(cx, |p, cx| { if p.claim.taken != taken { p.claim.taken = taken; cx.notify(); } }); }
     }
     pub(crate) fn settled(&self, _cx: &App) -> Option<&'static str> {
         #[cfg(feature = "cef")]
@@ -444,16 +444,32 @@ pub fn page_shortcut(key: &str, shift: bool) -> Option<serde_json::Value> {
     /* i18n-ok: Playwright key chords */ let k = match key { "a" => "ControlOrMeta+a", "c" => "ControlOrMeta+c", "x" => "ControlOrMeta+x", "z" if shift => "Shift+ControlOrMeta+z", "z" => "ControlOrMeta+z", "y" => "ControlOrMeta+y", _ => "" };
     (!k.is_empty()).then(|| serde_json::json!({"op": "press", "key": k}))
 }
+/// Whether the person has the page, as far as this window knows, and when it last said so to the hub. The hub gives the page back to the agent after a time
+/// without the person's input, and the input in an embedded page never passes through it: so `takeover` is said again while they go on, AGAIN apart at most.
+/// The first input after a pause then also comes with one, whatever the hub did meanwhile.
+#[derive(Default)]
+pub struct Claim { pub taken: bool, said: Option<Instant> }
+impl Claim {
+    pub const AGAIN: Duration = Duration::from_secs(2);
+    /// The person did something on the page: whether to say `takeover` (and it counts as said).
+    pub fn due(&mut self, now: Instant) -> bool {
+        let due = !self.taken || self.said.is_none_or(|t| now.duration_since(t) >= Self::AGAIN);
+        if due { self.said(now); }
+        due
+    }
+    /// The hub was told, by `takeover` or by a command that takes the page over itself.
+    pub fn said(&mut self, now: Instant) { self.taken = true; self.said = Some(now); }
+}
 /// The normal browser chrome over the hub's frames: back, forward, reload, an address field, tabs (select, close, new) and the person's mouse, wheel and keys on the page.
-/// Everything goes to the hub as `bots.browser` (the toolbar commands and the person's input; the first one takes the page over from the agent, and "Hand back"
-/// returns it), the tabs come back as the helper's `tabs` event (info `browser.tabs.<owner>`).
+/// Everything goes to the hub as `bots.browser` (the toolbar commands and the person's input; the first one takes the page over from the agent, and the hub
+/// returns it once the person leaves it alone, or writes in the thread), the tabs come back as the helper's `tabs` event (info `browser.tabs.<owner>`).
 pub struct Bar { pub(super) hub: tokio::sync::mpsc::Sender<crate::hub::Command>, pub(super) owner: String, wake: std::sync::mpsc::SyncSender<()>, asks: Arc<Asks>, /// of the picture that the next frame draws (browser_shots.rs)
-    ticket: u64, tabs: Vec<(String, String, String, bool)>, pub(super) url: String, text: String, edit: bool, taken: bool, offline: bool, fresh: bool,
+    ticket: u64, tabs: Vec<(String, String, String, bool)>, pub(super) url: String, text: String, edit: bool, pub(super) claim: Claim, offline: bool, fresh: bool,
     pub(super) context:super::frame_menu::ContextState, dragging: bool, last_drag: (u32, u32), last_drag_at: Option<Instant>,
     focus: FocusHandle, bar_focus: FocusHandle, bounds: Arc<std::sync::Mutex<Option<Bounds<Pixels>>>>, image: (f32, f32), sent_view: (u32, u32, u16), sent_at: Option<Instant> }
 impl Bar {
     fn new(cx: &mut Context<BrowserPage>, hub: tokio::sync::mpsc::Sender<crate::hub::Command>, owner: String, wake: std::sync::mpsc::SyncSender<()>, asks: Arc<Asks>) -> Self {
-        Bar { context:Default::default(), hub, owner, wake, asks, ticket: 0, tabs: Vec::new(), url: String::new(), text: String::new(), edit: false, taken: false, offline: false, fresh: false, dragging: false, last_drag: (0, 0), last_drag_at: None, focus: cx.focus_handle(), bar_focus: cx.focus_handle(), bounds: Arc::default(), image: (1.0, 1.0), sent_view: (0, 0, 0), sent_at: None }
+        Bar { context:Default::default(), hub, owner, wake, asks, ticket: 0, tabs: Vec::new(), url: String::new(), text: String::new(), edit: false, claim: Claim::default(), offline: false, fresh: false, dragging: false, last_drag: (0, 0), last_drag_at: None, focus: cx.focus_handle(), bar_focus: cx.focus_handle(), bounds: Arc::default(), image: (1.0, 1.0), sent_view: (0, 0, 0), sent_at: None }
     }
     fn rpc(&self, p: serde_json::Value) { self.rpc_tag(p, "browser"); }
     fn rpc_tag(&self, p: serde_json::Value, tag: &'static str) { let _ = self.hub.try_send(crate::hub::Command::Rpc("bots.browser".into(), crate::screens::settings::Secret(p), tag)); let _ = self.wake.try_send(()); }
@@ -461,9 +477,10 @@ impl Bar {
         if self.offline { return }
         self.asks.act();
         let mut p = serde_json::json!({"bot": self.owner, "op": "toolbar", "command": command}); if let (Some(o), Some(e)) = (p.as_object_mut(), extra.as_object()) { for (k, v) in e { o.insert(k.clone(), v.clone()); } }
-        self.taken = true; self.rpc(p);
+        self.claim.said(Instant::now()); self.rpc(p);
     }
-    pub(super) fn input(&mut self, p: serde_json::Value) { if self.offline { return } self.asks.act(); if !self.taken { self.taken = true; self.rpc(serde_json::json!({"bot": self.owner, "op": "takeover"})); } let mut p = p; p["bot"] = self.owner.clone().into(); self.rpc(p); }
+    fn take_over(&mut self) { if self.claim.due(Instant::now()) { self.rpc(serde_json::json!({"bot": self.owner, "op": "takeover"})); } }
+    pub(super) fn input(&mut self, p: serde_json::Value) { if self.offline { return } self.asks.act(); self.take_over(); let mut p = p; p["bot"] = self.owner.clone().into(); self.rpc(p); }
     pub fn set_tabs(&mut self, text: &str) {
         eprintln!("GPUI_LOG {{\"browser_tabs\":{}}}", serde_json::Value::String(text.chars().take(600).collect()));
         let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else { self.tabs.clear(); return };
@@ -485,8 +502,6 @@ impl Bar {
             NewTab => { self.toolbar("tabs", serde_json::json!({"new": true})); self.text.clear(); self.edit = true; self.fresh = false; window.focus(&self.bar_focus); }
             Select(id) => self.toolbar("tabs", serde_json::json!({"selectId": id})), Close(id) => self.toolbar("tabs", serde_json::json!({"closeId": id})),
             FocusBar => { window.focus(&self.bar_focus); self.text = self.url.clone(); self.edit = true; self.fresh = true; }
-            TakeOver => { self.taken = true; self.rpc(serde_json::json!({"bot": self.owner, "op": "takeover"})); }
-            HandBack => { self.taken = false; self.rpc(serde_json::json!({"bot": self.owner, "op": "handback"})); }
         }
     }
     fn go(&mut self) {
@@ -525,7 +540,7 @@ impl Bar {
             }
             if k.key == "c" || k.key == "x" {
                 let op = if k.key == "c" { "copy" } else { "cut" };
-                if !self.taken { self.taken = true; self.rpc(serde_json::json!({"bot": self.owner, "op": "takeover"})); }
+                self.take_over();
                 self.rpc_tag(serde_json::json!({"bot": self.owner, "op": op}), "browser-clip");
                 cx.stop_propagation();
                 return;
@@ -556,7 +571,7 @@ impl Bar {
         let focused = self.bar_focus.is_focused(window); let bounds = self.bounds.clone(); let (asks, ticket) = (self.asks.clone(), self.ticket);
         let tabs: Vec<chrome::TabView> = self.tabs.iter().map(|(id, title, url, on)| chrome::TabView { id: id.clone(), title: title.clone(), url: url.clone(), active: *on }).collect();
         let value = if focused && self.edit { self.text.clone() } else { self.url.clone() };
-        let (header, strip) = chrome::render(tools, owner, &tabs, chrome::NavIn { light, value, focused, taken: self.taken && !self.offline, have: !self.tabs.is_empty() && !self.offline, loading: false, can_back: !self.offline, can_forward: !self.offline, bar_focus: &self.bar_focus }, window, cx,
+        let (header, strip) = chrome::render(tools, owner, &tabs, chrome::NavIn { light, value, focused, taken: self.claim.taken && !self.offline, have: !self.tabs.is_empty() && !self.offline, loading: false, can_back: !self.offline, can_forward: !self.offline, bar_focus: &self.bar_focus }, window, cx,
             |this: &mut BrowserPage, a, w, cx| { this.bar.act(a, w); cx.notify(); }, |this, e, w, cx| { this.bar.key(e, w, cx); cx.notify(); });
         if crate::streamer::is_on() {
             return div().size_full().flex().flex_col().bg(c("bg")).child(header).child(strip)
@@ -761,6 +776,14 @@ mod tests {
         });
     }
     /// A person's download fetched from the hub lands in the folder under its name, then under a name not taken; a refusal is said.
+    #[test] fn takeover_is_said_first_then_again_while_the_person_goes_on_and_after_a_hand_back() {
+        use super::Claim; use std::time::{Duration, Instant};
+        let (mut c, t) = (Claim::default(), Instant::now()); let ms = Duration::from_millis(1);
+        assert!(c.due(t) && c.taken); assert!(!c.due(t + Claim::AGAIN - ms), "not with every key");
+        assert!(c.due(t + Claim::AGAIN)); assert!(!c.due(t + Claim::AGAIN + ms));
+        c.taken = false; assert!(c.due(t + Claim::AGAIN + ms), "the hub gave it back");
+        c.said(t + Claim::AGAIN * 2); assert!(!c.due(t + Claim::AGAIN * 2 + ms), "a toolbar command said it");
+    }
     #[test] fn a_download_from_the_hub_lands_under_a_name_not_taken() {
         use std::io::{Read, Write};
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let port = l.local_addr().unwrap().port();

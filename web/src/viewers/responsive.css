@@ -838,24 +838,20 @@ html.light .bp-v-overlay {
   justify-content: center;
   gap: 5px;
   padding: 0 7px;
-  border-color: var(--line);
-  background: var(--panel);
+  color: var(--dim);
+  font-size: 12px;
+  white-space: nowrap;
 }
+.bp-browser-header .bp-browser-control[hidden] { display: none; }
 .bp-browser-control::before {
   content: "";
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--accent);
+  border: 1px solid var(--dim);
 }
-.bp-browser-header .bp-browser-control.is-on {
-  background: var(--accent);
-  color: var(--on-accent);
-}
-.bp-browser-control.is-on::before { background: currentColor; }
-.bp-browser-header .bp-browser-control:hover:not(:disabled) { background: var(--raise); color: var(--text); }
-.bp-browser-control span + span::before { content: "· "; }
-.bp-browser-control span:empty { display: none; }
+.bp-browser-header .bp-browser-control.is-on { color: var(--text); }
+.bp-browser-control.is-on::before { border-color: var(--accent); background: var(--accent); }
 
 .bp-browser-url-form {
   position: relative;
@@ -934,8 +930,7 @@ html.light .bp-v-overlay {
 }
 
 @container browser-bar (max-width: 380px) {
-  .bp-browser-control span:first-child:has(+ span:not(:empty)) { display: none; }
-  .bp-browser-control span + span::before { content: none; }
+  .bp-browser-header .bp-browser-control { gap: 0; padding: 0 3px; font-size: 0; }
 }
 
 @container browser-bar (max-width: 365px) {
@@ -1027,7 +1022,6 @@ html.light .bp-v-overlay {
 }
 
 @container browser-bar (max-width: 305px) {
-  .bp-browser-control span { display: none; }
   .bp-browser-header .bp-v-btn { min-width: 21px; padding: 0 1px; }
   .bp-browser-nav { gap: 0; }
 }

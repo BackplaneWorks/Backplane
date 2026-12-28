@@ -784,7 +784,7 @@ await page.waitForSelector('[data-testid="browser-error"]:not([hidden])', {{ tim
 await page.waitForTimeout(400);
 // Verify offline controls are disabled and keystrokes are ignored during outage
 const offlineDisabled = await page.evaluate(() => {{
-  const btn = document.querySelector('[data-testid="browser-handback"], [data-testid="browser-takeover"]');
+  const btn = document.querySelector('[data-testid="browser-reload"]');
   return Boolean(btn && btn.disabled);
 }});
 if (!offlineDisabled) throw new Error("Expected browser controls to be disabled while offline");

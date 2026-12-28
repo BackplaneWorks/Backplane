@@ -24,7 +24,10 @@ final class BrowserPane {
     var unavailable = false
     var error = ""
     var switching = false
+    /// The person may work on the page. Their first input takes it over; while a task is being taught it is not this phone's.
+    var open: Bool { ready && !switching && drive != "teach" }
     var driving: Bool { ready && drive == "takeover" }
+    @ObservationIgnored private var claim = BrowserClaim()
     @ObservationIgnored private var frames: AsyncStream<Void>.Continuation?
     @ObservationIgnored private var token = UUID()
     @ObservationIgnored private var queue: [(String, [String: Any])] = []
@@ -47,7 +50,7 @@ final class BrowserPane {
         let key = UUID(), generation = client.browserGeneration
         token = key
         ready = false; frame = nil; drive = ""; unavailable = false; error = ""
-        queue.removeAll(); sending = false; switching = false
+        queue.removeAll(); sending = false; switching = false; claim.settled()
         guard client.conn == .online else { return }
         var sub = 0
         defer {
@@ -106,9 +109,13 @@ final class BrowserPane {
     }
 
     func send(_ client: DataClient, _ thread: String, _ op: String, _ args: [String: Any] = [:]) {
-        guard ready, client.conn == .online, !switching, driving || op == "takeover" else { return }
+        guard open, client.conn == .online else { return }
         let generation = client.browserGeneration, key = token
-        if op == "takeover" || op == "handback" || op == "answer" { switching = true }
+        switch op {
+        case "answer": switching = true
+        case "viewport": guard driving else { return } // the page's size is not input
+        default: if claim.due(driving: driving, now: Int(ProcessInfo.processInfo.systemUptime * 1000)) { queue.append(("takeover", [:])) }
+        }
         // Fold only consecutive motion. Taps, text and control transitions are ordering barriers.
         if op == "scroll", let last = queue.last, last.0 == op {
             var combined = args
@@ -133,10 +140,9 @@ final class BrowserPane {
                     }
                     try await client.browser(thread, action, fields)
                     guard token == key else { return }
-                    if action == "takeover" { if drive != "teach" { drive = "takeover" }; switching = false }
-                    if action == "handback" { drive = ""; switching = false }
+                    if action == "takeover" { claim.settled(); if drive != "teach" { drive = "takeover" } }
                 } catch {
-                    if token == key { self.error = error.localizedDescription; queue.removeAll() }
+                    if token == key { self.error = error.localizedDescription; queue.removeAll(); claim.settled() }
                     return
                 }
             }
@@ -183,7 +189,7 @@ struct DataBrowserTab: View {
     @FocusState private var editing: Bool
     @Environment(\.scenePhase) private var scene
     @State private var review = false
-    private var control: Bool { page.driving && !page.switching && client.conn == .online }
+    private var control: Bool { page.open && client.conn == .online }
     private var ask: DAsk? { client.entries[thread.id]?.last { $0.ask?.isOpen == true && $0.ask?.kind == "browser" }?.ask }
     private func send(_ op: String, _ args: [String: Any] = [:]) { page.send(client, thread.id, op, args) }
     private func press(_ key: String) { send("press", ["key": key]) }
@@ -208,8 +214,9 @@ struct DataBrowserTab: View {
                             if client.conn == .online { Button(Tr.t("Retry")) { retry += 1 } }
                         }.foregroundStyle(.secondary).padding()
                     } else { ProgressView(Tr.k("web.browser.loading")) }
-                }.task(id: "\(control)-\(geo.size)") {
-                    guard control, geo.size.width >= 64, geo.size.height >= 64 else { return }
+                // The hub gives the page its own size back with the hand-back: each takeover fits it to this phone again.
+                }.task(id: "\(control && page.driving)-\(geo.size)") {
+                    guard control, page.driving, geo.size.width >= 64, geo.size.height >= 64 else { return }
                     try? await Task.sleep(for: .milliseconds(180))
                     if !Task.isCancelled { send("viewport", ["width": Int(geo.size.width), "height": Int(geo.size.height), "mobile": true]) }
                 }
@@ -221,7 +228,7 @@ struct DataBrowserTab: View {
         .task(id: "\(thread.id)|\(client.usingKey)|\(client.conn)|\(scene == .background)|\(retry)") {
             if scene != .background { await page.watch(client, thread: thread.id, show: true) }
         }
-        .alert(Tr.t("Hand back"), isPresented: $review, presenting: ask) { question in
+        .alert(Tr.t("Browser"), isPresented: $review, presenting: ask) { question in
             ForEach(question.options) { choice in
                 Button(pauseLabel(choice)) { send("answer", ["ask": question.id, "answer": choice.id]) }
             }
@@ -249,19 +256,20 @@ struct DataBrowserTab: View {
                 Button(Tr.t("Go"), action: navigate).accessibilityIdentifier("data.browser.go")
             } else if page.drive == "teach" {
                 Text(Tr.t("Recording")).font(.caption)
-            } else {
+            } else if ask != nil {
                 Button {
-                    typing = false
-                    if page.driving && ask != nil { review = true }
-                    else { send(page.driving ? "handback" : "takeover") }
+                    typing = false; review = true
                 } label: {
-                    Text(page.driving ? Tr.t("Hand back") : Tr.t("Take over"))
+                    Text(Tr.k("teach.choice.continue"))
                         .font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
                         .padding(.horizontal, 12).frame(height: 40)
                 }
                 .buttonStyle(.borderedProminent).controlSize(.mini)
-                .disabled(!page.ready || page.switching || client.conn != .online)
-                .accessibilityIdentifier(page.driving ? "data.browser.handback" : "data.browser.takeover")
+                .disabled(!control)
+                .accessibilityIdentifier("data.browser.answer")
+            } else if page.ready {
+                Text(Tr.k(page.driving ? "secret.you" : "model.col.agent")).font(.footnote).foregroundStyle(.secondary)
+                    .padding(.horizontal, 6).accessibilityIdentifier("data.browser.driver")
             }
         }.padding(.horizontal, 8).frame(minHeight: 54)
     }

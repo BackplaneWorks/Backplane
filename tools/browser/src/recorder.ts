@@ -16,6 +16,10 @@ export const RECORDER_SCRIPT = String.raw`(() => {
     return last;
   };
   try { const r = send({ q: "on?" }); if (r && r.then) r.then((v) => { if (v) on = true; }, () => {}); } catch (e) {}
+  // real input in the page, recording or not, at most one word in 2 s: the hub does not hand a page back while the person is still on it
+  let told = 0;
+  const busy = (e) => { const now = Date.now(); if (e.isTrusted && now - told >= 2000) { told = now; send({ q: "active" }); } };
+  for (const type of ["wheel", "pointerdown", "keydown", "touchmove"]) window.addEventListener(type, busy, { capture: true, passive: true });
 
   // words, not substrings: "footprint" or "discard" are not secrets
   const SECRET_RE = /\bcard\b|card.?(num|no\b)|cc.?(num|no\b)|\bcvv|\bcvc|\biban\b|\bssn\b|social.?security|\bpin\b|\botp\b|\b2fa\b|one.?time|security.?code|passcode/i;

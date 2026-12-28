@@ -236,7 +236,7 @@ pub struct Screens {
     pub browser_tabs: HashMap<String, String>,
     /// Which shows of an agent's page this window answered, and where the person left the Browser (browser_reveal.rs).
     pub browser_reveal: browser_reveal::Reveal,
-    /// Latest `drive.<owner>` mode received from the hub ("" / "takeover" / "teach"), kept across tab switches so "Hand back" stays accurate.
+    /// Latest `drive.<owner>` mode received from the hub ("" / "takeover" / "teach"), kept across tab switches: a page opened again knows who drives it.
     pub browser_teach: HashMap<(String,bool), String>,
     pub browser_drive: HashMap<String, String>,
     /// The embedded KiCad editor (viewers/kicad_pane.rs) while the person edits, and every `editor.kicad.<digest>` the hub published (JSON).

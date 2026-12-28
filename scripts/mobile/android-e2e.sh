@@ -97,15 +97,16 @@ tapt "Diff" exact; sleep 3; want "CHANGES"; if [ "${ONLY:-}" = viewer ]; then wa
 $A input swipe 900 320 100 320 250; sleep 1; tapt "Review" exact; sleep 2; want "Checks" exact; tapt "Run checks" exact; sleep 8; shot 36-checks; tapt "BOM" exact; sleep 6; shot 37-bom
 tapt "Comments" exact; sleep 2; tapf; typ "check%sthe%sdecoupling"; tapt "Add" exact; sleep 3; want "check the decoupling"; shot 38-comment; tapt "resolve"; sleep 2; want "resolved"; shot 39-resolved
 if [ "${LIVE:-}" = 1 ]; then
-  # a real page in the helper's Chrome: take over, open it by address, tap its button, type into its box, press Enter and Backspace, drag to scroll;
+  # a real page in the helper's Chrome: open it by address (the first input takes it over), tap its button, type into its box, press Enter and Backspace, drag to scroll;
   # the page's own server hears each (test/mobile/live_page.py). Points on the page (a 1280x800 viewport) are found on the picture's bounds.
   EV=$ROOT/build/mobile/live-events.txt; rm -f $EV; python3 $ROOT/test/mobile/live_page.py 3899 $EV & LP=$!; trap 'kill $LP 2>/dev/null' EXIT   # a failed step stops it too
   heard() { for i in 1 2 3 4 5 6 7 8 9 10; do grep -q "$1" $EV 2>/dev/null && { echo "ok   $2"; return 0; }; sleep 1; done; echo "FAIL: $2 (the page heard: $(tr '\n' '|' < $EV 2>/dev/null))"; kill $LP 2>/dev/null; exit 1; }
   pg() { set -- $($UI bounds "Browser page" exact) $1 $2 || { echo "FAIL: no picture of the page"; exit 1; }; echo $(($1 + $5 * ($3 - $1) / 1280)) $(($2 + $6 * ($4 - $2) / 800)); }
-  $A input swipe 900 320 100 320 250; sleep 1; tapt "Browser" exact; sleep 2; tapt "Take over"; want "Hand back"; want "↻" exact; want "⏎" exact
+  $A input swipe 900 320 100 320 250; sleep 1; tapt "Browser" exact; sleep 2; want "Agent" exact; want "↻" exact; want "⏎" exact
   $UI edit 1 >/dev/null && echo "ok   the key field is there (the second text field)" || { echo "FAIL: no key field"; shot fail-keys; exit 1; }
   tapf 0; $A input text "127.0.0.1:3899"; sleep 1; tapt "Go" exact; sleep 12; shot 32l-live-page
   $A input keyevent KEYCODE_BACK; sleep 2; shot 33l0-live-no-keyboard
+  $A input tap $(pg 20 780); want "You" exact; sleep 25; want "Agent" exact   # left alone, the page goes back to the agent on its own
   $A input tap $(pg 640 400); sleep 4; shot 33l-live-after-click
   heard "^click" "a tap on the page's button reached the page"
   $A input tap $(pg 640 160); sleep 2                     # the page's box takes the focus
@@ -122,5 +123,5 @@ if [ "${LIVE:-}" = 1 ]; then
   kill $LP 2>/dev/null
   echo "e2e: all steps passed"; exit 0
 fi
-$A input swipe 900 320 100 320 250; sleep 1; tapt "Browser" exact; sleep 3; want "Take over"; shot 32-browser; tapt "Take over"; want "Hand back"; $A input tap 540 700; sleep 2; gone "take over the browser first"; shot 33-browser-driving
+$A input swipe 900 320 100 320 250; sleep 1; tapt "Browser" exact; sleep 3; want "Agent" exact; shot 32-browser; $A input tap 540 700; want "You" exact; gone "take over the browser first"; shot 33-browser-driving
 echo "e2e: all steps passed"

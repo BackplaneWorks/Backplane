@@ -2,8 +2,8 @@
 //! request, spoken to in JSON lines, one persistent Chrome profile at <home>/browser-profile and every page's JPEG frames in <home>/shots.
 //! Pages are keyed by an owner (the thread's id here; a bot's id once the bots lane has bots), so each thread's preview_* tools drive a page of their
 //! own. The `preview_*` MCP tools (op = the name after `preview_`), `browser.close` (thread.delete closes the thread's page), the helper's frame
-//! events (`{"t":"shot","bot":<owner>,"n":N}` to every client) and the take-over rule (while the person drives, the agent's calls are refused and
-//! never reach the helper; set by the teach driver through `set_drive`).
+//! events (`{"t":"shot","bot":<owner>,"n":N}` to every client) and the take-over rule (while the person drives, the agent's calls wait for the page, are refused
+//! after TURN_WAIT and never reach the helper; set by the teach driver through `set_drive`).
 //! Bounded: at most MAX_PENDING calls in flight (more answer "busy"), a call waits at most CALL_TIMEOUT, helper lines over MAX_LINE are skipped
 //! without being kept (a reply that long fails its call when its id leads the line; otherwise that call waits out CALL_TIMEOUT), the helper's input
 //! queue holds 64 lines, at most MAX_OWNERS page owners are remembered. A hub on a copied log (BACKPLANE_COPY=1) starts no helper (its pages and tasks name real sites).
@@ -22,13 +22,17 @@ pub const MAX_PARKED: usize = 32;
 /// Overridable via `BACKPLANE_BROWSER_IDLE_SECS` (`0` disables idle reaping).
 pub const DEFAULT_IDLE_SECS: u64 = 900;
 const ACTIVE_WATCH_GRACE: Duration = Duration::from_secs(10);
-/// Teach.refusal
-pub const REFUSAL: &str = "The person has the browser (teaching or taking over); wait for them to hand it back.";
+/// How long an agent's call waits for a page the person has taken over before it is refused.
+pub const TURN_WAIT: Duration = Duration::from_secs(45);
+/// Teach.refusal: the page is taken over.
+pub const REFUSAL: &str = "The person is using the browser. It is yours again 20 seconds after they stop, or as soon as they write or answer in this thread. Call again to go on waiting.";
+/// The page is being taught: it ends when the person saves or discards the recording.
+pub const REFUSAL_TEACH: &str = "The person is teaching a task in the browser. It is yours again when they finish the recording.";
 const NO_HELPER: &str = "the Backplane browser could not start: no backplane-browser helper next to the hub, in ~/.local/share/backplane or on PATH (set BACKPLANE_BROWSER=/path, or build it with scripts/build-browser.sh)";
 
 #[derive(Default)]
 struct St { input: Option<mpsc::Sender<String>>, pid: Option<u32>, exited: Option<watch::Receiver<bool>>, last_active: Option<std::time::Instant>, pending: HashMap<u64, oneshot::Sender<String>>, next: u64, gen: u64, drive: HashMap<String, String>, tabs: HashMap<String, String>, /** each owner's last http(s) address: what its page opens again after a helper that went away */ last: HashMap<String, String>, /** when an agent last showed its owner's page (preview_open, preview_navigate), ms: `shown` in the tabs info */ shown: HashMap<String, u64>, /** the owners whose page is said to be parked, oldest first */ parked: std::collections::VecDeque<String>, cast: HashMap<String, std::time::Instant>, far_watchers: HashMap<(String, String), (std::time::Instant, Option<std::time::Instant>)>, downloads: Vec<(String, PathBuf, String)> }
-pub struct Browser { hub: Arc<Hub>, st: Mutex<St>, exe: Option<PathBuf>, events: tokio::sync::broadcast::Sender<Value>, idle_ms: AtomicU64, pub(crate) shots: Arc<super::shots::Shots> }
+pub struct Browser { hub: Arc<Hub>, st: Mutex<St>, exe: Option<PathBuf>, events: tokio::sync::broadcast::Sender<Value>, idle_ms: AtomicU64, /** the driver of some page changed */ drove: tokio::sync::Notify, pub(crate) shots: Arc<super::shots::Shots> }
 
 static BROWSERS: OnceLock<std::sync::Mutex<HashMap<PathBuf, Arc<Browser>>>> = OnceLock::new();
 static STOPPED: AtomicBool = AtomicBool::new(false);
@@ -112,7 +116,7 @@ impl crate::api::HttpHandler for Downloads {
 }
 pub fn start(hub: &Arc<Hub>) {
     hub.register_http(Arc::new(Downloads));
-    let b = Arc::new(Browser { hub: hub.clone(), st: Mutex::new(St::default()), exe: helper_path(), events: tokio::sync::broadcast::channel(256).0, idle_ms: AtomicU64::new(default_idle_ms()), shots: Arc::default() });
+    let b = Arc::new(Browser { hub: hub.clone(), st: Mutex::new(St::default()), exe: helper_path(), events: tokio::sync::broadcast::channel(256).0, idle_ms: AtomicU64::new(default_idle_ms()), drove: Default::default(), shots: Arc::default() });
     BROWSERS.get_or_init(Default::default).lock().unwrap().insert(hub.cfg.home.clone(), b.clone());
     hub.register_rpc(Arc::new(Close(b.clone())));
     super::driver::start(hub, b);
@@ -152,7 +156,7 @@ impl Browser {
         }
         let (id, rx) = {
             let mut st = self.st.lock().await;
-            if agent && st.drive.get(owner).map_or(false, |m| !m.is_empty()) { return fail(REFUSAL) }
+            if agent { match st.drive.get(owner).map_or("", String::as_str) { "" => {} "teach" => return fail(REFUSAL_TEACH), _ => return fail(REFUSAL) } }
             if st.pending.len() >= MAX_PENDING { return fail("the browser is busy: too many calls are waiting") }
             if st.input.is_none() { match self.spawn(&mut st).await { Some(i) => st.input = Some(i), None => return fail(NO_HELPER) } }
             st.last_active = Some(std::time::Instant::now());
@@ -363,7 +367,7 @@ impl Browser {
     }
 
     /// A line from the helper: a reply (by id), or an event: a page's frame (`shot` to every client), `tabs` (the `browser.tabs.<page>` info),
-    /// and record, navigated, load, shield-click, engine to the teach driver.
+    /// and record, navigated, load, shield-click, activity, engine to the teach driver.
     pub(crate) async fn line(&self, text: &str) {
         let Ok(o) = serde_json::from_str::<Value>(text) else { return };
         if let Some(ev) = o.get("event").and_then(Value::as_str) {
@@ -411,7 +415,7 @@ impl Browser {
                         tokio::spawn(async move { hub.far_announce("browser.tabs", &ann).await });
                     }
                 }
-                "record" | "navigated" | "load" | "shield-click" | "engine" => {
+                "record" | "navigated" | "load" | "shield-click" | "activity" | "engine" => {
                     self.st.lock().await.last_active = Some(std::time::Instant::now());
                     let _ = self.events.send(o.clone());
                 }
@@ -507,11 +511,28 @@ impl Browser {
     /// Who drives an owner's page: "" (the agent), "teach" or "takeover" (docs/teach.md `drive.<bot>`).
     /// Past MAX_OWNERS owners a new mode is refused (false) and the caller must not hand the page over; an existing owner's can always change.
     pub async fn set_drive(&self, owner: &str, mode: &str) -> bool {
+        let done = self.put_drive(owner, mode).await;
+        self.drove.notify_waiters();
+        done
+    }
+    /// Waits, TURN_WAIT at most, until the person no longer has `owner`'s page taken over. A page being taught is not waited for.
+    pub async fn wait_turn(&self, owner: &str) {
+        let _ = tokio::time::timeout(TURN_WAIT, async {
+            loop {
+                let changed = self.drove.notified();
+                tokio::pin!(changed);
+                changed.as_mut().enable(); // before the look, so that a change right after it is not missed
+                if self.drive_of(owner).await != "takeover" { return }
+                changed.await;
+            }
+        }).await;
+    }
+    async fn put_drive(&self, owner: &str, mode: &str) -> bool {
         let mut st = self.st.lock().await;
         st.last_active = Some(std::time::Instant::now());
         if mode.is_empty() { st.drive.remove(owner); true } else if st.drive.contains_key(owner) || st.drive.len() < MAX_OWNERS { st.drive.insert(owner.into(), mode.into()); true } else { false }
     }
-    /// Helper events about pages for the teach driver: record, navigated, load, shield-click, engine, helper-exit (tabs also go to clients).
+    /// Helper events about pages for the teach driver: record, navigated, load, shield-click, activity, engine, helper-exit (tabs also go to clients).
     pub fn events(&self) -> tokio::sync::broadcast::Receiver<Value> { self.events.subscribe() }
     /// Whether the agent may use `owner`'s page now (tests and the teach driver).
     pub async fn agent_drives_ok(&self, owner: &str) -> bool { self.st.lock().await.drive.get(owner).map_or(true, |m| m.is_empty()) }
@@ -578,8 +599,10 @@ pub async fn preview(hub: &Arc<Hub>, thread: &str, name: &str, args: &Value) -> 
     let blocks = |ok: bool, b: Vec<Value>| (ok, json!({ "$content": b }));
     let Some(b) = get(hub) else { return blocks(false, vec![json!({"type":"text","text":"no browser in this Backplane"})]) };
     let owner = super::driver::browser_owner(hub, thread);
-    // preview_open / preview_navigate bring the Browser tab forward in the thread's viewer, as the call starts (and on paired machines); not while the
-    // person has the page, as the call is refused
+    // the person has the page: the call waits for it, and is refused only when they go on for long
+    b.wait_turn(&owner).await;
+    // preview_open / preview_navigate bring the Browser tab forward in the thread's viewer, as their turn comes (and on paired machines); not while the
+    // person still has the page, as the call is refused
     if matches!(name, "preview_open" | "preview_navigate") && b.drive_of(&owner).await.is_empty() {
         hub.push_all(&json!({"t":"view","thread":thread,"kind":"browser","path":""}));
         let (h, ann) = (hub.clone(), json!({"thread": thread, "path": "", "kind": "browser"}));

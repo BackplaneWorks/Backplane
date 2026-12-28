@@ -51,3 +51,18 @@ internal object BrowserInput {
         return axis(x, width) to axis(y, height)
     }
 }
+
+/** When the person's next input says `takeover` first: when they do not have the page, and again every [AGAIN] ms while they go on, which keeps
+ *  the hub from handing it back under them. One that is still on its way is not said twice. */
+internal class BrowserClaim {
+    private var said = 0L
+    private var asked = false
+    fun due(driving: Boolean, now: Long): Boolean {
+        if ((driving || asked) && now - said < AGAIN) return false
+        said = now; asked = true
+        return true
+    }
+    /** The hub answered, or it never will. */
+    fun settled() { asked = false }
+    companion object { const val AGAIN = 2000L }
+}

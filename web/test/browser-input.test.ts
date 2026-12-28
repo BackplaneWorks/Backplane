@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mapClickToPageCoords, mapKeyToBrowserOp, normalizeBrowserUrl, SerialQueue } from "../src/viewers/browser-input";
+import { CLAIM_AGAIN_MS, claimDue, keyTakesOver, mapClickToPageCoords, mapKeyToBrowserOp, normalizeBrowserUrl, SerialQueue } from "../src/viewers/browser-input";
 
 describe("browser-input", () => {
   test("maps click coordinates inside object-fit:contain top-aligned image to 0..1000", () => {
@@ -127,5 +127,18 @@ describe("browser-input", () => {
     });
     await Promise.all([p1, p2, p3]);
     expect(order).toEqual([1, 2, 3]);
+  });
+
+  test("takeover goes first, is said again while the person goes on, and again after a hand-back", () => {
+    expect(claimDue(false, -Infinity, 0)).toBe(true);
+    expect(claimDue(true, 1000, 1000 + CLAIM_AGAIN_MS - 1)).toBe(false);
+    expect(claimDue(true, 1000, 1000 + CLAIM_AGAIN_MS)).toBe(true);
+    // the hub gave the page back in between: at once
+    expect(claimDue(false, 1000, 1001)).toBe(true);
+  });
+
+  test("Tab and Escape leave a page that the agent has", () => {
+    expect(["Tab", "Escape"].some(keyTakesOver)).toBe(false);
+    expect(["a", "Enter", "ArrowDown"].every(keyTakesOver)).toBe(true);
   });
 });

@@ -280,5 +280,11 @@
     0
    ]
   }
+ ],
+ "claim": [
+  {"name": "the first input takes the page over, the next ones wait for it", "steps": [["due", false, 100000, true], ["due", false, 100050, false], ["due", false, 101999, false]]},
+  {"name": "an answer that never comes is asked for again", "steps": [["due", false, 100000, true], ["due", false, 102000, true]]},
+  {"name": "going on says it again every two seconds", "steps": [["due", false, 100000, true], ["settled"], ["due", true, 101000, false], ["due", true, 102000, true], ["settled"], ["due", true, 103999, false], ["due", true, 104000, true]]},
+  {"name": "handed back a moment ago: the next input takes it over at once", "steps": [["due", false, 100000, true], ["settled"], ["due", false, 100500, true]]}
  ]
 }

@@ -633,12 +633,13 @@ function recordNavigate(o: Owner, url: string): void {
   send({ event: "record", page: o.name, step: { do: "navigate", url, at: Date.now(), frame: "" } });
 }
 
-// the binding: the page asks whether to record, or reports one step. The
+// the binding: the page asks whether to record, says it had real input, or reports one step. The
 // step is rebuilt here from known keys, and a secret's value is dropped
 // whatever the page sent.
 function onRecord(source: { page: Page; frame: any }, ev: Json): any {
   const o = ownerOf.get(source.page);
   if (ev?.q === "on?") return Boolean(o?.recording);
+  if (ev?.q === "active") { if (o && source.page === o.active) send({ event: "activity", page: o.name }); return; }
   if (!o || !o.recording || source.page !== o.active) return;
   const s = ev?.step;
   if (!s || typeof s !== "object" || !STEP_KEYS.has(s.do)) return;

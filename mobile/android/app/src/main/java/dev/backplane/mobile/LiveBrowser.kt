@@ -48,6 +48,8 @@ internal class BrowserPane(private val thread: String) {
     var unavailable by mutableStateOf(false)
     var error by mutableStateOf("")
     var switching by mutableStateOf(false)
+    /** The person may work on the page. Their first input takes it over; while a task is being taught it is not this phone's. */
+    val open get() = ready && !switching && drive != "teach"
     val driving get() = ready && drive == "takeover"
     private val shots = Channel<Unit>(Channel.CONFLATED)
     fun refresh() { shots.trySend(Unit) }
@@ -109,9 +111,14 @@ internal class BrowserPane(private val thread: String) {
 
     private val queue = ArrayDeque<Pair<String, JSONObject>>()
     private var sending = false
+    private val claim = BrowserClaim()
     fun send(op: String, fields: JSONObject.() -> Unit = {}) {
-        if (!ready || switching || (!driving && op != "takeover") || DataClient.conn != DataClient.Conn.ONLINE) return
-        if (op == "takeover" || op == "handback" || op == "answer") switching = true
+        if (!open || DataClient.conn != DataClient.Conn.ONLINE) return
+        when (op) {
+            "answer" -> switching = true
+            "viewport" -> if (!driving) return // the page's size is not input
+            else -> if (claim.due(driving, android.os.SystemClock.elapsedRealtime())) queue.addLast("takeover" to JSONObject())
+        }
         val args = JSONObject().apply(fields)
         val last = queue.lastOrNull()
         if (op == "scroll" && last?.first == op) {
@@ -131,11 +138,10 @@ internal class BrowserPane(private val thread: String) {
                         continue
                     }
                     DataClient.browser(thread, action) { params.keys().forEach { put(it, params.get(it)) } }
-                    if (action == "takeover") { if (drive != "teach") drive = "takeover"; switching = false }
-                    if (action == "handback") { drive = ""; switching = false }
+                    if (action == "takeover") { claim.settled(); if (drive != "teach") drive = "takeover" }
                 }
             } catch (e: Exception) {
-                error = e.message.orEmpty(); queue.clear()
+                error = e.message.orEmpty(); queue.clear(); claim.settled()
             } finally { sending = false; switching = false }
         }
     }
@@ -173,7 +179,7 @@ internal fun BrowserTab(thread: DThread, back: () -> Unit, standalone: Boolean =
     var retry by remember { mutableIntStateOf(0) }
     val page = rememberPane(thread.id, true, retry)
     val online = DataClient.conn == DataClient.Conn.ONLINE
-    val control = online && page.driving && !page.switching
+    val control = online && page.open
     var address by remember(page) { mutableStateOf("") }
     var editing by remember(page) { mutableStateOf(false) }
     var typing by remember(page, control) { mutableStateOf(false) }
@@ -184,7 +190,6 @@ internal fun BrowserTab(thread: DThread, back: () -> Unit, standalone: Boolean =
     var review by remember(page, ask?.id, control) { mutableStateOf(false) }
     if (review && ask != null) {
         AlertDialog(onDismissRequest = { review = false },
-            title = { Text(Msg.teach_handback) },
             text = { Text(streamed(ask.question)) },
             confirmButton = {
                 Column {
@@ -207,8 +212,9 @@ internal fun BrowserTab(thread: DThread, back: () -> Unit, standalone: Boolean =
             dismissButton = { TextButton({ review = false }) { Text(Msg.common_cancel) } })
     }
     LaunchedEffect(page.url, editing) { if (!editing) address = page.url }
-    LaunchedEffect(control, box, density, page) {
-        if (control && box.width >= 64 * density && box.height >= 64 * density) {
+    // The hub gives the page its own size back with the hand-back: each takeover fits it to this phone again.
+    LaunchedEffect(control && page.driving, box, density, page) {
+        if (control && page.driving && box.width >= 64 * density && box.height >= 64 * density) {
             delay(180)
             page.send("viewport") {
                 put("width", (box.width / density).roundToInt()); put("height", (box.height / density).roundToInt()); put("mobile", true)
@@ -235,10 +241,9 @@ internal fun BrowserTab(thread: DThread, back: () -> Unit, standalone: Boolean =
             when {
                 editing && control -> DBtn(Msg.common_go, true, address.isNotBlank(), Modifier.testTag("browser.go")) { go() }
                 page.drive == "teach" -> DText(Msg.gpui_browser_recording)
-                else -> DBtn(if (!page.driving) Msg.teach_takeover else Msg.teach_handback,
-                    true, online && page.ready && !page.switching, Modifier.testTag(if (page.driving) "browser.handback" else "browser.takeover")) {
-                    if (page.driving && ask != null) { typing = false; review = true } else page.send(if (page.driving) "handback" else "takeover")
-                }
+                ask != null -> DBtn(Msg.teach_choice_continue, true, control, Modifier.testTag("browser.answer")) { typing = false; review = true }
+                page.ready -> DText(if (page.driving) Msg.secret_you else Msg.model_col_agent, dcs.onSurfaceVariant, 13,
+                    Modifier.padding(horizontal = 6.dp).testTag("browser.driver"))
             }
         }
         if (ask != null) DText(streamed(ask.question), dcs.onSurface, 13, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), lines = 2)

@@ -22,5 +22,13 @@ for c in cases("scroll") {
     let g = BrowserInput.scroll(n("dx"), n("dy"), image: n("image"), shown: n("shown")); let w = c["want"] as! [Int]
     check(g.0 == w[0] && g.1 == w[1], c["name"] as! String, g)
 }
+for c in cases("claim") {
+    var claim = BrowserClaim()
+    for (i, s) in (c["steps"] as! [[Any]]).enumerated() {
+        if s[0] as! String == "settled" { claim.settled(); continue }
+        let g = claim.due(driving: s[1] as! Bool, now: (s[2] as! NSNumber).intValue)
+        check(g == (s[3] as! Bool), "\(c["name"] as! String) (\(i))", g)
+    }
+}
 print("\(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

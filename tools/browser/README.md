@@ -175,6 +175,7 @@ only when asked for.
 | `navigated` | `page`, `url` | an owner's active tab committed a navigation |
 | `load` | `page`, `url` | an owner's active tab fired `load` |
 | `record` | `page`, `step` | a step the owner's recorder saw while `record` is on: `{do, target?, value?, key?, url, at, frame}` |
+| `activity` | `page` | real input (wheel, press, key) in an owner's active tab, recording or not, at most one in 2 s for each document; the hub keeps a taken-over page with the person while these come |
 | `closed` | | Chromium went away (crash or close); the next request relaunches it |
 
 ## Recording
@@ -182,7 +183,7 @@ only when asked for.
 `record {on:true}` (owner page only) starts the recorder for that owner's
 tabs, including popups adopted later; `{on:false}` stops it, and closing
 the owner or the browser does too. One binding (`__bpRec`) and one init
-script live on the context; the script is inert until its owner records
+script live on the context; but for `activity`, the script is inert until its owner records
 (documents ask the helper on load, open ones are told). The helper ignores
 reports from owners that are not recording and rebuilds each step from known
 keys. Steps come as `{"event":"record","page":OWNER,"step":S}`, each with
@@ -419,7 +420,8 @@ person drives. Engine changes clear native placement.
 
 The Browser panel has an address bar (Enter or Go), back/forward/reload and
 new, select and close tab controls, for both native CEF and Chrome frames.
-Toolbar actions take over that owner's page; Hand back returns it to the agent.
+Toolbar actions and input take over that owner's page. The hub hands it back to
+the agent after 20 s without input, or when the person writes to the agent.
 Plain hostnames use HTTPS; localhost, loopback and explicit host:port use HTTP.
 Tab titles and the current URL follow navigation, including agent navigation.
 Tab IDs returned by `tabs` are stable within a helper lifetime; `selectId` and

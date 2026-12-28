@@ -69,7 +69,7 @@ Chromium's own on Windows and macOS and gpui's picker on Linux, popups as tabs, 
 ## The agent and the hub
 - CEF's DevTools port is on loopback; the client sends `bots.browser {op: "attach"}` and the hub's browser helper (`tools/browser`, found beside the hub, in
   `~/.local/share/backplane`, or on PATH; dev builds ship it) attaches over CDP, so `preview_*` act on the page the person sees. The first mouse or key input takes the page over
-  (`takeover`: the agent's calls are refused); "Hand back" returns it. Teach mode records native clicks.
+  (`takeover`: the agent's calls wait for it); the hub hands it back 20 s after the last input, or when the person writes to the agent. Teach mode records native clicks.
 - **Frames only for watchers.** The helper does not screencast or encode anything for a page nobody watches. A phone or web client that shows the Browser tab polls
   `/bots/<id>/screen.jpg`; each request is its lease (the hub asks the helper to `cast` for 2.5 s), the screencast runs while it lasts and stops after. The embedded desktop
   page never polls. `test/cef/cef_e2e.sh` asserts: no `shots/<id>.jpg` and no screencast with only the desktop attached; a lease turns it on and `screen.jpg` is a JPEG; after

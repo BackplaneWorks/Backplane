@@ -22,7 +22,8 @@ Default builds do not have it; the Browser tab then shows the hub's JPEG frames 
 - **Agent**: CEF's DevTools port is on loopback (`BACKPLANE_CEF_CDP_PORT`, else a free port). The client sends the hub `bots.browser {op:"attach", endpoint, urls, active}`;
   the hub (`term/driver.rs`) passes it to its browser helper (`tools/browser`, op `attach`: `connectOverCDP` to the loopback endpoint) which makes that page the
   owner's active page, so `preview_*` act on what the person sees. Only loopback endpoints are accepted. The first mouse/key input takes the page over
-  (`op:"takeover"`: the agent's calls are refused with "The person has the browser…"); the toolbar's "Hand back" sends `handback`.
+  (`op:"takeover"`, said again every 2 s at most while they go on: the agent's calls wait, and are refused after 45 s); the hub hands it back 20 s after
+  the last input, or when the person sends a message or answers a question in the thread (`docs/browser-native.md`).
   The attach path assumes the client and hub share a machine (loopback).
 - **Whose page it shows**: an attach takes the owner's own tabs over, so the page the agent opened has to come along. The client's first tab opens the
   active address in the tabs info (`browser.tabs.<owner>`), and attach says `start` when that first tab is still untouched (`seed`: what it was opened at); the helper then sends it to

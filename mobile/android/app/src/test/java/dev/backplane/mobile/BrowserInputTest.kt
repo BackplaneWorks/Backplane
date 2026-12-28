@@ -29,4 +29,11 @@ class BrowserInputTest {
         val w = c.getJSONArray("want")
         assertEquals(c.getString("name"), w.getInt(0) to w.getInt(1), BrowserInput.scroll(c.getDouble("dx"), c.getDouble("dy"), c.getDouble("image"), c.getDouble("shown")))
     }
+    @Test fun claim() = each("claim") { c ->
+        val claim = BrowserClaim(); val steps = c.getJSONArray("steps")
+        for (i in 0 until steps.length()) steps.getJSONArray(i).let { s ->
+            if (s.getString(0) == "settled") claim.settled()
+            else assertEquals(c.getString("name") + " ($i)", s.getBoolean(3), claim.due(s.getBoolean(1), s.getLong(2)))
+        }
+    }
 }

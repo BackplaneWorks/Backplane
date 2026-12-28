@@ -579,7 +579,7 @@ enum FocusIntent {
     FocusPage { tab: u64, seq: u64 },
     /// Tabbing past a specific tab's last/first focusable element blurs back to the host only if that tab is still active.
     TabOut { tab: u64, seq: u64 },
-    /// User/scripted "Hand back" is intentionally page-wide (matches `CefPage.taken = false` / `{"op": "handback"}`),
+    /// A scripted hand-back is intentionally page-wide (matches `CefPage.claim.taken = false` / `{"op": "handback"}`),
     /// always returning keyboard control from the entire browser viewer (including any newly opened popup,
     /// `origin`, and any stray `unprompted_got` tabs) back to the host unless superseded by a genuine post-handback click.
     HandBack { origin: Option<u64>, seq: u64 },
@@ -817,7 +817,7 @@ impl FocusHandoff {
         self.handed_back = false;
     }
 
-    /// Requests GPUI to blur the browser view (e.g. on "Hand back") on the next render, invalidating older clicks
+    /// Requests GPUI to blur the browser view (e.g. on a hand-back) on the next render, invalidating older clicks
     /// and blocking queued key takeovers while preserving stray `unprompted_got` tabs so all native containers yield.
     pub fn request_blur(&mut self, origin: Option<u64>, seq: u64) {
         self.click_cutoff_seq = self.click_cutoff_seq.max(seq);
