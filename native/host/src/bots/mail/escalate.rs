@@ -57,7 +57,7 @@ impl<'a> Ctx<'a> {
     /// Disposition.handled
     fn disposition_handled(&self, r: &Run) -> bool { let c = self.disposition_current(r); (self.triage_owner(&r.bot) && c.is_empty()) || !self.setting(&disposition_key(&r.thread, &c), "").is_empty() }
     /// Disposition.live: a live run of a bot the mailroom serves, with its turn running
-    pub fn disposition_live(&self, r: &Run) -> bool { self.runs_on(&r.bot) && !self.w.private_is(&r.thread) && r.live && self.th(&r.thread).turn == "running" }
+    pub fn disposition_live(&self, r: &Run) -> bool { self.runs_on(&r.bot) && !self.private_is(&r.thread) && r.live && self.th(&r.thread).turn == "running" }
     /// Disposition.valid
     pub fn disposition_valid(&self, r: &Run, input: &str) -> bool { self.disposition_live(r) && !input.is_empty() && self.disposition_current(r) == input }
     /// Triage.ask.mail: the input is a real ask still open at its source
@@ -87,7 +87,7 @@ impl<'a> Ctx<'a> {
     fn alert_set(&self, th: &str, kind: &str, key: &str, text: &str) -> Value { set(format!("alert.{th}"), &format!("{kind}\t{key}\t{}\t{}.{}\t{text}", self.alert_memory(th), self.now, self.seq), self.now) }
     /// Policy.ask: managed work never alerts by itself
     fn policy_ask(&self, th: &str, tool: &str, detail: &str) -> Vec<Value> {
-        if self.w.managed(th) { return vec![] }
+        if self.managed(th) { return vec![] }
         if self.policy_on("needs") { vec![self.alert_set(th, "ask", &format!("ask-{th}"), &crate::bots::routines::alert_text(&format!("{tool} {detail}"), 180))] } else { vec![self.alert_set(th, "", "", "")] }
     }
     fn person_key(bot: &str, conv: &str) -> String { format!("mail-person-{bot}-{conv}") }
@@ -182,7 +182,7 @@ impl<'a> Ctx<'a> {
     }
     /// Run.ended.got (`r` was live until the turn's end, `state` is that end): a failed or unknown triage forwards every pending input, oldest first; a bound run then lets the queue go on
     pub fn run_ended(&mut self, r: &Run, state: &str) -> Step {
-        if !self.runs_on(&r.bot) || self.w.private_is(&r.thread) || !r.live { return Step::none() }
+        if !self.runs_on(&r.bot) || self.private_is(&r.thread) || !r.live { return Step::none() }
         if !self.triage_owner(&r.bot) { return self.unresolved(r) }
         let mut st = Step::none();
         for _ in 0..self.w.mail.headers(&r.conv).len() { let s = self.unresolved(r); if s == Step::none() { break } st = st.cat(s) }
@@ -201,43 +201,43 @@ impl<'a> Ctx<'a> {
     }
     /// Triage.ask: an ask in managed work: a run's own is a private escalation; any other stays open at its source and enters triage as actionable mail
     pub fn triage_ask(&mut self, id: &str, th: &str, tool: &str, detail: &str) -> Step {
-        let tt = self.w.triage_thread();
+        let tt = self.triage_thread();
         if tt.is_empty() { return Step::none() }
         // Git missing (agents/snapguard.rs) is about this computer, not the work: the thread shows the ask, the person's Install Git answers it, and no
         // coordinator can. As mail it made a loop: every run and private lane it started opened the same ask, itself mail again (bare gate, 4966 turns).
         if tool == crate::agents::snapguard::GIT_TOOL { return Step::none() }
         // Push.gate: the uberbot's own ask is the one ask that may reach a phone by itself (it cannot call notify_person while it waits). Any other thread's ask only reaches the uberbot, below
         if th == tt {
-            let Some(src) = crate::push::Source::notify(self.w, &self.w.uber_bot()).filter(|_| self.policy_on("needs")) else { return Step::none() };
+            let Some(src) = crate::push::Source::notify(self.w, &self.uber_bot()).filter(|_| self.policy_on("needs")) else { return Step::none() };
             return Step { cs: vec![src.order(&format!("ask-{id}"), "needs_you", th, id, &crate::state::fam::turnend::ask_say(tool, detail), self.now)], outs: vec![] }
         }
-        if let Some(r) = self.run_of(th).filter(|r| self.runs_on(&r.bot) && !self.w.private_is(&r.thread)) {
+        if let Some(r) = self.run_of(th).filter(|r| self.runs_on(&r.bot) && !self.private_is(&r.thread)) {
             let text = format!("Private triage is waiting on its own tool permission or question; evidence gathering is incomplete. This is not a source worker approval or evidence that the person must act. Review privately and resolve coordination within existing authority; keep internal tool arguments out of user updates.\nRun: {}\nPending run ask: {id}. It remains pending; no authorization was granted.", ref_uri("thread", th));
             return self.run_escalate(&r.bot, &r.conv, "bot", &text)
         }
         // Mail is a person's message or a report meant for the person, never the mailroom's own work: an ask raised in a private lane, in any
         // other run, or in a bot's own thread stays open where it is (its thread shows it). Filed as mail, a lane's ask started a run whose ask
         // started a lane... (bare gate, a44963adbc).
-        if self.w.private_is(th) || self.w.mail.run_of(th).is_some() || self.w.is_bot_thread(th) { return Step::none() }
+        if self.private_is(th) || self.w.mail.run_of(th).is_some() || self.w.is_bot_thread(th) { return Step::none() }
         let text = format!("Actual pending ask {id}: {tool} {detail}\nSource: {}\nThe real approval remains at its source and must be answered by the person.", ref_uri("thread", th));
-        self.operational(Origin::new(&self.w.mail_addr(th), "ask", id), &self.w.triage_thread(), &text, &format!("triage-ask:{id}"), "act", vec![])
+        self.operational(Origin::new(&self.w.mail_addr(th), "ask", id), &tt, &text, &format!("triage-ask:{id}"), "act", vec![])
     }
     /// Operational.mail: a report the step files; to one of the uberbot's threads it is addressed to the bot
     pub fn operational(&self, o: Origin, to: &str, text: &str, msg: &str, want: &str, after: Vec<Value>) -> Step {
-        let addr = if self.w.chat_is(to) { format!("bot:{}", self.w.uber_bot()) } else { self.w.mail_addr(to) };
+        let addr = if self.chat_is(to) { format!("bot:{}", self.uber_bot()) } else { self.w.mail_addr(to) };
         Step { cs: vec![], outs: vec![RouteOut::File { o, addr, text: text.into(), msg: msg.into(), want: want.into(), after, conv: String::new() }] }
     }
     /// Triage.bot.end: another bot's finished turn is a report for the coordinator; a successful empty one carries nothing
     pub fn triage_bot_end(&mut self, th: &str, state: &str) -> Step {
-        if !(self.w.managed(th) && self.w.is_bot_thread(th) && !self.run_is(th)) { return Step::none() }
+        if !(self.managed(th) && self.w.is_bot_thread(th) && !self.run_is(th)) { return Step::none() }
         let text = self.f.last.get(th).map(|l| l.0.clone()).unwrap_or_default();
         if state == "completed" && text.trim().is_empty() { return Step::none() }
-        self.operational(Origin::new(&self.w.mail_addr(th), "bot", ""), &self.w.triage_thread(), &format!("Bot report from {}:\n{text}", ref_uri("thread", th)), &format!("triage-bot:{th}:{}", self.now), "fyi", vec![])
+        self.operational(Origin::new(&self.w.mail_addr(th), "bot", ""), &self.triage_thread(), &format!("Bot report from {}:\n{text}", ref_uri("thread", th)), &format!("triage-bot:{th}:{}", self.now), "fyi", vec![])
     }
     /// Triage.worker: another thread started `th` (delegate_task, thread_launch) or holds it as its subthread, so its result goes to that thread and
     /// never to the person's chat. What the uberbot's chat, its triage or its back office started is the uberbot's own.
     pub(super) fn worker_owned(&self, th: &str) -> bool {
-        let ours = |p: &str| self.w.chat_is(p) || self.w.private_is(p) || self.w.triage_is(p);
+        let ours = |p: &str| self.chat_is(p) || self.private_is(p) || self.triage_is(p);
         let by = self.w.launched.get(th).map(String::as_str).filter(|p| !p.is_empty() && *p != th);
         if by.is_some_and(ours) { return false }
         match self.f.parents.get(th) {
@@ -247,13 +247,13 @@ impl<'a> Ctx<'a> {
     }
     /// Triage.thread.end: an unmanaged thread finished: the uberbot files it as news (done.rs paces it), deduplicated per thread turn.
     pub fn triage_thread_end(&mut self, th: &str, state: &str) -> Step {
-        let tt = self.w.triage_thread();
-        if tt.is_empty() || th == tt || self.w.swarm_member(th) || self.w.managed(th) || self.run_is(th) { return Step::none() }
+        let tt = self.triage_thread();
+        if tt.is_empty() || th == tt || self.w.swarm_member(th) || self.managed(th) || self.run_is(th) { return Step::none() }
         let title = self.th(th).title;
         let (reply, err) = self.f.last.get(th).map(|l| (l.0.trim(), l.1.trim())).unwrap_or(("", ""));
         let cur_tok = self.thread_turn_token(th);
         if state == "completed" || state == "failed" {
-            let ub = self.w.uber_bot();
+            let ub = self.uber_bot();
             if self.is_actively_viewed(th) {
                 let mut cs = self.drop_done_for_thread(&ub, th);
                 if !cur_tok.is_empty() {
@@ -311,18 +311,18 @@ impl<'a> Ctx<'a> {
             op
         }
     }
-    pub fn run_is(&self, th: &str) -> bool { self.w.private_is(th) || self.run_of(th).filter(|r| self.runs_on(&r.bot)).is_some() }
-    fn run_of_any(&self, th: &str) -> Option<Run> { self.run_of(th).filter(|r| !self.w.private_is(&r.thread)) }
+    pub fn run_is(&self, th: &str) -> bool { self.private_is(th) || self.run_of(th).filter(|r| self.runs_on(&r.bot)).is_some() }
+    fn run_of_any(&self, th: &str) -> Option<Run> { self.run_of(th).filter(|r| !self.private_is(&r.thread)) }
 
     /// Private.lost: a lane cut off before it told anyone hands its note to the owner's own agent, once;
     /// any ended private lane flushes completions that arrived while it ran into a follow-up lane.
     pub fn private_lost(&mut self, lane: &str, state: &str) -> Step {
-        if !self.w.private_is(lane) || !["completed", "failed", "interrupted"].contains(&state) { return Step::none() }
-        let bot = self.w.private_owner(lane);
+        if !self.private_is(lane) || !["completed", "failed", "interrupted"].contains(&state) { return Step::none() }
+        let bot = self.private_owner(lane);
         let mut st = if let Some(s) = self.done_lane_end(lane, state) {
             s // Done.lane.end: a done lane's digest is handled here, not handed over
         } else if state == "interrupted" || state == "failed" {
-            let note = self.setting(&note_key(lane), ""); let target = self.w.triage_thread();
+            let note = self.setting(&note_key(lane), ""); let target = self.triage_thread();
             if note.is_empty() || !self.setting(&said_key(lane), "").is_empty() || !self.setting(&handed_key(lane), "").is_empty() || target.is_empty() {
                 Step::none()
             } else {
@@ -341,7 +341,7 @@ impl<'a> Ctx<'a> {
     }
     /// Publication into the uberbot's conversation on behalf of `bot`, with optional structured push-notification metadata.
     pub(super) fn private_tell_as_with_push(&mut self, bot: &str, lane: &str, text: &str, key: &str, push: Option<Value>) -> Step {
-        let target = self.w.triage_thread();
+        let target = self.triage_thread();
         if bot.is_empty() || target.is_empty() || !self.setting(&private_told_key(bot, key), "").is_empty() { return Step::none() }
         let msg = self.id("tell:"); let now = self.now; // Bot.told: `tell:` always shows in the chat
         let from = if lane.is_empty() { format!("bot:{bot}") } else { format!("thread:{lane}") };

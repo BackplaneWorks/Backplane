@@ -262,7 +262,7 @@ impl<'a> Ctx<'a> {
     /// Gate.tell (tell_person): a material tell, its ref verified (`proof`), joins the owner's batch; Err is the refusal, nothing posted. Ok carries when the
     /// batch goes out (0: no change, the ref was told already). The told key is the ref's, so one landing, release or ask is told once whatever key a lane gives.
     pub fn tell_gate(&mut self, lane: &str, text: &str, key: &str, kind: &str, proof: &Proof) -> Result<(Step, u64), String> {
-        let bot = self.w.private_owner(lane);
+        let bot = self.private_owner(lane);
         self.tell_gate_as(&bot, lane, text, key, kind, proof, false)
     }
     /// Internal tell gate allowing a fallback tell (`fallback = true`) when `lane` may be empty; real lane tells (`fallback = false`) replace queued fallbacks.
@@ -462,7 +462,7 @@ impl<'a> Ctx<'a> {
     }
     /// the owner with a tell batch whose time has come
     pub fn tell_due(&self) -> Vec<String> {
-        let ub = self.w.uber_bot(); let due = num(self.setting(&due_key(&ub), ""));
+        let ub = self.uber_bot(); let due = num(self.setting(&due_key(&ub), ""));
         if ub.is_empty() || due == 0 || self.now < due { vec![] } else { vec![ub] }
     }
 }

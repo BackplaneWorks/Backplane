@@ -664,7 +664,7 @@ impl<'a> Ctx<'a> {
     pub(super) fn live_done_lane_until(&self, bot: &str) -> u64 {
         if bot.is_empty() { return 0 }
         self.w.mail.live_runs().filter(|r| {
-            r.bot == bot && self.w.private_is(&r.thread)
+            r.bot == bot && self.private_is(&r.thread)
                 && !self.setting(&lane_key(&r.thread), "").is_empty()
                 && self.th(&r.thread).turn == "running"
                 && self.now.saturating_sub(r.at) < LANE_STALL_AFTER
@@ -730,7 +730,7 @@ impl<'a> Ctx<'a> {
         let mut xs = items(&self.setting(&batch_key(bot), "[]"));
         if force && xs.is_empty() { return Step::none() }
         let mut cs = vec![set(batch_key(bot), "[]", self.now), set(due_key(bot), "", self.now)];
-        if xs.is_empty() || self.w.triage_thread().is_empty() { self.replay(&cs); return Step { cs, outs: vec![] } }
+        if xs.is_empty() || self.triage_thread().is_empty() { self.replay(&cs); return Step { cs, outs: vec![] } }
         let mut viewed_threads: Vec<String> = vec![];
         xs.retain(|i| {
             let th = i["thread"].as_str().unwrap_or("");
@@ -857,7 +857,7 @@ impl<'a> Ctx<'a> {
         if !["completed", "failed", "interrupted"].contains(&state) { return Some(Step::none()) }
         if !self.setting(&handed_key(lane), "").is_empty() { return Some(Step::none()) }
         let mut cs = vec![set(handed_key(lane), &self.now.to_string(), self.now)];
-        let bot = self.w.private_owner(lane);
+        let bot = self.private_owner(lane);
         let mut pend = items(&self.setting(&pending_key(&bot), "[]"));
         if !pend.is_empty() {
             let mut changed = false;
@@ -907,12 +907,12 @@ impl<'a> Ctx<'a> {
     }
     /// the owners with a done batch whose window is over (waiting if another done lane is still running inside its grace window)
     pub fn done_due(&self) -> Vec<String> {
-        let ub = self.w.uber_bot(); let due: u64 = self.setting(&due_key(&ub), "").parse().unwrap_or(0);
+        let ub = self.uber_bot(); let due: u64 = self.setting(&due_key(&ub), "").parse().unwrap_or(0);
         if ub.is_empty() || due == 0 || self.now < due || self.has_live_done_lane(&ub) { vec![] } else { vec![ub] }
     }
     /// the owners with an untold completion whose fallback deadline has expired
     pub fn done_fallback_due(&self) -> Vec<String> {
-        let ub = self.w.uber_bot();
+        let ub = self.uber_bot();
         if ub.is_empty() { return vec![] }
         let batch = items(&self.setting(&batch_key(&ub), "[]"));
         let live_lane = self.has_live_done_lane(&ub);

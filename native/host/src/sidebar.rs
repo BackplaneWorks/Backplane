@@ -1069,20 +1069,36 @@ fn plan_inner<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bool, act
                 });
             }
         }
+        #[inline]
+        fn is_plan_excluded(
+            st: &State,
+            id: &str,
+            bits: u32,
+            has_swarms: bool,
+            has_child_parents: bool,
+            tree: &DisplayTree,
+        ) -> bool {
+            const MASK: u32 = crate::state::PB_RUN | crate::state::PB_SWARM_MEMBER | crate::state::PB_TASK_CHILD;
+            if (bits & MASK) != 0 {
+                if (bits & crate::state::PB_RUN) != 0 { return true }
+                if (bits & crate::state::PB_SWARM_MEMBER) != 0 && has_swarms && st.swarm_of.contains_key(id) { return true }
+                if (bits & crate::state::PB_TASK_CHILD) != 0
+                    && has_child_parents
+                    && tree.child_display_parent.contains_key(id)
+                    && ((bits & crate::state::PB_NON_BOT_TASK_CHILD) != 0
+                        || st.pebble.has_any_non_bot_task_parent(id, st))
+                {
+                    return true;
+                }
+            }
+            matches!(id.as_bytes().first(), Some(b'r' | b'm')) && crate::state::is_mail_run_id(id)
+        }
         for b in &mut buckets {
             if fast_active_skip_old_settled {
                 for tid in st.pebble.project_non_settled_ids(b.id) {
                     let Some((id, t)) = st.threads.get_key_value(tid) else { continue };
                     let bits = t.pebble_bits;
-                    if (bits & crate::state::PB_RUN) != 0
-                        || ((bits & crate::state::PB_SWARM_MEMBER) != 0 && has_swarms && st.swarm_of.contains_key(id.as_str()))
-                        || ((bits & crate::state::PB_TASK_CHILD) != 0
-                            && has_child_parents
-                            && tree.child_display_parent.contains_key(id.as_str())
-                            && ((bits & crate::state::PB_NON_BOT_TASK_CHILD) != 0
-                                || st.pebble.has_any_non_bot_task_parent(id.as_str(), st)))
-                        || crate::state::is_mail_run_id(id)
-                    {
+                    if is_plan_excluded(st, id.as_str(), bits, has_swarms, has_child_parents, &tree) {
                         continue;
                     }
                     if t.deleted { continue }
@@ -1109,15 +1125,7 @@ fn plan_inner<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bool, act
                             if t.deleted || crate::shelf::shelf_of(t) != Shelf::Settled { continue }
                             if t.settled_at.saturating_add(QUIET_DAYS) > o.now { continue } // covered by recent_settled pass
                             let bits = t.pebble_bits;
-                            if (bits & crate::state::PB_RUN) != 0
-                                || ((bits & crate::state::PB_SWARM_MEMBER) != 0 && has_swarms && st.swarm_of.contains_key(id.as_str()))
-                                || ((bits & crate::state::PB_TASK_CHILD) != 0
-                                    && has_child_parents
-                                    && tree.child_display_parent.contains_key(id.as_str())
-                                    && ((bits & crate::state::PB_NON_BOT_TASK_CHILD) != 0
-                                        || st.pebble.has_any_non_bot_task_parent(id.as_str(), st)))
-                                || crate::state::is_mail_run_id(id)
-                            {
+                            if is_plan_excluded(st, id.as_str(), bits, has_swarms, has_child_parents, &tree) {
                                 continue;
                             }
                             let until = if has_snooze && (bits & crate::state::PB_SNOOZE) != 0 { st.snooze_until.get(id.as_str()).copied().unwrap_or(0) } else { 0 };
@@ -1141,15 +1149,7 @@ fn plan_inner<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bool, act
             for tid in st.pebble.project_visible_thread_ids(b.id) {
                 let Some((id, t)) = st.threads.get_key_value(tid) else { continue };
                 let bits = t.pebble_bits;
-                if (bits & crate::state::PB_RUN) != 0
-                    || ((bits & crate::state::PB_SWARM_MEMBER) != 0 && has_swarms && st.swarm_of.contains_key(id.as_str()))
-                    || ((bits & crate::state::PB_TASK_CHILD) != 0
-                        && has_child_parents
-                        && tree.child_display_parent.contains_key(id.as_str())
-                        && ((bits & crate::state::PB_NON_BOT_TASK_CHILD) != 0
-                            || st.pebble.has_any_non_bot_task_parent(id.as_str(), st)))
-                    || crate::state::is_mail_run_id(id)
-                {
+                if is_plan_excluded(st, id.as_str(), bits, has_swarms, has_child_parents, &tree) {
                     continue;
                 }
                 // Side.latest: a thread's last move for its project's place; settling by hand counts
@@ -1197,15 +1197,7 @@ fn plan_inner<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bool, act
                     for tid in dels {
                         let Some((id, t)) = st.threads.get_key_value(tid) else { continue };
                         let bits = t.pebble_bits;
-                        if (bits & crate::state::PB_RUN) != 0
-                            || ((bits & crate::state::PB_SWARM_MEMBER) != 0 && has_swarms && st.swarm_of.contains_key(id.as_str()))
-                            || ((bits & crate::state::PB_TASK_CHILD) != 0
-                                && has_child_parents
-                                && tree.child_display_parent.contains_key(id.as_str())
-                                && ((bits & crate::state::PB_NON_BOT_TASK_CHILD) != 0
-                                    || st.pebble.has_any_non_bot_task_parent(id.as_str(), st)))
-                            || crate::state::is_mail_run_id(id)
-                        {
+                        if is_plan_excluded(st, id.as_str(), bits, has_swarms, has_child_parents, &tree) {
                             continue;
                         }
                         let touched = if t.override_ == Override::ForcedSettled { t.activity.max(t.settled_at) } else { t.activity };
@@ -1222,15 +1214,7 @@ fn plan_inner<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bool, act
                     let Some(&bi) = proj_to_bucket.get(t.project.as_str()) else { continue };
                     if !buckets[bi].proj_has_kid || t.deleted || crate::shelf::shelf_of(t) != Shelf::Settled { continue }
                     let bits = t.pebble_bits;
-                    if (bits & crate::state::PB_RUN) != 0
-                        || ((bits & crate::state::PB_SWARM_MEMBER) != 0 && has_swarms && st.swarm_of.contains_key(id.as_str()))
-                        || ((bits & crate::state::PB_TASK_CHILD) != 0
-                            && has_child_parents
-                            && tree.child_display_parent.contains_key(id.as_str())
-                            && ((bits & crate::state::PB_NON_BOT_TASK_CHILD) != 0
-                                || st.pebble.has_any_non_bot_task_parent(id.as_str(), st)))
-                        || crate::state::is_mail_run_id(id)
-                    {
+                    if is_plan_excluded(st, id.as_str(), bits, has_swarms, has_child_parents, &tree) {
                         continue;
                     }
                     if shelf_at(t, until, o.now) == Shelf::Snoozed {
@@ -1244,15 +1228,7 @@ fn plan_inner<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bool, act
                 let Some((id, t)) = st.threads.get_key_value(tid) else { continue };
                 if t.deleted || crate::shelf::shelf_of(t) != Shelf::Settled { continue }
                 let bits = t.pebble_bits;
-                if (bits & crate::state::PB_RUN) != 0
-                    || ((bits & crate::state::PB_SWARM_MEMBER) != 0 && has_swarms && st.swarm_of.contains_key(id.as_str()))
-                    || ((bits & crate::state::PB_TASK_CHILD) != 0
-                        && has_child_parents
-                        && tree.child_display_parent.contains_key(id.as_str())
-                        && ((bits & crate::state::PB_NON_BOT_TASK_CHILD) != 0
-                            || st.pebble.has_any_non_bot_task_parent(id.as_str(), st)))
-                    || crate::state::is_mail_run_id(id)
-                {
+                if is_plan_excluded(st, id.as_str(), bits, has_swarms, has_child_parents, &tree) {
                     continue;
                 }
                 let until = if has_snooze && (bits & crate::state::PB_SNOOZE) != 0 { st.snooze_until.get(id.as_str()).copied().unwrap_or(0) } else { 0 };
