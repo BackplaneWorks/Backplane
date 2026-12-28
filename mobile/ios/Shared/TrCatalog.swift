@@ -3233,6 +3233,7 @@ gpui.c.system.far	Open Backplane on the computer that has this project to see it
 gpui.c.system.outside.file	This file is outside the project's folder, or cannot be opened, so it is not shown here.	このファイルはプロジェクトのフォルダーの外にあるか、開けないため、ここには表示されません。	Este archivo está fuera de la carpeta del proyecto o no se puede abrir, así que no se muestra aquí.
 gpui.c.system.ondisk	Changed on disk: {file}. Press Cancel, then open the System page and choose which version to keep.	ディスク上で変更されました：{file}。「キャンセル」を押してから、システムのページで残す方を選んでください。	Cambió en el disco: {file}. Pulsa Cancelar, abre la página Sistema y elige qué versión conservar.
 gpui.c.system.newer	{file} has parts that this version of the editor does not know. It is not opened here, because saving would remove them.	{file} には、このバージョンのエディターが対応していない部分があります。保存すると失われるため、ここでは開きません。	{file} tiene partes que esta versión del editor no conoce. No se abre aquí, porque al guardar se perderían.
+gpui.c.system.newer.waiting	{file} was changed by another program and now has parts that this version of the editor does not know. Your unsaved changes are kept, but cannot be saved into it. They come back here once those parts are gone.	{file} は別のプログラムによって変更され、このバージョンのエディターが対応していない部分が含まれるようになりました。未保存の変更は保持されますが、このファイルには保存できません。その部分がなくなると、ここに戻ります。	Otro programa cambió {file}, que ahora tiene partes que esta versión del editor no conoce. Tus cambios sin guardar se conservan, pero no se pueden guardar en él. Vuelven aquí cuando esas partes ya no estén.
 gpui.c.kicad.package.broken	The installed KiCad package could not be loaded: {why}	インストール済みの KiCad パッケージを読み込めませんでした: {why}	No se pudo cargar el paquete de KiCad instalado: {why}
 gpui.c.kicad.full.screen	Full screen	全画面	Pantalla completa
 gpui.c.kicad.exit.full.screen	Exit full screen	全画面を終了	Salir de pantalla completa
@@ -8867,6 +8868,9 @@ export10.why.runtime	KiCad 10 export needs a healthy Backplane KiCad runtime wit
 
     /// gpui.c.system.newer = {file} has parts that this version of the editor does not know. It is not opened here, because saving would remove them.
     static func gpui_c_system_newer(file: String) -> String { f("gpui.c.system.newer", ["file": file]) }
+
+    /// gpui.c.system.newer.waiting = {file} was changed by another program and now has parts that this version of the editor does not know. Your unsaved changes are kept, but cannot be saved into it. They come back here once those parts are gone.
+    static func gpui_c_system_newer_waiting(file: String) -> String { f("gpui.c.system.newer.waiting", ["file": file]) }
 
     /// gpui.c.kicad.package.broken = The installed KiCad package could not be loaded: {why}
     static func gpui_c_kicad_package_broken(why: String) -> String { f("gpui.c.kicad.package.broken", ["why": why]) }
