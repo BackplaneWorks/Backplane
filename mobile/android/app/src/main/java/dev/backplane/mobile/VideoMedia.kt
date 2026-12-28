@@ -64,12 +64,6 @@ object VideoMedia {
         else String.format(java.util.Locale.US, "%d:%02d", m, s)
     }
 
-    fun streamQuery(path: String): String? {
-        if (path.isEmpty()) return null
-        val encoded = java.net.URLEncoder.encode(path, "UTF-8").replace("+", "%20")
-        return "path=$encoded&inline=1"
-    }
-
     /** Builds the hub's ranged `/file` inline playback URL for an attached video. */
     fun streamUrl(link: String, path: String, thread: String = ""): String? {
         if (path.isEmpty()) return null

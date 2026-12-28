@@ -55,8 +55,6 @@ object AppSettings {
     fun alertsLaterAt() = prefs.getLong("alerts.later.at", 0L)
     fun putAlertsLater(ms: Long) { prefs.edit().putLong("alerts.later.at", ms).apply() }
     fun putAppearance(v: String) { appearance = v; prefs.edit().putString("app.appearance", v).apply() }
-    fun putThreadList(v: String) { threadList = v; prefs.edit().putString("app.threadList", v).apply() }
-    fun putDefaultTab(v: String) { defaultTab = v; prefs.edit().putString("app.defaultTab", v).apply() }
     fun putHaptics(v: Boolean) { haptics = v; prefs.edit().putBoolean("app.haptics", v).apply() }
     fun putTextSize(v: String) { textSize = v; prefs.edit().putString("app.textSize", v).apply() }
 

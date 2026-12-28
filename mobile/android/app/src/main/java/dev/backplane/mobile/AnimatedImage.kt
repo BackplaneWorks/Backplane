@@ -35,7 +35,6 @@ object GifFormat {
             bytes[5] == 'a'.code.toByte()
     }
 
-    fun mimeOf(bytes: ByteArray): String = if (isGif(bytes)) "image/gif" else "image/jpeg"
     fun extOf(bytes: ByteArray): String = if (isGif(bytes)) "gif" else "jpg"
 }
 
