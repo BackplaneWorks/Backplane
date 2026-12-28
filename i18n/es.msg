@@ -7355,6 +7355,7 @@ export10.hatched.symbols = Rellenos rayados en símbolos: se conservan en la cop
 export10.hatched.sheet = Polígonos y elipses rayados en la hoja: el relleno se conserva en la copia, pero KiCad 10 no dibuja el rayado. ({n})
 export10.why.running = Todavía se está exportando este proyecto. Inténtalo de nuevo cuando termine.
 export10.why.unwritable = No se puede escribir en la carpeta de exportación de Backplane. Comprueba sus permisos y el espacio libre en disco.
+export10.why.stopped = La exportación se detuvo antes de terminar y no se creó ninguna copia. Inténtalo de nuevo.
 export10.why.link = La carpeta de exportación es un enlace simbólico; no se ha escrito nada
 export10.why.link.base = La carpeta de esta exportación es un enlace simbólico; no se ha escrito nada
 export10.why.link.content = El contenido de la carpeta de exportación es un enlace simbólico; no se ha escrito nada

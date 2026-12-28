@@ -119,6 +119,11 @@ async fn command(home: &str, pro: &str, cli: &str, mode: &str, flags: &[&str]) -
     within(super::git::proc_ro("sh", &a, "/", &[])).await
 }
 fn report_at(home: &str, pro: &str) -> Option<J> { std::fs::read(kx::paths(home, pro).report).ok().and_then(|b| bj::parse(&super::kicad::sexpr::decode(&b))) }
+/// Why an export failed. One that was killed, or whose KiCad crashed, left no reason of its own.
+fn why(r: &Ran) -> &str {
+    let said = r.out.trim();
+    if said.is_empty() || !(0..=128).contains(&r.code) { "The export stopped before it was finished, and no copy was made. Try again." } else { said }
+}
 /// The report with the hatching KiCad 10 does not draw, counted in the project's sheets.
 async fn told_of_hatching(report: J, pro: &str, omit: bool) -> J {
     let root = format!("{}.kicad_sch", pro.strip_suffix(".kicad_pro").unwrap_or(pro));
@@ -134,7 +139,7 @@ async fn project_export(home: &str, pro: &str, cli: &str, anyway: bool, asks: &A
     for flags in [&["--dry-run"][..], &["--dry-run", "--drop-approximations"][..]] {
         let r = command(home, pro, cli, "dry", flags).await;
         report = report_at(home, pro).unwrap_or(J::Null);
-        if r.code != 0 { return result(home, pro, &report, "error", r.out.trim()) }
+        if r.code != 0 { return result(home, pro, &report, "error", why(&r)) }
         if !kx::valid(&report) { return result(home, pro, &report, "error", "KiCad did not write a valid compatibility report.") }
         omit = flags.len() > 1;
         if !kx::report(&report).blocked() { break }
@@ -154,7 +159,7 @@ async fn project_export(home: &str, pro: &str, cli: &str, anyway: bool, asks: &A
     if let Asks::Agent(thread) = asks { tell(thread, pro, None) }
     let r = command(home, pro, cli, "export", &kx::flags(anyway, omit)).await;
     let last = match report_at(home, pro) { Some(r) => told_of_hatching(r, pro, omit).await, None => report };
-    if r.code != 0 { return result(home, pro, &last, "error", r.out.trim()) }
+    if r.code != 0 { return result(home, pro, &last, "error", why(&r)) }
     let Some(to) = written(&r.out, &kx::paths(home, pro).base) else { return result(home, pro, &last, "error", "The export did not say where it wrote the copy.") };
     put(result(home, pro, &last, "done", &kx::success(&to)), "path", J::Str(to))
 }
@@ -299,6 +304,12 @@ mod tests {
         let r = export(&env, &home, &pro, true, &person(&seen), &[]).await; assert_eq!(r.get_str("export10", ""), "error"); assert!(r.get_str("text", "").contains("disk full"), "{r:?}");
         let base = kx::paths(&home, &pro).base; let mut left: Vec<String> = std::fs::read_dir(&base).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect(); left.sort(); assert_eq!(left, [".backplane-export", "kicad10", "report.json"]);
         assert!(std::path::Path::new(&format!("{first}args")).exists());
+        #[cfg(unix)] { // its KiCad is killed, or it is itself
+            for who in ["$$", "$PPID"] {
+                crate::plat::tmp::exe(&env.cli, format!("{}case \" $* \" in *' --dry-run '*) ;; *) kill -9 {who}; sleep 1;; esac\n", sh));
+                let r = export(&env, &home, &pro, true, &person(&seen), &[]).await; assert!(r.get_str("text", "").starts_with("The export stopped before it was finished"), "{who} {r:?}");
+            }
+        }
         // the folder a killed run left goes; one whose run is alive, one that names no run and every finished copy stay
         let (gone, named) = (format!("{base}/kicad10-2.4000000-1.part"), format!("{base}/kicad10-7.part")); for d in [&gone, &named] { std::fs::create_dir_all(format!("{d}/sub")).unwrap(); }
         crate::plat::tmp::exe(&env.cli, sh);

@@ -7355,6 +7355,7 @@ export10.hatched.symbols = Hatched fills in symbols: They stay in the copy, but 
 export10.hatched.sheet = Hatched polygons and ellipses on the sheet: The fill stays in the copy, but KiCad 10 doesn't draw the hatching. ({n})
 export10.why.running = An export of this project is still running. Try again when it is done.
 export10.why.unwritable = Backplane's export folder cannot be written to. Check its permissions and the free disk space.
+export10.why.stopped = The export stopped before it was finished, and no copy was made. Try again.
 export10.why.link = Symlinked exports folder refused
 export10.why.link.base = Symlinked export base refused
 export10.why.link.content = Symlinked export content refused
