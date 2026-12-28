@@ -228,6 +228,7 @@ pub fn compact_tools_for_frontier(
     if !has_kicad_files {
         const KICAD_BOARD_ONLY: &[&str] = &[
             "kicad_bring_back",
+            "kicad_export10",
             "kicad_sim",
             "plan_get",
             "plan_propose",

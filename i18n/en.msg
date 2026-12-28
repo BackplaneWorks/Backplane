@@ -7330,3 +7330,19 @@ accounts.google.note = Bots use only the accounts allowed them here. Sending mai
 # ---- project folder: its drive is gone or asleep (GPUI, web, iOS, Android) ----
 project.folder.silent = This project's folder does not answer: {folder}. Is its drive connected?
 project.folder.waiting = Waiting for the project's folder…
+# ---- export10: a copy of the project for KiCad 10 (GPUI) ----
+export10.menu = Export project for KiCad 10…
+export10.title = Export project for KiCad 10
+export10.tip = Write a copy of this project that KiCad 10 opens. The project itself stays as it is.
+export10.checking = Checking what KiCad 10 can hold…
+export10.review = KiCad 10 cannot hold everything in this project. This is what differs in the copy. The project itself stays as it is.
+export10.nothing = KiCad 10 can hold everything in this project. The copy goes into a new folder.
+export10.writing = Writing the copy…
+export10.done = The KiCad 10 copy is in {path}. Changes made there don't come back into this project.
+export10.not.opened = It could not be opened: {why}
+export10.more = {n, plural, one {# more line} other {# more lines}}
+export10.group.lower = Changed for KiCad 10
+export10.group.drop = Removed
+export10.group.block = Can't be kept
+export10.group.kept = Kept beside the copy
+export10.group.skip = Not part of this project, left out

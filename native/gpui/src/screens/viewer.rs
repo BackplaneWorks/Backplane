@@ -873,6 +873,9 @@ fn header_actions(cx: &Context<Backplane>, light: bool, thread: &Value, target: 
         KicadOffer::There => tools.push(command(cx, "kicad-open", kicad_open_label(addr, thread["mark"]["name"].as_str()), false, "kicad-open", shown_key(viewer))),
         _ => {}
     }
+    if !gerbers && !diff_on && !is_altium(viewer) && matches!(open_page, "board" | "schematic") && edit_design(viewer, open_page) && !crate::viewers::kicad_pane::is_far_thread(thread) { // i18n-ok: rail page kinds
+        tools.push(hint(button(cx, "export10", t("export10.menu"), Press::Export10), t("export10.tip"), ""));
+    }
     tools
 }
 

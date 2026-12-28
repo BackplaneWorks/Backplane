@@ -1579,6 +1579,11 @@ impl Render for Backplane {
         if self.screens.setup.want_focus { self.screens.setup.want_focus = false; window.focus(&self.screens.setup_focus); focused_backplane = true; }
         if self.screens.palette.focus && !self.screens.detach.palette_here { self.screens.palette.focus = false; if let Some(i) = self.screens.palette.input.clone() { window.focus(&i.focus_handle(cx)); focused_backplane = true; } }
         if self.screens.find.focus { self.screens.find.focus = false; if let Some(i) = self.screens.find.input.clone() { window.focus(&i.focus_handle(cx)); focused_backplane = true; } }
+        let export10_open = crate::screens::export10::visible(self);
+        if export10_open != self.screens.export10_was_open {
+            self.screens.export10_was_open = export10_open;
+            if export10_open { window.focus(&self.screens.export10_focus); focused_backplane = true; } else { self.want_focus = true; }
+        }
         // whoever gave the message box the keys: not while something else is drawn over it (screens/shown.rs)
         if self.screens.pad.is_none() && self.keys_go() != crate::screens::shown::Keys::Message && self.input.focus_handle(cx).is_focused(window) { self.shown_focus(cx).focus(window); focused_backplane = true; }
         if focused_backplane { self.solidcraft_reclaim_to(window, cx); }
@@ -2392,6 +2397,12 @@ impl Render for Backplane {
             // the right-click menu of a sidebar row, over everything
             .children(self.screens.ctx.clone().filter(|m|m.probe != "preview" || !self.screens.detach.out()).map(|m| { for it in &m.items { ctl.push(CtlEntry { id: format!("ctx:{}", it.label), label: it.label.clone(), ctl: Ctl::Node(it.action.clone(), it.value.clone()) }); } crate::screens::ctxmenu::render(cx, window, light, &m) }))
             .children(crate::perf::on().then(|| crate::perf::overlay(light, &crate::keys::hint(&self.local, "perf")))).children(crate::perf::dev_elements(light))
+            .children(export10_open.then(|| crate::screens::export10::view(cx, light, &self.screens.export10, &self.screens.export10_focus)).flatten().map(|el| {
+                div().absolute().inset_0()
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| { window.focus(&this.screens.export10_focus); cx.stop_propagation(); }))
+                    .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, _, cx| { crate::screens::export10::on_key(this, e.keystroke.key.as_str(), cx); cx.stop_propagation(); }))
+                    .child(el)
+            }))
             .child({
                 let drag_view = cx.entity().clone();
                 gpui::canvas(|_, _, _| {}, move |_, _, window, _| {

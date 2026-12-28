@@ -7353,3 +7353,19 @@ accounts.google.note = ボットが使うのは、ここで許可されたアカ
 # ---- project folder: its drive is gone or asleep (GPUI, web, iOS, Android) ----
 project.folder.silent = このプロジェクトのフォルダーが応答しません: {folder}。ドライブは接続されていますか？
 project.folder.waiting = プロジェクトのフォルダーの応答を待っています…
+# ---- export10: a copy of the project for KiCad 10 (GPUI) ----
+export10.menu = KiCad 10用にプロジェクトを書き出す…
+export10.title = KiCad 10用にプロジェクトを書き出す
+export10.tip = KiCad 10で開けるコピーを作成します。プロジェクト自体は変わりません。
+export10.checking = KiCad 10で保持できる内容を確認しています…
+export10.review = このプロジェクトにはKiCad 10で保持できない内容があります。コピーで異なる点は次のとおりです。プロジェクト自体は変わりません。
+export10.nothing = このプロジェクトの内容はすべてKiCad 10で保持できます。コピーは新しいフォルダーに作成されます。
+export10.writing = コピーを作成しています…
+export10.done = KiCad 10用のコピーは{path}にあります。そこでの変更はこのプロジェクトには反映されません。
+export10.not.opened = 開けませんでした: {why}
+export10.more = ほか{n, plural, other {#行}}
+export10.group.lower = KiCad 10用に変更
+export10.group.drop = 削除
+export10.group.block = 保持できません
+export10.group.kept = コピーの横に保存
+export10.group.skip = このプロジェクトに含まれないため除外
