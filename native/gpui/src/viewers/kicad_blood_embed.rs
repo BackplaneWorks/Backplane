@@ -4,7 +4,7 @@
 //! with a direct GPUI `Entity<KicadBloodPane>` drawn inside Backplane's own scene graph and wired
 //! to `kicad-blood-gpui`'s in-process 10x IPC bridge.
 
-use gpui::{AnyElement, AppContext, Context, Entity, Focusable, IntoElement, Render, Styled, Window, div};
+use gpui::{AnyElement, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Window, div, px};
 use kicad_blood_gpui::{
     editors::{
         gerbview::GerbView,
@@ -397,6 +397,8 @@ pub(super) fn acquire(
             current: kind.into(),
             opened: vec![kind.into()],
             gerbers: None,
+            unread: Vec::new(),
+            light: false,
             notice: None,
         }
     });
@@ -432,6 +434,9 @@ pub struct KicadBloodEmbedView {
     /// The editor's Gerber viewer with the set last opened. Drawn here, over the whole pane as KiCad's GerbView is: the editor itself
     /// would put it beside the board.
     gerbers: Option<Entity<GerbView>>,
+    /// What of that set could not be read, a line for each file, until the person dismisses it: over the Gerbers, where it has the room to be read.
+    unread: Vec<String>,
+    light: bool,
     /// What draws it instead of a graphics card, until the person dismisses it.
     pub(super) notice: Option<String>,
 }
@@ -492,15 +497,13 @@ impl KicadBloodEmbedView {
         };
         self.gerbers_theme(light, cx);
         eprintln!("GPUI_LOG {}", serde_json::json!({"gerbview": "opened", "loaded": loaded.len(), "failed": errors}));
-        if let Some(why) = gerbers_unread(&errors) {
-            self.notice = Some(crate::i18n::tf("gpui.c.gerbers.unread", &[("why", why.into())]));
-            cx.emit(Told::Notice);
-        }
+        self.unread = gerbers_unread(&errors).into_iter().map(|(file, why)| crate::i18n::tf("gpui.c.gerbers.unread", &[("file", file.into()), ("why", why.into())])).collect();
         cx.notify();
     }
 
     /// The editor hears of Backplane's theme from the hub, this viewer from here.
-    pub(super) fn gerbers_theme(&self, light: bool, cx: &mut Context<Self>) {
+    pub(super) fn gerbers_theme(&mut self, light: bool, cx: &mut Context<Self>) {
+        self.light = light;
         let theme = Theme::from_preset(if light { ThemePreset::BackplaneLight } else { ThemePreset::BackplaneDark });
         if let Some(view) = &self.gerbers {
             view.update(cx, |v, cx| v.set_theme(theme, cx));
@@ -512,6 +515,19 @@ impl KicadBloodEmbedView {
         self.gerbers.is_some()
     }
 
+    fn unread_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.unread.is_empty() { return None }
+        let c = |n: &str| crate::theme::color(self.light, n);
+        let lines = self.unread.iter().map(|line| div().child(line.clone()));
+        Some(crate::ui::with_rect(div().id("gerbers-unread"), || "gerbers:unread".to_string())
+            .flex_shrink_0().flex().items_start().gap_2().px_2().py_1().bg(c("panel")).border_b_1().border_color(c("rule")).text_size(crate::scale::tpx(11.)).text_color(c("warn"))
+            .child(div().id("gerbers-unread-lines").flex_1().min_w_0().max_h(px(96.)).overflow_y_scroll().children(lines))
+            .child(crate::ui::with_rect(div().id("gerbers-unread-x"), || "gerbers:unread-dismiss".to_string()).px_1().cursor_pointer().child("×")
+                .tooltip(crate::keys::tip(&crate::i18n::trs("Dismiss"), "", self.light))
+                .on_click(cx.listener(|view, _, _, cx| { view.unread.clear(); cx.notify(); })))
+            .into_any_element())
+    }
+
     /// The Gerber viewer, while its tab is the one shown.
     fn shown_gerbers(&self) -> Option<&Entity<GerbView>> {
         self.gerbers.as_ref().filter(|_| self.current == GERBERS)
@@ -521,20 +537,19 @@ impl KicadBloodEmbedView {
 /// The hub's name for the Gerber viewer.
 pub(super) const GERBERS: &str = "GERBVIEW"; // i18n-ok: wire frame kind
 
-/// The files of a Gerber set that the viewer could not read, each with its reason.
-fn gerbers_unread(errors: &[(String, String)]) -> Option<String> {
-    let line = |(file, why): &(String, String)| {
-        let name = Path::new(file).file_name().map_or_else(|| file.clone(), |n| n.to_string_lossy().into_owned());
-        format!("{name} ({why})") // i18n-ok: a file's name and the reason the editor gave
-    };
-    (!errors.is_empty()).then(|| errors.iter().map(line).collect::<Vec<_>>().join(", "))
+/// The files of a Gerber set that the viewer could not read, each with its reason. A job says those of its files in one text.
+fn gerbers_unread(errors: &[(String, String)]) -> Vec<(String, String)> {
+    let name = |file: &str| Path::new(file).file_name().map_or_else(|| file.to_owned(), |n| n.to_string_lossy().into_owned());
+    errors.iter().flat_map(|(file, why)| {
+        let own: Option<Vec<_>> = why.split("; ").map(|one| one.split_once(": ").map(|(f, w)| (name(f), w.to_owned()))).collect();
+        own.filter(|_| file.ends_with(".gbrjob") && !why.contains(file.as_str())).unwrap_or_else(|| vec![(name(file), why.clone())])
+    }).collect()
 }
 
 impl Render for KicadBloodEmbedView {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        use gpui::{InteractiveElement, ParentElement};
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shown: AnyElement = match self.shown_gerbers() {
-            Some(view) => view.clone().into_any_element(),
+            Some(view) => div().size_full().flex().flex_col().children(self.unread_row(cx)).child(div().flex_1().min_h_0().child(view.clone())).into_any_element(),
             None => self.pane.clone().into_any_element(),
         };
         // i18n-ok: GPUI key context for the focused editor and its dialogs
@@ -577,9 +592,13 @@ mod tests {
 #[cfg(test)]
 #[test]
 fn a_gerber_set_that_was_not_read_is_told_of() {
-    assert_eq!(gerbers_unread(&[]), None);
-    let some = [("/g/a.gbr", "no such file"), ("/g/b.drl", "could not be read")].map(|(f, why)| (f.to_owned(), why.to_owned())); // i18n-ok: a test's words
-    assert_eq!(gerbers_unread(&some).as_deref(), Some("a.gbr (no such file), b.drl (could not be read)"));
+    let said = |errors: &[(&str, &str)]| gerbers_unread(&errors.iter().map(|(f, why)| (f.to_string(), why.to_string())).collect::<Vec<_>>());
+    let is = |lines: &[(&str, &str)]| lines.iter().map(|(f, why)| (f.to_string(), why.to_string())).collect::<Vec<_>>();
+    assert_eq!(said(&[]), is(&[]));
+    assert_eq!(said(&[("/g/a.gbr", "no such file"), ("/g/b.drl", "line 3: unknown code")]), is(&[("a.gbr", "no such file"), ("b.drl", "line 3: unknown code")])); // i18n-ok: a test's words
+    // a job names the file, which is what matters
+    assert_eq!(said(&[("/g/j.gbrjob", "a.gbr: no such file; sub/my b.gbr: not a Gerber file")]), is(&[("a.gbr", "no such file"), ("my b.gbr", "not a Gerber file")])); // i18n-ok: a test's words
+    assert_eq!(said(&[("/g/j.gbrjob", "Cannot read /g/j.gbrjob: denied")]), is(&[("j.gbrjob", "Cannot read /g/j.gbrjob: denied")])); // i18n-ok: a test's words
 }
 
 #[cfg(test)]
