@@ -14,9 +14,11 @@ pc=$( [ -n "$prev" ] && git rev-parse --verify --quiet "$prev^{commit}" || true)
 final="$repo/.backplane/releases/$2"
 mkdir -p "$(dirname "$final")"
 lock="$final.lock"
-mkdir "$lock" || { echo "release is already running; retry after it completes (or inspect the stale lock: $lock)"; exit 1; }
+# a file the shell makes itself (set -C: only one can): uutils' mkdir lets two through. Older ones were empty folders: one a day old is nobody's
+[ ! -d "$lock" ] || [ -L "$lock" ] || [ -z "$(find "$lock" -prune -mmin +1440)" ] || rmdir "$lock" || :
+( set -C; : > "$lock" ) 2>/dev/null || { echo "release is already running; retry after it completes (or inspect the stale lock: $lock)"; exit 1; }
 t=""; stage=""
-trap '[ -z "$t" ] || rm -rf "$t"; [ -z "$stage" ] || rm -rf "$stage"; rmdir "$lock"' 0
+trap '[ -z "$t" ] || rm -rf "$t"; [ -z "$stage" ] || rm -rf "$stage"; rm -f "$lock"' 0
 [ ! -e "$final" ] || { echo "release outputs already exist; preserved unchanged, choose a new tag"; exit 1; }
 t=$(mktemp -d "${TMPDIR:-/tmp}/bp-release.XXXXXX")
 stage=$(mktemp -d "$final.pending.XXXXXX")
