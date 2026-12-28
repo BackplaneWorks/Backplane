@@ -7147,6 +7147,21 @@ accounts.google.add	Add Google account	Googleアカウントを追加	Añadir cu
 accounts.google.note	Bots use only the accounts allowed them here. Sending mail and changing the calendar always ask you first.	ボットが使うのは、ここで許可されたアカウントだけです。メールの送信とカレンダーの変更は、必ず先に確認を求めます。	Los bots solo usan las cuentas que se les permiten aquí. Antes de enviar correo o cambiar el calendario, siempre te piden permiso.
 project.folder.silent	This project's folder does not answer: {folder}. Is its drive connected?	このプロジェクトのフォルダーが応答しません: {folder}。ドライブは接続されていますか？	La carpeta de este proyecto no responde: {folder}. ¿Está conectada su unidad?
 project.folder.waiting	Waiting for the project's folder…	プロジェクトのフォルダーの応答を待っています…	Esperando la carpeta del proyecto…
+export10.menu	Export project for KiCad 10…	KiCad 10用にプロジェクトを書き出す…	Exportar proyecto para KiCad 10…
+export10.title	Export project for KiCad 10	KiCad 10用にプロジェクトを書き出す	Exportar proyecto para KiCad 10
+export10.tip	Write a copy of this project that KiCad 10 opens. The project itself stays as it is.	KiCad 10で開けるコピーを作成します。プロジェクト自体は変わりません。	Crea una copia de este proyecto que KiCad 10 puede abrir. El proyecto no cambia.
+export10.checking	Checking what KiCad 10 can hold…	KiCad 10で保持できる内容を確認しています…	Comprobando qué admite KiCad 10…
+export10.review	KiCad 10 cannot hold everything in this project. This is what differs in the copy. The project itself stays as it is.	このプロジェクトにはKiCad 10で保持できない内容があります。コピーで異なる点は次のとおりです。プロジェクト自体は変わりません。	KiCad 10 no admite todo lo que contiene este proyecto. Esto es lo que cambia en la copia. El proyecto no cambia.
+export10.nothing	KiCad 10 can hold everything in this project. The copy goes into a new folder.	このプロジェクトの内容はすべてKiCad 10で保持できます。コピーは新しいフォルダーに作成されます。	KiCad 10 admite todo lo que contiene este proyecto. La copia se guarda en una carpeta nueva.
+export10.writing	Writing the copy…	コピーを作成しています…	Creando la copia…
+export10.done	The KiCad 10 copy is in {path}. Changes made there don't come back into this project.	KiCad 10用のコピーは{path}にあります。そこでの変更はこのプロジェクトには反映されません。	La copia para KiCad 10 está en {path}. Los cambios que hagas allí no vuelven a este proyecto.
+export10.not.opened	It could not be opened: {why}	開けませんでした: {why}	No se pudo abrir: {why}
+export10.more	{n, plural, one {# more line} other {# more lines}}	ほか{n, plural, other {#行}}	{n, plural, one {# línea más} other {# líneas más}}
+export10.group.lower	Changed for KiCad 10	KiCad 10用に変更	Cambia para KiCad 10
+export10.group.drop	Removed	削除	Se elimina
+export10.group.block	Can't be kept	保持できません	No se puede conservar
+export10.group.kept	Kept beside the copy	コピーの横に保存	Se guarda junto a la copia
+export10.group.skip	Not part of this project, left out	このプロジェクトに含まれないため除外	No forma parte de este proyecto, se omite
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -11297,4 +11312,13 @@ project.folder.waiting	Waiting for the project's folder…	プロジェクトの
 
     /// project.folder.silent = This project's folder does not answer: {folder}. Is its drive connected?
     static func project_folder_silent(folder: String) -> String { f("project.folder.silent", ["folder": folder]) }
+
+    /// export10.done = The KiCad 10 copy is in {path}. Changes made there don't come back into this project.
+    static func export10_done(path: String) -> String { f("export10.done", ["path": path]) }
+
+    /// export10.not.opened = It could not be opened: {why}
+    static func export10_not_opened(why: String) -> String { f("export10.not.opened", ["why": why]) }
+
+    /// export10.more = {n, plural, one {# more line} other {# more lines}}
+    static func export10_more(n: Int) -> String { f("export10.more", ["n": String(n)]) }
 }

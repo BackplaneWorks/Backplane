@@ -3,7 +3,7 @@
 use super::bj::{self, J};
 
 #[derive(Clone, Debug, PartialEq, Default)]
-pub struct Report { pub lower: Vec<String>, pub drop: Vec<String>, pub block: Vec<String>, pub kept: Vec<String> }
+pub struct Report { pub lower: Vec<String>, pub drop: Vec<String>, pub block: Vec<String>, pub kept: Vec<String>, pub skip: Vec<String> }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Paths { pub base: String, pub output: String, pub report: String }
 
@@ -24,7 +24,7 @@ pub fn report(j: &J) -> Report {
     for e in j.get_obj("entries").elems() {
         let text = format!("{}: {} ({})", e.get_str("feature", "Unknown feature"), e.get_str("detail", ""), e.raw("count", "1"));
         match e.get_str("category", "unknown") {
-            "lower" => r.lower.push(text), "drop" => r.drop.push(text), "block" => r.block.push(text), "keep" | "kept" => r.kept.push(text),
+            "lower" => r.lower.push(text), "drop" => r.drop.push(text), "block" => r.block.push(text), "keep" | "kept" => r.kept.push(text), "skip" => r.skip.push(text),
             cat => r.block.push(format!("Unknown report category {cat}: {text}")),
         }
     }
@@ -33,9 +33,11 @@ pub fn report(j: &J) -> Report {
 /// KX.valid
 pub fn valid(j: &J) -> bool { matches!(j.get("entries"), Some(J::Arr(_))) }
 impl Report {
+    /// Whether the copy differs from the project: files left out or kept beside it are no change of the design.
+    pub fn changes(&self) -> bool { !(self.lower.is_empty() && self.drop.is_empty() && self.block.is_empty()) }
     /// KX.block, KX.empty
     pub fn blocked(&self) -> bool { !self.block.is_empty() }
-    pub fn empty(&self) -> bool { self.lower.is_empty() && self.drop.is_empty() && self.block.is_empty() && self.kept.is_empty() }
+    pub fn empty(&self) -> bool { self.lower.is_empty() && self.drop.is_empty() && self.block.is_empty() && self.kept.is_empty() && self.skip.is_empty() }
 }
 /// KX.flags: nothing without consent
 pub fn flags(r: &Report, anyway: bool) -> Vec<&'static str> { if !anyway { vec![] } else if r.blocked() { vec!["--force", "--drop-approximations"] } else { vec!["--force"] } }
@@ -55,14 +57,12 @@ pub fn within(home: &str, base: &str) -> bool {
 pub fn clear_allowed(inside: bool, base: &str, marker: bool) -> bool { inside && may_clear(base, marker) }
 /// KX.may_clear_in
 pub fn may_clear_in(home: &str, base: &str, marker: bool) -> bool { clear_allowed(within(home, base), base, marker) }
-/// KX.lines
-pub fn lines(r: &Report) -> Vec<String> {
-    let mut o = vec![];
-    for (label, xs) in [("Changed for KiCad 10", &r.lower), ("Removed", &r.drop), ("Can't be kept", &r.block), ("Kept beside the copy", &r.kept)] {
-        if !xs.is_empty() { o.push(label.to_string()); o.extend(xs.iter().cloned()) }
-    }
-    o
+/// The report in groups, as it is shown: a label and its lines, none that is empty.
+pub fn groups(r: &Report) -> Vec<(&'static str, &Vec<String>)> {
+    [("Changed for KiCad 10", &r.lower), ("Removed", &r.drop), ("Can't be kept", &r.block), ("Kept beside the copy", &r.kept), ("Not part of this project, left out", &r.skip)].into_iter().filter(|(_, xs)| !xs.is_empty()).collect()
 }
+/// KX.lines
+pub fn lines(r: &Report) -> Vec<String> { groups(r).into_iter().flat_map(|(label, xs)| std::iter::once(label.to_string()).chain(xs.iter().cloned())).collect() }
 /// KX.signature: consent follows the relevant report entries, ignoring future metadata
 pub fn signature(j: &J) -> String { J::Arr(lines(&report(j)).into_iter().map(J::Str).collect()).show() }
 /// KX.success
@@ -74,7 +74,7 @@ mod tests {
     fn obj(s: &str) -> J { bj::parse(s).unwrap_or(J::Null) }
     fn sample() -> J { obj(r#"{"entries":[{"category":"lower","feature":"Text","detail":"Converted","count":2},{"category":"drop","feature":"Data","detail":"Removed","count":1},{"category":"keep","feature":"Companion","detail":"board.backplane.json","count":1}],"future":true}"#) }
     fn blocked() -> Report { report(&obj(r#"{"entries":[{"category":"block","feature":"Line endings","detail":"Not representable","count":1}]}"#)) }
-    fn rep(l: &[&str], d: &[&str], b: &[&str]) -> Report { let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect(); Report { lower: v(l), drop: v(d), block: v(b), kept: vec![] } }
+    fn rep(l: &[&str], d: &[&str], b: &[&str]) -> Report { let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect(); Report { lower: v(l), drop: v(d), block: v(b), kept: vec![], skip: vec![] } }
     #[test] fn kexport_no_unconsented_force() { for r in [Report::default(), blocked(), report(&sample()), rep(&["a"], &["b"], &["c"])] { assert!(flags(&r, false).is_empty()) } }
     #[test] fn as_kexport_test_says() {
         assert_eq!(name("/design/My Board.kicad_pro"), "My Board");
@@ -86,6 +86,9 @@ mod tests {
         assert_eq!(signature(&sample()), signature(&obj(r#"{"entries":[{"category":"lower","feature":"Text","detail":"Converted","count":2},{"category":"drop","feature":"Data","detail":"Removed","count":1},{"category":"keep","feature":"Companion","detail":"board.backplane.json","count":1}],"timestamp":99}"#)));
         assert!(report(&obj(r#"{"entries":[{"category":"future"}]}"#)).blocked()); assert!(blocked().blocked());
         assert!(flags(&blocked(), false).is_empty()); assert_eq!(flags(&report(&sample()), true), ["--force"]); assert_eq!(flags(&blocked(), true), ["--force", "--drop-approximations"]);
+        // a file of another project in the folder: told, and no reason to drop approximations
+        let skipped = report(&obj(r#"{"entries":[{"category":"skip","feature":"old.kicad_pcb","detail":"Not this project's board","count":1}]}"#));
+        assert!(!skipped.blocked() && !skipped.changes() && report(&sample()).changes()); assert_eq!(flags(&skipped, true), ["--force"]); assert_eq!(lines(&skipped)[0], "Not part of this project, left out");
         assert!(!may_clear(&p.base, false)); assert!(may_clear(&p.base, true)); assert!(!may_clear("/tmp/design", true)); assert!(!may_clear("/tmp/bp/exports/../design", true));
         assert!(!may_clear_in("/tmp/home", "/elsewhere/exports/x", true)); assert!(!may_clear_in("/tmp/home", "/tmp/home/exports/x/y", true)); assert!(!may_clear("/", true));
         assert!(may_clear_in("/tmp/home", "/tmp/home/exports/My-Board-1-2", true));

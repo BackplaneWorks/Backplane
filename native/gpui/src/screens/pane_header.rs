@@ -133,6 +133,7 @@ pub enum Press {
     Fit(usize),
     Camera(WeakEntity<crate::viewers::solid::SolidPage>, crate::viewers::solid::SolidTool),
     GerbView(Vec<String>),
+    Export10,
     Split(&'static str),
     Tile(super::tile_menu::Action),
     FocusProbe,
@@ -195,6 +196,7 @@ impl Press {
                 cx.notify();
             }
             Self::GerbView(files) => this.open_in_gerbview(files.clone(), cx),
+            Self::Export10 => super::export10::open(this, cx),
             Self::Split(pane) => viewer::toggle_split(this, pane, cx),
             Self::Tile(action) => action.run(this, cx),
             Self::FocusProbe => {
@@ -626,6 +628,8 @@ pub fn pane_header(light: bool, mut identity: Identity, tools: Vec<PaneTool<Tool
             let wrapper = div().child(inline).when(id.ends_with(":add-beside"), |d| with_rect(d, || id.clone()));
             let wrapped = with_rect(wrapper, || format!("pane-tool:{page}:{id}")).into_any_element();
             let (width, inline) = if id == "br-url" { (address_min, wrapped) } else { measured(wrapped, w, cx) };
+            // rare, and long: a row of the menu at every width
+            let width = if id == "export10" { f32::MAX / 4. } else { width };
             widths.push((priority(&id, i >= page_count), width + gap));
             items.push((id, label, tool.active, inline, action, tool.action.popup));
         }
