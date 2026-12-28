@@ -195,7 +195,8 @@ impl CefPage {
         self.attached.push(key);
         let targets = self.tabs.iter().map(|t| t.st.lock().unwrap().url.clone()).collect::<Vec<_>>();
         let own = self.own.as_ref().filter(|(k, _)| *k == tab && !self.taken && !self.binding.bound()).map(|(_, u)| u.clone());
-        self.rpc(serde_json::json!({"bot": self.owner, "op": "attach", "target": target, "start": own.is_some(), "seed": own, "again": std::mem::take(&mut self.again), "endpoint": format!("http://127.0.0.1:{}", self.port), "active": self.active, "urls": targets}));
+        let again = std::mem::take(&mut self.again);
+        self.rpc(serde_json::json!({"bot": self.owner, "op": "attach", "target": target, "start": own.is_some(), "seed": own, "again": again, "endpoint": format!("http://127.0.0.1:{}", self.port), "active": self.active, "urls": targets}));
     }
     /// OSR has no native dialog: gpui's path picker answers CEF's file dialog.
     fn file_dialog(&mut self, d: cef::Dialog, cx: &mut Context<Self>) {

@@ -205,7 +205,8 @@ impl Browser {
     /// The owner had a web page and has none in the helper now (a new helper, or the first since its page was parked).
     async fn asleep(&self, owner: &str) -> bool {
         let st = self.st.lock().await;
-        st.last.contains_key(owner) && !st.tabs.contains_key(owner) && st.drive.get(owner).is_none_or(|m| m.is_empty())
+        let none = |t: &String| serde_json::from_str::<Value>(t).is_ok_and(|t| t["tabs"].as_array().is_none_or(Vec::is_empty));
+        st.last.contains_key(owner) && st.tabs.get(owner).is_none_or(none) && st.drive.get(owner).is_none_or(|m| m.is_empty())
     }
     /// An agent shows its owner's page: the tabs info says when (`shown`), so that a window that comes to the thread later opens its Browser too.
     pub(crate) async fn note_shown(&self, owner: &str) {
@@ -576,16 +577,19 @@ pub fn content(line: &str) -> (bool, Vec<Value>) {
 pub async fn preview(hub: &Arc<Hub>, thread: &str, name: &str, args: &Value) -> (bool, Value) {
     let blocks = |ok: bool, b: Vec<Value>| (ok, json!({ "$content": b }));
     let Some(b) = get(hub) else { return blocks(false, vec![json!({"type":"text","text":"no browser in this Backplane"})]) };
-    // preview_open / preview_navigate bring the Browser tab forward in the thread's viewer, as the call starts (and on paired machines)
-    if matches!(name, "preview_open" | "preview_navigate") {
+    let owner = super::driver::browser_owner(hub, thread);
+    // preview_open / preview_navigate bring the Browser tab forward in the thread's viewer, as the call starts (and on paired machines); not while the
+    // person has the page, as the call is refused
+    if matches!(name, "preview_open" | "preview_navigate") && b.drive_of(&owner).await.is_empty() {
         hub.push_all(&json!({"t":"view","thread":thread,"kind":"browser","path":""}));
         let (h, ann) = (hub.clone(), json!({"thread": thread, "path": "", "kind": "browser"}));
         tokio::spawn(async move { h.far_announce("viewer.show", &ann).await });
     }
-    let owner = super::driver::browser_owner(hub, thread);
     if matches!(name, "preview_open" | "preview_navigate") { b.note_shown(&owner).await }
     // the agent goes on with a page whose helper went away: that page, not a blank one, is what it looks at or clicks in
-    else if name != "preview_status" && b.asleep(&owner).await { b.ask_as(&owner, "open", &json!({}), true).await; }
+    else if name != "preview_status" && b.asleep(&owner).await {
+        let (ok, bl) = content(&b.ask_as(&owner, "open", &json!({}), true).await); if !ok { return blocks(ok, bl) }
+    }
     let line = b.ask_as(&owner, &name[8..], args, true).await;
     let (ok, bl) = content(&line); blocks(ok, bl)
 }

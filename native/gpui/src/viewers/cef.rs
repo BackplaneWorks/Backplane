@@ -571,8 +571,12 @@ impl Tab {
     fn ask_target(self: &Arc<Self>, b: &Browser) {
         let Some(h) = b.host() else { return self.target_is("") };
         let seen = h.add_dev_tools_message_observer(Some(&mut TargetH::new(Arc::downgrade(self))));
+        if seen.is_none() { return self.target_is("") }
         *self.observing.lock().unwrap() = seen.map(Observing);
-        if h.execute_dev_tools_method(TARGET_ASK, Some(&CefString::from("Target.getTargetInfo")), None) == 0 { self.target_is(""); } // i18n-ok: a DevTools method
+        if h.execute_dev_tools_method(TARGET_ASK, Some(&CefString::from("Target.getTargetInfo")), None) == 0 { return self.target_is("") } // i18n-ok: a DevTools method
+        // an answer that never comes must not keep the page from the agent
+        let tab = Arc::downgrade(self);
+        std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_secs(5)); if let Some(t) = tab.upgrade() { if t.target().is_none() { t.target_is(""); } } });
     }
     fn target_is(&self, id: &str) { *self.target.lock().unwrap() = Some(id.to_string()); let _ = self.wake.try_send(()); }
     pub fn target(&self) -> Option<String> { self.target.lock().unwrap().clone() }
