@@ -2236,6 +2236,11 @@ fn rpc_reply_preserves_wire_bytes_and_moves_payload() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rpc_reply_matches_on_immediate_and_deferred_paths() {
     let (_hub, port) = up("rpc-reply").await;
+    // Populate the process-global folder_gone cache before the first call so a cold-process
+    // run (e.g. cargo-nextest) does not see uncached `gone=false` on the immediate call and
+    // cached `gone=true` on the deferred call once the background probe finishes.
+    let _ = crate::data::folder_gone_cached("/tmp/alpha", false);
+    let _ = crate::data::folder_gone_cached("/tmp/beta", false);
     // projects.list ignores thread, but a far id routes the request through late_tx.
     let params = json!({"thread":"peer~t"});
     assert!(waits_far(&json!({"m":"projects.list","p":params})));
