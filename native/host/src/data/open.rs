@@ -115,6 +115,8 @@ pub(super) async fn thread_open(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p
     let final_seq = hub.store.len() as u64;
     // subscribed once the reads are done: the pushes after this are news to what was read
     subs.next += 1; subs.subs.push((subs.next, Topic::Thread(th.clone()))); far_seed(hub, subs, &th);
+    // (what this reply says, not what the mirror says by now: a prediction that went during the reads is still pushed)
+    if is_far { subs.far_suggest.insert(th.clone(), page["thread"]["suggest"].as_str().unwrap_or("").to_string()); }
     let (mut out, mut h) = (serde_json::Map::new(), serde_json::Map::new());
     out.insert("sub".into(), json!(subs.next));
     if live::asked(p) { out.insert("paras".into(), live::begin(hub, &mut subs.live, subs.next, &th).await); }
