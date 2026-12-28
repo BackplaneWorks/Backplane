@@ -459,11 +459,12 @@ fn take_lock(parent: &Path, version: &str) -> Result<Held, String> {
             Ok(()) => { let _ = std::fs::write(lock.join("pid"), std::process::id().to_string()); return Ok(Held { lock, stage: None }) }
             Err(_) => {
                 // a holder that is gone (a hub restarted mid-install, or 0.14's script) leaves its lock: take it over with its stage
-                let pid: u32 = std::fs::read_to_string(lock.join("pid")).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
-                if pid != 0 && crate::plat::proc::alive(pid) { return Err("Another KiCad installation is active; retry when it finishes".into()) }
-                if pid == 0 && std::fs::metadata(&lock).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map_or(false, |a| a.as_secs() < 3600) { return Err("Another KiCad installation is active; retry when it finishes".into()) }
-                for e in std::fs::read_dir(parent).into_iter().flatten().flatten() { let n = e.file_name().to_string_lossy().into_owned(); if n.starts_with(".install-") && !n.ends_with(".lock") && e.path().is_dir() { let _ = std::fs::remove_dir_all(e.path()); } }
-                let _ = std::fs::remove_dir_all(&lock);
+                let dead = || match std::fs::read_to_string(lock.join("pid")).ok().and_then(|s| s.trim().parse::<u32>().ok()).unwrap_or(0) {
+                    0 => crate::files::exclusive::older(&lock, std::time::Duration::from_secs(3600)),
+                    pid => !crate::plat::proc::alive(pid),
+                };
+                let stages = || for e in std::fs::read_dir(parent).into_iter().flatten().flatten() { let n = e.file_name().to_string_lossy().into_owned(); if n.starts_with(".install-") && !n.ends_with(".lock") && e.path().is_dir() { let _ = std::fs::remove_dir_all(e.path()); } };
+                if !crate::files::exclusive::clear(&lock, dead, stages) { break }
             }
         }
     }
