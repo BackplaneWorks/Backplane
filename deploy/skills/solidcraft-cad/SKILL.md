@@ -13,7 +13,17 @@ Files and editing discipline:
 - **Always use the `solidcraft_*` MCP tools, never shell `solidcraft-cli` runs**, to create and edit designs so edits land live in the person's open SolidCraft pane. Never write `.sc` files behind SolidCraft's back with `solidcraft-cli` or scripts while SolidCraft is open.
 - Paths may be given from the project root. A STEP that is opened has no design file until you `solidcraft_save {path: "mech/<part>.sc"}`.
 
-## Code Mode (0.67 and later)
+## Working with SolidCraft 0.76
+
+- Find commands with `solidcraft_find_commands {query:"fillet",fields:["id","input"]}`. Omit `fields` to include notes and types.
+- Open a STEP XML assembly (`.stpx`) with its STEP parts beside it. Save edits as `.sc` or export plain STEP. For STEP or IGES with the native writer, set `sketch_curves:true` for visible sketches or specify sketch names. To export curves alone, also set `sketch_curves_only:true` and omit `bodies`.
+- Saving a design writes format 105 in a ZIP by default. Update older editing peers before saving shared designs.
+- Use `solidcraft_describe_command {id:"solid.box", schemas:true}` for full schemas. The default description is short. Unfiltered `solidcraft_list_commands` returns IDs. Filter it first and use `compact:false` for details.
+- For multiple views or a section, use `solidcraft_capture_views` or `solidcraft_cross_section`. For a verified single-solid STEP round trip, use `solidcraft_finalize_part {path:"mech/part.step"}`. Packed STEP is import-only.
+- Use `solidcraft_session_checkpoint {name:"base"}` with `solidcraft_restore_checkpoint {name:"base"}` for experiments within one session. Use `solidcraft_checkpoint` for durable file history. Enable `solidcraft_conjure_mode` only when requested. It changes verification, rollback and screenshot defaults for the shared session.
+- A script has 120 seconds by default. Set `timeout_ms` up to 600000 for longer work. Failure output includes earlier console messages. On `rollback_refused` or `restore_error`, inspect the live design and preserve intervening edits. A read-only dry run may have zero commands and nothing to roll back.
+
+## Code Mode
 
 Use `solidcraft_run_script` for a sequence with loops, computed picks or checks. It runs TypeScript inside SolidCraft's MCP server, on the same design as the other tools. No UI switch is required. Check `solidcraft_summary` first. Read `solidcraft_skill_reference {skill:"solidcraft-modeling", file:"code-mode.md"}` for examples. Get declarations with `solidcraft_call_command {id:"engine.script_types",params:{commands:["solid.box"]}}`.
 
@@ -38,7 +48,7 @@ On an empty design already saved as `mech/plate.sc`, try
 
 ## What Backplane does around each call
 
-- Checkpoint: before a call that changes the design, its file is copied to a checkpoint outside the project. `solidcraft_checkpoint {action: "list"}` shows them, `{action: "restore", id}` puts one back and reopens it (the current state is kept as a checkpoint first), `{action: "save", note}` marks a state you may want back. Inside one session, `execute edit.checkpoint` and `edit.restore_checkpoint` also work, and a failed `batch` undoes itself.
+- Checkpoint: before a call that changes the design, its file is copied to a checkpoint outside the project. `solidcraft_checkpoint {action: "list"}` shows them, `{action: "restore", id}` puts one back and reopens it (the current state is kept as a checkpoint first), `{action: "save", note}` marks a state you may want back. Inside one session, `execute edit.checkpoint` and `edit.restore_checkpoint` also work, and a failed `batch` normally rolls back. Check its result.
 - Save: once the design has a file, a change that goes through is saved at once. Give a new design its file early.
 - A stalled kernel: a call that does not answer in time is ended, the session is replaced and the design is reopened from its last save. The error says so under `recovery`. Do what `next` says: `solidcraft_summary` first, then send the change again in a smaller or simpler form. Never resend the same call blindly.
 - An interrupted call: if an earlier call was cut off, the next answer says it may or may not have been applied. Check before relying on it.
@@ -47,7 +57,6 @@ On an empty design already saved as `mech/plate.sc`, try
 
 ## Traps
 
-- `solidcraft_list_commands` always with a `filter`, `prefix` or `panel` (and `compact: true`): the whole catalog is very large.
 - Picks (`edges: [[x, y, z]]`, `faces: [[x, y, z]]`) are plain numbers that snap to the nearest edge or face: compute the exact point, or take it from `solidcraft_body_topology`.
 - Fillet outside edges before a shell; build inside features after it; then holes and cuts through walls.
 - An open body has no volume and does not print: `design.open_bodies` in the answer names the count.

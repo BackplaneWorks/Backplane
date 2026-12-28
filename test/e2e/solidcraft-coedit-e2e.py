@@ -3,7 +3,7 @@
 
 Spins up isolated Backplane hub(s) (--home in $BP_TMP, dedicated --port, --no-tailscale),
 stand-in agents (BACKPLANE_AGENTS), and a separate GPUI desktop client inside a private Xvfb + i3
-window manager with real SolidCraft (0.67.0+). Never touches ~/.backplane-gpui-fresh or live user data.
+window manager with real SolidCraft. Never touches ~/.backplane-gpui-fresh or live user data.
 
 Tests:
   1. Clean buffer live agent edit + active editing indicator:
@@ -94,7 +94,6 @@ def find_solidcraft_bin_dir():
     for cand in [
         os.environ.get("SOLIDCRAFT_BIN_DIR", ""),
         os.environ.get("BACKPLANE_SOLIDCRAFT", ""),
-        os.path.expanduser("~/.backplane-gpui-fresh/home/solidcraft/0.67.0/bin"),
         os.path.dirname(shutil.which("solidcraft") or ""),
     ]:
         if cand and os.path.isfile(os.path.join(cand, "solidcraft")) and os.path.isfile(os.path.join(cand, "solidcraft-cli")):

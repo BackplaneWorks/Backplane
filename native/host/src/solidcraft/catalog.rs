@@ -136,7 +136,15 @@ impl Catalog {
     }
 }
 
-pub fn stem(p: &str) -> String { let f = last(p); f.rsplit_once('.').map_or(f, |x| x.0).to_string() }
+pub fn stem(p: &str) -> String {
+    let f = last(p);
+    let stem = f.rsplit_once('.').map_or(f, |x| x.0);
+    let low = f.to_ascii_lowercase();
+    if low.ends_with(".step.gz") || low.ends_with(".stp.gz") {
+        return stem.rsplit_once('.').map_or(stem, |x| x.0).to_string();
+    }
+    stem.to_string()
+}
 fn last(p: &str) -> &str { p.rsplit(['/', '\\']).next().unwrap_or(p) }
 fn plural(n: usize, one: &str, many: &str) -> String { format!("{n} {}", if n == 1 { one } else { many }) }
 fn in_dirs(rel: &str, dirs: &[&str]) -> bool { dirs.iter().any(|d| rel.split('/').next() == Some(*d)) }

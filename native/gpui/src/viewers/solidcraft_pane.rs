@@ -18,6 +18,12 @@ use std::{
 pub const CAD_EXTS: &[&str] = &[
     ".step",
     ".stp",
+    ".stpx",
+    ".stpz",
+    ".stepz",
+    ".step.gz",
+    ".stp.gz",
+    ".osd",
     ".sc",
     ".solidcraft",
     ".iges",
@@ -2971,6 +2977,14 @@ impl Backplane {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn packed_step_and_osd_open_in_mech() {
+        for name in ["a.STPX", "a.stpZ", "a.STEPZ", "a.step.gz", "a.STP.GZ", "a.OSD"] {
+            assert!(is_cad_file(name), "{name}");
+        }
+        assert!(!is_cad_file("notes.gz") && !is_cad_file("a.step.gz.tmp"));
+    }
 
     #[test]
     fn starting_then_file_switch_sends_single_open_when_ready() {

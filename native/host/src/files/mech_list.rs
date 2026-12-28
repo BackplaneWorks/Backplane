@@ -5,7 +5,7 @@ use super::git::{proc_ro, Ran};
 use std::{collections::HashMap, fs::File, io::Read, path::{Path, PathBuf}, sync::{atomic::{AtomicU64, Ordering::Relaxed}, LazyLock, Mutex}, time::{Duration, SystemTime}};
 
 const SCRIPT: &str = include_str!("scripts/mech_list.sh");
-const EXTS: [&str; 11] = ["step", "stp", "sc", "solidcraft", "iges", "igs", "stl", "3mf", "obj", "glb", "png"];
+const EXTS: [&str; 15] = ["stpx", "stpz", "stepz", "osd", "step", "stp", "sc", "solidcraft", "iges", "igs", "stl", "3mf", "obj", "glb", "png"];
 static SUMS: LazyLock<Sums> = LazyLock::new(Sums::default);
 
 pub async fn run(cwd: &str) -> Ran {
@@ -73,7 +73,7 @@ fn walk(dir: &Path, rel: &str, depth: usize, out: &mut Vec<String>) -> Option<()
         let path = format!("{rel}/{name}");
         if t.is_dir() { walk(&e.path(), &path, depth + 1, out)?; continue }
         let Some((_, ext)) = name.rsplit_once('.') else { continue };
-        if EXTS.iter().any(|x| ext.eq_ignore_ascii_case(x)) { out.push(path) }
+        if EXTS.iter().any(|x| ext.eq_ignore_ascii_case(x)) || (ext.eq_ignore_ascii_case("gz") && crate::solidcraft::is_packed_step(&path)) { out.push(path) }
         // the one other letter that folds to one of these: whether `find` folds it depends on the locale
         else if ext.contains('İ') && EXTS.iter().any(|x| ext.replace('İ', "i").eq_ignore_ascii_case(x)) { return None }
     }
@@ -113,7 +113,7 @@ mod tests {
     #[tokio::test] async fn answers_as_the_script_does() {
         let top = crate::plat::tmp::dir("mech-list");
         let dirs = ["", "a", "a b", "a/b", "a/b/c", "a/b/c/d", "B", ".hid", "a/.git", "a/ü"];
-        let names = ["p.step", "P.STEP", "q.StP", "x.sc", "x.solidcraft", "i.IGES", "i.igs", "s.stl", "m.3MF", "o.obj", "g.glb", "v.png", "n.txt", "step", ".step", "a.step.bak", "two  spaces .step", " lead.step", "tail.step ", "tab\t.step",
+        let names = ["p.step", "x.STEP.gz", "x.stp.GZ", "x.stepz", "x.stpz", "x.STPX", "x.osd", "x.gz", "P.STEP", "q.StP", "x.sc", "x.solidcraft", "i.IGES", "i.igs", "s.stl", "m.3MF", "o.obj", "g.glb", "v.png", "n.txt", "step", ".step", "a.step.bak", "two  spaces .step", " lead.step", "tail.step ", "tab\t.step",
             "-n.step", "$(x)`y`'\".step", "ü ñ 日本.step", "\u{1}\u{81}.step", "a.b.png", "*.step"];
         let mut s = 0x9E3779B97F4A7C15u64;
         for round in 0..60 {

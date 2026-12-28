@@ -64,7 +64,7 @@ impl Kind {
             Ok(Kind::Mech)
         } else {
             Err(format!(
-                "unsupported file extension for viewer_render: {path} (expected .kicad_sch, .kicad_pcb, .step, .stp, .glb, .stl, .sc, or .solidcraft)"
+                "unsupported file extension for viewer_render: {path} (expected .kicad_sch, .kicad_pcb, plain, packed or XML STEP, .osd, .glb, .stl, .sc, or .solidcraft)"
             ))
         }
     }
@@ -2257,7 +2257,7 @@ async fn render_pcb_3d(
 /// The model files viewer_render draws: what the hub's own mesher reads (STEP, GLB, STL), and SolidCraft's designs, which only
 /// `solidcraft-cli` draws.
 fn mech_ext(low: &str) -> bool {
-    [".step", ".stp", ".glb", ".stl"].iter().any(|e| low.ends_with(e)) || crate::solidcraft::is_design(low)
+    low.ends_with(".glb") || crate::solidcraft::cli_reads(low)
 }
 
 /// A model's views from `solidcraft-cli` (its kernel's own faces and edges), for the files it reads when it is on this

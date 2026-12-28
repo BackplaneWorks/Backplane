@@ -26,6 +26,8 @@ pub enum Class {
     Look,
     /// about a request, not the design (pending, cancel, running)
     Control,
+    /// Session state changes must queue behind edits and must never be retried after restart.
+    Session,
 }
 
 /// Commands run through `execute` that only read (prefixes; everything else through `execute` or `batch` counts as an edit).
@@ -35,8 +37,9 @@ pub fn class(tool: &str, args: &Value) -> Class {
     match tool {
         "version" | "find_commands" | "list_commands" | "describe_command" | "inspect_design" | "measure" | "body_topology" | "skill_reference" | "check_parameters" => Class::Read,
         "pending" | "cancel" | "running" => Class::Control,
-        "screenshot" | "compare_picture" => Class::Look,
-        "save" | "export" => Class::Write,
+        "conjure_mode" | "checkpoint" => Class::Session,
+        "screenshot" | "compare_picture" | "capture_views" | "cross_section" => Class::Look,
+        "save" | "export" | "finalize_part" => Class::Write,
         "open" | "new_design" => Class::Replace,
         "run_script" => Class::Edit, // even a dry run temporarily changes the active design
         "execute" | "call_command" => { let c = args.get(if tool == "execute" { "command" } else { "id" }).and_then(Value::as_str).unwrap_or("");
@@ -67,7 +70,7 @@ pub fn goes_on(said: &str) -> bool { said.contains("still running in the app") }
 /// A call that needs what the program remembers of this session: its undo steps, or an `edit.checkpoint`.
 pub fn needs_history(tool: &str, args: &Value) -> Option<History> {
     let a = args.to_string(); let names = |c: &str| a.contains(&format!("\"{c}\""));
-    if names("edit.restore_checkpoint") { return Some(History::Checkpoint) }
+    if tool == "restore_checkpoint" || names("edit.restore_checkpoint") { return Some(History::Checkpoint) }
     (matches!(tool, "undo" | "redo") || names("edit.undo") || names("edit.redo")).then_some(History::Undo)
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,7 +81,9 @@ pub fn about_program(tool: &str) -> bool { matches!(tool, "version" | "find_comm
 /// How long a call may take before it counts as stuck. Opening a large STEP assembly and meshing a fine export are the slow ones.
 pub fn budget(tool: &str, class: Class) -> Duration {
     Duration::from_secs(match (tool, class) {
-        ("open", _) | ("export", _) | ("batch", _) | ("run_script", _) => 600,
+        ("open", _) | ("export", _) | ("finalize_part", _) | ("batch", _) => 600,
+        ("run_script", _) => 630, // timeout_ms can be 600000, then the server finishes the command and rolls back
+        ("call_command", Class::Read) => 330, // render.status accepts wait_s up to 300
         ("pending", _) => 90, // it waits up to 60 s by itself
         (_, Class::Control) => 20,
         (_, Class::Read) => 120,
@@ -118,7 +123,7 @@ pub fn resolve_paths(root: &Path, tool: &str, args: &Value) -> Value {
     let fix = |o: &mut Map<String, Value>, k: &str| { if let Some(s) = o.get(k).and_then(Value::as_str) { let n = abs_path(root, s); o.insert(k.into(), Value::String(n)); } };
     let Some(o) = a.as_object_mut() else { return a };
     match tool {
-        "open" | "save" | "export" | "screenshot" => fix(o, "path"),
+        "open" | "save" | "export" | "finalize_part" | "screenshot" => fix(o, "path"),
         "compare_picture" => fix(o, "reference"),
         "execute" | "call_command" => { if let Some(p) = o.get_mut("params").and_then(Value::as_object_mut) { fix(p, "path") } }
         "batch" => { fix(o, "path"); if let Some(steps) = o.get_mut("commands").and_then(Value::as_array_mut) { for s in steps { if let Some(p) = s.get_mut("params").and_then(Value::as_object_mut) { fix(p, "path") } } } }
@@ -130,7 +135,7 @@ pub fn resolve_paths(root: &Path, tool: &str, args: &Value) -> Value {
 pub fn written_paths(tool: &str, args: &Value) -> Vec<String> {
     let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
     match tool {
-        "save" | "export" | "screenshot" => s(args, "path").into_iter().collect(),
+        "save" | "export" | "finalize_part" | "screenshot" => s(args, "path").into_iter().collect(),
         "execute" | "call_command" if matches!(class(tool, args), Class::Write) => args.get("params").and_then(|p| s(p, "path")).into_iter().collect(),
         // a batch's steps that write: `save` and `export` as steps, and the file commands
         "batch" => args.get("commands").and_then(Value::as_array).map(|steps| steps.iter().filter(|st| {
@@ -225,12 +230,13 @@ pub fn listed(def: &Value) -> Option<Value> {
     let name = def.get("name").and_then(Value::as_str)?;
     if HIDDEN.contains(&name) || name.contains('.') { return None } // (a plugin's `<plugin>.<entry>` goes through solidcraft_call)
     let mut d = def.clone();
-    d["name"] = json!(format!("{PREFIX}{name}"));
+    // The engine's session checkpoint and Backplane's on-disk checkpoints have different lifetimes.
+    d["name"] = if name == "checkpoint" { json!("solidcraft_session_checkpoint") } else { json!(format!("{PREFIX}{name}")) };
     if let Some(desc) = def.get("description").and_then(Value::as_str) {
         if desc.len() > DESC_MAX { let cut = (0..=DESC_MAX).rev().find(|i| desc.is_char_boundary(*i)).unwrap_or(0); d["description"] = json!(format!("{}… (more: {PREFIX}skill_reference)", &desc[..cut])); }
     }
     if let Some(o) = d.as_object_mut() { o.remove("title"); o.remove("outputSchema"); }
-    if name == "run_script" {
+    if active_design_only(name) {
         // A document override could mutate another tab behind the dirty check and checkpoint.
         if let Some(p) = d["inputSchema"]["properties"].as_object_mut() { p.remove("document"); }
     }
@@ -246,7 +252,17 @@ pub fn listed(def: &Value) -> Option<Value> {
     Some(d)
 }
 /// The upstream name of one of our tool names, None for the harness's own.
-pub fn upstream(name: &str) -> Option<&str> { if OWN.contains(&name) { None } else { name.strip_prefix(PREFIX) } }
+pub fn upstream(name: &str) -> Option<&str> {
+    if OWN.contains(&name) { return None }
+    match name.strip_prefix(PREFIX)? {
+        "session_checkpoint" => Some("checkpoint"),
+        tool => Some(tool),
+    }
+}
+
+pub fn active_design_only(tool: &str) -> bool {
+    matches!(tool, "run_script" | "checkpoint" | "restore_checkpoint" | "finalize_part" | "capture_views" | "cross_section")
+}
 
 /// Whether a project folder gets the CAD tools up front: it holds CAD files or a `mech` folder, or nothing of KiCad or Altium yet (a new
 /// project, where the first request may be "model a part"), or SolidCraft is open on it.
@@ -291,12 +307,31 @@ mod tests {
     }
 
     #[test]
+    fn conjure_tools_use_their_own_session_and_export_guards() {
+        let d = listed(&json!({"name":"checkpoint","inputSchema":{"properties":{"name":{},"document":{}}}})).unwrap();
+        assert_eq!(d["name"], "solidcraft_session_checkpoint");
+        assert!(d["inputSchema"]["properties"].get("document").is_none());
+        assert_eq!(upstream(d["name"].as_str().unwrap()), Some("checkpoint"));
+        assert_eq!(upstream("solidcraft_checkpoint"), None);
+        let args = json!({"name":"base"});
+        assert_eq!(needs_history("restore_checkpoint", &args), Some(History::Checkpoint));
+        assert_eq!(class("restore_checkpoint", &args), Class::Edit);
+        assert_eq!(class("checkpoint", &args), Class::Session);
+        assert_eq!(class("capture_views", &args), Class::Look);
+        assert_eq!(class("cross_section", &args), Class::Look);
+        let export = resolve_paths(Path::new("/p"), "finalize_part", &json!({"path":"a.step"}));
+        assert!(writes_files("finalize_part", &export));
+        assert_eq!(crate::plat::tmp::sl(&written_paths("finalize_part", &export)[0]), "/p/a.step");
+        assert!(budget("call_command", Class::Read).as_secs() > 300);
+    }
+
+    #[test]
     fn code_mode_has_edit_guards_and_no_document_override() {
         let dry = json!({"dry_run":true});
         assert_eq!(class("run_script", &dry), Class::Edit);
         assert!(!writes_files("run_script", &dry));
         assert!(writes_files("run_script", &json!({})));
-        assert_eq!(budget("run_script", Class::Edit), budget("batch", Class::Edit));
+        assert!(budget("run_script", Class::Edit).as_secs() > 600);
         assert_eq!(class("call_command", &json!({"id":"engine.script_types"})), Class::Read);
         let d = listed(&json!({"name":"run_script","inputSchema":{"properties":{"source":{},"document":{}}}})).unwrap();
         assert_eq!(d["name"], "solidcraft_run_script");

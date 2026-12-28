@@ -16,7 +16,30 @@ export function joinPath(dir: string, name: string): string { return dir ? `${di
 const IMAGE = new Set(["png", "apng", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "avif", "tif", "tiff"]);
 const VIDEO = new Set(["mp4", "webm", "mov", "m4v", "mkv", "3gp", "ogv"]);
 const AUDIO = new Set(["wav", "mp3", "ogg", "oga", "flac", "m4a", "aac", "opus", "weba"]);
-const MECH = new Set(["sc", "solidcraft", "step", "stp", "stl", "3mf", "iges", "igs", "obj", "glb"]);
+const SOLIDCRAFT_CAD_EXTS = new Set([
+  "sc",
+  "solidcraft",
+  "step",
+  "stp",
+  "osd",
+  "stl",
+  "3mf",
+  "iges",
+  "igs",
+  "obj",
+  "glb",
+]);
+
+export function isImportOnlyStep(path: string): boolean {
+  return /\.(?:stpx|ste?pz|ste?p\.gz)$/i.test(path.trim());
+}
+
+export function isSolidCraftCad(path: string): boolean {
+  const clean = path.trim().toLowerCase();
+  const dot = clean.lastIndexOf(".");
+  if (dot <= 0) return false;
+  return isImportOnlyStep(clean) || SOLIDCRAFT_CAD_EXTS.has(clean.slice(dot + 1));
+}
 /** Archives whose contents the inspector lists (zip and its many disguises, tar, gzip). */
 const ARCHIVE = new Set(["zip", "jar", "whl", "apk", "epub", "docx", "xlsx", "pptx", "odt", "ods", "odp", "vsix", "nupkg", "tar", "tgz", "gz"]);
 const FONT = new Set(["ttf", "otf", "woff", "woff2"]);
@@ -29,7 +52,7 @@ export function viewerOf(name: string): ViewerKind {
   const e = ext(name);
   if (e === "kicad_pcb") return "board";
   if (e === "kicad_sch") return "schematic";
-  if (MECH.has(e)) return "mech";
+  if (isSolidCraftCad(name)) return "mech";
   if (e === "md" || e === "markdown" || e === "mdx") return "markdown";
   if (e === "csv" || e === "tsv") return "csv";
   if (JSON_TREE.has(e)) return "json";

@@ -16,7 +16,9 @@ use crate::hub::Hub;
 use std::sync::Arc;
 
 /// What SolidCraft opens, by extension without regard to case: its own designs, B-rep exchange files and meshes.
-pub const CAD_EXT: &[&str] = &[".sc", ".solidcraft", ".step", ".stp", ".iges", ".igs", ".stl", ".3mf", ".obj", ".glb"];
+pub use crate::files::fm::CAD_EXTS as CAD_EXT;
+/// Packed STEP is an import format. A plain STEP export must never replace its compressed source.
+pub fn is_packed_step(path: &str) -> bool { ends(path, &[".stpz", ".stepz", ".step.gz", ".stp.gz"]) }
 /// SolidCraft's own design files: the ones with a timeline and parameters to edit.
 pub const DESIGN_EXT: &[&str] = &[".sc", ".solidcraft"];
 
@@ -25,7 +27,7 @@ fn ends(path: &str, exts: &[&str]) -> bool { let l = path.to_ascii_lowercase(); 
 pub fn is_cad(path: &str) -> bool { ends(path, CAD_EXT) }
 /// Whether this is a SolidCraft design (`.sc`, `.solidcraft`).
 pub fn is_design(path: &str) -> bool { ends(path, DESIGN_EXT) }
-/// Whether this is an imported non-design CAD/mesh file (`.step`, `.stp`, `.iges`, `.igs`, `.stl`, `.3mf`, `.obj`, `.glb`).
+/// Whether this is an imported CAD or mesh file.
 pub fn is_import(path: &str) -> bool { is_cad(path) && !is_design(path) }
 
 /// Classify whether a `document.inspect` / `inspect_design` JSON reply represents real unsaved
@@ -99,9 +101,9 @@ pub fn has_unsaved_user_edits(
         || !sketches.is_empty()
         || rev_moved)
 }
-/// Whether `solidcraft-cli snapshot` is asked to draw this file: designs, STEP and STL (seen drawn by 0.50.0+). The other mesh and
+/// Whether `solidcraft-cli snapshot` is asked to draw this file: designs, plain, packed or XML STEP, OSD and STL. The other mesh and
 /// exchange formats keep the hub's own mesher, and so does any file the CLI refuses (`render::snapshot`'s Err).
-pub fn cli_reads(path: &str) -> bool { ends(path, &[".sc", ".solidcraft", ".step", ".stp", ".stl"]) }
+pub fn cli_reads(path: &str) -> bool { is_design(path) || is_packed_step(path) || ends(path, &[".step", ".stp", ".stpx", ".osd", ".stl"]) }
 
 /// A SolidCraft command-line child (a render, a mesh for the viewer) dies with the hub that started it (Linux: SIGKILL when the starting
 /// thread ends, PR_SET_PDEATHSIG): a big assembly's render (gigabytes, minutes) never runs on, orphaned, after the hub stops.
@@ -133,9 +135,21 @@ pub fn start(hub: &Arc<Hub>) {
     web::start(hub);
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn packed_step_imports_keep_their_compound_suffix() {
+        for file in ["case.stpZ", "case.STEPZ", "case.STEP.gz", "case.stp.GZ"] {
+            assert!(is_packed_step(file) && is_import(file) && cli_reads(file));
+            assert_eq!(catalog::stem(file), "case");
+        }
+        assert!(is_import("case.STPX") && cli_reads("case.stpx") && !is_packed_step("case.stpx"));
+        assert!(!is_cad("case.stpxz") && !crate::files::fm::is_binary_cad("case.stpx"));
+        assert!(is_import("case.OSD") && !is_packed_step("case.osd"));
+        assert!(!is_cad("case.gz") && !is_cad("case.step.gz.bak"));
+    }
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_cli_child_dies_with_the_thread_that_started_it() {
         let pid = std::thread::spawn(|| {

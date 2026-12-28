@@ -11,7 +11,7 @@ pub fn ext(name: &str) -> String {
 fn ends(xs: &[&str], e: &str) -> bool { xs.iter().any(|x| e.ends_with(x)) }
 
 /// Supported SolidCraft CAD / 3D model file extensions (lowercase, with leading dot).
-pub const CAD_EXTS: &[&str] = &[".step", ".stp", ".sc", ".solidcraft", ".iges", ".igs", ".stl", ".3mf", ".obj", ".glb"];
+pub const CAD_EXTS: &[&str] = &[".sc", ".solidcraft", ".step", ".stp", ".stpx", ".stpz", ".stepz", ".step.gz", ".stp.gz", ".osd", ".iges", ".igs", ".stl", ".3mf", ".obj", ".glb"];
 
 /// Whether `name` is a CAD or 3D model file supported by the SolidCraft pane / viewers.
 pub fn is_cad(name: &str) -> bool {
@@ -22,7 +22,7 @@ pub fn is_cad(name: &str) -> bool {
 /// Binary CAD/mesh containers whose raw bytes are not useful text for `files_read`.
 pub fn is_binary_cad(name: &str) -> bool {
     let l = name.to_ascii_lowercase();
-    [".sc", ".solidcraft", ".3mf", ".glb"].iter().any(|x| l.ends_with(x))
+    [".sc", ".solidcraft", ".3mf", ".glb", ".osd", ".stpz", ".stepz", ".step.gz", ".stp.gz"].iter().any(|x| l.ends_with(x))
 }
 
 /// Fm.kind: "board", "schematic", "3d", "image", "pdf" or "" (listed only).

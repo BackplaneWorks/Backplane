@@ -29,7 +29,7 @@ function studioBoard(selected?: string, project?: string): string {
 }
 
 import { canPopOut } from "../viewer-popout-model";
-import { isSolidCraftCad, SolidCraftWebEmbed, type SolidCraftWebStatus } from "./solidcraft-web";
+import { isImportOnlyStep, isSolidCraftCad, SolidCraftWebEmbed, type SolidCraftWebStatus } from "./solidcraft-web";
 import { newMechPickerState, renderMechPicker, renderMechStrip, type MechCatalog } from "./mech-picker";
 import {
   HistoryStripState,
@@ -1115,7 +1115,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     // a design that does not open has no editor and no view to fit: only the picker and the way on
     const mechBroken = page === "mech" && mechCat?.role === "broken" && mechCat.rel === selectedMech;
     if (page === "mech" && selectedMech && isSolidCraftCad(selectedMech) && scWebStatus?.installed && !mechBroken) {
-      if (scWebEmbed !== null) {
+      if (scWebEmbed !== null && !isImportOnlyStep(selectedMech)) {
         const saveBtn = document.createElement("button");
         saveBtn.type = "button";
         saveBtn.className = "bp-v-btn is-primary";
@@ -1836,7 +1836,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
           scInstallBarEl.hidden = true;
           setOverlay("loading", t("solidcraft.web.loading", "Loading SolidCraft Web…"));
           scReady = false;
-          scWebEmbed = new SolidCraftWebEmbed(stage, threadId, selectedMech, light, Boolean(scWebStatus.copy), {
+          scWebEmbed = new SolidCraftWebEmbed(stage, threadId, selectedMech, light, Boolean(scWebStatus.copy) || isImportOnlyStep(selectedMech), {
             onStage: (scStage, detail, done, total) => {
               if (gen !== watchGen || scReady) return;
               const name = detail || basename(selectedMech);
