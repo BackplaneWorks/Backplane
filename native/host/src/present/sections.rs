@@ -1588,6 +1588,94 @@ impl<'a> SwarmCache<'a> {
         self.for_each_ended_swarm_since(p, 0, false, f);
     }
 
+    /// O(1) total count of ended swarms for `p` across all states in `self` (no `rooms_nav` lookups).
+    fn ended_swarm_count(&self, p: &'a MergedProject<'a>) -> usize {
+        if self.max_ended_last == 0 {
+            return 0;
+        }
+        let mut count = 0usize;
+        for (si, &s) in self.states.iter().enumerate() {
+            let Some(ref idx) = self.ended_indices[si] else { continue };
+            for (_, pid) in p.ids.iter() {
+                if !s.projects.contains_key(pid.as_str()) { continue }
+                if let Some(entries) = idx.by_proj.get(pid.as_str()) {
+                    count += entries.len();
+                }
+            }
+        }
+        count
+    }
+
+    /// Count all ended swarms of `p` while only looking up `rooms_nav` for at most `keep` rows.
+    fn visit_ended_swarms_capped(
+        &self,
+        p: &'a MergedProject<'a>,
+        mut keep: usize,
+        mut f: impl FnMut(&'a State, &'a str, &'a String, &'a crate::state::RoomNav),
+    ) -> usize {
+        if self.max_ended_last == 0 {
+            return 0;
+        }
+        let mut total = 0usize;
+        for (si, &s) in self.states.iter().enumerate() {
+            let Some(ref idx) = self.ended_indices[si] else { continue };
+            for (machine, pid) in p.ids.iter() {
+                if !s.projects.contains_key(pid.as_str()) { continue }
+                let Some(entries) = idx.by_proj.get(pid.as_str()) else { continue };
+                total += entries.len();
+                if keep > 0 {
+                    for e in entries {
+                        if keep == 0 { break }
+                        if let Some((room, nav)) = s.rooms_nav.get_key_value(e.room.as_ref()) {
+                            f(s, machine, room, nav);
+                            keep -= 1;
+                        }
+                    }
+                }
+            }
+        }
+        total
+    }
+
+    /// Signature of ended swarms for `p` used by `PROJECT_PAGE_CACHE` (unaffected by unrelated projects' rooms).
+    fn ended_swarms_sig(&self, p: &'a MergedProject<'a>, done_keep: usize) -> u64 {
+        if self.max_ended_last == 0 {
+            return 0;
+        }
+        let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut h2: u64 = 0x8422_2325_cbf2_9ce4;
+        let mut rem = done_keep;
+        for (si, &s) in self.states.iter().enumerate() {
+            let Some(ref idx) = self.ended_indices[si] else { continue };
+            for (machine, pid) in p.ids.iter() {
+                if !s.projects.contains_key(pid.as_str()) { continue }
+                let Some(entries) = idx.by_proj.get(pid.as_str()) else { continue };
+                hash_u64_pair(&mut h1, &mut h2, si as u64);
+                hash_str_pair(&mut h1, &mut h2, machine);
+                hash_str_pair(&mut h1, &mut h2, pid);
+                hash_u64_pair(&mut h1, &mut h2, entries.len() as u64);
+                if rem > 0 {
+                    for e in entries {
+                        if rem == 0 { break }
+                        hash_str_pair(&mut h1, &mut h2, e.room.as_ref());
+                        hash_u64_pair(&mut h1, &mut h2, e.last);
+                        hash_u64_pair(&mut h1, &mut h2, u64::from(e.is_done));
+                        if let Some(nav) = s.rooms_nav.get(e.room.as_ref()) {
+                            hash_str_pair(&mut h1, &mut h2, &nav.name);
+                            hash_str_pair(&mut h1, &mut h2, &nav.state);
+                            hash_u64_pair(&mut h1, &mut h2, nav.threads.len() as u64);
+                            for tid in &nav.threads {
+                                hash_str_pair(&mut h1, &mut h2, tid);
+                            }
+                        }
+                        rem -= 1;
+                    }
+                }
+            }
+        }
+        h1 ^ h2.rotate_left(17)
+    }
+
     fn for_each_ended_swarm_since(
         &self,
         p: &'a MergedProject<'a>,
@@ -2763,6 +2851,215 @@ pub(crate) fn release_hot_proj_row_cache() {
         std::mem::take(&mut *g)
     };
     drop(old_ended);
+    let old_pages = {
+        let mut g = project_page_cache().lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *g)
+    };
+    drop(old_pages);
+}
+
+/// Cached base project page returned by `build_and_jump_cached_with_page*_shared`.
+/// `base_id` stays identical across hits so `screen.rs` hits `hydrated_ppage` and `delta.rs` skips `projectPage` in O(1).
+pub struct CachedPageOut {
+    pub base_id: u64,
+    pub value: std::sync::Arc<Value>,
+    pub valid_until: u64,
+}
+
+/// Reserved non-zero ID namespace for `PROJECT_PAGE_CACHE` (disjoint from `screen.rs`'s `NEXT_CACHE_ID`).
+const PAGE_CACHE_ID_START: u64 = 1 << 62;
+const NULL_PAGE_CACHE_ID: u64 = PAGE_CACHE_ID_START;
+static NEXT_PAGE_CACHE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(PAGE_CACHE_ID_START + 1);
+
+#[inline]
+fn next_page_cache_id() -> u64 {
+    NEXT_PAGE_CACHE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+fn null_page_arc() -> std::sync::Arc<Value> {
+    static NULL_ARC: std::sync::OnceLock<std::sync::Arc<Value>> = std::sync::OnceLock::new();
+    std::sync::Arc::clone(NULL_ARC.get_or_init(|| std::sync::Arc::new(Value::Null)))
+}
+
+const PROJECT_PAGE_CACHE_CAP: usize = 16;
+
+#[derive(Clone, PartialEq, Eq)]
+struct ProjectPageFastKey {
+    st_ptr: usize,
+    state_id: u64,
+    proj_sidebar_global_rev: u64,
+    project_key: String,
+    proj_rev: u64,
+    last_activity: u64,
+    thread_count: usize,
+    far_rev_sig: u64,
+    machines_sig: u64,
+    proj_meta_sig: u64,
+    pinned_at: u64,
+    archived_at: u64,
+    folder_gone: bool,
+    done_open: bool,
+    older_open: bool,
+    hub: String,
+    skip_usage: bool,
+    usage_global_rev: u64,
+    usage_proj_rev: u64,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct ProjectPageLateKey {
+    sw_sig: (u64, u64),
+    ended_swarms_sig: u64,
+    wait_sig: u64,
+    groups_sig: u64,
+}
+
+struct CachedProjectPage {
+    fast: ProjectPageFastKey,
+    late: ProjectPageLateKey,
+    base_id: u64,
+    valid_from: u64,
+    valid_until: u64,
+    value: std::sync::Arc<Value>,
+}
+
+fn project_page_cache() -> &'static std::sync::Mutex<Vec<std::sync::Arc<CachedProjectPage>>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Vec<std::sync::Arc<CachedProjectPage>>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+#[inline]
+fn proj_meta_sig(p: &MergedProject) -> u64 {
+    let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut h2: u64 = 0x8422_2325_cbf2_9ce4;
+    hash_str_pair(&mut h1, &mut h2, p.name.as_ref());
+    hash_str_pair(&mut h1, &mut h2, p.origin.as_ref());
+    hash_str_pair(&mut h1, &mut h2, p.folder.as_ref());
+    hash_str_pair(&mut h1, &mut h2, p.here.as_deref().unwrap_or(""));
+    hash_str_pair(&mut h1, &mut h2, p.icon);
+    hash_str_pair(&mut h1, &mut h2, p.color.as_ref());
+    hash_str_pair(&mut h1, &mut h2, p.css);
+    h1 ^ h2.rotate_left(17)
+}
+
+fn project_page_fast_key(
+    st: &State,
+    far: &[(String, &State)],
+    far_snooze: &[bool],
+    p: &MergedProject,
+    has_remote_projects: bool,
+    thread_count: usize,
+    done_open: bool,
+    c: &Ctx,
+    skip_usage: bool,
+) -> Option<ProjectPageFastKey> {
+    if p.key.is_empty() {
+        return None;
+    }
+    let local_only = facts_local_only(p, has_remote_projects);
+    if !local_only && far.is_empty() {
+        return None;
+    }
+    let far_rev_sig = if local_only {
+        0
+    } else {
+        project_far_rev_sig(p, far, far_snooze)?
+    };
+    let proj_rev = p.here.as_deref().map_or(0, |pid| st.proj_sidebar_rev(pid));
+    let (usage_global_rev, usage_proj_rev) = if skip_usage {
+        (0, 0)
+    } else {
+        (st.usage_global_rev, p.here.as_deref().map_or(0, |pid| st.usage_proj_rev(pid)))
+    };
+    Some(ProjectPageFastKey {
+        st_ptr: st as *const State as usize,
+        state_id: st.state_id.0,
+        proj_sidebar_global_rev: st.proj_sidebar_global_rev,
+        project_key: p.key.as_ref().to_string(),
+        proj_rev,
+        last_activity: p.last_activity,
+        thread_count,
+        far_rev_sig,
+        machines_sig: if local_only { 0 } else { machines_and_ids_sig(p) },
+        proj_meta_sig: proj_meta_sig(p),
+        pinned_at: st.pebble.sidebar_pin(&p.key),
+        archived_at: st.pebble.sidebar_archived(&p.key),
+        folder_gone: !folder_gone(p).is_empty(),
+        done_open,
+        older_open: c.open.contains("page-older"),
+        hub: c.hub.to_string(),
+        skip_usage,
+        usage_global_rev,
+        usage_proj_rev,
+    })
+}
+
+fn page_swarm_refs_sig(sw: &[SwarmRef<'_>]) -> Option<(u64, u64)> {
+    let (mut h1, mut h2) = swarm_refs_sig(sw)?;
+    if sw.is_empty() {
+        return Some((h1, h2));
+    }
+    for x in sw {
+        for tid in &x.nav.threads {
+            if let Some(t) = x.s.threads.get(tid.as_str()) {
+                let turn_tag: u64 = match t.turn {
+                    Turn::Idle => 0,
+                    Turn::Running => 1,
+                    Turn::Completed => 2,
+                    Turn::Interrupted => 3,
+                    Turn::Failed => 4,
+                };
+                hash_u64_pair(&mut h1, &mut h2, turn_tag);
+                hash_u64_pair(&mut h1, &mut h2, u64::from(t.pinned));
+                hash_u64_pair(&mut h1, &mut h2, u64::from(t.archived));
+                hash_u64_pair(&mut h1, &mut h2, t.pending as u64);
+                hash_u64_pair(&mut h1, &mut h2, t.pebble_bits as u64);
+            }
+        }
+    }
+    Some((h1, h2))
+}
+
+fn project_page_late_key(
+    st: &State,
+    p: &MergedProject,
+    live_swarms: &[SwarmRef<'_>],
+    swarm_cache: &SwarmCache<'_>,
+    all: &Groups,
+    groups_list: &[(String, String)],
+    lookups: &SidebarLookups<'_>,
+    wait: Option<&Wait>,
+    done_keep: usize,
+) -> Option<ProjectPageLateKey> {
+    let sw_sig = page_swarm_refs_sig(live_swarms)?;
+    let ended_swarms_sig = swarm_cache.ended_swarms_sig(p, done_keep);
+    let wait_sig = match wait {
+        None => 0,
+        Some(w) => {
+            let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
+            let mut h2: u64 = 0x8422_2325_cbf2_9ce4;
+            hash_str_pair(&mut h1, &mut h2, w.on);
+            hash_u64_pair(&mut h1, &mut h2, w.since);
+            hash_u64_pair(&mut h1, &mut h2, w.until);
+            (h1 ^ h2.rotate_left(17)) | 1
+        }
+    };
+    let groups_sig = {
+        let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut h2: u64 = 0x8422_2325_cbf2_9ce4;
+        hash_u64_pair(&mut h1, &mut h2, u64::from(lookups.groups_enabled));
+        let gid = all.of_project_with(p, lookups);
+        hash_str_pair(&mut h1, &mut h2, &gid);
+        let gname = all.name(st, &gid);
+        hash_str_pair(&mut h1, &mut h2, &gname);
+        hash_u64_pair(&mut h1, &mut h2, groups_list.len() as u64);
+        for (g, n) in groups_list {
+            hash_str_pair(&mut h1, &mut h2, g);
+            hash_str_pair(&mut h1, &mut h2, n);
+        }
+        h1 ^ h2.rotate_left(17)
+    };
+    Some(ProjectPageLateKey { sw_sig, ended_swarms_sig, wait_sig, groups_sig })
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -3043,6 +3340,9 @@ pub(crate) fn clear_proj_row_cache() {
     if let Ok(mut g) = proj_facts_cache().lock() {
         *g = None;
     }
+    if let Ok(mut g) = project_page_cache().lock() {
+        g.clear();
+    }
 }
 
 #[cfg(test)]
@@ -3178,8 +3478,26 @@ pub fn build_and_jump_cached_with_page(
     cached_chats: Option<Value>,
     page_req: Option<(&str, bool)>,
 ) -> (Value, Value, Value, Option<Value>, Option<Value>) {
-    let look = look_up_facts(st, &[], rows, None, c, page_req.map(|(k, _)| k));
-    build_and_jump_cached_with_page_inner(st, &[], rows, bub, c, cached_jump, cached_groups_to, cached_chats, page_req, None, look)
+    let look = look_up_facts(st, &[], rows, None, c, page_req, false);
+    let (s, j, g, ch, pg) = build_and_jump_cached_with_page_inner(st, &[], rows, bub, c, cached_jump, cached_groups_to, cached_chats, page_req, false, None, look);
+    (s, j, g, ch, pg.map(|p| (*p.value).clone()))
+}
+
+/// Like `build_and_jump_cached_with_page`, returning a shared `CachedPageOut` (stable `base_id`, `Arc<Value>`, `valid_until`)
+/// and skipping `project_usage` on misses because `screen.rs::hydrate_project_page_cached` overwrites `project.usage`.
+#[allow(clippy::too_many_arguments)]
+pub fn build_and_jump_cached_with_page_shared(
+    st: &State,
+    rows: &[MergedProject],
+    bub: &Value,
+    c: &Ctx,
+    cached_jump: Option<Value>,
+    cached_groups_to: Option<Value>,
+    cached_chats: Option<Value>,
+    page_req: Option<(&str, bool)>,
+) -> (Value, Value, Value, Option<Value>, Option<CachedPageOut>) {
+    let look = look_up_facts(st, &[], rows, None, c, page_req, true);
+    build_and_jump_cached_with_page_inner(st, &[], rows, bub, c, cached_jump, cached_groups_to, cached_chats, page_req, true, None, look)
 }
 
 /// What one build found in `proj_facts_cache`. The cache is looked into once per build and the hits are copied out: a project whose threads were
@@ -3192,6 +3510,10 @@ struct FactsLook {
     far_snooze: Vec<bool>,
     /// Per project of `rows`.
     hits: Vec<Option<std::sync::Arc<CachedProjFacts>>>,
+    /// Optional `PROJECT_PAGE_CACHE` candidate matching the fast key for `page_req`.
+    page_cand: Option<(usize, std::sync::Arc<CachedProjectPage>)>,
+    /// Computed `ProjectPageFastKey` for `page_req` when eligible (reused for storing on miss).
+    page_fast_key: Option<(usize, ProjectPageFastKey)>,
 }
 
 /// Facts are kept only for a project that is on this machine alone (`has_remote_projects`: some project of the list is on another one too).
@@ -3204,7 +3526,15 @@ fn any_remote_project(rows: &[MergedProject]) -> bool {
     rows.iter().any(|p| p.ids.iter().any(|(m, _)| !m.is_empty()))
 }
 
-fn look_up_facts(st: &State, far: &[(String, &State)], rows: &[MergedProject], lazy: Option<LazySource>, c: &Ctx, page_key: Option<&str>) -> FactsLook {
+fn look_up_facts(
+    st: &State,
+    far: &[(String, &State)],
+    rows: &[MergedProject],
+    lazy: Option<LazySource>,
+    c: &Ctx,
+    page_req: Option<(&str, bool)>,
+    skip_usage: bool,
+) -> FactsLook {
     let any_active_snooze_local = !st.snooze_until.is_empty() && st.snooze_until.values().any(|&u| u > c.now);
     let far_snooze: Vec<bool> = far.iter()
         .map(|(_, s)| !s.snooze_until.is_empty() && s.snooze_until.values().any(|&u| u > c.now))
@@ -3219,12 +3549,43 @@ fn look_up_facts(st: &State, far: &[(String, &State)], rows: &[MergedProject], l
         every: !attention_only(st),
     };
     let mut hits: Vec<Option<std::sync::Arc<CachedProjFacts>>> = vec![None; rows.len()];
+    let mut page_cand: Option<(usize, std::sync::Arc<CachedProjectPage>)> = None;
+    let mut page_fast_key: Option<(usize, ProjectPageFastKey)> = None;
+    let page_key = page_req.map(|(k, _)| k);
     if eligible {
         let has_remote_projects = any_remote_project(rows);
+        // Phase 1: check `PROJECT_PAGE_CACHE` for `page_req` before `ProjFactsCache`.
+        // When `PROJECT_PAGE_CACHE` has a fast-key hit, `ProjFactsCache` may ALSO hit for `page_key`,
+        // skipping `hydrate_project_threads` and Loop 1 for the viewed project's ~5k threads.
+        if let Some((pk, done_open)) = page_req {
+            if let Some(pi) = rows.iter().position(|p| p.key == pk) {
+                let p = &rows[pi];
+                let tcount = match lazy.and_then(|ls| ls.deferred[pi].map(|ci| ls.cm.projects[ci].threads.len())) {
+                    Some(n) if p.threads.is_empty() => n,
+                    _ => p.threads.len(),
+                };
+                if let Some(fkey) = project_page_fast_key(st, far, &far_snooze, p, has_remote_projects, tcount, done_open, c, skip_usage) {
+                    if let Ok(mut pg) = project_page_cache().lock() {
+                        if let Some(pos) = pg.iter().position(|e| {
+                            e.fast == fkey && c.now >= e.valid_from && c.now < e.valid_until
+                        }) {
+                            let last = pg.len() - 1;
+                            if pos != last {
+                                let e = pg.remove(pos);
+                                pg.push(e);
+                            }
+                            page_cand = Some((pi, std::sync::Arc::clone(pg.last().unwrap())));
+                        }
+                    }
+                    page_fast_key = Some((pi, fkey));
+                }
+            }
+        }
+        let page_can_hit_facts = page_cand.is_some();
         if let Ok(mut g) = proj_facts_cache().lock() {
             if let Some(sc) = g.as_ref().filter(|sc| sc.key == key) {
                 for (pi, p) in rows.iter().enumerate() {
-                    if page_key.is_some_and(|pk| p.key == pk) || p.key.is_empty() { continue }
+                    if (!page_can_hit_facts && page_key.is_some_and(|pk| p.key == pk)) || p.key.is_empty() { continue }
                     let local_only = facts_local_only(p, has_remote_projects);
                     if !local_only && far.is_empty() { continue }
                     let Some(entry) = sc.rows.get(p.key.as_ref()) else { continue };
@@ -3261,7 +3622,7 @@ fn look_up_facts(st: &State, far: &[(String, &State)], rows: &[MergedProject], l
             }
         }
     }
-    FactsLook { eligible, key, far_snooze, hits }
+    FactsLook { eligible, key, far_snooze, hits, page_cand, page_fast_key }
 }
 
 #[cfg(test)]
@@ -3302,9 +3663,45 @@ pub fn build_and_jump_cached_with_page_lazy_far<'a>(
     cached_chats: Option<Value>,
     page_req: Option<(&str, bool)>,
 ) -> (Value, Value, Value, Option<Value>, Option<Value>) {
-    // Hydrate every deferred project without a hit (query, snooze, page_req target, cold or changed entry);
+    let (s, j, g, ch, pg) = build_and_jump_cached_with_page_lazy_far_impl(st, far, rows, lazy, bub, c, cached_jump, cached_groups_to, cached_chats, page_req, false);
+    (s, j, g, ch, pg.map(|p| (*p.value).clone()))
+}
+
+/// Like `build_and_jump_cached_with_page_lazy_far`, returning a shared `CachedPageOut` (stable `base_id`, `Arc<Value>`, `valid_until`)
+/// and skipping `project_usage` on misses because `screen.rs::hydrate_project_page_cached` overwrites `project.usage`.
+#[allow(clippy::too_many_arguments)]
+pub fn build_and_jump_cached_with_page_lazy_far_shared<'a>(
+    st: &'a State,
+    far: &'a [(String, &'a State)],
+    rows: &mut [MergedProject<'a>],
+    lazy: LazySource<'a>,
+    bub: &Value,
+    c: &Ctx,
+    cached_jump: Option<Value>,
+    cached_groups_to: Option<Value>,
+    cached_chats: Option<Value>,
+    page_req: Option<(&str, bool)>,
+) -> (Value, Value, Value, Option<Value>, Option<CachedPageOut>) {
+    build_and_jump_cached_with_page_lazy_far_impl(st, far, rows, lazy, bub, c, cached_jump, cached_groups_to, cached_chats, page_req, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_and_jump_cached_with_page_lazy_far_impl<'a>(
+    st: &'a State,
+    far: &'a [(String, &'a State)],
+    rows: &mut [MergedProject<'a>],
+    lazy: LazySource<'a>,
+    bub: &Value,
+    c: &Ctx,
+    cached_jump: Option<Value>,
+    cached_groups_to: Option<Value>,
+    cached_chats: Option<Value>,
+    page_req: Option<(&str, bool)>,
+    skip_usage: bool,
+) -> (Value, Value, Value, Option<Value>, Option<CachedPageOut>) {
+    // Hydrate every deferred project without a hit (query, snooze, uncached page_req target, cold or changed entry);
     // the ones with a hit stay empty and are drawn from it.
-    let look = look_up_facts(st, far, rows, Some(lazy), c, page_req.map(|(k, _)| k));
+    let look = look_up_facts(st, far, rows, Some(lazy), c, page_req, skip_usage);
     for (pi, cm_idx) in lazy.deferred.iter().enumerate() {
         if let (Some(cm_idx), None) = (cm_idx, &look.hits[pi]) {
             rows[pi].threads = lazy.cm.hydrate_project_threads(*cm_idx, st, far);
@@ -3312,7 +3709,7 @@ pub fn build_and_jump_cached_with_page_lazy_far<'a>(
     }
     #[cfg(test)]
     if let Some(f) = AFTER_FACTS_LOOK.with(|h| h.get()) { f() }
-    build_and_jump_cached_with_page_inner(st, far, rows, bub, c, cached_jump, cached_groups_to, cached_chats, page_req, Some(lazy), look)
+    build_and_jump_cached_with_page_inner(st, far, rows, bub, c, cached_jump, cached_groups_to, cached_chats, page_req, skip_usage, Some(lazy), look)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3326,9 +3723,10 @@ fn build_and_jump_cached_with_page_inner<'a>(
     cached_groups_to: Option<Value>,
     cached_chats: Option<Value>,
     page_req: Option<(&str, bool)>,
+    skip_usage: bool,
     lazy: Option<LazySource<'a>>,
     look: FactsLook,
-) -> (Value, Value, Value, Option<Value>, Option<Value>) {
+) -> (Value, Value, Value, Option<Value>, Option<CachedPageOut>) {
     let need_jump = cached_jump.is_none();
     let need_groups = cached_groups_to.is_none();
     let (sections, built_groups_to, built_chats, built_page, facts_build, facts_flags, facts_jump_overrides, deferred_facts, swarm_cache) = {
@@ -3342,7 +3740,7 @@ fn build_and_jump_cached_with_page_inner<'a>(
         let has_sel = !c.selected.is_empty();
         let every_mode = !attention_only(st);
         let sel_proj_local = if has_sel { st.threads.get(c.selected).map(|t| t.project.as_str()) } else { None };
-        let FactsLook { eligible: facts_cache_eligible, key: fscope_key, far_snooze, hits: mut cached_hits } = look;
+        let FactsLook { eligible: facts_cache_eligible, key: fscope_key, far_snooze, hits: mut cached_hits, page_cand, page_fast_key } = look;
         let total_threads: usize = rows.iter().enumerate().map(|(pi, p)| if cached_hits[pi].is_some() { 0 } else { p.threads.len() }).sum();
         let mut fb_flat: Vec<Th> = Vec::with_capacity(total_threads);
         let mut fb_ranges: Vec<(usize, usize)> = Vec::with_capacity(rows.len());
@@ -4068,7 +4466,24 @@ fn build_and_jump_cached_with_page_inner<'a>(
         let sc = SwarmCache::from_states_for(unique_states, need_jump || page_req.is_some(), c.now);
         let (sections, built_groups_to, built_chats, built_page) = {
             let sbp: Vec<Vec<SwarmRef<'_>>> = rows.iter().map(|p| sc.swarm_refs_of(p)).collect();
-            build_with_deferred(st, rows, bub, c, &fb, Some(&fflags), Some(&df), &pre_local, &sc, &sbp, need_groups, cached_chats, page_req)
+            build_with_deferred(
+                st,
+                rows,
+                bub,
+                c,
+                &fb,
+                Some(&fflags),
+                Some(&df),
+                &pre_local,
+                &sc,
+                &sbp,
+                need_groups,
+                cached_chats,
+                page_req,
+                skip_usage,
+                page_cand,
+                page_fast_key,
+            )
         };
         (sections, built_groups_to, built_chats, built_page, fb, fflags, fj_overrides, df, sc)
     };
@@ -4087,12 +4502,29 @@ fn build_and_jump_cached_with_page_inner<'a>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of: &FactsTable<'_>, facts_flags: Option<&[ProjFlags]>, pre_local: &StateFactsPre, swarm_cache: &SwarmCache, swarms_by_proj: &[Vec<SwarmRef<'_>>], want_groups_to: bool, cached_chats: Option<Value>, page_req: Option<(&str, bool)>) -> (Value, Option<Value>, Option<Value>, Option<Value>) {
-    build_with_deferred(st, rows, bub, c, facts_of, facts_flags, None, pre_local, swarm_cache, swarms_by_proj, want_groups_to, cached_chats, page_req)
+fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of: &FactsTable<'_>, facts_flags: Option<&[ProjFlags]>, pre_local: &StateFactsPre, swarm_cache: &SwarmCache, swarms_by_proj: &[Vec<SwarmRef<'_>>], want_groups_to: bool, cached_chats: Option<Value>, page_req: Option<(&str, bool)>) -> (Value, Option<Value>, Option<Value>, Option<CachedPageOut>) {
+    build_with_deferred(st, rows, bub, c, facts_of, facts_flags, None, pre_local, swarm_cache, swarms_by_proj, want_groups_to, cached_chats, page_req, false, None, None)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_with_deferred<'a>(st: &'a State, rows: &'a [MergedProject<'a>], bub: &Value, c: &Ctx, facts_of: &FactsTable<'a>, facts_flags: Option<&[ProjFlags]>, deferred_facts: Option<&DeferredFacts<'a>>, pre_local: &StateFactsPre, swarm_cache: &SwarmCache<'a>, swarms_by_proj: &[Vec<SwarmRef<'a>>], want_groups_to: bool, cached_chats: Option<Value>, page_req: Option<(&str, bool)>) -> (Value, Option<Value>, Option<Value>, Option<Value>) {
+fn build_with_deferred<'a>(
+    st: &'a State,
+    rows: &'a [MergedProject<'a>],
+    bub: &Value,
+    c: &Ctx,
+    facts_of: &FactsTable<'a>,
+    facts_flags: Option<&[ProjFlags]>,
+    deferred_facts: Option<&DeferredFacts<'a>>,
+    pre_local: &StateFactsPre,
+    swarm_cache: &SwarmCache<'a>,
+    swarms_by_proj: &[Vec<SwarmRef<'a>>],
+    want_groups_to: bool,
+    cached_chats: Option<Value>,
+    page_req: Option<(&str, bool)>,
+    skip_usage: bool,
+    page_cand: Option<(usize, std::sync::Arc<CachedProjectPage>)>,
+    page_fast_key: Option<(usize, ProjectPageFastKey)>,
+) -> (Value, Option<Value>, Option<Value>, Option<CachedPageOut>) {
     let peering_live = peering_live_targets();
     let mut move_projs_cache: Option<(Vec<(&str, &str)>, Vec<serde_json::Map<String, Value>>)> = None;
     let lookups = SidebarLookups::of(st);
@@ -5214,23 +5646,114 @@ fn build_with_deferred<'a>(st: &'a State, rows: &'a [MergedProject<'a>], bub: &V
             r["more"] = json!(n.saturating_sub(recent_peek.len())); r["summary"] = json!(""); r["rows"] = Value::Array(recent_peek); } }
     }
     let groups_to = want_groups_to.then(|| move_targets_from(&all));
-    let built_page = page_req.map(|(page_key, done_open)| {
+    let built_page: Option<CachedPageOut> = page_req.map(|(page_key, done_open)| {
         prof!("present.sections.page");
         match rows.iter().position(|p| p.key == page_key) {
-            Some(pi) => page_with(
-                st,
-                &rows[pi],
-                facts_of.get(pi),
-                &swarms_by_proj[pi],
-                swarm_cache,
-                &all,
-                &groups_list,
-                &lookups,
-                waits_by_proj[pi].as_ref(),
-                c,
-                done_open,
-            ),
-            None => Value::Null,
+            Some(pi) => {
+                let p = &rows[pi];
+                let older_open = c.open.contains("page-older");
+                let done_keep = if !done_open { 0 } else if older_open { PAGE + JUMP } else { PAGE };
+                let can_use_cache = c.query.is_empty() && !any_active_snooze && {
+                    #[cfg(test)]
+                    { !PROJ_ROW_CACHE_DISABLED.load(std::sync::atomic::Ordering::Relaxed) }
+                    #[cfg(not(test))]
+                    { true }
+                };
+                let late_key = if can_use_cache {
+                    project_page_late_key(st, p, &swarms_by_proj[pi], swarm_cache, &all, &groups_list, &lookups, waits_by_proj[pi].as_ref(), done_keep)
+                } else {
+                    None
+                };
+                // Phase 2: verify the late key against the Phase 1 `PROJECT_PAGE_CACHE` candidate.
+                if let (Some((cand_pi, cand)), Some(ref lk)) = (page_cand.as_ref(), late_key.as_ref()) {
+                    if *cand_pi == pi && cand.late == **lk {
+                        return CachedPageOut {
+                            base_id: cand.base_id,
+                            value: std::sync::Arc::clone(&cand.value),
+                            valid_until: cand.valid_until,
+                        };
+                    }
+                }
+                let far_vu = deferred_facts.map_or(u64::MAX, |df| df.far_valid_untils[pi]);
+                let unarchived_count = facts_flags.map(|ff| ff[pi].unarchived_count);
+                let is_deferred = deferred_facts.is_some_and(|df| df.deferred[pi]);
+                let (val, valid_until) = if is_deferred {
+                    // Late key missed after Phase 1 skipped thread hydration: hydrate `p.threads` on demand.
+                    let hydrated_threads: Option<Vec<MergedThread<'a>>> = if p.threads.is_empty() {
+                        deferred_facts.and_then(|df| {
+                            df.lazy.and_then(|ls| ls.deferred[pi].map(|cm_idx| ls.cm.hydrate_project_threads(cm_idx, st, df.far)))
+                        })
+                    } else {
+                        None
+                    };
+                    let threads_slice: &[MergedThread<'a>] = hydrated_threads.as_deref().unwrap_or(&p.threads);
+                    let ths = build_page_ths_for_threads(st, p, threads_slice, c);
+                    let uc = unarchived_count.unwrap_or_else(|| threads_slice.iter().filter(|t| !t.archived).count());
+                    page_with_inner(
+                        st,
+                        p,
+                        &ths,
+                        uc,
+                        &swarms_by_proj[pi],
+                        swarm_cache,
+                        &all,
+                        &groups_list,
+                        &lookups,
+                        waits_by_proj[pi].as_ref(),
+                        c,
+                        done_open,
+                        skip_usage,
+                        far_vu,
+                    )
+                } else {
+                    let uc = unarchived_count.unwrap_or_else(|| p.threads.iter().filter(|t| !t.archived).count());
+                    page_with_inner(
+                        st,
+                        p,
+                        facts_of.get(pi),
+                        uc,
+                        &swarms_by_proj[pi],
+                        swarm_cache,
+                        &all,
+                        &groups_list,
+                        &lookups,
+                        waits_by_proj[pi].as_ref(),
+                        c,
+                        done_open,
+                        skip_usage,
+                        far_vu,
+                    )
+                };
+                let base_id = next_page_cache_id();
+                let arc = std::sync::Arc::new(val);
+                if let (Some((fkey_pi, fkey)), Some(lk)) = (page_fast_key, late_key) {
+                    if fkey_pi == pi && c.now < valid_until {
+                        let entry = std::sync::Arc::new(CachedProjectPage {
+                            fast: fkey,
+                            late: lk,
+                            base_id,
+                            valid_from: c.now,
+                            valid_until,
+                            value: std::sync::Arc::clone(&arc),
+                        });
+                        if let Ok(mut pg) = project_page_cache().lock() {
+                            pg.retain(|e| !(e.fast.st_ptr == entry.fast.st_ptr
+                                && e.fast.state_id == entry.fast.state_id
+                                && e.fast.project_key == entry.fast.project_key
+                                && e.fast.done_open == entry.fast.done_open
+                                && e.fast.older_open == entry.fast.older_open
+                                && e.fast.hub == entry.fast.hub
+                                && e.fast.skip_usage == entry.fast.skip_usage));
+                            while pg.len() >= PROJECT_PAGE_CACHE_CAP {
+                                pg.remove(0);
+                            }
+                            pg.push(entry);
+                        }
+                    }
+                }
+                CachedPageOut { base_id, value: arc, valid_until }
+            }
+            None => CachedPageOut { base_id: NULL_PAGE_CACHE_ID, value: null_page_arc(), valid_until: u64::MAX },
         }
     });
     // each section says which of the sidebar's tabs it is under (`tab_of`)
@@ -5322,11 +5845,69 @@ pub fn folder_gone(p: &MergedProject) -> &'static str {
     if gone { "This folder is gone." } else { "" }
 }
 
+/// Build `Vec<Th>` for a single project's threads (used by on-demand fallback when `PROJECT_PAGE_CACHE`
+/// misses its late key after Phase 1 skipped thread hydration).
+fn build_page_ths_for_threads<'a>(
+    st: &'a State,
+    p: &'a MergedProject<'a>,
+    threads: &'a [MergedThread<'a>],
+    c: &Ctx,
+) -> Vec<Th<'a>> {
+    let has_remote = threads.iter().any(|t| !t.machine.is_empty());
+    let hidden_map: HashMap<&str, u64> = if has_remote {
+        st.settings_prefix("sidebar.hide.")
+            .filter_map(|(k, v)| k.strip_prefix("sidebar.hide.").and_then(|id| v.parse::<u64>().ok().filter(|&at| at > 0).map(|at| (id, at))))
+            .collect()
+    } else {
+        HashMap::new()
+    };
+    let has_away = has_remote && p.machines.iter().any(|m| m["dim"] == true);
+    let uber_local = st.bots_nav.get(get(st, "uber.bot")).map(|b| b.thread.as_str()).filter(|x| !x.is_empty());
+    let pre_local = StateFactsPre::of(st);
+    let mut remote_pres: Vec<(*const State, StateFactsPre, Option<&str>)> = Vec::new();
+    let mut kbuf = String::with_capacity(48);
+    let mut ths: Vec<Th<'a>> = Vec::with_capacity(threads.len());
+    for t in threads {
+        let (uber, pre_opt) = match t.src {
+            Some(ts) if std::ptr::eq(ts, st) => (uber_local, Some(pre_local)),
+            Some(ts) => {
+                let ptr = ts as *const State;
+                if let Some(&(_, rp, ru)) = remote_pres.iter().find(|(p, _, _)| *p == ptr) {
+                    (ru, Some(rp))
+                } else {
+                    let rp = StateFactsPre::of(ts);
+                    let ru = ts.bots_nav.get(get(ts, "uber.bot")).map(|b| b.thread.as_str()).filter(|x| !x.is_empty());
+                    remote_pres.push((ptr, rp, ru));
+                    (ru, Some(rp))
+                }
+            }
+            None => (None, None),
+        };
+        let mut f = facts_here_fast_pre(t, uber, pre_opt.as_ref(), &mut kbuf);
+        if !t.machine.is_empty() {
+            let away = has_away && p.machines.iter().any(|m| m["name"].as_str() == Some(t.machine.as_ref()) && m["dim"] == true);
+            let hid = !hidden_map.is_empty() && hidden_map.get(t.id.as_ref()).copied().unwrap_or(0) >= t.activity.max(1);
+            let w = if hid { "idle" } else { far_word(f.word, away, c.now.saturating_sub(t.activity)) };
+            if w != f.word {
+                f.word = w;
+                f.show = visible_word(w, t.pinned);
+                f.needs = false;
+            }
+        }
+        let has_pagehost = pre_opt.map_or(false, |pr| pr.has_pagehost);
+        if listed_pre(&f, has_pagehost) {
+            ths.push(f);
+        }
+    }
+    ths
+}
+
 #[allow(clippy::too_many_arguments)]
-fn page_with<'a>(
+fn page_with_inner<'a>(
     st: &State,
     p: &'a MergedProject<'a>,
     ths: &[Th<'a>],
+    unarchived_count: usize,
     live_swarms: &[SwarmRef<'_>],
     swarm_cache: &SwarmCache<'a>,
     all: &Groups,
@@ -5335,49 +5916,77 @@ fn page_with<'a>(
     wait: Option<&Wait>,
     c: &Ctx,
     done_open: bool,
-) -> Value {
+    skip_usage: bool,
+    far_valid_until: u64,
+) -> (Value, u64) {
     let older_open = c.open.contains("page-older");
     let done_keep = if !done_open { 0 } else if older_open { PAGE + JUMP } else { PAGE };
     let (mut running, mut needs, mut recent, mut done) = (vec![], vec![], vec![], vec![]);
     let mut done_total = 0usize;
+    let mut valid_until = far_valid_until;
+    #[inline]
+    fn cap_vu(now: u64, until: &mut u64, t: u64) {
+        if t > now && t < *until { *until = t; }
+    }
     for x in live_swarms {
+        let mut materialized = false;
         if x.settled() {
             done_total += 1;
-            if done.len() < done_keep { done.push(x.materialize(p, c)); }
+            if done.len() < done_keep {
+                done.push(x.materialize(p, c));
+                materialized = true;
+            }
         } else if x.word() == "running" {
             running.push(x.materialize(p, c));
+            materialized = true;
         } else if matches!(x.word(), "needs" | "failed") {
             needs.push(x.materialize(p, c));
-        } else {
+            materialized = true;
+        } else if recent.len() < PAGE {
             recent.push(x.materialize(p, c));
+            materialized = true;
+        }
+        if materialized {
+            if x.nav.last > 0 { cap_vu(c.now, &mut valid_until, sec_ago_next_change(c.now, x.nav.last)); }
+            let act = x.activity();
+            if act > 0 { cap_vu(c.now, &mut valid_until, sec_ago_next_change(c.now, act)); }
         }
     }
-    swarm_cache.for_each_ended_swarm(p, |s, machine, room, nav| {
-        done_total += 1;
-        if done.len() < done_keep {
+    if done_keep == 0 {
+        done_total += swarm_cache.ended_swarm_count(p);
+    } else {
+        let rem = done_keep.saturating_sub(done.len());
+        done_total += swarm_cache.visit_ended_swarms_capped(p, rem, |s, machine, room, nav| {
             done.push(ended_swarm_row(p, s, machine, room, nav, c));
-        }
-    });
+            if nav.last > 0 { cap_vu(c.now, &mut valid_until, sec_ago_next_change(c.now, nav.last)); }
+        });
+    }
     for f in ths {
         if f.needs {
             needs.push(thread_row(c.hub, c.now, p, f));
+            if f.t.activity > 0 { cap_vu(c.now, &mut valid_until, sec_ago_next_change(c.now, f.t.activity)); }
         } else if matches!(f.word, "running" | "monitoring" | "limit") {
             running.push(thread_row(c.hub, c.now, p, f));
+            if f.t.activity > 0 { cap_vu(c.now, &mut valid_until, sec_ago_next_change(c.now, f.t.activity)); }
         } else if f.settled || (f.word == "done" && !f.show) {
             done_total += 1;
             if done.len() < done_keep {
                 done.push(thread_row(c.hub, c.now, p, f));
+                if f.t.activity > 0 { cap_vu(c.now, &mut valid_until, sec_ago_next_change(c.now, f.t.activity)); }
             }
         } else if recent.len() < PAGE {
             recent.push(thread_row(c.hub, c.now, p, f));
+            if f.t.activity > 0 { cap_vu(c.now, &mut valid_until, sec_ago_next_change(c.now, f.t.activity)); }
         }
     }
+    let quiet_at = p.last_activity.saturating_add(QUIET);
+    cap_vu(c.now, &mut valid_until, quiet_at);
     let gid = all.of_project_with(p, lookups);
     // Done lists its newest PAGE rows; the rest are behind "Older (m)" under it (`page-older`), so a long project hides none of its threads
     let n = done_total; recent.truncate(PAGE); done.truncate(PAGE + JUMP);
     let older: Vec<Value> = if done.len() > PAGE { done.split_off(PAGE) } else { vec![] };
     let m = n.saturating_sub(PAGE);
-    let mut head = super::merged::row_json(p);
+    let mut head = super::merged::row_json_with_count(p, unarchived_count);
     head["pinned"] = json!(lookups.pinned_at(&p.key) > 0);
     head["group"] = json!(gid);
     head["groupName"] = json!(all.name(st, &gid));
@@ -5386,8 +5995,9 @@ fn page_with<'a>(
     // what a client's page head draws (the shape of a sidebar project row): its id here, else on the newest machine
     head["id"] = json!(qid(c.hub, &pid_of(p))); head["title"] = json!(p.name); head["root"] = json!(p.folder); head["nav"] = json!(p.key);
     head["gone"] = json!(folder_gone(p));
-    // what the project's threads cost, all of them (present/keys.rs `project_usage`): the page's chip and its panel
-    head["usage"] = super::keys::project_usage(st, p.here.as_deref().unwrap_or(""));
+    // what the project's threads cost, all of them (present/keys.rs `project_usage`): the page's chip and its panel.
+    // `screen.rs` sets `skip_usage = true` because `hydrate_project_page_cached` immediately overwrites `project.usage` in place.
+    head["usage"] = if skip_usage { Value::Null } else { super::keys::project_usage(st, p.here.as_deref().unwrap_or("")) };
     let with_rows = |mut section: Value, rows: Vec<Value>| {
         section["rows"] = Value::Array(rows);
         section
@@ -5405,7 +6015,7 @@ fn page_with<'a>(
     page["project"] = head;
     page["sections"] = Value::Array(sections);
     page["moveTo"] = move_targets_from(all);
-    page
+    (page, valid_until)
 }
 
 pub fn page(st: &State, rows: &[MergedProject], key: &str, c: &Ctx, done_open: bool) -> Value {

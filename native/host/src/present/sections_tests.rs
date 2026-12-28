@@ -2028,5 +2028,188 @@ fn proj_row_cache_swarm_patch_and_ended_index_jump_parity() {
     assert_eq!(jump_patched, jump_cold, "EndedSwarmIndex + deferred chats jump must match cold jump byte-for-byte");
 }
 
+#[test]
+fn project_page_cache_parity_and_invalidation_matrix() {
+    let _guard = proj_row_cache_test_lock();
+    let now: u64 = 1_750_000_000;
+    let mut st = State::new();
+    st.lean = true;
+    st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"Alpha","root":"/tmp/alpha-ppage-test","at":now - 10_000}));
+    st.apply(&json!({"$":"ProjectCreated","id":"p2","title":"Beta","root":"/tmp/beta-ppage-test","at":now - 10_000}));
+    // Populate p1 with running, needs, recent, and >PAGE+5 done threads so Older (m) appears.
+    for i in 0..80usize {
+        let tid = format!("t1_{i:03}");
+        let at = now - 7_200 - i as u64 * 120;
+        st.apply(&json!({"$":"ThreadCreated","id":tid,"project":"p1","title":format!("Task {i}"),"at":at}));
+        if i == 0 {
+            st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"running","at":now - 30}));
+        } else if i == 1 {
+            st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"failed","at":now - 45}));
+        } else if i < 10 {
+            st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"completed","at":now - 300 - i as u64 * 60}));
+        } else {
+            st.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":at}));
+        }
+    }
+    for i in 0..5usize {
+        let tid = format!("t2_{i:02}");
+        st.apply(&json!({"$":"ThreadCreated","id":tid,"project":"p2","title":format!("Other {i}"),"at":now - 500 - i as u64 * 30}));
+    }
+    // Live swarm + ended swarms on p1
+    st.apply(&json!({"$":"ThreadCreated","id":"sw1_m","project":"p1","title":"Swarm worker","at":now - 120}));
+    st.apply(&json!({"$":"TurnChanged","thread":"sw1_m","state":"running","at":now - 20}));
+    st.apply(&json!({"$":"RoomSet","id":"sw_live","name":"Live Swarm","kind":"swarm","project":"p1","state":"active","members":"thread:sw1_m","at":now - 20}));
+    for ei in 0..4usize {
+        let state = if ei % 2 == 0 { "done" } else { "stopped" };
+        st.apply(&json!({"$":"RoomSet","id":format!("sw_end_{ei}"),"name":format!("Ended {ei}"),"kind":"swarm","project":"p1","state":state,"members":"thread:t1_010","at":now - 5000 - ei as u64 * 100}));
+    }
+    // Unrelated ended swarm on p2 + non-swarm room (must not invalidate p1's page cache on RoomPosted)
+    st.apply(&json!({"$":"RoomSet","id":"sw_p2","name":"P2 Swarm","kind":"swarm","project":"p2","state":"done","members":"thread:t2_00","at":now - 4000}));
+    st.apply(&json!({"$":"RoomSet","id":"r_chat","name":"general","at":now - 4000}));
+    st.rebuild_pebble_index();
+
+    // Paired/far peer with a mirror of p1
+    let mut far_st = State::new();
+    far_st.lean = true;
+    far_st.apply(&json!({"$":"ProjectCreated","id":"fp1","title":"Alpha","root":"/tmp/alpha-ppage-test","at":now - 10_000}));
+    far_st.apply(&json!({"$":"ThreadCreated","id":"ft1","project":"fp1","title":"Remote work","at":now - 400}));
+    far_st.apply(&json!({"$":"TurnChanged","thread":"ft1","state":"completed","at":now - 400}));
+    far_st.rebuild_pebble_index();
+
+    let build_cm = |s: &State, f: &[(String, &State)]| {
+        let far_origin = |id: &str| {
+            if id == "fp1" { "https://example.com/org/alpha".to_string() } else { String::new() }
+        };
+        let local_origin = |root: &str| {
+            if root == "/tmp/alpha-ppage-test" { "https://example.com/org/alpha".to_string() } else { String::new() }
+        };
+        let merged = crate::present::merged::merged_projects_in(
+            s, f, &|_| false, &far_origin, &|_| String::new(), "desk", &[], &local_origin, &|_| String::new(),
+        );
+        let key = merged.iter().find(|p| p.here.as_deref() == Some("p1")).unwrap().key.to_string();
+        (crate::present::merged::CachedMerged::from_merged(&merged, s, f), key)
+    };
+
+    let assert_exact_parity = |label: &str, s: &State, f: &[(String, &State)], cm: &crate::present::merged::CachedMerged, pkey: &str, done_open: bool, c: &Ctx| -> CachedPageOut {
+        let (mut rows_cached, def) = cm.hydrate_lazy_all(s, f);
+        let (_, _, _, _, page_out) = build_and_jump_cached_with_page_lazy_far_shared(
+            s, f, &mut rows_cached, LazySource { cm, deferred: &def }, &Value::Null, c, Some(Value::Null), Some(Value::Null), Some(Value::Null), Some((pkey, done_open)),
+        );
+        let page_out = page_out.expect("page_out");
+        let rows_ref = cm.hydrate(s, f);
+        let mut expected = page(s, &rows_ref, pkey, c, done_open);
+        // `*_shared` sets `project.usage` to `Value::Null` (overwritten by `hydrate_project_page_cached`).
+        if let Some(proj) = expected.get_mut("project").and_then(Value::as_object_mut) {
+            proj.insert("usage".into(), Value::Null);
+        }
+        assert_eq!(*page_out.value, expected, "shared cached page parity failed for: {label}");
+        // Also verify non-shared `build_and_jump_cached_with_page_lazy_far` preserves exact `usage`!
+        let (mut rows_full, def_full) = cm.hydrate_lazy_all(s, f);
+        let (_, _, _, _, page_full) = build_and_jump_cached_with_page_lazy_far(
+            s, f, &mut rows_full, LazySource { cm, deferred: &def_full }, &Value::Null, c, Some(Value::Null), Some(Value::Null), Some(Value::Null), Some((pkey, done_open)),
+        );
+        let expected_full = page(s, &rows_ref, pkey, c, done_open);
+        assert_eq!(page_full.unwrap(), expected_full, "full cached page parity failed for: {label}");
+        page_out
+    };
+
+    set_proj_row_cache_disabled(false);
+    clear_proj_row_cache();
+    let far_vec: Vec<(String, &State)> = vec![("peer1".to_string(), &far_st)];
+    let (cm0, pkey) = build_cm(&st, &far_vec);
+    let mut open = HashSet::new();
+    let c0 = Ctx { hub: "h1", now, query: "", open: &open, selected: "" };
+
+    // 1. Cold miss -> populates PROJECT_PAGE_CACHE and ProjFactsCache
+    let out1 = assert_exact_parity("cold", &st, &far_vec, &cm0, &pkey, false, &c0);
+
+    // 2. Unrelated project + room mutations (p2 thread + TurnChanged + non-swarm RoomPosted) -> MUST hit PROJECT_PAGE_CACHE with IDENTICAL base_id AND skip p1 hydration!
+    st.apply(&json!({"$":"ThreadCreated","id":"t2_new","project":"p2","title":"Unrelated","at":now + 1}));
+    st.apply(&json!({"$":"TurnChanged","thread":"t2_new","state":"running","at":now + 1}));
+    st.apply(&json!({"$":"RoomPosted","room":"r_chat","msg":"m1","from":"bot","text":"hi","at":now + 1}));
+    let (cm_unrel, _) = build_cm(&st, &far_vec);
+    let (mut rows_hit, def_hit) = cm_unrel.hydrate_lazy_all(&st, &far_vec);
+    let p1_idx = rows_hit.iter().position(|p| p.key == pkey).unwrap();
+    let (_, _, _, _, out2_opt) = build_and_jump_cached_with_page_lazy_far_shared(
+        &st, &far_vec, &mut rows_hit, LazySource { cm: &cm_unrel, deferred: &def_hit }, &Value::Null, &c0, Some(Value::Null), Some(Value::Null), Some(Value::Null), Some((&pkey, false)),
+    );
+    let out2 = out2_opt.unwrap();
+    assert_eq!(out2.base_id, out1.base_id, "unrelated project change must preserve exact base_id");
+    assert!(std::sync::Arc::ptr_eq(&out2.value, &out1.value), "unrelated project change must reuse exact Arc<Value>");
+    assert!(rows_hit[p1_idx].threads.is_empty(), "p1 threads must NOT be hydrated when PROJECT_PAGE_CACHE + ProjFactsCache hit");
+
+    // 3. `done_open` and `older_open` toggles
+    let out_done = assert_exact_parity("done_open=true", &st, &far_vec, &cm_unrel, &pkey, true, &c0);
+    assert_ne!(out_done.base_id, out1.base_id);
+    open.insert("page-older".to_string());
+    let c_older = Ctx { hub: "h1", now, query: "", open: &open, selected: "" };
+    let out_older = assert_exact_parity("done_open=true,older_open=true", &st, &far_vec, &cm_unrel, &pkey, true, &c_older);
+    assert_ne!(out_older.base_id, out_done.base_id);
+    open.clear();
+
+    // 4. Viewed-project thread change -> invalidates
+    st.apply(&json!({"$":"ThreadCreated","id":"t1_fresh","project":"p1","title":"Fresh work","at":now + 2}));
+    let (cm_t1, _) = build_cm(&st, &far_vec);
+    let c_t1 = Ctx { hub: "h1", now: now + 2, query: "", open: &open, selected: "" };
+    let out_t1 = assert_exact_parity("viewed project thread created", &st, &far_vec, &cm_t1, &pkey, false, &c_t1);
+    assert_ne!(out_t1.base_id, out1.base_id);
+
+    // 5. Live swarm change on viewed project (late key mismatch -> on-demand fallback hydration)
+    st.apply(&json!({"$":"TurnChanged","thread":"sw1_m","state":"failed","at":now + 3}));
+    let (cm_sw, _) = build_cm(&st, &far_vec);
+    let c_sw = Ctx { hub: "h1", now: now + 3, query: "", open: &open, selected: "" };
+    let out_sw = assert_exact_parity("live swarm state change", &st, &far_vec, &cm_sw, &pkey, false, &c_sw);
+    assert_ne!(out_sw.base_id, out_t1.base_id);
+
+    // 6. Ended swarm added to viewed project
+    st.apply(&json!({"$":"RoomSet","id":"sw_end_new","name":"Ended New","kind":"swarm","project":"p1","state":"done","members":"thread:t1_010","at":now + 4}));
+    let (cm_esw, _) = build_cm(&st, &far_vec);
+    let out_esw = assert_exact_parity("ended swarm added", &st, &far_vec, &cm_esw, &pkey, false, &c_sw);
+    assert_ne!(out_esw.base_id, out_sw.base_id);
+
+    // 7. Pin, group, wait, and archived/quiet changes
+    st.apply(&json!({"$":"SettingSet","key":format!("sidebar.pin.{pkey}"),"value":format!("{}", now + 5)}));
+    let out_pin = assert_exact_parity("pin toggled", &st, &far_vec, &cm_esw, &pkey, false, &c_sw);
+    assert_ne!(out_pin.base_id, out_esw.base_id);
+
+    st.apply(&json!({"$":"SettingSet","key":format!("sidebar.group.of.{pkey}"),"value":"custom:hw"}));
+    st.apply(&json!({"$":"SettingSet","key":"sidebar.group.name.custom:hw","value":"Hardware"}));
+    let out_grp = assert_exact_parity("group moved", &st, &far_vec, &cm_esw, &pkey, false, &c_sw);
+    assert_ne!(out_grp.base_id, out_pin.base_id);
+
+    st.apply(&json!({"$":"SettingSet","key":format!("sidebar.wait.{pkey}"),"value":format!("fab|{}|{}", now + 5, now + 86_400)}));
+    let out_wait = assert_exact_parity("wait set", &st, &far_vec, &cm_esw, &pkey, false, &c_sw);
+    assert_ne!(out_wait.base_id, out_grp.base_id);
+
+    st.apply(&json!({"$":"SettingSet","key":format!("sidebar.archived.{pkey}"),"value":format!("{}", now + 100)}));
+    let out_arch = assert_exact_parity("archived/quiet set", &st, &far_vec, &cm_esw, &pkey, false, &c_sw);
+    assert_ne!(out_arch.base_id, out_wait.base_id);
+
+    // 8. Search query and active snooze bypass cache
+    let c_q = Ctx { hub: "h1", now: now + 3, query: "Fresh", open: &open, selected: "" };
+    let _ = assert_exact_parity("search query", &st, &far_vec, &cm_esw, &pkey, false, &c_q);
+
+    st.apply(&json!({"$":"SettingSet","key":"sidebar.snooze.t1_fresh","value":format!("{}", now + 3600)}));
+    let _ = assert_exact_parity("active snooze", &st, &far_vec, &cm_esw, &pkey, false, &c_sw);
+    st.apply(&json!({"$":"SettingSet","key":"sidebar.snooze.t1_fresh","value":"0"}));
+
+    // 9. `ago` boundary expiry (`now >= valid_until`)
+    let out_pre_exp = assert_exact_parity("before ago expiry", &st, &far_vec, &cm_esw, &pkey, false, &c_sw);
+    assert!(out_pre_exp.valid_until > c_sw.now && out_pre_exp.valid_until <= c_sw.now + 60);
+    let c_exp = Ctx { hub: "h1", now: out_pre_exp.valid_until, query: "", open: &open, selected: "" };
+    let out_exp = assert_exact_parity("at ago expiry", &st, &far_vec, &cm_esw, &pkey, false, &c_exp);
+    assert_ne!(out_exp.base_id, out_pre_exp.base_id);
+
+    // 10. Paired/far mirror thread mutation invalidates
+    far_st.apply(&json!({"$":"ThreadCreated","id":"ft2","project":"fp1","title":"Remote fresh","at":c_exp.now + 1}));
+    let far_vec2: Vec<(String, &State)> = vec![("peer1".to_string(), &far_st)];
+    let (cm_far, _) = build_cm(&st, &far_vec2);
+    let c_far = Ctx { hub: "h1", now: c_exp.now + 1, query: "", open: &open, selected: "" };
+    let out_far = assert_exact_parity("far mirror mutation", &st, &far_vec2, &cm_far, &pkey, false, &c_far);
+    assert_ne!(out_far.base_id, out_exp.base_id);
+
+    clear_proj_row_cache();
+}
+
 
 
