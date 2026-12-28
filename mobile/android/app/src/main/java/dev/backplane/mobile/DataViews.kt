@@ -2902,7 +2902,7 @@ internal fun BotsSettings() {
     val bots = DataClient.bots.filter { it.delete }
     if (bots.isEmpty()) return
     var ask by remember { mutableStateOf<DataClient.Bot?>(null) }
-    SettingsSection("bots", Msg.bots_settings_head, upper = true)
+    SettingsSection(Msg.bots_settings_head, upper = true)
     bots.forEach { b ->
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(streamed(b.name), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpMono, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)

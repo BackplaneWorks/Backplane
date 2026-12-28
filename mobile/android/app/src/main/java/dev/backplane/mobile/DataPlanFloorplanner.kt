@@ -59,7 +59,6 @@ private const val PCB_BOARD_FILL = 0xFF16201DL
 private const val PCB_EDGE = 0xFFD4E0DBL
 private const val PCB_PART = 0xFF7A9188L
 private const val PCB_OVERHANG = 0xFFF59E0BL
-private const val PCB_REFDES = 0xBB8FA39BL
 private const val PCB_BADGE_BG = 0xF0111917L
 private const val PCB_BADGE_FG = 0xFFEEF5F2L
 private const val PCB_BAD_RED = 0xFFEF4444L

@@ -363,7 +363,7 @@ internal fun NotifySettings(highlighted: Boolean = false) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(Msg.android_notify_head, color = dcs.onSurface, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
         // 1. What to notify me about
-        SettingsSection("notify.categories", Msg.push_ui_sec_categories, upper = true)
+        SettingsSection(Msg.push_ui_sec_categories, upper = true)
         if (snap.allOff || PushNotifyLogic.areAllOff(snap.settings)) {
             Column(
                 Modifier
@@ -394,7 +394,7 @@ internal fun NotifySettings(highlighted: Boolean = false) {
         DLine()
 
         // 2. While I'm active on desktop or web
-        SettingsSection("notify.active", Msg.push_ui_timeout_label, upper = true)
+        SettingsSection(Msg.push_ui_timeout_label, upper = true)
         val curTimeout = PushNotifyLogic.normalizeTimeout(snap.timeoutS)
         FlowRow(
             Modifier.testTag("notify.timeout"),
@@ -441,7 +441,7 @@ internal fun NotifySettings(highlighted: Boolean = false) {
 
         // 3. Devices & delivery
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-            SettingsSection("notify.devices", Msg.push_ui_sec_devices, upper = true)
+            SettingsSection(Msg.push_ui_sec_devices, upper = true)
             DMono(
                 PushNotifyLogic.transportLabel(snap.transport),
                 if (snap.transport == "unconfigured") dwarn else dok,

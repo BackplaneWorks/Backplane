@@ -383,7 +383,3 @@ private fun Actions(r: JSONObject, press: (JSONObject) -> Unit) {
         else chips()
     }
 }
-
-/** Settings' entry. */
-@Composable
-internal fun McpEntry(open: () -> Unit) { DBtn(Msg.android_mcp, false, modifier = Modifier.testTag("settings.mcp.open"), onClick = open) }

@@ -51,13 +51,10 @@ object Tr {
     }
     /** A note of several lines (the hub's rows: each line is one sentence of the catalog): each line in the person's language. */
     fun lines(text: String): String = if (lang == "en" || '\n' !in text) t(text) else text.split('\n').joinToString("\n") { t(it) }
-    /** The same for text the app or hub shows in capitals ("BOTS"): matched without case. */
-    fun tUpper(text: String): String { val r = t(text); if (r != text || lang == "en") return r; return upperExact[text]?.let { s(it) } ?: text }
 
     // ---- the table
     private val index: Map<String, Int> by lazy { Msg.keys.withIndex().associate { it.value to it.index } }
     private val exact: Map<String, Int> by lazy { HashMap<String, Int>().also { m -> Msg.exactText.forEachIndexed { n, t -> m[t] = Msg.exactKey[n] } } }
-    private val upperExact: Map<String, Int> by lazy { HashMap<String, Int>().also { m -> Msg.exactText.forEachIndexed { n, t -> m.putIfAbsent(t.uppercase(), Msg.exactKey[n]) } } }
     private val parsedEn = HashMap<Int, List<Node>>(); private val parsedJa = HashMap<Int, List<Node>>(); private val parsedEs = HashMap<Int, List<Node>>()
     private fun nodes(l: String, i: Int): List<Node> = synchronized(parsedEn) {
         when (l) {

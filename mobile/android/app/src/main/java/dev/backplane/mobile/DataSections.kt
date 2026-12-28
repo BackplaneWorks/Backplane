@@ -39,18 +39,11 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.DeveloperBoard
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
-import androidx.compose.material.icons.filled.PriorityHigh
 import androidx.compose.material.icons.filled.PushPin
-import androidx.compose.material.icons.filled.QuestionMark
 import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -417,7 +410,6 @@ data class DMenuItem(val id: String, val label: String, val action: String, val 
             DMenuItem(o.optString("id"), o.optString("label"), o.optString("action"), o.optString("value"), o.optBoolean("confirm"), list(o.optJSONArray("sub"))) } }
         /** A chat's Move to project… (`id` "move") or thread's Move to machine… (`id` "move_machine"): its `sub` sends `sidebar.act`. */
         const val MOVE_PROJECT = "row-move-project"
-        const val MOVE_MACHINE = "row-move-machine"
         /** Move to folder… (`id` "file"): its `sub` is the project's folders (each a `thread-file`), then New folder… ([NEW_FOLDER]), which asks its name here. */
         private val lists = setOf("move", "move_machine", "file")
         fun isMove(m: DMenuItem) = m.id in lists && m.sub.isNotEmpty()
@@ -473,18 +465,6 @@ fun headGlyphTone(id: String): String = when (id) { "needs" -> "bad"; "running" 
 @Composable
 fun glyphColor(tone: String): androidx.compose.ui.graphics.Color = when (tone) { "bad" -> dcs.error; "run" -> dcs.primary; "wait" -> dwarn; "ok" -> dok; else -> dcs.onSurfaceVariant }
 
-private fun pillIcon(kind: PillKind): ImageVector = when (kind) {
-    PillKind.APPROVE -> Icons.Default.PriorityHigh
-    PillKind.INPUT -> Icons.Default.QuestionMark
-    PillKind.SIGN_IN -> Icons.Default.Key
-    PillKind.FAILED -> Icons.Default.Close
-    PillKind.STOPPED -> Icons.Default.Stop
-    PillKind.WORKING -> Icons.Default.Sync
-    PillKind.WAITING -> Icons.Default.Schedule
-    PillKind.DONE -> Icons.Default.Check
-    PillKind.SNOOZED -> Icons.Default.Schedule
-}
-
 /** Leading semantic dot + plain coloured status word (no bordered pill box). */
 @Composable
 fun StatusPill(pill: StatusPillModel, modifier: Modifier = Modifier, dot: Boolean = true) {
@@ -502,19 +482,6 @@ fun StatusPill(pill: StatusPillModel, modifier: Modifier = Modifier, dot: Boolea
     ) {
         if (dot) Box(Modifier.size(6.dp).background(fg, CircleShape))
         Text(streamed(Tr.t(pill.label)), color = fg, fontFamily = BpUi, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-    }
-}
-
-/** Borderless hardware/PCB indicator for Projects rows with a canonical KiCad board (`hasBoard`). */
-@Composable
-fun BoardBadge(modifier: Modifier = Modifier) {
-    Row(
-        modifier.testTag("badge.pcb"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
-        Icon(Icons.Default.Memory, null, tint = dok.copy(alpha = 0.85f), modifier = Modifier.size(11.dp))
-        DMono(Msg.mobile_badge_pcb, dok.copy(alpha = 0.85f), 10, bold = true)
     }
 }
 
