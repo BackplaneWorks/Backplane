@@ -852,16 +852,18 @@ fn boards_menu(session: &Value, sel: &str, root: &str) -> Option<Value> {
     Some(Value::Array(list.iter().map(|p| json!({"label": p.strip_suffix(".kicad_pcb").unwrap_or(p), "value": p, "on": **p == *on, "default": !own.is_empty() && *p == own})).collect()))
 }
 /// A board of the project's system, asked for from its System page (`full`: its path as the page has it, or its schematic's): shown as an agent's
-/// show of it is. Refused, with the reason, when no system names it, when it is gone, and outside the project's folder. Looks at the disk now:
-/// the page's list may be a second old.
-pub fn system_board_action(st: &State, hub: &str, session: &Value, client_id: Option<u64>, locale: &str, full: &str) -> Result<LayoutOut, &'static str> {
+/// show of it is. Refused, with the reason, when no system names it, when it is gone, and outside the project's folder. Looks at the disk now,
+/// when the folder answers: the page's list may be a second old.
+pub fn system_board_action(st: &State, hub: &str, session: &Value, client_id: Option<u64>, locale: &str, full: &str) -> Result<LayoutOut, String> {
     use crate::files::kicad::system;
     let sel = s(session, "sel"); let root = root_of(st, sel);
-    if root.is_empty() || sel.contains('~') { return Err("A system's boards open on the machine that has them.") }
+    if root.is_empty() || sel.contains('~') { return Err("A system's boards open on the machine that has them.".into()) }
+    // the state is locked here: a folder that does not answer is not looked at (offdisk.rs)
+    if !offdisk::looks() { return Err(offdisk::words(&root)) }
     let at = std::path::Path::new(&root);
     let rel = system::openable(at, &system::systems(at, &system::found(at)), full)?;
     let kind = if rel.ends_with(".kicad_sch") { "schematic" } else { "board" };
-    viewer_show_action(st, hub, session, client_id, locale, kind, &rel).ok_or("That board is not in this project's system any more.")
+    viewer_show_action(st, hub, session, client_id, locale, kind, &rel).ok_or_else(|| "That board is not in this project's system any more.".to_string())
 }
 /// `view-board <path from the root>`: another of the project's boards on the Board, Schematic, 3D or Split page (its schematic is the one beside it), kept as the
 /// thread's board (`@view.board`) for the other pages and the next opening; watched as the Files tab watches a file.
