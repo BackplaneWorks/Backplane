@@ -115,8 +115,14 @@ async fn command(home: &str, pro: &str, cli: &str, mode: &str, flags: &[&str]) -
     let base = kx::paths(home, pro).base;
     let marker = std::path::Path::new(&format!("{base}/.backplane-export")).is_file();
     let mode = if mode == "export" && !may_clear_base(home, &base, marker) { "refuse" } else { mode };
-    let mut a = vec!["-c", GUARD, "sh", home, &base, pro, mode, cli]; a.extend_from_slice(flags);
-    within(super::git::proc_ro("sh", &a, "/", &[])).await
+    let a = guard_args(cfg!(windows), [home, &base, pro, mode, cli], flags);
+    within(super::git::proc_ro("sh", &a.iter().map(String::as_str).collect::<Vec<_>>(), "/", &[])).await
+}
+/// The guard script's command line. Cygwin's sh runs a name without a `/` from PATH only, and the runtime's path on Windows has none (Git's sh
+/// takes both): the CLI goes with slashes. The script puts the folders through `cygpath` itself.
+fn guard_args(windows: bool, [home, base, pro, mode, cli]: [&str; 5], flags: &[&str]) -> Vec<String> {
+    let cli = crate::agents::kicadsel::sh_path(cli, windows);
+    ["-c", GUARD, "sh", home, base, pro, mode, &cli].iter().chain(flags).map(|s| s.to_string()).collect()
 }
 fn report_at(home: &str, pro: &str) -> Option<J> { std::fs::read(kx::paths(home, pro).report).ok().and_then(|b| bj::parse(&super::kicad::sexpr::decode(&b))) }
 /// Why an export failed. One that was killed, or whose KiCad crashed, left no reason of its own.
@@ -243,10 +249,16 @@ mod tests {
     fn rt(dir: &str, report: &str) -> ipc::Env {
         let p = format!("{dir}/kicad-cli");
         crate::plat::tmp::exe(&p, format!("#!/bin/sh\nrep=; out=; prev=; for a in \"$@\"; do [ \"$prev\" = --report-json ] && rep=$a; [ \"$prev\" = -o ] && out=$a; prev=$a; done\nprintf '%s' '{report}' > \"$rep\"\ncase \" $* \" in *' --dry-run '*) ;; *) mkdir -p \"$out\"; echo \"$*\" > \"$out/args\";; esac\n"));
-        ipc::Env { cli: p, status: "ok".into(), caps: vec!["export-v10".into()], ..Default::default() }
+        // spelled as the runtime is found on Windows
+        ipc::Env { cli: if cfg!(windows) { p.replace('/', "\\") } else { p }, status: "ok".into(), caps: vec!["export-v10".into()], ..Default::default() }
     }
     fn person(report: &str) -> Asks<'_> { Asks::Person { report, unsaved: vec![] } }
     const LOSSY: &str = r#"{"entries":[{"category":"lower","feature":"Text","detail":"Converted","count":2}]}"#;
+    #[test] fn the_cli_goes_to_the_script_without_backslashes_on_windows_and_as_it_is_elsewhere() {
+        let cli = |windows, p| guard_args(windows, ["h", "b", "p", "dry", p], &["--dry-run"])[7..].to_vec();
+        assert_eq!(cli(true, r"C:\Program Files\KiCad\bin\kicad-cli.exe"), ["C:/Program Files/KiCad/bin/kicad-cli.exe", "--dry-run"]);
+        assert_eq!(cli(false, r"/opt/a\b/kicad-cli"), [r"/opt/a\b/kicad-cli", "--dry-run"]);
+    }
     #[tokio::test] async fn consent_follows_the_report_that_was_shown() {
         let (home, bin, proj) = (tmp("home"), tmp("bin"), tmp("proj")); let pro = format!("{proj}/My Board.kicad_pro"); std::fs::write(&pro, "{}").unwrap();
         let env = rt(&bin, LOSSY);
