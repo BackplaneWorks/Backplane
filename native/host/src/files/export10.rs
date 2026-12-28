@@ -17,12 +17,53 @@ const OPEN: &str = include_str!("scripts/kexport_open.sh");
 const DEADLINE: Duration = Duration::from_secs(600);
 /// The line of the guard script that names the folder it exported into: a new one each time, so no earlier copy is lost.
 const TO: &str = "backplane-export-to:";
-/// The report last returned to an agent, by project: its `force` accepts that one and no other. A hub that starts again asks again.
-static TOLD: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
-fn told(pro: &str) -> Option<String> { TOLD.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(pro).cloned()) }
-fn tell(pro: &str, signature: Option<String>) {
-    let mut g = TOLD.lock().unwrap_or_else(|e| e.into_inner()); let m = g.get_or_insert_with(HashMap::new);
-    match signature { Some(s) => { m.insert(pro.into(), s); } None => { m.remove(pro); } }
+/// What someone was shown before they agreed: the report's signature, and the files that were not saved.
+type Shown = (String, Vec<String>);
+/// What was last returned to an agent, by its thread and the project: its `force` accepts that and nothing else, and never what only
+/// another thread was shown. A hub that starts again asks again.
+static TOLD: Mutex<Option<HashMap<(String, String), Shown>>> = Mutex::new(None);
+fn told(thread: &str, pro: &str) -> Option<Shown> { TOLD.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&(thread.into(), pro.into())).cloned()) }
+fn tell(thread: &str, pro: &str, shown: Option<Shown>) {
+    let mut g = TOLD.lock().unwrap_or_else(|e| e.into_inner()); let m = g.get_or_insert_with(HashMap::new); let key = (thread.to_string(), pro.to_string());
+    match shown { Some(s) => { m.insert(key, s); } None => { m.remove(&key); } }
+}
+/// Who asks for the copy: a person, with the report and the unsaved files their dialog showed, or an agent, by its thread.
+pub enum Asks<'a> { Person { report: &'a str, unsaved: Vec<String> }, Agent(&'a str) }
+impl Asks<'_> {
+    fn shown(&self, pro: &str) -> Option<Shown> {
+        match self {
+            Asks::Agent(thread) => told(thread, pro),
+            Asks::Person { report, unsaved } => bj::parse(report).filter(kx::valid).map(|seen| (kx::signature(&seen), unsaved.clone())),
+        }
+    }
+}
+/// The board and schematic files of the project with edits that are not on disk, where the copy is made from. A KiCad that does not answer
+/// counts as unsaved, by the project's name.
+async fn unsaved(hub: &Arc<Hub>, pro: &str) -> Vec<String> {
+    use super::kicad::{blood, embed};
+    let dir = std::path::Path::new(pro).parent().unwrap_or(std::path::Path::new(""));
+    let mut all = embed::agent_unsaved(pro);
+    let gui = embed::gui_route(pro);
+    let sock = match &gui {
+        Some(g) => (g.mode == "blood").then(|| g.sock.clone()),
+        None => match ipc::ready_socket(pro).await { Some(s) if blood::is_cli(&ipc::runtime(hub).await.cli) => Some(s), _ => None },
+    };
+    match sock {
+        Some(s) => match blood::unsaved_files(&s).await { Ok(files) => all.extend(files), Err(_) => all.push(pro.into()) },
+        None if gui.is_some() => all.extend(embed::unsaved_docs_for(pro)),
+        None => {}
+    }
+    names(dir, all)
+}
+/// The files of this folder by their name in it, each once.
+fn names(dir: &std::path::Path, files: Vec<String>) -> Vec<String> {
+    let real = dir.canonicalize().unwrap_or_else(|_| dir.into());
+    let mut v: Vec<String> = files.into_iter().filter_map(|f| {
+        let p = std::path::Path::new(&f);
+        if !p.is_absolute() { return Some(f) }
+        p.strip_prefix(dir).map(|r| r.to_path_buf()).ok().or_else(|| p.canonicalize().ok()?.strip_prefix(&real).ok().map(|r| r.to_path_buf())).map(|r| r.to_string_lossy().into_owned())
+    }).collect();
+    v.sort(); v.dedup(); v
 }
 
 fn result(home: &str, pro: &str, report: &J, state: &str, text: &str) -> J {
@@ -79,7 +120,7 @@ async fn command(home: &str, pro: &str, cli: &str, mode: &str, flags: &[&str]) -
 }
 fn report_at(home: &str, pro: &str) -> Option<J> { std::fs::read(kx::paths(home, pro).report).ok().and_then(|b| bj::parse(&super::kicad::sexpr::decode(&b))) }
 /// KExport.project
-async fn project_export(home: &str, pro: &str, cli: &str, anyway: bool, expected: &str, agent: bool) -> J {
+async fn project_export(home: &str, pro: &str, cli: &str, anyway: bool, asks: &Asks<'_>, unsaved: &[String]) -> J {
     if !(crate::plat::fs::is_abs(pro) && pro.ends_with(".kicad_pro") && pro_outside_on(cfg!(windows), home, pro)) { return result(home, pro, &J::Null, "error", "Export needs an absolute .kicad_pro path outside the managed export folder.") }
     let r = command(home, pro, cli, "dry", &["--dry-run"]).await;
     let report = report_at(home, pro).unwrap_or(J::Null);
@@ -88,27 +129,29 @@ async fn project_export(home: &str, pro: &str, cli: &str, anyway: bool, expected
     let rep = kx::report(&report);
     let now = kx::signature(&report);
     // Nothing is written before the report was shown and accepted, also when it is empty.
-    let consent = anyway && if agent { told(pro).as_deref() == Some(now.as_str()) } else { bj::parse(expected).is_some_and(|seen| kx::valid(&seen) && kx::signature(&seen) == now) };
+    let consent = anyway && asks.shown(pro).is_some_and(|(seen, open)| seen == now && unsaved.iter().all(|f| open.contains(f)));
     if !consent {
-        if agent { tell(pro, Some(now)) }
-        return result(home, pro, &report, "confirm", if !rep.changes() { "Nothing in this project changes for KiCad 10. Confirm to export the copy." } else { "Review the changes before exporting." })
+        if let Asks::Agent(thread) = asks { tell(thread, pro, Some((now, unsaved.to_vec()))) }
+        let mut text = if !rep.changes() { "Nothing in this project changes for KiCad 10. Confirm to export the copy." } else { "Review the changes before exporting." }.to_string();
+        if !unsaved.is_empty() { text += &format!(" Not saved yet: {}. The copy is made from the files on disk, without those edits: save them first, or tell the person.", unsaved.join(", ")) }
+        return put(result(home, pro, &report, "confirm", &text), "unsaved", J::Arr(unsaved.iter().map(|f| J::str(f)).collect()))
     }
-    if agent { tell(pro, None) }
+    if let Asks::Agent(thread) = asks { tell(thread, pro, None) }
     let r = command(home, pro, cli, "export", &kx::flags(&rep, anyway)).await;
     let last = report_at(home, pro).unwrap_or(report);
     if r.code != 0 { return result(home, pro, &last, "error", &r.out) }
     let Some(to) = written(&r.out, &kx::paths(home, pro).base) else { return result(home, pro, &last, "error", "The export did not say where it wrote the copy.") };
     put(result(home, pro, &last, "done", &kx::success(&to)), "path", J::Str(to))
 }
-/// KExport.export: `anyway` accepts the reported changes (a person's when `expected` is the report they saw, an agent's when it is the one last returned to it)
-pub async fn export(rt: &ipc::Env, home: &str, pro: &str, anyway: bool, expected: &str, agent: bool) -> J {
+/// KExport.export: `anyway` accepts what `asks` was shown: the reported changes, and that the `unsaved` edits are not in the copy
+pub async fn export(rt: &ipc::Env, home: &str, pro: &str, anyway: bool, asks: &Asks<'_>, unsaved: &[String]) -> J {
     if let Some(why) = super::kicad::blood::lacks(&rt.cli, "KiCad 10 export").filter(|_| !rt.caps.iter().any(|c| c == "export-v10")) {
         return J::obj(&[("kicad", J::str(&rt.status)), ("export10", J::str("unavailable")), ("text", J::str(&why))])
     }
     if rt.status != "ok" || !rt.caps.iter().any(|c| c == "export-v10") {
         return J::obj(&[("kicad", J::str(&rt.status)), ("export10", J::str("unavailable")), ("text", J::str("KiCad 10 export needs a healthy Backplane KiCad runtime with export-v10 capability."))])
     }
-    project_export(home, pro, &rt.cli, anyway, expected, agent).await
+    project_export(home, pro, &rt.cli, anyway, asks, unsaved).await
 }
 /// KH.put.obj
 fn put(o: J, key: &str, v: J) -> J {
@@ -131,9 +174,9 @@ async fn open(o: J, pro: &str) -> J {
     }
 }
 /// The MCP tool kicad_export10 {path, force} (KExportMcp.run): the result, and whether it is a good answer (done or confirm). Never opens a GUI.
-pub async fn mcp(hub: &Arc<Hub>, path: &str, force: bool) -> (bool, Value) {
+pub async fn mcp(hub: &Arc<Hub>, thread: &str, path: &str, force: bool) -> (bool, Value) {
     let rt = ipc::runtime(hub).await; let home = hub.cfg.home.to_string_lossy().into_owned();
-    let r = export(&rt, &home, path, force, "", true).await;
+    let r = export(&rt, &home, path, force, &Asks::Agent(thread), &unsaved(hub, path).await).await;
     (matches!(r.get_str("export10", ""), "done" | "confirm"), r.value())
 }
 
@@ -141,24 +184,33 @@ pub struct Export10;
 impl RpcHandler for Export10 {
     fn methods(&self) -> &'static [&'static str] { &["kicad.export10"] }
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, who: &'a Caller, id: &'a Value, _method: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
-        Box::pin(async move {
-            let j = J::of(p);
-            let thread = j.get_str("thread", "");
-            let Some(cwd) = super::root_of(hub, thread).await else { return vec![threadpath::refusal(id)] };
-            if let Err(s) = super::reach::ask(&cwd.to_string_lossy()).await { return vec![s.reply(id, thread)] }
-            let Some(pro) = chosen(&cwd.to_string_lossy(), j.get_str("project", "")) else { return vec![json!({"t":"reply","id":id,"ok":false,"error":"That KiCad project is not in this thread's folder."})] };
-            let (rt, home) = (ipc::runtime(hub).await, hub.cfg.home.to_string_lossy().into_owned());
-            let r = export(&rt, &home, &pro, j.get_bool("anyway", false), j.get_str("report", ""), false).await;
-            let state = r.get_str("export10", "").to_string();
-            let text = r.get_str("text", "").to_string();
-            let out = if state == "done" { open(r, &pro).await } else { r };
-            if state == "done" { // KExportJob.activity
-                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-                let _ = hub.commit(&json!({"$":"ActivityLogged","thread":thread,"act":format!("export10:{}:{id}:{now}", who.client),"tone":"info","kind":"kicad.export10","summary":text,"at":now})).await;
-            }
-            vec![json!({"t":"reply","id":id,"ok":state != "error","result":put(out, "thread", J::str(thread)).value()})]
-        })
+        Box::pin(async move { named(run(hub, who, id, p).await, p) })
     }
+}
+/// The replies with the request's own `ask`: a dialog that was closed and opened again tells an earlier request's answer from its own.
+fn named(mut replies: Vec<Value>, p: &Value) -> Vec<Value> {
+    if !p["ask"].is_null() { for r in &mut replies { r["ask"] = p["ask"].clone(); } }
+    replies
+}
+async fn run(hub: &Arc<Hub>, who: &Caller, id: &Value, p: &Value) -> Vec<Value> {
+    let j = J::of(p);
+    let thread = j.get_str("thread", "");
+    let Some(cwd) = super::root_of(hub, thread).await else { return vec![threadpath::refusal(id)] };
+    if let Err(s) = super::reach::ask(&cwd.to_string_lossy()).await { return vec![s.reply(id, thread)] }
+    let Some(pro) = chosen(&cwd.to_string_lossy(), j.get_str("project", "")) else { return vec![json!({"t":"reply","id":id,"ok":false,"error":"That KiCad project is not in this thread's folder."})] };
+    let (rt, home) = (ipc::runtime(hub).await, hub.cfg.home.to_string_lossy().into_owned());
+    let r = {
+        let shown = p["unsaved"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_string)).collect();
+        export(&rt, &home, &pro, j.get_bool("anyway", false), &Asks::Person { report: j.get_str("report", ""), unsaved: shown }, &unsaved(hub, &pro).await).await
+    };
+    let state = r.get_str("export10", "").to_string();
+    let text = r.get_str("text", "").to_string();
+    let out = if state == "done" { open(r, &pro).await } else { r };
+    if state == "done" { // KExportJob.activity
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let _ = hub.commit(&json!({"$":"ActivityLogged","thread":thread,"act":format!("export10:{}:{id}:{now}", who.client),"tone":"info","kind":"kicad.export10","summary":text,"at":now})).await;
+    }
+    vec![json!({"t":"reply","id":id,"ok":state != "error","result":put(out, "thread", J::str(thread)).value()})]
 }
 
 #[cfg(test)]
@@ -171,22 +223,55 @@ mod tests {
         crate::plat::tmp::exe(&p, format!("#!/bin/sh\nrep=; out=; prev=; for a in \"$@\"; do [ \"$prev\" = --report-json ] && rep=$a; [ \"$prev\" = -o ] && out=$a; prev=$a; done\nprintf '%s' '{report}' > \"$rep\"\ncase \" $* \" in *' --dry-run '*) ;; *) mkdir -p \"$out\"; echo \"$*\" > \"$out/args\";; esac\n"));
         ipc::Env { cli: p, status: "ok".into(), caps: vec!["export-v10".into()], ..Default::default() }
     }
+    fn person(report: &str) -> Asks<'_> { Asks::Person { report, unsaved: vec![] } }
     const LOSSY: &str = r#"{"entries":[{"category":"lower","feature":"Text","detail":"Converted","count":2}]}"#;
     #[tokio::test] async fn consent_follows_the_report_that_was_shown() {
         let (home, bin, proj) = (tmp("home"), tmp("bin"), tmp("proj")); let pro = format!("{proj}/My Board.kicad_pro"); std::fs::write(&pro, "{}").unwrap();
         let env = rt(&bin, LOSSY);
-        let a = export(&env, &home, &pro, false, "", false).await; assert_eq!(a.get_str("export10", ""), "confirm"); assert_eq!(a.get_str("text", ""), "Review the changes before exporting.");
+        let a = export(&env, &home, &pro, false, &person(""), &[]).await; assert_eq!(a.get_str("export10", ""), "confirm"); assert_eq!(a.get_str("text", ""), "Review the changes before exporting.");
         let seen = a.get_obj("report").show();
-        let no = export(&env, &home, &pro, true, r#"{"entries":[]}"#, false).await; assert_eq!(no.get_str("export10", ""), "confirm"); // a stale consent is no consent
-        let yes = export(&env, &home, &pro, true, &seen, false).await; assert_eq!(yes.get_str("export10", ""), "done", "{yes:?}");
+        let no = export(&env, &home, &pro, true, &person(r#"{"entries":[]}"#), &[]).await; assert_eq!(no.get_str("export10", ""), "confirm"); // a stale consent is no consent
+        let yes = export(&env, &home, &pro, true, &person(&seen), &[]).await; assert_eq!(yes.get_str("export10", ""), "done", "{yes:?}");
         let out = yes.get_str("path", ""); assert!(out.starts_with(&format!("{home}/exports/My-Board-")) && out.ends_with("/kicad10/"));
         assert!(std::fs::read_to_string(format!("{out}args")).unwrap().contains("--force")); assert_eq!(yes.get_str("text", ""), kx::success(out));
         // a second copy goes beside the first, which stays as it is
         std::fs::write(format!("{out}edited"), "mine").unwrap();
-        let two = export(&env, &home, &pro, true, &seen, false).await; let there = two.get_str("path", ""); assert!(there.ends_with("/kicad10-2/"), "{two:?}"); assert!(std::path::Path::new(&format!("{there}args")).exists()); assert_eq!(std::fs::read_to_string(format!("{out}edited")).unwrap(), "mine");
+        let two = export(&env, &home, &pro, true, &person(&seen), &[]).await; let there = two.get_str("path", ""); assert!(there.ends_with("/kicad10-2/"), "{two:?}"); assert!(std::path::Path::new(&format!("{there}args")).exists()); assert_eq!(std::fs::read_to_string(format!("{out}edited")).unwrap(), "mine");
         // an agent's force accepts the report it was given, once
         let state = |r: J| r.get_str("export10", "").to_string();
-        assert_eq!(state(export(&env, &home, &pro, true, "", true).await), "confirm"); assert_eq!(state(export(&env, &home, &pro, true, "", true).await), "done"); assert_eq!(state(export(&env, &home, &pro, true, "", true).await), "confirm");
+        assert_eq!(state(export(&env, &home, &pro, true, &Asks::Agent("t1"), &[]).await), "confirm"); assert_eq!(state(export(&env, &home, &pro, true, &Asks::Agent("t1"), &[]).await), "done"); assert_eq!(state(export(&env, &home, &pro, true, &Asks::Agent("t1"), &[]).await), "confirm");
+    }
+    #[tokio::test] async fn a_threads_consent_is_its_own() {
+        let (home, bin, proj) = (tmp("home6"), tmp("bin6"), tmp("proj6")); let pro = format!("{proj}/b.kicad_pro"); std::fs::write(&pro, "{}").unwrap(); let env = rt(&bin, LOSSY);
+        let state = |r: J| r.get_str("export10", "").to_string();
+        assert_eq!(state(export(&env, &home, &pro, false, &Asks::Agent("a"), &[]).await), "confirm");
+        assert_eq!(state(export(&env, &home, &pro, true, &Asks::Agent("b"), &[]).await), "confirm", "b was shown nothing");
+        assert_eq!(state(export(&env, &home, &pro, true, &Asks::Agent("a"), &[]).await), "done");
+    }
+    #[tokio::test] async fn unsaved_edits_are_named_before_anything_is_written() {
+        let (home, bin, proj) = (tmp("home7"), tmp("bin7"), tmp("proj7")); let pro = format!("{proj}/b.kicad_pro"); std::fs::write(&pro, "{}").unwrap(); let env = rt(&bin, r#"{"entries":[]}"#);
+        let open = vec!["b.kicad_pcb".to_string()]; let report = r#"{"entries":[]}"#;
+        let a = export(&env, &home, &pro, false, &Asks::Agent("u"), &open).await; assert!(a.get_str("text", "").contains("Not saved yet: b.kicad_pcb."), "{a:?}"); assert_eq!(a.value()["unsaved"], json!(["b.kicad_pcb"]));
+        // edited after the report was shown: asked again
+        let r = export(&env, &home, &pro, true, &person(report), &open).await; assert_eq!(r.get_str("export10", ""), "confirm");
+        let r = export(&env, &home, &pro, true, &Asks::Person { report, unsaved: open.clone() }, &open).await; assert_eq!(r.get_str("export10", ""), "done");
+        // saved since: what was agreed to still holds
+        let r = export(&env, &home, &pro, true, &Asks::Agent("u"), &[]).await; assert_eq!(r.get_str("export10", ""), "done");
+        let dir = std::path::Path::new(&*proj);
+        assert_eq!(names(dir, vec![format!("{proj}/sub/s.kicad_sch"), pro.clone(), "b.kicad_pcb".into(), "b.kicad_pcb".into(), format!("{home}/other.kicad_pcb")]), ["b.kicad_pcb".to_string(), "b.kicad_pro".into(), std::path::Path::new("sub").join("s.kicad_sch").to_string_lossy().into_owned()]);
+    }
+    #[tokio::test] async fn a_failed_export_leaves_no_folder_of_its_own_and_every_earlier_one() {
+        let (home, bin, proj) = (tmp("home8"), tmp("bin8"), tmp("proj8 \u{e9}")); let pro = format!("{proj}/b.kicad_pro"); std::fs::write(&pro, "{}").unwrap(); let env = rt(&bin, LOSSY);
+        let seen = export(&env, &home, &pro, false, &person(""), &[]).await.get_obj("report").show();
+        let one = export(&env, &home, &pro, true, &person(&seen), &[]).await; let first = one.get_str("path", "").to_string(); assert!(first.ends_with("/kicad10/"), "{one:?}");
+        let sh = std::fs::read_to_string(&env.cli).unwrap(); crate::plat::tmp::exe(&env.cli, format!("{sh}case \" $* \" in *' --dry-run '*) ;; *) echo 'disk full'; exit 3;; esac\n"));
+        let r = export(&env, &home, &pro, true, &person(&seen), &[]).await; assert_eq!(r.get_str("export10", ""), "error"); assert!(r.get_str("text", "").contains("disk full"), "{r:?}");
+        let base = kx::paths(&home, &pro).base; assert!(!std::path::Path::new(&format!("{base}/kicad10-2")).exists() && !std::path::Path::new(&format!("{base}/.busy")).exists());
+        assert!(std::path::Path::new(&format!("{first}args")).exists());
+    }
+    #[test] fn every_reply_names_its_request() {
+        let r = named(vec![json!({"t":"reply","id":4,"ok":false,"error":"x"})], &json!({"ask": 7})); assert_eq!(r[0]["ask"], 7);
+        assert!(named(vec![json!({"t":"reply"})], &json!({}))[0].get("ask").is_none());
     }
     fn symlink_dir(target: &str, link: &str) {
         match crate::plat::fs::symlink(target, link) {
@@ -210,8 +295,8 @@ mod tests {
     #[tokio::test] async fn an_unmarked_folder_is_never_adopted_and_a_link_never_followed() {
         let (home, bin, proj) = (tmp("home4"), tmp("bin4"), tmp("proj4")); let pro = format!("{proj}/b.kicad_pro"); std::fs::write(&pro, "{}").unwrap(); let env = rt(&bin, r#"{"entries":[]}"#);
         let base = kx::paths(&home, &pro).base; std::fs::create_dir_all(format!("{base}/kicad10")).unwrap(); std::fs::write(format!("{base}/kicad10/keep"), "x").unwrap();
-        let r = export(&env, &home, &pro, false, "", false).await; assert_eq!(r.get_str("export10", ""), "error"); assert!(r.get_str("text", "").contains("Unmarked export folder refused"), "{r:?}"); assert!(std::path::Path::new(&format!("{base}/kicad10/keep")).exists());
+        let r = export(&env, &home, &pro, false, &person(""), &[]).await; assert_eq!(r.get_str("export10", ""), "error"); assert!(r.get_str("text", "").contains("Unmarked export folder refused"), "{r:?}"); assert!(std::path::Path::new(&format!("{base}/kicad10/keep")).exists());
         let (h2, victim) = (tmp("home5"), tmp("victim")); symlink_dir(&victim, &format!("{h2}/exports"));
-        let r = export(&env, &h2, &pro, false, "", false).await; assert_eq!(r.get_str("export10", ""), "error"); assert!(r.get_str("text", "").contains("Symlinked exports folder refused"), "{r:?}"); assert!(std::fs::read_dir(&victim).unwrap().next().is_none());
+        let r = export(&env, &h2, &pro, false, &person(""), &[]).await; assert_eq!(r.get_str("export10", ""), "error"); assert!(r.get_str("text", "").contains("Symlinked exports folder refused"), "{r:?}"); assert!(std::fs::read_dir(&victim).unwrap().next().is_none());
     }
 }
