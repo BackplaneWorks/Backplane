@@ -22,6 +22,13 @@ fn list(v: &Value) -> &[Value] { v.as_array().map(Vec::as_slice).unwrap_or_defau
 /// A system by its own file: the schematic, or the assembly of one that has no schematic.
 fn key(s: &Value) -> &str { if st(s, "sch").is_empty() { st(s, "asm") } else { st(s, "sch") } }
 
+/// What the chooser calls a system: its file, as systems often share a title. With its folder where two files have one name.
+fn name(all: &[Value], s: &Value) -> String {
+    let stem = |k: &str| { let f = k.rsplit('/').next().unwrap_or(k); f.rsplit_once('.').map_or(f, |x| x.0).to_string() };
+    let own = stem(key(s));
+    if all.iter().filter(|o| stem(key(o)) == own).count() > 1 { key(s).to_string() } else { own }
+}
+
 /// The sides of a system that there are.
 fn sides(s: &Value) -> Vec<Show> {
     let mut v = vec![];
@@ -87,17 +94,18 @@ pub fn page(cx: &mut Context<Backplane>, light: bool, thread: &Value, facts: &Va
     }
     let Some((s, side)) = shown(all, cx.default_global::<Picks>().0.get(&id)) else { return whole(bar(header, vec![]), div().into_any_element()) };
     let mut tools: Vec<Tool> = vec![];
-    if all.len() > 1 {
-        for o in all {
-            let mut b = pane_header::button(cx, format!("system-of-{}", key(o)), st(o, "title").into(), Press::System(Go { thread: id.clone(), key: key(o).into(), side: Show::default() }));
-            b.active = key(o) == key(s);
-            tools.push(pane_header::hint(b, key(o).into(), ""));
-        }
-    }
     for o in sides(s) {
         let mut b = pane_header::button(cx, format!("system-{}", o.id()), o.label(), Press::System(Go { thread: id.clone(), key: key(s).into(), side: o }));
         b.active = o == side;
         tools.push(b);
+    }
+    // after the sides: what does not fit goes into the menu from the end
+    if all.len() > 1 {
+        for o in all {
+            let mut b = pane_header::button(cx, format!("system-of-{}", key(o)), name(all, o), Press::System(Go { thread: id.clone(), key: key(o).into(), side: Show::default() }));
+            b.active = key(o) == key(s);
+            tools.push(pane_header::hint(b, format!("{} · {}", st(o, "title"), key(o)), ""));
+        }
     }
     let bar = bar(header, tools);
     let file = match side { Show::Schematic => st(s, "sch_file"), Show::Assembly => st(s, "asm_file"), Show::Boards => "" };
@@ -261,7 +269,7 @@ mod held {
 
 #[cfg(test)]
 mod tests {
-    use super::{list, place, shown, st, troubles, written_elsewhere, Show}; // not `*`: gpui has a `test` of its own
+    use super::{list, name, place, shown, st, troubles, written_elsewhere, Show}; // not `*`: gpui has a `test` of its own
     use serde_json::{json, Value};
     fn two() -> Value { json!([
         {"title": "Rover", "sch": "r.kicad_mbsch", "asm": "r.kicad_mbasm", "sch_file": "/p/r.kicad_mbsch", "asm_file": "/p/r.kicad_mbasm", "unread": [], "boards": [{"title": "Main", "path": "m/m.kicad_pcb", "missing": true}, {"title": "Blank", "path": "", "missing": true}, {"title": "Ok", "path": "ok.kicad_pcb", "missing": false}]},
@@ -275,6 +283,10 @@ mod tests {
         assert_eq!(of(Some(("a.kicad_mbasm", Show::Schematic))), ("stack".into(), Show::Assembly), "it has no schematic");
         assert_eq!(of(Some(("gone.kicad_mbsch", Show::Boards))), ("Rover".into(), Show::Schematic));
         assert!(shown(&[], None).is_none());
+    }
+    #[test] fn systems_of_one_title_are_told_apart() {
+        let v = json!([{"title": "Rover", "sch": "a.kicad_mbsch"}, {"title": "Rover", "sch": "b.kicad_mbsch"}, {"title": "Rover", "asm": "old/b.kicad_mbasm"}]);
+        assert_eq!(list(&v).iter().map(|s| name(list(&v), s)).collect::<Vec<_>>(), ["a", "b.kicad_mbsch", "old/b.kicad_mbasm"]);
     }
     #[test] fn a_views_own_files_stay_on_the_page() {
         let v = two();
