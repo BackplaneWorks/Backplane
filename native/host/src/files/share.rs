@@ -30,8 +30,19 @@ pub const DEFAULT_LIFE_S: u64 = 86400;
 /// The folders files are served from, real paths. Kept fresh by `Fresh` (every project and thread change); read by the presenter, which is synchronous.
 /// By hub home (one hub a process in use; tests run several).
 /// One snapshot each: every root, and the browser's (made together, from the same model, so the two always agree).
-#[derive(Clone, Default, PartialEq, Eq)]
-struct Snap { all: Vec<PathBuf>, browser: Vec<PathBuf>, projects: Vec<(String, PathBuf)> }
+#[derive(Clone, Default)]
+struct Snap {
+    all: Vec<PathBuf>,
+    browser: Vec<PathBuf>,
+    projects: Vec<(String, PathBuf)>,
+    rev: u64,
+    extra: String,
+}
+impl Snap {
+    fn same_roots(&self, other: &Self) -> bool {
+        self.all == other.all && self.browser == other.browser && self.projects == other.projects
+    }
+}
 static ROOTS: LazyLock<RwLock<std::collections::HashMap<PathBuf, Snap>>> = LazyLock::new(Default::default);
 static LINKABLE_VER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 /// Monotonic version bumped whenever `files::share` roots change or a background `linkable`
@@ -131,7 +142,7 @@ fn build_snap(raw_projects: Vec<(String, String)>, raw_worktrees: Vec<String>, h
 
     let local_projects: Vec<(String, String)> = raw_projects.into_iter().filter(|(id, _)| !id.contains('~')).collect();
     let projects = projects_from_raw(local_projects, hr);
-    Snap { all, browser, projects }
+    Snap { all, browser, projects, rev: 0, extra: String::new() }
 }
 
 /// The live projects' folders and the live threads' worktrees, then the hub's own allowed folders and the setting's, each its real path.
@@ -603,8 +614,12 @@ fn refresh_soon(hub: &Arc<Hub>) {
 }
 pub async fn refresh(hub: &Arc<Hub>) {
     let extra = hub.setting("files.share.roots").await.unwrap_or_default();
-    let (raw_projects, raw_worktrees) = {
+    let (rev, raw_projects, raw_worktrees) = {
         let m = hub.model().await;
+        let rev = m.share_roots_rev;
+        if ROOTS.read().unwrap().get(&hub.cfg.home).is_some_and(|s| s.rev == rev && s.extra == extra) {
+            return;
+        }
         let projs: Vec<(String, String)> = m.projects.iter()
             .filter(|(_, p)| !p.removed && !p.root.is_empty())
             .map(|(id, p)| (id.clone(), p.root.clone()))
@@ -613,14 +628,17 @@ pub async fn refresh(hub: &Arc<Hub>) {
             .filter(|t| !t.deleted && !t.worktree.is_empty())
             .map(|t| t.worktree.clone())
             .collect();
-        (projs, wts)
+        (rev, projs, wts)
     };
     let home = hub.cfg.home.clone();
-    let snap = tokio::task::spawn_blocking(move || build_snap(raw_projects, raw_worktrees, &home, &extra))
+    let extra_for_snap = extra.clone();
+    let mut snap = tokio::task::spawn_blocking(move || build_snap(raw_projects, raw_worktrees, &home, &extra_for_snap))
         .await
         .unwrap_or_default();
+    snap.rev = rev;
+    snap.extra = extra;
     let mut g = ROOTS.write().unwrap();
-    let changed = g.get(&hub.cfg.home).is_none_or(|old| *old != snap);
+    let changed = g.get(&hub.cfg.home).is_none_or(|old| !old.same_roots(&snap));
     g.insert(hub.cfg.home.clone(), snap);
     drop(g);
     if changed {

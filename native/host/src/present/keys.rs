@@ -220,7 +220,7 @@ fn allowance_json_cached(raw: &str) -> Option<Arc<Value>> {
     const CAP: usize = 8;
     ALLOWANCE_JSON_CACHE.with(|cell| {
         let mut g = cell.borrow_mut();
-        if let Some(pos) = g.iter().position(|(k, _)| k == raw) {
+        if let Some(pos) = g.iter().rposition(|(k, _)| k == raw) {
             let last = g.len() - 1;
             if pos != last {
                 let entry = g.remove(pos);
@@ -258,7 +258,7 @@ fn picker_cached(
     let favorites_raw = st.settings.get(crate::settings::models::FAVORITES_KEY).map(String::as_str).unwrap_or("");
     if let Some(hit) = PICKER_CACHE.with(|cell| {
         let mut g = cell.borrow_mut();
-        if let Some(pos) = g.iter().position(|e| {
+        if let Some(pos) = g.iter().rposition(|e| {
             e.agents_id == agents_id
                 && e.inv_id == catalog_inv_id
                 && e.provider == provider
@@ -718,7 +718,7 @@ fn info_with_catalog_cached(models_id: u64, inv_id: u64, info: &Value, provider:
     static CACHE: Mutex<Vec<((u64, u64, String, String), Arc<Value>)>> = Mutex::new(Vec::new());
     {
         let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(pos) = g.iter().position(|((mid, iid, prov, b), _)| *mid == models_id && *iid == inv_id && prov == provider && b == bound) {
+        if let Some(pos) = g.iter().rposition(|((mid, iid, prov, b), _)| *mid == models_id && *iid == inv_id && prov == provider && b == bound) {
             let last = g.len() - 1;
             if pos != last {
                 let entry = g.remove(pos);
@@ -945,7 +945,7 @@ pub fn picker_agents_of_arc(text: Option<&str>) -> (Option<Arc<Value>>, u64, Arc
     };
     let Some(t) = text else { return empty() };
     let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(pos) = g.iter().position(|(k, _, _, _)| k == t) {
+    if let Some(pos) = g.iter().rposition(|(k, _, _, _)| k == t) {
         let last = g.len() - 1;
         if pos != last {
             let entry = g.remove(pos);
@@ -1771,6 +1771,218 @@ pub fn move_project_targets(st: &State, qid: &str) -> Vec<Value> {
     ps.into_iter().map(|(pid, title)| json!({"id":"project","label":title,"action":"row-move-project","value":format!("{qid}\u{1f}{pid}")})).collect()
 }
 
+/// The 12 `shown.thread` keys produced by `keys_with_defer_arc` besides `"pickerAgents"` (which has its own deferred slot).
+pub(crate) const DEFERRED_KEYS_FIELDS: &[&str] = &[
+    "state",
+    "tools",
+    "menu",
+    "working",
+    "phase",
+    "permissions",
+    "picker",
+    "claude",
+    "planOnce",
+    "planMode",
+    "allowance",
+    "combo",
+];
+
+struct KeysCacheKey {
+    st_ptr: usize,
+    state_id: u64,
+    thread: String,
+    turn: Turn,
+    pinned: bool,
+    settled: bool,
+    forked: bool,
+    bot: bool,
+    is_chat: bool,
+    chats_rev: u64,
+    projects_len: usize,
+    phase: &'static str,
+    signal_n: u8,
+    pending: u64,
+    why: String,
+    liveness_raw: String,
+    snoozed: bool,
+    runtime: String,
+    provider: String,
+    model: String,
+    agents_id: u64,
+    inv_id: u64,
+    account_thread_raw: String,
+    effort: String,
+    usage: String,
+    speed_want: String,
+    ent_pol_raw: String,
+    favorites_raw: String,
+    plan_once: bool,
+    plan_executing: bool,
+    interaction: String,
+    plan_ask_pending: bool,
+    default_allow_raw: String,
+    zone: super::tz::Rule,
+    now_day: u64,
+}
+
+struct KeysCacheLookup<'a> {
+    st_ptr: usize,
+    state_id: u64,
+    thread: &'a str,
+    turn: Turn,
+    pinned: bool,
+    settled: bool,
+    forked: bool,
+    bot: bool,
+    is_chat: bool,
+    chats_rev: u64,
+    projects_len: usize,
+    phase: &'static str,
+    signal_n: u8,
+    pending: u64,
+    why: &'a str,
+    liveness_raw: &'a str,
+    snoozed: bool,
+    runtime: &'a str,
+    provider: &'a str,
+    model: &'a str,
+    agents_id: u64,
+    inv_id: u64,
+    account_thread_raw: &'a str,
+    effort: &'a str,
+    usage: &'a str,
+    speed_want: &'a str,
+    ent_pol_raw: &'a str,
+    favorites_raw: &'a str,
+    plan_once: bool,
+    plan_executing: bool,
+    interaction: &'a str,
+    plan_ask_pending: bool,
+    default_allow_raw: &'a str,
+    zone: &'a super::tz::Rule,
+    now_day: u64,
+    now_s: u64,
+}
+
+impl KeysCacheLookup<'_> {
+    #[inline]
+    fn matches(&self, e: &KeysCacheEntry) -> bool {
+        let k = &e.key;
+        k.st_ptr == self.st_ptr
+            && k.state_id == self.state_id
+            && k.thread == self.thread
+            && self.now_s >= e.valid_from
+            && self.now_s < e.valid_until
+            && k.now_day == self.now_day
+            && k.turn == self.turn
+            && k.pinned == self.pinned
+            && k.settled == self.settled
+            && k.forked == self.forked
+            && k.bot == self.bot
+            && k.is_chat == self.is_chat
+            && k.chats_rev == self.chats_rev
+            && k.projects_len == self.projects_len
+            && k.phase == self.phase
+            && k.signal_n == self.signal_n
+            && k.pending == self.pending
+            && k.snoozed == self.snoozed
+            && k.agents_id == self.agents_id
+            && k.inv_id == self.inv_id
+            && k.plan_once == self.plan_once
+            && k.plan_executing == self.plan_executing
+            && k.plan_ask_pending == self.plan_ask_pending
+            && k.provider == self.provider
+            && k.model == self.model
+            && k.effort == self.effort
+            && k.usage == self.usage
+            && k.speed_want == self.speed_want
+            && k.account_thread_raw == self.account_thread_raw
+            && k.runtime == self.runtime
+            && k.interaction == self.interaction
+            && k.why == self.why
+            && k.liveness_raw == self.liveness_raw
+            && k.default_allow_raw == self.default_allow_raw
+            && k.ent_pol_raw == self.ent_pol_raw
+            && k.favorites_raw == self.favorites_raw
+            && &k.zone == self.zone
+    }
+
+    fn to_owned(&self) -> KeysCacheKey {
+        KeysCacheKey {
+            st_ptr: self.st_ptr,
+            state_id: self.state_id,
+            thread: self.thread.to_string(),
+            turn: self.turn,
+            pinned: self.pinned,
+            settled: self.settled,
+            forked: self.forked,
+            bot: self.bot,
+            is_chat: self.is_chat,
+            chats_rev: self.chats_rev,
+            projects_len: self.projects_len,
+            phase: self.phase,
+            signal_n: self.signal_n,
+            pending: self.pending,
+            why: self.why.to_string(),
+            liveness_raw: self.liveness_raw.to_string(),
+            snoozed: self.snoozed,
+            runtime: self.runtime.to_string(),
+            provider: self.provider.to_string(),
+            model: self.model.to_string(),
+            agents_id: self.agents_id,
+            inv_id: self.inv_id,
+            account_thread_raw: self.account_thread_raw.to_string(),
+            effort: self.effort.to_string(),
+            usage: self.usage.to_string(),
+            speed_want: self.speed_want.to_string(),
+            ent_pol_raw: self.ent_pol_raw.to_string(),
+            favorites_raw: self.favorites_raw.to_string(),
+            plan_once: self.plan_once,
+            plan_executing: self.plan_executing,
+            interaction: self.interaction.to_string(),
+            plan_ask_pending: self.plan_ask_pending,
+            default_allow_raw: self.default_allow_raw.to_string(),
+            zone: self.zone.clone(),
+            now_day: self.now_day,
+        }
+    }
+}
+
+struct KeysCacheEntry {
+    key: KeysCacheKey,
+    valid_from: u64,
+    valid_until: u64,
+    keys_id: u64,
+    value: Arc<Map<String, Value>>,
+}
+
+const KEYS_CACHE_CAP: usize = 64;
+static KEYS_CACHE: std::sync::LazyLock<Mutex<Vec<KeysCacheEntry>>> =
+    std::sync::LazyLock::new(|| Mutex::new(Vec::with_capacity(KEYS_CACHE_CAP)));
+static NEXT_KEYS_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+#[cfg(test)]
+pub(crate) fn clear_keys_cache_for_test() {
+    KEYS_CACHE.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+#[inline]
+fn allowance_validity_bounds(snapshot: &Value, now_s: u64) -> (u64, u64) {
+    let mut valid_from = 0u64;
+    let mut valid_until = u64::MAX;
+    if let Some(windows) = snapshot["windows"].as_array() {
+        for w in windows {
+            if let Some(r) = reset_at(w) {
+                if r <= now_s {
+                    if r > valid_from { valid_from = r; }
+                } else if r < valid_until {
+                    valid_until = r;
+                }
+            }
+        }
+    }
+    (valid_from, valid_until)
+}
 
 /// Like `keys`, reusing `zone` when already computed and optionally deferring `pickerAgents` into an `Arc<Value>` handle
 /// (inserting `Value::Null` at `"pickerAgents"` in exact key order for `delta::diff_with_snaps`).
@@ -1783,6 +1995,26 @@ pub fn keys_with_defer(
     zone: Option<&super::tz::Rule>,
     defer_picker_agents: bool,
 ) -> Option<(Map<String, Value>, Option<(u64, Arc<Value>)>)> {
+    let (_, map_arc, agents_pair) = keys_with_defer_arc(st, id, now_s, why, models_text, zone)?;
+    let mut m = (*map_arc).clone();
+    if defer_picker_agents {
+        Some((m, Some(agents_pair)))
+    } else {
+        m.insert("pickerAgents".into(), (*agents_pair.1).clone());
+        Some((m, None))
+    }
+}
+
+/// Cached core of `keys_with_defer`: returns `(keys_id, keys_map_with_null_picker_agents, (agents_id, agents_arc))`.
+/// On cache hit, performs zero JSON allocations and returns an `Arc` handle usable directly for O(1) delta skipping.
+pub(crate) fn keys_with_defer_arc(
+    st: &State,
+    id: &str,
+    now_s: u64,
+    why: &str,
+    models_text: Option<&str>,
+    zone: Option<&super::tz::Rule>,
+) -> Option<(u64, Arc<Map<String, Value>>, (u64, Arc<Value>))> {
     prof!("present.keys");
     let t = st.threads.get(id)?;
     let mut kbuf = String::with_capacity(32 + id.len());
@@ -1802,23 +2034,109 @@ pub fn keys_with_defer(
     let phase = signal::display_name(st, n, id);
     // Signal.label.shown: how the last turn ended says more than the signal when nothing else is going on
     let shown = signal::shown_k(signal::name(n), t.turn, t.pending);
+    if phase != "stalled" && !matches!(shown, "stopped" | "failed") && label(phase).is_none() {
+        return None;
+    }
+    let liveness_raw = if phase == "stalled" { get_k(&mut kbuf, "liveness.", id) } else { "" };
+    let why_key = if phase != "stalled" && shown == "failed" { why } else { "" };
+    let until = st.snooze_until.get(id).copied().unwrap_or(0);
+    let snoozed = now_s < until;
+    let bot = st.bot_threads_has(id);
+    let is_chat = t.project == crate::sidebar::CHATS;
+    let is_settled = settled(st, id);
+    let runtime = st.runtime.get(id).map(String::as_str).unwrap_or("");
+    let (inv_id, inv_arc) = accounts_inventory_cached_with_id(st.settings.get("accounts.inventory").map(String::as_str).unwrap_or(""));
+    let (models, agents_id, agents_arc) = picker_agents_of_arc(models_text);
+    let provider = t.provider.as_str();
+    kbuf.clear();
+    kbuf.push_str("account.thread.");
+    kbuf.push_str(id);
+    kbuf.push('.');
+    kbuf.push_str(provider);
+    let account_thread_raw = st.settings.get(kbuf.as_str()).map(String::as_str).unwrap_or("");
+    let effort_s = get_k(&mut kbuf, "effort.", id);
+    let usage_s = get_k(&mut kbuf, "usage.", id);
+    let speed_want = get_k(&mut kbuf, "speed.", id);
+    let ent_pol_raw = st.settings.get("enterprise.policy").map(String::as_str).unwrap_or("");
+    let favorites_raw = st.settings.get(crate::settings::models::FAVORITES_KEY).map(String::as_str).unwrap_or("");
+    let plan_once = !get_k(&mut kbuf, "plan.once.", id).is_empty();
+    let plan_executing = !get_k(&mut kbuf, "plan.executing.", id).is_empty();
+    let interaction = st.interaction.get(id).map(String::as_str).unwrap_or("default");
+    let plan_ask_pending = !st.ask_data.is_empty()
+        && st.pebble.has_open_ask(id)
+        && st.ask_data.iter().any(|(_, th, k, _, _, _)| th == id && k == "plan");
+    let default_allow_raw = get_k(&mut kbuf, "allowance.", provider);
+    let owned_zone;
+    let zone_ref = match zone {
+        Some(z) => z,
+        None => { owned_zone = super::thread::person_zone(st).unwrap_or_else(super::tz::Rule::utc); &owned_zone }
+    };
+    let now_day = zone_ref.wall(now_s) / 86400;
+    let lookup = KeysCacheLookup {
+        st_ptr: st as *const State as usize,
+        state_id: st.state_id.0,
+        thread: id,
+        turn: t.turn,
+        pinned: t.pinned,
+        settled: is_settled,
+        forked,
+        bot,
+        is_chat,
+        chats_rev: if is_chat { st.chats_rev } else { 0 },
+        projects_len: if is_chat { st.projects.len() } else { 0 },
+        phase,
+        signal_n: n,
+        pending: t.pending,
+        why: why_key,
+        liveness_raw,
+        snoozed,
+        runtime,
+        provider,
+        model: t.model.as_str(),
+        agents_id,
+        inv_id,
+        account_thread_raw,
+        effort: effort_s,
+        usage: usage_s,
+        speed_want,
+        ent_pol_raw,
+        favorites_raw,
+        plan_once,
+        plan_executing,
+        interaction,
+        plan_ask_pending,
+        default_allow_raw,
+        zone: zone_ref,
+        now_day,
+        now_s,
+    };
+    {
+        let mut g = KEYS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pos) = g.iter().rposition(|e| lookup.matches(e)) {
+            let last = g.len() - 1;
+            if pos != last {
+                let item = g.remove(pos);
+                g.push(item);
+            }
+            let hit = g.last().unwrap();
+            return Some((hit.keys_id, Arc::clone(&hit.value), (agents_id, agents_arc)));
+        }
+    }
+
     // Signal.display.note: a stalled thread says why, in the liveness record's own words (only parse JSON when stalled)
     let working = if phase == "stalled" {
-        let stalled_reason = serde_json::from_str::<Value>(get_k(&mut kbuf, "liveness.", id)).ok().and_then(|v| v["reason"].as_str().map(str::to_string)).unwrap_or_default();
+        let stalled_reason = serde_json::from_str::<Value>(liveness_raw).ok().and_then(|v| v["reason"].as_str().map(str::to_string)).unwrap_or_default();
         format!("Stalled: {stalled_reason}")
     } else { match shown {
         "stopped" => "Stopped: nothing is running".to_string(),
         "failed" => format!("Failed{}{}", if why.is_empty() { String::new() } else { format!(": {why}") }, if signal::active(n) { "; work also active" } else { "" }),
         _ => label(phase)?.to_string(),
     } };
-    let until = st.snooze_until.get(id).copied().unwrap_or(0);
-    let mut m = Map::new();
+    let mut m = Map::with_capacity(14);
     m.insert("state".into(), json!(state_word(t.turn)));
     // a bot's chat (its page): Stop and Retry only, and no Snooze or Delete in its menu; Pin, Settle, Archive, Fork are a project thread's
-    let bot = st.bot_threads_has(id);
-    let is_chat = t.project == crate::sidebar::CHATS;
-    let mut tl = tools(t.turn, t.pinned, settled(st, id), forked);
-    let mut mn = menu(id, now_s < until);
+    let mut tl = tools(t.turn, t.pinned, is_settled, forked);
+    let mut mn = menu(id, snoozed);
     if bot { tl.retain(|x| matches!(x["action"].as_str(), Some("interrupt" | "retry"))); mn.retain(|x| !matches!(x["action"].as_str(), Some("snooze" | "row-delete"))); }
     if is_chat {
         mn.retain(|x| x["action"].as_str() != Some("diff"));
@@ -1832,18 +2150,10 @@ pub fn keys_with_defer(
     m.insert("tools".into(), Value::Array(tl));
     m.insert("menu".into(), Value::Array(mn));
     m.insert("working".into(), json!(working)); m.insert("phase".into(), json!(phase));
-    m.insert("permissions".into(), permissions(st.runtime.get(id).map(String::as_str).unwrap_or("")));
-    let (inv_id, inv_arc) = accounts_inventory_cached_with_id(st.settings.get("accounts.inventory").map(String::as_str).unwrap_or(""));
+    m.insert("permissions".into(), permissions(runtime));
     let inv_ref = inv_arc.as_deref();
-    let (models, agents_id, agents_arc) = picker_agents_of_arc(models_text);
     // Resolve `account.thread.{id}.{provider}` and matching inventory profile ONCE (shared across catalog, allowance, and combo).
-    let provider = t.provider.as_str();
-    kbuf.clear();
-    kbuf.push_str("account.thread.");
-    kbuf.push_str(id);
-    kbuf.push('.');
-    kbuf.push_str(provider);
-    let thread_bound = parse_bound_id(st.settings.get(kbuf.as_str()).map(String::as_str).unwrap_or("")).into_owned();
+    let thread_bound = parse_bound_id(account_thread_raw).into_owned();
     let profiles_arr = inv_ref.and_then(|v| v["profiles"].as_array());
     let thread_profile: Option<&Value> = if thread_bound.is_empty() {
         None
@@ -1867,25 +2177,16 @@ pub fn keys_with_defer(
     };
     let mine_ref = mine_arc.as_deref().or_else(|| models.as_deref());
     let model = crate::settings::models::sanitize_model(provider, &t.model, mine_ref);
-    let effort_s = get_k(&mut kbuf, "effort.", id).to_string();
-    let usage_s = get_k(&mut kbuf, "usage.", id).to_string();
-    let speed_want = get_k(&mut kbuf, "speed.", id).to_string();
-    m.insert("picker".into(), picker_cached(st, agents_id, catalog_inv_id, provider, &catalog_bound, &model, &effort_s, &usage_s, &speed_want, mine_ref));
-    let out_agents = if defer_picker_agents {
-        m.insert("pickerAgents".into(), Value::Null);
-        Some((agents_id, agents_arc))
-    } else {
-        m.insert("pickerAgents".into(), (*agents_arc).clone());
-        None
-    };
+    m.insert("picker".into(), picker_cached(st, agents_id, catalog_inv_id, provider, &catalog_bound, &model, effort_s, usage_s, speed_want, mine_ref));
+    m.insert("pickerAgents".into(), Value::Null);
     m.insert("claude".into(), json!(provider == "claude"));
     // "Plan first, this turn only" set (commands/plan.rs thread.planonce): the picker's toggle is on until the turn it was set for ends
-    m.insert("planOnce".into(), json!(!get_k(&mut kbuf, "plan.once.", id).is_empty()));
-    m.insert("planMode".into(), plan_mode(st, id));
+    m.insert("planOnce".into(), json!(plan_once));
+    m.insert("planMode".into(), plan_mode_from_parts(provider, t.turn, interaction, plan_once, plan_executing, plan_ask_pending));
     // Single allowance & account resolution without cloning `p["allowance"]` or re-scanning `inv["profiles"]`.
     let owned_default_allow: Option<Arc<Value>>;
     let (allow_ref, assume_provider_ok): (&Value, bool) = if thread_bound.is_empty() {
-        owned_default_allow = allowance_json_cached(get_k(&mut kbuf, "allowance.", provider));
+        owned_default_allow = allowance_json_cached(default_allow_raw);
         (owned_default_allow.as_deref().unwrap_or(&Value::Null), false)
     } else if let Some(pr) = thread_profile {
         let a = &pr["allowance"];
@@ -1893,6 +2194,7 @@ pub fn keys_with_defer(
     } else {
         (&Value::Null, false)
     };
+    let (valid_from, valid_until) = allowance_validity_bounds(allow_ref, now_s);
     let limit = limiting_allowance(allow_ref, provider, &model, now_s, assume_provider_ok);
     m.insert("allowance".into(), json!(allowance_label(limit)));
     // Combo uses `models` (base models info) for sanitize_model + speed, matching `combo_of_with_info(st, id, now_s, models.as_deref(), ...)`.
@@ -1913,25 +2215,33 @@ pub fn keys_with_defer(
         let name = if label.is_empty() { short(email) } else if label.contains('@') { short(label) } else { label.to_string() };
         (if name.is_empty() { "account".into() } else { name }, email.to_string(), true)
     };
-    let speed = if speed_want.is_empty() { "" } else { match mine_ref { Some(i) => crate::agents::speed::effective(i, provider, &combo_model, &speed_want), None => "" } };
-    let owned_zone;
-    let zone_ref = match zone {
-        Some(z) => z,
-        None => { owned_zone = super::thread::person_zone(st).unwrap_or_else(super::tz::Rule::utc); &owned_zone }
-    };
-    m.insert("combo".into(), combo_inner(allow_ref, provider, &combo_model, &effort_s, speed, (&acct.0, &acct.1, acct.2), zone_ref, now_s, combo_limit, assume_provider_ok));
-    Some((m, out_agents))
+    let speed = if speed_want.is_empty() { "" } else { match mine_ref { Some(i) => crate::agents::speed::effective(i, provider, &combo_model, speed_want), None => "" } };
+    m.insert("combo".into(), combo_inner(allow_ref, provider, &combo_model, effort_s, speed, (&acct.0, &acct.1, acct.2), zone_ref, now_s, combo_limit, assume_provider_ok));
+
+    let keys_id = NEXT_KEYS_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let value = Arc::new(m);
+    let owned_key = lookup.to_owned();
+    {
+        let mut g = KEYS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        g.retain(|e| !(e.key.st_ptr == owned_key.st_ptr && e.key.state_id == owned_key.state_id && e.key.thread == owned_key.thread));
+        if g.len() >= KEYS_CACHE_CAP {
+            g.remove(0);
+        }
+        g.push(KeysCacheEntry {
+            key: owned_key,
+            valid_from,
+            valid_until,
+            keys_id,
+            value: Arc::clone(&value),
+        });
+    }
+    Some((keys_id, value, (agents_id, agents_arc)))
 }
 
-/// Thread Plan Mode snapshot (`present::keys::plan_mode`): driven from state, open asks, and settings across five phases.
-pub fn plan_mode(st: &State, id: &str) -> Value {
-    let Some(t) = st.threads.get(id) else { return Value::Null };
-    let pending = st.ask_data.iter().any(|(_, th, k, _, _, _)| th == id && k == "plan");
-    if t.provider != "claude" && !pending { return Value::Null }
-    let interaction = st.interaction.get(id).map(String::as_str).unwrap_or("default");
-    let once = !st.settings.get(&format!("plan.once.{id}")).map_or(true, String::is_empty);
-    let exec = !st.settings.get(&format!("plan.executing.{id}")).map_or(true, String::is_empty);
-    let running = matches!(t.turn, crate::state::Turn::Running);
+#[inline]
+fn plan_mode_from_parts(provider: &str, turn: Turn, interaction: &str, once: bool, exec: bool, pending: bool) -> Value {
+    if provider != "claude" && !pending { return Value::Null }
+    let running = matches!(turn, crate::state::Turn::Running);
     let phase = if pending { "pending" }
         else if interaction == "plan" { if running { "planning" } else { "armed" } }
         else if exec && running { "executing" }
@@ -1945,6 +2255,25 @@ pub fn plan_mode(st: &State, id: &str) -> Value {
         _ => "",
     };
     json!({"phase": phase, "interaction": interaction, "once": once, "scope": scope, "label": label, "pending": pending, "executing": phase == "executing"})
+}
+
+/// Thread Plan Mode snapshot (`present::keys::plan_mode`): driven from state, open asks, and settings across five phases.
+pub fn plan_mode(st: &State, id: &str) -> Value {
+    let Some(t) = st.threads.get(id) else { return Value::Null };
+    let pending = !st.ask_data.is_empty()
+        && st.pebble.has_open_ask(id)
+        && st.ask_data.iter().any(|(_, th, k, _, _, _)| th == id && k == "plan");
+    if t.provider != "claude" && !pending { return Value::Null }
+    let interaction = st.interaction.get(id).map(String::as_str).unwrap_or("default");
+    let mut kbuf = String::with_capacity(16 + id.len());
+    kbuf.push_str("plan.once.");
+    kbuf.push_str(id);
+    let once = !st.settings.get(kbuf.as_str()).map_or(true, String::is_empty);
+    kbuf.clear();
+    kbuf.push_str("plan.executing.");
+    kbuf.push_str(id);
+    let exec = !st.settings.get(kbuf.as_str()).map_or(true, String::is_empty);
+    plan_mode_from_parts(&t.provider, t.turn, interaction, once, exec, pending)
 }
 
 #[cfg(test)]
@@ -2303,6 +2632,101 @@ mod tests {
         assert_eq!(u_changed, u_changed_ref, "changed-display accounts.inventory must match full rebuild");
         assert_eq!(c_changed, c_changed_ref);
     }
+
+    #[test]
+    fn keys_cache_parity_across_edge_cases_and_bench() {
+        let now = 1_800_000_000u64;
+        let models_json = json!({
+            "probed": true,
+            "claude": ["opus", "sonnet", "haiku", "claude-opus-5-5", "claude-sonnet-5-5"],
+            "codex": ["gpt-5.4", "gpt-5.4-mini"],
+            "about": {
+                "claude": {
+                    "cli": "2.1.357",
+                    "labels": {"default": "Default", "opus": "Opus 5.5", "sonnet": "Sonnet 5.5", "haiku": "Haiku 4.5"},
+                    "efforts": {"default": ["low", "medium", "high", "max"]}
+                },
+                "codex": {"cli": "0.1.0", "labels": {"gpt-5.4": "GPT 5.4"}}
+            }
+        }).to_string();
+        let inv = json!({
+            "profiles": [
+                {"id": "acc-1", "provider": "claude", "label": "alex@example.com", "epoch": 1, "state": "connected",
+                 "identity": {"email": "alex@example.com"},
+                 "allowance": {"state": "ok", "windows": [{"scope": "five_hour", "used_percent": 30.0, "resets_at": now + 600}]}}
+            ]
+        }).to_string();
+        let mut st = State::new();
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"Alpha","root":"/home/user/alpha","at":1}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"Work","env":"local","branch":"main","worktree":"","provider":"claude","model":"claude-opus-5-5","at":10}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t_chat","project":crate::sidebar::CHATS,"title":"Chat","env":"local","branch":"","worktree":"","provider":"claude","model":"claude-sonnet-5-5","at":11}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t_bot","project":"","title":"Bot","env":"local","branch":"","worktree":"","provider":"claude","model":"claude-opus-5-5","at":12}));
+        st.apply(&json!({"$":"BotSet","id":"b1","name":"Helper","thread":"t_bot","look":0,"persona":"","at":13}));
+        st.apply(&json!({"$":"SettingSet","key":"accounts.inventory","value":inv,"at":14}));
+        st.apply(&json!({"$":"SettingSet","key":"allowance.claude","value":json!({"provider":"claude","email":"me@example.com","windows":[{"scope":"five_hour","used_percent":20.0,"resets_at":now + 300}]}).to_string(),"at":15}));
+        st.apply(&json!({"$":"SettingSet","key":"effort.t1","value":"high","at":16}));
+        st.apply(&json!({"$":"SettingSet","key":"usage.t1","value":"40000/200000","at":17}));
+        st.apply(&json!({"$":"SnoozeSet","thread":"t1","until":now + 120,"at":18}));
+
+        let assert_exact_parity = |st: &State, id: &str, ts: u64, why: &str, defer: bool, label: &str| {
+            let cached = keys_with_defer(st, id, ts, why, Some(&models_json), None, defer).unwrap();
+            clear_keys_cache_for_test();
+            let fresh = keys_with_defer(st, id, ts, why, Some(&models_json), None, defer).unwrap();
+            assert_eq!(serde_json::to_string(&cached.0).unwrap(), serde_json::to_string(&fresh.0).unwrap(), "keys map parity: {label}");
+            assert_eq!(cached.1.as_ref().map(|(i, v)| (*i, v.as_ref())), fresh.1.as_ref().map(|(i, v)| (*i, v.as_ref())), "pickerAgents parity: {label}");
+        };
+
+        // Warm & verify normal, defer=true/false, bot, chat
+        for defer in [true, false] {
+            let _ = keys_with_defer(&st, "t1", now, "", Some(&models_json), None, defer);
+            assert_exact_parity(&st, "t1", now + 10, "", defer, "normal hit");
+            assert_exact_parity(&st, "t_bot", now + 10, "", defer, "bot thread");
+            assert_exact_parity(&st, "t_chat", now + 10, "", defer, "quick chat");
+        }
+        // Snooze expiry boundary
+        let _ = keys_with_defer(&st, "t1", now + 119, "", Some(&models_json), None, true);
+        assert_exact_parity(&st, "t1", now + 120, "", true, "snooze expired");
+        // Allowance reset boundary & day rollover
+        let _ = keys_with_defer(&st, "t1", now + 299, "", Some(&models_json), None, true);
+        assert_exact_parity(&st, "t1", now + 300, "", true, "allowance reset");
+        assert_exact_parity(&st, "t1", now + 86_400, "", true, "day rollover");
+        // Account binding change
+        let _ = keys_with_defer(&st, "t1", now, "", Some(&models_json), None, true);
+        st.apply(&json!({"$":"SettingSet","key":"account.thread.t1.claude","value":"{\"id\":\"acc-1\",\"epoch\":1}","at":20}));
+        assert_exact_parity(&st, "t1", now, "", true, "account bound");
+        // Plan mode phases + plan ask
+        st.apply(&json!({"$":"InteractionSet","thread":"t1","mode":"plan","at":21}));
+        st.apply(&json!({"$":"SettingSet","key":"plan.once.t1","value":"1","at":22}));
+        assert_exact_parity(&st, "t1", now, "", true, "plan armed once");
+        st.apply(&json!({"$":"AskOpened","id":"ap1","thread":"t1","kind":"plan","tool":"ExitPlanMode","detail":"review","options":"","at":23}));
+        assert_exact_parity(&st, "t1", now, "", true, "plan ask pending");
+        st.apply(&json!({"$":"AskClosed","id":"ap1","answer":"ok","at":24}));
+        assert_exact_parity(&st, "t1", now, "", true, "plan ask closed");
+        // Chat move_project_targets invalidation on ProjectCreated
+        let _ = keys_with_defer(&st, "t_chat", now, "", Some(&models_json), None, true);
+        st.apply(&json!({"$":"ProjectCreated","id":"p2","title":"Beta","root":"/home/user/beta","at":25}));
+        assert_exact_parity(&st, "t_chat", now, "", true, "chat move targets updated");
+        // Failed turn why change
+        st.apply(&json!({"$":"TurnChanged","thread":"t1","state":"failed","at":26}));
+        let _ = keys_with_defer(&st, "t1", now, "first error", Some(&models_json), None, true);
+        assert_exact_parity(&st, "t1", now, "second error", true, "failed why changed");
+
+        // Micro-benchmark: uncached vs cached keys_with_defer_arc
+        let iters = 200usize;
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            clear_keys_cache_for_test();
+            std::hint::black_box(keys_with_defer_arc(&st, "t1", now, "second error", Some(&models_json), None).unwrap());
+        }
+        let uncached_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        let _ = keys_with_defer_arc(&st, "t1", now, "second error", Some(&models_json), None).unwrap();
+        let t1 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(keys_with_defer_arc(&st, "t1", now, "second error", Some(&models_json), None).unwrap());
+        }
+        let cached_us = t1.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        eprintln!("BENCH present.keys: uncached={uncached_us:.1}us cached={cached_us:.1}us speedup={:.1}x", uncached_us / cached_us.max(0.001));
+    }
 }
 
 #[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
@@ -2310,5 +2734,6 @@ pub(crate) fn census(meter: &crate::memory_meter::Run) {
     *USAGE_CACHE.lock().unwrap() = Vec::new();
     *PROJECT_USAGE_CACHE.lock().unwrap() = Vec::new();
     *KID_ROLLUP_CACHE.lock().unwrap() = Vec::new();
+    *KEYS_CACHE.lock().unwrap() = Vec::new();
     meter.sample("without_usage");
 }

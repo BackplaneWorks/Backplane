@@ -227,6 +227,42 @@ pub fn frame_bytes(v: &Value) -> usize {
         Value::Array(a) => 2 + a.iter().map(|x| frame_bytes(x) + 1).sum::<usize>(), Value::Object(o) => 2 + o.iter().map(|(k, x)| k.len() + 3 + frame_bytes(x)).sum::<usize>() }
 }
 
+/// Single-pass computation of `(frame_bytes(v), crate::json_budget::weight(v))` so `session::demote`
+/// never walks `old.body` twice.
+pub fn frame_bytes_and_weight(v: &Value) -> (usize, usize) {
+    fn walk(v: &Value) -> (usize, usize) {
+        use std::mem::size_of;
+        match v {
+            Value::Null | Value::Bool(_) => (4, 0),
+            Value::Number(_) => (8, 8),
+            Value::String(s) => (s.len() + 2, s.capacity()),
+            Value::Array(a) => {
+                let mut fb = 2usize;
+                let mut ch = size_of::<Value>() * a.capacity();
+                for x in a {
+                    let (xf, xc) = walk(x);
+                    fb += xf + 1;
+                    ch += xc;
+                }
+                (fb, ch)
+            }
+            Value::Object(o) => {
+                let mut fb = 2usize;
+                let mut ch = 0usize;
+                let overhead = 2 * (size_of::<Value>() + size_of::<String>());
+                for (k, x) in o {
+                    let (xf, xc) = walk(x);
+                    fb += k.len() + 3 + xf;
+                    ch += overhead + k.capacity() + xc;
+                }
+                (fb, ch)
+            }
+        }
+    }
+    let (fb, ch) = walk(v);
+    (fb, std::mem::size_of::<Value>() + ch)
+}
+
 /// `raw`: lines brought in whole from another log (the 0.14 import, `import_lines`): written byte for byte, folded and announced, never seen by a transform; observers get them as `imported` (the feed only).
 struct Commit { events: Vec<Value>, raw: Vec<String>, done: tokio::sync::oneshot::Sender<Result<u64>> }
 /// The last imported batch's time in the writer: its append and fsync (high 32 bits, ms) and its fold into the model (low). For the import's own record of what a request waited behind.
@@ -262,6 +298,7 @@ pub struct SentPicture {
     pub viewer_mech: Option<crate::presenter::DeferredViewerMech>,
     pub project_page: Option<(u64, Arc<Value>)>,
     pub window: Option<Arc<Value>>,
+    pub thread_parts: Option<crate::present::thread::DeferredThreadParts>,
 }
 
 pub struct Conn { pub local_view_socket: bool, pub sent: Vec<SentBody>, pub client: u64, pub gen: String, pub view_id: String, pub target: Value, pub cbor: bool, pub lastrev: u64 }
@@ -894,6 +931,8 @@ impl Hub {
     pub fn close_clients(&self, ids: &[u64]) { let o = lock_or_recover(&self.outboxes); for id in ids { if let Some(t) = o.get(id) { let _ = t.tx.send((Out::Close, 0)); } } }
     /// Read access to the model: threads, projects, entry indexes, pages.
     pub async fn model(&self) -> impl std::ops::Deref<Target = Model> + Send + Sync + '_ { prof_lock!("model.read", self.model.read().await) }
+    #[cfg(test)]
+    pub(crate) async fn model_mut_for_test(&self) -> tokio::sync::RwLockWriteGuard<'_, Model> { self.model.write().await }
     /// Lock-free hydrated page: snapshots disk handle + in-memory delta under a brief `model.read` guard,
     /// then resolves `DiskModel` preads and hydrates rows from `store` without holding the lock.
     pub async fn page(&self, thread: &str, before: u64, limit: usize) -> Result<crate::model::Page> {

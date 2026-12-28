@@ -249,8 +249,8 @@ fn diff_deferred_entries(
 }
 
 /// Context for resolving elided `shown.<key>`, `shown.thread.pickerAgents`,
-/// `shown.thread.entries`, and `shown.thread.viewer.mech` placeholders directly from
-/// shared `Arc` handles without deep-cloning them into every `body`.
+/// `shown.thread.entries`, `shown.thread.viewer.mech`, and deferred `shown.thread` keys/commands
+/// placeholders directly from shared `Arc` handles without deep-cloning them into every `body`.
 #[derive(Default)]
 pub struct SnapDiffCtx<'a> {
     pub old_snap: Option<&'a crate::present::screen::SnapFields>,
@@ -268,6 +268,8 @@ pub struct SnapDiffCtx<'a> {
     pub new_project_page: Option<(u64, &'a Value)>,
     pub old_window: Option<&'a Value>,
     pub new_window: Option<&'a Value>,
+    pub old_thread_parts: Option<&'a crate::present::thread::DeferredThreadParts>,
+    pub new_thread_parts: Option<&'a crate::present::thread::DeferredThreadParts>,
 }
 
 impl<'a> SnapDiffCtx<'a> {
@@ -279,13 +281,53 @@ impl<'a> SnapDiffCtx<'a> {
             || self.new_thread_entries.is_some()
             || self.old_viewer_mech.is_some()
             || self.new_viewer_mech.is_some()
+            || self.old_thread_parts.is_some_and(|p| !p.is_empty())
+            || self.new_thread_parts.is_some_and(|p| !p.is_empty())
     }
     #[inline]
     fn has_new_thread_defer(&self) -> bool {
         self.new_picker_agents.is_some()
             || self.new_thread_entries.is_some()
             || self.new_viewer_mech.is_some()
+            || self.new_thread_parts.is_some_and(|p| !p.is_empty())
     }
+}
+
+#[inline]
+fn is_deferred_thread_key(k: &str) -> bool {
+    matches!(
+        k,
+        "state"
+            | "tools"
+            | "menu"
+            | "working"
+            | "phase"
+            | "permissions"
+            | "picker"
+            | "claude"
+            | "planOnce"
+            | "planMode"
+            | "allowance"
+            | "combo"
+    )
+}
+
+#[inline]
+fn resolve_thread_key_val<'a>(
+    k: &str,
+    body_val: &'a Value,
+    parts: Option<&'a crate::present::thread::DeferredThreadParts>,
+) -> &'a Value {
+    if body_val.is_null() {
+        if let Some(tk) = parts.and_then(|p| p.keys.as_ref()) {
+            if k != "tools" || tk.defer_tools {
+                if let Some(v) = tk.map.get(k) {
+                    return v;
+                }
+            }
+        }
+    }
+    body_val
 }
 
 #[inline]
@@ -365,6 +407,7 @@ fn hydrate_thread_clone(
     picker_agents: Option<(u64, &Value)>,
     thread_entries: Option<&crate::presenter::DeferredEntries>,
     viewer_mech: Option<&crate::presenter::DeferredViewerMech>,
+    thread_parts: Option<&crate::present::thread::DeferredThreadParts>,
 ) -> Value {
     let mut out = serde_json::Map::with_capacity(m.len());
     for (k, v) in m {
@@ -385,6 +428,13 @@ fn hydrate_thread_clone(
                     continue;
                 }
             }
+        } else if k == "commands" && v.is_null() && thread_parts.is_some_and(|p| p.defer_commands) {
+            out.insert(k.clone(), crate::session::composer::words());
+            continue;
+        } else if is_deferred_thread_key(k.as_str()) {
+            let rv = resolve_thread_key_val(k.as_str(), v, thread_parts);
+            out.insert(k.clone(), rv.clone());
+            continue;
         }
         out.insert(k.clone(), v.clone());
     }
@@ -399,12 +449,17 @@ fn hydrate_shown_clone(
     thread_entries: Option<&crate::presenter::DeferredEntries>,
     viewer_mech: Option<&crate::presenter::DeferredViewerMech>,
     project_page: Option<(u64, &Value)>,
+    thread_parts: Option<&crate::present::thread::DeferredThreadParts>,
 ) -> Value {
     let mut out = serde_json::Map::with_capacity(m.len());
+    let has_thread_defer = picker_agents.is_some()
+        || thread_entries.is_some()
+        || viewer_mech.is_some()
+        || thread_parts.is_some_and(|p| !p.is_empty());
     for (k, v) in m {
-        if k == "thread" && (picker_agents.is_some() || thread_entries.is_some() || viewer_mech.is_some()) {
+        if k == "thread" && has_thread_defer {
             if let Some(tm) = v.as_object() {
-                out.insert(k.clone(), hydrate_thread_clone(tm, picker_agents, thread_entries, viewer_mech));
+                out.insert(k.clone(), hydrate_thread_clone(tm, picker_agents, thread_entries, viewer_mech, thread_parts));
                 continue;
             }
         }
@@ -435,7 +490,7 @@ fn hydrate_new_at(at: &[StepRef<'_>], n: &Value, snap_ctx: Option<&SnapDiffCtx<'
                 } else if k == "shown" {
                     if let Some(sm) = v.as_object() {
                         if sc.new_snap.is_some() || sc.has_new_thread_defer() || sc.new_project_page.is_some() {
-                            out.insert(k.clone(), hydrate_shown_clone(sm, sc.new_snap, sc.new_bots_in_body, sc.new_picker_agents, sc.new_thread_entries, sc.new_viewer_mech, sc.new_project_page));
+                            out.insert(k.clone(), hydrate_shown_clone(sm, sc.new_snap, sc.new_bots_in_body, sc.new_picker_agents, sc.new_thread_entries, sc.new_viewer_mech, sc.new_project_page, sc.new_thread_parts));
                             continue;
                         }
                     }
@@ -448,10 +503,10 @@ fn hydrate_new_at(at: &[StepRef<'_>], n: &Value, snap_ctx: Option<&SnapDiffCtx<'
             if let Some(w) = sc.new_window { w.clone() } else { n.clone() }
         }
         [StepRef::Key("shown")] if sc.new_snap.is_some() || sc.has_new_thread_defer() || sc.new_project_page.is_some() => {
-            hydrate_shown_clone(b, sc.new_snap, sc.new_bots_in_body, sc.new_picker_agents, sc.new_thread_entries, sc.new_viewer_mech, sc.new_project_page)
+            hydrate_shown_clone(b, sc.new_snap, sc.new_bots_in_body, sc.new_picker_agents, sc.new_thread_entries, sc.new_viewer_mech, sc.new_project_page, sc.new_thread_parts)
         }
         [StepRef::Key("shown"), StepRef::Key("thread")] if sc.has_new_thread_defer() => {
-            hydrate_thread_clone(b, sc.new_picker_agents, sc.new_thread_entries, sc.new_viewer_mech)
+            hydrate_thread_clone(b, sc.new_picker_agents, sc.new_thread_entries, sc.new_viewer_mech, sc.new_thread_parts)
         }
         [StepRef::Key("shown"), StepRef::Key("thread"), StepRef::Key("viewer")] => {
             if let Some(vm) = sc.new_viewer_mech { hydrate_viewer_clone(b, vm) } else { n.clone() }
@@ -824,6 +879,55 @@ fn diff_node<'a>(
                                 if !diff_node(&rx, &ry, &mut nested, ops, fuel, &[], next_snap) { return false }
                             }
                             continue;
+                        }
+                    } else if in_thread && ka == "commands" {
+                        if let Some(sc) = snap_ctx {
+                            let o_def = x.is_null() && sc.old_thread_parts.is_some_and(|p| p.defer_commands);
+                            let n_def = y.is_null() && sc.new_thread_parts.is_some_and(|p| p.defer_commands);
+                            if o_def && n_def {
+                                continue;
+                            }
+                            if o_def || n_def {
+                                let rx = if o_def { crate::session::composer::words_ref() } else { x };
+                                let ry = if n_def { crate::session::composer::words_ref() } else { y };
+                                if std::ptr::eq(rx, ry) { continue; }
+                                at.push(StepRef::Key(ka.as_str()));
+                                if !diff_plain(rx, ry, at, ops, fuel) { return false }
+                                at.pop();
+                                continue;
+                            }
+                        }
+                    } else if in_thread && is_deferred_thread_key(ka.as_str()) {
+                        if let Some(sc) = snap_ctx {
+                            if sc.old_thread_parts.is_some_and(|p| p.keys.is_some())
+                                || sc.new_thread_parts.is_some_and(|p| p.keys.is_some())
+                            {
+                                let kstr = ka.as_str();
+                                if x.is_null()
+                                    && y.is_null()
+                                    && matches!(
+                                        (
+                                            sc.old_thread_parts.and_then(|p| p.keys.as_ref()),
+                                            sc.new_thread_parts.and_then(|p| p.keys.as_ref()),
+                                        ),
+                                        (Some(ok), Some(nk))
+                                            if ok.id != 0
+                                                && ok.id == nk.id
+                                                && (kstr != "tools" || (ok.defer_tools && nk.defer_tools))
+                                    )
+                                {
+                                    continue;
+                                }
+                                let rx = resolve_thread_key_val(kstr, x, sc.old_thread_parts);
+                                let ry = resolve_thread_key_val(kstr, y, sc.new_thread_parts);
+                                if std::ptr::eq(rx, ry) {
+                                    continue;
+                                }
+                                at.push(StepRef::Key(kstr));
+                                if !diff_plain(rx, ry, at, ops, fuel) { return false }
+                                at.pop();
+                                continue;
+                            }
                         }
                     } else if in_thread && ka == "pickerAgents" {
                         if let Some(sc) = snap_ctx {
@@ -1249,12 +1353,8 @@ mod tests {
 
         // Same entries_id: O(1) skip matches full diff
         let ctx_same = SnapDiffCtx {
-            old_snap: None, new_snap: None, old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
-            old_picker_agents: None, new_picker_agents: None,
             old_thread_entries: Some(&de1), new_thread_entries: Some(&de1),
-            old_viewer_mech: None, new_viewer_mech: None,
-            old_project_page: None, new_project_page: None,
-            old_window: None, new_window: None,
+            ..Default::default()
         };
         let ops_same = diff_with_snaps(&old_def, &new_def, &ctx_same).unwrap();
         assert_eq!(ops_same, diff(&old_full, &new_full_same).unwrap());
@@ -1262,12 +1362,8 @@ mod tests {
 
         // Changed entries_id: resolves from Arc and diffs identically to full diff
         let ctx_diff = SnapDiffCtx {
-            old_snap: None, new_snap: None, old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
-            old_picker_agents: None, new_picker_agents: None,
             old_thread_entries: Some(&de1), new_thread_entries: Some(&de2),
-            old_viewer_mech: None, new_viewer_mech: None,
-            old_project_page: None, new_project_page: None,
-            old_window: None, new_window: None,
+            ..Default::default()
         };
         let ops_diff = diff_with_snaps(&old_def, &new_def, &ctx_diff).unwrap();
         assert_eq!(ops_diff, diff(&old_full, &new_full_diff).unwrap());
@@ -1302,12 +1398,8 @@ mod tests {
         let s1_full = json!({"shown":{"thread":{"title":"T","entries":de_s1.materialize()}}});
         let s2_full = json!({"shown":{"thread":{"title":"T2","entries":de_s2.materialize()}}});
         let ctx_s = SnapDiffCtx {
-            old_snap: None, new_snap: None, old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
-            old_picker_agents: None, new_picker_agents: None,
             old_thread_entries: Some(&de_s1), new_thread_entries: Some(&de_s2),
-            old_viewer_mech: None, new_viewer_mech: None,
-            old_project_page: None, new_project_page: None,
-            old_window: None, new_window: None,
+            ..Default::default()
         };
         let ops_s = diff_with_snaps(&old_def, &new_def, &ctx_s).unwrap();
         assert_eq!(ops_s, diff(&s1_full, &s2_full).unwrap());
@@ -1316,12 +1408,8 @@ mod tests {
         // Deferred -> inline: resolves old from Arc and diffs against inline new
         let new_inline = json!({"shown":{"thread":{"title":"T2","entries":e2.clone()}}});
         let ctx_stream = SnapDiffCtx {
-            old_snap: None, new_snap: None, old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
-            old_picker_agents: None, new_picker_agents: None,
             old_thread_entries: Some(&de1), new_thread_entries: None,
-            old_viewer_mech: None, new_viewer_mech: None,
-            old_project_page: None, new_project_page: None,
-            old_window: None, new_window: None,
+            ..Default::default()
         };
         let ops_stream = diff_with_snaps(&old_def, &new_inline, &ctx_stream).unwrap();
         assert_eq!(ops_stream, diff(&old_full, &new_full_diff).unwrap());
@@ -1330,12 +1418,8 @@ mod tests {
         // Null -> Object (opening thread from recent): hydrates entries in Set op
         let recent = json!({"shown":{"thread":null}});
         let ctx_open = SnapDiffCtx {
-            old_snap: None, new_snap: None, old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
-            old_picker_agents: None, new_picker_agents: None,
             old_thread_entries: None, new_thread_entries: Some(&de2),
-            old_viewer_mech: None, new_viewer_mech: None,
-            old_project_page: None, new_project_page: None,
-            old_window: None, new_window: None,
+            ..Default::default()
         };
         let ops_open = diff_with_snaps(&recent, &new_def, &ctx_open).unwrap();
         assert_eq!(ops_open, diff(&recent, &new_full_diff).unwrap());
@@ -1483,5 +1567,83 @@ mod tests {
         let mut out_ops = Vec::new();
         let mut tiny_fuel = 3usize;
         assert!(!diff_plain(&base, &edited, &mut at, &mut out_ops, &mut tiny_fuel));
+    }
+
+    #[test]
+    fn deferred_thread_parts_parity_and_bench() {
+        use crate::present::thread::{DeferredThreadKeys, DeferredThreadParts};
+        use std::sync::Arc;
+        let models_json = json!({
+            "probed": true,
+            "claude": ["opus", "sonnet", "haiku", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-4-5"],
+            "codex": ["gpt-5.4", "gpt-5.4-mini"],
+            "about": {
+                "claude": {
+                    "cli": "2.1.357",
+                    "labels": {"default": "Default", "opus": "Opus 5.5", "sonnet": "Sonnet 5.5", "haiku": "Haiku 4.5"},
+                    "efforts": {"default": ["low", "medium", "high", "max"]}
+                },
+                "codex": {"cli": "0.1.0", "labels": {"gpt-5.4": "GPT 5.4"}}
+            }
+        }).to_string();
+        let mut st = crate::state::State::new();
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/home/user/p","at":1}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T","env":"local","branch":"main","worktree":"","provider":"claude","model":"claude-opus-5-5","at":2}));
+        let (kid1, kmap1, _) = crate::present::keys::keys_with_defer_arc(&st, "t1", 1000, "", Some(&models_json), None).unwrap();
+        st.apply(&json!({"$":"TurnChanged","thread":"t1","state":"running","at":3}));
+        let (kid2, kmap2, _) = crate::present::keys::keys_with_defer_arc(&st, "t1", 1001, "", Some(&models_json), None).unwrap();
+
+        let make_thread = |title: &str, kmap: &serde_json::Map<String, Value>, defer: bool| -> Value {
+            let mut m = serde_json::Map::new();
+            m.insert("title".into(), json!(title));
+            m.insert("commands".into(), if defer { Value::Null } else { crate::session::composer::words() });
+            for (k, v) in kmap {
+                m.insert(k.clone(), if defer { Value::Null } else { v.clone() });
+            }
+            json!({"shown": {"thread": Value::Object(m)}})
+        };
+
+        let p1 = DeferredThreadParts { keys: Some(DeferredThreadKeys { id: kid1, map: Arc::clone(&kmap1), defer_tools: true }), defer_commands: true };
+        let p2 = DeferredThreadParts { keys: Some(DeferredThreadKeys { id: kid2, map: Arc::clone(&kmap2), defer_tools: true }), defer_commands: true };
+
+        let o_def = make_thread("T", &kmap1, true);
+        let n_def_same = make_thread("T2", &kmap1, true);
+        let n_def_diff = make_thread("T2", &kmap2, true);
+        let o_full = make_thread("T", &kmap1, false);
+        let n_full_same = make_thread("T2", &kmap1, false);
+        let n_full_diff = make_thread("T2", &kmap2, false);
+
+        // 1. Same keys_id + defer_commands: O(1) skip matches full diff
+        let ctx_same = SnapDiffCtx { old_thread_parts: Some(&p1), new_thread_parts: Some(&p1), ..Default::default() };
+        let ops_same = diff_with_snaps(&o_def, &n_def_same, &ctx_same).unwrap();
+        assert_eq!(ops_same, diff(&o_full, &n_full_same).unwrap());
+        assert_eq!(apply(&ops_same, &o_full), n_full_same);
+
+        // 2. Changed keys_id: resolves from Arc and matches full diff
+        let ctx_diff = SnapDiffCtx { old_thread_parts: Some(&p1), new_thread_parts: Some(&p2), ..Default::default() };
+        let ops_diff = diff_with_snaps(&o_def, &n_def_diff, &ctx_diff).unwrap();
+        assert_eq!(ops_diff, diff(&o_full, &n_full_diff).unwrap());
+        assert_eq!(apply(&ops_diff, &o_full), n_full_diff);
+
+        // 3. Null -> Object (opening thread): hydrates commands & keys in Set op
+        let recent = json!({"shown": {"thread": null}});
+        let ctx_open = SnapDiffCtx { new_thread_parts: Some(&p2), ..Default::default() };
+        let ops_open = diff_with_snaps(&recent, &n_def_diff, &ctx_open).unwrap();
+        assert_eq!(ops_open, diff(&recent, &n_full_diff).unwrap());
+        assert_eq!(apply(&ops_open, &recent), n_full_diff);
+
+        // 4. Benchmark full inline thread diff vs deferred thread parts diff
+        let iters = 500usize;
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(diff(&o_full, &n_full_same).unwrap());
+        }
+        let full_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        let t1 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(diff_with_snaps(&o_def, &n_def_same, &ctx_same).unwrap());
+        }
+        let defer_us = t1.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        eprintln!("BENCH view.delta shown.thread: inline={full_us:.1}us deferred={defer_us:.1}us speedup={:.1}x", full_us / defer_us.max(0.001));
     }
 }

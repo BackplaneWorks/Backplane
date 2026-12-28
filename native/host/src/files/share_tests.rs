@@ -125,3 +125,67 @@ fn s(p: &Path) -> String { p.to_string_lossy().into_owned() }
     assert!(mutate(&d, |v| v.len()).is_ok(), "no store yet is an empty list");
 }
 
+#[tokio::test]
+async fn refresh_skips_in_o1_when_roots_unchanged_and_invalidates_on_changes() {
+    let d = tmp("refresh-o1");
+    let home = d.join("home");
+    let p1 = d.join("proj1");
+    let p2 = d.join("proj2");
+    let wt1 = d.join("wt1");
+    let extra_dir = d.join("extra");
+    for x in [&home, &p1, &p2, &wt1, &extra_dir] { std::fs::create_dir_all(x).unwrap(); }
+    let hub = Hub::start(crate::hub::Cfg { home: home.clone(), version: "0".into(), commit: String::new(), listen: "127.0.0.1:0".into(), os: String::new(), arch: String::new() }, Arc::new(crate::present::NotPorted)).await.unwrap();
+    // Seed 1 project + 15,000 threads (live scale) directly in model + event for p1
+    hub.commit(&json!({"$":"ProjectCreated","id":"p1","title":"P1","root":s(&p1),"at":1})).await.unwrap();
+    {
+        let mut m = hub.model_mut_for_test().await;
+        for i in 0..15_000usize {
+            let mut tm = crate::model::ThreadMeta::default();
+            tm.project = "p1".into();
+            if i % 500 == 0 { tm.worktree = s(&wt1); }
+            m.threads.insert(format!("t{i:05}"), tm);
+        }
+    }
+    // Cold refresh populates ROOTS
+    let t_cold = std::time::Instant::now();
+    refresh(&hub).await;
+    let cold_us = t_cold.elapsed().as_secs_f64() * 1e6;
+    assert!(roots_at(&home).contains(&p1));
+    assert!(roots_at(&home).contains(&wt1));
+
+    // Steady-state refreshes must skip in O(1)
+    let iters = 50usize;
+    let t_warm = std::time::Instant::now();
+    for _ in 0..iters {
+        refresh(&hub).await;
+    }
+    let warm_us = t_warm.elapsed().as_secs_f64() * 1e6 / iters as f64;
+    eprintln!("BENCH files::share::refresh (15k threads): cold={cold_us:.1}us warm_skip={warm_us:.1}us speedup={:.1}x", cold_us / warm_us.max(0.001));
+
+    // Invalidation on ProjectCreated
+    hub.commit(&json!({"$":"ProjectCreated","id":"p2","title":"P2","root":s(&p2),"at":2})).await.unwrap();
+    refresh(&hub).await;
+    assert!(roots_at(&home).contains(&p2), "ProjectCreated must invalidate refresh");
+
+    // Invalidation on ProjectRemoved
+    hub.commit(&json!({"$":"ProjectRemoved","id":"p2","at":3})).await.unwrap();
+    refresh(&hub).await;
+    assert!(!roots_at(&home).contains(&p2), "ProjectRemoved must invalidate refresh");
+
+    // Invalidation on WorktreeSet & ThreadDeleted
+    let wt2 = d.join("wt2");
+    std::fs::create_dir_all(&wt2).unwrap();
+    hub.commit(&json!({"$":"ThreadCreated","id":"tw","project":"p1","title":"W","env":"local","branch":"","worktree":"","at":4})).await.unwrap();
+    hub.commit(&json!({"$":"WorktreeSet","id":"tw","branch":"b","worktree":s(&wt2),"at":5})).await.unwrap();
+    refresh(&hub).await;
+    assert!(roots_at(&home).contains(&wt2), "WorktreeSet must invalidate refresh");
+    hub.commit(&json!({"$":"ThreadDeleted","id":"tw","at":6})).await.unwrap();
+    refresh(&hub).await;
+    assert!(!roots_at(&home).contains(&wt2), "ThreadDeleted must invalidate refresh");
+
+    // Invalidation on files.share.roots setting change
+    hub.commit(&json!({"$":"SettingSet","key":"files.share.roots","value":s(&extra_dir),"at":7})).await.unwrap();
+    refresh(&hub).await;
+    assert!(roots_at(&home).contains(&extra_dir), "files.share.roots setting must invalidate refresh");
+}
+
