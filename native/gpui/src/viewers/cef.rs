@@ -572,7 +572,7 @@ impl Tab {
         let Some(h) = b.host() else { return self.target_is("") };
         let seen = h.add_dev_tools_message_observer(Some(&mut TargetH::new(Arc::downgrade(self))));
         *self.observing.lock().unwrap() = seen.map(Observing);
-        if h.execute_dev_tools_method(TARGET_ASK, Some(&CefString::from("Target.getTargetInfo")), None) == 0 { self.target_is(""); }
+        if h.execute_dev_tools_method(TARGET_ASK, Some(&CefString::from("Target.getTargetInfo")), None) == 0 { self.target_is(""); } // i18n-ok: a DevTools method
     }
     fn target_is(&self, id: &str) { *self.target.lock().unwrap() = Some(id.to_string()); let _ = self.wake.try_send(()); }
     pub fn target(&self) -> Option<String> { self.target.lock().unwrap().clone() }
