@@ -138,7 +138,7 @@ pub fn wire(root: &Path, all: &[System]) -> serde_json::Value {
     let file = |f: &str| { let p = at(root, f); if f.is_empty() || !p.is_file() || outside(root, &p) { String::new() } else { slashes(&p) } };
     json!(all.iter().map(|s| json!({"title": s.title, "sch": s.sch, "asm": s.asm, "sch_file": file(&s.sch), "asm_file": file(&s.asm), "asm_missing": s.asm_missing,
         "unread": s.unread.iter().map(|(f, why)| json!({"file": f, "why": why.code()})).collect::<Vec<_>>(),
-        "boards": s.boards.iter().map(|b| json!({"id": b.id, "title": b.title, "path": b.path, "full": b.full, "pro": b.pro, "placed": b.placed, "missing": b.missing, "outside": b.outside})).collect::<Vec<_>>()
+        "boards": s.boards.iter().map(|b| json!({"id": b.id, "title": b.title, "path": b.path, "full": b.full, "rel": if b.missing || b.outside { String::new() } else { shown(root, Path::new(&b.full)) }, "pro": b.pro, "placed": b.placed, "missing": b.missing, "outside": b.outside})).collect::<Vec<_>>()
     })).collect::<Vec<_>>())
 }
 

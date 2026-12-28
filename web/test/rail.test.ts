@@ -74,16 +74,16 @@ describe("web viewer rail filtering", () => {
   test("buildProjectRailParams gates {project} on rail.project feature and falls back to project-home-<id> on older hubs", () => {
     expect(buildProjectRailParams("hw", "files", "h1", false)).toEqual({
       thread: "project-home-hw",
-      page: "files",
+      page: "files", system: true,
     });
     expect(buildProjectRailParams("hw", "files", "h1", true)).toEqual({
       project: "hw",
-      page: "files",
+      page: "files", system: true,
       prefer: "h1",
     });
     expect(buildProjectRailParams("hw", "", "", true)).toEqual({
       project: "hw",
-      page: "",
+      page: "", system: true,
     });
   });
 

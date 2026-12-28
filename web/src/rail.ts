@@ -134,9 +134,9 @@ export function buildProjectRailParams(
   hasProjectRail: boolean
 ): Record<string, unknown> {
   if (!hasProjectRail) {
-    return { thread: `project-home-${projectId}`, page };
+    return { thread: `project-home-${projectId}`, page, system: true }; // `system`: this page can show the System row
   }
-  return { project: projectId, page, ...(prefer ? { prefer } : {}) };
+  return { project: projectId, page, system: true, ...(prefer ? { prefer } : {}) };
 }
 
 /** Rail entries drawn as buttons on the right rail (drops legacy `commands`, `layout` actions like Split, and `fold: true` rows). */

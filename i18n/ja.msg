@@ -5551,6 +5551,7 @@ hub.view.system.unnamed = その基板はもうこのプロジェクトのシス
 hub.view.system.missing = その基板のファイルが見つかりません。
 hub.view.system.outside = その基板はこのプロジェクトのフォルダーの外にあります。表示するには、その基板のプロジェクトを開いてください。
 hub.view.system.far = システムの基板は、それがあるマシンで開きます。
+gpui.c.system.desktop = 回路図と3Dアセンブリは、Backplaneのデスクトップアプリで開けます。
 gpui.mgmt.bom.stocknote = 在庫と価格は一つの販売店のカタログから取得しています。他の販売店を確認するには、設定 › API キーでその API キーを追加し、エージェントに頼んでください。
 hub.order.pick.more = プロジェクトの他の部品（任意）
 hub.order.pick.phone = 「all」と答えるか、外すものと追加する部品を書いてください。
