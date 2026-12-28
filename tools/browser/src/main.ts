@@ -1165,9 +1165,8 @@ async function targetId(p: Page): Promise<string> {
   return id;
 }
 // The embedded page an attach of owner `o` means, never one another owner has: the tab with the DevTools target `target`. A desktop that could not
-// learn its tab's target ("") gets the owner's own page at the address `want`, or the only one there that nobody has. One from before targets
-// (undefined) names only the address: the newest page showing it, or for `want` null (no page shows it) the owner's own newest page or the only
-// page nobody has.
+// learn its tab's target ("") gets the only page at the address `want`, the owner's or nobody's. One from before targets (undefined) names only the
+// address: the newest page showing it, or for `want` null (no page shows it) the owner's own newest page or the only page nobody has.
 async function attachTarget(pages: Page[], want: string | null, target: string | undefined, o: Owner): Promise<Page | undefined> {
   const mine = [...pages].reverse().filter((q) => (ownerOf.get(q) ?? o).name === o.name);
   if (target) {
@@ -1176,7 +1175,7 @@ async function attachTarget(pages: Page[], want: string | null, target: string |
   }
   if (target === "") {
     const there = mine.filter((q) => q.url() === want);
-    return there.find((q) => ownerOf.has(q)) ?? (there.length === 1 ? there[0] : undefined);
+    return there.length === 1 ? there[0] : undefined;
   }
   if (want !== null) return mine.find((q) => q.url() === want);
   const free = mine.filter((q) => !ownerOf.has(q));
@@ -1193,7 +1192,7 @@ function handedOver(a: Json, o: Owner, p: Page): string {
   if (a.start !== true && a.again !== true) return "";
   const left = o.going?.url ?? (at && !blankPage(at.url()) ? at.url() : a.again !== true && typeof a.homeUrl === "string" ? a.homeUrl : "");
   if (at && left && !blankPage(at.url()) && notLoaded(p)) return left;
-  return left === a.seed || left === p.url() ? "" : left;
+  return (left === a.seed && a.again !== true) || left === p.url() ? "" : left;
 }
 const notLoaded = (p: Page) => blankPage(p.url()) || p.url().startsWith("chrome-error:");
 async function attachOnce(a: Json, name: string): Promise<Json> {

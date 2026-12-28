@@ -123,14 +123,17 @@ try {
   const unsure = await panes.newPage(); await unsure.goto(`${base}/twice`); const unsure2 = await panes.newPage(); await unsure2.goto(`${base}/twice`);
   const guess = () => ask("t9", "attach", { endpoint, urls: [`${base}/twice`], active: 0, target: "" });
   const two2 = (await guess()).ok; await unsure2.close();
-  check("a tab without a name is taken only when there is no other", [two2, (await guess()).ok], [false, true]);
+  const alone = (await guess()).ok;
+  const third = await panes.newPage(); await third.goto(`${base}/twice`);
+  await ask("t9", "attach", { endpoint, urls: [`${base}/twice`], active: 0, target: await targetOf(third) });
+  check("a tab without a name is taken only when there is no other, the thread's own too", [two2, alone, (await guess()).ok], [false, true, false]);
 
   await ask("t1", "navigate", { url: `${base}/first` }); await ask("t4", "navigate", { url: `${base}/fourth` });
   check("and each is its own thread's", [one.page.url(), four.page.url()], [`${base}/first`, `${base}/fourth`]);
 
   helper.kill(); await helper.exited; tabs.clear(); helper = run(); void hear();
   await ask("t1", "navigate", { url: `${base}/newer` }); // done before the desktop is back
-  await ask("t1", "attach", { endpoint, urls: [`${base}/first`], active: 0, target: one.target, again: true, homeUrl: `${base}/first` });
+  await ask("t1", "attach", { endpoint, urls: [`${base}/first`], active: 0, target: one.target, start: true, seed: `${base}/newer`, again: true, homeUrl: `${base}/first` });
   check("a page the agent went to meanwhile goes on in the desktop's tab", [one.page.url(), await url("t1"), tabs.get("t1").external], [`${base}/newer`, `${base}/newer`, true]);
 } catch (e) { console.log("FAIL", e); failed++; }
 helper.kill(); await helper.exited; await desk.close(); server.stop(true); rmSync(root, { recursive: true, force: true });
