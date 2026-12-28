@@ -12,9 +12,9 @@ pub fn disposition_key(thread: &str, input: &str) -> String { pair_key("run.disp
 pub fn disposition_pending(thread: &str, input: &str) -> String { pair_key("run.disposition.pending.", thread, input) }
 /// Private.told.key
 pub fn private_told_key(bot: &str, key: &str) -> String { pair_key("mail.private.told.", bot, key) }
-fn note_key(th: &str) -> String { format!("mail.private.note.{th}") }
-fn said_key(th: &str) -> String { format!("mail.private.said.{th}") }
-fn handed_key(th: &str) -> String { format!("mail.private.handed.{th}") }
+pub(super) fn note_key(th: &str) -> String { format!("mail.private.note.{th}") }
+pub(super) fn said_key(th: &str) -> String { format!("mail.private.said.{th}") }
+pub(super) fn handed_key(th: &str) -> String { format!("mail.private.handed.{th}") }
 /// Cooldown between repeated `triage-end` completion mails for the same unmanaged thread (seconds).
 pub const TRIAGE_END_COOLDOWN: u64 = 1800;
 

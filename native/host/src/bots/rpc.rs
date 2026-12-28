@@ -261,6 +261,39 @@ pub(crate) fn preload(store: &crate::store::Store) -> impl FnMut(usize, Vec<Stri
     send
 }
 
+/// Fold a fresh `World` completely off-lock from `store` up to `target` (zero `bots.world` lock acquisition).
+pub(crate) fn cold_fold_off_lock(store: &crate::store::Store, target: usize) -> Option<World> {
+    let end = target.min(store.len());
+    let mut w = World::default();
+    if let Err(e) = store.replay(0, end, |at, lines| {
+        w.apply_preloaded(store, at, &lines);
+        w.steps.clear();
+    }) {
+        eprintln!("checkpoint: bots cold fold failed: {e:#}");
+        return None;
+    }
+    w.clear_threads_dirty();
+    Some(w)
+}
+
+/// Cold checkpoint fallback when `World::advance_checkpoint(store, target)` finds no valid
+/// `ckpt/bots.json` on disk: folds `World` completely off-lock from `store` up to `target`
+/// (zero `bots.world` lock acquisition) and saves the checkpoint.
+pub(crate) fn cold_checkpoint_off_lock(store: &crate::store::Store, target: usize) -> bool {
+    let end = target.min(store.len());
+    if !crate::ckpt::due("bots", end) {
+        return false;
+    }
+    let Some(w) = cold_fold_off_lock(store, end) else {
+        return false;
+    };
+    if !crate::ckpt::due("bots", w.lines_seen()) {
+        return false;
+    }
+    w.save(store);
+    true
+}
+
 impl Bots {
     /// Folds the log once, off the runtime's workers, then registers the `bots.*` requests.
     pub async fn start(hub: Arc<Hub>, agents: Arc<Agents>) -> Arc<Bots> {
@@ -309,12 +342,9 @@ impl Bots {
             if World::advance_checkpoint(store, target) {
                 return;
             }
-            // Cold fallback: no valid `ckpt/bots.json` on disk yet; seed it once from memory.
-            let snap = {
-                let g = prof_lock!("bots.world", me.world.blocking_read());
-                if crate::ckpt::due("bots", g.lines_seen()) { Some(g.clone()) } else { None }
-            };
-            if let Some(w) = snap { w.save(store); }
+            // Cold fallback: no valid `ckpt/bots.json` on disk yet; fold off-lock from `store`
+            // up to `target` so `bots.world` is never acquired or cloned during checkpointing.
+            cold_checkpoint_off_lock(store, target);
         }); }
         { let me = b.clone(); tokio::spawn(async move { loop { tokio::time::sleep(std::time::Duration::from_secs(20)).await; me.owner_outbox().await } }); } // OwnerJob: the outbox is walked again
         { let me = Arc::downgrade(&b); tokio::spawn(async move { loop { let Some(b) = me.upgrade() else { break }; b.agenda_refresh().await; drop(b); tokio::time::sleep(std::time::Duration::from_secs(20)).await } }); } // the Inbox's Reminders & tasks (present/home.rs)
@@ -885,5 +915,70 @@ impl RpcHandler for Rpc {
                 _ => vec![err(id, "unknown bots request")],
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod cold_ckpt_tests {
+    use super::*;
+    use crate::hub::{Cfg, Hub, TestHub};
+
+    struct NoopInbox;
+    impl Inbox for NoopInbox {
+        fn deliver<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str, _: Option<(String, String, String)>) -> crate::api::Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
+        fn ride<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> crate::api::Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
+        fn note<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> crate::api::Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
+        fn stop<'a>(&'a self, _: &'a str) -> crate::api::Fut<'a, ()> { Box::pin(async {}) }
+    }
+
+    #[tokio::test]
+    async fn cold_checkpoint_off_lock_matches_world_save_without_acquiring_bots_world() {
+        let home = crate::plat::tmp::dir("bots-cold-ckpt");
+        let hub = Hub::start(
+            Cfg { home: home.to_path_buf(), version: "0.15.3".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(crate::presenter::Canned { reply: json!({}) }),
+        ).await.unwrap();
+        let hub = TestHub::new(hub, home);
+        let bots = Bots::start_with((*hub).clone(), Arc::new(NoopInbox)).await;
+        let now = 1_750_000_000u64;
+        let mut evs = vec![
+            json!({"$":"BotSet","id":"bub","name":"Bub","thread":"tb","at":now}),
+            json!({"$":"SettingSet","key":"uber.bot","value":"bub","at":now}),
+        ];
+        // Exceed the 5,000-line checkpoint threshold after start_with (so no ckpt/bots.json exists yet)
+        for i in 0..5_050u32 {
+            evs.push(json!({"$":"SettingSet","key":format!("run.bound.t{i:05}"),"value":format!("v-{i}"),"at":now + i as u64}));
+        }
+        hub.commit_many(&evs).await.unwrap();
+        let ckpt_path = crate::ckpt::dir(hub.store.path()).join("bots.json");
+        assert!(!ckpt_path.exists());
+
+        // Hold `bots.world.write()` across the entire off-lock cold fold + checkpoint save:
+        // if cold_fold_off_lock ever touched `bots.world`, this would deadlock!
+        // Save via `ckpt::save_json` directly (bypassing process-wide `ckpt::LAST` which parallel
+        // tests in the same binary can advance independently).
+        let _exclusive_world_guard = bots.world.write().await;
+        let store = hub.store.clone();
+        let target = store.len();
+        let ckpt_path_bg = ckpt_path.clone();
+        let folded_seen = tokio::task::spawn_blocking(move || {
+            let w = cold_fold_off_lock(&store, target)?;
+            let seen = w.lines_seen();
+            crate::ckpt::save_json(&ckpt_path_bg, &store, seen, crate::ckpt::stamps::BOTS, &w);
+            Some(seen)
+        })
+        .await
+        .unwrap();
+        assert_eq!(folded_seen, Some(target), "cold_fold_off_lock must fold all lines without acquiring bots.world");
+        assert!(ckpt_path.exists(), "ckpt/bots.json must exist on disk");
+        drop(_exclusive_world_guard);
+
+        let loaded = World::load(&hub.store).expect("saved cold checkpoint must load cleanly");
+        let mut reference = World::default();
+        reference.sync(&hub.store).unwrap();
+        assert_eq!(loaded.lines_seen(), reference.lines_seen());
+        assert_eq!(loaded.uber_bot(), reference.uber_bot());
+        assert_eq!(loaded.setting("run.bound.t00000", ""), "v-0");
+        assert_eq!(loaded.setting("run.bound.t05049", ""), "v-5049");
     }
 }

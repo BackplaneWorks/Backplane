@@ -32,11 +32,11 @@ fn made(m: &super::Hdr) -> (u64, u64) {
     (m.at, seq.unwrap_or(0))
 }
 /// the newest end of a thread that was taken for the person: `<failed or ok>:<at>:<seq>` (`made`)
-fn end_key(bot: &str, thread: &str) -> String { format!("mail.private.done.end.{bot}.{thread}") }
-fn item_key(input: &str) -> String { format!("mail.private.done.item.{input}") }
+pub(super) fn end_key(bot: &str, thread: &str) -> String { format!("mail.private.done.end.{bot}.{thread}") }
+pub(super) fn item_key(input: &str) -> String { format!("mail.private.done.item.{input}") }
 /// the plain digest a done lane owes, kept until it ends or tells
 pub fn lane_key(lane: &str) -> String { format!("mail.private.done.lane.{lane}") }
-fn handed_key(lane: &str) -> String { format!("mail.private.handed.{lane}") }
+pub(super) fn handed_key(lane: &str) -> String { format!("mail.private.handed.{lane}") }
 
 /// Extract `<thread>` from `triage-end:<thread>:<ts>` or an imported `owner:[uid,origin,"triage-end:<thread>:<ts>"]`.
 pub fn triage_end_thread_of_id(mail_id: &str) -> Option<String> {
@@ -155,7 +155,7 @@ fn extract_explicit_next(reply: &str) -> Option<(usize, String)> {
 }
 
 /// Extract the first GitHub release, PR, and commit refs (validated via `gate::Ref::parse`) from `reply`.
-fn extract_github_refs(reply: &str) -> (Option<String>, Option<String>, Option<String>) {
+pub(super) fn extract_github_refs(reply: &str) -> (Option<String>, Option<String>, Option<String>) {
     let (mut rel, mut pr, mut commit) = (None, None, None);
     for raw in reply.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']' | '<' | '>' | ',' | ';' | '"')) {
         let tok = raw.trim_matches(|c: char| matches!(c, '`' | '.' | ':' | '*' | '\'' | '!' | '?'));
@@ -991,22 +991,35 @@ impl<'a> Ctx<'a> {
     }
 }
 
-/// Earliest pending timer deadline across done batch, fallback guarantees, and tell batch (0 = none).
-pub fn next_deadline(w: &crate::bots::world::World, bot: &str) -> u64 {
+/// Earliest pending timer deadline across done batch, fallback guarantees, and tell batch (0 = none),
+/// computed completely off-lock from a snapshot of live private run threads and the CoW `DiskMap`.
+pub fn next_deadline_from(bot: &str, live_private_run_threads: &[String], settings: &crate::ckpt::DiskMap) -> u64 {
     if bot.is_empty() { return 0 }
     let mut best = 0u64;
     let mut consider = |v: u64| { if v > 0 && (best == 0 || v < best) { best = v; } };
-    let live_done = w.mail.live_runs().any(|r| {
-        r.bot == bot && w.private_is(&r.thread) && !w.setting(&lane_key(&r.thread), "").is_empty()
+    let live_done = live_private_run_threads.iter().any(|th| {
+        settings.get(&lane_key(th)).is_some_and(|v| !v.is_empty())
     });
     if !live_done {
-        consider(w.setting(&due_key(bot), "").parse().unwrap_or(0));
+        consider(settings.get(&due_key(bot)).and_then(|v| v.parse().ok()).unwrap_or(0));
     }
-    consider(w.setting(&super::gate::due_key(bot), "").parse().unwrap_or(0));
-    for i in items(&w.setting(&pending_key(bot), "[]")) {
-        consider(i["due_at"].as_u64().unwrap_or(0));
+    consider(settings.get(&super::gate::due_key(bot)).and_then(|v| v.parse().ok()).unwrap_or(0));
+    if let Some(raw) = settings.get(&pending_key(bot)) {
+        for i in items(&raw) {
+            consider(i["due_at"].as_u64().unwrap_or(0));
+        }
     }
     best
+}
+
+/// Earliest pending timer deadline across done batch, fallback guarantees, and tell batch (0 = none).
+pub fn next_deadline(w: &crate::bots::world::World, bot: &str) -> u64 {
+    if bot.is_empty() { return 0 }
+    let live_private: Vec<String> = w.mail.live_runs()
+        .filter(|r| r.bot == bot && w.private_is(&r.thread))
+        .map(|r| r.thread.clone())
+        .collect();
+    next_deadline_from(bot, &live_private, &w.settings)
 }
 
 impl Bots {
@@ -1042,11 +1055,51 @@ impl Bots {
             return;
         }
         let mut report: Vec<String> = vec![];
+        let mut preload_keys: Vec<String> = vec![
+            batch_key(&ub),
+            due_key(&ub),
+            pending_key(&ub),
+            super::gate::batch_key(&ub),
+            super::gate::due_key(&ub),
+            super::gate::last_key(&ub),
+            super::gate::last_urgent_key(&ub),
+        ];
+        let preload_item = |preload_keys: &mut Vec<String>, i: &Value, th_override: Option<&str>| {
+            let th = th_override.unwrap_or_else(|| i["thread"].as_str().unwrap_or(""));
+            if !th.is_empty() {
+                preload_keys.push(told_at_key(&ub, th));
+                preload_keys.push(fallback_at_key(&ub, th));
+                preload_keys.push(end_key(&ub, th));
+                preload_keys.push(private_told_key(&ub, &format!("thread:{th}")));
+            }
+            if let Some(inp) = i["input"].as_str().filter(|s| !s.is_empty()) {
+                preload_keys.push(item_key(inp));
+                preload_keys.push(private_told_key(&ub, &format!("done-fallback:{inp}")));
+            }
+            if let Some(lane) = i["lane"].as_str().filter(|s| !s.is_empty()) {
+                preload_keys.push(lane_key(lane));
+                preload_keys.push(handed_key(lane));
+                let inp_k = format!("mail.private.input.{lane}");
+                if let Some(linp) = settings.get(&inp_k).filter(|v| !v.is_empty()) {
+                    preload_keys.push(Ctx::triage_key(&ub, &linp));
+                }
+                preload_keys.push(inp_k);
+                preload_keys.push(super::escalate::said_key(lane));
+            }
+            if let Some(r) = i["ref"].as_str().filter(|s| !s.is_empty()) {
+                preload_keys.push(private_told_key(&ub, r));
+            }
+            if let Some(k) = i["key"].as_str().filter(|s| !s.is_empty()) {
+                preload_keys.push(private_told_key(&ub, k));
+            }
+        };
         for i in &pending_items {
             if let Some(th) = i["thread"].as_str().filter(|t| !t.is_empty()) {
                 let s = th.to_string();
                 if !report.contains(&s) { report.push(s); }
+                preload_keys.push(private_told_key(&ub, &format!("done-fallback:{th}:{now}")));
             }
+            preload_item(&mut preload_keys, i, None);
         }
         let batch_raw = settings.get(&batch_key(&ub)).map(|v| v.into_owned()).unwrap_or_else(|| "[]".into());
         for i in items(&batch_raw) {
@@ -1054,13 +1107,15 @@ impl Bots {
                 let s = th.to_string();
                 if !report.contains(&s) { report.push(s); }
             }
+            preload_item(&mut preload_keys, &i, None);
         }
         // the threads a due batch tells of: each card is checked against what its thread does now (gate.rs `tell_moot`)
         if tell_due {
             let tell_raw = settings.get(&super::gate::batch_key(&ub)).map(|v| v.into_owned()).unwrap_or_else(|| "[]".into());
             for i in items(&tell_raw) {
                 let s = super::gate::card_thread(&i).to_string();
-                if !s.is_empty() && !report.contains(&s) { report.push(s); }
+                if !s.is_empty() && !report.contains(&s) { report.push(s.clone()); }
+                preload_item(&mut preload_keys, &i, (!s.is_empty()).then_some(s.as_str()));
             }
         }
         let expired_threads: Vec<(String, bool)> = if expired_ids.is_empty() {
@@ -1081,20 +1136,30 @@ impl Bots {
             };
             verified.insert(th, res);
         }
-        let outs = self.decide_at(&report, now, |c| {
+        let outs = self.decide_acc_at_extra_preload(&report, &[], &preload_keys, true, now, None, |c| ((), {
             let mut st = Step::none();
             for b in c.done_due() { let s = c.done_flush(&b); st = st.cat(s); }
             for b in c.done_fallback_due() { let s = c.done_fallback_flush(&b, &verified); st = st.cat(s); }
             for b in c.tell_due() { let s = c.tell_flush(&b); st = st.cat(s); }
             st
-        }).await;
+        })).await.1;
         self.perform(outs).await;
         self.arm_done_timer().await;
     }
     /// Arm `done_timer` for the earliest pending batch, fallback, or tell deadline.
     pub(crate) async fn arm_done_timer(self: &Arc<Self>) {
         if crate::copy::on() { return }
-        let due = { let w = self.world_read().await; next_deadline(&w, &w.uber_bot()) };
+        let (ub, live_private, settings) = {
+            let w = self.world_read().await;
+            let ub = w.uber_bot();
+            if ub.is_empty() { return }
+            let live_private: Vec<String> = w.mail.live_runs()
+                .filter(|r| r.bot == ub && w.private_is(&r.thread))
+                .map(|r| r.thread.clone())
+                .collect();
+            (ub, live_private, w.settings.clone())
+        };
+        let due = next_deadline_from(&ub, &live_private, &settings);
         self.done_timer(due);
     }
     /// Done.timer: once a batch opens, a flush when its window is over (the minute tick covers a restart in between)

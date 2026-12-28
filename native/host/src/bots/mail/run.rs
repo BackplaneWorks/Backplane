@@ -118,6 +118,7 @@ pub(crate) struct FactsInput {
     th: String,
     bot_threads: Vec<String>,
     live_run_threads: Vec<String>,
+    live_runs: Vec<(String, String, String)>,
     bot_names: std::collections::HashMap<String, String>,
     open_ask_threads: std::collections::HashSet<String>,
     settings: crate::ckpt::DiskMap,
@@ -132,12 +133,14 @@ impl FactsInput {
             bot_names.insert(b.id.clone(), b.name.clone());
             if !b.thread.is_empty() { bot_threads.push(b.thread.clone()); }
         }
-        let live_run_threads: Vec<String> = w.mail.live_runs()
-            .filter(|r| !r.thread.is_empty())
-            .map(|r| r.thread.clone())
-            .collect();
+        let mut live_run_threads = Vec::new();
+        let mut live_runs = Vec::new();
+        for r in w.mail.live_runs().filter(|r| !r.thread.is_empty()) {
+            live_run_threads.push(r.thread.clone());
+            live_runs.push((r.thread.clone(), r.bot.clone(), r.mail.clone()));
+        }
         let open_ask_threads = w.asks.values().filter(|a| a.2).map(|a| a.0.clone()).collect();
-        Self { uber_bot: ub, th, bot_threads, live_run_threads, bot_names, open_ask_threads, settings: w.settings.clone() }
+        Self { uber_bot: ub, th, bot_threads, live_run_threads, live_runs, bot_names, open_ask_threads, settings: w.settings.clone() }
     }
 }
 
@@ -200,15 +203,32 @@ impl Bots {
             preload_from_disk(&format!("run.provider.{bot}"));
             preload_from_disk(&format!("run.model.{bot}"));
         }
-        for rt in &input.live_run_threads {
+        if !input.uber_bot.is_empty() {
+            let ub = &input.uber_bot;
+            preload_from_disk(&super::done::batch_key(ub));
+            preload_from_disk(&super::done::due_key(ub));
+            preload_from_disk(&super::done::pending_key(ub));
+            preload_from_disk(&super::gate::batch_key(ub));
+            preload_from_disk(&super::gate::due_key(ub));
+            preload_from_disk(&super::gate::last_key(ub));
+            preload_from_disk(&super::gate::last_urgent_key(ub));
+        }
+        for (rt, bot, mail) in &input.live_runs {
             preload_from_disk(&format!("run.pending.{rt}"));
             preload_from_disk(&format!("run.bound.{rt}"));
             preload_from_disk(&format!("run.escalated.{rt}"));
             preload_from_disk(&format!("run.forwarded.{rt}"));
+            preload_from_disk(&super::done::lane_key(rt));
+            preload_from_disk(&super::done::handed_key(rt));
+            if !mail.is_empty() {
+                preload_from_disk(&super::escalate::disposition_key(rt, mail));
+                preload_from_disk(&Ctx::triage_key(bot, mail));
+            }
         }
         for k in preload_keys {
             preload_from_disk(k);
         }
+        drop(preload_from_disk);
         let (threads, roots, th_snap, report_snaps, live_report, mut running_or_failed) = {
             let m = self.hub.model().await;
             let cap = input.bot_threads.len() + input.live_run_threads.len() + report.len() + extra.len() + 16;
@@ -257,6 +277,7 @@ impl Bots {
         let names = super::file::Names { bots: input.bot_names, threads: thread_titles };
         running_or_failed.sort_by(|a, b| b.0.cmp(&a.0));
         let board_by_bot = super::route::board_by_bot_from_settings(&input.settings);
+        let ub_for_refs = input.uber_bot.clone();
         let triage_audit = (!input.uber_bot.is_empty()).then(|| {
             let audit = super::route::triage_audit_from_settings(&input.settings, &input.uber_bot);
             (input.uber_bot, audit)
@@ -412,12 +433,21 @@ impl Bots {
                 }
             }
         }
+        if !ub_for_refs.is_empty() {
+            for (reply, _) in last.values() {
+                let (rel, pr, commit) = super::done::extract_github_refs(reply);
+                for rk in rel.into_iter().chain(pr).chain(commit) {
+                    let k = super::escalate::private_told_key(&ub_for_refs, &rk);
+                    if !set.contains_key(&k) && !preloaded.contains_key(&k) {
+                        preloaded.insert(k.clone(), input.settings.get(&k).map(|v| v.into_owned()));
+                    }
+                }
+            }
+        }
         Facts { names, threads, roots, recent, set, preloaded, last, status, parents, viewed, last_output, running_or_failed: Some(running_or_failed), board_by_bot: Some(board_by_bot), triage_audit, triage_queues: None }
     }
     /// Decide on the world as it is, commit the step, let the world go
     pub(crate) async fn decide(self: &Arc<Self>, report: &[String], f: impl FnOnce(&mut Ctx) -> Step) -> Vec<RouteOut> { self.decide_with(report, |c| ((), f(c))).await.1 }
-    pub(crate) async fn decide_extra(self: &Arc<Self>, report: &[String], extra: &[String], f: impl FnOnce(&mut Ctx) -> Step) -> Vec<RouteOut> { self.decide_acc_at_extra(report, extra, true, now_s(), |c| ((), f(c))).await.1 }
-    pub(crate) async fn decide_at(self: &Arc<Self>, report: &[String], now: u64, f: impl FnOnce(&mut Ctx) -> Step) -> Vec<RouteOut> { self.decide_acc_at_extra(report, &[], true, now, |c| ((), f(c))).await.1 }
     /// the same, for a decision that also answers its caller (a tool)
     pub(crate) async fn decide_with<T>(self: &Arc<Self>, report: &[String], f: impl FnOnce(&mut Ctx) -> (T, Step)) -> (T, Vec<RouteOut>) { self.decide_acc(report, true, f).await }
     pub(crate) async fn decide_with_extra<T>(self: &Arc<Self>, report: &[String], extra: &[String], f: impl FnOnce(&mut Ctx) -> (T, Step)) -> (T, Vec<RouteOut>) { self.decide_acc_at_extra(report, extra, true, now_s(), f).await }
@@ -431,7 +461,7 @@ impl Bots {
     async fn decide_acc_at_extra_with<T>(self: &Arc<Self>, report: &[String], extra: &[String], accounts: bool, now: u64, triage_queues: Option<Vec<(String, String)>>, f: impl FnOnce(&mut Ctx) -> (T, Step)) -> (T, Vec<RouteOut>) {
         self.decide_acc_at_extra_preload(report, extra, &[], accounts, now, triage_queues, f).await
     }
-    async fn decide_acc_at_extra_preload<T>(self: &Arc<Self>, report: &[String], extra: &[String], preload_keys: &[String], accounts: bool, now: u64, triage_queues: Option<Vec<(String, String)>>, f: impl FnOnce(&mut Ctx) -> (T, Step)) -> (T, Vec<RouteOut>) {
+    pub(super) async fn decide_acc_at_extra_preload<T>(self: &Arc<Self>, report: &[String], extra: &[String], preload_keys: &[String], accounts: bool, now: u64, triage_queues: Option<Vec<(String, String)>>, f: impl FnOnce(&mut Ctx) -> (T, Step)) -> (T, Vec<RouteOut>) {
         let _tx = self.tx_lock().await;
         let input = { let w = self.world_read().await; FactsInput::from_world(&w) };
         let mut facts = self.facts_from_extra_preload(input, report, extra, preload_keys, now).await;
@@ -501,18 +531,40 @@ impl Bots {
             })
             .into_iter().collect();
         let extra: Vec<String> = body.mail.from.strip_prefix("thread:").map(str::to_string).into_iter().collect();
-        let mut preload_keys: Vec<String> = Vec::with_capacity(8);
+        let mut preload_keys: Vec<String> = Vec::with_capacity(24);
         preload_keys.push(format!("owner.mail.id.{}", body.mail.id));
-        if let Some(bot) = body.mail.to.strip_prefix("bot:") {
+        preload_keys.push(super::done::item_key(&body.mail.id));
+        let (rel_ref, pr_ref, commit_ref) = super::done::extract_github_refs(&body.text);
+        let body_refs: Vec<String> = rel_ref.into_iter().chain(pr_ref).chain(commit_ref).collect();
+        let mut push_bot_keys = |bot: &str| {
             preload_keys.push(Ctx::hold_key(bot, &body.mail.conv));
             preload_keys.push(Ctx::queue_key(bot, &body.mail.conv));
             preload_keys.push(Ctx::triage_key(bot, &body.mail.id));
+            preload_keys.push(Ctx::triage_key(bot, &format!("queue-missing:{}", body.mail.conv)));
+            preload_keys.push(format!("told.mail-runs-{bot}"));
+            preload_keys.push(super::done::batch_key(bot));
+            preload_keys.push(super::done::due_key(bot));
+            preload_keys.push(super::done::pending_key(bot));
+            preload_keys.push(super::gate::batch_key(bot));
+            preload_keys.push(super::gate::due_key(bot));
+            preload_keys.push(super::gate::last_key(bot));
+            preload_keys.push(super::gate::last_urgent_key(bot));
+            for th in &report {
+                preload_keys.push(super::done::end_key(bot, th));
+                preload_keys.push(super::done::told_at_key(bot, th));
+                preload_keys.push(super::done::fallback_at_key(bot, th));
+                preload_keys.push(super::escalate::private_told_key(bot, &format!("thread:{th}")));
+            }
+            for rk in &body_refs {
+                preload_keys.push(super::escalate::private_told_key(bot, rk));
+            }
+        };
+        if let Some(bot) = body.mail.to.strip_prefix("bot:") {
+            push_bot_keys(bot);
         } else if body.mail.to.starts_with("room:") {
             for part in &body.conv.parts {
                 if let Some(bot) = part.strip_prefix("bot:") {
-                    preload_keys.push(Ctx::hold_key(bot, &body.mail.conv));
-                    preload_keys.push(Ctx::queue_key(bot, &body.mail.conv));
-                    preload_keys.push(Ctx::triage_key(bot, &body.mail.id));
+                    push_bot_keys(bot);
                 }
             }
         }
@@ -541,22 +593,48 @@ impl Bots {
         if crate::copy::on() || steps.is_empty() { return }
         let mut report: Vec<String> = steps.iter().filter_map(|s| match s { StepEnd::Turn { thread, .. } | StepEnd::Fallback { thread, .. } => Some(thread.clone()), _ => None }).collect();
         if on && steps.iter().any(|s| matches!(s, StepEnd::Turn { thread, .. } if thread.starts_with("mailcoord-"))) {
-            let w = self.world_read().await;
-            let ub = w.uber_bot();
+            let (ub, settings) = {
+                let w = self.world_read().await;
+                (w.uber_bot(), w.settings.clone())
+            };
             if !ub.is_empty() {
-                if let Ok(serde_json::Value::Array(arr)) = serde_json::from_str::<serde_json::Value>(&w.setting(&super::done::batch_key(&ub), "[]")) {
-                    for i in arr {
-                        if let Some(th) = i["thread"].as_str().filter(|t| !t.is_empty()) {
-                            let s = th.to_string();
-                            if !report.contains(&s) { report.push(s); }
+                if let Some(raw) = settings.get(&super::done::batch_key(&ub)) {
+                    if let Ok(serde_json::Value::Array(arr)) = serde_json::from_str::<serde_json::Value>(&raw) {
+                        for i in arr {
+                            if let Some(th) = i["thread"].as_str().filter(|t| !t.is_empty()) {
+                                let s = th.to_string();
+                                if !report.contains(&s) { report.push(s); }
+                            }
                         }
                     }
                 }
             }
         }
+        let mut preload_keys: Vec<String> = Vec::with_capacity(steps.len() * 8);
+        for s in &steps {
+            match s {
+                StepEnd::Turn { thread, run, .. } | StepEnd::Fallback { thread, run } => {
+                    preload_keys.push(format!("triage.end.last.{thread}"));
+                    preload_keys.push(super::done::lane_key(thread));
+                    preload_keys.push(super::done::handed_key(thread));
+                    preload_keys.push(super::escalate::note_key(thread));
+                    preload_keys.push(super::escalate::said_key(thread));
+                    if let Some(r) = run {
+                        preload_keys.push(format!("run.bound.{}", r.thread));
+                        preload_keys.push(format!("run.escalated.{}", r.thread));
+                        preload_keys.push(format!("run.forwarded.{}", r.thread));
+                        preload_keys.push(super::escalate::disposition_key(&r.thread, &r.mail));
+                        preload_keys.push(Ctx::triage_key(&r.bot, &r.mail));
+                        preload_keys.push(Ctx::queue_key(&r.bot, &r.conv));
+                        preload_keys.push(Ctx::hold_key(&r.bot, &r.conv));
+                    }
+                }
+                StepEnd::Ask { .. } | StepEnd::RoomReply { .. } => {}
+            }
+        }
         let ended: Vec<String> = steps.iter().filter_map(|s| match s { StepEnd::Turn { thread, state, .. } if (state == "completed" || state == "failed") && ephemeral(thread) => Some(thread.clone()), _ => None }).collect();
         let answers: Vec<(String, String, usize)> = steps.iter().filter_map(|s| match s { StepEnd::RoomReply { thread, room, line } => Some((thread.clone(), room.clone(), *line)), _ => None }).collect();
-        let (_, outs) = self.decide_acc(&report, false, |c| {
+        let (_, outs) = self.decide_acc_at_extra_preload(&report, &[], &preload_keys, false, now_s(), None, |c| {
             let mut st = Step::none();
             for s in steps { match s {
                 StepEnd::Turn { thread, state, run } => {
@@ -628,16 +706,73 @@ impl Bots {
     /// its answer: answering again changes nothing once answered) is answered now; with the carry on a queue with nothing live goes on (Run.queue.recover).
     pub async fn run_recover(self: &Arc<Self>, cut: &[String]) {
         if crate::copy::on() || crate::guard::safe() { return }
-        let (settings, ub_empty, runs) = {
+        let cut_set: std::collections::HashSet<&str> = cut.iter().map(String::as_str).collect();
+        let (settings, ub, ub_is_triage_owner, raw_candidates) = {
             let w = self.world_read().await;
-            (w.settings.clone(), w.uber_bot().is_empty(), w.mail.runs.values().cloned().collect::<Vec<_>>())
+            let ub = w.uber_bot();
+            let ub_is_triage_owner = !ub.is_empty() && w.triage_owner(&ub);
+            let raw_candidates: Vec<_> = w.mail.runs.values()
+                .filter(|r| {
+                    cut_set.contains(r.thread.as_str())
+                        || (!r.live && ub_is_triage_owner && r.bot == ub)
+                })
+                .cloned()
+                .collect();
+            (w.settings.clone(), ub, ub_is_triage_owner, raw_candidates)
         };
-        let on = settings.get("mail.on").as_deref() == Some("on") || !ub_empty;
+        let on = settings.get("mail.on").as_deref() == Some("on") || !ub.is_empty();
         if !on { return }
         let carry = self.hub.setting("restart.continue").await.map_or(true, |v| v != "off");
+        // Filter historical dead runs completely off-lock using the O(1) cloned `DiskMap`:
+        // only keep runs in `cut` or bound triage runs that still have an undisposed seed.
+        let runs: Vec<_> = raw_candidates.into_iter().filter(|r| {
+            if cut_set.contains(r.thread.as_str()) { return true }
+            !r.live
+                && ub_is_triage_owner
+                && r.bot == ub
+                && !r.mail.is_empty()
+                && settings.get(&format!("run.bound.{}", r.thread)).as_deref() == Some(r.mail.as_str())
+                && settings.get(&super::escalate::disposition_key(&r.thread, &r.mail)).map_or(true, |v| v.is_empty())
+                && settings.get(&Ctx::triage_key(&r.bot, &r.mail)).map_or(true, |v| v.is_empty())
+        }).collect();
+        let mut preload_keys: Vec<String> = Vec::with_capacity(runs.len() * 11 + 8);
+        let triage_queues = if carry {
+            let entries = settings.entries_with_prefix("triage.queue.");
+            for (k, raw) in &entries {
+                if raw.len() <= 2 { continue }
+                if let Ok(parts) = serde_json::from_str::<Vec<String>>(&k[13..]) {
+                    if let Ok([bot, conv]) = <[String; 2]>::try_from(parts) {
+                        preload_keys.push(Ctx::hold_key(&bot, &conv));
+                    }
+                }
+            }
+            Some(entries)
+        } else {
+            None
+        };
+        let has_queued = triage_queues.as_ref().is_some_and(|qs| {
+            qs.iter().any(|(_, raw)| {
+                raw.len() > 2 && serde_json::from_str::<serde_json::Value>(raw).ok().and_then(|v| v.as_array().map(|a| !a.is_empty())).unwrap_or(false)
+            })
+        });
+        if runs.is_empty() && !has_queued { return }
         let report: Vec<String> = cut.to_vec();
-        let extra: Vec<String> = runs.iter().map(|r| r.thread.clone()).collect();
-        let outs = self.decide_extra(&report, &extra, |c| {
+        let mut extra: Vec<String> = Vec::with_capacity(runs.len());
+        for r in &runs {
+            extra.push(r.thread.clone());
+            preload_keys.push(format!("run.bound.{}", r.thread));
+            preload_keys.push(format!("run.escalated.{}", r.thread));
+            preload_keys.push(format!("run.forwarded.{}", r.thread));
+            preload_keys.push(super::escalate::disposition_key(&r.thread, &r.mail));
+            preload_keys.push(Ctx::triage_key(&r.bot, &r.mail));
+            preload_keys.push(Ctx::queue_key(&r.bot, &r.conv));
+            preload_keys.push(Ctx::hold_key(&r.bot, &r.conv));
+            preload_keys.push(super::done::lane_key(&r.thread));
+            preload_keys.push(super::done::handed_key(&r.thread));
+            preload_keys.push(super::escalate::note_key(&r.thread));
+            preload_keys.push(super::escalate::said_key(&r.thread));
+        }
+        let outs = self.decide_acc_at_extra_preload(&report, &extra, &preload_keys, true, now_s(), triage_queues, |c| ((), {
             let mut st = Step::none();
             for r in &runs {
                 let turn = c.th(&r.thread).turn;
@@ -646,7 +781,7 @@ impl Bots {
             }
             if carry { for (bot, conv) in c.queues() { st.outs.push(RouteOut::RunNext { bot, conv }) } }
             st
-        }).await;
+        })).await.1;
         self.perform(outs).await
     }
     /// RunJob.read: the bound input's exact body, else the conversation's last 20 (newest first); then Run.start
@@ -682,5 +817,142 @@ impl Bots {
         if self.hub.commit(&json!({"$":"SettingSet","key":format!("run.pending.{th}"),"value":"","at":now})).await.is_err() { return }
         let msg = crate::agents::lines::hub_id("brief", now, seq);
         if let Err(e) = self.inbox_deliver_raw(&th, &msg, &text, None).await { eprintln!("mail: a run could not be started: {e}") }
+    }
+}
+
+#[cfg(test)]
+mod perf_tests {
+    use super::*;
+    use crate::{bots::rpc::Inbox, hub::{Cfg, Hub, TestHub}};
+    use std::sync::Arc;
+
+    struct NoopInbox;
+    impl Inbox for NoopInbox {
+        fn deliver<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str, _: Option<(String, String, String)>) -> crate::api::Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
+        fn ride<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> crate::api::Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
+        fn note<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> crate::api::Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
+        fn stop<'a>(&'a self, _: &'a str) -> crate::api::Fut<'a, ()> { Box::pin(async {}) }
+    }
+
+    #[test]
+    fn next_deadline_from_matches_next_deadline() {
+        let mut w = World::default();
+        w.apply("BotSet", &json!({"id":"bub","name":"Bub","thread":"tb","at":1}));
+        w.apply("SettingSet", &json!({"key":"uber.bot","value":"bub","at":1}));
+        w.apply("SettingSet", &json!({"key":super::super::done::due_key("bub"),"value":"200","at":1}));
+        w.apply("SettingSet", &json!({"key":super::super::gate::due_key("bub"),"value":"300","at":1}));
+        w.apply("SettingSet", &json!({"key":super::super::done::pending_key("bub"),"value":json!([{"due_at":250}]).to_string(),"at":1}));
+        assert_eq!(super::super::done::next_deadline(&w, "bub"), 200);
+        assert_eq!(super::super::done::next_deadline_from("bub", &[], &w.settings), 200);
+
+        // Live private done lane suppresses done::due_key so next_deadline picks pending (250)
+        w.apply("SettingSet", &json!({"key":"mail.private.owner.mailcoord-bub-1","value":"bub","at":1}));
+        w.apply("SettingSet", &json!({"key":super::super::done::lane_key("mailcoord-bub-1"),"value":"{\"key\":\"k\"}","at":1}));
+        w.apply("RunSet", &json!({"thread":"mailcoord-bub-1","bot":"bub","conv":"c1","mail":"m1","at":1}));
+        assert_eq!(super::super::done::next_deadline(&w, "bub"), 250);
+        assert_eq!(
+            super::super::done::next_deadline_from("bub", &["mailcoord-bub-1".into()], &w.settings),
+            250
+        );
+        assert_eq!(super::super::done::next_deadline_from("", &[], &w.settings), 0);
+    }
+
+    #[tokio::test]
+    async fn run_recover_filters_2000_historical_runs_and_preserves_exact_recovery() {
+        let home = crate::plat::tmp::dir("run-recover-2000");
+        let hub = Hub::start(
+            Cfg { home: home.to_path_buf(), version: "0.15.3".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(crate::presenter::Canned { reply: json!({}) }),
+        ).await.unwrap();
+        let hub = TestHub::new(hub, home);
+        let now = 1_750_000_000u64;
+        let mut evs = vec![
+            json!({"$":"ThreadCreated","id":"tb","project":"","title":"Bub","env":"local","branch":"","worktree":"","provider":"claude","model":"opus","at":now}),
+            json!({"$":"BotSet","id":"bub","name":"Bub","thread":"tb","at":now}),
+            json!({"$":"SettingSet","key":"uber.bot","value":"bub","at":now}),
+            json!({"$":"SettingSet","key":"mail.on","value":"on","at":now}),
+        ];
+        // 1,999 historical dead bound runs that were already disposed
+        for i in 0..1999u32 {
+            let th = format!("run-hist-{i:04}");
+            let mail = format!("m-hist-{i:04}");
+            let conv = format!("conv-hist-{i:04}");
+            evs.push(json!({"$":"RunSet","thread":th,"bot":"bub","conv":conv,"mail":mail,"at":now - 1000}));
+            evs.push(json!({"$":"SettingSet","key":format!("run.bound.{th}"),"value":mail,"at":now - 1000}));
+            evs.push(json!({"$":"SettingSet","key":super::super::escalate::disposition_key(&th, &mail),"value":"done","at":now - 900}));
+            evs.push(json!({"$":"TurnChanged","thread":th,"state":"completed","at":now - 900}));
+        }
+        // 1 crashed bound run (completed turn, NOT disposed) that MUST be recovered
+        evs.push(json!({"$":"ThreadCreated","id":"run-crashed","project":"","title":"Crashed","env":"local","branch":"","worktree":"","provider":"claude","model":"haiku","at":now - 50}));
+        evs.push(json!({"$":"MailPosted","id":"m-crashed","conv":"conv-crashed","from":"person","to":"bot:bub","kind":"note","want":"act","head":"h","at":now - 50}));
+        evs.push(json!({"$":"RunSet","thread":"run-crashed","bot":"bub","conv":"conv-crashed","mail":"m-crashed","at":now - 50}));
+        evs.push(json!({"$":"SettingSet","key":"run.bound.run-crashed","value":"m-crashed","at":now - 50}));
+        evs.push(json!({"$":"TurnChanged","thread":"run-crashed","state":"completed","at":now - 40}));
+        // 1 queued conversation that MUST start when carry is on
+        evs.push(json!({"$":"MailPosted","id":"m-queued","conv":"conv-queued","from":"person","to":"bot:bub","kind":"note","want":"act","head":"qh","at":now - 30}));
+        evs.push(json!({"$":"SettingSet","key":Ctx::queue_key("bub", "conv-queued"),"value":json!(["m-queued"]).to_string(),"at":now - 30}));
+        hub.commit_many(&evs).await.unwrap();
+
+        let bots = Bots::start_with((*hub).clone(), Arc::new(NoopInbox)).await;
+        let t0 = std::time::Instant::now();
+        bots.run_recover(&[]).await;
+        bots.idle().await;
+        let elapsed = t0.elapsed();
+        eprintln!("run_recover (2000 historical runs + 1 crashed + 1 queued): {elapsed:?}");
+
+        let w = bots.world_read().await;
+        assert_eq!(w.setting("run.forwarded.run-crashed", ""), "m-crashed", "crashed bound run must be recovered");
+        assert!(
+            w.mail.runs.values().any(|r| r.bot == "bub" && r.conv == "conv-queued" && r.mail == "m-queued"),
+            "queued conversation must be started when carry=on"
+        );
+        assert_eq!(w.setting(&Ctx::queue_key("bub", "conv-queued"), ""), "[]", "queued item must be dequeued");
+        assert!(w.setting("run.forwarded.run-hist-0000", "").is_empty(), "historical disposed runs must not be re-forwarded");
+    }
+
+    #[tokio::test]
+    async fn route_body_preloads_all_done_and_tell_diskmap_keys() {
+        let home = crate::plat::tmp::dir("route-preload");
+        let hub = Hub::start(
+            Cfg { home: home.to_path_buf(), version: "0.15.3".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(crate::presenter::Canned { reply: json!({}) }),
+        ).await.unwrap();
+        let hub = TestHub::new(hub, home);
+        let now = 1_750_000_000u64;
+        hub.commit_many(&[
+            json!({"$":"ThreadCreated","id":"tb","project":"","title":"Bub","env":"local","branch":"","worktree":"","provider":"claude","model":"opus","at":now}),
+            json!({"$":"BotSet","id":"bub","name":"Bub","thread":"tb","at":now}),
+            json!({"$":"SettingSet","key":"uber.bot","value":"bub","at":now}),
+            json!({"$":"SettingSet","key":"mail.on","value":"on","at":now}),
+        ]).await.unwrap();
+        let bots = Bots::start_with((*hub).clone(), Arc::new(NoopInbox)).await;
+        let input = { let w = bots.world_read().await; FactsInput::from_world(&w) };
+        let th = "t-worker-1";
+        let mid = format!("triage-end:{th}:{now}-1");
+        let preload = vec![
+            format!("owner.mail.id.{mid}"),
+            super::super::done::item_key(&mid),
+            super::super::done::end_key("bub", th),
+            super::super::done::told_at_key("bub", th),
+            super::super::done::fallback_at_key("bub", th),
+            super::super::escalate::private_told_key("bub", &format!("thread:{th}")),
+        ];
+        let facts = bots.facts_from_extra_preload(input, &[th.into()], &[], &preload, now).await;
+        for k in [
+            super::super::done::batch_key("bub"),
+            super::super::done::due_key("bub"),
+            super::super::done::pending_key("bub"),
+            super::super::gate::batch_key("bub"),
+            super::super::gate::due_key("bub"),
+            super::super::gate::last_key("bub"),
+            super::super::gate::last_urgent_key("bub"),
+            super::super::done::item_key(&mid),
+            super::super::done::end_key("bub", th),
+            super::super::done::told_at_key("bub", th),
+            super::super::done::fallback_at_key("bub", th),
+            super::super::escalate::private_told_key("bub", &format!("thread:{th}")),
+        ] {
+            assert!(facts.preloaded.contains_key(&k), "key {k} must be preloaded off-lock");
+        }
     }
 }
