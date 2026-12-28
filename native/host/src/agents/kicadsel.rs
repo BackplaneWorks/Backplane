@@ -1,6 +1,6 @@
 //! The KiCad every agent uses is exactly the one the hub has selected (`kicad::ipc::runtime`: the `kicad.path` setting, else the hub's own
 //! install of Backplane KiCad, newest first). At each turn the hub resolves it once and hands it to the agent three ways that all agree:
-//! the `<kicad_runtime>` prompt names its path and version, `BACKPLANE_KICAD_CLI` holds its path, and `<home>/shims` (first on the agent's
+//! the `<kicad_runtime>` prompt names its path and version, `BACKPLANE_KICAD_CLI` holds its path (with slashes on Windows: Cygwin's sh runs no other), and `<home>/shims` (first on the agent's
 //! PATH) holds a `kicad-cli` that execs it, with `pcbnew`, `eeschema` and `kicad` beside it when the install has them.
 use super::prompt::Kicad;
 use crate::files::kicad::ipc::Env;
@@ -142,7 +142,7 @@ pub fn select(env: &Env, shims: &Path, version_of: impl FnOnce(&str) -> Option<S
         { let _one = writing(); sweep(shims, &[]); }
         return Selected { kicad, env: vec![] }
     }
-    let mut e = vec![("BACKPLANE_KICAD_CLI".to_string(), env.cli.clone())];
+    let mut e = vec![("BACKPLANE_KICAD_CLI".to_string(), sh_path(&env.cli, cfg!(windows)))];
     e.extend(crate::files::kicad::blood::model_env(&env.cli));
     let stamp = crate::plat::fs::change_stamp(shims);
     let cache = SHIM_CACHE.get_or_init(Default::default);

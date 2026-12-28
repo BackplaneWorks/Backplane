@@ -437,14 +437,14 @@ impl Driver for AgyDriver {
         write_runner(&root(&a.home)).map_err(|e| e.to_string())
     }
     fn argv(&self, a: &TurnIn) -> Vec<String> {
-        if let Some(p) = &self.cli { let mut v = vec!["-c".to_string(), super::agy_cli::RUN.into(), p.to_string_lossy().into_owned()]; v.extend(super::agy_cli::args(a, &self.bases)); return v }
+        if let Some(p) = &self.cli { let mut v = vec!["-c".to_string(), super::agy_cli::RUN.into(), crate::agents::kicadsel::sh_path(&p.to_string_lossy(), cfg!(windows))]; v.extend(super::agy_cli::args(a, &self.bases)); return v }
         let r = root(&a.home);
         args(&r, &format!("{}/secrets/api.env", a.home), a.setting("agy.auth"), a.setting("agy.account"), a.setting("agy.gcp.project"), a.setting("agy.gcp.location"))
     }
     fn env(&self, a: &TurnIn) -> Vec<(String, String)> {
         if self.cli.is_none() { return vec![] }
         let exe = crate::mcpx::svc::hub_exe();
-        let mut e = vec![("BACKPLANE_MCP_URL".into(), a.mcp_url.clone()), ("BACKPLANE_HUB_EXE".into(), exe), ("AGY_CLI_OSC7501".into(), "off".into()), ("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "1".into()), ("NO_COLOR".into(), "1".into()), (super::agy_cli::UNSET_VAR.into(), self.unset.join(" "))];
+        let mut e = vec![("BACKPLANE_MCP_URL".into(), a.mcp_url.clone()), ("BACKPLANE_HUB_EXE".into(), crate::agents::kicadsel::sh_path(&exe, cfg!(windows))), ("AGY_CLI_OSC7501".into(), "off".into()), ("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "1".into()), ("NO_COLOR".into(), "1".into()), (super::agy_cli::UNSET_VAR.into(), self.unset.join(" "))];
         if self.need_ssh { e.push(("SSH_CONNECTION".into(), "backplane".into())); }
         e
     }
