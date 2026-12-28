@@ -187,7 +187,7 @@ mod held {
             let known = std::fs::read(&path).ok();
             let view = if side == Show::Assembly {
                 // `AssemblyView::open` can only refuse inside the making of its entity: read first, made after
-                let editor = kicad_blood_gpui::editors::assembly::MbAssemblyEditor::open(path.clone())?;
+                let editor = kicad_blood_gpui::editors::multiboard::MbAssemblyEditor::open(path.clone())?;
                 let v = cx.new(|cx| AssemblyView::of(editor, cx));
                 cx.subscribe(&v, |this, _, ev: &AssemblyEvent, cx| if let AssemblyEvent::Open { path, .. } = ev { asked(this, path, cx) }).detach();
                 View::Assembly(v)
