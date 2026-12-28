@@ -89,6 +89,11 @@ mod tests {
     }
     #[test] fn it_waits_while_the_box_is_not_the_persons_to_fill() {
         let mut st = ended(); st.apply(&json!({"$":"TurnQueued","thread":"t1","msg":"q1","text":"later","at":5})); st.apply(&json!({"$":"QueueRemoved","thread":"t1","msg":"q1","at":6})); assert_eq!(shown(&st, "t1"), None, "queued and taken out again");
+        let late = json!({"$":"SettingSet","key":key("t1"),"value":"too late","at":6});
+        let mut st = ended(); for e in [json!({"$":"TurnQueued","thread":"t1","msg":"q1","text":"later","at":5}), late.clone(), json!({"$":"QueueRemoved","thread":"t1","msg":"q1","at":7})] { st.apply(&e); }
+        assert_eq!(shown(&st, "t1"), None, "it came while a message waited");
+        let mut st = ended(); for e in [json!({"$":"TurnChanged","thread":"t1","state":"running","at":5}), late, json!({"$":"TurnChanged","thread":"t1","state":"completed","at":7})] { st.apply(&e); }
+        assert_eq!(shown(&st, "t1"), None, "it came while the next turn ran");
         let mut st = ended(); st.apply(&json!({"$":"PendingChanged","thread":"t1","count":1,"at":5})); assert_eq!(shown(&st, "t1"), None, "an approval waits");
         st.apply(&json!({"$":"PendingChanged","thread":"t1","count":0,"at":6})); assert_eq!(shown(&st, "t1"), Some("run the tests"));
         let mut st = ended(); st.apply(&json!({"$":"SettingSet","key":ON,"value":"off","at":5})); assert_eq!(shown(&st, "t1"), None, "turned off: gone at once");

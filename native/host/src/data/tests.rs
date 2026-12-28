@@ -699,6 +699,12 @@ async fn far_pushes_bot_history_reads() {
     h.mirrors().fold("peer", &[json!({"$":"SettingSet","key":format!("suggest.{TH}"),"value":"","at":7})]);
     let gone = far_pushes(&h.hub, &mut subs).await;
     assert!(gone.len() == 1 && gone[0]["thread"]["id"] == TH && gone[0]["thread"].get("suggest").is_none());
+    // closed, predicted meanwhile and opened again (the reply has it): that it goes is still said
+    let say = |v: &str, at: u64| h.mirrors().fold("peer", &[json!({"$":"SettingSet","key":format!("suggest.{TH}"),"value":v,"at":at})]);
+    say("commit it", 8); far_seed(&h.hub, &mut subs, TH);
+    assert!(far_pushes(&h.hub, &mut subs).await.is_empty());
+    say("", 9);
+    assert_eq!(far_pushes(&h.hub, &mut subs).await.len(), 1);
     reads();
     view.extra.store(1, Relaxed); // repeated warning
     assert!(far_pushes(&h.hub, &mut subs).await.is_empty());

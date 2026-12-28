@@ -1989,7 +1989,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                         val hasAtt = imgs.isNotEmpty() || files.isNotEmpty()
                         val spoken = if (dictate) DataVoice.dictated(id)?.takeIf { VoiceText.shouldMarkVoice(text, hasAtt, DataClient.has("voiceAttachments")) } else null
                         if (dictate) DataVoice.sent(id)
-                        DataClient.suggestAway = DataClient.suggestAway.sent(id)
+                        DataClient.suggestAway = DataClient.suggestAway.sent(id, predicted)
                         DataClient.send(id, text, imgs, voice = spoken, reply = DataClient.replying[id], files = files)
                         stick = true
                     }

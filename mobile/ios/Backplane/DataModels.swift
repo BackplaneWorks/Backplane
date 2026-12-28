@@ -463,22 +463,24 @@ struct DThread: Codable, Equatable, Identifiable, NestedThread {
         suggest = c.str(.suggest)
     }
 }
-/// The predicted prompts this phone no longer offers: `by` thread those put away with × (while the hub still says those very words), and the threads a
-/// message was `sent` to from here, and when (what comes before its turn runs is about the turn before it; over by itself after `sentFor`: the turn may run unseen).
+/// The predicted prompts this phone no longer offers: `by` thread those put away with × or by a message sent (while the hub still says those very words), and
+/// the threads a message was `sent` to from here, and when: what the hub says until its turn runs, or for `sentFor` (it may run unseen), is put away too.
 struct SuggestAway: Equatable {
     private var by: [String: String] = [:]
     private var waits: [String: Date] = [:]
     static let sentFor: TimeInterval = 10
     /// What the strip over the box shows of what the hub says; "" for nothing, while there is a draft or a turn runs.
-    func offer(_ thread: String, _ hub: String, draft: String, running: Bool = false, now: Date = Date()) -> String {
-        draft.isEmpty && !running && by[thread] != hub && waits[thread].map({ now.timeIntervalSince($0) > Self.sentFor }) ?? true ? hub : ""
+    func offer(_ thread: String, _ hub: String, draft: String, running: Bool = false) -> String {
+        draft.isEmpty && !running && by[thread] != hub && waits[thread] == nil ? hub : ""
     }
     mutating func put(_ thread: String, _ hub: String) { by[thread] = hub }
-    mutating func sent(_ thread: String, now: Date = Date()) { waits[thread] = now }
-    /// The hub's word now: another prediction (or none) ends the one put away, a running turn the wait after a send.
-    mutating func heard(_ thread: String, _ hub: String, running: Bool) {
+    /// `hub`: what it says there now.
+    mutating func sent(_ thread: String, _ hub: String, now: Date = Date()) { if !hub.isEmpty { by[thread] = hub }; waits[thread] = now }
+    /// The hub's word now: another prediction (or none) ends the one put away, a running turn or time the wait after a send.
+    mutating func heard(_ thread: String, _ hub: String, running: Bool, now: Date = Date()) {
+        if let at = waits[thread], running || now.timeIntervalSince(at) > Self.sentFor { waits[thread] = nil }
+        if waits[thread] != nil && !hub.isEmpty { by[thread] = hub }
         if let was = by[thread], was != hub { by[thread] = nil }
-        if running { waits[thread] = nil }
     }
 }
 /// A thread's memory progress, every word the hub's: the bar is `done` of `total`, `state` caught | behind | held.

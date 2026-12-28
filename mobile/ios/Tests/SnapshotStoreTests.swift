@@ -308,12 +308,14 @@ do {
     away.heard("t1", "", running: true)
     expect(away.offer("t1", "run the tests", draft: "") == "run the tests", "the same words again, after another turn")
     expect(away.offer("t1", "run the tests", draft: "", running: true).isEmpty, "a running turn hides it")
-    away.sent("t1"); away.heard("t1", "about the turn before", running: false)
+    away.sent("t1", ""); away.heard("t1", "about the turn before", running: false)
     expect(away.offer("t1", "about the turn before", draft: "").isEmpty, "it came after a message was sent")
     away.heard("t1", "", running: true); away.heard("t1", "commit it", running: false)
     expect(away.offer("t1", "commit it", draft: "") == "commit it", "the sent message's turn has run")
-    away.sent("t1", now: Date(timeIntervalSinceNow: -11))
-    expect(away.offer("t1", "commit it", draft: "") == "commit it", "its turn ran while another thread was on show")
+    away.sent("t1", "commit it", now: Date(timeIntervalSinceNow: -11)); away.heard("t1", "commit it", running: false)
+    expect(away.offer("t1", "commit it", draft: "").isEmpty, "the message still waits for its machine")
+    away.heard("t1", "run the tests", running: false)
+    expect(away.offer("t1", "run the tests", draft: "") == "run the tests", "its turn ran while another thread was on show")
 }
 
 print(String(format: "SnapshotStoreTests: PASS (cold split load=%.2f ms)", loadMs))

@@ -2390,7 +2390,7 @@ impl Actor {
             let mut ev = codex::ride_done_events(&th, &v, "into the running turn", now, !ride.is_empty()); ev.extend(with); ev.push(set(format!("ridden.{th}"), now.to_string(), now)); self.commit(ev).await;
             if let Some(re) = self.early.take() { let _ = re.send(Ok(())); }
             self.cwd = cwd.clone();
-            self.auto = true; // after the running step, in this turn (arrive.rs)
+            self.auto = true; self.by_person = false; // after the running step, in this turn (arrive.rs)
             self.claude_send(&t, &cwd, &msg, &block, &block, now).await; return Ok(())
         }
         if running && t.provider != "claude" && mode == RideMode::Steer && !quiet { // an active wake into a non-Claude running turn: it starts again at once with the note (and whatever waited), what it had streamed kept
@@ -3234,13 +3234,15 @@ impl Actor {
         if dropped { clear = true; self.cx.running = false; if let Some(e) = self.partial(at) { events.push(e) } }
         if clear { self.live_close().await; }
         // the guess goes after the turn's end, which newer Claudes say after the result (cmds.rs)
-        if !self.cx.running && !self.cmds.open("") { if let Some(text) = self.guess.take() {
-            // (not once the project was restored since, or the thread was given another session: another account)
-            let mut old = self.ag.restored.lock().unwrap().contains(&self.th);
-            if !old { let begun = events.iter().any(|e| e["$"] == "SessionSet"); old = !begun && self.ag.world().await.threads.get(&self.th).is_none_or(|t| t.session != self.cx.session); }
-            if !old && crate::present::suggest::on(&self.ag.hub.setting(crate::present::suggest::ON).await.unwrap_or_default()) { events.push(set(crate::present::suggest::key(&self.th), text, at)) }
-        } }
+        let guess = if !self.cx.running && !self.cmds.open("") { self.guess.take() } else { None };
         self.commit(events).await;
+        if let Some(text) = guess {
+            let asked = crate::present::suggest::on(&self.ag.hub.setting(crate::present::suggest::ON).await.unwrap_or_default());
+            let same = self.ag.world().await.threads.get(&self.th).is_some_and(|t| t.session == self.cx.session); // (not once the thread was given another session: another account)
+            // under one lock with a restore's own word (snapguard.rs): this is written before the restore clears it, or not at all
+            let restored = self.ag.restored.lock().unwrap();
+            if asked && same && !restored.contains(&self.th) { self.ag.hub.commit_later(vec![set(crate::present::suggest::key(&self.th), text, at)]) }
+        }
         if lost && self.session_lost().await { return }
         if let Some(a) = act { crate::settings::driver::spawn_act(self.ag.clone(), self.th.clone(), a) } // after the commit, from a task of its own
         if let Some(p) = &self.live_proc { for s in sends { let _ = p.input.try_send(s); } }

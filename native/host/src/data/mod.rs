@@ -2803,10 +2803,11 @@ fn far_guess(hub: &Hub, th: &str) -> String {
 }
 /// What an open far thread already shows when it is subscribed to: what the mirror adds after this is pushed (`far_pushes`).
 fn far_seed(hub: &Hub, subs: &mut Subs, th: &str) {
-    if !machines::is_far(th) || subs.far_rows.contains_key(th) { return }
+    if !machines::is_far(th) { return }
+    subs.far_suggest.insert(th.to_string(), far_guess(hub, th)); // (each time it is opened: the reply has it)
+    if subs.far_rows.contains_key(th) { return }
     let Some(page) = hub.far().and_then(|f| f.page(th, 0, 32)) else { return };
     let turn = hub.mirrors().shown(|far| machines::holder(far, th).map_or(String::new(), |(_, st)| st.threads.get(th).map_or(String::new(), |t| turn_word(t.turn.word()).to_string())));
-    subs.far_suggest.insert(th.to_string(), far_guess(hub, th));
     subs.far_rows.insert(th.to_string(), (page.rows.iter().filter(|r| r.thread == th).map(|r| r.id.clone()).collect(), turn));
 }
 /// A thread's row again for the lists and the thread's own subscriptions, when its memory progress moved (no log line says so).

@@ -36,17 +36,18 @@ test("a message sent ends it until its turn has run", () => {
   expect(s.offer("")).toBe("");
 });
 
-test("a message whose turn ran unseen does not hide the next one for good", () => {
+test("a message whose turn ran unseen does not hide the next one, one that still waits does", () => {
   const s = new Suggestion();
   const now = Date.now;
   try {
-    s.set("t1", undefined, false);
+    s.set("t1", "commit it", false);
     s.messageSent();
     s.set("t2", undefined, false);
+    Date.now = () => now() + 11_000;
     s.set("t1", "commit it", false);
     expect(s.offer("")).toBe("");
-    Date.now = () => now() + 11_000;
-    expect(s.offer("")).toBe("commit it");
+    s.set("t1", "run the tests", false);
+    expect(s.offer("")).toBe("run the tests");
   } finally { Date.now = now; }
 });
 
