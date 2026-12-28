@@ -428,13 +428,24 @@ async fn quote(ag: &Arc<Agents>, thread: &str, cwd: &str, a: &Value) -> (bool, V
     if !problems.is_empty() { return fail(&problems.join(" | ")) }
     let server = crate::settings::fab::server_of(&ag.hub.setting("order.server").await.unwrap_or_default());
     if server.is_empty() { return fail("the order server setting is not a usable address (https, or http to this machine only): nothing was sent") }
+    let placed = placed(ag, &root, &dir, &m).await;
+    if !placed.stops.is_empty() { return fail(&placed.stops.join(" | ")) }
     let now = now_s(); let ask = hub_id("q", now, ag.seq_n()); let detail = ask_detail(&dir, &m, &files, &server);
     let open: Vec<String> = ag.world().await.asks.keys().cloned().collect();
     let asked = Asked { thread: thread.into(), cwd: root, dir, files, manifest, server, fingerprint: fp }; let _ = asked_keep(&ag.hub.cfg.home, &ask, &asked);
     { let mut q = ag.order_asks.lock().unwrap(); q.retain(|k, _| open.contains(k)); q.insert(ask.clone(), asked); }
     let pend = ag.pending_ev(thread, 1, "", now).await;
     ag.commit_events(vec![json!({"$":"AskOpened","id":ask,"thread":thread,"kind":"approval","tool":"order_quote","detail":detail,"options":"","at":now}), pend]).await;
-    (true, json!(QUOTE_ASKED))
+    (true, if placed.notes.is_empty() { json!(QUOTE_ASKED) } else { json!(format!("{QUOTE_ASKED} Tell the person in a line: {}.", placed.notes.join("; "))) })
+}
+/// The order's placement files and parts lists against the design's do-not-populate parts (settings/order_placed.rs).
+async fn placed(ag: &Arc<Agents>, cwd: &Path, dir: &str, m: &Value) -> super::order_placed::Said {
+    if !super::order_placed::applies(m) { return Default::default() }
+    let cli = crate::files::kicad::ipc::runtime(&ag.hub).await.cli;
+    let (home, order, m) = (ag.hub.cfg.home.clone(), cwd.join(dir), m.clone());
+    let root = PathBuf::from(crate::files::kicad::canonical::design_root(&cwd.to_string_lossy()));
+    tokio::task::spawn_blocking(move || super::order_placed::check_with(&cli, super::order_placed::LIMIT, &home, &root, &order, &m)).await
+        .unwrap_or_else(|_| super::order_placed::Said { stops: vec!["the check of the do-not-populate parts failed, so nothing was sent".into()], notes: vec![] })
 }
 /// Od.wait: the person answered the files' approval. Send uploads; Not now tells the agent; a retired ask has no answer, and tells no one.
 pub fn answered(ag: &Arc<Agents>, ask: &str, thread: &str, answer: &str) {
@@ -563,6 +574,11 @@ async fn go(ag: &Arc<Agents>, q: Asked) {
     let home = ag.hub.cfg.home.clone(); let now = now_s(); let th = q.thread.clone();
     ag.commit_events(vec![json!({"$":"SettingSet","key":format!("order.wait.{th}"),"value":now.to_string(),"at":now})]).await;
     let (h2, s2, cwd, dir, files, seen) = (home.clone(), q.server.clone(), q.cwd.clone(), q.dir.clone(), q.files.clone(), q.manifest.clone());
+    // asked by a Backplane that did not check the do-not-populate parts, or the design was saved since: looked at once more before anything leaves
+    if let Some(m) = std::fs::read(q.cwd.join(&q.dir).join("manifest.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) {
+        let stops = placed(ag, &q.cwd, &q.dir, &m).await.stops;
+        if !stops.is_empty() { return wake(ag, &th, &format!("The person pressed Send, but nothing was sent: {}.", stops.join(" | "))).await }
+    }
     let up = tokio::task::spawn_blocking(move || {
         // the approval covers what the person saw: anything moved since is not sent (the server holds each file to the manifest's hash)
         match sendable(&cwd, &dir) { Some((_, ps, m)) if ps == files && m == seen => {} _ => return json!({"error":"the folder changed after the person approved it, so nothing was sent: export it again and ask once more"}) }

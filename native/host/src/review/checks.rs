@@ -4,6 +4,7 @@
 //! Laws `review_check_*`.
 use crate::fab::{drc, model::{self, Limit, Opts, Profile, Sel}, project::Choice};
 use crate::files::kicad::findings::{Anchor, Finding};
+use crate::settings::order_view::{csv_col, csv_rows, REF_COLS, SIDE_COLS};
 #[cfg(test)] use serde_json::json;
 use serde_json::Value;
 
@@ -18,7 +19,9 @@ fn src(l: &Limit) -> String { format!("{}, read {}", l.source, l.fetched) }
 // ---- what the board uses ----
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Part { pub reference: String, pub layer: String, pub x: f64, pub y: f64, pub rot: f64, pub smd: bool, pub value: String }
+pub struct Part { pub reference: String, pub layer: String, pub x: f64, pub y: f64, pub rot: f64, pub smd: bool, pub value: String,
+    /// marked do-not-populate; kept out of placement files
+    pub dnp: bool, pub no_pos: bool }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Usage {
     pub copper_layers: usize, pub thickness: Option<f64>,
@@ -65,13 +68,14 @@ pub fn usage(pcb: &str) -> Usage {
         let (x, y) = (it.next().unwrap_or(0.0), it.next().unwrap_or(0.0));
         let rot = f.find("(rotate ").and_then(|i| f[i + 8..].split(')').next()?.trim().parse().ok()).or(it.next()).unwrap_or(0.0);
         let value = f.find("(property \"Value\" ").map(|i| f[i + 18..].split('"').nth(1).unwrap_or("").to_string()).unwrap_or_default();
-        let smd = f.contains("(attr smd");
+        let attr: Vec<&str> = f.find("(attr ").and_then(|i| f[i + 6..].split(')').next()).unwrap_or("").split_whitespace().collect();
+        let (smd, dnp, no_pos) = (attr.contains(&"smd"), attr.contains(&"dnp"), attr.contains(&"exclude_from_pos_files"));
         for p in f.split("(pad ").skip(1) {
             if p.contains(" thru_hole ") || p.contains(" np_thru_hole ") { if let Some(d) = num_after(p, "(drill ").filter(|d| *d > 0.0) {
                 if u.drill_min.as_ref().map_or(true, |(m, _)| d < *m) { u.drill_min = Some((d, Anchor { doc: "pcb".into(), text: format!("Pad {} of {r}", p.split('"').nth(1).unwrap_or("")), reference: r.clone(), pin: format!("{r}.{}", p.split('"').nth(1).unwrap_or("")), ..Default::default() })) }
             } }
         }
-        if !r.is_empty() { u.parts.push(Part { reference: r, layer, x, y, rot, smd, value }) }
+        if !r.is_empty() { u.parts.push(Part { reference: r, layer, x, y, rot, smd, value, dnp, no_pos }) }
     }
     u
 }
@@ -248,11 +252,21 @@ pub fn assembly(u: &Usage, pos: Option<(&str, &str)>, assembled: bool) -> Vec<Fi
         if !u.parts.iter().any(|p| p.reference.to_ascii_uppercase().starts_with("FID")) { v.push(finding("assembly", "warning", "asm_fiducials", "No fiducials, and the standard assembly service needs them".into(), "Three or four 1 mm copper fiducials in a 2 mm mask opening, 3.35 mm or more from the edge (or on the panel's rails).".into(), vec![], "Add fiducials (Fiducial footprints) or ask for them on the panel rails")) }
     }
     if let Some((name, text)) = pos {
-        let mut rows: Vec<(String, String)> = vec![];
-        for l in text.lines().skip(1) { let c: Vec<&str> = l.split(',').map(|x| x.trim().trim_matches('"')).collect(); if c.len() >= 4 { rows.push((c[0].to_string(), c[3].to_string())) } }
-        let missing: Vec<&Part> = u.parts.iter().filter(|p| p.smd && !p.reference.to_ascii_uppercase().starts_with("FID") && !rows.iter().any(|(r, _)| r == &p.reference)).collect();
-        if !missing.is_empty() { v.push(finding("assembly", "warning", "asm_pos_missing", format!("{} placed parts are not in {name}: {}", missing.len(), missing.iter().take(8).map(|p| p.reference.as_str()).collect::<Vec<_>>().join(", ")), "The placement file is older than the board, or these parts are excluded.".into(), missing.iter().take(12).map(|p| part_anchor(&p.reference, &p.layer, p.x, p.y)).collect(), "Export the placement file again from the saved board")) }
-        let wrong: Vec<String> = rows.iter().filter_map(|(r, side)| { let p = u.parts.iter().find(|p| &p.reference == r)?; let bot = side.to_ascii_lowercase().starts_with('b'); ((p.layer == "B.Cu") != bot).then(|| r.clone()) }).collect();
+        const AGAIN: &str = "Export the placement file again from the saved board, with --exclude-dnp";
+        let table = csv_rows(text).unwrap_or_default();
+        let Some(at) = table.first().and_then(|h| csv_col(h, &REF_COLS)) else {
+            v.push(finding("assembly", "warning", "asm_pos_unread", format!("{name} could not be read: it has no Designator column, or a quote in it is never closed"), "Its parts were not compared with the board.".into(), vec![file_anchor(name)], AGAIN));
+            return v
+        };
+        let side = csv_col(&table[0], &SIDE_COLS);
+        if side.is_none() { v.push(finding("assembly", "warning", "asm_pos_no_side", format!("{name} has no Layer or Side column"), "Which side its parts go on is not said in it, so that was not compared with the board.".into(), vec![file_anchor(name)], AGAIN)) }
+        let cell = |r: &Vec<String>, i: usize| r.get(i).map_or(String::new(), |c| c.trim().to_string());
+        let rows: Vec<(String, Option<String>)> = table[1..].iter().map(|r| (cell(r, at), side.map(|i| cell(r, i)))).collect();
+        let off: Vec<&Part> = u.parts.iter().filter(|p| p.dnp && rows.iter().any(|(r, _)| r == &p.reference)).collect();
+        if !off.is_empty() { v.push(finding("assembly", "warning", "asm_pos_dnp", format!("{name} places {} parts marked do-not-populate: {}", off.len(), off.iter().take(8).map(|p| p.reference.as_str()).collect::<Vec<_>>().join(", ")), "The assembler may fit them.".into(), off.iter().take(12).map(|p| part_anchor(&p.reference, &p.layer, p.x, p.y)).collect(), AGAIN)) }
+        let missing: Vec<&Part> = u.parts.iter().filter(|p| p.smd && !p.dnp && !p.no_pos && !p.reference.to_ascii_uppercase().starts_with("FID") && !rows.iter().any(|(r, _)| r == &p.reference)).collect();
+        if !missing.is_empty() { v.push(finding("assembly", "warning", "asm_pos_missing", format!("{} placed parts are not in {name}: {}", missing.len(), missing.iter().take(8).map(|p| p.reference.as_str()).collect::<Vec<_>>().join(", ")), "The placement file is older than the board.".into(), missing.iter().take(12).map(|p| part_anchor(&p.reference, &p.layer, p.x, p.y)).collect(), "Export the placement file again from the saved board")) }
+        let wrong: Vec<String> = rows.iter().filter_map(|(r, side)| { let p = u.parts.iter().find(|p| &p.reference == r)?; let bot = side.as_ref()?.to_ascii_lowercase().starts_with('b'); ((p.layer == "B.Cu") != bot).then(|| r.clone()) }).collect();
         if !wrong.is_empty() { v.push(finding("assembly", "error", "asm_pos_side", format!("{name} puts {} on the other side than the board: {}", wrong.len(), wrong.iter().take(8).cloned().collect::<Vec<_>>().join(", ")), String::new(), vec![file_anchor(name)], "Export the placement file again from the saved board")) }
     }
     v
@@ -292,5 +306,19 @@ mod tests {
         assert_eq!(fs.iter().map(|f| (f.rule.as_str(), f.severity.as_str())).collect::<Vec<_>>(), [("bom_stock", "error"), ("bom_lifecycle", "warning"), ("bom_extended", "info"), ("bom_stock_low", "info")]);
         assert_eq!(sk, ["BOM stock: lookup pending for U3"], "a lookup still running is said per line, never guessed");
         assert_eq!(bom(&[], 5).1.len(), 1);
+    }
+    #[test] fn review_check_the_placement_file_against_the_boards_marks_and_sides() {
+        use crate::settings::order_placed::tests::{answers, project, MARKED};
+        let t = crate::plat::tmp::dir("review-pos"); let ps = [MARKED[0], MARKED[1], MARKED[2], ("R4", "F.Cu", "smd exclude_from_pos_files", false, true), ("R5", "F.Cu", "smd exclude_from_bom", false, false)];
+        project(&t, "b", &ps); let u = usage(&std::fs::read_to_string(t.join("b.kicad_pcb")).unwrap()); assert_eq!(u.parts.len(), 5);
+        let rules = |text: &str| assembly(&u, Some(("p.csv", text)), true).into_iter().filter(|f| f.rule.starts_with("asm_pos")).map(|f| (f.rule.clone(), f.title.rsplit(": ").next().unwrap().to_string())).collect::<Vec<_>>();
+        let one = |r: &str, t: &str| vec![(r.to_string(), t.to_string())];
+        // KiCad's own columns, a comma in every value, R3 on the bottom; then the Buy it skill's columns
+        assert_eq!(rules(&answers(&ps, &["pcb", "export", "pos", "--exclude-dnp"])), vec![], "as exported: nothing to say, neither of the part left out nor of the ones kept out on purpose");
+        assert_eq!(rules("Designator,Mid X,Mid Y,Rotation,Layer\nR1,25,-20,0,top\nR3,55,-20,90,bottom\nR5,85,-20,0,top\n"), vec![]);
+        assert_eq!(rules(&answers(&ps, &["pcb", "export", "pos"])), one("asm_pos_dnp", "R2"));
+        assert_eq!(rules("Designator,Mid X,Mid Y,Rotation,Layer\nR1,25,-20,0,top\nR3,55,-20,90,top\nR5,85,-20,0,top\n"), one("asm_pos_side", "R3"));
+        assert_eq!(rules("Designator,Mid X\nR1,25\nR3,55\nR5,85\n"), one("asm_pos_no_side", "p.csv has no Layer or Side column"));
+        assert_eq!(rules("R1,25,-20,0,top\n")[0].0, "asm_pos_unread"); assert_eq!(rules("Ref,Side\nR1,top\nR5,top\n"), one("asm_pos_missing", "R3"));
     }
 }
