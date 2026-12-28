@@ -7153,6 +7153,7 @@ export10.tip	Write a copy of this project that KiCad 10 opens. The project itsel
 export10.checking	Checking what KiCad 10 can hold…	KiCad 10で保持できる内容を確認しています…	Comprobando qué admite KiCad 10…
 export10.review	KiCad 10 cannot hold everything in this project. This is what differs in the copy. The project itself stays as it is.	このプロジェクトにはKiCad 10で保持できない内容があります。コピーで異なる点は次のとおりです。プロジェクト自体は変わりません。	KiCad 10 no admite todo lo que contiene este proyecto. Esto es lo que cambia en la copia. El proyecto no cambia.
 export10.nothing	KiCad 10 can hold everything in this project. The copy goes into a new folder.	このプロジェクトの内容はすべてKiCad 10で保持できます。コピーは新しいフォルダーに作成されます。	KiCad 10 admite todo lo que contiene este proyecto. La copia se guarda en una carpeta nueva.
+export10.unsaved	Not saved yet: {files}. The copy is made from the files on disk, without those edits. Cancel and save first to have them in it.	未保存: {files}。コピーはディスク上のファイルから作成されるため、これらの編集は含まれません。含めるには、キャンセルして先に保存してください。	Sin guardar: {files}. La copia se hace a partir de los archivos en disco, sin esos cambios. Para incluirlos, cancela y guarda primero.
 export10.writing	Writing the copy…	コピーを作成しています…	Creando la copia…
 export10.done	The KiCad 10 copy is in {path}. Changes made there don't come back into this project.	KiCad 10用のコピーは{path}にあります。そこでの変更はこのプロジェクトには反映されません。	La copia para KiCad 10 está en {path}. Los cambios que hagas allí no vuelven a este proyecto.
 export10.not.opened	It could not be opened: {why}	開けませんでした: {why}	No se pudo abrir: {why}
@@ -11312,6 +11313,9 @@ export10.group.skip	Not part of this project, left out	このプロジェクト�
 
     /// project.folder.silent = This project's folder does not answer: {folder}. Is its drive connected?
     static func project_folder_silent(folder: String) -> String { f("project.folder.silent", ["folder": folder]) }
+
+    /// export10.unsaved = Not saved yet: {files}. The copy is made from the files on disk, without those edits. Cancel and save first to have them in it.
+    static func export10_unsaved(files: String) -> String { f("export10.unsaved", ["files": files]) }
 
     /// export10.done = The KiCad 10 copy is in {path}. Changes made there don't come back into this project.
     static func export10_done(path: String) -> String { f("export10.done", ["path": path]) }

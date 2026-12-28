@@ -32,7 +32,7 @@ pub(crate) fn lacks(cli: &str, what: &str) -> Option<String> {
 }
 
 /// Whether a runtime's CLI is Blood's own, with or without `.exe`.
-pub(super) fn is_cli(cli: impl AsRef<Path>) -> bool {
+pub(crate) fn is_cli(cli: impl AsRef<Path>) -> bool {
     cli.as_ref().file_name().and_then(|n| n.to_str()).is_some_and(|n| {
         let n = n.strip_suffix(".exe").unwrap_or(n);
         n == CLI
@@ -515,6 +515,13 @@ async fn open_files(sock: &str, ext: &str) -> Result<Vec<(String, bool)>, String
                 .then(|| (path.to_owned(), d["modified"] == true))
         })
         .collect())
+}
+
+/// The board and schematic files Blood holds unsaved edits of.
+pub(crate) async fn unsaved_files(sock: &str) -> Result<Vec<String>, String> {
+    let mut all = open_files(sock, ".kicad_pcb").await?;
+    all.extend(open_schematics(sock).await?);
+    Ok(all.into_iter().filter(|(_, unsaved)| *unsaved).map(|(f, _)| f).collect())
 }
 
 /// Whether a file of this kind has unsaved edits, sub-sheets included. Blood answers GetOpenDocuments

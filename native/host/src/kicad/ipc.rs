@@ -1507,7 +1507,7 @@ async fn busy_on(i: &Ipc) -> bool {
     if i.tx.send(Msg::Busy(t)).is_err() { return true }
     !matches!(tokio::time::timeout(Duration::from_secs(2), r).await, Ok(Ok(false)))
 }
-pub(super) async fn ready_socket(project: &str) -> Option<String> {
+pub(crate) async fn ready_socket(project: &str) -> Option<String> {
     let (tx, rx) = oneshot::channel();
     IPC.get()?.tx.send(Msg::ReadySock { project: project.into(), reply: tx }).ok()?;
     rx.await.ok().flatten().map(|(sock, _)| sock)
