@@ -416,7 +416,31 @@ mod tests {
     impl Rig {
         fn draw(&self, n: u64) { self.hub.n.store(n, SeqCst); let _ = self.wake.try_send(()); }
         fn drain(&mut self) { while let Ok(m) = self.rx.try_recv() { match m { Ok(Some((i, t))) => { self.seen.push(i.size(0).width.0 as u64); if !self.hidden { self.asks.drawn(t); } } Ok(None) => {} Err(e) => self.errors.push(e) } } }
-        fn until(&mut self, what: &str, f: impl Fn(&Rig) -> bool) { let t = Instant::now(); loop { self.drain(); if f(self) { return } assert!(t.elapsed() < ms(8000), "{what}: seen {:?}, errors {:?}, open {}", self.seen, self.errors, self.hub.open.load(SeqCst)); std::thread::sleep(ms(2)); } }
+        fn until(&mut self, what: &str, mut f: impl FnMut(&Rig) -> bool) {
+            let t = Instant::now();
+            loop {
+                self.drain();
+                if f(self) { return }
+                assert!(t.elapsed() < ms(8000), "{what}: seen {:?}, errors {:?}, open {}, waiting {}, asking {}", self.seen, self.errors, self.hub.open.load(SeqCst), self.asks.waiting.load(SeqCst), self.hub.asking.load(SeqCst));
+                std::thread::sleep(ms(2));
+            }
+        }
+        /// Wait for `f` while advancing a FakeClock in 50 ms steps whenever a thread is paused in `until_drawn`, up to `cap` total.
+        /// Once `cap` is reached, advancing stops so a thread that never resumes fails at the 8 s guard with waiting/asking counts.
+        fn until_advancing(&mut self, what: &str, cap: Duration, mut f: impl FnMut(&Rig) -> bool) {
+            let mut advanced = Duration::ZERO;
+            self.until(what, move |r| {
+                if f(r) { return true }
+                if let Some(clk) = &r.hub.clock {
+                    if r.asks.waiting.load(SeqCst) > 0 && advanced < cap {
+                        let step = ms(50).min(cap - advanced);
+                        clk.advance(step);
+                        advanced += step;
+                    }
+                }
+                false
+            });
+        }
         fn shows(&mut self, n: u64) { self.until(&format!("picture {n}"), |r| r.seen.last() == Some(&n)); }
         fn pass(&mut self, d: u64) { let t = Instant::now(); while t.elapsed() < ms(d) { self.drain(); std::thread::sleep(ms(2)); } }
         /// this pane in a window, its tab shown
@@ -427,11 +451,7 @@ mod tests {
             self.shows(9); self.asks.act(); let mut n = 9;
             while self.hub.kept.load(SeqCst) < 2 || self.asks.open() < 2 {
                 if self.asks.open() == 2 {
-                    self.until("both questions waiting at hub", |r| {
-                        if r.hub.asking.load(SeqCst) == 2 || r.asks.open() < 2 { return true }
-                        if let Some(clk) = &r.hub.clock { if r.asks.waiting.load(SeqCst) > 0 { clk.advance(ms(50)); } }
-                        false
-                    });
+                    self.until_advancing("both questions waiting at hub", ms(super::POLL_MS), |r| r.hub.asking.load(SeqCst) == 2 || r.asks.open() < 2);
                 }
                 n += 1; assert!(n < 80, "no second question"); self.draw(n); self.shows(n);
             }
@@ -550,8 +570,7 @@ mod tests {
             let (mut r, clk) = rig_clock(true, trip, 0);
             if trip > 0 {
                 r.two();
-                clk.advance(ms(100));
-                r.until("far: both questions open", |r| r.hub.asking.load(SeqCst) == 2);
+                r.until_advancing("far: both questions open", ms(super::POLL_MS), |r| r.hub.asking.load(SeqCst) == 2);
             } else {
                 r.shows(9); r.asks.act();
                 r.until("near: first question open", |r| r.hub.asking.load(SeqCst) == 1);
@@ -603,8 +622,7 @@ mod tests {
             // `until_drawn`'s `apart` second-wait keeps the replaced question paused until fake time advances past it.
             if trip > 0 {
                 // Flush any `apart` wait left over from the replaced undrawn ticket above before checking rest desync.
-                clk.advance(ms(200));
-                r.until("far: both questions open at rest", |r| r.hub.asking.load(SeqCst) == 2);
+                r.until_advancing("far: both questions open at rest", ms(super::POLL_MS), |r| r.hub.asking.load(SeqCst) == 2);
                 r.hidden = true;
                 let base_seen = r.seen.len();
                 cur += 1; r.draw(cur);
@@ -624,8 +642,9 @@ mod tests {
                 clk.advance(ms(30));
                 assert_eq!(lock(&r.hub.asked).len(), asked_before_draw + 1, "far: replaced question did not wait for apart delay");
                 assert_eq!(r.asks.waiting.load(SeqCst), 1, "far: replaced question left until_drawn before apart delay");
-                clk.advance(ms(60));
-                r.until("far: replaced question resumes after apart delay", |r| lock(&r.hub.asked).len() >= asked_before_draw + 2);
+                r.until_advancing("far: replaced question resumes after apart delay", ms(super::POLL_MS), |r| {
+                    r.asks.waiting.load(SeqCst) == 0 && r.hub.asking.load(SeqCst) == 2 && lock(&r.hub.asked).len() >= asked_before_draw + 2
+                });
                 cur += 1; r.draw(cur); r.shows(cur);
                 r.forward();
             }
