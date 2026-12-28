@@ -7549,3 +7549,11 @@ accounts.google.note = Bots use only the accounts allowed them here. Sending mai
 # ---- project folder: its drive is gone or asleep (GPUI, web, iOS, Android) ----
 project.folder.silent = This project's folder does not answer: {folder}. Is its drive connected?
 project.folder.waiting = Waiting for the project's folder…
+# ---- splash screen (GPUI) ----
+gpui.splash.splash.screen = Splash screen
+gpui.splash.when.backplane.starts.in.studio = When Backplane starts in Studio
+gpui.splash.recent.projects = Recent projects
+gpui.splash.what.s.new = What's new
+gpui.splash.documentation = Documentation
+gpui.splash.more = More…
+gpui.splash.getting.started = Getting started

@@ -851,6 +851,8 @@ pub struct KicadPane {
     last_show: Option<u64>,
     /// the (top-level, container) last reported on screen to the Linux focus proxy (nc::note_pane_on_screen): taken off when either changes
     screen_key: Option<(u64, u64)>,
+    /// presses on KiCad's canvas so far: what lies over it and goes away at a click elsewhere counts on it (screens/splash.rs)
+    pub pressed: u32,
     focus: FocusHandle, keys: bool, pub light: bool, _subs: Vec<Subscription>,
     /// the fork's holder already in our save-set; reserved chords pressed in KiCad, waiting to be pressed in gpui
     kept: u64, pub press: Vec<String>,
@@ -1341,7 +1343,7 @@ impl KicadPane {
         KicadPane { fit: false, fit_seen: None, fit_looked: None, fit_last: None, fit_run: (None, 0), native, trouble: None,
             #[cfg(feature = "kicad-blood")]
             blood: None,
-            born: std::time::Instant::now(), edit_key: asked_key(!deferred_open(), trigger_key()), handoff_placed: None, handoff_over: false, host_sent: None, mac_show_held: None, mac_full: false, in_page: true, closing_pid: None, page_thread: String::new(), leave: LeaveState::default(), mac_raise: RaiseState::default(), mac_buried: false, mac_watching: false, mac_hot: None, mac_seen: (false, None), mac_pressed: false, mac_press: None, mac_looked: None, busy_sent: None, press_in: false, press_gave_keys: false, want_gerbers: Vec::new(), bound: String::new(), remote_rel: String::new(), remote_info: Value::Null, project, root, project_id, open, last_hub_open: hub_open, hub, container: None, toplevel: 0, attached: false, info: Value::Null, frames: Vec::new(), marker: Arc::default(), end_marker: Arc::default(), mac_covered: false, mac_settle: None, host_sends: Default::default(), host_unsent: false, last_root: (i32::MIN, 0), placed: None, last_place: None, last_show: None, screen_key: None,
+            born: std::time::Instant::now(), edit_key: asked_key(!deferred_open(), trigger_key()), handoff_placed: None, handoff_over: false, pressed: 0, host_sent: None, mac_show_held: None, mac_full: false, in_page: true, closing_pid: None, page_thread: String::new(), leave: LeaveState::default(), mac_raise: RaiseState::default(), mac_buried: false, mac_watching: false, mac_hot: None, mac_seen: (false, None), mac_pressed: false, mac_press: None, mac_looked: None, busy_sent: None, press_in: false, press_gave_keys: false, want_gerbers: Vec::new(), bound: String::new(), remote_rel: String::new(), remote_info: Value::Null, project, root, project_id, open, last_hub_open: hub_open, hub, container: None, toplevel: 0, attached: false, info: Value::Null, frames: Vec::new(), marker: Arc::default(), end_marker: Arc::default(), mac_covered: false, mac_settle: None, host_sends: Default::default(), host_unsent: false, last_root: (i32::MIN, 0), placed: None, last_place: None, last_show: None, screen_key: None,
             focus: cx.focus_handle(), keys: false, light: false, _subs: Vec::new(), kept: 0, press: Vec::new(), lent_at: None, poked: None, unmapped_since: None, remounts: None, unshown_since: None, unshown_asks: 0, reattached_for: None, adrift_held_at: None, override_kind: None, pending_show: None, chosen_at: 0, theme_sent: false, last_theme_sent: None, home: 0, conflicts: Vec::new(), coedit: Value::Null, save_failed: String::new(), coedit_dismissed_seq: 0, jobs: Vec::new(), ever_shown: Vec::new(), prewarm: Prewarm::default(), shown_once: false, at_px: None, markup_open: false, markup_request: None, dialogs_open: Vec::new(), took: None, await_close: None, press_focus: None, want_keys: opening_wants_keys(why), why, auto_taken_said: false, generation: None, mac_plan_said: String::new(), refocus: None, verify_handin: None, prewarm_guard: None, unexplained_reposted: false, focus_seen: (0, 0), focused_dialog: None, lifecycle: PaneLifecycleMachine::new(), popped_out: false, last_dpi_gen: nc::dpi_generation(), last_pane_px: None, mac_win_frame: None, starting_since: None, starting_said: 0, opening_timer: Arc::default() }
     }
     /// Edit pressed on this pane: KiCad ready but without a frame of the kind the pane wants: it is asked for one (a fresh frame).
@@ -2280,10 +2282,10 @@ impl KicadPane {
                 match e {
                     // the keyboard back to the client's window; a reserved chord is then pressed in gpui (after_frame, which has the window)
                     nc::Ev::Escape => { self.refocus = None; nc::hand_back(self.toplevel); self.keys = false; nc::grab_escape(self.toplevel, false); self.grab_click(c, true); nc::note_pane_keys(false); cx.notify(); }
-                    nc::Ev::Click => { self.chose("click"); if let Some(w) = editor_focus_target(self.in_page, self.want()) { self.grab_click(c, false); nc::focus(w); self.keys = true; self.touched(); nc::grab_escape(self.toplevel, true); nc::note_pane_keys(true); cx.notify(); } } // i18n-ok: a debug log cause (kicad_auto_to_deliberate)
+                    nc::Ev::Click => { self.chose("click"); self.pressed += 1; if let Some(w) = editor_focus_target(self.in_page, self.want()) { self.grab_click(c, false); nc::focus(w); self.keys = true; self.touched(); nc::grab_escape(self.toplevel, true); nc::note_pane_keys(true); cx.notify(); } } // i18n-ok: a debug log cause (kicad_auto_to_deliberate)
                     // the shield did the hand-in itself and replays the press: the state only (no second focus call landing
                     // after the replayed press, which closed a right click's menu before it opened)
-                    nc::Ev::ShieldClick => { self.chose("shield click"); if self.want().is_some() { self.grab_click(c, false); self.keys = true; self.touched(); nc::grab_escape(self.toplevel, true); nc::note_pane_keys(true); cx.notify(); } } // i18n-ok: a debug log cause (kicad_auto_to_deliberate)
+                    nc::Ev::ShieldClick => { self.chose("shield click"); self.pressed += 1; if self.want().is_some() { self.grab_click(c, false); self.keys = true; self.touched(); nc::grab_escape(self.toplevel, true); nc::note_pane_keys(true); cx.notify(); } } // i18n-ok: a debug log cause (kicad_auto_to_deliberate)
                     // Ctrl+Tab / Ctrl+Shift+Tab pressed in KiCad: cycle only the tabs shown on the strip, keeping KiCad's keyboard.
                     // `have` is the pane's own frames chained with the hub's (the same list `strip` uses), and feeds both `strip_tabs` and `next_open_tab`'s Simulator rule.
                     nc::Ev::Key(k) if k == "ctrl-tab" || k == "ctrl-shift-tab" => {
@@ -2298,7 +2300,7 @@ impl KicadPane {
                         // the comment chord and the management panels' keys are acted on here, from the event: replayed as a keystroke after a
                         // comment window had the keyboard they reached no action (gpui's dispatch in this window found none), so they go by name
                         if k == "ctrl-;" || k == ";" || k.starts_with("alt-shift-") { cx.emit(PaneKey(k)); } else { self.press.push(k); } cx.notify(); }
-                    nc::Ev::Focus(_) => { self.chose("KiCad's click focus (_BACKPLANE_FOCUS)"); if let Some(w) = self.want() { self.took = Some((w, std::time::Instant::now())); } if !self.keys { self.keys = true; self.touched(); nc::grab_escape(self.toplevel, true); self.grab_click(c, false); nc::note_pane_keys(true); cx.notify(); } } // i18n-ok: a debug log cause (kicad_auto_to_deliberate)
+                    nc::Ev::Focus(_) => { self.chose("KiCad's click focus (_BACKPLANE_FOCUS)"); self.pressed += 1; if let Some(w) = self.want() { self.took = Some((w, std::time::Instant::now())); } if !self.keys { self.keys = true; self.touched(); nc::grab_escape(self.toplevel, true); self.grab_click(c, false); nc::note_pane_keys(true); cx.notify(); } } // i18n-ok: a debug log cause (kicad_auto_to_deliberate)
                 }
             }
         } else {

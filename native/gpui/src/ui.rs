@@ -1627,6 +1627,7 @@ impl Render for Backplane {
             (on, on && self.screens.kicad_window.is_none() && self.kicad_for(t, cx).is_some() && crate::screens::viewer::holds_editor(t))
         };
         crate::screens::shell::frame(self, shell, shell_kicad, cx);
+        crate::screens::splash::frame(self, cx);
         // the editor interface's parts, made before the window's tree (each reads the app whole)
         use crate::screens::shell as sh;
         let docks = if shell { sh::docks(self, window, cx) } else { self.screens.term.place = None; Default::default() };
@@ -2399,6 +2400,7 @@ impl Render for Backplane {
             // a 0.14 home coming across: over setup and everything else of the window
             // the keys sheet, over setup too (? and F1 work there)
             .children(crate::screens::keysheet::view(cx, light, self.screens.keysheet, &self.local))
+            .children(crate::screens::splash::view(self, window, cx))
             // the comment window over the KiCad pane (Ctrl+;)
             .children(crate::screens::kcomment::view(self, cx, light, window))
             .children(crate::screens::migrate::view(cx, light, &self.data["migrate"]))

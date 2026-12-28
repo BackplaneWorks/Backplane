@@ -56,13 +56,15 @@ pub struct Local {
     /// Backplane's own editor interface around KiCad's canvas (screens/shell.rs) instead of the Classic window; the theme it was turned on
     /// over, given back when it is turned off ("": none kept)
     pub editor_shell: bool, pub shell_was: Vec<String>,
+    /// the splash screen when the app starts in Studio (screens/splash.rs)
+    pub splash: bool,
     /// what the person changed about a theme in the Theme panel, by the theme's id (theme.rs)
     pub tweaks: BTreeMap<String, crate::theme::Skin>,
     /// where that interface has its panels (screens/docking.rs, as it writes them; "": its own layout)
     pub dock: String,
 }
 impl Default for Local {
-    fn default() -> Self { Local { tweaks: BTreeMap::new(), dock: String::new(), editor_shell: false, shell_was: Vec::new(), diff_mode: String::new(), mech_shelf: Default::default(), lang: "auto".into(), theme: "hub".into(), viewer_bg: "auto".into(), viewer_bg_rgb: VIEWER_BG_SWATCHES[0].1, solid_renderer: "auto".into(), text_pct: 100, font: FONTS[0].0.into(), sidebar_px: 264, viewer_px: 0, sidebar_open: true, editor: String::new(), notifications: true, default_view: "last".into(), favs: vec![], shortcuts: BTreeMap::new(), split_hide: String::new(), split_main: 0., split_side: 0., streamer: false, streamer_share: true, streamer_apps: false, kicad_update_later: String::new(), app_channel: String::new(), side_tab: String::new(), viewer_detached: false, viewer_window: Vec::new() } }
+    fn default() -> Self { Local { tweaks: BTreeMap::new(), dock: String::new(), editor_shell: false, splash: true, shell_was: Vec::new(), diff_mode: String::new(), mech_shelf: Default::default(), lang: "auto".into(), theme: "hub".into(), viewer_bg: "auto".into(), viewer_bg_rgb: VIEWER_BG_SWATCHES[0].1, solid_renderer: "auto".into(), text_pct: 100, font: FONTS[0].0.into(), sidebar_px: 264, viewer_px: 0, sidebar_open: true, editor: String::new(), notifications: true, default_view: "last".into(), favs: vec![], shortcuts: BTreeMap::new(), split_hide: String::new(), split_main: 0., split_side: 0., streamer: false, streamer_share: true, streamer_apps: false, kicad_update_later: String::new(), app_channel: String::new(), side_tab: String::new(), viewer_detached: false, viewer_window: Vec::new() } }
 }
 
 pub fn path() -> Option<PathBuf> {
@@ -139,6 +141,7 @@ impl Local {
             }
             "sidebar-width" => self.sidebar_px = step(self.sidebar_px, if value == "-" { -1 } else { 1 }, SIDEBAR_PX),
             "sidebar-open" => self.sidebar_open = value == "on",
+            "splash" if matches!(value, "on" | "off") => self.splash = value == "on",
             "notifications" => self.notifications = value == "on",
             "streamer" => self.streamer = if value == "toggle" { !self.streamer } else { value == "on" },
             "streamer-share" => self.streamer_share = value == "on",

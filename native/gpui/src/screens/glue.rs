@@ -804,6 +804,7 @@ impl Backplane {
         super::settings::sync(self, cx);
         self.post_box_follows(cx);
         super::onboard::sync(self, cx);
+        super::splash::sync(self, cx);
         super::projects::sync(self, cx);
         super::plotview::report_state(self);
         super::follow::tick(self);

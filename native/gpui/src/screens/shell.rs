@@ -90,7 +90,7 @@ const VIEW3D: &[Row] = &[("From the top", "Z", "3d:3DViewer.Control.viewTop"), (
 pub fn menus(kind: &str) -> Vec<(&'static str, Vec<Row>)> {
     let place = if kind == "SCH" { PLACE_SCH } else { PLACE_PCB };
     let view = if kind == "PCB_3D" { VIEW3D } else { VIEW };
-    let all: [(&str, &[Row]); 10] = [("File", FILE), ("Edit", EDIT), ("View", view), ("Place", place), ("Route", ROUTE), ("Inspect", INSPECT), ("Agent", AGENT), ("Tools", TOOLS), ("Window", WINDOW), ("Help", &[("KiCad hotkeys…", "Ctrl+F1", "k:common.SuiteControl.listHotKeys"), ("Backplane shortcuts", "", "ui:keys")])]; // i18n-ok: drawn through trs
+    let all: [(&str, &[Row]); 10] = [("File", FILE), ("Edit", EDIT), ("View", view), ("Place", place), ("Route", ROUTE), ("Inspect", INSPECT), ("Agent", AGENT), ("Tools", TOOLS), ("Window", WINDOW), ("Help", &[("KiCad hotkeys…", "Ctrl+F1", "k:common.SuiteControl.listHotKeys"), ("Backplane shortcuts", "", "ui:keys"), ("-", "", ""), ("Splash screen", "", "ui:splash")])]; // i18n-ok: drawn through trs
     all.into_iter().filter_map(|(name, rows)| {
         let mut out: Vec<Row> = Vec::new();
         for r in rows.iter().filter(|r| r.0 == "-" || runs_in(r.2, kind)) { if r.0 != "-" || out.last().is_some_and(|l| l.0 != "-") { out.push(*r) } }
@@ -164,6 +164,7 @@ pub fn press(app: &mut Backplane, act: &str, window: &mut Window, cx: &mut Conte
             "palette" => app.palette_open(cx),
             "settings" => app.open_settings(cx),
             "keys" => { app.screens.keysheet = true; }
+            "splash" => super::splash::show(app, cx),
             "terminal" => app.term_toggle(window, cx),
             _ if a.starts_with("dock:") => { let id = &a[5..]; if on_show(app, id) { close(app, id, cx) } else { show(app, id, cx) } }
             _ if a.starts_with("lay:") => { app.screens.shell.dock = Some(Dock::layout(&a[4..])); keep(app); }
@@ -355,7 +356,7 @@ fn mini(l: &Look, id: String, icon: &'static str, tip: &str, of: &SharedString) 
 pub fn top(app: &mut Backplane, window: &mut Window, cx: &mut Context<Backplane>) -> AnyElement {
     let l = Look::of(app.light()); let k = kind(app, cx);
     let mut row = div().id("shell-top").flex_none().h(l.h(34.)).w_full().flex().items_center().bg(l.bar()).map(theme::heads).child(crate::art::probe("shell:top"))
-        .child(div().flex_none().px(px(10.)).child(crate::art::logo(l.light, 17., "shell-logo")));
+        .child(div().id("shell-mark").flex_none().h_full().px(px(10.)).flex().items_center().cursor_pointer().child(crate::art::logo(l.light, 17., "shell-logo")).on_click(cx.listener(|this, _, w, cx| press(this, "ui:splash", w, cx))));
     let titles = app.screens.shell.titles.clone();
     for (i, (name, _)) in menus(&k).into_iter().enumerate() {
         let on = app.screens.shell.menu == Some(i); let t = titles.clone();

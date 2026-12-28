@@ -7549,3 +7549,11 @@ accounts.google.note = Los bots solo usan las cuentas que se les permiten aquí.
 # ---- project folder: its drive is gone or asleep (GPUI, web, iOS, Android) ----
 project.folder.silent = La carpeta de este proyecto no responde: {folder}. ¿Está conectada su unidad?
 project.folder.waiting = Esperando la carpeta del proyecto…
+# ---- splash screen (GPUI) ----
+gpui.splash.splash.screen = Pantalla de inicio
+gpui.splash.when.backplane.starts.in.studio = Al iniciar Backplane en Studio
+gpui.splash.recent.projects = Proyectos recientes
+gpui.splash.what.s.new = Novedades
+gpui.splash.documentation = Documentación
+gpui.splash.more = Más…
+gpui.splash.getting.started = Primeros pasos

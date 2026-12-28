@@ -7572,3 +7572,11 @@ accounts.google.note = ボットが使うのは、ここで許可されたアカ
 # ---- project folder: its drive is gone or asleep (GPUI, web, iOS, Android) ----
 project.folder.silent = このプロジェクトのフォルダーが応答しません: {folder}。ドライブは接続されていますか？
 project.folder.waiting = プロジェクトのフォルダーの応答を待っています…
+# ---- splash screen (GPUI) ----
+gpui.splash.splash.screen = スプラッシュ画面
+gpui.splash.when.backplane.starts.in.studio = Studio で Backplane を起動したとき
+gpui.splash.recent.projects = 最近のプロジェクト
+gpui.splash.what.s.new = 新着情報
+gpui.splash.documentation = ドキュメント
+gpui.splash.more = その他…
+gpui.splash.getting.started = はじめに
