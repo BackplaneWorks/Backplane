@@ -418,7 +418,6 @@ struct DPresenceArg: Codable, Hashable {
     let amount: Double?
     /// How the value is written: "" as it is, "time", "datetime", "money" (docs/PHONE-DATA.md).
     let kind: String; let currency: String
-    var asTime: Bool { kind == "time" }
     enum CodingKeys: String, CodingKey { case k, v, `as`, currency }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)

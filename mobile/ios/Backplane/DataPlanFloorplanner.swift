@@ -15,7 +15,6 @@ private let pcbBoardFillRGB: UInt32 = 0x16201D
 private let pcbEdgeStrokeRGB: UInt32 = 0xD4E0DB
 private let pcbPartStrokeRGB: UInt32 = 0x7A9188
 private let pcbOverhangRGB: UInt32 = 0xF59E0B
-private let pcbRefdesRGB: UInt32 = 0x8FA39B
 private let pcbBadgeBgRGB: UInt32 = 0x111917
 private let pcbBadgeFgRGB: UInt32 = 0xEEF5F2
 private let pcbBadRedRGB: UInt32 = 0xEF4444
