@@ -51,9 +51,10 @@ fn candidates() -> Vec<PathBuf> {
     v
 }
 /// The stock KiCad 10.0.x kicad-cli on this machine, with its version.
-pub async fn find(runtime_cli: &str) -> Option<(PathBuf, String)> {
+pub async fn find(runtime_cli: &str) -> Option<(PathBuf, String)> { find_in(candidates(), runtime_cli).await }
+async fn find_in(places: Vec<PathBuf>, runtime_cli: &str) -> Option<(PathBuf, String)> {
     let mut seen = std::collections::HashSet::new();
-    for c in candidates() {
+    for c in places {
         if !c.is_file() || ours(&c, runtime_cli) || !seen.insert(std::fs::canonicalize(&c).unwrap_or(c.clone())) { continue }
         let cli = c.clone();
         let o = tokio::task::spawn_blocking(move || crate::files::kicad::ipc::cli_version_output_path(&cli)).await.ok().flatten();
@@ -196,6 +197,17 @@ mod tests {
     pub(super) fn v(rule: &str, sev: &str, uuids: &[&str], at: Option<(f64, f64)>) -> Finding {
         Finding { id: String::new(), source: "drc".into(), severity: sev.into(), rule: rule.into(), title: rule.into(), detail: String::new(), fix: String::new(),
             anchors: uuids.iter().map(|u| Anchor { doc: "pcb".into(), uuid: (*u).into(), x: at.map_or(0.0, |p| p.0), y: at.map_or(0.0, |p| p.1), at: at.is_some(), ..Default::default() }).collect() }
+    }
+    #[cfg(unix)]
+    #[tokio::test] async fn only_a_stock_kicad_10_is_found_never_one_of_ours() {
+        let t = crate::plat::tmp::dir("stockdrc find é"); let r: &Path = &t;
+        let put = |at: &str, version: &str| { let p = r.join(at).join("kicad-cli"); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); crate::plat::tmp::exe(&p, format!("#!/bin/sh\necho {version}\n")); p };
+        let (ours, next, old, stock) = (put("rt/bin", "10.0.8"), put("next/bin", "10.99.0-bp.18.1"), put("nine/bin", "9.0.4"), put("Program Files/KiCad/10.0/bin", "10.0.8"));
+        std::fs::write(r.join("rt/manifest.json"), "{}").unwrap();
+        let used = put("used/bin", "10.0.8"); let rt = used.to_string_lossy();
+        let all = vec![r.join("gone/kicad-cli"), ours.clone(), used.clone(), next.clone(), old, stock.clone()];
+        assert_eq!(find_in(all, &rt).await, Some((stock, "10.0.8".to_string())));
+        assert_eq!(find_in(vec![ours, used.clone(), next], &rt).await, None);
     }
     /// The whole stock run with stand-ins: a runtime cli whose `project downgrade` copies the board, and a stock cli (10.0.8) whose DRC
     /// reports the short the runtime missed; found by `find` (not one of ours), its extras compared against the runtime's findings.

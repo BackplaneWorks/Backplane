@@ -1,7 +1,7 @@
 //! kicad.export10 and the agents' kicad_export10: a project downgraded by kicad-cli into <home>/exports/..., through
 //! hub's guard script (scripts/kexport_guard.sh), with the report's words as consent. The rules are kicad/kexport.rs. A deadline
 //! returns to the caller without signalling the child: the command keeps its .busy folder until it exits.
-#[cfg(not(test))]
+#[cfg(all(not(windows), not(test)))]
 use super::git::proc;
 use super::git::Ran;
 use super::kicad::bj::{self, J};
@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use std::{collections::HashMap, sync::{Arc, Mutex}, time::Duration};
 
 const GUARD: &str = include_str!("scripts/kexport_guard.sh");
-#[cfg(not(test))]
+#[cfg(any(all(not(windows), not(test)), all(target_os = "linux", test)))]
 const OPEN: &str = include_str!("scripts/kexport_open.sh");
 const DEADLINE: Duration = Duration::from_secs(600);
 /// The line of the guard script that names the folder it exported into: a new one each time, so no earlier copy is lost.
@@ -183,26 +183,57 @@ pub async fn export(rt: &ipc::Env, home: &str, pro: &str, anyway: bool, asks: &A
 fn put(o: J, key: &str, v: J) -> J {
     match o { J::Obj(f) => { let mut n = vec![(key.to_string(), v)]; n.extend(f.into_iter().filter(|(k, _)| k != key)); J::Obj(n) } _ => J::obj(&[(key, v)]) }
 }
-/// KExport.open: the copy opened in stock KiCad 10 (or the file opener); a hub on a copied log opens nothing
-async fn open(o: J, pro: &str) -> J {
+/// The finished copy's folder as Windows writes it, where the person and the agent read it: it is put together with slashes.
+fn spelled(windows: bool, o: J) -> J {
+    let path = o.get_str("path", "").replace('/', "\\");
+    if !windows || path.is_empty() || o.get_str("export10", "") != "done" { return o }
+    let text = kx::success(&path);
+    put(put(o, "path", J::Str(path)), "text", J::Str(text))
+}
+/// What opens the copy on Windows: the window program beside `stock`, a stock KiCad 10's kicad-cli, and the project it is given. None: there is no
+/// such KiCad, or no such project in the copy, and the copy's folder is shown.
+#[cfg(any(windows, test))]
+fn window(stock: Option<&std::path::Path>, folder: &str, file: &str) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    let (gui, project) = (stock?.with_file_name("kicad.exe"), std::path::Path::new(folder).join(file));
+    (gui.is_file() && project.is_file()).then_some((gui, project))
+}
+/// Neither KiCad nor Explorer is waited for: Explorer ends with an error code also when it showed the folder.
+#[cfg(all(windows, not(test)))]
+async fn open_there(folder: &str, file: &str, runtime_cli: &str) -> Result<(), String> {
+    use std::{os::windows::process::CommandExt, process::Stdio};
+    let folder = super::misc::normalize_win_path(folder, None);
+    let stock = crate::review::stockdrc::find(runtime_cli).await;
+    if let Some((gui, project)) = window(stock.as_ref().map(|s| &*s.0), &folder, file) {
+        let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, &gui);
+        c.creation_flags(0).arg(&project).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        match c.spawn() { Ok(_) => return Ok(()), Err(e) => eprintln!("kicad.export10: {} did not start: {e}", gui.display()) }
+    }
+    super::misc::open_on_windows(&folder, false)
+}
+/// KExport.open: the copy opened in stock KiCad 10 (or the file opener); a hub on a copied log opens nothing. The copy is made by now:
+/// `openError` says only why it was not opened.
+async fn open(o: J, pro: &str, runtime_cli: &str) -> J {
     if crate::copy::on() { return o }
     #[cfg(test)]
     {
-        let _ = pro;
+        let _ = (pro, runtime_cli);
         return put(o, "openError", J::Str(String::new()));
     }
     #[cfg(not(test))]
     {
         let path = o.get_str("path", "").to_string();
         let file = pro.rsplit(crate::plat::fs::SEPS).next().unwrap_or("project.kicad_pro");
-        let r = within(proc("sh", &["-c", OPEN, "sh", &path, &format!("{path}{file}")], "/", &[])).await;
-        put(o, "openError", J::Str(if r.code == 0 { String::new() } else { bj::trim(&r.out).to_string() }))
+        #[cfg(windows)]
+        let failed = open_there(&path, file, runtime_cli).await.err();
+        #[cfg(not(windows))]
+        let failed = { let _ = runtime_cli; let r = within(proc("sh", &["-c", OPEN, "sh", &path, &format!("{path}{file}")], "/", &[])).await; (r.code != 0).then(|| bj::trim(&r.out).to_string()) };
+        put(o, "openError", J::Str(failed.unwrap_or_default()))
     }
 }
 /// The MCP tool kicad_export10 {path, force} (KExportMcp.run): the result, and whether it is a good answer (done or confirm). Never opens a GUI.
 pub async fn mcp(hub: &Arc<Hub>, thread: &str, path: &str, force: bool) -> (bool, Value) {
     let rt = ipc::runtime(hub).await; let home = hub.cfg.home.to_string_lossy().into_owned();
-    let r = export(&rt, &home, path, force, &Asks::Agent(thread), &unsaved(hub, path).await).await;
+    let r = spelled(cfg!(windows), export(&rt, &home, path, force, &Asks::Agent(thread), &unsaved(hub, path).await).await);
     (matches!(r.get_str("export10", ""), "done" | "confirm"), r.value())
 }
 
@@ -229,11 +260,11 @@ async fn run(hub: &Arc<Hub>, who: &Caller, id: &Value, p: &Value) -> Vec<Value> 
     let (rt, home) = (ipc::runtime(hub).await, hub.cfg.home.to_string_lossy().into_owned());
     let r = {
         let shown = p["unsaved"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_string)).collect();
-        export(&rt, &home, &pro, j.get_bool("anyway", false), &Asks::Person { report: j.get_str("report", ""), unsaved: shown }, &unsaved(hub, &pro).await).await
+        spelled(cfg!(windows), export(&rt, &home, &pro, j.get_bool("anyway", false), &Asks::Person { report: j.get_str("report", ""), unsaved: shown }, &unsaved(hub, &pro).await).await)
     };
     let state = r.get_str("export10", "").to_string();
     let text = r.get_str("text", "").to_string();
-    let out = if state == "done" { open(r, &pro).await } else { r };
+    let out = if state == "done" { open(r, &pro, &rt.cli).await } else { r };
     if state == "done" { // KExportJob.activity
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let _ = hub.commit(&json!({"$":"ActivityLogged","thread":thread,"act":format!("export10:{}:{id}:{now}", who.client),"tone":"info","kind":"kicad.export10","summary":text,"at":now})).await;
@@ -258,6 +289,33 @@ mod tests {
         let cli = |windows, p| guard_args(windows, ["h", "b", "p", "dry", p], &["--dry-run"])[7..].to_vec();
         assert_eq!(cli(true, r"C:\Program Files\KiCad\bin\kicad-cli.exe"), ["C:/Program Files/KiCad/bin/kicad-cli.exe", "--dry-run"]);
         assert_eq!(cli(false, r"/opt/a\b/kicad-cli"), [r"/opt/a\b/kicad-cli", "--dry-run"]);
+    }
+    #[test] fn the_copys_folder_is_written_the_windows_way_there_alone() {
+        let made = |state, path: &str| J::obj(&[("export10", J::str(state)), ("path", J::str(path)), ("text", J::str("t"))]);
+        let o = spelled(true, made("done", r"C:\Users\Zoë B\home/exports/b-1-2/kicad10-3/"));
+        let there = r"C:\Users\Zoë B\home\exports\b-1-2\kicad10-3\";
+        assert_eq!(o.get_str("path", ""), there); assert_eq!(o.get_str("text", ""), kx::success(there));
+        assert_eq!(spelled(false, made("done", r"/home/a\b/exports/")).value(), made("done", r"/home/a\b/exports/").value());
+        assert_eq!(spelled(true, made("error", "")).value(), made("error", "").value());
+    }
+    #[test] fn on_windows_the_copy_opens_in_a_kicad_10_with_its_window_or_as_a_folder() {
+        let (d, copy) = (tmp("Prögram Files"), tmp("My copies é")); let bin = std::path::Path::new(&*d).join("KiCad/10.0/bin"); std::fs::create_dir_all(&bin).unwrap();
+        let (cli, gui, file) = (bin.join("kicad-cli.exe"), bin.join("kicad.exe"), "My Bøard.kicad_pro");
+        let pro = std::path::Path::new(&*copy).join(file); std::fs::write(&pro, "{}").unwrap();
+        assert_eq!(window(Some(&cli), &copy, file), None, "a kicad-cli without its window");
+        std::fs::write(&gui, "").unwrap();
+        assert_eq!(window(Some(&cli), &copy, file), Some((gui, pro)));
+        assert_eq!(window(Some(&cli), &copy, "gone.kicad_pro"), None);
+        assert_eq!(window(None, &copy, file), None, "no KiCad 10");
+    }
+    #[cfg(target_os = "linux")]
+    #[test] fn on_linux_the_script_still_gives_the_project_to_a_stock_kicad_10() {
+        let (bin, copy) = (tmp("bin11"), tmp("copy 11 é")); let (pro, got) = (format!("{copy}/b.kicad_pro"), format!("{copy}/got"));
+        crate::plat::tmp::exe(&format!("{bin}/kicad-cli"), "#!/bin/sh\necho 10.0.8\n"); crate::plat::tmp::exe(&format!("{bin}/kicad"), format!("#!/bin/sh\nprintf %s \"$1\" > '{got}.part'; mv '{got}.part' '{got}'\n"));
+        let o = std::process::Command::new("sh").args(["-c", OPEN, "sh", &copy, &pro]).env("PATH", format!("{bin}:{}", std::env::var("PATH").unwrap())).output().unwrap();
+        assert!(o.status.success(), "{o:?}");
+        for _ in 0..200 { if std::path::Path::new(&got).exists() { break } std::thread::sleep(Duration::from_millis(20)); }
+        assert_eq!(std::fs::read_to_string(&got).unwrap(), pro);
     }
     #[tokio::test] async fn consent_follows_the_report_that_was_shown() {
         let (home, bin, proj) = (tmp("home"), tmp("bin"), tmp("proj")); let pro = format!("{proj}/My Board.kicad_pro"); std::fs::write(&pro, "{}").unwrap();

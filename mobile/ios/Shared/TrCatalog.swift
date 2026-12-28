@@ -7160,7 +7160,7 @@ export10.blocked	This project cannot be exported for KiCad 10: KiCad 10 would re
 export10.checks	KiCad 10 checks some things differently, so its ERC and DRC can show other findings on the same design.	KiCad 10は一部のチェック方法が異なるため、同じ設計でもERCとDRCの結果が変わることがあります。	KiCad 10 comprueba algunas cosas de otra manera, así que su ERC y su DRC pueden mostrar otros avisos en el mismo diseño.
 export10.writing	Writing the copy…	コピーを作成しています…	Creando la copia…
 export10.done	The KiCad 10 copy is in {path}. Changes made there don't come back into this project.	KiCad 10用のコピーは{path}にあります。そこでの変更はこのプロジェクトには反映されません。	La copia para KiCad 10 está en {path}. Los cambios que hagas allí no vuelven a este proyecto.
-export10.not.opened	It could not be opened: {why}	開けませんでした: {why}	No se pudo abrir: {why}
+export10.not.opened	The copy was made, but it could not be opened: {why}	コピーは作成されましたが、開けませんでした: {why}	La copia se creó, pero no se pudo abrir: {why}
 export10.more	{n, plural, one {# more line} other {# more lines}}	ほか{n, plural, other {#行}}	{n, plural, one {# línea más} other {# líneas más}}
 export10.group.lower	Changed for KiCad 10	KiCad 10用に変更	Cambia para KiCad 10
 export10.group.drop	Removed	削除	Se elimina
@@ -11342,7 +11342,7 @@ export10.why.runtime	KiCad 10 export needs a healthy Backplane KiCad runtime wit
     /// export10.done = The KiCad 10 copy is in {path}. Changes made there don't come back into this project.
     static func export10_done(path: String) -> String { f("export10.done", ["path": path]) }
 
-    /// export10.not.opened = It could not be opened: {why}
+    /// export10.not.opened = The copy was made, but it could not be opened: {why}
     static func export10_not_opened(why: String) -> String { f("export10.not.opened", ["why": why]) }
 
     /// export10.more = {n, plural, one {# more line} other {# more lines}}
