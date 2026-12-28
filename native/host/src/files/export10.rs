@@ -309,11 +309,23 @@ mod tests {
             let r = export(&env, &home, &pro, true, &person(&seen), &[]).await; assert!(r.get_str("text", "").starts_with("Backplane's export folder cannot be written to."), "{r:?}");
         }
         mode(0o700);
-        // one that runs is said to; the lock of one that was killed hours ago holds nobody up
-        std::fs::create_dir(&busy).unwrap();
-        let r = export(&env, &home, &pro, true, &person(&seen), &[]).await; assert!(r.get_str("text", "").starts_with("An export of this project is still running."), "{r:?}");
-        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 3600); std::fs::File::open(&busy).unwrap().set_modified(old).unwrap();
+        // one that runs is said to, also while only its KiCad is left; the lock of a killed one is free at once
+        let refused = |r: &J| r.get_str("text", "").starts_with("An export of this project is still running.");
+        let mut other = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+        let born = String::from_utf8(std::process::Command::new("sh").args(["-c", &format!("{}; born {}", &GUARD[GUARD.find("born()").unwrap()..GUARD.find("; old()").unwrap()], other.id())]).output().unwrap().stdout).unwrap();
+        assert!(!born.trim().is_empty());
+        let lock = |t: &str| std::fs::write(&busy, t).unwrap();
+        lock(&format!("4000000 1\n{} {}\n", other.id(), born.trim()));
+        let r = export(&env, &home, &pro, true, &person(&seen), &[]).await; assert!(refused(&r), "{r:?}");
+        other.kill().unwrap(); other.wait().unwrap();
         let r = export(&env, &home, &pro, true, &person(&seen), &[]).await; assert_eq!(r.get_str("export10", ""), "done", "{r:?}"); assert!(!std::path::Path::new(&busy).exists());
+        // its number belongs to another process by now
+        lock(&format!("{} 1\n", std::process::id()));
+        let r = export(&env, &home, &pro, true, &person(&seen), &[]).await; assert_eq!(r.get_str("export10", ""), "done", "{r:?}");
+        // a lock without a name: just made, or left so
+        lock(""); let r = export(&env, &home, &pro, true, &person(&seen), &[]).await; assert!(refused(&r), "{r:?}");
+        std::fs::File::options().write(true).open(&busy).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(120)).unwrap();
+        let r = export(&env, &home, &pro, true, &person(&seen), &[]).await; assert_eq!(r.get_str("export10", ""), "done", "{r:?}");
     }
     #[test] fn every_reply_names_its_request() {
         let r = named(vec![json!({"t":"reply","id":4,"ok":false,"error":"x"})], &json!({"ask": 7})); assert_eq!(r[0]["ask"], 7);
