@@ -1127,7 +1127,7 @@ mod tests {
         // >300 KiB file to verify chunked farblob transfer bypasses the 256 KiB /far/rpc request cap.
         let big_step: Vec<u8> = (0..(320 * 1024 + 17)).map(|i| ((i * 13) % 251) as u8).collect();
         std::fs::write(proj.join("mech/case.sc"), b"sc-v1").unwrap();
-        std::fs::write(proj.join("mech/big.step"), &big_step).unwrap();
+        std::fs::write(proj.join("mech/big.step.gz"), &big_step).unwrap();
         std::fs::write(proj.join("mech/other.sc"), b"other-v1").unwrap();
         owner
             .hub
@@ -1166,7 +1166,7 @@ mod tests {
         let pulled = sync_pull(&viewer.hub, &link, "p1", PullMode::Merge).await.unwrap();
         assert_eq!(pulled["pulled"], 3, "{pulled}");
         let mirror = cache_dir(&viewer.home, &link, "p1");
-        assert_eq!(std::fs::read(mirror.join("mech/big.step")).unwrap(), big_step);
+        assert_eq!(std::fs::read(mirror.join("mech/big.step.gz")).unwrap(), big_step);
         assert_eq!(std::fs::read(mirror.join("mech/case.sc")).unwrap(), b"sc-v1");
 
         // 2. Local edit >300 KiB -> sync_push via farblob::upload -> atomically lands on owner

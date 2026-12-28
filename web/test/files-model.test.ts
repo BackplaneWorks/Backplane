@@ -1,11 +1,17 @@
 import { describe, expect, test } from "bun:test";
-import { badgeOf, cellValue, compareCells, dragPayload, fuzzyFilter, handoffOf, nameProblem, parseCsv, sepOf, sortedOrder, viewerOf, withHits } from "../src/viewers/files-model";
+import { isImportOnlyStep, badgeOf, cellValue, compareCells, dragPayload, fuzzyFilter, handoffOf, nameProblem, parseCsv, sepOf, sortedOrder, viewerOf, withHits } from "../src/viewers/files-model";
 
 describe("files-model: which viewer a file opens in", () => {
+  test("packed and XML STEP sources cannot be overwritten by a plain export", () => {
+    for (const p of ["a.stpx", "a.STPZ", "a.stepz", "a.step.gz", "a.stp.gz"]) expect(isImportOnlyStep(p)).toBe(true);
+    for (const p of ["a.step", "a.stp", "a.stpxz", "a.gz"]) expect(isImportOnlyStep(p)).toBe(false);
+    expect(viewerOf("a.stpxz")).not.toBe("mech");
+  });
   test("design files hand off, documents get their viewer, the rest is code", () => {
     expect(viewerOf("boards/main/main.kicad_pcb")).toBe("board");
     expect(viewerOf("main.kicad_sch")).toBe("schematic");
-    for (const n of ["mech/case.sc", "a.STEP", "b.glb", "c.stl"]) expect(viewerOf(n)).toBe("mech");
+    for (const n of ["mech/case.sc", "a.STEP", "a.STPX", "a.stpZ", "a.StepZ", "a.step.gz", "a.STP.GZ", "a.osd", "b.glb", "c.stl"]) expect(viewerOf(n)).toBe("mech");
+    expect(viewerOf("data.gz")).toBe("archive");
     expect(viewerOf("README.md")).toBe("markdown");
     expect(viewerOf("bom.csv")).toBe("csv");
     expect(viewerOf("pos.TSV")).toBe("csv");

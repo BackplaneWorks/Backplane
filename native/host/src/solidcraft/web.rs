@@ -16,7 +16,7 @@ use std::{
 };
 use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-/// Pinned `solidcraft-web` release asset from `tangency-labs/solidcraft` v0.67.0.
+/// Pinned `solidcraft-web` release asset from `tangency-labs/solidcraft` v0.76.0.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebPin {
     pub version: &'static str,
@@ -28,13 +28,13 @@ pub struct WebPin {
 
 pub const WEB_PIN: WebPin = WebPin {
     version: runtime::VERSION,
-    asset: "solidcraft-web-0.67.0.zip",
-    root: "solidcraft-web-0.67.0",
-    sha256: "c097b3573dffa7e3c4735ff8e2ad4ced4be3e5131d72cb01fc48d4d672495384",
-    size: 110_833_494,
+    asset: "solidcraft-web-0.76.0.zip",
+    root: "solidcraft-web-0.76.0",
+    sha256: "4d02c917cdf1430796bbe2dbbce30f17b76bb747c670b45b3ccfd0c1c73de847",
+    size: 128_951_605,
 };
 
-/// Unpacked bundle cap (the 0.67.0 bundle unpacks well under 768 MiB).
+/// Unpacked bundle cap (the 0.76.0 bundle unpacks well under 768 MiB).
 pub const WEB_UNZIP_CAP: u64 = 768 << 20;
 
 /// Where managed web bundles live: `<home>/solidcraft/web` (or `%LOCALAPPDATA%\Backplane\solidcraft\web` on Windows).
@@ -616,14 +616,16 @@ pub fn render_index_html(b: &WebBundle) -> String {
 /// Generates `/solidcraft-web/bp-boot.js`: pre-seeds prefs, bridges `/files/get` & `/solidcraft-web/save` via OPFS/localStorage,
 /// and communicates with Web UI (`postMessage`) and Mobile WebViews (`webkit`/`BackplaneBridge`).
 pub fn render_boot_js(b: &WebBundle) -> String {
+    let step_xml = include_str!("../../../../web/src/browser-mode/step-xml.js");
     let js_json = serde_json::to_string(&format!("./{}", b.js)).unwrap_or_else(|_| "\"./solidcraft-web.js\"".into());
     let wasm_json = serde_json::to_string(&format!("./{}", b.wasm)).unwrap_or_else(|_| "\"./solidcraft-web_bg.wasm\"".into());
     format!(
         r#"window.__bpSolidCraftBootStarted = true;
+{step_xml}
 const JS_ENTRY = {js_json};
 const WASM_ENTRY = {wasm_json};
 const DESIGN_EXTS = new Set([".sc", ".solidcraft"]);
-const CAD_EXTS = new Set([".sc", ".solidcraft", ".step", ".stp", ".stl", ".3mf", ".iges", ".igs", ".obj", ".glb"]);
+const CAD_EXTS = new Set([".sc", ".solidcraft", ".step", ".stp", ".osd", ".stl", ".3mf", ".iges", ".igs", ".obj", ".glb"]);
 
 const params = new URLSearchParams(window.location.search);
 let currentThread = params.get("thread") || "";
@@ -704,6 +706,7 @@ function seedPrefs(theme) {{
 }}
 
 function extOf(p) {{
+  for (const suffix of [".step.gz", ".stp.gz"]) if (p.toLowerCase().endsWith(suffix)) return suffix;
   const i = p.lastIndexOf(".");
   return i >= 0 ? p.slice(i).toLowerCase() : "";
 }}
@@ -1234,6 +1237,7 @@ if (typeof FileSystemFileHandle === "function" && typeof FileSystemFileHandle.pr
 }}
 
 (async () => {{
+  const stagedParts = [];
   const t0 = performance.now();
   try {{
     const caps = {{
@@ -1251,7 +1255,13 @@ if (typeof FileSystemFileHandle === "function" && typeof FileSystemFileHandle.pr
     if (currentThread && currentPath) {{
       reportStage("fetch", baseOf(currentPath));
       try {{
-        const bytes = await fetchProjectFile(currentThread, currentPath);
+        let bytes = await fetchProjectFile(currentThread, currentPath);
+        if (extOf(currentPath) === ".stpx") {{
+          bytes = await stageStepXml(bytes, currentPath, `bp-active-${{INSTANCE_ID}}-`, async (temp, file) => {{
+            await writeBridgeFile(temp, await fetchProjectFile(currentThread, file));
+            stagedParts.push(temp);
+          }});
+        }}
         stagedName = await stageProjectFile(currentPath, bytes);
         await stageLinkedFiles(currentThread, stagedName === baseOf(currentPath) ? stagedName : "");
       }} catch (err) {{
@@ -1288,6 +1298,8 @@ if (typeof FileSystemFileHandle === "function" && typeof FileSystemFileHandle.pr
       op: "boot",
       error: err instanceof Error ? err.message : String(err),
     }});
+  }} finally {{
+    await Promise.all(stagedParts.map(removeBridgeFile));
   }}
 }})();
 "#
@@ -1472,7 +1484,7 @@ pub fn cookie_bootstrap_header(req: &Req) -> String {
     format!("Set-Cookie: bp_token={tok}; Path=/; HttpOnly; SameSite=Strict{secure}\r\n")
 }
 
-/// Streams `/solidcraft-web` and `/solidcraft-web/*` directly off disk (so the 216 MB `.wasm` is never buffered in RAM).
+/// Streams `/solidcraft-web` and `/solidcraft-web/*` directly off disk (so the full `.wasm` is never buffered in RAM).
 pub async fn serve_asset<W: AsyncWrite + Unpin>(
     hub: &Arc<Hub>,
     w: &mut W,
@@ -1729,7 +1741,7 @@ pub(crate) async fn handle_save_with(
     if !ops::plain_name(&last)
         || parent_rel.split('/').any(|p| p.starts_with('.'))
         || ops::zip_within(&rel)
-        || !super::is_cad(&rel)
+        || !super::is_cad(&rel) || super::is_packed_step(&rel) || rel.to_ascii_lowercase().ends_with(".stpx")
     {
         return save_reply(
             "400 Bad Request",
@@ -2044,6 +2056,12 @@ mod tests {
         assert_eq!(ok_rep.status, "200 OK");
         assert_eq!(std::fs::read(proj.join("mech/part.sc")).unwrap(), b"new-sc-bytes");
 
+        for file in ["part.STPX", "part.step.gz", "part.STPZ"] {
+            let url = format!("/solidcraft-web/save?thread=t1&path=mech%2F{file}");
+            let refused = handle_save_with(&hub, Some(&ag), &Req::new("POST", &url, vec![]), b"plain STEP".to_vec()).await;
+            assert_eq!(refused.status, "400 Bad Request");
+            assert!(!proj.join("mech").join(file).exists());
+        }
         // Non-CAD extension & traversal refused
         let bad_ext = handle_save_with(&hub, Some(&ag), &Req::new("POST", "/solidcraft-web/save?thread=t1&path=run.sh", vec![]), b"echo".to_vec()).await;
         assert_eq!(bad_ext.status, "400 Bad Request");

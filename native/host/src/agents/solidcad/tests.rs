@@ -608,3 +608,18 @@ async fn a_program_that_does_not_end_by_itself_is_killed() {
     let c = client::Client::start(&client::Spawn { program: (r.seam.cli)().unwrap(), mode: client::Mode::Headless, allow: vec![], env: vec![] }, Duration::from_secs(10)).await.unwrap();
     let t = Instant::now(); c.close(Duration::from_millis(300)).await; assert!(t.elapsed() < Duration::from_secs(5)); assert!(!c.alive() && r.log().ends_with("ended\n"));
 }
+
+#[test]
+fn code_mode_distinguishes_no_edits_from_refused_rollback() {
+    let reply = |result: Value| json!({"$content":[{"text":result.to_string()}]});
+    let mut result = json!({"commands":0,"reads":1,"dry_run":true,"rolled_back":false,"value":42,"output":"before"});
+    let read = super::script_result(true, &reply(result.clone()));
+    assert_eq!(read["success"], true);
+    assert_eq!(read["output"], "before\n42");
+    result["commands"] = json!(1);
+    result["rollback_refused"] = json!("another edit");
+    let failed = super::script_result(false, &reply(result));
+    assert_eq!(failed["success"], false);
+    let text = failed["output"].as_str().unwrap();
+    assert!(text.contains("before") && text.contains("another edit"));
+}

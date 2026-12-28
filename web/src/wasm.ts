@@ -485,9 +485,9 @@ class BackplaneWasmApp {
       else this.renderEmptyStage("No .kicad_sch file in OPFS workspace.");
     } else if (tab === "solid") {
       const target =
-        this.activeFile && /\.(sc|step|stp|stl|glb)$/i.test(this.activeFile)
+        this.activeFile && /\.(sc|solidcraft|stpx|ste?p(?:z|\.gz)?|osd|stl|glb)$/i.test(this.activeFile)
           ? this.activeFile
-          : this.files.find((f) => f.kind === "sc" || f.kind === "step" || f.kind === "glb" || f.kind === "stl")?.path;
+          : this.files.find((f) => f.kind === "sc" || f.kind === "step" || f.kind === "osd" || f.kind === "glb" || f.kind === "stl")?.path;
       if (target) await this.openFile(target, "solid");
       else this.renderEmptyStage("No .sc, .step, .stl, or .glb file in OPFS workspace.");
     } else if (tab === "split") {
@@ -513,7 +513,7 @@ class BackplaneWasmApp {
         ? "board"
         : lower.endsWith(".kicad_sch")
           ? "schematic"
-          : /\.(sc|step|stp|stl|glb)$/i.test(lower)
+          : /\.(sc|solidcraft|stpx|ste?p(?:z|\.gz)?|osd|stl|glb)$/i.test(lower)
             ? "solid"
             : "code");
 
@@ -579,12 +579,12 @@ class BackplaneWasmApp {
     this.stageEl.innerHTML = "";
 
     const pcbFile = this.files.find((f) => f.kind === "pcb")?.path;
-    const isCad = (p: string | null | undefined) => !!p && /\.(sc|step|stp|stl|glb)$/i.test(p);
+    const isCad = (p: string | null | undefined) => !!p && /\.(sc|solidcraft|stpx|ste?p(?:z|\.gz)?|osd|stl|glb)$/i.test(p);
     const cadFile = isCad(this.activeFile)
       ? this.activeFile!
       : isCad(this.lastCadPath)
         ? this.lastCadPath!
-        : this.files.find((f) => f.kind === "sc" || f.kind === "step" || f.kind === "glb" || f.kind === "stl")?.path;
+        : this.files.find((f) => f.kind === "sc" || f.kind === "step" || f.kind === "osd" || f.kind === "glb" || f.kind === "stl")?.path;
     if (!pcbFile || !cadFile) {
       this.renderEmptyStage("Split 2D | 3D requires at least one .kicad_pcb and one .sc/.step/.stl/.glb file in OPFS.");
       return;

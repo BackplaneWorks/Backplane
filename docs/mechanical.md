@@ -22,7 +22,7 @@ live on the machine running the hub, even when you use a browser or phone.
    writes isometric, front, top and right views under `mech/renders/`.
    The renders page also has **Refresh** to reload the parts list.
 
-The supported model formats are `.sc`, `.solidcraft`, `.step`, `.stp`, `.iges`, `.igs`, `.stl`, `.3mf`, `.obj` and `.glb`. On Linux and Windows desktop, Backplane embeds SolidCraft directly in the **Mech** tab; on macOS, web and phones, the hub uses `solidcraft-cli` (to convert `.sc`/`.solidcraft` designs) and the configured STEP mesher (`backplane-step2glb`) for 3D viewing. Legacy FreeCAD documents (`.FCStd`) are not displayed directly — export or convert them to a supported format first.
+The supported model formats are `.sc`, `.solidcraft`, `.step`, `.stp`, `.stpz`, `.stepz`, `.step.gz`, `.stp.gz`, `.stpx`, `.osd`, `.iges`, `.igs`, `.stl`, `.3mf`, `.obj` and `.glb`. On Linux and Windows desktop, Backplane embeds SolidCraft directly in the **Mech** tab; on macOS, web and phones, the hub uses `solidcraft-cli` (to convert `.sc`/`.solidcraft` designs) and the configured STEP mesher (`backplane-step2glb`) for 3D viewing. Legacy FreeCAD documents (`.FCStd`) are not displayed directly — export or convert them to a supported format first.
 
 A model can also stay elsewhere in the project. Open it from **Files** or **Project Home**,
 or ask the agent:
@@ -36,7 +36,7 @@ tab is for the KiCad board; standalone models belong on **Mech**.
 
 ## Model a part with an agent
 
-Install **SolidCraft** (`v0.67.0`) from onboarding or **Settings → CAD** (one-click download), or set `BACKPLANE_SOLIDCRAFT` when starting the hub; you can also install FreeCAD optionally for legacy `.FCStd` workflows (`BACKPLANE_FREECAD`). Existing GLB models can be viewed without a conversion.
+Install **SolidCraft** (`v0.76.0`) from onboarding or **Settings → CAD** (one-click download), or set `BACKPLANE_SOLIDCRAFT` when starting the hub; you can also install FreeCAD optionally for legacy `.FCStd` workflows (`BACKPLANE_FREECAD`). Existing GLB models can be viewed without a conversion.
 
 In the desktop **Mech** pane, open a local `.sc` file and choose **Code Mode**. Type `inspect.measure({}).total` and choose **Dry run** to see the result. Enter inserts a newline and Tab indents. **Run** applies the TypeScript to the current model and saves changes. Save any manual edits first. **Close Code Mode** returns to the full viewport. Your script stays in memory while the pane is open. The `.sc` file contains the design. From chat, ask an agent to use `solidcraft_run_script` for a checked edit or dry run.
 

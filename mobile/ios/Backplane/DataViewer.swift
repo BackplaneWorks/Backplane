@@ -1786,7 +1786,8 @@ private struct DataSolidCraftWebSheet: View {
     @State private var diagLog: [String] = []
     @State private var copied = false
 
-    private let bundledDir = SolidCraftLocalServer.bundleDirectory()
+    // The hub bridge stages the sibling STEP parts an XML assembly needs.
+    private var bundledDir: URL? { ext(path) == "stpx" ? nil : SolidCraftLocalServer.bundleDirectory() }
 
     private func stageText(stage: String, detail: String, done: Int64, total: Int64, fname: String) -> String {
         let name = detail.isEmpty ? fname : detail
@@ -1813,7 +1814,7 @@ private struct DataSolidCraftWebSheet: View {
     var body: some View {
         let fname = path.split(separator: "/").last.map(String.init) ?? path
         let hasBundled = bundledDir != nil
-        let showSave = hasBundled || status?.installed == true
+        let showSave = (hasBundled || status?.installed == true) && !importOnlyStepExt.contains(ext(fname))
         let loadingText = stageLabel.isEmpty ? Tr.k("solidcraft.web.loading") : stageLabel
         VStack(spacing: 0) {
             HStack(spacing: 10) {
@@ -1886,7 +1887,7 @@ private struct DataSolidCraftWebSheet: View {
                             thread: thread.id,
                             path: path,
                             light: scheme == .light,
-                            readOnly: status?.copy == true
+                            readOnly: status?.copy == true || importOnlyStepExt.contains(ext(fname))
                         ),
                         fname: fname,
                         loadingText: loadingText
@@ -2299,8 +2300,12 @@ struct DLoading: View {
 
 // Files: browse the project, preview what a phone can show, open a board, schematic or model in its tab
 private let imageExt: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "heic"]
-private let cadExt: Set<String> = ["step", "stp", "glb", "sc", "solidcraft", "iges", "igs", "stl", "3mf", "obj"]
-private func ext(_ n: String) -> String { (n.split(separator: ".").last.map(String.init) ?? "").lowercased() }
+private let importOnlyStepExt: Set<String> = ["stpx", "stpz", "stepz", "step.gz", "stp.gz"]
+private let cadExt: Set<String> = importOnlyStepExt.union(["osd", "step", "stp", "glb", "sc", "solidcraft", "iges", "igs", "stl", "3mf", "obj"])
+private func ext(_ n: String) -> String {
+    let lower = n.lowercased()
+    return importOnlyStepExt.first { lower.hasSuffix("." + $0) } ?? lower.split(separator: ".").last.map(String.init) ?? ""
+}
 private func sizeText(_ n: Int) -> String { n < 1024 ? "\(n) B" : n < 1 << 20 ? "\(n / 1024) KB" : "\(n >> 20) MB" }
 
 private struct EditorReply: Decodable { let opened: Bool?; let relative: String?; let location: String?; let editor: String? }

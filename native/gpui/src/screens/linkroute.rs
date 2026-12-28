@@ -114,13 +114,13 @@ pub fn design_file(p: &str) -> bool {
     let l = file_name(p).to_ascii_lowercase();
     let Some((stem, e)) = l.rsplit_once('.') else { return false };
     let inner = e.strip_prefix('g').map_or(false, |n| !n.is_empty() && n.len() <= 2 && n.bytes().all(|b| b.is_ascii_digit()));
-    !stem.is_empty() && (inner || matches!(e, "kicad_pcb" | "kicad_sch" | "kicad_pro" | "pcbdoc" | "schdoc" | "prjpcb" | "step" | "stp" | "sc" | "solidcraft" | "iges" | "igs" | "stl" | "3mf" | "obj" | "glb" | "gbr" | "gbrjob" | "gtl" | "gbl" | "gts" | "gbs" | "gto" | "gbo" | "gtp" | "gbp" | "gko" | "gm1" | "gml" | "drl" | "xln"))
+    !stem.is_empty() && (inner || cad_file(&l) || matches!(e, "kicad_pcb" | "kicad_sch" | "kicad_pro" | "pcbdoc" | "schdoc" | "prjpcb" | "gbr" | "gbrjob" | "gtl" | "gbl" | "gts" | "gbs" | "gto" | "gbo" | "gtp" | "gbp" | "gko" | "gm1" | "gml" | "drl" | "xln"))
 }
 /// A CAD or 3D model file opened in the embedded SolidCraft CAD pane.
 pub fn cad_file(p: &str) -> bool {
     let l = p.split(['#', '?']).next().unwrap_or(p).to_ascii_lowercase();
     let l = l.trim_end_matches(|c: char| c.is_ascii_digit() || c == ':');
-    [".step", ".stp", ".sc", ".solidcraft", ".iges", ".igs", ".stl", ".3mf", ".obj", ".glb"].iter().any(|x| l.ends_with(x))
+    crate::viewers::solidcraft_pane::is_cad_file(l)
 }
 /// A file KiCad edits (a board, a schematic, a KiCad project): its link offers Open in KiCad (embedded).
 pub fn kicad_file(p: &str) -> bool { let l = p.split(['#', '?']).next().unwrap_or(p).to_ascii_lowercase(); let l = l.trim_end_matches(|c: char| c.is_ascii_digit() || c == ':'); [".kicad_pcb", ".kicad_sch", ".kicad_pro"].iter().any(|x| l.ends_with(x)) }

@@ -606,7 +606,7 @@ impl Session {
     /// One try of `call_on`. `ask` set: the person has unsaved edits in the way, and nothing was done.
     #[allow(clippy::too_many_arguments)]
     async fn attempt(&self, seam: &Seam, tool: &str, args: &Value, guard: &Guard, pane_file: Option<&str>, answered: bool, notes: &mut Vec<String>, ask: &mut Option<Ask>) -> (bool, Value) {
-        if tool == "run_script" && args.get("document").is_some() {
+        if h::active_design_only(tool) && args.get("document").is_some() {
             return fail(json!({"error":"Use design to target a project file instead of document."}));
         }
         let preview = tool == "run_script" && args["dry_run"] == true;
