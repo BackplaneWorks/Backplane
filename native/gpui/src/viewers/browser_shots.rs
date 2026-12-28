@@ -548,7 +548,9 @@ mod tests {
         let mut r = rig(true, 40, 0); r.two(); let last = *r.seen.last().unwrap();
         // the last picture is broken off on its way, whichever question it answers, and the page rests after it
         r.hub.broken.store(1, SeqCst); r.draw(last + 1); r.shows(last + 1); r.forward(); assert!(r.errors.is_empty(), "said nothing, asked again: {:?}", r.errors);
-        r.pass(300); assert!(r.hub.open.load(SeqCst) <= 2 && r.asks.open() == r.hub.open.load(SeqCst), "{} at the hub, {} here", r.hub.open.load(SeqCst), r.asks.open());
+        // when the first question's picture broke, a new second line is dialled now, and the hub counts it when its thread begins, on a busy computer late: only a line that stays is left over
+        r.pass(300); let t = Instant::now(); r.until("as many lines at the hub as here", |r| r.hub.open.load(SeqCst) <= 2 && r.asks.open() == r.hub.open.load(SeqCst));
+        assert!(t.elapsed() < ms(2500), "not when the hub's hold ends: {:?}", t.elapsed());
     }
     #[test] fn a_hub_that_does_not_know_the_question_is_asked_as_ever() {
         let mut r = rig(false, 0, 0); r.shows(9); r.asks.act();
