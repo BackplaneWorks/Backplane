@@ -72,13 +72,15 @@ pub const METHODS: &[&str] = &["turn.start", "turn.interrupt", "ask.answer", "qu
 pub fn may(m: &str) -> bool { METHODS.contains(&m) }
 /// The params that name a thing (the ones renamed on the way)
 const KEYS: &[&str] = &["thread", "id", "bot", "routine", "task", "parent", "child", "project", "ask", "room"];
+/// A param value that names a thing elsewhere: has `~` and what precedes the first `~` is a non-empty link id, not a path (`/` or `\`).
+pub(crate) fn is_far_val(v: &str) -> bool { v.split_once('~').is_some_and(|(pre, _)| !pre.is_empty() && !pre.contains(['/', '\\'])) }
 /// `Fr.params.link`: the link a request's params name, "" for nothing elsewhere. The first field that decides wins: a renamed key holding a
 /// `<link>~<id>`, or `on` holding a machine's link that is not itself an id elsewhere.
 pub fn params_link(p: &Value) -> String {
     let Some(o) = p.as_object() else { return String::new() };
     for (k, v) in o {
         let Some(v) = v.as_str() else { continue };
-        if KEYS.contains(&k.as_str()) && is(v) { return link(v) }
+        if KEYS.contains(&k.as_str()) && is_far_val(v) { return link(v) }
         if k == "on" && !v.is_empty() && !is(v) { return v.to_string() }
     }
     String::new()
@@ -86,7 +88,7 @@ pub fn params_link(p: &Value) -> String {
 /// `Fr.params.local`: the params with that link's ids made local (the request as the owning hub takes it)
 pub fn params_local(p: &Value, l: &str) -> Value {
     let Some(o) = p.as_object() else { return p.clone() };
-    Value::Object(o.iter().map(|(k, v)| (k.clone(), match v.as_str() { Some(s) if KEYS.contains(&k.as_str()) && link(s) == l && is(s) => Value::String(local(s)), _ => v.clone() })).collect())
+    Value::Object(o.iter().map(|(k, v)| (k.clone(), match v.as_str() { Some(s) if KEYS.contains(&k.as_str()) && is_far_val(s) && link(s) == l => Value::String(local(s)), _ => v.clone() })).collect())
 }
 /// `Fr.reply.on`: the owning hub's reply on the receiving hub: the caller's request id back, and the thread a reply names made an id here
 pub fn reply_on(mut r: Value, id: &Value, l: &str) -> Value {
@@ -254,4 +256,21 @@ mod tests {
     }
     fn it(n: u64) -> Item { Item { n, c: json!(n) } }
     #[test] fn far_overlap_takes_new() { assert_eq!(take(5, 3, 8, &[it(4), it(6), it(8)]), Got { head: 8, items: vec![it(6), it(8)], gap: false }); }
+    #[test] fn params_link_and_local_ignore_paths_with_tilde() {
+        for path in [r"C:\Users\RUNNER~1\AppData\Local\Temp\p\b.kicad_pro", "/home/user/a~b/b.kicad_pro", r"\\server\a~b\x", "~/board/b.kicad_pro"] {
+            let p = json!({"project": path});
+            assert_eq!(params_link(&p), "", "{path}");
+            assert_eq!(params_local(&p, "L"), p, "{path}");
+        }
+        // a path in project does not stop the search: thread still yields L, and params_local leaves project untouched
+        let mixed = json!({"project": r"C:\Users\RUNNER~1\x", "thread": "L~t"});
+        assert_eq!(params_link(&mixed), "L");
+        assert_eq!(params_local(&mixed, "L"), json!({"project": r"C:\Users\RUNNER~1\x", "thread": "t"}));
+        // real far ids (including =<mid>~x and normal L~p) and `on` stay unchanged
+        assert_eq!(params_link(&json!({"project": "=m1~p1"})), "=m1");
+        assert_eq!(params_local(&json!({"project": "=m1~p1"}), "=m1"), json!({"project": "p1"}));
+        assert_eq!(params_link(&json!({"project": "L~p"})), "L");
+        assert_eq!(params_local(&json!({"project": "L~p"}), "L"), json!({"project": "p"}));
+        assert_eq!(params_link(&json!({"on": "L1", "project": "/home/user/a~b/b.kicad_pro"})), "L1");
+    }
 }
