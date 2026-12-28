@@ -64,6 +64,9 @@ fn troubles(s: &Value) -> Vec<String> {
     v
 }
 
+/// Whether no board is known because a file of the system cannot be read.
+fn unknown(s: &Value) -> bool { list(&s["boards"]).is_empty() && !list(&s["unread"]).is_empty() }
+
 /// Whether the file is another than the view last read or wrote. One that cannot be read counts as such.
 #[cfg_attr(not(feature = "kicad-blood"), allow(dead_code))]
 fn written_elsewhere(known: Option<&[u8]>, now: std::io::Result<Vec<u8>>) -> bool {
@@ -113,13 +116,15 @@ pub fn page(cx: &mut Context<Backplane>, light: bool, thread: &Value, facts: &Va
     let notes = |lines: Vec<String>, tone: &str| (!lines.is_empty()).then(|| with_rect(div().id("system-notes"), || "system:notes".to_string())
         .flex_shrink_0().max_h(px(120.)).overflow_y_scroll().px_2().py_1().bg(c("panel")).border_b_1().border_color(c("rule"))
         .text_size(crate::scale::tpx(11.)).text_color(c(tone)).children(lines.into_iter().map(|l| div().child(l))));
-    let wrong = troubles(s);
+    // a file that cannot be read says nothing about its boards: the reason stands in their place
+    let unread = |f: &str| list(&s["unread"]).iter().any(|u| st(u, "file") == f);
+    let wrong = if unknown(s) { vec![] } else { troubles(s) };
     if side != Show::Boards && !file.is_empty() && local {
         match editor(cx, &serde_json::json!({"kicad.engine": thread["viewer"]["kicadEngine"]}), file, side, light) {
             // i18n-ok: GPUI key context for the focused editor and its dialogs
             Editor::Here(view) => return whole(bar, div().size_full().flex().flex_col().children(notes(wrong, "warn"))
                 .child(with_rect(div().id("system-editor"), || "system:editor".to_string()).key_context("BloodEditor").flex_1().min_h_0().child(view)).into_any_element()),
-            Editor::Not(why) => return whole(bar, div().size_full().flex().flex_col().children(notes(vec![why], "warn")).children(notes(wrong, "warn")).child(boards(cx, light, s)).into_any_element()),
+            Editor::Not(why) => return whole(bar, div().size_full().flex().flex_col().children(notes(if unread(st(s, if side == Show::Assembly { "asm" } else { "sch" })) { vec![] } else { vec![why] }, "warn")).children(notes(wrong, "warn")).child(boards(cx, light, s)).into_any_element()),
         }
     }
     // the list alone: why, when a drawing was asked for
@@ -128,6 +133,7 @@ pub fn page(cx: &mut Context<Backplane>, light: bool, thread: &Value, facts: &Va
         _ if !local => vec![t("gpui.c.system.needs.local")],
         // told above it already when it is missing or cannot be read; the file is outside the folder otherwise
         _ if s["asm_missing"] == true && side == Show::Assembly => vec![],
+        _ if unknown(s) => vec![],
         _ => vec![t("gpui.c.system.outside.file")],
     };
     whole(bar, div().size_full().flex().flex_col().children(notes(why, "dim")).children(notes(wrong, "warn")).child(boards(cx, light, s)).into_any_element())
@@ -152,6 +158,7 @@ fn boards(cx: &mut Context<Backplane>, light: bool, s: &Value) -> AnyElement {
                 let _ = this.tx.try_send(Command::Action("system-board".into(), full.clone())); cx.notify();
             })))
     }).collect::<Vec<_>>();
+    if unknown(s) { return panestate::view(light, &PaneState::empty(troubles(s).join("\n"), String::new()), None) }
     if rows.is_empty() { return panestate::view(light, &PaneState::empty(t("gpui.c.system.no.boards"), String::new()), None) }
     div().id("system-boards").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().children(rows).into_any_element()
 }
@@ -269,7 +276,7 @@ mod held {
 
 #[cfg(test)]
 mod tests {
-    use super::{list, name, place, shown, st, troubles, written_elsewhere, Show}; // not `*`: gpui has a `test` of its own
+    use super::{list, name, place, shown, st, troubles, unknown, written_elsewhere, Show}; // not `*`: gpui has a `test` of its own
     use serde_json::{json, Value};
     fn two() -> Value { json!([
         {"title": "Rover", "sch": "r.kicad_mbsch", "asm": "r.kicad_mbasm", "sch_file": "/p/r.kicad_mbsch", "asm_file": "/p/r.kicad_mbasm", "unread": [], "boards": [{"title": "Main", "path": "m/m.kicad_pcb", "missing": true}, {"title": "Blank", "path": "", "missing": true}, {"title": "Ok", "path": "ok.kicad_pcb", "missing": false}]},
@@ -305,6 +312,6 @@ mod tests {
         let v = two();
         let a = troubles(&v[0]);
         assert!(a.len() == 2 && a[0].contains("Main") && a[0].contains("m/m.kicad_pcb") && a[1].contains("Blank"), "{a:?}");
-        assert!(troubles(&v[1])[0].contains("a.kicad_mbasm"));
+        assert!(troubles(&v[1])[0].contains("a.kicad_mbasm")); assert!(unknown(&v[1]) && !unknown(&v[0]) && !unknown(&json!({"boards": [], "unread": []})));
     }
 }
