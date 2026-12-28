@@ -1088,24 +1088,31 @@ mod tests {
         assert!(bad_bins.is_empty(), "src/bin helper spawns a child without CREATE_NO_WINDOW on Windows: {bad_bins:?}");
 
         // 2. Every `.creation_flags(` override in non-test host code must preserve NO_WINDOW / CREATE_NO_WINDOW (unless explicitly allowlisted).
-        const CLEAR_ALLOWED: [&str; 1] = ["files/misc.rs"]; // explorer.exe GUI launch intentionally clears NO_WINDOW
+        // Each file with as many as it has, no more and no fewer: one that is added is looked at too.
+        const CLEAR_ALLOWED: [(&str, usize); 2] = [
+            ("files/misc.rs", 1), // explorer.exe's own window
+            ("files/export10.rs", 1), // KiCad 10's own window, with the finished copy
+        ];
         let mut files = vec![];
         walk(&host.join("src"), &mut files);
         walk(&host.join("crates"), &mut files);
         let mut bad_flags = vec![];
         for f in files {
             let name = f.to_string_lossy().replace('\\', "/");
-            if name.ends_with("tests.rs") || name.ends_with("copy_gate.rs") || name.ends_with("copy_outs.rs") || name.contains("/tests/") || CLEAR_ALLOWED.iter().any(|a| name.ends_with(a)) { continue }
+            if name.ends_with("tests.rs") || name.ends_with("copy_gate.rs") || name.ends_with("copy_outs.rs") || name.contains("/tests/") { continue }
             let text = std::fs::read_to_string(&f).unwrap();
             let code = non_test_code(&text);
+            let mut clears = vec![];
             for (i, l) in code.lines().enumerate() {
                 let t = l.trim_start();
                 if t.starts_with("//") || !t.contains(".creation_flags(") { continue }
                 let keeps = t.contains("NO_WINDOW") || t.contains("CREATE_NO_WINDOW") || t.contains("0x0800_0000") || t.contains("0x08000000");
-                if !keeps { bad_flags.push(format!("{name}:{}", i + 1)); }
+                if !keeps { clears.push(format!("{name}:{}", i + 1)); }
             }
+            let allowed = CLEAR_ALLOWED.iter().find(|a| name.ends_with(a.0)).map_or(0, |a| a.1);
+            if clears.len() != allowed { bad_flags.push(format!("{name}: {} of {allowed} allowed: {clears:?}", clears.len())); }
         }
-        assert!(bad_flags.is_empty(), "creation_flags() clears CREATE_NO_WINDOW (include NO_WINDOW or allowlist GUI launch): {bad_flags:?}");
+        assert!(bad_flags.is_empty(), "creation_flags() clears CREATE_NO_WINDOW (include NO_WINDOW, or count a GUI launch in CLEAR_ALLOWED): {bad_flags:?}");
     }
 
     /// A raw socket to another machine is not a child process, so the gate above does not see it: every non-test connect is on this list,
