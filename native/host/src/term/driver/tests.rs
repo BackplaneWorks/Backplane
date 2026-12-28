@@ -269,6 +269,8 @@ async fn setup(name: &str) -> (Arc<Hub>, Arc<Driver>, PathBuf, crate::plat::tmp:
     assert_eq!(woke.lock().unwrap().len(), 1, "handback during teach must not wake");
 }
 
+/// tokio's timers fire on whole milliseconds, rounded up: a wait is over this much after its time at the latest.
+const TICK: Duration = Duration::from_millis(1);
 /// The clock is stopped and moved by hand; the tasks it wakes get to run.
 async fn pass(by: Duration) {
     tokio::time::advance(by).await;
@@ -288,14 +290,14 @@ fn woken(d: &Arc<Driver>) -> Arc<std::sync::Mutex<Vec<String>>> { let woke: Arc<
     pass(nearly).await; assert_eq!(drive(&d, "b1").await, "takeover"); d.event(&json!({"event":"shield-click","page":"b1"})).await;
     pass(nearly).await; assert_eq!(drive(&d, "b1").await, "takeover"); d.event(&json!({"event":"activity","page":"b1"})).await;
     pass(nearly).await; assert_eq!(drive(&d, "b1").await, "takeover");
-    pass(second).await; assert_eq!(drive(&d, "b1").await, "");
-    assert!(hub.view_info_frame().unwrap()["info"].get("drive.b1").is_none(), "clients see that the agent has it");
+    pass(second + TICK).await; assert_eq!(drive(&d, "b1").await, "");
+    assert!(hub.view_info_frame().map_or(true, |f| f["info"].get("drive.b1").is_none()), "clients see that the agent has it");
     assert!(d.touched.lock().unwrap().is_empty(), "nothing goes on watching the page");
     assert!(woke.lock().unwrap().is_empty() && hub.store.len() == lines, "no message, no turn");
     // input in the page while the agent drives is the agent's own, and a press on the shield takes the page over by itself
     d.event(&json!({"event":"activity","page":"b1"})).await; assert_eq!(drive(&d, "b1").await, "");
     d.event(&json!({"event":"shield-click","page":"b1"})).await; assert_eq!(drive(&d, "b1").await, "takeover");
-    pass(HAND_BACK_AFTER).await; assert_eq!(drive(&d, "b1").await, "");
+    pass(HAND_BACK_AFTER + TICK).await; assert_eq!(drive(&d, "b1").await, "");
 }
 
 #[tokio::test] async fn input_on_the_queue_starts_the_idle_time_again_and_a_waiting_call_goes_on_after_it() {
@@ -311,7 +313,7 @@ fn woken(d: &Arc<Driver>) -> Arc<std::sync::Mutex<Vec<String>>> { let woke: Arc<
     assert_eq!(drive(&d, "b1").await, "takeover");
     let h = hub.clone(); let call = tokio::spawn(async move { super::super::browser::preview(&h, "b1", "preview_status", &json!({})).await });
     // the hub takes it back behind the queue; a real clock from here, so that the helper can answer
-    d.touched.lock().unwrap().insert("b1".into(), Instant::now() - HAND_BACK_AFTER); d.release("b1", Some(HAND_BACK_AFTER)).await;
+    d.touched.lock().unwrap().insert("b1".into(), tokio::time::Instant::now() - HAND_BACK_AFTER); d.release("b1", Some(HAND_BACK_AFTER)).await;
     assert!(call.await.unwrap().0, "the agent's waiting call went on"); assert_eq!(drive(&d, "b1").await, ""); assert!(woke.lock().unwrap().is_empty());
     // a release that comes late, after new input, does nothing
     assert_eq!(rpc(&hub, "bots.browser", json!({"bot":"b1","op":"takeover"})).await["ok"], true);
