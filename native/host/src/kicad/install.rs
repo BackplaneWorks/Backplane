@@ -89,7 +89,7 @@ pub fn blood_package() -> Option<&'static Package> {
         .filter(|p| too_old(p, &os_version()).is_none())
 }
 /// What KiCad Blood does not have, or needs, compared with regular Backplane KiCad.
-pub const BLOOD_LOSSES: &str = "Not included yet: design blocks, Append Board, some less used commands, and KiCad's separate windows. The simulator needs ngspice on the computer KiCad runs on. A project with only multi-board files does not open yet.";
+pub const BLOOD_LOSSES: &str = "Not included yet: design blocks, Append Board, some less used commands, and KiCad's separate windows. The simulator needs ngspice on the computer KiCad runs on.";
 /// This hub's package (the hub's own OS, never a connecting client's); None where none is published or this OS is older than the package's
 /// floor (`too_old`): a runtime that would not start is never installed.
 /// The pin is the signed feed's when it has taken a newer one for this platform (`pins::taken`), else the compiled one.
