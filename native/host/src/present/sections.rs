@@ -3571,9 +3571,10 @@ pub fn build_and_jump_cached_with_page(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn build_and_jump_cached_with_page_deferred(
-    st: &State,
-    rows: &[MergedProject],
+pub fn build_and_jump_cached_with_page_deferred_far<'a>(
+    st: &'a State,
+    far: &'a [(String, &'a State)],
+    rows: &'a [MergedProject<'a>],
     bub: &Value,
     c: &Ctx,
     cached_jump: Option<Value>,
@@ -3582,8 +3583,8 @@ pub fn build_and_jump_cached_with_page_deferred(
     page_req: Option<(&str, bool)>,
     defer_jump: bool,
 ) -> (Value, JumpOut, Value, Option<Value>, Option<CachedPageOut>) {
-    let look = look_up_facts(st, &[], rows, None, c, page_req, true);
-    build_and_jump_cached_with_page_inner(st, &[], rows, bub, c, cached_jump, cached_groups_to, cached_chats, page_req, true, defer_jump, None, look)
+    let look = look_up_facts(st, far, rows, None, c, page_req, true);
+    build_and_jump_cached_with_page_inner(st, far, rows, bub, c, cached_jump, cached_groups_to, cached_chats, page_req, true, defer_jump, None, look)
 }
 
 /// What one build found in `proj_facts_cache`. The cache is looked into once per build and the hits are copied out: a project whose threads were
@@ -3843,12 +3844,16 @@ fn build_and_jump_cached_with_page_lazy_far_impl<'a>(
 ) -> (Value, JumpOut, Value, Option<Value>, Option<CachedPageOut>) {
     // Hydrate every deferred project without a hit (query, snooze, uncached page_req target, cold or changed entry);
     // the ones with a hit stay empty and are drawn from it.
-    let look = look_up_facts(st, far, rows, Some(lazy), c, page_req, skip_usage);
-    for (pi, cm_idx) in lazy.deferred.iter().enumerate() {
-        if let (Some(cm_idx), None) = (cm_idx, &look.hits[pi]) {
-            rows[pi].threads = lazy.cm.hydrate_project_threads(*cm_idx, st, far);
+    let look = {
+        prof!("present.sections.hydrate");
+        let look = look_up_facts(st, far, rows, Some(lazy), c, page_req, skip_usage);
+        for (pi, cm_idx) in lazy.deferred.iter().enumerate() {
+            if let (Some(cm_idx), None) = (cm_idx, &look.hits[pi]) {
+                rows[pi].threads = lazy.cm.hydrate_project_threads(*cm_idx, st, far);
+            }
         }
-    }
+        look
+    };
     #[cfg(test)]
     if let Some(f) = AFTER_FACTS_LOOK.with(|h| h.get()) { f() }
     build_and_jump_cached_with_page_inner(st, far, rows, bub, c, cached_jump, cached_groups_to, cached_chats, page_req, skip_usage, defer_jump, Some(lazy), look)

@@ -192,10 +192,10 @@ fn demote(old: Box<SentPicture>) -> Option<Picture> {
         crate::present::screen::drop_off_thread(old);
         return None;
     }
-    if private <= 8192 {
+    if private <= 24576 {
         // A short serialized object can still have many tiny nodes.
         let charge = bytes - private + expanded;
-        if expanded <= 32 << 10 && charge <= COLD_BODY_BYTES {
+        if expanded <= 96 << 10 && charge <= COLD_BODY_BYTES {
             return Some(Picture::Shell(old, charge));
         }
     }
@@ -1850,13 +1850,17 @@ impl Hub {
         let body = Value::Object(body);
         let draft = p["session"]["drafts"][p["session"]["sel"].as_str().unwrap_or("")].as_str().unwrap_or("");
         let mut decoded = None;
-        let old = c.sent.iter().find(|s| s.token == base).and_then(|item| match &item.picture {
-            Picture::Current(pic) | Picture::Shell(pic, _) => Some(pic.as_ref()),
-            Picture::Previous(bytes) => {
-                decoded = SentPicture::thaw(bytes);
-                decoded.as_ref()
-            }
-        });
+        let old = if base.is_empty() {
+            None
+        } else {
+            c.sent.iter().find(|s| s.token == base).and_then(|item| match &item.picture {
+                Picture::Current(pic) | Picture::Shell(pic, _) => Some(pic.as_ref()),
+                Picture::Previous(bytes) => {
+                    decoded = SentPicture::thaw(bytes);
+                    decoded.as_ref()
+                }
+            })
+        };
         let mut meta = Map::with_capacity(4); meta.insert("version".into(), json!(1));
         let out = match old.and_then(|old_s| {
             let ctx = crate::delta::SnapDiffCtx {

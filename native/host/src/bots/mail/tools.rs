@@ -33,6 +33,61 @@ pub fn tool(name: &str) -> Value {
         _ => Value::Null,
     }
 }
+/// Off-lock snapshot of thread identity & bot metadata from `World` so `mail_box`, `mail_tool`,
+/// and `mail_send_tool` resolve `mail.on`, `uber.bot`, `private_is`, `run_of`, and `scope` with
+/// zero `DiskMap` preads under `bots.world`.
+struct ThreadScopeSnap {
+    settings: crate::ckpt::DiskMap,
+    raw_run: Option<super::mailbox::Run>,
+    bot_for_thread: Option<String>,
+    live_bots: std::collections::HashMap<String, String>,
+    conv_parts: Vec<String>,
+    conv_last: u64,
+}
+impl ThreadScopeSnap {
+    fn from_world(w: &World, thread: &str, conv: &str) -> Self {
+        let live_bots: std::collections::HashMap<String, String> = w.bots.values()
+            .filter(|b| !b.deleted)
+            .map(|b| (b.id.clone(), b.thread.clone()))
+            .collect();
+        let bot_for_thread = w.bots.values().find(|b| !b.deleted && b.thread == thread).map(|b| b.id.clone());
+        let raw_run = w.mail.run_of(thread).cloned();
+        let (conv_parts, conv_last) = if conv.is_empty() {
+            (Vec::new(), 0)
+        } else {
+            let c = w.mail.conv(conv);
+            (c.parts, c.last)
+        };
+        Self { settings: w.settings.clone(), raw_run, bot_for_thread, live_bots, conv_parts, conv_last }
+    }
+    fn resolve(&self, thread: &str) -> (bool, bool, String, bool) {
+        let on = self.settings.get("mail.on").as_deref() == Some("on");
+        let (ub, ub_is_triage_owner) = super::run::resolve_uber_off_lock(&self.settings, &self.live_bots);
+        let uber_is = |bot: &str| !bot.is_empty() && !bot.contains('~') && ub == bot;
+        let private_owner = |th: &str| -> String {
+            let Some(rest) = th.strip_prefix("mailcoord-") else { return String::new() };
+            let bot = self.settings.get(&format!("mail.private.owner.{th}")).map(|v| v.into_owned()).unwrap_or_default();
+            if uber_is(&bot) && rest.strip_prefix(bot.as_str()).is_some_and(|r| r.starts_with('-')) { bot } else { String::new() }
+        };
+        let priv_owner = private_owner(thread);
+        let priv_is = !priv_owner.is_empty();
+        let run_ok = self.raw_run.as_ref().filter(|r| {
+            (on || (ub_is_triage_owner && r.bot == ub)) && private_owner(&r.thread).is_empty()
+        });
+        let run_bot_id: Option<&str> = if let Some(r) = run_ok {
+            self.live_bots.contains_key(&r.bot).then_some(r.bot.as_str())
+        } else if priv_is {
+            self.live_bots.contains_key(&priv_owner).then_some(priv_owner.as_str())
+        } else {
+            self.bot_for_thread.as_deref()
+        };
+        let sc = run_bot_id.map_or_else(|| format!("thread:{thread}"), str::to_string);
+        let uber = uber_is(&sc);
+        let run_is = priv_is || run_ok.is_some();
+        (on, uber, sc, run_is)
+    }
+}
+
 fn scope(w: &World, thread: &str) -> String { w.run_bot(thread).map_or_else(|| format!("thread:{thread}"), |b| b.id.clone()) }
 /// Mcp.mail.uber
 fn mail_uber(w: &World, thread: &str) -> bool { w.uber_is(&scope(w, thread)) }
@@ -194,7 +249,9 @@ impl Bots {
                 r
             }
             "decide" | "escalate" | "charter_set" => {
-                let on = { let w = self.world_read().await; w.setting("mail.on", "off") == "on" || (mail_uber(&w, thread) && w.run_is(thread)) };
+                let snap = { let w = self.world_read().await; ThreadScopeSnap::from_world(&w, thread, "") };
+                let (mail_on, uber, _, run_is) = snap.resolve(thread);
+                let on = mail_on || (uber && run_is);
                 if !on { return fail("mail is off") }
                 if name == "charter_set" { return self.charter_set(thread, a).await }
                 let (r, outs) = self.decide_with(&[], |c| run_call(c, thread, name, a)).await; self.perform(outs).await; r
@@ -220,24 +277,43 @@ impl Bots {
     }
     /// Mcp.mail.call: the box itself; with the mailroom off the uberbot still lists and reads its mail
     async fn mail_box(self: &Arc<Self>, thread: &str, name: &str, a: &Value) -> Res {
-        let (ok, p, conv_ok) = { let w = self.world_read().await;
-            let (uber, sc) = (mail_uber(&w, thread), scope(&w, thread)); let on = w.setting("mail.on", "off") == "on";
-            let free = ["mail", "mail_list", "mail_search"].contains(&name);
-            let key = if sc.starts_with("thread:") { sc.clone() } else { format!("bot:{sc}") };
-            let allowed = uber || w.mail.conv(gs(a, "conv")).parts.contains(&key);
-            let gn = |k: &str, d: u64| a.get(k).and_then(Value::as_u64).unwrap_or(d);
-            let p = json!({"bot":if uber { a.get("bot").and_then(Value::as_str).unwrap_or(&sc) } else { &sc },"status":gs(a, "status"),"project":gs(a, "project"),"q":gs(a, "q"),"skip":gn("skip", 0),"n":gn("n", gn("limit", 50)),"conv":gs(a, "conv"),"before":gs(a, "before"),"tags":a.get("tags").cloned().unwrap_or(Value::Null)});
-            (on || (uber && ["mail_list", "mail_read"].contains(&name)), p, free || allowed) };
-        if !(ok && conv_ok) { return fail("mail is off or the conversation is not yours") }
+        let conv_arg = gs(a, "conv");
+        let free = ["mail", "mail_list", "mail_search"].contains(&name);
+        let snap = {
+            let w = self.world_read().await;
+            ThreadScopeSnap::from_world(&w, thread, if free { "" } else { conv_arg })
+        };
+        let (on, uber, sc, _) = snap.resolve(thread);
+        let key = if sc.starts_with("thread:") { sc.clone() } else { format!("bot:{sc}") };
+        let allowed = uber || snap.conv_parts.contains(&key);
+        let gn = |k: &str, d: u64| a.get(k).and_then(Value::as_u64).unwrap_or(d);
+        let p = json!({"bot":if uber { a.get("bot").and_then(Value::as_str).unwrap_or(&sc) } else { &sc },"status":gs(a, "status"),"project":gs(a, "project"),"q":gs(a, "q"),"skip":gn("skip", 0),"n":gn("n", gn("limit", 50)),"conv":conv_arg,"before":gs(a, "before"),"tags":a.get("tags").cloned().unwrap_or(Value::Null)});
+        let ok = on || (uber && ["mail_list", "mail_read"].contains(&name));
+        if !(ok && (free || allowed)) { return fail("mail is off or the conversation is not yours") }
         match name {
-            "mail_list" => (true, requests::list(&*self.world_read().await, &p)),
-            "mail_search" => (true, requests::find(&*self.world_read().await, &p)),
+            "mail_list" => {
+                let page = { requests::list_page(&*self.world_read().await, &p) };
+                (true, requests::list_json(page))
+            }
+            "mail_search" => {
+                let page = { requests::find_page(&*self.world_read().await, &p) };
+                (true, requests::find_json(page))
+            }
             "mail_read" => { let r = self.mail_read(&json!(0), &p).await.remove(0); if r["ok"] == true { (true, r["result"].clone()) } else { (false, json!({"error":r["error"]})) } }
             "mail_tag" => { let tags: Vec<&str> = p["tags"].as_array().map(|x| x.iter().filter_map(Value::as_str).collect()).unwrap_or_default(); self.mail_commit(json!({"$":"MailTagged","bot":p["bot"],"conv":p["conv"],"tags":tags.join("\n"),"at":now_s()})).await }
-            "mail_snooze" | "mail_done" => { let w = self.world_read().await; let now = now_s(); let sc = scope(&w, thread);
-                let until = if name == "mail_done" { 0 } else { match a.get("until").and_then(Value::as_u64).filter(|u| *u > 0) { Some(u) => u, None => { let z = crate::bots::clock::Zones { settings: &w.settings }; when_parse(&format!("in {}", gs(a, "in")), now, &person_rule(&z, now)).unwrap_or(0) } } };
-                let c = w.mail.conv(gs(a, "conv")); drop(w);
-                self.mail_commit(json!({"$":"MailMarked","bot":sc,"conv":gs(a, "conv"),"status":if name == "mail_done" { "done" } else { "snoozed" },"seen":c.last,"until":until,"at":now})).await }
+            "mail_snooze" | "mail_done" => {
+                let now = now_s();
+                let until = if name == "mail_done" { 0 } else {
+                    match a.get("until").and_then(Value::as_u64).filter(|u| *u > 0) {
+                        Some(u) => u,
+                        None => {
+                            let z = crate::bots::clock::Zones { settings: &snap.settings };
+                            when_parse(&format!("in {}", gs(a, "in")), now, &person_rule(&z, now)).unwrap_or(0)
+                        }
+                    }
+                };
+                self.mail_commit(json!({"$":"MailMarked","bot":sc,"conv":conv_arg,"status":if name == "mail_done" { "done" } else { "snoozed" },"seen":snap.conv_last,"until":until,"at":now})).await
+            }
             "mail" => self.mail_send_tool(thread, a).await,
             _ => fail("unknown tool"),
         }
@@ -248,7 +324,7 @@ impl Bots {
         let tx = self.tx_lock().await;
         let now = now_s();
         let text = gs(a, "text");
-        let (to, conv, th, from, addr, quiet) = {
+        let (to, conv, th, from, addr, is_bot_th, settings) = {
             let w = self.world_read().await;
             let run = w.mail.run_of(thread).cloned();
             let reply_to = |r: &super::mailbox::Run| w.mail.conv(&r.conv).parts.iter().find(|h| **h != format!("bot:{}", r.bot) && **h != format!("thread:{}", r.thread)).cloned().unwrap_or_default();
@@ -257,9 +333,10 @@ impl Bots {
             if to.starts_with("room:") { return fail("mail to a room is not served here yet; use room_post") }
             let th = target(&w, &to);
             let (from, addr) = (w.mail_addr(thread), w.mail_addr(&th));
-            let quiet = w.setting("mail.on", "off") == "on" && w.is_bot_thread(&th);
-            (to, conv, th, from, addr, quiet)
+            let is_bot_th = w.is_bot_thread(&th);
+            (to, conv, th, from, addr, is_bot_th, w.settings.clone())
         };
+        let quiet = is_bot_th && settings.get("mail.on").as_deref() == Some("on");
         let _ = to;
         if th.is_empty() || !self.hub.model().await.threads.contains_key(&th) { return (true, json!({"ok":true})) } // Mail.send.valid: an unknown target is no step
         let msg = self.hub_id("mail", now);
@@ -706,6 +783,99 @@ mod context_tests {
         let ents2 = model.own_ents_snap("owner").read();
         assert!(context_rows(&store, &cache, "owner", &ents2, "spaced needle").unwrap().is_empty());
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn thread_scope_snap_matches_world_helpers_and_list_find_parity() {
+        let mut w = World::default();
+        w.apply("BotSet", &json!({"id":"bub","name":"Bub","thread":"tb","at":1}));
+        w.apply("BotSet", &json!({"id":"dev","name":"Dev","thread":"td","at":1}));
+        w.apply("SettingSet", &json!({"key":"uber.bot","value":"bub","at":1}));
+        w.apply("SettingSet", &json!({"key":"mail.on","value":"on","at":1}));
+        w.apply("SettingSet", &json!({"key":"mail.private.owner.mailcoord-bub-1","value":"bub","at":1}));
+        w.apply("RunSet", &json!({"thread":"run-1","bot":"bub","conv":"c1","mail":"m1","at":1}));
+        w.apply("RunSet", &json!({"thread":"run-2","bot":"dev","conv":"c2","mail":"m2","at":1}));
+        w.apply("RunSet", &json!({"thread":"mailcoord-bub-1","bot":"bub","conv":"c3","mail":"m3","at":1}));
+
+        for th in ["tb", "td", "run-1", "run-2", "mailcoord-bub-1", "mailcoord-other-1", "user-th"] {
+            let snap = ThreadScopeSnap::from_world(&w, th, "c1");
+            let (on, uber, sc, run_is) = snap.resolve(th);
+            assert_eq!(on, w.setting("mail.on", "off") == "on", "on({th})");
+            assert_eq!(uber, mail_uber(&w, th), "uber({th})");
+            assert_eq!(sc, scope(&w, th), "scope({th})");
+            assert_eq!(run_is, w.run_is(th), "run_is({th})");
+        }
+
+        // Mail list/find split-lock helpers must produce identical JSON to requests::list/find.
+        for i in 0..50u64 {
+            w.apply("MailFiled", &json!({
+                "conv": {"id": format!("c{i:03}"), "subject": format!("Subject {i}"), "kind": "thread", "parts": ["bot:bub", "person"], "project": "p1", "tags": ["t"], "made": 100 + i, "last": 100 + i, "n": 1},
+                "mail": {"id": format!("m{i:03}"), "conv": format!("c{i:03}"), "from": "person", "to": "bot:bub", "kind": "thread", "ref": "", "want": "act", "head": format!("Hello {i}"), "size": 10, "at": 100 + i},
+                "at": 100 + i
+            }));
+        }
+        let lp = json!({"bot":"bub","status":"","project":"","skip":5,"n":20});
+        assert_eq!(requests::list_json(requests::list_page(&w, &lp)), requests::list(&w, &lp));
+        let fp = json!({"bot":"bub","q":"subject 1","n":15});
+        assert_eq!(requests::find_json(requests::find_page(&w, &fp)), requests::find(&w, &fp));
+    }
+
+    #[test]
+    #[ignore]
+    fn perf_bench_mail_box_lock_hold_2k_convs_117k_settings() {
+        use std::time::Instant;
+        let dir = crate::plat::tmp::dir("bench-mail-box");
+        let mut w = World::default();
+        w.apply("BotSet", &json!({"id":"bub","name":"Bub","thread":"tb","at":1}));
+        w.apply("RunSet", &json!({"thread":"run-1","bot":"bub","conv":"c0001","mail":"m0001","at":1}));
+        let mut map = std::collections::BTreeMap::new();
+        map.insert("uber.bot".to_string(), "bub".to_string());
+        map.insert("mail.on".to_string(), "on".to_string());
+        for i in 0..115_000u32 {
+            map.insert(format!("z.pad.{i:06}"), format!("v{i}"));
+        }
+        for i in 0..2000u64 {
+            w.apply("MailFiled", &json!({
+                "conv": {"id": format!("c{i:04}"), "subject": format!("Conversation {i} hardware review"), "kind": "thread", "parts": ["bot:bub", "person"], "project": "p1", "tags": ["hw"], "made": 1000 + i, "last": 1000 + i, "n": 3},
+                "mail": {"id": format!("m{i:04}"), "conv": format!("c{i:04}"), "from": "person", "to": "bot:bub", "kind": "thread", "ref": "", "want": "act", "head": format!("Body summary {i}"), "size": 24, "at": 1000 + i},
+                "at": 1000 + i
+            }));
+        }
+        let mut dm = crate::ckpt::DiskMap::default();
+        for (k, v) in map { dm.insert(k, v); }
+        let dm_path = dir.join("settings.bin");
+        dm.compact_to(&dm_path).unwrap();
+        w.settings = dm;
+
+        let p = json!({"bot":"bub","status":"","project":"","skip":0,"n":50});
+        let iters = 30;
+        let t0 = Instant::now();
+        for _ in 0..iters {
+            // BEFORE: under bots.world: mail_uber + scope + setting("mail.on") + requests::list (JSON under lock)
+            let uber = mail_uber(&w, "run-1");
+            let sc = scope(&w, "run-1");
+            let on = w.setting("mail.on", "off") == "on";
+            let res = requests::list(&w, &p);
+            std::hint::black_box((uber, sc, on, res));
+        }
+        let before_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        let t1 = Instant::now();
+        for _ in 0..iters {
+            // AFTER: under bots.world: ThreadScopeSnap::from_world + requests::list_page (no DiskMap, no JSON under lock)
+            let snap = ThreadScopeSnap::from_world(&w, "run-1", "");
+            let page = requests::list_page(&w, &p);
+            std::hint::black_box((snap, page));
+        }
+        let after_ms = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        eprintln!(
+            "BENCH mail_box bots.world hold (2,000 convs, 117k DiskMap settings):\n\
+             - BEFORE (DiskMap + JSON under lock):     {before_ms:.3} ms\n\
+             - AFTER  (zero DiskMap, JSON off-lock):   {after_ms:.3} ms ({:.1}x faster)",
+            before_ms / after_ms.max(0.0001),
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

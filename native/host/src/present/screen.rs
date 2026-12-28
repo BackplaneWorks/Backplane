@@ -3169,6 +3169,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
     }
     let defer_snap = env.defer_snap && p["noOverlay"] == json!(true);
     let (shown_thread, out_picker_agents, out_thread_entries, out_viewer_mech)=if thread.is_empty() { (Value::Null, None, None, None) }else{
+        prof!("present.unified.thread");
         if !p["window"].is_object() { return refused("window.missing") }
         let mut peer_models = None;
         let thread_models = models_text_for(thread, hub_info, env.mirrors, &mut peer_models);
@@ -4224,7 +4225,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
               )
           } else {
               let rows: &[super::merged::MergedProject<'_>] = pre_merged.unwrap_or(&owned_rows);
-              super::sections::build_and_jump_cached_with_page_deferred(st, rows, &bub, &c, cached_jump, cached_groups_to, cached_chats_val, page_req, defer_jump)
+              super::sections::build_and_jump_cached_with_page_deferred_far(st, far, rows, &bub, &c, cached_jump, cached_groups_to, cached_chats_val, page_req, defer_jump)
           };
           let (jump_val_opt, jump_pending_opt) = match jump_out {
               super::sections::JumpOut::Ready(v) => (Some(v), None),
@@ -4367,6 +4368,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
         // the Active view: what needs the person first, then the recently settled folded under "Settled N" (a search shows them)
         let plan = plan_opt.as_ref().unwrap();
         if mode=="active" {
+            prof!("present.unified.active");
             let open=flag(&session,"active-settled") || !query.is_empty();
             let keep=|title:&str,proj:&str| query.is_empty() || fuzzy_hit(title,&query) || fuzzy_hit(proj,&query);
             let (live,faded,mut faded_len)=if here_on { plan.active_keyed_opt(&keep, open) } else { (vec![],vec![],0) };

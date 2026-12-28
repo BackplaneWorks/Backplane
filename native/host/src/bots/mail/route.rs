@@ -204,13 +204,111 @@ impl<'a> Ctx<'a> {
     }
 
     // ---- Triage.*, Runs.*, Owner.* ----
-    /// Triage.owner
-    pub fn triage_owner(&self, bot: &str) -> bool { self.w.triage_owner(bot) }
+    /// Uber.is (RAM-backed via `self.setting`, zero DiskMap preads under `bots.world`)
+    pub fn uber_is(&self, bot: &str) -> bool {
+        !bot.is_empty() && !bot.contains('~') && self.setting("uber.bot", "") == bot && self.w.live(bot)
+    }
+    /// Uber.bot (RAM-backed via `self.setting`)
+    pub fn uber_bot(&self) -> String {
+        let b = self.setting("uber.bot", "");
+        if self.uber_is(&b) { b } else { String::new() }
+    }
+    /// Triage.owner (RAM-backed via `self.setting`)
+    pub fn triage_owner(&self, bot: &str) -> bool {
+        self.uber_is(bot) && self.w.bots.get(bot).map_or(false, |b| !b.thread.is_empty())
+    }
+    /// Triage.thread (RAM-backed via `self.setting`)
+    pub fn triage_thread(&self) -> String {
+        self.w.bots.get(&self.uber_bot()).map(|b| b.thread.clone()).unwrap_or_default()
+    }
+    /// Private.owner (RAM-backed via `self.setting` for `mailcoord-*` threads)
+    pub fn private_owner(&self, thread: &str) -> String {
+        let Some(rest) = thread.strip_prefix("mailcoord-") else { return String::new() };
+        let bot = self.setting(&format!("mail.private.owner.{thread}"), "");
+        if self.uber_is(&bot) && rest.strip_prefix(bot.as_str()).is_some_and(|r| r.starts_with('-')) {
+            bot
+        } else {
+            String::new()
+        }
+    }
+    /// Private.is (O(1) for non-`mailcoord-*`, RAM-backed via `self.setting`)
+    pub fn private_is(&self, thread: &str) -> bool {
+        !self.private_owner(thread).is_empty()
+    }
+    /// Triage.is (RAM-backed via `self.setting`)
+    pub fn triage_is(&self, thread: &str) -> bool {
+        self.w.mail.run_of(thread).map_or(false, |r| self.triage_owner(&r.bot) && !self.private_is(&r.thread))
+    }
+    /// Ub.chat.is (RAM-backed via `self.setting`)
+    pub fn chat_is(&self, sel: &str) -> bool {
+        if sel.is_empty() { return false }
+        if self.triage_thread() == sel { return true }
+        let uid = self.w.uid();
+        if uid.is_empty() { return false }
+        let origins = self.w.ub.settings.get(&format!("uber.origins.{uid}")).map(String::as_str).unwrap_or("");
+        origins.split(' ').any(|m| {
+            if m.is_empty() { return false }
+            let l = self.w.ub_link(m);
+            let t = self.w.bound_thread(m);
+            !l.is_empty() && !t.is_empty() && format!("{l}~{t}") == sel
+        })
+    }
+    /// Triage.managed (RAM-backed via `self.setting`)
+    pub fn managed(&self, thread: &str) -> bool {
+        let tt = self.triage_thread();
+        let by = self.w.launched.get(thread).map(String::as_str).unwrap_or("");
+        self.triage_is(thread)
+            || self.private_is(thread)
+            || (!tt.is_empty() && self.w.is_bot_thread(thread) && thread != tt)
+            || (!by.is_empty() && (by == tt || self.triage_is(by)))
+    }
+    /// Ub.holder.me (RAM-backed via `self.setting("update.probation", "")`)
+    pub fn holder_me(&self) -> bool {
+        let uid = self.w.uid();
+        let h = self.w.lease().0;
+        if h.is_empty() {
+            return self.setting("update.probation", "") != "on";
+        }
+        let mut g = crate::bots::lease::LeaseGuard::new(self.w.me());
+        if self.setting("update.probation", "") == "on" {
+            g.set_probation(true);
+        }
+        let raw = self.w.reg(&uid, "lease");
+        if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+            let holder = v["holder"].as_str().unwrap_or("").to_string();
+            if !holder.is_empty() {
+                let term = v["term"].as_u64().unwrap_or(0);
+                let state = match v["state"].as_str() {
+                    Some("offered") => crate::bots::ident::LeaseState::Offered,
+                    _ => crate::bots::ident::LeaseState::Held,
+                };
+                let arbiter = match v["arbiter"].as_str() {
+                    Some("control_plane") => crate::bots::lease::Arbiter::ControlPlane,
+                    _ => crate::bots::lease::Arbiter::Person,
+                };
+                let rec = crate::bots::lease::LeaseRecord {
+                    bid: crate::bots::ident::BotId::new(&uid),
+                    holder,
+                    term,
+                    state,
+                    from: v["from"].as_str().unwrap_or("").to_string(),
+                    why: v["why"].as_str().unwrap_or("").to_string(),
+                    arbiter,
+                    granted_boot_ms: v["granted_boot_ms"].as_u64().unwrap_or(0),
+                    ttl_ms: v["ttl_ms"].as_u64().unwrap_or(crate::bots::lease::DEFAULT_LEASE_TTL_MS),
+                    margin_ms: v["margin_ms"].as_u64().unwrap_or(crate::bots::lease::DEFAULT_FENCE_MARGIN_MS),
+                    revoked: v["revoked"].as_bool().unwrap_or(false),
+                };
+                g.apply_replicated(rec);
+            }
+        }
+        g.may_act(&crate::bots::ident::BotId::new(uid), crate::bots::lease::boot_time_ms()).is_ok()
+    }
     pub fn mail_on(&self) -> bool { self.setting("mail.on", "off") == "on" }
     /// Runs.on
     pub fn runs_on(&self, bot: &str) -> bool { self.mail_on() || self.triage_owner(bot) }
     /// Owner.remote, Owner.redirect
-    pub fn owner_remote(&self) -> bool { self.w.ub_on() && !self.w.holder_me() }
+    pub fn owner_remote(&self) -> bool { self.w.ub_on() && !self.holder_me() }
     pub fn owner_redirect(&self, bot: &str) -> bool { self.triage_owner(bot) && self.owner_remote() }
     /// Triage.inbound
     pub fn inbound(m: &Hdr, bot: &str) -> bool { m.from != format!("bot:{bot}") && (m.to == format!("bot:{bot}") || m.to.starts_with("room:")) }

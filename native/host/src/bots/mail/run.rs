@@ -114,9 +114,8 @@ impl Router for MailRouter {
 
 /// Minimal snapshot extracted from `World` so `facts_from` can gather model/store/DiskMap data without holding `bots.world`.
 pub(crate) struct FactsInput {
-    uber_bot: String,
-    th: String,
     bot_threads: Vec<String>,
+    bot_threads_by_id: std::collections::HashMap<String, String>,
     live_run_threads: Vec<String>,
     live_runs: Vec<(String, String, String)>,
     bot_names: std::collections::HashMap<String, String>,
@@ -125,12 +124,12 @@ pub(crate) struct FactsInput {
 }
 impl FactsInput {
     pub(crate) fn from_world(w: &World) -> Self {
-        let ub = w.uber_bot();
-        let th = w.bots.get(&ub).map(|b| b.thread.clone()).unwrap_or_default();
         let mut bot_threads = Vec::new();
+        let mut bot_threads_by_id = std::collections::HashMap::new();
         let mut bot_names = std::collections::HashMap::new();
         for b in w.bots.values().filter(|b| !b.deleted) {
             bot_names.insert(b.id.clone(), b.name.clone());
+            bot_threads_by_id.insert(b.id.clone(), b.thread.clone());
             if !b.thread.is_empty() { bot_threads.push(b.thread.clone()); }
         }
         let mut live_run_threads = Vec::new();
@@ -140,7 +139,23 @@ impl FactsInput {
             live_runs.push((r.thread.clone(), r.bot.clone(), r.mail.clone()));
         }
         let open_ask_threads = w.asks.values().filter(|a| a.2).map(|a| a.0.clone()).collect();
-        Self { uber_bot: ub, th, bot_threads, live_run_threads, live_runs, bot_names, open_ask_threads, settings: w.settings.clone() }
+        Self { bot_threads, bot_threads_by_id, live_run_threads, live_runs, bot_names, open_ask_threads, settings: w.settings.clone() }
+    }
+}
+
+/// Off-lock resolution of `(uber_bot, uber_is_triage_owner)` from an `O(1)` cloned `DiskMap`
+/// and live bot thread table (exact parity with `World::uber_bot` + `World::triage_owner`, zero DiskMap preads under `bots.world`).
+pub(super) fn resolve_uber_off_lock(
+    settings: &crate::ckpt::DiskMap,
+    live_bot_threads: &std::collections::HashMap<String, String>,
+) -> (String, bool) {
+    let raw = settings.get("uber.bot").map(|v| v.into_owned()).unwrap_or_default();
+    if raw.is_empty() || raw.contains('~') {
+        return (String::new(), false);
+    }
+    match live_bot_threads.get(&raw) {
+        Some(th) => (raw, !th.is_empty()),
+        None => (String::new(), false),
     }
 }
 
@@ -174,7 +189,8 @@ impl Bots {
         self.facts_from_extra_preload(input, report, extra, &[], now).await
     }
     pub(crate) async fn facts_from_extra_preload(&self, input: FactsInput, report: &[String], extra: &[String], preload_keys: &[String], now: u64) -> Facts {
-        let th = input.th;
+        let (uber_bot, _) = resolve_uber_off_lock(&input.settings, &input.bot_threads_by_id);
+        let th = input.bot_threads_by_id.get(&uber_bot).cloned().unwrap_or_default();
         let viewed = self.hub.viewed_threads(now);
         let mut keys: Vec<String> = vec!["notify.needs".into(), "notify.settled".into()];
         keys.extend(input.bot_threads.iter().map(|t| format!("alert.{t}")));
@@ -196,15 +212,15 @@ impl Bots {
                 preloaded.insert(k.to_string(), input.settings.get(k).map(|v| v.into_owned()));
             }
         };
-        for k in ["mail.on", "text.provider", "text.model", "uber.bot", "notify.all"] {
+        for k in ["mail.on", "text.provider", "text.model", "uber.bot", "notify.all", "update.probation"] {
             preload_from_disk(k);
         }
         for bot in input.bot_names.keys() {
             preload_from_disk(&format!("run.provider.{bot}"));
             preload_from_disk(&format!("run.model.{bot}"));
         }
-        if !input.uber_bot.is_empty() {
-            let ub = &input.uber_bot;
+        if !uber_bot.is_empty() {
+            let ub = &uber_bot;
             preload_from_disk(&super::done::batch_key(ub));
             preload_from_disk(&super::done::due_key(ub));
             preload_from_disk(&super::done::pending_key(ub));
@@ -220,15 +236,42 @@ impl Bots {
             preload_from_disk(&format!("run.forwarded.{rt}"));
             preload_from_disk(&super::done::lane_key(rt));
             preload_from_disk(&super::done::handed_key(rt));
+            if rt.starts_with("mailcoord-") {
+                preload_from_disk(&format!("mail.private.owner.{rt}"));
+            }
             if !mail.is_empty() {
                 preload_from_disk(&super::escalate::disposition_key(rt, mail));
                 preload_from_disk(&Ctx::triage_key(bot, mail));
+            }
+        }
+        for th_id in report.iter().chain(extra.iter()) {
+            if th_id.starts_with("mailcoord-") {
+                preload_from_disk(&format!("mail.private.owner.{th_id}"));
             }
         }
         for k in preload_keys {
             preload_from_disk(k);
         }
         drop(preload_from_disk);
+        let mut queue_heads: Vec<String> = Vec::new();
+        for k in preload_keys {
+            if k.starts_with("triage.queue.") {
+                if let Some(Some(raw)) = preloaded.get(k.as_str()) {
+                    if raw.len() > 2 {
+                        if let Ok(serde_json::Value::Array(arr)) = serde_json::from_str::<serde_json::Value>(raw) {
+                            if let Some(head) = arr.first().and_then(serde_json::Value::as_str).filter(|s| !s.is_empty()) {
+                                queue_heads.push(format!("owner.mail.id.{head}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for k in &queue_heads {
+            if !set.contains_key(k) && !preloaded.contains_key(k) {
+                preloaded.insert(k.clone(), input.settings.get(k).map(|v| v.into_owned()));
+            }
+        }
         let (threads, roots, th_snap, report_snaps, live_report, mut running_or_failed) = {
             let m = self.hub.model().await;
             let cap = input.bot_threads.len() + input.live_run_threads.len() + report.len() + extra.len() + 16;
@@ -277,10 +320,10 @@ impl Bots {
         let names = super::file::Names { bots: input.bot_names, threads: thread_titles };
         running_or_failed.sort_by(|a, b| b.0.cmp(&a.0));
         let board_by_bot = super::route::board_by_bot_from_settings(&input.settings);
-        let ub_for_refs = input.uber_bot.clone();
-        let triage_audit = (!input.uber_bot.is_empty()).then(|| {
-            let audit = super::route::triage_audit_from_settings(&input.settings, &input.uber_bot);
-            (input.uber_bot, audit)
+        let ub_for_refs = uber_bot.clone();
+        let triage_audit = (!uber_bot.is_empty()).then(|| {
+            let audit = super::route::triage_audit_from_settings(&input.settings, &uber_bot);
+            (uber_bot, audit)
         });
         // Offload all page_picks resolution + batched store hydration to `spawn_blocking`,
         // combining missing line indices across `th_snap` and all `report_snaps` into one
@@ -499,12 +542,16 @@ impl Bots {
     /// Pre-checks `triage.queue.*` via a cheap `DiskMap` Arc clone outside `bots.world`, skipping `decide()` / `facts_from()` completely when idle.
     pub async fn queues_due(self: &Arc<Self>) {
         if crate::copy::on() { return }
-        let (ub, settings) = {
+        let (live_bot_threads, settings) = {
             let w = self.world_read().await;
-            let ub = w.uber_bot();
-            if ub.is_empty() || !w.triage_owner(&ub) { return }
-            (ub, w.settings.clone())
+            let bots: std::collections::HashMap<String, String> = w.bots.values()
+                .filter(|b| !b.deleted)
+                .map(|b| (b.id.clone(), b.thread.clone()))
+                .collect();
+            (bots, w.settings.clone())
         };
+        let (ub, ub_is_triage_owner) = resolve_uber_off_lock(&settings, &live_bot_threads);
+        if ub.is_empty() || !ub_is_triage_owner { return }
         let queue_entries = settings.entries_with_prefix("triage.queue.");
         let has_ready = queue_entries.iter().any(|(k, raw)| {
             if raw.len() <= 2 { return false }
@@ -593,10 +640,15 @@ impl Bots {
         if crate::copy::on() || steps.is_empty() { return }
         let mut report: Vec<String> = steps.iter().filter_map(|s| match s { StepEnd::Turn { thread, .. } | StepEnd::Fallback { thread, .. } => Some(thread.clone()), _ => None }).collect();
         if on && steps.iter().any(|s| matches!(s, StepEnd::Turn { thread, .. } if thread.starts_with("mailcoord-"))) {
-            let (ub, settings) = {
+            let (live_bot_threads, settings) = {
                 let w = self.world_read().await;
-                (w.uber_bot(), w.settings.clone())
+                let bots: std::collections::HashMap<String, String> = w.bots.values()
+                    .filter(|b| !b.deleted)
+                    .map(|b| (b.id.clone(), b.thread.clone()))
+                    .collect();
+                (bots, w.settings.clone())
             };
+            let (ub, _) = resolve_uber_off_lock(&settings, &live_bot_threads);
             if !ub.is_empty() {
                 if let Some(raw) = settings.get(&super::done::batch_key(&ub)) {
                     if let Ok(serde_json::Value::Array(arr)) = serde_json::from_str::<serde_json::Value>(&raw) {
@@ -706,35 +758,64 @@ impl Bots {
     /// its answer: answering again changes nothing once answered) is answered now; with the carry on a queue with nothing live goes on (Run.queue.recover).
     pub async fn run_recover(self: &Arc<Self>, cut: &[String]) {
         if crate::copy::on() || crate::guard::safe() { return }
-        let cut_set: std::collections::HashSet<&str> = cut.iter().map(String::as_str).collect();
-        let (settings, ub, ub_is_triage_owner, raw_candidates) = {
+        // Snapshot only the O(1) `DiskMap` Arc and live bot table under `bots.world` (zero DiskMap preads,
+        // zero cloning of historical dead runs under lock).
+        let (settings, live_bot_threads) = {
             let w = self.world_read().await;
-            let ub = w.uber_bot();
-            let ub_is_triage_owner = !ub.is_empty() && w.triage_owner(&ub);
-            let raw_candidates: Vec<_> = w.mail.runs.values()
-                .filter(|r| {
-                    cut_set.contains(r.thread.as_str())
-                        || (!r.live && ub_is_triage_owner && r.bot == ub)
-                })
-                .cloned()
+            let bots: std::collections::HashMap<String, String> = w.bots.values()
+                .filter(|b| !b.deleted)
+                .map(|b| (b.id.clone(), b.thread.clone()))
                 .collect();
-            (w.settings.clone(), ub, ub_is_triage_owner, raw_candidates)
+            (w.settings.clone(), bots)
         };
+        let (ub, ub_is_triage_owner) = resolve_uber_off_lock(&settings, &live_bot_threads);
         let on = settings.get("mail.on").as_deref() == Some("on") || !ub.is_empty();
         if !on { return }
         let carry = self.hub.setting("restart.continue").await.map_or(true, |v| v != "off");
-        // Filter historical dead runs completely off-lock using the O(1) cloned `DiskMap`:
-        // only keep runs in `cut` or bound triage runs that still have an undisposed seed.
-        let runs: Vec<_> = raw_candidates.into_iter().filter(|r| {
-            if cut_set.contains(r.thread.as_str()) { return true }
-            !r.live
-                && ub_is_triage_owner
-                && r.bot == ub
-                && !r.mail.is_empty()
-                && settings.get(&format!("run.bound.{}", r.thread)).as_deref() == Some(r.mail.as_str())
-                && settings.get(&super::escalate::disposition_key(&r.thread, &r.mail)).map_or(true, |v| v.is_empty())
-                && settings.get(&Ctx::triage_key(&r.bot, &r.mail)).map_or(true, |v| v.is_empty())
-        }).collect();
+        // Find undisposed bound triage runs completely off-lock using the O(1) cloned `DiskMap`
+        // so `bots.world` never scans or clones thousands of historical dead runs.
+        let undisposed_bound: Vec<(String, String)> = if ub_is_triage_owner {
+            settings.entries_with_prefix("run.bound.")
+                .into_iter()
+                .filter_map(|(k, mail)| {
+                    if mail.is_empty() { return None }
+                    let th = k.strip_prefix("run.bound.")?;
+                    if settings.get(&super::escalate::disposition_key(th, &mail)).map_or(true, |v| v.is_empty())
+                        && settings.get(&Ctx::triage_key(&ub, &mail)).map_or(true, |v| v.is_empty())
+                    {
+                        Some((th.to_string(), mail))
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let runs: Vec<_> = if cut.is_empty() && undisposed_bound.is_empty() {
+            Vec::new()
+        } else {
+            let w = self.world_read().await;
+            let mut out = Vec::with_capacity(cut.len() + undisposed_bound.len());
+            let mut seen = std::collections::HashSet::with_capacity(cut.len() + undisposed_bound.len());
+            for th in cut {
+                if let Some(r) = w.mail.runs.get(th) {
+                    if seen.insert(r.thread.clone()) {
+                        out.push(r.clone());
+                    }
+                }
+            }
+            for (th, bound_mail) in &undisposed_bound {
+                if seen.contains(th) { continue }
+                if let Some(r) = w.mail.runs.get(th) {
+                    if !r.live && r.bot == ub && r.mail == *bound_mail {
+                        seen.insert(r.thread.clone());
+                        out.push(r.clone());
+                    }
+                }
+            }
+            out
+        };
         let mut preload_keys: Vec<String> = Vec::with_capacity(runs.len() * 11 + 8);
         let triage_queues = if carry {
             let entries = settings.entries_with_prefix("triage.queue.");
@@ -776,7 +857,7 @@ impl Bots {
             let mut st = Step::none();
             for r in &runs {
                 let turn = c.th(&r.thread).turn;
-                if cut.contains(&r.thread) { if !c.w.private_is(&r.thread) && c.runs_on(&r.bot) { let s = c.run_recover(&crate::bots::mail::mailbox::Run { live: true, ..r.clone() }, carry); st = st.cat(s) } let l = c.private_lost(&r.thread, "interrupted"); st = st.cat(l) }
+                if cut.contains(&r.thread) { if !c.private_is(&r.thread) && c.runs_on(&r.bot) { let s = c.run_recover(&crate::bots::mail::mailbox::Run { live: true, ..r.clone() }, carry); st = st.cat(s) } let l = c.private_lost(&r.thread, "interrupted"); st = st.cat(l) }
                 else if !r.live && c.triage_owner(&r.bot) && c.triage_bound(r) && (turn == "completed" || turn == "failed") && !c.disposition_current(r).is_empty() { let s = c.run_ended(&crate::bots::mail::mailbox::Run { live: true, ..r.clone() }, &turn); st = st.cat(s) }
             }
             if carry { for (bot, conv) in c.queues() { st.outs.push(RouteOut::RunNext { bot, conv }) } }
@@ -939,6 +1020,8 @@ mod perf_tests {
         ];
         let facts = bots.facts_from_extra_preload(input, &[th.into()], &[], &preload, now).await;
         for k in [
+            "uber.bot".to_string(),
+            "update.probation".to_string(),
             super::super::done::batch_key("bub"),
             super::super::done::due_key("bub"),
             super::super::done::pending_key("bub"),
@@ -954,5 +1037,111 @@ mod perf_tests {
         ] {
             assert!(facts.preloaded.contains_key(&k), "key {k} must be preloaded off-lock");
         }
+    }
+
+    #[test]
+    fn ctx_ram_methods_match_world_methods_with_preloaded_settings() {
+        let mut w = World::default();
+        w.apply("BotSet", &json!({"id":"bub","name":"Bub","thread":"tb","at":1}));
+        w.apply("BotSet", &json!({"id":"dev","name":"Dev","thread":"td","at":1}));
+        w.apply("SettingSet", &json!({"key":"uber.bot","value":"bub","at":1}));
+        w.apply("SettingSet", &json!({"key":"mail.on","value":"on","at":1}));
+        w.apply("SettingSet", &json!({"key":"mail.private.owner.mailcoord-bub-1","value":"bub","at":1}));
+        w.apply("RunSet", &json!({"thread":"run-1","bot":"bub","conv":"c1","mail":"m1","at":1}));
+        w.apply("RunSet", &json!({"thread":"mailcoord-bub-1","bot":"bub","conv":"c2","mail":"m2","at":1}));
+        let mut f = Facts::default();
+        f.preloaded.insert("uber.bot".into(), Some("bub".into()));
+        f.preloaded.insert("mail.on".into(), Some("on".into()));
+        f.preloaded.insert("update.probation".into(), None);
+        f.preloaded.insert("mail.private.owner.mailcoord-bub-1".into(), Some("bub".into()));
+        let c = Ctx::new(&w, &f, 100, 1);
+
+        assert_eq!(c.uber_bot(), w.uber_bot());
+        assert_eq!(c.triage_thread(), w.triage_thread());
+        for bot in ["bub", "dev", "gone", ""] {
+            assert_eq!(c.uber_is(bot), w.uber_is(bot), "uber_is({bot})");
+            assert_eq!(c.triage_owner(bot), w.triage_owner(bot), "triage_owner({bot})");
+        }
+        for th in ["tb", "td", "run-1", "mailcoord-bub-1", "mailcoord-other-1", "user-th"] {
+            assert_eq!(c.private_owner(th), w.private_owner(th), "private_owner({th})");
+            assert_eq!(c.private_is(th), w.private_is(th), "private_is({th})");
+            assert_eq!(c.triage_is(th), w.triage_is(th), "triage_is({th})");
+            assert_eq!(c.chat_is(th), w.chat_is(th), "chat_is({th})");
+            assert_eq!(c.managed(th), w.managed(th), "managed({th})");
+        }
+        assert_eq!(c.holder_me(), w.holder_me());
+
+        let live_bot_threads: std::collections::HashMap<String, String> = w.bots.values()
+            .filter(|b| !b.deleted)
+            .map(|b| (b.id.clone(), b.thread.clone()))
+            .collect();
+        let (ub, is_owner) = resolve_uber_off_lock(&w.settings, &live_bot_threads);
+        assert_eq!(ub, w.uber_bot());
+        assert_eq!(is_owner, w.triage_owner(&ub));
+    }
+
+    #[test]
+    #[ignore]
+    fn perf_bench_run_recover_lock_hold_2k_runs_117k_settings() {
+        use std::time::Instant;
+        let dir = crate::plat::tmp::dir("bench-run-recover");
+        let mut w = World::default();
+        w.apply("BotSet", &json!({"id":"bub","name":"Bub","thread":"tb","at":1}));
+        w.apply("SettingSet", &json!({"key":"uber.bot","value":"bub","at":1}));
+        w.apply("SettingSet", &json!({"key":"mail.on","value":"on","at":1}));
+        let mut map = std::collections::BTreeMap::new();
+        map.insert("uber.bot".to_string(), "bub".to_string());
+        map.insert("mail.on".to_string(), "on".to_string());
+        for i in 0..115_000u32 {
+            map.insert(format!("z.pad.{i:06}"), format!("v{i}"));
+        }
+        for i in 0..2000u32 {
+            let th = format!("run-hist-{i:04}");
+            let mail = format!("m-hist-{i:04}");
+            let conv = format!("conv-hist-{i:04}");
+            w.apply("RunSet", &json!({"thread":th,"bot":"bub","conv":conv,"mail":mail,"at":100}));
+            w.apply("TurnChanged", &json!({"thread":th,"state":"completed","at":101}));
+            map.insert(format!("run.bound.{th}"), mail.clone());
+            map.insert(super::super::escalate::disposition_key(&th, &mail), "{\"mode\":\"done\"}".into());
+        }
+        let mut dm = crate::ckpt::DiskMap::default();
+        for (k, v) in map { dm.insert(k, v); }
+        let dm_path = dir.join("settings.bin");
+        dm.compact_to(&dm_path).unwrap();
+        w.settings = dm;
+
+        let iters = 20;
+        let t0 = Instant::now();
+        for _ in 0..iters {
+            // BEFORE: under bots.world: w.uber_bot(), w.triage_owner(), clone all dead runs
+            let ub = w.uber_bot();
+            let ub_is_owner = !ub.is_empty() && w.triage_owner(&ub);
+            let cands: Vec<_> = w.mail.runs.values()
+                .filter(|r| !r.live && ub_is_owner && r.bot == ub)
+                .cloned()
+                .collect();
+            std::hint::black_box((ub, cands));
+        }
+        let before_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        let t1 = Instant::now();
+        for _ in 0..iters {
+            // AFTER: under bots.world: clone DiskMap Arc + tiny live bot map only
+            let bots: std::collections::HashMap<String, String> = w.bots.values()
+                .filter(|b| !b.deleted)
+                .map(|b| (b.id.clone(), b.thread.clone()))
+                .collect();
+            let settings = w.settings.clone();
+            std::hint::black_box((bots, settings));
+        }
+        let after_ms = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        eprintln!(
+            "BENCH run_recover bots.world hold (2,000 dead runs, 117k DiskMap settings):\n\
+             - BEFORE (DiskMap + clone 2k dead runs under lock): {before_ms:.3} ms\n\
+             - AFTER  (Arc clone + live bot map under lock):     {after_ms:.3} ms ({:.1}x faster)",
+            before_ms / after_ms.max(0.0001),
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

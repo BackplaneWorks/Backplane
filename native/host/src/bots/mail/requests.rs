@@ -86,7 +86,58 @@ fn search_with_buf(w: &World, bot: &str, c: &Conv, q: &str, kbuf: &mut String) -
     false
 }
 
-pub fn list(w: &World, p: &Value) -> Value {
+/// Owned row data extracted under `bots.world` for the selected page (`<= 200` items),
+/// so `serde_json::Value` allocation runs completely off-lock.
+pub(crate) struct ConvRowData {
+    id: String,
+    subject: String,
+    kind: String,
+    parts: Vec<String>,
+    project: String,
+    tags: Vec<String>,
+    last: u64,
+    n: u64,
+    status: String,
+    head: String,
+    from: String,
+}
+pub(crate) struct ConvPageData {
+    rows: Vec<ConvRowData>,
+    total: usize,
+}
+fn row_data(w: &World, bot: &str, c: &Conv, kbuf: &mut String) -> ConvRowData {
+    let mark = mark_ref(w, bot, &c.id, kbuf);
+    let (status, mark_tags): (&str, &[String]) = match mark {
+        Some(m) => (m.status.as_str(), m.tags.as_slice()),
+        None => ("", &[]),
+    };
+    let last = newest_ref(w, &c.id);
+    let (head, from) = match last {
+        Some(h) => (h.head.as_str(), h.from.as_str()),
+        None => ("", ""),
+    };
+    let mut tags = Vec::with_capacity(c.tags.len() + mark_tags.len());
+    tags.extend(c.tags.iter().cloned());
+    tags.extend(mark_tags.iter().cloned());
+    ConvRowData {
+        id: c.id.clone(),
+        subject: c.subject.clone(),
+        kind: c.kind.clone(),
+        parts: c.parts.clone(),
+        project: c.project.clone(),
+        tags,
+        last: c.last,
+        n: c.n,
+        status: status.to_string(),
+        head: head.to_string(),
+        from: from.to_string(),
+    }
+}
+fn row_data_to_json(r: ConvRowData) -> Value {
+    let unread = r.status == "unread";
+    json!({"id":r.id,"subject":r.subject,"kind":r.kind,"parts":r.parts,"project":r.project,"tags":r.tags,"last":r.last,"n":r.n,"status":r.status,"unread":unread,"head":r.head,"from":r.from})
+}
+pub(crate) fn list_page(w: &World, p: &Value) -> ConvPageData {
     let bot = p.get("bot").and_then(Value::as_str).unwrap_or("*");
     let (status, project) = (gs(p, "status"), gs(p, "project"));
     let skip = gn(p, "skip", 0) as usize;
@@ -106,7 +157,7 @@ pub fn list(w: &World, p: &Value) -> Value {
     }
     let total = hits.len();
     if skip >= total || lim == 0 {
-        return json!({"convs":[],"total":total});
+        return ConvPageData { rows: Vec::new(), total };
     }
     let end = skip.saturating_add(lim).min(total);
     if hits.len() > end {
@@ -119,15 +170,22 @@ pub fn list(w: &World, p: &Value) -> Value {
     } else {
         hits.sort_unstable_by(cmp_conv);
     }
-    let page: Vec<Value> = hits[skip..end].iter().map(|c| row_with_buf(w, bot, c, &mut kbuf)).collect();
-    json!({"convs":page,"total":total})
+    let rows = hits[skip..end].iter().map(|c| row_data(w, bot, c, &mut kbuf)).collect();
+    ConvPageData { rows, total }
 }
-pub fn find(w: &World, p: &Value) -> Value {
+pub(crate) fn list_json(page: ConvPageData) -> Value {
+    let convs: Vec<Value> = page.rows.into_iter().map(row_data_to_json).collect();
+    json!({"convs":convs,"total":page.total})
+}
+pub fn list(w: &World, p: &Value) -> Value {
+    list_json(list_page(w, p))
+}
+pub(crate) fn find_page(w: &World, p: &Value) -> ConvPageData {
     let bot = p.get("bot").and_then(Value::as_str).unwrap_or("*");
     let q = gs(p, "q").to_lowercase();
     let lim = limit(gn(p, "n", 50));
     if lim == 0 {
-        return json!({"total":0,"convs":[]});
+        return ConvPageData { rows: Vec::new(), total: 0 };
     }
     let all_bots = bot == "*";
     let key = if all_bots { String::new() } else { bot_part_key(bot) };
@@ -143,8 +201,16 @@ pub fn find(w: &World, p: &Value) -> Value {
         hits.truncate(lim);
     }
     hits.sort_unstable_by(cmp_conv);
-    let cs: Vec<Value> = hits.iter().map(|c| row_with_buf(w, bot, c, &mut kbuf)).collect();
-    json!({"total":cs.len(),"convs":cs})
+    let rows: Vec<ConvRowData> = hits.iter().map(|c| row_data(w, bot, c, &mut kbuf)).collect();
+    let total = rows.len();
+    ConvPageData { rows, total }
+}
+pub(crate) fn find_json(page: ConvPageData) -> Value {
+    let convs: Vec<Value> = page.rows.into_iter().map(row_data_to_json).collect();
+    json!({"total":page.total,"convs":convs})
+}
+pub fn find(w: &World, p: &Value) -> Value {
+    find_json(find_page(w, p))
 }
 fn body_row(b: &Body) -> Value { let m = &b.mail; json!({"id":m.id,"from":m.from,"to":m.to,"kind":m.kind,"want":m.want,"at":m.at,"text":b.text}) }
 

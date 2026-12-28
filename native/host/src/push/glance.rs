@@ -72,43 +72,83 @@ struct GlanceRaw {
     projects: Vec<(String, String)>,
 }
 
-/// Under-lock extraction for `build_snapshot`: collects all `running || asks > 0` rows plus
-/// only the bounded top-`RECENT_CAP` `(activity desc, id asc)` recent candidates, deferring
-/// `plain()` formatting until after `model.read()` is dropped.
-fn collect_glance_raw(m: &crate::model::Model, open: &HashMap<&str, u64>) -> GlanceRaw {
-    let mut rows = Vec::new();
-    let mut top_recent: Vec<(u64, &str, &crate::model::ThreadMeta)> = Vec::with_capacity(RECENT_CAP * 2);
-    let mut cutoff_activity: u64 = 0;
-    let cmp_recent = |a: &(u64, &str, &crate::model::ThreadMeta), b: &(u64, &str, &crate::model::ThreadMeta)| {
-        b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1))
-    };
-    for (id, t) in m.threads.iter().filter(|(_, t)| !t.deleted && !t.archived) {
-        let asks = open.get(id.as_str()).copied().unwrap_or(0);
-        if t.turn == "running" || asks > 0 {
-            rows.push((id.clone(), t.title.clone(), t.project.clone(), t.activity, t.turn_seq, t.turn == "running", asks));
-        } else if t.activity > 0 && t.activity >= cutoff_activity {
-            top_recent.push((t.activity, id.as_str(), t));
+/// Under-lock extraction for `build_snapshot`:
+/// - Collects `rows` (`running || asks > 0`) in O(|active_turns| + |open|) instead of scanning all 15k threads.
+/// - When `need_recent` is false (`Snapshot::Island`), skips the full `m.threads` scan completely and only
+///   collects project titles referenced by `rows`.
+/// - When `need_recent` is true (`Snapshot::All`), rejects threads below `cutoff_activity` via an integer
+///   compare before checking `deleted`/`archived`/`turn`/`open`, deferring `plain()` formatting off-lock.
+fn collect_glance_raw(m: &crate::model::Model, open: &HashMap<&str, u64>, need_recent: bool) -> GlanceRaw {
+    let mut rows = Vec::with_capacity(m.active_turns.len() + open.len());
+    let mut seen_rows: crate::state::FastSet<&str> = crate::state::FastSet::with_capacity_and_hasher(m.active_turns.len() + open.len(), Default::default());
+    for id in &m.active_turns {
+        if let Some(t) = m.threads.get(id.as_str()) {
+            if !t.deleted && !t.archived && t.turn == "running" {
+                let asks = if open.is_empty() { 0 } else { open.get(id.as_str()).copied().unwrap_or(0) };
+                seen_rows.insert(id.as_str());
+                rows.push((id.clone(), t.title.clone(), t.project.clone(), t.activity, t.turn_seq, true, asks));
+            }
+        }
+    }
+    for (&id, &asks) in open {
+        if asks == 0 || seen_rows.contains(id) { continue }
+        if let Some(t) = m.threads.get(id) {
+            if !t.deleted && !t.archived {
+                seen_rows.insert(id);
+                rows.push((id.to_string(), t.title.clone(), t.project.clone(), t.activity, t.turn_seq, t.turn == "running", asks));
+            }
+        }
+    }
+    let recent = if need_recent {
+        let mut top_recent: Vec<(u64, &str, &crate::model::ThreadMeta)> = Vec::with_capacity(RECENT_CAP * 2);
+        let mut cutoff_activity: u64 = 0;
+        let cmp_recent = |a: &(u64, &str, &crate::model::ThreadMeta), b: &(u64, &str, &crate::model::ThreadMeta)| {
+            b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1))
+        };
+        let has_seen = !seen_rows.is_empty();
+        for (id, t) in &m.threads {
+            let act = t.activity;
+            if act == 0 || act < cutoff_activity { continue }
+            if t.deleted || t.archived { continue }
+            if has_seen && seen_rows.contains(id.as_str()) { continue }
+            if t.turn == "running" { continue }
+            top_recent.push((act, id.as_str(), t));
             if top_recent.len() >= RECENT_CAP * 2 {
                 top_recent.select_nth_unstable_by(RECENT_CAP - 1, cmp_recent);
                 cutoff_activity = top_recent[RECENT_CAP - 1].0;
                 top_recent.truncate(RECENT_CAP);
             }
         }
-    }
-    if top_recent.len() > RECENT_CAP {
-        top_recent.select_nth_unstable_by(RECENT_CAP - 1, cmp_recent);
-        top_recent.truncate(RECENT_CAP);
-    }
-    top_recent.sort_unstable_by(cmp_recent);
-    let recent = top_recent
-        .into_iter()
-        .map(|(_, id, t)| (id.to_string(), t.title.clone(), t.project.clone(), t.activity, t.turn_seq))
-        .collect();
-    let projects = m.projects
-        .iter()
-        .filter(|(_, p)| !p.removed)
-        .map(|(id, p)| (id.clone(), p.title.clone()))
-        .collect();
+        if top_recent.len() > RECENT_CAP {
+            top_recent.select_nth_unstable_by(RECENT_CAP - 1, cmp_recent);
+            top_recent.truncate(RECENT_CAP);
+        }
+        top_recent.sort_unstable_by(cmp_recent);
+        top_recent
+            .into_iter()
+            .map(|(_, id, t)| (id.to_string(), t.title.clone(), t.project.clone(), t.activity, t.turn_seq))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let projects = if need_recent {
+        m.projects
+            .iter()
+            .filter(|(_, p)| !p.removed)
+            .map(|(id, p)| (id.clone(), p.title.clone()))
+            .collect()
+    } else {
+        let mut proj_ids: crate::state::FastSet<&str> = Default::default();
+        let mut out = Vec::new();
+        for (_, _, pid, _, _, _, _) in &rows {
+            if !pid.is_empty() && proj_ids.insert(pid.as_str()) {
+                if let Some(p) = m.projects.get(pid.as_str()).filter(|p| !p.removed) {
+                    out.push((pid.clone(), p.title.clone()));
+                }
+            }
+        }
+        out
+    };
     GlanceRaw { rows, recent, projects }
 }
 
@@ -183,9 +223,10 @@ async fn build_snapshot(hub: &Hub, bots: &Bots, live: &Live, hide: bool, mode: S
     for (_, th, _) in &index { *open.entry(th.as_str()).or_default() += 1 }
     // Copy only the active/asking rows and bounded top-K recent rows under instrumented `model.read()`,
     // running `plain()` formatting off-lock after releasing the model guard and filtering hidden threads.
+    let need_recent = matches!(mode, Snapshot::All);
     let raw = {
         let m = hub.model().await;
-        collect_glance_raw(&m, &open)
+        collect_glance_raw(&m, &open, need_recent)
     };
     let mut rows: Vec<Row> = raw.rows
         .into_iter()
@@ -196,15 +237,29 @@ async fn build_snapshot(hub: &Hub, bots: &Bots, live: &Live, hide: bool, mode: S
         .map(|(id, title, project, activity, turn_seq)| Row { id, title, project, activity, turn_seq, running: false, asks: 0 })
         .collect();
     let mut projects: HashMap<String, String> = raw.projects.into_iter().collect();
-    let (mut names, bub, hidden): (HashMap<String, String>, Value, HashSet<String>) = {
+    // Avoid DiskMap preads (`w.private_is`, `w.uber_bot`) under `bots.world`:
+    // `private_is(id)` only matches `id.starts_with("mailcoord-")`, which `keep` already excludes,
+    // and `uber.bot` is resolved off-lock from the O(1) cloned `DiskMap`.
+    let (mut names, bot_meta, settings, hidden): (HashMap<String, String>, HashMap<String, (String, String)>, crate::ckpt::DiskMap, HashSet<String>) = {
         let w = bots.world_read().await;
-        let keep = |id: &str| !w.private_is(id) && w.mail.run_of(id).is_none() && !id.starts_with("mailcoord-");
+        let keep = |id: &str| !id.starts_with("mailcoord-") && w.mail.run_of(id).is_none();
         rows.retain(|r| keep(&r.id));
         let hidden = recent.iter().filter(|r| !keep(&r.id)).map(|r| r.id.clone()).collect();
-        let names = w.bots.values().filter(|b| !b.deleted && !b.thread.is_empty()).map(|b| (b.thread.clone(), plain(&b.name, 32))).collect();
-        let uber = w.uber_bot();
-        let bub = w.bots.get(&uber).map(|b| json!({"bot":uber,"thread":b.thread,"name":plain(&b.name, 32)})).unwrap_or(Value::Null);
-        (names, bub, hidden)
+        let mut names = HashMap::new();
+        let mut bot_meta = HashMap::new();
+        for b in w.bots.values().filter(|b| !b.deleted) {
+            if !b.thread.is_empty() {
+                names.insert(b.thread.clone(), plain(&b.name, 32));
+            }
+            bot_meta.insert(b.id.clone(), (b.thread.clone(), b.name.clone()));
+        }
+        (names, bot_meta, w.settings.clone(), hidden)
+    };
+    let uber = settings.get("uber.bot").map(|v| v.into_owned()).unwrap_or_default();
+    let bub = if !uber.is_empty() && !uber.contains('~') {
+        bot_meta.get(&uber).map(|(th, name)| json!({"bot":uber,"thread":th,"name":plain(name, 32)})).unwrap_or(Value::Null)
+    } else {
+        Value::Null
     };
     recent.retain(|r| !hidden.contains(&r.id));
     recent.truncate(RECENT);
@@ -338,6 +393,9 @@ mod tests {
                 _ => 100 + (i % 500),
             };
             let turn = if i % 97 == 0 { "running" } else { "completed" };
+            if turn == "running" {
+                m.active_turns.insert(id.clone());
+            }
             m.threads.insert(id, crate::model::ThreadMeta {
                 title: format!("  Thread {i}  \n  details  "),
                 project: format!("p{}", i % 9),
@@ -353,12 +411,23 @@ mod tests {
         open.insert("t0051", 1);
 
         let (mut exp_rows, exp_recent, exp_projs) = legacy_collect_glance(&m, &open);
-        let (mut got_rows, got_recent, got_projs) = finalize_glance_raw(collect_glance_raw(&m, &open));
+        let (mut got_rows, got_recent, got_projs) = finalize_glance_raw(collect_glance_raw(&m, &open, true));
         exp_rows.sort_by(|a, b| a.id.cmp(&b.id));
         got_rows.sort_by(|a, b| a.id.cmp(&b.id));
         assert_eq!(got_rows, exp_rows);
         assert_eq!(got_recent, exp_recent);
         assert_eq!(got_projs, exp_projs);
+
+        // Island mode (`need_recent = false`) must return identical `rows` (and all projects referenced by `rows`)
+        // with empty `recent` and zero scan of the remaining threads.
+        let island_raw = collect_glance_raw(&m, &open, false);
+        let (mut island_rows, island_recent, island_projs) = finalize_glance_raw(island_raw);
+        island_rows.sort_by(|a, b| a.id.cmp(&b.id));
+        assert_eq!(island_rows, exp_rows);
+        assert!(island_recent.is_empty());
+        for r in &island_rows {
+            assert_eq!(island_projs.get(&r.project), exp_projs.get(&r.project));
+        }
     }
 
     /// Run with: `scripts/cargo-q test --release --offline perf_bench_glance_collect_14k -- --ignored --nocapture`
@@ -373,8 +442,11 @@ mod tests {
                 ..Default::default()
             });
         }
-        for i in 0..14_074u64 {
+        for i in 0..15_231u64 {
             let id = format!("t{i:05}");
+            if i < 6 {
+                m.active_turns.insert(id.clone());
+            }
             m.threads.insert(id, crate::model::ThreadMeta {
                 title: format!("Investigate latency spike #{i} on backplane hub worker pool"),
                 project: format!("p{:03}", i % 109),
@@ -394,24 +466,33 @@ mod tests {
 
         let t1 = std::time::Instant::now();
         for _ in 0..iters {
-            let raw = collect_glance_raw(&m, &open);
+            let raw = collect_glance_raw(&m, &open, true);
             std::hint::black_box(raw);
         }
-        let lock_ms = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+        let lock_all_ms = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        let t_isl = std::time::Instant::now();
+        for _ in 0..iters {
+            let raw = collect_glance_raw(&m, &open, false);
+            std::hint::black_box(raw);
+        }
+        let lock_island_ms = t_isl.elapsed().as_secs_f64() * 1000.0 / iters as f64;
 
         let t2 = std::time::Instant::now();
         for _ in 0..iters {
-            let raw = collect_glance_raw(&m, &open);
+            let raw = collect_glance_raw(&m, &open, true);
             std::hint::black_box(finalize_glance_raw(raw));
         }
         let total_ms = t2.elapsed().as_secs_f64() * 1000.0 / iters as f64;
 
         eprintln!(
-            "BENCH GLANCE (14,074 threads, 109 projects):\n\
-             - legacy (under model.read): {legacy_ms:.3} ms\n\
-             - new under-lock collect:    {lock_ms:.3} ms ({:.1}x faster lock hold)\n\
-             - new total (with off-lock): {total_ms:.3} ms ({:.1}x faster total)",
-            legacy_ms / lock_ms.max(0.0001),
+            "BENCH GLANCE (15,231 threads, 109 projects):\n\
+             - legacy (under model.read):        {legacy_ms:.3} ms\n\
+             - new under-lock (All):             {lock_all_ms:.3} ms ({:.1}x faster lock hold)\n\
+             - new under-lock (Island):          {lock_island_ms:.3} ms ({:.1}x faster lock hold)\n\
+             - new total (All, with off-lock):   {total_ms:.3} ms ({:.1}x faster total)",
+            legacy_ms / lock_all_ms.max(0.0001),
+            legacy_ms / lock_island_ms.max(0.0001),
             legacy_ms / total_ms.max(0.0001),
         );
     }

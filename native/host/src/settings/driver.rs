@@ -1082,86 +1082,157 @@ pub(crate) async fn returns(hub: &Arc<Hub>, ag: Option<&Agents>, now_s: u64) {
     });
     if !has_candidates { return }
 
-    // Snapshot thread state for all candidate threads in a single brief `model.read()` guard,
-    // probing only RAM setting deltas with a single reusable scratch buffer (zero per-key String
-    // allocations, zero JSON construction, zero disk `pread`s under `model.read()`).
+    // Pre-partition candidate keys off-lock so zero `strip_prefix` or `String` clones run under `model.read()`.
+    let mut intent_cands: Vec<(&str, &str)> = Vec::new();
+    let mut pref_cands: Vec<(&str, &str, u32)> = Vec::new();
+    for (k, &seq) in &seqs {
+        if seq == 0 { continue }
+        if let Some(th) = k.strip_prefix("fallback.intent.") {
+            intent_cands.push((k.as_str(), th));
+        } else if let Some(th) = k.strip_prefix("account.failover.preference.") {
+            pref_cands.push((k.as_str(), th, seq));
+        }
+    }
+
+    // Intern `(provider, model)` strings across candidates so `model.read()` performs zero per-thread
+    // `String` clones, and chunk large scans (>512) so no single `model.read()` hold stalls writers.
+    const MODEL_CHUNK: usize = 512;
     let mut clear_dead_keys: Vec<&str> = Vec::new();
-    let mut live_intent_keys: Vec<(String, String, String, String)> = Vec::new();
-    let mut live_pref_keys: Vec<(String, String, String, String, u32)> = Vec::new();
-    let (disk_opt, extra_ram_hits) = {
-        let m = hub.model().await;
-        for (k, &seq) in &seqs {
-            if seq == 0 { continue }
-            if let Some(th) = k.strip_prefix("fallback.intent.") {
-                match m.threads.get(th).filter(|t| !t.deleted && !t.archived) {
-                    Some(t) if t.turn != "running" => live_intent_keys.push((k.clone(), th.to_string(), t.provider.clone(), t.model.clone())),
-                    Some(_) => {}
-                    None => clear_dead_keys.push(k.as_str()),
-                }
-            } else if let Some(th) = k.strip_prefix("account.failover.preference.") {
-                match m.threads.get(th).filter(|t| !t.deleted && !t.archived) {
-                    Some(t) if t.turn != "running" => live_pref_keys.push((k.clone(), th.to_string(), t.provider.clone(), t.model.clone(), seq)),
-                    Some(_) => {}
-                    None => clear_dead_keys.push(k.as_str()),
-                }
-            }
-        }
-        let mut ram_hits: crate::state::FastMap<String, Option<u32>> = Default::default();
-        let mut disk: Option<Arc<crate::model::DiskModel>> = None;
-        if !live_pref_keys.is_empty() {
-            let mut kbuf = String::with_capacity(64);
-            for (_, th, provider, _, _) in &live_pref_keys {
-                kbuf.clear();
-                kbuf.push_str("provider.resume.");
-                kbuf.push_str(th);
-                match m.setting_seq_or_disk(kbuf.as_str()) {
-                    Ok(v) => { ram_hits.insert(kbuf.clone(), v); }
-                    Err(d) => { if disk.is_none() { disk = Some(d); } }
-                }
-                kbuf.clear();
-                kbuf.push_str("account.thread.");
-                kbuf.push_str(th);
-                kbuf.push('.');
-                kbuf.push_str(provider);
-                match m.setting_seq_or_disk(kbuf.as_str()) {
-                    Ok(v) => { ram_hits.insert(kbuf.clone(), v); }
-                    Err(d) => { if disk.is_none() { disk = Some(d); } }
+    let mut intern_str: Vec<String> = Vec::new();
+    let mut intern_map: crate::state::FastMap<String, u32> = Default::default();
+    let mut live_intent_idx: Vec<(usize, u32, u32)> = Vec::new();
+    let mut live_pref_idx: Vec<(usize, u32, u32)> = Vec::new();
+
+    if !intent_cands.is_empty() {
+        for chunk_start in (0..intent_cands.len()).step_by(MODEL_CHUNK) {
+            let chunk_end = (chunk_start + MODEL_CHUNK).min(intent_cands.len());
+            {
+                let m = hub.model().await;
+                for i in chunk_start..chunk_end {
+                    let (k, th) = intent_cands[i];
+                    match m.threads.get(th).filter(|t| !t.deleted && !t.archived) {
+                        Some(t) if t.turn != "running" => {
+                            let pi = *intern_map.entry(t.provider.clone()).or_insert_with(|| {
+                                let idx = intern_str.len() as u32;
+                                intern_str.push(t.provider.clone());
+                                idx
+                            });
+                            let mi = *intern_map.entry(t.model.clone()).or_insert_with(|| {
+                                let idx = intern_str.len() as u32;
+                                intern_str.push(t.model.clone());
+                                idx
+                            });
+                            live_intent_idx.push((i, pi, mi));
+                        }
+                        Some(_) => {}
+                        None => clear_dead_keys.push(k),
+                    }
                 }
             }
+            if chunk_end < intent_cands.len() {
+                tokio::task::yield_now().await;
+            }
         }
-        (disk, ram_hits)
-    };
+    }
+    if !pref_cands.is_empty() {
+        for chunk_start in (0..pref_cands.len()).step_by(MODEL_CHUNK) {
+            let chunk_end = (chunk_start + MODEL_CHUNK).min(pref_cands.len());
+            {
+                let m = hub.model().await;
+                for i in chunk_start..chunk_end {
+                    let (k, th, _) = pref_cands[i];
+                    match m.threads.get(th).filter(|t| !t.deleted && !t.archived) {
+                        Some(t) if t.turn != "running" => {
+                            let pi = *intern_map.entry(t.provider.clone()).or_insert_with(|| {
+                                let idx = intern_str.len() as u32;
+                                intern_str.push(t.provider.clone());
+                                idx
+                            });
+                            let mi = *intern_map.entry(t.model.clone()).or_insert_with(|| {
+                                let idx = intern_str.len() as u32;
+                                intern_str.push(t.model.clone());
+                                idx
+                            });
+                            live_pref_idx.push((i, pi, mi));
+                        }
+                        Some(_) => {}
+                        None => clear_dead_keys.push(k),
+                    }
+                }
+            }
+            if chunk_end < pref_cands.len() {
+                tokio::task::yield_now().await;
+            }
+        }
+    }
+
+    let live_intent_keys: Vec<(String, String, String, String)> = live_intent_idx
+        .into_iter()
+        .map(|(i, pi, mi)| {
+            let (k, th) = intent_cands[i];
+            (k.to_string(), th.to_string(), intern_str[pi as usize].clone(), intern_str[mi as usize].clone())
+        })
+        .collect();
+    let mut live_pref_keys: Vec<(String, String, String, String, u32)> = live_pref_idx
+        .into_iter()
+        .map(|(i, pi, mi)| {
+            let (k, th, seq) = pref_cands[i];
+            (k.to_string(), th.to_string(), intern_str[pi as usize].clone(), intern_str[mi as usize].clone(), seq)
+        })
+        .collect();
+
     if !clear_dead_keys.is_empty() {
         let clear_dead: Vec<Value> = clear_dead_keys.into_iter().map(|k| set(k, "", now_s)).collect();
         let _ = hub.commit_many(&clear_dead).await;
     }
     if live_intent_keys.is_empty() && live_pref_keys.is_empty() { return }
 
+    // Probe RAM setting deltas for `live_pref_keys` in bounded `model.read()` chunks, then resolve
+    // all disk misses in a single batched `DiskModel::setting_seqs` call off-lock.
     let extra_seqs: std::collections::BTreeMap<String, u32> = if !live_pref_keys.is_empty() {
         let mut out = std::collections::BTreeMap::new();
+        let mut disk_opt: Option<Arc<crate::model::DiskModel>> = None;
+        let mut disk_misses: Vec<String> = Vec::new();
         let mut kbuf = String::with_capacity(64);
-        for (_, th, provider, _, _) in &live_pref_keys {
-            kbuf.clear();
-            kbuf.push_str("provider.resume.");
-            kbuf.push_str(th);
-            let seq = match extra_ram_hits.get(kbuf.as_str()) {
-                Some(Some(s)) => Some(*s),
-                Some(None) => None,
-                None => disk_opt.as_deref().and_then(|d| d.setting_seq(kbuf.as_str())),
-            };
-            if let Some(s) = seq { out.insert(kbuf.clone(), s); }
-
-            kbuf.clear();
-            kbuf.push_str("account.thread.");
-            kbuf.push_str(th);
-            kbuf.push('.');
-            kbuf.push_str(provider);
-            let seq = match extra_ram_hits.get(kbuf.as_str()) {
-                Some(Some(s)) => Some(*s),
-                Some(None) => None,
-                None => disk_opt.as_deref().and_then(|d| d.setting_seq(kbuf.as_str())),
-            };
-            if let Some(s) = seq { out.insert(kbuf.clone(), s); }
+        for chunk_start in (0..live_pref_keys.len()).step_by(MODEL_CHUNK) {
+            let chunk_end = (chunk_start + MODEL_CHUNK).min(live_pref_keys.len());
+            {
+                let m = hub.model().await;
+                for (_, th, provider, _, _) in &live_pref_keys[chunk_start..chunk_end] {
+                    kbuf.clear();
+                    kbuf.push_str("provider.resume.");
+                    kbuf.push_str(th);
+                    match m.setting_seq_or_disk(kbuf.as_str()) {
+                        Ok(Some(s)) => { out.insert(kbuf.clone(), s); }
+                        Ok(None) => {}
+                        Err(d) => {
+                            if disk_opt.is_none() { disk_opt = Some(d); }
+                            disk_misses.push(kbuf.clone());
+                        }
+                    }
+                    kbuf.clear();
+                    kbuf.push_str("account.thread.");
+                    kbuf.push_str(th);
+                    kbuf.push('.');
+                    kbuf.push_str(provider);
+                    match m.setting_seq_or_disk(kbuf.as_str()) {
+                        Ok(Some(s)) => { out.insert(kbuf.clone(), s); }
+                        Ok(None) => {}
+                        Err(d) => {
+                            if disk_opt.is_none() { disk_opt = Some(d); }
+                            disk_misses.push(kbuf.clone());
+                        }
+                    }
+                }
+            }
+            if chunk_end < live_pref_keys.len() {
+                tokio::task::yield_now().await;
+            }
+        }
+        if !disk_misses.is_empty() {
+            if let Some(d) = disk_opt.as_deref() {
+                d.setting_seqs(&disk_misses, &mut out);
+            }
         }
         out
     } else {
@@ -1897,6 +1968,37 @@ mod tests {
         returns(&hub, None, now).await;
         hub.commit_many(&[set("provider.resume.t1", "", now - 10)]).await.unwrap();
         returns(&hub, None, now).await;
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn perf_bench_returns_chunked_model_read_2500_prefs() {
+        use std::time::Instant;
+        let home = crate::plat::tmp::dir("bench-returns-2500");
+        let hub = Hub::start(
+            crate::hub::Cfg { home: home.to_path_buf(), version: "0.15.3".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(crate::presenter::Canned { reply: json!({}) }),
+        ).await.unwrap();
+        let now = 1_750_000_000u64;
+        let mut evs = Vec::with_capacity(5004);
+        evs.push(json!({"$":"ProjectCreated","id":"p1","title":"P1","root":"/tmp","at":now}));
+        for i in 0..2500u32 {
+            let th = format!("t-{i:04}");
+            evs.push(json!({"$":"ThreadCreated","id":th,"project":"p1","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"opus","at":now}));
+            evs.push(json!({"$":"SettingSet","key":format!("account.failover.preference.{th}"),"value":"{\"id\":\"a1\",\"epoch\":1}","at":now}));
+        }
+        hub.commit_many(&evs).await.unwrap();
+
+        // Warm once, then measure returns() wall time and max single model.read chunk
+        returns(&hub, None, now).await;
+        let iters = 10;
+        let t0 = Instant::now();
+        for i in 0..iters {
+            returns(&hub, None, now + i).await;
+        }
+        let avg_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+        eprintln!("BENCH settings::driver::returns (2,500 prefs, chunked model.read): avg={avg_ms:.3} ms");
         let _ = std::fs::remove_dir_all(&home);
     }
 }
