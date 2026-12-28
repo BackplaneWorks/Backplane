@@ -2,8 +2,8 @@
 //!
 //! A file is asked for one large piece, then four at a time (`/file` in files/share.rs, `files.get` in farfiles.rs). All answers of a link share
 //! one ordered socket and each must come within `peerws::blob_wait` (20 s): under 7 Mbit/s four do not, the file broke off, and the keys typed
-//! meanwhile waited behind them and were lost. So the large pieces are timed. One that took longer than a fifth of that wait (4 s, 8.4 Mbit/s),
-//! or did not come at all, marks the link slow, and its files go in small pieces, a few at a time for all of them together.
+//! meanwhile waited behind them and were lost. So the large pieces are timed. One that took longer than a fifth of that wait (4 s, 8.4 Mbit/s)
+//! after the answer before it, or did not come at all, marks the link slow, and its files go in small pieces, a few at a time for all of them together.
 //!
 //! A new socket (it may be on another road) and `KEEP` make the mark expire. Then one large piece at a time goes for the whole link, all else
 //! stays small: a whole one that comes quickly takes the mark away, one that is late or slow sets it again, one whose socket ends says nothing.
@@ -25,13 +25,13 @@ const SMALL: u64 = 128 << 10;
 const TURNS: usize = 3;
 const KEEP: Duration = Duration::from_secs(600);
 
-pub struct Line { /** until when it counts as slow; past: the mark has expired; None: no mark */ slow: Mutex<Option<Instant>>, turns: Semaphore, /** bytes asked for and not answered */ under: AtomicU64 }
+pub struct Line { /** until when it counts as slow; past: the mark has expired; None: no mark */ slow: Mutex<Option<Instant>>, turns: Semaphore, /** bytes asked for and not answered */ under: AtomicU64, /** when the answers so far had left the line (`Asked::came`) */ free: Mutex<Instant> }
 
 /// The line to `link`, one for as long as the hub runs.
 pub fn of(home: &Path, link: &str) -> Arc<Line> {
     static LINES: LazyLock<Mutex<HashMap<(PathBuf, String), Arc<Line>>>> = LazyLock::new(Default::default);
     LINES.lock().unwrap().entry((home.to_path_buf(), link.to_string()))
-        .or_insert_with(|| Arc::new(Line { slow: Mutex::new(None), turns: Semaphore::new(TURNS), under: AtomicU64::new(0) })).clone()
+        .or_insert_with(|| Arc::new(Line { slow: Mutex::new(None), turns: Semaphore::new(TURNS), under: AtomicU64::new(0), free: Mutex::new(Instant::now()) })).clone()
 }
 
 impl Line {
@@ -44,11 +44,13 @@ impl Line {
     fn small(&self, mark: Option<Instant>) -> bool {
         mark.is_some_and(|until| until > Instant::now() || self.under.load(SeqCst) > TURNS as u64 * SMALL)
     }
-    /// Counts `len` bytes as under way if they may be asked for without a turn; the bytes that were before them. (Under the lock of the mark: of
-    /// two large pieces after it expired one goes.)
-    fn at_once(&self, len: u64) -> Option<u64> {
+    /// Counts `len` bytes as under way if they may be asked for without a turn. (Under the lock of the mark: of two large pieces after it expired
+    /// one goes.)
+    fn at_once(&self, len: u64) -> bool {
         let mark = self.slow.lock().unwrap();
-        (mark.is_none() || len > SMALL && !self.small(*mark)).then(|| self.under.fetch_add(len, SeqCst))
+        let go = mark.is_none() || len > SMALL && !self.small(*mark);
+        if go { self.under.fetch_add(len, SeqCst); }
+        go
     }
     /// The pieces (from where, how many bytes) of `at..end` to ask for together.
     pub fn batch(&self, at: u64, end: u64) -> Vec<(u64, u64)> { self.uncut(at, end).into_iter().map(|(from, n)| (from, n.min(end - from))).collect() }
@@ -60,14 +62,12 @@ impl Line {
     }
     /// Before a piece of `len` bytes is asked for: on a slow line it waits its turn and asks for `SMALL` at most.
     async fn ask(&self, len: u64, wait: Duration) -> Asked<'_> {
-        let (len, before, turn) = match self.at_once(len) {
-            Some(before) => (len, before, None),
-            None => {
-                let (turn, len) = (self.turns.acquire().await.ok(), len.min(SMALL));
-                (len, self.under.fetch_add(len, SeqCst), turn)
-            }
+        let (len, turn) = if self.at_once(len) { (len, None) } else {
+            let (turn, len) = (self.turns.acquire().await.ok(), len.min(SMALL));
+            self.under.fetch_add(len, SeqCst);
+            (len, turn)
         };
-        Asked { line: self, len, before, at: Instant::now(), wait, _turn: turn }
+        Asked { line: self, len, at: Instant::now(), wait, _turn: turn }
     }
 }
 
@@ -92,13 +92,21 @@ pub async fn piece(home: &Path, link: &str, method: &str, q: &Value, at: u64, mu
 }
 
 /// One piece under way.
-struct Asked<'a> { line: &'a Line, len: u64, before: u64, at: Instant, wait: Duration, _turn: Option<SemaphorePermit<'a>> }
+struct Asked<'a> { line: &'a Line, len: u64, at: Instant, wait: Duration, _turn: Option<SemaphorePermit<'a>> }
 impl Asked<'_> {
-    /// It came, with `bytes`. Only a whole large piece tells the speed; what was asked for before it had to come first.
+    /// It came, with `bytes`. Only a whole large piece tells the speed. All answers share one ordered line, so its time begins when the one before
+    /// it was here. An answer takes from the next no more than its bytes may take on a line that is just quick enough: what brought little or
+    /// nothing, or was mostly here when this one was asked for, does not hide a slow line, whatever it was asked for as.
     fn came(&self, bytes: u64) {
+        let may = (self.wait / 5).mul_f64(bytes as f64 / FAR_PIECE as f64);
+        let took = {
+            let mut free = self.line.free.lock().unwrap();
+            let (now, from) = (Instant::now(), self.at.max(*free));
+            *free = now.min(from + may);
+            now - from
+        };
         if bytes < FAR_PIECE { return }
-        let pieces = (self.before + self.len) as f64 / FAR_PIECE as f64;
-        if self.at.elapsed() > (self.wait / 5).mul_f64(pieces) { self.line.mark() } else { self.line.quick() }
+        if took > may { self.line.mark() } else { self.line.quick() }
     }
     /// No answer. True: it was waited for, so the line is slow; false: the socket went before that.
     fn late(&self) -> bool {
