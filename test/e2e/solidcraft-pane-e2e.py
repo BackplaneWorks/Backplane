@@ -255,7 +255,8 @@ def main():
             {"viewshow": ["mech", P("proj/mech/case.step")]},
             {"wait": 600},
             {"solidcraft": {"report": True, "tag": "while_starting"}},
-            {"solidcraft": {"open": P("proj/mech/box.sc"), "tag": "open_while_starting"}},
+            # Follow through the viewer so its selected file agrees with the embedded tab on the next sync.
+            {"viewshow": ["mech", P("proj/mech/box.sc")]},
             {"solidcraft": {"wait_ready": 45000, "min_painted": 5, "tag": "ready_after_race"}},
             {"wait": 1500},
             {"solidcraft": {"report": True, "tag": "post_race_file"}},
@@ -390,11 +391,12 @@ def main():
             status_line = next((l for l in sc_lines if "CALL solidcraft_status ok" in l), "")
             summary_line = next((l for l in sc_lines if "CALL solidcraft_summary ok" in l), "")
             log("script_dry_run", any("CALL solidcraft_run_script ok" in line and "pane-read" in line for line in sc_lines), "read-only script with timeout_ms")
-            log("session_checkpoint", "CALL solidcraft_session_checkpoint ok" in fake_log, "named engine checkpoint")
+            log("session_checkpoint", any("CALL solidcraft_session_checkpoint ok" in line and '"name":"before_width"' in line for line in sc_lines), "named engine checkpoint")
             mcp_live_ok = (
                 "pane" in status_line
                 and '"name":"w"' in summary_line
                 and fake_log.count("CALL solidcraft_call ok") == 2
+                and any('"expression":"90 mm"' in line and '"saved":' in line for line in sc_lines)
                 and "CALL solidcraft_look ok" in fake_log
                 and len(wins_before) == 1
                 and wins_before == wins_after
@@ -519,11 +521,13 @@ def main():
                 and "solidcraft:detach" not in p_detached
                 and pop_geo.get("w", 0) > pane_r.get("w", 0) + 100
             )
-            # Click Bring back on SolidCraftWindow's own top-right header bar directly above the child window
+            # The detached window has a title bar above the co-edit banner. Translate
+            # its local pane origin to screen coordinates before clicking Bring back.
+            detached_pane = rects().get("solidcraft:pane", {})
             bring_back_clicked = False
-            if all(k in pop_geo for k in ("x", "y", "w")):
+            if "y" in detached_pane and all(k in pop_geo for k in ("x", "y", "w")):
                 bx = int(pop_geo["x"] + pop_geo["w"] - 48)
-                by = int(max(8, pop_geo["y"] - 16))
+                by = int(pop_geo["y"] - detached_pane["y"] + 15)
                 subprocess.run(["python3", XIN, "click", str(bx), str(by)], env=denv, check=False, timeout=10)
                 bring_back_clicked = True
             mark_phase("reattached")
