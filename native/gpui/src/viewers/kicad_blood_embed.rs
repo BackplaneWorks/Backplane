@@ -283,10 +283,14 @@ impl gpui::Global for Editors {}
 
 /// Every file with changes that end with this process (kicad_blood_unsaved.rs).
 pub(super) fn unsaved(cx: &mut gpui::App) -> Vec<PathBuf> {
-    super::kicad_blood_unsaved::unsaved(&open_editors(cx), cx)
+    let mut all = super::kicad_blood_unsaved::unsaved(&open_editors(cx), cx);
+    all.extend(super::system_page::unsaved(cx));
+    all
 }
 pub(super) fn save_all(cx: &mut gpui::App) -> Result<(), String> {
-    super::kicad_blood_unsaved::save_all(&open_editors(cx), cx)
+    // both are tried; the first that failed is told
+    let editors = super::kicad_blood_unsaved::save_all(&open_editors(cx), cx);
+    editors.and(super::system_page::save_all(cx))
 }
 /// The editors on screen, and those kept after their pane went. A project is named as the editor names it.
 fn open_editors(cx: &mut gpui::App) -> Vec<super::kicad_blood_unsaved::Open> {

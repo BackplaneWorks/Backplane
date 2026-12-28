@@ -1304,15 +1304,19 @@ async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: b
                 } else {
                     let root = design_of(hub, th).await?;
                     // (dozens of looks: on a thread that may wait, so a slow drive holds only this request)
-                    let (src, findings) = crate::files::reach::blocking(move || {
+                    // `system: true`: the app has the System page; one that does not say so gets no row it cannot open
+                    let ask = p["system"] == true;
+                    let (src, findings, system) = crate::files::reach::blocking(move || {
+                        let at = std::path::Path::new(&root);
+                        let system = ask && { let f = crate::files::kicad::system::found(at); !crate::files::kicad::system::systems(at, &f).is_empty() };
                         let src = crate::present::viewer::rail_sources(&root);
                         let findings = if src.board || src.schematic { crate::files::kicad::checkrun::open_findings(&root) } else { (0, false) };
-                        (src, findings)
+                        (src, findings, system)
                     }).await;
                     (
                         rail(RailInput { board: src.board, schematic: src.schematic, mech: src.mech, gerbers: src.gerbers, simulation: false, altium: src.altium, page, diff, no_project: false,
-                            findings, ..Default::default() }),
-                        json!({"board": src.board, "schematic": src.schematic, "mech": src.mech, "gerbers": src.gerbers}),
+                            findings, system, ..Default::default() }),
+                        json!({"board": src.board, "schematic": src.schematic, "mech": src.mech, "gerbers": src.gerbers, "system": system}),
                     )
                 };
                 // the same live signals the desktop's rail carries (present/thread.rs): the files the thread changed, a loaded browser page

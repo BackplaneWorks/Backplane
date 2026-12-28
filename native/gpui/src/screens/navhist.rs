@@ -47,7 +47,7 @@ enum Entry { Folder(String), File(String), Page(String) }
 fn entry(viewer: &Value) -> Option<Entry> {
     if viewer.is_null() { return Some(Entry::Page(String::new())) }
     match viewer["open"].as_str()? {
-        "" | "board" | "schematic" | "3d" | "split" | "review" | "mech" | "gerbers" =>
+        "" | "board" | "schematic" | "3d" | "split" | "review" | "mech" | "gerbers" | "system" =>
             Some(Entry::Page(super::viewer::active_kind(viewer,None))),
         "files" if viewer["files"]["trail"].is_array() =>
             Some(Entry::Folder(super::filesui::cur_dir(&viewer["files"]))),

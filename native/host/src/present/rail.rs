@@ -8,6 +8,8 @@ pub struct RailInput<'a> {
     pub mech: bool,
     pub gerbers: bool,
     pub simulation: bool,
+    /// The project has a multi-board system (kicad/system.rs).
+    pub system: bool,
     pub altium: bool,
     pub no_project: bool,
     pub page: &'a str,
@@ -149,6 +151,8 @@ pub fn rail(input: RailInput<'_>) -> Value {
         add(&mut entries, "3d", "3D", "box", "design", "3", no_board);
         // Mech is a design view like the board's own: it sits with them, not in a group of its own.
         add(&mut entries, "mech", "Mech", "wrench", "design", "m", (!input.mech).then_some("No mechanical parts in this project"));
+        // Only in a project that has one: a row that cannot open would name something most people never heard of.
+        if input.system || page == "system" { add(&mut entries, "system", "System", "layers", "design", "", None); }
         // The rare design views are offered from their owner's header, not as rail rows of their own (`under`: a Gerbers toggle on the
         // Board page, Simulate on the Schematic page); their keys and the palette stay, and the owner's row is lit while one is on show.
         if input.gerbers || page == "gerbers" { add(&mut entries, "gerbers", "Gerbers", "layers", "design", "g", None); under(&mut entries, "board"); }

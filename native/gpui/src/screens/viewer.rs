@@ -1668,7 +1668,7 @@ pub fn page(cx: &mut Context<Backplane>, reg: &Reg, parsed: &mut timeline::Parse
     // rerun 9: the rail lit Gerbers while the pane kept KiCad's PCB editor and never asked for the set's plot)
     let editing = editor.is_some() && editor_page(open, viewer, diff_on);
     let page_key = if !early && diff_on { "diff" } else if !early && open == "board" && viewer["gerbers"] == true { "gerbers" } else { open };
-    let migrated = matches!(page_key, "board" | "schematic" | "gerbers" | "split" | "diff" | "review" | "files" | "browser" | "mech" | "3d");
+    let migrated = matches!(page_key, "board" | "schematic" | "gerbers" | "split" | "diff" | "review" | "files" | "browser" | "mech" | "3d" | "system");
     let acts = |cx: &mut Context<Backplane>| {
         let controls = pane_actions(cx, light, thread, target, diff_on, editing);
         if editing || early || migrated { controls }
@@ -1781,6 +1781,11 @@ pub fn page(cx: &mut Context<Backplane>, reg: &Reg, parsed: &mut timeline::Parse
         else if matches!(open, "image" | "pdf" | "text") && viewer["file"].is_object() { let a = acts(cx); super::filesui::preview_page(cx, reg, parsed, light, open, viewer, files_ui, media, images, target, a) }
         else if open == "review" && viewer["review"].is_object() { let a = header(cx); review_page(cx, reg, parsed, light, &viewer["review"], &mut pv.loading, a, review_panel) }
         else if matches!(open, "board" | "schematic") { let a = header(cx); plot_page(cx, Some(reg), light, open, viewer, plot, pv, a) }
+        else if open == "system" {
+            let h = header(cx);
+            let local = crate::viewers::kicad_pane::local(target.map(|t| t.addr.as_str()), thread);
+            crate::viewers::system_page::page(cx, light, thread, viewer, Some(h), local)
+        }
         else if open == "split" { let have = solid.map(|s| s.read(cx).shown_key().to_string()).unwrap_or_default(); let a = header(cx); let b = crate::viewers::boards::pane_tool(cx, light, viewer, &pv.boards); let lr = pv.last_retry; split_page(cx, light, studio, fallback, viewer, plot, split_pv.unwrap(), &mut pv.loading, lr, solid, &have, b, a) }
         else if open == "mech" && !mech_native(thread) {
             let h = header(cx);
@@ -1891,7 +1896,7 @@ pub fn page(cx: &mut Context<Backplane>, reg: &Reg, parsed: &mut timeline::Parse
     } else { container };
     // The shared Review panel scrolls its own body. Canvas and Browser pages fill the available height.
     if shared_scroll && open == "review" && !diff_on && !editing { return container.relative().child(div().absolute().inset_0().flex().flex_col().child(body)).into_any_element(); }
-    if matches!(open, "files" | "image" | "pdf" | "text" | "3d" | "mech" | "browser") && !diff_on && !editing { container.child(body).into_any_element() } else if diff_on && diff_pinned(&thread["diff"]) { container.child(body).into_any_element() } // (its lines scroll under its bar: `diff_body`)
+    if matches!(open, "files" | "image" | "pdf" | "text" | "3d" | "mech" | "browser" | "system") && !diff_on && !editing { container.child(body).into_any_element() } else if diff_on && diff_pinned(&thread["diff"]) { container.child(body).into_any_element() } // (its lines scroll under its bar: `diff_body`)
     else { container.overflow_y_scroll().child(body).into_any_element() }
 }
 /// The pane around the page on show: its width, the left edge's drag and border; `page` (the page itself, `page()`, drawn as a part of the

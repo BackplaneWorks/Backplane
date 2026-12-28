@@ -1940,14 +1940,15 @@ impl Render for Backplane {
                     (if is_tool { &mut inv_tool } else { &mut inv_page }).push(RailInvRow {
                         id: id.into(), label: trs(row.label), group: row.group.into(), state: (if active { "on" } else { "off" }).into(), disabled: false,
                         icon: row.icon.into(), icon_known: icon_resolved.is_some(),
-                        tooltip_label: trs(row.label), tooltip_hint: hint.clone(),
+                        tooltip_label: if id == "system" { crate::i18n::t("gpui.c.system.tip") } else { trs(row.label) }, tooltip_hint: hint.clone(),
                         key: letter.into(), keycap_drawn: cap_drawn, keycap_eligible: letter.chars().count() == 1,
                     });
                 }
                 let layout = &thread["viewer"]["layout"];
                 let add_beside = !is_tool && !page_foreign && id != "split" && layout["focus"].is_string()
                     && !dock_editor_active;
-                let mut tooltip = crate::keys::tip_text(&trs(row.label), &hint);
+                let said = if id == "system" { crate::i18n::t("gpui.c.system.tip") } else { trs(row.label) };
+                let mut tooltip = crate::keys::tip_text(&said, &hint);
                 for line in rail_tip_lines(id, row.badge) { tooltip.push('\n'); tooltip.push_str(&line); }
                 if add_beside {
                     tooltip.push('\n');

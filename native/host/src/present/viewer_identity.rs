@@ -25,7 +25,7 @@ pub(super) fn identity(page: &str, viewer: &Value, sources: &Sources, exists: &i
     let label = match page {
         "board"=>"Board", "schematic"=>"Schematic", "3d"=>"3D", "gerbers"=>"Gerbers",
         "split"=>"Split", "mech"=>"Mech", "files"=>"Files", "review"=>"Review", "diff"=>"Diff",
-        "image"=>"Image", "pdf"=>"PDF", "text"=>"Text", "browser"=>"Browser", "simulation"=>"Simulation", _=>return Value::Null,
+        "image"=>"Image", "pdf"=>"PDF", "text"=>"Text", "browser"=>"Browser", "simulation"=>"Simulation", "system"=>"System", _=>return Value::Null,
     };
     let mut out = json!({"page":page,"label":label});
     let path = match page {
@@ -39,7 +39,7 @@ pub(super) fn identity(page: &str, viewer: &Value, sources: &Sources, exists: &i
         let dir = relative(sources.root, path);
         out["trail"] = json!(files_trail_at(page_root_crumb(viewer), dir.as_deref().unwrap_or("")));
     }
-    if !matches!(page,"review"|"diff"|"browser"|"split") && !(page=="files" && path.is_empty()) {
+    if !matches!(page,"review"|"diff"|"browser"|"split"|"system") && !(page=="files" && path.is_empty()) {
         match relative(sources.root,path) {
             Some(rel) => match exists(&rel) {
                 Some(true) => {

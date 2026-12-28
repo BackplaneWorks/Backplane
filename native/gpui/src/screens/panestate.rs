@@ -48,6 +48,7 @@ pub fn loading_for(open: &str, gerbers: bool) -> String {
         "board" => trs("Loading the board…"),
         "schematic" => trs("Loading the schematic…"),
         "gerbers" => trs("Loading the Gerbers…"),
+        "system" => trs("Loading…"),
         "3d" => trs("Loading the model…"),
         "mech" => trs("Opening SolidCraft…"),
         "split" => trs("Loading the views…"),
