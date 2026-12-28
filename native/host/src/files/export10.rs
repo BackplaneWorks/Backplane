@@ -290,11 +290,11 @@ mod tests {
         let one = export(&env, &home, &pro, true, &person(&seen), &[]).await; let first = one.get_str("path", "").to_string(); assert!(first.ends_with("/kicad10/"), "{one:?}");
         let sh = std::fs::read_to_string(&env.cli).unwrap(); crate::plat::tmp::exe(&env.cli, format!("{sh}case \" $* \" in *' --dry-run '*) ;; *) echo 'disk full'; exit 3;; esac\n"));
         let r = export(&env, &home, &pro, true, &person(&seen), &[]).await; assert_eq!(r.get_str("export10", ""), "error"); assert!(r.get_str("text", "").contains("disk full"), "{r:?}");
-        let base = kx::paths(&home, &pro).base; for gone in ["kicad10-2", "kicad10-2.part", ".busy"] { assert!(!std::path::Path::new(&format!("{base}/{gone}")).exists(), "{gone}"); }
+        let base = kx::paths(&home, &pro).base; let mut left: Vec<String> = std::fs::read_dir(&base).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect(); left.sort(); assert_eq!(left, [".backplane-export", "kicad10", "report.json"]);
         assert!(std::path::Path::new(&format!("{first}args")).exists());
         // what a killed run left never looks like a copy, and is not written into
-        std::fs::create_dir(format!("{base}/kicad10-2.part")).unwrap(); crate::plat::tmp::exe(&env.cli, sh);
-        let r = export(&env, &home, &pro, true, &person(&seen), &[]).await; assert!(r.get_str("path", "").ends_with("/kicad10-3/"), "{r:?}"); assert!(std::fs::read_dir(format!("{base}/kicad10-2.part")).unwrap().next().is_none());
+        let part = format!("{base}/kicad10-2.4000000-1.part"); std::fs::create_dir(&part).unwrap(); crate::plat::tmp::exe(&env.cli, sh);
+        let r = export(&env, &home, &pro, true, &person(&seen), &[]).await; assert!(r.get_str("path", "").ends_with("/kicad10-2/"), "{r:?}"); assert!(std::fs::read_dir(&part).unwrap().next().is_none());
     }
     #[cfg(unix)]
     #[tokio::test] async fn a_folder_that_cannot_be_written_is_not_called_a_running_export() {
