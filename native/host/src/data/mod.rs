@@ -2407,7 +2407,7 @@ fn value_hash_u64(v: &Value) -> u64 {
     h.finish()
 }
 #[derive(Default)]
-struct Subs { far_rows: HashMap<String, (HashSet<String>, String)>, /** the predicted next prompt each open far thread was last sent with (present/suggest.rs) */ far_suggest: HashMap<String, String>, far_seen: Option<HashMap<String, String>>, proj_seen: Option<HashMap<String, u64>>, far_threads_fp: Option<FarThreadsFp>, proj_fp: Option<MergedProjFp>, next: u64, subs: Vec<(u64, Topic)>, counts: HashMap<String, (u64, u64)>, terms: HashSet<String>,
+struct Subs { far_rows: HashMap<String, (HashSet<String>, String)>, /** the predicted next prompt each open far thread was last sent with, in a push or in thread.open's own reply (present/suggest.rs) */ far_suggest: HashMap<String, String>, far_seen: Option<HashMap<String, String>>, proj_seen: Option<HashMap<String, u64>>, far_threads_fp: Option<FarThreadsFp>, proj_fp: Option<MergedProjFp>, next: u64, subs: Vec<(u64, Topic)>, counts: HashMap<String, (u64, u64)>, terms: HashSet<String>,
     /// `parts:1` subagent subscriptions: the parts each one's client holds (data/open.rs `sub_parts`), so a push carries only what moved
     sub_held: HashMap<u64, HashMap<String, String>>,
     /// `paras:1` thread subscriptions: the finished paragraphs each one's client holds
@@ -2803,9 +2803,7 @@ fn far_guess(hub: &Hub, th: &str) -> String {
 }
 /// What an open far thread already shows when it is subscribed to: what the mirror adds after this is pushed (`far_pushes`).
 fn far_seed(hub: &Hub, subs: &mut Subs, th: &str) {
-    if !machines::is_far(th) { return }
-    subs.far_suggest.insert(th.to_string(), far_guess(hub, th)); // (each time it is opened: the reply has it)
-    if subs.far_rows.contains_key(th) { return }
+    if !machines::is_far(th) || subs.far_rows.contains_key(th) { return }
     let Some(page) = hub.far().and_then(|f| f.page(th, 0, 32)) else { return };
     let turn = hub.mirrors().shown(|far| machines::holder(far, th).map_or(String::new(), |(_, st)| st.threads.get(th).map_or(String::new(), |t| turn_word(t.turn.word()).to_string())));
     subs.far_rows.insert(th.to_string(), (page.rows.iter().filter(|r| r.thread == th).map(|r| r.id.clone()).collect(), turn));
