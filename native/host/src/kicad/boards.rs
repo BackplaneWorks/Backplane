@@ -41,18 +41,23 @@ pub fn pick(all: &[String], bd: &str) -> Vec<String> {
 /// Od.boards: `find . -maxdepth 5` for *.kicad_pcb and *.kicad_pro (hidden folders, node_modules, ./extra and ./mfg pruned; `_autosave-*`
 /// and `*backup*` files left out), LC_ALL=C sorted, 2000 at most, paths from the folder.
 pub fn find(root: &Path) -> Vec<String> {
-    fn walk(dir: &Path, rel: &str, depth: usize, out: &mut Vec<String>) {
+    files(root, &|name| name.ends_with(".kicad_pcb") || name.ends_with(".kicad_pro") || alt(name, ".pcbdoc") || alt(name, ".prjpcb"))
+        .into_iter().filter(|p| !(alt(p, ".pcbdoc") || alt(p, ".prjpcb")) || !altium_backup(p)).collect()
+}
+/// The files whose names `want` takes, where `find` looks and in its order.
+pub fn files(root: &Path, want: &dyn Fn(&str) -> bool) -> Vec<String> {
+    fn walk(dir: &Path, rel: &str, depth: usize, want: &dyn Fn(&str) -> bool, out: &mut Vec<String>) {
         let Ok(rd) = std::fs::read_dir(dir) else { return };
         for e in rd.flatten() {
             let Some(name) = e.file_name().to_str().map(str::to_string) else { continue };
             let Ok(ft) = e.file_type() else { continue };
             let p = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
             if ft.is_dir() { // a symlink to a folder is not -type d: find lists nothing for it
-                if depth < 5 && !name.starts_with('.') && name != "node_modules" && p != "extra" && p != "mfg" && !crate::plat::tcc_protected_dir(&e.path()) { walk(&e.path(), &p, depth + 1, out) }
-            } else if (name.ends_with(".kicad_pcb") || name.ends_with(".kicad_pro") || (alt(&name, ".pcbdoc") || alt(&name, ".prjpcb")) && !altium_backup(&p)) && !name.starts_with("_autosave-") && !name.contains("backup") { out.push(p) }
+                if depth < 5 && !name.starts_with('.') && name != "node_modules" && p != "extra" && p != "mfg" && !crate::plat::tcc_protected_dir(&e.path()) { walk(&e.path(), &p, depth + 1, want, out) }
+            } else if want(&name) && !name.starts_with("_autosave-") && !name.contains("backup") { out.push(p) }
         }
     }
-    let mut v = vec![]; walk(root, "", 1, &mut v); v.sort(); v.truncate(2000); v
+    let mut v = vec![]; walk(root, "", 1, want, &mut v); v.sort(); v.truncate(2000); v
 }
 
 #[cfg(test)]
