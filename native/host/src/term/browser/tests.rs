@@ -152,3 +152,94 @@ fn text(body: &Value) -> String { body["$content"][0]["text"].as_str().unwrap().
     }
     assert!(proc_gone(pid2) && proc_gone(kid2), "stop_helper kills helper and child group");
 }
+
+/// Which page an owner's browser opens and what the clients are told of it: a person who opens a thread's Browser, takes it over or hands it back
+/// is on the agent's page, never on the start page over it.
+mod pages {
+    use super::*;
+    const PAGE: &str = "https://fab.example/sign-in";
+    const START: &str = "https://www.google.com";
+    fn tabs(page: &str, url: &str, external: bool) -> String {
+        json!({"event":"tabs","page":page,"external":external,"tabs":[{"id":"tab-1","title":"Sign in","url":url,"active":true}]}).to_string()
+    }
+    fn info(hub: &Hub, owner: &str) -> Value {
+        hub.info_arc()[format!("browser.tabs.{owner}")].as_str().and_then(|t| serde_json::from_str(t).ok()).unwrap_or(Value::Null)
+    }
+    /// What the helper was sent for a call.
+    async fn sent(b: &Arc<Browser>, owner: &str, op: &str, args: Value) -> Value {
+        let line: Value = serde_json::from_str(&b.ask(owner, op, &args).await).unwrap();
+        serde_json::from_str(line["result"]["line"].as_str().unwrap()).unwrap()
+    }
+
+    #[tokio::test] async fn an_open_or_attach_without_an_address_keeps_the_owners_page() {
+        let (hub, _d) = hub_with_helper("landing").await; let b = get(&hub).unwrap();
+        assert_eq!(sent(&b, "t1", "open", json!({})).await["homeUrl"], START, "a page that never was anywhere");
+        assert!(sent(&b, "t1", "attach", json!({"port": 1})).await.get("homeUrl").is_none(), "nothing to hand over");
+        b.line(&tabs("t1", PAGE, false)).await;
+        assert_eq!(sent(&b, "t1", "open", json!({})).await["homeUrl"], PAGE);
+        let a = sent(&b, "t1", "attach", json!({"port": 1, "url": START, "start": true})).await;
+        assert_eq!((a["homeUrl"].as_str(), a["page"].as_str()), (Some(PAGE), Some("t1")));
+        assert!(sent(&b, "t1", "open", json!({"url": "https://b.example/"})).await.get("homeUrl").is_none(), "an address of its own is used");
+        assert_eq!(sent(&b, "t2", "open", json!({})).await["homeUrl"], START, "another thread has nothing of it");
+        // a blank tab is not where the page was
+        b.line(&tabs("t1", "about:blank", false)).await;
+        assert_eq!(sent(&b, "t1", "open", json!({})).await["homeUrl"], PAGE);
+    }
+
+    #[tokio::test] async fn a_page_an_agent_shows_says_when_and_each_show_is_later() {
+        let (hub, _d) = hub_with_helper("shown").await; let b = get(&hub).unwrap();
+        b.line(&tabs("t1", PAGE, false)).await;
+        assert!(info(&hub, "t1").get("shown").is_none(), "nobody showed it");
+        preview(&hub, "t1", "preview_open", &json!({"url": PAGE})).await;
+        let first = info(&hub, "t1")["shown"].as_u64().unwrap();
+        b.line(&tabs("t1", "https://fab.example/cart", false)).await;
+        assert_eq!(info(&hub, "t1")["shown"].as_u64(), Some(first), "the page going on is not another show");
+        preview(&hub, "t1", "preview_snapshot", &json!({})).await;
+        assert_eq!(info(&hub, "t1")["shown"].as_u64(), Some(first), "nor is the agent looking at it");
+        preview(&hub, "t1", "preview_navigate", &json!({"url": PAGE})).await;
+        assert!(info(&hub, "t1")["shown"].as_u64().unwrap() > first);
+        assert!(info(&hub, "t2").is_null());
+        // shown before its first tabs event
+        preview(&hub, "t2", "preview_open", &json!({"url": PAGE})).await; assert!(info(&hub, "t2").is_null());
+        b.line(&tabs("t2", PAGE, false)).await; assert!(info(&hub, "t2")["shown"].as_u64().is_some());
+    }
+
+    #[tokio::test] async fn a_page_an_agent_showed_is_still_there_after_the_helper_went_away() {
+        let (hub, _d) = hub_with_helper("parked").await; let b = get(&hub).unwrap();
+        preview(&hub, "t1", "preview_open", &json!({"url": PAGE})).await;
+        b.line(&tabs("t1", PAGE, false)).await; b.line(&tabs("t2", "https://b.example/", false)).await;
+        b.ask("t1", "die", &json!({})).await;
+        for _ in 0..200 { if info(&hub, "t1")["parked"] == true && info(&hub, "t2").is_null() { break } tokio::time::sleep(Duration::from_millis(10)).await; }
+        let v = info(&hub, "t1");
+        assert_eq!((v["parked"].as_bool(), v["tabs"][0]["url"].as_str()), (Some(true), Some(PAGE)));
+        assert!(v["shown"].as_u64().is_some()); assert!(info(&hub, "t2").is_null(), "one nobody was shown goes, as before");
+        assert_eq!(sent(&b, "t1", "open", json!({})).await["homeUrl"], PAGE, "and opening it loads it again");
+        b.line(&tabs("t1", PAGE, false)).await; assert!(info(&hub, "t1").get("parked").is_none());
+    }
+
+    #[tokio::test] async fn a_page_that_was_shut_is_forgotten() {
+        let none = |external: bool| json!({"event":"tabs","page":"t1","external":external,"tabs":[]}).to_string();
+        let (hub, _d) = hub_with_helper("shut").await; let b = get(&hub).unwrap();
+        // the desktop that held the page quit: the page is not done with
+        assert!(b.set_drive("t1", "takeover").await);
+        b.line(&tabs("t1", PAGE, true)).await; b.line(&none(false)).await;
+        assert_eq!(sent(&b, "t1", "open", json!({})).await["homeUrl"], PAGE);
+        // the person shut the last tab
+        b.line(&tabs("t1", PAGE, false)).await; b.line(&none(false)).await;
+        assert_eq!(sent(&b, "t1", "open", json!({})).await["homeUrl"], START);
+        // the thread was deleted
+        b.set_drive("t1", "").await; preview(&hub, "t1", "preview_open", &json!({"url": PAGE})).await; b.line(&tabs("t1", PAGE, false)).await;
+        hub.rpc_for("browser.close").unwrap().call(&hub, &crate::api::Caller { gen: String::new(), client: 0 }, &json!(0), "browser.close", &json!({"thread": "t1"})).await;
+        assert!(info(&hub, "t1").is_null()); assert_eq!(sent(&b, "t1", "open", json!({})).await["homeUrl"], START);
+        let st = b.st.lock().await; assert!(st.shown.is_empty());
+    }
+
+    #[tokio::test] async fn a_hand_back_names_the_page_the_thread_is_on() {
+        let (hub, _d) = hub_with_helper("handback").await; let b = get(&hub).unwrap();
+        b.line(&tabs("t1", PAGE, false)).await; b.line(&tabs("t2", START, false)).await;
+        assert!(b.set_drive("t1", "takeover").await);
+        b.line(&tabs("t1", PAGE, true)).await; // the window that shows it took the page over
+        let said = super::super::super::teach::handback_msg(b.tabs_of("t1").await.as_deref());
+        assert!(said.contains(PAGE) && !said.contains("google"), "{said}");
+    }
+}

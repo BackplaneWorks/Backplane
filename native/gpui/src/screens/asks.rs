@@ -290,7 +290,7 @@ fn card_frame(i: usize) -> Stateful<Div> {
 
 fn card_header() -> Div { div().flex().items_center().gap_2() }
 
-fn card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<Entity<Composer>>, ask: &Ask, i: usize, expanded: bool, revising: bool) -> AnyElement {
+fn card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<Entity<Composer>>, ask: &Ask, i: usize, expanded: bool, revising: bool, browser: bool) -> AnyElement {
     if ask.kind == "plan" { return plan_card(cx, reg, light, input, ask, i, expanded, revising) }
     let c = |n: &str| theme::color(light, n);
     let rail = if ask.needs { "accent" } else if ask.kind == "input" { "input" } else { "bad" };
@@ -310,6 +310,13 @@ fn card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<Entit
         col = col.child(div().id(SharedString::from(format!("ask-{i}-body"))).max_h(px(220.)).overflow_y_scroll().flex().flex_col().gap_1().children(Registry::scoped(reg, ASK_ROW + i, &format!("{ASK_ID}{}-b", ask.id), || ask.blocks.iter().map(|b| crate::ui::block_in(b, light, 0, Some(reg))).collect::<Vec<_>>())));
     } else if let Some(detail) = detail_text {
         col = col.child(div().id(SharedString::from(format!("ask-{i}-detail"))).max_h(px(300.)).overflow_y_scroll().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(detail));
+    }
+    // the page the question is about is open in this thread's Browser, which is not on show
+    if browser && ask.kind != "approval" {
+        col = col.child(div().flex().child(with_rect(crate::ui::compact_action().id(SharedString::from(format!("ask-{i}-browser"))), || format!("ask:{i}:browser"))
+            .px_3().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1().bg(c("raise")).border_color(c("line")).text_color(c("text")).hover(|s| s.bg(c("panel")))
+            .child(trs("Open Browser"))
+            .on_click(cx.listener(|this, _, _, cx| { let _ = this.tx.try_send(super::viewer::view_kind("browser")); cx.notify(); }))));
     }
     let question = ask.kind == "input" && !ask.needs;
     let mut chip_els: Vec<AnyElement> = Vec::new();
@@ -620,7 +627,7 @@ pub fn tasks(cx: &mut Context<Backplane>, light: bool) -> Option<AnyElement> {
 
 /// The open asks' cards, under the thread's last row (ui.rs `ask_rows`); none when nothing waits. Their text is on the timeline's surface, as a
 /// message's is: drag, double and triple click, Shift+click, right-click Copy.
-pub fn view(cx: &mut Context<Backplane>, reg: &Reg, light: bool, inputs: &std::collections::HashMap<String, Entity<Composer>>, asks: &Value, ticks: &super::proposal_card::Ticks, expanded: &HashSet<String>, revising: Option<&str>) -> Option<AnyElement> {
+pub fn view(cx: &mut Context<Backplane>, reg: &Reg, light: bool, inputs: &std::collections::HashMap<String, Entity<Composer>>, asks: &Value, ticks: &super::proposal_card::Ticks, expanded: &HashSet<String>, revising: Option<&str>, browser: bool) -> Option<AnyElement> {
     let active_thread = ACTIVE_CTX.with(|ctx| ctx.borrow().0.clone());
     let asks = parse(asks);
     let notice = GRANT_NOTICE.with(|gn| {
@@ -668,7 +675,7 @@ pub fn view(cx: &mut Context<Backplane>, reg: &Reg, light: bool, inputs: &std::c
     for (i, a) in asks.iter().enumerate() {
         cards.push(match &a.proposal {
             Some(p) => framed(light, i, "accent", super::proposal_card::body(cx, light, i, p, ticks)),
-            None => card(cx, reg, light, inputs.get(&a.id).cloned(), a, i, expanded.contains(&a.id), revising == Some(a.id.as_str())),
+            None => card(cx, reg, light, inputs.get(&a.id).cloned(), a, i, expanded.contains(&a.id), revising == Some(a.id.as_str()), browser),
         });
     }
     if let Some(msg) = notice.filter(|_| !show_stale) {

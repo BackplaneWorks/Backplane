@@ -64,7 +64,7 @@ pub(super) fn should_request_open(disconnected: bool, opened: Option<Instant>, n
     disconnected || opened.map_or(true, |t| now.saturating_duration_since(t) > Duration::from_secs(5))
 }
 
-pub struct BrowserPage { pub tools: Entity<super::browser_tools::BrowserTools>, pub header_owner: Option<WeakEntity<crate::Backplane>>, #[cfg(feature = "cef")] pub cef: Option<Entity<super::cef_page::CefPage>>, cef_starting: bool, #[cfg(feature = "cef")] cef_hub: tokio::sync::mpsc::Sender<crate::hub::Command>, #[cfg(feature = "cef")] cef_owner: String, #[cfg(feature = "cef")] cef_start_url: Option<String>, #[cfg(feature = "cef")] cef_tx: Option<async_channel::Sender<super::browser_shots::Msg>>, #[cfg(feature = "cef")] poller_rx: Option<std::sync::mpsc::Receiver<()>>, pub(super) bar: Bar, banner: String, pub light: bool, open_error: Option<String>, opening_since: Instant, image: Option<Arc<RenderImage>>, retired: Vec<Arc<RenderImage>>, pub status: String, stop: Arc<AtomicBool>, visible: Arc<AtomicBool>, asks: Arc<Asks>, wake: std::sync::mpsc::SyncSender<()>, hub_at: (String, String), sight: Sight, /// the window is said to be hidden (for the mouse, without a look at the page)
+pub struct BrowserPage { pub tools: Entity<super::browser_tools::BrowserTools>, pub header_owner: Option<WeakEntity<crate::Backplane>>, #[cfg(feature = "cef")] pub cef: Option<Entity<super::cef_page::CefPage>>, cef_starting: bool, #[cfg(feature = "cef")] cef_hub: tokio::sync::mpsc::Sender<crate::hub::Command>, #[cfg(feature = "cef")] cef_owner: String, #[cfg(feature = "cef")] cef_start_url: Option<String>, #[cfg(feature = "cef")] cef_heard: String, #[cfg(feature = "cef")] cef_tx: Option<async_channel::Sender<super::browser_shots::Msg>>, #[cfg(feature = "cef")] poller_rx: Option<std::sync::mpsc::Receiver<()>>, pub(super) bar: Bar, banner: String, pub light: bool, open_error: Option<String>, opening_since: Instant, image: Option<Arc<RenderImage>>, retired: Vec<Arc<RenderImage>>, pub status: String, stop: Arc<AtomicBool>, visible: Arc<AtomicBool>, asks: Arc<Asks>, wake: std::sync::mpsc::SyncSender<()>, hub_at: (String, String), sight: Sight, /// the window is said to be hidden (for the mouse, without a look at the page)
     hidden: Rc<Cell<bool>>, /// the window that the page listens to
     seen_in: Option<(WindowId, [Subscription; 3])> }
 /// (status, body) of a whole HTTP/1.1 response, de-chunked when it says so.
@@ -124,12 +124,13 @@ impl BrowserPage {
                                 let page = cx.new(move |cx| super::cef_page::CefPage::new(cx, o, h, port, shelf));
                                 let header_owner = this.header_owner.clone();
                                 let light = this.light;
-                                let start = this.cef_start_url.clone();
+                                let (start, heard) = (this.cef_start_url.clone(), this.cef_heard.clone());
                                 let vis_now = this.sight.tab_shown();
                                 page.update(cx, |p, cx| {
                                     p.header_owner = header_owner;
                                     if p.light != light { p.light = light; }
                                     if let Some(s) = start { p.start = s; }
+                                    p.heard(&heard, cx);
                                     p.set_visible(vis_now);
                                     cx.notify();
                                 });
@@ -200,7 +201,7 @@ impl BrowserPage {
         #[cfg(not(feature = "cef"))]
         let banner = String::new();
         /* i18n-ok: the status is drawn through trs */ let status = if !cef_note2.is_empty() { cef_note2 } else { "Waiting for the first frame".to_string() };
-        BrowserPage { tools, header_owner: None, #[cfg(feature = "cef")] cef, cef_starting, #[cfg(feature = "cef")] cef_hub: hub, #[cfg(feature = "cef")] cef_owner: owner, #[cfg(feature = "cef")] cef_start_url: None, #[cfg(feature = "cef")] cef_tx, #[cfg(feature = "cef")] poller_rx, bar: Bar::new(cx, hub_tx, owner_bar, wake.clone(), asks.clone()), sight: Sight::new(visible.clone(), asks.clone(), wake.clone()), hidden: Rc::default(), seen_in: None, banner, light: false, open_error: None, opening_since: Instant::now(), image: None, retired: Vec::new(), status, stop, visible, asks, wake, hub_at }
+        BrowserPage { tools, header_owner: None, #[cfg(feature = "cef")] cef, cef_starting, #[cfg(feature = "cef")] cef_hub: hub, #[cfg(feature = "cef")] cef_owner: owner, #[cfg(feature = "cef")] cef_start_url: None, #[cfg(feature = "cef")] cef_heard: String::new(), #[cfg(feature = "cef")] cef_tx, #[cfg(feature = "cef")] poller_rx, bar: Bar::new(cx, hub_tx, owner_bar, wake.clone(), asks.clone()), sight: Sight::new(visible.clone(), asks.clone(), wake.clone()), hidden: Rc::default(), seen_in: None, banner, light: false, open_error: None, opening_since: Instant::now(), image: None, retired: Vec::new(), status, stop, visible, asks, wake, hub_at }
     }
     pub fn take_download(&mut self, event: &serde_json::Value, cx: &mut Context<Self>) {
         self.tools.update(cx, |t,cx|t.receive(&self.hub_at.0,&self.hub_at.1,event,cx));
@@ -252,7 +253,12 @@ impl BrowserPage {
     /// Wake the frame fetcher immediately when the hub pushes `{"t":"shot","bot":...}`.
     pub fn shot_arrived(&self) { if self.visible.load(Ordering::Relaxed) { let _ = self.wake.try_send(()); } }
     fn retry(&mut self, cx: &mut Context<Self>) { self.open_error = None; self.opening_since = Instant::now(); self.bar.rpc(serde_json::json!({"bot": self.bar.owner, "op": "open"})); cx.notify(); }
-    pub fn set_tabs(&mut self, text: &str, cx: &mut Context<Self>) { self.bar.set_tabs(text); cx.notify(); }
+    pub fn set_tabs(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.bar.set_tabs(text);
+        #[cfg(feature = "cef")]
+        { if let Some(c) = &self.cef { c.update(cx, |p, cx| p.heard(text, cx)); } self.cef_heard = text.to_string(); }
+        cx.notify();
+    }
     pub fn set_taken(&mut self, taken: bool, cx: &mut Context<Self>) {
         if self.bar.taken != taken { self.bar.taken = taken; cx.notify(); }
         #[cfg(feature = "cef")]

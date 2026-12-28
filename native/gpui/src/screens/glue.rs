@@ -958,13 +958,34 @@ impl Backplane {
         self.screens.solids[&slot].update(cx, |p, _| { p.accept(bytes); });
         cx.notify();
     }
-    /// The Browser page exists while the Browser kind is open (one per thread, polling only while shown); the owner is `browser_owner` (the bot's id on a bot's screen, else the thread).
-    pub(crate) fn browser_page(&mut self, cx: &mut Context<Self>) {
+    /// Whether the Browser is on show: the viewer's page, a tile, or a bot's tab.
+    pub(crate) fn browser_open(&self) -> bool {
         let viewer = &self.data["thread"]["viewer"];
         let docked_browser = crate::screens::viewer::is_tiled(viewer) && viewer["tiles"].as_object().is_some_and(|tiles|
             tiles.iter().any(|(id, tile)| tile["kind"] == "browser"
                 && viewer["layout"]["maximized"].as_str().is_none_or(|max| max == id)));
-        let open = docked_browser || viewer["open"].as_str() == Some("browser") || (self.data["bot"]["kind"] == "bot" && self.data["bot"]["tab"] == "browser");
+        docked_browser || viewer["open"].as_str() == Some("browser") || (self.data["bot"]["kind"] == "bot" && self.data["bot"]["tab"] == "browser")
+    }
+    /// A page an agent showed in the thread on screen, also before the person came to it: its Browser opens (browser_reveal.rs has the rule).
+    pub(crate) fn browser_follow(&mut self) {
+        if self.data["bot"]["kind"] == "bot" || !self.data["thread"]["viewer"].is_object() { return }
+        let owner = browser_owner(&self.data, &self.selected);
+        // (the picture may still be the thread's that was left)
+        if self.data["thread"]["id"].as_str().and_then(|id| id.rsplit('|').next()) != Some(owner.as_str()) { return }
+        let open = self.browser_open();
+        if !self.screens.browser_reveal.loaded { self.screens.browser_reveal.load(super::place::take_browser()); }
+        let tabs = self.screens.browser_tabs.get(&owner).map_or("", String::as_str);
+        if self.screens.browser_reveal.step(&owner, tabs, open) { let _ = self.tx.try_send(super::viewer::view_kind("browser")); }
+    }
+    /// Whether a waiting question's card offers the Browser.
+    pub(crate) fn browser_offered(&self) -> bool {
+        let owner = browser_owner(&self.data, &self.selected);
+        self.data["bot"]["kind"] != "bot" && super::browser_reveal::offered(self.screens.browser_tabs.get(&owner).map_or("", String::as_str), self.browser_open())
+    }
+    /// The Browser page exists while the Browser kind is open (one per thread, polling only while shown); the owner is `browser_owner` (the bot's id on a bot's screen, else the thread).
+    pub(crate) fn browser_page(&mut self, cx: &mut Context<Self>) {
+        let open = self.browser_open();
+        self.browser_follow();
         let owner = browser_owner(&self.data, &self.selected);
         if let Some((o, page)) = &self.screens.browser { if *o != owner || !open { let page = page.clone(); page.update(cx, |p, cx| p.set_visible(false, cx)); if *o != owner {
             // another thread's: kept hidden for a switch back (the oldest kept page goes past BROWSER_KEPT)

@@ -24,6 +24,13 @@ Default builds do not have it; the Browser tab then shows the hub's JPEG frames 
   owner's active page, so `preview_*` act on what the person sees. Only loopback endpoints are accepted. The first mouse/key input takes the page over
   (`op:"takeover"`: the agent's calls are refused with "The person has the browser…"); the toolbar's "Hand back" sends `handback`.
   The attach path assumes the client and hub share a machine (loopback).
+- **Whose page it shows**: an attach takes the owner's own tabs over, so the page the agent opened has to come along. The client's first tab opens the
+  active address in the tabs info (`browser.tabs.<owner>`), and attach says `start` when that first tab is still untouched (`seed`: what it was opened at); the helper then sends it to
+  the page the owner is on (or was on: the hub's `homeUrl`), never leaving the start page over it. With no matching page the helper takes the owner's
+  own newest tab or one nobody has, never another thread's.
+- **Opening by itself**: `shown` in the tabs info is when an agent last showed the page. A window that comes to the thread after that opens its Browser once
+  for each show, except where the person left it (`screens/browser_reveal.rs`; the web client has the same rule in `web/src/browser-reveal.ts`). A waiting
+  question's card has **Open Browser** while a page is open and not on show.
 - **Hub presenter**: the Rust hub's viewer panel now accepts kind `browser` (`present/viewer.rs`), which was missing, so the tab could not be opened.
 - **Test**: `test/cef/cef_e2e.sh CLIENT HUB` (private Xvfb + i3, local hub, stand-in agent, local page; real XTest mouse/keys via `xinput.py`; CDP; the agent through
   the hub's MCP `preview_evaluate`). Script steps: `{"cef":{"goto":url|"back"|"forward":true|"click":[x,y]|"type":text|"handback":true|"report":true}}`.

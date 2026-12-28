@@ -164,7 +164,7 @@ mod tests {
                 }
                 let reg = &app.screens.reg;
                 let th = &app.data["thread"];
-                let ask = asks::view(cx, reg, false, &Default::default(), &th["asks"], &app.screens.proposals, &Default::default(), None).unwrap();
+                let ask = asks::view(cx, reg, false, &Default::default(), &th["asks"], &app.screens.proposals, &Default::default(), None, false).unwrap();
                 let header = pane_header::pane_header(false,
                     pane_header::Identity::new("diff", &json!({"source":{"rel":th["diff"]["files"][0]["name"]}})),
                     viewer::diff_tools(cx, &th["diff"]),

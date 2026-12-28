@@ -5756,6 +5756,7 @@ gpui.rail.badge.diff = {n, number} archivos modificados
 gpui.rail.badge.review = {n} comprobaciones fallidas
 gpui.rail.badge.terminal = Hay un terminal en ejecución
 gpui.rail.badge.browser = Hay una página abierta
+gpui.ask.open.browser = Abrir navegador
 gpui.rail.add.beside = Añadir junto al panel enfocado
 gpui.panestate.next.board = Pide a un agente que diseñe una placa.
 gpui.panestate.next.schematic = Pide a un agente que dibuje uno.

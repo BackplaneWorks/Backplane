@@ -5,6 +5,7 @@
 use crate::{hub::Config, Backplane};
 use gpui::Context;
 use serde_json::{json, Map, Value};
+use super::browser_reveal::Seen;
 use std::{collections::HashMap, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, Ordering}, mpsc, Mutex, OnceLock}, time::Duration};
 
 const MAX_FILE: u64 = 1 << 20;
@@ -17,8 +18,8 @@ const LOOK: Duration = Duration::from_millis(500);
 pub type RowPlace = (String, f32);
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Place { pub target: Value, pub session: Value, pub offsets: HashMap<String, RowPlace>, pub sidebar: bool }
-impl Default for Place { fn default() -> Self { Self { target: Value::Null, session: Value::Null, offsets: HashMap::new(), sidebar: true } } }
+pub struct Place { pub target: Value, pub session: Value, pub offsets: HashMap<String, RowPlace>, pub sidebar: bool, /** the Browser shows each thread's window answered (browser_reveal.rs) */ pub browser: HashMap<String, Seen> }
+impl Default for Place { fn default() -> Self { Self { target: Value::Null, session: Value::Null, offsets: HashMap::new(), sidebar: true, browser: HashMap::new() } } }
 
 /// The session as kept: drafts live in gpui-drafts.json, the request id is the hub's to count afresh, and a session too big to keep loses its scratch.
 pub fn kept_session(session: &Value) -> Value {
@@ -41,14 +42,15 @@ pub fn load(path: &Path) -> Option<Place> {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
     if v["version"] != 2 || !v["target"].is_object() || !v["session"].is_object() { return None; }
     let offsets = v["offsets"].as_object().into_iter().flatten().filter_map(|(k, o)| Some((k.clone(), (o["row"].as_str()?.to_string(), o["px"].as_f64().filter(|y| y.is_finite())? as f32)))).collect();
-    Some(Place { target: v["target"].clone(), session: v["session"].clone(), offsets, sidebar: v["sidebar"].as_bool().unwrap_or(true) })
+    Some(Place { target: v["target"].clone(), session: v["session"].clone(), offsets, sidebar: v["sidebar"].as_bool().unwrap_or(true),
+        browser: v["browser"].as_object().into_iter().flatten().filter_map(|(k, s)| Some((k.clone(), (s[0].as_u64()?, s[1].as_bool()?)))).take(super::browser_reveal::MAX).collect() })
 }
 
 /// Through a temp file (0600: a session can name what the person was looking at), so a crash never leaves half a file.
 pub fn save(path: &Path, p: &Place) {
     if p.target.is_null() { return; }
     let offsets: Map<String, Value> = if p.offsets.len() > MAX_OFFSETS { Map::new() } else { p.offsets.iter().map(|(k, (row, y))| (k.clone(), json!({"row": row, "px": y}))).collect() };
-    let Ok(text) = serde_json::to_string(&json!({"version": 2, "target": p.target, "session": p.session, "offsets": offsets, "sidebar": p.sidebar})) else { return };
+    let Ok(text) = serde_json::to_string(&json!({"version": 2, "target": p.target, "session": p.session, "offsets": offsets, "sidebar": p.sidebar, "browser": p.browser})) else { return };
     if text.len() as u64 > MAX_FILE { return; }
     let tmp = path.with_extension("tmp");
     let ok = {
@@ -60,7 +62,7 @@ pub fn save(path: &Path, p: &Place) {
     if ok { let _ = std::fs::rename(tmp, path); }
 }
 
-enum Msg { View(Value, Value), Window(HashMap<String, RowPlace>, bool), Flush(mpsc::Sender<()>), Retarget(PathBuf, Place, mpsc::Sender<()>) }
+enum Msg { View(Value, Value), Window(HashMap<String, RowPlace>, bool, Option<HashMap<String, Seen>>), Flush(mpsc::Sender<()>), Retarget(PathBuf, Place, mpsc::Sender<()>) }
 
 /// The background writer: a note is cheap, the file is written after DEBOUNCE of quiet.
 struct Writer { tx: Mutex<mpsc::Sender<Msg>> }
@@ -72,7 +74,10 @@ impl Writer {
             loop {
                 match rx.recv_timeout(DEBOUNCE) {
                     Ok(Msg::View(t, s)) => { let s = kept_session(&s); if t != place.target || s != place.session { place.target = t; place.session = s; dirty = true; } }
-                    Ok(Msg::Window(o, b)) => { if o != place.offsets || b != place.sidebar { place.offsets = o; place.sidebar = b; dirty = true; } }
+                    Ok(Msg::Window(o, b, seen)) => {
+                        if o != place.offsets || b != place.sidebar { place.offsets = o; place.sidebar = b; dirty = true; }
+                        if let Some(s) = seen.filter(|s| *s != place.browser) { place.browser = s; dirty = true; }
+                    }
                     Ok(Msg::Flush(ack)) => { if dirty { save(&path, &place); dirty = false; } let _ = ack.send(()); }
                     Ok(Msg::Retarget(next_path, next_place, ack)) => {
                         if dirty { save(&path, &place); dirty = false; }
@@ -108,6 +113,7 @@ static WRITER: OnceLock<Writer> = OnceLock::new();
 /// What was saved, until each part has been handed over: the view to the hub worker, the rest to the window.
 static SAVED_VIEW: Mutex<Option<(Value, Value)>> = Mutex::new(None);
 static SAVED_WINDOW: Mutex<Option<(HashMap<String, RowPlace>, bool)>> = Mutex::new(None);
+static SAVED_BROWSER: Mutex<Option<HashMap<String, Seen>>> = Mutex::new(None);
 static TERM: AtomicBool = AtomicBool::new(false);
 
 /// Called once, before the hub worker starts.
@@ -119,6 +125,7 @@ pub fn open(config: &Config) {
         eprintln!("GPUI_LOG {}", json!({"place": {"target": p.target["kind"], "offsets": p.offsets.len(), "sidebar": p.sidebar}}));
         if let Ok(mut v) = SAVED_VIEW.lock() { *v = Some((p.target.clone(), p.session.clone())); }
         if let Ok(mut w) = SAVED_WINDOW.lock() { *w = Some((p.offsets.clone(), p.sidebar)); }
+        if let Ok(mut b) = SAVED_BROWSER.lock() { *b = Some(p.browser.clone()); }
     }
     let _ = WRITER.set(Writer::start(path, saved.unwrap_or_default()));
 }
@@ -129,10 +136,13 @@ pub fn retarget(token_file: &Path) {
     let saved = load(&path);
     if let Ok(mut v) = SAVED_VIEW.lock() { *v = saved.as_ref().map(|p| (p.target.clone(), p.session.clone())); }
     if let Ok(mut w) = SAVED_WINDOW.lock() { *w = saved.as_ref().map(|p| (p.offsets.clone(), p.sidebar)); }
+    if let Ok(mut b) = SAVED_BROWSER.lock() { *b = saved.as_ref().map(|p| p.browser.clone()); }
     if let Some(w) = WRITER.get() { w.retarget(path, saved.unwrap_or_default()); }
 }
 /// The hub worker's first view: the target and session to open with.
 pub fn take_view() -> Option<(Value, Value)> { SAVED_VIEW.lock().ok()?.take() }
+/// The Browser shows answered before (screens/browser_reveal.rs).
+pub fn take_browser() -> HashMap<String, Seen> { SAVED_BROWSER.lock().ok().and_then(|mut b| b.take()).unwrap_or_default() }
 /// The hub answered a view: this is where the person is now.
 pub fn note_view(target: &Value, session: &Value) { if let Some(w) = WRITER.get() { w.send(Msg::View(target.clone(), session.clone())); } }
 
@@ -181,7 +191,7 @@ impl Backplane {
         if !self.selected.is_empty() {
             match self.timeline_place() { Some(p) => { offsets.insert(self.selected.clone(), p); } None => { offsets.remove(&self.selected); } }
         }
-        w.send(Msg::Window(offsets, self.sidebar_open));
+        w.send(Msg::Window(offsets, self.sidebar_open, self.screens.browser_reveal.kept()));
     }
 }
 
@@ -197,7 +207,7 @@ mod tests {
     }
     fn place() -> Place {
         let mut offsets = HashMap::new(); offsets.insert("t1".to_string(), ("m7".to_string(), 12.5));
-        Place { target: json!({"kind": "thread", "id": "t1"}), session: json!({"sel": "t1", "panel": true, "open": {"fold:a": "1"}, "info": {"view.kind:t1": "board"}}), offsets, sidebar: false }
+        Place { target: json!({"kind": "thread", "id": "t1"}), session: json!({"sel": "t1", "panel": true, "open": {"fold:a": "1"}, "info": {"view.kind:t1": "board"}}), offsets, sidebar: false, browser: HashMap::from([("t1".to_string(), (5, true))]) }
     }
     #[test] fn drafts_never_reach_the_file() {
         let s = kept_session(&json!({"sel": "t1", "rid": 9, "drafts": {"t1": "a pasted secret"}, "panel": true}));
@@ -207,6 +217,11 @@ mod tests {
     #[test] fn a_huge_session_loses_its_scratch_and_keeps_the_thread() {
         let s = kept_session(&json!({"sel": "t1", "info": {"x": "y".repeat(MAX_SESSION + 1)}}));
         assert_eq!(s, json!({"sel": "t1"}));
+    }
+    #[test] fn a_place_comes_back_as_it_was_and_one_from_before_the_browser_shows_loads() {
+        let f = file("whole"); save(&f, &place()); assert_eq!(load(&f), Some(place()));
+        let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap(); v.as_object_mut().unwrap().remove("browser");
+        std::fs::write(&f, v.to_string()).unwrap(); assert_eq!(load(&f), Some(Place { browser: HashMap::new(), ..place() }));
     }
     #[test] fn a_bad_file_is_no_place() {
         let f = file("bad");
