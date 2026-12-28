@@ -119,17 +119,21 @@ pub fn page(cx: &mut Context<Backplane>, light: bool, thread: &Value, facts: &Va
     // a file that cannot be read says nothing about its boards: the reason stands in their place
     let unread = |f: &str| list(&s["unread"]).iter().any(|u| st(u, "file") == f);
     let wrong = if unknown(s) { vec![] } else { troubles(s) };
-    if side != Show::Boards && !file.is_empty() && local {
+    // the editor writes a file anew: one with parts it does not know would come back without them
+    let own = st(s, if side == Show::Assembly { "asm" } else { "sch" });
+    let newer = side != Show::Boards && list(&s["newer"]).iter().any(|f| f.as_str() == Some(own));
+    if side != Show::Boards && !file.is_empty() && local && !newer {
         match editor(cx, &serde_json::json!({"kicad.engine": thread["viewer"]["kicadEngine"]}), file, side, light) {
             // i18n-ok: GPUI key context for the focused editor and its dialogs
             Editor::Here(view) => return whole(bar, div().size_full().flex().flex_col().children(notes(wrong, "warn"))
                 .child(with_rect(div().id("system-editor"), || "system:editor".to_string()).key_context("BloodEditor").flex_1().min_h_0().child(view)).into_any_element()),
-            Editor::Not(why) => return whole(bar, div().size_full().flex().flex_col().children(notes(if unread(st(s, if side == Show::Assembly { "asm" } else { "sch" })) { vec![] } else { vec![why] }, "warn")).children(notes(wrong, "warn")).child(boards(cx, light, s)).into_any_element()),
+            Editor::Not(why) => return whole(bar, div().size_full().flex().flex_col().children(notes(if unread(own) { vec![] } else { vec![why] }, "warn")).children(notes(wrong, "warn")).child(boards(cx, light, s)).into_any_element()),
         }
     }
     // the list alone: why, when a drawing was asked for
     let why = match side {
         Show::Boards => vec![],
+        _ if newer => vec![tf("gpui.c.system.newer", &[("file", own.into())])],
         _ if !local => vec![t("gpui.c.system.needs.local")],
         // told above it already when it is missing or cannot be read; the file is outside the folder otherwise
         _ if s["asm_missing"] == true && side == Show::Assembly => vec![],
