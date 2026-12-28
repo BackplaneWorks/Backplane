@@ -3108,11 +3108,13 @@ fn proj_facts_cache() -> &'static std::sync::Mutex<Vec<ProjFactsCacheScope>> {
 
 /// Compact pre-materialized `jump` row produced on `state.read` so the 600 `serde_json::Map`
 /// allocations can run off `state.read` inside `finish_deferred_pack`.
+#[derive(PartialEq, Eq)]
 pub struct JumpPending {
     hub: String,
     items: Vec<JumpItem>,
 }
 
+#[derive(PartialEq, Eq, Hash)]
 enum JumpItem {
     Chat {
         label: Box<str>,
@@ -3327,6 +3329,92 @@ pub(crate) fn set_proj_row_cache_disabled(disabled: bool) {
     PROJ_ROW_CACHE_DISABLED.store(disabled, std::sync::atomic::Ordering::Relaxed);
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct GroupsCacheKey {
+    st_ptr: usize,
+    state_id: u64,
+    proj_sidebar_global_rev: u64,
+    groups_enabled: bool,
+    rows_sig: u64,
+}
+
+const GROUPS_CACHE_CAP: usize = 4;
+
+struct GroupsCacheEntry {
+    key: GroupsCacheKey,
+    groups: std::sync::Arc<Groups>,
+    list: std::sync::Arc<Vec<(String, String)>>,
+}
+
+fn groups_cache() -> &'static std::sync::Mutex<Vec<GroupsCacheEntry>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Vec<GroupsCacheEntry>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+fn groups_rows_sig(rows: &[MergedProject]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    rows.len().hash(&mut h);
+    for p in rows {
+        p.key.as_ref().hash(&mut h);
+        p.origin.as_ref().hash(&mut h);
+        p.folder.as_ref().hash(&mut h);
+    }
+    h.finish()
+}
+
+fn groups_cached(
+    st: &State,
+    rows: &[MergedProject],
+    lookups: &SidebarLookups<'_>,
+) -> (std::sync::Arc<Groups>, std::sync::Arc<Vec<(String, String)>>) {
+    if !lookups.groups_enabled && lookups.group_of_is_empty() {
+        static EMPTY_G: std::sync::OnceLock<std::sync::Arc<Groups>> = std::sync::OnceLock::new();
+        static EMPTY_L: std::sync::OnceLock<std::sync::Arc<Vec<(String, String)>>> = std::sync::OnceLock::new();
+        let g = EMPTY_G.get_or_init(|| std::sync::Arc::new(Groups {
+            canon: HashMap::new(),
+            names: HashMap::new(),
+            members: HashMap::new(),
+        }));
+        let l = EMPTY_L.get_or_init(|| std::sync::Arc::new(Vec::new()));
+        return (std::sync::Arc::clone(g), std::sync::Arc::clone(l));
+    }
+    let key = GroupsCacheKey {
+        st_ptr: st as *const State as usize,
+        state_id: st.state_id.0,
+        proj_sidebar_global_rev: st.proj_sidebar_global_rev,
+        groups_enabled: lookups.groups_enabled,
+        rows_sig: groups_rows_sig(rows),
+    };
+    if let Ok(mut g) = groups_cache().lock() {
+        if let Some(pos) = g.iter().position(|e| e.key == key) {
+            let last = g.len() - 1;
+            if pos != last {
+                let e = g.remove(pos);
+                g.push(e);
+            }
+            let e = g.last().unwrap();
+            return (std::sync::Arc::clone(&e.groups), std::sync::Arc::clone(&e.list));
+        }
+    }
+    let built = std::sync::Arc::new(Groups::of_with(st, rows, lookups));
+    let list = std::sync::Arc::new(built.list());
+    if let Ok(mut g) = groups_cache().lock() {
+        if let Some(stale) = g.iter().position(|e| e.key.st_ptr == key.st_ptr && e.key.state_id == key.state_id) {
+            g.remove(stale);
+        }
+        while g.len() >= GROUPS_CACHE_CAP {
+            g.remove(0);
+        }
+        g.push(GroupsCacheEntry {
+            key,
+            groups: std::sync::Arc::clone(&built),
+            list: std::sync::Arc::clone(&list),
+        });
+    }
+    (built, list)
+}
+
 #[cfg(test)]
 pub(crate) fn clear_proj_row_cache() {
     if let Ok(mut g) = proj_row_cache().lock() {
@@ -3336,6 +3424,9 @@ pub(crate) fn clear_proj_row_cache() {
         g.clear();
     }
     if let Ok(mut g) = project_page_cache().lock() {
+        g.clear();
+    }
+    if let Ok(mut g) = groups_cache().lock() {
         g.clear();
     }
 }
@@ -3497,10 +3588,13 @@ pub fn build_and_jump_cached_with_page_deferred(
 
 /// What one build found in `proj_facts_cache`. The cache is looked into once per build and the hits are copied out: a project whose threads were
 /// left out because of a hit is drawn from that hit, whatever another build does to the cache meanwhile.
-struct FactsLook {
+struct FactsLook<'a> {
     /// This build may use the cache and store into it.
     eligible: bool,
     key: ProjFactsScopeKey,
+    /// Local projects that currently have at least one active snoozed thread (`until > c.now`).
+    /// Only these projects skip `ProjFactsCache` / `ProjRowCache`; all other projects stay cached.
+    local_snoozed_projs: crate::state::FastSet<&'a str>,
     /// Per-peer active snooze flags (parallel to `far`).
     far_snooze: Vec<bool>,
     /// Per project of `rows`.
@@ -3521,20 +3615,29 @@ fn any_remote_project(rows: &[MergedProject]) -> bool {
     rows.iter().any(|p| p.ids.iter().any(|(m, _)| !m.is_empty()))
 }
 
-fn look_up_facts(
-    st: &State,
+fn look_up_facts<'a>(
+    st: &'a State,
     far: &[(String, &State)],
     rows: &[MergedProject],
     lazy: Option<LazySource>,
     c: &Ctx,
     page_req: Option<(&str, bool)>,
     skip_usage: bool,
-) -> FactsLook {
-    let any_active_snooze_local = !st.snooze_until.is_empty() && st.snooze_until.values().any(|&u| u > c.now);
+) -> FactsLook<'a> {
+    let mut local_snoozed_projs: crate::state::FastSet<&'a str> = Default::default();
+    if !st.snooze_until.is_empty() {
+        for (tid, &u) in &st.snooze_until {
+            if u > c.now {
+                if let Some(t) = st.threads.get(tid) {
+                    local_snoozed_projs.insert(t.project.as_str());
+                }
+            }
+        }
+    }
     let far_snooze: Vec<bool> = far.iter()
         .map(|(_, s)| !s.snooze_until.is_empty() && s.snooze_until.values().any(|&u| u > c.now))
         .collect();
-    let eligible = c.query.is_empty() && !any_active_snooze_local;
+    let eligible = c.query.is_empty();
     #[cfg(test)]
     let eligible = eligible && !PROJ_ROW_CACHE_DISABLED.load(std::sync::atomic::Ordering::Relaxed);
     let key = ProjFactsScopeKey {
@@ -3555,10 +3658,12 @@ fn look_up_facts(
         if let Some((pk, done_open)) = page_req {
             if let Some(pi) = rows.iter().position(|p| p.key == pk) {
                 let p = &rows[pi];
+                let page_has_local_snooze = p.here.as_deref().is_some_and(|pid| local_snoozed_projs.contains(pid));
                 let tcount = match lazy.and_then(|ls| ls.deferred[pi].map(|ci| ls.cm.projects[ci].threads.len())) {
                     Some(n) if p.threads.is_empty() => n,
                     _ => p.threads.len(),
                 };
+                if !page_has_local_snooze {
                 if let Some(fkey) = project_page_fast_key(st, far, &far_snooze, p, has_remote_projects, tcount, done_open, c, skip_usage) {
                     if let Ok(mut pg) = project_page_cache().lock() {
                         if let Some(pos) = pg.iter().position(|e| {
@@ -3574,6 +3679,7 @@ fn look_up_facts(
                     }
                     page_fast_key = Some((pi, fkey));
                 }
+                }
             }
         }
         let page_can_hit_facts = page_cand.is_some();
@@ -3587,6 +3693,7 @@ fn look_up_facts(
                 let sc = g.last().unwrap();
                 for (pi, p) in rows.iter().enumerate() {
                     if (!page_can_hit_facts && page_key.is_some_and(|pk| p.key == pk)) || p.key.is_empty() { continue }
+                    if p.here.as_deref().is_some_and(|pid| local_snoozed_projs.contains(pid)) { continue }
                     let local_only = facts_local_only(p, has_remote_projects);
                     if !local_only && far.is_empty() { continue }
                     let Some(entry) = sc.rows.get(p.key.as_ref()) else { continue };
@@ -3633,7 +3740,7 @@ fn look_up_facts(
             }
         }
     }
-    FactsLook { eligible, key, far_snooze, hits, page_cand, page_fast_key }
+    FactsLook { eligible, key, local_snoozed_projs, far_snooze, hits, page_cand, page_fast_key }
 }
 
 #[cfg(test)]
@@ -3761,7 +3868,7 @@ fn build_and_jump_cached_with_page_inner<'a>(
     skip_usage: bool,
     defer_jump: bool,
     lazy: Option<LazySource<'a>>,
-    look: FactsLook,
+    look: FactsLook<'a>,
 ) -> (Value, JumpOut, Value, Option<Value>, Option<CachedPageOut>) {
     let need_jump = cached_jump.is_none();
     let need_groups = cached_groups_to.is_none();
@@ -3776,7 +3883,7 @@ fn build_and_jump_cached_with_page_inner<'a>(
         let has_sel = !c.selected.is_empty();
         let every_mode = !attention_only(st);
         let sel_proj_local = if has_sel { st.threads.get(c.selected).map(|t| t.project.as_str()) } else { None };
-        let FactsLook { eligible: facts_cache_eligible, key: fscope_key, far_snooze, hits: mut cached_hits, page_cand, page_fast_key } = look;
+        let FactsLook { eligible: facts_cache_eligible, key: fscope_key, local_snoozed_projs, far_snooze, hits: mut cached_hits, page_cand, page_fast_key } = look;
         let total_threads: usize = rows.iter().enumerate().map(|(pi, p)| if cached_hits[pi].is_some() { 0 } else { p.threads.len() }).sum();
         let mut fb_flat: Vec<Th> = Vec::with_capacity(total_threads);
         let mut fb_ranges: Vec<(usize, usize)> = Vec::with_capacity(rows.len());
@@ -3935,10 +4042,11 @@ fn build_and_jump_cached_with_page_inner<'a>(
             let mut pf = ProjFlags::default();
             let mut prev_act = u64::MAX;
             let local_only = facts_local_only(p, has_remote_projects);
+            let proj_has_local_snooze = p.here.as_deref().is_some_and(|pid| local_snoozed_projs.contains(pid));
             if local_only {
                 let has_pagehost = pre_local.has_pagehost;
                 let check_sel = has_sel && sel_proj_local.is_some() && p.here.as_deref() == sel_proj_local;
-                let can_store = facts_cache_eligible && p.here.is_some();
+                let can_store = facts_cache_eligible && !proj_has_local_snooze && p.here.is_some();
                 let mut live_swarm_thread_ids: Vec<String> = Vec::new();
                 let mut special_thread_ids: Vec<String> = Vec::new();
                 let mut every_pinned_thread_ids: Vec<String> = Vec::new();
@@ -4122,7 +4230,7 @@ fn build_and_jump_cached_with_page_inner<'a>(
                     .filter_map(|(k, v)| k.strip_prefix("sidebar.hide.").and_then(|id| v.parse::<u64>().ok().filter(|&at| at > 0).map(|at| (id, at))))
                     .collect()
             });
-            let paired_far_rev_sig = if facts_cache_eligible && !far.is_empty() && !p.key.is_empty() {
+            let paired_far_rev_sig = if facts_cache_eligible && !proj_has_local_snooze && !far.is_empty() && !p.key.is_empty() {
                 project_far_rev_sig(p, far, &far_snooze)
             } else {
                 None
@@ -4612,6 +4720,16 @@ fn build_with_deferred<'a>(
         .collect();
     let any_active_snooze_local = states_snooze[0];
     let any_active_snooze = states_snooze.iter().any(|&b| b);
+    let mut local_snoozed_projs: crate::state::FastSet<&str> = Default::default();
+    if any_active_snooze_local {
+        for (tid, &u) in &st.snooze_until {
+            if u > c.now {
+                if let Some(t) = st.threads.get(tid) {
+                    local_snoozed_projs.insert(t.project.as_str());
+                }
+            }
+        }
+    }
     // Needs you: every machine's, approvals first, then questions, then stops, newest first within each
     let mut needs: Vec<(u8, u64, Value)> = vec![];
     for (pi, p) in rows.iter().enumerate() {
@@ -5002,8 +5120,9 @@ fn build_with_deferred<'a>(
         settle_ready: bool,
         pflags: Option<&'a ProjFlags>,
     }
-    let all = Groups::of_with(st, rows, &lookups);
-    let groups_list = all.list();
+    let (all_arc, groups_list_arc) = groups_cached(st, rows, &lookups);
+    let all = all_arc.as_ref();
+    let groups_list = groups_list_arc.as_slice();
     let folders = folders_by_project(st);
     let folder_of_thread: HashMap<&str, &str> = if folders.is_empty() {
         HashMap::new()
@@ -5029,9 +5148,9 @@ fn build_with_deferred<'a>(
     };
     let every_mode = !attention_only(st);
     #[cfg(test)]
-    let cache_eligible = c.query.is_empty() && !any_active_snooze_local && !PROJ_ROW_CACHE_DISABLED.load(std::sync::atomic::Ordering::Relaxed);
+    let cache_eligible = c.query.is_empty() && !PROJ_ROW_CACHE_DISABLED.load(std::sync::atomic::Ordering::Relaxed);
     #[cfg(not(test))]
-    let cache_eligible = c.query.is_empty() && !any_active_snooze_local;
+    let cache_eligible = c.query.is_empty();
     let proj_scope_key = cache_eligible.then(|| {
         ProjRowScopeKey {
             st_ptr: st as *const State as usize,
@@ -5097,7 +5216,7 @@ fn build_with_deferred<'a>(
                 sel.kid || sel.t.archived || (!done_open_req && is_done_fold(&sel.as_th()))
             });
             let proj_snooze = if it.p.ids.len() == 1 && it.p.here.is_some() {
-                any_active_snooze_local
+                it.p.here.as_deref().is_some_and(|pid| local_snoozed_projs.contains(pid))
             } else {
                 any_active_snooze
             };
@@ -5240,8 +5359,8 @@ fn build_with_deferred<'a>(
                     }
                     let mini_ths: Vec<Th<'_>> = mini_owned.iter().map(ThOwned::as_th).collect();
                     return project_row_with_vu(
-                        st, c, it.p, &mini_ths, it.sw, it.wait, &it.gid, &groups_list, &folders, &folder_of_thread,
-                        Some(&peering_live), &lookups, any_active_snooze, Some(&pf_mini), is_held, vu_out, Some(df.listed_counts[it.pi]), base_meta_out,
+                        st, c, it.p, &mini_ths, it.sw, it.wait, &it.gid, groups_list, &folders, &folder_of_thread,
+                        Some(&peering_live), &lookups, proj_snooze, Some(&pf_mini), is_held, vu_out, Some(df.listed_counts[it.pi]), base_meta_out,
                     );
                 }
             }
@@ -5251,20 +5370,20 @@ fn build_with_deferred<'a>(
                         let owned_threads = ls.cm.hydrate_local_project_threads(cm_idx, st);
                         let (ths_local, pf_local) = build_local_project_facts(&owned_threads, df.uber_local, &df.pre_local, every_mode, c.selected);
                         return project_row_with_vu(
-                            st, c, it.p, &ths_local, it.sw, it.wait, &it.gid, &groups_list, &folders, &folder_of_thread,
-                            Some(&peering_live), &lookups, any_active_snooze, Some(&pf_local), is_held, vu_out, None, base_meta_out,
+                            st, c, it.p, &ths_local, it.sw, it.wait, &it.gid, groups_list, &folders, &folder_of_thread,
+                            Some(&peering_live), &lookups, proj_snooze, Some(&pf_local), is_held, vu_out, None, base_meta_out,
                         );
                     }
                 }
             }
             let (ths_local, pf_local) = build_local_project_facts(&it.p.threads, df.uber_local, &df.pre_local, every_mode, c.selected);
             return project_row_with_vu(
-                st, c, it.p, &ths_local, it.sw, it.wait, &it.gid, &groups_list, &folders, &folder_of_thread,
-                Some(&peering_live), &lookups, any_active_snooze, Some(&pf_local), is_held, vu_out, None, base_meta_out,
+                st, c, it.p, &ths_local, it.sw, it.wait, &it.gid, groups_list, &folders, &folder_of_thread,
+                Some(&peering_live), &lookups, proj_snooze, Some(&pf_local), is_held, vu_out, None, base_meta_out,
             );
         }
         project_row_with_vu(
-            st, c, it.p, it.ths, it.sw, it.wait, &it.gid, &groups_list, &folders, &folder_of_thread,
+            st, c, it.p, it.ths, it.sw, it.wait, &it.gid, groups_list, &folders, &folder_of_thread,
             Some(&peering_live), &lookups, any_active_snooze, it.pflags, is_held, vu_out, None, base_meta_out,
         )
     };
@@ -5298,7 +5417,8 @@ fn build_with_deferred<'a>(
         let mut done_kbuf = String::with_capacity(32);
         for it in items {
             let is_held = !held.is_empty() && it.p.key == held;
-            let cacheable = it.wait.is_none() && !it.p.key.is_empty();
+            let proj_has_local_snooze = it.p.here.as_deref().is_some_and(|pid| local_snoozed_projs.contains(pid));
+            let cacheable = it.wait.is_none() && !it.p.key.is_empty() && !proj_has_local_snooze;
             let meta = cacheable.then(|| {
                 let total_th = if it.p.threads.is_empty() {
                     deferred_facts
@@ -5687,7 +5807,7 @@ fn build_with_deferred<'a>(
             let n = r["count"].as_u64().unwrap_or(0) as usize;
             r["more"] = json!(n.saturating_sub(recent_peek.len())); r["summary"] = json!(""); r["rows"] = Value::Array(recent_peek); } }
     }
-    let groups_to = want_groups_to.then(|| move_targets_from(&all));
+    let groups_to = want_groups_to.then(|| move_targets_from(all));
     let built_page: Option<CachedPageOut> = page_req.map(|(page_key, done_open)| {
         prof!("present.sections.page");
         match rows.iter().position(|p| p.key == page_key) {
@@ -5695,14 +5815,17 @@ fn build_with_deferred<'a>(
                 let p = &rows[pi];
                 let older_open = c.open.contains("page-older");
                 let done_keep = if !done_open { 0 } else if older_open { PAGE + JUMP } else { PAGE };
-                let can_use_cache = c.query.is_empty() && !any_active_snooze && {
-                    #[cfg(test)]
-                    { !PROJ_ROW_CACHE_DISABLED.load(std::sync::atomic::Ordering::Relaxed) }
-                    #[cfg(not(test))]
-                    { true }
-                };
+                let can_use_cache = c.query.is_empty()
+                    && !p.here.as_deref().is_some_and(|pid| local_snoozed_projs.contains(pid))
+                    && !states_snooze.iter().skip(1).any(|&b| b)
+                    && {
+                        #[cfg(test)]
+                        { !PROJ_ROW_CACHE_DISABLED.load(std::sync::atomic::Ordering::Relaxed) }
+                        #[cfg(not(test))]
+                        { true }
+                    };
                 let late_key = if can_use_cache {
-                    project_page_late_key(st, p, &swarms_by_proj[pi], swarm_cache, &all, &groups_list, &lookups, waits_by_proj[pi].as_ref(), done_keep)
+                    project_page_late_key(st, p, &swarms_by_proj[pi], swarm_cache, all, groups_list, &lookups, waits_by_proj[pi].as_ref(), done_keep)
                 } else {
                     None
                 };
@@ -5738,8 +5861,8 @@ fn build_with_deferred<'a>(
                         uc,
                         &swarms_by_proj[pi],
                         swarm_cache,
-                        &all,
-                        &groups_list,
+                        all,
+                        groups_list,
                         &lookups,
                         waits_by_proj[pi].as_ref(),
                         c,
@@ -5756,8 +5879,8 @@ fn build_with_deferred<'a>(
                         uc,
                         &swarms_by_proj[pi],
                         swarm_cache,
-                        &all,
-                        &groups_list,
+                        all,
+                        groups_list,
                         &lookups,
                         waits_by_proj[pi].as_ref(),
                         c,
@@ -6643,38 +6766,23 @@ where 'a: 'b
 }
 
 impl JumpPending {
-    pub fn into_value(self) -> Value {
+    fn item_to_value(hub_prefix: &str, item: &JumpItem) -> Value {
         use std::sync::OnceLock;
         static JUMP_SWARM_TMPL: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
         static JUMP_CHAT_TMPL: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
         static JUMP_PROJ_TMPL: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
         static JUMP_THREAD_TMPL: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
-        let swarm_tmpl = || {
-            JUMP_SWARM_TMPL.get_or_init(|| {
-                let mut m = serde_json::Map::with_capacity(8);
-                m.insert("kind".into(), Value::String("swarm".into()));
-                m.insert("label".into(), Value::String(String::new()));
-                m.insert("place".into(), Value::String(String::new()));
-                m.insert("action".into(), Value::String("room".into()));
-                m.insert("value".into(), Value::String(String::new()));
-                m.insert("word".into(), Value::String(String::new()));
-                m.insert("status".into(), Value::String(String::new()));
-                m.insert("want".into(), Value::String(String::new()));
-                m
-            }).clone()
-        };
-        let hub_prefix = if self.hub.is_empty() { String::new() } else { format!("{}|", self.hub) };
         let qid_fast = |id: &str| -> String {
             if hub_prefix.is_empty() {
                 id.to_string()
             } else {
                 let mut s = String::with_capacity(hub_prefix.len() + id.len());
-                s.push_str(&hub_prefix);
+                s.push_str(hub_prefix);
                 s.push_str(id);
                 s
             }
         };
-        let out: Vec<Value> = self.items.into_iter().map(|item| match item {
+        match item {
             JumpItem::Chat { label, word, want, id } => {
                 let mut m = JUMP_CHAT_TMPL.get_or_init(|| {
                     let mut m = serde_json::Map::with_capacity(11);
@@ -6693,15 +6801,15 @@ impl JumpPending {
                 }).clone();
                 let mut it = m.values_mut();
                 let _ = it.next(); // kind "thread"
-                *it.next().unwrap() = Value::String(label.into_string());
+                *it.next().unwrap() = Value::String(label.as_ref().to_string());
                 let _ = it.next(); // place CHATS_TITLE
                 let _ = it.next(); // chat true
-                *it.next().unwrap() = Value::String(word.into());
+                *it.next().unwrap() = Value::String((*word).into());
                 *it.next().unwrap() = Value::String(dot_word(word).into());
                 *it.next().unwrap() = Value::String(turn_word(word).into());
-                *it.next().unwrap() = Value::String(want.into());
+                *it.next().unwrap() = Value::String((*want).into());
                 let _ = it.next(); // action "select"
-                *it.next().unwrap() = Value::String(qid_fast(&id));
+                *it.next().unwrap() = Value::String(qid_fast(id));
                 Value::Object(m)
             }
             JumpItem::Project { label, place, key, pid } => {
@@ -6717,24 +6825,35 @@ impl JumpPending {
                 }).clone();
                 let mut it = m.values_mut();
                 let _ = it.next(); // kind "project"
-                *it.next().unwrap() = Value::String(label.into_string());
-                *it.next().unwrap() = Value::String(place.into_string());
+                *it.next().unwrap() = Value::String(label.as_ref().to_string());
+                *it.next().unwrap() = Value::String(place.as_ref().to_string());
                 let _ = it.next(); // action "project-page"
-                *it.next().unwrap() = Value::String(key.into_string());
-                *it.next().unwrap() = Value::String(pid.into_string());
+                *it.next().unwrap() = Value::String(key.as_ref().to_string());
+                *it.next().unwrap() = Value::String(pid.as_ref().to_string());
                 Value::Object(m)
             }
             JumpItem::Swarm { label, place, room, word, status, want } => {
-                let mut m = swarm_tmpl();
+                let mut m = JUMP_SWARM_TMPL.get_or_init(|| {
+                    let mut m = serde_json::Map::with_capacity(8);
+                    m.insert("kind".into(), Value::String("swarm".into()));
+                    m.insert("label".into(), Value::String(String::new()));
+                    m.insert("place".into(), Value::String(String::new()));
+                    m.insert("action".into(), Value::String("room".into()));
+                    m.insert("value".into(), Value::String(String::new()));
+                    m.insert("word".into(), Value::String(String::new()));
+                    m.insert("status".into(), Value::String(String::new()));
+                    m.insert("want".into(), Value::String(String::new()));
+                    m
+                }).clone();
                 let mut it = m.values_mut();
                 let _ = it.next(); // kind "swarm"
-                *it.next().unwrap() = Value::String(label.into_string());
-                *it.next().unwrap() = Value::String(place.into_string());
+                *it.next().unwrap() = Value::String(label.as_ref().to_string());
+                *it.next().unwrap() = Value::String(place.as_ref().to_string());
                 let _ = it.next(); // action "room"
-                *it.next().unwrap() = Value::String(qid_fast(&room));
-                *it.next().unwrap() = Value::String(word.into());
-                *it.next().unwrap() = Value::String(status.into());
-                if !want.is_empty() { *it.next().unwrap() = Value::String(want.into()); }
+                *it.next().unwrap() = Value::String(qid_fast(room));
+                *it.next().unwrap() = Value::String((*word).into());
+                *it.next().unwrap() = Value::String((*status).into());
+                if !want.is_empty() { *it.next().unwrap() = Value::String((*want).into()); }
                 Value::Object(m)
             }
             JumpItem::Thread { label, place, word, want, id, off } => {
@@ -6754,19 +6873,62 @@ impl JumpPending {
                 }).clone();
                 let mut it = m.values_mut();
                 let _ = it.next(); // kind "thread"
-                *it.next().unwrap() = Value::String(label.into_string());
-                *it.next().unwrap() = Value::String(place.into_string());
-                *it.next().unwrap() = Value::String(word.into());
+                *it.next().unwrap() = Value::String(label.as_ref().to_string());
+                *it.next().unwrap() = Value::String(place.as_ref().to_string());
+                *it.next().unwrap() = Value::String((*word).into());
                 *it.next().unwrap() = Value::String(dot_word(word).into());
                 *it.next().unwrap() = Value::String(turn_word(word).into());
-                if !want.is_empty() { *it.next().unwrap() = Value::String(want.into()); } else { let _ = it.next(); }
+                if !want.is_empty() { *it.next().unwrap() = Value::String((*want).into()); } else { let _ = it.next(); }
                 let act_slot = it.next().unwrap();
-                if off { *act_slot = Value::String(String::new()); }
-                *it.next().unwrap() = Value::String(qid_fast(&id));
-                if off { *it.next().unwrap() = Value::Bool(true); }
+                if *off { *act_slot = Value::String(String::new()); }
+                *it.next().unwrap() = Value::String(qid_fast(id));
+                if *off { *it.next().unwrap() = Value::Bool(true); }
                 Value::Object(m)
             }
-        }).collect();
+        }
+    }
+
+    /// Materialize into `Vec<Arc<Value>>`, reusing `Arc::clone` from `prev` for every
+    /// unchanged `JumpItem` (positional fast path first, then lazy `FastMap` for shifted items).
+    pub fn to_arc_values_incremental(
+        &self,
+        prev: Option<(&JumpPending, &[std::sync::Arc<Value>])>,
+    ) -> Vec<std::sync::Arc<Value>> {
+        let hub_prefix = if self.hub.is_empty() { String::new() } else { format!("{}|", self.hub) };
+        let Some((prev_jp, prev_arr)) = prev.filter(|(p, arr)| p.hub == self.hub && p.items.len() == arr.len()) else {
+            return self.items.iter()
+                .map(|item| std::sync::Arc::new(Self::item_to_value(&hub_prefix, item)))
+                .collect();
+        };
+        let mut prev_map: Option<crate::state::FastMap<&JumpItem, usize>> = None;
+        let mut out = Vec::with_capacity(self.items.len());
+        for (i, item) in self.items.iter().enumerate() {
+            if prev_jp.items.get(i) == Some(item) {
+                out.push(std::sync::Arc::clone(&prev_arr[i]));
+                continue;
+            }
+            let map = prev_map.get_or_insert_with(|| {
+                let mut m: crate::state::FastMap<&JumpItem, usize> =
+                    crate::state::FastMap::with_capacity_and_hasher(prev_jp.items.len(), Default::default());
+                for (pi, pitem) in prev_jp.items.iter().enumerate() {
+                    m.entry(pitem).or_insert(pi);
+                }
+                m
+            });
+            if let Some(&old_idx) = map.get(item) {
+                out.push(std::sync::Arc::clone(&prev_arr[old_idx]));
+            } else {
+                out.push(std::sync::Arc::new(Self::item_to_value(&hub_prefix, item)));
+            }
+        }
+        out
+    }
+
+    pub fn into_value(self) -> Value {
+        let hub_prefix = if self.hub.is_empty() { String::new() } else { format!("{}|", self.hub) };
+        let out: Vec<Value> = self.items.iter()
+            .map(|item| Self::item_to_value(&hub_prefix, item))
+            .collect();
         Value::Array(out)
     }
 }

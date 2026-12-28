@@ -142,6 +142,89 @@ impl<'a> VirtualArray<'a> {
     }
 }
 
+fn unkeyed_arc(a: &[std::sync::Arc<Value>], b: &[std::sync::Arc<Value>]) -> Vec<Spec> {
+    let (lo, ln) = (a.len(), b.len());
+    let p = a.iter().zip(b.iter()).take_while(|(x, y)| std::sync::Arc::ptr_eq(x, y) || x == y).count();
+    let s = a.iter().rev().zip(b.iter().rev())
+        .take_while(|(x, y)| std::sync::Arc::ptr_eq(x, y) || x == y)
+        .count()
+        .min(lo - p)
+        .min(ln - p);
+    let mut v: Vec<Spec> = (0..p).map(Spec::Old).collect();
+    v.extend(b[p..ln - s].iter().map(|x| Spec::New((**x).clone())));
+    v.extend((lo - s..lo).map(Spec::Old));
+    v
+}
+
+/// Zero-clone array diff over `&[Arc<Value>]` slices with exact parity to `diff_plain`
+/// on `Value::Array`s, skipping unchanged elements in O(1) via `Arc::ptr_eq`.
+fn diff_arc_arrays<'a>(
+    a: &'a [std::sync::Arc<Value>],
+    b: &'a [std::sync::Arc<Value>],
+    at: &mut Vec<StepRef<'a>>,
+    ops: &mut Vec<Op>,
+    fuel: &mut usize,
+) -> bool {
+    if *fuel == 0 { return false }
+    *fuel -= 1;
+    if a.is_empty() && b.is_empty() {
+        return true;
+    }
+    if a.len() == b.len() {
+        let ops_mark = ops.len();
+        let fuel_mark = *fuel;
+        let mut same_idents = true;
+        for (i, (x, y)) in a.iter().zip(b.iter()).enumerate() {
+            if std::sync::Arc::ptr_eq(x, y) {
+                if *fuel == 0 { return false }
+                *fuel -= 1;
+                continue;
+            }
+            let elem_ops = ops.len();
+            at.push(StepRef::At(i));
+            if !diff_plain(x.as_ref(), y.as_ref(), at, ops, fuel) { return false }
+            at.pop();
+            if ops.len() != elem_ops && ident_ref(x.as_ref()) != ident_ref(y.as_ref()) {
+                same_idents = false;
+                break;
+            }
+        }
+        if same_idents {
+            return true;
+        }
+        ops.truncate(ops_mark);
+        *fuel = fuel_mark;
+    }
+    if let Some(new_ids) = extract_unique_idents_iter(b.len(), b.iter().map(|v| v.as_ref())) {
+        let mut old_pos: crate::state::FastMap<(u8, &str), usize> = crate::state::FastMap::with_capacity_and_hasher(a.len(), Default::default());
+        for (i, v) in a.iter().enumerate() {
+            if let Some(id) = ident_ref(v.as_ref()) { old_pos.entry(id).or_insert(i); }
+        }
+        let mut specs = Vec::with_capacity(b.len());
+        let mut reused: Vec<(usize, usize)> = Vec::with_capacity(b.len());
+        for (j, (x, id)) in b.iter().zip(new_ids).enumerate() {
+            match old_pos.get(&id).copied() {
+                Some(i) => { specs.push(Spec::Old(i)); reused.push((i, j)); }
+                None => specs.push(Spec::New((**x).clone())),
+            }
+        }
+        ops.push(Op::Rebuild(materialize_path(at), specs));
+        for (i, j) in reused {
+            if std::sync::Arc::ptr_eq(&a[i], &b[j]) {
+                if *fuel == 0 { return false }
+                *fuel -= 1;
+                continue;
+            }
+            at.push(StepRef::At(j));
+            if !diff_plain(a[i].as_ref(), b[j].as_ref(), at, ops, fuel) { return false }
+            at.pop();
+        }
+    } else {
+        ops.push(Op::Rebuild(materialize_path(at), unkeyed_arc(a, b)));
+    }
+    true
+}
+
 fn unkeyed_virtual(a: VirtualArray<'_>, b: VirtualArray<'_>) -> Vec<Spec> {
     let (lo, ln) = (a.len(), b.len());
     let p = a.iter().zip(b.iter()).take_while(|(x, y)| x == y).count();
@@ -858,6 +941,20 @@ fn diff_node<'a>(
                                 && matches!((sc.old_snap, sc.new_snap), (Some(a), Some(b)) if a.same_stream_fast(kstr, b))
                             {
                                 continue;
+                            }
+                            if kstr != "thread" && !(kstr == "bots" && (sc.old_bots_in_body || sc.new_bots_in_body)) {
+                                if let (Some(oa), Some(na)) = (
+                                    sc.old_snap.and_then(|s| s.try_get_hot_array(kstr)),
+                                    sc.new_snap.and_then(|s| s.try_get_hot_array(kstr)),
+                                ) {
+                                    if std::sync::Arc::ptr_eq(&oa, &na) {
+                                        continue;
+                                    }
+                                    let mut nested = at.clone();
+                                    nested.push(StepRef::Key(kstr));
+                                    if !diff_arc_arrays(&oa, &na, &mut nested, ops, fuel) { return false }
+                                    continue;
+                                }
                             }
                             let rx = resolve_snap_val(kstr, x, sc.old_snap, sc.old_bots_in_body);
                             let ry = resolve_snap_val(kstr, y, sc.new_snap, sc.new_bots_in_body);
