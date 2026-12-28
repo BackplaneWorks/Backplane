@@ -377,20 +377,6 @@ export function transportKeyFor(transport: string): [string, string] {
   }
 }
 
-export function reasonKeyFor(code: string): [string, string] | null {
-  switch (code) {
-    case "suppressed_active_session":
-      return ["push.ui.reason.active", "Suppressed while you are active on desktop or web."];
-    case "suppressed_viewing_thread":
-      return ["push.ui.reason.viewing", "Suppressed because you are viewing this thread."];
-    case "suppressed_category_off":
-      return ["push.ui.reason.catoff", "Suppressed because this alert category is turned off."];
-    case "deferred_active_session":
-      return ["push.ui.reason.deferred", "Holding while you are active on desktop or web."];
-    default:
-      return null;
-  }
-}
 
 export function formatCountdown(
   secs: number,

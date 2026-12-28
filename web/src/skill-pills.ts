@@ -18,21 +18,6 @@ export function machineScope(tokens: PillToken[]): string {
 
 export type PillRange = [number, number];
 
-/** How a mentioned skill stands in its thread: loaded by the agent itself, read from its file, or no skill at all. */
-export type SkillState = "ok" | "file" | "missing";
-
-export interface SkillRef {
-  word: string;
-  kind: string;
-  id?: string;
-  label: string;
-  name?: string;
-  note?: string;
-  state?: SkillState | string;
-  desc?: string;
-  path?: string;
-}
-
 function isSpace(ch: string): boolean {
   return ch === " " || ch === "\n" || ch === "\t" || ch === "\r" || /\s/.test(ch);
 }

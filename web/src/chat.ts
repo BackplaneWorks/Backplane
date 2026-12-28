@@ -305,11 +305,6 @@ export function formatFoldDetail(text: string, maxChars = FOLD_DETAIL_MAX): stri
   return `${head}\n… (${rest} more characters)`;
 }
 
-/** Format the fold drawer header label (matching present/thread.rs `label`: tool calls, design changes, steers). */
-export function formatFoldLabel(run: EntryItem[]): string {
-  return foldLabel(summarizeFold(run));
-}
-
 interface FoldSummary {
   thinking: boolean;
   calls: number;

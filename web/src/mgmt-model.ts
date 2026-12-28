@@ -584,25 +584,6 @@ export function planDone(item: PlanItem): boolean {
   return item.state === "routed" || item.state === "verified";
 }
 
-export function planMark(item: PlanItem): string {
-  switch (item.state) {
-    case "approved": return "✓";
-    case "edited": return "✎";
-    case "verified": return "✓✓";
-    case "routed": return "100%";
-    case "rejected":
-    case "failed": return "✗";
-    case "routing":
-      return typeof item.routed === "number" && typeof item.total === "number" && item.total > 0
-        ? `${item.routed}/${item.total}`
-        : "…";
-    case "blocked":
-      return `⚠ ${Math.max(1, item.problems ?? 1)}`;
-    default:
-      return "";
-  }
-}
-
 export function planStatePill(item: PlanItem): { label: string; tone: "ok" | "accent" | "warn" | "bad" | "dim" } {
   const st = item.state || "proposed";
   let label = item.state_label || "";
@@ -1042,10 +1023,6 @@ export function planZoomCamera(cam: PlanCamera, factor: number, mx: number, my: 
     scale: ns,
     touched: true,
   };
-}
-
-export function planPolylineMidpoint(pts: Array<[number, number]>): [number, number] | null {
-  return planPolylinePointAt(pts, 0.5);
 }
 
 export function planInsertVertex(
