@@ -1276,10 +1276,12 @@ fn a_facts_cache_changed_after_the_look_never_empties_a_project() {
     set_proj_row_cache_disabled(false);
     fn another_key() {
         let key = ProjFactsScopeKey { st_ptr: 1, state_id: u64::MAX, proj_sidebar_global_rev: 0, every: false };
-        *proj_facts_cache().lock().unwrap() = Some(ProjFactsCacheScope { key, rows: Default::default() });
+        let mut g = proj_facts_cache().lock().unwrap();
+        g.clear();
+        g.push(ProjFactsCacheScope { key, rows: Default::default() });
     }
-    fn full_and_cleared() { if let Some(sc) = proj_facts_cache().lock().unwrap().as_mut() { sc.rows.clear() } }
-    fn gone() { *proj_facts_cache().lock().unwrap() = None }
+    fn full_and_cleared() { for sc in proj_facts_cache().lock().unwrap().iter_mut() { sc.rows.clear() } }
+    fn gone() { proj_facts_cache().lock().unwrap().clear() }
     struct Unhook;
     impl Drop for Unhook { fn drop(&mut self) { AFTER_FACTS_LOOK.with(|h| h.set(None)) } }
     let _unhook = Unhook;

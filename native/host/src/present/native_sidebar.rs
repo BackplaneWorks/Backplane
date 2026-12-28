@@ -157,6 +157,18 @@ impl NativeSidebar {
         if extra { indices.push(ids.iter().position(|id|*id==selected).unwrap()); }
         (indices,pager)
     }
+    pub fn next_pages_snapshot(&self) -> serde_json::Map<String, Value> {
+        self.next_pages.clone()
+    }
+    pub fn restore_owner_pages(&mut self, prev: &serde_json::Map<String, Value>, owner: &str) {
+        if prev.is_empty() { return; }
+        for kind in ["threads", "snoozed", "settled", "archived"] {
+            let sc = scope(kind, owner);
+            if let Some(v) = prev.get(&sc) {
+                self.next_pages.insert(sc, v.clone());
+            }
+        }
+    }
     pub fn local(self) -> Value {
         json!({"local.native.sidebar.pages":show(&Value::Object(self.next_pages)),"local.native.sidebar.context":show(&self.ctx),
             "local.native.sidebar.key":self.key,"local.native.sidebar.budget":if self.budget.is_null(){String::new()}else{show(&self.budget)}})

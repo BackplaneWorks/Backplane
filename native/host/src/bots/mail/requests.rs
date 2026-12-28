@@ -10,17 +10,55 @@ fn data(id: &Value, v: Value) -> Value { json!({"t":"reply","id":id,"ok":true,"r
 /// Mail.limit
 fn limit(n: u64) -> usize { n.min(200) as usize }
 
+#[inline]
+fn mark_ref<'a>(w: &'a World, bot: &str, conv: &str, kbuf: &mut String) -> Option<&'a super::mailbox::Mark> {
+    kbuf.clear();
+    kbuf.push_str(bot);
+    kbuf.push('/');
+    kbuf.push_str(conv);
+    w.mail.marks.get(kbuf.as_str())
+}
+#[inline]
+fn newest_ref<'a>(w: &'a World, conv: &str) -> Option<&'a Hdr> {
+    w.mail.mails.get(conv).and_then(|hs| hs.first())
+}
+#[inline]
+fn cmp_conv(a: &&Conv, b: &&Conv) -> std::cmp::Ordering {
+    b.last.cmp(&a.last).then_with(|| a.id.cmp(&b.id))
+}
+#[inline]
+fn bot_part_key(bot: &str) -> String {
+    if bot.starts_with("thread:") {
+        bot.to_string()
+    } else {
+        let mut s = String::with_capacity(4 + bot.len());
+        s.push_str("bot:");
+        s.push_str(bot);
+        s
+    }
+}
+
+/// Mail.row (zero-clone borrowed lookup using a reusable key buffer)
+fn row_with_buf(w: &World, bot: &str, c: &Conv, kbuf: &mut String) -> Value {
+    let mark = mark_ref(w, bot, &c.id, kbuf);
+    let (status, mark_tags): (&str, &[String]) = match mark {
+        Some(m) => (m.status.as_str(), m.tags.as_slice()),
+        None => ("", &[]),
+    };
+    let last = newest_ref(w, &c.id);
+    let (head, from) = match last {
+        Some(h) => (h.head.as_str(), h.from.as_str()),
+        None => ("", ""),
+    };
+    let mut tags: Vec<&str> = Vec::with_capacity(c.tags.len() + mark_tags.len());
+    for t in &c.tags { tags.push(t.as_str()); }
+    for t in mark_tags { tags.push(t.as_str()); }
+    json!({"id":c.id,"subject":c.subject,"kind":c.kind,"parts":c.parts,"project":c.project,"tags":tags,"last":c.last,"n":c.n,"status":status,"unread":status == "unread","head":head,"from":from})
+}
 /// Mail.row
 fn row(w: &World, bot: &str, c: &Conv) -> Value {
-    let mark = w.mail.mark_of(bot, &c.id); let last = w.mail.newest(&c.id);
-    let tags: Vec<&String> = c.tags.iter().chain(mark.tags.iter()).collect();
-    json!({"id":c.id,"subject":c.subject,"kind":c.kind,"parts":c.parts,"project":c.project,"tags":tags,"last":c.last,"n":c.n,"status":mark.status,"unread":mark.status == "unread","head":last.head,"from":last.from})
-}
-/// the conversations of a scope (Box.order_of), newest first, equal times by id
-fn scope<'a>(w: &'a World, bot: &str) -> Vec<&'a Conv> {
-    let key = if bot.starts_with("thread:") { bot.to_string() } else { format!("bot:{bot}") };
-    let mut v: Vec<&'a Conv> = w.mail.convs.values().filter(|c| bot == "*" || c.parts.contains(&key)).collect();
-    v.sort_by(|a, b| b.last.cmp(&a.last).then_with(|| a.id.cmp(&b.id))); v
+    let mut kbuf = String::with_capacity(bot.len() + 1 + c.id.len());
+    row_with_buf(w, bot, c, &mut kbuf)
 }
 fn has(s: &str, q_lower: &str) -> bool {
     if q_lower.is_empty() { return true }
@@ -30,27 +68,82 @@ fn has(s: &str, q_lower: &str) -> bool {
     }
     s.to_lowercase().contains(q_lower)
 }
-/// Box.search over short header metadata
-fn search(w: &World, bot: &str, c: &Conv, q: &str) -> bool {
-    q.is_empty() || has(&c.subject, q) || c.parts.iter().any(|p| has(p, q)) || c.tags.iter().any(|t| has(t, q)) || w.mail.mark_of(bot, &c.id).tags.iter().any(|t| has(t, q)) || has(&w.mail.newest(&c.id).head, q)
+/// Box.search over short header metadata (zero-clone borrowed lookups)
+fn search_with_buf(w: &World, bot: &str, c: &Conv, q: &str, kbuf: &mut String) -> bool {
+    if q.is_empty() || has(&c.subject, q) || c.parts.iter().any(|p| has(p, q)) || c.tags.iter().any(|t| has(t, q)) {
+        return true;
+    }
+    if let Some(m) = mark_ref(w, bot, &c.id, kbuf) {
+        if m.tags.iter().any(|t| has(t, q)) {
+            return true;
+        }
+    }
+    if let Some(h) = newest_ref(w, &c.id) {
+        if has(&h.head, q) {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn list(w: &World, p: &Value) -> Value {
-    let bot = p.get("bot").and_then(Value::as_str).unwrap_or("*"); let (status, project) = (gs(p, "status"), gs(p, "project"));
-    let all = scope(w, bot);
-    let plain = status.is_empty() && project.is_empty();
-    let hits: Vec<&Conv> = if plain {
-        all
-    } else {
-        all.into_iter().filter(|c| (status.is_empty() || w.mail.mark_of(bot, &c.id).status == status) && (project.is_empty() || c.project == project)).collect()
-    };
+    let bot = p.get("bot").and_then(Value::as_str).unwrap_or("*");
+    let (status, project) = (gs(p, "status"), gs(p, "project"));
+    let skip = gn(p, "skip", 0) as usize;
+    let lim = limit(gn(p, "n", 50));
+    let all_bots = bot == "*";
+    let key = if all_bots { String::new() } else { bot_part_key(bot) };
+    let mut kbuf = String::with_capacity(bot.len() + 48);
+    let mut hits: Vec<&Conv> = Vec::new();
+    for c in w.mail.convs.values() {
+        if !all_bots && !c.parts.iter().any(|part| part == key.as_str()) { continue }
+        if !project.is_empty() && c.project != project { continue }
+        if !status.is_empty() {
+            let st_str = mark_ref(w, bot, &c.id, &mut kbuf).map_or("", |m| m.status.as_str());
+            if st_str != status { continue }
+        }
+        hits.push(c);
+    }
     let total = hits.len();
-    let page: Vec<Value> = hits.iter().skip(gn(p, "skip", 0) as usize).take(limit(gn(p, "n", 50))).map(|c| row(w, bot, c)).collect();
+    if skip >= total || lim == 0 {
+        return json!({"convs":[],"total":total});
+    }
+    let end = skip.saturating_add(lim).min(total);
+    if hits.len() > end {
+        hits.select_nth_unstable_by(end, cmp_conv);
+        hits.truncate(end);
+    }
+    if skip > 0 && skip < hits.len() {
+        hits.select_nth_unstable_by(skip, cmp_conv);
+        hits[skip..].sort_unstable_by(cmp_conv);
+    } else {
+        hits.sort_unstable_by(cmp_conv);
+    }
+    let page: Vec<Value> = hits[skip..end].iter().map(|c| row_with_buf(w, bot, c, &mut kbuf)).collect();
     json!({"convs":page,"total":total})
 }
 pub fn find(w: &World, p: &Value) -> Value {
-    let bot = p.get("bot").and_then(Value::as_str).unwrap_or("*"); let q = gs(p, "q").to_lowercase();
-    let cs: Vec<Value> = scope(w, bot).into_iter().filter(|c| search(w, bot, c, &q)).take(limit(gn(p, "n", 50))).map(|c| row(w, bot, c)).collect();
+    let bot = p.get("bot").and_then(Value::as_str).unwrap_or("*");
+    let q = gs(p, "q").to_lowercase();
+    let lim = limit(gn(p, "n", 50));
+    if lim == 0 {
+        return json!({"total":0,"convs":[]});
+    }
+    let all_bots = bot == "*";
+    let key = if all_bots { String::new() } else { bot_part_key(bot) };
+    let mut kbuf = String::with_capacity(bot.len() + 48);
+    let mut hits: Vec<&Conv> = Vec::new();
+    for c in w.mail.convs.values() {
+        if !all_bots && !c.parts.iter().any(|part| part == key.as_str()) { continue }
+        if !search_with_buf(w, bot, c, &q, &mut kbuf) { continue }
+        hits.push(c);
+    }
+    if hits.len() > lim {
+        hits.select_nth_unstable_by(lim, cmp_conv);
+        hits.truncate(lim);
+    }
+    hits.sort_unstable_by(cmp_conv);
+    let cs: Vec<Value> = hits.iter().map(|c| row_with_buf(w, bot, c, &mut kbuf)).collect();
     json!({"total":cs.len(),"convs":cs})
 }
 fn body_row(b: &Body) -> Value { let m = &b.mail; json!({"id":m.id,"from":m.from,"to":m.to,"kind":m.kind,"want":m.want,"at":m.at,"text":b.text}) }
@@ -206,4 +299,151 @@ fn read_plain(home: &std::path::Path, conv: &str, before: &str, n: usize) -> Res
         Err(store::PageError::Store(e)) => return Err(format!("{}: {e}", path.display())),
     };
     Ok((bs.iter().map(body_row).collect(), more))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bots::mail::mailbox::Mark;
+
+    fn naive_row(w: &World, bot: &str, c: &Conv) -> Value {
+        let mark = w.mail.mark_of(bot, &c.id);
+        let last = w.mail.newest(&c.id);
+        let tags: Vec<&String> = c.tags.iter().chain(mark.tags.iter()).collect();
+        json!({"id":c.id,"subject":c.subject,"kind":c.kind,"parts":c.parts,"project":c.project,"tags":tags,"last":c.last,"n":c.n,"status":mark.status,"unread":mark.status == "unread","head":last.head,"from":last.from})
+    }
+    fn naive_scope<'a>(w: &'a World, bot: &str) -> Vec<&'a Conv> {
+        let key = if bot.starts_with("thread:") { bot.to_string() } else { format!("bot:{bot}") };
+        let mut v: Vec<&'a Conv> = w.mail.convs.values().filter(|c| bot == "*" || c.parts.contains(&key)).collect();
+        v.sort_by(|a, b| b.last.cmp(&a.last).then_with(|| a.id.cmp(&b.id)));
+        v
+    }
+    fn naive_search(w: &World, bot: &str, c: &Conv, q: &str) -> bool {
+        q.is_empty() || has(&c.subject, q) || c.parts.iter().any(|p| has(p, q)) || c.tags.iter().any(|t| has(t, q)) || w.mail.mark_of(bot, &c.id).tags.iter().any(|t| has(t, q)) || has(&w.mail.newest(&c.id).head, q)
+    }
+    fn naive_list(w: &World, p: &Value) -> Value {
+        let bot = p.get("bot").and_then(Value::as_str).unwrap_or("*");
+        let (status, project) = (gs(p, "status"), gs(p, "project"));
+        let all = naive_scope(w, bot);
+        let plain = status.is_empty() && project.is_empty();
+        let hits: Vec<&Conv> = if plain {
+            all
+        } else {
+            all.into_iter().filter(|c| (status.is_empty() || w.mail.mark_of(bot, &c.id).status == status) && (project.is_empty() || c.project == project)).collect()
+        };
+        let total = hits.len();
+        let page: Vec<Value> = hits.iter().skip(gn(p, "skip", 0) as usize).take(limit(gn(p, "n", 50))).map(|c| naive_row(w, bot, c)).collect();
+        json!({"convs":page,"total":total})
+    }
+    fn naive_find(w: &World, p: &Value) -> Value {
+        let bot = p.get("bot").and_then(Value::as_str).unwrap_or("*");
+        let q = gs(p, "q").to_lowercase();
+        let cs: Vec<Value> = naive_scope(w, bot).into_iter().filter(|c| naive_search(w, bot, c, &q)).take(limit(gn(p, "n", 50))).map(|c| naive_row(w, bot, c)).collect();
+        json!({"total":cs.len(),"convs":cs})
+    }
+
+    fn build_mail_world(n_convs: usize) -> World {
+        let mut w = World::default();
+        let statuses = ["open", "unread", "done", "snoozed"];
+        let projects = ["p0", "p1", "p2", "p3", ""];
+        for i in 0..n_convs {
+            let cid = format!("c{i:05}");
+            let bot = if i % 3 == 0 { "b1" } else if i % 3 == 1 { "b2" } else { "b3" };
+            let mut parts = vec!["person".to_string(), format!("bot:{bot}")];
+            if i % 7 == 0 { parts.push("thread:t42".to_string()); }
+            let last = 1_700_000_000u64 + ((i as u64 * 17) % 500);
+            let tags = if i % 11 == 0 { vec!["urgent".to_string()] } else { vec![] };
+            let subject = if i % 97 == 0 { format!("PCB review #{i}") } else { format!("Thread note {i}") };
+            w.mail.convs.insert(cid.clone(), Conv {
+                id: cid.clone(),
+                subject,
+                kind: "thread".into(),
+                parts,
+                project: projects[i % projects.len()].into(),
+                tags,
+                made: last - 10,
+                last,
+                n: 3,
+            });
+            let st_str = statuses[i % statuses.len()];
+            let mtags = if i % 53 == 0 { vec!["FabQuote".to_string()] } else { vec![] };
+            w.mail.marks.insert(format!("{bot}/{cid}"), Mark {
+                bot: bot.into(),
+                conv: cid.clone(),
+                status: st_str.into(),
+                seen: last,
+                until: 0,
+                tags: mtags,
+            });
+            let head = if i % 83 == 0 { format!("Gerber check passed for {i}") } else { format!("Status update {i}") };
+            w.mail.mails.insert(cid.clone(), vec![Hdr {
+                id: format!("m{i:05}"),
+                conv: cid,
+                from: "person".into(),
+                to: format!("bot:{bot}"),
+                kind: "thread".into(),
+                r#ref: String::new(),
+                want: "fyi".into(),
+                head,
+                size: 42,
+                at: last,
+            }]);
+        }
+        w
+    }
+
+    #[test]
+    fn mail_list_and_find_exact_parity_and_bench() {
+        use std::time::Instant;
+        let w = build_mail_world(5_000);
+        let list_cases = [
+            json!({"bot":"*","n":50,"skip":0}),
+            json!({"bot":"*","n":25,"skip":40}),
+            json!({"bot":"b1","status":"unread","n":50,"skip":0}),
+            json!({"bot":"b1","status":"unread","project":"p1","n":20,"skip":5}),
+            json!({"bot":"b2","project":"p2","n":10,"skip":100}),
+            json!({"bot":"thread:t42","n":30,"skip":0}),
+            json!({"bot":"b1","status":"unread","n":0,"skip":0}),
+            json!({"bot":"b1","status":"unread","n":50,"skip":99999}),
+        ];
+        for p in &list_cases {
+            assert_eq!(list(&w, p), naive_list(&w, p), "list parity mismatch for {p}");
+        }
+        let find_cases = [
+            json!({"bot":"*","q":"","n":50}),
+            json!({"bot":"*","q":"pcb review","n":50}),
+            json!({"bot":"b1","q":"fabquote","n":50}),
+            json!({"bot":"b2","q":"gerber check","n":25}),
+            json!({"bot":"thread:t42","q":"urgent","n":20}),
+            json!({"bot":"*","q":"no_such_needle_xyz","n":50}),
+            json!({"bot":"*","q":"pcb","n":0}),
+        ];
+        for p in &find_cases {
+            assert_eq!(find(&w, p), naive_find(&w, p), "find parity mismatch for {p}");
+        }
+
+        // Benchmark: 5,000 conversations, 20 iterations
+        let iters = 20u32;
+        let p_list = json!({"bot":"b1","status":"unread","project":"p1","n":50,"skip":0});
+        let p_find = json!({"bot":"b1","q":"gerber check","n":50});
+        let t0 = Instant::now();
+        for _ in 0..iters { std::hint::black_box(naive_list(&w, &p_list)); }
+        let naive_list_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+        let t1 = Instant::now();
+        for _ in 0..iters { std::hint::black_box(list(&w, &p_list)); }
+        let fast_list_ms = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        let t2 = Instant::now();
+        for _ in 0..iters { std::hint::black_box(naive_find(&w, &p_find)); }
+        let naive_find_ms = t2.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+        let t3 = Instant::now();
+        for _ in 0..iters { std::hint::black_box(find(&w, &p_find)); }
+        let fast_find_ms = t3.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        eprintln!(
+            "BENCH_MAIL_5K list: naive={naive_list_ms:.3}ms fast={fast_list_ms:.3}ms ({:.1}x) | find: naive={naive_find_ms:.3}ms fast={fast_find_ms:.3}ms ({:.1}x)",
+            naive_list_ms / fast_list_ms.max(0.001),
+            naive_find_ms / fast_find_ms.max(0.001),
+        );
+    }
 }
