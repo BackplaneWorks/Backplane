@@ -59,6 +59,7 @@ mod settings { pub mod order { pub use crate::order_view::*; } pub mod models {
     // the dialog's picture of a settings proposal (settings/proposal.rs) needs the hub: the audit draws the plain card
     pub mod proposal { pub const TOOL: &str = "settings_proposal"; pub fn card_of(_: &str, _: &str, _: &dyn Fn(&str) -> Option<String>) -> Option<serde_json::Value> { None } }
 }
+#[path="../present/suggest.rs"] #[allow(dead_code)] mod suggest;
 #[path="../present/thread.rs"] pub mod thread;
 #[path="../present/badge.rs"] #[allow(dead_code)] mod badge;
 #[path="../present/mailpush.rs"] #[allow(dead_code)] mod mailpush;
