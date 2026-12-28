@@ -197,6 +197,8 @@ async fn run(hub: &Arc<Hub>, who: &Caller, id: &Value, p: &Value) -> Vec<Value> 
     let thread = j.get_str("thread", "");
     let Some(cwd) = super::root_of(hub, thread).await else { return vec![threadpath::refusal(id)] };
     if let Err(s) = super::reach::ask(&cwd.to_string_lossy()).await { return vec![s.reply(id, thread)] }
+    // the folder the viewer shows the design from: a worktree's thread sees the main checkout's
+    let Some(cwd) = super::pane_root(hub, thread).await else { return vec![threadpath::refusal(id)] };
     let Some(pro) = chosen(&cwd.to_string_lossy(), j.get_str("project", "")) else { return vec![json!({"t":"reply","id":id,"ok":false,"error":"That KiCad project is not in this thread's folder."})] };
     let (rt, home) = (ipc::runtime(hub).await, hub.cfg.home.to_string_lossy().into_owned());
     let r = {
