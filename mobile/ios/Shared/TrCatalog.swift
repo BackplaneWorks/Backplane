@@ -3215,7 +3215,7 @@ gpui.c.kicad.missing.row	Install KiCad above to edit here, or set the path of a 
 gpui.c.kicad.missing.edit	KiCad isn't installed. Press Edit to install it here.	KiCad がインストールされていません。編集を押すとここにインストールできます。	KiCad no está instalado. Pulsa Editar para instalarlo aquí.
 gpui.c.kicad.nowindows	The installed KiCad package works inside Backplane and has no windows of its own. To edit here, press Use KiCad Blood in Settings > Labs.	インストール済みの KiCad パッケージは Backplane の中で動作し、独自のウィンドウはありません。ここで編集するには、設定 > Labs で「KiCad Blood を使う」を押してください。	El paquete de KiCad instalado funciona dentro de Backplane y no tiene ventanas propias. Para editar aquí, pulsa Usar KiCad Blood en Ajustes > Labs.
 gpui.c.kicad.package.other	The installed KiCad package ({version}) is not the one this Backplane needs. Update KiCad above. If no update is offered, update Backplane.	インストール済みの KiCad パッケージ（{version}）は、この Backplane に必要なものではありません。上で KiCad を更新してください。更新が表示されない場合は、Backplane を更新してください。	El paquete de KiCad instalado ({version}) no es el que necesita este Backplane. Actualiza KiCad arriba. Si no se ofrece ninguna actualización, actualiza Backplane.
-gpui.c.gerbers.unread	Not all of these Gerbers could be opened: {why}	一部のガーバーファイルを開けませんでした: {why}	No se pudieron abrir todos estos Gerbers: {why}
+gpui.c.gerbers.unread	{file} could not be read: {why}	{file} を読み込めませんでした: {why}	{file} no se pudo leer: {why}
 gpui.c.kicad.package.broken	The installed KiCad package could not be loaded: {why}	インストール済みの KiCad パッケージを読み込めませんでした: {why}	No se pudo cargar el paquete de KiCad instalado: {why}
 gpui.c.kicad.full.screen	Full screen	全画面	Pantalla completa
 gpui.c.kicad.exit.full.screen	Exit full screen	全画面を終了	Salir de pantalla completa
@@ -8808,8 +8808,8 @@ export10.group.skip	Not part of this project, left out	このプロジェクト�
     /// gpui.c.kicad.package.other = The installed KiCad package ({version}) is not the one this Backplane needs. Update KiCad above. If no update is offered, update Backplane.
     static func gpui_c_kicad_package_other(version: String) -> String { f("gpui.c.kicad.package.other", ["version": version]) }
 
-    /// gpui.c.gerbers.unread = Not all of these Gerbers could be opened: {why}
-    static func gpui_c_gerbers_unread(why: String) -> String { f("gpui.c.gerbers.unread", ["why": why]) }
+    /// gpui.c.gerbers.unread = {file} could not be read: {why}
+    static func gpui_c_gerbers_unread(file: String, why: String) -> String { f("gpui.c.gerbers.unread", ["file": file, "why": why]) }
 
     /// gpui.c.kicad.package.broken = The installed KiCad package could not be loaded: {why}
     static func gpui_c_kicad_package_broken(why: String) -> String { f("gpui.c.kicad.package.broken", ["why": why]) }
