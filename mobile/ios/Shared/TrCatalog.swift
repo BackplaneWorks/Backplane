@@ -3212,6 +3212,26 @@ gpui.c.kicad.missing.edit	KiCad isn't installed. Press Edit to install it here.	
 gpui.c.kicad.nowindows	The installed KiCad package works inside Backplane and has no windows of its own. To edit here, press Use KiCad Blood in Settings > Labs.	インストール済みの KiCad パッケージは Backplane の中で動作し、独自のウィンドウはありません。ここで編集するには、設定 > Labs で「KiCad Blood を使う」を押してください。	El paquete de KiCad instalado funciona dentro de Backplane y no tiene ventanas propias. Para editar aquí, pulsa Usar KiCad Blood en Ajustes > Labs.
 gpui.c.kicad.package.other	The installed KiCad package ({version}) is not the one this Backplane needs. Update KiCad above. If no update is offered, update Backplane.	インストール済みの KiCad パッケージ（{version}）は、この Backplane に必要なものではありません。上で KiCad を更新してください。更新が表示されない場合は、Backplane を更新してください。	El paquete de KiCad instalado ({version}) no es el que necesita este Backplane. Actualiza KiCad arriba. Si no se ofrece ninguna actualización, actualiza Backplane.
 gpui.c.gerbers.unread	{file} could not be read: {why}	{file} を読み込めませんでした: {why}	{file} no se pudo leer: {why}
+gpui.c.system.title	System	システム	Sistema
+gpui.c.system.tip	Multi-board system: schematic and 3D assembly	マルチボードシステム：回路図と3Dアセンブリ	Sistema multiplaca: esquema y ensamblaje 3D
+gpui.c.system.schematic	Schematic	回路図	Esquema
+gpui.c.system.assembly	3D assembly	3Dアセンブリ	Ensamblaje 3D
+gpui.c.system.boards	Boards	基板	Placas
+gpui.c.system.missing	Missing	見つかりません	No encontrada
+gpui.c.system.outside	Outside this project's folder	このプロジェクトのフォルダーの外	Fuera de la carpeta de este proyecto
+gpui.c.system.no.boards	This system has no boards yet	このシステムにはまだ基板がありません	Este sistema aún no tiene placas
+gpui.c.system.unread	{file} could not be read: {why}	{file} を読み込めませんでした: {why}	{file} no se pudo leer: {why}
+gpui.c.system.cut	the file is not complete	ファイルが途中で切れています	el archivo está incompleto
+gpui.c.system.other	it is not a multi-board file KiCad can read	KiCadで読めるマルチボードのファイルではありません	no es un archivo multiplaca que KiCad pueda leer
+gpui.c.system.closed	it cannot be opened	開けません	no se puede abrir
+gpui.c.system.asm.missing	The 3D assembly is missing: {file}	3Dアセンブリが見つかりません: {file}	Falta el ensamblaje 3D: {file}
+gpui.c.system.board.missing	{board} is missing: {file}	{board} が見つかりません: {file}	Falta {board}: {file}
+gpui.c.system.board.unnamed	{board} names no board file	{board} には基板ファイルが指定されていません	{board} no indica ningún archivo de placa
+gpui.c.system.needs.blood	The system view needs KiCad Blood. Choose it as the KiCad engine in Settings to see and edit the schematic and the 3D assembly.	システム表示にはKiCad Bloodが必要です。回路図と3Dアセンブリを表示・編集するには、設定でKiCadエンジンとして選んでください。	La vista del sistema necesita KiCad Blood. Elígelo como motor de KiCad en Ajustes para ver y editar el esquema y el ensamblaje 3D.
+gpui.c.system.needs.local	The schematic and the 3D assembly open in Backplane on the computer that has this project.	回路図と3Dアセンブリは、このプロジェクトがあるコンピューターのBackplaneで開けます。	El esquema y el ensamblaje 3D se abren en Backplane en el equipo que tiene este proyecto.
+gpui.c.system.far	Open Backplane on the computer that has this project to see its system.	このシステムを見るには、プロジェクトがあるコンピューターでBackplaneを開いてください。	Abre Backplane en el equipo que tiene este proyecto para ver su sistema.
+gpui.c.system.outside.file	This file is outside the project's folder, or cannot be opened, so it is not shown here.	このファイルはプロジェクトのフォルダーの外にあるか、開けないため、ここには表示されません。	Este archivo está fuera de la carpeta del proyecto o no se puede abrir, así que no se muestra aquí.
+gpui.c.system.ondisk	Changed on disk: {file}. Press Cancel, then open the System page and choose which version to keep.	ディスク上で変更されました：{file}。「キャンセル」を押してから、システムのページで残す方を選んでください。	Cambió en el disco: {file}. Pulsa Cancelar, abre la página Sistema y elige qué versión conservar.
 gpui.c.kicad.package.broken	The installed KiCad package could not be loaded: {why}	インストール済みの KiCad パッケージを読み込めませんでした: {why}	No se pudo cargar el paquete de KiCad instalado: {why}
 gpui.c.kicad.full.screen	Full screen	全画面	Pantalla completa
 gpui.c.kicad.exit.full.screen	Exit full screen	全画面を終了	Salir de pantalla completa
@@ -5375,6 +5395,12 @@ gpui.mgmt.plan.drawn	The plan's corridors and planes are drawn on the board whil
 gpui.pick.planonce	Plan first, this turn only	このターンだけ先に計画	Planificar primero, solo en este turno
 gpui.pick.planonce.note	Claude proposes a plan and waits for Implement; the thread goes back to its own mode after.	Claude が計画を提案し、「実装」を待ちます。その後スレッドは元のモードに戻ります。	Claude propone un plan y espera a Implementar; después el hilo vuelve a su propio modo.
 hub.view.board.unlisted	That board is not in this project's list yet.	その基板はまだこのプロジェクトの一覧にありません。	Esa placa aún no está en la lista de este proyecto.
+hub.view.system.none	No multi-board system in this project	このプロジェクトにはマルチボードシステムがありません	No hay ningún sistema multiplaca en este proyecto
+hub.view.system.none.next	This page lists the .kicad_mbsch and .kicad_mbasm files in the project's folder.	このページには、プロジェクトのフォルダーにある .kicad_mbsch と .kicad_mbasm のファイルが表示されます。	Esta página muestra los archivos .kicad_mbsch y .kicad_mbasm de la carpeta del proyecto.
+hub.view.system.unnamed	That board is not in this project's system any more.	その基板はもうこのプロジェクトのシステムにありません。	Esa placa ya no está en el sistema de este proyecto.
+hub.view.system.missing	That board's file is missing.	その基板のファイルが見つかりません。	Falta el archivo de esa placa.
+hub.view.system.outside	That board is outside this project's folder. Open its own project to see it.	その基板はこのプロジェクトのフォルダーの外にあります。表示するには、その基板のプロジェクトを開いてください。	Esa placa está fuera de la carpeta de este proyecto. Abre su propio proyecto para verla.
+hub.view.system.far	A system's boards open on the machine that has them.	システムの基板は、それがあるマシンで開きます。	Las placas de un sistema se abren en la máquina que las tiene.
 gpui.mgmt.bom.stocknote	Stock and prices come from one distributor's catalogue. To check others, add their API keys in Settings › API keys and ask your agent.	在庫と価格は一つの販売店のカタログから取得しています。他の販売店を確認するには、設定 › API キーでその API キーを追加し、エージェントに頼んでください。	El stock y los precios vienen del catálogo de un solo distribuidor. Para consultar otros, añade sus claves API en Ajustes › Claves API y pídeselo a tu agente.
 hub.order.pick.more	More parts of the project (optional)	プロジェクトの他の部品（任意）	Más piezas del proyecto (opcional)
 hub.order.pick.phone	Answer "all", or say what to leave out and any parts to add.	「all」と答えるか、外すものと追加する部品を書いてください。	Responde «all», o di qué dejar fuera y qué piezas añadir.
@@ -8821,6 +8847,21 @@ export10.why.runtime	KiCad 10 export needs a healthy Backplane KiCad runtime wit
 
     /// gpui.c.gerbers.unread = {file} could not be read: {why}
     static func gpui_c_gerbers_unread(file: String, why: String) -> String { f("gpui.c.gerbers.unread", ["file": file, "why": why]) }
+
+    /// gpui.c.system.unread = {file} could not be read: {why}
+    static func gpui_c_system_unread(file: String, why: String) -> String { f("gpui.c.system.unread", ["file": file, "why": why]) }
+
+    /// gpui.c.system.asm.missing = The 3D assembly is missing: {file}
+    static func gpui_c_system_asm_missing(file: String) -> String { f("gpui.c.system.asm.missing", ["file": file]) }
+
+    /// gpui.c.system.board.missing = {board} is missing: {file}
+    static func gpui_c_system_board_missing(board: String, file: String) -> String { f("gpui.c.system.board.missing", ["board": board, "file": file]) }
+
+    /// gpui.c.system.board.unnamed = {board} names no board file
+    static func gpui_c_system_board_unnamed(board: String) -> String { f("gpui.c.system.board.unnamed", ["board": board]) }
+
+    /// gpui.c.system.ondisk = Changed on disk: {file}. Press Cancel, then open the System page and choose which version to keep.
+    static func gpui_c_system_ondisk(file: String) -> String { f("gpui.c.system.ondisk", ["file": file]) }
 
     /// gpui.c.kicad.package.broken = The installed KiCad package could not be loaded: {why}
     static func gpui_c_kicad_package_broken(why: String) -> String { f("gpui.c.kicad.package.broken", ["why": why]) }

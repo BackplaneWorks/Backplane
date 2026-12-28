@@ -32,6 +32,7 @@ pub fn kicad_blood_all_saved(_cx: &mut gpui::App) -> Result<(), String> { #[cfg(
 #[cfg(feature = "kicad-blood")]
 pub mod kicad_blood_package;
 pub mod solidcraft_pane;
+pub mod system_page;
 pub mod raster;
 pub mod solid;
 #[cfg(any(target_os = "linux", target_os = "windows"))]

@@ -53,7 +53,7 @@ impl Identity {
             "board" => "viewer.board", "schematic" => "viewer.schematic", "gerbers" => "gpui.gerbers",
             "3d" => "viewer.solid", "simulation" => "gpui.simulation", "kicad" => "gpui.f.name.kicad",
             "mech" => "viewer.mech", "browser" => "bots.tab.browser",
-            "split" => "gpui.split", "diff" => "viewer.diff", "review" => "viewer.review", "files" => "viewer.files", _ => page,
+            "split" => "gpui.split", "diff" => "viewer.diff", "review" => "viewer.review", "files" => "viewer.files", "system" => "gpui.c.system.title", _ => page,
         };
         let label = facts["label"].as_str().map(trs).unwrap_or_else(|| t(fallback_key));
         let source = if page == "split" {
@@ -134,6 +134,8 @@ pub enum Press {
     Camera(WeakEntity<crate::viewers::solid::SolidPage>, crate::viewers::solid::SolidTool),
     GerbView(Vec<String>),
     Export10,
+    /// the System page: a system, and a side of it
+    System(crate::viewers::system_page::Go),
     Split(&'static str),
     Tile(super::tile_menu::Action),
     FocusProbe,
@@ -197,6 +199,7 @@ impl Press {
             }
             Self::GerbView(files) => this.open_in_gerbview(files.clone(), cx),
             Self::Export10 => super::export10::open(this, cx),
+            Self::System(go) => go.run(cx),
             Self::Split(pane) => viewer::toggle_split(this, pane, cx),
             Self::Tile(action) => action.run(this, cx),
             Self::FocusProbe => {

@@ -77,6 +77,7 @@ pub enum PageKind {
     Review,
     Browser,
     Simulation,
+    System,
 }
 
 impl PageKind {
@@ -98,6 +99,7 @@ impl PageKind {
             PageKind::Review => "review",
             PageKind::Browser => "browser",
             PageKind::Simulation => "simulation",
+            PageKind::System => "system",
         }
     }
 
@@ -113,6 +115,7 @@ impl PageKind {
             "review" => Some(PageKind::Review),
             "browser" => Some(PageKind::Browser),
             "simulation" | "sim" => Some(PageKind::Simulation),
+            "system" => Some(PageKind::System),
             _ => None,
         }
     }
@@ -1906,7 +1909,7 @@ pub fn derive_layout(inp: &DeriveInput<'_>) -> Layout {
                 (sanitize_rel(inp.root, inp.files_dir), false)
             }
         }
-        PageKind::Gerbers | PageKind::Diff | PageKind::Review | PageKind::Browser | PageKind::Simulation => {
+        PageKind::Gerbers | PageKind::Diff | PageKind::Review | PageKind::Browser | PageKind::Simulation | PageKind::System => {
             (sanitize_rel(inp.root, inp.file), false)
         }
     };
@@ -2236,7 +2239,7 @@ fn plan_tile_watches(
             }
             Ok(vec![WatchSpec { kind: 2, key: watch_key(2, root, &abs), root: root.clone(), path: abs }])
         }
-        PageKind::Files | PageKind::Diff | PageKind::Review | PageKind::Browser | PageKind::Simulation => Ok(Vec::new()),
+        PageKind::Files | PageKind::Diff | PageKind::Review | PageKind::Browser | PageKind::Simulation | PageKind::System => Ok(Vec::new()),
     }
 }
 

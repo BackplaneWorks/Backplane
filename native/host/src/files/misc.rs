@@ -598,7 +598,7 @@ impl RpcHandler for Misc {
                         let bd = crate::files::kicad::boards::default_board(&cwd, &f.pcb);
                         let list = crate::files::kicad::boards::pick(&found, &bd);
                         let at = std::path::Path::new(&cwd);
-                        let systems = crate::files::kicad::system::wire(&crate::files::kicad::system::systems(at, &crate::files::kicad::system::found(at)));
+                        let systems = crate::files::kicad::system::wire(at, &crate::files::kicad::system::systems(at, &crate::files::kicad::system::found(at)));
                         (cwd, bd, list, systems)
                     }).await;
                     let (cwd, bd, list, systems) = match read { Ok(r) => r, Err(silent) => return vec![silent.reply(id, &thread)] };

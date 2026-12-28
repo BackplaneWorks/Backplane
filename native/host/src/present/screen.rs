@@ -3041,6 +3041,15 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                 None => cmds.push(json!({"type":"say","tone":"note","text":"That board is not in this project's list yet."})),
             }
         },
+        // a board of the project's multi-board system, from its page (present/viewer.rs `system_board_action`)
+        "system-board" => {
+            let locale=p["locale"].as_str().filter(|s|!s.is_empty()).unwrap_or_else(||st.settings.get("ui.lang").map_or("",String::as_str));
+            match super::viewer::system_board_action(sel_st,hub,&session,p["designDesktop"].as_u64(),locale,value) {
+                Ok(super::viewer::LayoutOut::Ok(o)) => { cmds = applied_view(st, hub, thread, &mut session, &read_cmds, o); }
+                Ok(super::viewer::LayoutOut::Refused { code, key, text }) => { cmds.push(json!({"type":"say","tone":"note","code":code,"key":key,"text":text})); }
+                Err(why) => cmds.push(json!({"type":"say","tone":"note","text":why})),
+            }
+        },
         // the Boards menu opened: the project's boards read again (present/viewer.rs `boards_look`)
         "view-boards" => {
             let Some(c)=super::viewer::boards_look(sel_st,hub,&session) else { return refused("action.board-unported") };

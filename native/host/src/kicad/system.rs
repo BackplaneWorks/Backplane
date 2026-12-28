@@ -132,12 +132,24 @@ fn join(root: &Path, p: &Path, s: &mut System) {
 }
 
 /// What the clients get of them: the files' names from the root, and for each board whether it can be opened.
-pub fn wire(all: &[System]) -> serde_json::Value {
+pub fn wire(root: &Path, all: &[System]) -> serde_json::Value {
     use serde_json::json;
-    json!(all.iter().map(|s| json!({"title": s.title, "sch": s.sch, "asm": s.asm, "asm_missing": s.asm_missing,
+    // where the editor opens a system's own file from: "" for none, for one that is gone and for one outside the project's folder
+    let file = |f: &str| { let p = at(root, f); if f.is_empty() || !p.is_file() || outside(root, &p) { String::new() } else { slashes(&p) } };
+    json!(all.iter().map(|s| json!({"title": s.title, "sch": s.sch, "asm": s.asm, "sch_file": file(&s.sch), "asm_file": file(&s.asm), "asm_missing": s.asm_missing,
         "unread": s.unread.iter().map(|(f, why)| json!({"file": f, "why": why.code()})).collect::<Vec<_>>(),
         "boards": s.boards.iter().map(|b| json!({"id": b.id, "title": b.title, "path": b.path, "full": b.full, "pro": b.pro, "placed": b.placed, "missing": b.missing, "outside": b.outside})).collect::<Vec<_>>()
     })).collect::<Vec<_>>())
+}
+
+/// What a board (or its schematic, the file beside it) that a system names may do: open, by its path from `root`, or not, and why.
+pub fn openable(root: &Path, all: &[System], full: &str) -> Result<String, &'static str> {
+    let board = full.strip_suffix(".kicad_sch").map(|s| format!("{s}.kicad_pcb")).unwrap_or_else(|| full.to_owned());
+    let named = all.iter().flat_map(|s| &s.boards).find(|b| !b.full.is_empty() && b.full == board).ok_or("That board is not in this project's system any more.")?;
+    let p = PathBuf::from(full);
+    if !p.is_file() { return Err("That board's file is missing.") }
+    if named.outside || outside(root, &p) { return Err("That board is outside this project's folder. Open its own project to see it.") }
+    Ok(shown(root, &p))
 }
 
 /// Every system file under `root`, as the boards are found (kicad/boards.rs `find`): paths from it, in byte order.

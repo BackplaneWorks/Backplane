@@ -271,6 +271,10 @@ pub(super) fn body_with_panel(
                 None,
             ),
         },
+        "system" => {
+            let local = crate::viewers::kicad_pane::local(screens.attacher.target.as_ref().map(|t| t.addr.as_str()), thread);
+            crate::viewers::system_page::page(cx, light, thread, row, None, local)
+        }
         "simulation" => panestate::view(
             light,
             &PaneState::empty(t("viewer.tile.simulation.single"), String::new()),

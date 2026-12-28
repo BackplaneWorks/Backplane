@@ -288,7 +288,7 @@ pub fn show_refusal(kind: &str, path: &str, roots: &[String]) -> Option<String> 
         "mech" if path.is_empty() => None,
         "mech" | "3d" if is_model(path) => (!there()).then(|| format!("no such file: {path} (Mech shows a CAD or 3D model file that exists)")),
         "mech" => Some(format!("Mech shows CAD/3D files (.step, .stp, .sc, .solidcraft, .iges, .stl, .3mf, .obj, .glb), not {path}")),
-        "board" | "pcb" | "schematic" | "sch" | "3d" | "split" | "browser" | "files" | "review" | "gerbers" => None,
+        "board" | "pcb" | "schematic" | "sch" | "3d" | "split" | "browser" | "files" | "review" | "gerbers" | "system" => None,
         "" if is_model(path) => (!there()).then(|| format!("no such file: {path}")),
         "" if circuit_source(&l) || l.ends_with(".kicad_pcb") || l.ends_with(".kicad_sch") || l.ends_with(".pcbdoc") || l.ends_with(".schdoc") => None,
         "" => Some(format!("the viewer has no page for {path}: give a kind (board, schematic, 3d, mech, files) or a .kicad_pcb, .kicad_sch, .sc, .step or .glb")),
@@ -325,7 +325,7 @@ fn mech_want(root: &str, ps: &[String], chosen: &str) -> (String, String) {
     match mech_pick(root, ps, chosen) { Some(p) if !root.is_empty() => { let a = abs_of(root, &p); (format!("2|{root}|{a}"), a) }, _ => (String::new(), String::new()) }
 }
 /// a kind this panel can show: a drawing, or the Browser (the page rides the browser helper, not `kicad.watch`)
-fn shows(kind: &str) -> bool { drawing(kind) || kind == "browser" || files_kind(kind) }
+fn shows(kind: &str) -> bool { drawing(kind) || kind == "browser" || kind == "system" || files_kind(kind) }
 /// The Files tab and what it opened: the folder, or an image, a PDF or a text note
 fn files_kind(kind: &str) -> bool { matches!(kind, "files" | "image" | "pdf" | "text") }
 
@@ -818,6 +818,27 @@ pub fn moved_root(was: &str, now: &str) -> bool {
     !now.is_empty() && n(was) != n(now)
 }
 
+/// The project's multi-board systems (kicad/system.rs `wire`), read again when they are a second old. None while they are not read yet, and
+/// for another machine's thread, whose folder is not here.
+fn systems(sel: &str, root: &str) -> Option<Value> {
+    if root.is_empty() || sel.contains('~') { return None }
+    let r = root.to_string();
+    offdisk::kept("systems", root, offdisk::LATE, move || {
+        use crate::files::kicad::system;
+        let at = std::path::Path::new(&r);
+        system::wire(at, &system::systems(at, &system::found(at)))
+    })
+}
+/// What the System page (or tile) shows: `systems`, null while they are being read, and the words for a page without one.
+fn system_page(o: &mut serde_json::Map<String, Value>, sel: &str, root: &str) {
+    let all = systems(sel, root);
+    if offdisk::waited("systems", root) { o.insert("empty".into(), json!(offdisk::words(root))); }
+    else if all.as_ref().is_some_and(|a| a.as_array().is_none_or(Vec::is_empty)) {
+        o.insert("empty".into(), json!("No multi-board system in this project"));
+        o.insert("emptyNext".into(), json!("This page lists the .kicad_mbsch and .kicad_mbasm files in the project's folder."));
+    }
+    o.insert("systems".into(), all.unwrap_or(Value::Null));
+}
 /// The project's boards as the Boards menu lists them (View.board.rows): two or more, the one on show marked, the project's own marked as the default. None for one board or none.
 fn boards_menu(session: &Value, sel: &str, root: &str) -> Option<Value> {
     let list: Vec<&str> = s(&session["info"], &format!("fab.boards:{sel}")).lines().filter(|l| !l.trim().is_empty()).collect();
@@ -830,13 +851,20 @@ fn boards_menu(session: &Value, sel: &str, root: &str) -> Option<Value> {
     // board by name, which was not the board the page drew (Nov 16: "it shows a board other than the one picked there on top")
     Some(Value::Array(list.iter().map(|p| json!({"label": p.strip_suffix(".kicad_pcb").unwrap_or(p), "value": p, "on": **p == *on, "default": !own.is_empty() && *p == own})).collect()))
 }
-/// The project's multi-board systems (kicad/system.rs `wire`), as last read with its boards. None when it has none.
-fn systems(session: &Value, sel: &str) -> Option<Value> {
-    let v: Value = serde_json::from_str(s(&session["info"], &format!("view.systems:{sel}"))).ok()?;
-    v.as_array().is_some_and(|a| !a.is_empty()).then_some(v)
-}
 /// `view-board <path from the root>`: another of the project's boards on the Board, Schematic, 3D or Split page (its schematic is the one beside it), kept as the
 /// thread's board (`@view.board`) for the other pages and the next opening; watched as the Files tab watches a file.
+/// A board of the project's system, asked for from its System page (`full`: its path as the page has it, or its schematic's): shown as an agent's
+/// show of it is. Refused, with the reason, when no system names it, when it is gone, and outside the project's folder. Looks at the disk now:
+/// the page's list may be a second old.
+pub fn system_board_action(st: &State, hub: &str, session: &Value, client_id: Option<u64>, locale: &str, full: &str) -> Result<LayoutOut, &'static str> {
+    use crate::files::kicad::system;
+    let sel = s(session, "sel"); let root = root_of(st, sel);
+    if root.is_empty() || sel.contains('~') { return Err("A system's boards open on the machine that has them.") }
+    let at = std::path::Path::new(&root);
+    let rel = system::openable(at, &system::systems(at, &system::found(at)), full)?;
+    let kind = if rel.ends_with(".kicad_sch") { "schematic" } else { "board" };
+    viewer_show_action(st, hub, session, client_id, locale, kind, &rel).ok_or("That board is not in this project's system any more.")
+}
 #[cfg(test)]
 pub fn board_action(st: &State, hub: &str, session: &Value, rel: &str) -> Option<ViewOut> {
     match board_action_for(st, hub, session, None, "en", rel)? {
@@ -2429,6 +2457,7 @@ pub fn viewer_json_with_defer(st: &State, template: &Value, session: &Value, def
                         row["review"] = pages::tile_review(session, sel, &tile.source);
                     }
                     super::layout::PageKind::Diff => { row["diff"] = pages::tile_diff(session, sel); }
+                    super::layout::PageKind::System => { if let Some(o) = row.as_object_mut() { system_page(o, sel, eff_root); } }
                     _ => {}
                 }
             }
@@ -2488,13 +2517,14 @@ pub fn viewer_json_with_defer(st: &State, template: &Value, session: &Value, def
         let input = rail::RailInput {
             board: !no_project && sources.board, schematic: !no_project && sources.schematic,
             mech: !no_project && (sources.mech || mech_has_parts),
+            system: !no_project && systems(sel, &root).is_some_and(|a| a.as_array().is_some_and(|a| !a.is_empty())),
             gerbers: !no_project && v["hasGerbers"].as_bool().unwrap_or(sources.gerbers),
             simulation: !no_project && v["simFrame"].is_string(), altium: !no_project && sources.altium,
             no_project, page, diff: !no_project && pages::diff_on(session, sel),
             present: &present,
             findings: if !no_project && (sources.board || sources.schematic) { crate::files::kicad::checkrun::open_findings_for_pro(&sources.pro) } else { (0, false) },
         };
-        let has = json!({"board":input.board, "schematic":input.schematic, "mech":input.mech, "gerbers":input.gerbers});
+        let has = json!({"board":input.board, "schematic":input.schematic, "mech":input.mech, "gerbers":input.gerbers, "system":input.system});
         let rail_val = rail::rail(input);
         v["rail"] = rail_val;
         v["has"] = has;
@@ -4624,6 +4654,13 @@ fn viewer_page<'a>(st: &State, template: &Value, session: &Value, root: &str, so
             if let Some(b) = boards_menu(session, sel, root) { o.insert("boards".into(), b); }
             v
         }
+        // System: the project's multi-board systems and their boards; the client picks one of them
+        "system" => {
+            let mut v = template.clone(); let o = v.as_object_mut()?;
+            o.insert("open".into(), json!("system")); o.insert("key".into(), json!(""));
+            system_page(o, sel, root);
+            v
+        }
         // Files: the folder on show, or an image, a PDF or a note opened from it (Fm.tab: they belong to Files)
         "files" => {
             let mut v = template.clone(); let o = v.as_object_mut()?;
@@ -4657,8 +4694,6 @@ fn viewer_page<'a>(st: &State, template: &Value, session: &Value, root: &str, so
     };
     // the folder the Boards menu's paths are from (0.14's "Folder: <root>")
     if v["boards"].is_array() { v["boardsRoot"] = json!(root); }
-    // the multi-board systems, for the pages that show a design
-    if matches!(kind, "board" | "schematic" | "3d" | "split") { if let Some(x) = systems(session, sel) { v["systems"] = x; } }
     // the probe kept for this board, on the page and on each of Split's panes (each canvas lights it on its own source)
     if matches!(kind, "board" | "schematic" | "3d" | "split") {
         let pr = probe_of(st, session, sel, root);
@@ -4797,19 +4832,35 @@ mod tests {
         assert_eq!(viewer_json(&st, &template, &s1).unwrap()["boards"][0]["on"], true);
         let _ = std::fs::remove_dir_all(&d);
     }
-    #[test] fn a_projects_systems_reach_the_page_as_the_hub_read_them() {
+    #[test] fn a_project_with_a_multi_board_system_has_a_page_for_it() {
         let (st, th, d) = files_world("systems");
         let template: Value = serde_json::from_str::<Value>(include_str!("thread_static.json")).unwrap()["viewer"].clone();
-        let mut s1 = sess(&th, json!({})); let o = view_action(&st, "h", &s1, "board").unwrap(); crate::session::patch::merge(&mut s1, &o.patch);
-        let told = |s: &mut Value, more: Value| { let mut r = json!({"thread": th, "board_list": [], "board_default": ""}); crate::session::patch::merge(&mut r, &more); let k = super::super::ready::keep_boards(&r).unwrap(); crate::session::patch::merge(s, &k) };
-        assert!(viewer_json(&st, &template, &s1).unwrap().get("systems").is_none(), "nothing read yet");
-        let all = json!([{"title": "S", "sch": "s.kicad_mbsch", "asm": "", "asm_missing": false, "unread": [], "boards": [{"id": "m", "missing": true}]}]);
-        told(&mut s1, json!({"systems": all}));
-        assert_eq!(viewer_json(&st, &template, &s1).unwrap()["systems"], all);
-        told(&mut s1, json!({}));
-        assert_eq!(viewer_json(&st, &template, &s1).unwrap()["systems"], all, "a hub that says nothing of systems takes none away");
-        told(&mut s1, json!({"systems": []}));
-        assert!(viewer_json(&st, &template, &s1).unwrap().get("systems").is_none(), "the files are gone");
+        let mut s1 = sess(&th, json!({}));
+        let row = |v: &Value| v["rail"].as_array().unwrap().iter().find(|r| r["id"] == "system").cloned();
+        let v = viewer_json(&st, &template, &s1).unwrap();
+        assert!(row(&v).is_none() && v["has"]["system"] == false, "no such file, no row");
+        std::fs::write(d.join("sys.kicad_mbsch"), r#"(kicad_mbsch (title "Rover") (module "main" (pcb "main/main.kicad_pcb")))"#).unwrap();
+        std::thread::sleep(offdisk::LATE + std::time::Duration::from_millis(50));
+        let v = viewer_json(&st, &template, &s1).unwrap();
+        assert_eq!((row(&v).unwrap()["state"].clone(), v["has"]["system"].clone()), (json!("off"), json!(true)));
+        let o = view_action(&st, "h", &s1, "system").unwrap(); crate::session::patch::merge(&mut s1, &o.patch);
+        let v = viewer_json(&st, &template, &s1).unwrap();
+        assert_eq!((v["open"].as_str(), row(&v).unwrap()["state"].as_str()), (Some("system"), Some("on")));
+        assert_eq!((v["systems"][0]["title"].as_str(), v["systems"][0]["boards"][0]["missing"].as_bool()), (Some("Rover"), Some(true)));
+        // its boards open from the page: only one that is there, that the system names, inside the folder
+        let full = v["systems"][0]["boards"][0]["full"].as_str().unwrap().to_string();
+        let ask = |s1: &Value, f: &str| system_board_action(&st, "h", s1, None, "en", f);
+        assert!(ask(&s1, &full).is_err_and(|why| why.contains("missing")));
+        std::fs::create_dir_all(d.join("main")).unwrap(); std::fs::write(d.join("main/main.kicad_pcb"), "(kicad_pcb)").unwrap();
+        std::fs::write(d.join("other.kicad_pcb"), "(kicad_pcb)").unwrap();
+        assert!(ask(&s1, &d.join("other.kicad_pcb").to_string_lossy()).is_err_and(|why| why.contains("not in this project's system")));
+        let Ok(LayoutOut::Ok(o)) = ask(&s1, &full) else { panic!("the board opens") };
+        let mut s2 = s1.clone(); crate::session::patch::merge(&mut s2, &o.patch);
+        assert_eq!((s(&s2["drafts"], &format!("@view:{th}")), s(&s2["drafts"], &format!("@view.board:{th}"))), ("board", "main/main.kicad_pcb"));
+        std::fs::rename(d.join("sys.kicad_mbsch"), d.join("sys.txt")).unwrap();
+        std::thread::sleep(offdisk::LATE + std::time::Duration::from_millis(50));
+        let v = viewer_json(&st, &template, &s1).unwrap();
+        assert!(v["empty"].is_string() && v["systems"] == json!([]), "the page stays and says so: {v}");
         let _ = std::fs::remove_dir_all(&d);
     }
     /// a command's request params (the JSON text it sends), so paths compare as values whatever the platform's separators
