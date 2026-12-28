@@ -69,6 +69,14 @@ fn labels(v: &Value) -> Vec<&str> { v["files"]["rows"].as_array().into_iter().fl
             std::fs::write(y.join("new.txt"), "n").unwrap(); let t = Instant::now(); loop { if labels(&near.ask("", "").await.0).contains(&"new.txt") { break } assert!(t.elapsed() < Duration::from_secs(15), "a change in the other folder is not seen"); tokio::time::sleep(Duration::from_millis(100)).await }
         }
         if page == "system" {
+            // Said when a look has hung for SAY. It begins LATE after the last one, or, when that one was slow (the rail asks on every page, so it
+            // may have hung in the silence before), after as long as that one took, SAY at most: 2 * SAY in all, and what a busy computer adds.
+            let mut v = v;
+            while v["empty"].is_null() {
+                assert!(t0.elapsed() < Duration::from_secs(15), "the page does not say that its folder is silent: {v}"); assert!(v["systems"].is_array(), "the list is gone before it is said: {v}");
+                tokio::time::sleep(Duration::from_millis(50)).await; let took; (v, took) = far.ask("", "").await; assert!(took < SOON, "{page}: a picture took {took:?}");
+            }
+            eprintln!("{page}: said within {:?}", t0.elapsed());
             assert_eq!(v["empty"], words.as_str(), "{v}");
             // a board of it: not looked for, so not opened, and the page stays
             let full = x.join("c.kicad_pcb").to_string_lossy().replace('\\', "/"); let (v, took) = far.ask("system-board", &full).await;
