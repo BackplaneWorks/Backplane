@@ -1868,11 +1868,11 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
               }
               setOverlay("loading", text);
             },
-            onReady: () => {
+            onReady: (_, warning) => {
               if (gen !== watchGen) return;
               scReady = true;
               setOverlay("none");
-              setBanner("", false);
+              setBanner(warning, Boolean(warning));
               renderHeader();
             },
             onSaving: () => {

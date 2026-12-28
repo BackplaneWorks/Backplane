@@ -24,6 +24,8 @@ live on the machine running the hub, even when you use a browser or phone.
 
 The supported model formats are `.sc`, `.solidcraft`, `.step`, `.stp`, `.stpz`, `.stepz`, `.step.gz`, `.stp.gz`, `.stpx`, `.osd`, `.iges`, `.igs`, `.stl`, `.3mf`, `.obj` and `.glb`. On Linux and Windows desktop, Backplane embeds SolidCraft directly in the **Mech** tab; on macOS, web and phones, the hub uses `solidcraft-cli` (to convert `.sc`/`.solidcraft` designs) and the configured STEP mesher (`backplane-step2glb`) for 3D viewing. Legacy FreeCAD documents (`.FCStd`) are not displayed directly — export or convert them to a supported format first.
 
+**Shared designs.** Viewing and closing an unchanged `.sc` preserves the original file. Saving with SolidCraft 0.76 normally writes a ZIP containing format 105. SolidCraft 0.67 and 0.75 lack full support for that format. Version 0.67 opens newer designs with a warning and preserves unknown content, but some features may be unavailable. Update everyone who edits the design before saving it in 0.76.
+
 A model can also stay elsewhere in the project. Open it from **Files** or **Project Home**,
 or ask the agent:
 

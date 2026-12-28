@@ -653,7 +653,7 @@ class BackplaneWasmApp {
     } else {
       cadMsEl.textContent = loaded.engine;
     }
-    this.setStatus(`Split View active: ${pcbFile} + ${cadFile}`, `${plot.pieceCount} 2D prims · ${loaded.mesh?.triCount ?? 0} 3D tris`);
+    this.setStatus(loaded.note || `Split View active: ${pcbFile} + ${cadFile}`, `${plot.pieceCount} 2D prims · ${loaded.mesh?.triCount ?? 0} 3D tris`);
   }
 
   private async render2DPlot(path: string, isSch: boolean): Promise<void> {
@@ -844,7 +844,7 @@ class BackplaneWasmApp {
     this.solidViewer.setView("iso");
     requestAnimationFrame(() => this.solidViewer?.fit());
     this.setStatus(
-      `${path} · ${loaded.mesh.triCount.toLocaleString()} triangles rendered in WebGL2`,
+      loaded.note || `${path} · ${loaded.mesh.triCount.toLocaleString()} triangles rendered in WebGL2`,
       `${loaded.engine} · ${loaded.tessellateMs} ms`
     );
   }

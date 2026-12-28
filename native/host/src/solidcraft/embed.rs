@@ -1829,14 +1829,28 @@ pub async fn reload_file_discard(hub: &Arc<Hub>, root: &str, file: &str) -> Resu
     open_in_mode(hub, root, file, true, true).await
 }
 
-/// Close the program of `root`: a design is saved first (its edits are the person's and the agent's work), then it is asked to end,
-/// and stopped for good if it has not within five seconds.
-pub async fn close(hub: &Arc<Hub>, root: &str, save: bool) {
+// file.save rewrites even an untouched older design in the current format.
+// It targets the active tab, which can differ from the last file opened by the hub.
+fn active_design_needs_save(list: &Value) -> Result<bool, String> {
+    let docs = list["documents"].as_array().ok_or("SolidCraft did not report its open documents")?;
+    if docs.is_empty() { return Ok(false) }
+    let active = single_active_doc(docs)?;
+    if !active["path"].as_str().is_some_and(super::is_design) { return Ok(false) }
+    active["dirty"].as_bool().ok_or_else(|| "SolidCraft did not report unsaved changes".into())
+}
+
+/// Keep the program open if checking for edits or saving fails. Otherwise give it five seconds to exit.
+pub async fn close(hub: &Arc<Hub>, root: &str, save: bool) -> Result<(), String> {
     coedit_gate(root).resolve(CoeditDecision::Keep);
+    let locks = root_locks(root);
+    let _docs = locks.docs.lock().await;
     let s = snapshot(root);
-    if !s.is_live() { return }
-    if save && s.state == "ready" && super::is_design(&s.file) {
-        let _ = command(root, "file.save", json!({}), Duration::from_secs(20)).await;
+    if !s.is_live() { return Ok(()) }
+    if save && s.state == "ready" {
+        let list = command(root, "document.list", json!({}), Duration::from_secs(5)).await?;
+        if active_design_needs_save(&list)? {
+            command(root, "file.save", json!({}), Duration::from_secs(20)).await?;
+        }
     }
     if let Some(ref rem) = s.remote {
         if let Some((link, proj_id)) = rem.split_once('~') {
@@ -1851,6 +1865,7 @@ pub async fn close(hub: &Arc<Hub>, root: &str, save: bool) {
         if with(&root, |x| x.gen == s.gen && x.pid == s.pid && x.is_live()) { crate::plat::proc::kill_group(s.pid, 9); }
         let _ = &hub;
     });
+    Ok(())
 }
 /// Every program ended, at hub shutdown (no save: the hub is going; SolidCraft keeps its own recovery files).
 pub fn shutdown_all() {
@@ -2131,7 +2146,9 @@ impl RpcHandler for EmbedRpc {
                     ok_reply(id, publish(hub, &root).await)
                 }
                 "editor.solidcraft.close" => {
-                    close(hub, &root, p["save"].as_bool().unwrap_or(true)).await;
+                    if let Err(why) = close(hub, &root, p["save"].as_bool().unwrap_or(true)).await {
+                        return err_reply(id, &format!("Could not close SolidCraft: {why}"));
+                    }
                     ok_reply(id, publish(hub, &root).await)
                 }
                 "editor.solidcraft.coedit_resolve" => {
@@ -2359,7 +2376,11 @@ pub fn start(hub: &Arc<Hub>) {
             }
             let limit = parked_limit(std::env::var("BACKPLANE_SOLIDCRAFT_IDLE_S").ok().as_deref());
             let old = parked_victims(&sessions().lock().unwrap(), now_s(), limit);
-            for r in old { eprintln!("solidcraft embed: closing the program parked for {r} ({limit} s out of any pane)"); close(&hub, &r, true).await; }
+            for r in old {
+                if let Err(why) = close(&hub, &r, true).await {
+                    eprintln!("solidcraft embed: leaving the parked program open for {r}: {why}");
+                }
+            }
             let installing = runtime::running();
             if installing || was_installing {
                 let idle: Vec<String> = sessions().lock().unwrap().values().filter(|s| !s.is_live()).map(|s| s.root.clone()).collect();
@@ -2556,6 +2577,20 @@ mod tests {
         for _ in 0..200 { if info(&hub)["state"] == "failed" { break } tokio::time::sleep(Duration::from_millis(25)).await; }
         let i = info(&hub); assert!(i["state"] == "failed" && i["reason"].as_str().unwrap().contains("code 7") && i["reason"].as_str().unwrap().contains("no GPU adapter"), "{i}");
         runtime::test_over().lock().unwrap().remove(&home);
+    }
+
+    #[test]
+    fn close_saves_only_a_dirty_active_design() {
+        let tabs = |file: Value, dirty: Value| json!({"documents": [
+            {"active": false, "path": "other.sc", "dirty": true},
+            {"active": true, "path": file, "dirty": dirty}
+        ]});
+        assert!(!active_design_needs_save(&tabs(json!("old.sc"), json!(false))).unwrap());
+        assert!(active_design_needs_save(&tabs(json!("edited.sc"), json!(true))).unwrap());
+        assert!(!active_design_needs_save(&tabs(Value::Null, json!(true))).unwrap());
+        assert!(!active_design_needs_save(&tabs(json!("import.step"), json!(true))).unwrap());
+        assert!(active_design_needs_save(&tabs(json!("old.sc"), Value::Null)).is_err());
+        assert!(active_design_needs_save(&json!({})).is_err());
     }
 
     #[test]

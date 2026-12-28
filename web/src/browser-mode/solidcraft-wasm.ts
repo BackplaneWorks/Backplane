@@ -132,7 +132,8 @@ export async function tessellateScWithSolidCraftWeb(
   path: string,
   onProgress?: (msg: string) => void,
   baseUrl = "/wasm/solidcraft-web",
-  workspace?: OpfsWorkspace
+  workspace?: OpfsWorkspace,
+  onWarning?: (message: string) => void
 ): Promise<RawTriangleMesh> {
   const t0 = performance.now();
   scWebStatus = { state: "loading", message: "Checking SolidCraft Web WASM v0.76.0…" };
@@ -158,7 +159,7 @@ export async function tessellateScWithSolidCraftWeb(
       bytes = await stageStepXml(bytes, path, `bp-in-${nonce}-`, async (temp, file) => {
         await stageSolidCraftBridgeFile(temp, await workspace.readFile(file));
         parts.push(temp);
-      });
+      }, onWarning);
     }
     await stageSolidCraftBridgeFile(inName, bytes);
   } catch (err) {
@@ -552,8 +553,9 @@ export async function loadCadFromOpfs(
 
   // Sibling parts can change independently of the assembly, so the XML alone is no cache key.
   if (lower.endsWith(".stpx")) {
-    const mesh = await tessellateScWithSolidCraftWeb(bytes, path, onProgress, undefined, workspace);
-    return { path, kind: "step", mesh, tessellateMs: Math.round(performance.now() - t0), engine: "solidcraft-wasm" };
+    let note: string | undefined;
+    const mesh = await tessellateScWithSolidCraftWeb(bytes, path, onProgress, undefined, workspace, message => { note = message; });
+    return { path, kind: "step", mesh, note, tessellateMs: Math.round(performance.now() - t0), engine: "solidcraft-wasm" };
   }
 
   if (/\.(?:osd|ste?pz|ste?p\.gz)$/.test(lower)) {
