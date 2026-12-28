@@ -40,12 +40,19 @@ pub fn pick(all: &[String], bd: &str) -> Vec<String> {
 
 /// Od.boards: `find . -maxdepth 5` for *.kicad_pcb and *.kicad_pro (hidden folders, node_modules, ./extra and ./mfg pruned; `_autosave-*`
 /// and `*backup*` files left out), LC_ALL=C sorted, 2000 at most, paths from the folder.
-pub fn find(root: &Path) -> Vec<String> {
-    files(root, &|name| name.ends_with(".kicad_pcb") || name.ends_with(".kicad_pro") || alt(name, ".pcbdoc") || alt(name, ".prjpcb"))
-        .into_iter().filter(|p| !(alt(p, ".pcbdoc") || alt(p, ".prjpcb")) || !altium_backup(p)).collect()
+pub fn find(root: &Path) -> Vec<String> { listed(files(root, &board_file)) }
+fn board_file(name: &str) -> bool { name.ends_with(".kicad_pcb") || name.ends_with(".kicad_pro") || alt(name, ".pcbdoc") || alt(name, ".prjpcb") }
+fn listed(all: Vec<String>) -> Vec<String> { all.into_iter().filter(|p| !(alt(p, ".pcbdoc") || alt(p, ".prjpcb")) || !altium_backup(p)).collect() }
+/// `find`, and the multi-board files (kicad/system.rs `found`), in one walk of the folder.
+pub fn find_with_systems(root: &Path) -> (Vec<String>, Vec<String>) {
+    let (mut systems, mut boards): (Vec<_>, Vec<_>) = walked(root, &|n| board_file(n) || super::system::system_file(n)).into_iter().partition(|p| super::system::system_file(p));
+    boards.truncate(LISTED); systems.truncate(LISTED);
+    (listed(boards), systems)
 }
 /// The files whose names `want` takes, where `find` looks and in its order.
-pub fn files(root: &Path, want: &dyn Fn(&str) -> bool) -> Vec<String> {
+pub fn files(root: &Path, want: &dyn Fn(&str) -> bool) -> Vec<String> { let mut v = walked(root, want); v.truncate(LISTED); v }
+const LISTED: usize = 2000;
+fn walked(root: &Path, want: &dyn Fn(&str) -> bool) -> Vec<String> {
     fn walk(dir: &Path, rel: &str, depth: usize, want: &dyn Fn(&str) -> bool, out: &mut Vec<String>) {
         let Ok(rd) = std::fs::read_dir(dir) else { return };
         for e in rd.flatten() {
@@ -57,12 +64,21 @@ pub fn files(root: &Path, want: &dyn Fn(&str) -> bool) -> Vec<String> {
             } else if want(&name) && !name.starts_with("_autosave-") && !name.contains("backup") { out.push(p) }
         }
     }
-    let mut v = vec![]; walk(root, "", 1, want, &mut v); v.sort(); v.truncate(2000); v
+    let mut v = vec![]; walk(root, "", 1, want, &mut v); v.sort(); v
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn boards_and_systems_from_one_walk_are_those_of_two() {
+        let d = crate::plat::tmp::dir("boards-systems"); let r: &Path = &d;
+        for f in ["a.kicad_pcb", "a.kicad_pro", "s.kicad_mbsch", "m/s.kicad_mbasm", "m/b.kicad_pcb", "m/History/x.PcbDoc", "x.PcbDoc", "extra/no.kicad_mbsch", "_autosave-s.kicad_mbsch", ".h/no.kicad_mbsch", "note.txt"] {
+            let p = r.join(f); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, "x").unwrap();
+        }
+        let (boards, systems) = find_with_systems(r);
+        assert_eq!((&boards, &systems), (&find(r), &super::super::system::found(r)));
+        assert_eq!(systems, ["m/s.kicad_mbasm", "s.kicad_mbsch"]); assert!(boards.contains(&"m/b.kicad_pcb".to_string()));
+    }
     #[test] fn project_default_matches_picker_paths_on_both_platforms() {
         assert_eq!(default_board(r"C:\Design", r"C:\Design\boards\a.kicad_pcb"), "boards/a.kicad_pcb");
         assert_eq!(default_board("/Design/", "/Design/a.kicad_pcb"), "a.kicad_pcb");

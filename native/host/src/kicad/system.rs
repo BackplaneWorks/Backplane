@@ -154,8 +154,9 @@ pub fn openable(root: &Path, all: &[System], full: &str) -> Result<String, &'sta
 
 /// Every system file under `root`, as the boards are found (kicad/boards.rs `find`): paths from it, in byte order.
 pub fn found(root: &Path) -> Vec<String> {
-    super::boards::files(root, &|n| n.ends_with(".kicad_mbsch") || n.ends_with(".kicad_mbasm"))
+    super::boards::files(root, &system_file)
 }
+pub fn system_file(name: &str) -> bool { name.ends_with(".kicad_mbsch") || name.ends_with(".kicad_mbasm") }
 
 #[cfg(test)]
 mod tests {

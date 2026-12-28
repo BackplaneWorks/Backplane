@@ -1144,18 +1144,18 @@ fn entries_of(text: &str) -> Vec<Value> {
         Some(json!({"dir":k.starts_with('d'),"size":size.parse::<u64>().unwrap_or(0),"name":name})) }).collect()
 }
 async fn viewer_files(hub: &Hub, thread: &str, root: &str) -> Value {
-    use crate::files::kicad::{boards, gerber, histsteps, project};
+    use crate::files::kicad::{boards, gerber, histsteps, project, system};
     let r = root.to_string();
-    let (f, default, list, eb, gerbers) = crate::files::reach::blocking(move || {
+    let (f, default, list, eb, gerbers, systems) = crate::files::reach::blocking(move || {
         let f = project::read(&r);
         let default = boards::default_board(&r, &f.pcb);
-        let list = boards::pick(&boards::find(std::path::Path::new(&r)), &default);
-        (f, default, list, project::backends(&r), gerber::has_gerbers(std::path::Path::new(&r)))
+        let at = std::path::Path::new(&r);
+        let (all, sys) = boards::find_with_systems(at);
+        let list = boards::pick(&all, &default);
+        (f, default, list, project::backends(&r), gerber::has_gerbers(at), system::wire(at, &system::systems(at, &sys)))
     }).await;
     let default = default.as_str();
     let active = histsteps::active_board(hub, thread, root, &list).await;
-    let r = root.to_string();
-    let systems = crate::files::reach::blocking(move || { use crate::files::kicad::system; let at = std::path::Path::new(&r); system::wire(at, &system::systems(at, &system::found(at))) }).await;
     json!({"systems":systems,"root":root,"pro":f.pro,"pcb":f.pcb,"sch":f.sch,"cad":eb.active,"edaBackends":eb.available,
         "sexcrandr":true,"boards":machines::board_rows(root, &list, default),"activeBoard":active,"hasGerbers":gerbers})
 }
