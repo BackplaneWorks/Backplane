@@ -438,7 +438,11 @@ mod tests {
         let a = super::Asker { base: String::new(), token: String::new(), owner: String::new(), name: String::new(), stop: Arc::default(), vis: Arc::new(AtomicBool::new(true)), asks: asks.clone(), tx };
         let first = std::thread::spawn(move || { a.until_drawn(1, 0); Instant::now() });
         // Wait until `first` has recorded `from` and entered `painted.wait_timeout` (releasing `pace`), so thread-spawn delay under load cannot shorten `from.elapsed()` below `before`.
-        while !asks.waiting.load(SeqCst) { std::thread::yield_now(); }
+        let wait_start = Instant::now();
+        while !asks.waiting.load(SeqCst) {
+            assert!(wait_start.elapsed() < Duration::from_secs(10), "until_drawn did not enter wait_timeout within 10s");
+            std::thread::yield_now();
+        }
         drop(lock(&asks.pace));
         let start = Instant::now();
         std::thread::sleep(ms(100)); let (drawn, before) = (Instant::now(), start.elapsed()); asks.drawn(2);
