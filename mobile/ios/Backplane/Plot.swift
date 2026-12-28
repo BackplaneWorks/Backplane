@@ -261,7 +261,6 @@ struct MeshBody: Equatable, Identifiable, Sendable {
     let vertexCount: Int
     let edgeStart: Int
     let edgeCount: Int
-    var triangleCount: Int { vertexCount / 3 }
 
     init(id: Int, name: String, color: UInt32, vertexStart: Int, vertexCount: Int, edgeStart: Int = 0, edgeCount: Int = 0) {
         self.id = id; self.name = name; self.color = color

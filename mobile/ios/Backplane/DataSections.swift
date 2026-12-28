@@ -353,16 +353,6 @@ struct DStatusPill: View {
         .fixedSize().accessibilityElement(children: .combine)
     }
 }
-/// A project with a board in it: a clean, borderless subtle hardware cue beside its name.
-struct DBoardBadge: View {
-    var body: some View {
-        HStack(spacing: 3) {
-            Image(systemName: "cpu").font(.system(size: 10, weight: .medium))
-            Text(Tr.t("PCB")).dmono(10, bold: true)
-        }
-        .foregroundStyle(BackplaneDesign.ok.opacity(0.85)).fixedSize().accessibilityElement(children: .combine)
-    }
-}
 /// A thread row of a section: its title, under it where it is and when, and its status as a word at the right. One whose machine is off is
 /// listed, dimmed, and opens nothing. A snoozed row (the hub's `wake`) says when it comes back.
 struct DataSectionThread: View {

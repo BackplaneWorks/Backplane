@@ -906,10 +906,6 @@ enum PlanFloorplannerLogic {
         return pts.last
     }
 
-    static func polylineMidpoint(pts: [[Double]]) -> [Double]? {
-        polylinePointAt(pts: pts, frac: 0.5)
-    }
-
     static func insertVertex(pts: [[Double]], segIdx: Int, pos: [Double], closed: Bool) -> [[Double]] {
         var out = pts
         if out.isEmpty { return [pos] }
