@@ -122,11 +122,19 @@ fn report_at(home: &str, pro: &str) -> Option<J> { std::fs::read(kx::paths(home,
 /// KExport.project
 async fn project_export(home: &str, pro: &str, cli: &str, anyway: bool, asks: &Asks<'_>, unsaved: &[String]) -> J {
     if !(crate::plat::fs::is_abs(pro) && pro.ends_with(".kicad_pro") && pro_outside_on(cfg!(windows), home, pro)) { return result(home, pro, &J::Null, "error", "Export needs an absolute .kicad_pro path outside the managed export folder.") }
-    let r = command(home, pro, cli, "dry", &["--dry-run"]).await;
-    let report = report_at(home, pro).unwrap_or(J::Null);
-    if r.code != 0 { return result(home, pro, &report, "error", &r.out) }
-    if !kx::valid(&report) { return result(home, pro, &report, "error", "KiCad did not write a valid compatibility report.") }
+    // What can only be approximated is refused, and left out with a second flag. That changes other entries too, so the report that is shown
+    // is the one of the export that would be made.
+    let (mut report, mut omit) = (J::Null, false);
+    for flags in [&["--dry-run"][..], &["--dry-run", "--drop-approximations"][..]] {
+        let r = command(home, pro, cli, "dry", flags).await;
+        report = report_at(home, pro).unwrap_or(J::Null);
+        if r.code != 0 { return result(home, pro, &report, "error", &r.out) }
+        if !kx::valid(&report) { return result(home, pro, &report, "error", "KiCad did not write a valid compatibility report.") }
+        omit = flags.len() > 1;
+        if !kx::report(&report).blocked() { break }
+    }
     let rep = kx::report(&report);
+    if rep.blocked() { return result(home, pro, &report, "blocked", "This project cannot be exported for KiCad 10. The report says what KiCad 10 would get wrong.") }
     let now = kx::signature(&report);
     // Nothing is written before the report was shown and accepted, also when it is empty.
     let consent = anyway && asks.shown(pro).is_some_and(|(seen, open)| seen == now && unsaved.iter().all(|f| open.contains(f)));
@@ -137,7 +145,7 @@ async fn project_export(home: &str, pro: &str, cli: &str, anyway: bool, asks: &A
         return put(result(home, pro, &report, "confirm", &text), "unsaved", J::Arr(unsaved.iter().map(|f| J::str(f)).collect()))
     }
     if let Asks::Agent(thread) = asks { tell(thread, pro, None) }
-    let r = command(home, pro, cli, "export", &kx::flags(&rep, anyway)).await;
+    let r = command(home, pro, cli, "export", &kx::flags(anyway, omit)).await;
     let last = report_at(home, pro).unwrap_or(report);
     if r.code != 0 { return result(home, pro, &last, "error", &r.out) }
     let Some(to) = written(&r.out, &kx::paths(home, pro).base) else { return result(home, pro, &last, "error", "The export did not say where it wrote the copy.") };
@@ -243,6 +251,20 @@ mod tests {
         let state = |r: J| r.get_str("export10", "").to_string();
         assert_eq!(state(export(&env, &home, &pro, true, &Asks::Agent("t1"), &[]).await), "confirm"); assert_eq!(state(export(&env, &home, &pro, true, &Asks::Agent("t1"), &[]).await), "done"); assert_eq!(state(export(&env, &home, &pro, true, &Asks::Agent("t1"), &[]).await), "confirm");
     }
+    #[tokio::test] async fn what_cannot_be_kept_is_reported_as_the_export_leaves_it() {
+        let (home, bin, proj) = (tmp("home9"), tmp("bin9"), tmp("proj9")); let pro = format!("{proj}/b.kicad_pro"); std::fs::write(&pro, "{}").unwrap();
+        // blocked, unless approximations are left out
+        let env = rt(&bin, r#"{"entries":[{"category":"block","feature":"Ellipse","detail":"Approximated","count":1}]}"#);
+        let sh = std::fs::read_to_string(&env.cli).unwrap();
+        crate::plat::tmp::exe(&env.cli, format!("{sh}case \" $* \" in *' --drop-approximations '*) sed -i.bak -e s/block/drop/ -e s/Approximated/Omitted/ \"$rep\";; esac\n"));
+        let a = export(&env, &home, &pro, false, &person(""), &[]).await; assert_eq!(a.get_str("export10", ""), "confirm"); assert_eq!(a.value()["groups"], json!([{"label":"Removed","lines":["Ellipse: Omitted (1)"]}]));
+        let r = export(&env, &home, &pro, true, &person(&a.get_obj("report").show()), &[]).await; assert_eq!(r.get_str("export10", ""), "done", "{r:?}");
+        assert!(std::fs::read_to_string(format!("{}args", r.get_str("path", ""))).unwrap().contains("--force --drop-approximations"));
+        // blocked either way: said, and never exported
+        crate::plat::tmp::exe(&env.cli, sh);
+        let b = export(&env, &home, &pro, false, &person(""), &[]).await; assert_eq!(b.get_str("export10", ""), "blocked");
+        let b = export(&env, &home, &pro, true, &person(&b.get_obj("report").show()), &[]).await; assert_eq!(b.get_str("export10", ""), "blocked"); assert!(!std::path::Path::new(&format!("{}/kicad10-2", kx::paths(&home, &pro).base)).exists());
+    }
     #[tokio::test] async fn a_threads_consent_is_its_own() {
         let (home, bin, proj) = (tmp("home6"), tmp("bin6"), tmp("proj6")); let pro = format!("{proj}/b.kicad_pro"); std::fs::write(&pro, "{}").unwrap(); let env = rt(&bin, LOSSY);
         let state = |r: J| r.get_str("export10", "").to_string();
@@ -268,8 +290,11 @@ mod tests {
         let one = export(&env, &home, &pro, true, &person(&seen), &[]).await; let first = one.get_str("path", "").to_string(); assert!(first.ends_with("/kicad10/"), "{one:?}");
         let sh = std::fs::read_to_string(&env.cli).unwrap(); crate::plat::tmp::exe(&env.cli, format!("{sh}case \" $* \" in *' --dry-run '*) ;; *) echo 'disk full'; exit 3;; esac\n"));
         let r = export(&env, &home, &pro, true, &person(&seen), &[]).await; assert_eq!(r.get_str("export10", ""), "error"); assert!(r.get_str("text", "").contains("disk full"), "{r:?}");
-        let base = kx::paths(&home, &pro).base; assert!(!std::path::Path::new(&format!("{base}/kicad10-2")).exists() && !std::path::Path::new(&format!("{base}/.busy")).exists());
+        let base = kx::paths(&home, &pro).base; for gone in ["kicad10-2", "kicad10-2.part", ".busy"] { assert!(!std::path::Path::new(&format!("{base}/{gone}")).exists(), "{gone}"); }
         assert!(std::path::Path::new(&format!("{first}args")).exists());
+        // what a killed run left never looks like a copy, and is not written into
+        std::fs::create_dir(format!("{base}/kicad10-2.part")).unwrap(); crate::plat::tmp::exe(&env.cli, sh);
+        let r = export(&env, &home, &pro, true, &person(&seen), &[]).await; assert!(r.get_str("path", "").ends_with("/kicad10-3/"), "{r:?}"); assert!(std::fs::read_dir(format!("{base}/kicad10-2.part")).unwrap().next().is_none());
     }
     #[test] fn every_reply_names_its_request() {
         let r = named(vec![json!({"t":"reply","id":4,"ok":false,"error":"x"})], &json!({"ask": 7})); assert_eq!(r[0]["ask"], 7);

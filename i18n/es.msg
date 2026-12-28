@@ -7338,6 +7338,7 @@ export10.checking = Comprobando qué admite KiCad 10…
 export10.review = KiCad 10 no admite todo lo que contiene este proyecto. Esto es lo que cambia en la copia. El proyecto no cambia.
 export10.nothing = KiCad 10 admite todo lo que contiene este proyecto. La copia se guarda en una carpeta nueva.
 export10.unsaved = Sin guardar: {files}. La copia se hace a partir de los archivos en disco, sin esos cambios. Para incluirlos, cancela y guarda primero.
+export10.blocked = Este proyecto no se puede exportar para KiCad 10: KiCad 10 interpretaría mal algunas partes. La lista indica cuáles.
 export10.writing = Creando la copia…
 export10.done = La copia para KiCad 10 está en {path}. Los cambios que hagas allí no vuelven a este proyecto.
 export10.not.opened = No se pudo abrir: {why}

@@ -14,7 +14,7 @@ pub enum Step {
     Closed,
     Checking,
     /// The report as the hub sent it, to be sent back as what was accepted, its groups, and the files with edits that will not be in the copy.
-    Ask { report: Value, changes: bool, groups: Vec<(String, Vec<String>)>, unsaved: Vec<String> },
+    Ask { report: Value, changes: bool, groups: Vec<(String, Vec<String>)>, unsaved: Vec<String>, /** the copy cannot be made: the report is only read */ blocked: bool },
     Writing,
     Done { path: String, open_error: String },
     Failed(String),
@@ -30,7 +30,7 @@ fn after(step: &Step, x: &Value) -> Step {
     let r = &x["result"];
     let said = |k: &str| r[k].as_str().unwrap_or("").to_string();
     match r["export10"].as_str() {
-        Some("confirm") => Step::Ask { report: r["report"].clone(), changes: r["changes"] == true, groups: r["groups"].as_array().into_iter().flatten().map(|g| (
+        Some(state @ ("confirm" | "blocked")) => Step::Ask { blocked: state == "blocked", report: r["report"].clone(), changes: r["changes"] == true, groups: r["groups"].as_array().into_iter().flatten().map(|g| (
             g["label"].as_str().unwrap_or("").to_string(),
             g["lines"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(str::to_string)).collect())).collect(),
             unsaved: r["unsaved"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_string)).collect() },
@@ -59,7 +59,7 @@ pub fn open(this: &mut Backplane, cx: &mut Context<Backplane>) {
 }
 
 fn accept(this: &mut Backplane, cx: &mut Context<Backplane>) {
-    let Step::Ask { report, unsaved, .. } = &this.screens.export10.step else { return };
+    let Step::Ask { report, unsaved, blocked: false, .. } = &this.screens.export10.step else { return };
     let (seen, unsaved) = (report.to_string(), unsaved.clone());
     this.screens.export10.step = Step::Writing;
     ask(this, json!({"anyway": true, "report": seen, "unsaved": unsaved}));
@@ -84,8 +84,8 @@ pub fn got(this: &mut Backplane, x: &Value, cx: &mut Context<Backplane>) {
 /// Enter accepts the report on show, or closes a finished dialog; Escape closes.
 pub fn on_key(this: &mut Backplane, key: &str, cx: &mut Context<Backplane>) {
     match (key, &this.screens.export10.step) {
-        ("enter", Step::Ask { .. }) => accept(this, cx),
-        ("enter", Step::Done { .. } | Step::Failed(_)) | ("escape", _) => close(this, cx),
+        ("enter", Step::Ask { blocked: false, .. }) => accept(this, cx),
+        ("enter", Step::Ask { .. } | Step::Done { .. } | Step::Failed(_)) | ("escape", _) => close(this, cx),
         _ => {}
     }
 }
@@ -110,15 +110,16 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, state: &Export10, focus: &
             body = body.child(say(t("export10.checking"), "dim"));
             foot = foot.child(button(cx, light, "export10-cancel", t("common.cancel"), false, close));
         }
-        Step::Ask { groups, changes, unsaved, .. } => {
+        Step::Ask { groups, changes, unsaved, blocked, .. } => {
             if !unsaved.is_empty() { body = body.child(say(tf("export10.unsaved", &[("files", unsaved.join(", ").into())]), "bad")); }
-            body = body.child(say(t(if *changes { "export10.review" } else { "export10.nothing" }), "text"));
+            body = body.child(say(t(if *blocked { "export10.blocked" } else if *changes { "export10.review" } else { "export10.nothing" }), "text"));
             for (label, lines) in groups {
                 body = body.child(div().px_4().pt_2().font_weight(FontWeight::SEMIBOLD).text_size(crate::scale::tpx(12.)).text_color(c("text")).child(trs(label)));
                 for l in lines.iter().take(MAX_LINES) { body = body.child(div().px_4().py(px(2.)).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(l.clone())); }
                 if lines.len() > MAX_LINES { body = body.child(div().px_4().py(px(2.)).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(tf("export10.more", &[("n", (lines.len() - MAX_LINES).into())]))); }
             }
-            foot = foot.child(button(cx, light, "export10-cancel", t("common.cancel"), false, close)).child(button(cx, light, "export10-accept", t("mech.kind.export"), true, accept));
+            foot = if *blocked { foot.child(button(cx, light, "export10-close", t("common.close"), true, close)) }
+                else { foot.child(button(cx, light, "export10-cancel", t("common.cancel"), false, close)).child(button(cx, light, "export10-accept", t("mech.kind.export"), true, accept)) };
         }
         Step::Writing => {
             body = body.child(say(t("export10.writing"), "dim"));
@@ -155,7 +156,8 @@ mod tests {
     }
     #[test] fn nothing_counts_as_written_before_a_report_was_accepted() {
         let ask = after(&Step::Checking, &json!({"ok": true, "result": {"export10": "confirm", "report": {"entries": [1]}, "changes": true, "groups": [{"label": "Removed", "lines": ["a", "b"]}]}}));
-        assert_eq!(ask, Step::Ask { report: json!({"entries": [1]}), changes: true, groups: vec![("Removed".into(), vec!["a".into(), "b".into()])], unsaved: vec![] });
+        assert_eq!(ask, Step::Ask { report: json!({"entries": [1]}), changes: true, groups: vec![("Removed".into(), vec!["a".into(), "b".into()])], unsaved: vec![], blocked: false });
+        assert!(matches!(after(&Step::Checking, &json!({"ok": true, "result": {"export10": "blocked"}})), Step::Ask { blocked: true, .. }));
         let done = json!({"ok": true, "result": {"export10": "done", "path": "/x/kicad10/", "text": "said"}});
         assert_eq!(after(&Step::Writing, &done), Step::Done { path: "/x/kicad10/".into(), open_error: String::new() });
         assert_eq!(after(&Step::Checking, &done), Step::Failed("said".into()));
