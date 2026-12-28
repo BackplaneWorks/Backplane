@@ -891,11 +891,17 @@ pub async fn checkpoint_revert(cwd: &str, thread: &str, n: u64) -> String {
 pub async fn step_capture(cwd: &str, thread: &str, reg: &str) -> String {
     if !super::threadpath::absolute(cwd) { return String::new() }
     // #2310: inside a git repository the hub takes the step itself (files/stepcap.rs); a folder outside git goes through the script
-    // on a task of its own: a caller that stops waiting (agents/mod.rs hist_worker's limit) does not drop it half way, with its lock let go
-    // while its git still writes the step's index
-    let (c, n) = (cwd.to_string(), b64url(thread));
-    match tokio::spawn(async move { super::stepcap::capture(&c, &n).await }).await { Ok(Some(out)) => return out, Ok(None) => {}, Err(_) => return String::new() }
-    let r = sh(STEP, &[cwd, &b64url(thread), reg], "/", &[]).await; if r.code == 0 { r.out } else { String::new() } }
+    // one at a time for a thread, the script's too: on Windows neither can tell that the other's lock belongs to a running step (exclusive.rs)
+    let (c, n, reg) = (cwd.to_string(), b64url(thread), reg.to_string());
+    let turn = super::stepcap::turn(&n).lock_owned().await;
+    // on a task of its own, with the turn: a caller that stops waiting (agents/mod.rs hist_worker's limit) does not drop a step half way, with
+    // its lock let go while its git still writes the step's index
+    tokio::spawn(async move {
+        let _turn = turn;
+        if let Some(out) = super::stepcap::capture(&c, &n).await { return out }
+        let r = sh(STEP, &[&c, &n, &reg], "/", &[]).await; if r.code == 0 { r.out } else { String::new() }
+    }).await.unwrap_or_default()
+}
 /// Compute the logical top-level path when `cwd` was reached through a symlink (e.g. macOS `/var` -> `/private/var`),
 /// preserving the path prefix the caller opened so History matches `<top>/<file>`.
 fn logical_top(cwd: &str, cdup: &str, real_top: &str) -> String {
@@ -1910,6 +1916,27 @@ mod tests {
     #[tokio::test] async fn stacked_actions_pr_probe() {
         let Ok(d) = std::env::var("BP_STACKED_PR_DIR") else { return };
         assert_eq!(act(&d, "create_pr", "", "", "").await, "pr: https://example.invalid/pr/7");
+    }
+    /// One step of a thread at a time, the script's too, also when nobody waits for it any more.
+    #[cfg(unix)] #[tokio::test] async fn a_step_keeps_its_turn_until_its_script_has_ended() {
+        use std::time::Duration;
+        let d = tmp("turn"); let home = tmp("turnhome"); let reg = format!("{home}/history.trusted"); let write = |t: &str| std::fs::write(format!("{d}/b.kicad_pcb"), t).unwrap();
+        // no git repository: the script's
+        write("1"); assert!(step_capture(&d, "turn-t", &reg).await.contains("b.kicad_pcb"));
+        let turn = || super::super::stepcap::turn(&b64url("turn-t"));
+        let steps = || { let o = std::process::Command::new("git").args([&format!("--git-dir={d}/.backplane/history.git"), "rev-list", "--count", &format!("refs/backplane/checkpoints/{}/steps", b64url("turn-t"))]).output().unwrap(); String::from_utf8(o.stdout).unwrap().trim().to_string() };
+        assert_eq!(steps(), "1");
+        // another step's turn: this one does not start
+        let held = turn().lock_owned().await; write("2"); let (d2, r2) = (d.to_string(), reg.clone());
+        let second = tokio::spawn(async move { step_capture(&d2, "turn-t", &r2).await });
+        tokio::time::sleep(Duration::from_millis(700)).await; assert!(!second.is_finished()); assert_eq!(steps(), "1");
+        drop(held); assert!(second.await.unwrap().contains("b.kicad_pcb")); assert_eq!(steps(), "2");
+        // the script waits at a lock of a process that runs; its caller goes away
+        let lock = std::path::PathBuf::from(format!("{d}/.backplane/history.git/backplane-{}.steps.lock", b64url("turn-t"))); assert!(super::super::exclusive::take(&lock)); write("3");
+        assert!(tokio::time::timeout(Duration::from_millis(1500), step_capture(&d, "turn-t", &reg)).await.is_err());
+        tokio::time::sleep(Duration::from_millis(300)).await; assert!(turn().try_lock().is_err(), "the script still runs"); assert_eq!(steps(), "2");
+        super::super::exclusive::release(&lock);
+        let _next = tokio::time::timeout(Duration::from_secs(20), turn().lock_owned()).await.expect("free once the script has ended"); assert_eq!(steps(), "3"); assert!(!lock.exists());
     }
     /// Review of #2310: a tracked but ignored design file that went away and came back is in the step again (the hub does not skip
     /// `add -f` while a tracked file is missing), and a file marked assume-unchanged is checkpointed as it is on disk (its index is
