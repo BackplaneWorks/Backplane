@@ -66,7 +66,7 @@ pub fn lines(r: &Report) -> Vec<String> { groups(r).into_iter().flat_map(|(label
 /// KX.signature: consent follows the relevant report entries, ignoring future metadata
 pub fn signature(j: &J) -> String { J::Arr(lines(&report(j)).into_iter().map(J::Str).collect()).show() }
 /// KX.success
-pub fn success(path: &str) -> String { format!("Exported a KiCad 10 copy to {path}. Changes made there don't come back into this project.") }
+pub fn success(path: &str) -> String { format!("Exported a KiCad 10 copy to {path}. Changes made there don't come back into this project. KiCad 10 checks some things differently, so its ERC and DRC can show other findings on the same design.") }
 
 #[cfg(test)]
 mod tests {
@@ -92,6 +92,6 @@ mod tests {
         assert!(!may_clear(&p.base, false)); assert!(may_clear(&p.base, true)); assert!(!may_clear("/tmp/design", true)); assert!(!may_clear("/tmp/bp/exports/../design", true));
         assert!(!may_clear_in("/tmp/home", "/elsewhere/exports/x", true)); assert!(!may_clear_in("/tmp/home", "/tmp/home/exports/x/y", true)); assert!(!may_clear("/", true));
         assert!(may_clear_in("/tmp/home", "/tmp/home/exports/My-Board-1-2", true));
-        assert_eq!(success("/copy/"), "Exported a KiCad 10 copy to /copy/. Changes made there don't come back into this project.");
+        assert_eq!(success("/copy/"), "Exported a KiCad 10 copy to /copy/. Changes made there don't come back into this project. KiCad 10 checks some things differently, so its ERC and DRC can show other findings on the same design.");
     }
 }

@@ -7156,7 +7156,7 @@ export10.nothing	KiCad 10 can hold everything in this project. The copy goes int
 export10.unsaved	Not saved yet: {files}. The copy is made from the files on disk, without those edits. Cancel and save first to have them in it.	未保存: {files}。コピーはディスク上のファイルから作成されるため、これらの編集は含まれません。含めるには、キャンセルして先に保存してください。	Sin guardar: {files}. La copia se hace a partir de los archivos en disco, sin esos cambios. Para incluirlos, cancela y guarda primero.
 export10.blocked	This project cannot be exported for KiCad 10: KiCad 10 would read parts of it wrongly. The list says which.	このプロジェクトはKiCad 10用に書き出せません。KiCad 10が一部を誤って読み取るためです。該当箇所は一覧のとおりです。	Este proyecto no se puede exportar para KiCad 10: KiCad 10 interpretaría mal algunas partes. La lista indica cuáles.
 export10.writing	Writing the copy…	コピーを作成しています…	Creando la copia…
-export10.done	The KiCad 10 copy is in {path}. Changes made there don't come back into this project.	KiCad 10用のコピーは{path}にあります。そこでの変更はこのプロジェクトには反映されません。	La copia para KiCad 10 está en {path}. Los cambios que hagas allí no vuelven a este proyecto.
+export10.done	The KiCad 10 copy is in {path}. Changes made there don't come back into this project. KiCad 10 checks some things differently, so its ERC and DRC can show other findings on the same design.	KiCad 10用のコピーは{path}にあります。そこでの変更はこのプロジェクトには反映されません。KiCad 10は一部のチェック方法が異なるため、同じ設計でもERCとDRCの結果が変わることがあります。	La copia para KiCad 10 está en {path}. Los cambios que hagas allí no vuelven a este proyecto. KiCad 10 comprueba algunas cosas de otra manera, así que su ERC y su DRC pueden mostrar otros avisos en el mismo diseño.
 export10.not.opened	It could not be opened: {why}	開けませんでした: {why}	No se pudo abrir: {why}
 export10.more	{n, plural, one {# more line} other {# more lines}}	ほか{n, plural, other {#行}}	{n, plural, one {# línea más} other {# líneas más}}
 export10.group.lower	Changed for KiCad 10	KiCad 10用に変更	Cambia para KiCad 10
@@ -11318,7 +11318,7 @@ export10.group.skip	Not part of this project, left out	このプロジェクト�
     /// export10.unsaved = Not saved yet: {files}. The copy is made from the files on disk, without those edits. Cancel and save first to have them in it.
     static func export10_unsaved(files: String) -> String { f("export10.unsaved", ["files": files]) }
 
-    /// export10.done = The KiCad 10 copy is in {path}. Changes made there don't come back into this project.
+    /// export10.done = The KiCad 10 copy is in {path}. Changes made there don't come back into this project. KiCad 10 checks some things differently, so its ERC and DRC can show other findings on the same design.
     static func export10_done(path: String) -> String { f("export10.done", ["path": path]) }
 
     /// export10.not.opened = It could not be opened: {why}
