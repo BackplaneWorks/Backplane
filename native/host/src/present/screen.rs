@@ -1686,7 +1686,7 @@ pub struct Recent {
 }
 impl Recent {
     pub fn new() -> Self { Self::default() }
-    pub fn bind(&self, hub: &Arc<Hub>) { super::settings::set_version(&hub.cfg.version); let _ = self.hub.set(Arc::downgrade(hub)); }
+    pub fn bind(&self, hub: &Arc<Hub>) { let _ = self.hub.set(Arc::downgrade(hub)); }
 }
 fn settings_view_flags(params: &Value) -> (bool, bool) {
     let action = text(params, "action");

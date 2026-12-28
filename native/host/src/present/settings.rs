@@ -4,11 +4,6 @@
 //! (screens/settings.rs): a chip is a `setting` action with `key=value`, which sends `setting.set` (settings/set.rs).
 use crate::state::State;
 use serde_json::{json, Value};
-use std::sync::OnceLock;
-
-static VERSION: OnceLock<String> = OnceLock::new();
-/// The hub's version, said on the About page (set once when the presenter binds to the hub).
-pub fn set_version(v: &str) { let _ = VERSION.set(v.to_string()); }
 
 /// The canonical Settings pages (1:1 across GPUI, Web, iOS, Android): single-noun nav labels, full headers on each page.
 pub const PAGES: &[(&str, &str)] = &[
@@ -536,7 +531,7 @@ fn ordering(st: &State) -> Vec<Value> {
 /// Settings > About and updates, its first rows: the hub's version with what its updater is doing (Check now, Update now), the channel it follows,
 /// the one-click fleet update card, and the silent idle-safe background auto-update toggles + status log.
 fn updates(st: &State, info: &Value) -> Vec<Value> {
-    let version = VERSION.get().map(String::as_str).unwrap_or("");
+    let version = info["version"].as_str().unwrap_or("");
     let mut r = vec![
         update_row(version, info["update.status"].as_str().unwrap_or("")),
         row("Update channel", "", chips(&["stable", "beta", "nightly"], update_channel(set(st, "update.channel", "stable")), "update.channel")),
@@ -1474,7 +1469,7 @@ fn fallback(st: &State, info: &Value) -> Vec<Value> {
 /// The Privacy page's links: the privacy policy, and the issue form carrying the version, OS and architecture.
 fn bug_url(info: &Value) -> String {
     let enc = |s: &str| -> String { s.bytes().map(|b| if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') { (b as char).to_string() } else { format!("%{b:02X}") }).collect() };
-    let v = VERSION.get().map(String::as_str).filter(|v| !v.is_empty()).unwrap_or("unknown");
+    let v = info["version"].as_str().filter(|v| !v.is_empty()).unwrap_or("unknown");
     let known = |k: &str, ok: &[&str]| { let s = info[k].as_str().unwrap_or(""); if ok.contains(&s) { s.to_string() } else { "unknown".to_string() } };
     format!("https://github.com/BackplaneWorks/Backplane/issues/new?body={}", enc(&format!("Version: {v}\nOS: {} {}\n\nWhat happened:\n", known("os", &["linux", "darwin", "windows"]), known("arch", &["x64", "arm64"]))))
 }
@@ -2849,6 +2844,16 @@ mod tests {
         let lit = |kv: &[(&str, &str)], label: &str| by(&rows(true, "voice", kv), label)["buttons"].as_array().unwrap().iter().filter(|b| b["on"] == true).map(|b| s(b, "label").to_string()).collect::<Vec<_>>();
         assert_eq!((lit(&[], "Always on"), lit(&[ON], "Always on"), lit(&[ON, ("voice.always", "")], "Always on")), (vec!["Off".to_string()], vec!["On".to_string()], vec!["Off".to_string()]));
         assert_eq!((lit(&[], "Send when I'm done"), lit(&[("voice.eot", "off")], "Send when I'm done"), lit(&[("voice.eot", "off"), ("voice.eot", "")], "Send when I'm done")), (vec!["On".to_string()], vec!["Off".to_string()], vec!["On".to_string()]));
+    }
+    #[test] fn about_and_bug_url_read_version_from_info_without_global_state() {
+        let s = State::new();
+        let a = serde_json::to_string(&page_rows(&s, "about", json!({"version": "1.2.3"}))).unwrap();
+        let b = serde_json::to_string(&page_rows(&s, "about", json!({"version": "4.5.6"}))).unwrap();
+        assert!(a.contains("1.2.3") && !a.contains("4.5.6"), "about A: {a}");
+        assert!(b.contains("4.5.6") && !b.contains("1.2.3"), "about B: {b}");
+        assert!(bug_url(&json!({"version": "1.2.3"})).contains("1.2.3"));
+        assert!(bug_url(&json!({"version": "4.5.6"})).contains("4.5.6"));
+        assert!(bug_url(&json!({})).contains("unknown"));
     }
 
     /// Every setting, action and field Settings had before its pages were regrouped (night n1128), frozen: a fresh hub's pages must still reach each one.
