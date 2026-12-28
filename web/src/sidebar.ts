@@ -1097,20 +1097,6 @@ export function formatAge(ts: number): string {
   return `${Math.floor(diffSec / 86400)}d`;
 }
 
-/** Strip a shared leading word prefix (up to and including '-', '_', '.', or ' ') when 2+ bots share it (matches GPUI ui.rs `tag_label`). */
-export function botTagLabel(name: string, allNames: string[]): string {
-  const m = /[-_.\s]/.exec(name);
-  if (!m || m.index < 0) return name;
-  const head = name.slice(0, m.index + 1);
-  const rest = name.slice(m.index + 1).replace(/^[-_.\s]+/, "");
-  if (!rest) return name;
-  let shared = 0;
-  for (const n of allNames) {
-    if (n.length > head.length && n.startsWith(head)) shared += 1;
-  }
-  return shared >= 2 ? rest : name;
-}
-
 /** Tooltip for a bot tag: full name + status note, plus purpose (`about`) on its own line (matches GPUI ui.rs `bot_tag_tip`). */
 export function botTagTip(name: string, note?: string, about?: string): string {
   const n = (note || "").trim();

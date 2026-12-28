@@ -273,15 +273,6 @@ function clipSegmentInto(
   return true;
 }
 
-/** Liang-Barsky 2D segment clip against `[x0, x1] x [y0, y1]` in screen pixels. */
-export function clipSegment2D(
-  ax: number, ay: number, bx: number, by: number,
-  x0: number, y0: number, x1: number, y1: number
-): [number, number, number, number] | null {
-  if (!clipSegmentInto(ax, ay, bx, by, x0, y0, x1, y1, _clipOut)) return null;
-  return [_clipOut[0], _clipOut[1], _clipOut[2], _clipOut[3]];
-}
-
 function segDist2D(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
   const dx = bx - ax;
   const dy = by - ay;

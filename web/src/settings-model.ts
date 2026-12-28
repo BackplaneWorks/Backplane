@@ -547,13 +547,6 @@ export function rankSearchItems(
   return out.map(({ item, rank, why }) => ({ item, rank, why }));
 }
 
-export function filterSearchItems(
-  items: readonly SettingsSearchItem[],
-  query: string,
-): SettingsSearchItem[] {
-  return rankSearchItems(items, query).map((m) => m.item);
-}
-
 export function filterSettingsNav(
   pages: readonly SettingsPageMeta[],
   items: readonly SettingsSearchItem[],

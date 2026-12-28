@@ -74,11 +74,6 @@ export function railOwnerActive(
   );
 }
 
-/** Sub-views folded under an owner page (e.g. `under === "board"` -> `[gerbers]`). */
-export function railUnderEntries(rawItems: ReadonlyArray<RailEntry>, ownerId: string): RailEntry[] {
-  return rawItems.filter((it) => it.under === ownerId);
-}
-
 /** True when a hub `info` payload updates any live rail signal (Diff, Review/Checks, Browser, Terminal). */
 export function infoAffectsRail(info: Record<string, unknown> | null | undefined): boolean {
   if (!info || typeof info !== "object") return false;

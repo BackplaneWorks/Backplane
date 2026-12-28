@@ -110,19 +110,6 @@ export function detectBrowserZone(): string {
   }
 }
 
-/** Validate an IANA time zone name. */
-export function isValidIanaZone(zone: string, known?: readonly TzOption[]): boolean {
-  const trimmed = zone.trim();
-  if (!trimmed) return false;
-  if (known && known.some((o) => o.value === trimmed)) return true;
-  try {
-    new Intl.DateTimeFormat("en-US", { timeZone: trimmed });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 let cachedOptions: TzOption[] | null = null;
 
 /** Build the full IANA time zone option list via `Intl.supportedValuesOf("timeZone")`. */
