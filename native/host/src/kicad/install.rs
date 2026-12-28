@@ -1361,6 +1361,26 @@ mod tests {
         assert!(!parent.join(".install-old").exists(), "its stage is gone"); drop(h); assert!(!lock.exists());
     }
 
+    /// Several at a dead lock at once: one has it, and its stage stays.
+    #[cfg(unix)] #[test] fn a_dead_lock_is_taken_over_by_one_of_several() {
+        let r = tmp("rf-many"); let parent = r.join("k"); let lock = parent.join(".install-1.lock"); let inside = std::sync::atomic::AtomicUsize::new(0);
+        use std::sync::atomic::Ordering::SeqCst;
+        for n in 0..200 {
+            std::fs::create_dir_all(&lock).unwrap(); std::fs::write(lock.join("pid"), "999999999").unwrap();
+            let gate = std::sync::Barrier::new(8);
+            std::thread::scope(|s| for i in 0..8 { let (gate, parent, inside) = (&gate, &parent, &inside); s.spawn(move || {
+                gate.wait();
+                if let Ok(mut h) = take_lock(parent, "1") {
+                    assert_eq!(inside.fetch_add(1, SeqCst), 0, "round {n}: two at once");
+                    let stage = parent.join(format!(".install-s{i}")); std::fs::create_dir(&stage).unwrap(); h.stage = Some(stage.clone());
+                    std::thread::sleep(std::time::Duration::from_millis(1)); assert!(stage.is_dir() && h.lock.is_dir(), "round {n}: cleared by another");
+                    inside.fetch_sub(1, SeqCst); drop(h);
+                }
+            }); });
+            assert!(std::fs::read_dir(&parent).unwrap().next().is_none(), "round {n}: nothing left");
+        }
+    }
+
     // ---- the real thing, for CI (windows-latest) and any machine with a network: `cargo test real_ -- --ignored --nocapture --test-threads=1` ----
     /// A hub on a temp home whose "user folder" is a temp folder with a space in its name (so Windows' %LOCALAPPDATA% and the home hold one too).
     async fn real_hub(name: &str) -> (Arc<Hub>, crate::plat::tmp::TempDir) {
