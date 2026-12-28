@@ -262,12 +262,15 @@ mod tests {
             assert_eq!(f["items"], json!([{"label": format!("Clone {origin}"), "action": "proj-clone", "value": origin, "kind": "add"}]), "{typed}");
         }
         for path in ["~/projects/board", "/srv/x", "./a", "board", "notes.txt/a", "github.com/o", "https://github.com", "a b.com/o/r", "x.com/../etc/r"] { assert_eq!(repo_typed(path), None, "{path}"); }
-        let home = d("clone"); let h = home.to_str().unwrap();
+        let home = d("clone"); let h = home.to_str().unwrap(); let h_shown = h.replace('\\', "/");
         let c = |t: &str| folders(&json!({"@proj.open": "1", "@proj.text": t, "@proj.clone": "github.com/o/r"}), h, &[]);
-        let f = c("~/r"); assert_eq!((f["items"][0]["action"].as_str(), f["items"][0]["value"].as_str().unwrap()), (Some("proj-clone-go"), format!("github.com/o/r\u{1f}{h}/r").as_str()));
+        let f = c("~/r");
+        let v = f["items"][0]["value"].as_str().unwrap();
+        assert!(!v.contains('\\'), "one separator throughout: {v}");
+        assert_eq!((f["items"][0]["action"].as_str(), v), (Some("proj-clone-go"), format!("github.com/o/r\u{1f}{h_shown}/r").as_str()));
         assert_eq!((f["repo"]["label"].as_str(), f["mode"].as_str()), (Some("o/r"), Some("clone")), "GitHub's owner/repo");
         assert_eq!(f["items"][1]["kind"], "toggle", "the first thread, on by default"); assert_eq!(f["items"][1]["on"], true);
-        let f = c("~/"); assert_eq!(f["items"][0]["value"].as_str().unwrap(), format!("github.com/o/r\u{1f}{h}/r"), "on a folder: the repository's own name in it");
+        let f = c("~/"); assert_eq!(f["items"][0]["value"].as_str().unwrap(), format!("github.com/o/r\u{1f}{h_shown}/r"), "on a folder: the repository's own name in it");
         std::fs::create_dir_all(home.join("empty")).unwrap();
         let f = c("~/empty"); assert_eq!(f["items"][0]["action"], "proj-clone-go", "an empty folder is cloned into");
         let f = c("~/alpha"); assert_eq!((f["items"][0]["kind"].as_str(), f["items"][0]["action"].as_str()), (Some("note"), Some("")), "a folder that is there and is not that repository");
