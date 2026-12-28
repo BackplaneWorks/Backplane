@@ -2555,6 +2555,7 @@ gpui.c.system.far = Abre Backplane en el equipo que tiene este proyecto para ver
 gpui.c.system.outside.file = Este archivo está fuera de la carpeta del proyecto o no se puede abrir, así que no se muestra aquí.
 gpui.c.system.ondisk = Cambió en el disco: {file}. Pulsa Cancelar, abre la página Sistema y elige qué versión conservar.
 gpui.c.system.newer = {file} tiene partes que esta versión del editor no conoce. No se abre aquí, porque al guardar se perderían.
+gpui.c.system.newer.waiting = Otro programa cambió {file}, que ahora tiene partes que esta versión del editor no conoce. Tus cambios sin guardar se conservan, pero no se pueden guardar en él. Vuelven aquí cuando esas partes ya no estén.
 gpui.c.kicad.package.broken = No se pudo cargar el paquete de KiCad instalado: {why}
 gpui.c.kicad.full.screen = Pantalla completa
 gpui.c.kicad.exit.full.screen = Salir de pantalla completa

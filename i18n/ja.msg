@@ -2577,6 +2577,7 @@ gpui.c.system.far = このシステムを見るには、プロジェクトがあ
 gpui.c.system.outside.file = このファイルはプロジェクトのフォルダーの外にあるか、開けないため、ここには表示されません。
 gpui.c.system.ondisk = ディスク上で変更されました：{file}。「キャンセル」を押してから、システムのページで残す方を選んでください。
 gpui.c.system.newer = {file} には、このバージョンのエディターが対応していない部分があります。保存すると失われるため、ここでは開きません。
+gpui.c.system.newer.waiting = {file} は別のプログラムによって変更され、このバージョンのエディターが対応していない部分が含まれるようになりました。未保存の変更は保持されますが、このファイルには保存できません。その部分がなくなると、ここに戻ります。
 gpui.c.kicad.package.broken = インストール済みの KiCad パッケージを読み込めませんでした: {why}
 gpui.c.kicad.full.screen = 全画面
 gpui.c.kicad.exit.full.screen = 全画面を終了

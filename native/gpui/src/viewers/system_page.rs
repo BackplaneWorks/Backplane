@@ -176,7 +176,7 @@ fn editor(cx: &mut Context<Backplane>, settings: &Value, file: &str, side: Show,
     let name = file.rsplit('/').next().unwrap_or(file).to_string();
     match held::view(cx, file, side, light) {
         Ok(Some(v)) => Editor::Here(v),
-        Ok(None) => Editor::Not(tf("gpui.c.system.newer", &[("file", name.into())])),
+        Ok(None) => Editor::Not(tf(if held::waiting(cx, file) { "gpui.c.system.newer.waiting" } else { "gpui.c.system.newer" }, &[("file", name.into())])),
         Err(why) => Editor::Not(tf("gpui.c.system.unread", &[("file", name.into()), ("why", why.into())])),
     }
 }
@@ -217,11 +217,11 @@ mod held {
         cx.observe(v, move |_, _, cx| { let was = cx.default_global::<Newer>().0.get(&path).map(|n| n.1); if was != Some(newer(cx, &path)) { cx.notify() } }).detach();
     }
 
-    /// The file's view; `None` when the file has parts that a save would leave out. One with changes of the person's own stays: it says that the
-    /// file changed, and replaces it only when asked twice.
+    /// The file's view; `None` when the file has parts that a save would leave out. That holds with changes of the person's own too: the view would
+    /// replace the file when asked twice, with no word about those parts. The changes stay in it, and are back with it once the parts are gone.
     pub(super) fn view(cx: &mut Context<Backplane>, file: &str, side: Show, light: bool) -> Result<Option<AnyElement>, String> {
         let path = PathBuf::from(file);
-        if newer(cx, &path) && !changed(cx).contains(&path) { return Ok(None) }
+        if newer(cx, &path) { return Ok(None) }
         if !cx.default_global::<Open>().0.contains_key(&path) {
             let known = std::fs::read(&path).ok();
             let view = if side == Show::Assembly {
@@ -279,6 +279,8 @@ mod held {
         }
     }
 
+    /// Whether a view that is not shown has changes that are not saved.
+    pub(super) fn waiting(cx: &App, file: &str) -> bool { changed(cx).contains(&PathBuf::from(file)) }
     fn changed(cx: &App) -> Vec<PathBuf> {
         cx.try_global::<Open>().into_iter().flat_map(|o| &o.0).filter(|(_, h)| match &h.view { View::Schematic(v) => v.read(cx).is_unsaved(), View::Assembly(v) => v.read(cx).is_unsaved() }).map(|(p, _)| p.clone()).collect()
     }
