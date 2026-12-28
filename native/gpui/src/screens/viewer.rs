@@ -1181,7 +1181,7 @@ pub(super) fn plot_pane_inner(cx: &mut Context<Backplane>, light: bool, slot: us
             tools.push(hint(command(cx, "gerbers-vs-board", trs("vs board"), on, "view", if on { "gerbers" } else { "gerbers\tboard" }.into()), trs("Mark where these Gerbers differ from the board: red on the board only, green in the Gerbers only"), ""));
             // the set in KiCad's own GerbView, where this runtime has it in process (embed-gerbview): Edit on the Board page, then the set
             let files: Vec<String> = viewer["gerberFiles"].as_array().map(|a| a.iter().filter_map(|f| f.as_str().map(str::to_string)).collect()).unwrap_or_default();
-            if !files.is_empty() && crate::viewers::kicad_pane::GERBVIEW.load(std::sync::atomic::Ordering::Relaxed) {
+            if !files.is_empty() && crate::viewers::kicad_pane::gerbview_offered(viewer) {
                 tools.push(hint(button(cx, "gerbers-gerbview", trs("Open in GerbView"), Press::GerbView(files)), trs("Open these Gerbers in KiCad's GerbView, here in the pane"), ""));
             }
             // the marks told apart without colour too: the board's solid, the Gerbers' striped

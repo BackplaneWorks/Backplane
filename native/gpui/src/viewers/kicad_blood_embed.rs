@@ -10,6 +10,7 @@ use kicad_blood_gpui::{
         keymap::Command,
         pane::{KicadBloodPane, Options, comment::CommentKey, graphics::GraphicsNotice},
     },
+    ipc::IpcCommand,
     ui::EditorMode,
 };
 use std::{
@@ -90,6 +91,11 @@ fn look() -> Result<(), Option<String>> {
         super::kicad_pane::GERBVIEW.store(false, std::sync::atomic::Ordering::Relaxed);
     }
     found
+}
+
+/// The editor's library was found at an earlier question; this looks at nothing.
+pub(super) fn found() -> bool {
+    matches!(KEPT.lock().unwrap_or_else(|e| e.into_inner()).0, Some((_, Ok(()))))
 }
 
 /// The next question looks at once: the person pressed Edit, or an install finished.
@@ -433,7 +439,12 @@ impl KicadBloodEmbedView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.current != kind && kind == GERBERS {
+            // `open_gerbers` shows them; the page under them is kept as it is
+            self.current = kind.into();
+        }
         if self.current != kind {
+            let from_gerbers = self.current == GERBERS;
             let mode = match kind {
                 "SCH" => EditorMode::Schematic,
                 "PCB" => EditorMode::Pcb,
@@ -452,6 +463,10 @@ impl KicadBloodEmbedView {
                 self.pane
                     .update(cx, |p, cx| p.run(Command::Page(mode), window, cx));
             }
+            // The Gerbers have a tab of their own, which stays in front until the editor's is asked for.
+            if from_gerbers && let Some(frame) = frame_kind(mode) {
+                self.ask("frame.show", serde_json::json!({"kind": frame, "document": "", "item": "", "focus": focus}), cx, |_| None);
+            }
         }
         let handle = self.pane.read(cx).focus_handle();
         if focus {
@@ -460,6 +475,61 @@ impl KicadBloodEmbedView {
         }
         window.passive_during_draw(&handle, true);
     }
+
+    /// A Gerber set (its job file, or its files) in the editor's Gerber viewer, in place of the set there.
+    pub(super) fn open_gerbers(&mut self, files: &[String], cx: &mut Context<Self>) {
+        self.ask("embed.open_gerbers", serde_json::json!({"files": files, "show": true}), cx, |reply| {
+            let why = gerbers_unread(reply)?;
+            Some(crate::i18n::tf("gpui.c.gerbers.unread", &[("why", why.into())]))
+        });
+    }
+
+    /// A request as another program would send it. The editor answers it on this thread, so another one waits. `say` makes a notice of the answer.
+    fn ask(&self, cmd: &str, params: serde_json::Value, cx: &mut Context<Self>, say: fn(&serde_json::Value) -> Option<String>) {
+        let client = self.pane.read(cx).client();
+        let request = IpcCommand::Raw { cmd: cmd.into(), params };
+        let name = cmd.to_owned();
+        let answer = cx.background_executor().spawn(async move { client.call(request, std::time::Duration::from_secs(60)) });
+        cx.spawn(async move |view, cx| {
+            let reply = answer.await.unwrap_or_else(|why| serde_json::json!({"status": 9, "error": why}));
+            eprintln!("GPUI_LOG {}", serde_json::json!({"kicad_blood": name, "status": reply["status"], "error": reply["error"], "failed": reply["failed"]}));
+            let Some(words) = say(&reply) else { return };
+            let _ = view.update(cx, |view, cx| {
+                view.notice = Some(words);
+                cx.emit(Told::Notice);
+            });
+        })
+        .detach();
+    }
+}
+
+/// The hub's name for the Gerber viewer.
+pub(super) const GERBERS: &str = "GERBVIEW"; // i18n-ok: wire frame kind
+
+/// KiCad's `FrameKind` of an editor.
+fn frame_kind(mode: EditorMode) -> Option<u64> {
+    match mode {
+        EditorMode::Pcb => Some(1),
+        EditorMode::Schematic => Some(2),
+        _ => None,
+    }
+}
+
+/// What of a Gerber set the viewer could not show: why it refused, or the files it could not read.
+fn gerbers_unread(reply: &serde_json::Value) -> Option<String> {
+    if reply["status"].as_u64().unwrap_or(0) != 0 {
+        return Some(reply["error"].as_str().unwrap_or_default().to_owned());
+    }
+    let text = |key: &str| -> Vec<&str> { reply[key].as_array().into_iter().flatten().filter_map(|v| v.as_str()).collect() };
+    let (failed, errors) = (text("failed"), text("errors"));
+    let line = |(i, f): (usize, &&str)| {
+        let name = Path::new(f).file_name().map_or_else(|| f.to_string(), |n| n.to_string_lossy().into_owned());
+        match errors.get(i) {
+            Some(why) => format!("{name} ({why})"), // i18n-ok: a file's name and the reason the editor gave
+            None => name,
+        }
+    };
+    (!failed.is_empty()).then(|| failed.iter().enumerate().map(line).collect::<Vec<_>>().join(", "))
 }
 
 impl Render for KicadBloodEmbedView {
@@ -500,6 +570,16 @@ mod tests {
         assert_eq!(reply["pong"], true);
         assert_eq!(reply["embed"], "backplane-gpui");
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_gerber_set_that_was_not_read_is_told_of() {
+    use serde_json::json;
+    assert_eq!(gerbers_unread(&json!({"status": 0, "loaded": ["/g/a.gbr"], "failed": [], "errors": []})), None);
+    assert_eq!(gerbers_unread(&json!({"status": 7, "error": "a dialog is open"})).as_deref(), Some("a dialog is open"));
+    let some = json!({"status": 0, "loaded": [], "failed": ["/g/a.gbr", "/g/b.drl"], "errors": ["no such file", "could not be read"]});
+    assert_eq!(gerbers_unread(&some).as_deref(), Some("a.gbr (no such file), b.drl (could not be read)"));
 }
 
 #[cfg(test)]

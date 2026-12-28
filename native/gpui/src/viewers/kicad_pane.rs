@@ -1773,6 +1773,13 @@ impl KicadPane {
     /// Gerbers (a `.gbrjob` for all its layers, or Gerber and drill files) opened in the embedded GerbView and shown in the pane: the
     /// "Open in GerbView" entry point. Its tab then switches back to it like the editors'.
     pub fn open_gerbers(&mut self, files: &[String], cx: &mut Context<Self>) -> bool {
+        #[cfg(feature = "kicad-blood")]
+        if self.native {
+            if files.is_empty() { return false }
+            let was_tab = self.tab(); self.override_kind = Some(super::kicad_blood_embed::GERBERS.into()); self.note_tab(&was_tab, "open_gerbers", cx); // i18n-ok: a debug log cause
+            self.want_gerbers = files.to_vec(); // sent when the editor is drawn (render): it may not be there yet
+            cx.notify(); return true
+        }
         if !self.attached || !self.can_gerbview() || files.is_empty() { return false }
         let was_tab = self.tab(); self.override_kind = Some("GERBVIEW".into()); self.note_tab(&was_tab, "open_gerbers", cx); self.placed = None; self.pending_show = Some("GERBVIEW".into()); // i18n-ok: wire frame kind
         self.show_rpc(json!({"project": self.project, "frame": "GERBVIEW", "document": files.join("\n")})); // i18n-ok: wire frame kind
@@ -2849,7 +2856,9 @@ impl Render for KicadPane {
         if self.native {
             let kind = self.tab();
             let editor = self.blood.get_or_insert_with(|| {
-                let editor = super::kicad_blood_embed::acquire(&self.project, &kind, window, cx);
+                // the Gerber viewer has no document of the project: the page's own editor is under it
+                let first = if kind == super::kicad_blood_embed::GERBERS { frame_for(&self.open) } else { kind.as_str() };
+                let editor = super::kicad_blood_embed::acquire(&self.project, first, window, cx);
                 cx.subscribe(&editor, |_, _, told: &super::kicad_blood_embed::Told, cx| match told {
                     super::kicad_blood_embed::Told::Comment(frame) => cx.emit(PaneComment(frame)),
                     super::kicad_blood_embed::Told::Notice => cx.notify(),
@@ -2857,7 +2866,8 @@ impl Render for KicadPane {
                 editor
             });
             let focus = std::mem::take(&mut self.want_keys);
-            editor.update(cx, |view, cx| view.show(&kind, focus, window, cx));
+            let gerbers = std::mem::take(&mut self.want_gerbers);
+            editor.update(cx, |view, cx| { view.show(&kind, focus, window, cx); if !gerbers.is_empty() { view.open_gerbers(&gerbers, cx); } });
             let (editor, pane) = (editor.clone(), cx.entity().downgrade());
             return crate::ui::with_rect(div().id("kicad-pane"), || "kicad:pane".to_string())
                 .size_full().relative().overflow_hidden().child(editor)
@@ -3691,6 +3701,14 @@ fn take_kept(toplevel: u64, project: &str) -> Option<Kept> {
 
 /// Whether this hub's KiCad runtime has GerbView in process (a session said `embed-gerbview`).
 pub static GERBVIEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Whether "Open in GerbView" is offered on this page: by that runtime, or by the built-in editor, whose Gerber viewer it then is.
+pub fn gerbview_offered(_viewer: &Value) -> bool {
+    #[cfg(feature = "kicad-blood")]
+    if _viewer["kicadEngine"] != "legacy" && super::kicad_blood_embed::found() { return true }
+    GERBVIEW.load(std::sync::atomic::Ordering::Relaxed)
+}
+/// A Gerber set asked for while its design's page was still on the way (EDIT_PENDING): opened with the pane (edit_pending_due), in the thread it was asked in.
+static GERBERS_PENDING: std::sync::Mutex<Option<(String, Vec<String>)>> = std::sync::Mutex::new(None);
 /// The project last asked warm (kicad_warm), so each project shown in a row is asked once.
 static WARM_LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 /// The early-Edit e2e: BACKPLANE_GPUI_TEST_KEY_HOLD_MS=N keeps the viewer's file key out of the pictures for the client's first N ms (a
@@ -3866,7 +3884,15 @@ impl crate::Backplane {
         if files.is_empty() { return }
         eprintln!("GPUI_LOG {}", json!({"gerbview": "open", "files": files.len()}));
         self.rail_press("view-kind", "board", cx); // i18n-ok: rail page kind
-        if !self.kicad_edit(cx) { return }
+        let tid = crate::screens::attach::raw_id(self.data["thread"]["id"].as_str().unwrap_or("")).to_string();
+        *GERBERS_PENDING.lock().unwrap() = Some((tid, files));
+        if self.kicad_edit(cx) { self.gerbers_due(cx); }
+        else if EDIT_PENDING.lock().unwrap().is_none() { *GERBERS_PENDING.lock().unwrap() = None; } // refused, not late
+    }
+    /// The Gerber set that waited for the pane, once it is there.
+    fn gerbers_due(&mut self, cx: &mut Context<Self>) {
+        let Some((asked_in, files)) = GERBERS_PENDING.lock().unwrap().take() else { return };
+        if asked_in != crate::screens::attach::raw_id(self.data["thread"]["id"].as_str().unwrap_or("")) { return }
         if let Some(p) = self.screens.kicad.clone() { p.update(cx, |p, cx| p.open_gerbers_soon(&files, cx)); }
     }
     /// The rail's Simulation: KiCad's Simulator in the pane. The page under it is a design page (the Schematic, when another kind of page
@@ -3894,8 +3920,8 @@ impl crate::Backplane {
         });
         let has = destination_ready && edit_target(&self.data, &key, &crate::keys::project_of(&self.data, &tid)).is_some() && !test_holding();
         match pending_edit_now(pending.as_ref().map(|(t, at, _)| (t.as_str(), at.elapsed())), &tid, has) {
-            Some(true) => { *EDIT_PENDING.lock().unwrap() = None; let why = *EDIT_PENDING_WHY.lock().unwrap(); as_deferred_open(|| self.kicad_open(None, why, cx)); }
-            Some(false) => { *EDIT_PENDING.lock().unwrap() = None; *EDIT_TAB.lock().unwrap() = None; }
+            Some(true) => { *EDIT_PENDING.lock().unwrap() = None; let why = *EDIT_PENDING_WHY.lock().unwrap(); if as_deferred_open(|| self.kicad_open(None, why, cx)) { self.gerbers_due(cx); } }
+            Some(false) => { *EDIT_PENDING.lock().unwrap() = None; *EDIT_TAB.lock().unwrap() = None; *GERBERS_PENDING.lock().unwrap() = None; }
             None => {}
         }
     }
