@@ -164,9 +164,41 @@ pub(crate) fn release_buffers() {
 // Bounded hot-decoded tier for active sidebar/snap Packed values so view.delta
 // does not repeatedly deflate-decompress + JSON-parse old_snap / new_snap on
 // every update. Cleared by trim_when_idle() via release_buffers().
+#[derive(Clone, Debug)]
+enum HotValue {
+    One(Arc<Value>),
+    Array(Arc<[Arc<Value>]>),
+}
+
+impl HotValue {
+    #[inline]
+    fn to_owned_value(&self) -> Value {
+        match self {
+            Self::One(v) => (**v).clone(),
+            Self::Array(items) => Value::Array(items.iter().map(|v| (**v).clone()).collect()),
+        }
+    }
+
+    #[inline]
+    fn to_packed_ref(&self) -> PackedRef<'static> {
+        match self {
+            Self::One(v) => PackedRef::Shared(Arc::clone(v)),
+            Self::Array(items) => PackedRef::Owned(Value::Array(items.iter().map(|v| (**v).clone()).collect())),
+        }
+    }
+
+    #[inline]
+    fn as_array_arc(&self) -> Option<Arc<[Arc<Value>]>> {
+        match self {
+            Self::Array(items) => Some(Arc::clone(items)),
+            Self::One(_) => None,
+        }
+    }
+}
+
 struct HotPacked {
     key: std::sync::Weak<[u8]>,
-    value: Arc<Value>,
+    value: HotValue,
     bytes: usize,
 }
 static HOT_PACKED: Mutex<Vec<HotPacked>> = Mutex::new(Vec::new());
@@ -186,7 +218,7 @@ fn hot_packed_contains(data: &Arc<[u8]>) -> bool {
     g.iter().any(|e| e.key.ptr_eq(&key))
 }
 
-fn hot_packed_get(data: &Arc<[u8]>) -> Option<Arc<Value>> {
+fn hot_packed_get(data: &Arc<[u8]>) -> Option<HotValue> {
     let mut g = HOT_PACKED.lock().unwrap_or_else(|e| e.into_inner());
     let key = Arc::downgrade(data);
     let pos = g.iter().position(|e| e.key.ptr_eq(&key))?;
@@ -195,10 +227,10 @@ fn hot_packed_get(data: &Arc<[u8]>) -> Option<Arc<Value>> {
         let item = g.remove(pos);
         g.push(item);
     }
-    Some(Arc::clone(&g.last().unwrap().value))
+    Some(g.last().unwrap().value.clone())
 }
 
-fn hot_packed_put(data: &Arc<[u8]>, value: Arc<Value>, bytes: usize) -> Arc<Value> {
+fn hot_packed_put(data: &Arc<[u8]>, value: HotValue, bytes: usize) -> HotValue {
     if bytes > HOT_PACKED_ITEM_MAX {
         return value;
     }
@@ -219,7 +251,7 @@ fn hot_packed_put(data: &Arc<[u8]>, value: Arc<Value>, bytes: usize) -> Arc<Valu
         total = total.saturating_sub(old.bytes);
         evicted.push(old);
     }
-    g.push(HotPacked { key, value: Arc::clone(&value), bytes });
+    g.push(HotPacked { key, value: value.clone(), bytes });
     drop(g);
     if !evicted.is_empty() {
         if let Ok(h) = tokio::runtime::Handle::try_current() {
@@ -307,7 +339,7 @@ impl Buffers {
 /// it clears `live` so the uncompressed JSON tree is freed immediately.
 #[derive(Debug)]
 pub struct DeferredPack {
-    live: Mutex<Option<Arc<Value>>>,
+    live: Mutex<Option<HotValue>>,
     packed: std::sync::OnceLock<Packed>,
     digest: std::sync::OnceLock<[u8; 32]>,
     bytes: std::sync::atomic::AtomicUsize,
@@ -318,94 +350,116 @@ pub struct DeferredPack {
 /// Lossless, buffered SHA-256 of a `serde_json::Value` preserving exact object key order
 /// and numeric representation. Used by `DeferredPack::same_stream` so `view.delta` can skip
 /// unchanged `Packed::Pending` sidebar fields without decompressing cold `old_snap` entries.
-fn value_sha256(value: &Value) -> [u8; 32] {
-    use sha2::{Digest, Sha256};
-    struct BufHash {
-        h: Sha256,
-        buf: [u8; 4096],
-        len: usize,
+struct BufHash {
+    h: sha2::Sha256,
+    buf: [u8; 4096],
+    len: usize,
+}
+impl BufHash {
+    #[inline]
+    fn new() -> Self {
+        use sha2::Digest;
+        Self { h: sha2::Sha256::new(), buf: [0u8; 4096], len: 0 }
     }
-    impl BufHash {
-        #[inline]
-        fn new() -> Self {
-            Self { h: Sha256::new(), buf: [0u8; 4096], len: 0 }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        use sha2::Digest;
+        if bytes.len() <= self.buf.len() - self.len {
+            self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+            self.len += bytes.len();
+            return;
         }
-        #[inline]
-        fn write(&mut self, bytes: &[u8]) {
-            if bytes.len() <= self.buf.len() - self.len {
-                self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
-                self.len += bytes.len();
-                return;
-            }
-            if self.len > 0 {
-                self.h.update(&self.buf[..self.len]);
-                self.len = 0;
-            }
-            if bytes.len() >= self.buf.len() {
-                self.h.update(bytes);
+        if self.len > 0 {
+            self.h.update(&self.buf[..self.len]);
+            self.len = 0;
+        }
+        if bytes.len() >= self.buf.len() {
+            self.h.update(bytes);
+        } else {
+            self.buf[..bytes.len()].copy_from_slice(bytes);
+            self.len = bytes.len();
+        }
+    }
+    #[inline]
+    fn finish(mut self) -> [u8; 32] {
+        use sha2::Digest;
+        if self.len > 0 {
+            self.h.update(&self.buf[..self.len]);
+        }
+        self.h.finalize().into()
+    }
+}
+
+fn feed_value(h: &mut BufHash, v: &Value) {
+    match v {
+        Value::Null => h.write(&[b'N']),
+        Value::Bool(false) => h.write(&[b'F']),
+        Value::Bool(true) => h.write(&[b'T']),
+        Value::Number(n) => {
+            if let Some(u) = n.as_u64() {
+                h.write(&[b'u']);
+                h.write(&u.to_le_bytes());
+            } else if let Some(i) = n.as_i64() {
+                h.write(&[b'i']);
+                h.write(&i.to_le_bytes());
+            } else if let Some(f) = n.as_f64() {
+                h.write(&[b'f']);
+                h.write(&f.to_bits().to_le_bytes());
             } else {
-                self.buf[..bytes.len()].copy_from_slice(bytes);
-                self.len = bytes.len();
-            }
-        }
-        #[inline]
-        fn finish(mut self) -> [u8; 32] {
-            if self.len > 0 {
-                self.h.update(&self.buf[..self.len]);
-            }
-            self.h.finalize().into()
-        }
-    }
-    fn feed(h: &mut BufHash, v: &Value) {
-        match v {
-            Value::Null => h.write(&[b'N']),
-            Value::Bool(false) => h.write(&[b'F']),
-            Value::Bool(true) => h.write(&[b'T']),
-            Value::Number(n) => {
-                if let Some(u) = n.as_u64() {
-                    h.write(&[b'u']);
-                    h.write(&u.to_le_bytes());
-                } else if let Some(i) = n.as_i64() {
-                    h.write(&[b'i']);
-                    h.write(&i.to_le_bytes());
-                } else if let Some(f) = n.as_f64() {
-                    h.write(&[b'f']);
-                    h.write(&f.to_bits().to_le_bytes());
-                } else {
-                    let s = n.to_string();
-                    h.write(&[b'n']);
-                    h.write(&(s.len() as u64).to_le_bytes());
-                    h.write(s.as_bytes());
-                }
-            }
-            Value::String(s) => {
-                h.write(&[b'S']);
+                let s = n.to_string();
+                h.write(&[b'n']);
                 h.write(&(s.len() as u64).to_le_bytes());
                 h.write(s.as_bytes());
             }
-            Value::Array(a) => {
-                h.write(&[b'[']);
-                h.write(&(a.len() as u64).to_le_bytes());
-                for item in a {
-                    feed(h, item);
-                }
-                h.write(&[b']']);
+        }
+        Value::String(s) => {
+            h.write(&[b'S']);
+            h.write(&(s.len() as u64).to_le_bytes());
+            h.write(s.as_bytes());
+        }
+        Value::Array(a) => {
+            h.write(&[b'[']);
+            h.write(&(a.len() as u64).to_le_bytes());
+            for item in a {
+                feed_value(h, item);
             }
-            Value::Object(m) => {
-                h.write(&[b'{']);
-                h.write(&(m.len() as u64).to_le_bytes());
-                for (k, val) in m {
-                    h.write(&(k.len() as u64).to_le_bytes());
-                    h.write(k.as_bytes());
-                    feed(h, val);
-                }
-                h.write(&[b'}']);
+            h.write(&[b']']);
+        }
+        Value::Object(m) => {
+            h.write(&[b'{']);
+            h.write(&(m.len() as u64).to_le_bytes());
+            for (k, val) in m {
+                h.write(&(k.len() as u64).to_le_bytes());
+                h.write(k.as_bytes());
+                feed_value(h, val);
             }
+            h.write(&[b'}']);
         }
     }
+}
+
+fn value_sha256(value: &Value) -> [u8; 32] {
     let mut h = BufHash::new();
-    feed(&mut h, value);
+    feed_value(&mut h, value);
     h.finish()
+}
+
+fn value_sha256_array(items: &[Arc<Value>]) -> [u8; 32] {
+    let mut h = BufHash::new();
+    h.write(&[b'[']);
+    h.write(&(items.len() as u64).to_le_bytes());
+    for item in items {
+        feed_value(&mut h, item);
+    }
+    h.write(&[b']']);
+    h.finish()
+}
+
+fn hot_value_sha256(hv: &HotValue) -> [u8; 32] {
+    match hv {
+        HotValue::One(v) => value_sha256(v),
+        HotValue::Array(items) => value_sha256_array(items),
+    }
 }
 
 impl DeferredPack {
@@ -417,10 +471,22 @@ impl DeferredPack {
         Self::new_inner(value, est_bytes, true)
     }
 
+    fn new_array(items: Arc<[Arc<Value>]>, est_bytes: usize) -> Arc<Self> {
+        let array_len = u32::try_from(items.len()).ok();
+        Arc::new(Self {
+            live: Mutex::new(Some(HotValue::Array(items))),
+            packed: std::sync::OnceLock::new(),
+            digest: std::sync::OnceLock::new(),
+            bytes: std::sync::atomic::AtomicUsize::new(est_bytes),
+            array_len,
+            is_timeline: false,
+        })
+    }
+
     fn new_inner(value: Arc<Value>, est_bytes: usize, is_timeline: bool) -> Arc<Self> {
         let array_len = value.as_array().and_then(|a| u32::try_from(a.len()).ok());
         Arc::new(Self {
-            live: Mutex::new(Some(value)),
+            live: Mutex::new(Some(HotValue::One(value))),
             packed: std::sync::OnceLock::new(),
             digest: std::sync::OnceLock::new(),
             bytes: std::sync::atomic::AtomicUsize::new(est_bytes),
@@ -434,33 +500,45 @@ impl DeferredPack {
         if Arc::strong_count(self) == 1 {
             return;
         }
-        let val = {
+        let hv = {
             let g = self.live.lock().unwrap_or_else(|e| e.into_inner());
-            g.as_ref().cloned()
+            g.clone()
         };
-        let Some(val) = val else { return };
+        let Some(hv) = hv else { return };
         // Compute digest before clearing `live` so future `same_stream` checks against this
         // settled entry never need to decompress it.
-        let _ = self.digest.get_or_init(|| value_sha256(&val));
-        let packed = match Packed::pack(&val) {
-            Some(Packed::Deflated(data, _, size, array_len)) => {
-                let keys = if self.is_timeline {
-                    val.as_array().and_then(|a| crate::delta::row_keys(a)).map(Into::into)
-                } else {
-                    None
-                };
-                Packed::Deflated(data, keys, size, array_len)
-            }
-            Some(other) => other,
-            None => Packed::Small((*val).clone()),
+        let _ = self.digest.get_or_init(|| hot_value_sha256(&hv));
+        let packed = match &hv {
+            HotValue::One(val) => match Packed::pack(val) {
+                Some(Packed::Deflated(data, _, size, array_len)) => {
+                    let keys = if self.is_timeline {
+                        val.as_array().and_then(|a| crate::delta::row_keys(a)).map(Into::into)
+                    } else {
+                        None
+                    };
+                    Packed::Deflated(data, keys, size, array_len)
+                }
+                Some(other) => other,
+                None => Packed::Small((**val).clone()),
+            },
+            HotValue::Array(items) => match Packed::pack_array(items) {
+                Some(other) => other,
+                None => Packed::Small(hv.to_owned_value()),
+            },
         };
         self.bytes.store(packed.bytes(), std::sync::atomic::Ordering::Relaxed);
-        // Keep the already-decoded Arc<Value> warm in HOT_PACKED (cleared by trim_when_idle)
+        // Keep the already-decoded HotValue warm in HOT_PACKED (cleared by trim_when_idle)
         // so active view.delta ticks diff directly in memory without decompressing + JSON-parsing.
         if let Packed::Deflated(ref data, _, _, _) = packed {
-            let w = crate::json_budget::weight(&val);
+            let w = match &hv {
+                HotValue::One(val) => crate::json_budget::weight(val),
+                HotValue::Array(items) => {
+                    items.iter().map(|v| crate::json_budget::weight(v)).sum::<usize>()
+                        + items.len() * std::mem::size_of::<Arc<Value>>()
+                }
+            };
             if w <= HOT_PACKED_ITEM_MAX {
-                let _ = hot_packed_put(data, Arc::clone(&val), w);
+                let _ = hot_packed_put(data, hv, w);
             }
         }
         let _ = self.packed.set(packed);
@@ -483,31 +561,39 @@ impl DeferredPack {
         if let Some(&d) = self.digest.get() {
             return Some(d);
         }
-        let val = self.live.lock().unwrap_or_else(|e| e.into_inner()).as_ref().cloned();
-        if let Some(arc) = val {
-            return Some(*self.digest.get_or_init(|| value_sha256(&arc)));
+        let hv = self.live.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(hv) = hv {
+            return Some(*self.digest.get_or_init(|| hot_value_sha256(&hv)));
         }
         self.digest.get().copied()
     }
 
     fn get(&self) -> std::borrow::Cow<'_, serde_json::Value> {
-        if let Some(arc) = self.live.lock().unwrap_or_else(|e| e.into_inner()).as_ref().cloned() {
-            return std::borrow::Cow::Owned((*arc).clone());
+        if let Some(hv) = self.live.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            return std::borrow::Cow::Owned(hv.to_owned_value());
         }
         self.packed.get().expect("packed set before live cleared").get()
     }
 
     #[inline]
     fn try_get_hot(&self) -> Option<PackedRef<'_>> {
-        if let Some(arc) = self.live.lock().unwrap_or_else(|e| e.into_inner()).as_ref().cloned() {
-            return Some(PackedRef::Shared(arc));
+        if let Some(hv) = self.live.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            return Some(hv.to_packed_ref());
         }
         self.packed.get().and_then(Packed::try_get_hot)
     }
 
+    #[inline]
+    fn try_get_hot_array(&self) -> Option<Arc<[Arc<Value>]>> {
+        if let Some(hv) = self.live.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            return hv.as_array_arc();
+        }
+        self.packed.get().and_then(Packed::try_get_hot_array)
+    }
+
     fn get_hot(&self) -> PackedRef<'_> {
-        if let Some(arc) = self.live.lock().unwrap_or_else(|e| e.into_inner()).as_ref().cloned() {
-            return PackedRef::Shared(arc);
+        if let Some(hv) = self.live.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            return hv.to_packed_ref();
         }
         self.packed.get().expect("packed set before live cleared").get_hot()
     }
@@ -583,15 +669,57 @@ impl Packed {
         Self::from(value)
     }
 
-    /// Pack a map of sidebar/snap fields in a single background `spawn_blocking` task
-    /// when a Tokio runtime is active, avoiding N separate task spawns and keeping
-    /// JSON serialization + deflate off the `present.unified` hot path.
-    pub fn from_hot_batch(fields: serde_json::Map<String, serde_json::Value>) -> Vec<(String, Self)> {
-        let Ok(h) = tokio::runtime::Handle::try_current() else {
+    /// Stage a `serde_json::Value` for background compression in a caller-owned batch
+    /// (`spawn_deferred_batch`), avoiding separate `spawn_blocking` tasks per field.
+    pub fn new_pending(value: serde_json::Value, work: &mut Vec<Arc<DeferredPack>>) -> Self {
+        if !value.is_object() && !value.is_array() {
+            return Self::Small(value);
+        }
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let est = quick_est_bytes(&value);
+            let deferred = DeferredPack::new(Arc::new(value), est);
+            work.push(Arc::clone(&deferred));
+            return Self::Pending(deferred);
+        }
+        Self::from(value)
+    }
+
+    /// Stage an array of shared `Arc<Value>` items for background compression in a caller-owned
+    /// batch (`spawn_deferred_batch`), enabling zero-deep-clone incremental assembly (`projects`, `jump`)
+    /// and O(1) `Arc::ptr_eq` element skips in `view.delta`.
+    pub fn new_pending_array(items: Vec<Arc<serde_json::Value>>, work: &mut Vec<Arc<DeferredPack>>) -> Self {
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let est = (items.len().saturating_mul(16)).clamp(256, 64 << 10);
+            let arc: Arc<[Arc<serde_json::Value>]> = Arc::from(items);
+            let deferred = DeferredPack::new_array(arc, est);
+            work.push(Arc::clone(&deferred));
+            return Self::Pending(deferred);
+        }
+        let arc: Arc<[Arc<serde_json::Value>]> = Arc::from(items);
+        match Self::pack_array(&arc) {
+            Some(Self::Deflated(data, ids, size, array_len)) => {
+                let w = arc.iter().map(|v| crate::json_budget::weight(v)).sum::<usize>()
+                    + arc.len() * std::mem::size_of::<Arc<Value>>();
+                if w <= HOT_PACKED_ITEM_MAX {
+                    let _ = hot_packed_put(&data, HotValue::Array(arc), w);
+                }
+                Self::Deflated(data, ids, size, array_len)
+            }
+            Some(other) => other,
+            None => Self::Small(Value::Array(arc.iter().map(|v| (**v).clone()).collect())),
+        }
+    }
+
+    /// Like `from_hot_batch`, but appends deferred packs into `work` so the caller can spawn
+    /// one combined `spawn_blocking` task across multiple maps/fields.
+    pub fn from_hot_batch_into(
+        fields: serde_json::Map<String, serde_json::Value>,
+        work: &mut Vec<Arc<DeferredPack>>,
+    ) -> Vec<(String, Self)> {
+        if tokio::runtime::Handle::try_current().is_err() {
             return fields.into_iter().map(|(k, v)| (k, Self::from(v))).collect();
-        };
+        }
         let mut out = Vec::with_capacity(fields.len());
-        let mut work: Vec<Arc<DeferredPack>> = Vec::with_capacity(fields.len());
         for (k, v) in fields {
             if !v.is_object() && !v.is_array() {
                 out.push((k, Self::Small(v)));
@@ -602,7 +730,15 @@ impl Packed {
                 out.push((k, Self::Pending(deferred)));
             }
         }
-        if !work.is_empty() {
+        out
+    }
+
+    /// Spawn a single background `spawn_blocking` task to compress all staged `DeferredPack`s.
+    pub fn spawn_deferred_batch(work: Vec<Arc<DeferredPack>>) {
+        if work.is_empty() {
+            return;
+        }
+        if let Ok(h) = tokio::runtime::Handle::try_current() {
             #[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
             let pending = crate::memory_bench::Pending::new();
             h.spawn_blocking(move || {
@@ -613,7 +749,20 @@ impl Packed {
                 #[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
                 drop(pending);
             });
+        } else {
+            for d in &work {
+                d.finish();
+            }
         }
+    }
+
+    /// Pack a map of sidebar/snap fields in a single background `spawn_blocking` task
+    /// when a Tokio runtime is active, avoiding N separate task spawns and keeping
+    /// JSON serialization + deflate off the `present.unified` hot path.
+    pub fn from_hot_batch(fields: serde_json::Map<String, serde_json::Value>) -> Vec<(String, Self)> {
+        let mut work: Vec<Arc<DeferredPack>> = Vec::with_capacity(fields.len());
+        let out = Self::from_hot_batch_into(fields, &mut work);
+        Self::spawn_deferred_batch(work);
         out
     }
 
@@ -767,6 +916,28 @@ impl Packed {
             (buf.raw.len() >= 1024).then(|| Self::Deflated(buf.encode(), None, buf.raw.len(), array_len))
         })
     }
+
+    fn pack_array(items: &[Arc<serde_json::Value>]) -> Option<Self> {
+        struct ArcSliceSer<'a>(&'a [Arc<serde_json::Value>]);
+        impl serde::Serialize for ArcSliceSer<'_> {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                use serde::ser::SerializeSeq;
+                let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
+                for item in self.0 {
+                    seq.serialize_element(item.as_ref())?;
+                }
+                seq.end()
+            }
+        }
+        if !items.iter().all(|v| within_depth(v, 119)) {
+            return None;
+        }
+        let array_len = u32::try_from(items.len()).ok();
+        with_buffers(|buf| {
+            serde_json::to_writer(&mut buf.raw, &ArcSliceSer(items)).expect("serialize JSON array");
+            (buf.raw.len() >= 1024).then(|| Self::Deflated(buf.encode(), None, buf.raw.len(), array_len))
+        })
+    }
 }
 
 // A deeply nested value outside serde_json's default decode limit must
@@ -787,7 +958,10 @@ impl Packed {
             Self::Small(v) => std::borrow::Cow::Borrowed(v),
             Self::Deflated(data, _, size, _) => std::borrow::Cow::Owned(
                 Originals::take(data)
-                    .or_else(|| hot_packed_get(data).map(Arc::unwrap_or_clone))
+                    .or_else(|| hot_packed_get(data).map(|hv| match hv {
+                        HotValue::One(v) => Arc::unwrap_or_clone(v),
+                        HotValue::Array(items) => Value::Array(items.iter().map(|v| (**v).clone()).collect()),
+                    }))
                     .unwrap_or_else(|| with_buffers(|buf| buf.decode(data, *size)))),
             Self::Pending(d) => d.get(),
         }
@@ -799,8 +973,19 @@ impl Packed {
     pub fn try_get_hot(&self) -> Option<PackedRef<'_>> {
         match self {
             Self::Small(v) => Some(PackedRef::Borrowed(v)),
-            Self::Deflated(data, _, _, _) => hot_packed_get(data).map(PackedRef::Shared),
+            Self::Deflated(data, _, _, _) => hot_packed_get(data).map(|hv| hv.to_packed_ref()),
             Self::Pending(d) => d.try_get_hot(),
+        }
+    }
+
+    /// Borrow a shared `Arc<[Arc<Value>]>` array directly from live `Pending` or `HOT_PACKED`
+    /// with zero JSON cloning and zero decompression.
+    #[inline]
+    pub fn try_get_hot_array(&self) -> Option<Arc<[Arc<Value>]>> {
+        match self {
+            Self::Small(_) => None,
+            Self::Deflated(data, _, _, _) => hot_packed_get(data).and_then(|hv| hv.as_array_arc()),
+            Self::Pending(d) => d.try_get_hot_array(),
         }
     }
 
@@ -811,13 +996,16 @@ impl Packed {
             Self::Small(v) => PackedRef::Borrowed(v),
             Self::Deflated(data, _, size, _) => {
                 if let Some(hit) = hot_packed_get(data) {
-                    return PackedRef::Shared(hit);
+                    return hit.to_packed_ref();
                 }
                 let val = Originals::take(data)
                     .unwrap_or_else(|| with_buffers(|buf| buf.decode(data, *size)));
                 let w = crate::json_budget::weight(&val);
                 if w <= HOT_PACKED_ITEM_MAX {
-                    PackedRef::Shared(hot_packed_put(data, Arc::new(val), w))
+                    match hot_packed_put(data, HotValue::One(Arc::new(val)), w) {
+                        HotValue::One(arc) => PackedRef::Shared(arc),
+                        HotValue::Array(items) => PackedRef::Owned(Value::Array(items.iter().map(|v| (**v).clone()).collect())),
+                    }
                 } else {
                     PackedRef::Owned(val)
                 }
