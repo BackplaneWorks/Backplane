@@ -41,7 +41,7 @@ fn labels(v: &Value) -> Vec<&str> { v["files"]["rows"].as_array().into_iter().fl
     let mut evs = vec![];
     for (p, d) in [("x", &x), ("y", &y)] {
         std::fs::create_dir_all(d.join("mech")).unwrap(); std::fs::create_dir_all(d.join("mfg")).unwrap();
-        for (f, t) in [("a.txt", "a"), ("note.md", "# note"), ("b.kicad_pcb", "(kicad_pcb)"), ("b.kicad_pro", "{}"), ("b.kicad_sch", "(kicad_sch)"), ("c.kicad_pcb", "(kicad_pcb)"), ("mech/p.stl", "solid p"), ("mfg/b-F_Cu.gtl", "G04 x*\nM02*\n")] { std::fs::write(d.join(f), t).unwrap() }
+        for (f, t) in [("a.txt", "a"), ("note.md", "# note"), ("b.kicad_pcb", "(kicad_pcb)"), ("b.kicad_pro", "{}"), ("b.kicad_sch", "(kicad_sch)"), ("sys.kicad_mbsch", r#"(kicad_mbsch (title "s") (module "c" (pcb "c.kicad_pcb")))"#), ("c.kicad_pcb", "(kicad_pcb)"), ("mech/p.stl", "solid p"), ("mfg/b-F_Cu.gtl", "G04 x*\nM02*\n")] { std::fs::write(d.join(f), t).unwrap() }
         evs.push(json!({"$":"ProjectCreated","id":p,"title":p,"root":d.to_string_lossy(),"at":1}));
         evs.push(json!({"$":"ThreadCreated","id":format!("t{p}"),"project":p,"title":p,"env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}));
     }
@@ -49,14 +49,14 @@ fn labels(v: &Value) -> Vec<&str> { v["files"]["rows"].as_array().into_iter().fl
     let root = x.to_string_lossy().into_owned(); let words = offdisk::words(&root);
     let mut near = Window::new(&hub, "ty"); near.ask("", "").await; near.ask("view", "files").await; let mut n = 0;
     for (page, presses, open) in [("files", vec![("view", "files")], "files"), ("text", vec![("view", "files"), ("fm-open", "note.md")], "text"), ("picked", vec![("view", "files"), ("fm-open", "c.kicad_pcb")], "board"),
-        ("gerbers", vec![("view", "gerbers")], "board"), ("mech", vec![("view", "mech")], "mech"), ("board", vec![("view", "board")], "board")] {
+        ("gerbers", vec![("view", "gerbers")], "board"), ("mech", vec![("view", "mech")], "mech"), ("board", vec![("view", "board")], "board"), ("system", vec![("view", "system")], "system")] {
         let mut far = Window::new(&hub, "tx"); far.ask("", "").await;
         for (a, v) in &presses { far.ask(a, v).await; }
         let (v, _) = far.ask("", "").await; assert_eq!(v["open"], open, "{page}: {v}");
         if page == "files" { assert!(labels(&v).contains(&"a.txt"), "{v}") }
         let quiet = reach::tests::silence(&root); let t0 = Instant::now();
         // what is kept is old after LATE at most, and its look is late SAY later: the pages that say it, until then
-        let worded = matches!(page, "files" | "text" | "mech"); while t0.elapsed() < if worded { offdisk::LATE * 2 + offdisk::SAY } else { offdisk::LATE * 2 } {
+        let worded = matches!(page, "files" | "text" | "mech" | "system"); while t0.elapsed() < if worded { offdisk::LATE * 2 + offdisk::SAY } else { offdisk::LATE * 2 } {
             let (_, took) = far.ask("", "").await; assert!(took < SOON, "{page}: a picture took {took:?}");
             n += 1; let v = format!("{n}"); let w = tokio::time::timeout(SOON, hub.commit(&json!({"$":"SettingSet","key":KEPT,"value":v,"at":3}))).await; assert!(matches!(w, Ok(Ok(_))), "{page}: a change of the state waits, or failed: {w:?}");
             let mut read = false; for _ in 0..250 { let (p, v) = (pol.clone(), v.clone()); if tokio::task::spawn_blocking(move || p.with_state(|st| st.settings.get(KEPT) == Some(&v))).await.unwrap() == Some(true) { read = true; break } tokio::time::sleep(Duration::from_millis(10)).await }
@@ -68,11 +68,21 @@ fn labels(v: &Value) -> Vec<&str> { v["files"]["rows"].as_array().into_iter().fl
             // the other project's new file, by its watcher
             std::fs::write(y.join("new.txt"), "n").unwrap(); let t = Instant::now(); loop { if labels(&near.ask("", "").await.0).contains(&"new.txt") { break } assert!(t.elapsed() < Duration::from_secs(15), "a change in the other folder is not seen"); tokio::time::sleep(Duration::from_millis(100)).await }
         }
+        if page == "system" {
+            assert_eq!(v["empty"], words.as_str(), "{v}");
+            // a board of it: not looked for, so not opened, and the page stays
+            let full = x.join("c.kicad_pcb").to_string_lossy().replace('\\', "/"); let (v, took) = far.ask("system-board", &full).await;
+            assert!(took < SOON && v["open"] == "system", "a press on a system's board looked at the folder, {took:?}: {}", v["open"]);
+        }
         // a press in the silent folder: the first one waits for it, the next do not
         for (a, v) in presses.iter().chain(&[("view", "files"), ("view", "schematic")]) { let (_, took) = far.ask(a, v).await; assert!(took < SOON, "{page}: {a} {v} took {took:?}"); }
         let (_, took) = far.ask("view", "files").await; assert!(took < SOON, "{page}: {took:?}");
         // back: drawn without a press
         drop(quiet); let t = Instant::now();
+        if page == "system" { // and its board opens again
+            let full = x.join("c.kicad_pcb").to_string_lossy().replace('\\', "/"); far.ask("view", "system").await;
+            loop { if far.ask("system-board", &full).await.0["open"] == "board" { break } assert!(t.elapsed() < Duration::from_secs(15), "its board does not open again"); tokio::time::sleep(Duration::from_millis(50)).await }
+        }
         loop { let v = far.ask("", "").await.0; if v["open"] != "files" || (labels(&v).contains(&"a.txt") && v["files"]["error"] == "") { break } assert!(t.elapsed() < Duration::from_secs(15), "{page}: not back: {v}"); tokio::time::sleep(Duration::from_millis(50)).await }
     }
 }
