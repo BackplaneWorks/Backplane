@@ -376,14 +376,11 @@ os.execv(sys.executable, [sys.executable, {P("bin", "standin_rows.py")!r}] + a)
                 if source:
                     shutil.copyfile(source, legacy)
                 else:
-                    # Minimal 0.67 ZIP, without optional caches and thumbnail.
+                    # A box saved by 0.67, without the optional caches and thumbnail.
+                    document = os.path.join(REPO, "test", "fixtures", "solidcraft", "box-95.json")
                     with zipfile.ZipFile(legacy, "w") as archive:
+                        archive.write(document, "document.json")
                         archive.writestr("container.json", '{"format":"solidcraft-container/1"}')
-                        archive.writestr("document.json", json.dumps({
-                            "format": "solidcraft/95", "name": "old", "units": "mm", "next_id": 2,
-                            "features": [{"type": "box", "name": "Box1", "id": 1, "operation": "new_body",
-                                          "corner": [0, 0, 0], "length": "4", "width": "5", "height": "3"}],
-                        }))
                 before = sha256_file(legacy)
                 attach = {"project": P("proj"), "file": legacy, "display": DISP}
                 for _ in range(120):
@@ -396,7 +393,13 @@ os.execv(sys.executable, [sys.executable, {P("bin", "standin_rows.py")!r}] + a)
                     raise RuntimeError(f"Legacy design never became ready: {session}")
                 pid = session["pid"]
                 control_token = read_proc_env_var(pid, "SOLIDCRAFT_CONTROL_TOKEN")
-                tabs = sc_exec(session["control_port"], control_token, "document.list")["documents"]
+                for _ in range(50):
+                    tabs = sc_exec(session["control_port"], control_token, "document.list")["documents"]
+                    if any(d.get("active") and d.get("path") == legacy for d in tabs):
+                        break
+                    time.sleep(0.1)
+                else:
+                    raise RuntimeError(f"SolidCraft did not open {legacy}: {tabs}")
                 clean = any(d.get("active") and d.get("path") == legacy and d.get("dirty") is False for d in tabs)
                 rpc(PORT, tok, "editor.solidcraft.close", {"project": P("proj")})
                 for _ in range(100):

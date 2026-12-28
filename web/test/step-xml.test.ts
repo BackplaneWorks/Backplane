@@ -1,13 +1,20 @@
 // Bun has no XML DOM. Exercise the staging function in Chromium without loading SolidCraft.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { chromium, type Browser, type Page } from "../../tools/browser/node_modules/playwright-core";
+import { existsSync, readFileSync } from "node:fs";
+import type { Browser, Page } from "../../tools/browser/node_modules/playwright-core";
 
+// As in the browser E2Es, install tools/browser and either Chrome or Playwright Chromium.
+const pw = new URL("../../tools/browser/node_modules/playwright-core/index.mjs", import.meta.url);
+const chromium = existsSync(pw) && (await import(pw.href)).chromium;
+const chrome = Bun.which("google-chrome") || Bun.which("chromium") || chromium?.executablePath?.();
+const enabled = Boolean(chromium && chrome && existsSync(chrome));
+const browserTest = test.skipIf(!enabled);
 let browser: Browser;
 let page: Page;
 
 beforeAll(async () => {
-  browser = await chromium.launch(Bun.which("google-chrome") ? { channel: "chrome" } : {});
+  if (!enabled) return;
+  browser = await chromium.launch({ executablePath: chrome });
   page = await browser.newPage();
   const source = readFileSync(new URL("../src/browser-mode/step-xml.js", import.meta.url), "utf8");
   await page.evaluate(async code => {
@@ -35,7 +42,7 @@ function stage(body: string) {
 
 const part = (file: string) => `<ExternalItem><Id>${file}</Id></ExternalItem>`;
 
-test("stageStepXml renames file references once and preserves display names", async () => {
+browserTest("stageStepXml renames file references once and preserves display names", async () => {
   const result = await stage(part("./gear.STP") +
     '<FileLocationIdentification><Identifier id="gear.STP"/></FileLocationIdentification>' +
     '<Product><Id>gear.STP</Id></Product>');
@@ -45,7 +52,7 @@ test("stageStepXml renames file references once and preserves display names", as
   expect(result.xml).toContain("<Product><Id>gear.STP</Id></Product>");
 });
 
-test("stageStepXml warns once for a missing part and stages the rest", async () => {
+browserTest("stageStepXml warns once for a missing part and stages the rest", async () => {
   const result = await stage(part("missing.step").repeat(2) + part("gear.step"));
   expect(result.warnings).toHaveLength(1);
   expect(result.warnings[0]).toContain("mech/missing.step");
@@ -54,17 +61,17 @@ test("stageStepXml warns once for a missing part and stages the rest", async () 
   expect(result.xml).toContain("<Id>tmp-1.step</Id>");
 });
 
-test("stageStepXml propagates storage failures", async () => {
+browserTest("stageStepXml propagates storage failures", async () => {
   await expect(stage(part("failed.step"))).rejects.toThrow("Disk full");
 });
 
-test("stageStepXml allows 200 distinct siblings and counts missing files", async () => {
+browserTest("stageStepXml allows 200 distinct siblings and counts missing files", async () => {
   const full = Array.from({ length: 200 }, (_, i) => part(i + ".step")).join("");
   expect((await stage(full + part("0.step"))).staged).toHaveLength(200);
   await expect(stage(part("missing.step") + full)).rejects.toThrow("over 200");
 });
 
-test("stageStepXml rejects nested, absolute and traversal paths", async () => {
+browserTest("stageStepXml rejects nested, absolute and traversal paths", async () => {
   const files = ["sub/a.step", "/a.step", "../a.step", "..\\a.stp", "C:a.step"];
   await Promise.all(files.map(file => expect(stage(part(file))).rejects.toThrow("nested part paths")));
-});
+}, 15000);
