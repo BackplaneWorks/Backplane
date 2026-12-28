@@ -1,0 +1,44 @@
+{
+  "features": [
+    {
+      "body_names": [
+        "Body1"
+      ],
+      "corner": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "height": "3",
+      "id": 1,
+      "length": "4",
+      "name": "Box1",
+      "operation": "new_body",
+      "param_names": [
+        "d1",
+        "d2",
+        "d3"
+      ],
+      "suppressed": false,
+      "type": "box",
+      "width": "5"
+    }
+  ],
+  "format": "solidcraft/95",
+  "format_pending": [
+    "intended-contacts",
+    "parameter-namespaces",
+    "plane-trim",
+    "shell-separated-bodies",
+    "split-face-per-face-body",
+    "user-parameter-groups"
+  ],
+  "name": "old",
+  "next_component_color_index": 0,
+  "next_id": 2,
+  "params": [],
+  "reserved_body_names": [
+    "Body1"
+  ],
+  "units": "mm"
+}
