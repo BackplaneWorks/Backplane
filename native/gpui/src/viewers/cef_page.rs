@@ -191,7 +191,7 @@ impl CefPage {
         let id = t.id.load(std::sync::atomic::Ordering::Relaxed); if id == 0 { return }
         let (url, tab) = (t.st.lock().unwrap().url.clone(), Arc::as_ptr(t) as usize);
         let Some(target) = t.target() else { return }; // (its answer wakes the page)
-        let key = format!("{id}|{url}"); if self.attached.last() == Some(&key) { return }
+        let key = format!("{id}|{target}|{url}"); if self.attached.last() == Some(&key) { return }
         self.attached.push(key);
         let targets = self.tabs.iter().map(|t| t.st.lock().unwrap().url.clone()).collect::<Vec<_>>();
         let own = self.own.as_ref().filter(|(k, _)| *k == tab && !self.taken && !self.binding.bound()).map(|(_, u)| u.clone());
