@@ -5,7 +5,9 @@
 use super::{session::{Seam, Session}, *};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// The stand-in: one JSON line in, one out. State in `$S`: `path` (the design's file), `dirty`, `log` (one line per start and call).
+/// The stand-in: one JSON line in, one out. State in `$S`: `path` (the design's file), `dirty`, `log` (one line per start and call),
+/// `doc` (the tab it is on) and `rev`. Its own changes leave `dirty` empty; a test that writes "1" there is the person, and moves the
+/// revision `document.revision` tells, as the real program does. `closed`: the tab it was on is gone.
 const SERVER: &str = r#"#!/bin/sh
 S="__STATE__"
 echo "start $*" >> "$S/log"
@@ -22,7 +24,14 @@ while IFS= read -r line; do
   path=$(printf '%s' "$line" | sed -n 's/.*"path":"\([^"]*\)".*/\1/p')
   cmd=$(printf '%s' "$line" | sed -n 's/.*"command":"\([^"]*\)".*/\1/p')
   echo "call $name $cmd $path" >> "$S/log"
+  if [ -f "$S/closed" ]; then case "$name $line" in
+    open*|new_design*) rm "$S/closed";;
+    *) bad "$id" "no open design matches"; continue;; esac; fi
+  doc=main; [ -s "$S/doc" ] && doc=$(cat "$S/doc")
+  bump() { echo x >> "$S/rev"; }
   case "$name" in
+    new_design) case "$line" in *'"new_tab":true'*) ;; *) [ -f "$S/dirty" ] && echo "DISCARDED" >> "$S/log";; esac
+      bump; printf 'new%s' "$(wc -l < "$S/rev" | tr -d ' ')" > "$S/doc"; : > "$S/path"; rm -f "$S/dirty"; ok "$id" "{}";;
     inspect_design)
       if [ -f "$S/inspect_fail" ]; then bad "$id" "editor busy"; continue; fi
       if [ -f "$S/inspect_no_dirty" ]; then ok "$id" "{\\\"path\\\":null,\\\"timeline\\\":[]}"; continue; fi
@@ -40,15 +49,19 @@ while IFS= read -r line; do
       ok "$id" "{\\\"undo\\\":$u,\\\"path\\\":$p,\\\"dirty\\\":$d,\\\"timeline\\\":[{\\\"id\\\":1,\\\"name\\\":\\\"Base\\\"}],\\\"params\\\":[]}";;
     measure) if [ -f "$S/die_once" ]; then rm "$S/die_once"; echo "kernel panic" >&2; exit 3; fi
       ok "$id" "{\\\"bodies\\\":[{\\\"name\\\":\\\"Body1\\\",\\\"closed\\\":true,\\\"bbox\\\":{\\\"min\\\":[0,0,0],\\\"max\\\":[4,2,1]},\\\"volume_mm3\\\":8}],\\\"body_count\\\":1,\\\"total\\\":{\\\"volume_mm3\\\":8}}";;
-    open) printf '%s' "$path" > "$S/path"; case "$path" in *.step) : > "$S/path";; esac; rm -f "$S/dirty" "$S/untouched_import" "$S/edited_import"; ok "$id" "{}";;
+    open) printf '%s' "$path" > "$S/path"; case "$path" in *.step) : > "$S/path";; esac; rm -f "$S/dirty" "$S/untouched_import" "$S/edited_import"; printf '%s' "$path" > "$S/doc"; ok "$id" "{}";;
     save) [ -n "$path" ] && printf '%s' "$path" > "$S/path"; rm -f "$S/dirty" "$S/untouched_import" "$S/edited_import"; n=$(grep -c "call save" "$S/log"); printf 'saved %s' "$n" > "$(cat "$S/path")"; ok "$id" "{}";;
     export) [ -n "$path" ] && printf 'exported-%s' "$(grep -c "call export" "$S/log")" > "$path"; ok "$id" "{}";;
-    run_script) case "$line" in *'"dry_run":true'*) ;; *) : > "$S/dirty";; esac; ok "$id" "{}";;
+    run_script) case "$line" in *'"dry_run":true'*) ;; *) bump; : > "$S/dirty";; esac; ok "$id" "{}";;
+    batch) bump; : > "$S/dirty"; bad "$id" "step 2 failed";;
     execute) case "$cmd" in
+        document.revision) n=0; [ -f "$S/rev" ] && n=$(wc -l < "$S/rev" | tr -d ' '); d=0; [ -f "$S/dirty" ] && d=$(wc -c < "$S/dirty" | tr -d ' ')
+          ok "$id" "{\\\"document_id\\\":\\\"$doc\\\",\\\"revision\\\":$((n * 100 + d))}";;
+        file.revert_saved) rm -f "$S/dirty"; ok "$id" "{}";;
         hang) exec sleep 600;;
-        slow) sleep 1; : > "$S/dirty"; ok "$id" "{}";;
+        slow) sleep 1; bump; : > "$S/dirty"; ok "$id" "{}";;
         bad) bad "$id" "no such edge";;
-        *) : > "$S/dirty"; ok "$id" "{}";; esac;;
+        *) bump; : > "$S/dirty"; ok "$id" "{}";; esac;;
     screenshot) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"image","data":"AAAA","mimeType":"image/png"},{"type":"text","text":"{}"}]}}\n' "$id";;
     cancel) ok "$id" "cancelled";;
     running) if [ -f "$S/works" ]; then ok "$id" "{\\\"running\\\":[{\\\"id\\\":1}]}"; else ok "$id" "{\\\"running\\\":[]}"; fi;;
@@ -73,6 +86,23 @@ fn rig() -> Rig {
     Rig { _tmp: tmp, root, state, seam, pane, s }
 }
 impl Rig {
+    /// A hub, so the person is asked in the pane's banner.
+    async fn with_hub(&mut self) {
+        let home = crate::plat::tmp::short_dir("sc-choice").join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let cfg = crate::hub::Cfg { home, version: "0.14.0".into(), commit: "test".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        self.s.hub = Some(crate::hub::Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap());
+    }
+    /// The pane is open and the person can be asked; what they do not answer runs out after `limit`.
+    async fn paned(limit: Duration) -> Rig {
+        let mut r = rig(); r.pane.store(true, Ordering::SeqCst); r.with_hub().await;
+        r.s.interactive_gate = Some(true); r.s.ask = (limit, Duration::from_millis(50)); r
+    }
+    fn banner(&self) -> Value { crate::solidcraft::embed::coedit_state_for_test(&self.root.to_string_lossy()) }
+    async fn asked(&self) {
+        tokio::time::timeout(Duration::from_secs(10), async { while self.banner()["state"] != "waiting_save" { tokio::time::sleep(Duration::from_millis(10)).await } }).await.expect("the banner asks");
+    }
+    fn person_edits(&self) { std::fs::write(self.state.join("dirty"), "1").unwrap() }
     fn log(&self) -> String { std::fs::read_to_string(self.state.join("log")).unwrap_or_default() }
     async fn call(&self, tool: &str, a: Value) -> (bool, Value) { self.s.call(&self.seam, tool, &a, &|_| Box::pin(async { Ok(()) })).await }
     /// A design saved in the project and open in the session.
@@ -202,8 +232,8 @@ async fn bridged_dirty_buffer_blocks_agent_edits_and_fails_closed_on_probe_error
     assert!(!ok, "{v}");
     assert_eq!(v["coedit"]["blocked"], "unsaved_user_edits", "{v}");
     assert_eq!(std::fs::read_to_string(&f).unwrap(), "saved 1", "file on disk untouched");
-    // 2. Agent replace (`open`) is blocked.
-    let (ok, v) = r.call("open", json!({"path":"a.sc"})).await;
+    // 2. A batch is blocked the same.
+    let (ok, v) = r.call("batch", json!({"commands":[]})).await;
     assert!(!ok && v["coedit"]["blocked"] == "unsaved_user_edits", "{v}");
     // 3. Agent `save` is blocked (does not silently bake user's unsaved work).
     let (ok, v) = r.call("save", json!({})).await;
@@ -239,11 +269,7 @@ async fn bridged_dirty_buffer_unblocks_on_save_and_refuses_on_keep() {
     // A slow bridge can take longer to probe the document than a fixed
     // delay. Only answer a prompt after the session has published it.
     use crate::solidcraft::embed::{coedit_gate, coedit_state_for_test, CoeditDecision};
-    let base = crate::plat::tmp::short_dir("sc-choice");
-    let home = base.join("home");
-    std::fs::create_dir_all(&home).unwrap();
-    let cfg = crate::hub::Cfg { home, version: "0.14.0".into(), commit: "test".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
-    r.s.hub = Some(crate::hub::Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap());
+    r.with_hub().await;
     let root = r.root.to_string_lossy();
     let choose = async |decision: CoeditDecision| {
         tokio::time::timeout(Duration::from_secs(10), async {
@@ -269,6 +295,111 @@ async fn bridged_dirty_buffer_unblocks_on_save_and_refuses_on_keep() {
     );
     assert!(ok, "edit should proceed after user Save & Continue: {v}");
     assert_eq!(std::fs::read_to_string(&f).unwrap(), "saved 1");
+}
+
+const LONG: Duration = Duration::from_secs(60);
+
+#[tokio::test]
+async fn the_agents_own_unsaved_design_never_waits_for_the_person() {
+    let r = Rig::paned(LONG).await;
+    let go = async {
+        // a design without a file: nothing can be saved after an edit, so it stays unsaved from one call to the next
+        for (tool, a) in [("new_design", json!({})), ("execute", json!({"command":"solid.box"})), ("execute", json!({"command":"solid.fillet"})), ("save", json!({"path":"mech/new.sc"}))] {
+            if tool == "save" { std::fs::create_dir_all(r.root.join("mech")).unwrap() }
+            let (ok, v) = r.call(tool, a).await; assert!(ok, "{tool}: {v}");
+        }
+        // a batch that fails half way leaves its first steps unsaved
+        let (ok, v) = r.call("batch", json!({"commands":[]})).await; assert!(!ok && v.to_string().contains("step 2 failed"), "{v}");
+        let (ok, v) = r.call("execute", json!({"command":"solid.box"})).await; assert!(ok, "{v}");
+        assert_eq!(bp(&v)["saved"], r.root.join("mech/new.sc").to_string_lossy().as_ref());
+        // and so does one that is put back
+        r.call("batch", json!({"commands":[]})).await;
+        let (ok, v) = r.s.checkpoint(&r.seam, &json!({"action":"restore"}), &|_| Box::pin(async { Ok(()) })).await; assert!(ok, "{v}");
+        assert_eq!(v["design"]["unsaved"], false, "{v}");
+    };
+    tokio::time::timeout(Duration::from_secs(20), go).await.expect("nothing waits");
+    // the person's edit on top of it is theirs
+    r.call("new_design", json!({})).await; r.call("execute", json!({"command":"solid.box"})).await; r.person_edits();
+    let ((ok, v), ()) = tokio::join!(r.call("execute", json!({"command":"solid.box"})), async { r.asked().await; assert_eq!(r.banner()["document_id"].as_str().unwrap().get(..3), Some("new"), "{}", r.banner()); assert_eq!(r.banner()["file"], "");
+        crate::solidcraft::embed::coedit_gate(&r.root.to_string_lossy()).resolve(crate::solidcraft::embed::CoeditDecision::Keep) });
+    assert!(!ok && v["coedit"]["blocked"] == "user_kept_edits", "{v}");
+}
+
+#[tokio::test]
+async fn an_interrupted_edit_is_still_the_agents() {
+    let r = Rig::paned(LONG).await; r.call("new_design", json!({})).await;
+    let cut = tokio::time::timeout(Duration::from_millis(500), r.call("execute", json!({"command":"slow"}))).await; assert!(cut.is_err());
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let (ok, v) = tokio::time::timeout(Duration::from_secs(10), r.call("execute", json!({"command":"solid.box"}))).await.expect("nothing waits"); assert!(ok, "{v}");
+}
+
+#[tokio::test]
+async fn work_elsewhere_goes_on_over_the_persons_unsaved_edits() {
+    let r = Rig::paned(LONG).await; r.opened().await; std::fs::write(r.root.join("b.sc"), "b0").unwrap();
+    let go = async {
+        r.person_edits(); let (ok, v) = r.call("open", json!({"path":"b.sc"})).await; assert!(ok, "{v}");
+        r.person_edits(); let (ok, v) = r.call("execute", json!({"command":"document.activate","params":{"document_id":"x"}})).await; assert!(ok, "{v}");
+        r.person_edits(); let (ok, v) = r.call("new_design", json!({"new_tab":true})).await; assert!(ok, "{v}");
+        // one that would take the open design's place gets its own tab
+        r.person_edits(); let (ok, v) = r.call("new_design", json!({})).await; assert!(ok, "{v}");
+    };
+    tokio::time::timeout(Duration::from_secs(10), go).await.expect("nothing waits");
+    assert!(!r.log().contains("DISCARDED"), "{}", r.log()); assert!(r.banner().is_null());
+}
+
+#[tokio::test]
+async fn others_go_on_while_a_call_waits_for_the_person() {
+    let r = Arc::new(Rig::paned(LONG).await); r.opened().await; r.person_edits();
+    let spawn = |r: &Arc<Rig>| { let r = r.clone(); tokio::spawn(async move { r.call("execute", json!({"command":"solid.box"})).await }) };
+    let one = spawn(&r); r.asked().await; let first = r.banner()["request"].clone();
+    let quick = async {
+        let st = r.s.status(&r.seam).await; assert_eq!(st["waiting_for_person"]["tool"], "execute", "{st}"); assert!(st.get("busy").is_none(), "{st}");
+        for t in ["running", "cancel", "measure"] { let (ok, v) = r.call(t, json!({})).await; assert!(ok, "{t}: {v}"); }
+    };
+    tokio::time::timeout(Duration::from_secs(5), quick).await.expect("nothing queues behind the question");
+    // a second call asks too; stopped, it leaves the first one's question up
+    let two = spawn(&r); tokio::time::timeout(Duration::from_secs(5), async { while r.banner()["request"] == first { tokio::time::sleep(Duration::from_millis(10)).await } }).await.unwrap();
+    two.abort(); tokio::time::timeout(Duration::from_secs(5), async { while r.banner()["request"] != first { tokio::time::sleep(Duration::from_millis(10)).await } }).await.expect("the first question is back");
+    // one answer reaches everybody who waits, and the banner goes
+    let three = spawn(&r); tokio::time::timeout(Duration::from_secs(5), async { while r.banner()["request"] == first { tokio::time::sleep(Duration::from_millis(10)).await } }).await.unwrap();
+    std::fs::remove_file(r.state.join("dirty")).unwrap();
+    crate::solidcraft::embed::coedit_gate(&r.root.to_string_lossy()).resolve(crate::solidcraft::embed::CoeditDecision::Save);
+    for t in [one, three] { let (ok, v) = tokio::time::timeout(Duration::from_secs(10), t).await.unwrap().unwrap(); assert!(ok, "{v}"); }
+    assert!(r.banner().is_null());
+    // stopped: no banner stays, and an old answer is nobody's
+    r.person_edits(); let four = spawn(&r); r.asked().await; four.abort();
+    tokio::time::timeout(Duration::from_secs(5), async { while !r.banner().is_null() { tokio::time::sleep(Duration::from_millis(10)).await } }).await.expect("the banner goes with the call");
+}
+
+#[tokio::test]
+async fn the_wait_ends_without_the_button() {
+    // saved with the program's own Save
+    let r = Rig::paned(LONG).await; r.opened().await; r.person_edits();
+    let ((ok, v), ()) = tokio::join!(r.call("execute", json!({"command":"solid.box"})), async { r.asked().await; std::fs::remove_file(r.state.join("dirty")).unwrap() });
+    assert!(ok, "{v}"); assert!(r.banner().is_null());
+    // or nobody answers: the agent is told what it can do meanwhile
+    let r = Rig::paned(Duration::from_millis(300)).await; let f = r.opened().await; r.person_edits();
+    let (ok, v) = r.call("execute", json!({"command":"solid.box"})).await;
+    assert!(!ok && v["coedit"]["blocked"] == "no_answer" && v["error"].as_str().unwrap().contains("solidcraft_new_design"), "{v}");
+    assert!(r.banner().is_null()); assert_eq!(std::fs::read_to_string(&f).unwrap(), "v0");
+}
+
+#[tokio::test]
+async fn status_and_running_answer_while_a_call_runs() {
+    let r = Arc::new(rig()); r.opened().await; let r2 = r.clone();
+    let slow = tokio::spawn(async move { r2.call("execute", json!({"command":"hang"})).await }); tokio::time::sleep(Duration::from_millis(300)).await;
+    let st = tokio::time::timeout(Duration::from_secs(5), r.s.status(&r.seam)).await.expect("status does not queue");
+    assert_eq!(st["busy"]["tool"], "execute", "{st}"); assert_eq!(st["running"], true); assert!(st["design"].as_str().unwrap().ends_with("a.sc"));
+    slow.abort();
+}
+
+#[tokio::test]
+async fn a_closed_tab_is_named_and_a_new_one_goes_on() {
+    let r = Rig::paned(LONG).await; r.opened().await; std::fs::write(r.state.join("closed"), "").unwrap();
+    let (ok, v) = r.call("execute", json!({"command":"solid.box"})).await;
+    assert!(!ok && v["coedit"]["blocked"] == "closed" && v["error"].as_str().unwrap().contains("solidcraft_open"), "{v}");
+    let (ok, v) = r.call("new_design", json!({})).await; assert!(ok, "{v}"); assert!(r.log().contains("call new_design"));
+    let (ok, v) = r.call("execute", json!({"command":"solid.box"})).await; assert!(ok, "{v}");
 }
 
 #[tokio::test]
@@ -313,8 +444,8 @@ async fn inactive_dirty_tab_blocks_replace_save_and_checkpoint_restore() {
     let root_str = r.root.to_string_lossy().into_owned();
     crate::solidcraft::embed::set_control_for_test(&root_str, port, "tok", &fa);
 
-    // 1. Replacing/opening inactive dirty tab b.sc is blocked!
-    let (ok, v) = r.call("open", json!({"path":"b.sc"})).await;
+    // 1. Exporting over inactive dirty tab b.sc is blocked! (Opening it only shows the tab: SolidCraft keeps its edits.)
+    let (ok, v) = r.call("export", json!({"path":"b.sc"})).await;
     assert!(!ok && v["coedit"]["blocked"] == "unsaved_user_edits", "{v}");
     // 2. Saving over inactive dirty tab b.sc is blocked!
     let (ok, v) = r.call("save", json!({"path":"b.sc"})).await;
@@ -327,9 +458,9 @@ async fn inactive_dirty_tab_blocks_replace_save_and_checkpoint_restore() {
     // 4. Editing active clean tab a.sc still succeeds!
     let (ok, v) = r.call("execute", json!({"command":"solid.box"})).await;
     assert!(ok, "clean active tab edit should succeed: {v}");
-    // 5. Control document.list failure fails closed on write/replace!
+    // 5. Control document.list failure fails closed on write!
     fail_list.store(true, Ordering::SeqCst);
-    let (ok, v) = r.call("open", json!({"path":"b.sc"})).await;
+    let (ok, v) = r.call("save", json!({"path":"b.sc"})).await;
     assert!(!ok && v["coedit"]["blocked"] == "busy", "must fail closed on tab list error: {v}");
 
     crate::solidcraft::embed::set_live_for_test(&root_str, false);
@@ -403,7 +534,7 @@ async fn untouched_step_import_allows_bridged_open_and_edited_import_blocks_it()
     // 2. Real user edit on the imported STEP (`undo: 1`): MUST trip the unsaved-edits guard!
     undo_count.store(1, Ordering::SeqCst);
     std::fs::write(r.state.join("edited_import"), "1").unwrap();
-    let (ok, v) = r.call("open", json!({"path": "key_switch.sc"})).await;
+    let (ok, v) = r.call("execute", json!({"command": "solid.box"})).await;
     assert!(!ok && v["coedit"]["blocked"] == "unsaved_user_edits", "edited STEP import must trip guard: {v}");
 
     crate::solidcraft::embed::set_live_for_test(&root_str, false);

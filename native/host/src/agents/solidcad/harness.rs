@@ -29,7 +29,7 @@ pub enum Class {
 }
 
 /// Commands run through `execute` that only read (prefixes; everything else through `execute` or `batch` counts as an edit).
-const READ_COMMANDS: &[&str] = &["inspect.", "view.", "select.", "parameters.list", "parameters.users", "parameters.graph", "parameters.complete", "engine.describe", "engine.script_types", "document.list", "doc.recovery_list", "sketch.inspect", "render.status", "render.preflight", "measure."];
+const READ_COMMANDS: &[&str] = &["inspect.", "view.", "select.", "parameters.list", "parameters.users", "parameters.graph", "parameters.complete", "engine.describe", "engine.script_types", "document.list", "document.revision", "doc.recovery_list", "sketch.inspect", "render.status", "render.preflight", "measure."];
 
 pub fn class(tool: &str, args: &Value) -> Class {
     match tool {
@@ -40,12 +40,29 @@ pub fn class(tool: &str, args: &Value) -> Class {
         "open" | "new_design" => Class::Replace,
         "run_script" => Class::Edit, // even a dry run temporarily changes the active design
         "execute" | "call_command" => { let c = args.get(if tool == "execute" { "command" } else { "id" }).and_then(Value::as_str).unwrap_or("");
-            if matches!(c, "doc.open" | "doc.new" | "doc.recover" | "file.revert_saved") { Class::Replace }
+            if matches!(c, "doc.open" | "doc.new" | "file.new" | "document.activate" | "doc.recover" | "file.revert_saved") { Class::Replace }
             else if matches!(c, "file.save" | "file.save_as" | "file.export" | "file.save_mesh") { Class::Write }
             else if READ_COMMANDS.iter().any(|p| c.starts_with(p)) { Class::Read } else { Class::Edit } }
         _ => Class::Edit, // batch, set_parameter, undo, redo, plugin tools: assume the design changes
     }
 }
+
+/// The command of a call that runs one, or the tool itself.
+pub fn command<'a>(tool: &'a str, args: &'a Value) -> &'a str {
+    match tool { "execute" => args["command"].as_str().unwrap_or(""), "call_command" => args["id"].as_str().unwrap_or(""), t => t }
+}
+/// Shows another tab and leaves the design that is open as it is, unsaved edits and all (SolidCraft gives every file its own tab).
+pub fn switches_tab(tool: &str, args: &Value) -> bool { matches!(command(tool, args), "open" | "doc.open" | "document.activate") }
+/// Starts an empty design: in the open one's place, dropping its unsaved edits, unless `new_tab` is true.
+pub fn starts_design(tool: &str, args: &Value) -> bool { matches!(command(tool, args), "new_design" | "file.new") }
+pub fn in_new_tab(tool: &str, mut args: Value) -> Value {
+    if tool != "new_design" && !args["params"].is_object() { args["params"] = json!({}) }
+    if tool == "new_design" { args["new_tab"] = json!(true) } else { args["params"]["new_tab"] = json!(true) }
+    args
+}
+pub fn is_in_new_tab(tool: &str, args: &Value) -> bool { (if tool == "new_design" { &args["new_tab"] } else { &args["params"]["new_tab"] }) == true }
+/// SolidCraft's own words for a request that goes on after its answer was given up on, or that kept another one from being sent.
+pub fn goes_on(said: &str) -> bool { said.contains("still running in the app") }
 
 /// A call that needs what the program remembers of this session: its undo steps, or an `edit.checkpoint`.
 pub fn needs_history(tool: &str, args: &Value) -> Option<History> {
@@ -261,6 +278,16 @@ mod tests {
         let b = json!({"commands":[{"command":"solid.box","params":{"length":1}},{"command":"file.save_as","params":{"path":"/p/b.sc"}},{"command":"export","params":{"path":"/p/b.step"}},{"command":"save","params":{}}]});
         assert_eq!(written_paths("batch", &b), vec!["/p/b.sc", "/p/b.step"], "a batch's writing steps are snapshotted too");
         assert!(writes_files("batch", &b) && writes_files("save", &json!({})) && !writes_files("batch", &json!({"commands":[{"command":"solid.box","params":{}}]})) && !writes_files("measure", &json!({})));
+    }
+
+    #[test]
+    fn a_new_design_can_be_given_its_own_tab() {
+        for (tool, a) in [("new_design", json!({"name":"x"})), ("execute", json!({"command":"file.new"})), ("call_command", json!({"id":"file.new","params":{"name":"x"}}))] {
+            assert!(starts_design(tool, &a) && class(tool, &a) == Class::Replace && !is_in_new_tab(tool, &a), "{tool}");
+            assert!(is_in_new_tab(tool, &in_new_tab(tool, a)), "{tool}");
+        }
+        assert!(switches_tab("open", &json!({})) && switches_tab("execute", &json!({"command":"document.activate"})) && !switches_tab("execute", &json!({"command":"file.revert_saved"})));
+        assert_eq!(class("execute", &json!({"command":"document.revision"})), Class::Read);
     }
 
     #[test]

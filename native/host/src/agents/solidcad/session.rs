@@ -4,10 +4,15 @@
 //! was kept and what to check, instead of a tool call that never answers.
 use super::{client::{self, CallErr, Client, Mode, Spawn}, harness::{self as h, Class}};
 use serde_json::{json, Value};
-use std::{collections::BTreeSet, path::{Path, PathBuf}, sync::{Arc, Mutex as StdMutex}, time::{Duration, Instant}};
+use std::{collections::{BTreeSet, HashMap}, path::{Path, PathBuf}, sync::{Arc, Mutex as StdMutex, Weak}, time::{Duration, Instant}};
 
 const START: Duration = Duration::from_secs(30);
 const PROBE: Duration = Duration::from_secs(30);
+/// How long a call waits for the person to answer the banner, and how often it looks whether they saved without it.
+const ASK: Duration = Duration::from_secs(10 * 60);
+const ASK_LOOK: Duration = Duration::from_secs(3);
+/// How long `solidcraft_status` waits for a call that runs before it says so instead.
+const STATUS: Duration = Duration::from_secs(1);
 /// How soon an idle program that could not be closed yet is looked at again, and what one gets to end by itself.
 const IDLE_AGAIN: Duration = Duration::from_secs(5 * 60);
 pub(super) const CLOSE: Duration = Duration::from_secs(5);
@@ -41,7 +46,7 @@ pub struct Checkpoint { pub id: u64, pub at: u64, pub file: String, pub note: St
 
 #[derive(Default)]
 struct Inner {
-    client: Option<Client>,
+    client: Option<Arc<Client>>,
     /// the design's own file (`.sc`), once it has one: what a restart reopens and what checkpoints copy
     design: Option<String>,
     /// what was opened last (a STEP has no design file until it is saved as one)
@@ -55,7 +60,20 @@ struct Inner {
     closed: Option<Closed>,
     /// the program was closed and started again since the design was opened: what its history no longer has
     lost: Option<Closed>,
+    /// `document.revision` of each open tab right after a call of ours changed it: a design that still has it holds nothing
+    /// of the person's, however unsaved it is
+    ours: HashMap<String, u64>,
+    /// a change that SolidCraft goes on with after its call was answered, and the tab it is in
+    going_on: Option<String>,
 }
+
+/// A call that must wait for the person: what it wants to do and the unsaved tab in its way.
+struct Ask { tool: String, file: String, doc: Option<String>, client: Arc<Client> }
+/// What runs now, for whoever asks while the session is locked.
+#[derive(Clone)]
+struct Now { tool: String, since: Instant, design: Option<String>, opened: Option<String> }
+struct Busy<'a>(&'a StdMutex<Option<Now>>);
+impl Drop for Busy<'_> { fn drop(&mut self) { *self.0.lock().unwrap() = None } }
 
 pub struct Session {
     pub root: PathBuf,
@@ -65,6 +83,11 @@ pub struct Session {
     /// a changing call whose caller went away before the answer (the turn was interrupted): said once, to the next caller
     interrupted: StdMutex<Option<String>>,
     used: StdMutex<Used>,
+    /// the call that holds `inner`, and the child it uses: what `status`, `running`, `pending` and `cancel` go by meanwhile
+    now: StdMutex<Option<Now>>,
+    live: StdMutex<Weak<Client>>,
+    /// how long the person is waited for, and how often the design is looked at meanwhile
+    pub ask: (Duration, Duration),
     /// the child's environment: SolidCraft's own folders under the hub's home (solidcraft/embed.rs `data_env`, the pane's too), so
     /// nothing lands in the person's own SolidCraft
     pub env: Vec<(&'static str, std::ffi::OsString)>,
@@ -87,8 +110,12 @@ impl<'a> InFlight<'a> {
     fn done(mut self) { if self.armed { *self.slot.lock().unwrap() = None } self.armed = false }
 }
 
-/// Drop guard that clears `editor.solidcraft.<digest>`'s `coedit` banner if a bridged call or save-gate
-/// is cancelled/dropped mid-flight.
+/// A change on its way in the SolidCraft window: dropped before its answer was read, what it leaves is still found out.
+struct Sent(Option<Arc<tokio::sync::Mutex<Inner>>>);
+impl Drop for Sent { fn drop(&mut self) { if let Some(i) = self.0.take() { Session::settle_later(i) } } }
+
+/// Clears `editor.solidcraft.<digest>`'s "editing" banner when a bridged call ends or is dropped mid-flight.
+/// The question another call asks meanwhile stays (`embed::show_coedit`).
 struct CoeditClear {
     hub: Option<Arc<crate::hub::Hub>>,
     root: String,
@@ -103,16 +130,20 @@ impl CoeditClear {
 }
 impl Drop for CoeditClear {
     fn drop(&mut self) {
-        if self.armed {
-            if let Some(hub) = self.hub.take() {
-                let root = self.root.clone();
-                if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                    handle.spawn(async move {
-                        crate::solidcraft::embed::set_coedit_state(&hub, &root, Value::Null).await;
-                    });
-                }
-            }
-        }
+        if self.armed { clear_later(self.hub.take(), self.root.clone()) }
+    }
+}
+fn clear_later(hub: Option<Arc<crate::hub::Hub>>, root: String) {
+    if let (Some(hub), Ok(handle)) = (hub, tokio::runtime::Handle::try_current()) {
+        handle.spawn(async move { crate::solidcraft::embed::show_coedit(&hub, &root, Value::Null).await; });
+    }
+}
+/// A waiting call's place in the banner; dropped with the call (an interrupted turn), the banner goes with it.
+struct Asking { hub: Option<Arc<crate::hub::Hub>>, root: String, ticket: crate::solidcraft::embed::CoeditTicket }
+impl Drop for Asking {
+    fn drop(&mut self) {
+        crate::solidcraft::embed::coedit_gate(&self.root).leave(self.ticket.request);
+        clear_later(self.hub.take(), std::mem::take(&mut self.root));
     }
 }
 
@@ -123,7 +154,7 @@ fn fail(v: Value) -> (bool, Value) { (false, v) }
 fn noted(mut v: Value, notes: &[String]) -> Value { if !notes.is_empty() { v["earlier"] = json!(notes) } v }
 
 impl Session {
-    pub fn new(root: PathBuf, dir: PathBuf) -> Session { Session { root, dir, inner: Default::default(), interrupted: Default::default(), used: Default::default(), env: vec![], fixed_budget: None, hub: None, #[cfg(test)] interactive_gate: None } }
+    pub fn new(root: PathBuf, dir: PathBuf) -> Session { Session { root, dir, inner: Default::default(), interrupted: Default::default(), used: Default::default(), now: Default::default(), live: Default::default(), ask: (ASK, ASK_LOOK), env: vec![], fixed_budget: None, hub: None, #[cfg(test)] interactive_gate: None } }
     fn budget(&self, tool: &str, class: Class) -> Duration { self.fixed_budget.unwrap_or_else(|| h::budget(tool, class)) }
     fn can_prompt(&self) -> bool {
         #[cfg(test)]
@@ -132,7 +163,7 @@ impl Session {
     }
     async fn publish_coedit(&self, state: Value) {
         if let Some(ref hub) = self.hub {
-            crate::solidcraft::embed::set_coedit_state(hub, &self.root.to_string_lossy(), state).await;
+            crate::solidcraft::embed::show_coedit(hub, &self.root.to_string_lossy(), state).await;
         }
     }
 
@@ -163,11 +194,49 @@ impl Session {
         Ok((path, dirty))
     }
 
-    /// Coordinates a bridged agent mutation with unsaved user edits in the embedded SolidCraft pane.
-    /// - Clean buffer or untouched import (`dirty == false`): returns `Ok(open_path)` immediately.
-    /// - Probe failure/timeout/malformed JSON: fails closed with `coedit.blocked = "busy"`.
-    /// - Real unsaved user edits (`dirty == true`): publishes `waiting_save` banner and waits
-    ///   for the user's one-click resolution (`Save & Continue`, `Keep Editing`, or `Reload`).
+    /// The tab this child acts on (the window may show another one) and its revision, which moves with every change of the
+    /// design and never comes back. None: SolidCraft did not say.
+    async fn bound(c: &Client) -> Option<(String, u64)> {
+        let r = c.call("execute", &json!({"command":"document.revision","params":{}}), Duration::from_secs(5)).await.ok().filter(|r| !client::is_error(r))?;
+        let j = client::first_json(&r)?;
+        Some((j["document_id"].as_str().filter(|s| !s.is_empty())?.to_string(), j["revision"].as_u64()?))
+    }
+    /// Whether every unsaved edit of the design is ours: nothing changed it since our last call left it.
+    async fn is_ours(inner: &Inner, c: &Client) -> bool {
+        if inner.ours.is_empty() { return false }
+        Self::bound(c).await.is_some_and(|(doc, rev)| inner.ours.get(&doc) == Some(&rev))
+    }
+    /// Remembers what a call of ours left in tab `before`, the one it was sent to; in another tab only when the call made it.
+    async fn note_ours(inner: &mut Inner, before: Option<&str>, made: bool) {
+        let Some(c) = inner.client.clone().filter(|c| matches!(c.mode, Mode::Bridged { .. })) else { return };
+        let Some((doc, rev)) = Self::bound(&c).await else { return };
+        if made || before == Some(doc.as_str()) { inner.ours.insert(doc, rev); }
+    }
+    /// A change SolidCraft went on with after its call was answered: once it has ended, what it left is ours too.
+    async fn settle(inner: &mut Inner) -> Result<(), String> {
+        let (Some(doc), Some(c)) = (inner.going_on.clone(), inner.client.clone()) else { return Ok(()) };
+        let r = c.call("running", &json!({}), Duration::from_secs(10)).await.ok().and_then(|r| client::first_json(&r));
+        match r.as_ref().and_then(|r| r["running"].as_array()) {
+            Some(a) if a.is_empty() => { inner.going_on = None; Self::note_ours(inner, Some(&doc), false).await; Ok(()) }
+            _ => Err(format!("An earlier change is still running in SolidCraft, so this one was not sent. Wait for it with {p}pending, or stop it with {p}cancel, then send this again.", p = h::PREFIX)),
+        }
+    }
+    /// `settle` for a change nobody waits for any more (its turn was interrupted, or it outlived its budget): soon after it ends, so
+    /// what the person does next is not taken for ours.
+    fn settle_later(inner: Arc<tokio::sync::Mutex<Inner>>) {
+        let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
+        rt.spawn(async move {
+            for _ in 0..600 {
+                { let mut i = inner.lock().await; if i.going_on.is_none() || Self::settle(&mut i).await.is_ok() { return } }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        });
+    }
+    fn busy(&self, inner: &Inner, tool: &str) -> Busy<'_> {
+        *self.now.lock().unwrap() = Some(Now { tool: tool.to_string(), since: Instant::now(), design: inner.design.clone(), opened: inner.source.clone() });
+        Busy(&self.now)
+    }
+
     /// Compare active document identity before vs after acquiring `root_locks.docs`.
     /// For backed designs (`Some(path)`), compares canonical paths (and `doc_id` if both present).
     /// For unbacked imports (`None`), requires matching `doc_id` whenever an embedded window is live
@@ -196,102 +265,120 @@ impl Session {
         }
     }
 
-    async fn resolve_doc_identity(root_str: &str, path: Option<String>) -> Result<(Option<String>, Option<String>), String> {
+    async fn resolve_doc_identity(c: &Client, root_str: &str, path: Option<String>) -> Result<(Option<String>, Option<String>), String> {
         let doc_id = if path.is_none() {
-            crate::solidcraft::embed::active_doc_id(root_str).await?
+            match Self::bound(c).await { Some((doc, _)) => Some(doc), None => crate::solidcraft::embed::active_doc_id(root_str).await? }
         } else {
             None
         };
         Ok((path, doc_id))
     }
 
-    async fn gate_bridged_dirty(&self, inner: &mut Inner, tool: &str, interactive: bool) -> Result<Option<String>, Value> {
-        let Some(c) = inner.client.as_ref().filter(|c| matches!(c.mode, Mode::Bridged { .. })) else {
-            return Ok(inner.design.clone());
+    /// Whether a change may go ahead in the SolidCraft window, as (the design's file, whether it holds unsaved edits of ours).
+    /// - Clean, an untouched import, or unsaved edits that are all ours: yes.
+    /// - Probe failure/timeout/malformed JSON: no, `coedit.blocked = "busy"`.
+    /// - Unsaved edits of the person's: `ask` is set, and the caller lets go of the session before it waits (`wait_for_person`).
+    async fn gate_bridged_dirty(&self, inner: &mut Inner, tool: &str, interactive: bool, answered: bool, ask: &mut Option<Ask>) -> Result<(Option<String>, bool), Value> {
+        let busy = |why: String| json!({"error": why, "coedit": {"blocked": "busy"}});
+        let Some(c) = inner.client.clone().filter(|c| matches!(c.mode, Mode::Bridged { .. })) else {
+            return Ok((inner.design.clone(), false));
         };
+        Self::settle(inner).await.map_err(busy)?;
         let root_str = self.root.to_string_lossy().into_owned();
-        let (embed_file, baseline_rev, force_dirty) = match crate::solidcraft::embed::active_import_context_live(&root_str).await {
-            Ok(v) => v,
-            Err(why) => return Err(json!({"error": why, "coedit": {"blocked": "busy"}})),
-        };
+        let (embed_file, baseline_rev, force_dirty) = crate::solidcraft::embed::active_import_context_live(&root_str).await.map_err(busy)?;
         let opened_hint = embed_file.or_else(|| inner.source.clone());
-        let (open_path, dirty) = match Self::probe_dirty_bridged(c, opened_hint.as_deref(), baseline_rev).await {
-            Ok((p, d)) => (p, d || force_dirty),
-            Err(why) => return Err(json!({"error": why, "coedit": {"blocked": "busy"}})),
+        let (open_path, dirty) = match Self::probe_dirty_bridged(&c, opened_hint.as_deref(), baseline_rev).await {
+            // (an import kept in a tab has no file of its own: `force_dirty` says nothing of a design that has one)
+            Ok((p, d)) => { let d = d || (force_dirty && p.is_none()); (p, d) }
+            Err(why) if why.contains("no open design matches") => return Err(json!({
+                "error": format!("The SolidCraft tab these tools worked in was closed, so nothing was done. Open the design again with {p}open {{path}}, or start one with {p}new_design.", p = h::PREFIX),
+                "coedit": {"blocked": "closed"},
+            })),
+            Err(why) => return Err(busy(why)),
         };
         if open_path.is_some() {
             inner.design = open_path.clone();
         }
         if !dirty {
-            return Ok(open_path);
+            return Ok((open_path, false));
         }
         if interactive {
             return Err(json!({"error":"Save your changes in SolidCraft before running Code Mode."}));
         }
-        let gate = crate::solidcraft::embed::coedit_gate(&root_str);
-        gate.clear();
-        let file_label = open_path
-            .clone()
-            .or_else(|| inner.design.clone())
-            .or_else(|| opened_hint.clone())
-            .unwrap_or_default();
-        let mut clear = CoeditClear::new(self.hub.clone(), root_str.clone());
-        clear.arm();
-        self.publish_coedit(json!({
-            "state": "waiting_save",
-            "tool": tool,
-            "file": file_label,
-            "reason": "Unsaved edits in SolidCraft — save to let the agent continue",
-        })).await;
-        let decision = if self.can_prompt() {
-            crate::agents::mcp::waiting_for_person("solidcraft_save");
-            Some(gate.wait().await)
-        } else { None };
-        if matches!(decision, Some(crate::solidcraft::embed::CoeditDecision::Keep)) {
-            crate::agents::mcp::dismissed();
+        if Self::is_ours(inner, &c).await { return Ok((open_path, true)) }
+        // (without a file of its own it is a new design, or an import: only then is the hint its name and not another tab's)
+        let file = open_path.or_else(|| opened_hint.filter(|f| crate::solidcraft::is_import(f))).unwrap_or_default();
+        if answered {
+            return Err(json!({
+                "error": "SolidCraft still reports unsaved edits after save/reload. Ask the person to save before retrying.",
+                "coedit": {"blocked": "unsaved_user_edits", "file": file},
+            }));
         }
-        let out = match decision {
-            Some(crate::solidcraft::embed::CoeditDecision::Save)
-            | Some(crate::solidcraft::embed::CoeditDecision::Reload) => {
-                match inner.client.as_ref().filter(|c| matches!(c.mode, Mode::Bridged { .. })) {
-                    None => Err(json!({"error": "SolidCraft session closed while waiting for save", "coedit": {"blocked": "busy"}})),
-                    Some(c) => match Self::probe_dirty_bridged(c, opened_hint.as_deref(), None).await {
-                        Ok((new_path, false)) => {
-                            if new_path.is_some() {
-                                inner.design = new_path.clone();
-                            }
-                            Ok(new_path.or(open_path))
-                        }
-                        Ok((new_path, true)) => {
-                            let f = new_path.or(open_path).unwrap_or_default();
-                            Err(json!({
-                                "error": "SolidCraft still reports unsaved edits after save/reload. Ask the person to save before retrying.",
-                                "coedit": {"blocked": "unsaved_user_edits", "file": f},
-                            }))
-                        }
-                        Err(why) => Err(json!({"error": why, "coedit": {"blocked": "busy"}})),
-                    },
-                }
-            }
-            Some(crate::solidcraft::embed::CoeditDecision::Keep) => Err(json!({
-                "error": "The person chose to keep editing their unsaved changes in SolidCraft. Wait until they save before editing again.",
-                "coedit": {"blocked": "user_kept_edits", "file": file_label},
-            })),
-            None => Err(json!({
+        if !self.can_prompt() {
+            return Err(json!({
                 "error": "SolidCraft has unsaved edits from the person. Ask them to save (or click 'Save & Continue' in the SolidCraft banner) before applying changes.",
-                "coedit": {"blocked": "unsaved_user_edits", "file": file_label},
-            })),
-        };
-        if out.is_err() {
-            self.publish_coedit(Value::Null).await;
+                "coedit": {"blocked": "unsaved_user_edits", "file": file},
+            }));
         }
-        clear.disarm();
+        let doc = Self::bound(&c).await.map(|(doc, _)| doc);
+        *ask = Some(Ask { tool: tool.to_string(), file, doc, client: c });
+        Err(Value::Null)
+    }
+
+    /// Asks the person to save, in the banner, and waits: for their answer, for the design to be saved or closed without it, or for
+    /// `self.ask` to run out. The session is not locked meanwhile: other calls go on. Ok: look at the design again.
+    async fn wait_for_person(&self, seam: &Seam, a: Ask) -> Result<(), Value> {
+        use crate::solidcraft::embed::{coedit_gate, CoeditDecision};
+        let root = self.root.to_string_lossy().into_owned();
+        let name = Path::new(&a.file).file_name().map(|n| n.to_string_lossy().into_owned());
+        let ticket = coedit_gate(&root).ask(json!({
+            "state": "waiting_save",
+            "tool": a.tool,
+            "file": a.file,
+            "document_id": a.doc,
+            "reason": match &name {
+                Some(n) => format!("Unsaved edits in {n} — save to let the agent continue"),
+                None => "Unsaved edits in a new design — save to let the agent continue".to_string(),
+            },
+        }));
+        let mut asking = Asking { hub: self.hub.clone(), root, ticket };
+        self.publish_coedit(Value::Null).await;
+        crate::agents::mcp::waiting_for_person("solidcraft_save");
+        let since = Instant::now(); let (limit, every) = self.ask;
+        let out = loop {
+            match tokio::time::timeout(every, asking.ticket.answer()).await {
+                Ok(CoeditDecision::Save | CoeditDecision::Reload) => break Ok(()),
+                Ok(CoeditDecision::Keep) => {
+                    crate::agents::mcp::dismissed();
+                    break Err(json!({
+                        "error": format!("The person chose to keep editing their unsaved changes in SolidCraft. Leave that design alone until they save. {}", self.elsewhere()),
+                        "coedit": {"blocked": "user_kept_edits", "file": a.file},
+                    }))
+                }
+                Err(_) => {}
+            }
+            // the pane was closed, or its program replaced: the call finds out what to do now
+            if self.want(seam) != a.client.mode || !a.client.alive() { break Ok(()) }
+            // saved with Ctrl+S, undone, or closed: the button is not the only way. (A busy window answers nothing: ask again.)
+            let now = a.client.call("inspect_design", &json!({"measure":false,"sketches":false,"timeline":false,"bodies":false,"joints":false}), Duration::from_secs(5)).await;
+            if now.is_ok_and(|r| if client::is_error(&r) { client::first_text(&r).contains("no open design matches") } else { client::first_json(&r).is_some_and(|j| j["dirty"] == false) }) { break Ok(()) }
+            if since.elapsed() >= limit {
+                break Err(json!({
+                    "error": format!("SolidCraft has unsaved edits from the person{}, and they have not answered for {}. Nothing was done. {}", name.as_ref().map_or(String::new(), |n| format!(" in {n}")), minutes(limit), self.elsewhere()),
+                    "coedit": {"blocked": "no_answer", "file": a.file},
+                }))
+            }
+        };
+        coedit_gate(&asking.root).leave(asking.ticket.request);
+        self.publish_coedit(Value::Null).await;
         out
     }
+    fn elsewhere(&self) -> String { format!("You can work without touching it: {p}new_design and {p}open {{path}} use a tab of their own and never wait for it.", p = h::PREFIX) }
 
     /// Fail-closed check against all open SolidCraft tabs (including inactive ones) so an agent
     /// write, replace, or checkpoint restore can never clobber an unsaved inactive tab on disk.
-    async fn check_inactive_dirty_targets(&self, targets: &[String]) -> Result<(), Value> {
+    /// `ours`: the design whose unsaved edits are the agent's own.
+    async fn check_inactive_dirty_targets(&self, targets: &[String], ours: Option<&str>) -> Result<(), Value> {
         if targets.is_empty() {
             return Ok(());
         }
@@ -304,6 +391,7 @@ impl Session {
         }
         for t in targets {
             let t_norm = crate::files::kicad::canonical::same_file(t);
+            if ours.is_some_and(|o| crate::files::kicad::canonical::same_file(o) == t_norm) { continue }
             if unsaved.iter().any(|u| crate::files::kicad::canonical::same_file(u) == t_norm) {
                 return Err(json!({
                     "error": format!("SolidCraft has unsaved edits in open tab {t}. Ask the person to save that tab before overwriting or replacing it."),
@@ -385,6 +473,7 @@ impl Session {
                 }
             }
         }
+        let c = Arc::new(c); *self.live.lock().unwrap() = Arc::downgrade(&c);
         inner.client = Some(c);
         Ok(())
     }
@@ -494,16 +583,39 @@ impl Session {
     /// A pane submission is bound to the displayed design. Never follow a tab switch into
     /// another design or fall back to a headless session if the pane closed while queued.
     pub(super) async fn call_on(&self, seam: &Seam, tool: &str, args: &Value, guard: &Guard, pane_file: Option<&str>) -> (bool, Value) {
+        // about a call that runs: never waits behind it
+        if h::class(tool, args) == Class::Control && self.inner.try_lock().is_err() {
+            let live = self.live.lock().unwrap().upgrade().filter(|c| c.alive());
+            if let Some(c) = live {
+                return match c.call(tool, args, self.budget(tool, Class::Control)).await {
+                    Ok(r) => (!client::is_error(&r), json!({"$content": r.get("content").cloned().unwrap_or(json!([]))})),
+                    Err(e) => fail(json!({"error": client::say(&e)})),
+                }
+            }
+        }
+        let mut notes = vec![]; let mut answered = false;
+        loop {
+            let mut ask = None;
+            let out = self.attempt(seam, tool, args, guard, pane_file, answered, &mut notes, &mut ask).await;
+            let Some(a) = ask else { return out };
+            if let Err(why) = self.wait_for_person(seam, a).await { return fail(noted(why, &notes)) }
+            answered = true;
+        }
+    }
+
+    /// One try of `call_on`. `ask` set: the person has unsaved edits in the way, and nothing was done.
+    #[allow(clippy::too_many_arguments)]
+    async fn attempt(&self, seam: &Seam, tool: &str, args: &Value, guard: &Guard, pane_file: Option<&str>, answered: bool, notes: &mut Vec<String>, ask: &mut Option<Ask>) -> (bool, Value) {
         if tool == "run_script" && args.get("document").is_some() {
             return fail(json!({"error":"Use design to target a project file instead of document."}));
         }
         let preview = tool == "run_script" && args["dry_run"] == true;
-        let args = h::resolve_paths(&self.root, tool, args); let class = h::class(tool, &args);
+        let mut args = h::resolve_paths(&self.root, tool, args); let class = h::class(tool, &args);
         if crate::copy::on() && h::writes_files(tool, &args) { return fail(json!({"error": crate::copy::HOME_ONLY})) }
-        let mut guard_ = self.inner.lock().await; let inner = &mut *guard_; let mut notes: Vec<String> = vec![];
+        let mut guard_ = self.inner.lock().await; let inner = &mut *guard_; let _busy = self.busy(inner, tool);
         if class != Class::Replace && !h::about_program(tool) { if let Some(why) = self.vanished(seam, inner) { return fail(json!({"error": why})) } }
         if let Some(prev) = self.interrupted.lock().unwrap().take() { notes.push(format!("The earlier {}{prev} call was interrupted before it answered: it may or may not have been applied. Check the design ({}summary) before relying on it.", h::PREFIX, h::PREFIX)) }
-        if let Err(e) = self.ensure(seam, inner, &mut notes).await { return fail(json!({"error": e})) }
+        if let Err(e) = self.ensure(seam, inner, notes).await { return fail(json!({"error": e})) }
         let changing = matches!(class, Class::Edit | Class::Replace);
         let saves_open_doc = tool == "save"
             || (matches!(tool, "execute" | "call_command")
@@ -517,23 +629,34 @@ impl Session {
         // unbacked imports) validated before acquiring `root_locks.docs` so tab switches (even between two unbacked
         // imports) are detected for Edit/Replace/Write/Save.
         let root_str_pre = self.root.to_string_lossy().into_owned();
-        let expected_active_doc: Option<(Option<String>, Option<String>)> = if (changing || saves_open_doc) && is_bridged {
-            match self.gate_bridged_dirty(inner, tool, pane_file.is_some()).await {
-                Ok(p) => match Self::resolve_doc_identity(&root_str_pre, p).await {
-                    Ok(ident) => Some(ident),
-                    Err(why) => return fail(noted(json!({"error": why, "coedit": {"blocked": "busy"}}), &notes)),
+        // A call that leaves the open design as it is needs nobody's leave: SolidCraft opens every file in a tab of its own. Only
+        // an empty design would replace it, unsaved edits and all, so over those it gets a new tab too.
+        let mut keeps = is_bridged && h::switches_tab(tool, &args);
+        if is_bridged && h::starts_design(tool, &args) {
+            let clean = h::is_in_new_tab(tool, &args) || matches!(Self::probe_dirty_bridged(inner.client.as_ref().unwrap(), None, None).await, Ok((_, false)));
+            if !clean { args = h::in_new_tab(tool, args) }
+            keeps = h::is_in_new_tab(tool, &args);
+        }
+        let changes_open = (changing && !keeps) || saves_open_doc;
+        // the design whose unsaved edits are the agent's own
+        let mut ours: Option<String> = None;
+        let expected_active_doc: Option<(Option<String>, Option<String>)> = if changes_open && is_bridged {
+            match self.gate_bridged_dirty(inner, tool, pane_file.is_some(), answered, ask).await {
+                Ok((p, mine)) => match Self::resolve_doc_identity(inner.client.as_ref().unwrap(), &root_str_pre, p).await {
+                    Ok(ident) => { if mine { ours = ident.0.clone() } Some(ident) }
+                    Err(why) => return fail(noted(json!({"error": why, "coedit": {"blocked": "busy"}}), notes)),
                 },
-                Err(blocked) => return fail(noted(blocked, &notes)),
+                Err(blocked) => return fail(noted(blocked, notes)),
             }
         } else if class == Class::Write && is_bridged {
             let c = inner.client.as_ref().unwrap();
             let Some(j) = Self::probe_inspect(c).await else {
-                return fail(noted(json!({"error": "could not verify active SolidCraft document before write", "coedit": {"blocked": "busy"}}), &notes));
+                return fail(noted(json!({"error": "could not verify active SolidCraft document before write", "coedit": {"blocked": "busy"}}), notes));
             };
             let p = j.get("path").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
-            match Self::resolve_doc_identity(&root_str_pre, p).await {
+            match Self::resolve_doc_identity(c, &root_str_pre, p).await {
                 Ok(ident) => Some(ident),
-                Err(why) => return fail(noted(json!({"error": why, "coedit": {"blocked": "busy"}}), &notes)),
+                Err(why) => return fail(noted(json!({"error": why, "coedit": {"blocked": "busy"}}), notes)),
             }
         } else {
             None
@@ -554,15 +677,15 @@ impl Session {
             }
         }
         if changing && !preview { touched.extend(inner.design.clone()) }
-        let mut tab_targets = touched.clone();
-        if class == Class::Replace {
+        let mut tab_targets = if keeps { vec![] } else { touched.clone() };
+        if class == Class::Replace && !keeps {
             if let Some(p) = args.get("path").or_else(|| args.pointer("/params/path")).and_then(Value::as_str).filter(|s| !s.is_empty()) {
                 tab_targets.push(p.to_string());
             }
         }
         if is_bridged && !tab_targets.is_empty() {
-            if let Err(blocked) = self.check_inactive_dirty_targets(&tab_targets).await {
-                return fail(noted(blocked, &notes));
+            if let Err(blocked) = self.check_inactive_dirty_targets(&tab_targets, ours.as_deref()).await {
+                return fail(noted(blocked, notes));
             }
         }
         touched.retain(|p| Path::new(p).starts_with(&self.root));
@@ -641,35 +764,35 @@ impl Session {
         // guarantees no concurrent tab switch or user edit slipped in between pre-checks and acquiring `docs`.
         if is_bridged && !did_embed_reload && docs_guard.is_some() {
             let embed_live = crate::solidcraft::embed::is_live(&root_str);
-            if changing || saves_open_doc {
+            if changes_open {
                 let (embed_file, baseline_rev, force_dirty) = match crate::solidcraft::embed::active_import_context_live(&root_str).await {
                     Ok(v) => v,
                     Err(why) => {
                         drop(docs_guard.take());
                         flight.done();
                         if coedit_clear.armed { coedit_clear.disarm(); self.publish_coedit(Value::Null).await; }
-                        return fail(noted(json!({"error": why, "coedit": {"blocked": "busy"}}), &notes));
+                        return fail(noted(json!({"error": why, "coedit": {"blocked": "busy"}}), notes));
                     }
                 };
                 let opened_hint = embed_file.or_else(|| inner.source.clone());
                 let c = inner.client.as_ref().unwrap();
                 match Self::probe_dirty_bridged(c, opened_hint.as_deref(), baseline_rev).await {
-                    Ok((now_path, d)) if d || force_dirty => {
+                    Ok((now_path, d)) if (d || (force_dirty && now_path.is_none())) && !Self::is_ours(inner, c).await => {
                         drop(docs_guard.take());
                         flight.done();
                         if coedit_clear.armed { coedit_clear.disarm(); self.publish_coedit(Value::Null).await; }
                         let f = now_path.or_else(|| expected_active_doc.as_ref().and_then(|(p, _)| p.clone())).unwrap_or_default();
-                        return fail(noted(json!({"error": "SolidCraft gained unsaved local edits before this call ran; ask the person to save first.", "coedit": {"blocked": "unsaved_user_edits", "file": f}}), &notes));
+                        return fail(noted(json!({"error": "SolidCraft gained unsaved local edits before this call ran; ask the person to save first.", "coedit": {"blocked": "unsaved_user_edits", "file": f}}), notes));
                     }
                     Ok((now_path, _)) => {
                         if let Some(ref exp) = expected_active_doc {
-                            let actual = match Self::resolve_doc_identity(&root_str, now_path).await {
+                            let actual = match Self::resolve_doc_identity(c, &root_str, now_path).await {
                                 Ok(v) => v,
                                 Err(why) => {
                                     drop(docs_guard.take());
                                     flight.done();
                                     if coedit_clear.armed { coedit_clear.disarm(); self.publish_coedit(Value::Null).await; }
-                                    return fail(noted(json!({"error": why, "coedit": {"blocked": "busy"}}), &notes));
+                                    return fail(noted(json!({"error": why, "coedit": {"blocked": "busy"}}), notes));
                                 }
                             };
                             if !Self::active_doc_matches(exp, &actual, embed_live) {
@@ -677,7 +800,7 @@ impl Session {
                                 flight.done();
                                 if coedit_clear.armed { coedit_clear.disarm(); self.publish_coedit(Value::Null).await; }
                                 let label = exp.0.as_deref().unwrap_or("active import");
-                                return fail(noted(json!({"error": format!("SolidCraft switched away from {label} before {tool} ran; retry on the active design."), "coedit": {"blocked": "busy", "file": exp.0.as_deref().unwrap_or("")}}), &notes));
+                                return fail(noted(json!({"error": format!("SolidCraft switched away from {label} before {tool} ran; retry on the active design."), "coedit": {"blocked": "busy", "file": exp.0.as_deref().unwrap_or("")}}), notes));
                             }
                         }
                     }
@@ -685,7 +808,7 @@ impl Session {
                         drop(docs_guard.take());
                         flight.done();
                         if coedit_clear.armed { coedit_clear.disarm(); self.publish_coedit(Value::Null).await; }
-                        return fail(noted(json!({"error": why, "coedit": {"blocked": "busy"}}), &notes));
+                        return fail(noted(json!({"error": why, "coedit": {"blocked": "busy"}}), notes));
                     }
                 }
             } else if let Some(ref exp) = expected_active_doc {
@@ -695,16 +818,16 @@ impl Session {
                     drop(docs_guard.take());
                     flight.done();
                     if coedit_clear.armed { coedit_clear.disarm(); self.publish_coedit(Value::Null).await; }
-                    return fail(noted(json!({"error": "could not verify active SolidCraft document before write", "coedit": {"blocked": "busy"}}), &notes));
+                    return fail(noted(json!({"error": "could not verify active SolidCraft document before write", "coedit": {"blocked": "busy"}}), notes));
                 };
                 let now_path = j.get("path").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
-                let actual = match Self::resolve_doc_identity(&root_str, now_path).await {
+                let actual = match Self::resolve_doc_identity(c, &root_str, now_path).await {
                     Ok(v) => v,
                     Err(why) => {
                         drop(docs_guard.take());
                         flight.done();
                         if coedit_clear.armed { coedit_clear.disarm(); self.publish_coedit(Value::Null).await; }
-                        return fail(noted(json!({"error": why, "coedit": {"blocked": "busy"}}), &notes));
+                        return fail(noted(json!({"error": why, "coedit": {"blocked": "busy"}}), notes));
                     }
                 };
                 if !Self::active_doc_matches(exp, &actual, embed_live) {
@@ -712,15 +835,15 @@ impl Session {
                     flight.done();
                     if coedit_clear.armed { coedit_clear.disarm(); self.publish_coedit(Value::Null).await; }
                     let label = exp.0.as_deref().unwrap_or("active import");
-                    return fail(noted(json!({"error": format!("SolidCraft switched away from {label} before {tool} ran; retry on the active design."), "coedit": {"blocked": "busy", "file": exp.0.as_deref().unwrap_or("")}}), &notes));
+                    return fail(noted(json!({"error": format!("SolidCraft switched away from {label} before {tool} ran; retry on the active design."), "coedit": {"blocked": "busy", "file": exp.0.as_deref().unwrap_or("")}}), notes));
                 }
             }
             if !tab_targets.is_empty() {
-                if let Err(blocked) = self.check_inactive_dirty_targets(&tab_targets).await {
+                if let Err(blocked) = self.check_inactive_dirty_targets(&tab_targets, ours.as_deref()).await {
                     drop(docs_guard.take());
                     flight.done();
                     if coedit_clear.armed { coedit_clear.disarm(); self.publish_coedit(Value::Null).await; }
-                    return fail(noted(blocked, &notes));
+                    return fail(noted(blocked, notes));
                 }
             }
         }
@@ -739,23 +862,47 @@ impl Session {
                     coedit_clear.disarm();
                     self.publish_coedit(Value::Null).await;
                 }
-                return fail(noted(json!({"error": why}), &notes));
+                return fail(noted(json!({"error": why}), notes));
             }
-            None => inner.client.as_ref().unwrap().call(tool, &args, self.budget(tool, class)).await,
+            None => {
+                let c = inner.client.clone().unwrap();
+                let before = if is_bridged && changing { Self::bound(&c).await.map(|(doc, _)| doc) } else { None };
+                inner.going_on = before.clone().or(inner.going_on.take());
+                let mut sent = Sent(before.is_some().then(|| self.inner.clone()));
+                let got = c.call(tool, &args, self.budget(tool, class)).await;
+                let said = got.as_ref().ok().map(client::first_text).unwrap_or_default();
+                if h::goes_on(&said) || matches!(got, Err(CallErr::Timeout | CallErr::Exited(_))) {
+                    // `sent` finds out what it left once it has ended
+                } else if before.is_some() {
+                    inner.going_on = None; sent.0 = None;
+                    // (a tab this call only switched to may hold the person's edits)
+                    let made = got.is_ok() && !h::switches_tab(tool, &args) && (h::starts_design(tool, &args) || ["\"file.new\"", "\"new_design\""].iter().any(|n| args.to_string().contains(n)));
+                    if !h::switches_tab(tool, &args) { Self::note_ours(inner, before.as_deref(), made).await }
+                }
+                got
+            }
         };
         flight.done();
         let res = match got {
             Ok(r) => r,
-            Err(CallErr::Rpc(m)) => { drop(docs_guard.take()); let mut v = json!({"error": m}); if let Some(n) = inner.repeats.record(tool, &args, false) { v["stuck"] = json!(h::repeat_advice(tool, n)) } return fail(noted(v, &notes)) }
-            Err(CallErr::Timeout) => { drop(docs_guard.take()); return fail(noted(self.recover(seam, inner, tool, class, true, "").await, &notes)) }
+            Err(CallErr::Rpc(m)) => { drop(docs_guard.take()); let mut v = json!({"error": m}); if let Some(n) = inner.repeats.record(tool, &args, false) { v["stuck"] = json!(h::repeat_advice(tool, n)) } return fail(noted(v, notes)) }
+            Err(CallErr::Timeout) => { drop(docs_guard.take()); return fail(noted(self.recover(seam, inner, tool, class, true, "").await, notes)) }
             Err(CallErr::Exited(why)) => {
                 drop(docs_guard.take());
                 let told = self.recover(seam, inner, tool, class, false, &why).await;
                 // a read loses nothing by being asked again of the new child
                 let again = if matches!(class, Class::Read | Class::Look) { match &inner.client { Some(c) => c.call(tool, &args, self.budget(tool, class)).await.ok(), None => None } } else { None };
-                match again { Some(r) => { notes.push("SolidCraft's MCP server had ended and was restarted before this answer.".into()); r } None => return fail(noted(told, &notes)) }
+                match again { Some(r) => { notes.push("SolidCraft's MCP server had ended and was restarted before this answer.".into()); r } None => return fail(noted(told, notes)) }
             }
         };
+        if is_bridged && h::goes_on(&client::first_text(&res)) {
+            // nothing can be asked of the design until it is done, so there is no digest and no save now
+            drop(docs_guard.take());
+            if coedit_clear.armed { coedit_clear.disarm(); self.publish_coedit(Value::Null).await; }
+            let mut v = json!({"$content": res.get("content").cloned().unwrap_or(json!([]))});
+            if changing { v["$content"].as_array_mut().unwrap().push(json!({"type":"text","text": json!({"backplane": {"next": format!("Not saved yet: when {p}pending says it is done, call {p}save.", p = h::PREFIX)}}).to_string()})) }
+            return (!client::is_error(&res), v)
+        }
         let ok = !client::is_error(&res);
         let mut blocks = res.get("content").and_then(Value::as_array).cloned().unwrap_or_default();
         let mut bp = serde_json::Map::new();
@@ -861,12 +1008,22 @@ impl Session {
 
     /// `solidcraft_checkpoint`
     pub async fn checkpoint(&self, seam: &Seam, a: &Value, guard: &Guard) -> (bool, Value) {
+        let mut answered = false;
+        loop {
+            let mut ask = None;
+            let out = self.checkpoint_try(seam, a, guard, answered, &mut ask).await;
+            let Some(q) = ask else { return out };
+            if let Err(why) = self.wait_for_person(seam, q).await { return fail(why) }
+            answered = true;
+        }
+    }
+    async fn checkpoint_try(&self, seam: &Seam, a: &Value, guard: &Guard, answered: bool, ask: &mut Option<Ask>) -> (bool, Value) {
         let action = a.get("action").and_then(Value::as_str).unwrap_or("list");
         let list = |s: &Session| json!(s.checkpoints().iter().rev().map(|c| json!({"id": c.id, "at": c.at, "file": c.file, "note": c.note, "bytes": c.bytes})).collect::<Vec<_>>());
         match action {
             "list" => (true, json!({"checkpoints": list(self)})),
             "save" => {
-                let mut guard_ = self.inner.lock().await; let inner = &mut *guard_; let mut notes = vec![];
+                let mut guard_ = self.inner.lock().await; let inner = &mut *guard_; let _busy = self.busy(inner, "checkpoint"); let mut notes = vec![];
                 if let Some(why) = self.vanished(seam, inner) { return fail(json!({"error": why})) }
                 if let Err(e) = self.ensure(seam, inner, &mut notes).await { return fail(json!({"error": e})) }
                 let is_bridged = inner.client.as_ref().is_some_and(|c| matches!(c.mode, Mode::Bridged { .. }));
@@ -898,15 +1055,16 @@ impl Session {
                     Ok(None) => fail(json!({"error": format!("{p} could not be read")})), Err(e) => fail(json!({"error": e})) }
             }
             "restore" => {
-                let mut guard_ = self.inner.lock().await; let inner = &mut *guard_;
+                let mut guard_ = self.inner.lock().await; let inner = &mut *guard_; let _busy = self.busy(inner, "checkpoint");
                 let mut notes = vec![];
                 if let Err(e) = self.ensure(seam, inner, &mut notes).await { return fail(json!({"error": e})) }
                 let is_bridged = inner.client.as_ref().is_some_and(|c| matches!(c.mode, Mode::Bridged { .. }));
                 let root_str_pre = self.root.to_string_lossy().into_owned();
+                let mut ours: Option<String> = None;
                 let expected_active = if is_bridged {
-                    match self.gate_bridged_dirty(inner, "checkpoint.restore", false).await {
-                        Ok(p) => match Self::resolve_doc_identity(&root_str_pre, p).await {
-                            Ok(ident) => Some(ident),
+                    match self.gate_bridged_dirty(inner, "checkpoint.restore", false, answered, ask).await {
+                        Ok((p, mine)) => match Self::resolve_doc_identity(inner.client.as_ref().unwrap(), &root_str_pre, p).await {
+                            Ok(ident) => { if mine { ours = ident.0.clone() } Some(ident) }
                             Err(why) => return fail(noted(json!({"error": why, "coedit": {"blocked": "busy"}}), &notes)),
                         },
                         Err(blocked) => return fail(noted(blocked, &notes)),
@@ -918,7 +1076,7 @@ impl Session {
                 let target = { let all = self.checkpoints(); match a.get("id").and_then(Value::as_u64) { Some(i) => all.iter().find(|c| c.id == i).cloned(), None => all.last().cloned() } };
                 if let Some(t) = &target {
                     if is_bridged {
-                        if let Err(blocked) = self.check_inactive_dirty_targets(std::slice::from_ref(&t.file)).await {
+                        if let Err(blocked) = self.check_inactive_dirty_targets(std::slice::from_ref(&t.file), ours.as_deref()).await {
                             return fail(noted(blocked, &notes));
                         }
                     }
@@ -948,10 +1106,10 @@ impl Session {
                     let c = inner.client.as_ref().unwrap();
                     let embed_live = crate::solidcraft::embed::is_live(&root_str);
                     match Self::probe_dirty_bridged(c, opened_hint.as_deref(), baseline_rev).await {
-                        Ok((p, d)) if d || force_dirty => return fail(noted(json!({"error": "SolidCraft gained unsaved local edits before checkpoint restore; save first.", "coedit": {"blocked": "unsaved_user_edits", "file": p.unwrap_or_default()}}), &notes)),
+                        Ok((p, d)) if (d || (force_dirty && p.is_none())) && !Self::is_ours(inner, c).await => return fail(noted(json!({"error": "SolidCraft gained unsaved local edits before checkpoint restore; save first.", "coedit": {"blocked": "unsaved_user_edits", "file": p.unwrap_or_default()}}), &notes)),
                         Ok((now_path, _)) => {
                             if let Some(ref exp) = expected_active {
-                                let actual = match Self::resolve_doc_identity(&root_str, now_path).await {
+                                let actual = match Self::resolve_doc_identity(c, &root_str, now_path).await {
                                     Ok(v) => v,
                                     Err(why) => return fail(noted(json!({"error": why, "coedit": {"blocked": "busy"}}), &notes)),
                                 };
@@ -964,7 +1122,7 @@ impl Session {
                         Err(why) => return fail(noted(json!({"error": why, "coedit": {"blocked": "busy"}}), &notes)),
                     }
                     if let Some(t) = &target {
-                        if let Err(blocked) = self.check_inactive_dirty_targets(std::slice::from_ref(&t.file)).await {
+                        if let Err(blocked) = self.check_inactive_dirty_targets(std::slice::from_ref(&t.file), ours.as_deref()).await {
                             return fail(noted(blocked, &notes));
                         }
                     }
@@ -973,6 +1131,10 @@ impl Session {
                 let pre_restore_stamp = crate::solidcraft::embed::snapshot_file_stamp(&ck.file);
                 let c = inner.client.as_ref().unwrap();
                 let opened = c.call("open", &json!({"path": ck.file}), self.budget("open", Class::Replace)).await;
+                // `open` only shows a design that is open already: unsaved edits of ours in it go the way the restore was asked for
+                let opened = if ours.as_deref().is_some_and(|o| crate::solidcraft::embed::same_path(o, &ck.file)) && opened.as_ref().is_ok_and(|r| !client::is_error(r)) {
+                    c.call("execute", &json!({"command":"file.revert_saved","params":{}}), self.budget("open", Class::Replace)).await
+                } else { opened };
                 let (i, m) = Self::probe(c).await;
                 drop(_docs_guard);
                 if is_bridged && opened.as_ref().is_ok_and(|r| !client::is_error(r)) {
@@ -996,7 +1158,7 @@ impl Session {
 
     /// `solidcraft_summary`
     pub async fn summary(&self, seam: &Seam) -> (bool, Value) {
-        let mut guard_ = self.inner.lock().await; let inner = &mut *guard_; let mut notes = vec![];
+        let mut guard_ = self.inner.lock().await; let inner = &mut *guard_; let _busy = self.busy(inner, "summary"); let mut notes = vec![];
         if let Some(why) = self.vanished(seam, inner) { return fail(json!({"error": why})) }
         if let Err(e) = self.ensure(seam, inner, &mut notes).await { return fail(json!({"error": e})) }
         let c = inner.client.as_ref().unwrap();
@@ -1023,7 +1185,7 @@ impl Session {
             .unwrap_or_else(|| vec!["iso".into(), "front".into(), "top".into(), "right".into()]);
         let dim = |k: &str, d: u64| a.get(k).and_then(Value::as_u64).unwrap_or(d).clamp(160, 1600);
         let (w, hgt) = (dim("width", 560), dim("height", 420));
-        let mut guard_ = self.inner.lock().await; let inner = &mut *guard_; let mut notes = vec![];
+        let mut guard_ = self.inner.lock().await; let inner = &mut *guard_; let _busy = self.busy(inner, "look"); let mut notes = vec![];
         if let Some(why) = self.vanished(seam, inner) { return fail(json!({"error": why})) }
         if let Err(e) = self.ensure(seam, inner, &mut notes).await { return fail(json!({"error": e})) }
         let mut blocks = vec![]; let mut seen = 0;
@@ -1044,10 +1206,29 @@ impl Session {
     }
 
     /// `solidcraft_status`: nothing is started for it.
+    /// While a call runs it does not queue behind it: it says which one, for how long.
     pub async fn status(&self, seam: &Seam) -> Value {
+        let mut v = match tokio::time::timeout(STATUS, self.status_after(seam)).await {
+            Ok(v) => v,
+            Err(_) => {
+                let now = self.now.lock().unwrap().clone();
+                json!({
+                    "running": self.live.lock().unwrap().upgrade().is_some_and(|c| c.alive()), "session": self.want(seam).word(),
+                    "busy": now.as_ref().map_or(json!({}), |n| json!({"tool": n.tool, "seconds": n.since.elapsed().as_secs()})),
+                    "design": now.as_ref().and_then(|n| n.design.clone()), "opened": now.as_ref().and_then(|n| n.opened.clone()),
+                    "checkpoints": self.checkpoints().len(), "folder": self.root.to_string_lossy(),
+                })
+            }
+        };
+        let ask = crate::solidcraft::embed::coedit_gate(&self.root.to_string_lossy()).shown();
+        if !ask.is_null() { v["waiting_for_person"] = json!({"tool": ask["tool"], "file": ask["file"], "reason": ask["reason"]}) }
+        v
+    }
+    /// The same once every call before it has ended.
+    pub async fn status_after(&self, seam: &Seam) -> Value {
         let inner = self.inner.lock().await;
         json!({
-            "running": inner.client.as_ref().map_or(false, Client::alive),
+            "running": inner.client.as_ref().is_some_and(|c| c.alive()),
             "session": inner.client.as_ref().map(|c| c.mode.word()).unwrap_or(self.want(seam).word()),
             "design": inner.design, "opened": inner.source, "restarts": inner.restarts,
             "edits_since_look": inner.edits_since_look, "checkpoints": self.checkpoints().len(),

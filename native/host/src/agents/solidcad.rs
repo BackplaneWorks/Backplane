@@ -211,18 +211,24 @@ impl Cad {
         let mut targeted = None;
         let a_owned;
         let a = if let Some(want) = a.get("design").and_then(Value::as_str).filter(|w| !w.trim().is_empty()).map(str::to_string) {
-            if name != "solidcraft_status" {
+            // (`running`, `pending` and `cancel` are about a call that runs, whatever it is on: they open nothing and wait for nothing)
+            let about_a_call = matches!(h::class(if name == "solidcraft_call" { a["tool"].as_str().unwrap_or("").trim_start_matches(h::PREFIX) } else { h::upstream(name).unwrap_or("") }, &Value::Null), h::Class::Control);
+            if name != "solidcraft_status" && !about_a_call {
                 let r = root.to_string_lossy().into_owned();
                 let abs = match design_target(&r, &want) { Ok(p) => p, Err(e) => {
                     let (r2, w2) = (r.clone(), want.clone());
                     let project = tokio::task::spawn_blocking(move || { let _ = w2; crate::solidcraft::catalog::brief(&r2, &crate::present::viewer::mech_primary(&r2)) }).await.unwrap_or(Value::Null);
                     return (false, json!({"error": e, "project": project}))
                 } };
-                let st = s.status(&self.seam).await;
+                let st = s.status_after(&self.seam).await;
                 let open_now = [crate::solidcraft::embed::open_file_of(&r), st["design"].as_str().unwrap_or("").to_string(), st["opened"].as_str().unwrap_or("").to_string()];
                 let live = (self.seam.control)(&r).is_some();
                 let current = if live { open_now[0].clone() } else { open_now.iter().skip(1).find(|p| !p.is_empty()).cloned().unwrap_or_default() };
-                let needs_open = !crate::solidcraft::embed::same_path(&current, &abs)
+                // the tools keep to their own tab: the window showing the file does not mean they are on it
+                // (an import opened again is a second tab: only when they are surely on something else)
+                let elsewhere = live && !open_now[1..].iter().any(|p| crate::solidcraft::embed::same_path(p, &abs))
+                    && (!crate::solidcraft::is_import(&abs) || open_now[1..].iter().any(|p| !p.is_empty()));
+                let needs_open = elsewhere || !crate::solidcraft::embed::same_path(&current, &abs)
                     || (live && crate::solidcraft::embed::is_disk_changed(&r, &abs));
                 if needs_open {
                     let (ok, v) = s.call(&self.seam, "open", &json!({"path": abs}), &guard).await;
@@ -256,7 +262,7 @@ impl Cad {
             n => match h::upstream(n) { Some(t) => (t.to_string(), a.clone()), None => return (false, json!({"error":"unknown tool"})) },
         };
         if h::HIDDEN.contains(&tool.as_str()) { return (false, json!({"error": format!("{tool} acts on the person's SolidCraft app, not the design: it is not offered here")})) }
-        if self.defs.lock().unwrap().is_none() { if let Ok(t) = s.tools(&self.seam).await { self.learned(&t) } }
+        if self.defs.lock().unwrap().is_none() && h::class(&tool, &args) != h::Class::Control { if let Ok(t) = s.tools(&self.seam).await { self.learned(&t) } }
         mark(s.call(&self.seam, &tool, &args, &guard).await)
     }
 }

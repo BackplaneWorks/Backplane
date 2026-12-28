@@ -124,10 +124,28 @@ pub enum CoeditDecision {
     Reload,
 }
 
-/// Per-project coordination gate between an agent's pre-edit dirty check and the user's banner action.
+/// Per-project meeting point of the agent calls that wait for the person and the person's answer in the banner.
+/// Every call that waits when the answer comes gets it; a call that starts to wait later never gets an old one.
 pub struct CoeditGate {
-    notify: tokio::sync::Notify,
-    decision: Mutex<Option<CoeditDecision>>,
+    answers: tokio::sync::watch::Sender<Option<CoeditDecision>>,
+    /// What each waiting call shows (`{state: waiting_save, request, tool, file, document_id, reason}`), the newest last.
+    asks: Mutex<Vec<Value>>,
+}
+
+/// One call's place in the queue; it waits for answers given after it joined.
+pub struct CoeditTicket {
+    pub request: u64,
+    answers: tokio::sync::watch::Receiver<Option<CoeditDecision>>,
+}
+
+impl CoeditTicket {
+    pub async fn answer(&mut self) -> CoeditDecision {
+        loop {
+            // (the gates live as long as the hub, so the sender is never gone)
+            if self.answers.changed().await.is_err() { std::future::pending::<()>().await }
+            if let Some(d) = *self.answers.borrow_and_update() { return d }
+        }
+    }
 }
 
 impl Default for CoeditGate {
@@ -138,26 +156,24 @@ impl Default for CoeditGate {
 
 impl CoeditGate {
     pub fn new() -> Self {
-        Self {
-            notify: tokio::sync::Notify::new(),
-            decision: Mutex::new(None),
-        }
+        Self { answers: tokio::sync::watch::channel(None).0, asks: Mutex::new(Vec::new()) }
     }
-    pub fn clear(&self) {
-        *self.decision.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    fn asks(&self) -> std::sync::MutexGuard<'_, Vec<Value>> { self.asks.lock().unwrap_or_else(|e| e.into_inner()) }
+    /// Joins the queue with what the banner says of this call.
+    pub fn ask(&self, mut shows: Value) -> CoeditTicket {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let request = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        shows["request"] = json!(request);
+        let ticket = CoeditTicket { request, answers: self.answers.subscribe() };
+        self.asks().push(shows);
+        ticket
     }
+    pub fn leave(&self, request: u64) { self.asks().retain(|a| a["request"] != request) }
+    /// What the banner shows: the newest call that waits, Null when none does.
+    pub fn shown(&self) -> Value { self.asks().last().cloned().unwrap_or(Value::Null) }
     pub fn resolve(&self, decision: CoeditDecision) {
-        *self.decision.lock().unwrap_or_else(|e| e.into_inner()) = Some(decision);
-        self.notify.notify_waiters();
-    }
-    pub async fn wait(&self) -> CoeditDecision {
-        loop {
-            let notified = self.notify.notified();
-            if let Some(d) = self.decision.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                return d;
-            }
-            notified.await;
-        }
+        self.asks().clear();
+        self.answers.send_replace(Some(decision));
     }
 }
 
@@ -1356,6 +1372,19 @@ pub fn open_file_of(root: &str) -> String {
     snapshot(root).file
 }
 
+/// Brings the tab `asked` to the front (empty: the tab already there) and says its file: `Some("")` for a design that
+/// was never saved, None when the window does not tell which tab is in front.
+async fn show_asked(root: &str, asked: &str) -> Result<Option<String>, String> {
+    let val = command(root, "document.list", json!({}), Duration::from_secs(3)).await?;
+    let docs = val.as_array().or_else(|| val.get("documents").and_then(Value::as_array)).cloned().unwrap_or_default();
+    let doc = if asked.is_empty() { docs.iter().find(|d| d["active"] == true) } else {
+        Some(docs.iter().find(|d| d["document_id"] == asked).ok_or("the design was closed in the meantime")?)
+    };
+    let Some(doc) = doc else { return Ok(None) };
+    if doc["active"] != true { command(root, "document.activate", json!({"document_id": asked}), Duration::from_secs(5)).await?; }
+    Ok(Some(doc["path"].as_str().unwrap_or("").to_string()))
+}
+
 /// Active open file and baseline `document.inspect` revision for `root`, used by the CAD agent
 /// harness (`solidcad/session.rs`) to distinguish untouched imports from edited imports.
 pub fn active_import_context(root: &str) -> (Option<String>, Option<u64>) {
@@ -1749,6 +1778,19 @@ pub async fn set_coedit_state(hub: &Arc<Hub>, root: &str, coedit: Value) {
         publish(hub, root).await;
     }
 }
+/// The banner of a call that waits for the person; without one, `or` (what an edit in progress shows, or Null to clear).
+/// An edit that starts or ends so never takes away the question another call is asking.
+pub async fn show_coedit(hub: &Arc<Hub>, root: &str, or: Value) {
+    let gate = coedit_gate(root);
+    let changed = with(root, |s| {
+        let ask = gate.shown();
+        let coedit = if ask.is_null() { or } else { ask };
+        if s.coedit == coedit { false } else { s.coedit = coedit; true }
+    });
+    if changed {
+        publish(hub, root).await;
+    }
+}
 /// Reload `file` in the live SolidCraft window of `root` after an external/remote update (refuses if dirty).
 pub async fn reload_file(hub: &Arc<Hub>, root: &str, file: &str) -> Result<(), String> {
     reload_file_expecting_active(hub, root, file, None).await
@@ -2094,18 +2136,30 @@ impl RpcHandler for EmbedRpc {
                 }
                 "editor.solidcraft.coedit_resolve" => {
                     let action = p["action"].as_str().unwrap_or("");
+                    // the tab the waiting call asked about: the window may show another one by now
+                    let asked = coedit_gate(&root).shown()["document_id"].as_str().unwrap_or("").to_string();
                     match action {
                         "save" => {
                             let s = snapshot(&root);
                             if !s.is_live() || s.state != "ready" {
                                 return err_reply(id, "SolidCraft is not open for this project");
                             }
-                            let _docs = locks.docs.lock().await;
-                            if let Err(why) = command(&root, "file.save", json!({}), Duration::from_secs(20)).await {
+                            let docs = locks.docs.lock().await;
+                            let path = match show_asked(&root, &asked).await { Ok(p) => p, Err(why) => return err_reply(id, &format!("Could not save SolidCraft design: {why}")) };
+                            // a design that was never saved has no file to save to: it gets the name "New 3D part" would give it
+                            let fresh = (path.as_deref() == Some("")).then(|| next_part(&root));
+                            if let Some(dir) = fresh.as_deref().and_then(|f| Path::new(f).parent()) {
+                                if let Err(why) = std::fs::create_dir_all(dir) { return err_reply(id, &format!("Could not save SolidCraft design: {why}")) }
+                            }
+                            let to = fresh.as_ref().map_or(json!({}), |f| json!({"path": f}));
+                            if let Err(why) = command(&root, "file.save", to, Duration::from_secs(20)).await {
                                 return err_reply(id, &format!("Could not save SolidCraft design: {why}"));
                             }
-                            if !s.file.is_empty() {
-                                note_saved(&root, &s.file);
+                            drop(docs);
+                            match (fresh, path) {
+                                (Some(f), _) => sync_bridged_file(hub, &root, &f).await,
+                                (None, Some(p)) => note_saved(&root, &p),
+                                (None, None) => if !s.file.is_empty() { note_saved(&root, &s.file) },
                             }
                             set_coedit_state(hub, &root, Value::Null).await;
                             coedit_gate(&root).resolve(CoeditDecision::Save);
@@ -2127,7 +2181,15 @@ impl RpcHandler for EmbedRpc {
                                 }
                                 set_sync_state(hub, &root, json!({"state": "synced"})).await;
                             }
-                            let target_file = if !file.is_empty() { file } else { s.file.clone() };
+                            let shown = { let _docs = locks.docs.lock().await; show_asked(&root, &asked).await };
+                            let target_file = match shown {
+                                Err(why) => return err_reply(id, &format!("Could not reload SolidCraft design: {why}")),
+                                Ok(Some(p)) if !asked.is_empty() && !p.is_empty() => p,
+                                // an import has no file of its own: the one it was read from
+                                Ok(Some(_)) if !asked.is_empty() => s.open_tabs.values().find(|t| t.doc_id == asked).map(|t| t.file.clone())
+                                    .or_else(|| super::is_import(&s.file).then(|| s.file.clone())).unwrap_or_default(),
+                                _ => if !file.is_empty() { file } else { s.file.clone() },
+                            };
                             let rev = if !target_file.is_empty() {
                                 reload_file_discard(hub, &root, &target_file).await
                             } else {
@@ -2347,6 +2409,43 @@ mod tests {
         let left: Vec<bool> = [".~a.sc.lock", "sub/.~b.sc.lock", ".~live.sc.lock", ".~far.sc.lock", ".~junk.sc.lock"].iter().map(|f| d.join("mech").join(f).exists()).collect();
         assert_eq!(left, [false, false, true, true, true], "only this computer's locks whose process is gone");
     }
+    /// "Save & Continue" saves the tab the waiting call asked about, not the one in front, and names a design that has no file.
+    #[tokio::test]
+    async fn the_banner_saves_the_design_it_asked_about() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let base = crate::plat::tmp::short_dir("sc-save");
+        let (home, proj) = (base.join("home"), base.join("proj"));
+        for d in [&home, &proj] { std::fs::create_dir_all(d).unwrap(); }
+        let cfg = crate::hub::Cfg { home, version: "0.14.0".into(), commit: "test".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        start(&hub);
+        let root = proj.to_string_lossy().into_owned();
+        let _ = hub.commit(&json!({"$":"ProjectCreated","id":"p1","title":"case","root":root,"at":1})).await;
+        let (mut conn, _) = hub.connect(true);
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let port = l.local_addr().unwrap().port();
+        let said: Arc<Mutex<Vec<String>>> = Default::default(); let log = said.clone();
+        let srv = tokio::spawn(async move { while let Ok((s, _)) = l.accept().await { let log = log.clone(); tokio::spawn(async move {
+            let mut s = BufReader::new(s); let mut line = String::new(); let _ = s.read_line(&mut line).await;
+            let v: Value = serde_json::from_str(line.trim()).unwrap_or(Value::Null); let cmd = v["params"]["command"].as_str().unwrap_or("").to_string();
+            let r = if cmd == "document.list" { json!({"documents": [{"document_id": "front", "name": "a", "path": "/p/a.sc", "active": true, "dirty": false}, {"document_id": "asked", "name": "Untitled", "path": null, "active": false, "dirty": true}]}) }
+                else { log.lock().unwrap().push(format!("{cmd} {}", v["params"]["params"])); json!({}) };
+            let _ = s.get_mut().write_all(format!("{}\n", json!({"ok": true, "id": v["id"], "result": r})).as_bytes()).await;
+        }); } });
+        set_control_for_test(&root, port, "tok", "/p/a.sc");
+        let mut ticket = coedit_gate(&root).ask(json!({"state": "waiting_save", "document_id": "asked"})); show_coedit(&hub, &root, Value::Null).await;
+        // an edit that starts or ends elsewhere does not take the question away
+        show_coedit(&hub, &root, json!({"state": "editing"})).await; assert_eq!(coedit_state_for_test(&root)["state"], "waiting_save");
+        let r = hub.request(&mut conn, &json!({"id": 1, "m": "editor.solidcraft.coedit_resolve", "p": {"project": root, "action": "save"}})).await.into_iter().find(|f| f["t"] == "reply").unwrap();
+        assert_eq!(r["ok"], true, "{r}");
+        let said = said.lock().unwrap().clone();
+        assert_eq!(said[..2], ["document.activate {\"document_id\":\"asked\"}".to_string(), format!("file.save {}", json!({"path": proj.join("mech/part-1.sc")}))], "{said:?}");
+        assert_eq!(tokio::time::timeout(Duration::from_secs(5), ticket.answer()).await.unwrap(), CoeditDecision::Save);
+        assert!(coedit_state_for_test(&root).is_null());
+        // whoever asks after that waits for an answer of their own
+        let mut late = coedit_gate(&root).ask(json!({})); assert!(tokio::time::timeout(Duration::from_millis(50), late.answer()).await.is_err()); coedit_gate(&root).leave(late.request);
+        set_live_for_test(&root, false); srv.abort();
+    }
+
     /// The whole of a session against a stand-in program: it notes its arguments and environment and waits; the test answers on the
     /// port the hub chose, as the program's control channel would.
     #[cfg(unix)]
