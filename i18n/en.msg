@@ -7338,6 +7338,7 @@ export10.tip = Write a copy of this project that KiCad 10 opens. The project its
 export10.checking = Checking what KiCad 10 can hold…
 export10.review = KiCad 10 cannot hold everything in this project. This is what differs in the copy. The project itself stays as it is.
 export10.nothing = KiCad 10 can hold everything in this project. The copy goes into a new folder.
+export10.redrawn = KiCad 10 can hold everything in this project, but draws some of it differently. The copy goes into a new folder.
 export10.unsaved = Not saved yet: {files}. The copy is made from the files on disk, without those edits. Cancel and save first to have them in it.
 export10.blocked = This project cannot be exported for KiCad 10: KiCad 10 would read parts of it wrongly. The list says which.
 export10.checks = KiCad 10 checks some things differently, so its ERC and DRC can show other findings on the same design.

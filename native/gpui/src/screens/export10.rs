@@ -8,6 +8,13 @@ use serde_json::{json, Value};
 /// Lines of one group the dialog draws; the rest is counted.
 const MAX_LINES: usize = 200;
 
+/// The hub's group of what is in the copy and drawn differently.
+const UNDRAWN: &str = "Drawn differently by KiCad 10";
+/// The sentence over the report.
+fn verdict(blocked: bool, changes: bool, groups: &[(String, Vec<String>)]) -> &'static str {
+    if blocked { "export10.blocked" } else if changes { "export10.review" } else if groups.iter().any(|g| g.0 == UNDRAWN) { "export10.redrawn" } else { "export10.nothing" }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Step {
     #[default]
@@ -114,10 +121,10 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, state: &Export10, focus: &
         }
         Step::Ask { groups, changes, unsaved, blocked, .. } => {
             if !unsaved.is_empty() { body = body.child(say(tf("export10.unsaved", &[("files", unsaved.join(", ").into())]), "bad")); }
-            body = body.child(say(t(if *blocked { "export10.blocked" } else if *changes { "export10.review" } else { "export10.nothing" }), "text"));
+            body = body.child(say(t(verdict(*blocked, *changes, groups)), "text"));
             for (label, lines) in groups {
                 body = body.child(div().px_4().pt_2().font_weight(FontWeight::SEMIBOLD).text_size(crate::scale::tpx(12.)).text_color(c("text")).child(trs(label)));
-                let ours = label == "Drawn differently by KiCad 10"; // the hub's own words, not kicad-cli's
+                let ours = label == UNDRAWN; // the hub's own words, not kicad-cli's
                 for l in lines.iter().take(MAX_LINES) { body = body.child(div().px_4().py(px(2.)).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(if ours { trs(l) } else { l.clone() })); }
                 if lines.len() > MAX_LINES { body = body.child(div().px_4().py(px(2.)).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(tf("export10.more", &[("n", (lines.len() - MAX_LINES).into())]))); }
             }
@@ -157,6 +164,12 @@ mod tests {
         assert!(!awaited(&Export10 { asked: 3, ..Default::default() }, &json!({"ask": 3})), "closed");
         let Step::Ask { unsaved, .. } = after(&e.step, &json!({"ask": 3, "result": {"export10": "confirm", "unsaved": ["b.kicad_pcb"]}})) else { panic!() };
         assert_eq!(unsaved, ["b.kicad_pcb"]);
+    }
+    #[test] fn a_project_that_only_looks_different_is_not_called_unchanged() {
+        let g = |l: &str| vec![(l.to_string(), vec!["x".to_string()])];
+        assert_eq!(verdict(false, false, &g(UNDRAWN)), "export10.redrawn");
+        assert_eq!(verdict(false, false, &g("Kept beside the copy")), "export10.nothing"); assert_eq!(verdict(false, false, &[]), "export10.nothing");
+        assert_eq!(verdict(false, true, &g(UNDRAWN)), "export10.review"); assert_eq!(verdict(true, true, &g(UNDRAWN)), "export10.blocked");
     }
     #[test] fn nothing_counts_as_written_before_a_report_was_accepted() {
         let ask = after(&Step::Checking, &json!({"ok": true, "result": {"export10": "confirm", "report": {"entries": [1]}, "changes": true, "groups": [{"label": "Removed", "lines": ["a", "b"]}]}}));
