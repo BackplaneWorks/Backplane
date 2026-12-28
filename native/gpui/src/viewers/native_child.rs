@@ -85,9 +85,6 @@ pub fn stock_opener(want: &str) -> Option<(&'static str, u32, u16)> {
     match want { "PCB" => Some(("MANAGER", 0x70, 4)), "SCH" => Some(("MANAGER", 0x65, 4)), "SYMBOL_EDITOR" => Some(("MANAGER", 0x6c, 4)), "FOOTPRINT_EDITOR" => Some(("MANAGER", 0x66, 4)), "PCB_3D" => Some(("PCB", 0x33, 8)), _ => None } // i18n-ok: wire frame kinds
 }
 
-/// Whether a stock KiCad title says its document has unsaved changes (KiCad 10.0 has no GetDocumentModifiedState).
-pub fn dirty_title(title: &str) -> bool { title.starts_with('*') }
-
 /// The rectangles of `pane` left when `over` (in the same coordinates) are cut out of it, relative to the pane's top-left: at most four per
 /// overlay, slicing top and bottom bands first. Overlays outside the pane cut nothing.
 pub fn cut(pane: R, over: &[R]) -> Vec<R> {
