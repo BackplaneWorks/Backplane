@@ -175,6 +175,8 @@ impl Feed {
 
     pub fn new() -> Arc<Feed> { Arc::new(Feed { st: Mutex::new((Index::default(), vec![])), tx: Mutex::new(None) }) }
     pub fn ready(&self) -> bool { self.st.lock().unwrap().0.built }
+    #[cfg(test)]
+    pub fn with<R>(&self, f: impl FnOnce(&Index) -> R) -> R { f(&self.st.lock().unwrap().0) }
     pub fn observe(&self, events: &[Value], first_seq: u32) {
         let mut g = self.st.lock().unwrap();
         if !g.0.built { g.1.push((first_seq, events.to_vec())); return }
