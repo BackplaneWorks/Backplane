@@ -2316,6 +2316,13 @@ mod tests {
         for far in [json!({"project":"L1~p1"}), json!({"thread":"L1~t1","project":rx}), json!({"project":rx,"on":"L1"}), json!({"project":rx,"remote":{"link":"L1","project":"p1"}})] { assert_eq!(asks("editor.kicad.attach", far.clone()).await, None, "{far}") }
         for (m, p) in [("editor.kicad.attach", json!({"project":format!("{ry}/b.kicad_pro")})), ("kicad.info", json!({"key":format!("0|{rx}|")})), ("files.list", json!({"thread":"t1"})), ("editor.kicad.attach", json!({"project":"/nobody/knows.kicad_pro"}))] {
             assert_eq!(asks(m, p).await, None, "{m}") }
+        // a local folder whose path contains "~" (e.g. Windows 8.3 RUNNER~1 or my~board) is still guarded, not treated as a far id
+        let tilde = crate::plat::tmp::dir("editor-my~board"); let rt = tilde.to_string_lossy().into_owned();
+        hub.commit(&json!({"$":"ProjectCreated","id":"p3","title":"p3","root":rt,"at":3})).await.unwrap();
+        let qt = crate::files::reach::tests::silence(&rt);
+        assert_eq!(asks("editor.kicad.attach", json!({"project":format!("{rt}/b.kicad_pro")})).await, Some(crate::files::reach::Silent(rt.clone())), "tilde path");
+        assert_eq!(asks("mgmt.bom.edit", json!({"project":rt})).await, Some(crate::files::reach::Silent(rt.clone())), "tilde bom");
+        drop(qt);
         drop(quiet); while crate::files::reach::ask(&rx).await.is_err() { tokio::time::sleep(Duration::from_millis(5)).await } assert_eq!(asks("mgmt.watch", json!({"project":rx})).await, None);
         // what it costs a request whose folder is there: BP_REACH_ROUNDS=2000 with --nocapture says it
         let rounds: usize = std::env::var("BP_REACH_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(100); let one = json!({"project":format!("{ry}/b.kicad_pro")});

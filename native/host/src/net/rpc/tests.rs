@@ -736,3 +736,16 @@ async fn a_terminal_over_a_hole(tag: &str, fate: Fate) {
     let r = tokio::time::timeout(std::time::Duration::from_secs(14), post(&fb, &b.hub, &l, r#"{"id":0,"m":"home.ping","p":{}}"#)).await.expect("the line is found dead");
     assert!(r.0 != 0, "{r:?}");
 }
+#[tokio::test] async fn far_router_does_not_intercept_local_project_path_with_tilde() {
+    let (b, fb) = side("rtilde", false, false).await;
+    let rec = Rec::new(&["mgmt.bom.edit"]);
+    b.hub.register_rpc(rec.clone());
+    let router = Router::with_copy(fb, false);
+    for path in ["/tmp/my~board/b.kicad_pro", r"C:\Users\RUNNER~1\AppData\Local\Temp\p\b.kicad_pro"] {
+        let p = json!({"project": path, "thread": "t1"});
+        assert!(!router.wants("mgmt.bom.edit", &p), "router must not intercept local path: {path}");
+        let r = ask(&b, 42, "mgmt.bom.edit", p).await;
+        assert_eq!(r["ok"], true, "must run locally instead of far refusal: {r}");
+    }
+    assert_eq!(rec.seen().len(), 2, "both tilde-path requests reached local handler");
+}
