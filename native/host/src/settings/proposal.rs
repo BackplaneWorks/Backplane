@@ -153,7 +153,7 @@ impl Proposal {
         out.push("Nothing is applied until you accept. You can accept some and leave the rest.".into());
         out.join("\n")
     }
-    /// The card's `proposal` (the dialog's contract, gpui screens/proposal_modal.rs): every text as the person reads it. `now_of`: each key's
+    /// The card's `proposal` (the clients' contract, gpui screens/proposal_card.rs): every text as the person reads it. `now_of`: each key's
     /// effective value now; `stale` once any of them moved.
     pub fn card(&self, from: &str, now_of: &dyn Fn(&str) -> String) -> Value {
         let stale = self.items.iter().any(|i| now_of(&i.key) != i.old);

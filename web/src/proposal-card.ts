@@ -69,14 +69,6 @@ export function parseProposal(ask: RawAskLike | null | undefined): Proposal | nu
   };
 }
 
-export function firstProposal(asks: RawAskLike[]): Proposal | null {
-  for (const a of asks) {
-    const p = parseProposal(a);
-    if (p) return p;
-  }
-  return null;
-}
-
 export class ProposalState {
   private off = new Map<string, Set<string>>();
   private refused: { askId: string; msg: string } | null = null;
@@ -161,77 +153,48 @@ function makeIcon(paths: string[], size = 16): SVGSVGElement {
   return svg;
 }
 
-export class ProposalModalController {
+/**
+ * The card of a settings proposal, drawn in its thread where the agent asked: it covers nothing and takes no keys. What is ticked and what the
+ * hub refused are kept here, so a card the list builds again says the same.
+ */
+export class ProposalCards {
   private state = new ProposalState();
-  private root: HTMLElement | null = null;
-  private current: Proposal | null = null;
-  private onAnswer: (askId: string, answer: string) => void;
-  private onKeyDown: (e: KeyboardEvent) => void;
+  private drawn = new Map<string, { p: Proposal; el: HTMLElement }>();
 
-  constructor(onAnswer: (askId: string, answer: string) => void) {
-    this.onAnswer = onAnswer;
-    this.onKeyDown = (e: KeyboardEvent) => {
-      if (!this.current) return;
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        this.state.clearRefused();
-        this.onAnswer(this.current.askId, declineAnswer());
-      } else if (e.key === "Enter") {
-        const ans = acceptAnswer(this.current, this.state);
-        if (ans) {
-          e.preventDefault();
-          e.stopPropagation();
-          this.state.clearRefused();
-          this.onAnswer(this.current.askId, ans);
-        }
-      }
-    };
-  }
+  constructor(private readonly onAnswer: (askId: string, answer: string) => void) {}
 
-  public sync(asks: RawAskLike[]): void {
-    const openIds = new Set(asks.filter((a) => !a.state || a.state === "open").map((a) => a.id ?? "").filter(Boolean));
+  /** Forgets the proposals that are no longer open. */
+  public prune(openIds: Set<string>): void {
     this.state.prune(openIds);
-    const p = firstProposal(asks);
-    this.current = p;
-    if (!p) {
-      this.unmount();
-      return;
-    }
-    this.render(p);
+    for (const id of Array.from(this.drawn.keys())) if (!openIds.has(id)) this.drawn.delete(id);
   }
 
+  public card(p: Proposal): HTMLElement {
+    const el = document.createElement("div");
+    el.className = "bp-ask-card bp-proposal";
+    el.setAttribute("data-testid", `ask-${p.askId}`);
+    this.drawn.set(p.askId, { p, el });
+    this.fill(p, el);
+    return el;
+  }
+
+  /** Why the hub refused the answer, said on its card; false when `askId` is no open proposal. */
   public setError(askId: string, msg: string): boolean {
-    if (!this.current || this.current.askId !== askId) return false;
+    const d = this.drawn.get(askId);
+    if (!d) return false;
     this.state.setRefused(askId, msg);
-    this.render(this.current);
+    this.fill(d.p, d.el);
     return true;
   }
 
-  private unmount(): void {
+  private answer(askId: string, answer: string): void {
     this.state.clearRefused();
-    if (this.root) {
-      this.root.remove();
-      this.root = null;
-      document.removeEventListener("keydown", this.onKeyDown, true);
-    }
+    this.onAnswer(askId, answer);
   }
 
-  private render(p: Proposal): void {
-    if (!this.root) {
-      this.root = document.createElement("div");
-      this.root.className = "bp-proposal-backdrop";
-      this.root.setAttribute("data-testid", "proposal-modal");
-      this.root.setAttribute("role", "dialog");
-      this.root.setAttribute("aria-modal", "true");
-      document.body.appendChild(this.root);
-      document.addEventListener("keydown", this.onKeyDown, true);
-    }
-
+  private fill(p: Proposal, el: HTMLElement): void {
     const many = p.items.length > 1;
-    const dialog = document.createElement("div");
-    dialog.className = "bp-proposal-dialog";
-
+    const parts: HTMLElement[] = [];
     const head = document.createElement("div");
     head.className = "bp-proposal-head";
     const headIc = document.createElement("span");
@@ -247,7 +210,7 @@ export class ProposalModalController {
       from.textContent = t("gpui.proposal.from", "from {who}", { who: p.from });
       head.appendChild(from);
     }
-    dialog.appendChild(head);
+    parts.push(head);
 
     const body = document.createElement("div");
     body.className = "bp-proposal-body";
@@ -273,7 +236,7 @@ export class ProposalModalController {
         row.appendChild(chk);
         row.addEventListener("click", () => {
           this.state.toggle(p.askId, it.key);
-          this.render(p);
+          this.fill(p, el);
         });
       }
 
@@ -318,7 +281,7 @@ export class ProposalModalController {
       row.appendChild(words);
       body.appendChild(row);
     });
-    dialog.appendChild(body);
+    parts.push(body);
 
     const foot = document.createElement("div");
     foot.className = "bp-proposal-foot";
@@ -341,8 +304,7 @@ export class ProposalModalController {
       closeBtn.setAttribute("data-testid", "proposal-close");
       closeBtn.textContent = t("common.close", "Close");
       closeBtn.addEventListener("click", () => {
-        this.state.clearRefused();
-        this.onAnswer(p.askId, declineAnswer());
+        this.answer(p.askId, declineAnswer());
       });
       foot.appendChild(closeBtn);
     } else {
@@ -352,8 +314,7 @@ export class ProposalModalController {
       decBtn.setAttribute("data-testid", "proposal-decline");
       decBtn.textContent = t("android.hub.ask.decline", "Decline");
       decBtn.addEventListener("click", () => {
-        this.state.clearRefused();
-        this.onAnswer(p.askId, declineAnswer());
+        this.answer(p.askId, declineAnswer());
       });
 
       const accBtn = document.createElement("button");
@@ -365,15 +326,12 @@ export class ProposalModalController {
       accBtn.disabled = ans === null;
       accBtn.addEventListener("click", () => {
         const v = acceptAnswer(p, this.state);
-        if (v) {
-          this.state.clearRefused();
-          this.onAnswer(p.askId, v);
-        }
+        if (v) this.answer(p.askId, v);
       });
-      foot.append(decBtn, accBtn);
+      foot.append(accBtn, decBtn);
     }
 
-    dialog.appendChild(foot);
-    this.root.replaceChildren(dialog);
+    parts.push(foot);
+    el.replaceChildren(...parts);
   }
 }

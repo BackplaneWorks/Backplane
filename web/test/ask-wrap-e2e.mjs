@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 const root = resolve(import.meta.dir, "../..");
 const { chromium } = createRequire(resolve(root, "tools/browser/package.json"))("playwright-core");
 const built = await Bun.build({
-  entrypoints: ["chat", "composer", "onboard", "proposal-modal"].map((name) => resolve(root, `web/src/${name}.ts`)),
+  entrypoints: ["chat", "composer", "onboard", "proposal-card"].map((name) => resolve(root, `web/src/${name}.ts`)),
   target: "browser",
   plugins: [{
     name: "test-locale",
@@ -51,17 +51,15 @@ try {
       id: "choice", title: "Choose", body: "Sign in",
       choice_cards: [{ id: "local", title: token, desc: token, cta: "Connect to this account ".repeat(4) }],
     }, {});
-    const { ProposalModalController } = await import("/proposal-modal.js");
-    const modal = new ProposalModalController(() => {});
-    modal.sync([{ id: "p", proposal: { items: [{ key: "theme", label: token, page: token, proposed: token }] } }]);
-    modal.setError("p", token);
     const failed = { kind: "user", text: "aaa", localState: "failed" };
     chat.setThread({ id: "t" }, [
       { ...failed, id: "local-1", localWhy: "No AI provider connected yet. Open Settings → Accounts to connect Claude, Codex, Antigravity, or another provider." },
       { ...failed, id: "local-2", localWhy: token, text: token, attachments: [{ name: token + ".txt" }] },
       { id: "a", kind: "assistant", text: token },
+      { id: "p", kind: "ask", ask: { id: "p", kind: "approval", state: "open", question: "Suggested settings", proposal: { items: [{ key: "theme", label: token, page: token, proposed: token }] } } },
       { id: "q", kind: "ask", ask },
     ], false, null, null);
+    chat.showProposalError("p", token);
     new ChatView(document.querySelector("#reports"), {}).setThread({ id: "r" }, [
       { id: "report", at: 1700000000000, kind: "assistant", text: "Landed", push: { items: [{
         kind: "landed", badge: "LANDED", title: "Fixed and landed", body: token,
@@ -113,7 +111,7 @@ try {
     // overflow to the left of a right-aligned flex row.
     const bounds = await page.evaluate(() => {
       const leaks = [];
-      const cards = document.querySelectorAll(".bp-entry-user, .bp-entry-assistant, .bp-no-provider, .bp-ask-card, .bp-proposal-dialog, .bp-ob-card");
+      const cards = document.querySelectorAll(".bp-entry-user, .bp-entry-assistant, .bp-no-provider, .bp-ask-card, .bp-proposal, .bp-ob-card");
       for (const card of cards) {
         const box = card.getBoundingClientRect();
         const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
@@ -143,7 +141,7 @@ try {
     await settled();
     const dock = await page.locator("#chat").evaluate((pane) => {
       const composer = pane.querySelector(".bp-composer").getBoundingClientRect();
-      const card = pane.querySelector(".bp-ask-card").getBoundingClientRect();
+      const card = pane.querySelector(`[data-testid="ask-q"]`).getBoundingClientRect();
       const send = pane.querySelector('[data-testid="composer-send"]').getBoundingClientRect();
       return {
         bottom: Math.round(pane.getBoundingClientRect().bottom - composer.bottom),
@@ -185,6 +183,7 @@ try {
       id: "multi", kind: "input", state: "open", question: "Which items?", multi: true, allowOther: true,
       options: Array.from("ABCDEFG", label => ({ id: label, label, description: "Include in the review" })),
     };
+    window.view = chat;
     chat.setThread({ id: "t" }, [{ id: "q", kind: "ask", ask }], false, null, null);
   });
   const card = page.getByTestId("ask-multi");
@@ -202,6 +201,38 @@ try {
   assert.deepEqual(await page.evaluate(() => window.answers), []);
   await card.locator(".bp-ask-other button.primary").click();
   assert.deepEqual(await page.evaluate(() => window.answers), [["multi", "A, G, extra"]]);
+  // Dismiss is the empty answer; Escape in the card is the same, unless something is typed there.
+  await card.getByTestId("ask-dismiss-multi").click();
+  assert.deepEqual(await page.evaluate(() => window.answers.splice(0)), [["multi", "A, G, extra"], ["multi", ""]]);
+  await card.locator("input").press("Escape");
+  assert.deepEqual(await page.evaluate(() => window.answers), [], "typed words are kept");
+  assert.equal(await page.evaluate(() => document.activeElement === document.body), true, "and the keyboard is given back");
+  await card.locator("input").fill("");
+  await card.locator("input").press("Escape");
+  assert.deepEqual(await page.evaluate(() => window.answers.splice(0)), [["multi", ""]]);
+  // A question and a settings proposal are cards in the thread: nothing lies over the page and nothing takes the keyboard.
+  await page.setViewportSize({ width: 900, height: 620 });
+  await page.evaluate(() => {
+    const item = { key: "theme", label: "Theme", page: "Appearance", current: "Light", proposed: "Dark", reason: "Easier at night" };
+    window.view.setThread({ id: "t2" }, [
+      { id: "u", kind: "user", text: "Pick a connector and carry on." },
+      { id: "old", kind: "ask", ask: { id: "old", kind: "input", state: "answered", question: "Which LDO?", answered: "" } },
+      { id: "s", kind: "ask", ask: { id: "s", kind: "approval", state: "open", question: "Suggested settings", proposal: { reason: "The screen is bright at night.", from: "Fix the build", items: [item, { ...item, key: "quiet", label: "Quiet hours", current: "", proposed: "22:00-07:00", reason: "" }] } } },
+      { id: "q2", kind: "ask", ask: { id: "q2", kind: "input", state: "open", head: "The agent asks · Connector", question: "Which connector should the board use?", allowOther: true, options: [{ id: "usb-c", label: "USB-C", description: "Fits the case as drawn", primary: true }, { id: "jst", label: "JST" }] } },
+    ], false, null, null);
+  });
+  await settled();
+  assert.deepEqual(await page.evaluate(() => ({
+    focus: document.activeElement === document.body,
+    modal: document.querySelectorAll("[aria-modal], [role=dialog]").length,
+    outside: [...document.querySelectorAll(".bp-ask-card")].filter((el) => !el.closest("#chat .bp-timeline-scroll") && !el.closest("#reports")).length,
+    dismissed: document.querySelector('[data-testid="ask-old"] .bp-ask-answered').textContent,
+  })), { focus: true, modal: 0, outside: 0, dismissed: "Dismissed" });
+  if (process.env.SHOT) await page.locator("#chat").screenshot({ path: process.env.SHOT });
+  await page.getByTestId("proposal-item-1").click();
+  await page.getByTestId("proposal-accept").click();
+  await page.getByTestId("proposal-decline").click();
+  assert.deepEqual(await page.evaluate(() => window.answers), [["s", "accept:theme"], ["s", "decline"]]);
 } finally {
   await browser.close();
 }

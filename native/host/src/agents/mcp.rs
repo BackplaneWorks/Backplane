@@ -158,7 +158,7 @@ pub fn perm_answers(input: &Value, answer: &str) -> Value {
 }
 /// Perm.verdict.k
 pub fn perm_verdict(tool: &str, input: &Value, answer: &str) -> Value {
-    if super::ask::is_question_tool(tool) { if answer.is_empty() { perm_deny("The user dismissed the question.") } else { perm_allow(&perm_answers(input, answer)) } }
+    if super::ask::is_question_tool(tool) { if answer.trim().is_empty() { perm_deny(super::ask::DISMISSED) } else { perm_allow(&perm_answers(input, answer)) } }
     else if answer == "accept" || answer == "session" { perm_allow(input) } else { perm_deny("The user declined this tool call.") }
 }
 /// Ans.line: what the person decided, kept in the thread.

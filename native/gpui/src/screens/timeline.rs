@@ -35,6 +35,8 @@ pub struct Registry {
     pub click_seq: u64,
     /// Which surface started the active drag (`Some(true)` = timeline rows, `Some(false)` = doc/outside blocks).
     pub drag_surface: Option<bool>,
+    /// What the open asks' cards drew last, for while they are scrolled away (`begin_asks`).
+    asks_away: Vec<Info>,
     drag_mode: DragMode,
     drag_origin: Option<(KPos, KPos)>,
     pub drag_pos: Option<Point<Pixels>>,
@@ -99,7 +101,7 @@ impl Default for Registry {
     fn default() -> Self {
         Self {
             blocks: Vec::new(), dragging: false, entry: 0, click_seq: 0,
-            drag_surface: None, drag_mode: DragMode::Char, drag_origin: None, drag_pos: None, drag_scrolling: false, export: None,
+            drag_surface: None, asks_away: vec![], drag_mode: DragMode::Char, drag_origin: None, drag_pos: None, drag_scrolling: false, export: None,
             entry_id: String::new(), idx: 0, keyed: None, sel: Selection::default(), copies: Vec::new(), copy_seen: 0,
             hover: String::new(), tip: None, design: Default::default(), app: None, cell_row: None, cells: 0,
             seen: Default::default(), by_id: Default::default(),
@@ -134,7 +136,7 @@ impl Registry {
     /// The viewer's page draws (or is gone): forget the blocks drawn outside the thread's rows (a review or file page, no entry id) and its
     /// code blocks' Copy places (numbered from VIEWER_COPIES). The rows' stay: their part (part.rs) may reuse its last frame.
     pub fn begin_outside(&mut self) { self.blocks.retain(|b| !b.id.is_empty()); self.rebuild_index(); self.copies.retain(|c| c.0 < VIEWER_COPIES); self.copy_seen = VIEWER_COPIES; self.idx = 0; self.entry = 0; self.entry_id.clear(); }
-    /// The rows' part draws (or is gone): forget the rows' blocks and Copy places, keep the viewer's (and the asks' and Settings', drawn by the window).
+    /// The rows' part draws (or is gone): forget the rows' blocks and Copy places, keep the viewer's, Settings' (drawn by the window) and the asks' (`begin_asks`).
     pub fn begin_rows(&mut self) {
         self.blocks.retain(|b| b.id.is_empty() || b.id.starts_with(ASK_ID) || b.id.starts_with(SET_ID)); self.rebuild_index(); self.copies.retain(|c| c.0 >= VIEWER_COPIES); self.copy_seen = 0; self.idx = 0; self.entry = 0; self.entry_id.clear();
     }
@@ -164,8 +166,18 @@ impl Registry {
         self.rebuild_index();
     }
     fn next_idx(&mut self) -> usize { let i = self.idx; self.idx += 1; i }
-    /// The asks' cards draw again (the window's own frame): what they drew last is gone.
-    pub fn begin_asks(&mut self) { self.blocks.retain(|b| !b.id.starts_with(ASK_ID)); self.rebuild_index(); }
+    /// The asks' cards draw again, under the last row. What an open one (`open`: their ids) drew last is kept beside, so a selection that ends in
+    /// it holds and copies whole while the card is scrolled away; a closed one's is gone.
+    pub fn begin_asks(&mut self, open: &std::collections::HashSet<String>) {
+        let drawn: Vec<Info> = { let (asks, rest) = std::mem::take(&mut self.blocks).into_iter().partition(|b| b.id.starts_with(ASK_ID)); self.blocks = rest; asks };
+        self.asks_away.retain(|b| !drawn.iter().any(|d| d.id == b.id));
+        self.asks_away.extend(drawn);
+        self.asks_away.retain(|b| { let id = &b.id[ASK_ID.len()..]; open.contains(id) || id.strip_suffix("-b").is_some_and(|id| open.contains(id)) });
+        self.rebuild_index();
+    }
+    /// What the open asks' cards that are scrolled away would show.
+    fn away(&self) -> impl Iterator<Item = &Info> { self.asks_away.iter().filter(|a| !self.blocks.iter().any(|b| b.id == a.id)) }
+    fn ask_row(&self, k: &KPos) -> Option<usize> { self.ord(k).map(|p| self.blocks[p.block].entry).or_else(|| self.away().find(|b| b.id == k.entry && b.idx == k.idx).map(|b| b.entry)) }
     /// Draw `f` as the blocks of `id` at `row`, then go on with the scope that was open (the asks' cards are made in the middle of the window's frame).
     pub fn scoped<R>(reg: &Reg, row: usize, id: &str, f: impl FnOnce() -> R) -> R {
         let saved = { let mut r = reg.borrow_mut(); let s = (r.entry, std::mem::take(&mut r.entry_id), r.idx); r.enter(row, id); s };
@@ -243,7 +255,7 @@ impl Registry {
         let Some((a, h)) = self.keyed.clone() else { self.sel = Selection::default(); return };
         if let Some((anchor, head)) = self.ord(&a).zip(self.ord(&h)) { self.sel = Selection { anchor, head }; return; }
         // (an ask's card is no row: it stands where it is drawn, under them all)
-        let at = |k: &KPos| if k.entry.starts_with(ASK_ID) { self.ord(k).map(|p| self.blocks[p.block].entry) } else { row_of(&k.entry) };
+        let at = |k: &KPos| if k.entry.starts_with(ASK_ID) { self.ask_row(k) } else { row_of(&k.entry) };
         let Some((ra, rh)) = at(&a).zip(at(&h)) else { self.keyed = None; self.sel = Selection::default(); return };
         self.sel = self.end(&a, ra).zip(self.end(&h, rh)).map_or(Selection::default(), |(anchor, head)| Selection { anchor, head });
     }
@@ -263,13 +275,13 @@ impl Registry {
         let Some((a, h)) = self.keyed.clone() else { return select::extract(&self.texts(), &self.sel) };
         let ask = |k: &KPos| k.entry.starts_with(ASK_ID);
         let on_screen = self.ord(&a).is_some() && self.ord(&h).is_some();
-        // both on screen: all between is too (the asks' cards are drawn wherever the rows stand, so not with one end there)
+        // both on screen: all between is too (not with one end in an ask's card: a row between may be folded away from the list)
         if on_screen && ask(&a) == ask(&h) { return select::extract(&self.texts(), &self.sel); }
-        let at = |k: &KPos| if ask(k) { self.ord(k).map(|p| self.blocks[p.block].entry) } else { row_at(rows, &k.entry) };
+        let at = |k: &KPos| if ask(k) { self.ask_row(k) } else { row_at(rows, &k.entry) };
         let Some((ra, rh)) = at(&a).zip(at(&h)) else { return if on_screen { select::extract(&self.texts(), &self.sel) } else { String::new() } };
         let ((lo, from), (hi, to)) = if (ra, a.idx, a.off) <= (rh, h.idx, h.off) { ((ra, a), (rh, h)) } else { ((rh, h), (ra, a)) };
         let mut drawn: std::collections::HashMap<usize, Vec<(usize, Text)>> = Default::default();
-        for b in &self.blocks {
+        for b in self.blocks.iter().chain(self.away()) {
             if outside(&b.id) { continue }
             let row = if b.id.starts_with(ASK_ID) { Some(b.entry) } else if rows.get(b.entry).is_some_and(|r| r["id"].as_str() == Some(b.id.as_str())) { Some(b.entry) } else { row_at(rows, &b.id) };
             if let Some(row) = row { drawn.entry(row).or_default().push((b.idx, Text { text: b.text.clone(), entry: row, more: b.more.clone() })); }

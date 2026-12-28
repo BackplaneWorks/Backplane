@@ -30,7 +30,7 @@ never scrape its pages: the three files are what it asks agents to use.
 
 ## How to work
 
-1. **Material first.** Ask what the part is for, then pick group → category → grade → thickness with `materials`
+1. **Material first.** Work out what the part is for from the request and the design, then pick group → category → grade → thickness with `materials`
    (`out_of_stock` ones cannot be ordered; `available_services` says what can be done to it, `cutting_process` how it
    is cut: fiber laser, CO2 laser, waterjet or CNC router). Name the SKU in the part script's parameters. Never build a
    SKU from a pattern: look it up.

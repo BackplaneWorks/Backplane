@@ -11,6 +11,9 @@ use serde_json::{json, Map, Value};
 /// The provider-agnostic Backplane MCP tool name for structured user questions.
 pub const TOOL: &str = "ask_user";
 
+/// What the model is told when the person dismisses its question: carry on alone, and never read the dismissal as a yes.
+pub const DISMISSED: &str = "The person dismissed this question. Do not ask it again, reworded or in plain text. Continue now on your own judgment: take the sensible default, finish the work, and state the assumption in one line. A dismissal is not approval: if the question was about something irreversible, costly or public (a purchase, an external send, a public push, deleting), leave that step undone, finish the rest, and say so.";
+
 /// Whether a tool name (MCP or provider-native via `permission_prompt`) is a structured
 /// interactive user question rather than a binary tool-execution approval.
 pub fn is_question_tool(tool: &str) -> bool {
@@ -24,7 +27,7 @@ pub struct Choice {
     pub description: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuestionSpec {
     pub v: u8,
     #[serde(default)]
@@ -234,7 +237,8 @@ pub fn tool_result(spec: &QuestionSpec, answer: &str) -> Value {
             "dismissed": true,
             "answer": "",
             "selected": [],
-            "answers": {}
+            "answers": {},
+            "note": DISMISSED
         });
     }
     let selected: Vec<String> = if spec.multi {
@@ -304,4 +308,13 @@ mod tests {
         assert_eq!(sel_toggle("submit"), None);
     }
 
+    #[test]
+    fn a_dismissed_question_says_go_on_and_is_no_approval() {
+        let (_, spec) = parse_input(&json!({"question":"Delete the old boards?","options":["Yes","No"]})).unwrap();
+        let r = tool_result(&spec, "  ");
+        assert_eq!((&r["answered"], &r["dismissed"], &r["answer"]), (&json!(false), &json!(true), &json!("")));
+        let note = r["note"].as_str().unwrap();
+        assert!(note.contains("Do not ask it again") && note.contains("Continue now") && note.contains("not approval"), "{note}");
+        assert!(tool_result(&spec, "No").get("note").is_none());
+    }
 }

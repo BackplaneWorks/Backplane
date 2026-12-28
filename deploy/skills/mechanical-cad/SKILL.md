@@ -11,11 +11,11 @@ SolidCraft command names in this skill (`solid.hole`, `inspect.interference`, `s
 
 ## 1. Design intent before geometry
 
-1. **Who makes the parts.** Only when the person asks for something manufacturable ("make it manufacturable", "ready to order", "can this be machined", a named shop or process), check `.backplane/intent.md` for who makes each kind of part (printed: in-house printer or a service, which process and material; machined: which shop; sheet metal: SendCutSend, Backplane's fab or another shop). If it isn't recorded, ask once, and record the answer under Notes in `.backplane/intent.md`. Lean towards asking whenever making the part is in question. Never block on it: if no answer comes within about 5 minutes, carry on with SendCutSend's published capabilities (the `sendcutsend` skill) and say so.
+1. **Who makes the parts.** Only when the person asks for something manufacturable ("make it manufacturable", "ready to order", "can this be machined", a named shop or process), check `.backplane/intent.md` for who makes each kind of part (printed: in-house printer or a service, which process and material; machined: which shop; sheet metal: SendCutSend, Backplane's fab or another shop). If it isn't recorded, don't ask: design to SendCutSend's published capabilities (the `sendcutsend` skill), say so in one line of your reply, and record it as an assumption under Notes in `.backplane/intent.md`.
 2. Read the request, `.backplane/intent.md`, the existing design (`solidcraft_summary`) and the mating parts: the board's STEP, purchased parts, other `mech/` parts. Separate fixed requirements from preferences, adjustable sizes and assumptions. A measured size alone does not make it a requirement.
 3. Decide which sizes drive the design and which follow. If the inside clearance is fixed, a thicker wall grows the outside. If both inside and outside are fixed, flag the conflict instead of picking one.
 4. For each critical requirement, know how you will check it: its datum, target or range, and source.
-5. Ask only about gaps or conflicts that change the result. Reuse decisions already made in the project.
+5. Reuse decisions already made in the project. Fill gaps with a sensible default and state it; ask only when fixed requirements conflict and a wrong pick would mean redoing the part.
 6. Keep the person's own edits. Change the driving feature rather than patching downstream. Keep independent functions separately editable even when their sizes happen to match.
 
 ## 2. The simplest design that works

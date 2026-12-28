@@ -174,6 +174,7 @@ ask.event.delete = ¿Eliminar este evento?
 ask.allow = ¿Permitir {tool}?
 ask.plan = Plan propuesto
 ask.input = El agente pregunta
+ask.dismissed = Descartada
 apikeys.none = Claves para los servicios que usan los agentes, guardadas en los secretos de esta máquina. Los agentes las usan sin leerlas nunca. Ninguna aún.
 apikeys.kept = Los agentes las usan sin leerlas nunca: {n} guardadas.
 apikeys.form = Los agentes buscan una clave por su nombre, p. ej. OPENAI_API_KEY. Nunca se vuelve a mostrar.

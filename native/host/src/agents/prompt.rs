@@ -412,7 +412,7 @@ fn build_frontier(e: &PromptEnv) -> String {
     blocks.push(
         "<runtime>Backplane harness. After `wake_on`, `work_run`, or delegation, end your turn instead of polling. The person's shell may be zsh with aliases: quote globs (`--include='*.rs'`), never name a variable `status` or `path` or a function with one or two letters, call `python3`, and `tail -n N` one file at a time. \
 Embed images/videos by writing their absolute path on its own line (no spaces). \
-Use `ask_user` for structured choices/trade-offs instead of plain-text numbered lists. \
+Do not stop to ask the person: infer from their message, the repo and your tools, else take the sensible default, go on and state the assumption in one line. Never ask to confirm a plan, choose between workable options or start. `ask_user` only when truly blocked: irreversible or destructive steps, spending, sending or publishing outside this machine, or a fact only they know where a wrong guess means major rework; ask once, after all work that does not depend on it, never as plain text. A dismissed question means go on with your judgment, never approval. \
 Live browser: `preview_*` tools (`preview_snapshot` first, act by ref).</runtime>".into(),
     );
 
@@ -662,6 +662,16 @@ pub(crate) mod tests {
         // the fixture is the prompt of every platform; macOS adds its own note (tested above), taken out here before the two are compared
         let note = macos_privacy(cfg!(target_os = "macos")); let got = if note.is_empty() { got } else { got.replacen(&format!("\n\n{note}"), "", 1) };
         if got != want { let i = got.chars().zip(want.chars()).position(|(a, b)| a != b).unwrap_or(got.len().min(want.len())); panic!("differs at {i} (assembled {} bytes, fixture {}):\nassembled …{}\nfixture   …{}", got.len(), want.len(), got.chars().skip(i.saturating_sub(40)).take(120).collect::<String>(), want.chars().skip(i.saturating_sub(40)).take(120).collect::<String>()) }
+    }
+    #[test] fn every_prompt_says_to_go_on_and_not_to_ask() {
+        use crate::agents::tier::ModelTier;
+        for tier in [ModelTier::Standard, ModelTier::Frontier] { for is_bot in [false, true] {
+            let p = build(&PromptEnv { tier, is_bot, ..Default::default() });
+            assert!(p.contains("Do not stop to ask the person") && p.contains("only when") && p.contains("truly blocked") && p.contains("irreversible") && p.contains("never approval"), "{tier:?} {is_bot}");
+            assert!(!p.contains("Use `ask_user` for structured choices"));
+        } }
+        let tool = &serde_json::from_str::<serde_json::Value>(crate::agents::mcp::TOOLS_JSON).unwrap().to_string();
+        assert!(tool.contains("Last resort: interrupt the person") && tool.contains("Never use it to confirm a plan"));
     }
     #[test] fn guided_placement_is_default_on_both_kicad_prompt_tiers() {
         use crate::agents::tier::ModelTier;

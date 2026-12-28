@@ -1034,7 +1034,7 @@ fn needs_json(id: &str, kind: &str, tool: &str, detail: &str, options: &str, off
             json!({"label": format!("{} {l}", if on { "\u{2713}" } else { "\u{2717}" }), "value": format!("{id}|toggle:{i}"), "primary": false, "on": on}) }).collect();
         chips.push(json!({"label": "Continue", "value": format!("{id}|go"), "primary": true}));
         return json!({"id": id, "kind": kind, "needs": true, "head": "Backplane needs", "detail": detail, "blocks": [], "typed": false, "pre": format!("{id}|"), "placeholder": "More parts of the project (optional)",
-            "go": "Add and continue", "skip": Value::Null, "buttons": chips, "pick": true})
+            "go": "Add and continue", "skip": {"label": "Dismiss", "value": format!("{id}|"), "primary": false}, "buttons": chips, "pick": true})
     }
     let typed = tool == "order_ask.typed";
     let chips: Vec<Value> = options.split('\n').map(str::trim).filter(|l| !l.is_empty()).enumerate().map(|(i, l)| json!({"label": l, "value": format!("{id}|{}", crate::settings::order::ask_value(l)), "primary": i == 0 && !typed})).collect();
@@ -1055,7 +1055,7 @@ fn asks_json(st: &State, thread: &str, draft: &str) -> Result<Vec<Value>, &'stat
         if kind == "input" {
             if let Some(spec) = crate::agents::ask::parse_stored(options) {
                 let head = if spec.header.is_empty() { "The agent asks".to_string() } else { format!("The agent asks · {}", spec.header) };
-                let mut buttons: Vec<Value> = if spec.multi {
+                let buttons: Vec<Value> = if spec.multi {
                     let sel = crate::agents::ask::sel_indices(st.settings.get(&crate::agents::ask::sel_key(id)).map(String::as_str).unwrap_or(""));
                     let mut v: Vec<Value> = spec.choices.iter().enumerate().map(|(i, c)| {
                         let mut b = json!({"label": c.label, "value": format!("{id}|toggle:{i}"), "primary": false, "selected": sel.contains(&i)});
@@ -1071,9 +1071,6 @@ fn asks_json(st: &State, thread: &str, draft: &str) -> Result<Vec<Value>, &'stat
                         b
                     }).collect()
                 };
-                if buttons.is_empty() && !spec.other {
-                    buttons.push(btn("Dismiss", format!("{id}|"), false));
-                }
                 let mut card = json!({
                     "id": id, "kind": kind, "head": head, "detail": detail, "blocks": [],
                     "buttons": buttons,
@@ -1108,7 +1105,7 @@ fn asks_json(st: &State, thread: &str, draft: &str) -> Result<Vec<Value>, &'stat
             match bkind {
                 "plan" => vec![btn("Implement", format!("{id}|implement"), true), btn("Dismiss", format!("{id}|dismiss"), false)],
                 "input" => { let mut v: Vec<Value> = options.split('\n').map(str::trim).filter(|l| !l.is_empty()).map(|l| btn(l, format!("{id}|{l}"), false)).collect();
-                    v.push(if draft.trim().is_empty() { btn("Dismiss", format!("{id}|"), false) } else { btn("Answer with draft", format!("{id}|{}", draft.trim()), true) }); v }
+                    if !draft.trim().is_empty() { v.push(btn("Answer with draft", format!("{id}|{}", draft.trim()), true)) } v }
                 "send" => vec![btn("Send", format!("{id}|accept"), true), btn("Not now", format!("{id}|decline"), false)],
                 _ => vec![btn("Allow", format!("{id}|accept"), true), btn("Allow for session", format!("{id}|session"), false), btn("Deny", format!("{id}|decline"), false)],
             } };
@@ -1116,9 +1113,10 @@ fn asks_json(st: &State, thread: &str, draft: &str) -> Result<Vec<Value>, &'stat
         let head = if files { format!("Backplane needs · {head}") } else { head };
         let mut card = json!({"id": id, "kind": kind, "head": head, "detail": if kind == "plan" { String::new() } else { detail.clone() },
             "blocks": if kind == "plan" { md_blocks(detail) } else { vec![] }, "buttons": buttons});
+        if kind == "input" && !is_mcp_oauth { card["skip"] = btn("Dismiss", format!("{id}|"), false); }
         if kind == "plan" { card["revise"] = json!(true); card["revisePre"] = json!(format!("{id}|revise:")); card["raw"] = json!(detail); }
         if files { card["needs"] = json!(true) }
-        // a settings proposal: the dialog's own picture (gpui screens/proposal_modal.rs), each setting as current → proposed, and whether any moved since
+        // a settings proposal: the card's own picture (gpui screens/proposal_card.rs), each setting as current → proposed, and whether any moved since
         if tool == crate::settings::proposal::TOOL {
             let from = st.threads.get(thread).map(|t| t.title.clone()).unwrap_or_default();
             if let Some(p) = crate::settings::proposal::card_of(options, &from, &|k| st.settings.get(k).cloned()) { card["proposal"] = p; card["head"] = json!("Suggested settings"); }

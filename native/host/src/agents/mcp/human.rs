@@ -254,9 +254,8 @@ impl Agents {
         let answer = rx
             .await
             .map_err(|_| "The question was cancelled".to_string())?;
-        if answer.trim().is_empty()
-            || (approval && !matches!(answer.as_str(), "accept" | "session"))
-        {
+        // A dismissed question still goes back: its agent carries on without an answer.
+        if approval && !matches!(answer.as_str(), "accept" | "session") {
             dismissed();
         }
         Ok(answer)

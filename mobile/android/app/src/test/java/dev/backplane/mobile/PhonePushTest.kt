@@ -25,4 +25,16 @@ class PhonePushTest {
         assertEquals(NotifySound.SILENT_CHANNEL_ID, PhonePush.channel(o, false))
         assertEquals(NotifySound.CHANNEL_ID, PhonePush.channel(JSONObject().put("kind", "done"), true))
     }
+    @Test fun aQuestionNeverPopsUpOverTheOpenApp() {
+        val ask = JSONObject("""{"thread":"t1","ask":"a2"}""")
+        assertEquals(NotifySound.SILENT_CHANNEL_ID, PhonePush.channel(ask, true, front = true))
+        assertEquals("approval", PhonePush.channel(ask, true, front = false))
+        assertEquals(NotifySound.CHANNEL_ID, PhonePush.channel(JSONObject().put("kind", "done"), true, front = true))
+    }
+    @Test fun aDismissedQuestionSaysSoAndOnlyAQuestionCanBeDismissed() {
+        val q = parseAsk(JSONObject("""{"id":"q","state":"open","kind":"input","question":"Which?","options":[{"id":"1","label":"USB-C"}]}"""))
+        assertEquals(listOf(true, false, false, false), listOf(q, q.copy(state = "answered"), q.copy(kind = "approval"), q.copy(authServer = "s")).map { it.dismissable })
+        assertEquals(Msg.ask_dismissed, answeredLine(q, ""))
+        assertEquals(Msg.android_ask_answered("USB-C"), answeredLine(q, "1"))
+    }
 }

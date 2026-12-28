@@ -274,41 +274,44 @@ final class SurfaceCenter {
     }
 
     // MARK: an alert while the app is in front
-    /// One card per alert, though it may come both as a push and on the socket.
+    /// One card per alert, though it may come both as a push and on the socket. A question or a request never makes one: it waits in its thread, and the
+    /// thread's row and the Needs you count say so. Only someone listening hands-free is told, by voice.
     func toast(_ given: SurfaceToast) {
         var t = given
         if client.streamer {
-            // names are hidden, a request is not: it says that something waits, and is opened to be read
-            guard !t.ask.isEmpty || t.category == "THREAD_REPLY" else { return }
-            t.title = Tr.k("surface.needs.you"); t.body = Tr.k("surface.ask.hidden"); t.quick = ""; t.category = "OPEN"
+            // names are hidden, a request is not: it is said that something waits
+            guard t.asks else { return }
+            t.title = Tr.k("surface.needs.you"); t.body = Tr.k("surface.ask.hidden"); t.quick = ""
         }
         toasted = toasted.filter { $0.value.timeIntervalSinceNow > -120 }
         guard toasted[t.id] == nil else { return }
         toasted[t.id] = .now
+        if t.asks {
+            if focus.voice, !voice.active { voice.read(Briefing.spoken(t.title) + ". " + Briefing.spoken(t.quick.isEmpty ? t.body : t.quick, max: 240)) }
+            return
+        }
         withAnimation(.spring(duration: 0.35)) { toast = t }
-        // hands busy, eyes elsewhere: a request is said as well as shown
-        if focus.voice, !voice.active, !t.ask.isEmpty || t.category == "THREAD_REPLY" { voice.read(Briefing.spoken(t.title) + ". " + Briefing.spoken(t.quick.isEmpty ? t.body : t.quick, max: 240)) }
         toastEnd?.cancel()
-        // a request stays until it is dealt with or put away
-        guard t.ask.isEmpty else { return }
         toastEnd = Task { try? await Task.sleep(for: .seconds(6)); if !Task.isCancelled { withAnimation { self.toast = nil } } }
     }
-    func toastGone(ask: String = "", thread: String = "") {
-        guard let t = toast, (!ask.isEmpty && t.ask == ask) || (!thread.isEmpty && t.ask.isEmpty && t.thread == thread) else { return }
+    func toastGone(thread: String) {
+        guard let t = toast, !thread.isEmpty, t.thread == thread else { return }
         withAnimation { toast = nil }
     }
 }
 
 struct SurfaceToast: Equatable, Identifiable {
-    var id = "", hub = "", thread = "", ask = "", title = "", body = "", quick = "", risk = "", category = ""
+    var id = "", hub = "", thread = "", title = "", body = "", quick = "", category = ""
+    /// It asks for something: a question, a request, or a thread that waits for the person.
+    var asks = false
     var target = PushTarget()
     init(info: [AnyHashable: Any], title: String, body: String, category: String) {
         func s(_ k: String) -> String { info[k] as? String ?? "" }
         target = PushTarget.parse(userInfo: info)
-        id = s("key"); thread = target.thread; ask = target.ask; hub = target.hub; quick = s("quick"); risk = s("risk")
+        id = s("key"); thread = target.thread; hub = target.hub; quick = s("quick")
+        asks = !target.ask.isEmpty || s("kind") == "needs_you" || category == "THREAD_REPLY" || category.hasPrefix("APPROVAL")
         self.title = title; self.body = body; self.category = category
     }
-    var oneTap: Bool { !ask.isEmpty && !quick.isEmpty && (risk.isEmpty || risk == "low") }
 }
 
 /// Threads and requests in the system's search. Nothing of a hub under Streamer Mode, and an answered request leaves.

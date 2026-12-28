@@ -196,32 +196,28 @@ struct ToastCard: View {
     @State private var reply = ""
     @State private var writing = false
     private var hub: String { center.key(of: t.hub) }
-    private var on: String? { center.sending[t.ask] }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 10) {
-                Image(systemName: t.ask.isEmpty ? "bubble.left.fill" : "hand.raised.fill").foregroundStyle(t.ask.isEmpty ? BackplaneDesign.accent : BackplaneDesign.warn).padding(.top, 2)
+                Image(systemName: "bubble.left.fill").foregroundStyle(BackplaneDesign.accent).padding(.top, 2)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: t.title).dui(14, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1)
                     Text(verbatim: t.quick.isEmpty ? t.body : t.quick).dui(13).foregroundStyle(BackplaneDesign.secondaryText).lineLimit(3)
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 Button { gone() } label: { Image(systemName: "xmark").dui(12, weight: .semibold).foregroundStyle(BackplaneDesign.dim).frame(width: 36, height: 36) }.buttonStyle(.plain).accessibilityLabel(Tr.t("Close"))
             }.accessibilityElement(children: .contain)
-            if let on { HStack(spacing: 8) { ProgressView().controlSize(.small); Text(Tr.k(on == "allow" ? "surface.allowing" : "surface.denying")).dui(13).foregroundStyle(BackplaneDesign.dim) }.frame(minHeight: 44) }
-            else if writing {
+            if writing {
                 HStack(spacing: 8) {
                     TextField(Tr.t("Message"), text: $reply).dui(15).padding(.horizontal, 10).frame(minHeight: 44).dbox().onSubmit(send)
                     Button(Tr.t("Send"), action: send).buttonStyle(DButton(primary: true)).disabled(reply.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             } else {
                 FlowRow(spacing: 8) {
-                    if t.oneTap { Button(Tr.t("Allow")) { answer(true) }.buttonStyle(DButton(primary: true)) }
-                    if t.category.hasPrefix("APPROVAL") { Button(Tr.t("Deny")) { answer(false) }.buttonStyle(DButton()) }
                     if t.category.hasPrefix("THREAD") { Button(Tr.t("Reply")) { writing = true }.buttonStyle(DButton()) }
-                    Button(t.ask.isEmpty ? Tr.k("surface.open.thread") : Tr.t("Review")) { gone(); DataClient.shared.openPush(t.target) }.buttonStyle(DButton(primary: !t.oneTap))
+                    Button(Tr.k("surface.open.thread")) { gone(); DataClient.shared.openPush(t.target) }.buttonStyle(DButton(primary: true))
                 }
             }
-            if let p = center.problem[t.ask.isEmpty ? "toast" : t.ask] ?? failed { Label(p, systemImage: "exclamationmark.triangle.fill").dui(12).foregroundStyle(BackplaneDesign.bad) }
+            if let p = center.problem["toast"] ?? failed { Label(p, systemImage: "exclamationmark.triangle.fill").dui(12).foregroundStyle(BackplaneDesign.bad) }
         }
         .padding(12).background(.regularMaterial, in: RoundedRectangle(cornerRadius: DRadius.sheet)).overlay(RoundedRectangle(cornerRadius: DRadius.sheet).strokeBorder(BackplaneDesign.line, lineWidth: 1))
         .shadow(color: .black.opacity(0.2), radius: 12, y: 4).padding(.horizontal, 12).padding(.top, 4)
@@ -231,10 +227,9 @@ struct ToastCard: View {
     }
     @State private var failed: String?
     private func gone() { withAnimation { center.toast = nil } }
-    private func answer(_ yes: Bool) { Task { if await center.answer(hub, thread: t.thread, ask: t.ask, yes ? "accept" : "decline", quick: t.quick.isEmpty ? nil : t.quick) { gone() } } }
     private func send() {
         let words = reply.trimmingCharacters(in: .whitespacesAndNewlines); guard !words.isEmpty else { return }
-        Task { do { if t.ask.isEmpty { try await SurfaceHubs.send(hub, thread: t.thread, words) } else { try await SurfaceHubs.answer(hub, thread: t.thread, ask: t.ask, words) }; gone() } catch { failed = SurfaceError.text(error) } }
+        Task { do { try await SurfaceHubs.send(hub, thread: t.thread, words); gone() } catch { failed = SurfaceError.text(error) } }
     }
 }
 

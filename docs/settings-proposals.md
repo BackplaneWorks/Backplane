@@ -2,7 +2,8 @@
 
 An agent can suggest one setting or several; the person reviews each and
 accepts all, some or none. Code: `native/host/src/settings/proposal.rs` (hub),
-`native/gpui/src/screens/proposal_modal.rs` (the dialog).
+`native/gpui/src/screens/proposal_card.rs` and `web/src/proposal-card.ts` (its
+card in the thread; no client opens a dialog for it).
 
 ## What can be proposed
 
@@ -45,9 +46,9 @@ the value each setting had when proposed (`old`) and the one proposed. A 0.16
 record `{old_on, old_chain, new_on, new_chain, expires}` reads as its fallback
 items. The thread picture's ask card carries `proposal: {reason, from,
 stale, items: [{key, label, page, current, proposed, reason}]}`,
-every text as the person reads it, which the dialog draws; `stale` is true once
-any of its settings moved. Its plain `detail` lists the same for clients with
-no dialog.
+every text as the person reads it, which the card draws; `stale` is true once
+any of its settings moved. Its plain `detail` lists the same for clients that
+do not draw it.
 
 Answers: `accept` (every item), `accept:<key>,<key>` (those only), `decline`
 (also `deny` and `session`: a generic session permission never applies a

@@ -12,7 +12,7 @@ import { ImageUrlCache } from "./snapshot-cache";
 import { getLocale, t, trs } from "./i18n";
 import { renderMarkdown, type MarkdownFileLink } from "./md";
 import { LiveParas, type ParaRow, type ParasPush } from "./live-paras";
-import { parseProposal, ProposalModalController } from "./proposal-modal";
+import { parseProposal, ProposalCards } from "./proposal-card";
 import type { NoProviderNotice } from "./provider-notice";
 import { CHATS, makeProjectBadge, type ThreadItem } from "./sidebar";
 import { splitUserRefs, type MessageRef } from "./user-refs";
@@ -50,6 +50,7 @@ function formatAnsweredAsk(ask: EntryAsk): string {
       return "You denied this.";
     }
   }
+  if (!(ask.answered ?? "").trim()) return t("ask.dismissed", "Dismissed");
   return t("web.chat.answered", "Answered: {answer}", { answer: ask.answered ?? "" });
 }
 
@@ -660,11 +661,11 @@ export class ChatView {
   private expandedPush = new Set<string>();
   private planRevisingId = "";
   private planReviseDrafts = new Map<string, string>();
-  private proposalModal: ProposalModalController;
+  private proposals: ProposalCards;
 
   constructor(container: HTMLElement, cb: ChatCallbacks) {
     this.cb = cb;
-    this.proposalModal = new ProposalModalController((askId, answer) => this.cb.onAnswerAsk(askId, answer));
+    this.proposals = new ProposalCards((askId, answer) => this.cb.onAnswerAsk(askId, answer));
 
     this.bannerEl = document.createElement("div");
     this.bannerEl.className = "bp-thread-banners";
@@ -1056,7 +1057,7 @@ export class ChatView {
   }
 
   public showProposalError(askId: string, msg: string): boolean {
-    return this.proposalModal.setError(askId, msg);
+    return this.proposals.setError(askId, msg);
   }
 
   /** The paragraphs of a reply being written, as an open or a subscription answers them; none when the socket closes. */
@@ -1084,7 +1085,7 @@ export class ChatView {
     this.planExpanded.clear();
     this.planRevisingId = "";
     this.planReviseDrafts.clear();
-    this.proposalModal.sync([]);
+    this.proposals.prune(new Set());
     this.renderBanners();
     this.renderOlderStatus();
     this.feed.reset();
@@ -1108,7 +1109,7 @@ export class ChatView {
     this.planExpanded.clear();
     this.planRevisingId = "";
     this.planReviseDrafts.clear();
-    this.proposalModal.sync([]);
+    this.proposals.prune(new Set());
     this.renderBanners();
     this.renderOlderStatus();
     this.feed.reset();
@@ -1713,9 +1714,6 @@ export class ChatView {
       }
 
       if (entry.kind === "ask" && entry.ask) {
-        if (entry.ask.state === "open" && parseProposal(entry.ask)) {
-          continue;
-        }
         rows.push({ kind: "entry", key: entry.id, entry });
         continue;
       }
@@ -1774,7 +1772,7 @@ export class ChatView {
       const ask = e.ask;
       const exp = this.planExpanded.has(ask.id) ? 1 : 0;
       const rev = this.planRevisingId === ask.id ? 1 : 0;
-      return `ask|${e.id}|${ask.state}|${ask.kind ?? ""}|${ask.answered ?? ""}|${exp}|${rev}|${ask.question.length}`;
+      return `ask|${e.id}|${ask.state}|${ask.kind ?? ""}|${ask.answered ?? ""}|${exp}|${rev}|${ask.question.length}|${ask.proposal ? JSON.stringify(ask.proposal) : ""}`;
     }
     return [
       e.kind,
@@ -1837,22 +1835,17 @@ export class ChatView {
     if (this.entries.length === 0) {
       this.resetRowCaches();
       this.listEl.replaceChildren(this.buildEmptyThread());
-      this.proposalModal.sync([]);
+      this.proposals.prune(new Set());
       return;
     }
     this.renderPushSummaryBar();
     if (this.displayRows.length === 0) {
       this.lastWindow = { start: 0, end: -1, topPx: 0, bottomPx: 0, totalPx: 0 };
       this.listEl.replaceChildren(this.buildEmptyThread());
-      this.proposalModal.sync(
-        this.entries.filter((e) => e.kind === "ask" && e.ask).map((e) => e.ask!),
-      );
       return;
     }
     this.reconcileWindow(scrollToBottom);
-    this.proposalModal.sync(
-      this.entries.filter((e) => e.kind === "ask" && e.ask).map((e) => e.ask!),
-    );
+    this.proposals.prune(new Set(this.entries.filter((e) => e.kind === "ask" && e.ask?.state === "open").map((e) => e.ask!.id)));
   }
 
   private workspaceStatus = "";
@@ -2285,19 +2278,46 @@ export class ChatView {
         row.appendChild(this.renderPlanAsk(ask));
         return { fp, el: row };
       }
+      const proposal = parseProposal(ask);
+      if (proposal) {
+        row.appendChild(this.proposals.card(proposal));
+        return { fp, el: row };
+      }
       const card = document.createElement("div");
       card.className = "bp-ask-card";
       card.setAttribute("data-testid", `ask-${ask.id}`);
+      const top = document.createElement("div");
+      top.className = "bp-ask-top";
       if (ask.head) {
         const head = document.createElement("div");
         head.className = "bp-ask-head";
         head.textContent = trs(ask.head);
-        card.appendChild(head);
+        top.appendChild(head);
       }
       const q = document.createElement("div");
       q.className = "bp-ask-q";
       q.textContent = ask.question;
-      card.appendChild(q);
+      if (ask.head) card.append(top, q);
+      else { top.appendChild(q); card.appendChild(top); }
+      // a sign-in card has its own Cancel; an approval's Deny is its way out
+      if (ask.state === "open" && ask.kind === "input" && !ask.authServer) {
+        const dismiss = document.createElement("button");
+        dismiss.type = "button";
+        dismiss.className = "bp-ask-dismiss";
+        dismiss.setAttribute("data-testid", `ask-dismiss-${ask.id}`);
+        dismiss.textContent = trs("Dismiss");
+        dismiss.addEventListener("click", () => this.cb.onAnswerAsk(ask.id, ""));
+        top.appendChild(dismiss);
+        // Escape inside the card dismisses it too, but never throws typed words away: with some, it only gives the keyboard back
+        card.addEventListener("keydown", (e) => {
+          if (e.key !== "Escape" || e.isComposing) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const typed = card.querySelector<HTMLInputElement>(".bp-ask-other input")?.value.trim();
+          if (typed) (document.activeElement as HTMLElement | null)?.blur();
+          else this.cb.onAnswerAsk(ask.id, "");
+        });
+      }
       if (ask.state === "open") {
         const opts = document.createElement("div");
         opts.className = "bp-ask-opts";
@@ -2418,10 +2438,6 @@ export class ChatView {
             btn.appendChild(lbl);
             if (opt.primary) {
               btn.classList.add("primary");
-              btn.style.background = "var(--bp-accent, #3b82f6)";
-              btn.style.color = "#ffffff";
-              btn.style.borderColor = "var(--bp-accent, #3b82f6)";
-              btn.style.fontWeight = "600";
             }
             if (opt.description) {
               const desc = document.createElement("span");
@@ -2498,18 +2514,11 @@ export class ChatView {
             else if (otherInput?.value.trim()) this.cb.onAnswerAsk(ask.id, otherInput.value.trim());
           });
           otherRow.appendChild(send);
-          if (ask.kind === "input") {
-            const dismiss = document.createElement("button");
-            dismiss.type = "button";
-            dismiss.textContent = trs("Dismiss");
-            dismiss.addEventListener("click", () => this.cb.onAnswerAsk(ask.id, ""));
-            otherRow.appendChild(dismiss);
-          }
           card.appendChild(otherRow);
         }
       } else {
         const ans = document.createElement("div");
-        ans.className = "bp-ask-answered";
+        ans.className = "bp-ask-answered" + (ask.kind !== "approval" && !(ask.answered ?? "").trim() ? " is-dismissed" : "");
         ans.textContent = formatAnsweredAsk(ask);
         card.appendChild(ans);
       }

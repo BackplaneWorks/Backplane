@@ -949,6 +949,7 @@ ask.event.delete	Delete this event?	この予定を削除しますか？	¿Elimi
 ask.allow	Allow {tool}?	{tool}を許可しますか？	¿Permitir {tool}?
 ask.plan	Proposed plan	提案されたプラン	Plan propuesto
 ask.input	The agent asks	エージェントからの質問	El agente pregunta
+ask.dismissed	Dismissed	閉じました	Descartada
 apikeys.none	Keys for the services agents use, kept in this machine's secrets. Agents use them without ever reading them. None yet.	エージェントが使うサービスのキーを、このマシンのシークレットに保管します。エージェントはキーを読まずに使えます。まだありません。	Claves para los servicios que usan los agentes, guardadas en los secretos de esta máquina. Los agentes las usan sin leerlas nunca. Ninguna aún.
 apikeys.kept	Agents use these without ever reading them: {n} kept.	エージェントはキーを読まずに使います：{n}件保管中。	Los agentes las usan sin leerlas nunca: {n} guardadas.
 apikeys.form	Agents find a key by its name, e.g. OPENAI_API_KEY. It is never shown again.	エージェントはキーを名前（例：OPENAI_API_KEY）で見つけます。キーは二度と表示されません。	Los agentes buscan una clave por su nombre, p. ej. OPENAI_API_KEY. Nunca se vuelve a mostrar.

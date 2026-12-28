@@ -184,8 +184,27 @@ echo '{"type":"result","subtype":"success","result":"ok"}'
         let reply: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         assert_eq!(reply["response"]["request_id"], format!("r{n}"));
         assert_eq!(reply["response"]["response"]["behavior"], behavior);
+        assert_eq!(reply["response"]["response"]["message"] == ask::DISMISSED, answer.is_empty());
     }
     assert!(ag.driver_asks.lock().unwrap().is_empty());
+    ag.shutdown();
+}
+
+/// A provider's own question tool that already got its receipt: dismissed, its thread is woken and told to go on. A declined approval still wakes nobody.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dismissed_native_question_wakes_its_agent() {
+    let (hub, ag, sd) = codex_start("native-dismiss").await;
+    let id = receipt(&ag, "permission_prompt", json!({"tool_name":"AskUserQuestion","input":{"question":"Which?"}})).await;
+    let from = len(&hub).await;
+    ag.answer(&id, "").await.unwrap();
+    let ev = until(&hub, from, 20, |ev| ev.iter().any(|e| turn_is(e, "completed"))).await;
+    assert!(ev.iter().any(|e| turn_is(e, "running")), "{ev:?}");
+    assert_eq!(given(&sd, "The person dismissed this question"), 1);
+    let id = receipt(&ag, "permission_prompt", json!({"tool_name":"Bash","input":{"command":"ls"}})).await;
+    let from = len(&hub).await;
+    ag.answer(&id, "decline").await.unwrap();
+    wait_for_release(&ag).await;
+    assert!(!log_from(&hub, from).await.iter().any(|e| turn_is(e, "running")));
     ag.shutdown();
 }
 
@@ -280,9 +299,11 @@ async fn cards_stay_over_a_restart_and_each_answer_wakes_its_thread_once() {
     assert_eq!((runs(&ev, T1), closes(&ev, &a), runs(&ev, T2)), (1, 1, 0)); assert_eq!(given(&sd, &format!("(request {a})")), 1);
     assert_eq!(hub.model().await.threads[T1].pending, 1);
     assert!(hub.setting(&format!("ask.last.{T1}")).await.unwrap_or_default().is_empty(), "the turn that read it is over");
-    // dismissed: closed, and nobody is woken
+    // dismissed: closed at once, off the waiting count, and its agent goes on without an answer
     let from = len(&hub).await; ag.answer(&b, "").await.unwrap();
-    let ev = log_from(&hub, from).await; assert_eq!((closes(&ev, &b), runs(&ev, T1)), (1, 0));
+    assert!(!ag.world().await.asks.contains_key(&b)); assert_eq!(hub.model().await.threads[T1].pending, 0);
+    let ev = ended(&hub, from, T1).await; ag.answer(&b, "").await.unwrap();
+    assert_eq!((closes(&ev, &b), runs(&ev, T1)), (1, 1)); assert_eq!(given(&sd, "The person dismissed this question"), 1);
     let from = len(&hub).await; ag.answer(&c, "Micro").await.unwrap(); let ev = ended(&hub, from, T2).await;
     assert_eq!((runs(&ev, T1), runs(&ev, T2)), (0, 1)); assert_eq!(given(&sd, &format!("(request {c})")), 1);
     assert!(ag.world().await.asks.is_empty()); ag.shutdown();

@@ -178,6 +178,7 @@ ask.event.delete = この予定を削除しますか？
 ask.allow = {tool}を許可しますか？
 ask.plan = 提案されたプラン
 ask.input = エージェントからの質問
+ask.dismissed = 閉じました
 apikeys.none = エージェントが使うサービスのキーを、このマシンのシークレットに保管します。エージェントはキーを読まずに使えます。まだありません。
 apikeys.kept = エージェントはキーを読まずに使います：{n}件保管中。
 apikeys.form = エージェントはキーを名前（例：OPENAI_API_KEY）で見つけます。キーは二度と表示されません。

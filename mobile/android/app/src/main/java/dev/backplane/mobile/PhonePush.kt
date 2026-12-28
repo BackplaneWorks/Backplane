@@ -15,8 +15,10 @@ import java.util.UUID
 object PhonePush {
     fun tag(hub: String) = "push:$hub"
     private fun seen(hub: String) = "seen:$hub"
-    fun channel(o: JSONObject, sound: Boolean) = when {
+    /** [front]: the app is on screen. A question never pops up over it: it waits in its thread, and quietly in the shade. */
+    fun channel(o: JSONObject, sound: Boolean, front: Boolean = false) = when {
         !sound -> NotifySound.SILENT_CHANNEL_ID
+        front && (o.optString("kind") == "needs_you" || target(o).ask.isNotEmpty()) -> NotifySound.SILENT_CHANNEL_ID
         o.optString("kind") == "needs_you" || target(o).ask.isNotEmpty() -> "approval"
         else -> NotifySound.CHANNEL_ID
     }
@@ -73,7 +75,7 @@ object PhonePush {
             putExtra("hub", hub.ifEmpty { o.optString("hub") })
         }.addFlags(android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val open = android.app.PendingIntent.getActivity(app, key.hashCode(), intent, android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
-        val channelId = channel(o, soundOn)
+        val channelId = channel(o, soundOn, DataClient.foreground)
         // FCM and catch-up may start before DataClient, or deliver an older frame after a toggle.
         val saved = app.getSharedPreferences("data", Context.MODE_PRIVATE).getString("privacy.streamer", null)
         val hidden = remoteStreamer || saved != null && runCatching {

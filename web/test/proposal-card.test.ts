@@ -3,12 +3,11 @@ mock.module("virtual:i18n", () => ({ CATALOGS: {} }));
 const {
   acceptAnswer,
   declineAnswer,
-  firstProposal,
   MAX_PROPOSAL_ITEMS,
   parseProposal,
   primaryLabel,
   ProposalState,
-} = await import("../src/proposal-modal");
+} = await import("../src/proposal-card");
 
 const makeAsk = (items: unknown, extra?: Record<string, unknown>) => ({
   id: "s1",
@@ -22,7 +21,7 @@ const makeAsk = (items: unknown, extra?: Record<string, unknown>) => ({
   },
 });
 
-describe("proposal modal model", () => {
+describe("settings proposal model", () => {
   test("parses valid proposal asks and drops invalid keys/duplicates/excess items", () => {
     const p = parseProposal(
       makeAsk([

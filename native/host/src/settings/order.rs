@@ -48,7 +48,7 @@ fn cancel_tool() -> Value {
         json!({"reason": prop("Optional short reason why the order is being cancelled or dismissed.")}), json!([]))
 }
 fn ask_tool() -> Value {
-    def("order_ask", "Ask the person one question, shown in its own card above the message box on every device: choices they can tap, or with typed a box to type the answer in (where it ships); they may always type their own answer. Answers at once: end your turn, and their answer comes as their next message, however long they take.",
+    def("order_ask", "Ask the person one question, shown in its own card in the thread on every device: choices they can tap, or with typed a box to type the answer in (where it ships); they may always type their own answer. Answers at once: end your turn, and their answer comes as their next message, however long they take.",
         json!({"question":prop("The question, short and plain."),"options":{"type":"array","items":{"type":"string"},"description":"Two to four short choices, the likely one first; none with typed."},
             "typed":{"type":"boolean","description":"true when the answer is typed (the country it ships to, and for the US its state): the person gets a box with Continue."},"last":prop("With typed: the earlier order's answer (its country's name, or its US state), offered as a quick choice."),
             "pick":{"type":"boolean","description":"true for the list of what would be ordered: options are every board and part (as many as there are), all ticked; the person unticks what to leave out and may type more parts of the project. Their answer says what to order, what to leave out and what they added."}}), json!(["question"]))

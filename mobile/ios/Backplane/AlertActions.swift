@@ -43,7 +43,7 @@ enum AlertActions {
         default:
             do { try await mute(hub, thread: t.thread, seconds: 3600) } catch { why = SurfaceError.text(error) }
         }
-        guard let why else { center.toastGone(ask: t.ask, thread: t.thread); return true }
+        guard let why else { center.toastGone(thread: t.thread); return true }
         let n = UNMutableNotificationContent()
         n.title = Tr.k("surface.not.sent"); n.body = why + (text.isEmpty ? "" : "\n" + text); n.subtitle = content.title
         n.filterCriteria = FocusRule.criteria(needs: true, hidden: center.focus.hide)
