@@ -34,31 +34,75 @@ pub(crate) async fn request(hub: &Arc<Hub>, client: u64, p: &Value) -> Result<Va
 }
 
 /// A desktop's scene takes seconds: made beside its connection, which goes on, and answered through its outbox when ready. A window's
-/// scenes are made one at a time, as when its connection waited for each. One that has left leaves the scene to who asks next.
+/// scenes are made one at a time in FIFO send order, as when its connection waited for each. One that has left leaves the scene to who asks next.
 pub(crate) fn scene_later(hub: &Arc<Hub>, client: u64, id: &Value, p: &Value) {
-    let (hub, id, p) = (hub.clone(), id.clone(), p.clone());
-    let turn = client_turn(client);
+    type Job = (Arc<Hub>, Value, Value);
+    use std::{collections::HashMap, sync::{LazyLock, Mutex}};
+    static QUEUES: LazyLock<Mutex<HashMap<(usize, u64), tokio::sync::mpsc::UnboundedSender<Job>>>> = LazyLock::new(Default::default);
+    let key = (Arc::as_ptr(hub) as usize, client);
+    let job = (hub.clone(), id.clone(), p.clone());
+    let mut queues = QUEUES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(tx) = queues.get(&key) {
+        if tx.send(job.clone()).is_ok() { return }
+    }
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Job>();
+    let _ = tx.send(job);
+    queues.insert(key, tx);
+    drop(queues);
     tokio::spawn(async move {
-        let _turn = turn.lock().await;
-        let made = crate::wire::beside::answered(id.clone(), async {
-            vec![match request(&hub, client, &p).await {
-                Ok(result) => json!({"t":"reply","id":id,"ok":true,"result":result}),
-                Err(e) => json!({"t":"reply","id":id,"ok":false,"error":e.to_string()}),
-            }]
-        });
-        for reply in made.await { hub.push(client, reply); }
+        let mut last_hub: Option<Arc<Hub>> = None;
+        loop {
+            let next = match rx.try_recv() {
+                Ok(j) => j,
+                Err(_) => {
+                    let mut queues = QUEUES.lock().unwrap_or_else(|e| e.into_inner());
+                    match rx.try_recv() {
+                        Ok(j) => j,
+                        Err(_) => { queues.remove(&key); drop(queues); drop(last_hub); return }
+                    }
+                }
+            };
+            let (hub, id, p) = next;
+            let made = crate::wire::beside::answered(id.clone(), async {
+                vec![match request(&hub, client, &p).await {
+                    Ok(result) => json!({"t":"reply","id":id,"ok":true,"result":result}),
+                    Err(e) => json!({"t":"reply","id":id,"ok":false,"error":e.to_string()}),
+                }]
+            });
+            for reply in made.await { hub.push(client, reply); }
+            last_hub = Some(hub);
+        }
     });
 }
 
-fn client_turn(client: u64) -> Arc<tokio::sync::Mutex<()>> {
-    use std::{collections::HashMap, sync::{LazyLock, Mutex, Weak}};
-    static TURNS: LazyLock<Mutex<HashMap<u64, Weak<tokio::sync::Mutex<()>>>>> = LazyLock::new(Default::default);
-    let mut turns = TURNS.lock().unwrap_or_else(|e| e.into_inner());
-    turns.retain(|_, t| t.strong_count() > 0);
-    let slot = turns.entry(client).or_default();
-    slot.upgrade().unwrap_or_else(|| {
-        let turn = Arc::new(tokio::sync::Mutex::new(()));
-        *slot = Arc::downgrade(&turn);
-        turn
-    })
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn hub(name: &str) -> crate::hub::TestHub {
+        let dir = crate::plat::tmp::dir(name);
+        let cfg = crate::hub::Cfg { home: dir.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        crate::hub::TestHub::new(hub, dir)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn scene_later_runs_in_fifo_order_and_isolates_hubs() {
+        let (hub_a, hub_b) = (hub("pane-fifo-a").await, hub("pane-fifo-b").await);
+        let (mut out_a, mut out_b) = (hub_a.attach(7), hub_b.attach(7));
+        let p = json!({"thread": "peer~t"});
+        for round in 0..50u64 {
+            let base = round * 20;
+            for i in 0..20u64 {
+                scene_later(&hub_a, 7, &json!(base + i), &p);
+                scene_later(&hub_b, 7, &json!(base + i), &p);
+            }
+            for i in 0..20u64 {
+                let crate::hub::Out::Value(fa) = out_a.recv().await.unwrap() else { panic!("expected Value") };
+                let crate::hub::Out::Value(fb) = out_b.recv().await.unwrap() else { panic!("expected Value") };
+                assert_eq!(fa["id"], json!(base + i), "hub_a out of FIFO order at round {round}");
+                assert_eq!(fb["id"], json!(base + i), "hub_b out of FIFO order at round {round}");
+            }
+        }
+    }
 }
