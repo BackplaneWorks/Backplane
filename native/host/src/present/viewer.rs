@@ -830,6 +830,11 @@ fn boards_menu(session: &Value, sel: &str, root: &str) -> Option<Value> {
     // board by name, which was not the board the page drew (Nov 16: "it shows a board other than the one picked there on top")
     Some(Value::Array(list.iter().map(|p| json!({"label": p.strip_suffix(".kicad_pcb").unwrap_or(p), "value": p, "on": **p == *on, "default": !own.is_empty() && *p == own})).collect()))
 }
+/// The project's multi-board systems (kicad/system.rs `wire`), as last read with its boards. None when it has none.
+fn systems(session: &Value, sel: &str) -> Option<Value> {
+    let v: Value = serde_json::from_str(s(&session["info"], &format!("view.systems:{sel}"))).ok()?;
+    v.as_array().is_some_and(|a| !a.is_empty()).then_some(v)
+}
 /// `view-board <path from the root>`: another of the project's boards on the Board, Schematic, 3D or Split page (its schematic is the one beside it), kept as the
 /// thread's board (`@view.board`) for the other pages and the next opening; watched as the Files tab watches a file.
 #[cfg(test)]
@@ -4652,6 +4657,8 @@ fn viewer_page<'a>(st: &State, template: &Value, session: &Value, root: &str, so
     };
     // the folder the Boards menu's paths are from (0.14's "Folder: <root>")
     if v["boards"].is_array() { v["boardsRoot"] = json!(root); }
+    // the multi-board systems, for the pages that show a design
+    if matches!(kind, "board" | "schematic" | "3d" | "split") { if let Some(x) = systems(session, sel) { v["systems"] = x; } }
     // the probe kept for this board, on the page and on each of Split's panes (each canvas lights it on its own source)
     if matches!(kind, "board" | "schematic" | "3d" | "split") {
         let pr = probe_of(st, session, sel, root);
@@ -4788,6 +4795,21 @@ mod tests {
         let o = board_action(&st, "h", &s1, "a/a.kicad_pcb").unwrap(); crate::session::patch::merge(&mut s1, &o.patch);
         assert_eq!(sent(&o.before[0])["path"], json!(format!("{root}/a/a.kicad_pcb")), "{:?}", o.before);
         assert_eq!(viewer_json(&st, &template, &s1).unwrap()["boards"][0]["on"], true);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    #[test] fn a_projects_systems_reach_the_page_as_the_hub_read_them() {
+        let (st, th, d) = files_world("systems");
+        let template: Value = serde_json::from_str::<Value>(include_str!("thread_static.json")).unwrap()["viewer"].clone();
+        let mut s1 = sess(&th, json!({})); let o = view_action(&st, "h", &s1, "board").unwrap(); crate::session::patch::merge(&mut s1, &o.patch);
+        let told = |s: &mut Value, more: Value| { let mut r = json!({"thread": th, "board_list": [], "board_default": ""}); crate::session::patch::merge(&mut r, &more); let k = super::super::ready::keep_boards(&r).unwrap(); crate::session::patch::merge(s, &k) };
+        assert!(viewer_json(&st, &template, &s1).unwrap().get("systems").is_none(), "nothing read yet");
+        let all = json!([{"title": "S", "sch": "s.kicad_mbsch", "asm": "", "asm_missing": false, "unread": [], "boards": [{"id": "m", "missing": true}]}]);
+        told(&mut s1, json!({"systems": all}));
+        assert_eq!(viewer_json(&st, &template, &s1).unwrap()["systems"], all);
+        told(&mut s1, json!({}));
+        assert_eq!(viewer_json(&st, &template, &s1).unwrap()["systems"], all, "a hub that says nothing of systems takes none away");
+        told(&mut s1, json!({"systems": []}));
+        assert!(viewer_json(&st, &template, &s1).unwrap().get("systems").is_none(), "the files are gone");
         let _ = std::fs::remove_dir_all(&d);
     }
     /// a command's request params (the JSON text it sends), so paths compare as values whatever the platform's separators

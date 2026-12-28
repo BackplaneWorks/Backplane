@@ -596,10 +596,13 @@ impl RpcHandler for Misc {
                         let found = crate::files::kicad::boards::find(std::path::Path::new(&cwd));
                         let f = crate::files::kicad::project::read(&cwd); // Od.pcb: the folder's own board, from its root
                         let bd = crate::files::kicad::boards::default_board(&cwd, &f.pcb);
-                        let list = crate::files::kicad::boards::pick(&found, &bd); (cwd, bd, list)
+                        let list = crate::files::kicad::boards::pick(&found, &bd);
+                        let at = std::path::Path::new(&cwd);
+                        let systems = crate::files::kicad::system::wire(&crate::files::kicad::system::systems(at, &crate::files::kicad::system::found(at)));
+                        (cwd, bd, list, systems)
                     }).await;
-                    let (cwd, bd, list) = match read { Ok(r) => r, Err(silent) => return vec![silent.reply(id, &thread)] };
-                    let mut out = json!({"thread":thread,"board_list":list,"board_default":bd});
+                    let (cwd, bd, list, systems) = match read { Ok(r) => r, Err(silent) => return vec![silent.reply(id, &thread)] };
+                    let mut out = json!({"thread":thread,"board_list":list,"board_default":bd,"systems":systems});
                     if p["activeBoard"] == true {
                         let active = crate::files::kicad::histsteps::active_board(hub, &thread, &cwd, &list).await;
                         out["activeBoard"] = json!(active);

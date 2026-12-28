@@ -29,10 +29,13 @@ fn buy_label(r: &Value) -> String {
 
 /// Card.boards.j: the boards the viewer's picker offers, one path a line (from the project's folder).
 fn boards_text(v: &Value) -> String { v.as_array().into_iter().flatten().filter_map(Value::as_str).filter(|p| !p.contains('\n')).collect::<Vec<_>>().join("\n") }
-/// The session patch a `boards.list` answer makes (`{thread, board_list, board_default}`): the same two keys the card sets.
+/// The session patch a `boards.list` answer makes (`{thread, board_list, board_default}`): the same two keys the card sets, and the multi-board systems.
 pub fn keep_boards(res: &Value) -> Option<Value> {
     let th = s(res, "thread"); if th.is_empty() || !res["board_list"].is_array() { return None }
-    Some(json!({"info": {format!("fab.boards:{th}"): boards_text(&res["board_list"]), format!("fab.board:{th}"): s(res, "board_default")}}))
+    let mut info = json!({format!("fab.boards:{th}"): boards_text(&res["board_list"]), format!("fab.board:{th}"): s(res, "board_default")});
+    // an older hub of another machine says nothing of systems: nothing is known then, and nothing kept
+    if let Some(all) = res["systems"].as_array() { info[format!("view.systems:{th}")] = json!(if all.is_empty() { String::new() } else { res["systems"].to_string() }); }
+    Some(json!({"info": info}))
 }
 /// The session patch a `fab.look` answer makes: the card's fields as `fab.*` info of its thread.
 pub fn keep(res: &Value) -> Option<Value> {
