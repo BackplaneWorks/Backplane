@@ -292,9 +292,11 @@ mod tests {
         let r = export(&env, &home, &pro, true, &person(&seen), &[]).await; assert_eq!(r.get_str("export10", ""), "error"); assert!(r.get_str("text", "").contains("disk full"), "{r:?}");
         let base = kx::paths(&home, &pro).base; let mut left: Vec<String> = std::fs::read_dir(&base).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect(); left.sort(); assert_eq!(left, [".backplane-export", "kicad10", "report.json"]);
         assert!(std::path::Path::new(&format!("{first}args")).exists());
-        // what a killed run left never looks like a copy, and is not written into
-        let part = format!("{base}/kicad10-2.4000000-1.part"); std::fs::create_dir(&part).unwrap(); crate::plat::tmp::exe(&env.cli, sh);
-        let r = export(&env, &home, &pro, true, &person(&seen), &[]).await; assert!(r.get_str("path", "").ends_with("/kicad10-2/"), "{r:?}"); assert!(std::fs::read_dir(&part).unwrap().next().is_none());
+        // the folder a killed run left goes; one whose run is alive, one that names no run and every finished copy stay
+        let (gone, named) = (format!("{base}/kicad10-2.4000000-1.part"), format!("{base}/kicad10-7.part")); for d in [&gone, &named] { std::fs::create_dir_all(format!("{d}/sub")).unwrap(); }
+        crate::plat::tmp::exe(&env.cli, sh);
+        let r = export(&env, &home, &pro, true, &person(&seen), &[]).await; assert!(r.get_str("path", "").ends_with("/kicad10-2/"), "{r:?}");
+        assert!(!std::path::Path::new(&gone).exists() && std::path::Path::new(&format!("{named}/sub")).exists() && std::path::Path::new(&format!("{first}args")).exists());
     }
     #[cfg(unix)]
     #[tokio::test] async fn a_folder_that_cannot_be_written_is_not_called_a_running_export() {
