@@ -119,21 +119,17 @@ pub fn page(cx: &mut Context<Backplane>, light: bool, thread: &Value, facts: &Va
     // a file that cannot be read says nothing about its boards: the reason stands in their place
     let unread = |f: &str| list(&s["unread"]).iter().any(|u| st(u, "file") == f);
     let wrong = if unknown(s) { vec![] } else { troubles(s) };
-    // the editor writes a file anew: one with parts it does not know would come back without them
-    let own = st(s, if side == Show::Assembly { "asm" } else { "sch" });
-    let newer = side != Show::Boards && list(&s["newer"]).iter().any(|f| f.as_str() == Some(own));
-    if side != Show::Boards && !file.is_empty() && local && !newer {
+    if side != Show::Boards && !file.is_empty() && local {
         match editor(cx, &serde_json::json!({"kicad.engine": thread["viewer"]["kicadEngine"]}), file, side, light) {
             // i18n-ok: GPUI key context for the focused editor and its dialogs
             Editor::Here(view) => return whole(bar, div().size_full().flex().flex_col().children(notes(wrong, "warn"))
                 .child(with_rect(div().id("system-editor"), || "system:editor".to_string()).key_context("BloodEditor").flex_1().min_h_0().child(view)).into_any_element()),
-            Editor::Not(why) => return whole(bar, div().size_full().flex().flex_col().children(notes(if unread(own) { vec![] } else { vec![why] }, "warn")).children(notes(wrong, "warn")).child(boards(cx, light, s)).into_any_element()),
+            Editor::Not(why) => return whole(bar, div().size_full().flex().flex_col().children(notes(if unread(st(s, if side == Show::Assembly { "asm" } else { "sch" })) { vec![] } else { vec![why] }, "warn")).children(notes(wrong, "warn")).child(boards(cx, light, s)).into_any_element()),
         }
     }
     // the list alone: why, when a drawing was asked for
     let why = match side {
         Show::Boards => vec![],
-        _ if newer => vec![tf("gpui.c.system.newer", &[("file", own.into())])],
         _ if !local => vec![t("gpui.c.system.needs.local")],
         // told above it already when it is missing or cannot be read; the file is outside the folder otherwise
         _ if s["asm_missing"] == true && side == Show::Assembly => vec![],
@@ -177,7 +173,12 @@ fn editor(cx: &mut Context<Backplane>, settings: &Value, file: &str, side: Show,
     if !super::kicad_blood_embed::enabled(settings) {
         return Editor::Not(super::kicad_blood_embed::trouble(settings, "x.kicad_pro").unwrap_or_else(|| t("gpui.c.system.needs.blood"))) // i18n-ok: any project's name
     }
-    match held::view(cx, file, side, light) { Ok(v) => Editor::Here(v), Err(why) => Editor::Not(tf("gpui.c.system.unread", &[("file", file.rsplit('/').next().unwrap_or(file).into()), ("why", why.into())])) }
+    let name = file.rsplit('/').next().unwrap_or(file).to_string();
+    match held::view(cx, file, side, light) {
+        Ok(Some(v)) => Editor::Here(v),
+        Ok(None) => Editor::Not(tf("gpui.c.system.newer", &[("file", name.into())])),
+        Err(why) => Editor::Not(tf("gpui.c.system.unread", &[("file", name.into()), ("why", why.into())])),
+    }
 }
 
 #[cfg(feature = "kicad-blood")]
@@ -199,9 +200,28 @@ mod held {
     #[derive(Default)]
     struct Open(HashMap<PathBuf, Held>);
     impl Global for Open {}
+    /// Whether a file has more in it than the views keep (system_parts.rs), as of its last writing.
+    #[derive(Default)]
+    struct Newer(HashMap<PathBuf, (Option<(std::time::SystemTime, u64)>, bool)>);
+    impl Global for Newer {}
+    fn newer(cx: &mut Context<Backplane>, path: &Path) -> bool {
+        let now = std::fs::metadata(path).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
+        if let Some((was, is)) = cx.default_global::<Newer>().0.get(path) { if *was == now { return *is } }
+        let is = std::fs::read_to_string(path).is_ok_and(|t| super::super::system_parts::newer(&t));
+        cx.default_global::<Newer>().0.insert(path.into(), (now, is));
+        is
+    }
+    /// A view takes over what another program wrote, on its own clock: the page looks whether it may still show it.
+    fn looked<V: 'static>(v: &Entity<V>, path: &Path, cx: &mut Context<Backplane>) {
+        let path = path.to_path_buf();
+        cx.observe(v, move |_, _, cx| { let was = cx.default_global::<Newer>().0.get(&path).map(|n| n.1); if was != Some(newer(cx, &path)) { cx.notify() } }).detach();
+    }
 
-    pub(super) fn view(cx: &mut Context<Backplane>, file: &str, side: Show, light: bool) -> Result<AnyElement, String> {
+    /// The file's view; `None` when the file has parts that a save would leave out. One with changes of the person's own stays: it says that the
+    /// file changed, and replaces it only when asked twice.
+    pub(super) fn view(cx: &mut Context<Backplane>, file: &str, side: Show, light: bool) -> Result<Option<AnyElement>, String> {
         let path = PathBuf::from(file);
+        if newer(cx, &path) && !changed(cx).contains(&path) { return Ok(None) }
         if !cx.default_global::<Open>().0.contains_key(&path) {
             let known = std::fs::read(&path).ok();
             let view = if side == Show::Assembly {
@@ -209,6 +229,7 @@ mod held {
                 let editor = kicad_blood_gpui::editors::multiboard::MbAssemblyEditor::open(path.clone())?;
                 let v = cx.new(|cx| AssemblyView::of(editor, cx));
                 cx.subscribe(&v, |this, _, ev: &AssemblyEvent, cx| if let AssemblyEvent::Open { path, .. } = ev { asked(this, path, cx) }).detach();
+                looked(&v, &path, cx);
                 View::Assembly(v)
             } else {
                 let v = MultiBoardView::open(&path, cx)?;
@@ -218,6 +239,7 @@ mod held {
                     MultiBoardEvent::Changed => told(&v, cx),
                     MultiBoardEvent::Probe { .. } => {}
                 }).detach();
+                looked(&v, &path, cx);
                 View::Schematic(v)
             };
             cx.default_global::<Open>().0.insert(path.clone(), Held { view, light: None, known });
@@ -226,8 +248,8 @@ mod held {
         let held = cx.default_global::<Open>().0.get_mut(&path).unwrap();
         let new_theme = held.light.replace(light) != Some(light);
         match &held.view {
-            View::Schematic(v) => { let v = v.clone(); if new_theme { v.update(cx, |v, cx| v.set_theme(theme, cx)) } Ok(v.into_any_element()) }
-            View::Assembly(v) => { let v = v.clone(); if new_theme { v.update(cx, |v, cx| v.set_theme(theme, cx)) } Ok(v.into_any_element()) }
+            View::Schematic(v) => { let v = v.clone(); if new_theme { v.update(cx, |v, cx| v.set_theme(theme, cx)) } Ok(Some(v.into_any_element())) }
+            View::Assembly(v) => { let v = v.clone(); if new_theme { v.update(cx, |v, cx| v.set_theme(theme, cx)) } Ok(Some(v.into_any_element())) }
         }
     }
 
