@@ -2190,6 +2190,47 @@ pub fn rail_sources(root: &str) -> RailSources {
     rail_sources_for(root, "", "", "", "")
 }
 
+/// Lightweight `(rail_flags, pro_path)` summary for `hydrate_project_page_cached` (`present.unified.ppage`),
+/// reading the 5 rail booleans directly from `root_scan_cache` without cloning `RootScan` or building `docs` JSON.
+/// Bit layout: `0=board, 1=schematic, 2=mech, 3=gerbers, 4=altium`. `pro_path` is `Some` only when `board || schematic`.
+pub fn rail_sources_summary(root: &str) -> (u8, Option<String>) {
+    if root.is_empty() {
+        return (0, None);
+    }
+    #[inline]
+    fn summarize(scan: &RootScan) -> (u8, Option<String>) {
+        let mut flags = 0u8;
+        if scan.default_board { flags |= 1 << 0; }
+        if scan.default_schematic { flags |= 1 << 1; }
+        if scan.mech { flags |= 1 << 2; }
+        if scan.newest.is_some() { flags |= 1 << 3; }
+        if crate::files::kicad::project::is_altium(&scan.files) { flags |= 1 << 4; }
+        let pro = if (scan.default_board || scan.default_schematic) && !scan.files.pro.is_empty() {
+            Some(scan.files.pro.clone())
+        } else {
+            None
+        };
+        (flags, pro)
+    }
+    if !offdisk::looks() && NONBLOCKING_ROOT_SCAN.with(|c| c.borrow().is_none()) {
+        let out = root_scan_cache().lock().unwrap_or_else(|e| e.into_inner()).get(root).map(|e| summarize(&e.scan));
+        if out.is_none() {
+            if let Some(tell) = offdisk::teller() { warm_root_scan_async_then(root.to_string(), move || tell()) }
+        }
+        return out.unwrap_or((0, None));
+    }
+    let bgen = crate::files::kicad::project::backend_gen();
+    if let Ok(mut guard) = root_scan_cache().lock() {
+        if let Some(entry) = guard.get_mut(root) {
+            if entry.backend_gen == bgen && root_scan_due(entry, ROOT_STAMP_MIN).is_none() {
+                return summarize(&entry.scan);
+            }
+        }
+    }
+    let scan = cached_root_scan(root);
+    summarize(&scan)
+}
+
 // A history watch names a render request. The selected working document still
 // supplies the rail, management panels and embedded-editor availability.
 fn working_file(file: &str) -> &str {
