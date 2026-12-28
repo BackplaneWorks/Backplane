@@ -75,19 +75,15 @@ fn local_lock(idx: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
     let mut g = L.lock().unwrap_or_else(|e| e.into_inner());
     g.get_or_insert_with(Default::default).entry(idx.to_string()).or_default().clone()
 }
-/// step.sh's lock file (`<git dir>/backplane-<name>.steps.lock`, our pid in it; a folder with a `pid` file from older versions), removed when
-/// dropped. Taken over when its owner is gone or it is older than a step can take; given up after a minute, as the script does (the step is
-/// then left out).
+/// step.sh's lock file (`<git dir>/backplane-<name>.steps.lock`), removed when dropped. Taken over when its owner is gone, never while it
+/// runs, however slow; ten minutes count where that cannot be told (`exclusive::dead`). Given up after a minute, as the script does (the step
+/// is then left out).
 struct StepLock(PathBuf);
-impl Drop for StepLock { fn drop(&mut self) { if owner(&self.0) == Some(std::process::id()) { let _ = std::fs::remove_file(&self.0); } } }
-fn owner(p: &Path) -> Option<u32> { std::fs::read_to_string(if p.is_dir() { p.join("pid") } else { p.to_path_buf() }).ok()?.trim().parse().ok() }
-/// Its process is gone (step.sh: `kill -0`; not on Windows, where a script's pid is an MSYS one no Windows call knows), or it is older than any
-/// step takes: its number is another's by now, or was never written. (A step of this hub's that still runs holds `local_lock` too.)
-fn dead(p: &Path) -> bool { exclusive::older(p, std::time::Duration::from_secs(600)) || owner(p).is_some_and(|o| !cfg!(windows) && !crate::plat::proc::alive(o)) }
+impl Drop for StepLock { fn drop(&mut self) { exclusive::release(&self.0) } }
 async fn step_lock(p: PathBuf) -> Option<StepLock> {
     for _ in 0..600 {
         if exclusive::take(&p) { return Some(StepLock(p)) }
-        if exclusive::clear(&p, || dead(&p), || {}) { continue }
+        if exclusive::clear(&p, || exclusive::dead(&p, std::time::Duration::from_secs(600)), || {}) { continue }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     None
@@ -170,7 +166,7 @@ mod tests {
         const STEP: &str = include_str!("scripts/step.sh");
         let (_d, top) = crate::files::snapshot::tests::a_repo_git_warns_in("left-lock", &["b.kicad_pcb"]).await;
         let lock = PathBuf::from(format!("{top}/.git/backplane-th.steps.lock")); let mut n = 0;
-        for script in [false, true] { for folder in [false, true] { for pid in [std::process::id().to_string(), String::new()] {
+        for script in [false, true] { for folder in [false, true] { for pid in [std::process::id().to_string(), format!("{} 1\n", std::process::id()), String::new()] {
             if folder { std::fs::create_dir(&lock).unwrap(); std::fs::write(lock.join("pid"), &pid).unwrap(); } else { std::fs::write(&lock, &pid).unwrap(); }
             std::fs::File::open(&lock).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(700)).unwrap();
             n += 1; std::fs::write(format!("{top}/b.kicad_pcb"), format!("{n}")).unwrap();
