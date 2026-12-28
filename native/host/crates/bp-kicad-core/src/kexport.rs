@@ -39,8 +39,8 @@ impl Report {
     pub fn blocked(&self) -> bool { !self.block.is_empty() }
     pub fn empty(&self) -> bool { self.lower.is_empty() && self.drop.is_empty() && self.block.is_empty() && self.kept.is_empty() && self.skip.is_empty() }
 }
-/// KX.flags: nothing without consent
-pub fn flags(r: &Report, anyway: bool) -> Vec<&'static str> { if !anyway { vec![] } else if r.blocked() { vec!["--force", "--drop-approximations"] } else { vec!["--force"] } }
+/// KX.flags: nothing without consent; `omit` leaves out what can only be approximated
+pub fn flags(anyway: bool, omit: bool) -> Vec<&'static str> { if !anyway { vec![] } else if omit { vec!["--force", "--drop-approximations"] } else { vec!["--force"] } }
 /// KX.safe: the lexical guard; the IO boundary also checks physical ancestry and refuses links
 pub fn safe(base: &str) -> bool {
     base.starts_with('/') && base.contains("/exports/") && !base.contains("/../") && !base.contains("/./") && !base.contains("//") && !base.ends_with('/') && !base.ends_with("/..")
@@ -75,7 +75,7 @@ mod tests {
     fn sample() -> J { obj(r#"{"entries":[{"category":"lower","feature":"Text","detail":"Converted","count":2},{"category":"drop","feature":"Data","detail":"Removed","count":1},{"category":"keep","feature":"Companion","detail":"board.backplane.json","count":1}],"future":true}"#) }
     fn blocked() -> Report { report(&obj(r#"{"entries":[{"category":"block","feature":"Line endings","detail":"Not representable","count":1}]}"#)) }
     fn rep(l: &[&str], d: &[&str], b: &[&str]) -> Report { let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect(); Report { lower: v(l), drop: v(d), block: v(b), kept: vec![], skip: vec![] } }
-    #[test] fn kexport_no_unconsented_force() { for r in [Report::default(), blocked(), report(&sample()), rep(&["a"], &["b"], &["c"])] { assert!(flags(&r, false).is_empty()) } }
+    #[test] fn kexport_no_unconsented_force() { for r in [Report::default(), blocked(), report(&sample()), rep(&["a"], &["b"], &["c"])] { assert!(flags(false, r.blocked()).is_empty()) } }
     #[test] fn as_kexport_test_says() {
         assert_eq!(name("/design/My Board.kicad_pro"), "My Board");
         let p = paths("/tmp/bp", "/design/My Board.kicad_pro");
@@ -85,10 +85,10 @@ mod tests {
         assert_eq!(lines(&report(&sample())).join("|"), "Changed for KiCad 10|Text: Converted (2)|Removed|Data: Removed (1)|Kept beside the copy|Companion: board.backplane.json (1)");
         assert_eq!(signature(&sample()), signature(&obj(r#"{"entries":[{"category":"lower","feature":"Text","detail":"Converted","count":2},{"category":"drop","feature":"Data","detail":"Removed","count":1},{"category":"keep","feature":"Companion","detail":"board.backplane.json","count":1}],"timestamp":99}"#)));
         assert!(report(&obj(r#"{"entries":[{"category":"future"}]}"#)).blocked()); assert!(blocked().blocked());
-        assert!(flags(&blocked(), false).is_empty()); assert_eq!(flags(&report(&sample()), true), ["--force"]); assert_eq!(flags(&blocked(), true), ["--force", "--drop-approximations"]);
+        assert!(flags(false, true).is_empty()); assert_eq!(flags(true, false), ["--force"]); assert_eq!(flags(true, true), ["--force", "--drop-approximations"]);
         // a file of another project in the folder: told, and no reason to drop approximations
         let skipped = report(&obj(r#"{"entries":[{"category":"skip","feature":"old.kicad_pcb","detail":"Not this project's board","count":1}]}"#));
-        assert!(!skipped.blocked() && !skipped.changes() && report(&sample()).changes()); assert_eq!(flags(&skipped, true), ["--force"]); assert_eq!(lines(&skipped)[0], "Not part of this project, left out");
+        assert!(!skipped.blocked() && !skipped.changes() && report(&sample()).changes()); assert_eq!(flags(true, false), ["--force"]); assert_eq!(lines(&skipped)[0], "Not part of this project, left out");
         assert!(!may_clear(&p.base, false)); assert!(may_clear(&p.base, true)); assert!(!may_clear("/tmp/design", true)); assert!(!may_clear("/tmp/bp/exports/../design", true));
         assert!(!may_clear_in("/tmp/home", "/elsewhere/exports/x", true)); assert!(!may_clear_in("/tmp/home", "/tmp/home/exports/x/y", true)); assert!(!may_clear("/", true));
         assert!(may_clear_in("/tmp/home", "/tmp/home/exports/My-Board-1-2", true));
