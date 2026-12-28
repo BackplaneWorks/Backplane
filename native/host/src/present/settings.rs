@@ -2660,7 +2660,7 @@ mod tests {
         assert_eq!(row_blood["label"], "KiCad Blood (Experimental)");
         assert_eq!(row_blood["beta"], true);
         assert!(row_blood["note"].as_str().unwrap().contains("experimental"));
-        assert!(row_blood["note"].as_str().unwrap().contains("ODB++"));
+        assert!(row_blood["note"].as_str().unwrap().contains("needs ngspice"));
         let ask_blood = blood_try_row(&s0, &json!({"drafts": {"@kblood": "ask"}}), &info17, Some(&crate::files::kicad::install::LINUX_BLOOD), Some("10.99.0-bp.17.3"), None, true).unwrap();
         assert_eq!(ask_blood["label"], "Install KiCad Blood (Experimental)?");
         assert!(ask_blood["note"].as_str().unwrap().contains(crate::files::kicad::install::BLOOD_FROM));

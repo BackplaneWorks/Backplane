@@ -88,8 +88,8 @@ pub fn blood_package() -> Option<&'static Package> {
         .map(|c| super::pins::taken(c).unwrap_or(c))
         .filter(|p| too_old(p, &os_version()).is_none())
 }
-/// Features not yet included in KiCad Blood 18.0 compared with regular Backplane KiCad 17.x.
-pub const BLOOD_LOSSES: &str = "Not yet included: Simulator, GerbView, PCB Calculator, drawing sheet editor, separate KiCad windows, multi-board and assembly editing, KiCad 10 export, routing plan, and ODB++, VRML, GenCAD and PostScript export.";
+/// What KiCad Blood does not have, or needs, compared with regular Backplane KiCad.
+pub const BLOOD_LOSSES: &str = "Not included yet: design blocks, Append Board, some less used commands, and KiCad's separate windows. The simulator needs ngspice on the computer KiCad runs on. A project with only multi-board files does not open yet.";
 /// This hub's package (the hub's own OS, never a connecting client's); None where none is published or this OS is older than the package's
 /// floor (`too_old`): a runtime that would not start is never installed.
 /// The pin is the signed feed's when it has taken a newer one for this platform (`pins::taken`), else the compiled one.
