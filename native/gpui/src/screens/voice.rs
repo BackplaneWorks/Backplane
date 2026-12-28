@@ -238,7 +238,7 @@ impl Win {
     pub fn voice_post(&mut self, thread: &str, text: &str, voice: Value, cx: &mut Context<Self>) {
         let th = thread.rsplit('|').next().unwrap_or("").to_string();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-        let msg = self.screens.unsent.push_voice(&th, text, now, voice); self.screens.suggest.sent(&th); self.send_unsent();
+        let msg = self.screens.unsent.push_voice(&th, text, now, voice); self.suggest_sent(&th); self.send_unsent();
         if thread == self.selected { self.sync_unsent_bubbles(); self.timeline_to_end(); }
         self.screens.voice.recent = Some((thread.to_string(), msg, text.to_string(), std::time::Instant::now())); cx.notify();
     }

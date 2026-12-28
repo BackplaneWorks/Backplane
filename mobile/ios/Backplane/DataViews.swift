@@ -3116,7 +3116,7 @@ struct DataThreadView: View {
         let hasAtt = !images.isEmpty || !files.isEmpty
         let dictated = client.voice.dictated(id)
         let voiceMark = VoiceEdit.shouldMarkVoice(t, hasAttachments: hasAtt, hubSupportsVoiceAttachments: client.has("voiceAttachments")) ? dictated : nil
-        client.suggestAway.sent(id)
+        client.suggestAway.sent(id, thread?.suggest ?? "")
         client.send(id, t, images: images, voice: voiceMark, reply: client.replying[id], files: files, refs: refs)
         client.voice.sent(id, draft: "")
     }

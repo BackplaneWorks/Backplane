@@ -130,7 +130,7 @@ impl Backplane {
         if whole.len() > crate::wire::TEXT_MAX { self.error = crate::i18n::t("gpui.hub.text.long"); cx.notify(); return false }
         let bot = &self.data["bot"]; let bot = (bot["kind"] == "bot").then(|| crate::string(bot, "id"));
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-        self.screens.unsent.push_bot(&to, bot.as_deref(), &whole, now); self.screens.suggest.sent(super::attach::raw_id(&to));
+        self.screens.unsent.push_bot(&to, bot.as_deref(), &whole, now); self.suggest_sent(super::attach::raw_id(&to));
         if !files.is_empty() {
             let _ = self.tx.try_send(Command::Went(files.clone()));
             self.screens.attacher.went(&files);

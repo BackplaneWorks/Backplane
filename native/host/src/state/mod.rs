@@ -2473,7 +2473,9 @@ impl State {
                         self.registry_rev = self.registry_rev.wrapping_add(1);
                     }
                 }
-                self.set(k, v);
+                // a predicted next prompt that comes once another message waits or runs is about the turn before it (present/suggest.rs)
+                let late = !v.is_empty() && k.strip_prefix("suggest.").is_some_and(|th| self.queue.get(th).is_some_and(|q| !q.is_empty()) || self.threads.get(th).is_some_and(|t| t.turn == Turn::Running));
+                self.set(k, if late { "" } else { v });
             }
             "ThreadParentSet" => { let (id, p) = (s(e, "id")?, s(e, "parent")?); self.set(&format!("thread.parent.{id}"), p); }
             "ThreadForked" => { let (id, src) = (s(e, "id")?, s(e, "source")?); self.set(&format!("fork.{id}"), src); }

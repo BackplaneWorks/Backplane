@@ -72,7 +72,7 @@ pub(super) async fn thread_open(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p
                 } else {
                     match hub.store.range(since_seq as usize, before_seq as usize) {
                         Ok(lines) => !lines.iter().any(|l| {
-                            l.contains(&th) || l.contains("\"AskClosed\"") || l.contains("secret.ask")
+                            l.contains(&th) || l.contains("\"AskClosed\"") || l.contains("secret.ask") || l.contains(crate::present::suggest::ON)
                         }),
                         Err(_) => false,
                     }
