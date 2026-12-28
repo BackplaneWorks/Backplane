@@ -248,8 +248,13 @@ mod pages {
         assert!(info(&hub, "x2").is_null()); assert_eq!(info(&hub, "x3")["parked"], true);
         assert_eq!(b.st.lock().await.parked.len(), MAX_PARKED);
         b.line(&tabs("t1", PAGE, false)).await; assert!(b.set_drive("t1", "takeover").await);
-        let (ok, _) = preview(&hub, "t1", "preview_navigate", &json!({"url": PAGE})).await;
+        tokio::time::pause(); // it waits TURN_WAIT for the page first
+        let (ok, _) = preview(&hub, "t1", "preview_navigate", &json!({"url": PAGE})).await; tokio::time::resume();
         assert!(!ok && info(&hub, "t1").get("shown").is_none(), "the person has the page");
+        // a call whose turn comes while it waits shows the page then, not before
+        let h = hub.clone(); let call = tokio::spawn(async move { preview(&h, "t1", "preview_navigate", &json!({"url": PAGE})).await.0 });
+        tokio::time::sleep(Duration::from_millis(50)).await; assert!(!call.is_finished() && info(&hub, "t1").get("shown").is_none());
+        b.set_drive("t1", "").await; assert!(call.await.unwrap()); assert!(info(&hub, "t1")["shown"].as_u64().is_some());
     }
 
     #[tokio::test] async fn a_page_that_was_shut_is_forgotten() {
