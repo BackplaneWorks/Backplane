@@ -13,7 +13,7 @@ pub fn silent(dir: &str) -> bool { set(|s| s.contains(dir)) }
 /// Where a folder is asked: held while it is silenced.
 pub fn held(dir: &str) { if silent(dir) { ASKED.lock().unwrap().push(dir.into()); while silent(dir) { std::thread::sleep(Duration::from_millis(5)) } } }
 /// `held` for a look at a file or folder in one of the silenced ones: `key` names them, a line each (present/offdisk.rs).
-pub fn held_in(key: &str) { for l in key.lines() { let of = set(|s| s.iter().find(|d| l == d.as_str() || l.starts_with(&format!("{d}/"))).cloned()); if let Some(d) = of { held(&d) } } }
+pub fn held_in(key: &str) { for l in key.lines() { let of = set(|s| s.iter().find(|d| l == d.as_str() || l.starts_with(&format!("{d}/")) || l.starts_with(&format!("{d}\\"))).cloned()); if let Some(d) = of { held(&d) } } }
 pub struct Silence(String);
 pub fn silence(dir: &str) -> Silence { set(|s| s.insert(dir.into())); Silence(dir.into()) }
 impl Drop for Silence { fn drop(&mut self) { set(|s| s.remove(&self.0)); } }
@@ -81,7 +81,10 @@ fn repo(dir: &str) { std::fs::create_dir_all(dir).unwrap(); sh(dir, &["init", "-
     let (a, b) = (t.join("w1"), t.join("w2")); for d in [&a, &b] { repo(&d.to_string_lossy()); std::fs::create_dir_all(d.join(".git/hooks")).unwrap(); let h = d.join(".git/hooks/pre-commit"); std::fs::write(&h, "#!/bin/sh\n[ -f a.txt ] && echo \"at $(git rev-parse --show-prefix)|$GIT_INDEX_FILE\" >&2\n").unwrap(); #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&h, std::fs::Permissions::from_mode(0o755)).unwrap(); } }
     let who = [("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@example.invalid"), ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@example.invalid"), ("GIT_AUTHOR_DATE", "1700000000 +0000"), ("GIT_COMMITTER_DATE", "1700000000 +0000")];
     for w in [&["add", "-A"][..], &["write-tree"], &["-c", "core.hooksPath=.git/hooks", "commit", "-m", "2"], &["diff-tree", "-p", "HEAD~1", "HEAD", "--", "a.txt"], &["ls-files", "-s"]] { let (o, k) = (run(&a, w, false, &who), run(&b, w, true, &who)); assert_eq!((&o.0, &o.2), (&k.0, &k.2), "{w:?}"); if w[0] != "-c" { assert_eq!(o.1, k.1, "{w:?}"); } n += 1; }
-    eprintln!("{n} pairs alike in {} folders", dirs.len()); assert!(n > 400, "{n}");
+    let want_dirs = if cfg!(unix) { 12 } else { 10 };
+    assert_eq!(dirs.len(), want_dirs, "folders");
+    let want = want_dirs * (reads.len() + 5 * 3) + 5;
+    eprintln!("{n} pairs alike in {} folders", dirs.len()); assert_eq!(n, want, "{n}");
 }
 
 /// What a folder's check costs where nothing is wrong: BP_REACH_ROUNDS=2000 with --nocapture says it.

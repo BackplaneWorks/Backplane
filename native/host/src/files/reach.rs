@@ -133,7 +133,8 @@ pub async fn known<T: Clone + Send + Sync + 'static>(what: &'static str, dir: &s
         #[cfg(test)] tests::held_in(&end.0.1);
         let v: Arc<dyn Any + Send + Sync> = Arc::new(look()); all_known(|m| if let Some(k) = m.get_mut(&end.0) { k.value = Some(v) }); drop(end);
     }); }
-    let _ = tokio::time::timeout(most.saturating_sub(began.elapsed()), over.wait_for(|o| *o)).await;
+    let left = most.saturating_sub(began.elapsed());
+    if !left.is_zero() { let _ = tokio::time::timeout(left, over.wait_for(|o| *o)).await; }
     all_known(|m| m.get(&of).and_then(|k| k.value.clone())).and_then(|v| v.downcast_ref::<T>().cloned())
 }
 
