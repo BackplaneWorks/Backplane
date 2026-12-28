@@ -50,14 +50,15 @@ free() {
   [ $((n % 20)) = 0 ] && old "$lock" 10
 }
 me="$$ $(born $$)"
-n=0
+n=0; began=$(date +%s)
 until take "$lock"; do
   # one at a time clears it, and looks again first: it may be another's new one by now
   if free; then
     old "$lock.taken" 1 && rm -f "$lock.taken"
     if take "$lock.taken"; then free && rm -rf "$lock"; rm -f "$lock.taken"; [ -e "$lock" ] || continue; fi
   fi
-  n=$((n+1)); [ $n -gt 600 ] && exit 0; sleep 0.1
+  # a minute by the clock: where processes start slowly 600 rounds take several (the count stays for a clock that is set back)
+  n=$((n+1)); [ $n -gt 600 ] && exit 0; [ $((n % 10)) != 0 ] || [ $(($(date +%s) - began)) -lt 60 ] || exit 0; sleep 0.1
 done
 trap '[ "$(cat "$lock")" = "$me" ] && rm -f "$lock"' EXIT
 rm -f "$idx.lock"
