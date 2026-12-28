@@ -337,7 +337,7 @@ async fn release_in(ls: &[String], tag: &str, cli: &str) -> J {
     if !release_prep_ok(ls) {
         if !t.is_empty() { let _ = std::fs::remove_dir_all(t); }
         if !stage.is_empty() { let _ = std::fs::remove_dir_all(stage); }
-        if !lock.is_empty() { let _ = std::fs::remove_dir(lock); }
+        if !lock.is_empty() { let _ = std::fs::remove_file(lock); }
         return err("could not prepare release snapshot")
     }
     let f = project::read(at(ls, 1));
@@ -357,7 +357,7 @@ async fn release_in(ls: &[String], tag: &str, cli: &str) -> J {
         };
     if !t.is_empty() { let _ = std::fs::remove_dir_all(t); }
     if !stage.is_empty() { let _ = std::fs::remove_dir_all(stage); }
-    if !lock.is_empty() { let _ = std::fs::remove_dir(lock); }
+    if !lock.is_empty() { let _ = std::fs::remove_file(lock); }
     o
 }
 /// Rvr.child.at: the project in DIR at TAG, taken out with git archive; the tool's outputs, notes and a manifest into DIR/.backplane/releases/TAG
@@ -691,5 +691,22 @@ mod tests {
         assert_eq!(proc("git", &["tag"], &d, &[]).await.out, "");
         let r = release_job("/nonexistent/kicad-cli", "t", &d, "v1", false, true, &home).await; assert!(r["report"]["err"].as_str().unwrap().starts_with("No release: checks could not complete: erc: check command failed"), "{r}");
         let r = release_job(&cli, "t", &d, "v1", false, true, &home).await; assert_eq!(r["report"]["err"], "", "{r}");
+    }
+    /// One release of a tag at a time, with whatever `mkdir` the computer has; a folder an older version left does not stop it for good.
+    #[cfg(unix)] #[test] fn a_release_is_prepared_once_at_a_time() {
+        let d = crate::plat::tmp::dir("bp-rel-lock"); let top = d.to_string_lossy().into_owned();
+        let git = |a: &[&str]| assert!(std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false"]).args(a).current_dir(&*d).output().unwrap().status.success(), "{a:?}");
+        git(&["init", "-q"]); std::fs::write(d.join("b.kicad_pcb"), "x").unwrap(); git(&["add", "."]); git(&["commit", "-qm", "a"]);
+        let run = |tag: &str| std::process::Command::new("sh").args(["-c", REL_PREP, "sh", &top, tag]).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap();
+        let ends = |c: std::process::Child| { let o = c.wait_with_output().unwrap(); let t = String::from_utf8(o.stdout).unwrap(); if o.status.success() { let l: Vec<&str> = t.lines().collect(); for f in [l[0], l[8]] { std::fs::remove_dir_all(f).unwrap(); } } (o.status.success(), t) };
+        for i in 0..12 {
+            let tag = format!("v{i}"); git(&["tag", &tag]);
+            let all: Vec<_> = (0..6).map(|_| run(&tag)).collect::<Vec<_>>().into_iter().map(ends).collect();
+            assert_eq!(all.iter().filter(|r| r.0).count(), 1, "{all:?}"); assert!(all.iter().filter(|r| !r.0).all(|r| r.1.starts_with("release is already running")), "{all:?}");
+        }
+        git(&["tag", "old"]); let lock = d.join(".backplane/releases/old.lock"); std::fs::create_dir(&lock).unwrap();
+        assert!(!ends(run("old")).0, "may still run");
+        std::fs::File::open(&lock).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 86400)).unwrap();
+        assert!(ends(run("old")).0); assert!(lock.is_file(), "the hub removes it when the release is done");
     }
 }
