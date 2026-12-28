@@ -385,4 +385,32 @@ mod tests {
         let (h2, victim) = (tmp("home5"), tmp("victim")); symlink_dir(&victim, &format!("{h2}/exports"));
         let r = export(&env, &h2, &pro, false, &person(""), &[]).await; assert_eq!(r.get_str("export10", ""), "error"); assert!(r.get_str("text", "").contains("Symlinked exports folder refused"), "{r:?}"); assert!(std::fs::read_dir(&victim).unwrap().next().is_none());
     }
+    /// Two first exports at once: the second one can look between the first one's `mkdir` and its marker. A run killed there leaves an empty folder.
+    #[cfg(unix)]
+    #[tokio::test] async fn an_empty_folder_is_taken_as_ours_and_one_with_anything_else_in_it_is_not() {
+        let (home, bin, proj) = (tmp("home10"), tmp("bin10"), tmp("proj10")); let pro = format!("{proj}/b.kicad_pro"); std::fs::write(&pro, "{}").unwrap(); let env = rt(&bin, r#"{"entries":[]}"#);
+        let run = |script: String, base: &str, path: &str| { let mut c = std::process::Command::new("sh"); c.args(["-c", &script, "sh", &home, base, &pro, "export", &env.cli]).env("PATH", format!("{path}:{}", std::env::var("PATH").unwrap())); c.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()); c };
+        let said = |c: &mut std::process::Command| String::from_utf8(c.output().unwrap().stdout).unwrap();
+        let at = |n: &str| { let b = format!("{home}/exports/{n}"); std::fs::create_dir_all(&b).unwrap(); b };
+        assert!(said(&mut run(GUARD.into(), &at("empty"), "")).contains("backplane-export-to:kicad10"));
+        for (n, f) in [("file", "mine.txt"), ("dot", ".mine")] {
+            let b = at(n); std::fs::write(format!("{b}/{f}"), "x").unwrap();
+            assert!(said(&mut run(GUARD.into(), &b, "")).contains("Unmarked export folder refused"), "{n}");
+            assert_eq!(std::fs::read_dir(&b).unwrap().count(), 1, "{n}: nothing written");
+        }
+        let victim = tmp("victim10"); let link = format!("{home}/exports/link"); symlink_dir(&victim, &link);
+        assert!(said(&mut run(GUARD.into(), &link, "")).contains("Symlinked export base refused")); assert_eq!(std::fs::read_dir(&victim).unwrap().count(), 0);
+        // an `ls` that fails says nothing about the folder; one that lists what another run just wrote is looked at again
+        let ls = |n: &str, body: &str| { let d = tmp(n); crate::plat::tmp::exe(&format!("{d}/ls"), format!("#!/bin/sh\n{body}\n")); d };
+        let b = at("unread"); assert!(said(&mut run(GUARD.into(), &b, &ls("ls1", "exit 2"))).contains("Unmarked export folder refused")); assert_eq!(std::fs::read_dir(&b).unwrap().count(), 0);
+        let b = at("late"); assert!(said(&mut run(GUARD.into(), &b, &ls("ls2", &format!("echo backplane-export > '{b}/.backplane-export'; echo .busy")))).contains("backplane-export-to:kicad10"));
+        // the gap itself, held open for the first run while the second one goes through it
+        let made = "mkdir \"$base\" 2>/dev/null || :;"; assert_eq!(GUARD.matches(made).count(), 1);
+        let (b, go) = (format!("{home}/exports/gap"), format!("{home}/go"));
+        let first = run(GUARD.replace(made, &format!("{made} while [ ! -e '{go}' ]; do sleep 0.05; done;")), &b, "").spawn().unwrap();
+        for _ in 0..200 { if std::path::Path::new(&b).exists() { break } std::thread::sleep(std::time::Duration::from_millis(20)); }
+        assert_eq!(std::fs::read_dir(&b).unwrap().count(), 0, "in the gap");
+        assert!(said(&mut run(GUARD.into(), &b, "")).contains("backplane-export-to:kicad10"));
+        std::fs::write(&go, "").unwrap(); assert!(String::from_utf8(first.wait_with_output().unwrap().stdout).unwrap().contains("backplane-export-to:kicad10-2"));
+    }
 }
