@@ -46,9 +46,16 @@ fn text(body: &Value) -> String { body["$content"][0]["text"].as_str().unwrap().
 #[tokio::test] async fn while_the_person_drives_the_agents_calls_never_reach_the_helper() {
     let (hub, _d) = hub_with_helper("drive").await; let b = get(&hub).unwrap();
     assert!(b.set_drive("t1", "takeover").await);
+    // refused only after it waited TURN_WAIT for the page
+    tokio::time::pause(); let from = tokio::time::Instant::now();
     let (ok, body) = preview(&hub, "t1", "preview_click", &json!({"x":1,"y":2})).await; assert!(!ok); assert_eq!(text(&body), REFUSAL);
+    assert!(from.elapsed() >= TURN_WAIT); tokio::time::resume();
     assert!(b.st.lock().await.input.is_none(), "the helper was never started for it");
     b.set_drive("t1", "").await; let (ok, _) = preview(&hub, "t1", "preview_click", &json!({"x":1,"y":2})).await; assert!(ok);
+    // a recording has no such end: refused at once
+    assert!(b.set_drive("t1", "teach").await); let from = tokio::time::Instant::now();
+    let (ok, body) = preview(&hub, "t1", "preview_click", &json!({"x":1,"y":2})).await; assert!(!ok); assert_eq!(text(&body), REFUSAL_TEACH);
+    assert!(from.elapsed() < TURN_WAIT / 2);
 }
 #[tokio::test] async fn a_helper_that_dies_fails_the_waiting_call_and_is_started_again_for_the_next() {
     let (hub, _d) = hub_with_helper("die").await; let b = get(&hub).unwrap();

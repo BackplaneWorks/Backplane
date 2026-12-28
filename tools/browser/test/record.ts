@@ -92,6 +92,15 @@ try {
   await ok(call("click", { page: T, selector: "#btn" }), "click before record");
   await settle();
   check("no steps before record", steps().length === 0, steps());
+  const busy = () => events.filter((e) => e.event === "activity" && e.page === T).length;
+  check("input says activity, recording or not", busy() === 1, events);
+  await ok(call("press", { page: T, key: "Shift" }), "press again at once");
+  await settle();
+  check("activity is throttled", busy() === 1, busy());
+  await Bun.sleep(2000);
+  await ok(call("press", { page: T, key: "Shift" }), "press later");
+  await settle();
+  check("later input says activity again", busy() === 2, busy());
 
   const r = await ok(call("record", { page: T, on: true }), "record on");
   check("record result", r?.on === true && r?.page === T, r);

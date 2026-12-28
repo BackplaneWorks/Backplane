@@ -680,6 +680,8 @@ impl Agents {
             }
         }
         let answer = resolved_answer.as_str();
+        // An answered question, not an approval, gives the thread's browser page back to its agent.
+        if a.wake || matches!(a.kind.as_str(), "input" | "plan") { if let Some(d) = crate::term::driver::get(&self.hub) { d.person_spoke(&th).await } }
         // Reserve space before closing a provider request. If the actor has gone
         // away, leave the card intact instead of losing the verdict to try_send.
         let target = self.driver_asks.lock().unwrap().get(ask).cloned();

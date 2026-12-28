@@ -459,7 +459,6 @@ ios.pair.fresh	Use a fresh link, QR code, or short code from Settings → Device
 ios.newthread.hint	What should it do?	何をさせますか？	¿Qué debería hacer?
 ios.improve.ask	What would you like to improve?	何を改善したいですか？	¿Qué te gustaría mejorar?
 ios.find.field	Words said in this thread	このスレッドでの発言	Palabras dichas en este hilo
-ios.browser.driving	You have the page: a tap clicks, a drag scrolls, the key field types. Hand it back when you are done.	ページを操作中です：タップでクリック、ドラッグでスクロール、キー欄で入力します。終わったら返してください。	Tienes la página: un toque hace clic, arrastrar desplaza, el campo de teclas escribe. Devuelve el control al terminar.
 ios.ask.answer	Your answer	回答	Tu respuesta
 ios.pair.wrongcode	That code is not correct. Check it and try again.	そのコードは正しくありません。確認してもう一度お試しください。	Ese código no es correcto. Compruébalo e inténtalo de nuevo.
 ios.pair.expired	This invitation expired. Create another in Settings → Devices.	この招待は期限切れです。設定 → デバイス で新しく作成してください。	Esta invitación caducó. Crea otra en Ajustes → Dispositivos.
@@ -957,10 +956,8 @@ teach.watching	{name} is watching and learning	{name}が見て学習していま
 teach.save	Save this task	このタスクを保存	Guardar esta tarea
 teach.youhave	You have the browser	ブラウザを操作中です	Tú tienes el navegador
 teach.teach	Teach a task	タスクを教える	Enseñar una tarea
-teach.takeover	Take over	引き継ぐ	Tomar el control
 teach.stopsave	Stop & save	停止して保存	Detener y guardar
 teach.discard	Discard	破棄	Descartar
-teach.handback	Hand back	引き渡す	Devolver control
 teach.choice.confirm	Confirm	確認	Confirmar
 teach.choice.continue	Continue	続ける	Continuar
 teach.choice.skip	Skip this step	このステップをスキップ	Saltar este paso
@@ -1834,7 +1831,6 @@ model.keys	Tab: column · ↑↓: row · ←→: effort · Enter: pick and close
 viewer.solid.waiting	Preparing the model on the hub · {seconds} s{long, select, yes { (a board with its parts or a large assembly takes a while the first time; after that it is cached)} other {}}	ハブでモデルを準備中 · {seconds}秒{long, select, yes {（部品付き基板や大きなアセンブリは初回に時間がかかります。次回からはキャッシュを使います）} other {}}	Preparando el modelo en el hub · {seconds} s{long, select, yes { (una placa con sus piezas o un ensamblaje grande tarda un poco la primera vez; después queda en caché)} other {}}
 viewer.solid.stats	{size} · {triangles} triangles{delayed, select, yes { · loaded in {waited} s} other {}} · built in {built} s	{size} · 三角形{triangles}個{delayed, select, yes { · 読み込み{waited}秒} other {}} · 描画準備{built}秒	{size} · {triangles} triángulos{delayed, select, yes { · cargado en {waited} s} other {}} · generado en {built} s
 viewer.plot.stats	{size}{delayed, select, yes { · loaded in {waited} s} other {}}	{size}{delayed, select, yes { · 読み込み{waited}秒} other {}}	{size}{delayed, select, yes { · cargado en {waited} s} other {}}
-browser.handback.tip	Let the agent drive again	操作をエージェントに戻す	Dejar que el agente vuelva a controlar
 ask.send.tip	Send these files and get the quote	ファイルを送信して見積もりを取得	Enviar estos archivos y obtener la cotización
 ask.send.none	Nothing is sent	送信せずに閉じる	No se envía nada
 ask.notnow	Not now	今はしない	Ahora no
@@ -4369,12 +4365,9 @@ android.file.noimage	Not a picture this phone can show.	この端末では表示
 android.file.nopreview	No preview for this file ({size}).	このファイルはプレビューできません（{size}）。	Sin vista previa para este archivo ({size}).
 android.pdf.bad	This PDF could not be opened.	この PDF を開けませんでした。	No se pudo abrir este PDF.
 android.pdf.page	page {n} of {total}	{n} / {total} ページ	página {n} de {total}
-android.browser.takeover	Take over	操作を引き継ぐ	Tomar el control
 android.browser.keys	Keys	キー入力	Teclas
-android.browser.handback	Hand back	操作を返す	Devolver control
 android.browser.page	Browser page	ブラウザのページ	Página del navegador
 android.browser.none	No browser page yet. An agent opens one when it needs the web.	ブラウザのページはまだありません。エージェントが必要なときに開きます。	Sin página de navegador aún. Un agente abre una cuando necesita la web.
-android.browser.driving	You have the page: a tap clicks, a drag scrolls, the key field types. Hand it back when you are done.	ページを操作中です: タップでクリック、ドラッグでスクロール、キー入力欄で入力します。終わったら操作を返してください。	Tienes la página: un toque hace clic, arrastrar desplaza, el campo de teclas escribe. Devuelve el control al terminar.
 android.changes.head	CHANGES	変更	CAMBIOS
 android.diff.nogit	This project is not a git repository, so there is nothing to compare.	このプロジェクトは git リポジトリではないため、比較できるものがありません。	Este proyecto no es un repositorio git, así que no hay nada que comparar.
 android.diff.none	No changes.	変更はありません。	Sin cambios.
@@ -6634,8 +6627,8 @@ web.browser.loading	Loading browser screen…	ブラウザ画面を読み込み�
 web.browser.retry	Reload browser screen	ブラウザ画面を再読み込み	Recargar pantalla del navegador
 web.browser.close	Close tab	タブを閉じる	Cerrar pestaña
 web.browser.paused	Reconnecting to remote hub… Controls paused.	リモートハブに再接続中… 操作を一時停止しています。	Reconectando al hub remoto… Controles en pausa.
-web.browser.you	You have control. Click, scroll, type or paste directly on the page.	操作権があります。ページを直接クリック、スクロール、入力、貼り付けできます。	Tienes el control. Haz clic, desplázate, escribe o pega directamente en la página.
-web.browser.agent	Take over to interact with the page and send keys.	操作権を取得すると、ページの操作やキー入力ができます。	Toma el control para interactuar con la página y enviar teclas.
+web.browser.you	You have the browser. The agent gets it back 20 seconds after you stop, or when you write in the thread.	ブラウザを操作中です。操作をやめて20秒後、またはスレッドに書き込むと、エージェントに戻ります。	Tienes el navegador. El agente lo recupera 20 segundos después de que pares, o cuando escribas en el hilo.
+web.browser.agent	The agent has the browser. Click, scroll or type on the page to take over.	エージェントがブラウザを操作中です。ページをクリック、スクロール、または入力すると引き継げます。	El agente tiene el navegador. Haz clic, desplázate o escribe en la página para tomar el control.
 web.browser.offline	Remote hub offline — waiting to reconnect…	リモートハブがオフラインです。再接続を待っています…	Hub remoto sin conexión. Esperando para reconectar…
 web.browser.reconnect	Remote hub offline — reconnecting…	リモートハブがオフラインです。再接続中…	Hub remoto sin conexión. Reconectando…
 web.browser.empty	No browser page yet. An agent opens one when it needs the web.	まだページはありません。ウェブが必要になるとエージェントが開きます。	Aún no hay ninguna página. El agente abrirá una cuando necesite acceder a la web.

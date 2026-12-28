@@ -354,7 +354,7 @@ impl Bots {
         b.find_missed().await; // before the first request: what was posted earlier is heard earlier
         hub.register_rpc(Arc::new(Rpc(b.clone())));
         hub.register_rpc(Arc::new(super::focus_tools::FocusRpc(b.clone())));
-        // the browser driver's wake (a task run asked for, a teach recording finished, or browser hand-back):
+        // the browser driver's wake (a task run asked for, a teach recording finished, or a client's `handback`):
         // bots hear it via `say`, and regular project threads receive a person-initiated turn.
         if let Some(d) = crate::term::driver::get(&hub) {
             let me = Arc::downgrade(&b);
@@ -880,7 +880,12 @@ impl RpcHandler for Rpc {
                 "bots.create" => b.create(id, p).await,
                 "bots.edit" => b.edit(id, p).await,
                 "bots.delete" => b.delete(id, p).await,
-                "bots.say" => b.say(id, gs(p, "bot"), gs(p, "text"), gs(p, "msg"), gs(p, "reply"), human(who, p)).await,
+                "bots.say" => {
+                    let star = human(who, p);
+                    // as a message in a thread does: the bot's browser page is its own again
+                    if star.is_some() { if let Some(d) = crate::term::driver::get(&b.hub) { d.person_spoke(gs(p, "bot")).await } }
+                    b.say(id, gs(p, "bot"), gs(p, "text"), gs(p, "msg"), gs(p, "reply"), star).await
+                }
                 "bots.room" => b.room(id, p).await,
                 "bots.room_keep" => b.room_keep(id, gs(p, "room")).await,
                 "bots.room_delete" => { let _tx = b.tx_lock().await; b.commit_reply(id, vec![json!({"$":"RoomDeleted","id":gs(p, "room"),"at":now_s()})]).await }

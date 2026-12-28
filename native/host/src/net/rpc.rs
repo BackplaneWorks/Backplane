@@ -719,7 +719,7 @@ async fn serve_own(sync: &Arc<FarSync>, hub: &Arc<Hub>, link: String, o: &Value)
             }
             return json_reply(&json!({"t":"reply","ok":true}))
         }
-        // a paired machine's browser drive state changed ("" / "takeover" / "teach"): mirror under `drive.<link>~<bot>` so Hand back stays in sync
+        // a paired machine's browser drive state changed ("" / "takeover" / "teach"): mirror under `drive.<link>~<bot>` so who drives stays in sync
         "browser.drive" => {
             let bot = p["bot"].as_str().unwrap_or("");
             let drive = p["drive"].as_str().unwrap_or("");

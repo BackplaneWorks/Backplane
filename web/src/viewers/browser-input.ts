@@ -211,9 +211,25 @@ export function mapKeyToBrowserOp(e: {
   return null;
 }
 
+/** While the person goes on, `takeover` is said again this far apart at most: it keeps the hub from handing the page back. */
+export const CLAIM_AGAIN_MS = 2000;
+
+/**
+ * Whether the person's next input goes with a `takeover`: the agent has the page, or the last one was said a while ago. The hub hands the page
+ * back once the person leaves it alone, so the first input after a pause takes it over again whatever this client has heard since.
+ */
+export function claimDue(driving: boolean, saidAt: number, now: number): boolean {
+  return !driving || now - saidAt >= CLAIM_AGAIN_MS;
+}
+
+/** Tab and Escape on a page the agent has stay this window's: they must not trap the keyboard in the page. */
+export function keyTakesOver(key: string): boolean {
+  return key !== "Tab" && key !== "Escape";
+}
+
 /**
  * Serialized async queue matching iOS `DataBrowserTab.run`: ensures browser RPCs
- * (takeover, click, type, press, scroll, navigate, toolbar, handback) execute strictly
+ * (takeover, click, type, press, scroll, navigate, toolbar) execute strictly
  * in send order.
  */
 export class SerialQueue {

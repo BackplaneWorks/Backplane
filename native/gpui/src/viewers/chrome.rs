@@ -1,14 +1,15 @@
 //! The browser's chrome, shared by both Browser pages (the embedded Chromium and the hub-frame fallback): a collapsible tab strip, a toolbar with icon buttons
-//! (back, forward, reload or stop), an address field and "Hand back". Drawn only from the app's theme tokens, so light and dark match the rest of the window; the page decides
+//! (back, forward, reload or stop) and an address field. Nobody presses a button to change who drives: the person's first input takes the page
+//! over, and the hub gives it back to the agent once they leave it alone. Drawn only from the app's theme tokens, so light and dark match the rest of the window; the page decides
 //! what each press does (`Act`).
 use crate::{art, theme};
 use gpui::{prelude::*, *};
 
 pub struct TabView { pub id: String, pub title: String, pub url: String, pub active: bool }
 #[derive(Clone, Debug, PartialEq)]
-pub enum Act { Back, Forward, Reload, NewTab, Select(String), Close(String), FocusBar, TakeOver, HandBack }
+pub enum Act { Back, Forward, Reload, NewTab, Select(String), Close(String), FocusBar }
 pub struct NavIn<'a> { pub light: bool, /** what the field shows: the address being typed while it has the focus, else the page's */ pub value: String,
-    pub focused: bool, pub taken: bool, pub have: bool, pub loading: bool, pub can_back: bool, pub can_forward: bool, pub bar_focus: &'a FocusHandle }
+    pub focused: bool, /** the person drives the page, not the agent */ pub taken: bool, pub have: bool, pub loading: bool, pub can_back: bool, pub can_forward: bool, pub bar_focus: &'a FocusHandle }
 
 /// The label of a tab: its title, else the address without its scheme, else "New tab".
 pub fn tab_label(title: &str, url: &str) -> String {
@@ -76,16 +77,14 @@ pub fn render<T: 'static>(tools: &Entity<super::browser_tools::BrowserTools>, ow
             }
         });
     let field = div().w_full().min_w_0().flex().items_center().gap_px().child(address(&i, cx, on, key)).when(count > 0, |d| d.child(toggle)).child(tools.update(cx, |t,cx|t.buttons(i.light,cx))).into_any_element();
-    let teaching = tools.read(cx).teaching();
+    let who = (i.have && !tools.read(cx).teaching()).then(|| driver(i.light, i.taken));
     let header = if let Some(owner) = owner.and_then(|o| o.upgrade()) {
         owner.update(cx, |app, cx| {
             use crate::screens::pane_header::{button, content, Press};
-            let mut tools: Vec<_> = nav_tools(i.have, i.can_back, i.can_forward, i.loading, i.taken).into_iter().filter(|nav| !teaching || nav.icon.is_some()).map(|nav| {
-                let hand_back = matches!(nav.action, Act::HandBack);
+            let mut tools: Vec<_> = nav_tools(i.have, i.can_back, i.can_forward, i.loading).into_iter().map(|nav| {
                 let mut tool = button(cx, nav.id, nav.label, Press::Browser(nav.action));
                 tool.icon = nav.icon;
                 tool.enabled = nav.enabled;
-                tool.active = hand_back;
                 tool
             }).collect();
             tools.insert(3, content("br-url", crate::i18n::trs("Search or enter address"), field));
@@ -95,11 +94,12 @@ pub fn render<T: 'static>(tools: &Entity<super::browser_tools::BrowserTools>, ow
                 new_tab.icon = Some("plus");
                 tools.insert(4, new_tab);
             }
+            if let Some((label, dot)) = who { tools.push(content("br-who", label, dot)); }
             crate::screens::viewer::browser_header(app, cx, i.light, tools)
         })
     } else {
         // Bot pages have no viewer header, but use the same field and disclosure.
-        navigation(&i, field, teaching, cx, on)
+        navigation(&i, field, who.map(|w| w.1), cx, on)
     };
     let strip = if open { tab_strip(i.light, tabs, cx, on) } else { div().h_0().into_any_element() };
     (header, strip)
@@ -121,7 +121,7 @@ pub fn tab_strip<T: 'static>(light: bool, tabs: &[TabView], cx: &mut Context<T>,
         .on_click(cx.listener(move |this, _, w, cx| on(this, Act::NewTab, w, cx)))).into_any_element()
 }
 
-pub fn nav_tools(have: bool, back: bool, forward: bool, loading: bool, taken: bool) -> Vec<crate::pane_tool::PaneTool<Act>> {
+pub fn nav_tools(have: bool, back: bool, forward: bool, loading: bool) -> Vec<crate::pane_tool::PaneTool<Act>> {
     use crate::{i18n::trs, pane_tool::PaneTool};
     let mut tools = Vec::new();
     for (id, label, icon, enabled, action) in [
@@ -134,27 +134,29 @@ pub fn nav_tools(have: bool, back: bool, forward: bool, loading: bool, taken: bo
         tool.enabled = enabled;
         tools.push(tool);
     }
-    if taken { tools.push(PaneTool::new("br-hand", trs("Hand back"), Act::HandBack)); }
-    else if have { tools.push(PaneTool::new("br-take", trs("Take over"), Act::TakeOver)); }
     tools
 }
 
-fn navigation<T: 'static>(i: &NavIn, field: AnyElement, teaching: bool, cx: &mut Context<T>, on: fn(&mut T, Act, &mut Window, &mut Context<T>)) -> AnyElement {
+/// Who drives the page, to look at and not to press: a dot, filled while the person does. Its label is its tip.
+fn driver(light: bool, person: bool) -> (String, AnyElement) {
+    let c = |n: &str| theme::color(light, n);
+    let label = crate::i18n::t(if person { "teach.youhave" } else { "model.col.agent" });
+    let dot = div().id("br-who").w(px(24.)).h(crate::scale::tpx(24.)).flex_none().flex().items_center().justify_center().tooltip(crate::keys::tip(&label, "", light))
+        .child(div().size(px(7.)).rounded_full().border_1().border_color(c(if person { "accent" } else { "dim" })).when(person, |d| d.bg(c("accent"))));
+    (label, dot.into_any_element())
+}
+
+fn navigation<T: 'static>(i: &NavIn, field: AnyElement, who: Option<AnyElement>, cx: &mut Context<T>, on: fn(&mut T, Act, &mut Window, &mut Context<T>)) -> AnyElement {
     let light = i.light; let c = |n: &str| theme::color(light, n);
     let mut bar = div().h(crate::scale::tpx(40.)).flex().flex_row().items_center().gap_1().px_2().bg(c("bg")).border_b_1().border_color(c("line"));
-    let mut handoff = None;
-    for tool in nav_tools(i.have, i.can_back, i.can_forward, i.loading, i.taken) {
+    for tool in nav_tools(i.have, i.can_back, i.can_forward, i.loading) {
         if let Some(icon) = tool.icon {
             bar = bar.child(icon_button(light, tool.id, icon, tool.enabled)
                 .tooltip(crate::keys::tip(&tool.label, "", light))
                 .when(tool.enabled, |d| d.on_click(cx.listener(move |this, _, w, cx| on(this, tool.action.clone(), w, cx)))));
-        } else if !teaching { handoff = Some(tool); }
+        }
     }
-    let bar = bar
-        .child(div().flex_1().min_w_0().child(field))
-        .when_some(handoff, |d, tool| d.child(div().id(SharedString::from(tool.id)).h(crate::scale::tpx(28.)).px_3().flex().items_center().cursor_pointer().bg(c("accent")).text_color(c("on-accent")).text_size(crate::scale::tpx(12.)).child(tool.label)
-            .on_click(cx.listener(move |this, _, w, cx| on(this, tool.action.clone(), w, cx)))));
-    bar.into_any_element()
+    bar.child(div().flex_1().min_w_0().child(field)).children(who).into_any_element()
 }
 
 /// Prefer whole labels, then shorten an unusually long label from the left.
@@ -229,6 +231,10 @@ mod tests {
         assert_eq!(display_address("http://localhost:4000?q"), ("http://localhost:4000".to_owned(), "?q"));
         assert_eq!(display_address("https://user@example.org/"), ("example.org".to_owned(), "/"));
         assert_eq!(display_address("about:blank"), ("about:blank".to_owned(), ""));
-        assert_eq!(super::nav_tools(true, false, false, false, false)[3].action, super::Act::TakeOver);
+    }
+    #[test] fn the_toolbar_has_no_button_for_who_drives() {
+        let tools = super::nav_tools(true, true, true, false);
+        assert_eq!(tools.iter().map(|t| t.id.to_string()).collect::<Vec<_>>(), ["br-back", "br-fwd", "br-reload"]);
+        assert!(tools.iter().all(|t| t.icon.is_some()));
     }
 }

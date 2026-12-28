@@ -1075,6 +1075,8 @@ impl Agents {
                     // passed on by another hub, whose phone may send it again long after: posted once, as `message.send` does for this hub's own (data/posted.rs)
                     let passed = matches!(who.gen.as_str(), "far" | "home") && !retry && p["msg"].as_str().is_some_and(|m| !m.is_empty());
                     if passed { if crate::data::posted::find(&self.hub, th, &msg).await.is_some() { return Ok(()) } crate::data::posted::note(&self.hub, th, &msg).await }
+                    // the person's words take the thread's browser page back to its agent before the turn that reads them
+                    if !retry && (who.client > 0 || matches!(who.gen.as_str(), "far" | "home")) { if let Some(d) = crate::term::driver::get(&self.hub) { d.person_spoke(th).await } }
                     let targets = if matches!(who.gen.as_str(), "far" | "home") { crate::session::composer::mention::received_targets(p) } else { Value::Null };
                     let r = if who.client > 0 && !retry && !text.trim().is_empty() {
                         // the star nudge counts this prompt in the same commit; the offer (the fifth) goes to this connection after it

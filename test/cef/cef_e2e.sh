@@ -1,7 +1,7 @@
 #!/bin/sh
 # cef_e2e.sh CLIENT_BIN HUB_BIN : the embedded Chromium end to end on a private Xvfb with a local hub, stand-in agents and a local test page.
 # Real X input (XTest) clicks the page's button and types in its field; CDP (the engine's loopback port) shows the page reacted; the hub's preview_*
-# tools (an agent's, through the stand-in's `mcpcall:`) read the same page, are refused while the person has it, and see the person's changes after hand back.
+# tools (an agent's, through the stand-in's `mcpcall:`) read the same page, get it back with the person's next message, and see the person's changes.
 # usage: test/cef/cef_e2e.sh CLIENT_BIN HUB_BIN   -> prints PASS/FAIL lines, exit 0 when all pass; artifacts in $OUT (default /tmp/cef-e2e)
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd); MAIN=${GPUI_MAIN:-$(dirname "$(git -C "$(dirname "$0")" rev-parse --path-format=absolute --git-common-dir)")}
@@ -155,7 +155,7 @@ check "input to visible change is fast (click to changed pixel ${LAT} ms)" "$(py
 check "a resize reaches a painted frame quickly (${RSZ} ms)" "$(python3 -c "print(1 if 0<=float('${RSZ:--1}')<600 else 0)")" "$RSZ"
 A2=$(grep 'MCPCALL' "$OUT/standin.log" | uniq | sed -n 2p | cut -c1-300 || true)
 A3=$(grep 'MCPCALL' "$OUT/standin.log" | uniq | sed -n 3p | cut -c1-300 || true)
-check "agent refused while the person drives" "$(echo "$A2" | grep -qi 'person has the browser' && echo 1 || echo 0)" "$A2"
+check "the person's message hands the page back: the agent sees their input (typed:hello)" "$(echo "$A2" | grep -q 'typed:hello' && echo 1 || echo 0)" "$A2"
 check "after hand back the agent sees the person's input (typed:hello)" "$(echo "$A3" | grep -q 'typed:hello' && echo 1 || echo 0)" "$A3"
 TABS=$(grep '"non_white_samples"' "$OUT/client.log" | tail -1 | grep -o '"tabs":[0-9]*' | cut -d: -f2); check "the popup became a second tab (tabs=$TABS)" "$([ "${TABS:-0}" = 2 ] && echo 1 || echo 0)" "$TABS"
 echo "passed=$ok failed=$fail; artifacts $OUT"; [ $fail -eq 0 ]

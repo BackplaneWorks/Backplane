@@ -1,10 +1,10 @@
-//! The Browser tab on embedded Chromium (feature `cef`): toolbar (back, forward, reload, address, new tab, hand back), tab strip, and the page.
+//! The Browser tab on embedded Chromium (feature `cef`): toolbar (back, forward, reload, address, new tab), tab strip, and the page.
 //! Windowed (cef.rs): the page is Chromium's own native child window, placed over the pane after every frame gpui draws (`after_frame`: the pane's
 //! marker hitbox in the frame just drawn) and hidden while the pane is not drawn or anything drawn later covers it (a popover, a menu, a dialog);
 //! the keyboard moves between gpui and Chromium with gpui's focus, and the client's own shortcuts pressed in the page come back to gpui first.
 //! Off screen (the fallback): one gpui image repainted from CEF's frames, with the person's mouse, wheel, keys, IME text and focus going to the page. The agent drives the same page
 //! over CDP: the engine's loopback port is handed to the hub (`bots.browser` op `attach`), and the person's first click takes the page over
-//! (`takeover`; "Hand back" gives it back), the semantics of docs/browser-native.md.
+//! (`takeover`, said again while they go on; the hub gives it back once they stop), the semantics of docs/browser-native.md.
 use super::cef::{self, native, Cur, Engine, ImplFileDialogCallback as _, Tab};
 use crate::{hub::Command, screens::settings::Secret};
 use gpui::{prelude::*, *};
@@ -17,7 +17,7 @@ pub struct CefPage {
     tabs: Vec<Arc<Tab>>, active: usize, focus: FocusHandle, bar_focus: FocusHandle, bar_text: String, bar_edit: bool,
     bounds: Arc<Mutex<Option<Bounds<Pixels>>>>, image: Option<Arc<RenderImage>>, retired: Vec<Arc<RenderImage>>,
     wake: async_channel::Sender<()>, hub: tokio::sync::mpsc::Sender<Command>, owner: String, port: u16,
-    pub taken: bool, pub light: bool, /** what a new or empty tab opens (the hub's start page) */ pub start: String, fresh: bool, sample: [u8; 3], lat_probe: Option<(std::time::Instant, [u8; 3])>, lat_ms: f64, stats: (u32, u32, usize), buttons: u32, visible: bool, composing: bool, attached: Vec<String>, pub status: String, last_mouse: (i32, i32),
+    pub claim: super::browser::Claim, press_seen: u64, pub light: bool, /** what a new or empty tab opens (the hub's start page) */ pub start: String, fresh: bool, sample: [u8; 3], lat_probe: Option<(std::time::Instant, [u8; 3])>, lat_ms: f64, stats: (u32, u32, usize), buttons: u32, visible: bool, composing: bool, attached: Vec<String>, pub status: String, last_mouse: (i32, i32),
     /// windowed: the client window (None until the first render decides; Some(None): off screen), the pane's marker hitbox in the last frame,
     /// where each tab's child was put (by tab), whether something drawn later covers the pane, gpui keys from the page waiting for a window
     host: Option<Option<native::Host>>, marker: Arc<Mutex<Option<HitboxId>>>, placed: std::collections::HashMap<usize, (Option<native::R>, u64)>, covered: bool,
@@ -42,7 +42,7 @@ impl CefPage {
                 cx.background_executor().timer(std::time::Duration::from_millis(16)).await; // at most ~60 repaints a second
             }
         }).detach();
-        CefPage { popup: None, tools, header_owner: None, tabs: Vec::new(), active: 0, focus: cx.focus_handle(), bar_focus: cx.focus_handle(), bar_text: String::new(), bar_edit: false, bounds: Arc::default(), image: None, retired: Vec::new(), wake, hub, owner, port, taken: false, light: false, start: "about:blank".into(), fresh: false, sample: [0; 3], lat_probe: None, lat_ms: -1.0, buttons: 0, visible: false, composing: false, attached: Vec::new(), status: String::new(), stats: (0, 0, 0), last_mouse: (0, 0),
+        CefPage { popup: None, tools, header_owner: None, tabs: Vec::new(), active: 0, focus: cx.focus_handle(), bar_focus: cx.focus_handle(), bar_text: String::new(), bar_edit: false, bounds: Arc::default(), image: None, retired: Vec::new(), wake, hub, owner, port, claim: Default::default(), press_seen: 0, light: false, start: "about:blank".into(), fresh: false, sample: [0; 3], lat_probe: None, lat_ms: -1.0, buttons: 0, visible: false, composing: false, attached: Vec::new(), status: String::new(), stats: (0, 0, 0), last_mouse: (0, 0),
             host: None, marker: Arc::default(), placed: Default::default(), covered: false, from_page: Vec::new(), lat_native: Arc::new(Mutex::new(-1.0)), focus_handoff: super::cef_focus::FocusHandoff::new(), pending_self_blur_seq: None, dispatching: Arc::default(), subs: Vec::new(), watched: Vec::new(), stranded: false, binding: Default::default(), own: None, again: false }
     }
     pub(super) fn settled(&self) -> Option<&'static str> {
@@ -179,7 +179,7 @@ impl CefPage {
         use crate::screens::browser_reveal::Heard;
         let here = self.tab().map(|t| t.st.lock().unwrap().url.clone());
         match self.binding.heard(tabs) {
-            Heard::Open(url) if !self.taken && here.as_deref().is_some_and(|u| u != url) => self.own_tab(&url, cx),
+            Heard::Open(url) if !self.claim.taken && here.as_deref().is_some_and(|u| u != url) => self.own_tab(&url, cx),
             Heard::Open(_) | Heard::Again if here.is_some() => { self.again = true; self.attached.clear(); self.attach(); }
             _ => {}
         }
@@ -194,7 +194,7 @@ impl CefPage {
         let key = format!("{id}|{target}|{url}"); if self.attached.last() == Some(&key) { return }
         self.attached.push(key);
         let targets = self.tabs.iter().map(|t| t.st.lock().unwrap().url.clone()).collect::<Vec<_>>();
-        let own = self.own.as_ref().filter(|(k, _)| *k == tab && !self.taken && !self.binding.bound()).map(|(_, u)| u.clone());
+        let own = self.own.as_ref().filter(|(k, _)| *k == tab && !self.claim.taken && !self.binding.bound()).map(|(_, u)| u.clone());
         let again = std::mem::take(&mut self.again);
         self.rpc(serde_json::json!({"bot": self.owner, "op": "attach", "target": target, "start": own.is_some(), "seed": own, "again": again, "endpoint": format!("http://127.0.0.1:{}", self.port), "active": self.active, "urls": targets}));
     }
@@ -215,8 +215,9 @@ impl CefPage {
             match paths { Some(p) if !p.is_empty() => { let mut l = cef::CefStringList::new(); for x in p { l.append(&x.to_string_lossy()); } cb.cont(Some(&mut l)); } _ => cb.cancel() }
         }).detach();
     }
+    /// Whether the person's input takes the page over; input in a page they have already starts the hub's idle time again.
     fn drain_focus_events(&mut self) -> bool {
-        let mut person = false;
+        let (mut person, mut input) = (false, false);
         let active_id = self.tab().map(|t| t.focus_id);
         for t in &self.tabs {
             let mut st = t.st.lock().unwrap();
@@ -226,10 +227,14 @@ impl CefPage {
                 got_focus_seq: std::mem::take(&mut st.got_focus_seq),
                 took_focus_seq: std::mem::take(&mut st.took_focus_seq),
             };
+            input |= Some(t.focus_id) == active_id && (ev.click_seq > 0 || ev.key_seq > 0);
             if self.focus_handoff.on_pump_tab(t.focus_id, ev, Some(t.focus_id) == active_id) {
                 person = true;
             }
         }
+        // a press in a page that has the keyboard already brings no focus callback, only its own wake
+        if let Some(seq) = self.tab().and_then(|t| native::fresh_press_seq_after(t.outer(), self.press_seen)) { self.press_seen = seq; input = true; }
+        if input { self.go_on(); }
         person
     }
     /// Frames, popups, closed tabs, address changes: everything CEF's callbacks left for the main thread.
@@ -301,11 +306,14 @@ impl CefPage {
         (f32::from(p.x - o.x) as i32, f32::from(p.y - o.y) as i32)
     }
     fn mods(m: &Modifiers, buttons: u32) -> u32 { cef::flags(m.shift, m.control, m.alt, false, false, false) | if m.platform { cef::COMMAND } else { 0 } | buttons }
-    fn take_over(&mut self) { if !self.taken { self.taken = true; self.rpc(serde_json::json!({"bot": self.owner, "op": "takeover"})); } }
+    fn take_over(&mut self) { if self.claim.due(std::time::Instant::now()) { self.rpc(serde_json::json!({"bot": self.owner, "op": "takeover"})); } }
+    /// The person goes on with a page they have (a press, a key, a wheel, the toolbar): the hub's idle time starts again. Takes nothing over by itself.
+    fn go_on(&mut self) { if self.claim.taken { self.take_over(); } }
+    /// The page back to the agent at once (the e2e's `handback` step: a person has no button for it, the hub does it when they stop).
     /// windowed: the keyboard goes back to the client via render (gated by window activity), so an inactive window never steals OS focus
     fn hand_back(&mut self, cx: &mut Context<Self>) {
-        if self.taken {
-            self.taken = false;
+        if self.claim.taken {
+            self.claim.taken = false;
             self.rpc(serde_json::json!({"bot": self.owner, "op": "handback"}));
             if self.windowed() {
                 let origin = self.tab().map(|t| t.focus_id);
@@ -364,6 +372,7 @@ impl CefPage {
     }
     pub(super) fn act(&mut self, a: super::chrome::Act, window: &mut Window, cx: &mut Context<Self>) {
         use super::chrome::Act::*;
+        self.go_on();
         match a {
             Back => { if let Some(t) = self.tab() { t.back(); } } Forward => { if let Some(t) = self.tab() { t.forward(); } }
             Reload => { if let Some(t) = self.tab() { if t.st.lock().unwrap().loading { t.stop() } else { t.reload() } } }
@@ -371,8 +380,6 @@ impl CefPage {
             Select(i) => { if let Ok(i) = i.parse::<usize>() { if i < self.tabs.len() { self.active = i; self.image = None; if let Some(t) = self.tab() { t.hidden(false); t.resize(1, 1, 1.0); } } } cx.notify(); }
             Close(i) => { if let Some(t) = i.parse::<usize>().ok().and_then(|i| self.tabs.get(i)) { t.close(); } }
             FocusBar => { window.focus(&self.bar_focus); self.bar_edit = true; self.bar_text = self.tab().map(|t| t.st.lock().unwrap().url.clone()).unwrap_or_default(); self.fresh = true; cx.notify(); }
-            TakeOver => { self.take_over(); cx.notify(); }
-            HandBack => self.hand_back(cx),
         }
     }
 }
@@ -471,7 +478,7 @@ impl Render for CefPage {
         let tabs: Vec<super::chrome::TabView> = self.tabs.iter().enumerate().map(|(i, t)| { let st = t.st.lock().unwrap(); super::chrome::TabView { id: i.to_string(), title: st.title.clone(), url: st.url.clone(), active: i == self.active } }).collect();
         let cur_url = self.tab().map(|t| t.st.lock().unwrap().url.clone()).unwrap_or_default();
         let value = if bar_focused && self.bar_edit { self.bar_text.clone() } else if cur_url == "about:blank" { String::new() } else { cur_url };
-        let (header, strip) = super::chrome::render(&self.tools, self.header_owner.as_ref(), &tabs, super::chrome::NavIn { light: self.light, value, focused: bar_focused, taken: self.taken, have: !self.tabs.is_empty(), loading, can_back: back, can_forward: fwd, bar_focus: &self.bar_focus }, window, cx,
+        let (header, strip) = super::chrome::render(&self.tools, self.header_owner.as_ref(), &tabs, super::chrome::NavIn { light: self.light, value, focused: bar_focused, taken: self.claim.taken, have: !self.tabs.is_empty(), loading, can_back: back, can_forward: fwd, bar_focus: &self.bar_focus }, window, cx,
             |this: &mut CefPage, a, w, cx| this.act(a, w, cx), |this, e, w, cx| this.key_down(e, w, cx));
         let c = |n: &str| crate::theme::color(self.light, n);
         // A native Chromium child covers overlays. Never shrink the address
@@ -513,6 +520,7 @@ impl Render for CefPage {
                 .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, _| {
                     let (x, y) = this.local(e.position);
                     let (dx, dy) = match e.delta { ScrollDelta::Pixels(p) => (f32::from(p.x), f32::from(p.y)), ScrollDelta::Lines(l) => (l.x * 40.0, l.y * 40.0) };
+                    this.go_on();
                     if let Some(t) = this.tab() { t.wheel(x, y, Self::mods(&e.modifiers, 0), dx as i32, dy as i32); }
                 }))
                 .key_context("CefPage Viewer").on_key_down(cx.listener(|this, e, w, cx| this.key_down(e, w, cx)))
@@ -548,7 +556,7 @@ impl CefPage {
         // (Windows and macOS: a GPU-composited child's pixels cannot be read back here, -1; the e2e checks the screen instead)
         let (w, h, lit) = if t.windowed() { native::geometry(t.native()).map_or((0, 0, 0i64), |(r, _)| (r.w as u32, r.h as u32, if cfg!(target_os = "linux") { native::painted(t.native()) as i64 } else { -1 })) } else { let (w, h, l) = self.stats; (w, h, l as i64) };
         let s = t.st.lock().unwrap();
-        json!({"ok": true, "url": s.url, "title": s.title, "loading": s.loading, "frame": [w, h], "non_white_samples": lit, "taken": self.taken, "paints": t.paints.load(std::sync::atomic::Ordering::Relaxed), "click_to_pixel_ms": if t.windowed() { *self.lat_native.lock().unwrap() } else { self.lat_ms }, "resize_to_frame_ms": t.resize_ms(), "view_x": self.bounds.lock().unwrap().map_or(0., |b| f32::from(b.origin.x)), "view_y": self.bounds.lock().unwrap().map_or(0., |b| f32::from(b.origin.y)), "tabs": self.tabs.len(), "cdp_port": self.port, "pumped": cef::pumped(), "windowed": self.windowed(), "covered": self.covered, "active": self.active,
+        json!({"ok": true, "url": s.url, "title": s.title, "loading": s.loading, "frame": [w, h], "non_white_samples": lit, "taken": self.claim.taken, "paints": t.paints.load(std::sync::atomic::Ordering::Relaxed), "click_to_pixel_ms": if t.windowed() { *self.lat_native.lock().unwrap() } else { self.lat_ms }, "resize_to_frame_ms": t.resize_ms(), "view_x": self.bounds.lock().unwrap().map_or(0., |b| f32::from(b.origin.x)), "view_y": self.bounds.lock().unwrap().map_or(0., |b| f32::from(b.origin.y)), "tabs": self.tabs.len(), "cdp_port": self.port, "pumped": cef::pumped(), "windowed": self.windowed(), "covered": self.covered, "active": self.active,
             "hwnds": hwnds(&t),
             "natives": self.tabs.iter().map(|t| native::geometry(t.outer()).map_or(serde_json::Value::Null, |(r, on)| json!({"x": r.x, "y": r.y, "w": r.w, "h": r.h, "shown": on}))).collect::<Vec<_>>(),
             "native": if t.windowed() { native::geometry(t.outer()).map_or(serde_json::Value::Null, |(r, on)| json!({"x": r.x, "y": r.y, "w": r.w, "h": r.h, "shown": on, "painted": native::painted(t.native())})) } else { serde_json::Value::Null }})

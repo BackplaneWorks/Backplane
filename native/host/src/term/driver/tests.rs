@@ -222,17 +222,16 @@ async fn setup(name: &str) -> (Arc<Hub>, Arc<Driver>, PathBuf, crate::plat::tmp:
     let remote_caller = Caller { gen: "1".into(), client: remote_id };
     assert_eq!(h.call(&hub, &remote_caller, &json!(4), "bots.browser", &json!({"bot":"b1","op":"takeover"})).await[0]["ok"], true);
     assert!(hub.view_info_frame().unwrap()["info"]["drive.b1"] == "takeover", "joining/returning clients see active takeover state");
-    let (ok_during, _) = super::super::browser::preview(&hub, "b1", "preview_status", &json!({})).await;
-    assert!(!ok_during, "agent is paused while remote user solves CAPTCHA/logs in");
+    let h2 = hub.clone(); let waiting = tokio::spawn(async move { super::super::browser::preview(&h2, "b1", "preview_status", &json!({})).await });
     assert_eq!(h.call(&hub, &remote_caller, &json!(5), "bots.browser", &json!({"bot":"b1","op":"mouse","type":"down","x":100,"y":200})).await[0]["ok"], true);
     assert_eq!(h.call(&hub, &remote_caller, &json!(6), "bots.browser", &json!({"bot":"b1","op":"mouse","type":"move","x":400,"y":200})).await[0]["ok"], true);
     assert_eq!(h.call(&hub, &remote_caller, &json!(7), "bots.browser", &json!({"bot":"b1","op":"mouse","type":"up","x":400,"y":200})).await[0]["ok"], true);
     assert_eq!(h.call(&hub, &remote_caller, &json!(8), "bots.browser", &json!({"bot":"b1","op":"click","x":500,"y":500,"button":"right"})).await[0]["ok"], true);
     assert!(wait(10, || sent(&log).iter().any(|r| r["op"] == "click" && r["button"] == "right")).await, "right-click button reaches helper");
+    assert!(!waiting.is_finished(), "the agent's call waits while the remote person solves the CAPTCHA or logs in");
     assert_eq!(h.call(&hub, &remote_caller, &json!(9), "bots.browser", &json!({"bot":"b1","op":"handback"})).await[0]["ok"], true);
     assert!(d.br.agent_drives_ok("b1").await);
-    let (ok_after, _) = super::super::browser::preview(&hub, "b1", "preview_status", &json!({})).await;
-    assert!(ok_after, "agent resumes on the exact same page after handback");
+    assert!(waiting.await.unwrap().0, "the agent's waiting call goes on, on the exact same page, after handback");
     crate::settings::signin_remote::forget(local_id);
 }
 
@@ -268,6 +267,76 @@ async fn setup(name: &str) -> (Arc<Hub>, Arc<Driver>, PathBuf, crate::plat::tmp:
     assert_eq!(rpc(&hub, "bots.browser", json!({"bot":"b1","op":"handback"})).await["ok"], true);
     assert_eq!(d.st.lock().await.teach.get("b1").drive, "teach");
     assert_eq!(woke.lock().unwrap().len(), 1, "handback during teach must not wake");
+}
+
+/// The clock is stopped and moved by hand; the tasks it wakes get to run.
+async fn pass(by: Duration) {
+    tokio::time::advance(by).await;
+    for _ in 0..50 { tokio::task::yield_now().await }
+}
+async fn drive(d: &Arc<Driver>, bot: &str) -> String { let g = d.st.lock().await; let t = g.teach.get(bot).drive; drop(g); assert_eq!(d.br.drive_of(bot).await, t); t }
+fn woken(d: &Arc<Driver>) -> Arc<std::sync::Mutex<Vec<String>>> { let woke: Arc<std::sync::Mutex<Vec<String>>> = Default::default(); let w = woke.clone(); d.set_wake(Arc::new(move |_, t| w.lock().unwrap().push(t))); woke }
+
+#[tokio::test] async fn the_page_goes_back_to_the_agent_once_the_person_left_it_alone_and_nobody_is_told() {
+    let (hub, d, _log, _tmp) = setup("idle-back").await; let woke = woken(&d); let lines = hub.store.len();
+    let second = Duration::from_secs(1); let nearly = HAND_BACK_AFTER - second;
+    tokio::time::pause();
+    assert_eq!(rpc(&hub, "bots.browser", json!({"bot":"b1","op":"takeover"})).await["ok"], true); assert_eq!(drive(&d, "b1").await, "takeover");
+    assert_eq!(hub.view_info_frame().unwrap()["info"]["drive.b1"], "takeover");
+    // each input starts the time again: `takeover` said again (the embedded page), a press on the shield, input seen in the page
+    pass(nearly).await; assert_eq!(rpc(&hub, "bots.browser", json!({"bot":"b1","op":"takeover"})).await["ok"], true);
+    pass(nearly).await; assert_eq!(drive(&d, "b1").await, "takeover"); d.event(&json!({"event":"shield-click","page":"b1"})).await;
+    pass(nearly).await; assert_eq!(drive(&d, "b1").await, "takeover"); d.event(&json!({"event":"activity","page":"b1"})).await;
+    pass(nearly).await; assert_eq!(drive(&d, "b1").await, "takeover");
+    pass(second).await; assert_eq!(drive(&d, "b1").await, "");
+    assert!(hub.view_info_frame().unwrap()["info"].get("drive.b1").is_none(), "clients see that the agent has it");
+    assert!(d.touched.lock().unwrap().is_empty(), "nothing goes on watching the page");
+    assert!(woke.lock().unwrap().is_empty() && hub.store.len() == lines, "no message, no turn");
+    // input in the page while the agent drives is the agent's own, and a press on the shield takes the page over by itself
+    d.event(&json!({"event":"activity","page":"b1"})).await; assert_eq!(drive(&d, "b1").await, "");
+    d.event(&json!({"event":"shield-click","page":"b1"})).await; assert_eq!(drive(&d, "b1").await, "takeover");
+    pass(HAND_BACK_AFTER).await; assert_eq!(drive(&d, "b1").await, "");
+}
+
+#[tokio::test] async fn input_on_the_queue_starts_the_idle_time_again_and_a_waiting_call_goes_on_after_it() {
+    let (hub, d, log, _tmp) = setup("idle-input").await; let woke = woken(&d); let second = Duration::from_secs(1);
+    assert_eq!(rpc(&hub, "bots.browser", json!({"bot":"b1","op":"takeover"})).await["ok"], true);
+    tokio::time::pause(); pass(HAND_BACK_AFTER - second).await; tokio::time::resume();
+    for (n, p) in [json!({"op":"click","x":500,"y":500}), json!({"op":"type","text":"a"}), json!({"op":"press","key":"Enter"}), json!({"op":"scroll","dy":9}), json!({"op":"navigate","url":"example.com"}), json!({"op":"toolbar","command":"reload"})].into_iter().enumerate() {
+        let mut p = p; p["bot"] = json!("b1"); let op = p[if n == 5 { "command" } else { "op" }].clone(); let before = d.touched.lock().unwrap()["b1"];
+        for r in hub.rpc_for("bots.browser").unwrap().call(&hub, &caller(), &json!(1), "bots.browser", &p).await { assert_eq!(r["ok"], true, "{r}") }
+        assert!(d.touched.lock().unwrap()["b1"] > before, "{op} counts as input");
+        assert!(wait(10, || sent(&log).iter().any(|r| r["op"] == op)).await, "{op}");
+    }
+    assert_eq!(drive(&d, "b1").await, "takeover");
+    let h = hub.clone(); let call = tokio::spawn(async move { super::super::browser::preview(&h, "b1", "preview_status", &json!({})).await });
+    // the hub takes it back behind the queue; a real clock from here, so that the helper can answer
+    d.touched.lock().unwrap().insert("b1".into(), Instant::now() - HAND_BACK_AFTER); d.release("b1", Some(HAND_BACK_AFTER)).await;
+    assert!(call.await.unwrap().0, "the agent's waiting call went on"); assert_eq!(drive(&d, "b1").await, ""); assert!(woke.lock().unwrap().is_empty());
+    // a release that comes late, after new input, does nothing
+    assert_eq!(rpc(&hub, "bots.browser", json!({"bot":"b1","op":"takeover"})).await["ok"], true);
+    d.release("b1", Some(HAND_BACK_AFTER)).await; assert_eq!(drive(&d, "b1").await, "takeover");
+}
+
+#[tokio::test] async fn a_page_being_taught_is_never_handed_back_by_itself() {
+    let (hub, d, _log, _tmp) = setup("idle-teach").await;
+    // taught after a take over: the watch that take over began must not end the recording either
+    assert_eq!(rpc(&hub, "bots.browser", json!({"bot":"b1","op":"takeover"})).await["ok"], true);
+    assert_eq!(rpc(&hub, "bots.teach", json!({"bot":"b1","op":"start"})).await["ok"], true);
+    tokio::time::pause();
+    for _ in 0..5 { pass(HAND_BACK_AFTER).await; assert_eq!(drive(&d, "b1").await, "teach"); }
+    d.event(&json!({"event":"shield-click","page":"b1"})).await; d.person_spoke("b1").await;
+    pass(HAND_BACK_AFTER * 2).await; assert_eq!(drive(&d, "b1").await, "teach"); assert!(d.st.lock().await.teach.get("b1").recording());
+    tokio::time::resume();
+    assert_eq!(rpc(&hub, "bots.teach", json!({"bot":"b1","op":"discard"})).await["ok"], true); assert_eq!(drive(&d, "b1").await, "");
+}
+
+#[tokio::test] async fn a_word_from_the_person_hands_the_page_back_at_once_and_only_that_threads() {
+    let (hub, d, _log, _tmp) = setup("spoke").await; let woke = woken(&d);
+    for b in ["b1", "b2"] { assert_eq!(rpc(&hub, "bots.browser", json!({"bot":b,"op":"takeover"})).await["ok"], true) }
+    d.person_spoke("b1").await;
+    assert_eq!((drive(&d, "b1").await, drive(&d, "b2").await), (String::new(), "takeover".into()));
+    assert!(woke.lock().unwrap().is_empty(), "their own message is the only one");
 }
 
 #[tokio::test]

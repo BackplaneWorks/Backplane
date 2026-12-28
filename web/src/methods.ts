@@ -185,7 +185,7 @@ export type Plain =
 /** Judged by the name and these parameters: one line for each shape this client sends. */
 export type Judged =
   | ["account.act", { action: "add" | "signin" | "code" | "cancel" | "check" }]
-  | ["browser", { op: "navigate" | "click" | "type" | "press" | "scroll" | "takeover" | "handback" }]
+  | ["browser", { op: "navigate" | "click" | "type" | "press" | "scroll" | "takeover" }]
   | ["browser", { op: "open" }]
   | ["browser", { op: "viewport" }]
   | ["browser", { op: "copy" | "cut" }]
