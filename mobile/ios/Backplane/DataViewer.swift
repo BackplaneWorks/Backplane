@@ -24,8 +24,9 @@ struct DBoardRow: Decodable, Equatable, Identifiable { var label: String; var va
 struct DProjectFiles: Decodable { var root: String; var pcb: String; var sch: String; var cad: String; var edaBackends: [String]; var boards: [DBoardRow]
     var activeBoard: String
     var sexcrandr: Bool
-    enum CodingKeys: String, CodingKey { case root, pcb, sch, cad, edaBackends, boards, activeBoard, sexcrandr }
-    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); root = c.str(.root); pcb = c.str(.pcb); sch = c.str(.sch); cad = c.str(.cad); edaBackends = (try? c.decode([String].self, forKey: .edaBackends)) ?? []; boards = (try? c.decode([DBoardRow].self, forKey: .boards)) ?? []; activeBoard = c.str(.activeBoard); sexcrandr = c.bool(.sexcrandr) }
+    var systems: [DBoardSystem]   // a hub from before them sends none
+    enum CodingKeys: String, CodingKey { case root, pcb, sch, cad, edaBackends, boards, activeBoard, sexcrandr, systems }
+    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); root = c.str(.root); pcb = c.str(.pcb); sch = c.str(.sch); cad = c.str(.cad); edaBackends = (try? c.decode([String].self, forKey: .edaBackends)) ?? []; boards = (try? c.decode([DBoardRow].self, forKey: .boards)) ?? []; activeBoard = c.str(.activeBoard); sexcrandr = c.bool(.sexcrandr); systems = (try? c.decode([DBoardSystem].self, forKey: .systems)) ?? [] }
     func board(_ picked: String) -> DBoardRow? {
         let key = BoardPreference.resolve(boards.map(\.value), explicit: picked, saved: "",
                                           active: activeBoard, projectDefault: boards.first(where: \.isDefault)?.value ?? "")
@@ -64,10 +65,10 @@ extension DataClient {
     func viewerFiles(_ thread: String) async -> DProjectFiles? { try? await call("viewer.files", ["thread": thread]) }
     func setViewerEda(_ thread: String, backend: String) async -> DProjectFiles? { try? await call("viewer.eda", ["thread": thread, "backend": backend]) }
     func viewerRail(_ thread: String, page: String = "", diff: Bool = false) async -> DViewerRailReply? {
-        try? await call("viewer.rail", ["thread": thread, "page": page, "diff": diff])
+        try? await call("viewer.rail", ["thread": thread, "page": page, "diff": diff, "system": true])
     }
     func viewerRailProject(_ project: String, page: String = "", diff: Bool = false, prefer: String = "", ensure: Bool = false) async -> DViewerRailReply? {
-        var p: [String: Any] = ["project": project, "page": page, "diff": diff]
+        var p: [String: Any] = ["project": project, "page": page, "diff": diff, "system": true]
         if !prefer.isEmpty { p["prefer"] = prefer }
         if ensure { p["ensure"] = true }
         return try? await call("viewer.rail", p)
@@ -161,7 +162,7 @@ extension DataClient {
 
 }
 
-private let tabs = ["Board", "Schematic", "3D", "Gerbers", "Split", "Mech", "Files", "Diff", "Review", "Browser"]
+private let tabs = ["Board", "Schematic", "3D", "Gerbers", "Split", "Mech", "System", "Files", "Diff", "Review", "Browser"]
 
 /// The Viewer the Metal view wants, with the defaults the hub's own view would send; only what the data app decides (layers, the picked piece) varies.
 private func plainViewer(open: String, source: String, picked: String, off: UInt32, dim: UInt32, lift: Int, light: Bool = false) -> Viewer? {
@@ -540,6 +541,7 @@ struct DataViewerView: View {
                 case "Diff": DataDiffTab(client: client, thread: thread)
                 case "Review": DataReviewTab(client: client, thread: thread)
                 case "Mech": DataMechTab(client: client, thread: thread, open: target?.tab == "Mech" ? target!.path : nil)
+                case "System": DataSystemTab(systems: files?.systems) { rel in target = ("Board", rel); tab = "Board"; railState = railState.onLocalSelect() }
                 case "Files": DataFilesTab(
                     client: client,
                     thread: thread,
@@ -666,6 +668,55 @@ struct DataViewerView: View {
                 DataPickerList(title: Tr.t("Sheets"), search: sheets.count > 10, rows: sheets.enumerated().map { i, s in DataPickerRow(id: s.id, name: s.name, sub: (s.file as NSString).lastPathComponent, on: s.id == current?.id, depth: s.depth, path: DSheet.path(sheets, i)) }) { v in openSheet(v); choosing = nil }
             }
         }
+    }
+}
+
+/// The project's multi-board systems as a list: the schematic and the 3D assembly are drawn by the desktop app. A press opens a board.
+struct DataSystemTab: View {
+    let systems: [DBoardSystem]?
+    let open: (String) -> Void
+    var body: some View {
+        if let systems {
+            if systems.isEmpty {
+                Text(Tr.k("hub.view.system.none")).dui(14).foregroundStyle(BackplaneDesign.dim).padding(24).accessibilityIdentifier("data.system.none")
+                Spacer(minLength: 0)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        Text(Tr.k("gpui.c.system.desktop")).dui(13).foregroundStyle(BackplaneDesign.dim).padding(.horizontal, 14).padding(.vertical, 10)
+                        ForEach(Array(systems.enumerated()), id: \.offset) { _, s in
+                            DLine()
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(s.title).dui(15, weight: .semibold).foregroundStyle(BackplaneDesign.text)
+                                Text(s.paths).dmono(11).foregroundStyle(BackplaneDesign.dim)
+                                ForEach(s.troubles, id: \.self) { Text($0).dui(13).foregroundStyle(BackplaneDesign.warn) }
+                                if s.boards.isEmpty && s.unread.isEmpty { Text(Tr.k("gpui.c.system.no.boards")).dui(13).foregroundStyle(BackplaneDesign.dim) }
+                            }
+                            .padding(.horizontal, 14).padding(.vertical, 10)
+                            ForEach(Array(s.boards.enumerated()), id: \.offset) { _, b in row(b) }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .accessibilityIdentifier("data.system.list")
+            }
+        } else { ProgressView().padding(24); Spacer(minLength: 0) }
+    }
+    private func row(_ b: DSystemBoard) -> some View {
+        Button { open(b.rel) } label: {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(b.name).dui(14).foregroundStyle(b.opens ? BackplaneDesign.text : BackplaneDesign.dim)
+                    if !b.path.isEmpty { Text(b.path).dmono(11).foregroundStyle(BackplaneDesign.dim) }
+                }
+                .multilineTextAlignment(.leading)
+                Spacer(minLength: 8)
+                if !b.note.isEmpty { Text(b.note).dui(12).foregroundStyle(b.missing ? BackplaneDesign.warn : BackplaneDesign.dim).multilineTextAlignment(.trailing) }
+            }
+            .padding(.horizontal, 14).padding(.vertical, 8).frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).disabled(!b.opens)
+        .accessibilityIdentifier("data.system.board." + b.path)
     }
 }
 

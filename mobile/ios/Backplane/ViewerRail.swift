@@ -50,9 +50,10 @@ struct DViewerRailHas: Decodable, Equatable {
     var schematic: Bool
     var mech: Bool
     var gerbers: Bool
-    enum CodingKeys: String, CodingKey { case board, schematic, mech, gerbers }
-    init(board: Bool, schematic: Bool, mech: Bool, gerbers: Bool) {
-        self.board = board; self.schematic = schematic; self.mech = mech; self.gerbers = gerbers
+    var system: Bool
+    enum CodingKeys: String, CodingKey { case board, schematic, mech, gerbers, system }
+    init(board: Bool, schematic: Bool, mech: Bool, gerbers: Bool, system: Bool = false) {
+        self.board = board; self.schematic = schematic; self.mech = mech; self.gerbers = gerbers; self.system = system
     }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -60,6 +61,7 @@ struct DViewerRailHas: Decodable, Equatable {
         schematic = (try? c.decode(Bool.self, forKey: .schematic)) ?? false
         mech = (try? c.decode(Bool.self, forKey: .mech)) ?? false
         gerbers = (try? c.decode(Bool.self, forKey: .gerbers)) ?? false
+        system = (try? c.decode(Bool.self, forKey: .system)) ?? false
     }
     func available(_ tab: String) -> Bool {
         switch tab {
@@ -68,6 +70,7 @@ struct DViewerRailHas: Decodable, Equatable {
         case "Split": return board && schematic
         case "Mech": return mech
         case "Gerbers": return gerbers
+        case "System": return system
         default: return true
         }
     }
@@ -432,6 +435,7 @@ enum ViewerRail {
         "gerbers": "Gerbers",
         "split": "Split",
         "mech": "Mech",
+        "system": "System",
         "files": "Files",
         "diff": "Diff",
         "review": "Review",

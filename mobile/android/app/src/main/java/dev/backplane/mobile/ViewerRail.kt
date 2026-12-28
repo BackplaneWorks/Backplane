@@ -29,6 +29,7 @@ data class ViewerRailHas(
     val schematic: Boolean,
     val mech: Boolean,
     val gerbers: Boolean,
+    val system: Boolean = false,
 ) {
     fun available(tab: String): Boolean = when (tab) {
         "Board", "3D" -> board
@@ -36,6 +37,7 @@ data class ViewerRailHas(
         "Split" -> board && schematic
         "Mech" -> mech
         "Gerbers" -> gerbers
+        "System" -> system
         else -> true
     }
 }
@@ -385,6 +387,7 @@ object ViewerRail {
         "gerbers" to "Gerbers",
         "split" to "Split",
         "mech" to "Mech",
+        "system" to "System",
         "files" to "Files",
         "diff" to "Diff",
         "review" to "Review",
@@ -489,6 +492,7 @@ object ViewerRail {
             schematic = obj.optBoolean("schematic", false),
             mech = obj.optBoolean("mech", false),
             gerbers = obj.optBoolean("gerbers", false),
+            system = obj.optBoolean("system", false),
         )
     }
 

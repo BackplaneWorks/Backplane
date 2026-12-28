@@ -100,6 +100,7 @@ run section-menu SectionMenuTests.swift "" SectionMenu.swift
 run mcp-page McpPageTests.swift "" McpPage.swift
 run skill-pills SkillPillsTests.swift "$ROOT/test/fixtures/skill_pills.json" SkillPills.swift
 run viewer-rail ViewerRailTests.swift "" ViewerRail.swift
+run viewer-system ViewerSystemTests.swift "" ViewerSystem.swift ViewerRail.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift
 run link-grammar LinkGrammarTests.swift "" DataLinkGrammar.swift
 run file-fetch FileFetchTests.swift "" FileFetch.swift DataLinkGrammar.swift
 run render-board RenderBoardTests.swift "" RenderBoard.swift
