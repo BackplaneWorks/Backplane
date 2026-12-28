@@ -63,7 +63,9 @@ unfair() ( new unfair; hold slot.0 1.5; hold slot.1 60   # BQ_FAIR=0 waits in no
   [ "$(ls "$d" | grep -c '^line')" = 1 ] || fail "tickets: $(ls "$d")"
   o=$(order 3); for j in a free main; do case "$o" in *"$j local"*) ;; *) fail "$j never ran: $o";; esac; done )
 gone() ( new gone; hold slot.0 4   # a waiter killed outright holds nobody up; one that gives up says so (75) and leaves no ticket
-  q dead 0.1 BUILD_SLOTS=1; k=${pids[${#pids[@]} - 1]}; sleep 0.6; q quits 0.1 BUILD_SLOTS=1 BQ_WAIT_MAX=1; w=$!; sleep 0.3; q after 0.1 BUILD_SLOTS=1; kill -9 "$k"
+  q dead 0.1 BUILD_SLOTS=1; k=${pids[${#pids[@]} - 1]}; for ((i = 0; i < 40; i++)); do grep -q 'place ' "$d/dead.log" 2>/dev/null && break; sleep 0.05; done
+  q quits 0.1 BUILD_SLOTS=1 BQ_WAIT_MAX=1; w=$!; for ((i = 0; i < 40; i++)); do grep -q 'place ' "$d/quits.log" 2>/dev/null && break; sleep 0.05; done
+  q after 0.1 BUILD_SLOTS=1; kill -9 "$k"
   rc=0; wait "$w" || rc=$?; [ "$rc" = 75 ] || fail "giving up: exit $rc"; grep -q 'place 2 in line' "$d/quits.log" || fail "its place is not said"
   o=$(order 1); [ "$o" = "after local," ] || fail "after a dead waiter: $o" )
 # The main builder's loop is up (a stand-in of its name) and two slots, as sized by itself. lane NAME SECS, main NAME SECS; ended: who is done
@@ -75,7 +77,7 @@ main_low() ( loop_up mainlow; hold slot.1 1; main m 4; sleep 1.5; lane a 1; slee
   o=$(order 3); [ "$o" = "m local,a local,b local," ] && [[ "$(ended)" == a,* ]] || fail "three at once, or b waited for main: $o ended: $(ended)" )
 main_high() ( loop_up mainhigh; main m 4; sleep 0.7; lane a 1; sleep 0.3; lane b 0.1   # main in slot 1
   o=$(order 3); [ "$o" = "m local,a local,b local," ] && [[ "$(ended)" == a,* ]] || fail "beside main in slot 1: $o ended: $(ended)" )
-main_waits() ( loop_up mainwaits; hold slot.0 2; hold slot.1 5; lane a 0.1; sleep 0.3; main m 6; o=$(order 1); [ "$o" = "m local," ] || fail "a lane went before the waiting main: $o"
+main_waits() ( loop_up mainwaits; hold slot.0 2; hold slot.1 5; lane a 1; sleep 0.3; main m 6; o=$(order 1); [ "$o" = "m local," ] || fail "a lane went before the waiting main: $o"
   o=$(order 2); [ "$o" = "m local,a local," ] && [ -z "$(ended)" ] || fail "the other slot is not the lanes' once main is in: $o ended: $(ended)" )
 main_idle() ( loop_up mainidle; for i in 1 2 3; do lane "j$i" 0.7 $BOX; done; o=$(order 3); [ "$(ended | tr -cd , | wc -c)" -ge 2 ] || fail "lanes took the slot kept for main: $o ended: $(ended)"
   echo "0 1999999999.5" > "$d/main.slot"; lane a 1.5 $BOX; order 4 > /dev/null; lane b 0.1 $BOX; order 5 > /dev/null; case "$(ended)" in *a,*) ;; *) fail "what a dead main left counts: $(ended)";; esac )
@@ -87,7 +89,7 @@ no_box() ( loop_up nobox; lane a 2.5; sleep 0.3; lane b 4 $BOX Q_NOBOX=1; sleep 
 main_fits() ( loop_up mainfits; w="BQ_FIT_MB=24342 BQ_SLICE_DIR=$d/none"; lane big 2 $w BQ_JOB_MB=14000; sleep 0.3; lane small 5 $w BQ_JOB_MB=3600; sleep 0.5; q m 0.1 Q_SLOTS=2 GPUI_DEV_DIR="$d/dev" BQ_MAIN=1 $w BQ_JOB_MB=15300
   sleep 0.5; lane c 0.1 $w BQ_JOB_MB=2000; o=$(order 3); [ "$o" = "big local,small local,m local," ] && [[ "$(ended)" == big,* ]] && [[ "$(ended)" != *small* ]] || fail "main waits for more than the large one: $o ended: $(ended)" )
 old_head() ( loop_up oldhead; hold slot.1 1; main m 4; sleep 1.5; sleep 30 & p=$!; pids+=($p); : > "$d/line.5.$p.$(bq_start "$p")"   # an older worktree's ticket (no weight) sees slot 0 only
-  lane a 0.1 BQ_FIT_MB=24342 BQ_JOB_MB=3000 BQ_SLICE_DIR="$d/none"; o=$(order 2); [ "$o" = "m local,a local," ] && [ -z "$(ended)" ] || fail "an old ticket holds up slot 1: $o ended: $(ended)"
+  lane a 1 BQ_FIT_MB=24342 BQ_JOB_MB=3000 BQ_SLICE_DIR="$d/none"; o=$(order 2); [ "$o" = "m local,a local," ] && [ -z "$(ended)" ] || fail "an old ticket holds up slot 1: $o ended: $(ended)"
   sleep 3; lane b 0.1 BQ_FIT_MB=24342 BQ_JOB_MB=3000 BQ_SLICE_DIR="$d/none"; sleep 1.5; o=$(order 2); [ "$o" = "m local,a local," ] || fail "an old ticket was passed for a slot it can use: $o" )
 all="first_come newcomer no_block boat_only box_turns bad_job unfair gone main_low main_high main_waits main_idle main_over no_box main_fits old_head"; run=(${*:-$all}); jobs=(); bad=0
 for c in "${run[@]}"; do ( trap 'for p in ${pids[@]+"${pids[@]}"}; do kill "$p" 2>/dev/null || :; done' EXIT; pids=(); $c ) & jobs+=($!); done
