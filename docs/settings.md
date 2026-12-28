@@ -98,8 +98,11 @@ Only a CLI's own, documented prediction is used; Backplane asks no model for
 one. Today that is Claude Code 2.1.160 or later, started with
 `--prompt-suggestions` (https://code.claude.com/docs/en/cli-reference). Claude
 Code makes each with a background request that mostly reads the session's
-prompt cache and counts toward the plan's usage, so it is asked for only in
-threads a person writes in: no delegated task, swarm member or mail run. A
+prompt cache and counts toward the plan's usage, so only a
+process that your own message starts is asked for them: no delegated task,
+swarm member, mail run or scheduled start. The flag lasts as long as the
+process: a wake-up that runs in it meanwhile gets a prediction too, and a
+process that a routine started gives none until it starts again. A
 `"promptSuggestionEnabled": false` in your Claude Code settings still turns
 it off. The other agents have no such output:
 

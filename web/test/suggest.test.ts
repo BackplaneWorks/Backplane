@@ -7,20 +7,33 @@ const { Suggestion } = await import("../src/suggest");
 
 test("one put away stays away until the hub says another", () => {
   const s = new Suggestion();
-  s.set("t1", "run the tests");
+  s.set("t1", "run the tests", false);
   expect(s.offer("")).toBe("run the tests");
   expect(s.offer("x")).toBe("");
   s.putAway();
-  s.set("t1", "run the tests");
+  s.set("t1", "run the tests", false);
   expect(s.offer("")).toBe("");
-  s.set("t2", "run the tests");
+  s.set("t2", "run the tests", false);
   expect(s.offer("")).toBe("run the tests");
-  s.set("t1", "run the tests");
+  s.set("t1", "run the tests", false);
   expect(s.offer("")).toBe("");
-  s.set("t1", undefined); // the next turn began
+  s.set("t1", undefined, true); // the next turn began
   expect(s.offer("")).toBe("");
-  s.set("t1", "run the tests");
+  s.set("t1", "run the tests", false);
   expect(s.offer("")).toBe("run the tests");
+});
+
+test("a message sent ends it until its turn has run", () => {
+  const s = new Suggestion();
+  s.set("t1", undefined, false);
+  s.messageSent();
+  s.set("t1", "about the turn before", false); // it came after the message was sent
+  expect(s.offer("")).toBe("");
+  s.set("t1", undefined, true);
+  s.set("t1", "commit it", false);
+  expect(s.offer("")).toBe("commit it");
+  s.set("t1", "commit it", true);
+  expect(s.offer("")).toBe("");
 });
 
 // The real key handler and ghost drawing over an in-memory box.

@@ -2894,6 +2894,7 @@ struct DataThreadView: View {
                            onChange: { text = $0; client.setDraft(id, $0) },
                            onSend: { send() }, onPasteImages: { imgs in add(imgs.compactMap { $0.pngData() ?? $0.jpegData(compressionQuality: 0.95) }) },
                            font: UIFont.preferredFont(forTextStyle: .body), caret: caret, refs: client.has("skillrefs") ? refKnown : [:], dismissHints: {
+                               if currentMenu == nil, !suggestion.isEmpty { client.suggestAway.put(id, thread?.suggest ?? ""); return true }
                                guard !hintsDismissed, currentMenu != nil || mentionSelection.flatMap({ MentionToken.at(text, $0) }) != nil else { return false }
                                hintsDismissed = true
                                return true
@@ -2994,10 +2995,12 @@ struct DataThreadView: View {
                     Button(streamed(client.commandOf(text) != nil ? Tr.t(sendLbl) : sendLbl)) { send() }.buttonStyle(DButton(primary: true)).disabled(blank || !uploading.isEmpty).accessibilityIdentifier("thread.send")
                 }
             }.dChromeCap()
-                .onChange(of: thread?.suggest ?? "") { _, now in client.suggestAway.heard(id, now) } // (here, not on the strip: that is not drawn while one is put away)
+                .onChange(of: [thread?.suggest ?? "", turnRuns ? "1" : ""], initial: true) { _, now in client.suggestAway.heard(id, now[0], running: now[1] == "1") } // (here, not on the strip: that is not drawn while one is put away)
         )
     }
-    private var suggestion: String { client.suggestAway.offer(id, thread?.suggest ?? "", draft: text) }
+    private var turnRuns: Bool { thread?.state == "working" }
+    // (offline, the kept row may be about a turn another device has gone past)
+    private var suggestion: String { client.conn == .online ? client.suggestAway.offer(id, thread?.suggest ?? "", draft: text, running: turnRuns) : "" }
     /// The predicted prompt becomes the draft, the caret at its end; nothing is sent. False with none on show.
     @discardableResult private func takeSuggestion() -> Bool {
         let s = suggestion
@@ -3113,7 +3116,7 @@ struct DataThreadView: View {
         let hasAtt = !images.isEmpty || !files.isEmpty
         let dictated = client.voice.dictated(id)
         let voiceMark = VoiceEdit.shouldMarkVoice(t, hasAttachments: hasAtt, hubSupportsVoiceAttachments: client.has("voiceAttachments")) ? dictated : nil
-        client.suggestAway.put(id, thread?.suggest ?? "")
+        client.suggestAway.sent(id)
         client.send(id, t, images: images, voice: voiceMark, reply: client.replying[id], files: files, refs: refs)
         client.voice.sent(id, draft: "")
     }

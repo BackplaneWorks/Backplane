@@ -302,11 +302,16 @@ do {
     var away = SuggestAway()
     expect(away.offer("t1", "run the tests", draft: "") == "run the tests", "shown over an empty box")
     expect(away.offer("t1", "run the tests", draft: "x").isEmpty, "a draft hides it")
-    away.put("t1", "run the tests"); away.heard("t1", "run the tests")
+    away.put("t1", "run the tests"); away.heard("t1", "run the tests", running: false)
     expect(away.offer("t1", "run the tests", draft: "").isEmpty && away.offer("t2", "run the tests", draft: "") == "run the tests", "put away in its own thread")
     expect(away.offer("t1", "commit it", draft: "") == "commit it", "the next one shows")
-    away.heard("t1", "")
+    away.heard("t1", "", running: true)
     expect(away.offer("t1", "run the tests", draft: "") == "run the tests", "the same words again, after another turn")
+    expect(away.offer("t1", "run the tests", draft: "", running: true).isEmpty, "a running turn hides it")
+    away.sent("t1"); away.heard("t1", "about the turn before", running: false)
+    expect(away.offer("t1", "about the turn before", draft: "").isEmpty, "it came after a message was sent")
+    away.heard("t1", "", running: true); away.heard("t1", "commit it", running: false)
+    expect(away.offer("t1", "commit it", draft: "") == "commit it", "the sent message's turn has run")
 }
 
 print(String(format: "SnapshotStoreTests: PASS (cold split load=%.2f ms)", loadMs))

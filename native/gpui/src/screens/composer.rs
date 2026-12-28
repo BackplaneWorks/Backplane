@@ -233,7 +233,7 @@ impl Composer {
         self.sync(cx);
     }
     pub fn dictate(&mut self, range: std::ops::Range<usize>, with: &str, caret: usize, cx: &mut Context<Self>) { self.ed.dictate(range, with, caret); self.pills.live = None; self.sync(cx); }
-    pub fn set_ghost(&mut self, text: Option<&str>, cx: &mut Context<Self>) { if self.ghost.as_deref() != text { self.ghost = text.map(|t| t.to_string().into()); cx.notify(); } }
+    pub fn set_ghost(&mut self, text: Option<&str>, cx: &mut Context<Self>) { if self.ghost.as_ref().map(|g| g.as_str()) != text { self.ghost = text.map(|t| t.to_string().into()); cx.notify(); } }
     pub fn ghost_shown(&self) -> Option<SharedString> { self.ghost.clone().filter(|_| super::suggest::shows(self.ctx, &self.content, self.popup_open)) }
     /// Tab, or a click on the keycap: the ghost becomes the draft, the caret at its end. Nothing is sent; undo takes it back out. Whether there was one.
     pub fn take_ghost(&mut self, cx: &mut Context<Self>) -> bool { let Some(g) = self.ghost_shown() else { return false }; self.edit(cx, |e| e.insert(&g)); true }

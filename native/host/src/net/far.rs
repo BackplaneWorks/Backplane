@@ -133,7 +133,10 @@ fn table(variant: &str) -> Option<&'static [(&'static str, K)]> {
         _ => return None,
     })
 }
-/// The only setting a mirror needs is an ask's transient checkbox state.
+/// The thread whose predicted next prompt this sets (present/suggest.rs): the person's other machines offer it in their boxes too.
+pub(super) fn suggest_thread(c: &Value) -> Option<&str> { c["value"].as_str()?; c["key"].as_str()?.strip_prefix("suggest.").filter(|t| !t.is_empty() && !is(t)) }
+
+/// The other setting a mirror needs is an ask's transient checkbox state.
 /// Accept only the index list written by sel_flip, including an empty selection.
 pub(super) fn selection_ask(c: &Value) -> Option<&str> {
     let ask = c["key"].as_str()?.strip_prefix("ask.sel.")?;
@@ -147,6 +150,7 @@ pub(super) fn selection_ask(c: &Value) -> Option<&str> {
 /// project references inside a message's text (ORIGIN.Origin.show), given the text and the link.
 pub fn change(l: &str, c: &Value, origin: &dyn Fn(&str, &str) -> String) -> Option<Value> {
     if c["$"] == "SettingSet" {
+        if let Some(t) = suggest_thread(c) { return Some(json!({"$":"SettingSet", "key":format!("suggest.{}", id(l, t)), "value":c["value"], "at":c["at"]})) }
         let ask = selection_ask(c)?;
         return Some(json!({"$":"SettingSet", "key":format!("ask.sel.{}", id(l, ask)), "value":c["value"], "at":c["at"]}));
     }
@@ -188,6 +192,7 @@ pub fn shared(o: &dyn Owned, c: &Value) -> bool {
         | "QueueMoved" | "QueueTakenOne" | "TodosChanged" | "TodosSet" | "WorkSet" | "AskOpened" => ts("thread"),
         "TaskDelegated" => ts("parent"),
         "TaskStateSet" | "TaskDelivered" => o.task_parent(f("task")).map_or(false, |p| thread_shared(o, &p)) || (o.task_parent(f("task")).is_none() && thread_shared(o, "")),
+        "SettingSet" if suggest_thread(c).is_some() => suggest_thread(c).is_some_and(|t| thread_shared(o, t)),
         "SettingSet" => selection_ask(c).and_then(|a| o.ask_thread(a)).is_some_and(|t| thread_shared(o, &t)),
         "AskClosed" => o.ask_thread(f("id")).map_or(false, |t| thread_shared(o, &t)) || (o.ask_thread(f("id")).is_none() && thread_shared(o, "")),
         "BotSet" | "BotDeleted" | "RoutineSet" | "RoutineDeleted" | "RoutineFired" | "RoutinePlan" | "RoutineSlot" | "RoutineDone" | "Reminded"
@@ -233,6 +238,14 @@ mod tests {
             let c = json!({"$":v,"key":"k","value":"v","id":"t1","at":1});
             assert!(!shared(&st(), &c) && change("p1", &c, &same).is_none(), "{v}");
         }
+    }
+    #[test] fn a_predicted_prompt_goes_to_the_other_machines_under_their_id() {
+        let c = |t: &str, v: &str| json!({"$":"SettingSet","key":format!("suggest.{t}"),"value":v,"at":1});
+        for v in ["run the tests", ""] {
+            assert!(shared(&st(), &c("t1", v)));
+            assert_eq!(change("p1", &c("t1", v), &same).unwrap(), json!({"$":"SettingSet","key":format!("suggest.{}", id("p1", "t1")),"value":v,"at":1}));
+        }
+        assert!(!shared(&st(), &c("gone", "x")) && !shared(&st(), &c("p9~tm", "x")) && change("p1", &c("p9~tm", "x"), &same).is_none());
     }
     #[test] fn far_only_threads_here_are_shared() {
         let s = st();

@@ -207,14 +207,15 @@ data class DThread(
     val ctxPct: Int = -1, // how full its context is, 0..100 (data/1 `ctxPct`, the desktop composer's "ctx N%"); -1 not known
     val suggest: String = "", // the next prompt its agent predicted (data/1 `suggest`), for the empty message box; "" for none
 )
-/** The predicted prompts this phone no longer offers, by thread: put away with ×, or a message was just sent (the hub drops it a moment later).
- *  One is held only while the hub still says those very words. */
-data class SuggestAway(val by: Map<String, String> = emptyMap()) {
-    /** What the strip over the box shows of what the hub says; "" for nothing, and while there is a draft. */
-    fun offer(thread: String, hub: String, draft: String) = if (draft.isEmpty() && by[thread] != hub) hub else ""
-    fun put(thread: String, hub: String) = if (hub.isEmpty()) this else SuggestAway(by + (thread to hub))
-    /** The hub's word now: another prediction (or none) ends the one put away. */
-    fun heard(thread: String, hub: String) = if (thread in by && by[thread] != hub) SuggestAway(by - thread) else this
+/** The predicted prompts this phone no longer offers: `by` thread those put away with × (while the hub still says those very words), and the threads a
+ *  message was `sent` to from here (what comes before its turn runs is about the turn before it). */
+data class SuggestAway(val by: Map<String, String> = emptyMap(), val sent: Set<String> = emptySet()) {
+    /** What the strip over the box shows of what the hub says; "" for nothing, while there is a draft or a turn runs. */
+    fun offer(thread: String, hub: String, draft: String, running: Boolean = false) = if (draft.isEmpty() && !running && by[thread] != hub && thread !in sent) hub else ""
+    fun put(thread: String, hub: String) = copy(by = by + (thread to hub))
+    fun sent(thread: String) = copy(sent = sent + thread)
+    /** The hub's word now: another prediction (or none) ends the one put away, a running turn the wait after a send. */
+    fun heard(thread: String, hub: String, running: Boolean) = SuggestAway(if (thread in by && by[thread] != hub) by - thread else by, if (running) sent - thread else sent)
 }
 /** Same rounded-up minutes and localized units as the desktop account chip. */
 internal fun chipResetTime(at: Long, now: Long): String? {

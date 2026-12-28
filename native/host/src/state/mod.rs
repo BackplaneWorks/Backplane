@@ -2449,7 +2449,7 @@ impl State {
             "WorktreeSkipped" => { let id = s(e, "id")?; let t = self.thread_mut(id); t.worktree_mode = false; t.branch.clear(); t.worktree.clear(); }
             "WorktreeRemoved" => { let id = s(e, "id")?; self.thread_mut(id).worktree.clear(); }
             "SessionSet" => { let id = s(e, "id")?; let se = s(e, "session")?.to_string();
-                if self.threads.get(id).map_or(true, |t| t.session != se) { self.ext.sess.entry(id.into()).or_default().began = e.get("at").and_then(Value::as_u64).unwrap_or(0) }
+                if self.threads.get(id).map_or(true, |t| t.session != se) { self.settings.remove(&format!("suggest.{id}")); self.ext.sess.entry(id.into()).or_default().began = e.get("at").and_then(Value::as_u64).unwrap_or(0) }
                 self.thread_mut(id).session = se; }
             "ModesSet" => { let id = s(e, "id")?; let m = s(e, "model")?.to_string(); let rt = s(e, "runtime")?.to_string(); let im = s(e, "interaction")?.to_string(); self.thread_mut(id).model = m;
                 // the permission mode (Thread.runtime): only a mode other than the default is kept, so the map is bounded by the threads that changed it
@@ -2628,6 +2628,7 @@ impl State {
                     self.settings.remove(&format!("ask.sel.{id}"));
                 } else if let Some(a) = self.asks.get_mut(id) { a.1 = false; } else { self.asks.insert(id.into(), (String::new(), false)); } }
             "TurnQueued" => { let (th, msg, text) = (s(e, "thread")?, s(e, "msg")?, s(e, "text")?);
+                self.settings.remove(&format!("suggest.{th}")); // (and it does not come back when the message is taken out again)
                 let is_held = msg.starts_with("fallback:held:");
                 if !self.pebble.is_bot_thread(th) && !is_held { sidebar_skip = true; }
                 if msg.starts_with("handoff:") { let x = self.ext.sess.entry(th.into()).or_default(); x.handed = e.get("at").and_then(Value::as_u64).unwrap_or(0); x.why = fam::ext::handoff_why(msg).into(); }
