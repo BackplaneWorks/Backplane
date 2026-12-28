@@ -37,14 +37,21 @@ aspec1=':(icase)*.pcbdoc' aspec2=':(icase)*.schdoc' aspec3=':(icase)*.prjpcb'
 [ -n "$shadow" ] || git rev-parse -q --verify "$ref" >/dev/null || [ -n "$(git ls-files -- "$spec" "$aspec1" "$aspec2" "$aspec3" | head -n 1)" ] || [ -n "$(find . -maxdepth 4 \( -type d \( \( -name '.*' ! -name '.' \) -o -name node_modules -o -iname '*.photoslibrary' -o -iname '*.photolibrary' -o -iname '*.migratedphotolibrary' -o -iname '*.tvlibrary' -o -iname '*.musiclibrary' -o -iname 'Photo Booth Library*' -o -iname 'AddressBook' \) -prune \) -o \( -name '*.kicad_pcb' -o -name '*.kicad_sch' -o -name '*.kicad_pro' -o -iname '*.pcbdoc' -o -iname '*.schdoc' -o -iname '*.prjpcb' \) -print | head -n 1)" ] || exit 0
 idx=$pd/backplane-$name.steps.index
 lock=$pd/backplane-$name.steps.lock
+# a file the shell makes itself (set -C: only one can): uutils' mkdir lets two through. stepcap.rs takes the same one. Older ones were folders
+# with a pid file. Free when its owner is gone, or older than any step takes (its number is another's by now, or was never written)
+take() { ( set -C; echo $$ > "$1" ); }
+old() { [ -n "$(find "$1" -prune -mmin "+$2")" ]; }
+free() { f=$lock; [ ! -d "$lock" ] || f=$lock/pid; o=$(cat "$f"); { [ -n "$o" ] && ! kill -0 "$o"; } || { [ $((n % 20)) = 0 ] && old "$lock" 10; }; }
 n=0
-until mkdir "$lock"; do
-  o=$(cat "$lock/pid")
-  if [ -n "$o" ] && ! kill -0 "$o"; then rm -rf "$lock"; continue; fi
+until take "$lock"; do
+  # one at a time clears it, and looks again first: it may be another's new one by now
+  if free; then
+    old "$lock.taken" 1 && rm -f "$lock.taken"
+    if take "$lock.taken"; then free && rm -rf "$lock"; rm -f "$lock.taken"; [ -e "$lock" ] || continue; fi
+  fi
   n=$((n+1)); [ $n -gt 600 ] && exit 0; sleep 0.1
 done
-echo $$ > "$lock/pid"
-trap '[ "$(cat "$lock/pid")" = $$ ] && rm -rf "$lock"' EXIT
+trap '[ "$(cat "$lock")" = $$ ] && rm -f "$lock"' EXIT
 rm -f "$idx.lock"
 # only the patterns that match a file here or in the index: git add refuses a pathspec that matches nothing (an Altium-only
 # folder has no KiCad file, a KiCad one no Altium file); globbing off so the shell leaves the patterns to git

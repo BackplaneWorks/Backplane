@@ -23,6 +23,7 @@ mod idxmemo;
 mod oldindex;
 mod swap;
 
+pub(crate) mod exclusive;
 pub mod stepcap;
 pub mod hunks;
 pub mod codeview;
