@@ -2407,7 +2407,7 @@ fn value_hash_u64(v: &Value) -> u64 {
     h.finish()
 }
 #[derive(Default)]
-struct Subs { far_rows: HashMap<String, (HashSet<String>, String)>, far_seen: Option<HashMap<String, String>>, proj_seen: Option<HashMap<String, u64>>, far_threads_fp: Option<FarThreadsFp>, proj_fp: Option<MergedProjFp>, next: u64, subs: Vec<(u64, Topic)>, counts: HashMap<String, (u64, u64)>, terms: HashSet<String>,
+struct Subs { far_rows: HashMap<String, (HashSet<String>, String)>, /** the predicted next prompt each open far thread was last sent with (present/suggest.rs) */ far_suggest: HashMap<String, String>, far_seen: Option<HashMap<String, String>>, proj_seen: Option<HashMap<String, u64>>, far_threads_fp: Option<FarThreadsFp>, proj_fp: Option<MergedProjFp>, next: u64, subs: Vec<(u64, Topic)>, counts: HashMap<String, (u64, u64)>, terms: HashSet<String>,
     /// `parts:1` subagent subscriptions: the parts each one's client holds (data/open.rs `sub_parts`), so a push carries only what moved
     sub_held: HashMap<u64, HashMap<String, String>>,
     /// `paras:1` thread subscriptions: the finished paragraphs each one's client holds
@@ -2741,7 +2741,7 @@ async fn far_pushes(hub: &Hub, subs: &mut Subs) -> Vec<Value> {
                     let mut built = thread_rows_batch_from_snaps(hub, &empty_snaps, &ids, &empty_asks, &join);
                     for id in &ids {
                         if let Some(t) = built.remove(id) {
-                            let digest = format!("{}|{}|{}|{}|{}|{}|{}|{}", t["updatedAt"], t["state"], t["title"], t["settled"], t["archived"], t["pinned"], t["project"], t["mark"]["away"]);
+                            let digest = format!("{}|{}|{}|{}|{}|{}|{}|{}|{}", t["updatedAt"], t["state"], t["title"], t["settled"], t["archived"], t["pinned"], t["project"], t["mark"]["away"], t["suggest"]);
                             if !first && seen.get(id) != Some(&digest) { for &sub in &lists { out.push(d(sub, "thread", json!({"thread":t}))) } }
                             now.insert(id.clone(), digest);
                         }
@@ -2787,14 +2787,26 @@ async fn far_pushes(hub: &Hub, subs: &mut Subs) -> Vec<Value> {
             }
         }
         if known.1 != turn && !turn.is_empty() { known.1 = turn.clone(); for sub in &targets { out.push(d(*sub, "turn", json!({"thread":th,"state":turn}))) } }
+        // the next prompt its agent predicted came or went: its row again
+        let guess = far_guess(hub, &th);
+        if subs.far_suggest.get(&th).map_or("", String::as_str) != guess {
+            let join = with_far(hub, "", |_, un, _| un.far.clone());
+            if let Some(t) = thread_row_from_snap(hub, None, &th, &HashMap::new(), &join) { for sub in &targets { out.push(d(*sub, "thread", json!({"thread":t}))) } }
+            subs.far_suggest.insert(th.clone(), guess);
+        }
     } }
     out
+}
+fn far_guess(hub: &Hub, th: &str) -> String {
+    if !crate::present::suggest::on(&setting_of(crate::present::suggest::ON)) { return String::new() }
+    hub.mirrors().shown(|far| machines::holder(far, th).and_then(|(_, st)| crate::present::suggest::shown(st, th)).unwrap_or("").to_string())
 }
 /// What an open far thread already shows when it is subscribed to: what the mirror adds after this is pushed (`far_pushes`).
 fn far_seed(hub: &Hub, subs: &mut Subs, th: &str) {
     if !machines::is_far(th) || subs.far_rows.contains_key(th) { return }
     let Some(page) = hub.far().and_then(|f| f.page(th, 0, 32)) else { return };
     let turn = hub.mirrors().shown(|far| machines::holder(far, th).map_or(String::new(), |(_, st)| st.threads.get(th).map_or(String::new(), |t| turn_word(t.turn.word()).to_string())));
+    subs.far_suggest.insert(th.to_string(), far_guess(hub, th));
     subs.far_rows.insert(th.to_string(), (page.rows.iter().filter(|r| r.thread == th).map(|r| r.id.clone()).collect(), turn));
 }
 /// A thread's row again for the lists and the thread's own subscriptions, when its memory progress moved (no log line says so).

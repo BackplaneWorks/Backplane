@@ -464,18 +464,21 @@ struct DThread: Codable, Equatable, Identifiable, NestedThread {
     }
 }
 /// The predicted prompts this phone no longer offers: `by` thread those put away with × (while the hub still says those very words), and the threads a
-/// message was `sent` to from here (what comes before its turn runs is about the turn before it).
+/// message was `sent` to from here, and when (what comes before its turn runs is about the turn before it; over by itself after `sentFor`: the turn may run unseen).
 struct SuggestAway: Equatable {
     private var by: [String: String] = [:]
-    private var waits: Set<String> = []
+    private var waits: [String: Date] = [:]
+    static let sentFor: TimeInterval = 10
     /// What the strip over the box shows of what the hub says; "" for nothing, while there is a draft or a turn runs.
-    func offer(_ thread: String, _ hub: String, draft: String, running: Bool = false) -> String { draft.isEmpty && !running && by[thread] != hub && !waits.contains(thread) ? hub : "" }
+    func offer(_ thread: String, _ hub: String, draft: String, running: Bool = false, now: Date = Date()) -> String {
+        draft.isEmpty && !running && by[thread] != hub && waits[thread].map({ now.timeIntervalSince($0) > Self.sentFor }) ?? true ? hub : ""
+    }
     mutating func put(_ thread: String, _ hub: String) { by[thread] = hub }
-    mutating func sent(_ thread: String) { waits.insert(thread) }
+    mutating func sent(_ thread: String, now: Date = Date()) { waits[thread] = now }
     /// The hub's word now: another prediction (or none) ends the one put away, a running turn the wait after a send.
     mutating func heard(_ thread: String, _ hub: String, running: Bool) {
         if let was = by[thread], was != hub { by[thread] = nil }
-        if running { waits.remove(thread) }
+        if running { waits[thread] = nil }
     }
 }
 /// A thread's memory progress, every word the hub's: the bar is `done` of `total`, `state` caught | behind | held.

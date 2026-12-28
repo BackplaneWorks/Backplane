@@ -312,6 +312,8 @@ do {
     expect(away.offer("t1", "about the turn before", draft: "").isEmpty, "it came after a message was sent")
     away.heard("t1", "", running: true); away.heard("t1", "commit it", running: false)
     expect(away.offer("t1", "commit it", draft: "") == "commit it", "the sent message's turn has run")
+    away.sent("t1", now: Date(timeIntervalSinceNow: -11))
+    expect(away.offer("t1", "commit it", draft: "") == "commit it", "its turn ran while another thread was on show")
 }
 
 print(String(format: "SnapshotStoreTests: PASS (cold split load=%.2f ms)", loadMs))

@@ -36,6 +36,20 @@ test("a message sent ends it until its turn has run", () => {
   expect(s.offer("")).toBe("");
 });
 
+test("a message whose turn ran unseen does not hide the next one for good", () => {
+  const s = new Suggestion();
+  const now = Date.now;
+  try {
+    s.set("t1", undefined, false);
+    s.messageSent();
+    s.set("t2", undefined, false);
+    s.set("t1", "commit it", false);
+    expect(s.offer("")).toBe("");
+    Date.now = () => now() + 11_000;
+    expect(s.offer("")).toBe("commit it");
+  } finally { Date.now = now; }
+});
+
 // The real key handler and ghost drawing over an in-memory box.
 function box() {
   const classes = new Set<string>();

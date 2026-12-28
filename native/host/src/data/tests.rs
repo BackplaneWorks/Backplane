@@ -690,6 +690,16 @@ async fn far_pushes_bot_history_reads() {
     h.mirrors().fold("peer", &[json!({"$":"TurnChanged","thread":TH,"state":"running","at":4})]);
     assert_eq!(far_pushes(&h.hub, &mut subs).await, vec![d(1, "turn", json!({"thread":TH,"state":"working"}))]);
     let turn = reads();
+    // the next prompt its agent predicted comes after the turn and goes with the next message: its row, once each
+    h.mirrors().fold("peer", &[json!({"$":"TurnChanged","thread":TH,"state":"completed","at":5}), json!({"$":"SettingSet","key":format!("suggest.{TH}"),"value":"run the tests","at":6})]);
+    let said = far_pushes(&h.hub, &mut subs).await;
+    assert_eq!(said.iter().map(|p| s(p, "k")).collect::<Vec<_>>(), ["turn", "thread"]);
+    assert_eq!(said[1]["thread"]["suggest"], "run the tests");
+    assert!(far_pushes(&h.hub, &mut subs).await.is_empty());
+    h.mirrors().fold("peer", &[json!({"$":"SettingSet","key":format!("suggest.{TH}"),"value":"","at":7})]);
+    let gone = far_pushes(&h.hub, &mut subs).await;
+    assert!(gone.len() == 1 && gone[0]["thread"]["id"] == TH && gone[0]["thread"].get("suggest").is_none());
+    reads();
     view.extra.store(1, Relaxed); // repeated warning
     assert!(far_pushes(&h.hub, &mut subs).await.is_empty());
     assert!(subs.far_rows[TH].0.contains("m3"));

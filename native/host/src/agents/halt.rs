@@ -100,7 +100,8 @@ impl super::Agents {
             "compact" => self.deliver(th, &id, "/compact", origin, vec![]).await?,
             "fresh" => {
                 let (ctx, last) = crate::commands::fresh_context(&self.hub, th, &FRESH_HEAD.replace("{th}", th)).await;
-                let mut ev = vec![json!({"$":"SessionSet","id":th,"session":"","at":now})];
+                // (said as well as folded: the linked machines hear of no session, present/suggest.rs)
+                let mut ev = vec![json!({"$":"SessionSet","id":th,"session":"","at":now}), json!({"$":"SettingSet","key":crate::present::suggest::key(th),"value":"","at":now})];
                 if !ctx.is_empty() { ev.push(json!({"$":"TurnQueued","thread":th,"msg":format!("handoff:fresh:{now}"),"text":ctx,"at":now})) }
                 self.commit_events(ev).await;
                 let text = if last.is_empty() { "[Backplane] Carry on from the conversation handed over above.".to_string() } else { last };

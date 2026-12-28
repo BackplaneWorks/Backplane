@@ -2991,6 +2991,8 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
             shown_thread["dragRoot"] = json!(super::viewer::root_of(tst, thread));
         }
         if let Some(m)=header_mark(far,tst,un) { shown_thread["mark"]=m; }
+        // the switch in Settings is this machine's: a linked one's mirror has none
+        if !super::suggest::on(setting(st,super::suggest::ON)) { if let Some(o)=shown_thread.as_object_mut() { o.remove("suggest"); } }
         // a linked machine's thread in a project merged with another copy names that merged row's owner project id, matching `sections` and `projects`
         let fid=text(&shown_thread["project"],"id").to_string();
         if let Some(owner)=un.far.get(&fid) { shown_thread["project"]["id"]=json!(owner); }

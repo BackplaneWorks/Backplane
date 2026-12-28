@@ -26,5 +26,8 @@ class SuggestAwayTest {
         a = a.heard("t1", "", true).heard("t1", "commit it", false)
         assertEquals("commit it", a.offer("t1", "commit it", ""))
         assertEquals("", a.offer("t1", "commit it", "", running = true))
+        // its turn ran while another thread was on show
+        a = a.sent("t1", now = 100_000)
+        assertEquals("", a.offer("t1", "commit it", "", now = 105_000)); assertEquals("commit it", a.offer("t1", "commit it", "", now = 111_000))
     }
 }
