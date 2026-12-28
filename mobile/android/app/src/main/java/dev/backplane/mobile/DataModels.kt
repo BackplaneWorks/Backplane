@@ -208,14 +208,16 @@ data class DThread(
     val suggest: String = "", // the next prompt its agent predicted (data/1 `suggest`), for the empty message box; "" for none
 )
 /** The predicted prompts this phone no longer offers: `by` thread those put away with × (while the hub still says those very words), and the threads a
- *  message was `sent` to from here (what comes before its turn runs is about the turn before it). */
-data class SuggestAway(val by: Map<String, String> = emptyMap(), val sent: Set<String> = emptySet()) {
+ *  message was `sent` to from here, and when (what comes before its turn runs is about the turn before it; over by itself after [SENT_FOR]: the turn may run unseen). */
+data class SuggestAway(val by: Map<String, String> = emptyMap(), val sent: Map<String, Long> = emptyMap()) {
     /** What the strip over the box shows of what the hub says; "" for nothing, while there is a draft or a turn runs. */
-    fun offer(thread: String, hub: String, draft: String, running: Boolean = false) = if (draft.isEmpty() && !running && by[thread] != hub && thread !in sent) hub else ""
+    fun offer(thread: String, hub: String, draft: String, running: Boolean = false, now: Long = System.currentTimeMillis()) =
+        if (draft.isEmpty() && !running && by[thread] != hub && now - (sent[thread] ?: 0) > SENT_FOR) hub else ""
     fun put(thread: String, hub: String) = copy(by = by + (thread to hub))
-    fun sent(thread: String) = copy(sent = sent + thread)
+    fun sent(thread: String, now: Long = System.currentTimeMillis()) = copy(sent = sent + (thread to now))
     /** The hub's word now: another prediction (or none) ends the one put away, a running turn the wait after a send. */
     fun heard(thread: String, hub: String, running: Boolean) = SuggestAway(if (thread in by && by[thread] != hub) by - thread else by, if (running) sent - thread else sent)
+    companion object { const val SENT_FOR = 10_000L }
 }
 /** Same rounded-up minutes and localized units as the desktop account chip. */
 internal fun chipResetTime(at: Long, now: Long): String? {

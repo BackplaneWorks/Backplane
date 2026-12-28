@@ -951,6 +951,46 @@ mod tests {
         assert_eq!(caret_line_of(s, 999), 2);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test] fn tab_takes_the_predicted_prompt_in_a_window() {
+        let o = crate::screens::size_matrix::child("screens::composer::tests::ghost_keys", &crate::tmp::dir("ghost-home")).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    /// The predicted next prompt (screens/suggest.rs) in a real box, by the keys as bound: Tab takes it and nothing is sent, a list over the box keeps Tab, a draft hides it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "opens a window: tab_takes_the_predicted_prompt_in_a_window runs it in a home of its own"]
+    fn ghost_keys() {
+        use gpui::*;
+        gpui::enable_headless_windows();
+        Application::headless().with_assets(crate::art::Assets).run(|cx| {
+            crate::art::load_fonts(cx); bind(cx);
+            struct Pane(Entity<Composer>);
+            impl Render for Pane { fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement { div().size_full().child(self.0.clone()) } }
+            let ed = cx.new(|cx| Composer::new(cx));
+            let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::<&str>::new()));
+            let log = events.clone();
+            cx.subscribe(&ed, move |_, e: &ComposerEvent, _| log.borrow_mut().push(match e { ComposerEvent::Submit => "submit", ComposerEvent::PopupPick => "pick", _ => "" })).detach();
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(600.), px(200.)));
+            let window: AnyWindowHandle = cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() }, |w, cx| { ed.focus_handle(cx).focus(w); cx.new(|_| Pane(ed.clone())) }).unwrap().into();
+            let key = |k: &str, cx: &mut App| { let k = Keystroke::parse(k).unwrap(); window.update(cx, |_, w, cx| { w.draw(cx).clear(); w.dispatch_keystroke(k, cx); w.draw(cx).clear(); }).unwrap(); };
+            let text = |cx: &App| ed.read(cx).content.to_string();
+            key("tab", cx); assert_eq!(text(cx), "", "no prediction: Tab writes nothing");
+            ed.update(cx, |c, cx| c.set_ghost(Some("run the tests"), cx));
+            assert_eq!(ed.read(cx).display_text().as_ref(), "run the tests");
+            ed.update(cx, |c, _| c.popup_open = true);
+            key("tab", cx); assert_eq!(text(cx), "", "a list over the box has Tab");
+            ed.update(cx, |c, _| c.popup_open = false);
+            key("tab", cx); assert_eq!(text(cx), "run the tests"); assert_eq!(ed.read(cx).editor().head(), 13, "the caret at its end");
+            assert!(ed.read(cx).ghost_shown().is_none());
+            key("tab", cx); assert_eq!(text(cx), "run the tests", "a draft: Tab does nothing more");
+            key("ctrl-z", cx); assert_eq!(text(cx), "", "taken back out"); assert!(ed.read(cx).ghost_shown().is_some());
+            ed.update(cx, |c, cx| c.set("x".into(), cx));
+            key("tab", cx); assert_eq!(text(cx), "x");
+            let events = events.clone();
+            cx.spawn(async move |cx| cx.update(move |cx| { assert!(!events.borrow().contains(&"submit"), "Tab sent it"); cx.quit() })).detach();
+        });
+    }
     #[cfg(target_os = "linux")] // windows that draw nowhere are the Linux client's
     #[test] fn a_box_shapes_only_the_lines_that_changed() {
         let o = crate::screens::size_matrix::child("screens::composer::tests::lines_shaped", &crate::tmp::dir("lines-home")).output().unwrap();

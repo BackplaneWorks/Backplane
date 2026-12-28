@@ -51,7 +51,8 @@ fn thread_json_with_signal(id: &str, st: &State, t: &crate::state::Thread, proje
     let mut row = json!({"id":id,"project":project,"title":t.title,"state":state,"updatedAt":ms(t.activity.max(t.created)),"pinned":pinned,"settled":settled,"settledAt":settled_at,"archived":t.archived,
         "provider":t.provider,"model":t.model,"effort":"","runtime":runtime,"chip":super::ext::chip(&t.provider, &t.model, ""),"preview":preview,"waiting":waiting,"status":status,
         "parent":setting(st, &format!("thread.parent.{id}")),"history":false,"mark":mark});
-    if let Some(p) = crate::present::suggest::shown(st, id) { row["suggest"] = json!(p) }
+    // (the switch in Settings is this hub's: the mirror has none)
+    if let Some(p) = crate::present::suggest::shown(st, id).filter(|_| crate::present::suggest::on(&super::setting_of(crate::present::suggest::ON))) { row["suggest"] = json!(p) }
     Some(row)
 }
 

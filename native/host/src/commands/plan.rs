@@ -359,7 +359,7 @@ fn move_project(f: &Fold, at: u64, id: &Value, p: &Value, cx: &Ctx) -> Option<Pl
     let Some(pr) = f.projects.get(&project).filter(|x| !x.removed && !x.root.is_empty()).cloned() else { return refuse("Choose an existing project.") };
     let n = f.n();
     let mut ev = vec![json!({"$":"ThreadProjectSet","id":th,"project":project,"at":at})];
-    if !t.session.is_empty() { ev.push(json!({"$":"SessionSet","id":th,"session":"","at":at})); }
+    if !t.session.is_empty() { ev.push(json!({"$":"SessionSet","id":th,"session":"","at":at})); ev.push(json!({"$":"SettingSet","key":crate::present::suggest::key(&th),"value":"","at":at})); }
     for (m, _) in f.queue(&th) {
         if m.starts_with("handoff:move:") { ev.push(json!({"$":"QueueRemoved","thread":th,"msg":m,"at":at})); }
     }
@@ -674,6 +674,8 @@ fn account_select(f: &Fold, at: u64, id: &Value, p: &Value, cx: &Ctx, by: &str) 
         set(key, ac::binding_show(&profile, epoch)),
         set(format!("session.{th}.{provider}"), session_new.clone()), set(format!("seen.{th}.{provider}"), seen.to_string()),
         json!({"$":"SessionSet","id":th,"session":session_new,"at":at})]);
+    // (said as well as folded: the linked machines hear of no session, present/suggest.rs)
+    ev.push(set(crate::present::suggest::key(&th), String::new()));
     // as an agent switch: an account that has taken part sees what it missed less Backplane's own switch notes; with nothing else, it resumes its session as it was
     let missed = (count - seen.min(count)).min(128);
     let es: Vec<Line> = cx.entries[..missed.min(cx.entries.len())].iter().filter(|l| seen == 0 || !switch_note(l)).cloned().collect();
