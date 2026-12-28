@@ -1852,6 +1852,8 @@ impl KicadPane {
     pub fn set_light(&mut self, light: bool, cx: &mut Context<Self>) {
         if !theme_sync_needed(self.light, light, self.theme_sent) { return }
         self.light = light; self.theme_sent = true;
+        #[cfg(feature = "kicad-blood")]
+        if let Some(editor) = &self.blood { editor.update(cx, |view, cx| view.gerbers_theme(light, cx)); }
         if self.attached || !self.project.is_empty() {
             let pid = self.info["pid"].as_u64().unwrap_or(0);
             if should_send_theme_rpc(self.last_theme_sent, pid, light) {
@@ -2866,8 +2868,8 @@ impl Render for KicadPane {
                 editor
             });
             let focus = std::mem::take(&mut self.want_keys);
-            let gerbers = std::mem::take(&mut self.want_gerbers);
-            editor.update(cx, |view, cx| { view.show(&kind, focus, window, cx); if !gerbers.is_empty() { view.open_gerbers(&gerbers, cx); } });
+            let (gerbers, light) = (std::mem::take(&mut self.want_gerbers), self.light);
+            editor.update(cx, |view, cx| { view.show(&kind, focus, window, cx); if !gerbers.is_empty() { view.open_gerbers(&gerbers, light, cx); } });
             let (editor, pane) = (editor.clone(), cx.entity().downgrade());
             return crate::ui::with_rect(div().id("kicad-pane"), || "kicad:pane".to_string())
                 .size_full().relative().overflow_hidden().child(editor)
@@ -3883,9 +3885,19 @@ impl crate::Backplane {
     pub(crate) fn open_in_gerbview(&mut self, files: Vec<String>, cx: &mut Context<Self>) {
         if files.is_empty() { return }
         eprintln!("GPUI_LOG {}", json!({"gerbview": "open", "files": files.len()}));
+        // the page on show is the set's folder, no design: the built-in editor waits for the board's own page (the hub finds KiCad's design itself)
+        #[cfg(feature = "kicad-blood")]
+        let wait = { let v = &self.data["thread"]["viewer"]; v["gerbers"] == true && v["kicadEngine"] != "legacy" && super::kicad_blood_embed::found() };
+        #[cfg(not(feature = "kicad-blood"))]
+        let wait = false;
         self.rail_press("view-kind", "board", cx); // i18n-ok: rail page kind
         let tid = crate::screens::attach::raw_id(self.data["thread"]["id"].as_str().unwrap_or("")).to_string();
-        *GERBERS_PENDING.lock().unwrap() = Some((tid, files));
+        *GERBERS_PENDING.lock().unwrap() = Some((tid.clone(), files));
+        if wait {
+            *EDIT_PENDING.lock().unwrap() = Some((tid, std::time::Instant::now(), Some("board".into()))); // i18n-ok: rail page kind
+            *EDIT_PENDING_WHY.lock().unwrap() = ShowBy::Deliberate;
+            return
+        }
         if self.kicad_edit(cx) { self.gerbers_due(cx); }
         else if EDIT_PENDING.lock().unwrap().is_none() { *GERBERS_PENDING.lock().unwrap() = None; } // refused, not late
     }
@@ -3916,7 +3928,8 @@ impl crate::Backplane {
         let key = crate::screens::viewer::shown_key(&thread["viewer"]);
         let viewer = &thread["viewer"];
         let destination_ready = pending.as_ref().and_then(|(_, _, page)| page.as_deref()).is_none_or(|page| {
-            viewer["open"].as_str() == Some(page) && crate::screens::viewer::holds_editor(thread)
+            // a Gerber set is drawn on the board's page too
+            viewer["open"].as_str() == Some(page) && viewer["gerbers"] != true && crate::screens::viewer::holds_editor(thread)
         });
         let has = destination_ready && edit_target(&self.data, &key, &crate::keys::project_of(&self.data, &tid)).is_some() && !test_holding();
         match pending_edit_now(pending.as_ref().map(|(t, at, _)| (t.as_str(), at.elapsed())), &tid, has) {
@@ -4125,8 +4138,11 @@ pub fn strip<V: 'static>(cx: &mut Context<V>, light: bool, pane: &Entity<KicadPa
     let c = |n: &str| crate::theme::color(light, n);
     let at = pane.read(cx).tab();
     // the kinds KiCad says it has (the fork names them; an X title may come later than the frame), and those the X tree shows
-    let have: Vec<String> = { let p = pane.read(cx); p.frames.iter().map(|f| f.kind.to_string())
+    #[cfg_attr(not(feature = "kicad-blood"), allow(unused_mut))]
+    let mut have: Vec<String> = { let p = pane.read(cx); p.frames.iter().map(|f| f.kind.to_string())
         .chain(p.info["frames"].as_array().into_iter().flatten().filter_map(|f| f["kind"].as_str().map(String::from))).collect() };
+    #[cfg(feature = "kicad-blood")]
+    if pane.read(cx).blood.as_ref().is_some_and(|editor| editor.read(cx).has_gerbers()) { have.push(super::kicad_blood_embed::GERBERS.into()); }
     // a narrow pane (under 520 px: the narrowest is 380) packs the tabs and the buttons tighter, so all of them fit beside each other: at 380 px
     // Pop out was cut at the pane's edge
     let narrow = pane.read(cx).at_px.is_some_and(|b| f32::from(b.size.width) < 520.);
