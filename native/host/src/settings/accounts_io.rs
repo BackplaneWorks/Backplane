@@ -276,12 +276,38 @@ pub fn valid_for(text: &str) -> Option<u64> {
 }
 /// The terminal's escape sequences (colour, cursor moves) out of what a CLI on a pty printed.
 pub fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len()); let mut it = s.chars().peekable();
+    let mut out = String::with_capacity(s.len()); let mut it = s.chars().peekable(); let mut row: Option<u32> = None;
     while let Some(c) = it.next() {
-        if c != '\u{1b}' { out.push(c); continue }
+        if c != '\u{1b}' {
+            if c == '\n' { row = row.map(|r| r + 1); }
+            out.push(c); continue
+        }
         match it.peek() {
-            // Claude Code's Ink places words by column (`Paste\e[8Gcode`): a column move is a gap between words
-            Some('[') => { it.next(); while let Some(&d) = it.peek() { it.next(); if ('@'..='~').contains(&d) { if matches!(d, 'G' | 'C') && !out.ends_with([' ', '\n', '\r']) && !out.is_empty() { out.push(' ') } break } } }
+            // Claude Code's Ink places words by column (`Paste\e[8Gcode`), and Windows ConPTY positions rows/cols with `H`/`f`/`A`/`B`/`E`/`F`.
+            // Same-row moves insert a space; row changes insert a newline so line-based checks (`refusal`, `last_said`, whole-token) stay accurate.
+            Some('[') => {
+                it.next(); let mut params = String::new();
+                while let Some(&d) = it.peek() {
+                    it.next();
+                    if ('@'..='~').contains(&d) {
+                        let sep = match d {
+                            'H' | 'f' => {
+                                let r = params.split(';').next().and_then(|n| n.parse::<u32>().ok()).unwrap_or(1);
+                                let changed = row != Some(r); row = Some(r);
+                                if changed { Some('\n') } else { Some(' ') }
+                            }
+                            'A' | 'B' | 'E' | 'F' => { row = None; Some('\n') }
+                            'G' | 'C' => Some(' '),
+                            _ => None,
+                        };
+                        if let Some(ch) = sep {
+                            if !out.is_empty() && (ch == '\n' && !out.ends_with(['\n', '\r']) || ch == ' ' && !out.ends_with([' ', '\n', '\r'])) { out.push(ch); }
+                        }
+                        break
+                    }
+                    params.push(d);
+                }
+            }
             Some(']') => { it.next(); while let Some(d) = it.next() { if d == '\u{7}' { break } if d == '\u{1b}' { it.next(); break } } }
             Some(_) => { it.next(); }
             None => {}
@@ -2204,9 +2230,20 @@ elif a[:1] == ["setup-token"]:
     # there: raw keys, bracketed paste on; text and Enter in one read is taken as pasted text and never submits (Nov 11: a 132-character code written with
     # its CR hung at "Checking the code…"); Enter on its own, or after a bracketed paste, submits. A refused code draws "OAuth error: … Press Enter to retry."
     # and waits there for good: the CLI does not exit. The success screen is drawn the way its Ink renders (words placed by cursor column).
-    import termios, tty, select
     rec = json.load(open(os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "setup_token.json")))
-    tty.setraw(0)
+    if os.name == "nt":
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        h = k32.GetStdHandle(-10)
+        m = ctypes.c_ulong()
+        if not k32.GetConsoleMode(h, ctypes.byref(m)):
+            sys.exit("setup-token stand-in: GetConsoleMode failed")
+        # disable ENABLE_PROCESSED_INPUT (0x1) | ENABLE_LINE_INPUT (0x2) | ENABLE_ECHO_INPUT (0x4), enable ENABLE_VIRTUAL_TERMINAL_INPUT (0x200)
+        if not k32.SetConsoleMode(h, (m.value & ~0x7) | 0x200):
+            sys.exit("setup-token stand-in: SetConsoleMode failed")
+    else:
+        import tty
+        tty.setraw(0)
     if d: open(os.path.join(d, "setup-token.pid"), "w").write(str(os.getpid()))
     out = lambda t: (os.write(1, t.encode()), None)[1]
     out(rec["prompt"])
@@ -2231,6 +2268,10 @@ elif a[:1] == ["setup-token"]:
                 if i < 0: code += b.decode(); b = b""; break
                 code += b[:i].decode(); b = b[i + 6:]; pasting = False; out(rec["echo"]); continue
             if b.startswith(b"\x1b[200~"): pasting = True; b = b[6:]; continue
+            if b.startswith(b"\x1b[?"):
+                i = 3
+                while i < len(b) and not (0x40 <= b[i] <= 0x7e): i += 1
+                b = b[i + 1:]; continue
             if b in (b"\r", b"\n"): submit(code.strip()); b = b""; break
             if b[:1] in (b"\r", b"\n") and not code: b = b[1:]; continue
             if b[:1] in (b"\r", b"\n"): submit(code.strip()); b = b""; break
@@ -2335,6 +2376,15 @@ for l in sys.stdin:
         assert_eq!(sign_in_url("https://claude.ai/other?code=true&state=s", "claude"), "");
         for bad in ["http://claude.ai/x", "https://evil.example/x", "https://claude.ai.evil.com/x", "https://user:pw@claude.ai/x", "https://claude.ai:8443/x", "https://claude.ai/x?access_token=1", "https://claude.ai/x y", "https://auth.openai.com/x"] { assert_eq!(sign_in_url(bad, "claude"), "", "{bad}") }
         assert!(!sign_in_url("https://auth.openai.com/codex/device", "codex").is_empty()); assert_eq!(sign_in_url("https://claude.ai/x", "codex"), "");
+        // Windows ConPTY separates screen rows with CSI row;col H (no \r/\n): row change gives \n, same-row move gives space
+        assert_eq!(strip_ansi("\x1b[2;1Hhttps://claude.com/cai/oauth/authorize?code=true&state=STATE123\x1b[4;1HHold\x1b[4;6Hon"), "https://claude.com/cai/oauth/authorize?code=true&state=STATE123\nHold on");
+        let refused_conpty = strip_ansi("\x1b[1;1HChecking code...\x1b[2;1HOAuth error: Invalid code\x1b[3;1HPress Enter to retry.");
+        assert_eq!(refusal(&refused_conpty).as_deref(), Some("OAuth error: Invalid code"));
+        let tok = format!("sk-ant-oat01-{}", "B".repeat(90));
+        let ok_conpty = strip_ansi(&format!("\x1b[1;1HYour\x1b[1;6HOAuth\x1b[1;12Htoken (valid for 1 year):\x1b[2;1H{tok}\x1b[3;1HStore this token securely."));
+        assert_eq!(catch_token(&ok_conpty).as_deref(), Some(tok.as_str()));
+        assert!(ok_conpty[ok_conpty.find(&tok).unwrap() + tok.len()..].contains('\n'), "row move ends token line: {ok_conpty:?}");
+        assert_eq!(valid_for(&ok_conpty), Some(TOKEN_LIFE));
     }
     /// Each login's usage is read with its own token from its own store; the CLI's own login with the one in its store; an expired token is not sent (the CLI is
     /// asked instead); a 401 is a dead login; nothing of one account lands on another.
