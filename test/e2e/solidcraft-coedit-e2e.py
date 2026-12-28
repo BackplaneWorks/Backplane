@@ -13,7 +13,7 @@ Tests:
   2. Dirty user buffer save-gate & recovery (`Keep Editing` + `Save & Continue`):
      - Zero viewport shift (0px delta on `solidcraft:pane` and X11 window) across all banner states.
      - Focus stays in SolidCraft when `waiting_save` banner appears.
-     - `Keep Editing` refuses with `user_kept_edits`, preserves dirty state & disk untouched.
+     - `Keep Editing` dismisses the pending request, leaving the dirty revision and disk untouched.
      - `Save & Continue` saves + checkpoints user edits and unblocks the agent edit live.
   3. Undo & Redo integrity:
      - `edit.undo` reverts agent edit while preserving user's `UserBoss`.
@@ -370,7 +370,8 @@ os.execv(sys.executable, [sys.executable, {P("bin", "standin_rows.py")!r}] + a)
         cenv = dict(denv, VK_ICD_FILENAMES=vk, LP_NUM_THREADS="2", BACKPLANE_GPUI_ASSETS=ASSETS, BACKPLANE_GPUI_RECTS="1")
 
         steps = [
-            {"select": 0},
+            # Pairing can put the remote project first. Start on the local fixture by ID.
+            {"click": "thread:t1", "within": 15000},
             {"wait": 2500},
             {"viewshow": ["mech", P("proj/mech/box.sc")]},
             {"solidcraft": {"wait_ready": 45000, "min_painted": 5, "tag": "ready"}},
@@ -624,6 +625,7 @@ os.execv(sys.executable, [sys.executable, {P("bin", "standin_rows.py")!r}] + a)
         docs_dirty = sc_exec(sc_port, sc_tok, "document.list", {})
         is_dirty = any(d.get("dirty") for d in docs_dirty.get("documents", []))
         box_path = P("proj/mech/box.sc")
+        dirty_revision = sc_exec(sc_port, sc_tok, "document.revision", {})["revision"]
         disk_sha_before = sha256_file(box_path)
 
         keep_result = {}
@@ -652,14 +654,19 @@ os.execv(sys.executable, [sys.executable, {P("bin", "standin_rows.py")!r}] + a)
         th_keep.join(timeout=20)
         time.sleep(0.3)
         bounds_after_keep = pane_bounds()
-        keep_blocked = (keep_result.get("parsed") or {}).get("coedit", {}).get("blocked")
+        # A live agent receives a receipt when the banner opens. Keep Editing
+        # dismisses that request without sending a second MCP reply.
+        receipt = keep_result.get("parsed") or {}
+        pending_save = keep_result.get("ok") and receipt.get("status") == "awaiting person" and receipt.get("request") == "solidcraft_save"
+        keep_dismissed = "solidcraft:coedit_waiting" not in latest_probes()
+        revision_kept = sc_exec(sc_port, sc_tok, "document.revision", {})["revision"] == dirty_revision
         docs_after_keep = sc_exec(sc_port, sc_tok, "document.list", {})
         still_dirty_after_keep = any(d.get("dirty") for d in docs_after_keep.get("documents", []))
         disk_sha_after_keep = sha256_file(box_path)
         log(
             "dirty_gate_keep_editing",
-            is_dirty and banner_seen and banner_did_not_steal_focus and keep_clicked and (not keep_result.get("ok")) and keep_blocked == "user_kept_edits" and still_dirty_after_keep and disk_sha_before == disk_sha_during == disk_sha_after_keep and bounds_waiting == bounds_idle == bounds_after_keep,
-            f"dirty={is_dirty} banner={banner_seen} focus_kept={banner_did_not_steal_focus} bounds_0px={bounds_waiting == bounds_idle == bounds_after_keep} ({bounds_waiting}) blocked={keep_blocked} disk_unchanged={disk_sha_before == disk_sha_after_keep}",
+            is_dirty and banner_seen and banner_did_not_steal_focus and keep_clicked and pending_save and keep_dismissed and revision_kept and still_dirty_after_keep and disk_sha_before == disk_sha_during == disk_sha_after_keep and bounds_waiting == bounds_idle == bounds_after_keep,
+            f"dirty={is_dirty} banner={banner_seen} focus_kept={banner_did_not_steal_focus} bounds_0px={bounds_waiting == bounds_idle == bounds_after_keep} ({bounds_waiting}) pending_save={pending_save} dismissed={keep_dismissed} revision_kept={revision_kept} disk_unchanged={disk_sha_before == disk_sha_after_keep}",
         )
 
         # Click back into SolidCraft to verify user can keep working, then Save & Continue
