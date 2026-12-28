@@ -300,3 +300,73 @@ async fn a_copy_over_a_line_that_became_quick_is_asked_for_four_at_once_after_on
     assert_eq!(t.large(), [1, 1, 4], "large pieces at once: the first, the one after the mark expired, the rest");
     assert!(*copy.expect("it broke off") == want, "the bytes of the file");
 }
+
+// ---- what else is asked for beside the first piece of a large file ----
+
+/// What `a` asked for after the first piece of each file.
+fn later(asks: &[(u64, u64)]) -> Vec<(u64, u64)> { asks.iter().copied().filter(|a| a.0 > 0).collect() }
+fn small(asks: &[(u64, u64)]) -> bool { later(asks).iter().all(|a| a.1 <= 256 << 10) }
+
+/// The page on show asks whether its file is still the same: 4 MiB asked for, nothing sent. It is no excuse for the slow piece behind it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unchanged_file_asked_about_beside_a_copy_does_not_make_a_slow_line_look_quick() {
+    let t = two("far-beside-same", 0).await;
+    let old = t.file("old.pdf", 64 << 10); assert!(*t.copy("old.pdf").await.unwrap() == old);
+    tokio::time::sleep(Duration::from_millis(3200)).await; // (until then the copy here counts as fresh)
+    peerws::BLOB_WAIT.lock().unwrap().push((t.a.home.clone(), Duration::from_secs(6)));
+    t.rate.store(5 * MB / 2, SeqCst); // (a piece alone takes 1.6 s: slow from 1.2 s, or from 2.4 s if the other counts as 4 MiB)
+    let want = t.file("a.pdf", 13 * MB);
+    t.asked();
+    let (same, copy) = tokio::join!(t.copy("old.pdf"), t.copy("a.pdf"));
+    let (asks, _, _) = t.asked();
+    assert_eq!(asks[..2], [(0, 4 * MB); 2], "the question about the old file and the first piece of the new one");
+    assert!(small(&asks), "large pieces after the first, beside an unchanged file: {:?}", later(&asks));
+    assert!(*same.unwrap() == old && *copy.expect("it broke off") == want, "the bytes of the files");
+}
+/// The same for `/file`: a small file is asked for as 4 MiB too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_small_file_asked_for_just_before_does_not_make_a_slow_line_look_quick() {
+    let t = two("far-beside-small", 0).await;
+    peerws::BLOB_WAIT.lock().unwrap().push((t.a.home.clone(), Duration::from_secs(6)));
+    t.rate.store(5 * MB / 2, SeqCst);
+    let (little, want) = (t.file("little.bin", 64 << 10), t.file("a.bin", 13 * MB));
+    let (l, a) = tokio::join!(t.get("little.bin"), t.get("a.bin"));
+    let (asks, _, _) = t.asked();
+    assert_eq!(asks[..2], [(0, 4 * MB); 2], "the first piece of both files");
+    assert!(small(&asks), "large pieces after the first, beside a small file: {:?}", later(&asks));
+    assert!(l == little && a == want, "the bytes of the files");
+}
+/// Another file is most of the way here when the large one is asked for: only its rest came first, not all of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_is_half_here_does_not_make_a_slow_line_look_quick() {
+    let t = two("far-beside-half", 0).await;
+    peerws::BLOB_WAIT.lock().unwrap().push((t.a.home.clone(), Duration::from_secs(6)));
+    t.rate.store(5 * MB / 2, SeqCst);
+    let (other, want) = (t.file("other.bin", 7 * MB / 2), t.file("a.bin", 13 * MB)); // (1.4 s, too small to tell the speed itself)
+    let (o, a) = tokio::join!(t.get("other.bin"), async { tokio::time::sleep(Duration::from_millis(1100)).await; t.get("a.bin").await });
+    let (asks, _, _) = t.asked();
+    assert!(small(&asks), "large pieces after the first, beside a file half here: {:?}", later(&asks));
+    assert!(o == other && a == want, "the bytes of the files");
+}
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quick_line_is_not_marked_by_what_is_asked_for_beside_a_large_file() {
+    let t = two("far-beside-quick", 0).await;
+    let old = t.file("old.pdf", 64 << 10); assert!(*t.copy("old.pdf").await.unwrap() == old);
+    tokio::time::sleep(Duration::from_millis(3200)).await;
+    let (little, a, b) = (t.file("little.bin", 64 << 10), t.file("a.pdf", 13 * MB), t.file("b.bin", 12 * MB));
+    t.asked();
+    let (same, l, copy, file) = tokio::join!(t.copy("old.pdf"), t.get("little.bin"), t.copy("a.pdf"), t.get("b.bin"));
+    let mut rest = later(&t.asked().0); rest.sort();
+    assert_eq!(rest, [4, 4, 8, 8, 12].map(|at| (at * MB, 4 * MB)), "a quick line is asked for large pieces");
+    assert!(*same.unwrap() == old && l == little && *copy.unwrap() == a && file == b, "the bytes of the files");
+}
+/// Two large files at once on a line that is just quick enough: the second first piece waits behind the other, and that is not its own time.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_large_files_opened_at_once_do_not_mark_a_line_that_is_quick_enough() {
+    let t = two("far-beside-large", 0).await;
+    t.rate.store(3 * MB / 2, SeqCst); // (a piece takes 2.7 s, both 5.3 s; slow is over 4 s for one)
+    let (a, b) = (t.file("a.bin", 5 * MB), t.file("b.bin", 5 * MB));
+    let (x, y) = tokio::join!(t.get("a.bin"), t.get("b.bin"));
+    assert_eq!(later(&t.asked().0), [(4 * MB, MB); 2], "a line that is quick enough is asked for large pieces");
+    assert!(x == a && y == b, "the bytes of the files");
+}
