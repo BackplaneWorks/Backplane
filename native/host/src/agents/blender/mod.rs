@@ -77,6 +77,13 @@ pub fn tools() -> Vec<Value> {
     result
 }
 
+/// Explicit `LOCK_UN` on drop so a concurrent `fork()` before `execve()` in another thread cannot hold the flock past drop.
+struct Lease(fs::File);
+impl Drop for Lease {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
 struct Worker {
     child: Child,
     lines: Lines<BufReader<ChildStdout>>,
@@ -85,7 +92,7 @@ struct Worker {
     last: Instant,
     /// The request in flight denoises on the graphics card.
     gpu_denoise: bool,
-    _lease: fs::File,
+    _lease: Lease,
 }
 impl Worker {
     async fn start(root: &Path, dir: &Path, selection: String) -> Result<Self> {
@@ -133,7 +140,7 @@ impl Worker {
             selection,
             last: Instant::now(),
             gpu_denoise: false,
-            _lease: lease,
+            _lease: Lease(lease),
         })
     }
     async fn exchange(&mut self, a: &Value) -> Result<Value> {
@@ -632,5 +639,21 @@ read -r a
             .to_string()
             .contains("illegal memory access"));
         assert_eq!(log, "cpu=0\n");
+    }
+    #[cfg(unix)]
+    #[test]
+    fn lease_drop_releases_flock_even_with_duplicate_fd() {
+        let temp = crate::plat::tmp::dir("blender-lease");
+        let path = temp.path().join("lease");
+        let f = fs::File::create(&path).unwrap();
+        f.try_lock().unwrap();
+        // Simulate a concurrent fork() before execve() holding a duplicate fd to the open file description.
+        let dup = f.try_clone().unwrap();
+        let lease = Lease(f);
+        drop(lease);
+        let next = fs::File::create(&path).unwrap();
+        next.try_lock().expect("LOCK_UN on Lease drop must release flock even while dup fd is open");
+        let _ = next.unlock();
+        drop(dup);
     }
 }
