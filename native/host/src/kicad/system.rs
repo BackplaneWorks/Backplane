@@ -161,13 +161,12 @@ pub fn system_file(name: &str) -> bool { name.ends_with(".kicad_mbsch") || name.
 #[cfg(test)]
 mod tests {
     use super::*;
-    struct Dir(PathBuf);
+    struct Dir(PathBuf, #[allow(dead_code)] /* removed when it is dropped */ crate::plat::tmp::TempDir);
     impl Dir {
-        fn new(name: &str) -> Dir { let d = std::env::temp_dir().join(format!("bp-system-{name}-{}", std::process::id())); std::fs::create_dir_all(&d).unwrap(); Dir(crate::plat::fs::canonicalize(&d).unwrap()) }
+        fn new(name: &str) -> Dir { let d = crate::plat::tmp::dir(&format!("system-{name}")); Dir(crate::plat::fs::canonicalize(&d).unwrap(), d) }
         fn put(&self, rel: &str, text: &str) { let p = self.0.join(rel); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, text).unwrap() }
         fn systems(&self) -> Vec<System> { let root = self.0.join("p"); systems(&root, &found(&root)) }
     }
-    impl Drop for Dir { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
     const SHEET: &str = r#"(kicad_mbsch (version 20261208) (title "Flight \"A\"") (assembly "sys.kicad_mbasm")
         (module "main" (title "Main") (project "main/main.kicad_pro") (pcb "main/main.kicad_pcb") (at 1 2))
         (module "far" (project "../far/far.kicad_pro") (pcb "..\\far\\far.kicad_pcb"))
