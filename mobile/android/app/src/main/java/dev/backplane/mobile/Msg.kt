@@ -426,7 +426,7 @@ settings.kicad.blood.try	KiCad Blood (Experimental)	KiCad Blood（実験的）	K
 settings.kicad.blood.try.ask	Install KiCad Blood (Experimental)?	KiCad Blood（実験的）を導入しますか？	¿Instalar KiCad Blood (Experimental)?
 settings.kicad.blood.label	KiCad Blood (Experimental)	KiCad Blood（実験的）	KiCad Blood (Experimental)
 settings.kicad.blood.use	Use KiCad Blood	KiCad Blood を使う	Usar KiCad Blood
-settings.kicad.blood.losses	Not yet included: Simulator, GerbView, PCB Calculator, drawing sheet editor, separate KiCad windows, multi-board and assembly editing, KiCad 10 export, routing plan, and ODB++, VRML, GenCAD and PostScript export.	未対応: シミュレータ、GerbView、PCB 計算機、図面シートエディタ、独立した KiCad ウィンドウ、マルチボードおよびアセンブリ編集、KiCad 10 エクスポート、配線計画、ODB++・VRML・GenCAD・PostScript エクスポート。	Aún no incluido: Simulador, GerbView, Calculadora de PCB, editor de hoja de dibujo, ventanas independientes de KiCad, edición multiplaca y de ensamblaje, exportación a KiCad 10, plan de enrutado y exportación ODB++, VRML, GenCAD y PostScript.
+settings.kicad.blood.losses	Not included yet: design blocks, Append Board, some less used commands, and KiCad's separate windows. The simulator needs ngspice on the computer KiCad runs on. A project with only multi-board files does not open yet.	まだ未対応: デザインブロック、ボードの追加（Append Board）、使用頻度の低い一部のコマンド、独立した KiCad ウィンドウ。シミュレータを使うには、KiCad を実行するコンピュータに ngspice が必要です。マルチボードのファイルだけのプロジェクトはまだ開けません。	Aún no incluido: los bloques de diseño, añadir otra placa (Append Board), algunos comandos menos usados y las ventanas independientes de KiCad. El simulador necesita ngspice en el ordenador donde se ejecuta KiCad. Un proyecto que solo tiene archivos multiplaca todavía no se abre.
 settings.kicad.blood.back	Go back to {version}	{version} に戻す	Volver a {version}
 settings.kicad.blood.hub.note	Downloads and installs on the computer running Backplane, not on this device.	この端末ではなく、Backplane を実行しているコンピュータにダウンロードしてインストールされます。	Se descarga e instala en el ordenador que ejecuta Backplane, no en este dispositivo.
 settings.voice	Voice	音声	Voz
@@ -469,9 +469,9 @@ settings.theme.note	The window and the web page (phones unset follow their own s
 settings.theme.light	Light	ライト	Claro
 settings.theme.dark	Dark	ダーク	Oscuro
 settings.sidebar	Thread list	スレッド一覧	Lista de hilos
-settings.search	Search settings	設定を検索	Buscar ajustes
 """,
     """
+settings.search	Search settings	設定を検索	Buscar ajustes
 settings.search.none	No setting matches.	一致する設定はありません。	Ningún ajuste coincide.
 settings.sidebar.note	Projects groups threads by project; active lists what is going on, what needs you first.	プロジェクト別、または対応待ちを優先した実行状況別に表示します。	Proyectos agrupa hilos por proyecto; activos lista lo que está en curso, lo que te necesita primero.
 settings.sidebar.active	Active	進行中	Activos
@@ -913,9 +913,9 @@ history.compare.tip	Compare two versions of the file	ファイルの2つの版�
 history.old.tip	Pick the old version	古い版を選択	Elegir la versión anterior
 history.new.tip	Pick the new version	新しい版を選択	Elegir la versión nueva
 history.bom.tip	The parts that changed between the two versions	2つの版で変更された部品	Las piezas que cambiaron entre ambas versiones
-review.comment.open	Open the comment	コメントを開く	Abrir el comentario
 """,
     """
+review.comment.open	Open the comment	コメントを開く	Abrir el comentario
 review.reply.tip	Send the reply	返信を送信	Enviar la respuesta
 review.reopen.tip	Open it again	再度開く	Abrir de nuevo
 review.resolve.tip	Mark it done	解決済みにする	Marcar como resuelto
@@ -1323,9 +1323,9 @@ sched.help.cron	Use five cron fields: minute (0–59), hour (0–23), day (1–3
 sched.help.minute	Cron minutes must be 0–59, with a positive step. Example: */15 * * * *.	cronの分は0〜59、間隔は正の数です。例: */15 * * * *。	Los minutos cron deben ser 0–59, con paso positivo. Ejemplo: */15 * * * *.
 settings.settle.idle.off	Worker timer is off. Personal conversations keep their own timer; unread replies and unfinished work stay visible.	ワーカーのタイマーは無効です。個人の会話は別のタイマーを使い、未読の返信や未完了の作業は表示を保ちます。	El temporizador de workers está desactivado. Las conversaciones personales conservan su propio temporizador; las respuestas sin leer y el trabajo sin terminar siguen visibles.
 sidebar.search.empty	No projects match.	一致するプロジェクトはありません。	Ningún proyecto coincide.
-sidebar.search.clear	Clear search	検索をクリア	Limpiar búsqueda
 """,
     """
+sidebar.search.clear	Clear search	検索をクリア	Limpiar búsqueda
 native.file.text.error	{kind, select, size {Text preview is limited to 1 MB.} other {This text file could not be read.}}	{kind, select, size {テキストのプレビューは1 MBまでです。} other {このテキストファイルを読み込めませんでした。}}	{kind, select, size {La vista previa de texto está limitada a 1 MB.} other {No se pudo leer este archivo de texto.}}
 tasks.origin.forked	← forked from {title}	← 分岐元: {title}	← bifurcado de {title}
 tasks.origin.launch	← launched by {title}	← 起動元: {title}	← lanzado por {title}
