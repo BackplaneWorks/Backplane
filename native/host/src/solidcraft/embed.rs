@@ -1892,7 +1892,7 @@ async fn resolve_target_root(hub: &Arc<Hub>, p: &Value) -> Result<(String, Optio
     let remote_raw = p["remote"]
         .as_str()
         .filter(|s| !s.is_empty())
-        .or_else(|| p["project"].as_str().filter(|s| s.contains('~')));
+        .or_else(|| p["project"].as_str().filter(|s| crate::net::far::is_far_val(s)));
     if let Some(rem) = remote_raw {
         let Some((link, proj_id)) = rem.split_once('~') else {
             return Err(format!("{rem} is not a remote project (<link>~<id>)"));
@@ -3329,5 +3329,29 @@ mod tests {
 
         with(&root_str, |s| { s.state = "stopped".into(); s.pid = 0; s.open_tabs.clear(); s.tab_order.clear(); });
         srv.abort();
+    }
+
+    #[tokio::test]
+    async fn resolve_target_root_keeps_local_tilde_paths_local() {
+        let home = crate::plat::tmp::dir("sc-tilde-home");
+        let proj = crate::plat::tmp::dir("sc-my~board");
+        let cfg = crate::hub::Cfg { home: home.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        let root_str = proj.to_string_lossy().into_owned();
+        hub.commit(&json!({"$":"ProjectCreated","id":"p1","title":"p1","root":root_str,"at":1})).await.unwrap();
+
+        // 1. Known local project in a my~board folder resolves to its own root with no remote.
+        let (resolved, remote) = resolve_target_root(&hub, &json!({"project": root_str})).await.unwrap();
+        assert_eq!(resolved, norm_root(&root_str));
+        assert_eq!(remote, None);
+
+        // 2. A real far project id (L~p) still takes the remote branch.
+        hub.commit(&json!({"$":"ProjectCreated","id":"L~p9","title":"far","root":"/far/root","at":2})).await.unwrap();
+        let (_, remote) = resolve_target_root(&hub, &json!({"project": "L~p9"})).await.unwrap();
+        assert_eq!(remote, Some(("L".into(), "p9".into())));
+
+        // 3. An unknown local path (with or without ~) is still refused.
+        let err = resolve_target_root(&hub, &json!({"project": "/no/such/my~board"})).await.unwrap_err();
+        assert!(err.contains("is not in a project this hub knows"), "{err}");
     }
 }
