@@ -2414,7 +2414,7 @@ mod tests {
     async fn the_banner_saves_the_design_it_asked_about() {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
         let base = crate::plat::tmp::short_dir("sc-save");
-        let (home, proj) = (base.join("home"), base.join("proj"));
+        let (home, proj) = (base.join("home"), base.join("PROJ~1"));
         for d in [&home, &proj] { std::fs::create_dir_all(d).unwrap(); }
         let cfg = crate::hub::Cfg { home, version: "0.14.0".into(), commit: "test".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
         let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
