@@ -268,7 +268,6 @@ pub fn task_action_cmd(bot_id: &str, action_id: &str, action: &str) -> Command {
 }
 
 /// Render a list of remote task rows (plus optional pre-dispatch sentence) in GPUI.
-#[allow(dead_code)]
 pub fn render_task_rows(
     cx: &mut Context<Backplane>,
     light: bool,

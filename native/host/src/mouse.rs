@@ -47,7 +47,6 @@ pub const WHEELS: [&str; 4] = ["wheel", "shift-wheel", "ctrl-wheel", "alt-wheel"
 /// What an input can be set to: a drag, a wheel (the 3D view's rotate and roll only turn the model).
 pub fn drag_actions(kind: Kind) -> &'static [Action] { match kind { Kind::Plot => &[Action::None, Action::Pan, Action::Zoom], Kind::Solid => &[Action::None, Action::Pan, Action::Zoom, Action::Rotate, Action::Roll] } }
 pub const WHEEL_ACTIONS: [Action; 5] = [Action::None, Action::Zoom, Action::Pan, Action::PanH, Action::PanV];
-pub const SELECTS: [&str; 4] = ["left", "middle", "right", "none"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)] pub enum Preset { Kicad, Legacy }
 impl Preset {

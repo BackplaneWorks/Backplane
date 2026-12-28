@@ -1,5 +1,5 @@
 //! A hub on a copy of a real log (`BACKPLANE_COPY=1`): the safety gate. Ported from src/core/copy and
-//! src/core/copynet (laws `copy_*`, `watch_copy_*`, `adopt_copy_none`). A copied log names real work, real
+//! src/core/copynet (laws `copy_*`, `watch_copy_*`). A copied log names real work, real
 //! folders and real machines, so a copy acts on nothing outside its home: no watched work is launched, re-launched
 //! or signalled (every watch reads as gone), no deploy, update or restart, no pushes, no far pushes or launch
 //! reports to the owner's other machines, no git that writes, no webhook or bot replies, no network command at all,
@@ -123,8 +123,6 @@ pub fn rpc_refused_with(copy: bool, method: &str) -> bool { copy && has(&["git.a
 /// Watch.argv.k: every watch script is the gate composed with its planner: on a copy none (no launch, check, stop or
 /// intent shell: every watch reads as gone, nothing the log names is signalled).
 pub fn watch_argv(copy: bool, xs: Vec<String>) -> Vec<String> { if copy { vec![] } else { xs } }
-/// adopt_copy_none: a copy takes over or stops none of the agents its home's records name.
-pub fn adopt_entries<T>(copy: bool, xs: Vec<T>) -> Vec<T> { if copy { vec![] } else { xs } }
 
 // ---- the gate on a home --------------------------------------------------------------------------------------
 

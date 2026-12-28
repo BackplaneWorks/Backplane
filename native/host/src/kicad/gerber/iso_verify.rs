@@ -290,8 +290,6 @@ fn cap_poly_cands(a: Pt, b: Pt, d: i64, hs: &[HP], out: &mut Vec<Pt>) {
     }
 }
 
-/// A lattice point in both primitives, if the guesses find one (`o`: a lattice point near both, the frame the floats work in).
-pub fn find_wit(a: &Prim, b: &Prim, o: Pt) -> Option<Pt> { wit_cands(a, b, o).into_iter().find(|p| in_limit(*p) && check_wit(a, b, *p)) }
 /// How the search looks at a primitive: a clipped stroke as its stroke, and as the polygon of its half-planes closed by sides about
 /// the stroke. (Guesses only: what is found is checked on the primitive itself.)
 fn views(p: &Prim) -> Vec<Prim> {

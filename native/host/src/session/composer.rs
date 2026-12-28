@@ -271,9 +271,6 @@ pub fn slash_rows_at(claude: bool, draft: &str, caret: usize) -> Value {
     }).collect())
 }
 
-/// The composer's rows for a slash command being typed (caret at end).
-pub fn slash_rows(claude: bool, draft: &str) -> Value { slash_rows_at(claude, draft, draft.len()) }
-
 /// Read the composer's per-thread caret offset from `session["drafts"]["@caret:<thread>"]`, defaulting to `draft.len()`.
 pub fn caret_of(session: &Value, thread: &str, draft: &str) -> usize {
     if thread.is_empty() { return draft.len() }

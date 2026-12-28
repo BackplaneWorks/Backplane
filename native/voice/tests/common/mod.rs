@@ -562,38 +562,10 @@ pub fn fake_recorder(name: &str, play: Option<&str>) -> Bins {
     b
 }
 
-pub fn pactl_json() -> String {
-    json!([
-        {"name": "alsa_input.usb-mic.mono", "description": "USB Mic Mono", "monitor_of_sink": null, "properties": {}},
-        {"name": "alsa_output.hdmi.monitor", "description": "Monitor of HDMI", "monitor_of_sink": "alsa_output.hdmi", "properties": {"device.class": "monitor"}},
-        {"name": "alsa_input.webcam.stereo", "description": "Webcam Stereo", "monitor_of_sink": "n/a", "properties": {}},
-    ])
-    .to_string()
-}
-
-/// pactl answering like PulseAudio (or pipewire-pulse) does
-pub fn fake_pactl() -> String {
-    format!("if [ \"$1\" = get-default-source ]; then echo alsa_input.usb-mic.mono; else /bin/cat <<'J'\n{}\nJ\nfi", pactl_json())
-}
-
 pub fn write_file(dir: &Path, name: &str, b: &[u8]) -> String {
     let p = dir.join(name);
     std::fs::write(&p, b).unwrap();
     p.to_str().unwrap().to_string()
-}
-
-/// A Pebble Index style webhook body: multipart with an audio part.
-pub fn pebble_body(with_audio: bool) -> (Vec<u8>, String) {
-    let mut w = multipart::Writer::new("pebbleboundary".to_string());
-    if with_audio {
-        let pcm = [tone(2000, 8000.0), quiet(300), tone(1000, 8000.0)].concat();
-        w.file("audio", "note.wav", "audio/wav", &wav(&pcm, RATE as u32));
-    }
-    w.field("transcription", "on-ring text");
-    w.field("recordedAt", "2026-09-25T10:00:00Z");
-    w.field("client", "pebble");
-    let ct = w.content_type();
-    (w.finish(), ct)
 }
 
 pub fn fields<'a>(parts: &'a [Part], name: &str) -> Vec<&'a Part> {
