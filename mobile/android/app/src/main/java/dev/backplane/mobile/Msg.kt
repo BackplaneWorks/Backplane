@@ -424,7 +424,7 @@ settings.kicad.blood.try	KiCad Blood (Experimental)	KiCad Blood（実験的）	K
 settings.kicad.blood.try.ask	Install KiCad Blood (Experimental)?	KiCad Blood（実験的）を導入しますか？	¿Instalar KiCad Blood (Experimental)?
 settings.kicad.blood.label	KiCad Blood (Experimental)	KiCad Blood（実験的）	KiCad Blood (Experimental)
 settings.kicad.blood.use	Use KiCad Blood	KiCad Blood を使う	Usar KiCad Blood
-settings.kicad.blood.losses	Not included yet: design blocks, Append Board, some less used commands, and KiCad's separate windows. The simulator needs ngspice on the computer KiCad runs on. A project with only multi-board files does not open yet.	まだ未対応: デザインブロック、ボードの追加（Append Board）、使用頻度の低い一部のコマンド、独立した KiCad ウィンドウ。シミュレータを使うには、KiCad を実行するコンピュータに ngspice が必要です。マルチボードのファイルだけのプロジェクトはまだ開けません。	Aún no incluido: los bloques de diseño, añadir otra placa (Append Board), algunos comandos menos usados y las ventanas independientes de KiCad. El simulador necesita ngspice en el ordenador donde se ejecuta KiCad. Un proyecto que solo tiene archivos multiplaca todavía no se abre.
+settings.kicad.blood.losses	Not included yet: design blocks, Append Board, some less used commands, and KiCad's separate windows. The simulator needs ngspice on the computer KiCad runs on.	まだ未対応: デザインブロック、ボードの追加（Append Board）、使用頻度の低い一部のコマンド、独立した KiCad ウィンドウ。シミュレータを使うには、KiCad を実行するコンピュータに ngspice が必要です。	Aún no incluido: los bloques de diseño, añadir otra placa (Append Board), algunos comandos menos usados y las ventanas independientes de KiCad. El simulador necesita ngspice en el ordenador donde se ejecuta KiCad.
 settings.kicad.blood.back	Go back to {version}	{version} に戻す	Volver a {version}
 settings.kicad.blood.hub.note	Downloads and installs on the computer running Backplane, not on this device.	この端末ではなく、Backplane を実行しているコンピュータにダウンロードしてインストールされます。	Se descarga e instala en el ordenador que ejecuta Backplane, no en este dispositivo.
 settings.voice	Voice	音声	Voz
@@ -468,9 +468,9 @@ settings.theme.light	Light	ライト	Claro
 settings.theme.dark	Dark	ダーク	Oscuro
 settings.sidebar	Thread list	スレッド一覧	Lista de hilos
 settings.search	Search settings	設定を検索	Buscar ajustes
+settings.search.none	No setting matches.	一致する設定はありません。	Ningún ajuste coincide.
 """,
     """
-settings.search.none	No setting matches.	一致する設定はありません。	Ningún ajuste coincide.
 settings.sidebar.note	Projects groups threads by project; active lists what is going on, what needs you first.	プロジェクト別、または対応待ちを優先した実行状況別に表示します。	Proyectos agrupa hilos por proyecto; activos lista lo que está en curso, lo que te necesita primero.
 settings.sidebar.active	Active	進行中	Activos
 settings.network	About and updates	概要と更新	Acerca de y actualizaciones
@@ -912,10 +912,10 @@ history.old.tip	Pick the old version	古い版を選択	Elegir la versión anter
 history.new.tip	Pick the new version	新しい版を選択	Elegir la versión nueva
 history.bom.tip	The parts that changed between the two versions	2つの版で変更された部品	Las piezas que cambiaron entre ambas versiones
 review.comment.open	Open the comment	コメントを開く	Abrir el comentario
-""",
-    """
 review.reply.tip	Send the reply	返信を送信	Enviar la respuesta
 review.reopen.tip	Open it again	再度開く	Abrir de nuevo
+""",
+    """
 review.resolve.tip	Mark it done	解決済みにする	Marcar como resuelto
 review.pin.tip	Pin the comment here	ここにコメントを追加	Fijar el comentario aquí
 review.cancel.tip	Do not comment	コメントを中止	No comentar

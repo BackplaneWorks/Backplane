@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 916024,
+  "totalAssetGzipBytes": 915967,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1152,7 +1152,7 @@
     "web.voice.limit",
     "web.voice.tail"
   ],
-  "i18nSubsetSha256": "50c7733930cac6f3ef947a58183fe9f49578e9ca4d9a278f2c56f757e2919fff",
+  "i18nSubsetSha256": "88090f4e0398430c5c54239eace7df14b3fad61f8c1248bd30477b6b021278dc",
   "inputs": {
     "web/src/accounts-model.ts": "90e0cef39ec4d41aac6948623a1ebca0970348d1529e62d54fb10e9320d442b9",
     "web/src/accounts.ts": "921e3ecc58d94d53737736bf5ed99b7a4de6cc8d8c292675d0e055b3395cd83c",
@@ -1332,9 +1332,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 1074369,
-      "gzipBytes": 316170,
-      "sha256": "30bb365e3f2976e5829b5e29277643cacd7c092523c3044fb4326328de050a67"
+      "bytes": 1074157,
+      "gzipBytes": 316113,
+      "sha256": "0682a48c21cdbd99b947a31656e88a8443181662986e3331e7f46653afdbd258"
     },
     "assets/bp-wasm-core.wasm": {
       "bytes": 1389872,
