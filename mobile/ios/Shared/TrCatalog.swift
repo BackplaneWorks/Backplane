@@ -5622,6 +5622,7 @@ gpui.rail.badge.diff	{n, number} files changed	{n, number} 件のファイルを
 gpui.rail.badge.review	{n} checks failing	{n} 件のチェックが失敗	{n} comprobaciones fallidas
 gpui.rail.badge.terminal	A terminal is running	ターミナルが実行中です	Hay un terminal en ejecución
 gpui.rail.badge.browser	A page is open	ページを開いています	Hay una página abierta
+gpui.ask.open.browser	Open Browser	ブラウザを開く	Abrir navegador
 gpui.rail.add.beside	Add beside the focused tile	フォーカス中のタイルの横に追加	Añadir junto al panel enfocado
 gpui.panestate.next.board	Ask an agent to lay one out.	エージェントに基板のレイアウトを依頼してください。	Pide a un agente que diseñe una placa.
 gpui.panestate.next.schematic	Ask an agent to draw one.	エージェントに回路図の作成を依頼してください。	Pide a un agente que dibuje uno.
