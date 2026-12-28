@@ -38,7 +38,7 @@ pub fn card(this: &mut Backplane, cx: &mut Context<Backplane>, light: bool, e: &
         let key = format!("halt:{label}");
         this.screens.parts.rows_ctl.push(CtlEntry { id: key.clone(), label: label.clone(), ctl: Ctl::Go(action.clone(), value.clone()) });
         let btn = with_rect(div().id(SharedString::from(format!("halt-{id}-{i}"))), || key).min_w_0().px_3().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer();
-        let btn = if primary { btn.bg(c("accent")).text_color(c("on-accent")).hover(|s| s.opacity(0.9)) } else { btn.border_1().border_color(c("line")).text_color(c("text")).hover(|s| s.bg(c("raise"))) };
+        let btn = if primary { super::kit::call(light, btn) } else { super::kit::plain(light, btn) };
         acts = acts.child(btn.child(trs(&label)).on_click(cx.listener(move |this, _, _, cx| { this.go(&action, value.clone(), cx); })));
     }
     if !detail.trim().is_empty() {

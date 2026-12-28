@@ -515,7 +515,7 @@ pub fn bar_el(cx: &mut Context<Backplane>, light: bool, pv: &PlotView, key: &str
         let mut list = div().id("compare-list").absolute().left(px(12.)).bottom(relative(1.)).mb(px(4.)).w(px(460.)).max_h(px(360.)).overflow_y_scroll().flex().flex_col()
             .bg(c("raise")).border_1().border_color(c("line")).occlude()
             .child(div().px_3().py(px(6.)).text_color(c("faint")).child(if hist.side == 1 { trs("Compare with (new)") } else { trs("Compare from (old)") }))
-            .children(hist.ref_input.clone().map(|i| div().mx_3().mb(px(6.)).px_2().py_1().border_1().border_color(c("line")).bg(c("bg")).child(i)))
+            .children(hist.ref_input.clone().map(|i| div().mx_3().mb(px(6.)).px_2().py_1().map(|d| super::kit::well(light, d)).child(i)))
             .children((!hist.ref_err.is_empty()).then(|| div().px_3().pb(px(6.)).text_color(c("bad")).child(hist.ref_err.clone())));
         if rows.is_empty() { list = list.child(div().px_3().py(px(6.)).border_t_1().border_color(c("line")).text_color(c("dim")).child(if !hist.refs_why.is_empty() { trs(&hist.refs_why) } else if hist.refs.is_none() { trs("Loading versions…") } else { trs("No versions in this project's history yet") })); }
         for (i, (label, sub, pick)) in rows.into_iter().enumerate() {

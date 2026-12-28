@@ -232,11 +232,9 @@ pub fn spark(light: bool, u: &Usage, id: &str) -> Option<AnyElement> {
 
 /// A row of joined choices, as Settings draws them.
 fn choices(cx: &mut Context<Backplane>, light: bool, id: &'static str, items: Vec<(String, String)>, lit: &str, pick: impl Fn(&mut Usage, String) -> bool + Copy + 'static) -> AnyElement {
-    let c = |n: &str| theme::color(light, n);
-    div().flex().flex_wrap().items_center().max_w_full().bg(c("bg")).border_1().border_color(c("line")).children(items.into_iter().enumerate().map(|(i, (key, label))| {
+    super::kit::track(light).flex_wrap().max_w_full().children(items.into_iter().map(|(key, label)| {
         let on = key == lit;
-        let b = div().id(SharedString::from(format!("{id}-{key}"))).px(tpx(10.)).py(px(4.)).text_size(tpx(12.)).whitespace_nowrap().cursor_pointer().when(i > 0, |d| d.border_l_1().border_color(c("line")));
-        let b = if on { b.bg(c("raise")).text_color(c("text")).font_weight(FontWeight::SEMIBOLD) } else { b.text_color(c("dim")).hover(|s| s.bg(c("raise")).text_color(c("text"))) };
+        let b = div().id(SharedString::from(format!("{id}-{key}"))).px(tpx(10.)).py(px(3.)).text_size(tpx(12.)); let b = super::kit::segment(light, b, on);
         let b = if crate::art::rects_on() { let n = format!("btn:{id}:{key}"); b.relative().child(crate::art::probe_rect(n.clone())).child(canvas(|_, _, _| (), move |r: Bounds<Pixels>, _, w: &mut Window, _| crate::art::report(&n, r, w.scale_factor())).absolute().top_0().left_0().size_full()) } else { b };
         b.child(label).on_click(cx.listener(move |this, _, _, cx| { if pick(&mut this.screens.acct.usage, key.clone()) { ask(this) } cx.notify(); }))
     }).collect::<Vec<_>>()).into_any_element()

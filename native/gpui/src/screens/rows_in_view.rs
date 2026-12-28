@@ -163,7 +163,7 @@ mod window_tests {
                     (a, b)
                 };
                 for light in [false, true] {
-                    theme::choose(if light { "daylight" } else { "night" });
+                    theme::choose(if light { "daylight" } else { "night" }, None);
                     for n in [10, 60, 300] {
                         show(cx, shown(n, false));
                         let (a, _) = same(cx, 0., "top");

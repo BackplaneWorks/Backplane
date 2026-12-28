@@ -324,10 +324,8 @@ fn open_board(app: &mut Backplane, pcb: &str, rel: &str, cx: &mut Context<Backpl
 /// The person's switch (`plan.enable`): Plan before routing, off unless turned on.
 fn enable(app: &mut Backplane, on: bool, cx: &mut Context<Backplane>) { send(app, "plan.enable", json!({"on": on}), cx) }
 fn chip(cx: &mut Context<Backplane>, light: bool, id: &str, label: String, on: bool, f: impl Fn(&mut Backplane, &mut Context<Backplane>) + 'static) -> AnyElement {
-    let c = |n: &str| theme::color(light, n); let rect = id.to_string();
-    crate::ui::with_rect(div().id(SharedString::from(id.to_string())), move || rect).flex_shrink_0().h(crate::scale::tpx(20.)).px_2().flex().items_center().text_size(crate::scale::tpx(11.)).cursor_pointer().border_1()
-        .border_color(c(if on { "accent" } else { "line" }))
-        .when(on, |d| d.bg(c("accent")).text_color(c("on-accent"))).when(!on, |d| d.bg(c("raise")).text_color(c("dim")).hover(|s| s.bg(c("line"))))
+    let rect = id.to_string();
+    crate::ui::with_rect(div().id(SharedString::from(id.to_string())), move || rect).flex_shrink_0().h(crate::scale::tpx(20.)).px_2().flex().items_center().text_size(crate::scale::tpx(11.)).cursor_pointer().map(|d| super::kit::choice(light, d, on))
         .child(label).on_click(cx.listener(move |this, _, _, cx| { f(this, cx); cx.notify(); })).into_any_element()
 }
 /// Layers to render in the list section for the current view mode.
@@ -408,21 +406,21 @@ fn heading(d: &Value, light: bool, cx: &mut Context<Backplane>) -> Vec<AnyElemen
 }
 
 fn btn(cx: &mut Context<Backplane>, light: bool, id: String, label: String, primary: bool, on: impl Fn(&mut Backplane, &mut Context<Backplane>) + 'static) -> AnyElement {
-    let c = |n: &str| theme::color(light, n); let rect = id.clone();
+    let rect = id.clone();
     let d = crate::ui::with_rect(div().id(SharedString::from(id)), move || rect).flex_shrink_0().h(crate::scale::tpx(21.)).px_2().flex().items_center().text_size(crate::scale::tpx(11.)).cursor_pointer().border_1();
     let d = if primary {
-        d.bg(c("accent")).border_color(c("accent")).text_color(c("on-accent")).hover(|s| s.opacity(0.9))
+        super::kit::call(light, d)
     } else {
-        d.bg(c("raise")).border_color(c("line")).text_color(c("text")).hover(|s| s.bg(c("line")))
+        super::kit::plain(light, d)
     };
     d.child(label).on_click(cx.listener(move |this, _, _, cx| { on(this, cx); cx.notify(); })).into_any_element()
 }
 
 fn btn_danger(cx: &mut Context<Backplane>, light: bool, id: String, label: String, on: impl Fn(&mut Backplane, &mut Context<Backplane>) + 'static) -> AnyElement {
-    let c = |n: &str| theme::color(light, n); let rect = id.clone();
+    let rect = id.clone();
     crate::ui::with_rect(div().id(SharedString::from(id)), move || rect)
-        .flex_shrink_0().h(crate::scale::tpx(21.)).px_2().flex().items_center().text_size(crate::scale::tpx(11.)).font_weight(FontWeight::BOLD)
-        .cursor_pointer().border_1().border_color(c("bad")).bg(c("bg")).text_color(c("bad")).hover(|s| s.bg(c("raise")))
+        .flex_shrink_0().h(crate::scale::tpx(21.)).px_2().flex().items_center().text_size(crate::scale::tpx(11.))
+        .cursor_pointer().map(|d| super::kit::danger(light, d))
         .child(label).on_click(cx.listener(move |this, _, _, cx| { on(this, cx); cx.notify(); })).into_any_element()
 }
 
@@ -788,10 +786,8 @@ pub fn body(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
             .items_center()
             .text_size(crate::scale::tpx(11.))
             .cursor_pointer()
-            .border_1()
-            .border_color(c(if active { "accent" } else { "line" }))
-            .when(active, |d| d.bg(c("accent")).text_color(c("on-accent")))
-            .when(!active, |d| d.bg(c("raise")).text_color(c(if empty_layer { "faint" } else { "dim" })).hover(|s| s.bg(c("line"))))
+            .when(active, |d| super::kit::on(light, d))
+            .when(!active, |d| d.map(|d| super::kit::plain(light, d)).text_color(c(if empty_layer { "faint" } else { "dim" })))
             .when(empty_layer && !active, |d| d.opacity(0.65))
             .child(title)
             .on_click(cx.listener(move |a, _, _, cx| {
@@ -1012,7 +1008,7 @@ pub fn body(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
                 let f_sub = field.clone();
                 box_el = box_el.child(
                     div().flex().items_center().gap_1()
-                        .child(div().flex_1().min_w_0().bg(c("bg")).border_1().border_color(c("line")).px_1().child(field))
+                        .child(div().flex_1().min_w_0().map(|d| super::kit::well(light, d)).px_1().child(field))
                         .child(btn(cx, light, "mgmt:plan:ins:notesend".into(), trs("Add note"), true, move |this, cx| {
                             send_note(this, &f_sub, cx);
                         })),

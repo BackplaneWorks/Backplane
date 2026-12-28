@@ -5,7 +5,7 @@
 //!
 //! What KiCad has (its layers, tool, selection) comes from the hub (info `kicad.shell.<digest>`, host kicad/shellui.rs), and every control here
 //! runs one of KiCad's own actions by name, so undo, hotkeys and dialogs are KiCad's as ever. The canvas alone fills the pane: `nc::fit_switch`.
-use super::docking::{self, Dock, Placed, Plan, Target, LOW, PAGE, R};
+use super::{docking::{self, Dock, Placed, Plan, Target, LOW, PAGE, R}, kit::{self, mix, one_line, Look}};
 use crate::{hub::Command, i18n::{tf, trs}, scale::tpx, screens::{composer::Composer, settings::Secret}, theme, ui::with_rect, viewers::kicad_pane::KicadPane, Backplane};
 use gpui::{prelude::*, *};
 use serde_json::{json, Value};
@@ -324,58 +324,10 @@ impl Outline {
 
 // Drawing -----------------------------------------------------------------------------------------------------------------------
 
-/// The primitives everything here is made of, drawn as the theme in force has them (theme.rs): how much relief, which corners, how tall.
-pub(super) struct Look { pub light: bool, st: theme::Style }
-/// `a` on its way to `b`.
-fn mix(a: Hsla, b: Hsla, t: f32) -> Hsla { let (a, b, t) = (Rgba::from(a), Rgba::from(b), t.clamp(0., 1.)); let f = |x: f32, y: f32| x + (y - x) * t; Rgba { r: f(a.r, b.r), g: f(a.g, b.g), b: f(a.b, b.b), a: f(a.a, b.a) }.into() }
-/// What is between the panels.
-pub fn gutter(light: bool) -> Hsla { let l = Look::of(light); mix(l.c("rule"), l.dark(), l.st.depth * 4.) }
-impl Look {
-    pub fn of(light: bool) -> Look { Look { light, st: theme::style() } }
-    pub fn c(&self, n: &str) -> Hsla { theme::color(self.light, n).into() }
-    /// A step towards the light: on light panels, where there is little of that left, towards the dark.
-    pub fn shade(&self, n: &str, by: f32) -> Hsla { let mut h = self.c(n); h.l = (h.l + if self.light && n != "accent" { -by * 0.6 } else { by }).clamp(0., 1.); h }
-    /// The same step in relief: none in a flat theme.
-    fn lit(&self, n: &str, by: f32) -> Hsla { self.shade(n, by * self.st.depth) }
-    fn flat(&self) -> bool { self.st.depth < 0.1 }
-    fn grad(&self, a: Hsla, b: Hsla) -> Background { linear_gradient(180., linear_color_stop(a, 0.), linear_color_stop(b, 1.)) }
-    pub fn r(&self, n: f32) -> Pixels { px(n * self.st.corners / 3.) }
-    /// How tall a row that is `n` in the design is.
-    pub fn h(&self, n: f32) -> Pixels { tpx(n * self.st.density) }
-    /// The menu bar: darker than the tool bar under it, and lit from above.
-    fn bar(&self) -> Background { if self.flat() { return self.c("bg").into() } self.grad(self.lit("panel", 0.037), self.lit("panel", -0.016)) }
-    fn tools(&self) -> Hsla { self.lit("panel", 0.044) }
-    /// A panel's row of tabs, and the heads of the sections in it.
-    fn strip(&self) -> Background { self.grad(self.lit("panel", 0.056), self.lit("panel", 0.022)) }
-    pub fn sect(&self) -> Hsla { self.shade("panel", 0.036) }
-    fn dark(&self) -> Hsla { if self.light { self.c("line") } else { hsla(0., 0., 0., 1.) } }
-    /// The line round a thing to press: black in relief, a plain one on flat ground.
-    pub fn seam(&self) -> Hsla { mix(self.c("line"), self.dark(), self.st.depth * 2.) }
-    /// What is on: the accent, sunk into the ground.
-    pub fn on(&self) -> Background { let (g, a, d) = (self.c(if self.light { "panel" } else { "bg" }), self.c("accent"), self.st.depth * 0.075); let m = if self.light { 0.24 } else { 0.385 }; self.grad(g.blend(a.opacity(m + d)), g.blend(a.opacity(m - d))) }
-    /// The edge of a well (a field, a list to pick from, a menu).
-    pub fn rim(&self) -> Background { self.grad(self.lit("line", -0.09), self.lit("line", 0.01)) }
-    pub fn rim_on(&self) -> Background { let a = self.c("accent"); self.grad(self.lit("accent", 0.08), a.opacity(1. - 0.5 * self.st.depth.min(1.))) }
-    /// `e` as a box with that edge round a flat `face`: its own background is the edge, the face lies on it a pixel in. Before `e`'s other children.
-    pub fn boxed<E: Styled + ParentElement>(&self, e: E, face: Hsla, rim: Background) -> E { e.relative().rounded(self.r(3.)).bg(rim).child(div().absolute().top(px(1.)).left(px(1.)).right(px(1.)).bottom(px(1.)).rounded(self.r(2.)).bg(face)) }
-    /// A thing to press: an outline round a face lit along its top edge.
-    fn bevel<E: Styled + ParentElement>(&self, e: E, edge: Hsla, face: Background, lit: Hsla) -> E {
-        let r = self.r(2.); e.relative().rounded(self.r(3.)).bg(edge).children((!self.flat()).then(|| div().absolute().top(px(1.)).left(px(1.)).right(px(1.)).bottom(px(1.)).rounded(r).bg(lit))).child(div().absolute().top(px(if self.flat() { 1. } else { 2. })).left(px(1.)).right(px(1.)).bottom(px(1.)).rounded(r).bg(face))
-    }
-    pub fn key<E: Styled + ParentElement>(&self, e: E, on: bool) -> E { if on { self.bevel(e, mix(self.c("accent"), self.dark(), self.st.depth * 2.), self.on(), self.c("accent").opacity(0.75)) } else { self.bevel(e, self.seam(), self.grad(self.lit("panel", 0.125), self.lit("panel", 0.066)), self.lit("panel", 0.19)) } }
-    /// The one thing to press in a place: all accent.
-    fn call<E: Styled + ParentElement>(&self, e: E) -> E { self.bevel(e, mix(self.c("accent"), self.dark(), self.st.depth * 2.), self.grad(self.lit("accent", 0.07), self.lit("accent", -0.03)), self.lit("accent", 0.2)) }
-    /// A field: what can be read or set, a little below the panel.
-    pub fn well(&self, d: Div) -> Div { d.bg(self.c("view")).border_1().border_color(mix(self.c("line"), self.shade("panel", 0.055), self.st.depth * 2.)).rounded(self.r(2.)) }
-    pub fn ic(&self, n: &'static str, size: f32, tok: &str) -> AnyElement { crate::art::icon(n, size * crate::scale::s(), theme::color(self.light, tok)) }
-}
-pub(super) fn one_line(t: impl Into<SharedString>) -> Div { div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(t.into()) }
-
 /// A bevelled button: icon, words, hotkey in its tip. `on`: it is in force.
 pub(super) fn button(cx: &mut Context<Backplane>, l: &Look, id: &str, icon: Option<&'static str>, label: &str, tip: &str, key: &str, on: bool, act: &str) -> Stateful<Div> {
     let (idc, actc) = (id.to_string(), act.to_string());
-    l.key(with_rect(div().id(SharedString::from(format!("shell-{id}"))), move || format!("shell:{idc}")), on).map(theme::heads).flex_none().h(l.h(26.)).px(px(9.)).flex().items_center().gap(px(6.)).cursor_pointer().text_color(l.c("text"))
-        .hover(|s| s.bg(l.rim_on())).tooltip(crate::keys::tip(if tip.is_empty() { label } else { tip }, key, l.light))
+    l.key(with_rect(div().id(SharedString::from(format!("shell-{id}"))), move || format!("shell:{idc}")), on).flex_none().h(l.h(26.)).px(px(9.)).flex().items_center().gap(px(6.)).cursor_pointer().tooltip(crate::keys::tip(if tip.is_empty() { label } else { tip }, key, l.light))
         .children(icon.map(|i| l.ic(i, 14., if on { "accent" } else { "text" }))).when(!label.is_empty(), |d| d.child(one_line(trs(label))))
         .on_click(cx.listener(move |this, _, w, cx| press(this, &actc, w, cx)))
 }
@@ -388,8 +340,8 @@ fn glyph(cx: &mut Context<Backplane>, l: &Look, id: &str, icon: &'static str, ti
 /// A tab: the one on show is lit, with the accent along its top, and runs into the panel under it.
 fn tab(l: &Look, id: String, icon: &'static str, label: String, on: bool) -> Stateful<Div> {
     with_rect(div().id(SharedString::from(format!("shell-{id}"))), { let id = id.clone(); move || format!("shell:{id}") }).map(theme::heads).relative().h_full().px(px(10.)).flex().flex_shrink().min_w_0().items_center().gap(px(6.)).cursor_pointer()
-        .when(on && l.st.underline, |d| d.child(div().absolute().left_0().right_0().bottom_0().h(px(2.)).bg(l.c("accent"))))
-        .when(on && !l.st.underline, |d| d.child(div().absolute().inset_0().bg(l.seam()).child(div().absolute().top_0().left(px(1.)).right(px(1.)).bottom_0().bg(l.grad(l.lit("panel", 0.105), l.c(theme::ground())))).child(div().absolute().top_0().left(px(1.)).right(px(1.)).h(px(2.)).bg(l.c("accent")))))
+        .when(on && l.st().underline, |d| d.child(div().absolute().left_0().right_0().bottom_0().h(px(2.)).bg(l.c("accent"))))
+        .when(on && !l.st().underline, |d| d.child(div().absolute().inset_0().bg(l.seam()).child(div().absolute().top_0().left(px(1.)).right(px(1.)).bottom_0().bg(l.grad(l.lit("panel", 0.105), l.c(theme::ground())))).child(div().absolute().top_0().left(px(1.)).right(px(1.)).h(px(2.)).bg(l.c("accent")))))
         .text_color(l.c(if on { "text" } else { "dim" })).hover(|s| s.text_color(l.c("text")))
         .when(on, |d| d.font_weight(FontWeight::SEMIBOLD)).when(!icon.is_empty(), |d| d.child(l.ic(icon, 13., if on { "accent" } else { "faint" }))).child(one_line(label).relative())
 }
@@ -418,8 +370,8 @@ pub fn top(app: &mut Backplane, window: &mut Window, cx: &mut Context<Backplane>
     let pages = div().flex_1().min_w_0().h_full().flex().items_center().justify_center().text_color(l.c("faint")).child(one_line(name));
     let wide = f32::from(window.viewport_size().width) >= 1250. * crate::scale::s();
     row.child(pages)
-        .child(l.boxed(with_rect(div().id("shell-palette"), || "shell:palette".into()), l.c("view"), l.rim()).flex_none().w(tpx(if wide { 240. } else { 150. })).h(l.h(24.)).mx(px(6.)).px(px(8.)).flex().items_center().gap(px(6.)).text_color(l.c("faint")).cursor_pointer()
-            .hover(|s| s.bg(l.rim_on())).child(l.ic("search", 13., "faint")).child(one_line(trs("Jump or run a command"))).child(div().flex_1())
+        .child(l.well(with_rect(div().id("shell-palette"), || "shell:palette".into())).flex_none().w(tpx(if wide { 240. } else { 150. })).h(l.h(24.)).mx(px(6.)).px(px(8.)).flex().items_center().gap(px(6.)).text_color(l.c("faint")).cursor_pointer()
+            .hover(|s| s.border_color(l.c("accent"))).child(l.ic("search", 13., "faint")).child(one_line(trs("Jump or run a command"))).child(div().flex_1())
             .when(wide, |d| d.child(div().flex_none().text_size(tpx(11.)).child(crate::keys::hint(&app.local, "palette")))).on_click(cx.listener(|this, _, w, cx| press(this, "ui:palette", w, cx))))
         .child(glyph(cx, &l, "improve", "improve", "Improvements", "", "ui:none").on_click(cx.listener(|this, _, _, cx| super::improvements::toggle(this, cx)))) // i18n-ok: drawn through trs
         .child(glyph(cx, &l, "settings", "settings", "Settings", "", "ui:settings")).child(div().w(px(6.))).into_any_element() // i18n-ok: drawn through trs
@@ -452,12 +404,12 @@ pub fn tools(app: &mut Backplane, cx: &mut Context<Backplane>) -> AnyElement {
     let sep = |l: &Look| div().flex_none().w(px(1.)).h(l.h(18.)).mx(px(4.)).bg(l.c("line"));
     let design = shown_name(app);
     let dirty = st["modified"].as_array().is_some_and(|m| !m.is_empty());
-    let mut row = div().id("shell-tools").flex_none().h(l.h(38.)).w_full().px(px(8.)).flex().items_center().gap(px(6.)).overflow_hidden().bg(l.tools()).border_t_1().border_color(mix(l.c("rule"), l.shade("panel", 0.1), l.st.depth * 2.)).map(theme::heads).child(crate::art::probe("shell:tools"));
+    let mut row = div().id("shell-tools").flex_none().h(l.h(38.)).w_full().px(px(8.)).flex().items_center().gap(px(6.)).overflow_hidden().bg(l.tools()).border_t_1().border_color(mix(l.c("rule"), l.shade("panel", 0.1), l.st().depth * 2.)).map(theme::heads).child(crate::art::probe("shell:tools"));
     if matches!(k.as_str(), "PCB" | "SCH") { // i18n-ok: an id or a number
         row = row.child(glyph(cx, &l, "undo", "undo", "Undo", "Ctrl+Z", "k:common.Interactive.undo")).child(glyph(cx, &l, "redo", "redo", "Redo", "Ctrl+Y", "k:common.Interactive.redo")) // i18n-ok: drawn through trs
             .child(button(cx, &l, "save", Some("save"), "Save", "Save", "Ctrl+S", dirty, "k:common.Control.save")).child(sep(&l)); // i18n-ok: drawn through trs
     }
-    row = row.child(l.key(with_rect(div().id("shell-design"), || "shell:design".into()), false).flex_shrink().min_w_0().h(l.h(26.)).px(px(8.)).flex().items_center().gap(px(6.)).cursor_pointer().hover(|s| s.bg(l.rim_on()))
+    row = row.child(l.key(with_rect(div().id("shell-design"), || "shell:design".into()), false).flex_shrink().min_w_0().h(l.h(26.)).px(px(8.)).flex().items_center().gap(px(6.)).cursor_pointer()
         .tooltip(crate::keys::tip("Projects and threads", "", l.light)).child(l.ic("circuit-board", 14., "accent")).child(one_line(design).font_weight(FontWeight::SEMIBOLD)).child(l.ic("chevron-down", 12., "dim")).on_click(cx.listener(|this, _, w, cx| press(this, "ui:projects", w, cx))))
         .when(dirty, |d| d.child(div().flex_none().text_color(l.c("warn")).child(trs("Not saved")))).child(sep(&l));
     if k == "PCB" { row = row.child(button(cx, &l, "update", Some("download"), "Update from schematic", "Bring the schematic's changes onto the board", "F8", false, "pcb:common.Control.updatePcbFromSchematic")).child(button(cx, &l, "refill", Some("zone"), "Refill zones", "", "B", false, "pcb:pcbnew.ZoneFiller.zoneFillAll")); } // i18n-ok: drawn through trs
@@ -466,7 +418,7 @@ pub fn tools(app: &mut Backplane, cx: &mut Context<Backplane>) -> AnyElement {
     if st["kicad_busy"] == true { row = row.child(div().text_color(l.c("dim")).child(trs("KiCad is working…"))); }
     // Order: the fabrication panel (its own page says what is ready and what is not)
     if app.screens.mgmt.state()["panels"].as_array().is_some_and(|p| p.iter().any(|x| x["id"] == "fab")) {
-        row = row.child(l.call(with_rect(div().id("shell-order"), || "shell:order".into())).flex_none().h(l.h(26.)).px(px(12.)).flex().items_center().gap(px(6.)).cursor_pointer().text_color(l.c("on-accent")).font_weight(FontWeight::BOLD).hover(|s| s.opacity(0.9))
+        row = row.child(l.fill(with_rect(div().id("shell-order"), || "shell:order".into()), "accent").flex_none().h(l.h(26.)).px(px(12.)).flex().items_center().gap(px(6.)).cursor_pointer()
             .tooltip(crate::keys::tip("What a board house needs, and what is missing", "", l.light)).child(l.ic("shopping-cart", 14., "on-accent")).child(trs("Order")).on_click(cx.listener(|this, _, _, cx| open_panel(this, "fab", cx))));
     }
     row.into_any_element()
@@ -479,10 +431,10 @@ fn layers(app: &mut Backplane, l: &Look, cx: &mut Context<Backplane>) -> AnyElem
     ls.sort_by_key(|(id, _)| layer_order(id));
     let vis: BTreeSet<&str> = st["visible"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     let active = st["active"].as_str().unwrap_or("").to_string(); let mode = st["inactive"].as_str().unwrap_or("").to_string();
-    let mut seg = l.boxed(div().flex().p(px(1.)), l.c("view"), l.rim());
+    let mut seg = kit::track(l.light);
     for (m, label) in [("ILDM_NORMAL", "Show"), ("ILDM_DIMMED", "Dim"), ("ILDM_HIDDEN", "Hide")] { // i18n-ok: drawn through trs
         let on = mode == m;
-        seg = seg.child(with_rect(div().id(label), move || format!("shell:inactive:{m}")).px(px(9.)).h(l.h(22.)).flex().items_center().cursor_pointer().rounded(l.r(2.)).when(on, |d| d.bg(l.on())).relative().text_color(l.c(if on { "text" } else { "dim" })).child(trs(label))
+        seg = seg.child(kit::segment(l.light, with_rect(div().id(label), move || format!("shell:inactive:{m}")), on).px(px(9.)).h(l.h(22.)).flex().items_center().child(trs(label))
             .on_click(cx.listener(move |this, _, _, cx| { this.screens.shell.wish("inactive", json!(m)); tell(this, json!({"op": "inactive", "mode": m})); cx.notify(); })));
     }
     let mut list = div().id("shell-layers").flex_1().min_h_0().overflow_y_scroll().pb(px(8.)).flex().flex_col();
@@ -525,7 +477,7 @@ fn outline(app: &mut Backplane, l: &Look, cx: &mut Context<Backplane>) -> AnyEle
     // a part picked on the canvas opens its group here, once
     let key = sel.iter().cloned().collect::<Vec<_>>().join(",");
     if app.screens.shell.seen_sel != key { app.screens.shell.seen_sel = key; if sel.len() == 1 { if let Some(r) = sel.first() { let g = group_of(r).to_string(); app.screens.shell.shut.remove(&g); app.screens.shell.open.insert(g); } } }
-    let search = div().flex_none().p(px(6.)).border_b_1().border_color(l.c("rule")).child(l.boxed(with_rect(div().id("shell-find"), || "shell:find".into()), l.c("view"), l.rim()).h(l.h(26.)).px(px(8.)).flex().items_center().gap(px(6.)).child(l.ic("search", 13., "faint")).child(div().flex_1().min_w_0().child(field)));
+    let search = div().flex_none().p(px(6.)).border_b_1().border_color(l.c("rule")).child(l.well(with_rect(div().id("shell-find"), || "shell:find".into())).h(l.h(26.)).px(px(8.)).flex().items_center().gap(px(6.)).child(l.ic("search", 13., "faint")).child(div().flex_1().min_w_0().child(field)));
     let mut list = div().id("shell-outline").flex_1().min_h_0().overflow_y_scroll().pb(px(8.)).flex().flex_col();
     if d.is_none() { list = list.child(div().p_3().text_color(l.c("dim")).child(trs("Reading the design…"))); }
     let d = d.unwrap_or_default(); let hit = |t: &str| q.is_empty() || t.to_lowercase().contains(&q);
@@ -573,9 +525,9 @@ fn pair(l: &Look, name: &str, a: &'static str, av: String, b: &'static str, bv: 
 }
 /// The side a part is on: the other one, pressed, flips it.
 fn sides(cx: &mut Context<Backplane>, l: &Look, back: bool) -> Div {
-    let mut seg = l.boxed(div().map(theme::heads).flex().flex_none().p(px(1.)), l.c("view"), l.rim());
+    let mut seg = kit::track(l.light);
     for (label, on) in [("Front", !back), ("Back", back)] { // i18n-ok: drawn through trs
-        seg = seg.child(with_rect(div().id(label), move || format!("shell:side:{label}")).h(l.h(22.)).px(px(12.)).flex().items_center().cursor_pointer().rounded(l.r(2.)).when(on, |d| d.bg(l.on())).relative().text_color(l.c(if on { "text" } else { "dim" })).child(trs(label))
+        seg = seg.child(kit::segment(l.light, with_rect(div().id(label), move || format!("shell:side:{label}")), on).h(l.h(22.)).px(px(12.)).flex().items_center().child(trs(label))
             .on_click(cx.listener(move |this, _, w, cx| if !on { press(this, "pcb:pcbnew.InteractiveEdit.flip", w, cx) })));
     }
     row_of(l, "Side").child(seg) // i18n-ok: drawn through trs
@@ -633,8 +585,8 @@ fn inspector(app: &mut Backplane, cx: &mut Context<Backplane>) -> AnyElement {
         }
     }
     div().size_full().flex().flex_col().child(col)
-        .when(n > 0, |d| d.child(div().flex_none().p(px(10.)).border_t_1().border_color(l.c("rule")).child(l.boxed(with_rect(div().id("shell-ask"), || "shell:ask".into()), l.c("view"), l.rim()).map(theme::heads).h(l.h(34.)).px(px(10.)).flex().items_center().gap(px(8.)).cursor_pointer().text_color(l.c("dim"))
-            .hover(|s| s.bg(l.rim_on())).child(l.ic("message-square", 14., "accent")).child(one_line(trs("Ask the agent about the selection"))).on_click(cx.listener(|this, _, w, cx| press(this, "ui:ask", w, cx))))))
+        .when(n > 0, |d| d.child(div().flex_none().p(px(10.)).border_t_1().border_color(l.c("rule")).child(l.well(with_rect(div().id("shell-ask"), || "shell:ask".into())).map(theme::heads).h(l.h(34.)).px(px(10.)).flex().items_center().gap(px(8.)).cursor_pointer().text_color(l.c("dim"))
+            .hover(|s| s.border_color(l.c("accent"))).child(l.ic("message-square", 14., "accent")).child(one_line(trs("Ask the agent about the selection"))).on_click(cx.listener(|this, _, w, cx| press(this, "ui:ask", w, cx))))))
         .into_any_element()
 }
 fn kind_word(k: &str) -> &'static str { match k { "part" => "Parts", "symbol" => "Symbols", "track" => "Tracks", "via" => "Vias", "zone" => "Zones", "pad" => "Pads", _ => "Other items" } } // i18n-ok: drawn through trs
@@ -662,7 +614,7 @@ pub fn stage(app: &mut Backplane, page: AnyElement, cx: &mut Context<Backplane>)
         if k == "PCB" {
             let a = st["active"].as_str().unwrap_or("").to_string();
             let name = st["layers"].as_array().into_iter().flatten().find(|x| x[0] == a.as_str()).and_then(|x| x[1].as_str()).unwrap_or("").to_string();
-            if !a.is_empty() { bar = bar.child(l.key(with_rect(div().id("shell-active"), || "shell:active-layer".into()), false).flex_none().h(l.h(26.)).px(px(8.)).flex().items_center().gap(px(6.)).cursor_pointer().hover(|s| s.bg(l.rim_on()))
+            if !a.is_empty() { bar = bar.child(l.key(with_rect(div().id("shell-active"), || "shell:active-layer".into()), false).flex_none().h(l.h(26.)).px(px(8.)).flex().items_center().gap(px(6.)).cursor_pointer()
                 .tooltip(crate::keys::tip("The layer drawn on: press for the layers", "", l.light)).child(div().size(px(11.)).rounded(l.r(2.)).bg(swatch(&st, &a))).child(name).on_click(cx.listener(|this, _, _, cx| show(this, "layers", cx)))); }
         }
         if matches!(k.as_str(), "PCB" | "SCH") { // i18n-ok: an id or a number
@@ -685,7 +637,7 @@ pub fn stage(app: &mut Backplane, page: AnyElement, cx: &mut Context<Backplane>)
         for (n, t) in shelf.iter().enumerate() {
             if t.0.is_empty() { s = s.child(div().h(px(1.)).my(px(3.)).mx(px(4.)).bg(l.c("line"))); continue }
             let on = tool_on(t, &tool); let act = t.3; let name = t.1;
-            s = s.child(with_rect(div().id(("shell-tool", n)), move || format!("shell:tool:{name}")).h(l.h(30.)).w_full().flex().items_center().justify_center().rounded(l.r(2.)).cursor_pointer().when(on, |d| l.key(d, true)).when(!on, |d| d.hover(|s| s.bg(l.c("raise"))))
+            s = s.child(with_rect(div().id(("shell-tool", n)), move || format!("shell:tool:{name}")).h(l.h(30.)).w_full().flex().items_center().justify_center().cursor_pointer().map(|d| if on { l.key(d, true) } else { kit::quiet(l.light, d) })
                 .tooltip(crate::keys::tip(t.1, t.2, l.light)).child(l.ic(t.0, 17., if on { "text" } else { "dim" })).on_click(cx.listener(move |this, _, w, cx| press(this, act, w, cx))));
         }
         area = area.child(s);
@@ -883,7 +835,7 @@ pub fn docks(app: &mut Backplane, window: &mut Window, cx: &mut Context<Backplan
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, _, cx| { cx.stop_propagation(); let was = dock(this).clone(); if let Some(f) = was.floats.iter().find(|f| f.group.tabs.contains(&on)) { let from = f.at; *this.screens.shell.held.borrow_mut() = Some(Held::Size { on: on.clone(), start: pt(e.position), from, was }); } })).into_any_element();
             let to = if matches!(g.on.as_str(), "thread" | "projects") { &mut out.mid } else { &mut out.top }; to.push(frame); to.push(f.into_any_element()); out.top.push(grip); // i18n-ok: ids
         } else {
-            if l.st.edge > 0. { out.low.push(put(div(), R::new(r.x - 1., r.y - 1., r.w + 2., r.h + 2.)).rounded(l.r(1.)).bg(l.grad(mix(l.c("line"), l.c("accent"), l.st.edge), l.c("line"))).into_any_element()); }
+            if l.st().edge > 0. { out.low.push(put(div(), R::new(r.x - 1., r.y - 1., r.w + 2., r.h + 2.)).rounded(l.r(1.)).bg(l.grad(mix(l.c("line"), l.c("accent"), l.st().edge), l.c("line"))).into_any_element()); }
             out.low.push(f.into_any_element());
         }
     }
@@ -938,7 +890,7 @@ pub fn docks(app: &mut Backplane, window: &mut Window, cx: &mut Context<Backplan
             // a small window with the part that would be taken filled in
             let part = |d: Div| match side { None => d.inset_0(), Some(docking::Side::Left) => d.left_0().top_0().bottom_0().w(relative(if edge { 0.3 } else { 0.5 })), Some(docking::Side::Right) => d.right_0().top_0().bottom_0().w(relative(if edge { 0.3 } else { 0.5 })), Some(docking::Side::Top) => d.left_0().right_0().top_0().h(relative(if edge { 0.3 } else { 0.5 })), Some(docking::Side::Bottom) => d.left_0().right_0().bottom_0().h(relative(if edge { 0.3 } else { 0.5 })) };
             let name = format!("shell:guide:{}", match &t { Target::Beside { side, .. } => format!("{side:?}"), Target::Edge(side) => format!("Edge{side:?}"), _ => "Tab".into() }); // i18n-ok: ids
-            let box_ = put(div(), q).occlude().shadow_lg(); let box_ = if on { l.call(box_) } else { l.key(box_, false) };
+            let box_ = put(div(), q).occlude().shadow_lg(); let box_ = if on { l.fill(box_, "accent") } else { l.key(box_, false) };
             out.over.push(box_.absolute().flex().items_center().justify_center().children(spy(move || name)).child(div().relative().w(px(w)).h(px(w)).border_1().border_color(b).child(part(div().absolute()).bg(a.opacity(if on { 0.9 } else { 0.7 })))).into_any_element());
         }
         if tag {

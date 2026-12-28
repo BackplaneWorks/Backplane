@@ -94,11 +94,6 @@ pub fn on_key(this: &mut Backplane, key: &str, cx: &mut Context<Backplane>) -> b
     true
 }
 
-fn tick(light: bool, on: bool) -> Div {
-    let c = |n: &str| theme::color(light, n);
-    let b = div().w(px(16.)).h(px(16.)).mt(px(2.)).flex_shrink_0().flex().items_center().justify_center().border_1();
-    if on { b.bg(c("accent")).border_color(c("accent")).child(crate::art::icon("check", 12., c("on-accent"))) } else { b.bg(c("view")).border_color(c("line")) }
-}
 /// A value as set or as proposed: a small plate, the proposed one edged in the accent. An empty value reads "not set".
 fn plate(light: bool, text: &str, proposed: bool) -> Div {
     let c = |n: &str| theme::color(light, n);
@@ -117,15 +112,14 @@ fn item_el(cx: &mut Context<Backplane>, light: bool, p: &Proposal, it: &Item, i:
     let row = with_rect(div().id(SharedString::from(format!("proposal-item-{i}"))), || format!("proposal:item:{i}")).flex().items_start().gap_3().px_4().py_3().when(i > 0, |d| d.border_t_1().border_color(c("line")));
     if !many || p.stale { return row.child(words).into_any_element() }
     let (ask, key) = (p.ask.clone(), it.key.clone());
-    row.cursor_pointer().hover(|s| s.bg(c("panel"))).when(!on, |d| d.opacity(0.55)).child(tick(light, on)).child(words)
+    row.cursor_pointer().hover(|s| s.bg(c("panel"))).when(!on, |d| d.opacity(0.55)).child(super::kit::tick(light, on).mt(px(2.))).child(words)
         .on_click(cx.listener(move |this, _, _, cx| { this.screens.proposal_modal.toggle(&ask, &key); cx.notify(); })).into_any_element()
 }
 fn button(cx: &mut Context<Backplane>, light: bool, id: &'static str, label: String, value: Option<String>, primary: bool) -> AnyElement {
-    let c = |n: &str| theme::color(light, n);
     let d = with_rect(crate::ui::flex_label().id(id), || format!("proposal:{id}")).px_4().py(px(6.)).text_size(crate::scale::tpx(12.)).border_1();
-    let d = if primary { d.bg(c("accent")).text_color(c("on-accent")).border_color(c("accent")).font_weight(FontWeight::SEMIBOLD) } else { d.bg(c("panel")).border_color(c("line")).text_color(c("text")) };
+    let d = super::kit::button(light, d, primary);
     match value {
-        Some(v) => d.cursor_pointer().hover(|s| s.opacity(0.9)).child(label).on_click(cx.listener(move |this, _, _, cx| { this.screens.proposal_modal.clear_refused(); let _ = this.tx.try_send(super::asks::answer(&v)); cx.notify(); })).into_any_element(),
+        Some(v) => d.cursor_pointer().child(label).on_click(cx.listener(move |this, _, _, cx| { this.screens.proposal_modal.clear_refused(); let _ = this.tx.try_send(super::asks::answer(&v)); cx.notify(); })).into_any_element(),
         None => d.opacity(0.45).child(label).into_any_element(),
     }
 }

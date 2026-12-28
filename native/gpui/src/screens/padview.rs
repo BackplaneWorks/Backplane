@@ -91,9 +91,8 @@ impl Backplane {
 }
 
 fn tool_button(cx: &mut Context<Backplane>, light: bool, id: &'static str, rect: &'static str, label: String, tool: Tool, on: bool) -> impl IntoElement {
-    let c = |n: &str| theme::color(light, n);
-    with_rect(div().id(id), || rect.to_string()).h(crate::scale::tpx(26.)).px_3().flex().items_center().border_1().text_size(crate::scale::tpx(12.)).cursor_pointer()
-        .border_color(if on { c("accent") } else { c("line") }).bg(if on { c("accent") } else { c("panel") }).text_color(if on { c("on-accent") } else { c("text") }).child(label)
+    with_rect(div().id(id), || rect.to_string()).h(crate::scale::tpx(26.)).px_3().flex().items_center().text_size(crate::scale::tpx(12.)).cursor_pointer()
+        .map(|d| super::kit::choice(light, d, on)).child(label)
         .on_click(cx.listener(move |this, _, window, cx| { this.pad_commit_length(window, cx); this.pad_with(cx, |p| p.pad.set_tool(tool)); }))
 }
 
@@ -163,8 +162,8 @@ pub fn view(cx: &mut Context<Backplane>, window: &mut Window, light: bool, l: &c
                 .child(div().flex_1()).child(swatches))
             .child(paper)
             .child(div().flex().items_center().justify_end().gap_2()
-                .child(foot_button("pad-cancel", "pad:cancel", trs("Cancel")).border_1().border_color(c("line")).cursor_pointer().on_click(cx.listener(|this, _, window, cx| { this.pad_close(window, cx); })))
-                .child(foot_button("pad-attach", "pad:attach", trs("Attach")).bg(c("accent")).text_color(c("on-accent")).when(empty, |d| d.opacity(0.45)).when(!empty, |d| d.cursor_pointer()).on_click(cx.listener(|this, _, window, cx| this.pad_attach(window, cx))))))
+                .child(foot_button("pad-cancel", "pad:cancel", trs("Cancel")).cursor_pointer().map(|d| super::kit::plain(light, d)).on_click(cx.listener(|this, _, window, cx| { this.pad_close(window, cx); })))
+                .child(foot_button("pad-attach", "pad:attach", trs("Attach")).map(|d| super::kit::call(light, d)).when(empty, |d| d.opacity(0.45)).when(!empty, |d| d.cursor_pointer()).on_click(cx.listener(|this, _, window, cx| this.pad_attach(window, cx))))))
         .into_any_element())
 }
 

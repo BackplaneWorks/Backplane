@@ -1,6 +1,6 @@
 //! The Theme panel (Window, Theme): every theme there is, and what the one in force is made of, changed while it is looked at. A change belongs to
 //! the theme it was made on and to this device (local.rs `tweaks`); it can be taken back, or kept as a theme file of the person's own (theme.rs).
-use super::{docking::R, shell::{self, one_line, row_of, section, Look}};
+use super::{docking::R, kit::{self, one_line, Look}, shell::{self, row_of, section}};
 use crate::{i18n::{tf, trs}, scale::tpx, theme, ui::with_rect, Backplane};
 use gpui::{prelude::*, *};
 
@@ -27,9 +27,8 @@ pub fn slid(app: &mut Backplane, s: &Slide, x: f32, cx: &mut Context<Backplane>)
 /// A number as a bar filled as far as it goes: dragged, or pressed twice for the theme's own.
 fn slider(l: &Look, app: &Backplane, key: String, name: &str, part: f32, shown: String, fill: Background, cx: &mut Context<Backplane>) -> Div {
     let (at, k, k2, k3) = (app.screens.shell.slides.clone(), key.clone(), key.clone(), key.clone());
-    row_of(l, name).child(with_rect(l.well(div().flex_1().min_w_0().h(tpx(22.)).relative().overflow_hidden()).id(SharedString::from(format!("theme-{key}"))), move || format!("theme:{k3}")).cursor(CursorStyle::ResizeLeftRight).hover(|s| s.border_color(l.c("accent")))
+    row_of(l, name).child(with_rect(super::kit::slide_in(l.light, part, fill).flex_1().min_w_0().id(SharedString::from(format!("theme-{key}"))), move || format!("theme:{k3}")).cursor(CursorStyle::ResizeLeftRight).hover(|s| s.border_color(l.c("accent")))
         .child(canvas(move |b, _, _| { at.borrow_mut().insert(k, R::new(f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height))); }, |_, _, _, _| {}).absolute().inset_0())
-        .child(div().absolute().left_0().top_0().bottom_0().w(relative(part.clamp(0., 1.))).bg(fill).border_r_2().border_color(l.c("accent")))
         .child(div().absolute().inset_0().px(px(8.)).flex().items_center().text_size(tpx(12.)).child(shown))
         .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, _, cx| {
             cx.stop_propagation();
@@ -42,7 +41,7 @@ fn choice(l: &Look, key: &'static str, name: &str, now: &str, of: &[(&str, &str)
     let mut row = div().flex_1().min_w_0().flex().flex_wrap().gap(px(4.)).py(px(2.));
     for (v, label) in of {
         let on = *v == now; let (v, tag) = (v.to_string(), format!("theme:{key}:{v}"));
-        row = row.child(l.key(with_rect(div().id(SharedString::from(tag.clone())), move || tag), on).h(l.h(24.)).px(px(9.)).flex().items_center().cursor_pointer().text_size(tpx(12.)).text_color(l.c(if on { "text" } else { "dim" })).hover(|s| s.bg(l.rim_on())).child(one_line(trs(label)).relative())
+        row = row.child(l.key(with_rect(div().id(SharedString::from(tag.clone())), move || tag), on).h(l.h(24.)).px(px(9.)).flex().items_center().cursor_pointer().text_size(tpx(12.)).text_color(l.c(if on { "text" } else { "dim" })).child(one_line(trs(label)).relative())
             .on_click(cx.listener(move |this, _, _, cx| put(this, key, &v, cx))));
     }
     row_of(l, name).child(row)
@@ -102,7 +101,7 @@ pub fn panel(app: &mut Backplane, l: &Look, cx: &mut Context<Backplane>) -> AnyE
     }
     // kept or taken back
     let any = changed != theme::Skin::default(); let own = app.local.theme.starts_with("file:"); // i18n-ok: an id
-    let act = |id: &'static str, label: &str, on: bool, cx: &mut Context<Backplane>| l.key(with_rect(div().id(id), move || format!("theme:{id}")), false).h(l.h(26.)).px(px(10.)).flex().items_center().map(theme::heads).when(!on, |d| d.opacity(0.45)).when(on, |d| d.cursor_pointer().hover(|s| s.bg(l.rim_on())).on_click(cx.listener(move |this, _, _, cx| pressed(this, id, cx)))).child(one_line(trs(label)).relative());
+    let act = |id: &'static str, label: &str, on: bool, cx: &mut Context<Backplane>| l.key(with_rect(div().id(id), move || format!("theme:{id}")), false).h(l.h(26.)).px(px(10.)).flex().items_center().when(!on, |d| d.opacity(0.45)).when(on, |d| d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| pressed(this, id, cx)))).child(one_line(trs(label)).relative());
     let mut foot = div().flex_none().p(px(8.)).border_t_1().border_color(l.c("rule")).flex().flex_wrap().gap(px(6.)).child(act("reset", "Undo changes", any, cx)); // i18n-ok: drawn through trs
     if own { foot = foot.child(act("update", "Save", any, cx)); } // i18n-ok: drawn through trs
     foot = foot.child(act("save", "Save as new", true, cx)).child(act("folder", "Theme files", true, cx)); // i18n-ok: drawn through trs

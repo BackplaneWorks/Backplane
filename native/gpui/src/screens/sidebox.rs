@@ -60,9 +60,8 @@ pub fn btw(cx: &mut Context<Backplane>, light: bool, b: &Value) -> Option<AnyEle
 }
 
 fn btn(cx: &mut Context<Backplane>, light: bool, id: &'static str, label: &'static str, main: bool, f: impl Fn(&mut Backplane, &mut Context<Backplane>) + 'static) -> Stateful<Div> {
-    let c = |n: &str| theme::color(light, n);
     let d = crate::ui::with_rect(crate::ui::compact_action().id(id), || format!("ui:{id}")).px_3().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1();
-    (if main { d.bg(c("accent")).text_color(c("on-accent")).border_color(c("accent")) } else { d.bg(c("raise")).border_color(c("line")) }).child(crate::i18n::trs(label)).on_click(cx.listener(move |this, _, _, cx| { f(this, cx); cx.notify(); }))
+    super::kit::button(light, d, main).child(crate::i18n::trs(label)).on_click(cx.listener(move |this, _, _, cx| { f(this, cx); cx.notify(); }))
 }
 
 /// The masked box: `/secret` opened it here, or an agent asked for this secret.
@@ -70,7 +69,7 @@ pub fn secret(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String,
     if !b.is_object() { return None }
     let c = |n: &str| theme::color(light, n);
     let (name, purpose, err, packed) = (string(b, "name"), string(b, "purpose"), string(b, "err"), string(b, "save"));
-    let input = |n: &str| fields.get(n).map(|s| div().px_2().py_1().border_1().border_color(c("line")).bg(c("view")).child(s.input.clone()));
+    let input = |n: &str| fields.get(n).map(|s| div().px_2().py_1().map(|d| super::kit::well(light, d)).child(s.input.clone()));
     let head = if name.is_empty() { crate::i18n::trs("A secret for this chat. Agents use it by name and never see the value.") } else { crate::i18n::tf("gpui.sidebox.secret", &[("name", name.as_str().into())]) };
     let drop = name.clone();
     /* i18n-ok: button labels drawn through trs in btn */ let mut row = crate::ui::action_row().gap_2().child(btn(cx, light, "secret-save", "Save", true, move |this, cx| { super::settings::save_vault(this, &Btn { label: "Save".into(), action: "secret-save".into(), value: packed.clone(), on: true }, cx); }))

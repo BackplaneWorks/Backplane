@@ -561,11 +561,9 @@ pub fn panel(app: &mut Backplane, d: &Value, bottom: bool, light: bool, cx: &mut
         let rechecking = app.screens.mgmt.bom.rechecking;
         let pill = |id: &'static str, f: StockFilter, label: String, tone: &'static str| {
             let active = sf == f;
-            div().id(id).min_w_0().max_w_full().px(px(6.)).min_h(crate::scale::tpx(20.)).py(px(1.)).flex().items_center().border_1()
-                .border_color(c(if active { "accent" } else { "line" }))
-                .bg(c(if active { "raise" } else { "panel" }))
-                .text_color(c(if active { "accent" } else { tone }))
-                .cursor_pointer().hover(|s| s.bg(c("raise")))
+            div().id(id).min_w_0().max_w_full().px(px(6.)).min_h(crate::scale::tpx(20.)).py(px(1.)).flex().items_center()
+                .map(|d| super::kit::choice(light, d, active)).when(!active, |d| d.text_color(c(tone)))
+                .cursor_pointer()
                 .child(div().min_w_0().child(label))
                 .on_click(cx.listener(move |this, _, _, cx| { this.screens.mgmt.bom.stock_filter = f; cx.notify(); }))
         };
@@ -579,13 +577,13 @@ pub fn panel(app: &mut Backplane, d: &Value, bottom: bool, light: bool, cx: &mut
         if let Some(note) = app.screens.mgmt.bom.recheck_note.clone() {
             bar = bar.child(div().min_w_0().max_w_full().text_color(c("dim")).child(note));
         }
-        bar = bar.child(div().id("bom-recheck").min_w_0().max_w_full().px(px(6.)).min_h(crate::scale::tpx(20.)).py(px(1.)).flex().items_center().border_1().border_color(c("line")).bg(c("raise")).text_color(c(if rechecking { "faint" } else { "text" })).cursor_pointer().hover(|s| s.bg(c("bg")))
+        bar = bar.child(div().id("bom-recheck").min_w_0().max_w_full().px(px(6.)).min_h(crate::scale::tpx(20.)).py(px(1.)).flex().items_center().cursor_pointer().map(|d| super::kit::plain(light, d)).text_color(c(if rechecking { "faint" } else { "text" }))
             .tooltip(crate::keys::tip(&trs("Check live fab stock across every BOM line now"), "", light))
             .child(div().min_w_0().child(if rechecking { trs("Checking…") } else { trs("Check stock") }))
             .on_click(cx.listener(|this, _, _, cx| recheck_stock(this, cx))));
         let fix_prompt = fix_stock_ai_prompt(&all, d["boards"].as_u64().unwrap_or(1));
         if !fix_prompt.is_empty() {
-            bar = bar.child(div().id("bom-fix-ai").min_w_0().max_w_full().px(px(6.)).min_h(crate::scale::tpx(20.)).py(px(1.)).flex().items_center().border_1().border_color(c("accent")).bg(c("raise")).text_color(c("accent")).cursor_pointer().hover(|s| s.bg(c("bg")))
+            bar = bar.child(div().id("bom-fix-ai").min_w_0().max_w_full().px(px(6.)).min_h(crate::scale::tpx(20.)).py(px(1.)).flex().items_center().cursor_pointer().map(|d| super::kit::plain(light, d)).text_color(c("accent"))
                 .tooltip(crate::keys::tip(&trs("Ask the agent to replace out-of-stock or unmatched parts with in-stock Basic/Preferred parts"), "", light))
                 .child(div().min_w_0().child(trs("Fix stock with AI")))
                 .on_click(cx.listener(move |this, _, window, cx| { this.insert_context_into_composer(&fix_prompt, window, cx); })));
@@ -707,17 +705,16 @@ fn line_editor(app: &mut Backplane, l: &Value, light: bool, cx: &mut Context<Bac
             if !items.is_empty() { this.ctx_open(e.position, items, cx); }
         } }));
     rows = rows.child(div().flex().items_center().gap_2().child(div().text_color(c("text")).child(refs_text(l))).child(div().flex_1())
-        .child(crate::ui::with_rect(div().id("bom-dnp"), || "mgmt:bom:dnp".to_string()).px_2().h(crate::scale::tpx(20.)).flex().items_center().border_1().border_color(c(if dnp { "warn" } else { "line" })).bg(c("raise")).cursor_pointer()
-            .text_color(c(if dnp { "warn" } else { "dim" })).hover(|d| d.bg(c("bg"))).tooltip(crate::keys::tip(&trs("Do not place these parts"), "", light)).child(trs("DNP"))
+        .child(crate::ui::with_rect(div().id("bom-dnp"), || "mgmt:bom:dnp".to_string()).px_2().h(crate::scale::tpx(20.)).flex().items_center().border_1().border_color(c(if dnp { "warn" } else { "line" })).cursor_pointer().map(|d| super::kit::plain(light, d)).text_color(c(if dnp { "warn" } else { "dim" })).tooltip(crate::keys::tip(&trs("Do not place these parts"), "", light)).child(trs("DNP"))
             .on_click(cx.listener(move |this, _, _, cx| edit(this, "dnp", if dnp { "no" } else { "yes" }, cx)))));
     for (i, (_, label, _)) in EDIT.iter().enumerate() {
         rows = rows.child(div().flex().items_center().gap_2().child(div().w(crate::scale::tpx(64.)).flex_shrink_0().text_color(c("dim")).child(trs(label)))
-            .child(div().flex_1().min_w_0().px_2().py(px(2.)).border_1().border_color(c("line")).bg(c("bg")).text_size(crate::scale::tpx(12.)).child(app.screens.mgmt.bom.fields[i].clone())));
+            .child(div().flex_1().min_w_0().px_2().py(px(2.)).map(|d| super::kit::well(light, d)).text_size(crate::scale::tpx(12.)).child(app.screens.mgmt.bom.fields[i].clone())));
     }
     let b = &app.screens.mgmt.bom;
     let note = if b.sending { Some(("dim", trs("Writing…"), false)) } else { edit_note(b.said.as_ref(), b.last.as_ref()) };
     rows = rows.children(note.map(|(tone, t, offer)| div().flex().items_center().gap_2().child(div().flex_1().min_w_0().text_color(c(tone)).child(t))
-        .when(offer, |d| d.child(crate::ui::with_rect(div().id("bom-undo"), || "mgmt:bom:undo".to_string()).flex_shrink_0().px_2().h(crate::scale::tpx(20.)).flex().items_center().border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().hover(|d| d.bg(c("bg")))
+        .when(offer, |d| d.child(crate::ui::with_rect(div().id("bom-undo"), || "mgmt:bom:undo".to_string()).flex_shrink_0().px_2().h(crate::scale::tpx(20.)).flex().items_center().cursor_pointer().map(|d| super::kit::plain(light, d))
             .tooltip(crate::keys::tip(&trs("Put the old value back"), "", light)).child(trs("Undo")).on_click(cx.listener(|this, _, _, cx| undo(this, cx)))))));
     // the fab's stock for the line, interactive catalog search, and parts that could stand in for it
     let st = &l["stock"];
@@ -726,11 +723,11 @@ fn line_editor(app: &mut Backplane, l: &Value, light: bool, cx: &mut Context<Bac
     let stock_label = stock_view(st).map(|(_, tone, tip)| (tone, tip)).unwrap_or(("warn", trs("No part number assigned")));
     rows = rows.child(div().flex().items_center().gap_1().child(div().w(crate::scale::tpx(64.)).flex_shrink_0().text_color(c("dim")).child(trs("Stock")))
         .child(div().flex_1().min_w_0().text_color(c(stock_label.0)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(stock_label.1))
-        .child(div().id("bom-catalog-btn").flex_shrink_0().px_2().h(crate::scale::tpx(20.)).flex().items_center().border_1().border_color(c("accent")).bg(c("raise")).text_color(c("accent")).cursor_pointer().hover(|d| d.bg(c("bg")))
+        .child(div().id("bom-catalog-btn").flex_shrink_0().px_2().h(crate::scale::tpx(20.)).flex().items_center().cursor_pointer().map(|d| super::kit::plain(light, d)).text_color(c("accent"))
             .tooltip(crate::keys::tip(&trs("Search the fab's in-stock catalog and apply a part to this BOM line"), "", light))
             .child(trs("Search catalog"))
             .on_click({ let l2 = l.clone(); cx.listener(move |this, _, _, cx| open_catalog_search(this, &l2, cx)) }))
-        .when(!fab.is_empty(), |d| d.child(crate::ui::with_rect(div().id("bom-alts"), || "mgmt:bom:alts".to_string()).flex_shrink_0().px_2().h(crate::scale::tpx(20.)).flex().items_center().border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().hover(|d| d.bg(c("bg")))
+        .when(!fab.is_empty(), |d| d.child(crate::ui::with_rect(div().id("bom-alts"), || "mgmt:bom:alts".to_string()).flex_shrink_0().px_2().h(crate::scale::tpx(20.)).flex().items_center().cursor_pointer().map(|d| super::kit::plain(light, d))
             .child(trs("Alternatives")).on_click({ let (fab, id) = (fab.clone(), id.clone()); let need = st["need"].as_u64().unwrap_or(1); cx.listener(move |this, _, _, cx| ask_alts(this, &id, &fab, need, cx)) }))));
 
     // Inline Fab Catalog Search drawer for this line
@@ -742,16 +739,14 @@ fn line_editor(app: &mut Backplane, l: &Value, light: bool, cx: &mut Context<Bac
         let line_pkg = package(s(l, "footprint"));
         let mut box_el = div().flex().flex_col().gap_1().p_2().mt_1().border_1().border_color(c("line")).bg(c("bg"));
         box_el = box_el.child(div().flex().items_center().gap_1()
-            .child(div().flex_1().min_w_0().px_2().py(px(2.)).border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(12.)).children(app.screens.mgmt.bom.catalog.input.clone()))
-            .child(div().id("bom-cat-go").flex_shrink_0().px_2().h(crate::scale::tpx(22.)).flex().items_center().border_1().border_color(c("accent")).bg(c("raise")).text_color(c("accent")).cursor_pointer().hover(|d| d.bg(c("panel")))
+            .child(div().flex_1().min_w_0().px_2().py(px(2.)).map(|d| super::kit::well(light, d)).text_size(crate::scale::tpx(12.)).children(app.screens.mgmt.bom.catalog.input.clone()))
+            .child(div().id("bom-cat-go").flex_shrink_0().px_2().h(crate::scale::tpx(22.)).flex().items_center().cursor_pointer().map(|d| super::kit::plain(light, d)).text_color(c("accent"))
                 .child(trs("Search")).on_click(cx.listener(|this, _, _, cx| run_catalog_search(this, cx))))
-            .child(div().id("bom-cat-close").flex_shrink_0().px_2().h(crate::scale::tpx(22.)).flex().items_center().border_1().border_color(c("line")).bg(c("raise")).text_color(c("dim")).cursor_pointer().hover(|d| d.bg(c("panel")))
+            .child(div().id("bom-cat-close").flex_shrink_0().px_2().h(crate::scale::tpx(22.)).flex().items_center().cursor_pointer().map(|d| super::kit::plain(light, d)).text_color(c("dim"))
                 .child("×").on_click(cx.listener(|this, _, _, cx| { this.screens.mgmt.bom.catalog.open = false; cx.notify(); }))));
         let chip = |cid: &'static str, active: bool, label: String| {
-            div().id(cid).px(px(6.)).h(crate::scale::tpx(18.)).flex().items_center().border_1()
-                .border_color(c(if active { "accent" } else { "line" }))
-                .bg(c(if active { "raise" } else { "panel" }))
-                .text_size(crate::scale::tpx(10.)).text_color(c(if active { "accent" } else { "dim" }))
+            div().id(cid).px(px(6.)).h(crate::scale::tpx(18.)).flex().items_center()
+                .map(|d| super::kit::choice(light, d, active)).text_size(crate::scale::tpx(10.))
                 .cursor_pointer().child(label)
         };
         let mut filters = div().flex().flex_wrap().items_center().gap_1()

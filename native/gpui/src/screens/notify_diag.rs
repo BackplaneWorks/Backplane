@@ -406,37 +406,18 @@ fn section_head(light: bool, title: String, right: Option<AnyElement>) -> AnyEle
 }
 
 fn chip(light: bool, id: String, label: String, active: bool) -> gpui::Stateful<gpui::Div> {
-    let c = |n: &str| theme::color(light, n);
     div()
         .id(gpui::SharedString::from(id))
         .px(px(10.))
         .py(px(4.))
-        .border_1()
-        .border_color(if active { c("accent") } else { c("line") })
-        .bg(if active { c("accent") } else { c("raise") })
         .text_size(tpx(12.))
-        .text_color(if active { c("on-accent") } else { c("text") })
         .cursor_pointer()
+        .map(|d| super::kit::choice(light, d, active))
         .child(label)
 }
 
 fn switch_el(light: bool, id: String, is_on: bool) -> gpui::Stateful<gpui::Div> {
-    let c = |n: &str| theme::color(light, n);
-    let knob = div().size(px(12.)).bg(if is_on { gpui::rgb(0xffffff) } else { c("dim") });
-    div()
-        .id(gpui::SharedString::from(id))
-        .w(px(36.))
-        .h(px(20.))
-        .p(px(3.))
-        .flex()
-        .items_center()
-        .when(is_on, |d| d.justify_end())
-        .cursor_pointer()
-        .bg(if is_on { c("accent") } else { c("bg") })
-        .border_1()
-        .border_color(if is_on { c("accent") } else { c("rule") })
-        .hover(|s| s.border_color(if is_on { c("accent") } else { c("dim") }))
-        .child(knob)
+    super::kit::switch(light, is_on).id(gpui::SharedString::from(id))
 }
 
 /// Renders the 3-section Notifications & Push Diagnostics page in GPUI Settings.
@@ -557,8 +538,8 @@ pub fn render_page(cx: &mut Context<Backplane>, light: bool, avail: f32) -> Vec<
     } else {
         t("push.ui.timeout.note")
     };
-    let mut presets_row = div().flex().flex_wrap().max_w_full().items_center().bg(c("bg")).border_1().border_color(c("line"));
-    for (pidx, (val, lbl_key)) in TIMEOUT_PRESETS.iter().enumerate() {
+    let mut presets_row = super::kit::track(light).flex_wrap().max_w_full();
+    for (val, lbl_key) in TIMEOUT_PRESETS.iter() {
         let active = *val == cur_timeout;
         let act_val = format!("notify.desk.timeout.s={val}");
         let v_num: u64 = val.parse().unwrap_or(0);
@@ -570,14 +551,7 @@ pub fn render_page(cx: &mut Context<Backplane>, light: bool, avail: f32) -> Vec<
             .text_size(tpx(12.))
             .cursor_pointer()
             .child(t(lbl_key));
-        if pidx > 0 {
-            seg = seg.border_l_1().border_color(c("line"));
-        }
-        seg = if active {
-            seg.bg(c("accent")).text_color(c("on-accent")).font_weight(gpui::FontWeight::SEMIBOLD)
-        } else {
-            seg.text_color(c("dim")).hover(|s| s.bg(c("raise")).text_color(c("text")))
-        };
+        seg = super::kit::segment(light, seg, active);
         presets_row = presets_row.child(seg.on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _, _, cx| {
@@ -821,11 +795,8 @@ pub fn render_page(cx: &mut Context<Backplane>, light: bool, avail: f32) -> Vec<
         .id("notify-test-push-btn")
         .px(px(10.))
         .py(px(5.))
-        .border_1()
-        .border_color(if can_test { c("accent") } else { c("rule") })
-        .bg(if can_test { c("accent") } else { c("panel") })
+        .map(|d| if can_test { super::kit::call(light, d) } else { super::kit::plain(light, d).text_color(c("dim")).opacity(0.6) })
         .text_size(tpx(12.))
-        .text_color(if can_test { c("on-accent") } else { c("dim") })
         .child(btn_lbl);
     let test_btn = if can_test {
         test_btn

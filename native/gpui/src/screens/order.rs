@@ -199,8 +199,8 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, order: &Value, bom: &Value
     if card.cancellable || card.dismissable {
         let lbl = if card.cancellable { trs("Cancel") } else { trs("Dismiss") };
         /* i18n-ok: a ui: id is what drivers press */ head = head.child(crate::ui::with_rect(div().id("order-cancel"), || "ui:Cancel order".to_string())
-            .px_2().py(px(2.)).text_size(crate::scale::tpx(11.)).text_color(c("dim")).bg(c("raise")).border_1().border_color(c("line"))
-            .cursor_pointer().hover(|s| s.bg(c("panel")).text_color(c("text")).border_color(c("danger")))
+            .px_2().py(px(2.)).text_size(crate::scale::tpx(11.))
+            .cursor_pointer().map(|d| super::kit::plain(light, d)).text_color(c("dim"))
             .child(lbl)
             .on_click(cx.listener(move |this, _, _, cx| {
                 let r = cancel_request(&this.selected);
@@ -220,7 +220,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, order: &Value, bom: &Value
         let show_btn = matches!(tone, "bad" | "warn");
         col = col.child(div().flex().items_center().gap_2().px_2().py_1().border_l_2().border_color(c(tone)).bg(c("raise")).text_size(crate::scale::tpx(11.))
             .child(div().flex_1().min_w_0().text_color(c(tone)).child(text))
-            .when(show_btn, |d| d.child(div().id("order-review-bom").flex_shrink_0().px_2().py(px(1.)).border_1().border_color(c("line")).bg(c("panel")).text_color(c("text")).cursor_pointer().hover(|s| s.bg(c("bg")))
+            .when(show_btn, |d| d.child(div().id("order-review-bom").flex_shrink_0().px_2().py(px(1.)).cursor_pointer().map(|d| super::kit::plain(light, d))
                 .child(trs("Review BOM")).on_click(cx.listener(|this, _, _, cx| crate::screens::mgmt::open_bom_issues(this, cx))))));
     }
     if !card.total.is_empty() {
@@ -238,7 +238,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, order: &Value, bom: &Value
     if payable(&card) {
         if let Some(input) = notes.input.clone() {
             col = col.child(div().flex().flex_col().gap_1().child(div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(tf("gpui.order.notes", &[])))
-                .child(div().id("order-notes").w_full().px_2().py_1().border_1().border_color(c("line")).bg(c("view")).child(input)));
+                .child(div().id("order-notes").w_full().px_2().py_1().map(|d| super::kit::well(light, d)).child(input)));
         }
         if !notes.error.is_empty() { col = col.child(div().text_size(crate::scale::tpx(11.)).text_color(c("bad")).child(trs(&notes.error))); }
     }
@@ -250,8 +250,8 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, order: &Value, bom: &Value
                 Action::Requote { primary } => {
                     let req_card = card.clone();
                     /* i18n-ok: a ui: id is what drivers press */ let btn = crate::ui::with_rect(div().id("order-requote"), || "ui:Re-quote".to_string()).px_3().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer()
-                        .when(primary, |d| d.bg(c("accent")).text_color(c("on-accent")).border_1().border_color(c("accent")))
-                        .when(!primary, |d| d.bg(c("raise")).text_color(c("text")).border_1().border_color(c("line")).hover(|s| s.bg(c("panel"))))
+                        .when(primary, |d| super::kit::call(light, d))
+                        .when(!primary, |d| super::kit::plain(light, d))
                         .child(tf("gpui.order.requote", &[]))
                         .on_click(cx.listener(move |this, _, _, cx| { let r = requote_request_for(&this.selected, &req_card); let _ = this.tx.try_send(crate::hub::Command::Ask("turn.start".into(), r, REQUOTE_TAG)); cx.notify(); }));
                     row = row.child(btn);
@@ -261,8 +261,8 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, order: &Value, bom: &Value
                     let label = if card.label.is_empty() { trs("Buy now") } else { trs(&card.label) };
                     let busy = notes.busy;
                     /* i18n-ok: a ui: id is what drivers press */ let btn = crate::ui::with_rect(div().id("order-pay"), || "ui:Buy now".to_string()).px_3().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer()
-                        .when(primary, |d| d.bg(c("accent")).text_color(c("on-accent")).border_1().border_color(c("accent")))
-                        .when(!primary, |d| d.bg(c("raise")).text_color(c("text")).border_1().border_color(c("line")).hover(|s| s.bg(c("panel")).border_color(c("accent"))))
+                        .when(primary, |d| super::kit::call(light, d))
+                        .when(!primary, |d| super::kit::plain(light, d))
                         .when(busy, |d| d.opacity(0.6)).child(label)
                         .on_click(cx.listener(move |this, _, _, cx| pay(this, &link, cx)));
                     row = row.child(btn);

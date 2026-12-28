@@ -721,21 +721,19 @@ fn all_controls(imp: &Imp) -> Vec<(String, String)> {
 }
 
 fn button(cx: &mut Context<Backplane>, light: bool, id: &str, label: &str, enabled: bool, primary: bool, on: bool) -> AnyElement {
-    let c = |n: &str| theme::color(light, n);
     let key = id.to_string();
     let d = probe(div().id(SharedString::from(format!("imp-{id}"))), id).max_w_full().px_3().py_1().text_size(crate::scale::tpx(12.)).border_1();
-    let d = if primary { d.bg(c("accent")).text_color(c("on-accent")).border_color(c("accent")) } else if on { d.bg(c("accent")).text_color(c("on-accent")).border_color(c("accent")).font_weight(FontWeight::SEMIBOLD) } else { d.bg(c("raise")).border_color(c("line")).text_color(c("text")) };
-    if enabled { d.cursor_pointer().hover(|s| s.opacity(0.85)).child(label.to_string()).on_click(cx.listener(move |this, _, _, cx| act(this, &key, cx))).into_any_element() } else { d.opacity(0.45).child(label.to_string()).into_any_element() }
+    let d = if primary { super::kit::call(light, d) } else { super::kit::choice(light, d, on) };
+    if enabled { d.cursor_pointer().child(label.to_string()).on_click(cx.listener(move |this, _, _, cx| act(this, &key, cx))).into_any_element() } else { d.opacity(0.45).child(label.to_string()).into_any_element() }
 }
 fn check(cx: &mut Context<Backplane>, light: bool, id: &str, label: &str, on: bool, enabled: bool) -> AnyElement {
-    let c = |n: &str| theme::color(light, n);
     let key = id.to_string();
-    let d = probe(div().id(SharedString::from(format!("imp-{id}"))), id).flex().gap_2().items_start().text_size(crate::scale::tpx(12.)).child(div().flex_shrink_0().text_color(c(if on { "accent" } else { "dim" })).child(if on { "[x]" } else { "[ ]" })).child(div().flex_1().child(label.to_string()));
+    let d = probe(div().id(SharedString::from(format!("imp-{id}"))), id).flex().gap_2().items_start().text_size(crate::scale::tpx(12.)).child(super::kit::tick(light, on)).child(div().flex_1().child(label.to_string()));
     if enabled { d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| act(this, &key, cx))).into_any_element() } else { d.opacity(0.55).into_any_element() }
 }
 fn field(light: bool, label: &str, input: &Entity<Composer>) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
-    div().flex().flex_col().flex_shrink_0().gap_1().child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(label.to_string())).child(div().w_full().px_2().py_1().border_1().border_color(c("line")).bg(c("view")).child(input.clone())).into_any_element()
+    div().flex().flex_col().flex_shrink_0().gap_1().child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(label.to_string())).child(div().w_full().px_2().py_1().map(|d| super::kit::well(light, d)).child(input.clone())).into_any_element()
 }
 fn para(light: bool, text: &str) -> AnyElement { div().flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(theme::color(light, "dim")).child(text.to_string()).into_any_element() }
 

@@ -601,7 +601,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, p: &Projects, data: &Value
         let make_hit = || cx.listener(move |this, _: &gpui::ClickEvent, _, cx| { let typed = this.screens.projects.folder.as_ref().map(|i| i.read(cx).content.to_string()); let k = typed.and_then(|t| click(&this.data, &t, i)); key(this, k, cx); });
         let row = crate::ui::with_rect(div().id(SharedString::from(format!("folder-{i}"))), move || format!("folder-{i}")).flex().flex_none().items_center().gap_2().w_full().when(faint, |d| d.opacity(0.45));
         match it.kind.as_str() {
-            "add" => { let lit = !enter_off(&typed); top.push(row.h(crate::scale::tpx(34.)).px(px(11.)).when(lit, |d| d.bg(c("accent")).text_color(c("on-accent"))).when(!lit, |d| d.px(px(10.)).border_1().border_color(c("line")).text_color(c("text"))).text_size(crate::scale::tpx(13.)).when(!faint, |d| d.cursor_pointer().hover(|s| s.opacity(0.9)))
+            "add" => { let lit = !enter_off(&typed); top.push(row.h(crate::scale::tpx(34.)).px(px(11.)).map(|d| super::kit::button(light, d, lit)).text_size(crate::scale::tpx(13.)).when(!faint, |d| d.cursor_pointer())
                 .child(crate::ui::ic(light, if a == "proj-add" { "plus" } else if a == "proj-new" { "folder-plus" } else if a.starts_with("proj-clone") { "git-branch" } else { "folder-down" }, 15., if lit { "on-accent" } else { "dim" }))
                 .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(fit(&crate::i18n::trs(&it.label), 72)))
                 .when(lit && mark.is_none() && !faint, |d| d.child(div().flex_none().text_size(crate::scale::tpx(11.)).opacity(0.7).child("Enter" /* i18n-ok: a key's name */)))
@@ -611,7 +611,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, p: &Projects, data: &Value
                 .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(fit(&crate::i18n::trs(&it.label), 76))).into_any_element()),
             // Clone from git's "Start a thread in it": a box that is ticked or not
             "toggle" => top.push(row.h(crate::scale::tpx(30.)).px(px(10.)).text_size(crate::scale::tpx(13.)).text_color(c("text")).cursor_pointer()
-                .child(div().size(px(14.)).flex().items_center().justify_center().border_1().border_color(c(if it.on { "accent" } else { "line" })).when(it.on, |d| d.bg(c("accent")).child(div().size(px(6.)).bg(c("on-accent")))))
+                .child(super::kit::tick(light, it.on))
                 .child(div().flex_1().child(crate::i18n::trs(&it.label))).on_click(make_hit()).into_any_element()),
             // a suggested repository (the person's on GitHub): its name, what it is, "private"
             "repo" => {
@@ -688,10 +688,9 @@ fn repo_row(cx: &mut Context<Backplane>, light: bool, r: &Item) -> AnyElement {
         .into_any_element()
 }
 fn button(cx: &mut Context<Backplane>, light: bool, id: String, label: &str, primary: bool, action: String, value: String) -> AnyElement {
-    let c = |n: &str| theme::color(light, n);
     let rid = id.clone();
     crate::ui::with_rect(div().id(SharedString::from(id)), move || rid.clone()).h(crate::scale::tpx(28.)).px(px(12.)).flex().items_center().text_size(crate::scale::tpx(13.)).cursor_pointer()
-        .when(primary, |d| d.bg(c("accent")).text_color(c("on-accent")).hover(|s| s.opacity(0.9))).when(!primary, |d| d.border_1().border_color(c("line")).text_color(c("text")).hover(|s| s.bg(c("raise"))))
+        .map(|d| super::kit::button(light, d, primary))
         .child(crate::i18n::trs(label)).on_click(cx.listener(run_cmd(action, value))).into_any_element()
 }
 /// The share of the bar a clone's progress fills (none: the phase is drawn without a bar).
@@ -885,10 +884,8 @@ fn section(light: bool, label: String, right: Option<AnyElement>) -> AnyElement 
     div().flex().items_center().justify_between().pt_5().pb_1().border_b_1().border_color(c("line")).child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(label)).children(right).into_any_element()
 }
 fn action_button(light: bool, id: impl Into<ElementId>, icon: &'static str, label: String, primary: bool) -> Stateful<Div> {
-    let c = |n: &str| theme::color(light, n);
-    div().id(id).flex().items_center().gap_2().px_3().h(crate::scale::tpx(30.)).border_1().border_color(c(if primary { "accent" } else { "line" })).bg(c(if primary { "accent" } else { "raise" })).text_size(crate::scale::tpx(12.)).cursor_pointer()
-        .hover(|s| s.bg(c(if primary { "accent" } else { "panel" })).opacity(0.9))
-        .child(crate::ui::ic(light, icon, 14., if primary { "bg" } else { "text" })).child(div().text_color(c(if primary { "bg" } else { "text" })).child(label))
+    div().id(id).flex().items_center().gap_2().px_3().h(crate::scale::tpx(30.)).map(|d| super::kit::button(light, d, primary)).text_size(crate::scale::tpx(12.)).cursor_pointer()
+        .child(crate::ui::ic(light, icon, 14., if primary { "on-accent" } else { "text" })).child(label)
 }
 /// A project's page, from the sidebar's own rows (no round trip): its name and folder with the actions (New thread, Open folder, the viewers), its threads, the README,
 /// the goal and notes, the mechanical parts (assembly first), the parts to order and the boards.
@@ -1040,8 +1037,7 @@ pub fn page(cx: &mut Context<Backplane>, light: bool, data: &Value, home: &Home,
             /* i18n-ok: ctl labels and ids */ ctl.push(CtlEntry { id: "page-buy".into(), label: label.clone(), ctl: Ctl::Select(id.clone()) });
             let shown = crate::i18n::trs(&label); let (word, est) = super::head::split_buy(&shown); let (word, est) = (word.to_string(), est.to_string());
             bar = bar.child(div().w(px(1.)).h(px(18.)).mx_1().bg(c("line")));
-            /* i18n-ok: a ctl id */ bar = bar.child(crate::ui::with_rect(div().id("page-buy"), || "page-buy".to_string()).flex().items_center().gap_2().px_3().h(crate::scale::tpx(30.)).border_1().border_color(c("accent")).bg(c("raise")).text_size(crate::scale::tpx(12.)).text_color(c("accent")).cursor_pointer()
-                .hover(|s| s.bg(c("panel")))
+            /* i18n-ok: a ctl id */ bar = bar.child(crate::ui::with_rect(div().id("page-buy"), || "page-buy".to_string()).flex().items_center().gap_2().px_3().h(crate::scale::tpx(30.)).text_size(crate::scale::tpx(12.)).cursor_pointer().map(|d| super::kit::plain(light, d)).text_color(c("accent"))
                 .child(crate::ui::ic(light, "shopping-cart", 14., "accent")).child(div().child(word))
                 .when(!est.is_empty(), |d| d.child(div().text_color(c("faint")).child(est)))
                 .tooltip(crate::keys::tip(&tip, "", light))
@@ -1094,7 +1090,7 @@ pub fn page(cx: &mut Context<Backplane>, light: bool, data: &Value, home: &Home,
         let edit = top.clone().map(|top| {
             let text = intent_draft(intent);
             /* i18n-ok: ctl labels and ui: ids are what drivers press */ ctl.push(CtlEntry { id: "home-intent-edit".into(), label: "Edit goal & notes".into(), ctl: Ctl::Select(top.clone()) });
-            /* i18n-ok: ctl labels and ui: ids are what drivers press */ crate::ui::with_rect(div().id("home-intent-edit"), || "ui:Edit goal & notes".to_string()).px_2().py_px().border_1().border_color(c("line")).bg(c("raise")).text_size(crate::scale::tpx(11.)).cursor_pointer().hover(|s| s.bg(c("panel"))).child(crate::i18n::trs("Edit goal & notes"))
+            /* i18n-ok: ctl labels and ui: ids are what drivers press */ crate::ui::with_rect(div().id("home-intent-edit"), || "ui:Edit goal & notes".to_string()).px_2().py_px().text_size(crate::scale::tpx(11.)).cursor_pointer().map(|d| super::kit::plain(light, d)).child(crate::i18n::trs("Edit goal & notes"))
                 .on_click(cx.listener(move |this, _, window, cx| { let raw = top.rsplit('|').next().unwrap_or("").to_string(); this.screens.projects.intent_edit = Some((raw, text.clone())); this.select(top.clone(), window, cx); })).into_any_element()
         });
         out.push(section(light, crate::i18n::trs("GOAL & NOTES"), edit));
@@ -1124,7 +1120,7 @@ pub fn page(cx: &mut Context<Backplane>, light: bool, data: &Value, home: &Home,
         }).collect();
         let open = top.clone().map(|top| {
             let t = top.clone();
-            /* i18n-ok: a ctl id */ crate::ui::with_rect(div().id("home-mech-open"), || "ui:Open Mech".to_string()).px_2().py_px().border_1().border_color(c("line")).bg(c("raise")).text_size(crate::scale::tpx(11.)).cursor_pointer().hover(|s| s.bg(c("panel"))).child(crate::i18n::trs("Open in SolidCraft"))
+            /* i18n-ok: a ctl id */ crate::ui::with_rect(div().id("home-mech-open"), || "ui:Open Mech".to_string()).px_2().py_px().text_size(crate::scale::tpx(11.)).cursor_pointer().map(|d| super::kit::plain(light, d)).child(crate::i18n::trs("Open in SolidCraft"))
                 .on_click(cx.listener(move |this, _, window, cx| { let raw = t.rsplit('|').next().unwrap_or("").to_string(); this.screens.projects.view_edit = Some((raw, "mech")); this.select(t.clone(), window, cx); })).into_any_element()
         });
         let key = owner.clone();
@@ -1208,7 +1204,7 @@ fn usage_chip(cx: &mut Context<Backplane>, light: bool, u: &Value, open: bool) -
     let c = |n: &str| theme::color(light, n);
     let tone = if u["complete"].as_bool().unwrap_or(true) { "dim" } else { "warn" };
     /* i18n-ok: a ctl id */ let btn = crate::ui::with_rect(div().id("page-usage"), || "page-usage".to_string()).flex().items_center().gap_1().px_2().h(crate::scale::tpx(22.))
-        .border_1().border_color(c(if open { "accent" } else { "line" })).text_size(crate::scale::tpx(11.)).text_color(c(tone)).whitespace_nowrap().cursor_pointer().hover(|s| s.bg(c("raise")))
+        .map(|d| super::kit::choice(light, d, open)).text_size(crate::scale::tpx(11.)).text_color(c(tone)).whitespace_nowrap().cursor_pointer()
         .child(crate::ui::ic(light, "gauge", 12., if open { "accent" } else { "dim" })).child(chip)
         .tooltip(crate::keys::tip("Tokens and estimated cost of every thread of this project", "", light))
         .on_click(cx.listener(|this, _, _, cx| { if super::popover::just_shut(USAGE_POP) { return } let h = &mut this.screens.projects.home; h.cost_open = !h.cost_open; cx.notify(); }));

@@ -115,7 +115,7 @@ pub fn bar(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, Fi
     if !r.is_object() || rename_in_sidebar(data, sidebar_open) { return None }
     let c = |n: &str| theme::color(light, n);
     let id = string(r, "id");
-    let btn = |id: &'static str, label: String| div().id(id).px_2().h(crate::scale::tpx(22.)).flex().items_center().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1().border_color(c("line")).bg(c("raise")).hover(|s| s.bg(c("panel"))).child(label);
+    let btn = |id: &'static str, label: String| div().id(id).px_2().h(crate::scale::tpx(22.)).flex().items_center().text_size(crate::scale::tpx(12.)).cursor_pointer().map(|d| super::kit::plain(light, d)).child(label);
     Some(div().id("rename-bar").absolute().top_0().left_0().right_0().flex().items_center().gap_2().px_3().py_1().border_b_1().border_color(c("line")).bg(c("panel")).occlude()
         .child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(string(r, "title")))
         .child(div().flex_1().max_w(px(520.)).flex().child(field(light, fields, "bar", true)))
@@ -430,15 +430,15 @@ impl Backplane {
         let named = !folded && !super::machines::narrow(self.local.sidebar_px, crate::scale::s());
         let tip = crate::keys::tip_raw(&crate::i18n::t("project.create.group"), "", light);
         /* i18n-ok: a ui: id the drivers press */ crate::ui::with_rect(div().id("create"), || "ui:New".to_string()).relative().flex_none().h(crate::scale::tpx(24.)).flex().items_center().gap(px(4.))
-            .text_size(crate::scale::tpx(12.)).cursor_pointer().hover(|s| s.bg(c("raise")))
+            .text_size(crate::scale::tpx(12.)).cursor_pointer()
             .child(canvas({ let at = at.clone(); move |b, _, _| at.set(b) }, |_, _, _, _| {}).absolute().size_full())
             .on_click(cx.listener(move |this, _, window, cx| {
                 let target = crate::keys::new_target(&this.data, &this.selected, this.project_page.as_deref());
                 this.ctx_open_from(at.get(), window.viewport_size().height, crate::keys::creation_items(&this.local, !target.is_empty()), "ctx", cx);
             }))
             .child(crate::ui::ic(light, "plus", if folded { 17. } else { 13. }, "accent"))
-            .map(|d| if folded { d.w_full().h(crate::scale::tpx(32.)).justify_center().tooltip(tip) }
-                else { d.px(px(8.)).border_1().border_color(c("line")).map(|d| if named { d.font_weight(FontWeight::MEDIUM).child(crate::i18n::t("project.create.group")).child(crate::ui::ic(light, "chevron-down", 12., "dim")) } else { d.tooltip(tip) }) })
+            .map(|d| if folded { d.w_full().h(crate::scale::tpx(32.)).justify_center().hover(|s| s.bg(c("raise"))).tooltip(tip) }
+                else { d.px(px(8.)).map(|d| super::kit::plain(light, d)).map(|d| if named { d.font_weight(FontWeight::MEDIUM).child(crate::i18n::t("project.create.group")).child(crate::ui::ic(light, "chevron-down", 12., "dim")) } else { d.tooltip(tip) }) })
     }
 
     /// The folded sidebar: a 44 px strip (0.14's View.strip) with the unfold chevron where the fold chevron was, over the projects' badges,

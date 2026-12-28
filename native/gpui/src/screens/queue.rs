@@ -29,8 +29,7 @@ pub fn strip(cx: &mut Context<Backplane>, light: bool, thread: &Value, unsent: &
                 // w_0: a long line must not size the composer's column by its unwrapped width (the draft box then stopped growing and its text ran under the chips)
                 .child(div().flex_1().w_0().min_w(crate::scale::tpx(56.)).truncate().child(r.text))
                 .children(r.buttons.into_iter().map(|(label, action, value)| {
-                    crate::ui::compact_action().id(SharedString::from(format!("q-{i}-{action}"))).px_2().border_1().border_color(c("line")).text_size(crate::scale::tpx(11.)).text_color(c("dim")).cursor_pointer()
-                        .hover(|s| s.bg(c("raise")).text_color(c("text"))).child(crate::i18n::trs(&label))
+                    crate::ui::compact_action().id(SharedString::from(format!("q-{i}-{action}"))).px_2().text_size(crate::scale::tpx(11.)).cursor_pointer().map(|d| super::kit::plain(light, d)).text_color(c("dim")).child(crate::i18n::trs(&label))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             // the window's own (unsent.rs): Retry resends with the same id; Edit puts the text back after the draft; Remove drops it
                             if action == "u-retry" {

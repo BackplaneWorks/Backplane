@@ -362,19 +362,7 @@ pub fn render_task_rows(
                     .border_1()
                     .text_size(scale::tpx(12.))
                     .cursor_pointer();
-                btn = if is_accent {
-                    btn.bg(c("accent"))
-                        .border_color(c("accent"))
-                        .text_color(c("on-accent"))
-                } else if is_danger {
-                    btn.bg(c("raise"))
-                        .border_color(c("bad"))
-                        .text_color(c("bad"))
-                } else {
-                    btn.bg(c("raise"))
-                        .border_color(c("line"))
-                        .text_color(c("text"))
-                };
+                btn = if is_danger && !is_accent { crate::screens::kit::danger(light, btn) } else { crate::screens::kit::button(light, btn, is_accent) };
                 if crate::art::rects_on() {
                     let rn = format!("task-act:{action_id}:{act_id}");
                     btn = btn.relative().child(crate::art::probe_rect(rn));

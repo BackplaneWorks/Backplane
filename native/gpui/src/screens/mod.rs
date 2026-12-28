@@ -12,6 +12,7 @@ pub mod navhist;
 pub mod focus;
 pub mod kicad_update;
 pub mod handoff;
+pub mod kit;
 pub mod mailpush;
 pub mod thought;
 pub mod halt;

@@ -133,13 +133,8 @@ pub fn card_el(
                     .mt_1()
                     .px_2()
                     .py(px(3.))
-                    .border_1()
-                    .border_color(c("line"))
-                    .bg(c("panel"))
                     .text_size(crate::scale::tpx(12.))
-                    .text_color(c("text"))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(c("line")))
+                    .cursor_pointer().map(|d| super::kit::plain(light, d))
                     .child(label)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let _ = this.tx.try_send(Command::Ask(

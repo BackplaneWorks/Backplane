@@ -162,12 +162,9 @@ impl Render for ViewerWindow {
 }
 
 fn button(light: bool, id: &'static str, icon: &'static str, label: String, primary: bool) -> Stateful<Div> {
-    let c = |n: &str| theme::color(light, n);
-    let (bg, fg, line) = if primary { (c("accent"), c("on-accent"), c("accent")) } else { (c("raise"), c("text"), c("line")) };
-    crate::ui::with_rect(div().id(id), move || format!("ui:{id}")).h(crate::scale::tpx(26.)).px_2().flex().flex_shrink_0().whitespace_nowrap().items_center().gap(px(6.))
-        .border_1().border_color(line).bg(bg).text_color(fg).text_size(crate::scale::tpx(12.)).cursor_pointer()
-        .hover(move |s| if primary { s.opacity(0.9) } else { s.bg(c("panel")) })
-        .child(crate::art::icon(icon, 13., fg)).child(label)
+    let d = crate::ui::with_rect(div().id(id), move || format!("ui:{id}")).h(crate::scale::tpx(26.)).px_2().flex().flex_shrink_0().whitespace_nowrap().items_center().gap(px(6.));
+    super::kit::button(light, d, primary).text_size(crate::scale::tpx(12.)).cursor_pointer()
+        .child(crate::art::icon(icon, 13., theme::color(light, if primary { "on-accent" } else { "text" }))).child(label)
 }
 
 /// The pane header's Pop out (docked) or Dock back (in its own window): a square button beside Close, as Close is drawn.

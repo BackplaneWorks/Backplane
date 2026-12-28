@@ -338,7 +338,7 @@ fn node_el(cx: &mut Context<Backplane>, n: &Value, light: bool, depth: usize, pa
             if label.is_empty() { label = string(n, "label"); }
             if !action.is_empty() && !label.is_empty() { ctl.push(CtlEntry { id: format!("node:{path}"), label: label.clone(), ctl: Ctl::Node(action.clone(), payload.clone()) }); }
             if action.is_empty() || label.is_empty() { return div().flex().gap_1().children(kids(cx, ctl)).into_any_element(); }
-            with_rect(div().id(SharedString::from(format!("n{path}"))), || format!("node:{path}")).px_2().py_1().border_1().border_color(c("line")).bg(c("raise")).text_size(crate::scale::tpx(12.)).cursor_pointer().hover(|s| s.bg(c("panel")))
+            with_rect(div().id(SharedString::from(format!("n{path}"))), || format!("node:{path}")).px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().map(|d| crate::screens::kit::plain(light, d))
                 .on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(Command::Action(action.clone(), payload.clone())); cx.notify(); })).child(trs(&label)).into_any_element()
         }
         "h1" => { let mut t = String::new(); inline_text(n, &mut t); div().text_size(crate::scale::tpx(22.)).font_weight(FontWeight::BOLD).child(trs(&t)).into_any_element() }
@@ -428,8 +428,7 @@ impl RailLabels {
 /// The Studio editor interface is round the page this frame: the thread docked in it wears its corners and its lettering.
 pub(crate) fn in_studio() -> bool { crate::screens::viewer::SHELL.load(std::sync::atomic::Ordering::Relaxed) }
 fn chip(light: bool, label: String) -> Div {
-    let c = |name: &str| theme::color(light, name);
-    div().min_w_0().max_w_full().px_3().py_1().flex().items_center().justify_center().border_1().border_color(c("line")).bg(c("panel")).when(in_studio(), |d| theme::heads(d.rounded(theme::round(3.)).bg(c(theme::chip())))).text_size(crate::scale::tpx(12.)).truncate().child(label)
+    div().min_w_0().max_w_full().px_3().py_1().flex().items_center().justify_center().map(|d| crate::screens::kit::plain(light, d)).text_size(crate::scale::tpx(12.)).truncate().when(!label.is_empty(), |d| d.child(label))
 }
 
 /// What a pill of a message says while the pointer is on it: its name over its description and what it is (a skill: or that there is no such skill), under the pill.
@@ -542,8 +541,7 @@ pub(crate) fn delete_tool(cx: &mut Context<Backplane>, light: bool, ask: &str, t
 fn restore_confirm(cx: &mut Context<Backplane>, light: bool, thread: &str, id: &str, r: &Value) -> Stateful<Div> {
     let c = |n: &str| theme::color(light, n);
     let p = serde_json::json!({"thread": thread, "turn": r["turn"].as_u64().unwrap_or(0), "commit": string(r, "commit")});
-    let btn = |tag: &str, label: &'static str, main: bool| div().id(SharedString::from(format!("{tag}-{id}"))).px_2().py(px(2.)).border_1().cursor_pointer().text_size(crate::scale::tpx(12.))
-        .border_color(c(if main { "accent" } else { "line" })).text_color(c(if main { "accent" } else { "dim" })).hover(|s| s.bg(c("raise"))).child(trs(label));
+    let btn = |tag: &str, label: &'static str, main: bool| div().id(SharedString::from(format!("{tag}-{id}"))).px_2().py(px(2.)).cursor_pointer().text_size(crate::scale::tpx(12.)).map(|d| crate::screens::kit::button(light, d, main)).child(trs(label));
     div().id(SharedString::from(format!("restore-ask-{id}"))).px_3().py_2().border_1().border_color(c("line")).flex().flex_col().gap_1().text_size(crate::scale::tpx(12.))
         /* i18n-ok: drawn through trs */ .child(div().text_color(c("text")).child(trs("Restore the project to before this message?")))
         .child(div().text_color(c("faint")).font(art::mono_font()).child(string(r, "info")))
@@ -780,7 +778,7 @@ impl Backplane {
                     if !local_msg.is_empty() && (is_failed || is_queued) {
                         if is_failed {
                             let m = local_msg.clone();
-                            row = row.child(div().id(SharedString::from(format!("retry-{id}"))).px_2().border_1().border_color(c("bad")).text_size(crate::scale::tpx(11.)).text_color(c("bad")).cursor_pointer().hover(|s| s.bg(c("panel")))
+                            row = row.child(div().id(SharedString::from(format!("retry-{id}"))).px_2().text_size(crate::scale::tpx(11.)).cursor_pointer().map(|d| crate::screens::kit::danger(light, d))
                                 /* i18n-ok: drawn through trs */ .child(trs("Retry"))
                                 .on_click(cx.listener(move |this, _, _, cx| { this.retry_unsent(&m, cx); })));
                         }
@@ -843,8 +841,7 @@ impl Backplane {
                 self.screens.parts.rows_ctl.push(CtlEntry { id: format!("fold:{id}"), label: text.to_owned(), ctl: Ctl::Fold(value.clone()) });
                 // the label is one clipped line beside the chevron, never wider than the row; the chevron is centred on it
                 div().id(SharedString::from(format!("e-{id}"))).w_full().py_2().child(
-                    with_rect(div().id(SharedString::from(format!("f-{id}"))), || format!("fold:{id}")).w_full().min_w_0().overflow_hidden().flex().items_center().gap_2().px_2().py_1().border_1().border_color(c("line")).text_size(crate::scale::tpx(12.)).text_color(c("dim")).cursor_pointer()
-                        .hover(|s| s.bg(c("raise")))
+                    with_rect(div().id(SharedString::from(format!("f-{id}"))), || format!("fold:{id}")).w_full().min_w_0().overflow_hidden().flex().items_center().gap_2().px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().map(|d| crate::screens::kit::plain(light, d)).text_color(c("dim"))
                         .child(div().flex_shrink_0().flex().items_center().child(ic(light, if e["open"] == true { "chevron-down" } else { "chevron-right" }, 14., "dim")))
                         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(trs(text)))
                         // a click opens and shuts it, and the keyboard too: Tab to it, Enter or Space (screens/thought.rs)
@@ -1372,8 +1369,8 @@ impl Backplane {
                 .child(div().flex().justify_end().child(crate::screens::viewer::viewer_close(cx, light, Some(&open))))
                 .child(div().flex_1().flex().flex_col().items_center().justify_center().gap_2().text_color(c("dim"))
                     .child(crate::i18n::t("gpui.streamer.cover"))
-                    .child(div().id("streamer-show-viewer").cursor_pointer().border_1().border_color(c("line"))
-                        .px_2().py_1().text_color(c("text")).hover(|s| s.bg(c("raise")))
+                    .child(div().id("streamer-show-viewer").cursor_pointer()
+                        .px_2().py_1().map(|d| crate::screens::kit::plain(light, d))
                         .child(trs("Show this view anyway"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.screens.streamer.revealed = Some(key.clone()); cx.notify();
@@ -1457,7 +1454,7 @@ impl Backplane {
                 .child(div().id("older-retry").min_w_0().flex().items_center().gap_2().px_3().py_1().border_1().border_color(c("line")).bg(c("raise"))
                     .text_size(crate::scale::tpx(11.)).text_color(c("dim"))
                     .child(flex_label().child(trs("Could not load earlier messages")))
-                    .child(div().id("older-retry-btn").px_2().py_0p5().border_1().border_color(c("line")).bg(c("panel")).text_color(c("accent")).cursor_pointer().hover(|s| s.bg(c("raise")))
+                    .child(div().id("older-retry-btn").px_2().py_0p5().cursor_pointer().map(|d| crate::screens::kit::plain(light, d))
                         .child(trs("Retry"))
                         .on_click(cx.listener(|this, _, _, cx| this.retry_older(cx)))))))
             .when(!no_rows && self.screens.paging_error.is_none() && self.screens.paging.is_some_and(|t| t.elapsed().as_millis() >= crate::screens::history::SLOW_PAGING_MS as u128), |d| d.child(div().absolute().top_2().left_0().right_0().flex().justify_center()
@@ -2225,13 +2222,13 @@ impl Render for Backplane {
                         // held Ctrl: its key at the end of the bar (0.14's "Ctrl K"), in room the bar always has
                         .when(self.screens.held == crate::keys::Held::Threads, |d| d.child(div().flex_1()).child(div().flex().gap(px(2.)).children(crate::keys::caps(&crate::keys::hint(&self.local, "palette")).iter().map(|k| crate::screens::hints::cap(light, k, false))))))
                     .children(crate::screens::focus::top_button(self, cx, light))
-                    .child(with_rect(div().id("improvements-btn"), || "ui:Improvements".to_string()).cursor_pointer().on_click(cx.listener(|this, _, _, cx| crate::screens::improvements::toggle(this, cx))).px_2().flex().items_center().gap_2().border_1().border_color(c("line")).text_size(crate::scale::tpx(12.)).text_color(c("dim")).flex_none().child(ic(light, "message-square", 15., "dim"))
+                    .child(with_rect(div().id("improvements-btn"), || "ui:Improvements".to_string()).cursor_pointer().on_click(cx.listener(|this, _, _, cx| crate::screens::improvements::toggle(this, cx))).px_2().flex().items_center().gap_2().map(|d| crate::screens::kit::plain(light, d)).text_size(crate::scale::tpx(12.)).text_color(c("dim")).flex_none().child(ic(light, "message-square", 15., "dim"))
                         // a window with no room for the word: the icon, its word in the tip
                         .map(|d| if compact { d.py(px(3.)).tooltip(crate::keys::tip("Improvements", "", light)) } else { d.child(trs("Improvements")) }))
                     .child(with_rect(div().id("gear"), || "ui:Settings".to_string()).cursor_pointer().on_click(cx.listener(|this, _, _, cx| { this.open_settings(cx); })).child(ic(light, "settings", 15., "dim")))))
             .children(if kscreen || sc_full { None } else { crate::screens::strip::view(light, &self.data) })
             .children(shell_top)
-            .child(div().flex_1().min_h_0().flex().when(shell, |d| d.relative().overflow_hidden().bg(crate::screens::shell::gutter(light)))
+            .child(div().flex_1().min_h_0().flex().when(shell, |d| d.relative().overflow_hidden().bg(crate::screens::kit::gutter(light)))
                 .children(docks.low).children(shell_page).children(docks.mid)
                 // sidebar
                 // folded: the 44 px strip, its unfold chevron where the fold chevron is (screens/siderow.rs)
@@ -2304,7 +2301,7 @@ impl Render for Backplane {
                         // the messages waiting for the agent (screens/queue.rs)
                         .when(chrome, |d| d.children(crate::screens::queue::strip(cx, light, thread, &self.screens.unsent.rows(thread["id"].as_str().unwrap_or("")))))
                         .children(signature)
-                        .child(div().id("composer-box").relative().child(canvas({ let at = self.screens.box_at.clone(); move |b, _, _| at.set(b) }, |_, _, _, _| {}).absolute().size_full()).border_1().border_color(c(crate::screens::planmode::composer_border(box_thread, composer_focused))).bg(c("view")).px_3().py_2().min_h(px(60.)).cursor(CursorStyle::IBeam).on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| { this.screens.studio.reclaim(window); this.solidcraft_reclaim_to(window, cx); this.input.focus_handle(cx).focus(window); })).child(self.input.clone()))
+                        .child(div().id("composer-box").relative().child(canvas({ let at = self.screens.box_at.clone(); move |b, _, _| at.set(b) }, |_, _, _, _| {}).absolute().size_full()).map(|d| crate::screens::kit::well(light, d)).when(composer_focused, |d| d.border_color(c(crate::screens::planmode::composer_border(box_thread, composer_focused)))).px_3().py_2().min_h(px(60.)).cursor(CursorStyle::IBeam).on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| { this.screens.studio.reclaim(window); this.solidcraft_reclaim_to(window, cx); this.input.focus_handle(cx).focus(window); })).child(self.input.clone()))
                         // another machine's thread: where an agent sent from here runs
                         .children(if self.project_page.is_some() { None } else { crate::screens::badge::runs_text(&thread["mark"]).map(|r| div().id("runs-on").flex().items_center().gap(px(3.)).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(ic(light, "link", 11., "dim")).child(r)) })
                         // a project's page: what the hub said when it would not do what the page asked (a New thread refused), one line by the box
@@ -2356,9 +2353,7 @@ impl Render for Backplane {
                                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.voice_down(cx))).on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.voice_up(cx))).on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.voice_up(cx))).child(ic(light, "mic", 16., if dictating { "accent" } else { "dim" })))
                             .children(crate::screens::sidebox::show_stop(box_thread).then(|| {
                                 crate::screens::bar::fit(with_rect(div().id("composer-stop"), || "tool:interrupt".to_string()))
-                                    .flex_shrink_0().px_3().py_1().flex().items_center().gap_1()
-                                    .border_1().border_color(c("bad")).bg(c("panel")).text_color(c("bad")).cursor_pointer()
-                                    .hover(|s| s.bg(c("bad")).text_color(c("on-accent")))
+                                    .flex_shrink_0().px_3().py_1().flex().items_center().gap_1().cursor_pointer().map(|d| crate::screens::kit::danger(light, d))
                                     .tooltip(crate::keys::tip("Stop the running turn", &crate::keys::hint(&self.local, "stop"), light))
                                     .child(ic(light, "stop", 12., "bad"))
                                     .child(crate::i18n::trs("Stop"))
@@ -2366,7 +2361,7 @@ impl Render for Backplane {
                             }))
                             .when(shell_tight.is_some(), |d| d.child(div().flex_1()))
                             .child({ let (lbl, bg) = crate::screens::planmode::send_button(box_thread, crate::screens::voice::flashing(&self.screens.voice));
-                                crate::screens::bar::fit(with_rect(div().id("send"), || "send".to_string())).flex_shrink_0().when(shell, |d| theme::heads(d.rounded(theme::round(3.)).font_weight(FontWeight::BOLD))).px_4().py_1().bg(c(bg)).text_color(c("on-accent")).cursor_pointer().child(crate::i18n::trs(&lbl)).on_click(cx.listener(|this, _, window, cx| this.send(&Send, window, cx))) }))))
+                                crate::screens::bar::fit(with_rect(div().id("send"), || "send".to_string())).flex_shrink_0().px_4().cursor_pointer().map(|d| crate::screens::kit::fill(light, d, bg)).child(crate::i18n::trs(&lbl)).on_click(cx.listener(|this, _, window, cx| this.send(&Send, window, cx))) }))))
                     .when(has_swarm && shows_bot_overlay(has_home), |d| d.child(self.screens.parts.el(Backplane::swarm_part, StyleRefinement::default().absolute().inset_0(), cx)))
                     .children(shows_bot_overlay(has_home).then(|| { let reg = self.screens.reg.clone(); crate::screens::bots::page(cx, &mut self.screens.room_feed, &self.screens.room_list, light, &self.screens.fields, &self.data["bot"], self.screens.browser.as_ref().map(|(_, b)| b), &reg, &self.screens.images, &self.screens.attacher) }).flatten())
                     .children(crate::screens::siderow::bar(cx, light, &self.screens.fields, &self.data, side_shown))

@@ -2929,21 +2929,16 @@ impl Render for KicadPane {
                     .bg(c("accent")).text_color(c("text")).child(crate::i18n::t("gpui.c.kicad.open.again"))
                     .on_click(cx.listener(|this, _, _, cx| { this.reattach(); cx.notify(); }))))
                 .when(asked, |d| d.child(div().flex().flex_row().gap_2()
-                    .child(crate::ui::with_rect(div().id("kicad-lock-open"), || "kicad:lock-open".to_string()).px_3().py_1().rounded_md().cursor_pointer()
-                        .bg(c("raise")).hover(|x| x.bg(c("line"))).text_color(c("text")).child(crate::i18n::trs("Open anyway"))
+                    .child(crate::ui::with_rect(div().id("kicad-lock-open"), || "kicad:lock-open".to_string()).px_3().py_1().rounded_md().cursor_pointer().map(|d| crate::screens::kit::plain(light, d)).child(crate::i18n::trs("Open anyway"))
                         .on_click(cx.listener(|this, _, _, cx| { this.rpc("editor.kicad.lock", json!({"project": this.project, "answer": "open"})); cx.notify(); })))
-                    .child(crate::ui::with_rect(div().id("kicad-lock-cancel"), || "kicad:lock-cancel".to_string()).px_3().py_1().rounded_md().cursor_pointer()
-                        .bg(c("raise")).hover(|x| x.bg(c("line"))).text_color(c("text")).child(crate::i18n::trs("Cancel"))
+                    .child(crate::ui::with_rect(div().id("kicad-lock-cancel"), || "kicad:lock-cancel".to_string()).px_3().py_1().rounded_md().cursor_pointer().map(|d| crate::screens::kit::plain(light, d)).child(crate::i18n::trs("Cancel"))
                         .on_click(cx.listener(|this, _, _, cx| { this.rpc("editor.kicad.lock", json!({"project": this.project, "answer": "cancel"})); cx.notify(); })))))
-                .when(failed, |d| d.child(crate::ui::with_rect(div().id("kicad-retry"), || "kicad:retry".to_string()).px_3().py_1().rounded_md().cursor_pointer()
-                    .bg(c("raise")).hover(|x| x.bg(c("line"))).text_color(c("text")).child(crate::i18n::trs("Try again"))
+                .when(failed, |d| d.child(crate::ui::with_rect(div().id("kicad-retry"), || "kicad:retry".to_string()).px_3().py_1().rounded_md().cursor_pointer().map(|d| crate::screens::kit::plain(light, d)).child(crate::i18n::trs("Try again"))
                     .on_click(cx.listener(|this, _, _, cx| { this.reattach(); cx.notify(); }))))
-                .when(full, |d| d.child(crate::ui::with_rect(div().id("kicad-pop-full"), || "kicad:pop-full".to_string()).px_3().py_1().rounded_md().cursor_pointer()
-                    .bg(c("raise")).hover(|x| x.bg(c("line"))).text_color(c("text")).child(crate::i18n::trs("Pop out"))
+                .when(full, |d| d.child(crate::ui::with_rect(div().id("kicad-pop-full"), || "kicad:pop-full".to_string()).px_3().py_1().rounded_md().cursor_pointer().map(|d| crate::screens::kit::plain(light, d)).child(crate::i18n::trs("Pop out"))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(PaneKey("kicad-popout".into()))))))
                 // the editor cannot be here: the same design in the KiCad app instead, by the person's own press (never by itself)
-                .when(app, |d| d.child(crate::ui::with_rect(div().id("kicad-app"), || "kicad:app".to_string()).px_3().py_1().rounded_md().cursor_pointer()
-                    .bg(c("raise")).hover(|x| x.bg(c("line"))).text_color(c("text")).child(crate::i18n::trs("Open the KiCad app instead"))
+                .when(app, |d| d.child(crate::ui::with_rect(div().id("kicad-app"), || "kicad:app".to_string()).px_3().py_1().rounded_md().cursor_pointer().map(|d| crate::screens::kit::plain(light, d)).child(crate::i18n::trs("Open the KiCad app instead"))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(PaneKey("kicad-app".into()))))))))
             // Last of the pane's own hitboxes (after any inline `say` controls): everything drawn after it overlapping the pane
             // is a Backplane overlay (holes on Linux/Windows, covers_pane on macOS, and non-occluding overlay click cancellation).
@@ -4104,9 +4099,9 @@ fn remote_chip(light: bool, pane: &Entity<KicadPane>, cx: &App) -> Option<AnyEle
             let (pr, ps) = (pane.clone(), pane.clone());
             return Some(div().id("kicad-remote-conflict").ml_2().flex().items_center().gap_1().text_size(crate::scale::tpx(11.)).text_color(c("bad"))
                 .child(format!("{} {}", crate::i18n::trs("Remote conflict:"), names.join(", ")))
-                .child(div().id("kicad-remote-reload").px_2().border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().text_color(c("text")).child(crate::i18n::trs("Reload remote"))
+                .child(div().id("kicad-remote-reload").px_2().cursor_pointer().map(|d| crate::screens::kit::plain(light, d)).child(crate::i18n::trs("Reload remote"))
                     .on_click(move |_, _, cx| pr.update(cx, |p, cx| p.remote_reload(cx))))
-                .child(div().id("kicad-remote-save-copy").px_2().border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().text_color(c("text")).child(crate::i18n::trs("Save as copy"))
+                .child(div().id("kicad-remote-save-copy").px_2().cursor_pointer().map(|d| crate::screens::kit::plain(light, d)).child(crate::i18n::trs("Save as copy"))
                     .on_click(move |_, _, cx| ps.update(cx, |p, cx| p.remote_save_copy(cx)))).into_any_element());
         } else if rs.state == "error" && !rs.last_error.is_empty() {
             return Some(div().id("kicad-remote-error").ml_2().px_1().text_size(crate::scale::tpx(11.)).text_color(c("warn"))
@@ -4116,7 +4111,7 @@ fn remote_chip(light: bool, pane: &Entity<KicadPane>, cx: &App) -> Option<AnyEle
             let ps = pane.clone();
             return Some(div().id("kicad-remote-readonly").ml_2().flex().items_center().gap_1().text_size(crate::scale::tpx(11.)).text_color(c("warn"))
                 .child(format!("{} · {} {}", crate::i18n::trs("Read-only"), crate::i18n::trs("Locked by"), rs.lock_holder))
-                .child(div().id("kicad-remote-readonly-save-copy").px_2().border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().text_color(c("text")).child(crate::i18n::trs("Save as copy"))
+                .child(div().id("kicad-remote-readonly-save-copy").px_2().cursor_pointer().map(|d| crate::screens::kit::plain(light, d)).child(crate::i18n::trs("Save as copy"))
                     .on_click(move |_, _, cx| ps.update(cx, |p, cx| p.remote_save_copy(cx)))).into_any_element());
         } else if rs.short.is_none() { // (not every file here: `short_chip`, or the bar below the strip, says so)
             return Some(div().id("kicad-remote-synced").ml_2().px_1().text_size(crate::scale::tpx(11.)).text_color(c("dim"))
@@ -4169,9 +4164,9 @@ fn coedit_bar(light: bool, pane: &Entity<KicadPane>, cx: &App) -> Option<AnyElem
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis()
                 .child(crate::i18n::tf("gpui.c.kicad.changed", &[("files", names.join(", ").into())])))
             .child(div().flex().items_center().gap_1().flex_shrink_0()
-                .child(crate::ui::with_rect(div().id("kicad-keep"), || "kicad:keep".to_string()).px_2().py(px(2.)).border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().text_color(c("text")).hover(|s| s.bg(c("panel"))).child(crate::i18n::trs("Keep yours"))
+                .child(crate::ui::with_rect(div().id("kicad-keep"), || "kicad:keep".to_string()).px_2().py(px(2.)).cursor_pointer().map(|d| crate::screens::kit::plain(light, d)).child(crate::i18n::trs("Keep yours"))
                     .on_click(move |_, _, cx| pk.update(cx, |p, cx| p.resolve("keep", cx))))
-                .child(crate::ui::with_rect(div().id("kicad-reload-btn"), || "kicad:reload-btn".to_string()).px_2().py(px(2.)).border_1().border_color(c("bad")).bg(c("raise")).cursor_pointer().text_color(c("text")).hover(|s| s.bg(c("panel"))).child(crate::i18n::trs("Reload (lose your edits)"))
+                .child(crate::ui::with_rect(div().id("kicad-reload-btn"), || "kicad:reload-btn".to_string()).px_2().py(px(2.)).cursor_pointer().map(|d| crate::screens::kit::danger(light, d)).child(crate::i18n::trs("Reload (lose your edits)"))
                     .on_click(move |_, _, cx| pr.update(cx, |p, cx| p.resolve("reload", cx)))))
             .into_any_element()
     } else {
@@ -4192,9 +4187,9 @@ fn coedit_bar(light: bool, pane: &Entity<KicadPane>, cx: &App) -> Option<AnyElem
                     .text_size(crate::scale::tpx(11.)).text_color(c("warn"))
                     .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label))
                     .child(div().flex().items_center().gap_1().flex_shrink_0()
-                        .child(crate::ui::with_rect(div().id("kicad-coedit-save"), || "kicad:coedit-save".to_string()).px_2().py(px(2.)).border_1().border_color(c("accent")).bg(c("raise")).cursor_pointer().text_color(c("text")).hover(|s| s.bg(c("panel"))).child("Save & continue")
+                        .child(crate::ui::with_rect(div().id("kicad-coedit-save"), || "kicad:coedit-save".to_string()).px_2().py(px(2.)).cursor_pointer().map(|d| crate::screens::kit::call(light, d)).child("Save & continue")
                             .on_click(move |_, _, cx| ps.update(cx, |p, cx| p.save_continue(cx))))
-                        .child(crate::ui::with_rect(div().id("kicad-coedit-keep"), || "kicad:coedit-keep".to_string()).px_2().py(px(2.)).border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().text_color(c("dim")).hover(|s| s.bg(c("panel"))).child("Keep editing")
+                        .child(crate::ui::with_rect(div().id("kicad-coedit-keep"), || "kicad:coedit-keep".to_string()).px_2().py(px(2.)).cursor_pointer().map(|d| crate::screens::kit::plain(light, d)).text_color(c("dim")).child("Keep editing")
                             .on_click(move |_, _, cx| pk.update(cx, |p, cx| p.coedit_keep(cx)))))
                     .into_any_element()
             }

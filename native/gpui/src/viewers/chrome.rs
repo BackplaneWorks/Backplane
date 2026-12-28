@@ -152,7 +152,7 @@ fn navigation<T: 'static>(i: &NavIn, field: AnyElement, teaching: bool, cx: &mut
     }
     let bar = bar
         .child(div().flex_1().min_w_0().child(field))
-        .when_some(handoff, |d, tool| d.child(div().id(SharedString::from(tool.id)).h(crate::scale::tpx(28.)).px_3().flex().items_center().cursor_pointer().bg(c("accent")).text_color(c("on-accent")).text_size(crate::scale::tpx(12.)).child(tool.label)
+        .when_some(handoff, |d, tool| d.child(div().id(SharedString::from(tool.id)).h(crate::scale::tpx(28.)).px_3().flex().items_center().cursor_pointer().text_size(crate::scale::tpx(12.)).map(|d| crate::screens::kit::call(light, d)).child(tool.label)
             .on_click(cx.listener(move |this, _, w, cx| on(this, tool.action.clone(), w, cx)))));
     bar.into_any_element()
 }

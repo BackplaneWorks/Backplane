@@ -352,7 +352,7 @@ pub fn body(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
             let on = src_now == k; let stale = d["sources"][&k]["state"] == "stale"; let kk = k.clone();
             let label = if judged(d, &k) { format!("{label} · {}", tf("gpui.mgmt.checks.judged", &[])) } else { label }; // i18n-ok: a join
             row = row.child(crate::ui::with_rect(div().id(SharedString::from(format!("checks-src-{k}"))), { let k = k.clone(); move || format!("mgmt:checks:src:{k}") })
-                .px(px(6.)).border_1().border_color(c("line")).cursor_pointer().when(on, |x| x.bg(c("raise")).text_color(c("text"))).when(!on, |x| x.text_color(c(if stale { "faint" } else { "dim" })).hover(|x| x.bg(c("panel"))))
+                .px(px(6.)).cursor_pointer().map(|d| super::kit::choice(light, d, on)).when(!on && stale, |x| x.text_color(c("faint")))
                 .child(if stale { format!("{label} · {}", tf("gpui.mgmt.checks.stale", &[])) } else { label }) // i18n-ok: a join
                 .on_click(cx.listener(move |this, _, _, cx| { this.screens.mgmt.checks.with(|u| u.src = kk.clone()); cx.notify(); })));
         }
@@ -389,8 +389,7 @@ pub fn body(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
     let full_ran = ["drc", "erc"].iter().any(|k| d[*k]["full"] == true);
     let foot = (left_out || full_ran).then(|| div().flex_shrink_0().flex().flex_wrap().items_center().gap_x_2().px_2().py(px(4.)).border_t_1().border_color(c("line")).text_size(crate::scale::tpx(11.)).text_color(c("faint"))
         .child(div().flex_grow().flex_shrink().flex_basis(crate::scale::tpx(160.)).min_w_0().child(if left_out { tf("gpui.mgmt.checks.library", &[]) } else { tf("gpui.mgmt.checks.withlib", &[]) }))
-        .when(left_out, |x| x.child(crate::ui::with_rect(div().id("checks-full"), || "mgmt:checks:full".into()).max_w_full().px_2().border_1().border_color(c("line")).text_color(c("dim")).cursor_pointer()
-            .hover(|x| x.text_color(c("text")).bg(c("panel"))).child(tf("gpui.mgmt.checks.fullrun", &[])).on_click(cx.listener(|this, _, _, cx| run_full(this, cx))))));
+        .when(left_out, |x| x.child(crate::ui::with_rect(div().id("checks-full"), || "mgmt:checks:full".into()).max_w_full().px_2().cursor_pointer().map(|d| super::kit::plain(light, d)).text_color(c("dim")).child(tf("gpui.mgmt.checks.fullrun", &[])).on_click(cx.listener(|this, _, _, cx| run_full(this, cx))))));
 
     let list = if let [Item::Msg(key)] = its.as_slice() {
         let loading = search && found.is_none() || d["drc"]["state"] == "running" || d["erc"]["state"] == "running";
@@ -476,8 +475,8 @@ pub fn same_project(pro: &str, p: &str) -> bool {
 /// The chip as the editor's row draws it; its press opens the Checks panel (`open_panel`).
 pub fn chip_el(text: &str, tone: &'static str, light: bool) -> Stateful<Div> {
     let c = |n: &str| theme::color(light, n);
-    crate::ui::with_rect(div().id("kicad-checks-chip"), || "kicad:checks-chip".into()).ml_2().flex_shrink_0().px(px(6.)).text_size(crate::scale::tpx(11.)).border_1().border_color(c("line")).cursor_pointer()
-        .text_color(c(if tone == "faint" { "dim" } else { tone })).hover(|x| x.bg(c("raise"))).child(text.to_string())
+    crate::ui::with_rect(div().id("kicad-checks-chip"), || "kicad:checks-chip".into()).ml_2().flex_shrink_0().px(px(6.)).map(|d| super::kit::plain(light, d)).text_size(crate::scale::tpx(11.)).cursor_pointer()
+        .text_color(c(if tone == "faint" { "dim" } else { tone })).child(text.to_string())
 }
 /// The chip pressed: the Checks panel opens (left open when it already is).
 pub fn open_panel(app: &mut Backplane, cx: &mut Context<Backplane>) {

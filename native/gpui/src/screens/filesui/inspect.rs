@@ -698,15 +698,14 @@ pub fn json_view(
 
 /// Toggle pill (Preview vs Edit) for structured text files in `preview_page`.
 pub fn mode_toggle(cx: &mut Context<Backplane>, light: bool, active: bool) -> AnyElement {
-    let c = |n: &str| theme::color(light, n);
     viewer::tall(div().id("inspect-mode"))
         .flex_none()
         .px_2()
         .text_size(crate::scale::tpx(11.5))
         .cursor_pointer()
         .border_1()
-        .when(active, |d| d.bg(viewer::active_tint_bg(light)).border_color(viewer::active_tint_border(light)).text_color(c("accent")).font_weight(FontWeight::MEDIUM))
-        .when(!active, |d| d.border_color(gpui::transparent_black()).text_color(c("dim")).hover(|s| s.bg(c("raise")).text_color(c("text"))))
+        .when(active, |d| crate::screens::kit::on(light, d))
+        .when(!active, |d| crate::screens::kit::quiet(light, d))
         .child(if active { trs("Preview") } else { trs("Edit") })
         .on_click(cx.listener(|this, _, _, cx| {
             this.screens.files.inspect.structured = !this.screens.files.inspect.structured;

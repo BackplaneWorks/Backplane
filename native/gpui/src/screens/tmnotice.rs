@@ -19,10 +19,9 @@ pub fn of(v: &Value) -> Option<Notice> {
 pub fn act(n: &Notice, action: &str) -> Command { Command::Rpc("telemetry.notice.act".into(), Secret(json!({"token": n.token, "action": action})), "tm-notice") }
 
 fn notice_btn(id: &'static str, label: String, strong: bool, light: bool) -> Stateful<Div> {
-    let c = |k: &str| theme::color(light, k);
     let d = div().id(id).px_3().h(crate::scale::tpx(24.)).flex().items_center().cursor_pointer().whitespace_nowrap().text_size(crate::scale::tpx(11.));
-    let d = if strong { d.font_weight(FontWeight::SEMIBOLD).bg(c("accent")).text_color(c("on-accent")).hover(|s| s.opacity(0.9)) }
-        else { d.bg(c("raise")).border_1().border_color(c("line")).text_color(c("text")).hover(|s| s.bg(c("line"))) };
+    let d = if strong { super::kit::call(light, d) }
+        else { super::kit::plain(light, d) };
     d.child(crate::i18n::trs(&label))
 }
 

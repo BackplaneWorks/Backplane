@@ -253,16 +253,14 @@ fn send(this: &mut Backplane, a: &str, v: &str, cx: &mut Context<Backplane>) {
     flush_fields(this); let _ = this.tx.try_send(act(a, v)); cx.notify();
 }
 fn button(cx: &mut Context<Backplane>, light: bool, id: String, label: String, on: bool, a: &'static str, v: String) -> AnyElement {
-    let c = |n: &str| theme::color(light, n);
     let d = div().id(SharedString::from(id)).px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1().whitespace_nowrap();
-    let d = if on { d.bg(c("accent")).text_color(c("on-accent")).border_color(c("accent")) } else { d.bg(c("raise")).border_color(c("line")).hover(|s| s.bg(c("panel"))) };
+    let d = super::kit::button(light, d, on);
     d.child(label).on_click(cx.listener(move |this, _, _, cx| send(this, a, &v, cx))).into_any_element()
 }
 /// A Needs you row's button: as `button`, smaller, and its press is not the row's (which opens the swarm's page).
 fn need_button(cx: &mut Context<Backplane>, light: bool, id: String, label: String, on: bool, v: String) -> AnyElement {
-    let c = |n: &str| theme::color(light, n);
     let d = div().id(SharedString::from(id)).px_2().text_size(crate::scale::tpx(11.)).cursor_pointer().border_1().whitespace_nowrap();
-    let d = if on { d.bg(c("accent")).text_color(c("on-accent")).border_color(c("accent")) } else { d.bg(c("raise")).border_color(c("line")).hover(|s| s.bg(c("panel"))) };
+    let d = super::kit::button(light, d, on);
     d.child(label).on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); send(this, "swarm-need", &v, cx) })).into_any_element()
 }
 fn inert(light: bool, label: String) -> AnyElement {
@@ -271,8 +269,7 @@ fn inert(light: bool, label: String) -> AnyElement {
 }
 /// A field's box, at most `max` wide or spanning its parent (None): the New swarm form's boxes all end on the column's right edge.
 fn field_box_w(light: bool, fields: &HashMap<String, FieldSlot>, name: &str, min_h: f32, max: Option<f32>) -> Option<AnyElement> {
-    let c = |n: &str| theme::color(light, n);
-    fields.get(name).map(|s| div().w_full().when_some(max, |d, m| d.max_w(px(m))).min_h(px(min_h)).px_2().py_1().border_1().border_color(c("line")).bg(c("view")).child(s.input.clone()).into_any_element())
+    fields.get(name).map(|s| div().w_full().when_some(max, |d, m| d.max_w(px(m))).min_h(px(min_h)).px_2().py_1().map(|d| super::kit::well(light, d)).child(s.input.clone()).into_any_element())
 }
 /// An agent's and its models' choices: `pa`/`ma` are the actions, `pre` goes before each value (a member row's index).
 fn picks(cx: &mut Context<Backplane>, light: bool, id: &str, row: &Value, fields: &HashMap<String, FieldSlot>, find_field: &str, pa: &'static str, ma: &'static str, pre: &str) -> AnyElement {
@@ -571,8 +568,8 @@ impl Backplane {
                 .child(picks(cx, light, "swarm-add", add, &self.screens.fields, "safind", "swarm-add-provider", "swarm-add-model", ""))
                 .children(machine_picks(cx, light, "swarm-add", add, "swarm-add-machine", ""))
                 .child(div().flex().gap_2().items_center().children(field_box_w(light, &self.screens.fields, "sarole", 0., Some(560.)))
-                    .child(div().id("swarm-add-cancel").px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1().bg(c("raise")).border_color(c("line")).child(trs("Cancel")).on_click(cx.listener(|this, _, _, cx| send(this, "form-close", "@sadd", cx))))
-                    .child(div().id("swarm-add-go").px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1().bg(c("accent")).text_color(c("on-accent")).border_color(c("accent")).child(trs("Add")).on_click(cx.listener(move |this, _, _, cx| {
+                    .child(div().id("swarm-add-cancel").px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().map(|d| super::kit::plain(light, d)).child(trs("Cancel")).on_click(cx.listener(|this, _, _, cx| send(this, "form-close", "@sadd", cx))))
+                    .child(div().id("swarm-add-go").px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().map(|d| super::kit::call(light, d)).child(trs("Add")).on_click(cx.listener(move |this, _, _, cx| {
                         let role = this.screens.fields.get("sarole").map(|s| s.input.read(cx).content.to_string()).unwrap_or_default();
                         send(this, "swarm-act", &add_value(&a1, &role), cx);
                     }))))

@@ -120,8 +120,7 @@ pub fn strip(cx: &mut Context<Backplane>, list: &[Dl], light: bool, media: &supe
     let mut col = div().id("downloads").flex_shrink_0().flex().flex_col().bg(c("raise")).border_t_1().border_color(c("accent"));
     for d in list {
         let id = d.id;
-        let btn = |key: &'static str, label: &str, strong: bool| div().id(SharedString::from(format!("dl-{key}-{id}"))).px_2().min_h(crate::scale::tpx(16.)).flex().items_center().cursor_pointer().text_size(crate::scale::tpx(11.)).font_weight(FontWeight::BOLD)
-            .bg(if strong { c("accent") } else { c("raise") }).text_color(if strong { c("on-accent") } else { c("dim") }).child(trs(label))
+        let btn = |key: &'static str, label: &str, strong: bool| div().id(SharedString::from(format!("dl-{key}-{id}"))).px_2().min_h(crate::scale::tpx(16.)).flex().items_center().cursor_pointer().text_size(crate::scale::tpx(11.)).map(|d| super::kit::button(light, d, strong)).child(trs(label))
             .on_click(cx.listener(move |this, _, _, cx| this.download_press(id, key, cx)));
         let mut row = div().flex().flex_wrap().items_center().gap_1().max_w_full();
         /* i18n-ok: drawn through trs in btn */ match &d.state {

@@ -334,15 +334,12 @@ fn slider_set(this: &mut Backplane, sl: &Slider, x: f32, cx: &mut Context<Backpl
     if SLIDER_LAST.with(|l| l.replace(v)) != v { this.local_press(&sl.name, &v.to_string(), cx); }
 }
 fn slider_el(cx: &mut Context<Backplane>, light: bool, sl: &Slider) -> AnyElement {
-    let c = |n: &str| theme::color(light, n);
     let f = slider_frac(sl);
     let down = sl.clone();
     let n = format!("slider:{}", sl.name);
-    div().id(SharedString::from(n.clone())).relative().w(px(SLIDER_W)).h(px(24.)).flex_none().cursor_pointer()
+    // (the edge is where the pointer is: `slider_set` keeps THUMB / 2 clear at both ends)
+    super::kit::slide(light, (THUMB / 2. + f * (SLIDER_W - THUMB)) / SLIDER_W).id(SharedString::from(n.clone())).w(px(SLIDER_W)).flex_none().cursor(CursorStyle::ResizeLeftRight)
         .child(canvas(move |b, w, _| { SLIDER_BOX.with(|x| x.set((f32::from(b.left()), f32::from(b.size.width)))); crate::art::report(&n, b, w.scale_factor()); }, |_, _, _, _| {}).absolute().size_full())
-        // crisp square track with accent fill up to the square thumb
-        .child(div().absolute().left(px(THUMB / 2.)).right(px(THUMB / 2.)).top(px(10.)).h(px(4.)).bg(c("bg")).border_1().border_color(c("line")).child(div().h_full().w(relative(f)).bg(c("accent"))))
-        .child(div().absolute().top(px(5.)).left(px(f * (SLIDER_W - THUMB))).size(px(THUMB)).bg(if light { c("accent") } else { c("text") }).border_1().border_color(c("bg")))
         .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, _, cx| { SLIDER_LAST.with(|l| l.set(down.value)); slider_set(this, &down, f32::from(e.position.x), cx) }))
         .on_drag(SliderDrag(sl.clone()), |_, _, _, cx| cx.new(|_| NoGhost))
         .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<SliderDrag>, _, cx| { let sl = e.drag(cx).0.clone(); slider_set(this, &sl, f32::from(e.event.position.x), cx) }))
@@ -1360,9 +1357,9 @@ fn row_el_styled(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<Stri
     // the last box and the buttons on one line, the box less the buttons' width (KiCad's path and Set); too narrow, the buttons go under it
     let beside = if !r.fields.iter().any(|f| f.name == "local-editor") && slider.is_none() && short.is_empty() && show_buttons && r.fields.last().map_or(false, |f| fields.contains_key(&f.name)) { field_beside(field_w, &btn_ws) } else { None };
     let toggle = if slider.is_none() && beside.is_none() && short.is_empty() && show_buttons { on_off_switch(&r.buttons) } else { None };
-    // a slider and its buttons are one line: the slider then the chips; a toggle switch is compact (36px) + any trailing button
+    // a slider and its buttons are one line: the slider then the chips; a toggle switch is compact + any trailing button
     let widths: Vec<f32> = if slider.is_some() || beside.is_some() || !short.is_empty() || !show_buttons { vec![] }
-        else if let Some((_, _, extra)) = &toggle { extra.iter().map(btn_w).chain(std::iter::once(36.0)).collect() }
+        else if let Some((_, _, extra)) = &toggle { extra.iter().map(btn_w).chain(std::iter::once(super::kit::switch_w())).collect() }
         else { btn_ws };
     // the room the boxes take: a long box's, or the short line's alone
     let field_room = if short.is_empty() { field_w } else if tail_at == 0 { line_w } else { field_w.max(line_w) };
@@ -1421,7 +1418,7 @@ fn row_el_styled(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<Stri
         for (j,b) in check["buttons"].as_array().into_iter().flatten().enumerate() {
             if b["action"] == "machine-signin-open" && b["destination"].as_str().is_some_and(|d| Some(d) != b["value"].as_str()) { continue }
             let btn = Btn {label:string(b,"label"), action:string(b,"action"), value:string(b,"value"), on:false};
-            line = line.child(chip_el(cx,light,i,1000+n*32+j,&btn,in_flight));
+            line = line.child(chip_el(cx,light,i,1000+n*32+j,&btn,false,in_flight));
         }
         left = left.child(line);
     }
@@ -1460,21 +1457,20 @@ fn row_el_styled(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<Stri
     if let (Some(sel), Some(su)) = (&select, select_ui) {
         right = right.child(super::dropdown::control(cx, light, sel, su, field_w));
     }
-    let input_bg = if in_card { c("bg") } else { c("raise") };
     let last = r.fields.len().saturating_sub(1);
     for (k, f) in r.fields.iter().enumerate() {
         if !short.is_empty() && k >= tail_at { break }
         let Some(slot) = fields.get(&f.name) else { continue };
         match beside.filter(|_| k == last) {
             Some(w) => right = right.child(div().w(px(field_w)).max_w_full().flex().items_center().gap_1()
-                .child(div().flex_1().min_w(px(w.min(FIELD_MIN))).px_2().py(px(5.)).bg(input_bg).border_1().border_color(c("line")).child(slot.input.clone()))
-                .children(r.buttons.iter().enumerate().map(|(j, b)| chip_el(cx, light, i, j, b, in_flight)).collect::<Vec<_>>())),
-            None => right = right.child(div().w(px(field_w)).max_w_full().px_2().py(px(5.)).bg(input_bg).border_1().border_color(c("line")).child(slot.input.clone())),
+                .child(div().flex_1().min_w(px(w.min(FIELD_MIN))).px_2().py(px(5.)).map(|d| super::kit::well(light, d)).child(slot.input.clone()))
+                .children(r.buttons.iter().enumerate().map(|(j, b)| chip_el(cx, light, i, j, b, is_choice(&r.buttons, b), in_flight)).collect::<Vec<_>>())),
+            None => right = right.child(div().w(px(field_w)).max_w_full().px_2().py(px(5.)).map(|d| super::kit::well(light, d)).child(slot.input.clone())),
         }
     }
     if !short.is_empty() {
-        let boxes = r.fields[tail_at..].iter().zip(&short).filter_map(|(f, &w)| fields.get(&f.name).map(|slot| div().flex_none().w(px(w)).px_2().py(px(5.)).bg(input_bg).border_1().border_color(c("line")).child(slot.input.clone()).into_any_element())).collect::<Vec<_>>();
-        right = right.child(div().flex().items_center().gap_1().children(boxes).children(r.buttons.iter().enumerate().map(|(j, b)| chip_el(cx, light, i, j, b, in_flight)).collect::<Vec<_>>()));
+        let boxes = r.fields[tail_at..].iter().zip(&short).filter_map(|(f, &w)| fields.get(&f.name).map(|slot| div().flex_none().w(px(w)).px_2().py(px(5.)).map(|d| super::kit::well(light, d)).child(slot.input.clone()).into_any_element())).collect::<Vec<_>>();
+        right = right.child(div().flex().items_center().gap_1().children(boxes).children(r.buttons.iter().enumerate().map(|(j, b)| chip_el(cx, light, i, j, b, is_choice(&r.buttons, b), in_flight)).collect::<Vec<_>>()));
     }
     // the note under the code (code, address, until when) wraps in the room planned for the controls: one line of it widened the column past the dialog
     if !r.qr.is_empty() && crate::streamer::is_on() { right = right.child(div().w(px(qr_w(r.qr.len()))).h(px(qr_w(r.qr.len()))).flex().items_center().justify_center().p_3().border_1().border_color(c("line")).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs("The code is hidden in streamer mode."))); }
@@ -1483,13 +1479,12 @@ fn row_el_styled(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<Stri
         right = right.child(div().flex().items_center().gap_2().child(slider_el(cx, light, sl)).children(r.buttons.iter().enumerate().map(|(j, b)| {
             let b2 = b.clone();
             let d = div().id(SharedString::from(format!("set-{i}-{j}"))).px_3().py(px(4.)).text_size(crate::scale::tpx(12.)).border_1().cursor_pointer();
-            let d = if b.on { d.bg(c("accent")).border_color(c("accent")).text_color(c("on-accent")).font_weight(FontWeight::SEMIBOLD) }
-                else { d.bg(if in_card { c("bg") } else { c("raise") }).border_color(c("line")).text_color(c("dim")).hover(|s| s.bg(c("raise")).text_color(c("text"))) };
+            let d = super::kit::choice(light, d, b.on);
             d.child(trs(&b.label)).on_click(cx.listener(move |this, _, _, cx| on_press(this, &b2, cx))).into_any_element()
         })));
     } else if let Some((is_on, target, extra)) = toggle {
         right = right.child(div().flex().items_center().when(!stack, |d| d.justify_end()).gap_2()
-            .children(extra.iter().enumerate().map(|(k, b)| chip_el(cx, light, i, k + 2, b, in_flight)).collect::<Vec<_>>())
+            .children(extra.iter().enumerate().map(|(k, b)| chip_el(cx, light, i, k + 2, b, false, in_flight)).collect::<Vec<_>>())
             .child(toggle_switch_el(cx, light, i, is_on, target)));
     } else if show_buttons {
         let seg = !has_ctrl_box && lines.len() == 1 && is_segmented_choices(&r.buttons);
@@ -1501,7 +1496,7 @@ fn row_el_styled(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<Stri
             let mut start = 0;
             for n in lines {
                 let (first, chunk) = (start, &r.buttons[start..start + n]); start += n;
-                right = right.child(div().max_w_full().flex().when(!stack, |d| d.justify_end()).gap_1().children(chunk.iter().enumerate().map(|(k, b)| chip_el(cx, light, i, first + k, b, in_flight)).collect::<Vec<_>>()));
+                right = right.child(div().max_w_full().flex().when(!stack, |d| d.justify_end()).gap_1().children(chunk.iter().enumerate().map(|(k, b)| chip_el(cx, light, i, first + k, b, is_choice(&r.buttons, b), in_flight)).collect::<Vec<_>>()));
             }
         }
     }
@@ -1560,19 +1555,12 @@ pub fn is_segmented_choices(buttons: &[Btn]) -> bool {
 
 /// Joined square segmented control matching Backplane's CAD/industrial visual system.
 fn segmented_el(cx: &mut Context<Backplane>, light: bool, i: usize, buttons: &[Btn], in_flight: Option<&ActionPending>) -> AnyElement {
-    let c = |n: &str| theme::color(light, n);
-    div().flex().items_center().bg(c("bg")).border_1().border_color(c("line"))
+    super::kit::track(light)
         .children(buttons.iter().enumerate().map(|(j, b)| {
             let b2 = b.clone();
             let pending = in_flight.and_then(|p| p.label_for(&b.action, &b.value));
             let label = pending.map(trs).unwrap_or_else(|| trs(&b.label));
-            let mut seg = div().id(SharedString::from(format!("set-{i}-{j}"))).px_3().py(px(5.)).text_size(crate::scale::tpx(12.)).whitespace_nowrap().cursor_pointer();
-            if j > 0 { seg = seg.border_l_1().border_color(c("line")); }
-            seg = if b.on {
-                seg.bg(c("accent")).text_color(c("on-accent")).font_weight(FontWeight::SEMIBOLD)
-            } else {
-                seg.text_color(c("dim")).hover(|s| s.bg(c("raise")).text_color(c("text")))
-            };
+            let mut seg = div().id(SharedString::from(format!("set-{i}-{j}"))).px_3().py(px(3.)).text_size(crate::scale::tpx(12.)); seg = super::kit::segment(light, seg, b.on);
             if crate::art::rects_on() {
                 let n = format!("btn:{}:{}", b.action, b.value);
                 seg = seg.relative().child(crate::art::probe_rect(n.clone())).child(canvas(|_, _, _| (), move |r: Bounds<Pixels>, _, w: &mut Window, _| crate::art::report(&n, r, w.scale_factor())).absolute().top_0().left_0().size_full());
@@ -1605,15 +1593,8 @@ pub fn on_off_switch(buttons: &[Btn]) -> Option<(bool, Btn, &[Btn])> {
     }
     None
 }
-/// Square-corner toggle switch matching Backplane's CAD/industrial aesthetic: accent fill when on, recessed dark track when off.
 fn toggle_switch_el(cx: &mut Context<Backplane>, light: bool, i: usize, is_on: bool, target: Btn) -> AnyElement {
-    let c = |n: &str| theme::color(light, n);
-    let knob = div().size(px(12.)).bg(if is_on { gpui::rgb(0xffffff) } else { c("dim") });
-    let track = div().id(SharedString::from(format!("set-sw-{i}"))).w(px(36.)).h(px(20.)).p(px(3.)).flex().items_center()
-        .when(is_on, |d| d.justify_end()).cursor_pointer()
-        .bg(if is_on { c("accent") } else { c("bg") })
-        .border_1().border_color(if is_on { c("accent") } else { c("rule") })
-        .hover(|s| s.border_color(if is_on { c("accent") } else { c("dim") })).child(knob);
+    let track = super::kit::switch(light, is_on).id(SharedString::from(format!("set-sw-{i}")));
     let track = if crate::art::rects_on() {
         let n = format!("btn:{}:{}", target.action, target.value);
         track.relative().child(crate::art::probe_rect(n.clone())).child(canvas(|_, _, _| (), move |r: Bounds<Pixels>, _, w: &mut Window, _| crate::art::report(&n, r, w.scale_factor())).absolute().top_0().left_0().size_full())
@@ -1645,8 +1626,11 @@ fn swatch_el(cx: &mut Context<Backplane>, light: bool, i: usize, j: usize, b: &B
     let b2 = b.clone();
     Some(d.tooltip(crate::keys::tip(&b.label, "", light)).on_click(cx.listener(move |this, _, _, cx| on_press(this, &b2, cx))).into_any_element())
 }
+/// Whether the lit one of a row's buttons is a choice among them (the others do the same with another value) and not what to press.
+pub(super) fn is_choice(of: &[Btn], b: &Btn) -> bool { of.iter().filter(|x| x.action == b.action).count() > 1 }
+fn face_of<E: Styled + ParentElement + InteractiveElement>(light: bool, d: E, b: &Btn, chosen: bool) -> E { if chosen { super::kit::choice(light, d, b.on) } else { super::kit::button(light, d, b.on) } }
 /// A row's button `j` of row `i`: lit or not, its press the row's action (a copy press is the copy button).
-fn chip_el(cx: &mut Context<Backplane>, light: bool, i: usize, j: usize, b: &Btn, in_flight: Option<&ActionPending>) -> AnyElement {
+fn chip_el(cx: &mut Context<Backplane>, light: bool, i: usize, j: usize, b: &Btn, chosen: bool, in_flight: Option<&ActionPending>) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     // Read-only active status badge (e.g. "In use" on Hubs): render as a subtle status pill, not a primary CTA button.
     if b.action.is_empty() && b.on {
@@ -1657,7 +1641,7 @@ fn chip_el(cx: &mut Context<Backplane>, light: bool, i: usize, j: usize, b: &Btn
     if let Some(pending) = in_flight.and_then(|p| p.label_for(&b.action, &b.value)) {
         let d = crate::ui::flex_label().id(SharedString::from(format!("set-{i}-{j}"))).px_3().py(px(5.)).text_size(crate::scale::tpx(12.))
             .flex().items_center().gap(px(6.)).cursor_default().opacity(0.68).border_1();
-        let d = if b.on { d.bg(c("accent")).border_color(c("accent")).text_color(c("on-accent")) } else { d.bg(c("raise")).border_color(c("line")).text_color(c("dim")) };
+        let d = face_of(light, d, b, chosen);
         let d = if crate::art::rects_on() { let n = format!("btn:{}:{}", b.action, b.value); d.relative().child(crate::art::probe_rect(n.clone())).child(canvas(|_, _, _| (), move |r: Bounds<Pixels>, _, w: &mut Window, _| crate::art::report(&n, r, w.scale_factor())).absolute().top_0().left_0().size_full()) } else { d };
         let dot = div().flex_none().size(px(6.)).bg(if b.on { c("on-accent") } else { c("accent") });
         return d.child(dot).child(crate::ui::icon_label().child(trs(pending))).into_any_element();
@@ -1665,11 +1649,7 @@ fn chip_el(cx: &mut Context<Backplane>, light: bool, i: usize, j: usize, b: &Btn
     if let Some(e) = swatch_el(cx, light, i, j, b) { return e }
     let b2 = b.clone();
     let d = crate::ui::flex_label().id(SharedString::from(format!("set-{i}-{j}"))).px_3().py(px(5.)).text_size(crate::scale::tpx(12.)).border_1().cursor_pointer();
-    let d = if b.on {
-        d.bg(c("accent")).border_color(c("accent")).text_color(c("on-accent")).font_weight(FontWeight::SEMIBOLD)
-    } else {
-        d.bg(c("raise")).border_color(c("line")).text_color(c("text")).hover(|s| s.bg(c("line")).border_color(c("rule")))
-    };
+    let d = face_of(light, d, b, chosen);
     // its rectangle for the e2e drivers (BACKPLANE_GPUI_RECTS=1 only), named by what it does: `btn:<action>:<value>`; kept too as a place a
     // scripted pointer press can aim at (`{"pointer":"btn:<action>:<value>"}`: a real press on the drawn button, not the action sent past it)
     let d = if crate::art::rects_on() { let n = format!("btn:{}:{}", b.action, b.value); d.relative().child(crate::art::probe_rect(n.clone())).child(canvas(|_, _, _| (), move |r: Bounds<Pixels>, _, w: &mut Window, _| crate::art::report(&n, r, w.scale_factor())).absolute().top_0().left_0().size_full()) } else { d };
@@ -2159,7 +2139,7 @@ fn fold_says(f: &Fold, list: &[Row]) -> String { if f.sum.is_empty() { f.rows.it
 pub(super) fn fold_el(cx: &mut Context<Backplane>, light: bool, key: &str, label: &str, says: &str, open: bool) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let (page, to) = (key, key.to_string());
-    let d = div().id(SharedString::from(format!("set-adv-{key}"))).mt_2().px_4().py(px(7.)).flex().items_center().justify_between().gap_3().bg(c("panel")).border_1().border_color(c("line")).cursor_pointer().hover(|s| s.bg(c("raise")).border_color(c("rule")))
+    let d = div().id(SharedString::from(format!("set-adv-{key}"))).mt_2().px_4().py(px(7.)).flex().items_center().justify_between().gap_3().cursor_pointer().map(|d| super::kit::plain(light, d))
         .child(div().flex().flex_1().min_w_0().items_center().gap_2()
             .child(div().flex_shrink_0().child(crate::art::icon(if open { "chevron-down" } else { "chevron-right" }, 14., c("dim"))))
             .child(div().flex_1().min_w_0().text_size(crate::scale::tpx(13.)).font_weight(FontWeight::MEDIUM).text_color(c("text")).child(label.to_string())))

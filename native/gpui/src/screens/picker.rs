@@ -712,13 +712,9 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, thread: &Value, open: bool
             .id(SharedString::from(format!("pick-e-{i}")))
             .px_2()
             .py(px(3. * f.s))
-            .border_1()
-            .border_color(c(if litd { "accent" } else { "line" }))
-            .bg(c(if litd { "raise" } else { "panel" }))
+            .map(|d| super::kit::choice(light, d, litd))
             .text_size(z(11.))
-            .text_color(c(if litd { "accent" } else { "dim" }))
-            .when(litd, |d| d.font_weight(FontWeight::SEMIBOLD))
-            .when(ok, |d| d.cursor_pointer().hover(|st| st.bg(c("raise")).text_color(c("text"))))
+            .when(ok, |d| d.cursor_pointer())
             .when(!ok, |d| d.opacity(0.45))
             .when(!tip.is_empty(), |d| d.tooltip(tip_of(tip, light)))
             .child(label)
@@ -845,11 +841,8 @@ fn permissions_row(cx: &mut Context<Backplane>, light: bool, thread: &Value) -> 
         let ok = ch.ok;
         chips = chips.child(
             div().id(SharedString::from(format!("pick-perm-{i}")))
-                .px_2().py(px(2.)).text_size(crate::scale::tpx(11.)).border_1()
-                .border_color(c(if on { "accent" } else { "line" }))
-                .bg(c(if on { "raise" } else { "panel" }))
-                .text_color(c(if on { "accent" } else { "dim" }))
-                .when(ok, |d| d.cursor_pointer().hover(|s| s.bg(c("raise")).text_color(c("text"))))
+                .px_2().py(px(2.)).text_size(crate::scale::tpx(11.)).map(|d| super::kit::choice(light, d, on))
+                .when(ok, |d| d.cursor_pointer())
                 .when(!ok, |d| d.opacity(0.45))
                 .child(crate::i18n::trs(&ch.label))
                 .when(ok, |d| d.on_click(cx.listener(move |this, _, _, cx| {
@@ -879,11 +872,10 @@ fn plan_once_row(cx: &mut Context<Backplane>, light: bool, thread: &Value) -> Op
         .text_color(c(if lit { "input" } else { "dim" }))
         .hover(|s| s.bg(c("raise")).text_color(c("text")))
         .child(lbl);
-    Some(crate::ui::with_rect(div().id("pick-plan-once"), || "pick:plan-once".to_string()).mx_3().mb_2().px_2().py_1().flex().items_center().gap_2().cursor_pointer().border_1()
-        .border_color(c(if on || always { "input" } else { "line" })).hover(|s| s.bg(c("raise")))
-        .child(div().w(crate::scale::tpx(12.)).text_color(c("input")).child(if on || always { "\u{2713}" } else { "" }))
+    Some(crate::ui::with_rect(div().id("pick-plan-once"), || "pick:plan-once".to_string()).mx_3().mb_2().px_2().py_1().flex().items_center().gap_2().cursor_pointer().map(|d| super::kit::plain(light, d))
+        .child(super::kit::tick(light, on || always))
         .child(div().flex_1().min_w_0().flex().flex_col()
-            .child(div().text_size(crate::scale::tpx(12.)).text_color(c(if on || always { "input" } else { "text" })).child(crate::i18n::trs("Plan first, this turn only")))
+            .child(div().text_size(crate::scale::tpx(12.)).text_color(c("text")).child(crate::i18n::trs("Plan first, this turn only")))
             .child(div().text_size(crate::scale::tpx(10.)).text_color(c("faint")).child(crate::i18n::trs("Claude proposes a plan and waits for Implement; the thread goes back to its own mode after."))))
         .child(mode_chip("pick-plan-always", crate::i18n::trs("Always"), always).on_click(cx.listener(move |this, _, _, cx| {
             let th = this.selected.clone(); if th.is_empty() { return }

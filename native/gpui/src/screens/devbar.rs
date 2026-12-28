@@ -71,8 +71,7 @@ pub fn strip(cx: &mut Context<Backplane>, bar: &Bar, light: bool, confirming: bo
     if ready {
         /* i18n-ok: the developer build bar, for dev builds only */ let label = if confirming { format!("Click again: stops {} running turn{}", bar.turns, if bar.turns == 1 { "" } else { "s" }) } else { "Restart now".to_string() };
         el = el.child(div().absolute().top_0().right_0().bottom_0().flex().items_center().pr_2().child(
-            div().id("devbar-restart").px_2().h(px(16.)).flex().items_center().cursor_pointer().text_size(crate::scale::tpx(11.)).font_weight(FontWeight::BOLD)
-                .bg(c(if confirming { "bad" } else { "ok" })).text_color(c("on-accent")).child(label)
+            div().id("devbar-restart").px_2().h(px(16.)).flex().items_center().cursor_pointer().text_size(crate::scale::tpx(11.)).map(|d| super::kit::fill(light, d, if confirming { "bad" } else { "ok" })).child(label)
                 .on_click(cx.listener(|this, _, _, cx| { this.devbar_click(cx); }))));
     }
     el.into_any_element()

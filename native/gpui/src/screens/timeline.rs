@@ -1893,8 +1893,8 @@ fn chat_img(cx: &mut Context<Backplane>, light: bool, img: &Img, key: &str, imgs
         }
         Slot::Failed => {
             let fallback_link = img.link.clone().unwrap_or_else(|| Link { href: url.clone(), file: false });
-            div().id(id).max_w_full().min_w_0().px_2().py_1().border_1().border_color(c("line"))
-                .text_size(crate::scale::tpx(12.)).text_color(c("dim")).cursor_pointer().hover(|s| s.bg(c("raise")))
+            div().id(id).max_w_full().min_w_0().px_2().py_1()
+                .text_size(crate::scale::tpx(12.)).cursor_pointer().map(|d| super::kit::plain(light, d)).text_color(c("dim"))
                 .child(name)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, _, cx| { this.open_link(&fallback_link, cx); cx.notify(); }))
@@ -1945,8 +1945,7 @@ const MAX_IMAGES: usize = 12;
 /// The number a picture of several carries in its corner (`n`, from 1): the order it was attached in, the agent's "Image n" (agents/inputs.rs).
 pub fn number_badge(light: bool, n: usize) -> Div {
     let c = |k: &str| theme::color(light, k);
-    div().absolute().top(px(4.)).left(px(4.)).min_w(px(18.)).h(px(18.)).px_1().flex().items_center().justify_center().rounded(px(9.))
-        .bg(c("accent")).text_color(c("on-accent")).text_size(crate::scale::tpx(11.)).font_weight(FontWeight::BOLD).child(n.to_string())
+    div().absolute().top(px(4.)).left(px(4.)).min_w(px(18.)).h(px(18.)).px_1().flex().items_center().justify_center().bg(c("accent")).text_color(c("on-accent")).text_size(crate::scale::tpx(11.)).font_weight(FontWeight::BOLD).child(n.to_string())
 }
 pub fn images(cx: &mut Context<Backplane>, light: bool, list: &Value, key: &str, target: Option<&super::attach::Target>, imgs: &super::images::Images) -> Option<AnyElement> {
     images_n(cx, light, list, key, target, imgs, false)

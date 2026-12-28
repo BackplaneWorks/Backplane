@@ -248,22 +248,19 @@ pub fn script(this: &mut Backplane, spec: &str, cx: &mut Context<Backplane>) -> 
 // ------------------------------------------------------------------ elements
 
 fn btn(cx: &mut Context<Backplane>, light: bool, id: &str, label: String, on: bool, primary: bool, enabled: bool, f: impl Fn(&mut Backplane, &mut Window, &mut Context<Backplane>) + 'static) -> AnyElement {
-    let c = |n: &str| theme::color(light, n);
     let b = super::viewer::tall(div().id(SharedString::from(id.to_string()))).flex_none().whitespace_nowrap().px_2().text_size(crate::scale::tpx(12.)).border_1()
-        .when(primary && enabled, |d| d.border_color(c("accent")).bg(c("accent")).text_color(c("on-accent")).font_weight(FontWeight::MEDIUM))
-        .when(!(primary && enabled) && on, |d| d.bg(super::viewer::active_tint_bg(light)).border_color(super::viewer::active_tint_border(light)).text_color(c("accent")).font_weight(FontWeight::MEDIUM))
-        .when(!(primary && enabled) && !on, |d| d.border_color(gpui::transparent_black()).text_color(c("dim")))
+        .when(primary && enabled, |d| super::kit::call(light, d))
+        .when(!(primary && enabled) && on, |d| super::kit::on(light, d))
+        .when(!(primary && enabled) && !on, |d| super::kit::quiet(light, d))
         .child(label);
     if !enabled { return b.opacity(0.35).into_any_element() }
-    b.cursor_pointer().hover(|s| if primary || on { s.opacity(0.9) } else { s.bg(c("raise")).text_color(c("text")) }).on_click(cx.listener(move |this, _, w, cx| f(this, w, cx))).into_any_element()
+    b.cursor_pointer().on_click(cx.listener(move |this, _, w, cx| f(this, w, cx))).into_any_element()
 }
 fn seg(cx: &mut Context<Backplane>, light: bool, items: &[(&'static str, String, View)], cur: View) -> AnyElement {
-    let c = |n: &str| theme::color(light, n);
-    let mut s = super::viewer::seg_track(light, false);
+    let mut s = super::viewer::seg_track(light);
     for (id, label, v) in items {
         let v = *v; let on = v == cur;
-        s = s.child(super::viewer::seg_item(light, on, false, div().id(*id))
-            .cursor_pointer().when(!on, |d| d.hover(|s| s.bg(c("panel")).text_color(c("text"))))
+        s = s.child(super::viewer::seg_item(light, on, div().id(*id))
             .child(label.clone()).on_click(cx.listener(move |this, _, _, cx| set_view(this, v, cx))));
     }
     s.into_any_element()
@@ -355,7 +352,7 @@ pub fn body(cx: &mut Context<Backplane>, light: bool, d: &Doc, rendered: Option<
     }
     if d.find_open && d.view == View::Edit {
         let n = d.matches.len();
-        let field = |e: &Entity<Composer>, w: f32| div().w(px(w)).px_2().py(px(2.)).border_1().border_color(c("line")).rounded(px(4.)).bg(c("view")).text_size(crate::scale::tpx(12.)).child(e.clone());
+        let field = |e: &Entity<Composer>, w: f32| div().w(px(w)).px_2().py(px(2.)).map(|d| super::kit::well(light, d)).text_size(crate::scale::tpx(12.)).child(e.clone());
         col = col.child(div().flex().items_center().gap_2().px_3().py_1().border_b_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(12.))
             .child(crate::art::icon("search", 13., c("dim"))).child(field(&d.find, 220.))
             .child(div().min_w(px(70.)).text_color(c(if n == 0 && !d.find.read(cx).content.is_empty() { "bad" } else { "dim" })).child(if d.find.read(cx).content.is_empty() { String::new() } else { tf("gpui.b.files.matches", &[("n", n.into())]) }))
