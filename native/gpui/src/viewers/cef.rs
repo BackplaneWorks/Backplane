@@ -46,6 +46,8 @@ pub struct Dialog { pub save: bool, pub multiple: bool, pub folder: bool, pub cb
 unsafe impl Send for Dialog {}
 struct B(Browser);
 unsafe impl Send for B {}
+struct Observing(#[allow(dead_code)] Registration);
+unsafe impl Send for Observing {}
 
 /// One browser. All fields are shared with CEF's callbacks (its UI thread) and the gpui page (the main thread).
 pub struct Tab {
@@ -68,6 +70,8 @@ pub struct Tab {
     frame: u64, placed_size: Mutex<(i32, i32)>,
     /// windowed: key presses the page sends back to Chromium after the client did not want them (on_pre_key_event lets these through)
     reinject: AtomicU32,
+    /// its DevTools target id, by which the hub's helper finds this very tab (`target`); None until CEF said it, "" when it cannot
+    target: Mutex<Option<String>>, observing: Mutex<Option<Observing>>,
 }
 unsafe impl Send for State {}
 
@@ -143,7 +147,7 @@ wrap_life_span_handler! {
             false as _
         }
         fn on_after_created(&self, b: Option<&mut Browser>) { if let Some(b) = b { eprintln!("GPUI_LOG {{\"cef_created\":{},\"windowed\":{}}}", b.identifier(), self.tab.host.is_some()); if let Some(h) = b.host() {
-                if self.tab.host.is_some() { let w = handle_u64(h.window_handle()); eprintln!("GPUI_LOG {{\"cef_native\":{w}}}"); if w != 0 { if self.tab.frame == 0 { native::register_press_wake(w, self.tab.wake.clone()); } native::watch_native(w); } self.tab.native.store(w, Ordering::Relaxed); } else { h.was_hidden(false as _); h.was_resized(); h.invalidate(PaintElementType::default()); } } self.tab.id.store(b.identifier(), Ordering::Relaxed); *self.tab.browser.lock().unwrap() = Some(B(b.clone())); let _ = self.tab.wake.try_send(()); } }
+                if self.tab.host.is_some() { let w = handle_u64(h.window_handle()); eprintln!("GPUI_LOG {{\"cef_native\":{w}}}"); if w != 0 { if self.tab.frame == 0 { native::register_press_wake(w, self.tab.wake.clone()); } native::watch_native(w); } self.tab.native.store(w, Ordering::Relaxed); } else { h.was_hidden(false as _); h.was_resized(); h.invalidate(PaintElementType::default()); } } self.tab.id.store(b.identifier(), Ordering::Relaxed); *self.tab.browser.lock().unwrap() = Some(B(b.clone())); self.tab.ask_target(b); let _ = self.tab.wake.try_send(()); } }
         /// windowed: true, so only the browser's own window goes (false sends the OS close to its top-level window, which is the client's window)
         /// (and it closes by its native window going: then CEF destroys the browser and calls on_before_close)
         fn do_close(&self, _b: Option<&mut Browser>) -> ::std::os::raw::c_int {
@@ -154,7 +158,19 @@ wrap_life_span_handler! {
             native::unwatch_native(w);
             native::close(w); true as _
         }
-        fn on_before_close(&self, _b: Option<&mut Browser>) { *self.tab.browser.lock().unwrap() = None; let w = self.tab.native(); if w != 0 { native::unwatch_native(w); } if self.tab.frame != 0 { native::destroy(self.tab.frame); }  self.tab.st.lock().unwrap().closed = true; let _ = self.tab.wake.try_send(()); }
+        fn on_before_close(&self, _b: Option<&mut Browser>) { let seen = self.tab.observing.lock().unwrap().take(); drop(seen); *self.tab.browser.lock().unwrap() = None; let w = self.tab.native(); if w != 0 { native::unwatch_native(w); } if self.tab.frame != 0 { native::destroy(self.tab.frame); }  self.tab.st.lock().unwrap().closed = true; let _ = self.tab.wake.try_send(()); }
+    }
+}
+const TARGET_ASK: ::std::os::raw::c_int = 1;
+// (weak: the tab keeps the registration, which keeps this)
+wrap_dev_tools_message_observer! {
+    struct TargetH { tab: std::sync::Weak<Tab> }
+    impl DevToolsMessageObserver {
+        fn on_dev_tools_method_result(&self, _b: Option<&mut Browser>, message_id: ::std::os::raw::c_int, success: ::std::os::raw::c_int, result: Option<&[u8]>) {
+            if message_id != TARGET_ASK { return }
+            let v: serde_json::Value = result.filter(|_| success == 1).and_then(|r| serde_json::from_slice(r).ok()).unwrap_or_default();
+            if let Some(t) = self.tab.upgrade() { t.target_is(v["targetInfo"]["targetId"].as_str().unwrap_or("")); }
+        }
     }
 }
 wrap_dialog_handler! {
@@ -545,12 +561,21 @@ impl Tab {
         static NEXT_TAB_ID: AtomicU64 = AtomicU64::new(1);
         let frame = host.and_then(native::container).map_or(0, |c| match c { native::Host::X11(id) => id as u64, _ => 0 });
         if frame != 0 { native::register_press_wake(frame, wake.clone()); }
-        Arc::new(Tab { st: Mutex::new(State { url: url.into(), ..Default::default() }), browser: Mutex::new(None), cursor: Mutex::new(Cur::Default), w: w.max(1).into(), h: h.max(1).into(), scale_milli: ((scale * 1000.0) as u32).into(), wake, hidden: AtomicBool::new(false), focus_id: NEXT_TAB_ID.fetch_add(1, Ordering::Relaxed), id: AtomicI32::new(0), paints: Default::default(), resize_at: Mutex::new(None), resize_done: Arc::new(Mutex::new(-1.0)), placed_size: Mutex::new((0, 0)), frame, host, native: Default::default(), moved_to: Mutex::new(None), reinject: AtomicU32::new(0) })
+        Arc::new(Tab { st: Mutex::new(State { url: url.into(), ..Default::default() }), browser: Mutex::new(None), cursor: Mutex::new(Cur::Default), w: w.max(1).into(), h: h.max(1).into(), scale_milli: ((scale * 1000.0) as u32).into(), wake, hidden: AtomicBool::new(false), focus_id: NEXT_TAB_ID.fetch_add(1, Ordering::Relaxed), id: AtomicI32::new(0), paints: Default::default(), resize_at: Mutex::new(None), resize_done: Arc::new(Mutex::new(-1.0)), placed_size: Mutex::new((0, 0)), frame, host, native: Default::default(), moved_to: Mutex::new(None), reinject: AtomicU32::new(0), target: Mutex::new(None), observing: Mutex::new(None) })
     }
     /// The browser, taken out of its lock before CEF is called: on macOS CEF runs callbacks on this thread inside the call (`on_before_close` takes
     /// the same lock), so holding it across the call deadlocked the window on closing a tab (test/browser/browser_e2e.py, macos-latest).
     fn with<R>(&self, f: impl FnOnce(&Browser) -> R) -> Option<R> { let b = self.browser.lock().unwrap().as_ref().map(|b| b.0.clone()); b.map(|b| f(&b)) }
     fn host<R>(&self, f: impl FnOnce(&BrowserHost) -> R) -> Option<R> { self.with(|b| b.host().map(|h| f(&h))).flatten() }
+    /// Asked on CEF's UI thread as the browser is made.
+    fn ask_target(self: &Arc<Self>, b: &Browser) {
+        let Some(h) = b.host() else { return self.target_is("") };
+        let seen = h.add_dev_tools_message_observer(Some(&mut TargetH::new(Arc::downgrade(self))));
+        *self.observing.lock().unwrap() = seen.map(Observing);
+        if h.execute_dev_tools_method(TARGET_ASK, Some(&CefString::from("Target.getTargetInfo")), None) == 0 { self.target_is(""); }
+    }
+    fn target_is(&self, id: &str) { *self.target.lock().unwrap() = Some(id.to_string()); let _ = self.wake.try_send(()); }
+    pub fn target(&self) -> Option<String> { self.target.lock().unwrap().clone() }
     pub fn ready(&self) -> bool { self.browser.lock().unwrap().is_some() }
     pub fn cursor(&self) -> Cur { *self.cursor.lock().unwrap() }
     pub fn take_frame(&self) -> Option<Frame> { let mut st = self.st.lock().unwrap(); if st.fresh { st.fresh = false; st.frame.take() } else { None } }

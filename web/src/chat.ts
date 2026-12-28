@@ -1197,6 +1197,8 @@ export class ChatView {
   public setBrowserOffered(on: boolean): void {
     if (this.browserOffered === on) return;
     this.browserOffered = on;
+    // by a class: a card drawn anew would lose an answer being written in it
+    this.listEl.classList.toggle("bp-browser-offered", on);
     const top = this.scrollEl.scrollTop;
     this.renderEntries(false);
     this.scrollEl.scrollTop = top;
@@ -1779,7 +1781,7 @@ export class ChatView {
       const ask = e.ask;
       const exp = this.planExpanded.has(ask.id) ? 1 : 0;
       const rev = this.planRevisingId === ask.id ? 1 : 0;
-      return `ask|${e.id}|${ask.state}|${ask.kind ?? ""}|${ask.answered ?? ""}|${exp}|${rev}|${this.offersBrowser(ask) ? 1 : 0}|${ask.question.length}|${ask.proposal ? JSON.stringify(ask.proposal) : ""}`;
+      return `ask|${e.id}|${ask.state}|${ask.kind ?? ""}|${ask.answered ?? ""}|${exp}|${rev}|${ask.question.length}|${ask.proposal ? JSON.stringify(ask.proposal) : ""}`;
     }
     return [
       e.kind,
@@ -1827,10 +1829,6 @@ export class ChatView {
       this.rowCache.delete(oldestKey);
     }
     return built;
-  }
-
-  private offersBrowser(ask: { state: string; kind?: string | null }): boolean {
-    return this.browserOffered && ask.state === "open" && ask.kind !== "approval" && Boolean(this.cb.onOpenBrowser);
   }
 
   private renderEntries(scrollToBottom: boolean): void {
@@ -2329,7 +2327,7 @@ export class ChatView {
           else this.cb.onAnswerAsk(ask.id, "");
         });
       }
-      if (this.offersBrowser(ask)) {
+      if (ask.state === "open" && ask.kind !== "approval" && this.cb.onOpenBrowser) {
         const open = document.createElement("button");
         open.type = "button";
         open.className = "bp-ask-browser";

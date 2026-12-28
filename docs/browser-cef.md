@@ -26,8 +26,9 @@ Default builds do not have it; the Browser tab then shows the hub's JPEG frames 
   The attach path assumes the client and hub share a machine (loopback).
 - **Whose page it shows**: an attach takes the owner's own tabs over, so the page the agent opened has to come along. The client's first tab opens the
   active address in the tabs info (`browser.tabs.<owner>`), and attach says `start` when that first tab is still untouched (`seed`: what it was opened at); the helper then sends it to
-  the page the owner is on (or was on: the hub's `homeUrl`), never leaving the start page over it. With no matching page the helper takes the owner's
-  own newest tab or one nobody has, never another thread's.
+  the page the owner is on (or was on: the hub's `homeUrl`), never leaving the start page over it. When the desktop cannot load it, the attach fails
+  and the agent keeps the page it has. `target` is the tab's DevTools target id (`Tab::target`), by which the helper finds that very tab, never
+  another thread's at the same address. After a helper restart the desktop attaches its page again (`again`), and it stays where it was.
 - **Opening by itself**: `shown` in the tabs info is when an agent last showed the page. A window that comes to the thread after that opens its Browser once
   for each show, except where the person left it (`screens/browser_reveal.rs`; the web client has the same rule in `web/src/browser-reveal.ts`). A waiting
   question's card has **Open Browser** while a page is open and not on show.

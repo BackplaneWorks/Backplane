@@ -130,6 +130,9 @@ fn use_hub(this: &mut Backplane, prev: &str, new_key: &str, ws: &str, token_file
     this.screens.attacher.show("");
     this.screens.attacher = super::attach::Attacher::new(new_target.clone());
     this.screens.images = Default::default();
+    // what the other hub's threads show, and where the person left the Browser there (that hub's place has it)
+    this.screens.browser_tabs.clear();
+    this.screens.browser_reveal = Default::default();
     crate::screens::place::retarget(token_file);
     this.screens.drafts.retarget(drafts_path.clone(), saved_drafts.clone());
     this.drafts = saved_drafts;
@@ -175,8 +178,6 @@ fn switch_hub(this: &mut Backplane, prev_key: &str, cx: &mut Context<Backplane>)
             crate::viewers::kicad_pane::release_all();
             this.screens.browser = None;
             this.screens.browser_kept.clear();
-            this.screens.browser_tabs.clear();
-            this.screens.browser_reveal = Default::default();
             this.screens.browser_drive.clear();
             this.screens.browser_teach.clear();
             use_hub(this, &prev, &new_key, &ws, &token_file, paired, cx);

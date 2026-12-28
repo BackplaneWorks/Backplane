@@ -87,7 +87,7 @@ impl Backplane {
         if !(self.selected==thread||self.selected.ends_with(&format!("|{thread}"))||thread.is_empty()) {return}
         let Some(cmd)=screens::viewer::show_command(&self.data["thread"]["viewer"],kind,path,token) else {return};
         // a Browser the person left in this thread stays shut (screens/browser_reveal.rs)
-        if kind=="browser" {if self.screens.browser_reveal.left(&screens::glue::browser_owner(&self.data,&self.selected)) {return}} else {self.screens.browser_reveal.agent_moved();}
+        if kind=="browser" {if self.screens.browser_reveal.left(&screens::browser_owner(&self.data,&self.selected)) || !self.browser_ask() {return}} else {self.screens.browser_reveal.agent_moved();}
         let _=self.tx.try_send(cmd); cx.notify();
     }
     /// An agent's viewer_show named the KiCad frame the embedded pane is to show (the hub saw it show another: the person's strip tab;

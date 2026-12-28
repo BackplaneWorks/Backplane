@@ -207,14 +207,39 @@ mod pages {
     #[tokio::test] async fn a_page_an_agent_showed_is_still_there_after_the_helper_went_away() {
         let (hub, _d) = hub_with_helper("parked").await; let b = get(&hub).unwrap();
         preview(&hub, "t1", "preview_open", &json!({"url": PAGE})).await;
-        b.line(&tabs("t1", PAGE, false)).await; b.line(&tabs("t2", "https://b.example/", false)).await;
+        let two = json!({"event":"tabs","page":"t1","external":false,"tabs":[{"id":"tab-0","title":"Else","url":"https://else.example/","active":false},{"id":"tab-1","title":"Sign in","url":PAGE,"active":true}]});
+        b.line(&two.to_string()).await; b.line(&tabs("t2", "https://b.example/", false)).await;
         b.ask("t1", "die", &json!({})).await;
         for _ in 0..200 { if info(&hub, "t1")["parked"] == true && info(&hub, "t2").is_null() { break } tokio::time::sleep(Duration::from_millis(10)).await; }
         let v = info(&hub, "t1");
         assert_eq!((v["parked"].as_bool(), v["tabs"][0]["url"].as_str()), (Some(true), Some(PAGE)));
+        assert_eq!(v["tabs"].as_array().unwrap().len(), 1, "only the page that was shown");
         assert!(v["shown"].as_u64().is_some()); assert!(info(&hub, "t2").is_null(), "one nobody was shown goes, as before");
         assert_eq!(sent(&b, "t1", "open", json!({})).await["homeUrl"], PAGE, "and opening it loads it again");
         b.line(&tabs("t1", PAGE, false)).await; assert!(info(&hub, "t1").get("parked").is_none());
+    }
+
+    #[tokio::test] async fn an_agent_goes_on_with_the_page_its_last_helper_had() {
+        let (hub, d) = hub_with_helper("asleep").await; let b = get(&hub).unwrap();
+        b.ask("t1", "status", &json!({})).await; b.line(&tabs("t1", PAGE, false)).await; b.ask("t1", "die", &json!({})).await;
+        for _ in 0..200 { if b.st.lock().await.tabs.is_empty() { break } tokio::time::sleep(Duration::from_millis(10)).await; }
+        std::fs::write(d.join("standin.log"), "").unwrap();
+        preview(&hub, "t1", "preview_status", &json!({})).await; preview(&hub, "t1", "preview_snapshot", &json!({})).await;
+        let ops = || std::fs::read_to_string(d.join("standin.log")).unwrap().lines().map(|l| { let v: Value = serde_json::from_str(l).unwrap(); format!("{} {}", v["op"].as_str().unwrap(), v["homeUrl"].as_str().unwrap_or("")) }).collect::<Vec<_>>();
+        assert_eq!(ops(), ["status ".to_string(), format!("open {PAGE}"), "snapshot ".to_string()]);
+        b.line(&tabs("t1", PAGE, false)).await; preview(&hub, "t1", "preview_snapshot", &json!({})).await;
+        assert_eq!(ops().len(), 4, "the page is there: nothing is opened for it");
+    }
+
+    #[tokio::test] async fn parked_pages_are_few_and_a_refused_call_shows_nothing() {
+        let (hub, _d) = hub_with_helper("few").await; let b = get(&hub).unwrap();
+        let shown = |i: usize| (format!("x{i}"), with_shown(&tabs(&format!("x{i}"), PAGE, false), 5));
+        b.clear_tabs_info((0..MAX_PARKED + 3).map(shown).collect()).await;
+        assert!(info(&hub, "x2").is_null()); assert_eq!(info(&hub, "x3")["parked"], true);
+        assert_eq!(b.st.lock().await.parked.len(), MAX_PARKED);
+        b.line(&tabs("t1", PAGE, false)).await; assert!(b.set_drive("t1", "takeover").await);
+        let (ok, _) = preview(&hub, "t1", "preview_navigate", &json!({"url": PAGE})).await;
+        assert!(!ok && info(&hub, "t1").get("shown").is_none(), "the person has the page");
     }
 
     #[tokio::test] async fn a_page_that_was_shut_is_forgotten() {

@@ -27,6 +27,8 @@ pub struct CefPage {
     watched: Vec<native::Host>, stranded: bool,
     /// what the hub's helper says of the owner's page (screens/browser_reveal.rs), and the tab this page opened by itself with its address
     binding: crate::screens::browser_reveal::Binding, own: Option<(usize, String)>,
+    /// the helper this page was attached to went away: the next attach only puts the page back
+    again: bool,
 }
 
 impl CefPage {
@@ -41,7 +43,7 @@ impl CefPage {
             }
         }).detach();
         CefPage { popup: None, tools, header_owner: None, tabs: Vec::new(), active: 0, focus: cx.focus_handle(), bar_focus: cx.focus_handle(), bar_text: String::new(), bar_edit: false, bounds: Arc::default(), image: None, retired: Vec::new(), wake, hub, owner, port, taken: false, light: false, start: "about:blank".into(), fresh: false, sample: [0; 3], lat_probe: None, lat_ms: -1.0, buttons: 0, visible: false, composing: false, attached: Vec::new(), status: String::new(), stats: (0, 0, 0), last_mouse: (0, 0),
-            host: None, marker: Arc::default(), placed: Default::default(), covered: false, from_page: Vec::new(), lat_native: Arc::new(Mutex::new(-1.0)), focus_handoff: super::cef_focus::FocusHandoff::new(), pending_self_blur_seq: None, dispatching: Arc::default(), subs: Vec::new(), watched: Vec::new(), stranded: false, binding: Default::default(), own: None }
+            host: None, marker: Arc::default(), placed: Default::default(), covered: false, from_page: Vec::new(), lat_native: Arc::new(Mutex::new(-1.0)), focus_handoff: super::cef_focus::FocusHandoff::new(), pending_self_blur_seq: None, dispatching: Arc::default(), subs: Vec::new(), watched: Vec::new(), stranded: false, binding: Default::default(), own: None, again: false }
     }
     pub(super) fn settled(&self) -> Option<&'static str> {
         let tab = self.tab()?;
@@ -174,19 +176,26 @@ impl CefPage {
     }
     /// The hub's tabs info for this owner. A helper that started again, with a page of its own for the agent: that page opens here, and is attached.
     pub fn heard(&mut self, tabs: &str, cx: &mut Context<Self>) {
-        if let Some(url) = self.binding.heard(tabs) { if !self.taken && !self.tabs.is_empty() { self.own_tab(&url, cx); } }
+        use crate::screens::browser_reveal::Heard;
+        let here = self.tab().map(|t| t.st.lock().unwrap().url.clone());
+        match self.binding.heard(tabs) {
+            Heard::Open(url) if !self.taken && here.as_deref().is_some_and(|u| u != url) => self.own_tab(&url, cx),
+            Heard::Open(_) | Heard::Again if here.is_some() => { self.again = true; self.attached.clear(); self.attach(); }
+            _ => {}
+        }
     }
     fn rpc(&self, params: serde_json::Value) { let _ = self.hub.try_send(Command::Rpc("bots.browser".into(), Secret(params), "cef")); }
     /// Register the engine's CDP endpoint with the hub for this owner (the hub's helper attaches to the tabs named here), again when the tab set changes.
     fn attach(&mut self) {
         let Some(t) = self.tab() else { return };
         let id = t.id.load(std::sync::atomic::Ordering::Relaxed); if id == 0 { return }
-        let url = t.st.lock().unwrap().url.clone();
+        let (url, tab) = (t.st.lock().unwrap().url.clone(), Arc::as_ptr(t) as usize);
+        let Some(target) = t.target() else { return }; // (its answer wakes the page)
         let key = format!("{id}|{url}"); if self.attached.last() == Some(&key) { return }
         self.attached.push(key);
         let targets = self.tabs.iter().map(|t| t.st.lock().unwrap().url.clone()).collect::<Vec<_>>();
-        let own = self.own.as_ref().filter(|(k, _)| *k == Arc::as_ptr(t) as usize && !self.taken && !self.binding.bound()).map(|(_, u)| u.clone());
-        self.rpc(serde_json::json!({"bot": self.owner, "op": "attach", "start": own.is_some(), "seed": own, "endpoint": format!("http://127.0.0.1:{}", self.port), "active": self.active, "urls": targets}));
+        let own = self.own.as_ref().filter(|(k, _)| *k == tab && !self.taken && !self.binding.bound()).map(|(_, u)| u.clone());
+        self.rpc(serde_json::json!({"bot": self.owner, "op": "attach", "target": target, "start": own.is_some(), "seed": own, "again": std::mem::take(&mut self.again), "endpoint": format!("http://127.0.0.1:{}", self.port), "active": self.active, "urls": targets}));
     }
     /// OSR has no native dialog: gpui's path picker answers CEF's file dialog.
     fn file_dialog(&mut self, d: cef::Dialog, cx: &mut Context<Self>) {

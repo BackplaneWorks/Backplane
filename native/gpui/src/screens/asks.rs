@@ -316,7 +316,7 @@ fn card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<Entit
         col = col.child(div().flex().child(with_rect(crate::ui::compact_action().id(SharedString::from(format!("ask-{i}-browser"))), || format!("ask:{i}:browser"))
             .px_3().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1().bg(c("raise")).border_color(c("line")).text_color(c("text")).hover(|s| s.bg(c("panel")))
             .child(trs("Open Browser"))
-            .on_click(cx.listener(|this, _, _, cx| { let _ = this.tx.try_send(super::viewer::view_kind("browser")); cx.notify(); }))));
+            .on_click(cx.listener(|this, _, _, cx| { this.browser_show(); cx.notify(); }))));
     }
     let question = ask.kind == "input" && !ask.needs;
     let mut chip_els: Vec<AnyElement> = Vec::new();
