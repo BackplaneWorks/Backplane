@@ -851,8 +851,6 @@ fn boards_menu(session: &Value, sel: &str, root: &str) -> Option<Value> {
     // board by name, which was not the board the page drew (Nov 16: "it shows a board other than the one picked there on top")
     Some(Value::Array(list.iter().map(|p| json!({"label": p.strip_suffix(".kicad_pcb").unwrap_or(p), "value": p, "on": **p == *on, "default": !own.is_empty() && *p == own})).collect()))
 }
-/// `view-board <path from the root>`: another of the project's boards on the Board, Schematic, 3D or Split page (its schematic is the one beside it), kept as the
-/// thread's board (`@view.board`) for the other pages and the next opening; watched as the Files tab watches a file.
 /// A board of the project's system, asked for from its System page (`full`: its path as the page has it, or its schematic's): shown as an agent's
 /// show of it is. Refused, with the reason, when no system names it, when it is gone, and outside the project's folder. Looks at the disk now:
 /// the page's list may be a second old.
@@ -865,6 +863,8 @@ pub fn system_board_action(st: &State, hub: &str, session: &Value, client_id: Op
     let kind = if rel.ends_with(".kicad_sch") { "schematic" } else { "board" };
     viewer_show_action(st, hub, session, client_id, locale, kind, &rel).ok_or("That board is not in this project's system any more.")
 }
+/// `view-board <path from the root>`: another of the project's boards on the Board, Schematic, 3D or Split page (its schematic is the one beside it), kept as the
+/// thread's board (`@view.board`) for the other pages and the next opening; watched as the Files tab watches a file.
 #[cfg(test)]
 pub fn board_action(st: &State, hub: &str, session: &Value, rel: &str) -> Option<ViewOut> {
     match board_action_for(st, hub, session, None, "en", rel)? {
