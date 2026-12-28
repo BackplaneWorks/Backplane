@@ -1,9 +1,9 @@
 //! core/kexport in Rust: where a KiCad 10 copy of a project goes (<home>/exports/...), what kicad-cli's compatibility report says,
 //! which words the person consented to, the flags that consent allows, and which folder may be cleared. Pure. Laws `kexport_*`.
-use super::bj::{self, J};
+use super::{bj::{self, J}, sexpr::{self, Sx}};
 
 #[derive(Clone, Debug, PartialEq, Default)]
-pub struct Report { pub lower: Vec<String>, pub drop: Vec<String>, pub block: Vec<String>, pub kept: Vec<String>, pub skip: Vec<String> }
+pub struct Report { pub lower: Vec<String>, pub drop: Vec<String>, pub block: Vec<String>, pub kept: Vec<String>, pub skip: Vec<String>, /** in the copy, and not drawn by KiCad 10 */ pub undrawn: Vec<String> }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Paths { pub base: String, pub output: String, pub report: String }
 
@@ -24,7 +24,7 @@ pub fn report(j: &J) -> Report {
     for e in j.get_obj("entries").elems() {
         let text = format!("{}: {} ({})", e.get_str("feature", "Unknown feature"), e.get_str("detail", ""), e.raw("count", "1"));
         match e.get_str("category", "unknown") {
-            "lower" => r.lower.push(text), "drop" => r.drop.push(text), "block" => r.block.push(text), "keep" | "kept" => r.kept.push(text), "skip" => r.skip.push(text),
+            "lower" => r.lower.push(text), "drop" => r.drop.push(text), "block" => r.block.push(text), "keep" | "kept" => r.kept.push(text), "skip" => r.skip.push(text), "undrawn" => r.undrawn.push(text),
             cat => r.block.push(format!("Unknown report category {cat}: {text}")),
         }
     }
@@ -37,7 +37,7 @@ impl Report {
     pub fn changes(&self) -> bool { !(self.lower.is_empty() && self.drop.is_empty() && self.block.is_empty()) }
     /// KX.block, KX.empty
     pub fn blocked(&self) -> bool { !self.block.is_empty() }
-    pub fn empty(&self) -> bool { self.lower.is_empty() && self.drop.is_empty() && self.block.is_empty() && self.kept.is_empty() && self.skip.is_empty() }
+    pub fn empty(&self) -> bool { self.lower.is_empty() && self.drop.is_empty() && self.block.is_empty() && self.kept.is_empty() && self.skip.is_empty() && self.undrawn.is_empty() }
 }
 /// KX.flags: nothing without consent; `omit` leaves out what can only be approximated
 pub fn flags(anyway: bool, omit: bool) -> Vec<&'static str> { if !anyway { vec![] } else if omit { vec!["--force", "--drop-approximations"] } else { vec!["--force"] } }
@@ -59,10 +59,44 @@ pub fn clear_allowed(inside: bool, base: &str, marker: bool) -> bool { inside &&
 pub fn may_clear_in(home: &str, base: &str, marker: bool) -> bool { clear_allowed(within(home, base), base, marker) }
 /// The report in groups, as it is shown: a label and its lines, none that is empty.
 pub fn groups(r: &Report) -> Vec<(&'static str, &Vec<String>)> {
-    [("Changed for KiCad 10", &r.lower), ("Removed", &r.drop), ("Can't be kept", &r.block), ("Kept beside the copy", &r.kept), ("Not part of this project, left out", &r.skip)].into_iter().filter(|(_, xs)| !xs.is_empty()).collect()
+    [("Changed for KiCad 10", &r.lower), ("Removed", &r.drop), ("Can't be kept", &r.block), ("Drawn differently by KiCad 10", &r.undrawn), ("Kept beside the copy", &r.kept), ("Not part of this project, left out", &r.skip)].into_iter().filter(|(_, xs)| !xs.is_empty()).collect()
 }
 /// KX.lines
 pub fn lines(r: &Report) -> Vec<String> { groups(r).into_iter().flat_map(|(label, xs)| std::iter::once(label.to_string()).chain(xs.iter().cloned())).collect() }
+/// What KiCad 10.0.8 does not draw of the hatched fills it reads and keeps: the symbols with one in the unit and body style that is placed (never
+/// in PDF and SVG; on screen only in rectangles and circles), and the polygons on the sheets themselves (nowhere). An ellipse becomes a
+/// polygon, or is left out with `omit`.
+pub fn hatched(sheets: &[&[u8]], omit: bool) -> (usize, usize) {
+    fn filled(x: &Sx, omit: bool) -> bool { x.get("fill").attr("type").ends_with("hatch") && !(omit && x.name().starts_with("ellipse")) }
+    let one = |s: &str| if s.is_empty() { "1".to_string() } else { s.to_string() };
+    let (mut symbols, mut polygons) = (0, 0);
+    for b in sheets {
+        if !b.windows(5).any(|w| w == b"hatch") { continue }
+        let root = sexpr::parse(b); let library = root.get("lib_symbols");
+        polygons += root.args().iter().filter(|x| matches!(x.name(), "polyline" | "ellipse") && filled(x, omit)).count();
+        symbols += root.all("symbol").filter(|s| {
+            let key = Some(s.attr("lib_name")).filter(|n| !n.is_empty()).unwrap_or(s.attr("lib_id"));
+            let (unit, style) = (one(s.attr("unit")), one(Some(s.attr("body_style")).filter(|n| !n.is_empty()).unwrap_or(s.attr("convert"))));
+            let Some(l) = library.all("symbol").find(|l| l.arg(0) == key) else { return false };
+            l.all("symbol").filter(|u| {
+                let mut at = u.arg(0).rsplit('_'); let (b, n) = (at.next().unwrap_or(""), at.next().unwrap_or(""));
+                (n == "0" || n == unit) && (b == "0" || b == style)
+            }).any(|u| u.args().iter().any(|x| filled(x, omit)))
+        }).count();
+    }
+    (symbols, polygons)
+}
+/// The report with what KiCad 10 keeps and does not draw, which kicad-cli's report does not say.
+pub fn with_hatched(report: J, (symbols, polygons): (usize, usize)) -> J {
+    let entry = |feature: &str, detail: &str, n: usize| J::obj(&[("category", J::str("undrawn")), ("feature", J::str(feature)), ("detail", J::str(detail)), ("count", J::Num(n.to_string()))]);
+    let mut more = vec![];
+    if symbols > 0 { more.push(entry("Hatched fills in symbols", "They stay in the copy, but KiCad 10 doesn't draw them in PDF and SVG files. Polygons and ellipses also lose the hatching on screen.", symbols)); }
+    if polygons > 0 { more.push(entry("Hatched polygons and ellipses on the sheet", "The fill stays in the copy, but KiCad 10 doesn't draw the hatching.", polygons)); }
+    match report {
+        J::Obj(f) if !more.is_empty() => J::Obj(f.into_iter().map(|(k, v)| match v { J::Arr(mut a) if k == "entries" => { a.append(&mut more); (k, J::Arr(a)) } v => (k, v) }).collect()),
+        r => r,
+    }
+}
 /// KX.signature: consent follows the relevant report entries, ignoring future metadata
 pub fn signature(j: &J) -> String { J::Arr(lines(&report(j)).into_iter().map(J::Str).collect()).show() }
 /// KX.success
@@ -76,8 +110,19 @@ mod tests {
     fn obj(s: &str) -> J { bj::parse(s).unwrap_or(J::Null) }
     fn sample() -> J { obj(r#"{"entries":[{"category":"lower","feature":"Text","detail":"Converted","count":2},{"category":"drop","feature":"Data","detail":"Removed","count":1},{"category":"keep","feature":"Companion","detail":"board.backplane.json","count":1}],"future":true}"#) }
     fn blocked() -> Report { report(&obj(r#"{"entries":[{"category":"block","feature":"Line endings","detail":"Not representable","count":1}]}"#)) }
-    fn rep(l: &[&str], d: &[&str], b: &[&str]) -> Report { let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect(); Report { lower: v(l), drop: v(d), block: v(b), kept: vec![], skip: vec![] } }
+    fn rep(l: &[&str], d: &[&str], b: &[&str]) -> Report { let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect(); Report { lower: v(l), drop: v(d), block: v(b), ..Default::default() } }
     #[test] fn kexport_no_unconsented_force() { for r in [Report::default(), blocked(), report(&sample()), rep(&["a"], &["b"], &["c"])] { assert!(flags(false, r.blocked()).is_empty()) } }
+    #[test] fn hatching_kicad_10_does_not_draw_is_counted() {
+        let fill = |k: &str, t: &str| format!("({k} (fill (type {t}) (color 0 0 0 0)))");
+        let sheet = format!(r#"(kicad_sch (lib_symbols (symbol "A:x" (symbol "x_1_1" {}) (symbol "x_2_1" {}) (symbol "x_1_2" {})) (symbol "x_1" (symbol "x_1_0_1" {})) (symbol "A:plain" (symbol "plain_1_1" {})))
+            (symbol (lib_id "A:x") (unit 1)) (symbol (lib_id "A:x") (unit 2)) (symbol (lib_id "A:x") (unit 1) (body_style 2)) (symbol (lib_name "x_1") (lib_id "A:x") (unit 3)) (symbol (lib_id "A:plain") (unit 1))
+            {} {} {} {})"#, fill("rectangle", "hatch"), fill("rectangle", "outline"), fill("ellipse", "cross_hatch"), fill("circle", "reverse_hatch"), fill("rectangle", "background"),
+            fill("polyline", "cross_hatch"), fill("ellipse", "hatch"), fill("rectangle", "hatch"), fill("polyline", "none"));
+        assert_eq!(hatched(&[sheet.as_bytes()], false), (3, 2)); assert_eq!(hatched(&[sheet.as_bytes()], true), (2, 1)); assert_eq!(hatched(&[b"(kicad_sch)", b""], false), (0, 0));
+        let r = with_hatched(obj(r#"{"entries":[],"x":1}"#), (3, 0)); assert!(!report(&r).changes() && !report(&r).blocked() && !report(&r).empty());
+        assert_eq!(lines(&report(&r)), ["Drawn differently by KiCad 10", "Hatched fills in symbols: They stay in the copy, but KiCad 10 doesn't draw them in PDF and SVG files. Polygons and ellipses also lose the hatching on screen. (3)"]);
+        assert_ne!(signature(&r), signature(&obj(r#"{"entries":[]}"#))); assert_eq!(with_hatched(sample(), (0, 0)), sample());
+    }
     #[test] fn as_kexport_test_says() {
         assert_eq!(name("/design/My Board.kicad_pro"), "My Board");
         let p = paths("/tmp/bp", "/design/My Board.kicad_pro");

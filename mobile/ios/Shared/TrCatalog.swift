@@ -7166,6 +7166,9 @@ export10.group.drop	Removed	削除	Se elimina
 export10.group.block	Can't be kept	保持できません	No se puede conservar
 export10.group.kept	Kept beside the copy	コピーの横に保存	Se guarda junto a la copia
 export10.group.skip	Not part of this project, left out	このプロジェクトに含まれないため除外	No forma parte de este proyecto, se omite
+export10.group.undrawn	Drawn differently by KiCad 10	KiCad 10での表示が異なる	KiCad 10 lo dibuja de otra manera
+export10.hatched.symbols	Hatched fills in symbols: They stay in the copy, but KiCad 10 doesn't draw them in PDF and SVG files. Polygons and ellipses also lose the hatching on screen. ({n})	シンボル内のハッチング: コピーには残りますが、KiCad 10はPDFとSVGに描画しません。多角形と楕円では画面にもハッチングが表示されません。（{n}）	Rellenos rayados en símbolos: se conservan en la copia, pero KiCad 10 no los dibuja en archivos PDF ni SVG. Los polígonos y las elipses tampoco muestran el rayado en pantalla. ({n})
+export10.hatched.sheet	Hatched polygons and ellipses on the sheet: The fill stays in the copy, but KiCad 10 doesn't draw the hatching. ({n})	シート上の多角形と楕円のハッチング: 塗りつぶしの設定はコピーに残りますが、KiCad 10はハッチングを描画しません。（{n}）	Polígonos y elipses rayados en la hoja: el relleno se conserva en la copia, pero KiCad 10 no dibuja el rayado. ({n})
 export10.why.running	An export of this project is still running. Try again when it is done.	このプロジェクトのエクスポートはまだ実行中です。終わってからもう一度お試しください。	Todavía se está exportando este proyecto. Inténtalo de nuevo cuando termine.
 export10.why.unwritable	Backplane's export folder cannot be written to. Check its permissions and the free disk space.	Backplaneのエクスポート用フォルダーに書き込めません。権限と空き容量を確認してください。	No se puede escribir en la carpeta de exportación de Backplane. Comprueba sus permisos y el espacio libre en disco.
 export10.why.link	Symlinked exports folder refused	エクスポート用フォルダーがシンボリックリンクのため、書き込みませんでした	La carpeta de exportación es un enlace simbólico; no se ha escrito nada
@@ -11342,4 +11345,10 @@ export10.why.runtime	KiCad 10 export needs a healthy Backplane KiCad runtime wit
 
     /// export10.more = {n, plural, one {# more line} other {# more lines}}
     static func export10_more(n: Int) -> String { f("export10.more", ["n": String(n)]) }
+
+    /// export10.hatched.symbols = Hatched fills in symbols: They stay in the copy, but KiCad 10 doesn't draw them in PDF and SVG files. Polygons and ellipses also lose the hatching on screen. ({n})
+    static func export10_hatched_symbols(n: String) -> String { f("export10.hatched.symbols", ["n": n]) }
+
+    /// export10.hatched.sheet = Hatched polygons and ellipses on the sheet: The fill stays in the copy, but KiCad 10 doesn't draw the hatching. ({n})
+    static func export10_hatched_sheet(n: String) -> String { f("export10.hatched.sheet", ["n": n]) }
 }
