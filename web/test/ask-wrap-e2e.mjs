@@ -175,10 +175,13 @@ try {
     const { ChatView } = await import("/chat.js");
     window.opened = 0;
     window.chat = new ChatView(document.querySelector("#chat"), { onOpenBrowser: () => { window.opened++; } });
-    const ask = (id, kind, state) => ({ id, kind: "ask", ask: { id, kind, state, question: "Signed in?", options: [{ id: "y", label: "Yes" }] } });
+    const ask = (id, kind, state) => ({ id, kind: "ask", ask: { id, kind, state, question: "Signed in?", options: [{ id: "y", label: "Yes" }, { id: "n", label: "No" }], multi: true, allowOther: true } });
     window.chat.setThread({ id: "t" }, [ask("old", "input", "answered"), ask("may", "approval", "open"), ask("q", "input", "open")], false, null, null);
   });
-  const offers = page.locator(".bp-ask-browser");
+  const offers = page.locator(".bp-ask-browser:visible");
+  const other = page.locator('[data-testid="ask-q"] .bp-ask-other input'), yes = page.locator('[data-testid="ask-q"] .bp-ask-opt-btn').first();
+  await other.fill("half an answer");
+  await yes.click();
   assert.equal(await offers.count(), 0);
   await page.evaluate(() => window.chat.setBrowserOffered(true));
   assert.deepEqual(await offers.evaluateAll((all) => all.map((el) => el.dataset.testid)), ["ask-browser-q"]);
@@ -187,6 +190,8 @@ try {
   assert.equal(await page.evaluate(() => window.opened), 1);
   await page.evaluate(() => window.chat.setBrowserOffered(false));
   assert.equal(await offers.count(), 0);
+  assert.equal(await other.inputValue(), "half an answer");
+  assert.ok(await yes.evaluate((el) => el.classList.contains("selected")));
 
   // Hit the indicator, row padding and description in a narrow scrolling chat.
   await page.reload();

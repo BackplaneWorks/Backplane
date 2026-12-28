@@ -731,6 +731,7 @@ function mountApp(): void {
     const id = rawThreadId(roomId);
     if (!id) return;
     closeProjectHome();
+    browserReveal.went(); // the swarm takes the place of the thread: nobody left its Browser
     closeViewer(true);
     voice.cancel();
     composer.closeModelPicker();
@@ -784,7 +785,7 @@ function mountApp(): void {
 
   /** What is on show now; with the tabs info, an agent's new show opens the Browser. */
   function lookAtBrowser(tabs: string): void {
-    if (!selectedThreadId || activeViewerThread() !== selectedThreadId) return;
+    if (!selectedThreadId || selectedSwarmId || activeViewerThread() !== selectedThreadId) return;
     const go = browserReveal.step(selectedThreadId, tabs, browserOnShow());
     // a phone's window has room for the chat or the page, not both: the question's Open Browser and the rail are the way there
     if (go && window.innerWidth > 600) openViewer("browser", selectedThreadId);

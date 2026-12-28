@@ -975,12 +975,23 @@ impl Backplane {
         let open = self.browser_open();
         if !self.screens.browser_reveal.loaded { self.screens.browser_reveal.load(super::place::take_browser()); }
         let tabs = self.screens.browser_tabs.get(&owner).map_or("", String::as_str);
-        if self.screens.browser_reveal.step(&owner, tabs, open) { let _ = self.tx.try_send(super::viewer::view_kind("browser")); }
+        if self.screens.browser_reveal.step(&owner, tabs, open) { self.browser_show(); }
+    }
+    /// Whether the Browser may be asked for now (`Reveal::ask`); not while it is on show, as asking again could shut it.
+    pub(crate) fn browser_ask(&mut self) -> bool {
+        let owner = browser_owner(&self.data, &self.selected);
+        !self.browser_open() && self.screens.browser_reveal.ask(&owner)
+    }
+    /// Opens the Browser of the thread, or of the bot, on screen.
+    pub(crate) fn browser_show(&mut self) {
+        if !self.browser_ask() { return }
+        let bot = self.data["bot"]["kind"] == "bot";
+        let _ = self.tx.try_send(if bot { crate::hub::Command::Action("bot-tab".into(), "browser".into()) } else { super::viewer::view_kind("browser") });
     }
     /// Whether a waiting question's card offers the Browser.
     pub(crate) fn browser_offered(&self) -> bool {
         let owner = browser_owner(&self.data, &self.selected);
-        self.data["bot"]["kind"] != "bot" && super::browser_reveal::offered(self.screens.browser_tabs.get(&owner).map_or("", String::as_str), self.browser_open())
+        super::browser_reveal::offered(self.screens.browser_tabs.get(&owner).map_or("", String::as_str), self.browser_open())
     }
     /// The Browser page exists while the Browser kind is open (one per thread, polling only while shown); the owner is `browser_owner` (the bot's id on a bot's screen, else the thread).
     pub(crate) fn browser_page(&mut self, cx: &mut Context<Self>) {
