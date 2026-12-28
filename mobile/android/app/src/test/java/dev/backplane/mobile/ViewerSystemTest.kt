@@ -27,6 +27,14 @@ class ViewerSystemTest {
         assertEquals("a missing board keeps its path", "gone/gone.kicad_pcb", b[1].path)
     }
 
+    @Test fun two_systems_with_the_same_boards_each_keep_them() {
+        val same = """[{"title":"Main","path":"m/m.kicad_pcb","rel":"m/m.kicad_pcb"},{"title":"IMU","path":"i/i.kicad_pcb","rel":"i/i.kicad_pcb"},{"title":"Power","path":"p/p.kicad_pcb","rel":"p/p.kicad_pcb"}]"""
+        val two = ViewerSystem.parse(JSONArray("""[{"title":"S","sch":"a.kicad_mbsch","boards":$same},{"title":"S","sch":"b.kicad_mbsch","boards":$same}]"""))
+        assertEquals(listOf(3, 3), two.map { it.boards.size })
+        val tags = two.flatMapIndexed { i, s -> s.boards.map { it.rowTag(i) } }
+        assertEquals("a row's tag is its own in both systems", 6, tags.toSet().size)
+    }
+
     @Test fun each_file_that_cannot_be_read_says_why() {
         assertEquals("sys.kicad_mbsch · 3d/sys.kicad_mbasm", systems[0].paths)
         assertEquals(

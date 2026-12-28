@@ -14,6 +14,8 @@ data class SystemBoard(
     val outside: Boolean = false,
 ) {
     val opens: Boolean get() = !missing && !outside && rel.isNotEmpty()
+    /** Its row's test tag: two systems can have the same board. */
+    fun rowTag(system: Int): String = "system.$system.board.$path"
     val name: String get() = if (placed > 1) "$title ×$placed" else title
 }
 

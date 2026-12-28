@@ -499,7 +499,7 @@ private fun SystemTab(systems: List<BoardSystem>?, open: (String) -> Unit) {
     if (systems.isEmpty()) { DText(Msg.hub_view_system_none, dcs.onSurfaceVariant, 14, Modifier.padding(24.dp).testTag("system.none"), lines = 4); return }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).testTag("system.list")) {
         DText(Msg.gpui_c_system_desktop, dcs.onSurfaceVariant, 13, Modifier.padding(horizontal = 12.dp, vertical = 10.dp), lines = 4)
-        systems.forEach { s ->
+        systems.forEachIndexed { i, s ->
             DLine()
             Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
                 DText(s.title, dcs.onSurface, 15, bold = true, lines = 2)
@@ -510,7 +510,7 @@ private fun SystemTab(systems: List<BoardSystem>?, open: (String) -> Unit) {
             s.boards.forEach { b ->
                 val note = ViewerSystem.note(b)
                 Row(
-                    Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = b.opens) { open(b.rel) }.padding(horizontal = 12.dp, vertical = 8.dp).testTag("system.board.${b.path}"),
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = b.opens) { open(b.rel) }.padding(horizontal = 12.dp, vertical = 8.dp).testTag(b.rowTag(i)),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
