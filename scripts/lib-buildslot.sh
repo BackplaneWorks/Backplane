@@ -280,10 +280,17 @@ bq_cc() { [ -z "${NO_SCCACHE:-}" ] && [ -z "${RUSTC_WRAPPER:-}" ] && command -v 
 # newest kept dirs survive; a passing or interrupted run removes its own. Only dirs this function made are ever touched; BPT_BASE (default $BP_TMP, ~/.cache/bp-tmp) moves it.
 . "$(dirname "${BASH_SOURCE[0]}")/lib-bptmp.sh"
 bpt_new() { mkdir -p "${BPT_BASE:-$BP_TMP}"; mktemp -d "${BPT_BASE:-$BP_TMP}/bpt-XXXXXX"; }
-bpt_rm() { [ -n "$1" ] && [ -d "$1" ] && [ ! -L "$1" ] || return 0; chmod -R u+rwX "$1" 2>/dev/null; rm -rf --one-file-system "$1"; }
+bpt_rm() { local d=${1:-} f=-x
+  [ -n "$d" ] || return 0
+  if [ -L "$d" ]; then echo "bpt_rm: refusing symlink: $d" >&2; return 1; fi
+  [ -e "$d" ] || return 0
+  if [ ! -d "$d" ]; then echo "bpt_rm: refusing non-directory: $d" >&2; return 1; fi
+  case "$(rm --help 2>&1 || :)" in *--one-file-system*) f=--one-file-system;; esac
+  chmod -R u+rwX -- "$d" 2>/dev/null || :
+  if ! rm -rf "$f" -- "$d" || [ -e "$d" ]; then echo "bpt_rm: failed to remove $d" >&2; return 1; fi; }
 bpt_end() { local t=$1 rc=${2:-0} k=${BPT_KEEP:-5} d i=0
   [ -n "$t" ] && [ -d "$t" ] || return 0
-  if [ "$rc" = 0 ]; then bpt_rm "$t"; return 0; fi
+  if [ "$rc" = 0 ]; then bpt_rm "$t" || :; return 0; fi
   : > "$t/.bpt-failed"; echo "tests failed (exit $rc): their temp files are kept in $t" >&2
   for d in $(ls -dt "${BPT_BASE:-$BP_TMP}"/bpt-*/ 2>/dev/null); do d=${d%/}; [ -f "$d/.bpt-failed" ] && [ -O "$d" ] && [ ! -L "$d" ] || continue
-    i=$((i + 1)); [ "$i" -gt "$k" ] && bpt_rm "$d"; done; return 0; }
+    i=$((i + 1)); [ "$i" -gt "$k" ] && { bpt_rm "$d" || :; }; done; return 0; }
