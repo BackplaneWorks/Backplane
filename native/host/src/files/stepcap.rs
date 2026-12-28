@@ -75,6 +75,8 @@ fn local_lock(idx: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
     let mut g = L.lock().unwrap_or_else(|e| e.into_inner());
     g.get_or_insert_with(Default::default).entry(idx.to_string()).or_default().clone()
 }
+/// The turn of a thread's steps in this hub, taken here or by the script (`git::step_capture`).
+pub fn turn(name: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> { local_lock(&format!("thread {name}")) }
 /// step.sh's lock file (`<git dir>/backplane-<name>.steps.lock`), removed when dropped. Taken over when its owner is gone, never while it
 /// runs, however slow; ten minutes count where that cannot be told (`exclusive::dead`). Given up after a minute, as the script does (the step
 /// is then left out).
