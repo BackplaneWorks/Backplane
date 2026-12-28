@@ -684,16 +684,20 @@ struct DataSystemTab: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         Text(Tr.k("gpui.c.system.desktop")).dui(13).foregroundStyle(BackplaneDesign.dim).padding(.horizontal, 14).padding(.vertical, 10)
-                        ForEach(Array(systems.enumerated()), id: \.offset) { _, s in
-                            DLine()
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(s.title).dui(15, weight: .semibold).foregroundStyle(BackplaneDesign.text)
-                                Text(s.paths).dmono(11).foregroundStyle(BackplaneDesign.dim)
-                                ForEach(s.troubles, id: \.self) { Text($0).dui(13).foregroundStyle(BackplaneDesign.warn) }
-                                if s.boards.isEmpty && s.unread.isEmpty { Text(Tr.k("gpui.c.system.no.boards")).dui(13).foregroundStyle(BackplaneDesign.dim) }
+                        ForEach(Array(systems.enumerated()), id: \.offset) { i, s in
+                            // One stack for a whole system: a board's row is known by its place, which is the same in each system, and the lazy
+                            // stack must not see two rows with one id.
+                            VStack(alignment: .leading, spacing: 0) {
+                                DLine()
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(s.title).dui(15, weight: .semibold).foregroundStyle(BackplaneDesign.text)
+                                    Text(s.paths).dmono(11).foregroundStyle(BackplaneDesign.dim)
+                                    ForEach(s.troubles, id: \.self) { Text($0).dui(13).foregroundStyle(BackplaneDesign.warn) }
+                                    if s.boards.isEmpty && s.unread.isEmpty { Text(Tr.k("gpui.c.system.no.boards")).dui(13).foregroundStyle(BackplaneDesign.dim) }
+                                }
+                                .padding(.horizontal, 14).padding(.vertical, 10)
+                                ForEach(Array(s.boards.enumerated()), id: \.offset) { _, b in row(b, system: i) }
                             }
-                            .padding(.horizontal, 14).padding(.vertical, 10)
-                            ForEach(Array(s.boards.enumerated()), id: \.offset) { _, b in row(b) }
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -702,7 +706,7 @@ struct DataSystemTab: View {
             }
         } else { ProgressView().padding(24); Spacer(minLength: 0) }
     }
-    private func row(_ b: DSystemBoard) -> some View {
+    private func row(_ b: DSystemBoard, system: Int) -> some View {
         Button { open(b.rel) } label: {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -716,7 +720,7 @@ struct DataSystemTab: View {
             .padding(.horizontal, 14).padding(.vertical, 8).frame(minHeight: 44).contentShape(Rectangle())
         }
         .buttonStyle(.plain).disabled(!b.opens)
-        .accessibilityIdentifier("data.system.board." + b.path)
+        .accessibilityIdentifier(b.rowId(system: system))
     }
 }
 

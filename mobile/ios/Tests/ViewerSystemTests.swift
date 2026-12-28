@@ -29,6 +29,13 @@ check(systems[0].troubles == [
 ], "each file that cannot be read says why", systems[0].troubles)
 check(systems[1].troubles.isEmpty && systems[1].boards.isEmpty && systems[1].paths == "bare.kicad_mbsch", "a schematic alone", systems[1])
 
+// Two schematics of one project with the same three boards. That the rows are drawn is not seen here: DataSystemTab is not in this build.
+let same = #"[{"title":"Main","path":"m/m.kicad_pcb","rel":"m/m.kicad_pcb"},{"title":"IMU","path":"i/i.kicad_pcb","rel":"i/i.kicad_pcb"},{"title":"Power","path":"p/p.kicad_pcb","rel":"p/p.kicad_pcb"}]"#
+let two = try! JSONDecoder().decode([DBoardSystem].self, from: Data(#"[{"title":"S","sch":"a.kicad_mbsch","boards":\#(same)},{"title":"S","sch":"b.kicad_mbsch","boards":\#(same)}]"#.utf8))
+check(two.map(\.boards.count) == [3, 3] && two[0].boards == two[1].boards, "each system keeps its boards", two)
+let ids = two.enumerated().flatMap { i, s in s.boards.map { $0.rowId(system: i) } }
+check(ids.count == 6 && Set(ids).count == 6, "a row's id is its own in both systems", ids)
+
 let rail = try! JSONDecoder().decode(DViewerRailReply.self, from: Data("""
 {"rail":[{"id":"mech","label":"Mech","group":"design","state":"off"},{"id":"system","label":"System","group":"design","state":"off"}],"has":{"system":true}}
 """.utf8))

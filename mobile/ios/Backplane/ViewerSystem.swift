@@ -22,6 +22,8 @@ struct DSystemBoard: Decodable, Equatable {
     }
     var opens: Bool { !missing && !outside && !rel.isEmpty }
     var name: String { placed > 1 ? "\(title) ×\(placed)" : title }
+    /// Its row's accessibility id: two systems can have the same board.
+    func rowId(system: Int) -> String { "data.system.\(system).board.\(path)" }
     /// What its row says at its end; "" for one that opens.
     var note: String { missing ? Tr.k("gpui.c.system.missing") : outside ? Tr.k("gpui.c.system.outside") : "" }
 }
