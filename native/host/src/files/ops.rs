@@ -250,11 +250,16 @@ mod tests {
         }
         assert!(rename(&r, "Docs/case.txt", "OTHER.txt").unwrap_err().contains("already exists"));
         assert_eq!((std::fs::read(d.join("case.txt")).unwrap(), std::fs::read(d.join("other.txt")).unwrap()), (b"x".to_vec(), b"y".to_vec()));
-        // distinct files whose Unicode case mappings overlap (e.g. ß.txt vs SS.txt -> ss.txt) must never overwrite each other
+        // distinct files whose Unicode case mappings overlap (e.g. ß.txt vs SS.txt -> ss.txt) must never overwrite each other.
+        // On case-insensitive APFS (full Unicode case folding), ß.txt and SS.txt fold to the same inode, so only one file exists.
         std::fs::write(d.join("\u{00df}.txt"), "sharp").unwrap();
         std::fs::write(d.join("SS.txt"), "upper").unwrap();
-        if std::fs::symlink_metadata(d.join("ss.txt")).is_ok() {
-            // case-insensitive FS: ss.txt resolves to SS.txt (distinct file id from ß.txt) -> must be refused
+        if fm::same_file_id(&d.join("\u{00df}.txt"), &d.join("SS.txt")) {
+            // FS folded ß.txt and SS.txt into a single file: case-only rename to ss.txt succeeds cleanly.
+            assert_eq!(rename(&r, "Docs/\u{00df}.txt", "ss.txt").unwrap(), "Docs/ss.txt");
+            assert_eq!(std::fs::read(d.join("ss.txt")).unwrap(), b"upper");
+        } else if std::fs::symlink_metadata(d.join("ss.txt")).is_ok() {
+            // case-insensitive FS with distinct ß.txt and SS.txt (e.g. NTFS): ss.txt resolves to SS.txt -> must be refused
             assert!(rename(&r, "Docs/\u{00df}.txt", "ss.txt").unwrap_err().contains("already exists"));
             assert_eq!((std::fs::read(d.join("\u{00df}.txt")).unwrap(), std::fs::read(d.join("SS.txt")).unwrap()), (b"sharp".to_vec(), b"upper".to_vec()));
         } else {
