@@ -9,6 +9,7 @@ pub mod tokstats;
 pub mod picker;
 pub mod thread;
 pub mod mailpush;
+pub mod suggest;
 pub mod pushtext;
 pub mod design_mode;
 pub mod layout;

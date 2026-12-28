@@ -440,7 +440,8 @@ struct DThread: Codable, Equatable, Identifiable, NestedThread {
     var planMode: DPlanMode? = nil
     var forkOf = ""      // a fork: the thread it forked from (data/1 `forkOf`); its actions offer Back to the original
     var ctxPct: Int? = nil   // how full its context is, 0...100 (data/1 `ctxPct`, the desktop composer's "ctx N%"); nil while not known
-    enum CodingKeys: String, CodingKey { case id, project, title, state, updatedAt, pinned, pinOrder, settled, settledAt, archived, provider, model, effort, runtime, chip, chipResetAt, preview, waiting, parent, history, status, mark, swarm, memory, planMode, forkOf, ctxPct }
+    var suggest = ""     // the next prompt its agent predicted (data/1 `suggest`), for the empty message box; "" for none
+    enum CodingKeys: String, CodingKey { case id, project, title, state, updatedAt, pinned, pinOrder, settled, settledAt, archived, provider, model, effort, runtime, chip, chipResetAt, preview, waiting, parent, history, status, mark, swarm, memory, planMode, forkOf, ctxPct, suggest }
     init(id: String, project: String = "", title: String = "", state: String = "idle", updatedAt: Int = 0, pinned: Bool = false, pinOrder: Int = 0, settled: Bool = false, settledAt: Int = 0, archived: Bool = false, provider: String = "", model: String = "", effort: String = "", runtime: String = "", chip: String = "", preview: String = "", waiting: Int = 0, parent: String = "", history: Bool = false, status: String = "", mark: DMark? = nil, swarm: String = "", memory: DMemory? = nil, planMode: DPlanMode? = nil) {
         self.id = id; self.project = project; self.title = title; self.state = state; self.updatedAt = updatedAt
         self.pinned = pinned; self.pinOrder = pinOrder; self.settled = settled; self.settledAt = settledAt; self.archived = archived
@@ -459,7 +460,18 @@ struct DThread: Codable, Equatable, Identifiable, NestedThread {
         forkOf = c.str(.forkOf)
         chipResetAt = try? c.decode(Int.self, forKey: .chipResetAt)
         ctxPct = try? c.decode(Int.self, forKey: .ctxPct)
+        suggest = c.str(.suggest)
     }
+}
+/// The predicted prompts this phone no longer offers, by thread: put away with ×, or a message was just sent (the hub drops it a moment later).
+/// One is held only while the hub still says those very words.
+struct SuggestAway: Equatable {
+    private var by: [String: String] = [:]
+    /// What the strip over the box shows of what the hub says; "" for nothing, and while there is a draft.
+    func offer(_ thread: String, _ hub: String, draft: String) -> String { draft.isEmpty && by[thread] != hub ? hub : "" }
+    mutating func put(_ thread: String, _ hub: String) { if !hub.isEmpty { by[thread] = hub } }
+    /// The hub's word now: another prediction (or none) ends the one put away.
+    mutating func heard(_ thread: String, _ hub: String) { if let was = by[thread], was != hub { by[thread] = nil } }
 }
 /// A thread's memory progress, every word the hub's: the bar is `done` of `total`, `state` caught | behind | held.
 struct DMemory: Codable, Equatable, Hashable {

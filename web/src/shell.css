@@ -1294,6 +1294,23 @@ html.light .bp-code-block { background: var(--panel); }
    each pill. While a pill is drawn the box's own text is transparent (its caret and its selection stay), so the layer's colours show. */
 .bp-composer-field { position: relative; display: flex; background: var(--bg); }
 .bp-composer-field .bp-composer-input { position: relative; z-index: 1; }
+/* the predicted next prompt (suggest.ts) is the placeholder; its key sits at the first line's end and the words keep clear of it */
+.bp-ghost-key {
+  position: absolute;
+  top: 9px;
+  right: 9px;
+  z-index: 2;
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+  background: var(--bg);
+  color: var(--faint);
+  font-size: 10px;
+  line-height: 14px;
+  cursor: pointer;
+}
+.bp-ghost-key:hover { color: var(--text); border-color: var(--accent); }
+.bp-composer-field:has(.bp-ghost-key:not(.bp-hidden)) .bp-composer-input { padding-right: 44px; }
 .bp-composer-mirror {
   display: none;
   position: absolute;

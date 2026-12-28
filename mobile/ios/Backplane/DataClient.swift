@@ -217,6 +217,8 @@ final class DataClient {
     private(set) var replying: [String: DReplyRef] = [:]
     struct ReplyFocus: Equatable { var thread = ""; var rev = 0 }
     private(set) var replyFocus = ReplyFocus()
+    /// the predicted next prompts put away on this phone (DThread.suggest)
+    var suggestAway = SuggestAway()
     var pendingImages: [String: [Data]] = [:] { didSet { for t in Set(oldValue.keys).union(pendingImages.keys) where oldValue[t] != pendingImages[t] { picturesOfDraft(t) } } }
     var pendingFiles: [String: [DAttachedFile]] = [:]
     @ObservationIgnored private var uploadTasks: [String: [(UUID, Task<Void, Never>)]] = [:]

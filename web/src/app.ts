@@ -2307,9 +2307,11 @@ function mountApp(): void {
       const extra = th as ThreadItem & { ctxPct?: number; contextPct?: number };
       composer.setModelChip(th.chip || th.model || "default", th.provider, extra.ctxPct ?? extra.contextPct, th.chipResetAt);
       composer.setMemory(th.memory);
+      composer.setSuggestion(th.id, th.suggest);
     } else {
       composer.setModelChip("default");
       composer.setMemory(null);
+      composer.setSuggestion("", "");
     }
   }
 

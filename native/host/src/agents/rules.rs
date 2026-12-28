@@ -75,7 +75,7 @@ pub fn claude_env(
 }
 
 /// Claude.args then Hub.agent_args: effort, thinking, plugins and the MCP config follow.
-pub struct ArgsIn<'a> { pub model: &'a str, pub session: &'a str, pub runtime: &'a str, pub interaction: &'a str, pub prompt: &'a str, pub dirs: &'a [String], pub effort: &'a str, pub think: bool, pub plugins: &'a [String], pub mcp_url: &'a str, /** the --mcp-config JSON (mcpx gen::claude); empty: Backplane's own and pcbparts */ pub mcp_json: &'a str, /** tools Claude is told not to use */ pub disallowed: &'a [String], /** the speed dial's mode (agents/speed.rs): "fast" turns Claude Code's fast mode on */ pub speed: &'a str }
+pub struct ArgsIn<'a> { pub model: &'a str, pub session: &'a str, pub runtime: &'a str, pub interaction: &'a str, pub prompt: &'a str, pub dirs: &'a [String], pub effort: &'a str, pub think: bool, pub plugins: &'a [String], pub mcp_url: &'a str, /** the --mcp-config JSON (mcpx gen::claude); empty: Backplane's own and pcbparts */ pub mcp_json: &'a str, /** tools Claude is told not to use */ pub disallowed: &'a [String], /** the speed dial's mode (agents/speed.rs): "fast" turns Claude Code's fast mode on */ pub speed: &'a str, /** ask Claude Code for the prompt_suggestion line after each turn (present/suggest.rs) */ pub suggest: bool }
 pub fn claude_args(a: &ArgsIn) -> Vec<String> {
     let s = |x: &str| x.to_string();
     let mut v: Vec<String> = ["-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--permission-mode"].iter().map(|x| s(x)).collect();
@@ -92,6 +92,7 @@ pub fn claude_args(a: &ArgsIn) -> Vec<String> {
     // and billed, now said in the stream (agents/lines.rs posts it as the turn's thinking rows). Always on, whatever the
     // thinking dial says: the dial decides nothing else for Claude (effort decides the budget).
     v.push(s("--thinking-display")); v.push(s("summarized"));
+    if a.suggest { v.push(s("--prompt-suggestions")); v.push(s("true")); }
     for d in a.plugins { v.push(s("--plugin-dir")); v.push(s(d)); }
     v.push(s("--settings")); v.push(super::speed::claude_settings(a.speed));
     v.push(s("--strict-mcp-config"));
@@ -289,7 +290,7 @@ pub fn rules_agent(block: &str, text: &str) -> String { if block.is_empty() { te
 mod tests {
     #[test] fn claudes_mcp_key_is_in_a_private_file_not_argv() {
         let canary = "CANARY0123456789abcdef"; let url = format!("http://127.0.0.1:9/mcp/t1.2?k={canary}");
-        let mut a = claude_args(&ArgsIn { model: "", session: "", runtime: "auto", interaction: "default", prompt: "P", dirs: &[], effort: "", think: false, plugins: &[], mcp_url: &url, mcp_json: "", disallowed: &[], speed: "" });
+        let mut a = claude_args(&ArgsIn { model: "", session: "", runtime: "auto", interaction: "default", prompt: "P", dirs: &[], effort: "", think: false, plugins: &[], mcp_url: &url, mcp_json: "", disallowed: &[], speed: "", suggest: false });
         assert!(a.iter().any(|x| x.contains(canary)), "inline before it is moved");
         let g = crate::plat::tmp::dir("f009"); let d = g.join("mcp"); // a fresh subfolder: mcp_to_file makes it 0700 itself
         let f = mcp_to_file(&mut a, &d, "t1-2.mcp.json").unwrap().expect("moved");
@@ -374,7 +375,7 @@ mod tests {
     }
     #[test] fn modes_map_to_claudes_permission_flags() {
         assert_eq!(permission("full-access", "default"), "bypassPermissions"); assert_eq!(permission("approval-required", "default"), "default"); assert_eq!(permission("full-access", "plan"), "plan");
-        let mk = |m: &'static str, s: &'static str, r: &'static str| ArgsIn { model: m, session: s, runtime: r, interaction: "default", prompt: "P", dirs: &[], effort: "", think: false, plugins: &[], mcp_url: "http://u", mcp_json: "", disallowed: &[], speed: "" };
+        let mk = |m: &'static str, s: &'static str, r: &'static str| ArgsIn { model: m, session: s, runtime: r, interaction: "default", prompt: "P", dirs: &[], effort: "", think: false, plugins: &[], mcp_url: "http://u", mcp_json: "", disallowed: &[], speed: "", suggest: false };
         let a = claude_args(&mk("opus", "S", "full-access")); assert!(!a.contains(&"--permission-prompt-tool".to_string())); assert_eq!(&a[a.len() - 11..a.len() - 7], ["--model", "opus", "--resume", "S"], "the thinking display's two words sit after the session");
         assert!(a.windows(2).any(|w| w == ["--thinking-display", "summarized"]), "the CLI's own summary of the thought, whatever the dial says (an off dial's default display ships the block empty: the turn reads as silence)");
         assert_eq!(&a[a.len() - 5..a.len() - 3], ["--settings", r#"{"fastMode":false}"#], "Normal says fast mode off, whatever the person's own settings saved");
@@ -382,6 +383,7 @@ mod tests {
         assert!(claude_args(&mk("", "", "auto")).windows(2).any(|w| w == ["--permission-prompt-tool", "stdio"]));
         let mut x = mk("", "", "full-access"); let dirs = vec!["/k".to_string(), "/h/attachments".to_string()]; x.dirs = &dirs; x.effort = "high"; x.think = true; x.plugins = &dirs[..1];
         let a = claude_args(&x); assert_eq!(&a[a.len() - 15..a.len() - 5], ["--add-dir", "/k", "--add-dir", "/h/attachments", "--effort", "high", "--thinking-display", "summarized", "--plugin-dir", "/k"]); assert_eq!(a[a.len() - 2], "--mcp-config");
+        assert!(!a.iter().any(|w| w == "--prompt-suggestions")); x.suggest = true; assert!(claude_args(&x).windows(2).any(|w| w == ["--prompt-suggestions", "true"]));
         let mut y = mk("", "", "full-access"); y.effort = "high"; // the dial off: the flag is there all the same
         assert!(claude_args(&y).windows(2).any(|w| w == ["--thinking-display", "summarized"]));
     }

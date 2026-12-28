@@ -317,6 +317,7 @@ pub(super) struct ThreadRowState {
     parent: String,
     fork_of: String,
     usage: String,
+    suggest: String,
     run_hidden: bool,
 }
 
@@ -355,8 +356,9 @@ impl ThreadRowBatch {
                 let parent = st.settings.get(&format!("thread.parent.{id}")).cloned().unwrap_or_default();
                 let fork_of = st.settings.get(&format!("fork.{id}")).cloned().unwrap_or_default();
                 let usage = st.settings.get(&format!("usage.{id}")).cloned().unwrap_or_default();
+                let suggest = crate::present::suggest::shown(st, id).unwrap_or("").to_string();
                 let run_hidden = crate::state::is_mail_run_id(id) || st.run_hidden(id);
-                rows.insert(id.clone(), ThreadRowState { pinned, settled, settled_at, model, effort, runtime, plan_mode, combo_short, chip_reset_at, status, pin_order, swarm, speed, parent, fork_of, usage, run_hidden });
+                rows.insert(id.clone(), ThreadRowState { pinned, settled, settled_at, model, effort, runtime, plan_mode, combo_short, chip_reset_at, status, pin_order, swarm, speed, parent, fork_of, usage, suggest, run_hidden });
             }
             rows
         };
@@ -392,6 +394,7 @@ pub(super) fn thread_json_batched_from_snap(hub: &Hub, id: &str, snap: &ThreadSn
     }
     if let Some(f) = st.map(|s| s.fork_of.as_str()).filter(|f| !f.is_empty()) { row["forkOf"] = json!(f); }
     if let Some(u) = st.map(|s| s.usage.as_str()).filter(|u| !u.is_empty()) { with_ctx(&mut row, u); }
+    if let Some(p) = st.map(|s| s.suggest.as_str()).filter(|p| !p.is_empty()) { row["suggest"] = json!(p) }
     row
 }
 
@@ -425,6 +428,7 @@ pub(super) fn thread_json_from_snap(hub: &Hub, id: &str, snap: &ThreadSnap, asks
             parent: st.settings.get(&format!("thread.parent.{id}")).cloned().unwrap_or_default(),
             fork_of: st.settings.get(&format!("fork.{id}")).cloned().unwrap_or_default(),
             usage: st.settings.get(&format!("usage.{id}")).cloned().unwrap_or_default(),
+            suggest: crate::present::suggest::shown(st, id).unwrap_or("").to_string(),
             run_hidden: false,
         }
     };
@@ -442,6 +446,7 @@ pub(super) fn thread_json_from_snap(hub: &Hub, id: &str, snap: &ThreadSnap, asks
     if !s.plan_mode.is_null() && s.plan_mode["phase"] != "off" { row["planMode"] = s.plan_mode; }
     if !s.fork_of.is_empty() { row["forkOf"] = json!(s.fork_of); }
     if !s.usage.is_empty() { with_ctx(&mut row, &s.usage); }
+    if !s.suggest.is_empty() { row["suggest"] = json!(s.suggest) } // the empty box's ghost text (present/suggest.rs); left out without one
     row
 }
 /// A fork's row names the thread it forked from (`forkOf`, the hub's `fork.<id>` record, present/keys.rs `forked`): a phone offers
@@ -2511,6 +2516,14 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
             "SettingSet" if s(&e, "key").starts_with("plan.once.") || s(&e, "key").starts_with("plan.executing.") => {
                 let t = s(&e, "key").rsplit_once('.').map(|x| x.1).unwrap_or("");
                 if !t.is_empty() && !upsert.contains(&t.to_string()) { upsert.push(t.to_string()) }
+            }
+            // the next prompt its agent predicted goes to that thread's row; the switch in Settings to every open thread's
+            "SettingSet" if s(&e, "key").starts_with("suggest.") => {
+                let t = &s(&e, "key")["suggest.".len()..];
+                if !t.is_empty() && !upsert.iter().any(|x| x == t) { upsert.push(t.to_string()) }
+            }
+            "SettingSet" if s(&e, "key") == crate::present::suggest::ON => {
+                for (_, t) in &subs.subs { if let Topic::Thread(x) = t { if !upsert.contains(x) { upsert.push(x.clone()) } } }
             }
             "SettingSet" if s(&e, "key").starts_with("autosettle.read.") => {
                 let t = s(&e, "key").strip_prefix("autosettle.read.").unwrap_or("");

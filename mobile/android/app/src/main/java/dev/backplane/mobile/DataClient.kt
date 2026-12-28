@@ -1531,6 +1531,8 @@ object DataClient {
     var replyFocus by mutableStateOf(0); private set
     fun startReply(tid: String, r: DReplyRef) { replying = replying + (tid to r); replyFocus++ }
     fun dropReply(tid: String) { replying = replying - tid }
+    /** the predicted next prompts put away on this phone (DThread.suggest) */
+    var suggestAway by mutableStateOf(SuggestAway())
     private val pendingStore = PendingAttachmentStore()
     fun pendingImages(tid: String) = pendingStore.pendingImages(tid)
     fun pendingFiles(tid: String) = pendingStore.pendingFiles(tid)

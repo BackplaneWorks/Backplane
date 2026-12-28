@@ -293,4 +293,20 @@ listed.activeThreadId = "t-later"; store.saveShellAsync(listed)
 expect(places()?.0 == "t-later" && places()?.1 == [:], "the next list has the newer place, and the file beside it is gone")
 expect(store.loadShell(hubKey: hubB, as: StubShell.self) == nil, "and no other hub sees it")
 
+// MARK: the predicted next prompt (data/1 `suggest`): kept with its thread's row, and put away until the hub says another
+do {
+    let row = try JSONDecoder().decode(DThread.self, from: Data(#"{"id":"t1","suggest":"run the tests"}"#.utf8))
+    expect(row.suggest == "run the tests", "a row's predicted prompt is read")
+    expect(try JSONDecoder().decode(DThread.self, from: JSONEncoder().encode(row)).suggest == "run the tests", "and kept in the cache")
+    expect(try JSONDecoder().decode(DThread.self, from: Data(#"{"id":"t1"}"#.utf8)).suggest.isEmpty, "none is none")
+    var away = SuggestAway()
+    expect(away.offer("t1", "run the tests", draft: "") == "run the tests", "shown over an empty box")
+    expect(away.offer("t1", "run the tests", draft: "x").isEmpty, "a draft hides it")
+    away.put("t1", "run the tests"); away.heard("t1", "run the tests")
+    expect(away.offer("t1", "run the tests", draft: "").isEmpty && away.offer("t2", "run the tests", draft: "") == "run the tests", "put away in its own thread")
+    expect(away.offer("t1", "commit it", draft: "") == "commit it", "the next one shows")
+    away.heard("t1", "")
+    expect(away.offer("t1", "run the tests", draft: "") == "run the tests", "the same words again, after another turn")
+}
+
 print(String(format: "SnapshotStoreTests: PASS (cold split load=%.2f ms)", loadMs))

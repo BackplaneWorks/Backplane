@@ -253,6 +253,46 @@ const DEAF: &str = "#!/bin/sh\nsleep 600\n";
     assert!(!proc::alive(pid), "the agent outlived shutdown"); assert!(!proc::alive(kid), "the agent's child outlived shutdown");
 }
 
+// Claude Code's own prediction (`prompt_suggestion`, after the result) is kept for the thread's empty box until the next turn; it starts no turn, and none is kept with the setting off
+#[tokio::test(flavor = "multi_thread")] async fn claudes_predicted_prompt_is_kept_until_the_next_turn() {
+    let sd = dir("suggest-bin");
+    script(&sd, "claude", r#"n=0
+while IFS= read -r l; do
+  case "$l" in
+    *'"type":"user"'*)
+      n=$((n+1))
+      printf '%s\n' '{"type":"system","subtype":"init","session_id":"s-sug"}' \
+        '{"type":"assistant","message":{"id":"m'$n'","role":"assistant","content":[{"type":"text","text":"done '$n'"}]},"session_id":"s-sug"}' \
+        '{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"s-sug","modelUsage":{"m":{"contextWindow":200000}}}'
+      sleep 0.3
+      case $n in
+        1) printf '%s\n' '{"type":"prompt_suggestion","suggestion":" run the\\n tests ","uuid":"u1","session_id":"s-sug"}' ;;
+        2) printf '%s\n' '{"type":"prompt_suggestion","suggestion":"…","uuid":"u2","session_id":"s-sug"}' ;;
+        *) printf '%s\n' '{"type":"prompt_suggestion","suggestion":"commit it","uuid":"u3","session_id":"s-sug"}' ;;
+      esac ;;
+  esac
+done
+"#);
+    let (hub, ag, _h, _w) = start("suggest", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await;
+    let key = crate::present::suggest::key(T1);
+    let kept = |ev: &[Value]| ev.iter().filter(|e| is(e, "SettingSet") && e["key"] == key.as_str()).map(|e| e["value"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let mut turn = async |text: &str, wants: usize| {
+        let from = len(&hub).await;
+        assert_eq!(rpc(&hub, "turn.start", json!({"thread":T1,"text":text})).await["ok"], true);
+        let ev = until(&hub, from, 20, |ev| ev.iter().any(|e| turn_is(e, "completed")) && kept(ev).len() >= wants).await;
+        // one that is not wanted would have come by now
+        let ev = if wants == 0 { tokio::time::sleep(Duration::from_millis(900)).await; log_from(&hub, from).await } else { ev };
+        assert_eq!(ev.iter().filter(|e| turn_is(e, "running")).count(), 1, "{text}: the prediction began a turn");
+        kept(&ev)
+    };
+    assert_eq!(turn("one", 1).await, ["run the tests"]);
+    assert_eq!(turn("two", 0).await, Vec::<String>::new(), "no words a person could send");
+    assert_eq!(turn("three", 1).await, ["commit it"]);
+    hub.commit(&json!({"$":"SettingSet","key":crate::present::suggest::ON,"value":"off","at":1})).await.unwrap();
+    assert_eq!(turn("four", 0).await, Vec::<String>::new(), "turned off");
+    ag.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")] async fn idle_reap_never_kills_claude_with_active_background_task() {
     let sd = dir("idle-bg-bin");
     script(&sd, "claude", r#"#!/bin/sh

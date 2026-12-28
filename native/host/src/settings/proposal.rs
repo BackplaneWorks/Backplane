@@ -52,6 +52,7 @@ pub const SPECS: &[Spec] = &[
     Spec { key: "agent.provider", label: "Provider", page: "Agents", default: "claude", check: provider },
     Spec { key: "agent.model", label: "Model", page: "Agents", default: "default", check: model },
     Spec { key: "agent.thinking", label: "Show thinking", page: "Agents", default: "off", check: on_off },
+    Spec { key: "agent.suggest", label: "Suggest the next prompt", page: "Agents", default: "on", check: on_off },
     Spec { key: "eda.backend", label: "EDA backend", page: "Editors", default: "auto", check: eda_backend },
     Spec { key: "kicad.engine", label: "KiCad version", page: "Labs", default: "auto", check: kicad_engine },
     Spec { key: "viewer.mech", label: "Mech tab", page: "Editors", default: "solidcraft", check: mech },

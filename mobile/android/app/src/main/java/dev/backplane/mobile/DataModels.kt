@@ -205,7 +205,17 @@ data class DThread(
     val forkOf: String = "", // a fork: the thread it forked from (data/1 `forkOf`); its menu offers Back to the original
     val chipResetAt: Long = 0, // epoch seconds for the percentage in chip
     val ctxPct: Int = -1, // how full its context is, 0..100 (data/1 `ctxPct`, the desktop composer's "ctx N%"); -1 not known
+    val suggest: String = "", // the next prompt its agent predicted (data/1 `suggest`), for the empty message box; "" for none
 )
+/** The predicted prompts this phone no longer offers, by thread: put away with ×, or a message was just sent (the hub drops it a moment later).
+ *  One is held only while the hub still says those very words. */
+data class SuggestAway(val by: Map<String, String> = emptyMap()) {
+    /** What the strip over the box shows of what the hub says; "" for nothing, and while there is a draft. */
+    fun offer(thread: String, hub: String, draft: String) = if (draft.isEmpty() && by[thread] != hub) hub else ""
+    fun put(thread: String, hub: String) = if (hub.isEmpty()) this else SuggestAway(by + (thread to hub))
+    /** The hub's word now: another prediction (or none) ends the one put away. */
+    fun heard(thread: String, hub: String) = if (thread in by && by[thread] != hub) SuggestAway(by - thread) else this
+}
 /** Same rounded-up minutes and localized units as the desktop account chip. */
 internal fun chipResetTime(at: Long, now: Long): String? {
     if (at <= now) return null
@@ -329,7 +339,7 @@ fun parseProject(o: JSONObject) = DProject(o.str("id"), o.str("title"), o.str("r
     parseMark(o.optJSONObject("mark")), o.str("also"), o.optJSONArray("newOn").list { DNewOn(it.str("value"), it.str("label"), it.optBoolean("away")) }, o.str("runsOn"), o.str("key"), o.optBoolean("gone"))
 fun parseThread(o: JSONObject) = DThread(
     o.str("id"), o.str("project"), o.str("title"), o.str("state"), o.lng("updatedAt"), o.optBoolean("pinned"), o.optBoolean("settled"), o.optBoolean("archived"),
-    o.str("provider"), o.str("model"), o.str("preview"), o.optInt("waiting", 0), o.str("parent"), o.str("effort"), o.str("runtime"), o.str("chip"), o.lng("settledAt"), o.optBoolean("history"), parseMark(o.optJSONObject("mark")), o.optInt("pinOrder", 0), o.str("status"), o.str("swarm"), parseMemory(o.optJSONObject("memory")), parsePlanMode(o.optJSONObject("planMode")), forkOf = o.str("forkOf"), chipResetAt = o.lng("chipResetAt"), ctxPct = o.optInt("ctxPct", -1),
+    o.str("provider"), o.str("model"), o.str("preview"), o.optInt("waiting", 0), o.str("parent"), o.str("effort"), o.str("runtime"), o.str("chip"), o.lng("settledAt"), o.optBoolean("history"), parseMark(o.optJSONObject("mark")), o.optInt("pinOrder", 0), o.str("status"), o.str("swarm"), parseMemory(o.optJSONObject("memory")), parsePlanMode(o.optJSONObject("planMode")), forkOf = o.str("forkOf"), chipResetAt = o.lng("chipResetAt"), ctxPct = o.optInt("ctxPct", -1), suggest = o.str("suggest"),
 )
 fun parseProjects(a: JSONArray?) = a.list(::parseProject)
 fun parseThreads(a: JSONArray?) = a.list(::parseThread)

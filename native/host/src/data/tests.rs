@@ -1667,6 +1667,35 @@ async fn threads_list_single_pass_parity_and_zero_lock_batch() {
     }
 }
 
+// the next prompt a thread's agent predicted (present/suggest.rs) is on its row in a list, by itself and in a batch, and a change of it, or of its switch in Settings, sends the row
+#[tokio::test]
+async fn a_predicted_prompt_goes_with_its_threads_row() {
+    let more = concat!(
+        r#"{"$":"ThreadCreated","id":"t9","project":"p1","title":"Nine","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1700000055}"#, "\n",
+        r#"{"$":"TurnChanged","thread":"t9","state":"running","at":1700000056}"#, "\n",
+        r#"{"$":"TurnChanged","thread":"t9","state":"completed","at":1700000057}"#, "\n",
+        r#"{"$":"SettingSet","key":"suggest.t9","value":"run the tests","at":1700000058}"#, "\n",
+    );
+    let (h, _) = up_with("suggest-row", more).await;
+    let _pol = boot_unshared_policies(&h.hub).await;
+    let ids = vec!["t1".to_string(), "t9".to_string()];
+    let snaps = { let g = h.model().await; ThreadSnap::capture_many(h.store.path(), &g, ids.iter().map(String::as_str)) };
+    let asks = open_ask_counts(&h.hub);
+    let batch = ThreadRowBatch::build(&h.hub, &ids);
+    let row = thread_json_from_snap(&h.hub, "t9", &snaps["t9"], &asks);
+    assert_eq!(row["suggest"], "run the tests");
+    assert_eq!(thread_json_batched_from_snap(&h.hub, "t9", &snaps["t9"], &asks, &batch), row);
+    assert!(thread_json_from_snap(&h.hub, "t1", &snaps["t1"], &asks).get("suggest").is_none(), "no key for a thread without one");
+    let mut subs = Subs::default();
+    subs.subs.push((1, Topic::Thread("t9".into())));
+    for key in ["suggest.t9", crate::present::suggest::ON] {
+        let line = [json!({"$":"SettingSet","key":key,"value":"x","at":1700000060}).to_string()];
+        assert_eq!(deltas(&h.hub, 0, &line, &mut subs).await, vec![d(1, "thread", json!({"thread":row}))], "{key}");
+    }
+    let other = [json!({"$":"SettingSet","key":"suggest.t1","value":"x","at":1700000060}).to_string()];
+    assert!(deltas(&h.hub, 0, &other, &mut subs).await.is_empty(), "a thread nobody has open is sent to nobody");
+}
+
 #[tokio::test]
 async fn hidden_delta_preview_requires_a_recipient() {
     let more = r#"{"$":"ThreadCreated","id":"run-7","project":"p1","title":"Hidden","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1700000055}

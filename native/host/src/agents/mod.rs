@@ -2560,6 +2560,8 @@ impl Actor {
         let key_head = rules::agent_key(&model, &t.runtime, &t.interaction, self.cx.think);
         let key_tail = format!("|mcp:{}|skills:{}{}|cli:{}", crate::mcpx::svc::fingerprint(&th, "claude", &cwd).await, crate::skillx::svc::fingerprint(&th, "claude").await, format!("{}{}", if self.ag.in_review(&th).await { "|review" } else { "" }, sandbox::key_for(&self.ag, &th).await), // a review runs with deny rules for design files (snapguard.rs): a change of mode starts Claude again
             if self.person { self.person_prog("claude").map(|p| proc::path_stamp(&p)).unwrap_or_default() } else { self.ag.cli.cli_stamp("claude") }); // a CLI updated while the hub runs starts again at its next turn
+        // turned off: a process that was started asking for the next prompt starts again without it
+        let key_tail = if crate::present::suggest::on(&self.ag.hub.setting(crate::present::suggest::ON).await.unwrap_or_default()) { key_tail } else { key_tail + "|nosuggest" };
         let key = format!("{key_head}|speed:{tier}{key_tail}");
         // a live process with a command still open (a turn in flight) is never replaced for a changed model/mode key: the message goes on its input (the CLI queues it) and the new key applies from the next process
         // infinite context (agents/recall.rs): a new turn (no command open: a message into a running turn goes on its input) starts a fresh session with the view
@@ -2802,6 +2804,17 @@ impl Actor {
         true
     }
 
+    /// Whether this Claude is asked for a next prompt after each turn (present/suggest.rs): its request counts toward the person's plan, so only
+    /// where a person writes. Not a delegated task, a swarm member or a mail run; a thread an agent launched, once the person wrote the message that starts it.
+    async fn suggests(&self, prog: &std::path::Path, plain: bool) -> bool {
+        use crate::present::suggest;
+        if self.person || !plain || self.ag.cli.dir().is_some() || !suggest::on(&self.ag.hub.setting(suggest::ON).await.unwrap_or_default()) { return false }
+        let nobody = { let w = self.ag.world().await; (w.launched.contains_key(&self.th) && !self.pressed) || w.tasks.values().any(|k| k.child == self.th) };
+        if nobody || crate::statehost::policy_of(&self.ag.hub).and_then(|p| p.with_state(|st| st.run_hidden(&self.th) || st.swarm_of.contains_key(&self.th))).unwrap_or(false) { return false }
+        let prog = prog.to_path_buf();
+        suggest::claude_can(tokio::task::spawn_blocking(move || proc::cli_version(&prog)).await.ok().flatten().as_deref())
+    }
+
     async fn spawn(&mut self, t: &world::T, cwd: &str, key_head: &str, key_tail: &str, turn_text: Option<&str>) -> Result<(), String> {
         if self.ag.stopped.load(Relaxed) || !self.ag.hub.cfg.home.exists() { return Err("agents shut down".into()) }
         self.handover = false;
@@ -2828,9 +2841,10 @@ impl Actor {
         let model = crate::settings::models::sanitize_model_now("claude", &t.model);
         let url = self.ag.mcp.get().map(|m| m.url(&th, &gen)).unwrap_or_default();
         let isolated_ctx = self.person || !acct_env.is_empty();
-        let (prompt, mcp) = tokio::join!(
+        let (prompt, mcp, suggest) = tokio::join!(
             async { self.ag.prompt_context_with(&th, cwd, &t.provider, &model, isolated_ctx, turn_text, fresh).await.text() },
             crate::mcpx::svc::launch(&th, "claude", &url, cwd),
+            self.suggests(&prog, acct_args.is_empty()),
         );
         if self.ag.stopped.load(Relaxed) || !self.ag.hub.cfg.home.exists() { return Err("agents shut down".into()) }
         let own: Vec<String> = self.ag.host.kistack.iter().chain(self.ag.host.bundled.iter()).map(|k| k.to_string_lossy().into_owned()).collect(); // KiStack's and Backplane's own skills
@@ -2875,7 +2889,7 @@ impl Actor {
                 disallowed.push("WebFetch".into());
             }
         }
-        let mut args = rules::claude_args(&rules::ArgsIn { model: &model, session: &session, runtime: &t.runtime, interaction: &t.interaction, prompt: &prompt, dirs: &dirs, effort: &effort, think, plugins: &plugins, mcp_url: &url, mcp_json: &mcp.claude, disallowed: &disallowed, speed });
+        let mut args = rules::claude_args(&rules::ArgsIn { model: &model, session: &session, runtime: &t.runtime, interaction: &t.interaction, prompt: &prompt, dirs: &dirs, effort: &effort, think, plugins: &plugins, mcp_url: &url, mcp_json: &mcp.claude, disallowed: &disallowed, speed, suggest });
         // the MCP config holds the thread's key, and the system prompt can be ~30 KB: on every platform both go in
         // private run files (0700 dir, 0600 file, removed when the process exits) instead of argv (F-009, #2258)
         let name: String = th.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
@@ -3108,6 +3122,12 @@ impl Actor {
             // Prog: a main-agent task_progress line is written at most once every few seconds (the newest of each task always lands)
             if v["type"] == "system" && v["subtype"] == "task_progress" && v["parent_tool_use_id"].as_str().unwrap_or("").is_empty() {
                 let s = self.prog.line(at, v); self.prog = bg::Prog { at: s.at, pend: s.pend }; if !s.flush.is_empty() { events.extend(self.cx.progress(&s.flush, at)) } continue
+            }
+            // Claude Code's own guess at the next prompt, said after the turn's result (present/suggest.rs): no part of a turn, so the ledger never sees it
+            if v["type"] == "prompt_suggestion" {
+                if self.cx.running || self.cmds.open("") || !crate::present::suggest::on(&self.ag.hub.setting(crate::present::suggest::ON).await.unwrap_or_default()) { continue }
+                if let Some(text) = crate::present::suggest::clean(v["suggestion"].as_str().unwrap_or("")) { events.push(set(crate::present::suggest::key(&self.th), text, at)) }
+                continue;
             }
             let late = !self.cx.running && self.interrupt_deadline.is_some() && self.cmds.stopped_start(&v); // the stopped turn's own start, read after the Stop
             let verdict = if late { 1 } else { self.cmds.verdict(self.cx.running, &v) }; let text = self.cmds.text(&v); if !late { self.cmds = self.cmds.see(&v) }

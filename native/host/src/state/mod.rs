@@ -473,7 +473,7 @@ fn n(e: &Value, k: &str) -> Option<u64> { Some(fam::json::gnat(e, k, 0)) }
 
 /// Setting.blank_gone: an empty value removes these keys
 fn blank_gone(k: &str) -> bool {
-    ["told.", "rule.", "board.", "launch.input.", "fallback.input.", "voice.e.", "voice.l.", "turn.live."].iter().any(|p| k.starts_with(p))
+    ["told.", "rule.", "board.", "launch.input.", "fallback.input.", "voice.e.", "voice.l.", "turn.live.", "suggest."].iter().any(|p| k.starts_with(p))
 }
 
 /// Whether a thread id (local or mirrored `<link>~<id>`) has the id shape of an internal mailroom run (`run<digit>...`, `run-...`) or private coordination lane (`mailcoord-...`).
@@ -583,6 +583,7 @@ pub(crate) fn setting_affects_jump(k: &str) -> bool {
 pub(crate) fn setting_affects_sidebar(k: &str) -> bool {
     const NON_SIDEBAR_PREFIXES: &[&str] = &[
         "turn.live.",
+        "suggest.",
         "turn.last.",
         "turn.speed.",
         "turn.tier.",
@@ -2256,6 +2257,7 @@ impl State {
             }
             "MessagePosted" => {
                 let th = s(e, "thread")?; let id = s(e, "msg")?; let role = s(e, "role")?; let at = n(e, "at")?; let text = s(e, "text")?;
+                if role != "assistant" { self.settings.remove(&format!("suggest.{th}")); } // a message is on its way: the prompt predicted before it is old
                 let from = link_from(id);
                 let from_ok = from.is_empty() || from == th || self.run_hidden(from);
                 let th_deleted = self.threads.get(th).is_some_and(|t| t.deleted);
@@ -2360,6 +2362,7 @@ impl State {
                 let prev = self.threads.get(th).map(|t| (t.turn, t.activity));
                 self.todos_turn(st, th, at);
                 self.settings.remove(&format!("turn.live.{th}")); // a turn's running numbers are its own: one that began or ended has none yet
+                self.settings.remove(&format!("suggest.{th}")); // and so is the next prompt its agent predicted (present/suggest.rs)
                 if st == Turn::Running && at > 0 { self.ext.turn_start.insert(th.into(), at); }
                 let plan_removed = st != Turn::Running && self.settings.remove(&format!("plan.executing.{th}")).is_some();
                 let t = self.thread_mut(th); t.activity = t.activity.max(at); t.turn = st;
@@ -2731,6 +2734,7 @@ impl State {
     /// State.switch: the old provider's session and seen-count are kept as settings, the new provider's session is taken.
     /// The seen-count is Switch.count: the thread's own entries.
     fn switch(&mut self, th: &str, p: &str, m: &str) {
+        self.settings.remove(&format!("suggest.{th}"));
         let (old, oldse) = { let t = self.thread_mut(th); (t.provider.clone(), t.session.clone()) };
         let count = self.own.get(th).copied().unwrap_or(0);
         self.set(&format!("session.{th}.{old}"), &oldse);

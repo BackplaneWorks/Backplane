@@ -1759,14 +1759,23 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
         if (imeWasUp && !imeUp) hintsDismissed = true
         imeWasUp = imeUp
     }
+    val predicted = thread?.suggest ?: ""
+    LaunchedEffect(id, predicted) { DataClient.suggestAway = DataClient.suggestAway.heard(id, predicted) }
+    val suggestion = DataClient.suggestAway.offer(id, predicted, draft)
     val commandKeys = Modifier.onPreviewKeyEvent { event ->
         val count = commandMenu?.items?.size ?: 0
         if (event.type != KeyEventType.KeyDown || hintsDismissed || field.composition != null) false
         else if (event.key == Key.Escape && (commandMenu != null || mentionToken(field) != null)) {
             hintsDismissed = true
             true
+        } else if (count == 0 && suggestion.isNotEmpty() && event.key == Key.Escape) {
+            DataClient.suggestAway = DataClient.suggestAway.put(id, predicted)
+            true
         } else if (event.isShiftPressed) false
-        else if (count == 0 && word != null && event.key == Key.Enter) {
+        else if (count == 0 && suggestion.isNotEmpty() && event.key == Key.Tab && !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed) {
+            put(suggestion)
+            true
+        } else if (count == 0 && word != null && event.key == Key.Enter) {
             runCommand()
             true
         } else if (count == 0) false
@@ -1912,6 +1921,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                     }
                 }
             }
+            if (suggestion.isNotEmpty()) SuggestStrip(suggestion, take = { put(suggestion); runCatching { replyBox.requestFocus() } }) { DataClient.suggestAway = DataClient.suggestAway.put(id, predicted) }
             ComposerField(id, field, { DataClient.setField(id, it) }, if (id.contains('~')) Msg.native_bot_message else Msg.android_composer_hint, commandKeys.focusRequester(replyBox).testTag("thread.composer"), 6, if (planActive) planTint else dcs.primary)
             thread?.memory?.let { MemoryBar(it) }
             // the context & usage meter over the composer: tapping opens the Usage & Models sheet
@@ -1976,6 +1986,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                         val hasAtt = imgs.isNotEmpty() || files.isNotEmpty()
                         val spoken = if (dictate) DataVoice.dictated(id)?.takeIf { VoiceText.shouldMarkVoice(text, hasAtt, DataClient.has("voiceAttachments")) } else null
                         if (dictate) DataVoice.sent(id)
+                        DataClient.suggestAway = DataClient.suggestAway.put(id, predicted)
                         DataClient.send(id, text, imgs, voice = spoken, reply = DataClient.replying[id], files = files)
                         stick = true
                     }
@@ -2154,6 +2165,15 @@ private fun ReplyStrip(r: DReplyRef, go: () -> Unit, drop: () -> Unit) {
             DMono(Msg.gpui_b_replying_to(ReplyDraft.firstLine(r.text)), dcs.onSurfaceVariant, 11, lines = 1)
         }
         IconButton(onClick = drop, modifier = Modifier.size(36.dp).testTag("thread.reply.drop")) { Icon(Icons.Default.Close, Msg.reply_cancel, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp)) }
+    }
+}
+
+/** The next prompt the thread's agent predicted, over the empty box: a tap puts it in the box and sends nothing, × puts it away. */
+@Composable
+private fun SuggestStrip(text: String, take: () -> Unit, drop: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clip(dShape).border(BorderStroke(1.dp, dcs.outlineVariant), dShape), verticalAlignment = Alignment.CenterVertically) {
+        DText(text, dcs.onSurfaceVariant, 13, Modifier.weight(1f).clickable(onClickLabel = Msg.web_composer_suggest, onClick = take).padding(horizontal = 8.dp, vertical = 10.dp).testTag("thread.suggest"), lines = 2)
+        IconButton(onClick = drop, modifier = Modifier.size(40.dp).testTag("thread.suggest.drop")) { Icon(Icons.Default.Close, Msg.approval_dismiss, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp)) }
     }
 }
 

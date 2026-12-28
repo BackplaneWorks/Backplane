@@ -2637,6 +2637,8 @@ pub(super) fn thread_with_projects(
     o.insert("queue".into(), queue); o.insert("queued".into(), queued);
     // Buy it heads the thread's tools: in the window's header, and the first of the phones' overflow menu, which lists them
     if !is_chat { if let Some(b) = super::ready::header(st, thread, session) { if let Some(t) = o.get_mut("tools").and_then(Value::as_array_mut) { t.insert(0, b) } } }
+    // the next prompt its agent predicted, the empty box's ghost text (present/suggest.rs); no key without one
+    if let Some(s) = super::suggest::shown(st, thread) { o.insert("suggest".into(), json!(s)); }
     for k in ["draft", "skills", "send", "sendAct"] {
         let v = c.as_object_mut().and_then(|m| m.remove(k)).unwrap_or(Value::Null);
         o.insert(k.into(), v);

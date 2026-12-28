@@ -6,6 +6,7 @@ import UIKit
 final class ComposerUITextView: UITextView {
     var dismissHints: (() -> Bool)?
     var commandKeyPress: ((Int) -> Bool)?
+    var onTab: (() -> Bool)?
     var onSend: (() -> Void)?
     var onPasteImages: (([UIImage]) -> Void)?
 
@@ -78,7 +79,7 @@ final class ComposerUITextView: UITextView {
         if markedTextRange == nil, let p = presses.first, let key = p.key,
            key.modifierFlags.intersection([.shift, .alternate, .control, .command]).isEmpty {
             let moves: [UIKeyboardHIDUsage: Int] = [.keyboardTab: 0, .keyboardReturnOrEnter: 0, .keypadEnter: 0, .keyboardUpArrow: -1, .keyboardDownArrow: 1]
-            if let move = moves[key.keyCode], commandKeyPress?(move) == true {
+            if let move = moves[key.keyCode], commandKeyPress?(move) == true || (key.keyCode == .keyboardTab && onTab?() == true) {
                 consumed.insert(p)
                 let rest = presses.subtracting([p])
                 if !rest.isEmpty { super.pressesBegan(rest, with: event) }
@@ -136,10 +137,11 @@ struct UIKitField: UIViewRepresentable {
     var dismissHints: (() -> Bool)? = nil
     var onSelection: ((NSRange) -> Void)? = nil
     var commandKeyPress: ((Int) -> Bool)? = nil
+    var onTab: (() -> Bool)? = nil // Tab with no list over the box: whether it did something (the predicted prompt)
 
     func makeUIView(context: Context) -> UITextView {
         let v = ComposerUITextView()
-        v.commandKeyPress = commandKeyPress
+        v.commandKeyPress = commandKeyPress; v.onTab = onTab
         v.dismissHints = dismissHints
         v.onSend = onSend
         v.onPasteImages = onPasteImages
@@ -181,6 +183,7 @@ struct UIKitField: UIViewRepresentable {
     func updateUIView(_ v: UITextView, context: Context) {
         context.coordinator.parent = self
         (v as? ComposerUITextView)?.commandKeyPress = commandKeyPress
+        (v as? ComposerUITextView)?.onTab = onTab
         (v as? ComposerUITextView)?.dismissHints = dismissHints
         (v as? ComposerUITextView)?.onSend = onSend
         (v as? ComposerUITextView)?.onPasteImages = onPasteImages
