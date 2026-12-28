@@ -494,7 +494,7 @@ fn project_base_stats_in_state(st: &crate::state::State, id: &str) -> LocalProjB
     let mut count = 0usize;
     let mut settled = 0usize;
     let mut updated = 0u64;
-    for tid in st.pebble.project_threads(id).into_iter().flatten() {
+    for tid in st.pebble.project_visible_thread_ids(id) {
         let Some(t) = st.threads.get(tid) else { continue };
         if t.deleted || st.run_hidden(tid) { continue }
         if !t.archived {
@@ -833,12 +833,13 @@ pub(super) fn with_far<R>(hub: &Hub, want: &str, f: impl FnOnce(&machines::Far, 
 }
 /// The merged project rows from pre-built local rows (zero `state.read` and zero `is_dir()` under `mirrors.shown`).
 fn merged_rows_from_local(local_rows: Vec<(String, Value)>, far: &machines::Far, un: &crate::present::screen::Unified) -> Vec<(u64, String, Value)> {
-    let ps = machines::partners(far, "", un.far);
+    let far_stats = machines::far_stats_by_machine(far, "");
+    let ps = machines::partners_with_stats(&far_stats, un.far);
     let mut items: Vec<(u64, String, Value)> = local_rows.into_iter().map(|(i, mut v)| {
         if let Some(x) = ps.get(&i) { machines::join_project(&mut v, x, un) }
         (v["updatedAt"].as_u64().unwrap_or(0), i, v)
     }).collect();
-    items.extend(machines::project_rows(far, "", un.far, un).into_iter().map(|(a, i, mut v)| { if let Some(x) = ps.get(&i) { machines::join_project(&mut v, x, un) } (a, i, v) }));
+    items.extend(machines::project_rows_with_stats(&far_stats, un.far, un).into_iter().map(|(a, i, mut v)| { if let Some(x) = ps.get(&i) { machines::join_project(&mut v, x, un) } (a, i, v) }));
     items.extend(machines::off_rows(un));
     for it in items.iter_mut() { machines::merged_fields(&mut it.2, un); }
     items
@@ -2590,41 +2591,60 @@ impl MergedProjFp {
         Self { far, local_rev }
     }
 }
-/// Zero-allocation deterministic hash of a JSON `Value` for diffing `proj_seen` in `far_pushes`.
-fn value_hash_u64(v: &Value) -> u64 {
-    use std::hash::{Hash, Hasher};
-    fn feed(v: &Value, h: &mut impl Hasher) {
-        match v {
-            Value::Null => 0u8.hash(h),
-            Value::Bool(b) => { 1u8.hash(h); b.hash(h); }
-            Value::Number(n) => {
-                2u8.hash(h);
-                if let Some(u) = n.as_u64() { 0u8.hash(h); u.hash(h); }
-                else if let Some(i) = n.as_i64() { 1u8.hash(h); i.hash(h); }
-                else if let Some(f) = n.as_f64() { 2u8.hash(h); f.to_bits().hash(h); }
-            }
-            Value::String(s) => { 3u8.hash(h); s.hash(h); }
-            Value::Array(a) => {
-                4u8.hash(h);
-                a.len().hash(h);
-                for x in a { feed(x, h); }
-            }
-            Value::Object(m) => {
-                5u8.hash(h);
-                m.len().hash(h);
-                for (k, val) in m {
-                    k.hash(h);
-                    feed(val, h);
-                }
+/// Zero-allocation deterministic hash of a JSON `Value`.
+fn hash_value(v: &Value, h: &mut impl std::hash::Hasher) {
+    use std::hash::Hash;
+    match v {
+        Value::Null => 0u8.hash(h),
+        Value::Bool(b) => { 1u8.hash(h); b.hash(h); }
+        Value::Number(n) => {
+            2u8.hash(h);
+            if let Some(u) = n.as_u64() { 0u8.hash(h); u.hash(h); }
+            else if let Some(i) = n.as_i64() { 1u8.hash(h); i.hash(h); }
+            else if let Some(f) = n.as_f64() { 2u8.hash(h); f.to_bits().hash(h); }
+        }
+        Value::String(s) => { 3u8.hash(h); s.len().hash(h); s.hash(h); }
+        Value::Array(a) => {
+            4u8.hash(h);
+            a.len().hash(h);
+            for x in a { hash_value(x, h); }
+        }
+        Value::Object(m) => {
+            5u8.hash(h);
+            m.len().hash(h);
+            for (k, val) in m {
+                k.len().hash(h);
+                k.hash(h);
+                hash_value(val, h);
             }
         }
     }
+}
+/// Zero-allocation deterministic hash of a JSON `Value` for diffing `proj_seen` in `far_pushes`.
+fn value_hash_u64(v: &Value) -> u64 {
+    use std::hash::Hasher;
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    feed(v, &mut h);
+    hash_value(v, &mut h);
     h.finish()
 }
+struct Fnv64(u64);
+impl Fnv64 {
+    #[inline]
+    fn new() -> Self { Self(0xcbf29ce484222325) }
+}
+impl std::hash::Hasher for Fnv64 {
+    #[inline]
+    fn finish(&self) -> u64 { self.0 }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 ^= b as u64;
+            self.0 = self.0.wrapping_mul(0x100000001b3);
+        }
+    }
+}
 #[derive(Default)]
-struct Subs { far_rows: HashMap<String, (HashSet<String>, String)>, /** the predicted next prompt each open far thread was last sent with, in a push or in thread.open's own reply (present/suggest.rs) */ far_suggest: HashMap<String, String>, far_seen: Option<HashMap<String, String>>, proj_seen: Option<HashMap<String, u64>>, far_threads_fp: Option<FarThreadsFp>, proj_fp: Option<MergedProjFp>, local_proj_sig: Option<u64>, next: u64, subs: Vec<(u64, Topic)>, counts: HashMap<String, (u64, u64)>, terms: HashSet<String>,
+struct Subs { far_rows: HashMap<String, (HashSet<String>, String)>, /** the predicted next prompt each open far thread was last sent with, in a push or in thread.open's own reply (present/suggest.rs) */ far_suggest: HashMap<String, String>, far_seen: Option<HashMap<String, ((u64, u64), HashMap<String, u128>)>>, far_suggest_on: Option<bool>, proj_seen: Option<HashMap<String, u64>>, far_threads_fp: Option<FarThreadsFp>, proj_fp: Option<MergedProjFp>, local_proj_sig: Option<u64>, next: u64, subs: Vec<(u64, Topic)>, counts: HashMap<String, (u64, u64)>, terms: HashSet<String>,
     /// `parts:1` subagent subscriptions: the parts each one's client holds (data/open.rs `sub_parts`), so a push carries only what moved
     sub_held: HashMap<u64, HashMap<String, String>>,
     /// `paras:1` thread subscriptions: the finished paragraphs each one's client holds
@@ -2909,27 +2929,53 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
     for (id, alive) in &projects { for &sub in &lists { match alive.then(|| merged_row(hub, &projs, &asks, id)).flatten() { Some(p) => out.push(d(sub, "project", json!({"project":p}))), None => out.push(d(sub, "project.removed", json!({"id":id}))) } } }
     out
 }
-/// Field-for-field equivalent of `far_pushes`'s thread digest over `machines::thread_json`,
-/// computed directly from mirror `State`/`Thread` without `f.page()` disk reads or JSON allocation.
-pub(super) fn far_thread_digest(t: &crate::state::Thread, asking: bool, project: &str, away: &Value, suggest: Option<&str>) -> String {
-    let state = if asking {
-        "asking"
+/// Zero-allocation 128-bit structural fingerprint of `far_pushes`'s thread fields over `machines::thread_json`,
+/// computed directly from mirror `State`/`Thread` without `f.page()` disk reads or heap allocations.
+pub(super) fn far_thread_digest(t: &crate::state::Thread, asking: bool, project: &str, away: &Value, suggest: Option<&str>) -> u128 {
+    use std::hash::{Hash, Hasher};
+    let state: u8 = if asking {
+        3
     } else {
         match t.turn {
-            crate::state::Turn::Running => "working",
-            crate::state::Turn::Failed => "failed",
-            _ => "idle",
+            crate::state::Turn::Running => 1,
+            crate::state::Turn::Failed => 2,
+            _ => 0,
         }
     };
     let (pinned, settled, _) = shelf_flags(t);
     let updated = ms(t.activity.max(t.created));
-    let title_j = serde_json::to_string(&t.title).unwrap_or_default();
-    let proj_j = serde_json::to_string(project).unwrap_or_default();
-    let sug_j = match suggest {
-        Some(p) => serde_json::to_string(p).unwrap_or_else(|_| "null".to_string()),
-        None => "null".to_string(),
-    };
-    format!("{updated}|\"{state}\"|{title_j}|{settled}|{}|{pinned}|{proj_j}|{away}|{sug_j}", t.archived)
+    fn feed_fields(
+        h: &mut impl Hasher,
+        updated: u64,
+        state: u8,
+        title: &str,
+        settled: bool,
+        archived: bool,
+        pinned: bool,
+        project: &str,
+        away: &Value,
+        suggest: Option<&str>,
+    ) {
+        updated.hash(h);
+        state.hash(h);
+        title.len().hash(h);
+        title.hash(h);
+        settled.hash(h);
+        archived.hash(h);
+        pinned.hash(h);
+        project.len().hash(h);
+        project.hash(h);
+        hash_value(away, h);
+        match suggest {
+            Some(p) => { 1u8.hash(h); p.len().hash(h); p.hash(h); }
+            None => 0u8.hash(h),
+        }
+    }
+    let mut h1 = std::collections::hash_map::DefaultHasher::new();
+    let mut h2 = Fnv64::new();
+    feed_fields(&mut h1, updated, state, &t.title, settled, t.archived, pinned, project, away, suggest);
+    feed_fields(&mut h2, updated, state, &t.title, settled, t.archived, pinned, project, away, suggest);
+    ((h1.finish() as u128) << 64) | (h2.finish() as u128)
 }
 
 /// The pushes for the linked machines' threads, which no log line of this hub announces: their mirrors are read again every few seconds, and what moved is pushed
@@ -2941,7 +2987,8 @@ async fn far_pushes(hub: &Hub, subs: &mut Subs) -> Vec<Value> {
     if !lists.is_empty() {
         let threads_fp = FarThreadsFp::of(hub);
         let proj_fp = MergedProjFp::of(hub, threads_fp.clone());
-        let need_far_threads = subs.far_threads_fp.as_ref() != Some(&threads_fp);
+        let suggest_on_now = crate::present::suggest::on(&setting_of(crate::present::suggest::ON));
+        let need_far_threads = subs.far_threads_fp.as_ref() != Some(&threads_fp) || subs.far_suggest_on != Some(suggest_on_now);
         let mut need_projs = subs.proj_fp.as_ref() != Some(&proj_fp);
         let mut new_local_sig: Option<u64> = None;
         if need_projs {
@@ -2962,12 +3009,38 @@ async fn far_pushes(hub: &Hub, subs: &mut Subs) -> Vec<Value> {
             };
             let first = subs.far_seen.is_none();
             let prev_seen = subs.far_seen.as_ref();
-            let suggest_on = need_far_threads && crate::present::suggest::on(&setting_of(crate::present::suggest::ON));
-            let (now_far, changed_ids, join, rows): (HashMap<String, String>, Vec<String>, HashMap<String, String>, HashMap<String, Value>) = with_far(hub, "", |far, un, pick| {
-                let mut now_far = HashMap::new();
+            let suggest_on = need_far_threads && suggest_on_now;
+            let env_unchanged = !first
+                && subs.far_suggest_on == Some(suggest_on_now)
+                && subs.far_threads_fp.as_ref().is_some_and(|prev| {
+                    prev.mirrors_gen == threads_fp.mirrors_gen
+                        && prev.mirrors_names == threads_fp.mirrors_names
+                        && prev.registry_fp == threads_fp.registry_fp
+                        && prev.roots_gen == threads_fp.roots_gen
+                        && prev.join_rev == threads_fp.join_rev
+                });
+            let (updated_machines, changed_ids, removed_ids, join, rows): (
+                Vec<(String, (u64, u64), HashMap<String, u128>)>,
+                Vec<String>,
+                Vec<String>,
+                HashMap<String, String>,
+                HashMap<String, Value>,
+            ) = with_far(hub, "", |far, un, pick| {
+                let mut updated_machines = Vec::new();
                 let mut changed_ids = Vec::new();
+                let mut removed_ids = Vec::new();
                 if need_far_threads {
+                    let mut all_now_ids: HashSet<String> = if !env_unchanged && !first {
+                        HashSet::with_capacity(prev_seen.map_or(0, |m| m.values().map(|(_, t)| t.len()).sum()))
+                    } else {
+                        HashSet::new()
+                    };
                     for (mname, st) in machines::shown_far(far, pick) {
+                        let rev = (st.state_id.0, st.rev);
+                        let prev_m = prev_seen.and_then(|s| s.get(mname.as_str()));
+                        if env_unchanged && prev_m.is_some_and(|(r, _)| *r == rev) {
+                            continue;
+                        }
                         let fallback_mark;
                         let mark = match un.marks.get(mname) {
                             Some(m) => m,
@@ -2982,19 +3055,51 @@ async fn far_pushes(hub: &Hub, subs: &mut Subs) -> Vec<Value> {
                         } else {
                             st.asks.values().filter(|(_, open)| *open).map(|(th, _)| th.as_str()).collect()
                         };
+                        let mut m_map: HashMap<String, u128> = HashMap::with_capacity(prev_m.map_or(st.threads.len().min(256), |(_, m)| m.len()));
                         for (id, t) in &st.threads {
                             if t.deleted || st.run_hidden(id) || t.project == crate::sidebar::SCRATCH || crate::sidebar::is_chats(&t.project) {
                                 continue;
                             }
-                            if now_far.contains_key(id) { continue }
+                            if m_map.contains_key(id) { continue }
                             let shown_proj = machines::project_shown(&t.project, un.far);
                             let asking = !open_asks.is_empty() && open_asks.contains(id.as_str());
                             let suggest = suggest_on.then(|| crate::present::suggest::shown(st, id)).flatten();
                             let digest = far_thread_digest(t, asking, &shown_proj, away, suggest.as_deref());
-                            if !first && prev_seen.and_then(|s| s.get(id)) != Some(&digest) {
-                                changed_ids.push(id.clone());
+                            if !first {
+                                let prev_d = if env_unchanged {
+                                    prev_m.and_then(|(_, m)| m.get(id))
+                                } else {
+                                    prev_seen.and_then(|s| s.values().find_map(|(_, m)| m.get(id)))
+                                };
+                                if prev_d != Some(&digest) {
+                                    changed_ids.push(id.clone());
+                                }
+                                if !env_unchanged {
+                                    all_now_ids.insert(id.clone());
+                                }
                             }
-                            now_far.insert(id.clone(), digest);
+                            m_map.insert(id.clone(), digest);
+                        }
+                        if env_unchanged {
+                            if let Some((_, old_m)) = prev_m {
+                                for id in old_m.keys() {
+                                    if !m_map.contains_key(id) {
+                                        removed_ids.push(id.clone());
+                                    }
+                                }
+                            }
+                        }
+                        updated_machines.push((mname.clone(), rev, m_map));
+                    }
+                    if !env_unchanged && !first {
+                        if let Some(prev) = prev_seen {
+                            for (_, old_m) in prev.values() {
+                                for id in old_m.keys() {
+                                    if !all_now_ids.contains(id) {
+                                        removed_ids.push(id.clone());
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -3008,10 +3113,9 @@ async fn far_pushes(hub: &Hub, subs: &mut Subs) -> Vec<Value> {
                 } else {
                     HashMap::new()
                 };
-                (now_far, changed_ids, join, rows)
+                (updated_machines, changed_ids, removed_ids, join, rows)
             });
             if need_far_threads {
-                let seen = subs.far_seen.take().unwrap_or_default();
                 if !changed_ids.is_empty() {
                     let empty_snaps = HashMap::new();
                     let empty_asks = HashMap::new();
@@ -3022,8 +3126,24 @@ async fn far_pushes(hub: &Hub, subs: &mut Subs) -> Vec<Value> {
                         }
                     }
                 }
-                if !first { for id in seen.keys().filter(|i| !now_far.contains_key(*i)) { for &sub in &lists { out.push(d(sub, "thread.removed", json!({"id":id}))) } } }
-                subs.far_seen = Some(now_far);
+                if !first {
+                    for id in &removed_ids {
+                        for &sub in &lists { out.push(d(sub, "thread.removed", json!({"id":id}))) }
+                    }
+                }
+                if env_unchanged {
+                    let seen = subs.far_seen.get_or_insert_with(HashMap::new);
+                    for (mname, rev, m_map) in updated_machines {
+                        seen.insert(mname, (rev, m_map));
+                    }
+                } else {
+                    let mut seen = HashMap::with_capacity(updated_machines.len());
+                    for (mname, rev, m_map) in updated_machines {
+                        seen.insert(mname, (rev, m_map));
+                    }
+                    subs.far_seen = Some(seen);
+                }
+                subs.far_suggest_on = Some(suggest_on_now);
                 subs.far_threads_fp = Some(threads_fp);
             }
             if need_projs {

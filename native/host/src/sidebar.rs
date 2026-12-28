@@ -815,7 +815,7 @@ struct CachedPlanProj {
 }
 
 const PLAN_PROJ_CACHE_MAX: usize = 512;
-const PLAN_PROJ_CACHE_SCOPES: usize = 4;
+const PLAN_PROJ_CACHE_SCOPES: usize = 8;
 
 struct PlanProjCacheScope {
     key: PlanProjScopeKey,
@@ -855,7 +855,7 @@ struct PlanCacheEntry {
 
 static PLAN_CACHE: std::sync::LazyLock<std::sync::Mutex<Vec<PlanCacheEntry>>> =
     std::sync::LazyLock::new(Default::default);
-const PLAN_CACHE_CAP: usize = 8;
+const PLAN_CACHE_CAP: usize = 16;
 
 #[cfg(test)]
 pub(crate) fn clear_plan_caches() {
@@ -955,16 +955,16 @@ fn plan_inner<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bool, act
             standalone_settled: usize,
             pinned: Vec<(&'a str, &'a Thread)>,
             active: Vec<(&'a str, &'a Thread)>,
-            settled_pairs: Vec<(&'a str, &'a Thread)>,
+            settled_pairs: Vec<(u64, &'a str)>,
             settled_raw: Vec<&'a str>,
             hidden: Vec<&'a str>,
             snoozed: Vec<(&'a str, u64)>,
         }
         let fast_active_skip_old_settled = active_only && o.now >= QUIET_DAYS;
         #[cfg(test)]
-        let use_proj_cache = !active_only && !PLAN_PROJ_CACHE_DISABLED.load(std::sync::atomic::Ordering::Relaxed);
+        let use_proj_cache = !PLAN_PROJ_CACHE_DISABLED.load(std::sync::atomic::Ordering::Relaxed);
         #[cfg(not(test))]
-        let use_proj_cache = !active_only;
+        let use_proj_cache = true;
         let proj_scope_key = use_proj_cache.then(|| PlanProjScopeKey {
             st_ptr: st as *const State as usize,
             state_id: st.state_id.0,
@@ -973,18 +973,20 @@ fn plan_inner<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bool, act
         });
         let mut buckets: Vec<Bucket<'a>> = Vec::with_capacity(if use_proj_cache { 8 } else { st.projects.len() });
         let mut proj_to_bucket: crate::state::FastMap<&'a str, usize> = if fast_active_skip_old_settled {
-            crate::state::FastMap::with_capacity_and_hasher(st.projects.len(), Default::default())
+            crate::state::FastMap::with_capacity_and_hasher(if use_proj_cache { 8 } else { st.projects.len() }, Default::default())
         } else {
             Default::default()
         };
         let mut ps: Vec<(u64, String, std::sync::Arc<PlannedOwned>)> = Vec::with_capacity(st.projects.len());
         let mut valid_until = u64::MAX;
+        let mut global_next_snooze = u64::MAX;
         if has_snooze {
             for &until in st.snooze_until.values() {
                 if until > o.now {
-                    valid_until = valid_until.min(until);
+                    global_next_snooze = global_next_snooze.min(until);
                 }
             }
+            valid_until = valid_until.min(global_next_snooze);
         }
         {
             let mut cache_guard = if let Some(ref skey) = proj_scope_key {
@@ -1028,12 +1030,15 @@ fn plan_inner<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bool, act
                         if entry.proj_rev == prev_rev
                             && entry.need_settled_sort == need_settled_sort
                             && entry.collect_settled == collect_settled
+                            && entry.planned.proj_has_kid == proj_has_kid
                             && o.now >= entry.valid_from
                             && o.now < entry.valid_until
                         {
                             valid_until = valid_until.min(entry.valid_until);
-                            let q_exp = entry.planned.latest.saturating_add(QUIET_DAYS);
-                            if q_exp > o.now { valid_until = valid_until.min(q_exp); }
+                            if !active_only {
+                                let q_exp = entry.planned.latest.saturating_add(QUIET_DAYS);
+                                if q_exp > o.now { valid_until = valid_until.min(q_exp); }
+                            }
                             ps.push((entry.created, entry.order_key.clone(), std::sync::Arc::clone(&entry.planned)));
                             continue;
                         }
@@ -1168,7 +1173,7 @@ fn plan_inner<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bool, act
                     Shelf::Settled => {
                         b.settled_count += 1;
                         if b.need_settled_sort {
-                            b.settled_pairs.push((id.as_str(), t));
+                            b.settled_pairs.push((t.settled_at, id.as_str()));
                         } else if active_only {
                             if b.proj_has_kid || t.settled_at.saturating_add(QUIET_DAYS) > o.now {
                                 b.settled_raw.push(id.as_str());
@@ -1274,13 +1279,23 @@ fn plan_inner<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bool, act
                 }
             }
             let settled = if b.need_settled_sort {
-                if b.settled_pairs.len() > 1 { b.settled_pairs.sort_unstable_by(|(ia, ta), (ib, tb)| tb.settled_at.cmp(&ta.settled_at).then_with(|| ia.cmp(ib))); }
-                b.settled_pairs.into_iter().map(|(id, _)| id).collect()
+                if b.settled_pairs.len() > 1 { b.settled_pairs.sort_unstable_by(|(sa, ia), (sb, ib)| sb.cmp(sa).then_with(|| ia.cmp(ib))); }
+                b.settled_pairs.into_iter().map(|(_, id)| id).collect()
             } else {
                 b.settled_raw
             };
-            let mut proj_valid_until = u64::MAX;
-            if !active_only {
+            let mut proj_valid_until = if has_snooze { global_next_snooze } else { u64::MAX };
+            if active_only {
+                if o.now < QUIET_DAYS {
+                    proj_valid_until = proj_valid_until.min(QUIET_DAYS);
+                }
+                for &tid in &settled {
+                    if let Some(t) = st.threads.get(tid) {
+                        let s_exp = t.settled_at.saturating_add(QUIET_DAYS);
+                        if s_exp > o.now { proj_valid_until = proj_valid_until.min(s_exp); }
+                    }
+                }
+            } else {
                 for &(_, until) in &b.snoozed {
                     if until > o.now {
                         proj_valid_until = proj_valid_until.min(until);
@@ -1304,9 +1319,10 @@ fn plan_inner<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bool, act
                 for &tid in &sh.settled {
                     if let Some(t) = st.threads.get(tid) {
                         let s_exp = t.settled_at.saturating_add(QUIET_DAYS);
-                        if s_exp > o.now { valid_until = valid_until.min(s_exp); }
+                        if s_exp > o.now { proj_valid_until = proj_valid_until.min(s_exp); }
                     }
                 }
+                valid_until = valid_until.min(proj_valid_until);
             }
             let key = if !active_only && has_order_keys { kbuf.clear(); kbuf.push_str("project:"); kbuf.push_str(b.id); order_key_hex(st, &kbuf, "active").to_string() } else { String::new() };
             let owned_sh = OwnedShelves {
@@ -1329,7 +1345,7 @@ fn plan_inner<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bool, act
                     proj_rev: st.proj_sidebar_rev(b.id),
                     need_settled_sort: b.need_settled_sort,
                     collect_settled: b.collect_settled,
-                    valid_from: if has_snooze { o.now } else { 0 },
+                    valid_from: if active_only || has_snooze { o.now } else { 0 },
                     valid_until: proj_valid_until,
                     created: b.created,
                     order_key: key.clone(),
@@ -2352,6 +2368,30 @@ mod tests {
         }
         let active_fast_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
 
+        // 1b. active_only under single-project plan_rev churn: BEFORE (PLAN_PROJ_CACHE disabled) vs AFTER (enabled)
+        set_plan_proj_cache_disabled(true);
+        let t_ab = std::time::Instant::now();
+        for _ in 0..iters {
+            clear_plan_caches();
+            let p = plan_for_active_mode(&st, &o);
+            std::hint::black_box(p.active_keyed_opt(&|_, _| true, false));
+        }
+        let active_before_ms = t_ab.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        set_plan_proj_cache_disabled(false);
+        clear_plan_caches();
+        let _ = plan_for_active_mode(&st, &o); // warm PLAN_PROJ_CACHE for active_only
+        let mut active_after_dur = std::time::Duration::ZERO;
+        for i in 0..iters {
+            let tid = format!("act_churn_{i}");
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":"p010","title":"New","at":now + i as u64}));
+            let t_aa = std::time::Instant::now();
+            let p = plan_for_active_mode(&st, &o);
+            std::hint::black_box(p.active_keyed_opt(&|_, _| true, false));
+            active_after_dur += t_aa.elapsed();
+        }
+        let active_after_ms = active_after_dur.as_secs_f64() * 1000.0 / iters as f64;
+
         // 2. full plan_for_mode on single-project plan_rev churn: BEFORE (PLAN_PROJ_CACHE disabled) vs AFTER (enabled)
         set_plan_proj_cache_disabled(true);
         let t1 = std::time::Instant::now();
@@ -2376,9 +2416,85 @@ mod tests {
 
         eprintln!(
             "BENCH_SIDEBAR_PLAN_14K projects={n_projs} threads={total_threads}\n\
-             active_only_with_kids={active_fast_ms:.3}ms\n\
-             full_plan_before_proj_cache={full_before_ms:.3}ms full_plan_after_proj_cache={full_after_ms:.3}ms"
+             active_only_cold={active_fast_ms:.3}ms\n\
+             active_only_before_proj_cache={active_before_ms:.3}ms active_only_after_proj_cache={active_after_ms:.3}ms ({:.1}x faster)\n\
+             full_plan_before_proj_cache={full_before_ms:.3}ms full_plan_after_proj_cache={full_after_ms:.3}ms ({:.1}x faster)",
+            active_before_ms / active_after_ms.max(0.0001),
+            full_before_ms / full_after_ms.max(0.0001),
         );
+        clear_plan_caches();
+    }
+
+    #[test]
+    fn active_only_plan_proj_cache_parity_snooze_quiet_subthreads_and_churn() {
+        let _guard = plan_cache_test_lock();
+        let now = 10_000_000u64;
+        let mut st = State::new();
+        for pi in 0..8usize {
+            let pid = format!("p{pi}");
+            st.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("P{pi}"),"root":format!("/p{pi}"),"at":now - 100_000}));
+            // Active thread
+            st.apply(&json!({"$":"ThreadCreated","id":format!("a_{pi}"),"project":pid,"title":"Act","at":now - 100}));
+            // Recently settled thread (expires at now - 500 + QUIET_DAYS)
+            let rs = format!("rs_{pi}");
+            st.apply(&json!({"$":"ThreadCreated","id":rs,"project":pid,"title":"RecentSet","at":now - 600}));
+            st.apply(&json!({"$":"ThreadSettled","id":rs,"manual":true,"at":now - 500}));
+            // Old settled thread (already past QUIET_DAYS)
+            let os = format!("os_{pi}");
+            st.apply(&json!({"$":"ThreadCreated","id":os,"project":pid,"title":"OldSet","at":now - QUIET_DAYS - 1000}));
+            st.apply(&json!({"$":"ThreadSettled","id":os,"manual":true,"at":now - QUIET_DAYS - 500}));
+        }
+        // Snoozed settled thread in non-kid project p1 (wakes at now + 100; its settled_at + QUIET_DAYS > now + 100)
+        st.apply(&json!({"$":"ThreadCreated","id":"sn_p1","project":"p1","title":"SnP1","at":now - 200}));
+        st.apply(&json!({"$":"ThreadSettled","id":"sn_p1","manual":true,"at":now - 150}));
+        st.apply(&json!({"$":"ThreadSnoozed","id":"sn_p1","until":now + 100,"at":now - 100}));
+        // Project p2 with subthread: old settled parent `os_2` + recently settled child `kid_rs_2`
+        st.apply(&json!({"$":"ThreadCreated","id":"kid_rs_2","project":"p2","title":"KidRS","at":now - 400}));
+        st.apply(&json!({"$":"ThreadSettled","id":"kid_rs_2","manual":true,"at":now - 300}));
+        st.apply(&json!({"$":"SettingSet","key":"thread.parent.kid_rs_2","value":"os_2","at":now - 250}));
+        // Project p3 with subthread: recently settled parent `rs_3` + old settled child `kid_os_3`
+        st.apply(&json!({"$":"ThreadCreated","id":"kid_os_3","project":"p3","title":"KidOS","at":now - QUIET_DAYS - 2000}));
+        st.apply(&json!({"$":"ThreadSettled","id":"kid_os_3","manual":true,"at":now - QUIET_DAYS - 1500}));
+        st.apply(&json!({"$":"SettingSet","key":"thread.parent.kid_os_3","value":"rs_3","at":now - 200}));
+        st.rebuild_pebble_index();
+
+        let open = HashSet::new();
+        let assert_parity = |st: &State, t: u64, label: &str| {
+            let o = Opts { hub: "h1", now: t, selected: "", open: &open, older_open: false, query: "" };
+            set_plan_proj_cache_disabled(false);
+            let cached = plan_for_active_mode(st, &o).active_keyed_opt(&|_, _| true, false);
+            set_plan_proj_cache_disabled(true);
+            clear_plan_caches();
+            let uncached = plan_for_active_mode(st, &o).active_keyed_opt(&|_, _| true, false);
+            set_plan_proj_cache_disabled(false);
+            assert_eq!(cached, uncached, "active_only PLAN_PROJ_CACHE parity mismatch at {label} (now={t})");
+        };
+
+        clear_plan_caches();
+        // Warm cache at `now`
+        let o0 = Opts { hub: "h1", now, selected: "", open: &open, older_open: false, query: "" };
+        let _ = plan_for_active_mode(&st, &o0);
+        // 1. Single-project mutation in p0 (p1..p7 hit PLAN_PROJ_CACHE)
+        st.apply(&json!({"$":"ThreadCreated","id":"new_p0","project":"p0","title":"NewP0","at":now + 10}));
+        assert_parity(&st, now + 10, "after p0 mutation");
+        // 2. Snooze expiry at now + 100 (sn_p1 wakes into Settled)
+        let _ = plan_for_active_mode(&st, &Opts { hub: "h1", now: now + 50, selected: "", open: &open, older_open: false, query: "" });
+        assert_parity(&st, now + 100, "at sn_p1 snooze expiry");
+        assert_parity(&st, now + 101, "after sn_p1 snooze expiry");
+        // 3. QUIET_DAYS expiry of rs_* (now - 500 + QUIET_DAYS) and kid_rs_2 (now - 300 + QUIET_DAYS)
+        let t_rs_exp = now - 500 + QUIET_DAYS;
+        let _ = plan_for_active_mode(&st, &Opts { hub: "h1", now: t_rs_exp - 10, selected: "", open: &open, older_open: false, query: "" });
+        assert_parity(&st, t_rs_exp, "at rs_* QUIET_DAYS expiry");
+        let t_kid_exp = now - 300 + QUIET_DAYS;
+        let _ = plan_for_active_mode(&st, &Opts { hub: "h1", now: t_kid_exp - 10, selected: "", open: &open, older_open: false, query: "" });
+        assert_parity(&st, t_kid_exp, "at kid_rs_2 QUIET_DAYS expiry");
+        // 4. Time going backward (valid_from guard)
+        assert_parity(&st, now - 100, "backward time");
+        // 5. Subthread added to previously non-kid project p4
+        let _ = plan_for_active_mode(&st, &Opts { hub: "h1", now: now + 20, selected: "", open: &open, older_open: false, query: "" });
+        st.apply(&json!({"$":"ThreadCreated","id":"kid_p4","project":"p4","title":"KidP4","at":now + 25}));
+        st.apply(&json!({"$":"SettingSet","key":"thread.parent.kid_p4","value":"a_4","at":now + 26}));
+        assert_parity(&st, now + 30, "after p4 gains subthread");
         clear_plan_caches();
     }
 

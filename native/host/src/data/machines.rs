@@ -49,19 +49,82 @@ fn thread_json_with_signal(id: &str, st: &State, t: &crate::state::Thread, proje
     Some(row)
 }
 
+/// Per-project aggregate stats on a single far machine, computed in one O(|threads| + |asks|) pass.
+#[derive(Default, Clone, Copy)]
+pub(super) struct FarProjStats {
+    pub count: u64,
+    pub settled: u64,
+    pub updated: u64,
+    pub has_thread: bool,
+    pub waiting: u64,
+}
+
+pub(super) fn far_project_stats(st: &State) -> HashMap<&str, FarProjStats> {
+    let mut out: HashMap<&str, FarProjStats> = HashMap::with_capacity(st.projects.len());
+    for (tid, t) in &st.threads {
+        if t.deleted || st.run_hidden(tid) { continue }
+        let entry = out.entry(t.project.as_str()).or_default();
+        if !t.archived {
+            entry.count += 1;
+            if super::shelf_flags(t).1 { entry.settled += 1; }
+        }
+        let ts = t.activity.max(t.created);
+        if !entry.has_thread || ts > entry.updated {
+            entry.updated = ts;
+            entry.has_thread = true;
+        }
+    }
+    for (th, open) in st.asks.values() {
+        if !*open || st.run_hidden(th) { continue }
+        if let Some(t) = st.threads.get(th) {
+            if !t.deleted {
+                out.entry(t.project.as_str()).or_default().waiting += 1;
+            }
+        }
+    }
+    out
+}
+
+pub(super) fn far_stats_by_machine<'a>(far: &'a Far<'a>, pick: &str) -> Vec<(&'a str, &'a State, HashMap<&'a str, FarProjStats>)> {
+    shown_far(far, pick)
+        .into_iter()
+        .map(|(m, st)| (m.as_str(), *st, far_project_stats(st)))
+        .collect()
+}
+
+fn project_json_with_stats(id: &str, st: &State, stats: FarProjStats, mark: &Value, un: &Unified, machine: &str) -> Option<Value> {
+    let p = st.projects.get(id).filter(|p| !p.removed)?;
+    let updated = if stats.has_thread { stats.updated } else { p.created };
+    let pick = setting(st, &format!("project.pick.{id}"));
+    let color = crate::present::badge::color_eff(setting(st, &format!("project.color.{id}")), pick, id).to_string();
+    Some(json!({"id":id,"title":p.title,"root":p.root,"origin":"","threadCount":stats.count,"settledCount":stats.settled,"updatedAt":ms(updated),"waiting":stats.waiting,
+        "icon":crate::present::badge::icon_eff(setting(st, &format!("project.icon.{id}")), pick, &p.title),"css":crate::present::badge::css_of(&color),"color":color,
+        "machine":machine,"mark":mark,"newOn":new_on_far(id, machine, mark, un)}))
+}
+
 /// One of a linked machine's projects as a row of its own (not one with a project here): counts of what this machine holds, its mark, and where a new thread starts.
 pub fn project_json(id: &str, st: &State, mark: &Value, un: &Unified, machine: &str) -> Option<Value> {
     let p = st.projects.get(id).filter(|p| !p.removed)?;
-    let ts: Vec<_> = st.threads.iter().filter(|(tid, t)| t.project == id && !t.deleted && !st.run_hidden(tid)).map(|(_, t)| t).collect();
-    let live: Vec<_> = ts.iter().filter(|t| !t.archived).collect();
-    let settled = live.iter().filter(|t| super::shelf_flags(t).1).count();
-    let updated = ts.iter().map(|t| t.activity.max(t.created)).max().unwrap_or(p.created);
-    let waiting = st.asks.values().filter(|(th, open)| *open && !st.run_hidden(th) && st.threads.get(th).map_or(false, |t| t.project == id && !t.deleted)).count();
-    let pick = setting(st, &format!("project.pick.{id}"));
-    let color = crate::present::badge::color_eff(setting(st, &format!("project.color.{id}")), pick, id).to_string();
-    Some(json!({"id":id,"title":p.title,"root":p.root,"origin":"","threadCount":live.len(),"settledCount":settled,"updatedAt":ms(updated),"waiting":waiting,
-        "icon":crate::present::badge::icon_eff(setting(st, &format!("project.icon.{id}")), pick, &p.title),"css":crate::present::badge::css_of(&color),"color":color,
-        "machine":machine,"mark":mark,"newOn":new_on_far(id, machine, mark, un)}))
+    let mut stats = FarProjStats::default();
+    for (tid, t) in &st.threads {
+        if t.project != id || t.deleted || st.run_hidden(tid) { continue }
+        if !t.archived {
+            stats.count += 1;
+            if super::shelf_flags(t).1 { stats.settled += 1; }
+        }
+        let ts = t.activity.max(t.created);
+        if !stats.has_thread || ts > stats.updated {
+            stats.updated = ts;
+            stats.has_thread = true;
+        }
+    }
+    for (th, open) in st.asks.values() {
+        if *open && !st.run_hidden(th) && st.threads.get(th).map_or(false, |t| t.project == id && !t.deleted) {
+            stats.waiting += 1;
+        }
+    }
+    let _ = p;
+    project_json_with_stats(id, st, stats, mark, un, machine)
 }
 /// A project that is only on a linked machine starts its new threads there.
 fn new_on_far(id: &str, _machine: &str, mark: &Value, _un: &Unified) -> Value {
@@ -92,20 +155,30 @@ pub fn partners_for(far: &Far, pick: &str, join: &HashMap<String, String>, targe
     }
     out
 }
-/// The partners of this hub's projects: `join` maps a linked project to this hub's.
-pub fn partners(far: &Far, pick: &str, join: &HashMap<String, String>) -> HashMap<String, Vec<Partner>> {
+/// The partners of this hub's projects from pre-aggregated per-machine stats (O(|join|) instead of O(|join| * |threads|)).
+pub(super) fn partners_with_stats<'a>(far_stats: &[(&'a str, &'a State, HashMap<&'a str, FarProjStats>)], join: &HashMap<String, String>) -> HashMap<String, Vec<Partner>> {
     let mut out: HashMap<String, Vec<Partner>> = HashMap::new();
-    for (m, st) in shown_far(far, pick) {
+    for (m, st, stats_map) in far_stats {
         for (fid, lid) in join {
             if !st.projects.get(fid).map_or(false, |p| !p.removed) { continue }
-            let ts: Vec<_> = st.threads.iter().filter(|(tid, t)| t.project == *fid && !t.deleted && !st.run_hidden(tid)).map(|(_, t)| t).collect();
-            let live: Vec<_> = ts.iter().filter(|t| !t.archived).collect();
-            let waiting = st.asks.values().filter(|(th, open)| *open && !st.run_hidden(th) && st.threads.get(th).map_or(false, |t| t.project == *fid && !t.deleted)).count() as u64;
-            out.entry(lid.clone()).or_default().push(Partner { machine: m.clone(), id: fid.clone(), count: live.len() as u64, settled: live.iter().filter(|t| super::shelf_flags(t).1).count() as u64,
-                updated: ms(ts.iter().map(|t| t.activity.max(t.created)).max().unwrap_or(0)), waiting });
+            let stats = stats_map.get(fid.as_str()).copied().unwrap_or_default();
+            out.entry(lid.clone()).or_default().push(Partner {
+                machine: (*m).to_string(),
+                id: fid.clone(),
+                count: stats.count,
+                settled: stats.settled,
+                updated: ms(if stats.has_thread { stats.updated } else { 0 }),
+                waiting: stats.waiting,
+            });
         }
     }
     out
+}
+/// The partners of this hub's projects: `join` maps a linked project to this hub's.
+#[allow(dead_code)]
+pub fn partners(far: &Far, pick: &str, join: &HashMap<String, String>) -> HashMap<String, Vec<Partner>> {
+    let far_stats = far_stats_by_machine(far, pick);
+    partners_with_stats(&far_stats, join)
 }
 /// This hub's project row with the linked machines' share of the same repository: their threads count in it, it is as recent as the livelier of them, it says
 /// "also on desktop" and offers a new thread on each machine.
@@ -228,19 +301,28 @@ pub fn project_row_for(far: &Far, pick: &str, join: &HashMap<String, String>, un
     }
     None
 }
-/// The linked project rows to list (those with no project here to join), with the machines' share folded into this hub's rows by the caller.
-pub fn project_rows(far: &Far, pick: &str, join: &HashMap<String, String>, un: &Unified) -> Vec<(u64, String, Value)> {
+/// The linked project rows from pre-aggregated per-machine stats (O(|projects|) instead of O(|projects| * |threads|)).
+pub(super) fn project_rows_with_stats<'a>(far_stats: &[(&'a str, &'a State, HashMap<&'a str, FarProjStats>)], join: &HashMap<String, String>, un: &Unified) -> Vec<(u64, String, Value)> {
     let mut out = vec![];
-    for (m, st) in shown_far(far, pick) {
-        let mark = un.marks.get(m).cloned().unwrap_or_else(|| crate::mirror::mark_of(m, false));
+    for (m, st, stats_map) in far_stats {
+        let mark = un.marks.get(*m).cloned().unwrap_or_else(|| crate::mirror::mark_of(m, false));
         for id in st.projects.keys() {
             if id == crate::sidebar::SCRATCH || crate::sidebar::is_chats(id) || join.contains_key(id) { continue }
             // (a copy in no merged row waits for its machine's origin, present/merged.rs: not listed until it is known)
             if !un.rows.is_empty() && !un.rows.contains_key(id) { continue }
-            if let Some(v) = project_json(id, st, &mark, un, m) { out.push((v["updatedAt"].as_u64().unwrap_or(0), id.clone(), v)) }
+            let stats = stats_map.get(id.as_str()).copied().unwrap_or_default();
+            if let Some(v) = project_json_with_stats(id, st, stats, &mark, un, m) {
+                out.push((v["updatedAt"].as_u64().unwrap_or(0), id.clone(), v));
+            }
         }
     }
     out
+}
+/// The linked project rows to list (those with no project here to join), with the machines' share folded into this hub's rows by the caller.
+#[allow(dead_code)]
+pub fn project_rows(far: &Far, pick: &str, join: &HashMap<String, String>, un: &Unified) -> Vec<(u64, String, Value)> {
+    let far_stats = far_stats_by_machine(far, pick);
+    project_rows_with_stats(&far_stats, join, un)
 }
 /// The mark of the machine that holds a linked thread (its id is `<link>~<id>`): that machine's, None when no shown machine holds it.
 pub fn holder<'a>(far: &'a Far, id: &str) -> Option<&'a (String, &'a State)> { far.iter().find(|(_, st)| st.threads.get(id).map_or(false, |t| !t.deleted)) }

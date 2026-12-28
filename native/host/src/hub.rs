@@ -936,7 +936,7 @@ impl Hub {
     /// Lock-free hydrated page: snapshots disk handle + in-memory delta under a brief `model.read` guard,
     /// then resolves `DiskModel` preads and hydrates rows from `store` without holding the lock.
     pub async fn page(&self, thread: &str, before: u64, limit: usize) -> Result<crate::model::Page> {
-        let snap = { let m = self.model().await; m.thread_ents_snap(thread, before) };
+        let snap = { let m = self.model().await; m.page_ents_snap(thread, before, limit) };
         let picks = snap.resolve().page_picks(before, limit);
         Model::hydrate_page(&self.store, picks)
     }
