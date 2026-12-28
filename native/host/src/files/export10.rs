@@ -312,16 +312,24 @@ mod tests {
         // one that runs is said to, also while only its KiCad is left; the lock of a killed one is free at once
         let refused = |r: &J| r.get_str("text", "").starts_with("An export of this project is still running.");
         let mut other = std::process::Command::new("sleep").arg("60").spawn().unwrap();
-        let born = String::from_utf8(std::process::Command::new("sh").args(["-c", &format!("{}; born {}", &GUARD[GUARD.find("born()").unwrap()..GUARD.find("; old()").unwrap()], other.id())]).output().unwrap().stdout).unwrap();
-        assert!(!born.trim().is_empty());
+        let born_of = |pid: u32| String::from_utf8(std::process::Command::new("sh").args(["-c", &format!("{}; born {}", &GUARD[GUARD.find("born()").unwrap()..GUARD.find("; old()").unwrap()], pid)]).output().unwrap().stdout).unwrap().trim().to_string();
+        let born = born_of(other.id());
+        assert!(!born.is_empty());
         let lock = |t: &str| std::fs::write(&busy, t).unwrap();
-        lock(&format!("4000000 1\n{} {}\n", other.id(), born.trim()));
+        lock(&format!("4000000 1\n{} {}\n", other.id(), born));
         let r = export(&env, &home, &pro, true, &person(&seen), &[]).await; assert!(refused(&r), "{r:?}");
         other.kill().unwrap(); other.wait().unwrap();
         let r = export(&env, &home, &pro, true, &person(&seen), &[]).await; assert_eq!(r.get_str("export10", ""), "done", "{r:?}"); assert!(!std::path::Path::new(&busy).exists());
         // its number belongs to another process by now
         lock(&format!("{} 1\n", std::process::id()));
         let r = export(&env, &home, &pro, true, &person(&seen), &[]).await; assert_eq!(r.get_str("export10", ""), "done", "{r:?}");
+        // a run's own report: one of a killed run goes with the next export, one whose run is alive stays, and none is left of this one
+        let base = kx::paths(&home, &pro).base; let mut other = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+        let (gone, live) = (format!("{base}/.report-4000000-1.json"), format!("{base}/.report-{}-{}.json", other.id(), born_of(other.id()).replace(|c: char| !c.is_ascii_alphanumeric(), "_")));
+        for f in [&gone, &live] { std::fs::write(f, "late").unwrap(); }
+        let r = export(&env, &home, &pro, true, &person(&seen), &[]).await; assert_eq!(r.get_str("export10", ""), "done", "{r:?}"); assert_eq!(r.get_obj("report").show(), seen);
+        other.kill().unwrap(); other.wait().unwrap();
+        let left: Vec<String> = std::fs::read_dir(&base).unwrap().map(|e| e.unwrap().path().to_string_lossy().into_owned()).filter(|f| f.contains("/.report-") || f.ends_with(".part")).collect(); assert_eq!(left, [live]);
         // a lock without a name: just made, or left so
         lock(""); let r = export(&env, &home, &pro, true, &person(&seen), &[]).await; assert!(refused(&r), "{r:?}");
         std::fs::File::options().write(true).open(&busy).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(120)).unwrap();
