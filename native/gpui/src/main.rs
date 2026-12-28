@@ -86,6 +86,8 @@ impl Backplane {
     pub(crate) fn view_show(&mut self,thread:&str,kind:&str,path:&str,token:&str,cx:&mut Context<Self>){
         if !(self.selected==thread||self.selected.ends_with(&format!("|{thread}"))||thread.is_empty()) {return}
         let Some(cmd)=screens::viewer::show_command(&self.data["thread"]["viewer"],kind,path,token) else {return};
+        // a Browser the person left in this thread stays shut (screens/browser_reveal.rs)
+        if kind=="browser" {if self.screens.browser_reveal.left(&screens::glue::browser_owner(&self.data,&self.selected)) {return}} else {self.screens.browser_reveal.agent_moved();}
         let _=self.tx.try_send(cmd); cx.notify();
     }
     /// An agent's viewer_show named the KiCad frame the embedded pane is to show (the hub saw it show another: the person's strip tab;
@@ -449,9 +451,13 @@ impl Backplane {
                 }
             },
             Event::BrowserTabs(owner,text)=>{
+                let offered=self.browser_offered();
                 if text.is_empty() { self.screens.browser_tabs.remove(&owner); }
                 else if self.screens.browser_tabs.contains_key(&owner) || self.screens.browser_tabs.len() < 256 { self.screens.browser_tabs.insert(owner.clone(), text.clone()); }
                 if let Some((o,page))=&self.screens.browser {if *o==owner {let page=page.clone();page.update(cx,|p,cx|p.set_tabs(&text,cx));}}
+                self.browser_follow();
+                // a waiting question's card has Open Browser from now, or no more
+                if self.browser_offered()!=offered {self.ui_epoch+=1;cx.notify();}
             },
             Event::BrowserShot(owner,_n)=>{if let Some((o,page))=&self.screens.browser {if *o==owner {page.read(cx).shot_arrived();}}},
             Event::BrowserDrive(owner,mode)=>{

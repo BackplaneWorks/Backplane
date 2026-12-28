@@ -1042,6 +1042,7 @@ button.bp-proj-quick:hover { color: var(--accent); }
 .bp-ask-top > :first-child { flex: 1; min-width: 0; }
 .bp-ask-dismiss { flex: none; margin: -4px -6px -4px auto; padding: 4px 6px; background: none; border: 0; color: var(--dim); font-size: 11px; }
 .bp-ask-dismiss:hover { background: none; color: var(--text); }
+.bp-ask-browser { align-self: flex-start; }
 .bp-ask-opts { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .bp-ask-opt-btn {
   display: inline-flex;

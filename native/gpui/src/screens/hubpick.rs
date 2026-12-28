@@ -176,6 +176,7 @@ fn switch_hub(this: &mut Backplane, prev_key: &str, cx: &mut Context<Backplane>)
             this.screens.browser = None;
             this.screens.browser_kept.clear();
             this.screens.browser_tabs.clear();
+            this.screens.browser_reveal = Default::default();
             this.screens.browser_drive.clear();
             this.screens.browser_teach.clear();
             use_hub(this, &prev, &new_key, &ws, &token_file, paired, cx);

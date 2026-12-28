@@ -1027,7 +1027,7 @@ impl Backplane {
     /// The thread's open asks in the messages' own column (screens/asks.rs); None when nothing waits.
     pub(crate) fn ask_rows(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let s = &self.screens;
-        let el = crate::screens::asks::view(cx, &s.reg, self.light(), &s.ask_inputs, &self.data["thread"]["asks"], &s.proposals, &s.plan_expanded, s.plan_revising.as_deref())?;
+        let el = crate::screens::asks::view(cx, &s.reg, self.light(), &s.ask_inputs, &self.data["thread"]["asks"], &s.proposals, &s.plan_expanded, s.plan_revising.as_deref(), self.browser_offered())?;
         Some(timeline_center_shell().child(timeline_row_shell(false, self.light()).py_2().child(el)).into_any_element())
     }
     /// The Crew pane body, a cached part of its own (part.rs) so moving cats only repaint this small pane

@@ -5779,6 +5779,7 @@ gpui.rail.badge.diff = {n, number} 件のファイルを変更
 gpui.rail.badge.review = {n} 件のチェックが失敗
 gpui.rail.badge.terminal = ターミナルが実行中です
 gpui.rail.badge.browser = ページを開いています
+gpui.ask.open.browser = ブラウザを開く
 gpui.rail.add.beside = フォーカス中のタイルの横に追加
 gpui.panestate.next.board = エージェントに基板のレイアウトを依頼してください。
 gpui.panestate.next.schematic = エージェントに回路図の作成を依頼してください。

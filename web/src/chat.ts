@@ -197,6 +197,8 @@ export interface ChatCallbacks {
   onEditor?: (path: string) => void;
   onLoadOlder: () => void;
   onAnswerAsk: (askId: string, answer: string) => void;
+  /** The page a waiting question is about: shown on its card while `setBrowserOffered` says so. */
+  onOpenBrowser?: () => void;
   onToggleReview: (nextOn: boolean) => void;
   onUnansweredAction: (action: string, value: string) => void;
   onReplyEntry: (entry: EntryItem) => void;
@@ -653,6 +655,7 @@ export class ChatView {
 
   private openFolds = new Set<string>();
   private planExpanded = new Set<string>();
+  private browserOffered = false;
   private expandedPush = new Set<string>();
   private planRevisingId = "";
   private planReviseDrafts = new Map<string, string>();
@@ -1188,6 +1191,15 @@ export class ChatView {
   public setUnanswered(unanswered: UnansweredNotice | null): void {
     this.unanswered = unanswered;
     this.renderBanners();
+  }
+
+  /** A page is open in this thread's Browser, which is not on show: a waiting question's card has Open Browser. */
+  public setBrowserOffered(on: boolean): void {
+    if (this.browserOffered === on) return;
+    this.browserOffered = on;
+    const top = this.scrollEl.scrollTop;
+    this.renderEntries(false);
+    this.scrollEl.scrollTop = top;
   }
 
   public setNoProvider(noProvider: NoProviderNotice | null): void {
@@ -1767,7 +1779,7 @@ export class ChatView {
       const ask = e.ask;
       const exp = this.planExpanded.has(ask.id) ? 1 : 0;
       const rev = this.planRevisingId === ask.id ? 1 : 0;
-      return `ask|${e.id}|${ask.state}|${ask.kind ?? ""}|${ask.answered ?? ""}|${exp}|${rev}|${ask.question.length}|${ask.proposal ? JSON.stringify(ask.proposal) : ""}`;
+      return `ask|${e.id}|${ask.state}|${ask.kind ?? ""}|${ask.answered ?? ""}|${exp}|${rev}|${this.offersBrowser(ask) ? 1 : 0}|${ask.question.length}|${ask.proposal ? JSON.stringify(ask.proposal) : ""}`;
     }
     return [
       e.kind,
@@ -1815,6 +1827,10 @@ export class ChatView {
       this.rowCache.delete(oldestKey);
     }
     return built;
+  }
+
+  private offersBrowser(ask: { state: string; kind?: string | null }): boolean {
+    return this.browserOffered && ask.state === "open" && ask.kind !== "approval" && Boolean(this.cb.onOpenBrowser);
   }
 
   private renderEntries(scrollToBottom: boolean): void {
@@ -2312,6 +2328,15 @@ export class ChatView {
           if (typed) (document.activeElement as HTMLElement | null)?.blur();
           else this.cb.onAnswerAsk(ask.id, "");
         });
+      }
+      if (this.offersBrowser(ask)) {
+        const open = document.createElement("button");
+        open.type = "button";
+        open.className = "bp-ask-browser";
+        open.setAttribute("data-testid", `ask-browser-${ask.id}`);
+        open.textContent = t("gpui.ask.open.browser", "Open Browser");
+        open.addEventListener("click", () => this.cb.onOpenBrowser?.());
+        card.appendChild(open);
       }
       if (ask.state === "open") {
         const opts = document.createElement("div");

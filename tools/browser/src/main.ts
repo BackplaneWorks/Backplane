@@ -131,6 +131,8 @@ type Owner = {
   shot: Shot;
   opening: Promise<Page> | null;
   homeOpening: Promise<void> | null;
+  // where an open or a navigate is taking the page, until it answers
+  going?: { url: string };
   // the page exists only because a client said its size (resize), nobody has asked for anything on it: it still gets the start page
   sizedOnly?: boolean;
   // a resize that is running, settled either way
@@ -550,7 +552,8 @@ function tabId(p: Page): string {
 }
 function tellTabs(o: Owner): void {
   if (owners.get(o.name) !== o) return;
-  send({ event: "tabs", page: o.name, url: o.active?.url() ?? "", tabs: o.tabs.map((p, index) => ({
+  // external: the page is the desktop's own (attach). A desktop that was attached and hears of another page knows this helper is a new one.
+  send({ event: "tabs", page: o.name, url: o.active?.url() ?? "", external: !!o.active && externalPages.has(o.active), tabs: o.tabs.map((p, index) => ({
     id: tabId(p), index, url: p.url(), title: tabTitles.get(p) ?? "", active: p === o.active,
   })) });
 }
@@ -1147,6 +1150,23 @@ async function attachExternal(a: Json, name: string): Promise<Json> {
   try { return await run; }
   finally { if (attaching.get(ep) === run) attaching.delete(ep); }
 }
+// The embedded page an attach of owner `o` means: the newest showing `want`, never one another owner has. `want` null: the address matched
+// nothing, so the owner's own newest page, or the only page nobody has.
+function attachTarget(pages: Page[], want: string | null, o: Owner): Page | undefined {
+  const mine = [...pages].reverse().filter((q) => (ownerOf.get(q) ?? o).name === o.name);
+  if (want !== null) return mine.find((q) => q.url() === want);
+  const free = mine.filter((q) => !ownerOf.has(q));
+  return mine.find((q) => ownerOf.has(q)) ?? (free.length === 1 ? free[0] : undefined);
+}
+// The address an attach takes over, "" for none: while the client's tab is one it opened by itself (`start`) and the owner has no embedded page
+// yet, the page the agent has here goes on in it. That is where it is going now, else where it is, else the last one the hub heard of
+// (`homeUrl`, term/browser.rs `last`). `seed`: what the client opened the tab with, which may have led elsewhere since.
+function handedOver(a: Json, o: Owner, p: Page): string {
+  const at = o.active && !o.active.isClosed() ? o.active : null;
+  if (a.start !== true || (at && externalPages.has(at))) return "";
+  const left = o.going?.url ?? (at && !blankPage(at.url()) ? at.url() : typeof a.homeUrl === "string" ? a.homeUrl : "");
+  return left === a.seed || left === p.url() ? "" : left;
+}
 async function attachOnce(a: Json, name: string): Promise<Json> {
   const ep = String(a.endpoint ?? "");
   if (!/^http:\/\/(127\.0\.0\.1|localhost):\d+\/?$/.test(ep)) throw new Error("attach needs a loopback http endpoint");
@@ -1161,11 +1181,13 @@ async function attachOnce(a: Json, name: string): Promise<Json> {
   }
   const urls: string[] = Array.isArray(a.urls) ? a.urls.map(String) : [];
   const want = urls[Number(a.active) | 0] ?? "";
-  const pages = b.contexts().flatMap((c) => c.pages()).filter((p) => !p.isClosed());
-  // the page showing the active tab's address; several: the newest (the client opened it last)
-  const p = [...pages].reverse().find((q) => q.url() === want) ?? pages[pages.length - 1];
+  const o = ownerFor(name), at = b;
+  const live = () => at.contexts().flatMap((c) => c.pages()).filter((p) => !p.isClosed());
+  let p = attachTarget(live(), want, o);
+  // the client may name an address the page has not committed yet
+  for (let i = 0; !p && i < 25; i++) { await new Promise((done) => setTimeout(done, 100)); p = attachTarget(live(), want, o); }
+  p ??= attachTarget(live(), null, o);
   if (!p) throw new Error("the embedded browser has no page yet");
-  const o = ownerFor(name);
   if (!ownerOf.has(p)) {
     ownerOf.set(p, o); externalPages.add(p); p.setDefaultTimeout(DEFAULT_TIMEOUT);
     p.on("console", (m) => pushLog(o, { level: m.type(), text: m.text() }));
@@ -1186,8 +1208,19 @@ async function attachOnce(a: Json, name: string): Promise<Json> {
     await ctx.addInitScript(RECORDER_SCRIPT).catch(() => {});
   }
   await p.evaluate(RECORDER_SCRIPT).catch(() => {}); // the page already loaded: install the recorder in it now too
+  // a page being made for the agent now would take the owner back when it is ready
+  if (o.opening) await o.opening.catch(() => {});
+  const left = handedOver(a, o, p);
   o.tabs = o.tabs.filter((t) => externalPages.has(t) && !t.isClosed()); if (!o.tabs.includes(p)) o.tabs.push(p);
-  o.active = p; tellTabs(o);
+  o.active = p;
+  if (left) {
+    // Other requests for this owner wait for it (dispatch): it never overtakes one.
+    const opening = p.goto(left, { waitUntil: "commit", timeout: timeoutOf(a) }).then(() => {});
+    o.homeOpening = opening;
+    try { await opening; } catch (e) { log(`attach ${name}: the page was not handed over: ${e}`); }
+    finally { if (o.homeOpening === opening) o.homeOpening = null; }
+  }
+  tellTabs(o);
   if (o.recording) { recordNavigate(o, p.url()); await recorderSet(o, true); }
   log(`attached ${name}: ${p.url()} (${o.tabs.length} tabs)`);
   await startShots(o).catch((e) => log(`attach shots: ${e}`));
@@ -1737,6 +1770,12 @@ async function dispatch(op: string, h: (a: Json, name: string) => Promise<any>, 
     const sizing = run.then(() => {}, () => {}).then(() => { if (o.sizing === sizing) o.sizing = undefined; });
     o.sizing = sizing;
     return run;
+  }
+  if ((op === "open" || op === "navigate") && args.url) {
+    const o = ownerFor(name), going = { url: normalizeUrl(args.url) };
+    o.going = going;
+    try { return await h(args, name); }
+    finally { if (o.going === going) o.going = undefined; }
   }
   if (engine !== "cef" || !CEF_INPUT.has(op)) return h(args, name);
   const p = await ensurePage(name);

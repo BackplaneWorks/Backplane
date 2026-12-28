@@ -25,6 +25,8 @@ pub struct CefPage {
     /// windowed: the client windows whose frames place the page (the main window, the viewer's own window: screens/detach.rs), and whether
     /// a move between them failed on this platform (the page then says to dock the viewer back instead of drawing over the wrong window)
     watched: Vec<native::Host>, stranded: bool,
+    /// what the hub's helper says of the owner's page (screens/browser_reveal.rs), and the tab this page opened by itself with its address
+    binding: crate::screens::browser_reveal::Binding, own: Option<(usize, String)>,
 }
 
 impl CefPage {
@@ -39,7 +41,7 @@ impl CefPage {
             }
         }).detach();
         CefPage { popup: None, tools, header_owner: None, tabs: Vec::new(), active: 0, focus: cx.focus_handle(), bar_focus: cx.focus_handle(), bar_text: String::new(), bar_edit: false, bounds: Arc::default(), image: None, retired: Vec::new(), wake, hub, owner, port, taken: false, light: false, start: "about:blank".into(), fresh: false, sample: [0; 3], lat_probe: None, lat_ms: -1.0, buttons: 0, visible: false, composing: false, attached: Vec::new(), status: String::new(), stats: (0, 0, 0), last_mouse: (0, 0),
-            host: None, marker: Arc::default(), placed: Default::default(), covered: false, from_page: Vec::new(), lat_native: Arc::new(Mutex::new(-1.0)), focus_handoff: super::cef_focus::FocusHandoff::new(), pending_self_blur_seq: None, dispatching: Arc::default(), subs: Vec::new(), watched: Vec::new(), stranded: false }
+            host: None, marker: Arc::default(), placed: Default::default(), covered: false, from_page: Vec::new(), lat_native: Arc::new(Mutex::new(-1.0)), focus_handoff: super::cef_focus::FocusHandoff::new(), pending_self_blur_seq: None, dispatching: Arc::default(), subs: Vec::new(), watched: Vec::new(), stranded: false, binding: Default::default(), own: None }
     }
     pub(super) fn settled(&self) -> Option<&'static str> {
         let tab = self.tab()?;
@@ -165,6 +167,15 @@ impl CefPage {
         let t = Tab::open(url, w, h, 1.0, self.wake.clone(), self.host.flatten());
         self.tabs.push(t); self.active = self.tabs.len() - 1; self.image = None; self.bar_text = url.to_string(); self.bar_edit = false; cx.notify();
     }
+    /// A tab this page opens by itself: until the person uses it, the agent's page goes on in it (tools/browser `handedOver`).
+    fn own_tab(&mut self, url: &str, cx: &mut Context<Self>) {
+        self.new_tab(url, cx);
+        self.own = self.tab().map(|t| (Arc::as_ptr(t) as usize, url.to_string()));
+    }
+    /// The hub's tabs info for this owner. A helper that started again, with a page of its own for the agent: that page opens here, and is attached.
+    pub fn heard(&mut self, tabs: &str, cx: &mut Context<Self>) {
+        if let Some(url) = self.binding.heard(tabs) { if !self.taken && !self.tabs.is_empty() { self.own_tab(&url, cx); } }
+    }
     fn rpc(&self, params: serde_json::Value) { let _ = self.hub.try_send(Command::Rpc("bots.browser".into(), Secret(params), "cef")); }
     /// Register the engine's CDP endpoint with the hub for this owner (the hub's helper attaches to the tabs named here), again when the tab set changes.
     fn attach(&mut self) {
@@ -174,7 +185,8 @@ impl CefPage {
         let key = format!("{id}|{url}"); if self.attached.last() == Some(&key) { return }
         self.attached.push(key);
         let targets = self.tabs.iter().map(|t| t.st.lock().unwrap().url.clone()).collect::<Vec<_>>();
-        self.rpc(serde_json::json!({"bot": self.owner, "op": "attach", "endpoint": format!("http://127.0.0.1:{}", self.port), "active": self.active, "urls": targets}));
+        let own = self.own.as_ref().filter(|(k, _)| *k == Arc::as_ptr(t) as usize && !self.taken && !self.binding.bound()).map(|(_, u)| u.clone());
+        self.rpc(serde_json::json!({"bot": self.owner, "op": "attach", "start": own.is_some(), "seed": own, "endpoint": format!("http://127.0.0.1:{}", self.port), "active": self.active, "urls": targets}));
     }
     /// OSR has no native dialog: gpui's path picker answers CEF's file dialog.
     fn file_dialog(&mut self, d: cef::Dialog, cx: &mut Context<Self>) {
@@ -371,7 +383,7 @@ impl Render for CefPage {
             if now != here { self.move_to(here); }
             self.watch(here, window, cx);
         }
-        if self.tabs.is_empty() { self.new_tab(&self.start.clone(), cx); }
+        if self.tabs.is_empty() { let first = self.binding.first(&self.start); self.own_tab(&first, cx); }
         if self.drain_focus_events() { self.take_over(); }
         let active_id = self.tab().map(|t| t.focus_id);
         let page_focused = self.focus.is_focused(window);
