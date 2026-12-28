@@ -17,7 +17,7 @@ Files and editing discipline:
 
 - Find commands with `solidcraft_find_commands {query:"fillet",fields:["id","input"]}`. Omit `fields` to include notes and types.
 - Open a STEP XML assembly (`.stpx`) with its STEP parts beside it. Save edits as `.sc` or export plain STEP. For STEP or IGES with the native writer, set `sketch_curves:true` for visible sketches or specify sketch names. To export curves alone, also set `sketch_curves_only:true` and omit `bodies`.
-- Saving a design writes format 105 in a ZIP by default. Update older editing peers before saving shared designs.
+- SolidCraft 0.76 saves format 105 in a ZIP by default. Neither 0.67 nor 0.75 fully supports it. Version 0.67 opens newer designs with a warning and preserves unknown content, but some features may be unavailable. Update editing peers before saving shared designs.
 - Use `solidcraft_describe_command {id:"solid.box", schemas:true}` for full schemas. The default description is short. Unfiltered `solidcraft_list_commands` returns IDs. Filter it first and use `compact:false` for details.
 - For multiple views or a section, use `solidcraft_capture_views` or `solidcraft_cross_section`. For a verified single-solid STEP round trip, use `solidcraft_finalize_part {path:"mech/part.step"}`. Packed STEP is import-only.
 - Use `solidcraft_session_checkpoint {name:"base"}` with `solidcraft_restore_checkpoint {name:"base"}` for experiments within one session. Use `solidcraft_checkpoint` for durable file history. Enable `solidcraft_conjure_mode` only when requested. It changes verification, rollback and screenshot defaults for the shared session.

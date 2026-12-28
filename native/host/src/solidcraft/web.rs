@@ -927,6 +927,7 @@ async function fetchProjectFile(thread, path) {{
   const url = `/files/get?thread=${{encodeURIComponent(thread)}}&path=${{encodeURIComponent(path)}}`;
   const resp = await fetch(url, {{ credentials: "same-origin" }});
   if (!resp.ok) {{
+    if (resp.status === 404) throw new DOMException(`File not found: ${{path}}`, "NotFoundError");
     throw new Error(`Could not load ${{path}} (HTTP ${{resp.status}})`);
   }}
   return new Uint8Array(await resp.arrayBuffer());
@@ -954,31 +955,18 @@ function tryWebGLFallback(reason) {{
   return true;
 }}
 
-async function waitForApi(timeoutMs = 45000, allowWebGLFallback = false) {{
+async function waitForApi(timeoutMs = 45000) {{
   const deadline = performance.now() + timeoutMs;
   while (performance.now() < deadline) {{
     if (window.solidcraft && typeof window.solidcraft.execute === "function" && typeof window.solidcraft.request === "function") {{
       return window.solidcraft;
     }}
     const loadErr = readLoadingFailure();
-    if (loadErr) {{
-      if (allowWebGLFallback && tryWebGLFallback(loadErr)) {{
-        return await new Promise(() => {{}});
-      }}
-      throw new Error(loadErr);
-    }}
-    if (fatalBootError && performance.now() - fatalBootAt >= 1500) {{
-      if (allowWebGLFallback && tryWebGLFallback(fatalBootError)) {{
-        return await new Promise(() => {{}});
-      }}
-      throw new Error(fatalBootError);
-    }}
+    if (loadErr) throw new Error(loadErr);
+    if (fatalBootError && performance.now() - fatalBootAt >= 1500) throw new Error(fatalBootError);
     await new Promise((r) => setTimeout(r, 50));
   }}
   const finalErr = readLoadingFailure() || fatalBootError;
-  if (allowWebGLFallback && tryWebGLFallback(finalErr || "SolidCraft Web API timed out")) {{
-    return await new Promise(() => {{}});
-  }}
   throw new Error(finalErr ? `SolidCraft Web API timed out (${{finalErr}})` : "SolidCraft Web API timed out");
 }}
 
@@ -1238,6 +1226,9 @@ if (typeof FileSystemFileHandle === "function" && typeof FileSystemFileHandle.pr
 
 (async () => {{
   const stagedParts = [];
+  const cleanupParts = () => Promise.all(stagedParts.splice(0).map(removeBridgeFile));
+  const onHide = (ev) => {{ if (!ev.persisted) void cleanupParts(); }};
+  window.addEventListener("pagehide", onHide);
   const t0 = performance.now();
   try {{
     const caps = {{
@@ -1251,16 +1242,18 @@ if (typeof FileSystemFileHandle === "function" && typeof FileSystemFileHandle.pr
     await clearBridgeFiles();
 
     let stagedName = "";
+    let warning = "";
     let preloadError = "";
     if (currentThread && currentPath) {{
       reportStage("fetch", baseOf(currentPath));
       try {{
         let bytes = await fetchProjectFile(currentThread, currentPath);
         if (extOf(currentPath) === ".stpx") {{
-          bytes = await stageStepXml(bytes, currentPath, `bp-active-${{INSTANCE_ID}}-`, async (temp, file) => {{
-            await writeBridgeFile(temp, await fetchProjectFile(currentThread, file));
+          bytes = await stageStepXml(bytes, currentPath, `bp-active-${{Date.now()}}-${{INSTANCE_ID}}-`, async (temp, file) => {{
+            const part = await fetchProjectFile(currentThread, file);
             stagedParts.push(temp);
-          }});
+            await writeBridgeFile(temp, part);
+          }}, message => {{ warning = message; console.warn(message); }});
         }}
         stagedName = await stageProjectFile(currentPath, bytes);
         await stageLinkedFiles(currentThread, stagedName === baseOf(currentPath) ? stagedName : "");
@@ -1276,7 +1269,15 @@ if (typeof FileSystemFileHandle === "function" && typeof FileSystemFileHandle.pr
     const wasm = await mod.default({{ module_or_path: wasmResp }});
     window.wasmBindings = mod;
     window.dispatchEvent(new CustomEvent("TrunkApplicationStarted", {{ detail: {{ wasm }} }}));
-    const api = await waitForApi(45000, true);
+    let api;
+    try {{
+      api = await waitForApi();
+    }} catch (err) {{
+      // Navigation can tear down this context before finally runs.
+      await cleanupParts();
+      if (tryWebGLFallback(err.message)) return;
+      throw err;
+    }}
     await applyEmbeddedPrefs(api, initialTheme);
     if (stagedName) {{
       reportStage("open", baseOf(currentPath));
@@ -1290,6 +1291,7 @@ if (typeof FileSystemFileHandle === "function" && typeof FileSystemFileHandle.pr
       type: "bp:solidcraft:ready",
       thread: currentThread,
       path: currentPath,
+      warning,
       loadMs: Math.round(performance.now() - t0),
     }});
   }} catch (err) {{
@@ -1299,7 +1301,8 @@ if (typeof FileSystemFileHandle === "function" && typeof FileSystemFileHandle.pr
       error: err instanceof Error ? err.message : String(err),
     }});
   }} finally {{
-    await Promise.all(stagedParts.map(removeBridgeFile));
+    window.removeEventListener("pagehide", onHide);
+    await cleanupParts();
   }}
 }})();
 "#

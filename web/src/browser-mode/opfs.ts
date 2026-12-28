@@ -152,7 +152,7 @@ export class OpfsWorkspace {
       return new Uint8Array(await file.arrayBuffer());
     }
     const hit = this.mem.get(norm);
-    if (!hit) throw new Error(`File not found in workspace: ${norm}`);
+    if (!hit) throw new DOMException(`File not found in workspace: ${norm}`, "NotFoundError");
     return new Uint8Array(hit.data);
   }
 

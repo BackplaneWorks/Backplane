@@ -42,6 +42,7 @@ import tempfile
 import threading
 import time
 import urllib.request
+import zipfile
 
 from PIL import Image, ImageChops, ImageStat
 
@@ -198,6 +199,7 @@ def main():
     ap.add_argument("--port", type=int, default=3914)
     ap.add_argument("--display", type=int, default=94)
     ap.add_argument("--code-mode", action="store_true", help="Exercise desktop TypeScript input and live MCP edits only (requires xclip)")
+    ap.add_argument("--legacy-sc", action="append", help="Check clean close on a copy of each older .sc instead of the built-in format 95 fixture")
     args = ap.parse_args()
 
     CLIENT = os.path.abspath(args.client_bin)
@@ -365,6 +367,49 @@ os.execv(sys.executable, [sys.executable, {P("bin", "standin_rows.py")!r}] + a)
         denv = dict(env, DISPLAY=DISP)
         spawn(["i3", "-c", P("i3.conf")], "i3.log", denv)
         time.sleep(1.0)
+
+        # Default close is also used when the hub reaps a parked pane. Wait for
+        # the actual design to be active and the process to exit before comparing.
+        if not args.code_mode:
+            for index, source in enumerate(args.legacy_sc or [None]):
+                legacy = P(f"proj/mech/legacy-{index}.sc")
+                if source:
+                    shutil.copyfile(source, legacy)
+                else:
+                    # Minimal 0.67 ZIP, without optional caches and thumbnail.
+                    with zipfile.ZipFile(legacy, "w") as archive:
+                        archive.writestr("container.json", '{"format":"solidcraft-container/1"}')
+                        archive.writestr("document.json", json.dumps({
+                            "format": "solidcraft/95", "name": "old", "units": "mm", "next_id": 2,
+                            "features": [{"type": "box", "name": "Box1", "id": 1, "operation": "new_body",
+                                          "corner": [0, 0, 0], "length": "4", "width": "5", "height": "3"}],
+                        }))
+                before = sha256_file(legacy)
+                attach = {"project": P("proj"), "file": legacy, "display": DISP}
+                for _ in range(120):
+                    reply = rpc(PORT, tok, "editor.solidcraft.attach", attach)
+                    session = reply.get("result", reply)
+                    if session.get("state") == "ready":
+                        break
+                    time.sleep(0.25)
+                else:
+                    raise RuntimeError(f"Legacy design never became ready: {session}")
+                pid = session["pid"]
+                control_token = read_proc_env_var(pid, "SOLIDCRAFT_CONTROL_TOKEN")
+                tabs = sc_exec(session["control_port"], control_token, "document.list")["documents"]
+                clean = any(d.get("active") and d.get("path") == legacy and d.get("dirty") is False for d in tabs)
+                rpc(PORT, tok, "editor.solidcraft.close", {"project": P("proj")})
+                for _ in range(100):
+                    if not os.path.exists(f"/proc/{pid}"):
+                        reply = rpc(PORT, tok, "editor.solidcraft.detach", {"project": P("proj")})
+                        if reply.get("result", reply).get("pid") == 0:
+                            break
+                    time.sleep(0.1)
+                else:
+                    raise RuntimeError("SolidCraft did not exit after closing the legacy design")
+                after = sha256_file(legacy)
+                log(f"clean_legacy_close_{index}", clean and before == after,
+                    f"clean={clean} sha256={before} after={after}")
 
         vk = (sorted(glob.glob("/usr/share/vulkan/icd.d/lvp_icd*.json")) or ["/usr/share/vulkan/icd.d/lvp_icd.json"])[0]
         cenv = dict(denv, VK_ICD_FILENAMES=vk, LP_NUM_THREADS="2", BACKPLANE_GPUI_ASSETS=ASSETS, BACKPLANE_GPUI_RECTS="1")
